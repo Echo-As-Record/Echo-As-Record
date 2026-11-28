@@ -30,6 +30,7 @@ from ear_contracts import (
     new_id,
     utcnow,
 )
+from ear_contracts.source_evidence import SOURCE_EVIDENCE
 from ear_storage_client import Context, InvalidRequest, PermissionDenied, PublishReevaluation
 from ear_storage_client.engine import canonical_json
 
@@ -37,8 +38,11 @@ from ear_storage.auth import AuthenticationError, Principal, authenticate
 from ear_storage.reader import ConnectionBoundReader
 from ear_storage.repository import registry_from_db
 
-# Control-plane feedback is raw but is not a scheduling input. No body grants.
-EXCLUDED = frozenset({"plugin_management_feedback", "plugin_management_result", "llm_call"})
+# Control-plane records and the additive evidence intake are not mandatory
+# inputs to the current scheduler profile. Explicit type ACLs still apply.
+EXCLUDED = frozenset(
+    {"plugin_management_feedback", "plugin_management_result", "llm_call", SOURCE_EVIDENCE}
+)
 REQUIRED = frozenset({"propagation_record", "attribution_feedback_result"})
 GRAPH_READS = frozenset({"dependency_set", "dependents_of", "stale_dependencies"})
 

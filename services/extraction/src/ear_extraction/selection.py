@@ -6,6 +6,7 @@ from typing import Any
 
 from ear_contracts import SemanticRecord, VersionRef, format_utc, new_id
 from ear_contracts.base import is_id
+from ear_contracts.source_evidence import SOURCE_EVIDENCE
 from ear_storage_client import (
     AssertTypeRevision,
     Create,
@@ -24,6 +25,7 @@ from ear_extraction.persistence import range_of, records, ref
 from ear_extraction.reevaluation import ReevaluationPlan, terminate, unavailable
 from ear_extraction.rules import eligible
 from ear_extraction.segmentation import Inputs, inputs
+from ear_extraction.source_evidence import activity_citation_rows, require_available_citations
 from ear_extraction.suggestions import pending_replacements
 
 Ask = Callable[[str, dict[str, Any], type], Any]
@@ -188,7 +190,9 @@ def create_selection(
     return ops
 
 
-def reselect_plan(reader: Reader, id: str, run_id: str, ask: Ask) -> ReevaluationPlan:
+def reselect_plan(
+    reader: Reader, id: str, run_id: str, ask: Ask, *, source_evidence: bool = False
+) -> ReevaluationPlan:
     selection = reader.get(id)
     if not isinstance(selection, SemanticRecord):
         return unavailable(None, "selection_missing")
@@ -197,14 +201,26 @@ def reselect_plan(reader: Reader, id: str, run_id: str, ask: Ask) -> Reevaluatio
     activity = reader.get(selection.payload["activity_id"])
     if not isinstance(activity, SemanticRecord) or activity.superseded:
         return terminate(selection, "activity_unavailable", [])
-    model = Activity.model_validate(activity.payload)
-    data = inputs(reader, range_of(activity))
+    model = Activity.model_validate(
+        {k: v for k, v in activity.payload.items() if k != "source_evidence_ids"}
+    )
+    guards = (
+        [AssertTypeRevision(SOURCE_EVIDENCE, reader.type_revision(SOURCE_EVIDENCE))]
+        if source_evidence
+        else []
+    )
+    data = inputs(reader, range_of(activity), source_evidence=source_evidence)
+    require_available_citations(
+        data.raw if not source_evidence else activity_citation_rows(reader, activity),
+        activity.payload,
+    )
     candidates = load_rule_candidates(reader)
     selected = choose(candidates, model, activity.id, data, ask)
     old = set(selection.payload["rule_ids"])
     payload = {**selection.payload, "rule_ids": selected}
     ops: list[WriteOp] = [
         candidates.guard(),
+        *guards,
         Update("rule_selection", id, selection.version, payload),
         RegisterDependencies(
             "rule_selection", id, selection_dependencies(ref(activity), candidates.records, data)

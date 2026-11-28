@@ -20,6 +20,12 @@ doc-type: reference
 
 只读的 `POST /v1/coverage/week` 供⑥批量取得最多七个日期区间的 5 分钟占用格。①按当前读授权聚合录音、转写、可选聊天事件和未整体替代的活动；不返回对象标识、逐条时间或正文，不写记录或发事件。活动覆盖复用普通查询的因果来源可见性。接口不需要迁移；⑥的调用及占用格语义见[结果页](../api/README.md#只读活动与笔记)。
 
+## 可选渠道证据入库
+
+`POST /v1/source-evidence` 接受[证据提交](../../contracts/records/source-evidence-submission.schema.json)。此入口默认关闭：须由部署方注册核心原始类型 `source_evidence`，并逐一批准输入模块和凭据主体。① 是唯一写入方，从该主体推导 `source.channel`，不接受请求方填写渠道或入库时间。普通批次不能写此类型；输入授权不等于查询或订阅授权。
+
+同一渠道、`source_id`、`revision` 下，业务时间、`kind` 和 `text` 相同则返回原记录；有差异则拒绝，不改记录、不发事件。不同渠道不去重；新的修订号追加独立原始记录，旧记录仍可读，原始记录 `version` 均为 1。`context` 与 `text` 按提交值保存；① 不推断活动或验证文本所述是否真实。见[启用和调用步骤](ai-docs/interface.md#可选渠道证据入库)。
+
 ## 当前状态（PR8 已合入 dev 376294d）
 
 **总览（以本段为准）：** PR8 于 2026-11-07T09:32:19Z 合并为 `dev` 376294d（`gh` 只读核对；用户述已审核并合并）。dev 上 CI run 42360158060 success：pytest 1503 passed, 5 skipped, 1 warning in 583.04s，`EAR_RUN_POSTGRES_TESTS`、`EAR_RUN_NATS_TESTS`、`EAR_RUN_BACKUP_TESTS` 均为 1。这是 CI 隔离环境的结果，不是生产验收：**尚无生产启动**；③④⑤未与①完整业务联调；②命令行已支持远程单轮/常驻扫描，真实①双门控联调测试与真实旧 Ear 数据写入临时①已于 2026-11-11 本机跑通（非生产验收）；⑥ [API](../api/README.md)、⑦ [大模型入口](../llm_gateway/README.md)本次获授权开始实现，尚非完成。以下分项保留各提交时的历史记录，其中“未合并”“尚未远程运行”等措辞属历史，不改历史测试数字。

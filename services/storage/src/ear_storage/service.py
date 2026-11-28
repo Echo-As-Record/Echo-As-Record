@@ -31,6 +31,7 @@ from ear_contracts import (
     is_id,
     new_id,
 )
+from ear_contracts.source_evidence import SOURCE_EVIDENCE
 from ear_storage_client import (
     AppendRaw,
     AssertTypeRevision,
@@ -82,6 +83,7 @@ from ear_storage.snapshots import (
     load_reader,
     validate_lease,
 )
+from ear_storage.source_evidence import EvidenceReceipt, SourceEvidencePolicy, submit
 
 
 def _adopted_marker_replay(
@@ -196,7 +198,7 @@ def _write_permissions(
             else op.data_type
         )
         spec = registry.data_types.get(dtype)
-        if spec is None or spec.writer != principal.module:
+        if dtype == SOURCE_EVIDENCE or spec is None or spec.writer != principal.module:
             raise PermissionDenied("access denied")
         if isinstance(op, PutSystemRecord) and spec.llm_call_metadata:
             try:
@@ -253,15 +255,22 @@ class StorageService:
         relay_config: RelayConfig | None = None,
         consumer_policy: ConsumerPolicy | None = None,
         model_body_policy: ModelBodyPolicy | None = None,
+        source_evidence_policy: SourceEvidencePolicy | None = None,
     ) -> None:
         self.consumers = (
             ConsumerService(dsn, relay_config, consumer_policy) if relay_config else None
         )
         self._backend = PostgresStorage(dsn, limits=limits, model_body_policy=model_body_policy)
         self._snapshot_limits = snapshot_limits or SnapshotLimits()
+        self._source_evidence_policy = source_evidence_policy or SourceEvidencePolicy()
 
     def client(self, token: str) -> AuthenticatedClient:
-        return AuthenticatedClient(self._backend, token_digest(token), self._snapshot_limits)
+        return AuthenticatedClient(
+            self._backend,
+            token_digest(token),
+            self._snapshot_limits,
+            source_evidence_policy=self._source_evidence_policy,
+        )
 
     def create_snapshot(self, token: str, *, ttl_seconds: int | None = None) -> SnapshotLease:
         return self.client(token).create_snapshot(ttl_seconds=ttl_seconds)
@@ -336,9 +345,15 @@ class AuthorizedReaderMethods:
 
 class AuthenticatedClient(AuthorizedReaderMethods):
     def __init__(
-        self, backend: PostgresStorage, digest: str, snapshot_limits: SnapshotLimits | None = None
+        self,
+        backend: PostgresStorage,
+        digest: str,
+        snapshot_limits: SnapshotLimits | None = None,
+        *,
+        source_evidence_policy: SourceEvidencePolicy | None = None,
     ) -> None:
         self._backend, self._digest = backend, digest
+        self._source_evidence_policy = source_evidence_policy or SourceEvidencePolicy()
         self._snapshot_limits = snapshot_limits or SnapshotLimits()
 
     @contextmanager
@@ -369,6 +384,19 @@ class AuthenticatedClient(AuthorizedReaderMethods):
                 if principal.module in modules
             }
             return Registry(types, publishers, registry.core_types & frozenset(types))
+
+    def submit_source_evidence(
+        self, body: bytes, *, expected_channel: str | None = None
+    ) -> EvidenceReceipt:
+        with self._session() as (conn, principal, _reader):
+            return submit(
+                conn,
+                principal,
+                self._source_evidence_policy,
+                body,
+                max_request_bytes=self._backend.limits.max_request_bytes,
+                expected_channel=expected_channel,
+            )
 
     def week_coverage(
         self,

@@ -27,6 +27,80 @@ HEAD **`84d2d0f` 已包含 `origin/dev ba36543`（PR #20）及此前GPS**；不�
 
 在插件管理页进入 `/model-settings/`；配置 `model_settings_file` 后，管理员可查看、修改保存的模型 ID。默认使用管理员 Bearer；测试免登录模式默认不启用 `GET/PUT /v1/settings/model`。仅在显式回环管理员模式额外开启 `test_no_auth_model_settings: true` 时，网页才自动连入这两个端点，无需 Bearer。两种模式都复核①当前管理权限；免登录写请求仍要求匹配配置的同源 Origin。更新按修订号比较并原子写入；旧修订返回409，需要重新读取。保存不发起模型请求；由操作者重启⑦后读取新值，页面不把保存值当作正在运行的配置。第一版固定上游，网页不编辑地址或 API key。配置和验证边界见[⑦部署说明](../llm_gateway/README.md#直连-new-api可选)。
 
+## 模块设置（受保护的管理 API，可选）
+
+模块设置是⑥管理的本地配置，不是①的插件登记、存储权限或凭据发放流程；不启动、安装或重启模块。
+现有 `/v1/settings/model` 和模型配置不变。此切片无独立 Web 页面。
+
+- 显式配置 `module_settings_file`（如 `/absolute/private/modules.json`）才开放 API。使用 Linux
+  本地文件系统和专用目录：目录由服务 UID 所有、权限 `0700`，沿路径不使用符号链接，已有设置文件
+  必须是同一 UID 的单链接普通文件、权限 `0600`。不自动创建目录；文件不存在时列表为空，首次成功
+  注册创建文件。用同一个稳定目录供 API 和可信宿主访问，不要单独挂载、移动、替换或删除设置文件。
+  写入持有目录锁并原子替换、同步到磁盘；若写入返回 503，先重新读取确认是否已保存，再决定是否重试。
+- 所有 HTTP 操作均需要管理员 API Bearer，并向①复核当前管理权限；`test_no_auth` 下不开放，即使
+  是显式回环管理员。不存在面向模块的 HTTP 注册、读回或确认接口。
+
+| 路由 | 请求与响应 |
+|---|---|
+| `GET /v1/settings/modules` | 返回 `{modules: [...]}`，每项含 `module_id`、`revision`、`effective_revision`、`restart_required` |
+| `GET /v1/settings/modules/{module_id}` | 返回上述状态和 `fields`（声明）、`stored`（保存的值）、`effective`（最后确认应用的值，尚无确认则为 `null`） |
+| `PUT /v1/settings/modules/{module_id}` | JSON `{expected_revision, values}`，`values` 必须提供全部声明的键；成功返回同一详情，不改变 `effective`；未知模块返回 404，旧修订返回 409，类型/边界错误返回 422 |
+
+修订从 1 开始；内容变更才递增。同修订且内容不变时重发为无操作；旧修订即使内容相同也会被拒绝。
+`effective_revision` 追踪最后一次确认应用的版本，不代表进程在线，也不保证重启后模块已重新应用配置。
+`restart_required` 表示至少一个 `apply: restart` 字段与上次确认的值不同，或尚无确认。
+
+### 可信宿主与适配器接线
+
+宿主根据受保护的部署配置，使用同一路径创建 `ear_api.module_settings.ModuleSettingsStore(path)`。
+只把 `store.bind(module_id)` 得到的 `ModuleSettingsBinding` 交给对应适配器；标准内置 ID 是
+`legacy_ear`、`uploaded_recording`、`librechat`。宿主从固定的部署接线选 ID，不从请求参数、模块声明、
+Storage 的 `adapter` 身份或其他调用方自报的值推断。适配器接口不存在 `module_id` 参数；不要把整个
+store、文件路径或管理员凭据交给模块。这个接口面向受信任 Python 代码，不是对同进程代码或同 UID
+用户的沙箱。未配置文件时宿主不接线；API 服务不会自动注册这些内置适配器。
+
+```python
+# Host wiring: choose the fixed ID before invoking the adapter wrapper.
+binding = store.bind("legacy_ear")
+
+# In the wrapper, using only its injected binding:
+snapshot = binding.register(
+    {
+        "batch_size": {
+            "type": "integer",
+            "label": "Batch size",
+            "description": "Maximum items per pass",
+            "default": 10,
+            "min": 1,
+            "max": 30,
+        },
+        "source_token_ref": {
+            "type": "credential_ref",
+            "label": "Source credential",
+            "description": "Name of a pre-provisioned, module-scoped environment variable",
+            "default": None,
+            "apply": "restart",
+        },
+    }
+)
+# The wrapper applies snapshot["stored"] first. Once startup succeeds:
+binding.acknowledge(snapshot["revision"], restarted=True)
+```
+
+模块 ID 和字段键用小写字母开头，其余仅小写字母、数字、下划线，最长 55 字符，不能用保留键
+`expected_revision`、`expected_version`。每个字段必须声明类型、`label`、`description` 与有效 `default`。
+类型为 `boolean`、`integer`、`number`、`string` 或 `credential_ref`；无字符串到数字或布尔值的转换。
+数值能声明包含端点的 `min` / `max`（整数限于 JSON 可精确表示的范围，`number` 接受有限小数）；
+文本能声明 `min_length` / `max_length`（最多 512 字符）；`apply` 默认 `live`。凭据字段只存 `null`
+（未配置）或 `env:UPPER_CASE_NAME`，不解析、存储或返回秘密值。普通文本、默认值和说明也不得放入
+凭据或带凭据的 URL。模块要解析引用时，只在自己已有的凭据作用域内查找宿主允许的环境变量名；不要
+把任意 `env:` 引用当作权限或把解析结果回传。注册相同声明可重试；改变已登记声明返回 409，不隐式迁移。
+
+运行中用 `binding.read()` 取自己命名空间的当前快照。仅在**完整应用该修订**后调用
+`binding.acknowledge(revision)`；若变化涉及重启字段，则保留旧的有效配置，等操作者明确重启、成功应用后
+才传 `restarted=True`。模块不可提交替换值。应用失败不确认；确认时遇到 409 表示修订已过时或仍需重启，
+先重读再协调，不能把新版本当作已应用。此切片只跟踪整份快照，不支持部分确认、自动轮询或进程控制。
+
 ## 本地测试免登录（2026-11-18 用户明确授权）
 
 `test_no_auth` 是严格布尔配置，默认 `false`，原有 Bearer 验证默认不变。

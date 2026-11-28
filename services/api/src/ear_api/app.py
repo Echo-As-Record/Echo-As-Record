@@ -11,6 +11,7 @@ from typing import Any, Literal
 from ear_contracts import RawRecord, SemanticRecord, SystemRecord, is_id
 from ear_contracts.base import UtcDatetime
 from ear_contracts.optional_sources import CHAT_TYPES
+from ear_contracts.source_evidence import SOURCE_EVIDENCE
 from ear_extraction.domain import Interval
 from ear_storage.management_input import ManagementInput
 from ear_storage.week_coverage import SLOT_SECONDS, parse_days
@@ -57,6 +58,7 @@ from ear_api.model_settings import (
     ModelSettingsUnavailable,
 )
 from ear_api.models import FeedbackInput, load_json_object
+from ear_api.module_settings import ModuleSettingsChange, ModuleSettingsStore
 from ear_api.upstream import GatewayError, Upstream
 
 
@@ -84,14 +86,14 @@ def valid_id(value: str) -> str:
     return value
 
 
-def body(request: Request, *, empty: bool = False) -> dict[str, Any]:
+def body(request: Request, *, empty: bool = False, authority: bool = True) -> dict[str, Any]:
     raw = request.scope["ear_api.body"]
     if empty and raw in (b"", b"{}"):
         return {}
     if request.headers.get("content-type", "").split(";", 1)[0] != "application/json":
         raise GatewayError(415, "json_required")
 
-    data = load_json_object(raw)
+    data = load_json_object(raw, authority=authority)
     if empty and data:
         raise ValueError("empty body required")
     return data
@@ -232,11 +234,13 @@ def create_app(
             capabilities["test_no_auth_model_settings"] = True
         if settings.chat_evidence_read:
             capabilities["chat_evidence_read"] = True
+        if settings.source_evidence_read:
+            capabilities["source_evidence_read"] = True
         return response(capabilities)
 
     @app.get("/v1/source-evidence/{record_id}")
     def source_evidence(record_id: str, request: Request):
-        if not settings.chat_evidence_read:
+        if not (settings.chat_evidence_read or settings.source_evidence_read):
             raise GatewayError(404, "not_found")
         # Like other business reads, use the fixed ordinary binding in loopback test mode.
         binding = authenticated(request)
@@ -244,7 +248,10 @@ def create_app(
         params(request, set())
         with remote.client(binding) as client:
             record = client.get(record_id)
-        if not isinstance(record, RawRecord) or record.data_type not in CHAT_TYPES:
+        if not isinstance(record, RawRecord) or not (
+            (settings.chat_evidence_read and record.data_type in CHAT_TYPES)
+            or (settings.source_evidence_read and record.data_type == SOURCE_EVIDENCE)
+        ):
             raise GatewayError(404, "not_found")
         text = record.payload.get("title" if record.data_type == "chat_session" else "text")
         if not isinstance(text, str):
@@ -256,6 +263,11 @@ def create_app(
                 "start": record.event_start.isoformat().replace("+00:00", "Z"),
                 "end": record.event_end.isoformat().replace("+00:00", "Z"),
                 "text": text[:20000],
+                **(
+                    {"channel": record.source.channel, "revision": record.payload["revision"]}
+                    if record.data_type == SOURCE_EVIDENCE
+                    else {}
+                ),
             }
         )
 
@@ -747,6 +759,38 @@ def create_app(
         if after and re.fullmatch(r"[a-z][a-z0-9_]{0,54}", after) is None:
             raise ValueError("invalid module")
         return response(remote.plugin_directory(binding, limit=limit, after=after))
+
+    # Never expose central settings in loopback no-auth mode, even for its admin.
+    if settings.module_settings_file is not None and not settings.test_no_auth:
+        module_settings = ModuleSettingsStore(settings.module_settings_file)
+
+        def module_settings_admin(request: Request) -> None:
+            binding = authenticated(request, admin=True)
+            params(request, set())
+            # /identity alone does not prove the binding still has Storage admin rights.
+            remote.plugin_directory(binding, limit=1)
+
+        @app.get("/v1/settings/modules")
+        def list_module_settings(request: Request):
+            module_settings_admin(request)
+            if request.scope["ear_api.body"]:
+                raise GatewayError(422, "invalid_input")
+            return response({"modules": module_settings.list_modules()})
+
+        @app.get("/v1/settings/modules/{module_id}")
+        def get_module_settings(module_id: str, request: Request):
+            module_settings_admin(request)
+            if request.scope["ear_api.body"]:
+                raise GatewayError(422, "invalid_input")
+            return response(module_settings.get(module_id))
+
+        @app.put("/v1/settings/modules/{module_id}")
+        def put_module_settings(module_id: str, request: Request):
+            module_settings_admin(request)
+            # The closed update envelope carries no authority. Declared value
+            # names may include e.g. api_key, but it must be a credential reference.
+            desired = ModuleSettingsChange.model_validate(body(request, authority=False))
+            return response(module_settings.update(module_id, desired))
 
     if selection is not None:
 

@@ -3,7 +3,7 @@
   "$id": "urn:ear:contracts:records:raw-record",
   "title": "RawRecord（原始数据）",
   "$comment": "DRAFT：按设计文档 v1.1 第 3.2、3.3 节起草，待 ① 负责人与 I 审定。字段只能增加，不能减少或改义。",
-  "description": "原始数据的公共字段（设计文档 3.3）。本约定描述存入 ① 之后的完整记录；写入方提交时不带 version 和 ingested_at，由 ① 填写，其余字段由写入方填写。payload 的具体字段按 data_type 另行约定：② 负责说明各类原始数据，用户反馈由 ⑥ 与 ③④ 约定。原始数据只追加，不修改。",
+  "description": "原始数据的公共字段（设计文档 3.3）。本约定描述存入 ① 之后的完整记录；写入方提交时不带 version 和 ingested_at，由 ① 填写，其余字段由写入方填写。payload 的具体字段按 data_type 另行约定：② 负责说明各类原始数据，用户反馈由 ⑥ 与 ③④ 约定。原始数据只追加，不修改。专用入口 source_evidence 的封装字段由 ① 生成。",
   "type": "object",
   "additionalProperties": true,
   "required": [
@@ -80,9 +80,22 @@
     {"if": {"properties": {"data_type": {"const": "gps_geocode"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/gps_geocode"}}}},
     {"if": {"properties": {"data_type": {"const": "chat_session"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/chat_session"}}}},
     {"if": {"properties": {"data_type": {"const": "chat_message"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/chat_message"}}}},
-    {"if": {"properties": {"data_type": {"const": "chat_attachment"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/chat_attachment"}}}}
+    {"if": {"properties": {"data_type": {"const": "chat_attachment"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/chat_attachment"}}}},
+    {"if": {"properties": {"data_type": {"const": "source_evidence"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/source_evidence"}}}}
   ],
   "$defs": {
+    "source_evidence": {
+      "type": "object",
+      "description": "Storage intake content. Each source revision is a distinct raw record; the raw envelope version remains 1.",
+      "additionalProperties": true,
+      "required": ["source_id", "revision", "kind", "text"],
+      "properties": {
+        "source_id": { "type": "string", "minLength": 1, "maxLength": 512, "pattern": "^(?=[^\\u0000]*\\S)[^\\u0000]+$" },
+        "revision": { "type": "integer", "minimum": 1 },
+        "kind": { "enum": ["text", "context"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 64000, "pattern": "^(?=[^\\u0000]*\\S)[^\\u0000]+$" }
+      }
+    },
     "chat_revision": {
       "type": "integer",
       "minimum": 1,

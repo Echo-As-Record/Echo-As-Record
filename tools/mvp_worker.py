@@ -180,6 +180,7 @@ class Settings(SafeModel):
         le=MAX_ACTIVITY_MIN_DURATION_MINUTES,
     )
     transcript_only: bool = Field(default=False, strict=True)
+    source_evidence: bool = Field(default=False, strict=True)
     transcript_course_sessions: bool = Field(default=False, strict=True)
     transcript_course_reextract: bool = Field(default=False, strict=True)
     transcript_course_reextract_draft_sha256: str | None = Field(default=None, strict=True)
@@ -338,6 +339,10 @@ class Settings(SafeModel):
                 asr_gaps=self.transcript_automatic_timeline_asr_gaps,
                 activity_min_duration_minutes=self.activity_min_duration_minutes,
             )
+        if self.source_evidence and (
+            self.module != "extraction" or self.transcript_only or self.schedule is not None
+        ):
+            raise ValueError("source_evidence_requires_manual_general_extraction")
         if self.transcript_course_sessions and not self.transcript_only:
             raise ValueError("transcript_course_sessions_requires_transcript_only")
         if self.transcript_only:
@@ -741,6 +746,7 @@ class BoundedExtraction(ExtractionService):
             *args,
             activity_min_duration_minutes=config.activity_min_duration_minutes,
             transcript_only=config.transcript_only,
+            source_evidence=config.source_evidence,
             transcript_course_sessions=config.transcript_course_sessions,
             course_blocks=config.transcript_course_sessions,
             course_call_seconds=config.course_call_seconds,

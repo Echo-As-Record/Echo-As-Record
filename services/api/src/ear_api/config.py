@@ -42,7 +42,9 @@ class Settings(BaseModel):
     static_dir: Path | None = Path(__file__).with_name("static")
     execution_journal: Path | None = None
     model_settings_file: Path | None = None
+    module_settings_file: Path | None = None
     execution_action_v2: bool = Field(default=False, strict=True)
+    source_evidence_read: bool = Field(default=False, strict=True)
     chat_evidence_read: bool = Field(default=False, strict=True)
     test_no_auth: bool = Field(default=False, strict=True)
     test_no_auth_role: Literal["user", "admin"] = "user"
@@ -106,6 +108,13 @@ class Settings(BaseModel):
             for role in roles:
                 if sum(b.role == role for b in self.bindings) != 1:
                     raise ValueError("test_no_auth requires exactly one binding per selected role")
+        if self.module_settings_file is not None and (
+            not self.module_settings_file.is_absolute()
+            or ".." in self.module_settings_file.parts
+            or not self.module_settings_file.name
+            or self.module_settings_file in (self.model_settings_file, self.execution_journal)
+        ):
+            raise ValueError("module settings require a separate absolute file path")
         if self.static_dir is not None and not self.static_dir.is_dir():
             raise ValueError("static directory unavailable")
         return self

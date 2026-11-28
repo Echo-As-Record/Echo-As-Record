@@ -30,6 +30,7 @@ from ear_contracts.base import (
     UtcDatetime,
 )
 from ear_contracts.events import TraceFields
+from ear_contracts.source_evidence import SOURCE_EVIDENCE, SourceEvidencePayload
 
 DataKind = Literal["raw_record", "semantic", "rule", "system_record"]
 VersionStatus = Literal["active", "superseded"]
@@ -129,6 +130,8 @@ class NewRawRecord(BaseModel):
         _check_range(self.event_start, self.event_end)
         if self.data_type == "gps_geocode":
             Geocode.model_validate(self.payload)
+        elif self.data_type == SOURCE_EVIDENCE:
+            SourceEvidencePayload.model_validate(self.payload)
         return self
 
 
@@ -152,6 +155,8 @@ class RawRecord(BaseModel):
         _check_range(self.event_start, self.event_end)
         if self.data_type == "gps_geocode":
             Geocode.model_validate(self.payload)
+        elif self.data_type == SOURCE_EVIDENCE:
+            SourceEvidencePayload.model_validate(self.payload)
         return self
 
     @property

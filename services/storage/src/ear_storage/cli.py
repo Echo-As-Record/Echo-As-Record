@@ -45,6 +45,7 @@ def main() -> None:
             "init-identities",
             "bootstrap-core",
             "bootstrap-chat-source",
+            "bootstrap-source-evidence",
             "init-core-identities",
             "snapshot-sweep",
             "migrate",
@@ -63,7 +64,10 @@ def main() -> None:
     parser.add_argument("--health-port", type=int, default=8001)
     parser.add_argument("--output", type=str)
     parser.add_argument("--batch-size", type=int, default=100)
+    parser.add_argument("--source-module", action="append", default=[])
     args = parser.parse_args()
+    if args.source_module and args.command != "bootstrap-source-evidence":
+        parser.error("--source-module requires bootstrap-source-evidence")
     dsn = os.environ.get("EAR_STORAGE_DSN")
     if not dsn:
         parser.error("EAR_STORAGE_DSN is required (no .env or default database is read)")
@@ -77,6 +81,10 @@ def main() -> None:
             from ear_contracts.optional_sources import chat_source_registry
 
             bootstrap(dsn, chat_source_registry())
+        elif args.command == "bootstrap-source-evidence":
+            from ear_storage.source_evidence import bootstrap_source_evidence
+
+            bootstrap_source_evidence(dsn, args.source_module)
         elif args.command == "init-core-identities":
             from pathlib import Path
 
@@ -154,6 +162,7 @@ def main() -> None:
 
             from ear_storage.http import create_app_from_dsn
             from ear_storage.relay import RelayConfig
+            from ear_storage.source_evidence import SourceEvidencePolicy
 
             servers = os.environ.get("EAR_NATS_SERVERS")
             relay_config = (
@@ -172,6 +181,7 @@ def main() -> None:
                         dsn,
                         relay_config=relay_config,
                         model_body_policy=model_body_policy_from_env(os.environ),
+                        source_evidence_policy=SourceEvidencePolicy.from_env(os.environ),
                     )
                 ),
                 host=args.host,
