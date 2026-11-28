@@ -752,7 +752,7 @@ test('model settings: standalone assets and local navigation comply with CSP', (
   assert.match(html, /下次启动/);
   assert.doesNotMatch(html, /<style|\sstyle=|\son\w+=|\b(?:href|src)="https?:/i);
   assert.deepEqual(Array.from(html.matchAll(/<script[^>]*>/gi), m => m[0]),
-    ['<script src="model-settings.js" defer>']);
+    ['<script src="settings.js" defer>', '<script src="model-settings.js" defer>']);
   assert.match(html, /href="model-settings.css"/);
   assert.doesNotMatch(html, /<input[^>]*\sname=/i);
   assert.doesNotMatch(read('model-settings.css'), /@import|url\(/i);

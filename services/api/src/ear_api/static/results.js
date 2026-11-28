@@ -739,6 +739,11 @@
     }
     async function renderRoute(focus = false, weekStep = 0) {
       route = routeOf(win.location.search);
+      const settingsLink = $('settings-link');
+      if (settingsLink) {
+        const back = new URLSearchParams(href(route).split('?')[1]);
+        settingsLink.href = back.size ? '/settings/?' + new URLSearchParams({ return: back.toString() }) : '/settings/';
+      }
       if (!connected) return;
       const stamp = ++routeStamp;
       let prefetched;

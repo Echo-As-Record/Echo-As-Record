@@ -17,3 +17,19 @@ button { cursor: pointer; }
 button:disabled { cursor: default; }
 code { overflow-wrap: anywhere; }
 [hidden] { display: none !important; }
+.settings-shell { display: grid; grid-template-columns: 13rem minmax(0, 1fr); gap: 1.25rem 2rem; max-width: 68rem; }
+.settings-header { grid-column: 1 / -1; padding-bottom: .8rem; border-bottom: 1px solid color-mix(in srgb, currentColor 20%, transparent); }
+.settings-header nav { display: flex; flex-wrap: wrap; gap: 1rem; }
+.settings-header h1 { margin: 0; font-size: 2rem; }
+.eyebrow { margin: .9rem 0 0; font-size: .8rem; letter-spacing: .12em; opacity: .75; }
+.settings-sidebar { padding-right: 1rem; border-right: 1px solid color-mix(in srgb, currentColor 20%, transparent); }
+.settings-sidebar section, .settings-panel h2 { margin-top: 0; }
+.settings-sidebar h2 { font-size: .85rem; opacity: .8; }
+.settings-sidebar ul { margin: .4rem 0; padding: 0; list-style: none; }
+.settings-sidebar a { display: block; border-radius: .45rem; padding: .45rem .65rem; color: inherit; }
+.settings-sidebar [aria-current="page"] { background: color-mix(in srgb, currentColor 10%, transparent); font-weight: 650; }
+.settings-panel { min-width: 0; }
+@media (max-width: 40rem) {
+  .settings-shell { grid-template-columns: minmax(0, 1fr); padding: 1rem; }
+  .settings-sidebar { border-right: 0; padding-right: 0; border-bottom: 1px solid color-mix(in srgb, currentColor 20%, transparent); }
+}

@@ -445,7 +445,7 @@ $$\sum_{i=1}^{n} i$$
   assert.equal(await evaluate('document.querySelector("#list-title").textContent'), '活动与笔记');
   assert.deepEqual(await evaluate('[...document.querySelectorAll(".list-head nav button")].map(x=>x.id)'), ['previous','next']);
   assert.equal(await evaluate('document.querySelector(".list-panel footer a").pathname'), '/workspace/');
-  assert.deepEqual(await evaluate('[...document.querySelectorAll(".icon-rail .rail-icon:not([hidden])")].map(x=>x.id)'), ['sidebar-toggle','results-view','timeline-view']);
+  assert.deepEqual(await evaluate('[...document.querySelectorAll(".icon-rail .rail-icon:not([hidden])")].map(x=>x.id)'), ['sidebar-toggle','results-view','timeline-view','settings-link']);
   assert.deepEqual(await evaluate('[...document.querySelectorAll(".day")].map(x=>x.dataset.date)'),
     ['2026-10-26','2026-10-27','2026-10-28','2026-10-29','2026-10-30','2026-10-31','2026-11-01']);
   assert.equal(await evaluate('document.querySelector(".day[aria-current=date]").dataset.date'), day);
@@ -723,7 +723,8 @@ test('module center browser: optional upload, independent writes, pending status
     frontend: {label: '打开录音上传', path: '/recording-upload/'}});
   let origin, advertised = false, uploadConfigured = false, polls = 0;
   const writes = [], errors = [], external = [];
-  const files = {'/modules/': 'module-center.html', '/modules/module-center.css': 'module-center.css',
+  const files = {'/settings/': 'model-settings.html', '/settings/settings.js': 'settings.js',
+    '/settings/model-settings.js': 'model-settings.js', '/settings/model-settings.css': 'model-settings.css', '/modules/': 'module-center.html', '/modules/module-center.css': 'module-center.css',
     '/modules/module-center.js': 'module-center.js', '/results/results.js': 'results.js', '/results/results.css': 'results.css',
     '/results/katex.min.js': 'katex.min.js', '/workspace/workspace.js': 'workspace.js'};
   const server = http.createServer(async (req, res) => {
@@ -736,7 +737,9 @@ test('module center browser: optional upload, independent writes, pending status
     if (pathname === '/results/') file = results.enabled ? 'results.html' : 'results-disabled.html';
     if (pathname === '/recording-upload/' && !upload.enabled) file = 'module-disabled.html';
     if (file) return send(200, fs.readFileSync(path.join(STATIC, file)), file.endsWith('.html') ? 'text/html; charset=utf-8' : file.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'text/css');
-    if (pathname === '/v1/session') return send(200, {test_no_auth: true, ...(advertised ? {module_center: true} : {})});
+    if (pathname === '/v1/settings/navigation') return send(200, {groups: [{id: 'builtin', label: '内置模块', items: [{id: 'model-gateway', label: '模型网关'}]}]});
+    if (pathname === '/v1/settings/model') return send(200, {model: 'synthetic-model', revision: 1});
+    if (pathname === '/v1/session') return send(200, {test_no_auth: true, test_no_auth_model_settings: true, ...(advertised ? {module_center: true} : {})});
     if (pathname === '/v1/timeline') return send(200, {items: [], next_cursor: null});
     if (req.method === 'GET' && pathname === '/v1/module-center') {
       if (libre.pending && ++polls === 2) libre = {...libre, pending: false, state: 'running'};
@@ -801,6 +804,15 @@ test('module center browser: optional upload, independent writes, pending status
   await go('/results/?date=2026-10-29');
   await until('document.querySelector("#board:not([hidden])") !== null', 'results page should load without capability');
   assert.equal(await evaluate('document.querySelector("#module-center-link").hidden'), true);
+  await evaluate('document.querySelector("#settings-link").click()');
+  await until('location.pathname === "/settings/" && document.querySelector("#settings-nav a[aria-current]")?.textContent === "模型网关"', 'settings gear opens a direct module row');
+  await until('document.querySelector("#saved-model")?.textContent === "synthetic-model"', 'existing model form loads through settings');
+  assert.equal(await evaluate('document.querySelectorAll("#settings-nav a").length'), 1);
+  assert.equal(await evaluate('document.querySelector("#settings-back").getAttribute("href")'), '/results/?date=2026-10-29');
+  assert.equal(await evaluate('document.documentElement.scrollWidth === innerWidth'), true);
+  await evaluate('document.querySelector("#settings-nav a").click()');
+  assert.equal(await evaluate('new URLSearchParams(location.search).get("item")'), 'model-gateway');
+
   advertised = true;
   await go('/results/?date=2026-10-30');
   await until('document.querySelector("#board:not([hidden]) #module-center-link:not([hidden])") !== null', 'capability should reveal entry');

@@ -88,6 +88,17 @@ class _FlatPageFiles(StaticFiles):
         allowed = {f"{self.page}.html", f"{self.page}.js", f"{self.page}.css"}
         if self.page == "results":
             allowed.update({"katex.min.js", "KaTeX-LICENSE.txt"})
+        if self.page == "settings":
+            if path == "settings.html":
+                path = "model-settings.html"
+            allowed = {
+                "model-settings.html",
+                "model-settings.js",
+                "model-settings.css",
+                "settings.js",
+            }
+        if self.page == "model-settings":
+            allowed.add("settings.js")
         if self.page == "plugin-admin":
             path = "index.html" if path == "plugin-admin.html" else path
             allowed = {"index.html", "app.js", "core.js", "styles.css"}
@@ -898,6 +909,25 @@ def create_app(
             desired = ModuleSettingsChange.model_validate(body(request, authority=False))
             return response(module_settings.update(module_id, desired))
 
+    @app.get("/v1/settings/navigation")
+    def settings_navigation(request: Request):
+        params(request, set())
+        if request.scope["ear_api.body"]:
+            raise GatewayError(422, "invalid_input")
+        # Advertise active handlers, never definitions, values or credential references.
+        groups = []
+        if selection is not None:
+            groups.append(
+                {
+                    "id": "builtin",
+                    "label": "内置模块",
+                    "items": [
+                        {"id": "model-gateway", "label": "模型网关"},
+                    ],
+                }
+            )
+        return response({"groups": groups})
+
     if selection is not None:
 
         def model_admin(request: Request) -> Binding:
@@ -968,6 +998,9 @@ def create_app(
             )
         app.mount(
             "/workspace", _FlatPageFiles(settings.static_dir, page="workspace"), name="workspace"
+        )
+        app.mount(
+            "/settings", _FlatPageFiles(settings.static_dir, page="settings"), name="settings"
         )
         app.mount(
             "/model-settings",

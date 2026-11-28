@@ -188,3 +188,44 @@ def test_recording_admission_separate_from_existing_receipts_and_modules(broker,
         again = client.post("/v1/recording-uploads", headers=upload, content=wav())
         assert again.status_code == 200 and again.json()["id"] == receipt
         assert host.operations == 0
+
+
+def test_settings_navigation_only_lists_wired_handlers_and_survives_results_disable(broker):
+    path, host = broker
+    base = dict(test_no_auth=True, test_no_auth_role="admin", module_center_directory=path)
+    route = "/v1/settings/navigation"
+    with TestClient(create_app(_settings(**base)), base_url=ORIGIN) as client:
+        assert client.get(route).json() == {"groups": []}
+        assert client.get("/settings/").status_code == 200
+    config = _settings(
+        **base, model_settings_file=path / "example.json", test_no_auth_model_settings=True
+    )
+    with TestClient(create_app(config), base_url=ORIGIN) as client:
+        assert client.get(route).json() == {
+            "groups": [
+                {
+                    "id": "builtin",
+                    "label": "内置模块",
+                    "items": [{"id": "model-gateway", "label": "模型网关"}],
+                }
+            ]
+        }
+        assert "/settings/" in client.get("/results/").text
+        assert "/settings/" in client.get("/modules/").text
+        assert (
+            client.put(
+                API + "/results",
+                headers={"Origin": ORIGIN},
+                json={
+                    "enabled": False,
+                    "expected_revision": 1,
+                },
+            ).status_code
+            == 200
+        )
+        assert "结果浏览已停用" in client.get("/results/").text
+        assert "模型网关" in client.get("/settings/?item=model-gateway").text
+        assert client.get("/settings/settings.js").status_code == 200
+        assert client.get("/settings/results.js").status_code == 404
+        assert client.get("/model-settings/").status_code == 200
+        assert host.operations == 0
