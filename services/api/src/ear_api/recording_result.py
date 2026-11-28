@@ -50,9 +50,9 @@ def recording_result(
             local = row.payload.get("local_speaker_id")
             text = row.payload.get("text")
             voice = row.payload.get("voiceprint_id")
-            if not isinstance(text, str) or not is_id(local):
+            if not isinstance(text, str) or not isinstance(local, str) or not is_id(local):
                 raise GatewayError(503, "recording_result_unavailable")
-            key = (local, voice if is_id(voice) else "")
+            key = (local, voice if isinstance(voice, str) and is_id(voice) else "")
             if key not in cache:
                 cache[key] = _speaker(reader, audio, *key)
             transcript.append({**_interval(row), "text": text, "speaker": cache[key]})
@@ -97,7 +97,7 @@ def _speaker(reader: Reader, audio: RawRecord, local: str, voice: str) -> dict[s
     ):
         return unknown
     target = relation.payload.get("target_id")
-    if not is_id(target):
+    if not isinstance(target, str) or not is_id(target):
         return unknown
     person = reader.get(target)
     if not (

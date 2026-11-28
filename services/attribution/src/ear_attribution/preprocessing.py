@@ -6,7 +6,7 @@ its deliveries separately; never use it to acknowledge/discard shared deliveries
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Literal
 
 from ear_contracts import DataChanged, RawRecord, Record
 from ear_storage_client import Reader, WriteOp
@@ -14,10 +14,7 @@ from ear_storage_client import Reader, WriteOp
 Lane = Literal["recording", "location"]
 
 
-class RawPlanner(Protocol):
-    def __call__(
-        self, reader: Reader, item: RawRecord, event: DataChanged
-    ) -> Sequence[WriteOp]: ...
+RawPlanner = Callable[[Reader, RawRecord, DataChanged], Sequence[WriteOp] | None]
 
 
 @dataclass(frozen=True, slots=True)
