@@ -550,6 +550,15 @@ class RecordingIntake:
             match = row.fetchone()
             return None if match is None else dict(match)
 
+    def recent_receipts(self) -> list[dict[str, object]]:
+        """Exactly the public audio status fields, newest acceptance first."""
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT id, state, attempts, error FROM jobs WHERE kind='audio' "
+                "ORDER BY seq DESC LIMIT 25"
+            )
+            return [dict(row) for row in rows]
+
     def arm_new_uploads(self) -> None:
         """Trusted operator only: permanently exclude jobs already accepted in this spool.
 

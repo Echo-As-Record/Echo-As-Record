@@ -1,5 +1,5 @@
 'use strict';
-window.EarResultsSettings = function (win, navigate) {
+window.EarResultsSettings = function (win, navigate, navigateBundle) {
   const doc = win.document;
   const $ = id => doc.getElementById(id);
   const nav = $('results-settings-nav');
@@ -30,7 +30,7 @@ window.EarResultsSettings = function (win, navigate) {
     if (id === 'model-gateway' && !model) model = win.EarModelSettings(panels.get(id));
     if (id === 'module-center') {
       if (modules) modules.show();
-      else modules = win.EarModuleCenter(panels.get(id));
+      else modules = win.EarModuleCenter(panels.get(id), navigateBundle);
     }
   }
   async function load() {

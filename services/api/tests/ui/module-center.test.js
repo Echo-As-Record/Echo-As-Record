@@ -194,3 +194,13 @@ test('a pending poll stops on a read failure; manual refresh can recover', async
   assert.match(f.results.state.textContent, /失败/);
   assert.equal(f.results.button.disabled, false);
 });
+
+test('a same-origin-looking arbitrary manifest path is not a frontend destination', async () => {
+  const f = fixture();
+  await f.respond(0, 200, {modules:[{...results,frontend:{label:'invalid',path:'/not-bundled/'}},
+    {...recording,enabled:true,frontend:{label:'invalid',path:'/workspace/',view_id:'recording'}},
+    {...libre,enabled:true,frontend:{label:'invalid',path:'/results/'}}]});
+  assert.equal(f.results.link.hidden, true);
+  assert.equal(f.recording_upload.link.hidden, true);
+  assert.equal(f.librechat.link.hidden, true);
+});

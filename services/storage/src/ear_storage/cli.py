@@ -46,6 +46,7 @@ def main() -> None:
             "bootstrap-core",
             "bootstrap-chat-source",
             "bootstrap-source-evidence",
+            "bootstrap-location-upload",
             "init-core-identities",
             "snapshot-sweep",
             "migrate",
@@ -85,6 +86,10 @@ def main() -> None:
             from ear_storage.source_evidence import bootstrap_source_evidence
 
             bootstrap_source_evidence(dsn, args.source_module)
+        elif args.command == "bootstrap-location-upload":
+            from ear_storage.location_upload import bootstrap_location_upload
+
+            bootstrap_location_upload(dsn)
         elif args.command == "init-core-identities":
             from pathlib import Path
 
@@ -161,6 +166,7 @@ def main() -> None:
             import uvicorn
 
             from ear_storage.http import create_app_from_dsn
+            from ear_storage.location_upload import LocationUploadPolicy
             from ear_storage.relay import RelayConfig
             from ear_storage.source_evidence import SourceEvidencePolicy
 
@@ -182,6 +188,9 @@ def main() -> None:
                         relay_config=relay_config,
                         model_body_policy=model_body_policy_from_env(os.environ),
                         source_evidence_policy=SourceEvidencePolicy.from_env(os.environ),
+                        location_upload_policy=LocationUploadPolicy(
+                            os.environ.get("EAR_LOCATION_UPLOAD_PRINCIPAL_ID") or None
+                        ),
                     )
                 ),
                 host=args.host,

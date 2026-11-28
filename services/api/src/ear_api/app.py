@@ -13,6 +13,7 @@ from urllib.parse import parse_qsl, urlencode
 from ear_adapter.recording_intake import IntakeStorageError, RecordingIntake
 from ear_contracts import RawRecord, SemanticRecord, SystemRecord, is_id
 from ear_contracts.base import UtcDatetime
+from ear_contracts.location_upload import LocationUpload
 from ear_contracts.optional_sources import CHAT_TYPES
 from ear_contracts.source_evidence import SOURCE_EVIDENCE
 from ear_extraction.domain import Interval
@@ -54,6 +55,7 @@ from ear_api.execution_http import (
     recover,
 )
 from ear_api.execution_journal import ExecutionJournal, JournalUnavailable
+from ear_api.location_upload import CONFIRM, LOCATION_UPLOADS, LocationConnection
 from ear_api.model_settings import (
     ModelSelection,
     ModelSettings,
@@ -64,7 +66,7 @@ from ear_api.models import FeedbackInput, load_json_object
 from ear_api.module_center import ModuleCenter, ModuleControl, ModuleId
 from ear_api.module_settings import ModuleSettingsChange, ModuleSettingsStore
 from ear_api.recording_result import recording_result
-from ear_api.recording_upload import accept_recording, recording_status
+from ear_api.recording_upload import accept_recording, recording_list, recording_status
 from ear_api.upstream import GatewayError, Upstream
 
 
@@ -243,6 +245,20 @@ def create_app(
         else None
     )
 
+    location = (
+        LocationConnection(settings, remote)
+        if settings.location_upload_storage_token is not None
+        else None
+    )
+
+    def location_enabled() -> bool:
+        if location is None:
+            return False
+        return center is None or center.policy_enabled("location_upload")
+
+    def recording_enabled() -> bool:
+        return intake is not None and (center is None or center.policy_enabled("recording_upload"))
+
     @app.exception_handler(RequestValidationError)
     async def validation_error(_request, _exc):
         return failure(422, "invalid_input")
@@ -295,8 +311,10 @@ def create_app(
             capabilities["chat_evidence_read"] = True
         if settings.source_evidence_read:
             capabilities["source_evidence_read"] = True
-        if intake is not None and (center is None or center.policy_enabled("recording_upload")):
+        if recording_enabled():
             capabilities["recording_upload"] = True
+        if location_enabled():
+            capabilities["location_upload"] = True
         if center is not None:
             capabilities["module_center"] = True
         return response(capabilities)
@@ -314,7 +332,7 @@ def create_app(
         @app.post(RECORDING_UPLOADS)
         async def upload_recording(request: Request):
             binding = recording_binding(request)
-            if center is not None and not center.policy_enabled("recording_upload"):
+            if not recording_enabled():
                 raise GatewayError(503, "recording_upload_disabled")
 
             def verify_owner() -> None:
@@ -330,6 +348,15 @@ def create_app(
                 {"id": receipt.id, "duplicate": receipt.duplicate, "state": receipt.state},
                 200 if receipt.duplicate else 202,
             )
+
+        @app.get(RECORDING_UPLOADS)
+        def list_recordings(request: Request):
+            binding = recording_binding(request)
+            params(request, set())
+            if request.scope["ear_api.body"]:
+                raise GatewayError(422, "invalid_input")
+            with remote.client(binding):
+                return response(recording_list(intake, enabled=recording_enabled()))
 
         @app.get(RECORDING_UPLOADS + "/{job_id}")
         def get_recording_status(job_id: str, request: Request):
@@ -369,6 +396,59 @@ def create_app(
                             ambient_cursor=cursor if part == "ambient" else None,
                         )
                     )
+
+    def location_binding(request: Request) -> Binding:
+        binding = authenticated(request)
+        params(request, set())
+        if location is not None and binding != settings.location_owner:
+            raise GatewayError(403, "location_owner_required")
+        return binding
+
+    @app.post(LOCATION_UPLOADS + "/preview")
+    def preview_location(request: Request):
+        binding = location_binding(request)
+        if not location_enabled():
+            raise GatewayError(503, "location_upload_disabled")
+        upload = LocationUpload.model_validate(body(request))
+        with remote.client(binding):
+            return response(upload.preview())
+
+    @app.post(LOCATION_UPLOADS)
+    def submit_location(request: Request):
+        binding = location_binding(request)
+        if location is None or not location_enabled():
+            raise GatewayError(503, "location_upload_disabled")
+        if request.headers.getlist(CONFIRM) != ["true"]:
+            raise GatewayError(422, "location_confirmation_required")
+        upload = LocationUpload.model_validate(body(request))
+        with remote.client(binding):
+            # Recheck admission after identity I/O, immediately before sending.
+            if not location_enabled():
+                raise GatewayError(503, "location_upload_disabled")
+            receipt, status = location.submit(upload)
+        return response(receipt, status)
+
+    @app.get(LOCATION_UPLOADS)
+    def list_locations(request: Request):
+        binding = location_binding(request)
+        if request.scope["ear_api.body"]:
+            raise GatewayError(422, "invalid_input")
+        if location is None:
+            return response({"items": [], "enabled": False})
+        with remote.client(binding):
+            enabled = location_enabled()
+            return response({**location.list(), "enabled": enabled})
+
+    @app.get(LOCATION_UPLOADS + "/{upload_id}")
+    def location_detail(upload_id: str, request: Request):
+        binding = location_binding(request)
+        if request.scope["ear_api.body"]:
+            raise GatewayError(422, "invalid_input")
+        valid_id(upload_id)
+        if location is None:
+            raise GatewayError(404, "not_found")
+        with remote.client(binding):
+            return response(location.detail(upload_id))
 
     @app.get("/v1/source-evidence/{record_id}")
     def source_evidence(record_id: str, request: Request):
@@ -900,13 +980,20 @@ def create_app(
             params(request, set())
             if request.scope["ear_api.body"]:
                 raise GatewayError(422, "invalid_input")
-            return response(center.list_modules(recording_configured=intake is not None))
+            return response(
+                center.list_modules(
+                    recording_configured=intake is not None,
+                    location_configured=location is not None,
+                )
+            )
 
         @app.put("/v1/module-center/{module_id}")
         def set_module(module_id: ModuleId, request: Request):
             authenticated(request, admin=True)
             params(request, set())
-            if module_id == "recording_upload" and intake is None:
+            if (module_id == "recording_upload" and intake is None) or (
+                module_id == "location_upload" and location is None
+            ):
                 raise GatewayError(404, "not_found")
             desired = ModuleControl.model_validate(body(request))
             return response(center.set(module_id, desired))
@@ -1022,6 +1109,14 @@ def create_app(
                     disabled_page=static_dir / "module-disabled.html",
                 ),
                 name="recording-upload",
+            )
+        location_page = static_dir / "location-upload.html"
+        if location is not None and location_page.is_file():
+            # Keep the page/receipt viewer reachable when admission is disabled.
+            app.mount(
+                "/location-upload",
+                _FlatPageFiles(static_dir, page="location-upload"),
+                name="location-upload",
             )
         app.mount(
             "/results",

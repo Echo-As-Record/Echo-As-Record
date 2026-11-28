@@ -5,6 +5,8 @@ from dataclasses import dataclass
 
 import pytest
 from ear_api.app import create_app
+from ear_api.module_center import ModuleCenter
+from ear_api.upstream import Upstream
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
@@ -111,6 +113,12 @@ def test_independent_no_bearer_toggles_and_boundary(broker):
         assert client.put(url, headers=ok, json=new | {"enabled": 0}).status_code == 422
         assert client.put(url, headers=ok, json=new | {"expected_revision": 9}).status_code == 409
         assert client.put(API + "/recording_upload", headers=ok, json=new).status_code == 404
+        assert (
+            client.put(
+                API + "/location_upload", headers=ok, json={**new, "enabled": True}
+            ).status_code
+            == 404
+        )
         assert client.put(API + "/legacy_ear", headers=ok, json=new).json()["state"] == "stopped"
         assert client.put(url, headers=ok, json=new).json()["state"] == "stopped"
         assert client.get("/", follow_redirects=False).headers["location"] == "/results/"
@@ -160,7 +168,9 @@ def test_recording_admission_separate_from_existing_receipts_and_modules(broker,
         calls = wire.calls
         modes = {m["id"]: m for m in client.get(API).json()["modules"]}
         assert set(modes) == {"librechat", "results", "legacy_ear", "recording_upload"}
+        assert modes["recording_upload"]["name"] == "录音预处理"
         assert modes["recording_upload"]["frontend"]["path"] == "/recording-upload/"
+        assert modes["recording_upload"]["frontend"]["view_id"] == "recording"
         assert (
             client.put(
                 API + "/recording_upload",
@@ -175,7 +185,13 @@ def test_recording_admission_separate_from_existing_receipts_and_modules(broker,
         blocked = client.post("/v1/recording-uploads", headers=upload, content=b"unread")
         assert blocked.status_code == 503 and blocked.json()["code"] == "recording_upload_disabled"
         assert wire.calls == calls  # no Storage auth/ingest session, staging or second receipt
-        assert client.get(f"/v1/recording-uploads/{receipt}").status_code == 200
+        receipt_status = client.get(f"/v1/recording-uploads/{receipt}")
+        assert receipt_status.status_code == 200
+        assert client.get("/v1/recording-uploads").json() == {
+            "items": [receipt_status.json()],
+            "enabled": False,
+            "processing": False,
+        }
         assert client.get("/workspace/").status_code == client.get("/results/").status_code == 200
         assert {
             m["id"]: m for m in client.get(API).json()["modules"] if m["id"] != "recording_upload"
@@ -259,3 +275,78 @@ def test_settings_navigation_only_lists_wired_handlers_and_survives_results_disa
         assert client.get("/settings/results.js").status_code == 404
         assert client.get("/model-settings/").status_code == 200
         assert host.operations == 0
+
+
+def test_location_policy_is_explicit_and_preserves_owner_receipts(broker):
+    from .test_location_upload import BODY, CONFIG, GPS_ID, PATH, make_wire
+
+    path, host = broker
+    cfg = _settings(
+        **CONFIG, test_no_auth=True, test_no_auth_role="admin", module_center_directory=path
+    )
+    calls = []
+    app = create_app(cfg, upstream=Upstream(cfg, make_wire(calls)))
+    origin = {"Origin": ORIGIN}
+    confirm = origin | {"X-Location-Upload-Confirm": "true"}
+    with TestClient(app, base_url=ORIGIN) as client:
+        before = {item["id"]: item for item in client.get(API).json()["modules"]}
+        assert before["location_upload"]["frontend"]["view_id"] == "location"
+        assert before["location_upload"]["state"] == "stopped"
+        assert before["location_upload"]["enabled"] is False
+        assert "location_upload" not in client.get("/v1/session").json()
+        assert client.post(PATH + "/preview", headers=origin, json=BODY).status_code == 503
+        assert client.post(PATH, headers=confirm, json=BODY).status_code == 503
+        assert calls == []
+        desired = {"enabled": True, "expected_revision": 1}
+        url = API + "/location_upload"
+        assert client.put(url, json=desired).status_code == 403
+        enabled = client.put(url, headers=origin, json=desired)
+        assert enabled.status_code == 200
+        assert enabled.json()["state"] == "unknown"  # admission, not a running process
+        assert enabled.json()["revision"] == 2
+        assert client.put(url, headers=origin, json=desired).status_code == 409
+        assert client.get("/v1/session").json()["location_upload"] is True
+        # Persisted enablement is not configuration and cannot expose a start control.
+        unconfigured = _settings(
+            test_no_auth=True, test_no_auth_role="admin", module_center_directory=path
+        )
+        with TestClient(create_app(unconfigured), base_url=ORIGIN) as other:
+            assert "location_upload" not in {m["id"] for m in other.get(API).json()["modules"]}
+            assert other.put(url, headers=origin, json=desired).status_code == 404
+            assert other.post(PATH, headers=confirm, json=BODY).status_code == 503
+        assert client.post(PATH + "/preview", headers=origin, json=BODY).status_code == 200
+        assert client.post(PATH, headers=origin, json=BODY).status_code == 422
+        assert client.post(PATH, headers=confirm, json=BODY).status_code == 202
+        assert (
+            client.put(
+                url, headers=origin, json={"enabled": False, "expected_revision": 2}
+            ).status_code
+            == 200
+        )
+        assert client.get(PATH).json()["enabled"] is False
+        assert client.get(PATH + "/" + GPS_ID).status_code == 200
+        assert client.post(PATH, headers=confirm, json=BODY).status_code == 503
+        after = {item["id"]: item for item in client.get(API).json()["modules"]}
+        before.pop("location_upload")
+        after.pop("location_upload")
+        assert after == before
+        assert host.operations == 0
+        assert sum(method == "POST" for method, _ in calls) == 1
+
+
+def test_new_center_accepts_old_socket_list_but_hides_unavailable_location(broker, monkeypatch):
+    path, _ = broker
+    real_request = ModuleCenter._request
+
+    def legacy_request(self, payload):
+        reply = real_request(self, payload)
+        return {"modules": [item for item in reply["modules"] if item["id"] != "location_upload"]}
+
+    monkeypatch.setattr(ModuleCenter, "_request", legacy_request)
+    result = ModuleCenter(path).list_modules(recording_configured=True, location_configured=True)
+    assert {m["id"] for m in result["modules"]} == {
+        "librechat",
+        "legacy_ear",
+        "results",
+        "recording_upload",
+    }

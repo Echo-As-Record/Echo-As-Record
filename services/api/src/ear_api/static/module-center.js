@@ -3,16 +3,18 @@
   'use strict';
   if (typeof module === 'object' && module.exports) module.exports = factory;
   else {
-    root.EarModuleCenter = panel => factory(root, panel);
+    root.EarModuleCenter = (panel, navigate) => factory(root, panel, navigate);
     if (root.document.getElementById('module-template')) factory(root);
   }
-})(typeof window !== 'undefined' ? window : globalThis, function boot(win, panel) {
+})(typeof window !== 'undefined' ? window : globalThis, function boot(win, panel, navigate) {
   'use strict';
   const $ = id => panel ? panel.querySelector(`[data-module-center="${id}"]`) : win.document.getElementById(id);
   const status = $('status');
   const refreshButton = $('refresh');
   const endpoint = '/v1/module-center';
   const categories = new Map([['preprocessing', '预处理'], ['application', '应用']]);
+  const bundled = new Map([['location_upload','location'], ['recording_upload','recording']]);
+  const standalone = new Map([['results','/results/'], ['recording_upload','/recording-upload/']]);
   const listElement = $('modules');
   const template = $('module-template');
   const rows = new Map();
@@ -37,7 +39,8 @@
     return validState(value, value?.id) && label(value.name, 80) && label(value.description, 300) &&
       (value.version === null || label(value.version, 40)) &&
       (value.frontend === null || (value.frontend && label(value.frontend.label, 40) &&
-        typeof value.frontend.path === 'string' && /^\/[a-z][a-z0-9-]{0,54}\/$/.test(value.frontend.path)));
+        (value.frontend.path == null || (typeof value.frontend.path === 'string' && /^\/[a-z][a-z0-9-]{0,54}\/$/.test(value.frontend.path))) &&
+        (value.frontend.view_id == null || label(value.frontend.view_id, 55))));
   }
 
   function createRow(id) {
@@ -53,6 +56,11 @@
     el.setAttribute('aria-labelledby', row.title.id);
     row.button.setAttribute('aria-describedby', row.title.id);
     row.button.addEventListener('click', () => void toggle(id, row));
+    if (navigate) row.link.addEventListener('click', event => {
+      if (!row.viewKey || row.link.hidden || event.button !== 0 || event.ctrlKey || event.metaKey ||
+          event.shiftKey || event.altKey || event.defaultPrevented) return;
+      event.preventDefault(); navigate(row.viewKey,null);
+    });
     listElement.append(el);
     rows.set(id, row);
     return row;
@@ -71,9 +79,17 @@
       row.description.textContent = presentation.description;
     }
     const frontend = presentation?.frontend;
-    if (frontend && row.fresh && value?.enabled) {
+    const local = bundled.get(presentation?.id);
+    const knownBundle = local !== undefined && frontend?.view_id === local;
+    const fixed = standalone.get(presentation?.id);
+    row.viewKey = knownBundle && panel ? local : null;
+    // Registry data may identify a packaged view, but never supplies a target URL.
+    // The old fixed link is still available to the standalone recovery page.
+    const href = row.viewKey ? `/results/?view=module&item=${row.viewKey}` :
+      fixed && frontend?.path === fixed && (frontend.view_id == null || knownBundle) ? fixed : null;
+    if (href && row.fresh && (value?.enabled || row.viewKey)) {
       row.link.textContent = frontend.label;
-      row.link.setAttribute('href', frontend.path);
+      row.link.setAttribute('href', href);
       row.link.hidden = false;
     } else {
       row.link.hidden = true;

@@ -15,6 +15,7 @@ from ear_api.module_manifests import BUILTIN_MANIFESTS
 from ear_api.upstream import GatewayError
 
 ModuleId = Literal["librechat", PolicyId]
+_LEGACY_IDS = BUILTIN_MANIFESTS.keys() - {"location_upload"}
 LIMIT = 4096
 TIMEOUT = 5.0
 
@@ -46,20 +47,22 @@ class ModuleStatus(_Closed):
             raise ValueError("wrong manual state")
         if self.id != "legacy_ear" and self.state == "manual":
             raise ValueError("wrong manual state")
+        if self.id == "location_upload" and (
+            self.pending or self.state != ("unknown" if self.enabled else "stopped")
+        ):
+            raise ValueError("wrong location admission state")
         return self
 
 
 class ModuleList(_Closed):
-    modules: list[ModuleStatus] = Field(min_length=4, max_length=4)
+    modules: list[ModuleStatus] = Field(min_length=4, max_length=5)
 
     @model_validator(mode="after")
     def valid_ids(self):
-        if {item.id for item in self.modules} != {
-            "librechat",
-            "results",
-            "legacy_ear",
-            "recording_upload",
-        }:
+        ids = {item.id for item in self.modules}
+        if len(ids) != len(self.modules) or (
+            ids != BUILTIN_MANIFESTS.keys() and ids != _LEGACY_IDS
+        ):
             raise ValueError("wrong modules")
         return self
 
@@ -89,20 +92,24 @@ class ModuleCenter:
             pass
         raise GatewayError(503, "module_center_unavailable")
 
-    def list_modules(self, *, recording_configured: bool) -> dict:
+    def list_modules(
+        self, *, recording_configured: bool, location_configured: bool = False
+    ) -> dict:
         try:
             result = ModuleList.model_validate(self._request({"op": "list"}))
             observed = {item.id: item for item in result.modules}
-            if observed.keys() != BUILTIN_MANIFESTS.keys() or any(
-                observed[id].category != manifest.metadata.category
-                for id, manifest in BUILTIN_MANIFESTS.items()
+            if any(
+                item.category != BUILTIN_MANIFESTS[id].metadata.category
+                for id, item in observed.items()
             ):
                 raise GatewayError(503, "module_center_unavailable")
             return {
                 "modules": [
                     {**observed[id].model_dump(), **manifest.presentation()}
                     for id, manifest in BUILTIN_MANIFESTS.items()
-                    if recording_configured or id != "recording_upload"
+                    if id in observed
+                    and (recording_configured or id != "recording_upload")
+                    and (location_configured or id != "location_upload")
                 ]
             }
         except ValidationError:

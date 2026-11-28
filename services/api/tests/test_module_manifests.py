@@ -39,3 +39,23 @@ def test_only_three_manifest_sections_and_config_is_not_exposed():
         ModuleManifest.model_validate(d)
     with pytest.raises(ValueError, match="duplicate"):
         register_manifests([entry, entry])
+
+
+def test_only_matching_bundled_view_ids_are_projected():
+    with pytest.raises(ValidationError):
+        ModuleFrontend.model_validate({"label": "Example", "view_id": "remote"})
+    with pytest.raises(ValidationError):
+        ModuleFrontend(label="Example")
+    recording = BUILTIN_MANIFESTS["recording_upload"]
+    assert recording.presentation()["frontend"] == {
+        "label": "打开录音上传",
+        "path": "/recording-upload/",
+        "view_id": "recording",
+    }
+    location = BUILTIN_MANIFESTS["location_upload"]
+    assert location.presentation()["frontend"] == {"label": "打开位置上传", "view_id": "location"}
+    with pytest.raises(ValidationError):
+        ModuleManifest.model_validate(
+            recording.model_dump() | {"frontend": {"label": "Example", "view_id": "location"}}
+        )
+    assert "view_id" not in BUILTIN_MANIFESTS["results"].presentation()["frontend"]

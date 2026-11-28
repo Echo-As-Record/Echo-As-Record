@@ -41,6 +41,7 @@ from ear_storage.auth import AuthenticationError
 from ear_storage.consumer_broker import ConsumerUnavailable
 from ear_storage.consumers import ConsumerPolicy
 from ear_storage.health import HealthProbe
+from ear_storage.location_upload import LocationUploadConflict, LocationUploadPolicy
 from ear_storage.relay import RelayConfig
 from ear_storage.schema import ProjectionLimit, SchemaMismatch
 from ear_storage.service import StorageService
@@ -306,6 +307,33 @@ def create_app(
             return failure(409, "evidence_revision_conflict", "source evidence revision conflicts")
         return json_response(receipt, 201 if receipt["outcome"] == "written" else 200)
 
+    @app.post("/v1/location-intake")
+    def submit_location(request: Request):
+        if request.scope["query_string"] or request.headers.getlist("content-type") != [
+            "application/json"
+        ]:
+            raise InvalidRequest("invalid location intake request")
+        client = service.client(bearer_token(request))
+        try:
+            receipt, created = client.submit_location_upload(request.scope["ear.body"])
+        except LocationUploadConflict:
+            return failure(409, "location_upload_conflict", "location intake conflict")
+        return json_response(receipt, 201 if created else 200)
+
+    @app.get("/v1/location-intake")
+    @app.get("/v1/location-intake/{identifier}")
+    def read_locations(request: Request, identifier: str | None = None):
+        if request.scope["query_string"] or request.scope["ear.body"]:
+            raise InvalidRequest("invalid location intake request")
+        client = service.client(bearer_token(request))
+        try:
+            result = client.read_location_uploads(identifier)
+        except LocationUploadConflict:
+            return failure(503, "unavailable", "location receipt could not be verified")
+        return (
+            json_response(result) if result is not None else failure(404, "not_found", "not found")
+        )
+
     @app.post("/v1/batches")
     def batches(request: Request):
         _token, client, _module = authenticated(request)
@@ -402,6 +430,7 @@ def create_app_from_dsn(
     consumer_policy: ConsumerPolicy | None = None,
     model_body_policy: ModelBodyPolicy | None = None,
     source_evidence_policy: SourceEvidencePolicy | None = None,
+    location_upload_policy: LocationUploadPolicy | None = None,
     **kwargs: Any,
 ) -> FastAPI:
     """Deployment-only composition; never reads .env or exposes configuration."""
@@ -422,6 +451,7 @@ def create_app_from_dsn(
                         consumer_policy=consumer_policy,
                         model_body_policy=model_body_policy,
                         source_evidence_policy=source_evidence_policy,
+                        location_upload_policy=location_upload_policy,
                     )
             return getattr(self.instance, name)
 

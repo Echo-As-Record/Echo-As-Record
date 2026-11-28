@@ -23,10 +23,21 @@ class ModuleMetadata(_ManifestModel):
     version: str | None = Field(default=None, min_length=1, max_length=40)
 
 
+_BUNDLED_VIEWS = {"location_upload": "location", "recording_upload": "recording"}
+
+
 class ModuleFrontend(_ManifestModel):
     label: str = Field(min_length=1, max_length=40)
     # One already hosted root-relative page. No scheme, query, fragment or traversal.
-    path: str = Field(pattern=r"^/[a-z][a-z0-9-]{0,54}/$")
+    path: str | None = Field(default=None, pattern=r"^/[a-z][a-z0-9-]{0,54}/$")
+    # Selects a packaged view, never a route or a source of code.
+    view_id: Literal["location", "recording"] | None = None
+
+    @model_validator(mode="after")
+    def check_target(self):
+        if self.path is None and self.view_id is None:
+            raise ValueError("missing frontend target")
+        return self
 
 
 class ModuleManifest(_ManifestModel):
@@ -37,6 +48,12 @@ class ModuleManifest(_ManifestModel):
     @model_validator(mode="after")
     def check_config(self):
         validate_fields(self.config)
+        if (
+            self.frontend is not None
+            and self.frontend.view_id is not None
+            and _BUNDLED_VIEWS.get(self.metadata.id) != self.frontend.view_id
+        ):
+            raise ValueError("unexpected bundled frontend")
         return self
 
     def presentation(self) -> dict:
@@ -45,7 +62,7 @@ class ModuleManifest(_ManifestModel):
             "name": self.metadata.name,
             "description": self.metadata.description,
             "version": self.metadata.version,
-            "frontend": self.frontend.model_dump() if self.frontend is not None else None,
+            "frontend": self.frontend.model_dump(exclude_none=True) if self.frontend else None,
         }
 
 
@@ -71,11 +88,22 @@ BUILTIN_MANIFESTS = register_manifests(
         ModuleManifest(
             metadata=ModuleMetadata(
                 id="recording_upload",
-                name="网页录音上传",
+                name="录音预处理",
                 category="preprocessing",
-                description="仅接收网页上传的录音，不进行转写。",
+                description="当前仅接收录音；在此启用上传不会启动转写或处理旧录音。",
             ),
-            frontend=ModuleFrontend(label="打开录音上传", path="/recording-upload/"),
+            frontend=ModuleFrontend(
+                label="打开录音上传", path="/recording-upload/", view_id="recording"
+            ),
+        ),
+        ModuleManifest(
+            metadata=ModuleMetadata(
+                id="location_upload",
+                name="位置信息预处理",
+                category="preprocessing",
+                description="接收确认上传的 GPS 点；不会启动录音处理或补处理历史。",
+            ),
+            frontend=ModuleFrontend(label="打开位置上传", view_id="location"),
         ),
         ModuleManifest(
             metadata=ModuleMetadata(

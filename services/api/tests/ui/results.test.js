@@ -80,3 +80,51 @@ test('source streams merge in true timestamp order within a millisecond', () => 
   assert.deepEqual([second, first].sort(results.chronological), [first, second]);
   assert.equal(results.chronological({start:b+'Z', id:'z'}, {start:b+'.000000Z', id:'a'}) > 0, true);
 });
+
+test('bundled views require an exact unique module/view pair and ignore registry URLs', () => {
+  const gps = {id:'location_upload', enabled:false, frontend:{view_id:'location',path:'//untrusted.invalid/gps.js'}};
+  const audio = {id:'recording_upload', frontend:{view_id:'recording',script:'//untrusted.invalid/audio.js'}};
+  const unknown = {id:'mystery', frontend:{view_id:'location'}};
+  assert.deepEqual([...results.bundledViews({modules:[gps,audio,unknown]})],['location','recording']);
+  assert.deepEqual([...results.bundledViews({modules:[gps,{...gps},unknown,{...audio,frontend:{view_id:'location'}}]})],[]);
+  assert.throws(() => results.bundledViews({modules:'location'}));
+  assert.equal(results.moduleHref('location',id), '/results/?view=module&item=location&receipt=' + id);
+  assert.equal(results.moduleHref('recording','https://untrusted.invalid'), '/results/?view=module&item=recording');
+  assert.equal(results.moduleHref('__proto__'), '/results/');
+});
+
+test('module deep links reject unknown or duplicate keys and malformed receipt IDs', () => {
+  assert.equal(results.moduleRoute('?view=timeline'),null);
+  assert.deepEqual(results.moduleRoute('?view=module&item=location&receipt='+id),
+    {key:'location',receipt:id,invalidReceipt:false});
+  for (const q of ['view=module&item=unknown','view=settings&view=module&item=location','view=module&item=location&item=recording']) {
+    assert.equal(results.moduleRoute('?'+q).key,null);
+  }
+  assert.equal(results.moduleRoute('?view=module&item=recording&receipt=../../result').invalidReceipt,true);
+  assert.equal(results.moduleRoute('?view=module&item=recording&receipt='+id+'&receipt='+id).invalidReceipt,true);
+});
+
+test('audio uses raw supported bytes and explicit time zone; queued jobs make no running claim in receive-only mode', () => {
+  const file = {name:'test.M4A',size:10};
+  assert.deepEqual(results.audioUpload(file,'2025-01-02T12:34','+05:30'),
+    {body:file,headers:{'Content-Type':'audio/mp4','X-Recording-Started-At':'2025-01-02T12:34:00+05:30'}});
+  assert.equal(results.audioUpload({...file,name:'test.mp3'},'2026-01-02T12:34','+05:30'),null);
+  assert.equal(results.audioUpload(file,'2025-01-02T12:34','-00:00'),null);
+  assert.equal(results.audioUpload(file,'2025-01-02T12:34Z','+05:30'),null);
+  assert.equal(results.audioUpload(file,'2025-02-31T12:34','+05:30'),null);
+  for (const phase of ['queued','processing','committing']) assert.match(results.audioState(phase,false),/仅收件/);
+  assert.match(results.audioState('processing',undefined),/尚未确认/);
+  assert.match(results.audioState('processing',true),/任务报告正在处理/);
+  assert.ok(!results.audioState('succeeded',false).includes('已确认入库'));
+});
+
+test('GPS preview/detail validate bounded server projections and allow explicitly selected historical points', () => {
+  const point = {sampled_at:'1997-07-18T12:30:00.000001Z',latitude:90,longitude:-180};
+  assert.ok(results.validPoints({point_count:1,points:[point]},false));
+  assert.ok(results.validPoints({point_count:1,points:[{...point,sampled_at:'0099-07-18T12:30:00Z'}]},false));
+  assert.ok(!results.validPoints({point_count:1,points:[{...point,sampled_at:'2025-02-31T12:30:00Z'}]},false));
+  assert.ok(results.validPoints({point_count:1,points:[{...point,place_label:null}]},true));
+  assert.ok(!results.validPoints({point_count:1,points:[point]},true));
+  assert.ok(!results.validPoints({point_count:1,points:[{...point,latitude:91}]},false));
+  assert.ok(!results.validPoints({point_count:2,points:[point]},false));
+});

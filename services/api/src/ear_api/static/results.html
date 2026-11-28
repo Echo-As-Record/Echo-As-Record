@@ -16,9 +16,9 @@
   <script src="/results/results.js" defer></script>
 </head>
 <body>
-  <a href="#main" class="skip">跳到活动与笔记</a>
+  <a href="#main" class="skip">跳到主内容</a>
   <main id="main" tabindex="-1">
-    <h1 class="sr-only">活动与笔记</h1>
+    <h1 class="sr-only">Ear 结果浏览</h1>
     <section id="connection" class="connection" aria-label="连接 Ear">
       <p id="connection-status" role="status">正在连接 Ear…</p>
       <form id="connect-form" hidden autocomplete="off">
@@ -43,6 +43,16 @@
         <a id="timeline-view" class="rail-icon" href="/results/?view=timeline" aria-controls="week-sidebar" aria-label="时间线" title="时间线">
           <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
             <path d="M6 7.5v9m6-10h8m-8 5.5h6m-6 5.5h8"/><circle cx="6" cy="5.5" r="2"/><circle cx="6" cy="18.5" r="2"/>
+          </svg>
+        </a>
+        <a id="location-view" class="rail-icon" href="/results/?view=module&amp;item=location" aria-controls="week-sidebar" aria-label="位置上传" title="位置上传" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.8"/>
+          </svg>
+        </a>
+        <a id="recording-view" class="rail-icon" href="/results/?view=module&amp;item=recording" aria-controls="week-sidebar" aria-label="录音上传" title="录音上传" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-3 0h6"/>
           </svg>
         </a>
         <a id="settings-link" class="rail-icon" href="/results/?view=settings" aria-controls="week-sidebar" aria-label="设置" title="设置">
@@ -76,19 +86,67 @@
             <nav id="results-settings-nav" class="settings-items" aria-label="设置项目"></nav>
             <p id="results-settings-nav-status" class="settings-nav-status subtle" role="status">正在读取可用设置…</p>
           </section>
+          <section id="results-module-sidebar" hidden aria-labelledby="results-module-list-heading">
+            <div class="list-head module-list-head">
+              <h2 id="results-module-list-heading">上传记录</h2>
+              <a id="module-upload-view">新上传</a>
+              <button id="module-refresh" type="button">刷新记录</button>
+            </div>
+            <p id="module-list-status" class="settings-nav-status subtle" role="status"></p>
+            <ul id="module-receipts" class="module-receipts" aria-label="上传记录"></ul>
+          </section>
           <footer class="list-footer" id="results-list-footer">
             <a href="/workspace/">高级查看 <span aria-hidden="true">↗</span></a>
-            <a id="recording-upload-link" href="/recording-upload/" hidden>上传录音 <span aria-hidden="true">↗</span></a>
+            <a id="recording-upload-link" href="/recording-upload/" hidden>独立录音上传 <span aria-hidden="true">↗</span></a>
           </footer>
         </aside>
       </div>
-      <section id="reader-pane" class="reader-pane" aria-label="活动阅读区">
+      <section id="reader-pane" class="reader-pane" aria-label="结果与模块内容">
         <div id="reader" class="reader" role="region" aria-labelledby="reading-date" tabindex="0">
           <div class="feed" id="results-feed">
             <h2 id="reading-date" class="reading-date"></h2>
             <div id="day-coverage" class="day-coverage"></div>
             <div id="day-content"></div>
           </div>
+          <section id="results-module-content" class="settings-content" aria-labelledby="results-module-heading" hidden>
+            <h2 id="results-module-heading">上传</h2>
+            <p id="module-receipt-notice" class="subtle" role="status"></p>
+            <p id="module-status" class="subtle" role="status"></p>
+            <div id="module-upload-panel" hidden>
+              <form id="module-gps-form" method="post" autocomplete="off" hidden>
+                <fieldset id="module-gps-fields">
+                  <legend>选择 GPS JSON 文件</legend>
+                  <p id="module-gps-help">可手动选取历史采样点。每个文件包含 1–128 个点（最多 64 KiB），不扫描或自动导入历史记录。预览会把所选文件发给 Ear 校验，但不保存。</p>
+                  <details><summary>查看 JSON 格式示例</summary>
+                    <pre><code>{"points":[{"sampled_at":"2026-01-01T12:00:00Z","latitude":0,"longitude":0}]}</code></pre>
+                  </details>
+                  <label for="module-gps-file">GPS 文件（.json，时间须明确包含时区）</label>
+                  <input id="module-gps-file" type="file" accept=".json,application/json" aria-describedby="module-gps-help" required>
+                  <button type="submit">校验并预览</button>
+                </fieldset>
+              </form>
+              <section id="module-gps-preview" class="module-preview" aria-labelledby="module-gps-preview-heading" hidden>
+                <h3 id="module-gps-preview-heading">GPS 预览（尚未保存）</h3>
+                <div id="module-gps-points"></div>
+                <label class="module-check"><input id="module-gps-confirm" type="checkbox"> 我已核对并选择上传此批 GPS 点</label>
+                <button id="module-gps-submit" type="button" disabled>确认上传 GPS</button>
+              </section>
+              <form id="module-audio-form" method="post" autocomplete="off" hidden>
+                <fieldset id="module-audio-fields">
+                  <legend>上传一段录音</legend>
+                  <p>提供录音的实际开始时间与 UTC 偏移。此入口不接收 GPS，不会自动提交旧录音。</p>
+                  <label for="module-audio-file">录音文件（WAV 或 M4A）</label>
+                  <input id="module-audio-file" type="file" accept=".wav,.m4a,audio/wav,audio/mp4" required>
+                  <label for="module-audio-start">录音开始时间（当地时间）</label>
+                  <input id="module-audio-start" type="datetime-local" step="1" required>
+                  <label for="module-audio-offset">当地时间的 UTC 偏移（例如 +08:00）</label>
+                  <input id="module-audio-offset" type="text" placeholder="+08:00" maxlength="6" required spellcheck="false">
+                  <button type="submit">上传录音</button>
+                </fieldset>
+              </form>
+            </div>
+            <div id="module-detail" hidden></div>
+          </section>
           <section id="results-settings-content" class="settings-content" aria-labelledby="results-settings-heading" hidden>
             <h2 id="results-settings-heading">设置</h2>
             <p id="results-settings-empty" class="subtle" hidden>此部署暂未开放可在此处修改的设置。</p>

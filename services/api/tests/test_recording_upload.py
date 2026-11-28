@@ -169,6 +169,7 @@ def test_only_configured_owner_can_access_shared_audio_status(tmp_path):
         other = {"Authorization": "Bearer " + SECOND["token"]}
         for auth, expected in (({}, 401), (other, 403), ({"Cookie": "token=" + USER}, 401)):
             assert client.get(status, headers=auth).status_code == expected
+            assert client.get(ROUTE, headers=auth).status_code == expected
             post_headers = {k: v for k, v in UPLOAD.items() if k != "Authorization"} | auth
             assert client.post(ROUTE, headers=post_headers, content=wav()).status_code == expected
         assert wire.calls == 0
@@ -176,6 +177,7 @@ def test_only_configured_owner_can_access_shared_audio_status(tmp_path):
         assert client.get(ROUTE + "/" + context.id, headers=headers()).status_code == 404
         wire.revoke = True
         assert client.get(status, headers=headers()).status_code == 401
+        assert client.get(ROUTE, headers=headers()).status_code == 401
         assert client.post(ROUTE, headers=UPLOAD, content=wav()).status_code == 401
 
 
@@ -256,6 +258,7 @@ def test_page_assets_opt_in_and_ordinary_json_limit(api):
         assert disabled.get("/v1/session").json() == {"test_no_auth": False}
         assert disabled.get(PAGE).status_code == 404
         assert disabled.post(ROUTE, headers=UPLOAD, content=b"audio").status_code == 404
+        assert disabled.get(ROUTE, headers=headers()).status_code == 404
         assert disabled.get(ROUTE + "/" + new_id(), headers=headers()).status_code == 404
 
 
@@ -419,3 +422,48 @@ def test_unprocessed_recording_has_no_result_and_owner_boundary_applies(api):
     assert client.get(route + "?cursor=unused", headers=headers()).status_code == 422
     assert wire.calls == 3
     assert intake.published_audio_ref_id(job_id) is None
+
+
+def test_audio_list_bounded_owner_projection_and_receive_only(api):
+    client, wire, root = api
+    intake = RecordingIntake(root)
+    ids = [
+        intake.accept(
+            io.BytesIO(wav() + bytes([i])),
+            source="web",
+            source_id=None,
+            started_at=TIME,
+            media_type="audio/wav",
+        ).id
+        for i in range(27)
+    ]
+    intake.accept(
+        io.BytesIO(gzip.compress(b"{}\n")),
+        source="phone",
+        source_id="context-private",
+        started_at=TIME,
+        media_type="application/gzip",
+        kind="context",
+    )
+    for h in ({"Host": "elsewhere.invalid"}, {"Origin": "null"}, {"Sec-Fetch-Site": "same-site"}):
+        assert client.get(ROUTE, headers=headers() | h).status_code == 403
+    assert client.get(ROUTE + "?limit=25", headers=headers()).status_code == 422
+    assert client.request("GET", ROUTE, headers=headers(), content=b"{}").status_code == 422
+    assert wire.calls == 0
+    expected = {
+        "items": [
+            {"id": id, "state": "queued", "attempts": 0, "error": None}
+            for id in reversed(ids[-25:])
+        ],
+        "enabled": True,
+        "processing": False,
+    }
+    response = client.get(ROUTE, headers=headers())
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == expected
+    assert not (root / "worker.lock").exists()
+    intake.arm_new_uploads()
+    assert client.get(ROUTE, headers=headers()).json() == expected
+    with intake.worker() as worker:
+        assert worker.claim() is None  # the listing neither arms nor resumes earlier uploads
+        assert client.get(ROUTE, headers=headers()).json() == expected

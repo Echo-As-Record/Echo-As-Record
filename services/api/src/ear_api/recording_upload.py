@@ -126,6 +126,17 @@ def _accept(intake: RecordingIntake, staged: BinaryIO, start: str, media: str) -
     return intake.accept(staged, source="web", source_id=None, started_at=start, media_type=media)
 
 
+def recording_list(intake: RecordingIntake, *, enabled: bool) -> dict[str, object]:
+    try:
+        items = intake.recent_receipts()
+    except IntakeStorageError:
+        raise GatewayError(503, "recording_intake_unavailable") from None
+    # An armed cutover is necessary but not sufficient: the API has no verified
+    # worker readiness signal. Persisted jobs or the presence of a lock file do
+    # not prove a worker is available, and this GET never starts or probes one.
+    return {"items": items, "enabled": enabled, "processing": False}
+
+
 def recording_status(intake: RecordingIntake, job_id: str) -> dict[str, object]:
     if not is_id(job_id):
         raise GatewayError(422, "invalid_input")
