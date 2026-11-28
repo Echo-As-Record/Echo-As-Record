@@ -80,6 +80,7 @@ def api(tmp_path: Path) -> Iterator[tuple[TestClient, Wire, Path]]:
 
 def test_raw_wav_durable_duplicate_conflict_and_worker_states(api):
     client, wire, root = api
+    RecordingIntake(root).arm_new_uploads()
     data = wav()  # deliberately exceeds the ordinary JSON cap
     accepted = client.post(ROUTE, headers=UPLOAD, content=data)
     assert accepted.status_code == 202
@@ -133,6 +134,7 @@ def test_upload_stages_on_private_spool_without_system_tmp(api, monkeypatch):
 
 def test_compatible_m4a_and_invalid_container(api):
     client, _, root = api
+    RecordingIntake(root).arm_new_uploads()
     m4a = b"\0\0\0\x10ftypM4A \0\0\0\0\0\0\0\x08mdat"
     accepted = client.post(ROUTE, headers={**UPLOAD, "Content-Type": "audio/x-m4a"}, content=m4a)
     assert accepted.status_code == 202
@@ -397,3 +399,23 @@ def test_root_path_does_not_bypass_origin_or_upload_admission(tmp_path):
         send_upload(app, [*h, ("Origin", ORIGIN)], messages, root_path="/prefix")
     )
     assert (status, receipt["state"], reads, wire.calls) == (202, "queued", 1, 2)
+
+
+def test_unprocessed_recording_has_no_result_and_owner_boundary_applies(api):
+    client, wire, root = api
+    intake = RecordingIntake(root)
+    posted = client.post(ROUTE, headers=UPLOAD, content=wav())
+    assert posted.status_code == 202
+    job_id = posted.json()["id"]
+    route = ROUTE + "/" + job_id + "/result"
+    assert client.get(route).status_code == 401
+    assert client.get(route, headers=headers(admin=True)).status_code == 403
+    assert (
+        client.get(route, headers=headers() | {"Origin": "https://elsewhere.invalid"}).status_code
+        == 403
+    )
+    assert client.get(route, headers=headers()).status_code == 404
+    assert client.get(route + "?part=location", headers=headers()).status_code == 422
+    assert client.get(route + "?cursor=unused", headers=headers()).status_code == 422
+    assert wire.calls == 3
+    assert intake.published_audio_ref_id(job_id) is None

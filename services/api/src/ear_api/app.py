@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import parse_qsl, urlencode
 
-from ear_adapter.recording_intake import RecordingIntake
+from ear_adapter.recording_intake import IntakeStorageError, RecordingIntake
 from ear_contracts import RawRecord, SemanticRecord, SystemRecord, is_id
 from ear_contracts.base import UtcDatetime
 from ear_contracts.optional_sources import CHAT_TYPES
@@ -63,6 +63,7 @@ from ear_api.model_settings import (
 from ear_api.models import FeedbackInput, load_json_object
 from ear_api.module_center import ModuleCenter, ModuleControl, ModuleId
 from ear_api.module_settings import ModuleSettingsChange, ModuleSettingsStore
+from ear_api.recording_result import recording_result
 from ear_api.recording_upload import accept_recording, recording_status
 from ear_api.upstream import GatewayError, Upstream
 
@@ -338,6 +339,36 @@ def create_app(
             valid_id(job_id)
             with remote.client(binding):
                 return response(recording_status(intake, job_id))
+
+        @app.get(RECORDING_UPLOADS + "/{job_id}/result")
+        def get_recording_result(job_id: str, request: Request):
+            binding = recording_binding(request)
+            valid_id(job_id)
+            values = params(request, {"part", "limit", "cursor"})
+            part = values.get("part", "all")
+            limit, cursor = pagination({"limit": "32", **values})
+            if part not in {"all", "transcript", "ambient"} or (part == "all" and cursor):
+                raise GatewayError(422, "invalid_input")
+            if request.scope["ear_api.body"]:
+                raise GatewayError(422, "invalid_input")
+            with remote.client(binding) as client:
+                try:
+                    audio_id = intake.published_audio_ref_id(job_id)
+                except IntakeStorageError:
+                    raise GatewayError(503, "recording_intake_unavailable") from None
+                if audio_id is None:
+                    raise GatewayError(404, "not_found")
+                with client.snapshot() as reader:
+                    return response(
+                        recording_result(
+                            reader,
+                            audio_id,
+                            limit=limit,
+                            part=part,
+                            transcript_cursor=cursor if part == "transcript" else None,
+                            ambient_cursor=cursor if part == "ambient" else None,
+                        )
+                    )
 
     @app.get("/v1/source-evidence/{record_id}")
     def source_evidence(record_id: str, request: Request):
