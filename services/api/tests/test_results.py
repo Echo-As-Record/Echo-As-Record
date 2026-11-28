@@ -28,6 +28,8 @@ def test_results_home_and_same_origin_assets(evidence_http):
         "/results/results.css",
         "/workspace/workspace.js",
         "/results/katex.min.js",
+        "/model-settings/model-settings.js",
+        "/results/results-settings.js",
         "/results/results.js",
     ]
     for url in assets.urls:

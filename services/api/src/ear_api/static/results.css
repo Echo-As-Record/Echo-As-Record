@@ -185,3 +185,20 @@ button:not(:disabled):hover{background:var(--hover)}
 @media(prefers-reduced-motion:reduce){
   .board,.sidebar-slot,.sidebar-collapsed .sidebar-slot,.list-panel{transition:none}
 }
+.settings-items { padding: .65rem; }
+.settings-items section + section { margin-top: 1rem; }
+.settings-items h3 { margin: .1rem .45rem .4rem; color: var(--muted); font-size: .8rem; font-weight: 650; }
+.settings-items ul { display: grid; gap: .4rem; margin: 0; padding: 0; list-style: none; }
+.settings-items a[aria-current="page"] { border-color: var(--selected-line); background: var(--selected); }
+.settings-nav-status { margin: .65rem 1rem; }
+.settings-content { max-width: 55rem; margin-inline: auto; padding: clamp(1rem, 4vw, 2.5rem); }
+.settings-content > h2 { margin: 0 0 1rem; font-size: 1.3rem; }
+.settings-content .settings-panel { padding: 1rem; background: var(--sidebar); border: 1px solid var(--line); border-radius: var(--radius); }
+.settings-content h2 { overflow-wrap: anywhere; }
+.settings-content .settings-panel h2 { margin: 0; font-size: 1.1rem; }
+.settings-content .settings-panel p { color: var(--muted); }
+.settings-content code { background: var(--code); padding: .1rem .26rem; border-radius: 4px; }
+.settings-content label { display: block; margin-bottom: .28rem; font-weight: 650; }
+.settings-content :is(input,button) { max-width: 100%; margin: 0 .35rem .45rem 0; }
+.settings-content input { width: 22rem; }
+.settings-content button { color: var(--accent); }

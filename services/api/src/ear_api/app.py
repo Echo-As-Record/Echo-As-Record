@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import parse_qsl, urlencode
 
 from ear_adapter.recording_intake import RecordingIntake
 from ear_contracts import RawRecord, SemanticRecord, SystemRecord, is_id
@@ -87,7 +88,7 @@ class _FlatPageFiles(StaticFiles):
             path = f"{self.page}.html"
         allowed = {f"{self.page}.html", f"{self.page}.js", f"{self.page}.css"}
         if self.page == "results":
-            allowed.update({"katex.min.js", "KaTeX-LICENSE.txt"})
+            allowed.update({"katex.min.js", "KaTeX-LICENSE.txt", "results-settings.js"})
         if self.page == "settings":
             if path == "settings.html":
                 path = "model-settings.html"
@@ -961,7 +962,8 @@ def create_app(
             except ModelSettingsUnavailable:
                 raise GatewayError(503, "model_settings_unavailable") from None
 
-    if settings.static_dir is not None:
+    static_dir = settings.static_dir
+    if static_dir is not None:
 
         @app.get("/", include_in_schema=False)
         def results_home() -> Response:
@@ -974,37 +976,54 @@ def create_app(
                     Path(__file__).with_name("recording_page"),
                     page="recording-upload",
                     center=center,
-                    disabled_page=settings.static_dir / "module-disabled.html",
+                    disabled_page=static_dir / "module-disabled.html",
                 ),
                 name="recording-upload",
             )
         app.mount(
             "/results",
-            _FlatPageFiles(settings.static_dir, page="results", center=center),
+            _FlatPageFiles(static_dir, page="results", center=center),
             name="results",
         )
         if center is None:
-            app.mount(
-                "/plugins", StaticFiles(directory=settings.static_dir, html=True), name="plugins"
-            )
+            app.mount("/plugins", StaticFiles(directory=static_dir, html=True), name="plugins")
         else:
-            app.mount(
-                "/plugins", _FlatPageFiles(settings.static_dir, page="plugin-admin"), name="plugins"
-            )
+            app.mount("/plugins", _FlatPageFiles(static_dir, page="plugin-admin"), name="plugins")
             app.mount(
                 "/modules",
-                _FlatPageFiles(settings.static_dir, page="module-center"),
+                _FlatPageFiles(static_dir, page="module-center"),
                 name="modules",
             )
-        app.mount(
-            "/workspace", _FlatPageFiles(settings.static_dir, page="workspace"), name="workspace"
-        )
-        app.mount(
-            "/settings", _FlatPageFiles(settings.static_dir, page="settings"), name="settings"
-        )
+        app.mount("/workspace", _FlatPageFiles(static_dir, page="workspace"), name="workspace")
+
+        @app.get("/settings/", include_in_schema=False)
+        @app.get("/model-settings/", include_in_schema=False)
+        def settings_home(request: Request) -> Response:
+            # Keep the legacy recovery view reachable when results are disabled.
+            if center is not None and not center.policy_enabled("results"):
+                return FileResponse(static_dir / "model-settings.html")
+            query = {"view": "settings"}
+            previous = request.query_params.get("return", "")
+            if len(previous) <= 512:
+                try:
+                    old = dict(parse_qsl(previous, max_num_fields=12))
+                except ValueError:
+                    old = {}
+                for key in ("date", "week", "activity", "version", "source"):
+                    value = old.get(key, "")
+                    if value and len(value) <= 80:
+                        query[key] = value
+                if old.get("view") == "timeline":
+                    query["from"] = "timeline"
+            item = request.query_params.get("item")
+            if item == "model-gateway":
+                query["item"] = item
+            return RedirectResponse("/results/?" + urlencode(query), status_code=307)
+
+        app.mount("/settings", _FlatPageFiles(static_dir, page="settings"), name="settings")
         app.mount(
             "/model-settings",
-            _FlatPageFiles(settings.static_dir, page="model-settings"),
+            _FlatPageFiles(static_dir, page="model-settings"),
             name="model-settings",
         )
     return app

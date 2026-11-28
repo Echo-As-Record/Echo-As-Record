@@ -126,6 +126,31 @@
     const reducedMotion = win.matchMedia('(prefers-reduced-motion: reduce)');
     let weekSlide = null, weekCoverageRequest = null;
     let wideSidebar = true, narrowSidebar = false;
+    let inSettings = false, lastSettingsReturn = null;
+    const settingsLink = $('settings-link');
+    const isSettings = () => new URLSearchParams(win.location.search).get('view') === 'settings';
+    function settingsHref(query, item = null) {
+      const q = new URLSearchParams(query);
+      if (q.get('view') === 'timeline') q.set('from', 'timeline');
+      q.set('view', 'settings'); q.delete('item'); q.delete('source');
+      const src = new URLSearchParams(query).get('source');
+      if (EVENT_FILTERS.includes(src) && src !== 'all') q.set('source', src);
+      if (item) q.set('item', item);
+      return ROOT + '?' + q.toString();
+    }
+    function settingsContext() {
+      const q = new URLSearchParams(win.location.search);
+      if (q.get('from') === 'timeline') q.set('view', 'timeline');
+      else q.delete('view');
+      return routeOf(q);
+    }
+    const settings = win.EarResultsSettings?.(win, id => {
+      const q = new URLSearchParams(win.location.search);
+      q.set('item', id);
+      win.history.pushState({}, '', ROOT + '?' + q.toString());
+      if (narrow.matches) setSidebar(false);
+      void renderRoute(true);
+    });
 
     function syncSidebar() {
       const open = narrow.matches ? narrowSidebar : wideSidebar;
@@ -730,7 +755,8 @@
       const uploadLink = $('recording-upload-link');
       if (uploadLink) uploadLink.hidden = r.data.recording_upload !== true;
       $('module-center-link').hidden = r.data.module_center !== true;
-      if (!noAuth) { disconnect('输入 API 令牌以查看结果。令牌只在当前页面内存中保留。'); return; }
+      if (!noAuth && !isSettings()) { disconnect('输入 API 令牌以查看结果。令牌只在当前页面内存中保留。'); return; }
+      if (!noAuth) { void renderRoute(); return; }
       net.setNoAuth(); connect();
     }
     function connect() {
@@ -738,13 +764,38 @@
       void renderRoute();
     }
     async function renderRoute(focus = false, weekStep = 0) {
-      route = routeOf(win.location.search);
-      const settingsLink = $('settings-link');
-      if (settingsLink) {
-        const back = new URLSearchParams(href(route).split('?')[1]);
-        settingsLink.href = back.size ? '/settings/?' + new URLSearchParams({ return: back.toString() }) : '/settings/';
+      const showing = isSettings();
+      if (showing && settings) {
+        const entering = !inSettings;
+        if (entering) {
+          ++routeStamp; stopWeekSlide(); clearView(); eventsView = null;
+          if (narrow.matches) narrowSidebar = true;
+          else wideSidebar = true;
+        }
+        inSettings = true;
+        route = settingsContext();
+        $('board').hidden = false; $('connection').hidden = true;
+        $('board').classList.remove('timeline-mode');
+        settings.show(new URLSearchParams(win.location.search).get('item'), win.location.search);
+        for (const id of ['results-view', 'timeline-view']) $(id).removeAttribute('aria-current');
+        const prev = lastSettingsReturn || href(route);
+        $('results-view').href = route.timeline ? href({date: selectedDate(), timeline: false}) : prev;
+        $('timeline-view').href = route.timeline ? prev : href({date: selectedDate(), timeline: true, source: lastSource});
+        settingsLink.setAttribute('aria-current', 'page');
+        syncSidebar();
+        if (focus && !(narrow.matches && narrowSidebar)) $('reader').focus({preventScroll: true});
+        return;
       }
-      if (!connected) return;
+      if (inSettings) {
+        inSettings = false; settings.hide(); settingsLink.removeAttribute('aria-current');
+        lastSettingsReturn = null;
+      }
+      route = routeOf(win.location.search);
+      settingsLink.href = settingsHref(href(route).split('?')[1]);
+      if (!connected) {
+        if (noAuth === false) disconnect('输入 API 令牌以查看结果。令牌只在当前页面内存中保留。');
+        return;
+      }
       const stamp = ++routeStamp;
       let prefetched;
       if (route.id && !route.date && !route.week) {
@@ -784,6 +835,14 @@
       connect();
     });
     $('reconnect').addEventListener('click', discover);
+    settingsLink.addEventListener('click', e => {
+      if (!plainClick(e) || !settings) return;
+      e.preventDefault();
+      if (inSettings) { setSidebar(true); return; }
+      lastSettingsReturn = href(route);
+      win.history.pushState({}, '', settingsHref(lastSettingsReturn.split('?')[1]));
+      void renderRoute();
+    });
     $('sidebar-toggle').addEventListener('click', () => setSidebar(!(narrow.matches ? narrowSidebar : wideSidebar)));
     function paintTabs() {
       if (route.timeline) lastSource = route.source;
@@ -803,7 +862,12 @@
       $(id).addEventListener('click', (e) => {
         if (!plainClick(e)) return;
         e.preventDefault();
-        if (route.timeline === timeline) setSidebar(true);
+        if (inSettings) {
+          const target = $(id).getAttribute('href');
+          narrowSidebar = false;
+          win.history.pushState({}, '', target);
+          void renderRoute(true);
+        } else if (route.timeline === timeline) setSidebar(true);
         else navigate({date:selectedDate(), timeline, source:lastSource}, false, true);
       });
     }
@@ -814,7 +878,7 @@
     narrow.addEventListener('change', () => { stopWeekSlide(); syncSidebar(); queueActive(); });
     reducedMotion.addEventListener('change', () => { if (reducedMotion.matches) stopWeekSlide(); });
     doc.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && narrow.matches && narrowSidebar && connected && !e.defaultPrevented) {
+      if (e.key === 'Escape' && narrow.matches && narrowSidebar && (connected || inSettings) && !e.defaultPrevented) {
         setSidebar(false);
         $('sidebar-toggle').focus({ preventScroll: true });
       }

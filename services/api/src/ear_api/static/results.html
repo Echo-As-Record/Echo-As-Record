@@ -10,6 +10,8 @@
   <link rel="stylesheet" href="/results/results.css">
   <script src="/workspace/workspace.js" data-library-only defer></script>
   <script src="/results/katex.min.js" defer></script>
+  <script src="/model-settings/model-settings.js" defer></script>
+  <script src="/results/results-settings.js" defer></script>
   <script src="/results/results.js" defer></script>
 </head>
 <body>
@@ -42,7 +44,7 @@
             <path d="M6 7.5v9m6-10h8m-8 5.5h6m-6 5.5h8"/><circle cx="6" cy="5.5" r="2"/><circle cx="6" cy="18.5" r="2"/>
           </svg>
         </a>
-        <a id="settings-link" class="rail-icon" href="/settings/" aria-label="设置" title="设置">
+        <a id="settings-link" class="rail-icon" href="/results/?view=settings" aria-controls="week-sidebar" aria-label="设置" title="设置">
           <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="7"/><path d="M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4m0-12.8L17 7M7 17l-1.4 1.4"/>
           </svg>
@@ -55,7 +57,7 @@
       </nav>
       <div class="sidebar-slot">
         <aside id="week-sidebar" class="list-panel" aria-labelledby="list-title">
-          <div class="list-head">
+          <div class="list-head" id="results-list-head">
             <h2 id="list-title">活动与笔记</h2>
             <nav class="week-controls" aria-label="切换周">
               <button id="previous" type="button">‹ 上一周</button>
@@ -73,7 +75,12 @@
           <div id="week-pages" class="week-pages">
             <div id="list" class="days"></div>
           </div>
-          <footer class="list-footer">
+          <section id="results-settings-menu" hidden aria-labelledby="results-settings-nav-title">
+            <div class="list-head"><h2 id="results-settings-nav-title">设置</h2></div>
+            <nav id="results-settings-nav" class="settings-items" aria-label="设置项目"></nav>
+            <p id="results-settings-nav-status" class="settings-nav-status subtle" role="status">正在读取可用设置…</p>
+          </section>
+          <footer class="list-footer" id="results-list-footer">
             <a href="/workspace/">高级查看 <span aria-hidden="true">↗</span></a>
             <a id="recording-upload-link" href="/recording-upload/" hidden>上传录音 <span aria-hidden="true">↗</span></a>
           </footer>
@@ -81,11 +88,37 @@
       </div>
       <section id="reader-pane" class="reader-pane" aria-label="活动阅读区">
         <div id="reader" class="reader" role="region" aria-labelledby="reading-date" tabindex="0">
-          <div class="feed">
+          <div class="feed" id="results-feed">
             <h2 id="reading-date" class="reading-date"></h2>
             <div id="day-coverage" class="day-coverage"></div>
             <div id="day-content"></div>
           </div>
+          <section id="results-settings-content" class="settings-content" aria-labelledby="results-settings-heading" hidden>
+            <h2 id="results-settings-heading">设置</h2>
+            <p id="results-settings-empty" class="subtle" hidden>此部署暂未开放可在此处修改的设置。</p>
+            <article data-model-control="setting-model-gateway" id="results-model-setting-model-gateway" class="settings-panel" hidden data-setting-id="model-gateway" aria-labelledby="results-model-setting-model-heading">
+              <h2 data-model-control="setting-model-heading" id="results-model-setting-model-heading">模型网关</h2>
+              <p>固定供应商：<code>https://newapi.hangjuan.cn</code></p>
+              <p>这里只选择模型，不设置或检查供应商密钥。保存不会调用模型，也不会重启网关；网关在下次启动时读取已保存的设置。</p>
+              <form data-model-control="connect-form" id="results-model-connect-form" method="post" autocomplete="off" hidden>
+                <label for="results-model-token-input">管理员 API 令牌（不是供应商密钥）</label>
+                <input data-model-control="token-input" id="results-model-token-input" type="password" required maxlength="43" autocomplete="off" spellcheck="false" autocapitalize="off">
+                <button data-model-control="connect-btn" id="results-model-connect-btn" type="submit">连接</button>
+                <p>令牌仅在本页内存中使用；刷新、离开或断开连接会清除它。</p>
+              </form>
+              <section data-model-control="edit-area" id="results-model-edit-area" aria-label="模型选择" hidden>
+                <p>已保存的模型：<code data-model-control="saved-model" id="results-model-saved-model"></code>（修订 <span data-model-control="saved-revision" id="results-model-saved-revision"></span>）</p>
+                <form data-model-control="model-form" id="results-model-model-form" method="post" autocomplete="off" hidden>
+                  <label for="results-model-model-input">模型标识</label>
+                  <input data-model-control="model-input" id="results-model-model-input" type="text" maxlength="128" required autocomplete="off" spellcheck="false" autocapitalize="off">
+                  <button data-model-control="save-btn" id="results-model-save-btn" type="submit">保存模型</button>
+                </form>
+                <button data-model-control="reload-btn" id="results-model-reload-btn" type="button">重新读取</button>
+                <button data-model-control="disconnect-btn" id="results-model-disconnect-btn" type="button">断开并清除令牌</button>
+              </section>
+              <p data-model-control="status" id="results-model-status" role="status" aria-live="polite">正在检查登录方式…</p>
+            </article>
+          </section>
         </div>
       </section>
     </section>

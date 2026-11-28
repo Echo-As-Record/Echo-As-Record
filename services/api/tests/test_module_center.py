@@ -210,7 +210,16 @@ def test_settings_navigation_only_lists_wired_handlers_and_survives_results_disa
                 }
             ]
         }
-        assert "/settings/" in client.get("/results/").text
+        assert 'href="/results/?view=settings"' in client.get("/results/").text
+        old = client.get(
+            "/settings/?return=date%3D2026-10-29%26view%3Dtimeline%26source%3Dlibrechat",
+            follow_redirects=False,
+        )
+        assert old.status_code == 307
+        assert old.headers["location"] == (
+            "/results/?view=settings&date=2026-10-29&source=librechat&from=timeline"
+        )
+        assert client.get("/results/results-settings.js").status_code == 200
         assert "/settings/" in client.get("/modules/").text
         assert (
             client.put(

@@ -334,7 +334,7 @@ $$\sum_{i=1}^{n} i$$
   const server = http.createServer((req, res) => {
     const {pathname, search} = new URL(req.url, 'http://fixture.invalid');
     const send = (code, body, kind = 'application/json') => { res.writeHead(code, {'Content-Type': kind, ...HEADERS}); res.end(body); };
-    const files = {'/results/': 'results.html', '/results/results.js': 'results.js', '/results/results.css': 'results.css', '/results/katex.min.js': 'katex.min.js', '/workspace/workspace.js': 'workspace.js'};
+    const files = {'/results/': 'results.html', '/results/results.js': 'results.js', '/model-settings/model-settings.js': 'model-settings.js', '/results/results-settings.js': 'results-settings.js', '/results/results.css': 'results.css', '/results/katex.min.js': 'katex.min.js', '/workspace/workspace.js': 'workspace.js'};
     const file = files[pathname];
     if (file) return send(200, fs.readFileSync(path.join(STATIC, file)), file.endsWith('.html') ? 'text/html; charset=utf-8' : file.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'text/css');
     const q = new URLSearchParams(search);
@@ -725,7 +725,7 @@ test('module center browser: optional upload, independent writes, pending status
   const writes = [], errors = [], external = [];
   const files = {'/settings/': 'model-settings.html', '/settings/settings.js': 'settings.js',
     '/settings/model-settings.js': 'model-settings.js', '/settings/model-settings.css': 'model-settings.css', '/modules/': 'module-center.html', '/modules/module-center.css': 'module-center.css',
-    '/modules/module-center.js': 'module-center.js', '/results/results.js': 'results.js', '/results/results.css': 'results.css',
+    '/modules/module-center.js': 'module-center.js', '/results/results.js': 'results.js', '/model-settings/model-settings.js': 'model-settings.js', '/results/results-settings.js': 'results-settings.js', '/results/results.css': 'results.css',
     '/results/katex.min.js': 'katex.min.js', '/workspace/workspace.js': 'workspace.js'};
   const server = http.createServer(async (req, res) => {
     const {pathname} = new URL(req.url, 'http://fixture.invalid');
@@ -804,14 +804,27 @@ test('module center browser: optional upload, independent writes, pending status
   await go('/results/?date=2026-10-29');
   await until('document.querySelector("#board:not([hidden])") !== null', 'results page should load without capability');
   assert.equal(await evaluate('document.querySelector("#module-center-link").hidden'), true);
+  await evaluate('window.sameDocument = document.getElementById("board"); true');
   await evaluate('document.querySelector("#settings-link").click()');
-  await until('location.pathname === "/settings/" && document.querySelector("#settings-nav a[aria-current]")?.textContent === "模型网关"', 'settings gear opens a direct module row');
-  await until('document.querySelector("#saved-model")?.textContent === "synthetic-model"', 'existing model form loads through settings');
-  assert.equal(await evaluate('document.querySelectorAll("#settings-nav a").length'), 1);
-  assert.equal(await evaluate('document.querySelector("#settings-back").getAttribute("href")'), '/results/?date=2026-10-29');
-  assert.equal(await evaluate('document.documentElement.scrollWidth === innerWidth'), true);
-  await evaluate('document.querySelector("#settings-nav a").click()');
+  await until('location.pathname === "/results/" && new URLSearchParams(location.search).get("view") === "settings" && document.querySelector("#results-settings-nav a[aria-current]")?.textContent === "模型网关"', 'settings opens in the existing sidebar');
+  await until('document.querySelector("#results-model-saved-model")?.textContent === "synthetic-model"', 'existing model form loads inside the results pane');
+  assert.equal(await evaluate('window.sameDocument === document.getElementById("board")'), true);
+  assert.equal(await evaluate('document.querySelector("#results-feed").hidden && !document.querySelector("#results-settings-content").hidden'), true);
+  assert.equal(await evaluate('document.querySelector("#sidebar-toggle").getAttribute("aria-expanded")'), 'true');
+  assert.equal(await evaluate('document.querySelectorAll("#results-settings-nav a").length'), 1);
+  await evaluate('document.querySelector("#results-settings-nav a").click()');
   assert.equal(await evaluate('new URLSearchParams(location.search).get("item")'), 'model-gateway');
+  assert.equal(await evaluate('document.querySelector("#sidebar-toggle").getAttribute("aria-expanded")'), 'false');
+  assert.equal(await evaluate('document.documentElement.scrollWidth === innerWidth'), true);
+  await evaluate('document.querySelector("#results-view").click()');
+  await until('location.search === "?date=2026-10-29" && !document.querySelector("#results-feed").hidden', 'results returns to the same date without reload');
+  assert.equal(await evaluate('window.sameDocument === document.getElementById("board")'), true);
+  await evaluate('document.querySelector("#timeline-view").click()');
+  await until('new URLSearchParams(location.search).get("view") === "timeline"', 'timeline remains available');
+  await evaluate('document.querySelector("#settings-link").click()');
+  await until('!document.querySelector("#results-settings-content").hidden', 'settings from timeline');
+  await evaluate('document.querySelector("#timeline-view").click()');
+  await until('new URLSearchParams(location.search).get("view") === "timeline" && document.querySelector("#results-settings-content").hidden', 'timeline state restored');
 
   advertised = true;
   await go('/results/?date=2026-10-30');
