@@ -11,6 +11,7 @@ from ear_contracts.module_policy import PolicyId, policy_enabled
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from ear_api.models import load_json_object
+from ear_api.module_manifests import BUILTIN_MANIFESTS
 from ear_api.upstream import GatewayError
 
 ModuleId = Literal["librechat", PolicyId]
@@ -91,11 +92,17 @@ class ModuleCenter:
     def list_modules(self, *, recording_configured: bool) -> dict:
         try:
             result = ModuleList.model_validate(self._request({"op": "list"}))
+            observed = {item.id: item for item in result.modules}
+            if observed.keys() != BUILTIN_MANIFESTS.keys() or any(
+                observed[id].category != manifest.metadata.category
+                for id, manifest in BUILTIN_MANIFESTS.items()
+            ):
+                raise GatewayError(503, "module_center_unavailable")
             return {
                 "modules": [
-                    item.model_dump()
-                    for item in result.modules
-                    if recording_configured or item.id != "recording_upload"
+                    {**observed[id].model_dump(), **manifest.presentation()}
+                    for id, manifest in BUILTIN_MANIFESTS.items()
+                    if recording_configured or id != "recording_upload"
                 ]
             }
         except ValidationError:

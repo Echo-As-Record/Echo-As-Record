@@ -24,56 +24,22 @@
         <button id="refresh" type="button" disabled>刷新状态</button>
       </div>
       <p id="status" class="message" role="status">正在读取模块状态…</p>
-      <ul class="modules">
-        <li class="module" id="librechat" aria-labelledby="librechat-title">
+      <ul id="modules" class="modules"></ul>
+      <template id="module-template">
+        <li class="module">
           <div>
-            <p class="category">预处理</p>
-            <h3 id="librechat-title">LibreChat 导入</h3>
-            <p class="description">将 LibreChat 会话作为输入记录导入 Ear。</p>
+            <p class="category"></p>
+            <h3 class="module-title"></h3>
+            <p class="description"></p>
+            <a class="module-frontend" hidden></a>
           </div>
           <div class="controls">
-            <p class="module-status" aria-live="polite">尚未读取</p>
-            <button class="toggle" type="button" aria-describedby="librechat-title" disabled>切换启用状态</button>
+            <p class="module-status" aria-live="polite"></p>
+            <button class="toggle" type="button" disabled></button>
           </div>
           <p class="module-message message" role="status"></p>
         </li>
-        <li id="recording_upload" aria-labelledby="recording_upload-title" hidden>
-          <div>
-            <p class="category">预处理</p>
-            <h3 id="recording_upload-title">网页录音上传</h3>
-            <p class="description">仅接收网页上传的录音，不进行转写。</p>
-          </div>
-          <div class="controls">
-            <p class="module-status" aria-live="polite">尚未读取</p>
-            <button class="toggle" type="button" aria-describedby="recording_upload-title" disabled>切换启用状态</button>
-          </div>
-          <p class="module-message message" role="status"></p>
-        </li>
-        <li class="module" id="results" aria-labelledby="results-title">
-          <div>
-            <p class="category">应用</p>
-            <h3 id="results-title">结果浏览</h3>
-            <p class="description">通过结果页浏览已有活动、笔记和时间线。停用后，原地址会显示停用提示。</p>
-          </div>
-          <div class="controls">
-            <p class="module-status" aria-live="polite">尚未读取</p>
-            <button class="toggle" type="button" aria-describedby="results-title" disabled>切换启用状态</button>
-          </div>
-          <p class="module-message message" role="status"></p>
-        </li>
-        <li class="module" id="legacy_ear" aria-labelledby="legacy_ear-title">
-          <div>
-            <p class="category">预处理</p>
-            <h3 id="legacy_ear-title">旧 Ear 导入</h3>
-            <p class="description">仅按明确选择的录音手动导入；启用不会自动补导历史。</p>
-          </div>
-          <div class="controls">
-            <p class="module-status" aria-live="polite">尚未读取</p>
-            <button class="toggle" type="button" aria-describedby="legacy_ear-title" disabled>切换启用状态</button>
-          </div>
-          <p class="module-message message" role="status"></p>
-        </li>
-      </ul>
+      </template>
     </section>
     <noscript><p>请启用 JavaScript 以查看和管理模块。</p></noscript>
   </main>

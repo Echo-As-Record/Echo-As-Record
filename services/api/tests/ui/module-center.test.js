@@ -8,24 +8,31 @@ const libre = {id: 'librechat', category: 'preprocessing', enabled: false, revis
 const results = {id: 'results', category: 'application', enabled: true, revision: 8, state: 'running', pending: false};
 const legacy_ear = {id: 'legacy_ear', category: 'preprocessing', enabled: true, revision: 5, state: 'manual', pending: false};
 const recording = {id: 'recording_upload', category: 'preprocessing', enabled: false, revision: 3, state: 'stopped', pending: false};
+for (const entry of [libre, results, legacy_ear, recording]) {
+  Object.assign(entry, {name: `name:${entry.id}`, description: `description:${entry.id}`, version: null,
+    frontend: entry === results ? {label: '打开', path: '/results/'} : null});
+}
 const list = (librechat = libre, app = results, upload) => ({modules: [app, librechat, legacy_ear, ...(upload ? [upload] : [])]});
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 function element() {
   const actions = {};
-  return {disabled: true, textContent: '', addEventListener: (event, callback) => { actions[event] = callback; },
+  const attrs = new Map();
+  return {disabled: true, textContent: '', attrs, setAttribute: (k, v) => attrs.set(k, v),
+    removeAttribute: k => attrs.delete(k), addEventListener: (event, callback) => { actions[event] = callback; },
     click() { if (!this.disabled) actions.click(); }};
 }
 
 function fixture() {
   const calls = [], timers = new Map(), events = {}, elements = {status: element(), refresh: element()};
-  for (const {id} of [libre, results, legacy_ear, recording]) {
-    const parts = {'.toggle': element(), '.module-status': element(), '.module-message': element()};
-    const hidden = id === recording.id;
-    const classes = new Set(hidden ? [] : ['module']);
-    elements[id] = {hidden, classes, classList: {toggle: (name, force) => force ? classes.add(name) : classes.delete(name)},
-      querySelector: key => parts[key], button: parts['.toggle'], state: parts['.module-status'], message: parts['.module-message']};
-  }
+  elements.modules = {append: el => { elements[el.id] = el; }};
+  elements['module-template'] = {content: {firstElementChild: {cloneNode() {
+    const parts = Object.fromEntries(['.toggle', '.module-status', '.module-message', '.module-title',
+      '.category', '.description', '.module-frontend'].map(k => [k, element()]));
+    return {...element(), querySelector: key => parts[key], button: parts['.toggle'],
+      state: parts['.module-status'], message: parts['.module-message'], title: parts['.module-title'],
+      link: parts['.module-frontend']};
+  }}}};
   boot({document: {getElementById: id => elements[id]},
     fetch: (path, options) => new Promise((resolve, reject) => {
       calls.push({path, options, reject, respond: (status, body) => resolve({status, ok: status >= 200 && status < 300, json: async () => body})});
@@ -38,15 +45,12 @@ function fixture() {
     assert.equal(timers.size, 1);
     const [key, fn] = [...timers][0]; timers.delete(key); fn();
   }
-  return {...elements, calls, timers, events, respond, tick};
+  return Object.assign(Object.create(elements), {calls, timers, events, respond, tick});
 }
 
 test('loads the required rows without upload and sends revisioned, same-origin writes', async () => {
   const f = fixture();
-  assert.equal(f.librechat.button.disabled, true);
-  assert.equal(f.results.button.disabled, true);
-  assert.equal(f.legacy_ear.button.disabled, true);
-  assert.equal(f.recording_upload.hidden, true);
+  assert.equal(f.librechat, undefined);
   assert.equal(f.calls[0].path, endpoint);
   assert.equal(f.calls[0].options.method, 'GET');
   await f.respond(0, 200, list());
@@ -54,8 +58,10 @@ test('loads the required rows without upload and sends revisioned, same-origin w
   assert.match(f.results.state.textContent, /已启用.*运行中/);
   assert.match(f.legacy_ear.state.textContent, /已启用.*可手动运行/);
   assert.equal(f.legacy_ear.button.disabled, false);
-  assert.equal(f.recording_upload.hidden, true);
-  assert.equal(f.recording_upload.button.disabled, true);
+  assert.equal(f.recording_upload, undefined);
+  assert.equal(f.results.title.textContent, results.name);
+  assert.equal(f.results.link.attrs.get("href"), "/results/");
+  assert.equal(f.librechat.link.hidden, true);
   f.librechat.button.click();
   assert.equal(f.librechat.button.disabled, true);
   assert.equal(f.results.button.disabled, false);
@@ -86,10 +92,10 @@ test('loads the required rows without upload and sends revisioned, same-origin w
 });
 
 test('legacy_ear and configured upload have independent controls; absent upload loses its control and state', async () => {
-  const f = fixture(), upload = f.recording_upload;
+  const f = fixture();
   await f.respond(0, 200, list(libre, results, recording));
+  const upload = f.recording_upload;
   assert.equal(upload.hidden, false);
-  assert.equal(upload.classes.has('module'), true);
   assert.match(upload.state.textContent, /已停用.*已停止/);
   assert.equal(upload.button.textContent, '启用');
   assert.equal(f.legacy_ear.button.textContent, '停用');
@@ -113,7 +119,6 @@ test('legacy_ear and configured upload have independent controls; absent upload 
   f.refresh.click();
   await f.respond(3, 200, {modules: [libre, results, {...legacy_ear, enabled: false, revision: 6, state: 'stopped'}]});
   assert.equal(upload.hidden, true);
-  assert.equal(upload.classes.has('module'), false);
   assert.equal(upload.state.textContent, '尚未读取');
   assert.equal(upload.message.textContent, '');
   assert.equal(upload.button.disabled, true);
@@ -160,19 +165,16 @@ test('uncertain network or bad success response never replays the action; requir
   }
 });
 
-test('rejects incomplete, duplicate, unsafe-revision, and wrong-category snapshots without enabling writes', async () => {
-  for (const modules of [[libre], [libre, results, recording], [libre, results, legacy_ear, results],
-    [libre, results, legacy_ear, recording, recording], [libre, results, legacy_ear, {...recording, id: 'unknown'}],
-    [libre, {...results, revision: 2 ** 53}, legacy_ear], [libre, results, {...legacy_ear, category: results.category}],
-    [libre, results, legacy_ear, {...recording, category: results.category}]]) {
+test('rejects malformed, duplicate and off-origin manifest rows without enabling writes', async () => {
+  for (const modules of [[], [libre, results, results],
+    [libre, {...results, revision: 2 ** 53}], [libre, {...results, category: 'core'}],
+    [libre, {...results, frontend: {label: 'bad', path: '//other.invalid/'}}],
+    [libre, {...results, frontend: {label: 'bad', path: '/%2fexternal/'}}]]) {
     const f = fixture();
     await f.respond(0, 200, {modules});
     assert.match(f.status.textContent, /无法读取模块状态/);
-    assert.equal(f.librechat.button.disabled, true);
-    assert.equal(f.results.button.disabled, true);
-    assert.equal(f.legacy_ear.button.disabled, true);
-    assert.equal(f.recording_upload.hidden, true);
-    assert.equal(f.recording_upload.button.disabled, true);
+    assert.equal(f.librechat, undefined);
+    assert.equal(f.results, undefined);
     assert.equal(f.refresh.disabled, false);
   }
 });

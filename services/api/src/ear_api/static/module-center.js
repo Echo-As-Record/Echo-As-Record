@@ -9,28 +9,49 @@
   const status = $('status');
   const refreshButton = $('refresh');
   const endpoint = '/v1/module-center';
-  const optionalId = 'recording_upload';
-  const categories = new Map([
-    ['librechat', 'preprocessing'], ['results', 'application'], ['legacy_ear', 'preprocessing'],
-    [optionalId, 'preprocessing']
-  ]);
-  const requiredIds = [...categories.keys()].filter(id => id !== optionalId);
+  const categories = new Map([['preprocessing', '预处理'], ['application', '应用']]);
+  const listElement = $('modules');
+  const template = $('module-template');
+  const rows = new Map();
   const labels = new Map([
     ['manual', '可手动运行'], ['running', '运行中'], ['stopped', '已停止'], ['starting', '正在启动'],
     ['stopping', '正在停止'], ['failed', '失败'], ['unknown', '未知']
   ]);
-  const rows = new Map([...categories.keys()].map(id => {
-    const el = $(id);
-    return [id, { el, button: el.querySelector('.toggle'), state: el.querySelector('.module-status'),
-      message: el.querySelector('.module-message'), value: null, saving: false, fresh: false,
-      generation: 0, recovery: null }];
-  }));
   let reading = false, readAgain = false, suspended = false, poll = null;
 
-  function valid(value, id) {
-    return value && categories.has(id) && value.id === id && value.category === categories.get(id) &&
-      typeof value.enabled === 'boolean' && Number.isSafeInteger(value.revision) &&
+  function validState(value, id) {
+    return value && typeof id === 'string' && /^[a-z][a-z0-9_]{0,54}$/.test(id) && value.id === id &&
+      categories.has(value.category) && typeof value.enabled === 'boolean' &&
+      Number.isSafeInteger(value.revision) && value.revision >= 1 &&
       labels.has(value.state) && typeof value.pending === 'boolean';
+  }
+
+  function label(value, max) {
+    return typeof value === 'string' && value.length <= max && value.trim() !== '';
+  }
+
+  function validEntry(value) {
+    return validState(value, value?.id) && label(value.name, 80) && label(value.description, 300) &&
+      (value.version === null || label(value.version, 40)) &&
+      (value.frontend === null || (value.frontend && label(value.frontend.label, 40) &&
+        typeof value.frontend.path === 'string' && /^\/[a-z][a-z0-9-]{0,54}\/$/.test(value.frontend.path)));
+  }
+
+  function createRow(id) {
+    const el = template.content.firstElementChild.cloneNode(true);
+    const part = (selector) => el.querySelector(selector);
+    const row = {el, button: part('.toggle'), state: part('.module-status'),
+      message: part('.module-message'), title: part('.module-title'), category: part('.category'),
+      description: part('.description'), link: part('.module-frontend'),
+      presentation: null, value: null, saving: false, fresh: false, generation: 0, recovery: null};
+    el.id = id;
+    row.title.id = `${id}-title`;
+    el.setAttribute('aria-labelledby', row.title.id);
+    row.button.setAttribute('aria-describedby', row.title.id);
+    row.button.addEventListener('click', () => void toggle(id, row));
+    listElement.append(el);
+    rows.set(id, row);
+    return row;
   }
 
   function render(row) {
@@ -39,6 +60,21 @@
       ` · 运行状态：${labels.get(value.state)}${value.pending ? ' · 等待生效' : ''}` : '尚未读取';
     row.button.textContent = row.saving ? '正在提交…' : !value ? '切换启用状态' : value.enabled ? '停用' : '启用';
     row.button.disabled = suspended || !row.fresh || row.saving || !value || value.pending;
+    const presentation = row.presentation;
+    if (presentation) {
+      row.title.textContent = presentation.name;
+      row.category.textContent = categories.get(presentation.category);
+      row.description.textContent = presentation.description;
+    }
+    const frontend = presentation?.frontend;
+    if (frontend && row.fresh && value?.enabled) {
+      row.link.textContent = frontend.label;
+      row.link.setAttribute('href', frontend.path);
+      row.link.hidden = false;
+    } else {
+      row.link.hidden = true;
+      row.link.removeAttribute('href');
+    }
   }
 
   function request(path, body) {
@@ -88,19 +124,20 @@
       if (response.ok) {
         const data = await response.json();
         const list = data?.modules;
-        if (!Array.isArray(list) || list.some(value => !valid(value, value?.id))) throw Error();
+        if (!Array.isArray(list) || !list.length || list.length > 32 || !list.every(validEntry)) throw Error();
         const values = new Map(list.map(value => [value.id, value]));
-        if (values.size !== list.length || !requiredIds.every(id => values.has(id))) throw Error();
-        for (const [id, generation] of snapshots) {
+        if (values.size !== list.length) throw Error();
+        const targets = new Map(snapshots);
+        for (const entry of list) {
+          if (!rows.has(entry.id)) targets.set(entry.id, createRow(entry.id).generation);
+        }
+        for (const [id, generation] of targets) {
           if (!canApply(id, generation)) continue;
           const row = rows.get(id);
           row.value = values.get(id) ?? null;
+          row.presentation = row.value;
           row.fresh = row.value !== null;
-          if (id === optionalId) {
-            // .module sets display:grid, which would override the HTML hidden attribute.
-            row.el.classList.toggle('module', row.fresh);
-            row.el.hidden = !row.fresh;
-          }
+          row.el.hidden = !row.fresh;
           if (!row.value) {
             row.recovery = null;
             row.message.textContent = '';
@@ -148,7 +185,7 @@
       } else {
         if (!response.ok) throw Error();
         const value = await response.json();
-        if (!valid(value, id) || value.revision < revision || value.enabled === enabled) throw Error();
+        if (!validState(value, id) || value.category !== row.presentation.category || value.revision <= revision || value.enabled === enabled) throw Error();
         row.value = value;
         row.message.textContent = value.pending ? '已提交，等待生效。' : '已更新启用设置。';
       }
@@ -165,7 +202,6 @@
     else schedulePoll();
   }
 
-  for (const [id, row] of rows) row.button.addEventListener('click', () => void toggle(id, row));
   refreshButton.addEventListener('click', () => void refresh());
   win.addEventListener('pagehide', () => { suspended = true; cancelPoll(); });
   win.addEventListener('pageshow', event => {

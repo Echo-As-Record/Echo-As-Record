@@ -87,6 +87,11 @@ def test_independent_no_bearer_toggles_and_boundary(broker):
         before = {v["id"]: v for v in client.get(API).json()["modules"]}
         assert set(before) == {"results", "librechat", "legacy_ear"}
         assert before["legacy_ear"]["state"] == "manual"
+        assert before["legacy_ear"]["name"] == "旧 Ear 导入"
+        assert before["librechat"]["frontend"] is None
+        assert before["results"]["frontend"]["path"] == "/results/"
+        assert all("config" not in m and "settings" not in m for m in before.values())
+        assert client.get("/v1/settings/modules").status_code == 404
         assert all(x["enabled"] and x["revision"] == 1 for x in before.values())
         new = {"enabled": False, "expected_revision": 1}
         url = API + "/results"
@@ -152,6 +157,7 @@ def test_recording_admission_separate_from_existing_receipts_and_modules(broker,
         calls = wire.calls
         modes = {m["id"]: m for m in client.get(API).json()["modules"]}
         assert set(modes) == {"librechat", "results", "legacy_ear", "recording_upload"}
+        assert modes["recording_upload"]["frontend"]["path"] == "/recording-upload/"
         assert (
             client.put(
                 API + "/recording_upload",

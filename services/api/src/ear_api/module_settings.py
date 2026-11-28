@@ -119,7 +119,7 @@ class ModuleSettingsChange(_Strict):
     values: dict[str, SettingValue] = Field(max_length=_MAX_FIELDS)
 
 
-def _validate_fields(fields: Mapping[str, SettingSpec]) -> None:
+def validate_fields(fields: Mapping[str, SettingSpec]) -> None:
     for key, spec in fields.items():
         if not _valid_name(key) or (spec.type != "credential_ref" and _CREDENTIAL_NAME.search(key)):
             raise ValueError("invalid setting name or credential field")
@@ -141,7 +141,7 @@ class _Entry(_Strict):
 
     @model_validator(mode="after")
     def check_entry(self) -> Self:
-        _validate_fields(self.fields)
+        validate_fields(self.fields)
         _validate_values(self.fields, self.stored)
         if self.effective is None:
             if self.effective_revision is not None:

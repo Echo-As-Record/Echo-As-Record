@@ -715,6 +715,12 @@ test('module center browser: optional upload, independent writes, pending status
   let results = {id: 'results', category: 'application', enabled: true, revision: 4, state: 'running', pending: false};
   let legacy = {id: 'legacy_ear', category: 'preprocessing', enabled: true, revision: 6, state: 'manual', pending: false};
   let upload = {id: 'recording_upload', category: 'preprocessing', enabled: false, revision: 9, state: 'stopped', pending: false};
+  Object.assign(libre, {name: 'LibreChat 导入', description: '聊天输入', version: null, frontend: null});
+  Object.assign(results, {name: '结果浏览', description: '来自运行清单的说明', version: null,
+    frontend: {label: '打开结果页', path: '/results/'}});
+  Object.assign(legacy, {name: '旧 Ear 导入', description: '手动导入', version: null, frontend: null});
+  Object.assign(upload, {name: '网页录音上传', description: '仅接收网页上传的录音，不进行转写。', version: null,
+    frontend: {label: '打开录音上传', path: '/recording-upload/'}});
   let origin, advertised = false, uploadConfigured = false, polls = 0;
   const writes = [], errors = [], external = [];
   const files = {'/modules/': 'module-center.html', '/modules/module-center.css': 'module-center.css',
@@ -801,8 +807,11 @@ test('module center browser: optional upload, independent writes, pending status
   await evaluate('document.querySelector("#module-center-link").click()');
   await until('location.pathname === "/modules/" && document.querySelectorAll(".toggle:enabled").length === 3', 'required controls render without configured upload');
   assert.deepEqual(await evaluate('[...document.querySelectorAll(".module:not([hidden])")].map(row => row.id)'), ['librechat', 'results', 'legacy_ear']);
-  assert.ok(await evaluate('document.querySelector("#recording_upload").hidden && getComputedStyle(document.querySelector("#recording_upload")).display === "none"'));
+  assert.ok(await evaluate('document.querySelector("#recording_upload") === null'));
   assert.equal(await evaluate('document.querySelector("#results-title").textContent'), '结果浏览');
+  assert.equal(await evaluate('document.querySelector("#results .description").textContent'), '来自运行清单的说明');
+  assert.equal(await evaluate('document.querySelector("#results a").getAttribute("href")'), '/results/');
+  assert.equal(await evaluate('document.querySelector("#legacy_ear a").hidden'), true);
   uploadConfigured = true;
   await evaluate('document.querySelector("#refresh").click()');
   await until('document.querySelectorAll(".toggle:enabled").length === 4', 'configured upload has a control');
@@ -811,7 +820,7 @@ test('module center browser: optional upload, independent writes, pending status
   assert.equal(await evaluate('document.querySelector("#recording_upload .description").textContent'), '仅接收网页上传的录音，不进行转写。');
   assert.equal(await evaluate('document.documentElement.scrollWidth === innerWidth'), true);
   const controls = () => evaluate('[...document.querySelectorAll(".module .toggle")].map(button => button.textContent)');
-  assert.deepEqual(await controls(), ['启用', '启用', '停用', '停用']);
+  assert.deepEqual(await controls(), ['启用', '停用', '停用', '启用']);
   await go('/recording-upload/');
   await until('document.querySelector("h1")?.textContent === "模块已停用"', 'upload disabled page uses same URL');
   assert.equal(await evaluate('document.querySelector("main a").getAttribute("href")'), '/modules/');
@@ -823,10 +832,10 @@ test('module center browser: optional upload, independent writes, pending status
   assert.deepEqual(await evaluate('[...document.querySelectorAll(".module .toggle:disabled")].map(button => button.closest(".module").id)'), ['librechat']);
   await evaluate('document.querySelector("#legacy_ear .toggle").click()');
   await until('document.querySelector("#legacy_ear .module-status").textContent.includes("已停用")', 'manual import disables independently');
-  assert.deepEqual(await controls(), ['停用', '启用', '停用', '启用']);
+  assert.deepEqual(await controls(), ['停用', '停用', '启用', '启用']);
   await evaluate('document.querySelector("#recording_upload .toggle").click()');
   await until('document.querySelector("#recording_upload .module-status").textContent.includes("已启用")', 'upload enables independently');
-  assert.deepEqual(await controls(), ['停用', '停用', '停用', '启用']);
+  assert.deepEqual(await controls(), ['停用', '停用', '启用', '停用']);
   await until('document.querySelector("#librechat .module-status").textContent.includes("运行中")', 'poll should show settled LibreChat state');
 
 
@@ -834,10 +843,10 @@ test('module center browser: optional upload, independent writes, pending status
   await until('document.querySelector("#reader")?.textContent.includes("该日暂无可见活动")', 'results still renders with legacy import gated');
   await go('/modules/');
   await until('document.querySelectorAll(".toggle:enabled").length === 4', 'persisted states reload');
-  assert.deepEqual(await controls(), ['停用', '停用', '停用', '启用']);
+  assert.deepEqual(await controls(), ['停用', '停用', '启用', '停用']);
   await evaluate('document.querySelector("#results .toggle").click()');
   await until('document.querySelector("#results .module-status").textContent.includes("已停用")', 'results disables independently');
-  assert.deepEqual(await controls(), ['停用', '停用', '启用', '启用']);
+  assert.deepEqual(await controls(), ['停用', '启用', '启用', '停用']);
   assert.deepEqual(writes, [
     {pathname: '/v1/module-center/librechat', body: {enabled: true, expected_revision: 1}, origin, auth: undefined},
     {pathname: '/v1/module-center/legacy_ear', body: {enabled: false, expected_revision: 6}, origin, auth: undefined},

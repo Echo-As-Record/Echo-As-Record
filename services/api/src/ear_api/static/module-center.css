@@ -51,6 +51,8 @@ a { color: var(--accent); text-underline-offset: .2em; }
   border-radius: 12px;
   background: var(--surface);
 }
+.module[hidden] { display: none; }
+.module-frontend { font-size: .9rem; }
 .controls { display: grid; justify-items: end; gap: .4rem; font-size: .9rem; }
 .module-status { color: var(--muted); font-variant-numeric: tabular-nums; }
 .module-message { grid-column: 1 / -1; }
