@@ -78,7 +78,10 @@ def test_independent_no_bearer_toggles_and_boundary(broker):
     )
     with TestClient(create_app(configured), base_url=ORIGIN) as client:
         assert client.get("/v1/session").json()["module_center"] is True
-        assert client.get("/modules/").status_code == 200
+        previous = client.get("/modules/", follow_redirects=False)
+        assert previous.status_code == 307
+        assert previous.headers["location"] == "/results/?view=settings&item=module-center"
+        assert 'data-setting-id="module-center"' in client.get("/modules/").text
         assert client.get("/modules/module-center.js").status_code == 200
         assert client.get("/workspace/").status_code == 200
         assert client.get("/plugins/").status_code == 200
@@ -194,8 +197,13 @@ def test_settings_navigation_only_lists_wired_handlers_and_survives_results_disa
     path, host = broker
     base = dict(test_no_auth=True, test_no_auth_role="admin", module_center_directory=path)
     route = "/v1/settings/navigation"
+    management = {
+        "id": "management",
+        "label": "管理",
+        "items": [{"id": "module-center", "label": "模块中心"}],
+    }
     with TestClient(create_app(_settings(**base)), base_url=ORIGIN) as client:
-        assert client.get(route).json() == {"groups": []}
+        assert client.get(route).json() == {"groups": [management]}
         assert client.get("/settings/").status_code == 200
     config = _settings(
         **base, model_settings_file=path / "example.json", test_no_auth_model_settings=True
@@ -207,7 +215,8 @@ def test_settings_navigation_only_lists_wired_handlers_and_survives_results_disa
                     "id": "builtin",
                     "label": "内置模块",
                     "items": [{"id": "model-gateway", "label": "模型网关"}],
-                }
+                },
+                management,
             ]
         }
         assert 'href="/results/?view=settings"' in client.get("/results/").text
@@ -220,7 +229,13 @@ def test_settings_navigation_only_lists_wired_handlers_and_survives_results_disa
             "/results/?view=settings&date=2026-10-29&source=librechat&from=timeline"
         )
         assert client.get("/results/results-settings.js").status_code == 200
-        assert "/settings/" in client.get("/modules/").text
+        assert client.get("/modules/", follow_redirects=False).headers["location"] == (
+            "/results/?view=settings&item=module-center"
+        )
+        assert (
+            client.get("/settings/?item=module-center", follow_redirects=False).headers["location"]
+            == "/results/?view=settings&item=module-center"
+        )
         assert (
             client.put(
                 API + "/results",
@@ -233,6 +248,12 @@ def test_settings_navigation_only_lists_wired_handlers_and_survives_results_disa
             == 200
         )
         assert "结果浏览已停用" in client.get("/results/").text
+        fallback = client.get("/modules/", follow_redirects=False)
+        assert fallback.status_code == 200 and 'id="module-template"' in fallback.text
+        assert (
+            client.get("/settings/?item=module-center", follow_redirects=False).headers["location"]
+            == "/modules/"
+        )
         assert "模型网关" in client.get("/settings/?item=model-gateway").text
         assert client.get("/settings/settings.js").status_code == 200
         assert client.get("/settings/results.js").status_code == 404

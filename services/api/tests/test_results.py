@@ -29,6 +29,7 @@ def test_results_home_and_same_origin_assets(evidence_http):
         "/workspace/workspace.js",
         "/results/katex.min.js",
         "/model-settings/model-settings.js",
+        "/results/module-center.js",
         "/results/results-settings.js",
         "/results/results.js",
     ]

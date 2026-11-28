@@ -754,7 +754,6 @@
       chatEnabled = r.data.chat_evidence_read === true;
       const uploadLink = $('recording-upload-link');
       if (uploadLink) uploadLink.hidden = r.data.recording_upload !== true;
-      $('module-center-link').hidden = r.data.module_center !== true;
       if (!noAuth && !isSettings()) { disconnect('输入 API 令牌以查看结果。令牌只在当前页面内存中保留。'); return; }
       if (!noAuth) { void renderRoute(); return; }
       net.setNoAuth(); connect();

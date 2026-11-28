@@ -202,3 +202,20 @@ button:not(:disabled):hover{background:var(--hover)}
 .settings-content :is(input,button) { max-width: 100%; margin: 0 .35rem .45rem 0; }
 .settings-content input { width: 22rem; }
 .settings-content button { color: var(--accent); }
+
+/* Module Center uses the same surfaces and controls as the other Results views. */
+.embedded-module-center .toolbar { display:flex; align-items:baseline; justify-content:space-between; gap:.6rem; }
+.embedded-module-center .toolbar h3 { margin:.6rem 0; font-size:.93rem; }
+.embedded-module-center :is(.message,.module-status,.description) { color:var(--muted); font-size:.85rem; margin:.3rem 0; }
+.embedded-module-center .modules { display:grid; gap:.65rem; list-style:none; padding:0; }
+.embedded-module-center .module { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:start; gap:.45rem 1rem; padding:.85rem; background:var(--sidebar); border:1px solid var(--line); border-radius:var(--radius); }
+.embedded-module-center .category { color:var(--accent); font-size:.76rem; font-weight:650; margin:0; }
+.embedded-module-center .module-title { margin:.15rem 0; font-size:1rem; }
+.embedded-module-center .module-frontend { font-size:.84rem; }
+.embedded-module-center .controls { text-align:end; }
+.embedded-module-center .module-message { grid-column:1/-1; margin:0; }
+.embedded-module-center .module-message:empty { display:none; }
+@media(max-width:520px) {
+  .embedded-module-center .module { grid-template-columns:minmax(0,1fr); }
+  .embedded-module-center .controls { display:flex; align-items:center; justify-content:space-between; gap:.5rem; text-align:start; }
+}

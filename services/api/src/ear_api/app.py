@@ -88,7 +88,9 @@ class _FlatPageFiles(StaticFiles):
             path = f"{self.page}.html"
         allowed = {f"{self.page}.html", f"{self.page}.js", f"{self.page}.css"}
         if self.page == "results":
-            allowed.update({"katex.min.js", "KaTeX-LICENSE.txt", "results-settings.js"})
+            allowed.update(
+                {"katex.min.js", "KaTeX-LICENSE.txt", "results-settings.js", "module-center.js"}
+            )
         if self.page == "settings":
             if path == "settings.html":
                 path = "model-settings.html"
@@ -927,6 +929,16 @@ def create_app(
                     ],
                 }
             )
+        if center is not None:
+            groups.append(
+                {
+                    "id": "management",
+                    "label": "管理",
+                    "items": [
+                        {"id": "module-center", "label": "模块中心"},
+                    ],
+                }
+            )
         return response({"groups": groups})
 
     if selection is not None:
@@ -989,6 +1001,16 @@ def create_app(
             app.mount("/plugins", StaticFiles(directory=static_dir, html=True), name="plugins")
         else:
             app.mount("/plugins", _FlatPageFiles(static_dir, page="plugin-admin"), name="plugins")
+
+            @app.get("/modules/", include_in_schema=False)
+            def module_center_home() -> Response:
+                if not center.policy_enabled("results"):
+                    # Necessary recovery path for re-enabling the results application.
+                    return FileResponse(static_dir / "module-center.html")
+                return RedirectResponse(
+                    "/results/?view=settings&item=module-center", status_code=307
+                )
+
             app.mount(
                 "/modules",
                 _FlatPageFiles(static_dir, page="module-center"),
@@ -1000,7 +1022,10 @@ def create_app(
         @app.get("/model-settings/", include_in_schema=False)
         def settings_home(request: Request) -> Response:
             # Keep the legacy recovery view reachable when results are disabled.
+            item = request.query_params.get("item")
             if center is not None and not center.policy_enabled("results"):
+                if item == "module-center":
+                    return RedirectResponse("/modules/", status_code=307)
                 return FileResponse(static_dir / "model-settings.html")
             query = {"view": "settings"}
             previous = request.query_params.get("return", "")
@@ -1015,8 +1040,7 @@ def create_app(
                         query[key] = value
                 if old.get("view") == "timeline":
                     query["from"] = "timeline"
-            item = request.query_params.get("item")
-            if item == "model-gateway":
+            if item == "model-gateway" or (item == "module-center" and center is not None):
                 query["item"] = item
             return RedirectResponse("/results/?" + urlencode(query), status_code=307)
 

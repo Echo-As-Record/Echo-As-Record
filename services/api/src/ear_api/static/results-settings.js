@@ -7,7 +7,7 @@ window.EarResultsSettings = function (win, navigate) {
   const panels = new Map([...doc.querySelectorAll('#results-settings-content [data-setting-id]')]
     .map(panel => [panel.dataset.settingId, panel]));
   const links = new Map();
-  let loaded = false, loading = false, active = false, selected = null, search = '', model = null;
+  let loaded = false, loading = false, active = false, selected = null, search = '', model = null, modules = null, current = null;
   function itemHref(id) {
     const q = new URLSearchParams(search);
     q.set('view', 'settings'); q.set('item', id);
@@ -23,8 +23,14 @@ window.EarResultsSettings = function (win, navigate) {
     }
     for (const [key, panel] of panels) panel.hidden = key !== id;
     $('results-settings-empty').hidden = !loaded || id !== undefined;
-    if (id === 'model-gateway' && !model) {
-      model = win.EarModelSettings(panels.get(id));
+    if (id === current) return;
+    if (current === 'module-center') modules?.hide();
+    if (current === 'model-gateway') model?.hide();
+    current = id;
+    if (id === 'model-gateway' && !model) model = win.EarModelSettings(panels.get(id));
+    if (id === 'module-center') {
+      if (modules) modules.show();
+      else modules = win.EarModuleCenter(panels.get(id));
     }
   }
   async function load() {
@@ -69,6 +75,6 @@ window.EarResultsSettings = function (win, navigate) {
   }
   return {
     show(id, query) { active = true; selected = id; search = query; visible(true); paint(); void load(); },
-    hide() { active = false; model?.hide(); visible(false); }
+    hide() { active = false; model?.hide(); modules?.hide(); current = null; visible(false); }
   };
 };

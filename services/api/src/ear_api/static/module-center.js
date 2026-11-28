@@ -2,10 +2,13 @@
 (function (root, factory) {
   'use strict';
   if (typeof module === 'object' && module.exports) module.exports = factory;
-  else factory(root);
-})(typeof window !== 'undefined' ? window : globalThis, function boot(win) {
+  else {
+    root.EarModuleCenter = panel => factory(root, panel);
+    if (root.document.getElementById('module-template')) factory(root);
+  }
+})(typeof window !== 'undefined' ? window : globalThis, function boot(win, panel) {
   'use strict';
-  const $ = (id) => win.document.getElementById(id);
+  const $ = id => panel ? panel.querySelector(`[data-module-center="${id}"]`) : win.document.getElementById(id);
   const status = $('status');
   const refreshButton = $('refresh');
   const endpoint = '/v1/module-center';
@@ -44,8 +47,9 @@
       message: part('.module-message'), title: part('.module-title'), category: part('.category'),
       description: part('.description'), link: part('.module-frontend'),
       presentation: null, value: null, saving: false, fresh: false, generation: 0, recovery: null};
-    el.id = id;
-    row.title.id = `${id}-title`;
+    el.id = panel ? `settings-module-${id}` : id;
+    if (panel) el.setAttribute('data-module-id', id);
+    row.title.id = `${el.id}-title`;
     el.setAttribute('aria-labelledby', row.title.id);
     row.button.setAttribute('aria-describedby', row.title.id);
     row.button.addEventListener('click', () => void toggle(id, row));
@@ -203,9 +207,21 @@
   }
 
   refreshButton.addEventListener('click', () => void refresh());
-  win.addEventListener('pagehide', () => { suspended = true; cancelPoll(); });
+  let resumeOnRestore = false;
+  function hide() {
+    suspended = true;
+    cancelPoll();
+    for (const row of rows.values()) render(row);
+  }
+  function show() {
+    suspended = false;
+    for (const row of rows.values()) { row.fresh = false; render(row); }
+    void refresh();
+  }
+  win.addEventListener('pagehide', () => { resumeOnRestore = !suspended; hide(); });
   win.addEventListener('pageshow', event => {
-    if (event.persisted) { suspended = false; void refresh(); }
+    if (event.persisted && resumeOnRestore && suspended) show();
   });
   void refresh();
+  return {show, hide};
 });
