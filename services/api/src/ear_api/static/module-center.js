@@ -9,14 +9,19 @@
   const status = $('status');
   const refreshButton = $('refresh');
   const endpoint = '/v1/module-center';
-  const categories = new Map([['librechat', 'preprocessing'], ['results', 'application']]);
+  const optionalId = 'recording_upload';
+  const categories = new Map([
+    ['librechat', 'preprocessing'], ['results', 'application'], ['legacy_ear', 'preprocessing'],
+    [optionalId, 'preprocessing']
+  ]);
+  const requiredIds = [...categories.keys()].filter(id => id !== optionalId);
   const labels = new Map([
-    ['running', '运行中'], ['stopped', '已停止'], ['starting', '正在启动'],
+    ['manual', '可手动运行'], ['running', '运行中'], ['stopped', '已停止'], ['starting', '正在启动'],
     ['stopping', '正在停止'], ['failed', '失败'], ['unknown', '未知']
   ]);
   const rows = new Map([...categories.keys()].map(id => {
     const el = $(id);
-    return [id, { button: el.querySelector('.toggle'), state: el.querySelector('.module-status'),
+    return [id, { el, button: el.querySelector('.toggle'), state: el.querySelector('.module-status'),
       message: el.querySelector('.module-message'), value: null, saving: false, fresh: false,
       generation: 0, recovery: null }];
   }));
@@ -83,15 +88,23 @@
       if (response.ok) {
         const data = await response.json();
         const list = data?.modules;
-        if (!Array.isArray(list) || list.length !== rows.size || list.some(value => !valid(value, value?.id))) throw Error();
+        if (!Array.isArray(list) || list.some(value => !valid(value, value?.id))) throw Error();
         const values = new Map(list.map(value => [value.id, value]));
-        if (values.size !== rows.size) throw Error();
+        if (values.size !== list.length || !requiredIds.every(id => values.has(id))) throw Error();
         for (const [id, generation] of snapshots) {
           if (!canApply(id, generation)) continue;
           const row = rows.get(id);
-          row.value = values.get(id);
-          row.fresh = true;
-          if (row.recovery) {
+          row.value = values.get(id) ?? null;
+          row.fresh = row.value !== null;
+          if (id === optionalId) {
+            // .module sets display:grid, which would override the HTML hidden attribute.
+            row.el.classList.toggle('module', row.fresh);
+            row.el.hidden = !row.fresh;
+          }
+          if (!row.value) {
+            row.recovery = null;
+            row.message.textContent = '';
+          } else if (row.recovery) {
             row.message.textContent = `${row.recovery} 已刷新状态，请核对后再决定是否操作。`;
             row.recovery = null;
           } else if (!row.value.pending && row.message.textContent === '已提交，等待生效。') {

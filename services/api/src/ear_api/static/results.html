@@ -9,7 +9,7 @@
   <title>Ear · 活动与笔记</title>
   <link rel="stylesheet" href="/results/results.css">
   <script src="/workspace/workspace.js" data-library-only defer></script>
-  <script src="/results/katex.min.js" integrity="sha384-a1WQdjRj162i159OYq041X6I4K8NenkrI09LlPmiHg0YOb7CR+wJOraXwK9abpnE" defer></script>
+  <script src="/results/katex.min.js" defer></script>
   <script src="/results/results.js" defer></script>
 </head>
 <body>
@@ -68,7 +68,10 @@
           <div id="week-pages" class="week-pages">
             <div id="list" class="days"></div>
           </div>
-          <footer class="list-footer"><a href="/workspace/">高级查看 <span aria-hidden="true">↗</span></a></footer>
+          <footer class="list-footer">
+            <a href="/workspace/">高级查看 <span aria-hidden="true">↗</span></a>
+            <a id="recording-upload-link" href="/recording-upload/" hidden>上传录音 <span aria-hidden="true">↗</span></a>
+          </footer>
         </aside>
       </div>
       <section id="reader-pane" class="reader-pane" aria-label="活动阅读区">

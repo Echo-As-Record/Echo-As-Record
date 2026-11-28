@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import re
+from asyncio import Lock
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Literal
 
+from ear_adapter.recording_intake import RecordingIntake
 from ear_contracts import RawRecord, SemanticRecord, SystemRecord, is_id
 from ear_contracts.base import UtcDatetime
 from ear_contracts.optional_sources import CHAT_TYPES
@@ -20,12 +22,12 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from starlette.exceptions import HTTPException
-from starlette.responses import RedirectResponse, Response
+from starlette.responses import FileResponse, RedirectResponse, Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
 from ear_api import evidence, source_timeline, transcript_search
-from ear_api.boundary import Boundary, failure, response
+from ear_api.boundary import RECORDING_UPLOADS, Boundary, failure, response
 from ear_api.business import (
     BUSINESS_TYPES,
     feedback_status,
@@ -60,16 +62,25 @@ from ear_api.model_settings import (
 from ear_api.models import FeedbackInput, load_json_object
 from ear_api.module_center import ModuleCenter, ModuleControl, ModuleId
 from ear_api.module_settings import ModuleSettingsChange, ModuleSettingsStore
+from ear_api.recording_upload import accept_recording, recording_status
 from ear_api.upstream import GatewayError, Upstream
 
 
 class _FlatPageFiles(StaticFiles):
     """Serve only the named flat page's HTML, JS and CSS assets."""
 
-    def __init__(self, directory: Path, *, page: str, center: ModuleCenter | None = None) -> None:
+    def __init__(
+        self,
+        directory: Path,
+        *,
+        page: str,
+        center: ModuleCenter | None = None,
+        disabled_page: Path | None = None,
+    ) -> None:
         super().__init__(directory=directory)
         self.page = page
         self.center = center
+        self.disabled_page = disabled_page
 
     async def get_response(self, path: str, scope: Scope) -> Response:
         if path == ".":
@@ -82,10 +93,24 @@ class _FlatPageFiles(StaticFiles):
             allowed = {"index.html", "app.js", "core.js", "styles.css"}
         if path not in allowed:
             raise HTTPException(status_code=404)
-        if self.page == "results" and self.center is not None and not self.center.results_enabled():
+        if (
+            self.page == "results"
+            and self.center is not None
+            and not self.center.policy_enabled("results")
+        ):
             if path != "results.html":
                 raise HTTPException(status_code=404)
             path = "results-disabled.html"
+        if (
+            self.page == "recording-upload"
+            and self.center is not None
+            and not self.center.policy_enabled("recording_upload")
+        ):
+            if path != "recording-upload.html" or self.disabled_page is None:
+                raise HTTPException(status_code=404)
+            if scope["method"] not in ("HEAD", "GET"):
+                raise HTTPException(status_code=405)
+            return FileResponse(self.disabled_page)
         return await super().get_response(path, scope)
 
 
@@ -149,6 +174,11 @@ def create_app(
         ModelSettings(settings.model_settings_file)
         if settings.model_settings_file is not None
         and (not settings.test_no_auth or settings.test_no_auth_model_settings)
+        else None
+    )
+    intake = (
+        RecordingIntake(settings.recording_intake_root)
+        if settings.recording_intake_root is not None
         else None
     )
     if settings.execution_action_v2 and execution is not None:
@@ -250,9 +280,50 @@ def create_app(
             capabilities["chat_evidence_read"] = True
         if settings.source_evidence_read:
             capabilities["source_evidence_read"] = True
+        if intake is not None and (center is None or center.policy_enabled("recording_upload")):
+            capabilities["recording_upload"] = True
         if center is not None:
             capabilities["module_center"] = True
         return response(capabilities)
+
+    if intake is not None:
+        owner = settings.recording_owner
+        upload_slot = Lock()
+
+        def recording_binding(request: Request) -> Binding:
+            binding = authenticated(request)
+            if binding != owner:
+                raise GatewayError(403, "recording_owner_required")
+            return binding
+
+        @app.post(RECORDING_UPLOADS)
+        async def upload_recording(request: Request):
+            binding = recording_binding(request)
+            if center is not None and not center.policy_enabled("recording_upload"):
+                raise GatewayError(503, "recording_upload_disabled")
+
+            def verify_owner() -> None:
+                with remote.client(binding):
+                    pass
+
+            # Do not allow many slow callers to fill API scratch storage in parallel.
+            if upload_slot.locked():
+                raise GatewayError(429, "recording_upload_busy")
+            async with upload_slot:
+                receipt = await accept_recording(intake, request, settings, verify_owner)
+            return response(
+                {"id": receipt.id, "duplicate": receipt.duplicate, "state": receipt.state},
+                200 if receipt.duplicate else 202,
+            )
+
+        @app.get(RECORDING_UPLOADS + "/{job_id}")
+        def get_recording_status(job_id: str, request: Request):
+            binding = recording_binding(request)
+            if request.scope["query_string"] or request.scope["ear_api.body"]:
+                raise GatewayError(422, "invalid_input")
+            valid_id(job_id)
+            with remote.client(binding):
+                return response(recording_status(intake, job_id))
 
     @app.get("/v1/source-evidence/{record_id}")
     def source_evidence(record_id: str, request: Request):
@@ -784,12 +855,14 @@ def create_app(
             params(request, set())
             if request.scope["ear_api.body"]:
                 raise GatewayError(422, "invalid_input")
-            return response(center.list_modules())
+            return response(center.list_modules(recording_configured=intake is not None))
 
         @app.put("/v1/module-center/{module_id}")
         def set_module(module_id: ModuleId, request: Request):
             authenticated(request, admin=True)
             params(request, set())
+            if module_id == "recording_upload" and intake is None:
+                raise GatewayError(404, "not_found")
             desired = ModuleControl.model_validate(body(request))
             return response(center.set(module_id, desired))
 
@@ -864,6 +937,17 @@ def create_app(
         def results_home() -> Response:
             return RedirectResponse("/results/", status_code=307)
 
+        if intake is not None:
+            app.mount(
+                "/recording-upload",
+                _FlatPageFiles(
+                    Path(__file__).with_name("recording_page"),
+                    page="recording-upload",
+                    center=center,
+                    disabled_page=settings.static_dir / "module-disabled.html",
+                ),
+                name="recording-upload",
+            )
         app.mount(
             "/results",
             _FlatPageFiles(settings.static_dir, page="results", center=center),

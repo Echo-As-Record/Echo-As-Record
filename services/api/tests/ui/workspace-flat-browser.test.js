@@ -709,11 +709,13 @@ $$\sum_{i=1}^{n} i$$
   t.diagnostic(`Actual Chromium, synthetic data, desktop and mobile 390px; ${reqs.length} GET requests; no external requests or browser errors.`);
 });
 
-test('module center browser: opt-in entry, independent writes, pending status, same-origin CSP and disabled results URL',
+test('module center browser: optional upload, independent writes, pending status, and disabled pages under CSP',
   {skip: process.env.EAR_WORKSPACE_BROWSER !== '1', timeout: 30000}, async t => {
-  let advertised = false, origin, polls = 0;
   let libre = {id: 'librechat', category: 'preprocessing', enabled: false, revision: 1, state: 'stopped', pending: false};
   let results = {id: 'results', category: 'application', enabled: true, revision: 4, state: 'running', pending: false};
+  let legacy = {id: 'legacy_ear', category: 'preprocessing', enabled: true, revision: 6, state: 'manual', pending: false};
+  let upload = {id: 'recording_upload', category: 'preprocessing', enabled: false, revision: 9, state: 'stopped', pending: false};
+  let origin, advertised = false, uploadConfigured = false, polls = 0;
   const writes = [], errors = [], external = [];
   const files = {'/modules/': 'module-center.html', '/modules/module-center.css': 'module-center.css',
     '/modules/module-center.js': 'module-center.js', '/results/results.js': 'results.js', '/results/results.css': 'results.css',
@@ -724,26 +726,31 @@ test('module center browser: opt-in entry, independent writes, pending status, s
       res.writeHead(status, {'Content-Type': type || 'application/json', ...HEADERS});
       res.end(type ? value : JSON.stringify(value));
     };
-    const file = pathname === '/results/' ? (results.enabled ? 'results.html' : 'results-disabled.html') : files[pathname];
+    let file = files[pathname];
+    if (pathname === '/results/') file = results.enabled ? 'results.html' : 'results-disabled.html';
+    if (pathname === '/recording-upload/' && !upload.enabled) file = 'module-disabled.html';
     if (file) return send(200, fs.readFileSync(path.join(STATIC, file)), file.endsWith('.html') ? 'text/html; charset=utf-8' : file.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'text/css');
     if (pathname === '/v1/session') return send(200, {test_no_auth: true, ...(advertised ? {module_center: true} : {})});
     if (pathname === '/v1/timeline') return send(200, {items: [], next_cursor: null});
     if (req.method === 'GET' && pathname === '/v1/module-center') {
       if (libre.pending && ++polls === 2) libre = {...libre, pending: false, state: 'running'};
-      return send(200, {modules: [libre, results]});
+      return send(200, {modules: [libre, results, legacy, ...(uploadConfigured ? [upload] : [])]});
     }
-    if (req.method === 'PUT' && /^\/v1\/module-center\/(librechat|results)$/.test(pathname)) {
+    const target = [libre, results, legacy, ...(uploadConfigured ? [upload] : [])]
+      .find(item => pathname === `/v1/module-center/${item.id}`);
+    if (req.method === 'PUT' && target) {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks));
       writes.push({pathname, body, origin: req.headers.origin, auth: req.headers.authorization});
       if (req.headers.origin !== origin || req.headers.authorization) return send(403, {});
-      if (pathname.endsWith('/librechat')) {
-        libre = {...libre, enabled: true, revision: 2, state: 'starting', pending: true};
-        return send(200, libre);
-      }
-      results = {...results, enabled: false, revision: 5, state: 'stopped'};
-      return send(200, results);
+      if (body.expected_revision !== target.revision) return send(409, {});
+      const next = {...target, enabled: body.enabled, revision: target.revision + 1, state: body.enabled ? 'running' : 'stopped'};
+      if (target.id === 'librechat') libre = {...next, state: 'starting', pending: true};
+      if (target.id === 'results') results = next;
+      if (target.id === 'legacy_ear') legacy = next;
+      if (target.id === 'recording_upload') upload = next;
+      return send(200, target.id === 'librechat' ? libre : next);
     }
     send(404, {code: 'not_found'});
   });
@@ -792,21 +799,53 @@ test('module center browser: opt-in entry, independent writes, pending status, s
   await go('/results/?date=2026-10-30');
   await until('document.querySelector("#board:not([hidden]) #module-center-link:not([hidden])") !== null', 'capability should reveal entry');
   await evaluate('document.querySelector("#module-center-link").click()');
-  await until('location.pathname === "/modules/" && document.querySelectorAll(".toggle:enabled").length === 2', 'module center should render both controls');
-  assert.equal(await evaluate('document.querySelectorAll(".module").length'), 2);
+  await until('location.pathname === "/modules/" && document.querySelectorAll(".toggle:enabled").length === 3', 'required controls render without configured upload');
+  assert.deepEqual(await evaluate('[...document.querySelectorAll(".module:not([hidden])")].map(row => row.id)'), ['librechat', 'results', 'legacy_ear']);
+  assert.ok(await evaluate('document.querySelector("#recording_upload").hidden && getComputedStyle(document.querySelector("#recording_upload")).display === "none"'));
+  assert.equal(await evaluate('document.querySelector("#results-title").textContent'), '结果浏览');
+  uploadConfigured = true;
+  await evaluate('document.querySelector("#refresh").click()');
+  await until('document.querySelectorAll(".toggle:enabled").length === 4', 'configured upload has a control');
+  assert.ok(await evaluate('!document.querySelector("#recording_upload").hidden && getComputedStyle(document.querySelector("#recording_upload")).display === "grid"'));
+  assert.equal(await evaluate('document.querySelector("#recording_upload-title").textContent'), '网页录音上传');
+  assert.equal(await evaluate('document.querySelector("#recording_upload .description").textContent'), '仅接收网页上传的录音，不进行转写。');
   assert.equal(await evaluate('document.documentElement.scrollWidth === innerWidth'), true);
+  const controls = () => evaluate('[...document.querySelectorAll(".module .toggle")].map(button => button.textContent)');
+  assert.deepEqual(await controls(), ['启用', '启用', '停用', '停用']);
+  await go('/recording-upload/');
+  await until('document.querySelector("h1")?.textContent === "模块已停用"', 'upload disabled page uses same URL');
+  assert.equal(await evaluate('document.querySelector("main a").getAttribute("href")'), '/modules/');
+  assert.equal(await evaluate('document.scripts.length'), 0);
+  await go('/modules/');
+  await until('document.querySelectorAll(".toggle:enabled").length === 4', 'return to module center');
   await evaluate('document.querySelector("#librechat .toggle").click()');
   await until('document.querySelector("#librechat .module-status").textContent.includes("等待生效")', 'pending state should be visible');
-  assert.equal(await evaluate('document.querySelector("#librechat .toggle").disabled && !document.querySelector("#results .toggle").disabled'), true);
-  await evaluate('document.querySelector("#results .toggle").click()');
-  await until('document.querySelector("#results .module-status").textContent.includes("已停用")', 'results should disable independently');
+  assert.deepEqual(await evaluate('[...document.querySelectorAll(".module .toggle:disabled")].map(button => button.closest(".module").id)'), ['librechat']);
+  await evaluate('document.querySelector("#legacy_ear .toggle").click()');
+  await until('document.querySelector("#legacy_ear .module-status").textContent.includes("已停用")', 'manual import disables independently');
+  assert.deepEqual(await controls(), ['停用', '启用', '停用', '启用']);
+  await evaluate('document.querySelector("#recording_upload .toggle").click()');
+  await until('document.querySelector("#recording_upload .module-status").textContent.includes("已启用")', 'upload enables independently');
+  assert.deepEqual(await controls(), ['停用', '停用', '停用', '启用']);
   await until('document.querySelector("#librechat .module-status").textContent.includes("运行中")', 'poll should show settled LibreChat state');
+
+
+  await go('/results/?date=2026-10-29');
+  await until('document.querySelector("#reader")?.textContent.includes("该日暂无可见活动")', 'results still renders with legacy import gated');
+  await go('/modules/');
+  await until('document.querySelectorAll(".toggle:enabled").length === 4', 'persisted states reload');
+  assert.deepEqual(await controls(), ['停用', '停用', '停用', '启用']);
+  await evaluate('document.querySelector("#results .toggle").click()');
+  await until('document.querySelector("#results .module-status").textContent.includes("已停用")', 'results disables independently');
+  assert.deepEqual(await controls(), ['停用', '停用', '启用', '启用']);
   assert.deepEqual(writes, [
     {pathname: '/v1/module-center/librechat', body: {enabled: true, expected_revision: 1}, origin, auth: undefined},
+    {pathname: '/v1/module-center/legacy_ear', body: {enabled: false, expected_revision: 6}, origin, auth: undefined},
+    {pathname: '/v1/module-center/recording_upload', body: {enabled: true, expected_revision: 9}, origin, auth: undefined},
     {pathname: '/v1/module-center/results', body: {enabled: false, expected_revision: 4}, origin, auth: undefined}
   ]);
   await go('/results/?date=2026-10-29');
-  await until('document.querySelector("h1")?.textContent === "活动与笔记已停用"', 'same results URL should show disabled asset');
+  await until('document.querySelector("h1")?.textContent === "结果浏览已停用"', 'same results URL shows the renamed disabled asset');
   assert.equal(await evaluate('location.pathname + location.search'), '/results/?date=2026-10-29');
   assert.equal(await evaluate('document.querySelector("main a").getAttribute("href")'), '/modules/');
   assert.deepEqual(external, []);

@@ -42,7 +42,9 @@ def module_info(
 ) -> dict[str, object]:
     return {
         "id": module,
-        "category": "preprocessing" if module == "librechat" else "application",
+        "category": "preprocessing"
+        if module in {"librechat", "legacy_ear", "recording_upload"}
+        else "application",
         "enabled": enabled,
         "revision": revision,
         "state": state,
@@ -123,9 +125,11 @@ class BrokerTests(unittest.TestCase):
         self.run_broker(host)
         old_librechat = module_info("librechat", True, 1, "stopped")
         old_results = module_info("results", True, 1, "running")
+        legacy_ear = module_info("legacy_ear", True, 1, "manual")
+        recording = module_info("recording_upload", True, 1, "running")
         self.assertEqual(
             self.exchange_json({"op": "list"}, wait_for_start=True),
-            ok({"modules": [old_librechat, old_results]}),
+            ok({"modules": [old_librechat, old_results, legacy_ear, recording]}),
         )
         self.assertTrue(broker.check_enabled(self.directory))
         self.assertEqual(stat.S_IMODE(self.directory.stat().st_mode), 0o711)
@@ -146,18 +150,121 @@ class BrokerTests(unittest.TestCase):
         )
         self.assertEqual(self.exchange_json(setting("results", False, 2)), ok(new_results))
         self.assertEqual(
-            self.exchange_json({"op": "list"}), ok({"modules": [old_librechat, new_results]})
+            self.exchange_json({"op": "list"}),
+            ok({"modules": [old_librechat, new_results, legacy_ear, recording]}),
         )
         self.assertEqual(host.calls, [])
         self.assertEqual(
             json.loads(self.state.read_bytes()),
             {
-                "version": 1,
+                "version": 2,
                 "results_enabled": False,
                 "results_revision": 2,
+                "legacy_ear_enabled": True,
+                "legacy_ear_revision": 1,
+                "recording_upload_enabled": True,
+                "recording_upload_revision": 1,
                 "librechat": {"enabled": True, "revision": 1, "trigger": "idle"},
             },
         )
+
+    def test_legacy_state_retains_policy_revisions_and_pending_intent_on_upgrade(self) -> None:
+        self.directory.mkdir(mode=0o711)
+        host = FakeHost()
+        for trigger in ("queued", "submitted"):
+            with self.subTest(trigger=trigger):
+                legacy = {
+                    "version": 1,
+                    "results_enabled": False,
+                    "results_revision": 17,
+                    "librechat": {"enabled": False, "revision": 23, "trigger": trigger},
+                }
+                self.state.write_text(json.dumps(legacy))
+                self.state.chmod(0o644)
+                before = self.state.read_bytes()
+                self.assertFalse(broker.check_enabled(self.directory))
+                with self.open_broker(host) as service:
+                    self.assertEqual(service.config.trigger, trigger)
+                    self.assertEqual(
+                        service.handle({"op": "list"}),
+                        ok(
+                            {
+                                "modules": [
+                                    module_info("librechat", False, 23, "unknown", pending=True),
+                                    module_info("results", False, 17, "stopped"),
+                                    module_info("legacy_ear", True, 1, "manual"),
+                                    module_info("recording_upload", True, 1, "running"),
+                                ]
+                            }
+                        ),
+                    )
+                    self.assertEqual(
+                        service.handle(setting("legacy_ear", False, 2)),
+                        {"ok": False, "code": "conflict"},
+                    )
+                    self.assertEqual(
+                        service.handle(setting("results", False, 17)),
+                        ok(module_info("results", False, 17, "stopped")),
+                    )
+                    self.assertEqual(self.state.read_bytes(), before)
+                    self.assertEqual(
+                        service.handle(setting("legacy_ear", False, 1)),
+                        ok(module_info("legacy_ear", False, 2, "stopped")),
+                    )
+                    migrated = service.config
+                self.assertEqual(
+                    json.loads(self.state.read_bytes()),
+                    {
+                        **legacy,
+                        "version": 2,
+                        "legacy_ear_enabled": False,
+                        "legacy_ear_revision": 2,
+                        "recording_upload_enabled": True,
+                        "recording_upload_revision": 1,
+                    },
+                )
+                with self.open_broker(host) as reopened:
+                    self.assertEqual(reopened.config, migrated)
+                self.assertFalse(broker.check_enabled(self.directory))
+        self.assertEqual(host.calls, [])
+
+    def test_local_policies_toggle_independently_without_host_calls(self) -> None:
+        host = FakeHost("failed")
+        conflict = {"ok": False, "code": "conflict"}
+        with (
+            patch.object(host, "observe", wraps=host.observe) as observe,
+            patch.object(host, "request", wraps=host.request) as request,
+            self.open_broker(host) as service,
+        ):
+            for module in ("legacy_ear", "recording_upload", "results"):
+                disabled = ok(module_info(module, False, 2, "stopped"))
+                self.assertEqual(service.handle(setting(module, False, 1)), disabled)
+                inode = self.state.stat().st_ino
+                self.assertEqual(service.handle(setting(module, True, 1)), conflict)
+                self.assertEqual(service.handle(setting(module, False, 2)), disabled)
+                self.assertEqual(self.state.stat().st_ino, inode)
+            self.assertEqual(
+                service.handle(setting("legacy_ear", True, 2)),
+                ok(module_info("legacy_ear", True, 3, "manual")),
+            )
+            expected_policies = [
+                module_info("results", False, 2, "stopped"),
+                module_info("legacy_ear", True, 3, "manual"),
+                module_info("recording_upload", False, 2, "stopped"),
+            ]
+            self.assertEqual(
+                service.handle({"op": "list"}),
+                ok({"modules": [module_info("librechat", True, 1, "unknown"), *expected_policies]}),
+            )
+            observe.assert_not_called()
+            request.assert_not_called()
+        with self.open_broker(host) as reopened:
+            reopened.poll()
+            self.assertEqual(
+                reopened.handle({"op": "list"}),
+                ok({"modules": [module_info("librechat", True, 1, "failed"), *expected_policies]}),
+            )
+        self.assertEqual(host.calls, [])
 
     def test_durable_recovery_and_long_stop(self) -> None:
         host = FakeHost()
@@ -192,6 +299,8 @@ class BrokerTests(unittest.TestCase):
                         "modules": [
                             module_info("librechat", False, 2, "stopping", pending=True),
                             module_info("results", False, 2, "stopped"),
+                            module_info("legacy_ear", True, 1, "manual"),
+                            module_info("recording_upload", True, 1, "running"),
                         ]
                     }
                 ),
@@ -218,6 +327,8 @@ class BrokerTests(unittest.TestCase):
                         "modules": [
                             module_info("librechat", True, 3, "running"),
                             module_info("results", False, 2, "stopped"),
+                            module_info("legacy_ear", True, 1, "manual"),
+                            module_info("recording_upload", True, 1, "running"),
                         ]
                     }
                 ),
@@ -346,6 +457,25 @@ class BrokerTests(unittest.TestCase):
             self.assertEqual(broker.main(cli), 0)
         self.directory.chmod(0o777)
         self.assertEqual(broker.main(cli), 1)
+
+    def test_v2_requires_all_policy_fields_and_rejects_invalid_types(self) -> None:
+        with self.open_broker(FakeHost()):
+            valid = json.loads(self.state.read_bytes())
+        for key, value in (
+            ("legacy_ear_enabled", None),
+            ("recording_upload_revision", None),
+            ("legacy_ear_revision", True),
+            ("recording_upload_enabled", 1),
+            ("version", 1),  # Legacy files must not contain v2-only fields.
+        ):
+            with self.subTest(key=key, value=value):
+                invalid = {**valid, key: value}
+                if value is None:
+                    del invalid[key]
+                self.state.write_text(json.dumps(invalid))
+                self.assertFalse(broker.check_enabled(self.directory))
+                with self.assertRaises(ValueError), self.open_broker(FakeHost()):
+                    self.fail("invalid policy state was accepted")
 
     def test_recovers_only_its_own_staging_file(self) -> None:
         host = FakeHost()

@@ -85,6 +85,8 @@ def test_independent_no_bearer_toggles_and_boundary(broker):
         assert client.get("/plugins/results.html").status_code == 404
         assert client.get("/results/").status_code == 200
         before = {v["id"]: v for v in client.get(API).json()["modules"]}
+        assert set(before) == {"results", "librechat", "legacy_ear"}
+        assert before["legacy_ear"]["state"] == "manual"
         assert all(x["enabled"] and x["revision"] == 1 for x in before.values())
         new = {"enabled": False, "expected_revision": 1}
         url = API + "/results"
@@ -100,10 +102,12 @@ def test_independent_no_bearer_toggles_and_boundary(broker):
         assert client.put(url, headers=ok, json=new | {"unit": "other.service"}).status_code == 422
         assert client.put(url, headers=ok, json=new | {"enabled": 0}).status_code == 422
         assert client.put(url, headers=ok, json=new | {"expected_revision": 9}).status_code == 409
+        assert client.put(API + "/recording_upload", headers=ok, json=new).status_code == 404
+        assert client.put(API + "/legacy_ear", headers=ok, json=new).json()["state"] == "stopped"
         assert client.put(url, headers=ok, json=new).json()["state"] == "stopped"
         assert client.get("/", follow_redirects=False).headers["location"] == "/results/"
-        assert "活动与笔记已停用" in client.get("/results/?view=timeline").text
-        assert "活动与笔记已停用" in client.get("/results/results.html").text
+        assert "结果浏览已停用" in client.get("/results/?view=timeline").text
+        assert "结果浏览已停用" in client.get("/results/results.html").text
         assert client.get("/results/results.js").status_code == 404
         assert client.get("/plugins/results.html").status_code == 404
         assert client.get("/workspace/").status_code == 200
@@ -124,3 +128,57 @@ def test_independent_no_bearer_toggles_and_boundary(broker):
             threading.Event().wait(0.05)
         assert modules["librechat"]["state"] == "stopped" and host.operations == 1
         assert modules["results"]["enabled"] and modules["results"]["revision"] == 3
+
+
+def test_recording_admission_separate_from_existing_receipts_and_modules(broker, tmp_path):
+    from .test_recording_upload import TIME, gateway, wav
+
+    path, host = broker
+    app, wire = gateway(
+        tmp_path / "spool",
+        public_origin=ORIGIN,
+        test_no_auth=True,
+        test_no_auth_role="admin",
+        module_center_directory=path,
+    )
+    same = {"Origin": ORIGIN}
+    upload = same | {"X-Recording-Started-At": TIME, "Content-Type": "audio/wav"}
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert client.get("/v1/session").json()["recording_upload"] is True
+        assert client.get("/recording-upload/").status_code == 200
+        before = client.post("/v1/recording-uploads", headers=upload, content=wav())
+        assert before.status_code == 202
+        receipt = before.json()["id"]
+        calls = wire.calls
+        modes = {m["id"]: m for m in client.get(API).json()["modules"]}
+        assert set(modes) == {"librechat", "results", "legacy_ear", "recording_upload"}
+        assert (
+            client.put(
+                API + "/recording_upload",
+                headers=same,
+                json={"enabled": False, "expected_revision": 1},
+            ).status_code
+            == 200
+        )
+        assert "recording_upload" not in client.get("/v1/session").json()
+        assert "模块已停用" in client.get("/recording-upload/").text
+        assert client.get("/recording-upload/recording-upload.js").status_code == 404
+        blocked = client.post("/v1/recording-uploads", headers=upload, content=b"unread")
+        assert blocked.status_code == 503 and blocked.json()["code"] == "recording_upload_disabled"
+        assert wire.calls == calls  # no Storage auth/ingest session, staging or second receipt
+        assert client.get(f"/v1/recording-uploads/{receipt}").status_code == 200
+        assert client.get("/workspace/").status_code == client.get("/results/").status_code == 200
+        assert {
+            m["id"]: m for m in client.get(API).json()["modules"] if m["id"] != "recording_upload"
+        } == {k: v for k, v in modes.items() if k != "recording_upload"}
+        assert (
+            client.put(
+                API + "/recording_upload",
+                headers=same,
+                json={"enabled": True, "expected_revision": 2},
+            ).status_code
+            == 200
+        )
+        again = client.post("/v1/recording-uploads", headers=upload, content=wav())
+        assert again.status_code == 200 and again.json()["id"] == receipt
+        assert host.operations == 0

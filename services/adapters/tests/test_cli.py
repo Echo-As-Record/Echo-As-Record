@@ -97,3 +97,25 @@ def test_invalid_interval(interval):
     with pytest.raises(SystemExit) as exc:
         main(["run", "--interval", interval])
     assert exc.value.code == 2
+
+
+def test_managed_legacy_import_only_runs_an_explicit_selection(cli, tmp_path, capsys):
+    remote, runner = cli
+    state = tmp_path / "module-center-state.json"
+    args = ["module-once", "--module-state-dir", str(tmp_path)]
+    with pytest.raises(SystemExit) as missing:
+        main(args)
+    assert missing.value.code == 2
+    selected = [*args, "--capture-id", "capture-42"]
+    assert main(selected) == 2
+    assert json.loads(capsys.readouterr().out)["message"] == "module_policy_unavailable"
+    state.write_text('{"version":2,"legacy_ear_enabled":false}')
+    assert main(selected) == 2
+    assert json.loads(capsys.readouterr().out)["message"] == "legacy_ear_disabled"
+    remote.assert_not_called()
+    runner.assert_not_called()
+    state.write_text('{"version":2,"legacy_ear_enabled":true}')
+    assert main(selected) == 0
+    remote.assert_called_once()
+    runner.return_value.run_once.assert_called_once()
+    assert runner.return_value.run_once.call_args.kwargs["capture_ids"] == ("capture-42",)

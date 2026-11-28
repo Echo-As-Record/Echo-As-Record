@@ -6,11 +6,15 @@ Run ``ear_module_broker.py --directory PATH serve``. The host creates PATH's par
 that same option and returns 0 only for valid, enabled LibreChat desired state.
 
 Public read shape in PATH/module-center-state.json (0644; no confidential data):
-    {"version":1,"results_enabled":true,"results_revision":1,
+    {"version":2,"results_enabled":true,"results_revision":1,
+     "legacy_ear_enabled":true,"legacy_ear_revision":1,
+     "recording_upload_enabled":true,"recording_upload_revision":1,
      "librechat":{"enabled":true,"revision":1,"trigger":"idle"}}
-Only results_enabled is needed for API gating. Reopen the file for each read; it
-is replaced atomically and must not be mounted by itself. The other fields are
-broker-owned. Socket access confers both list and set: never mount it for plugins.
+The three top-level enabled flags are API policy gates. Legacy version 1 lacks
+the legacy_ear and recording_upload fields; those policies default to enabled
+at revision 1. Reopen the file for each read; it is replaced atomically and
+must not be mounted by itself. Only LibreChat controls a host service. Socket
+access confers both list and set: never mount it for plugins.
 """
 
 from __future__ import annotations
@@ -46,8 +50,16 @@ RETRY_INTERVAL = 10.0
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _FILE_FLAGS = os.O_NOFOLLOW | os.O_NONBLOCK
 
-RunState = Literal["running", "stopped", "starting", "stopping", "failed", "unknown"]
+RunState = Literal["running", "stopped", "starting", "stopping", "failed", "unknown", "manual"]
 Trigger = Literal["idle", "queued", "submitted"]
+PolicyId = Literal["results", "legacy_ear", "recording_upload"]
+ModuleId = Literal["librechat", PolicyId]
+_POLICY_CATEGORIES: dict[PolicyId, Literal["application", "preprocessing"]] = {
+    "results": "application",
+    "legacy_ear": "preprocessing",
+    "recording_upload": "preprocessing",
+}
+_MODULE_IDS: tuple[ModuleId, ...] = ("librechat", *_POLICY_CATEGORIES)
 
 
 @dataclass(frozen=True)
@@ -230,6 +242,24 @@ class Config:
     enabled: bool = True
     revision: int = 1
     trigger: Trigger = "idle"
+    legacy_ear_enabled: bool = True
+    legacy_ear_revision: int = 1
+    recording_upload_enabled: bool = True
+    recording_upload_revision: int = 1
+
+    def policy(self, module: PolicyId) -> tuple[bool, int]:
+        if module == "results":
+            return self.results_enabled, self.results_revision
+        if module == "legacy_ear":
+            return self.legacy_ear_enabled, self.legacy_ear_revision
+        return self.recording_upload_enabled, self.recording_upload_revision
+
+    def with_policy(self, module: PolicyId, enabled: bool, revision: int) -> Config:
+        if module == "results":
+            return replace(self, results_enabled=enabled, results_revision=revision)
+        if module == "legacy_ear":
+            return replace(self, legacy_ear_enabled=enabled, legacy_ear_revision=revision)
+        return replace(self, recording_upload_enabled=enabled, recording_upload_revision=revision)
 
     @classmethod
     def load(cls, fd: int) -> Config:
@@ -238,13 +268,22 @@ class Config:
         if len(raw) > MAX_BYTES:
             raise ValueError("oversize broker state")
         data = _decode(raw)
-        if (
-            not isinstance(data, dict)
-            or data.keys() != {"version", "results_enabled", "results_revision", "librechat"}
-            or type(data["version"]) is not int
-            or data["version"] != 1
-        ):
+        if not isinstance(data, dict):
             raise ValueError("invalid broker state")
+        version = data.get("version")
+        if type(version) is not int or version not in (1, 2):
+            raise ValueError("invalid broker state")
+        policies = ("results",) if version == 1 else tuple(_POLICY_CATEGORIES)
+        policy_keys = {
+            f"{module}_{field}" for module in policies for field in ("enabled", "revision")
+        }
+        if data.keys() != {"version", "librechat", *policy_keys}:
+            raise ValueError("invalid broker state")
+        for module in policies:
+            if type(data[f"{module}_enabled"]) is not bool or not _is_revision(
+                data[f"{module}_revision"]
+            ):
+                raise ValueError("invalid broker state")
         lc = data["librechat"]
         if (
             not isinstance(lc, dict)
@@ -252,16 +291,18 @@ class Config:
             or type(lc["enabled"]) is not bool
             or not _is_revision(lc["revision"])
             or lc["trigger"] not in ("idle", "queued", "submitted")
-            or type(data["results_enabled"]) is not bool
-            or not _is_revision(data["results_revision"])
         ):
             raise ValueError("invalid broker state")
         return cls(
-            data["results_enabled"],
-            data["results_revision"],
-            lc["enabled"],
-            lc["revision"],
-            lc["trigger"],
+            results_enabled=data["results_enabled"],
+            results_revision=data["results_revision"],
+            enabled=lc["enabled"],
+            revision=lc["revision"],
+            trigger=lc["trigger"],
+            legacy_ear_enabled=data.get("legacy_ear_enabled", True),
+            legacy_ear_revision=data.get("legacy_ear_revision", 1),
+            recording_upload_enabled=data.get("recording_upload_enabled", True),
+            recording_upload_revision=data.get("recording_upload_revision", 1),
         )
 
     def save(self, fd: int) -> None:
@@ -276,9 +317,13 @@ class Config:
                 file.write(
                     _line(
                         {
-                            "version": 1,
+                            "version": 2,
                             "results_enabled": self.results_enabled,
                             "results_revision": self.results_revision,
+                            "legacy_ear_enabled": self.legacy_ear_enabled,
+                            "legacy_ear_revision": self.legacy_ear_revision,
+                            "recording_upload_enabled": self.recording_upload_enabled,
+                            "recording_upload_revision": self.recording_upload_revision,
                             "librechat": {
                                 "enabled": self.enabled,
                                 "revision": self.revision,
@@ -351,18 +396,19 @@ class Broker:
                 self._commit(replace(cfg, trigger="submitted"))
             self.retry_at = time.monotonic() + RETRY_INTERVAL
 
-    def _module(
-        self, module: Literal["librechat", "results"], *, just_queued: bool = False
-    ) -> dict[str, object]:
+    def _module(self, module: ModuleId, *, just_queued: bool = False) -> dict[str, object]:
         cfg = self.config
-        if module == "results":
+        if module != "librechat":
+            enabled, revision = cfg.policy(module)
             return {
                 "id": module,
-                "category": "application",
-                "enabled": cfg.results_enabled,
-                "revision": cfg.results_revision,
+                "category": _POLICY_CATEGORIES[module],
+                "enabled": enabled,
+                "revision": revision,
                 "pending": False,
-                "state": "running" if cfg.results_enabled else "stopped",
+                "state": ("manual" if module == "legacy_ear" else "running")
+                if enabled
+                else "stopped",
             }
         pending = cfg.trigger != "idle"
         state = self.observation.state
@@ -385,43 +431,36 @@ class Broker:
         if request == {"op": "list"}:
             return {
                 "ok": True,
-                "data": {"modules": [self._module("librechat"), self._module("results")]},
+                "data": {"modules": [self._module(module) for module in _MODULE_IDS]},
             }
         if request.keys() != {"op", "id", "enabled", "expected_revision"} or request["op"] != "set":
             return _error("invalid_request")
         module, enabled, expected = request["id"], request["enabled"], request["expected_revision"]
-        if (
-            module not in ("librechat", "results")
-            or type(enabled) is not bool
-            or type(expected) is not int
-        ):
+        if module not in _MODULE_IDS or type(enabled) is not bool or type(expected) is not int:
             return _error("invalid_request")
         cfg = self.config
-        results = module == "results"
-        revision = cfg.results_revision if results else cfg.revision
+        current, revision = (
+            (cfg.enabled, cfg.revision) if module == "librechat" else cfg.policy(module)
+        )
         if expected != revision:
             return _error("conflict")
-        changed = enabled != (cfg.results_enabled if results else cfg.enabled)
+        changed = enabled != current
         if changed:
             if revision == MAX_REVISION:
                 return _error("unavailable")
             try:
-                if results:
-                    self._commit(
-                        replace(cfg, results_enabled=enabled, results_revision=revision + 1)
-                    )
-                else:
+                if module == "librechat":
                     self._commit(
                         replace(cfg, enabled=enabled, revision=revision + 1, trigger="queued")
                     )
                     self.retry_at = 0.0
+                else:
+                    self._commit(cfg.with_policy(module, enabled, revision + 1))
             except OSError:
                 return _error("unavailable")
         return {
             "ok": True,
-            "data": self._module(
-                "results" if results else "librechat", just_queued=changed and not results
-            ),
+            "data": self._module(module, just_queued=changed and module == "librechat"),
         }
 
 

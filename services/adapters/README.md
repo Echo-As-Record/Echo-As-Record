@@ -134,3 +134,7 @@ uv run librechat-adapter run --interval 300
 ```
 
 新数据类型须先在共享登记表登记并给 adapter 身份读权限（`librechat-adapter registry` 打印定义）。数据流、契约字段、版本边界、最小权限设置和合成测试见[实现说明](ai-docs/librechat-source.md)。
+
+## 手动旧 Ear 导入纳入模块中心
+
+使用既有的受信任实例、来源账号与存储凭据运行 `ear-adapter module-once --module-state-dir /absolute/private/control --capture-id ID`（可重复传多个 `--capture-id`）。也可用 `python -m ear_adapter`。每次只导入明确指定的录音；检查启用状态后才连接来源或 Storage。模块中心只控制受管入口，不执行导入、不扫描、不启用转写，不撤销已有记录。现有内部管理和维护命令不注册为可从网页启动的任务；部署人员不要把这些命令用来绕过停用。

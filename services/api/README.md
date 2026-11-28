@@ -460,4 +460,6 @@ ssh -N -L18186:127.0.0.1:18186 vm-remote
 
 ## 已安装模块的回环模块中心
 
-在现有受信任的回环免登录管理员模式下，可显式配置 `module_center_directory` 为只读挂载的专用 Unix socket 状态目录。开启后 `/modules/` 管理 `librechat` 和 `results`；两者保存独立修订，变更须同源。默认关闭。停用结果页只停 `/results/` 应用，不停另外的工作台、底层查询或录音上传。旧通用设置 API 的授权规则不变。部署模板见 `deploy/systemd/`；只有宿主代理可以操作固定的 LibreChat 用户服务，API 不挂载 Docker socket 或 systemd 总线。
+在现有受信任的回环免登录管理员模式下，可显式配置 `module_center_directory` 为只读挂载的专用 Unix socket 状态目录。开启后 `/modules/` 管理 `librechat`、`legacy_ear`、`results` 以及配置了上传暂存的 `recording_upload`；各自保存独立修订，变更须同源。默认关闭。停用结果页只停 `/results/` 应用，不停另外的工作台、底层查询或录音上传。旧通用设置 API 的授权规则不变。部署模板见 `deploy/systemd/`；只有宿主代理可以操作固定的 LibreChat 用户服务，API 不挂载 Docker socket 或 systemd 总线。
+
+旧 Ear 卡片只控制显式手动入口，不执行历史任务。网页上传停用时隐藏入口，原 URL 显示停用页，新的同源上传返回 `503 recording_upload_disabled`，已有回执仍可读取。停用不处理或删除暂存录音。

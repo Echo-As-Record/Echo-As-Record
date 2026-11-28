@@ -1,20 +1,19 @@
-"""A narrow same-origin surface for two preinstalled, host-managed modules."""
+"""A narrow same-origin surface for preinstalled, host-managed modules."""
 
 from __future__ import annotations
 
 import json
-import os
 import socket
-import stat
 from pathlib import Path
 from typing import Literal
 
+from ear_contracts.module_policy import PolicyId, policy_enabled
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from ear_api.models import load_json_object
 from ear_api.upstream import GatewayError
 
-ModuleId = Literal["librechat", "results"]
+ModuleId = Literal["librechat", PolicyId]
 LIMIT = 4096
 TIMEOUT = 5.0
 
@@ -33,22 +32,33 @@ class ModuleStatus(_Closed):
     category: Literal["preprocessing", "application"]
     enabled: bool
     revision: int = Field(ge=1, le=2**53 - 1)
-    state: Literal["running", "stopped", "starting", "stopping", "failed", "unknown"]
+    state: Literal["running", "stopped", "starting", "stopping", "failed", "unknown", "manual"]
     pending: bool
 
     @model_validator(mode="after")
     def valid_category(self):
         if (self.id == "results") != (self.category == "application"):
             raise ValueError("wrong category")
+        if self.id == "legacy_ear" and (
+            self.pending or self.state != ("manual" if self.enabled else "stopped")
+        ):
+            raise ValueError("wrong manual state")
+        if self.id != "legacy_ear" and self.state == "manual":
+            raise ValueError("wrong manual state")
         return self
 
 
 class ModuleList(_Closed):
-    modules: list[ModuleStatus] = Field(min_length=2, max_length=2)
+    modules: list[ModuleStatus] = Field(min_length=4, max_length=4)
 
     @model_validator(mode="after")
     def valid_ids(self):
-        if {item.id for item in self.modules} != {"librechat", "results"}:
+        if {item.id for item in self.modules} != {
+            "librechat",
+            "results",
+            "legacy_ear",
+            "recording_upload",
+        }:
             raise ValueError("wrong modules")
         return self
 
@@ -78,9 +88,16 @@ class ModuleCenter:
             pass
         raise GatewayError(503, "module_center_unavailable")
 
-    def list_modules(self) -> dict:
+    def list_modules(self, *, recording_configured: bool) -> dict:
         try:
-            return ModuleList.model_validate(self._request({"op": "list"})).model_dump()
+            result = ModuleList.model_validate(self._request({"op": "list"}))
+            return {
+                "modules": [
+                    item.model_dump()
+                    for item in result.modules
+                    if recording_configured or item.id != "recording_upload"
+                ]
+            }
         except ValidationError:
             raise GatewayError(503, "module_center_unavailable") from None
 
@@ -94,22 +111,8 @@ class ModuleCenter:
             pass
         raise GatewayError(503, "module_center_unavailable")
 
-    def results_enabled(self) -> bool:
+    def policy_enabled(self, module: PolicyId) -> bool:
         try:
-            path = self.directory / "module-center-state.json"
-            fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(fd, "rb") as stream:
-                info = os.fstat(stream.fileno())
-                if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022:
-                    raise ValueError("invalid state file")
-                state = load_json_object(stream.read(LIMIT + 1), max_bytes=LIMIT, authority=False)
-            enabled = state.get("results_enabled")
-            if (
-                type(state.get("version")) is int
-                and state["version"] == 1
-                and type(enabled) is bool
-            ):
-                return enabled
+            return policy_enabled(self.directory, module)
         except (OSError, ValueError, RecursionError):
-            pass
-        raise GatewayError(503, "module_center_unavailable")
+            raise GatewayError(503, "module_center_unavailable") from None
