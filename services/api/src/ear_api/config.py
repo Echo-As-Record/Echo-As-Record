@@ -43,6 +43,7 @@ class Settings(BaseModel):
     execution_journal: Path | None = None
     model_settings_file: Path | None = None
     module_settings_file: Path | None = None
+    module_center_directory: Path | None = None
     execution_action_v2: bool = Field(default=False, strict=True)
     source_evidence_read: bool = Field(default=False, strict=True)
     chat_evidence_read: bool = Field(default=False, strict=True)
@@ -115,6 +116,17 @@ class Settings(BaseModel):
             or self.module_settings_file in (self.model_settings_file, self.execution_journal)
         ):
             raise ValueError("module settings require a separate absolute file path")
+        if self.module_center_directory is not None and (
+            not self.test_no_auth
+            or self.test_no_auth_role != "admin"
+            or not self.module_center_directory.is_absolute()
+            or not self.module_center_directory.name
+            or ".." in self.module_center_directory.parts
+            or self.static_dir is None
+        ):
+            raise ValueError(
+                "module center requires an explicit loopback administrator and directory"
+            )
         if self.static_dir is not None and not self.static_dir.is_dir():
             raise ValueError("static directory unavailable")
         return self

@@ -58,6 +58,7 @@ from ear_api.model_settings import (
     ModelSettingsUnavailable,
 )
 from ear_api.models import FeedbackInput, load_json_object
+from ear_api.module_center import ModuleCenter, ModuleControl, ModuleId
 from ear_api.module_settings import ModuleSettingsChange, ModuleSettingsStore
 from ear_api.upstream import GatewayError, Upstream
 
@@ -65,9 +66,10 @@ from ear_api.upstream import GatewayError, Upstream
 class _FlatPageFiles(StaticFiles):
     """Serve only the named flat page's HTML, JS and CSS assets."""
 
-    def __init__(self, directory: Path, *, page: str) -> None:
+    def __init__(self, directory: Path, *, page: str, center: ModuleCenter | None = None) -> None:
         super().__init__(directory=directory)
         self.page = page
+        self.center = center
 
     async def get_response(self, path: str, scope: Scope) -> Response:
         if path == ".":
@@ -75,8 +77,15 @@ class _FlatPageFiles(StaticFiles):
         allowed = {f"{self.page}.html", f"{self.page}.js", f"{self.page}.css"}
         if self.page == "results":
             allowed.update({"katex.min.js", "KaTeX-LICENSE.txt"})
+        if self.page == "plugin-admin":
+            path = "index.html" if path == "plugin-admin.html" else path
+            allowed = {"index.html", "app.js", "core.js", "styles.css"}
         if path not in allowed:
             raise HTTPException(status_code=404)
+        if self.page == "results" and self.center is not None and not self.center.results_enabled():
+            if path != "results.html":
+                raise HTTPException(status_code=404)
+            path = "results-disabled.html"
         return await super().get_response(path, scope)
 
 
@@ -183,6 +192,11 @@ def create_app(
         return journal
 
     app.add_middleware(Boundary, settings=settings)
+    center = (
+        ModuleCenter(settings.module_center_directory)
+        if settings.module_center_directory is not None
+        else None
+    )
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_request, _exc):
@@ -236,6 +250,8 @@ def create_app(
             capabilities["chat_evidence_read"] = True
         if settings.source_evidence_read:
             capabilities["source_evidence_read"] = True
+        if center is not None:
+            capabilities["module_center"] = True
         return response(capabilities)
 
     @app.get("/v1/source-evidence/{record_id}")
@@ -760,6 +776,23 @@ def create_app(
             raise ValueError("invalid module")
         return response(remote.plugin_directory(binding, limit=limit, after=after))
 
+    if center is not None:
+
+        @app.get("/v1/module-center")
+        def list_modules(request: Request):
+            authenticated(request, admin=True)
+            params(request, set())
+            if request.scope["ear_api.body"]:
+                raise GatewayError(422, "invalid_input")
+            return response(center.list_modules())
+
+        @app.put("/v1/module-center/{module_id}")
+        def set_module(module_id: ModuleId, request: Request):
+            authenticated(request, admin=True)
+            params(request, set())
+            desired = ModuleControl.model_validate(body(request))
+            return response(center.set(module_id, desired))
+
     # Never expose central settings in loopback no-auth mode, even for its admin.
     if settings.module_settings_file is not None and not settings.test_no_auth:
         module_settings = ModuleSettingsStore(settings.module_settings_file)
@@ -831,8 +864,24 @@ def create_app(
         def results_home() -> Response:
             return RedirectResponse("/results/", status_code=307)
 
-        app.mount("/results", _FlatPageFiles(settings.static_dir, page="results"), name="results")
-        app.mount("/plugins", StaticFiles(directory=settings.static_dir, html=True), name="plugins")
+        app.mount(
+            "/results",
+            _FlatPageFiles(settings.static_dir, page="results", center=center),
+            name="results",
+        )
+        if center is None:
+            app.mount(
+                "/plugins", StaticFiles(directory=settings.static_dir, html=True), name="plugins"
+            )
+        else:
+            app.mount(
+                "/plugins", _FlatPageFiles(settings.static_dir, page="plugin-admin"), name="plugins"
+            )
+            app.mount(
+                "/modules",
+                _FlatPageFiles(settings.static_dir, page="module-center"),
+                name="modules",
+            )
         app.mount(
             "/workspace", _FlatPageFiles(settings.static_dir, page="workspace"), name="workspace"
         )

@@ -445,7 +445,7 @@ $$\sum_{i=1}^{n} i$$
   assert.equal(await evaluate('document.querySelector("#list-title").textContent'), '活动与笔记');
   assert.deepEqual(await evaluate('[...document.querySelectorAll(".list-head nav button")].map(x=>x.id)'), ['previous','next']);
   assert.equal(await evaluate('document.querySelector(".list-panel footer a").pathname'), '/workspace/');
-  assert.deepEqual(await evaluate('[...document.querySelectorAll(".icon-rail .rail-icon")].map(x=>x.id)'), ['sidebar-toggle','results-view','timeline-view']);
+  assert.deepEqual(await evaluate('[...document.querySelectorAll(".icon-rail .rail-icon:not([hidden])")].map(x=>x.id)'), ['sidebar-toggle','results-view','timeline-view']);
   assert.deepEqual(await evaluate('[...document.querySelectorAll(".day")].map(x=>x.dataset.date)'),
     ['2026-10-26','2026-10-27','2026-10-28','2026-10-29','2026-10-30','2026-10-31','2026-11-01']);
   assert.equal(await evaluate('document.querySelector(".day[aria-current=date]").dataset.date'), day);
@@ -707,4 +707,108 @@ $$\sum_{i=1}^{n} i$$
   assert.deepEqual(external, []);
   assert.deepEqual(errors, []);
   t.diagnostic(`Actual Chromium, synthetic data, desktop and mobile 390px; ${reqs.length} GET requests; no external requests or browser errors.`);
+});
+
+test('module center browser: opt-in entry, independent writes, pending status, same-origin CSP and disabled results URL',
+  {skip: process.env.EAR_WORKSPACE_BROWSER !== '1', timeout: 30000}, async t => {
+  let advertised = false, origin, polls = 0;
+  let libre = {id: 'librechat', category: 'preprocessing', enabled: false, revision: 1, state: 'stopped', pending: false};
+  let results = {id: 'results', category: 'application', enabled: true, revision: 4, state: 'running', pending: false};
+  const writes = [], errors = [], external = [];
+  const files = {'/modules/': 'module-center.html', '/modules/module-center.css': 'module-center.css',
+    '/modules/module-center.js': 'module-center.js', '/results/results.js': 'results.js', '/results/results.css': 'results.css',
+    '/results/katex.min.js': 'katex.min.js', '/workspace/workspace.js': 'workspace.js'};
+  const server = http.createServer(async (req, res) => {
+    const {pathname} = new URL(req.url, 'http://fixture.invalid');
+    const send = (status, value, type) => {
+      res.writeHead(status, {'Content-Type': type || 'application/json', ...HEADERS});
+      res.end(type ? value : JSON.stringify(value));
+    };
+    const file = pathname === '/results/' ? (results.enabled ? 'results.html' : 'results-disabled.html') : files[pathname];
+    if (file) return send(200, fs.readFileSync(path.join(STATIC, file)), file.endsWith('.html') ? 'text/html; charset=utf-8' : file.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'text/css');
+    if (pathname === '/v1/session') return send(200, {test_no_auth: true, ...(advertised ? {module_center: true} : {})});
+    if (pathname === '/v1/timeline') return send(200, {items: [], next_cursor: null});
+    if (req.method === 'GET' && pathname === '/v1/module-center') {
+      if (libre.pending && ++polls === 2) libre = {...libre, pending: false, state: 'running'};
+      return send(200, {modules: [libre, results]});
+    }
+    if (req.method === 'PUT' && /^\/v1\/module-center\/(librechat|results)$/.test(pathname)) {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks));
+      writes.push({pathname, body, origin: req.headers.origin, auth: req.headers.authorization});
+      if (req.headers.origin !== origin || req.headers.authorization) return send(403, {});
+      if (pathname.endsWith('/librechat')) {
+        libre = {...libre, enabled: true, revision: 2, state: 'starting', pending: true};
+        return send(200, libre);
+      }
+      results = {...results, enabled: false, revision: 5, state: 'stopped'};
+      return send(200, results);
+    }
+    send(404, {code: 'not_found'});
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  origin = 'http://127.0.0.1:' + server.address().port;
+  const cache = path.join(os.homedir(), '.cache/ms-playwright');
+  const chrome = process.env.EAR_CHROME || path.join(cache, fs.readdirSync(cache).filter(n => n.startsWith('chromium_headless_shell')).sort().pop(), 'chrome-headless-shell-linux64/chrome-headless-shell');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ear-modules-browser-'));
+  const proc = spawn(chrome, ['--no-sandbox', '--disable-gpu', '--disable-background-networking', '--disable-component-update', '--disable-sync', '--no-first-run', '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'], {stdio: ['ignore', 'ignore', 'pipe']});
+  const exited = new Promise(resolve => { proc.once('exit', resolve); proc.once('error', resolve); });
+  t.after(async () => { proc.kill(); await exited; fs.rmSync(profile, {recursive: true, force: true}); });
+  const debug = await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(Error('Chromium startup timeout')), 10000);
+    proc.once('error', error => { clearTimeout(timeout); reject(error); });
+    proc.stderr.on('data', chunk => {
+      const port = /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/.exec(String(chunk));
+      if (port) { clearTimeout(timeout); resolve(port[1]); }
+    });
+  });
+  const targets = await (await fetch(`http://127.0.0.1:${debug}/json`)).json();
+  const c = cdp(targets.find(x => x.type === 'page').webSocketDebuggerUrl);
+  await c.ready;
+  t.after(() => c.close());
+  c.on(event => {
+    if (event.method === 'Runtime.exceptionThrown') errors.push(event.params.exceptionDetails.text);
+    if (event.method === 'Log.entryAdded' && /Content Security Policy|Refused to/.test(event.params.entry.text)) errors.push(event.params.entry.text);
+    if (event.method === 'Network.requestWillBeSent' && !event.params.request.url.startsWith(origin + '/')) external.push(event.params.request.url);
+  });
+  for (const domain of ['Page', 'Runtime', 'Log', 'Network']) await c.send(domain + '.enable');
+  const evaluate = async expression => {
+    const r = await c.send('Runtime.evaluate', {expression, returnByValue: true});
+    assert.equal(r.exceptionDetails, undefined, JSON.stringify(r.exceptionDetails));
+    return r.result.value;
+  };
+  const until = async (expression, description) => {
+    for (let i = 0; i < 140; i++) { if (await evaluate(expression)) return; await sleep(40); }
+    assert.fail(description);
+  };
+  const go = pathname => c.send('Page.navigate', {url: origin + pathname});
+  await c.send('Emulation.setDeviceMetricsOverride', {width: 390, height: 844, deviceScaleFactor: 1, mobile: true});
+  await go('/results/?date=2026-10-29');
+  await until('document.querySelector("#board:not([hidden])") !== null', 'results page should load without capability');
+  assert.equal(await evaluate('document.querySelector("#module-center-link").hidden'), true);
+  advertised = true;
+  await go('/results/?date=2026-10-30');
+  await until('document.querySelector("#board:not([hidden]) #module-center-link:not([hidden])") !== null', 'capability should reveal entry');
+  await evaluate('document.querySelector("#module-center-link").click()');
+  await until('location.pathname === "/modules/" && document.querySelectorAll(".toggle:enabled").length === 2', 'module center should render both controls');
+  assert.equal(await evaluate('document.querySelectorAll(".module").length'), 2);
+  assert.equal(await evaluate('document.documentElement.scrollWidth === innerWidth'), true);
+  await evaluate('document.querySelector("#librechat .toggle").click()');
+  await until('document.querySelector("#librechat .module-status").textContent.includes("等待生效")', 'pending state should be visible');
+  assert.equal(await evaluate('document.querySelector("#librechat .toggle").disabled && !document.querySelector("#results .toggle").disabled'), true);
+  await evaluate('document.querySelector("#results .toggle").click()');
+  await until('document.querySelector("#results .module-status").textContent.includes("已停用")', 'results should disable independently');
+  await until('document.querySelector("#librechat .module-status").textContent.includes("运行中")', 'poll should show settled LibreChat state');
+  assert.deepEqual(writes, [
+    {pathname: '/v1/module-center/librechat', body: {enabled: true, expected_revision: 1}, origin, auth: undefined},
+    {pathname: '/v1/module-center/results', body: {enabled: false, expected_revision: 4}, origin, auth: undefined}
+  ]);
+  await go('/results/?date=2026-10-29');
+  await until('document.querySelector("h1")?.textContent === "活动与笔记已停用"', 'same results URL should show disabled asset');
+  assert.equal(await evaluate('location.pathname + location.search'), '/results/?date=2026-10-29');
+  assert.equal(await evaluate('document.querySelector("main a").getAttribute("href")'), '/modules/');
+  assert.deepEqual(external, []);
+  assert.deepEqual(errors, []);
 });

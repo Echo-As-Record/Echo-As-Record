@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex">
+  <title>Ear · 模块中心</title>
+  <link rel="stylesheet" href="/modules/module-center.css">
+  <script src="/modules/module-center.js" defer></script>
+</head>
+<body>
+  <main>
+    <nav aria-label="页面导航"><a href="/results/">← 活动与笔记</a></nav>
+    <header>
+      <p class="eyebrow">EAR / 管理</p>
+      <h1>模块中心</h1>
+      <p class="description">分别启用或停用模块。此处的操作不会重新导入历史记录或触发历史重新提取。</p>
+    </header>
+    <section aria-labelledby="modules-title">
+      <div class="toolbar">
+        <h2 id="modules-title">模块列表</h2>
+        <button id="refresh" type="button" disabled>刷新状态</button>
+      </div>
+      <p id="status" class="message" role="status">正在读取模块状态…</p>
+      <ul class="modules">
+        <li class="module" id="librechat" aria-labelledby="librechat-title">
+          <div>
+            <p class="category">预处理</p>
+            <h3 id="librechat-title">LibreChat 导入</h3>
+            <p class="description">将 LibreChat 会话作为输入记录导入 Ear。</p>
+          </div>
+          <div class="controls">
+            <p class="module-status" aria-live="polite">尚未读取</p>
+            <button class="toggle" type="button" aria-describedby="librechat-title" disabled>切换启用状态</button>
+          </div>
+          <p class="module-message message" role="status"></p>
+        </li>
+        <li class="module" id="results" aria-labelledby="results-title">
+          <div>
+            <p class="category">应用</p>
+            <h3 id="results-title">活动与笔记</h3>
+            <p class="description">通过结果页浏览已有活动、笔记和时间线。停用后，原地址会显示停用提示。</p>
+          </div>
+          <div class="controls">
+            <p class="module-status" aria-live="polite">尚未读取</p>
+            <button class="toggle" type="button" aria-describedby="results-title" disabled>切换启用状态</button>
+          </div>
+          <p class="module-message message" role="status"></p>
+        </li>
+      </ul>
+    </section>
+    <noscript><p>请启用 JavaScript 以查看和管理模块。</p></noscript>
+  </main>
+</body>
+</html>

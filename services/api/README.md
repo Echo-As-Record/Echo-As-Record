@@ -457,3 +457,7 @@ ssh -N -L18186:127.0.0.1:18186 vm-remote
 - **仍需对应负责人确认的跨模块契约**：第 5 节前三项。
 - **设计文档已定的产品语义，不属于待批事项**：外部动作须“建议→用户审核→执行”；历史范围补处理须用户显式选择；不改 accepted 的语义。
 - 代码依赖事实（供评审知悉，不改变任何语义）：`ear-api` 依赖 `ear-extraction`（复用 ④ 的 `Command`、`Action`、`Interval`）和 `ear-storage`（复用 ① 的 `ManagementInput`）做输入校验，④ 或 ① 修改这些模型时 ⑥ 的校验会随之变化。
+
+## 已安装模块的回环模块中心
+
+在现有受信任的回环免登录管理员模式下，可显式配置 `module_center_directory` 为只读挂载的专用 Unix socket 状态目录。开启后 `/modules/` 管理 `librechat` 和 `results`；两者保存独立修订，变更须同源。默认关闭。停用结果页只停 `/results/` 应用，不停另外的工作台、底层查询或录音上传。旧通用设置 API 的授权规则不变。部署模板见 `deploy/systemd/`；只有宿主代理可以操作固定的 LibreChat 用户服务，API 不挂载 Docker socket 或 systemd 总线。
