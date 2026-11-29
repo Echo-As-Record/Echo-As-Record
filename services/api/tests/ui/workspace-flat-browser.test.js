@@ -334,7 +334,7 @@ $$\sum_{i=1}^{n} i$$
   const server = http.createServer((req, res) => {
     const {pathname, search} = new URL(req.url, 'http://fixture.invalid');
     const send = (code, body, kind = 'application/json') => { res.writeHead(code, {'Content-Type': kind, ...HEADERS}); res.end(body); };
-    const files = {'/results/': 'results.html', '/results/results.js': 'results.js', '/results/results.css': 'results.css', '/results/katex.min.js': 'katex.min.js', '/workspace/workspace.js': 'workspace.js'};
+    const files = {'/results/': 'results.html', '/results/results.js': 'results.js', '/model-settings/model-settings.js': 'model-settings.js', '/results/results-settings.js': 'results-settings.js', '/results/module-center.js': 'module-center.js', '/results/results.css': 'results.css', '/results/katex.min.js': 'katex.min.js', '/workspace/workspace.js': 'workspace.js'};
     const file = files[pathname];
     if (file) return send(200, fs.readFileSync(path.join(STATIC, file)), file.endsWith('.html') ? 'text/html; charset=utf-8' : file.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'text/css');
     const q = new URLSearchParams(search);
@@ -446,7 +446,7 @@ $$\sum_{i=1}^{n} i$$
   assert.deepEqual(await evaluate('[...document.querySelectorAll(".list-head nav button")].map(x=>x.id)'), ['previous','next']);
   assert.equal(await evaluate('document.querySelector(".list-panel footer a").pathname'), '/workspace/');
   assert.equal(await evaluate('document.querySelector("#recording-upload-link:not([hidden])")?.pathname'), '/recording-upload/');
-  assert.deepEqual(await evaluate('[...document.querySelectorAll(".icon-rail .rail-icon")].map(x=>x.id)'), ['sidebar-toggle','results-view','timeline-view']);
+  assert.deepEqual(await evaluate('[...document.querySelectorAll(".icon-rail .rail-icon:not([hidden])")].map(x=>x.id)'), ['sidebar-toggle','results-view','timeline-view','settings-link']);
   assert.deepEqual(await evaluate('[...document.querySelectorAll(".day")].map(x=>x.dataset.date)'),
     ['2026-10-26','2026-10-27','2026-10-28','2026-10-29','2026-10-30','2026-10-31','2026-11-01']);
   assert.equal(await evaluate('document.querySelector(".day[aria-current=date]").dataset.date'), day);
@@ -710,14 +710,420 @@ $$\sum_{i=1}^{n} i$$
   t.diagnostic(`Actual Chromium, synthetic data, desktop and mobile 390px; ${reqs.length} GET requests; no external requests or browser errors.`);
 });
 
+test('module center browser: optional upload, independent writes, pending status, and disabled pages under CSP',
+  {skip: process.env.EAR_WORKSPACE_BROWSER !== '1', timeout: 30000}, async t => {
+  let libre = {id: 'librechat', category: 'preprocessing', enabled: false, revision: 1, state: 'stopped', pending: false};
+  let results = {id: 'results', category: 'application', enabled: true, revision: 4, state: 'running', pending: false};
+  let legacy = {id: 'legacy_ear', category: 'preprocessing', enabled: true, revision: 6, state: 'manual', pending: false};
+  let upload = {id: 'recording_upload', category: 'preprocessing', enabled: false, revision: 9, state: 'stopped', pending: false};
+  Object.assign(libre, {name: 'LibreChat 导入', description: '聊天输入', version: null, frontend: null});
+  Object.assign(results, {name: '结果浏览', description: '来自运行清单的说明', version: null,
+    frontend: {label: '打开结果页', path: '/results/'}});
+  Object.assign(legacy, {name: '旧 Ear 导入', description: '手动导入', version: null, frontend: null});
+  Object.assign(upload, {name: '网页录音上传', description: '仅接收网页上传的录音，不进行转写。', version: null,
+    frontend: {label: '打开录音上传', path: '/recording-upload/', view_id: 'recording'}});
+  let origin, advertised = false, uploadConfigured = false, polls = 0;
+  const writes = [], errors = [], external = [];
+  let moduleReads = 0;
+  const files = {'/settings/': 'model-settings.html', '/settings/settings.js': 'settings.js',
+    '/settings/model-settings.js': 'model-settings.js', '/settings/model-settings.css': 'model-settings.css', '/modules/': 'module-center.html', '/modules/module-center.css': 'module-center.css',
+    '/modules/module-center.js': 'module-center.js', '/results/results.js': 'results.js', '/model-settings/model-settings.js': 'model-settings.js', '/results/results-settings.js': 'results-settings.js', '/results/module-center.js': 'module-center.js', '/results/results.css': 'results.css',
+    '/results/katex.min.js': 'katex.min.js', '/workspace/workspace.js': 'workspace.js'};
+  const server = http.createServer(async (req, res) => {
+    const {pathname} = new URL(req.url, 'http://fixture.invalid');
+    const send = (status, value, type) => {
+      res.writeHead(status, {'Content-Type': type || 'application/json', ...HEADERS});
+      res.end(type ? value : JSON.stringify(value));
+    };
+    if (pathname === '/modules/' && results.enabled) {
+      res.writeHead(307, {Location:'/results/?view=settings&item=module-center', ...HEADERS});
+      return res.end();
+    }
+    let file = files[pathname];
+    if (pathname === '/results/') file = results.enabled ? 'results.html' : 'results-disabled.html';
+    if (pathname === '/recording-upload/' && !upload.enabled) file = 'module-disabled.html';
+    if (file) return send(200, fs.readFileSync(path.join(STATIC, file)), file.endsWith('.html') ? 'text/html; charset=utf-8' : file.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'text/css');
+    if (pathname === '/v1/settings/navigation') return send(200, {groups: [
+      {id: 'builtin', label: '内置模块', items: [{id: 'model-gateway', label: '模型网关'}]},
+      ...(advertised ? [{id: 'management', label: '管理', items: [{id: 'module-center', label: '模块中心'}]}] : [])
+    ]});
+    if (pathname === '/v1/settings/model') return send(200, {model: 'synthetic-model', revision: 1});
+    if (pathname === '/v1/session') return send(200, {test_no_auth: true, test_no_auth_model_settings: true, ...(advertised ? {module_center: true} : {})});
+    if (pathname === '/v1/timeline') return send(200, {items: [], next_cursor: null});
+    if (req.method === 'GET' && pathname === '/v1/module-center') {
+      moduleReads++;
+      if (libre.pending && ++polls === 2) libre = {...libre, pending: false, state: 'running'};
+      return send(200, {modules: [libre, results, legacy, ...(uploadConfigured ? [upload] : [])]});
+    }
+    const target = [libre, results, legacy, ...(uploadConfigured ? [upload] : [])]
+      .find(item => pathname === `/v1/module-center/${item.id}`);
+    if (req.method === 'PUT' && target) {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks));
+      writes.push({pathname, body, origin: req.headers.origin, auth: req.headers.authorization});
+      if (req.headers.origin !== origin || req.headers.authorization) return send(403, {});
+      if (body.expected_revision !== target.revision) return send(409, {});
+      const next = {...target, enabled: body.enabled, revision: target.revision + 1, state: body.enabled ? 'running' : 'stopped'};
+      if (target.id === 'librechat') libre = {...next, state: 'starting', pending: true};
+      if (target.id === 'results') results = next;
+      if (target.id === 'legacy_ear') legacy = next;
+      if (target.id === 'recording_upload') upload = next;
+      return send(200, target.id === 'librechat' ? libre : next);
+    }
+    send(404, {code: 'not_found'});
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  origin = 'http://127.0.0.1:' + server.address().port;
+  const cache = path.join(os.homedir(), '.cache/ms-playwright');
+  const chrome = process.env.EAR_CHROME || path.join(cache, fs.readdirSync(cache).filter(n => n.startsWith('chromium_headless_shell')).sort().pop(), 'chrome-headless-shell-linux64/chrome-headless-shell');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ear-modules-browser-'));
+  const proc = spawn(chrome, ['--no-sandbox', '--disable-gpu', '--disable-background-networking', '--disable-component-update', '--disable-sync', '--no-first-run', '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'], {stdio: ['ignore', 'ignore', 'pipe']});
+  const exited = new Promise(resolve => { proc.once('exit', resolve); proc.once('error', resolve); });
+  t.after(async () => { proc.kill(); await exited; fs.rmSync(profile, {recursive: true, force: true}); });
+  const debug = await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(Error('Chromium startup timeout')), 10000);
+    proc.once('error', error => { clearTimeout(timeout); reject(error); });
+    proc.stderr.on('data', chunk => {
+      const port = /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/.exec(String(chunk));
+      if (port) { clearTimeout(timeout); resolve(port[1]); }
+    });
+  });
+  const targets = await (await fetch(`http://127.0.0.1:${debug}/json`)).json();
+  const c = cdp(targets.find(x => x.type === 'page').webSocketDebuggerUrl);
+  await c.ready;
+  t.after(() => c.close());
+  c.on(event => {
+    if (event.method === 'Runtime.exceptionThrown') errors.push(event.params.exceptionDetails.text);
+    if (event.method === 'Log.entryAdded' && /Content Security Policy|Refused to/.test(event.params.entry.text)) errors.push(event.params.entry.text);
+    if (event.method === 'Network.requestWillBeSent' && !event.params.request.url.startsWith(origin + '/')) external.push(event.params.request.url);
+  });
+  for (const domain of ['Page', 'Runtime', 'Log', 'Network']) await c.send(domain + '.enable');
+  const evaluate = async expression => {
+    const r = await c.send('Runtime.evaluate', {expression, returnByValue: true});
+    assert.equal(r.exceptionDetails, undefined, JSON.stringify(r.exceptionDetails));
+    return r.result.value;
+  };
+  const until = async (expression, description) => {
+    for (let i = 0; i < 140; i++) { if (await evaluate(expression)) return; await sleep(40); }
+    assert.fail(description);
+  };
+  const go = pathname => c.send('Page.navigate', {url: origin + pathname});
+  await c.send('Emulation.setDeviceMetricsOverride', {width: 390, height: 844, deviceScaleFactor: 1, mobile: true});
+  await go('/results/?date=2026-10-29');
+  await until('document.querySelector("#board:not([hidden])") !== null', 'results page should load without capability');
+  assert.equal(await evaluate('document.querySelector("#module-center-link")'), null);
+  await evaluate('window.sameDocument = document.getElementById("board"); true');
+  await evaluate('document.querySelector("#settings-link").click()');
+  await until('location.pathname === "/results/" && new URLSearchParams(location.search).get("view") === "settings" && document.querySelector("#results-settings-nav a[aria-current]")?.textContent === "模型网关"', 'settings opens in the existing sidebar');
+  await until('document.querySelector("#results-model-saved-model")?.textContent === "synthetic-model"', 'existing model form loads inside the results pane');
+  assert.equal(await evaluate('window.sameDocument === document.getElementById("board")'), true);
+  assert.equal(await evaluate('document.querySelector("#results-feed").hidden && !document.querySelector("#results-settings-content").hidden'), true);
+  assert.equal(await evaluate('document.querySelector("#sidebar-toggle").getAttribute("aria-expanded")'), 'true');
+  assert.equal(await evaluate('document.querySelectorAll("#results-settings-nav a").length'), 1);
+  await evaluate('document.querySelector("#results-settings-nav a").click()');
+  assert.equal(await evaluate('new URLSearchParams(location.search).get("item")'), 'model-gateway');
+  assert.equal(await evaluate('document.querySelector("#sidebar-toggle").getAttribute("aria-expanded")'), 'false');
+  assert.equal(await evaluate('document.documentElement.scrollWidth === innerWidth'), true);
+  await evaluate('document.querySelector("#results-view").click()');
+  await until('location.search === "?date=2026-10-29" && !document.querySelector("#results-feed").hidden', 'results returns to the same date without reload');
+  assert.equal(await evaluate('window.sameDocument === document.getElementById("board")'), true);
+  await evaluate('document.querySelector("#timeline-view").click()');
+  await until('new URLSearchParams(location.search).get("view") === "timeline"', 'timeline remains available');
+  await evaluate('document.querySelector("#settings-link").click()');
+  await until('!document.querySelector("#results-settings-content").hidden', 'settings from timeline');
+  await evaluate('document.querySelector("#timeline-view").click()');
+  await until('new URLSearchParams(location.search).get("view") === "timeline" && document.querySelector("#results-settings-content").hidden', 'timeline state restored');
+
+  advertised = true;
+  await go('/results/?date=2026-10-30');
+  await until('document.querySelector("#board:not([hidden])") !== null', 'results is ready');
+  await evaluate('window.sameDocument = document.getElementById("board"); document.querySelector("#settings-link").click()');
+  await until('document.querySelectorAll("#results-settings-nav a").length === 2', 'module center has its own row');
+  assert.equal(moduleReads, 1, 'only one manifest discovery for the pinned rail before selecting the management panel');
+  assert.equal(await evaluate('document.querySelectorAll(".toggle:enabled").length'),0);
+  await evaluate('[...document.querySelectorAll("#results-settings-nav a")].find(a => a.textContent === "模块中心").click()');
+  await until('location.pathname === "/results/" && new URLSearchParams(location.search).get("item") === "module-center" && document.querySelectorAll(".toggle:enabled").length === 3', 'module controls render in the same document');
+  assert.equal(await evaluate('window.sameDocument === document.getElementById("board")'), true);
+  assert.equal(await evaluate('document.querySelector("#results-model-setting-model-gateway").hidden'), true);
+  assert.deepEqual(await evaluate('[...document.querySelectorAll(".module:not([hidden])")].map(row => row.dataset.moduleId)'), ['librechat', 'results', 'legacy_ear']);
+  assert.ok(await evaluate('document.querySelector("#settings-module-recording_upload") === null'));
+  assert.equal(await evaluate('document.querySelector("#settings-module-results-title").textContent'), '结果浏览');
+  assert.equal(await evaluate('document.querySelector("#settings-module-results .description").textContent'), '来自运行清单的说明');
+  assert.equal(await evaluate('document.querySelector("#settings-module-results a").getAttribute("href")'), '/results/');
+  assert.equal(await evaluate('document.querySelector("#settings-module-legacy_ear a").hidden'), true);
+  uploadConfigured = true;
+  await evaluate('document.querySelector("#results-module-center .toolbar button").click()');
+  await until('document.querySelectorAll(".toggle:enabled").length === 4', 'configured upload has a control');
+  assert.ok(await evaluate('!document.querySelector("#settings-module-recording_upload").hidden && getComputedStyle(document.querySelector("#settings-module-recording_upload")).display === "grid"'));
+  assert.equal(await evaluate('document.querySelector("#settings-module-recording_upload-title").textContent'), '网页录音上传');
+  assert.equal(await evaluate('document.querySelector("#settings-module-recording_upload .description").textContent'), '仅接收网页上传的录音，不进行转写。');
+  assert.equal(await evaluate('document.querySelector("#settings-module-recording_upload a").getAttribute("href")'), '/results/?view=module&item=recording');
+  assert.equal(await evaluate('document.documentElement.scrollWidth === innerWidth'), true);
+  const controls = () => evaluate('[...document.querySelectorAll(".module .toggle")].map(button => button.textContent)');
+  assert.deepEqual(await controls(), ['启用', '停用', '停用', '启用']);
+  await go('/recording-upload/');
+  await until('document.querySelector("h1")?.textContent === "模块已停用"', 'upload disabled page uses same URL');
+  assert.equal(await evaluate('document.querySelector("main a").getAttribute("href")'), '/modules/');
+  assert.equal(await evaluate('document.scripts.length'), 0);
+  await go('/modules/');
+  await until('document.querySelectorAll(".toggle:enabled").length === 4', 'return to module center');
+  await evaluate('document.querySelector("#settings-module-librechat .toggle").click()');
+  await until('document.querySelector("#settings-module-librechat .module-status").textContent.includes("等待生效")', 'pending state should be visible');
+  assert.deepEqual(await evaluate('[...document.querySelectorAll(".module .toggle:disabled")].map(button => button.closest(".module").dataset.moduleId)'), ['librechat']);
+  await evaluate('document.querySelector("#settings-module-legacy_ear .toggle").click()');
+  await until('document.querySelector("#settings-module-legacy_ear .module-status").textContent.includes("已停用")', 'manual import disables independently');
+  assert.deepEqual(await controls(), ['停用', '停用', '启用', '启用']);
+  await evaluate('document.querySelector("#settings-module-recording_upload .toggle").click()');
+  await until('document.querySelector("#settings-module-recording_upload .module-status").textContent.includes("已启用")', 'upload enables independently');
+  assert.deepEqual(await controls(), ['停用', '停用', '启用', '停用']);
+  await until('document.querySelector("#settings-module-librechat .module-status").textContent.includes("运行中")', 'poll should show settled LibreChat state');
+
+
+  await go('/results/?date=2026-10-29');
+  await until('document.querySelector("#reader")?.textContent.includes("该日暂无可见活动")', 'results still renders with legacy import gated');
+  await go('/modules/');
+  await until('document.querySelectorAll(".toggle:enabled").length === 4', 'persisted states reload');
+  assert.deepEqual(await controls(), ['停用', '停用', '启用', '停用']);
+  await evaluate('document.querySelector("#settings-module-results .toggle").click()');
+  await until('document.querySelector("#settings-module-results .module-status").textContent.includes("已停用")', 'results disables independently');
+  assert.deepEqual(await controls(), ['停用', '启用', '启用', '停用']);
+  assert.deepEqual(writes, [
+    {pathname: '/v1/module-center/librechat', body: {enabled: true, expected_revision: 1}, origin, auth: undefined},
+    {pathname: '/v1/module-center/legacy_ear', body: {enabled: false, expected_revision: 6}, origin, auth: undefined},
+    {pathname: '/v1/module-center/recording_upload', body: {enabled: true, expected_revision: 9}, origin, auth: undefined},
+    {pathname: '/v1/module-center/results', body: {enabled: false, expected_revision: 4}, origin, auth: undefined}
+  ]);
+  await go('/results/?date=2026-10-29');
+  await until('document.querySelector("h1")?.textContent === "结果浏览已停用"', 'same results URL shows the renamed disabled asset');
+  assert.equal(await evaluate('location.pathname + location.search'), '/results/?date=2026-10-29');
+  assert.equal(await evaluate('document.querySelector("main a").getAttribute("href")'), '/modules/');
+  await go('/modules/');
+  await until('location.pathname === "/modules/" && document.querySelector("#results .toggle:enabled")', 'standalone recovery still allows re-enabling results');
+  await evaluate('document.querySelector("#results .toggle").click()');
+  await until('document.querySelector("#results .module-status").textContent.includes("已启用")', 'results can be re-enabled from recovery');
+  assert.deepEqual(writes.at(-1), {pathname:'/v1/module-center/results',body:{enabled:true,expected_revision:5},origin,auth:undefined});
+  assert.deepEqual(external, []);
+  assert.deepEqual(errors, []);
+});
+
+test('bundled browser: explicit GPS preview and confirmation, owner lists, pinned views, and confirmed recording results',
+  {skip:process.env.EAR_WORKSPACE_BROWSER!=='1',timeout:60000}, async t => {
+  const gps = '/v1/location-uploads', audio = '/v1/recording-uploads';
+  const batch = mock.id('gps',3), job = mock.id('audio',7), published = mock.id('audio',5);
+  const stamp = '1999-01-02T03:04:05Z', point = {sampled_at:stamp,latitude:0,longitude:1};
+  const raw = `{"points": [${JSON.stringify(point)}]}\n`;
+  const requests = [], violations = [], token = 'B'.repeat(43);
+  let accepted = false, audioSent = false, exposedResult = false, enabled = true, authored = false, origin;
+  let audioFailure = 0;
+  const assets = new Map([
+    ['/results/','results.html'],['/results/results.js','results.js'],['/results/results.css','results.css'],
+    ['/results/katex.min.js','katex.min.js'],['/results/results-settings.js','results-settings.js'],
+    ['/results/module-center.js','module-center.js'],['/model-settings/model-settings.js','model-settings.js'],
+    ['/workspace/workspace.js','workspace.js']
+  ]);
+  const server = http.createServer(async (req,res) => {
+    const {pathname,searchParams} = new URL(req.url,'http://fixture.invalid');
+    const recordingPage = new Map([['/recording-upload/','recording-upload.html'],
+      ['/recording-upload/recording-upload.js','recording-upload.js'],['/recording-upload/recording-upload.css','recording-upload.css']]);
+    const asset = assets.get(pathname) || recordingPage.get(pathname);
+    if (asset) {
+      const mime = asset.endsWith('.css') ? 'text/css' : asset.endsWith('.js') ? 'text/javascript' : 'text/html';
+      res.writeHead(200,{'Content-Type':mime+'; charset=utf-8',...HEADERS});
+      return res.end(fs.readFileSync(path.join(recordingPage.has(pathname) ? path.resolve(STATIC,'../recording_page') : STATIC,asset)));
+    }
+    const send = (status,value) => {res.writeHead(status,{'Content-Type':'application/json',...HEADERS});res.end(JSON.stringify(value));};
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = Buffer.concat(chunks).toString();
+    requests.push({method:req.method,url:req.url,headers:req.headers,body});
+    if (pathname === '/v1/session') return send(200,{test_no_auth:!authored,module_center:true,recording_upload:true});
+    if (authored && req.headers.authorization !== 'Bearer '+token) return send(401,{});
+    if (pathname === '/v1/module-center') return send(200,{modules:[
+      {id:'location_upload',frontend:{view_id:'location',path:'//network.invalid/remote.js'}},
+      {id:'recording_upload',frontend:{view_id:'recording',path:'/not-a-packaged-asset/'}},
+      {id:'other',frontend:{view_id:'recording',path:'//network.invalid/other.js'}}
+    ]});
+    if (pathname === '/v1/timeline') return send(200,{items:[],next_cursor:null});
+    if (pathname === '/v1/settings/navigation') return send(200,{groups:[]});
+    if (req.method === 'POST') {
+      if (req.headers.origin !== origin) return send(403,{});
+      if (pathname === gps+'/preview') return send(200,{point_count:1,points:[point]});
+      if (pathname === gps && req.headers['x-location-upload-confirm'] === 'true') {
+        accepted = true; return send(202,{id:batch,state:'accepted',point_count:1});
+      }
+      if (pathname === audio) {
+        if (audioFailure) return send(audioFailure,{});
+        audioSent = true; return send(202,{id:job,duplicate:false,state:'queued'});
+      }
+      return send(422,{});
+    }
+    if (pathname === gps) return send(200,{enabled,items:accepted?[{id:batch,state:'accepted',point_count:1,received_at:stamp}]:[]});
+    if (pathname === gps+'/'+batch && accepted) return send(200,{id:batch,state:'accepted',point_count:1,points:[{...point,place_label:null}]});
+    const state = exposedResult ? 'succeeded' : 'queued';
+    if (pathname === audio) return send(200,{enabled,processing:false,items:audioSent?[{id:job,state,created_at:stamp}]:[]});
+    if (pathname === audio+'/'+job && audioSent) return send(200,{id:job,state,attempts:0,error:null});
+    if (pathname === audio+'/'+job+'/result' && exposedResult) {
+      if (exposedResult === 'unconfirmed') return send(404,{});
+      const interval = {start:stamp,end:stamp};
+      const next = searchParams.get('cursor') === 'next';
+      const metadata = {recording:{...interval,id:published}};
+      const transcript = {items:[{...interval,id:mock.id('transcript',next ? 2:1),text:next?'第二页':'<img src="//network.invalid/p">',
+        speaker:{label:'未知说话人',local_id:mock.id('speaker',1),person_id:null}}],next_cursor:next?null:'next'};
+      return send(200,next?{...metadata,transcript}:{...metadata,transcript,ambient:{items:[],next_cursor:null}});
+    }
+    send(404,{});
+  });
+  // Isolate UI behavior from Chromium's connection-level retries of HTTP 408.
+  server.maxRequestsPerSocket = 1;
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  t.after(() => {server.close();server.closeAllConnections();});
+  origin = 'http://127.0.0.1:'+server.address().port;
+  const cache = path.join(os.homedir(),'.cache/ms-playwright');
+  const chrome = process.env.EAR_CHROME || path.join(cache,fs.readdirSync(cache).filter(n=>n.startsWith('chromium_headless_shell')).sort().pop(),'chrome-headless-shell-linux64/chrome-headless-shell');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(),'ear-bundled-browser-'));
+  const proc = spawn(chrome,['--no-sandbox','--disable-gpu','--disable-background-networking','--disable-component-update','--disable-sync','--no-first-run','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{stdio:['ignore','ignore','pipe']});
+  const exited = new Promise(resolve => {proc.once('exit',resolve);proc.once('error',resolve);});
+  t.after(async () => {proc.kill();await exited;fs.rmSync(profile,{recursive:true,force:true});});
+  const port = await new Promise((resolve,reject) => {
+    const startup = setTimeout(()=>reject(Error('Chromium startup timeout')),10000);
+    proc.once('error',error=>{clearTimeout(startup);reject(error);});
+    proc.stderr.on('data',chunk=>{const match=/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/.exec(String(chunk));if(match){clearTimeout(startup);resolve(match[1]);}});
+  });
+  const c = cdp((await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find(x=>x.type==='page').webSocketDebuggerUrl);
+  await c.ready;
+  t.after(()=>c.close());
+  c.on(({method,params})=>{
+    if (method === 'Runtime.exceptionThrown' || (method === 'Log.entryAdded' && /Content Security Policy|Refused to/.test(params.entry.text))) violations.push(method);
+    if (method === 'Network.requestWillBeSent' && /^https?:/.test(params.request.url) && !params.request.url.startsWith(origin+'/')) violations.push(params.request.url);
+  });
+  for (const domain of ['Page','Runtime','Log','Network']) await c.send(domain+'.enable');
+  const evalIn = async expression => {
+    const reply = await c.send('Runtime.evaluate',{expression,returnByValue:true});
+    assert.equal(reply.exceptionDetails,undefined,JSON.stringify(reply.exceptionDetails));
+    return reply.result.value;
+  };
+  const $ = selector => `document.querySelector(${JSON.stringify(selector)})`;
+  const until = async (expression,label) => {
+    for (let n=0;n<140;n++) { if (await evalIn(expression)) return; await sleep(40); }
+    assert.fail(`${label} · ${JSON.stringify(requests.slice(-5).map(r=>[r.method,r.url]))}`);
+  };
+  const shown = selector => `${$(selector)} !== null && ${$(selector)}.offsetHeight > 0`;
+  const text = (selector,contains) => `${$(selector)}.textContent.includes(${JSON.stringify(contains)})`;
+  const go = pathname => c.send('Page.navigate',{url:origin+pathname});
+  const click = selector => evalIn(`${$(selector)}.click()`);
+  const set = (selector,value) => evalIn(`${$(selector)}.value=${JSON.stringify(value)}`);
+  const file = (selector,name,data) => evalIn(`(() => {const dt=new DataTransfer(); dt.items.add(new File([${JSON.stringify(data)}],${JSON.stringify(name)}));const field=${$(selector)};field.files=dt.files;field.dispatchEvent(new Event('change'));})()`);
+  const posts = () => requests.filter(r=>r.method==='POST');
+  await go('/results/?date=2026-10-29');
+  await until(shown('#location-view'),'bundled rail discovery');
+  assert.equal(await evalIn(`${$('#recording-upload-link')}.hidden`),true);
+  await click('#location-view');
+  await until(shown('#module-gps-form'),'GPS is hosted in the shared reader');
+  assert.equal(posts().length,0);
+  assert.equal(await evalIn(`${$('#location-view')}.getAttribute('aria-current')`),'page');
+  assert.equal(await evalIn(`${$('#reader')}.getAttribute('aria-labelledby')`),'results-module-heading');
+  await file('#module-gps-file','week.json',raw);
+  await click('#module-gps-form button');
+  await until(shown('#module-gps-preview'),'server preview visible');
+  assert.equal(posts().length,1);
+  assert.equal(posts()[0].url,gps+'/preview');
+  assert.equal(posts()[0].body,raw);
+  assert.equal(posts()[0].headers['x-location-upload-confirm'],undefined);
+  assert.equal(await evalIn(`${$('#module-gps-submit')}.disabled`),true);
+  await click('#module-gps-confirm');
+  await file('#module-gps-file','replacement.json',raw);
+  assert.equal(await evalIn(`${$('#module-gps-preview')}.hidden && !${$('#module-gps-confirm')}.checked`),true);
+  await click('#module-gps-form button');
+  await until(shown('#module-gps-preview'),'file must be previewed again');
+  await click('#module-gps-confirm');
+  await click('#module-gps-submit');
+  await until(text('#module-detail','未知地点'),'GPS receipt/details');
+  assert.equal(posts()[2].body,raw);
+  assert.equal(posts()[2].headers['x-location-upload-confirm'],'true');
+  assert.equal(await evalIn('location.search'),'?view=module&item=location&receipt='+batch);
+  assert.ok(await evalIn(`${$('#module-receipts a')}.getAttribute('aria-current') === 'page'`));
+  enabled = false;
+  await c.send('Page.reload');
+  await until(shown('#module-detail')+' && '+text('#module-detail','未知地点'),'reload reads existing detail despite disabled upload');
+  assert.equal(posts().length,3);
+  await click('#module-upload-view');
+  await until(text('#module-status','当前不可上传'),'disabled uploads do not show forms');
+  await evalIn('history.back()');
+  await until(shown('#module-detail')+' && '+text('#module-detail',batch),'Back restores the receipt');
+  enabled = true;
+  await click('#recording-view');
+  await until(shown('#module-audio-form')+' && '+text('#module-status','不会启动处理'),'receive-only audio mode');
+  await file('#module-audio-file','clip.wav','synthetic wav');
+  await set('#module-audio-start','2025-01-02T03:04:00');
+  await set('#module-audio-offset','+08:00');
+  await click('#module-audio-form button');
+  await until(text('#module-detail','当前仅收件'),'queued status is not a processing claim');
+  assert.equal(posts()[3].headers['content-type'],'audio/wav');
+  assert.equal(posts()[3].headers['x-recording-started-at'],'2025-01-02T03:04:00+08:00');
+  assert.equal(posts()[3].body,'synthetic wav');
+  assert.ok(!requests.some(r=>r.url.includes('/result?')));
+  exposedResult = 'unconfirmed';
+  await click('#module-refresh');
+  await until(text('#module-status','没有可确认的已发布结果'),'404 is not a successful result');
+  exposedResult = true;
+  await click('#module-refresh');
+  await until(text('#module-detail','已确认入库的录音结果'),'display only confirmed results');
+  assert.ok(await evalIn(`${$('#module-detail')}.textContent.includes('<img') && !${$('#module-detail img')}`));
+  await click('#module-detail button');
+  await until(text('#module-detail','第二页'),'load the next transcript page');
+  await c.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'dark'},{name:'prefers-reduced-motion',value:'reduce'}]});
+  assert.equal(await evalIn(`getComputedStyle(${$('#module-refresh')}).colorScheme`),'dark');
+  await c.send('Emulation.setDeviceMetricsOverride',{width:390,height:640,deviceScaleFactor:1,mobile:true});
+  await click('#recording-view');
+  await until(`${$('#reader-pane')}.inert && ${$('#sidebar-toggle')}.getAttribute('aria-expanded') === 'true'`,'mobile sidebar can be pinned open');
+  await click('#module-receipts a');
+  await until(`!${$('#reader-pane')}.inert && document.activeElement.id === 'reader'`,'receipt selection returns focus to reader');
+  assert.equal(await evalIn('document.documentElement.scrollWidth === innerWidth'),true);
+  await go('/results/?view=module&item=https://network.invalid');
+  await until(shown('#results-module-content')+' && '+text('#module-status','无法打开未知'),'unknown route is inert');
+  assert.deepEqual(violations,[]);
+  assert.equal(posts().length,4);
+  authored = true;
+  await go('/results/?view=module&item=location');
+  await until(shown('#connect-form'),'manual bearer connection remains required');
+  await set('#token',token);
+  await click('#connect-form button');
+  await until(shown('#module-gps-form'),'same memory-only bearer authenticates upload view');
+  const withToken = requests.filter(r=>r.headers.authorization);
+  assert.deepEqual(withToken.slice(-2).map(r=>[r.url,r.headers.authorization]),[['/v1/module-center','Bearer '+token],[gps,'Bearer '+token]]);
+  assert.equal(await evalIn('location.href.includes('+JSON.stringify(token)+') || localStorage.length !== 0 || sessionStorage.length !== 0'),false);
+  authored = false; exposedResult = false;
+  await go('/recording-upload/');
+  await until(shown('#lookup-form'),'legacy standalone recording URL still opens');
+  await set('#job-id',job); await click('#lookup-form button');
+  await until(text('#status','当前仅收件'),'standalone owner lookup also respects receive-only mode');
+  assert.equal(posts().length,4);
+
+  await go('/results/?view=module&item=recording');
+  await until(shown('#module-audio-form'),'bundled recording form remains available');
+  await file('#module-audio-file','clip.wav','synthetic wav');
+  await set('#module-audio-start','2025-01-02T03:04:00');
+  await set('#module-audio-offset','+08:00');
+  for (const [code,message] of [[408,'接收录音超时'],[507,'录音暂存空间不足']]) {
+    audioFailure = code;
+    await click('#module-audio-form button');
+    await until(text('#module-status',message),'bundled audio guard reports HTTP '+code);
+    assert.equal(await evalIn('location.search'),'?view=module&item=recording');
+  }
+  assert.deepEqual(posts().slice(4).map(r=>r.url),[audio,audio]);
+  assert.deepEqual(violations,[]);
+});
+
 // Real Chromium and the packaged page, with a synthetic loopback HTTP API.
 test('recording browser: requires capture time, uploads raw bytes, and displays job progress',
   {skip: process.env.EAR_WORKSPACE_BROWSER !== '1', timeout: 30000}, async t => {
   const token = 'W'.repeat(43);
   const job = '0199f0a0-0000-7aaa-9bbb-000000000001';
-  const uploads = [], reads = [], violations = [];
+  const uploads = [], reads = [], probes = [], violations = [];
   const route = '/v1/recording-uploads';
-  let noAuth = false;
+  let noAuth = false, uploadFailure = 0, capabilityAvailable = true, jobState = 'blocked';
   const server = http.createServer(async (req, res) => {
     const send = (code, data, type = 'application/json') => {
       res.writeHead(code, {'Content-Type': type, ...HEADERS});
@@ -730,11 +1136,17 @@ test('recording browser: requires capture time, uploads raw bytes, and displays 
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       uploads.push({headers: req.headers, body: Buffer.concat(chunks).toString()});
+      if (uploadFailure) return send(uploadFailure, '{}');
       return send(202, JSON.stringify({id: job, duplicate: false, state: 'queued'}));
+    }
+    if (req.url === route && req.method === 'GET') {
+      probes.push(req.headers.authorization);
+      if (!capabilityAvailable) return send(404, '{}');
+      return send(200, JSON.stringify({enabled: true, processing: true, items: []}));
     }
     if (req.url === route + '/' + job && req.method === 'GET') {
       reads.push(req.headers.authorization);
-      return send(200, JSON.stringify({id: job, state: 'blocked', attempts: 1, error: 'commit_unknown'}));
+      return send(200, JSON.stringify({id: job, state: jobState, attempts: 1, error: jobState === 'blocked' ? 'commit_unknown' : null}));
     }
     const files = {'/recording-upload/': ['html', 'text/html'],
       '/recording-upload/recording-upload.js': ['js', 'text/javascript'],
@@ -743,13 +1155,15 @@ test('recording browser: requires capture time, uploads raw bytes, and displays 
     const [ext, type] = files[req.url];
     return send(200, fs.readFileSync(path.resolve(STATIC, '../recording_page/recording-upload.' + ext)), type + '; charset=utf-8');
   });
+  // Isolate UI behavior from Chromium's connection-level retries of HTTP 408.
+  server.maxRequestsPerSocket = 1;
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   t.after(() => { server.close(); server.closeAllConnections(); });
   const origin = 'http://127.0.0.1:' + server.address().port;
   const cache = path.join(os.homedir(), '.cache/ms-playwright');
   const chrome = process.env.EAR_CHROME || path.join(cache, fs.readdirSync(cache).filter(n => n.startsWith('chromium_headless_shell')).sort().pop(), 'chrome-headless-shell-linux64/chrome-headless-shell');
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ear-recording-browser-'));
-  const proc = spawn(chrome, ['--no-sandbox', '--disable-gpu', '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'], {stdio:['ignore','ignore','pipe']});
+  const proc = spawn(chrome, ['--no-sandbox', '--disable-gpu', '--disable-background-networking', '--disable-component-update', '--disable-sync', '--no-first-run', '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'], {stdio:['ignore','ignore','pipe']});
   const exited = new Promise(r => { proc.once('exit', r); proc.once('error', r); });
   t.after(async () => { proc.kill(); await exited; fs.rmSync(profile, {recursive:true,force:true}); });
   const debug = await new Promise((resolve, reject) => {
@@ -790,16 +1204,26 @@ test('recording browser: requires capture time, uploads raw bytes, and displays 
   assert.deepEqual(uploads, []);
   await run("el('started-at').value = '2026-11-20T18:01:02'; el('upload-form').requestSubmit();");
   assert.deepEqual(uploads, []);
-  await run("el('offset').value = '-07:00'; el('upload-form').requestSubmit();");
-  await until(`el('job-id').value === '${job}' && el('status').textContent.includes('已排队')`);
-  assert.equal(uploads.length, 1);
-  const [first] = uploads;
+  await run("el('offset').value = '-07:00';");
+  for (const [code, message] of [[408, '接收录音超时'], [507, '录音暂存空间不足']]) {
+    uploadFailure = code;
+    await run("el('upload-form').requestSubmit();");
+    await until(`el('status').textContent.includes(${JSON.stringify(message)})`);
+    assert.equal(await run("el('job-id').value"), '');
+    assert.deepEqual(probes, []);
+  }
+  uploadFailure = 0;
+  await run("el('upload-form').requestSubmit();");
+  await until(`el('job-id').value === '${job}' && el('status').textContent.includes('已接收，等待处理')`);
+  assert.equal(uploads.length, 3);
+  assert.deepEqual(probes, ['Bearer ' + token]);
+  const first = uploads.at(-1);
   assert.equal(first.body, 'RIFF0000WAVE');
   assert.equal(first.headers['content-type'], 'audio/wav');
   assert.equal(first.headers['x-recording-started-at'], '2026-11-20T18:01:02-07:00');
   assert.equal(first.headers.authorization, 'Bearer ' + token);
   assert.equal(first.headers.origin, origin);
-  await until("el('status').textContent.includes('入库结果未知')");
+  await until("el('status').textContent.includes('不要重新上传')");
   assert.deepEqual(reads, ['Bearer ' + token]);
   assert.equal(await run('sessionStorage.length + localStorage.length'), 0);
   noAuth = true;
@@ -809,5 +1233,14 @@ test('recording browser: requires capture time, uploads raw bytes, and displays 
   await run(`(() => { const el = id => document.getElementById(id); el('job-id').value = '${job}'; el('lookup-form').requestSubmit(); })()`);
   await until("document.getElementById('status').textContent.includes('入库结果未知')");
   assert.deepEqual(reads, ['Bearer ' + token, undefined]);
+  assert.deepEqual(probes, ['Bearer ' + token]);
+  // A legacy backend with no owner list still supports manual receipt lookup.
+  capabilityAvailable = false;
+  jobState = 'queued';
+  await run("document.getElementById('lookup-form').requestSubmit();");
+  await until("document.getElementById('status').textContent.includes('处理能力尚未确认')");
+  assert.deepEqual(reads, ['Bearer ' + token, undefined, undefined]);
+  assert.deepEqual(probes, ['Bearer ' + token, undefined]);
+  assert.equal(uploads.length, 3);
   assert.deepEqual(violations, []);
 });

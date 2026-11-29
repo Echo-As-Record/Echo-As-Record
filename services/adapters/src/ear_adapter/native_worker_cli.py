@@ -27,10 +27,13 @@ from ear_adapter.native_pipeline import NATIVE_ADAPTER_VERSION
 from ear_adapter.recognition_decode import FFmpegDecoder
 from ear_adapter.recognition_long import ChunkedRecognitionProvider
 from ear_adapter.recognition_process import RecognitionProcess
-from ear_adapter.recording_intake import RecordingIntake, WorkerBusy
+from ear_adapter.recording_intake import CutoverRequired, RecordingIntake, WorkerBusy
 from ear_adapter.recording_worker import NativeRecordingPreparation, NativeRecordingPublication
 
-_HELP = "Usage: ear-native-worker --config /absolute/private.json [--once | --watch]"
+_HELP = (
+    "Usage: ear-native-worker --arm-new-uploads /absolute/spool\n"
+    "       ear-native-worker --config /absolute/private.json [--once | --watch]"
+)
 _KEYS = {
     "spool_root",
     "scratch_dir",
@@ -235,6 +238,7 @@ def _run(settings: Settings, stop: _Shutdown, *, watch: bool) -> str:
     if stop.requested:
         return "stopped"
     with (
+        RecordingIntake(settings.spool_root).worker() as worker,
         _transport() as transport,
         RemoteStorageClient(
             settings.storage_token, settings.storage_url, module="adapter", transport=transport
@@ -243,18 +247,17 @@ def _run(settings: Settings, stop: _Shutdown, *, watch: bool) -> str:
         if stop.requested:
             return "stopped"
         publish = NativeRecordingPublication(storage)
-        with RecordingIntake(settings.spool_root).worker() as worker:
-            while not stop.requested:
-                for _ in range(_MAX_BURST if watch else 1):
-                    if stop.requested:
-                        break
-                    claimed = worker.run_one(prepare, publish)
-                    if not watch:
-                        return "processed" if claimed else "idle"
-                    if not claimed:
-                        break
-                if not stop.requested:
-                    time.sleep(_POLL_SECONDS)
+        while not stop.requested:
+            for _ in range(_MAX_BURST if watch else 1):
+                if stop.requested:
+                    break
+                claimed = worker.run_one(prepare, publish)
+                if not watch:
+                    return "processed" if claimed else "idle"
+                if not claimed:
+                    break
+            if not stop.requested:
+                time.sleep(_POLL_SECONDS)
     return "stopped"
 
 
@@ -278,7 +281,8 @@ def main(argv: list[str] | None = None) -> int:
     if args == ["--help"]:
         print(_HELP)
         return 0
-    if (
+    arm = len(args) == 2 and args[0] == "--arm-new-uploads"
+    if not arm and (
         len(args) not in (2, 3)
         or args[0] != "--config"
         or (len(args) == 3 and args[2] not in {"--once", "--watch"})
@@ -291,10 +295,15 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 if sys.platform != "linux":
                     raise ValueError
+                if arm:
+                    RecordingIntake(_private_directory(_absolute(args[1]))).arm_new_uploads()
+                    return _report("armed", 0)
                 settings = _settings(args[1])
             except (OSError, ValueError, TypeError, RecursionError):
                 return _report("invalid_config", 2)
             return _report(_run(settings, stop, watch=args[2:] == ["--watch"]), 0)
+    except CutoverRequired:
+        return _report("cutover_required", 1)
     except WorkerBusy:
         return _report("busy", 1)
     except Exception:

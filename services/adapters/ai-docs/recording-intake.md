@@ -34,7 +34,10 @@ based-on: d868bad；本地原生录音接入、故障恢复与结束时间去重
 
 ## 已打包的 Linux 启动入口
 
+可信本地运维人员须先对已存在的私有 spool 执行一次显式切换。此命令不运行识别、不连接①；它按接收顺序永久排除既有作业。重复上传或重复执行切换命令不会移动切换点。未设置切换点时，worker 启动返回 `cutover_required`（退出码 1），不会自动设置。
+
 ```sh
+uv run ear-native-worker --arm-new-uploads /absolute/spool
 uv run ear-native-worker --config /absolute/private/worker.json --once
 uv run ear-native-worker --config /absolute/private/worker.json --watch
 ```

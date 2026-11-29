@@ -139,3 +139,37 @@ def test_source_evidence_no_auth_rejects_invalid_requests_before_storage():
         audio = next(r for r in wire.reader.records.values() if r and r.data_type == "audio_ref")
         result = client.get(f"/v1/source-evidence/{audio.id}")
         assert result.status_code == 404 and result.json() == {"code": "not_found"}
+
+
+def test_generic_source_read_is_an_independent_opt_in():
+    wire = MockWire()
+    row = raw(
+        "source_evidence", source_id="private-source-id", revision=2, kind="text", text="synthetic"
+    )
+    chat = raw("chat_message", text="synthetic chat")
+    wire.reader.records.update({r.id: r for r in (row, chat)})
+    config = settings("http://storage.invalid", source_evidence_read=True, public_origin=ORIGIN)
+    with TestClient(
+        create_app(config, upstream=Upstream(config, transport=httpx.MockTransport(wire.handle))),
+        base_url=ORIGIN,
+    ) as client:
+        assert client.get("/v1/session").json() == {
+            "test_no_auth": False,
+            "source_evidence_read": True,
+        }
+        url = f"/v1/source-evidence/{row.id}"
+        assert client.get(url).status_code == 401
+        reply = client.get(url, headers=headers())
+        assert reply.status_code == 200
+        assert reply.json() == {
+            "id": row.id,
+            "kind": "source_evidence",
+            "text": "synthetic",
+            "channel": row.source.channel,
+            "revision": 2,
+            "start": "2026-11-18T00:00:10Z",
+            "end": "2026-11-18T00:00:20Z",
+        }
+        assert client.get(f"/v1/source-evidence/{chat.id}", headers=headers()).status_code == 404
+        wire.reader.denied_ids.add(row.id)
+        assert client.get(url, headers=headers()).status_code == 403

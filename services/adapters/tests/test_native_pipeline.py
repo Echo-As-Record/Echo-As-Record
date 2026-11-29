@@ -538,6 +538,7 @@ def test_batch_limit_never_splits(tmp_path: Path, capture: CaptureInput) -> None
 )
 def test_recording_worker_native_publication(tmp_path: Path, response: str) -> None:
     intake = RecordingIntake(tmp_path / "spool")
+    intake.arm_new_uploads()
     receipt = intake.accept(
         io.BytesIO(WAV),
         source="web",
@@ -585,12 +586,16 @@ def test_recording_worker_native_publication(tmp_path: Path, response: str) -> N
     if response == "definite_rejection":
         assert status["state"] == "failed"
         assert authority.count(Query(data_type="audio_ref")) == 0
+        assert intake.published_audio_ref_id(receipt.id) is None
     else:
         assert status["state"] == ("succeeded" if response == "success" else "blocked")
         records = authority.query(Query(data_type="audio_ref")).items
         assert len(records) == 1
         audio_ref = records[0]
         assert isinstance(audio_ref, RawRecord)
+        assert intake.published_audio_ref_id(receipt.id) == (
+            audio_ref.id if response == "success" else None
+        )
         assert audio_ref.event_start == START and audio_ref.event_end == END
         assert (intake.root / audio_ref.payload["file_ref"]["path"]).read_bytes() == WAV
         assert authority.count(Query(data_type="transcript_segment")) == 1

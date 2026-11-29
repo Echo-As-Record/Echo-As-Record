@@ -20,6 +20,13 @@ based-on: c5c31f8 的②实现与文档；工作区未提交的②改动（selec
 
 手机先上传时，不提供结束时间的网页上传可以直接取得同一任务的当前状态。网页先上传时，只有等 worker 保存了已验证的结束时间，才可接收匹配的手机声明；此前显式拒绝，可在有验证结果后重试。旧作业没有保存这一验证信息时也会拒绝，不离线补算或重跑。重复接收不改既有发布区间，也不重启作业；接收回执不代表入库。实现见[共享录音接入](ai-docs/recording-intake.md)。
 
+## 独立录音上传预处理（本地、显式启用）
+
+`tools/ear_recording_preprocess.py` 只处理 `RecordingIntake` 中验证过的新音频。
+可信运维人员必须先显式建立持久切换点；切换前已接收的任务以及重复上传不会被自动领取。
+录音引用、转写、局部说话人、声纹和环境声按现有原始数据格式原子写入，不读取 GPS 或手机状态，
+也不负责人物、地点归属。配置、切换、结果未知处理和下游关联方式见[实现说明](ai-docs/recording-preprocess.md)。
+
 ## 2026-11-18 合并候选说明
 
 本页较早的“工作区未提交/未部署”均为对应日期的历史记录；相关集成功能已在 `697de3b` 历史中，本次正合并 `origin/dev` 的 `7f98132`，不以旧验收证明新候选通过。保留显式capture选择、locator加固及验证失败/修复记录，同时保留下面独立geo-adapter、`gps_geocode`与楼宇/provider v2缓存说明，不把地名当作③地点。
@@ -140,3 +147,7 @@ uv run librechat-adapter run --interval 300
 ```
 
 新数据类型须先在共享登记表登记并给 adapter 身份读权限（`librechat-adapter registry` 打印定义）。数据流、契约字段、版本边界、最小权限设置和合成测试见[实现说明](ai-docs/librechat-source.md)。
+
+## 手动旧 Ear 导入纳入模块中心
+
+使用既有的受信任实例、来源账号与存储凭据运行 `ear-adapter module-once --module-state-dir /absolute/private/control --capture-id ID`（可重复传多个 `--capture-id`）。也可用 `python -m ear_adapter`。每次只导入明确指定的录音；检查启用状态后才连接来源或 Storage。模块中心只控制受管入口，不执行导入、不扫描、不启用转写，不撤销已有记录。现有内部管理和维护命令不注册为可从网页启动的任务；部署人员不要把这些命令用来绕过停用。

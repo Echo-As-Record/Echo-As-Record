@@ -185,3 +185,60 @@ button:not(:disabled):hover{background:var(--hover)}
 @media(prefers-reduced-motion:reduce){
   .board,.sidebar-slot,.sidebar-collapsed .sidebar-slot,.list-panel{transition:none}
 }
+.settings-items { padding: .65rem; }
+.settings-items section + section { margin-top: 1rem; }
+.settings-items h3 { margin: .1rem .45rem .4rem; color: var(--muted); font-size: .8rem; font-weight: 650; }
+.settings-items ul { display: grid; gap: .4rem; margin: 0; padding: 0; list-style: none; }
+.settings-items a[aria-current="page"] { border-color: var(--selected-line); background: var(--selected); }
+.settings-nav-status { margin: .65rem 1rem; }
+.settings-content { max-width: 55rem; margin-inline: auto; padding: clamp(1rem, 4vw, 2.5rem); }
+.settings-content > h2 { margin: 0 0 1rem; font-size: 1.3rem; }
+.settings-content .settings-panel { padding: 1rem; background: var(--sidebar); border: 1px solid var(--line); border-radius: var(--radius); }
+.settings-content h2 { overflow-wrap: anywhere; }
+.settings-content .settings-panel h2 { margin: 0; font-size: 1.1rem; }
+.settings-content .settings-panel p { color: var(--muted); }
+.settings-content code { background: var(--code); padding: .1rem .26rem; border-radius: 4px; }
+.settings-content label { display: block; margin-bottom: .28rem; font-weight: 650; }
+.settings-content :is(input,button) { max-width: 100%; margin: 0 .35rem .45rem 0; }
+.settings-content input { width: 22rem; }
+.settings-content button { color: var(--accent); }
+
+/* Module Center uses the same surfaces and controls as the other Results views. */
+.embedded-module-center .toolbar { display:flex; align-items:baseline; justify-content:space-between; gap:.6rem; }
+.embedded-module-center .toolbar h3 { margin:.6rem 0; font-size:.93rem; }
+.embedded-module-center :is(.message,.module-status,.description) { color:var(--muted); font-size:.85rem; margin:.3rem 0; }
+.embedded-module-center .modules { display:grid; gap:.65rem; list-style:none; padding:0; }
+.embedded-module-center .module { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:start; gap:.45rem 1rem; padding:.85rem; background:var(--sidebar); border:1px solid var(--line); border-radius:var(--radius); }
+.embedded-module-center .category { color:var(--accent); font-size:.76rem; font-weight:650; margin:0; }
+.embedded-module-center .module-title { margin:.15rem 0; font-size:1rem; }
+.embedded-module-center .module-frontend { font-size:.84rem; }
+.embedded-module-center .controls { text-align:end; }
+.embedded-module-center .module-message { grid-column:1/-1; margin:0; }
+.embedded-module-center .module-message:empty { display:none; }
+@media(max-width:520px) {
+  .embedded-module-center .module { grid-template-columns:minmax(0,1fr); }
+  .embedded-module-center .controls { display:flex; align-items:center; justify-content:space-between; gap:.5rem; text-align:start; }
+}
+
+/* Bundled upload views reuse the reader and keep the rail/receipt list outside its scroll area. */
+.module-list-head{display:grid;gap:.45rem}
+.module-list-head h2{margin:0}
+.module-list-head button{justify-self:start;font-size:.84rem}
+.module-list-head .day[aria-current="page"],.module-receipts .day[aria-current="page"]{border-color:var(--selected-line);background:var(--selected)}
+.module-receipts{list-style:none;display:grid;gap:.4rem;margin:0;padding:.25rem .65rem .6rem;overflow-wrap:anywhere}
+.module-receipts small{display:block;color:var(--muted);font-weight:400}
+#results-module-content fieldset,.module-preview,.module-result-part{border:1px solid var(--line);border-radius:var(--radius);padding:.7rem 1rem;margin:1rem 0;min-width:0;background:var(--sidebar)}
+#results-module-content legend{font-weight:650;padding-inline:.35rem}
+#results-module-content fieldset p{margin:.2rem 0 .65rem}
+#results-module-content fieldset label{margin-top:.65rem}
+#results-module-content fieldset :is(button,input){display:block}
+#results-module-content input[type="file"]::file-selector-button{font:inherit;color:var(--ink);background:var(--control);border:1px solid var(--control-line);border-radius:5px}
+#results-module-content pre{white-space:pre-wrap;overflow-wrap:anywhere}
+#results-module-content pre code{padding:0}
+#results-module-content .module-check{display:flex;align-items:baseline;gap:.35rem;margin:.65rem 0}
+#results-module-content .module-check input{width:auto;flex:none}
+#results-module-content :is(h3,h4){margin:.4rem 0}
+.module-points,.module-result-rows{margin:.5rem 0;padding-inline-start:1.55rem}
+.module-points li,.module-result-rows li{padding:.3rem 0;border-block-end:1px solid var(--line)}
+.module-result-text{white-space:pre-wrap;margin:.2rem 0}
+@media(max-width:380px){.connection form{flex-wrap:wrap}.module-preview,#results-module-content fieldset,.module-result-part{padding-inline:.6rem}}

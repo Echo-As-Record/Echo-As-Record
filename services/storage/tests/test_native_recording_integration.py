@@ -23,6 +23,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from ear_adapter.recording_intake import RecordingIntake
 from ear_api.app import create_app as api_app
 from ear_api.config import Settings
 from ear_contracts import RawRecord, format_utc
@@ -310,6 +311,7 @@ def test_native_phone_web_duplicate_reaches_official_reads(
     )
     spool, scratch = tmp_path / "spool", tmp_path / "scratch"
     spool.mkdir(mode=0o700)
+    RecordingIntake(spool).arm_new_uploads()
     scratch.mkdir(mode=0o700)
     recognizer, call_log = tmp_path / "recognizer.py", tmp_path / "calls"
     recognizer.write_text(RECOGNIZER)

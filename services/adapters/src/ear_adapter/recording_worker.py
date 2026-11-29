@@ -21,9 +21,12 @@ from ear_adapter.native_pipeline import RecognitionProvider, prepare_native_reco
 from ear_adapter.recording_intake import (
     DECODED_END_KEY,
     MEDIA_END_TOLERANCE,
+    PUBLISHED_AUDIO_REF_KEY,
     PublicationRejected,
     RecordingJob,
 )
+
+_DERIVED_AUDIO_TYPES = {"transcript_segment", "local_speaker", "voiceprint", "ambient_sound"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +80,7 @@ class NativeRecordingPreparation:
             )
         return {
             DECODED_END_KEY: format_utc(end),
+            PUBLISHED_AUDIO_REF_KEY: records[0].id,
             "native_batch": encode_request([AppendRaw(r) for r in records], Context.system()),
         }
 
@@ -95,12 +99,30 @@ class NativeRecordingPublication:
             ops, context = decode_request(wire)
         except InvalidRequest:
             raise PublicationRejected("recording publication has an invalid batch") from None
+        if not ops or not isinstance(ops[0], AppendRaw) or context != Context.system():
+            raise PublicationRejected("recording publication has an invalid batch")
+        marker = ops[0].record
         if (
-            not ops
-            or not isinstance(ops[0], AppendRaw)
-            or ops[0].record.data_type != "audio_ref"
-            or context != Context.system()
-            or not all(isinstance(op, AppendRaw) for op in ops)
+            marker.data_type != "audio_ref"
+            or marker.id != result.get(PUBLISHED_AUDIO_REF_KEY)
+            or format_utc(marker.event_start) != job.started_at
+            or format_utc(marker.event_end) != result.get(DECODED_END_KEY)
+            or marker.payload.get("file_ref")
+            != FileRef(job.relative_path, job.sha256, job.size).to_json()
+            or marker.payload.get("media_type") != job.media_type
+            or marker.payload.get("upstream")
+            != {
+                "service": "ear-native",
+                "capture_id": job.id,
+                "record_id": job.id,
+                "group_id": job.id,
+            }
+            or not all(
+                isinstance(op, AppendRaw)
+                and op.record.data_type in _DERIVED_AUDIO_TYPES
+                and op.record.payload.get("audio_ref_id") == marker.id
+                for op in ops[1:]
+            )
         ):
             raise PublicationRejected("recording publication has an invalid batch")
         # Do not use ingest_native()/append_capture_batch() here. Those helpers may

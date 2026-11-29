@@ -29,6 +29,7 @@ from ear_contracts import (
     parse_event,
     to_json_dict,
 )
+from ear_contracts.source_evidence import EvidenceSubmission
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ValidationError
 
@@ -36,6 +37,7 @@ CONTRACTS = Path(__file__).resolve().parents[3] / "contracts"
 MODELS: dict[str, type[BaseModel]] = {
     "llm-call-record": LLMCallRecord,
     "raw-record": RawRecord,
+    "source-evidence-submission": EvidenceSubmission,
     "semantic-record": SemanticRecord,
     "system-record": SystemRecord,
     "dependency-record": DependencyRecord,

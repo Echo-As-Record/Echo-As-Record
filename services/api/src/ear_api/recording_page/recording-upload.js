@@ -10,8 +10,8 @@
   const validJob = (id) => typeof id === 'string' && id.length === 36 &&
     /^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id);
   const labels = new Map([
-    ['queued', '已排队，等待处理。'], ['processing', '正在处理录音。'],
-    ['committing', '正在确认入库结果。'], ['succeeded', '处理完成，已入库。'],
+    ['queued', '已接收，等待处理。'], ['processing', '任务报告正在处理录音。'],
+    ['committing', '任务报告正在确认入库结果。'], ['succeeded', '任务已结束，发布状态以统一结果页为准。'],
     ['failed', '处理失败。请联系部署者检查。'], ['blocked', '入库结果未知，已停止自动处理。请联系部署者核对，不要重新上传。']
   ]);
   const active = new Set(['queued', 'processing', 'committing']);
@@ -20,7 +20,8 @@
     [404, '未找到任务，或此部署未启用录音上传。'], [408, '接收录音超时。'],
     [409, '同一录音已用不同的开始时间接收，请核对录音时间。'],
     [413, '文件超过此部署的录音大小上限。'], [415, '只支持 WAV 或 M4A 文件。'],
-    [422, '录音格式、任务编号或开始时间无效。'], [429, '已有上传正在接收，请稍后重试。']
+    [422, '录音格式、任务编号或开始时间无效。'], [429, '已有上传正在接收，请稍后重试。'],
+    [507, '录音暂存空间不足。请联系部署者检查后再手动重试。']
   ]);
   let noAuth = false;
   let token = null;
@@ -77,7 +78,11 @@
         if (!noAuth && (reply.error === 401 || reply.error === 403)) disconnect(message);
         else status(message);
       } else {
-        show(reply.data);
+        // Receipt/status must remain usable with older servers. If the owner
+        // list is missing or cannot be read, never infer an active worker.
+        const capability = active.has(reply.data?.state) ? await request(endpoint, {},
+          AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])).catch(() => null) : null;
+        if (pending === controller) show(reply.data, capability?.data?.processing);
       }
     } catch (_) {
       if (pending === controller) status(upload ?
@@ -92,11 +97,14 @@
     }
   }
 
-  function showJob(job, remaining, duplicate = false) {
+  function showJob(job, remaining, processing, duplicate = false) {
     if (!job || !validJob(job.id) || !labels.has(job.state)) throw new Error();
     jobInput.value = job.id;
-    const again = active.has(job.state);
-    status((duplicate ? '此录音已接收。' : '') + labels.get(job.state) +
+    const unfinished = active.has(job.state);
+    const again = unfinished && processing === true;
+    const message = !unfinished || again ? labels.get(job.state) :
+      processing === false ? '已接收；当前仅收件。' : '已接收；处理能力尚未确认。';
+    status((duplicate ? '此录音此前已接收。' : '') + message +
       (again && remaining === 0 ? ' 自动查询已暂停，可手动查询。' : ''));
     if (again && remaining > 0) timer = setTimeout(() => lookup(job.id, remaining - 1), 3000);
   }
@@ -104,9 +112,9 @@
   function lookup(id, remaining) {
     cancel();
     $('lookup-fields').disabled = true;
-    void exchange(endpoint + '/' + id, undefined, (job) => {
+    void exchange(endpoint + '/' + id, undefined, (job, processing) => {
       if (job?.id !== id) throw new Error();
-      showJob(job, remaining);
+      showJob(job, remaining, processing);
     });
   }
 
@@ -145,9 +153,9 @@
     cancel();
     $('upload-fields').disabled = $('lookup-fields').disabled = true;
     status('正在上传录音，请保持页面打开…');
-    void exchange(endpoint, { file, media, start }, (job) => {
+    void exchange(endpoint, { file, media, start }, (job, processing) => {
       if (typeof job?.duplicate !== 'boolean') throw new Error();
-      showJob(job, 100, job.duplicate);
+      showJob(job, 100, processing, job.duplicate);
       $('upload-form').reset();
     });
   });

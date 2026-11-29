@@ -24,6 +24,7 @@ from ear_storage_client import (
 
 from ear_attribution.completion import finish
 from ear_attribution.matching import MatchConfig
+from ear_attribution.preprocessing import LOCATION, RECORDING, PreprocessingInput
 from ear_attribution.transactions import CommitJournal, Transactions
 
 logger = logging.getLogger(__name__)
@@ -100,11 +101,19 @@ class AttributionService:
         self.transactions.recover_pending()
         self.client.subscribe("attribution", self.handle, from_beginning=from_beginning)
 
+    def process_recording(self, event: DataChanged, *, enabled: bool = True) -> bool:
+        return RECORDING.process(event, self.handle, enabled=enabled)
+
+    def process_location(self, event: DataChanged, *, enabled: bool = True) -> bool:
+        return LOCATION.process(event, self.handle, enabled=enabled)
+
     def handle(self, event: Event) -> None:
+        lane: PreprocessingInput | None = None
         if isinstance(event, DataChanged):
             if event.operation != "created":
                 return
-            if event.data_type in {"voiceprint", "gps_point"}:
+            if RECORDING.accepts(event) or LOCATION.accepts(event):
+                lane = RECORDING if RECORDING.accepts(event) else LOCATION
                 planner = self.new_record
             elif event.data_type == "feedback":
                 planner = self.feedback
@@ -145,7 +154,10 @@ class AttributionService:
                         ),
                         MarkProcessed("attribution", event.event_id),
                     ]
-            ops = planner(reader, record, event)
+            if lane is not None and isinstance(event, DataChanged):
+                ops = lane.plan(self.new_record, reader, record, event)
+            else:
+                ops = planner(reader, record, event)
             if not isinstance(event, DataChanged) and not any(
                 isinstance(op, FinishReevaluation) and op.result.request_event_id == event.event_id
                 for op in (ops or ())

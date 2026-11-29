@@ -21,6 +21,7 @@ from types import MappingProxyType
 from typing import Any
 
 from ear_contracts.records import DataKind
+from ear_contracts.source_evidence import SOURCE_EVIDENCE
 
 VERSIONED_KINDS: frozenset[DataKind] = frozenset({"semantic", "rule"})
 EVENT_KINDS: frozenset[DataKind] = frozenset({"raw_record", "semantic", "rule"})
@@ -66,6 +67,8 @@ class DataTypeSpec:
     llm_call_metadata: bool = False
 
     def __post_init__(self) -> None:
+        if self.name == SOURCE_EVIDENCE and (self.kind, self.writer) != ("raw_record", "storage"):
+            raise ValueError("source_evidence is reserved for Storage intake")
         if not isinstance(self.llm_call_metadata, bool):
             raise ValueError("llm_call_metadata must be bool")
         if (self.name == "llm_call" or self.llm_call_metadata) and (

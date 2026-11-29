@@ -6,10 +6,12 @@ import re
 from dataclasses import dataclass
 
 from ear_contracts import RawRecord, SemanticRecord, format_utc
+from ear_contracts.source_evidence import SOURCE_EVIDENCE
 from ear_storage_client import Query, Reader, TimeRange, iter_query
 
 from ear_extraction.domain import Activity, Blocked, Interval, Segmentation, Waiting
 from ear_extraction.persistence import records, semantic
+from ear_extraction.source_evidence import model_row, read_source_evidence
 
 RAW_TYPES = (
     "transcript_segment",
@@ -52,7 +54,10 @@ def evidence_rows(
     raw: list[RawRecord], *, transcript_only: bool = False, link_ids: bool = True
 ) -> list[dict]:
     if not transcript_only:
-        return [r.model_dump(mode="json") for r in raw]
+        return [
+            model_row(r) if r.data_type == SOURCE_EVIDENCE else r.model_dump(mode="json")
+            for r in raw
+        ]
     rows = []
     for r in raw:
         text = r.payload.get("text")
@@ -75,6 +80,7 @@ def raw_inputs(
     *,
     transcript_only: bool = False,
     allow_empty_transcript: bool = False,
+    source_evidence: bool = False,
     max_transcript_records: int | None = None,
 ) -> list[RawRecord]:
     time = TimeRange(interval.start, interval.end)
@@ -101,12 +107,14 @@ def raw_inputs(
         for r in iter_query(reader, Query(kind, time=time))
         if isinstance(r, RawRecord)
     ]
+    if source_evidence:
+        raw.extend(read_source_evidence(reader, time))
     raw.sort(key=lambda r: (r.event_start, r.id))
     return raw
 
 
-def inputs(reader: Reader, interval: Interval) -> Inputs:
-    raw = raw_inputs(reader, interval)
+def inputs(reader: Reader, interval: Interval, *, source_evidence: bool = False) -> Inputs:
+    raw = raw_inputs(reader, interval, source_evidence=source_evidence)
     attrs = records(reader, "attribution", interval)
     entities = {}
     for a in attrs:

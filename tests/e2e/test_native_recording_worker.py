@@ -226,6 +226,7 @@ def test_packaged_worker_once_watch_and_authoritative_reads(config, tmp_path, mo
     path, value = config
     root = tmp_path / "spool"
     intake = RecordingIntake(root)
+    intake.arm_new_uploads()
     wire = _StorageWire(intake)
     monkeypatch.setenv("EAR_INGEST_NATIVE_ROOT", str(root))
     monkeypatch.setenv("EAR_INGEST_NATIVE_PHONE_DEVICE_ID", _PHONE_DEVICE)
@@ -318,6 +319,7 @@ def test_packaged_worker_once_watch_and_authoritative_reads(config, tmp_path, mo
 def test_committed_but_no_receipt_is_not_replayed(config, tmp_path):
     path, value = config
     intake = RecordingIntake(tmp_path / "spool")
+    intake.arm_new_uploads()
     job = intake.accept(
         io.BytesIO(_wav(32000)),
         source="web",
@@ -340,6 +342,31 @@ def test_committed_but_no_receipt_is_not_replayed(config, tmp_path):
         assert _once(path) == "idle"
     assert wire.requests == [job.id]
     assert (tmp_path / "calls").read_text() == "32000\n"
+
+
+def test_cutover_requires_explicit_arm_before_transport(config, tmp_path, monkeypatch, capsys):
+    path, settings = config
+    path.write_text(json.dumps(settings))
+    intake = RecordingIntake(tmp_path / "spool")
+    older = intake.accept(
+        io.BytesIO(_wav(32000)),
+        source="web",
+        source_id=None,
+        started_at=_START,
+        media_type="audio/wav",
+    )
+
+    def unexpected_transport():
+        pytest.fail("unarmed/arming worker must not create a transport")
+
+    monkeypatch.setattr(cli, "_transport", unexpected_transport)
+    assert cli.main(["--config", str(path)]) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "cutover_required"
+    assert cli.main(["--arm-new-uploads", str(intake.root)]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "armed"
+    with intake.worker() as worker:
+        assert worker.claim() is None
+    assert intake.get(older.id) == dict(id=older.id, state="queued", error=None, attempts=0)
 
 
 @pytest.mark.parametrize(

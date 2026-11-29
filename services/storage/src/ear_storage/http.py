@@ -41,10 +41,12 @@ from ear_storage.auth import AuthenticationError
 from ear_storage.consumer_broker import ConsumerUnavailable
 from ear_storage.consumers import ConsumerPolicy
 from ear_storage.health import HealthProbe
+from ear_storage.location_upload import LocationUploadConflict, LocationUploadPolicy
 from ear_storage.relay import RelayConfig
 from ear_storage.schema import ProjectionLimit, SchemaMismatch
 from ear_storage.service import StorageService
 from ear_storage.snapshots import SnapshotUnavailable
+from ear_storage.source_evidence import EvidenceRevisionConflict, SourceEvidencePolicy
 from ear_storage.week_coverage import parse_days, parse_shift
 
 
@@ -156,11 +158,14 @@ def create_app(
             {"status": "ready" if healthy else "unavailable"}, 200 if healthy else 503
         )
 
-    def authenticated(request: Request):
+    def bearer_token(request: Request) -> str:
         headers = request.headers.getlist("authorization")
         if len(headers) != 1 or re.fullmatch(r"Bearer [A-Za-z0-9_-]{43}", headers[0]) is None:
             raise AuthenticationError("invalid credentials")
-        token = headers[0][7:]
+        return headers[0][7:]
+
+    def authenticated(request: Request):
+        token = bearer_token(request)
         client = service.client(token)
         # Pre-authentication also keeps revoked snapshot credentials at HTTP 401;
         # the service's generic 410 still hides missing/foreign/expired lease IDs.
@@ -287,6 +292,48 @@ def create_app(
         _token, client, _module = authenticated(request)
         return json_response(commit(client, job_id, load_json(request.scope["ear.body"])))
 
+    @app.post("/v1/source-evidence")
+    def source_evidence(request: Request):
+        client = service.client(bearer_token(request))
+        try:
+            channel_headers = request.headers.getlist("x-ear-source-channel")
+            if len(channel_headers) > 1:
+                raise InvalidRequest("invalid source channel assertion")
+            receipt = client.submit_source_evidence(
+                request.scope["ear.body"],
+                expected_channel=channel_headers[0] if channel_headers else None,
+            )
+        except EvidenceRevisionConflict:
+            return failure(409, "evidence_revision_conflict", "source evidence revision conflicts")
+        return json_response(receipt, 201 if receipt["outcome"] == "written" else 200)
+
+    @app.post("/v1/location-intake")
+    def submit_location(request: Request):
+        if request.scope["query_string"] or request.headers.getlist("content-type") != [
+            "application/json"
+        ]:
+            raise InvalidRequest("invalid location intake request")
+        client = service.client(bearer_token(request))
+        try:
+            receipt, created = client.submit_location_upload(request.scope["ear.body"])
+        except LocationUploadConflict:
+            return failure(409, "location_upload_conflict", "location intake conflict")
+        return json_response(receipt, 201 if created else 200)
+
+    @app.get("/v1/location-intake")
+    @app.get("/v1/location-intake/{identifier}")
+    def read_locations(request: Request, identifier: str | None = None):
+        if request.scope["query_string"] or request.scope["ear.body"]:
+            raise InvalidRequest("invalid location intake request")
+        client = service.client(bearer_token(request))
+        try:
+            result = client.read_location_uploads(identifier)
+        except LocationUploadConflict:
+            return failure(503, "unavailable", "location receipt could not be verified")
+        return (
+            json_response(result) if result is not None else failure(404, "not_found", "not found")
+        )
+
     @app.post("/v1/batches")
     def batches(request: Request):
         _token, client, _module = authenticated(request)
@@ -382,6 +429,8 @@ def create_app_from_dsn(
     relay_config: RelayConfig | None = None,
     consumer_policy: ConsumerPolicy | None = None,
     model_body_policy: ModelBodyPolicy | None = None,
+    source_evidence_policy: SourceEvidencePolicy | None = None,
+    location_upload_policy: LocationUploadPolicy | None = None,
     **kwargs: Any,
 ) -> FastAPI:
     """Deployment-only composition; never reads .env or exposes configuration."""
@@ -401,6 +450,8 @@ def create_app_from_dsn(
                         relay_config=relay_config,
                         consumer_policy=consumer_policy,
                         model_body_policy=model_body_policy,
+                        source_evidence_policy=source_evidence_policy,
+                        location_upload_policy=location_upload_policy,
                     )
             return getattr(self.instance, name)
 

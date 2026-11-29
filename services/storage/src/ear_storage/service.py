@@ -31,6 +31,7 @@ from ear_contracts import (
     is_id,
     new_id,
 )
+from ear_contracts.source_evidence import SOURCE_EVIDENCE
 from ear_storage_client import (
     AppendRaw,
     AssertTypeRevision,
@@ -52,6 +53,7 @@ from ear_storage_client.queries import DependencySet, Page, StaleDependency
 from ear_storage_client.results import Conflict
 from ear_storage_client.wire import SnapshotProfile
 
+from ear_storage import location_upload
 from ear_storage.auth import (
     AuthenticationError,
     Principal,
@@ -82,6 +84,7 @@ from ear_storage.snapshots import (
     load_reader,
     validate_lease,
 )
+from ear_storage.source_evidence import EvidenceReceipt, SourceEvidencePolicy, submit
 
 
 def _adopted_marker_replay(
@@ -196,7 +199,7 @@ def _write_permissions(
             else op.data_type
         )
         spec = registry.data_types.get(dtype)
-        if spec is None or spec.writer != principal.module:
+        if dtype == SOURCE_EVIDENCE or spec is None or spec.writer != principal.module:
             raise PermissionDenied("access denied")
         if isinstance(op, PutSystemRecord) and spec.llm_call_metadata:
             try:
@@ -253,15 +256,27 @@ class StorageService:
         relay_config: RelayConfig | None = None,
         consumer_policy: ConsumerPolicy | None = None,
         model_body_policy: ModelBodyPolicy | None = None,
+        source_evidence_policy: SourceEvidencePolicy | None = None,
+        location_upload_policy: location_upload.LocationUploadPolicy | None = None,
     ) -> None:
         self.consumers = (
             ConsumerService(dsn, relay_config, consumer_policy) if relay_config else None
         )
         self._backend = PostgresStorage(dsn, limits=limits, model_body_policy=model_body_policy)
         self._snapshot_limits = snapshot_limits or SnapshotLimits()
+        self._source_evidence_policy = source_evidence_policy or SourceEvidencePolicy()
+        self._location_upload_policy = (
+            location_upload_policy or location_upload.LocationUploadPolicy()
+        )
 
     def client(self, token: str) -> AuthenticatedClient:
-        return AuthenticatedClient(self._backend, token_digest(token), self._snapshot_limits)
+        return AuthenticatedClient(
+            self._backend,
+            token_digest(token),
+            self._snapshot_limits,
+            source_evidence_policy=self._source_evidence_policy,
+            location_upload_policy=self._location_upload_policy,
+        )
 
     def create_snapshot(self, token: str, *, ttl_seconds: int | None = None) -> SnapshotLease:
         return self.client(token).create_snapshot(ttl_seconds=ttl_seconds)
@@ -336,9 +351,19 @@ class AuthorizedReaderMethods:
 
 class AuthenticatedClient(AuthorizedReaderMethods):
     def __init__(
-        self, backend: PostgresStorage, digest: str, snapshot_limits: SnapshotLimits | None = None
+        self,
+        backend: PostgresStorage,
+        digest: str,
+        snapshot_limits: SnapshotLimits | None = None,
+        *,
+        source_evidence_policy: SourceEvidencePolicy | None = None,
+        location_upload_policy: location_upload.LocationUploadPolicy | None = None,
     ) -> None:
         self._backend, self._digest = backend, digest
+        self._source_evidence_policy = source_evidence_policy or SourceEvidencePolicy()
+        self._location_upload_policy = (
+            location_upload_policy or location_upload.LocationUploadPolicy()
+        )
         self._snapshot_limits = snapshot_limits or SnapshotLimits()
 
     @contextmanager
@@ -369,6 +394,33 @@ class AuthenticatedClient(AuthorizedReaderMethods):
                 if principal.module in modules
             }
             return Registry(types, publishers, registry.core_types & frozenset(types))
+
+    def submit_location_upload(self, raw: bytes) -> tuple[dict, bool]:
+        with self._session() as (conn, principal, _reader):
+            self._location_upload_policy.authorize(principal)
+            return location_upload.admit(
+                conn, self._backend, principal, location_upload.decode_upload(raw)
+            )
+
+    def read_location_uploads(self, identifier: str | None = None) -> dict | None:
+        if identifier is not None and not is_id(identifier):
+            raise InvalidRequest("invalid upload id")
+        with self._session() as (conn, principal, _reader):
+            self._location_upload_policy.authorize(principal)
+            return location_upload.read_uploads(conn, principal, identifier)
+
+    def submit_source_evidence(
+        self, body: bytes, *, expected_channel: str | None = None
+    ) -> EvidenceReceipt:
+        with self._session() as (conn, principal, _reader):
+            return submit(
+                conn,
+                principal,
+                self._source_evidence_policy,
+                body,
+                max_request_bytes=self._backend.limits.max_request_bytes,
+                expected_channel=expected_channel,
+            )
 
     def week_coverage(
         self,

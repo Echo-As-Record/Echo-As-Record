@@ -182,3 +182,24 @@ uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run 
 ### 写入依赖校验的读取范围
 
 SQL 写入事务仍持同一写闸。依赖投影只读取本批可能修改或重用的当前依赖组，以及从本批拟登记的语义目标按当前版本可达的已有路径；旧依赖边指向对象身份，沿路径不按登记的旧目标版本截断。任何新环至少含一条本批登记边，最后用纯校验器检查批末图；缺版本、权限、旧组比较、唯一约束、批末新鲜度及回执不变。`max_graph_edges` 约束本次投影与批末局部校验，不再约束库中互不相关的边总数。语义对象集合仍受原投影预算，不表示已支持无限规模。
+
+
+## 可选渠道证据入库
+
+受信部署管理员操作如下（不给输入程序 DSN 或 `AuthOperator` 权限）：
+
+1. 完成普通部署初始化。若使用严格 MVP 核心部署，先完成 `bootstrap-core` 和 `init-core-identities`；这两个命令验证精确基础配置，不作为添加可选类型后的检查或重跑入口。
+2. 执行 `ear-storage bootstrap-source-evidence`。它追加 `source_evidence` 的核心登记和三个输入模块命名空间：`legacy_ear`、`uploaded_recording`、`librechat`。自定义独立适配器可附加 `--source-module custom_adapter`（可重复）。不迁移 schema，不签发凭据，不扩大读、订阅或写权限；可重复执行。部署前已按插件流程注册的同名模块仍遵守其当前生命周期与凭据生效状态。
+3. 部署方用 `AuthOperator(dsn).issue_principal("legacy_ear")` 等命令签发所需模块的专用凭据，将 bearer token 私下交给适配器。给 `serve` 设置 `EAR_SOURCE_EVIDENCE_PRINCIPALS=legacy_ear:<principal_id>,custom_adapter:<principal_id>`，或构造 `StorageService`/`create_app_from_dsn` 时传入 `SourceEvidencePolicy(((module, principal_id), ...))`。值是主体 UUID 而非 token。仅明确列出的「模块名、主体 ID」组合可提交；内置渠道、同模块其他凭据、核心应用凭据、仅获类型读取权限的凭据均不自动获准。配置由服务启动读取；紧急禁用用 `AuthOperator.revoke`，删除部署配置中的配对后重启服务。令牌轮换保留主体 ID，旧令牌随即失效。
+4. 单条调用：`from ear_contracts.source_evidence import EvidenceSubmission, SOURCE_EVIDENCE`；将 `EvidenceSubmission(...).model_dump(mode="json")` 作为 bearer-authenticated `POST /v1/source-evidence` 的 JSON 请求体。时间在 wire 上是 UTC `...Z`（至多六位小数），允许点或半开区间；版本缺省 `revision=1`。不上传媒体、渠道或记录封装元数据，遵守服务已有请求大小限制。
+
+| HTTP | 含义 |
+|---|---|
+| `201` | `{"id":"<UUIDv7>","outcome":"written"}`；记录、集合修订和普通 `data_changed` Outbox 行同一事务提交 |
+| `200` | `{"id":"<same UUIDv7>","outcome":"deduplicated"}`；不写记录、不更新集合修订、不发事件 |
+| `409` | `evidence_revision_conflict`；同一个渠道、来源 ID、修订号的内容或时间不同，不落库 |
+| `401` / `403` / `422` | 凭据无效 / 未开通或未获准 / 请求不符合契约 |
+
+读者另需按现有机制显式授予 `source_evidence` 读取权，订阅须另外批准；这是按类型而非按渠道的 ACL。显式读取可获取该类型所有渠道的正文。基础严格调度器不要求额外的 `source_evidence` 授权，也不会自动纳入证据处理。此入口不迁移旧原始数据、不选择最新修订、不写提取结果，保留全部已提交修订。
+
+The original event range is fixed for a `(channel, source_id)` across revisions; changing that range returns `409`. This makes time-window reads pick the current revision even if revisions arrive out of order. An independently selected time correction must use a separately managed migration/record workflow, not a hidden edit.

@@ -301,7 +301,10 @@ def test_query_ingress_and_static_navigation(api):
         assert "unsafe-" not in csp
     assert client.get("/model-settings/workspace.html").status_code == 404
     assert client.get("/model-settings").status_code == 404
-    assert 'href="/plugins/"' in client.get("/model-settings/").text
+    assert client.get("/model-settings/", follow_redirects=False).headers["location"] == (
+        "/results/?view=settings"
+    )
+    assert 'id="results-settings-content"' in client.get("/model-settings/").text
     assert wire.calls == []
 
 
