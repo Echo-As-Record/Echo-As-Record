@@ -22,7 +22,8 @@ based-on: c5c31f8 的②实现与文档；工作区未提交的②改动（selec
 
 ## 独立录音上传预处理（本地、显式启用）
 
-`tools/ear_recording_preprocess.py` 只处理 `RecordingIntake` 中验证过的新音频。
+`ear-native-worker` 是 `RecordingIntake` 的唯一 worker 实现；`tools/ear_recording_preprocess.py` 只是兼容入口。
+两个入口都只处理经验证的新音频，领取前必须核验专用发布身份，不接受普通 `adapter` 凭据。
 可信运维人员必须先显式建立持久切换点；切换前已接收的任务以及重复上传不会被自动领取。
 录音引用、转写、局部说话人、声纹和环境声按现有原始数据格式原子写入，不读取 GPS 或手机状态，
 也不负责人物、地点归属。配置、切换、结果未知处理和下游关联方式见[实现说明](ai-docs/recording-preprocess.md)。

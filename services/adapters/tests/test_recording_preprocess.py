@@ -12,12 +12,11 @@ from pathlib import Path
 
 import httpx
 import pytest
+from ear_adapter import native_worker_cli as cli
 from ear_adapter.recording_intake import CutoverRequired, RecordingIntake
 from ear_contracts import DataChanged
 from ear_storage_client import MemoryStorage, Query
 from ear_storage_client.wire import decode_request, encode_result
-
-from tools import ear_recording_preprocess as cli
 
 _START = "2026-01-02T00:00:00Z"
 _MODEL = """
@@ -139,7 +138,7 @@ def test_cli_audio_outputs_and_no_replay_after_write(
 
     args = ["--config", str(config), "--once"]
     monkeypatch.setattr(cli, "_transport", lambda: pytest.fail("contacted unarmed Storage"))
-    command(args, "cutover_required", 2)
+    command(args, "cutover_required", 1)
     command(["--arm-new-uploads", str(intake.root)], "armed")
     context = intake.accept(
         io.BytesIO(gzip.compress(b'{"fixture":"not audio"}\n')),

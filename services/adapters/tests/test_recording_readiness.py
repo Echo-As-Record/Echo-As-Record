@@ -8,9 +8,8 @@ from contextlib import ExitStack
 
 import httpx
 import pytest
+from ear_adapter import native_worker_cli as cli
 from ear_adapter.recording_intake import IntakeStorageError, RecordingIntake, RecordingWorker
-
-from tools import ear_recording_preprocess as cli
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux recording worker")
 
