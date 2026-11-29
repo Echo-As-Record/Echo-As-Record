@@ -1,24 +1,36 @@
 ---
 audience: human
 doc-type: reference
-based-on: c5c31f8 的②实现与文档；工作区未提交的②改动（selection.py、source.py、runtime.py、__main__.py 与 test_selection.py、test_locator_safety.py、test_source.py 等，作者读 git diff 与源码核对，只做 pytest --collect-only，未运行测试）；④任务记录 /tmp/ear-mvp-extraction-followup.json 的历史观察（非仓库文件）；任务交接称协调者正在修复 locator fd 与并发路径检查（2026-11-11 晚；2026-11-12 据仓库外日志 /tmp/ear-mvp-adapter-{current,fixed}.log、/tmp/ear-mvp-unified.log、/tmp/ear-mvp-acceptance.log 与对 services/adapters/tests 的复跑，该修复已完成并通过，见“验证状态”）；用户在本任务中的授权仅为开始 MVP 实施、可用 vm-octopus 音频、在常驻分支实现提交并提 PR 由用户审核；未填写或改动任何 reviewed 字段；2026-11-18恢复增补：697de3b与7f98132合并候选、PR23只读审查及本轮限定文档授权（新说明非功能验收）
+based-on: 入口导航以 dev 的 eb6d9c4 源码和渠道扩展设计为依据；以下为既有历史依据：c5c31f8 的②实现与文档；工作区未提交的②改动（selection.py、source.py、runtime.py、__main__.py 与 test_selection.py、test_locator_safety.py、test_source.py 等，作者读 git diff 与源码核对，只做 pytest --collect-only，未运行测试）；④任务记录 /tmp/ear-mvp-extraction-followup.json 的历史观察（非仓库文件）；任务交接称协调者正在修复 locator fd 与并发路径检查（2026-11-11 晚；2026-11-12 据仓库外日志 /tmp/ear-mvp-adapter-{current,fixed}.log、/tmp/ear-mvp-unified.log、/tmp/ear-mvp-acceptance.log 与对 services/adapters/tests 的复跑，该修复已完成并通过，见“验证状态”）；用户在本任务中的授权仅为开始 MVP 实施、可用 vm-octopus 音频、在常驻分支实现提交并提 PR 由用户审核；未填写或改动任何 reviewed 字段；2026-11-18恢复增补：697de3b与7f98132合并候选、PR23只读审查及本轮限定文档授权（新说明非功能验收）
 ---
 
 # ② 适配器
 
+## 入口速查
+
+下表说明仓库里有哪些入口，不表示线上已启用。原生录音和位置预处理彼此独立；GPS 收件、地点归属和逆地理编码也不是同一步。职责见[渠道扩展设计](../../docs/design/channel-extensions.md)。
+
+| 用途 | 入口 | 状态与边界 |
+|---|---|---|
+| 接收新的录音 | [网页录音](../api/README.md#内置预处理视图)或[手机原生接入](../ingest/README.md#原生自动接入可选) → [共享收件队列和 `ear-native-worker`](#独立录音上传预处理本地显式启用) | **原生，显式启用。** 收件不等于识别完成；worker 处理切换点之后的新收件，不依赖旧 Ear Evidence API。网页保留 `/recording-upload/`，与录音模块视图共用收件路径。 |
+| 验证一条原始录音 | [`tools/ear_native_once.py`](#原始录音接入新版替代路径) | **单条验证入口。** 读取明确选择的 Octopus Brain inbox 清单，默认写临时内存库；不是上传队列 worker。 |
+| 上传 GPS 点与归属 | [位置模块视图](../api/README.md#内置预处理视图) → [存储 GPS 收件](../storage/src/ear_storage/location_upload.py) → [归属模块](../attribution/README.md) | **独立收件。** 收件不等于归属完成，不读取录音；地点由归属模块处理。 |
+| 为 GPS 点补地名 | [`geo-adapter`](#gps-逆地理编码) | **独立可配置。** 从已入库的 `gps_point` 生成 `gps_geocode`，不接收上传、不创建地点或执行地点归属。 |
+| 导入 LibreChat | [`librechat-adapter`](#librechat-源适配器可选) | **可选来源。** 导入会话、消息和附件，不负责活动提取。 |
+| 导入旧 Ear 已处理录音 | [`ear-adapter module-once`](#手动旧-ear-导入纳入模块中心)；维护旧部署见 [Evidence 兼容入口](#旧-ear-evidence-导入兼容入口) | **旧系统兼容。** 读取现有 Evidence；导入本身不重新识别。旧识别后端和历史常驻扫描不是原生上传的依赖。 |
+| 提交选定的通用渠道证据 | [`tools/ear_channel.py`](ai-docs/channel-evidence.md) | **可选、显式提交。** 读取已有标准化记录，不收原始音频、不替换现有导入或 worker。 |
+
+`ear-native-worker` 是当前安装入口；仓库脚本 [`tools/ear_recording_preprocess.py`](../../tools/ear_recording_preprocess.py) 是同一 worker 的兼容别名，不是另一个处理流程。
+
 ## 原始录音接入（新版替代路径）
 
-②新增渠道接口和 Octopus Brain inbox 文件实现，与旧 Evidence 导入并行。`OctopusInboxChannel.load()` 读取显式选定的 `richVoice` 清单，生成统一采集描述；`ingest_native()` 通过 `RecognitionProvider` 编排转写、局部说话人/声纹和环境声，共用现有音频结果转换和逐录音原子入库。输入渠道不写①，另一种目录/清单格式实现同一渠道接口即可；这不属于动态业务插件权限体系。原生批次采用 `ear-native/0.1.0` 命名空间，旧 Evidence 批次不改写，也不自动与原生批次合并。
+本节只说明选定一条 Octopus Brain inbox 录音的原生接入；新上传的常驻处理见[独立录音上传预处理](#独立录音上传预处理本地显式启用)。
+
+`OctopusInboxChannel.load()` 读取显式选定的 `richVoice` 清单，生成统一采集描述；`ingest_native()` 通过 `RecognitionProvider` 编排转写、局部说话人/声纹和环境声，共用现有音频结果转换和逐录音原子入库。输入渠道不写①，另一种目录/清单格式实现同一渠道接口即可；这不属于动态业务插件权限体系。原生批次采用 `ear-native/0.1.0` 命名空间，旧 Evidence 批次不改写，也不自动与原生批次合并。
 
 显式单条入口：`python tools/ear_native_once.py --config /absolute/private.json`，默认只写入临时内存库；`--remote` 才使用专用适配器身份写入目标①。配置字段与保护要求见脚本头部。当前解码范围为单音轨 M4A/MP4（AAC-LC 或 ALAC）及支持的 PCM WAV，归一化后只处理 **1–30 秒**，超限拒绝而非只导入前 30 秒。原始音频引用仍指向源文件。处理进程桥接固定版本的旧模型实现（MOSS、ECAPA、PaNNs），不启动旧 Ear 服务，不读其数据库或调用 Evidence API，也不把模型代码和权重复制进本仓库。
 
 2026-11-27 的隔离验证使用真实 MOSS、ECAPA、PaNNs 权重：Linux 验证 AAC/M4A 归一化与真实结果入临时内存库，Mac 用独立模型包验证 CPU 识别，两段用同一份规范 WAV 和原始模型回执衔接。没有接触用户录音或旧 Ear API，不代表单机、长期或部署验收。窗口化 provider 已经用替代进程验证长音频，单条 CLI 仍限定 1–30 秒。启动器必须提供可信模型资产、无网络、无凭据、私有临时盘及资源隔离；目前没有自动发现、历史扫描队列、侧车 GPS/上下文接入或旧库切换。详见[离线识别验收和设置](ai-docs/offline-recognition.md)。
-
-### 共享上传的时间与去重
-
-网页与手机以相同录音字节和相同 UTC 开始时间共用一个任务。新发布的录音区间从上传方提供的开始时间算起，以 worker 完整解码所得时长确定结束时间。手机提供的结束时间只作校验：与实际媒体相差超过 1 ms 则失败，不发布录音；已经保存的两条结束时间声明在 UTC 归一化后必须完全一致，不使用这项容差。
-
-手机先上传时，不提供结束时间的网页上传可以直接取得同一任务的当前状态。网页先上传时，只有等 worker 保存了已验证的结束时间，才可接收匹配的手机声明；此前显式拒绝，可在有验证结果后重试。旧作业没有保存这一验证信息时也会拒绝，不离线补算或重跑。重复接收不改既有发布区间，也不重启作业；接收回执不代表入库。实现见[共享录音接入](ai-docs/recording-intake.md)。
 
 ## 独立录音上传预处理（本地、显式启用）
 
@@ -28,19 +40,27 @@ based-on: c5c31f8 的②实现与文档；工作区未提交的②改动（selec
 录音引用、转写、局部说话人、声纹和环境声按现有原始数据格式原子写入，不读取 GPS 或手机状态，
 也不负责人物、地点归属。配置、切换、结果未知处理和下游关联方式见[实现说明](ai-docs/recording-preprocess.md)。
 
-## 2026-11-18 合并候选说明
+### 共享上传的时间与去重
 
-本页较早的“工作区未提交/未部署”均为对应日期的历史记录；相关集成功能已在 `697de3b` 历史中，本次正合并 `origin/dev` 的 `7f98132`，不以旧验收证明新候选通过。保留显式capture选择、locator加固及验证失败/修复记录，同时保留下面独立geo-adapter、`gps_geocode`与楼宇/provider v2缓存说明，不把地名当作③地点。
+网页与手机以相同录音字节和相同 UTC 开始时间共用一个任务。新发布的录音区间从上传方提供的开始时间算起，以 worker 完整解码所得时长确定结束时间。手机提供的结束时间只作校验：与实际媒体相差超过 1 ms 则失败，不发布录音；已经保存的两条结束时间声明在 UTC 归一化后必须完全一致，不使用这项容差。
 
-④读授权与新core profile仍有显式兼容门槛；查看已有数据不应隐式启动地图服务、转写或模型。远端dev更新范围、最小运行时及分工见[恢复交接](../../ai-docs/plans/real-sample-web-mcp.md)，MCP仍是[proposed设计](../../docs/proposals/mcp-interface.md)，不是本模块新输入渠道已上线。
+手机先上传时，不提供结束时间的网页上传可以直接取得同一任务的当前状态。网页先上传时，只有等 worker 保存了已验证的结束时间，才可接收匹配的手机声明；此前显式拒绝，可在有验证结果后重试。旧作业没有保存这一验证信息时也会拒绝，不离线补算或重跑。重复接收不改既有发布区间，也不重启作业；接收回执不代表入库。实现见[共享录音接入](ai-docs/recording-intake.md)。
 
-把外部数据转成统一输入格式写入 ①，只做确定计算，不做推断。`ear_adapter` 的录音、转写、局部说话人、声纹、环境声、GPS 和手机信息，全部来自旧 Ear 的 Evidence 只读 API：旧 Ear 照常从 Brain inbox 接收文件并跑语音、声纹、环境声模型，② 读取它的结果，不改旧 Ear 的处理逻辑（设计 3.4「封装、不重写」）。
+## 旧 Ear Evidence 导入（兼容入口）
+
+这一兼容路径通过 `ear-adapter` 从旧 Ear 的只读 Evidence API 取回已处理的录音、转写、局部说话人、声纹、环境声、GPS 和手机信息，再转为 Ear 记录写入①。它不重新识别，也不代表原生收件队列的数据来源。手动导入指定录音见[受管入口](#手动旧-ear-导入纳入模块中心)；下述单轮和常驻命令供旧部署维护。
 
 - [职责与验收](../../docs/design/work-breakdown-v1.2.md)（② 适配器一节）
 - [数据流、导入规则与验收方法](ai-docs/implementation.md)
 - [各类型 payload 字段](ai-docs/payloads.md)，供 ③④ 使用
 
-当前状态：转换、导入规则、远程写入和常驻扫描已实现。`ear-adapter dry-run` 使用内存并模拟重启重扫（兼容 `--dry-run`）；`ear-adapter once` 向①导入一轮；`ear-adapter run --interval 60` 常驻扫描，SIGTERM/SIGINT 在当前录音处理结束后退出。①临时不可用、提交结果未知均留待下轮，配置/授权错误退出非零。首次音频导入保持一个原子批次，超限不会拆批；迟到 Context 独立追加。
+`ear-adapter dry-run` 使用内存并模拟重启重扫（兼容 `--dry-run`）；`ear-adapter once` 向①导入一轮；`ear-adapter run --interval 60` 常驻扫描，SIGTERM/SIGINT 在当前录音处理结束后退出。①临时不可用、提交结果未知均留待下轮，配置/授权错误退出非零。首次音频导入保持一个原子批次，超限不会拆批；迟到 Context 独立追加。
+
+### 2026-11-18 合并候选说明（历史记录）
+
+下文“工作区未提交/未部署”等表述是当时的记录，不描述当前分支或部署。该轮合并候选以 `697de3b` 和当时的 `origin/dev`（`7f98132`）为基线，不以旧验收证明新候选通过。保留显式capture选择、locator加固及验证失败/修复记录，同时保留下面独立geo-adapter、`gps_geocode`与楼宇/provider v2缓存说明，不把地名当作③地点。
+
+④读授权与新core profile仍有显式兼容门槛；查看已有数据不应隐式启动地图服务、转写或模型。远端dev更新范围、最小运行时及分工见[恢复交接](../../ai-docs/plans/real-sample-web-mcp.md)，MCP仍是[proposed设计](../../docs/proposals/mcp-interface.md)，不是本模块新输入渠道已上线。
 
 **工作区里未提交的增补（不是 c5c31f8 的内容；2026-11-11 晚仍在修复，2026-11-12 已修复并通过，见“验证状态”）**
 
@@ -57,7 +77,7 @@ based-on: c5c31f8 的②实现与文档；工作区未提交的②改动（selec
 
 ### 独立运行旧 Ear 识别后端
 
-手机可通过 ear-ingest 直接把录音交给旧 Ear 的识别进程；② 从该进程的 Evidence 接口取结果。这样部署时，Octopus Manager 和原 Octopus 手机 App 均可退出。仍需旧 Ear 的识别代码、FFmpeg、可访问的 MOSS 语音服务及本地 ECAPA/PANNs 模型。以下从本机已有的模型配置建立独立实例，运行目录、数据库、凭据和 inbox 都独立。首次准备在本仓库根目录执行：
+以下是旧识别后端的兼容部署说明，不用于启用原生录音。手机可通过 ear-ingest 直接把录音交给旧 Ear 的识别进程；② 从该进程的 Evidence 接口取结果。这样部署时，Octopus Manager 和原 Octopus 手机 App 均可退出。仍需旧 Ear 的识别代码、FFmpeg、可访问的 MOSS 语音服务及本地 ECAPA/PANNs 模型。以下从本机已有的模型配置建立独立实例，运行目录、数据库、凭据和 inbox 都独立。首次准备在本仓库根目录执行：
 
 ```bash
 original="${EAR_LEGACY_SOURCE:?设置旧 Ear 源码目录}"
@@ -92,7 +112,7 @@ uv run python services/ingest/scripts/replay_record.py --device "$device" --url 
 
 常驻②可配置 `EAR_ADAPTER_DELIVERY_DB=<inbox>/.ear-ingest/delivery.sqlite3`。Context 晚于首次音频入库时，下一轮扫描按回执补写新增 GPS 和手机状态，保留原转写与声纹。
 
-本机正式入口共用上述独立识别实例，MOSS 在 配置的模型服务器 上做归档转写与说话人分离。Mac 上的 `com.prts.ear-archive-adapter` 每 30 秒从识别实例向①导入。正式逐句数据类型是 `transcript_segment`。用只执行读取的脚本指定手机和带时区的起止时间，返回与区间相交的句子，每行一个 JSON。说话人标签仅在同一个 `speaker_scope` 内有效。
+该兼容部署记录中的本机入口共用上述独立识别实例，MOSS 在配置的模型服务器上做归档转写与说话人分离。Mac 上的 `com.prts.ear-archive-adapter` 每 30 秒从识别实例向①导入。正式逐句数据类型是 `transcript_segment`。用只执行读取的脚本指定手机和带时区的起止时间，返回与区间相交的句子，每行一个 JSON。说话人标签仅在同一个 `speaker_scope` 内有效。
 
 ```bash
 # 先配置 EAR_ADAPTER_STORAGE_URL 和 EAR_ADAPTER_STORAGE_TOKEN
