@@ -23,19 +23,32 @@ reviewed-at: 2026-10-30
 
 ## 2. 目录
 
+### 按数据流找代码
+
+**采集渠道 → 源材料 → 输入预处理 → 时序记录**。活动提取与生成以时序记录为输入；应用可以直接读取获准的时序记录，也可以读取活动和产物。基础设施为各环节提供服务，不是流水线的最后一步。下表用于找代码，不代表独立部署单元、插件权限或线上启用状态；职责以[数据流与模块分类](docs/design/channel-extensions.md)为准。
+
+| 要找什么 | 从哪里看 |
+|---|---|
+| 采集渠道 | 手机收件在 [`services/ingest`](services/ingest/README.md)；网页录音和位置收件在 [`services/api`](services/api/README.md#内置预处理视图)；LibreChat 和旧 Ear 导入在 [`services/adapters`](services/adapters/README.md#入口速查)。 |
+| 输入预处理 | [`services/adapters`](services/adapters/README.md#入口速查) 放原生录音处理、旧 Ear / LibreChat 导入及 GPS 逆地理编码；[`services/attribution`](services/attribution/README.md) 负责人物和地点归属。独立 GPS 收件的服务端实现位于 [`services/storage`](services/storage/src/ear_storage/location_upload.py)。 |
+| 活动提取与生成 | [`services/extraction`](services/extraction/README.md)：划分活动、选择规则、生成 Markdown 产物和外部动作建议。 |
+| 应用 | 「[活动与笔记](services/api/README.md#活动与笔记应用)」和「[时序记录](services/api/README.md#时序记录应用)」的清单和视图随 `services/api` 打包；[`services/habit`](services/habit/README.md) 是实验性的人物记忆扩展。 |
+| 基础设施 | [`services/storage`](services/storage/README.md) 管存储、权限和事件；[`services/dependency`](services/dependency/README.md) 管依赖调度；[`services/llm_gateway`](services/llm_gateway/README.md) 提供模型网关；[`services/api`](services/api/README.md#模块目录与设置导航) 还提供 API、统一设置和 Ear Web 宿主。 |
+
+**找录音入口时，先区分上传原文件和导入旧结果。** [原生录音链路](services/adapters/README.md#独立录音上传预处理本地显式启用)处理新上传的原文件，不依赖旧 Ear Evidence API，需在具体部署中显式启用。[Evidence 兼容路径](services/adapters/README.md#旧-ear-evidence-导入兼容入口)读取旧 Ear 已处理的结果，导入本身不重新识别。
+
+基础处理模块和 Octopus 在各自的仓库中维护，Ear 按固定版本引用。手机采集端在独立仓库 [EarRecorder](https://github.com/Echo-As-Record/EarRecorder)；它和接收服务之间的[手机客户端协议](docs/modules/phone-client-protocol.md)在本仓库。
+
+### 其他顶层目录
+
 | 路径 | 内容 |
 |---|---|
 | `docs/` | 面向人的功能、核心逻辑、验收、提案与架构决策；入口见 [docs/README.md](docs/README.md) |
-| `ai-docs/` | 面向 AI 开发的代码导航、实现细节、测试与排障；入口见 [ai-docs/README.md](ai-docs/README.md) |
-| `contracts/` | 模块间约定的 JSON Schema 与示例 |
-| `services/` | ①～⑦ 各模块：`storage`、`adapters`、`attribution`、`extraction`、`dependency`、`api`、`llm_gateway`；另有手机上传接收服务 `ingest` |
-| `libs/` | 共享库（SDK 等） |
-| `fixtures/` | 合成的假数据 |
-| `tests/` | 仓库级测试；`tests/e2e/` 为端到端 8 步流程 |
-| `deploy/` | docker compose 与环境变量模板 |
-| `tools/` | 仓库工具（如文档结构与链接检查） |
-
-基础处理模块和 Octopus 在各自的仓库中维护，Ear 按固定版本引用。手机采集端（iOS，之后加 Android）在独立仓库 [EarRecorder](https://github.com/Echo-As-Record/EarRecorder)；手机与接收服务之间的协议仍在本仓库的[手机客户端协议](docs/modules/phone-client-protocol.md)。
+| `ai-docs/` | 面向 AI 开发的代码导航、实现细节、测试与排障；入口见 [ai-docs/README.md](ai-docs/README.md)，模块也可有自己的 `ai-docs/` |
+| `contracts/`、`libs/` | 前者放公共 JSON Schema、示例和数据类型登记；后者放 Python 契约类型和存储 SDK |
+| `tests/`、`fixtures/` | 仓库级契约、跨模块和部署测试放在 `tests/`；模块测试随模块放置；`fixtures/` 为合成样本预留 |
+| `deploy/` | Docker 镜像、Compose、环境变量模板和宿主启动配置 |
+| `tools/` | 开发与运维脚本，例如[文档检查](tools/check_docs.py)和[存储备份](tools/storage_backup.py)；也包含镜像直接调用的[跨模块 worker 入口](tools/mvp_worker.py) |
 
 ## 3. 开发环境
 
