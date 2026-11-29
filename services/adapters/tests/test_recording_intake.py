@@ -51,6 +51,7 @@ def submit(
 def test_duplicate_canonical_start_and_end_different_source(tmp_path: Path) -> None:
     root = tmp_path / "spool"
     intake = RecordingIntake(root)
+    intake.arm_new_uploads()
     first = submit(intake, ended_at=END)
     again = submit(
         RecordingIntake(root),
@@ -81,6 +82,7 @@ def test_same_phone_id_changed_known_end_is_conflict_before_copy(tmp_path: Path)
             pytest.fail("conflicting source metadata read from stream")
 
     root = tmp_path / "spool"
+    RecordingIntake(root).arm_new_uploads()
     source_id = phone_source_id("phone", "group", 0, "audio")
     first = submit(RecordingIntake(root), source="phone", source_id=source_id, ended_at=END)
     intake = RecordingIntake(root)
@@ -233,6 +235,7 @@ def test_phone_identity_and_archive(tmp_path: Path) -> None:
     assert audio_key != phone_source_id("some-phone", "group", 0, "audio")
     assert audio_key != ctx_key
     intake = RecordingIntake(tmp_path / "spool")
+    intake.arm_new_uploads()
     ctx = submit(
         intake,
         gzip.compress(b'{"synthetic":true}\n'),
@@ -348,6 +351,7 @@ def test_fsync_directory_failure_leaves_reusable_orphan_without_ack(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     intake = RecordingIntake(tmp_path / "spool")
+    intake.arm_new_uploads()
     original = os.fsync
 
     def failed_fsync(fd: int) -> None:
@@ -381,6 +385,7 @@ def test_queue_failure_rolls_back_job_and_binding(tmp_path: Path) -> None:
 
 def test_worker_lifetime_and_persisted_preparation(tmp_path: Path) -> None:
     intake = RecordingIntake(tmp_path / "spool")
+    intake.arm_new_uploads()
     receipt = submit(intake)
     with intake.worker() as worker:
         job = worker.claim()
@@ -427,6 +432,7 @@ def _process_death(root: Path, marker: Path, state: str) -> None:
 @pytest.mark.parametrize("state", ["before_write", "after_write"])
 def test_process_death_after_fence_never_replays(tmp_path: Path, state: str) -> None:
     intake = RecordingIntake(tmp_path / "spool")
+    intake.arm_new_uploads()
     receipt = submit(intake)
     marker = tmp_path / "authoritative-write"
     process = subprocess.run(
@@ -464,6 +470,7 @@ def _prepare(_job: RecordingJob, _audio: BinaryIO) -> dict[str, object]:
 
 def test_legacy_web_result_without_decoded_end_fails_closed(tmp_path: Path) -> None:
     intake = RecordingIntake(tmp_path / "spool")
+    intake.arm_new_uploads()
     first = submit(intake)
     # The v1 spool can contain results saved before explicit decoded-end evidence.
     with intake.worker() as worker:
@@ -487,6 +494,7 @@ def test_legacy_web_result_without_decoded_end_fails_closed(tmp_path: Path) -> N
 )
 def test_publish_exception_preserves_result(tmp_path: Path, error: Exception) -> None:
     intake = RecordingIntake(tmp_path / "spool")
+    intake.arm_new_uploads()
     receipt = submit(intake)
 
     def publisher(_job: RecordingJob, _result: dict[str, object]) -> None:
@@ -507,6 +515,7 @@ def test_publish_exception_preserves_result(tmp_path: Path, error: Exception) ->
 
 def test_retry_is_bounded_with_backoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     intake = RecordingIntake(tmp_path / "spool")
+    intake.arm_new_uploads()
     receipt = submit(intake)
     now = 100.0
     monkeypatch.setattr(ri.time, "time", lambda: now)
@@ -530,6 +539,7 @@ def test_retry_is_bounded_with_backoff(tmp_path: Path, monkeypatch: pytest.Monke
 
 def test_worker_cannot_retry_after_entering_commit(tmp_path: Path) -> None:
     intake = RecordingIntake(tmp_path / "spool")
+    intake.arm_new_uploads()
     submit(intake)
     with intake.worker() as worker:
         job = worker.claim()
@@ -544,6 +554,7 @@ def test_worker_cannot_retry_after_entering_commit(tmp_path: Path) -> None:
 
 def test_corrupted_blob_never_reaches_prepare(tmp_path: Path) -> None:
     intake = RecordingIntake(tmp_path / "spool")
+    intake.arm_new_uploads()
     receipt = submit(intake)
     blob = next((intake.root / "blobs").iterdir())
     blob.chmod(0o600)
@@ -572,6 +583,7 @@ def test_fsync_file_failure_leaves_no_job_or_blob(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     intake = RecordingIntake(tmp_path / "spool")
+    intake.arm_new_uploads()
     original = os.fsync
 
     def failed_fsync(fd: int) -> None:

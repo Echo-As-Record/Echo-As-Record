@@ -39,14 +39,89 @@ worker 另行运行；本功能不监视目录、不调用旧 Ear，也不直接
 - 手动上传：从结果页的「上传录音」进入 `/recording-upload/`，选择 WAV/M4A，填写实际录音开始日期、时间和当时的 UTC 偏移；不从文件名、修改时间或当前时间猜测。也可输入已有任务编号查看状态。
 - 自动/兼容上传：`POST /v1/recording-uploads`，请求体是 WAV/M4A 原始字节（不是 multipart 或 JSON）。`Content-Type` 使用 `audio/wav` 或 `audio/mp4`（兼容常见 WAV/M4A 别名）；`X-Recording-Started-At` 必须是有明确偏移的 RFC 3339 时间，例如 `2026-11-20T18:01:02-07:00`。客户端用部署的 `public_origin` 作为 `Origin`，请求 Host 必须匹配；令牌只能通过 `Authorization: Bearer …` 传入，不接受 URL 参数或服务器路径。代理需保留 Host/Origin；跨源请求不受理，不提供 CORS。
 - 上传的独立限额是 `recording_upload_max_bytes`（默认/最大 512 MiB）和 `recording_upload_timeout`（默认 300 秒，最大 1800 秒，为接收请求体的总时限）。同一 API 进程一次只收一个上传（忙时 429）。上传先在私有 spool 卷匿名暂存，不占用容器 `/tmp`；入队复制期间同卷须能容纳两份上传大小（另加已有数据及元数据）。其他 API 仍按 `max_body_bytes` 和 `body_timeout` 的普通规则。
+- `408` 表示请求体接收超时；`507` 表示私有暂存空间或配额不足。若浏览器等不到回执，收件结果未确认；两个网页都不会自动重传，应先核对已有记录。
 - 新文件持久入队返回 `202` 和 `{id, state, duplicate}`；相同字节、相同开始时间的重复提交返回 `200` 和同一 ID；同字节不同开始时间返回 `409`，不会修改原任务。若没有收到回执，可用同样的字节和时间取回原回执。
-- `GET /v1/recording-uploads/{id}` 用相同所有者鉴权，返回 `{id, state, attempts, error}`，不返回路径、文件或转写正文。`queued`/`processing`/`committing` 不是完成，`succeeded` 是确认入库，`failed` 是失败，`blocked` 表示入库结果未知且不会自动重试。`GET /v1/session` 仅在启用时公开 `recording_upload: true`，不披露绑定或 spool。
+- `GET /v1/recording-uploads/{id}` 用相同所有者鉴权，返回 `{id, state, attempts, error}`，不返回路径、文件或转写正文。`queued`/`processing`/`committing` 不是完成，`succeeded` 是确认入库，`failed` 是失败，`blocked` 表示入库结果未知且不会自动重试；请联系部署者核对，不要重新上传。录音列表的 `processing` 表示上传策略已启用且工作进程有实时就绪租约，不等于某项任务正在处理或已入库。`GET /v1/session` 仅在启用时公开 `recording_upload: true`，不披露绑定或 spool。
 
 源码接口和 worker 的故障恢复边界见[原生录音接入说明](../adapters/ai-docs/recording-intake.md)。
 
 ## 网页大模型设置（显式部署启用）
 
 在插件管理页进入 `/model-settings/`；配置 `model_settings_file` 后，管理员可查看、修改保存的模型 ID。默认使用管理员 Bearer；测试免登录模式默认不启用 `GET/PUT /v1/settings/model`。仅在显式回环管理员模式额外开启 `test_no_auth_model_settings: true` 时，网页才自动连入这两个端点，无需 Bearer。两种模式都复核①当前管理权限；免登录写请求仍要求匹配配置的同源 Origin。更新按修订号比较并原子写入；旧修订返回409，需要重新读取。保存不发起模型请求；由操作者重启⑦后读取新值，页面不把保存值当作正在运行的配置。第一版固定上游，网页不编辑地址或 API key。配置和验证边界见[⑦部署说明](../llm_gateway/README.md#直连-new-api可选)。
+
+## 模块设置（受保护的管理 API，可选）
+
+模块设置是⑥管理的本地配置，不是①的插件登记、存储权限或凭据发放流程；不启动、安装或重启模块。
+现有 `/v1/settings/model` 和模型配置不变。此切片无独立 Web 页面。
+
+- 显式配置 `module_settings_file`（如 `/absolute/private/modules.json`）才开放 API。使用 Linux
+  本地文件系统和专用目录：目录由服务 UID 所有、权限 `0700`，沿路径不使用符号链接，已有设置文件
+  必须是同一 UID 的单链接普通文件、权限 `0600`。不自动创建目录；文件不存在时列表为空，首次成功
+  注册创建文件。用同一个稳定目录供 API 和可信宿主访问，不要单独挂载、移动、替换或删除设置文件。
+  写入持有目录锁并原子替换、同步到磁盘；若写入返回 503，先重新读取确认是否已保存，再决定是否重试。
+- 所有 HTTP 操作均需要管理员 API Bearer，并向①复核当前管理权限；`test_no_auth` 下不开放，即使
+  是显式回环管理员。不存在面向模块的 HTTP 注册、读回或确认接口。
+
+| 路由 | 请求与响应 |
+|---|---|
+| `GET /v1/settings/modules` | 返回 `{modules: [...]}`，每项含 `module_id`、`revision`、`effective_revision`、`restart_required` |
+| `GET /v1/settings/modules/{module_id}` | 返回上述状态和 `fields`（声明）、`stored`（保存的值）、`effective`（最后确认应用的值，尚无确认则为 `null`） |
+| `PUT /v1/settings/modules/{module_id}` | JSON `{expected_revision, values}`，`values` 必须提供全部声明的键；成功返回同一详情，不改变 `effective`；未知模块返回 404，旧修订返回 409，类型/边界错误返回 422 |
+
+修订从 1 开始；内容变更才递增。同修订且内容不变时重发为无操作；旧修订即使内容相同也会被拒绝。
+`effective_revision` 追踪最后一次确认应用的版本，不代表进程在线，也不保证重启后模块已重新应用配置。
+`restart_required` 表示至少一个 `apply: restart` 字段与上次确认的值不同，或尚无确认。
+
+### 可信宿主与适配器接线
+
+宿主根据受保护的部署配置，使用同一路径创建 `ear_api.module_settings.ModuleSettingsStore(path)`。
+只把 `store.bind(module_id)` 得到的 `ModuleSettingsBinding` 交给对应适配器；标准内置 ID 是
+`legacy_ear`、`uploaded_recording`、`librechat`。宿主从固定的部署接线选 ID，不从请求参数、模块声明、
+Storage 的 `adapter` 身份或其他调用方自报的值推断。适配器接口不存在 `module_id` 参数；不要把整个
+store、文件路径或管理员凭据交给模块。这个接口面向受信任 Python 代码，不是对同进程代码或同 UID
+用户的沙箱。未配置文件时宿主不接线；API 服务不会自动注册这些内置适配器。
+
+```python
+# Host wiring: choose the fixed ID before invoking the adapter wrapper.
+binding = store.bind("legacy_ear")
+
+# In the wrapper, using only its injected binding:
+snapshot = binding.register(
+    {
+        "batch_size": {
+            "type": "integer",
+            "label": "Batch size",
+            "description": "Maximum items per pass",
+            "default": 10,
+            "min": 1,
+            "max": 30,
+        },
+        "source_token_ref": {
+            "type": "credential_ref",
+            "label": "Source credential",
+            "description": "Name of a pre-provisioned, module-scoped environment variable",
+            "default": None,
+            "apply": "restart",
+        },
+    }
+)
+# The wrapper applies snapshot["stored"] first. Once startup succeeds:
+binding.acknowledge(snapshot["revision"], restarted=True)
+```
+
+模块 ID 和字段键用小写字母开头，其余仅小写字母、数字、下划线，最长 55 字符，不能用保留键
+`expected_revision`、`expected_version`。每个字段必须声明类型、`label`、`description` 与有效 `default`。
+类型为 `boolean`、`integer`、`number`、`string` 或 `credential_ref`；无字符串到数字或布尔值的转换。
+数值能声明包含端点的 `min` / `max`（整数限于 JSON 可精确表示的范围，`number` 接受有限小数）；
+文本能声明 `min_length` / `max_length`（最多 512 字符）；`apply` 默认 `live`。凭据字段只存 `null`
+（未配置）或 `env:UPPER_CASE_NAME`，不解析、存储或返回秘密值。普通文本、默认值和说明也不得放入
+凭据或带凭据的 URL。模块要解析引用时，只在自己已有的凭据作用域内查找宿主允许的环境变量名；不要
+把任意 `env:` 引用当作权限或把解析结果回传。注册相同声明可重试；改变已登记声明返回 409，不隐式迁移。
+
+运行中用 `binding.read()` 取自己命名空间的当前快照。仅在**完整应用该修订**后调用
+`binding.acknowledge(revision)`；若变化涉及重启字段，则保留旧的有效配置，等操作者明确重启、成功应用后
+才传 `restarted=True`。模块不可提交替换值。应用失败不确认；确认时遇到 409 表示修订已过时或仍需重启，
+先重读再协调，不能把新版本当作已应用。此切片只跟踪整份快照，不支持部分确认、自动轮询或进程控制。
 
 ## 本地测试免登录（2026-11-18 用户明确授权）
 
@@ -98,9 +173,9 @@ worker 另行运行；本功能不监视目录、不调用旧 Ear，也不直接
 
 默认需要 Bearer。若同时显式开启 `test_no_auth`，沿用现有回环和 Host/Origin/Sec-Fetch-Site 约束，使用固定普通用户绑定，即使会话角色是管理员也不回退或合并授权。能访问该回环实例的本地进程或转发客户端可按 ID 读取该普通绑定有权读的数据；真实聊天数据应保留 Bearer。`/v1/session` 仅在显式开启时返回 `chat_evidence_read: true`。只读来源时间线通过下面独立的有界列表端点读取聊天事件。
 
-### 只读活动与笔记
+### 活动与笔记应用
 
-启用静态页面时，`/` 跳转至 `/results/`。左侧固定图标栏用于滑动收起／恢复侧边栏；系统启用减少动态效果时直接切换。侧边栏显示该标签标题、上一周／下一周和七张始终保持缩略样式的日期卡，不显示周区间或时区行。点击上一周／下一周仅横向滑动日期卡，标题、按钮和来源筛选位置不变；减少动态效果时直接切周。周从周一到周日，日期按浏览器时区；默认选今天，翻至非当前周时选周一。日期卡没有展开态，选中后直接在主区显示当天的活动；窄屏上选日期后收起日期面板，图标可以再打开它。
+启用静态页面时，`/` 跳转至 Ear Web 的 `/results/`；「活动与笔记」由自己的清单声明为首页应用。也可直接打开 `/results/?view=module&item=activity-notes`。左侧固定图标栏用于滑动收起／恢复侧边栏；系统启用减少动态效果时直接切换。侧边栏显示该标签标题、上一周／下一周和七张始终保持缩略样式的日期卡，不显示周区间或时区行。点击上一周／下一周仅横向滑动日期卡，标题、按钮和来源筛选位置不变；减少动态效果时直接切周。周从周一到周日，日期按浏览器时区；默认选今天，翻至非当前周时选周一。日期卡没有展开态，选中后直接在主区显示当天的活动；窄屏上选日期后收起日期面板，图标可以再打开它。
 
 日期标题、时间轴和活动同处一块无框阅读区，一起滚动。每项活动的开始时间在标题左侧单独标记，标题或笔记换行时仍与该项对齐。按时间顺序连续阅读活动和关联的 Markdown 笔记；点时间标记可定位该项，滚动时高亮正在阅读的活动。笔记接近视口才读取，并按明确的活动 ID 关联。日期列表不混入已整体替代的对象，旧活动及版本深链接仍可打开，历史活动不混用当前笔记。阅读流不显示返回列表、依据、来源和历史列表；需进一步追溯时可由侧栏的「高级查看」进入 `/workspace/`。明暗主题实时跟随系统。
 
@@ -108,13 +183,30 @@ worker 另行运行；本功能不监视目录、不调用旧 Ear，也不直接
 
 卡片用单次 `GET /v1/week-coverage` 获取七天两轨；Storage 在重新核对原授权后，只返回占用格，不传送正文，未选日期不预拉活动列表。`/v1/recording-intervals` 保留独立的录音时间区间兼容读取。默认按原始事件时间计算；显式启用下述有效时间投影时，录音和转写才使用校正时界。两轨都不反映提取进度。
 
-页面只发送同源 GET，不写反馈、不修改记录、不触发处理，也不加载笔记里的外部资源。普通认证模式令牌只在当前页内存中保留；显式本地免登录沿用原有绑定。**只读页面不限制既有管理端点的权限**，部署仍应保持原有回环隔离。
+「活动与笔记」阅读视图只发送同源 GET，不写反馈、不修改记录、不触发处理，也不加载笔记里的外部资源。普通认证模式令牌只在当前页内存中保留；显式本地免登录沿用原有绑定。**阅读视图不改变其他视图或管理端点的权限**，部署仍应保持原有回环隔离。
 
 开发检查：`node --test services/api/tests/ui/results.test.js`；真实 Chromium 合成测试可用 `EAR_WORKSPACE_BROWSER=1 node --test --test-name-pattern='results browser' services/api/tests/ui/workspace-flat-browser.test.js`，默认查找已安装的 Playwright Chromium headless shell，可用 `EAR_CHROME` 指定本地二进制。
 
-### 只读来源时间线
+### 内置预处理视图
 
-「时间线」是结果页图标栏的独立视图（`/results/?view=timeline`）。沿用周一至周日的选日和无框滚动布局。事件使用紧凑间距，标题和来源尽量同排，正文摘录不折叠。按浏览器本地时间合并显示录音、转写、LibreChat 会话、消息及附件记录；不等待活动提取。来源选项为全部、旧 Ear 导入和 LibreChat。旧 Ear 录音依据已登记的旧服务来源识别，转写沿明确的录音引用核对来源；无法核实的条目仅在「全部来源」里显示。LibreChat 仅在原 `chat_evidence_read` 能力开启时可选，列表保留归档记录本来的时间和可读范围，不从 LibreChat 在线读取或下载附件。
+Ear Web 是基础设施，提供导航、设置、明暗主题、侧栏和主区，不在「应用管理」中登记或启停。位置信息预处理和录音预处理各自维护 Web 视图，直接提供侧栏和主区内容（近期收件、上传和详情），而不是交给宿主解释一套跨端视图描述。旧录音入口仍独立可用，并共用录音模块的上传校验、状态和结果渲染。未来客户端可按需提供自己的适配；没有适配的模块不显示入口。
+
+模块 Web 视图随自己的安装包提供；挂载和设置入口见下文。
+
+- **位置**：`/results/?view=module&item=location`。只收手动选取的 UTF-8 JSON 文件，结构为 `{"points":[{"sampled_at":"2026-11-28T09:30:00-07:00","latitude":0,"longitude":0}]}`。每批 1–128 点且不超过 64 KiB；时间必须带明确时区，纬度 `[-90,90]`，经度 `[-180,180]`。预览不写入，确认后才接收；同一时刻和坐标的点幂等去重，同一批重新排序不会变成新回执。允许明确选择以前采集的点；不扫描目录、不接旧手机队列、不主动重跑既有活动。已接收表示收件，不代表地点归属完成；由既有唯一归属写者处理新入库点。关闭位置收件不影响录音、其它 GPS 来源及已入库归属，也不删除回执。
+- **录音**：`/results/?view=module&item=recording`，保留 `/recording-upload/`。只收录音和必要采集元数据，无 GPS。列表与结果由同一个普通所有者绑定读取；只有已确认入库的录音才展示转写、当前说话人标签与环境音。上传开关不启动正式识别 worker；没有可验证的处理状态时，本版报告仅收件，不冒充正在转写。
+
+提交继续受普通所有者及原有同源限制；在明确配置的回环免登录实例上，不公开端口、不扩大通用写 API。位置的写入只经存储的专用 GPS 收件能力；启停新输入不重置归属订阅。
+
+### 模块目录与设置导航
+
+API 启动时读取可信安装包各自的 `manifest.json`；通常位于 `ear_api/installed_modules/<module_id>/`（已有独立页面的模块也可将清单与页面一起打包）。增删包后重新启动 API 即可刷新目录，不需要修改 Web 宿主的模块名单。`GET /v1/web-views` 提供已配置的业务视图元信息，不暴露进程状态、配置或凭据。业务入口可声明 `frontend.view_id` 和按加载顺序列出的同包 JS/CSS；唯一声明 `frontend.home: true` 的视图成为默认页，否则显示通用首页。宿主只通过 `/results/module-assets/{module_id}/{filename}` 取得已声明的资源；不把外部地址或动态插件登记当作可执行前端。这样的模块包和宿主是同一信任边界，不是第三方脚本沙箱。
+
+「核心」中的预处理和应用管理共用 `/v1/module-center`，无实际运行控制接线的安装项不显示开关。只有模块同时声明非空 `config` 和有效的同包 `frontend.settings` 资源时才出现其独立设置入口；清单中的字段、默认值及凭据引用不发给浏览器。设置适配器不因此取得配置读写能力，实际配置接口须另行接通并保留自己的权限校验。现有四个预处理模块和两个应用没有独立设置视图，因此后两个设置组默认不显示。`/modules/` 进入预处理模块管理。
+
+### 时序记录应用
+
+「时序记录」是独立的只读应用（`/results/?view=module&item=sequential-records`）。沿用周一至周日的选日和无框滚动布局。事件使用紧凑间距，标题和来源尽量同排，正文摘录不折叠。按浏览器本地时间合并显示录音、转写、LibreChat 会话、消息及附件记录；不等待活动提取。来源选项为全部、旧 Ear 导入和 LibreChat。旧 Ear 录音依据已登记的旧服务来源识别，转写沿明确的录音引用核对来源；无法核实的条目仅在「全部来源」里显示。LibreChat 仅在原 `chat_evidence_read` 能力开启时可选，列表保留归档记录本来的时间和可读范围，不从 LibreChat 在线读取或下载附件。
 
 `GET /v1/source-timeline` 每页只投影一个固定事件类型，窗口最长 26 小时、每页最多 16 项；已有 Storage 类型授权每次重新核对。返回时间、类型、来源、短标题和有限文本摘录，不返回文件路径、附件原件、声纹、推理或工具调用。按流分页归并；滚动接近底部自动加载下一批，首批内容不满视口或过滤出空页时自动继续。权限不足与确实为空分别提示，读取失败才提供重试。实时归档过程中分页不保证快照一致性。已归档的 LibreChat 消息保留正文文本，但不保证保留源页面的排版、结构或可用的 Markdown 格式标志。时间线统一将用户和助手的消息摘录按安全 Markdown 渲染；不执行 HTML、不加载远程图片、不改变原始记录或摘录长度。其它事件仍按文字显示。
 
@@ -404,3 +496,13 @@ ssh -N -L18186:127.0.0.1:18186 vm-remote
 - **仍需对应负责人确认的跨模块契约**：第 5 节前三项。
 - **设计文档已定的产品语义，不属于待批事项**：外部动作须“建议→用户审核→执行”；历史范围补处理须用户显式选择；不改 accepted 的语义。
 - 代码依赖事实（供评审知悉，不改变任何语义）：`ear-api` 依赖 `ear-extraction`（复用 ④ 的 `Command`、`Action`、`Interval`）和 `ear-storage`（复用 ① 的 `ManagementInput`）做输入校验，④ 或 ① 修改这些模型时 ⑥ 的校验会随之变化。
+
+## 已安装模块的回环模块中心
+
+在现有受信任的回环免登录管理员模式下，可显式配置 `module_center_directory` 为只读挂载的专用 Unix socket 状态目录。开启后 `/modules/` 管理 `librechat`、`legacy_ear`、`results` 以及配置了上传暂存的 `recording_upload`；各自保存独立修订，变更须同源。默认关闭。停用结果页只停 `/results/` 应用，不停另外的工作台、底层查询或录音上传。旧通用设置 API 的授权规则不变。部署模板见 `deploy/systemd/`；只有宿主代理可以操作固定的 LibreChat 用户服务，API 不挂载 Docker socket 或 systemd 总线。
+
+旧 Ear 卡片只控制显式手动入口，不执行历史任务。网页上传停用时隐藏入口，原 URL 显示停用页，新的同源上传返回 `503 recording_upload_disabled`，已有回执仍可读取。停用不处理或删除暂存录音。
+
+模块中心的官方登记清单位于 `src/ear_api/module_manifests.py`，包含 `metadata`、`config` 和 `frontend`；`frontend` 是现有同源页面链接。`GET /v1/module-center` 合并可信显示信息与独立的运行状态；不返回配置或凭据，也不提供设置编辑。启停接口与宿主代理契约不变。
+
+录音处理结果可从 `GET /v1/recording-uploads/{job_id}/result` 读取，只对已确认发布且有权访问的收件返回三类记录；未发布返回 404。`part=transcript` 或 `part=ambient` 可跟随对应的 `next_cursor` 分页（默认同时返回两种的第一页）。人物标签在同一授权快照内读取当前归属，找不到时显示未知并保留局部标识。不会投影文件路径、向量或 GPS；纠正继续通过既有归属反馈操作，不修改原始转写。

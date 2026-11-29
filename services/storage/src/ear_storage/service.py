@@ -31,6 +31,7 @@ from ear_contracts import (
     is_id,
     new_id,
 )
+from ear_contracts.source_evidence import SOURCE_EVIDENCE
 from ear_storage_client import (
     AppendRaw,
     AssertTypeRevision,
@@ -52,6 +53,7 @@ from ear_storage_client.queries import DependencySet, Page, StaleDependency
 from ear_storage_client.results import Conflict
 from ear_storage_client.wire import SnapshotProfile
 
+from ear_storage import location_upload
 from ear_storage.auth import (
     AuthenticationError,
     Principal,
@@ -64,6 +66,7 @@ from ear_storage.causality import record_input_types
 from ear_storage.codec import EVENT_ADAPTER, decode_request, encode_request
 from ear_storage.consumers import ConsumerPolicy, ConsumerService, approved_filters, authorize_event
 from ear_storage.reader import ConnectionBoundReader
+from ear_storage.recording_publish import RecordingPublishPolicy, require_new_batch
 from ear_storage.relay import RelayConfig
 from ear_storage.repository import Limits, registry_from_db
 from ear_storage.scheduler_access import (
@@ -82,6 +85,7 @@ from ear_storage.snapshots import (
     load_reader,
     validate_lease,
 )
+from ear_storage.source_evidence import EvidenceReceipt, SourceEvidencePolicy, submit
 
 
 def _adopted_marker_replay(
@@ -196,7 +200,7 @@ def _write_permissions(
             else op.data_type
         )
         spec = registry.data_types.get(dtype)
-        if spec is None or spec.writer != principal.module:
+        if dtype == SOURCE_EVIDENCE or spec is None or spec.writer != principal.module:
             raise PermissionDenied("access denied")
         if isinstance(op, PutSystemRecord) and spec.llm_call_metadata:
             try:
@@ -253,15 +257,37 @@ class StorageService:
         relay_config: RelayConfig | None = None,
         consumer_policy: ConsumerPolicy | None = None,
         model_body_policy: ModelBodyPolicy | None = None,
+        source_evidence_policy: SourceEvidencePolicy | None = None,
+        location_upload_policy: location_upload.LocationUploadPolicy | None = None,
+        recording_publish_policy: RecordingPublishPolicy | None = None,
     ) -> None:
+        self._recording_publish_policy = recording_publish_policy or RecordingPublishPolicy()
         self.consumers = (
-            ConsumerService(dsn, relay_config, consumer_policy) if relay_config else None
+            ConsumerService(
+                dsn,
+                relay_config,
+                consumer_policy,
+                recording_publish_policy=self._recording_publish_policy,
+            )
+            if relay_config
+            else None
         )
         self._backend = PostgresStorage(dsn, limits=limits, model_body_policy=model_body_policy)
         self._snapshot_limits = snapshot_limits or SnapshotLimits()
+        self._source_evidence_policy = source_evidence_policy or SourceEvidencePolicy()
+        self._location_upload_policy = (
+            location_upload_policy or location_upload.LocationUploadPolicy()
+        )
 
     def client(self, token: str) -> AuthenticatedClient:
-        return AuthenticatedClient(self._backend, token_digest(token), self._snapshot_limits)
+        return AuthenticatedClient(
+            self._backend,
+            token_digest(token),
+            self._snapshot_limits,
+            source_evidence_policy=self._source_evidence_policy,
+            location_upload_policy=self._location_upload_policy,
+            recording_publish_policy=self._recording_publish_policy,
+        )
 
     def create_snapshot(self, token: str, *, ttl_seconds: int | None = None) -> SnapshotLease:
         return self.client(token).create_snapshot(ttl_seconds=ttl_seconds)
@@ -336,22 +362,46 @@ class AuthorizedReaderMethods:
 
 class AuthenticatedClient(AuthorizedReaderMethods):
     def __init__(
-        self, backend: PostgresStorage, digest: str, snapshot_limits: SnapshotLimits | None = None
+        self,
+        backend: PostgresStorage,
+        digest: str,
+        snapshot_limits: SnapshotLimits | None = None,
+        *,
+        source_evidence_policy: SourceEvidencePolicy | None = None,
+        location_upload_policy: location_upload.LocationUploadPolicy | None = None,
+        recording_publish_policy: RecordingPublishPolicy | None = None,
     ) -> None:
         self._backend, self._digest = backend, digest
+        self._recording_publish_policy = recording_publish_policy or RecordingPublishPolicy()
+        self._source_evidence_policy = source_evidence_policy or SourceEvidencePolicy()
+        self._location_upload_policy = (
+            location_upload_policy or location_upload.LocationUploadPolicy()
+        )
         self._snapshot_limits = snapshot_limits or SnapshotLimits()
 
     @contextmanager
-    def _session(self) -> Iterator[tuple[psycopg.Connection, Principal, ConnectionBoundReader]]:
+    def _session(
+        self, *, allow_recording_publish: bool = False
+    ) -> Iterator[tuple[psycopg.Connection, Principal, ConnectionBoundReader]]:
         with connection(self._backend._dsn) as conn, writer(conn):
             check_schema(conn)
             principal = authenticate(conn, self._digest)
+            if self._recording_publish_policy.scoped(principal):
+                # Deny by default (including all special service capabilities).
+                if not allow_recording_publish:
+                    raise PermissionDenied("access denied")
+                self._recording_publish_policy.authorize_identity(principal)
             yield conn, principal, ConnectionBoundReader(conn)
 
     @property
     def module(self) -> str:
         with self._session() as (_conn, principal, _reader):
             return principal.module
+
+    def require_recording_publish_identity(self) -> None:
+        with self._session(allow_recording_publish=True) as (_conn, principal, _reader):
+            if not self._recording_publish_policy.scoped(principal):
+                raise PermissionDenied("access denied")
 
     @property
     def registry(self) -> Registry:
@@ -369,6 +419,33 @@ class AuthenticatedClient(AuthorizedReaderMethods):
                 if principal.module in modules
             }
             return Registry(types, publishers, registry.core_types & frozenset(types))
+
+    def submit_location_upload(self, raw: bytes) -> tuple[dict, bool]:
+        with self._session() as (conn, principal, _reader):
+            self._location_upload_policy.authorize(principal)
+            return location_upload.admit(
+                conn, self._backend, principal, location_upload.decode_upload(raw)
+            )
+
+    def read_location_uploads(self, identifier: str | None = None) -> dict | None:
+        if identifier is not None and not is_id(identifier):
+            raise InvalidRequest("invalid upload id")
+        with self._session() as (conn, principal, _reader):
+            self._location_upload_policy.authorize(principal)
+            return location_upload.read_uploads(conn, principal, identifier)
+
+    def submit_source_evidence(
+        self, body: bytes, *, expected_channel: str | None = None
+    ) -> EvidenceReceipt:
+        with self._session() as (conn, principal, _reader):
+            return submit(
+                conn,
+                principal,
+                self._source_evidence_policy,
+                body,
+                max_request_bytes=self._backend.limits.max_request_bytes,
+                expected_channel=expected_channel,
+            )
 
     def week_coverage(
         self,
@@ -608,7 +685,10 @@ class AuthenticatedClient(AuthorizedReaderMethods):
             raise ProjectionLimit("request byte limit exceeded")
         ops, context = decode_request(text)
         digest = hashlib.sha256(text.encode()).hexdigest()
-        with self._session() as (conn, principal, reader):
+        with self._session(allow_recording_publish=True) as (conn, principal, reader):
+            scoped_recording = self._recording_publish_policy.scoped(principal)
+            if scoped_recording:
+                self._recording_publish_policy.authorize_batch(principal, ops, context, request_id)
             from ear_storage.management import attach_feedback, prepare_feedback
 
             # Scheduler state is executable input to a more privileged worker.
@@ -708,10 +788,13 @@ class AuthenticatedClient(AuthorizedReaderMethods):
                     context,
                     request_id,
                     digest,
-                    scope="principal:" + principal.id,
+                    scope=("recording_publish:" if scoped_recording else "principal:")
+                    + principal.id,
                     required_types=required,
                     authorize_replay=principal.require_read,
-                    after_write=lambda result: attach_feedback(
+                    after_write=require_new_batch
+                    if scoped_recording
+                    else lambda result: attach_feedback(
                         conn, self._backend, principal, ops, result
                     ),
                 )

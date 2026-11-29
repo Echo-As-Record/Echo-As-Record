@@ -65,6 +65,8 @@ typeCheckingMode = "standard"
 include = ["tools", "tests", "libs", "services/storage", "services/adapters", "services/ingest", "services/attribution", "services/extraction", "services/api", "services/llm_gateway", "services/dependency", "services/habit"]
 
 [tool.pytest.ini_options]
+# Test helpers import the repo-local tools namespace, not an installed package.
+pythonpath = ["."]
 testpaths = ["tests", "libs", "services/storage/tests", "services/adapters/tests", "services/ingest/tests", "services/attribution/tests", "services/dependency/tests", "services/extraction/tests", "services/api/tests", "services/llm_gateway/tests", "services/habit/tests"]
 markers = ["nats: isolated real JetStream (EAR_RUN_NATS_TESTS=1)", "postgres: real PostgreSQL integration (EAR_RUN_POSTGRES_TESTS=1)"]
 addopts = ["--import-mode=importlib"]

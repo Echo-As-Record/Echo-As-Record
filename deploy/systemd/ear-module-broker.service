@@ -1,0 +1,14 @@
+[Unit]
+Description=Ear Module Center supervisor for installed modules
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I -B %h/.ear-octopus-parallel/fresh/module-center-v1/ear_module_broker.py --directory %h/.ear-octopus-parallel/fresh/module-center-v1/control serve
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=10
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

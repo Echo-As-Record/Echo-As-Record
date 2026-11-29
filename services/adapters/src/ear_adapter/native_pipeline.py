@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import re
@@ -13,7 +12,8 @@ from pathlib import Path
 from threading import Lock
 from typing import BinaryIO, Literal, Protocol
 
-from ear_contracts import NewRawRecord, RawRecord, format_utc
+from ear_contracts import NewRawRecord, RawRecord
+from ear_contracts.native_audio import NATIVE_ADAPTER_VERSION, NATIVE_PROFILE, native_input_key
 from ear_storage_client import InvalidRequest, StorageClient
 from ear_storage_client.remote_errors import ServiceUnavailable
 
@@ -35,10 +35,7 @@ __all__ = [
     "prepare_native_records",
 ]
 
-NATIVE_ADAPTER_VERSION = "ear-native/0.1.0"
-_PROFILE = re.compile(
-    re.escape(NATIVE_ADAPTER_VERSION) + r"(?:\+[A-Za-z0-9][A-Za-z0-9._-]{0,127})?"
-)
+_PROFILE = re.compile(re.escape(NATIVE_ADAPTER_VERSION) + rf"(?:\+{NATIVE_PROFILE.pattern})?")
 _CHANNEL = re.compile(r"[a-z][a-z0-9_]*")
 _ID = re.compile(r"[A-Za-z0-9._-]{1,128}")
 # Cover the final check and publication for threads in this process. The generic
@@ -99,25 +96,20 @@ def _config(config: AdapterConfig) -> AdapterConfig:
 
 
 def _input_key(capture: CaptureInput, config: AdapterConfig) -> str:
-    # Canonical tuple avoids ambiguous delimiter concatenation. Include every
-    # provider-visible descriptor field and the stored relative reference, not
-    # the private absolute root. Bind that root consistently for each channel.
-    fields = (
+    return native_input_key(
         config.channel,
         config.user,
         capture.device_id,
         capture.capture_id,
         capture.record_id,
         capture.group_id,
-        format_utc(capture.started_at),
-        format_utc(capture.ended_at),
+        capture.started_at,
+        capture.ended_at,
         capture.media_type,
         capture.file_ref.path,
         capture.file_ref.sha256,
         capture.file_ref.size,
     )
-    encoded = json.dumps(fields, ensure_ascii=True, separators=(",", ":")).encode()
-    return "ear-native:input-v1:" + hashlib.sha256(encoded).hexdigest()
 
 
 def native_audio_ref_id(capture: CaptureInput, config: AdapterConfig) -> str:

@@ -28,12 +28,15 @@ MAX_CONTEXT_BYTES = 16 << 20
 # Only for comparing an assertion to decoded media, not for comparing two assertions.
 MEDIA_END_TOLERANCE = timedelta(milliseconds=1)
 DECODED_END_KEY = "decoded_ended_at"
+PUBLISHED_AUDIO_REF_KEY = "audio_ref_id"
 _MAX_CONTEXT_LINE = 256 << 10
 _MAX_RESULT_BYTES = 16 << 20
 _BLOCK = 128 << 10
 _MAX_ATTEMPTS = 3
 _DB = "intake.sqlite3"
 _LOCK = "worker.lock"
+_READY = "worker.ready"
+_READY_NEXT = ".worker.ready.next"
 _BLOBS = "blobs"
 _READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 _AUDIO = {"audio/wav": ".wav", "audio/mp4": ".m4a"}
@@ -59,6 +62,10 @@ class IntakeStorageError(RuntimeError):
 
 class WorkerBusy(RuntimeError):
     """Another process already holds the spool's worker lock."""
+
+
+class CutoverRequired(RuntimeError):
+    """A trusted operator has not armed this spool for new audio uploads."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -545,9 +552,85 @@ class RecordingIntake:
             match = row.fetchone()
             return None if match is None else dict(match)
 
+    def recent_receipts(self) -> list[dict[str, object]]:
+        """Exactly the public audio status fields, newest acceptance first."""
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT id, state, attempts, error FROM jobs WHERE kind='audio' "
+                "ORDER BY seq DESC LIMIT 25"
+            )
+            return [dict(row) for row in rows]
+
+    def processing_ready(self) -> bool:
+        """Read-only snapshot of a live worker's readiness lease, not a health check."""
+        try:
+            with _parent(self.root, ()) as (root, _):
+                _private_directory(root)
+                with os.fdopen(_open_file(root, _READY, 0o600), "rb") as marker:
+                    if os.fstat(marker.fileno()).st_size != 0:
+                        return False
+                    try:
+                        fcntl.flock(marker, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        with os.fdopen(_open_file(root, _LOCK, 0o600), "rb") as lock:
+                            try:
+                                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                            except BlockingIOError:
+                                return True
+        except (OSError, ChannelInputError, IntakeStorageError):
+            pass
+        return False
+
+    def arm_new_uploads(self) -> None:
+        """Trusted operator only: permanently exclude jobs already accepted in this spool.
+
+        Serialize the watermark with acceptance, not capture time or wall time. A
+        duplicate never acquires a new sequence. Re-arming preserves the original
+        watermark so a restart or repeated operator command cannot skip new jobs.
+        No existing job is modified. Jobs and their sequences are append-only.
+        """
+        with self._db(write=True) as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS audio_cutover (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                skip_through INTEGER NOT NULL CHECK(skip_through>=0)
+            ) STRICT""")
+            db.execute("""INSERT INTO audio_cutover
+                SELECT 1, coalesce(max(seq), 0) FROM jobs WHERE true
+                ON CONFLICT(singleton) DO NOTHING""")
+
+    def _cutover(self) -> int:
+        with self._db() as db:
+            if (
+                db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='audio_cutover'"
+                ).fetchone()
+                is None
+            ):
+                raise CutoverRequired("recording cutover is not armed")
+            row = db.execute("SELECT skip_through FROM audio_cutover WHERE singleton=1").fetchone()
+            if row is None or type(row[0]) is not int or row[0] < 0:
+                raise IntakeStorageError("invalid recording cutover")
+            return row[0]
+
+    def published_audio_ref_id(self, id: str) -> str | None:
+        """Internal join lookup; return an ID only after known native publication.
+
+        This does not authorize read access to the job or record. The API must
+        enforce intake ownership separately and read the record through Storage.
+        """
+        if not isinstance(id, str) or not is_id(id):
+            return None
+        with self._db() as db:
+            row = db.execute(
+                "SELECT json_extract(result, ?) FROM jobs WHERE id=? AND kind='audio' "
+                "AND state='succeeded'",
+                (f"$.{PUBLISHED_AUDIO_REF_KEY}", id),
+            ).fetchone()
+        return row[0] if row and isinstance(row[0], str) and is_id(row[0]) else None
+
     @contextmanager
     def worker(self) -> Iterator[RecordingWorker]:
-        """Hold the single worker lock until exit; recover jobs left by a dead worker."""
+        """Hold the single worker lock and consider only jobs after the armed boundary."""
         with self._directories() as (root, _):
             with suppress(FileExistsError):
                 os.close(_create_file(root, _LOCK))
@@ -557,12 +640,15 @@ class RecordingIntake:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
                     raise WorkerBusy("recording spool already has a worker") from None
-                worker = RecordingWorker(self)
+                worker = RecordingWorker(self, lock_root=root)
                 worker._recover()
                 try:
                     yield worker
                 finally:
                     worker._active = False
+                    # Even a misnested readiness context cannot outlive this lock.
+                    if worker._withdraw_ready is not None:
+                        worker._withdraw_ready()
             finally:
                 os.close(fd)
 
@@ -599,10 +685,48 @@ type _Finish = Literal["succeeded", "failed", "retry", "blocked"]
 class RecordingWorker:
     """Create with RecordingIntake.worker(); serialize calls in one worker loop."""
 
-    def __init__(self, intake: RecordingIntake) -> None:
+    def __init__(self, intake: RecordingIntake, *, lock_root: int | None = None) -> None:
         self._intake = intake
+        self._skip_through = intake._cutover()
         self._lease = object()
         self._active = True
+        self._lock_root = lock_root
+        self._withdraw_ready: Callable[[], None] | None = None
+
+    @contextmanager
+    def advertise_ready(self) -> Iterator[Callable[[], None]]:
+        """Trusted watch loop only, after its preflights; yield a stop/drain hook."""
+        self._require_active()
+        root = self._lock_root
+        if root is None or self._withdraw_ready is not None:
+            raise IntakeStorageError("recording worker readiness lease unavailable")
+        with _safe_io():
+            # Publish a fresh locked inode atomically. Readers only open the fixed
+            # name, so their shared probes never contend with a writer acquiring
+            # readiness. Stale files (even after SIGKILL or reboot) hold no lock.
+            with suppress(FileNotFoundError):
+                os.unlink(_READY_NEXT, dir_fd=root)
+            with os.fdopen(_create_file(root, _READY_NEXT), "wb") as marker:
+                try:
+                    fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    os.replace(_READY_NEXT, _READY, src_dir_fd=root, dst_dir_fd=root)
+                except BaseException:
+                    with suppress(FileNotFoundError):
+                        os.unlink(_READY_NEXT, dir_fd=root)
+                    raise
+
+                # Release-only and idempotent, including from the signal handler.
+                # The non-inheritable descriptor remains open until context exit.
+                def withdraw() -> None:
+                    with suppress(OSError):
+                        fcntl.flock(marker, fcntl.LOCK_UN)
+
+                self._withdraw_ready = withdraw
+                try:
+                    yield withdraw
+                finally:
+                    withdraw()
+                    self._withdraw_ready = None
 
     def _require_active(self) -> None:
         if not self._active:
@@ -615,26 +739,30 @@ class RecordingWorker:
 
     def _recover(self) -> None:
         with self._intake._db(write=True) as db:
-            db.execute("""
-                UPDATE jobs SET state='blocked', error='commit_unknown' WHERE state='committing'
-                """)
+            db.execute(
+                "UPDATE jobs SET state='blocked', error='commit_unknown' "
+                "WHERE seq>? AND kind='audio' AND state='committing'",
+                (self._skip_through,),
+            )
             db.execute(
                 "UPDATE jobs SET state='failed', error='retry_exhausted' "
-                "WHERE state='processing' AND attempts>=?",
-                (_MAX_ATTEMPTS,),
+                "WHERE seq>? AND kind='audio' AND state='processing' AND attempts>=?",
+                (self._skip_through, _MAX_ATTEMPTS),
             )
-            db.execute("""
-                UPDATE jobs SET state='queued', ready_at=0, error='interrupted'
-                WHERE state='processing'
-                """)
+            db.execute(
+                "UPDATE jobs SET state='queued', ready_at=0, error='interrupted' "
+                "WHERE seq>? AND kind='audio' AND state='processing'",
+                (self._skip_through,),
+            )
 
     def claim(self) -> RecordingJob | None:
-        """Atomically claim one ready audio job. An archived Context is never claimed."""
+        """Atomically claim one ready, post-cutover audio job; never an archived Context."""
         self._require_active()
         with self._intake._db(write=True) as db:
             job = db.execute(
-                "SELECT * FROM jobs WHERE state='queued' AND ready_at<=? ORDER BY seq LIMIT 1",
-                (time.time(),),
+                "SELECT * FROM jobs WHERE state='queued' AND seq>? AND kind='audio' "
+                "AND ready_at<=? ORDER BY seq LIMIT 1",
+                (self._skip_through, time.time()),
             ).fetchone()
             if job is None:
                 return None
@@ -786,6 +914,9 @@ class RecordingWorker:
             # still refer to the very same immutable bytes before publishing them.
             with self.open_audio(job):
                 pass
+        if publish is None and PUBLISHED_AUDIO_REF_KEY in result:
+            self.finish(job, state="failed")
+            return True
         if publish is not None:
             self.begin_commit(job)
             try:

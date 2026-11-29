@@ -23,6 +23,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from ear_api.config import Settings
 from ear_api.execution_journal import JournalUnavailable
+from ear_api.location_upload import LOCATION_UPLOADS
 from ear_api.models import load_json_object
 from ear_api.upstream import GatewayError
 
@@ -124,9 +125,14 @@ class Boundary:
         route_path = path[len(root_path) :] if path.startswith(root_path + "/") else path
         upload = intake_enabled and method == "POST" and route_path == RECORDING_UPLOADS
         job_status = (
-            intake_enabled and method == "GET" and route_path.startswith(RECORDING_UPLOADS + "/")
+            intake_enabled
+            and method == "GET"
+            and (route_path == RECORDING_UPLOADS or route_path.startswith(RECORDING_UPLOADS + "/"))
         )
-        if self.settings.test_no_auth or upload or job_status:
+        location_request = self.settings.location_upload_storage_token is not None and (
+            route_path == LOCATION_UPLOADS or route_path.startswith(LOCATION_UPLOADS + "/")
+        )
+        if self.settings.test_no_auth or upload or job_status or location_request:
             hosts = [v.decode("latin1") for k, v in headers if k.lower() == b"host"]
             assert self.settings.public_origin is not None
             expected = httpx.URL(self.settings.public_origin).netloc.decode("ascii")

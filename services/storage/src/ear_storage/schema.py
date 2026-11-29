@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from typing import Any, LiteralString
 
@@ -616,9 +616,14 @@ def migrate(dsn: str) -> None:
         check_schema(conn)
 
 
-def bootstrap(dsn: str, registry: Registry = DEFAULT_REGISTRY) -> None:
+def bootstrap(
+    dsn: str,
+    registry: Registry = DEFAULT_REGISTRY,
+    *,
+    additional_modules: Iterable[str] = (),
+) -> None:
     """Deployment-trusted registry only. Existing entries cannot be changed/upgraded implicitly."""
-    modules = {s.writer for s in registry.data_types.values()}
+    modules = {s.writer for s in registry.data_types.values()} | set(additional_modules)
     modules.update(m for ms in registry.event_publishers.values() for m in ms)
     for module in modules:
         module_schema(module)

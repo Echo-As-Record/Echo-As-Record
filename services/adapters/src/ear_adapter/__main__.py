@@ -12,6 +12,7 @@ import urllib.error
 from pathlib import Path
 from threading import Event
 
+from ear_contracts.module_policy import policy_enabled
 from ear_storage_client import InvalidRequest, MemoryStorage, PermissionDenied
 from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.remote_errors import AuthenticationError, ProtocolError, ServiceUnavailable
@@ -62,12 +63,27 @@ def main(argv: list[str] | None = None) -> int:
         subparser.add_argument("--capture-id", action="append", default=None)
         if command == "run":
             subparser.add_argument("--interval", type=_interval, default=60.0)
+    managed = commands.add_parser(
+        "module-once", help="run selected legacy captures via the Ear module policy"
+    )
+    managed.add_argument("--module-state-dir", required=True, type=Path)
+    managed.add_argument("--capture-id", action="append", required=True)
     args = parser.parse_args(argv)
     try:
         selected = capture_selection(args.capture_id)
     except InvalidCaptureSelection:
         _emit("configuration_error", reason="capture ID 必须是非空安全标识")
         return 2
+    if args.command == "module-once":
+        try:
+            enabled = policy_enabled(args.module_state_dir, "legacy_ear")
+        except (OSError, ValueError, RecursionError):
+            _emit("module_policy_unavailable")
+            return 2
+        if not enabled:
+            _emit("legacy_ear_disabled")
+            return 2
+        args.command = "once"
     required = ["EAR_ADAPTER_EAR_URL", "EAR_ADAPTER_EAR_TOKEN"]
     if args.command != "dry-run":
         required += ["EAR_ADAPTER_STORAGE_URL", "EAR_ADAPTER_STORAGE_TOKEN"]

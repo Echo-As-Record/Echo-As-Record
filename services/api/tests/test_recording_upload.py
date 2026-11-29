@@ -3,18 +3,25 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import gzip
 import io
 import json
+import select
+import subprocess
+import sys
 import tempfile
 import wave
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from ear_adapter.recording_intake import IntakeStorageError, RecordingIntake
+from ear_api import recording_upload
 from ear_api.app import create_app
+from ear_api.module_center import ModuleCenter
 from ear_api.upstream import Upstream
 from ear_contracts import new_id
 from fastapi import FastAPI
@@ -80,6 +87,7 @@ def api(tmp_path: Path) -> Iterator[tuple[TestClient, Wire, Path]]:
 
 def test_raw_wav_durable_duplicate_conflict_and_worker_states(api):
     client, wire, root = api
+    RecordingIntake(root).arm_new_uploads()
     data = wav()  # deliberately exceeds the ordinary JSON cap
     accepted = client.post(ROUTE, headers=UPLOAD, content=data)
     assert accepted.status_code == 202
@@ -133,6 +141,7 @@ def test_upload_stages_on_private_spool_without_system_tmp(api, monkeypatch):
 
 def test_compatible_m4a_and_invalid_container(api):
     client, _, root = api
+    RecordingIntake(root).arm_new_uploads()
     m4a = b"\0\0\0\x10ftypM4A \0\0\0\0\0\0\0\x08mdat"
     accepted = client.post(ROUTE, headers={**UPLOAD, "Content-Type": "audio/x-m4a"}, content=m4a)
     assert accepted.status_code == 202
@@ -167,6 +176,7 @@ def test_only_configured_owner_can_access_shared_audio_status(tmp_path):
         other = {"Authorization": "Bearer " + SECOND["token"]}
         for auth, expected in (({}, 401), (other, 403), ({"Cookie": "token=" + USER}, 401)):
             assert client.get(status, headers=auth).status_code == expected
+            assert client.get(ROUTE, headers=auth).status_code == expected
             post_headers = {k: v for k, v in UPLOAD.items() if k != "Authorization"} | auth
             assert client.post(ROUTE, headers=post_headers, content=wav()).status_code == expected
         assert wire.calls == 0
@@ -174,6 +184,7 @@ def test_only_configured_owner_can_access_shared_audio_status(tmp_path):
         assert client.get(ROUTE + "/" + context.id, headers=headers()).status_code == 404
         wire.revoke = True
         assert client.get(status, headers=headers()).status_code == 401
+        assert client.get(ROUTE, headers=headers()).status_code == 401
         assert client.post(ROUTE, headers=UPLOAD, content=wav()).status_code == 401
 
 
@@ -247,13 +258,27 @@ def test_page_assets_opt_in_and_ordinary_json_limit(api):
     assert client.get(PAGE + "recording-upload.css").status_code == 200
     assert client.get(PAGE + "app.js").status_code == 404
     assert client.get("/plugins/recording-upload.js").status_code == 404
-    assert 'href="/recording-upload/"' in client.get("/results/").text
+    app_assets = ("module-ui.js", "recording.js", "recording-view.css")
+    for asset in app_assets:
+        standalone = client.get(PAGE + asset)
+        assert standalone.status_code == 200
+        results_path = (
+            "/results/module-ui.js"
+            if asset == "module-ui.js"
+            else f"/results/module-assets/recording_upload/{asset}"
+        )
+        hosted = client.get(results_path)
+        assert hosted.status_code == 200 and standalone.content == hosted.content
+        assert client.post(PAGE + asset).status_code == 405
+    assert client.get(PAGE + "location-view.js").status_code == 404
+    assert 'src="/results/results-modules.js"' in client.get("/results/").text
     reply = client.post("/v1/feedback", headers=headers(), json={"large": "a" * 65536})
     assert reply.status_code == 413 and reply.json() == {"code": "body_too_large"}
     with TestClient(create_app(settings("http://upstream.invalid"))) as disabled:
         assert disabled.get("/v1/session").json() == {"test_no_auth": False}
         assert disabled.get(PAGE).status_code == 404
         assert disabled.post(ROUTE, headers=UPLOAD, content=b"audio").status_code == 404
+        assert disabled.get(ROUTE, headers=headers()).status_code == 404
         assert disabled.get(ROUTE + "/" + new_id(), headers=headers()).status_code == 404
 
 
@@ -265,6 +290,7 @@ async def send_upload(
     delay: float = 0,
     query: bytes = b"",
     root_path: str = "",
+    before_receive: Callable[[], Awaitable[None]] | None = None,
 ):
     reads = 0
     sent: list[Message] = []
@@ -286,6 +312,8 @@ async def send_upload(
         nonlocal reads
         reads += 1
         assert messages, "upload read before validation or beyond end of stream"
+        if before_receive is not None:
+            await before_receive()
         if delay:
             await asyncio.sleep(delay)
         return messages.pop(0)
@@ -397,3 +425,202 @@ def test_root_path_does_not_bypass_origin_or_upload_admission(tmp_path):
         send_upload(app, [*h, ("Origin", ORIGIN)], messages, root_path="/prefix")
     )
     assert (status, receipt["state"], reads, wire.calls) == (202, "queued", 1, 2)
+
+
+def test_unprocessed_recording_has_no_result_and_owner_boundary_applies(api):
+    client, wire, root = api
+    intake = RecordingIntake(root)
+    posted = client.post(ROUTE, headers=UPLOAD, content=wav())
+    assert posted.status_code == 202
+    job_id = posted.json()["id"]
+    route = ROUTE + "/" + job_id + "/result"
+    assert client.get(route).status_code == 401
+    assert client.get(route, headers=headers(admin=True)).status_code == 403
+    assert (
+        client.get(route, headers=headers() | {"Origin": "https://elsewhere.invalid"}).status_code
+        == 403
+    )
+    assert client.get(route, headers=headers()).status_code == 404
+    assert client.get(route + "?part=location", headers=headers()).status_code == 422
+    assert client.get(route + "?cursor=unused", headers=headers()).status_code == 422
+    assert wire.calls == 3
+    assert intake.published_audio_ref_id(job_id) is None
+
+
+def test_audio_list_bounded_owner_projection_and_receive_only(api):
+    client, wire, root = api
+    intake = RecordingIntake(root)
+    ids = [
+        intake.accept(
+            io.BytesIO(wav() + bytes([i])),
+            source="web",
+            source_id=None,
+            started_at=TIME,
+            media_type="audio/wav",
+        ).id
+        for i in range(27)
+    ]
+    intake.accept(
+        io.BytesIO(gzip.compress(b"{}\n")),
+        source="phone",
+        source_id="context-private",
+        started_at=TIME,
+        media_type="application/gzip",
+        kind="context",
+    )
+    for h in ({"Host": "elsewhere.invalid"}, {"Origin": "null"}, {"Sec-Fetch-Site": "same-site"}):
+        assert client.get(ROUTE, headers=headers() | h).status_code == 403
+    assert client.get(ROUTE + "?limit=25", headers=headers()).status_code == 422
+    assert client.request("GET", ROUTE, headers=headers(), content=b"{}").status_code == 422
+    assert wire.calls == 0
+    expected = {
+        "items": [
+            {"id": id, "state": "queued", "attempts": 0, "error": None}
+            for id in reversed(ids[-25:])
+        ],
+        "enabled": True,
+        "processing": False,
+    }
+    response = client.get(ROUTE, headers=headers())
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == expected
+    assert not (root / "worker.lock").exists()
+    intake.arm_new_uploads()
+    assert client.get(ROUTE, headers=headers()).json() == expected
+    with intake.worker() as worker:
+        assert worker.claim() is None  # the listing neither arms nor resumes earlier uploads
+        assert client.get(ROUTE, headers=headers()).json() == expected
+
+
+def test_declared_upload_without_spool_space_is_rejected_before_receive(tmp_path, monkeypatch):
+    root = tmp_path / "spool"
+    app, wire = gateway(root)
+    data = wav()
+    monkeypatch.setattr(
+        recording_upload.os, "fstatvfs", lambda _fd: SimpleNamespace(f_bavail=len(data), f_frsize=1)
+    )
+    h = list({"Host": "testserver", **UPLOAD, "Content-Length": str(len(data))}.items())
+    assert asyncio.run(send_upload(app, h, [])) == (
+        507,
+        {"code": "recording_insufficient_storage"},
+        0,
+    )
+    assert wire.calls == 1
+    assert not list((root / "blobs").iterdir())
+    assert not list(root.glob(".request-*"))
+
+
+@pytest.mark.parametrize(
+    ("error", "status", "code"),
+    [
+        (errno.ENOSPC, 507, "recording_insufficient_storage"),
+        (errno.EDQUOT, 507, "recording_insufficient_storage"),
+        (errno.EIO, 503, "recording_intake_unavailable"),
+    ],
+)
+def test_spool_write_errors_are_classified_without_publishing(
+    api, monkeypatch, error, status, code
+):
+    client, wire, root = api
+
+    async def failed_write(*_args):
+        raise OSError(error, "private spool location")
+
+    # stage_upload sanitizes exceptions from inside its context manager.
+    monkeypatch.setattr(recording_upload, "stage_body", failed_write)
+    response = client.post(ROUTE, headers=UPLOAD, content=wav())
+    assert response.status_code == status and response.json() == {"code": code}
+    assert wire.calls == 1
+    assert not list((root / "blobs").iterdir())
+    assert not list(root.glob(".request-*"))
+
+
+def test_busy_and_disabled_uploads_do_not_read_body(tmp_path, monkeypatch):
+    root = tmp_path / "spool"
+    origin = "http://127.0.0.1:8086"
+    app, wire = gateway(
+        root,
+        public_origin=origin,
+        test_no_auth=True,
+        test_no_auth_role="admin",
+        module_center_directory=tmp_path / "center",
+    )
+    enabled = True
+    monkeypatch.setattr(ModuleCenter, "policy_enabled", lambda _center, _module: enabled)
+    h = list({"Host": "127.0.0.1:8086", **UPLOAD, "Origin": origin}.items())
+
+    async def scenario():
+        nonlocal enabled
+        receiving = asyncio.Event()
+        release = asyncio.Event()
+
+        async def wait_for_release():
+            receiving.set()
+            await release.wait()
+
+        messages: list[Message] = [{"type": "http.request", "body": wav()}]
+        async with asyncio.TaskGroup() as tasks:
+            first = tasks.create_task(
+                send_upload(app, h, messages, before_receive=wait_for_release)
+            )
+            await asyncio.wait_for(receiving.wait(), timeout=2)
+            assert await send_upload(app, h, []) == (429, {"code": "recording_upload_busy"}, 0)
+            assert wire.calls == 1
+            enabled = False
+            disabled = {"code": "recording_upload_disabled"}
+            assert await send_upload(app, h, []) == (503, disabled, 0)
+            release.set()
+        assert first.result() == (503, disabled, 1)
+
+    asyncio.run(scenario())
+    assert wire.calls == 2
+    assert not list((root / "blobs").iterdir())
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux recording worker")
+def test_live_readiness_and_crash_never_inferred_from_stale_marker(api):
+    client, _, root = api
+    intake = RecordingIntake(root)
+    intake.arm_new_uploads()
+    accepted = client.post(ROUTE, headers=UPLOAD, content=wav()).json()
+    child = """
+import signal
+import sys
+from pathlib import Path
+from ear_adapter.recording_intake import RecordingIntake
+
+with RecordingIntake(Path(sys.argv[1])).worker() as worker, worker.advertise_ready():
+    print('ready', flush=True)
+    signal.pause()
+"""
+
+    def snapshot():
+        return client.get(ROUTE, headers=headers()).json()
+
+    before = snapshot()
+    assert before == {
+        "enabled": True,
+        "processing": False,
+        "items": [{"id": accepted["id"], "state": "queued", "attempts": 0, "error": None}],
+    }
+    with subprocess.Popen(
+        [sys.executable, "-c", child, str(root)], stdout=subprocess.PIPE, text=True
+    ) as worker:
+        try:
+            assert worker.stdout is not None
+            assert select.select([worker.stdout], [], [], 5)[0]
+            assert worker.stdout.readline() == "ready\n"
+            assert snapshot() == {**before, "processing": True}
+            assert client.get(ROUTE).status_code == 401
+            assert client.get(ROUTE, headers=headers(admin=True)).status_code == 403
+        finally:
+            worker.kill()
+            worker.wait(timeout=5)
+    marker = root / "worker.ready"
+    assert marker.is_file() and snapshot() == before
+    with intake.worker():  # Having the singleton lock is not enough, even with a stale file.
+        assert snapshot() == before
+    marker.unlink()
+    marker.symlink_to(root / "worker.lock")
+    with intake.worker():
+        assert snapshot() == before

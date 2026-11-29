@@ -6,6 +6,7 @@ from datetime import timedelta
 from ear_contracts import RawRecord
 
 from ear_extraction.domain import Activity
+from ear_extraction.source_evidence import supports_activity
 
 DEFAULT_ACTIVITY_MIN_DURATION_MINUTES = 10
 MAX_ACTIVITY_MIN_DURATION_MINUTES = 1440
@@ -25,7 +26,9 @@ def meets_activity_floor(
     extend beyond the activity. Neither extension earns duration. A point has
     zero duration; the synthetic interval tick used in session assembly does not count.
     """
-    evidence = [raw_by_id[id] for id in activity.evidence_ids]
+    evidence = [raw_by_id[id] for id in activity.evidence_ids if supports_activity(raw_by_id[id])]
+    if not evidence:
+        return False
     start = max(activity.start, min(row.event_start for row in evidence))
     end = min(activity.end, max(row.event_end for row in evidence))
     return end - start >= minimum

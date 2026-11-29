@@ -51,7 +51,12 @@ class Settings(BaseModel):
     recording_upload_timeout: float = Field(
         default=300, strict=True, gt=0, le=1800, allow_inf_nan=False
     )
+    location_upload_owner: str | None = Field(default=None, strict=True)
+    location_upload_storage_token: Token | None = None
+    module_settings_file: Path | None = None
+    module_center_directory: Path | None = None
     execution_action_v2: bool = Field(default=False, strict=True)
+    source_evidence_read: bool = Field(default=False, strict=True)
     chat_evidence_read: bool = Field(default=False, strict=True)
     test_no_auth: bool = Field(default=False, strict=True)
     test_no_auth_role: Literal["user", "admin"] = "user"
@@ -90,6 +95,15 @@ class Settings(BaseModel):
             for secret in (binding.token, binding.storage_token)
             if secret is not None
         ]
+        if self.location_upload_storage_token is not None:
+            secret = self.location_upload_storage_token.get_secret_value()
+            if re.fullmatch(r"[A-Za-z0-9_-]{43}", secret) is None:
+                raise ValueError("invalid location intake credential")
+            credentials.append(secret)
+            if self.public_origin is None or self.location_owner is None:
+                raise ValueError("location intake requires explicit origin and ordinary owner")
+        elif self.location_upload_owner is not None:
+            raise ValueError("location intake owner requires a scoped Storage credential")
         if len(set(credentials)) != len(credentials):
             raise ValueError("identity bindings must be distinct")
         if not self.test_no_auth and self.test_no_auth_role != "user":
@@ -130,6 +144,24 @@ class Settings(BaseModel):
                 raise ValueError("recording intake requires an explicit ordinary owner binding")
         elif self.recording_intake_owner is not None:
             raise ValueError("recording_intake_owner requires recording_intake_root")
+        if self.module_settings_file is not None and (
+            not self.module_settings_file.is_absolute()
+            or ".." in self.module_settings_file.parts
+            or not self.module_settings_file.name
+            or self.module_settings_file in (self.model_settings_file, self.execution_journal)
+        ):
+            raise ValueError("module settings require a separate absolute file path")
+        if self.module_center_directory is not None and (
+            not self.test_no_auth
+            or self.test_no_auth_role != "admin"
+            or not self.module_center_directory.is_absolute()
+            or not self.module_center_directory.name
+            or ".." in self.module_center_directory.parts
+            or self.static_dir is None
+        ):
+            raise ValueError(
+                "module center requires an explicit loopback administrator and directory"
+            )
         if self.static_dir is not None and not self.static_dir.is_dir():
             raise ValueError("static directory unavailable")
         return self
@@ -140,6 +172,17 @@ class Settings(BaseModel):
         if subject is None and len(self.bindings) == 1:
             subject = self.bindings[0].subject
         return next((b for b in self.bindings if b.role == "user" and b.subject == subject), None)
+
+    @property
+    def location_owner(self) -> Binding | None:
+        return next(
+            (
+                b
+                for b in self.bindings
+                if b.role == "user" and b.subject == self.location_upload_owner
+            ),
+            None,
+        )
 
     def authenticate(
         self, authorization: list[str], *, admin: bool = False, session: bool = False

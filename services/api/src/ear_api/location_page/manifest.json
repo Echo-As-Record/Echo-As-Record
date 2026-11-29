@@ -1,0 +1,17 @@
+{
+  "metadata": {
+    "id": "location_upload",
+    "name": "位置信息预处理",
+    "category": "preprocessing",
+    "description": "接收确认上传的 GPS 点；不会启动录音处理或补处理历史。"
+  },
+  "config": {},
+  "frontend": {
+    "label": "打开位置上传",
+    "view_id": "location",
+    "assets": [
+      "location-view.js",
+      "location-view.css"
+    ]
+  }
+}

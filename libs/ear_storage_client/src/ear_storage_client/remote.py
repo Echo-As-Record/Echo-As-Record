@@ -313,6 +313,14 @@ class RemoteStorageClient(RemoteReader):
             raise ProtocolError("invalid identity response")
         return value
 
+    def verify_recording_publish_identity(self) -> None:
+        """Verify the publish-only token, without asserting a generic adapter identity."""
+        if self._metadata("/v1/recording-publish/identity") != {
+            "codec": 1,
+            "scope": "recording_publish",
+        }:
+            raise ProtocolError("invalid recording publish identity")
+
     @property
     def registry(self) -> Registry:
         data = self._metadata("/v1/registry")

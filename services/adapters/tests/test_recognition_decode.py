@@ -535,6 +535,7 @@ print('{"status":"complete","asr":{"status":"complete","chunks":[],"segments":[]
     )
     provider = ChunkedRecognitionProvider(model, DECODER, scratch_dir=str(tmp_path))
     intake = RecordingIntake(tmp_path / "spool")
+    intake.arm_new_uploads()
     decoded_end = START + timedelta(seconds=1)
     # Phone clocks need not match the PCM grid exactly. Use the inclusive limit
     # to distinguish the published result from a phone end by a full millisecond.

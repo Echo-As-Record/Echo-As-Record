@@ -1,0 +1,9 @@
+{
+  "metadata": {
+    "id": "legacy_ear",
+    "name": "旧 Ear 导入",
+    "category": "preprocessing",
+    "description": "仅按明确选择的录音手动导入；启用不会自动补导历史。"
+  },
+  "config": {}
+}

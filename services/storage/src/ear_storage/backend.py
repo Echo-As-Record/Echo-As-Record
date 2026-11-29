@@ -8,12 +8,15 @@ from collections.abc import Callable, Sequence
 
 import psycopg
 from ear_contracts import Event, Registry, is_id, new_id, utcnow
+from ear_contracts.source_evidence import SOURCE_EVIDENCE
 from ear_storage_client import (
+    AppendRaw,
     AssertTypeRevision,
     Context,
     FinishReevaluation,
     InvalidRequest,
     ModelBodyPolicy,
+    PermissionDenied,
     RegisterDependencies,
     WriteOp,
     WriteResult,
@@ -149,6 +152,8 @@ class PostgresClient(PostgresReader):
         after_write: Callable[[WriteResult], None] | None = None,
     ) -> WriteResult:
         """Internal only: caller owns WRITER_GATE and authenticates AFTER acquiring it."""
+        if any(isinstance(op, AppendRaw) and op.record.data_type == SOURCE_EVIDENCE for op in ops):
+            raise PermissionDenied("source_evidence requires trusted intake")
         limits = self._storage.limits
         scope = "internal:" + self.module if scope is None else scope
         check_schema(conn)

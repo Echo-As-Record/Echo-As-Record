@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from ear_contracts import RawRecord, SemanticRecord, VersionRef
+from ear_contracts.source_evidence import SOURCE_EVIDENCE
 from ear_storage_client import Create, DependencyInput, RegisterDependencies, WriteOp
 
 from ear_extraction.domain import Activity, Generated, Rule
 from ear_extraction.persistence import ref
 from ear_extraction.segmentation import Inputs
+from ear_extraction.source_evidence import supports_activity
 from ear_extraction.suggestions import create_suggestion
 
 
@@ -20,6 +22,8 @@ def validate_generated(result: Generated, rule: Rule, data: Inputs, *, rejudge: 
         raise ValueError("artifact_requires_text_and_evidence")
     if not set(result.evidence_ids) <= {r.id for r in data.raw}:
         raise ValueError("unknown_evidence_reference")
+    if not any(supports_activity(r) for r in data.raw if r.id in result.evidence_ids):
+        raise ValueError("artifact_requires_supporting_evidence")
     plain_markdown(result.body_md)
     if result.action is not None:
         if result.action.kind != rule.action:
@@ -53,6 +57,7 @@ def input_dependencies(data: Inputs) -> list[VersionRef | DependencyInput]:
         return [*transcript_dependencies(data.raw)]
     # ALL interval attributions, including those not cited in the generated text.
     return [
+        *transcript_dependencies([r for r in data.raw if r.data_type == SOURCE_EVIDENCE]),
         *[ref(a) for a in data.attributions],
         *[DependencyInput(ref(e), ("name",)) for e in data.entities],
     ]
@@ -75,6 +80,7 @@ def create_artifact(
         "rule_version": rule.version,
         "body_md": result.body_md,
         "evidence_ids": result.evidence_ids,
+        **source_citations(data.raw, result.evidence_ids),
         "action_reason": result.action_reason,
         "run_id": run_id,
         "manual": False,
@@ -88,3 +94,9 @@ def create_artifact(
         RegisterDependencies("artifact", id, deps),
         *create_suggestion(id, 1, result, activity),
     ]
+
+
+def source_citations(rows: list[RawRecord], ids: list[str]) -> dict[str, list[str]]:
+    sources = {row.id for row in rows if row.data_type == SOURCE_EVIDENCE}
+    cited = [id for id in ids if id in sources]
+    return {"source_evidence_ids": cited} if cited else {}

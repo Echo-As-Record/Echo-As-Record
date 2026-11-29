@@ -1,0 +1,98 @@
+# Build from the repository root. Pin BASE to a reviewed image digest and record
+# the decoder build + verified model assets under a new adapter version/profile.
+# The following is an operator handoff, not an auto-deploy or production start.
+# Build --target decode and --target recognize as separate, reviewed images.
+# Use ONLY the rootless Docker context of the trusted intake worker's host UID;
+# verify docker info reports rootless with systemd cgroup v2, and the CPU,
+# memory/swap and pids controllers are delegated. Never pass a Docker socket,
+# the worker's environment, HOME, spool, storage credentials, or an asset
+# parent that also contains other services' data. Use private PID and IPC
+# namespaces (no --init, --pid, --privileged, published ports, or networking).
+# Linux/x86-64, seccomp + Landlock ABI >= 6. Keep the OCI default seccomp profile.
+#
+# Launch flags shared by both lanes (example Bash; choose private 0700 socket
+# directories on the same host, created and owned by the rootless/worker UID):
+#   common=(--network none --ipc private --read-only --cap-drop ALL
+#           --security-opt no-new-privileges --cgroupns private --user 0:0
+#           --pids-limit 96 --cpus 2 --ulimit core=0 --log-driver none
+#           --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777,size=160m,nr_inodes=4096)
+#   docker run -d --name EAR-decode "${common[@]}" --memory 512m --memory-swap 512m \
+#     --mount "type=bind,src=$decode_sock_dir,dst=/run/ear-offline,bind-recursive=disabled" \
+#     "$decode_image" decode
+# Recognize: same flags, use a different socket dir, --memory 2600m and
+# --memory-swap 2600m (rollout starting limits, revalidate before enabling).
+# Add *only* these read-only bind mounts (bind-recursive=disabled), with source
+# paths from the approved host bundle / GPU rollout, not its probe/metrics dirs:
+#   pristine pinned source export -> /source
+#   pinned cp312 site-packages -> /assets/pydeps
+#   pinned MOSS and ECAPA HF model dirs including snapshots/blobs -> /assets/{moss,ecapa}
+#   PaNNs CSV and checkpoint individually -> /assets/panns/{class_labels_indices.csv,Cnn14_DecisionLevelMax.pth}
+#   resolved host libcuda and libnvidia-ptxjitcompiler -> /usr/lib/x86_64-linux-gnu/{libcuda.so.1,libnvidia-ptxjitcompiler.so.1}
+# Add only --device /dev/nvidia0 --device /dev/nvidiactl --device /dev/nvidia-uvm.
+# Final command: "$recognize_image" recognize --model-profile "$pinned_profile".
+# No model/GPU work starts at boot. A real non-silent smoke and sustained
+# headroom checks against the existing Ear service are separate release gates;
+# the PyTorch allocation fraction is not a device or host GPU quota.
+#
+# Host config (existing trusted claiming/publishing process, not either image):
+#   python tools/ear_recording_offline.py install-shims "$shim_dir" \
+#     "$decode_sock_dir/execution.sock" "$recognize_sock_dir/execution.sock"
+# Use a new empty 0700 shim_dir. Set launcher_argv=["<shim_dir>/recognize"],
+# ffprobe_path="<shim_dir>/ffprobe", ffmpeg_path="<shim_dir>/ffmpeg", and
+# offline_isolated=true in the existing private worker config. No fallback.
+# Use one trusted serial claiming worker and a short absolute socket path.
+#
+# Explicit split-UID alternative (not a rollout): for a worker at UID 10001
+# in the same rootless Docker UID mapping, append --peer-uid 10001 to BOTH
+# lane commands (after the pinned profile for recognize). The servers stay UID
+# 0 container-side. Do NOT change the same-UID topology's permissions in place.
+# Under the trusted rootless host user's /run/user/<host-uid> tmpfs, create a
+# fresh, short, server-owned 0700 parent with TWO server-owned 0711 inner dirs.
+# No symlinks, other data, untrusted host writers, or recursive/shared mounts.
+# Bind only each inner directory RW/private into its lane at /run/ear-offline
+# using bind-recursive=disabled. Bind the same two dirs read-only into the
+# worker, e.g. /run/ear-d and /run/ear-r, also nonrecursive/private. Never bind
+# the parent, a whole volume, or a worker-controlled path into either lane.
+# Verify host ownership/modes and exact Docker mount sources before starting:
+# the daemon checks the in-container mount table and inner directory, not host
+# ancestor provenance or the worker's mounts. The server creates execution.sock
+# mode 0622 and execution.lock mode 0600. Mode 0622 permits connect, not trust:
+# incoming connections are dropped before any read unless SO_PEERCRED UID=10001.
+# Run the shim installer **in the worker's UID/mount namespace** in a new
+# empty 0700 directory owned by 10001. Shims must be on an executable mount,
+# separate from the worker's noexec scratch. Prefer staging them on a trusted
+# read-only executable mount; in a disposable test use a dedicated, bounded
+# exec,nosuid,nodev tmpfs just for shims. Use trusted read-only code and paths:
+#   python tools/ear_recording_offline.py install-shims "$shim_dir" \
+#     /run/ear-d/execution.sock /run/ear-r/execution.sock --server-uid 0
+# The generated shims pin server SO_PEERCRED UID=0 before sending any bytes.
+# Validate a wrong UID on both sides plus a positive UID 10001 transaction
+# before using this topology. Omitting both flags keeps same-UID authentication,
+# private 0700 dirs and 0600 sockets (including for an on-host worker).
+# Compose/service restart policies and spool cutover are outside this image.
+ARG BASE=python:3.12-slim-trixie
+FROM ${BASE} AS offline-base
+COPY --chmod=0444 tools/ear_recording_offline.py tools/ear_recording_offline_jail.py /opt/ear-offline/
+RUN chmod 0755 /opt/ear-offline \
+    && mkdir -p /run/ear-offline /source /assets/pydeps /assets/moss /assets/ecapa /assets/panns \
+    && apt-get update && apt-get install -y --no-install-recommends libseccomp2 \
+    && rm -rf /var/lib/apt/lists/*
+# UID 0 here is the invoking *unprivileged host user* in rootless Docker.
+# No init wrapper: the server MUST itself be PID 1 for namespace teardown.
+USER 0:0
+ENTRYPOINT ["/usr/local/bin/python3", "-I", "-S", "-B", "/opt/ear-offline/ear_recording_offline.py", "server"]
+
+FROM offline-base AS decode
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+    && /usr/bin/ffmpeg -protocols 2>/dev/null | grep -qx '  fd' \
+    && /usr/bin/ffprobe -protocols 2>/dev/null | grep -qx '  fd' \
+    && rm -rf /var/lib/apt/lists/*
+CMD ["decode"]
+
+FROM offline-base AS recognize
+# Match the pinned cp312 Torch/FFmpeg-independent inference dependencies from
+# the authorized rollout. Images contain no model weights or host packages.
+RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 libsndfile1 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --chmod=0444 tools/ear_recording_offline_cuda.py tools/ear_legacy_recognition_worker.py /opt/ear-offline/
+CMD ["recognize"]

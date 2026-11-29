@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import errno
+import os
 import re
+import sqlite3
 from collections.abc import Callable
 from contextlib import aclosing
 from datetime import UTC, datetime
@@ -109,21 +112,47 @@ async def accept_recording(
     try:
         # Anonymous scratch on the private volume, not the container’s small /tmp.
         with intake.stage_upload() as staged:
+            if length is not None:
+                await run_in_threadpool(_check_spool_space, staged, length)
             await stage_body(request, staged, length, settings)
-            # Revocation during a slow upload must not publish the staged audio.
+            # Revocation or disabling admission during upload prevents publication.
             await run_in_threadpool(verify_owner)
             return await run_in_threadpool(_accept, intake, staged, start, media)
     except IntakeConflict:
         raise GatewayError(409, "recording_conflict") from None
     except IntakeInvalid:
         raise GatewayError(422, "invalid_recording") from None
-    except (IntakeStorageError, OSError):
+    except (IntakeStorageError, OSError) as exc:
+        # The spool sanitizes OS/SQLite errors, retaining the original exception
+        # as context. Other spool failures are not a capacity failure.
+        cause = (exc.__cause__ or exc.__context__) if isinstance(exc, IntakeStorageError) else exc
+        if (isinstance(cause, OSError) and cause.errno in {errno.ENOSPC, errno.EDQUOT}) or (
+            isinstance(cause, sqlite3.Error)
+            and getattr(cause, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL
+        ):
+            raise GatewayError(507, "recording_insufficient_storage") from None
         raise GatewayError(503, "recording_intake_unavailable") from None
+
+
+def _check_spool_space(staged: BinaryIO, length: int) -> None:
+    # The spool needs room for both the anonymous request and its durable copy.
+    # Space may change after this advisory check; handle real write errors too.
+    volume = os.fstatvfs(staged.fileno())
+    if volume.f_bavail * volume.f_frsize < 2 * length:
+        raise GatewayError(507, "recording_insufficient_storage")
 
 
 def _accept(intake: RecordingIntake, staged: BinaryIO, start: str, media: str) -> Receipt:
     staged.seek(0)
     return intake.accept(staged, source="web", source_id=None, started_at=start, media_type=media)
+
+
+def recording_list(intake: RecordingIntake, *, enabled: bool) -> dict[str, object]:
+    try:
+        items = intake.recent_receipts()
+    except IntakeStorageError:
+        raise GatewayError(503, "recording_intake_unavailable") from None
+    return {"items": items, "enabled": enabled, "processing": enabled and intake.processing_ready()}
 
 
 def recording_status(intake: RecordingIntake, job_id: str) -> dict[str, object]:

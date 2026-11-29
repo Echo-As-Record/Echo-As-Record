@@ -1,0 +1,17 @@
+{
+  "id": "019a2490-65a0-7000-8000-000000000001",
+  "data_type": "source_evidence",
+  "version": 1,
+  "event_start": "2026-11-22T01:00:00Z",
+  "event_end": "2026-11-22T01:01:00Z",
+  "ingested_at": "2026-11-22T02:00:00Z",
+  "source": { "device": "legacy_ear", "channel": "legacy_ear", "user": "default" },
+  "adapter_version": "source-evidence/1",
+  "dedup_key": "fixture-evidence-key",
+  "payload": {
+    "source_id": "synthetic:001",
+    "revision": 2,
+    "kind": "context",
+    "text": "Synthetic metadata."
+  }
+}

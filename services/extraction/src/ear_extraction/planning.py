@@ -8,6 +8,7 @@ from itertools import pairwise
 from typing import Any
 
 from ear_contracts import SemanticRecord, VersionRef, new_id
+from ear_contracts.source_evidence import SOURCE_EVIDENCE
 from ear_storage_client import (
     AssertTypeRevision,
     Create,
@@ -24,7 +25,12 @@ from ear_extraction.activity_duration import (
     duration_audit,
     meets_activity_floor,
 )
-from ear_extraction.artifacts import dependencies, transcript_dependencies, validate_generated
+from ear_extraction.artifacts import (
+    dependencies,
+    source_citations,
+    transcript_dependencies,
+    validate_generated,
+)
 from ear_extraction.automatic_timeline import (
     MAX_RAW_READ_ROWS,
     AutomaticTimeline,
@@ -60,6 +66,7 @@ from ear_extraction.selection import (
     validate_summary_rule_config,
 )
 from ear_extraction.sessions import segment_sessions, validate_session_windows
+from ear_extraction.source_evidence import activity_citation_rows, require_available_citations
 from ear_extraction.suggestions import create_suggestion, pending_replacements
 
 Ask = Callable[[str, dict[str, Any], type], Any]
@@ -124,6 +131,7 @@ def extract_plan(
     *,
     activity_min_duration_minutes: int = DEFAULT_ACTIVITY_MIN_DURATION_MINUTES,
     transcript_only: bool = False,
+    source_evidence: bool = False,
     transcript_summary_rule_id: str | None = None,
     release_snapshot: Callable[[], None] | None = None,
     session_windows: tuple[Interval, ...] = (),
@@ -139,6 +147,21 @@ def extract_plan(
     assert command.interval is not None
     interval = command.interval
     minimum = timedelta(minutes=activity_min_duration_minutes)
+    if source_evidence and (transcript_only or session_windows):
+        raise Blocked("source_evidence_requires_general_extraction")
+    source_guard = (
+        [AssertTypeRevision(SOURCE_EVIDENCE, reader.type_revision(SOURCE_EVIDENCE))]
+        if source_evidence
+        else []
+    )
+    if (
+        command.kind == "reextract"
+        and not source_evidence
+        and any(
+            row.payload.get("source_evidence_ids") for row in records(reader, "activity", interval)
+        )
+    ):
+        raise Blocked("source_evidence_citation_unavailable")
     course_reextract = command.kind == "reextract" and (
         course_draft_guard is not None or automatic_timeline is not None
     )
@@ -209,7 +232,9 @@ def extract_plan(
         if scoped_transcript_guard is not None:
             scoped_transcript_guard.raw_counts = tuple(counts)
     else:
-        raw = raw_inputs(reader, interval, transcript_only=transcript_only)
+        raw = raw_inputs(
+            reader, interval, transcript_only=transcript_only, source_evidence=source_evidence
+        )
     if old is not None:
         old.check_evidence(raw)
     candidates = None
@@ -312,7 +337,10 @@ def extract_plan(
             Create(
                 "activity",
                 aid,
-                activity.model_dump(mode="json"),
+                {
+                    **activity.model_dump(mode="json"),
+                    **source_citations(raw, activity.evidence_ids),
+                },
                 event_start=activity.start,
                 event_end=activity.end,
             )
@@ -331,8 +359,8 @@ def extract_plan(
             # not just the records cited in this activity or consumed by its rules.
             deps = activity_deps
         else:
-            current = inputs(reader, activity)
-            deps = []
+            current = inputs(reader, activity, source_evidence=source_evidence)
+            deps = transcript_dependencies([r for r in raw if r.data_type == SOURCE_EVIDENCE])
         ops.append(RegisterDependencies("activity", aid, deps))
         rules = candidates if candidates is not None else load_rule_candidates(reader)
         ops.extend(create_selection(rules, aid, activity, current, run_id, ask))
@@ -355,16 +383,25 @@ def extract_plan(
         }
     if not transcript_only or (detail and not result.activities):
         detail["empty_reason"] = result.empty_reason
-    return ops, {**detail, "activities": len(result.activities)}
+    return [*source_guard, *ops], {**detail, "activities": len(result.activities)}
 
 
 def apply_plan(
-    reader: Reader, command: Command, run_id: str, ask: Ask
+    reader: Reader, command: Command, run_id: str, ask: Ask, *, source_evidence: bool = False
 ) -> tuple[list[WriteOp], dict]:
     activity = semantic(reader, command.target_id, "activity")
     interval = range_of(activity)
-    data = inputs(reader, interval)
-    ops: list[WriteOp] = []
+    guard = (
+        [AssertTypeRevision(SOURCE_EVIDENCE, reader.type_revision(SOURCE_EVIDENCE))]
+        if source_evidence
+        else []
+    )
+    data = inputs(reader, interval, source_evidence=source_evidence)
+    require_available_citations(
+        data.raw if not source_evidence else activity_citation_rows(reader, activity),
+        activity.payload,
+    )
+    ops: list[WriteOp] = list(guard)
     if command.kind == "extract_once":
         assert command.rule is not None
         rule_model = command.rule.model_copy(update={"activity_id": activity.id})
@@ -398,6 +435,7 @@ def apply_plan(
                     "rule_version": version,
                     "body_md": result.body_md,
                     "evidence_ids": result.evidence_ids,
+                    **source_citations(data.raw, result.evidence_ids),
                     "action_reason": result.action_reason,
                     "run_id": run_id,
                     "manual": True,
@@ -419,7 +457,9 @@ def apply_plan(
     return ops, {"artifact_id": id}
 
 
-def rejudge_plan(reader: Reader, command: Command, ask: Ask) -> ReevaluationPlan:
+def rejudge_plan(
+    reader: Reader, command: Command, ask: Ask, *, source_evidence: bool = False
+) -> ReevaluationPlan:
     artifact = reader.get(command.target_id) if command.target_id else None
     if not isinstance(artifact, SemanticRecord):
         return unavailable(None, "artifact_missing")
@@ -436,7 +476,17 @@ def rejudge_plan(reader: Reader, command: Command, ask: Ask) -> ReevaluationPlan
         return terminate(
             artifact, "activity_unavailable", [guard, *pending_replacements(reader, {artifact.id})]
         )
-    data = inputs(reader, range_of(activity))
+    source_guards = (
+        [AssertTypeRevision(SOURCE_EVIDENCE, reader.type_revision(SOURCE_EVIDENCE))]
+        if source_evidence
+        else []
+    )
+    data = inputs(reader, range_of(activity), source_evidence=source_evidence)
+    require_available_citations(
+        data.raw if not source_evidence else activity_citation_rows(reader, activity, artifact),
+        activity.payload,
+        artifact.payload,
+    )
     result: Generated = ask(
         "reevaluation",
         {
@@ -459,13 +509,19 @@ def rejudge_plan(reader: Reader, command: Command, ask: Ask) -> ReevaluationPlan
     payload = {**artifact.payload, "rule_version": rule.version}
     body_changed = not result.unchanged and result.body_md != artifact.payload["body_md"]
     if body_changed or (rule_changed and not result.unchanged):
+        payload.pop("source_evidence_ids", None)
         payload.update(
+            **source_citations(data.raw, result.evidence_ids),
             body_md=result.body_md,
             evidence_ids=result.evidence_ids,
             action_reason=result.action_reason,
         )
     changed = payload != artifact.payload
-    ops: list[WriteOp] = [guard, Update("artifact", artifact.id, artifact.version, payload)]
+    ops: list[WriteOp] = [
+        guard,
+        *source_guards,
+        Update("artifact", artifact.id, artifact.version, payload),
+    ]
     if changed:
         ops.extend(pending_replacements(reader, {artifact.id}))
         ops.extend(create_suggestion(artifact.id, artifact.version + 1, result, range_of(activity)))

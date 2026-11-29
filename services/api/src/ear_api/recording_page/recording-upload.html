@@ -7,6 +7,9 @@
   <meta name="robots" content="noindex">
   <title>上传录音 · Ear</title>
   <link rel="stylesheet" href="recording-upload.css">
+  <link rel="stylesheet" href="recording-view.css">
+  <script src="module-ui.js" defer></script>
+  <script src="recording.js" defer></script>
   <script src="recording-upload.js" defer></script>
 </head>
 <body>
@@ -21,8 +24,12 @@
       <p>令牌只保留在当前页面内存中。</p>
     </form>
     <section id="recordings" hidden>
+      <p id="lane-status" role="status"></p>
+      <button id="refresh-lane" type="button">刷新处理状态和记录</button>
+      <h2>近期录音</h2>
+      <ul id="recent-recordings"></ul>
       <form id="upload-form" method="post" autocomplete="off">
-        <fieldset id="upload-fields">
+        <fieldset id="upload-fields" disabled>
           <legend>新录音</legend>
           <label for="audio-file">录音文件（WAV 或 M4A）</label>
           <input id="audio-file" type="file" accept=".wav,.m4a,audio/wav,audio/mp4" required>
@@ -42,6 +49,7 @@
           <button type="submit">查询状态</button>
         </fieldset>
       </form>
+      <div id="recording-result" aria-live="polite"></div>
       <button id="disconnect" type="button" hidden>断开并清除令牌</button>
     </section>
     <p id="status" role="status" aria-live="polite">正在检查登录方式…</p>
