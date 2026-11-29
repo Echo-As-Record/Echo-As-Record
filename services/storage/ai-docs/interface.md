@@ -203,3 +203,53 @@ SQL 写入事务仍持同一写闸。依赖投影只读取本批可能修改或�
 读者另需按现有机制显式授予 `source_evidence` 读取权，订阅须另外批准；这是按类型而非按渠道的 ACL。显式读取可获取该类型所有渠道的正文。基础严格调度器不要求额外的 `source_evidence` 授权，也不会自动纳入证据处理。此入口不迁移旧原始数据、不选择最新修订、不写提取结果，保留全部已提交修订。
 
 The original event range is fixed for a `(channel, source_id)` across revisions; changing that range returns `409`. This makes time-window reads pick the current revision even if revisions arrive out of order. An independently selected time correction must use a separately managed migration/record workflow, not a hidden edit.
+
+## Dedicated RecordingIntake publisher (opt-in)
+
+`ear-storage serve` accepts `EAR_RECORDING_PUBLISH_PRINCIPAL_ID` (one UUIDv7, not
+an access token) and `EAR_RECORDING_PUBLISH_PROFILE` (optional suffix, without
+`+`). Unset or empty values are absent. No principal ID means no scoped identity;
+a nonempty profile without an ID is invalid. With an ID, the exact logical
+version is `ear-native/0.1.0` or `ear-native/0.1.0+<profile>`. Embedded servers
+must pass `RecordingPublishPolicy(principal_id, profile)` explicitly as
+`recording_publish_policy` to `StorageService` or `create_app_from_dsn`.
+
+1. Use the already initialized Storage database, not a new database or a
+   replacement of an existing adapter credential. In a trusted administrative
+   process using the Storage DSN, call `op = AuthOperator(dsn)` and
+   `p = op.issue_principal("adapter", read_types=(), subscribe_types=(), admin=False)`.
+   Retain only `p.principal_id`; revoke via `op.revoke(p.principal_id)` without
+   ever distributing the initial token. No additional schema/type bootstrap is
+   needed on an existing core installation.
+2. Put that ID and the intended profile in the **Storage server process**
+   environment on every instance that accepts this token. In Compose inject
+   them under `services.storage.environment` (an env/interpolation file alone
+   does not pass them to the container). Activate the scoped build and config
+   everywhere before releasing a token. This pin is server-local deployment
+   configuration, not a persistent principal role or a proxy filter.
+3. After verifying all serving instances, call `op.rotate(principal_id)` and
+   deliver its token privately (never log it or give the worker the DSN). The
+   publisher's protected configuration uses that token and `adapter_version`
+   equal to the pinned logical version. The existing preprocessing CLI requires
+   a `+profile`, so set the suffix when using that producer. Use only HTTP(S)
+   Storage upload, not a direct Storage database connection. Do not reserve a
+   consumer, register the identity as a source-evidence principal, grant data
+   permissions, or reuse it for another lane. Revoke it **before** removing the
+   pin, changing its ID, or rolling back any serving instance; rotate with the
+   same ID for routine token replacement. Provisioning this pin does not arm
+   intake or enable or start any worker.
+
+The only authorized calls are `GET /v1/recording-publish/identity` and
+`POST /v1/batches` with `Context.system()`, one `audio_ref` (alone for silence), and any related
+`transcript_segment`, `local_speaker`, `voiceprint`, or `ambient_sound`. All
+records use the `recording_intake` channel and device and `default` user. The
+capture/record/group upstream IDs must equal the request ID. The audio file
+reference is the canonical intake blob path (metadata only; Storage does not
+read the spool). Derived intervals and references stay within the same batch
+and capture, and keys/IDs must match native derivation. Any existing row that
+would cause generic row-level dedup aborts a new publication atomically. Exact
+receipt replay uses the same ID and batch and rechecks live authorization and
+scope. Generic `/v1/identity` is denied: other services use it to establish a
+module claim. Registry, data reads, leases, consumers, history, control-plane
+and other dedicated intake endpoints are not granted. See
+[producer and payload notes](../../adapters/ai-docs/recording-preprocess.md).

@@ -33,6 +33,7 @@ from ear_storage.auth import Principal, authenticate, token_digest
 from ear_storage.codec import EVENT_ADAPTER
 from ear_storage.consumer_broker import BrokerDelivery, ConsumerBroker, ConsumerUnavailable
 from ear_storage.history import excluded
+from ear_storage.recording_publish import RecordingPublishPolicy
 from ear_storage.relay import RelayConfig
 from ear_storage.repository import registry_from_db
 from ear_storage.scheduler_access import guard_graph, strict_scheduler
@@ -110,8 +111,16 @@ def authorize_event(
 
 
 class ConsumerService:
-    def __init__(self, dsn: str, relay: RelayConfig, policy: ConsumerPolicy | None = None) -> None:
+    def __init__(
+        self,
+        dsn: str,
+        relay: RelayConfig,
+        policy: ConsumerPolicy | None = None,
+        *,
+        recording_publish_policy: RecordingPublishPolicy | None = None,
+    ) -> None:
         self.dsn, self.relay, self.policy = dsn, relay, policy or ConsumerPolicy()
+        self._recording_publish_policy = recording_publish_policy or RecordingPublishPolicy()
         if not self.policy.poll_timeout < relay.timeout < self.policy.delivery_lease:
             raise ValueError("broker timeout must fit delivery lease")
         self.broker = ConsumerBroker(relay, ack_wait=self.policy.ack_wait)
@@ -121,6 +130,8 @@ class ConsumerService:
         with connection(self.dsn) as conn, writer(conn):
             check_schema(conn)
             principal = authenticate(conn, token_digest(token))
+            if self._recording_publish_policy.scoped(principal):
+                raise PermissionDenied("access denied")
             guard_graph(conn, principal)
             recovery = conn.execute(
                 "SELECT recovery_pending FROM storage.module_lifecycle WHERE module=%s",

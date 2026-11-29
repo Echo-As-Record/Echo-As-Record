@@ -28,10 +28,11 @@ from ear_api.app import create_app as api_app
 from ear_api.config import Settings
 from ear_contracts import RawRecord, format_utc
 from ear_ingest.app import create_app as ingest_app
-from ear_storage import PostgresStorage, migrate
+from ear_storage import AuthOperator, PostgresStorage, migrate
 from ear_storage.auth import authenticate, token_digest
 from ear_storage.core_deployment import bootstrap_core, init_core_identities
 from ear_storage.http import create_app as storage_app
+from ear_storage.recording_publish import RecordingPublishPolicy
 from ear_storage.relay import RelayConfig, RelayStore, run_relay
 from ear_storage.schema import connection
 from ear_storage.service import StorageService
@@ -289,6 +290,8 @@ def test_native_phone_web_duplicate_reaches_official_reads(
     assert init_core_identities(pg_dsn, bundle)
     credentials = json.loads(bundle.read_text())["credentials"]
     adapter = credentials["adapter"]
+    publisher = AuthOperator(pg_dsn).issue_principal("adapter", read_types=(), subscribe_types=())
+    publish_policy = RecordingPublishPolicy(publisher.principal_id, PROFILE.split("+", 1)[1])
     web_token, phone_token = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     with connection(pg_dsn) as conn:
         assert set(
@@ -326,10 +329,13 @@ def test_native_phone_web_duplicate_reaches_official_reads(
     monkeypatch.setenv("EAR_INGEST_TOKEN", phone_token)
     monkeypatch.setenv("EAR_INGEST_INBOX_ROOT", str(tmp_path / "must-not-exist"))
 
-    with loopback(storage_app(StorageService(pg_dsn, relay_config=relay))) as storage_url:
+    service = StorageService(pg_dsn, relay_config=relay, recording_publish_policy=publish_policy)
+    with loopback(storage_app(service)) as storage_url:
         with RemoteStorageClient(adapter["token"], storage_url, module="adapter") as client:
             assert client.module == "adapter"
             assert client.count(Query("audio_ref")) == 0
+            with pytest.raises(PermissionDenied):
+                client.verify_recording_publish_identity()
             with pytest.raises(PermissionDenied):
                 client.count(Query("person"))
 
@@ -398,7 +404,7 @@ def test_native_phone_web_duplicate_reaches_official_reads(
                 "ffmpeg_path": ffmpeg,
                 "ffprobe_path": ffprobe,
                 "storage_url": storage_url,
-                "storage_token": adapter["token"],
+                "storage_token": publisher.token,
             }
             assert _once(worker_config, settings) == "processed"
             status = web.get(f"{ROUTE}/{job}", headers=auth)

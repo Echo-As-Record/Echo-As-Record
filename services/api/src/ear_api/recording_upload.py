@@ -152,10 +152,7 @@ def recording_list(intake: RecordingIntake, *, enabled: bool) -> dict[str, objec
         items = intake.recent_receipts()
     except IntakeStorageError:
         raise GatewayError(503, "recording_intake_unavailable") from None
-    # An armed cutover is necessary but not sufficient: the API has no verified
-    # worker readiness signal. Persisted jobs or the presence of a lock file do
-    # not prove a worker is available, and this GET never starts or probes one.
-    return {"items": items, "enabled": enabled, "processing": False}
+    return {"items": items, "enabled": enabled, "processing": enabled and intake.processing_ready()}
 
 
 def recording_status(intake: RecordingIntake, job_id: str) -> dict[str, object]:

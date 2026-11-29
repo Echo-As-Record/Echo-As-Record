@@ -1,7 +1,7 @@
 ---
 audience: ai
 doc-type: reference
-based-on: d868bad；本地原生录音接入、故障恢复与结束时间去重修复
+based-on: d868bad；本地原生录音接入、故障恢复与结束时间去重修复；native_worker_cli.py 的专用发布入口
 ---
 
 # 原生录音接入：本地 spool 与 worker
@@ -34,7 +34,7 @@ based-on: d868bad；本地原生录音接入、故障恢复与结束时间去重
 
 ## 已打包的 Linux 启动入口
 
-可信本地运维人员须先对已存在的私有 spool 执行一次显式切换。此命令不运行识别、不连接①；它按接收顺序永久排除既有作业。重复上传或重复执行切换命令不会移动切换点。未设置切换点时，worker 启动返回 `cutover_required`（退出码 1），不会自动设置。
+`ear-native-worker` 是规范入口；`python tools/ear_recording_preprocess.py` 使用同一个实现、参数和退出码，不能另选身份或处理模式。可信本地运维人员须先对已存在的私有 spool 执行一次显式切换。此命令不运行识别、不连接①；它按接收顺序永久排除既有作业。重复上传或重复执行切换命令不会移动切换点。未设置切换点时，worker 启动返回 `cutover_required`（退出码 1），不会自动设置。
 
 ```sh
 uv run ear-native-worker --arm-new-uploads /absolute/spool
@@ -42,9 +42,9 @@ uv run ear-native-worker --config /absolute/private/worker.json --once
 uv run ear-native-worker --config /absolute/private/worker.json --watch
 ```
 
-默认等同 `--once`：最多认领一个就绪作业，既不扫描原目录也不等待。仅显式 `--watch` 常驻；持有同一 spool 的独占 worker 锁，每轮至多认领 16 个作业、轮间等待 1 秒。SIGTERM/SIGINT 不打断当前作业、不会再主动认领下一条；空闲时最多等待本轮休眠。watch 遇到启动鉴权、本地队列等进程级故障即退出，不在进程内无限重连；交由运维监督。退出码 0 的 `processed` 只表示处理过一个 claim，**不是**入库成功回执；`idle` 表示无就绪作业，`stopped` 表示接到停机请求。退出码 1 是 worker 忙或进程级故障，2 是参数或配置无效。查上传状态 API 或私有 spool 回执确认结果；worker 日志不含 job ID、私有路径、令牌或模型内容。
+默认等同 `--once`：最多认领一个就绪作业，既不扫描原目录也不等待。仅显式 `--watch` 常驻；持有同一 spool 的独占 worker 锁，每轮至多认领 16 个作业、轮间等待 1 秒。SIGTERM/SIGINT 不打断当前作业、不会再主动认领下一条；空闲时最多等待本轮休眠。watch 遇到启动鉴权、本地队列等进程级故障即退出，不在进程内无限重连；交由运维监督。退出码 0 的 `processed` 只表示处理过一个 claim，**不是**入库成功回执；`idle` 表示无就绪作业，`stopped` 表示接到停机请求。退出码 1 是未切换、worker 忙或进程级故障，2 是参数或配置无效。查上传状态 API 或私有 spool 回执确认结果；worker 日志不含 job ID、私有路径、令牌或模型内容。
 
-在仓库外以 `umask 077` 创建 JSON。要求绝对路径、普通文件、仅一个硬链接、运行 UID 拥有且权限恰为 `0600`；不跟随配置文件或目录软链接。只接受下表字段，均必填，不从环境变量补全，不接受 HTTP 客户端设置命令、路径、模型、profile 或目标 URL。
+在仓库外以 `umask 077` 创建 JSON。要求绝对路径、普通文件、仅一个硬链接、运行 UID 拥有且权限恰为 `0600`；不跟随配置文件或目录软链接。下表字段均必填；额外只接受[实现说明](recording-preprocess.md#first-use-and-operation)中的 `module_state_dir` 和 `offline_sockets`。不从环境变量补全，不接受 HTTP 客户端设置命令、路径、模型、profile 或目标 URL。
 
 | 字段 | 值 |
 | --- | --- |
@@ -55,7 +55,7 @@ uv run ear-native-worker --config /absolute/private/worker.json --watch
 | `launcher_argv` | 可信本机一次性识别启动器及固定参数；首项为绝对可执行文件路径，不放令牌、采集路径或采集时间，不手工指定 `--started-at`/`--ended-at` |
 | `ffmpeg_path` / `ffprobe_path` | 可信本机绝对可执行文件路径；M4A 需要支持 `fd:` 的版本 |
 | `storage_url` | 固定①根地址；HTTPS 或字面回环 IP 的 HTTP，无路径前缀、查询参数、认证信息；禁用代理、重定向和重试 |
-| `storage_token` | ①单独签发给此 worker 的 `adapter` 身份令牌，非旧服务、API 用户或模型令牌；启动时经①验证模块 |
+| `storage_token` | ①单独签发的[录音专用发布凭据](../../storage/ai-docs/interface.md#dedicated-recordingintake-publisher-opt-in)；领任务前通过专用身份检查，不回退到通用 adapter 身份 |
 
 运行期间不得替换 spool 或程序资产。不要把同一 spool 改指其他①实例、身份、profile 或模型后直接重启：待处理/已准备批次的解释可能改变；配置升级和旧 spool 迁移需单独核对，worker 不会重跑已完成或 `blocked` 作业。FFmpeg、ffprobe 和启动器均由运维预置；必须另外实施无网络和本地服务访问、最小权限、只读资产、无凭据、资源限制和进程树清理。worker 本身仅通过官方存储 SDK 访问①；没有旧 Ear、远程识别或回退路径。默认总识别期限 7200 秒、单次启动器 245 秒、探测加解码 60 秒；SDK 默认 HTTP 超时 35 秒（各 I/O 阶段，非总墙钟期限）。为优雅退出预留正在执行作业的时间；若监督器必须强制终止，spool 仍按上面的 `processing` / `committing` 规则恢复。系统 I/O 卡住或进程逃离组的硬上限由运维限制。
 

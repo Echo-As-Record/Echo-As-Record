@@ -37,7 +37,8 @@ pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux native wo
 _START = "2026-01-01T23:59:58.500000Z"
 _WEB_END = "2026-01-02T00:00:00.500438Z"  # 32007 frames, using round-to-even micros.
 _ORIGIN = "http://testserver"
-_ADAPTER = "w" * 43
+_PUBLISHER = "w" * 43
+_GENERIC_ADAPTER = "a" * 43
 _API_STORAGE = "s" * 43
 _WEB = "u" * 43
 _WEB_AUTH = {"Authorization": "Bearer " + _WEB}
@@ -45,6 +46,7 @@ _INGEST = "synthetic-phone-ingest"
 _PHONE_DEVICE = "synthetic-earrecorder-e2e"
 _PROFILE = "ear-native/0.1.0+synthetic-worker-test"
 _ROUTE = "/v1/recording-uploads"
+_COMPAT_CLI = Path(__file__).resolve().parents[2] / "tools" / "ear_recording_preprocess.py"
 
 _RECOGNIZER = r"""
 import io, json, sys, wave
@@ -98,12 +100,16 @@ def config(tmp_path: Path) -> tuple[Path, dict[str, object]]:
         "ffmpeg_path": sys.executable,
         "ffprobe_path": sys.executable,  # never used for WAV
         "storage_url": "http://127.0.0.1:1",
-        "storage_token": _ADAPTER,
+        "storage_token": _PUBLISHER,
     }
 
 
 def _cli() -> Path:
     return Path(sys.executable).with_name("ear-native-worker")
+
+
+def _command(script_alias: bool) -> list[Path]:
+    return [Path(sys.executable), _COMPAT_CLI] if script_alias else [_cli()]
 
 
 class _StorageWire:
@@ -121,15 +127,21 @@ class _StorageWire:
         @self.app.get("/v1/identity")
         def identity(req: Request):
             match req.headers.get("authorization"):
-                case v if v == "Bearer " + _ADAPTER:
+                case v if v == "Bearer " + _GENERIC_ADAPTER:
                     return {"codec": 1, "module": "adapter"}
                 case v if v == "Bearer " + _API_STORAGE:
                     return {"codec": 1, "module": "api"}
             return Response(status_code=401)
 
+        @self.app.get("/v1/recording-publish/identity")
+        def recording_publish_identity(req: Request):
+            if req.headers.get("authorization") != "Bearer " + _PUBLISHER:
+                return Response(status_code=403)
+            return {"codec": 1, "scope": "recording_publish"}
+
         @self.app.post("/v1/batches")
         async def write(req: Request):
-            assert req.headers["authorization"] == "Bearer " + _ADAPTER
+            assert req.headers["authorization"] == "Bearer " + _PUBLISHER
             value = await req.json()
             job = value.pop("request_id")
             state = intake.get(job)
@@ -190,9 +202,12 @@ def _worker_env(path: Path) -> dict[str, str]:
     }
 
 
-def _once(path: Path, *flags: str) -> str:
+def _once(path: Path, *flags: str, script_alias: bool = False) -> str:
     completed = subprocess.run(
-        [_cli(), "--config", path, *flags], capture_output=True, timeout=12, env=_worker_env(path)
+        [*_command(script_alias), "--config", path, *flags],
+        capture_output=True,
+        timeout=12,
+        env=_worker_env(path),
     )
     assert completed.returncode == 0 and not completed.stderr, completed
     return json.loads(completed.stdout)["status"]
@@ -316,7 +331,8 @@ def test_packaged_worker_once_watch_and_authoritative_reads(config, tmp_path, mo
     assert not list((tmp_path / "scratch").iterdir())
 
 
-def test_committed_but_no_receipt_is_not_replayed(config, tmp_path):
+@pytest.mark.parametrize("script_alias", [False, True], ids=["packaged", "script-alias"])
+def test_committed_but_no_receipt_is_not_replayed(config, tmp_path, script_alias):
     path, value = config
     intake = RecordingIntake(tmp_path / "spool")
     intake.arm_new_uploads()
@@ -332,7 +348,7 @@ def test_committed_but_no_receipt_is_not_replayed(config, tmp_path):
     with _serve(wire.app) as url:
         value["storage_url"] = url
         path.write_text(json.dumps(value))
-        assert _once(path) == "processed"
+        assert _once(path, script_alias=script_alias) == "processed"
         assert intake.get(job.id) == {
             "id": job.id,
             "state": "blocked",
@@ -342,6 +358,34 @@ def test_committed_but_no_receipt_is_not_replayed(config, tmp_path):
         assert _once(path) == "idle"
     assert wire.requests == [job.id]
     assert (tmp_path / "calls").read_text() == "32000\n"
+
+
+@pytest.mark.parametrize("script_alias", [False, True], ids=["packaged", "script-alias"])
+@pytest.mark.parametrize("mode", ["--once", "--watch"])
+def test_generic_adapter_cannot_claim_from_armed_spool(config, tmp_path, script_alias, mode):
+    path, value = config
+    intake = RecordingIntake(tmp_path / "spool")
+    intake.arm_new_uploads()
+    job = intake.accept(
+        io.BytesIO(_wav(32000)),
+        source="web",
+        source_id=None,
+        started_at=_START,
+        media_type="audio/wav",
+    )
+    wire = _StorageWire(intake)
+    with _serve(wire.app) as url:
+        path.write_text(json.dumps(value | {"storage_url": url, "storage_token": _GENERIC_ADAPTER}))
+        result = subprocess.run(
+            [*_command(script_alias), "--config", path, mode],
+            capture_output=True,
+            timeout=12,
+            env=_worker_env(path),
+        )
+    assert result.returncode == 1 and not result.stderr
+    assert json.loads(result.stdout)["status"] == "worker_unavailable"
+    assert intake.get(job.id) == {"id": job.id, "state": "queued", "error": None, "attempts": 0}
+    assert not wire.requests and not intake.processing_ready() and not (tmp_path / "calls").exists()
 
 
 def test_cutover_requires_explicit_arm_before_transport(config, tmp_path, monkeypatch, capsys):
@@ -390,7 +434,7 @@ def test_rejects_bad_settings_without_printing_private_config(config, field, val
     path.write_text(json.dumps(settings))
     assert cli.main(["--config", str(path)]) == 2
     out = capsys.readouterr()
-    assert not out.err and str(path) not in out.out and _ADAPTER not in out.out
+    assert not out.err and str(path) not in out.out and _PUBLISHER not in out.out
     assert json.loads(out.out)["status"] == "invalid_config"
 
 

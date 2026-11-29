@@ -167,6 +167,7 @@ def main() -> None:
 
             from ear_storage.http import create_app_from_dsn
             from ear_storage.location_upload import LocationUploadPolicy
+            from ear_storage.recording_publish import RecordingPublishPolicy
             from ear_storage.relay import RelayConfig
             from ear_storage.source_evidence import SourceEvidencePolicy
 
@@ -188,6 +189,7 @@ def main() -> None:
                         relay_config=relay_config,
                         model_body_policy=model_body_policy_from_env(os.environ),
                         source_evidence_policy=SourceEvidencePolicy.from_env(os.environ),
+                        recording_publish_policy=RecordingPublishPolicy.from_env(os.environ),
                         location_upload_policy=LocationUploadPolicy(
                             os.environ.get("EAR_LOCATION_UPLOAD_PRINCIPAL_ID") or None
                         ),

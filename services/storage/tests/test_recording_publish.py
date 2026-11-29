@@ -1,0 +1,471 @@
+"""Recording intake's dedicated token is an atomic publish capability, not an adapter role."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from datetime import datetime, timedelta
+from io import BytesIO
+from typing import Any, cast
+
+import pytest
+from ear_adapter.config import AdapterConfig
+from ear_adapter.convert import AmbientEvent, SpeakerResult
+from ear_adapter.ear_api import AudioChunk, Embedding, SpeechSegment
+from ear_adapter.native_pipeline import ASRResult
+from ear_adapter.recording_intake import RecordingJob
+from ear_adapter.recording_worker import NativeRecordingPreparation
+from ear_contracts import Source, new_id
+from ear_contracts.native_audio import NATIVE_ADAPTER_VERSION, deterministic_id
+from ear_storage import AuthOperator, PostgresStorage, StorageService, bootstrap, migrate
+from ear_storage.auth import Principal
+from ear_storage.core_deployment import core_mvp_registry
+from ear_storage.http import create_app_from_dsn
+from ear_storage.recording_publish import RecordingPublishPolicy
+from ear_storage.relay import RelayConfig
+from ear_storage.schema import connection
+from ear_storage_client import (
+    AppendRaw,
+    AssertTypeRevision,
+    Context,
+    MarkProcessed,
+    PermissionDenied,
+    Query,
+)
+from ear_storage_client.consumer_wire import RegisterConsumer
+from ear_storage_client.remote import RemoteStorageClient
+from ear_storage_client.testing import make_raw
+from ear_storage_client.wire import decode_request, encode_request
+from fastapi.testclient import TestClient
+from psycopg import sql
+
+from .test_http import TestTransport
+
+BASE = NATIVE_ADAPTER_VERSION
+PROFILE = "synthetic-1"
+VERSION = f"{BASE}+{PROFILE}"
+START = "2026-01-01T00:00:00Z"
+
+
+class Provider:
+    def __init__(self, *, silence: bool = False):
+        self.silence = silence
+
+    def asr(self, audio, capture):
+        if self.silence:
+            return ASRResult("complete")
+        start = datetime.fromisoformat(START) + timedelta(seconds=1)
+        end = start + timedelta(seconds=1)
+        return ASRResult(
+            "complete",
+            (
+                AudioChunk(
+                    audio_chunk_id="chunk", started_at=start, ended_at=end, model_version="x"
+                ),
+            ),
+            (
+                SpeechSegment(
+                    speech_segment_id="segment",
+                    audio_chunk_id="chunk",
+                    started_at=start,
+                    ended_at=end,
+                    original_text="synthetic sentence",
+                    diarization_scope_id="scope",
+                    local_speaker_id="s1",
+                    overlap=False,
+                    model_version="x",
+                ),
+            ),
+        )
+
+    def speakers(self, audio, capture, asr):
+        return (
+            SpeakerResult(
+                "resolution",
+                "scope",
+                "s1",
+                ("segment",),
+                Embedding(model_version="y", shape=(2,), dtype="float32", values=[1.0, 0.0]),
+            ),
+        )
+
+    def ambient(self, audio, capture):
+        if self.silence:
+            return ()
+        return (AmbientEvent("event", capture.started_at, capture.ended_at, "bird", "demo", "z"),)
+
+
+def packet(*, version=VERSION, silence=False, media_type="audio/wav"):
+    capture = new_id()
+    sha = "a" * 64
+    suffix = ".wav" if media_type == "audio/wav" else ".m4a"
+    job = RecordingJob(
+        capture, START, None, media_type, f"blobs/{sha}{suffix}", sha, 32044, 1, object()
+    )
+    prepare = NativeRecordingPreparation(
+        Provider(silence=silence),
+        AdapterConfig(channel="recording_intake", adapter_version=version),
+        duration=lambda *_: timedelta(seconds=3),
+    )
+    ops, context = decode_request(cast(str, prepare(job, BytesIO())["native_batch"]))
+    return capture, tuple(cast(AppendRaw, op) for op in ops), context
+
+
+def payload(op, **change):
+    return AppendRaw(op.record.model_copy(update={"payload": {**op.record.payload, **change}}))
+
+
+def raw_change(op, **change):
+    return AppendRaw(op.record.model_copy(update=change))
+
+
+@pytest.fixture
+def principal():
+    return Principal(new_id(), "adapter", frozenset(), frozenset())
+
+
+def test_config_and_silent_or_full_native_packet(principal):
+    policy = RecordingPublishPolicy.from_env({"EAR_RECORDING_PUBLISH_PRINCIPAL_ID": principal.id})
+    assert not RecordingPublishPolicy.from_env({}).scoped(principal)
+    capture, ops, ctx = packet(version=BASE, silence=True, media_type="audio/mp4")
+    assert len(ops) == 1
+    policy.authorize_batch(principal, ops, ctx, capture)
+    capture, ops, ctx = packet()
+    with pytest.raises(PermissionDenied):
+        policy.authorize_batch(principal, ops, ctx, capture)
+    profile = RecordingPublishPolicy.from_env(
+        {
+            "EAR_RECORDING_PUBLISH_PRINCIPAL_ID": principal.id,
+            "EAR_RECORDING_PUBLISH_PROFILE": PROFILE,
+        }
+    )
+    profile.authorize_batch(principal, ops, ctx, capture)
+    profile.authorize_batch(principal, ops[::-1], ctx, capture)
+    for env in (
+        {"EAR_RECORDING_PUBLISH_PRINCIPAL_ID": "not-an-id"},
+        {"EAR_RECORDING_PUBLISH_PROFILE": PROFILE},
+        {"EAR_RECORDING_PUBLISH_PRINCIPAL_ID": principal.id, "EAR_RECORDING_PUBLISH_PROFILE": "+x"},
+    ):
+        with pytest.raises(ValueError):
+            RecordingPublishPolicy.from_env(env)
+    for other in (
+        replace(principal, id=new_id()),
+        replace(principal, module="api"),
+        replace(principal, admin=True),
+        replace(principal, read_types=frozenset({"audio_ref"})),
+        replace(principal, subscribe_types=frozenset({"audio_ref"})),
+    ):
+        with pytest.raises(PermissionDenied):
+            profile.authorize_batch(other, ops, ctx, capture)
+
+
+def test_scope_rejects_every_foreign_operation_source_and_relationship(principal):
+    capture, ops, ctx = packet()
+    other, other_ops, _ = packet()
+    audio, speaker, voice, transcript, ambient = ops
+    assert [op.record.data_type for op in ops] == [
+        "audio_ref",
+        "local_speaker",
+        "voiceprint",
+        "transcript_segment",
+        "ambient_sound",
+    ]
+    policy = RecordingPublishPolicy(principal.id, PROFILE)
+    outside = dict(event_end=audio.record.event_end + timedelta(seconds=1))
+    duplicate_key = raw_change(
+        ambient,
+        event_start=ambient.record.event_start + timedelta(milliseconds=5),
+        id=deterministic_id(
+            ambient.record.event_start + timedelta(milliseconds=5),
+            "ambient_sound",
+            VERSION,
+            ambient.record.dedup_key,
+        ),
+    )
+    foreign_device = Source(channel="recording_intake", device="phone", user="default")
+    foreign_channel = Source(channel="octopus", device="recording_intake", user="default")
+    foreign_user = Source(channel="recording_intake", device="recording_intake", user="other")
+    cases = {
+        "empty": (),
+        "no-audio": ops[1:],
+        "two-audio": (*ops, other_ops[0]),
+        "duplicate-id": (*ops, ambient),
+        "duplicate-key": (*ops, duplicate_key),
+        "gps": (*ops, raw_change(ambient, data_type="gps_point", id=new_id())),
+        "phone": (*ops, raw_change(ambient, data_type="phone_info", id=new_id())),
+        "mark-processed": (*ops, MarkProcessed("adapter.recording", new_id())),
+        "assert-type": (*ops, AssertTypeRevision("audio_ref", 0)),
+        "foreign-device": (raw_change(audio, source=foreign_device), *ops[1:]),
+        "foreign-channel": (*ops[:-1], raw_change(ambient, source=foreign_channel)),
+        "foreign-user": (*ops[:-1], raw_change(ambient, source=foreign_user)),
+        "wrong-profile": (*ops[:-1], raw_change(ambient, adapter_version=BASE)),
+        "outside-time": (*ops[:-1], raw_change(ambient, **outside)),
+        "foreign-audio": (*ops[:-1], payload(ambient, audio_ref_id=other_ops[0].record.id)),
+        "detached-transcript": (audio, transcript),
+        "orphan-speaker": (audio, speaker),
+        "missing-voice": (audio, speaker, transcript),
+        "unrelated-voice": (audio, speaker, voice, payload(transcript, voiceprint_id=None)),
+        "foreign-transcript": (
+            audio,
+            speaker,
+            payload(voice, transcript_segment_ids=[other_ops[3].record.id]),
+            transcript,
+        ),
+        "malformed-vector": (audio, speaker, payload(voice, embedding={}), transcript),
+        "malformed-transcript": (audio, speaker, voice, payload(transcript, overlap=1)),
+        "foreign-key": (*ops[:-1], raw_change(ambient, dedup_key="different")),
+        "foreign-id": (*ops[:-1], raw_change(ambient, id=new_id())),
+        "foreign-path": (
+            payload(audio, file_ref={**audio.record.payload["file_ref"], "path": "../secret.wav"}),
+        ),
+        "injected-payload-key": (*ops[:-1], payload(ambient, gps={"latitude": 1})),
+        "forged-upstream": (
+            payload(audio, upstream={**audio.record.payload["upstream"], "group_id": other}),
+        ),
+    }
+    for case, batch in cases.items():
+        try:
+            policy.authorize_batch(principal, batch, ctx, capture)
+        except PermissionDenied as exc:
+            assert str(exc) == "access denied"
+        else:
+            pytest.fail(f"out-of-scope batch accepted: {case}")
+    with pytest.raises(PermissionDenied):
+        policy.authorize_batch(principal, ops, ctx, other)
+    with pytest.raises(PermissionDenied):
+        policy.authorize_batch(principal, ops, Context.feedback(other), capture)
+
+
+@pytest.fixture
+def deployment(pg_dsn):
+    migrate(pg_dsn)
+    bootstrap(pg_dsn, core_mvp_registry())
+    operator = AuthOperator(pg_dsn)
+    publisher = operator.issue_principal("adapter")
+    legacy = operator.issue_principal("adapter", read_types={"gps_point"})
+    return operator, publisher, legacy, RecordingPublishPolicy(publisher.principal_id, PROFILE)
+
+
+def envelope(capture, ops, ctx):
+    return {**json.loads(encode_request(ops, ctx)), "request_id": capture}
+
+
+def headers(issued):
+    return {"Authorization": "Bearer " + issued.token, "Content-Type": "application/json"}
+
+
+@pytest.mark.postgres
+def test_pg_replay_is_atomic_and_rechecks_live_grants_rotation_and_revocation(pg_dsn, deployment):
+    operator, publisher, legacy, policy = deployment
+    capture, ops, ctx = packet()
+    gps = AppendRaw(make_raw("gps_point", {"latitude": 1, "longitude": 2}, start=START))
+    store = PostgresStorage(pg_dsn).client("adapter")
+    app = create_app_from_dsn(pg_dsn, recording_publish_policy=policy)
+    with (
+        TestClient(app) as http,
+        RemoteStorageClient(
+            publisher.token, "http://localhost", transport=TestTransport(http)
+        ) as remote,
+    ):
+        remote.verify_recording_publish_identity()
+        with pytest.raises(PermissionDenied):
+            _ = remote.module  # Used by the model gateway to establish a generic claim.
+        assert (
+            http.post(
+                "/v1/batches", json=envelope(capture, (*ops, gps), ctx), headers=headers(publisher)
+            ).status_code
+            == 403
+        )
+        assert store.count(Query("audio_ref")) == store.count(Query("gps_point")) == 0
+        with connection(pg_dsn) as conn:
+            assert conn.execute("SELECT count(*) FROM storage.idempotency").fetchone() == (0,)
+            assert conn.execute("SELECT count(*) FROM storage.outbox").fetchone() == (0,)
+        first = remote.write(ops, ctx, request_id=capture)
+        first.check()
+        assert [r.outcome for r in first.results] == ["written"] * len(ops)
+        assert remote.write(ops, ctx, request_id=capture) == first
+        assert all(store.count(Query(op.record.data_type)) == 1 for op in ops)
+        with connection(pg_dsn) as conn:
+            assert conn.execute("SELECT count(*) FROM storage.outbox").fetchone() == (len(ops),)
+        # Same receipt key does not bypass the scope check (403, not the normal
+        # changed-fingerprint 422); a different but in-scope body does hit replay.
+        assert (
+            http.post(
+                "/v1/batches", json=envelope(capture, (*ops, gps), ctx), headers=headers(publisher)
+            ).status_code
+            == 403
+        )
+        changed = (*ops[:3], payload(ops[3], text="another synthetic sentence"), ops[4])
+        assert (
+            http.post(
+                "/v1/batches", json=envelope(capture, changed, ctx), headers=headers(publisher)
+            ).status_code
+            == 422
+        )
+        operator.set_grants(
+            publisher.principal_id, read_types={"gps_point"}, subscribe_types={"gps_point"}
+        )
+        assert (
+            http.post(
+                "/v1/batches", json=envelope(capture, ops, ctx), headers=headers(publisher)
+            ).status_code
+            == 403
+        )
+        operator.set_grants(publisher.principal_id)
+        rotated = operator.rotate(publisher.principal_id)
+        assert (
+            http.post(
+                "/v1/batches", json=envelope(capture, ops, ctx), headers=headers(publisher)
+            ).status_code
+            == 401
+        )
+        assert (
+            http.post(
+                "/v1/batches", json=envelope(capture, ops, ctx), headers=headers(rotated)
+            ).status_code
+            == 200
+        )
+        operator.revoke(rotated.principal_id)
+        assert (
+            http.post(
+                "/v1/batches", json=envelope(capture, ops, ctx), headers=headers(rotated)
+            ).status_code
+            == 401
+        )
+        original = http.post(
+            "/v1/batches", json=envelope(new_id(), (gps,), ctx), headers=headers(legacy)
+        )
+        assert original.status_code == 200 and store.count(Query("gps_point")) == 1
+
+
+@pytest.mark.postgres
+def test_pg_foreign_dedup_alias_cannot_leave_a_partial_batch(pg_dsn, deployment):
+    _operator, publisher, legacy, policy = deployment
+    capture, ops, ctx = packet()
+    # Seed one conflicting key through the unscoped legacy owner; no checked
+    # publication may re-use that row, even if the row would deduplicate silently.
+    store = PostgresStorage(pg_dsn).client("adapter")
+    service = StorageService(pg_dsn, recording_publish_policy=policy)
+    alias = raw_change(
+        ops[-1], id=new_id(), source=Source(channel="octopus", device="demo", user="default")
+    )
+    service.client(legacy.token).write((alias,), ctx).check()
+    with pytest.raises(PermissionDenied):
+        service.client(publisher.token).write(ops, ctx, request_id=capture)
+    assert store.count(Query("audio_ref")) == store.count(Query("transcript_segment")) == 0
+    assert store.count(Query("ambient_sound")) == 1
+    with connection(pg_dsn) as conn:
+        assert conn.execute("SELECT count(*) FROM storage.outbox").fetchone() == (1,)
+        assert conn.execute("SELECT count(*) FROM storage.idempotency").fetchone() == (1,)
+
+
+@pytest.mark.postgres
+def test_pg_all_other_capability_routes_deny_publisher(pg_dsn, deployment):
+    operator, publisher, legacy, policy = deployment
+    # No broker connections are needed: the separate consumer gate must deny first.
+    relay = RelayConfig(("nats://127.0.0.1:1",))
+    app = create_app_from_dsn(pg_dsn, recording_publish_policy=policy, relay_config=relay)
+    headers_ = headers(publisher)
+    id_ = new_id()
+    consumer = {"codec": 1, "consumer": "adapter.recording"}
+    routes: list[tuple[str, str, Any]] = [
+        ("GET", "/v1/identity", None),
+        ("GET", "/v1/registry", None),
+        ("POST", "/v1/read", {"codec": 1, "method": "get", "args": {"id": id_}}),
+        (
+            "POST",
+            "/v1/read",
+            {
+                "codec": 1,
+                "method": "is_processed",
+                "args": {"consumer": "adapter.recording", "event_id": id_},
+            },
+        ),
+        ("POST", "/v1/snapshots", {"codec": 1}),
+        ("DELETE", f"/v1/snapshots/{id_}", None),
+        ("POST", "/v1/location-intake", {}),
+        ("GET", "/v1/location-intake", None),
+        ("GET", f"/v1/location-intake/{id_}", None),
+        ("POST", "/v1/source-evidence", {}),
+        (
+            "POST",
+            "/v1/coverage/week",
+            {"days": [{"start": START, "end": "2026-01-02T00:00:00Z"}], "include_chat": False},
+        ),
+        ("GET", "/v1/scheduler/state", None),
+        ("POST", "/v1/llm/call-id-check", {"call_id": id_}),
+        (
+            "POST",
+            "/v1/llm/preflight",
+            {
+                "caller_module": "adapter",
+                "request_event_id": id_,
+                "root_feedback_id": "system",
+                "depth": 0,
+                "started_at": START,
+            },
+        ),
+        ("GET", "/v1/management/plugins", None),
+        (
+            "POST",
+            "/v1/management/requests",
+            {"request_id": id_, "module": "adapter", "action": "status"},
+        ),
+        ("POST", f"/v1/management/credentials/{id_}/claim", {}),
+        ("GET", f"/v1/history/jobs/{id_}", None),
+        ("POST", f"/v1/history/jobs/{id_}/claim", {}),
+        (
+            "POST",
+            f"/v1/history/jobs/{id_}/commit",
+            {
+                "claim_token": "a" * 43,
+                "fence": 1,
+                "request_id": id_,
+                "outcome": "completed",
+                "batch": json.loads(encode_request([], Context.system())),
+            },
+        ),
+        ("POST", f"/v1/history/jobs/{id_}/requests", {"item_id": id_, "request_event_id": id_}),
+        ("POST", f"/v1/history/jobs/{id_}/assignments/claim", {"consumer": consumer["consumer"]}),
+        ("POST", "/v1/history/reevaluations/list", {}),
+        *(
+            ("POST", f"/v1/consumers/{method}", consumer)
+            for method in ("register", "fetch", "deadletters")
+        ),
+        *(
+            ("POST", f"/v1/consumers/{method}", {**consumer, "delivery_token": "a" * 43})
+            for method in ("ack", "nack")
+        ),
+        ("POST", "/v1/consumers/replay", {**consumer, "delivery_id": id_}),
+    ]
+    with TestClient(app) as http:
+        dedicated = "/v1/recording-publish/identity"
+        assert http.get(dedicated, headers=headers_).json() == {
+            "codec": 1,
+            "scope": "recording_publish",
+        }
+        assert http.get(dedicated, headers=headers(legacy)).status_code == 403
+        assert http.get("/v1/identity", headers=headers(legacy)).json() == {
+            "codec": 1,
+            "module": "adapter",
+        }
+        for method, path, body in routes:
+            response = http.request(method, path, headers=headers_, json=body)
+            assert response.status_code == 403, (method, path, response.text)
+        operator.set_grants(
+            publisher.principal_id, read_types={"audio_ref"}, subscribe_types={"audio_ref"}
+        )
+        assert (
+            http.post("/v1/consumers/register", headers=headers_, json=consumer).status_code == 403
+        )
+    consumers = StorageService(
+        pg_dsn, recording_publish_policy=policy, relay_config=relay
+    ).consumers
+    assert consumers is not None
+    with pytest.raises(PermissionDenied):
+        consumers.register(publisher.token, RegisterConsumer(consumer="adapter.recording"))
+    with connection(pg_dsn) as conn:
+        for table in ("consumers", "snapshot_leases", "idempotency", "outbox"):
+            assert conn.execute(
+                sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier("storage", table))
+            ).fetchone() == (0,)

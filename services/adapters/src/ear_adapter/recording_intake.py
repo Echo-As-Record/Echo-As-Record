@@ -35,6 +35,8 @@ _BLOCK = 128 << 10
 _MAX_ATTEMPTS = 3
 _DB = "intake.sqlite3"
 _LOCK = "worker.lock"
+_READY = "worker.ready"
+_READY_NEXT = ".worker.ready.next"
 _BLOBS = "blobs"
 _READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 _AUDIO = {"audio/wav": ".wav", "audio/mp4": ".m4a"}
@@ -559,6 +561,26 @@ class RecordingIntake:
             )
             return [dict(row) for row in rows]
 
+    def processing_ready(self) -> bool:
+        """Read-only snapshot of a live worker's readiness lease, not a health check."""
+        try:
+            with _parent(self.root, ()) as (root, _):
+                _private_directory(root)
+                with os.fdopen(_open_file(root, _READY, 0o600), "rb") as marker:
+                    if os.fstat(marker.fileno()).st_size != 0:
+                        return False
+                    try:
+                        fcntl.flock(marker, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        with os.fdopen(_open_file(root, _LOCK, 0o600), "rb") as lock:
+                            try:
+                                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                            except BlockingIOError:
+                                return True
+        except (OSError, ChannelInputError, IntakeStorageError):
+            pass
+        return False
+
     def arm_new_uploads(self) -> None:
         """Trusted operator only: permanently exclude jobs already accepted in this spool.
 
@@ -618,12 +640,15 @@ class RecordingIntake:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
                     raise WorkerBusy("recording spool already has a worker") from None
-                worker = RecordingWorker(self)
+                worker = RecordingWorker(self, lock_root=root)
                 worker._recover()
                 try:
                     yield worker
                 finally:
                     worker._active = False
+                    # Even a misnested readiness context cannot outlive this lock.
+                    if worker._withdraw_ready is not None:
+                        worker._withdraw_ready()
             finally:
                 os.close(fd)
 
@@ -660,11 +685,48 @@ type _Finish = Literal["succeeded", "failed", "retry", "blocked"]
 class RecordingWorker:
     """Create with RecordingIntake.worker(); serialize calls in one worker loop."""
 
-    def __init__(self, intake: RecordingIntake) -> None:
+    def __init__(self, intake: RecordingIntake, *, lock_root: int | None = None) -> None:
         self._intake = intake
         self._skip_through = intake._cutover()
         self._lease = object()
         self._active = True
+        self._lock_root = lock_root
+        self._withdraw_ready: Callable[[], None] | None = None
+
+    @contextmanager
+    def advertise_ready(self) -> Iterator[Callable[[], None]]:
+        """Trusted watch loop only, after its preflights; yield a stop/drain hook."""
+        self._require_active()
+        root = self._lock_root
+        if root is None or self._withdraw_ready is not None:
+            raise IntakeStorageError("recording worker readiness lease unavailable")
+        with _safe_io():
+            # Publish a fresh locked inode atomically. Readers only open the fixed
+            # name, so their shared probes never contend with a writer acquiring
+            # readiness. Stale files (even after SIGKILL or reboot) hold no lock.
+            with suppress(FileNotFoundError):
+                os.unlink(_READY_NEXT, dir_fd=root)
+            with os.fdopen(_create_file(root, _READY_NEXT), "wb") as marker:
+                try:
+                    fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    os.replace(_READY_NEXT, _READY, src_dir_fd=root, dst_dir_fd=root)
+                except BaseException:
+                    with suppress(FileNotFoundError):
+                        os.unlink(_READY_NEXT, dir_fd=root)
+                    raise
+
+                # Release-only and idempotent, including from the signal handler.
+                # The non-inheritable descriptor remains open until context exit.
+                def withdraw() -> None:
+                    with suppress(OSError):
+                        fcntl.flock(marker, fcntl.LOCK_UN)
+
+                self._withdraw_ready = withdraw
+                try:
+                    yield withdraw
+                finally:
+                    withdraw()
+                    self._withdraw_ready = None
 
     def _require_active(self) -> None:
         if not self._active:

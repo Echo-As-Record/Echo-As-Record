@@ -42,6 +42,7 @@ from ear_storage.consumer_broker import ConsumerUnavailable
 from ear_storage.consumers import ConsumerPolicy
 from ear_storage.health import HealthProbe
 from ear_storage.location_upload import LocationUploadConflict, LocationUploadPolicy
+from ear_storage.recording_publish import RecordingPublishPolicy
 from ear_storage.relay import RelayConfig
 from ear_storage.schema import ProjectionLimit, SchemaMismatch
 from ear_storage.service import StorageService
@@ -176,6 +177,12 @@ def create_app(
     def identity(request: Request):
         _token, _client, module = authenticated(request)
         return json_response({"codec": 1, "module": module})
+
+    @app.get("/v1/recording-publish/identity")
+    def recording_publish_identity(request: Request):
+        client = service.client(bearer_token(request))
+        client.require_recording_publish_identity()
+        return json_response({"codec": 1, "scope": "recording_publish"})
 
     @app.get("/v1/registry")
     def registry(request: Request):
@@ -336,7 +343,9 @@ def create_app(
 
     @app.post("/v1/batches")
     def batches(request: Request):
-        _token, client, _module = authenticated(request)
+        # The write method authenticates under the admission gate. Do not use
+        # the generic module identity, including for a scoped publish replay.
+        client = service.client(bearer_token(request))
         data = load_json(request.scope["ear.body"])
         check_keys(data, {"codec", "request_id", "context", "ops"})
         request_id = data.get("request_id")
@@ -431,6 +440,7 @@ def create_app_from_dsn(
     model_body_policy: ModelBodyPolicy | None = None,
     source_evidence_policy: SourceEvidencePolicy | None = None,
     location_upload_policy: LocationUploadPolicy | None = None,
+    recording_publish_policy: RecordingPublishPolicy | None = None,
     **kwargs: Any,
 ) -> FastAPI:
     """Deployment-only composition; never reads .env or exposes configuration."""
@@ -452,6 +462,7 @@ def create_app_from_dsn(
                         model_body_policy=model_body_policy,
                         source_evidence_policy=source_evidence_policy,
                         location_upload_policy=location_upload_policy,
+                        recording_publish_policy=recording_publish_policy,
                     )
             return getattr(self.instance, name)
 
