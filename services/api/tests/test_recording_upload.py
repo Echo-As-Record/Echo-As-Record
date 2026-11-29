@@ -7,6 +7,9 @@ import errno
 import gzip
 import io
 import json
+import select
+import subprocess
+import sys
 import tempfile
 import wave
 from collections.abc import Awaitable, Callable, Iterator
@@ -255,7 +258,20 @@ def test_page_assets_opt_in_and_ordinary_json_limit(api):
     assert client.get(PAGE + "recording-upload.css").status_code == 200
     assert client.get(PAGE + "app.js").status_code == 404
     assert client.get("/plugins/recording-upload.js").status_code == 404
-    assert 'href="/recording-upload/"' in client.get("/results/").text
+    app_assets = ("module-ui.js", "recording.js", "recording-view.css")
+    for asset in app_assets:
+        standalone = client.get(PAGE + asset)
+        assert standalone.status_code == 200
+        results_path = (
+            "/results/module-ui.js"
+            if asset == "module-ui.js"
+            else f"/results/module-assets/recording_upload/{asset}"
+        )
+        hosted = client.get(results_path)
+        assert hosted.status_code == 200 and standalone.content == hosted.content
+        assert client.post(PAGE + asset).status_code == 405
+    assert client.get(PAGE + "location-view.js").status_code == 404
+    assert 'src="/results/results-modules.js"' in client.get("/results/").text
     reply = client.post("/v1/feedback", headers=headers(), json={"large": "a" * 65536})
     assert reply.status_code == 413 and reply.json() == {"code": "body_too_large"}
     with TestClient(create_app(settings("http://upstream.invalid"))) as disabled:
@@ -559,3 +575,52 @@ def test_busy_and_disabled_uploads_do_not_read_body(tmp_path, monkeypatch):
     asyncio.run(scenario())
     assert wire.calls == 2
     assert not list((root / "blobs").iterdir())
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux recording worker")
+def test_live_readiness_and_crash_never_inferred_from_stale_marker(api):
+    client, _, root = api
+    intake = RecordingIntake(root)
+    intake.arm_new_uploads()
+    accepted = client.post(ROUTE, headers=UPLOAD, content=wav()).json()
+    child = """
+import signal
+import sys
+from pathlib import Path
+from ear_adapter.recording_intake import RecordingIntake
+
+with RecordingIntake(Path(sys.argv[1])).worker() as worker, worker.advertise_ready():
+    print('ready', flush=True)
+    signal.pause()
+"""
+
+    def snapshot():
+        return client.get(ROUTE, headers=headers()).json()
+
+    before = snapshot()
+    assert before == {
+        "enabled": True,
+        "processing": False,
+        "items": [{"id": accepted["id"], "state": "queued", "attempts": 0, "error": None}],
+    }
+    with subprocess.Popen(
+        [sys.executable, "-c", child, str(root)], stdout=subprocess.PIPE, text=True
+    ) as worker:
+        try:
+            assert worker.stdout is not None
+            assert select.select([worker.stdout], [], [], 5)[0]
+            assert worker.stdout.readline() == "ready\n"
+            assert snapshot() == {**before, "processing": True}
+            assert client.get(ROUTE).status_code == 401
+            assert client.get(ROUTE, headers=headers(admin=True)).status_code == 403
+        finally:
+            worker.kill()
+            worker.wait(timeout=5)
+    marker = root / "worker.ready"
+    assert marker.is_file() and snapshot() == before
+    with intake.worker():  # Having the singleton lock is not enough, even with a stale file.
+        assert snapshot() == before
+    marker.unlink()
+    marker.symlink_to(root / "worker.lock")
+    with intake.worker():
+        assert snapshot() == before

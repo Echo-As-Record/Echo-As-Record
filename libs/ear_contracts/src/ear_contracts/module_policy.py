@@ -8,7 +8,7 @@ import stat
 from pathlib import Path
 from typing import Literal
 
-PolicyId = Literal["results", "legacy_ear", "recording_upload", "location_upload"]
+PolicyId = Literal["legacy_ear", "recording_upload", "location_upload"]
 
 
 def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -20,6 +20,8 @@ def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 def policy_enabled(directory: Path, module: PolicyId) -> bool:
     """Read current policy or its historical default; raise on missing/unsafe state."""
+    if module not in ("legacy_ear", "recording_upload", "location_upload"):
+        raise ValueError("unknown module policy")
     if not directory.is_absolute() or ".." in directory.parts:
         raise ValueError("absolute module state directory required")
     p = directory / "module-center-state.json"
@@ -35,11 +37,14 @@ def policy_enabled(directory: Path, module: PolicyId) -> bool:
     if not isinstance(state, dict):
         raise ValueError("bad module state")
     version = state.get("version")
-    old_keys = {"version", "librechat", "results_enabled", "results_revision"}
     if type(version) is not int or version not in (1, 2, 3):
         raise ValueError("bad module state version")
     if version == 1:
-        if state.keys() != old_keys or type(state.get("results_enabled")) is not bool:
+        # Keep accepting v1 files: the retired results bit is only part of
+        # their historical shape, not an operative policy.
+        if state.keys() != {"version", "librechat", "results_enabled", "results_revision"} or (
+            type(state.get("results_enabled")) is not bool
+        ):
             raise ValueError("bad module state")
         if module in ("legacy_ear", "recording_upload"):
             return True

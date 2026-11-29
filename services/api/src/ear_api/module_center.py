@@ -11,11 +11,11 @@ from ear_contracts.module_policy import PolicyId, policy_enabled
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from ear_api.models import load_json_object
-from ear_api.module_manifests import BUILTIN_MANIFESTS
+from ear_api.module_manifests import InstalledCatalog, discover_installed_modules
 from ear_api.upstream import GatewayError
 
+# Only these prewired controls may be sent to the broker, regardless of the catalog.
 ModuleId = Literal["librechat", PolicyId]
-_LEGACY_IDS = BUILTIN_MANIFESTS.keys() - {"location_upload"}
 LIMIT = 4096
 TIMEOUT = 5.0
 
@@ -31,16 +31,14 @@ class ModuleControl(_Closed):
 
 class ModuleStatus(_Closed):
     id: ModuleId
-    category: Literal["preprocessing", "application"]
+    category: Literal["preprocessing"]
     enabled: bool
     revision: int = Field(ge=1, le=2**53 - 1)
     state: Literal["running", "stopped", "starting", "stopping", "failed", "unknown", "manual"]
     pending: bool
 
     @model_validator(mode="after")
-    def valid_category(self):
-        if (self.id == "results") != (self.category == "application"):
-            raise ValueError("wrong category")
+    def valid_admission_state(self):
         if self.id == "legacy_ear" and (
             self.pending or self.state != ("manual" if self.enabled else "stopped")
         ):
@@ -54,22 +52,37 @@ class ModuleStatus(_Closed):
         return self
 
 
-class ModuleList(_Closed):
-    modules: list[ModuleStatus] = Field(min_length=4, max_length=5)
+class RetiredResultsStatus(_Closed):
+    """Validate, then discard the row from an older host broker during upgrade."""
+
+    id: Literal["results"]
+    category: Literal["application"]
+    enabled: bool
+    revision: int = Field(ge=1, le=2**53 - 1)
+    state: Literal["running", "stopped"]
+    pending: Literal[False]
 
     @model_validator(mode="after")
-    def valid_ids(self):
-        ids = {item.id for item in self.modules}
-        if len(ids) != len(self.modules) or (
-            ids != BUILTIN_MANIFESTS.keys() and ids != _LEGACY_IDS
-        ):
-            raise ValueError("wrong modules")
+    def valid_state(self):
+        if self.state != ("running" if self.enabled else "stopped"):
+            raise ValueError("wrong retired results state")
+        return self
+
+
+class ModuleList(_Closed):
+    modules: list[ModuleStatus | RetiredResultsStatus] = Field(max_length=32)
+
+    @model_validator(mode="after")
+    def unique_ids(self):
+        if len({item.id for item in self.modules}) != len(self.modules):
+            raise ValueError("duplicate module status")
         return self
 
 
 class ModuleCenter:
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, *, catalog: InstalledCatalog | None = None) -> None:
         self.directory = directory
+        self.catalog = discover_installed_modules() if catalog is None else catalog
 
     def _request(self, payload: dict) -> dict:
         try:
@@ -97,25 +110,42 @@ class ModuleCenter:
     ) -> dict:
         try:
             result = ModuleList.model_validate(self._request({"op": "list"}))
-            observed = {item.id: item for item in result.modules}
-            if any(
-                item.category != BUILTIN_MANIFESTS[id].metadata.category
-                for id, item in observed.items()
-            ):
-                raise GatewayError(503, "module_center_unavailable")
-            return {
-                "modules": [
-                    {**observed[id].model_dump(), **manifest.presentation()}
-                    for id, manifest in BUILTIN_MANIFESTS.items()
-                    if id in observed
-                    and (recording_configured or id != "recording_upload")
-                    and (location_configured or id != "location_upload")
-                ]
-            }
         except ValidationError:
             raise GatewayError(503, "module_center_unavailable") from None
+        observed = {item.id: item for item in result.modules if isinstance(item, ModuleStatus)}
+        modules = []
+        for module_id, installed in self.catalog.items():
+            manifest = installed.manifest
+            category = manifest.metadata.category
+            status = observed.get(module_id)
+            if status is not None and status.category != category:
+                raise GatewayError(503, "module_center_unavailable")
+            if module_id == "recording_upload" and not recording_configured:
+                continue
+            # Older brokers have no GPS policy descriptor; keep hiding that entry.
+            if module_id == "location_upload" and (not location_configured or status is None):
+                continue
+            state = (
+                status.model_dump()
+                if status is not None
+                else {
+                    "id": module_id,
+                    "category": category,
+                    "enabled": None,
+                    "revision": None,
+                    "pending": False,
+                    "state": "unknown",
+                }
+            )
+            modules.append({**state, **manifest.presentation(), "manageable": status is not None})
+        return {"modules": modules}
 
     def set(self, module_id: ModuleId, desired: ModuleControl) -> dict:
+        installed = self.catalog.get(module_id)
+        if installed is None:
+            raise GatewayError(404, "not_found")
+        if installed.manifest.metadata.category != "preprocessing":
+            raise GatewayError(503, "module_center_unavailable")
         try:
             reply = self._request({"op": "set", "id": module_id, **desired.model_dump()})
             changed = ModuleStatus.model_validate(reply)

@@ -5,14 +5,14 @@ Run ``ear_module_broker.py --directory PATH serve``. The host creates PATH's par
 (owner-only 0700); the broker creates PATH (0711) if absent. ``check-enabled`` takes
 that same option and returns 0 only for valid, enabled LibreChat desired state.
 
-Public read shape in PATH/module-center-state.json (0644; no confidential data):
+Local read shape in PATH/module-center-state.json (0644; no confidential data):
     {"version":3,"results_enabled":true,"results_revision":1,
      "legacy_ear_enabled":true,"legacy_ear_revision":1,
      "recording_upload_enabled":true,"recording_upload_revision":1,
      "location_upload_enabled":false,"location_upload_revision":1,
      "librechat":{"enabled":true,"revision":1,"trigger":"idle"}}
-The top-level enabled flags are policy gates. Versions 1 and 2 default location
-upload to disabled at revision 1. Legacy version 1 also lacks
+The results fields are inert: keep them only for durable state compatibility.
+Versions 1 and 2 default location upload to disabled at revision 1. Legacy version 1 also lacks
 the legacy_ear and recording_upload fields; those policies default to enabled
 at revision 1. Reopen the file for each read; it is replaced atomically and
 must not be mounted by itself. Only LibreChat controls a host service. Socket
@@ -54,15 +54,10 @@ _FILE_FLAGS = os.O_NOFOLLOW | os.O_NONBLOCK
 
 RunState = Literal["running", "stopped", "starting", "stopping", "failed", "unknown", "manual"]
 Trigger = Literal["idle", "queued", "submitted"]
-PolicyId = Literal["results", "legacy_ear", "recording_upload", "location_upload"]
+PolicyId = Literal["legacy_ear", "recording_upload", "location_upload"]
 ModuleId = Literal["librechat", PolicyId]
-_POLICY_CATEGORIES: dict[PolicyId, Literal["application", "preprocessing"]] = {
-    "results": "application",
-    "legacy_ear": "preprocessing",
-    "recording_upload": "preprocessing",
-    "location_upload": "preprocessing",
-}
-_MODULE_IDS: tuple[ModuleId, ...] = ("librechat", *_POLICY_CATEGORIES)
+_POLICY_IDS: tuple[PolicyId, ...] = ("legacy_ear", "recording_upload", "location_upload")
+_MODULE_IDS: tuple[ModuleId, ...] = ("librechat", *_POLICY_IDS)
 
 
 @dataclass(frozen=True)
@@ -240,6 +235,7 @@ def _is_revision(value: object) -> bool:
 
 @dataclass(frozen=True)
 class Config:
+    # Serialized unchanged with the v1–v3 state shape, never used as a policy.
     results_enabled: bool = True
     results_revision: int = 1
     enabled: bool = True
@@ -253,24 +249,24 @@ class Config:
     location_upload_revision: int = 1
 
     def policy(self, module: PolicyId) -> tuple[bool, int]:
-        if module == "results":
-            return self.results_enabled, self.results_revision
         if module == "legacy_ear":
             return self.legacy_ear_enabled, self.legacy_ear_revision
         if module == "recording_upload":
             return self.recording_upload_enabled, self.recording_upload_revision
-        return self.location_upload_enabled, self.location_upload_revision
+        if module == "location_upload":
+            return self.location_upload_enabled, self.location_upload_revision
+        raise ValueError("unknown module policy")
 
     def with_policy(self, module: PolicyId, enabled: bool, revision: int) -> Config:
-        if module == "results":
-            return replace(self, results_enabled=enabled, results_revision=revision)
         if module == "legacy_ear":
             return replace(self, legacy_ear_enabled=enabled, legacy_ear_revision=revision)
         if module == "recording_upload":
             return replace(
                 self, recording_upload_enabled=enabled, recording_upload_revision=revision
             )
-        return replace(self, location_upload_enabled=enabled, location_upload_revision=revision)
+        if module == "location_upload":
+            return replace(self, location_upload_enabled=enabled, location_upload_revision=revision)
+        raise ValueError("unknown module policy")
 
     @classmethod
     def load(cls, fd: int) -> Config:
@@ -287,7 +283,7 @@ class Config:
         policies = {
             1: ("results",),
             2: ("results", "legacy_ear", "recording_upload"),
-            3: tuple(_POLICY_CATEGORIES),
+            3: ("results", *_POLICY_IDS),
         }[version]
         policy_keys = {
             f"{module}_{field}" for module in policies for field in ("enabled", "revision")
@@ -429,7 +425,7 @@ class Broker:
                     state = "manual" if module == "legacy_ear" else "running"
             return {
                 "id": module,
-                "category": _POLICY_CATEGORIES[module],
+                "category": "preprocessing",
                 "enabled": enabled,
                 "revision": revision,
                 "pending": False,

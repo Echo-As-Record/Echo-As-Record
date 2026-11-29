@@ -18,29 +18,7 @@
       <h1>模块中心</h1>
       <p class="description">分别启用或停用模块。此处的操作不会重新导入历史记录或触发历史重新提取。</p>
     </header>
-    <section aria-labelledby="modules-title">
-      <div class="toolbar">
-        <h2 id="modules-title">模块列表</h2>
-        <button id="refresh" type="button" disabled>刷新状态</button>
-      </div>
-      <p id="status" class="message" role="status">正在读取模块状态…</p>
-      <ul id="modules" class="modules"></ul>
-      <template id="module-template">
-        <li class="module">
-          <div>
-            <p class="category"></p>
-            <h3 class="module-title"></h3>
-            <p class="description"></p>
-            <a class="module-frontend" hidden></a>
-          </div>
-          <div class="controls">
-            <p class="module-status" aria-live="polite"></p>
-            <button class="toggle" type="button" disabled></button>
-          </div>
-          <p class="module-message message" role="status"></p>
-        </li>
-      </template>
-    </section>
+    <section id="module-center-recovery" aria-label="已安装模块" data-module-center-recovery></section>
     <noscript><p>请启用 JavaScript 以查看和管理模块。</p></noscript>
   </main>
 </body>

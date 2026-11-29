@@ -13,7 +13,7 @@ reviewed-at: 2026-10-30
 
 ## 1. 先读这些
 
-- [设计文档 v1.2](docs/design/design-v1.2.md)
+- [设计文档 v1.2](docs/design/design-v1.2.md)、[数据流与模块分类](docs/design/channel-extensions.md)、[统一术语](docs/glossary.md#采集到应用)
 - [模块间信号（补充章节）](docs/design/signals-supplement.md)
 - [MVP 工作分解 v1.2](docs/design/work-breakdown-v1.2.md)
 - [动态插件 MVP](docs/design/plugins-mvp.md)、[已确认决策索引](docs/decisions/mvp-confirmed-decisions.md)

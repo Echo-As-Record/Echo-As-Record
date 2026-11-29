@@ -1,0 +1,9 @@
+{
+  "metadata": {
+    "id": "librechat",
+    "name": "LibreChat 导入",
+    "category": "preprocessing",
+    "description": "将 LibreChat 会话作为输入记录导入 Ear。"
+  },
+  "config": {}
+}

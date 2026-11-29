@@ -314,7 +314,11 @@ def test_packaged_worker_once_watch_and_authoritative_reads(config, tmp_path, mo
             assert wire.requests == [web_job, phone_job]
             assert (tmp_path / "calls").read_text().splitlines() == ["32007", "32007"]
 
-            assert 'href="/recording-upload/"' in web.get("/results/").text
+            views = web.get("/v1/web-views")
+            assert views.is_success
+            (recording,) = (m for m in views.json()["modules"] if m["id"] == "recording_upload")
+            assert recording["frontend"]["path"] == "/recording-upload/"
+            assert recording["frontend"]["view_id"] == "recording"
             assert web.get("/recording-upload/").is_success
             refs = web.get("/v1/records/audio_ref", headers=_WEB_AUTH).json()["items"]
             assert {r["payload"]["upstream"]["capture_id"] for r in refs} == {web_job, phone_job}
