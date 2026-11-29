@@ -4,12 +4,12 @@ doc-type: proposal
 status: proposed
 generated-by: Claude (AI)，应 YijieYing 要求起草
 generated-at: 2026-11-30
-based-on: origin/dev 85b0a83（#37 合入后）的目录与 pyproject；README.md 第 2 节目录表；docs/adr/0001-storage-and-runtime-modules.md；docs/proposals/phone-recorder-extraction.md（accepted）；docs/modules/phone-client-protocol.md；部署目标（①–⑦ 与模型计算上服务器，另有 PC 端、手机端）来自 YijieYing 2026-11-29 的说明
+based-on: origin/dev 85b0a83（#37 合入后）的目录与 pyproject；README.md 第 2 节目录表；docs/adr/0001-storage-and-runtime-modules.md；docs/proposals/phone-recorder-extraction.md（accepted）；docs/modules/phone-client-protocol.md；部署目标（①–⑦ 与模型计算上服务器，另有 PC 端、手机端）来自 YijieYing 2026-11-29 的说明；D1～D5 结论来自 YijieYing 2026-11-30 的答复；services/adapters/src/ear_adapter/recognition_{process,long}.py 与 tools/ear_legacy_recognition_worker.py（现有识别路径）
 ---
 
 # 提案：面向服务器部署的仓库结构调整
 
-> **状态：proposed，未采纳。** 本文只提议目录与部署边界的调整，不改变①–⑦ 的职责、数据契约或产品行为。第 6 节的 D1～D5 需要负责人决定；涉及他人负责的模块（③④、#37 的录音队列）须与对应负责人确认后再动代码。搬迁时不改函数语义，只移动位置、改导入和部署配置。
+> **状态：proposed，未采纳。** 本文只提议目录与部署边界的调整，不改变①–⑦ 的职责、数据契约或产品行为。第 6 节记录了 D1～D5 的讨论结论（D2、D3、D5 已定，D1 暂缓，D4 待 EarRecorder 的 Flutter 重构），提案整体仍待正式采纳；涉及他人负责的模块（③④、#37 的录音队列）须与对应负责人确认后再动代码。搬迁时不改函数语义，只移动位置、改导入和部署配置。
 
 ## 1. 背景
 
@@ -93,9 +93,39 @@ tests/
 
 ### 3.3 端侧
 
-- 客户端各自一个仓库，本仓库不放客户端代码（延续 #25）：EarRecorder（iOS）、Android 仓库、PC 端（形态见 D1）。
-- 客户端只依赖 [手机客户端协议](../modules/phone-client-protocol.md) 与 `contracts/client-protocol/` 的向量。协议改名为“端侧上传协议”，PC 端采集也按它实现。
-- 服务器有固定域名和证书后，手机直连 HTTPS 即可。ingest 里的 mDNS 配对、自签证书和 vps 加密中继是“家里 Mac 作接收端”的产物，改为可选兼容（见 D4）。
+- 客户端各自一个仓库，本仓库不放客户端代码（延续 #25）。手机端 EarRecorder 计划改为基于 Flutter 重构，名字不变；PC 端形态见 D1。
+- 客户端只依赖 [手机客户端协议](../modules/phone-client-protocol.md) 与 `contracts/client-protocol/` 的向量。协议改名为“端侧上传协议”，PC 端采集也按它实现。Flutter 版 EarRecorder 也实现这份协议，不沿用 Octopus Brain 的上传接口（#37 已指出其段时间字段不统一）。
+- 服务器有固定域名和证书后，手机直连 HTTPS 即可。ingest 里的 mDNS 配对、自签证书和 vps 加密中继是“家里 Mac 作接收端”的产物，去留见 D4。
+- 每台采集设备带自己的设备身份，不把两台设备的录音合成一路，为以后 PC 与手机录音互相印证留出余地（D1）。
+
+### 3.4 计算服务 inference
+
+**作用。** inference 自己运行模型：输入一个音频窗口，返回转写、局部说话人、声纹、环境声和模型版本回执。它不收别人的结果，不写①，也不保存数据。② 负责切窗口、调用 inference、把结果写成原始记录。它就是设计中“封装现有 Ear 基础处理模块”的服务化形态；“inference”这个名字是 2026-11-29 在本提案讨论中新起的，此前仓库里没有。
+
+**现状对照。** 目前没有这个服务，识别结果有两条来路：
+
+| 路径 | 谁算 | ② 怎么拿 |
+|---|---|---|
+| 旧 Ear 路径 | 旧 Ear 自己跑模型 | ② 经 Evidence API 读旧 Ear 已算好的结果 |
+| 原生路径（#16、#37） | ② 为每个 1–30 秒窗口起一个子进程，运行 `tools/ear_legacy_recognition_worker.py`，离线加载旧 Ear `eef64ce` 的 MOSS、ECAPA、PaNNs | 读子进程输出的 JSON |
+
+原生路径每个窗口都可能冷启动模型，模型代码也挂在 ② 和 `tools/` 下，不能单独部署。inference 先取代原生路径：模型常驻、只加载一次，② 经 HTTP 调用；旧 Ear 路径随第 5 步退役。以后换新模型，只换 inference 的后端，② 不变。
+
+**部署位置。** 默认由服务器提供；对隐私有要求且机器性能足够的用户可部署在本地，② 只改调用地址。注意：只把计算放本地，录音引用、转写和声纹仍写进服务器上的 ①，数据仍在服务器上。要数据不出本机，需要整套本地部署（①–⑦ 加 inference），即设计 v1.2 的“一人一套”。
+
+| 组合 | 数据位置 | 用途 |
+|---|---|---|
+| 全部在服务器 | 服务器 | 默认 |
+| 全部在本地 | 本机 | 隐私要求高的用户 |
+| ①–⑦ 在服务器、inference 在本地 | 服务器 | 只省服务器计算资源，不提供隐私保护 |
+
+**服务器部署与本地部署的差别。** 代码和镜像相同，差别在配置与运维：
+
+- 用户数：MVP 前提是一人一套，多用户隔离是“以后”。服务器给多人用时，要么每人一整套，要么提前做多租户（会改 ① 和所有模块）。本提案不做多租户，按每人一套部署。
+- 对外入口：服务器需要域名、TLS、令牌签发和撤销；⑥ 的关闭令牌检查测试模式只限回环来源，服务器上不可用。
+- 仅本地的功能：⑦ 的 Codex 后备（提案限本地部署）、微信适配器（回环访问 wechat-lens）、LaunchAgent 常驻、手机配对与中继。
+- 运维：服务器要做备份、磁盘配额、监控；本地要处理睡眠时收不到上传。
+- 计算：服务器需要 GPU / NPU（如 vps-hw 的 Ascend）；本地取决于用户机器。
 
 ## 4. 搬迁对照
 
@@ -125,19 +155,21 @@ tests/
 
 第 3、4 步会碰 #37 新合入的代码，须先与 ay-tony 确认；碰 ③④ 的只有导入路径（若有），须告知现负责人。
 
-## 6. 待决事项
+## 6. 决定与待定事项
 
-| # | 问题 | 选项 | 起草者建议 |
-|---|---|---|---|
-| D1 | PC 端做什么 | a. 只看结果、做纠正 → 是 ⑥ 的客户端，不经 ingest；b. 也采集录音 / 屏幕等 → 按端侧上传协议接 ingest；c. 两者都有 | 先确定。b、c 需要在协议里加“来源端类型”字段，属契约增补 |
-| D2 | 网页上传归谁 | a. 页面在 ⑥，请求直接发 ingest；b. 页面和接收都在 ingest；c. 维持 #37 现状（⑥ 接收后写队列） | a：入口只有一个，⑥ 不处理大文件 |
-| D3 | 计算节点 | a. 与核心同机；b. inference 单独在 Ascend / GPU 机器 | b，但第 3 步的接口要先支持同机运行 |
-| D4 | 手机配对与中继 | a. 服务器上线后保留为可选；b. 服务器上线并验收后删除 | a，等 EarRecorder 切到服务器地址并验收后再决定是否删 |
-| D5 | inference 放哪里 | a. 本仓库 `services/inference`；b. 独立仓库，本仓库按固定版本引用（README 已写“基础处理模块在各自仓库维护”） | a 先起步，接口稳定后可再拆出；与 README 的表述需统一 |
+以下“已定”是 YijieYing 2026-11-30 在讨论中的答复，提案整体仍为 proposed，待正式采纳。
+
+| # | 问题 | 结论 |
+|---|---|---|
+| D1 | PC 端做什么 | **暂缓。** 以后可能开麦采集，并与手机录音互相印证，较复杂，以后再定。本提案只保证 PC 采集能按端侧上传协议接 ingest，且每台设备带自己的设备身份 |
+| D2 | 网页上传归谁 | **已定：** 页面留在 ⑥，上传请求直接发给 ingest；⑥ 不再接收和暂存大文件 |
+| D3 | 计算部署在哪 | **已定：** 默认由服务器提供；对隐私有要求且机器性能足够的用户可部署在本地。隐私需要整套本地部署，见 3.4 |
+| D4 | 手机配对与中继 | **待定，取决于 EarRecorder 的 Flutter 重构。** 手机端将基于 Flutter 重构，仍叫 EarRecorder；配对与中继保留、改写还是删除，看 Flutter 架构与端侧上传协议的兼容情况再定。在此之前 ingest 保留现有配对与中继 |
+| D5 | inference 的名字与位置 | **名字已定为 `inference`**（含义见 3.4，并已写入[术语表](../glossary.md)）。位置：先放本仓库 `services/inference`，接口稳定后可按 README“基础处理模块在各自仓库维护”的说法拆出；README 的表述在采纳时统一 |
 
 ## 7. 影响与验收
 
 - **影响模块**：②（移出队列与推理）、⑥（上传）、ingest、部署；①③④⑤⑦ 仅可能有导入路径或 compose 变化。
-- **文档同步**：README 第 2 节目录表、`docs/README.md` 的手机客户端入口、各模块 README 与 `ai-docs`、`ai-docs/plans/mvp-implementation.md`。
+- **文档同步**：[术语表](../glossary.md)已加入“端侧、计算与部署形态（提案，未采纳）”一节，采纳后去掉“未采纳”并与实际目录核对；README 第 2 节目录表、`docs/README.md` 的手机客户端入口、各模块 README 与 `ai-docs`、`ai-docs/plans/mvp-implementation.md`。
 - **每步验收**：README 的提交前检查全部通过；e2e 8 步流程通过；第 2 步后用 `deploy/server` 在隔离环境起全栈；第 3 步后 ② 经 HTTP 调 inference 的结果与进程内一致（用 #37 的确定性识别器对照）；第 4 步后 EarRecorder 的协议向量全部通过，且手机、网页两个入口去重结果与现状一致。
 - **不验收**：真实模型吞吐、真机上传（与 #37 相同，属上线前另行验收）。
