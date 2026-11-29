@@ -8,12 +8,14 @@ import logging
 import os
 import re
 import signal
+import socket
 import ssl
 import stat
+import struct
 import sys
 import time
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -35,6 +37,8 @@ _HELP = """Usage: python tools/ear_recording_preprocess.py --arm-new-uploads /ab
 
 Arming is a separate operator action; it permanently excludes all previously
 accepted jobs in this spool. No recognition or network runs during arming.
+To advertise readiness, --watch needs offline_sockets {"decode": "/...",
+"recognize": "/..."} naming the socket paths used by its installed shims.
 See services/adapters/ai-docs/recording-preprocess.md for config and isolation.
 """
 _KEYS = {
@@ -69,6 +73,7 @@ class Settings:
     storage_url: str
     storage_token: str
     module_state_dir: Path | None = None
+    offline_sockets: tuple[Path, Path] | None = None
 
 
 def _text(value: object, limit: int) -> str:
@@ -164,7 +169,10 @@ def _settings(filename: str) -> Settings:
         if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
             raise ValueError
         value = _parse_manifest(pinned.read_manifest())
-    if value.keys() - {"module_state_dir"} != _KEYS or value["offline_isolated"] is not True:
+    if (
+        value.keys() - {"module_state_dir", "offline_sockets"} != _KEYS
+        or value["offline_isolated"] is not True
+    ):
         raise ValueError
     version = _text(value["adapter_version"], 160)
     token = _text(value["storage_token"], 43)
@@ -178,6 +186,15 @@ def _settings(filename: str) -> Settings:
         arg.split("=", 1)[0] in {"--started-at", "--ended-at"} or token in arg for arg in command
     ):
         raise ValueError
+    sockets = None
+    if "offline_sockets" in value:
+        names = value["offline_sockets"]
+        if type(names) is not dict or names.keys() != {"decode", "recognize"}:
+            raise ValueError
+        decode, recognize = _absolute(names["decode"]), _absolute(names["recognize"])
+        if decode == recognize or max(len(os.fsencode(path)) for path in (decode, recognize)) > 107:
+            raise ValueError
+        sockets = (decode, recognize)
     return Settings(
         spool_root=_private_directory(_absolute(value["spool_root"])),
         scratch_dir=_private_directory(_absolute(value["scratch_dir"])),
@@ -190,15 +207,19 @@ def _settings(filename: str) -> Settings:
         module_state_dir=_absolute(value["module_state_dir"])
         if "module_state_dir" in value
         else None,
+        offline_sockets=sockets,
     )
 
 
 class _Shutdown:
     requested = False
+    withdraw: Callable[[], None] | None = None
 
     def request(self, *_: object) -> None:
         # A signal handler must not raise, acquire a lock, or interrupt publication.
         self.requested = True
+        if self.withdraw is not None:
+            self.withdraw()
 
 
 @contextmanager
@@ -233,6 +254,27 @@ def _enabled(settings: Settings) -> bool:
     )
 
 
+def _offline_preflight(paths: tuple[Path, Path]) -> None:
+    # An empty connection tests the actual listener without sending audio or
+    # invoking a model. The offline service exposes its listener after its own
+    # isolation startup checks; this is not a model/GPU smoke test.
+    for path in paths:
+        _private_directory(path.parent)
+        info = path.lstat()
+        if (
+            not stat.S_ISSOCK(info.st_mode)
+            or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) != 0o600
+        ):
+            raise ValueError
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+            probe.settimeout(1)
+            probe.connect(str(path))
+            peer = probe.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+            if struct.unpack("3i", peer)[1] != os.geteuid():
+                raise ValueError
+
+
 def _run(settings: Settings, stop: _Shutdown, *, watch: bool) -> str:
     # Configured policy must be readable; no claim or transport after a denial.
     if not _enabled(settings):
@@ -257,21 +299,37 @@ def _run(settings: Settings, stop: _Shutdown, *, watch: bool) -> str:
         RecordingIntake(settings.spool_root).worker() as worker,
         _transport() as transport,
         RemoteStorageClient(
-            settings.storage_token, settings.storage_url, module="adapter", transport=transport
+            settings.storage_token, settings.storage_url, transport=transport
         ) as storage,
+        ExitStack() as readiness,
     ):
-        if stop.requested:
-            return "stopped"
-        if storage.module != "adapter":
-            raise ValueError("wrong Storage identity")
         publish = NativeRecordingPublication(storage)
+        verified = False
         while not stop.requested:
             for _ in range(_MAX_BURST if watch else 1):
                 if stop.requested:
                     break
                 if not _enabled(settings):
+                    readiness.close()
+                    verified = False
                     if not watch:
                         return "disabled"
+                    break
+                if not verified:
+                    storage.verify_recording_publish_identity()
+                    if settings.offline_sockets is not None and not stop.requested:
+                        _offline_preflight(settings.offline_sockets)
+                    if stop.requested:
+                        break
+                    if not _enabled(settings):
+                        if not watch:
+                            return "disabled"
+                        break
+                    if watch and settings.offline_sockets is not None:
+                        stop.withdraw = readiness.enter_context(worker.advertise_ready())
+                        readiness.callback(setattr, stop, "withdraw", None)
+                    verified = True
+                if stop.requested:
                     break
                 claimed = worker.run_one(prepare, publish)
                 if not watch:

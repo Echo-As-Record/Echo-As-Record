@@ -36,7 +36,7 @@ Required config keys (exact set, regular single-link owner-only `0600` file):
 | `launcher_argv` | Explicit trusted executable and arguments, including any required sandbox launcher |
 | `ffmpeg_path`, `ffprobe_path` | Absolute trusted `fd:`-capable executables for M4A |
 | `offline_isolated` | `true`; operator assertion, not an isolation mechanism |
-| `storage_url`, `storage_token` | Explicit HTTPS origin or literal loopback HTTP origin and dedicated `adapter` credential |
+| `storage_url`, `storage_token` | Explicit HTTPS origin or literal loopback HTTP origin and [dedicated recording-publish credential](../../storage/ai-docs/interface.md#dedicated-recordingintake-publisher-opt-in) |
 
 Provision OS-enforced no-egress/isolation for provider processes and decoder,
 read-only trusted model assets, private scratch, hard resource limits and whole-job
@@ -48,6 +48,10 @@ rather than publishing a prefix. The decoded sample count sets UTC `event_end`.
 A supplied end time is only an assertion (1 ms tolerance).
 
 ## Storage and joined view
+
+The worker verifies the dedicated Storage publish identity before claiming work;
+it does not fall back to a generic adapter credential. The server must pin the
+worker's exact logical version for the credential.
 
 - `RecordingIntake.published_audio_ref_id(job_id) -> str | None` is a **trusted
   internal lookup** for confirmed publication; it is not authorization. Enforce

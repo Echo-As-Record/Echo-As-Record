@@ -156,8 +156,8 @@ def test_cli_audio_outputs_and_no_replay_after_write(
     writes = []
 
     def respond(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/v1/identity":
-            return httpx.Response(200, json={"codec": 1, "module": "adapter"})
+        if request.url.path == "/v1/recording-publish/identity":
+            return httpx.Response(200, json={"codec": 1, "scope": "recording_publish"})
         assert request.url.path == "/v1/batches"
         wire = json.loads(request.content)
         writes.append(wire.pop("request_id"))
