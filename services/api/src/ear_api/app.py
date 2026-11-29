@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import parse_qsl, urlencode
+from urllib.parse import urlencode
 
 from ear_adapter.recording_intake import IntakeStorageError, RecordingIntake
 from ear_contracts import RawRecord, SemanticRecord, SystemRecord, is_id
@@ -25,6 +25,7 @@ from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from starlette.exceptions import HTTPException
 from starlette.responses import FileResponse, RedirectResponse, Response
+from starlette.routing import Route, Router
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
@@ -64,6 +65,7 @@ from ear_api.model_settings import (
 )
 from ear_api.models import FeedbackInput, load_json_object
 from ear_api.module_center import ModuleCenter, ModuleControl, ModuleId
+from ear_api.module_manifests import discover_installed_modules
 from ear_api.module_settings import ModuleSettingsChange, ModuleSettingsStore
 from ear_api.recording_result import recording_result
 from ear_api.recording_upload import accept_recording, recording_list, recording_status
@@ -73,18 +75,14 @@ from ear_api.upstream import GatewayError, Upstream
 class _FlatPageFiles(StaticFiles):
     """Serve only the named flat page's HTML, JS and CSS assets."""
 
-    def __init__(
-        self,
-        directory: Path,
-        *,
-        page: str,
-        center: ModuleCenter | None = None,
-        disabled_page: Path | None = None,
-    ) -> None:
+    def __init__(self, directory: Path, *, page: str) -> None:
         super().__init__(directory=directory)
         self.page = page
-        self.center = center
-        self.disabled_page = disabled_page
+        self.extra_assets: dict[str, StaticFiles] = {}
+        if page == "recording-upload":
+            self.extra_assets["module-ui.js"] = StaticFiles(
+                directory=Path(__file__).with_name("static")
+            )
 
     async def get_response(self, path: str, scope: Scope) -> Response:
         if path == ".":
@@ -92,8 +90,18 @@ class _FlatPageFiles(StaticFiles):
         allowed = {f"{self.page}.html", f"{self.page}.js", f"{self.page}.css"}
         if self.page == "results":
             allowed.update(
-                {"katex.min.js", "KaTeX-LICENSE.txt", "results-settings.js", "module-center.js"}
+                {
+                    "katex.min.js",
+                    "KaTeX-LICENSE.txt",
+                    "results-settings.js",
+                    "module-center.js",
+                    "module-ui.js",
+                    "results-modules.js",
+                    "web-reader.js",
+                }
             )
+        if self.page == "recording-upload":
+            allowed.update({"recording.js", "recording-view.css"})
         if self.page == "settings":
             if path == "settings.html":
                 path = "model-settings.html"
@@ -108,26 +116,11 @@ class _FlatPageFiles(StaticFiles):
         if self.page == "plugin-admin":
             path = "index.html" if path == "plugin-admin.html" else path
             allowed = {"index.html", "app.js", "core.js", "styles.css"}
-        if path not in allowed:
+        if path not in allowed and path not in self.extra_assets:
             raise HTTPException(status_code=404)
-        if (
-            self.page == "results"
-            and self.center is not None
-            and not self.center.policy_enabled("results")
-        ):
-            if path != "results.html":
-                raise HTTPException(status_code=404)
-            path = "results-disabled.html"
-        if (
-            self.page == "recording-upload"
-            and self.center is not None
-            and not self.center.policy_enabled("recording_upload")
-        ):
-            if path != "recording-upload.html" or self.disabled_page is None:
-                raise HTTPException(status_code=404)
-            if scope["method"] not in ("HEAD", "GET"):
-                raise HTTPException(status_code=405)
-            return FileResponse(self.disabled_page)
+        source = self.extra_assets.get(path)
+        if source is not None:
+            return await source.get_response(path, scope)
         return await super().get_response(path, scope)
 
 
@@ -239,8 +232,15 @@ def create_app(
         return journal
 
     app.add_middleware(Boundary, settings=settings)
+    static_dir = settings.static_dir
+    # The directory projection and asset routes use the same startup snapshot.
+    catalog = (
+        discover_installed_modules()
+        if static_dir is not None or settings.module_center_directory is not None
+        else {}
+    )
     center = (
-        ModuleCenter(settings.module_center_directory)
+        ModuleCenter(settings.module_center_directory, catalog=catalog)
         if settings.module_center_directory is not None
         else None
     )
@@ -1040,28 +1040,34 @@ def create_app(
         params(request, set())
         if request.scope["ear_api.body"]:
             raise GatewayError(422, "invalid_input")
-        # Advertise active handlers, never definitions, values or credential references.
-        groups = []
+        # Public presentation capability, like the Web shell and its static
+        # assets. No settings definitions/values, credentials, or authorization.
+        items = []
         if selection is not None:
-            groups.append(
-                {
-                    "id": "builtin",
-                    "label": "内置模块",
-                    "items": [
-                        {"id": "model-gateway", "label": "模型网关"},
-                    ],
-                }
-            )
+            items.append({"id": "model-gateway", "label": "大模型调用"})
         if center is not None:
-            groups.append(
-                {
-                    "id": "management",
-                    "label": "管理",
-                    "items": [
-                        {"id": "module-center", "label": "模块中心"},
-                    ],
-                }
+            items.extend(
+                [
+                    {"id": "preprocessing-modules", "label": "预处理模块管理"},
+                    {"id": "application-modules", "label": "应用管理"},
+                ]
             )
+        groups: list[dict] = [{"id": "core", "label": "核心", "items": items}] if items else []
+        if static_dir is not None:
+            for category, label in (
+                ("preprocessing", "预处理模块设置"),
+                ("application", "应用设置"),
+            ):
+                configured = [
+                    item
+                    for installed in catalog.values()
+                    if installed.manifest.metadata.category == category
+                    and (item := installed.settings_item()) is not None
+                ]
+                if configured:
+                    groups.append(
+                        {"id": f"{category}-settings", "label": label, "items": configured}
+                    )
         return response({"groups": groups})
 
     if selection is not None:
@@ -1097,22 +1103,35 @@ def create_app(
             except ModelSettingsUnavailable:
                 raise GatewayError(503, "model_settings_unavailable") from None
 
-    static_dir = settings.static_dir
     if static_dir is not None:
 
+        @app.get("/v1/web-views")
+        def web_views(request: Request):
+            params(request, set())
+            if request.scope["ear_api.body"]:
+                raise GatewayError(422, "invalid_input")
+            # Public presentation only, like static files and settings navigation.
+            # Configured upload APIs still use their own owner and admission checks.
+            modules = []
+            for module_id, installed in catalog.items():
+                if (module_id == "recording_upload" and intake is None) or (
+                    module_id == "location_upload" and location is None
+                ):
+                    continue
+                if (item := installed.web_view()) is not None:
+                    modules.append(item)
+            return response({"modules": modules})
+
         @app.get("/", include_in_schema=False)
-        def results_home() -> Response:
+        def web_home() -> Response:
             return RedirectResponse("/results/", status_code=307)
 
         if intake is not None:
             app.mount(
                 "/recording-upload",
-                _FlatPageFiles(
-                    Path(__file__).with_name("recording_page"),
-                    page="recording-upload",
-                    center=center,
-                    disabled_page=static_dir / "module-disabled.html",
-                ),
+                # Keep owner history reachable when admission is paused. The
+                # POST endpoint still independently enforces current policy.
+                _FlatPageFiles(Path(__file__).with_name("recording_page"), page="recording-upload"),
                 name="recording-upload",
             )
         location_page = static_dir / "location-upload.html"
@@ -1123,55 +1142,50 @@ def create_app(
                 _FlatPageFiles(static_dir, page="location-upload"),
                 name="location-upload",
             )
+
+        def results_module_asset(request: Request) -> FileResponse:
+            # Handle malformed nested paths here too: the flat static mount
+            # normalizes paths, and must not reinterpret them as shell files.
+            module_id, _, filename = request.path_params["asset_path"].partition("/")
+            installed = catalog.get(module_id)
+            path = installed.asset_file(filename) if installed is not None else None
+            if path is None:
+                raise GatewayError(404, "not_found")
+            return FileResponse(
+                path, media_type="text/javascript" if path.suffix == ".js" else "text/css"
+            )
+
+        # Isolate the GET/HEAD namespace before the flat-page mount.
+        # Assets use the same-origin static boundary, not bearer-authenticated APIs.
+        app.mount(
+            "/results/module-assets",
+            Router(routes=[Route("/{asset_path:path}", results_module_asset)]),
+            name="results-module-assets",
+        )
         app.mount(
             "/results",
-            _FlatPageFiles(static_dir, page="results", center=center),
+            _FlatPageFiles(static_dir, page="results"),
             name="results",
         )
-        if center is None:
-            app.mount("/plugins", StaticFiles(directory=static_dir, html=True), name="plugins")
-        else:
-            app.mount("/plugins", _FlatPageFiles(static_dir, page="plugin-admin"), name="plugins")
+        app.mount("/plugins", _FlatPageFiles(static_dir, page="plugin-admin"), name="plugins")
+        if center is not None:
 
             @app.get("/modules/", include_in_schema=False)
             def module_center_home() -> Response:
-                if not center.policy_enabled("results"):
-                    # Necessary recovery path for re-enabling the results application.
-                    return FileResponse(static_dir / "module-center.html")
                 return RedirectResponse(
-                    "/results/?view=settings&item=module-center", status_code=307
+                    "/results/?view=settings&item=preprocessing-modules", status_code=307
                 )
 
-            app.mount(
-                "/modules",
-                _FlatPageFiles(static_dir, page="module-center"),
-                name="modules",
-            )
         app.mount("/workspace", _FlatPageFiles(static_dir, page="workspace"), name="workspace")
 
         @app.get("/settings/", include_in_schema=False)
         @app.get("/model-settings/", include_in_schema=False)
         def settings_home(request: Request) -> Response:
-            # Keep the legacy recovery view reachable when results are disabled.
             item = request.query_params.get("item")
-            if center is not None and not center.policy_enabled("results"):
-                if item == "module-center":
-                    return RedirectResponse("/modules/", status_code=307)
-                return FileResponse(static_dir / "model-settings.html")
             query = {"view": "settings"}
-            previous = request.query_params.get("return", "")
-            if len(previous) <= 512:
-                try:
-                    old = dict(parse_qsl(previous, max_num_fields=12))
-                except ValueError:
-                    old = {}
-                for key in ("date", "week", "activity", "version", "source"):
-                    value = old.get(key, "")
-                    if value and len(value) <= 80:
-                        query[key] = value
-                if old.get("view") == "timeline":
-                    query["from"] = "timeline"
-            if item == "model-gateway" or (item == "module-center" and center is not None):
+            if item == "model-gateway" or (
+                center is not None and item in {"preprocessing-modules", "application-modules"}
+            ):
                 query["item"] = item
             return RedirectResponse("/results/?" + urlencode(query), status_code=307)
 

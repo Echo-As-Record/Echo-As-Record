@@ -1,43 +1,82 @@
-"""Trusted, packaged manifests; never grant authority or mount routes from these."""
+"""Presentation from trusted server-installed packages, never a source of authority."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+import re
+import stat
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+from pathlib import Path
 from types import MappingProxyType
-from typing import Literal
+from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from ear_api.models import load_json_object
 from ear_api.module_settings import SettingSpec, validate_fields
+
+_PACKAGE_DIR = Path(__file__).parent
+_ID = r"[a-z][a-z0-9_]{0,54}"
+_MAX_MODULES = 32
+_MAX_MANIFEST_BYTES = 16 * 1024
+AssetName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,54}\.(js|css)$")]
+# JSON arrays become immutable tuples; their entries are still strict strings.
+AssetBundle = Annotated[tuple[AssetName, ...], Field(min_length=1, max_length=8, strict=False)]
+
+
+def _valid_bundle(assets: tuple[str, ...]) -> bool:
+    return len(set(assets)) == len(assets) and any(name.endswith(".js") for name in assets)
 
 
 class _ManifestModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, hide_input_in_errors=True)
 
 
 class ModuleMetadata(_ManifestModel):
-    id: str = Field(pattern=r"^[a-z][a-z0-9_]{0,54}$")
+    id: str = Field(pattern=rf"^{_ID}$")
     name: str = Field(min_length=1, max_length=80)
     description: str = Field(min_length=1, max_length=300)
     category: Literal["preprocessing", "application"]
     version: str | None = Field(default=None, min_length=1, max_length=40)
 
 
-_BUNDLED_VIEWS = {"location_upload": "location", "recording_upload": "recording"}
+class SettingsFrontend(_ManifestModel):
+    # One explicit settings adapter per module; register as settings-<metadata.id>.
+    # This bundle is mounted under /results/?view=settings, never as a business view.
+    label: str = Field(min_length=1, max_length=40, pattern=r"\S")
+    assets: AssetBundle
+
+    @model_validator(mode="after")
+    def check_bundle(self) -> Self:
+        if not _valid_bundle(self.assets):
+            raise ValueError("invalid settings bundle")
+        return self
 
 
 class ModuleFrontend(_ManifestModel):
-    label: str = Field(min_length=1, max_length=40)
-    # One already hosted root-relative page. No scheme, query, fragment or traversal.
+    label: str | None = Field(default=None, min_length=1, max_length=40)
+    # An existing hosted page. Never a scheme, query, fragment or traversal.
     path: str | None = Field(default=None, pattern=r"^/[a-z][a-z0-9-]{0,54}/$")
-    # Selects a packaged view, never a route or a source of code.
-    view_id: Literal["location", "recording"] | None = None
+    view_id: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9-]{0,54}$")
+    assets: AssetBundle | None = None
+    home: bool = False
+    settings: SettingsFrontend | None = None
 
     @model_validator(mode="after")
-    def check_target(self):
-        if self.path is None and self.view_id is None:
+    def check_target(self) -> Self:
+        business = self.path is not None or self.view_id is not None
+        if not business and self.settings is None:
             raise ValueError("missing frontend target")
+        if business and self.label is None:
+            raise ValueError("missing business frontend label")
+        if self.assets is not None and (self.view_id is None or not _valid_bundle(self.assets)):
+            raise ValueError("invalid frontend bundle")
+        if self.home and self.assets is None:
+            raise ValueError("shell home requires a hosted view bundle")
         return self
+
+    def business_presentation(self) -> dict:
+        return self.model_dump(mode="json", exclude={"settings"}, exclude_defaults=True)
 
 
 class ModuleManifest(_ManifestModel):
@@ -46,81 +85,141 @@ class ModuleManifest(_ManifestModel):
     frontend: ModuleFrontend | None = None
 
     @model_validator(mode="after")
-    def check_config(self):
+    def check_config(self) -> Self:
         validate_fields(self.config)
-        if (
-            self.frontend is not None
-            and self.frontend.view_id is not None
-            and _BUNDLED_VIEWS.get(self.metadata.id) != self.frontend.view_id
-        ):
-            raise ValueError("unexpected bundled frontend")
+        if self.frontend and self.frontend.settings is not None and not self.config:
+            raise ValueError("settings adapter requires own config declarations")
         return self
 
     def presentation(self) -> dict:
-        # No setting declarations, values, or secret references in the loopback UI yet.
+        # Module Center exposes business links only. Settings navigation is separate.
+        frontend = self.frontend
         return {
             "name": self.metadata.name,
             "description": self.metadata.description,
             "version": self.metadata.version,
-            "frontend": self.frontend.model_dump(exclude_none=True) if self.frontend else None,
+            "frontend": (
+                frontend.business_presentation()
+                if frontend and (frontend.path is not None or frontend.view_id is not None)
+                else None
+            ),
         }
 
 
-def register_manifests(entries: Iterable[ModuleManifest]) -> Mapping[str, ModuleManifest]:
-    result: dict[str, ModuleManifest] = {}
-    for item in entries:
-        if item.metadata.id in result:
-            raise ValueError("duplicate module manifest")
-        result[item.metadata.id] = item
-    return MappingProxyType(result)
+def _regular_package_file(path: Path) -> bool:
+    # Paths were constructed under the resolved ear_api package. Reject symlinks
+    # at any level, even when they point back into the package or another module.
+    try:
+        return stat.S_ISREG(path.lstat().st_mode) and path.resolve(strict=True) == path
+    except (OSError, RuntimeError):
+        return False
 
 
-BUILTIN_MANIFESTS = register_manifests(
-    (
-        ModuleManifest(
-            metadata=ModuleMetadata(
-                id="librechat",
-                name="LibreChat 导入",
-                category="preprocessing",
-                description="将 LibreChat 会话作为输入记录导入 Ear。",
+@dataclass(frozen=True)
+class InstalledModule:
+    manifest: ModuleManifest
+    directory: Path
+
+    @property
+    def declared_assets(self) -> tuple[str, ...]:
+        frontend = self.manifest.frontend
+        if frontend is None:
+            return ()
+        return (*(frontend.assets or ()), *(frontend.settings.assets if frontend.settings else ()))
+
+    def asset_file(self, filename: str) -> Path | None:
+        if filename not in self.declared_assets:
+            return None
+        path = self.directory / filename
+        return path if _regular_package_file(path) else None
+
+    def web_view(self) -> dict | None:
+        frontend = self.manifest.frontend
+        if (
+            frontend is None
+            or frontend.view_id is None
+            or not frontend.assets
+            or any(self.asset_file(name) is None for name in frontend.assets)
+        ):
+            return None
+        return {
+            "id": self.manifest.metadata.id,
+            "category": self.manifest.metadata.category,
+            "frontend": frontend.business_presentation(),
+        }
+
+    def settings_item(self) -> dict | None:
+        frontend = self.manifest.frontend
+        settings = frontend.settings if frontend else None
+        if settings is None or any(self.asset_file(name) is None for name in settings.assets):
+            return None
+        module_id = self.manifest.metadata.id
+        return {
+            "id": f"settings-{module_id}",
+            "module_id": module_id,
+            "label": settings.label,
+            "assets": settings.assets,
+        }
+
+
+InstalledCatalog = Mapping[str, InstalledModule]
+
+
+def _manifest_paths(package_dir: Path) -> Iterator[Path]:
+    installed = package_dir / "installed_modules"
+    if installed.is_symlink() or (installed.exists() and not installed.is_dir()):
+        raise ValueError("unsafe installed_modules directory")
+    if installed.is_dir():
+        for directory in installed.iterdir():
+            if (
+                re.fullmatch(_ID, directory.name)
+                and not directory.is_symlink()
+                and directory.is_dir()
+            ):
+                yield directory / "manifest.json"
+    # Existing standalone pages remain in their own packages, alongside their bundles.
+    for directory in package_dir.iterdir():
+        if (
+            directory.name.endswith("_page")
+            and re.fullmatch(_ID, directory.name)
+            and not directory.is_symlink()
+            and directory.is_dir()
+        ):
+            yield directory / "manifest.json"
+
+
+def discover_installed_modules(package_dir: Path | None = None) -> InstalledCatalog:
+    """Load one bounded, validated catalog snapshot when the API app is constructed."""
+    root = (_PACKAGE_DIR if package_dir is None else package_dir).resolve(strict=True)
+    modules: dict[str, InstalledModule] = {}
+    views: set[str] = set()
+    for path in _manifest_paths(root):
+        if not path.exists() and not path.is_symlink():
+            continue
+        if len(modules) >= _MAX_MODULES:
+            raise ValueError("too many installed module manifests")
+        if not _regular_package_file(path):
+            raise ValueError(f"unsafe module manifest: {path.parent.name}")
+        try:
+            with path.open("rb") as stream:
+                raw = stream.read(_MAX_MANIFEST_BYTES + 1).decode("utf-8")
+            manifest = ModuleManifest.model_validate(
+                load_json_object(raw, max_bytes=_MAX_MANIFEST_BYTES, authority=False)
             )
-        ),
-        ModuleManifest(
-            metadata=ModuleMetadata(
-                id="recording_upload",
-                name="录音预处理",
-                category="preprocessing",
-                description="当前仅接收录音；在此启用上传不会启动转写或处理旧录音。",
-            ),
-            frontend=ModuleFrontend(
-                label="打开录音上传", path="/recording-upload/", view_id="recording"
-            ),
-        ),
-        ModuleManifest(
-            metadata=ModuleMetadata(
-                id="location_upload",
-                name="位置信息预处理",
-                category="preprocessing",
-                description="接收确认上传的 GPS 点；不会启动录音处理或补处理历史。",
-            ),
-            frontend=ModuleFrontend(label="打开位置上传", view_id="location"),
-        ),
-        ModuleManifest(
-            metadata=ModuleMetadata(
-                id="results",
-                name="结果浏览",
-                category="application",
-                description="浏览已有活动、笔记和时间线。停用后，原地址会显示停用提示。",
-            ),
-            frontend=ModuleFrontend(label="打开结果页", path="/results/"),
-        ),
-        ModuleManifest(
-            metadata=ModuleMetadata(
-                id="legacy_ear",
-                name="旧 Ear 导入",
-                category="preprocessing",
-                description="仅按明确选择的录音手动导入；启用不会自动补导历史。",
-            )
-        ),
-    )
-)
+        except (OSError, ValueError):
+            raise ValueError(f"invalid module manifest: {path.parent.name}") from None
+        module_id = manifest.metadata.id
+        if module_id in modules:
+            raise ValueError(f"duplicate module id: {module_id}")
+        view_id = manifest.frontend.view_id if manifest.frontend else None
+        if view_id is not None:
+            if view_id in views:
+                raise ValueError(f"duplicate module view id: {view_id}")
+            views.add(view_id)
+        if path.parent.parent == root / "installed_modules" and path.parent.name != module_id:
+            raise ValueError(f"module id does not match installed directory: {path.parent.name}")
+        installed = InstalledModule(manifest, path.parent)
+        if any(installed.asset_file(name) is None for name in installed.declared_assets):
+            raise ValueError(f"unsafe or missing asset in module: {module_id}")
+        modules[module_id] = installed
+    return MappingProxyType(dict(sorted(modules.items())))

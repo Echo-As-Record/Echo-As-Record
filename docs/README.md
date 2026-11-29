@@ -12,7 +12,7 @@ doc-type: guide
 ### 项目负责人和模块负责人
 
 1. [项目总规范](../README.md)：协作、开发和提交规则。
-2. [设计 v1.2](design/design-v1.2.md)：当前产品行为与核心逻辑。
+2. [设计 v1.2](design/design-v1.2.md)：当前产品行为与核心逻辑；[渠道扩展设计](design/channel-extensions.md)概览数据流、模块分类和扩展边界。
 3. [信号补充](design/signals-supplement.md)：模块通信和处理条件。
 4. [工作分解](design/work-breakdown-v1.2.md)、[术语表](glossary.md)：职责、验收和公共标识。
 5. ①相关：[存储职责与接口语义](modules/storage.md)。

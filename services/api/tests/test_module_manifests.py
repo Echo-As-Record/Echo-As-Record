@@ -1,11 +1,29 @@
+import json
+from pathlib import Path
+
 import pytest
-from ear_api.module_manifests import (
-    BUILTIN_MANIFESTS,
-    ModuleFrontend,
-    ModuleManifest,
-    register_manifests,
-)
+from ear_api.module_manifests import ModuleFrontend, ModuleManifest, discover_installed_modules
 from pydantic import ValidationError
+
+
+def _install(root: Path, module_id: str, **entry) -> Path:
+    package = root / "installed_modules" / module_id
+    package.mkdir(parents=True)
+    (package / "manifest.json").write_text(
+        json.dumps(
+            {
+                "metadata": {
+                    "id": module_id,
+                    "name": "Example",
+                    "description": "Installed module",
+                    "category": "preprocessing",
+                },
+                **entry,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return package
 
 
 @pytest.mark.parametrize(
@@ -17,15 +35,37 @@ def test_frontend_is_only_a_local_page(path):
         ModuleFrontend(label="Example", path=path)
 
 
+@pytest.mark.parametrize(
+    "assets",
+    [
+        [],
+        ["view.js", "view.js"],
+        ["styles.css"],
+        ["outside/view.js"],
+        ["https://outside.invalid/view.js"],
+        ["../view.js"],
+        ["%2e%2e.js"],
+        ["view.JS"],
+        ["view.js?version=1"],
+        ["view.js\n"],
+        ["view.html"],
+        ["view.js", 42],
+    ],
+)
+def test_assets_are_unique_literal_css_js_basenames(assets):
+    with pytest.raises(ValidationError):
+        ModuleFrontend.model_validate({"label": "Example", "view_id": "new-view", "assets": assets})
+
+
 def test_only_three_manifest_sections_and_config_is_not_exposed():
-    entry = BUILTIN_MANIFESTS["results"]
-    d = entry.model_dump()
-    assert set(d) == {"metadata", "config", "frontend"}
+    entry = discover_installed_modules()["activity_notes"].manifest
+    data = entry.model_dump()
+    assert set(data) == {"metadata", "config", "frontend"}
     with pytest.raises(ValidationError):
-        ModuleManifest.model_validate(d | {"runtime": "execute"})
+        ModuleManifest.model_validate(data | {"runtime": "execute"})
     with pytest.raises(ValidationError):
-        ModuleManifest.model_validate(d | {"read_types": ["activity"]})
-    d["config"] = {
+        ModuleManifest.model_validate(data | {"read_types": ["activity"]})
+    data["config"] = {
         "layout": {
             "type": "string",
             "default": "wide",
@@ -33,29 +73,130 @@ def test_only_three_manifest_sections_and_config_is_not_exposed():
             "description": "Reading layout",
         }
     }
-    assert "config" not in ModuleManifest.model_validate(d).presentation()
-    d["config"]["api_key"] = d["config"].pop("layout")
+    assert "config" not in ModuleManifest.model_validate(data).presentation()
+    data["config"]["api_key"] = data["config"].pop("layout")
     with pytest.raises(ValidationError):
-        ModuleManifest.model_validate(d)
-    with pytest.raises(ValueError, match="duplicate"):
-        register_manifests([entry, entry])
+        ModuleManifest.model_validate(data)
 
 
-def test_only_matching_bundled_view_ids_are_projected():
-    with pytest.raises(ValidationError):
-        ModuleFrontend.model_validate({"label": "Example", "view_id": "remote"})
+def test_packaged_frontends_preserve_existing_links_and_own_their_assets():
     with pytest.raises(ValidationError):
         ModuleFrontend(label="Example")
-    recording = BUILTIN_MANIFESTS["recording_upload"]
-    assert recording.presentation()["frontend"] == {
+    with pytest.raises(ValidationError):
+        ModuleFrontend(label="Example", path="/results/", assets=("view.js",))
+    catalog = discover_installed_modules()
+    recording = catalog["recording_upload"]
+    assert recording.manifest.presentation()["frontend"] == {
         "label": "打开录音上传",
         "path": "/recording-upload/",
         "view_id": "recording",
+        "assets": ["recording.js", "recording-view.js", "recording-view.css"],
     }
-    location = BUILTIN_MANIFESTS["location_upload"]
-    assert location.presentation()["frontend"] == {"label": "打开位置上传", "view_id": "location"}
+    assert recording.asset_file("recording.js") == recording.directory / "recording.js"
+    assert recording.asset_file("recording-upload.js") is None
+    location = catalog["location_upload"]
+    assert location.manifest.presentation()["frontend"] == {
+        "label": "打开位置上传",
+        "view_id": "location",
+        "assets": ["location-view.js", "location-view.css"],
+    }
+    assert location.asset_file("location-view.js") == location.directory / "location-view.js"
+    assert "results" not in catalog
+    for app_id, label in (("activity_notes", "活动与笔记"), ("sequential_records", "时序记录")):
+        app = catalog[app_id]
+        view_id = app_id.replace("_", "-")
+        filename = f"{view_id}.js"
+        expected = {"label": label, "view_id": view_id, "assets": [filename]}
+        if app_id == "activity_notes":
+            expected["home"] = True
+        assert app.manifest.presentation()["frontend"] == expected
+        assert app.web_view() == {"id": app_id, "category": "application", "frontend": expected}
+        assert app.asset_file(filename) == app.directory / filename
+
+
+@pytest.mark.parametrize("home", [True, 1, "true"])
+def test_home_must_be_a_boolean_and_requires_a_shell_bundle(home):
     with pytest.raises(ValidationError):
-        ModuleManifest.model_validate(
-            recording.model_dump() | {"frontend": {"label": "Example", "view_id": "location"}}
-        )
-    assert "view_id" not in BUILTIN_MANIFESTS["results"].presentation()["frontend"]
+        ModuleFrontend.model_validate({"label": "Example", "path": "/report/", "home": home})
+    if type(home) is not bool:
+        with pytest.raises(ValidationError):
+            ModuleFrontend.model_validate(
+                {"label": "Example", "view_id": "report", "assets": ["report.js"], "home": home}
+            )
+
+
+def test_new_modules_discovered_and_duplicate_ids_and_views_rejected(tmp_path):
+    first = _install(tmp_path, "custom", frontend={"label": "New", "view_id": "new-view"})
+    assert list(discover_installed_modules(tmp_path)) == ["custom"]
+    # An unrelated file and similar nested layout cannot register a module.
+    (tmp_path / "manifest.json").write_text("{}")
+    assert list(discover_installed_modules(tmp_path)) == ["custom"]
+    second = tmp_path / "example_page"
+    second.mkdir()
+    duplicate = second / "manifest.json"
+    manifest = (first / "manifest.json").read_text()
+    duplicate.write_text(manifest)
+    with pytest.raises(ValueError, match="duplicate module id"):
+        discover_installed_modules(tmp_path)
+    duplicate.write_text(manifest.replace('"custom"', '"other"'))
+    with pytest.raises(ValueError, match="duplicate module view id"):
+        discover_installed_modules(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b'{"metadata":{},"metadata":{}}',
+        b'{"metadata":null,"config":{"default":NaN}}',
+        b" " * (16 * 1024) + b"{}",
+        b'{"config":' + b"[" * 1200 + b"0" + b"]" * 1200 + b"}",
+        '{"metadata":{}}'.encode("utf-16"),
+    ],
+)
+def test_manifest_files_require_bounded_strict_utf8_json(tmp_path, content):
+    package = _install(tmp_path, "custom")
+    path = package / "manifest.json"
+    path.write_bytes(content)
+    with pytest.raises(ValueError, match="invalid module manifest"):
+        discover_installed_modules(tmp_path)
+
+
+def test_catalog_limits_and_directory_identity(tmp_path):
+    package = _install(tmp_path, "custom")
+    package.rename(package.with_name("mismatched"))
+    with pytest.raises(ValueError, match="does not match"):
+        discover_installed_modules(tmp_path)
+    package.with_name("mismatched").rename(package)
+    for n in range(31):
+        _install(tmp_path, f"module_{n}")
+    assert len(discover_installed_modules(tmp_path)) == 32
+    _install(tmp_path, "excess")
+    with pytest.raises(ValueError, match="too many"):
+        discover_installed_modules(tmp_path)
+
+
+def test_symlinked_manifests_and_foreign_or_missing_assets_are_rejected(tmp_path):
+    package = _install(
+        tmp_path,
+        "custom",
+        frontend={"label": "New", "view_id": "custom", "assets": ["view.js"]},
+    )
+    other = _install(tmp_path, "other")
+    with pytest.raises(ValueError, match="unsafe or missing asset"):
+        discover_installed_modules(tmp_path)
+    (other / "view.js").write_text("// another module's file")
+    asset = package / "view.js"
+    asset.symlink_to(other / "view.js")
+    with pytest.raises(ValueError, match="unsafe or missing asset"):
+        discover_installed_modules(tmp_path)
+    asset.unlink()
+    asset.mkdir()
+    with pytest.raises(ValueError, match="unsafe or missing asset"):
+        discover_installed_modules(tmp_path)
+    asset.rmdir()
+    asset.write_text("// own file")
+    manifest = package / "manifest.json"
+    manifest.unlink()
+    manifest.symlink_to(other / "manifest.json")
+    with pytest.raises(ValueError, match="unsafe module manifest"):
+        discover_installed_modules(tmp_path)

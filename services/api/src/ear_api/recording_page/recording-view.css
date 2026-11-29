@@ -1,0 +1,5 @@
+.module-result-part{border:1px solid var(--line,GrayText);border-radius:var(--radius,.5rem);padding:.7rem 1rem;margin:1rem 0;min-width:0;background:var(--sidebar,transparent)}
+.module-result-rows{margin:.5rem 0;padding-inline-start:1.55rem;overflow-wrap:anywhere}
+.module-result-rows li{padding:.3rem 0;border-block-end:1px solid var(--line,GrayText)}
+.module-result-text{white-space:pre-wrap;margin:.2rem 0}
+@media(max-width:380px){.module-result-part{padding-inline:.6rem}}

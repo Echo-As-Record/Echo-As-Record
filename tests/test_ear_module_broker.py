@@ -44,7 +44,7 @@ def module_info(
 ) -> dict[str, object]:
     return {
         "id": module,
-        "category": "preprocessing" if module != "results" else "application",
+        "category": "preprocessing",
         "enabled": enabled,
         "revision": revision,
         "state": state,
@@ -124,13 +124,12 @@ class BrokerTests(unittest.TestCase):
         self.assertFalse(broker.check_enabled(self.directory))
         self.run_broker(host)
         old_librechat = module_info("librechat", True, 1, "stopped")
-        old_results = module_info("results", True, 1, "running")
         legacy_ear = module_info("legacy_ear", True, 1, "manual")
         recording = module_info("recording_upload", True, 1, "running")
         location = module_info("location_upload", False, 1, "stopped")
         self.assertEqual(
             self.exchange_json({"op": "list"}, wait_for_start=True),
-            ok({"modules": [old_librechat, old_results, legacy_ear, recording, location]}),
+            ok({"modules": [old_librechat, legacy_ear, recording, location]}),
         )
         self.assertTrue(broker.check_enabled(self.directory))
         self.assertEqual(stat.S_IMODE(self.directory.stat().st_mode), 0o711)
@@ -143,28 +142,30 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(
             self.exchange_json(setting("librechat", True, 0)), {"ok": False, "code": "conflict"}
         )
-        new_results = module_info("results", False, 2, "stopped")
-        self.assertEqual(self.exchange_json(setting("results", False, 1)), ok(new_results))
+        for module in ("results", "activity_notes", "sequential_records"):
+            self.assertEqual(
+                self.exchange_json(setting(module, False, 1)),
+                {"ok": False, "code": "invalid_request"},
+            )
+        self.assertEqual(self.state.stat().st_ino, inode)
+        disabled = module_info("recording_upload", False, 2, "stopped")
+        self.assertEqual(self.exchange_json(setting("recording_upload", False, 1)), ok(disabled))
         self.assertNotEqual(self.state.stat().st_ino, inode)
         self.assertEqual(
-            self.exchange_json(setting("results", False, 1)), {"ok": False, "code": "conflict"}
-        )
-        self.assertEqual(self.exchange_json(setting("results", False, 2)), ok(new_results))
-        self.assertEqual(
             self.exchange_json({"op": "list"}),
-            ok({"modules": [old_librechat, new_results, legacy_ear, recording, location]}),
+            ok({"modules": [old_librechat, legacy_ear, disabled, location]}),
         )
         self.assertEqual(host.calls, [])
         self.assertEqual(
             json.loads(self.state.read_bytes()),
             {
                 "version": 3,
-                "results_enabled": False,
-                "results_revision": 2,
+                "results_enabled": True,
+                "results_revision": 1,
                 "legacy_ear_enabled": True,
                 "legacy_ear_revision": 1,
-                "recording_upload_enabled": True,
-                "recording_upload_revision": 1,
+                "recording_upload_enabled": False,
+                "recording_upload_revision": 2,
                 "location_upload_enabled": False,
                 "location_upload_revision": 1,
                 "librechat": {"enabled": True, "revision": 1, "trigger": "idle"},
@@ -196,7 +197,6 @@ class BrokerTests(unittest.TestCase):
                             {
                                 "modules": [
                                     module_info("librechat", False, 23, "unknown", pending=True),
-                                    module_info("results", False, 17, "stopped"),
                                     module_info("legacy_ear", True, 1, "manual"),
                                     module_info("recording_upload", True, 1, "running"),
                                     module_info("location_upload", False, 1, "stopped"),
@@ -210,7 +210,7 @@ class BrokerTests(unittest.TestCase):
                     )
                     self.assertEqual(
                         service.handle(setting("results", False, 17)),
-                        ok(module_info("results", False, 17, "stopped")),
+                        {"ok": False, "code": "invalid_request"},
                     )
                     self.assertEqual(self.state.read_bytes(), before)
                     self.assertEqual(
@@ -244,7 +244,7 @@ class BrokerTests(unittest.TestCase):
             patch.object(host, "request", wraps=host.request) as request,
             self.open_broker(host) as service,
         ):
-            for module in ("legacy_ear", "recording_upload", "results"):
+            for module in ("legacy_ear", "recording_upload"):
                 disabled = ok(module_info(module, False, 2, "stopped"))
                 self.assertEqual(service.handle(setting(module, False, 1)), disabled)
                 inode = self.state.stat().st_ino
@@ -256,7 +256,6 @@ class BrokerTests(unittest.TestCase):
                 ok(module_info("legacy_ear", True, 3, "manual")),
             )
             expected_policies = [
-                module_info("results", False, 2, "stopped"),
                 module_info("legacy_ear", True, 3, "manual"),
                 module_info("recording_upload", False, 2, "stopped"),
                 module_info("location_upload", False, 1, "stopped"),
@@ -284,8 +283,8 @@ class BrokerTests(unittest.TestCase):
                 ok(module_info("librechat", False, 2, "stopping", pending=True)),
             )
             self.assertEqual(
-                first.handle(setting("results", False, 1)),
-                ok(module_info("results", False, 2, "stopped")),
+                first.handle(setting("recording_upload", False, 1)),
+                ok(module_info("recording_upload", False, 2, "stopped")),
             )
             self.assertEqual(host.calls, [])  # State committed, but no dispatch before the poll.
             self.assertFalse(broker.check_enabled(self.directory))
@@ -307,9 +306,8 @@ class BrokerTests(unittest.TestCase):
                     {
                         "modules": [
                             module_info("librechat", False, 2, "stopping", pending=True),
-                            module_info("results", False, 2, "stopped"),
                             module_info("legacy_ear", True, 1, "manual"),
-                            module_info("recording_upload", True, 1, "running"),
+                            module_info("recording_upload", False, 2, "stopped"),
                             module_info("location_upload", False, 1, "stopped"),
                         ]
                     }
@@ -336,9 +334,8 @@ class BrokerTests(unittest.TestCase):
                     {
                         "modules": [
                             module_info("librechat", True, 3, "running"),
-                            module_info("results", False, 2, "stopped"),
                             module_info("legacy_ear", True, 1, "manual"),
-                            module_info("recording_upload", True, 1, "running"),
+                            module_info("recording_upload", False, 2, "stopped"),
                             module_info("location_upload", False, 1, "stopped"),
                         ]
                     }
@@ -489,6 +486,8 @@ class BrokerTests(unittest.TestCase):
         before = self.state.read_bytes()
         host = FakeHost()
         self.assertFalse(policy_enabled(self.directory, "location_upload"))
+        with self.assertRaisesRegex(ValueError, "unknown module policy"):
+            policy_enabled(self.directory, "results")  # type: ignore[reportArgumentType]
         with self.open_broker(host) as service:
             self.assertEqual(service.config.policy("location_upload"), (False, 1))
             self.assertEqual(
@@ -502,7 +501,9 @@ class BrokerTests(unittest.TestCase):
             )
             self.assertEqual(service.config.policy("legacy_ear"), (False, 11))
             self.assertEqual(service.config.policy("recording_upload"), (True, 3))
-            self.assertEqual(service.config.policy("results"), (False, 7))
+            state = json.loads(self.state.read_bytes())
+            self.assertIs(state["results_enabled"], False)
+            self.assertEqual(state["results_revision"], 7)
             self.assertEqual(service.config.revision, 17)
         self.assertTrue(policy_enabled(self.directory, "location_upload"))
         with self.open_broker(host) as reopened:

@@ -1,4 +1,4 @@
-"""Results static routing uses the existing ASGI boundary and reads no records."""
+"""Web shell routing uses the existing ASGI boundary and reads no records."""
 
 import pytest
 from ear_api.app import create_app
@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from .conftest import headers, settings
 from .test_evidence import evidence_http as evidence_http
+from .test_location_upload import CONFIG as LOCATION_CONFIG
 from .test_workspace import Assets
 
 
@@ -24,27 +25,34 @@ def test_results_home_and_same_origin_assets(evidence_http):
     assets = Assets()
     assets.feed(page.text)
     assert assets.inline_handlers == []
-    assert assets.urls == [
-        "/results/results.css",
-        "/workspace/workspace.js",
-        "/results/katex.min.js",
-        "/model-settings/model-settings.js",
-        "/results/module-center.js",
-        "/results/results-settings.js",
-        "/results/results.js",
-    ]
+    assert {"/results/results.css", "/results/results.js", "/results/results-modules.js"} <= set(
+        assets.urls
+    )
     for url in assets.urls:
         r = client.get(url)
         assert r.status_code == 200
-        assert r.content == (config.static_dir / url.split("/")[-1]).read_bytes()
+        name = url.rsplit("/", 1)[-1]
+        assert r.content == (config.static_dir / name).read_bytes()
         for key, value in HEADERS.items():
             assert r.headers[key] == value
+    assert client.get("/results/recording-upload.html").status_code == 404
+    assert client.get("/results/location_upload.py").status_code == 404
+    assert client.get("/workspace/location-view.js").status_code == 404
     assert not wire.requests
 
 
 @pytest.mark.parametrize(
     "suffix",
-    ["/", "/results.html", "/results.js", "/results.css", "/katex.min.js", "/KaTeX-LICENSE.txt"],
+    [
+        "/",
+        "/results.html",
+        "/results.js",
+        "/results.css",
+        "/katex.min.js",
+        "/KaTeX-LICENSE.txt",
+        "/module-ui.js",
+        "/web-reader.js",
+    ],
 )
 def test_results_only_static_reads(evidence_http, suffix):
     client, wire, _ = evidence_http
@@ -64,6 +72,12 @@ def test_results_only_static_reads(evidence_http, suffix):
         "/results/index.html",
         "/results/app.js",
         "/results/.env",
+        "/results/results-disabled.html",
+        "/plugins/results-disabled.html",
+        "/plugins/module-center.html",
+        "/results/location-view.js",
+        "/results/recording-view.js",
+        "/results/recording.js",
         "/workspace/katex.min.js",
     ],
 )
@@ -73,11 +87,76 @@ def test_results_does_not_serve_other_files(evidence_http, path):
     assert not wire.requests
 
 
-def test_results_disabled_with_static_directory():
+def test_web_shell_absent_when_static_directory_unconfigured():
     config = settings("http://storage.invalid", static_dir=None)
     with TestClient(create_app(config)) as client:
         assert client.get("/", follow_redirects=False).status_code == 404
         assert client.get("/results/", follow_redirects=False).status_code == 404
+        assert client.get("/v1/web-views").status_code == 404
+
+
+def test_web_views_are_public_presentation_only_without_module_center(evidence_http):
+    client, wire, _ = evidence_http
+    endpoint = "/v1/web-views"
+    result = client.get(endpoint)
+    assert result.status_code == 200 and result.headers["cache-control"] == "no-store"
+    assert result.json() == {
+        "modules": [
+            {
+                "id": "activity_notes",
+                "category": "application",
+                "frontend": {
+                    "label": "活动与笔记",
+                    "view_id": "activity-notes",
+                    "assets": ["activity-notes.js"],
+                    "home": True,
+                },
+            },
+            {
+                "id": "sequential_records",
+                "category": "application",
+                "frontend": {
+                    "label": "时序记录",
+                    "view_id": "sequential-records",
+                    "assets": ["sequential-records.js"],
+                },
+            },
+        ]
+    }
+    for row in result.json()["modules"]:
+        (filename,) = row["frontend"]["assets"]
+        assert client.get(f"/results/module-assets/{row['id']}/{filename}").status_code == 200
+    assert client.get(endpoint, headers=headers()).json() == result.json()
+    assert client.get(endpoint + "?extra=1").status_code == 422
+    assert client.request("GET", endpoint, content=b"{}").status_code == 422
+    assert client.post(endpoint).status_code == 405
+    assert client.get(endpoint, headers={"Origin": "https://untrusted.invalid"}).status_code == 403
+    assert client.get("/v1/module-center").status_code == 404
+    assert client.get("/v1/records/activity").status_code == 401
+    assert client.get("/v1/plugins").status_code == 401
+    assert not wire.requests
+
+
+def test_web_views_for_configured_uploads_keep_existing_owner_auth(tmp_path):
+    cfg = settings(
+        "http://storage.invalid",
+        recording_intake_root=tmp_path / "spool",
+        recording_intake_owner="owner",
+        **LOCATION_CONFIG,
+    )
+    with TestClient(create_app(cfg)) as client:
+        views = client.get("/v1/web-views").json()["modules"]
+        assert {m["id"] for m in views} == {
+            "activity_notes",
+            "sequential_records",
+            "location_upload",
+            "recording_upload",
+        }
+        for row in views:
+            assert set(row) == {"id", "category", "frontend"}
+        for path in ("/v1/recording-uploads", "/v1/location-uploads"):
+            assert client.get(path).status_code == 401
+            assert client.get(path, headers=headers(admin=True)).status_code == 403
 
 
 RECORDING_QUERY = "/v1/recording-intervals?start=2026-10-29T00:00:00Z&end=2026-10-30T00:00:00Z"
