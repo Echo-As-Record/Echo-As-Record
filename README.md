@@ -39,18 +39,6 @@ Ear 是面向个人部署的活动建模系统。它把录音、位置和聊天�
 
 采集渠道、预处理模块和应用是扩展点，可以按模块增加或替换；这不意味着现已支持任意第三方插件或热安装。手机采集端在独立的 [EarRecorder](https://github.com/Echo-As-Record/EarRecorder) 仓库。更多职责边界见[架构设计](docs/design/channel-extensions.md)。
 
-## 五类源码目录
-
-| 目录 | 职责与代码位置 |
-|---|---|
-| `modules/core/` | 公共能力：[`storage`](modules/core/storage/README.md) 管数据库、权限和事件，[`dependency`](modules/core/dependency/README.md) 调度依赖重判，[`llm_gateway`](modules/core/llm_gateway/README.md) 统一调用模型，[`materials`](modules/core/materials/README.md) 收件与分派，[`ingest`](modules/core/ingest/README.md) 接收手机上传及兼容旧传输，[`api`](modules/core/api/README.md) 提供 API、设置和 Web 宿主。 |
-| `modules/collection/` | 服务端主动采集。[`pull`](modules/collection/pull/README.md) 从 LibreChat 或旧 Ear 获取源材料；不负责把它们写成 Ear 业务记录。 |
-| `modules/preprocessing/` | **[录音预处理](modules/preprocessing/recording_upload/README.md)** 产出转写、环境音、局部说话人及声纹，人物归属判断「是谁」；**[位置预处理](modules/preprocessing/location_upload/README.md)** 产出时序 GPS 记录，地点归属判断「在哪里」，逆地理编码提供地址和楼宇证据。另有 **LibreChat 转换**和**旧 Ear Evidence 转换**（不重新识别）。转换和识别源码仍共用 [`adapters`](modules/preprocessing/adapters/README.md) 包，人物与地点两条预处理路径复用 [`attribution`](modules/preprocessing/attribution/README.md) 的归属实现和写入身份；录音与位置视图分别在 `recording_upload/web/` 和 `location_upload/web/`。 |
-| `modules/extraction/` | [`activity`](modules/extraction/activity/README.md) 划分活动、选择规则、生成产物与动作建议，不直接执行外部动作。 |
-| `modules/applications/` | [活动与笔记](modules/applications/activity_notes/README.md)和[时序记录](modules/applications/sequential_records/README.md)的视图各随自己的模块维护，构建时装入同一个 API 镜像；[`habit`](modules/applications/habit/README.md) 是实验性人物记忆扩展。 |
-
-源码目录不决定部署进程或写入权限。人物归属和地点归属属于各自的预处理路径，目前共用归属实现和写入身份。
-
 ## 接入与兼容
 
 - **统一收件如何工作。** 采集端声明产出的材料类型和版本，预处理端声明能接收的类型和版本。材料带有来源内稳定 ID、采集时间和载荷；服务端核验来源，按来源和类型配置唯一去向。无兼容去向则拒收；处理端暂时离线时，材料和去向持久保存后仍可回执。**已收件不等于已处理。** 原样重传返回同一回执 ID 和当前状态；同一来源、同一类型下，复用材料 ID 却改变内容会被拒收。变更路由不改派已收件的材料。
