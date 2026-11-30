@@ -10,8 +10,8 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ear_adapter.ids import deterministic_id
 from ear_contracts import NewRawRecord, RawRecord, new_id
+from ear_contracts.native_audio import deterministic_id
 from ear_storage_client import AppendRaw, Context, InvalidRequest, Query, StorageClient
 from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.remote_errors import CommitUnknown

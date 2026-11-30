@@ -42,6 +42,14 @@ def _check_dir(path: Path, mode: int) -> None:
         raise VolumeError("私有文件卷内的目录被替换为符号链接或文件")
 
 
+def fsync_dir(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 class BlobWriter:
     """流式写入一个文件。`finish` 校验后原子放入最终位置；任何异常都丢弃临时文件。"""
 
@@ -88,7 +96,7 @@ class BlobWriter:
 
 
 class PrivateVolume:
-    def __init__(self, root: Path, *, file_mode: int = 0o640) -> None:
+    def __init__(self, root: Path, *, file_mode: int = 0o640, durable: bool = False) -> None:
         if not root.is_absolute():
             raise VolumeError("文件卷根必须是绝对路径")
         try:
@@ -102,6 +110,7 @@ class PrivateVolume:
         if not file_mode & 0o400 or file_mode & ~0o640:
             raise VolumeError("文件权限无效")
         self.root = root
+        self.durable = durable
         self.file_mode = file_mode
         self.dir_mode = file_mode | ((file_mode & 0o444) >> 2) | 0o700
         _check_dir(root / SUBDIR, self.dir_mode)
@@ -156,19 +165,29 @@ class PrivateVolume:
             and existing.st_size == size
             and self.verify(ref)
         ):
+            if self.durable:
+                self._sync_blob_path(final)
             return ref, False  # 同内容已在卷里：不重写
         os.replace(temp, final)
         os.chmod(final, self.file_mode)
-        self._fsync_dir(final.parent)
+        if self.durable:
+            self._sync_blob_path(final)
+        else:
+            fsync_dir(final.parent)
         return ref, True
 
-    @staticmethod
-    def _fsync_dir(path: Path) -> None:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    def _sync_blob_path(self, final: Path) -> None:
+        # Including ancestors: fsync of the leaf alone cannot persist a new directory entry.
+        # Open the file again to cover reused bytes from the direct path as well.
+        fd = os.open(final, os.O_RDONLY | os.O_NOFOLLOW)
         try:
             os.fsync(fd)
         finally:
             os.close(fd)
+        for directory in final.parents:
+            fsync_dir(directory)
+            if directory == self.root:
+                break
 
     # -- reading --------------------------------------------------------------------------
     def read_prefix(self, ref: FileRef, limit: int) -> bytes:

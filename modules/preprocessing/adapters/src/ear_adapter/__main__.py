@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import signal
 import sys
@@ -12,44 +11,98 @@ import urllib.error
 from pathlib import Path
 from threading import Event
 
-from ear_contracts.module_policy import policy_enabled
-from ear_storage_client import InvalidRequest, MemoryStorage, PermissionDenied
-from ear_storage_client.remote import RemoteStorageClient
-from ear_storage_client.remote_errors import AuthenticationError, ProtocolError, ServiceUnavailable
-
-from ear_adapter.config import AdapterConfig
-from ear_adapter.runtime import Failed, Runner, configure_logging
-from ear_adapter.selection import InvalidCaptureSelection, capture_selection
-from ear_adapter.source import (
+from ear_collection.legacy_ear.selection import InvalidCaptureSelection, capture_selection
+from ear_collection.legacy_ear.source import (
     AudioAccessError,
     HttpEarSource,
     InboxAudioLocator,
     SourceProtocolError,
+    SourceUnavailable,
 )
+from ear_contracts.module_policy import policy_enabled
+from ear_storage_client import InvalidRequest, MemoryStorage, PermissionDenied, StorageError
+from ear_storage_client.remote import RemoteStorageClient
+from ear_storage_client.remote_errors import AuthenticationError, ProtocolError, ServiceUnavailable
+
+from ear_adapter._audio_config import AdapterConfig
+from ear_adapter._cli import _emit, _interval
+from ear_adapter.runtime import Failed, Runner, configure_logging
 
 
-def _interval(value: str) -> float:
-    seconds = float(value)
-    if not math.isfinite(seconds) or not 1 <= seconds <= 86400:
-        raise argparse.ArgumentTypeError("interval 必须在 1–86400 秒之间")
-    return seconds
+def _legacy_material_command(args: argparse.Namespace, selected: tuple[str, ...]) -> int:
+    # Keep the compatibility entry points independent of optional queue initialization/imports.
+    from ear_materials import Inbox, MaterialRejected, MaterialUnavailable, Receipt
 
+    from ear_adapter.legacy_material import LegacyMaterialHandoff, validate_source_id
 
-def _emit(message: str, **fields: object) -> None:
-    print(
-        json.dumps(
-            dict(
-                module="adapter",
-                event_id=None,
-                root_feedback_id="system",
-                depth=0,
-                message=message,
-                **fields,
-            ),
-            ensure_ascii=False,
-        ),
-        flush=True,
-    )
+    accepting = args.command == "material-accept"
+    required = ["EAR_ADAPTER_STORAGE_URL", "EAR_ADAPTER_STORAGE_TOKEN"]
+    if accepting:
+        required += ["EAR_ADAPTER_EAR_URL", "EAR_ADAPTER_EAR_TOKEN"]
+    else:
+        required += ["EAR_ADAPTER_DATA_ROOT"]
+    if any(not os.environ.get(name) for name in required):
+        _emit("configuration_error", reason="需要环境变量 " + ", ".join(required))
+        return 2
+    remote: RemoteStorageClient | None = None
+    try:
+        validate_source_id(args.source_id)
+        config = (
+            AdapterConfig()
+            if accepting
+            else AdapterConfig(data_root=Path(os.environ["EAR_ADAPTER_DATA_ROOT"]).expanduser())
+        )
+        if not accepting and not config.data_root.is_absolute():
+            raise MaterialRejected("legacy audio root must be absolute")
+        inbox = Inbox(args.materials_root)
+        remote = RemoteStorageClient(
+            os.environ["EAR_ADAPTER_STORAGE_TOKEN"],
+            os.environ["EAR_ADAPTER_STORAGE_URL"],
+            module="adapter",
+        )
+        handoff = LegacyMaterialHandoff(inbox, args.source_id, remote, config)
+        status = 0
+        if accepting:
+            source = HttpEarSource(
+                os.environ["EAR_ADAPTER_EAR_URL"], os.environ["EAR_ADAPTER_EAR_TOKEN"]
+            )
+            for capture_id in selected:
+                receipt = handoff.accept(capture_id, source)
+                if isinstance(receipt, Receipt):
+                    _emit(
+                        "material_receipt",
+                        state=receipt.state,
+                        id=receipt.id,
+                        duplicate=receipt.duplicate,
+                    )
+                    status |= int(receipt.state == "rejected")
+                else:
+                    _emit("material_receipt", state=receipt)
+                    status |= int(receipt != "unchanged")
+        else:
+            locator = InboxAudioLocator(config.data_root)
+            for capture_id in selected:
+                state = handoff.deliver_once(capture_id, locator)
+                _emit("material_delivery", state=state)
+                status |= int(state not in {"dispatched", "idle"})
+        return status
+    except (ServiceUnavailable, SourceUnavailable, MaterialUnavailable) as exc:
+        _emit("material_unavailable", error=type(exc).__name__)
+        return 1
+    except (
+        MaterialRejected,
+        SourceProtocolError,
+        AudioAccessError,
+        StorageError,
+        urllib.error.HTTPError,
+        ValueError,
+        RuntimeError,
+    ) as exc:
+        _emit("configuration_error", error=type(exc).__name__)
+        return 2
+    finally:
+        if remote is not None:
+            remote.close()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -68,13 +121,33 @@ def main(argv: list[str] | None = None) -> int:
     )
     managed.add_argument("--module-state-dir", required=True, type=Path)
     managed.add_argument("--capture-id", action="append", required=True)
+    for command, help_text in (
+        ("material-accept", "durably accept raw Evidence for selected captures; do not deliver"),
+        ("material-deliver", "deliver one pending item per selected capture; do not fetch"),
+    ):
+        subparser = commands.add_parser(
+            command,
+            help=help_text,
+            description=help_text,
+            epilog=(
+                "Use an existing operator-owned 0700 inbox and the same source ID and Storage "
+                "instance for both steps. Delivery uses the existing read-only audio root, "
+                "not the old Ear API. Neither command runs recognition or lists captures."
+            ),
+        )
+        subparser.add_argument("--module-state-dir", required=True, type=Path)
+        subparser.add_argument("--capture-id", action="append", required=True)
+        subparser.add_argument("--materials-root", required=True, type=Path)
+        subparser.add_argument(
+            "--source-id", required=True, help="Trusted stable source instance ID"
+        )
     args = parser.parse_args(argv)
     try:
         selected = capture_selection(args.capture_id)
     except InvalidCaptureSelection:
         _emit("configuration_error", reason="capture ID 必须是非空安全标识")
         return 2
-    if args.command == "module-once":
+    if args.command in {"module-once", "material-accept", "material-deliver"}:
         try:
             enabled = policy_enabled(args.module_state_dir, "legacy_ear")
         except (OSError, ValueError, RecursionError):
@@ -83,6 +156,9 @@ def main(argv: list[str] | None = None) -> int:
         if not enabled:
             _emit("legacy_ear_disabled")
             return 2
+        if args.command != "module-once":
+            assert selected is not None
+            return _legacy_material_command(args, selected)
         args.command = "once"
     required = ["EAR_ADAPTER_EAR_URL", "EAR_ADAPTER_EAR_TOKEN"]
     if args.command != "dry-run":

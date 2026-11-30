@@ -36,7 +36,7 @@ def shared_fixtures():
     # restore the import path immediately, including on import failure.
     sys.path.insert(0, str(ROOT))
     try:
-        from services.storage.tests import conftest, test_mvp_core_runtime
+        from modules.core.storage.tests import conftest, test_mvp_core_runtime
 
         return conftest, test_mvp_core_runtime
     finally:

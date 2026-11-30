@@ -131,14 +131,16 @@ def test_new_modules_discovered_and_duplicate_ids_and_views_rejected(tmp_path):
     # An unrelated file and similar nested layout cannot register a module.
     (tmp_path / "manifest.json").write_text("{}")
     assert list(discover_installed_modules(tmp_path)) == ["custom"]
-    second = tmp_path / "example_page"
-    second.mkdir()
+    second = tmp_path / "web_modules/preprocessing/custom/web"
+    second.mkdir(parents=True)
     duplicate = second / "manifest.json"
     manifest = (first / "manifest.json").read_text()
     duplicate.write_text(manifest)
     with pytest.raises(ValueError, match="duplicate module id"):
         discover_installed_modules(tmp_path)
-    duplicate.write_text(manifest.replace('"custom"', '"other"'))
+    other = second.parent.with_name("other")
+    second.parent.rename(other)
+    (other / "web/manifest.json").write_text(manifest.replace('"custom"', '"other"'))
     with pytest.raises(ValueError, match="duplicate module view id"):
         discover_installed_modules(tmp_path)
 
@@ -200,3 +202,61 @@ def test_symlinked_manifests_and_foreign_or_missing_assets_are_rejected(tmp_path
     manifest.symlink_to(other / "manifest.json")
     with pytest.raises(ValueError, match="unsafe module manifest"):
         discover_installed_modules(tmp_path)
+
+
+@pytest.mark.parametrize("editable", [False, True], ids=["wheel", "editable"])
+def test_module_owned_discovery_is_anchored_and_validated(tmp_path, monkeypatch, editable):
+    if editable:
+        (tmp_path / "pyproject.toml").touch()
+        root = tmp_path / "modules/core/api/src/ear_api"
+        modules = tmp_path / "modules"
+    else:
+        root = tmp_path / "site-packages/ear_api"
+        modules = root / "web_modules"
+    root.mkdir(parents=True)
+    monkeypatch.setattr("ear_api.module_manifests._PACKAGE_DIR", root)
+    cwd = tmp_path / "unrelated"
+    cwd.mkdir()
+    (cwd / "modules/applications/foreign/web").mkdir(parents=True)
+    (cwd / "modules/applications/foreign/web/manifest.json").write_text("{}")
+    monkeypatch.chdir(cwd)
+
+    web = modules / "applications/report/web"
+    web.mkdir(parents=True)
+    (web.parent / "manifest.json").write_text("{}")
+    manifest = web / "manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "metadata": {
+                    "name": "Reports",
+                    "description": "Example",
+                    "category": "application",
+                    "id": "report",
+                },
+                "frontend": {"label": "Reports", "view_id": "report", "assets": ["view.js"]},
+            }
+        )
+    )
+    asset = web / "view.js"
+    asset.write_text("// report")
+    (web / "hidden.js").write_text("// undeclared")
+    catalog = discover_installed_modules()
+    assert list(catalog) == ["report"]
+    assert catalog["report"].asset_file("view.js") == asset
+    assert catalog["report"].asset_file("hidden.js") is None
+
+    original = manifest.read_text()
+    manifest.write_text(original.replace('"application"', '"preprocessing"'))
+    with pytest.raises(ValueError, match="category does not match"):
+        discover_installed_modules()
+    manifest.write_text(original.replace('"id": "report"', '"id": "renamed"'))
+    with pytest.raises(ValueError, match="id does not match"):
+        discover_installed_modules()
+    manifest.write_text(original)
+    moved = tmp_path / "outside"
+    web.rename(moved)
+    web.symlink_to(moved, target_is_directory=True)
+    assert catalog["report"].asset_file("view.js") is None
+    with pytest.raises(ValueError, match="unsafe Web module directory"):
+        discover_installed_modules()

@@ -1,6 +1,6 @@
 (function (root, factory) {
   'use strict';
-  if (typeof module === 'object' && module.exports) module.exports = factory(require('../static/module-ui.js'), require('./recording.js'));
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('../../../core/api/src/ear_api/static/module-ui.js'), require('./recording.js'));
   else root.EarWebModules.register('recording', factory(root.EarModuleUI, root.EarRecording));
 })(typeof window !== 'undefined' ? window : globalThis, function (ui, recording) {
   'use strict';

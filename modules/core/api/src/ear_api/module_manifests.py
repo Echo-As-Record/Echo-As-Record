@@ -3,23 +3,30 @@
 from __future__ import annotations
 
 import re
-import stat
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Annotated, Literal, Self
+from typing import Annotated, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ear_api.models import load_json_object
 from ear_api.module_settings import SettingSpec, validate_fields
+from ear_api.module_web_paths import (
+    ASSET_BASENAME,
+    MODULE_ID,
+    PACKAGED_WEB,
+    WebCategory,
+    regular_file,
+    source_modules_root,
+    web_directories,
+)
 
 _PACKAGE_DIR = Path(__file__).parent
-_ID = r"[a-z][a-z0-9_]{0,54}"
 _MAX_MODULES = 32
 _MAX_MANIFEST_BYTES = 16 * 1024
-AssetName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,54}\.(js|css)$")]
+AssetName = Annotated[str, Field(pattern=rf"^{ASSET_BASENAME}$")]
 # JSON arrays become immutable tuples; their entries are still strict strings.
 AssetBundle = Annotated[tuple[AssetName, ...], Field(min_length=1, max_length=8, strict=False)]
 
@@ -33,10 +40,10 @@ class _ManifestModel(BaseModel):
 
 
 class ModuleMetadata(_ManifestModel):
-    id: str = Field(pattern=rf"^{_ID}$")
+    id: str = Field(pattern=rf"^{MODULE_ID}$")
     name: str = Field(min_length=1, max_length=80)
     description: str = Field(min_length=1, max_length=300)
-    category: Literal["preprocessing", "application"]
+    category: WebCategory
     version: str | None = Field(default=None, min_length=1, max_length=40)
 
 
@@ -106,15 +113,6 @@ class ModuleManifest(_ManifestModel):
         }
 
 
-def _regular_package_file(path: Path) -> bool:
-    # Paths were constructed under the resolved ear_api package. Reject symlinks
-    # at any level, even when they point back into the package or another module.
-    try:
-        return stat.S_ISREG(path.lstat().st_mode) and path.resolve(strict=True) == path
-    except (OSError, RuntimeError):
-        return False
-
-
 @dataclass(frozen=True)
 class InstalledModule:
     manifest: ModuleManifest
@@ -131,7 +129,7 @@ class InstalledModule:
         if filename not in self.declared_assets:
             return None
         path = self.directory / filename
-        return path if _regular_package_file(path) else None
+        return path if regular_file(path) else None
 
     def web_view(self) -> dict | None:
         frontend = self.manifest.frontend
@@ -165,27 +163,22 @@ class InstalledModule:
 InstalledCatalog = Mapping[str, InstalledModule]
 
 
-def _manifest_paths(package_dir: Path) -> Iterator[Path]:
+def _manifest_paths(package_dir: Path) -> Iterator[tuple[Path, str, WebCategory | None]]:
     installed = package_dir / "installed_modules"
     if installed.is_symlink() or (installed.exists() and not installed.is_dir()):
         raise ValueError("unsafe installed_modules directory")
     if installed.is_dir():
         for directory in installed.iterdir():
             if (
-                re.fullmatch(_ID, directory.name)
+                re.fullmatch(MODULE_ID, directory.name)
                 and not directory.is_symlink()
                 and directory.is_dir()
             ):
-                yield directory / "manifest.json"
-    # Existing standalone pages remain in their own packages, alongside their bundles.
-    for directory in package_dir.iterdir():
-        if (
-            directory.name.endswith("_page")
-            and re.fullmatch(_ID, directory.name)
-            and not directory.is_symlink()
-            and directory.is_dir()
-        ):
-            yield directory / "manifest.json"
+                yield directory / "manifest.json", directory.name, None
+    for directory in (package_dir / PACKAGED_WEB, source_modules_root(package_dir)):
+        if directory is not None:
+            for web, module_id, category in web_directories(directory):
+                yield web / "manifest.json", module_id, category
 
 
 def discover_installed_modules(package_dir: Path | None = None) -> InstalledCatalog:
@@ -193,13 +186,13 @@ def discover_installed_modules(package_dir: Path | None = None) -> InstalledCata
     root = (_PACKAGE_DIR if package_dir is None else package_dir).resolve(strict=True)
     modules: dict[str, InstalledModule] = {}
     views: set[str] = set()
-    for path in _manifest_paths(root):
+    for path, expected_id, expected_category in _manifest_paths(root):
         if not path.exists() and not path.is_symlink():
             continue
         if len(modules) >= _MAX_MODULES:
             raise ValueError("too many installed module manifests")
-        if not _regular_package_file(path):
-            raise ValueError(f"unsafe module manifest: {path.parent.name}")
+        if not regular_file(path):
+            raise ValueError(f"unsafe module manifest: {expected_id}")
         try:
             with path.open("rb") as stream:
                 raw = stream.read(_MAX_MANIFEST_BYTES + 1).decode("utf-8")
@@ -207,7 +200,7 @@ def discover_installed_modules(package_dir: Path | None = None) -> InstalledCata
                 load_json_object(raw, max_bytes=_MAX_MANIFEST_BYTES, authority=False)
             )
         except (OSError, ValueError):
-            raise ValueError(f"invalid module manifest: {path.parent.name}") from None
+            raise ValueError(f"invalid module manifest: {expected_id}") from None
         module_id = manifest.metadata.id
         if module_id in modules:
             raise ValueError(f"duplicate module id: {module_id}")
@@ -216,8 +209,10 @@ def discover_installed_modules(package_dir: Path | None = None) -> InstalledCata
             if view_id in views:
                 raise ValueError(f"duplicate module view id: {view_id}")
             views.add(view_id)
-        if path.parent.parent == root / "installed_modules" and path.parent.name != module_id:
-            raise ValueError(f"module id does not match installed directory: {path.parent.name}")
+        if module_id != expected_id:
+            raise ValueError(f"module id does not match installed directory: {expected_id}")
+        if expected_category is not None and manifest.metadata.category != expected_category:
+            raise ValueError(f"module category does not match installed directory: {expected_id}")
         installed = InstalledModule(manifest, path.parent)
         if any(installed.asset_file(name) is None for name in installed.declared_assets):
             raise ValueError(f"unsafe or missing asset in module: {module_id}")

@@ -1,12 +1,12 @@
 ---
 audience: ai
 doc-type: guide
-based-on: a252033 的协议、适配器和合成测试；本分支的可选登记、导出器及 API 证据投影
+based-on: a252033 的协议、适配器和合成测试；本分支的可选登记、导出器、API 证据投影和本轮显式共享收件授权
 ---
 
 # LibreChat 源适配器
 
-可选的 ② 适配器（不是分析插件）：把**一个个人 LibreChat 账号**的会话、消息和附件真实字节导入 Ear。代码在 `modules/preprocessing/adapters/src/librechat_adapter/`（`librechat-adapter` 命令），来源侧只读导出器在 `tools/librechat_export.mjs`。它写入 ① 的方式与其他适配器相同：`AppendRaw`、`adapter` 身份、确定性 id；不新增数据库、队列或常驻服务。
+可选的 ② 适配器（不是分析插件）：把**一个个人 LibreChat 账号**的会话、消息和附件真实字节导入 Ear。代码在 `modules/preprocessing/adapters/src/librechat_adapter/`（`librechat-adapter` 命令），来源侧只读导出器在 `tools/librechat_export.mjs`。它写入 ① 的方式与其他适配器相同：`AppendRaw`、`adapter` 身份、确定性 id；默认直接处理。显式持久分派复用现有共享收件队列，不新增定时任务或常驻服务。
 
 ## 1. 数据流
 
@@ -78,7 +78,16 @@ uv run librechat-adapter run --interval 300                      # 常驻；SIGT
 
 退出码：0 完整成功；1 暂时失败（导出命令/① 不可用、流不完整、有可重试的不可用附件）或有被拒绝的条目；2 配置、权限、登记、协议或文件卷问题；3 版本/格式不在核对范围。日志只有计数和状态，不含正文、文件名或路径。
 
-水位和锁在 `<卷>/librechat/state/<device>.{json,lock}`：导出器给出 `watermark = 开始时间 − 120 s`，只在收到完整结束帧且没有可重试的附件失败后保存（已拒绝的个别格式错误条目仍返回非零；全量重扫可重访）；丢失或损坏退回全量（对 ① 幂等）。暂时性不可用（`read_error`、`changed_during_read`、完整性失败）会写入“不可用”修订但**不推进水位**，下轮重导成功后追加可用的新修订；确定性的原因（`missing_on_disk`、`too_large`、`unsupported_source`…）不阻塞。校验不过的条目计入 `rejected_frames`，不回显内容。
+默认直写的水位和锁在 `<卷>/librechat/state/<device>.{json,lock}`：导出器给出 `watermark = 开始时间 − 120 s`，只在收到完整结束帧且没有可重试的附件失败后保存（已拒绝的个别格式错误条目仍返回非零；全量重扫可重访）；丢失或损坏退回全量（对 ① 幂等）。暂时性不可用（`read_error`、`changed_during_read`、完整性失败）会写入“不可用”修订但**不推进水位**，下轮重导成功后追加可用的新修订；确定性的原因（`missing_on_disk`、`too_large`、`unsupported_source`…）不阻塞。校验不过的条目计入 `rejected_frames`，不回显内容。
+
+### 5.1 显式持久分派（仅 `once`）
+
+- 为使用 `EAR_LIBRECHAT_EXPORT_ARGV` 的 `once` 设置 `EAR_LIBRECHAT_MATERIAL_ROOT`（也可来自私有 JSON）：共享收件根须**已存在**，为绝对非符号链接路径、当前 UID 持有的 `0700` 目录，位于可信本机文件系统。先停止同一设备的直写实例；保持同一 `FILE_ROOT`、`DEVICE`、来源账号和目标 ①。未设置时，其他设备仍走默认路径。该设置不用于 `run`、`dry-run` 或 `--from-file`；不能用历史文件回放绕过顺序检查。
+- 显式路由只允许一个受信来源和一个私用逻辑目标（按归档卷与设备派生，保留给 LibreChat）。复用 `ear_materials.Inbox`，无需改全局策略或启动通用分派命令。材料种类为 `librechat_export` v1，媒体类型为 `application/x-ndjson`，ID 是原始字节的 SHA-256。队列收完整 stdout，不改写 JSON 或其换行，也不把规范化业务记录放入队列。
+- 整份导出上限是 **512 MiB（含 NDJSON 和 Base64 开销）**，且限 250,000 行；现有单行和附件限制仍适用。超总字节上限返回 `material_too_large`（退出 2 和 `material_limit_bytes`）；不截断、不切片、不回退直写。源命令成功退出后方可持久收件。校验请求的模式与游标、导出版本、完整的结束帧、无重复业务对象及附件序列和字节完整性；确定失败的条目与暂时性附件失败不会入队，也不推进水位。配置不适合大规模全量历史归档。
+- 每个 `once` 在同一个设备锁内最多处理一份快照。已有 `accepted` 时仅处理该份，成功也先返回，下一次调用才拉取更新的快照。没有待处理项时才取材，`--full` 也不能越过积压。入队后，在按现有方式写入 ① 并持久保存附件、完成水位及快照身份之前，不确认投递。投递确认失败时，已确认的水位仍有效；已保存身份且时间相同的那份只补确认，不重写。较旧的快照不能重放；相同内容在更新的快照中再次出现仍遵守原有修订规则。
+- 首次显式运行会绑定设备状态和收件根；后续遗漏设置、收件根路径或目录身份变化、丢失进度文件均失败关闭。遇 ① 提交未知、写失败、卷错误等，保留待处理材料，不拉取更新数据。无法修复的待处理项需要人工排查；本入口没有跳过、重置、迁移或回退命令。不要手工改动收件数据库或绑定，或使用旧二进制、异卷或另一台主机写同一设备。不要单独恢复队列或水位的旧备份。
+- 收件和归档卷都含私有数据。暂存、SQLite WAL/数据库和附件发布可能同时占盘；预留配额。确认投递仅逻辑移除收件字节，详见[共享队列运维边界](../../../core/materials/ai-docs/operation.md)。
 
 ## 6. 删除
 

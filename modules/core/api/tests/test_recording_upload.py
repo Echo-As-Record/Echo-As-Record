@@ -269,8 +269,12 @@ def test_page_assets_opt_in_and_ordinary_json_limit(api):
         )
         hosted = client.get(results_path)
         assert hosted.status_code == 200 and standalone.content == hosted.content
+        head = client.head(PAGE + asset)
+        assert head.status_code == 200 and not head.content
+        assert head.headers["content-length"] == standalone.headers["content-length"]
         assert client.post(PAGE + asset).status_code == 405
-    assert client.get(PAGE + "location-view.js").status_code == 404
+    for private in ("location-view.js", "recording-view.js", "manifest.json"):
+        assert client.get(PAGE + private).status_code == 404
     assert 'src="/results/results-modules.js"' in client.get("/results/").text
     reply = client.post("/v1/feedback", headers=headers(), json={"large": "a" * 65536})
     assert reply.status_code == 413 and reply.json() == {"code": "body_too_large"}

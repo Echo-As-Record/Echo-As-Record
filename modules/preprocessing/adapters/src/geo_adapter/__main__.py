@@ -11,7 +11,7 @@ from pathlib import Path
 from threading import Event
 
 import httpx
-from ear_adapter.__main__ import _emit, _interval
+from ear_adapter._cli import _emit, _interval
 from ear_storage_client import InvalidRequest, PermissionDenied
 from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.remote_errors import (

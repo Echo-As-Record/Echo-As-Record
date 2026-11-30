@@ -37,7 +37,7 @@ from dataclasses import dataclass, replace
 from datetime import timedelta
 from typing import BinaryIO
 
-from ear_adapter.convert import FileRef
+from ear_adapter._audio import FileRef
 from ear_adapter.native_channels import CaptureInput
 from ear_adapter.native_pipeline import AmbientEvent, ASRResult, RecognitionProvider, SpeakerResult
 from ear_adapter.recognition_process import _read_wav, _wav_extent

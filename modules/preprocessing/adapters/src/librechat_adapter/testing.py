@@ -19,10 +19,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ear_collection.librechat.config import EXPORT_FORMAT, REQUEST_FORMAT
 from ear_storage_client import MemoryStorage
 from ear_storage_client.memory import MemoryClient
 
-from librechat_adapter.config import EXPORT_FORMAT, REQUEST_FORMAT
 from librechat_adapter.registry import with_chat_types
 
 UID = "111111111111111111111111"

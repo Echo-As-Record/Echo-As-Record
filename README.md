@@ -17,7 +17,7 @@ reviewed-at: 2026-10-30
 - [模块间信号（补充章节）](docs/design/signals-supplement.md)
 - [MVP 工作分解 v1.2](docs/design/work-breakdown-v1.2.md)
 - [动态插件 MVP](docs/design/plugins-mvp.md)、[已确认决策索引](docs/decisions/mvp-confirmed-decisions.md)
-- 所负责模块的 `services/<模块>/README.md`
+- 所负责模块的 `modules/<类别>/<模块>/README.md`
 
 [AGENTS.md](AGENTS.md) 是写给 AI 编程工具的入口，只在本文件之上补充对 AI 的额外限制，人不必阅读。
 
@@ -27,12 +27,14 @@ reviewed-at: 2026-10-30
 
 **采集渠道 → 源材料 → 输入预处理 → 时序记录**。活动提取与生成以时序记录为输入；应用可以直接读取获准的时序记录，也可以读取活动和产物。基础设施为各环节提供服务，不是流水线的最后一步。下表用于找代码，不代表独立部署单元、插件权限或线上启用状态；职责以[数据流与模块分类](docs/design/channel-extensions.md)为准。
 
+源码按职责放在 `modules/{core,collection,preprocessing,extraction,applications}/`。移动目录不改变 Python 导入名、CLI 或现有 URL。客户端采集不在服务端重复登记，客户端上传入口属于 `core/`。
+
 | 要找什么 | 从哪里看 |
 |---|---|
-| 采集渠道 | 手机收件在 [`modules/core/ingest`](modules/core/ingest/README.md)；网页录音和位置收件在 [`modules/core/api`](modules/core/api/README.md#内置预处理视图)；LibreChat 和旧 Ear 导入在 [`modules/preprocessing/adapters`](modules/preprocessing/adapters/README.md#入口速查)。 |
+| 采集渠道 | 客户端采集在独立的 EarRecorder 仓库；服务端主动取材看[采集模块](modules/collection/pull/README.md)（LibreChat / 旧 Ear）。[手机接收兼容入口](modules/core/ingest/README.md)和[源材料收件、分派](modules/core/materials/README.md)属于核心，不是手机采集模块。 |
 | 输入预处理 | [`modules/preprocessing/adapters`](modules/preprocessing/adapters/README.md#入口速查) 放原生录音处理、旧 Ear / LibreChat 导入及 GPS 逆地理编码；[`modules/preprocessing/attribution`](modules/preprocessing/attribution/README.md) 负责人物和地点归属。独立 GPS 收件的服务端实现位于 [`modules/core/storage`](modules/core/storage/src/ear_storage/location_upload.py)。 |
 | 活动提取与生成 | [`modules/extraction/activity`](modules/extraction/activity/README.md)：划分活动、选择规则、生成 Markdown 产物和外部动作建议。 |
-| 应用 | 「[活动与笔记](modules/core/api/README.md#活动与笔记应用)」和「[时序记录](modules/core/api/README.md#时序记录应用)」的清单和视图随 `modules/core/api` 打包；[`modules/applications/habit`](modules/applications/habit/README.md) 是实验性的人物记忆扩展。 |
+| 应用 | 「[活动与笔记](modules/core/api/README.md#活动与笔记应用)」与「[时序记录](modules/core/api/README.md#时序记录应用)」的 Web 源码在 `modules/applications/`，发布时随 API 打包；[`habit`](modules/applications/habit/README.md) 是实验性人物记忆扩展。 |
 | 基础设施 | [`modules/core/storage`](modules/core/storage/README.md) 管存储、权限和事件；[`modules/core/dependency`](modules/core/dependency/README.md) 管依赖调度；[`modules/core/llm_gateway`](modules/core/llm_gateway/README.md) 提供模型网关；[`modules/core/api`](modules/core/api/README.md#模块目录与设置导航) 还提供 API、统一设置和 Ear Web 宿主。 |
 
 **找录音入口时，先区分上传原文件和导入旧结果。** [原生录音链路](modules/preprocessing/adapters/README.md#独立录音上传预处理本地显式启用)处理新上传的原文件，不依赖旧 Ear Evidence API，需在具体部署中显式启用。[Evidence 兼容路径](modules/preprocessing/adapters/README.md#旧-ear-evidence-导入兼容入口)读取旧 Ear 已处理的结果，导入本身不重新识别。

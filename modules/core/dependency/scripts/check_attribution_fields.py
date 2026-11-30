@@ -82,7 +82,9 @@ def check(cwd: Path) -> dict:
     if schemas:
         signals["attribution_schema"] = ", ".join(schemas)
 
-    src = git("ls-tree", "-r", "--name-only", DEV, "modules/preprocessing/attribution/src/", cwd=cwd)
+    src = git(
+        "ls-tree", "-r", "--name-only", DEV, "modules/preprocessing/attribution/src/", cwd=cwd
+    )
     if src.strip():
         signals["attribution_on_dev"] = f"{len(src.splitlines())} 个文件"
 

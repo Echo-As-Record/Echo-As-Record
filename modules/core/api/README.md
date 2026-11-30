@@ -200,7 +200,7 @@ Ear Web 是基础设施，提供导航、设置、明暗主题、侧栏和主区
 
 ### 模块目录与设置导航
 
-API 启动时读取可信安装包各自的 `manifest.json`；通常位于 `ear_api/installed_modules/<module_id>/`（已有独立页面的模块也可将清单与页面一起打包）。增删包后重新启动 API 即可刷新目录，不需要修改 Web 宿主的模块名单。`GET /v1/web-views` 提供已配置的业务视图元信息，不暴露进程状态、配置或凭据。业务入口可声明 `frontend.view_id` 和按加载顺序列出的同包 JS/CSS；唯一声明 `frontend.home: true` 的视图成为默认页，否则显示通用首页。宿主只通过 `/results/module-assets/{module_id}/{filename}` 取得已声明的资源；不把外部地址或动态插件登记当作可执行前端。这样的模块包和宿主是同一信任边界，不是第三方脚本沙箱。
+API 启动时读取可信安装包各自的 `manifest.json`；四个业务视图的源码和清单位于 `modules/applications/` 或 `modules/preprocessing/` 的模块 `web/`，发布时打进 API 包的 `web_modules/`；仅登记信息的清单仍可在 `ear_api/installed_modules/<module_id>/`。增删包后重新启动 API 即可刷新目录，不需要修改 Web 宿主的模块名单。`GET /v1/web-views` 提供已配置的业务视图元信息，不暴露进程状态、配置或凭据。业务入口可声明 `frontend.view_id` 和按加载顺序列出的同包 JS/CSS；唯一声明 `frontend.home: true` 的视图成为默认页，否则显示通用首页。宿主只通过 `/results/module-assets/{module_id}/{filename}` 取得已声明的资源；不把外部地址或动态插件登记当作可执行前端。这样的模块包和宿主是同一信任边界，不是第三方脚本沙箱。
 
 「核心」中的预处理和应用管理共用 `/v1/module-center`，无实际运行控制接线的安装项不显示开关。只有模块同时声明非空 `config` 和有效的同包 `frontend.settings` 资源时才出现其独立设置入口；清单中的字段、默认值及凭据引用不发给浏览器。设置适配器不因此取得配置读写能力，实际配置接口须另行接通并保留自己的权限校验。现有四个预处理模块和两个应用没有独立设置视图，因此后两个设置组默认不显示。`/modules/` 进入预处理模块管理。
 

@@ -9,9 +9,10 @@ import hashlib
 from collections.abc import Iterator
 from typing import Any
 
-from ear_adapter.convert import FileRef
-from ear_adapter.ear_api import Capture, CaptureEvidence, CaptureSummary, Embedding
-from ear_adapter.source import SourceUnavailable
+from ear_collection.legacy_ear.ear_api import Capture, CaptureEvidence, CaptureSummary, Embedding
+from ear_collection.legacy_ear.source import SourceUnavailable
+
+from ear_adapter._audio import FileRef
 
 AUDIO_BYTES = b"synthetic m4a bytes"
 AUDIO_SHA = hashlib.sha256(AUDIO_BYTES).hexdigest()

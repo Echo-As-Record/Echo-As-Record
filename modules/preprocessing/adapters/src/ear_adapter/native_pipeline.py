@@ -12,17 +12,27 @@ from pathlib import Path
 from threading import Lock
 from typing import BinaryIO, Literal, Protocol
 
+from ear_collection._shared.audio_models import AudioChunk, Embedding, SpeechSegment
 from ear_contracts import NewRawRecord, RawRecord
-from ear_contracts.native_audio import NATIVE_ADAPTER_VERSION, NATIVE_PROFILE, native_input_key
+from ear_contracts.native_audio import (
+    NATIVE_ADAPTER_VERSION,
+    NATIVE_PROFILE,
+    deterministic_id,
+    native_input_key,
+)
 from ear_storage_client import InvalidRequest, StorageClient
 from ear_storage_client.remote_errors import ServiceUnavailable
 
-from ear_adapter.config import ADAPTER_VERSION, AdapterConfig
-from ear_adapter.convert import AmbientEvent, SpeakerResult, audio_records
-from ear_adapter.ear_api import AudioChunk, Embedding, SpeechSegment
-from ear_adapter.ids import deterministic_id
+from ear_adapter._audio import AmbientEvent, SpeakerResult, audio_records
+from ear_adapter._audio_config import ADAPTER_VERSION, AdapterConfig
+from ear_adapter._publish import (
+    AlreadyIngested,
+    Failed,
+    Outcome,
+    Pending,
+    append_capture_batch,
+)
 from ear_adapter.native_channels import CaptureInput, ChannelInputError, verified_audio
-from ear_adapter.runtime import AlreadyIngested, Failed, Outcome, Pending, append_capture_batch
 
 __all__ = [
     "NATIVE_ADAPTER_VERSION",

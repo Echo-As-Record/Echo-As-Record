@@ -5,7 +5,8 @@
 AppendRaw 写入 ①。来源侧是只读、版本核对的导出器（tools/librechat_export.mjs）。
 """
 
-from librechat_adapter.config import ADAPTER_VERSION, LibreChatConfig
+from ear_collection.librechat.config import ADAPTER_VERSION, LibreChatConfig
+
 from librechat_adapter.engine import Ingestor, IngestReport
 from librechat_adapter.registry import (
     CHAT_ATTACHMENT,

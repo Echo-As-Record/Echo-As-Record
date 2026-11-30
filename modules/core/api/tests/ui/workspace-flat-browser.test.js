@@ -11,24 +11,26 @@ const http = require('node:http');
 const {spawn} = require('node:child_process');
 const os = require('node:os');
 const STATIC = path.resolve(__dirname, '../../src/ear_api/static');
+const applications = path.resolve(__dirname, '../../../../applications');
+const preprocessing = path.resolve(__dirname, '../../../../preprocessing');
 const appIds = ['activity_notes','sequential_records'];
 const appViews = appIds.map(id => {
-  const {metadata,frontend} = require(`../../src/ear_api/installed_modules/${id}/manifest.json`);
+  const {metadata,frontend} = require(path.join(applications, id, 'web/manifest.json'));
   return {id,category:metadata.category,frontend};
 });
 const activityTab = '[data-module-view="activity-notes"]', streamTab = '[data-module-view="sequential-records"]';
+const recordingWeb = path.join(preprocessing, 'recording_upload/web');
+const legacyRecording = path.resolve(STATIC, '../recording_page');
 const MODULE_ASSETS = new Map([
   ['/results/web-reader.js','web-reader.js'],
-  ...appViews.flatMap(({id,frontend}) => frontend.assets.map(name =>
-    [`/results/module-assets/${id}/${name}`,`../installed_modules/${id}/${name}`])),
+  ...[...appIds.map(id => [id, path.join(applications,id,'web')]),
+    ['location_upload', path.join(preprocessing,'location_upload/web')], ['recording_upload', recordingWeb]]
+    .flatMap(([id,dir]) => require(path.join(dir,'manifest.json')).frontend.assets.map(name =>
+      [`/results/module-assets/${id}/${name}`,path.join(dir,name)])),
   ['/results/module-ui.js','module-ui.js'], ['/results/results-modules.js','results-modules.js'],
-  ...['location-view.js','location-view.css'].map(name => ['/results/module-assets/location_upload/'+name,'../location_page/'+name]),
-  ...['recording.js','recording-view.js','recording-view.css'].map(name => ['/results/module-assets/recording_upload/'+name,'../recording_page/'+name]),
-  ...['location-view.js','location-view.css'].map(name => ['/results/'+name,'../location_page/'+name]),
-  ...['recording.js','recording-view.js','recording-view.css'].map(name => ['/results/'+name,'../recording_page/'+name]),
-  ...['recording-upload.js','recording-upload.css','recording.js','recording-view.css']
-    .map(name => ['/recording-upload/'+name,'../recording_page/'+name]),
-  ['/recording-upload/','../recording_page/recording-upload.html'], ['/recording-upload/module-ui.js','module-ui.js']
+  ...['recording.js','recording-view.css'].map(name => ['/recording-upload/'+name,path.join(recordingWeb,name)]),
+  ...['recording-upload.js','recording-upload.css'].map(name => ['/recording-upload/'+name,path.join(legacyRecording,name)]),
+  ['/recording-upload/',path.join(legacyRecording,'recording-upload.html')], ['/recording-upload/module-ui.js','module-ui.js']
 ]);
 const mock = (() => {
  const module = {exports:{}};
@@ -356,7 +358,7 @@ $$\sum_{i=1}^{n} i$$
     const files = {'/results/': 'results.html', '/results/results.js': 'results.js', '/model-settings/model-settings.js': 'model-settings.js', '/results/results-settings.js': 'results-settings.js', '/results/module-center.js': 'module-center.js', '/results/results.css': 'results.css', '/results/katex.min.js': 'katex.min.js', '/workspace/workspace.js': 'workspace.js'};
     const file = files[pathname] || MODULE_ASSETS.get(pathname);
     if (pathname.startsWith('/results/module-assets/')) bundles.push(pathname);
-    if (file) return send(200, fs.readFileSync(path.join(STATIC, file)), file.endsWith('.html') ? 'text/html; charset=utf-8' : file.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'text/css');
+    if (file) return send(200, fs.readFileSync(path.resolve(STATIC, file)), file.endsWith('.html') ? 'text/html; charset=utf-8' : file.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'text/css');
     const q = new URLSearchParams(search);
     reqs.push({method: req.method, path: pathname, start: q.get('start'), source:q.get('source'), kind:q.get('kind'), cursor:q.get('cursor'), auth: req.headers.authorization === 'Bearer ' + token});
     if (pathname === '/v1/session') return send(200, JSON.stringify({test_no_auth:noAuth,chat_evidence_read:true}));
@@ -769,7 +771,7 @@ test('module center browser: settings, optional upload and independent writes; i
     let file = files[pathname] || MODULE_ASSETS.get(pathname);
     if (pathname === '/results/') file = 'results.html';
     if (pathname === '/v1/recording-uploads') return send(200,{enabled:upload.enabled,processing:false,items:[]});
-    if (file) return send(200, fs.readFileSync(path.join(STATIC, file)), file.endsWith('.html') ? 'text/html; charset=utf-8' : file.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'text/css');
+    if (file) return send(200, fs.readFileSync(path.resolve(STATIC, file)), file.endsWith('.html') ? 'text/html; charset=utf-8' : file.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'text/css');
     if (pathname === '/v1/settings/navigation') return send(200, {groups: [
       {id:'core',label:'核心',items:[{id:'model-gateway',label:'大模型调用'},
         ...(advertised ? [{id:'preprocessing-modules',label:'预处理模块管理'},{id:'application-modules',label:'应用管理'}] : [])]}
@@ -958,7 +960,7 @@ test('bundled browser: explicit GPS preview and confirmation, owner lists, pinne
         res.writeHead(404,{'Content-Type':mime,...HEADERS}); return res.end();
       }
       res.writeHead(200,{'Content-Type':mime+'; charset=utf-8',...HEADERS});
-      return res.end(fs.readFileSync(path.join(STATIC,asset)));
+      return res.end(fs.readFileSync(path.resolve(STATIC,asset)));
     }
     const send = (status,value) => {res.writeHead(status,{'Content-Type':'application/json',...HEADERS});res.end(JSON.stringify(value));};
     const chunks = [];
@@ -1238,7 +1240,7 @@ test('recording browser: requires capture time, uploads raw bytes, and displays 
     const file = MODULE_ASSETS.get(req.url);
     if (!file) return send(404, '{}');
     const type = file.endsWith('.html') ? 'text/html' : file.endsWith('.js') ? 'text/javascript' : 'text/css';
-    return send(200, fs.readFileSync(path.join(STATIC, file)), type + '; charset=utf-8');
+    return send(200, fs.readFileSync(path.resolve(STATIC, file)), type + '; charset=utf-8');
   });
   // Isolate UI behavior from Chromium's connection-level retries of HTTP 408.
   server.maxRequestsPerSocket = 1;

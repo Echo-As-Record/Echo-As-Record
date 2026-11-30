@@ -3,13 +3,15 @@ audience: human
 doc-type: reference
 ---
 
-# Ingest：手机录音接收服务
+# Ingest：核心收件与兼容传输入口
 
 接收手机 multipart 上传。默认写入旧 Ear 已有的 Brain inbox 布局，可按单条事件通知旧 Ear 转写和处理上下文；另可显式切换到②的原生录音接收队列。本服务不写①，不修改旧 Ear，不承担音频处理或 Octopus 服务发现。
 
 本次实现依据负责人直接授权的接收服务任务；[抽取提案](../../../docs/proposals/phone-recorder-extraction.md)已采纳。这里的旧格式、覆盖重传和本机时间目录属于外部 inbox 兼容边界，不改变①的只追加及 UTC 数据契约。
 
 跨平台实现请先读[手机客户端协议与固定测试向量](../../../docs/modules/phone-client-protocol.md)；其中单列当前 iOS 与接收端的不一致和待定项。
+
+它不是第二个手机采集模块。[版本化源材料入口](../../../docs/modules/phone-client-protocol.md#11-独立源材料上传服务端可选)可选启用，配对客户端可分别提交录音与 GPS，在通用材料队列取得独立回执。以下旧 multipart、配对、设备回执和 Context 路径不变。
 
 ## 启动
 

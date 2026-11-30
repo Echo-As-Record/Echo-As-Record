@@ -20,13 +20,18 @@ from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Any
 
-from ear_adapter.ids import deterministic_id
+from ear_collection.librechat.config import CHANNEL, LibreChatConfig
+from ear_collection.librechat.wire import (
+    AttachmentFrame,
+    ConversationFrame,
+    MessageFrame,
+    clean_text,
+)
 from ear_contracts import FileRef, NewRawRecord, Source
+from ear_contracts.native_audio import deterministic_id
 
-from librechat_adapter.config import CHANNEL, LibreChatConfig
 from librechat_adapter.registry import CHAT_ATTACHMENT, CHAT_MESSAGE, CHAT_SESSION
 from librechat_adapter.volume import PrivateVolume
-from librechat_adapter.wire import AttachmentFrame, ConversationFrame, MessageFrame, clean_text
 
 SOURCE_SYSTEM = "librechat"
 _TEXT_TYPES = frozenset(

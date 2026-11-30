@@ -14,7 +14,7 @@ import httpx
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
-from ear_ingest import native
+from ear_ingest import material_http, native
 from ear_ingest.delivery import Delivery
 from ear_ingest.limited import native_form
 from ear_ingest.pairing import Pairing
@@ -58,6 +58,7 @@ def create_app(pairing: Pairing | None = None) -> FastAPI:
         parsed = urlsplit(url)
         if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username:
             raise RuntimeError(f"{key} must be an HTTP(S) URL without credentials")
+    material_upload = material_http.configure(pairing, token)
     native_phone = native.phone_config()
     intake = None
     if native_phone is not None:
@@ -82,6 +83,9 @@ def create_app(pairing: Pairing | None = None) -> FastAPI:
 
     app = FastAPI(lifespan=lifespan)
     app.state.native_phone = native_phone
+    app.state.material_upload = material_upload
+    if material_upload is not None:
+        app.add_api_route(material_http.PATH, material_upload.receive, methods=["POST"])
     if upstream := os.environ.get("EAR_TRANSCRIPTION_URL"):
         from ear_ingest.transcription import transcription_router
 

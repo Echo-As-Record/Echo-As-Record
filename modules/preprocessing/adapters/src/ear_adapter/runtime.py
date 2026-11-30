@@ -14,13 +14,28 @@ from dataclasses import dataclass, field
 from itertools import batched
 from pathlib import Path
 
-from ear_contracts import SYSTEM, NewRawRecord, new_id
-from ear_storage_client import AppendRaw, Context, PermissionDenied, Query, StorageClient
-from ear_storage_client.remote import RemoteStorageClient
-from ear_storage_client.remote_errors import CommitUnknown, ResourceLimit, ServiceUnavailable
-from ear_storage_client.wire import encode_request
+from ear_collection.legacy_ear.ear_api import Capture, CaptureEvidence, SpeakerResolution
+from ear_collection.legacy_ear.selection import capture_selection, validate_capture_id
+from ear_collection.legacy_ear.source import (
+    AudioLocator,
+    EarSource,
+    SourceProtocolError,
+    SourceUnavailable,
+    matched_captures,
+)
+from ear_contracts import SYSTEM, NewRawRecord
+from ear_storage_client import PermissionDenied, Query, StorageClient
+from ear_storage_client.remote_errors import ServiceUnavailable
 
-from ear_adapter.config import AdapterConfig
+from ear_adapter._audio_config import AdapterConfig
+from ear_adapter._publish import (
+    AlreadyIngested,
+    Failed,
+    Ingested,
+    Outcome,
+    Pending,
+    append_capture_batch,
+)
 from ear_adapter.convert import (
     Blocked,
     Waiting,
@@ -29,9 +44,6 @@ from ear_adapter.convert import (
     context_records,
     readiness,
 )
-from ear_adapter.ear_api import Capture, SpeakerResolution
-from ear_adapter.selection import capture_selection, validate_capture_id
-from ear_adapter.source import AudioLocator, EarSource, SourceProtocolError, SourceUnavailable
 
 logger = logging.getLogger("ear_adapter")
 # 旧 Ear 的固定输入类型；新增独立适配器不扩大本进程的权限要求。
@@ -46,36 +58,22 @@ READ_TYPES = (
 )
 
 
-@dataclass(frozen=True, slots=True)
-class Ingested:
-    capture_id: str
-    written: Counter[str]
-    """按 data_type 统计本次新写入的条数。"""
-    deduplicated: int
+def require_read_access(storage: StorageClient) -> None:
+    try:
+        for data_type in READ_TYPES:
+            storage.query(Query(data_type, limit=1))
+    except PermissionDenied:
+        raise PermissionDenied("adapter 需要全部七种原始类型的 read_types 授权") from None
 
 
-@dataclass(frozen=True, slots=True)
-class AlreadyIngested:
-    capture_id: str
-
-
-@dataclass(frozen=True, slots=True)
-class Pending:
-    """暂时不能导入（感知未完成、旧 Ear 连不上、音频文件还没找到），下一轮自动重试。"""
-
-    capture_id: str
-    reason: str
-
-
-@dataclass(frozen=True, slots=True)
-class Failed:
-    """需要人处理：旧 Ear 某阶段失败，或 ① 拒绝写入。不会被静默跳过。"""
-
-    capture_id: str
-    reason: str
-
-
-Outcome = Ingested | AlreadyIngested | Pending | Failed
+def new_context_records(
+    evidence: CaptureEvidence, capture: Capture, *, storage: StorageClient, config: AdapterConfig
+) -> list[NewRawRecord]:
+    records: list[NewRawRecord] = []
+    for batch in batched(context_records(evidence, capture, config), 100):
+        existing = storage.get_many([r.id for r in batch])
+        records.extend(r for r in batch if r.id not in existing)
+    return records
 
 
 def ingest_capture(
@@ -106,16 +104,11 @@ def _ingest_capture(
 ) -> Outcome:
     try:
         evidence = source.read_capture(capture_id)
-        captures = evidence.of_type("capture", Capture)
-        if evidence.capture_id != capture_id or any(c.capture_id != capture_id for c in captures):
-            raise SourceProtocolError()
+        captures = matched_captures(evidence, capture_id)
         # capture 数量仍由 readiness 判定；匹配校验先于任何音频/声纹读取及去重。
         if len(captures) == 1 and storage.get(audio_ref_id(captures[0], config)) is not None:
             # 音频整批已导入：只补写迟到的 Context。
-            records: list[NewRawRecord] = []
-            for batch in batched(context_records(evidence, captures[0], config), 100):
-                existing = storage.get_many([r.id for r in batch])
-                records.extend(r for r in batch if r.id not in existing)
+            records = new_context_records(evidence, captures[0], storage=storage, config=config)
             if not records:
                 return AlreadyIngested(capture_id)
         else:
@@ -142,60 +135,6 @@ def _ingest_capture(
         return Pending(capture_id, "① 暂时不可用")
 
     return append_capture_batch(capture_id, records, storage=storage)
-
-
-def append_capture_batch(
-    capture_id: str,
-    records: Sequence[NewRawRecord],
-    *,
-    storage: StorageClient,
-    can_retry: Callable[[], bool] | None = None,
-    include_conflict_reason: bool = True,
-) -> Outcome:
-    """Submit one atomic batch; replay the same remote request on uncertain commit.
-
-    A replay can still cause the first commit. A supplied retry check must succeed
-    before resubmission; a failed check leaves the first commit's outcome unknown.
-    """
-    ops = [AppendRaw(r) for r in records]
-    context = Context.system()
-    request_id = new_id()
-    # StorageClient 的基础协议没有 request_id；仅远程 SDK 支持回执重放。
-    for attempt in range(3):
-        try:
-            if isinstance(storage, RemoteStorageClient):
-                result = storage.write(ops, context, request_id=request_id)
-            else:
-                result = storage.write(ops, context)
-            break
-        except CommitUnknown as exc:
-            request_id = exc.request_id
-            if attempt == 2:
-                return Pending(capture_id, "① 提交结果仍未知；下一轮检查 audio_ref")
-            time.sleep(0.25 * 2**attempt)
-            if can_retry is not None and not can_retry():
-                return Pending(capture_id, "① 提交结果未知；输入验证失败，未重放")
-        except ServiceUnavailable:
-            return Pending(capture_id, "① 暂时不可用")
-        except ResourceLimit:
-            # 包括 HTTP 413 与服务端操作数/投影限制；不拆批、不输出正文。
-            size = len(encode_request(ops, context).encode("utf-8"))
-            return Failed(
-                capture_id,
-                f"① 资源限制：批次 {len(ops)} 条，正文 {size} 字节（未计 request_id）；不拆批",
-            )
-    else:
-        raise AssertionError("unreachable")
-    if result.conflict is not None:
-        reason = (
-            f"① 拒绝写入：{result.conflict.reason}" if include_conflict_reason else "① 拒绝写入"
-        )
-        return Failed(capture_id, reason)
-    written = Counter(
-        r.data_type for r in result.results if r.outcome == "written" and r.data_type is not None
-    )
-    deduplicated = sum(1 for r in result.results if r.outcome == "deduplicated")
-    return Ingested(capture_id, written, deduplicated)
 
 
 @dataclass
@@ -251,10 +190,7 @@ class Runner:
         selected = capture_selection(capture_ids)  # 冻结、去重、校验先于任何 IO。
         report = Report()
         try:
-            for data_type in READ_TYPES:
-                self.storage.query(Query(data_type, limit=1))
-        except PermissionDenied:
-            raise PermissionDenied("adapter 需要全部七种原始类型的 read_types 授权") from None
+            require_read_access(self.storage)
         except ServiceUnavailable:
             report.storage_error = "① 暂时不可用"
             return report

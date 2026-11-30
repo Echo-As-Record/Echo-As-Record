@@ -41,7 +41,7 @@ def test_commit_unknown_replays_same_objects(monkeypatch):
         return receipt
 
     remote.write.side_effect = write
-    monkeypatch.setattr("ear_adapter.runtime.time.sleep", lambda _: None)
+    monkeypatch.setattr("ear_adapter._publish.time.sleep", lambda _: None)
     assert isinstance(runner(remote).run_once().outcomes[0], Ingested)
     assert len(calls) == 2 and calls[0][2]
     events = len(memory.events)
@@ -65,7 +65,7 @@ def test_remote_write_errors(error, kind, monkeypatch):
     remote.query.side_effect = local.query
     remote.write.side_effect = error
     sleeps = []
-    monkeypatch.setattr("ear_adapter.runtime.time.sleep", sleeps.append)
+    monkeypatch.setattr("ear_adapter._publish.time.sleep", sleeps.append)
     r = runner(remote)
     outcome = r.run_once().outcomes[0]
     assert isinstance(outcome, kind)
@@ -129,7 +129,7 @@ def test_unknown_exhausted_then_next_round_finds_commit(monkeypatch):
         raise CommitUnknown(request_id)
 
     remote.write.side_effect = write
-    monkeypatch.setattr("ear_adapter.runtime.time.sleep", lambda _: None)
+    monkeypatch.setattr("ear_adapter._publish.time.sleep", lambda _: None)
     r = runner(remote)
     assert isinstance(r.run_once().outcomes[0], Pending)
     assert not r.done

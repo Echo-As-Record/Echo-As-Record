@@ -14,8 +14,8 @@ from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.remote_errors import AuthenticationError, ResourceLimit
 from ear_storage_client.wire import decode_request, encode_request
 
-from ear_adapter.config import AdapterConfig
-from ear_adapter.convert import FileRef
+from ear_adapter._audio import FileRef
+from ear_adapter._audio_config import AdapterConfig
 from ear_adapter.native_channels import CaptureInput
 from ear_adapter.native_pipeline import RecognitionProvider, prepare_native_records
 from ear_adapter.recording_intake import (

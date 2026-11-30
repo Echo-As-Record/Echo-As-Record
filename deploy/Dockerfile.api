@@ -7,6 +7,8 @@ COPY pyproject.toml uv.lock ./
 COPY libs/ear_contracts/pyproject.toml libs/ear_contracts/pyproject.toml
 COPY libs/ear_storage_client/pyproject.toml libs/ear_storage_client/pyproject.toml
 COPY modules/core/storage/pyproject.toml modules/core/storage/pyproject.toml
+COPY modules/collection/pull/pyproject.toml modules/collection/pull/pyproject.toml
+COPY modules/core/materials/pyproject.toml modules/core/materials/pyproject.toml
 COPY modules/core/ingest/pyproject.toml modules/core/ingest/pyproject.toml
 COPY modules/preprocessing/adapters/pyproject.toml modules/preprocessing/adapters/pyproject.toml
 COPY modules/preprocessing/attribution/pyproject.toml modules/preprocessing/attribution/pyproject.toml
@@ -19,9 +21,17 @@ COPY libs/ear_contracts/src libs/ear_contracts/src
 COPY libs/ear_storage_client/src libs/ear_storage_client/src
 COPY modules/core/storage/src modules/core/storage/src
 COPY modules/preprocessing/adapters/src modules/preprocessing/adapters/src
+COPY modules/collection/pull/src modules/collection/pull/src
+COPY modules/core/materials/src modules/core/materials/src
 COPY modules/extraction/activity/src modules/extraction/activity/src
 COPY modules/core/llm_gateway/src modules/core/llm_gateway/src
 COPY modules/core/api/src modules/core/api/src
+# Build the API wheel from the module-owned Web sources; runtime only needs the wheel.
+COPY modules/core/api/hatch_build.py modules/core/api/hatch_build.py
+COPY modules/applications/activity_notes/web modules/applications/activity_notes/web
+COPY modules/applications/sequential_records/web modules/applications/sequential_records/web
+COPY modules/preprocessing/location_upload/web modules/preprocessing/location_upload/web
+COPY modules/preprocessing/recording_upload/web modules/preprocessing/recording_upload/web
 RUN uv sync --locked --package ear-api --no-dev --no-editable --no-cache
 
 FROM python:3.12-slim AS runtime

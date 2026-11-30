@@ -193,7 +193,7 @@ def test_directory_race_cannot_escape(tmp_path, audio, capture, monkeypatch):
 
 @pytest.mark.parametrize("change", ["grow", "replace"])
 def test_change_during_hash_rejected(tmp_path, audio, capture, monkeypatch, change):
-    from ear_adapter import source
+    from ear_collection.legacy_ear import source
 
     original = source._sha256_fd
 
@@ -265,7 +265,7 @@ def test_directory_fstat_failure_closes_every_opened_fd(tmp_path, audio, capture
 def test_open_directory_moved_outside_root_is_not_read(
     tmp_path, audio, capture, monkeypatch, level, at
 ):
-    from ear_adapter import source
+    from ear_collection.legacy_ear import source
 
     victim = tmp_path if level == "root" else audio.parent
     target = tmp_path.parent / (tmp_path.name + "-detached")

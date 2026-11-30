@@ -9,6 +9,8 @@ COPY pyproject.toml uv.lock ./
 COPY libs/ear_contracts/pyproject.toml libs/ear_contracts/pyproject.toml
 COPY libs/ear_storage_client/pyproject.toml libs/ear_storage_client/pyproject.toml
 COPY modules/core/storage/pyproject.toml modules/core/storage/pyproject.toml
+COPY modules/collection/pull/pyproject.toml modules/collection/pull/pyproject.toml
+COPY modules/core/materials/pyproject.toml modules/core/materials/pyproject.toml
 COPY modules/preprocessing/adapters/pyproject.toml modules/preprocessing/adapters/pyproject.toml
 COPY modules/core/ingest/pyproject.toml modules/core/ingest/pyproject.toml
 COPY modules/preprocessing/attribution/pyproject.toml modules/preprocessing/attribution/pyproject.toml

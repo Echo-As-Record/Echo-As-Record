@@ -6,7 +6,8 @@
     librechat-adapter registry            # 打印三类数据的登记定义，供 ① 负责人登记
 
 配置只来自环境变量或 --config 指向的私有 JSON（键同环境变量；文件必须是 0600、属于当前用户、
-不是符号链接）。令牌不进命令行和日志。退出码：0 完整成功；1 暂时失败或有被拒绝的条目，下轮重试；
+不是符号链接）。`EAR_LIBRECHAT_MATERIAL_ROOT` 仅用于显式命令来源的 `once`。
+令牌不进命令行和日志。退出码：0 完整成功；1 暂时失败或有被拒绝的条目，下轮重试；
 2 配置、权限、协议或文件卷问题；3 LibreChat 版本/导出格式不在已核对范围内。
 """
 
@@ -26,13 +27,14 @@ from datetime import timedelta
 from pathlib import Path
 from threading import Event
 
+from ear_collection.librechat.config import LibreChatConfig
+from ear_collection.librechat.sources import CommandSource, ExportSource, FileSource
 from ear_contracts import UnknownDataTypeError
 from ear_storage_client import InvalidRequest, MemoryStorage, PermissionDenied, StorageClient
 from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.remote_errors import AuthenticationError, ServiceUnavailable
 from ear_storage_client.remote_errors import ProtocolError as StorageProtocolError
 
-from librechat_adapter.config import LibreChatConfig
 from librechat_adapter.engine import Ingestor
 from librechat_adapter.registry import chat_specs, with_chat_types
 from librechat_adapter.runner import (
@@ -43,7 +45,6 @@ from librechat_adapter.runner import (
     RunResult,
     preflight,
 )
-from librechat_adapter.sources import CommandSource, ExportSource, FileSource
 from librechat_adapter.state import RunState
 from librechat_adapter.volume import PrivateVolume, VolumeError
 
@@ -65,6 +66,7 @@ class Settings:
     export_timeout: float
     accept_versions: frozenset[str]
     full_every: timedelta | None
+    material_root: Path | None = None
 
 
 def _emit(message: str, **fields: object) -> None:
@@ -149,6 +151,7 @@ def load_settings(env: Mapping[str, str]) -> Settings:
     if not math.isfinite(full_hours) or full_hours < 0 or not 1 <= timeout <= 86400:
         raise ConfigurationError("FULL_EVERY_HOURS 或 EXPORT_TIMEOUT 超出范围")
     root = get("FILE_ROOT")
+    material_root = get("MATERIAL_ROOT")
     return Settings(
         config=config,
         file_root=Path(root).expanduser() if root else None,
@@ -159,6 +162,7 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         export_timeout=timeout,
         accept_versions=accept,
         full_every=timedelta(hours=full_hours) if full_hours > 0 else None,
+        material_root=Path(material_root).expanduser() if material_root else None,
     )
 
 
@@ -238,6 +242,7 @@ def _one_round(
             ),
             state=RunState(volume.root, settings.config.device, dir_mode=volume.dir_mode),
             full_every=settings.full_every,
+            material_root=settings.material_root,
         )
         return runner.run_once(force_full=force_full)
     finally:
@@ -259,11 +264,21 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) ->
                 settings,
                 accept_versions=settings.accept_versions | frozenset(args.accept_version),
             )
+        if settings.material_root is not None and (
+            args.command != "once" or args.from_file is not None
+        ):
+            raise ConfigurationError("MATERIAL_ROOT 仅支持受信导出命令的 once")
+        if settings.material_root is not None and not settings.material_root.is_absolute():
+            raise ConfigurationError("MATERIAL_ROOT 必须是绝对路径")
         if args.command == "dry-run":
             return _dry_run(settings, args.from_file, args.full)
         if settings.file_root is None:
             raise ConfigurationError("需要 EAR_LIBRECHAT_FILE_ROOT")
-        volume = PrivateVolume(settings.file_root, file_mode=settings.file_mode)
+        volume = PrivateVolume(
+            settings.file_root,
+            file_mode=settings.file_mode,
+            durable=settings.material_root is not None,
+        )
     except (ConfigurationError, VolumeError) as exc:
         _emit("configuration_error", reason=str(exc))
         return EXIT_CONFIG

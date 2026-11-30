@@ -1,6 +1,7 @@
 """Audio and GPS share the trusted writer but not one another's inputs or admission."""
 
 import io
+import json
 import wave
 from datetime import timedelta
 
@@ -8,11 +9,14 @@ import pytest
 from ear_adapter.config import AdapterConfig
 from ear_adapter.convert import AmbientEvent, SpeakerResult
 from ear_adapter.ear_api import AudioChunk, Embedding, SpeechSegment
+from ear_adapter.material_processing import enqueue_audio, publish_gps
 from ear_adapter.native_pipeline import ASRResult
 from ear_adapter.recording_intake import RecordingIntake
 from ear_adapter.recording_worker import NativeRecordingPreparation, NativeRecordingPublication
 from ear_api.recording_result import recording_result
 from ear_contracts import DataChanged, RawRecord
+from ear_contracts.source_material import Material
+from ear_materials import Inbox, Policy, Route
 from ear_storage_client import Query
 
 from .support import append, attr, feedback, present, setup, voice
@@ -78,7 +82,8 @@ class RecordedRecognition:
         )
 
 
-def test_new_upload_and_same_time_gps_are_independent(tmp_path):
+@pytest.mark.parametrize("via_materials", [False, True])
+def test_new_upload_and_same_time_gps_are_independent(tmp_path, via_materials):
     store, client, service = setup()
     spool = RecordingIntake(tmp_path / "audio")
     buf = io.BytesIO()
@@ -86,14 +91,58 @@ def test_new_upload_and_same_time_gps_are_independent(tmp_path):
         f.setparams((1, 2, 16000, 32000, "NONE", "not compressed"))
         f.writeframes(b"\x01\x00" * 32000)
     spool.arm_new_uploads()
-    receipt = spool.accept(
-        io.BytesIO(buf.getvalue()),
-        source="fixture",
-        source_id="audio-1",
-        started_at=START,
-        media_type="audio/wav",
-    )
-    point = append(store, "gps_point")
+    if via_materials:
+        root = tmp_path / "materials"
+        root.mkdir(mode=0o700)
+        inbox = Inbox(root)
+        source = "phone:shared-test"
+        for kind, target, media, payload in (
+            ("recording_audio", "recording", "audio/wav", buf.getvalue()),
+            (
+                "gps_points",
+                "position",
+                "application/json",
+                json.dumps(
+                    {"points": [{"sampled_at": START, "latitude": 0, "longitude": 0}]}
+                ).encode(),
+            ),
+        ):
+            policy = Policy(
+                [Route(source=source, kind=kind, target=target, versions=(1,), max_bytes=256 << 10)]
+            )
+            material = Material(
+                kind=kind,
+                version=1,
+                material_id="segment-1",
+                captured_at=START,
+                media_type=media,
+                capture_id="one-capture",
+            )
+            assert inbox.accept(source, material, io.BytesIO(payload), policy).state == "accepted"
+        assert (
+            inbox.deliver_once("recording", lambda job, f: enqueue_audio(spool, job, f))
+            == "dispatched"
+        )
+        [stored] = spool.recent_receipts()
+        job_id = str(stored["id"])
+        assert (
+            inbox.deliver_once(
+                "position", lambda job, f: publish_gps(store.client("adapter"), job, f)
+            )
+            == "dispatched"
+        )
+        point = next(
+            e for e in store.events if isinstance(e, DataChanged) and e.data_type == "gps_point"
+        )
+    else:
+        job_id = spool.accept(
+            io.BytesIO(buf.getvalue()),
+            source="fixture",
+            source_id="audio-1",
+            started_at=START,
+            media_type="audio/wav",
+        ).id
+        point = append(store, "gps_point")
     assert service.process_location(point, enabled=False) is False
     assert not client.query(Query("attribution")).items
     provider = RecordedRecognition()
@@ -104,7 +153,7 @@ def test_new_upload_and_same_time_gps_are_independent(tmp_path):
     with spool.worker() as worker:
         assert worker.run_one(prepare, published)
         assert not worker.run_one(prepare, published)
-    audio = spool.published_audio_ref_id(receipt.id)
+    audio = spool.published_audio_ref_id(job_id)
     assert audio is not None
     (sample,) = client.query(Query("voiceprint")).items
     assert isinstance(sample, RawRecord)

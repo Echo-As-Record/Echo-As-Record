@@ -24,7 +24,7 @@ import httpx
 from ear_contracts.module_policy import policy_enabled
 from ear_storage_client.remote import RemoteStorageClient
 
-from ear_adapter.config import AdapterConfig
+from ear_adapter._audio_config import AdapterConfig
 from ear_adapter.native_channels import _DirectoryChain, _parent, _parse_manifest, _pin
 from ear_adapter.native_pipeline import NATIVE_ADAPTER_VERSION
 from ear_adapter.recognition_decode import FFmpegDecoder

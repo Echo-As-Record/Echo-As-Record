@@ -29,10 +29,10 @@ from datetime import datetime, timedelta
 from itertools import pairwise
 from typing import BinaryIO, Literal
 
+from ear_collection._shared.audio_models import AudioChunk, SpeechSegment
 from ear_contracts import format_utc
 
-from ear_adapter.convert import FileRef
-from ear_adapter.ear_api import AudioChunk, SpeechSegment
+from ear_adapter._audio import FileRef
 from ear_adapter.native_channels import CaptureInput
 from ear_adapter.native_pipeline import AmbientEvent, ASRResult, SpeakerResult, _asr, _speakers
 from ear_adapter.recognition_decode import FFmpegDecoder, RecognitionDecodeError, _duration

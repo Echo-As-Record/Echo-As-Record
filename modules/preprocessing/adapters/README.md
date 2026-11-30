@@ -159,7 +159,7 @@ uv run geo-adapter run --interval 60
 
 ## LibreChat 源适配器（可选）
 
-`librechat_adapter` 是可选的独立适配器（不是分析插件），把**一个个人 LibreChat 账号**的会话、消息和附件真实字节导入 Ear：文件字节进 Ear 私有文件卷，`chat_session` / `chat_message` / `chat_attachment` 原始记录经与其他适配器相同的 AppendRaw 写入 ①，不新增数据库或服务。来源侧是只读、按版本核对的导出器（`tools/librechat_export.mjs`），编辑以追加修订表达，源端删除不会删除 Ear 里的数据。
+`librechat_adapter` 是可选的独立适配器（不是分析插件），把**一个个人 LibreChat 账号**的会话、消息和附件真实字节导入 Ear：文件字节进 Ear 私有文件卷，`chat_session` / `chat_message` / `chat_attachment` 原始记录经与其他适配器相同的 AppendRaw 写入 ①。来源侧是只读、按版本核对的导出器（`tools/librechat_export.mjs`），编辑以追加修订表达，源端删除不会删除 Ear 里的数据。
 
 ```bash
 uv run librechat-adapter dry-run --from-file export.ndjson
@@ -167,8 +167,14 @@ uv run librechat-adapter once
 uv run librechat-adapter run --interval 300
 ```
 
+默认仍直接处理。可在固定账号和卷上通过 `EAR_LIBRECHAT_MATERIAL_ROOT` 显式让使用受信导出命令的 `once` 走[共享持久收件](../../core/materials/README.md)。队列只收完整的原生导出（含附件字节），最多 512 MiB；已有待处理导出时仅重试该份，不取更新的快照。业务写入和文件落盘确认前不推进水位。不会增加计划任务；启用后，同一设备不能自动退回直写。操作限制见[持久分派设置](ai-docs/librechat-source.md#51-显式持久分派仅-once)。
+
 新数据类型须先在共享登记表登记并给 adapter 身份读权限（`librechat-adapter registry` 打印定义）。数据流、契约字段、版本边界、最小权限设置和合成测试见[实现说明](ai-docs/librechat-source.md)。
 
 ## 手动旧 Ear 导入纳入模块中心
 
 使用既有的受信任实例、来源账号与存储凭据运行 `ear-adapter module-once --module-state-dir /absolute/private/control --capture-id ID`（可重复传多个 `--capture-id`）。也可用 `python -m ear_adapter`。每次只导入明确指定的录音；检查启用状态后才连接来源或 Storage。模块中心只控制受管入口，不执行导入、不扫描、不启用转写，不撤销已有记录。现有内部管理和维护命令不注册为可从网页启动的任务；部署人员不要把这些命令用来绕过停用。
+
+## 旧 Ear 材料收件与分派（可选）
+
+旧流程保持默认。需要显式隔离收件和处理时，`ear-adapter material-accept` 将选定的 Evidence 及必要声纹响应持久收件（每件最多 16 MiB），不写业务；`ear-adapter material-deliver` 只投递所选录音至原处理逻辑，不访问旧 API 或重跑识别。两者均要求已启用的旧 Ear 模块，以及相同的 `--materials-root`、`--source-id`、`--module-state-dir` 与显式 `--capture-id`。旧音频文件仍通过已有只读目录访问；缺文件或 Storage 未确认时不确认投递。不使用真实 ID 作为示例或写入日志。

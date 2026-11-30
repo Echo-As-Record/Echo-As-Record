@@ -2,7 +2,7 @@
 (function (root, factory) {
   'use strict';
   if (typeof module === 'object' && module.exports) {
-    module.exports = factory(require('../../static/workspace.js'), require('../../static/web-reader.js'));
+    module.exports = factory(require('../../../core/api/src/ear_api/static/workspace.js'), require('../../../core/api/src/ear_api/static/web-reader.js'));
   } else {
     const {icon, allows, mount} = factory(root.EarWorkspace, root.EarWebReader);
     root.EarWebModules.register('activity-notes', {icon, allows, mount});

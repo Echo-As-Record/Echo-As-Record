@@ -65,7 +65,7 @@ from ear_api.model_settings import (
 )
 from ear_api.models import FeedbackInput, load_json_object
 from ear_api.module_center import ModuleCenter, ModuleControl, ModuleId
-from ear_api.module_manifests import discover_installed_modules
+from ear_api.module_manifests import InstalledModule, discover_installed_modules
 from ear_api.module_settings import ModuleSettingsChange, ModuleSettingsStore
 from ear_api.recording_result import recording_result
 from ear_api.recording_upload import accept_recording, recording_list, recording_status
@@ -75,9 +75,15 @@ from ear_api.upstream import GatewayError, Upstream
 class _FlatPageFiles(StaticFiles):
     """Serve only the named flat page's HTML, JS and CSS assets."""
 
-    def __init__(self, directory: Path, *, page: str) -> None:
+    def __init__(
+        self, directory: Path, *, page: str, recording_module: InstalledModule | None = None
+    ) -> None:
         super().__init__(directory=directory)
         self.page = page
+        self.recording_module = recording_module
+        self.recording_assets = (
+            StaticFiles(directory=recording_module.directory) if recording_module else None
+        )
         self.extra_assets: dict[str, StaticFiles] = {}
         if page == "recording-upload":
             self.extra_assets["module-ui.js"] = StaticFiles(
@@ -100,8 +106,14 @@ class _FlatPageFiles(StaticFiles):
                     "web-reader.js",
                 }
             )
-        if self.page == "recording-upload":
-            allowed.update({"recording.js", "recording-view.css"})
+        if self.page == "recording-upload" and path in {"recording.js", "recording-view.css"}:
+            if (
+                self.recording_assets is None
+                or self.recording_module is None
+                or self.recording_module.asset_file(path) is None
+            ):
+                raise HTTPException(status_code=404)
+            return await self.recording_assets.get_response(path, scope)
         if self.page == "settings":
             if path == "settings.html":
                 path = "model-settings.html"
@@ -1131,7 +1143,11 @@ def create_app(
                 "/recording-upload",
                 # Keep owner history reachable when admission is paused. The
                 # POST endpoint still independently enforces current policy.
-                _FlatPageFiles(Path(__file__).with_name("recording_page"), page="recording-upload"),
+                _FlatPageFiles(
+                    Path(__file__).with_name("recording_page"),
+                    page="recording-upload",
+                    recording_module=catalog.get("recording_upload"),
+                ),
                 name="recording-upload",
             )
         location_page = static_dir / "location-upload.html"

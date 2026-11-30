@@ -21,10 +21,10 @@ from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.remote_errors import CommitUnknown
 
 # 直接复用已有夹具和 HTTP 生命周期；不复制容器管理、不改①代码。
-from services.storage.tests.conftest import nats_server as nats_server
-from services.storage.tests.conftest import pg_dsn as pg_dsn
-from services.storage.tests.conftest import postgres_server as postgres_server
-from services.storage.tests.test_http_postgres import live_server
+from modules.core.storage.tests.conftest import nats_server as nats_server
+from modules.core.storage.tests.conftest import pg_dsn as pg_dsn
+from modules.core.storage.tests.conftest import postgres_server as postgres_server
+from modules.core.storage.tests.test_http_postgres import live_server
 
 from .test_remote import runner
 

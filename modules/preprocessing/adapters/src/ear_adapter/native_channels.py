@@ -14,8 +14,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, BinaryIO, Literal, NoReturn, Protocol, TypeGuard, get_args
 
-from ear_adapter.convert import FileRef
-from ear_adapter.source import (
+from ear_collection._shared.fs import (
     _AUDIO_SUFFIXES,
     AudioAccessError,
     _check_chain,
@@ -23,6 +22,8 @@ from ear_adapter.source import (
     _sha256_fd,
     _signature,
 )
+
+from ear_adapter._audio import FileRef
 
 MAX_METADATA_BYTES = 1 << 20
 MAX_AUDIO_BYTES = 512 << 20

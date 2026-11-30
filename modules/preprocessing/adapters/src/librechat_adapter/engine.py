@@ -3,7 +3,7 @@
 一个数据批次内的顺序固定为 会话 → 附件 → 消息，保证收到消息事件时它引用的附件记录已可读；
 附件总是先于引用它的消息出现在流里，因此即使分批提交，附件也先于消息提交。
 文件字节先落盘（校验大小和 SHA-256）再写记录，所以 file_ref 永远指向已存在的文件。
-写入复用 ear_adapter 的 `append_capture_batch`：CommitUnknown 用同一 request_id 重放，
+写入复用共享的 `append_capture_batch`：CommitUnknown 用同一 request_id 重放，
 资源限制不拆批地报告，冲突和不可用都映射为明确的结果。
 """
 
@@ -15,24 +15,11 @@ from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, Never
 
-from ear_adapter.runtime import Failed, Ingested, Pending, append_capture_batch
-from ear_storage_client import StorageClient
-
-from librechat_adapter.config import EXPORT_FORMAT, LibreChatConfig
-from librechat_adapter.convert import (
-    BlobInfo,
-    Draft,
-    attachment_draft,
-    build_record,
-    message_draft,
-    record_id,
-    session_draft,
-)
-from librechat_adapter.registry import CHAT_ATTACHMENT, CHAT_MESSAGE, CHAT_SESSION
-from librechat_adapter.volume import BlobWriter, IntegrityError, PrivateVolume, VolumeError
-from librechat_adapter.wire import (
+from ear_adapter._publish import Failed, Ingested, Pending, append_capture_batch
+from ear_collection.librechat.config import EXPORT_FORMAT, LibreChatConfig
+from ear_collection.librechat.wire import (
     AttachmentFrame,
     BlobAbortFrame,
     BlobEndFrame,
@@ -47,6 +34,19 @@ from librechat_adapter.wire import (
     StreamError,
     parse_frame,
 )
+from ear_storage_client import StorageClient
+
+from librechat_adapter.convert import (
+    BlobInfo,
+    Draft,
+    attachment_draft,
+    build_record,
+    message_draft,
+    record_id,
+    session_draft,
+)
+from librechat_adapter.registry import CHAT_ATTACHMENT, CHAT_MESSAGE, CHAT_SESSION
+from librechat_adapter.volume import BlobWriter, IntegrityError, PrivateVolume, VolumeError
 
 _RANK = {CHAT_SESSION: 0, CHAT_ATTACHMENT: 1, CHAT_MESSAGE: 2}
 _VERSION_CODES = frozenset({"unsupported_version", "version_unreadable"})
@@ -190,13 +190,13 @@ class Ingestor:
                 kind = frame.kind if isinstance(frame, RejectedFrame) else frame.t
                 report.frames[kind] += 1
                 if isinstance(frame, ErrorFrame):
-                    if frame.code in _VERSION_CODES:
-                        raise SourceVersionError(f"导出方拒绝：{frame.code}")
-                    raise ExportFailed(frame.code)
+                    self.check_export_error(frame)
                 if not header_seen:
                     if not isinstance(frame, HeaderFrame):
                         raise ProtocolError("导出流必须以 header 帧开始")
-                    self._check_header(frame, report)
+                    self.check_export_header(frame)
+                    report.librechat_version = frame.librechat_version
+                    report.mode = frame.mode
                     header_seen = True
                     continue
                 if isinstance(frame, RejectedFrame):
@@ -247,13 +247,17 @@ class Ingestor:
         return report
 
     # -- header / end ---------------------------------------------------------------------
-    def _check_header(self, header: HeaderFrame, report: IngestReport) -> None:
+    @staticmethod
+    def check_export_error(frame: ErrorFrame) -> Never:
+        if frame.code in _VERSION_CODES:
+            raise SourceVersionError(f"导出方拒绝：{frame.code}")
+        raise ExportFailed(frame.code)
+
+    def check_export_header(self, header: HeaderFrame) -> None:
         if header.format != EXPORT_FORMAT:
             raise SourceVersionError("导出流格式不是 ear-librechat-export/1")
         if header.librechat_version not in self.versions:
             raise SourceVersionError("LibreChat 版本不在已核对范围内")
-        report.librechat_version = header.librechat_version
-        report.mode = header.mode
 
     @staticmethod
     def _end(frame: EndFrame, report: IngestReport) -> None:
