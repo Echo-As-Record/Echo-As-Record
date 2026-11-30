@@ -15,13 +15,13 @@ based-on: 设计 v1.2；c5c31f8 的④实现；本轮负责人授权④直接依
 负责活动、规则、Markdown 产物及外部动作建议。**79e8dc3 含调用安全与重判完成首片；v1.2 对齐（纯 Markdown、`rule_selection`、按当前规则重判与完整 Finish）以及外部动作 action-v2 的 ④ 侧状态流转是第二批，只在工作区：未提交、未提 PR、未部署。仍不是完整的 ④，也不是 MVP 完成。**
 
 - [目标设计](../../docs/design/design-v1.2.md)、[模块间信号](../../docs/design/signals-supplement.md)。
-- [使用与接入](ai-docs/implementation.md)：演示命令、宿主注入示例、契约差距、首片的代码导航与限制（该文写于 v1.2 对齐之前，v1.2 部分以本文和源码为准，差距见[跑通交接第 8 节](../../ai-docs/plans/mvp-runtime-handoff.md)）。
+- [使用与接入](ai-docs/implementation.md)：演示命令、宿主注入示例、契约差距、首片的代码导航与限制（该文写于 v1.2 对齐之前，v1.2 部分以本文和源码为准，差距见[跑通交接第 8 节](https://github.com/Echo-As-Record/Echo-As-Record/blob/eb6d9c408819de4f8bec5dc566996a7fdc820f16/ai-docs/plans/mvp-runtime-handoff.md)）。
 - [网页演示](ai-docs/web-demo.md)：合成数据和固定模型回复。
-- [MVP 跑通计划第 2 节](../../ai-docs/plans/mvp-runnable.md)与[MVP 运行时交接](../../ai-docs/plans/mvp-runtime-handoff.md)：工作区进展、验证来源与待补项。
+- [MVP 跑通计划](../../ai-docs/plans/mvp-runnable.md)：验收门槛、范围及历史验证口径。
 - [③④ 设计纲领与交接](../../docs/proposals/attribution-extraction-outline.md)（proposed）：③④ 交接时的整体现状、已定取舍与待办。
 - 本轮提案（均为 proposed，未采纳，2026-11-25）：不依赖③、可先做的[转写纠错派生层](../../docs/proposals/transcript-correction.md)（含 C07 修订建议）、[结果确定性审核与独立复核](../../docs/proposals/extraction-result-audit.md)、⑦的 [Codex 本地 fallback](../../docs/proposals/llm-gateway-codex-provider.md)；要等③匹配校准和 `person.is_self` 的[活动重要性评估骨架](../../docs/proposals/activity-assessment.md)。词表沿用[用户词表提案](../../docs/proposals/asr-user-glossary.md)。
 
-模型端口保留 `ModelGateway`，实际 HTTP 客户端统一使用 workspace 包 `ear-llm-gateway` 的 `GatewayClient`，构造时传④的 `SYSTEM`。客户端仍由⑦维护，协议见[⑦入口](../llm_gateway/README.md)。演示仍用测试替身；远程宿主见[交接第 4 节](../../ai-docs/plans/mvp-runtime-handoff.md)的统一 worker。
+模型端口保留 `ModelGateway`，实际 HTTP 客户端统一使用 workspace 包 `ear-llm-gateway` 的 `GatewayClient`，构造时传④的 `SYSTEM`。客户端仍由⑦维护，协议见[⑦入口](../llm_gateway/README.md)。演示仍用测试替身；远程宿主见[统一 worker](../../tools/mvp_worker.py)。
 
 ## 离线时间线边界预览（实验）
 
@@ -150,7 +150,7 @@ based-on: 设计 v1.2；c5c31f8 的④实现；本轮负责人授权④直接依
 - 2026-11-12T01:58Z（extraction-v12 摘要，基线 79e8dc3 加当时工作区）：模块单元 113 passed（基线 84 项加 29 项新增）；`services/storage/tests/test_extraction_v12_runtime.py` 1 passed（临时 PostgreSQL，NATS 关，回环 ① HTTP、合成网关，事件分发由测试显式驱动）；模块测试用真实 `GatewayClient` 加进程内网关、journal、① 预检与合成 provider，没有真实模型与网络。当时无开关整仓 2178 passed、2 failed（e2e 夹具缺 `rule_selection` 登记）。后续 04:14Z–04:25Z 的几份摘要里，外部开关全关的整仓快照没有失败，但那是共享工作区在各自时刻的快照，不是当前结果。
 - 2026-11-12T04:20Z（action-protocol 摘要）：新协议测试 84 passed（⑥ 与 ④ 合计，内存存储、真实 ④ consumer 与私有 SQLite，不是 PostgreSQL/NATS）；API 加 ④ 共 533 passed。
 - 作者 04:31Z 的 `--collect-only`：`services/extraction/tests` 148 项（只收集，未执行）；报告里记录的 14 个文件中，除 `domain.py`（之后因 action-v2 增补而变）外，哈希与当前一致。
-- 79e8dc3 的首批记录（真实 PostgreSQL/NATS 17 项一次连续运行等）见[跑通计划第 2.2 节](../../ai-docs/plans/mvp-runnable.md)；完整的最终数字由主 agent 在统一验证后补入[交接第 7 节](../../ai-docs/plans/mvp-runtime-handoff.md)。
+- 79e8dc3 的首批记录（真实 PostgreSQL/NATS 17 项一次连续运行等）见[跑通计划第 2.2 节](../../ai-docs/plans/mvp-runnable.md)；完整的最终数字由主 agent 在统一验证后补入[交接第 7 节](https://github.com/Echo-As-Record/Echo-As-Record/blob/eb6d9c408819de4f8bec5dc566996a7fdc820f16/ai-docs/plans/mvp-runtime-handoff.md)。
 
 **没做**：网关输出恢复与业务计划重放；用户确认重复风险后的新逻辑调用；模型已返回有效输出、业务提交被拒或结果未知时，停为 `gateway_result_not_committed`，不算 failed、不自动重发；规则级并发保护偏保守，模型返回后可能因无关的并发规则编辑而阻塞；v1.2 的 PostgreSQL 测试没有经 NATS 与真实网关传输；真实模型联调；对网关、数据库、消息总线做操作系统级强杀的恢复验证；外部动作的 HTTP 执行与真实日历适配器（在 ⑥，且未接）。详见[接入限制](ai-docs/implementation.md)。
 

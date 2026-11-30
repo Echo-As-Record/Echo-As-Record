@@ -6,7 +6,7 @@ based-on: docs/modules/storage.md；contracts/；libs/ear_storage_client 与 lib
 
 # ① SDK 使用与实现导航
 
-面向开发代理的工程指南。产品职责、跨模块保证和未决语义见[人的接口说明](../../../docs/modules/storage.md)，字段以 contracts、当前调用签名以代码为准；遇到不一致按[审议清单](../../../docs/proposals/review-agenda.md)处理，不自行改义；原审议清单现为决定结果导航。
+面向开发代理的工程指南。产品职责、跨模块保证和未决语义见[人的接口说明](../../../docs/modules/storage.md)，字段以 contracts、当前调用签名以代码为准；遇到不一致按[已确认决策及其规范落点](../../../docs/decisions/mvp-confirmed-decisions.md)处理，不自行改义。
 
 ## 0. 当前代码与新目标不能混淆
 
@@ -160,7 +160,7 @@ handler 内写入的固定处理方式（见第 2 节示例）：先单独判断
 - **覆盖要求**：`dependency` 身份须对每个会发事件的业务类型（排除 `plugin_management_feedback`、`plugin_management_result`、`llm_call`）、它们所属方的完成类型、`propagation_record`、`attribution_feedback_result` 有读授权，并对业务类型有订阅授权，且每个可重判的所属方都有受保护的完成类型。任一缺失，状态、图读取（`dependency_set`、`dependents_of`、`stale_dependencies`）、快照、消费者注册与 `PublishReevaluation` 一律 `PermissionDenied`，不给部分图，也不回显缺哪个类型。已有消费者的过滤不可变，新增授权不会自动扩展它。
 - **快照**：strict 的快照带覆盖指纹，之后登记、授权或轮廓变化，旧快照读取报 `SnapshotUnavailable`（要求新建快照）；已捕获的 strict 租约不会在轮廓受损后被当作旧语义恢复。
 - **写入与发布闸门**：`StorageService.write` 在变更与回执重放之前，对每一个写 `propagation_record` 的批次调用 `authorize_propagation_write`（strict 下要求完整实时覆盖，payload 里的 `schema_tag`、owner、blocked 状态都不能换取权限，被撤权的 worker 只能保留本地证据并得到 `write_denied`）；`PublishReevaluation` 另经 `authorize_publication`：核对声明的起因类型与实际对象类型一致，并要求某个活跃的所属方身份对主起因与全部额外起因逐一通过事件授权，不把多个身份的授权取并集。
-- **没有证明的**：历史追赶、consumer 就绪、模型正确性、数据新鲜度；不自动授权插件类型（提案 A2 未决）；部署级后端直写不在这道授权边界内，已被篡改的旧记录不清洗。这是有界的回归与审计结果（见[交接第 6 节](../../../ai-docs/plans/mvp-runtime-handoff.md)），不是安全证明。
+- **没有证明的**：历史追赶、consumer 就绪、模型正确性、数据新鲜度；不自动授权插件类型（提案 A2 未决）；部署级后端直写不在这道授权边界内，已被篡改的旧记录不清洗。这是有界的回归与审计结果（见[交接第 6 节](https://github.com/Echo-As-Record/Echo-As-Record/blob/eb6d9c408819de4f8bec5dc566996a7fdc820f16/ai-docs/plans/mvp-runtime-handoff.md)），不是安全证明。
 - **初始化**：`bootstrap-core`、`init-core-identities` 是 CLI，不是 SDK 或 HTTP 能力，顺序与恢复材料见[①部署指南第 9 节](deployment.md)；`DEFAULT_REGISTRY`、`contracts/`、`schema.py` 没有因此改动。
 
 ## 7. 验证与已知边界

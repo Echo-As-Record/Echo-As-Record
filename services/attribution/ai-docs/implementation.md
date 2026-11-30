@@ -13,7 +13,7 @@ based-on: 设计 v1.2 第 6 节与信号补充 §3.2、§4（accepted，仅表�
 ## 1. 范围与状态
 
 - 首批切片：匹配、未命名人物与未知地点、五种反馈、重判完成协议、用户确认保护、依赖登记、远程写入的持久重放。代码已在 79e8dc3（PR 16 为 OPEN，其 CI 成功只属于 79e8dc3）。**第二批（工作区，未提交、未提 PR、未部署）**：`create_place`（第 6 节），以及 ⑥ 对 `attribution_feedback_result` 的只读投影（[⑥入口](../../api/README.md)）。下面带“未提交”“工作区”的旧句子是各自时点的记录，现状以带“第二批”的条目为准。
-- 不是完整的 ③：`reattribute_range` 等未做（第 12 节）；**在 `DEFAULT_REGISTRY` 上不能运行**（第 9 节；第二批里 ① 的 `core_mvp_registry()` 与 `bootstrap-core` 只对显式迁移过的空库提供这些类型和能力，旧库不自动迁移）；统一 worker 宿主 `tools/mvp_worker.py` 在工作区（需显式阈值，见[交接第 4 节](../../../ai-docs/plans/mvp-runtime-handoff.md)），没有 Compose 部署、没有真实数据运行。
+- 不是完整的 ③：`reattribute_range` 等未做（第 12 节）；**在 `DEFAULT_REGISTRY` 上不能运行**（第 9 节；第二批里 ① 的 `core_mvp_registry()` 与 `bootstrap-core` 只对显式迁移过的空库提供这些类型和能力，旧库不自动迁移）；统一 worker 宿主 `tools/mvp_worker.py` 在工作区（需显式阈值，见[交接第 4 节](https://github.com/Echo-As-Record/Echo-As-Record/blob/eb6d9c408819de4f8bec5dc566996a7fdc820f16/ai-docs/plans/mvp-runtime-handoff.md)），没有 Compose 部署、没有真实数据运行。
 - 代码与任务记录的一致性：本文作者把记录里列出的 15 个文件（`pyproject.toml`、`src/ear_attribution/*.py` 9 个、`tests/*.py` 5 个）的 sha256 与工作区当前文件逐一比对，全部一致，说明代码自 2026-11-11T19:10Z 的任务记录后没有再变。这只说明代码没变，**不代表测试在当前环境里重新通过**。（2026-11-11 晚的核对；此后 `service.py`、`transactions.py` 又有改动，见下一条。）
 - 2026-11-12 更新：重启恢复**不再仅靠总线重投**（`subscribe()` 先 `recover_pending()`，第 3、14 节）；真实 PostgreSQL/NATS/① HTTP 的临时容器运行已有 5 项（第 11 节），但登记表仍是夹具里显式构造的、身份仍由 `AuthOperator` 签发，`DEFAULT_REGISTRY` 上仍不能运行 ③；仍未提交、未提 PR、未部署。
 - 2026-11-12 更新（journal 安全硬化，第 15 节）：journal 目录经可写祖先被替换会让 SQLite 打开新路径的问题已修复（仅 Linux；0700/0600 与祖先身份要求；已有 WAL 拒绝，不转换、不删除；验证失败不发送）。新增 `secure_files.py`、`tests/test_journal_safety.py`，修改 `transactions.py`，模块单元现为 143 项。新增的两个文件**未跟踪**，`transactions.py` 的修改未暂存；提交时须一并纳入。四开关整体验收的 2485 passed 是此修复之前的基线，不覆盖这三个文件。

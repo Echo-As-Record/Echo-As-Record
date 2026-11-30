@@ -198,7 +198,7 @@ plugin_management_feedback/result，不自动扩为业务类型。工作台可�
 - **证据校验**（`_evidence`，审查项 EAR-ACTION-REVIEW-001，已修）：适配器返回值必须是 `ExternalResult` 且 `__pydantic_extra__` 为空，再对 `dict(vars(value))` 做 `ExternalResult.model_validate(…, strict=True)`；这样 `model_construct`、`model_copy(update=…)` 造出的未校验实例、额外字段、错误类型都会被拒，而不是把实例或 `model_dump()` 当作已验证数据。键与哈希须等于 journal 条目，`succeeded` 须带外部标识；任何异常或校验失败都规范化成同一条目的 `unknown`。旧的 `ExecutionService` 与 v2 共用这段校验；`ExternalResult.outcome` 没有新增枚举值。
 - **`execution_http.py`**：`projection` 在 journal 锁内先读建议（无权即 404）再披露本地状态，不查证、不写反馈；`pump_once` 在**同一把** journal 锁内核对 `expected_version`（409 `suggestion_version_changed`）与 `expected_revision`（409 `execution_revision_conflict`，journal 里没有条目则 409 `execution_not_started`）后调用 `service.pump`；`recover` 把 `verify`/`reconcile`/`confirm_executed`/`retry` 分发到 `ExecutionPump`。推进类路由返回 202 与新的 `projection`。
 - **请求与授权**：体经既有的 `body(request)`（有界严格 JSON、重复键拒绝）与封闭的 Pydantic 模型；每个路由先 `authenticated`、再 `remote.client(binding)` 用**本次请求**的绑定读建议，没有读授权时不泄露存在性（404）；不使用宿主注入的服务客户端。
-- **测试**：`services/api/tests/test_execution_protocol.py`（协议、证据绕过与回归）、`test_execution_http_v2.py`（路由、严格体、并发、授权）；`services/storage/tests/test_action_protocol_runtime.py`（真实 PostgreSQL/NATS、回环 HTTP、真实 ④ consumer，含真实的无授权、授权撤销与查证期间撤销）；证据修复的回归用例在协议与运行时两个文件里，两者与全量总数重叠。数字与时点见[⑥入口第 4 节](../README.md)与[交接第 6 节](../../../ai-docs/plans/mvp-runtime-handoff.md)。
+- **测试**：`services/api/tests/test_execution_protocol.py`（协议、证据绕过与回归）、`test_execution_http_v2.py`（路由、严格体、并发、授权）；`services/storage/tests/test_action_protocol_runtime.py`（真实 PostgreSQL/NATS、回环 HTTP、真实 ④ consumer，含真实的无授权、授权撤销与查证期间撤销）；证据修复的回归用例在协议与运行时两个文件里，两者与全量总数重叠。数字与时点见[⑥入口第 4 节](../README.md)与[交接第 6 节](https://github.com/Echo-As-Record/Echo-As-Record/blob/eb6d9c408819de4f8bec5dc566996a7fdc820f16/ai-docs/plans/mvp-runtime-handoff.md)。
 - **边界**：只有合成适配器；`ear-api serve` 不接适配器；不起后台线程；journal 单所有者、本地文件系统；没有强杀、断电与多主机验证；没有 `extraction_run` 拒绝原因的轮询；没有真实日历、provider 或模型。
 
 ## 4. 实施切片状态（对照上一版计划的 A–F）
@@ -262,7 +262,7 @@ EAR_RUN_API_GATEWAY_DEPLOY_TESTS=1 EAR_API_TEST_IMAGE=… EAR_GATEWAY_TEST_IMAGE
 
 ## 9. 刷新时机
 
-全套验收重跑后更新第 5 节；真实适配器接入或 action-v2 的默认启用方式确定后更新第 3、3A、4 节并重新评估 501；新的四开关全量验收结果由主 agent 补入[交接第 7 节](../../../ai-docs/plans/mvp-runtime-handoff.md)；同步[全局实施计划第 6 节](../../../ai-docs/plans/mvp-implementation.md)。
+全套验收重跑后更新第 5 节；真实适配器接入或 action-v2 的默认启用方式确定后更新第 3、3A、4 节并重新评估 501；新的四开关全量验收结果由主 agent 补入[交接第 7 节](https://github.com/Echo-As-Record/Echo-As-Record/blob/eb6d9c408819de4f8bec5dc566996a7fdc820f16/ai-docs/plans/mvp-runtime-handoff.md)；同步[全局实施计划第 6 节](../../../ai-docs/plans/mvp-implementation.md)。
 
 ## MCP 接入与验证
 

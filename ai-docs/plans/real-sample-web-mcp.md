@@ -9,7 +9,7 @@ based-on: README.md、AGENTS.md、docs/README.md；设计v1.2/信号/插件/确�
 
 # 真实小样本运行时、只读 Web 与 MCP：事实与恢复交接
 
-> **MCP/后续工程计划保持 proposed；下面已观察事实不等于提案采纳。** 本文记录真实最小证据链路，不是完整MVP、LLM提取或生产验收。行为定义见[人读MCP提案](../../docs/proposals/mcp-interface.md)与已采纳设计；旧[跑通计划](mvp-runnable.md)、[运行时交接](mvp-runtime-handoff.md)保留各时点证据，不能当作本候选的新结果。
+> **MCP/后续工程计划保持 proposed；下面已观察事实不等于提案采纳。** 本文记录真实最小证据链路，不是完整MVP、LLM提取或生产验收。行为定义见[人读MCP提案](../../docs/proposals/mcp-interface.md)与已采纳设计；旧[跑通计划](mvp-runnable.md)记录历史验收口径，不能当作本候选的新结果。
 
 ## vm-octopus 并行候选与替代路径
 

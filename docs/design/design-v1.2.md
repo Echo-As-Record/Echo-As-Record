@@ -7,7 +7,7 @@ based-on: 设计 v1.1 未变业务；项目负责人本轮逐项确认的完整�
 
 # Ear 设计文档 v1.2
 
-> 本文替代 [设计 v1.1](design-v1.1.md)，规定当前已采纳的目标设计，不表示契约、代码、部署和测试已经实现。采纳依据为本轮负责人逐项确认及同步授权，见[决策索引](../decisions/mvp-confirmed-decisions.md)。本文件不复制旧版 reviewed 字段，也不宣称完成了新的人工审核。
+> 本文替代 设计 v1.1，规定当前已采纳的目标设计，不表示契约、代码、部署和测试已经实现。采纳依据为本轮负责人逐项确认及同步授权，见[决策索引](../decisions/mvp-confirmed-decisions.md)。本文件不复制旧版 reviewed 字段，也不宣称完成了新的人工审核。
 > 配套：[模块间信号](signals-supplement.md)、[动态插件 MVP](plugins-mvp.md)、[存储与运行模块 ADR](../adr/0001-storage-and-runtime-modules.md)、[工作分解 v1.2](work-breakdown-v1.2.md)。
 
 ## 0. 阅读说明

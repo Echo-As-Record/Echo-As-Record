@@ -173,7 +173,7 @@ dc down                                          # 停止并移除容器，保�
 **9.1 core 轮廓与 strict 调度模式**
 
 - 轮廓名 `mvp-core-v1`，由 `core_mvp_registry()` 生成：`DEFAULT_REGISTRY` 的副本，把 `attribution`、`artifact` 打开重判与强制依赖，再加入可信 core 类型 `attribution_state`、`attribution_feedback_result`、`rule_selection`（`PROFILE_TYPES`，定义在 [`scheduler_access.py`](../src/ear_storage/scheduler_access.py)）。`DEFAULT_REGISTRY`、`contracts/registry/data-types.json`、`schema.py` 都没有改，这个差距仍待 ① 负责人与 I 审核。
-- **strict 模式是 opt-in**：只有完整的可信 core 轮廓才会选择它，并对该库里**所有** `dependency` 身份生效。请求参数、自报的模块名或管理员头、插件注册、授权多少都不能打开或关闭它。旧库和任何部分轮廓保持原有的“按授权过滤读取、旧 Publish 语义”，`GET /v1/scheduler/state` 对它们一律拒绝。strict 下的覆盖要求与失败关闭行为见[跑通交接第 2 节](../../../ai-docs/plans/mvp-runtime-handoff.md)。
+- **strict 模式是 opt-in**：只有完整的可信 core 轮廓才会选择它，并对该库里**所有** `dependency` 身份生效。请求参数、自报的模块名或管理员头、插件注册、授权多少都不能打开或关闭它。旧库和任何部分轮廓保持原有的“按授权过滤读取、旧 Publish 语义”，`GET /v1/scheduler/state` 对它们一律拒绝。strict 下的覆盖要求与失败关闭行为见[存储接口说明](interface.md)和本模块 `src/ear_storage/scheduler_access.py`。
 
 **9.2 `bootstrap-core`**
 
@@ -206,6 +206,6 @@ dc down                                          # 停止并移除容器，保�
 - core-deployment 摘要（2026-11-12T04:25Z，基线 79e8dc3 加当时工作区；摘要里记录的 7 个文件哈希与作者 04:3x UTC 的核对一致）：`test_core_deployment.py` 77 passed（PG 开关开、NATS 关，48.23 s）；PG 回归 198 passed、5 skipped（5 项为 NATS 标记，故意关闭；含 `test_deployment`、`test_auth`、`test_http_postgres`、`test_scheduler_*`）；整仓默认运行 2498 passed、799 skipped（外部开关全关，共享工作区快照，不是外部服务验收）；ruff、format、pyright、docs、diff 检查退出 0。覆盖：新库幂等初始化与旧库、部分轮廓、不可信、schema 不符的拒绝；最小非管理员授权；严格调度 HTTP 状态与他角色拒绝；consumer 预留与登记校验；经 SDK、ASGI、PG 的 extraction 调用方预检与独立网关元数据写入（不调用模型）；管理先于核心的顺序保护；未知签发或预留结果与中断的文件发布；损坏、重复键、缺失、他库材料；符号链接、硬链接、FIFO、权限、属主、不安全祖先与确定性的祖先改名；目录与数据库锁争用；CLI 不泄露密钥。
 - scheduler-compat 摘要（03:50Z）：备份与部署容器测试 27 passed（新建镜像）。它们覆盖既有的 compose 切片与备份，不覆盖本节命令。
 - 作者 04:31Z 的 `pytest --collect-only`：`test_core_deployment.py` 77 项（只收集，作者没有运行这些测试）。
-- **没做**：Compose 接线与完整 Compose 部署/启动；生产 DSN 与 `ear-dev`；旧库迁移；管理身份的创建、轮换与⑥公开配置生成；broker 资源与 NATS 测试；自动恢复、回滚、重签；OS 强杀、断电、NFS、分布式锁验证；完整 PG+NATS+备份+部署回归。完整数字由主 agent 在最终统一验证后补，见[跑通交接第 7 节](../../../ai-docs/plans/mvp-runtime-handoff.md)。
+- **没做**：Compose 接线与完整 Compose 部署/启动；生产 DSN 与 `ear-dev`；旧库迁移；管理身份的创建、轮换与⑥公开配置生成；broker 资源与 NATS 测试；自动恢复、回滚、重签；OS 强杀、断电、NFS、分布式锁验证；完整 PG+NATS+备份+部署回归。完整数字由主 agent 在最终统一验证后补，见[跑通交接第 7 节](https://github.com/Echo-As-Record/Echo-As-Record/blob/eb6d9c408819de4f8bec5dc566996a7fdc820f16/ai-docs/plans/mvp-runtime-handoff.md)。
 
 相关：[实现状态](progress.md)、[模块入口](../README.md)、[Compose](../../../deploy/compose.yaml)、[环境模板](../../../deploy/.env.example)、[健康探针](../src/ear_storage/health.py)、[身份初始化](../src/ear_storage/deployment.py)、[core 轮廓初始化](../src/ear_storage/core_deployment.py)、[调度读授权](../src/ear_storage/scheduler_access.py)、[CLI](../src/ear_storage/cli.py)。

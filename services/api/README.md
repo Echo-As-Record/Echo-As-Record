@@ -479,7 +479,7 @@ ssh -N -L18186:127.0.0.1:18186 vm-remote
 - 06:37Z（action-evidence-fix 摘要）：适配器证据校验失败关闭的修复（见第 3.6 节）。API 全量加 `services/extraction/tests/test_execution_protocol.py` **649 passed**（49.38 s，无 PG/NATS）；`test_action_protocol_runtime.py` **24 passed**（347.77 s，PG+NATS）；原先复现的 3 个回归用例红转绿；`ruff`、`ruff format --check`、`pyright`、`uv lock --check --offline`、`check_docs` 与 `--base origin/dev`、`git diff --check`、Node UI 37 项均退出 0。这是动作协议最新的代码；它与 04:42Z 的 589、9 是不同时间的快照与范围，新增回归与总数重叠，**不相加**。
 - 06:19Z（eight-steps 摘要）：⑥ 的动作路径是 2 个合成八步用例的一部分：真实 API 的审核、`prepare`、`pump`，经真实的 ④ consumer 推进到 `executed`，每个用例恰好 1 次 `execute`；`lookup-recovery` 用例里适配器效果落地后超时，状态为 `unknown`，重开 API 与 journal 后经 HTTP `verify` 查证、④ 应用为 `executed`。平台是认证的回环 HTTP 加临时 PostgreSQL/NATS 与独立 worker 进程，不是 Compose；这 2 项在 06:24Z 的证据修复**之前**运行，没有在修复之后重跑。
 - 作者 04:31Z 的 `--collect-only`：`services/api/tests` 385 项，`services/storage/tests/test_api_attribution_runtime.py` 177 项（只收集）。
-- 无开关（外部开关全关）的整仓快照里 PG/NATS 测试被跳过，不是真实服务证据。新的四开关全量验收由主 agent 委派，运行中，**结果未出，不预填**，补入[交接第 7 节](../../ai-docs/plans/mvp-runtime-handoff.md)。
+- 无开关（外部开关全关）的整仓快照里 PG/NATS 测试被跳过，不是真实服务证据。新的四开关全量验收由主 agent 委派，运行中，**结果未出，不预填**，补入[交接第 7 节](https://github.com/Echo-As-Record/Echo-As-Record/blob/eb6d9c408819de4f8bec5dc566996a7fdc820f16/ai-docs/plans/mvp-runtime-handoff.md)。
 
 ## 5. 未完成与待跨模块契约（历史记录与当前边界）
 

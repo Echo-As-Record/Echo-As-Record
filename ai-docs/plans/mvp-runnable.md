@@ -154,7 +154,7 @@ based-on: README.md、AGENTS.md、docs/README.md；设计 v1.2、信号补充、
 
 ### 2.4 79e8dc3 之后：基线更新与第二批工作区切片（只追加；工作区未提交，不是门槛通过）
 
-本节不改写 2.1–2.3，与它们冲突的说法以本节为准。细节、来源和待补项在[MVP 运行时交接](mvp-runtime-handoff.md)，这里只留摘要。
+本节不改写 2.1–2.3，与它们冲突的说法以本节为准。细节、来源和待补项在[MVP 运行时交接](https://github.com/Echo-As-Record/Echo-As-Record/blob/eb6d9c408819de4f8bec5dc566996a7fdc820f16/ai-docs/plans/mvp-runtime-handoff.md)，这里只留摘要。
 
 - **基线更新**：`integration/mvp-runnable` 的 HEAD 现为 79e8dc3（`git rev-parse`，2026-11-12T04:45Z；也在本地已知的 `origin/integration/mvp-runnable` 上）。它的文件清单（`git show --stat`）含 2.1–2.3 所述 ②③④⑤ 首片、调用恢复、journal 安全硬化与本计划本身，所以 2.1–2.3 对这些首批内容写的“未提交”“没有本地提交”是各自时点的记录，现已被取代；本文没有逐行比对 79e8dc3 的内容与 2.x 记录是否逐字一致。第 2 节表格和第 5 节“状态”列里按 c5c31f8 写的内容保留为历史。
 - **PR 16 与 CI**：作者约 04:31Z 用 `gh` 只读复验，PR 16 为 OPEN（未合并）、base `dev`、head 79e8dc3，`check` 通过（run 43133804296）。这次成功**只属于 79e8dc3**，不含工作区第二批；本地已知的 `origin/dev` 仍是 c5c31f8（未 fetch）。
@@ -176,7 +176,7 @@ based-on: README.md、AGENTS.md、docs/README.md；设计 v1.2、信号补充、
 
 > 2026-11-12 晚更新：本节的“pending”“没有在修复之后重跑”“镜像结果不引用”等说法已被 2.6 取代，正文保留为当时的记录。
 
-本节不改写 2.1–2.4，与它们在 HTTP 接线、验证口径上的冲突以本节为准。来源、历史失败与逐项数字在[MVP 运行时交接](mvp-runtime-handoff.md)第 2、5、6 节，这里只留摘要；声明不变：未提交、未提 PR、未部署，合成数据，没有真实录音、GPS、手机数据、真实模型、真实日历，没有访问常驻 `ear-dev`。PR 16 的 CI 成功只属于 79e8dc3，不含第二批。授权见本文开头：补齐整链是授权 1 范围内的工作指示，不新增授权，也不增加用户决定。
+本节不改写 2.1–2.4，与它们在 HTTP 接线、验证口径上的冲突以本节为准。来源、历史失败与逐项数字在[MVP 运行时交接](https://github.com/Echo-As-Record/Echo-As-Record/blob/eb6d9c408819de4f8bec5dc566996a7fdc820f16/ai-docs/plans/mvp-runtime-handoff.md)第 2、5、6 节，这里只留摘要；声明不变：未提交、未提 PR、未部署，合成数据，没有真实录音、GPS、手机数据、真实模型、真实日历，没有访问常驻 `ear-dev`。PR 16 的 CI 成功只属于 79e8dc3，不含第二批。授权见本文开头：补齐整链是授权 1 范围内的工作指示，不新增授权，也不增加用户决定。
 
 - **工作区里现有的链路**：① 在显式迁移过的空库上初始化 core 轮廓与 strict 调度读授权（旧库不自动迁移）；⑤ 的远程调度接线；两个调度安全问题（受限的同模块 `dependency` 身份注入 propagation step、混合来源候选降级为旧语义）已在工作区关闭；④ 的 v1.2（当前规则、纯 Markdown、`rule_selection`、`FinishReevaluation`）；③ 的 `create_place`；⑥ 对 ③ 命令的反馈结果投影；⑥④ 可选的 action-v2 HTTP（默认关闭，需宿主注入可信适配器，`ear-api serve` 不注入所以默认仍是 501；`prepare`、`pump`、`recovery` 不绕过审核；适配器证据经 `model_construct` 等绕过校验的问题已修，06:37Z 复测）；③④⑤ 的统一 worker 宿主（默认 `max_events_per_tick=1`）。
 - **过程与八步测试（合成）**：独立三 worker 进程的过程测试 1 项通过（05:52Z，147.88 s）；八步测试 2 项通过（`normal`、`lookup-recovery`，449.86 s）。维度：输入合成｜模型回放（合成 provider 经真实 `GatewayClient` 与网关 HTTP）｜外部假｜平台：认证的回环 ①/⑥/⑦ HTTP 加临时 PostgreSQL/NATS，三个 worker 是独立进程，**不是 Compose 全部署**，也不是整天或真实音频。其间 ⑥ 的 `execution.py` 又有证据校验修复（06:24Z），这 2 项八步用例没有在修复之后重跑；修复之后跑过的是动作协议单元与 API 649 项、动作运行时 24 项。
@@ -186,7 +186,7 @@ based-on: README.md、AGENTS.md、docs/README.md；设计 v1.2、信号补充、
 
 ### 2.6 第二批最终验收（只追加；工作区仍未提交，不是门槛通过）
 
-本节不改写 2.1–2.5，与它们冲突的说法以本节为准。来源、历史失败与逐项数字在[MVP 运行时交接](mvp-runtime-handoff.md)第 6、7 节，这里只留摘要。
+本节不改写 2.1–2.5，与它们冲突的说法以本节为准。来源、历史失败与逐项数字在[MVP 运行时交接](https://github.com/Echo-As-Record/Echo-As-Record/blob/eb6d9c408819de4f8bec5dc566996a7fdc820f16/ai-docs/plans/mvp-runtime-handoff.md)第 6、7 节，这里只留摘要。
 
 - **状态不变**：第二批仍在工作区，**未提交、未暂存、未提 PR、未部署，待主 agent 提交**（2026-11-12 晚的只读核对：HEAD 79e8dc3，索引为空，44 个已跟踪文件修改加 39 个未跟踪，共 83 个路径）。PR 16 为 OPEN、head 79e8dc3，其 `check` 成功（run 43133804296）**只属于 79e8dc3，不含第二批，第二批尚无 CI**。授权仍只有第 9 节的三项，本节不新增授权或用户决定。
 - **最终全量**（`/tmp/ear-mvp-second-final.{sh,log,exit,xml}`，12:03–12:58Z，退出码 0）：四开关均为 1，镜像变量指向本地构建的 `mvp-second-final-20261112` 四个镜像（storage、api、gateway、worker 全部构建成功）；`pytest -q -rs` **3659 passed、11 skipped、2 warnings，3198.40 s**（11 项 skipped 是 `memory` 参数化用例，原因 `requires authenticated PostgreSQL`）；静态检查全部通过（ruff、format 247 个文件、pyright、`uv lock --check --offline`、`check_docs --base origin/dev`、`git diff --check`），Node UI 37 项通过；脚本断言 `SOURCE_CHANGED []`，作者重新对照冻结清单（370 个非 Markdown 文件，含 `ci.yml`），哈希无变化。其中含三 worker 过程测试 1 项、两种八步（`normal`、`lookup-recovery`）、`test_dependency_runtime.py` 18 项、`test_mvp_core_runtime.py` 6 项（含 socket 故障注入）、动作运行时 24 项、worker 镜像测试 11 项。维度：输入合成｜模型回放（合成 provider，经真实 `GatewayClient` 与网关 HTTP）｜外部假｜平台：认证的回环 ①/⑥/⑦ HTTP 加临时 PostgreSQL/NATS，三个 CLI worker 为独立进程，镜像为本地构建的单容器冒烟，**不是 Compose 部署**。
