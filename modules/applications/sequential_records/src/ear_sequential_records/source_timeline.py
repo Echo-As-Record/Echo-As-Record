@@ -22,6 +22,8 @@ _UTC_Z = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.
 class TimelineProjection(Protocol):
     """Optional effective-time translation supplied by the host."""
 
+    def interval(self, row: RawRecord) -> tuple[datetime, datetime]: ...
+
     def page(
         self,
         reader: Reader,
