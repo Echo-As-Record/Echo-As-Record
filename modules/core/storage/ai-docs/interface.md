@@ -6,21 +6,23 @@ based-on: docs/modules/storage.md、ADR-0001、contracts/；当前 ear_storage_c
 
 # 存储 SDK 使用与实现导航
 
-面向开发代理的工程指南。产品职责、跨模块保证和未决语义见[人的接口说明](../../../../docs/modules/storage.md)，字段以 contracts、当前调用签名以代码为准；遇到不一致按[已确认决策及其规范落点](../../../../docs/decisions/mvp-confirmed-decisions.md)处理，不自行改义。
+面向开发代理的工程指南。产品职责、跨模块保证和未决语义见[人的接口说明](../../../../docs/modules/storage.md)。字段以 contracts 为准，调用签名以当前代码为准；两者有偏差时按[已确认决策及其规范落点](../../../../docs/decisions/mvp-confirmed-decisions.md)处理。
 
-## 0. 当前代码与新目标不能混淆
+<a id="0-当前代码与新目标不能混淆"></a>
 
-本页描述可调用的 SDK 和服务接口，不是 v1.2 的完整实现清单。单进程 `MemoryStorage` 用自报模块名，仅供开发与测试，不能证明真实认证、跨进程并发或持久化。默认 PostgreSQL 登记与显式启用的核心轮廓不同；初始化与兼容边界见[部署指南](deployment.md)。
+## 0. 接口范围与部署轮廓
+
+本页说明当前可调用的 SDK 和服务接口。单进程 `MemoryStorage` 用自报模块名，仅供开发与测试；真实认证、跨进程并发和持久化使用独立服务验证。默认 PostgreSQL 登记与显式启用的核心轮廓不同；初始化与兼容见[部署指南](deployment.md)。
 
 远程客户端调用规则（以 `libs/ear_storage_client/src/ear_storage_client/remote.py`、`remote_errors.py` 为准）：
 
-- 模块身份只来自部署签发的 token；不读环境变量，没有隐藏重试。token 由部署内 `AuthOperator` 签发，不要在业务代码里签发或保存明文。
-- `write(ops, context, request_id=None)` 默认生成 UUIDv7。遇到 `CommitUnknown` 时**不要重新计算**，用 `e.request_id` 与相同 ops、context 重放；`write_with_retry` 不会替你重放。冲突仍按第 3 节处理。
-- `snapshot()` 创建有界持久租约（默认 TTL 300 s，上限见[持久化指南](persistent-service-plan.md#7-远程-snapshot实际)），超限报 `ResourceLimit`，过期/不可用报 `SnapshotUnavailable`；不要依赖长时间持有。 快照每次读取仍复核当前授权；同一次、持写闸的快照还原中，同一消费者的历史处理标记共用一次当前归属查询，不跨请求缓存权限。 归属 worker 可显式请求 `snapshot(profile="attribution")`（只限可信归属身份），仅转写的提取 worker 请求 `snapshot(profile="transcript_extraction")`（只限可信提取身份）。两者仅省略依赖组及边的投影，依赖查询报拒绝而不返回空结果；记录、修订、事件标记、现行鉴权及快照限额不变。默认及历史执行快照不变。
-- 远程 `subscribe`（签名以 `remote.py` 为准）向服务注册持久 consumer；事件只在调用 `poll_once()` 或 `run_until_idle(max_deliveries=100)`（1–10 000，也限制轮询轮数）时投递，是调用方驱动的有界泵，没有后台线程替你拉取。
-- 只投递有读权限且带 `can_subscribe` 的类型的 `data_changed`；`reevaluation_requested` 只投给该类型的 writer，目标类型须可读、获准订阅且有 `supports_reevaluation`，请求起因也须通过授权复核。注册默认从已发布的最大 stream seq 之后接收；已有恢复交接的类型按对应 watermark 接续。显式 `from_beginning` 只允许策略列出的核心类型所属模块，不等于插件获准补处理。模块重新注册不能改变已有订阅配置，扩大或收缩订阅须经存储管理反馈做完整重配置（新增类型只收切换后的事件，原有积压保留）。
+- 模块身份只来自部署签发的 token。部署内 `AuthOperator` 负责签发，业务代码只使用部署显式注入的凭据。SDK 使用显式配置，由调用方控制重试。
+- `write(ops, context, request_id=None)` 默认生成 UUIDv7。遇到 `CommitUnknown` 时，显式用 `e.request_id` 与原 ops、context 重放，即使使用的是 `write_with_retry`。冲突按第 3 节处理。
+- `snapshot()` 创建有界持久租约（默认 TTL 300 s，上限见[持久化指南](persistent-service-plan.md#7-远程-snapshot实际)），超限报 `ResourceLimit`，过期或不可用报 `SnapshotUnavailable`。每次读取复核当前授权；持写闸还原同一快照时，同一消费者的历史处理标记共享一次当前归属查询，权限复用限于该请求。可信归属 worker 可请求 `snapshot(profile="attribution")`，可信仅转写提取 worker 可请求 `snapshot(profile="transcript_extraction")`；这两种配置省略依赖组和边，依赖查询返回拒绝，记录、修订、事件标记、鉴权与限额沿用默认规则。默认及历史执行快照使用原有完整投影。
+- 远程 `subscribe`（签名以 `remote.py` 为准）向服务注册持久 consumer。调用方用 `poll_once()` 或 `run_until_idle(max_deliveries=100)` 驱动投递；`max_deliveries` 接受 1–10 000，轮询轮数也受同一有界泵限制。
+- 只投递有读权限且带 `can_subscribe` 的类型的 `data_changed`；`reevaluation_requested` 只投给该类型的 writer，目标类型须可读、获准订阅且有 `supports_reevaluation`，请求起因也须通过授权复核。注册默认从已发布的最大 stream seq 之后接收；已有恢复交接的类型按对应 watermark 接续。显式 `from_beginning` 仅供策略列出的核心类型所属模块；插件历史补处理经管理反馈显式发起。改变现有订阅须经存储管理反馈完整重配置；重新注册沿用原配置。新增类型只收切换后的事件，原有积压保留。
 - 语义是有限去重的**至少一次**：同一事件可能重投，handler 必须把业务写入与 `MarkProcessed` 放同一批；consumer 名必须属于本 principal。默认租约 30 秒、broker ack wait 60 秒、最多尝试 5 次、退避 1–60 秒（`ConsumerPolicy`）。租约过期的 ack/nack 得到确定的 `DeliveryExpired`（HTTP 410），之后会重投同一事件；超过最大尝试次数入死信，`replay` 只放回同一 consumer。旧消费标记没有 principal 时不自动认领，须由部署方用 `AuthOperator.reserve_consumer_identity` / `adopt_consumer_markers` 显式处理。
-- 读取须有显式 grant（包括读本模块类型）；无权与不存在不可区分。
+- 读取须有显式 grant（包括读本模块类型）；无权与不存在使用同一响应。
 
 ## 1. 先定位代码
 
@@ -41,7 +43,7 @@ based-on: docs/modules/storage.md、ADR-0001、contracts/；当前 ear_storage_c
 | 插件目录与调用预检 | SDK `libs/ear_storage_client/src/ear_storage_client/preflight.py`（`LLMCallPreflight`、`LLMPreflightClient`、`validate_preflight`）、`remote.py`（`list_plugin_directory`、`call_id_occupied`、`preflight_llm_call`）、`engine.py` / `memory.py`（内存版 `call_id_occupied`、`preflight_llm_call`，仅测试用）；服务 `modules/core/storage/src/ear_storage/service.py`、`http.py`；测试 `libs/ear_storage_client/tests/test_plugin_directory.py`、`modules/core/storage/tests/test_llm_preflight.py`、`modules/core/storage/tests/test_api_gateway_integration.py` |
 | 行为测试 | `libs/ear_storage_client/tests/test_memory.py`；P0a 回归 `test_memory_regressions.py`；P0b `test_p0_sdk_models.py`、`test_p0_memory_dependencies.py`（同目录）；契约模型 `libs/ear_contracts/tests/test_p0_contract_models.py` |
 
-业务模块依赖 `StorageClient`，不要依赖 `MemoryStorage` 的内部状态。PostgreSQL 服务的基础路由、表、Relay 与限制见[工程指南](persistent-service-plan.md)；远程持久消费者由服务经 HTTP 代理，业务模块不直接连接 NATS。业务代码不要依赖服务内部表。
+业务模块使用 `StorageClient` 公开接口。PostgreSQL 服务的基础路由、表、Relay 与限制见[工程指南](persistent-service-plan.md)；业务模块通过存储 HTTP 代理使用远程持久消费者。数据库表和 NATS 连接由服务管理。
 
 ## 2. 最小可运行示例（合成数据）
 
@@ -75,7 +77,7 @@ storage.run_until_idle()
 assert seen == [record.id]
 ```
 
-这里只演示内存消费标记，不执行归属算法。真实消费方应把业务写入和 `MarkProcessed` 放在同一批；外部副作用不能由这一批提供原子保证。
+示例演示内存消费标记。真实消费方应把业务写入和 `MarkProcessed` 放在同一批；批次原子性覆盖存储写入，外部副作用须由执行方另行保证幂等和恢复。
 
 ## 3. 写入调用
 
@@ -84,17 +86,17 @@ assert seen == [record.id]
 - `Context.system()`：系统行为；`Context.feedback(id)`：反馈执行；`Context.of(event)`：沿用触发上下文；仅依赖分析构造请求时用 `.deeper()`。
 - `skip_history` 在每个 Create/Update/Supersede 上设置，不放 Context。
 - 新对象 ID 由 `ear_contracts.new_id()` 生成。重试计划不要无意改变本应稳定的 ID 或去重键。
-- `Update` 传完整 payload 和必填 expected_version；`PutSystemRecord` 用 expected_revision；不能盲目重试旧计算。
+- `Update` 传完整 payload 和必填 expected_version；`PutSystemRecord` 用 expected_revision。遇到可重试版本冲突时须按当前状态重算。
 - `WriteResult.results` 按操作对应；outcome 为 written/unchanged/deduplicated。`conflict` 表示整批拒绝；`.check()` 才会把冲突转成异常。
 - 常见冲突：version_mismatch、object_superseded、not_found、dedup_key_exists、unique_field_taken、member_taken、stale_dependency、revision_mismatch、id_exists、already_processed、dependency_cycle（不可重试：需改变依赖关系本身）。以 `results.py` 的 retryable 定义为准；不认识的原因按不可重试处理。
 - `write_with_retry` 做快照读取、重新计算、有限重试，**最终仍可能返回 conflict**。消费 handler 不得忽略结果后正常退出，否则内存总线会当成成功。
-- 权限/请求错误为 `PermissionDenied` / `InvalidRequest`，不是盲重试能够解决的问题。
+- 权限/请求错误为 `PermissionDenied` / `InvalidRequest`；先修正授权或请求再提交。
 
 ## 4. 读取与查询
 
 `get`、`get_version`、`history` 读取对象；`get_many` 批量读取，缺失项不在字典中；系统记录用 `get_system_record`。`history` 对原始数据返回空列表，原始数据用 `get_version(id, 1)`。
 
-`Query` 支持 time、where、contains、unreferenced_by、source_user、include_superseded、order、limit、cursor。当前批量分页使用 offset，不应在实时变化的数据上假设跨页一致；需要稳定视图时使用 snapshot。
+`Query` 支持 time、where、contains、unreferenced_by、source_user、include_superseded、order、limit、cursor。批量分页使用 offset，每次实时查询可看到不同状态；需要稳定的跨页读取时使用 snapshot。
 
 | 调用表达式 | 用途 |
 |---|---|
@@ -109,15 +111,15 @@ assert seen == [record.id]
 
 当前内存实现的写入提交后立即可读，事件在提交后入队；消费者读取时可能已看到更新的版本，复核事件版本应使用 get_version。get_many 的各项基于同一时刻，snapshot 内的多次读取基于同一视图；远程快照的租约和授权边界见第 0 节。
 
-**集合守护**：需要“某类型的集合在提交时未变”时，在同一 snapshot 内执行 `Query` 并调用 `type_revision(data_type)`（两次独立的实时调用不构成一致的一对），再在写入批中加入 `AssertTypeRevision(data_type, expected_revision)`。守护只在提交期于批开始与批末原子校验，不产生事件或依赖边；不匹配返回可重试冲突 `collection_changed`，应在新 snapshot 中重查重算。实际业务写入与终止版本使 revision 增加；unchanged、去重、依赖登记刷新、重放与回滚不增加。需要读权限而非所有权，未知类型与无权类型失败相同。守护不扫描历史，规则编辑不会自动重判历史。revision 8 时的旧 snapshot 缺 revision 元数据时 `type_revision` 明确失败，不返回当前计数。验证见 SDK 与服务侧的 `test_type_revisions.py`。
+**集合守护**：需要确认某类型集合在提交时仍匹配所读版本时，在同一 snapshot 内执行 `Query` 和 `type_revision(data_type)`，再在批中加入 `AssertTypeRevision(data_type, expected_revision)`。仅在提交期于批开始与批末做原子校验；守护本身只读。修订不匹配返回可重试冲突 `collection_changed`，应在新 snapshot 中重查重算。只有实际业务写入与终止版本增加修订；unchanged、去重、刷新依赖登记、重放与回滚保留原值。需该类型的读权限，未知类型和无权类型返回相同错误。守护只检查当前集合修订；需要重判历史时另按管理流程发起。revision 8 的旧快照缺少 revision 元数据时 `type_revision` 明确失败。验证见 SDK 与服务侧的 `test_type_revisions.py`。
 
-表中 rng/pid/vid 为调用方变量。涉及的 payload 字段应与归属与活动提取确认，不将示例当成已定的完整 payload schema。
+表中 rng/pid/vid 为调用方变量。完整 payload schema 及字段需与归属和活动提取确认。
 
 `unreferenced_by` 的引用方现在也支持 `raw_record`，例如 `Query("gps_point", unreferenced_by=("gps_geocode", "gps_point_id"))`。扫描引用方的 payload 顶层字符串字段；原始记录全部有效，有版本数据仅当前未替代版有效，系统记录仍不支持。引用方与被查类型均须有读权限；query/count/snapshot 语义一致。不需要将引用字段登记为 unique_fields；gps_geocode 允许不同 provider 的追加结果。依据[已采纳 GPS 提案](../../../../docs/proposals/gps-reverse-geocoding.md)。已有数据库需显式可信 bootstrap 登记新增核心类型，再补发读授权。
 
 ## 5. 依赖登记：当前实现的调用注意事项
 
-- 每次 `RegisterDependencies` **整体替换该依赖方版本的完整依赖集合**，必须提交全部依赖，不是增量追加；漏传旧依赖会移除它们及其反向索引。
+- 每次 `RegisterDependencies` **整体替换该依赖方版本的完整依赖集合**，必须提交全部依赖；漏传旧依赖会移除它们及其反向索引。
 - `depends_on` 接受 `VersionRef` 与 `DependencyInput(ref, fields)` 的混合序列。`VersionRef` 等同 `DependencyInput(ref)`，依赖整个对象。带 `fields` 额外字段的 `VersionRef` 以 `InvalidRequest` 拒绝（以前被静默丢弃），字段依赖必须用 `DependencyInput`。
 - `fields` 是被依赖方 payload 的顶层键集合，任意字符串（含空串），自动去重排序；空集合、单个字符串、非字符串元素拒绝。同一对象同版本多次出现时合并（任一项为整个对象则按整个对象，否则取并集）；版本或类型不同拒绝。
 - 默认 dependent_version 为同批前面操作执行后的当前版本。可显式传入预期依赖方版本。
@@ -133,25 +135,25 @@ assert seen == [record.id]
 
 `subscribe(consumer, handler, event_types=None, from_beginning=False)` 的 consumer 必须为本模块名或以“模块名.”开头。handler 抛异常触发重投，超过次数进入 dead_letters。以上是内存实现；远程订阅的规则见第 0 节。
 
-handler 内写入的固定处理方式（见第 2 节示例）：先单独判断 `already_processed`（说明之前已提交，正常 return）；其余情况调用 `result.check()`，把冲突转成异常以触发重投。其他冲突应重算或显式失败，不能默默确认。总线无法发现 handler 忽略了 `write()` 的返回值；与本 consumer 无关的事件可以直接 return。
+handler 内写入的固定处理方式（见第 2 节示例）：`already_processed` 表示之前已提交，可正常 return；其余情况调用 `result.check()`，把冲突转成异常以触发重投。可重试冲突按当前快照重算；与本 consumer 无关的事件可以直接 return。总线把 handler 正常退出视为成功。
 
-内存辅助功能：`duplicate_delivery=True`、`max_attempts`、`run_until_idle()`、`dead_letters`、`storage.events`、from_beginning 重放。它们不证明跨进程持久化或外部动作恰好执行一次。`run_until_idle` 中，同一 consumer 同时只处理一个事件：多个 runner 或 handler 内嵌套调用会跳过正在处理的 consumer（不等待），由持有它的 runner 继续投递；超过 `max_deliveries` 时抛出 RuntimeError，未投递的事件留在队列中；若 handler 抛出 `BaseException`，只保证释放在途标记，不保证该事件重投。
+内存测试工具有 `duplicate_delivery=True`、`max_attempts`、`run_until_idle()`、`dead_letters`、`storage.events` 和 from_beginning 重放。测试范围为进程内；跨进程持久化和外部动作幂等分别验证。`run_until_idle` 中同一 consumer 同时只处理一个事件：其他 runner 或 handler 内嵌套调用跳过该 consumer，由持有者继续投递。超过 `max_deliveries` 时抛出 RuntimeError，剩余事件保留在队列中；handler 抛出 `BaseException` 时释放在途标记，该次投递可能丢失。
 
 ### 重判完成与多起因
 
-**重判完成记录**：完成以存储的权威索引验真（请求与所属方），不信任调用方自报；只有登记表显式声明 `reevaluation_result` 能力的类型受完成协议保护，名称带普通后缀不会自动受保护，旧同名类型保持兼容。活动提取现有的入队 marker 只表示已入队，不能当业务完成。调用签名以 `ear_storage_client/completion.py` 为准；测试见 `test_completion*.py`。
+**重判完成记录**：存储通过权威索引验证请求和所属方；只有登记表显式声明 `reevaluation_result` 能力的类型受完成协议保护，旧同名类型保持兼容。活动提取的入队 marker 确认入队，业务完成查所属方的完成记录。调用签名以 `ear_storage_client/completion.py` 为准；测试见 `test_completion*.py`。
 
 **多起因**：`cause` / `root` / `depth` 保持主起因含义；额外来源放在 `additional_causes`，每项（`TracedCause`）只有 `cause`、`root_feedback_id`、`depth` 三个字段，没有 `request_event_id` 或 `trigger_request_event_id`。请求关联在别处：`request_event_id` 位于 Context、语义记录与 `DataChanged`；`ReevaluationRequested.trigger_request_event_id` 指向上游请求。关联须是真实已提交的请求，不能指向自身。处理中新增的来源须先在 Context 预合并，并与 Finish 一致，后续事件才会带上。存储逐 origin 复核读权限（含历史、结果、消费者投递与旧消费者代的待确认消息）。测试见 `test_multi_causality*.py`、`test_causality_context_guard.py`。
 
 ### 调用记录 `llm_call`
 
-签名以 `calls.py`、`ops.py` 为准。登记固定为 `llm_call`（`system_record`，writer 为 `llm_gateway`，`llm_call_metadata=true`；该标志不是正文开关）。只有模型网关网关能用 `PutSystemRecord` 为每个逻辑调用写一次终态（`success` / `failed`）`LLMCallRecord`，envelope id 即 call_id，写后不可替换；系统记录不发事件，不要等它的通知。`caller_module` / `model` 是网关断言，不能当作已认证的调用方或模型身份。带 `request_event_id` 时须指向真实已提交请求，存储保存该请求的全部起因，并在每次读取时复核全部起因类型的读权限。按调用方或根反馈查询用现有 `Query("llm_call", where={"caller_module": ..., "root_feedback_id": ...})` 与 `count`。
+签名以 `calls.py`、`ops.py` 为准。登记固定为 `llm_call`（`system_record`，writer 为 `llm_gateway`，`llm_call_metadata=true`）；正文由独立的 `ModelBodyPolicy` 控制。只有模型网关能用 `PutSystemRecord` 为每个逻辑调用写一次不可替换的终态（`success` / `failed`）`LLMCallRecord`，envelope id 即 call_id，通过查询读取系统记录。`caller_module` / `model` 保存网关的断言；身份认证以各自的凭据及服务端授权为准。带 `request_event_id` 时须指向真实已提交请求，存储保存该请求的全部起因，并在每次读取时复核全部起因类型的读权限。按调用方或根反馈查询用现有 `Query("llm_call", where={"caller_module": ..., "root_feedback_id": ...})` 与 `count`。
 
 **正文策略**：默认只存 metadata。`request_text` / `response_text`（严格字符串，null 或省略视为未提供，空串算提供）只在部署方显式开启 `ModelBodyPolicy` 且调用方在范围内时可写（默认关闭、两项累计 UTF-8 上限 64 KiB、`allowed_callers=None` 全部允许、`()` 全部拒绝），写请求本身不能开启。`serve` 的 `EAR_MODEL_BODY_ENABLED` 只认小写 `true` / `false`，`EAR_MODEL_BODY_MAX_BYTES` 是正十进制整数，`EAR_MODEL_BODY_ALLOWED_CALLERS` 为逗号分隔的精确模块名（未设为全部，空串为无）；非法配置拒绝启动。只放调用方显式提供的文本，不得含凭据或 API key。关闭后拒绝新正文写入；已提交的同一请求 ID 仍可按当前授权重放，回执不含正文。旧正文仍按类型/起因 ACL 可读，不删除、无 TTL；读取没有逐字段 ACL。缺此类型的库需显式可信登记；`migrate` 不会补登记。字段见[调用记录契约](../../../../contracts/records/llm-call-record.schema.json)。
 
 ### 管理反馈与订阅重配置
 
-`POST /v1/management/requests`（202）要求 `api` 的可信管理员；`manage-worker` 消费 `plugin_management_feedback`，存储单写 `plugin_management_result`。动作以 [`management_input.py`](../src/ear_storage/management_input.py) 为准。`retry_task` 用新的请求 ID 加原 `target_feedback_id`，复核管理员和原 consumer 的归属。`status` 是存储生命周期，不是进程在线探针。
+`POST /v1/management/requests`（202）要求 `api` 的可信管理员；`manage-worker` 消费 `plugin_management_feedback`，存储单写 `plugin_management_result`。动作以 [`management_input.py`](../src/ear_storage/management_input.py) 为准。`retry_task` 用新的请求 ID 加原 `target_feedback_id`，复核管理员和原 consumer 的归属。`status` 报告存储生命周期；运行状态通过对应进程探针查看。
 
 - `rotate_credentials` 先作废旧 token；`revoke_credentials` 停用对应身份并使待领取项失效。`POST /v1/management/credentials/{feedback_id}/claim` 只允许仍为活跃可信管理员的原提交者，在 300 秒内、任务成功且模块资源和身份修订仍匹配时领取一次（`Cache-Control: no-store`）。数据库只存摘要，响应遗失须提交新的轮换反馈；轮换不自动恢复授权或启用模块。
 - 收缩权限先关闭授权闸门，broker 准备失败也不放开。重配置在事务外准备多个 consumer 资源，在数据库内原子切换；新增类型从切换 watermark 之后接收，原有积压保留。owner、授权或凭据 epoch 变化会使准备失效；已停用或撤销身份不会因切换复活。退役代 ack 在权限不足时记为 `retired_ack_cleanup_pending`，不挡当前已授权的投递；普通 ack 仍复核当前授权。已有受管 consumer 时，降为无订阅可能报 `consumer_reconfiguration_required`（以 `management.py` 为准）。
@@ -160,30 +162,30 @@ handler 内写入的固定处理方式（见第 2 节示例）：先单独判断
 
 签名以 `preflight.py`、`remote.py`、`http.py`、`service.py` 为准。
 
-- **管理目录** `RemoteStorageClient.list_plugin_directory(*, limit=50, after="")`，对应 `GET /v1/management/plugins?limit=&after=`（SDK 的 `limit` 为 1–100，`after` 为上一页最后一个模块名）。仅限模块 `api` 且主体带可信管理员角色，存储每次调用都重新鉴权。它是专用的控制面只读路径（只 SELECT，不提交状态反馈、不建租约、不写授权），**不是业务登记表，不放宽业务读权限**，也不回退到按 ACL 过滤的登记表。返回 `{"items": [...], "next_after": 模块名|None}`（HTTP 外层另有 `"codec": 1`）；每项只含 `module`、`types`（`name`、`kind`、`supports_reevaluation`、`requires_dependencies`）、`enabled`、`online`、`status_source`，以及可选的 `revision`、`resources_ready`、`ever_enabled`、`need_recovery_decision`、`read_types`、`subscribe_types`。`online` **恒为 `None`**（不是在线状态），`status_source` 恒为 `"storage_management"`；不投影 payload、原始规格扩展、令牌或凭据。SDK 对响应严格校验（多余字段、伪造的 online、乱序、坏游标或超限均报 `ProtocolError`）；服务端单页类型/权限/体积超限会拒绝（`ProjectionLimit`），应请求更小的页。
-- **调用预检** `preflight_llm_call(LLMCallPreflight) -> LLMCallPreflight`，对应 `POST /v1/llm/preflight`，任何已认证模块都能调用，但 `caller_module` 必须等于认证出的模块。模型网关 网关只对带 `request_event_id` 的调用使用它，且用调用方自己的令牌（不是 `llm_gateway` 令牌）。请求只含因果元数据：`caller_module`、`request_event_id`、`root_feedback_id`、`depth`、`started_at`、`additional_causes`。存储在持有写入准入闸门期间：先对声明的全部起因类型（以及非 `system` 根所需的 `feedback`）复核读权限，通过之前不披露任何请求细节；请求必须是真实已提交的重判请求，目标类型的 writer 必须是调用方，`started_at` 不得在未来或早于请求；起因必须指向真实带类型的版本，根必须是 `feedback` 记录。返回规范化后的起因（保留请求自身的全部起因）。它**只是点时检查**：没有载荷、完成标记、租约，也不是可转让的授权票据，每次尝试前都要重新检查；不走管理 reconcile。可选能力协议 `LLMPreflightClient` 不在快照上提供。
-- **call_id 占用检查** `call_id_occupied(call_id) -> bool`，对应 `POST /v1/llm/call-id-check`（请求体恰为 `{"call_id": ...}`，响应恰为 `{"occupied": bool}`）。**仅 `llm_gateway` 可调用**，不读对象载荷；用于在 ACL 可能隐藏对象的情况下判断全局 id 是否已被任一类别占用。旧存储没有该入口时 SDK 调用失败，调用方应 fail-closed，**不要回退普通 `get`**。它是时间点检查，不是原子预占。
+- **管理目录** `RemoteStorageClient.list_plugin_directory(*, limit=50, after="")`，对应 `GET /v1/management/plugins?limit=&after=`（SDK 的 `limit` 为 1–100，`after` 为上一页最后一个模块名）。仅限模块 `api` 且主体带可信管理员角色，存储每次调用都重新鉴权。该控制面路径仅做 SELECT，业务读取走另行授权的登记表。返回 `{"items": [...], "next_after": 模块名|None}`（HTTP 外层另有 `"codec": 1`）；每项只含 `module`、`types`（`name`、`kind`、`supports_reevaluation`、`requires_dependencies`）、`enabled`、`online`、`status_source`，以及可选的 `revision`、`resources_ready`、`ever_enabled`、`need_recovery_decision`、`read_types`、`subscribe_types`。`online` **恒为 `None`**，`status_source` 恒为 `"storage_management"`。SDK 对响应严格校验（多余字段、伪造的 online、乱序、坏游标或超限均报 `ProtocolError`）；服务端单页类型/权限/体积超限会拒绝（`ProjectionLimit`），应请求更小的页。
+- **调用预检** `preflight_llm_call(LLMCallPreflight) -> LLMCallPreflight`，对应 `POST /v1/llm/preflight`，任何已认证模块都能调用，`caller_module` 必须等于认证出的模块。模型网关对带 `request_event_id` 的调用使用调用方自己的令牌。请求只含因果元数据：`caller_module`、`request_event_id`、`root_feedback_id`、`depth`、`started_at`、`additional_causes`。存储在持有写入准入闸门期间先对声明的全部起因类型（以及非 `system` 根所需的 `feedback`）复核读权限，通过后才披露请求细节。请求必须是真实已提交的重判请求，目标类型的 writer 必须是调用方，`started_at` 限请求时刻至当前时刻。起因必须指向真实带类型的版本，根必须是 `feedback` 记录。响应仅返回规范化起因（保留请求的全部起因）。预检在当前授权下检查当时的状态，每次尝试前须重新调用；使用实时客户端的可选能力 `LLMPreflightClient`。
+- **call_id 占用检查** `call_id_occupied(call_id) -> bool`，对应 `POST /v1/llm/call-id-check`（请求体恰为 `{"call_id": ...}`，响应恰为 `{"occupied": bool}`）。**仅 `llm_gateway` 可调用**，检查当时该全局 ID 是否已被任一类别占用，取值独立于 ACL 隐藏及普通读取。旧存储缺该入口时 SDK 调用失败，调用方须停止本次请求。
 - 内存版 `MemoryStorage` 只在测试里提供 `call_id_occupied`、`preflight_llm_call`（无凭据，TEST-ONLY）；目录只有远程客户端。
 
 ### 插件历史恢复
 
-签名以 `remote.py`、`http.py` 为准。恢复与补处理只由可信管理员经管理反馈发起（`resume_choice` + `expected_revision`，或 `history_backfill` + `rangeStart` / `rangeEnd` + `input_types`），插件不能自行发起。范围是非空半开区间，类型须在读授权内，否则 `history_input_not_authorized`；恢复版本过期为 `stale_recovery_revision`。
+签名以 `remote.py`、`http.py` 为准。恢复与补处理仅由可信管理员经管理反馈发起（`resume_choice` + `expected_revision`，或 `history_backfill` + `rangeStart` / `rangeEnd` + `input_types`）。范围是非空半开区间，类型须在读授权内，否则 `history_input_not_authorized`；恢复版本过期为 `stale_recovery_revision`。
 
 - 插件所属方用 `history_job(job_id)`（`GET /v1/history/jobs/{job_id}`）查状态；`claim_history_job(job_id)`（`POST /v1/history/jobs/{job_id}/claim`，无参数）领取一个候选，带 snapshot、租约与 claim token/fence（数据库只存 claim token 的摘要）；`commit_history_job(job_id, claim_token, fence, ops, context, *, request_id, outcome="completed", error_code=None)`（`POST /v1/history/jobs/{job_id}/commit`）使业务写入与进度原子提交，租约或 fence 失效即拒绝，须重新领取。
-- 候选来自对象当前状态，不是旧事件重放；skip 不改旧结果和依赖、不产生完成。切换后按模块/类型保留 watermark 之后的交接，即使此前没有 consumer；同模块未完成的恢复决定阻止重叠恢复。
+- 候选来自对象当前状态。选择 skip 时保留旧结果和依赖，仅记录恢复选择。切换后按模块/类型保留 watermark 之后的交接，即使此前没有 consumer；同模块未完成的恢复决定阻止重叠恢复。
 - 供依赖分析：`list_history_reevaluations(job_id=None, *, limit=50, cursor=None)`（`POST /v1/history/reevaluations/list`）、`attach_history_request(job_id, item_id, request_event_id)`（`POST /v1/history/jobs/{job_id}/requests`，须为真实已提交请求，复核权限与起因覆盖）；所属方再用 `claim_history_assignment(job_id, *, consumer)`（`POST /v1/history/jobs/{job_id}/assignments/claim`；consumer 须已登记或预留给本 principal）领取分配并自行 Finish，至少一次交接，以完成索引与同批 `MarkProcessed` 判重。完成索引与历史依赖按 `commit_seq` 验新鲜；作业终态后冻结（`history_job_final`）。依赖分析的实时调度目前不调用这些历史分配接口；测试见 `test_history*.py`。
 
 ### 调度读取 `scheduler_state()` 与 strict 轮廓
 
-给依赖分析的服务端权威，不是业务读接口，也不替代按 ACL 过滤的普通读取。签名以 `remote.py`、`http.py`、`scheduler_access.py` 为准。
+此接口提供依赖分析的服务端调度权威；业务读取继续走按 ACL 过滤的普通接口。签名以 `remote.py`、`http.py`、`scheduler_access.py` 为准。
 
-- **SDK**：`RemoteStorageClient.scheduler_state()` 对应 `GET /v1/scheduler/state`，无参数、无请求体；只有认证出的 `dependency` 模块能调用，其他模块 `PermissionDenied`。SDK 严格校验响应为 `{codec: 1, coverage_complete: true, coverage_revision, owners}`，`owners` 里每个模块只有 `enabled`、`can_receive`、`revision`、`online`，其中 `online` 恒为 `None`（不是在线状态），`can_receive` 只是“该所属方的全部重判目标类型被某个活跃身份同时读与订阅”的能力摘要，**不是对任何起因的授权**；`coverage_revision` 标识登记与有效显式授权，不标识对象新鲜度。
-- **strict 如何选择**：只有库里是完整的可信 `mvp-core-scheduler-v1` 轮廓（`attribution_state`、`attribution_feedback_result`、`rule_selection`，加 `attribution`、`artifact` 的重判与强制依赖能力等，由 `bootstrap-core` 只对显式迁移过的空库提供）才选 strict，并对该库里**所有** `dependency` 身份生效；请求参数、自报模块名、管理员头、插件注册与授权多少都不能打开或关闭它。旧库与任何部分轮廓保持“按授权过滤读取、旧 Publish 语义”，`scheduler_state` 对它们一律拒绝；缺少部分新 core 来源位的完整候选**不降级为旧语义**，直接拒绝。
+- **SDK**：`RemoteStorageClient.scheduler_state()` 对应 `GET /v1/scheduler/state`，无参数、无请求体；只有认证出的 `dependency` 模块能调用，其他模块 `PermissionDenied`。SDK 严格校验响应为 `{codec: 1, coverage_complete: true, coverage_revision, owners}`。`owners` 里每个模块只有 `enabled`、`can_receive`、`revision`、`online`；`online` 恒为 `None`。`can_receive` 表示该所属方的全部重判目标类型被某个活跃身份同时获准读与订阅；发布时再复核每个实际起因的授权。`coverage_revision` 标识登记与有效显式授权，数据新鲜度另查对象及依赖。
+- **strict 如何选择**：由数据库中完整且可信的 `mvp-core-scheduler-v1` 轮廓唯一决定（`attribution_state`、`attribution_feedback_result`、`rule_selection`，加 `attribution`、`artifact` 的重判与强制依赖能力等，由 `bootstrap-core` 为显式迁移过的空库提供）。对该库里**所有** `dependency` 身份生效。旧库与部分轮廓保持按授权过滤读取、旧 Publish 语义，拒绝 `scheduler_state`。外形完整但缺少部分可信 core 来源位的候选直接拒绝。
 - **覆盖要求**：`dependency` 身份须对每个会发事件的业务类型（排除 `plugin_management_feedback`、`plugin_management_result`、`llm_call`、`source_evidence`）、它们所属方的完成类型、`propagation_record`、`attribution_feedback_result` 有读授权，并对业务类型有订阅授权，且每个可重判的所属方有受保护的 `<writer>_completion` 类型。任一缺失，状态、图读取（`dependency_set`、`dependents_of`、`stale_dependencies`）、快照、消费者注册与 `PublishReevaluation` 一律 `PermissionDenied`，不给部分图，也不回显缺哪个类型。已有消费者的过滤不可变，新增授权不会自动扩展它。
-- **快照**：strict 的快照带覆盖指纹，之后登记、授权或轮廓变化，旧快照读取报 `SnapshotUnavailable`（要求新建快照）；已捕获的 strict 租约不会在轮廓受损后被当作旧语义恢复。
-- **写入与发布闸门**：`StorageService.write` 在变更与回执重放之前，对每一个写 `propagation_record` 的批次调用 `authorize_propagation_write`（strict 下要求完整实时覆盖，payload 里的 `schema_tag`、owner、blocked 状态都不能换取权限，被撤权的 worker 只能保留本地证据并得到 `write_denied`）；`PublishReevaluation` 另经 `authorize_publication`：核对声明的起因类型与实际对象类型一致，并要求某个活跃的所属方身份对主起因与全部额外起因逐一通过事件授权，不把多个身份的授权取并集。
-- **没有证明的**：历史追赶、consumer 就绪、模型正确性、数据新鲜度；不自动授权插件类型（提案 A2 未决）；部署级后端直写不在这道授权边界内，已被篡改的旧记录不清洗。回归测试见 `test_scheduler_access.py`、`test_scheduler_compat.py`、`test_scheduler_security.py`；不是安全证明。
-- **初始化**：`bootstrap-core`、`init-core-identities` 是 CLI，不是 SDK 或 HTTP 能力，顺序与恢复材料见[存储部署指南第 9 节](deployment.md)；`DEFAULT_REGISTRY`、`contracts/`、`schema.py` 没有因此改动。
+- **快照**：strict 的快照带覆盖指纹。登记、授权或轮廓变化时，旧 strict 租约报 `SnapshotUnavailable`；须在有效轮廓下重新创建快照。
+- **写入与发布闸门**：`StorageService.write` 在变更与回执重放之前，对每一个写 `propagation_record` 的批次调用 `authorize_propagation_write`，strict 路径要求完整实时覆盖，被撤权的 worker 得到 `write_denied`，证据留在本地。`PublishReevaluation` 另经 `authorize_publication` 核对声明的起因类型与实际对象类型一致，要求同一个活跃的所属方身份对主起因和全部额外起因逐一通过事件授权。
+- **验证与信任范围**：回归见 `test_scheduler_access.py`、`test_scheduler_compat.py`、`test_scheduler_security.py`。历史追赶、consumer 就绪、模型正确性与数据新鲜度须分别验证。插件类型继续使用显式授权（提案 A2 未决）。闸门覆盖 Storage 服务调用；直接访问后端仅限可信部署管理员，既有记录的完整性须单独审计。
+- **初始化**：通过 CLI 运行 `bootstrap-core`、`init-core-identities`；顺序与恢复材料见[存储部署指南第 9 节](deployment.md)。默认登记、公共契约与 schema 分别以 `DEFAULT_REGISTRY`、`contracts/`、`schema.py` 为准。
 
 ## 7. 验证与已知边界
 
@@ -194,22 +196,22 @@ uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run 
 
 真实 PostgreSQL/NATS 测试需同时设 `EAR_RUN_POSTGRES_TESTS=1` 与 `EAR_RUN_NATS_TESTS=1`，夹具只起本机临时 Docker 容器（loopback 随机端口）；设置 `EAR_POSTGRES_TEST_DSN` 或 `EAR_NATS_TEST_DSN` 会被拒绝，不要指向任何外部库。
 
-当前实现以排序键的 json.dumps 比较 payload，不是 RFC 8785/JCS 实现。修改比较算法时注意数值、数组、字符串及事件时间的一致性。
+当前实现以排序键的 `json.dumps` 文本比较 payload。修改比较算法时注意数值、数组、字符串及事件时间的一致性。
 
 `test_memory_regressions.py` 覆盖投递上限、同一 consumer 串行、空时间查询区间和系统记录更新时间校验。`test_memory.py::test_concurrent_writers` 只测顺序提交的版本冲突；独立进程竞争见 `modules/core/storage/tests/test_p1a_regressions.py`。
 
 ### 写入依赖校验的读取范围
 
-SQL 写入事务仍持同一写闸。依赖投影只读取本批可能修改或重用的当前依赖组，以及从本批拟登记的语义目标按当前版本可达的已有路径；旧依赖边指向对象身份，沿路径不按登记的旧目标版本截断。任何新环至少含一条本批登记边，最后用纯校验器检查批末图；缺版本、权限、旧组比较、唯一约束、批末新鲜度及回执不变。`max_graph_edges` 约束本次投影与批末局部校验，不再约束库中互不相关的边总数。语义对象集合仍受原投影预算，不表示已支持无限规模。
+SQL 写入事务持同一写闸。依赖投影只读取本批可能修改或重用的当前依赖组，以及从本批拟登记的语义目标按当前版本可达的已有路径；旧依赖边指向对象身份，沿路径使用当前版本。任何新环至少含一条本批登记边，最后用纯校验器检查批末图。保留缺版本、权限、旧组比较、唯一约束、批末新鲜度和回执检查。`max_graph_edges` 约束本次相关投影与批末局部校验；语义对象集合仍受原投影预算。
 
 
 ## 可选渠道证据入库
 
-受信部署管理员操作如下（不给输入程序 DSN 或 `AuthOperator` 权限）：
+以下步骤由受信部署管理员执行；输入程序仅持其专用接口凭据：
 
-1. 完成普通部署初始化。若使用严格 MVP 核心部署，先完成 `bootstrap-core` 和 `init-core-identities`；这两个命令验证精确基础配置，不作为添加可选类型后的检查或重跑入口。
-2. 执行 `ear-storage bootstrap-source-evidence`。它追加 `source_evidence` 的核心登记和三个输入模块命名空间：`legacy_ear`、`uploaded_recording`、`librechat`。自定义独立适配器可附加 `--source-module custom_adapter`（可重复）。不迁移 schema，不签发凭据，不扩大读、订阅或写权限；可重复执行。部署前已按插件流程注册的同名模块仍遵守其当前生命周期与凭据生效状态。
-3. 部署方用 `AuthOperator(dsn).issue_principal("legacy_ear")` 等命令签发所需模块的专用凭据，将 bearer token 私下交给适配器。给 `serve` 设置 `EAR_SOURCE_EVIDENCE_PRINCIPALS=legacy_ear:<principal_id>,custom_adapter:<principal_id>`，或构造 `StorageService`/`create_app_from_dsn` 时传入 `SourceEvidencePolicy(((module, principal_id), ...))`。值是主体 UUID 而非 token。仅明确列出的「模块名、主体 ID」组合可提交；内置渠道、同模块其他凭据、核心应用凭据、仅获类型读取权限的凭据均不自动获准。配置由服务启动读取；紧急禁用用 `AuthOperator.revoke`，删除部署配置中的配对后重启服务。令牌轮换保留主体 ID，旧令牌随即失效。
+1. 完成普通部署初始化。若使用严格 MVP 核心部署，先完成 `bootstrap-core` 和 `init-core-identities`；基础轮廓的精确核验应在添加可选类型前完成。
+2. 执行 `ear-storage bootstrap-source-evidence`。它仅追加 `source_evidence` 的核心登记和三个输入模块命名空间：`legacy_ear`、`uploaded_recording`、`librechat`。自定义独立适配器可附加 `--source-module custom_adapter`（可重复）。命令可重复执行；schema 迁移、凭据签发和权限配置各走独立流程。部署前已按插件流程注册的同名模块仍遵守其当前生命周期与凭据状态。
+3. 部署方用 `AuthOperator(dsn).issue_principal("legacy_ear")` 等命令签发所需模块的专用凭据，将 bearer token 私下交给适配器。给 `serve` 设置 `EAR_SOURCE_EVIDENCE_PRINCIPALS=legacy_ear:<principal_id>,custom_adapter:<principal_id>`，或构造 `StorageService`/`create_app_from_dsn` 时传入 `SourceEvidencePolicy(((module, principal_id), ...))`。填写主体 UUID；仅明确列出的「模块名、主体 ID」组合可提交。配置由服务启动读取；紧急禁用用 `AuthOperator.revoke`，删除部署配置中的配对后重启服务。令牌轮换保留主体 ID，旧令牌随即失效。
 4. 单条调用：`from ear_contracts.source_evidence import EvidenceSubmission, SOURCE_EVIDENCE`；将 `EvidenceSubmission(...).model_dump(mode="json")` 作为 bearer-authenticated `POST /v1/source-evidence` 的 JSON 请求体。时间在 wire 上是 UTC `...Z`（至多六位小数），允许点或半开区间；版本缺省 `revision=1`。不上传媒体、渠道或记录封装元数据，遵守服务已有请求大小限制。
 
 | HTTP | 含义 |
@@ -219,56 +221,53 @@ SQL 写入事务仍持同一写闸。依赖投影只读取本批可能修改或�
 | `409` | `evidence_revision_conflict`；同一个渠道、来源 ID、修订号的完整载荷（含 `context`）或时间不同，或同来源跨修订改动时间范围；不落库 |
 | `401` / `403` / `422` | 凭据无效 / 未开通或未获准 / 请求不符合契约 |
 
-读者另需按现有机制显式授予 `source_evidence` 读取权，订阅须另外批准；这是按类型而非按渠道的 ACL。显式读取可获取该类型所有渠道的正文。基础严格调度器不要求额外的 `source_evidence` 授权，也不会自动纳入证据处理。此入口不迁移旧原始数据、不选择最新修订、不写提取结果，保留全部已提交修订。
+读者须显式获授 `source_evidence` 类型读权限，订阅另行批准；具备读权即可读取该类型所有渠道的正文。基础 strict 调度器的覆盖检查排除 `source_evidence`。此入口保留全部提交修订；已存旧数据迁移、最新修订选择和提取各由其流程处理。
 
-固定同一 `(channel, source_id)` 的事件时间范围，使读者在区间内仍能选择最新修订，即使修订乱序到达。需要纠正事件时间时另走显式的数据迁移或记录流程，不隐式改写旧记录。
+固定同一 `(channel, source_id)` 的事件时间范围，使读者在区间内仍能选择最新修订，即使修订乱序到达。需要纠正事件时间时走显式的数据迁移或记录流程，保留已有修订的追溯。
 
 ## Dedicated RecordingIntake publisher (opt-in)
 
-`ear-storage serve` accepts `EAR_RECORDING_PUBLISH_PRINCIPAL_ID` (one UUIDv7, not
-an access token) and `EAR_RECORDING_PUBLISH_PROFILE` (optional suffix, without
-`+`). Unset or empty values are absent. No principal ID means no scoped identity;
-a nonempty profile without an ID is invalid. With an ID, the exact logical
-version is `ear-native/0.1.0` or `ear-native/0.1.0+<profile>`. Embedded servers
-must pass `RecordingPublishPolicy(principal_id, profile)` explicitly as
+`ear-storage serve` accepts `EAR_RECORDING_PUBLISH_PRINCIPAL_ID` (one UUIDv7)
+and `EAR_RECORDING_PUBLISH_PROFILE` (an optional bare suffix). An unset or
+empty value is absent. The scoped identity requires a principal ID; a
+nonempty profile by itself is invalid. With an ID, the exact logical version
+is `ear-native/0.1.0` or `ear-native/0.1.0+<profile>`. Embedded servers must pass
+`RecordingPublishPolicy(principal_id, profile)` explicitly as
 `recording_publish_policy` to `StorageService` or `create_app_from_dsn`.
 
-1. Use the already initialized Storage database, not a new database or a
-   replacement of an existing adapter credential. In a trusted administrative
-   process using the Storage DSN, call `op = AuthOperator(dsn)` and
+1. Use the already initialized core Storage database and create a dedicated
+   `adapter` principal. In a trusted administrative process with the Storage
+   DSN, call `op = AuthOperator(dsn)` and
    `p = op.issue_principal("adapter", read_types=(), subscribe_types=(), admin=False)`.
-   Retain only `p.principal_id`; revoke via `op.revoke(p.principal_id)` without
-   ever distributing the initial token. No additional schema/type bootstrap is
-   needed on an existing core installation.
-2. Put that ID and the intended profile in the **Storage server process**
-   environment on every instance that accepts this token. In Compose inject
-   them under `services.storage.environment` (an env/interpolation file alone
-   does not pass them to the container). Activate the scoped build and config
-   everywhere before releasing a token. This pin is server-local deployment
-   configuration, not a persistent principal role or a proxy filter.
-3. After verifying all serving instances, call `op.rotate(principal_id)` and
-   deliver its token privately (never log it or give the worker the DSN). The
-   publisher's protected configuration uses that token and `adapter_version`
-   equal to the pinned logical version. The existing preprocessing CLI requires
-   a `+profile`, so set the suffix when using that producer. Use only HTTP(S)
-   Storage upload, not a direct Storage database connection. Do not reserve a
-   consumer, register the identity as a source-evidence principal, grant data
-   permissions, or reuse it for another lane. Revoke it **before** removing the
-   pin, changing its ID, or rolling back any serving instance; rotate with the
-   same ID for routine token replacement. Provisioning this pin does not arm
-   intake or enable or start any worker.
+   Retain only `p.principal_id` and discard the initial token. Keep existing
+   adapter credentials in their own lanes. Use `op.revoke(p.principal_id)`
+   to revoke the dedicated identity. The existing core schema and types suffice.
+2. Put the ID and intended profile in the **Storage server process** environment
+   on every instance serving the publisher. In Compose, explicitly pass them
+   through `services.storage.environment`. Treat the pin as server-local
+   configuration. Verify the scoped build and pin on every serving instance
+   before releasing the token.
+3. Call `op.rotate(principal_id)` and deliver the token to the publisher through
+   private configuration only. Reserve the DSN for trusted administrative
+   processes and keep logs secret-free. Set `adapter_version` to the pinned
+   logical version. The existing preprocessing CLI requires a `+profile`, so
+   set a suffix for that producer. The publisher uses HTTP(S) Storage upload and
+   keeps this identity dedicated to publication with empty grants and without
+   consumer reservations or source-evidence registration. Revoke it **before**
+   removing the pin, changing its ID, or rolling back any serving instance.
+   Rotate with the same ID for routine replacement. Intake and worker activation
+   are separate deployment operations.
 
 The only authorized calls are `GET /v1/recording-publish/identity` and
-`POST /v1/batches` with `Context.system()`, one `audio_ref` (alone for silence), and any related
-`transcript_segment`, `local_speaker`, `voiceprint`, or `ambient_sound`. All
-records use the `recording_intake` channel and device and `default` user. The
-capture/record/group upstream IDs must equal the request ID. The audio file
-reference is the canonical intake blob path (metadata only; Storage does not
-read the spool). Derived intervals and references stay within the same batch
-and capture, and keys/IDs must match native derivation. Any existing row that
-would cause generic row-level dedup aborts a new publication atomically. Exact
-receipt replay uses the same ID and batch and rechecks live authorization and
-scope. Generic `/v1/identity` is denied: other services use it to establish a
-module claim. Registry, data reads, leases, consumers, history, control-plane
-and other dedicated intake endpoints are not granted. See
+`POST /v1/batches` with `Context.system()`, one `audio_ref` (alone for silence),
+and any related `transcript_segment`, `local_speaker`, `voiceprint`, or
+`ambient_sound`. All records use `recording_intake` for channel and device and
+`default` for user. The capture/record/group upstream IDs must equal the request
+ID. The audio file reference is the canonical intake blob path, stored as
+metadata only. Derived intervals and references stay within the same batch and
+capture, and keys/IDs must match native derivation. Any existing row that would
+cause generic row-level dedup aborts a new publication atomically. Exact receipt
+replay uses the same ID and batch and rechecks live authorization and scope.
+Calls outside those two endpoints, including generic `/v1/identity`, are denied
+for this identity. See
 [producer and payload notes](../../../preprocessing/adapters/ai-docs/recording-preprocess.md).

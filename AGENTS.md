@@ -11,7 +11,7 @@ reviewed-at: 2026-10-30
 ## 开工与设计边界
 
 - 先核对目标分支和工作区，保留他人的改动。[README](README.md)介绍 Ear 的模型与目录，[文档导航](docs/README.md)指向模块说明和工程资料。按任务查阅相关模块 README、契约、源码和测试；涉及采集时，以[渠道边界](docs/design/channel-extensions.md)和[手机协议](docs/modules/phone-client-protocol.md)核对，不把旧入口、可选入口和线上启用混为一谈。
-- 用[已确认决策](docs/decisions/mvp-confirmed-decisions.md)、[主设计](docs/design/design-v1.2.md)、[信号](docs/design/signals-supplement.md)和[插件边界](docs/design/plugins-mvp.md)判断目标。`accepted` 不等于已实现，`proposed` 不覆盖现行规则；设计、契约和实现不一致时报告，不自行改义。未经负责人明确批准，不改变功能、模块职责或跨模块保证；需讨论的方案写成 `proposed`。
+- 用[已确认决策](docs/decisions/mvp-confirmed-decisions.md)、[主设计](docs/design/design-v1.2.md)、[信号](docs/design/signals-supplement.md)和[插件边界](docs/design/plugins-mvp.md)判断目标。`accepted` 标明设计决定，`proposed` 标明待评审方案，代码现状查[实现状态](ai-docs/status.md)。发现设计、契约和实现的差异时报告。改变功能、模块职责或跨模块保证须获负责人明确批准。
 - 守住单写者与权限边界：数据写入与重判由所属方负责，身份来自可信凭据。用存储接口读写，不绕过授权；模型调用走模型网关。记录版本、依赖、事件和追溯字段以现行设计及 `contracts/` 为准。公共契约字段只增不删、不改义，由存储和集成负责人共同审核。
 
 ## 文档、数据与凭据

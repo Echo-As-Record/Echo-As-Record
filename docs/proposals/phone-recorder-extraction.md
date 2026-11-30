@@ -9,7 +9,7 @@ based-on: octopus-flutter 67869770（ios/Runner 本地录音、PC transfer、Con
 
 # 提案：把手机录音链路从 Octopus 抽成 Ear 自己的基础设施
 
-> 2026-11-13 YijieYing 在 Claude Code 对话中同意：新写原生 app；iOS 先做，Android（APK）随后、不急；新增 `clients/` 目录并改 README；去掉 100Hz IMU；码率降到 32kbps。本文件据此标为 accepted，未经逐字人工复审。
+> 2026-11-13 YijieYing 在 Claude Code 对话中同意：新写原生 app；iOS 先做，Android（APK）随后、不急；新增 `clients/` 目录并改 README；去掉 100Hz IMU；码率降到 32kbps。**决策状态：accepted；正文逐字人工复审：未进行。**
 >
 > 2026-11-19 YijieYing 在 Claude Code 对话中决定：手机端拆成独立仓库 [EarRecorder](https://github.com/Echo-As-Record/EarRecorder)（保留 `clients/` 的提交历史），本仓库删除 `clients/`。协议文档与测试样例留在本仓库。第 4 节据此更新。
 
@@ -18,8 +18,8 @@ based-on: octopus-flutter 67869770（ios/Runner 本地录音、PC transfer、Con
 把 octopus-flutter 里和 Ear 有关的部分（手机录音、分段、GPS/上下文、传到电脑）最小化地抽出来，作为 Ear 的数据入口。要解决三件事：
 
 1. 录音会自己断。要做到 24 小时不断，并尽量省电。
-2. 提高 GPS 采样频率，**不改音频切分**（仍然 30 分钟一段）。
-3. 接到当前 Ear 架构，下游（旧 Ear 处理、适配器）尽量不改。
+2. 提高 GPS 采样频率，音频仍按 **30 分钟**分段。
+3. 接到当前 Ear 架构，尽量复用旧 Ear 处理和既有适配器。
 
 ## 2. 现状
 
@@ -58,10 +58,10 @@ PC：Octopus 的 brain channel（servicehub euxcet/octopus-service-brain-channel
 
 判断：
 
-- **进程被系统杀掉**，不是用户停止：每次都没有正常的 stop，最后一段是截断后由恢复逻辑补封口的。
+- **迹象指向系统结束进程**：各次上传都缺少正常的 stop，末段被截断后由恢复逻辑补封口。
 - **紧接着几秒后新开的会话，是被「显著位置变化」唤醒的**：新会话第一行 Context 的定位来源是 `significant_change`。也就是说，app 被杀后 iOS 因位置变化把它在后台拉起，自动续录成功开始了新会话。这证明「被杀后在后台重新开始录音」在当前 iOS（26.6）上是可行的。
 - **长空档是因为没有被唤醒**：人不动时没有显著位置变化，app 就一直不回来，直到用户自己打开。
-- 存活时间稳定在 1～3.5 小时，更像**内存逐渐增长后被 jetsam 杀掉**，而不是偶发崩溃。这一点还要用手机上的 `JetsamEvent-*.ips` 确认（设置 → 隐私与安全性 → 分析与改进 → 分析数据）。
+- 存活时间集中在 1～3.5 小时，因而优先排查**内存逐渐增长后被 jetsam 杀掉**；仍需查看手机上的 `JetsamEvent-*.ips` 确认（设置 → 隐私与安全性 → 分析与改进 → 分析数据）。
 - 其他会断的点（代码里看到的）：
   - 音频会话没有 `.mixWithOthers`，别的 app 一放声音就会打断录音；在后台恢复只重试约 20 秒（5 次），失败后停在暂停，等用户回前台。
   - 没有处理 `AVAudioEngineConfigurationChange` 和 `mediaServicesWereReset`；引擎因路由、采样率变化或媒体服务重启而停掉时，不会自动重建。
@@ -75,7 +75,7 @@ PC：Octopus 的 brain channel（servicehub euxcet/octopus-service-brain-channel
 
 ### 3.1 手机端：新写一个只做 Ear 的原生 iOS app（推荐）
 
-不再依赖 Flutter 和 Octopus 全家桶，用 SwiftUI + 原生代码写一个小 app，只保留：
+用 SwiftUI 和原生代码实现轻量的独立 app，保留以下能力：
 
 | 保留 | 来源（octopus-flutter iOS） | 改动 |
 |---|---|---|
@@ -86,7 +86,7 @@ PC：Octopus 的 brain channel（servicehub euxcet/octopus-service-brain-channel
 
 去掉：戒指、IM、PC Chat、记录列表、Octopus 登录、100Hz IMU。IMU 改用系统的 `CMMotionActivityManager`（步行 / 骑车 / 乘车 / 静止，几乎不耗电），夜间口述里「骑车时听到的 A」正好需要这个。
 
-为什么不直接改 octopus-flutter：那是同学（石伟男）维护的完整产品，Flutter 引擎本身常驻就占不少内存，又带着很多和 Ear 无关的运行时；我们要的恰好是「后台长时间活着」，内存越小越不容易被杀。原生小 app 也便于我们自己快速改。
+选择独立原生 app 是为了减少常驻内存、提高后台存活时间，并便于独立迭代。octopus-flutter 是石伟男维护的完整产品，需运行 Flutter 引擎和 Ear 用不到的功能。
 
 ### 3.2 24 小时不断
 
@@ -104,19 +104,19 @@ PC：Octopus 的 brain channel（servicehub euxcet/octopus-service-brain-channel
 - 去掉 100Hz IMU 写入（3.1）。
 - 上传：已封口分段照常上传；网络不通时排队，不反复空转重试。
 - GPS：见下条，静止时自动暂停。
-- 实际耗电要在真机上测（每小时掉电百分比、温度），这里不给数字。是否需要在一天中段充一次电，测完再定。
+- 在真机上记录每小时掉电百分比和温度。是否需要在一天中段充一次电，测完再定。
 
 ### 3.4 提高 GPS 频率，不改音频切分
 
 - 录音期间开启连续定位：精度约 10～100 米、`distanceFilter` 约 25 米、`pausesLocationUpdatesAutomatically` 打开（静止自动停，有移动再恢复），再配合到访监测记录「在某处停留」。
 - 新的位置点**照旧写进同 index 的 Context 文件**，用现有的 `delta` 行格式（`latitude`、`longitude`、`locationAccuracy`、`locationTimestamp`、`locationMeta.trigger` 标为新来源）。音频仍按 30 分钟封口，Context 跟着同一个 index，切分完全不变。
-- 这样旧 Ear 的 Context 解析和 预处理 不用改，只是点变多。需要核实：旧 Ear 的 context 规则在点很密时是否会去重或限流。
+- 提高采样密度时，旧 Ear 和预处理沿用现有的 Context 解析流程。需要核实：旧 Ear 的 context 规则在点很密时是否会去重或限流。
 
 ### 3.5 接入 Ear
 
-分两步，每一步都让下游不改：
+接收端沿用下游既有的输入约定。
 
-原计划先接现有 brain channel，但实测经 Octopus 管理器转发的 brain 接口要求 Octopus 登录凭据（未带凭据返回 401），新 app 不做 Octopus 登录，所以直接做第二步：
+原计划先接现有 brain channel。实测经 Octopus 管理器转发的 brain 接口要求 Octopus 登录凭据（缺凭据返回 401）；新 app 采用 Ear 自己的鉴权，直接使用独立接收服务：
 
 - **Ear 自己的小接收服务 `modules/core/ingest`**：FastAPI，接受同一套 multipart 字段（兼容旧 URL 路径），用 Ear 自己的 token 鉴权，写**与 brain channel 相同的 inbox 目录布局**（`inbox/brain/<设备ID>/<日期>/phone/<开始时间>__<groupId>/`）。配置定向事件后，接收服务负责重试至识别端接受。Context 可以先来，音频到达后再关联；音频也可先处理，迟到的 GPS 和手机状态由预处理补入。旧 Ear 的整库补扫需要显式触发。兼容识别端可以独立于 Octopus Manager 部署。按设计 3.4「封装、不重写」，旧 Ear 的处理逻辑不动。
 
@@ -126,7 +126,7 @@ PC：Octopus 的 brain channel（servicehub euxcet/octopus-service-brain-channel
 
 ## 5. 已决定（2026-11-13）
 
-1. 新写原生小 app，不在 octopus-flutter 上改。
+1. 新建独立的原生小 app。
 2. iOS 先做；Android 也要做，不急。
 3. 目录按第 4 节。
 4. 码率降到 32kbps，去掉 100Hz IMU。

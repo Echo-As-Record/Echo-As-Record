@@ -35,10 +35,10 @@ VS Code Remote SSH 的「端口 / Ports」面板中点击「转发端口」，�
 
 ## 实现与验证边界
 
-- `web_demo.py` 为独立演示入口，不修改活动提取核心提取逻辑。使用真实 ExtractionService、共享 MemoryStorage 和固定 DemoGateway 回复。
-- 用户反馈由 api 身份入库，纠正由模拟 attribution 身份写入；模拟 dependency 通过依赖查询发送重判请求。模拟外部执行使用内存记录和活动提取回执流程，不访问手机、日历或模型服务。
-- HTTP 接口只有局部演示作用，不作为API正式 API；仅支持固定合成场景，不支持上传录音、编辑任意规则或真实数据处理。
-- 初版产物仍存人物 ID 引用，页面展示时替换成名字。没有恢复 v1.2 迁移。
+- `web_demo.py` 为独立演示入口，复用真实 `ExtractionService`、共享 `MemoryStorage` 和固定 `DemoGateway` 回复。
+- 用户反馈由 api 身份入库，纠正由模拟 attribution 身份写入；模拟 dependency 通过依赖查询发送重判请求。模拟外部执行只使用内存记录和活动提取回执流程。
+- HTTP 接口仅服务本地固定合成场景，提供演示状态查询及场景内操作。
+- 初版产物存储人物 ID 引用，页面展示时替换成名字；演示沿用初版数据格式。
 - 页面用原生 HTML/CSS/JavaScript，无 CDN。源文件在包内 `web/`，Python 直接提供这些资源。
 - 前端构建检查：进入 `modules/extraction/activity/src/ear_extraction/web`，执行 `npm install`、`npm run build`；校验 JS 与资源引用，并复制静态资源到被忽略的 `dist/`，无需打包器。
 - 自动回归：`uv run pytest modules/extraction/activity/tests/test_web_demo.py -q`。另使用真实浏览器验证完整流程、刷新、重置、拒绝、会话隔离及窄屏显示。

@@ -44,7 +44,7 @@ based-on: modules/preprocessing/adapters/src/ear_adapter/convert.py；contracts/
 |---|---|
 | `local_speaker_id` | 对应的局部说话人 |
 | `audio_ref_id` | 所在录音 |
-| `embedding` | `{values, shape, dtype, provenance}`：向量直接放在 payload 里（ECAPA 为 192 维，约 2 KB，不算大文件）；`provenance` 含归一化方式等，可能为 null |
+| `embedding` | `{values, shape, dtype, provenance}`：向量直接放在 payload 里（ECAPA 为 192 维，约 2 KB）；`provenance` 含归一化方式等，可能为 null |
 | `sample_quality` | 旧 Ear 计算的样本质量，可能为 null |
 | `transcript_segment_ids` | 生成向量所用的转写段（不一定是这个说话人的全部发言） |
 | `model_version` | 声纹模型版本 |
@@ -92,7 +92,7 @@ IMU 不在 MVP 的原始数据类型里，不导入，原始数据留在 Brain i
 
 ## gps_geocode：一个 GPS 点的地图结果
 
-依据[已采纳提案](../../../../docs/proposals/gps-reverse-geocoding.md)，由独立 `geo_adapter` 写入；属于原始证据，不是归属的地点语义。机器定义在 [raw-record Schema 的 gps_geocode 定义](../../../../contracts/records/raw-record.schema.json)，合成示例见 [gps-geocode](../../../../contracts/records/examples/raw-record.gps-geocode.valid.json)。来源继承对应 gps_point，时间相同；去重键 `{gps_point_id}:geocode:{provider}`。
+依据[已采纳提案](../../../../docs/proposals/gps-reverse-geocoding.md)，由独立 `geo_adapter` 写入；作为活动提取所用的地理原始证据，地点归属另行维护。机器定义在 [raw-record Schema 的 gps_geocode 定义](../../../../contracts/records/raw-record.schema.json)，合成示例见 [gps-geocode](../../../../contracts/records/examples/raw-record.gps-geocode.valid.json)。来源继承对应 gps_point，时间相同；去重键 `{gps_point_id}:geocode:{provider}`。
 
 | 字段 | 说明 |
 |---|---|
@@ -101,7 +101,7 @@ IMU 不在 MVP 的原始数据类型里，不导入，原始数据留在 Brain i
 | `provider`、`language` | amap / zh-CN 或 nominatim / zh-CN（OSM 无中文名时为当地名称）；非法坐标为 invalid / null |
 | `formatted_address` | 完整地址，未知为 null |
 | `country`、`province`、`city`、`district`、`township`、`street` | 行政区和街道，未知为 null；高德直辖市的 `city` 取省级名称（如“北京市”） |
-| `building_name`、`building_type`、`building_distance_m` | 最近楼宇的名字、原始类型和距离（米）；筛选规则见[提案第3节](../../../../docs/proposals/gps-reverse-geocoding.md#3-payload草案以契约为准)。高德仅取200米内候选，Nominatim 距离恒为 null；无楼宇时三项均为 null，不是归属的 place |
+| `building_name`、`building_type`、`building_distance_m` | 最近楼宇的名字、原始类型和距离（米）；筛选规则见[提案第3节](../../../../docs/proposals/gps-reverse-geocoding.md#3-payload草案以契约为准)。高德仅取200米内候选，Nominatim 距离恒为 null；无楼宇时三项均为 null |
 | `query_coordinate` | `{latitude, longitude, crs}`，实际请求坐标，provider=invalid 时为 null；crs 为 WGS84 / GCJ-02。原始 WGS84 先取四位小数用于缓存，再按 provider 转换 |
 
 no_result / failed 的地址及楼宇字段为 null；failed 仅表示瞬态重试耗尽且自 ingested_at 起超过最长等待（`GEO_ADAPTER_MAX_WAIT_SECONDS`，默认6小时），或坐标非法。后者 provider 固定为 invalid，除 gps_point_id、status、provider 外所有字段均为 null。暂时故障未超时不写记录，结束本轮后下轮重试；配置/鉴权错误不写记录。失败响应正文与 key 不进入 payload。换 provider 不覆盖旧记录；当前自动扫描只补完全没有结果的点。

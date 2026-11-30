@@ -5,13 +5,13 @@ doc-type: guide
 
 # 专题决策与待评审提案
 
-以文件自身的 `status` 为准。`accepted` 的专题仍提供有效决定；`proposed` 是待评审的方案，不代表代码完全没有类似能力，也不覆盖现行设计。通用决策查[确认索引](../decisions/mvp-confirmed-decisions.md)。
+专题状态以各文件的 `status` 为准：`accepted` 记载已采纳的决定，`proposed` 收录待评审的方案。现行规则以已采纳设计为准；实现情况查对应模块。通用决策查[确认索引](../decisions/mvp-confirmed-decisions.md)。
 
 ## 已采纳的专题参考
 
 - [存储 P0 契约](storage-p0-contracts.md)：字段依赖、能力登记与批末检查。
 - [独立手机采集](phone-recorder-extraction.md)：拆出手机录音链路。实际互操作见[手机协议](../modules/phone-client-protocol.md)。
-- [GPS 逆地理编码](gps-reverse-geocoding.md)：怎样把地名与楼宇作为证据保留，不代替地点归属。
+- [GPS 逆地理编码](gps-reverse-geocoding.md)：把地图地名与楼宇保留为原始证据；地点归属仍由归属模块负责。
 
 ## 待评审
 

@@ -9,7 +9,7 @@ based-on: docs/proposals/phone-recorder-extraction.md（accepted，"封装、不
 
 # 提案：微信来源适配器（wechat_adapter，可选）
 
-> **状态：proposed，未采纳。** 本文提议新增一个**可选**的 适配器，把一个人的微信聊天、朋友圈经本机的 [wechat-lens](https://github.com/Echo-As-Record/wechat-lens) 导入 Ear，作为录音之外的又一个输入渠道。沿用[手机录音拆分提案](phone-recorder-extraction.md)已确立的"新输入渠道按同一输入约定接入"。其中第 5 节的 D1～D4 会改动契约（消息 `role`、朋友圈类型、媒体字节、导入范围），需要负责人决定；新增/扩展数据类型属于契约增补，采纳后仍按[工作分解](../design/work-breakdown-v1.2.md)由 存储 负责人与 I 审核。本提案只用合成数据验证，不含真实微信数据、不含部署或验收声明。
+> **状态：proposed，未采纳。** 本文提议新增一个**可选**的 适配器，把一个人的微信聊天、朋友圈经本机的 [wechat-lens](https://github.com/Echo-As-Record/wechat-lens) 导入 Ear，作为录音之外的又一个输入渠道。沿用[手机录音拆分提案](phone-recorder-extraction.md)已确立的"新输入渠道按同一输入约定接入"。其中第 5 节的 D1～D4 会改动契约（消息 `role`、朋友圈类型、媒体字节、导入范围），需要负责人决定；新增/扩展数据类型属于契约增补，采纳后仍按[工作分解](../design/work-breakdown-v1.2.md)由 存储 负责人与 I 审核。验证记录见第 7 节，仅覆盖本机合成数据；真实数据验收安排见第 6 节。
 
 ## 1. 目标与边界
 
@@ -18,14 +18,14 @@ based-on: docs/proposals/phone-recorder-extraction.md（accepted，"封装、不
 **在范围内：**
 
 - 从本机 wechat-lens 的只读接口增量读取：会话、消息、朋友圈。
-- 转成 存储 的原始数据，用 `adapter` 身份、确定性 id 经 `AppendRaw` 写入；不新增数据库、队列或常驻依赖。
-- 可选、显式开启；不开启时对现有部署零影响。
+- 转成存储的原始数据，用 `adapter` 身份及确定性 id 直接调用现有 `AppendRaw` 写入；部署沿用现有运行设施。
+- 默认关闭，由部署者显式开启。
 
 **不在范围内：**
 
-- **不碰密钥、不解密、不读微信数据库。** 这些全部由 wechat-lens 负责；适配器只经 loopback HTTP 读它已经规范化好的数据。
-- 不发微信消息、不改微信、不做人物归属（归属仍归 归属）。
-- 不把微信数据上传到任何合作仓库或远端；数据只留在用户个人部署里。
+- 密钥、解密与数据库读取由 wechat-lens 负责；适配器仅通过 loopback HTTP 读取其规范化输出。
+- 微信访问限于只读导入；人物归属由归属模块负责。
+- 微信数据仅保存在用户个人部署中；禁止向合作仓库或远端上传。
 
 **与 LibreChat 适配器的关系：** 两者形态一致（可选、只读、`chat_*` 类型、修订+去重），可以共用 `ear-storage bootstrap-chat-source` 登记的三类类型和读取投影。区别只在来源侧：LibreChat 读 MongoDB 导出，微信读 wechat-lens 的 HTTP/JSONL。
 
@@ -53,7 +53,7 @@ wechat-adapter once|run        ← 本提案新增，在 modules/preprocessing/a
 
 公共字段按 [raw-record 契约](../../contracts/records/raw-record.schema.json)：
 
-- `source = {device: <实例名，默认 "wechat">, channel: "wechat", user: "default"}`。`channel` 是新值，`snake_case`，契约本来就不枚举，无需改 schema。
+- `source = {device: <实例名，默认 "wechat">, channel: "wechat", user: "default"}`。`channel` 使用新值 `wechat`，符合现有 schema 的 `snake_case` 规则。
 - `adapter_version = "wechat-chat/0.1.0"`。
 - 时间：消息、朋友圈都是点事件，`event_start == event_end` 取其创建时间；UTC `Z`。
 - `dedup_key`：`wechat:<类型>:<wechat-lens 稳定 id>:r<修订号>`。
@@ -70,9 +70,9 @@ wechat-adapter once|run        ← 本提案新增，在 modules/preprocessing/a
 
 微信数据量和敏感度都远超 LibreChat：单账号实测可达 400 万条消息、11 年跨度。因此：
 
-- **默认不全量导入。** 必须用户显式选择范围：按时间窗（`since`）、或按会话白名单。全量 400 万条默认灌进 存储 既不合理也危险。范围的表达方式是 D4。
+- **用户须显式选择导入范围**：按时间窗（`since`）或按会话白名单。范围的表达方式见 D4。
 - 适配器只读 wechat-lens 的 loopback 接口；wechat-lens 本身无鉴权，仅限本机，不得暴露到局域网/公网（见其 README 7.6）。
-- 存储 的 `adapter` 读取权限按用途显式批准，不自动授予 extraction、Gateway、dependency 任何身份。启用本渠道不自动扩权。
+- 存储的 `adapter` 读取权限按用途显式批准。启用渠道仅使用已批准的权限；extraction、Gateway、dependency 的权限须分别批准。
 
 ## 5. 待负责人决定
 
@@ -113,7 +113,7 @@ wechat-adapter once|run        ← 本提案新增，在 modules/preprocessing/a
 ## 7. 现状备注（不属于契约）
 
 - wechat-lens 在本机用**合成数据**验证通过：65 项 pytest、self-test、demo 导出为 `wxlens.record.v1`。
-- 取真实密钥受本机 SIP 限制未成功（内存扫描与 Frida 都要读微信内存，被系统挡下）。这不影响本适配器设计——适配器本就不碰密钥，只读 wechat-lens 的输出。真实接入的前提是用户机器上 wechat-lens 能出数据。
+- 取真实密钥受本机 SIP 限制未成功（内存扫描与 Frida 都要读微信内存，被系统挡下）。真实接入的前提是用户机器上的 wechat-lens 能提供规范化输出。
 - 为在本机把 wechat-lens 跑到取密钥这一步，发现并在本地修了它两处"按当前用户 uid 过滤微信进程"的缺陷（sudo/管理员子进程下会误报"微信未运行"）。改动未推送，待整理给 wechat-lens 维护者。
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

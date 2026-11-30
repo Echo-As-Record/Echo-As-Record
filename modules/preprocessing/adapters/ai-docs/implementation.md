@@ -8,7 +8,7 @@ based-on: 重构基线 10f8d0d 的 modules/preprocessing/adapters、测试与兼
 
 - **使用入口**：[模块 README](../README.md)；目标语义见[统一输入与适配器](../../../../docs/design/design-v1.2.md#33-统一原始输入格式mvp)和[渠道边界](../../../../docs/design/channel-extensions.md)。
 - **代码导航**：本页覆盖旧 Ear Evidence 与逆地理编码。录音 spool、长录音 worker、显式通用证据及聊天归档分别见[收件](recording-intake.md)、[录音预处理](recording-preprocess.md)、[渠道证据](channel-evidence.md)和[LibreChat](librechat-source.md)。
-- **来源**：以下为 `10f8d0d` 代码和标明范围的历史验证，不推断部署状态。
+- **来源**：`10f8d0d` 代码及各节所列的历史验证。
 
 ## 1. 数据流
 
@@ -41,7 +41,7 @@ based-on: 重构基线 10f8d0d 的 modules/preprocessing/adapters、测试与兼
 | `convert.py` | `readiness`、`capture_records`、`audio_ref_id` | 无 |
 | `ids.py` | 确定性 UUIDv7 | 无 |
 | `source.py` | `HttpEarSource`（urllib，无环境代理与重定向）、`InboxAudioLocator`（POSIX 可信只读目录、fd 校验） | 网络、文件 |
-| `selection.py` | 显式 ID 先校验、去重、冻结；不能用空集合表示全量 | 无 |
+| `selection.py` | 显式 ID 先校验、去重、冻结；拒绝显式空集合 | 无 |
 | `runtime.py` | `ingest_capture`、`Runner`、`Report`、结构化日志 | 写 存储 |
 | `__main__.py` | `ear-adapter dry-run / once / run / module-once`（保留 `--dry-run` 别名） | 全部 |
 | `testing.py` | 合成的旧 Ear 响应、`FakeSource`、`FakeLocator` | 无 |
@@ -86,20 +86,20 @@ Authorization: Bearer <token>   （需要 Evidence-read 授权）
      "items": [{"capture_id": "...", "updated_at": "2026-10-26T12:00:00+09:00"}, ...]}
 ```
 
-列表应按 `capture_id` 稳定排序；重处理只列最新一版；`limit` 为 1–500，`updated_at` 可选。此形状曾在 2026-11-05 的兼容实例上验证（见 5.2），不能据此推断任一实例支持列表。手机向 ingest 发送的 multipart 路由、字段及重传规则另见[手机客户端协议](../../../../docs/modules/phone-client-protocol.md#3-上传接口与重传)，不是 Evidence 路由。
+列表应按 `capture_id` 稳定排序；重处理只列最新一版；`limit` 为 1–500，`updated_at` 可选。此形状于 2026-11-05 在一个兼容实例上验证（见 5.2）；接入时须检查目标实例是否提供列表。手机向 ingest 发送的 multipart 路由、字段及重传规则见[手机客户端协议](../../../../docs/modules/phone-client-protocol.md#3-上传接口与重传)。
 
 ## 4. 运行可靠性
 
-历史排查见第 2 节的降级案例。遇到 `degraded` 或声纹缺失，先检查旧 Ear 的阶段 availability 与授权；不要把上传/投递回执当成识别成功。旧 Ear 恢复与定向通知的边界见[ingest](../../../core/ingest/README.md#旧-ear-通知与兼容差异)，本模块不接管其处理进程或 Octopus。
+历史排查见第 2 节的降级案例。遇到 `degraded` 或声纹缺失，先检查旧 Ear 的阶段 availability 与授权；上传回执确认收件，投递回执确认转交；识别结果另查。旧 Ear 恢复与定向通知的边界见[ingest](../../../core/ingest/README.md#旧-ear-通知与兼容差异)，本模块不接管其处理进程或 Octopus。
 
 预处理 的对策：
 
 - 显式 capture ID 不可为空，不可为 `.` 或 `..`，不含空白、控制字符或路径分隔符；非法选择退出 2，不回显输入。`Pending` 只在本轮选中范围内重试。
-- `InboxAudioLocator` 只检查 `inbox/brain/<实例>/<手机日期>/<collection>/<时间>__<组 id>/` 的媒体文件，不打开同目录的 JSON 或转写。逐级使用 POSIX `dir_fd` 和 `O_NOFOLLOW`，核对目录链与文件身份，拒绝非常规文件、扩展名/媒体不符、大小或整文件 SHA-256 不符、读取中发生变化；不支持所需原语时失败关闭。不保证抵抗挂载替换或任意竞态。`AudioAccessError`、`SourceProtocolError` 退出 2，不记录路径、文件名或响应正文。测试见 `tests/test_locator_safety.py`、`tests/test_selection.py` 与 `tests/test_source.py`。
+- `InboxAudioLocator` 只检查 `inbox/brain/<实例>/<手机日期>/<collection>/<时间>__<组 id>/` 的媒体文件，不打开同目录的 JSON 或转写。逐级使用 POSIX `dir_fd` 和 `O_NOFOLLOW`，核对目录链与文件身份，拒绝非常规文件、扩展名/媒体不符、大小或整文件 SHA-256 不符、读取中发生变化；不支持所需原语时失败关闭。部署方须提供可信只读挂载并保持路径稳定。`AudioAccessError`、`SourceProtocolError` 退出 2，不记录路径、文件名或响应正文。测试见 `tests/test_locator_safety.py`、`tests/test_selection.py` 与 `tests/test_source.py`。
 - `HttpEarSource` 直接连旧 Ear 的回环地址（`EAR_ADAPTER_EAR_URL`），不经过 Octopus 代理。
-- 连不上或 5xx → `SourceUnavailable` → 本轮记为 `Pending` / `source_error`，下一轮自动重试，不当成数据错误。
+- 连不上或 5xx → `SourceUnavailable` → 本轮记为 `Pending` / `source_error`，下一轮自动重试。
 - 未指定 ID 时每轮分页列出录音。设置 EAR_ADAPTER_DELIVERY_DB 后，按收件回执触发指定 capture 复查，每小时另做一次兜底检查；无回执库时每五分钟复查已导入段。重启时从存储查询现有 ID。
-- `Report.summary()` 列出所有 `Pending` 和 `Failed` 的录音及原因，旧 Ear 卡住的录音不会被静默漏掉。
+- `Report.summary()` 列出所有 `Pending` 和 `Failed` 的录音及原因，包含卡在旧 Ear 的录音。
 
 - 降级结果记为 `Failed` 并每轮重读，旧 Ear 恢复并重新处理后自动补上；长期停在 `Failed` 的录音说明旧 Ear 没有重新处理，需要人去旧 Ear 触发。
 
@@ -141,7 +141,7 @@ set -a && . deploy/.env && set +a && uv run ear-adapter dry-run
 
 1. `first.captures` 里 `Ingested + Pending + Failed` 等于旧 Ear 里的录音总数；每个 `Pending` / `Failed` 都有明确原因，且能对应到旧 Ear 的真实状态。
 2. `first.written` 每类条数与旧 Ear 一致：transcript_segment 等于旧 Ear 的转写段数，ambient_sound 等于环境声事件数，voiceprint 等于生成了向量的说话人结果数。
-3. `first` 里已导入的录音在 `rescan` 里全部为 `AlreadyIngested`。旧 Ear 在两轮之间刚处理完的录音会在 `rescan` 里首次 `Ingested`，这不算重复；除此之外 `rescan.written` 为空。
+3. `first` 里已导入的录音在 `rescan` 里全部为 `AlreadyIngested`。旧 Ear 在两轮之间刚处理完的录音会在 `rescan` 里首次标为 `Ingested`；除此之外 `rescan.written` 为空。
 4. 抽查几条转写：`event_start` 与录音里听到的时刻对得上。允许误差待团队确定（工作分解未定数值）。
 5. 按工作分解判断完整性；天数和允许误差不从历史试跑推断。
 
@@ -163,7 +163,7 @@ set -a && . deploy/.env && set +a && uv run ear-adapter dry-run
 
 ### 5.3 验证边界
 
-7.1 是双门控合成测试；7.3 是真实旧 Evidence 经 Runner 写临时存储；7.4 是独立兼容识别后端的隔离回放。三者不能替代目标环境的 Compose、长期掉线/恢复、SIGTERM、断电和生产验收；时间抽查也不等于听录音校准。GPS 原始采样密度问题见 [payloads](payloads.md)。
+7.1 是双门控合成测试；7.3 是真实旧 Evidence 经 Runner 写临时存储；7.4 是独立兼容识别后端的隔离回放。Compose、长期掉线与恢复、SIGTERM、断电及生产验收须在目标环境单独验证；时标校准须对照录音核验。GPS 原始采样密度问题见 [payloads](payloads.md)。
 
 ## 6. 运行方式、权限与远程恢复
 
@@ -176,14 +176,14 @@ uv run ear-adapter run --interval 60
 配置仅来自环境变量（间隔是运行参数）：旧 Ear 的 `EAR_ADAPTER_EAR_URL`、`EAR_ADAPTER_EAR_TOKEN`；音频根目录 `EAR_ADAPTER_DATA_ROOT` 默认 `~/.octopus/local`；存储根地址 `EAR_ADAPTER_STORAGE_URL`（不带 `/v1`）和存储签发的 `EAR_ADAPTER_STORAGE_TOKEN`。模板见 [deploy/.env.example](../../../../deploy/.env.example)。不自动加载 `.env`，不把 token 放进命令参数、异常正文或日志。
 
 - `dry-run`：内存首轮 + 新 Runner 重扫，输出 first/rescan，保留旧 `--dry-run` 别名，退出 0（配置错误 2）。
-- `once`：一轮后打印 JSON 摘要；source_error、storage_error 或 Failed 返回 1，配置/权限/协议错误返回 2，否则 0。Pending 单独出现不表示命令失败。
-- `run`：每轮结束等待，默认 60 秒，可设 1–86400 秒（有限数）。stdout 每轮一行 JSON 摘要，stderr 为逐录音 JSON 日志（含 capture ID，按私有资料保存），均带 module/event_id/root_feedback_id/depth。SIGTERM/SIGINT 设置停止标志，当前录音的读取、转换及有限重放完成后停止，不开始下一段；等待可立即打断。列表读取仍受网络超时约束，不保证瞬间退出。
+- `once`：一轮后打印 JSON 摘要；source_error、storage_error 或 Failed 返回 1，配置、权限或协议错误返回 2，其余返回 0（含只有 `Pending` 的轮次）。
+- `run`：每轮结束等待，默认 60 秒，可设 1–86400 秒（有限数）。stdout 每轮一行 JSON 摘要，stderr 为逐录音 JSON 日志（含 capture ID，按私有资料保存），均带 module/event_id/root_feedback_id/depth。SIGTERM/SIGINT 设置停止标志，当前录音的读取、转换及有限重放完成后停止，不开始下一段；等待可立即打断。正在进行的列表读取须等请求返回或达到网络超时。
 - 旧 Ear 掉线：列表失败为 source_error，单段失败为 Pending；存储 ServiceUnavailable：预检失败为 storage_error，单段读/写失败为 Pending。选择继续扫描、下轮重试，以保留每段结果，不把瞬时故障归为数据错误。启动时存储 identity 请求不可用也按轮重试。
 - CommitUnknown：一次计算并保存 ops/context，显式生成 request_id；每次使用异常的 request_id 和原对象重放。总计最多三次，间隔 0.25、0.5 秒。仍未知返回 Pending、不加入 done，下轮查确定性 audio_ref；已提交则 AlreadyIngested，否则确定性 id + dedup_key 兜底。基础 StorageClient 协议没有 request_id 参数，内存仍走两参数 write，远程客户端（含其子类）使用扩展签名；没有修改 SDK。
 - ResourceLimit（包括请求体超限）为 Failed，报告操作数与序列化正文 UTF-8 字节数（不计 request_id 包装），绝不拆批。服务端仍负责最终容量判定；拆批会破坏声纹事件到达时局部说话人/audio_ref 已可读的保证。
 - AuthenticationError / PermissionDenied 直接退出非零；ProtocolError 同样停止，避免把接口不兼容当正常数据。每轮先 query 七种类型（limit=1），因为按 id 读无法可靠区分无权限与不存在。授权清单见[模块 README](../README.md)。运维核对实际登记与身份后授权，不由预处理业务代码签发身份。
 
-容量样本见 `tests/test_batch_size.py`：565 条（1 audio_ref、20 local_speaker、20 voiceprint、400 transcript_segment、120 ambient_sound、2 GPS、2 phone_info），192 维浮点声纹内联、每条声纹引用20段转写、每段转写120个合成汉字。按 SDK encode_request + canonical_json（含 request_id）实测 **579496 字节，0.553 MiB**，约占 8 MiB 的 6.9%。这个数量级够用，但不是最长录音上界；存储还有每批2000操作、当前图投影上限，长录音/密集分段可能先触发其他 ResourceLimit。音频仅存引用，不把音频内容算入批次。
+容量样本见 `tests/test_batch_size.py`：565 条（1 audio_ref、20 local_speaker、20 voiceprint、400 transcript_segment、120 ambient_sound、2 GPS、2 phone_info），192 维浮点声纹内联、每条声纹引用20段转写、每段转写120个合成汉字。按 SDK encode_request + canonical_json（含 request_id）实测 **579496 字节，0.553 MiB**，约占 8 MiB 的 6.9%。该测量覆盖这一份样本。存储还有每批 2000 操作及当前图投影上限，长录音或密集分段可能先触发其他 `ResourceLimit`。批次只计音频引用的大小。
 
 ## 7. 本机真实存储联调步骤
 
@@ -201,11 +201,11 @@ uv run pytest modules/preprocessing/adapters/tests/test_batch_size.py -s
 ### 7.2 真实旧 Ear → 本机临时 Compose 存储（验证步骤）
 
 1. 按 [存储隔离部署指南](../../../core/storage/ai-docs/deployment.md) 第2节选择全新的临时 Compose 项目名和独立卷，核对与已有部署无关。仅在该临时项目显式 migrate/bootstrap/init-identities 后启动 storage/relay；真实数据不进仓库，所有输出与凭据仅本机私密保存。不要把本草案指向生产存储。
-2. 普通 `init-identities` 不产生 adapter 身份；这里描述的是未选 core 轮廓的临时项目。由存储负责人 / I 在该临时项目的部署内 Python 环境，用其受控 DSN 执行 `AuthOperator(dsn).issue_principal("adapter", read_types=list(READ_TYPES))`，READ_TYPES 使用 README 列出的七种类型；不要在部署环境依赖安装预处理包。明文只返回一次，写到该临时部署的私有 0600 文件，不打印、不通过命令行传递；将所需值安全填入被忽略的 `deploy/.env`，保留已有配置。该步骤是本地操作草案，不是新增正式签发 CLI。
+2. 对于未选 core 轮廓的临时项目，在 `init-identities` 后单独签发 adapter 身份。由存储负责人 / I 在该临时项目的部署内 Python 环境，用其受控 DSN 执行 `AuthOperator(dsn).issue_principal("adapter", read_types=list(READ_TYPES))`，READ_TYPES 使用 README 列出的七种类型；不要在部署环境依赖安装预处理包。明文只返回一次，写到该临时部署的私有 0600 文件，不打印、不通过命令行传递；将所需值安全填入被忽略的 `deploy/.env`，保留已有配置。在该临时项目内把以上步骤作为本地操作草案执行。
 3. 依照5.2准备旧 Ear evidence_readers + embedding_readers，设置五个 EAR_ADAPTER 环境变量；存储地址是临时 storage 的回环端口，数据根目录只读指向真实音频所在目录。确认 `/health/ready` 成功，不打印解析后的 Compose 环境或 token。
 4. 加载环境后执行 `uv run ear-adapter once`，保存摘要到仓库外的私有位置，记录七类型条数、Pending/Failed原因和退出码。再次执行 once（新进程）应为 AlreadyIngested、written为空；期间旧 Ear 新完成的录音需单独核对，不能误判为重复。
 5. 执行 `uv run ear-adapter run --interval 60`，验证掉线后下轮恢复，并在处理中发 SIGTERM 或 Ctrl-C，确认当前录音整批提交或 Pending、没有开始下一段。可选由存储负责人签发只读/订阅 voiceprint、local_speaker、audio_ref 的 attribution 测试身份，按门控测试的 handler 核对引用；不要借用 api 管理员充当预处理。
-6. 回填本机执行日期、环境、计数与失败原因，禁止回填录音、GPS、转写或凭据。停止临时项目；清理按存储指南第6节人工核对专属项目及三套卷，真实数据与身份按私密数据管理。7.3 用的是测试夹具，不是上述 Compose 步骤的执行记录。
+6. 回填本机执行日期、环境、计数与失败原因，禁止回填录音、GPS、转写或凭据。停止临时项目；清理按存储指南第6节人工核对专属项目及三套卷，真实数据与身份按私密数据管理。7.3 记录测试夹具的执行结果；此节记录 Compose 操作草案。
 
 ### 7.3 真实旧 Ear → 测试夹具临时存储（2026-11-11 本机结果）
 
@@ -220,7 +220,7 @@ uv run pytest modules/preprocessing/adapters/tests/test_batch_size.py -s
 | 批次 | 384 批（每段录音一批），最大 1479 条操作、1.445 MiB，低于 8 MiB 和每批 2000 操作 |
 | 事件 | Relay 投递 117595 条；attribution 收到 4008 个新增声纹事件，handler 里读声纹引用的 local_speaker 和 audio_ref 全部可读（缺失 0） |
 
-过程中暴露的环境问题（不是 预处理 的缺陷，供 存储 和 归属 参考）：
+试运行发现的环境问题（供存储和归属维护者参考）：
 
 - 存储 测试夹具的容量按合成数据设定：PostgreSQL tmpfs 384 MiB 写满；NATS `max_file_store: 48MB` 小于脚本里流的 `max_bytes`（512 MiB），JetStream 流建不起来，订阅注册一直返回 `ServiceUnavailable`（consumer initialization pending）且没有更具体的原因。本次只在仓库外副本里放大了容量（PostgreSQL 内存 3 GiB / tmpfs 2 GiB，NATS 内存 1.5 GiB / tmpfs 1 GiB / max_file_store 900 MB），没有改 存储 的夹具。
 - 存储 的流默认 `max_bytes` 256 MiB、`DiscardPolicy.NEW`；这批真实数据约 11.8 万条事件，正式部署要按真实数据量估算流容量。
@@ -228,17 +228,17 @@ uv run pytest modules/preprocessing/adapters/tests/test_batch_size.py -s
 
 ### 7.4 独立识别进程的历史录音回放（2026-11-14）
 
-[启动和回放命令](../README.md#独立运行旧-ear-识别后端)。历史验证锁定外部旧 Ear `7b21bb81`，在独立运行目录用真实 MOSS、ECAPA、PANNs 回放 1 段约 30 分钟的录音。先传 Context 后传音频，接收端成功重试 Context，两份附件的重复上传没有增加 capture 或 pipeline run。通过常驻预处理从独立存储读回 201 条，GPS 为 0（原始 Context 的位置字段为 null）。重扫无新增；另用合成坐标验证迟到 Context 在重启扫描及常驻下一轮各只追加新点，不重写转写等既有记录。这里只证明当次隔离回放；不包含真机录制封口、蜂窝传输、人物匹配或下游 LLM，也不证明任一部署仍在运行。
+[启动和回放命令](../README.md#独立运行旧-ear-识别后端)。历史验证锁定外部旧 Ear `7b21bb81`，在独立运行目录用真实 MOSS、ECAPA、PANNs 回放 1 段约 30 分钟的录音。先传 Context 后传音频，接收端成功重试 Context，两份附件的重复上传没有增加 capture 或 pipeline run。通过常驻预处理从独立存储读回 201 条，GPS 为 0（原始 Context 的位置字段为 null）。重扫无新增；另用合成坐标验证迟到 Context 在重启扫描及常驻下一轮各只追加新点，不重写转写等既有记录。本次验证范围为独立实例的历史录音回放；真机录制封口、蜂窝传输、人物匹配和下游模型仍需分别验证。
 
 ## 8. GPS 逆地理编码实现
 
 依据[已采纳提案](../../../../docs/proposals/gps-reverse-geocoding.md)。命令、授权与环境变量以[模块入口](../README.md#gps-逆地理编码)为准；旧 Ear 的七种读权限仅属于 `ear_adapter`，不包含独立 `geo_adapter`。
 
 - `geo_adapter/providers.py`：`Provider` 协议及 `AmapProvider`、`NominatimProvider`，归一化 payload。协议依据[高德逆地理编码](https://lbs.amap.com/api/webservice/guide/api/georegeo)、[Nominatim reverse](https://nominatim.org/release-docs/latest/api/Reverse/)。楼宇筛选遵循[提案第3节](../../../../docs/proposals/gps-reverse-geocoding.md#3-payload草案以契约为准)：高德合并商务住宅 AOI/POI 后取最近候选，`BUILDING_MAX_DISTANCE_M = 200`；忽略缺名称、无效或缺失距离的候选。Nominatim 使用 `zoom=18`，只从楼宇字段取名称，距离留 null。通用 User-Agent 为 `EchoAsRecord-GeoAdapter/0.1`。不跟随重定向。
-- `china.json`：从 [Natural Earth 官方仓库的 1:110m countries](https://github.com/nvkelso/natural-earth-vector/blob/master/geojson/ne_110m_admin_0_countries.geojson) 提取中国 geometry，数据为[公有领域](https://www.naturalearthdata.com/about/terms-of-use/)。仅作服务路由/坐标转换的陆地掩膜，不表示领土主张；包括主陆地和海南。离岸小岛、边境和海岸有分辨率误差，不用于精确边界判定。射线法避免传统矩形误包含日本、韩国、蒙古等地区，境外坐标保持 WGS84。
+- `china.json`：从 [Natural Earth 官方仓库的 1:110m countries](https://github.com/nvkelso/natural-earth-vector/blob/master/geojson/ne_110m_admin_0_countries.geojson) 提取中国 geometry，数据为[公有领域](https://www.naturalearthdata.com/about/terms-of-use/)。用作服务路由和坐标转换的粗分辨率陆地掩膜，覆盖主陆地和海南；离岸小岛、边境和海岸存在分辨率误差。射线法避免传统矩形误包含日本、韩国、蒙古等地区，境外坐标保持 WGS84。
 - `geo_adapter/runtime.py`：`Runner` 每次取待处理集合第一页100点，写后重查第一页，不用偏移游标扫描正在缩小的集合。存储 memory/PostgreSQL 的 `unreferenced_by` 新增 raw 引用方支持，有版本引用方仍只看未替代当前版。引用字段是 payload 顶层字符串，与 attribution.subject_id 的查询方式一致，不需要额外 registry 字段，也不把 gps_point_id 设为全局唯一（允许未来不同 provider）。
 - `Cache` 使用 data root 下 SQLite，文件0600。WGS84 四位小数取整后转换、请求并保存；解析缓存命名空间为 `amap:v2` / `nominatim:v2:<reverse URL>`，隔离旧解析结果；缓存键含 provider、服务端地址、语言和实际查询坐标，payload 中 query_coordinate 保留真实请求值。`ok`/`no_result` 持久缓存，`failed` 不缓存；无 TTL。每点重新附加自身 gps_point_id 和时间。改变服务端可隔离缓存，但已写存储的点不会自动重查；换 provider 的历史补写需另行显式操作，本扫描器只处理无任何结果的点。
 - 地图超时/传输错误、HTTP 429/5xx、无效 JSON/结构与高德瞬态错误按次数上限重试，退避1、2、4、8秒。耗尽后停止整轮请求；`Runner.resolve` 在尚未超时返回 None，不写存储，下轮重扫；只有注入的 `wall_clock`（默认 UTC 墙钟）减 `point.ingested_at` 严格大于 `max_wait`（环境变量 `GEO_ADAPTER_MAX_WAIT_SECONDS`，默认21600秒）时返回 failed，写后仍停止本轮。`clock` 单调时钟仅用于限速，不能与入库时间比较。`deferred` 用存储 count 统计停止时剩余全部待处理点（含未请求的后续页）。非法、非有限或越界坐标直接返回 provider=invalid、status=failed，其余地图字段全 null；不选 provider、不查缓存、不请求地图，写后继续。HTTP 其他非成功状态、无效 key/权限/配置停止，不记录响应体。Nominatim 明确 `Unable to geocode`（含404）及高德成功空结果为 no_result。未识别的高德错误保守作为配置错误，不伪装成功或无结果。
 - 原始记录使用 `ear_adapter.ids.deterministic_id`，来源继承 GPS 点，时间保持相同，版本 `geo/0.1.0`。存储去重键为 `{gps_point_id}:geocode:{provider}`。写入 CommitUnknown 使用同一 ops/context/request_id 最多重放三次；仍未知/存储不可用交给下轮扫描，绝不转换为地图 failed。进程重启靠存储引用查询与确定性 id/去重键恢复，不靠缓存判断完成。
 - CLI 复用 `ear_adapter.__main__` 的间隔校验与脱敏 JSON 输出；不改其行为。扫描前显式检查两类读权限；信号只设置停止标志，在当前点处理结束后停。超时是 HTTP 各阶段上限；限速是单进程，多个进程不共享速率预算。
-- 测试 `tests/test_geo.py`、`tests/test_geo_cli.py` 用 MockTransport/替身，不请求地图服务；`test_storage_integration.py` 的 GPS 用例沿用 PostgreSQL/NATS 双门控。默认检查不代表真实地图、真实凭据、持久存储或真实进程信号联调已完成。
+- 测试 `tests/test_geo.py`、`tests/test_geo_cli.py` 用 MockTransport/替身，不请求地图服务；`test_storage_integration.py` 的 GPS 用例沿用 PostgreSQL/NATS 双门控。真实地图、真实凭据、持久存储及实际进程信号须另行联调。
