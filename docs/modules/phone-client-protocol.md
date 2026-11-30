@@ -100,7 +100,7 @@ based-on: clients/ios-recorder 278a205c2593ecae670c56bc64c4713e66a00bd8（iOS �
 
 附件名拒绝 `/`、反斜线、NUL、`.`、`..`；其他危险标点/控制字符替换为 `_`、折叠空白、去首尾点和空白，空名变 `file`，清洗后 UTF-8 超过 150 字节拒绝。建议只发上述 ASCII 文件名。文本 part 默认上限 1 MiB，解析器最多 1 文件、12 文本字段；无业务层音频总大小上限。
 
-成功 HTTP 200：`{"ok":true,"record_id":"32位UUID4小写hex","path":"接收端绝对JSON路径"}`。path 只供诊断，不能作为客户端文件路径。错误通常为 `{"detail":"说明"}`：401 token 无效（带 `WWW-Authenticate: Bearer`），400 非法设备/字段/时间/文件名/附件冲突；multipart 解析错误也为 400。磁盘、运行时或代理故障可能为 5xx 或无响应，不假设所有错误都返回 JSON。保存成功不表示转写、②入库或 Notes 消费完成；无 fsync 断电保证，细节见 [ingest 文件与重传](../../modules/core/ingest/README.md#文件与重传)。
+成功 HTTP 200：`{"ok":true,"record_id":"32位UUID4小写hex","path":"接收端绝对JSON路径"}`。path 只供诊断，不能作为客户端文件路径。错误通常为 `{"detail":"说明"}`：401 token 无效（带 `WWW-Authenticate: Bearer`），400 非法设备/字段/时间/文件名/附件冲突；multipart 解析错误也为 400。磁盘、运行时或代理故障可能为 5xx 或无响应，不假设所有错误都返回 JSON。保存成功不表示转写、预处理入库或 Notes 消费完成；无 fsync 断电保证，细节见 [ingest 文件与重传](../../modules/core/ingest/README.md#文件与重传)。
 
 重传键为 `(小写 device, group_id, type, segmentIndex)`。重传保留首次 record_id，但会替换 record 与附件；即便 timestamp、文件名或偏移改变，也清理旧路径。因此必须保存并重用原元数据和文件，网络超时后重发同条，不生成新 group/index。音频与 Context 可任意先后独立上传；同名附件已属于另一 record 时返回 400。phoneIMU/phoneNotes 保存为 archived，无已确认的 Notes 消费接口。
 

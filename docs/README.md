@@ -5,37 +5,46 @@ doc-type: guide
 
 # 文档导航与维护规则
 
-## 1. 先理解系统，再阅读实现
+## 1. 从问题进入
 
-`docs/` 让人理解系统做什么、为什么、边界在哪里、怎样验收；`ai-docs/` 让 AI 开发时找到代码、理解实现和完成验证。分类与作者无关，也不代表可信程度。人的审核不需要通读全部实现文档，AI 则必须阅读与任务相关的设计。
+| 想了解什么 | 入口 |
+|---|---|
+| 系统如何分工，数据如何流动？ | [架构与规则](#理解架构与规则)：先看数据流，再看主设计。 |
+| 我负责的模块怎么用？ | [按模块阅读](#按模块阅读)：先读模块 README，往下找工程说明。 |
+| 已做到哪里，怎么验证？ | [当前实现与设计差距](../ai-docs/status.md)、[验证与验收指南](../ai-docs/verification.md)。 |
+| 手机客户端怎么接？ | [手机客户端协议](modules/phone-client-protocol.md)、[EarRecorder 双端同步守则](https://github.com/Echo-As-Record/EarRecorder#双端同步守则)（独立仓库）。 |
+| 某项提议是否生效？ | [已确认决策](decisions/mvp-confirmed-decisions.md)、[专题决策与待评审提案](proposals/README.md)。 |
+| AI 开发从哪里开始？ | [AGENTS.md](../AGENTS.md)、[工程文档入口](../ai-docs/README.md)。 |
 
-### 项目负责人和模块负责人
+### 理解架构与规则
 
-1. [项目总规范](../README.md)：协作、开发和提交规则。
-2. [设计 v1.2](design/design-v1.2.md)：当前产品行为与核心逻辑；[渠道扩展设计](design/channel-extensions.md)概览数据流、模块分类和扩展边界。
-3. [信号补充](design/signals-supplement.md)：模块通信和处理条件。
-4. [工作分解](design/work-breakdown-v1.2.md)、[术语表](glossary.md)：职责、验收和公共标识。
-5. ①相关：[存储职责与接口语义](modules/storage.md)。
-6. [已确认决策](decisions/mvp-confirmed-decisions.md)、[插件 MVP](design/plugins-mvp.md)、[架构 ADR](adr/0001-storage-and-runtime-modules.md)。原[审议清单](proposals/review-agenda.md)已转为结果导航。
+- [数据流与模块边界](design/channel-extensions.md)：源材料、时序记录、提取、应用和 Web 宿主如何衔接；[术语表](glossary.md)给出词义和代码标识。
+- [系统设计 v1.2](design/design-v1.2.md)：产品和业务规则；[模块间信号](design/signals-supplement.md)解释谁发事件、谁处理和如何确认完成。
+- [动态插件 MVP](design/plugins-mvp.md)规范授权、生命周期和补处理；[架构决策](adr/0001-storage-and-runtime-modules.md)解释持久化与总线选型。
+- [工作分解](design/work-breakdown-v1.2.md)规定模块职责、交付与验收；不据此判断分支或实例状态。
 
-### 手机客户端
+### 按模块阅读
 
-- [手机客户端协议与固定测试向量](modules/phone-client-protocol.md)：Android 等新客户端的现状互操作依据。
-- [手机采集端入口与双端同步守则](https://github.com/Echo-As-Record/EarRecorder#双端同步守则)（独立仓库 EarRecorder）：各端状态、功能对照、改协议的规则、给 Android 实现者的入门。
+| 领域 | 模块入口 |
+|---|---|
+| 核心 `modules/core/` | [材料收件与分派](../modules/core/materials/README.md)、[手机上传与兼容传输](../modules/core/ingest/README.md)、[存储](../modules/core/storage/README.md)、[依赖分析](../modules/core/dependency/README.md)、[模型网关](../modules/core/llm_gateway/README.md)、[API 与 Web 宿主](../modules/core/api/README.md) |
+| 采集 `modules/collection/` | [LibreChat、旧 Ear 主动取材](../modules/collection/pull/README.md)；手机采集在 EarRecorder |
+| 预处理 `modules/preprocessing/` | [录音](../modules/preprocessing/recording_upload/README.md)、[位置](../modules/preprocessing/location_upload/README.md)、[LibreChat 和旧 Ear](../modules/preprocessing/adapters/README.md)、[共用归属实现](../modules/preprocessing/attribution/README.md) |
+| 活动提取 `modules/extraction/` | [活动划分、规则、产物与建议](../modules/extraction/activity/README.md) |
+| 应用 `modules/applications/` | [活动与笔记](../modules/applications/activity_notes/README.md)、[时序记录](../modules/applications/sequential_records/README.md)、[实验性人物记忆](../modules/applications/habit/README.md) |
 
-### AI 开发入口
-
-阅读 [AGENTS.md](../AGENTS.md)，再从 [工程上下文索引](../ai-docs/README.md) 按需加载模块资料。不要一次加载全部文档，也不要跳过设计只依据代码猜测需求。
+隔离运行见[存储部署与备份](../modules/core/storage/ai-docs/deployment.md)、[收件配置与验收](../modules/core/materials/ai-docs/operation.md)和[macOS 常驻模板](../deploy/launchagents/README.md)。
 
 ## 2. 放在哪里
 
 | 内容 | 位置 | 示例 |
 |---|---|---|
 | 功能、核心逻辑、模块边界、验收 | `docs/design/`、`docs/modules/` | 依赖什么时候过时、谁能改规则 |
-| 待决的产品或跨模块变化 | `docs/proposals/` | 尚未获批准的行为变化；已决提案保留历史并链接当前设计 |
+| 待决的产品或跨模块变化 | `docs/proposals/` | 仍待决的行为变化；已决提案若仍是唯一规范则保留，已由现行文档覆盖的旧稿删除 |
 | 重要架构决策及取舍 | `docs/adr/` | 存储是服务还是库、数据库和总线选型 |
 | 面向人的模块入口 | `modules/<类别>/<模块>/README.md` | 模块职责和设计/实现入口，不重复完整设计 |
 | 工程导航、实现和测试 | 根或模块的 `ai-docs/` | 表结构、函数定位、故障排查 |
+| 可复用的验收与当前实现差距 | `ai-docs/verification.md`、`ai-docs/status.md` | 一处定义验证口径、一处标注代码基线；不复制旧 PR 的结果 |
 | 机器验证的公共结构 | `contracts/` | Schema、正反例；行为含义由设计解释 |
 
 跨模块 API 的行为保证给人读；参数、代码示例、实现路径给 AI 读。必要时拆分并双向链接，不以“很技术”为由把核心规则藏进工程笔记。
@@ -56,7 +65,7 @@ doc-type: guide
 
 - **proposed**：尚未采纳，不覆盖已采纳行为；进入 `docs/` 或合入 `dev` 不改变状态。
 - **accepted**：负责人已明确采纳。采纳依据应在文档或 PR 中可追溯；不能靠 AI 改字段制造批准。
-- **superseded**：不再作为当前决定；保留替代关系，避免读到旧决定后照做。
+- **superseded**：不再作为当前决定。将仍有效且未被覆盖的内容并入现行文档，更新引用后删除旧稿，不另设归档目录。确需暂留的旧稿指向现行替代文档；历史通过 Git 追溯。
 - guide/reference/status 是导航、说明或现状，不因省略 status 而自动成为生效规范。混合“目标/现状/计划”时必须分节标清。
 - 原有 reviewed 字段保留原值。新正文的审核通过 PR 完成，不因继承旧日期就视为已审。
 
@@ -68,16 +77,12 @@ doc-type: guide
 2. 前者先形成 proposed 提案，写明现状、变化、影响模块和验收；负责人明确批准后再同步设计、契约、实现、测试。
 3. 后者在授权任务范围内直接维护相应文档，避免重复定义。AI 可以起草人读文档。
 4. 将未解决的设计/代码偏差写明，不通过“迁移文档”悄悄决定产品行为。
-5. 更新相对链接并运行全部提交前检查。`--base origin/dev` 输出人工复核清单，不再强制刷新历史审核字段。
+5. 删除旧稿时，导航链接改指现行入口；仅为说明历史取证而保留的引用可指向固定 Git 提交。更新链接并运行全部提交前检查。`--base origin/dev` 输出人工复核清单，不再强制刷新历史审核字段。
 
 链接检查只验证支持的本地 inline 链接是否指向仓库内文件，跳过外链、页内 anchor、受支持的代码块和 inline code；不检查标题 anchor，也不是完整 Markdown 解析器。语法范围见 `tools/check_docs.py` 的说明。CI 不验证人工是否真正理解或批准了设计。
 
-## 5. 两次变更的边界
+## 5. 如何区分设计、实现与历史
 
-第一阶段已调整文档职责、入口、元数据与校验，没有采纳功能变化。第二阶段在负责人逐项确认并明确要求同步后，才更新当前目标：新设计与工作分解 v1.2、插件 MVP、ADR、信号和术语。
-
-- 原设计/工作分解 v1.1 标为 superseded 并链接新版，历史正文和 reviewed 字段保留。
-- 新版 accepted 的依据是[本轮确认索引](decisions/mvp-confirmed-decisions.md)，不意味着代码已实现或新正文已人工逐字复审。
-- 旧提案保留其原始讨论并标 superseded；最终采用的边界以当前设计为准，不把历史原稿全部追认为正式设计。
-- contracts、业务代码、部署尚未因本轮同步改变；当前差距和后续改动见[实施计划](../ai-docs/plans/mvp-implementation.md)。
-- 人读文档定义目标，AI指南保留准确的当前SDK用法，不能让“已采纳”与“已实现”混淆。
+- 当前目标以「先理解系统」一节链接的已采纳设计、工作分解与决策索引为准。旧稿被删除不代表其中所有提议都曾采纳。
+- `accepted` 不代表代码已实现或经过新一轮逐字审核。实际行为看对应模块的 README、契约、测试和源码；工程文档中的历史验证只能说明当时的基线。
+- 一份文档混有有效指引和过时状态时，保留并核对可操作的部分，删去或纠正过时段落，不按日期或文件名整份删除。

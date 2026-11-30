@@ -7,140 +7,88 @@ reviewed-at: 2026-10-30
 
 # Ear（Echo As Record）
 
-面向个人部署的活动建模服务：收集录音、GPS、手机信息等个人数据，把每一天整理成一连串活动，并按用户的自然语言规则输出笔记、待办、日历和提醒事项。用户纠正一处错误后，受影响的结果自动修正。
+Ear 是面向个人部署的活动建模系统。它把录音、位置和聊天等不同来源的材料整理成可回看的时序记录，再从中识别活动，按你的规则生成笔记和动作建议。
 
-本文件是仓库的总规范，人和 AI 都要遵守。人类维护者读完本文件和下面三份设计文档，就可以开始工作。
+## Ear 的模型
 
-## 1. 先读这些
+### Ear 的数据流
 
-- [设计文档 v1.2](docs/design/design-v1.2.md)、[数据流与模块分类](docs/design/channel-extensions.md)、[统一术语](docs/glossary.md#采集到应用)
-- [模块间信号（补充章节）](docs/design/signals-supplement.md)
-- [MVP 工作分解 v1.2](docs/design/work-breakdown-v1.2.md)
-- [动态插件 MVP](docs/design/plugins-mvp.md)、[已确认决策索引](docs/decisions/mvp-confirmed-decisions.md)
-- 所负责模块的 `modules/<类别>/<模块>/README.md`
+![Ear 的数据流：采集渠道获得源材料，预处理模块生成时序记录，活动提取生成笔记与动作建议。](docs/assets/ear-data-flow.svg)
 
-[AGENTS.md](AGENTS.md) 是写给 AI 编程工具的入口，只在本文件之上补充对 AI 的额外限制，人不必阅读。
+直角框表示模块，圆角框表示数据。基础设施为各环节提供支持，不是流程的最后一步。
 
-## 2. 目录
+#### 例子：一场会议怎样变成笔记
 
-### 按数据流找代码
+1. **采集得到源材料。** 假设你用手机录下一场项目讨论，手机采集渠道得到的是音频文件，不是转写。同一个渠道也可以产出一批 GPS 点。服务端分别收件，把录音和 GPS 交给对应的预处理模块；没有 GPS，录音也能照常处理。
+2. **预处理生成时序记录。** 录音预处理把音频变成带时间的转写、说话人和环境音记录。判断「哪一段是谁说的」也是录音预处理的职责，认不出身份仍可保留转写。位置预处理独立处理 GPS 点和地点归属。
+3. **活动提取产生笔记与动作建议。** 提取模块从时序记录中划出「项目讨论」这场活动，再按你的会议规则生成 Markdown 笔记。假如会上约定「周五前发草稿」，Ear 还可以建议创建一条提醒；建议不是实际提醒，执行前还须由你审核。
 
-**采集渠道 → 源材料 → 输入预处理 → 时序记录**。活动提取与生成以时序记录为输入；应用可以直接读取获准的时序记录，也可以读取活动和产物。基础设施为各环节提供服务，不是流水线的最后一步。下表用于找代码，不代表独立部署单元、插件权限或线上启用状态；职责以[数据流与模块分类](docs/design/channel-extensions.md)为准。
+如果 Ear 认错了说话人，你可以纠正人物归属，而不用改写原始录音。依赖分析找出可能受影响的结果，再由各自的负责模块判断是否需要更新，不必重跑全天的数据。
 
-源码按职责放在 `modules/{core,collection,preprocessing,extraction,applications}/`。移动目录不改变 Python 导入名、CLI 或现有 URL。客户端采集不在服务端重复登记，客户端上传入口属于 `core/`。
+### 从模块分类看：谁负责什么
 
-| 要找什么 | 从哪里看 |
+| 类别 | 职责 |
 |---|---|
-| 采集渠道 | 客户端采集在独立的 EarRecorder 仓库；服务端主动取材看[采集模块](modules/collection/pull/README.md)（LibreChat / 旧 Ear）。[手机接收兼容入口](modules/core/ingest/README.md)和[源材料收件、分派](modules/core/materials/README.md)属于核心，不是手机采集模块。 |
-| 输入预处理 | [`modules/preprocessing/adapters`](modules/preprocessing/adapters/README.md#入口速查) 放原生录音处理、旧 Ear / LibreChat 导入及 GPS 逆地理编码；[`modules/preprocessing/attribution`](modules/preprocessing/attribution/README.md) 负责人物和地点归属。独立 GPS 收件的服务端实现位于 [`modules/core/storage`](modules/core/storage/src/ear_storage/location_upload.py)。 |
-| 活动提取与生成 | [`modules/extraction/activity`](modules/extraction/activity/README.md)：划分活动、选择规则、生成 Markdown 产物和外部动作建议。 |
-| 应用 | 「[活动与笔记](modules/core/api/README.md#活动与笔记应用)」与「[时序记录](modules/core/api/README.md#时序记录应用)」的 Web 源码在 `modules/applications/`，发布时随 API 打包；[`habit`](modules/applications/habit/README.md) 是实验性人物记忆扩展。 |
-| 基础设施 | [`modules/core/storage`](modules/core/storage/README.md) 管存储、权限和事件；[`modules/core/dependency`](modules/core/dependency/README.md) 管依赖调度；[`modules/core/llm_gateway`](modules/core/llm_gateway/README.md) 提供模型网关；[`modules/core/api`](modules/core/api/README.md#模块目录与设置导航) 还提供 API、统一设置和 Ear Web 宿主。 |
+| **基础设施** | 服务端为各环节提供收件与分派、数据库、事件总线、权限、依赖分析、模型网关和 Web 宿主。它支撑整个流程，不是最后一步。 |
+| **采集渠道** | 从设备或外部环境取材，只输出源材料。手机、电脑录音可以在客户端采集，LibreChat 或旧 Ear 可以在服务端拉取。客户端上传由基础设施接收，不另设一个手机采集模块。 |
+| **预处理模块** | 在服务端把源材料变成时序记录。录音预处理包括人物归属，位置预处理包括地点归属；LibreChat 和旧 Ear 则各有自己的转换逻辑。 |
+| **活动提取** | 在服务端从时序记录中划分活动、选择规则，生成产物和动作建议。它单列是为了清楚说明数据如何从记录变成结果，不是第三方可替换的入口。 |
+| **应用** | 按权限使用时序记录、活动和产物等数据，为用户提供浏览和后续服务。 |
 
-**找录音入口时，先区分上传原文件和导入旧结果。** [原生录音链路](modules/preprocessing/adapters/README.md#独立录音上传预处理本地显式启用)处理新上传的原文件，不依赖旧 Ear Evidence API，需在具体部署中显式启用。[Evidence 兼容路径](modules/preprocessing/adapters/README.md#旧-ear-evidence-导入兼容入口)读取旧 Ear 已处理的结果，导入本身不重新识别。
+采集渠道、预处理模块和应用是扩展点，可以按模块增加或替换；这不意味着现已支持任意第三方插件或热安装。模块按职责划分，不要求每个模块独立打包或部署。手机采集端在独立的 [EarRecorder](https://github.com/Echo-As-Record/EarRecorder) 仓库。[完整架构与数据流](docs/design/channel-extensions.md)
 
-基础处理模块和 Octopus 在各自的仓库中维护，Ear 按固定版本引用。手机采集端在独立仓库 [EarRecorder](https://github.com/Echo-As-Record/EarRecorder)；它和接收服务之间的[手机客户端协议](docs/modules/phone-client-protocol.md)在本仓库。
+## 五类源码目录
 
-### 其他顶层目录
-
-| 路径 | 内容 |
+| 目录 | 职责与代码位置 |
 |---|---|
-| `docs/` | 面向人的功能、核心逻辑、验收、提案与架构决策；入口见 [docs/README.md](docs/README.md) |
-| `ai-docs/` | 面向 AI 开发的代码导航、实现细节、测试与排障；入口见 [ai-docs/README.md](ai-docs/README.md)，模块也可有自己的 `ai-docs/` |
-| `contracts/`、`libs/` | 前者放公共 JSON Schema、示例和数据类型登记；后者放 Python 契约类型和存储 SDK |
-| `tests/`、`fixtures/` | 仓库级契约、跨模块和部署测试放在 `tests/`；模块测试随模块放置；`fixtures/` 为合成样本预留 |
-| `deploy/` | Docker 镜像、Compose、环境变量模板和宿主启动配置 |
-| `tools/` | 开发与运维脚本，例如[文档检查](tools/check_docs.py)和[存储备份](tools/storage_backup.py)；也包含镜像直接调用的[跨模块 worker 入口](tools/mvp_worker.py) |
+| `modules/core/` | 公共能力：[`storage`](modules/core/storage/README.md) 管数据库、权限和事件，[`dependency`](modules/core/dependency/README.md) 调度依赖重判，[`llm_gateway`](modules/core/llm_gateway/README.md) 统一调用模型，[`materials`](modules/core/materials/README.md) 收件与分派，[`ingest`](modules/core/ingest/README.md) 接收手机上传及兼容旧传输，[`api`](modules/core/api/README.md) 提供 API、设置和 Web 宿主。 |
+| `modules/collection/` | 服务端主动采集。[`pull`](modules/collection/pull/README.md) 从 LibreChat 或旧 Ear 获取源材料；不负责把它们写成 Ear 业务记录。 |
+| `modules/preprocessing/` | **[录音预处理](modules/preprocessing/recording_upload/README.md)** 产出转写、环境音、局部说话人及声纹，人物归属判断「是谁」；**[位置预处理](modules/preprocessing/location_upload/README.md)** 产出时序 GPS 记录，地点归属判断「在哪里」，逆地理编码提供地址和楼宇证据。另有 **LibreChat 转换**和**旧 Ear Evidence 转换**（不重新识别）。转换和识别源码仍共用 [`adapters`](modules/preprocessing/adapters/README.md) 包，人物与地点两条预处理路径复用 [`attribution`](modules/preprocessing/attribution/README.md) 的归属实现和写入身份；录音与位置视图分别在 `recording_upload/web/` 和 `location_upload/web/`。 |
+| `modules/extraction/` | [`activity`](modules/extraction/activity/README.md) 划分活动、选择规则、生成产物与动作建议，不直接执行外部动作。 |
+| `modules/applications/` | [活动与笔记](modules/applications/activity_notes/README.md)和[时序记录](modules/applications/sequential_records/README.md)的视图各随自己的模块维护，构建时装入同一个 API 镜像；[`habit`](modules/applications/habit/README.md) 是实验性人物记忆扩展。 |
 
-## 3. 开发环境
+源码目录不决定部署进程或写入权限。人物归属和地点归属属于各自的预处理路径，目前共用归属实现和写入身份。
 
-需要 [uv](https://docs.astral.sh/uv/)。
+## 接入与兼容
+
+- **统一收件如何工作。** 采集端声明产出的材料类型和版本，预处理端声明能接收的类型和版本。材料带有来源内稳定 ID、采集时间和载荷；服务端核验来源，按来源和类型配置唯一去向。无兼容去向则拒收；处理端暂时离线时，材料和去向持久保存后仍可回执。**已收件不等于已处理。** 原样重传返回同一回执 ID 和当前状态；同一来源、同一类型下，复用材料 ID 却改变内容会被拒收。变更路由不改派已收件的材料。
+- **目前哪些入口接通。** 服务端的版本化源材料收件默认关闭。启用后，配对设备可以分别提交录音和 GPS；旧手机协议与网页入口保留。LibreChat 单轮导入和指定旧 Ear 录音可显式走持久收件，原有默认路径不变，不自动回填。服务端实现不代表 iOS 已联调或线上已启用。
+
+[分派规则](docs/design/channel-extensions.md#采集与收件的边界) · [手机上传协议](docs/modules/phone-client-protocol.md) · [收件配置与验收](modules/core/materials/ai-docs/operation.md) · [实现状态](ai-docs/status.md)
+
+## 系统约定
+
+- **数据所有权。** 每种业务数据只有一个写入方，重判也由所属方执行。模块通过存储 SDK 读写，权限来自可信凭据；插件按类型获批读取和订阅，只写自身获准的数据，不能直连数据库或写核心数据。核心不依赖插件数据。
+- **版本与依赖。** 原始记录只追加；语义记录用不变的 ID 和不可改写的历史版本。整体替代追加 `superseded` 终止版本。必须登记依赖的结果与完整依赖同批提交，当前依赖图不允许成环。无变化的重判不制造业务版本或事件，但仍刷新依赖并记录完成。
+- **事件与反馈。** 存储发布 `data_changed`，依赖分析发布 `reevaluation_requested`。消费者收到事件先查当前状态，重复投递不能重复产生业务效果。数据库读写和模型调用走直接接口；所有大模型调用经模型网关。用户与管理员操作先写结构化反馈，再由所属模块处理；受理不等于生效。
+- **提取与外部动作。** 活动划分及活动名称、描述只使用原始记录；人物、地点语义可用于后续选规则和产物生成。产物为纯 Markdown。改规则不自动重扫历史；因其他原因重判时使用当前规则。外部动作必须先审核，结果未知时暂停自动重试，等待核对。
+- **公共格式。** 代码标识用英文；业务记录 ID 为小写 UUIDv7，版本从 1 开始；业务时间统一为 UTC，区间用 `[start, end)`。写入沿用触发操作的 `root_feedback_id` 和 `depth`，系统根源为 `"system"`；结构化日志还带 `module` 和 `event_id`。
+
+这些是系统的设计约束，不表示全部已实现。行为保证见[主设计](docs/design/design-v1.2.md)、[模块间信号](docs/design/signals-supplement.md)和[插件设计](docs/design/plugins-mvp.md)；存储采用 PostgreSQL，同库按模块划分 schema，可靠事件投递使用 NATS JetStream 与 Outbox/Relay，选型见 [ADR-0001](docs/adr/0001-storage-and-runtime-modules.md)。
+
+## 本地开发与验证
+
+后端使用 Python 3.12 和 `uv` workspace。安装依赖与提交前钩子：
 
 ```bash
-uv sync
+uv sync --locked
 uv run pre-commit install
 ```
 
-提交前检查（CI 跑的是同一组命令）：
+提交前运行：
 
 ```bash
-uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run pytest && uv run python tools/check_docs.py
+uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run pytest
+uv run python tools/check_docs.py --base origin/dev
 ```
 
-Codex 和 Claude Code 可通过项目级 MCP 工具 `ear` 查询转写和提交人物归属纠正。运行前按[⑥ 接入说明](modules/core/api/README.md)配置调用令牌。
+`contracts/` 保存公共 Schema、示例与类型登记；`libs/` 提供 Python 契约和存储 SDK；`tests/` 放跨模块测试，模块自身的测试随模块维护；`fixtures/` 为合成样本预留。`deploy/` 放镜像与 Compose 配置；`tools/` 既有检查工具，也有被镜像使用的 worker 和运维入口。CI 额外运行 Web、导出器和隔离集成测试，模型使用回放或替身。[隔离部署](modules/core/storage/ai-docs/deployment.md) · [验证与验收](ai-docs/verification.md)
 
-## 4. 文档职责与决策状态
+## 协作与文档维护
 
-**按内容职责分类，不按作者或审定状态分类。** 人可以阅读实现文档，AI 必须先理解相关设计。
+- `dev` 是集成分支，功能分支提 PR 到 `dev` 并 squash 合并；`main` 是稳定分支，由 `dev` 提 PR 并以合并提交合入。两者均不直推、不强推、不改写已推送历史。提交用 Conventional Commits；PR 说明设计、契约、代码与测试的变动，由对应负责人审核，CI 通过不能替代人工审核。
+- 真实录音、转写、GPS、手机信息、真实人名、标注与凭据不进仓库。`deploy/.env` 不入 Git；示例用 [`deploy/.env.example`](deploy/.env.example)，其他运行凭据放受保护的配置。真实数据外发、付费模型调用及真实外部写入须另行确认。
+- 本 README 是人和 AI 的仓库总规范。`docs/` 写行为与决策，模块 README 写职责和用法，`ai-docs/` 写实现和验证。`accepted` 是已采纳的目标，不是已实现；`proposed` 不改变现行规则。旧稿整份被替代时，保留其中仍有效的内容、修正链接并删除旧稿，历史从 Git 追溯。
+- 改变功能、模块职责或跨模块保证，须负责人批准；否则写成提案。公共契约字段只增不删、不改义，由存储负责人和集成负责人共同审核。保留原 `reviewed-by` / `reviewed-at`，只由审定人填写；AI 可起草和维护，但不代为批准。设计、契约与实际行为冲突时报告，不静默改义。
 
-| 位置 | 职责 | 不应承载 |
-|---|---|---|
-| `docs/`、模块 README | 面向人：功能、核心逻辑、模块边界、跨模块语义、验收和重要决策 | 大量代码导航、SQL、逐步调试记录 |
-| 任意层级 `ai-docs/`、`AGENTS.md` | 面向 AI：工程上下文、实现方案、代码导航、开发及验证流程 | 唯一一份产品规则或未经批准的新功能要求 |
-| `contracts/` | 可机器验证的接口结构、Schema 与示例 | 代替产品行为和核心逻辑的解释 |
-
-- 判断标准：换一种实现后仍必须成立的行为，写入人的设计文档；依赖当前实现的细节写入工程上下文。
-- **目录和合入分支不表示采纳。** 设计、提案、决策使用 `status: proposed / accepted / superseded`；其他说明按内容类型管理，不因放入 `docs/` 自动成为规范。
-- `proposed` 仅用于讨论，不覆盖当前规则；`accepted` 表示经负责人明确采纳；`superseded` 保留历史，并指向替代文档。
-- AI 可以起草面向人的文档，但不能自行批准提案或宣称完成了人工审核。
-- `reviewed-by` / `reviewed-at` 可保留在任何目录，代表历史审核记录，不是当前正文自动通过审核的证明。不再要求每次改正文就更改这两个字段。
-- 一条规则只维护一个定义位置，其他文档引用。具体元数据、阅读路径与迁移说明见 [文档导航](docs/README.md)。
-- `tools/check_docs.py` 检查结构和本地链接，不判断设计正确性，也不代替人工批准。
-
-**冲突处理：** 已采纳的设计与公共约定规定目标语义；`contracts/` 及测试约束字段和可执行行为；代码说明实际行为；工程文档解释实现。任何位置的 `proposed` 都不覆盖已采纳规则。发现目标、契约、代码不一致时报告并交负责人决定，不因目录、实现现状或提案已合入而静默改义。
-
-## 5. 人与 AI 的协作
-
-- **人对进入 `main` 的一切负责。** PR 作者和审核人对提交内容负责，不论起草者是谁。
-- AI 可以修改代码、测试，并在合适的位置起草或维护文档；不再要求 AI 生成的文档一律进入 `ai-docs/`。
-- 功能、核心逻辑、模块职责和跨模块保证的改变须获负责人明确批准；未批准的选择写入 `docs/proposals/`，标为 `proposed`。实现组织方案可以放在 `ai-docs/`，不得以此绕过设计决策。
-- 已授权的实现或文档任务可以同步修订相关说明；没有授权的产品行为变化应先提出问题。PR 要列明设计、契约、实现和测试的同步范围。
-- `reviewed-by` / `reviewed-at` 只能由审定人本人填写，AI 不代填、不改写历史审核记录。采纳依据由负责人在讨论或 PR 中明确，CI 通过不等于采纳。
-- 对 AI 的额外要求写在 `AGENTS.md`；总规则以本文件为准。
-
-## 6. 架构硬约束（摘自设计文档，细节以原文为准）
-
-- **每类数据只有一个所属模块负责写，重新判断也由所属模块执行。** 所有模块经① SDK读写，可信身份决定权限；插件不能直接连接数据库或写核心数据。
-- 原始数据只追加；语义信息 id 不变、历史版本不可变。普通修改追加新版，整体替代追加 `superseded` 终止版本；最新版本是当前版本，不原地改写历史状态。
-- 总线只有「数据库被修改」「请求重新判断」：①负责前者，⑤负责后者。插件管理同样由⑥写反馈、①发事件，再由①管理处理器消费并执行内部逻辑；①不接管归属/提取业务。
-- 收到事件**先查当前状态**再决定是否处理；同一事件送达多次，结果和送达一次相同。
-- 业务内容不变不新增业务版本、不发修改事件，但重新判断仍提交完整依赖与完成系统记录；⑤查询完成情况，不凭无事件推断未完成。
-- 读写数据库（①）、调用大模型（⑦）直接调用，不经过总线。所有大模型调用必须经过 ⑦，并带调用方模块名和 `root_feedback_id`。
-- 写入时原样带上触发它的 `root_feedback_id` 和 `depth`。
-- 核心数据不能依赖插件数据；允许插件跨模块和内部的多层依赖。①强制当前有效对象图无环、需要依赖的结果同批完整登记；⑤动态按所属方/重判能力分发并协调相关上游完成。
-- 产物为纯Markdown，字段级依赖区分名字与参考变化；活动划分及名称描述仅用原始数据。规则编辑不主动扫历史，历史因其他变化重判时用当前规则。
-- 插件权限按类型显式批准，订阅不超过读取范围；历史补处理、撤权/停用、外部结果未知均按设计明确处理，不静默冒充成功。
-
-以上是已采纳目标；当前代码/契约的差距见[实施计划](ai-docs/plans/mvp-implementation.md)，不能以设计更新宣称实现完成。
-
-## 7. 公共约定（细节以 `contracts/` 和术语表为准）
-
-- 代码标识用英文，见 [术语表](docs/glossary.md)。
-- id：UUIDv7，小写字符串。版本号：整数，从 1 开始。
-- 时间：一律 UTC，RFC 3339，以 `Z` 结尾；时间区间为半开区间 `[start, end)`。
-- 系统发起的行为，`root_feedback_id` 为字面量 `"system"`。
-- `contracts/` 中的字段**只能增加，不能删除或改义**；修改 `contracts/` 需要 ① 负责人与 I 共同审核。
-- 日志用 JSON 结构化日志，每条带 `module`、`event_id`、`root_feedback_id`、`depth`。
-
-## 8. 技术栈与选型
-
-- 后端统一 Python 3.12，uv 管理依赖（仓库根 `pyproject.toml`，模块建好后加入 uv workspace）。
-- 代码风格与检查：ruff（lint + format）、pyright、pytest。
-- 已采纳：①独立服务，PostgreSQL同库多schema，NATS JetStream+Outbox/Relay，见 [ADR-0001](docs/adr/0001-storage-and-runtime-modules.md)。具体协议、版本、参数及算法/提示词由实施设计确定；重要变更仍走决策流程。
-- CI 中涉及大模型的测试使用录制好的回复，不调用真实模型。
-- MVP以服务端API为主，明确增加⑥的轻量插件Web管理页/API；完整客户端和通用插件结果页面仍不纳入。插件程序的自动安装/启动、市场及不可信代码沙箱不做。
-
-## 9. Git 与 PR
-
-- 两个长期分支，都是保护分支，只能通过 PR 合并，合并前必须通过全部 CI 检查：
-  - `dev`：日常集成分支。成员从 `dev` 拉出自己的分支，开发完成后提 PR 合回 `dev`（squash 合并）。
-  - `main`：稳定分支。由 `dev` 提 PR 合入（使用 merge commit，不 squash，保证 `dev` 与 `main` 的历史一致）。
-- 不直接向 `dev`、`main` 推送；不改写已推送的历史，不强推。
-- 分支名：`<模块>/<主题>`，例如 `attribution/voiceprint-matching`、`docs/glossary`。
-- 提交信息：Conventional Commits，scope 用模块名，例如 `feat(extraction): 定时提取跳过已提取时间段`。
-- CODEOWNERS 指定的负责人审核对应目录；PR 按模板逐项勾选。
-
-## 10. 数据与凭据
-
-- **真实录音、GPS、手机信息、D2 标注一律不进仓库**（含真实人名，伦理审查未定）。仓库只放 D1 脚本、标准答案和合成的假数据（`fixtures/`）。
-- 凭据只放在 `deploy/.env`（不进仓库），模板见 `deploy/.env.example`。pre-commit 中的 gitleaks 负责拦截。
+[文档导航与维护规则](docs/README.md) · [已确认决策](docs/decisions/mvp-confirmed-decisions.md) · [专题与待评审提案](docs/proposals/README.md) · [AI 协作约束](AGENTS.md)

@@ -25,7 +25,7 @@ based-on: d868bad；本地原生录音接入、故障恢复与结束时间去重
 
 ## Worker 接入与恢复
 
-持有 `with intake.worker() as worker:`，单一调用循环，拒绝另一个持锁 worker。可用 `worker.run_one(prepare, publish)`（无任务返回 `False`），或使用 `claim()`、`open_audio(job)`、`save_result(job, result)`、`get_result(id)`、`begin_commit(job)`、`finish(job, state=...)`。`prepare(job, audio)` 收到已校验的借用只读流，其结果必须是 16 MiB 以内的 JSON 对象；不能执行任何①写入。`publish(job, result)` 收到已持久保存的结果，只在确认①成功时返回 `None`，仅在明确拒绝时抛 `PublicationRejected`。需要长音频时更换 prepare 或 `RecognitionProvider`（并使用相应 profile），不需要改队列；本切片不指定分块或 FFmpeg/模型启动方式。
+持有 `with intake.worker() as worker:`，单一调用循环，拒绝另一个持锁 worker。可用 `worker.run_one(prepare, publish)`（无任务返回 `False`），或使用 `claim()`、`open_audio(job)`、`save_result(job, result)`、`get_result(id)`、`begin_commit(job)`、`finish(job, state=...)`。`prepare(job, audio)` 收到已校验的借用只读流，其结果必须是 16 MiB 以内的 JSON 对象；不能执行任何存储写入。`publish(job, result)` 收到已持久保存的结果，只在确认存储成功时返回 `None`，仅在明确拒绝时抛 `PublicationRejected`。需要长音频时更换 prepare 或 `RecognitionProvider`（并使用相应 profile），不需要改队列；本切片不指定分块或 FFmpeg/模型启动方式。
 
 `NativeRecordingPreparation` 与 `NativeRecordingPublication(storage)` 实现这两个回调。确定性音频描述使用 intake job ID 和固定的 intake 设备标记（各渠道绑定保留在 spool，不把其中任一上游 ID 当成跨渠道原始批次标识）。所有共享 spool 音频通过 `normalized_duration(job, audio)` 获得已完全归一化的样本时长 `timedelta`，并在同一作用域内复用解码结果；也可提供负责媒体校验的独立 `duration` 回调。不把手机声明当作时长回退。确保 `config.channel` 和 `device_id` 配置稳定，并让下游按同一根解析记录中的相对文件引用。
 
@@ -34,7 +34,7 @@ based-on: d868bad；本地原生录音接入、故障恢复与结束时间去重
 
 ## 已打包的 Linux 启动入口
 
-`ear-native-worker` 是规范入口；`python tools/ear_recording_preprocess.py` 使用同一个实现、参数和退出码，不能另选身份或处理模式。可信本地运维人员须先对已存在的私有 spool 执行一次显式切换。此命令不运行识别、不连接①；它按接收顺序永久排除既有作业。重复上传或重复执行切换命令不会移动切换点。未设置切换点时，worker 启动返回 `cutover_required`（退出码 1），不会自动设置。
+`ear-native-worker` 是规范入口；`python tools/ear_recording_preprocess.py` 使用同一个实现、参数和退出码，不能另选身份或处理模式。可信本地运维人员须先对已存在的私有 spool 执行一次显式切换。此命令不运行识别、不连接存储；它按接收顺序永久排除既有作业。重复上传或重复执行切换命令不会移动切换点。未设置切换点时，worker 启动返回 `cutover_required`（退出码 1），不会自动设置。
 
 ```sh
 uv run ear-native-worker --arm-new-uploads /absolute/spool
@@ -54,9 +54,9 @@ uv run ear-native-worker --config /absolute/private/worker.json --watch
 | `offline_isolated` | 必须是布尔 `true`；仅表示运维已确保隔离，不提供隔离机制 |
 | `launcher_argv` | 可信本机一次性识别启动器及固定参数；首项为绝对可执行文件路径，不放令牌、采集路径或采集时间，不手工指定 `--started-at`/`--ended-at` |
 | `ffmpeg_path` / `ffprobe_path` | 可信本机绝对可执行文件路径；M4A 需要支持 `fd:` 的版本 |
-| `storage_url` | 固定①根地址；HTTPS 或字面回环 IP 的 HTTP，无路径前缀、查询参数、认证信息；禁用代理、重定向和重试 |
-| `storage_token` | ①单独签发的[录音专用发布凭据](../../../core/storage/ai-docs/interface.md#dedicated-recordingintake-publisher-opt-in)；领任务前通过专用身份检查，不回退到通用 adapter 身份 |
+| `storage_url` | 固定存储根地址；HTTPS 或字面回环 IP 的 HTTP，无路径前缀、查询参数、认证信息；禁用代理、重定向和重试 |
+| `storage_token` | 存储单独签发的[录音专用发布凭据](../../../core/storage/ai-docs/interface.md#dedicated-recordingintake-publisher-opt-in)；领任务前通过专用身份检查，不回退到通用 adapter 身份 |
 
-运行期间不得替换 spool 或程序资产。不要把同一 spool 改指其他①实例、身份、profile 或模型后直接重启：待处理/已准备批次的解释可能改变；配置升级和旧 spool 迁移需单独核对，worker 不会重跑已完成或 `blocked` 作业。FFmpeg、ffprobe 和启动器均由运维预置；必须另外实施无网络和本地服务访问、最小权限、只读资产、无凭据、资源限制和进程树清理。worker 本身仅通过官方存储 SDK 访问①；没有旧 Ear、远程识别或回退路径。默认总识别期限 7200 秒、单次启动器 245 秒、探测加解码 60 秒；SDK 默认 HTTP 超时 35 秒（各 I/O 阶段，非总墙钟期限）。为优雅退出预留正在执行作业的时间；若监督器必须强制终止，spool 仍按上面的 `processing` / `committing` 规则恢复。系统 I/O 卡住或进程逃离组的硬上限由运维限制。
+运行期间不得替换 spool 或程序资产。不要把同一 spool 改指其他存储实例、身份、profile 或模型后直接重启：待处理/已准备批次的解释可能改变；配置升级和旧 spool 迁移需单独核对，worker 不会重跑已完成或 `blocked` 作业。FFmpeg、ffprobe 和启动器均由运维预置；必须另外实施无网络和本地服务访问、最小权限、只读资产、无凭据、资源限制和进程树清理。worker 本身仅通过官方存储 SDK 访问存储；没有旧 Ear、远程识别或回退路径。默认总识别期限 7200 秒、单次启动器 245 秒、探测加解码 60 秒；SDK 默认 HTTP 超时 35 秒（各 I/O 阶段，非总墙钟期限）。为优雅退出预留正在执行作业的时间；若监督器必须强制终止，spool 仍按上面的 `processing` / `committing` 规则恢复。系统 I/O 卡住或进程逃离组的硬上限由运维限制。
 
 支持归一化 PCM WAV 和受限的单音轨 AAC-LC/ALAC M4A，归一化时长 1 秒至 31 分钟，长解码输入上限 128 MiB（与 HTTP 接收上限不同）。实际完整归一化后的 16 kHz 帧数换算为微秒，从开始时间导出发布结束时间；已验证 PCM 在同一作业的连续窗口复用，**不二次解码**，AAC 仅按验证过的包尾填充截去。不推测时长、不接受通过媒体校验失败的前缀。分窗为本机一次性识别，不跨窗合并声纹身份；识别失败、部分结果或超限不会发布部分批次。

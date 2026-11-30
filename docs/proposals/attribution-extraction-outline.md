@@ -2,42 +2,42 @@
 audience: human
 doc-type: proposal
 status: proposed
-generated-by: Claude (AI)，应 YijieYing（2026-11-22 至 11-26 任③④代理负责人）要求，由其本地草稿整理
+generated-by: Claude (AI)，应 YijieYing（2026-11-22 至 11-26 任归属与活动提取代理负责人）要求，由其本地草稿整理
 generated-at: 2026-11-26
 based-on: origin/dev 8c1b29a；YijieYing 本地设计草稿（2026-11-22 起，仓库外）；docs/design/design-v1.2.md 第 6、7 节；docs/decisions/mvp-confirmed-decisions.md C07；PR #16（5200899）的 modules/preprocessing/attribution 源码；PR #27、#28、#35；仓库外离线评估的聚合结果（真实数据未进仓库）
 ---
 
-# ③④ 设计纲领与交接
+# 归属与活动提取：设计纲领与交接
 
-③（归属）和④（活动提取）2026-11-22 至 11-26 由 YijieYing 代理负责，之后转交他人。本文把这期间的判断、已做的事和没做完的事集中起来，供接手的人从这里开始。
+归属和活动提取2026-11-22 至 11-26 由 YijieYing 代理负责，之后转交他人。本文把这期间的判断、已做的事和没做完的事集中起来，供接手的人查看当时的取舍。现行归属与提取能力分别见[归属实现](../../modules/preprocessing/attribution/README.md)和[活动提取](../../modules/extraction/activity/README.md)。
 
 **本文整体是 proposed，不是已采纳设计。** 标 ★ 的条目会改动已采纳设计或契约，必须各自走提案。“负责人已定”只表示代理负责人当时的取舍，接手的人可以重新决定。
 
-## 1. 现状一览（2026-11-26）
+## 1. 交接时的状态（2026-11-26；不是当前基线）
 
 | 事项 | 位置 | 状态 |
 |---|---|---|
-| ③ 移植旧 Ear 声纹按人匹配规则 | PR #35（分支 `attribution/matching-rules`） | 待审；合入后线上 worker 配置必须补齐 8 个匹配字段，否则 ③ 启动失败 |
-| ③ 新方向：本人声音模型 + 未知声音按需识别 | [提案](attribution-self-model-and-lazy-identity.md) | 随 PR #28 合入 dev，仍为 proposed（未采纳） |
-| ④ 不依赖 ③ 的部分 | [转写纠错](transcript-correction.md)、[结果审核](extraction-result-audit.md)、[⑦ Codex fallback](llm-gateway-codex-provider.md) | 已随 #27 合入 dev，均 proposed |
-| ④ 重要性评估 | [活动重要性评估骨架](activity-assessment.md) | proposed；等 ③ 的本人识别后实现 |
+| 归属 移植旧 Ear 声纹按人匹配规则 | PR #35（分支 `attribution/matching-rules`） | 待审；合入后线上 worker 配置必须补齐 8 个匹配字段，否则 归属 启动失败 |
+| 归属 新方向：本人声音模型 + 未知声音按需识别 | [提案](attribution-self-model-and-lazy-identity.md) | 随 PR #28 合入 dev，仍为 proposed（未采纳） |
+| 活动提取 不依赖 归属 的部分 | [转写纠错](transcript-correction.md)、[结果审核](extraction-result-audit.md)、[模型网关 Codex fallback](llm-gateway-codex-provider.md) | 已随 #27 合入 dev，均 proposed |
+| 活动提取 重要性评估 | [活动重要性评估骨架](activity-assessment.md) | proposed；等 归属 的本人识别后实现 |
 | 合并人物 | [person-merge-mvp](person-merge-mvp.md) | proposed |
 | ECAPA 声纹模型是否够用 | 仓库外的听音核对表 | 核对表已做好，待人工标注 |
 
 ## 2. 负责人已定的取舍
 
-- 2026-11-22：先做 ③，④ 先不动；旧库迁移先不做，以后手动初始化已有数据。
+- 2026-11-22：先做 归属，活动提取 先不动；旧库迁移先不做，以后手动初始化已有数据。
 - 2026-11-25：先移植旧 Ear 的匹配规则（即 PR #35），再做离线评估。
-- 2026-11-25：③ 不再以“调阈值”为目标，改为“本人声音模型 + 未知声音按需识别”，详见[提案](attribution-self-model-and-lazy-identity.md)。
+- 2026-11-25：归属 不再以“调阈值”为目标，改为“本人声音模型 + 未知声音按需识别”，详见[提案](attribution-self-model-and-lazy-identity.md)。
 - 2026-11-25：其他人的声纹保留 30 天。原始数据只追加，30 天具体怎么实现待提案。
 - 2026-11-25：先用听音核对表验证 ECAPA；效果不好再对比 CAM++。
-- ④ 的重要性：客观判断放在 ④，推不推送由送达环节决定（见[评估骨架](activity-assessment.md)）。
+- 活动提取 的重要性：客观判断放在 活动提取，推不推送由送达环节决定（见[评估骨架](activity-assessment.md)）。
 
-## 3. ③ 归属
+## 3. 归属结果
 
-目标是回答“这段话是谁说的、在哪儿”，尤其是“是不是用户本人”。④ 判断重要性需要这个答案。
+目标是回答“这段话是谁说的、在哪儿”，尤其是“是不是用户本人”。活动提取 判断重要性需要这个答案。
 
-保持不变：raw 只追加；用户纠正或确认的归属不被自动重判推翻；一条 raw 至多是一个对象的参考；所有写入经 ①；完成用 FinishReevaluation。
+保持不变：raw 只追加；用户纠正或确认的归属不被自动重判推翻；一条 raw 至多是一个对象的参考；所有写入经 存储；完成用 FinishReevaluation。
 
 ### 3.1 #16 代码的问题（读 5200899 源码）
 
@@ -65,7 +65,7 @@ based-on: origin/dev 8c1b29a；YijieYing 本地设计草稿（2026-11-22 起，�
 - **F. `reattribute_range`**：分批执行，记录进度，可续跑，跳过受保护的归属；初始补扫用同一套逻辑。
 - **G. 空人物**：参考和归属都没有时整体替代；还有归属时保留，并给出提示数据。
 - **不做**：改 ASR；环境声与内容的多维归属；自动合并建议。
-- **以后可做**：旧 Ear 有一套用 LLM 看上下文给说话人提建议的代码，但从未上线。新 ③ 没有这部分；人物记忆（`modules/applications/habit`）里有基于称呼的候选。建议只给候选，不直接改归属。
+- **以后可做**：旧 Ear 有一套用 LLM 看上下文给说话人提建议的代码，但从未上线。新 归属 没有这部分；人物记忆（`modules/applications/habit`）里有基于称呼的候选。建议只给候选，不直接改归属。
 
 ### 3.4 建议的步骤与验收
 
@@ -74,7 +74,7 @@ based-on: origin/dev 8c1b29a；YijieYing 本地设计草稿（2026-11-22 起，�
 3. 决定是否采纳 PR #28 的提案，决定未知人物、本人样本库、30 天保留的做法。
 4. 实现 C、F、G 和依赖有界，并用合成数据（数千条声纹）做规模测试，记录依赖数和吞吐。
 5. B、D、E 在提案通过后实现。
-6. 在隔离的 ① 上用真实数据跑一天，验收：
+6. 在隔离的 存储 上用真实数据跑一天，验收：
    - 每条声纹和每个 GPS 点恰好有一条归属；
    - 重跑新增 0 条；
    - 用户确认过的归属不变；
@@ -82,26 +82,26 @@ based-on: origin/dev 8c1b29a；YijieYing 本地设计草稿（2026-11-22 起，�
 
 ### 3.5 下游影响
 
-人物记忆（[modules/applications/habit](../../modules/applications/habit/README.md)，PR #26 已合入 dev）读 `attribution.target_type/target_id/user_protected`，并 import ③ 的 `CommitJournal`、`Transactions`。
+人物记忆（[modules/applications/habit](../../modules/applications/habit/README.md)，PR #26 已合入 dev）读 `attribution.target_type/target_id/user_protected`，并 import 归属 的 `CommitJournal`、`Transactions`。
 
 - 未知人物不能被当成普通人物统计。
 - 合并人物后，旧人物的统计要转给目标人物。
-- ③ 的字段定下来后，要写成对外契约，并决定 journal 是否移到 libs 供插件复用。
+- 归属 的字段定下来后，要写成对外契约，并决定 journal 是否移到 libs 供插件复用。
 
-## 4. ④ 活动提取
+## 4. 活动提取
 
 方向已经在 #27 的提案中展开，这里只记录要点和来历：
 
-- **重要性不放进 activity**：C07 规定活动划分和名称描述不读归属，而判断重要性要知道“是不是用户本人在说”。改为由 ④ 单写一份按活动的评估记录，归属一改，经 ⑤ 只重判评估，不重划活动。见[评估骨架](activity-assessment.md)。
+- **重要性不放进 activity**：C07 规定活动划分和名称描述不读归属，而判断重要性要知道“是不是用户本人在说”。改为由 活动提取 单写一份按活动的评估记录，归属一改，经 依赖分析 只重判评估，不重划活动。见[评估骨架](activity-assessment.md)。
 - **重要性的定义**沿用旧分诊：high 指“用户本人在口述想法、计划或决定”，不是一般意义的重要程度。
-- **④ 只给重要性，不发推送**：推不推送由送达方按“high、未迟到、每日上限、同一件事只推一次”决定。
-- **ASR 纠错不放进 ②**：转写是只追加的 raw，入库时让模型改写，错改就无法复原。② 只加确定性质量标记；纠错做成独立派生层，见[转写纠错](transcript-correction.md)。旧分诊停用前，新纠错在同一批录音上的效果要不差于旧分诊。
-- **结果审核**：⑦ 只校验 JSON 结构，不校验内容。先做确定性检查，再对 high 和会触发动作的结果做一次独立复核，见[结果审核](extraction-result-audit.md)。
+- **活动提取 只给重要性，不发推送**：推不推送由送达方按“high、未迟到、每日上限、同一件事只推一次”决定。
+- **ASR 纠错不放进 预处理**：转写是只追加的 raw，入库时让模型改写，错改就无法复原。预处理 只加确定性质量标记；纠错做成独立派生层，见[转写纠错](transcript-correction.md)。旧分诊停用前，新纠错在同一批录音上的效果要不差于旧分诊。
+- **结果审核**：模型网关 只校验 JSON 结构，不校验内容。先做确定性检查，再对 high 和会触发动作的结果做一次独立复核，见[结果审核](extraction-result-audit.md)。
 
 ## 5. 待决问题
 
 - ECAPA 是否够用（第 3.4 节第 1 步）。
-- 30 天保留怎么实现：由 ① 的保留策略负责，还是让派生层不再引用。需要 ① 的负责人参与。
-- 近场等本人证据由 ② 还是 ③ 计算。
+- 30 天保留怎么实现：由 存储 的保留策略负责，还是让派生层不再引用。需要 存储 的负责人参与。
+- 近场等本人证据由 预处理 还是 归属 计算。
 - 本人样本库是否对用户可见；本人识别的目标误认率定多少。
 - CODEOWNERS 中 `modules/preprocessing/attribution` 的负责人记录是否要随交接更新。

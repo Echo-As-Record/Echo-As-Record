@@ -19,7 +19,7 @@ based-on: octopus-flutter 67869770（ios/Runner 本地录音、PC transfer、Con
 
 1. 录音会自己断。要做到 24 小时不断，并尽量省电。
 2. 提高 GPS 采样频率，**不改音频切分**（仍然 30 分钟一段）。
-3. 接到当前 Ear 架构，下游（旧 Ear 处理、② 适配器）尽量不改。
+3. 接到当前 Ear 架构，下游（旧 Ear 处理、适配器）尽量不改。
 
 ## 2. 现状
 
@@ -37,7 +37,7 @@ PC：Octopus 的 brain channel（servicehub euxcet/octopus-service-brain-channel
   ↓
 旧 Ear（octopus-service-ear）：接收端逐条发送持久化的 brain 事件 → ASR / 声纹 / 环境声 → Evidence API
   ↓
-② 适配器读 Evidence API → ①
+适配器读 Evidence API → 存储
 ```
 
 上传字段：`name`、`text`、`type`（`richVoice` / `phoneIMU` / `phoneContext` / `phoneNotes`）、`source=local`、`context`、`group_id`、`segment_meta`、`segment_start_ms`、`segment_end_ms`、`timestamp`、`file`；头部 `X-Channel-Id: brain`、`X-Device-Id`、`X-User-Id`、`Authorization`。
@@ -69,7 +69,7 @@ PC：Octopus 的 brain channel（servicehub euxcet/octopus-service-brain-channel
 
 ### 2.3 GPS 现状
 
-只在这些时候取一次位置：开始录音、权限恢复、网络路径变化、每 30 分钟的周期采样；两次之间至少隔 10 分钟，IMU 判断静止时还会抑制。所以 GPS 很稀，这就是代码结构笔记里「② GPS 密度（手机侧）」的缺口。
+只在这些时候取一次位置：开始录音、权限恢复、网络路径变化、每 30 分钟的周期采样；两次之间至少隔 10 分钟，IMU 判断静止时还会抑制。所以 GPS 很稀，这就是代码结构笔记里「预处理 GPS 密度（手机侧）」的缺口。
 
 ## 3. 提议
 
@@ -110,7 +110,7 @@ PC：Octopus 的 brain channel（servicehub euxcet/octopus-service-brain-channel
 
 - 录音期间开启连续定位：精度约 10～100 米、`distanceFilter` 约 25 米、`pausesLocationUpdatesAutomatically` 打开（静止自动停，有移动再恢复），再配合到访监测记录「在某处停留」。
 - 新的位置点**照旧写进同 index 的 Context 文件**，用现有的 `delta` 行格式（`latitude`、`longitude`、`locationAccuracy`、`locationTimestamp`、`locationMeta.trigger` 标为新来源）。音频仍按 30 分钟封口，Context 跟着同一个 index，切分完全不变。
-- 这样旧 Ear 的 Context 解析和 ② 不用改，只是点变多。需要核实：旧 Ear 的 context 规则在点很密时是否会去重或限流。
+- 这样旧 Ear 的 Context 解析和 预处理 不用改，只是点变多。需要核实：旧 Ear 的 context 规则在点很密时是否会去重或限流。
 
 ### 3.5 接入 Ear
 
@@ -118,7 +118,7 @@ PC：Octopus 的 brain channel（servicehub euxcet/octopus-service-brain-channel
 
 原计划先接现有 brain channel，但实测经 Octopus 管理器转发的 brain 接口要求 Octopus 登录凭据（未带凭据返回 401），新 app 不做 Octopus 登录，所以直接做第二步：
 
-- **Ear 自己的小接收服务 `modules/core/ingest`**：FastAPI，接受同一套 multipart 字段（兼容旧 URL 路径），用 Ear 自己的 token 鉴权，写**与 brain channel 相同的 inbox 目录布局**（`inbox/brain/<设备ID>/<日期>/phone/<开始时间>__<groupId>/`）。配置定向事件后，接收服务负责重试至识别端接受。Context 可以先来，音频到达后再关联；音频也可先处理，迟到的 GPS 和手机状态由②补入。旧 Ear 的整库补扫需要显式触发。兼容识别端可以独立于 Octopus Manager 部署。按设计 3.4「封装、不重写」，旧 Ear 的处理逻辑不动。
+- **Ear 自己的小接收服务 `modules/core/ingest`**：FastAPI，接受同一套 multipart 字段（兼容旧 URL 路径），用 Ear 自己的 token 鉴权，写**与 brain channel 相同的 inbox 目录布局**（`inbox/brain/<设备ID>/<日期>/phone/<开始时间>__<groupId>/`）。配置定向事件后，接收服务负责重试至识别端接受。Context 可以先来，音频到达后再关联；音频也可先处理，迟到的 GPS 和手机状态由预处理补入。旧 Ear 的整库补扫需要显式触发。兼容识别端可以独立于 Octopus Manager 部署。按设计 3.4「封装、不重写」，旧 Ear 的处理逻辑不动。
 
 ## 4. 放在哪里
 
@@ -137,7 +137,7 @@ PC：Octopus 的 brain channel（servicehub euxcet/octopus-service-brain-channel
 - 真机连续 24 小时：所有中断都有记录；被杀后在设定时间内恢复，或有通知提醒；空档总时长统计。
 - 每小时掉电和发热记录。
 - GPS 点密度：移动时每 25 米左右一个点，静止时不刷点；音频分段时长与现在一致。
-- 上传后旧 Ear 正常出 Evidence，② 能读到更密的 GPS。
+- 上传后旧 Ear 正常出 Evidence，预处理 能读到更密的 GPS。
 
 ## 7. 联调条件（2026-11-13 本机检查）
 

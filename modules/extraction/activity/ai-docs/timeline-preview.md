@@ -33,7 +33,7 @@ UV_OFFLINE=1 uv run --no-sync python -m ear_extraction.timeline_preview assemble
 
 ## 稀疏重提取的私有交接
 
-仅适用 [④ 宿主门控](../README.md#私有交接复用完整复核的稀疏时间线)。`ear_extraction.reviewed_timeline_handoff` 是离线 Python helper，不查询 Storage、不发模型请求、不写文件：
+仅适用 [活动提取 宿主门控](../README.md#私有交接复用完整复核的稀疏时间线)。`ear_extraction.reviewed_timeline_handoff` 是离线 Python helper，不查询 Storage、不发模型请求、不写文件：
 
 1. 准备原允许窗、对应全部 `RawRecord` 转写和[可信预检输入](reextract-preflight.md)。预检输入须包含完整采集边界、隔离记录和当前旧活动/产物/规则选择元数据，不得根据审核草稿倒推旧版本。`project_timeline(windows, raw, preflight)` 生成预览输入；使用完全相同的投影完成所有预览窗的复核。
 2. 人工从组装结果选定边界可靠的候选和本地标题/描述。给 `build_reviewed_timeline_draft(windows, raw, preflight, completed, spans)` 的 `spans` 是有序 `ReviewedTimelineSpan`（和原课堂草稿一样的 `first`、`last`、准确 UTC `start`、`end`、`title_md`、`description_md`，可选 `kind`）。helper 重新调用 `assemble_timeline`，拒绝部分复核、非原候选、未知或背景播放、冲突或结构不明的边界；只选证据充分的参与或观看／收听候选。未分类邻行若与已选活动时间重叠，同样阻止交接。不能安全交接的旧家族不允许因为删去候选而消失。
