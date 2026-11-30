@@ -7,7 +7,7 @@ based-on: 项目负责人本轮关于动态插件、反馈管理、权限、历�
 
 # 动态插件系统：MVP 行为与边界
 
-本页定义已采纳的目标，**不是已有插件框架的使用说明**。依据见[决策索引](../decisions/mvp-confirmed-decisions.md)，核心行为见[设计 v1.2](design-v1.2.md)，分工见[工作分解](work-breakdown-v1.2.md)，实现差距见[实施计划](../../ai-docs/plans/mvp-implementation.md)。
+本页定义已采纳的目标，**不是已有插件框架的使用说明**。依据见[决策索引](../decisions/mvp-confirmed-decisions.md)，核心行为见[设计 v1.2](design-v1.2.md)，分工见[工作分解](work-breakdown-v1.2.md)，实现差距见[当前实现](../../ai-docs/status.md)。
 
 ## 1. MVP 要做到什么
 

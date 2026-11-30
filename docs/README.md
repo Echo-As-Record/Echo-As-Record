@@ -5,27 +5,33 @@ doc-type: guide
 
 # 文档导航与维护规则
 
-## 1. 先理解系统，再阅读实现
+## 1. 从问题进入
 
-`docs/` 让人理解系统做什么、为什么、边界在哪里、怎样验收；`ai-docs/` 让 AI 开发时找到代码、理解实现和完成验证。分类与作者无关，也不代表可信程度。人的审核不需要通读全部实现文档，AI 则必须阅读与任务相关的设计。
+| 想了解什么 | 入口 |
+|---|---|
+| 系统如何分工，数据如何流动？ | [架构与规则](#理解架构与规则)：先看数据流，再看主设计。 |
+| 我负责的模块怎么用？ | [按模块阅读](#按模块阅读)：先读模块 README，往下找工程说明。 |
+| 已做到哪里，怎么验证？ | [当前实现与设计差距](../ai-docs/status.md)、[验证与验收指南](../ai-docs/verification.md)。 |
+| 手机客户端怎么接？ | [手机客户端协议](modules/phone-client-protocol.md)、[EarRecorder 双端同步守则](https://github.com/Echo-As-Record/EarRecorder#双端同步守则)（独立仓库）。 |
+| 某项提议是否生效？ | [已确认决策](decisions/mvp-confirmed-decisions.md)、[专题决策与待评审提案](proposals/README.md)。 |
+| AI 开发从哪里开始？ | [AGENTS.md](../AGENTS.md)、[工程文档入口](../ai-docs/README.md)。 |
 
-### 项目负责人和模块负责人
+### 理解架构与规则
 
-1. [项目总规范](../README.md)：协作、开发和提交规则。
-2. [设计 v1.2](design/design-v1.2.md)：当前产品行为与核心逻辑；[渠道扩展设计](design/channel-extensions.md)概览数据流、模块分类和扩展边界。
-3. [信号补充](design/signals-supplement.md)：模块通信和处理条件。
-4. [工作分解](design/work-breakdown-v1.2.md)、[术语表](glossary.md)：职责、验收和公共标识。
-5. ①相关：[存储职责与接口语义](modules/storage.md)。
-6. [已确认决策](decisions/mvp-confirmed-decisions.md)、[插件 MVP](design/plugins-mvp.md)、[架构 ADR](adr/0001-storage-and-runtime-modules.md)。
+- [数据流与模块边界](design/channel-extensions.md)：源材料、时序记录、提取、应用和 Web 宿主如何衔接；[术语表](glossary.md)给出词义和代码标识。
+- [系统设计 v1.2](design/design-v1.2.md)：产品和业务规则；[模块间信号](design/signals-supplement.md)解释谁发事件、谁处理和如何确认完成。
+- [动态插件 MVP](design/plugins-mvp.md)规范授权、生命周期和补处理；[架构决策](adr/0001-storage-and-runtime-modules.md)解释持久化与总线选型。
+- [工作分解](design/work-breakdown-v1.2.md)规定模块职责、交付与验收；不据此判断分支或实例状态。
 
-### 手机客户端
+### 按模块阅读
 
-- [手机客户端协议与固定测试向量](modules/phone-client-protocol.md)：Android 等新客户端的现状互操作依据。
-- [手机采集端入口与双端同步守则](https://github.com/Echo-As-Record/EarRecorder#双端同步守则)（独立仓库 EarRecorder）：各端状态、功能对照、改协议的规则、给 Android 实现者的入门。
-
-### AI 开发入口
-
-阅读 [AGENTS.md](../AGENTS.md)，再从 [工程上下文索引](../ai-docs/README.md) 按需加载模块资料。不要一次加载全部文档，也不要跳过设计只依据代码猜测需求。
+| 领域 | 模块入口 |
+|---|---|
+| 收件、渠道与预处理 | [手机收件](../services/ingest/README.md)、[录音／旧 Ear／LibreChat／GPS](../services/adapters/README.md)、[人物与地点归属](../services/attribution/README.md) |
+| 活动提取 | [活动划分、规则、产物与建议](../services/extraction/README.md) |
+| 基础设施 | [存储职责](modules/storage.md)、[存储运行](../services/storage/README.md)、[依赖调度](../services/dependency/README.md)、[模型网关](../services/llm_gateway/README.md) |
+| Web 与应用 | [API、Web 宿主和查看应用](../services/api/README.md)、[实验性人物记忆](../services/habit/README.md) |
+| 隔离环境运维 | [存储部署与备份](../services/storage/ai-docs/deployment.md)、[macOS 常驻模板](../deploy/launchagents/README.md) |
 
 ## 2. 放在哪里
 
@@ -36,6 +42,7 @@ doc-type: guide
 | 重要架构决策及取舍 | `docs/adr/` | 存储是服务还是库、数据库和总线选型 |
 | 面向人的模块入口 | `services/<模块>/README.md` | 模块职责和设计/实现入口，不重复完整设计 |
 | 工程导航、实现和测试 | 根或模块的 `ai-docs/` | 表结构、函数定位、故障排查 |
+| 可复用的验收与当前实现差距 | `ai-docs/verification.md`、`ai-docs/status.md` | 一处定义验证口径、一处标注代码基线；不复制旧 PR 的结果 |
 | 机器验证的公共结构 | `contracts/` | Schema、正反例；行为含义由设计解释 |
 
 跨模块 API 的行为保证给人读；参数、代码示例、实现路径给 AI 读。必要时拆分并双向链接，不以“很技术”为由把核心规则藏进工程笔记。
@@ -73,7 +80,6 @@ doc-type: guide
 链接检查只验证支持的本地 inline 链接是否指向仓库内文件，跳过外链、页内 anchor、受支持的代码块和 inline code；不检查标题 anchor，也不是完整 Markdown 解析器。语法范围见 `tools/check_docs.py` 的说明。CI 不验证人工是否真正理解或批准了设计。
 
 ## 5. 如何区分设计、实现与历史
-
 
 - 当前目标以「先理解系统」一节链接的已采纳设计、工作分解与决策索引为准。旧稿被删除不代表其中所有提议都曾采纳。
 - `accepted` 不代表代码已实现或经过新一轮逐字审核。实际行为看对应模块的 README、契约、测试和源码；工程文档中的历史验证只能说明当时的基线。

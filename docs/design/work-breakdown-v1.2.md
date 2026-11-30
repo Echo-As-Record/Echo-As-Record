@@ -9,7 +9,7 @@ based-on: 项目负责人本轮逐项确认及“请同步到仓库文档”的�
 
 > 采纳依据：项目负责人已逐项确认本轮决定并明确授权同步文档，决策来源见[确认索引](../decisions/mvp-confirmed-decisions.md)。`accepted` 表示目标已采纳，不表示实现完成、契约冻结或本文件经过新一轮人工审核；本文件不复制旧版 review 字段。
 > 本文以 v1.1 工作分解 为基础，保留未改变的业务，重新分解扩大后的 MVP；沿用负责人已明确承担①的分工，不新增其他人员任命；日期、工期和完成比例未确定，不沿用旧版粗估作为进度承诺。
-> 行为定义见[设计 v1.2](design-v1.2.md)、[信号补充](signals-supplement.md)、[插件 MVP](plugins-mvp.md)；架构依据见[存储与运行模块 ADR](../adr/0001-storage-and-runtime-modules.md)。本文只分配职责、交付与验收，不另建一套字段契约。工程阶段细化见[实施计划](../../ai-docs/plans/mvp-implementation.md)。
+> 行为定义见[设计 v1.2](design-v1.2.md)、[信号补充](signals-supplement.md)、[插件 MVP](plugins-mvp.md)；架构依据见[存储与运行模块 ADR](../adr/0001-storage-and-runtime-modules.md)。本文只分配职责、交付与验收，不另建一套字段契约。实现边界与验证口径分别见[当前实现](../../ai-docs/status.md)与[验收指南](../../ai-docs/verification.md)。
 
 ## 0. 所有部分共同遵守的约定
 

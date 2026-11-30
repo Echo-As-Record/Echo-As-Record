@@ -1,10 +1,14 @@
 ---
 audience: ai
 doc-type: guide
-based-on: docs/design/design-v1.2.md 3.3–3.4；docs/design/work-breakdown-v1.2.md ②；contracts/records/raw-record.schema.json；旧 Ear doc/0929_evidence_read_api.md、doc/audio-ingestion.md；负责人 2026-11-05 确认：音频走旧 Ear Evidence API、补列录音接口、每版本只导入一次、确定性 id；旧 Ear ear/evidence/readiness.py（availability 规则）、ear/runtime/model_lifecycle.py；2026-11-05 旧 Ear 卡住根因排查（日志 + 数据库，只读）；2026-11-10 用户授权②接入①远程服务、常驻扫描、CommitUnknown 重放及门控联调测试；2026-11-14 独立旧 Ear 真实回放
+based-on: dev eb6d9c4 的 services/adapters、测试与兼容接线；设计 v1.2 §3 和渠道扩展设计；旧 Ear Evidence 接口的历史试运行记录（2026-11-05、11-11、11-14）
 ---
 
 # ② 适配器：实现说明
+
+- **使用入口**：[模块 README](../README.md)；目标语义见[统一输入与适配器](../../../docs/design/design-v1.2.md#33-统一原始输入格式mvp)和[渠道边界](../../../docs/design/channel-extensions.md)。
+- **代码导航**：本页覆盖旧 Ear Evidence 与逆地理编码。录音 spool、长录音 worker、显式通用证据及聊天归档分别见[收件](recording-intake.md)、[录音预处理](recording-preprocess.md)、[渠道证据](channel-evidence.md)和[LibreChat](librechat-source.md)。
+- **来源**：以下为 `eb6d9c4` 代码和标明范围的历史验证，不推断部署状态。
 
 ## 1. 数据流
 
@@ -17,10 +21,10 @@ based-on: docs/design/design-v1.2.md 3.3–3.4；docs/design/work-breakdown-v1.2
                          ▼
    ② Runner.run_once()
      0. query(七种原始类型, limit=1)         显式验证 read_types
-     1. list_captures()                      列出录音
+     1. list_captures() 或 capture_ids        列表扫描或显式选择
      2. read_capture(id) → readiness()       三个音频阶段都 available/empty 才导入
      3. ① get(audio_ref 的确定性 id)          已存在 → 仅检查新增 Context
-     4. InboxAudioLocator.locate()           按组 id（不限日期目录）+ 大小 + SHA-256 找到原始音频
+     4. InboxAudioLocator.locate()           固定层级内按组 id 跨日期查找，并核对媒体、大小和 SHA-256
      5. read_embedding()                     取每条声纹向量
      6. capture_records()（纯函数）           → 一批 NewRawRecord
      7. ① write([AppendRaw…], Context.system(), request_id=…)   一段录音一批，原子写入
@@ -36,9 +40,10 @@ based-on: docs/design/design-v1.2.md 3.3–3.4；docs/design/work-breakdown-v1.2
 | `ear_api.py` | 旧 Ear 响应的 pydantic 模型（只取用到的字段，未知字段忽略） | 无 |
 | `convert.py` | `readiness`、`capture_records`、`audio_ref_id` | 无 |
 | `ids.py` | 确定性 UUIDv7 | 无 |
-| `source.py` | `HttpEarSource`（urllib）、`InboxAudioLocator` | 网络、文件 |
+| `source.py` | `HttpEarSource`（urllib，无环境代理与重定向）、`InboxAudioLocator`（POSIX 可信只读目录、fd 校验） | 网络、文件 |
+| `selection.py` | 显式 ID 先校验、去重、冻结；不能用空集合表示全量 | 无 |
 | `runtime.py` | `ingest_capture`、`Runner`、`Report`、结构化日志 | 写 ① |
-| `__main__.py` | `ear-adapter dry-run / once / run`（保留 `--dry-run` 别名） | 全部 |
+| `__main__.py` | `ear-adapter dry-run / once / run / module-once`（保留 `--dry-run` 别名） | 全部 |
 | `testing.py` | 合成的旧 Ear 响应、`FakeSource`、`FakeLocator` | 无 |
 
 ## 2. 导入规则
@@ -65,9 +70,13 @@ based-on: docs/design/design-v1.2.md 3.3–3.4；docs/design/work-breakdown-v1.2
 
 6. **不导入**：旧 Ear 里的用户纠正（用原始文本和标签）、置信度、推断出的手机事件、IMU。
 
-## 3. 旧 Ear 需要补的接口
+## 3. 旧 Ear Evidence 协议
 
-旧 Ear 现有的 Evidence API 只能按 id 读一段录音，没有列表。`/api/mvp/recordings` 是主人界面的接口，不对其他服务开放。需要在旧 Ear 仓库补一个只读接口，认证与授权和其他 Evidence 接口相同。已在旧 Ear 分支 `dev-capture-list` 实现，合并请求 <owner>/octopus-service-ear!15（指向 main，未合并）；本机运行中的旧 Ear 目前就是这个分支：
+相对 `EAR_ADAPTER_EAR_URL`（配兼容旧 Ear 时通常含 `/internal`）：
+
+- `GET /api/captures/{capture_id}/evidence` 查询某个 capture，响应的外层与内层 capture ID 都须与请求一致。
+- `GET /api/evidence/speaker_resolution/{resolution_id}/embedding` 获取声纹向量。须同时授予旧 Ear 的 `evidence_readers` 与 `embedding_readers`。
+- 列表扫描需要支持以下只读接口；是否可用取决于外部旧 Ear 版本。缺列表时用 `--capture-id`，不要改用所有者界面的 `/api/mvp/recordings`。
 
 ```http
 GET /api/captures?offset=0&limit=100
@@ -77,22 +86,19 @@ Authorization: Bearer <token>   （需要 Evidence-read 授权）
      "items": [{"capture_id": "...", "updated_at": "2026-10-26T12:00:00+09:00"}, ...]}
 ```
 
-按 `capture_id` 稳定排序；同一上游录音被重新处理过时只列最新一版；`limit` 为 1–500；`updated_at` 可选，旧 Ear 目前返回 null（以后用于增量）。`HttpEarSource.list_captures` 已按这个形状实现，2026-11-05 已对真实旧 Ear 跑通（见 5.2）。
+列表应按 `capture_id` 稳定排序；重处理只列最新一版；`limit` 为 1–500，`updated_at` 可选。此形状曾在 2026-11-05 的兼容实例上验证（见 5.2），不能据此推断任一实例支持列表。手机向 ingest 发送的 multipart 路由、字段及重传规则另见[手机客户端协议](../../../docs/modules/phone-client-protocol.md#3-上传接口与重传)，不是 Evidence 路由。
 
 ## 4. 运行可靠性
 
-旧 Ear 有时需要手动重新触发或重新挂载。2026-11-05 按日志和数据库排查（只读）的结论：
-
-- **最近一次卡住（10-20～10-27）的根因在旧 Ear 内部**：声纹模型加载失败一次后被永久锁住，run 都以 `degraded` 跑完，直到改 config 重建才恢复。不是 Octopus 断线重连。② 的对策见第 2 节「降级结果不导入」。
-- **旧 Ear 的定时补漏扫描已关闭**，只能手动 `POST /api/ingest/reconcile`；Octopus automator 投递失败不重试，旧 Ear 暂停接收时还返回 200。事件可能丢（9 月丢过 14 条）。
-- **Octopus service 子进程不会自动恢复**：channel 子进程在 `d3953614`（2026-08-24）补了「连接失败时重启」，service 子进程（旧 Ear 属于这类）没有，子进程死掉后会一直 502，直到重新挂载。代码缺口存在，但约 6 周日志里没造成过卡住。
-- 以上修复建议（旧 Ear 的模型锁冷却重试、恢复低频补漏扫描；Octopus 的 service 重启与投递重试）尚未实施，属于旧 Ear / Octopus 仓库的工作。
+历史排查见第 2 节的降级案例。遇到 `degraded` 或声纹缺失，先检查旧 Ear 的阶段 availability 与授权；不要把上传/投递回执当成识别成功。旧 Ear 恢复与定向通知的边界见[ingest](../../ingest/README.md#旧-ear-通知与兼容差异)，本模块不接管其处理进程或 Octopus。
 
 ② 的对策：
 
+- 显式 capture ID 不可为空，不可为 `.` 或 `..`，不含空白、控制字符或路径分隔符；非法选择退出 2，不回显输入。`Pending` 只在本轮选中范围内重试。
+- `InboxAudioLocator` 只检查 `inbox/brain/<实例>/<手机日期>/<collection>/<时间>__<组 id>/` 的媒体文件，不打开同目录的 JSON 或转写。逐级使用 POSIX `dir_fd` 和 `O_NOFOLLOW`，核对目录链与文件身份，拒绝非常规文件、扩展名/媒体不符、大小或整文件 SHA-256 不符、读取中发生变化；不支持所需原语时失败关闭。不保证抵抗挂载替换或任意竞态。`AudioAccessError`、`SourceProtocolError` 退出 2，不记录路径、文件名或响应正文。测试见 `tests/test_locator_safety.py`、`tests/test_selection.py` 与 `tests/test_source.py`。
 - `HttpEarSource` 直接连旧 Ear 的回环地址（`EAR_ADAPTER_EAR_URL`），不经过 Octopus 代理。
 - 连不上或 5xx → `SourceUnavailable` → 本轮记为 `Pending` / `source_error`，下一轮自动重试，不当成数据错误。
-- 每轮分页列出录音。设置 EAR_ADAPTER_DELIVERY_DB 后，按收件回执触发指定 capture 复查，每小时另做一次兜底检查；无回执库时每五分钟复查已导入段。重启时从①查询现有 ID。
+- 未指定 ID 时每轮分页列出录音。设置 EAR_ADAPTER_DELIVERY_DB 后，按收件回执触发指定 capture 复查，每小时另做一次兜底检查；无回执库时每五分钟复查已导入段。重启时从①查询现有 ID。
 - `Report.summary()` 列出所有 `Pending` 和 `Failed` 的录音及原因，旧 Ear 卡住的录音不会被静默漏掉。
 
 - 降级结果记为 `Failed` 并每轮重读，旧 Ear 恢复并重新处理后自动补上；长期停在 `Failed` 的录音说明旧 Ear 没有重新处理，需要人去旧 Ear 触发。
@@ -116,16 +122,16 @@ Authorization: Bearer <token>   （需要 Evidence-read 授权）
 | 只写 ② 负责的数据 | `test_only_adapter_may_write_raw_records` |
 | 远程结果未知使用原 request_id/ops/context 重放；错误分类 | `test_remote.py`（不需 Docker） |
 | 命令兼容、退出码、掉线恢复、SIGTERM/SIGINT 与间隔边界 | `test_cli.py`、`test_stop_finishes_current_capture` |
-| 真实①条数/Schema、事件引用、重启去重、重放、无读授权拒绝 | `test_storage_integration.py`（双门控；本环境未运行） |
+| 真实①条数/Schema、事件引用、重启去重、重放、无读授权拒绝 | `test_storage_integration.py`（双门控，见 7.1） |
 | 30分钟数量级合成批次容量 | `test_batch_size.py`（实际 wire 序列化） |
 
 ### 5.2 真实数据试运行（人工，数据不进仓库）
 
 前提：
 
-- 旧 Ear 已挂载第 3 节的接口。Octopus 启动时只给每个服务 20 秒健康检查，旧 Ear 冷启动超过 20 秒会被杀掉；用 `OCTOPUS_SERVICEHUB_HEALTH_ATTEMPTS=1200 bash octopus/scripts/start.sh` 启动（等待 120 秒）。
-- 旧 Ear 运行目录的 `secrets/gateway.json`（`~/.octopus/local/service/<owner>/octopus-service-ear/secrets/`，文件权限 0600）给 ② 登记 token，并同时授予 `evidence_readers` 和 `embedding_readers`。**缺 `embedding_readers` 时旧 Ear 会隐藏声纹引用**，② 现在会把这种录音拦成 `Failed`（原因写明缺授权），不会导入没有声纹的一批。旧 Ear 每次请求重新读取这个文件，不用重启。
-- 同一个 token 和旧 Ear 地址写进 `deploy/.env`（被 git 忽略）：`EAR_ADAPTER_EAR_URL=http://127.0.0.1:<旧 Ear 端口>/internal`、`EAR_ADAPTER_EAR_TOKEN=…`。端口每次挂载都会变，从 Octopus 日志的 `Spawned subprocess service '<owner>/octopus-service-ear' on …` 读取。
+- 核对上游支持第 3 节 Evidence 接口；做全量比较还须支持列表。历史 Octopus 宿主若冷启动探针过早终止旧 Ear，可先核对其启动探针设置；独立旧 Ear 的启动见[兼容命令](../README.md#独立运行旧-ear-识别后端)。
+- 旧 Ear 运行目录的 `secrets/gateway.json`（`~/.octopus/local/service/<owner>/octopus-service-ear/secrets/`，文件权限 0600）给 ② 登记 token，并同时授予 `evidence_readers` 和 `embedding_readers`。**缺 `embedding_readers` 时旧 Ear 会隐藏声纹引用**，② 现在会把这种录音拦成 `Failed`（原因写明缺授权），不会导入没有声纹的一批。旧 Ear 配置如何生效以所用版本为准。
+- 同一个 token 和旧 Ear 地址写进 `deploy/.env`（被 git 忽略）：`EAR_ADAPTER_EAR_URL=http://127.0.0.1:<旧 Ear 端口>/internal`、`EAR_ADAPTER_EAR_TOKEN=…`。若 Octopus 动态分配端口，从配置或私有启动日志核对。
 
 ```bash
 set -a && . deploy/.env && set +a && uv run ear-adapter dry-run
@@ -137,7 +143,7 @@ set -a && . deploy/.env && set +a && uv run ear-adapter dry-run
 2. `first.written` 每类条数与旧 Ear 一致：transcript_segment 等于旧 Ear 的转写段数，ambient_sound 等于环境声事件数，voiceprint 等于生成了向量的说话人结果数。
 3. `first` 里已导入的录音在 `rescan` 里全部为 `AlreadyIngested`。旧 Ear 在两轮之间刚处理完的录音会在 `rescan` 里首次 `Ingested`，这不算重复；除此之外 `rescan.written` 为空。
 4. 抽查几条转写：`event_start` 与录音里听到的时刻对得上。允许误差待团队确定（工作分解未定数值）。
-5. 天数待定：工作分解要求「真实数据所有文件可入库」，跑几天由团队决定。
+5. 按工作分解判断完整性；天数和允许误差不从历史试跑推断。
 
 #### 2026-11-05 试运行结果
 
@@ -155,12 +161,9 @@ set -a && . deploy/.env && set +a && uv run ear-adapter dry-run
 - 一开始 token 只有 `evidence_readers`，声纹全部为 0：旧 Ear 隐藏了声纹引用，② 照常导入了没有声纹的数据。已改为拦下（见前提）。
 - 16 段录音一开始找不到音频文件：inbox 的日期目录是手机当地日期（那几天手机在 UTC+8），② 只按录音的 UTC 日期找。已改为按组 id 查找，不限日期。
 
-### 5.3 尚未覆盖
+### 5.3 验证边界
 
-- 远程写入、重启重扫、事件引用可读、CommitUnknown 重放和缺读授权已有双门控真实①测试，2026-11-11 本机运行通过（见 7.1）。真实旧 Ear 数据经 `Runner` 写入本机临时①（测试夹具起的 PostgreSQL/NATS + ① HTTP 服务）也已跑通，结果见 7.3。
-- 仍未验证：按[①部署指南](../../storage/ai-docs/deployment.md)起的 Compose 临时部署上用 `ear-adapter once` / `run` 命令行跑真实数据（7.2）、常驻模式下的掉线恢复与 SIGTERM、并发进程、真实断电恢复。不能用单元测试或故障注入宣称已覆盖。
-- 时间抽查只验证了落在录音范围内，还没有听录音核对具体时刻；允许误差和要跑几天仍待团队决定。
-- GPS 密度不足（见 payloads.md），属于手机侧问题。
+7.1 是双门控合成测试；7.3 是真实旧 Evidence 经 Runner 写临时①；7.4 是独立兼容识别后端的隔离回放。三者不能替代目标环境的 Compose、长期掉线/恢复、SIGTERM、断电和生产验收；时间抽查也不等于听录音校准。GPS 原始采样密度问题见 [payloads](payloads.md)。
 
 ## 6. 运行方式、权限与远程恢复
 
@@ -174,11 +177,11 @@ uv run ear-adapter run --interval 60
 
 - `dry-run`：内存首轮 + 新 Runner 重扫，输出 first/rescan，保留旧 `--dry-run` 别名，退出 0（配置错误 2）。
 - `once`：一轮后打印 JSON 摘要；source_error、storage_error 或 Failed 返回 1，配置/权限/协议错误返回 2，否则 0。Pending 单独出现不表示命令失败。
-- `run`：每轮结束等待，默认 60 秒，可设 1–86400 秒（有限数）。stdout 每轮一行 JSON 摘要，stderr 为逐录音 JSON 日志，均带 module/event_id/root_feedback_id/depth。SIGTERM/SIGINT 设置停止标志，当前录音的读取、转换及有限重放完成后停止，不开始下一段；等待可立即打断。列表读取仍受网络超时约束，不保证瞬间退出。
+- `run`：每轮结束等待，默认 60 秒，可设 1–86400 秒（有限数）。stdout 每轮一行 JSON 摘要，stderr 为逐录音 JSON 日志（含 capture ID，按私有资料保存），均带 module/event_id/root_feedback_id/depth。SIGTERM/SIGINT 设置停止标志，当前录音的读取、转换及有限重放完成后停止，不开始下一段；等待可立即打断。列表读取仍受网络超时约束，不保证瞬间退出。
 - 旧 Ear 掉线：列表失败为 source_error，单段失败为 Pending；① ServiceUnavailable：预检失败为 storage_error，单段读/写失败为 Pending。选择继续扫描、下轮重试，以保留每段结果，不把瞬时故障归为数据错误。启动时① identity 请求不可用也按轮重试。
 - CommitUnknown：一次计算并保存 ops/context，显式生成 request_id；每次使用异常的 request_id 和原对象重放。总计最多三次，间隔 0.25、0.5 秒。仍未知返回 Pending、不加入 done，下轮查确定性 audio_ref；已提交则 AlreadyIngested，否则确定性 id + dedup_key 兜底。基础 StorageClient 协议没有 request_id 参数，内存仍走两参数 write，远程客户端（含其子类）使用扩展签名；没有修改 SDK。
 - ResourceLimit（包括请求体超限）为 Failed，报告操作数与序列化正文 UTF-8 字节数（不计 request_id 包装），绝不拆批。服务端仍负责最终容量判定；拆批会破坏声纹事件到达时局部说话人/audio_ref 已可读的保证。
-- AuthenticationError / PermissionDenied 直接退出非零；ProtocolError 同样停止，避免把接口不兼容当正常数据。每轮先 query 七种类型（limit=1），因为按 id 读无法可靠区分无权限与不存在。授权清单、正式签发缺口见 [模块 README](../README.md)。测试仅用 AuthOperator.issue_principal，不由②业务代码签发身份。
+- AuthenticationError / PermissionDenied 直接退出非零；ProtocolError 同样停止，避免把接口不兼容当正常数据。每轮先 query 七种类型（limit=1），因为按 id 读无法可靠区分无权限与不存在。授权清单见[模块 README](../README.md)。运维核对实际登记与身份后授权，不由②业务代码签发身份。
 
 容量样本见 `tests/test_batch_size.py`：565 条（1 audio_ref、20 local_speaker、20 voiceprint、400 transcript_segment、120 ambient_sound、2 GPS、2 phone_info），192 维浮点声纹内联、每条声纹引用20段转写、每段转写120个合成汉字。按 SDK encode_request + canonical_json（含 request_id）实测 **579496 字节，0.553 MiB**，约占 8 MiB 的 6.9%。这个数量级够用，但不是最长录音上界；①还有每批2000操作、当前图投影上限，长录音/密集分段可能先触发其他 ResourceLimit。音频仅存引用，不把音频内容算入批次。
 
@@ -195,14 +198,14 @@ uv run pytest services/adapters/tests/test_batch_size.py -s
 
 两个开关缺任何一个都 skip（含只开 NATS 的情况）。2026-11-11 在 macOS 本机 Docker 上运行：门控集成测试与 ① 的门控测试合计 51 passed。测试直接导入 `services/storage/tests/conftest.py` 的 postgres_server/pg_dsn/nats_server 与 `test_http_postgres.py` 的 live_server，最小复用、不复制容器夹具、不修改①代码。每测试独立数据库和流，随机回环端口；session 结束销毁专属容器。禁止外部 DSN。测试验证与内存条数一致、每条 raw Schema、订阅声纹时引用可读、重启无记录/事件新增、真实提交后注入 CommitUnknown 的同请求重放、缺少读授权明确拒绝。它只验证存储边界，不运行③归属业务。
 
-### 7.2 真实旧 Ear → 本机临时 Compose ①（尚未执行的步骤草案）
+### 7.2 真实旧 Ear → 本机临时 Compose ①（验证步骤）
 
 1. 按 [①隔离部署指南](../../storage/ai-docs/deployment.md) 第2节选择全新的临时 Compose 项目名和独立卷，核对与已有部署无关。仅在该临时项目显式 migrate/bootstrap/init-identities 后启动 storage/relay；真实数据不进仓库，所有输出与凭据仅本机私密保存。不要把本草案指向生产①。
-2. `init-identities` 不会产生 adapter 身份。由①负责人 / I 在该临时项目的部署内 Python 环境，用其受控 DSN 执行 `AuthOperator(dsn).issue_principal("adapter", read_types=list(READ_TYPES))`，READ_TYPES 使用 README 列出的七种类型；不要在部署环境依赖安装②包。明文只返回一次，写到该临时部署的私有 0600 文件，不打印、不通过命令行传递；将所需值安全填入被忽略的 `deploy/.env`，保留已有配置。该步骤是本地操作草案，不是新增正式签发 CLI。
+2. 普通 `init-identities` 不产生 adapter 身份；这里描述的是未选 core 轮廓的临时项目。由①负责人 / I 在该临时项目的部署内 Python 环境，用其受控 DSN 执行 `AuthOperator(dsn).issue_principal("adapter", read_types=list(READ_TYPES))`，READ_TYPES 使用 README 列出的七种类型；不要在部署环境依赖安装②包。明文只返回一次，写到该临时部署的私有 0600 文件，不打印、不通过命令行传递；将所需值安全填入被忽略的 `deploy/.env`，保留已有配置。该步骤是本地操作草案，不是新增正式签发 CLI。
 3. 依照5.2准备旧 Ear evidence_readers + embedding_readers，设置五个 EAR_ADAPTER 环境变量；①地址是临时 storage 的回环端口，数据根目录只读指向真实音频所在目录。确认 `/health/ready` 成功，不打印解析后的 Compose 环境或 token。
 4. 加载环境后执行 `uv run ear-adapter once`，保存摘要到仓库外的私有位置，记录七类型条数、Pending/Failed原因和退出码。再次执行 once（新进程）应为 AlreadyIngested、written为空；期间旧 Ear 新完成的录音需单独核对，不能误判为重复。
 5. 执行 `uv run ear-adapter run --interval 60`，验证掉线后下轮恢复，并在处理中发 SIGTERM 或 Ctrl-C，确认当前录音整批提交或 Pending、没有开始下一段。可选由①负责人签发只读/订阅 voiceprint、local_speaker、audio_ref 的 attribution 测试身份，按门控测试的 handler 核对引用；不要借用 api 管理员充当②。
-6. 回填本机执行日期、环境、计数与失败原因，禁止回填录音、GPS、转写或凭据。停止临时项目；清理按①指南第6节人工核对专属项目及三套卷，真实数据与身份按私密数据管理。以上 Compose 步骤尚未执行；7.3 用的是测试夹具，不是这套步骤。
+6. 回填本机执行日期、环境、计数与失败原因，禁止回填录音、GPS、转写或凭据。停止临时项目；清理按①指南第6节人工核对专属项目及三套卷，真实数据与身份按私密数据管理。7.3 用的是测试夹具，不是上述 Compose 步骤的执行记录。
 
 ### 7.3 真实旧 Ear → 测试夹具临时①（2026-11-11 本机结果）
 
@@ -225,17 +228,7 @@ uv run pytest services/adapters/tests/test_batch_size.py -s
 
 ### 7.4 独立识别进程的历史录音回放（2026-11-14）
 
-[启动和回放命令](../README.md#独立运行旧-ear-识别后端)。旧 Ear 源码锁定在 `7b21bb81`，在仓库外的独立 checkout 和虚拟环境运行 `ear.standalone:app`。对识别进程应用 macOS 进程级规则 `(version 1)(allow default)(deny network-outbound (remote tcp "localhost:31415"))`，实测同规则访问 Manager 得到 `Operation not permitted`。新数据库在启动时有零条 capture。语音依赖实际 MOSS HTTP 服务，声纹和环境声分别在 Mac 加载 ECAPA、PANNs 本地模型。模型服务设置使用手动控制和旧实现的 `process_manager=systemd_user`，后者选用支持持久 job ID 和重启恢复的 HTTP 客户端；手动控制下没有 SSH 动作。本阶段没有运行下游场景 LLM 或人物归属。
-
-回放单个已封口的历史 iPhone 分段，先发 Context，再发约 30 分钟的 AAC。旧 Ear 接受音频后，接收端自动重试 Context。两个附件的 SHA-256 和原件逐一匹配；Context 一共尝试两次、音频一次，生成两条受理回执并关联同一 capture。两个附件通过 HTTP 再次上传，回执仍为两条，capture 和 pipeline run 均仍为一条。隔离进程曾在排查模型代理之后重启；原队列自动恢复。旧客户端经 Mac 用户代理访问模型健康接口得到 502，直连同一地址返回 200。手机现用接收端、Manager 和原旧 Ear 继续运行，测试在独立目录内完成。
-
-该次 run 在 05:05:45 JST 建立，05:10:38 成功，处理耗时 292.9 秒，包含一次服务重启。25 个 pipeline task 均成功，Evidence 报告九项 availability 全部 available，`analyzable=true`。最终能读取 7 个音频块、30 条转写、6 条说话人解析、157 个环境声事件、1 个设备状态传感观测、1 个手机状态快照和 1 个上下文事件。原 Context 共 357 行：初始快照的经纬度和定位时间均为 JSON null，随后有 354 个运动状态 delta、1 个充电状态 delta 以及末尾汇总。Evidence 唯一传感观测为 device_context，location=null。该计时从回放段进入处理起算，不包含真机 30 分钟封口时间和蜂窝传输。
-
-
-② 通过常驻命令导入后，从独立①实际读回 201 条：audio_ref 1、transcript_segment 30、local_speaker 6、voiceprint 5、ambient_sound 157、phone_info 2、gps_point 0。跨进程重扫没有新增。随后在隔离接收端给同一段单独上传一个带合成坐标的 Context 修订。②只新增 1 个 gps_point，其他六种计数保持原值；再次启动②重扫新增 0 条。再上传第二个不同时间的合成点，已运行的②根据收件回执在下一轮自动新增该点，无须重启。两个合成坐标仅用于迟到验证。
-
-本轮拆分新增 `deploy/adapter.py`，按私有 JSON 环境映射启动既有 CLI。`read_transcripts.py` 返回稳定记录与引用 ID；配置和兼容识别路径限制见[部署说明](../../../deploy/launchagents/README.md)。
-
+[启动和回放命令](../README.md#独立运行旧-ear-识别后端)。历史验证锁定外部旧 Ear `7b21bb81`，在独立运行目录用真实 MOSS、ECAPA、PANNs 回放 1 段约 30 分钟的录音。先传 Context 后传音频，接收端成功重试 Context，两份附件的重复上传没有增加 capture 或 pipeline run。通过常驻②从独立①读回 201 条，GPS 为 0（原始 Context 的位置字段为 null）。重扫无新增；另用合成坐标验证迟到 Context 在重启扫描及常驻下一轮各只追加新点，不重写转写等既有记录。这里只证明当次隔离回放；不包含真机录制封口、蜂窝传输、人物匹配或下游 LLM，也不证明任一部署仍在运行。
 
 ## 8. GPS 逆地理编码实现
 

@@ -2,16 +2,16 @@
 audience: human
 doc-type: proposal
 status: accepted
-based-on: 已采纳的设计 v1.2 §3.5、§8.2，插件 MVP §5、§7，决策 C01、C11、C12、C20；origin/dev 6cea0b7 的实际代码与契约（证据见 services/storage/ai-docs/implementation-plan.md）；采纳依据：项目负责人（用户）明确表示“采用推荐方案，允许在功能分支持续实现并分批提交、推送和提 PR；I 审核由我负责，合并前再审核”
+based-on: 已采纳的设计 v1.2 §3.5、§8.2，插件 MVP §5、§7，决策 C01、C11、C12、C20；origin/dev 6cea0b7 的实际代码与契约（历史实现前证据见正文第 1 节）；采纳依据：项目负责人（用户）明确表示“采用推荐方案，允许在功能分支持续实现并分批提交、推送和提 PR；I 审核由我负责，合并前再审核”
 ---
 
 # 提案：① P0 首批契约选择（字段依赖、登记表能力、批末检查）
 
-> **状态：accepted（推荐方案已采纳）；P0b 已在功能分支实现并测试，尚未经合并前审核。** 待审的是 P0b 的代码，不是推荐方案本身（推荐方案已采纳）；第 1 节描述的是实现前基线（origin/dev 6cea0b7）的现状，不是当前分支的行为。采纳依据是项目负责人（用户）明确表示：采用推荐方案，允许在功能分支持续实现并分批提交、推送和提 PR；I 审核由负责人负责，合并前再审核。这是对本文推荐选择的采纳和对功能分支实现的授权，**不是合并前的人工审查已经完成**：本文没有 `reviewed-by` / `reviewed-at`，AI 不代填，合并前审核由负责人兼 I 在 PR 中完成（见第 4 节）；CI 通过不等于审核通过。涉及③④的候选类型是否启用强制，仍按类型取得其实际输入并通知，见 2.9、2.11。目标行为已由[设计 §3.5](../design/design-v1.2.md#35-字段级依赖与强制登记mvp)和[决策索引](../decisions/mvp-confirmed-decisions.md)确定，本文只讨论接口形式、兼容方式和错误语义。第 2 节中的“推荐”即已采纳的选择，备选项只保留为理由和代价的记录；原先标为“暂拟”的名称和内部 API（如 `DependencyInput`、空集读取方式、能力项名称）属于合理的工程决定，由实现者定名，无需再等待确认，PR 中说明最终名称即可。`fields`、`requires_dependencies`、`rule_selection` 是已讨论过的术语。本文不冻结服务 HTTP 协议、API、凭据或数据库版本。
+> **状态：accepted（推荐方案已采纳）。** 第 1 节描述的是实现前基线 `6cea0b7`，实际用法见[存储接口指南](../../services/storage/ai-docs/interface.md)。采纳依据是项目负责人（用户）明确表示：采用推荐方案，允许在功能分支持续实现并分批提交、推送和提 PR；I 审核由负责人负责，合并前再审核。这是对本文推荐选择的采纳和对功能分支实现的授权，**不是合并前的人工审查已经完成**：本文没有 `reviewed-by` / `reviewed-at`，AI 不代填，合并前审核由负责人兼 I 在 PR 中完成（见第 4 节）；CI 通过不等于审核通过。涉及③④的候选类型是否启用强制，仍按类型取得其实际输入并通知，见 2.9、2.11。目标行为已由[设计 §3.5](../design/design-v1.2.md#35-字段级依赖与强制登记mvp)和[决策索引](../decisions/mvp-confirmed-decisions.md)确定，本文只讨论接口形式、兼容方式和错误语义。第 2 节中的“推荐”即已采纳的选择，备选项只保留为理由和代价的记录；原先标为“暂拟”的名称和内部 API（如 `DependencyInput`、空集读取方式、能力项名称）属于合理的工程决定，由实现者定名，无需再等待确认，PR 中说明最终名称即可。`fields`、`requires_dependencies`、`rule_selection` 是已讨论过的术语。本文不冻结服务 HTTP 协议、API、凭据或数据库版本。
 
 ## 1. 现状要点
 
-代码证据和定位见[①实施准备](../../services/storage/ai-docs/implementation-plan.md#2-当前能力与证据)。和本文相关的有：
+代码证据和定位见[①实施准备（历史）](https://github.com/Echo-As-Record/Echo-As-Record/blob/2c4d5b304eebb1309b444cb0ab282c936db604f2/services/storage/ai-docs/implementation-plan.md#2-当前能力与证据)。和本文相关的有：
 
 - `VersionRef`、`DependencyRecord` 接受未知字段，但内存实现登记时只保留 `data_type/id/version`，`fields` 被静默丢弃。
 - `RegisterDependencies` 要求被依赖方在**该操作执行时**是当前版本且未终止，否则返回冲突 `stale_dependency`；对整批执行完后的最终状态不再检查。

@@ -13,7 +13,7 @@ reviewed-at: 2026-10-30
 ## 开始工作前
 
 1. 阅读 `README.md`、`docs/README.md`，了解分类和决策状态。
-2. 阅读 `docs/decisions/mvp-confirmed-decisions.md` 和 `ai-docs/plans/mvp-implementation.md`，区分已采纳目标与尚未同步的契约/实现。完整阅读相关已采纳设计；默认入口是 `docs/design/design-v1.2.md`、`docs/design/signals-supplement.md`，按任务查阅工作分解。
+2. 阅读 `docs/decisions/mvp-confirmed-decisions.md` 和 [当前实现与设计差距](ai-docs/status.md)，区分已采纳目标与尚未同步的契约/实现。验收口径见[验证指南](ai-docs/verification.md)。完整阅读相关已采纳设计；默认入口是 `docs/design/design-v1.2.md`、`docs/design/signals-supplement.md`，按任务查阅工作分解。
 3. 阅读所改模块的 `services/<模块>/README.md`（若存在），再按需加载该模块的 `ai-docs/`、契约和代码。模块入口不存在时报告缺口，不猜测路径或职责。
 4. 核对任务指定分支、工作区状态；读取提案时先看 `status`，不要把“合入 dev”当成“已采纳”。
 

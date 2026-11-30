@@ -9,19 +9,14 @@ based-on: 设计 v1.2、信号补充、插件 MVP、确认索引；integration/m
 
 # 提案：⑥ 的只读优先 MCP 接口
 
-> **Proposed，尚未采纳、未实现、未启用。** 本文不是 PR #23 的合并批准，也不新增身份、授权或公共契约。现有单写者、反馈、用户确认保护和外部未知结果语义仍以[设计 v1.2](../design/design-v1.2.md)、[信号](../design/signals-supplement.md)、[插件 MVP](../design/plugins-mvp.md)及[确认索引](../decisions/mvp-confirmed-decisions.md)为准。工程交接、分工和验证门槛见[实施计划](../../ai-docs/plans/real-sample-web-mcp.md)。
+> **Proposed：本提案中的只读工具集和权限边界尚未采纳。** 它不改变已有接口，也不授权部署、连接主机或外发数据。现行行为以[主设计](../design/design-v1.2.md)、[模块间信号](../design/signals-supplement.md)与[插件 MVP](../design/plugins-mvp.md)为准。
 
 ## 1. 目标与本轮事实
 
-目标是让获准的 MCP 主机查询 Ear 中**已有**的证据和结果，复用⑥读取边界，而不是构建第二个存储入口或默认开放纠正。Web 与 MCP 使用同一套⑥只读投影，但 Web 本地查看授权不等于把内容交给模型主机的授权。
+目标是让获准的 MCP 主机查询 Ear 中**已有**的证据和结果，复用⑥读取边界，而不是构建第二个存储入口或默认开放纠正。Web 本地查看的授权不等于可以把内容交给模型主机。
 
-2026-11-18 本轮只读核对得到（与早先 PR 审查分开）：
-
-- 当前 HEAD 为 `84d2d0fa1291b3b454a3ad6e9786826c41e6373c`，本地 `origin/dev` 为 `ba36543dfb7c24551b6c591c9acc6287be0871db` 且是 HEAD 的祖先；已包含 PR #20 手机录音接收及此前 GPS 合并。早先 `697de3b` 正在合并 `7f98132`、尚未包含 ba36543 的描述已过时；本轮evidence/Web/runtime后续已提交推送为85c8e5b，验收记录见工程交接。
-- 当前⑥已接 `GET /v1/evidence/search`，参数为 `start`、`end`、`q`、`limit`、`cursor`；`/workspace/` 已挂载 flat 三文件只读 viewer。**`/v1/evidence` 与 `/v1/persons` 不是当前路由**；人物现经 `/v1/records/person` 读取，没有专用服务端精确姓名查询。后续已完成3段真实录音的导入/归属/真实Chromium无mock验证，但不是LLM提取或MCP启用。
-- **MCP 仍仅 proposed；本候选没有安装/接线 MCP 代码或默认启用客户端配置。** Web/API 已存在不构成 MCP 的采纳、实现、协议兼容或安全审查关闭证明。
-- 历史 PR #23（`api/mcp`，head `a7baf9eb7713e8eacf595386b8088bb28df8ea64`）包含 `evidence.py`、`mcp.py`、stdio 测试、客户端配置与依赖变更；当时 `gh` 观察为 OPEN、非 draft、check SUCCESS、CONFLICTING / DIRTY。本轮不刷新该 PR 的远端状态，也不把旧成功 CI 当本候选结果。原 PR 工具含 `find_evidence`、`find_person`、`new_request_id`、`correct_attribution`、`feedback_status`；“用户已确认”的工具描述不构成可信确认。
-- 当前 `evidence.py` 是主 agent 整合的有界 live 实现，不是原 PR 全库 snapshot handler。真实空库浏览、GPS/profile 修复、默认全套、UI 两项 P2 修复与最终 API 重部署的各自证据/限制统一见[工程交接](../../ai-docs/plans/real-sample-web-mcp.md)。后续依用户明确授权，用具有额外写能力的专用测试身份仅执行固定范围GET，完成3段真实导入；身份现已撤销。未修改源代码/重启，不借管理员，不调用真实模型、geocoder或外部动作；这个临时测试例外不自动放宽未来MCP权限设计。
+- `dev` 已有 [stdio MCP 入口](../../services/api/README.md#mcpcodex-与-claude-code)，包括证据、人物、反馈状态查询和归属纠正。它和本提案不是同一实现，不能把已有工具称为只读，也不能据代码推断任何实例已启用。
+- 既有工具调用 `GET /v1/evidence` 和 `GET /v1/persons`；本提案建议的只读投影、工具组和权限要求仍须单独评审。历史审查与隔离小样本记录见[固定提交](https://github.com/Echo-As-Record/Echo-As-Record/blob/2c4d5b304eebb1309b444cb0ab282c936db604f2/ai-docs/plans/real-sample-web-mcp.md)，不代表本提案已验收。
 
 ## 2. 边界和架构
 
@@ -48,8 +43,8 @@ based-on: 设计 v1.2、信号补充、插件 MVP、确认索引；integration/m
 
 | 阶段 / 工具 | 对应⑥读取 | 输入与结果最小化 |
 |---|---|---|
-| 首期 `find_evidence` | 现有 `GET /v1/evidence/search`（工具 phrase 映射 HTTP `q`）；MCP 适配仍未实现 | 显式 UTC `Z` 半开非空时间窗、非空字面 phrase、limit、opaque cursor；返回转写摘录、id/版本、时间、获权归属及可用性，不返回原音频 |
-| 首期 `find_person` | 当前只有 `GET /v1/records/person`；原 PR `/v1/persons` 未接入，专用精确姓名查询待设计/实现 | 拟支持精确姓名、limit/cursor；最多一页 id/name/version/status；不得把现有 records 的本页筛选冒充完整精确姓名检索；同名人保持歧义，不自动选中或纠正 |
+| 首期 `find_evidence` | 拟复用 `GET /v1/evidence/search`（工具 phrase 映射 HTTP `q`）；区别于既有 MCP 走 `/v1/evidence` | 显式 UTC `Z` 半开非空时间窗、非空字面 phrase、limit、opaque cursor；返回转写摘录、id/版本、时间、获权归属及可用性，不返回原音频 |
+| 首期 `find_person` | 可参考当前 `GET /v1/persons`；是否复用及怎样限制投影、分页和权限仍待评审 | 拟支持精确姓名、limit/cursor；最多一页 id/name/version/status；不得把现有 records 的本页筛选冒充完整精确姓名检索；同名人保持歧义，不自动选中或纠正 |
 | 首期 `feedback_status` | 现有 `GET /v1/feedback/{id}/status` | 仅查询已知反馈 UUIDv7；区分 accepted/pending、所有方完成/拒绝及不可用，不能用消费标记当成功 |
 | 后续只读扩展 `get_record` | 现有 `GET /v1/records/{type}/{id}` | 核心业务类型固定白名单、已知 UUIDv7、可选正整数 version；类型特定投影，不透传任意 payload、system_record、凭据或插件目录 |
 | 后续只读扩展 `list_timeline` | 现有 `GET /v1/timeline` | 显式有界时间范围与一页摘要；再按已知 id 读取，不递归自动展开全部产物/历史 |
@@ -106,7 +101,7 @@ PR 锁定 `mcp==1.30.0`；独立审查记录其最高协议为 `2025-11-25`，�
 
 ## 9. 审查缺口、复用决定与采纳门槛
 
-以下是原 PR MCP 审查，不是后续 flat Web 两项 P2 复审；后者的修复验证单独记在工程交接，不能据此关闭 MCP 启用门槛。独立审查文件为仓库外 `/tmp/ear-mcp-review-20261118.json`（本任务只摘取结论，不复制个人数据/凭据）。以下均是**未关闭**项，不能把“设计有对策”当源码已修复；原审查的受限合成探针不是完整 SDK/浏览器/真实服务验收。
+以下是原 PR MCP 审查，不是后续 flat Web 两项 P2 复审；后者的修复验证见上方固定提交中的交接记录，不能据此关闭 MCP 启用门槛。独立审查文件为仓库外 `/tmp/ear-mcp-review-20261118.json`（本任务只摘取结论，不复制个人数据/凭据）。以下均是**未关闭**项，不能把“设计有对策”当源码已修复；原审查的受限合成探针不是完整 SDK/浏览器/真实服务验收。
 
 | 编号 / 优先级 | 审查发现 | 本提案的安全复用决定 |
 |---|---|---|

@@ -9,17 +9,15 @@ reviewed-at: 2026-10-30
 
 面向个人部署的活动建模服务：收集录音、GPS、手机信息等个人数据，把每一天整理成一连串活动，并按用户的自然语言规则输出笔记、待办、日历和提醒事项。用户纠正一处错误后，受影响的结果自动修正。
 
-本文件是仓库的总规范，人和 AI 都要遵守。人类维护者读完本文件和下面三份设计文档，就可以开始工作。
+本文件是人和 AI 共同遵守的仓库总规范。第一次接触 Ear，从[文档导航](docs/README.md)选择阅读路径。
 
 ## 1. 先读这些
 
-- [设计文档 v1.2](docs/design/design-v1.2.md)、[数据流与模块分类](docs/design/channel-extensions.md)、[统一术语](docs/glossary.md#采集到应用)
-- [模块间信号（补充章节）](docs/design/signals-supplement.md)
-- [MVP 工作分解 v1.2](docs/design/work-breakdown-v1.2.md)
-- [动态插件 MVP](docs/design/plugins-mvp.md)、[已确认决策索引](docs/decisions/mvp-confirmed-decisions.md)
-- 所负责模块的 `services/<模块>/README.md`
+- [数据流与模块分类](docs/design/channel-extensions.md)：先弄清源材料、时序记录、活动和应用的关系。
+- [系统设计 v1.2](docs/design/design-v1.2.md)：看当前采纳的产品规则。
+- [当前实现](ai-docs/status.md)和[模块入口](docs/README.md#按模块阅读)：看代码已覆盖什么、还有哪些差距。
 
-[AGENTS.md](AGENTS.md) 是写给 AI 编程工具的入口，只在本文件之上补充对 AI 的额外限制，人不必阅读。
+[AGENTS.md](AGENTS.md) 另列 AI 编程工具的额外约束，不重复仓库总规则。
 
 ## 2. 目录
 
@@ -28,7 +26,7 @@ reviewed-at: 2026-10-30
 | `docs/` | 面向人的功能、核心逻辑、验收、提案与架构决策；入口见 [docs/README.md](docs/README.md) |
 | `ai-docs/` | 面向 AI 开发的代码导航、实现细节、测试与排障；入口见 [ai-docs/README.md](ai-docs/README.md) |
 | `contracts/` | 模块间约定的 JSON Schema 与示例 |
-| `services/` | ①～⑦ 各模块：`storage`、`adapters`、`attribution`、`extraction`、`dependency`、`api`、`llm_gateway`；另有手机上传接收服务 `ingest` |
+| `services/` | ①～⑦ 各模块：`storage`、`adapters`、`attribution`、`extraction`、`dependency`、`api`、`llm_gateway`；另有手机上传接收服务 `ingest` 和实验性人物记忆 `habit` |
 | `libs/` | 共享库（SDK 等） |
 | `fixtures/` | 合成的假数据 |
 | `tests/` | 仓库级测试；`tests/e2e/` 为端到端 8 步流程 |
@@ -96,7 +94,7 @@ Codex 和 Claude Code 可通过项目级 MCP 工具 `ear` 查询转写和提交�
 - 产物为纯Markdown，字段级依赖区分名字与参考变化；活动划分及名称描述仅用原始数据。规则编辑不主动扫历史，历史因其他变化重判时用当前规则。
 - 插件权限按类型显式批准，订阅不超过读取范围；历史补处理、撤权/停用、外部结果未知均按设计明确处理，不静默冒充成功。
 
-以上是已采纳目标；当前代码/契约的差距见[实施计划](ai-docs/plans/mvp-implementation.md)，不能以设计更新宣称实现完成。
+以上是已采纳目标；当前代码/契约的差距见[当前实现与设计差距](ai-docs/status.md)，不能以设计更新宣称实现完成。
 
 ## 7. 公共约定（细节以 `contracts/` 和术语表为准）
 
