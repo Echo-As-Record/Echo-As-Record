@@ -68,8 +68,9 @@ class SyntheticModel:
 def test_fourth_source_joins_processing_and_channel_settings_stay_independent(
     pg_dsn, tmp_path, monkeypatch
 ):
-    from ear_adapter.channel_evidence.config import PREFIX
     from ear_api.module_settings import ModuleSettingsChange, ModuleSettingsStore
+
+    from tools.channel_evidence.config import PREFIX
 
     tool = Path(__file__).resolve().parents[4] / "tools" / "ear_channel.py"
     spec = spec_from_file_location("ear_channel_cli", tool)

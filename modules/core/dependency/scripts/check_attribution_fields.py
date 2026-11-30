@@ -7,7 +7,7 @@
 信号（任一出现即视为“③有进展，需要人工或 Codex 核对”）：
   registry_comment   origin/dev 登记表 $comment 不再写“待 ③ 负责人确认”
   attribution_schema contracts/ 下出现归属 payload 的 JSON Schema
-  attribution_on_dev ③的代码（modules/preprocessing/attribution/src/）合入 origin/dev
+  attribution_on_dev ③的代码（libs/ear_attribution/src/）合入 origin/dev
   p1_resolved        ③开发文档的 P1 行不再标“待确认”（查 origin/dev 和③分支）
 
 退出码：0 = 有信号；1 = 仍在等待；2 = 检查本身出错（如 git 失败）。
@@ -28,7 +28,7 @@ DEV = f"{REMOTE}/dev"
 ATTRIBUTION_BRANCH = f"{REMOTE}/attribution/initial-implementation"
 REGISTRY = "contracts/registry/data-types.json"
 PENDING_MARK = "待 ③ 负责人确认"
-DEV_DOC = "modules/preprocessing/attribution/ai-docs/development.md"
+DEV_DOC = "libs/ear_attribution/ai-docs/implementation.md"
 
 
 class GitError(RuntimeError):
@@ -83,7 +83,13 @@ def check(cwd: Path) -> dict:
         signals["attribution_schema"] = ", ".join(schemas)
 
     src = git(
-        "ls-tree", "-r", "--name-only", DEV, "modules/preprocessing/attribution/src/", cwd=cwd
+        "ls-tree",
+        "-r",
+        "--name-only",
+        DEV,
+        "libs/ear_attribution/src/",
+        "services/attribution/src/",
+        cwd=cwd,
     )
     if src.strip():
         signals["attribution_on_dev"] = f"{len(src.splitlines())} 个文件"

@@ -28,7 +28,7 @@ based-on: 重构基线 10f8d0d 的 ear_ingest、预处理 RecordingIntake 及接
 - 重传查找只扫描当前设备下 `group_id` 匹配的会话目录。POSIX 文件锁在 worker thread 内执行，不阻塞 ASGI 事件循环；跨进程共用同一实例锁，不同设备可并发。上传请求取消时仍等复制线程结束，避免表单退出提前关文件。
 - 配置了定向投递时，`publications` 先保存发布计划（两次 rename 和旧路径清理）。完成发布后，同一 SQLite 事务登记 job 并移除计划。启动只修复未完成计划，不遍历旧 inbox 导入历史；纯落盘模式靠同条重传清理中断的替换。
 - `jobs` 为每条 record 保留最新 revision，与附件字节、record 内容和目标路径绑定。发送进程由 flock 选出，回包须与 revision 匹配；每次 accepted 追加 `receipts`，按 `seq` 读取可定位 capture。ASR 和预处理各自报告完成。SQL、重试和暂停条件见[旧 Ear 通知与兼容差异](../README.md#旧-ear-通知与兼容差异)。
-- 原生模式将数据交给预处理的共享队列或归档，并返回其持久回执。数据和时序规则见[预处理接收实现](../../../preprocessing/adapters/ai-docs/recording-intake.md)。
+- 原生模式将数据交给预处理的共享队列或归档，并返回其持久回执。数据和时序规则见[预处理接收实现](../../../preprocessing/recording/ai-docs/recording-intake.md)。
 
 ## 只读证据
 

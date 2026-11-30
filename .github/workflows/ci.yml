@@ -28,7 +28,7 @@ jobs:
         run: node --test modules/core/api/tests/ui/core.test.js modules/core/api/tests/ui/page.test.js modules/core/api/tests/ui/results.test.js modules/core/api/tests/ui/workspace-flat.test.js
 
       - name: LibreChat exporter tests
-        run: node --test tools/tests/librechat_export.test.mjs
+        run: node --test modules/collection/librechat/tests/librechat_export.test.mjs
 
       - name: Install
         run: uv sync --locked

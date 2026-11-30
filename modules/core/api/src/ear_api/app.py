@@ -17,6 +17,7 @@ from ear_contracts.location_upload import LocationUpload
 from ear_contracts.optional_sources import CHAT_TYPES
 from ear_contracts.source_evidence import SOURCE_EVIDENCE
 from ear_extraction.domain import Interval
+from ear_sequential_records import source_timeline
 from ear_storage.management_input import ManagementInput
 from ear_storage.week_coverage import SLOT_SECONDS, parse_days
 from ear_storage_client import Query, TimeRange
@@ -29,7 +30,7 @@ from starlette.routing import Route, Router
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
-from ear_api import evidence, source_timeline, transcript_search
+from ear_api import evidence, transcript_search
 from ear_api.boundary import RECORDING_UPLOADS, Boundary, failure, response
 from ear_api.business import (
     BUSINESS_TYPES,
@@ -245,17 +246,23 @@ def create_app(
 
     app.add_middleware(Boundary, settings=settings)
     static_dir = settings.static_dir
-    # The directory projection and asset routes use the same startup snapshot.
+    # The Web asset routes and Module Center use the same validated startup snapshot.
     catalog = (
         discover_installed_modules()
         if static_dir is not None or settings.module_center_directory is not None
         else {}
     )
-    center = (
-        ModuleCenter(settings.module_center_directory, catalog=catalog)
-        if settings.module_center_directory is not None
-        else None
-    )
+    center = None
+    if settings.module_center_directory is not None:
+        # Collection bundles provide business views only, not management rows.
+        center = ModuleCenter(
+            settings.module_center_directory,
+            catalog={
+                module_id: installed
+                for module_id, installed in catalog.items()
+                if installed.manifest.metadata.category in {"application", "preprocessing"}
+            },
+        )
 
     location = (
         LocationConnection(settings, remote)

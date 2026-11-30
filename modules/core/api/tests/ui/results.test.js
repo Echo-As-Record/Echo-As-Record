@@ -8,8 +8,8 @@ const shared = require('../../src/ear_api/static/web-reader.js');
 const activity = require('../../../../applications/activity_notes/web/activity-notes.js');
 const streams = require('../../../../applications/sequential_records/web/sequential-records.js');
 const modules = require('../../src/ear_api/static/results-modules.js');
-const recording = require('../../../../preprocessing/recording_upload/web/recording.js');
-const location = require('../../../../preprocessing/location_upload/web/location-view.js');
+const recording = require('../../../../preprocessing/recording/web/recording.js');
+const location = require('../../../../preprocessing/location/web/location-view.js');
 const { scopedRequest } = require('../../src/ear_api/static/module-ui.js');
 const { core } = require('../../src/ear_api/static/workspace.js');
 const shell = fs.readFileSync(path.join(__dirname,'../../src/ear_api/static/results.html'),'utf8');
@@ -293,9 +293,9 @@ function resultsHarness(rows, handlers, query = '', hasCenter = true) {
 const asset = (id,name) => `/results/module-assets/${id}/${name}`;
 const pass = {mount() {}};
 
-test('Results lazily loads a third installed view, in manifest order, and reuses its bundle', async () => {
+test('Results lazily loads an installed collection view, in manifest order, and reuses its bundle', async () => {
   const id = 'third_module', key = 'third-view', names = ['third.css','helper.js','third.js'];
-  const third = manifest(id,key,names,'<Third view>');
+  const third = {...manifest(id,key,names,'<Third view>'),category:'collection'};
   third.frontend.path = '//outside.invalid/i.js'; third.frontend.icon = '<img src="/not-an-icon">';
   const paths = names.map(name => asset(id,name));
   const calls = [];

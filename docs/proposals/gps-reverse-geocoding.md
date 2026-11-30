@@ -4,7 +4,7 @@ doc-type: proposal
 status: accepted
 generated-by: Claude (AI)，应 YijieYing 要求
 generated-at: 2026-11-13
-based-on: docs/design/design-v1.2.md 3.4、6、7.1 节；docs/decisions/mvp-confirmed-decisions.md C07；contracts/registry/data-types.json；modules/preprocessing/adapters/ai-docs/payloads.md；modules/extraction/activity/src/ear_extraction/segmentation.py（c5c31f8）
+based-on: docs/design/design-v1.2.md 3.4、6、7.1 节；docs/decisions/mvp-confirmed-decisions.md C07；contracts/registry/data-types.json；modules/preprocessing/recording/ai-docs/payloads.md；modules/extraction/activity/src/ear_extraction/segmentation.py（c5c31f8）
 ---
 
 # 提案：GPS 逆地理编码（`gps_geocode`）

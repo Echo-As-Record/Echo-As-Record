@@ -10,16 +10,20 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from ear_adapter.channel_evidence import (
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from ear_api.module_settings import ModuleSettingsStore
+from ear_api.upstream import GatewayError
+
+from tools.channel_evidence import (
     ChannelConfig,
     ChannelError,
     manifest,
     module_setting_declarations,
     run_file,
 )
-from ear_adapter.channel_evidence.config import PREFIX
-from ear_api.module_settings import ModuleSettingsStore
-from ear_api.upstream import GatewayError
+from tools.channel_evidence.config import PREFIX
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -85,7 +85,10 @@ def test_packaged_frontends_preserve_existing_links_and_own_their_assets():
     with pytest.raises(ValidationError):
         ModuleFrontend(label="Example", path="/results/", assets=("view.js",))
     catalog = discover_installed_modules()
+    assert {"recording", "location"}.isdisjoint(catalog)
     recording = catalog["recording_upload"]
+    assert recording.manifest.metadata.id == "recording_upload"
+    assert recording.directory.parts[-3:] == ("preprocessing", "recording", "web")
     assert recording.manifest.presentation()["frontend"] == {
         "label": "打开录音上传",
         "path": "/recording-upload/",
@@ -95,6 +98,8 @@ def test_packaged_frontends_preserve_existing_links_and_own_their_assets():
     assert recording.asset_file("recording.js") == recording.directory / "recording.js"
     assert recording.asset_file("recording-upload.js") is None
     location = catalog["location_upload"]
+    assert location.manifest.metadata.id == "location_upload"
+    assert location.directory.parts[-3:] == ("preprocessing", "location", "web")
     assert location.manifest.presentation()["frontend"] == {
         "label": "打开位置上传",
         "view_id": "location",
@@ -205,7 +210,18 @@ def test_symlinked_manifests_and_foreign_or_missing_assets_are_rejected(tmp_path
 
 
 @pytest.mark.parametrize("editable", [False, True], ids=["wheel", "editable"])
-def test_module_owned_discovery_is_anchored_and_validated(tmp_path, monkeypatch, editable):
+@pytest.mark.parametrize(
+    "directory, category, module_id",
+    [
+        ("applications/report", "application", "report"),
+        ("collection/device_monitor", "collection", "device_monitor"),
+        ("preprocessing/recording", "preprocessing", "recording_upload"),
+        ("preprocessing/location", "preprocessing", "location_upload"),
+    ],
+)
+def test_module_owned_discovery_is_anchored_and_validated(
+    tmp_path, monkeypatch, editable, directory, category, module_id
+):
     if editable:
         (tmp_path / "pyproject.toml").touch()
         root = tmp_path / "modules/core/api/src/ear_api"
@@ -217,11 +233,12 @@ def test_module_owned_discovery_is_anchored_and_validated(tmp_path, monkeypatch,
     monkeypatch.setattr("ear_api.module_manifests._PACKAGE_DIR", root)
     cwd = tmp_path / "unrelated"
     cwd.mkdir()
-    (cwd / "modules/applications/foreign/web").mkdir(parents=True)
-    (cwd / "modules/applications/foreign/web/manifest.json").write_text("{}")
+    foreign_web = cwd / "modules" / directory / "web"
+    foreign_web.mkdir(parents=True)
+    (foreign_web / "manifest.json").write_text("{}")
     monkeypatch.chdir(cwd)
 
-    web = modules / "applications/report/web"
+    web = modules / directory / "web"
     web.mkdir(parents=True)
     (web.parent / "manifest.json").write_text("{}")
     manifest = web / "manifest.json"
@@ -231,8 +248,8 @@ def test_module_owned_discovery_is_anchored_and_validated(tmp_path, monkeypatch,
                 "metadata": {
                     "name": "Reports",
                     "description": "Example",
-                    "category": "application",
-                    "id": "report",
+                    "category": category,
+                    "id": module_id,
                 },
                 "frontend": {"label": "Reports", "view_id": "report", "assets": ["view.js"]},
             }
@@ -242,21 +259,78 @@ def test_module_owned_discovery_is_anchored_and_validated(tmp_path, monkeypatch,
     asset.write_text("// report")
     (web / "hidden.js").write_text("// undeclared")
     catalog = discover_installed_modules()
-    assert list(catalog) == ["report"]
-    assert catalog["report"].asset_file("view.js") == asset
-    assert catalog["report"].asset_file("hidden.js") is None
+    assert list(catalog) == [module_id]
+    assert catalog[module_id].web_view() == {
+        "id": module_id,
+        "category": category,
+        "frontend": {"label": "Reports", "view_id": "report", "assets": ["view.js"]},
+    }
+    assert catalog[module_id].asset_file("view.js") == asset
+    assert catalog[module_id].asset_file("hidden.js") is None
 
     original = manifest.read_text()
-    manifest.write_text(original.replace('"application"', '"preprocessing"'))
+    wrong_category = "application" if category != "application" else "preprocessing"
+    manifest.write_text(
+        original.replace(f'"category": "{category}"', f'"category": "{wrong_category}"')
+    )
     with pytest.raises(ValueError, match="category does not match"):
         discover_installed_modules()
-    manifest.write_text(original.replace('"id": "report"', '"id": "renamed"'))
+    slug = web.parent.name
+    wrong_id = slug if slug != module_id else "renamed"
+    manifest.write_text(original.replace(f'"id": "{module_id}"', f'"id": "{wrong_id}"'))
     with pytest.raises(ValueError, match="id does not match"):
         discover_installed_modules()
     manifest.write_text(original)
     moved = tmp_path / "outside"
     web.rename(moved)
     web.symlink_to(moved, target_is_directory=True)
-    assert catalog["report"].asset_file("view.js") is None
+    assert catalog[module_id].asset_file("view.js") is None
     with pytest.raises(ValueError, match="unsafe Web module directory"):
         discover_installed_modules()
+
+
+@pytest.mark.parametrize(
+    "extra_frontend",
+    [{"home": True}, {"settings": {"label": "Options", "assets": ["options.js"]}}],
+)
+def test_collection_business_views_cannot_change_home_or_add_settings(extra_frontend):
+    with pytest.raises(ValidationError, match="collection views cannot declare home or settings"):
+        ModuleManifest.model_validate(
+            {
+                "metadata": {
+                    "id": "device_monitor",
+                    "name": "Device Monitor",
+                    "description": "Collection presentation",
+                    "category": "collection",
+                },
+                "frontend": {
+                    "label": "Monitor",
+                    "view_id": "monitor",
+                    "assets": ["monitor.js"],
+                    **extra_frontend,
+                },
+            }
+        )
+
+
+@pytest.mark.parametrize("source", ["librechat", "legacy_ear"])
+def test_collection_and_import_control_can_share_a_source_name(tmp_path, source):
+    root = tmp_path / "ear_api"
+    _install(root, source)
+    web = root / "web_modules" / "collection" / source / "web"
+    web.mkdir(parents=True)
+    (web / "manifest.json").write_text(
+        json.dumps(
+            {
+                "metadata": {
+                    "id": "collect_" + source,
+                    "name": "Source",
+                    "description": "Collection view",
+                    "category": "collection",
+                },
+                "frontend": {"label": "Source", "view_id": "source", "assets": ["view.js"]},
+            }
+        )
+    )
+    (web / "view.js").write_text("// collection source")
+    assert set(discover_installed_modules(root)) == {source, "collect_" + source}

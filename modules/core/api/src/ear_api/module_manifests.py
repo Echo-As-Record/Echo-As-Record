@@ -92,10 +92,15 @@ class ModuleManifest(_ManifestModel):
     frontend: ModuleFrontend | None = None
 
     @model_validator(mode="after")
-    def check_config(self) -> Self:
+    def check_declarations(self) -> Self:
         validate_fields(self.config)
-        if self.frontend and self.frontend.settings is not None and not self.config:
-            raise ValueError("settings adapter requires own config declarations")
+        if self.frontend is not None:
+            if self.metadata.category == "collection" and (
+                self.frontend.home or self.frontend.settings is not None
+            ):
+                raise ValueError("collection views cannot declare home or settings")
+            if self.frontend.settings is not None and not self.config:
+                raise ValueError("settings adapter requires own config declarations")
         return self
 
     def presentation(self) -> dict:

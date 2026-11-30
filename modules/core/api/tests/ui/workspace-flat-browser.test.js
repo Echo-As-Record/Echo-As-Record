@@ -19,12 +19,12 @@ const appViews = appIds.map(id => {
   return {id,category:metadata.category,frontend};
 });
 const activityTab = '[data-module-view="activity-notes"]', streamTab = '[data-module-view="sequential-records"]';
-const recordingWeb = path.join(preprocessing, 'recording_upload/web');
+const recordingWeb = path.join(preprocessing, 'recording/web');
 const legacyRecording = path.resolve(STATIC, '../recording_page');
 const MODULE_ASSETS = new Map([
   ['/results/web-reader.js','web-reader.js'],
   ...[...appIds.map(id => [id, path.join(applications,id,'web')]),
-    ['location_upload', path.join(preprocessing,'location_upload/web')], ['recording_upload', recordingWeb]]
+    ['location_upload', path.join(preprocessing,'location/web')], ['recording_upload', recordingWeb]]
     .flatMap(([id,dir]) => require(path.join(dir,'manifest.json')).frontend.assets.map(name =>
       [`/results/module-assets/${id}/${name}`,path.join(dir,name)])),
   ['/results/module-ui.js','module-ui.js'], ['/results/results-modules.js','results-modules.js'],
@@ -972,7 +972,7 @@ test('bundled browser: explicit GPS preview and confirmation, owner lists, pinne
       ...appViews,
       {id:'location_upload',frontend:{label:'位置上传',view_id:'location',path:'//network.invalid/remote.js',assets:['location-view.css','location-view.js']}},
       {id:'recording_upload',frontend:{label:'录音上传',view_id:'recording',path:'/recording-upload/',assets:['recording-view.css','recording.js','recording-view.js']}},
-      {id:'report_example',frontend:{label:'示例应用',view_id:'report-example',assets:['report.js']}},
+      {id:'report_example',category:'collection',frontend:{label:'示例应用',view_id:'report-example',assets:['report.js']}},
       {id:'other',frontend:{label:'无效示例',view_id:'other',assets:['//network.invalid/other.js']}}
     ]});
     if (authored && req.headers.authorization !== 'Bearer '+token) return send(401,{});

@@ -383,11 +383,12 @@ def test_real_inbox_and_paired_transport_deliver_independently(tmp_path, monkeyp
     import wave
     from io import BytesIO
 
-    from ear_adapter.material_processing import enqueue_audio, publish_gps
+    from ear_adapter.material_processing import enqueue_audio
     from ear_adapter.recording_intake import RecordingIntake
     from ear_contracts import RawRecord
     from ear_materials import Inbox
     from ear_storage_client import MemoryStorage, Query
+    from geo_adapter.material_processing import publish_gps
 
     root = tmp_path / "materials"
     root.mkdir(mode=0o700)

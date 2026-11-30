@@ -4,7 +4,7 @@ doc-type: proposal
 status: proposed
 generated-by: Claude (AI)，应 YijieYing 要求起草
 generated-at: 2026-11-13
-based-on: docs/design/design-v1.2.md 6.1–6.4 节（合并人物列为【以后】）；docs/design/signals-supplement.md 第 3 节反馈表与第 139 行人物清理；docs/design/work-breakdown-v1.2.md 归属节；PR #16（integration/mvp-runnable，79e8dc3，未合入）中 modules/preprocessing/attribution/src/ear_attribution/matching.py 的匹配实现；旧 Ear 声纹调查与修复的汇总数字（PRTS 总控 2026-11-13 转达，报告在仓库外，原始数据不入库）
+based-on: docs/design/design-v1.2.md 6.1–6.4 节（合并人物列为【以后】）；docs/design/signals-supplement.md 第 3 节反馈表与第 139 行人物清理；docs/design/work-breakdown-v1.2.md 归属节；PR #16（integration/mvp-runnable，79e8dc3，未合入）中 libs/ear_attribution/src/ear_attribution/matching.py 的匹配实现；旧 Ear 声纹调查与修复的汇总数字（PRTS 总控 2026-11-13 转达，报告在仓库外，原始数据不入库）
 ---
 
 # 提案：把“合并人物”提前进 MVP

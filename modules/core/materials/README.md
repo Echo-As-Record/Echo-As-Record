@@ -7,6 +7,8 @@ doc-type: reference
 
 服务端基础模块，负责对可信传输层交来的来源、材料元数据和原始字节做持久收件和分派，并提供幂等回执。采集、识别与业务记录写入由各自的所属模块负责。
 
+[`ingest`](../ingest/README.md) 管手机传输和旧协议；服务端采集器也可将材料交给本模块，复用持久收件与分派。
+
 - 职责边界：[渠道扩展设计](../../../docs/design/channel-extensions.md#采集与收件的边界)。
 - 手机直连与中继：[手机协议](../../../docs/modules/phone-client-protocol.md#11-独立源材料上传服务端可选)。
 - 元数据：[JSON Schema](../../../contracts/source-material/source-material-v1.schema.json)。

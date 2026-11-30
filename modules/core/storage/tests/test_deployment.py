@@ -55,7 +55,7 @@ def test_build_policy():
     dockerfile = (ROOT / "deploy/Dockerfile").read_text()
     assert "uv sync --locked --package ear-storage --no-dev --no-editable" in dockerfile
     assert "COPY . " not in dockerfile
-    for module in ("modules/preprocessing/adapters", "modules/extraction/activity"):
+    for module in ("modules/preprocessing/recording", "modules/extraction/activity"):
         assert f"{module}/pyproject.toml" in dockerfile
     ignores = (ROOT / ".dockerignore").read_text().splitlines()
     assert {"**/.env", "**/.env.*", "**/.git", "**/.venv", "fixtures/", "recordings/"} <= set(

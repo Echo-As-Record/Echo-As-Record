@@ -11,11 +11,19 @@ from typing import Literal
 MODULE_ID = r"[a-z][a-z0-9_]{0,54}"
 ASSET_BASENAME = r"[a-z][a-z0-9_-]{0,54}\.(js|css)"
 PACKAGED_WEB = "web_modules"
-WebCategory = Literal["application", "preprocessing"]
+WebCategory = Literal["application", "collection", "preprocessing"]
 _WEB_CATEGORIES: tuple[tuple[str, WebCategory], ...] = (
     ("applications", "application"),
+    ("collection", "collection"),
     ("preprocessing", "preprocessing"),
 )
+# Layout names are not public IDs. Upload routes and policy wiring use the original IDs.
+_FIXED_IDS = {
+    ("collection", "legacy_ear"): "collect_legacy_ear",
+    ("collection", "librechat"): "collect_librechat",
+    ("preprocessing", "recording"): "recording_upload",
+    ("preprocessing", "location"): "location_upload",
+}
 
 
 def regular_file(path: Path) -> bool:
@@ -56,4 +64,5 @@ def web_directories(root: Path) -> Iterator[tuple[Path, str, WebCategory]]:
             if web.is_dir():
                 manifest = web / "manifest.json"
                 if manifest.exists() or manifest.is_symlink():
-                    yield web, module.name, category
+                    module_id = _FIXED_IDS.get((category_dir, module.name), module.name)
+                    yield web, module_id, category

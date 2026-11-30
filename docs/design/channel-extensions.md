@@ -35,6 +35,12 @@ based-on: 负责人确认的模块职责、术语、逐渠道适配、设置入�
 
 聊天、音频和 GPS 各有载荷格式，共用来源、UTC 事件时间（点或区间）、入库时间、来源对象标识、修订与去重约定。`source_evidence` 中 `text` 可作为活动或产物的证据；`context` 仅补充上下文，活动时长按证据计算。保留原证据及修订，提取读取适用的最新修订并引用具体记录。时间相近或内容相似的跨渠道材料保留各自的来源身份。自动回填、重提取及跨渠道冲突选优留待后续设计。
 
+## 源码归属
+
+- 采集：[`collection/librechat`](../../modules/collection/librechat/README.md) 与 [`collection/legacy_ear`](../../modules/collection/legacy_ear/README.md) 各自维护取材和源协议。
+- 预处理：[`recording`](../../modules/preprocessing/recording/README.md) 负责录音和人物归属，也转换旧 Ear 已识别的录音；[`location`](../../modules/preprocessing/location/README.md) 负责 GPS、地点归属和逆地理编码；[`librechat`](../../modules/preprocessing/librechat/README.md) 负责聊天记录转换。录音和位置的上传界面随各自模块维护。两条归属路径通过共用运行库提交同一类归属记录。
+- 采集、预处理和应用可在模块内提供可选的 `web/` 视图。Web 宿主发现受信安装包的视图并负责挂载。
+
 ## 采集与收件的边界
 
 一个采集模块可以声明多种源材料及各自的版本；预处理模块声明接收的类型及版本。手机录音和 GPS 可来自同一次采集，分别交给录音与位置预处理。客户端负责取材，基础设施负责接收客户端上传；服务端主动取材由各自的采集渠道负责。
@@ -48,8 +54,8 @@ based-on: 负责人确认的模块职责、术语、逐渠道适配、设置入�
 ## 当前交付范围
 
 - [核心源材料收件](../../modules/core/materials/README.md)：配对客户端可分别上传录音和 GPS。现有网页及旧手机入口保留；LibreChat 单轮导出与指定旧 Ear 录音可显式使用持久收件，既有默认路径继续可用。iOS 联调待安排。
-- [录音预处理](../../modules/preprocessing/recording_upload/README.md)与[位置预处理](../../modules/preprocessing/location_upload/README.md)：分别处理材料，复用归属实现。
-- [通用渠道证据](../../modules/preprocessing/adapters/ai-docs/channel-evidence.md)与[存储证据入口](../../modules/core/storage/ai-docs/interface.md)：部署管理员显式启用并逐身份授权，接收已标准化的业务证据。
+- [录音预处理](../../modules/preprocessing/recording/README.md)与[位置预处理](../../modules/preprocessing/location/README.md)：分别处理材料，复用归属实现。
+- [通用渠道证据](../../ai-docs/channel-evidence.md)与[存储证据入口](../../modules/core/storage/ai-docs/interface.md)：部署管理员显式启用并逐身份授权，接收已标准化的业务证据。
 - [活动提取](../../modules/extraction/activity/README.md)：仅转写路径与手动通用提取并存，通用证据读取默认关闭。
 
 ## 模块中心
@@ -58,7 +64,7 @@ based-on: 负责人确认的模块职责、术语、逐渠道适配、设置入�
 
 ### 模块清单与安装目录
 
-模块随安装包提供稳定 ID、名称、简介、类别、可选版本、配置项声明及可选的客户端前端入口。管理端与 Web 宿主使用同一个安装目录；模块可针对不同终端提供相应视图。Web 宿主按 API 启动时的安装快照加载可信本地包声明的资源，更新目录后重启 API。
+模块随安装包提供稳定 ID、名称、简介、类别、可选版本、配置项声明及可选的客户端前端入口。管理端与 Web 宿主使用同一个安装目录；模块可针对不同终端提供相应视图。Web 宿主按 API 启动时的安装快照加载采集、预处理和应用模块的可信本地资源，更新目录后重启 API。
 
 宿主接线决定哪些模块可启停。已接通设置视图和授权接口的模块可在界面修改配置。运行接线、前端装包与接口权限分别管理。
 

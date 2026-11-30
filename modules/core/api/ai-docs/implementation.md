@@ -39,8 +39,8 @@ based-on: 重构基线 10f8d0d 的 modules/core/api、Storage SDK、部署接线
 ## 安装目录与收件
 
 - `create_app` 发现一次可信 `manifest.json`，Web 展示、模块资源和 `ModuleCenter` 使用同一目录快照。公开 `/v1/web-views`、`/v1/settings/navigation` 只返回展示信息；资源路由仅加载清单声明的同包 JS/CSS。只有具备运行控制接线的安装项才可启停。`RetiredResultsStatus` 只验证并丢弃旧宿主返回的 `results` 状态。宿主代理及权限见 [宿主代理模板](../../../../deploy/systemd/ear-module-broker.service) 和 [`tools/ear_module_broker.py`](../../../../tools/ear_module_broker.py)。
-- 录音 Web 入口受理上传并查状态，另由预处理识别和入库。身份、同源、策略、上传槽位在读取大请求体前检查，真正提交前还要复核。共享 spool 与兼容通路见[录音收件](../../../preprocessing/adapters/ai-docs/recording-intake.md)和[手机客户端协议](../../../../docs/modules/phone-client-protocol.md)。
-- GPS 的 `LocationConnection` 使用独立凭据访问存储的专用 `/v1/location-intake`。预览只读；确认须带专用同源头，并再次核对准入后才写入。关闭收件阻止新提交，保留回执和归属已有订阅。归属处理边界见[归属的实现](../../../preprocessing/attribution/ai-docs/implementation.md)。
+- 录音 Web 入口受理上传并查状态，另由预处理识别和入库。身份、同源、策略、上传槽位在读取大请求体前检查，真正提交前还要复核。共享 spool 与兼容通路见[录音收件](../../../preprocessing/recording/ai-docs/recording-intake.md)和[手机客户端协议](../../../../docs/modules/phone-client-protocol.md)。
+- GPS 的 `LocationConnection` 使用独立凭据访问存储的专用 `/v1/location-intake`。预览只读；确认须带专用同源头，并再次核对准入后才写入。关闭收件阻止新提交，保留回执和归属已有订阅。归属处理边界见[归属的实现](../../../../libs/ear_attribution/ai-docs/implementation.md)。
 
 ## 外部动作与恢复
 

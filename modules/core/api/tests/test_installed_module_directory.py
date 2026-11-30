@@ -249,6 +249,45 @@ def test_packaged_assets_use_only_the_owning_module_route():
         assert client.get(f"{ASSETS}/recording_upload/recording-upload.js").status_code == 404
 
 
+def test_packaged_collection_view_does_not_change_module_center_or_settings(tmp_path, monkeypatch):
+    root, cfg, _, calls, statuses = _configure(tmp_path, monkeypatch)
+    _install(root, "librechat", "preprocessing")
+    statuses.append(_status("librechat", "preprocessing"))
+    with TestClient(create_app(cfg), base_url=ORIGIN) as client:
+        directory_before = client.get(DIRECTORY).json()
+        navigation_before = client.get("/v1/settings/navigation").json()
+        assert directory_before["modules"][0]["id"] == "librechat"
+
+    module_id = "device_monitor"
+    frontend = {"label": "Monitor", "view_id": "monitor", "assets": ["monitor.js"]}
+    package = _install(root, module_id, "collection", frontend=frontend)
+    web = root / "web_modules/collection" / module_id / "web"
+    web.parent.mkdir(parents=True)
+    package.rename(web)
+    script = 'window.EarWebModules.register("monitor", {mount() {}});'
+    (web / "monitor.js").write_text(script)
+    (web / "undeclared.js").write_text("// not a bundle asset")
+
+    with TestClient(create_app(cfg), base_url=ORIGIN) as client:
+        assert client.get(WEB_VIEWS).json() == {
+            "modules": [{"id": module_id, "category": "collection", "frontend": frontend}]
+        }
+        asset = client.get(f"{ASSETS}/{module_id}/monitor.js")
+        assert asset.status_code == 200 and asset.text == script
+        assert client.get(f"{ASSETS}/{module_id}/undeclared.js").status_code == 404
+        assert client.get(DIRECTORY).json() == directory_before
+        assert client.get("/v1/settings/navigation").json() == navigation_before
+        assert (
+            client.put(
+                f"{DIRECTORY}/{module_id}",
+                headers={"Origin": ORIGIN},
+                json={"enabled": True, "expected_revision": 1},
+            ).status_code
+            == 422
+        )
+        assert calls == [{"op": "list"}, {"op": "list"}]
+
+
 NAVIGATION = "/v1/settings/navigation"
 _CONFIG = {
     "api_key": {

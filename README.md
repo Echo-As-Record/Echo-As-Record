@@ -32,8 +32,8 @@ Ear 是面向个人部署的活动建模系统。它把录音、位置和聊天�
 | 模块类型 | 源码目录 | 职责 |
 |---|---|---|
 | **基础设施** | `modules/core/` | 服务端为各环节提供收件与分派、数据库、事件总线、权限、依赖分析、模型网关和 Web 宿主。 |
-| **采集渠道** | `modules/collection/` | 从设备或外部环境取材，只输出源材料。本目录放服务端采集代码，如 LibreChat 或旧 Ear 拉取；手机、电脑的本地采集代码归各自客户端。客户端负责采集，服务端基础设施统一收件。 |
-| **预处理模块** | `modules/preprocessing/` | 在服务端把源材料变成时序记录。录音预处理包括人物归属，位置预处理包括地点归属；LibreChat 和旧 Ear 则各有自己的转换逻辑。 |
+| **采集渠道** | `modules/collection/` | 从设备或外部环境取材，只输出源材料。本目录下的 [`librechat`](modules/collection/librechat/README.md) 与 [`legacy_ear`](modules/collection/legacy_ear/README.md) 各自负责服务端取材；手机、电脑的本地采集代码归各自客户端。客户端负责采集，服务端基础设施统一收件。 |
+| **预处理模块** | `modules/preprocessing/` | 在服务端把源材料变成时序记录。分为[录音](modules/preprocessing/recording/README.md)（含人物归属和旧 Ear 已识别结果转换）、[位置](modules/preprocessing/location/README.md)（含地点归属）和 [LibreChat](modules/preprocessing/librechat/README.md)。 |
 | **活动提取** | `modules/extraction/` | 在服务端从时序记录中划分活动、选择规则，生成产物和动作建议。这是 Ear 的内置处理模块。 |
 | **应用** | `modules/applications/` | 按权限使用时序记录、活动和产物等数据，为用户提供浏览和后续服务。 |
 

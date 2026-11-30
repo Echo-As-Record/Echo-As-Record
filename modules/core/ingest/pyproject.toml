@@ -3,13 +3,13 @@ name = "ear-ingest"
 version = "0.1.0"
 description = "Phone upload receiver for Ear native intake or the legacy inbox"
 requires-python = ">=3.12"
-dependencies = ["ear-adapter", "ear-contracts", "ear-materials", "cryptography>=45", "segno>=1.6", "fastapi>=0.115", "httpx>=0.28", "python-multipart>=0.0.20", "uvicorn>=0.34"]
+dependencies = ["ear-preprocess-recording", "ear-contracts", "ear-materials", "cryptography>=45", "segno>=1.6", "fastapi>=0.115", "httpx>=0.28", "python-multipart>=0.0.20", "uvicorn>=0.34"]
 
 [project.scripts]
 ear-ingest = "ear_ingest.__main__:main"
 
 [tool.uv.sources]
-ear-adapter = { workspace = true }
+ear-preprocess-recording = { workspace = true }
 ear-contracts = { workspace = true }
 ear-materials = { workspace = true }
 

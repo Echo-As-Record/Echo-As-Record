@@ -32,7 +32,7 @@ based-on: 重构基线 10f8d0d 的 modules/core/api、测试与部署接线；�
 - 新文件持久入队返回 `202` 和 `{id, state, duplicate}`；相同字节、相同开始时间的重复提交返回 `200` 和同一 ID；同字节不同开始时间返回 `409`，不会修改原任务。若没有收到回执，先核对列表或已有编号；必要时用同样的字节和时间取回原回执。
 - `GET /v1/recording-uploads/{id}` 用相同所有者鉴权，返回且仅返回 `{id, state, attempts, error}`。`queued`/`processing`/`committing` 分别表示已排队、处理中和提交中；`succeeded` 是确认入库，`failed` 是失败，`blocked` 把入库结果未知的任务留待部署者核对，保留原任务、暂停重试与重传。录音列表的 `processing` 反映上传策略已启用且工作进程持有实时就绪租约；单项状态查该项回执。`GET /v1/session` 仅在启用时公开 `recording_upload: true`，绑定和 spool 配置保持私有。
 
-源码接口和 worker 的故障恢复边界见[原生录音接入说明](../../preprocessing/adapters/ai-docs/recording-intake.md)。
+源码接口和 worker 的故障恢复边界见[原生录音接入说明](../../preprocessing/recording/ai-docs/recording-intake.md)。
 
 ## 网页大模型设置（显式部署启用）
 
@@ -190,7 +190,9 @@ Ear Web 宿主管理导航、设置、明暗主题、侧栏和主区。位置信
 
 ### 模块目录与设置导航
 
-API 启动时读取可信安装包各自的 `manifest.json`；四个业务视图的源码和清单在应用或预处理模块的 `web/`，发布时装入 API 包的 `web_modules/`。仅提供登记信息的清单仍可位于 `ear_api/installed_modules/<module_id>/`。增删包后重新启动 API 即可刷新目录。`GET /v1/web-views` 仅提供已配置的业务视图元信息。业务入口可声明 `frontend.view_id` 和按加载顺序列出的同包 JS/CSS；唯一声明 `frontend.home: true` 的视图成为默认页，否则显示通用首页。宿主只通过 `/results/module-assets/{module_id}/{filename}` 取得已声明的同包资源。部署时按宿主代码的信任级别审核模块包及其脚本。
+API 启动时读取可信安装包各自的 `manifest.json`；业务视图的源码和清单在 `modules/{applications,preprocessing,collection}/<module>/web/`，发布时按原目录层级装入 API 包的 `web_modules/`。录音与位置的目录分别是 `recording/web/` 和 `location/web/`，清单 ID 与资源 URL 仍使用 `recording_upload` 和 `location_upload`。仅提供登记信息的清单仍可位于 `ear_api/installed_modules/<module_id>/`。增删包后重新启动 API 即可刷新目录。 `collection/legacy_ear` 和 `collection/librechat` 的可选采集视图清单分别使用 `collect_legacy_ear`、`collect_librechat`，与既有导入控制项各用自己的 ID。
+
+`GET /v1/web-views` 仅提供已配置的业务视图元信息。业务入口可声明 `frontend.view_id` 和按加载顺序列出的同包 JS/CSS；唯一声明 `frontend.home: true` 的视图成为默认页，否则显示通用首页。宿主只通过 `/results/module-assets/{module_id}/{filename}` 取得已声明的同包资源。部署时按宿主代码的信任级别审核模块包及其脚本。随服务端安装包提供的 `collection` 视图仅作为可选业务视图，不成为首页，不加入设置或模块管理，也不授予接口权限；不会从客户端插件注册信息或远端读取脚本。
 
 「核心」中的预处理和应用管理共用 `/v1/module-center`，无实际运行控制接线的安装项不显示开关。只有模块同时声明非空 `config` 和有效的同包 `frontend.settings` 资源时才出现其独立设置入口；清单中的字段、默认值及凭据引用不发给浏览器。设置适配器不因此取得配置读写能力，实际配置接口须另行接通并保留自己的权限校验。空设置组不显示。`/modules/` 进入预处理模块管理。
 

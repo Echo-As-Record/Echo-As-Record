@@ -1,7 +1,7 @@
 ---
 audience: human
 doc-type: reference
-based-on: docs/design/design-v1.2.md；modules/preprocessing/attribution 当前实现；本分支源码
+based-on: docs/design/design-v1.2.md；libs/ear_attribution 当前实现；本分支源码
 ---
 
 # 人物记忆扩展

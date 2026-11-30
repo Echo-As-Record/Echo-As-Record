@@ -116,7 +116,7 @@ def test_timeline_chat_default_off_and_dst_window():
     with TestClient(create_app(config)) as client:
         assert client.get("/v1/session").json() == {"test_no_auth": False}
         assert client.get(URL + "&kind=chat_message", headers=headers()).status_code == 404
-    from ear_api.source_timeline import window
+    from ear_sequential_records.source_timeline import window
 
     assert window("2026-11-01T04:00:00Z", "2026-11-02T05:00:00Z").start.hour == 4
     with pytest.raises(ValueError):

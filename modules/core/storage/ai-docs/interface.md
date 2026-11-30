@@ -270,4 +270,4 @@ cause generic row-level dedup aborts a new publication atomically. Exact receipt
 replay uses the same ID and batch and rechecks live authorization and scope.
 Calls outside those two endpoints, including generic `/v1/identity`, are denied
 for this identity. See
-[producer and payload notes](../../../preprocessing/adapters/ai-docs/recording-preprocess.md).
+[producer and payload notes](../../../preprocessing/recording/ai-docs/recording-preprocess.md).

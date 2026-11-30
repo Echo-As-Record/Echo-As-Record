@@ -120,4 +120,4 @@ API用其存储客户端写 `feedback` 原始记录，根源采用该反馈自�
 
 按[已采纳提案](../../../../docs/proposals/gps-reverse-geocoding.md)，`segmentation.raw_inputs()` 在常规归属就绪检查之后，用同一半开范围查 `gps_point` 的 `unreferenced_by=("gps_geocode", "gps_point_id")`；尚无编码记录则抛 `Waiting("geocode_pending")`，沿用既有前置等待／超时通道（run 状态可见 `waiting_attribution`、错误 `attributions_pending`）。`ok`、`no_result`、`failed` 均为编码终态，结果连同坐标进入原始证据；`building_name`、`building_type`、`building_distance_m` 是预处理提供的地理原始证据；地点归属由独立的归属记录及其目标 `place` 提供。该就绪门槛适用于读取 GPS 的普通提取。
 
-仓库 `core_deployment.RAW_TYPES` 已含 `gps_geocode`，`core_identity_policies()` 的 extraction 读范围包含该集合。旧部署或自定义身份仍须通过存储核实实际登记与读权限（保留 `gps_point`、`attribution` 等原有授权）；缺权时读取失败，须由获授权的运维补足权限后再运行。沿用现有订阅与依赖要求。回归入口为 `modules/preprocessing/adapters/tests/test_geo.py::test_extraction_wait_and_evidence`（半开范围、等待及三种终态）。
+仓库 `core_deployment.RAW_TYPES` 已含 `gps_geocode`，`core_identity_policies()` 的 extraction 读范围包含该集合。旧部署或自定义身份仍须通过存储核实实际登记与读权限（保留 `gps_point`、`attribution` 等原有授权）；缺权时读取失败，须由获授权的运维补足权限后再运行。沿用现有订阅与依赖要求。回归入口为 `modules/preprocessing/recording/tests/test_geo.py::test_extraction_wait_and_evidence`（半开范围、等待及三种终态）。
