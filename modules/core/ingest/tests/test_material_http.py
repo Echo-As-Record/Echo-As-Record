@@ -385,6 +385,7 @@ def test_real_inbox_and_paired_transport_deliver_independently(tmp_path, monkeyp
 
     from ear_adapter.material_processing import enqueue_audio, publish_gps
     from ear_adapter.recording_intake import RecordingIntake
+    from ear_contracts import RawRecord
     from ear_materials import Inbox
     from ear_storage_client import MemoryStorage, Query
 
@@ -397,11 +398,12 @@ def test_real_inbox_and_paired_transport_deliver_independently(tmp_path, monkeyp
     conf = tmp_path / "routes.json"
     monkeypatch.setenv("EAR_MATERIAL_ROOT", str(root))
     monkeypatch.setenv("EAR_MATERIAL_POLICY", str(conf))
+    lanes = (("recording_audio", "recording"), ("gps_points", "location"))
     routes = [
         dict(source=f"phone:{DEVICE}", kind=kind, target=target, versions=[1], max_bytes=65536)
-        for kind, target in (("recording_audio", "recording"), ("gps_points", "location"))
+        for kind, target in lanes
     ]
-    targets = [dict(id=r["target"], accepts={r["kind"]: [1]}) for r in routes]
+    targets = [dict(id=target, accepts={kind: [1]}) for kind, target in lanes]
     conf.write_text(json.dumps(dict(routes=routes, targets=targets)))
     conf.chmod(0o600)
     app = create_app(pairing)
@@ -439,6 +441,6 @@ def test_real_inbox_and_paired_transport_deliver_independently(tmp_path, monkeyp
         inbox.deliver_once("recording", lambda job, f: enqueue_audio(recording, job, f))
         == "dispatched"
     )
-    rows = storage.query(Query("gps_point")).items
-    assert len(rows) == 1 and rows[0].source.device == f"phone:{DEVICE}"
+    (point,) = storage.query(Query("gps_point")).items
+    assert isinstance(point, RawRecord) and point.source.device == f"phone:{DEVICE}"
     assert len(recording.recent_receipts()) == 1

@@ -1,0 +1,8 @@
+{
+  "kind": "gps_points",
+  "version": 1,
+  "material_id": "synthetic-gps-01",
+  "captured_at": "2026-01-02T03:04:05Z",
+  "media_type": "application/json",
+  "source": "phone:untrusted"
+}

@@ -9,7 +9,7 @@ doc-type: reference
 
 - 职责边界：[渠道扩展设计](../../../docs/design/channel-extensions.md#采集与收件的边界)。
 - 手机直连与中继：[手机协议](../../../docs/modules/phone-client-protocol.md#11-独立源材料上传服务端可选)。
-- 元数据：[JSON Schema](../../../contracts/source-material/v1.schema.json)。
+- 元数据：[JSON Schema](../../../contracts/source-material/source-material-v1.schema.json)。
 - 部署者的隔离验证和回退边界：[收件配置与验收](ai-docs/operation.md)。
 
 配对手机可分别上传 `recording_audio` 和 `gps_points`；两条路线都可独立收件、分派和重试。`dispatched` 是下游已持久接手，不是识别、归属或提取完成。网页和旧手机上传仍走原有协议。服务端主动采集可显式让 LibreChat 的单轮完整导出、旧 Ear 的选定 Evidence 使用同一个持久收件机制；默认入口不变，不会启动或重放旧任务。

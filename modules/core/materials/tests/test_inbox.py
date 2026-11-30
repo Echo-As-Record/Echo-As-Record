@@ -115,7 +115,11 @@ def test_terminal_invalid_does_not_block_later_material(root):
 
     assert inbox.deliver_once("recording", reject) == "rejected"
     assert inbox.accept(SOURCE, material(), BytesIO(b"bad"), policy()).state == "rejected"
-    assert inbox.deliver_once("recording", lambda _, stream: stream.read() and None) == "dispatched"
+
+    def read_next(_job, stream):
+        assert stream.read() == b"ok"
+
+    assert inbox.deliver_once("recording", read_next) == "dispatched"
 
 
 def test_private_policy_and_declared_destination(root):
@@ -148,7 +152,9 @@ def test_phone_metadata_vectors_match_wire_schema():
     from jsonschema import Draft202012Validator, FormatChecker
 
     repo = Path(__file__).resolve().parents[4]
-    schema = json.loads((repo / "contracts/source-material/v1.schema.json").read_text())
+    schema = json.loads(
+        (repo / "contracts/source-material/source-material-v1.schema.json").read_text()
+    )
     vectors = repo / "modules/core/ingest/tests/vectors/source-materials.json"
     validate = Draft202012Validator(schema, format_checker=FormatChecker())
     for item in json.loads(vectors.read_text()).values():

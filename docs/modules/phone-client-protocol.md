@@ -286,7 +286,7 @@ PY
 本节是新增的并行入口，不替代旧版 multipart `record`，也不要求旧客户端改动。iOS 客户端尚未联调，以下以服务端合成测试为准。
 
 - `POST /api/v1/source-materials`，只接受配对设备凭据。`Authorization: Bearer …` 和 `X-Device-Id` 各一个；共享接收令牌无权调用。服务端从凭据绑定和设备 ID 得到 `phone:<device>`，客户端不能指定来源或目标。
-- 请求正文是原始字节，不使用 multipart；每个头只能出现一次：`Content-Type`、`X-Ear-Material-Kind`、`X-Ear-Material-Version`、`X-Ear-Material-Id`、`X-Ear-Material-Captured-At`。可选 `X-Ear-Material-Ended-At` 和 `X-Ear-Material-Capture-Id`（仅关联）。形式见[材料元数据 Schema](../../contracts/source-material/v1.schema.json)和[固定测试向量](../../modules/core/ingest/tests/vectors/source-materials.json)。提供 `Content-Length` 时必须等于实际字节数。不允许传 `Content-Encoding`。
+- 请求正文是原始字节，不使用 multipart；每个头只能出现一次：`Content-Type`、`X-Ear-Material-Kind`、`X-Ear-Material-Version`、`X-Ear-Material-Id`、`X-Ear-Material-Captured-At`。可选 `X-Ear-Material-Ended-At` 和 `X-Ear-Material-Capture-Id`（仅关联）。形式见[材料元数据 Schema](../../contracts/source-material/source-material-v1.schema.json)和[固定测试向量](../../modules/core/ingest/tests/vectors/source-materials.json)。提供 `Content-Length` 时必须等于实际字节数。不允许传 `Content-Encoding`。
 - `recording_audio` v1：`audio/wav` 或 `audio/mp4`；时间取实际录制开始，结束可选，若提供由原生录音 worker 核对。`gps_points` v1：`application/json`，正文沿用 `{"points":[{"sampled_at":"…","latitude":0,"longitude":0}]}`。1–128 点，最多 64 KiB，首末采样时间是该批时间边界；所有采样时刻相同时省略结束时间。
 - 加密中继仍用已有封包。内层 `method` / `path` 用上述精确值、`device` 与外层一致，材料头按上述名字作为字符串字段放入元数据，后接原始材料字节；最后认证帧验证通过才转交接收。新版直连和中继都不要走旧版 `record` 的 multipart 回执格式。
 - HTTP 200 的 `{"id":"…","state":"accepted","duplicate":false}` 表示服务端已持久收件，不代表转写或归属已完成。用同一材料 ID、同样的元数据与字节重试，返回同一回执及当前交接状态；材料状态也可能为 `dispatched` 或 `rejected`。有效凭据的旧材料重试不受当前路由变更影响；新材料无兼容分派返回 403。不要因另一种材料失败而重发已经确认的材料。
