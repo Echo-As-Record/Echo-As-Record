@@ -4,7 +4,7 @@ doc-type: proposal
 status: proposed
 generated-by: Claude (AI)，应 YijieYing（③④代理负责人）要求起草
 generated-at: 2026-11-25
-based-on: docs/design/design-v1.2.md 3.1、3.2、3.5、7.1、7.2 节；docs/decisions/mvp-confirmed-decisions.md C07；docs/proposals/asr-user-glossary.md（proposed，未采纳）；contracts/registry/data-types.json（origin/dev 5200899，transcript_segment 为②写的 raw_record）；services/extraction 源码（5200899）；PRTS pulse 分诊的纠错做法与统计（仓库外：312 段中 45 段有纠错，共 114 处，经 YijieYing 转达，原文不入库）；YijieYing 2026-11-22、11-25 对③④分工与“④纠错不差于 pulse 前 pulse 不停”的口头决定
+based-on: docs/design/design-v1.2.md 3.1、3.2、3.5、7.1、7.2 节；docs/decisions/mvp-confirmed-decisions.md C07；docs/proposals/asr-user-glossary.md（proposed，未采纳）；contracts/registry/data-types.json（origin/dev 5200899，transcript_segment 为②写的 raw_record）；modules/extraction/activity 源码（5200899）；PRTS pulse 分诊的纠错做法与统计（仓库外：312 段中 45 段有纠错，共 114 处，经 YijieYing 转达，原文不入库）；YijieYing 2026-11-22、11-25 对③④分工与“④纠错不差于 pulse 前 pulse 不停”的口头决定
 ---
 
 # 提案：转写纠错（`transcript_human_correction` / `transcript_agent_correction`）

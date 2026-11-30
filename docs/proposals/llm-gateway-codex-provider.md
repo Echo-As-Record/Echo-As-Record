@@ -4,7 +4,7 @@ doc-type: proposal
 status: proposed
 generated-by: Claude (AI)，应 YijieYing（③④代理负责人）要求起草
 generated-at: 2026-11-25
-based-on: docs/design/design-v1.2.md 第 9 节；services/llm_gateway/README.md 第 3、4 节；origin/dev 5200899 的 services/llm_gateway/src/ear_llm_gateway（models.py 的 Provider、ProviderResult、ProviderFailure、MAX_PROVIDER_TIMEOUT_SECONDS；cli.py 与 deploy/api_gateway_runtime.py 的 provider_factory 加载；service.py 的 admit 钩子与并发信号量；openai_compatible.py 的用量处理）；libs/ear_contracts 的 LLMUsage；本机 codex-cli 0.172.0 的 `codex exec --help`（--json、--output-schema、--output-last-message、--sandbox、--ephemeral、--model）；PRTS pulse 用 Codex（总控称默认 gpt-6-astra，未逐次核对）做分诊和纠错的做法（仓库外）
+based-on: docs/design/design-v1.2.md 第 9 节；modules/core/llm_gateway/README.md 第 3、4 节；origin/dev 5200899 的 modules/core/llm_gateway/src/ear_llm_gateway（models.py 的 Provider、ProviderResult、ProviderFailure、MAX_PROVIDER_TIMEOUT_SECONDS；cli.py 与 deploy/api_gateway_runtime.py 的 provider_factory 加载；service.py 的 admit 钩子与并发信号量；openai_compatible.py 的用量处理）；libs/ear_contracts 的 LLMUsage；本机 codex-cli 0.172.0 的 `codex exec --help`（--json、--output-schema、--output-last-message、--sandbox、--ephemeral、--model）；PRTS pulse 用 Codex（总控称默认 gpt-6-astra，未逐次核对）做分诊和纠错的做法（仓库外）
 ---
 
 # 提案：⑦ 的 Codex 本地 fallback

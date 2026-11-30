@@ -118,11 +118,11 @@ PC：Octopus 的 brain channel（servicehub euxcet/octopus-service-brain-channel
 
 原计划先接现有 brain channel，但实测经 Octopus 管理器转发的 brain 接口要求 Octopus 登录凭据（未带凭据返回 401），新 app 不做 Octopus 登录，所以直接做第二步：
 
-- **Ear 自己的小接收服务 `services/ingest`**：FastAPI，接受同一套 multipart 字段（兼容旧 URL 路径），用 Ear 自己的 token 鉴权，写**与 brain channel 相同的 inbox 目录布局**（`inbox/brain/<设备ID>/<日期>/phone/<开始时间>__<groupId>/`）。配置定向事件后，接收服务负责重试至识别端接受。Context 可以先来，音频到达后再关联；音频也可先处理，迟到的 GPS 和手机状态由②补入。旧 Ear 的整库补扫需要显式触发。兼容识别端可以独立于 Octopus Manager 部署。按设计 3.4「封装、不重写」，旧 Ear 的处理逻辑不动。
+- **Ear 自己的小接收服务 `modules/core/ingest`**：FastAPI，接受同一套 multipart 字段（兼容旧 URL 路径），用 Ear 自己的 token 鉴权，写**与 brain channel 相同的 inbox 目录布局**（`inbox/brain/<设备ID>/<日期>/phone/<开始时间>__<groupId>/`）。配置定向事件后，接收服务负责重试至识别端接受。Context 可以先来，音频到达后再关联；音频也可先处理，迟到的 GPS 和手机状态由②补入。旧 Ear 的整库补扫需要显式触发。兼容识别端可以独立于 Octopus Manager 部署。按设计 3.4「封装、不重写」，旧 Ear 的处理逻辑不动。
 
 ## 4. 放在哪里
 
-原定新增顶层目录 `clients/`；2026-11-19 起手机端改为独立仓库 [EarRecorder](https://github.com/Echo-As-Record/EarRecorder)：`ios/` 为 iOS app，之后的 Android app 放 `android/`。接收服务仍为本仓库的 `services/ingest/`，手机客户端协议与测试样例也留在本仓库。README 第 2 节已同步。
+原定新增顶层目录 `clients/`；2026-11-19 起手机端改为独立仓库 [EarRecorder](https://github.com/Echo-As-Record/EarRecorder)：`ios/` 为 iOS app，之后的 Android app 放 `android/`。接收服务仍为本仓库的 `modules/core/ingest/`，手机客户端协议与测试样例也留在本仓库。README 第 2 节已同步。
 
 ## 5. 已决定（2026-11-13）
 

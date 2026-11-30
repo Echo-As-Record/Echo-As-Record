@@ -4,7 +4,7 @@ doc-type: proposal
 status: proposed
 generated-by: Claude (AI)，应 YijieYing（③④代理负责人）要求起草
 generated-at: 2026-11-25
-based-on: docs/design/design-v1.2.md 7.1、7.2、7.5、7.6、8.1、9 节；docs/decisions/mvp-confirmed-decisions.md C07；services/llm_gateway/README.md 第 4 节（⑦只校验输出 schema 子集，不做业务校验）；origin/dev 5200899 的 services/extraction 源码（segmentation.py 的 activity_out_of_range 与 unknown_evidence_reference，artifacts.py 的证据 id 子集检查，model_io.py 的 SYSTEM 提示）；本目录 transcript-correction.md、activity-assessment.md（均为 proposed）
+based-on: docs/design/design-v1.2.md 7.1、7.2、7.5、7.6、8.1、9 节；docs/decisions/mvp-confirmed-decisions.md C07；modules/core/llm_gateway/README.md 第 4 节（⑦只校验输出 schema 子集，不做业务校验）；origin/dev 5200899 的 modules/extraction/activity 源码（segmentation.py 的 activity_out_of_range 与 unknown_evidence_reference，artifacts.py 的证据 id 子集检查，model_io.py 的 SYSTEM 提示）；本目录 transcript-correction.md、activity-assessment.md（均为 proposed）
 ---
 
 # 提案：④ 结果的确定性审核与独立复核

@@ -1,7 +1,7 @@
 ---
 audience: human
 doc-type: reference
-based-on: clients/ios-recorder 278a205c2593ecae670c56bc64c4713e66a00bd8（iOS 代码 2026-11-19 起在独立仓库 EarRecorder 的 ios/ 下）；services/ingest/src/ear_ingest/{app,record,store,pairing,relay,__main__}.py；clients/ios/EarRecorder/EarRecorder/{Audio,Context,Runtime,Store,Upload,Pairing,Relay}.swift；本次获授权的现状整理
+based-on: clients/ios-recorder 278a205c2593ecae670c56bc64c4713e66a00bd8（iOS 代码 2026-11-19 起在独立仓库 EarRecorder 的 ios/ 下）；modules/core/ingest/src/ear_ingest/{app,record,store,pairing,relay,__main__}.py；clients/ios/EarRecorder/EarRecorder/{Audio,Context,Runtime,Store,Upload,Pairing,Relay}.swift；本次获授权的现状整理
 ---
 
 # 手机客户端协议：当前实现参考
@@ -12,7 +12,7 @@ based-on: clients/ios-recorder 278a205c2593ecae670c56bc64c4713e66a00bd8（iOS �
 
 ## 1. 录音、分段和标识
 
-源码：[Audio.swift](https://github.com/Echo-As-Record/EarRecorder/blob/main/ios/EarRecorder/EarRecorder/Audio.swift)、[Runtime.swift](https://github.com/Echo-As-Record/EarRecorder/blob/main/ios/EarRecorder/EarRecorder/Runtime.swift)、[Store.swift](https://github.com/Echo-As-Record/EarRecorder/blob/main/ios/EarRecorder/EarRecorder/Store.swift)、[record.py](../../services/ingest/src/ear_ingest/record.py)。
+源码：[Audio.swift](https://github.com/Echo-As-Record/EarRecorder/blob/main/ios/EarRecorder/EarRecorder/Audio.swift)、[Runtime.swift](https://github.com/Echo-As-Record/EarRecorder/blob/main/ios/EarRecorder/EarRecorder/Runtime.swift)、[Store.swift](https://github.com/Echo-As-Record/EarRecorder/blob/main/ios/EarRecorder/EarRecorder/Store.swift)、[record.py](../../modules/core/ingest/src/ear_ingest/record.py)。
 
 | 项目 | 兼容客户端行为 |
 |---|---|
@@ -71,7 +71,7 @@ based-on: clients/ios-recorder 278a205c2593ecae670c56bc64c4713e66a00bd8（iOS �
 
 ## 3. 上传接口与重传
 
-源码：[app.py](../../services/ingest/src/ear_ingest/app.py)、[record.py](../../services/ingest/src/ear_ingest/record.py)、[store.py](../../services/ingest/src/ear_ingest/store.py)、[Upload.swift](https://github.com/Echo-As-Record/EarRecorder/blob/main/ios/EarRecorder/EarRecorder/Upload.swift)。
+源码：[app.py](../../modules/core/ingest/src/ear_ingest/app.py)、[record.py](../../modules/core/ingest/src/ear_ingest/record.py)、[store.py](../../modules/core/ingest/src/ear_ingest/store.py)、[Upload.swift](https://github.com/Echo-As-Record/EarRecorder/blob/main/ios/EarRecorder/EarRecorder/Upload.swift)。
 
 `POST /api/v1/record`，HTTP body 为标准 multipart/form-data。每个 part 以 CRLF 分隔，文件为原始字节。`Content-Type` 必须带实际 boundary；边界不可出现在内容中。Content-Length 由 HTTP 客户端正确计算。兼容旧路径 `/api/v1/instances/{instance}/service/api/v1/record` 只在 instance 与 `brain___<device>` 大小写无关一致时可用；新客户端使用短路径。
 
@@ -100,7 +100,7 @@ based-on: clients/ios-recorder 278a205c2593ecae670c56bc64c4713e66a00bd8（iOS �
 
 附件名拒绝 `/`、反斜线、NUL、`.`、`..`；其他危险标点/控制字符替换为 `_`、折叠空白、去首尾点和空白，空名变 `file`，清洗后 UTF-8 超过 150 字节拒绝。建议只发上述 ASCII 文件名。文本 part 默认上限 1 MiB，解析器最多 1 文件、12 文本字段；无业务层音频总大小上限。
 
-成功 HTTP 200：`{"ok":true,"record_id":"32位UUID4小写hex","path":"接收端绝对JSON路径"}`。path 只供诊断，不能作为客户端文件路径。错误通常为 `{"detail":"说明"}`：401 token 无效（带 `WWW-Authenticate: Bearer`），400 非法设备/字段/时间/文件名/附件冲突；multipart 解析错误也为 400。磁盘、运行时或代理故障可能为 5xx 或无响应，不假设所有错误都返回 JSON。保存成功不表示转写、②入库或 Notes 消费完成；无 fsync 断电保证，细节见 [ingest 文件与重传](../../services/ingest/README.md#文件与重传)。
+成功 HTTP 200：`{"ok":true,"record_id":"32位UUID4小写hex","path":"接收端绝对JSON路径"}`。path 只供诊断，不能作为客户端文件路径。错误通常为 `{"detail":"说明"}`：401 token 无效（带 `WWW-Authenticate: Bearer`），400 非法设备/字段/时间/文件名/附件冲突；multipart 解析错误也为 400。磁盘、运行时或代理故障可能为 5xx 或无响应，不假设所有错误都返回 JSON。保存成功不表示转写、②入库或 Notes 消费完成；无 fsync 断电保证，细节见 [ingest 文件与重传](../../modules/core/ingest/README.md#文件与重传)。
 
 重传键为 `(小写 device, group_id, type, segmentIndex)`。重传保留首次 record_id，但会替换 record 与附件；即便 timestamp、文件名或偏移改变，也清理旧路径。因此必须保存并重用原元数据和文件，网络超时后重发同条，不生成新 group/index。音频与 Context 可任意先后独立上传；同名附件已属于另一 record 时返回 400。phoneIMU/phoneNotes 保存为 archived，无已确认的 Notes 消费接口。
 
@@ -108,7 +108,7 @@ based-on: clients/ios-recorder 278a205c2593ecae670c56bc64c4713e66a00bd8（iOS �
 
 ## 4. 健康探测与接收端身份
 
-源码：[app.py](../../services/ingest/src/ear_ingest/app.py)、[relay.py](../../services/ingest/src/ear_ingest/relay.py)、[Upload.swift](https://github.com/Echo-As-Record/EarRecorder/blob/main/ios/EarRecorder/EarRecorder/Upload.swift)。
+源码：[app.py](../../modules/core/ingest/src/ear_ingest/app.py)、[relay.py](../../modules/core/ingest/src/ear_ingest/relay.py)、[Upload.swift](https://github.com/Echo-As-Record/EarRecorder/blob/main/ios/EarRecorder/EarRecorder/Upload.swift)。
 
 直连接收服务 `GET /health` 无鉴权返回 `{"ok":true}`，仅说明此进程可达。验证接收端时必须生成新的 32 位小写十六进制 challenge（iOS 用随机 UUID 去连字符），调用 `/health?challenge=<challenge>`；配对模式加 `&device=<小写设备ID>`。不发 Authorization、不把 token 放 URL。
 
@@ -118,9 +118,9 @@ based-on: clients/ios-recorder 278a205c2593ecae670c56bc64c4713e66a00bd8（iOS �
 
 ## 5. 二维码、发现、证书和凭据
 
-源码：[pairing.py](../../services/ingest/src/ear_ingest/pairing.py)、[__main__.py](../../services/ingest/src/ear_ingest/__main__.py)、[Pairing.swift](https://github.com/Echo-As-Record/EarRecorder/blob/main/ios/EarRecorder/EarRecorder/Pairing.swift)。
+源码：[pairing.py](../../modules/core/ingest/src/ear_ingest/pairing.py)、[__main__.py](../../modules/core/ingest/src/ear_ingest/__main__.py)、[Pairing.swift](https://github.com/Echo-As-Record/EarRecorder/blob/main/ios/EarRecorder/EarRecorder/Pairing.swift)。
 
-二维码完整语法：`earrecorder://pair?receiver=<UUID>&pin=<64小写hex>&code=<64小写hex>&relay=<URL编码根地址或空>`。四字段各恰好一个，relay 即使空也必须存在；未知额外 query 在 iOS 被忽略。receiver 能解析为 UUID，连接时规范为小写；pin/code 必须 `[0-9a-f]{64}`。可逐字节测试的完整字符串见 [pairing.json](../../services/ingest/tests/vectors/pairing.json)。生成端采用 URL query 编码，不能把整个 relay URL 直接拼接进查询串。
+二维码完整语法：`earrecorder://pair?receiver=<UUID>&pin=<64小写hex>&code=<64小写hex>&relay=<URL编码根地址或空>`。四字段各恰好一个，relay 即使空也必须存在；未知额外 query 在 iOS 被忽略。receiver 能解析为 UUID，连接时规范为小写；pin/code 必须 `[0-9a-f]{64}`。可逐字节测试的完整字符串见 [pairing.json](../../modules/core/ingest/tests/vectors/pairing.json)。生成端采用 URL query 编码，不能把整个 relay URL 直接拼接进查询串。
 
 relay 非空必须是 HTTPS 根地址，或由接收端显式 `EAR_INGEST_HTTP_RELAY` 允许的 HTTP 根地址：有主机，无 user/password，无 query/fragment，path 只能空或 `/`。`pair --relay` 支持先将 `{receiver}` 替换为 receiver UUID；线上二维码里没有该占位符。HTTP 的含义是 §6 的端到端加密入口，不能直接把 bearer 上传发给它。
 
@@ -136,7 +136,7 @@ HTTPS 配对和后续已配对通信必须校验 **叶证书 DER 字节的 SHA-2
 
 ## 6. 加密 HTTP 中继：逐字节定义
 
-源码：[relay.py](../../services/ingest/src/ear_ingest/relay.py)、[Relay.swift](https://github.com/Echo-As-Record/EarRecorder/blob/main/ios/EarRecorder/EarRecorder/Relay.swift)、[Pairing.swift](https://github.com/Echo-As-Record/EarRecorder/blob/main/ios/EarRecorder/EarRecorder/Pairing.swift)。
+源码：[relay.py](../../modules/core/ingest/src/ear_ingest/relay.py)、[Relay.swift](https://github.com/Echo-As-Record/EarRecorder/blob/main/ios/EarRecorder/EarRecorder/Relay.swift)、[Pairing.swift](https://github.com/Echo-As-Record/EarRecorder/blob/main/ios/EarRecorder/EarRecorder/Pairing.swift)。
 
 外层 `POST /api/v1/relay`，`Content-Type: application/octet-stream`，头 `X-Device-Id`、`X-Ear-Request: <ticket>`；不发送 bearer。ticket 是每次新请求生成的 32 位小写 hex 随机标识（iOS UUIDv4 去连字符）。邀请兑换另发 `X-Ear-Invite-Id = lowercase_hex(SHA256(UTF8(code)))`，服务从仍有效邀请中查找秘密。上传不发此头，按 device 查 token。
 
@@ -200,7 +200,7 @@ iOS 最多两项在途；已开始发送但尚有剩余字节且连续 5 分钟�
 
 ## 8. 已知不一致 / 待定
 
-依据为上文逐节链接的源码，并对照 [iOS README](https://github.com/Echo-As-Record/EarRecorder/blob/main/ios/README.md) 与 [ingest README](../../services/ingest/README.md)；本次不修改业务行为，也不自行裁决以下差异。
+依据为上文逐节链接的源码，并对照 [iOS README](https://github.com/Echo-As-Record/EarRecorder/blob/main/ios/README.md) 与 [ingest README](../../modules/core/ingest/README.md)；本次不修改业务行为，也不自行裁决以下差异。
 
 1. **手填 HTTP 直连（已修复）。** 基线提交里 iOS 把所有 HTTP 地址都当成加密中继，未配对时报“请先扫码配对中继”，与 README 描述的手填 HTTP 直连不符。现已改为：仅在已配对时把 HTTP 地址封装为 `/api/v1/relay`；未配对时按普通 multipart 直连上传；响应按请求是否带 `X-Ear-Request` 判断是否校验中继回执。Android 应采用同样的判断，不按 URL scheme 推断中继。
 2. **状态和正文确认不同。** 接收端明确返回成功 JSON，iOS 直连只看 2xx；中继上传只验回执不验响应 GCM，配对才验二者。本文区分实际最小行为与更完整的客户端校验建议。
@@ -219,25 +219,25 @@ ATS 域名例外、后台音频会话类别、AVAudioEngine、蓝牙 HFP/A2DP �
 
 ## 10. 一致性检查
 
-源码/测试：[test_protocol_vectors.py](../../services/ingest/tests/test_protocol_vectors.py)、[test_relay.py](../../services/ingest/tests/test_relay.py)、[test_ingest.py](../../services/ingest/tests/test_ingest.py)。固定输入与期望值不在测试时重新生成，也不含真实凭据、设备、坐标或录音：
+源码/测试：[test_protocol_vectors.py](../../modules/core/ingest/tests/test_protocol_vectors.py)、[test_relay.py](../../modules/core/ingest/tests/test_relay.py)、[test_ingest.py](../../modules/core/ingest/tests/test_ingest.py)。固定输入与期望值不在测试时重新生成，也不含真实凭据、设备、坐标或录音：
 
 | 向量 | 自测内容 |
 |---|---|
-| [health.json](../../services/ingest/tests/vectors/health.json) | secret/challenge/device → proof |
-| [relay-keys.json](../../services/ingest/tests/vectors/relay-keys.json) | secret/ticket → request、response、receipt 三个 32 字节 key |
-| [relay-request.json](../../services/ingest/tests/vectors/relay-request.json) | 元数据原文、完整合成 multipart 数据、每帧明文/nonce/密文、结束帧、完整 wire、固定 nonce 响应与回执 |
-| [pairing.json](../../services/ingest/tests/vectors/pairing.json) | 完整二维码字符串、解析字段、邀请 hash、签发 token、生成/到期秒数 |
-| [upload.json](../../services/ingest/tests/vectors/upload.json) | 头、全部文本字段、附件字节、完整 multipart body、UTC 下 record/附件相对路径 |
+| [health.json](../../modules/core/ingest/tests/vectors/health.json) | secret/challenge/device → proof |
+| [relay-keys.json](../../modules/core/ingest/tests/vectors/relay-keys.json) | secret/ticket → request、response、receipt 三个 32 字节 key |
+| [relay-request.json](../../modules/core/ingest/tests/vectors/relay-request.json) | 元数据原文、完整合成 multipart 数据、每帧明文/nonce/密文、结束帧、完整 wire、固定 nonce 响应与回执 |
+| [pairing.json](../../modules/core/ingest/tests/vectors/pairing.json) | 完整二维码字符串、解析字段、邀请 hash、签发 token、生成/到期秒数 |
+| [upload.json](../../modules/core/ingest/tests/vectors/upload.json) | 头、全部文本字段、附件字节、完整 multipart body、UTC 下 record/附件相对路径 |
 
 Kotlin 自测时按 UTF-8 编码 secret 和所有标签，以 hex 解码 `*_hex` 字段；逐字节核对 key、每帧和拼接体。请求 nonce 由计数器固定，响应 nonce 按向量固定仅用于单元测试。用 `metadata_utf8` 原字节验证，不让 JSON 序列化器的键顺序改变预期密文。生产无需复制向量的 JSON 排序或 multipart boundary。
 
 再验证：能解密响应、不同 HTTP 状态导致 GCM/回执不匹配、请求截断/改 tag/结束后加字节都被拒绝；邀请首次兑换、同设备重试成功、另一设备及到期后失败。接收端测试直接调用真实 derive、健康、邀请、解密和上传实现。精确响应字节测试用固定内层响应替代含临时绝对路径的输出；另一个测试经真实 ingest 完整上传及中继重传，核对保存字节、元数据、相对路径和 record_id。向量中 `/synthetic/inbox` 是纯示例根目录，真实服务路径随临时目录变化。
 
 ```sh
-uv run pytest services/ingest/tests/test_protocol_vectors.py -q
+uv run pytest modules/core/ingest/tests/test_protocol_vectors.py -q
 ```
 
-本机端到端验收可复用 [ingest 的 curl 验收](../../services/ingest/README.md#临时-inbox-的-curl-验收)；下面直接发送向量中的完整 body。先使用空闲回环端口，在专用终端启动，无外部通知/转写：
+本机端到端验收可复用 [ingest 的 curl 验收](../../modules/core/ingest/README.md#临时-inbox-的-curl-验收)；下面直接发送向量中的完整 body。先使用空闲回环端口，在专用终端启动，无外部通知/转写：
 
 ```sh
 export EAR_VECTOR_DIR=$(mktemp -d)
@@ -255,8 +255,8 @@ uv run python - <<'PY'
 import json
 from pathlib import Path
 import httpx
-v = json.loads(Path('services/ingest/tests/vectors/upload.json').read_text())
-h = json.loads(Path('services/ingest/tests/vectors/health.json').read_text())
+v = json.loads(Path('modules/core/ingest/tests/vectors/upload.json').read_text())
+h = json.loads(Path('modules/core/ingest/tests/vectors/health.json').read_text())
 with httpx.Client(base_url='http://127.0.0.1:18791', trust_env=False) as client:
     health = client.get('/health', params={'challenge': h['challenge']})
     assert health.status_code == 200 and health.json()['proof'] == h['proof']

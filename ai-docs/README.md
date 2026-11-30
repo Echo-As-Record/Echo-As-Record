@@ -18,13 +18,13 @@ based-on: README.md；docs/README.md；本轮已确认设计v1.2；代码基线o
 | 内容 | 入口 |
 |---|---|
 | ①人读目标 | [模块说明](../docs/modules/storage.md) |
-| 当前SDK用法 | [工程指南](../services/storage/ai-docs/interface.md) |
-| ①代码差距 | [状态记录](../services/storage/ai-docs/progress.md) |
-| ①隔离部署与备份交接 | [部署指南](../services/storage/ai-docs/deployment.md)（非生产运行手册） |
-| ②实现、导入规则与验收 | [实现说明](../services/adapters/ai-docs/implementation.md)、[payload 字段](../services/adapters/ai-docs/payloads.md) |
-| ⑥ API 入口与实施计划 | [模块入口](../services/api/README.md)、[实施计划](../services/api/ai-docs/implementation.md) |
-| ⑦ 大模型入口与实施计划 | [模块入口](../services/llm_gateway/README.md)、[实施计划](../services/llm_gateway/ai-docs/implementation.md) |
-| ⑤ 依赖分析入口与实现设计 | [模块入口](../services/dependency/README.md)、[实现设计草案](../services/dependency/ai-docs/design.md)、[接口提案](../docs/proposals/dependency-scheduler-interfaces.md) |
+| 当前SDK用法 | [工程指南](../modules/core/storage/ai-docs/interface.md) |
+| ①代码差距 | [状态记录](../modules/core/storage/ai-docs/progress.md) |
+| ①隔离部署与备份交接 | [部署指南](../modules/core/storage/ai-docs/deployment.md)（非生产运行手册） |
+| ②实现、导入规则与验收 | [实现说明](../modules/preprocessing/adapters/ai-docs/implementation.md)、[payload 字段](../modules/preprocessing/adapters/ai-docs/payloads.md) |
+| ⑥ API 入口与实施计划 | [模块入口](../modules/core/api/README.md)、[实施计划](../modules/core/api/ai-docs/implementation.md) |
+| ⑦ 大模型入口与实施计划 | [模块入口](../modules/core/llm_gateway/README.md)、[实施计划](../modules/core/llm_gateway/ai-docs/implementation.md) |
+| ⑤ 依赖分析入口与实现设计 | [模块入口](../modules/core/dependency/README.md)、[实现设计草案](../modules/core/dependency/ai-docs/design.md)、[接口提案](../docs/proposals/dependency-scheduler-interfaces.md) |
 | 全局契约/实施顺序 | [实施计划](plans/mvp-implementation.md) |
 | MVP 跑通：阶段门槛、首批任务、演练维度（输入/模型/外部适配器/平台）、真实数据边界与授权范围 | [跑通计划](plans/mvp-runnable.md) |
 | MVP 第二批切片的历史运行时交接：初始化、worker与各时点验收 | [运行时交接](plans/mvp-runtime-handoff.md)（历史快照；“第二批未提交/PR16 CI不含”不描述当前HEAD） |

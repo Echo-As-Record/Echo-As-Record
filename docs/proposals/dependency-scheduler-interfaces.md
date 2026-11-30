@@ -4,12 +4,12 @@ doc-type: proposal
 status: proposed
 generated-by: Claude (AI)，应⑤负责人要求起草
 generated-at: 2026-11-10
-based-on: 设计 v1.2 §4、§5、§8；信号补充 §2.2、§2.3、§3.4、§6.3；工作分解 v1.2 ⑤节与第 6 节；术语表；origin/dev 8750a83 的 contracts/registry/data-types.json（propagation_record 已登记、无 payload 格式）、contracts/events/reevaluation-requested.schema.json、contracts/records/reevaluation-result.schema.json；services/api/src/ear_api/models.py 的 reevaluate_related 草案；ear_storage service.py 的依赖查询读授权过滤与 deploy init-identities
+based-on: 设计 v1.2 §4、§5、§8；信号补充 §2.2、§2.3、§3.4、§6.3；工作分解 v1.2 ⑤节与第 6 节；术语表；origin/dev 8750a83 的 contracts/registry/data-types.json（propagation_record 已登记、无 payload 格式）、contracts/events/reevaluation-requested.schema.json、contracts/records/reevaluation-result.schema.json；modules/core/api/src/ear_api/models.py 的 reevaluate_related 草案；ear_storage service.py 的依赖查询读授权过滤与 deploy init-identities
 ---
 
 # 提案：⑤依赖分析的对外接口（传播记录、重判反馈、①权限）
 
-> **状态：proposed，未采纳。** 目标行为已由[设计 v1.2 第 8 节](../design/design-v1.2.md)和[信号补充](../design/signals-supplement.md)确定，本文只提议**格式和接口形式**，不改变已采纳语义。涉及 `contracts/` 的部分采纳后仍需①负责人与 I 共同审核，只增不改义。⑤内部的调度算法见[⑤实现设计](../../services/dependency/ai-docs/design.md)，不在本文审议。
+> **状态：proposed，未采纳。** 目标行为已由[设计 v1.2 第 8 节](../design/design-v1.2.md)和[信号补充](../design/signals-supplement.md)确定，本文只提议**格式和接口形式**，不改变已采纳语义。涉及 `contracts/` 的部分采纳后仍需①负责人与 I 共同审核，只增不改义。⑤内部的调度算法见[⑤实现设计](../../modules/core/dependency/ai-docs/design.md)，不在本文审议。
 
 ## 1. 为什么需要
 
@@ -122,7 +122,7 @@ A2 让⑤能读全部业务类型。这与[实施计划](../../ai-docs/plans/mvp
 
 ## 5. 影响与验收
 
-- **⑤**：按本文写传播记录并消费按钮反馈；实现与测试见[⑤实现设计](../../services/dependency/ai-docs/design.md)。
+- **⑤**：按本文写传播记录并消费按钮反馈；实现与测试见[⑤实现设计](../../modules/core/dependency/ai-docs/design.md)。
 - **⑥**：现有按钮草案（形式 B）原样可用；MCP 和以后的按钮建议用形式 A，并在纠正工具的返回里带出纠正反馈 id；状态展示读 `trigger` 记录（⑥本轮暂缓，不影响⑤先行实现）。
 - **①**：A1–A3 的权限与状态接口；若补 `propagation_record` 的 Schema，与 I 共同审核。
 - **③④**：A4 的能力登记，随各自接入完成协议时一起做。

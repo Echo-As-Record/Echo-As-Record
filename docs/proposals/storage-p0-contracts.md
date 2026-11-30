@@ -2,7 +2,7 @@
 audience: human
 doc-type: proposal
 status: accepted
-based-on: 已采纳的设计 v1.2 §3.5、§8.2，插件 MVP §5、§7，决策 C01、C11、C12、C20；origin/dev 6cea0b7 的实际代码与契约（证据见 services/storage/ai-docs/implementation-plan.md）；采纳依据：项目负责人（用户）明确表示“采用推荐方案，允许在功能分支持续实现并分批提交、推送和提 PR；I 审核由我负责，合并前再审核”
+based-on: 已采纳的设计 v1.2 §3.5、§8.2，插件 MVP §5、§7，决策 C01、C11、C12、C20；origin/dev 6cea0b7 的实际代码与契约（证据见 modules/core/storage/ai-docs/implementation-plan.md）；采纳依据：项目负责人（用户）明确表示“采用推荐方案，允许在功能分支持续实现并分批提交、推送和提 PR；I 审核由我负责，合并前再审核”
 ---
 
 # 提案：① P0 首批契约选择（字段依赖、登记表能力、批末检查）
@@ -11,7 +11,7 @@ based-on: 已采纳的设计 v1.2 §3.5、§8.2，插件 MVP §5、§7，决策 
 
 ## 1. 现状要点
 
-代码证据和定位见[①实施准备](../../services/storage/ai-docs/implementation-plan.md#2-当前能力与证据)。和本文相关的有：
+代码证据和定位见[①实施准备](../../modules/core/storage/ai-docs/implementation-plan.md#2-当前能力与证据)。和本文相关的有：
 
 - `VersionRef`、`DependencyRecord` 接受未知字段，但内存实现登记时只保留 `data_type/id/version`，`fields` 被静默丢弃。
 - `RegisterDependencies` 要求被依赖方在**该操作执行时**是当前版本且未终止，否则返回冲突 `stale_dependency`；对整批执行完后的最终状态不再检查。

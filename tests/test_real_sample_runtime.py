@@ -280,7 +280,7 @@ def test_cli_fail_closed_sanitized_no_side_effects(tmp_path, capsys, action):
 
 
 def test_frozen_source_refuses_unmerged_paths(monkeypatch):
-    monkeypatch.setattr(runtime, "command", lambda *a, **kw: "services/api/tests/test_api.py\n")
+    monkeypatch.setattr(runtime, "command", lambda *a, **kw: "modules/core/api/tests/test_api.py\n")
     with pytest.raises(runtime.Refused, match="integration_conflicts"):
         runtime.source_digest()
 
@@ -799,7 +799,7 @@ def test_directory_lock_blocks_concurrent_initialization(state, monkeypatch):
 
 def test_latest_gps_extraction_gate_remains_in_source():
     # This runtime must not weaken or fake geocoding to make extraction pass.
-    text = (ROOT / "services/extraction/src/ear_extraction/segmentation.py").read_text()
+    text = (ROOT / "modules/extraction/activity/src/ear_extraction/segmentation.py").read_text()
     assert 'unreferenced_by=("gps_geocode", "gps_point_id")' in text
     assert 'Waiting("geocode_pending")' in text
     assert "mvp-extraction" not in runtime.SERVICES

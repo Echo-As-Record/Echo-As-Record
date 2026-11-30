@@ -5,7 +5,7 @@ status: superseded
 superseded-by: ../decisions/mvp-confirmed-decisions.md
 generated-by: Claude (AI)，应 aytony 要求
 generated-at: 2026-11-02
-based-on: docs/design/design-v1.1.md (reviewed-at 2026-10-30), docs/design/signals-supplement.md (reviewed-at 2026-10-29), docs/design/work-breakdown-v1.1.md (reviewed-at 2026-10-30), docs/glossary.md (reviewed-at 2026-11-01), contracts/records/dependency-record.schema.json, contracts/registry/data-types.json, services/storage/ai-docs/interface.md, commit 5fbcb77；aytony 在 2026-11-02 讨论中的决定
+based-on: docs/design/design-v1.1.md (reviewed-at 2026-10-30), docs/design/signals-supplement.md (reviewed-at 2026-10-29), docs/design/work-breakdown-v1.1.md (reviewed-at 2026-10-30), docs/glossary.md (reviewed-at 2026-11-01), contracts/records/dependency-record.schema.json, contracts/registry/data-types.json, modules/core/storage/ai-docs/interface.md, commit 5fbcb77；aytony 在 2026-11-02 讨论中的决定
 ---
 
 # 提案：细化依赖与纯 Markdown 产物（待采纳）
@@ -161,7 +161,7 @@ based-on: docs/design/design-v1.1.md (reviewed-at 2026-10-30), docs/design/signa
 | `contracts/records/dependency-record` | 没有 `fields` | 增加可选的 `fields` | D1 |
 | `contracts/registry/data-types.json` | — | 增加 `rule_selection`、「重新判断结果」 | D4、D5 |
 
-上述决定定稿后，还要跟着修改（工程文档和代码）：`services/storage/ai-docs/interface.md` 第 5 节；`libs/ear_contracts` 的依赖登记类型；`libs/ear_storage_client` 的过时判断、内存实现和测试。
+上述决定定稿后，还要跟着修改（工程文档和代码）：`modules/core/storage/ai-docs/interface.md` 第 5 节；`libs/ear_contracts` 的依赖登记类型；`libs/ear_storage_client` 的过时判断、内存实现和测试。
 
 ## 5. 待决定的问题
 

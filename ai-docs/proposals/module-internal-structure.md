@@ -148,7 +148,7 @@ src/ear_storage/
 
 ### 3.4 ② 适配器 `adapter`
 
-② 由扫描到的新文件驱动，不接收事件。目录名是 `services/adapters/`，包名用模块名 `ear_adapter`。
+② 由扫描到的新文件驱动，不接收事件。目录名是 `modules/preprocessing/adapters/`，包名用模块名 `ear_adapter`。
 
 ```
 src/ear_adapter/
@@ -339,4 +339,4 @@ src/ear_llm_gateway/
 
 ## 5. 决策问题已分离
 
-跨模块接口、完成信号、调用关联、分发登记表等问题移至[人的待决文档](../../docs/proposals/module-contract-questions.md)，当前优先级见[审议清单](../../docs/proposals/review-agenda.md)。本文的接口用法是实现方案示例，不是第二份契约；当前 SDK 入口见[存储工程指南](../../services/storage/ai-docs/interface.md)。
+跨模块接口、完成信号、调用关联、分发登记表等问题移至[人的待决文档](../../docs/proposals/module-contract-questions.md)，当前优先级见[审议清单](../../docs/proposals/review-agenda.md)。本文的接口用法是实现方案示例，不是第二份契约；当前 SDK 入口见[存储工程指南](../../modules/core/storage/ai-docs/interface.md)。

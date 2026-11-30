@@ -4,12 +4,12 @@ doc-type: proposal
 status: accepted
 generated-by: Claude (AI)，应 YijieYing 要求
 generated-at: 2026-11-13
-based-on: docs/design/design-v1.2.md 3.4、6、7.1 节；docs/decisions/mvp-confirmed-decisions.md C07；contracts/registry/data-types.json；services/adapters/ai-docs/payloads.md；services/extraction/src/ear_extraction/segmentation.py（c5c31f8）
+based-on: docs/design/design-v1.2.md 3.4、6、7.1 节；docs/decisions/mvp-confirmed-decisions.md C07；contracts/registry/data-types.json；modules/preprocessing/adapters/ai-docs/payloads.md；modules/extraction/activity/src/ear_extraction/segmentation.py（c5c31f8）
 ---
 
 # 提案：GPS 逆地理编码（`gps_geocode`）
 
-> 2026-11-13 YijieYing 在 Claude Code 对话中同意：采用本方案；逆地理编码结果按原始数据处理，④划分活动时可以读取；可以把坐标发给第三方地图服务；实现放在 `services/adapters` 下。本文件据此标为 accepted，未经逐字人工复审。新增数据类型属于契约增补，仍按[工作分解](../design/work-breakdown-v1.2.md)第 11 条由①负责人与 I 审核。
+> 2026-11-13 YijieYing 在 Claude Code 对话中同意：采用本方案；逆地理编码结果按原始数据处理，④划分活动时可以读取；可以把坐标发给第三方地图服务；实现放在 `modules/preprocessing/adapters` 下。本文件据此标为 accepted，未经逐字人工复审。新增数据类型属于契约增补，仍按[工作分解](../design/work-breakdown-v1.2.md)第 11 条由①负责人与 I 审核。
 
 ## 1. 目标
 

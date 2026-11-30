@@ -36,13 +36,13 @@ reviewed-at: 2026-11-01
 
 | 编号 | 中文 | 模块名 | 目录 |
 |---|---|---|---|
-| ① | 存储与事件 | `storage` | `services/storage/` |
-| ② | 适配器 | `adapter` | `services/adapters/`（含多个适配器） |
-| ③ | 归属模块 | `attribution` | `services/attribution/` |
-| ④ | 活动提取与生成模块 | `extraction` | `services/extraction/` |
-| ⑤ | 依赖分析模块 | `dependency` | `services/dependency/` |
-| ⑥ | 客户端与 API | `api` | `services/api/` |
-| ⑦ | 大模型入口 | `llm_gateway` | `services/llm_gateway/` |
+| ① | 存储与事件 | `storage` | `modules/core/storage/` |
+| ② | 适配器 | `adapter` | `modules/preprocessing/adapters/`（含多个适配器） |
+| ③ | 归属模块 | `attribution` | `modules/preprocessing/attribution/` |
+| ④ | 活动提取与生成模块 | `extraction` | `modules/extraction/activity/` |
+| ⑤ | 依赖分析模块 | `dependency` | `modules/core/dependency/` |
+| ⑥ | 客户端与 API | `api` | `modules/core/api/` |
+| ⑦ | 大模型入口 | `llm_gateway` | `modules/core/llm_gateway/` |
 | ⑧ | 检索索引模块【以后】 | `retrieval_index` | — |
 
 ## 数据分类

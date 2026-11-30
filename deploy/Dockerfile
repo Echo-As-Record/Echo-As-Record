@@ -7,18 +7,18 @@ ENV UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy UV_COMPILE_BYTECODE=0
 COPY pyproject.toml uv.lock ./
 COPY libs/ear_contracts/pyproject.toml libs/ear_contracts/pyproject.toml
 COPY libs/ear_storage_client/pyproject.toml libs/ear_storage_client/pyproject.toml
-COPY services/storage/pyproject.toml services/storage/pyproject.toml
-COPY services/ingest/pyproject.toml services/ingest/pyproject.toml
-COPY services/adapters/pyproject.toml services/adapters/pyproject.toml
-COPY services/attribution/pyproject.toml services/attribution/pyproject.toml
-COPY services/habit/pyproject.toml services/habit/pyproject.toml
-COPY services/dependency/pyproject.toml services/dependency/pyproject.toml
-COPY services/extraction/pyproject.toml services/extraction/pyproject.toml
-COPY services/api/pyproject.toml services/api/pyproject.toml
-COPY services/llm_gateway/pyproject.toml services/llm_gateway/pyproject.toml
+COPY modules/core/storage/pyproject.toml modules/core/storage/pyproject.toml
+COPY modules/core/ingest/pyproject.toml modules/core/ingest/pyproject.toml
+COPY modules/preprocessing/adapters/pyproject.toml modules/preprocessing/adapters/pyproject.toml
+COPY modules/preprocessing/attribution/pyproject.toml modules/preprocessing/attribution/pyproject.toml
+COPY modules/applications/habit/pyproject.toml modules/applications/habit/pyproject.toml
+COPY modules/core/dependency/pyproject.toml modules/core/dependency/pyproject.toml
+COPY modules/extraction/activity/pyproject.toml modules/extraction/activity/pyproject.toml
+COPY modules/core/api/pyproject.toml modules/core/api/pyproject.toml
+COPY modules/core/llm_gateway/pyproject.toml modules/core/llm_gateway/pyproject.toml
 COPY libs/ear_contracts/src libs/ear_contracts/src
 COPY libs/ear_storage_client/src libs/ear_storage_client/src
-COPY services/storage/src services/storage/src
+COPY modules/core/storage/src modules/core/storage/src
 RUN uv sync --locked --package ear-storage --no-dev --no-editable --no-cache
 
 FROM python:3.12-slim AS runtime

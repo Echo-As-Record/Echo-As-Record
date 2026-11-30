@@ -4,7 +4,7 @@
 // Emits the NDJSON stream `ear-librechat-export/1` on stdout; the Ear adapter
 // (`librechat-adapter`) is the only intended consumer. Nothing here writes to LibreChat.
 //
-// Safety properties (see services/adapters/ai-docs/librechat-source.md):
+// Safety properties (see modules/preprocessing/adapters/ai-docs/librechat-source.md):
 //  * every query carries an equality filter on the configured account id; there is no
 //    "all users" mode. Hidden fields (privateText, subagent*) are never projected.
 //  * find() only, small batches, maxTimeMS, optional pause between batches. No aggregation,

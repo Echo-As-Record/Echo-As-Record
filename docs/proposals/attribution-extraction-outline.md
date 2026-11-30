@@ -4,7 +4,7 @@ doc-type: proposal
 status: proposed
 generated-by: Claude (AI)，应 YijieYing（2026-11-22 至 11-26 任③④代理负责人）要求，由其本地草稿整理
 generated-at: 2026-11-26
-based-on: origin/dev 8c1b29a；YijieYing 本地设计草稿（2026-11-22 起，仓库外）；docs/design/design-v1.2.md 第 6、7 节；docs/decisions/mvp-confirmed-decisions.md C07；PR #16（5200899）的 services/attribution 源码；PR #27、#28、#35；仓库外离线评估的聚合结果（真实数据未进仓库）
+based-on: origin/dev 8c1b29a；YijieYing 本地设计草稿（2026-11-22 起，仓库外）；docs/design/design-v1.2.md 第 6、7 节；docs/decisions/mvp-confirmed-decisions.md C07；PR #16（5200899）的 modules/preprocessing/attribution 源码；PR #27、#28、#35；仓库外离线评估的聚合结果（真实数据未进仓库）
 ---
 
 # ③④ 设计纲领与交接
@@ -65,7 +65,7 @@ based-on: origin/dev 8c1b29a；YijieYing 本地设计草稿（2026-11-22 起，�
 - **F. `reattribute_range`**：分批执行，记录进度，可续跑，跳过受保护的归属；初始补扫用同一套逻辑。
 - **G. 空人物**：参考和归属都没有时整体替代；还有归属时保留，并给出提示数据。
 - **不做**：改 ASR；环境声与内容的多维归属；自动合并建议。
-- **以后可做**：旧 Ear 有一套用 LLM 看上下文给说话人提建议的代码，但从未上线。新 ③ 没有这部分；人物记忆（`services/habit`）里有基于称呼的候选。建议只给候选，不直接改归属。
+- **以后可做**：旧 Ear 有一套用 LLM 看上下文给说话人提建议的代码，但从未上线。新 ③ 没有这部分；人物记忆（`modules/applications/habit`）里有基于称呼的候选。建议只给候选，不直接改归属。
 
 ### 3.4 建议的步骤与验收
 
@@ -82,7 +82,7 @@ based-on: origin/dev 8c1b29a；YijieYing 本地设计草稿（2026-11-22 起，�
 
 ### 3.5 下游影响
 
-人物记忆（[services/habit](../../services/habit/README.md)，PR #26 已合入 dev）读 `attribution.target_type/target_id/user_protected`，并 import ③ 的 `CommitJournal`、`Transactions`。
+人物记忆（[modules/applications/habit](../../modules/applications/habit/README.md)，PR #26 已合入 dev）读 `attribution.target_type/target_id/user_protected`，并 import ③ 的 `CommitJournal`、`Transactions`。
 
 - 未知人物不能被当成普通人物统计。
 - 合并人物后，旧人物的统计要转给目标人物。
@@ -104,4 +104,4 @@ based-on: origin/dev 8c1b29a；YijieYing 本地设计草稿（2026-11-22 起，�
 - 30 天保留怎么实现：由 ① 的保留策略负责，还是让派生层不再引用。需要 ① 的负责人参与。
 - 近场等本人证据由 ② 还是 ③ 计算。
 - 本人样本库是否对用户可见；本人识别的目标误认率定多少。
-- CODEOWNERS 中 `services/attribution` 的负责人记录是否要随交接更新。
+- CODEOWNERS 中 `modules/preprocessing/attribution` 的负责人记录是否要随交接更新。

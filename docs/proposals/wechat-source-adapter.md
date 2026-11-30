@@ -4,7 +4,7 @@ doc-type: proposal
 status: proposed
 generated-by: Claude (AI)，应 YijieYing 要求起草
 generated-at: 2026-11-28
-based-on: docs/proposals/phone-recorder-extraction.md（accepted，"封装、不重写"与新输入渠道按同一输入约定接入的先例）；services/adapters/ai-docs/librechat-source.md 与 services/adapters/src/librechat_adapter/（1c153b9，可选聊天适配器的现成形态与 chat_session/chat_message/chat_attachment 契约）；contracts/records/raw-record.schema.json 与 contracts/registry/data-types.json（e9590ae 时的定义）；Echo-As-Record/wechat-lens e68266c 的 README、docs/API.md 与 wxlens.record.v1 / wxlens.moment.v1 导出格式（本机合成数据实跑：65 项 pytest、self-test、demo 导出通过；真实微信密钥受本机 SIP 限制未取到）
+based-on: docs/proposals/phone-recorder-extraction.md（accepted，"封装、不重写"与新输入渠道按同一输入约定接入的先例）；modules/preprocessing/adapters/ai-docs/librechat-source.md 与 modules/preprocessing/adapters/src/librechat_adapter/（1c153b9，可选聊天适配器的现成形态与 chat_session/chat_message/chat_attachment 契约）；contracts/records/raw-record.schema.json 与 contracts/registry/data-types.json（e9590ae 时的定义）；Echo-As-Record/wechat-lens e68266c 的 README、docs/API.md 与 wxlens.record.v1 / wxlens.moment.v1 导出格式（本机合成数据实跑：65 项 pytest、self-test、demo 导出通过；真实微信密钥受本机 SIP 限制未取到）
 ---
 
 # 提案：微信来源适配器（wechat_adapter，可选）
@@ -41,7 +41,7 @@ wechat-lens（127.0.0.1:8790，无鉴权，仅本机）
    │  GET /api/moments?since=&offset=
    │  （只读；游标用 ts，since 含、until 不含）
    ▼
-wechat-adapter once|run        ← 本提案新增，在 services/adapters/
+wechat-adapter once|run        ← 本提案新增，在 modules/preprocessing/adapters/
    ├─ 媒体字节（见 D3）────────► Ear 私有文件卷 wechat/blobs/aa/bb/<sha256>
    └─ chat_session / chat_message / chat_attachment / （朋友圈见 D2）──► ① AppendRaw
 ```
@@ -106,8 +106,8 @@ wechat-adapter once|run        ← 本提案新增，在 services/adapters/
 
 0. **先定 D1～D4。** 契约不定，适配器写出来就要返工。
 1. 若 D1/D2 改契约：先提契约 PR（① 负责人 + I 审核），更新 `raw-record.schema.json`、`data-types.json`、`bootstrap-chat-source`。
-2. `services/adapters/src/wechat_adapter/`：读 wechat-lens 导出 → 映射 → `AppendRaw`；游标、确定性 id、修订探测、合成测试向量（全部合成值，不含真实聊天/密钥/设备）。
-3. 文档：`services/adapters/README.md` 增一节、`services/adapters/ai-docs/` 加来源说明（仿 `librechat-source.md`）。
+2. `modules/preprocessing/adapters/src/wechat_adapter/`：读 wechat-lens 导出 → 映射 → `AppendRaw`；游标、确定性 id、修订探测、合成测试向量（全部合成值，不含真实聊天/密钥/设备）。
+3. 文档：`modules/preprocessing/adapters/README.md` 增一节、`modules/preprocessing/adapters/ai-docs/` 加来源说明（仿 `librechat-source.md`）。
 4. 真实数据验收由用户在个人部署里做，不进仓库。
 
 ## 7. 现状备注（不属于契约）

@@ -637,7 +637,7 @@ def test_valid_configs_with_temporary_real_storage_and_one_delivery(task, tmp_pa
     # The optional dependency image supplies installed third-party dependencies.
     # Overlay ONLY current read-only source, explicitly not a rebuilt storage image.
     for source, target in (
-        ("services/storage/src", "storage"),
+        ("modules/core/storage/src", "storage"),
         ("libs/ear_storage_client/src", "sdk"),
         ("libs/ear_contracts/src", "contracts"),
     ):
