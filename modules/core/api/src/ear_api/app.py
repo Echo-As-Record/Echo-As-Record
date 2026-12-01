@@ -32,7 +32,14 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
 from ear_api import evidence, transcript_search
-from ear_api.boundary import RECORDING_UPLOADS, Boundary, failure, response
+from ear_api.boundary import (
+    RECORDING_UPLOADS,
+    USER_MODULE_REVISION_MAX,
+    USER_MODULES,
+    Boundary,
+    failure,
+    response,
+)
 from ear_api.business import (
     BUSINESS_TYPES,
     feedback_status,
@@ -65,13 +72,14 @@ from ear_api.model_settings import (
     ModelSettingsConflict,
     ModelSettingsUnavailable,
 )
-from ear_api.models import FeedbackInput, load_json_object
+from ear_api.models import MAX_REVISION, FeedbackInput, load_json_object
 from ear_api.module_center import ModuleCenter, ModuleControl, ModuleId
-from ear_api.module_manifests import InstalledModule, discover_installed_modules
+from ear_api.module_manifests import InstalledCatalog, InstalledModule, discover_installed_modules
 from ear_api.module_settings import ModuleSettingsChange, ModuleSettingsStore
 from ear_api.recording_result import recording_result
 from ear_api.recording_upload import accept_recording, recording_list, recording_status
 from ear_api.upstream import GatewayError, Upstream
+from ear_api.user_modules import UserModules
 
 
 class _FlatPageFiles(StaticFiles):
@@ -106,6 +114,7 @@ class _FlatPageFiles(StaticFiles):
                     "katex.min.js",
                     "KaTeX-LICENSE.txt",
                     "results-settings.js",
+                    "results-user-modules.js",
                     "module-center.js",
                     "module-ui.js",
                     "results-modules.js",
@@ -148,14 +157,20 @@ def valid_id(value: str) -> str:
     return value
 
 
-def body(request: Request, *, empty: bool = False, authority: bool = True) -> dict[str, Any]:
+def body(
+    request: Request,
+    *,
+    empty: bool = False,
+    authority: bool = True,
+    expected_revision_max: int = MAX_REVISION,
+) -> dict[str, Any]:
     raw = request.scope["ear_api.body"]
     if empty and raw in (b"", b"{}"):
         return {}
     if request.headers.get("content-type", "").split(";", 1)[0] != "application/json":
         raise GatewayError(415, "json_required")
 
-    data = load_json_object(raw, authority=authority)
+    data = load_json_object(raw, authority=authority, expected_revision_max=expected_revision_max)
     if empty and data:
         raise ValueError("empty body required")
     return data
@@ -196,6 +211,8 @@ def create_app(
     execution: ExecutionService | None = None,
     adapter: ActionAdapter | None = None,
     time_projection: TimeProjection | None = None,
+    user_modules: UserModules | None = None,
+    installed_catalog: InstalledCatalog | None = None,
 ) -> FastAPI:
     remote = upstream or Upstream(settings)
     selection = (
@@ -249,16 +266,18 @@ def create_app(
             raise JournalUnavailable()
         return journal
 
-    app.add_middleware(Boundary, settings=settings)
+    app.add_middleware(Boundary, settings=settings, user_modules_enabled=user_modules is not None)
     static_dir = settings.static_dir
     # The Web asset routes and Module Center use the same validated startup snapshot.
-    catalog = (
-        discover_installed_modules(external_dir=settings.external_modules_directory)
-        if static_dir is not None
-        or settings.module_center_directory is not None
-        or settings.external_modules_directory is not None
-        else {}
-    )
+    catalog = installed_catalog
+    if catalog is None:
+        catalog = (
+            discover_installed_modules(external_dir=settings.external_modules_directory)
+            if static_dir is not None
+            or settings.module_center_directory is not None
+            or settings.external_modules_directory is not None
+            else {}
+        )
     center = (
         ModuleCenter(
             settings.module_center_directory,
@@ -343,6 +362,8 @@ def create_app(
             capabilities["location_upload"] = True
         if center is not None:
             capabilities["module_center"] = True
+        if user_modules is not None:
+            capabilities["user_modules"] = True
         return response(capabilities)
 
     if intake is not None:
@@ -521,6 +542,45 @@ def create_app(
         with remote.client(binding):
             pass
         return response({"subject": binding.subject, "role": binding.role})
+
+    if user_modules is not None:
+        modules = user_modules
+
+        def interaction_subject(request: Request, *, read: bool = True) -> str:
+            binding = authenticated(request)
+            with remote.client(binding):
+                pass  # Verify the current Storage credential even for purely local reads/writes.
+            params(request, set())
+            if read and request.scope["ear_api.body"]:
+                raise GatewayError(422, "invalid_input")
+            return binding.subject
+
+        @app.get(USER_MODULES)
+        def user_module_list(request: Request):
+            return response(modules.list(interaction_subject(request)))
+
+        @app.get(USER_MODULES + "/{module_id}")
+        def user_module_detail(module_id: str, request: Request):
+            return response(modules.detail(interaction_subject(request), module_id))
+
+        @app.put(USER_MODULES + "/{module_id}/settings")
+        def user_module_settings(module_id: str, request: Request):
+            subject = interaction_subject(request, read=False)
+            change = body(request, expected_revision_max=USER_MODULE_REVISION_MAX)
+            return response(modules.update(subject, module_id, change))
+
+        @app.post(USER_MODULES + "/{module_id}/jobs")
+        def user_module_submit(module_id: str, request: Request):
+            subject = interaction_subject(request, read=False)
+            return response(modules.submit(subject, module_id, body(request)))
+
+        @app.get(USER_MODULES + "/{module_id}/jobs")
+        def user_module_jobs(module_id: str, request: Request):
+            return response(modules.jobs(interaction_subject(request), module_id))
+
+        @app.get(USER_MODULES + "/{module_id}/jobs/{request_id}")
+        def user_module_job(module_id: str, request_id: str, request: Request):
+            return response(modules.job(interaction_subject(request), module_id, request_id))
 
     @app.get("/v1/evidence")
     def transcript_evidence(request: Request):

@@ -1,0 +1,72 @@
+# Existing standalone synthetic preview only. Use ctl.py interactions-*.
+x-digest: &digest
+  profiles: [interactions]
+  image: ${PREVIEW_API_IMAGE:?set a pinned API image}
+  pull_policy: never
+  entrypoint: [python, /demo/worker.py]
+  command: []
+  user: '10002:10002'
+  depends_on:
+    api: {condition: service_healthy}
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  mem_limit: 128m
+  cpus: 0.5
+  pids_limit: 32
+  healthcheck: {disable: true}
+  logging: {driver: none}
+  restart: unless-stopped
+  volumes:
+    - type: bind
+      source: ./catalog/daily_digest/worker.py
+      target: /demo/worker.py
+      read_only: true
+      bind: {create_host_path: false}
+
+services:
+  api:
+    networks: [account_a, account_b, edge, worker_a, worker_b]
+    volumes:
+      - type: bind
+        source: ./catalog
+        target: /state/module-catalog
+        read_only: true
+        bind: {create_host_path: false}
+      - type: volume
+        source: interactions_a
+        target: /state/interactions-a
+        volume: {nocopy: true}
+      - type: volume
+        source: interactions_b
+        target: /state/interactions-b
+        volume: {nocopy: true}
+  digest-a:
+    <<: *digest
+    networks: [worker_a]
+    secrets:
+      - {source: worker_token_a, target: interaction_worker_token}
+  digest-b:
+    <<: *digest
+    networks: [worker_b]
+    secrets:
+      - {source: worker_token_b, target: interaction_worker_token}
+
+secrets:
+  worker_token_a: {file: "${PREVIEW_INTERACTION_SECRET_A:?set the private worker A secret file}"}
+  worker_token_b: {file: "${PREVIEW_INTERACTION_SECRET_B:?set the private worker B secret file}"}
+volumes:
+  interactions_a:
+    external: true
+    name: ${PREVIEW_INTERACTIONS_A:?set the project-local account A volume}
+  interactions_b:
+    external: true
+    name: ${PREVIEW_INTERACTIONS_B:?set the project-local account B volume}
+networks:
+  worker_a: &worker_network
+    internal: true
+    enable_ipv6: false
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  worker_b: *worker_network

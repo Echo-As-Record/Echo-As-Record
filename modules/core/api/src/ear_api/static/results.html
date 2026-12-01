@@ -16,6 +16,7 @@
   <script src="/results/module-ui.js" defer></script>
   <script src="/results/web-reader.js" defer></script>
   <script src="/results/results-modules.js" defer></script>
+  <script src="/results/results-user-modules.js" defer></script>
   <script src="/results/results.js" defer></script>
 </head>
 <body>
@@ -33,6 +34,7 @@
     </section>
     <section id="multiuser-account" class="connection" aria-label="预览账号" hidden>
       <span id="multiuser-subject"></span>
+      <a id="user-modules-link" href="/results/?view=user-modules" aria-controls="user-modules-panel" hidden>我的模块</a>
       <button id="multiuser-switch" type="button">退出并切换账号</button>
     </section>
     <section class="board" id="board" aria-label="结果浏览" hidden>
@@ -72,6 +74,11 @@
           <div id="results-feed">
             <div id="results-module-content" class="settings-content" hidden></div>
           </div>
+          <section id="user-modules-panel" class="settings-content" aria-labelledby="user-modules-heading" hidden>
+            <a id="user-modules-back" href="/results/">返回结果浏览</a>
+            <h2 id="user-modules-heading">我的模块</h2>
+            <div id="user-modules-content"></div>
+          </section>
           <section id="results-settings-content" class="settings-content" aria-labelledby="results-settings-heading" hidden>
             <h2 id="results-settings-heading">设置</h2>
             <p id="results-settings-empty" class="subtle" hidden>此部署暂未开放可在此处修改的设置。</p>

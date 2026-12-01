@@ -5,7 +5,7 @@ doc-type: guide
 
 # Isolated two-account Ear preview
 
-**Synthetic data only.** Use a new, standalone Compose project, not an overlay on live Ear. The preview runs one new PostgreSQL 17 daemon and one private volume, two databases (`ear_preview_a`, `ear_preview_b`), and one existing `ear-storage serve` process per database. There is no broker, Relay, worker, GPU, model gateway, external action adapter, or live ingestion. Without a Relay, outbox rows are not delivered; use this to preview activities and notes, not to test the production pipeline. Never import a live snapshot or real credentials.
+**Synthetic data only.** Use a new, standalone Compose project, not an overlay on live Ear. The preview runs one new PostgreSQL 17 daemon and one private volume, two databases (`ear_preview_a`, `ear_preview_b`), and one existing `ear-storage serve` process per database. The baseline has no broker, Relay, workers, GPU, model gateway, external action adapter, or live ingestion. The optional interaction upgrade adds only two synthetic digest workers. Without a Relay, outbox rows are not delivered; use this to preview activities and notes, not to test the production pipeline. Never import a live snapshot or real credentials.
 
 | Identity or service | Scope |
 | --- | --- |
@@ -53,6 +53,23 @@ ctl api --api-image "$approved_preview_api_image"  # add --port if not 18286
 ```
 
 If `18286` is occupied, leave the listener alone and coordinate a different loopback port. Use that port consistently in the config, API launch, browser origin and SSH forward. Inspect the exact preview project: only API may publish, with no wildcard or IPv6 host bind. To reach the preview from another machine, use `ssh -N -L 127.0.0.1:18286:127.0.0.1:18286 vm-octopus` and open `http://127.0.0.1:18286`; the browser origin must match exactly. Do not add a public proxy or firewall opening.
+
+## Add the synthetic Daily Digest to the existing preview
+
+Use only the initialized preview, its existing private state, the same rootless daemon, and loopback port `18286`. Do **not** run `init`, `start`, or `make-api-config` for cutover. Keep the original pinned API image locally available. The parent must approve a candidate image containing the matching remote API and SDK. Pause browser writes during verification. Recording ingestion, model/GPU work, and external side effects remain disabled.
+
+```sh
+# Reuse the existing absolute preview state, ctl function and Docker context.
+ctl interactions-upgrade --api-image "$approved_interactions_api_image"
+ctl interactions-verify     # Optional: submit another synthetic job for each account.
+ctl interactions-rollback   # Only if restoring the original preview API.
+```
+
+- The operator prepares two separate queue volumes. A networkless one-shot under the **API UID** initializes them from the validated manifest using the local SDK. Only the API mounts them at runtime. A trusted existing v1 store is migrated to v2 without resetting jobs or settings. Do not reuse a volume ever mounted writable in an untrusted worker; isolate it for review instead.
+- Each worker runs as UID 10002 with a read-only root filesystem, no published ports, and only its read-only script and its own read-only Compose secret. `worker_a` and `worker_b` are internal isolated IPv4 bridges; each contains only the API and its corresponding worker. Workers call `http://api:8086` with `Host: 127.0.0.1:18286`, without direct access to Storage, PostgreSQL, a peer worker, or a bridge gateway. The worker-only routes use a separate bearer realm on the same API listener, not a separate listener. Never send worker credentials to browsers.
+- Worker tokens are unique per account and module, stored in `interactions-worker-secrets/{a,b}.token` beneath the private `0700` state. The file-backed Compose secrets are `0444` within those non-traversable directories so the read-only worker can read its mounted file. The API receives both tokens in its private config secret. Original `api-config.json` and `api-spec.json` are not rewritten. Never print resolved Compose configuration or transfer private state.
+- Cutover recreates only the API, starts both workers, checks their actual network memberships, mounts and separate bearer realms, and submits two synthetic jobs with a shared request ID and distinct settings/inputs. The proof jobs remain in history; settings are restored with compare-and-swap (revisions advance). `interactions-verify` repeats those writes. `ctl verify` checks the original PostgreSQL/Storage isolation.
+- If a staged cutover fails, the wrapper attempts rollback. Rollback removes the workers, restores the original API and browser credentials, and verifies that PostgreSQL and Storage were not recreated. It removes the worker networks and secrets after restoring the API. The separate queue volumes are **retained**: rollback does not clear jobs or undo schema migration. On a new cutover, queued jobs may run; expired claims are blocked on a later poll and are never replayed. Expiry does not cancel external effects. If rollback fails, preserve private state and diagnose before retrying `interactions-rollback`; do not delete volumes or edit the upgrade receipt.
 
 ## Verify and clean up
 

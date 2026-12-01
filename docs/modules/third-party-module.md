@@ -69,3 +69,9 @@ with ModuleContext.connect(
 4. **查看**：在设置的模块管理分类中看同一条安装记录；普通鉴权实例使用管理员 API 令牌。模块可显示「已安装／数据已启用／运行状态未知／未提供页面」，四项分别反映实际状态。
 
 当前交付覆盖受信的服务端模块。客户端插件安装、外部进程自动启停和动态挂载后端路由留作后续能力。
+
+## 多用户的个人设置与任务
+
+清单可以额外声明 `interaction.settings`（个人字段）和 `interaction.job_fields`（结构化任务输入），配合可选的 `job_label`。Web 的「我的模块」按声明生成界面。字段支持字符串、整数、数字和布尔值；运行配置和凭据由部署方单独管理。查看[简报清单](../../deploy/multiuser-preview/catalog/daily_digest/manifest.json)和[示例 worker](../../deploy/multiuser-preview/catalog/daily_digest/worker.py)。
+
+部署方为每个启用的账号和模块提供独立任务凭据。业务程序调用 [SDK](../../libs/ear_module_sdk/README.md) 的 `ctx.tasks.run_once(handler)`，只接收任务编号、输入和领取时的设置。同份代码适用于各账号；框架按运行身份隔离设置、队列和结果。任务结果会对该账号可见；实际文件、数据和模型访问由各自的受控能力提供。

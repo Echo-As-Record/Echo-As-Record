@@ -1,0 +1,176 @@
+"""Host-provisioned interaction paths, independent of browser input and Storage."""
+
+from __future__ import annotations
+
+import errno
+import os
+import re
+import stat
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from ear_api.upstream import GatewayError
+
+_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _overlap(left: Path, right: Path) -> bool:
+    return left.is_relative_to(right) or right.is_relative_to(left)
+
+
+@contextmanager
+def _directory(path: Path, *, trusted_parents: bool = False) -> Iterator[int]:
+    if path.anchor != "/" or ".." in path.parts:
+        raise ValueError("absolute canonical directory required")
+    fd = os.open("/", _FLAGS)
+    try:
+        for part in path.parts[1:]:
+            if trusted_parents:
+                parent = os.fstat(fd)
+                if parent.st_uid not in (0, os.geteuid()) or (
+                    parent.st_mode & 0o022 and not parent.st_mode & stat.S_ISVTX
+                ):
+                    raise ValueError("untrusted interaction parent")
+            child = os.open(part, _FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _private(info: os.stat_result) -> bool:
+    return info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700
+
+
+def _mount_id(fd: int) -> int:
+    for line in Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines():
+        if line.startswith("mnt_id:"):
+            return int(line.split()[1])
+    raise ValueError("interaction mount identity unavailable")
+
+
+def _mount_path(word: str) -> Path:
+    return Path(re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), word))
+
+
+@dataclass(frozen=True)
+class _Mount:
+    device: str
+    root: Path
+    point: Path
+
+
+def _mounts() -> dict[int, _Mount]:
+    # st_dev alone cannot detect bind mounts, including aliases of a subtree.
+    # Linux mountinfo provides both the visible mountpoint and the filesystem root.
+    mounts = {}
+    for line in Path("/proc/self/mountinfo").read_text(errors="surrogateescape").splitlines():
+        mount, _, device, root, point, *_ = line.split(" ")
+        mounts[int(mount)] = _Mount(device, _mount_path(root), _mount_path(point))
+    return mounts
+
+
+def _mount_for(mounts: Mapping[int, _Mount], identity: int) -> _Mount:
+    if identity not in mounts:
+        raise ValueError("interaction mount changed")
+    return mounts[identity]
+
+
+@dataclass(frozen=True)
+class _Root:
+    path: Path
+    identity: tuple[int, int, int]
+
+
+def _coordinates(
+    path: Path, mounts: Mapping[int, _Mount], *, private: bool = False, may_be_missing: bool = False
+) -> tuple[_Root, tuple[str, Path]]:
+    ancestor = path
+    while True:
+        try:
+            with _directory(ancestor, trusted_parents=private) as fd:
+                info = os.fstat(fd)
+                if private and not _private(info):
+                    raise ValueError("interaction root must be owner-private")
+                identity = _mount_id(fd)
+                mount = _mount_for(mounts, identity)
+                return (
+                    _Root(path, (info.st_dev, info.st_ino, identity)),
+                    (mount.device, mount.root / path.relative_to(mount.point)),
+                )
+        except FileNotFoundError:
+            if not may_be_missing or ancestor == ancestor.parent:
+                raise
+            ancestor = ancestor.parent
+
+
+class InteractionPaths:
+    """Allow separately mounted account roots, but never cross mounts within them."""
+
+    def __init__(self, catalog: Path, roots: Mapping[str, Path], spools: Sequence[Path]) -> None:
+        self._roots = {}
+        mounts = _mounts()
+        coordinates = []
+        for path in (catalog, *roots.values()):
+            if not path.name or path.resolve(strict=True) != path:
+                raise ValueError("interaction paths must be canonical directories")
+        for subject, path in roots.items():
+            root, physical = _coordinates(path, mounts, private=True)
+            self._roots[subject] = root
+            coordinates.append((path, physical))
+        _, physical = _coordinates(catalog, mounts)
+        coordinates.append((catalog, physical))
+        spool_coordinates = [
+            (spool, _coordinates(spool, mounts, may_be_missing=True)[1]) for spool in spools
+        ]
+        spool_coordinates.extend(
+            (mount.point, (mount.device, mount.root))
+            for mount in mounts.values()
+            if any(mount.point.is_relative_to(spool) for spool in spools)
+        )
+        for index, (path, (device, physical_path)) in enumerate(coordinates):
+            for other, (other_device, other_path) in (*coordinates[:index], *spool_coordinates):
+                if _overlap(path, other) or (
+                    device == other_device and _overlap(physical_path, other_path)
+                ):
+                    raise ValueError(
+                        "interaction paths must be disjoint from roots, catalog and spools"
+                    )
+            # In particular, disallow use of a future module-store mount that
+            # could make a different account's store reachable beneath this root.
+            if any(
+                mount.point != path and mount.point.is_relative_to(path)
+                for mount in mounts.values()
+            ):
+                raise ValueError("interaction paths must not contain nested mountpoints")
+
+    def module(self, subject: str, module_id: str) -> Path | None:
+        root = self._roots.get(subject)
+        if root is None:
+            return None
+        path = root.path / module_id  # module_id comes only from the validated catalog.
+        try:
+            with _directory(root.path, trusted_parents=True) as fd:
+                info = os.fstat(fd)
+                identity = _mount_id(fd)
+                if not _private(info) or (info.st_dev, info.st_ino, identity) != root.identity:
+                    raise ValueError("interaction root changed")
+                try:
+                    child = os.open(module_id, _FLAGS, dir_fd=fd)
+                except OSError as exc:
+                    if exc.errno in {errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.EACCES}:
+                        return None
+                    raise
+                try:
+                    if not _private(os.fstat(child)) or _mount_id(child) != identity:
+                        return None
+                    if any(mount.point.is_relative_to(path) for mount in _mounts().values()):
+                        return None
+                    return path
+                finally:
+                    os.close(child)
+        except (OSError, ValueError):
+            raise GatewayError(503, "store_unavailable") from None

@@ -14,7 +14,7 @@ based-on: 重构基线 10f8d0d 的 modules/core/api、测试与部署接线；�
 
 ## 多用户预览
 
-`ear-api serve-multiuser` 使用独立私有配置，按普通账号访问令牌将请求绑定到各自的 Storage。合成预览配置、隔离验证和启动命令见[运维手册](../../../deploy/multiuser-preview/README.md)；设计见[多用户与共享推理](../../../docs/design/multiuser.md)。常规 `ear-api serve` 保持现有单用户行为。
+`ear-api serve-multiuser` 使用独立私有配置，按普通账号访问令牌将请求绑定到各自的 Storage。合成预览配置、隔离验证和启动命令见[运维手册](../../../deploy/multiuser-preview/README.md)；设计见[多用户与共享推理](../../../docs/design/multiuser.md)。常规 `ear-api serve` 保持现有单用户行为。 启用个人模块后，`/v1/user-modules` 使用原有普通账号凭据提供设置与任务；`/v1/module-worker/{claim,complete}` 只接受独立的账号／模块任务凭据。参见[第三方开发指南](../../../docs/modules/third-party-module.md#多用户的个人设置与任务)。
 
 ## 原生录音上传（默认关闭）
 

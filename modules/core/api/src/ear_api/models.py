@@ -34,8 +34,8 @@ PENDING_FIELDS = {
 }
 
 
-def revision(value: Any) -> None:
-    if type(value) is not int or not 1 <= value <= MAX_REVISION:
+def revision(value: Any, *, maximum: int = MAX_REVISION) -> None:
+    if type(value) is not int or not 1 <= value <= maximum:
         raise ValueError("invalid revision")
 
 
@@ -157,7 +157,9 @@ class FeedbackInput(BaseModel):
         return pending.model_dump(mode="json")
 
 
-def bound_json(value: Any, depth: int = 0, *, authority: bool = True) -> None:
+def bound_json(
+    value: Any, depth: int = 0, *, authority: bool = True, expected_revision_max: int = MAX_REVISION
+) -> None:
     """Bound work as well as nesting; reject non-JSON values, overflow and bad Unicode."""
     stack = [(value, depth)]
     remaining = 4096
@@ -190,7 +192,12 @@ def bound_json(value: Any, depth: int = 0, *, authority: bool = True) -> None:
                 if authority and key.lower() in forbidden:
                     raise ValueError("authority must not be in body")
                 if key in {"expected_version", "expected_revision"} and child is not None:
-                    revision(child)
+                    revision(
+                        child,
+                        maximum=expected_revision_max
+                        if key == "expected_revision"
+                        else MAX_REVISION,
+                    )
                 stack.append((child, level + 1))
         elif isinstance(item, list):
             if len(item) > 512:
@@ -212,10 +219,8 @@ def bound_json(value: Any, depth: int = 0, *, authority: bool = True) -> None:
             raise ValueError("JSON value required")
 
 
-def load_json_object(
-    raw: str | bytes | bytearray, *, max_bytes: int = 65536, authority: bool = True
-) -> dict[str, Any]:
-    """Shared strict decoder for boundary/config/upstream; never includes input in errors."""
+def decode_json_object(raw: str | bytes | bytearray, *, max_bytes: int = 65536) -> dict[str, Any]:
+    """Decode a size-bounded JSON object with unique keys and no nonstandard constants."""
 
     def pairs(items):
         result = {}
@@ -236,7 +241,22 @@ def load_json_object(
         data = json.loads(raw, object_pairs_hook=pairs, parse_constant=bad_constant)
         if not isinstance(data, dict):
             raise ValueError("object required")
-        bound_json(data, authority=authority)
         return data
     except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
         raise ValueError("invalid JSON object") from None
+
+
+def load_json_object(
+    raw: str | bytes | bytearray,
+    *,
+    max_bytes: int = 65536,
+    authority: bool = True,
+    expected_revision_max: int = MAX_REVISION,
+) -> dict[str, Any]:
+    """Shared strict decoder and ordinary JSON bounds for boundary/config/upstream."""
+    data = decode_json_object(raw, max_bytes=max_bytes)
+    try:
+        bound_json(data, authority=authority, expected_revision_max=expected_revision_max)
+    except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
+        raise ValueError("invalid JSON object") from None
+    return data

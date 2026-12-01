@@ -238,3 +238,18 @@ button:not(:disabled):hover{background:var(--hover)}
 #results-module-content:has(> .web-reader-feed){max-width:none;padding:0}
 .settings-content .web-reader-feed :is(.inline-retry,.axis-retry,.daily-state button){margin:.28rem 0 0}
 @media(max-width:380px){.connection form{flex-wrap:wrap}#results-module-content fieldset{padding-inline:.6rem}}
+
+/* Account-local modules: the controls and result are all shell-owned. */
+#multiuser-account:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:.5rem 1rem}
+#user-modules-link{font-weight:650}
+#user-modules-link[aria-current="page"]{text-decoration-thickness:2px}
+#user-modules-back{display:inline-block;margin-bottom:.8rem}
+#user-modules-content :is(.settings-panel, form){margin-block:.85rem}
+#user-modules-content fieldset{border:0;min-width:0;padding:0;margin:0}
+#user-modules-content .personal-field{margin-block-end:.65rem}
+#user-modules-content .personal-field p{margin:.2rem 0 .35rem}
+#user-modules-content textarea{font:inherit;color:inherit;border:1px solid var(--control-line);background:var(--control);border-radius:8px;padding:.37rem .62rem;width:min(100%,30rem);resize:vertical}
+#user-modules-content :is(select,input){max-width:100%}
+#user-modules-jobs{padding-inline-start:1.3rem}
+#user-modules-jobs button[aria-current="true"]{background:var(--selected);border-color:var(--selected-line)}
+#user-modules-job-result{max-width:100%;overflow:auto;white-space:pre-wrap;background:var(--code);padding:.65rem;border-radius:8px}

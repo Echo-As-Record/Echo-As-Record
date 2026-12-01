@@ -81,7 +81,17 @@ def image_pin(ref):
     return image
 
 
-def compose(meta, secret_env, *args, stdin=None, api_spec=None, api_config=None, probe=None):
+def compose(
+    meta,
+    secret_env,
+    *args,
+    stdin=None,
+    api_spec=None,
+    api_config=None,
+    probe=None,
+    interaction_volumes=None,
+    interaction_secrets=None,
+):
     # No implicit repository/host dotenv. Keep values out of argv and Compose YAML.
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PREVIEW_", "COMPOSE_"))}
     env.update(secret_env)
@@ -104,6 +114,18 @@ def compose(meta, secret_env, *args, stdin=None, api_spec=None, api_config=None,
             PREVIEW_API_IMAGE=api_spec["image"],
             PREVIEW_PORT=str(api_spec["port"]),
             PREVIEW_API_CONFIG_JSON=json.dumps(api_config),
+        )
+    if interaction_volumes is not None:
+        require(
+            api_spec is not None and interaction_secrets is not None,
+            "interactions require the preview API overlay and worker secrets",
+        )
+        cmd += ["-f", str(HERE / "compose.interactions.yaml"), "--profile", "interactions"]
+        env.update(
+            PREVIEW_INTERACTIONS_A=interaction_volumes["a"],
+            PREVIEW_INTERACTIONS_B=interaction_volumes["b"],
+            PREVIEW_INTERACTION_SECRET_A=str(interaction_secrets["a"]),
+            PREVIEW_INTERACTION_SECRET_B=str(interaction_secrets["b"]),
         )
     # Never echo Compose's output on a credentials-bearing failure.
     return run(
@@ -286,7 +308,7 @@ def api_settings(path, port):
     print("Created private API config with synthetic login tokens; keep it private")
 
 
-def locked(path, args):
+def locked(path, args, endpoint):
     meta = load(path / "meta.json")
     require(
         re.fullmatch(r"ear-preview-[a-f0-9]{16}", meta["project"]) is not None,
@@ -296,6 +318,16 @@ def locked(path, args):
         docker("info", "--format", "{{.ID}}") == meta["daemon"],
         "Docker daemon changed; refusing to continue",
     )
+    if args.action.startswith("interactions-"):
+        from interactions import operate
+
+        operate(sys.modules[__name__], path, meta, args, endpoint)
+        return
+    if args.action in {"start", "api", "make-api-config", "down"}:
+        require(
+            not (path / "interactions-upgrade.json").exists(),
+            "interaction upgrade recorded; use interactions-rollback first",
+        )
     pg = load(path / "pg.secret")
 
     def dc(*argv, **kwargs):
@@ -371,6 +403,14 @@ def main():
         action.add_argument("--port", type=int, default=18286)
     down = actions.add_parser("down")
     down.add_argument("--destroy-disposable-volume", action="store_true")
+    upgrade = actions.add_parser(
+        "interactions-upgrade", help="upgrade the existing preview API and check synthetic jobs"
+    )
+    upgrade.add_argument("--api-image", required=True, help="approved new local API image")
+    actions.add_parser(
+        "interactions-verify", help="submit synthetic isolated jobs to both accounts"
+    )
+    actions.add_parser("interactions-rollback", help="restore the original pinned preview API")
     args = parser.parse_args()
     path = args.state.expanduser()
     require(
@@ -393,7 +433,7 @@ def main():
         lock = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            locked(path, args)
+            locked(path, args, endpoint)
         finally:
             os.close(lock)
 

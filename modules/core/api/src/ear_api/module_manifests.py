@@ -9,7 +9,14 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 from ear_api.models import load_json_object
 from ear_api.module_settings import SettingSpec, validate_fields
@@ -112,11 +119,53 @@ class ModuleFrontend(_ManifestModel):
         )
 
 
+# These names cannot declare a browser-controlled identity or scope. Record
+# references, if any, are ordinary task input; the worker must authorize them.
+_SCOPE_NAMES = frozenset(
+    {
+        "account",
+        "account_id",
+        "admin",
+        "authorization",
+        "is_admin",
+        "owner",
+        "owner_id",
+        "principal",
+        "principal_id",
+        "role",
+        "scope",
+        "subject",
+        "subject_id",
+        "user",
+        "user_id",
+    }
+)
+
+
+class ModuleInteraction(_ManifestModel):
+    settings: dict[str, SettingSpec] = Field(default_factory=dict, max_length=16, repr=False)
+    job_fields: dict[str, SettingSpec] | None = Field(default=None, max_length=16, repr=False)
+    job_label: str | None = Field(default=None, min_length=1, max_length=80, pattern=r"\S")
+
+    @model_validator(mode="after")
+    def check_fields(self) -> Self:
+        if self.job_fields is None and (not self.settings or self.job_label is not None):
+            raise ValueError("interaction must declare personal settings or a job")
+        for fields in (self.settings, self.job_fields or {}):
+            validate_fields(fields)
+            if fields.keys() & _SCOPE_NAMES or any(
+                spec.type == "credential_ref" or spec.apply != "live" for spec in fields.values()
+            ):
+                raise ValueError("interaction fields must be non-credential values")
+        return self
+
+
 class ModuleManifest(_ManifestModel):
     api_version: Annotated[int, Field(strict=True, ge=1, le=1)] | None = None
     metadata: ModuleMetadata
     config: dict[str, SettingSpec] = Field(default_factory=dict, max_length=16, repr=False)
     frontend: ModuleFrontend | None = None
+    interaction: ModuleInteraction | None = None
 
     @model_validator(mode="after")
     def check_declarations(self) -> Self:
@@ -129,6 +178,13 @@ class ModuleManifest(_ManifestModel):
             if self.frontend.settings is not None and not self.config:
                 raise ValueError("settings adapter requires own config declarations")
         return self
+
+    @model_serializer(mode="wrap")
+    def omit_absent_interaction(self, serialize: SerializerFunctionWrapHandler) -> dict:
+        data = serialize(self)
+        if self.interaction is None:
+            data.pop("interaction", None)
+        return data
 
     def presentation(self) -> dict:
         # Module Center exposes business links only. Settings navigation is separate.

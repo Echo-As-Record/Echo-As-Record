@@ -82,6 +82,119 @@ privileged; the SDK binding is not an isolation mechanism for untrusted plugins.
 uploads use the existing intake protocol, not this SDK. See the
 [materials guide](../../modules/core/materials/README.md).
 
+## Durable module interactions
+
+For trusted co-located processes, use `ModuleInteractions(directory)` on the parent API side
+and pass `interaction_directory=directory` to the worker's `ModuleContext.connect()`.
+For an isolated worker, use the HTTP handoff below instead of mounting the interaction store.
+This local capability works without Storage or the model gateway. The operator provisions one
+existing, absolute, canonical `0700` directory per account and module. Bind it from trusted configuration, not
+from a request path or a claimed identity. The SDK does not receive an account ID or choose a
+binding. The parent and worker must both run with the directory owner's effective UID and
+share a filesystem that honors POSIX `flock`, SQLite file locks and `fsync`. Do not replace,
+remount, or restore the directory while it is in use. Only these trusted processes should
+access it; this is not a sandbox or a substitute for API authorization.
+
+The API validates manifest declarations, defaults and setting values. Call
+`initialize(defaults)` before use (`{}` for task-only bindings); repeated initialization
+requires the same defaults and never resets saved settings or jobs. Connecting only binds the
+configured directory. Initial settings are `{"revision": 1, "values": defaults}`.
+`update_settings(expected_revision, values)` replaces the complete values object using
+compare-and-swap. A stale revision conflicts even if the values match; an exact no-op at the
+current revision keeps that revision. There is no SDK migration for changed defaults.
+
+```python
+from pathlib import Path
+from ear_module_sdk import ModuleContext
+
+
+def handle(request_id: str, payload: dict, settings: dict) -> dict:
+    # The settings snapshot is taken when the task is claimed, not when submitted.
+    return {"accepted": True, "settings_revision": settings["revision"]}
+
+
+with ModuleContext.connect("my_module", interaction_directory=Path(configured_directory)) as ctx:
+    assert ctx.interactions is not None
+    ctx.interactions.initialize({"enabled": True})  # Same validated defaults as the API.
+    ctx.interactions.run_once(handle)  # Call repeatedly from your own worker loop.
+```
+
+- `submit(request_id, payload)` accepts a lowercase canonical UUIDv4 or UUIDv7. Resubmitting
+  the same ID with the same canonical JSON returns the existing job; a different payload
+  conflicts. `job(request_id)` reads one job. Both return `request_id` and `state`, plus a
+  `result` object only for `succeeded`. Treat results as caller-visible: do not return secrets
+  or echo internal inputs. `jobs()` returns at most 100 summaries (newest submissions first)
+  with only `request_id` and `state`; payloads and settings never appear in job responses.
+- `run_once(handler)` runs one queued job, oldest first, after durably changing its state to
+  `processing`. It returns the job or `None` if idle or another worker holds the binding's
+  worker lock. A handler exception or invalid result changes the job to `blocked` without
+  exposing internal details. If the worker dies, the next worker to acquire the lock changes
+  the abandoned `processing` job to `blocked` before claiming another job. A blocked ID is
+  never executed again: reconcile any uncertain external effects before submitting fresh work
+  under a new ID. This mechanism does not grant permission to perform external actions.
+- Defaults and settings values are limited to 64 KiB per object; payloads and results to
+  16 KiB per object, using canonical UTF-8 JSON. Each binding allows 128 outstanding
+  (`queued`/`processing`) jobs and retains up to 4,096 IDs. It does not evict old records to
+  make space: an evicted ID could be interpreted as new work. Retain or back up the private
+  database as required for idempotency; reconcile affected work before replacing it.
+
+| Exception | Suggested HTTP status | Stable `.code` values |
+| --- | --- | --- |
+| `InteractionConflict` | 409 | `defaults_mismatch`, `revision_mismatch`, `request_id_conflict` |
+| `InteractionUnavailable` | 503 | `store_unavailable` |
+| `InteractionNotFound` | 404 | `job_not_found` |
+| `InteractionCapacity` | 409 | `queue_full`, `history_full`, `revision_exhausted`, `json_too_large` |
+| `ValueError` | 422 | Invalid UUID, revision or JSON input |
+
+## Remote worker tasks over HTTP
+
+Configure all three values from trusted deployment configuration: `interaction_worker_url`
+(the isolated API origin, without a route), `interaction_worker_token` (the dedicated module
+worker bearer), and `interaction_worker_host` (the API's expected public `Host`, including its
+port if configured, without a scheme). The connection goes to the URL, not the `Host` header.
+Use plain HTTP only on an isolated network; HTTPS verifies the URL's host. The client sends the
+configured `Host` as-is, does not use proxy or credential settings from the environment, and
+never follows redirects. Connecting does not make a request.
+
+```python
+from ear_module_sdk import ModuleContext
+
+
+def handle(request_id: str, payload: dict, settings: dict) -> dict:
+    return {"accepted": True, "settings_revision": settings["revision"]}
+
+
+with ModuleContext.connect(
+    "my_module",
+    interaction_worker_url=worker_api_origin,
+    interaction_worker_token=worker_token,
+    interaction_worker_host=expected_public_host,
+) as ctx:
+    assert ctx.tasks is not None
+    job = ctx.tasks.run_once(handle)  # Call from your worker loop; back off when idle.
+```
+
+`ctx.tasks` has no settings, submission, or job-query API. It never opens the interaction
+store or sends an account or module selector: the API binds the bearer to one account and one
+module. You do not need `interaction_directory`, Storage credentials, or any shared files.
+`ctx.interactions` remains the separate, local-only capability.
+
+`run_once` calls the handler only for a validated claim and passes the request ID, payload,
+and claim-time settings snapshot (`revision` and `values`). It returns `None` for idle or busy,
+or the confirmed `succeeded`/`blocked` job. Handler exceptions, invalid results, and results
+containing the current worker token or claim ID are sent as `result: null` to block the job.
+Return only caller-visible data. Payloads and results are limited to 16 KiB each, and settings
+values to 64 KiB, measured as compact UTF-8 JSON. Requests have explicit timeouts and bounded
+response bodies.
+
+A failed claim raises `WorkerError` without running the handler. If the handler ran but the
+completion was not confirmed, `run_once` raises `WorkerCompletionUnknown` with the
+`request_id` for reconciliation. Neither exception includes response bodies, credentials, or
+claim IDs. The SDK makes one attempt per HTTP call. Do not rerun the handler or submit a new
+job to retry an uncertain completion; the protocol only permits replaying the same claim and
+result while the lease is valid, and this client does not replay. A lost or expired claim is
+blocked by the API on a later poll, not requeued. Lease expiry does not undo external effects.
+
 ## Registration boundary
 
 The third-party package-directory manifest is presentation only (`api_version: 1`, with metadata

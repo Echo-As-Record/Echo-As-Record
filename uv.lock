@@ -285,6 +285,7 @@ source = { editable = "modules/core/api" }
 dependencies = [
     { name = "ear-contracts" },
     { name = "ear-extraction" },
+    { name = "ear-module-sdk" },
     { name = "ear-preprocess-recording" },
     { name = "ear-sequential-records" },
     { name = "ear-storage" },
@@ -299,6 +300,7 @@ dependencies = [
 requires-dist = [
     { name = "ear-contracts", editable = "libs/ear_contracts" },
     { name = "ear-extraction", editable = "modules/extraction/activity" },
+    { name = "ear-module-sdk", editable = "libs/ear_module_sdk" },
     { name = "ear-preprocess-recording", editable = "modules/preprocessing/recording" },
     { name = "ear-sequential-records", editable = "modules/applications/sequential_records" },
     { name = "ear-storage", editable = "modules/core/storage" },

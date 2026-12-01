@@ -23,6 +23,7 @@ const recordingWeb = path.join(preprocessing, 'recording/web');
 const legacyRecording = path.resolve(STATIC, '../recording_page');
 const MODULE_ASSETS = new Map([
   ['/results/web-reader.js','web-reader.js'],
+  ['/results/results-user-modules.js','results-user-modules.js'],
   ...[...appIds.map(id => [id, path.join(applications,id,'web')]),
     ['location_upload', path.join(preprocessing,'location/web')], ['recording_upload', recordingWeb]]
     .flatMap(([id,dir]) => require(path.join(dir,'manifest.json')).frontend.assets.map(name =>
@@ -1398,4 +1399,213 @@ test('recording browser: requires capture time, uploads raw bytes, and displays 
   assert.deepEqual(probes, ['Bearer ' + token, 'Bearer ' + token, undefined, undefined]);
   assert.equal(uploads.length, 5);
   assert.deepEqual(violations, []);
+});
+
+test('personal modules browser: schema, CAS, idempotent jobs, and switching A/B while an old response is pending',
+  {skip:process.env.EAR_WORKSPACE_BROWSER!=='1', timeout:60000}, async t => {
+  const tokenA = 'A'.repeat(43), tokenB = 'B'.repeat(43), tokenOff = 'C'.repeat(43);
+  const base = '/v1/user-modules', common = `${base}/generic_preview`;
+  const bJob = '0199f0a0-0000-7aaa-9bbb-000000000002';
+  const injection = '<img src="https://never.invalid/pixel" onerror="window.executed=true">';
+  const commonSummary = {module_id:'generic_preview',name:'Generic preview',description:injection,
+    category:'application',version:null,has_settings:true,has_jobs:true};
+  const other = {module_id:'b_only',name:'B only',description:'Empty task schema',category:'preprocessing',
+    version:'1',has_settings:false,has_jobs:true};
+  const settingsFields = {caption:{type:'string',label:'Caption',description:injection,min_length:1,max_length:24}};
+  const jobFields = {
+    count:{type:'integer',label:'Count',description:'Count',min:1,max:7},
+    ratio:{type:'number',label:'Ratio',description:'Ratio',min:0,max:1},
+    flag:{type:'boolean',label:'Flag',description:'Flag'}
+  };
+  const calls = [], unexpected = [], browserErrors = [], offOrigin = [];
+  let aSettings = {revision:1,values:{caption:'A default'}}, aJob, done = false;
+  const bSettings = {revision:1,values:{caption:'B default'}};
+  const files = new Map([
+    ['/results/','results.html'],['/results/results.js','results.js'],['/results/results.css','results.css'],
+    ['/results/katex.min.js','katex.min.js'],['/results/results-settings.js','results-settings.js'],
+    ['/results/module-center.js','module-center.js'],['/model-settings/model-settings.js','model-settings.js'],
+    ['/workspace/workspace.js','workspace.js'],...MODULE_ASSETS
+  ]);
+  const reply = (res,code,value) => res.writeHead(code,{'Content-Type':'application/json',...HEADERS}).end(JSON.stringify(value));
+  const server = http.createServer(async (req,res) => {
+    const file = files.get(new URL(req.url,'http://fixture.invalid').pathname);
+    const auth = req.headers.authorization;
+    if (file) {
+      if (auth) unexpected.push('static bearer');
+      const mime = file.endsWith('.css') ? 'text/css' : file.endsWith('.js') ? 'text/javascript' : 'text/html';
+      return res.writeHead(200,{'Content-Type':mime+'; charset=utf-8',...HEADERS}).end(fs.readFileSync(path.join(STATIC,file)));
+    }
+    const account = auth === `Bearer ${tokenA}` ? 'A' : auth === `Bearer ${tokenB}` ? 'B' : auth === `Bearer ${tokenOff}` ? 'C' : null;
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = Buffer.concat(chunks).toString();
+    const {method,url} = req;
+    calls.push({account,method,url,body,contentType:req.headers['content-type']});
+    if (req.headers.cookie || req.headers.referer || [tokenA,tokenB,tokenOff].some(token => url.includes(token) || body.includes(token))) unexpected.push(url);
+    if (url === '/v1/session' && method === 'GET') return reply(res,200,account
+      ? {test_no_auth:false,...(account === 'C' ? {} : {user_modules:true})} : {test_no_auth:false,multiuser_preview:true});
+    if (url === '/v1/me' && method === 'GET' && account) return reply(res,200,{role:'user',subject:account});
+    if (url === '/v1/web-views' && method === 'GET' && account) return reply(res,200,{modules:[]});
+    const summaries = account === 'A' ? (aJob ? [aJob] : []) : [{request_id:bJob,state:'blocked'}];
+    if ((account === 'A' || account === 'B')) {
+      if (method === 'GET' && url === base) return reply(res,200,{items:account === 'A' ? [commonSummary] : [commonSummary,other]});
+      if (method === 'GET' && url === common) return reply(res,200,{...commonSummary,settings_fields:settingsFields,
+        settings:account === 'A' ? aSettings : bSettings,job_fields:jobFields,job_label:'Build preview',jobs:summaries});
+      if (method === 'GET' && url === `${base}/b_only` && account === 'B') return reply(res,200,{...other,
+        settings_fields:{},settings:null,job_fields:{},job_label:null,jobs:[]});
+      if (method === 'PUT' && url === `${common}/settings` && account === 'A') {
+        const change = JSON.parse(body);
+        if (aSettings.revision === 1) {
+          aSettings = {revision:2,values:{caption:'A server edit'}};
+          return reply(res,409,{code:'revision_mismatch'});
+        }
+        aSettings = {revision:3,values:change.values}; return reply(res,200,aSettings);
+      }
+      if (method === 'POST' && url === `${common}/jobs` && account === 'A') {
+        if (aJob) return reply(res,200,aJob);
+        aJob = {request_id:JSON.parse(body).request_id,state:'queued'};
+        return reply(res,503,{code:'store_unavailable'});
+      }
+      if (method === 'GET' && url === `${common}/jobs`) {
+        if (account === 'A' && done) aJob.state = 'succeeded';
+        return reply(res,200,{items:summaries});
+      }
+      if (method === 'GET' && url === `${common}/jobs/${account === 'A' ? aJob?.request_id : bJob}`) {
+        return reply(res,200,{...summaries[0],...(account === 'A' && done ? {result:{preview:injection,account_text:'A result'}} : {})});
+      }
+      if (method === 'POST' && url === `${base}/b_only/jobs` && account === 'B') {
+        return reply(res,200,{request_id:JSON.parse(body).request_id,state:'queued'});
+      }
+    }
+    unexpected.push([account,method,url]); return reply(res,404,{code:'not_found'});
+  });
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const cache = path.join(os.homedir(),'.cache/ms-playwright');
+  const chrome = process.env.EAR_CHROME || path.join(cache,fs.readdirSync(cache).filter(name => name.startsWith('chromium_headless_shell')).sort().pop(),
+    'chrome-headless-shell-linux64/chrome-headless-shell');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(),'ear-personal-browser-'));
+  const proc = spawn(chrome,['--no-sandbox','--disable-gpu','--disable-background-networking','--disable-component-update',
+    '--disable-sync','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{stdio:['ignore','ignore','pipe']});
+  t.after(async () => {
+    if (proc.exitCode === null && proc.signalCode === null) await new Promise(resolve => { proc.once('close',resolve); proc.kill(); });
+    fs.rmSync(profile,{recursive:true,force:true});
+  });
+  const debug = await new Promise((resolve,reject) => {
+    const timeout = setTimeout(() => reject(Error('Chromium startup timeout')),10000);
+    proc.once('error',error => { clearTimeout(timeout); reject(error); });
+    proc.stderr.on('data',chunk => {
+      const match = /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/.exec(chunk);
+      if (match) { clearTimeout(timeout); resolve(match[1]); }
+    });
+  });
+  const tabs = await (await fetch('http://127.0.0.1:'+debug+'/json')).json();
+  const c = cdp(tabs.find(tab => tab.type === 'page').webSocketDebuggerUrl); await c.ready;
+  t.after(() => c.close());
+  c.on(event => {
+    if (event.method === 'Runtime.exceptionThrown' ||
+        (event.method === 'Log.entryAdded' && /Content Security Policy|Refused to/.test(event.params.entry.text))) browserErrors.push(event.params);
+    if (event.method === 'Network.requestWillBeSent' && !event.params.request.url.startsWith(origin+'/')) offOrigin.push(event.params.request.url);
+  });
+  for (const domain of ['Page','Runtime','Log','Network']) await c.send(domain+'.enable');
+  const run = async code => {
+    const {result,exceptionDetails} = await c.send('Runtime.evaluate',{expression:code,returnByValue:true,awaitPromise:true});
+    assert.equal(exceptionDetails,undefined,JSON.stringify(exceptionDetails)); return result.value;
+  };
+  const until = async (code,label) => {
+    for (let i=0;i<120;i++) { if (await run(code)) return; await sleep(25); }
+    throw Error('Timed out: '+label);
+  };
+  await c.send('Page.navigate',{url:origin+'/results/?view=user-modules'});
+  await until('!document.getElementById("connect-form")?.hidden && !!document.getElementById("token")','anonymous login');
+  await run(`window.byId = id => document.getElementById(id);
+    window.enter = token => { byId('token').value = token; byId('connect-form').requestSubmit(); };
+    window.choose = id => { byId('user-modules-select').value = id; byId('user-modules-select').dispatchEvent(new Event('change')); };
+    window.field = (form,key) => byId('user-modules-'+form+'-form')?.querySelector('[data-field-key="'+key+'"]');`);
+  assert.ok(await run(`byId('user-modules-link').hidden && byId('user-modules-panel').hidden`));
+  assert.deepEqual(calls.map(call => call.url),['/v1/session']);
+  await run(`enter(${JSON.stringify(tokenA)})`);
+  await until(`!!byId('user-modules-select')?.querySelector('option[value="generic_preview"]')`,'A modules');
+  assert.equal(await run(`byId('user-modules-link').getAttribute('href')`),'/results/?view=user-modules');
+  assert.equal(await run(`byId('user-modules-link').textContent`),'我的模块');
+  assert.ok(await run(`!byId('user-modules-link').hidden && byId('token').value === ''`));
+  await run(`choose('generic_preview')`);
+  await until(`field('settings','caption')?.value === 'A default'`,'A settings');
+  assert.ok(await run(`!byId('user-modules-content').querySelector('img') && !window.executed`));
+  assert.ok(await run(`byId('user-modules-content').textContent.includes(${JSON.stringify(injection)})`));
+
+  await run(`field('settings','caption').value='A unsaved'; byId('user-modules-settings-form').requestSubmit();`);
+  await until(`byId('user-modules-settings-form-submit').disabled && byId('user-modules-settings-status').textContent.includes('其他位置')`,'CAS conflict');
+  assert.equal(await run(`field('settings','caption').value`),'A unsaved');
+  await run(`byId('user-modules-reload-detail').click()`);
+  await until(`field('settings','caption')?.value === 'A server edit'`,'CAS reload');
+  await run(`field('settings','caption').value='A saved'; byId('user-modules-settings-form').requestSubmit();`);
+  await until(`byId('user-modules-settings-revision').textContent === '修订 3'`,'CAS saved');
+  assert.deepEqual(calls.filter(call => call.method === 'PUT').map(call => JSON.parse(call.body)),[
+    {expected_revision:1,values:{caption:'A unsaved'}}, {expected_revision:2,values:{caption:'A saved'}}
+  ]);
+
+  await run(`field('job','count').value='8'; field('job','ratio').value='.25'; field('job','flag').value='false';
+    byId('user-modules-job-form').requestSubmit();`);
+  assert.ok(await run(`byId('user-modules-job-submit-status').textContent.includes('Count')`));
+  assert.equal(calls.filter(call => call.method === 'POST').length,0);
+  await run(`field('job','count').value='3'; byId('user-modules-job-form').requestSubmit();`);
+  await until(`!byId('user-modules-job-retry').hidden && !byId('user-modules-job-retry').disabled`,'unconfirmed task');
+  await run(`byId('user-modules-job-retry').click();`);
+  await until(`byId('user-modules-job-status').textContent.includes('已排队')`,'retry receipt');
+  const posts = calls.filter(call => call.method === 'POST');
+  assert.equal(posts.length,2); assert.equal(posts[0].body,posts[1].body);
+  const {request_id,payload} = JSON.parse(posts[0].body);
+  assert.match(request_id,/^[a-f0-9-]{14}4[a-f0-9-]{21}$/);
+  assert.deepEqual(payload,{count:3,ratio:.25,flag:false});
+  done = true;
+  await run(`byId('user-modules-jobs-refresh').click();`);
+  await until(`!byId('user-modules-job-result').hidden && byId('user-modules-job-result').textContent.includes('A result')`,'A result');
+  assert.equal(await run(`byId('user-modules-job-result').childElementCount`),0);
+  assert.deepEqual(JSON.parse(await run(`byId('user-modules-job-result').textContent`)),{preview:injection,account_text:'A result'});
+
+  // A response with headers already accepted can finish parsing after switching accounts.
+  await run(`window.oldSettings = field('settings','caption'); oldSettings.value='A pending';
+    window.oldTask = field('job','ratio'); oldTask.value='0.9'; window.oldResult = byId('user-modules-job-result');
+    const original = window.fetch;
+    window.fetch = (url,options) => {
+      if (options?.method !== 'PUT') return original(url,options);
+      window.oldSignal = options.signal;
+      return Promise.resolve({ok:true,status:200,json:() => new Promise(resolve => { window.deliver = resolve; })});
+    };
+    byId('user-modules-settings-form').requestSubmit();`);
+  await until(`typeof deliver === 'function'`,'held A settings response');
+  await run(`byId('multiuser-switch').click();`);
+  assert.ok(await run(`oldSignal.aborted && oldSettings.value === '' && oldTask.value === '' && oldResult.textContent === '' &&
+    byId('user-modules-content').childElementCount === 0 && byId('user-modules-panel').hidden && byId('user-modules-link').hidden &&
+    byId('multiuser-subject').textContent === '' && location.search === ''`));
+  await run(`enter(${JSON.stringify(tokenB)})`);
+  await until(`!byId('user-modules-link').hidden`,'B login');
+  await run(`byId('user-modules-link').click()`);
+  await until(`!!byId('user-modules-select')?.querySelector('option[value="b_only"]')`,'B modules');
+  await run(`choose('generic_preview')`);
+  await until(`field('settings','caption')?.value === 'B default'`,'B settings');
+  await run(`deliver({revision:55,values:{caption:'A stale'}});`);
+  assert.ok(await run(`field('settings','caption').value === 'B default' && !byId('user-modules-content').textContent.includes('A result') &&
+    byId('user-modules-settings-revision').textContent === '修订 1' && field('job','ratio').value === ''`));
+  await run(`document.querySelector('[data-request-id="${bJob}"]').click()`);
+  await until(`byId('user-modules-job-status').textContent.includes('已阻塞')`,'B job');
+  assert.ok(await run(`byId('user-modules-job-result').hidden && byId('user-modules-job-result').textContent === ''`));
+  await run(`choose('b_only')`);
+  await until(`!!byId('user-modules-job-form-submit')`,'empty schema');
+  assert.ok(await run(`!byId('user-modules-settings-form')`));
+  await run(`byId('user-modules-job-form').requestSubmit();`);
+  await until(`byId('user-modules-job-status').textContent.includes('已排队')`,'empty task receipt');
+  assert.deepEqual(JSON.parse(calls.find(call => call.method === 'POST' && call.account === 'B').body).payload,{});
+  await run(`byId('multiuser-switch').click(); enter(${JSON.stringify(tokenOff)});`);
+  await until(`byId('multiuser-subject').textContent.endsWith('C')`,'feature disabled account');
+  assert.ok(await run(`byId('user-modules-link').hidden && byId('user-modules-content').childElementCount === 0 &&
+    sessionStorage.length === 0 && localStorage.length === 0 && document.cookie === ''`));
+  for (const call of calls.filter(({url}) => url.startsWith(base))) {
+    assert.ok(['A','B'].includes(call.account)); assert.doesNotMatch(call.url,/[?#]/);
+    if (call.method === 'GET') assert.equal(call.body,'');
+    else assert.equal(call.contentType,'application/json');
+  }
+  assert.deepEqual(unexpected,[]); assert.deepEqual(browserErrors,[]); assert.deepEqual(offOrigin,[]);
 });

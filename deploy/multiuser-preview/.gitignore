@@ -4,4 +4,6 @@
 api-config.json
 api-binding.json
 seed.json
+interactions-upgrade.json
+interactions-worker-secrets/
 __pycache__/

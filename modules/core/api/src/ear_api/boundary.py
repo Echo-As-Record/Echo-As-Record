@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from typing import Any
 
 import httpx
@@ -24,10 +25,14 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from ear_api.config import Settings
 from ear_api.execution_journal import JournalUnavailable
 from ear_api.location_upload import LOCATION_UPLOADS
-from ear_api.models import load_json_object
+from ear_api.models import MAX_REVISION, load_json_object
+from ear_api.module_web_paths import MODULE_ID
 from ear_api.upstream import GatewayError
 
 RECORDING_UPLOADS = "/v1/recording-uploads"
+USER_MODULES = "/v1/user-modules"
+USER_MODULE_REVISION_MAX = (1 << 53) - 1
+_USER_MODULE_SETTINGS = re.compile(rf"{USER_MODULES}/{MODULE_ID}/settings")
 
 HEADERS = {
     "Cache-Control": "no-store",
@@ -52,8 +57,17 @@ def failure(status: int, code: str) -> JSONResponse:
 
 
 class Boundary:
-    def __init__(self, app: ASGIApp, settings: Settings) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        settings: Settings,
+        *,
+        user_modules_enabled: bool = False,
+        preflight_json: bool = True,
+    ) -> None:
         self.app, self.settings = app, settings
+        self.user_modules_enabled = user_modules_enabled
+        self.preflight_json = preflight_json
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -187,9 +201,25 @@ class Boundary:
         if lengths and int(lengths[0]) != len(chunks):
             raise GatewayError(422, "invalid_input")
         content_types = [v for k, v in headers if k.lower() == b"content-type"]
-        if chunks and content_types and content_types[0].split(b";", 1)[0] == b"application/json":
+        if (
+            self.preflight_json
+            and chunks
+            and content_types
+            and content_types[0].split(b";", 1)[0] == b"application/json"
+        ):
             # Preflight catches decoder recursion and numeric overflow, before app.py
             # performs its existing parsing. It also protects preview/admin bodies.
-            load_json_object(chunks, max_bytes=self.settings.max_body_bytes, authority=False)
+            load_json_object(
+                chunks,
+                max_bytes=self.settings.max_body_bytes,
+                authority=False,
+                expected_revision_max=(
+                    USER_MODULE_REVISION_MAX
+                    if self.user_modules_enabled
+                    and method == "PUT"
+                    and _USER_MODULE_SETTINGS.fullmatch(route_path)
+                    else MAX_REVISION
+                ),
+            )
         scope["ear_api.body"] = bytes(chunks)
         return True

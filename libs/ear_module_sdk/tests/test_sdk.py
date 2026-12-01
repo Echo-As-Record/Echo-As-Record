@@ -15,7 +15,7 @@ import pytest
 from ear_contracts import DataChanged, Event, new_id
 from ear_contracts.source_material import Material
 from ear_materials import Delivery, MaterialRejected, MaterialUnavailable, Policy, Route
-from ear_module_sdk import ModuleContext
+from ear_module_sdk import InteractionUnavailable, ModuleContext, ModuleInteractions
 from ear_storage_client import (
     AuthenticationError,
     Context,
@@ -111,12 +111,15 @@ def test_optional_capabilities_and_no_environment_discovery(wire, monkeypatch) -
     clients = wire(identity)
     monkeypatch.setenv("EAR_GATEWAY_URL", GATEWAY)
     monkeypatch.setenv("EAR_STORAGE_TOKEN", TOKEN)
+    monkeypatch.setenv("EAR_INTERACTION_DIRECTORY", "/not-configured/interactions")
     monkeypatch.setenv("EAR_RUNTIME_DIRECTORY", f"/not-configured/{MODULE}")
     with pytest.raises(AuthenticationError):
         ModuleContext.connect(MODULE, storage_url=STORAGE, storage_token="")
     with connect() as ctx:
         assert ctx.module_id == MODULE
-        assert ctx.models is ctx.material_sender is ctx.material_consumer is None
+        assert (
+            ctx.models is ctx.material_sender is ctx.material_consumer is ctx.interactions is None
+        )
         assert TOKEN not in repr(ctx)
         with pytest.raises(RuntimeError, match="heartbeat is not configured"):
             ctx.report_ready()
@@ -471,3 +474,29 @@ def test_storage_credentials_are_paired(wire, options: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
         ModuleContext.connect(MODULE, **options)
     assert not clients
+
+
+def test_interaction_only_worker_uses_operator_binding_without_network(
+    wire, tmp_path: Path
+) -> None:
+    clients = wire(lambda _: pytest.fail("interaction-only worker must not use the network"))
+    directory = tmp_path.resolve() / "interactions"
+    directory.mkdir(mode=0o700)
+    with ModuleContext.connect(MODULE, interaction_directory=directory) as ctx:
+        assert not list(directory.iterdir())  # Connecting creates no persistence or readiness.
+        assert ctx.interactions is not None and ctx.models is None
+        with pytest.raises(RuntimeError, match="Storage is not configured"):
+            _ = ctx.storage
+        parent = ModuleInteractions(directory)
+        parent.initialize({"volume": 1})
+        assert ctx.interactions.settings() == {"revision": 1, "values": {"volume": 1}}
+    with ModuleContext.connect(MODULE, interaction_directory=directory) as ctx:
+        assert ctx.interactions is not None and ctx.interactions.settings() == parent.settings()
+    assert not clients
+
+
+def test_interaction_setup_failure_closes_existing_clients(wire, tmp_path: Path) -> None:
+    clients = wire(identity)
+    with pytest.raises(InteractionUnavailable):
+        connect(interaction_directory=tmp_path.resolve() / "not-provisioned")
+    assert len(clients) == 1 and clients[0].closed

@@ -25,6 +25,8 @@ COPY modules/core/api/pyproject.toml modules/core/api/pyproject.toml
 COPY modules/core/llm_gateway/pyproject.toml modules/core/llm_gateway/pyproject.toml
 COPY libs/ear_contracts/src libs/ear_contracts/src
 COPY libs/ear_storage_client/src libs/ear_storage_client/src
+COPY libs/ear_module_sdk/README.md libs/ear_module_sdk/README.md
+COPY libs/ear_module_sdk/src libs/ear_module_sdk/src
 COPY modules/core/storage/src modules/core/storage/src
 COPY libs/ear_preprocessing_support/src libs/ear_preprocessing_support/src
 COPY modules/core/materials/src modules/core/materials/src

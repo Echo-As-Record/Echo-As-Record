@@ -1,11 +1,13 @@
 /* Ear Web shell: connection, settings, and installed view navigation. */
 (function (root, factory) {
   'use strict';
-  if (typeof module === 'object' && module.exports) module.exports = factory(require('./results-modules.js'));
-  else factory(root.EarResultsModules).boot(root);
-})(typeof window !== 'undefined' ? window : globalThis, function (modules) {
+  if (typeof module === 'object' && module.exports) {
+    module.exports = factory(require('./results-modules.js'),require('./results-user-modules.js').mount);
+  } else factory(root.EarResultsModules,root.EarUserModules).boot(root);
+})(typeof window !== 'undefined' ? window : globalThis, function (modules, mountPersonal) {
   'use strict';
   const ROOT = '/results/';
+  const PERSONAL = ROOT + '?view=user-modules';
   const TOKEN = /^[A-Za-z0-9_-]{43}$/;
   const plainClick = e => !e.button && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && !e.defaultPrevented;
   const tokenPrompt = '输入 API 令牌以继续。令牌只在当前页面内存中保留。';
@@ -15,22 +17,29 @@
     const doc = win.document, $ = id => doc.getElementById(id);
     const board = $('board'), viewport = $('reader'), pane = $('reader-pane'), panel = $('week-sidebar');
     const settingsLink = $('settings-link'), toggle = $('sidebar-toggle');
+    const personalLink = $('user-modules-link');
     const narrow = win.matchMedia('(max-width: 720px)');
     let wideSidebar = true, narrowSidebar = false;
-    let session = null, token = null, connected = false, inSettings = false;
+    let session = null, token = null, connected = false, inSettings = false, inPersonal = false;
     let connecting, discovery, stamp = 0, account = null;
     let baseSession = null;
     const isPreview = () => baseSession?.multiuser_preview === true;
     const previewGet = (value, signal, path) => win.EarModuleUI.scopedRequest(win,
       (method, target) => method === 'GET' && ['/v1/me', '/v1/session'].includes(target),
       () => value)(path, signal);
-    const isOpen = () => narrow.matches ? narrowSidebar : wideSidebar;
+    const canUsePersonal = () => isPreview() && connected && account !== null && session?.user_modules === true;
+    const personal = mountPersonal(win, $('user-modules-content'), () => {
+      if (!canUsePersonal() || !inPersonal || !TOKEN.test(token ?? '')) throw {status:401};
+      return token;
+    }, () => disconnect('访问令牌已失效，请重新连接预览账号。'));
+    const isOpen = () => !inPersonal && (narrow.matches ? narrowSidebar : wideSidebar);
 
     function syncSidebar() {
       const open = isOpen(), obstructed = narrow.matches && open;
       if ((!open && panel.contains(doc.activeElement)) || (obstructed && pane.contains(doc.activeElement))) {
-        toggle.focus({preventScroll:true});
+        (inPersonal ? viewport : toggle).focus({preventScroll:true});
       }
+      toggle.hidden = inPersonal;
       panel.inert = !open; pane.inert = obstructed;
       board.classList.toggle('sidebar-collapsed', !open);
       const label = open ? '隐藏侧边栏' : '显示侧边栏';
@@ -89,13 +98,19 @@
       });
       return state.promise;
     }
+    function hidePersonal() {
+      personal.hide(); inPersonal = false;
+      $('user-modules-panel').hidden = true;
+      personalLink.removeAttribute('aria-current');
+    }
     function stopData() {
       ++stamp;
+      connected = false; token = null;
       connecting?.abort(); connecting = null;
       discovery?.controller.abort(); discovery = null;
       settings.hide(); inSettings = false; settingsLink.removeAttribute('aria-current');
+      hidePersonal(); personal.reset(); personalLink.hidden = true;
       bundles.reset();
-      connected = false; token = null;
       $('token').value = '';
       account = null; session = baseSession;
       $('multiuser-account').hidden = true;
@@ -112,6 +127,7 @@
       $('connection').hidden = true; board.hidden = false;
       $('multiuser-account').hidden = !account;
       $('multiuser-subject').textContent = account ? `当前预览账号：${account}` : '';
+      personalLink.hidden = !canUsePersonal();
     }
     async function discover() {
       baseSession = null; disconnect('正在连接 Ear…'); $('reconnect').hidden = true;
@@ -134,7 +150,22 @@
       if (isPreview() && !connected) { disconnect(previewPrompt); return; }
       const route = modules.parseRoute(win.location.search);
       const current = ++stamp;
-      if (route.kind === 'settings') {
+      const personalRoute = win.location.pathname + win.location.search === PERSONAL;
+      if (!personalRoute) hidePersonal();
+      if (personalRoute && canUsePersonal()) {
+        if (inSettings) {
+          settings.hide(); inSettings = false; settingsLink.removeAttribute('aria-current');
+        }
+        bundles.hide(); bundles.select(null);
+        showBoard();
+        inPersonal = true;
+        personalLink.setAttribute('aria-current','page');
+        $('user-modules-panel').hidden = false;
+        viewport.setAttribute('aria-labelledby','user-modules-heading');
+        viewport.removeAttribute('aria-label');
+        viewport.scrollTop = 0;
+        personal.show();
+      } else if (route.kind === 'settings') {
         bundles.hide(); bundles.select(null);
         if (!inSettings) {
           if (narrow.matches) narrowSidebar = true;
@@ -191,7 +222,7 @@
     $('connect-form').addEventListener('submit', async e => {
       e.preventDefault();
       const value = $('token').value; $('token').value = '';
-      if (session?.test_no_auth !== false) return;
+      if (session?.test_no_auth !== false || (isPreview() && connected)) return;
       if (!TOKEN.test(value)) { disconnect('请输入有效的 API 令牌。'); $('token').focus(); return; }
       if (!isPreview()) { token = value; connected = true; void renderRoute(); return; }
       connecting?.abort();
@@ -201,6 +232,7 @@
         const identity = await previewGet(value, controller.signal, '/v1/me');
         if (identity?.role !== 'user' || typeof identity.subject !== 'string' ||
             !/^[A-Za-z0-9_-]{1,64}$/.test(identity.subject)) throw Error('Invalid account');
+        if (controller !== connecting || controller.signal.aborted) return;
         const capabilities = await previewGet(value, controller.signal, '/v1/session');
         if (capabilities?.test_no_auth !== false) throw Error('Invalid session');
         if (controller !== connecting || controller.signal.aborted) return;
@@ -228,10 +260,19 @@
       if (inSettings) setSidebar(true);
       else navigate(settingsHref(), {focus:false});
     });
+    personalLink.addEventListener('click', e => {
+      if (!plainClick(e)) return;
+      e.preventDefault();
+      if (canUsePersonal()) navigate(PERSONAL);
+    });
+    $('user-modules-back').addEventListener('click', e => {
+      if (!plainClick(e)) return;
+      e.preventDefault(); navigate(ROOT);
+    });
     toggle.addEventListener('click', () => setSidebar(!isOpen()));
     narrow.addEventListener('change', syncSidebar);
     doc.addEventListener('keydown', e => {
-      if (e.key === 'Escape' && narrow.matches && narrowSidebar && !board.hidden && !e.defaultPrevented) {
+      if (e.key === 'Escape' && !inPersonal && narrow.matches && narrowSidebar && !board.hidden && !e.defaultPrevented) {
         setSidebar(false); toggle.focus({preventScroll:true});
       }
     });

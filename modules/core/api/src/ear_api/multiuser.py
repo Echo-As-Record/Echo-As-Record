@@ -8,6 +8,7 @@ import ipaddress
 import re
 import socket
 from contextlib import AsyncExitStack, asynccontextmanager
+from pathlib import Path
 from typing import Self
 
 import httpx
@@ -17,15 +18,27 @@ from starlette.routing import Router
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ear_api.app import create_app
-from ear_api.boundary import Boundary, failure, response
+from ear_api.boundary import USER_MODULES, Boundary, failure, response
 from ear_api.config import Settings
+from ear_api.interaction_paths import InteractionPaths
+from ear_api.module_manifests import InstalledCatalog, discover_installed_modules
 from ear_api.module_web_paths import ASSET_BASENAME, MODULE_ID
+from ear_api.module_worker import (
+    WORKER_PATHS,
+    InteractionWorker,
+    validate_worker_provisioning,
+    worker_endpoint,
+)
 from ear_api.upstream import GatewayError
+from ear_api.user_modules import UserModules
 
 
 class MultiuserSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
     accounts: tuple[Settings, ...] = Field(min_length=2, max_length=8)
+    interaction_catalog_directory: Path | None = None
+    interaction_roots: dict[str, Path] | None = Field(default=None, repr=False)
+    interaction_workers: tuple[InteractionWorker, ...] = Field(default=(), repr=False)
 
     @model_validator(mode="after")
     def isolated_accounts(self) -> Self:
@@ -82,7 +95,51 @@ class MultiuserSettings(BaseModel):
                     if spool.exists() and other.exists() and spool.samefile(other):
                         raise ValueError("aliased recording spools")
                 spools.append(spool)
+        for worker in self.interaction_workers:
+            if worker.subject not in subjects:
+                raise ValueError("worker requires a configured account subject")
+            credential = worker.token.get_secret_value()
+            if credential in credentials:
+                raise ValueError("aliased multiuser credentials")
+            credentials.add(credential)
+        if self.interaction_paths() is None and self.interaction_workers:
+            raise ValueError("workers require interaction catalog and roots")
         return self
+
+    def load_interaction_catalog(
+        self, *, paths: InteractionPaths | None = None
+    ) -> InstalledCatalog | None:
+        directory = self.interaction_catalog_directory
+        if directory is None:
+            return None
+        catalog = discover_installed_modules(external_dir=directory)
+        if self.interaction_workers:
+            paths = self.interaction_paths() if paths is None else paths
+            assert paths is not None  # Worker config requires catalog and roots.
+            validate_worker_provisioning(catalog, paths, self.interaction_workers)
+        return catalog
+
+    def interaction_paths(self) -> InteractionPaths | None:
+        catalog = self.interaction_catalog_directory
+        roots = self.interaction_roots
+        if catalog is None and roots is None:
+            return None
+        if catalog is None or roots is None:
+            raise ValueError("interaction catalog and roots are required together")
+        if roots.keys() != {account.bindings[0].subject for account in self.accounts}:
+            raise ValueError("interaction roots must exactly match the configured subjects")
+        try:
+            return InteractionPaths(
+                catalog,
+                roots,
+                [
+                    account.recording_intake_root.resolve()
+                    for account in self.accounts
+                    if account.recording_intake_root is not None
+                ],
+            )
+        except (OSError, ValueError, RuntimeError):
+            raise ValueError("unsafe multiuser interaction directory layout") from None
 
 
 def _endpoint(address: str) -> tuple[str, int]:
@@ -109,6 +166,7 @@ def _endpoint(address: str) -> tuple[str, int]:
 # '/v1/' prefix is never sufficient to make a route public.
 _PUBLIC_GET = {"/", "/health/live", "/v1/settings/navigation", "/v1/web-views"}
 _STATIC = re.compile(r"/(?:results|workspace|settings|model-settings)/(?:[A-Za-z0-9_.-]+)?")
+_INTERACTION = re.compile(rf"{USER_MODULES}(?:/[^/]+(?:/settings|/jobs(?:/[^/]+)?)?)?")
 _MODULE_ASSET = re.compile(rf"/results/module-assets/{MODULE_ID}/{ASSET_BASENAME}")
 # Only existing ordinary business routes (no action or management surfaces).
 _PRIVATE = re.compile(
@@ -148,12 +206,31 @@ async def _recording_entry(scope: Scope, receive: Receive, send: Send) -> None:
 
 
 def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
+    paths = settings.interaction_paths()
+    user_modules = None
+    workers: list[tuple[bytes, ASGIApp]] = []
+    packaged: InstalledCatalog | None = None
+    if paths is not None:
+        catalog = settings.load_interaction_catalog(paths=paths)
+        assert catalog is not None  # InteractionPaths requires the catalog directory.
+        user_modules = UserModules(
+            {module_id: item for module_id, item in catalog.items() if item.external}, paths
+        )
+        # Only packaged assets may be served in the preview; the external catalog
+        # contributes schemas and labels, never executable frontend bundles.
+        packaged = {module_id: item for module_id, item in catalog.items() if not item.external}
+        by_subject = {account.bindings[0].subject: account for account in settings.accounts}
+        for worker in settings.interaction_workers:
+            digest = hashlib.sha256(worker.token.get_secret_value().encode("ascii")).digest()
+            workers.append((digest, worker_endpoint(by_subject[worker.subject], paths, worker)))
     accounts = []
     for account in settings.accounts:
         token = account.bindings[0].token
         assert token is not None  # Validated by MultiuserSettings.
         digest = hashlib.sha256(token.get_secret_value().encode("ascii")).digest()
-        accounts.append((digest, create_app(account)))
+        accounts.append(
+            (digest, create_app(account, user_modules=user_modules, installed_catalog=packaged))
+        )
 
     # Reuse trusted packaged presentation only. The public routes below cannot
     # reach an account or its Storage, even when account capabilities differ.
@@ -166,7 +243,7 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             "recording_upload_trial_capacity": None,
         }
     )
-    public = create_app(neutral)
+    public = create_app(neutral, installed_catalog=packaged)
     preview_session = Boundary(_preview_session, neutral)
     origin = neutral.public_origin
     assert origin is not None  # Validated by MultiuserSettings.
@@ -227,10 +304,31 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             await reject(403, "cross_origin_denied")
             return
         supplied = [v for k, v in headers if k == b"authorization"]
+        digest = None
+        if len(supplied) == 1 and re.fullmatch(rb"Bearer [A-Za-z0-9_-]{43}", supplied[0]):
+            digest = hashlib.sha256(supplied[0][7:]).digest()
+
+        # Exact worker paths and a separate credential table. Neither application
+        # receives the other realm's Authorization header, even on public routes.
+        if path in WORKER_PATHS:
+            if not workers:
+                await reject(404, "not_found")
+                return
+            worker_app = None
+            if digest is not None:
+                for expected, candidate in workers:
+                    if hmac.compare_digest(expected, digest):
+                        worker_app = candidate
+            if worker_app is None:
+                await reject(401, "unauthenticated")
+                return
+            worker_headers = [(k, v) for k, v in headers if k != b"authorization"]
+            await worker_app({**scope, "headers": worker_headers}, receive, no_cookies)
+            return
+
         selected = None
         if supplied:
-            if len(supplied) == 1 and re.fullmatch(rb"Bearer [A-Za-z0-9_-]{43}", supplied[0]):
-                digest = hashlib.sha256(supplied[0][7:]).digest()
+            if digest is not None:
                 for expected, account_app in accounts:
                     if hmac.compare_digest(expected, digest):
                         selected = account_app
@@ -249,7 +347,9 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             _STATIC.fullmatch(path) or _MODULE_ASSET.fullmatch(path)
         ):
             target = public
-        elif _PRIVATE.fullmatch(path):
+        elif _PRIVATE.fullmatch(path) or (
+            user_modules is not None and _INTERACTION.fullmatch(path)
+        ):
             if selected is None:
                 await reject(401, "unauthenticated")
                 return

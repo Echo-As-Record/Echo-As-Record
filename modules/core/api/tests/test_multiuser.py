@@ -186,6 +186,10 @@ def test_public_shell_is_neutral_and_other_surfaces_stay_closed(preview):
     assert client.get("/", follow_redirects=False).headers["location"] == "/results/"
     assert client.get("/results/").status_code == 200
     assert client.head("/results/results.js").status_code == 200
+    asset = client.get("/results/results-user-modules.js")
+    assert asset.status_code == 200
+    assert asset.headers["cache-control"] == "no-store"
+    assert client.get("/results/?view=user-modules").status_code == 200
     assert client.get("/results/module-assets/recording_upload/recording.js").status_code == 200
     assert client.get("/health/live").json() == {"status": "alive"}
     for path in ("/v1/me", "/v1/records/activity", "/health/ready", "/v1/recording-uploads"):

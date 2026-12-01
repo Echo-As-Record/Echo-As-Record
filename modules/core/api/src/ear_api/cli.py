@@ -70,6 +70,8 @@ def main() -> int:
 
             preview = MultiuserSettings.model_validate(_load_config(path))
             if args.command == "check-multiuser":
+                # Read the same catalog as serve, without constructing account apps.
+                preview.load_interaction_catalog()
                 print('{"status":"configuration_valid"}')
                 return 0
             import uvicorn

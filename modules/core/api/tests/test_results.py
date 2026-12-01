@@ -52,6 +52,7 @@ def test_results_home_and_same_origin_assets(evidence_http):
         "/KaTeX-LICENSE.txt",
         "/module-ui.js",
         "/web-reader.js",
+        "/results-user-modules.js",
     ],
 )
 def test_results_only_static_reads(evidence_http, suffix):
