@@ -24,6 +24,13 @@
         signal:win.AbortSignal.any([signal,win.AbortSignal.timeout(timeout)])});
       if (!res.ok) {
         if (res.status === 401 && !signal.aborted) authFailure();
+        if (method === 'POST' && res.status === 507) {
+          const data = await res.json().catch(() => null);
+          // Only pass the known code, never error text or other response fields.
+          if (data?.code === 'recording_trial_storage_full') {
+            throw {status:507, code:'recording_trial_storage_full'};
+          }
+        }
         throw {status:res.status};
       }
       return res.json();

@@ -8,6 +8,7 @@ import gzip
 import io
 import json
 import select
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -218,6 +219,37 @@ def test_owner_config_validation_and_protected_path(tmp_path):
     root.mkdir(mode=0o755)
     with pytest.raises(IntakeStorageError):
         create_app(settings(url, **base, bindings=[OWNER]))
+
+
+def test_trial_capacity_config_is_strict_and_opt_in(tmp_path):
+    url = "http://upstream.invalid"
+    key = "recording_upload_trial_capacity"
+    assert settings(url).recording_upload_trial_capacity is None
+    with pytest.raises(ValidationError, match="requires recording_intake_root"):
+        settings(url, **{key: {}})
+    base = {"recording_intake_root": tmp_path / "recordings", "bindings": [OWNER]}
+    trial = settings(url, **base, **{key: {}}).recording_upload_trial_capacity
+    assert trial is not None
+    assert trial.model_dump() == {
+        "min_free_bytes": 4 << 30,
+        "max_blob_bytes": 256 << 20,
+        "max_blob_entries": 256,
+    }
+    custom = {"min_free_bytes": 1, "max_blob_bytes": 2, "max_blob_entries": 3}
+    trial = settings(url, **base, **{key: custom}).recording_upload_trial_capacity
+    assert trial is not None and trial.model_dump() == custom
+    for invalid in (
+        False,
+        {"min_free_bytes": 0},
+        {"min_free_bytes": 4.5},
+        {"max_blob_bytes": "256"},
+        {"max_blob_bytes": True},
+        {"max_blob_entries": 4097},
+        {"max_blob_entries": 0},
+        {"typo": 1},
+    ):
+        with pytest.raises(ValidationError):
+            settings(url, **base, **{key: invalid})
 
 
 def test_test_no_auth_keeps_fixed_user_binding_and_loopback_guards(tmp_path):
@@ -515,31 +547,142 @@ def test_declared_upload_without_spool_space_is_rejected_before_receive(tmp_path
 
 
 @pytest.mark.parametrize(
+    ("free_delta", "retained_delta", "existing_entries"),
+    [(0, 0, 255), (-1, 0, 255), (0, 1, 255), (0, 0, 256)],
+    ids=["exact-fit", "free-space", "retained-bytes", "entries"],
+)
+def test_trial_capacity_checks_reserve_and_retained_blob_boundaries(
+    tmp_path, monkeypatch, free_delta, retained_delta, existing_entries
+):
+    root = tmp_path / "spool"
+    app, wire = gateway(root, recording_upload_trial_capacity={})
+    data = wav()
+    free = (4 << 30) + 2 * len(data) + free_delta
+    monkeypatch.setattr(
+        recording_upload.os, "fstatvfs", lambda _fd: SimpleNamespace(f_bavail=free, f_frsize=1)
+    )
+    blobs = root / "blobs"
+    for n in range(existing_entries - 1):
+        (blobs / f"orphan-{n}").touch()
+    with (blobs / ".orphaned-staging-file").open("wb") as f:
+        f.truncate((256 << 20) - len(data) + retained_delta)  # sparse, synthetic
+    h = list({"Host": "testserver", **UPLOAD, "Content-Length": str(len(data))}.items())
+    if free_delta or retained_delta or existing_entries == 256:
+        assert asyncio.run(send_upload(app, h, [])) == (
+            507,
+            {"code": "recording_trial_storage_full"},
+            0,
+        )
+        assert wire.calls == 1
+        assert len(list(blobs.iterdir())) == existing_entries
+    else:
+        assert asyncio.run(send_upload(app, h, [{"type": "http.request", "body": data}]))[0] == 202
+        assert wire.calls == 2
+        assert len(list(blobs.iterdir())) == 256
+    assert not list(root.glob(".request-*"))
+
+
+def test_trial_capacity_uses_full_budget_for_unknown_length_even_with_no_blobs(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "spool"
+    app, wire = gateway(root, recording_upload_trial_capacity={})
+    monkeypatch.setattr(
+        recording_upload.os, "fstatvfs", lambda _fd: SimpleNamespace(f_bavail=8 << 30, f_frsize=1)
+    )
+    data = wav()
+    h = list({"Host": "testserver", **UPLOAD}.items())
+    # Both the undisclosed 512 MiB default limit and a declared request 1 byte over cap are denied.
+    for headers_ in (h, [*h, ("Content-Length", str((256 << 20) + 1))]):
+        assert asyncio.run(send_upload(app, headers_, [])) == (
+            507,
+            {"code": "recording_trial_storage_full"},
+            0,
+        )
+    assert wire.calls == 2
+    assert not list((root / "blobs").iterdir())
+    app, wire = gateway(
+        root, recording_upload_trial_capacity={}, recording_upload_max_bytes=len(data)
+    )
+    assert asyncio.run(send_upload(app, h, [{"type": "http.request", "body": data}]))[0] == 202
+    assert wire.calls == 2
+
+
+def test_ordinary_upload_is_not_subject_to_trial_limits(tmp_path, monkeypatch):
+    root = tmp_path / "spool"
+    app, wire = gateway(root)
+    data = wav()
+    monkeypatch.setattr(
+        recording_upload.os,
+        "fstatvfs",
+        lambda _fd: SimpleNamespace(f_bavail=2 * len(data), f_frsize=1),
+    )
+    blobs = root / "blobs"
+    for n in range(256):
+        (blobs / f"orphan-{n}").touch()
+    with (blobs / "orphan-0").open("wb") as f:
+        f.truncate(256 << 20)
+    with TestClient(app) as client:
+        assert client.post(ROUTE, headers=UPLOAD, content=data).status_code == 202
+    assert wire.calls == 2
+
+
+def test_trial_capacity_does_not_follow_blob_symlinks(tmp_path, monkeypatch):
+    root = tmp_path / "spool"
+    data = wav()
+    app, _ = gateway(
+        root,
+        recording_upload_trial_capacity={"max_blob_bytes": len(data) + 64, "min_free_bytes": 1},
+    )
+    monkeypatch.setattr(
+        recording_upload.os, "fstatvfs", lambda _fd: SimpleNamespace(f_bavail=1 << 20, f_frsize=1)
+    )
+    outside = tmp_path / "outside"
+    with outside.open("wb") as f:
+        f.truncate(2048)
+    (root / "blobs" / "stale-link").symlink_to("../../outside")
+    with TestClient(app) as client:
+        assert client.post(ROUTE, headers=UPLOAD, content=data).status_code == 202
+
+
+@pytest.mark.parametrize("trial", [None, {}], ids=["ordinary", "trial"])
+@pytest.mark.parametrize(
     ("error", "status", "code"),
     [
         (errno.ENOSPC, 507, "recording_insufficient_storage"),
         (errno.EDQUOT, 507, "recording_insufficient_storage"),
         (errno.EIO, 503, "recording_intake_unavailable"),
+        (sqlite3.SQLITE_FULL, 507, "recording_insufficient_storage"),
     ],
 )
 def test_spool_write_errors_are_classified_without_publishing(
-    api, monkeypatch, error, status, code
+    tmp_path, monkeypatch, error, status, code, trial
 ):
-    client, wire, root = api
+    root = tmp_path / "spool"
+    app, wire = gateway(root, recording_upload_trial_capacity=trial)
+    monkeypatch.setattr(
+        recording_upload.os, "fstatvfs", lambda _fd: SimpleNamespace(f_bavail=8 << 30, f_frsize=1)
+    )
 
     async def failed_write(*_args):
+        if error == sqlite3.SQLITE_FULL:
+            exc = sqlite3.OperationalError("private spool location")
+            exc.sqlite_errorcode = error
+            raise exc
         raise OSError(error, "private spool location")
 
     # stage_upload sanitizes exceptions from inside its context manager.
     monkeypatch.setattr(recording_upload, "stage_body", failed_write)
-    response = client.post(ROUTE, headers=UPLOAD, content=wav())
+    with TestClient(app) as client:
+        response = client.post(ROUTE, headers=UPLOAD, content=wav())
     assert response.status_code == status and response.json() == {"code": code}
     assert wire.calls == 1
     assert not list((root / "blobs").iterdir())
     assert not list(root.glob(".request-*"))
 
 
-def test_busy_and_disabled_uploads_do_not_read_body(tmp_path, monkeypatch):
+@pytest.mark.parametrize("trial", [None, {}], ids=["ordinary", "trial"])
+def test_busy_and_disabled_uploads_do_not_read_body(tmp_path, monkeypatch, trial):
     root = tmp_path / "spool"
     origin = "http://127.0.0.1:8086"
     app, wire = gateway(
@@ -548,6 +691,11 @@ def test_busy_and_disabled_uploads_do_not_read_body(tmp_path, monkeypatch):
         test_no_auth=True,
         test_no_auth_role="admin",
         module_center_directory=tmp_path / "center",
+        recording_upload_trial_capacity=trial,
+        recording_upload_max_bytes=len(wav()),
+    )
+    monkeypatch.setattr(
+        recording_upload.os, "fstatvfs", lambda _fd: SimpleNamespace(f_bavail=8 << 30, f_frsize=1)
     )
     enabled = True
     monkeypatch.setattr(ModuleCenter, "policy_enabled", lambda _center, _module: enabled)

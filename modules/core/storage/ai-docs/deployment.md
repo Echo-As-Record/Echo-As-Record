@@ -195,3 +195,9 @@ dc down                                          # 停止并移除容器，保�
 [`test_core_deployment.py`](../tests/test_core_deployment.py) 使用临时 PostgreSQL，覆盖初始化与重复核验、旧库拒绝、严格调度权限、consumer 预留、文件安全和失败恢复材料。Compose、断电、OS 强杀、NFS 与分布式锁另行核验。API 公开绑定、模型网关 provider 与 worker 均需单独配置；worker 入口见[宿主](../../../../tools/mvp_worker.py)和[覆盖文件](../../../../deploy/compose.mvp-workers.yaml)。
 
 相关：[SDK 与接口](interface.md)、[模块入口](../README.md)、[Compose](../../../../deploy/compose.yaml)、[环境模板](../../../../deploy/.env.example)、[健康探针](../src/ear_storage/health.py)、[身份初始化](../src/ear_storage/deployment.py)、[core 轮廓初始化](../src/ear_storage/core_deployment.py)、[调度读授权](../src/ear_storage/scheduler_access.py)、[CLI](../src/ear_storage/cli.py)。
+
+## 旧录音时界的受控更正
+
+针对已有来源回执核验的 2026 年 11 月 25 日旧 Ear 导入批次，操作人可使用 `modules/core/storage/scripts/repair_recording_times.py` 生成 `check`、`apply` 或 `revert` 的单事务 SQL。输入是独立验收回执绑定哈希的私有清单，包含三类记录的稳定 ID 和原起止时刻，以及经核验的偏移量。清单与生成 SQL 存放在受限目录；保持录音源文件和私有索引原样。
+
+切换前先用隔离 PostgreSQL 数据核验正向更正、跨日查询、重复提交、整批拒绝和逆向恢复。现场核对原入库回执、子记录、已有依赖、在途写入及快照；先排空并隔离相关写入方，再由存储管理员执行 SQL。脚本验证全组原状或已更正状态，统一修改数据库的事件时界索引与序列化记录；ID、版本、来源、payload、原有依赖及事件回执原样保留，类型修订前进以保护集合读写。保留范围外记录，校正后使用常规 Storage/API 读链路验收。回退时先隔离相同写入方，再用同一清单执行 `revert`，并与对应的上一版 API 配置一起恢复。

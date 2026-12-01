@@ -259,7 +259,12 @@ def test_packaged_collection_view_does_not_change_module_center_or_settings(tmp_
         assert directory_before["modules"][0]["id"] == "librechat"
 
     module_id = "device_monitor"
-    frontend = {"label": "Monitor", "view_id": "monitor", "assets": ["monitor.js"]}
+    frontend = {
+        "label": "Monitor",
+        "view_id": "monitor",
+        "assets": ["monitor.js"],
+        "rail_icon": "pin",
+    }
     package = _install(root, module_id, "collection", frontend=frontend)
     web = root / "web_modules/collection" / module_id / "web"
     web.parent.mkdir(parents=True)

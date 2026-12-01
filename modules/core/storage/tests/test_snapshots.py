@@ -7,7 +7,15 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from ear_contracts import DEFAULT_REGISTRY, is_id, new_id, utcnow
+from ear_contracts import (
+    DEFAULT_REGISTRY,
+    Cause,
+    SemanticRecord,
+    TracedCause,
+    is_id,
+    new_id,
+    utcnow,
+)
 from ear_storage import (
     AuthOperator,
     PostgresStorage,
@@ -261,6 +269,112 @@ def test_graphless_snapshot_excludes_graph_without_raising_the_limit(
         # The normal profile still returns actual dependency edges.
         with StorageService(dsn).client(issued.token).snapshot() as ordinary:
             assert len(ordinary.dependencies_of(activities[0])) == 1
+
+
+@pytest.mark.parametrize("limits", [SnapshotLimits(max_rows=20), SnapshotLimits(max_bytes=8192)])
+def test_transcript_snapshot_excludes_unrelated_raw_before_sql_accounting(env, limits):
+    dsn, store, _service, operator = env
+    start = "2026-01-01T00:00:00Z"
+    transcript = make_raw("transcript_segment", {"text": "synthetic"}, start=start)
+    feedback = make_raw("feedback", {"text": "synthetic"}, start=start)
+    other = [make_raw("voiceprint", {"n": n}, start=start) for n in range(25)]
+    other.append(make_raw("gps_point", {"large": "中" * 5000}, start=start))
+    store.client("adapter").write([AppendRaw(r) for r in [transcript, *other]], SYS).check()
+    store.client("api").write([AppendRaw(feedback)], SYS).check()
+    activity, run = new_id(), new_id()
+    trace = TracedCause(
+        cause=Cause(data_type="voiceprint", data_id=other[0].id, old_version=None, new_version=1),
+        root_feedback_id=feedback.id,
+        depth=1,
+    )
+    store.client("extraction").write(
+        [Create("activity", activity, {}), PutSystemRecord("extraction_run", run, {})],
+        Context(feedback.id, 1, additional_causes=(trace,)),
+    ).check()
+    read_types = ["transcript_segment", "feedback", "activity", "extraction_run"]
+    issued = operator.issue_principal(
+        "extraction", read_types=[*read_types, "voiceprint", "gps_point"]
+    )
+    service = StorageService(dsn, snapshot_limits=limits)
+    client = service.client(issued.token)
+    with pytest.raises(ProjectionLimit, match="row/byte limit"):
+        client.create_snapshot()
+    assert counts(dsn) == (0, 0)
+    lease = client.create_snapshot(profile="transcript_extraction")
+    view = StorageService(dsn, snapshot_limits=limits).read_snapshot(
+        issued.token, lease.snapshot_id
+    )
+    assert view.get_many([transcript.id, feedback.id, other[0].id, other[-1].id]) == {
+        transcript.id: client.get(transcript.id),
+        feedback.id: client.get(feedback.id),
+    }
+    recorded = view.get(activity)
+    assert isinstance(recorded, SemanticRecord) and recorded.additional_causes == (trace,)
+    run_record = view.get_system_record(run)
+    assert run_record is not None and run_record == client.get_system_record(run)
+    with connection(dsn) as conn:
+        items = conn.execute(
+            "SELECT kind,item_key,data_type,record_text FROM storage.snapshot_items "
+            "WHERE snapshot_id=%s",
+            (lease.snapshot_id,),
+        ).fetchall()
+    assert {(kind, dtype) for kind, _, dtype, _ in items if dtype} == {
+        *(("registry", dtype) for dtype in read_types),
+        *(("type_revision", dtype) for dtype in read_types),
+        ("raw", "transcript_segment"),
+        ("raw", "feedback"),
+        ("version", "activity"),
+        ("system", "extraction_run"),
+    }
+    assert lease.item_count == len(items) <= limits.max_rows
+    assert (
+        lease.byte_count == sum(len(s.encode()) for row in items for s in row) <= limits.max_bytes
+    )
+    operator.set_grants(issued.principal_id, read_types=read_types)
+    with pytest.raises(PermissionDenied):
+        view.get(activity)
+
+
+def test_reopen_legacy_transcript_snapshot_applies_profile_and_current_grants(env):
+    dsn, store, service, operator = env
+    start = "2026-01-01T00:00:00Z"
+    transcript = make_raw("transcript_segment", {"text": "synthetic"}, start=start)
+    excluded = make_raw("voiceprint", {"text": "synthetic"}, start=start)
+    store.client("adapter").write([AppendRaw(transcript), AppendRaw(excluded)], SYS).check()
+    reads = ["transcript_segment", "voiceprint"]
+    issued = operator.issue_principal("extraction", read_types=reads)
+    ordinary = service.create_snapshot(issued.token)
+    assert service.read_snapshot(issued.token, ordinary.snapshot_id).get(excluded.id) is not None
+    attribution = operator.issue_principal("attribution", read_types=reads)
+    lease = service.client(attribution.token).create_snapshot(profile="attribution")
+    assert service.read_snapshot(attribution.token, lease.snapshot_id).get(excluded.id) is not None
+    service.release_snapshot(attribution.token, lease.snapshot_id)
+    # Before the hotfix this graphless lease was identical to a default lease
+    # with the profile marker added (the fixture has no dependency sets/edges).
+    marker = ("profile", "v1", "", canonical_json("transcript_extraction"))
+    with connection(dsn) as conn, writer(conn):
+        conn.execute(
+            "INSERT INTO storage.snapshot_items VALUES (%s,%s,%s,%s,%s)",
+            (ordinary.snapshot_id, *marker),
+        )
+        conn.execute(
+            "UPDATE storage.snapshot_leases SET item_count=item_count+1, byte_count=byte_count+%s "
+            "WHERE snapshot_id=%s",
+            (sum(len(s.encode()) for s in marker), ordinary.snapshot_id),
+        )
+    reopened = StorageService(dsn).read_snapshot(issued.token, ordinary.snapshot_id)
+    assert reopened.get(excluded.id) is None
+    assert [r.id for r in reopened.query(Query("transcript_segment")).items] == [transcript.id]
+    assert reopened.type_revision("transcript_segment") == 1
+    for read in (reopened.query, reopened.count):
+        with pytest.raises(PermissionDenied):
+            read(Query("voiceprint"))
+    with pytest.raises(PermissionDenied):
+        reopened.type_revision("voiceprint")
+    operator.set_grants(issued.principal_id, read_types=["voiceprint"])
+    with pytest.raises(PermissionDenied):
+        reopened.get(transcript.id)
+    assert reopened.get(excluded.id) is None
 
 
 def test_hydration_checks_each_consumer_once_but_refetches_authority_per_read(env, monkeypatch):

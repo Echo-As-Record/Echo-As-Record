@@ -18,6 +18,22 @@
     <rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8m-8 6h8"/>
   </svg>`;
 
+  // Shell-owned markup selected by token before any module bundle loads.
+  const railIcons = new Map([
+    ['calendar', `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7">
+    <rect x="4" y="5" width="16" height="16" rx="3"/><path d="M8 3v4m8-4v4M4 10h16M8 14h8m-8 3h5"/>
+  </svg>`],
+    ['sequence', `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7">
+    <path d="M6 7.5v9m6-10h8m-8 5.5h6m-6 5.5h8"/><circle cx="6" cy="5.5" r="2"/><circle cx="6" cy="18.5" r="2"/>
+  </svg>`],
+    ['pin', `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.8"/>
+  </svg>`],
+    ['microphone', `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-3 0h6"/>
+  </svg>`],
+  ]);
+
   function installedViews(data) {
     const rows = data?.modules;
     if (!Array.isArray(rows) || rows.length > 32) throw Error('Invalid module directory');
@@ -28,11 +44,12 @@
       if (viewId(row?.frontend?.view_id)) count(keys, row.frontend.view_id);
     }
     for (const row of rows) {
-      const {view_id:key, label, assets} = row?.frontend || {};
+      const {view_id:key, label, assets, rail_icon:railIcon} = row?.frontend || {};
       const id = row?.id;
       if (ids.get(id) !== 1 || keys.get(key) !== 1 || row.installed === false ||
           !validLabel(label) || !validBundle(assets)) continue;
       views.set(key, {id, key, label, assets:[...assets], home:row.frontend.home === true,
+        ...(railIcons.has(railIcon) ? {railIcon} : {}),
         path:localPath(row.frontend.path) ? row.frontend.path : null});
     }
     return views;
@@ -228,7 +245,7 @@
         tab.dataset.moduleView = key;
         tab.title = view.label;
         tab.setAttribute('aria-controls','week-sidebar'); tab.setAttribute('aria-label',view.label);
-        tab.innerHTML = defaultIcon;
+        tab.innerHTML = railIcons.get(view.railIcon) || defaultIcon;
         beforeTab.before(tab); tabs.set(key,tab);
         if (view.path) {
           const anchor = link(view.label + '（独立页面）',view.path);
@@ -256,9 +273,6 @@
       try {
         const {adapter, styles} = await assets.load(view);
         if (signal.aborted) return;
-        const tab = tabs.get(view.key);
-        // Markup can come from trusted assets only, never from the directory payload.
-        if (tab && typeof adapter.icon === 'string' && adapter.icon.length <= 2048) tab.innerHTML = adapter.icon;
         activeStyles = styles;
         for (const style of styles) style.media = 'all';
         sidebar.hidden = false; reader.replaceChildren();

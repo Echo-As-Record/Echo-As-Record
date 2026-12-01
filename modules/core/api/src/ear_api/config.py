@@ -35,6 +35,15 @@ class Binding(BaseModel):
         return self
 
 
+class RecordingTrialCapacity(BaseModel):
+    """Opt-in admission limits for the recording upload trial spool."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, hide_input_in_errors=True)
+    min_free_bytes: int = Field(default=4 << 30, ge=1)
+    max_blob_bytes: int = Field(default=256 << 20, ge=1)
+    max_blob_entries: int = Field(default=256, ge=1, le=4096)
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
     storage_url: str = Field(strict=True)
@@ -51,6 +60,7 @@ class Settings(BaseModel):
     recording_upload_timeout: float = Field(
         default=300, strict=True, gt=0, le=1800, allow_inf_nan=False
     )
+    recording_upload_trial_capacity: RecordingTrialCapacity | None = None
     location_upload_owner: str | None = Field(default=None, strict=True)
     location_upload_storage_token: Token | None = None
     module_settings_file: Path | None = None
@@ -144,6 +154,8 @@ class Settings(BaseModel):
                 raise ValueError("recording intake requires an explicit ordinary owner binding")
         elif self.recording_intake_owner is not None:
             raise ValueError("recording_intake_owner requires recording_intake_root")
+        elif self.recording_upload_trial_capacity is not None:
+            raise ValueError("recording_upload_trial_capacity requires recording_intake_root")
         if self.module_settings_file is not None and (
             not self.module_settings_file.is_absolute()
             or ".." in self.module_settings_file.parts

@@ -115,7 +115,12 @@ def test_packaged_frontends_preserve_existing_links_and_own_their_assets():
         if app_id == "activity_notes":
             expected["home"] = True
         assert app.manifest.presentation()["frontend"] == expected
-        assert app.web_view() == {"id": app_id, "category": "application", "frontend": expected}
+        assert app.web_view() == {
+            "id": app_id,
+            "category": "application",
+            "frontend": expected
+            | {"rail_icon": "calendar" if app_id == "activity_notes" else "sequence"},
+        }
         assert app.asset_file(filename) == app.directory / filename
 
 
@@ -128,6 +133,19 @@ def test_home_must_be_a_boolean_and_requires_a_shell_bundle(home):
             ModuleFrontend.model_validate(
                 {"label": "Example", "view_id": "report", "assets": ["report.js"], "home": home}
             )
+
+
+@pytest.mark.parametrize("icon", ["constructor", "<svg />", "MICROPHONE", False, ["calendar"]])
+def test_rail_icon_requires_an_allowlisted_token(icon):
+    with pytest.raises(ValidationError):
+        ModuleFrontend.model_validate(
+            {"label": "Report", "view_id": "report", "assets": ["view.js"], "rail_icon": icon}
+        )
+
+
+def test_rail_icon_requires_a_hosted_bundle():
+    with pytest.raises(ValidationError, match="rail icon requires a hosted view bundle"):
+        ModuleFrontend(label="Report", path="/report/", rail_icon="calendar")
 
 
 def test_new_modules_discovered_and_duplicate_ids_and_views_rejected(tmp_path):

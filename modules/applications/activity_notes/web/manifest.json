@@ -12,6 +12,7 @@
     "assets": [
       "activity-notes.js"
     ],
-    "home": true
+    "home": true,
+    "rail_icon": "calendar"
   }
 }

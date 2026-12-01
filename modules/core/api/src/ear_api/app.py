@@ -24,6 +24,7 @@ from ear_storage_client import Query, TimeRange
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from starlette.datastructures import QueryParams
 from starlette.exceptions import HTTPException
 from starlette.responses import FileResponse, RedirectResponse, Response
 from starlette.routing import Route, Router
@@ -96,6 +97,10 @@ class _FlatPageFiles(StaticFiles):
             path = f"{self.page}.html"
         allowed = {f"{self.page}.html", f"{self.page}.js", f"{self.page}.css"}
         if self.page == "results":
+            if path == "results.html" and "timeline" in QueryParams(scope["query_string"]).getlist(
+                "view"
+            ):
+                raise HTTPException(status_code=404)
             allowed.update(
                 {
                     "katex.min.js",

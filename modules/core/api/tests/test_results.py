@@ -87,6 +87,28 @@ def test_results_does_not_serve_other_files(evidence_http, path):
     assert not wire.requests
 
 
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+def test_only_old_results_timeline_document_is_gone(evidence_http, method):
+    client, wire, _ = evidence_http
+    for path in (
+        "/results/?view=timeline",
+        "/results/results.html?view=timeline",
+        "/results/?view=module&view=timel%69ne&item=sequential-records",
+    ):
+        reply = client.request(method, path)
+        assert reply.status_code == 404
+        if method == "HEAD":
+            assert not reply.content
+    for path in (
+        "/results/?view=module&item=sequential-records",
+        "/results/?view=module&item=timeline",
+        "/results/?view=settings",
+        "/results/results.js?view=timeline",
+    ):
+        assert client.request(method, path).status_code == 200
+    assert not wire.requests
+
+
 def test_web_shell_absent_when_static_directory_unconfigured():
     config = settings("http://storage.invalid", static_dir=None)
     with TestClient(create_app(config)) as client:
@@ -110,6 +132,7 @@ def test_web_views_are_public_presentation_only_without_module_center(evidence_h
                     "view_id": "activity-notes",
                     "assets": ["activity-notes.js"],
                     "home": True,
+                    "rail_icon": "calendar",
                 },
             },
             {
@@ -119,6 +142,7 @@ def test_web_views_are_public_presentation_only_without_module_center(evidence_h
                     "label": "时序记录",
                     "view_id": "sequential-records",
                     "assets": ["sequential-records.js"],
+                    "rail_icon": "sequence",
                 },
             },
         ]
@@ -146,11 +170,11 @@ def test_web_views_for_configured_uploads_keep_existing_owner_auth(tmp_path):
     )
     with TestClient(create_app(cfg)) as client:
         views = client.get("/v1/web-views").json()["modules"]
-        assert {m["id"] for m in views} == {
-            "activity_notes",
-            "sequential_records",
-            "location_upload",
-            "recording_upload",
+        assert {m["id"]: m["frontend"]["rail_icon"] for m in views} == {
+            "activity_notes": "calendar",
+            "sequential_records": "sequence",
+            "location_upload": "pin",
+            "recording_upload": "microphone",
         }
         for row in views:
             assert set(row) == {"id", "category", "frontend"}

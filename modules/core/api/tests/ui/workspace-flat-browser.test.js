@@ -935,7 +935,7 @@ test('bundled browser: explicit GPS preview and confirmation, owner lists, pinne
   const batch = mock.id('gps',3), job = mock.id('audio',7), published = mock.id('audio',5);
   const stamp = '1999-01-02T03:04:05Z', point = {sampled_at:stamp,latitude:0,longitude:1};
   const raw = `{"points": [${JSON.stringify(point)}]}\n`;
-  const requests = [], violations = [], token = 'B'.repeat(43);
+  const requests = [], assetRequests = [], violations = [], token = 'B'.repeat(43);
   let accepted = false, audioSent = false, exposedResult = false, enabled = true, processing = false, authored = false, origin;
   let moduleCenter = true, missingLocationAsset = false;
   let audioFailure = 0, audioBlocked = false;
@@ -955,6 +955,7 @@ test('bundled browser: explicit GPS preview and confirmation, owner lists, pinne
     }
     const asset = assets.get(pathname) || MODULE_ASSETS.get(pathname);
     if (asset) {
+      assetRequests.push(pathname);
       const mime = asset.endsWith('.css') ? 'text/css' : asset.endsWith('.js') ? 'text/javascript' : 'text/html';
       if (missingLocationAsset && pathname === '/results/module-assets/location_upload/location-view.js') {
         res.writeHead(404,{'Content-Type':mime,...HEADERS}); return res.end();
@@ -970,8 +971,8 @@ test('bundled browser: explicit GPS preview and confirmation, owner lists, pinne
     if (pathname === '/v1/session') return send(200,{test_no_auth:!authored,module_center:moduleCenter,recording_upload:enabled});
     if (pathname === '/v1/web-views') return send(200,{modules:[
       ...appViews,
-      {id:'location_upload',frontend:{label:'位置上传',view_id:'location',path:'//network.invalid/remote.js',assets:['location-view.css','location-view.js']}},
-      {id:'recording_upload',frontend:{label:'录音上传',view_id:'recording',path:'/recording-upload/',assets:['recording-view.css','recording.js','recording-view.js']}},
+      {id:'location_upload',frontend:{label:'位置上传',view_id:'location',rail_icon:'pin',path:'//network.invalid/remote.js',assets:['location-view.css','location-view.js']}},
+      {id:'recording_upload',frontend:{label:'录音上传',view_id:'recording',rail_icon:'microphone',path:'/recording-upload/',assets:['recording-view.css','recording.js','recording-view.js']}},
       {id:'report_example',category:'collection',frontend:{label:'示例应用',view_id:'report-example',assets:['report.js']}},
       {id:'other',frontend:{label:'无效示例',view_id:'other',assets:['//network.invalid/other.js']}}
     ]});
@@ -986,6 +987,7 @@ test('bundled browser: explicit GPS preview and confirmation, owner lists, pinne
       }
       if (pathname === audio) {
         if (audioFailure === 'no-receipt') return;
+        if (audioFailure === 'trial-full') return send(507,{code:'recording_trial_storage_full'});
         if (audioFailure) return send(audioFailure,{});
         audioSent = true; return send(202,{id:job,duplicate:false,state:'queued'});
       }
@@ -1050,6 +1052,10 @@ test('bundled browser: explicit GPS preview and confirmation, owner lists, pinne
   const posts = () => requests.filter(r=>r.method==='POST');
   await go('/results/?date=2026-10-29');
   await until(shown('[data-module-view=location]'),'bundled rail discovery');
+  assert.equal(await evalIn(`new Set(['activity-notes','sequential-records','location','recording'].map(key =>
+    document.querySelector('[data-module-view='+key+'] svg').outerHTML)).size`),4);
+  assert.ok(!assetRequests.some(path => path.startsWith('/results/module-assets/location_upload/') ||
+    path.startsWith('/results/module-assets/recording_upload/')));
   assert.equal(await evalIn('document.querySelectorAll("footer a[href=\\"/recording-upload/\\"]").length'),1);
   await click('[data-module-view=report-example]');
   await until(text('#results-module-content','示例模块的专用主区')+' && '+text('#results-module-sidebar','示例模块的专用侧栏'),
@@ -1188,7 +1194,7 @@ test('bundled browser: explicit GPS preview and confirmation, owner lists, pinne
   await file('#module-audio-file','clip.wav','synthetic wav');
   await set('#module-audio-start','2025-01-02T03:04:00');
   await set('#module-audio-offset','+08:00');
-  for (const [code,message] of [[408,'接收录音超时'],[507,'录音暂存空间不足']]) {
+  for (const [code,message] of [[408,'接收录音超时'],[507,'录音暂存空间不足'],['trial-full','试用存储已到上限']]) {
     audioFailure = code;
     await click('#module-audio-form button');
     await until(text('#module-status',message),'bundled audio guard reports HTTP '+code);
@@ -1200,7 +1206,7 @@ test('bundled browser: explicit GPS preview and confirmation, owner lists, pinne
   await click('#module-audio-form button');
   await until(text('#module-status','等待收件回执超时')+' && '+text('#module-status','不会自动重试'),'bundled client timeout leaves receipt uncertain');
   assert.equal(await evalIn('location.search'),'?view=module&item=recording');
-  assert.deepEqual(posts().slice(4).map(r=>r.url),[audio,audio,audio]);
+  assert.deepEqual(posts().slice(4).map(r=>r.url),[audio,audio,audio,audio]);
   assert.deepEqual(violations,[]);
 });
 
@@ -1225,6 +1231,7 @@ test('recording browser: requires capture time, uploads raw bytes, and displays 
       for await (const chunk of req) chunks.push(chunk);
       uploads.push({headers: req.headers, body: Buffer.concat(chunks).toString()});
       if (uploadFailure === 'no-receipt') return;
+      if (uploadFailure === 'trial-full') return send(507, '{"code":"recording_trial_storage_full"}');
       if (uploadFailure) return send(uploadFailure, '{}');
       return send(202, JSON.stringify({id: job, duplicate: false, state: 'queued'}));
     }
@@ -1294,7 +1301,7 @@ test('recording browser: requires capture time, uploads raw bytes, and displays 
   await run("el('started-at').value = '2026-11-20T18:01:02'; el('upload-form').requestSubmit();");
   assert.deepEqual(uploads, []);
   await run("el('offset').value = '-07:00';");
-  for (const [code, message] of [[408, '接收录音超时'], [507, '录音暂存空间不足']]) {
+  for (const [code, message] of [[408, '接收录音超时'], [507, '录音暂存空间不足'], ['trial-full', '试用存储已到上限']]) {
     uploadFailure = code;
     await run("el('upload-form').requestSubmit();");
     await until(`el('status').textContent.includes(${JSON.stringify(message)})`);
@@ -1310,7 +1317,7 @@ test('recording browser: requires capture time, uploads raw bytes, and displays 
   uploadFailure = 0;
   await run("el('upload-form').requestSubmit();");
   await until(`el('job-id').value === '${job}' && el('status').textContent.includes('已接收，等待处理')`);
-  assert.equal(uploads.length, 4);
+  assert.equal(uploads.length, 5);
   assert.deepEqual(probes, ['Bearer ' + token, 'Bearer ' + token]);
   const first = uploads.at(-1);
   assert.equal(first.body, 'RIFF0000WAVE');
@@ -1338,6 +1345,6 @@ test('recording browser: requires capture time, uploads raw bytes, and displays 
   await until("document.getElementById('status').textContent.includes('处理状态尚未确认')");
   assert.deepEqual(reads, ['Bearer ' + token, undefined, undefined]);
   assert.deepEqual(probes, ['Bearer ' + token, 'Bearer ' + token, undefined, undefined]);
-  assert.equal(uploads.length, 4);
+  assert.equal(uploads.length, 5);
   assert.deepEqual(violations, []);
 });

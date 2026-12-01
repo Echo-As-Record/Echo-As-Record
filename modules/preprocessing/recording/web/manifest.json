@@ -14,6 +14,7 @@
       "recording.js",
       "recording-view.js",
       "recording-view.css"
-    ]
+    ],
+    "rail_icon": "microphone"
   }
 }

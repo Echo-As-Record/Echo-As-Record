@@ -6,9 +6,6 @@
   'use strict';
   const endpoint = '/v1/location-uploads';
   const label = '位置上传';
-  const icon = `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.8"/>
-  </svg>`;
   const GPS_LIMIT = 128;
   const {isId, utc:moduleUtc, errorText} = ui;
   function allows(method, path) {
@@ -165,5 +162,5 @@
     });
     return load();
   }
-  return {label, icon, allows, mount, validPoints};
+  return {label, allows, mount, validPoints};
 });

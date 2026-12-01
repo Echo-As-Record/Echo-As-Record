@@ -7,7 +7,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -67,6 +67,7 @@ class ModuleFrontend(_ManifestModel):
     view_id: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9-]{0,54}$")
     assets: AssetBundle | None = None
     home: bool = False
+    rail_icon: Literal["calendar", "sequence", "pin", "microphone"] | None = None
     settings: SettingsFrontend | None = None
 
     @model_validator(mode="after")
@@ -80,10 +81,14 @@ class ModuleFrontend(_ManifestModel):
             raise ValueError("invalid frontend bundle")
         if self.home and self.assets is None:
             raise ValueError("shell home requires a hosted view bundle")
+        if self.rail_icon is not None and self.assets is None:
+            raise ValueError("rail icon requires a hosted view bundle")
         return self
 
     def business_presentation(self) -> dict:
-        return self.model_dump(mode="json", exclude={"settings"}, exclude_defaults=True)
+        return self.model_dump(
+            mode="json", exclude={"settings", "rail_icon"}, exclude_defaults=True
+        )
 
 
 class ModuleManifest(_ManifestModel):
@@ -145,10 +150,13 @@ class InstalledModule:
             or any(self.asset_file(name) is None for name in frontend.assets)
         ):
             return None
+        presentation = frontend.business_presentation()
+        if frontend.rail_icon is not None:
+            presentation["rail_icon"] = frontend.rail_icon
         return {
             "id": self.manifest.metadata.id,
             "category": self.manifest.metadata.category,
-            "frontend": frontend.business_presentation(),
+            "frontend": presentation,
         }
 
     def settings_item(self) -> dict | None:

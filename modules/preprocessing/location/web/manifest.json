@@ -12,6 +12,7 @@
     "assets": [
       "location-view.js",
       "location-view.css"
-    ]
+    ],
+    "rail_icon": "pin"
   }
 }

@@ -10,6 +10,7 @@ import sqlite3
 from collections.abc import Callable
 from contextlib import aclosing
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import BinaryIO
 
 from ear_adapter.recording_intake import (
@@ -24,7 +25,7 @@ from fastapi import Request
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
-from ear_api.config import Settings
+from ear_api.config import RecordingTrialCapacity, Settings
 from ear_api.upstream import GatewayError
 
 _TYPES = {
@@ -112,7 +113,15 @@ async def accept_recording(
     try:
         # Anonymous scratch on the private volume, not the container’s small /tmp.
         with intake.stage_upload() as staged:
-            if length is not None:
+            if (trial := settings.recording_upload_trial_capacity) is not None:
+                await run_in_threadpool(
+                    _check_trial_capacity,
+                    intake.root,
+                    staged,
+                    length if length is not None else settings.recording_upload_max_bytes,
+                    trial,
+                )
+            elif length is not None:
                 await run_in_threadpool(_check_spool_space, staged, length)
             await stage_body(request, staged, length, settings)
             # Revocation or disabling admission during upload prevents publication.
@@ -140,6 +149,38 @@ def _check_spool_space(staged: BinaryIO, length: int) -> None:
     volume = os.fstatvfs(staged.fileno())
     if volume.f_bavail * volume.f_frsize < 2 * length:
         raise GatewayError(507, "recording_insufficient_storage")
+
+
+def _check_trial_capacity(
+    root: Path, staged: BinaryIO, incoming: int, trial: RecordingTrialCapacity
+) -> None:
+    # The API upload slot is held and the spool has validated the private directories.
+    # This is advisory admission, not an allocation or a lock against other producers.
+    volume = os.fstatvfs(staged.fileno())
+    full = "recording_trial_storage_full"
+    remaining = trial.max_blob_bytes - incoming
+    if remaining < 0 or volume.f_bavail * volume.f_frsize < trial.min_free_bytes + 2 * incoming:
+        raise GatewayError(507, full)
+
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    root_fd = os.open(root, flags)
+    try:
+        blobs_fd = os.open("blobs", flags, dir_fd=root_fd)
+        try:
+            if os.fstat(blobs_fd).st_dev != os.fstat(staged.fileno()).st_dev:
+                raise IntakeStorageError("recording trial requires a single spool volume")
+            with os.scandir(blobs_fd) as blobs:
+                for count, blob in enumerate(blobs, 1):
+                    # Count even orphaned and in-progress blobs; don't follow symlinks.
+                    if count >= trial.max_blob_entries:
+                        raise GatewayError(507, full)
+                    remaining -= blob.stat(follow_symlinks=False).st_size
+                    if remaining < 0:
+                        raise GatewayError(507, full)
+        finally:
+            os.close(blobs_fd)
+    finally:
+        os.close(root_fd)
 
 
 def _accept(intake: RecordingIntake, staged: BinaryIO, start: str, media: str) -> Receipt:

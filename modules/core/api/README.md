@@ -28,9 +28,20 @@ based-on: 重构基线 10f8d0d 的 modules/core/api、测试与部署接线；�
 - 手动上传：从结果页的「上传录音」进入 `/recording-upload/`，选择 WAV/M4A，填写实际录音开始日期、时间和当时的 UTC 偏移。也可输入已有任务编号查看状态。
 - 自动/兼容上传：`POST /v1/recording-uploads`，请求体直接发送 WAV/M4A 原始字节。`Content-Type` 使用 `audio/wav` 或 `audio/mp4`（兼容常见 WAV/M4A 别名）；`X-Recording-Started-At` 必须是有明确偏移的 RFC 3339 时间，例如 `2026-11-20T18:01:02-07:00`。认证仅通过 `Authorization: Bearer …` 请求头。客户端用部署的 `public_origin` 作为 `Origin`，请求 Host 必须匹配；代理须保留这两个头。端点仅接受同源请求，按请求体字节收件。
 - 上传的独立限额是 `recording_upload_max_bytes`（默认/最大 512 MiB）和 `recording_upload_timeout`（默认 300 秒，最大 1800 秒，为接收请求体的总时限）。同一 API 进程一次只收一个上传（忙时 429）。上传先在私有 spool 卷匿名暂存，不占用容器 `/tmp`；入队复制期间同卷须能容纳两份上传大小（另加已有数据及元数据）。其他 API 仍按 `max_body_bytes` 和 `body_timeout` 的普通规则。
-- `408` 表示请求体接收超时；`507` 表示私有暂存空间或配额不足。若浏览器等不到回执，收件结果未确认；两个网页都不会自动重传，应先核对已有记录。
+- `408` 表示请求体接收超时；`507` 的 `recording_insufficient_storage` 表示私有暂存空间或底层配额不足，`recording_trial_storage_full` 表示下述试用容量检查拒绝。若浏览器等不到回执，收件结果未确认；两个网页都不会自动重传，应先核对已有记录。
 - 新文件持久入队返回 `202` 和 `{id, state, duplicate}`；相同字节、相同开始时间的重复提交返回 `200` 和同一 ID；同字节不同开始时间返回 `409`，不会修改原任务。若没有收到回执，先核对列表或已有编号；必要时用同样的字节和时间取回原回执。
 - `GET /v1/recording-uploads/{id}` 用相同所有者鉴权，返回且仅返回 `{id, state, attempts, error}`。`queued`/`processing`/`committing` 分别表示已排队、处理中和提交中；`succeeded` 是确认入库，`failed` 是失败，`blocked` 把入库结果未知的任务留待部署者核对，保留原任务、暂停重试与重传。录音列表的 `processing` 反映上传策略已启用且工作进程持有实时就绪租约；单项状态查该项回执。`GET /v1/session` 仅在启用时公开 `recording_upload: true`，绑定和 spool 配置保持私有。
+
+已有生产试用实例升级时，在其受保护的 API JSON 中显式添加 `"recording_upload_trial_capacity": {}`
+（容器读取 `EAR_API_CONFIG_FILE` 所指向的文件，修改后须重新加载 API）。省略该项不增加任何试用限额。
+启用后，可用空间须至少为 `min_free_bytes`（默认 4 GiB）加预计请求大小的两倍；`blobs/` 中已有条目
+的逻辑字节数加预计请求大小不得超过 `max_blob_bytes`（默认 256 MiB），且收件前的条目数须少于
+`max_blob_entries`（默认 256，可配置范围 1–4096）。三者均可显式覆写为正整数。计入遗留或暂存条目，
+不跟随符号链接。不带 `Content-Length` 时按 `recording_upload_max_bytes` 预估；若其大于试用字节额度，
+须使用明确的长度，或在该实例内调低请求上限才能接收无长度上传。
+此检查只在原生 API POST 读请求体前运行，包括可能的重复提交；不适用于其他入口，不删除任何数据，
+不阻止回执读取。它是单 API 进程上的准入检查，不会实际预分配空间或与其他写入端争用时提供硬性配额。
+同一 spool 的根目录、暂存文件与 `blobs/` 须在同一卷上；其他写入者仍可能改变占用。
 
 源码接口和 worker 的故障恢复边界见[原生录音接入说明](../../preprocessing/recording/ai-docs/recording-intake.md)。
 
@@ -157,7 +168,7 @@ binding.acknowledge(snapshot["revision"], restarted=True)
 |---|---|
 | `/`、`/results/` | `/` 跳转到 Ear Web；由清单确定首页，没有首页应用则显示通用首页 |
 | `/results/?view=module&item=activity-notes` | 活动与笔记 |
-| `/results/?view=module&item=sequential-records` | 时序记录；旧 `?view=timeline` 不再是业务入口 |
+| `/results/?view=module&item=sequential-records` | 时序记录；旧 `/results/?view=timeline` 返回 404 |
 | `/results/?view=module&item=recording`、`/recording-upload/` | 已配置录音收件时，进入预处理视图或独立兼容页 |
 | `/results/?view=module&item=location` | 已配置位置收件时，进入位置信息预处理 |
 | `/results/?view=settings`、`/settings/`、`/model-settings/`、`/modules/` | 设置；后两者分别是模型设置兼容入口与预处理管理入口（`/modules/` 须配置模块中心） |
@@ -192,7 +203,7 @@ Ear Web 宿主管理导航、设置、明暗主题、侧栏和主区。位置信
 
 API 启动时读取可信安装包各自的 `manifest.json`；业务视图的源码和清单在 `modules/{applications,preprocessing,collection}/<module>/web/`，发布时按原目录层级装入 API 包的 `web_modules/`。录音与位置的目录分别是 `recording/web/` 和 `location/web/`，清单 ID 与资源 URL 仍使用 `recording_upload` 和 `location_upload`。仅提供登记信息的清单仍可位于 `ear_api/installed_modules/<module_id>/`。增删包后重新启动 API 即可刷新目录。 `collection/legacy_ear` 和 `collection/librechat` 的可选采集视图清单分别使用 `collect_legacy_ear`、`collect_librechat`，与既有导入控制项各用自己的 ID。
 
-`GET /v1/web-views` 仅提供已配置的业务视图元信息。业务入口可声明 `frontend.view_id` 和按加载顺序列出的同包 JS/CSS；唯一声明 `frontend.home: true` 的视图成为默认页，否则显示通用首页。宿主只通过 `/results/module-assets/{module_id}/{filename}` 取得已声明的同包资源。部署时按宿主代码的信任级别审核模块包及其脚本。随服务端安装包提供的 `collection` 视图仅作为可选业务视图，不成为首页，不加入设置或模块管理，也不授予接口权限；不会从客户端插件注册信息或远端读取脚本。
+`GET /v1/web-views` 仅提供已配置的业务视图元信息。业务入口可声明 `frontend.view_id` 和按加载顺序列出的同包 JS/CSS；唯一声明 `frontend.home: true` 的视图成为默认页，否则显示通用首页。宿主只通过 `/results/module-assets/{module_id}/{filename}` 取得已声明的同包资源。部署时按宿主代码的信任级别审核模块包及其脚本。托管视图可声明 `frontend.rail_icon`（`calendar`、`sequence`、`pin` 或 `microphone`）；宿主从固定图集中绘制，首次加载时无需执行各视图脚本，未声明则用通用图标。随服务端安装包提供的 `collection` 视图仅作为可选业务视图，不成为首页，不加入设置或模块管理，也不授予接口权限；不会从客户端插件注册信息或远端读取脚本。
 
 「核心」中的预处理和应用管理共用 `/v1/module-center`，无实际运行控制接线的安装项不显示开关。只有模块同时声明非空 `config` 和有效的同包 `frontend.settings` 资源时才出现其独立设置入口；清单中的字段、默认值及凭据引用不发给浏览器。设置适配器不因此取得配置读写能力，实际配置接口须另行接通并保留自己的权限校验。空设置组不显示。`/modules/` 进入预处理模块管理。
 

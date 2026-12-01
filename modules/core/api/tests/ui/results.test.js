@@ -77,6 +77,8 @@ test('results routes are GET allowlisted only for the opted-in shared client', (
     assert.equal(client.pathOk(path), false);
     assert.equal(client.pathOk(path, true), true);
   }
+  assert.equal(client.pathOk('/v1/recording-intervals'), false);
+  assert.equal(client.pathOk('/v1/recording-intervals', true), false);
   assert.equal(client.pathOk('/v1/feedback', true), false);
   assert.equal(client.pathOk('//outside.invalid/v1/timeline', true), false);
 });
@@ -176,6 +178,7 @@ test('audio uses raw supported bytes and explicit time zone; queued jobs make no
 test('recording guard separates server rejection from an uncertain browser timeout', async () => {
   assert.match(recording.uploadGuardError({status:408}),/接收录音超时/);
   assert.match(recording.uploadGuardError({status:507}),/暂存空间不足/);
+  assert.match(recording.uploadGuardError({status:507,code:'recording_trial_storage_full'}),/试用存储已到上限/);
   assert.match(recording.uploadGuardError(new DOMException('', 'TimeoutError')),/未能确认收件.*不会自动重试/);
   assert.equal(recording.uploadGuardError({status:403}),undefined);
   const signal = new AbortController().signal;
@@ -188,6 +191,23 @@ test('recording guard separates server rejection from an uncertain browser timeo
     [recording.endpoint,signal,{body,timeout:2000000}],
     [`${recording.endpoint}/${id}`,signal,{timeout:20000}]
   ]);
+});
+
+test('scoped uploads preserve only the trial capacity code on 507', async () => {
+  const response = (status, body) => new Response(body,{status});
+  const code = 'recording_trial_storage_full';
+  const signal = new AbortController().signal;
+  for (const [method, status, body, expected] of [
+    ['POST',507,JSON.stringify({code, private:'ignored'}),{status:507,code}],
+    ['POST',507,'{"code":"other"}',{status:507}],
+    ['POST',507,'<html>Proxy response</html>',{status:507}],
+    ['POST',503,JSON.stringify({code}),{status:503}],
+    ['GET',507,JSON.stringify({code}),{status:507}],
+  ]) {
+    const request = scopedRequest({AbortSignal,fetch:async () => response(status,body)},recording.allows,() => null);
+    await assert.rejects(request(recording.endpoint,signal,method === 'POST' ? {body:'audio'} : undefined),
+      error => { assert.deepEqual(error,expected); return true; });
+  }
 });
 
 test('GPS preview/detail validate bounded server projections and allow explicitly selected historical points', () => {
@@ -293,10 +313,26 @@ function resultsHarness(rows, handlers, query = '', hasCenter = true) {
 const asset = (id,name) => `/results/module-assets/${id}/${name}`;
 const pass = {mount() {}};
 
+test('all four rail tokens draw distinct shell icons before any adapter loads', async () => {
+  const rows = ['calendar','sequence','pin','microphone','constructor','<svg onload="bad()"/>',null].map((icon,i) => {
+    const row = manifest(`module_${i}`,`module-${i}`);
+    row.frontend.rail_icon = icon;
+    return row;
+  });
+  const h = resultsHarness(rows,new Map());
+  await h.settle();
+  assert.deepEqual(h.loaded,[]);
+  const icons = rows.map((_,i) => h.doc.getElementById(`module-${i}`).innerHTML);
+  assert.equal(new Set(icons).size,5);
+  assert.deepEqual(icons.slice(4),Array(3).fill(icons.at(-1)));
+  assert.ok(icons.every(markup => markup.startsWith('<svg') && !markup.includes('onload')));
+});
+
 test('Results lazily loads an installed collection view, in manifest order, and reuses its bundle', async () => {
   const id = 'third_module', key = 'third-view', names = ['third.css','helper.js','third.js'];
   const third = {...manifest(id,key,names,'<Third view>'),category:'collection'};
   third.frontend.path = '//outside.invalid/i.js'; third.frontend.icon = '<img src="/not-an-icon">';
+  third.frontend.rail_icon = 'pin';
   const paths = names.map(name => asset(id,name));
   const calls = [];
   const handlers = new Map([[paths[0],null],[paths[1],() => calls.push('dependency')],[paths[2],win => {
@@ -312,14 +348,15 @@ test('Results lazily loads an installed collection view, in manifest order, and 
   const tab = h.doc.getElementById('third-view');
   assert.deepEqual(h.loaded,[]);
   assert.equal(tab.title,'<Third view>');
-  assert.match(tab.innerHTML, /^<svg/);
+  const coldIcon = tab.innerHTML;
+  assert.match(coldIcon, /M20 10/);
   assert.throws(() => h.win.EarWebModules.register(key,pass), /Unexpected module registration/);
   h.click(tab.dataset.moduleView); await h.settle();
   assert.deepEqual(h.loaded, paths.map(p => h.origin + p));
   assert.deepEqual(calls,['dependency','register','mount']);
   assert.deepEqual(h.output(),['Third mounted']);
   assert.equal(h.head.children[0].media,'all');
-  assert.equal(tab.innerHTML,'<svg></svg>');
+  assert.equal(tab.innerHTML,coldIcon);
   h.click('settings-link'); await h.settle();
   assert.equal(h.head.children[0].media,'not all');
   assert.ok(!h.requests.some(([path]) => path === '/v1/module-center'));

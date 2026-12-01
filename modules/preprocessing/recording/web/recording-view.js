@@ -5,9 +5,6 @@
 })(typeof window !== 'undefined' ? window : globalThis, function (ui, recording) {
   'use strict';
   const label = '录音上传';
-  const icon = `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-    <rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-3 0h6"/>
-  </svg>`;
   const formMarkup = `
     <form id="module-audio-form" method="post" autocomplete="off" hidden>
       <fieldset id="module-audio-fields">
@@ -101,5 +98,5 @@
     });
     return load();
   }
-  return {label, icon, allows, mount};
+  return {label, allows, mount};
 });

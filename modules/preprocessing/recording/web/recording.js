@@ -71,6 +71,7 @@
   }
   function uploadGuardError(error) {
     if (error.status === 408) return '接收录音超时。';
+    if (error.status === 507 && error.code === 'recording_trial_storage_full') return '试用存储已到上限，请联系部署者。';
     if (error.status === 507) return '录音暂存空间不足。请联系部署者检查后再手动重试。';
     if (error.name === 'TimeoutError') return '等待收件回执超时。未能确认收件，请先刷新并核对已有记录；页面不会自动重试。';
   }

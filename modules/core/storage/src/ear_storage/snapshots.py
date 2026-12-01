@@ -124,10 +124,31 @@ def _profile_module(profile: object) -> str | None:
     return None
 
 
+_TRANSCRIPT_RAW_TYPES = ("feedback", "transcript_segment")
+
+
+def _projects_type(profile: SnapshotProfile | None, dtype: str, kind: str) -> bool:
+    return (
+        profile != "transcript_extraction" or kind != "raw_record" or dtype in _TRANSCRIPT_RAW_TYPES
+    )
+
+
 def _sources(
     conn: psycopg.Connection, principal: Principal, *, profile: SnapshotProfile | None = None
 ):
     reads = sorted(principal.read_types)
+    projected = reads
+    if profile == "transcript_extraction":
+        # Bound the stored projection before counting rows/bytes. A retained
+        # record can still cite an omitted raw type if its cause is ACL-visible.
+        projected = [
+            dtype
+            for (dtype,) in conn.execute(
+                "SELECT name FROM storage.registry WHERE name=ANY(%s) "
+                "AND (spec_text::jsonb->>'kind'<>'raw_record' OR name=ANY(%s))",
+                (reads, list(_TRANSCRIPT_RAW_TYPES)),
+            )
+        ]
     if strict_scheduler(conn, principal):
         _, revision = require_coverage(conn, principal)
         yield (sql.SQL("SELECT 'scheduler_coverage','v1','',%s::text"), [canonical_json(revision)])
@@ -137,7 +158,7 @@ def _sources(
             "SELECT 'registry',name,name,json_build_array(spec_text,is_core)::text "
             "FROM storage.registry WHERE name=ANY(%s)"
         ),
-        [reads],
+        [projected],
     )
     if has_type_revisions(conn):
         yield (
@@ -145,7 +166,7 @@ def _sources(
                 "SELECT 'type_revision',data_type,data_type,revision::text "
                 "FROM storage.type_revisions WHERE data_type=ANY(%s)"
             ),
-            [reads],
+            [projected],
         )
     if conn.execute("SELECT to_regclass('storage.request_completions')").fetchone() != (None,):
         # A constant marker distinguishes an empty captured index from a legacy lease.
@@ -157,10 +178,10 @@ def _sources(
                     "FROM storage.request_completions c JOIN {} r "
                     "ON r.id=c.event_id WHERE c.result_type=ANY(%s) AND {}"
                 ).format(table(module, "system_records"), visible_trace_sql(reads)),
-                [reads],
+                [projected],
             )
     modules = conn.execute(
-        "SELECT DISTINCT module FROM storage.identity WHERE data_type=ANY(%s)", (reads,)
+        "SELECT DISTINCT module FROM storage.identity WHERE data_type=ANY(%s)", (projected,)
     )
     for (module,) in modules:
         for kind, name in (
@@ -179,7 +200,7 @@ def _sources(
                     table(module, name),
                     visible_trace_sql(reads, text="c.record_text", dtype="c.data_type"),
                 ),
-                [kind, reads],
+                [kind, projected],
             )
     if profile is not None:
         # Persist the restriction with the lease; it must survive reconnect/restart.
@@ -430,6 +451,10 @@ def load_reader(
                 raise SnapshotUnavailable("invalid snapshot profile metadata")
             profile = captured
             continue
+        # The marker sorts before raw/registry items. Old leases may have
+        # persisted the broader raw projection; never hydrate those payloads.
+        if kind == "raw" and not _projects_type(profile, dtype, "raw_record"):
+            continue
         if dtype and dtype not in principal.read_types:
             if kind in {"raw", "version", "system", "completion"}:
                 denied.add(key.split("/")[0])
@@ -444,10 +469,15 @@ def load_reader(
             state.completions[key] = dtype
         elif kind == "registry":
             spec_text, is_core = json.loads(text)
-            specs[dtype] = DataTypeSpec.from_json(dtype, json.loads(spec_text))
+            spec = DataTypeSpec.from_json(dtype, json.loads(spec_text))
+            if not _projects_type(profile, dtype, spec.kind):
+                continue
+            specs[dtype] = spec
             if is_core:
                 core.add(dtype)
         elif kind == "type_revision":
+            if profile == "transcript_extraction" and dtype not in specs:
+                continue
             revision = json.loads(text)
             if type(revision) is not int or revision < 0:
                 raise SnapshotUnavailable("invalid collection revision metadata")
