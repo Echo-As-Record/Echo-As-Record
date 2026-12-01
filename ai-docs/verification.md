@@ -43,3 +43,9 @@ G1–G4 对应 MVP 八步业务流；G5–G7 各自取证。对固定证据用�
 ## 第三方模块接入
 
 使用[隔离端到端测试](../modules/core/storage/tests/test_external_module_e2e.py)验收统一清单和 SDK。该测试在仓库外生成模块包，用独立进程和合成数据经真实 PostgreSQL、JetStream 和 HTTP 完成授权、消费与单写，核对模块中心分类、心跳及视图资源。使用 `EAR_RUN_POSTGRES_TESTS=1` 和 `EAR_RUN_NATS_TESTS=1` 定向运行该测试。浏览器的分类与状态另由 API 的 Web 测试覆盖。
+
+## 既有模块的多用户隔离
+
+- [配置生成器测试](../tests/test_account_runtime.py)验证同一镜像和入口复用、配置与挂载隔离及错误资源拒绝。
+- [业务集成](../modules/core/api/tests/test_account_existing_modules.py)使用原 LibreChat 命令、手机收件、材料分派、原生录音 worker、逆地理编码和 Web 读取 API，按两户分别比对回执、文件、记录和游标。模型和地图响应使用替身。
+- [事件集成](../modules/core/storage/tests/test_account_event_isolation.py)用同一个 PostgreSQL daemon 的两个数据库及分别带凭据的两个 JetStream 实例，验证相同记录 ID、请求 ID 和订阅名各自独立，凭据双向拒绝；同时启用 `EAR_RUN_POSTGRES_TESTS=1` `EAR_RUN_NATS_TESTS=1`。此项不证明两户已共用同一 JetStream 的认证域。

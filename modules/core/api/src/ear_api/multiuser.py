@@ -20,7 +20,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from ear_api.app import create_app
 from ear_api.boundary import USER_MODULES, Boundary, failure, response
 from ear_api.config import Settings
-from ear_api.interaction_paths import InteractionPaths
+from ear_api.interaction_paths import InteractionPaths, require_disjoint_spools
 from ear_api.module_manifests import InstalledCatalog, discover_installed_modules
 from ear_api.module_web_paths import ASSET_BASENAME, MODULE_ID
 from ear_api.module_worker import (
@@ -88,13 +88,11 @@ class MultiuserSettings(BaseModel):
                 raise ValueError("distinct Storage endpoints required")
             endpoints.add(endpoint)
             if account.recording_intake_root is not None:
-                spool = account.recording_intake_root.resolve()
-                for other in spools:
-                    if spool.is_relative_to(other) or other.is_relative_to(spool):
-                        raise ValueError("recording spools must be disjoint")
-                    if spool.exists() and other.exists() and spool.samefile(other):
-                        raise ValueError("aliased recording spools")
-                spools.append(spool)
+                spools.append(account.recording_intake_root)
+        try:
+            require_disjoint_spools(spools, first.static_dir)
+        except (OSError, RuntimeError):
+            raise ValueError("unsafe multiuser spool topology") from None
         for worker in self.interaction_workers:
             if worker.subject not in subjects:
                 raise ValueError("worker requires a configured account subject")

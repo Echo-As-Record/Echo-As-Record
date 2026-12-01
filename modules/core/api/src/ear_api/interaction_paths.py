@@ -1,4 +1,4 @@
-"""Host-provisioned interaction paths, independent of browser input and Storage."""
+"""Linux topology checks for host-provisioned account directories."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ def _directory(path: Path, *, trusted_parents: bool = False) -> Iterator[int]:
                 if parent.st_uid not in (0, os.geteuid()) or (
                     parent.st_mode & 0o022 and not parent.st_mode & stat.S_ISVTX
                 ):
-                    raise ValueError("untrusted interaction parent")
+                    raise ValueError("untrusted private directory parent")
             child = os.open(part, _FLAGS, dir_fd=fd)
             os.close(fd)
             fd = child
@@ -49,7 +49,7 @@ def _mount_id(fd: int) -> int:
     for line in Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines():
         if line.startswith("mnt_id:"):
             return int(line.split()[1])
-    raise ValueError("interaction mount identity unavailable")
+    raise ValueError("mount identity unavailable")
 
 
 def _mount_path(word: str) -> Path:
@@ -75,7 +75,7 @@ def _mounts() -> dict[int, _Mount]:
 
 def _mount_for(mounts: Mapping[int, _Mount], identity: int) -> _Mount:
     if identity not in mounts:
-        raise ValueError("interaction mount changed")
+        raise ValueError("mount changed")
     return mounts[identity]
 
 
@@ -94,7 +94,7 @@ def _coordinates(
             with _directory(ancestor, trusted_parents=private) as fd:
                 info = os.fstat(fd)
                 if private and not _private(info):
-                    raise ValueError("interaction root must be owner-private")
+                    raise ValueError("root must be owner-private")
                 identity = _mount_id(fd)
                 mount = _mount_for(mounts, identity)
                 return (
@@ -105,6 +105,62 @@ def _coordinates(
             if not may_be_missing or ancestor == ancestor.parent:
                 raise
             ancestor = ancestor.parent
+
+
+_Coordinate = tuple[Path, tuple[str, Path]]
+
+
+def _footprint(path: Path, mounts: Mapping[int, _Mount]) -> list[_Coordinate]:
+    return [
+        (path, _coordinates(path, mounts, may_be_missing=True)[1]),
+        *(
+            (m.point, (m.device, m.root))
+            for m in mounts.values()
+            if m.point != path and m.point.is_relative_to(path)
+        ),
+    ]
+
+
+def _same_file(path: Path, other: Path) -> bool:
+    try:
+        return path.samefile(other)
+    except FileNotFoundError:
+        return False
+
+
+def _require_disjoint(
+    coordinates: Sequence[_Coordinate], against: Sequence[_Coordinate], *, message: str
+) -> None:
+    for index, (path, (device, physical_path)) in enumerate(coordinates):
+        for other, (other_device, other_path) in (*coordinates[:index], *against):
+            if (
+                _overlap(path, other)
+                or (device == other_device and _overlap(physical_path, other_path))
+                or _same_file(path, other)
+            ):
+                raise ValueError(message)
+
+
+def _require_no_nested_mounts(path: Path, mounts: Mapping[int, _Mount]) -> None:
+    if any(m.point != path and m.point.is_relative_to(path) for m in mounts.values()):
+        raise ValueError("private paths must not contain nested mountpoints")
+
+
+def require_disjoint_spools(spools: Sequence[Path], static: Path | None) -> None:
+    """Validate account queue assignments, including separate bind-mount aliases."""
+    if not spools:
+        return
+    mounts = _mounts()
+    writable = []
+    for spool in spools:
+        path = spool.resolve()
+        _require_no_nested_mounts(path, mounts)
+        writable.append((path, _coordinates(path, mounts, may_be_missing=True)[1]))
+    _require_disjoint(
+        writable,
+        _footprint(static.resolve(strict=True), mounts) if static is not None else (),
+        message="recording spools must be disjoint",
+    )
 
 
 class InteractionPaths:
@@ -123,29 +179,14 @@ class InteractionPaths:
             coordinates.append((path, physical))
         _, physical = _coordinates(catalog, mounts)
         coordinates.append((catalog, physical))
-        spool_coordinates = [
-            (spool, _coordinates(spool, mounts, may_be_missing=True)[1]) for spool in spools
-        ]
-        spool_coordinates.extend(
-            (mount.point, (mount.device, mount.root))
-            for mount in mounts.values()
-            if any(mount.point.is_relative_to(spool) for spool in spools)
+        spool_coordinates = [item for spool in spools for item in _footprint(spool, mounts)]
+        _require_disjoint(
+            coordinates,
+            spool_coordinates,
+            message="interaction paths must be disjoint from roots, catalog and spools",
         )
-        for index, (path, (device, physical_path)) in enumerate(coordinates):
-            for other, (other_device, other_path) in (*coordinates[:index], *spool_coordinates):
-                if _overlap(path, other) or (
-                    device == other_device and _overlap(physical_path, other_path)
-                ):
-                    raise ValueError(
-                        "interaction paths must be disjoint from roots, catalog and spools"
-                    )
-            # In particular, disallow use of a future module-store mount that
-            # could make a different account's store reachable beneath this root.
-            if any(
-                mount.point != path and mount.point.is_relative_to(path)
-                for mount in mounts.values()
-            ):
-                raise ValueError("interaction paths must not contain nested mountpoints")
+        for path, _ in coordinates:
+            _require_no_nested_mounts(path, mounts)
 
     def module(self, subject: str, module_id: str) -> Path | None:
         root = self._roots.get(subject)

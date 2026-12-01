@@ -6,10 +6,12 @@ import io
 import json
 import wave
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
 from ear_adapter.recording_intake import RecordingIntake
+from ear_api import interaction_paths
 from ear_api.cli import main
 from ear_api.multiuser import MultiuserSettings, create_multiuser_app
 from ear_contracts import new_id
@@ -313,6 +315,26 @@ def test_config_rejects_overlapping_spools_and_extra_bindings(tmp_path):
         {"subject": "extra", "role": "user", "token": "C" * 43, "storage_token": "D" * 43}
     )
     with pytest.raises(ValidationError):
+        MultiuserSettings.model_validate(config)
+
+
+def test_spools_cannot_bind_mount_same_backing_subtree(tmp_path, monkeypatch):
+    config = configuration()
+    a, b = (tmp_path / name for name in ("record-a", "record-b"))
+    a.mkdir(mode=0o700)
+    b.mkdir(mode=0o700)
+    for account, directory in zip(config["accounts"], (a, b), strict=True):
+        account["recording_intake_root"] = str(directory)
+    original = interaction_paths._coordinates
+
+    def simulate_mount(path, mounts, **kwargs):
+        entry, scope = original(path, mounts, **kwargs)
+        if path in (a, b):
+            scope = ("0:123", Path("/synthetic-backing/shared"))
+        return entry, scope
+
+    monkeypatch.setattr(interaction_paths, "_coordinates", simulate_mount)
+    with pytest.raises(ValidationError, match="recording spools must be disjoint"):
         MultiuserSettings.model_validate(config)
 
 

@@ -1,0 +1,397 @@
+{
+  "version": 1,
+  "resources": {
+    "networks": {
+      "alpha-net": {
+        "name": "ear-runtime-alpha-net",
+        "account": "alpha"
+      },
+      "bravo-net": {
+        "name": "ear-runtime-bravo-net",
+        "account": "bravo"
+      }
+    },
+    "volumes": {
+      "alpha-chat": {
+        "name": "ear-runtime-alpha-chat",
+        "account": "alpha"
+      },
+      "alpha-old-audio": {
+        "name": "ear-runtime-alpha-old-audio",
+        "account": "alpha"
+      },
+      "alpha-recordings": {
+        "name": "ear-runtime-alpha-recordings",
+        "account": "alpha"
+      },
+      "alpha-scratch": {
+        "name": "ear-runtime-alpha-scratch",
+        "account": "alpha"
+      },
+      "alpha-geo-cache": {
+        "name": "ear-runtime-alpha-geo-cache",
+        "account": "alpha"
+      },
+      "alpha-extraction": {
+        "name": "ear-runtime-alpha-extraction",
+        "account": "alpha"
+      },
+      "alpha-attribution": {
+        "name": "ear-runtime-alpha-attribution",
+        "account": "alpha"
+      },
+      "alpha-dependency": {
+        "name": "ear-runtime-alpha-dependency",
+        "account": "alpha"
+      },
+      "bravo-chat": {
+        "name": "ear-runtime-bravo-chat",
+        "account": "bravo"
+      },
+      "bravo-old-audio": {
+        "name": "ear-runtime-bravo-old-audio",
+        "account": "bravo"
+      },
+      "bravo-recordings": {
+        "name": "ear-runtime-bravo-recordings",
+        "account": "bravo"
+      },
+      "bravo-scratch": {
+        "name": "ear-runtime-bravo-scratch",
+        "account": "bravo"
+      },
+      "bravo-geo-cache": {
+        "name": "ear-runtime-bravo-geo-cache",
+        "account": "bravo"
+      },
+      "bravo-extraction": {
+        "name": "ear-runtime-bravo-extraction",
+        "account": "bravo"
+      },
+      "bravo-attribution": {
+        "name": "ear-runtime-bravo-attribution",
+        "account": "bravo"
+      },
+      "bravo-dependency": {
+        "name": "ear-runtime-bravo-dependency",
+        "account": "bravo"
+      }
+    },
+    "assets": {}
+  },
+  "profiles": {
+    "librechat-file": {
+      "image": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "argv": [
+        "once",
+        "--config",
+        {
+          "secret": "librechat.json"
+        },
+        "--from-file",
+        {
+          "secret": "export.ndjson"
+        },
+        "--full"
+      ],
+      "uid": 10001,
+      "gid": 10001,
+      "cpu_millis": 500,
+      "memory_mib": 256,
+      "entrypoint": [
+        "librechat-adapter"
+      ],
+      "mounts": {
+        "chat": {
+          "target": "/archive",
+          "read_only": false
+        }
+      },
+      "secrets": [
+        "librechat.json",
+        "export.ndjson"
+      ]
+    },
+    "legacy-ear-once": {
+      "image": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "argv": [
+        "once",
+        "--capture-id",
+        "demo-capture"
+      ],
+      "uid": 10001,
+      "gid": 10001,
+      "cpu_millis": 500,
+      "memory_mib": 256,
+      "entrypoint": [
+        "ear-adapter"
+      ],
+      "mounts": {
+        "old-audio": {
+          "target": "/legacy-audio",
+          "read_only": true
+        }
+      },
+      "environment": [
+        "EAR_ADAPTER_STORAGE_URL",
+        "EAR_ADAPTER_STORAGE_TOKEN",
+        "EAR_ADAPTER_EAR_URL",
+        "EAR_ADAPTER_EAR_TOKEN",
+        "EAR_ADAPTER_DATA_ROOT"
+      ]
+    },
+    "recording-once": {
+      "image": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      "argv": [
+        "--config",
+        {
+          "secret": "recording.json"
+        },
+        "--once"
+      ],
+      "uid": 10001,
+      "gid": 10001,
+      "cpu_millis": 500,
+      "memory_mib": 256,
+      "entrypoint": [
+        "ear-native-worker"
+      ],
+      "mounts": {
+        "recordings": {
+          "target": "/spool",
+          "read_only": false
+        },
+        "scratch": {
+          "target": "/scratch",
+          "read_only": false
+        }
+      },
+      "secrets": [
+        "recording.json"
+      ]
+    },
+    "geo-once": {
+      "image": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "argv": [
+        "once"
+      ],
+      "uid": 10001,
+      "gid": 10001,
+      "cpu_millis": 500,
+      "memory_mib": 256,
+      "entrypoint": [
+        "geo-adapter"
+      ],
+      "mounts": {
+        "geo-cache": {
+          "target": "/geo-cache",
+          "read_only": false
+        }
+      },
+      "environment": [
+        "GEO_ADAPTER_STORAGE_URL",
+        "GEO_ADAPTER_STORAGE_TOKEN",
+        "GEO_ADAPTER_NOMINATIM_URL",
+        "GEO_ADAPTER_DATA_ROOT"
+      ]
+    },
+    "extraction": {
+      "image": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+      "argv": [
+        "--config",
+        {
+          "secret": "worker-config.json"
+        }
+      ],
+      "uid": 10001,
+      "gid": 10001,
+      "cpu_millis": 500,
+      "memory_mib": 256,
+      "mounts": {
+        "extraction": {
+          "target": "/state",
+          "read_only": false
+        }
+      },
+      "secrets": [
+        "worker-config.json"
+      ]
+    },
+    "attribution": {
+      "image": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+      "argv": [
+        "--config",
+        {
+          "secret": "worker-config.json"
+        }
+      ],
+      "uid": 10001,
+      "gid": 10001,
+      "cpu_millis": 500,
+      "memory_mib": 256,
+      "mounts": {
+        "attribution": {
+          "target": "/state",
+          "read_only": false
+        }
+      },
+      "secrets": [
+        "worker-config.json"
+      ]
+    },
+    "dependency": {
+      "image": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+      "argv": [
+        "--config",
+        {
+          "secret": "worker-config.json"
+        }
+      ],
+      "uid": 10001,
+      "gid": 10001,
+      "cpu_millis": 500,
+      "memory_mib": 256,
+      "mounts": {
+        "dependency": {
+          "target": "/state",
+          "read_only": false
+        }
+      },
+      "secrets": [
+        "worker-config.json"
+      ]
+    }
+  },
+  "accounts": {
+    "alpha": {
+      "network": "alpha-net",
+      "volumes": {
+        "chat": "alpha-chat",
+        "old-audio": "alpha-old-audio",
+        "recordings": "alpha-recordings",
+        "scratch": "alpha-scratch",
+        "geo-cache": "alpha-geo-cache",
+        "extraction": "alpha-extraction",
+        "attribution": "alpha-attribution",
+        "dependency": "alpha-dependency"
+      },
+      "modules": {
+        "librechat-file": {
+          "profile": "librechat-file",
+          "secrets": {
+            "librechat.json": "EAR_ACCOUNT_ALPHA__LIBRECHAT_FILE_LIBRECHAT_JSON",
+            "export.ndjson": "EAR_ACCOUNT_ALPHA__LIBRECHAT_FILE_EXPORT_NDJSON"
+          }
+        },
+        "legacy-ear-once": {
+          "profile": "legacy-ear-once",
+          "environment": {
+            "EAR_ADAPTER_STORAGE_URL": "EAR_ACCOUNT_ALPHA__EAR_ADAPTER_STORAGE_URL",
+            "EAR_ADAPTER_STORAGE_TOKEN": "EAR_ACCOUNT_ALPHA__EAR_ADAPTER_STORAGE_TOKEN",
+            "EAR_ADAPTER_EAR_URL": "EAR_ACCOUNT_ALPHA__EAR_ADAPTER_EAR_URL",
+            "EAR_ADAPTER_EAR_TOKEN": "EAR_ACCOUNT_ALPHA__EAR_ADAPTER_EAR_TOKEN",
+            "EAR_ADAPTER_DATA_ROOT": "EAR_ACCOUNT_ALPHA__EAR_ADAPTER_DATA_ROOT"
+          }
+        },
+        "recording-once": {
+          "profile": "recording-once",
+          "secrets": {
+            "recording.json": "EAR_ACCOUNT_ALPHA__RECORDING_ONCE_RECORDING_JSON"
+          }
+        },
+        "geo-once": {
+          "profile": "geo-once",
+          "environment": {
+            "GEO_ADAPTER_STORAGE_URL": "EAR_ACCOUNT_ALPHA__GEO_ADAPTER_STORAGE_URL",
+            "GEO_ADAPTER_STORAGE_TOKEN": "EAR_ACCOUNT_ALPHA__GEO_ADAPTER_STORAGE_TOKEN",
+            "GEO_ADAPTER_NOMINATIM_URL": "EAR_ACCOUNT_ALPHA__GEO_ADAPTER_NOMINATIM_URL",
+            "GEO_ADAPTER_DATA_ROOT": "EAR_ACCOUNT_ALPHA__GEO_ADAPTER_DATA_ROOT"
+          }
+        },
+        "extraction": {
+          "profile": "extraction",
+          "secrets": {
+            "worker-config.json": "EAR_ACCOUNT_ALPHA__EXTRACTION_WORKER_CONFIG_JSON"
+          }
+        },
+        "attribution": {
+          "profile": "attribution",
+          "secrets": {
+            "worker-config.json": "EAR_ACCOUNT_ALPHA__ATTRIBUTION_WORKER_CONFIG_JSON"
+          }
+        },
+        "dependency": {
+          "profile": "dependency",
+          "secrets": {
+            "worker-config.json": "EAR_ACCOUNT_ALPHA__DEPENDENCY_WORKER_CONFIG_JSON"
+          }
+        }
+      }
+    },
+    "bravo": {
+      "network": "bravo-net",
+      "volumes": {
+        "chat": "bravo-chat",
+        "old-audio": "bravo-old-audio",
+        "recordings": "bravo-recordings",
+        "scratch": "bravo-scratch",
+        "geo-cache": "bravo-geo-cache",
+        "extraction": "bravo-extraction",
+        "attribution": "bravo-attribution",
+        "dependency": "bravo-dependency"
+      },
+      "modules": {
+        "librechat-file": {
+          "profile": "librechat-file",
+          "secrets": {
+            "librechat.json": "EAR_ACCOUNT_BRAVO__LIBRECHAT_FILE_LIBRECHAT_JSON",
+            "export.ndjson": "EAR_ACCOUNT_BRAVO__LIBRECHAT_FILE_EXPORT_NDJSON"
+          }
+        },
+        "legacy-ear-once": {
+          "profile": "legacy-ear-once",
+          "environment": {
+            "EAR_ADAPTER_STORAGE_URL": "EAR_ACCOUNT_BRAVO__EAR_ADAPTER_STORAGE_URL",
+            "EAR_ADAPTER_STORAGE_TOKEN": "EAR_ACCOUNT_BRAVO__EAR_ADAPTER_STORAGE_TOKEN",
+            "EAR_ADAPTER_EAR_URL": "EAR_ACCOUNT_BRAVO__EAR_ADAPTER_EAR_URL",
+            "EAR_ADAPTER_EAR_TOKEN": "EAR_ACCOUNT_BRAVO__EAR_ADAPTER_EAR_TOKEN",
+            "EAR_ADAPTER_DATA_ROOT": "EAR_ACCOUNT_BRAVO__EAR_ADAPTER_DATA_ROOT"
+          }
+        },
+        "recording-once": {
+          "profile": "recording-once",
+          "secrets": {
+            "recording.json": "EAR_ACCOUNT_BRAVO__RECORDING_ONCE_RECORDING_JSON"
+          }
+        },
+        "geo-once": {
+          "profile": "geo-once",
+          "environment": {
+            "GEO_ADAPTER_STORAGE_URL": "EAR_ACCOUNT_BRAVO__GEO_ADAPTER_STORAGE_URL",
+            "GEO_ADAPTER_STORAGE_TOKEN": "EAR_ACCOUNT_BRAVO__GEO_ADAPTER_STORAGE_TOKEN",
+            "GEO_ADAPTER_NOMINATIM_URL": "EAR_ACCOUNT_BRAVO__GEO_ADAPTER_NOMINATIM_URL",
+            "GEO_ADAPTER_DATA_ROOT": "EAR_ACCOUNT_BRAVO__GEO_ADAPTER_DATA_ROOT"
+          }
+        },
+        "extraction": {
+          "profile": "extraction",
+          "secrets": {
+            "worker-config.json": "EAR_ACCOUNT_BRAVO__EXTRACTION_WORKER_CONFIG_JSON"
+          }
+        },
+        "attribution": {
+          "profile": "attribution",
+          "secrets": {
+            "worker-config.json": "EAR_ACCOUNT_BRAVO__ATTRIBUTION_WORKER_CONFIG_JSON"
+          }
+        },
+        "dependency": {
+          "profile": "dependency",
+          "secrets": {
+            "worker-config.json": "EAR_ACCOUNT_BRAVO__DEPENDENCY_WORKER_CONFIG_JSON"
+          }
+        }
+      }
+    }
+  }
+}
