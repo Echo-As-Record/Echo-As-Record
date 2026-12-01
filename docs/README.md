@@ -12,6 +12,7 @@ doc-type: guide
 | 系统如何分工，数据如何流动？ | [架构与规则](#理解架构与规则)：先看数据流，再看主设计。 |
 | 我负责的模块怎么用？ | [按模块阅读](#按模块阅读)：先读模块 README，往下找工程说明。 |
 | 已做到哪里，怎么验证？ | [当前实现与设计差距](../ai-docs/status.md)、[验证与验收指南](../ai-docs/verification.md)。 |
+| 第三方模块怎么接？ | [开发第三方 Ear 模块](modules/third-party-module.md)：清单、SDK、授权与运行。 |
 | 手机客户端怎么接？ | [手机客户端协议](modules/phone-client-protocol.md)、[EarRecorder 双端同步守则](https://github.com/Echo-As-Record/EarRecorder#双端同步守则)（独立仓库）。 |
 | 某项提议是否生效？ | [已确认决策](decisions/mvp-confirmed-decisions.md)、[专题决策与待评审提案](proposals/README.md)。 |
 | AI 开发从哪里开始？ | [AGENTS.md](../AGENTS.md)、[工程文档入口](../ai-docs/README.md)。 |

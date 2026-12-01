@@ -39,3 +39,7 @@ based-on: 已采纳 MVP 工作分解、README 提交前规范与服务端重构 
 | G7：连续真实使用 | 代表性真实输入在受控环境连续运行一天，记录缺口、积压与恢复。识别准确率和真实外部动作另行验证。 |
 
 G1–G4 对应 MVP 八步业务流；G5–G7 各自取证。对固定证据用提交、CI run 或 PR 链接追溯。
+
+## 第三方模块接入
+
+使用[隔离端到端测试](../modules/core/storage/tests/test_external_module_e2e.py)验收统一清单和 SDK。该测试在仓库外生成模块包，用独立进程和合成数据经真实 PostgreSQL、JetStream 和 HTTP 完成授权、消费与单写，核对模块中心分类、心跳及视图资源。使用 `EAR_RUN_POSTGRES_TESTS=1` 和 `EAR_RUN_NATS_TESTS=1` 定向运行该测试。浏览器的分类与状态另由 API 的 Web 测试覆盖。

@@ -201,15 +201,15 @@ Ear Web 宿主管理导航、设置、明暗主题、侧栏和主区。位置信
 
 ### 模块目录与设置导航
 
-API 启动时读取可信安装包各自的 `manifest.json`；业务视图的源码和清单在 `modules/{applications,preprocessing,collection}/<module>/web/`，发布时按原目录层级装入 API 包的 `web_modules/`。录音与位置的目录分别是 `recording/web/` 和 `location/web/`，清单 ID 与资源 URL 仍使用 `recording_upload` 和 `location_upload`。仅提供登记信息的清单仍可位于 `ear_api/installed_modules/<module_id>/`。增删包后重新启动 API 即可刷新目录。 `collection/legacy_ear` 和 `collection/librechat` 的可选采集视图清单分别使用 `collect_legacy_ear`、`collect_librechat`，与既有导入控制项各用自己的 ID。
+API 启动时读取可信安装包各自的 `manifest.json`；业务视图的源码和清单在 `modules/{applications,preprocessing,collection}/<module>/web/`，发布时按原目录层级装入 API 包的 `web_modules/`。录音与位置的目录分别是 `recording/web/` 和 `location/web/`，清单 ID 与资源 URL 仍使用 `recording_upload` 和 `location_upload`。仅提供登记信息的清单仍可位于 `ear_api/installed_modules/<module_id>/`。增删包后重新启动 API 即可刷新目录。 旧 Ear 采集使用原控制 ID `legacy_ear`；LibreChat 采集使用 `collect_librechat`，LibreChat 预处理使用 `librechat`。
 
-`GET /v1/web-views` 仅提供已配置的业务视图元信息。业务入口可声明 `frontend.view_id` 和按加载顺序列出的同包 JS/CSS；唯一声明 `frontend.home: true` 的视图成为默认页，否则显示通用首页。宿主只通过 `/results/module-assets/{module_id}/{filename}` 取得已声明的同包资源。部署时按宿主代码的信任级别审核模块包及其脚本。托管视图可声明 `frontend.rail_icon`（`calendar`、`sequence`、`pin` 或 `microphone`）；宿主从固定图集中绘制，首次加载时无需执行各视图脚本，未声明则用通用图标。随服务端安装包提供的 `collection` 视图仅作为可选业务视图，不成为首页，不加入设置或模块管理，也不授予接口权限；不会从客户端插件注册信息或远端读取脚本。
+`GET /v1/web-views` 仅提供已配置的业务视图元信息。业务入口可声明 `frontend.view_id` 和按加载顺序列出的同包 JS/CSS；唯一声明 `frontend.home: true` 的视图成为默认页，否则显示通用首页。宿主只通过 `/results/module-assets/{module_id}/{filename}` 取得已声明的同包资源。部署时按宿主代码的信任级别审核模块包及其脚本。托管视图可声明 `frontend.rail_icon`（`calendar`、`sequence`、`pin` 或 `microphone`）；宿主从固定图集中绘制，首次加载时无需执行各视图脚本，未声明则用通用图标。随服务端安装包提供的 `collection` 视图仅作为可选业务视图，可以作为模块中心里的页面入口。视图使用独立接口授权，加载范围为受信本地安装包。
 
-「核心」中的预处理和应用管理共用 `/v1/module-center`，无实际运行控制接线的安装项不显示开关。只有模块同时声明非空 `config` 和有效的同包 `frontend.settings` 资源时才出现其独立设置入口；清单中的字段、默认值及凭据引用不发给浏览器。设置适配器不因此取得配置读写能力，实际配置接口须另行接通并保留自己的权限校验。空设置组不显示。`/modules/` 进入预处理模块管理。
+「核心」中的采集、预处理和应用管理共用 `/v1/module-center`，无实际运行控制接线的安装项不显示开关。只有模块同时声明非空 `config` 和有效的同包 `frontend.settings` 资源时才出现其独立设置入口；清单中的字段、默认值及凭据引用不发给浏览器。设置适配器不因此取得配置读写能力，实际配置接口须另行接通并保留自己的权限校验。空设置组不显示。`/modules/` 进入预处理模块管理。
 
-显式配置 `module_center_directory` 才开放管理，要求回环免登录管理员模式、启用静态页和专用 Unix socket/状态目录（API 只读挂载）。`GET /v1/module-center` 合并安装信息和宿主状态；`PUT /v1/module-center/{module_id}` 以 `{enabled, expected_revision}` 提交变更，仍须同源。宿主代理管理本地运行开关，动态插件权限由存储独立管理。
+配置 `external_modules_directory` 后，API 启动时将审核过的第三方清单并入同一个目录。`GET /v1/module-center`（管理员）显示安装、数据访问、运行和页面；外部模块的数据访问取自 Storage，运行取自独立心跳目录。配置 `module_center_directory` 可管理内置运行开关，要求回环免登录管理员模式、启用静态页和专用 Unix socket/状态目录（API 只读）。`PUT /v1/module-center/{module_id}` 以 `{enabled, expected_revision}` 提交变更，须同源，仅用于固定宿主接线。见[第三方开发指南](../../../docs/modules/third-party-module.md)。
 
-- 固定接线范围：LibreChat（`librechat`）、旧 Ear 手动导入（`legacy_ear`）和已配置的录音/位置收件（`recording_upload`、`location_upload`）。位置项还须宿主提供对应状态。分别查看已保存开关、待生效状态和实际运行状态。
+- 固定接线范围：LibreChat 预处理（`librechat`）、旧 Ear 手动采集（`legacy_ear`）和已配置的录音/位置收件（`recording_upload`、`location_upload`）。位置项还须宿主提供对应状态。分别查看已保存开关、待生效状态和实际运行状态。
 - 旧宿主返回的 `results` 状态仅为升级兼容而读取；界面只为有独立生命周期接线的安装项提供启停。两个应用各由其安装清单挂载，Ear Web 宿主提供常驻基础设施。
 - 旧 Ear 开关只控制受管手动入口，不启动识别或补历史。关闭录音或位置收件只拒绝新提交，不删除现有回执或重置归属订阅；已配置的 `/recording-upload/` 仍可用于看旧回执。模板见 [宿主代理模板](../../../deploy/systemd/ear-module-broker.service)；只有宿主代理可控制固定的 LibreChat 服务，不给 API 挂 Docker socket 或 systemd 总线。
 

@@ -253,21 +253,23 @@ def create_app(
     static_dir = settings.static_dir
     # The Web asset routes and Module Center use the same validated startup snapshot.
     catalog = (
-        discover_installed_modules()
-        if static_dir is not None or settings.module_center_directory is not None
+        discover_installed_modules(external_dir=settings.external_modules_directory)
+        if static_dir is not None
+        or settings.module_center_directory is not None
+        or settings.external_modules_directory is not None
         else {}
     )
-    center = None
-    if settings.module_center_directory is not None:
-        # Collection bundles provide business views only, not management rows.
-        center = ModuleCenter(
+    center = (
+        ModuleCenter(
             settings.module_center_directory,
-            catalog={
-                module_id: installed
-                for module_id, installed in catalog.items()
-                if installed.manifest.metadata.category in {"application", "preprocessing"}
-            },
+            catalog=catalog,
+            runtime=settings.external_modules_runtime_directory,
         )
+        if settings.module_center_directory is not None
+        or settings.external_modules_directory is not None
+        else None
+    )
+    external_ids = {module_id for module_id, item in catalog.items() if item.external}
 
     location = (
         LocationConnection(settings, remote)
@@ -1005,16 +1007,37 @@ def create_app(
 
         @app.get("/v1/module-center")
         def list_modules(request: Request):
-            authenticated(request, admin=True)
+            binding = authenticated(request, admin=True)
             params(request, set())
             if request.scope["ear_api.body"]:
                 raise GatewayError(422, "invalid_input")
+            enabled: dict[str, bool] = {}
+            if external_ids:
+                # Presentation is local; launch status is observed, and only Storage
+                # is authoritative about which external identities are enabled.
+                cursor = ""
+                for _ in range(4):
+                    page = remote.plugin_directory(binding, limit=100, after=cursor)
+                    enabled.update(
+                        {
+                            item["module"]: item["enabled"]
+                            for item in page["items"]
+                            if item["module"] in external_ids
+                        }
+                    )
+                    next_cursor = page["next_after"]
+                    if next_cursor is None or enabled.keys() >= external_ids:
+                        break
+                    cursor = next_cursor
             return response(
                 center.list_modules(
                     recording_configured=intake is not None,
                     location_configured=location is not None,
+                    plugin_enabled=enabled,
                 )
             )
+
+    if center is not None and settings.module_center_directory is not None:
 
         @app.put("/v1/module-center/{module_id}")
         def set_module(module_id: ModuleId, request: Request):
@@ -1072,6 +1095,7 @@ def create_app(
         if center is not None:
             items.extend(
                 [
+                    {"id": "collection-modules", "label": "采集渠道管理"},
                     {"id": "preprocessing-modules", "label": "预处理模块管理"},
                     {"id": "application-modules", "label": "应用管理"},
                 ]
@@ -1212,7 +1236,8 @@ def create_app(
             item = request.query_params.get("item")
             query = {"view": "settings"}
             if item == "model-gateway" or (
-                center is not None and item in {"preprocessing-modules", "application-modules"}
+                center is not None
+                and item in {"collection-modules", "preprocessing-modules", "application-modules"}
             ):
                 query["item"] = item
             return RedirectResponse("/results/?" + urlencode(query), status_code=307)

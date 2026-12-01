@@ -742,17 +742,22 @@ $$\sum_{i=1}^{n} i$$
 test('module center browser: settings, optional upload and independent writes; installed apps do not control the shell',
   {skip: process.env.EAR_WORKSPACE_BROWSER !== '1', timeout: 30000}, async t => {
   let libre = {id: 'librechat', category: 'preprocessing', enabled: false, revision: 1, state: 'stopped', pending: false};
-  let legacy = {id: 'legacy_ear', category: 'preprocessing', enabled: true, revision: 6, state: 'manual', pending: false};
+  let legacy = {id: 'legacy_ear', category: 'collection', enabled: true, revision: 6, state: 'manual', pending: false};
   let upload = {id: 'recording_upload', category: 'preprocessing', enabled: false, revision: 9, state: 'stopped', pending: false};
-  Object.assign(libre, {name: 'LibreChat 导入', description: '聊天输入', version: null, frontend: null});
+  Object.assign(libre, {name: 'LibreChat 预处理', description: '聊天输入', version: null, frontend: null});
   const applications = appViews.map(({id,category,frontend}) => ({id,category,frontend,
     name:frontend.label,description:'来自安装清单',version:null,manageable:false,
     enabled:null,revision:null,state:'unknown',pending:false}));
+  const collect = {id: 'collect_librechat', category: 'collection', name: 'LibreChat 采集', description: '只读取材',
+    enabled: null, revision: null, state: 'unknown', pending: false, manageable: false, version: null, frontend: null};
   Object.assign(legacy, {name: '旧 Ear 导入', description: '手动导入', version: null, frontend: null});
   Object.assign(upload, {name: '网页录音上传', description: '仅接收网页上传的录音，不进行转写。', version: null,
     frontend: {label: '打开录音上传', path: '/recording-upload/', view_id: 'recording', assets:['recording-view.css','recording.js','recording-view.js']}});
-  let origin, advertised = false, uploadConfigured = false, polls = 0;
-  const writes = [], errors = [], external = [];
+  const externalPlugin = {...applications[0], id: 'external_reports', name: '外部报表', external: true,
+    installed: true, has_view: true, enabled: false, state: 'running'};
+  const adminToken = 'T'.repeat(43);
+  let origin, advertised = false, uploadConfigured = false, requireBearer = false, polls = 0;
+  const writes = [], errors = [], external = [], bearerRequests = [];
   let moduleReads = 0;
   const files = {'/settings/': 'model-settings.html', '/settings/settings.js': 'settings.js',
     '/settings/model-settings.js': 'model-settings.js', '/settings/model-settings.css': 'model-settings.css', '/modules/': 'module-center.html', '/modules/module-center.css': 'module-center.css',
@@ -760,6 +765,7 @@ test('module center browser: settings, optional upload and independent writes; i
     '/results/katex.min.js': 'katex.min.js', '/workspace/workspace.js': 'workspace.js'};
   const server = http.createServer(async (req, res) => {
     const {pathname} = new URL(req.url, 'http://fixture.invalid');
+    if (req.headers.authorization) bearerRequests.push([req.method, req.url, req.headers.authorization]);
     const send = (status, value, type) => {
       res.writeHead(status, {'Content-Type': type || 'application/json', ...HEADERS});
       res.end(type ? value : JSON.stringify(value));
@@ -774,16 +780,18 @@ test('module center browser: settings, optional upload and independent writes; i
     if (file) return send(200, fs.readFileSync(path.resolve(STATIC, file)), file.endsWith('.html') ? 'text/html; charset=utf-8' : file.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'text/css');
     if (pathname === '/v1/settings/navigation') return send(200, {groups: [
       {id:'core',label:'核心',items:[{id:'model-gateway',label:'大模型调用'},
-        ...(advertised ? [{id:'preprocessing-modules',label:'预处理模块管理'},{id:'application-modules',label:'应用管理'}] : [])]}
+        ...(advertised ? [{id:'collection-modules',label:'采集渠道管理'},{id:'preprocessing-modules',label:'预处理模块管理'},{id:'application-modules',label:'应用管理'}] : [])]}
     ]});
     if (pathname === '/v1/settings/model') return send(200, {model: 'synthetic-model', revision: 1});
-    if (pathname === '/v1/session') return send(200, {test_no_auth: true, test_no_auth_model_settings: true, ...(advertised ? {module_center: true} : {})});
+    if (pathname === '/v1/session') return send(200, {test_no_auth: !requireBearer, test_no_auth_model_settings: !requireBearer, ...(advertised ? {module_center: true} : {})});
     if (pathname === '/v1/web-views') return send(200, {modules:[...appViews, ...(uploadConfigured ? [upload] : [])]});
     if (pathname === '/v1/source-timeline' || pathname === '/v1/timeline') return send(200, {items: [], next_cursor: null});
     if (req.method === 'GET' && pathname === '/v1/module-center') {
       moduleReads++;
+      if (requireBearer) return req.headers.authorization === `Bearer ${adminToken}`
+        ? send(200, {modules: [externalPlugin]}) : send(401, {});
       if (libre.pending && ++polls === 2) libre = {...libre, pending: false, state: 'running'};
-      return send(200, {modules: [libre, ...applications, legacy, ...(uploadConfigured ? [upload] : [])]});
+      return send(200, {modules: [libre, ...applications, legacy, collect, ...(uploadConfigured ? [upload] : [])]});
     }
     const target = [libre, legacy, ...(uploadConfigured ? [upload] : [])]
       .find(item => pathname === `/v1/module-center/${item.id}`);
@@ -794,7 +802,7 @@ test('module center browser: settings, optional upload and independent writes; i
       writes.push({pathname, body, origin: req.headers.origin, auth: req.headers.authorization});
       if (req.headers.origin !== origin || req.headers.authorization) return send(403, {});
       if (body.expected_revision !== target.revision) return send(409, {});
-      const next = {...target, enabled: body.enabled, revision: target.revision + 1, state: body.enabled ? 'running' : 'stopped'};
+      const next = {...target, enabled: body.enabled, revision: target.revision + 1, state: body.enabled ? (target.id === 'legacy_ear' ? 'manual' : 'running') : 'stopped'};
       if (target.id === 'librechat') libre = {...next, state: 'starting', pending: true};
       if (target.id === 'legacy_ear') legacy = next;
       if (target.id === 'recording_upload') upload = next;
@@ -872,49 +880,61 @@ test('module center browser: settings, optional upload and independent writes; i
   await go('/results/?date=2026-10-30');
   await until('document.querySelector("#board:not([hidden])") !== null', 'results is ready');
   await evaluate('window.sameDocument = document.getElementById("board"); document.querySelector("#settings-link").click()');
-  await until('document.querySelectorAll("#results-settings-nav a").length === 3', 'two management entries');
+  await until('document.querySelectorAll("#results-settings-nav a").length === 4', 'three management entries');
   assert.equal(moduleReads, 0, 'business discovery never reads management state');
   assert.equal(await evaluate('document.querySelectorAll(".toggle:enabled").length'),0);
   await evaluate('[...document.querySelectorAll("#results-settings-nav a")].find(a => a.textContent === "预处理模块管理").click()');
-  await until('location.pathname === "/results/" && new URLSearchParams(location.search).get("item") === "preprocessing-modules" && document.querySelectorAll(".toggle:enabled").length === 2', 'module controls render in the same document');
+  await until('location.pathname === "/results/" && new URLSearchParams(location.search).get("item") === "preprocessing-modules" && document.querySelectorAll(".toggle:enabled").length === 1', 'module controls render in the same document');
   assert.equal(await evaluate('window.sameDocument === document.getElementById("board")'), true);
   assert.equal(await evaluate('document.querySelector("#results-model-setting-model-gateway").hidden'), true);
-  assert.deepEqual(await evaluate('[...document.querySelectorAll(".module:not([hidden])")].map(row => row.dataset.moduleId)'), ['librechat', 'legacy_ear']);
+  assert.deepEqual(await evaluate('[...document.querySelectorAll(".module:not([hidden])")].map(row => row.dataset.moduleId)'), ['librechat']);
   assert.ok(await evaluate('document.querySelector("#settings-module-preprocessing-recording_upload") === null'));
-  assert.equal(await evaluate('document.querySelector("#settings-module-preprocessing-legacy_ear a").hidden'), true);
   uploadConfigured = true;
   await evaluate('document.querySelector("#results-preprocessing-modules .toolbar button").click()');
-  await until('document.querySelectorAll(".toggle:enabled").length === 3', 'configured upload has a control');
+  await until('document.querySelectorAll(".toggle:enabled").length === 2', 'configured upload has a control');
   assert.ok(await evaluate('!document.querySelector("#settings-module-preprocessing-recording_upload").hidden && getComputedStyle(document.querySelector("#settings-module-preprocessing-recording_upload")).display === "grid"'));
   assert.equal(await evaluate('document.querySelector("#settings-module-preprocessing-recording_upload-title").textContent'), '网页录音上传');
   assert.equal(await evaluate('document.querySelector("#settings-module-preprocessing-recording_upload .description").textContent'), '仅接收网页上传的录音，不进行转写。');
   assert.equal(await evaluate('document.querySelector("#settings-module-preprocessing-recording_upload a").getAttribute("href")'), '/results/?view=module&item=recording');
   assert.equal(await evaluate('document.documentElement.scrollWidth === innerWidth'), true);
   const controls = () => evaluate('[...document.querySelectorAll("[data-setting-id]:not([hidden]) .module .toggle")].map(button => button.textContent)');
-  assert.deepEqual(await controls(), ['启用', '停用', '启用']);
+  assert.equal(await evaluate('document.querySelector("#settings-module-preprocessing-recording_upload .module-view-status").textContent'), '网页视图：可打开');
+  assert.deepEqual(await controls(), ['启用', '启用']);
   await go('/recording-upload/');
   await until('document.querySelector("#lane-status")?.textContent.includes("处理已暂停")', 'paused standalone owner viewer');
   assert.ok(await evaluate('document.querySelector("#upload-fields").disabled'));
 
   await go('/modules/');
-  await until('document.querySelectorAll(".toggle:enabled").length === 3', 'return to module center');
+  await until('document.querySelectorAll(".toggle:enabled").length === 2', 'return to module center');
   await evaluate('document.querySelector("#settings-module-preprocessing-librechat .toggle").click()');
-  await until('document.querySelector("#settings-module-preprocessing-librechat .module-status").textContent.includes("等待生效")', 'pending state should be visible');
+  await until('document.querySelector("#settings-module-preprocessing-librechat .module-switch-status").textContent.includes("等待生效")', 'pending switch status should be visible');
+  assert.match(await evaluate('document.querySelector("#settings-module-preprocessing-librechat .module-status").textContent'), /正在启动/);
   assert.deepEqual(await evaluate('[...document.querySelectorAll(".module .toggle:disabled")].map(button => button.closest(".module").dataset.moduleId)'), ['librechat']);
-  await evaluate('document.querySelector("#settings-module-preprocessing-legacy_ear .toggle").click()');
-  await until('document.querySelector("#settings-module-preprocessing-legacy_ear .module-status").textContent.includes("已停用")', 'manual import disables independently');
-  assert.deepEqual(await controls(), ['停用', '启用', '启用']);
   await evaluate('document.querySelector("#settings-module-preprocessing-recording_upload .toggle").click()');
-  await until('document.querySelector("#settings-module-preprocessing-recording_upload .module-status").textContent.includes("已启用")', 'upload enables independently');
-  assert.deepEqual(await controls(), ['停用', '启用', '停用']);
+  await until('document.querySelector("#settings-module-preprocessing-recording_upload .module-switch-status").textContent.includes("已启用")', 'upload enables independently');
+  assert.deepEqual(await controls(), ['停用', '停用']);
   await until('document.querySelector("#settings-module-preprocessing-librechat .module-status").textContent.includes("运行中")', 'poll should show settled LibreChat state');
 
+  const goCollection = () => evaluate('[...document.querySelectorAll("#results-settings-nav a")].find(a => a.textContent === "采集渠道管理").click()');
+  await goCollection();
+  await until('!document.querySelector("#results-collection-modules").hidden && document.querySelector("#settings-module-collection-legacy_ear .toggle:enabled")', 'collection is listed independently');
+  assert.deepEqual(await evaluate('[...document.querySelectorAll("#results-collection-modules .module:not([hidden])")].map(row => row.dataset.moduleId)'), ['legacy_ear', 'collect_librechat']);
+  assert.equal(await evaluate('document.querySelector("#settings-module-collection-collect_librechat .toggle")'), null);
+  assert.equal(await evaluate('document.querySelector("#settings-module-collection-legacy_ear .module-status").textContent'), '运行状态：可手动运行');
+  assert.equal(await evaluate('document.querySelector("#settings-module-collection-legacy_ear .module-view-status").textContent'), '网页视图：未提供');
+  await evaluate('document.querySelector("#settings-module-collection-legacy_ear .toggle").click()');
+  await until('document.querySelector("#settings-module-collection-legacy_ear .module-switch-status").textContent.includes("已停用")', 'manual import disables independently');
+  assert.deepEqual(await controls(), ['启用']);
+  assert.equal(await evaluate('document.documentElement.scrollWidth === innerWidth'), true);
 
   await go('/results/?date=2026-10-29');
   await until('document.querySelector("#reader")?.textContent.includes("该日暂无可见活动")', 'results still renders with legacy import gated');
   await go('/modules/');
-  await until('document.querySelectorAll(".toggle:enabled").length === 3', 'persisted states reload');
-  assert.deepEqual(await controls(), ['停用', '启用', '停用']);
+  await until('document.querySelectorAll(".toggle:enabled").length === 2', 'persisted preprocessing states reload');
+  assert.deepEqual(await controls(), ['停用', '停用']);
+  await goCollection();
+  await until('document.querySelector("#settings-module-collection-legacy_ear .toggle:enabled")', 'persisted collection states reload');
+  assert.deepEqual(await controls(), ['启用']);
   await evaluate('[...document.querySelectorAll("#results-settings-nav a")].find(a => a.textContent === "应用管理").click()');
   await until('!document.querySelector("#results-application-modules").hidden && document.querySelector("#settings-module-application-activity_notes")', 'applications are listed independently');
   assert.ok(await evaluate('document.querySelector("#results-preprocessing-modules").hidden'));
@@ -922,9 +942,40 @@ test('module center browser: settings, optional upload and independent writes; i
   assert.equal(await evaluate('document.querySelectorAll("#results-application-modules .toggle:enabled").length'), 0);
   assert.deepEqual(writes, [
     {pathname: '/v1/module-center/librechat', body: {enabled: true, expected_revision: 1}, origin, auth: undefined},
-    {pathname: '/v1/module-center/legacy_ear', body: {enabled: false, expected_revision: 6}, origin, auth: undefined},
-    {pathname: '/v1/module-center/recording_upload', body: {enabled: true, expected_revision: 9}, origin, auth: undefined}
+    {pathname: '/v1/module-center/recording_upload', body: {enabled: true, expected_revision: 9}, origin, auth: undefined},
+    {pathname: '/v1/module-center/legacy_ear', body: {enabled: false, expected_revision: 6}, origin, auth: undefined}
   ]);
+  assert.deepEqual(bearerRequests, [], 'loopback mode never sends a bearer');
+  requireBearer = true;
+  const settingsPath = '/results/?view=settings&item=application-modules';
+  await go(settingsPath);
+  const inApps = selector => `document.querySelector(${JSON.stringify('#results-application-modules ' + selector)})`;
+  const authForm = inApps('[data-module-center="connect"]');
+  const input = inApps('[data-module-center="token"]');
+  const disconnect = inApps('[data-module-center="disconnect"]');
+  const report = inApps('[data-module-id="external_reports"]');
+  await until(`${authForm} && !${authForm}.hidden`, '401 exposes the admin bearer form');
+  assert.equal(await evaluate(`${input}.type`), 'password');
+  assert.equal(await evaluate('document.documentElement.scrollWidth === innerWidth'), true);
+  const submitBearer = () => evaluate(`${input}.value = ${JSON.stringify(adminToken)}; ${authForm}.requestSubmit()`);
+  await submitBearer();
+  await until(`${report} !== null`, 'an authenticated read lists the installed external module without a broker');
+  assert.equal(await evaluate(`${input}.value`), '');
+  assert.match(await evaluate(`${report}.textContent`), /安装状态：已安装[\s\S]*运行状态：运行中（据就绪报告）[\s\S]*数据访问：已停用/);
+  assert.equal(await evaluate(`${report}.querySelector('.module-view-status').textContent`), '网页视图：可打开');
+  assert.equal(await evaluate(`${report}.querySelector('.toggle')`), null);
+  assert.equal(await evaluate(`location.pathname + location.search`), settingsPath);
+  assert.equal(await evaluate(`JSON.stringify([localStorage, sessionStorage]).includes(${JSON.stringify(adminToken)})`), false);
+  await evaluate(`${disconnect}.click()`);
+  assert.equal(await evaluate(`${report} === null && !${authForm}.hidden`), true);
+  await submitBearer();
+  await until(`${report} !== null`, 'manual reconnect works');
+  await goCollection();
+  await until('document.querySelector("#results-collection-modules [data-module-center=connect]:not([hidden])") !== null',
+    'switching panels requires a separate bearer');
+  await evaluate('[...document.querySelectorAll("#results-settings-nav a")].find(a => a.textContent === "应用管理").click()');
+  await until(`${report} === null && !${authForm}.hidden`, 'leaving the application panel cleared its bearer');
+  assert.deepEqual(bearerRequests, Array.from({length: 2}, () => ['GET', '/v1/module-center', `Bearer ${adminToken}`]));
   assert.deepEqual(external, []);
   assert.deepEqual(errors, []);
 });

@@ -57,10 +57,10 @@ def test_assets_are_unique_literal_css_js_basenames(assets):
         ModuleFrontend.model_validate({"label": "Example", "view_id": "new-view", "assets": assets})
 
 
-def test_only_three_manifest_sections_and_config_is_not_exposed():
+def test_manifest_sections_and_config_is_not_exposed():
     entry = discover_installed_modules()["activity_notes"].manifest
     data = entry.model_dump()
-    assert set(data) == {"metadata", "config", "frontend"}
+    assert set(data) == {"api_version", "metadata", "config", "frontend"}
     with pytest.raises(ValidationError):
         ModuleManifest.model_validate(data | {"runtime": "execute"})
     with pytest.raises(ValidationError):
@@ -233,6 +233,9 @@ def test_symlinked_manifests_and_foreign_or_missing_assets_are_rejected(tmp_path
     [
         ("applications/report", "application", "report"),
         ("collection/device_monitor", "collection", "device_monitor"),
+        ("collection/legacy_ear", "collection", "legacy_ear"),
+        ("collection/librechat", "collection", "collect_librechat"),
+        ("preprocessing/librechat", "preprocessing", "librechat"),
         ("preprocessing/recording", "preprocessing", "recording_upload"),
         ("preprocessing/location", "preprocessing", "location_upload"),
     ],
@@ -331,24 +334,28 @@ def test_collection_business_views_cannot_change_home_or_add_settings(extra_fron
         )
 
 
-@pytest.mark.parametrize("source", ["librechat", "legacy_ear"])
-def test_collection_and_import_control_can_share_a_source_name(tmp_path, source):
-    root = tmp_path / "ear_api"
-    _install(root, source)
-    web = root / "web_modules" / "collection" / source / "web"
-    web.mkdir(parents=True)
-    (web / "manifest.json").write_text(
-        json.dumps(
-            {
-                "metadata": {
-                    "id": "collect_" + source,
-                    "name": "Source",
-                    "description": "Collection view",
-                    "category": "collection",
-                },
-                "frontend": {"label": "Source", "view_id": "source", "assets": ["view.js"]},
-            }
-        )
+def test_builtin_directory_has_seven_entries_in_their_own_source_layouts():
+    catalog = discover_installed_modules()
+    layout = {
+        "activity_notes": ("application", "applications", "activity_notes"),
+        "sequential_records": ("application", "applications", "sequential_records"),
+        "legacy_ear": ("collection", "collection", "legacy_ear"),
+        "collect_librechat": ("collection", "collection", "librechat"),
+        "librechat": ("preprocessing", "preprocessing", "librechat"),
+        "location_upload": ("preprocessing", "preprocessing", "location"),
+        "recording_upload": ("preprocessing", "preprocessing", "recording"),
+    }
+    assert set(catalog) == set(layout)
+    for module_id, (category, group, slug) in layout.items():
+        module = catalog[module_id]
+        assert module.manifest.metadata.category == category
+        assert module.directory.parts[-3:] == (group, slug, "web")
+    for module_id in ("legacy_ear", "collect_librechat", "librechat"):
+        module = catalog[module_id]
+        assert module.manifest.frontend is None
+        assert module.web_view() is None
+        assert not module.declared_assets
+    assert (
+        catalog["collect_librechat"].manifest.metadata.name
+        != catalog["librechat"].manifest.metadata.name
     )
-    (web / "view.js").write_text("// collection source")
-    assert set(discover_installed_modules(root)) == {source, "collect_" + source}

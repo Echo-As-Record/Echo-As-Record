@@ -37,7 +37,7 @@ Ear 是面向个人部署的活动建模系统。它把录音、位置和聊天�
 | **活动提取** | `modules/extraction/` | 在服务端从时序记录中划分活动、选择规则，生成产物和动作建议。这是 Ear 的内置处理模块。 |
 | **应用** | `modules/applications/` | 按权限使用时序记录、活动和产物等数据，为用户提供浏览和后续服务。 |
 
-客户端采集、预处理和应用是第三方扩展点。手机采集端在独立的 [EarRecorder](https://github.com/Echo-As-Record/EarRecorder) 仓库。更多职责边界见[架构设计](docs/design/channel-extensions.md)，具体模块入口见[文档导航](docs/README.md#按模块阅读)。
+客户端采集、预处理和应用是第三方扩展点。受信的服务端模块用[统一清单与 SDK](docs/modules/third-party-module.md)接入。手机采集端在独立的 [EarRecorder](https://github.com/Echo-As-Record/EarRecorder) 仓库。更多职责边界见[架构设计](docs/design/channel-extensions.md)，具体模块入口见[文档导航](docs/README.md#按模块阅读)。
 
 ## 本地开发与验证
 

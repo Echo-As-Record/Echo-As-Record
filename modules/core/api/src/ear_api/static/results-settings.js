@@ -10,7 +10,8 @@
   const panels = new Map([...doc.querySelectorAll('#results-settings-content [data-setting-id]')]
     .map(panel => [panel.dataset.settingId, panel]));
   const categories = new Map([
-    ['preprocessing-modules', 'preprocessing'], ['application-modules', 'application']
+    ['collection-modules', 'collection'], ['preprocessing-modules', 'preprocessing'],
+    ['application-modules', 'application']
   ]);
   const mounts = new Map();
   if (typeof win.EarModelSettings === 'function') {
@@ -34,7 +35,24 @@
     q.set('view', 'settings'); q.set('item', id);
     return '/results/?' + q.toString();
   }
+  function addCollectionPanel(item) {
+    const panel = doc.createElement('article');
+    panel.id = 'results-collection-modules'; panel.className = 'embedded-module-center';
+    panel.hidden = true; panel.dataset.settingId = item.id;
+    const heading = doc.createElement('h2'); heading.textContent = item.label;
+    heading.id = 'results-collection-modules-heading';
+    panel.setAttribute('aria-labelledby', heading.id);
+    const help = doc.createElement('p'); help.className = 'subtle';
+    help.textContent = '启用或停用已接入管理的采集渠道，不会自动导入历史记录。';
+    panel.append(heading, help);
+    $('results-settings-content').append(panel);
+    panels.set(item.id, panel);
+    return true;
+  }
   function addModulePanel(groupId, item) {
+    if (groupId === 'core' && item.id === 'collection-modules' && mounts.has(item.id)) {
+      return addCollectionPanel(item);
+    }
     if (groupId !== 'preprocessing-settings' && groupId !== 'application-settings') return false;
     const modules = win.EarResultsModules;
     const view = modules?.settingsView?.(item);

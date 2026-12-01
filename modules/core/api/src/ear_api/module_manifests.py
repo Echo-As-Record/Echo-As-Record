@@ -26,6 +26,27 @@ from ear_api.module_web_paths import (
 _PACKAGE_DIR = Path(__file__).parent
 _MAX_MODULES = 32
 _MAX_MANIFEST_BYTES = 16 * 1024
+_EXTERNAL_ID = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*")
+_RESERVED_IDS = frozenset(
+    {
+        "activity",
+        "adapter",
+        "api",
+        "attribution",
+        "dependency",
+        "extraction",
+        "gateway",
+        "geo_adapter",
+        "habit",
+        "ingest",
+        "llm_gateway",
+        "location",
+        "materials",
+        "recording",
+        "results",
+        "storage",
+    }
+)
 AssetName = Annotated[str, Field(pattern=rf"^{ASSET_BASENAME}$")]
 # JSON arrays become immutable tuples; their entries are still strict strings.
 AssetBundle = Annotated[tuple[AssetName, ...], Field(min_length=1, max_length=8, strict=False)]
@@ -92,6 +113,7 @@ class ModuleFrontend(_ManifestModel):
 
 
 class ModuleManifest(_ManifestModel):
+    api_version: Annotated[int, Field(strict=True, ge=1, le=1)] | None = None
     metadata: ModuleMetadata
     config: dict[str, SettingSpec] = Field(default_factory=dict, max_length=16, repr=False)
     frontend: ModuleFrontend | None = None
@@ -127,6 +149,7 @@ class ModuleManifest(_ManifestModel):
 class InstalledModule:
     manifest: ModuleManifest
     directory: Path
+    external: bool = False
 
     @property
     def declared_assets(self) -> tuple[str, ...]:
@@ -194,13 +217,37 @@ def _manifest_paths(package_dir: Path) -> Iterator[tuple[Path, str, WebCategory 
                 yield web / "manifest.json", module_id, category
 
 
-def discover_installed_modules(package_dir: Path | None = None) -> InstalledCatalog:
+def _external_manifests(directory: Path) -> Iterator[tuple[Path, str]]:
+    if not directory.is_absolute() or directory.resolve(strict=True) != directory:
+        raise ValueError("external module root must be canonical")
+    if not directory.is_dir():
+        raise ValueError("external module root must be a directory")
+    for child in directory.iterdir():
+        if not _EXTERNAL_ID.fullmatch(child.name) or len(child.name) > 55:
+            continue
+        if child.is_symlink():
+            raise ValueError("unsafe external module directory")
+        if child.is_dir():
+            yield child / "manifest.json", child.name
+
+
+def discover_installed_modules(
+    package_dir: Path | None = None, *, external_dir: Path | None = None
+) -> InstalledCatalog:
     """Load one bounded, validated catalog snapshot when the API app is constructed."""
     root = (_PACKAGE_DIR if package_dir is None else package_dir).resolve(strict=True)
     modules: dict[str, InstalledModule] = {}
     views: set[str] = set()
-    for path, expected_id, expected_category in _manifest_paths(root):
-        if not path.exists() and not path.is_symlink():
+
+    def manifests() -> Iterator[tuple[Path, str, WebCategory | None, bool]]:
+        for path, module_id, category in _manifest_paths(root):
+            yield path, module_id, category, False
+        if external_dir is not None:
+            for path, module_id in _external_manifests(external_dir):
+                yield path, module_id, None, True
+
+    for path, expected_id, expected_category, external in manifests():
+        if not external and not path.exists() and not path.is_symlink():
             continue
         if len(modules) >= _MAX_MODULES:
             raise ValueError("too many installed module manifests")
@@ -215,6 +262,13 @@ def discover_installed_modules(package_dir: Path | None = None) -> InstalledCata
         except (OSError, ValueError):
             raise ValueError(f"invalid module manifest: {expected_id}") from None
         module_id = manifest.metadata.id
+        frontend = manifest.frontend
+        if external and (
+            manifest.api_version != 1
+            or module_id in _RESERVED_IDS
+            or (frontend is not None and (frontend.home or frontend.path is not None))
+        ):
+            raise ValueError(f"invalid external module manifest: {expected_id}")
         if module_id in modules:
             raise ValueError(f"duplicate module id: {module_id}")
         view_id = manifest.frontend.view_id if manifest.frontend else None
@@ -226,7 +280,7 @@ def discover_installed_modules(package_dir: Path | None = None) -> InstalledCata
             raise ValueError(f"module id does not match installed directory: {expected_id}")
         if expected_category is not None and manifest.metadata.category != expected_category:
             raise ValueError(f"module category does not match installed directory: {expected_id}")
-        installed = InstalledModule(manifest, path.parent)
+        installed = InstalledModule(manifest, path.parent, external=external)
         if any(installed.asset_file(name) is None for name in installed.declared_assets):
             raise ValueError(f"unsafe or missing asset in module: {module_id}")
         modules[module_id] = installed

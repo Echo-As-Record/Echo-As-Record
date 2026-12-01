@@ -13,6 +13,7 @@ dev = [
     "ear-preprocessing-support",
     "ear-materials",
     "ear-storage-client",
+    "ear-module-sdk",
     "ear-storage",
     "ear-preprocess-recording",
     "ear-preprocess-location",
@@ -38,7 +39,7 @@ package = false
 
 [tool.uv.workspace]
 # 新建模块包时加到这里。
-members = ["modules/collection/legacy_ear", "modules/collection/librechat", "modules/core/materials", "libs/ear_contracts", "libs/ear_storage_client", "modules/core/storage", "modules/preprocessing/recording", "modules/preprocessing/location", "modules/preprocessing/librechat", "modules/core/ingest", "libs/ear_attribution", "libs/ear_preprocessing_support", "modules/core/dependency", "modules/extraction/activity", "modules/core/api", "modules/core/llm_gateway", "modules/applications/habit", "modules/applications/sequential_records"]
+members = ["modules/collection/legacy_ear", "modules/collection/librechat", "modules/core/materials", "libs/ear_contracts", "libs/ear_storage_client", "libs/ear_module_sdk", "modules/core/storage", "modules/preprocessing/recording", "modules/preprocessing/location", "modules/preprocessing/librechat", "modules/core/ingest", "libs/ear_attribution", "libs/ear_preprocessing_support", "modules/core/dependency", "modules/extraction/activity", "modules/core/api", "modules/core/llm_gateway", "modules/applications/habit", "modules/applications/sequential_records"]
 
 [tool.uv.sources]
 ear-contracts = { workspace = true }
@@ -47,6 +48,7 @@ ear-collect-librechat = { workspace = true }
 ear-preprocessing-support = { workspace = true }
 ear-materials = { workspace = true }
 ear-storage-client = { workspace = true }
+ear-module-sdk = { workspace = true }
 ear-storage = { workspace = true }
 ear-preprocess-recording = { workspace = true }
 ear-preprocess-location = { workspace = true }

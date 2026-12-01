@@ -65,6 +65,8 @@ class Settings(BaseModel):
     location_upload_storage_token: Token | None = None
     module_settings_file: Path | None = None
     module_center_directory: Path | None = None
+    external_modules_directory: Path | None = None
+    external_modules_runtime_directory: Path | None = None
     execution_action_v2: bool = Field(default=False, strict=True)
     source_evidence_read: bool = Field(default=False, strict=True)
     chat_evidence_read: bool = Field(default=False, strict=True)
@@ -174,6 +176,36 @@ class Settings(BaseModel):
             raise ValueError(
                 "module center requires an explicit loopback administrator and directory"
             )
+        trusted_modules = self.external_modules_directory
+        runtime = self.external_modules_runtime_directory
+        for directory in (trusted_modules, runtime):
+            if directory is None:
+                continue
+            try:
+                if (
+                    directory.name
+                    and directory.resolve(strict=True) == directory
+                    and directory.is_dir()
+                ):
+                    continue
+            except (OSError, RuntimeError):
+                pass
+            raise ValueError("external modules require canonical local directories")
+        if runtime is not None and (
+            trusted_modules is None
+            or runtime.is_relative_to(trusted_modules)
+            or trusted_modules.is_relative_to(runtime)
+        ):
+            raise ValueError("external module runtime must be separate from installed packages")
+        if self.static_dir is not None and any(
+            directory is not None
+            and (
+                directory.is_relative_to(self.static_dir.resolve())
+                or self.static_dir.resolve().is_relative_to(directory)
+            )
+            for directory in (trusted_modules, runtime)
+        ):
+            raise ValueError("external module directories must be separate from static files")
         if self.static_dir is not None and not self.static_dir.is_dir():
             raise ValueError("static directory unavailable")
         return self

@@ -19,7 +19,6 @@ _WEB_CATEGORIES: tuple[tuple[str, WebCategory], ...] = (
 )
 # Layout names are not public IDs. Upload routes and policy wiring use the original IDs.
 _FIXED_IDS = {
-    ("collection", "legacy_ear"): "collect_legacy_ear",
     ("collection", "librechat"): "collect_librechat",
     ("preprocessing", "recording"): "recording_upload",
     ("preprocessing", "location"): "location_upload",
@@ -47,7 +46,7 @@ def source_modules_root(package_dir: Path) -> Path | None:
 
 
 def web_directories(root: Path) -> Iterator[tuple[Path, str, WebCategory]]:
-    """Enumerate only direct category/module/web directories with local manifests."""
+    """Enumerate direct category/module/web manifests, including metadata-only modules."""
     for category_dir, category in _WEB_CATEGORIES:
         base = root / category_dir
         for path in (root, base):

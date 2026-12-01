@@ -139,6 +139,7 @@ def test_variable_directory_and_owned_assets_share_a_startup_snapshot(tmp_path, 
                     "id": "core",
                     "label": "核心",
                     "items": [
+                        {"id": "collection-modules", "label": "采集渠道管理"},
                         {"id": "preprocessing-modules", "label": "预处理模块管理"},
                         {"id": "application-modules", "label": "应用管理"},
                     ],
@@ -249,7 +250,9 @@ def test_packaged_assets_use_only_the_owning_module_route():
         assert client.get(f"{ASSETS}/recording_upload/recording-upload.js").status_code == 404
 
 
-def test_packaged_collection_view_does_not_change_module_center_or_settings(tmp_path, monkeypatch):
+def test_packaged_collection_view_is_listed_but_does_not_add_settings_or_control(
+    tmp_path, monkeypatch
+):
     root, cfg, _, calls, statuses = _configure(tmp_path, monkeypatch)
     _install(root, "librechat", "preprocessing")
     statuses.append(_status("librechat", "preprocessing"))
@@ -280,7 +283,21 @@ def test_packaged_collection_view_does_not_change_module_center_or_settings(tmp_
         asset = client.get(f"{ASSETS}/{module_id}/monitor.js")
         assert asset.status_code == 200 and asset.text == script
         assert client.get(f"{ASSETS}/{module_id}/undeclared.js").status_code == 404
-        assert client.get(DIRECTORY).json() == directory_before
+        rows = {row["id"]: row for row in client.get(DIRECTORY).json()["modules"]}
+        assert rows.pop(module_id) == {
+            "id": module_id,
+            "category": "collection",
+            "enabled": None,
+            "revision": None,
+            "pending": False,
+            "state": "unknown",
+            "name": module_id,
+            "description": "Installed presentation",
+            "version": None,
+            "manageable": False,
+            "frontend": {k: v for k, v in frontend.items() if k != "rail_icon"},
+        }
+        assert list(rows.values()) == directory_before["modules"]
         assert client.get("/v1/settings/navigation").json() == navigation_before
         assert (
             client.put(

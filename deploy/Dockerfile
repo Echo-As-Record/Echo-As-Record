@@ -7,6 +7,7 @@ ENV UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy UV_COMPILE_BYTECODE=0
 COPY pyproject.toml uv.lock ./
 COPY libs/ear_contracts/pyproject.toml libs/ear_contracts/pyproject.toml
 COPY libs/ear_storage_client/pyproject.toml libs/ear_storage_client/pyproject.toml
+COPY libs/ear_module_sdk/pyproject.toml libs/ear_module_sdk/pyproject.toml
 COPY modules/core/storage/pyproject.toml modules/core/storage/pyproject.toml
 COPY modules/collection/legacy_ear/pyproject.toml modules/collection/legacy_ear/pyproject.toml
 COPY modules/collection/librechat/pyproject.toml modules/collection/librechat/pyproject.toml

@@ -21,6 +21,7 @@ members = [
     "ear-ingest",
     "ear-llm-gateway",
     "ear-materials",
+    "ear-module-sdk",
     "ear-preprocess-librechat",
     "ear-preprocess-location",
     "ear-preprocess-recording",
@@ -481,6 +482,25 @@ dependencies = [
 requires-dist = [{ name = "ear-contracts", editable = "libs/ear_contracts" }]
 
 [[package]]
+name = "ear-module-sdk"
+version = "0.1.0"
+source = { editable = "libs/ear_module_sdk" }
+dependencies = [
+    { name = "ear-contracts" },
+    { name = "ear-llm-gateway" },
+    { name = "ear-materials" },
+    { name = "ear-storage-client" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "ear-contracts", editable = "libs/ear_contracts" },
+    { name = "ear-llm-gateway", editable = "modules/core/llm_gateway" },
+    { name = "ear-materials", editable = "modules/core/materials" },
+    { name = "ear-storage-client", editable = "libs/ear_storage_client" },
+]
+
+[[package]]
 name = "ear-preprocess-librechat"
 version = "0.1.0"
 source = { editable = "modules/preprocessing/librechat" }
@@ -635,6 +655,7 @@ dev = [
     { name = "ear-ingest" },
     { name = "ear-llm-gateway" },
     { name = "ear-materials" },
+    { name = "ear-module-sdk" },
     { name = "ear-preprocess-librechat" },
     { name = "ear-preprocess-location" },
     { name = "ear-preprocess-recording" },
@@ -664,6 +685,7 @@ dev = [
     { name = "ear-ingest", editable = "modules/core/ingest" },
     { name = "ear-llm-gateway", editable = "modules/core/llm_gateway" },
     { name = "ear-materials", editable = "modules/core/materials" },
+    { name = "ear-module-sdk", editable = "libs/ear_module_sdk" },
     { name = "ear-preprocess-librechat", editable = "modules/preprocessing/librechat" },
     { name = "ear-preprocess-location", editable = "modules/preprocessing/location" },
     { name = "ear-preprocess-recording", editable = "modules/preprocessing/recording" },
