@@ -6,6 +6,7 @@ import sys
 import wave
 from contextlib import closing
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -13,10 +14,16 @@ import pytest
 from ear_adapter import native_worker_cli
 from ear_adapter.recording_intake import RecordingIntake
 from ear_api.multiuser import MultiuserSettings, create_multiuser_app
-from ear_contracts import new_id
+from ear_attribution.matching import MatchConfig
+from ear_attribution.service import AttributionService
+from ear_contracts import DEFAULT_REGISTRY, DataChanged, Registry, SemanticRecord, new_id
+from ear_extraction.domain import Call
+from ear_extraction.orchestration import ExtractionService
+from ear_extraction.worker import tick
 from ear_ingest.app import create_app as ingest_app
 from ear_ingest.pairing import Pairing
 from ear_materials.builtin_dispatch import main as dispatch
+from ear_storage.core_deployment import core_mvp_registry
 from ear_storage_client import AppendRaw, Context, Create, MemoryStorage, Query
 from ear_storage_client.wire import decode_read, decode_request, encode_read_result, encode_result
 from fastapi.testclient import TestClient
@@ -28,6 +35,10 @@ from librechat_adapter.testing import attachment, blob, conversation, end, heade
 ORIGIN = "http://127.0.0.1:18286"
 START = "2026-11-01T10:00:00Z"
 END = "2026-11-01T11:00:00Z"
+# Two native 30-second windows meet the minimum supported extraction duration.
+RECORDING_END = "2026-11-01T10:01:00Z"
+WINDOW_FRAMES = 16_000 * 30
+RECORDING_FRAMES = 2 * WINDOW_FRAMES
 DEVICE = "synthetic-phone"
 AUDIO = {"audio_ref", "transcript_segment", "local_speaker", "ambient_sound", "voiceprint"}
 
@@ -43,7 +54,7 @@ def private_json(path, value):
 
 
 class Lane:
-    def __init__(self, name, root, port):
+    def __init__(self, name: str, root: Path, port: int, registry: Registry):
         self.name, self.root, self.port = name, root, port
         root.mkdir(mode=0o700)
         self.url = f"http://127.0.0.1:{port}"
@@ -51,7 +62,7 @@ class Lane:
             (name + str(i)) * 21 + name for i in range(6)
         )
         self.phone = ("ab" if name == "a" else "cd") * 32
-        self.memory = MemoryStorage(registry=with_chat_types())
+        self.memory = MemoryStorage(registry=with_chat_types(registry))
         self.reader = self.memory.client("api")
         self.calls, self.events = [], []
         self.memory.client("dependency").subscribe("dependency.changes", self.events.append)
@@ -63,7 +74,7 @@ class Lane:
         if (token, path) == (self.publish, "/v1/recording-publish/identity"):
             return httpx.Response(200, json={"codec": 1, "scope": "recording_publish"})
         grants = {
-            self.api: {"activity", "artifact", *CHAT_TYPES},
+            self.api: {"activity", "artifact", "feedback", "extraction_run", *CHAT_TYPES},
             self.chat: set(CHAT_TYPES),
             self.gps: {"gps_point"},
             self.geo: {"gps_point", "gps_geocode"},
@@ -87,18 +98,23 @@ class Lane:
             if not kinds <= grants[token]:
                 return httpx.Response(403)
             return httpx.Response(200, content=encode_read_result(read.method, value))
-        if path == "/v1/batches" and token != self.api:
+        if path == "/v1/batches":
             body = json.loads(request.content)
-            body.pop("request_id")
+            request_id = body.pop("request_id")
             ops, ctx = decode_request(json.dumps(body))
             allowed = {
+                self.api: {"feedback"},
                 self.chat: set(CHAT_TYPES),
                 self.gps: {"gps_point"},
                 self.publish: AUDIO,
                 self.geo: {"gps_geocode"},
             }[token]
             assert all(isinstance(op, AppendRaw) and op.record.data_type in allowed for op in ops)
-            result = self.memory.client("adapter").write(ops, ctx)
+            if token == self.api:
+                (op,) = ops
+                assert isinstance(op, AppendRaw)
+                assert request_id == op.record.id == ctx.root_feedback_id
+            result = self.memory.client("api" if token == self.api else "adapter").write(ops, ctx)
             return httpx.Response(200, content=encode_result(result))
         pytest.fail(f"unexpected synthetic Storage route: {path}")
 
@@ -116,9 +132,12 @@ class Lane:
         return self.reader.query(Query(kind)).items
 
 
-@pytest.fixture
-def lanes(tmp_path, monkeypatch):
-    a, b = (Lane(name, tmp_path / name, port) for name, port in (("a", 18291), ("b", 18292)))
+def make_lanes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry: Registry
+) -> tuple[Lane, Lane]:
+    a, b = (
+        Lane(name, tmp_path / name, port, registry) for name, port in (("a", 18291), ("b", 18292))
+    )
     stores = {lane.port: lane for lane in (a, b)}
 
     def route(request):
@@ -127,6 +146,16 @@ def lanes(tmp_path, monkeypatch):
 
     monkeypatch.setattr(httpx, "HTTPTransport", lambda **_: httpx.MockTransport(route))
     return a, b
+
+
+@pytest.fixture
+def lanes(tmp_path, monkeypatch):
+    return make_lanes(tmp_path, monkeypatch, DEFAULT_REGISTRY)
+
+
+@pytest.fixture
+def extraction_lanes(tmp_path, monkeypatch):
+    return make_lanes(tmp_path, monkeypatch, core_mvp_registry())
 
 
 def test_librechat_capture_processing_and_existing_app_reads(lanes):
@@ -226,12 +255,13 @@ def test_librechat_capture_processing_and_existing_app_reads(lanes):
         }
 
 
-MODEL = """
+MODEL = f"""
 import io, json, sys, wave
 text, _, start, _, end = sys.argv[1:]
 with wave.open(io.BytesIO(sys.stdin.buffer.read())) as wav:
     assert (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) == (1, 2, 16000)
-    assert len(wav.readframes(32000)) == 64000
+    assert wav.getnframes() == {WINDOW_FRAMES}
+    assert len(wav.readframes({WINDOW_FRAMES})) == {2 * WINDOW_FRAMES}
 chunk = dict(audio_chunk_id='c', started_at=start, ended_at=end, model_version='fixture')
 segment = dict(chunk, speech_segment_id='s', diarization_scope_id='c', local_speaker_id='l',
                original_text=text, language=None, overlap=False)
@@ -251,14 +281,14 @@ print(json.dumps(dict(status='complete', asr=dict(status='complete', chunks=[chu
 def wav_bytes(sample):
     stream = io.BytesIO()
     with wave.open(stream, "wb") as wav:
-        wav.setparams((1, 2, 16000, 32000, "NONE", "not compressed"))
-        wav.writeframes(sample.to_bytes(2, "little") * 32000)
+        wav.setparams((1, 2, 16000, RECORDING_FRAMES, "NONE", "not compressed"))
+        wav.writeframes(sample.to_bytes(2, "little") * RECORDING_FRAMES)
     return stream.getvalue()
 
 
 ROUTES = [
     ("gps_points", "places", "application/json", 65536),
-    ("recording_audio", "speech", "audio/wav", 100000),
+    ("recording_audio", "speech", "audio/wav", 2_000_000),
 ]
 
 
@@ -303,7 +333,8 @@ def receiver(lane, monkeypatch):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="native recording worker is Linux only")
-def test_paired_phone_dispatches_to_its_recording_and_location_workers(lanes, monkeypatch):
+def test_paired_phone_to_activity_and_notes_isolated_by_account(extraction_lanes, monkeypatch):
+    lanes = extraction_lanes
     receivers = [receiver(lane, monkeypatch) for lane in lanes]
     ids = {kind: new_id() for kind, *_ in ROUTES}
     model = lanes[0].root.parent / "recognizer.py"
@@ -381,9 +412,10 @@ def test_paired_phone_dispatches_to_its_recording_and_location_workers(lanes, mo
         for _ in range(2):
             assert native_worker_cli.main(["--config", str(config), "--once"]) == 0
         (audio,) = lane.rows("audio_ref")
-        (speech,) = lane.rows("transcript_segment")
+        speech = lane.rows("transcript_segment")
         (point,) = lane.rows("gps_point")
-        assert speech.payload["text"] == f"speech-{lane.name}"
+        assert [row.payload["text"] for row in speech] == [f"speech-{lane.name}"] * 2
+        assert {row.payload["audio_ref_id"] for row in speech} == {audio.id}
         assert point.payload["latitude"] == latitude and point.source.device == f"phone:{DEVICE}"
         job_id = audio.payload["upstream"]["capture_id"]
         assert RecordingIntake(spool).published_audio_ref_id(job_id) == audio.id
@@ -424,8 +456,163 @@ def test_paired_phone_dispatches_to_its_recording_and_location_workers(lanes, mo
         assert (lane.root / "geo" / "geo-cache.sqlite3").is_file()
         assert other.calls == before
         assert {token for token, _ in lane.calls} == {lane.gps, lane.publish, lane.geo}
-        assert lane.memory.run_until_idle() == len(lane.events) == 7
+        assert lane.memory.run_until_idle() == len(lane.events) == 11
         assert {e.data_id for e in lane.events} == {
             row.id for kind in (AUDIO | {"gps_point", "gps_geocode"}) for row in lane.rows(kind)
         }
-        assert all(other.reader.get(row.id) is None for row in (audio, speech, point, geocode))
+        assert all(other.reader.get(row.id) is None for row in (audio, *speech, point, geocode))
+
+    assert_activity_notes_from_phone(lanes)
+
+
+class PhoneExtractionModel:
+    """One small reply per production stage, grounded in the evidence supplied by the worker."""
+
+    def __init__(self):
+        self.calls: list[Call] = []
+
+    def complete(self, call: Call) -> dict:
+        assert len(self.calls) < 3, "unexpected extra model call"
+        self.calls.append(call)
+        if call.purpose == "selection":
+            (rule,) = call.data["rules"]
+            return {"rule_ids": [rule["id"]]}
+        evidence = call.data["evidence"]
+        first, last = [row for row in evidence if row["data_type"] == "transcript_segment"]
+        text = first["payload"]["text"]
+        assert last["payload"]["text"] == text
+        speech_ids = [first["id"], last["id"]]
+        if call.purpose == "segmentation":
+            return {
+                "activities": [
+                    {
+                        "start": first["event_start"],
+                        "end": last["event_end"],
+                        "title_md": f"Activity: {text}",
+                        "evidence_ids": speech_ids,
+                    }
+                ]
+            }
+        assert call.purpose == "generation"
+        (address,) = [row for row in evidence if row["data_type"] == "gps_geocode"]
+        return {
+            "body_md": f"# Notes: {text} at {address['payload']['formatted_address']}",
+            "evidence_ids": [*speech_ids, address["id"]],
+        }
+
+
+def submit_extraction_feedback(web: TestClient, lane: Lane, request_id: str, command: dict) -> str:
+    response = web.post(
+        "/v1/feedback",
+        headers=auth(lane.web) | {"Origin": ORIGIN},
+        json={"request_id": request_id, "module": "extraction", "command": command},
+    )
+    assert response.status_code == 202, response.text
+    assert response.json()["business_status"] == "pending"
+    return response.json()["feedback_id"]
+
+
+def assert_activity_notes_from_phone(lanes: tuple[Lane, Lane]) -> None:
+    interval = {"start": START, "end": END}
+    request_id = new_id()  # Same client request ID and time window in both accounts.
+    outputs = {}
+    settings = MultiuserSettings.model_validate({"accounts": [lane.account() for lane in lanes]})
+    with TestClient(create_multiuser_app(settings), base_url=ORIGIN) as web:
+        views = web.get("/v1/web-views").json()["modules"]
+        assert "activity_notes" in {view["id"] for view in views}
+        assert web.get("/results/module-assets/activity_notes/activity-notes.js").status_code == 200
+        for lane, other in (lanes, lanes[::-1]):
+            before = list(other.calls)
+            AttributionService.business(
+                lane.memory.client("attribution"),
+                config=MatchConfig(cosine_threshold=0.8, gps_threshold_m=100),
+            ).subscribe(from_beginning=True)
+            model = PhoneExtractionModel()
+            service = ExtractionService(
+                lane.memory.client("extraction"),
+                model,
+                activity_min_duration_minutes=1,
+                max_input_chars=16_000,
+            )
+            service.subscribe()
+            submit_extraction_feedback(
+                web,
+                lane,
+                new_id(),
+                {
+                    "kind": "rule_create",
+                    "rule": {"scope": "Synthetic phone activity", "instruction": "Write notes"},
+                },
+            )
+            # MemoryStorage delivers the real events to the subscribed handlers; the stock
+            # worker tick processes admitted jobs, with no schedule or direct handler calls.
+            lane.memory.run_until_idle(max_deliveries=100)
+            tick(service)
+            (rule,) = lane.rows("rule")
+            assert isinstance(rule, SemanticRecord)
+            assert not lane.rows("activity") and not lane.rows("artifact") and not model.calls
+            fid = submit_extraction_feedback(
+                web, lane, request_id, {"kind": "extract", "interval": interval}
+            )
+            lane.memory.run_until_idle(max_deliveries=100)
+            tick(service)
+            lane.memory.run_until_idle(max_deliveries=100)
+            assert not lane.memory.dead_letters
+
+            status = web.get(f"/v1/feedback/{fid}/status", headers=auth(lane.web))
+            assert status.status_code == 200, status.text
+            run = next(run for run in service.runs() if run.payload["root_feedback_id"] == fid)
+            assert run.payload["status"] == "succeeded", run.payload
+            (feedback_event,) = (
+                event
+                for event in lane.memory.events
+                if isinstance(event, DataChanged) and event.data_id == fid
+            )
+            assert run.payload["scheduled"] is False
+            assert run.payload["event_id"] == feedback_event.event_id
+            assert status.json()["status"] == "succeeded" and status.json()["run_id"] == run.id
+            assert [call.purpose for call in model.calls] == [
+                "segmentation",
+                "selection",
+                "generation",
+            ]
+            assert all(
+                call.root_feedback_id == fid and call.run_id == run.id for call in model.calls
+            )
+
+            timeline = web.get("/v1/timeline", headers=auth(lane.web), params=interval)
+            notes = web.get("/v1/records/artifact", headers=auth(lane.web), params=interval)
+            assert timeline.status_code == notes.status_code == 200, (timeline.text, notes.text)
+            (activity,) = timeline.json()["items"]
+            (note,) = notes.json()["items"]
+            speech_ids = [row.id for row in lane.rows("transcript_segment")]
+            (geocode,) = lane.rows("gps_geocode")
+            assert activity["payload"]["title_md"] == f"Activity: speech-{lane.name}"
+            assert (activity["event_start"], activity["event_end"]) == (START, RECORDING_END)
+            assert activity["payload"]["evidence_ids"] == speech_ids
+            assert (
+                note["payload"]["body_md"] == f"# Notes: speech-{lane.name} at address-{lane.name}"
+            )
+            assert note["payload"]["evidence_ids"] == [*speech_ids, geocode.id]
+            assert note["payload"]["activity_id"] == activity["id"]
+            assert note["payload"]["rule_id"] == rule.id and note["payload"]["run_id"] == run.id
+            assert {
+                (dep.depends_on.id, dep.depends_on.version)
+                for dep in lane.reader.dependencies_of(note["id"])
+            } >= {
+                (activity["id"], activity["version"]),
+                (rule.id, rule.version),
+            }
+            assert all(
+                r["writer"] == "extraction" and r["root_feedback_id"] == fid
+                for r in (activity, note)
+            )
+            assert other.calls == before
+            outputs[lane.name] = (activity["id"], note["id"])
+
+        for lane, other in (lanes, lanes[::-1]):
+            before = list(other.calls)
+            for kind, peer_id in zip(("activity", "artifact"), outputs[other.name], strict=True):
+                denied = web.get(f"/v1/records/{kind}/{peer_id}", headers=auth(lane.web))
+                assert denied.status_code == 404 and denied.json() == {"code": "not_found"}
+            assert other.calls == before

@@ -47,5 +47,15 @@ G1–G4 对应 MVP 八步业务流；G5–G7 各自取证。对固定证据用�
 ## 既有模块的多用户隔离
 
 - [配置生成器测试](../tests/test_account_runtime.py)验证同一镜像和入口复用、配置与挂载隔离及错误资源拒绝。
-- [业务集成](../modules/core/api/tests/test_account_existing_modules.py)使用原 LibreChat 命令、手机收件、材料分派、原生录音 worker、逆地理编码和 Web 读取 API，按两户分别比对回执、文件、记录和游标。模型和地图响应使用替身。
+- [渠道与业务集成](../modules/core/api/tests/test_account_existing_modules.py)用原 LibreChat 命令检验各户取材和时序阅读；另一条链路从配对手机协议出发，跑通通用材料收件、录音/GPS 分派、原生录音 worker、地理编码、归属与显式活动提取，再用 Web API 验证活动和笔记的来源与权限。该层使用内存 Storage/事件和识别、地图、生成替身。
 - [事件集成](../modules/core/storage/tests/test_account_event_isolation.py)用同一个 PostgreSQL daemon 的两个数据库及分别带凭据的两个 JetStream 实例，验证相同记录 ID、请求 ID 和订阅名各自独立，凭据双向拒绝；同时启用 `EAR_RUN_POSTGRES_TESTS=1` `EAR_RUN_NATS_TESTS=1`。此项不证明两户已共用同一 JetStream 的认证域。
+
+### 双账号从录音到笔记
+
+[全链路验收](../modules/core/storage/tests/test_account_extraction_flow.py)使用 Linux 隔离夹具、一套真实 Web/API、同一 PostgreSQL 实例的两套库、两个独立 JetStream 实例。两户通过既有录音入口提交合成 WAV，由同一原生录音命令完成解码、转写及原子发布；两户发出同编号的手动提取请求，分别经 Outbox 和 JetStream 递交，原提取 worker 与模型网关产生各自的活动和 Markdown 笔记。测试从音频字节追溯到转写、活动和笔记；交叉访问回执及记录须返回 404。录音识别和生成模型使用固定替身；不启动定时提取或真实渠道。额外打开 `EAR_WORKSPACE_BROWSER=1` 时，真实 Chromium 登录两户，并核对「活动与笔记」渲染的是本轮生成的内容。
+
+```sh
+EAR_RUN_POSTGRES_TESTS=1 EAR_RUN_NATS_TESTS=1 EAR_WORKSPACE_BROWSER=1 uv run pytest -q \
+  modules/core/api/tests/test_account_existing_modules.py \
+  modules/core/storage/tests/test_account_extraction_flow.py
+```

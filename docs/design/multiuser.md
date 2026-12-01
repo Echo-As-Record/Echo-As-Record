@@ -34,4 +34,8 @@ Ear 共用入口、模块包和通用推理资源，每个用户有独立的私�
 
 [现有模块接线示例](../../deploy/account-runtime/README.md)覆盖各账号的私有文件卷、收件和工作状态、Storage 与事件服务；可选只读资产卷可复用模型权重。一个账号目录或 Docker 命名接近预期并不足以证明隔离，还要核对数据库/凭据、文件卷与网络归属。正式渠道和常驻共享推理另行验证。
 
-[预览部署和回读](../../deploy/multiuser-preview/README.md) · [单个模块的接入指南](../modules/third-party-module.md)
+## 已验证的业务全链路
+
+隔离验收覆盖两户从网页录音上传到「活动与笔记」展示，沿用原录音、提取和浏览模块。两户各自触发手动提取；统一 API、真实 PostgreSQL 和 JetStream 完成队列与结果交接。模型回答采用合成替身。配对手机与 GPS 的通用分派也通过独立合成测试。此验收使用临时实例；现有双账号预览仍按上节所列功能运行。
+
+[验收步骤](../../ai-docs/verification.md#双账号从录音到笔记) · [预览部署和回读](../../deploy/multiuser-preview/README.md) · [单个模块的接入指南](../modules/third-party-module.md)
