@@ -1,0 +1,35 @@
+# Parent-owned API settings. Do not mount either Storage admin or seed credentials.
+# Use the parent-approved image containing the multiuser entrypoint.
+services:
+  api:
+    profiles: [api]
+    image: ${PREVIEW_API_IMAGE:?set the parent-approved pinned API image}
+    pull_policy: never
+    user: '10001:10001'
+    environment:
+      EAR_API_MULTIUSER_CONFIG: /run/secrets/api-config.json
+      PREVIEW_PUBLIC_HOST: '127.0.0.1:${PREVIEW_PORT:-18286}'
+    command: [serve-multiuser, --host, 0.0.0.0, --port, '8086']
+    secrets:
+      - {source: api_config, target: api-config.json, uid: '10001', gid: '10001', mode: 0600}
+    ports:
+      - '127.0.0.1:${PREVIEW_PORT:-18286}:8086'
+    networks: [account_a, account_b, edge]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: ['/tmp:size=16m,noexec,nosuid,mode=1777']
+    mem_limit: 256m
+    cpus: 1.0
+    pids_limit: 128
+    stop_grace_period: 40s
+    healthcheck:
+      test: [CMD, python, -c, 'import os, urllib.request as u; u.urlopen(u.Request("http://127.0.0.1:8086/health/live", headers={"Host": os.environ["PREVIEW_PUBLIC_HOST"]}), timeout=3).close()']
+      interval: 3s
+      timeout: 4s
+      retries: 20
+
+secrets:
+  # Use the wrapper's `api` mode to load the parent config from a private file.
+  api_config: {environment: PREVIEW_API_CONFIG_JSON}
+networks:
+  edge: {}

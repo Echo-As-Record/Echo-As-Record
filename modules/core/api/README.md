@@ -12,6 +12,10 @@ based-on: 重构基线 10f8d0d 的 modules/core/api、测试与部署接线；�
 - **设计与验收**：[反馈](../../../docs/design/design-v1.2.md#5-写入权限与反馈mvp)、[外部动作](../../../docs/design/design-v1.2.md#76-外部动作建议与未知结果mvp)、[动态插件](../../../docs/design/plugins-mvp.md)、[Web 宿主与应用](../../../docs/design/channel-extensions.md#web-宿主与应用)、[API工作分解](../../../docs/design/work-breakdown-v1.2.md)。
 - **开发**：[实现、测试与故障排查](ai-docs/implementation.md)、[存储与身份](../storage/ai-docs/deployment.md)、[模型网关](../llm_gateway/README.md)。
 
+## 多用户预览
+
+`ear-api serve-multiuser` 使用独立私有配置，按普通账号访问令牌将请求绑定到各自的 Storage。合成预览配置、隔离验证和启动命令见[运维手册](../../../deploy/multiuser-preview/README.md)；设计见[多用户与共享推理](../../../docs/design/multiuser.md)。常规 `ear-api serve` 保持现有单用户行为。
+
 ## 原生录音上传（默认关闭）
 
 在受保护的 API JSON 配置中显式设置 `recording_intake_root`（绝对路径）和 `public_origin`。

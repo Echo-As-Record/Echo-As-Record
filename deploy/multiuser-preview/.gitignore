@@ -1,0 +1,7 @@
+.env
+*.secret
+*.password
+api-config.json
+api-binding.json
+seed.json
+__pycache__/

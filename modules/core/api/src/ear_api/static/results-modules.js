@@ -90,9 +90,9 @@
   function moduleHref(key, receipt) {
     return viewId(key) ? queryHref({key},null,receiptParams(receipt)) : root;
   }
-  function publicGet(win, path, signal) {
+  function publicGet(win, path, signal, token = null) {
     return ui.scopedRequest(win, (method, target) => method === 'GET' &&
-      (target === '/v1/session' || target === '/v1/web-views'), () => null)(path,signal);
+      (target === '/v1/session' || target === '/v1/web-views'), () => token)(path,signal);
   }
 
   function registrationScope(win) {
@@ -293,7 +293,7 @@
       }
     }
     return {paint,select,show,hide,status,reset() { hide(); assets.reset(); select(null); paint(new Map()); },
-      discover:async signal => installedViews(await publicGet(win,'/v1/web-views',signal))};
+      discover:async (signal, token) => installedViews(await publicGet(win,'/v1/web-views',signal,token))};
   }
   return {installedViews, homeView, parseRoute, queryHref, moduleHref, publicGet, settingsView, settingsHost, boot};
 });
