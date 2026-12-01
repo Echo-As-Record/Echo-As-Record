@@ -71,6 +71,13 @@ ctl interactions-rollback   # Only if restoring the original preview API.
 - Cutover recreates only the API, starts both workers, checks their actual network memberships, mounts and separate bearer realms, and submits two synthetic jobs with a shared request ID and distinct settings/inputs. The proof jobs remain in history; settings are restored with compare-and-swap (revisions advance). `interactions-verify` repeats those writes. `ctl verify` checks the original PostgreSQL/Storage isolation.
 - If a staged cutover fails, the wrapper attempts rollback. Rollback removes the workers, restores the original API and browser credentials, and verifies that PostgreSQL and Storage were not recreated. It removes the worker networks and secrets after restoring the API. The separate queue volumes are **retained**: rollback does not clear jobs or undo schema migration. On a new cutover, queued jobs may run; expired claims are blocked on a later poll and are never replayed. Expiry does not cancel external effects. If rollback fails, preserve private state and diagnose before retrying `interactions-rollback`; do not delete volumes or edit the upgrade receipt.
 
+## Use the Web preview
+
+After signing in, open **设置 → 账号** to view the current account and sign out to switch.
+**设置 → 模块设置与任务** is available when personal module interactions are enabled.
+It lists modules provisioned for the signed-in account; choose a module to manage its personal
+options, submit a task, or check a result. Account provisioning and access keys remain operator tasks.
+
 ## Verify and clean up
 
 - `ctl verify` checks real TCP owner logins, absence of `PUBLIC` CONNECT, ordinary owner role flags and no memberships. Each owner must receive an explicit database permission denial for the peer DB, `postgres`, and `template1`; network/authentication failures do not pass.

@@ -240,10 +240,6 @@ button:not(:disabled):hover{background:var(--hover)}
 @media(max-width:380px){.connection form{flex-wrap:wrap}#results-module-content fieldset{padding-inline:.6rem}}
 
 /* Account-local modules: the controls and result are all shell-owned. */
-#multiuser-account:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:.5rem 1rem}
-#user-modules-link{font-weight:650}
-#user-modules-link[aria-current="page"]{text-decoration-thickness:2px}
-#user-modules-back{display:inline-block;margin-bottom:.8rem}
 #user-modules-content :is(.settings-panel, form){margin-block:.85rem}
 #user-modules-content fieldset{border:0;min-width:0;padding:0;margin:0}
 #user-modules-content .personal-field{margin-block-end:.65rem}

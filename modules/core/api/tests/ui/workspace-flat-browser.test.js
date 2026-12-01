@@ -1401,7 +1401,7 @@ test('recording browser: requires capture time, uploads raw bytes, and displays 
   assert.deepEqual(violations, []);
 });
 
-test('personal modules browser: schema, CAS, idempotent jobs, and switching A/B while an old response is pending',
+test('preview settings browser: account view, module forms, CAS, idempotent jobs and isolated account switching',
   {skip:process.env.EAR_WORKSPACE_BROWSER!=='1', timeout:60000}, async t => {
   const tokenA = 'A'.repeat(43), tokenB = 'B'.repeat(43), tokenOff = 'C'.repeat(43);
   const base = '/v1/user-modules', common = `${base}/generic_preview`;
@@ -1445,6 +1445,7 @@ test('personal modules browser: schema, CAS, idempotent jobs, and switching A/B 
     if (url === '/v1/session' && method === 'GET') return reply(res,200,account
       ? {test_no_auth:false,...(account === 'C' ? {} : {user_modules:true})} : {test_no_auth:false,multiuser_preview:true});
     if (url === '/v1/me' && method === 'GET' && account) return reply(res,200,{role:'user',subject:account});
+    if (url === '/v1/settings/navigation' && method === 'GET' && !auth) return reply(res,200,{groups:[]});
     if (url === '/v1/web-views' && method === 'GET' && account) return reply(res,200,{modules:[]});
     const summaries = account === 'A' ? (aJob ? [aJob] : []) : [{request_id:bJob,state:'blocked'}];
     if ((account === 'A' || account === 'B')) {
@@ -1517,19 +1518,29 @@ test('personal modules browser: schema, CAS, idempotent jobs, and switching A/B 
     for (let i=0;i<120;i++) { if (await run(code)) return; await sleep(25); }
     throw Error('Timed out: '+label);
   };
-  await c.send('Page.navigate',{url:origin+'/results/?view=user-modules'});
+  await c.send('Page.navigate',{url:origin+'/results/'});
   await until('!document.getElementById("connect-form")?.hidden && !!document.getElementById("token")','anonymous login');
   await run(`window.byId = id => document.getElementById(id);
     window.enter = token => { byId('token').value = token; byId('connect-form').requestSubmit(); };
     window.choose = id => { byId('user-modules-select').value = id; byId('user-modules-select').dispatchEvent(new Event('change')); };
     window.field = (form,key) => byId('user-modules-'+form+'-form')?.querySelector('[data-field-key="'+key+'"]');`);
-  assert.ok(await run(`byId('user-modules-link').hidden && byId('user-modules-panel').hidden`));
+  assert.ok(await run(`!byId('multiuser-account') && !byId('personal-settings-nav') && byId('user-modules-panel').hidden`));
   assert.deepEqual(calls.map(call => call.url),['/v1/session']);
   await run(`enter(${JSON.stringify(tokenA)})`);
+  await until(`!byId('board').hidden`,'A login');
+  assert.ok(await run(`!byId('multiuser-account') && byId('account-settings-panel').hidden && byId('multiuser-subject').textContent === ''`));
+  assert.ok(!calls.some(call => call.url.startsWith(base)));
+  await run(`byId('settings-link').click();`);
+  await until(`!byId('account-settings-panel').hidden && byId('multiuser-subject').textContent === 'A'`,'account in settings');
+  assert.equal(await run(`byId('account-settings-link').getAttribute('aria-current')`),'page');
+  assert.ok(await run(`!byId('personal-settings-nav').hidden && !byId('user-modules-setting-nav').hidden && byId('token').value === ''`));
+  assert.equal(await run(`byId('user-modules-link').getAttribute('href')`),'/results/?view=settings&item=user-modules');
+  assert.equal(await run(`byId('user-modules-link').textContent`),'模块设置与任务');
+  // Old bookmarks resolve to the new settings page without a second login.
+  await run(`history.pushState({},'', '/results/?view=user-modules'); dispatchEvent(new PopStateEvent('popstate'));`);
   await until(`!!byId('user-modules-select')?.querySelector('option[value="generic_preview"]')`,'A modules');
-  assert.equal(await run(`byId('user-modules-link').getAttribute('href')`),'/results/?view=user-modules');
-  assert.equal(await run(`byId('user-modules-link').textContent`),'我的模块');
-  assert.ok(await run(`!byId('user-modules-link').hidden && byId('token').value === ''`));
+  assert.equal(await run(`location.search`),'?view=settings&item=user-modules');
+  assert.ok(await run(`byId('account-settings-panel').hidden && byId('multiuser-subject').textContent === ''`));
   await run(`choose('generic_preview')`);
   await until(`field('settings','caption')?.value === 'A default'`,'A settings');
   assert.ok(await run(`!byId('user-modules-content').querySelector('img') && !window.executed`));
@@ -1576,12 +1587,17 @@ test('personal modules browser: schema, CAS, idempotent jobs, and switching A/B 
     };
     byId('user-modules-settings-form').requestSubmit();`);
   await until(`typeof deliver === 'function'`,'held A settings response');
-  await run(`byId('multiuser-switch').click();`);
+  await run(`byId('account-settings-link').click();`);
+  await until(`!byId('account-settings-panel').hidden && byId('multiuser-subject').textContent === 'A'`,'A before switch');
   assert.ok(await run(`oldSignal.aborted && oldSettings.value === '' && oldTask.value === '' && oldResult.textContent === '' &&
-    byId('user-modules-content').childElementCount === 0 && byId('user-modules-panel').hidden && byId('user-modules-link').hidden &&
+    byId('user-modules-content').childElementCount === 0 && byId('user-modules-panel').hidden`));
+  await run(`byId('multiuser-switch').click();`);
+  assert.ok(await run(`!byId('personal-settings-nav') && byId('account-settings-panel').hidden &&
     byId('multiuser-subject').textContent === '' && location.search === ''`));
   await run(`enter(${JSON.stringify(tokenB)})`);
-  await until(`!byId('user-modules-link').hidden`,'B login');
+  await until(`!byId('board').hidden`,'B login');
+  await run(`byId('settings-link').click();`);
+  await until(`byId('multiuser-subject').textContent === 'B'`,'B in account settings');
   await run(`byId('user-modules-link').click()`);
   await until(`!!byId('user-modules-select')?.querySelector('option[value="b_only"]')`,'B modules');
   await run(`choose('generic_preview')`);
@@ -1598,10 +1614,12 @@ test('personal modules browser: schema, CAS, idempotent jobs, and switching A/B 
   await run(`byId('user-modules-job-form').requestSubmit();`);
   await until(`byId('user-modules-job-status').textContent.includes('已排队')`,'empty task receipt');
   assert.deepEqual(JSON.parse(calls.find(call => call.method === 'POST' && call.account === 'B').body).payload,{});
-  await run(`byId('multiuser-switch').click(); enter(${JSON.stringify(tokenOff)});`);
-  await until(`byId('multiuser-subject').textContent.endsWith('C')`,'feature disabled account');
-  assert.ok(await run(`byId('user-modules-link').hidden && byId('user-modules-content').childElementCount === 0 &&
-    sessionStorage.length === 0 && localStorage.length === 0 && document.cookie === ''`));
+  await run(`byId('account-settings-link').click(); byId('multiuser-switch').click(); enter(${JSON.stringify(tokenOff)});`);
+  await until(`!byId('board').hidden`,'feature disabled account login');
+  await run(`byId('settings-link').click();`);
+  await until(`byId('multiuser-subject').textContent === 'C'`,'feature disabled account settings');
+  assert.ok(await run(`byId('user-modules-setting-nav').hidden && byId('user-modules-content').childElementCount === 0 &&
+    !byId('account-settings-panel').hidden && sessionStorage.length === 0 && localStorage.length === 0 && document.cookie === ''`));
   for (const call of calls.filter(({url}) => url.startsWith(base))) {
     assert.ok(['A','B'].includes(call.account)); assert.doesNotMatch(call.url,/[?#]/);
     if (call.method === 'GET') assert.equal(call.body,'');

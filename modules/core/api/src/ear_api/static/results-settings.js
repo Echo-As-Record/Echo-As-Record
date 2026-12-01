@@ -2,7 +2,7 @@
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory;
   else root.EarResultsSettings = factory;
-})(typeof window !== 'undefined' ? window : globalThis, function (win, navigate, navigateBundle) {
+})(typeof window !== 'undefined' ? window : globalThis, function (win, navigate, navigateBundle, localControllers = {}) {
   const doc = win.document;
   const $ = id => doc.getElementById(id);
   const nav = $('results-settings-nav');
@@ -23,11 +23,23 @@
     }
   }
   const links = new Map(), controllers = new Map();
+  const personalNav = $('personal-settings-nav'), moduleNav = $('user-modules-setting-nav');
+  const localLinks = new Map([
+    ['account', $('account-settings-link')], ['user-modules', $('user-modules-link')]
+  ].filter(([, anchor]) => anchor));
+  const localVisible = new Set();
+  personalNav?.remove();
+  for (const [id, anchor] of localLinks) {
+    anchor.addEventListener('click', event => {
+      if (!localVisible.has(id) || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault(); navigate(id);
+    });
+  }
   let mountModule;
   let loaded = false, loading = false, active = false, selected = null, search = '', current = null, coreDefault;
 
   function deactivate() {
-    controllers.get(current)?.hide();
+    (localControllers[current] ?? controllers.get(current))?.hide?.();
     current = null;
   }
   function itemHref(id) {
@@ -70,7 +82,12 @@
   }
   function paint() {
     if (!active) return;
-    const id = links.has(selected) ? selected : coreDefault ?? links.keys().next().value;
+    const id = localVisible.has(selected) || links.has(selected) ? selected
+      : localVisible.values().next().value ?? coreDefault ?? links.keys().next().value;
+    for (const [key, anchor] of localLinks) {
+      if (id === key && localVisible.has(key)) anchor.setAttribute('aria-current', 'page');
+      else anchor.removeAttribute('aria-current');
+    }
     for (const [key, link] of links) {
       link.href = itemHref(key);
       if (key === id) link.setAttribute('aria-current', 'page');
@@ -82,7 +99,8 @@
     deactivate();
     current = id;
     if (id === undefined) return;
-    if (controllers.has(id)) controllers.get(id).show?.();
+    if (localVisible.has(id)) localControllers[id].show();
+    else if (controllers.has(id)) controllers.get(id).show?.();
     else controllers.set(id, mounts.get(id)(panels.get(id)));
   }
   async function load() {
@@ -104,7 +122,7 @@
         const heading = doc.createElement('h3'); heading.textContent = group.label;
         const list = doc.createElement('ul');
         for (const item of group.items) {
-          if (!item || links.has(item.id) || typeof item.label !== 'string' || !item.label.trim()) continue;
+          if (!item || links.has(item.id) || localLinks.has(item.id) || typeof item.label !== 'string' || !item.label.trim()) continue;
           if (panels.has(item.id) ? !mounts.has(item.id) : !addModulePanel(group.id, item)) continue;
           if (group.id === 'core') coreDefault ??= item.id;
           const cell = doc.createElement('li');
@@ -129,10 +147,31 @@
     $('reader').setAttribute('aria-labelledby', show ? 'results-settings-heading' : 'reading-date');
   }
   return {
-    show(id, query) {
+    show(id, query, {account = false, modules = false} = {}) {
+      localVisible.clear();
+      if (account && localControllers.account && localLinks.has('account') && panels.has('account')) {
+        localVisible.add('account');
+        if (modules && localControllers['user-modules'] && localLinks.has('user-modules') && panels.has('user-modules')) {
+          localVisible.add('user-modules');
+        }
+      }
+      if (personalNav && localVisible.has('account')) {
+        personalNav.hidden = false;
+        if (personalNav.parentNode !== nav) nav.prepend(personalNav);
+      } else personalNav?.remove();
+      if (moduleNav) moduleNav.hidden = !localVisible.has('user-modules');
       active = true; selected = id === 'module-center' ? 'preprocessing-modules' : id; search = query;
       visible(true); paint(); void load();
     },
-    hide() { active = false; deactivate(); visible(false); }
+    hide() {
+      active = false; deactivate(); visible(false); localVisible.clear();
+      personalNav?.remove();
+      if (moduleNav) moduleNav.hidden = true;
+      for (const [id, anchor] of localLinks) {
+        anchor.removeAttribute('aria-current');
+        const panel = panels.get(id);
+        if (panel) panel.hidden = true;
+      }
+    }
   };
 });

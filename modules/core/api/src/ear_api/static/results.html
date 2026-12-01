@@ -32,11 +32,6 @@
       </form>
       <button id="reconnect" type="button" hidden>重新连接</button>
     </section>
-    <section id="multiuser-account" class="connection" aria-label="预览账号" hidden>
-      <span id="multiuser-subject"></span>
-      <a id="user-modules-link" href="/results/?view=user-modules" aria-controls="user-modules-panel" hidden>我的模块</a>
-      <button id="multiuser-switch" type="button">退出并切换账号</button>
-    </section>
     <section class="board" id="board" aria-label="结果浏览" hidden>
       <nav class="icon-rail" aria-label="界面导航">
         <button id="sidebar-toggle" class="rail-icon" type="button" aria-controls="week-sidebar" aria-expanded="true" aria-label="隐藏侧边栏" title="隐藏侧边栏">
@@ -61,7 +56,15 @@
           </div>
           <section id="results-settings-menu" hidden aria-labelledby="results-settings-nav-title">
             <div class="list-head"><h2 id="results-settings-nav-title">设置</h2></div>
-            <nav id="results-settings-nav" class="settings-items" aria-label="设置项目"></nav>
+            <nav id="results-settings-nav" class="settings-items" aria-label="设置项目">
+              <section id="personal-settings-nav" hidden>
+                <h3>个人</h3>
+                <ul>
+                  <li><a class="day" id="account-settings-link" href="/results/?view=settings&amp;item=account">账号</a></li>
+                  <li id="user-modules-setting-nav" hidden><a class="day" id="user-modules-link" href="/results/?view=settings&amp;item=user-modules">模块设置与任务</a></li>
+                </ul>
+              </section>
+            </nav>
             <p id="results-settings-nav-status" class="settings-nav-status subtle" role="status">正在读取可用设置…</p>
           </section>
           <footer class="list-footer" id="results-list-footer">
@@ -74,14 +77,20 @@
           <div id="results-feed">
             <div id="results-module-content" class="settings-content" hidden></div>
           </div>
-          <section id="user-modules-panel" class="settings-content" aria-labelledby="user-modules-heading" hidden>
-            <a id="user-modules-back" href="/results/">返回结果浏览</a>
-            <h2 id="user-modules-heading">我的模块</h2>
-            <div id="user-modules-content"></div>
-          </section>
           <section id="results-settings-content" class="settings-content" aria-labelledby="results-settings-heading" hidden>
             <h2 id="results-settings-heading">设置</h2>
             <p id="results-settings-empty" class="subtle" hidden>此部署暂未开放可在此处修改的设置。</p>
+            <article id="account-settings-panel" class="settings-panel" data-setting-id="account" aria-labelledby="account-settings-heading" hidden>
+              <h2 id="account-settings-heading">账号</h2>
+              <p>当前账号：<strong id="multiuser-subject"></strong></p>
+              <p class="subtle">切换账号时会退出本页。请使用另一个账号的访问令牌重新登录。</p>
+              <button id="multiuser-switch" type="button">退出并切换账号</button>
+            </article>
+            <article id="user-modules-panel" data-setting-id="user-modules" aria-labelledby="user-modules-heading" hidden>
+              <h2 id="user-modules-heading">模块设置与任务</h2>
+              <p class="subtle">选择一个已为当前账号开通的模块。你可以修改该模块开放的个人选项、提交任务，以及查看任务进度和结果。</p>
+              <div id="user-modules-content"></div>
+            </article>
             <article data-model-control="setting-model-gateway" id="results-model-setting-model-gateway" class="settings-panel" hidden data-setting-id="model-gateway" aria-labelledby="results-model-setting-model-heading">
               <h2 data-model-control="setting-model-heading" id="results-model-setting-model-heading">大模型调用</h2>
               <p>固定供应商：<code>https://newapi.hangjuan.cn</code></p>
