@@ -78,6 +78,15 @@ After signing in, open **设置 → 账号** to view the current account and sig
 It lists modules provisioned for the signed-in account; choose a module to manage its personal
 options, submit a task, or check a result. Account provisioning and access keys remain operator tasks.
 
+## Try the synthetic recording flow
+
+When this optional flow is enabled, open **设置 → 模块设置与任务 → Recording Demo**, enter a
+synthetic clip number from 1 to 8, and select **Generate synthetic note**. Refresh the task until
+it completes, then open **活动与笔记** on the date shown in its result. This release places the
+fixtures on **November 5, 2026 (UTC)**; repeating a number within one account returns its existing
+note. The flow generates its own synthetic audio and model replies. It never accepts real uploads.
+See the [Recording Demo operator runbook](FLOW.md) for provisioning and rollback.
+
 ## Verify and clean up
 
 - `ctl verify` checks real TCP owner logins, absence of `PUBLIC` CONNECT, ordinary owner role flags and no memberships. Each owner must receive an explicit database permission denial for the peer DB, `postgres`, and `template1`; network/authentication failures do not pass.

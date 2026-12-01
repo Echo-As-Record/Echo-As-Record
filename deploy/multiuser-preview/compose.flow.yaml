@@ -1,0 +1,131 @@
+# Add after compose.yaml, compose.api.yaml and compose.interactions.yaml.
+# flow_ctl.py owns the exact project, credentials, runtime checks and rollback.
+x-limits: &limits
+  pull_policy: never
+  user: '10001:10001'
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  logging: {driver: none}
+  healthcheck: {disable: true}
+  tmpfs: ['/tmp:size=16m,noexec,nosuid,nodev,mode=1777']
+  mem_limit: 192m
+  cpus: 0.75
+  pids_limit: 48
+  stop_grace_period: 10s
+x-python: &python
+  <<: *limits
+  image: ${PREVIEW_STORAGE_IMAGE:?pin Storage image}
+  entrypoint: [python, -B, /flow_runtime.py]
+  volumes: &scripts
+    - ./flow_runtime.py:/flow_runtime.py:ro
+    - ./flow_provision.py:/flow_provision.py:ro
+    - ./preview.py:/preview.py:ro
+x-broker: &broker
+  <<: *limits
+  profiles: [flow]
+  image: ${PREVIEW_FLOW_NATS_IMAGE:?pin NATS image}
+  entrypoint: [/usr/local/bin/nats-server]
+  command: [-c, /flow-nats/nats.conf]
+  restart: unless-stopped
+x-worker: &worker
+  <<: *limits
+  profiles: [flow]
+  image: ${PREVIEW_API_IMAGE:?pin API image}
+  entrypoint: [python, -B, /demo/worker.py]
+  command: []
+  restart: unless-stopped
+  mem_limit: 256m
+  cpus: 1.0
+  pids_limit: 64
+x-demo: &demo './catalog/recording_demo/worker.py:/demo/worker.py:ro'
+x-flow: &flow './flow_worker.py:/demo/flow_worker.py:ro'
+x-owner-a: &owner-a 'flow_owner_a:/run/secrets:ro'
+x-owner-b: &owner-b 'flow_owner_b:/run/secrets:ro'
+x-config-a: &config-a 'flow_storage_a:/run/preview-storage-flow:ro'
+x-config-b: &config-b 'flow_storage_b:/run/preview-storage-flow:ro'
+x-runtime: &runtime './flow_runtime.py:/flow_runtime.py:ro'
+x-provision: &provision './flow_provision.py:/flow_provision.py:ro'
+services:
+  api:
+    logging: {driver: none}
+  storage-a:
+    entrypoint: [python, -B, /flow_runtime.py]
+    command: [serve]
+    networks: [db_a, account_a, flow_a]
+    logging: {driver: none}
+    volumes: [*runtime, *provision, *config-a]
+  storage-b:
+    entrypoint: [python, -B, /flow_runtime.py]
+    command: [serve]
+    networks: [db_b, account_b, flow_b]
+    logging: {driver: none}
+    volumes: [*runtime, *provision, *config-b]
+  flow-relay-a:
+    <<: *python
+    profiles: [flow]
+    command: [relay]
+    environment: {PREVIEW_ACCOUNT: a}
+    networks: [db_a, flow_a]
+    volumes: [./preview.py:/preview.py:ro, *runtime, *provision, *owner-a, *config-a]
+    restart: unless-stopped
+  flow-relay-b:
+    <<: *python
+    profiles: [flow]
+    command: [relay]
+    environment: {PREVIEW_ACCOUNT: b}
+    networks: [db_b, flow_b]
+    volumes: [./preview.py:/preview.py:ro, *runtime, *provision, *owner-b, *config-b]
+    restart: unless-stopped
+  flow-provision-a:
+    <<: *python
+    profiles: [flow]
+    command: [provision]
+    environment: {PREVIEW_ACCOUNT: a}
+    networks: [db_a]
+    volumes: [./preview.py:/preview.py:ro, *runtime, *provision, *owner-a, 'flow_receipt_a:/out']
+  flow-provision-b:
+    <<: *python
+    profiles: [flow]
+    command: [provision]
+    environment: {PREVIEW_ACCOUNT: b}
+    networks: [db_b]
+    volumes: [./preview.py:/preview.py:ro, *runtime, *provision, *owner-b, 'flow_receipt_b:/out']
+  flow-nats-a:
+    <<: *broker
+    networks: [flow_a]
+    volumes: ['flow_nats_config_a:/flow-nats:ro', 'flow_nats_data_a:/data']
+  flow-nats-b:
+    <<: *broker
+    networks: [flow_b]
+    volumes: ['flow_nats_config_b:/flow-nats:ro', 'flow_nats_data_b:/data']
+  flow-worker-a:
+    <<: *worker
+    network_mode: service:storage-a
+    volumes: [*demo, *flow, 'flow_worker_a:/run/preview-flow:ro', 'flow_worker_a:/run/secrets:ro', 'flow_spool_a:/state']
+  flow-worker-b:
+    <<: *worker
+    network_mode: service:storage-b
+    volumes: [*demo, *flow, 'flow_worker_b:/run/preview-flow:ro', 'flow_worker_b:/run/secrets:ro', 'flow_spool_b:/state']
+volumes:
+  flow_owner_a: {external: true, name: '${PREVIEW_FLOW_PREFIX:?set release prefix}_owner_a'}
+  flow_owner_b: {external: true, name: '${PREVIEW_FLOW_PREFIX:?set release prefix}_owner_b'}
+  flow_storage_a: {external: true, name: '${PREVIEW_FLOW_PREFIX:?set release prefix}_storage_a'}
+  flow_storage_b: {external: true, name: '${PREVIEW_FLOW_PREFIX:?set release prefix}_storage_b'}
+  flow_receipt_a: {external: true, name: '${PREVIEW_FLOW_PREFIX:?set release prefix}_receipt_a'}
+  flow_receipt_b: {external: true, name: '${PREVIEW_FLOW_PREFIX:?set release prefix}_receipt_b'}
+  flow_worker_a: {external: true, name: '${PREVIEW_FLOW_PREFIX:?set release prefix}_worker_a'}
+  flow_worker_b: {external: true, name: '${PREVIEW_FLOW_PREFIX:?set release prefix}_worker_b'}
+  flow_spool_a: {external: true, name: '${PREVIEW_FLOW_PREFIX:?set release prefix}_spool_a'}
+  flow_spool_b: {external: true, name: '${PREVIEW_FLOW_PREFIX:?set release prefix}_spool_b'}
+  flow_nats_config_a: {external: true, name: '${PREVIEW_FLOW_PREFIX:?set release prefix}_nats_config_a'}
+  flow_nats_config_b: {external: true, name: '${PREVIEW_FLOW_PREFIX:?set release prefix}_nats_config_b'}
+  flow_nats_data_a: {external: true, name: '${PREVIEW_FLOW_PREFIX:?set release prefix}_nats_data_a'}
+  flow_nats_data_b: {external: true, name: '${PREVIEW_FLOW_PREFIX:?set release prefix}_nats_data_b'}
+networks:
+  flow_a: &isolated
+    internal: true
+    enable_ipv6: false
+    driver: bridge
+    driver_opts: {com.docker.network.bridge.gateway_mode_ipv4: isolated}
+  flow_b: *isolated
