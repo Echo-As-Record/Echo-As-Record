@@ -55,7 +55,7 @@ based-on: clients/ios-recorder 278a205c2593ecae670c56bc64c4713e66a00bd8（iOS �
 | `locationAccuracy` | 水平精度，米，未知 null；连续定位只接受精度非负样本 |
 | `locationTimestamp` | GPS 样本 UTC Unix epoch 整数毫秒，未知 null |
 | `locationMeta` | 未知 null，或对象：`trigger`、`source`、`provider` 字符串，`isFromLastKnown`、`isMock` 布尔，`ageMs` 非负整数毫秒。当前连续定位为 `continuous`、`core_location_update`、`core_location`、false；ageMs 为写入时距样本时间，负值截成 0。Android 应如实标识来源，具体字符串枚举未冻结 |
-| `motionActivity` | 取得后才出现，形如 `{"type":"walking","confidence":"high"}`。type 为 walking/running/cycling/automotive/stationary/unknown；confidence 为 low/medium/high |
+| `motionActivity` | **2026-11-30 起 iOS 与 Android 都不再写入**；新客户端不要实现。接收端必须继续容忍旧数据里的这个字段。旧格式：取得后才出现，形如 `{"type":"walking","confidence":"high"}`。type 为 walking/running/cycling/automotive/stationary/unknown；confidence 为 low/medium/high |
 
 运动只在类型改变，或上次已发 low 首次提升到 medium/high 时写 delta。默认 GPS 距离过滤 25 米是采样策略，不是服务端要求。首次 baseline 可以只有未知位置；不得捏造坐标补齐。
 

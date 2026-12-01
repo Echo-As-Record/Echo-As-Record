@@ -35,7 +35,7 @@ reviewed-at: 2026-10-30
 | `deploy/` | docker compose 与环境变量模板 |
 | `tools/` | 仓库工具（如文档结构与链接检查） |
 
-基础处理模块和 Octopus 在各自的仓库中维护，Ear 按固定版本引用。手机采集端（iOS，之后加 Android）在独立仓库 [EarRecorder](https://github.com/Echo-As-Record/EarRecorder)；手机与接收服务之间的协议仍在本仓库的[手机客户端协议](docs/modules/phone-client-protocol.md)。
+基础处理模块和 Octopus 在各自的仓库中维护，Ear 按固定版本引用。手机采集端（Flutter 界面 + 原生录音核心，iOS 与 Android）在独立仓库 [EarRecorder](https://github.com/Echo-As-Record/EarRecorder)；手机与接收服务之间的协议仍在本仓库的[手机客户端协议](docs/modules/phone-client-protocol.md)。
 
 ## 3. 开发环境
 
