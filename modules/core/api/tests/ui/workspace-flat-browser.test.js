@@ -1627,3 +1627,194 @@ test('preview settings browser: account view, module forms, CAS, idempotent jobs
   }
   assert.deepEqual(unexpected,[]); assert.deepEqual(browserErrors,[]); assert.deepEqual(offOrigin,[]);
 });
+
+test('formal multiuser browser: verified login, lane-specific settings, and a clean workspace after switching',
+  {skip:process.env.EAR_WORKSPACE_BROWSER!=='1', timeout:60000}, async t => {
+  const tokens = {A:'A'.repeat(43), B:'B'.repeat(43), operator:'T'.repeat(43), wrongMode:'X'.repeat(43)};
+  const coreItems = [{id:'model-gateway',label:'大模型调用'}, {id:'collection-modules',label:'采集渠道管理'},
+    {id:'preprocessing-modules',label:'预处理模块管理'}, {id:'application-modules',label:'应用管理'}];
+  const seq = appViews.find(view => view.id === 'sequential_records');
+  const recording = {id:'recording_upload',frontend:require(path.join(recordingWeb,'manifest.json')).frontend};
+  const calls = [], unexpected = [], browserErrors = [];
+  const files = new Map([
+    ['/results/','results.html'],['/results/results.js','results.js'],['/results/results.css','results.css'],
+    ['/results/katex.min.js','katex.min.js'],['/results/results-settings.js','results-settings.js'],
+    ['/results/module-center.js','module-center.js'],['/model-settings/model-settings.js','model-settings.js'],
+    ['/workspace/workspace.js','workspace.js'],...MODULE_ASSETS
+  ]);
+  const reply = (res,code,value) => res.writeHead(code,{'Content-Type':'application/json',...HEADERS}).end(JSON.stringify(value));
+  const server = http.createServer((req,res) => {
+    const {pathname,searchParams} = new URL(req.url,'http://fixture.invalid');
+    const {authorization,cookie,referer} = req.headers;
+    const file = files.get(pathname);
+    if (file) {
+      if (authorization) unexpected.push('static bearer');
+      const mime = file.endsWith('.css') ? 'text/css' : file.endsWith('.js') ? 'text/javascript' : 'text/html';
+      return res.writeHead(200,{'Content-Type':mime+'; charset=utf-8',...HEADERS}).end(fs.readFileSync(path.resolve(STATIC,file)));
+    }
+    const account = Object.keys(tokens).find(key => authorization === 'Bearer '+tokens[key]) ?? null;
+    const ordinary = account === 'A' || account === 'B';
+    const operator = account === 'operator';
+    calls.push([account,pathname]);
+    if (req.method !== 'GET' || cookie || referer || (authorization && !account) ||
+        Object.values(tokens).some(token => req.url.includes(token))) unexpected.push([account,pathname]);
+    if (pathname === '/v1/session') return reply(res,200, account === 'wrongMode'
+      ? {test_no_auth:false,multiuser_preview:true}
+      : {test_no_auth:false,multiuser:true,...(account === 'A' ? {chat_evidence_read:true,recording_upload:true,module_center:true} : {})});
+    if (pathname === '/v1/me' && account) return reply(res,200,{role:operator?'admin':'user',subject:account});
+    if (pathname === '/v1/settings/navigation' && ordinary && !searchParams.size) {
+      return reply(res,200,{groups:account==='A' ? [{id:'core',label:'核心',items:coreItems}] : []});
+    }
+    if (pathname === '/v1/web-views' && ordinary && !searchParams.size) {
+      return reply(res,200,{modules:[{...seq,frontend:{...seq.frontend,home:true}},...(account==='A' ? [recording] : [])]});
+    }
+    if (pathname === '/v1/source-timeline' && ordinary) {
+      const start = new Date(Date.parse(searchParams.get('start')) + 3600000).toISOString();
+      const items = account==='A' && searchParams.get('kind')==='audio_ref'
+        ? [{id:mock.id('audio',1),kind:'audio_ref',source:'legacy-ear',start,end:start,
+          text:'仅账号 A 可见的录音',title:'A lane',role:null,truncated:false}] : [];
+      return reply(res,200,{items,next_cursor:null});
+    }
+    if (pathname === '/v1/week-coverage' && ordinary) {
+      const days = searchParams.get('days').split(',').map(pair => {
+        const [start,end] = pair.split('/').map(Date.parse);
+        return '0'.repeat(Math.ceil((end-start)/300000));
+      });
+      return reply(res,200,{slot_seconds:300,timeline:{state:'ready',days},activity:{state:'ready',days}});
+    }
+    if (pathname === '/v1/settings/model' && operator) return reply(res,200,{model:'operator-model',revision:1});
+    if (pathname === '/v1/module-center' && operator) return reply(res,200,{modules:[{
+      id:'legacy_ear',category:'collection',name:'Operator-only connector',description:'Operator lane connector',
+      frontend:null,enabled:true,revision:1,state:'manual',pending:false
+    }]});
+    unexpected.push([account,pathname]); return reply(res,403,{code:'forbidden'});
+  });
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const cache = path.join(os.homedir(),'.cache/ms-playwright');
+  const chrome = process.env.EAR_CHROME || path.join(cache,fs.readdirSync(cache).filter(name => name.startsWith('chromium_headless_shell')).sort().pop(),
+    'chrome-headless-shell-linux64/chrome-headless-shell');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(),'ear-formal-browser-'));
+  const proc = spawn(chrome,['--no-sandbox','--disable-gpu','--disable-background-networking','--disable-component-update',
+    '--disable-sync','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{stdio:['ignore','ignore','pipe']});
+  t.after(async () => {
+    if (proc.exitCode === null && proc.signalCode === null) await new Promise(resolve => { proc.once('close',resolve); proc.kill(); });
+    fs.rmSync(profile,{recursive:true,force:true});
+  });
+  const debug = await new Promise((resolve,reject) => {
+    const timeout = setTimeout(() => reject(Error('Chromium startup timeout')),10000);
+    proc.once('error',error => { clearTimeout(timeout); reject(error); });
+    proc.stderr.on('data',chunk => {
+      const match = /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/.exec(chunk);
+      if (match) { clearTimeout(timeout); resolve(match[1]); }
+    });
+  });
+  const tabs = await (await fetch('http://127.0.0.1:'+debug+'/json')).json();
+  const c = cdp(tabs.find(tab => tab.type === 'page').webSocketDebuggerUrl); await c.ready;
+  t.after(() => c.close());
+  c.on(event => {
+    if (event.method === 'Runtime.exceptionThrown' ||
+        (event.method === 'Log.entryAdded' && /Content Security Policy|Refused to/.test(event.params.entry.text))) browserErrors.push(event.params);
+    if (event.method === 'Network.requestWillBeSent' && !event.params.request.url.startsWith(origin+'/')) browserErrors.push(event.params.request.url);
+  });
+  for (const domain of ['Page','Runtime','Log','Network']) await c.send(domain+'.enable');
+  const run = async expression => {
+    const {result,exceptionDetails} = await c.send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});
+    assert.equal(exceptionDetails,undefined,JSON.stringify(exceptionDetails)); return result.value;
+  };
+  const until = async (expression,label) => {
+    for (let i=0;i<120;i++) { if (await run(expression)) return; await sleep(25); }
+    assert.fail(label);
+  };
+  await c.send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+  await c.send('Page.navigate',{url:origin+'/results/?date=2026-10-29'});
+  await until('document.querySelector("#account-settings-panel:not([hidden]) #connect-form:not([hidden])")?.checkVisibility()', 'formal login in Settings → Account');
+  assert.ok(await run(`!document.getElementById('reader-pane').inert && document.documentElement.scrollWidth === innerWidth`));
+  await c.send('Emulation.clearDeviceMetricsOverride');
+  await run(`window.byId = id => document.getElementById(id);
+    window.boardAtLogin = byId('board');
+    window.enter = token => { byId('token').value = token; byId('connect-form').requestSubmit(); };
+    window.openAccount = () => { byId('settings-link').click(); byId('account-settings-link').click(); };
+    window.loginFormVisible = () => byId('account-settings-panel').contains(byId('connect-form')) && byId('connect-form').checkVisibility();
+    window.switchAccount = () => { openAccount(); byId('multiuser-switch').click(); };
+    window.seqSource = () => byId('sequential-records-source');
+    window.demoWording = () => /多用户预览|合成数据|预览账号/.test(document.body.innerText);
+    window.holds = {};
+    // Gate a buffered real HTTP response at body delivery, where Chromium's fetch abort alone is insufficient.
+    const fetchReal = window.fetch.bind(window);
+    window.holdNext = (key, match) => { holds[key] = {match}; };
+    window.fetch = async (url, options) => {
+      const hold = Object.values(holds).find(h => !h.signal && h.match(url));
+      if (hold) hold.signal = options.signal;
+      const response = await fetchReal(url,options);
+      if (!hold) return response;
+      const body = await response.json();
+      return {ok:response.ok,status:response.status,json:() => new Promise(resolve => { hold.release = () => resolve(body); })};
+    };`);
+  assert.deepEqual(calls,[[null,'/v1/session']]);
+  assert.ok(await run(`!demoWording() && !byId('multiuser-account') && !byId('board').querySelector('.icon-rail #multiuser-switch')`));
+  await run(`enter(${JSON.stringify(tokens.operator)})`);
+  await until(`byId('connection-status').textContent.includes('普通账号') && !byId('connection-status').textContent.includes('请输入普通账号的 API')`, 'administrator token is rejected as a workspace login');
+  assert.deepEqual(calls.slice(1),[['operator','/v1/me']]);
+  await run(`enter(${JSON.stringify(tokens.wrongMode)})`);
+  await until(`byId('connection-status').textContent.includes('暂时无法连接账号')`, 'rejects authenticated response without multiuser:true');
+  assert.deepEqual(calls.slice(2),[['wrongMode','/v1/me'],['wrongMode','/v1/session']]);
+  await run(`enter(${JSON.stringify(tokens.A)})`);
+  await until(`document.querySelector('.event-list')?.textContent.includes('仅账号 A 可见的录音')`, 'A workspace loads after ordinary role validation');
+  assert.deepEqual(calls.slice(4,7),[['A','/v1/me'],['A','/v1/session'],['A','/v1/web-views']]);
+  assert.ok(await run(`location.search === '?date=2026-10-29' && seqSource().value === 'all' && !seqSource().options[2].disabled &&
+    !!document.querySelector('[data-module-view="recording"]') && !demoWording()`));
+
+  await run(`holdNext('stream', url => url.startsWith('/v1/source-timeline?') && url.includes('source=legacy-ear') && url.includes('kind=audio_ref'));
+    seqSource().value = 'legacy-ear'; seqSource().dispatchEvent(new Event('change'));
+    holdNext('navigation', url => url === '/v1/settings/navigation');`);
+  await until(`typeof holds.stream.release === 'function'`, 'A view data buffered');
+  await run(`openAccount()`);
+  await until(`typeof holds.navigation.release === 'function' && byId('multiuser-subject').textContent === 'A'`, 'A navigation buffered in Settings → Account');
+  await run(`switchAccount()`);
+  assert.ok(await run(`loginFormVisible() && holds.navigation.signal.aborted && holds.stream.signal.aborted && byId('multiuser-subject').textContent === '' && !demoWording()`));
+  await run(`enter(${JSON.stringify(tokens.B)})`);
+  await until(`document.querySelector('.daily-state')?.textContent.includes('当天没有符合条件的事件')`, 'B sees its empty workspace');
+  assert.ok(await run(`location.search === '' && seqSource().value === 'all' && seqSource().options[2].disabled &&
+    !document.querySelector('[data-module-view="recording"]') && !document.body.textContent.includes('仅账号 A 可见的录音')`));
+  await run(`openAccount()`);
+  await until(`byId('multiuser-subject').textContent === 'B' && byId('results-settings-nav-status').hidden`, 'B has its own settings directory');
+  await run(`holds.stream.release(); holds.navigation.release();`);
+  assert.ok(await run(`byId('results-settings-nav').querySelectorAll('a').length === 2 && byId('user-modules-setting-nav').hidden &&
+    !byId('results-collection-modules') && byId('results-model-setting-model-gateway').hidden && !demoWording()`));
+  assert.deepEqual(calls.filter(([,url]) => url === '/v1/settings/navigation'),[['A','/v1/settings/navigation'],['B','/v1/settings/navigation']]);
+
+  await run(`switchAccount(); enter(${JSON.stringify(tokens.A)});`);
+  await until(`document.querySelector('.event-list')?.textContent.includes('仅账号 A 可见的录音')`, 'A can log in again');
+  const setting = id => `document.querySelector('#results-settings-nav a[href$="item=${id}"]')`;
+  await run(`openAccount()`);
+  await until(`!!${setting('model-gateway')} && !!${setting('collection-modules')}`, 'only A sees configured operator navigation');
+  await run(`${setting('model-gateway')}.click()`);
+  assert.ok(await run(`byId('results-model-connect-form').checkVisibility() && byId('results-model-saved-model').textContent !== 'operator-model'`));
+  await run(`byId('results-model-token-input').value = ${JSON.stringify(tokens.operator)}; byId('results-model-connect-form').requestSubmit();`);
+  await until(`byId('results-model-saved-model').textContent === 'operator-model'`, 'model reads using the separately entered admin bearer');
+  await run(`${setting('collection-modules')}.click()`);
+  const broker = what => `document.querySelector('#results-collection-modules [data-module-center="${what}"]')`;
+  assert.ok(await run(`${broker('connect')}.checkVisibility() && byId('results-model-saved-model').textContent !== 'operator-model'`));
+  await run(`${broker('token')}.value = ${JSON.stringify(tokens.operator)}; ${broker('connect')}.requestSubmit();`);
+  await until(`${broker('modules')}.textContent.includes('Operator-only connector')`, 'broker reads using the separately entered admin bearer');
+  await run(`holdNext('broker', url => url === '/v1/module-center'); ${broker('refresh')}.click();`);
+  await until(`typeof holds.broker.release === 'function'`, 'administrator broker response buffered');
+  await run(`switchAccount(); enter(${JSON.stringify(tokens.B)})`);
+  await until(`document.querySelector('.daily-state')?.textContent.includes('当天没有符合条件的事件')`, 'B returns without A operator settings');
+  await run(`openAccount(); holds.broker.release();`);
+  await until(`byId('multiuser-subject').textContent === 'B' && byId('results-settings-nav-status').hidden`, 'B navigation remains neutral after late admin result');
+  assert.ok(await run(`holds.broker.signal.aborted && !${setting('model-gateway')} && !byId('results-collection-modules') &&
+    !document.body.textContent.includes('Operator-only connector') && byId('token').value === '' &&
+    boardAtLogin === byId('board') && !demoWording() && sessionStorage.length === 0 && localStorage.length === 0 && document.cookie === ''`));
+  await run(`switchAccount(); enter(${JSON.stringify(tokens.A)})`);
+  await until(`!!document.querySelector('.sequential-feed')`, 'A workspace reinitialized');
+  await run(`openAccount()`);
+  await until(`!!${setting('collection-modules')}`, 'fresh settings for returning A');
+  assert.ok(await run(`${setting('collection-modules')}.click(); ${broker('connect')}.checkVisibility() && !${broker('modules')}.children.length && !${broker('token')}.value`));
+  assert.ok(await run(`${setting('model-gateway')}.click(); byId('results-model-connect-form').checkVisibility() && !byId('results-model-token-input').value && byId('results-model-saved-model').textContent === '—'`));
+  assert.deepEqual(calls.filter(([,url]) => ['/v1/settings/model','/v1/module-center'].includes(url)),
+    [['operator','/v1/settings/model'],['operator','/v1/module-center'],['operator','/v1/module-center']]);
+  assert.deepEqual(unexpected,[]); assert.deepEqual(browserErrors,[]);
+});

@@ -15,14 +15,14 @@
   ]);
   const mounts = new Map();
   if (typeof win.EarModelSettings === 'function') {
-    mounts.set('model-gateway', panel => win.EarModelSettings(panel));
+    mounts.set('model-gateway', panel => win.EarModelSettings(panel, {requireAdmin:formal}));
   }
   if (typeof win.EarModuleCenter === 'function') {
     for (const [id, category] of categories) {
-      mounts.set(id, panel => win.EarModuleCenter(panel, category, navigateBundle));
+      mounts.set(id, panel => win.EarModuleCenter(panel, category, navigateBundle, {requireAdmin:formal}));
     }
   }
-  const links = new Map(), controllers = new Map();
+  const links = new Map(), controllers = new Map(), sections = new Set(), dynamicPanels = new Set();
   const personalNav = $('personal-settings-nav'), moduleNav = $('user-modules-setting-nav');
   const localLinks = new Map([
     ['account', $('account-settings-link')], ['user-modules', $('user-modules-link')]
@@ -35,8 +35,8 @@
       event.preventDefault(); navigate(id);
     });
   }
-  let mountModule;
-  let loaded = false, loading = false, active = false, selected = null, search = '', current = null, coreDefault;
+  let mountModule, formal = false;
+  let loaded = false, pending, active = false, selected = null, search = '', current = null, coreDefault;
 
   function deactivate() {
     (localControllers[current] ?? controllers.get(current))?.hide?.();
@@ -58,7 +58,7 @@
     help.textContent = '启用或停用已接入管理的采集渠道，不会自动导入历史记录。';
     panel.append(heading, help);
     $('results-settings-content').append(panel);
-    panels.set(item.id, panel);
+    panels.set(item.id, panel); dynamicPanels.add(item.id);
     return true;
   }
   function addModulePanel(groupId, item) {
@@ -76,8 +76,8 @@
     panel.setAttribute('aria-labelledby', heading.id);
     const slot = doc.createElement('div'); panel.append(heading, slot);
     $('results-settings-content').append(panel);
-    panels.set(view.key, panel);
-    mounts.set(view.key, () => (mountModule ??= win.EarResultsModules.settingsHost(win))(view, slot));
+    panels.set(view.key, panel); dynamicPanels.add(view.key);
+    mounts.set(view.key, () => (mountModule ??= modules.settingsHost(win)).mount(view, slot));
     return true;
   }
   function paint() {
@@ -103,17 +103,22 @@
     else if (controllers.has(id)) controllers.get(id).show?.();
     else controllers.set(id, mounts.get(id)(panels.get(id)));
   }
-  async function load() {
-    if (loaded || loading) return;
-    loading = true;
+  async function load(token) {
+    // Public navigation is unchanged outside the formal account gate.
+    if (loaded || pending || (formal && !token)) return;
+    const controller = pending = new AbortController();
     progress.hidden = false; progress.textContent = '正在读取可用设置…';
     try {
       const res = await win.fetch('/v1/settings/navigation', {
         method: 'GET', mode: 'same-origin', redirect: 'error', credentials: 'omit',
-        cache: 'no-store', signal: AbortSignal.timeout(10000)
+        cache: 'no-store', referrerPolicy: 'no-referrer',
+        headers: formal ? {Accept:'application/json', Authorization:`Bearer ${token}`} : {Accept:'application/json'},
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)])
       });
+      if (pending !== controller) return;
       if (!res.ok) throw Error();
       const {groups} = await res.json();
+      if (pending !== controller) return;
       if (!Array.isArray(groups) || groups.length > 8) throw Error();
       for (const group of groups) {
         if (!group || typeof group.label !== 'string' || !Array.isArray(group.items) || group.items.length > 32) continue;
@@ -134,11 +139,14 @@
           });
           links.set(item.id, a); cell.append(a); list.append(cell);
         }
-        if (list.childElementCount) { section.append(heading, list); nav.append(section); }
+        if (list.childElementCount) { section.append(heading, list); nav.append(section); sections.add(section); }
       }
       loaded = true; progress.hidden = true; paint();
-    } catch (_) { progress.textContent = '暂时无法读取设置。切换视图后可重试。'; }
-    finally { loading = false; }
+    } catch (_) {
+      if (pending === controller) progress.textContent = '暂时无法读取设置。切换视图后可重试。';
+    } finally {
+      if (pending === controller) pending = null;
+    }
   }
   function visible(show) {
     for (const id of ['results-list-head','week-pages','results-list-footer','results-feed']) $(id).hidden = show;
@@ -146,8 +154,19 @@
     if (show) $('source-filters').hidden = true;
     $('reader').setAttribute('aria-labelledby', show ? 'results-settings-heading' : 'reading-date');
   }
+  function hide() {
+    active = false; deactivate(); visible(false); localVisible.clear();
+    personalNav?.remove();
+    if (moduleNav) moduleNav.hidden = true;
+    for (const [id, anchor] of localLinks) {
+      anchor.removeAttribute('aria-current');
+      const panel = panels.get(id);
+      if (panel) panel.hidden = true;
+    }
+  }
   return {
-    show(id, query, {account = false, modules = false} = {}) {
+    show(id, query, {account = false, modules = false, formal: formalMode = false, token = null} = {}) {
+      formal = formalMode;
       localVisible.clear();
       if (account && localControllers.account && localLinks.has('account') && panels.has('account')) {
         localVisible.add('account');
@@ -161,17 +180,26 @@
       } else personalNav?.remove();
       if (moduleNav) moduleNav.hidden = !localVisible.has('user-modules');
       active = true; selected = id === 'module-center' ? 'preprocessing-modules' : id; search = query;
-      visible(true); paint(); void load();
+      visible(true); paint(); void load(token);
     },
-    hide() {
-      active = false; deactivate(); visible(false); localVisible.clear();
-      personalNav?.remove();
-      if (moduleNav) moduleNav.hidden = true;
-      for (const [id, anchor] of localLinks) {
-        anchor.removeAttribute('aria-current');
-        const panel = panels.get(id);
-        if (panel) panel.hidden = true;
+    hide,
+    reset() {
+      pending?.abort(); pending = null;
+      loaded = false; selected = null; search = ''; coreDefault = undefined;
+      hide();
+      for (const controller of controllers.values()) controller?.destroy?.();
+      controllers.clear();
+      mountModule?.reset(); mountModule = null;
+      for (const section of sections) section.remove();
+      sections.clear(); links.clear();
+      for (const key of dynamicPanels) {
+        panels.get(key).remove(); panels.delete(key);
+        if (key !== 'collection-modules') mounts.delete(key);
       }
+      dynamicPanels.clear();
+      for (const panel of panels.values()) panel.hidden = true;
+      progress.hidden = true; progress.textContent = '';
+      $('results-settings-empty').hidden = true;
     }
   };
 });

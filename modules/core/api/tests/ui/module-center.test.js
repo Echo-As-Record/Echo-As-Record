@@ -53,7 +53,7 @@ function fixture(category, navigate) {
       viewStatus: parts['.module-view-status']};
   }}}};
   const panel = {append() {}, querySelector: key => elements[key.split('"')[1]]};
-  const controller = boot({document: {createElement: element},
+  const controller = boot({document: {createElement: () => ({...element(), content:{childNodes:[]}})},
     fetch: (path, options) => new Promise((resolve, reject) => {
       calls.push({path, options, reject, respond: (status, body) => resolve({status, ok: status >= 200 && status < 300,
         json: typeof body === 'function' ? body : async () => body})});
@@ -463,7 +463,7 @@ test('settings links preserve context, default to core, and resolve the old item
     return {show: () => lifecycle.push(['show', category]), hide: () => lifecycle.push(['hide', category])};
   };
   const win = {document: {getElementById: id => elements[id], querySelectorAll: () => panels, createElement: element},
-    EarModuleCenter: mount, EarModelSettings: mount, fetch: async (path, options) => {
+    EarModuleCenter: mount, EarModelSettings: panel => mount(panel), fetch: async (path, options) => {
       calls.push([path, options.method, options.credentials]);
       return {ok: true, json: async () => ({groups: [
         {id: 'elsewhere', label: '其他', items: [{id: 'application-modules', label: '应用管理'}]},

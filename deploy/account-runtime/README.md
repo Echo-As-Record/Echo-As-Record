@@ -33,4 +33,4 @@ Ear 把同一份程序按账号绑定到不同的网络、文件卷、配置、�
 - **归属、活动提取、依赖分析**：复用现有 worker 启动命令。每户单写者、消费身份、进度和状态目录独立；活动提取的模型网关需要该账号的 Storage 权限。通用事件隔离测试不等于三种业务 worker 已端到端上线。
 - **人物记忆**：保留原服务和消费者接口；还没有受管常驻入口。由宿主接线运行，而不是让计算逻辑判断当前用户。
 
-[多用户设计](../../docs/design/multiuser.md) · [模块开发指南](../../docs/modules/third-party-module.md) · [隔离验证](../../ai-docs/verification.md)
+[正式切换与验收](production-cutover.md) · [多用户设计](../../docs/design/multiuser.md) · [模块开发指南](../../docs/modules/third-party-module.md) · [隔离验证](../../ai-docs/verification.md)

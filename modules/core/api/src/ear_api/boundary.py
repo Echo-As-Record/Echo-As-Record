@@ -146,7 +146,10 @@ class Boundary:
         location_request = self.settings.location_upload_storage_token is not None and (
             route_path == LOCATION_UPLOADS or route_path.startswith(LOCATION_UPLOADS + "/")
         )
-        if self.settings.test_no_auth or upload or job_status or location_request:
+        broker_request = self.settings.authenticated_module_center and (
+            route_path == "/v1/module-center" or route_path.startswith("/v1/module-center/")
+        )
+        if self.settings.test_no_auth or upload or job_status or location_request or broker_request:
             hosts = [v.decode("latin1") for k, v in headers if k.lower() == b"host"]
             assert self.settings.public_origin is not None
             expected = httpx.URL(self.settings.public_origin).netloc.decode("ascii")

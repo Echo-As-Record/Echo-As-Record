@@ -213,6 +213,7 @@ def create_app(
     time_projection: TimeProjection | None = None,
     user_modules: UserModules | None = None,
     installed_catalog: InstalledCatalog | None = None,
+    production_multiuser: bool = False,
 ) -> FastAPI:
     remote = upstream or Upstream(settings)
     selection = (
@@ -324,6 +325,8 @@ def create_app(
             raise GatewayError(401, "unauthenticated")
         if admin and binding.role != "admin":
             raise GatewayError(403, "admin_required")
+        if production_multiuser and not (admin or session) and binding.role != "user":
+            raise GatewayError(403, "user_required")
         return binding
 
     def business_type(value: str) -> str:
@@ -339,6 +342,9 @@ def create_app(
     @app.get("/health/ready")
     def ready(request: Request):
         params(request, set())
+        if production_multiuser:
+            with remote.client(authenticated(request)):
+                pass
         healthy = remote.ready()
         return response(
             {"status": "ready" if healthy else "unavailable", "scope": "api_storage_connectivity"},
@@ -348,8 +354,12 @@ def create_app(
     @app.get("/v1/session")
     def session(request: Request):
         params(request, set())
-        # Public capability discovery only; never expose bindings or credentials.
+        # Legacy capability discovery is public; production's account view is not.
         capabilities = {"test_no_auth": settings.test_no_auth}
+        if production_multiuser:
+            with remote.client(authenticated(request)):
+                pass
+            capabilities["multiuser"] = True
         if settings.test_no_auth_model_settings:
             capabilities["test_no_auth_model_settings"] = True
         if settings.chat_evidence_read:
@@ -898,6 +908,8 @@ def create_app(
     @app.get("/v1/management/results")
     def results(request: Request):
         binding = authenticated(request, admin=True)
+        if production_multiuser:
+            remote.plugin_directory(binding, limit=1)
         values = params(request, {"limit", "cursor", "module"})
         limit, cursor = pagination(values)
         module = values.get("module")
@@ -922,6 +934,8 @@ def create_app(
     @app.get("/v1/management/results/{result_id}")
     def result(result_id: str, request: Request):
         binding = authenticated(request, admin=True)
+        if production_multiuser:
+            remote.plugin_directory(binding, limit=1)
         params(request, set())
         valid_id(result_id)
         with remote.client(binding) as client:
@@ -933,6 +947,8 @@ def create_app(
     @app.get("/v1/management/history/jobs/{job_id}")
     def history_job(job_id: str, request: Request):
         binding = authenticated(request, admin=True)
+        if production_multiuser:
+            remote.plugin_directory(binding, limit=1)
         params(request, set())
         valid_id(job_id)
         with remote.client(binding) as client:
@@ -1072,6 +1088,10 @@ def create_app(
             if request.scope["ear_api.body"]:
                 raise GatewayError(422, "invalid_input")
             enabled: dict[str, bool] = {}
+            if settings.authenticated_module_center:
+                # Local broker has no Storage identity of its own. Never contact
+                # it until Storage verifies the caller's current admin grant.
+                remote.plugin_directory(binding, limit=1)
             if external_ids:
                 # Presentation is local; launch status is observed, and only Storage
                 # is authoritative about which external identities are enabled.
@@ -1101,13 +1121,15 @@ def create_app(
 
         @app.put("/v1/module-center/{module_id}")
         def set_module(module_id: ModuleId, request: Request):
-            authenticated(request, admin=True)
+            binding = authenticated(request, admin=True)
             params(request, set())
             if (module_id == "recording_upload" and intake is None) or (
                 module_id == "location_upload" and location is None
             ):
                 raise GatewayError(404, "not_found")
             desired = ModuleControl.model_validate(body(request))
+            if settings.authenticated_module_center:
+                remote.plugin_directory(binding, limit=1)
             return response(center.set(module_id, desired))
 
     # Never expose central settings in loopback no-auth mode, even for its admin.
@@ -1147,8 +1169,10 @@ def create_app(
         params(request, set())
         if request.scope["ear_api.body"]:
             raise GatewayError(422, "invalid_input")
-        # Public presentation capability, like the Web shell and its static
-        # assets. No settings definitions/values, credentials, or authorization.
+        # Present only lane-specific features in the verified production account view.
+        if production_multiuser:
+            with remote.client(authenticated(request)):
+                pass
         items = []
         if selection is not None:
             items.append({"id": "model-gateway", "label": "大模型调用"})
@@ -1218,8 +1242,10 @@ def create_app(
             params(request, set())
             if request.scope["ear_api.body"]:
                 raise GatewayError(422, "invalid_input")
-            # Public presentation only, like static files and settings navigation.
             # Configured upload APIs still use their own owner and admission checks.
+            if production_multiuser:
+                with remote.client(authenticated(request)):
+                    pass
             modules = []
             for module_id, installed in catalog.items():
                 if (module_id == "recording_upload" and intake is None) or (

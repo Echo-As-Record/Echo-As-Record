@@ -565,7 +565,8 @@ def test_unprovisioned_or_unsafe_module_never_falls_back(enabled, layout, monkey
     aliased.symlink_to(b / "b_only", target_is_directory=True)
     assert client.get(LIST + "/b_only", headers=auth(KEY_A)).status_code == 404
     aliased.unlink()
-    aliased.mkdir(mode=0o755)
+    aliased.mkdir()
+    aliased.chmod(0o755)  # Explicit fixture mode, even under a restrictive process umask.
     assert client.get(LIST + "/b_only", headers=auth(KEY_A)).status_code == 404
     aliased.chmod(0o700)
     assert client.get(LIST + "/b_only", headers=auth(KEY_A)).json() == {"code": "store_unavailable"}

@@ -2411,3 +2411,32 @@ test('test mode: admin workspace uses verified me role and has no false ordinary
   env.page.disconnect();
 });
 }
+
+{
+const test = require('node:test');
+const assert = require('node:assert/strict');
+test('formal workspace: health uses only the signed-in account and operator cannot browse', async () => {
+  const token = 'z'.repeat(43);
+  let role = 'user';
+  const env = flatEnv.bootWorkspace({handler(c) {
+    if (c.url === '/v1/session') return {body:{test_no_auth:false,multiuser:true}};
+    if (c.url === '/v1/me') return {body:{subject:'scoped',role}};
+    if (c.url === '/health/ready') {
+      return c.headers.Authorization === 'Bearer ' + token ? {body:{status:'ready'}} : {status:401};
+    }
+    return {body:{items:[],next_cursor:null,consistency:'live'}};
+  }});
+  await env.page.discovery;
+  assert.deepEqual(env.gets(), ['/v1/session']);
+  env.n('token-input').value = token;
+  await env.page.connect(); await flatEnv.settle();
+  assert.equal(env.page.state().session.role,'user');
+  assert.equal(env.f.calls.find(c => c.url === '/health/ready').headers.Authorization,'Bearer ' + token);
+  assert.equal(env.f.calls.find(c => c.url === '/v1/session').headers.Authorization,undefined);
+  env.page.disconnect();
+  role = 'admin'; env.n('token-input').value = token;
+  await env.page.connect();
+  assert.equal(env.page.state().session,null);
+  assert.equal(env.page.state().connected,false);
+});
+}

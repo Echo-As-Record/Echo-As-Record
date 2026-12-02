@@ -38,4 +38,8 @@ Ear 共用入口、模块包和通用推理资源，每个用户有独立的私�
 
 隔离验收覆盖两户从网页录音上传到「活动与笔记」展示，沿用原录音、提取和浏览模块。两户各自触发手动提取；统一 API、真实 PostgreSQL 和 JetStream 完成队列与结果交接。模型回答采用合成替身。配对手机与 GPS 的通用分派也通过独立合成测试。此外，现有双账号预览已接入 [Recording Demo](../../deploy/multiuser-preview/FLOW.md)：从账号自己的模块任务生成固定合成录音，经原有录音和提取链路显示活动与笔记。预览只允许选择合成片段，不开放文件上传；正式录音、真实渠道与共享推理保持原状。
 
-[验收步骤](../../ai-docs/verification.md#双账号从录音到笔记) · [预览部署和回读](../../deploy/multiuser-preview/README.md) · [单个模块的接入指南](../modules/third-party-module.md)
+## 正式入口候选
+
+正式启动模式使用认证后的普通账号选择各自的 Storage 和配置；宿主管理使用分开的运维令牌。复用正式模块包和原账号已有数据，空账号从独立数据库开始。此模式已通过合成数据隔离验收；正式录音监督器的健康探针、发布封签及回退另需完成，当前正式实例未切换。
+
+[正式切换与验收](../../deploy/account-runtime/production-cutover.md) · [验收步骤](../../ai-docs/verification.md#双账号从录音到笔记) · [预览部署和回读](../../deploy/multiuser-preview/README.md) · [单个模块的接入指南](../modules/third-party-module.md)

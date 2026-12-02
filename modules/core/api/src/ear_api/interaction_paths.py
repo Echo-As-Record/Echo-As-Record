@@ -163,6 +163,47 @@ def require_disjoint_spools(spools: Sequence[Path], static: Path | None) -> None
     )
 
 
+def require_disjoint_settings(
+    spools: Sequence[Path],
+    static: Path | None,
+    directories: Sequence[Path],
+    files: Sequence[Path],
+) -> None:
+    """Keep broker and mutable settings out of queues, static files and each other."""
+    if not (directories or files):
+        return
+    mounts = _mounts()
+    reserved = [item for path in spools for item in _footprint(path.resolve(), mounts)]
+    if static is not None:
+        reserved.extend(_footprint(static.resolve(strict=True), mounts))
+    for path in (*directories, *files):
+        if not path.is_absolute() or not path.name or path.resolve() != path:
+            raise ValueError("canonical private settings paths required")
+    for directory in directories:
+        footprint = _footprint(directory, mounts)
+        for item in footprint:
+            _require_disjoint([item], reserved, message="private settings paths must be disjoint")
+        reserved.extend(footprint)
+    for path in files:
+        try:
+            fd = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except FileNotFoundError:
+            _, (device, parent) = _coordinates(path.parent, mounts, may_be_missing=True)
+            physical = device, parent / path.name
+        else:
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise ValueError("private settings must be single-link files")
+                mount = _mount_for(mounts, _mount_id(fd))
+                physical = mount.device, mount.root / path.relative_to(mount.point)
+            finally:
+                os.close(fd)
+        item = (path, physical)
+        _require_disjoint([item], reserved, message="private settings paths must be disjoint")
+        reserved.append(item)
+
+
 class InteractionPaths:
     """Allow separately mounted account roots, but never cross mounts within them."""
 

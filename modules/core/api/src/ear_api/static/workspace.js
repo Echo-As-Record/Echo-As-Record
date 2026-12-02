@@ -1694,6 +1694,7 @@ define('./ws-client.js', function (module, require) {
     var onAuthFailure = typeof opts.onAuthFailure === 'function' ? opts.onAuthFailure : function () {};
     var token = null;
     var noAuth = false;
+    var accountHealth = false;
     var generation = 0;
     var authReported = false;
     var inflight = 0;
@@ -1710,7 +1711,10 @@ define('./ws-client.js', function (module, require) {
     function run(path, gen, resolve) {
       inflight++;
       var headers = { Accept: 'application/json' };
-      if (token !== null && path !== '/v1/session' && path.indexOf('/health/') !== 0) headers.Authorization = 'Bearer ' + token;
+      if (token !== null && path !== '/v1/session' &&
+          (path.indexOf('/health/') !== 0 || (accountHealth && path === '/health/ready'))) {
+        headers.Authorization = 'Bearer ' + token;
+      }
       var ctrl = Abort ? new Abort() : null;
       var completed = false, timer;
       var init = {
@@ -1778,7 +1782,7 @@ define('./ws-client.js', function (module, require) {
     }
 
     function invalidate() {
-      token = null; noAuth = false; generation++;
+      token = null; noAuth = false; accountHealth = false; generation++;
       var q = queue; queue = [];
       q.forEach(function (j) { j.resolve(stale()); });
       cancelers.slice().forEach(function (cancel) { cancel(); });
@@ -1786,8 +1790,8 @@ define('./ws-client.js', function (module, require) {
 
     function get(path) {
       if (!pathOk(path, opts.resultsPaths)) return Promise.resolve(fail({ failure: 'bad_path' }));
-      var isHealth = path.indexOf('/health/') === 0;
-      if (!isHealth && path !== '/v1/session' && token === null && !noAuth) return Promise.resolve(fail({ failure: 'not_connected' }));
+      var publicHealth = path.indexOf('/health/') === 0 && !accountHealth;
+      if (!publicHealth && path !== '/v1/session' && token === null && !noAuth) return Promise.resolve(fail({ failure: 'not_connected' }));
       return new Promise(function (resolve) {
         queue.push({ path: path, gen: generation, resolve: resolve });
         pump();
@@ -1796,10 +1800,10 @@ define('./ws-client.js', function (module, require) {
 
     return {
       get: get,
-      setToken: function (t) {
+      setToken: function (t, scopedHealth) {
         if (typeof t !== 'string' || !TOKEN_RE.test(t)) return false;
         invalidate();
-        token = t; authReported = false;
+        token = t; accountHealth = scopedHealth === true; authReported = false;
         return true;
       },
       setNoAuth: function () { invalidate(); noAuth = true; authReported = false; },
@@ -3395,6 +3399,7 @@ define('./ws-app.js', function (module, require) {
     let zone = core.makeZone('local', inj.offsetAt);
     let session = null;
     let testNoAuth = false;
+    let accountMode = false;
     let discovering = true;
     let route = core.parseHash('');
     let current = null;
@@ -3566,7 +3571,7 @@ define('./ws-app.js', function (module, require) {
       const token = input.value;
       input.value = '';
       if (testNoAuth) client.setNoAuth();
-      else if (!client.setToken(token)) {
+      else if (!client.setToken(token, accountMode)) {
         banner('error', '令牌格式不对：应为 43 位的 URL 安全字符（字母、数字、- 和 _）。');
         return;
       }
@@ -3586,7 +3591,8 @@ define('./ws-app.js', function (module, require) {
         return;
       }
       const d = r.data;
-      if (!core.isObj(d) || typeof d.subject !== 'string' || (d.role !== 'user' && d.role !== 'admin')) {
+      if (!core.isObj(d) || typeof d.subject !== 'string' ||
+          (d.role !== 'user' && (accountMode || d.role !== 'admin'))) {
         client.clear();
         paintSession();
         renderDisconnected();
@@ -3620,6 +3626,8 @@ define('./ws-app.js', function (module, require) {
     const discovery = client.get('/v1/session').then(function (r) {
       discovering = false;
       if (r.stale) { paintSession(); if (!client.connected()) renderRoute(); return; }
+      accountMode = Boolean(r.ok && r.data.test_no_auth === false &&
+        (r.data.multiuser === true || r.data.multiuser_preview === true));
       testNoAuth = !!(r.ok && r.data.test_no_auth === true);
       paintSession();
       if (testNoAuth) return connect();

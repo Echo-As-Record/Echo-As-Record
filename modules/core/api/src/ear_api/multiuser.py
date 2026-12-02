@@ -1,4 +1,4 @@
-"""Opt-in preview: one ordinary account per independently deployed Storage."""
+"""Route one ordinary account per independently deployed Storage."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import re
 import socket
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
-from typing import Self
+from typing import Literal, Self
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -19,8 +19,13 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ear_api.app import create_app
 from ear_api.boundary import USER_MODULES, Boundary, failure, response
-from ear_api.config import Settings
-from ear_api.interaction_paths import InteractionPaths, require_disjoint_spools
+from ear_api.config import LOOPBACK_HOSTS, Settings
+from ear_api.interaction_paths import (
+    InteractionPaths,
+    require_disjoint_settings,
+    require_disjoint_spools,
+)
+from ear_api.location_upload import CONFIRM, LOCATION_UPLOADS
 from ear_api.module_manifests import InstalledCatalog, discover_installed_modules
 from ear_api.module_web_paths import ASSET_BASENAME, MODULE_ID
 from ear_api.module_worker import (
@@ -35,6 +40,7 @@ from ear_api.user_modules import UserModules
 
 class MultiuserSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    mode: Literal["preview", "production"] = "preview"
     accounts: tuple[Settings, ...] = Field(min_length=2, max_length=8)
     interaction_catalog_directory: Path | None = None
     interaction_roots: dict[str, Path] | None = Field(default=None, repr=False)
@@ -42,44 +48,69 @@ class MultiuserSettings(BaseModel):
 
     @model_validator(mode="after")
     def isolated_accounts(self) -> Self:
+        production = self.mode == "production"
         first = self.accounts[0]
         if first.public_origin is None:
-            raise ValueError("explicit preview origin required")
+            raise ValueError("explicit multiuser origin required")
         origin = httpx.URL(first.public_origin)
         canonical_origin = f"{origin.scheme}://{origin.netloc.decode('ascii')}"
         if first.public_origin.rstrip("/") != canonical_origin or (
-            origin.scheme == "http" and origin.host not in {"127.0.0.1", "::1", "localhost"}
+            (production or origin.scheme == "http") and origin.host not in LOOPBACK_HOSTS
         ):
-            raise ValueError("canonical HTTPS or loopback preview origin required")
+            raise ValueError(
+                "production requires a canonical loopback origin; preview allows HTTPS"
+            )
+        if production and (
+            self.interaction_catalog_directory is not None
+            or self.interaction_roots is not None
+            or self.interaction_workers
+        ):
+            raise ValueError("production does not enable interaction modules")
+
         subjects, credentials, endpoints = set(), set(), set()
-        spools = []
+        spools, setting_dirs, setting_files = [], [], []
+        admins = 0
         for account in self.accounts:
             if (
                 account.public_origin != first.public_origin
                 or account.static_dir != first.static_dir
-                or len(account.bindings) != 1
                 or account.test_no_auth
                 or account.execution_action_v2
-                or any(
-                    option is not None
-                    for option in (
-                        account.execution_journal,
-                        account.model_settings_file,
-                        account.module_settings_file,
-                        account.module_center_directory,
-                        account.external_modules_directory,
-                        account.external_modules_runtime_directory,
-                        account.location_upload_storage_token,
-                    )
-                )
+                or account.execution_journal is not None
+                or account.external_modules_directory is not None
+                or account.external_modules_runtime_directory is not None
             ):
                 raise ValueError("unsupported multiuser account configuration")
-            (binding,) = account.bindings
-            if binding.role != "user" or binding.token is None or binding.subject in subjects:
-                raise ValueError("distinct ordinary account bindings required")
-            subjects.add(binding.subject)
-            for token in (binding.token, binding.storage_token):
-                credential = token.get_secret_value()
+            users = [b for b in account.bindings if b.role == "user"]
+            lane_admins = len(account.bindings) - len(users)
+            if len(users) != 1 or (not production and lane_admins):
+                raise ValueError("exactly one ordinary binding required per lane")
+            admins += lane_admins
+            files = [
+                p
+                for p in (account.model_settings_file, account.module_settings_file)
+                if p is not None
+            ]
+            broker = account.module_center_directory
+            gps = account.location_upload_storage_token
+            if not production and (files or broker is not None or gps is not None):
+                raise ValueError("unsupported multiuser account configuration")
+            if production and files and not lane_admins:
+                raise ValueError("private settings require an operator in the same lane")
+            setting_files.extend(files)
+            if broker is not None:
+                setting_dirs.append(broker)
+            for binding in account.bindings:
+                if binding.token is None or binding.subject in subjects:
+                    raise ValueError("distinct authenticated account bindings required")
+                subjects.add(binding.subject)
+                for token in (binding.token, binding.storage_token):
+                    credential = token.get_secret_value()
+                    if credential in credentials:
+                        raise ValueError("aliased multiuser credentials")
+                    credentials.add(credential)
+            if gps is not None:
+                credential = gps.get_secret_value()
                 if credential in credentials:
                     raise ValueError("aliased multiuser credentials")
                 credentials.add(credential)
@@ -89,10 +120,17 @@ class MultiuserSettings(BaseModel):
             endpoints.add(endpoint)
             if account.recording_intake_root is not None:
                 spools.append(account.recording_intake_root)
+        if production and admins > 1:
+            raise ValueError("at most one operator binding is allowed")
         try:
             require_disjoint_spools(spools, first.static_dir)
         except (OSError, RuntimeError):
             raise ValueError("unsafe multiuser spool topology") from None
+        if production:
+            try:
+                require_disjoint_settings(spools, first.static_dir, setting_dirs, setting_files)
+            except (OSError, RuntimeError, ValueError):
+                raise ValueError("unsafe production settings topology") from None
         for worker in self.interaction_workers:
             if worker.subject not in subjects:
                 raise ValueError("worker requires a configured account subject")
@@ -173,6 +211,42 @@ _PRIVATE = re.compile(
     r"records/[^/]+(?:/[^/]+(?:/history)?)?|feedback(?:/[^/]+/status)?|"
     r"previews/(?:reextract|person/[^/]+)|recording-uploads(?:/[^/]+(?:/result)?)?))"
 )
+# Separate read/write tables for the first production gate. Plugin management
+# is read-only here: registration, permission changes and credential issue stay closed.
+_PRODUCTION_ADMIN_GET = re.compile(
+    r"/v1/(?:plugins|module-center|settings/(?:model|modules(?:/[^/]+)?)|"
+    r"management/(?:results(?:/[^/]+)?|history/jobs/[^/]+))"
+)
+_PRODUCTION_ADMIN_PUT = re.compile(r"/v1/(?:module-center/[^/]+|settings/(?:model|modules/[^/]+))")
+_CLOSED_MANAGEMENT_POST = re.compile(r"/v1/management/(?:requests|credentials/[^/]+/claim)")
+_PRODUCTION_USER_GET = re.compile(
+    r"/(?:health/ready|v1/(?:evidence(?:/search)?|persons|timeline|week-coverage|"
+    r"source-timeline|recording-intervals|source-evidence/[^/]+|"
+    r"records/[^/]+(?:/[^/]+(?:/history)?)?|feedback/[^/]+/status|previews/person/[^/]+|"
+    r"recording-uploads(?:/[^/]+(?:/result)?)?))"
+    rf"|{LOCATION_UPLOADS}(?:/[^/]+)?"
+)
+_PRODUCTION_USER_POST = frozenset(
+    {
+        "/v1/feedback",
+        "/v1/previews/reextract",
+        "/v1/recording-uploads",
+        LOCATION_UPLOADS,
+        LOCATION_UPLOADS + "/preview",
+    }
+)
+_PRODUCTION_PLUGINS_PAGE = re.compile(r"/plugins/(?:[A-Za-z0-9_.-]+)?")
+_STOCK_MODULES = frozenset(
+    {
+        "activity_notes",
+        "collect_librechat",
+        "legacy_ear",
+        "librechat",
+        "location_upload",
+        "recording_upload",
+        "sequential_records",
+    }
+)
 # Drop cookies, proxy identity/routing headers, and anything not needed by the
 # existing gateway. Normalize names without collapsing duplicate Authorization.
 _REQUEST_HEADERS = {
@@ -190,10 +264,10 @@ _REQUEST_HEADERS = {
 }
 
 
-async def _preview_session(scope: Scope, receive: Receive, send: Send) -> None:
+async def _multiuser_session(scope: Scope, receive: Receive, send: Send, *, marker: str) -> None:
     if scope["query_string"] or scope["ear_api.body"]:
         raise GatewayError(422, "invalid_input")
-    await response({"test_no_auth": False, "multiuser_preview": True})(scope, receive, send)
+    await response({"test_no_auth": False, marker: True})(scope, receive, send)
 
 
 async def _recording_entry(scope: Scope, receive: Receive, send: Send) -> None:
@@ -204,6 +278,7 @@ async def _recording_entry(scope: Scope, receive: Receive, send: Send) -> None:
 
 
 def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
+    production = settings.mode == "production"
     paths = settings.interaction_paths()
     user_modules = None
     workers: list[tuple[bytes, ASGIApp]] = []
@@ -221,14 +296,27 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
         for worker in settings.interaction_workers:
             digest = hashlib.sha256(worker.token.get_secret_value().encode("ascii")).digest()
             workers.append((digest, worker_endpoint(by_subject[worker.subject], paths, worker)))
+    if production:
+        packaged = {
+            module_id: item
+            for module_id, item in discover_installed_modules().items()
+            if module_id in _STOCK_MODULES and not item.external
+        }
     accounts = []
+    account_apps = []
     for account in settings.accounts:
-        token = account.bindings[0].token
-        assert token is not None  # Validated by MultiuserSettings.
-        digest = hashlib.sha256(token.get_secret_value().encode("ascii")).digest()
-        accounts.append(
-            (digest, create_app(account, user_modules=user_modules, installed_catalog=packaged))
+        app = create_app(
+            account,
+            user_modules=user_modules,
+            installed_catalog=packaged,
+            production_multiuser=production,
         )
+        account_apps.append(app)
+        for binding in account.bindings:
+            token = binding.token
+            assert token is not None  # Validated by MultiuserSettings.
+            digest = hashlib.sha256(token.get_secret_value().encode("ascii")).digest()
+            accounts.append((digest, binding.role, app))
 
     # Reuse trusted packaged presentation only. The public routes below cannot
     # reach an account or its Storage, even when account capabilities differ.
@@ -239,20 +327,43 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             "recording_intake_root": None,
             "recording_intake_owner": None,
             "recording_upload_trial_capacity": None,
+            **(
+                {
+                    "bindings": (),
+                    "storage_url": "http://127.0.0.1:1",
+                    "location_upload_owner": None,
+                    "location_upload_storage_token": None,
+                    "model_settings_file": None,
+                    "module_settings_file": None,
+                    "module_center_directory": None,
+                    "authenticated_module_center": False,
+                }
+                if production
+                else {}
+            ),
         }
     )
     public = create_app(neutral, installed_catalog=packaged)
-    preview_session = Boundary(_preview_session, neutral)
+
+    async def anonymous_session(scope: Scope, receive: Receive, send: Send) -> None:
+        await _multiuser_session(
+            scope, receive, send, marker="multiuser" if production else "multiuser_preview"
+        )
+
+    shared_session = Boundary(anonymous_session, neutral)
     origin = neutral.public_origin
     assert origin is not None  # Validated by MultiuserSettings.
     expected_host = httpx.URL(origin).netloc
     origins = ([], [origin.rstrip("/").encode("ascii")])
+    allowed_headers = (
+        _REQUEST_HEADERS | {CONFIRM.encode("ascii")} if production else _REQUEST_HEADERS
+    )
     public_recording_entry = Boundary(_recording_entry, neutral)
 
     @asynccontextmanager
     async def lifespan(_router):
         async with AsyncExitStack() as stack:
-            for app in (public, *(app for _, app in accounts)):
+            for app in (public, *account_apps):
                 await stack.enter_async_context(app.router.lifespan_context(app))
             yield
 
@@ -290,7 +401,7 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             # The preview is served at the origin root, not mounted below a proxy prefix.
             await reject(404, "not_found")
             return
-        headers = [(k.lower(), v) for k, v in raw if k.lower() in _REQUEST_HEADERS]
+        headers = [(k.lower(), v) for k, v in raw if k.lower() in allowed_headers]
         if [v for k, v in headers if k == b"host"] != [expected_host]:
             await reject(403, "host_denied")
             return
@@ -325,26 +436,60 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             return
 
         selected = None
+        role = None
         if supplied:
             if digest is not None:
-                for expected, account_app in accounts:
+                for expected, account_role, account_app in accounts:
                     if hmac.compare_digest(expected, digest):
-                        selected = account_app
+                        selected, role = account_app, account_role
             if selected is None:
                 await reject(401, "unauthenticated")
                 return
 
         method = scope["method"]
         if method == "GET" and path == "/v1/session":
-            target = selected if selected is not None else preview_session
+            target = selected if role == "user" else shared_session
         elif method == "GET" and path in _PUBLIC_GET:
-            target = selected if path == "/v1/web-views" and selected is not None else public
+            account_view = path == "/v1/web-views" or (
+                production and path == "/v1/settings/navigation"
+            )
+            target = selected if account_view and role == "user" else public
         elif method == "GET" and path == "/recording-upload/" and neutral.static_dir is not None:
             target = public_recording_entry
         elif method in {"GET", "HEAD"} and (
-            _STATIC.fullmatch(path) or _MODULE_ASSET.fullmatch(path)
+            _STATIC.fullmatch(path)
+            or _MODULE_ASSET.fullmatch(path)
+            or (production and _PRODUCTION_PLUGINS_PAGE.fullmatch(path))
         ):
             target = public
+        elif production:
+            admin_route = (method == "GET" and _PRODUCTION_ADMIN_GET.fullmatch(path)) or (
+                method == "PUT" and _PRODUCTION_ADMIN_PUT.fullmatch(path)
+            )
+            user_route = (method == "GET" and _PRODUCTION_USER_GET.fullmatch(path)) or (
+                method == "POST" and path in _PRODUCTION_USER_POST
+            )
+            closed_admin = method == "POST" and _CLOSED_MANAGEMENT_POST.fullmatch(path)
+            shared_me = method == "GET" and path == "/v1/me"
+            if not (admin_route or user_route or shared_me or closed_admin):
+                await reject(404, "not_found")
+                return
+            if selected is None:
+                await reject(401, "unauthenticated")
+                return
+            if (admin_route or closed_admin) and role != "admin":
+                await reject(403, "admin_required")
+                return
+            if closed_admin:
+                await reject(403, "production_operation_disabled")
+                return
+            if user_route and role != "user":
+                await reject(403, "user_required")
+                return
+            if method in {"POST", "PUT"} and not any(k == b"origin" for k, _ in headers):
+                await reject(403, "origin_required")
+                return
+            target = selected
         elif _PRIVATE.fullmatch(path) or (
             user_modules is not None and _INTERACTION.fullmatch(path)
         ):
@@ -355,6 +500,7 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
         else:
             await reject(404, "not_found")
             return
+        assert target is not None  # Only authorized routes can select an account app.
         if target is not selected:
             headers = [(k, v) for k, v in headers if k != b"authorization"]
         await target({**scope, "headers": headers}, receive, no_cookies)

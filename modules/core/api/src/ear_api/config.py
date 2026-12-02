@@ -13,6 +13,7 @@ from ear_adapter.native_channels import MAX_AUDIO_BYTES
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 Token = Annotated[SecretStr, Field(min_length=43, max_length=43)]
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 class Binding(BaseModel):
@@ -65,6 +66,7 @@ class Settings(BaseModel):
     location_upload_storage_token: Token | None = None
     module_settings_file: Path | None = None
     module_center_directory: Path | None = None
+    authenticated_module_center: bool = Field(default=False, strict=True)
     external_modules_directory: Path | None = None
     external_modules_runtime_directory: Path | None = None
     execution_action_v2: bool = Field(default=False, strict=True)
@@ -131,11 +133,10 @@ class Settings(BaseModel):
                 "no-auth model settings require explicit loopback admin and settings file"
             )
         if self.test_no_auth:
-            if self.public_origin is None or httpx.URL(self.public_origin).host not in {
-                "127.0.0.1",
-                "localhost",
-                "::1",
-            }:
+            if (
+                self.public_origin is None
+                or httpx.URL(self.public_origin).host not in LOOPBACK_HOSTS
+            ):
                 raise ValueError("test_no_auth requires an explicit loopback public_origin")
             roles = ("user", "admin") if self.test_no_auth_role == "admin" else ("user",)
             for role in roles:
@@ -165,9 +166,24 @@ class Settings(BaseModel):
             or self.module_settings_file in (self.model_settings_file, self.execution_journal)
         ):
             raise ValueError("module settings require a separate absolute file path")
+        if self.authenticated_module_center and (
+            self.test_no_auth
+            or self.public_origin is None
+            or httpx.URL(self.public_origin).host not in LOOPBACK_HOSTS
+            or self.module_center_directory is None
+            or any(
+                sum(b.role == role and b.token is not None for b in self.bindings) != 1
+                for role in ("user", "admin")
+            )
+        ):
+            raise ValueError(
+                "authenticated module center requires loopback and user/admin bindings"
+            )
         if self.module_center_directory is not None and (
-            not self.test_no_auth
-            or self.test_no_auth_role != "admin"
+            not (
+                self.authenticated_module_center
+                or (self.test_no_auth and self.test_no_auth_role == "admin")
+            )
             or not self.module_center_directory.is_absolute()
             or not self.module_center_directory.name
             or ".." in self.module_center_directory.parts

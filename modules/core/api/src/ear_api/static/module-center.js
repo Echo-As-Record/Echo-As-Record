@@ -3,12 +3,13 @@
   'use strict';
   if (typeof module === 'object' && module.exports) module.exports = factory;
   else {
-    root.EarModuleCenter = (panel, category, navigate) => factory(root, panel, category, navigate);
+    root.EarModuleCenter = (panel, category, navigate, options) => factory(root, panel, category, navigate, options);
     const recovery = root.document.getElementById('module-center-recovery');
     if (recovery) factory(root, recovery);
   }
-})(typeof window !== 'undefined' ? window : globalThis, function boot(win, panel, category, navigate) {
+})(typeof window !== 'undefined' ? window : globalThis, function boot(win, panel, category, navigate, options) {
   'use strict';
+  const {requireAdmin = false} = options ?? {};
   // One template for both embedded categories and the standalone recovery page.
   const shell = win.document.createElement('template');
   shell.innerHTML = `<div class="toolbar">
@@ -46,7 +47,9 @@
       <p class="module-message message" role="status"></p>
     </li>
   </template>`;
+  const controls = [...shell.content.childNodes];
   panel.append(shell.content);
+  const lifetime = new AbortController(), events = {signal:lifetime.signal};
   const $ = id => panel.querySelector(`[data-module-center="${id}"]`);
   const standalone = category === undefined;
   const status = $('status');
@@ -119,7 +122,7 @@
     row.button.setAttribute('aria-describedby', row.title.id);
     row.button.addEventListener('click', () => void toggle(id, row));
     if (navigate) row.link.addEventListener('click', event => {
-      if (!row.viewKey || row.link.hidden || event.button !== 0 || event.ctrlKey || event.metaKey ||
+      if (suspended || rows.get(id) !== row || !row.viewKey || row.link.hidden || event.button !== 0 || event.ctrlKey || event.metaKey ||
           event.shiftKey || event.altKey || event.defaultPrevented) return;
       event.preventDefault(); navigate(row.viewKey, null);
     });
@@ -322,7 +325,7 @@
   }
 
   async function toggle(id, row) {
-    if (row.button.disabled || row.value?.manageable === false) return;
+    if (suspended || rows.get(id) !== row || row.button.disabled || row.value?.manageable === false) return;
     const active = connection.signal;
     const { enabled, revision } = row.value;
     row.saving = true;
@@ -371,11 +374,11 @@
     }
     token = candidate;
     void refresh();
-  });
+  }, events);
   disconnectButton.addEventListener('click', () => {
     if (!disconnectButton.hidden) requireBearer('已断开连接，令牌已清除。');
-  });
-  refreshButton.addEventListener('click', () => void refresh());
+  }, events);
+  refreshButton.addEventListener('click', () => void refresh(), events);
   let resumeOnRestore = false;
   function hide() {
     suspended = true;
@@ -385,13 +388,21 @@
   function show() {
     if (!suspended) return;
     suspended = false;
-    needsBearer = false;
-    void refresh();
+    start();
   }
-  win.addEventListener('pagehide', () => { resumeOnRestore = !suspended; hide(); });
+  function start() {
+    if (requireAdmin) requireBearer('请使用管理员 API 令牌连接。');
+    else { needsBearer = false; void refresh(); }
+  }
+  win.addEventListener('pagehide', () => { resumeOnRestore = !suspended; hide(); }, events);
   win.addEventListener('pageshow', event => {
     if (event.persisted && resumeOnRestore && suspended) show();
-  });
-  void refresh();
-  return {show, hide};
+  }, events);
+  start();
+  return {show, hide, destroy() {
+    lifetime.abort();
+    suspended = true;
+    resetConnection(true);
+    for (const node of controls) node.remove();
+  }};
 });

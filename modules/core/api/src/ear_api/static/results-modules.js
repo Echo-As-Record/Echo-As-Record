@@ -184,7 +184,7 @@
   function settingsHost(win) {
     const assets = assetLoader(win);
     const doc = win.document;
-    return (view, panel) => {
+    function mount(view, panel) {
       let controller, activeStyles = [];
       function hide() {
         controller?.abort(); controller = null;
@@ -216,7 +216,8 @@
       }
       void show();
       return {show, hide};
-    };
+    }
+    return {mount, reset:assets.reset};
   }
 
   function boot(win, {sidebar, reader, viewport, beforeTab, footer, el, link, button, navigate, openSidebar,
@@ -276,9 +277,17 @@
         activeStyles = styles;
         for (const style of styles) style.media = 'all';
         sidebar.hidden = false; reader.replaceChildren();
-        const send = ui.scopedRequest(win,adapter.allows || (() => false),getToken,authFailure);
-        const request = (path, requestedSignal = signal, options) => send(path,
-          requestedSignal === signal ? signal : win.AbortSignal.any([signal,requestedSignal]),options);
+        const send = ui.scopedRequest(win,adapter.allows || (() => false),() => {
+          if (signal.aborted) throw {status:401};
+          return getToken();
+        },authFailure);
+        const request = async (path, requestedSignal = signal, options) => {
+          const active = requestedSignal === signal ? signal : win.AbortSignal.any([signal,requestedSignal]);
+          active.throwIfAborted();
+          const data = await send(path,active,options);
+          active.throwIfAborted();
+          return data;
+        };
         const hrefQuery = params => queryHref(view,home,params);
         const navigateQuery = (params, options) => { if (!signal.aborted) navigate(hrefQuery(params),options); };
         const receipts = query.getAll('receipt');

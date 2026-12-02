@@ -1,7 +1,8 @@
 'use strict';
 
 (function (win) {
-  function mount($) {
+  function mount($, {requireAdmin = false} = {}) {
+    const lifetime = new AbortController(), events = {signal:lifetime.signal};
     const connectForm = $('connect-form');
     const tokenInput = $('token-input');
     const editArea = $('edit-area');
@@ -36,6 +37,7 @@
       clearSelection();
       editArea.hidden = !loopbackAdmin;
       connectForm.hidden = loopbackAdmin;
+      $('reload-btn').disabled = false;
       status(message);
     }
 
@@ -46,15 +48,21 @@
       };
     }
 
+    function promptAdmin() {
+      connectForm.hidden = false;
+      status('请使用管理员 API 令牌连接。');
+    }
+
     async function start() {
-      const signal = AbortSignal.timeout(15000);
+      if (requireAdmin) { promptAdmin(); return; }
+      const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(15000)]);
       try {
         const res = await fetch('/v1/session', options('GET', signal));
         if (!res.ok) throw new Error();
         const { test_no_auth: noAuth, test_no_auth_model_settings: settingsNoAuth } = await res.json();
+        if (lifetime.signal.aborted) return;
         if (noAuth === false) {
-          connectForm.hidden = false;
-          status('请使用管理员 API 令牌连接。');
+          promptAdmin();
         } else if (noAuth === true && settingsNoAuth === true) {
           loopbackAdmin = true;
           connectForm.hidden = true;
@@ -67,7 +75,7 @@
           throw new Error();
         }
       } catch (_) {
-        status('无法检查登录方式，请刷新页面后重试。');
+        if (!lifetime.signal.aborted) status('无法检查登录方式，请刷新页面后重试。');
       }
     }
 
@@ -138,7 +146,7 @@
       connectForm.hidden = true;
       editArea.hidden = false;
       request('GET');
-    });
+    }, events);
 
     modelForm.addEventListener('submit', (event) => {
       event.preventDefault();
@@ -148,24 +156,32 @@
         return;
       }
       request('PUT', modelInput.value);
-    });
+    }, events);
 
-    $('reload-btn').addEventListener('click', () => request('GET'));
-    $('disconnect-btn').addEventListener('click', () => disconnect('已断开。'));
-    window.addEventListener('pagehide', () => {
+    $('reload-btn').addEventListener('click', () => request('GET'), events);
+    $('disconnect-btn').addEventListener('click', () => disconnect('已断开。'), events);
+    win.addEventListener('pagehide', () => {
       // Without this, back/forward cache could restore an already authenticated page.
       if (token !== null || loopbackAdmin) disconnect('已断开。');
       tokenInput.value = '';
-    });
-    window.addEventListener('pageshow', (event) => {
+    }, events);
+    win.addEventListener('pageshow', (event) => {
       if (event.persisted && loopbackAdmin) request('GET');
-    });
+    }, events);
     start();
-    return {hide() {
-      if (token !== null) disconnect('已离开设置，令牌已清除。请重新连接。');
-      tokenInput.value = '';
-    }};
+    return {
+      hide() {
+        if (token !== null) disconnect('已离开设置，令牌已清除。请重新连接。');
+        tokenInput.value = '';
+      },
+      destroy() {
+        lifetime.abort();
+        loopbackAdmin = false;
+        disconnect('');
+        connectForm.hidden = true;
+      }
+    };
   }
-  win.EarModelSettings = (root) => mount(id => root.querySelector(`[data-model-control="${id}"]`));
+  win.EarModelSettings = (root, options) => mount(id => root.querySelector(`[data-model-control="${id}"]`), options);
   if (document.getElementById('setting-model-gateway')) mount(id => document.getElementById(id));
 })(window);

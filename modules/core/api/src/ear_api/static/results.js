@@ -12,18 +12,22 @@
   const plainClick = e => !e.button && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && !e.defaultPrevented;
   const tokenPrompt = '输入 API 令牌以继续。令牌只在当前页面内存中保留。';
   const previewPrompt = '多用户预览 · 仅含合成数据。请输入账号的访问令牌。';
+  const accountPrompt = '请输入普通账号的 API 访问令牌。令牌只在当前页面内存中保留。';
 
   function boot(win) {
     const doc = win.document, $ = id => doc.getElementById(id);
     const board = $('board'), viewport = $('reader'), pane = $('reader-pane'), panel = $('week-sidebar');
     const settingsLink = $('settings-link'), toggle = $('sidebar-toggle');
+    const connection = $('connection'), accountPanel = $('account-settings-panel');
     const narrow = win.matchMedia('(max-width: 720px)');
     let wideSidebar = true, narrowSidebar = false;
     let session = null, token = null, connected = false, inSettings = false;
     let connecting, discovery, stamp = 0, account = null;
-    let baseSession = null;
+    let baseSession = null, loginTarget = ROOT;
     const isPreview = () => baseSession?.multiuser_preview === true;
-    const previewGet = (value, signal, path) => win.EarModuleUI.scopedRequest(win,
+    const isFormal = () => baseSession?.multiuser === true;
+    const isMultiuser = () => isFormal() || isPreview();
+    const accountGet = (value, signal, path) => win.EarModuleUI.scopedRequest(win,
       (method, target) => method === 'GET' && ['/v1/me', '/v1/session'].includes(target),
       () => value)(path, signal);
     const canUsePersonal = () => isPreview() && connected && account !== null && session?.user_modules === true;
@@ -78,7 +82,14 @@
       navigate(settingsHref(item));
     }, (key, receipt) => navigate(modules.moduleHref(key, receipt)), {
       account: {
-        show() { $('multiuser-subject').textContent = connected ? account ?? '' : ''; },
+        show() {
+          $('multiuser-subject').textContent = connected ? account ?? '' : '';
+          if (isFormal()) {
+            const switchButton = $('multiuser-switch');
+            $('multiuser-subject').parentElement.hidden = !connected;
+            switchButton.previousElementSibling.hidden = switchButton.hidden = !connected;
+          }
+        },
         hide() { $('multiuser-subject').textContent = ''; },
       },
       'user-modules': personal,
@@ -93,7 +104,7 @@
       if (discovery) return discovery.promise;
       const state = {controller:new win.AbortController()};
       discovery = state;
-      state.promise = bundles.discover(state.controller.signal, isPreview() && connected ? token : null).then(views => {
+      state.promise = bundles.discover(state.controller.signal, isMultiuser() && connected ? token : null).then(views => {
         if (discovery === state) bundles.paint(views);
         return views;
       }).catch(error => {
@@ -107,7 +118,9 @@
       connected = false; token = null;
       connecting?.abort(); connecting = null;
       discovery?.controller.abort(); discovery = null;
-      settings.hide(); inSettings = false; settingsLink.removeAttribute('aria-current');
+      if (isFormal()) settings.reset();
+      else settings.hide();
+      inSettings = false; settingsLink.removeAttribute('aria-current');
       personal.reset();
       bundles.reset();
       $('token').value = '';
@@ -116,24 +129,36 @@
     }
     function disconnect(message) {
       stopData();
-      board.hidden = true; $('connection').hidden = false;
       $('connect-form').hidden = session?.test_no_auth !== false;
       $('reconnect').hidden = session?.test_no_auth === false;
       $('connection-status').textContent = message;
+      if (isFormal()) {
+        void renderRoute();
+      } else {
+        board.hidden = true; connection.hidden = false;
+      }
     }
     function showBoard() {
-      $('connection').hidden = true; board.hidden = false;
+      connection.hidden = !isFormal() || connected; board.hidden = false;
     }
     async function discover() {
+      if (isFormal()) board.before(connection);
       baseSession = null; disconnect('正在连接 Ear…'); $('reconnect').hidden = true;
       const controller = connecting = new win.AbortController();
       try {
         const data = await modules.publicGet(win, '/v1/session', controller.signal);
         if (controller.signal.aborted) return;
-        if (typeof data?.test_no_auth !== 'boolean') throw Error('Invalid session');
+        const formal = data?.multiuser === true, preview = data?.multiuser_preview === true;
+        if (typeof data?.test_no_auth !== 'boolean' ||
+            ((formal || preview) && data.test_no_auth) || (formal && preview)) throw Error('Invalid session');
         session = baseSession = Object.freeze({...data});
         connected = data.test_no_auth;
-        void renderRoute();
+        if (formal) {
+          const entry = win.location.pathname + win.location.search;
+          loginTarget = entry === settingsHref('account') ? ROOT : entry;
+          accountPanel.append(connection);
+          disconnect(accountPrompt);
+        } else void renderRoute();
       } catch (_) {
         if (!controller.signal.aborted) disconnect('无法连接 Ear。请重新连接。');
       } finally {
@@ -143,6 +168,10 @@
     async function renderRoute(focus = false, notice = '') {
       if (!session) return;
       if (isPreview() && !connected) { disconnect(previewPrompt); return; }
+      const signingIn = isFormal() && !connected;
+      if (signingIn && win.location.pathname + win.location.search !== settingsHref('account')) {
+        win.history.replaceState({}, '', settingsHref('account'));
+      }
       if (canUsePersonal() && win.location.pathname + win.location.search === LEGACY_PERSONAL) {
         win.history.replaceState({}, '', settingsHref('user-modules'));
       }
@@ -151,17 +180,18 @@
       if (route.kind === 'settings') {
         bundles.hide(); bundles.select(null);
         if (!inSettings) {
-          if (narrow.matches) narrowSidebar = true;
+          if (narrow.matches) narrowSidebar = !signingIn;
           else wideSidebar = true;
           viewport.scrollTop = 0; panel.scrollTop = 0;
         }
         inSettings = true;
         showBoard(); settingsLink.setAttribute('aria-current','page');
         settings.show(route.key, new URL(settingsHref(),win.location.origin).search, {
-          account: isPreview() && connected && account !== null,
+          account: isFormal() || (isPreview() && connected && account !== null),
           modules: canUsePersonal(),
+          formal: isFormal(), token,
         });
-        void discoverBundles().catch(() => {});
+        if (!signingIn) void discoverBundles().catch(() => {});
       } else {
         if (!connected) { disconnect(tokenPrompt); return; }
         if (inSettings) {
@@ -208,27 +238,39 @@
     $('connect-form').addEventListener('submit', async e => {
       e.preventDefault();
       const value = $('token').value; $('token').value = '';
-      if (session?.test_no_auth !== false || (isPreview() && connected)) return;
+      if (session?.test_no_auth !== false || (isMultiuser() && connected)) return;
       if (!TOKEN.test(value)) { disconnect('请输入有效的 API 令牌。'); $('token').focus(); return; }
-      if (!isPreview()) { token = value; connected = true; void renderRoute(); return; }
+      if (!isMultiuser()) { token = value; connected = true; void renderRoute(); return; }
+      const formal = isFormal();
       connecting?.abort();
       const controller = connecting = new win.AbortController();
-      $('connection-status').textContent = '正在验证预览账号…';
+      $('connection-status').textContent = formal ? '正在验证账号…' : '正在验证预览账号…';
       try {
-        const identity = await previewGet(value, controller.signal, '/v1/me');
+        const identity = await accountGet(value, controller.signal, '/v1/me');
         if (identity?.role !== 'user' || typeof identity.subject !== 'string' ||
-            !/^[A-Za-z0-9_-]{1,64}$/.test(identity.subject)) throw Error('Invalid account');
+            !/^[A-Za-z0-9_-]{1,64}$/.test(identity.subject)) {
+          if (formal) throw {status:403};
+          throw Error('Invalid account');
+        }
         if (controller !== connecting || controller.signal.aborted) return;
-        const capabilities = await previewGet(value, controller.signal, '/v1/session');
-        if (capabilities?.test_no_auth !== false) throw Error('Invalid session');
+        const capabilities = await accountGet(value, controller.signal, '/v1/session');
+        if (capabilities?.test_no_auth !== false || (formal &&
+            (capabilities.multiuser !== true || capabilities.multiuser_preview === true))) throw Error('Invalid session');
         if (controller !== connecting || controller.signal.aborted) return;
-        session = Object.freeze({...capabilities, multiuser_preview:true});
+        session = Object.freeze(formal ? {...capabilities} : {...capabilities, multiuser_preview:true});
         token = value; account = identity.subject; connected = true;
-        void renderRoute();
+        if (formal) {
+          settings.hide(); inSettings = false;
+          win.history.replaceState({}, '', loginTarget);
+          loginTarget = ROOT;
+        }
+        void renderRoute(formal);
       } catch (error) {
         if (controller === connecting && !controller.signal.aborted) {
           disconnect(error?.status === 401 || error?.status === 403
-            ? '访问令牌无效，请重试。' : '暂时无法连接预览账号，请重试。');
+            ? (formal ? '无法使用此令牌登录，请输入普通账号的访问令牌。' : '访问令牌无效，请重试。')
+            : (formal ? '暂时无法连接账号，请重试。' : '暂时无法连接预览账号，请重试。'));
+          if (formal) $('token').focus();
         }
       } finally {
         if (controller === connecting) connecting = null;
@@ -236,9 +278,13 @@
     });
     $('reconnect').addEventListener('click', discover);
     $('multiuser-switch').addEventListener('click', () => {
-      if (!isPreview()) return;
-      win.history.replaceState({}, '', ROOT);
-      disconnect(previewPrompt); $('token').focus();
+      if (!isMultiuser() || !connected) return;
+      if (isFormal()) disconnect(accountPrompt);
+      else {
+        win.history.replaceState({}, '', ROOT);
+        disconnect(previewPrompt);
+      }
+      $('token').focus();
     });
     settingsLink.addEventListener('click', e => {
       if (!plainClick(e)) return;
