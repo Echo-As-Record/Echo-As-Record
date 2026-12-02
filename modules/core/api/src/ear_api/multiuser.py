@@ -8,11 +8,12 @@ import ipaddress
 import re
 import socket
 from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Self
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from starlette.responses import RedirectResponse
 from starlette.routing import Router
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -29,6 +30,7 @@ from ear_api.interaction_paths import (
     require_private_settings_root,
 )
 from ear_api.location_upload import CONFIRM, LOCATION_UPLOADS
+from ear_api.managed_accounts_http import ME, ManagedAccountsHTTP
 from ear_api.module_manifests import InstalledCatalog, discover_installed_modules
 from ear_api.module_web_paths import ASSET_BASENAME, MODULE_ID
 from ear_api.module_worker import (
@@ -45,6 +47,7 @@ class MultiuserSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
     mode: Literal["preview", "production"] = "preview"
     accounts: tuple[Settings, ...] = Field(min_length=2, max_length=8)
+    account_directory_file: Path | None = Field(default=None, repr=False)
     account_module_settings_directory: Path | None = None
     account_model_profile_files: dict[str, Path] | None = Field(default=None, repr=False)
     approved_model_base_urls: tuple[str, ...] = Field(default=(), max_length=32, repr=False)
@@ -76,7 +79,13 @@ class MultiuserSettings(BaseModel):
         module_root = self.account_module_settings_directory
         profiles = self.account_model_profile_files
         approved = self.approved_model_base_urls
-        if not production and (module_root is not None or profiles is not None or approved):
+        directory_file = self.account_directory_file
+        if not production and (
+            module_root is not None
+            or profiles is not None
+            or approved
+            or directory_file is not None
+        ):
             raise ValueError("account settings require production mode")
         if (profiles is not None) != bool(approved) or profiles == {}:
             raise ValueError("model profile files and approved base URLs are required together")
@@ -158,6 +167,12 @@ class MultiuserSettings(BaseModel):
                     # replacement is visible to the separately composed gateway.
                     require_private_settings_root(path.parent)
                     setting_dirs.append(path.parent)
+                if directory_file is not None:
+                    if not directory_file.name or directory_file.resolve() != directory_file:
+                        raise ValueError("canonical account directory file required")
+                    # The store uses a sibling marker, temporary files and a parent lock.
+                    require_private_settings_root(directory_file.parent)
+                    setting_dirs.append(directory_file.parent)
                 require_disjoint_settings(spools, first.static_dir, setting_dirs, setting_files)
             except (OSError, RuntimeError, ValueError):
                 raise ValueError("unsafe production settings topology") from None
@@ -230,6 +245,7 @@ def _endpoint(address: str) -> tuple[str, int]:
 
 # Only audited presentation endpoints can use the shared app. In particular, a
 # '/v1/' prefix is never sufficient to make a route public.
+_PERSONAL_PRESENTATION = {"/v1/session", "/v1/settings/navigation", "/v1/web-views"}
 _PUBLIC_GET = {"/", "/health/live", "/v1/settings/navigation", "/v1/web-views"}
 _STATIC = re.compile(r"/(?:results|workspace|settings|model-settings)/(?:[A-Za-z0-9_.-]+)?")
 _INTERACTION = re.compile(rf"{USER_MODULES}(?:/[^/]+(?:/settings|/jobs(?:/[^/]+)?)?)?")
@@ -267,6 +283,10 @@ _PRODUCTION_USER_POST = frozenset(
 )
 _PRODUCTION_PLUGINS_PAGE = re.compile(r"/plugins/(?:[A-Za-z0-9_.-]+)?")
 _ACCOUNT_MODULE = re.compile(rf"{MODULE_CONTROLS}/({MODULE_ID})")
+_SYSTEM_CONTROLS = "/v1/settings/system/module-controls"
+_SYSTEM_MODULE = re.compile(rf"{_SYSTEM_CONTROLS}/({MODULE_ID})")
+_SYSTEM_MODEL = "/v1/settings/system/model"
+_GLOBAL_MODEL = "/v1/settings/model"
 # Drop cookies, proxy identity/routing headers, and anything not needed by the
 # existing gateway. Normalize names without collapsing duplicate Authorization.
 _REQUEST_HEADERS = {
@@ -284,10 +304,56 @@ _REQUEST_HEADERS = {
 }
 
 
-async def _multiuser_session(scope: Scope, receive: Receive, send: Send, *, marker: str) -> None:
+def _production_user_route(method: str, path: str, *, profiles: bool) -> bool:
+    return (
+        (method == "GET" and _PRODUCTION_USER_GET.fullmatch(path) is not None)
+        or (method == "POST" and path in _PRODUCTION_USER_POST)
+        or (profiles and path == ACCOUNT_MODEL and method in {"GET", "PUT"})
+    )
+
+
+def _production_control_route(method: str, path: str) -> bool:
+    return (method == "GET" and path == MODULE_CONTROLS) or (
+        method in {"GET", "PUT"} and _ACCOUNT_MODULE.fullmatch(path) is not None
+    )
+
+
+def _system_alias(method: str, path: str) -> str | None:
+    if method in {"GET", "PUT"}:
+        if path == _SYSTEM_MODEL:
+            return _GLOBAL_MODEL
+        if method == "GET" and path == _SYSTEM_CONTROLS:
+            return MODULE_CONTROLS
+        if match := _SYSTEM_MODULE.fullmatch(path):
+            return f"{MODULE_CONTROLS}/{match[1]}"
+    return None
+
+
+@dataclass(frozen=True)
+class _InternalRoute:
+    app: ASGIApp
+    token: SecretStr
+
+    async def dispatch(
+        self, scope: Scope, receive: Receive, send: Send, *, path: str | None = None
+    ) -> None:
+        headers = [(k, v) for k, v in scope["headers"] if k != b"authorization"]
+        authorization = b"Bearer " + self.token.get_secret_value().encode("ascii")
+        target = {**scope, "headers": [*headers, (b"authorization", authorization)]}
+        if path is not None:
+            target.update(path=path, raw_path=path.encode("ascii"))
+        await self.app(target, receive, send)
+
+
+async def _multiuser_session(
+    scope: Scope, receive: Receive, send: Send, *, marker: str, managed_accounts: bool
+) -> None:
     if scope["query_string"] or scope["ear_api.body"]:
         raise GatewayError(422, "invalid_input")
-    await response({"test_no_auth": False, marker: True})(scope, receive, send)
+    capabilities = {"test_no_auth": False, marker: True}
+    if managed_accounts:
+        capabilities["managed_accounts"] = True
+    await response(capabilities)(scope, receive, send)
 
 
 async def _recording_entry(scope: Scope, receive: Receive, send: Send) -> None:
@@ -324,8 +390,12 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             for module_id, item in discover_installed_modules().items()
             if module_id in STOCK_MODULES and not item.external
         }
+    directory_file = settings.account_directory_file
     accounts = []
     account_apps = []
+    personal: dict[str, _InternalRoute] = {}
+    system: dict[str, _InternalRoute] = {}
+    internal_digests = []
     for account in settings.accounts:
         subject = next(binding.subject for binding in account.bindings if binding.role == "user")
         profile = profile_files.get(subject)
@@ -350,7 +420,27 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             token = binding.token
             assert token is not None  # Validated by MultiuserSettings.
             digest = hashlib.sha256(token.get_secret_value().encode("ascii")).digest()
-            accounts.append((digest, binding.role, app))
+            if directory_file is None:
+                accounts.append((digest, binding.role, app))
+                continue
+            internal_digests.append(digest)
+            internal_digests.append(
+                hashlib.sha256(binding.storage_token.get_secret_value().encode("ascii")).digest()
+            )
+            internal = _InternalRoute(app, token)
+            if binding.role == "user":
+                personal[binding.subject] = internal
+            else:
+                # Only the unique operator explicitly configured by the host.
+                if module_root is not None:
+                    system[MODULE_CONTROLS] = internal
+                if account.model_settings_file is not None:
+                    system[_GLOBAL_MODEL] = internal
+        if (
+            directory_file is not None
+            and (gps := account.location_upload_storage_token) is not None
+        ):
+            internal_digests.append(hashlib.sha256(gps.get_secret_value().encode("ascii")).digest())
 
     # Reuse trusted packaged presentation only. The public routes below cannot
     # reach an account or its Storage, even when account capabilities differ.
@@ -386,10 +476,24 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
 
     async def anonymous_session(scope: Scope, receive: Receive, send: Send) -> None:
         await _multiuser_session(
-            scope, receive, send, marker="multiuser" if production else "multiuser_preview"
+            scope,
+            receive,
+            send,
+            marker="multiuser" if production else "multiuser_preview",
+            managed_accounts=directory_file is not None,
         )
 
     shared_session = Boundary(anonymous_session, neutral)
+    managed = (
+        ManagedAccountsHTTP(
+            directory_file,
+            neutral,
+            tuple(internal_digests),
+            prebound_personal_subjects=frozenset(personal),
+        )
+        if directory_file is not None
+        else None
+    )
     origin = neutral.public_origin
     assert origin is not None  # Validated by MultiuserSettings.
     expected_host = httpx.URL(origin).netloc
@@ -407,6 +511,33 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             yield
 
     lifecycle = Router(lifespan=lifespan)
+
+    def presentation_target(
+        method: str, path: str, selected: ASGIApp | None, role: str | None
+    ) -> ASGIApp | None:
+        if method == "GET" and path == "/v1/session":
+            return (
+                selected
+                if role == "user" or (module_root is not None and role == "admin")
+                else shared_session
+            )
+        if method == "GET" and path in _PUBLIC_GET:
+            account_view = path == "/v1/web-views" or (
+                production and path == "/v1/settings/navigation"
+            )
+            admin_navigation = (
+                module_root is not None and path == "/v1/settings/navigation" and role == "admin"
+            )
+            return selected if (account_view and role == "user") or admin_navigation else public
+        if method == "GET" and path == "/recording-upload/" and neutral.static_dir is not None:
+            return public_recording_entry
+        if method in {"GET", "HEAD"} and (
+            _STATIC.fullmatch(path)
+            or _MODULE_ASSET.fullmatch(path)
+            or (production and _PRODUCTION_PLUGINS_PAGE.fullmatch(path))
+        ):
+            return public
+        return None
 
     async def dispatch(scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
@@ -452,9 +583,11 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             await reject(403, "cross_origin_denied")
             return
         supplied = [v for k, v in headers if k == b"authorization"]
-        digest = None
-        if len(supplied) == 1 and re.fullmatch(rb"Bearer [A-Za-z0-9_-]{43}", supplied[0]):
-            digest = hashlib.sha256(supplied[0][7:]).digest()
+        external = (
+            supplied[0][7:]
+            if len(supplied) == 1 and re.fullmatch(rb"Bearer [A-Za-z0-9_-]{43}", supplied[0])
+            else None
+        )
 
         # Exact worker paths and a separate credential table. Neither application
         # receives the other realm's Authorization header, even on public routes.
@@ -463,7 +596,8 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
                 await reject(404, "not_found")
                 return
             worker_app = None
-            if digest is not None:
+            if external is not None:
+                digest = hashlib.sha256(external).digest()
                 for expected, candidate in workers:
                     if hmac.compare_digest(expected, digest):
                         worker_app = candidate
@@ -474,10 +608,86 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             await worker_app({**scope, "headers": worker_headers}, receive, no_cookies)
             return
 
+        method = scope["method"]
+        origin_supplied = any(k == b"origin" for k, _ in headers)
+        if managed is not None:
+            system_alias = _system_alias(method, path)
+            system_route = None
+            if system_alias is not None:
+                key = _GLOBAL_MODEL if system_alias == _GLOBAL_MODEL else MODULE_CONTROLS
+                system_route = system.get(key)
+                if system_route is None:
+                    await reject(404, "not_found")
+                    return
+            # This branch never consults the static external-token table.
+            headers = [(k, v) for k, v in headers if k != b"authorization"]
+            clean_scope = {**scope, "headers": headers}
+            identity = bearer = lane = None
+            if supplied:
+                if external is None:
+                    await reject(401, "unauthenticated")
+                    return
+                bearer = SecretStr(external.decode("ascii"))
+                try:
+                    identity = await managed.authenticate(bearer)
+                except GatewayError as exc:
+                    await reject(exc.status, exc.code)
+                    return
+                except Exception:
+                    await reject(500, "internal_error")
+                    return
+                lane = personal.get(identity.subject)
+            if managed.handles(method, path) or system_route is not None:
+                if identity is None or bearer is None:
+                    await reject(401, "unauthenticated")
+                    return
+                if path != ME and identity.role != "admin":
+                    await reject(403, "admin_required")
+                    return
+                if method in {"POST", "PUT"} and not origin_supplied:
+                    await reject(403, "origin_required")
+                    return
+                if system_route is not None:
+                    await system_route.dispatch(clean_scope, receive, no_cookies, path=system_alias)
+                else:
+                    await managed.handle(
+                        clean_scope, receive, no_cookies, identity=identity, bearer=bearer
+                    )
+                return
+            if method == "GET" and path in _PERSONAL_PRESENTATION and identity is not None:
+                if lane is None:
+                    await reject(503, "personal_lane_unavailable")
+                    return
+                await lane.dispatch(clean_scope, receive, no_cookies)
+                return
+            target = presentation_target(method, path, None, None)
+            if target is not None:
+                await target(clean_scope, receive, no_cookies)
+                return
+            if not (
+                _production_user_route(method, path, profiles=bool(profile_files))
+                or (module_root is not None and _production_control_route(method, path))
+            ):
+                await reject(404, "not_found")
+                return
+            if identity is None:
+                await reject(401, "unauthenticated")
+                return
+            if lane is None:
+                await reject(503, "personal_lane_unavailable")
+                return
+            if method in {"POST", "PUT"} and not origin_supplied:
+                await reject(403, "origin_required")
+                return
+            # Whether the directory role is user or admin, use the ordinary lane binding.
+            await lane.dispatch(clean_scope, receive, no_cookies)
+            return
+
         selected = None
         role = None
         if supplied:
-            if digest is not None:
+            if external is not None:
+                digest = hashlib.sha256(external).digest()
                 for expected, account_role, account_app in accounts:
                     if hmac.compare_digest(expected, digest):
                         selected, role = account_app, account_role
@@ -485,44 +695,20 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
                 await reject(401, "unauthenticated")
                 return
 
-        method = scope["method"]
-        if method == "GET" and path == "/v1/session":
-            target = (
-                selected
-                if role == "user" or (module_root is not None and role == "admin")
-                else shared_session
-            )
-        elif method == "GET" and path in _PUBLIC_GET:
-            account_view = path == "/v1/web-views" or (
-                production and path == "/v1/settings/navigation"
-            )
-            admin_navigation = (
-                module_root is not None and path == "/v1/settings/navigation" and role == "admin"
-            )
-            target = selected if (account_view and role == "user") or admin_navigation else public
-        elif method == "GET" and path == "/recording-upload/" and neutral.static_dir is not None:
-            target = public_recording_entry
-        elif method in {"GET", "HEAD"} and (
-            _STATIC.fullmatch(path)
-            or _MODULE_ASSET.fullmatch(path)
-            or (production and _PRODUCTION_PLUGINS_PAGE.fullmatch(path))
-        ):
-            target = public
-        elif production:
+        target = presentation_target(method, path, selected, role)
+        if target is not None:
+            if target is not selected:
+                headers = [(k, v) for k, v in headers if k != b"authorization"]
+            await target({**scope, "headers": headers}, receive, no_cookies)
+            return
+        if production:
             admin_route = (method == "GET" and _PRODUCTION_ADMIN_GET.fullmatch(path)) or (
                 method == "PUT" and _PRODUCTION_ADMIN_PUT.fullmatch(path)
             )
-            user_route = (method == "GET" and _PRODUCTION_USER_GET.fullmatch(path)) or (
-                method == "POST" and path in _PRODUCTION_USER_POST
-            )
-            if profile_files and path == ACCOUNT_MODEL and method in {"GET", "PUT"}:
-                user_route = True
-            control_route = module_root is not None and (
-                (method == "GET" and path == MODULE_CONTROLS)
-                or (method in {"GET", "PUT"} and _ACCOUNT_MODULE.fullmatch(path))
-            )
+            user_route = _production_user_route(method, path, profiles=bool(profile_files))
+            control_route = module_root is not None and _production_control_route(method, path)
             closed_admin = method == "POST" and _CLOSED_MANAGEMENT_POST.fullmatch(path)
-            shared_me = method == "GET" and path == "/v1/me"
+            shared_me = method == "GET" and path == ME
             if not (admin_route or user_route or shared_me or closed_admin or control_route):
                 await reject(404, "not_found")
                 return
@@ -538,7 +724,7 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             if user_route and role != "user":
                 await reject(403, "user_required")
                 return
-            if method in {"POST", "PUT"} and not any(k == b"origin" for k, _ in headers):
+            if method in {"POST", "PUT"} and not origin_supplied:
                 await reject(403, "origin_required")
                 return
             target = selected
@@ -553,8 +739,6 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             await reject(404, "not_found")
             return
         assert target is not None  # Only authorized routes can select an account app.
-        if target is not selected:
-            headers = [(k, v) for k, v in headers if k != b"authorization"]
         await target({**scope, "headers": headers}, receive, no_cookies)
 
     return dispatch

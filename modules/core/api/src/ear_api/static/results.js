@@ -12,6 +12,7 @@
   const plainClick = e => !e.button && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && !e.defaultPrevented;
   const tokenPrompt = '输入 API 令牌以继续。令牌只在当前页面内存中保留。';
   const previewPrompt = '多用户预览 · 仅含合成数据。请输入账号的访问令牌。';
+  const managedPrompt = '请输入受管账号的 API 访问令牌（普通账号或管理员）。令牌只在当前页面内存中保留。';
   const accountPrompt = '请输入普通账号的 API 访问令牌。令牌只在当前页面内存中保留。';
 
   function boot(win) {
@@ -19,17 +20,36 @@
     const board = $('board'), viewport = $('reader'), pane = $('reader-pane'), panel = $('week-sidebar');
     const settingsLink = $('settings-link'), toggle = $('sidebar-toggle');
     const connection = $('connection'), accountPanel = $('account-settings-panel');
+    const laneStatus = $('managed-lane-status');
     const narrow = win.matchMedia('(max-width: 720px)');
     let wideSidebar = true, narrowSidebar = false;
     let session = null, token = null, connected = false, inSettings = false;
     let connecting, discovery, policyRefresh, policyDirty = false, stamp = 0, account = null;
-    let baseSession = null, loginTarget = ROOT;
+    let baseSession = null, loginTarget = ROOT, role = null, personalLaneUnavailable = false;
     const isPreview = () => baseSession?.multiuser_preview === true;
     const isFormal = () => baseSession?.multiuser === true;
     const isMultiuser = () => isFormal() || isPreview();
+    const isManaged = () => isFormal() && baseSession?.managed_accounts === true;
+    const loginPrompt = () => isManaged() ? managedPrompt : accountPrompt;
+    const tokenRejected = '令牌无效或已失效，请重新输入。';
     const accountGet = (value, signal, path) => win.EarModuleUI.scopedRequest(win,
       (method, target) => method === 'GET' && ['/v1/me', '/v1/session'].includes(target),
       () => value)(path, signal);
+    async function loginCapabilities(value, signal) {
+      if (!isManaged()) return accountGet(value, signal, '/v1/session');
+      // Only this authenticated, fixed-path GET distinguishes the two kinds of 503.
+      const res = await win.fetch('/v1/session', {method:'GET', mode:'same-origin', redirect:'error',
+        credentials:'omit', cache:'no-store', referrerPolicy:'no-referrer',
+        headers:{Accept:'application/json', Authorization:'Bearer ' + value},
+        signal:win.AbortSignal.any([signal, win.AbortSignal.timeout(15000)])});
+      if (res.status === 503 && (await res.json().catch(() => null))?.code === 'personal_lane_unavailable') {
+        return null;
+      }
+      if (!res.ok) throw {status:res.status};
+      const data = await res.json();
+      if (!data) throw Error('Invalid session');
+      return data;
+    }
     const canUsePersonal = () => isPreview() && connected && account !== null && session?.user_modules === true;
     const personal = mountPersonal(win, $('user-modules-content'), () => {
       if (!canUsePersonal() || !inSettings || !TOKEN.test(token ?? '')) throw {status:401};
@@ -84,16 +104,40 @@
       account: {
         show() {
           $('multiuser-subject').textContent = connected ? account ?? '' : '';
+          const roleLine = $('managed-current-role');
+          if (roleLine) {
+            roleLine.hidden = !(isManaged() && connected);
+            roleLine.textContent = roleLine.hidden ? '' : '角色：' + (role === 'admin' ? '管理员' : '普通账号');
+          }
           if (isFormal()) {
             const switchButton = $('multiuser-switch');
             $('multiuser-subject').parentElement.hidden = !connected;
             switchButton.previousElementSibling.hidden = switchButton.hidden = !connected;
           }
         },
-        hide() { $('multiuser-subject').textContent = ''; },
+        hide() {
+          $('multiuser-subject').textContent = '';
+          const roleLine = $('managed-current-role');
+          if (roleLine) {
+            roleLine.textContent = ''; roleLine.hidden = true;
+          }
+        },
       },
       'user-modules': personal,
-    }, () => connected && inSettings && isFormal() ? token : null);
+    }, () => connected && inSettings && isFormal() && !personalLaneUnavailable ? token : null, {
+      getToken:() => connected && inSettings && isManaged() && role === 'admin' ? token : null,
+      onFailure(error) {
+        if (error?.status === 401) disconnect(tokenRejected);
+        else if (error?.status === 403 && error.code === 'admin_required') {
+          disconnect('管理员权限已变更，请重新登录。');
+        }
+      },
+      onAccountChange(record) {
+        if (record.subject === account && (record.role !== role || record.state !== 'active')) {
+          disconnect('当前账号的角色或状态已变更，请重新登录。');
+        }
+      }
+    });
 
     function settingsHref(item) {
       const q = new URLSearchParams({view:'settings'});
@@ -136,7 +180,8 @@
       personal.reset();
       bundles.reset();
       $('token').value = '';
-      account = null; session = baseSession;
+      account = role = null; personalLaneUnavailable = false; session = baseSession;
+      if (laneStatus) laneStatus.hidden = true;
       $('multiuser-subject').textContent = '';
     }
     function disconnect(message) {
@@ -169,7 +214,7 @@
           const entry = win.location.pathname + win.location.search;
           loginTarget = entry === settingsHref('account') ? ROOT : entry;
           accountPanel.append(connection);
-          disconnect(accountPrompt);
+          disconnect(loginPrompt());
         } else void renderRoute();
       } catch (_) {
         if (!controller.signal.aborted) disconnect('无法连接 Ear。请重新连接。');
@@ -187,25 +232,32 @@
       if (canUsePersonal() && win.location.pathname + win.location.search === LEGACY_PERSONAL) {
         win.history.replaceState({}, '', settingsHref('user-modules'));
       }
-      const route = modules.parseRoute(win.location.search);
+      let route = modules.parseRoute(win.location.search);
+      if (personalLaneUnavailable && route.kind !== 'settings') {
+        win.history.replaceState({}, '', settingsHref('account'));
+        route = modules.parseRoute(win.location.search);
+      }
       const current = ++stamp;
       if (route.kind === 'settings') {
         bundles.hide(); bundles.select(null);
         if (!inSettings) {
-          if (narrow.matches) narrowSidebar = !signingIn;
+          if (narrow.matches) narrowSidebar = !signingIn && !personalLaneUnavailable;
           else wideSidebar = true;
           viewport.scrollTop = 0; panel.scrollTop = 0;
         }
         inSettings = true;
         showBoard(); settingsLink.setAttribute('aria-current','page');
+        if (laneStatus) laneStatus.hidden = !personalLaneUnavailable;
         settings.show(route.key, new URL(settingsHref(),win.location.origin).search, {
           account: isFormal() || (isPreview() && connected && account !== null),
           modules: canUsePersonal(),
           formal: isFormal(), token,
+          managed: isManaged(), managedAdmin: isManaged() && connected && role === 'admin',
+          personalLaneUnavailable,
           accountModuleControls: session.account_module_controls === true,
           accountModelSettings: session.account_model_settings === true,
         });
-        if (!signingIn) void discoverBundles().catch(() => {});
+        if (!signingIn && !personalLaneUnavailable) void discoverBundles().catch(() => {});
       } else {
         if (!connected) { disconnect(tokenPrompt); return; }
         if (inSettings) {
@@ -264,24 +316,29 @@
       if (session?.test_no_auth !== false || (isMultiuser() && connected)) return;
       if (!TOKEN.test(value)) { disconnect('请输入有效的 API 令牌。'); $('token').focus(); return; }
       if (!isMultiuser()) { token = value; connected = true; void renderRoute(); return; }
-      const formal = isFormal();
+      const formal = isFormal(), managed = isManaged();
       connecting?.abort();
       const controller = connecting = new win.AbortController();
       $('connection-status').textContent = formal ? '正在验证账号…' : '正在验证预览账号…';
       try {
         const identity = await accountGet(value, controller.signal, '/v1/me');
-        if (identity?.role !== 'user' || typeof identity.subject !== 'string' ||
-            !/^[A-Za-z0-9_-]{1,64}$/.test(identity.subject)) {
+        const subject = identity?.subject;
+        if ((identity?.role !== 'user' && !(managed && identity?.role === 'admin')) ||
+            typeof subject !== 'string' || (managed
+              ? !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(subject) || /[^a-z0-9_-]/.test(subject)
+              : !/^[A-Za-z0-9_-]{1,64}$/.test(subject))) {
           if (formal) throw {status:403};
           throw Error('Invalid account');
         }
         if (controller !== connecting || controller.signal.aborted) return;
-        const capabilities = await accountGet(value, controller.signal, '/v1/session');
-        if (capabilities?.test_no_auth !== false || (formal &&
-            (capabilities.multiuser !== true || capabilities.multiuser_preview === true))) throw Error('Invalid session');
+        const capabilities = await loginCapabilities(value, controller.signal);
+        const noLane = managed && capabilities === null;
+        if (!noLane && (capabilities?.test_no_auth !== false || (formal &&
+            (capabilities.multiuser !== true || capabilities.multiuser_preview === true)))) throw Error('Invalid session');
         if (controller !== connecting || controller.signal.aborted) return;
-        session = Object.freeze(formal ? {...capabilities} : {...capabilities, multiuser_preview:true});
-        token = value; account = identity.subject; connected = true;
+        session = noLane ? baseSession : Object.freeze(formal ? {...capabilities} : {...capabilities, multiuser_preview:true});
+        personalLaneUnavailable = noLane;
+        token = value; account = subject; role = identity.role; connected = true;
         if (formal) {
           settings.hide(); inSettings = false;
           win.history.replaceState({}, '', loginTarget);
@@ -291,7 +348,7 @@
       } catch (error) {
         if (controller === connecting && !controller.signal.aborted) {
           disconnect(error?.status === 401 || error?.status === 403
-            ? (formal ? '无法使用此令牌登录，请输入普通账号的访问令牌。' : '访问令牌无效，请重试。')
+            ? (managed ? '无法使用此令牌登录受管账号。' : formal ? '无法使用此令牌登录，请输入普通账号的访问令牌。' : '访问令牌无效，请重试。')
             : (formal ? '暂时无法连接账号，请重试。' : '暂时无法连接预览账号，请重试。'));
           if (formal) $('token').focus();
         }
@@ -302,7 +359,7 @@
     $('reconnect').addEventListener('click', discover);
     $('multiuser-switch').addEventListener('click', () => {
       if (!isMultiuser() || !connected) return;
-      if (isFormal()) disconnect(accountPrompt);
+      if (isFormal()) disconnect(loginPrompt());
       else {
         win.history.replaceState({}, '', ROOT);
         disconnect(previewPrompt);

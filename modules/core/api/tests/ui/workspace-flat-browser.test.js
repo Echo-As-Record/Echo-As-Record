@@ -538,7 +538,9 @@ $$\sum_{i=1}^{n} i$$
   await evaluate('document.getElementById("reader").scrollTop = 0');
   await evaluate(`document.querySelector(${JSON.stringify(marker)}).dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,button:0}))`);
   await until(`document.activeElement.matches(${JSON.stringify(later)}) && location.search.includes('activity=${lateId}')`, 'marker links to its activity');
-  await until('!document.querySelector("#reader .note + [role=status]")', 'notes settle');
+  // Focus and URL arrive before the new view finishes its lazy note read.
+  // Wait for the note itself; absence of a status element also matches a stale DOM.
+  await until(textIn(later + ' .note', '下午的独立笔记'), 'focused activity note rendered');
   const reading = () => evaluate('({width:document.getElementById("reader-pane").offsetWidth, scroll:document.getElementById("reader").scrollTop})');
   const before = await reading(), count = reqs.length;
   await setScheme('dark');
@@ -2125,5 +2127,212 @@ test('production settings browser: scoped parameters, confirmed key clearing, an
   assert.ok(await run(`held.signal.aborted && id('connect-form').checkVisibility() && !id('account-model-key').value &&
     !id('account-model-name').value && !id('account-model-base').options.length && !link('global-module-controls') &&
     !document.body.textContent.includes('fixture-reconfigured') && !sessionStorage.length && !localStorage.length && !document.cookie`));
+  assert.deepEqual(unexpected,[]); assert.deepEqual(browserErrors,[]);
+});
+
+test('managed results browser: identity without a lane, account lifecycle, and same-bearer system settings',
+  {skip:process.env.EAR_WORKSPACE_BROWSER!=='1', timeout:60000}, async t => {
+  const accounts = '/v1/settings/accounts', system = '/v1/settings/system';
+  const modulePath = system + '/module-controls', modelPath = system + '/model';
+  const tokens = {owner:'A'.repeat(43), pending:'U'.repeat(43), mapped:'M'.repeat(43)};
+  const issued = 'C'.repeat(43), renewed = 'R'.repeat(43), stale = 'S'.repeat(43);
+  const files = new Map([
+    ['/results/','results.html'], ['/results/results.js','results.js'], ['/results/results.css','results.css'],
+    ['/results/katex.min.js','katex.min.js'], ['/results/results-settings.js','results-settings.js'],
+    ['/results/module-center.js','module-center.js'], ['/model-settings/model-settings.js','model-settings.js'],
+    ['/workspace/workspace.js','workspace.js'], ...MODULE_ASSETS
+  ]);
+  const rows = new Map(Object.keys(tokens).map(subject => [subject, {subject,role:subject === 'owner' ? 'admin' : 'user',state:'active',revision:1}]));
+  const policy = {id:'recording_upload',name:'Fixture recording',description:'Fixture',category:'preprocessing',
+    enabled:true,effective_enabled:null,ready:null,readiness:null,revision:2,has_fields:true};
+  const detail = () => ({scope:'global',...policy,fields:{capture:{type:'boolean',apply:'live',default:false,label:'Capture',description:'Fixture'}},
+    values:{capture:false},effective_revision:null,restart_required:false,apply_status:'host_not_wired'});
+  const calls = [], unexpected = [], browserErrors = [];
+  let aliases = true, conflict = true, unavailable = false, unsafeRow = false;
+  let model = 'fixture-model', revision = 9007199254740993n;
+  const reply = (res, code, data) => res.writeHead(code,{'Content-Type':'application/json',...HEADERS}).end(JSON.stringify(data));
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://fixture.invalid'), p = url.pathname, method = req.method;
+    const file = files.get(p);
+    const {authorization, cookie, referer, origin:requestOrigin} = req.headers;
+    if (file) {
+      if (authorization) unexpected.push('static bearer');
+      const mime = file.endsWith('.css') ? 'text/css' : file.endsWith('.js') ? 'text/javascript' : 'text/html';
+      return res.writeHead(200,{'Content-Type':mime+'; charset=utf-8',...HEADERS}).end(fs.readFileSync(path.resolve(STATIC,file)));
+    }
+    const actor = Object.keys(tokens).find(key => authorization === 'Bearer '+tokens[key]) ?? null;
+    const fail = (status, code) => reply(res,status,{code});
+    const reject = () => { unexpected.push({p,method,actor}); return fail(403,'unexpected'); };
+    if (url.search || cookie || referer || (authorization && !actor) ||
+        [...Object.values(tokens),issued,renewed,stale].some(token => req.url.includes(token))) return reject();
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    if (method !== 'GET' && (requestOrigin !== origin || req.headers['content-type'] !== 'application/json')) return reject();
+    const body = raw ? JSON.parse(raw) : undefined;
+    calls.push({p, method, actor, body, raw});
+    if (p === '/v1/session' && method === 'GET') {
+      if (actor === 'pending' && unavailable) return fail(503, 'account_directory_unavailable');
+      if (actor && actor !== 'mapped') return fail(503,'personal_lane_unavailable');
+      return reply(res,200,{multiuser:true,test_no_auth:false,...(actor ? {account_module_controls:true} : {managed_accounts:true})});
+    }
+    if (p === '/v1/me' && actor && method === 'GET') return reply(res,200,{subject:actor,role:rows.get(actor).role});
+    if (actor === 'mapped' && method === 'GET') {
+      if (p === '/v1/web-views') return reply(res,200,{modules:[]});
+      if (p === '/v1/settings/navigation') return reply(res,200,{groups:[]});
+    }
+    if (actor !== 'owner') return reject();
+    if (p === accounts && method === 'GET') {
+      return reply(res,200,{accounts:[...rows.values()].map(row => unsafeRow && row.subject === 'mapped' ? {...row,revision:2147483648} : row)});
+    }
+    if (p === accounts && method === 'POST') {
+      const row = {...body,state:'active',revision:1}; rows.set(row.subject,row);
+      return reply(res,201,{account:row,credential:row.subject === 'late' ? stale : issued});
+    }
+    const target = /^\/v1\/settings\/accounts\/([a-z0-9_-]+)\/(role|disable|reenable|remove)$/.exec(p);
+    if (target) {
+      const [,subject,action] = target, row = rows.get(subject);
+      if (!row || (action === 'role' ? 'PUT' : 'POST') !== method || body?.expected_revision !== row.revision) return reject();
+      if (action === 'disable' && conflict) { conflict = false; row.revision++; return fail(409,'account_revision_conflict'); }
+      row.revision++;
+      if (action === 'role') row.role = body.role;
+      else row.state = {disable:'disabled',reenable:'active',remove:'removed'}[action];
+      return reply(res,200,action === 'reenable' ? {account:row,credential:renewed} : row);
+    }
+    if (!aliases && p.startsWith(system + '/')) return fail(404,'not_found');
+    if (p === modulePath && method === 'GET') return reply(res,200,{scope:'global',modules:[policy]});
+    if (p === modulePath + '/' + policy.id) {
+      if (method === 'PUT') {
+        if (body.expected_revision !== policy.revision || body.enabled !== false) return reject();
+        policy.enabled = body.enabled; policy.revision++;
+      } else if (method !== 'GET') return reject();
+      return reply(res,200,detail());
+    }
+    if (p === modelPath) {
+      if (method === 'PUT') {
+        if (raw !== `{"model":"next-model","revision":${revision}}`) return reject();
+        model = body.model; revision++;
+      } else if (method !== 'GET') return reject();
+      return res.writeHead(200,{'Content-Type':'application/json',...HEADERS}).end(`{"model":"${model}","revision":${revision}}`);
+    }
+    return reject();
+  });
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const cache = path.join(os.homedir(),'.cache/ms-playwright');
+  const chrome = process.env.EAR_CHROME || path.join(cache,fs.readdirSync(cache).filter(name => name.startsWith('chromium_headless_shell')).sort().pop(),
+    'chrome-headless-shell-linux64/chrome-headless-shell');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(),'ear-managed-browser-'));
+  const proc = spawn(chrome,['--no-sandbox','--disable-gpu','--disable-background-networking','--disable-component-update',
+    '--disable-sync','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{stdio:['ignore','ignore','pipe']});
+  t.after(async () => {
+    if (proc.exitCode === null && proc.signalCode === null) await new Promise(resolve => { proc.once('close',resolve); proc.kill(); });
+    fs.rmSync(profile,{recursive:true,force:true});
+  });
+  const debug = await new Promise((resolve,reject) => {
+    const timeout = setTimeout(() => reject(Error('Chromium startup timeout')),10000);
+    proc.once('error',error => { clearTimeout(timeout); reject(error); });
+    proc.stderr.on('data',chunk => {
+      const match = /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/.exec(chunk);
+      if (match) { clearTimeout(timeout); resolve(match[1]); }
+    });
+  });
+  const tabs = await (await fetch('http://127.0.0.1:'+debug+'/json')).json();
+  const c = cdp(tabs.find(tab => tab.type === 'page').webSocketDebuggerUrl); await c.ready;
+  t.after(() => c.close());
+  c.on(event => {
+    if (event.method === 'Runtime.exceptionThrown' ||
+        (event.method === 'Log.entryAdded' && /Content Security Policy|Refused to/.test(event.params.entry.text))) browserErrors.push(event.method);
+  });
+  for (const domain of ['Page','Runtime','Log']) await c.send(domain+'.enable');
+  const run = async expression => {
+    const {result,exceptionDetails} = await c.send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});
+    assert.equal(exceptionDetails,undefined,JSON.stringify(exceptionDetails)); return result.value;
+  };
+  const until = async (expression,label) => {
+    for (let i=0;i<120;i++) { if (await run(expression)) return; await sleep(25); }
+    assert.fail(label);
+  };
+  await c.send('Page.navigate',{url:origin+'/results/'});
+  await until('document.getElementById("connect-form")?.checkVisibility()', 'managed login');
+  await run(`window.id = key => document.getElementById(key);
+    window.enter = token => { id('token').value = token; id('connect-form').requestSubmit(); };
+    window.link = key => document.querySelector('#results-settings-nav #' + key + '-link');
+    window.row = subject => document.querySelector('[data-managed-subject="'+subject+'"]');
+    window.action = (subject, key) => row(subject)?.querySelector('[data-account-action="'+key+'"]');
+    window.credential = () => id('managed-credential').value;
+    window.create = subject => { id('managed-subject').value = subject; id('managed-create').requestSubmit(); };
+    window.confirmations = []; window.confirm = message => { confirmations.push(message); return window.allowRemove === true; };`);
+  const login = who => run(`enter(${JSON.stringify(tokens[who])})`);
+  const noManagement = `!link('managed-accounts') && !link('system-model') && !link('global-module-controls')`;
+  unavailable = true; await login('pending');
+  await until(`id('connection-status').textContent.includes('暂时无法连接账号')`, 'other 503 is not a valid lane-less login');
+  unavailable = false; await login('pending');
+  await until(`id('managed-lane-status').checkVisibility() && id('multiuser-subject').textContent === 'pending'`, 'ordinary managed identity without a lane');
+  assert.ok(await run(noManagement));
+  await run(`id('multiuser-switch').click()`); await login('mapped');
+  await until(`id('module-status')?.textContent.includes('请从导航栏')`, 'mapped managed account uses normal view discovery');
+  await run(`id('settings-link').click()`);
+  await until(`id('multiuser-subject').textContent === 'mapped'`, 'mapped identity');
+  assert.ok(await run(`${noManagement} && id('managed-lane-status').hidden`));
+  await run(`id('multiuser-switch').click()`); await login('owner');
+  await until(`id('managed-lane-status').checkVisibility() && link('managed-accounts')?.checkVisibility()`, 'admin without a lane can manage settings');
+  assert.ok(await run(`id('managed-current-role').textContent.includes('管理员')`));
+  unsafeRow = true; await run(`link('managed-accounts').click()`);
+  await until(`id('managed-accounts-status').textContent.includes('暂时无法读取') && id('managed-create').hidden`, 'invalid CAS revision disables writes');
+  unsafeRow = false; await run(`id('managed-refresh').click()`);
+  await until(`row('owner') && !id('managed-create-button').disabled`, 'directory loaded');
+  await run(`create('new_user')`);
+  await until(`row('new_user') && credential() === '${issued}'`, 'credential shown once in readonly input');
+  assert.ok(await run(`id('managed-credential').readOnly && !document.body.innerHTML.includes('${issued}') && !location.href.includes('${issued}') &&
+    localStorage.length === 0 && sessionStorage.length === 0 && document.cookie === ''`));
+  await run(`action('new_user','role').click()`);
+  await until(`row('new_user').querySelector('p').textContent.startsWith('管理员') && !credential()`, 'promote, clearing prior issuance');
+  await run(`action('new_user','role').click()`);
+  await until(`row('new_user').querySelector('p').textContent.startsWith('普通账号')`, 'demote');
+  await run(`action('new_user','disable').click()`);
+  await until(`id('managed-accounts-status').textContent.includes('修订已变化') && action('new_user','disable').disabled`, 'revision conflict is not blindly retried');
+  await run(`id('managed-refresh').click()`);
+  await until(`!action('new_user','disable').disabled`, 'reload fresh revision');
+  await run(`action('new_user','disable').click()`);
+  await until(`action('new_user','reenable')`, 'disable');
+  await run(`action('new_user','reenable').click()`);
+  await until(`credential() === '${renewed}'`, 'reenable rotates the token');
+  await run(`action('new_user','remove').click()`);
+  assert.ok(await run(`confirmations.length === 1 && confirmations[0].includes('保留个人数据') && !!action('new_user','remove')`));
+  assert.equal(calls.filter(call => call.p.endsWith('/remove')).length,0);
+  await run(`window.allowRemove = true; action('new_user','remove').click()`);
+  await until(`row('new_user').textContent.includes('已永久移除（保留数据）') && !credential()`, 'confirmed tombstone');
+  assert.ok(await run(`row('new_user').querySelectorAll('button').length === 0`));
+  await run(`link('global-module-controls').click()`);
+  const policyRow = `document.querySelector('[data-policy-module="recording_upload"]')`;
+  await until(`${policyRow}`, 'system module list + detail');
+  assert.ok(await run(`id('global-module-connect').hidden && id('global-module-disconnect').hidden && !${policyRow}.textContent.includes('运行状态')`));
+  await run(`${policyRow}.querySelector('button').click()`);
+  await until(`${policyRow}.textContent.includes('全局允许')`, 'global policy saved');
+  await run(`link('system-model').click()`);
+  await until(`id('system-model-revision').textContent === '9007199254740993'`, 'precise model revision loaded');
+  await run(`id('system-model-input').value = 'next-model'; id('system-model-form').requestSubmit()`);
+  await until(`id('system-model-revision').textContent === '9007199254740994'`, 'precise CAS model revision saved');
+  aliases = false;
+  await run(`link('global-module-controls').click()`);
+  await until(`id('global-module-content').textContent.includes('未开放') && id('global-module-connect').hidden`, 'missing controls alias without second login');
+  await run(`link('system-model').click()`);
+  await until(`id('system-model-status').textContent.includes('未开放') && id('system-model-form').hidden`, 'missing model alias');
+  await run(`link('managed-accounts').click()`);
+  await until(`!id('managed-create').hidden`, 'account management independent of aliases');
+  await run(`const nativeFetch = fetch;
+    window.fetch = async (...args) => { const r = await nativeFetch(...args);
+      if (args[0] !== '${accounts}' || args[1]?.method !== 'POST') return r;
+      const data = await r.json();
+      return {ok:true,json:() => new Promise(resolve => { window.finishIssuance = () => resolve(data); })}; };
+    create('late');`);
+  await until(`typeof finishIssuance === 'function'`, 'delay issuance after receiving the body');
+  await run(`link('account-settings').click(); id('multiuser-switch').click(); enter('${tokens.mapped}'); finishIssuance();`);
+  await until(`id('module-status')?.textContent.includes('请从导航栏')`, 'switch while issuance is in flight');
+  assert.ok(await run(`!credential() && id('managed-issuance').hidden && id('managed-accounts-list').children.length === 0`));
+  assert.equal(calls.filter(call => call.p === '/v1/session' && call.actor === null).length,1);
+  assert.deepEqual(calls.filter(call => call.p.startsWith(accounts) && call.actor !== 'owner'),[]);
+  assert.deepEqual(calls.filter(call => call.p.startsWith(system) && call.actor !== 'owner'),[]);
   assert.deepEqual(unexpected,[]); assert.deepEqual(browserErrors,[]);
 });

@@ -370,6 +370,14 @@ JSON 配置必须是当前用户拥有的单链接普通文件，路径指向实
   - **`dependency` 命令**：写入后返回 `integration: "pending_contract"`，状态保持 `pending`，消费处理待接入。
 - `status_scope` 固定为 `feedback_processing_not_external_execution`；外部执行状态走动作建议端点。
 
+### 托管账号目录（可选）
+
+`serve-multiuser` 的 `mode: "production"` 可显式设 `account_directory_file`。目录路径由部署方配置，父目录须受信、归 API UID 所有且为 `0700`，不得与数据卷、静态文件和其他配置重叠。首次目录只由宿主初始化；API 不自动创建账号目录。启用前须先安排既有账号身份迁移。外部认证只接受目录登录令牌，受保护的内部 Storage 和运维绑定不作外部登录。
+
+- `GET /v1/me` 返回目录当前主体和角色，不证明个人运行空间就绪。还没有绑定个人运行空间时，个人接口返回 `503 personal_lane_unavailable`。
+- 「设置 → 用户管理」使用管理员当前登录凭据访问 `/v1/settings/accounts`（查询、创建）及其 `/{subject}/role`、`/disable`、`/reenable`、`/remove` 子路由（修改须附当前修订号）。创建或恢复未绑定主体时只回传一次登录凭据；移除不删除业务数据。拒绝在网页认领预绑定的主体或代为恢复其访问凭据。
+- 「设置」内的系统模型和全局模块设置使用同一凭据访问 `/v1/settings/system/model`、`/v1/settings/system/module-controls`；只在对应受信系统配置已接入时可操作。不开放原运维历史和凭据签发接口。管理员调用个人接口时仍按自己账号的普通权限执行。
+
 ### MCP（Codex 与 Claude Code）
 
 在仓库根目录启动客户端。仓库提供 Claude Code 的 `.mcp.json` 和 Codex 的 `.codex/config.toml`，使用同一启动命令，服务名都是 `ear`。Codex 需信任本项目，Claude Code 首次使用时按客户端提示启用。启动命令为 `uv run --frozen --package ear-api ear-mcp`。stdio 使用 stdout 传协议消息。

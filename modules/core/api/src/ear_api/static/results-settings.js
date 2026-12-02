@@ -2,7 +2,7 @@
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory;
   else root.EarResultsSettings = factory;
-})(typeof window !== 'undefined' ? window : globalThis, function (win, navigate, navigateBundle, localControllers = {}, getAccountToken = () => null) {
+})(typeof window !== 'undefined' ? window : globalThis, function (win, navigate, navigateBundle, localControllers = {}, getAccountToken = () => null, managedAccess = {}) {
   const doc = win.document;
   const $ = id => doc.getElementById(id);
   const nav = $('results-settings-nav');
@@ -28,9 +28,11 @@
   const links = new Map(), controllers = new Map(), sections = new Set(), dynamicPanels = new Set();
   const personalNav = $('personal-settings-nav'), moduleNav = $('user-modules-setting-nav');
   const operatorNav = $('operator-settings-nav'), globalId = 'global-module-controls';
+  const accountsId = 'managed-accounts', systemModelId = 'system-model';
   const localLinks = new Map([
     ['account', $('account-settings-link')], ['user-modules', $('user-modules-link')],
-    [globalId, $('global-module-controls-link')]
+    [globalId, $('global-module-controls-link')], [accountsId, $('managed-accounts-link')],
+    [systemModelId, $('system-model-link')]
   ].filter(([, anchor]) => anchor));
   const localVisible = new Set();
   personalNav?.remove(); operatorNav?.remove();
@@ -40,11 +42,12 @@
       event.preventDefault(); navigate(id);
     });
   }
-  mounts.set(globalId, () => mountModuleControls($('global-module-content'), {
-    adminForm: $('global-module-connect'), disconnect: $('global-module-disconnect'),
-    adminInput: $('global-module-token')
-  }));
-  let mountModule, formal = false, accountModules = false, accountModel = false;
+  mounts.set(accountsId, mountManagedAccounts);
+  mounts.set(systemModelId, mountSystemModel);
+  mounts.set(globalId, () => mountModuleControls($('global-module-content'), managedMode
+    ? {system:true, getToken:managedAccess.getToken}
+    : {adminForm:$('global-module-connect'), disconnect:$('global-module-disconnect'), adminInput:$('global-module-token')}));
+  let mountModule, formal = false, managedMode = false, accountModules = false, accountModel = false;
   let loaded = false, pending, active = false, selected = null, search = '', current = null, coreDefault;
 
   function deactivate() {
@@ -72,8 +75,8 @@
     return true;
   }
   function hasMount(id) {
-    if (id === 'model-gateway') return accountModel ? !!accountModelPanel : typeof win.EarModelSettings === 'function';
-    if (categories.has(id)) return accountModules || typeof win.EarModuleCenter === 'function';
+    if (id === 'model-gateway') return accountModel ? !!accountModelPanel : !managedMode && typeof win.EarModelSettings === 'function';
+    if (categories.has(id)) return accountModules || (!managedMode && typeof win.EarModuleCenter === 'function');
     return mounts.has(id);
   }
   function addModulePanel(groupId, item) {
@@ -189,8 +192,12 @@
   }
   const moduleEndpoint = '/v1/settings/module-controls';
   const modelEndpoint = '/v1/settings/account-model';
+  const accountsEndpoint = '/v1/settings/accounts';
+  const systemEndpoint = '/v1/settings/system';
+  const modelID = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,127}$/.test(value) &&
+    !value.includes('://') && !/[^A-Za-z0-9_.:/@+-]/.test(value);
   const tokenFormat = /^[A-Za-z0-9_-]{43}$/;
-  const revisionOK = n => Number.isInteger(n) && n >= 1 && n <= 2147483647;
+  const revisionOK = n => Number.isSafeInteger(n) && n >= 1 && n <= 2147483647;
   const categoryLabels = {collection:'采集渠道', preprocessing:'预处理', application:'应用'};
   const readiness = new Map([
     ['view_available', '页面已提供'], ['admission_configured', '已配置接收（非健康检查）'],
@@ -198,19 +205,19 @@
     ['runtime_not_configured', '未配置运行环境'], ['runtime_not_observed', '未观测到运行状态']
   ]);
 
-  async function request(path, token, signal, body) {
+  async function request(path, token, signal, body, {method = body === undefined ? 'GET' : 'PUT', raw = false} = {}) {
     if (typeof token !== 'string' || token.length !== 43 || !tokenFormat.test(token)) throw {status:401};
     const headers = {Accept:'application/json', Authorization:'Bearer ' + token};
     if (body !== undefined) headers['Content-Type'] = 'application/json';
-    // Fetch supplies Origin for the same-origin PUT; secrets never appear in a URL.
-    const res = await win.fetch(path, {method:body === undefined ? 'GET' : 'PUT', headers,
-      body: body === undefined ? undefined : JSON.stringify(body), mode:'same-origin', redirect:'error',
+    // The browser supplies Origin for same-origin JSON writes. Never send a secret in a URL.
+    const res = await win.fetch(path, {method, headers,
+      body: raw ? body : body === undefined ? undefined : JSON.stringify(body), mode:'same-origin', redirect:'error',
       credentials:'omit', cache:'no-store', referrerPolicy:'no-referrer', signal});
     if (!res.ok) {
-      const data = [409, 422].includes(res.status) ? await res.json().catch(() => null) : null;
+      const data = [403, 409, 422].includes(res.status) ? await res.json().catch(() => null) : null;
       throw {status:res.status, code:data?.code};
     }
-    return res.json();
+    return raw ? res.text() : res.json();
   }
 
   // Each panel has one in-flight operation. Check the lifetime again after the
@@ -342,9 +349,10 @@
   }
   const uncertain = error => !error?.status || error.status >= 500 || error.status === 409;
 
-  function mountModuleControls(panel, {category, getToken, adminForm, adminInput, disconnect}) {
+  function mountModuleControls(panel, {category, getToken, adminForm, adminInput, disconnect, system = false}) {
     const operation = task(), lifetime = new AbortController();
-    const admin = !!adminForm, scope = admin ? 'global' : 'account';
+    const admin = system || !!adminForm, scope = admin ? 'global' : 'account';
+    const endpoint = system ? systemEndpoint + '/module-controls' : moduleEndpoint;
     const slot = element('div', undefined, 'production-settings');
     const status = element('p'); status.setAttribute('role', 'status');
     const refresh = button('重新读取', () => load()); refresh.hidden = true;
@@ -359,14 +367,16 @@
     function clear(message, showPrompt = true) {
       operation.abort(); writable = false; confirmed = []; rows.replaceChildren(); refresh.hidden = true; refresh.disabled = false;
       status.textContent = message;
-      if (admin) {
+      if (adminForm) {
         adminToken = null; adminInput.value = ''; adminForm.hidden = !showPrompt; disconnect.hidden = true;
       }
     }
     function failed(error, writing) {
       const message = errorMessage(error, writing);
       if (admin && [401, 403, 404].includes(error?.status)) {
-        clear(message, error.status !== 404); return;
+        clear(message, error.status !== 404);
+        if (system) managedAccess.onFailure?.(error);
+        return;
       }
       const keep = confirmed.length > 0 && uncertain(error);
       if (keep) draw(confirmed, false);
@@ -451,7 +461,7 @@
         refresh.disabled = true;
         for (const control of controls) control.disabled = true;
         status.textContent = '正在保存…';
-        void operation.run(signal => request(`${moduleEndpoint}/${row.id}`, admin ? adminToken : getToken(), signal, body), data => {
+        void operation.run(signal => request(`${endpoint}/${row.id}`, adminForm ? adminToken : getToken(), signal, body), data => {
           if (!validDetail(data, row, scope)) throw Error();
           let drafts;
           if (!values && data.has_fields && row.has_fields) {
@@ -491,15 +501,15 @@
           if (signal.aborted) throw Error();
           if (identity?.role !== 'admin') throw {status:403};
         }
-        const token = admin ? candidate ?? adminToken : getToken();
-        const data = await request(moduleEndpoint, token, signal);
+        const token = adminForm ? candidate ?? adminToken : getToken();
+        const data = await request(endpoint, token, signal);
         if (signal.aborted || data?.scope !== scope || !Array.isArray(data.modules) || data.modules.length > 32 ||
             !data.modules.every(row => validRow(row, scope) && typeof row.has_fields === 'boolean') ||
             new Set(data.modules.map(row => row.id)).size !== data.modules.length) throw Error();
         const visible = data.modules.filter(row => !category || row.category === category);
         return Promise.all(visible.map(async row => {
           if (!row.has_fields) return row;
-          const detail = await request(`${moduleEndpoint}/${row.id}`, token, signal);
+          const detail = await request(`${endpoint}/${row.id}`, token, signal);
           if (!validDetail(detail, row, scope)) throw Error();
           return detail;
         }));
@@ -514,10 +524,10 @@
       });
     }
     function show() {
-      if (admin) clear('请使用独立的管理员 API 令牌连接。');
+      if (adminForm) clear('请使用独立的管理员 API 令牌连接。');
       else load();
     }
-    if (admin) {
+    if (adminForm) {
       adminForm.addEventListener('submit', event => {
         event.preventDefault();
         const candidate = adminInput.value; adminInput.value = '';
@@ -535,14 +545,196 @@
     }};
   }
 
+  const subjectOK = n => typeof n === 'string' && /^[a-z0-9][a-z0-9_-]{0,31}$/.test(n) && !/[^a-z0-9_-]/.test(n);
+  const roleOK = role => role === 'user' || role === 'admin';
+  const stateLabel = new Map([['active','启用'], ['disabled','已停用'], ['removed','已永久移除（保留数据）']]);
+  function accountRecord(row) {
+    if (!subjectOK(row?.subject) || !roleOK(row.role) || !stateLabel.has(row.state) || !revisionOK(row.revision)) throw Error();
+    const {subject, role, state, revision} = row;
+    return {subject, role, state, revision};
+  }
+  const accountErrors = new Map([
+    ['account_subject_reserved', '该标识已使用或已被永久保留。'],
+    ['account_recovery_required', '该账号已绑定私有数据，不能在用户管理页重发登录凭据。'],
+    ['account_revision_conflict', '修订已变化，未保存。请重新读取账号后再操作。'],
+    ['account_state_conflict', '账号状态不允许此操作。请重新读取账号。'],
+    ['last_active_admin', '不能移除、停用或降级最后一位仍启用的管理员。'],
+    ['account_revision_exhausted', '账号修订已达到上限，未保存。']
+  ]);
+
+  function mountManagedAccounts() {
+    const form = $('managed-create'), subject = $('managed-subject'), role = $('managed-role');
+    const list = $('managed-accounts-list'), status = $('managed-accounts-status'), refresh = $('managed-refresh');
+    const issuance = $('managed-issuance'), credential = $('managed-credential');
+    const lifetime = new AbortController(), events = {signal:lifetime.signal}, operation = task();
+    let accounts = new Map(), active = false, writable = false, issuanceEpoch = 0;
+
+    function clearIssuance() {
+      ++issuanceEpoch;
+      credential.value = ''; issuance.hidden = true;
+    }
+    function lock(locked) {
+      writable = !locked;
+      for (const control of list.querySelectorAll('button')) control.disabled = locked;
+      for (const control of [subject, role, $('managed-create-button')]) control.disabled = locked;
+    }
+    function draw() {
+      list.replaceChildren();
+      for (const row of accounts.values()) {
+        const item = element('li', undefined, 'policy-row');
+        item.dataset.managedSubject = row.subject;
+        item.append(element('h3', row.subject), element('p',
+          `${row.role === 'admin' ? '管理员' : '普通账号'} · ${stateLabel.get(row.state)} · 修订 ${row.revision}`));
+        if (row.state !== 'removed') {
+          const actions = element('div', undefined, 'managed-account-actions');
+          const nextRole = row.role === 'admin' ? 'user' : 'admin';
+          const add = (action, label, body, state, expectedRole = row.role) => {
+            const trigger = button(label, () => {
+              if (!active || !writable || operation.busy() || !list.contains(item)) return;
+              if (action === 'remove' && !win.confirm(`永久移除「${row.subject}」？令牌将失效，标识将永久保留且不能恢复。此操作保留个人数据，不会删除数据。`)) return;
+              change(row.subject, action, {...body, expected_revision:row.revision}, {
+                subject:row.subject, role:expectedRole, state, revision:row.revision + 1
+              });
+            });
+            trigger.dataset.accountAction = action;
+            trigger.setAttribute('aria-label', `${label}：${row.subject}`);
+            actions.append(trigger);
+          };
+          add('role', nextRole === 'admin' ? '提升为管理员' : '降级为普通账号', {role:nextRole}, row.state, nextRole);
+          if (row.state === 'active') add('disable', '停用', {}, 'disabled');
+          else add('reenable', '重新启用并签发令牌', {}, 'active');
+          add('remove', '永久移除账号', {}, 'removed');
+          item.append(actions);
+        }
+        list.append(item);
+      }
+    }
+    function run(work, success, writing) {
+      if (!active || operation.busy()) return;
+      clearIssuance(); lock(true); refresh.disabled = true;
+      const epoch = issuanceEpoch;
+      status.textContent = writing ? '正在更新账号…' : '正在读取账号…';
+      void operation.run(work, data => {
+        success(data, epoch);
+      }, error => {
+        if ([401, 403, 404].includes(error?.status) || !writing) {
+          accounts.clear(); list.replaceChildren(); form.hidden = true;
+        }
+        status.textContent = accountErrors.get(error?.code) ?? errorMessage(error, writing);
+        refresh.disabled = false;
+        managedAccess.onFailure?.(error);
+      });
+    }
+    function load() {
+      run(signal => request(accountsEndpoint, managedAccess.getToken(), signal), data => {
+        if (!Array.isArray(data?.accounts) || data.accounts.length > 256) throw Error();
+        const rows = data.accounts.map(accountRecord);
+        const next = new Map(rows.map(row => [row.subject, row]));
+        if (next.size !== rows.length) throw Error();
+        accounts = next; draw(); lock(false); form.hidden = false; refresh.disabled = false;
+        status.textContent = rows.length ? '已读取账号。' : '没有已登记的账号。';
+      }, false);
+    }
+    function change(target, action, body, expected) {
+      const create = action === 'create', issues = create || action === 'reenable';
+      if (!subjectOK(target) || (!create && !revisionOK(body.expected_revision))) return;
+      // Only actions selected by this panel reach this exact same-origin route.
+      const path = create ? accountsEndpoint : `${accountsEndpoint}/${target}/${action}`;
+      run(signal => request(path, managedAccess.getToken(), signal, body, {method:action === 'role' ? 'PUT' : 'POST'}), (data, epoch) => {
+        const row = accountRecord(issues ? data?.account : data);
+        if (Object.keys(expected).some(key => row[key] !== expected[key])) throw Error();
+        const value = issues ? data.credential : null;
+        if (issues && (typeof value !== 'string' || value.length !== 43 || !tokenFormat.test(value))) throw Error();
+        accounts.set(row.subject, row); draw(); lock(false); refresh.disabled = false;
+        if (create) { subject.value = ''; role.value = 'user'; }
+        status.textContent = '账号已更新。';
+        if (issues && epoch === issuanceEpoch && !doc.hidden) {
+          credential.value = value; issuance.hidden = false;
+          credential.focus({preventScroll:true});
+        } else if (issues) {
+          status.textContent = '账号已更新；新令牌未显示，无法再次读取。';
+        } else {
+          managedAccess.onAccountChange?.(row);
+        }
+      }, true);
+    }
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      if (!active || !writable || operation.busy()) return;
+      if (!subjectOK(subject.value) || !roleOK(role.value)) {
+        status.textContent = '请输入有效的账号标识和角色。'; return;
+      }
+      change(subject.value, 'create', {subject:subject.value, role:role.value},
+        {subject:subject.value, role:role.value, state:'active', revision:1});
+    }, events);
+    refresh.addEventListener('click', load, events);
+    $('managed-dismiss').addEventListener('click', () => { clearIssuance(); refresh.focus(); }, events);
+    doc.addEventListener('visibilitychange', () => { if (doc.hidden) clearIssuance(); }, events);
+    function show() { active = true; load(); }
+    function hide() {
+      active = false; operation.abort(); clearIssuance(); accounts.clear(); list.replaceChildren();
+      lock(true); form.hidden = true; subject.value = ''; role.value = 'user';
+      refresh.disabled = false; status.textContent = '';
+    }
+    show();
+    return {show, hide, destroy() { hide(); lifetime.abort(); }};
+  }
+
+  function mountSystemModel() {
+    const form = $('system-model-form'), input = $('system-model-input'), refresh = $('system-model-refresh');
+    const status = $('system-model-status'), saved = $('system-model-saved'), displayedRevision = $('system-model-revision');
+    const lifetime = new AbortController(), events = {signal:lifetime.signal}, operation = task();
+    const maximum = 9223372036854775807n;
+    let active = false, revision = null;
+    function clear() {
+      revision = null; input.value = saved.textContent = displayedRevision.textContent = ''; form.hidden = true;
+    }
+    function load(model) {
+      if (!active || operation.busy()) return;
+      const writing = model !== undefined, previous = revision;
+      // ModelSelection uses a signed 63-bit positive integer, unlike account CAS.
+      // Read and send its decimal digits verbatim, never a rounded JS Number.
+      const body = writing ? `{"model":${JSON.stringify(model)},"revision":${previous}}` : undefined;
+      clear(); refresh.hidden = false; refresh.disabled = true;
+      status.textContent = writing ? '正在保存系统模型…' : '正在读取系统模型…';
+      void operation.run(signal => request(systemEndpoint + '/model', managedAccess.getToken(), signal, body, {raw:true}), text => {
+        if (text.length > 4096) throw Error();
+        const data = JSON.parse(text);
+        const digits = [...text.matchAll(/"revision"\s*:\s*([1-9][0-9]{0,18})(?=\s*[,}])/g)];
+        const exact = digits[0]?.[1];
+        if (!data || Object.keys(data).length !== 2 || !modelID(data.model) || typeof data.revision !== 'number' ||
+            digits.length !== 1 || BigInt(exact) > maximum ||
+            (writing && (data.model !== model || BigInt(exact) !== BigInt(previous) + 1n))) throw Error();
+        revision = exact; saved.textContent = input.value = data.model; displayedRevision.textContent = revision;
+        form.hidden = false; form.querySelector('button').disabled = BigInt(revision) === maximum; refresh.disabled = false;
+        status.textContent = writing ? '已保存系统模型。' : BigInt(revision) === maximum ? '修订已达到上限，无法保存。' : '已读取系统模型设置。';
+      }, error => {
+        status.textContent = errorMessage(error, writing);
+        refresh.hidden = [401, 403, 404].includes(error?.status); refresh.disabled = false;
+        managedAccess.onFailure?.(error);
+      });
+    }
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      if (revision === null || BigInt(revision) === maximum) return;
+      if (!modelID(input.value)) { status.textContent = '请输入有效的模型标识，不要输入供应商地址。'; return; }
+      load(input.value);
+    }, events);
+    refresh.addEventListener('click', () => load(), events);
+    function show() { active = true; load(); }
+    function hide() {
+      active = false; operation.abort(); clear(); refresh.hidden = false; refresh.disabled = false; status.textContent = '';
+    }
+    show();
+    return {show, hide, destroy() { hide(); lifetime.abort(); }};
+  }
+
   function mountAccountModel(getToken) {
     const $ = key => doc.getElementById('account-model-' + key);
     const form = $('form'), base = $('base'), model = $('name'), key = $('key'), replace = $('replace');
     const refresh = $('refresh'), status = $('status'), clearSaved = $('clear-saved');
     const lifetime = new AbortController(), events = {signal:lifetime.signal}, operation = task();
     let profile = null, needsRefresh = false;
-    const validModel = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,127}$/.test(value) &&
-      !value.includes('://') && !/[^A-Za-z0-9_.:/@+-]/.test(value);
     const validKey = value => /^[A-Za-z0-9._~+/-]{1,8192}={0,2}$/.test(value) && !/[^A-Za-z0-9._~+/=-]/.test(value);
     function approvedURL(value) {
       if (typeof value !== 'string' || value.length > 2048 || !/^https:\/\/[a-z0-9.-]+(?::[1-9][0-9]{0,4})?(?:\/[A-Za-z0-9._~-]+)*$/.test(value) || /\s/.test(value)) return false;
@@ -575,7 +767,7 @@
           typeof data.has_api_key !== 'boolean' || !Array.isArray(data.approved_base_urls) ||
           !data.approved_base_urls.length || data.approved_base_urls.length > 32 ||
           !data.approved_base_urls.every(approvedURL) ||
-          (data.configured ? !data.has_api_key || !data.approved_base_urls.includes(data.base_url) || !validModel(data.model)
+          (data.configured ? !data.has_api_key || !data.approved_base_urls.includes(data.base_url) || !modelID(data.model)
             : data.base_url !== null || data.model !== null)) throw Error();
       const {revision, configured, base_url, model, has_api_key, approved_base_urls} = data;
       return {revision, configured, base_url, model, has_api_key, approved_base_urls};
@@ -634,7 +826,7 @@
     form.addEventListener('submit', event => {
       event.preventDefault();
       if (!profile || needsRefresh || operation.busy() || form.hidden) return;
-      if (!profile.approved_base_urls.includes(base.value) || !validModel(model.value)) {
+      if (!profile.approved_base_urls.includes(base.value) || !modelID(model.value)) {
         status.textContent = '请选择已批准的 URL，并输入有效的模型标识。'; return;
       }
       const body = {expected_revision:profile.revision, base_url:base.value, model:model.value};
@@ -653,10 +845,12 @@
 
   return {
     show(id, query, {account = false, modules = false, formal: formalMode = false, token = null,
-      accountModuleControls = false, accountModelSettings = false} = {}) {
+      accountModuleControls = false, accountModelSettings = false, managed = false, managedAdmin = false,
+      personalLaneUnavailable = false} = {}) {
       formal = formalMode;
-      accountModules = formal && !!token && accountModuleControls;
-      accountModel = formal && !!token && accountModelSettings;
+      managedMode = formal && managed;
+      accountModules = formal && !!token && !personalLaneUnavailable && accountModuleControls;
+      accountModel = formal && !!token && !personalLaneUnavailable && accountModelSettings;
       localVisible.clear();
       if (account && localControllers.account && localLinks.has('account') && panels.has('account')) {
         localVisible.add('account');
@@ -669,13 +863,22 @@
         if (personalNav.parentNode !== nav) nav.prepend(personalNav);
       } else personalNav?.remove();
       if (moduleNav) moduleNav.hidden = !localVisible.has('user-modules');
-      if (accountModules && operatorNav && localLinks.has(globalId) && panels.has(globalId)) {
+      for (const id of [accountsId, systemModelId]) {
+        const anchor = localLinks.get(id);
+        if (anchor) anchor.parentElement.hidden = !managedAdmin;
+        if (managedMode && managedAdmin && anchor && panels.has(id)) localVisible.add(id);
+      }
+      if ((managedMode ? managedAdmin : accountModules) && localLinks.has(globalId) && panels.has(globalId)) {
         localVisible.add(globalId);
+      }
+      if (operatorNav && localVisible.has(globalId)) {
         operatorNav.hidden = false;
         if (operatorNav.parentNode !== nav) nav.append(operatorNav);
       } else operatorNav?.remove();
       active = true; selected = id === 'module-center' ? 'preprocessing-modules' : id; search = query;
-      visible(true); paint(); void load(token);
+      if (personalLaneUnavailable) { loaded = true; progress.hidden = true; }
+      visible(true); paint();
+      if (!personalLaneUnavailable) void load(token);
     },
     hide,
     reset() {
