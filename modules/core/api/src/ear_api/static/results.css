@@ -249,3 +249,20 @@ button:not(:disabled):hover{background:var(--hover)}
 #user-modules-jobs{padding-inline-start:1.3rem}
 #user-modules-jobs button[aria-current="true"]{background:var(--selected);border-color:var(--selected-line)}
 #user-modules-job-result{max-width:100%;overflow:auto;white-space:pre-wrap;background:var(--code);padding:.65rem;border-radius:8px}
+
+/* Production module preferences and write-only gateway credentials. */
+.production-settings select { display: block; width: 22rem; max-width: 100%; margin-bottom: .65rem; }
+.production-settings input[type="checkbox"] { width: auto; margin: 0 .25rem 0 0; }
+.production-settings [role="status"]:empty { display: none; }
+.policy-list { display: grid; gap: .65rem; padding: 0; list-style: none; }
+.policy-row { padding: .8rem; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.policy-row :is(h3,h4,p) { margin: 0 0 .35rem; }
+.policy-row button { margin-bottom: 0; }
+.policy-state { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .2rem .7rem; margin: .55rem 0; }
+.policy-state dd { margin: 0; }
+
+.policy-parameters fieldset { min-width: 0; margin: .75rem 0 0; padding: .65rem; border: 1px solid var(--line); border-radius: 8px; }
+.policy-field { margin-bottom: .65rem; }
+.policy-field :is(input[type="number"], select, textarea) { display: block; margin: .2rem 0; }
+.policy-field textarea { box-sizing: border-box; width: min(100%, 22rem); resize: vertical; font: inherit; color: inherit; background: var(--control); border: 1px solid var(--control-line); border-radius: 8px; padding: .37rem .62rem; }
+.policy-field textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }

@@ -30,11 +30,18 @@ from ear_adapter.native_pipeline import NATIVE_ADAPTER_VERSION
 from ear_adapter.recognition_decode import FFmpegDecoder
 from ear_adapter.recognition_long import ChunkedRecognitionProvider
 from ear_adapter.recognition_process import RecognitionProcess
-from ear_adapter.recording_intake import CutoverRequired, RecordingIntake, WorkerBusy
+from ear_adapter.recording_intake import (
+    CutoverRequired,
+    PublicationRejected,
+    RecordingIntake,
+    RecordingJob,
+    WorkerBusy,
+)
 from ear_adapter.recording_worker import NativeRecordingPreparation, NativeRecordingPublication
 
 _HELP = """Usage: ear-native-worker --arm-new-uploads /absolute/spool
        ear-native-worker --config /absolute/private.json [--once | --watch]
+       ear-native-worker --scheduled-once  (trusted host stdin/stdout protocol)
 
 Arming is a separate operator action; it permanently excludes all previously
 accepted jobs in this spool. No recognition or network runs during arming.
@@ -170,7 +177,11 @@ def _settings(filename: str) -> Settings:
         info = pinned.before
         if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
             raise ValueError
-        value = _parse_manifest(pinned.read_manifest())
+        return _settings_bytes(pinned.read_manifest())
+
+
+def _settings_bytes(raw: bytes) -> Settings:
+    value = _parse_manifest(raw)
     if (
         value.keys() - {"module_state_dir", "offline_sockets"} != _KEYS
         or value["offline_isolated"] is not True
@@ -277,7 +288,13 @@ def _offline_preflight(paths: tuple[Path, Path]) -> None:
                 raise ValueError
 
 
-def _run(settings: Settings, stop: _Shutdown, *, watch: bool) -> str:
+def _run(
+    settings: Settings,
+    stop: _Shutdown,
+    *,
+    watch: bool,
+    admit: Callable[[], bool] | None = None,
+) -> str:
     # Configured policy must be readable; no claim or transport after a denial.
     if not _enabled(settings):
         return "disabled"
@@ -306,6 +323,19 @@ def _run(settings: Settings, stop: _Shutdown, *, watch: bool) -> str:
         ExitStack() as readiness,
     ):
         publish = NativeRecordingPublication(storage)
+        publication = "claimed"
+
+        def observed_publish(job: RecordingJob, result: dict[str, object]) -> None:
+            nonlocal publication
+            try:
+                publish(job, result)
+            except PublicationRejected:
+                raise
+            except Exception:
+                publication = "commit_unknown"
+                raise
+            publication = "published"
+
         verified = False
         while not stop.requested:
             for _ in range(_MAX_BURST if watch else 1):
@@ -333,6 +363,14 @@ def _run(settings: Settings, stop: _Shutdown, *, watch: bool) -> str:
                     verified = True
                 if stop.requested:
                     break
+                if admit is not None:
+                    # The host refreshes after identity/socket preflight, immediately
+                    # before this one claim. No host round-trip or policy read in flight.
+                    if not admit() or stop.requested or not _enabled(settings):
+                        return "refused"
+                    if not worker.run_one(prepare, observed_publish):
+                        return "idle"
+                    return publication
                 claimed = worker.run_one(prepare, publish)
                 if not watch:
                     return "processed" if claimed else "idle"
@@ -358,16 +396,36 @@ def _report(status: str, code: int) -> int:
     return code
 
 
+def _scheduled_settings() -> Settings:
+    raw = sys.stdin.buffer.readline(_MAX_CONFIG_BYTES + 1)
+    if not raw.endswith(b"\n") or len(raw) > _MAX_CONFIG_BYTES:
+        raise ValueError
+    settings = _settings_bytes(raw)
+    if settings.module_state_dir is None:
+        raise ValueError
+    return settings
+
+
+def _host_grant() -> bool:
+    print('{"status":"awaiting_admission"}', flush=True)
+    return sys.stdin.buffer.readline(7) == b"grant\n"
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if args == ["--help"]:
         print(_HELP)
         return 0
     arm = len(args) == 2 and args[0] == "--arm-new-uploads"
-    if not arm and (
-        len(args) not in (2, 3)
-        or args[0] != "--config"
-        or (len(args) == 3 and args[2] not in {"--once", "--watch"})
+    scheduled = args == ["--scheduled-once"]
+    if (
+        not arm
+        and not scheduled
+        and (
+            len(args) not in (2, 3)
+            or args[0] != "--config"
+            or (len(args) == 3 and args[2] not in {"--once", "--watch"})
+        )
     ):
         return _report("invalid_arguments", 2)
     previous = logging.root.manager.disable
@@ -380,10 +438,16 @@ def main(argv: list[str] | None = None) -> int:
                 if arm:
                     RecordingIntake(_private_directory(_absolute(args[1]))).arm_new_uploads()
                     return _report("armed", 0)
-                settings = _settings(args[1])
+                settings = _scheduled_settings() if scheduled else _settings(args[1])
             except (OSError, ValueError, TypeError, RecursionError):
                 return _report("invalid_config", 2)
-            return _report(_run(settings, stop, watch=args[2:] == ["--watch"]), 0)
+            status = _run(
+                settings,
+                stop,
+                watch=args[2:] == ["--watch"],
+                admit=_host_grant if scheduled else None,
+            )
+            return _report(status, 1 if status == "commit_unknown" else 0)
     except CutoverRequired:
         return _report("cutover_required", 1)
     except WorkerBusy:

@@ -2,29 +2,23 @@
 
 from __future__ import annotations
 
-import fcntl
 import json
 import math
-import os
 import re
-import secrets
-import stat
-import time
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager, suppress
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ear_api.models import MAX_REVISION, load_json_object
+from ear_api.private_settings import PrivateSettingsFile
 from ear_api.upstream import GatewayError
 
 _MAX_FILE_BYTES = 512 * 1024
 _MAX_MODULES = 16
 _MAX_FIELDS = 16
 _MAX_INTEGER = (1 << 53) - 1  # Exact round trips through JSON/browser clients.
-_FLAGS = os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 _NAME = re.compile(r"[a-z][a-z0-9_]{0,54}")
 _CREDENTIAL_NAME = re.compile(
     r"(?:^|_)(?:token|password|passwd|secret|credential|credentials|api_key|private_key)(?:_|$)"
@@ -226,7 +220,7 @@ class ModuleSettingsStore:
     """Host/admin side. Cooperating processes may open the same private local file."""
 
     def __init__(self, path: Path) -> None:
-        self._path = path
+        self._file = PrivateSettingsFile(path, _MAX_FILE_BYTES, "module_settings_unavailable")
 
     def bind(self, module_id: str) -> ModuleSettingsBinding:
         """Trusted host only: use a provisioned constant, not an input/claimed identity."""
@@ -318,62 +312,13 @@ class ModuleSettingsStore:
             raise GatewayError(404, "not_found")
         return state.modules[module_id]
 
-    @contextmanager
-    def _locked(self, *, write: bool) -> Iterator[int]:
-        try:
-            path = self._path
-            if not path.is_absolute() or ".." in path.parts or not path.name:
-                raise OSError("invalid settings path")
-            # Walk without following symlinks. The configured directory/ancestors must
-            # be stable under operator control; do not swap or remount while in use.
-            directory = os.open("/", os.O_RDONLY | os.O_DIRECTORY | _FLAGS)
-            try:
-                for part in path.parent.parts[1:]:
-                    child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | _FLAGS, dir_fd=directory)
-                    os.close(directory)
-                    directory = child
-                info = os.fstat(directory)
-                if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
-                    raise OSError("settings directory must be owner private")
-                operation = fcntl.LOCK_EX if write else fcntl.LOCK_SH
-                deadline = time.monotonic() + 1
-                while True:
-                    try:
-                        fcntl.flock(directory, operation | fcntl.LOCK_NB)
-                        break
-                    except BlockingIOError:
-                        if time.monotonic() >= deadline:
-                            raise
-                        time.sleep(0.01)
-                yield directory
-            finally:
-                os.close(directory)
-        except OSError:
-            raise GatewayError(503, "module_settings_unavailable") from None
+    def _locked(self, *, write: bool):
+        return self._file.locked(write=write)
 
     def _read(self, directory: int) -> _File:
-        try:
-            fd = os.open(self._path.name, os.O_RDONLY | _FLAGS, dir_fd=directory)
-        except FileNotFoundError:
+        data = self._file.read(directory)
+        if data is None:
             return _File(version=1, modules={})
-        with os.fdopen(fd, "rb") as handle:
-            info = os.fstat(fd)
-            if (
-                not stat.S_ISREG(info.st_mode)
-                or info.st_uid != os.geteuid()
-                or stat.S_IMODE(info.st_mode) != 0o600
-                or info.st_nlink != 1
-                or info.st_size > _MAX_FILE_BYTES
-            ):
-                raise OSError("unsafe settings file")
-            data = handle.read(_MAX_FILE_BYTES + 1)
-            after = os.fstat(fd)
-            if (info.st_size, info.st_mtime_ns, info.st_ctime_ns) != (
-                after.st_size,
-                after.st_mtime_ns,
-                after.st_ctime_ns,
-            ):
-                raise OSError("settings changed during read")
         try:
             return _File.model_validate(
                 load_json_object(data, max_bytes=_MAX_FILE_BYTES, authority=False)
@@ -385,19 +330,4 @@ class ModuleSettingsStore:
         data = (json.dumps(state.model_dump(), ensure_ascii=False, allow_nan=False) + "\n").encode()
         if len(data) > _MAX_FILE_BYTES:
             raise GatewayError(409, "module_settings_capacity")
-        temporary = ".module-settings-" + secrets.token_hex(16) + ".tmp"
-        fd = os.open(
-            temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _FLAGS, 0o600, dir_fd=directory
-        )
-        try:
-            with os.fdopen(fd, "wb") as handle:
-                os.fchmod(fd, 0o600)
-                handle.write(data)
-                handle.flush()
-                os.fsync(fd)
-            os.replace(temporary, self._path.name, src_dir_fd=directory, dst_dir_fd=directory)
-            # On uncertain durability, fail closed; caller must reread before retrying.
-            os.fsync(directory)
-        finally:
-            with suppress(FileNotFoundError):
-                os.unlink(temporary, dir_fd=directory)
+        self._file.write(directory, data)

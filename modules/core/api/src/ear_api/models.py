@@ -158,7 +158,12 @@ class FeedbackInput(BaseModel):
 
 
 def bound_json(
-    value: Any, depth: int = 0, *, authority: bool = True, expected_revision_max: int = MAX_REVISION
+    value: Any,
+    depth: int = 0,
+    *,
+    authority: bool = True,
+    expected_revision_max: int = MAX_REVISION,
+    max_text_length: int = 8192,
 ) -> None:
     """Bound work as well as nesting; reject non-JSON values, overflow and bad Unicode."""
     stack = [(value, depth)]
@@ -204,7 +209,7 @@ def bound_json(
                 raise ValueError("array limit")
             stack.extend((child, level + 1) for child in item)
         elif isinstance(item, str):
-            if len(item) > 8192:
+            if len(item) > max_text_length:
                 raise ValueError("text limit")
             item.encode("utf-8")
         elif item is None or type(item) is bool:
@@ -252,11 +257,17 @@ def load_json_object(
     max_bytes: int = 65536,
     authority: bool = True,
     expected_revision_max: int = MAX_REVISION,
+    max_text_length: int = 8192,
 ) -> dict[str, Any]:
     """Shared strict decoder and ordinary JSON bounds for boundary/config/upstream."""
     data = decode_json_object(raw, max_bytes=max_bytes)
     try:
-        bound_json(data, authority=authority, expected_revision_max=expected_revision_max)
+        bound_json(
+            data,
+            authority=authority,
+            expected_revision_max=expected_revision_max,
+            max_text_length=max_text_length,
+        )
     except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
         raise ValueError("invalid JSON object") from None
     return data

@@ -373,7 +373,7 @@ def test_failed_replace_preserves_old_snapshot_and_cleans_temp(harness, settings
     def unavailable(*_args, **_kwargs):
         raise OSError("private path for internal diagnostics")
 
-    monkeypatch.setattr("ear_api.module_settings.os.replace", unavailable)
+    monkeypatch.setattr("ear_api.private_settings.os.replace", unavailable)
     reply = client.put(
         LEGACY,
         headers=headers(True),

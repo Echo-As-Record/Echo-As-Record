@@ -51,15 +51,22 @@ def valid_model_id(value: object) -> bool:
     return isinstance(value, str) and "://" not in value and _MODEL.fullmatch(value) is not None
 
 
-class OpenAICompatibleProvider:
-    """One request; no caller-supplied endpoint, headers or wire options."""
+class _OpenAIChatProvider:
+    """Shared wire implementation; endpoint supplied by trusted composition only."""
 
-    def __init__(self, credential: str, *, transport: httpx.AsyncBaseTransport | None = None):
+    def __init__(
+        self,
+        credential: str,
+        *,
+        chat_url: str,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ):
         if not isinstance(credential, str) or not re.fullmatch(
             r"[A-Za-z0-9._~+/-]{1,8192}={0,2}", credential
         ):
             raise ValueError("invalid_direct_configuration")
         self._credential = credential
+        self._chat_url = chat_url
         self._transport = transport  # Trusted injection for offline tests only.
 
     def __repr__(self) -> str:
@@ -168,7 +175,7 @@ class OpenAICompatibleProvider:
                         "Accept-Encoding": "identity",
                     },
                 ) as client,
-                client.stream("POST", CHAT_URL, content=body) as response,
+                client.stream("POST", self._chat_url, content=body) as response,
             ):
                 if response.status_code != 200:
                     raise ValueError("direct_http_status")
@@ -205,6 +212,13 @@ class OpenAICompatibleProvider:
         if loop.time() >= deadline:
             raise TimeoutError
         return bytes(raw)
+
+
+class OpenAICompatibleProvider(_OpenAIChatProvider):
+    """Legacy direct provider pinned to the existing New API endpoint."""
+
+    def __init__(self, credential: str, *, transport: httpx.AsyncBaseTransport | None = None):
+        super().__init__(credential, chat_url=CHAT_URL, transport=transport)
 
 
 def _reply(reply: Any) -> tuple[dict[str, Any], LLMUsage | None]:

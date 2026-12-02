@@ -19,7 +19,7 @@ from pydantic import (
 )
 
 from ear_api.models import load_json_object
-from ear_api.module_settings import SettingSpec, validate_fields
+from ear_api.module_settings import SettingSpec, SettingValue, validate_fields
 from ear_api.module_web_paths import (
     ASSET_BASENAME,
     MODULE_ID,
@@ -160,16 +160,50 @@ class ModuleInteraction(_ManifestModel):
         return self
 
 
+class ControlField(SettingSpec):
+    """A non-secret parameter for production module controls."""
+
+    choices: Annotated[tuple[str, ...], Field(min_length=1, max_length=16, strict=False)] | None = (
+        None
+    )
+
+    @model_validator(mode="after")
+    def check_control(self) -> Self:
+        if self.type == "credential_ref":
+            raise ValueError("control fields cannot declare credentials")
+        if self.choices is not None:
+            if self.type != "string" or len(self.choices) != len(set(self.choices)):
+                raise ValueError("choices require distinct string values")
+            for choice in self.choices:
+                super().validate_value(choice)
+        return self
+
+    def validate_value(self, value: SettingValue) -> None:
+        super().validate_value(value)
+        if self.choices is not None and value not in self.choices:
+            raise ValueError("invalid choice")
+
+
 class ModuleManifest(_ManifestModel):
     api_version: Annotated[int, Field(strict=True, ge=1, le=1)] | None = None
     metadata: ModuleMetadata
     config: dict[str, SettingSpec] = Field(default_factory=dict, max_length=16, repr=False)
+    admin_fields: dict[str, ControlField] = Field(default_factory=dict, max_length=16, repr=False)
+    user_fields: dict[str, ControlField] = Field(default_factory=dict, max_length=16, repr=False)
     frontend: ModuleFrontend | None = None
     interaction: ModuleInteraction | None = None
 
     @model_validator(mode="after")
     def check_declarations(self) -> Self:
         validate_fields(self.config)
+        legacy = self.config.keys()
+        admin, user = self.admin_fields.keys(), self.user_fields.keys()
+        if admin & user or legacy & (admin | user):
+            raise ValueError("module config and control field names must be disjoint")
+        for fields in (self.admin_fields, self.user_fields):
+            validate_fields(fields)
+            if fields.keys() & (_SCOPE_NAMES | {"enabled", "revision"}):
+                raise ValueError("reserved module control field name")
         if self.frontend is not None:
             if self.metadata.category == "collection" and (
                 self.frontend.home or self.frontend.settings is not None
@@ -180,10 +214,14 @@ class ModuleManifest(_ManifestModel):
         return self
 
     @model_serializer(mode="wrap")
-    def omit_absent_interaction(self, serialize: SerializerFunctionWrapHandler) -> dict:
+    def omit_optional_sections(self, serialize: SerializerFunctionWrapHandler) -> dict:
         data = serialize(self)
         if self.interaction is None:
             data.pop("interaction", None)
+        if not self.admin_fields:
+            data.pop("admin_fields", None)
+        if not self.user_fields:
+            data.pop("user_fields", None)
         return data
 
     def presentation(self) -> dict:

@@ -22,7 +22,7 @@
     const narrow = win.matchMedia('(max-width: 720px)');
     let wideSidebar = true, narrowSidebar = false;
     let session = null, token = null, connected = false, inSettings = false;
-    let connecting, discovery, stamp = 0, account = null;
+    let connecting, discovery, policyRefresh, policyDirty = false, stamp = 0, account = null;
     let baseSession = null, loginTarget = ROOT;
     const isPreview = () => baseSession?.multiuser_preview === true;
     const isFormal = () => baseSession?.multiuser === true;
@@ -93,7 +93,7 @@
         hide() { $('multiuser-subject').textContent = ''; },
       },
       'user-modules': personal,
-    });
+    }, () => connected && inSettings && isFormal() ? token : null);
 
     function settingsHref(item) {
       const q = new URLSearchParams({view:'settings'});
@@ -113,11 +113,23 @@
       });
       return state.promise;
     }
+    function refreshPolicySession() {
+      if (!policyDirty) return;
+      if (policyRefresh) return policyRefresh.promise;
+      const state = policyRefresh = {controller:new win.AbortController()};
+      state.promise = accountGet(token, state.controller.signal, '/v1/session').then(data => {
+        if (policyRefresh !== state) return;
+        if (data?.multiuser !== true || data.test_no_auth !== false || data.multiuser_preview === true) throw Error();
+        session = Object.freeze({...data}); policyDirty = false;
+      }).finally(() => { if (policyRefresh === state) policyRefresh = null; });
+      return state.promise;
+    }
     function stopData() {
       ++stamp;
       connected = false; token = null;
       connecting?.abort(); connecting = null;
       discovery?.controller.abort(); discovery = null;
+      policyRefresh?.controller.abort(); policyRefresh = null; policyDirty = false;
       if (isFormal()) settings.reset();
       else settings.hide();
       inSettings = false; settingsLink.removeAttribute('aria-current');
@@ -190,12 +202,21 @@
           account: isFormal() || (isPreview() && connected && account !== null),
           modules: canUsePersonal(),
           formal: isFormal(), token,
+          accountModuleControls: session.account_module_controls === true,
+          accountModelSettings: session.account_model_settings === true,
         });
         if (!signingIn) void discoverBundles().catch(() => {});
       } else {
         if (!connected) { disconnect(tokenPrompt); return; }
         if (inSettings) {
           settings.hide(); inSettings = false; settingsLink.removeAttribute('aria-current');
+          if (isFormal() && session.account_module_controls === true) {
+            // A preference or the global ceiling may have changed in settings.
+            // Re-read both the filtered catalog and policy-dependent capabilities.
+            discovery?.controller.abort(); discovery = null;
+            policyRefresh?.controller.abort(); policyRefresh = null; policyDirty = true;
+            bundles.paint(new Map());
+          }
         }
         showBoard();
         viewport.removeAttribute('aria-labelledby');
@@ -204,7 +225,7 @@
         bundles.select(null); bundles.status('正在读取可用页面…');
         syncSidebar();
         try {
-          const views = await discoverBundles();
+          const [views] = await Promise.all([discoverBundles(), refreshPolicySession()]);
           if (current !== stamp) return;
           const home = modules.homeView(views);
           const view = route.kind === 'home' ? home : views.get(route.key);
@@ -214,8 +235,10 @@
             void bundles.show(view, home, route.query, session, notice);
           } else if (route.kind === 'home') bundles.status('请从导航栏选择页面或打开设置。','结果浏览');
           else bundles.status('无法打开未知或未登记的模块。','模块不可用');
-        } catch (_) {
-          if (current === stamp) bundles.status('暂时无法读取页面目录。','模块不可用');
+        } catch (error) {
+          if (current !== stamp) return;
+          if (error?.status === 401 && isFormal()) disconnect('令牌无效或已失效，请重新输入。');
+          else bundles.status('暂时无法读取页面目录。','模块不可用');
         }
       }
       syncSidebar();

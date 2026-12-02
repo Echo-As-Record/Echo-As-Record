@@ -1818,3 +1818,312 @@ test('formal multiuser browser: verified login, lane-specific settings, and a cl
     [['operator','/v1/settings/model'],['operator','/v1/module-center'],['operator','/v1/module-center']]);
   assert.deepEqual(unexpected,[]); assert.deepEqual(browserErrors,[]);
 });
+
+test('production settings browser: scoped parameters, confirmed key clearing, and cleanup on account switch',
+  {skip:process.env.EAR_WORKSPACE_BROWSER!=='1', timeout:60000}, async t => {
+  const token = {A:'a'.repeat(43), B:'b'.repeat(43), admin:'c'.repeat(43)};
+  const base = 'https://first.example/v1', other = 'https://second.example:8443/v1';
+  const controls = '/v1/settings/module-controls', modelPath = '/v1/settings/account-model';
+  const recording = {id:'recording_upload',category:'preprocessing',name:'录音示例',description:'合成录音模块',version:null,frontend:null};
+  const view = {id:'activity_notes',category:'application',name:'应用示例',description:'合成应用',version:null,frontend:null};
+  const {admin_fields:adminFields} = require(path.join(recordingWeb,'manifest.json'));
+  const spec = (type,label,value,bounds = {}) => ({type,label,description:'Synthetic setting',default:value,apply:'live',...bounds});
+  const accountFields = {flag:spec('boolean','Flag',false), count:spec('integer','Count',2,{min:1,max:4}),
+    ratio:spec('number','Ratio',0.25,{min:0,max:1}), note:spec('string','Note','first',{min_length:1,max_length:6})};
+  const fieldsFor = who => who === 'admin' ? adminFields : accountFields;
+  const defaults = who => Object.fromEntries(Object.entries(fieldsFor(who)).map(([key,field]) => [key,field.default]));
+  const lane = {A:{enabled:false,revision:1}, B:{enabled:false,revision:1}, admin:{enabled:true,revision:1}};
+  const values = {A:defaults('A'), B:{...defaults('B'),note:'B only'}, admin:defaults('admin')};
+  let dropClearResponse = false, dropModuleResponse = false;
+  let approved = [base,other], saved = {revision:1,base_url:null,model:null,has_api_key:false};
+  const calls = [], unexpected = [], browserErrors = [];
+  let origin;
+  const navItems = [
+    {id:'collection-modules',label:'采集渠道管理'}, {id:'preprocessing-modules',label:'预处理模块管理'},
+    {id:'application-modules',label:'应用管理'}
+  ];
+  const assets = new Map([
+    ['/results/','results.html'], ['/results/results.js','results.js'], ['/results/results.css','results.css'],
+    ['/results/katex.min.js','katex.min.js'], ['/results/results-settings.js','results-settings.js'],
+    ['/results/module-center.js','module-center.js'], ['/model-settings/model-settings.js','model-settings.js'],
+    ['/workspace/workspace.js','workspace.js'], ...MODULE_ASSETS
+  ]);
+  function projectModel() {
+    const {has_api_key,revision,base_url,model} = saved, configured = approved.includes(base_url);
+    return {configured,has_api_key,revision,base_url:configured?base_url:null,model:configured?model:null,approved_base_urls:approved};
+  }
+  const server = http.createServer(async (req,res) => {
+    const loseResponse = () => res.writeHead(200,{'Content-Type':'application/json','Content-Length':'99',Connection:'close',...HEADERS}).end('{');
+    const reply = (status,value) => res.writeHead(status,{'Content-Type':'application/json',...HEADERS}).end(JSON.stringify(value));
+    const {pathname,search} = new URL(req.url,'http://fixture.invalid');
+    const {authorization,cookie,referer} = req.headers;
+    if (assets.has(pathname)) {
+      if (authorization) unexpected.push('static bearer');
+      const file = assets.get(pathname);
+      const mime = file.endsWith('.css') ? 'text/css' : file.endsWith('.js') ? 'text/javascript' : 'text/html';
+      return res.writeHead(200,{'Content-Type':mime,...HEADERS}).end(fs.readFileSync(path.resolve(STATIC,file)));
+    }
+    const who = Object.keys(token).find(id => authorization === 'Bearer ' + token[id]);
+    const method = req.method;
+    let body;
+    if (method === 'PUT') {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      body = JSON.parse(raw);
+      if (req.headers.origin !== origin || req.headers['content-type'] !== 'application/json') unexpected.push('write boundary');
+    }
+    calls.push({who,method,pathname,body});
+    if (cookie || referer || (authorization && !who) || body?.subject || body?.account) unexpected.push('request boundary');
+    if (method === 'GET' && pathname === '/v1/session') return reply(200,{test_no_auth:false,multiuser:true,
+      ...(who ? {account_module_controls:true} : {}), ...(who === 'A' ? {account_model_settings:true} : {})});
+    if (method === 'GET' && pathname === '/v1/me' && who) return reply(200,{role:who==='admin'?'admin':'user',subject:who});
+    if (method === 'GET' && pathname === '/v1/settings/navigation' && lane[who] && who !== 'admin') {
+      return reply(200,{groups:[{id:'core',label:'核心',items:who==='A'?[...navItems,{id:'model-gateway',label:'大模型调用'}]:navItems}]});
+    }
+    if (method === 'GET' && pathname === '/v1/web-views' && lane[who] && who !== 'admin') return reply(200,{modules:[]});
+    if (who === 'A' && pathname === modelPath && !search) {
+      if (method === 'GET') return reply(200,projectModel());
+      if (method === 'PUT') {
+        if (body.expected_revision !== saved.revision) return reply(409,{code:'account_model_conflict'});
+        if (body.clear === true) {
+          if (Object.keys(body).sort().join(',') !== 'clear,expected_revision') unexpected.push('invalid clear body');
+          saved = {revision:saved.revision + 1,base_url:null,model:null,has_api_key:false};
+          if (dropClearResponse) { dropClearResponse = false; return loseResponse(); }
+          return reply(200,projectModel());
+        }
+        if (!approved.includes(body.base_url)) return reply(422,{code:'account_model_base_not_approved'});
+        if (body.model === 'fixture-rejected') return reply(422,{code:'invalid_input',detail:body.api_key});
+        if ((saved.base_url !== body.base_url || !saved.has_api_key) && !body.api_key) return reply(422,{code:'account_model_key_required'});
+        saved = {revision:saved.revision + 1,base_url:body.base_url,model:body.model,has_api_key:true};
+        return reply(200,projectModel());
+      }
+    }
+    if (lane[who] && !search && (pathname === controls || pathname === controls+'/recording_upload')) {
+      const global = who === 'admin', scope = global ? 'global' : 'account';
+      const row = () => ({...recording,...lane[who],has_fields:true,effective_enabled:global?null:lane[who].enabled && lane.admin.enabled,
+        ready:global?null:true,readiness:global?null:'worker_ready'});
+      if (method === 'GET' && pathname === controls) return reply(200,{scope,modules:[row(),{...view,enabled:global,revision:1,
+        has_fields:false, effective_enabled:global?null:false, ready:global?null:true,readiness:global?null:'view_available'}]});
+      const detail = () => ({scope,...row(),fields:fieldsFor(who),values:values[who],
+        apply_status:'host_not_wired',effective_revision:null,restart_required:global});
+      if (method === 'GET' && pathname === controls+'/recording_upload') return reply(200,detail());
+      if (method === 'PUT' && pathname === controls+'/recording_upload') {
+        if (body.expected_revision !== lane[who].revision) return reply(409,{code:'module_revision_conflict'});
+        if (body.values && Object.keys(body.values).sort().join() !== Object.keys(fieldsFor(who)).sort().join()) {
+          unexpected.push('invalid parameter scope or keys'); return reply(422,{code:'invalid_input'});
+        }
+        if (body.values) values[who] = body.values;
+        lane[who] = {enabled:body.enabled,revision:lane[who].revision+1};
+        if (dropModuleResponse) { dropModuleResponse = false; return loseResponse(); }
+        return reply(200,detail());
+      }
+    }
+    unexpected.push([who,method,pathname]); reply(403,{code:'forbidden'});
+  });
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  origin = `http://127.0.0.1:${server.address().port}`;
+  const cache = path.join(os.homedir(),'.cache/ms-playwright');
+  const chrome = process.env.EAR_CHROME || path.join(cache,fs.readdirSync(cache).filter(n => n.startsWith('chromium_headless_shell')).sort().pop(),
+    'chrome-headless-shell-linux64/chrome-headless-shell');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(),'ear-production-settings-'));
+  const proc = spawn(chrome,['--no-sandbox','--disable-gpu','--disable-background-networking','--disable-component-update',
+    '--disable-sync','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{stdio:['ignore','ignore','pipe']});
+  t.after(async () => {
+    if (proc.exitCode === null && proc.signalCode === null) await new Promise(resolve => { proc.once('close',resolve); proc.kill(); });
+    fs.rmSync(profile,{recursive:true,force:true});
+  });
+  const debug = await new Promise((resolve,reject) => {
+    const timeout = setTimeout(() => reject(Error('Chromium startup timeout')),10000);
+    proc.once('error',error => { clearTimeout(timeout); reject(error); });
+    proc.stderr.on('data',chunk => {
+      const match = /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/.exec(chunk);
+      if (match) { clearTimeout(timeout); resolve(match[1]); }
+    });
+  });
+  const tabs = await (await fetch(`http://127.0.0.1:${debug}/json`)).json();
+  const c = cdp(tabs.find(tab => tab.type === 'page').webSocketDebuggerUrl); await c.ready;
+  t.after(() => c.close());
+  c.on(({method,params}) => {
+    if (method === 'Runtime.exceptionThrown' || (method === 'Log.entryAdded' && /Content Security Policy|Refused to/.test(params.entry.text))) browserErrors.push(params);
+    if (method === 'Network.requestWillBeSent' && !params.request.url.startsWith(origin+'/')) browserErrors.push(params.request.url);
+  });
+  for (const domain of ['Page','Runtime','Log','Network']) await c.send(domain+'.enable');
+  const run = async expression => {
+    const {result,exceptionDetails} = await c.send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});
+    assert.equal(exceptionDetails,undefined,JSON.stringify(exceptionDetails)); return result.value;
+  };
+  const until = async (expression,label) => {
+    for (let i=0;i<150;i++) { if (await run(expression)) return; await sleep(25); }
+    assert.fail(label);
+  };
+  await c.send('Page.navigate',{url:origin+'/results/?view=settings&item=preprocessing-modules'});
+  await until('document.querySelector("#account-settings-panel:not([hidden]) #connect-form:not([hidden])")?.checkVisibility()', 'ordinary sign-in');
+  await run(`window.id = name => document.getElementById(name);
+    window.link = item => document.querySelector('#results-settings-nav a[href$="item=' + item + '"]');
+    window.signIn = value => { id('token').value = value; id('connect-form').requestSubmit(); };
+    window.switchLane = () => { link('account').click(); id('multiuser-switch').click(); };
+    window.row = (panel, module = 'recording_upload') => id(panel).querySelector('[data-policy-module="' + module + '"]');
+    window.param = (panel, key) => row(panel).querySelector('[data-policy-field="' + key + '"]');
+    window.saveParams = panel => row(panel).querySelector('form').requestSubmit();
+    window.select = value => { id('account-model-base').value = value; id('account-model-base').dispatchEvent(new Event('change')); };
+    window.admin = value => { id('global-module-token').value = value; id('global-module-connect').requestSubmit(); };
+    window.held = null;
+    const realFetch = window.fetch.bind(window);
+    window.fetch = async (url, init) => {
+      const response = await realFetch(url, init);
+      if (!held || held.url !== url || held.release) return response;
+      const gate = held, body = await response.json();
+      return {ok:response.ok,status:response.status,json:() => new Promise(resolve => {
+        gate.signal = init.signal; gate.release = () => resolve(body);
+      })};
+    };`);
+  assert.ok(await run(`!link('global-module-controls') && !link('model-gateway') && !document.querySelector('.icon-rail [href*="module-controls"]')`));
+  await run(`signIn(${JSON.stringify(token.A)})`);
+  const ordinary = 'results-preprocessing-modules', global = 'global-module-content';
+  const recordingRow = `row('${ordinary}')`, globalRow = `row('${global}')`;
+  await until(`${recordingRow}?.textContent.includes('工作进程已就绪')`, 'readiness is shown even when the account toggle is off');
+  assert.ok(await run(`${recordingRow}.textContent.includes('已停用') && ${recordingRow}.textContent.includes('未启用') && !row('${ordinary}','activity_notes')`));
+  const panelStatus = `id('${ordinary}').querySelector('[role=status]').textContent`;
+  const reread = `id('${ordinary}').querySelector('.production-settings > button').click()`;
+  const field = key => `param('${ordinary}','${key}')`;
+  assert.ok(await run(`${field('count')}.value === '2' && !${field('flag')}.checked && !${field('moss_device')} &&
+    ${recordingRow}.textContent.includes('当前未应用') && !${recordingRow}.textContent.includes('需重启')`));
+  await run(`${field('count')}.value = '1.5'; saveParams('${ordinary}')`);
+  assert.ok(await run(`${panelStatus}.includes('符合类型和范围')`));
+  assert.equal(calls.filter(call => call.method === 'PUT').length,0);
+  lane.A.revision++;
+  values.A.count = 3;
+  await run(`${field('count')}.value = '4'; saveParams('${ordinary}')`);
+  await until(`${panelStatus}.includes('修订已变化') && ${field('count')}.disabled && ${field('count')}.value === '2'`, 'conflict preserves only the confirmed values and locks edits');
+  assert.equal(calls.filter(call => call.method === 'PUT').length,1);
+  await run(reread);
+  await until(`${recordingRow} && ${field('count')}.value === '3'`, 'fresh detail after conflict');
+  await run(`${field('count')}.value = '4'; ${field('flag')}.click(); ${field('ratio')}.value = '0.5';
+    ${field('note')}.value = '新的'; saveParams('${ordinary}')`);
+  await until(`${panelStatus}.includes('已保存模块参数') && ${recordingRow}.textContent.includes('已停用') &&
+    ${recordingRow}.textContent.includes('当前未应用')`, 'typed save does not enable or apply the module');
+  dropModuleResponse = true;
+  await run(`${field('ratio')}.value = '0.75'; saveParams('${ordinary}')`);
+  await until(`${panelStatus}.includes('无法确认') && ${field('ratio')}.disabled && ${field('ratio')}.value === '0.5'`, 'lost write response leaves last confirmed parameters locked');
+  await run(reread);
+  await until(`${recordingRow} && ${field('ratio')}.value === '0.75'`, 're-read discovers the committed change');
+  await run(`${recordingRow}.querySelector('button').click()`);
+  await until(`${recordingRow}?.querySelector('button').textContent === '停用'`, 'account toggle saved');
+  assert.deepEqual(calls.filter(call => call.method === 'PUT').map(({who,body}) => [who,body]),
+    [['A',{enabled:false,expected_revision:1,values:{flag:false,count:4,ratio:0.25,note:'first'}}],
+     ['A',{enabled:false,expected_revision:2,values:{flag:true,count:4,ratio:0.5,note:'新的'}}],
+     ['A',{enabled:false,expected_revision:3,values:{flag:true,count:4,ratio:0.75,note:'新的'}}],
+     ['A',{enabled:true,expected_revision:4}]]);
+
+  await run(`link('model-gateway').click()`);
+  await until(`id('account-model-form').checkVisibility()`, 'personal profile uses its own panel');
+  assert.ok(await run(`id('results-model-setting-model-gateway').hidden && !id('account-model-key').value &&
+    [...id('account-model-base').options].slice(1).every(o => o.value.startsWith('https://')) && !id('account-model-base').value`));
+  await run(`select(${JSON.stringify(base)}); id('account-model-name').value = 'fixture-model';
+    id('account-model-key').value = 'draft-secret'; id('account-model-clear').click(); id('account-model-form').requestSubmit();`);
+  assert.ok(await run(`!id('account-model-key').value && id('account-model-key').required`));
+  assert.equal(calls.filter(call => call.pathname === modelPath && call.method === 'PUT').length,0);
+  await run(`id('account-model-key').value = 'test-provider-one'; id('account-model-form').requestSubmit();`);
+  const savedStatus = `id('account-model-status').textContent.includes('已保存')`;
+  await until(savedStatus, 'initial key write');
+  assert.ok(await run(`!id('account-model-key').value && !id('account-model-key').checkVisibility()`));
+  await run(`id('account-model-name').value = 'fixture-next'; id('account-model-form').requestSubmit();`);
+  await until(savedStatus, 'same URL can save without sending a key');
+  await run(`id('account-model-replace').click(); id('account-model-key').value = 'test-provider-two';
+    id('account-model-form').requestSubmit();`);
+  await until(savedStatus, 'explicit key replacement');
+  assert.deepEqual(calls.filter(call => call.pathname === modelPath && call.method === 'PUT').map(call => call.body),[
+    {expected_revision:1,base_url:base,model:'fixture-model',api_key:'test-provider-one'},
+    {expected_revision:2,base_url:base,model:'fixture-next'},
+    {expected_revision:3,base_url:base,model:'fixture-next',api_key:'test-provider-two'}
+  ]);
+  await run(`select(${JSON.stringify(other)}); id('account-model-name').value = 'fixture-rejected';
+    id('account-model-key').value = 'test-provider-rejected'; id('account-model-form').requestSubmit();`);
+  await until(`id('account-model-status').textContent.includes('输入不符合要求')`, 'sanitized validation error');
+  assert.ok(await run(`!id('account-model-key').value && id('account-model-form').hidden && !document.body.textContent.includes('test-provider-')`));
+  approved = [other];
+  await run(`id('account-model-refresh').click()`);
+  await until(`id('account-model-summary').textContent.includes('配置不可用')`, 'an unapproved saved base is not offered');
+  assert.ok(await run(`id('account-model-base').options.length === 2 && id('account-model-key').required && !id('account-model-base').value`));
+  await run(`select(${JSON.stringify(other)}); id('account-model-name').value = 'fixture-migrated';
+    id('account-model-key').value = 'test-provider-three'; id('account-model-form').requestSubmit();`);
+  await until(savedStatus, 'provider migration saves a new key');
+  const clearSaved = `id('account-model-clear-saved')`;
+  const modelStatus = `id('account-model-status').textContent`;
+  const clearProfiles = () => calls.filter(call => call.pathname === modelPath && call.body?.clear).map(call => call.body);
+  await run(`window.confirm = question => { window.clearQuestion = question; return false; }; ${clearSaved}.click()`);
+  assert.ok(await run(`clearQuestion.includes('新的个人网关请求将不可用') && ${clearSaved}.checkVisibility()`));
+  assert.deepEqual(clearProfiles(),[]);
+  saved.revision++;
+  saved.model = 'fixture-concurrent';
+  await run(`window.confirm = () => true; ${clearSaved}.click()`);
+  await until(`${modelStatus}.includes('修订已变化') && ${clearSaved}.disabled && id('account-model-name').value === 'fixture-migrated'`, 'stale clear preserves confirmed profile and requires refresh');
+  await run(`id('account-model-refresh').click()`);
+  await until(`!${clearSaved}.disabled && id('account-model-name').value === 'fixture-concurrent'`, 're-read changed saved profile');
+  dropClearResponse = true;
+  await run(`${clearSaved}.click()`);
+  await until(`${modelStatus}.includes('无法确认') && ${clearSaved}.disabled && id('account-model-name').value === 'fixture-concurrent'`, 'ambiguous clear is not reported as success');
+  await run(`id('account-model-refresh').click()`);
+  const emptyProfile = `id('account-model-form').checkVisibility() && ${clearSaved}.hidden &&
+    !id('account-model-name').value && !id('account-model-base').value && id('account-model-key').required`;
+  await until(emptyProfile, 're-read finds the clear tombstone');
+  await run(`select(${JSON.stringify(other)}); id('account-model-name').value = 'fixture-reconfigured'; id('account-model-form').requestSubmit()`);
+  assert.equal(saved.has_api_key,false);
+  await run(`id('account-model-key').value = 'test-provider-four'; id('account-model-form').requestSubmit()`);
+  await until(savedStatus, 'configure after clear uses the tombstone revision and a new key');
+  assert.equal(calls.filter(call => call.pathname === modelPath && call.method === 'PUT').at(-1).body.expected_revision,7);
+  await run(`${clearSaved}.click()`);
+  await until(`${modelStatus}.includes('已清除') && ${emptyProfile}`, 'confirmed clear removes the saved profile and requires a new key');
+  assert.deepEqual(clearProfiles(),[5,6,8].map(expected_revision => ({clear:true,expected_revision})));
+
+  await run(`link('global-module-controls').click()`);
+  const beforeAdmin = calls.length;
+  assert.ok(await run(`id('global-module-connect').checkVisibility() && !${globalRow} && !id('global-module-token').value`));
+  await run(`admin(${JSON.stringify(token.A)})`);
+  await until(`id('${global}').textContent.includes('权限不足')`, 'ordinary key is not accepted as an admin key');
+  assert.deepEqual(calls.slice(beforeAdmin).map(({who,pathname}) => [who,pathname]),[['A','/v1/me']]);
+  await run(`admin(${JSON.stringify(token.admin)})`);
+  await until(`${globalRow}?.textContent.includes('全局禁止')`, 'admin list uses the independent bearer');
+  assert.ok(await run(`!${globalRow}.textContent.includes('运行状态') && !${globalRow}.textContent.includes('账号开关') && !id('global-module-token').value`));
+  assert.ok(await run(`!param('${global}','count') && param('${global}','moss_device').tagName === 'SELECT' &&
+    param('${global}','moss_device').value === 'cuda' && param('${global}','ecapa_device').value === 'cpu' &&
+    ${globalRow}.textContent.includes('仅重启现有工作进程不会应用')`));
+  await run(`param('${global}','moss_device').value = 'cpu'; saveParams('${global}')`);
+  await until(`id('${global}').textContent.includes('已保存模块参数') && param('${global}','moss_device').value === 'cpu'`, 'global scoped values saved');
+  await run(`${globalRow}.querySelector('button').click()`);
+  await until(`${globalRow}?.querySelector('button').textContent === '全局允许'`, 'global ceiling saved');
+  assert.deepEqual(calls.filter(call => call.method==='PUT' && call.who==='admin').map(call => call.body),[
+    {enabled:true,expected_revision:1,values:{moss_device:'cpu',ecapa_device:'cpu',panns_device:'cpu'}},
+    {enabled:false,expected_revision:2}]);
+  await run(`held = {url:${JSON.stringify(controls+'/recording_upload')}}; id('${global}').querySelector('.production-settings > button').click()`);
+  await until(`typeof held.release === 'function'`, 'admin response body buffered');
+  await run(`switchLane(); signIn(${JSON.stringify(token.B)})`);
+  await until(`document.querySelector('.reader').textContent.includes('请从导航栏选择页面')`, 'second account workspace');
+  await run(`id('settings-link').click()`);
+  await until(`!!link('preprocessing-modules')`, 'second account controls navigation');
+  await run(`held.release(); held.previousSignal = held.signal; link('preprocessing-modules').click();`);
+  await until(`${recordingRow} && ${field('note')}.value === 'B only'`, 'B sees only its own typed values after a late admin detail');
+  assert.ok(await run(`!${field('moss_device')} && held.previousSignal.aborted`));
+  await run(`link('global-module-controls').click();`);
+  assert.ok(await run(`held.signal.aborted && id('global-module-connect').checkVisibility() && !id('global-module-token').value && !${globalRow} && !link('model-gateway')`));
+  await run(`switchLane(); signIn(${JSON.stringify(token.A)})`);
+  await until(`document.querySelector('.reader').textContent.includes('请从导航栏选择页面')`, 'return to initial account');
+  await run(`id('settings-link').click()`);
+  await until(`!!link('model-gateway')`, 'profile visible only for mapped account');
+  await run(`link('preprocessing-modules').click()`);
+  await until(`${recordingRow}?.textContent.includes('被全局策略阻止')`, 'saved account toggle survives global deny and readiness stays independent');
+  assert.ok(await run(`${recordingRow}.textContent.includes('工作进程已就绪') && ${recordingRow}.textContent.includes('已启用')`));
+  const refreshStart = calls.length;
+  await run(`history.pushState({}, '', '/results/'); dispatchEvent(new PopStateEvent('popstate'));`);
+  await until(`document.querySelector('.reader').textContent.includes('请从导航栏选择页面')`, 'leave settings and refresh policy-dependent business state');
+  assert.deepEqual(calls.slice(refreshStart).map(({who,pathname}) => [who,pathname]).sort(),
+    [['A','/v1/session'],['A','/v1/web-views']]);
+  await run(`id('settings-link').click(); held = {url:${JSON.stringify(modelPath)}}; link('model-gateway').click();`);
+  await until(`typeof held.release === 'function'`, 'personal response body buffered');
+  await run(`switchLane(); held.release();`);
+  assert.ok(await run(`held.signal.aborted && id('connect-form').checkVisibility() && !id('account-model-key').value &&
+    !id('account-model-name').value && !id('account-model-base').options.length && !link('global-module-controls') &&
+    !document.body.textContent.includes('fixture-reconfigured') && !sessionStorage.length && !localStorage.length && !document.cookie`));
+  assert.deepEqual(unexpected,[]); assert.deepEqual(browserErrors,[]);
+});

@@ -1,7 +1,7 @@
 ---
 audience: ai
 doc-type: guide
-based-on: 已采纳 MVP 工作分解、README 提交前规范与服务端重构 10f8d0d 的 CI、隔离部署说明；从旧跑通计划提取验收门槛和证据维度，不继承旧任务状态或授权
+based-on: 已采纳 MVP 工作分解、README 提交前规范与服务端重构 10f8d0d 的 CI、隔离部署说明；增加 C31、多用户正式入口与账号设置的分层验收，不继承旧任务状态或授权
 ---
 
 # 验证与验收指南
@@ -57,5 +57,14 @@ G1–G4 对应 MVP 八步业务流；G5–G7 各自取证。对固定证据用�
 ```sh
 EAR_RUN_POSTGRES_TESTS=1 EAR_RUN_NATS_TESTS=1 EAR_WORKSPACE_BROWSER=1 uv run pytest -q \
   modules/core/api/tests/test_account_existing_modules.py \
-  modules/core/storage/tests/test_account_extraction_flow.py
+  modules/core/storage/tests/test_account_extraction_flow.py \
+  modules/core/storage/tests/test_account_configuration_flow.py
 ```
+
+## 正式双账号端到端验收
+
+[正式入口切换](../deploy/account-runtime/production-cutover.md)与[现有回读范围](status.md#多用户证据与限制)不是双账号录音验收。合成录音测试、预览任务、正式只读回执分开记录；端点可达或开关显示开启不算业务成功。
+
+1. **先验配置边界。** 跑 [正式 API](../modules/core/api/tests/test_production_multiuser.py)、[账号控制](../modules/core/api/tests/test_account_module_controls.py)、[个人模型设置](../modules/core/api/tests/test_account_model_settings.py)、[网关 profile](../modules/core/llm_gateway/tests/test_account_profile.py)及 [Web 设置](../modules/core/api/tests/ui/workspace-flat-browser.test.js)回归。两户不同账号、单独运维身份：核对核心／提取不进入启停列表、个人默认关闭、全局上限不代开、账号修改不串户、过期修订被拒。验证管理员录音设备字段不可由普通账号读写、个人字段只在本户可见、保存不冒充已应用；验证上传准入、旧回执和应用可见性。个人模型验密钥不可读、同 URL 轮换、换 URL 重填、清除后新调用失败，以及未批准地址和未配置无回退。用 `EAR_RUN_POSTGRES_TESTS=1` 跑[隔离配置链路](../modules/core/storage/tests/test_account_configuration_flow.py)验证两个网关实际读取各户快照和审计归属；上游模型用替身，录音止于入队，不是识别或提取验收。
+2. **再验受管运行与旧入口。** [单槽测试](../deploy/account-runtime/test_recording_slot.py)覆盖实际原生 CLI 的轮转、刷新失败、停止与未知回执；双账号合成链路把单槽、提取 CLI 和各户网关接在一起，使用识别和模型替身。正式实例仍须验证确切监督器、离线算力和接线。为第二户配独立录音准入、spool、发布凭据、Storage、队列与水位、事件消费、提取 worker 和模型网关；需要真实手机或其他渠道时另验设备及来源绑定。对两户分别验证开启后的实际准入与 worker 就绪、停领与排空、已领／未知任务保全、重启恢复、互拒。验证管理员选的 CPU／GPU 已实际应用，并单独确认共享推理的任务隔离；若替换旧调度，逐项清点旧触发器和新所有者，证明同一任务不会被两边领取，同时保留可回退证据。不要把旧 watcher 被屏蔽当作上述证明。自动排程若纳入验收，应另证明每户只有一个调度者、进度独立且重启不补跑未授权历史；手动提取通过不代替它。
+3. **最后授权并跑真实录音。** 用各自普通账号各提交一段经授权的真实录音，分别等到独立的收件回执、识别发布、手动提取及活动／笔记显示；从该户结果追溯到该户录音并检查另一户不能读其业务记录、回执或文件。先在生产形状的隔离环境验证，同时复核原账号历史和水位未被改写；实际正式测试须另行授权，涉及真实模型、外发、付费和真实渠道的范围分别确认。不记正文、密钥、个人标识或录音路径。只记录版本、环境、处理阶段和脱敏结果。

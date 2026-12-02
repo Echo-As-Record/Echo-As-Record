@@ -25,7 +25,7 @@ jobs:
           package-manager-cache: false
 
       - name: Plugin management, workspace and results UI tests
-        run: node --test modules/core/api/tests/ui/core.test.js modules/core/api/tests/ui/page.test.js modules/core/api/tests/ui/results.test.js modules/core/api/tests/ui/workspace-flat.test.js
+        run: node --test modules/core/api/tests/ui/core.test.js modules/core/api/tests/ui/page.test.js modules/core/api/tests/ui/results.test.js modules/core/api/tests/ui/results-settings.test.js modules/core/api/tests/ui/workspace-flat.test.js
 
       - name: LibreChat exporter tests
         run: node --test modules/collection/librechat/tests/librechat_export.test.mjs

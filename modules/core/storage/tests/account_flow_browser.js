@@ -64,15 +64,19 @@ async function main() {
     }
     await cdp('Page.enable');
     await cdp('Emulation.setTimezoneOverride',{timezoneId:'UTC'});
-    for (const [i, {token, text}] of accounts.entries()) {
+    for (const [i, {token, text, views}] of accounts.entries()) {
       await cdp('Page.navigate',{url:`${origin}/results/?date=${date}`});
+      // Production sign-in lives in the Account settings panel, inside the board.
       await waitFor('account sign-in', () => page(`location.origin===${JSON.stringify(origin)} &&
-        document.getElementById('connect-form')?.hidden === false && document.getElementById('board')?.hidden`));
+        location.search === '?view=settings&item=account' &&
+        !!document.querySelector('#account-settings-panel #connect-form')?.getClientRects().length`));
       await page(`document.getElementById('token').value=${JSON.stringify(token)};
         document.getElementById('connect-form').requestSubmit(); true;`);
       await waitFor('extracted note and activity', () => page(`!document.getElementById('board').hidden &&
         document.body.innerText.includes(${JSON.stringify(`Activity: ${text}`)}) &&
         document.body.innerText.includes(${JSON.stringify(`Notes: ${text}`)})`));
+      assert.deepEqual(await page(`Array.from(document.querySelectorAll('[data-module-view]'),
+        tab => tab.dataset.moduleView).sort()`), views);
       assert.equal(await page(`!document.body.textContent.includes(${JSON.stringify(accounts[1-i].text)}) &&
         !document.getElementById('token').value && !localStorage.length && !sessionStorage.length && !document.cookie`), true);
     }

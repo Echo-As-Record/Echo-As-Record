@@ -199,6 +199,18 @@ def test_capabilities_and_business_reads_are_lane_scoped(production):
     assert not calls
 
 
+def test_application_apis_stay_available_without_account_controls(production):
+    web, owner, new, _ = production
+    owner.seed((new_id(),), "synthetic-owner")
+    new.seed((new_id(),), "synthetic-other")
+    params = {"start": "2026-01-01T00:00:00Z", "end": "2026-01-02T00:00:00Z", "kind": "audio_ref"}
+    for key, marker in ((KEY_A, "synthetic-owner"), (KEY_B, "synthetic-other")):
+        reply = web.get("/v1/timeline", headers=auth(key))
+        assert reply.status_code == 200
+        assert reply.json()["items"][0]["payload"]["title_md"] == f"{marker}-0"
+        assert web.get("/v1/source-timeline", params=params, headers=auth(key)).status_code == 200
+
+
 def test_admin_grants_origin_and_closed_routes(production):
     web, owner, new, broker = production
     model = "/v1/settings/model"
@@ -221,6 +233,8 @@ def test_admin_grants_origin_and_closed_routes(production):
         assert web.get(path, headers=auth(ADMIN)).status_code == 403
     for path in (
         "/v1/user-modules",
+        "/v1/settings/module-controls",
+        "/v1/settings/account-model",
         "/v1/module-worker/claim",
         "/v1/actions/no/execution",
         "/results/module-assets/recording_demo/recording.js",

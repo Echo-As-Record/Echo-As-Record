@@ -17,6 +17,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 from ear_contracts import LLMCallRecord, LLMUsage, TracedCause
@@ -37,8 +38,10 @@ from ear_storage_client.remote import RemoteStorageClient
 from ear_llm_gateway.journal import Journal
 from ear_llm_gateway.models import (
     MAX_PROVIDER_TIMEOUT_SECONDS,
+    CallPreparingProvider,
     CallRequest,
     GatewayError,
+    PreparedCall,
     Provider,
     ProviderFailure,
     ProviderResult,
@@ -73,7 +76,7 @@ class Gateway:
         *,
         callers: ClientFactory,
         writer: StorageClient,
-        provider: Provider,
+        provider: Provider | CallPreparingProvider,
         journal: Journal,
         aliases: dict[str, str],
         verifier: RequestVerifier | None = None,
@@ -266,9 +269,16 @@ class Gateway:
                 OutputSchema(call.output_schema)
             except (ValueError, TypeError, RecursionError, OverflowError):
                 raise GatewayError(422, "invalid_schema") from None
-            admit = getattr(self.provider, "admit", None)
-            if callable(admit):
-                admit(call, model=model, timeout=self.timeout)
+            provider = self.provider
+            if isinstance(provider, CallPreparingProvider):
+                prepared = provider.prepare_call(call, timeout=self.timeout)
+            else:
+                admit = getattr(provider, "admit", None)
+                if callable(admit):
+                    admit(call, model=model, timeout=self.timeout)
+                prepared = PreparedCall(
+                    model, partial(provider.complete, call, model=model, timeout=self.timeout)
+                )
             # Do not expose cross-caller records, even if gateway can read them.
             if self.journal.get(call.call_id, call.module) is not None:
                 raise GatewayError(409, "duplicate_call_id")
@@ -290,7 +300,7 @@ class Gateway:
             if not self._slots.acquire(blocking=False):
                 raise GatewayError(429, "concurrency_limited")
             try:
-                return self._execute(caller, call, model, traces, started)
+                return self._execute(caller, call, prepared, traces, started)
             finally:
                 self._slots.release()
 
@@ -298,14 +308,14 @@ class Gateway:
         self,
         caller: StorageClient,
         call: CallRequest,
-        model: str,
+        prepared: PreparedCall,
         traces: tuple[TracedCause, ...],
         started: datetime,
     ):
         record = LLMCallRecord(
             caller_module=call.module,
             purpose=call.purpose,
-            model=model,
+            model=prepared.model,
             root_feedback_id=call.root_feedback_id,
             depth=call.depth,
             request_event_id=call.request_event_id,
@@ -345,7 +355,7 @@ class Gateway:
                     code, result = "caller_preflight_unavailable", None
                     break
                 try:
-                    result = self.provider.complete(call, model=model, timeout=self.timeout)
+                    result = prepared.invoke()
                     if not isinstance(result, ProviderResult) or not isinstance(
                         result.output, dict
                     ):

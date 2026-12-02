@@ -22,6 +22,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from ear_api.account_model_settings import ACCOUNT_MODEL, ACCOUNT_MODEL_MAX_TEXT
 from ear_api.config import Settings
 from ear_api.execution_journal import JournalUnavailable
 from ear_api.location_upload import LOCATION_UPLOADS
@@ -64,10 +65,12 @@ class Boundary:
         *,
         user_modules_enabled: bool = False,
         preflight_json: bool = True,
+        account_model_enabled: bool = False,
     ) -> None:
         self.app, self.settings = app, settings
         self.user_modules_enabled = user_modules_enabled
         self.preflight_json = preflight_json
+        self.account_model_enabled = account_model_enabled
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -216,6 +219,13 @@ class Boundary:
                 chunks,
                 max_bytes=self.settings.max_body_bytes,
                 authority=False,
+                max_text_length=(
+                    ACCOUNT_MODEL_MAX_TEXT
+                    if self.account_model_enabled
+                    and method == "PUT"
+                    and route_path == ACCOUNT_MODEL
+                    else 8192
+                ),
                 expected_revision_max=(
                     USER_MODULE_REVISION_MAX
                     if self.user_modules_enabled

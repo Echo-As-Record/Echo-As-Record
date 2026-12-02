@@ -64,6 +64,10 @@
                   <li id="user-modules-setting-nav" hidden><a class="day" id="user-modules-link" href="/results/?view=settings&amp;item=user-modules">模块设置与任务</a></li>
                 </ul>
               </section>
+              <section id="operator-settings-nav" hidden>
+                <h3>管理员</h3>
+                <ul><li><a class="day" id="global-module-controls-link" href="/results/?view=settings&amp;item=global-module-controls">全局模块策略</a></li></ul>
+              </section>
             </nav>
             <p id="results-settings-nav-status" class="settings-nav-status subtle" role="status">正在读取可用设置…</p>
           </section>
@@ -113,13 +117,48 @@
               </section>
               <p data-model-control="status" id="results-model-status" role="status" aria-live="polite">正在检查登录方式…</p>
             </article>
+            <article id="results-account-model" class="settings-panel production-settings" aria-labelledby="results-account-model-heading" hidden>
+              <h2 id="results-account-model-heading">个人模型网关</h2>
+              <p>设置仅用于当前账号。保存不会调用供应商，也不代表网关已就绪。</p>
+              <p id="account-model-status" role="status"></p>
+              <form id="account-model-form" method="post" autocomplete="off" hidden>
+                <p id="account-model-summary"></p>
+                <label for="account-model-base">网关 URL（仅限已批准的地址）</label>
+                <select id="account-model-base" required></select>
+                <label for="account-model-name">模型标识</label>
+                <input id="account-model-name" type="text" required maxlength="128" autocomplete="off" spellcheck="false" autocapitalize="off">
+                <label id="account-model-replace-label" hidden><input id="account-model-replace" type="checkbox"> 替换已保存的 API 密钥</label>
+                <div id="account-model-key-fields" hidden>
+                  <label for="account-model-key">新的供应商 API 密钥</label>
+                  <input id="account-model-key" type="password" maxlength="8194" autocomplete="new-password" spellcheck="false" autocapitalize="off" aria-describedby="account-model-key-help">
+                  <button id="account-model-clear" type="button">清空未保存的密钥</button>
+                  <p id="account-model-key-help" class="subtle"></p>
+                </div>
+                <p class="subtle">不会显示已保存的密钥。清除已保存的密钥也会移除网关 URL 和模型标识。</p>
+                <button id="account-model-save" type="submit">保存个人网关</button>
+                <button id="account-model-clear-saved" type="button" hidden>清除已保存的 API 密钥</button>
+              </form>
+              <button id="account-model-refresh" type="button" hidden>重新读取</button>
+            </article>
+            <article id="results-global-modules" class="settings-panel production-settings" data-setting-id="global-module-controls" aria-labelledby="results-global-modules-heading" hidden>
+              <h2 id="results-global-modules-heading">全局模块策略</h2>
+              <p>全局策略适用于所有账号。允许某个模块并不会替账号启用它，也不会启动工作进程。这里不展示任何账号的状态。</p>
+              <form id="global-module-connect" method="post" autocomplete="off" hidden>
+                <label for="global-module-token">管理员 API 令牌</label>
+                <input id="global-module-token" type="password" required maxlength="43" autocomplete="off" spellcheck="false" autocapitalize="off">
+                <button type="submit">连接管理员</button>
+                <p class="subtle">请单独输入管理员令牌；离开此页或断开连接时会清除它。</p>
+              </form>
+              <button id="global-module-disconnect" type="button" hidden>断开并清除管理员令牌</button>
+              <div id="global-module-content"></div>
+            </article>
             <article id="results-preprocessing-modules" class="embedded-module-center" data-setting-id="preprocessing-modules" aria-labelledby="results-preprocessing-modules-heading" hidden>
               <h2 id="results-preprocessing-modules-heading">预处理模块管理</h2>
-              <p class="subtle">启用或停用已接入管理的预处理模块，不会重新导入历史记录或触发历史重新提取。</p>
+              <p class="subtle" data-legacy-module-help>启用或停用已接入管理的预处理模块，不会重新导入历史记录或触发历史重新提取。</p>
             </article>
             <article id="results-application-modules" class="embedded-module-center" data-setting-id="application-modules" aria-labelledby="results-application-modules-heading" hidden>
               <h2 id="results-application-modules-heading">应用管理</h2>
-              <p class="subtle">启用或停用已接入管理的应用，不会重新导入历史记录或触发历史重新提取。</p>
+              <p class="subtle" data-legacy-module-help>启用或停用已接入管理的应用，不会重新导入历史记录或触发历史重新提取。</p>
             </article>
           </section>
         </div>

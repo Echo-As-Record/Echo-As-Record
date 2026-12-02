@@ -147,4 +147,6 @@ def test_extra_related_row_blocks_whole_repair(pg_dsn):
     with pytest.raises(psycopg.Error, match="outside the manifest"):
         _exec(pg_dsn, _sql(raw, "apply"))
     assert store.commit_seq == before
-    assert store.get(records[0].id).event_start == START
+    recording = store.get(records[0].id)
+    assert recording is not None
+    assert recording.event_start == START

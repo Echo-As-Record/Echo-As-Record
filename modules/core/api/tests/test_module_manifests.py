@@ -359,3 +359,56 @@ def test_builtin_directory_has_seven_entries_in_their_own_source_layouts():
         catalog["collect_librechat"].manifest.metadata.name
         != catalog["librechat"].manifest.metadata.name
     )
+
+
+@pytest.mark.parametrize(
+    "declarations",
+    [
+        {"admin_fields": {"layout": {}}, "user_fields": {"layout": {}}},
+        {"config": {"layout": {}}, "admin_fields": {"layout": {}}},
+        {"config": {"layout": {}}, "user_fields": {"layout": {}}},
+        {"user_fields": {"subject": {}}},
+        {"user_fields": {"revision": {}}},
+        {"admin_fields": {"api_key": {}}},
+        {"admin_fields": {"key_ref": {"type": "credential_ref", "default": "env:VALUE"}}},
+        {"admin_fields": {"layout": {"choices": ["wide", "wide"]}}},
+        {"user_fields": {"layout": {"choices": ["narrow"]}}},
+        {"user_fields": {"layout": {"choices": ["wide", 1]}}},
+        {"user_fields": {"layout": {"choices": ["wide", "too long"], "max_length": 4}}},
+        {"user_fields": {"layout": {"type": "boolean", "default": True, "choices": ["wide"]}}},
+    ],
+)
+def test_scoped_manifest_rejects_overlaps_reserved_names_and_invalid_choices(declarations):
+    base = {"type": "string", "label": "Layout", "description": "Width", "default": "wide"}
+    sections = {
+        section: {name: base | extra for name, extra in fields.items()}
+        for section, fields in declarations.items()
+    }
+    data = discover_installed_modules()["activity_notes"].manifest.model_dump()
+    with pytest.raises(ValidationError):
+        ModuleManifest.model_validate(data | sections)
+
+
+def test_scoped_manifest_roundtrips_without_exposing_schemas_in_presentation():
+    recording = discover_installed_modules()["recording_upload"].manifest
+    data = recording.model_dump(mode="json")
+    assert not recording.config and not recording.user_fields
+    assert data["admin_fields"]["moss_device"]["choices"] == ["cpu", "cuda"]
+    assert ModuleManifest.model_validate(data) == recording
+    assert {"config", "admin_fields", "user_fields"}.isdisjoint(recording.presentation())
+
+
+def test_legacy_config_and_scoped_fields_validate_independently():
+    data = discover_installed_modules()["recording_upload"].manifest.model_dump(mode="json")
+    legacy = {
+        "api_key": {
+            "type": "credential_ref",
+            "label": "Legacy deployment credential",
+            "description": "An environment reference",
+            "default": "env:EXAMPLE_KEY",
+        }
+    }
+    manifest = ModuleManifest.model_validate(data | {"config": legacy})
+    assert manifest.config["api_key"].default == "env:EXAMPLE_KEY"
+    assert "api_key" not in manifest.admin_fields
+    assert "config" not in manifest.presentation()

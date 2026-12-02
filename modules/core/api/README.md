@@ -315,9 +315,9 @@ JSON 配置必须是当前用户拥有的单链接普通文件，路径指向实
 | `GET /v1/records/{type}` | 任一绑定 | 分页列出（`limit`、`cursor`、`start`、`end`、`include_superseded`）；类型按下述核心登记表规则推导，集合外返回 404 `not_found` |
 | `GET /v1/evidence/search` | 任一绑定 | 有界字面证据查询：`start`、`end`（UTC Z，非空、至多 24 小时）、`q`（1–256 字符）、`limit`（默认 10，范围 1–10）、`cursor`；按当前授权执行 `live_best_effort` 搜索，在同步调用之间检查时限，达到搜索预算时标记截断 |
 | `GET /v1/evidence`、`GET /v1/persons` | 任一绑定 | 转写证据与人物精确查名，供 [MCP](#mcpcodex-与-claude-code) 使用，与 `/v1/evidence/search` 分开 |
-| `GET /v1/timeline` | 任一绑定 | 等同 activity 列表 |
+| `GET /v1/timeline` | 任一绑定；启用账号模块控制时须开启 `activity_notes`，否则返回 404 | 活动与笔记列表；底层 `activity` 读权限独立 |
 | `GET /v1/week-coverage` | 任一绑定，存储逐类型复核 | `days` 为 1–7 个逗号分隔的 `start/end`（UTC Z 整秒），每段最长 26 小时、总范围最长 8 天；仅返回覆盖格和授权可用性 |
-| `GET /v1/source-timeline` | 任一绑定，存储逐类型复核 | `start`、`end`、`kind`，可带 `source`、`limit`、`cursor`；单类型有界摘录 |
+| `GET /v1/source-timeline` | 任一绑定，存储逐类型复核；启用账号模块控制时须开启 `sequential_records`，否则返回 404 | `start`、`end`、`kind`，可带 `source`、`limit`、`cursor`；单类型有界摘录 |
 | `GET /v1/recording-intervals` | 任一绑定，须有 `audio_ref` 读权限 | `start`、`end`（最长 48 小时）、`limit`、`cursor`；只返回录音区间 |
 | `GET /v1/records/{type}/{id}`（可加 `?version=`） | 任一绑定 | 单条 |
 | `GET /v1/records/{type}/{id}/history` | 任一绑定 | 版本历史（`after_version`、`limit`） |

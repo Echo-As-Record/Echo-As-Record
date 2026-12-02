@@ -7,8 +7,9 @@ adapter exception has UNKNOWN execution/usage and MUST NOT be retried.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Annotated, Any, Protocol
+from typing import Annotated, Any, Protocol, runtime_checkable
 
 from ear_contracts import LLMCallRecord, LLMUsage, ReevaluationRequested
 from ear_contracts.base import Id, ModuleName, RootFeedbackId, SnakeCase
@@ -80,6 +81,21 @@ class ProviderFailure(Exception):
 class Provider(Protocol):
     def complete(self, call: CallRequest, *, model: str, timeout: float) -> ProviderResult:
         """Honor timeout, bound response bytes, disable redirects/env proxies, redact errors."""
+        ...
+
+
+@dataclass(frozen=True)
+class PreparedCall:
+    """One logical call's resolved audit model and bound provider invocation."""
+
+    model: str
+    invoke: Callable[[], ProviderResult] = field(repr=False)
+
+
+@runtime_checkable
+class CallPreparingProvider(Protocol):
+    def prepare_call(self, call: CallRequest, *, timeout: float) -> PreparedCall:
+        """Resolve trusted configuration once, without upstream I/O."""
         ...
 
 

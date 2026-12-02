@@ -17,6 +17,8 @@ from starlette.responses import RedirectResponse
 from starlette.routing import Router
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from ear_api.account_model_settings import ACCOUNT_MODEL, AccountModelSettings, approved_base
+from ear_api.account_module_controls import MODULE_CONTROLS, STOCK_MODULES, AccountModuleControls
 from ear_api.app import create_app
 from ear_api.boundary import USER_MODULES, Boundary, failure, response
 from ear_api.config import LOOPBACK_HOSTS, Settings
@@ -24,6 +26,7 @@ from ear_api.interaction_paths import (
     InteractionPaths,
     require_disjoint_settings,
     require_disjoint_spools,
+    require_private_settings_root,
 )
 from ear_api.location_upload import CONFIRM, LOCATION_UPLOADS
 from ear_api.module_manifests import InstalledCatalog, discover_installed_modules
@@ -42,6 +45,9 @@ class MultiuserSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
     mode: Literal["preview", "production"] = "preview"
     accounts: tuple[Settings, ...] = Field(min_length=2, max_length=8)
+    account_module_settings_directory: Path | None = None
+    account_model_profile_files: dict[str, Path] | None = Field(default=None, repr=False)
+    approved_model_base_urls: tuple[str, ...] = Field(default=(), max_length=32, repr=False)
     interaction_catalog_directory: Path | None = None
     interaction_roots: dict[str, Path] | None = Field(default=None, repr=False)
     interaction_workers: tuple[InteractionWorker, ...] = Field(default=(), repr=False)
@@ -67,6 +73,17 @@ class MultiuserSettings(BaseModel):
         ):
             raise ValueError("production does not enable interaction modules")
 
+        module_root = self.account_module_settings_directory
+        profiles = self.account_model_profile_files
+        approved = self.approved_model_base_urls
+        if not production and (module_root is not None or profiles is not None or approved):
+            raise ValueError("account settings require production mode")
+        if (profiles is not None) != bool(approved) or profiles == {}:
+            raise ValueError("model profile files and approved base URLs are required together")
+        if approved and len({approved_base(url) for url in approved}) != len(approved):
+            raise ValueError("duplicate approved model base URL")
+
+        ordinary_subjects: set[str] = set()
         subjects, credentials, endpoints = set(), set(), set()
         spools, setting_dirs, setting_files = [], [], []
         admins = 0
@@ -85,6 +102,7 @@ class MultiuserSettings(BaseModel):
             lane_admins = len(account.bindings) - len(users)
             if len(users) != 1 or (not production and lane_admins):
                 raise ValueError("exactly one ordinary binding required per lane")
+            ordinary_subjects.add(users[0].subject)
             admins += lane_admins
             files = [
                 p
@@ -126,8 +144,20 @@ class MultiuserSettings(BaseModel):
             require_disjoint_spools(spools, first.static_dir)
         except (OSError, RuntimeError):
             raise ValueError("unsafe multiuser spool topology") from None
+        if profiles is not None and profiles.keys() - ordinary_subjects:
+            raise ValueError("model profiles require ordinary account subjects")
         if production:
             try:
+                if module_root is not None:
+                    require_private_settings_root(module_root)
+                    setting_dirs.append(module_root)
+                for path in (profiles or {}).values():
+                    if not path.name or path.resolve() != path or path.is_symlink():
+                        raise ValueError("canonical model profile path required")
+                    # Mount each account's parent, not the profile inode: atomic
+                    # replacement is visible to the separately composed gateway.
+                    require_private_settings_root(path.parent)
+                    setting_dirs.append(path.parent)
                 require_disjoint_settings(spools, first.static_dir, setting_dirs, setting_files)
             except (OSError, RuntimeError, ValueError):
                 raise ValueError("unsafe production settings topology") from None
@@ -236,17 +266,7 @@ _PRODUCTION_USER_POST = frozenset(
     }
 )
 _PRODUCTION_PLUGINS_PAGE = re.compile(r"/plugins/(?:[A-Za-z0-9_.-]+)?")
-_STOCK_MODULES = frozenset(
-    {
-        "activity_notes",
-        "collect_librechat",
-        "legacy_ear",
-        "librechat",
-        "location_upload",
-        "recording_upload",
-        "sequential_records",
-    }
-)
+_ACCOUNT_MODULE = re.compile(rf"{MODULE_CONTROLS}/({MODULE_ID})")
 # Drop cookies, proxy identity/routing headers, and anything not needed by the
 # existing gateway. Normalize names without collapsing duplicate Authorization.
 _REQUEST_HEADERS = {
@@ -279,6 +299,8 @@ async def _recording_entry(scope: Scope, receive: Receive, send: Send) -> None:
 
 def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
     production = settings.mode == "production"
+    module_root = settings.account_module_settings_directory
+    profile_files = settings.account_model_profile_files or {}
     paths = settings.interaction_paths()
     user_modules = None
     workers: list[tuple[bytes, ASGIApp]] = []
@@ -300,16 +322,28 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
         packaged = {
             module_id: item
             for module_id, item in discover_installed_modules().items()
-            if module_id in _STOCK_MODULES and not item.external
+            if module_id in STOCK_MODULES and not item.external
         }
     accounts = []
     account_apps = []
     for account in settings.accounts:
+        subject = next(binding.subject for binding in account.bindings if binding.role == "user")
+        profile = profile_files.get(subject)
+        controls = None
+        if module_root is not None:
+            assert production and packaged is not None
+            controls = AccountModuleControls(module_root, subject, packaged)
         app = create_app(
             account,
             user_modules=user_modules,
             installed_catalog=packaged,
             production_multiuser=production,
+            account_controls=controls,
+            account_model=(
+                AccountModelSettings(profile, settings.approved_model_base_urls)
+                if profile
+                else None
+            ),
         )
         account_apps.append(app)
         for binding in account.bindings:
@@ -343,7 +377,12 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             ),
         }
     )
-    public = create_app(neutral, installed_catalog=packaged)
+    public = create_app(
+        neutral,
+        installed_catalog={} if module_root is not None else packaged,
+        # Assets contain no account data; keep serving the same reviewed bundles.
+        asset_catalog=packaged,
+    )
 
     async def anonymous_session(scope: Scope, receive: Receive, send: Send) -> None:
         await _multiuser_session(
@@ -448,12 +487,19 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
 
         method = scope["method"]
         if method == "GET" and path == "/v1/session":
-            target = selected if role == "user" else shared_session
+            target = (
+                selected
+                if role == "user" or (module_root is not None and role == "admin")
+                else shared_session
+            )
         elif method == "GET" and path in _PUBLIC_GET:
             account_view = path == "/v1/web-views" or (
                 production and path == "/v1/settings/navigation"
             )
-            target = selected if account_view and role == "user" else public
+            admin_navigation = (
+                module_root is not None and path == "/v1/settings/navigation" and role == "admin"
+            )
+            target = selected if (account_view and role == "user") or admin_navigation else public
         elif method == "GET" and path == "/recording-upload/" and neutral.static_dir is not None:
             target = public_recording_entry
         elif method in {"GET", "HEAD"} and (
@@ -469,9 +515,15 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             user_route = (method == "GET" and _PRODUCTION_USER_GET.fullmatch(path)) or (
                 method == "POST" and path in _PRODUCTION_USER_POST
             )
+            if profile_files and path == ACCOUNT_MODEL and method in {"GET", "PUT"}:
+                user_route = True
+            control_route = module_root is not None and (
+                (method == "GET" and path == MODULE_CONTROLS)
+                or (method in {"GET", "PUT"} and _ACCOUNT_MODULE.fullmatch(path))
+            )
             closed_admin = method == "POST" and _CLOSED_MANAGEMENT_POST.fullmatch(path)
             shared_me = method == "GET" and path == "/v1/me"
-            if not (admin_route or user_route or shared_me or closed_admin):
+            if not (admin_route or user_route or shared_me or closed_admin or control_route):
                 await reject(404, "not_found")
                 return
             if selected is None:

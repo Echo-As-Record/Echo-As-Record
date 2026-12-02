@@ -32,6 +32,18 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
 from ear_api import evidence, transcript_search
+from ear_api.account_model_settings import (
+    ACCOUNT_MODEL,
+    ACCOUNT_MODEL_MAX_TEXT,
+    AccountModelSettings,
+    parse_account_model_change,
+)
+from ear_api.account_module_controls import (
+    MODULE_CONTROLS,
+    AccountModuleControls,
+    ModulePreference,
+    PolicySnapshot,
+)
 from ear_api.boundary import (
     RECORDING_UPLOADS,
     USER_MODULE_REVISION_MAX,
@@ -163,6 +175,7 @@ def body(
     empty: bool = False,
     authority: bool = True,
     expected_revision_max: int = MAX_REVISION,
+    max_text_length: int = 8192,
 ) -> dict[str, Any]:
     raw = request.scope["ear_api.body"]
     if empty and raw in (b"", b"{}"):
@@ -170,7 +183,12 @@ def body(
     if request.headers.get("content-type", "").split(";", 1)[0] != "application/json":
         raise GatewayError(415, "json_required")
 
-    data = load_json_object(raw, authority=authority, expected_revision_max=expected_revision_max)
+    data = load_json_object(
+        raw,
+        authority=authority,
+        expected_revision_max=expected_revision_max,
+        max_text_length=max_text_length,
+    )
     if empty and data:
         raise ValueError("empty body required")
     return data
@@ -214,7 +232,12 @@ def create_app(
     user_modules: UserModules | None = None,
     installed_catalog: InstalledCatalog | None = None,
     production_multiuser: bool = False,
+    account_controls: AccountModuleControls | None = None,
+    account_model: AccountModelSettings | None = None,
+    asset_catalog: InstalledCatalog | None = None,
 ) -> FastAPI:
+    if (account_controls is not None or account_model is not None) and not production_multiuser:
+        raise ValueError("account settings require production multiuser mode")
     remote = upstream or Upstream(settings)
     selection = (
         ModelSettings(settings.model_settings_file)
@@ -267,7 +290,12 @@ def create_app(
             raise JournalUnavailable()
         return journal
 
-    app.add_middleware(Boundary, settings=settings, user_modules_enabled=user_modules is not None)
+    app.add_middleware(
+        Boundary,
+        settings=settings,
+        user_modules_enabled=user_modules is not None,
+        account_model_enabled=account_model is not None,
+    )
     static_dir = settings.static_dir
     # The Web asset routes and Module Center use the same validated startup snapshot.
     catalog = installed_catalog
@@ -279,6 +307,7 @@ def create_app(
             or settings.external_modules_directory is not None
             else {}
         )
+    assets = catalog if asset_catalog is None else asset_catalog
     center = (
         ModuleCenter(
             settings.module_center_directory,
@@ -297,13 +326,37 @@ def create_app(
         else None
     )
 
-    def location_enabled() -> bool:
-        if location is None:
-            return False
-        return center is None or center.policy_enabled("location_upload")
+    def policy_enabled(module: str, policy: PolicySnapshot | None = None) -> bool:
+        if account_controls is None:
+            return True
+        return module in catalog and (policy or account_controls.snapshot()).enabled(module)
 
-    def recording_enabled() -> bool:
-        return intake is not None and (center is None or center.policy_enabled("recording_upload"))
+    def require_application(module: str) -> PolicySnapshot | None:
+        # Only app-specific projections use this gate. Shared reads still depend
+        # on Storage grants, not on which application a user has enabled.
+        if account_controls is None:
+            return None
+        policy = account_controls.snapshot()
+        if not policy_enabled(module, policy):
+            raise GatewayError(404, "not_found")
+        return policy
+
+    def location_enabled(policy: PolicySnapshot | None = None) -> bool:
+        return (
+            location is not None
+            and policy_enabled("location_upload", policy)
+            and (center is None or center.policy_enabled("location_upload"))
+        )
+
+    def recording_enabled(policy: PolicySnapshot | None = None) -> bool:
+        return (
+            intake is not None
+            and policy_enabled("recording_upload", policy)
+            and (center is None or center.policy_enabled("recording_upload"))
+        )
+
+    def chat_enabled(policy: PolicySnapshot | None = None) -> bool:
+        return settings.chat_evidence_read and policy_enabled("librechat", policy)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_request, _exc):
@@ -357,20 +410,28 @@ def create_app(
         # Legacy capability discovery is public; production's account view is not.
         capabilities = {"test_no_auth": settings.test_no_auth}
         if production_multiuser:
-            with remote.client(authenticated(request)):
+            binding = authenticated(request, session=account_controls is not None)
+            with remote.client(binding):
                 pass
             capabilities["multiuser"] = True
+            if account_controls is not None:
+                capabilities["account_module_controls"] = True
+            if binding.role == "admin":
+                return response(capabilities)
+            if account_model is not None:
+                capabilities["account_model_settings"] = True
+        policy = account_controls.snapshot() if account_controls is not None else None
         if settings.test_no_auth_model_settings:
             capabilities["test_no_auth_model_settings"] = True
-        if settings.chat_evidence_read:
+        if chat_enabled(policy):
             capabilities["chat_evidence_read"] = True
         if settings.source_evidence_read:
             capabilities["source_evidence_read"] = True
-        if recording_enabled():
+        if recording_enabled(policy):
             capabilities["recording_upload"] = True
-        if location_enabled():
+        if location_enabled(policy):
             capabilities["location_upload"] = True
-        if center is not None:
+        if center is not None and account_controls is None:
             capabilities["module_center"] = True
         if user_modules is not None:
             capabilities["user_modules"] = True
@@ -520,11 +581,18 @@ def create_app(
         binding = authenticated(request)
         valid_id(record_id)
         params(request, set())
+        chat = chat_enabled()
+        if not (chat or settings.source_evidence_read):
+            raise GatewayError(404, "not_found")
         with remote.client(binding) as client:
             record = client.get(record_id)
         if not isinstance(record, RawRecord) or not (
-            (settings.chat_evidence_read and record.data_type in CHAT_TYPES)
-            or (settings.source_evidence_read and record.data_type == SOURCE_EVIDENCE)
+            (chat and record.data_type in CHAT_TYPES)
+            or (
+                settings.source_evidence_read
+                and record.data_type == SOURCE_EVIDENCE
+                and (account_controls is None or record.source.channel != "librechat" or chat)
+            )
         ):
             raise GatewayError(404, "not_found")
         text = record.payload.get("title" if record.data_type == "chat_session" else "text")
@@ -624,8 +692,7 @@ def create_app(
             }
         )
 
-    def list_records(data_type: str, request: Request):
-        binding = authenticated(request)
+    def read_record_list(data_type: str, request: Request, binding: Binding):
         business_type(data_type)
         values = params(request, {"limit", "cursor", "start", "end", "include_superseded"})
         limit, cursor = pagination(values)
@@ -656,6 +723,9 @@ def create_app(
                 "consistency": "live",
             }
         )
+
+    def list_records(data_type: str, request: Request):
+        return read_record_list(data_type, request, authenticated(request))
 
     app.add_api_route("/v1/records/{data_type}", list_records, methods=["GET"])
 
@@ -767,12 +837,13 @@ def create_app(
     @app.get("/v1/source-timeline")
     def source_events(request: Request):
         binding = authenticated(request)
+        policy = require_application("sequential_records")
         values = params(request, {"start", "end", "kind", "source", "limit", "cursor"})
         kind, source = values.get("kind", ""), values.get("source", "all")
         if source not in source_timeline.SOURCES:
             raise GatewayError(422, "invalid_input")
         if kind in source_timeline.CHAT:
-            if not settings.chat_evidence_read:
+            if not chat_enabled(policy):
                 raise GatewayError(404, "not_found")
             if source == "legacy-ear":
                 raise GatewayError(422, "invalid_input")
@@ -798,7 +869,9 @@ def create_app(
 
     @app.get("/v1/timeline")
     def timeline(request: Request):
-        return list_records("activity", request)
+        binding = authenticated(request)
+        require_application("activity_notes")
+        return read_record_list("activity", request, binding)
 
     @app.get("/v1/records/{data_type}/{record_id}")
     def get_record(data_type: str, record_id: str, request: Request):
@@ -1164,19 +1237,137 @@ def create_app(
             desired = ModuleSettingsChange.model_validate(body(request, authority=False))
             return response(module_settings.update(module_id, desired))
 
+    def settings_actor(request: Request) -> Binding:
+        binding = authenticated(request, session=True)
+        params(request, set())
+        if binding.role == "admin":
+            remote.plugin_directory(binding, limit=1)
+        else:
+            with remote.client(binding):
+                pass
+        return binding
+
+    if account_controls is not None:
+        controls = account_controls
+
+        def control_row(module_id: str, policy: PolicySnapshot, *, detail: bool = False) -> dict:
+            installed = catalog.get(module_id)
+            if installed is None:
+                raise GatewayError(404, "not_found")
+            entry = policy.saved(module_id)
+            effective = ready = reason = None
+            if policy.account is not None:
+                effective = policy.enabled(module_id)
+                if module_id == "recording_upload":
+                    ready = intake is not None and intake.processing_ready()
+                    reason = (
+                        "runtime_not_configured"
+                        if intake is None
+                        else "worker_ready"
+                        if ready
+                        else "runtime_not_ready"
+                    )
+                elif module_id == "location_upload":
+                    ready = location is not None
+                    reason = "admission_configured" if ready else "runtime_not_configured"
+                elif installed.manifest.metadata.category == "application":
+                    ready = installed.web_view() is not None
+                    reason = "view_available" if ready else "runtime_not_configured"
+                else:
+                    ready, reason = False, "runtime_not_observed"
+            return {
+                **installed.manifest.presentation(),
+                "id": module_id,
+                "category": installed.manifest.metadata.category,
+                "enabled": entry.enabled,
+                "revision": entry.revision,
+                "effective_enabled": effective,
+                "ready": ready,
+                "readiness": reason,
+                "has_fields": bool(controls.fields(module_id, operator=policy.account is None)),
+                **(controls.details(module_id, policy) if detail else {}),
+            }
+
+        @app.get(MODULE_CONTROLS)
+        def list_account_controls(request: Request):
+            if request.scope["ear_api.body"]:
+                raise GatewayError(422, "invalid_input")
+            operator = settings_actor(request).role == "admin"
+            current = controls.snapshot(operator=operator)
+            return response(
+                {
+                    "scope": "global" if operator else "account",
+                    "modules": [control_row(key, current) for key in catalog],
+                }
+            )
+
+        @app.get(MODULE_CONTROLS + "/{module_id}")
+        def get_account_control(module_id: str, request: Request):
+            if request.scope["ear_api.body"]:
+                raise GatewayError(422, "invalid_input")
+            operator = settings_actor(request).role == "admin"
+            return response(
+                {
+                    "scope": "global" if operator else "account",
+                    **control_row(module_id, controls.snapshot(operator=operator), detail=True),
+                }
+            )
+
+        @app.put(MODULE_CONTROLS + "/{module_id}")
+        def put_account_control(module_id: str, request: Request):
+            operator = settings_actor(request).role == "admin"
+            if module_id not in catalog:
+                raise GatewayError(404, "not_found")
+            desired = ModulePreference.model_validate(body(request))
+            updated = controls.update(module_id, desired, operator=operator)
+            return response(
+                {
+                    "scope": "global" if operator else "account",
+                    **control_row(module_id, updated, detail=True),
+                }
+            )
+
+    if account_model is not None:
+        personal_model = account_model
+
+        @app.get(ACCOUNT_MODEL)
+        def get_account_model(request: Request):
+            binding = authenticated(request)
+            params(request, set())
+            if request.scope["ear_api.body"]:
+                raise GatewayError(422, "invalid_input")
+            with remote.client(binding):
+                return response(personal_model.read())
+
+        @app.put(ACCOUNT_MODEL)
+        def put_account_model(request: Request):
+            binding = authenticated(request)
+            params(request, set())
+            desired = parse_account_model_change(
+                body(request, authority=False, max_text_length=ACCOUNT_MODEL_MAX_TEXT)
+            )
+            with remote.client(binding):
+                return response(personal_model.update(desired))
+
     @app.get("/v1/settings/navigation")
     def settings_navigation(request: Request):
         params(request, set())
         if request.scope["ear_api.body"]:
             raise GatewayError(422, "invalid_input")
-        # Present only lane-specific features in the verified production account view.
-        if production_multiuser:
+        # Present only the authenticated scope's settings. The legacy production
+        # navigation is intentionally unchanged unless account policy is enabled.
+        actor = None
+        if account_controls is not None:
+            actor = settings_actor(request)
+        elif production_multiuser:
             with remote.client(authenticated(request)):
                 pass
         items = []
-        if selection is not None:
+        if (selection is not None and (actor is None or actor.role == "admin")) or (
+            account_model is not None and (actor is None or actor.role == "user")
+        ):
             items.append({"id": "model-gateway", "label": "大模型调用"})
-        if center is not None:
+        if center is not None or account_controls is not None:
             items.extend(
                 [
                     {"id": "collection-modules", "label": "采集渠道管理"},
@@ -1247,8 +1438,16 @@ def create_app(
                 with remote.client(authenticated(request)):
                     pass
             modules = []
+            policy = account_controls.snapshot() if account_controls is not None else None
             for module_id, installed in catalog.items():
-                if (module_id == "recording_upload" and intake is None) or (
+                if policy is not None:
+                    if (
+                        not policy_enabled(module_id, policy)
+                        or (module_id == "recording_upload" and not recording_enabled(policy))
+                        or (module_id == "location_upload" and not location_enabled(policy))
+                    ):
+                        continue
+                elif (module_id == "recording_upload" and intake is None) or (
                     module_id == "location_upload" and location is None
                 ):
                     continue
@@ -1285,7 +1484,7 @@ def create_app(
             # Handle malformed nested paths here too: the flat static mount
             # normalizes paths, and must not reinterpret them as shell files.
             module_id, _, filename = request.path_params["asset_path"].partition("/")
-            installed = catalog.get(module_id)
+            installed = assets.get(module_id)
             path = installed.asset_file(filename) if installed is not None else None
             if path is None:
                 raise GatewayError(404, "not_found")

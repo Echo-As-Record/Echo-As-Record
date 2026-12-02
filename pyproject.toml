@@ -83,6 +83,6 @@ include = ["modules/collection/legacy_ear", "modules/collection/librechat", "mod
 [tool.pytest.ini_options]
 # Test helpers import the repo-local tools namespace, not an installed package.
 pythonpath = ["."]
-testpaths = ["modules/collection/legacy_ear/tests", "modules/collection/librechat/tests", "modules/core/materials/tests", "tests", "libs", "modules/core/storage/tests", "modules/preprocessing/recording/tests", "modules/preprocessing/location/tests", "modules/preprocessing/librechat/tests", "modules/core/ingest/tests", "modules/core/dependency/tests", "modules/extraction/activity/tests", "modules/core/api/tests", "modules/core/llm_gateway/tests", "modules/applications/habit/tests"]
+testpaths = ["modules/collection/legacy_ear/tests", "modules/collection/librechat/tests", "modules/core/materials/tests", "tests", "libs", "modules/core/storage/tests", "modules/preprocessing/recording/tests", "modules/preprocessing/location/tests", "modules/preprocessing/librechat/tests", "modules/core/ingest/tests", "modules/core/dependency/tests", "modules/extraction/activity/tests", "modules/core/api/tests", "modules/core/llm_gateway/tests", "modules/applications/habit/tests", "deploy/account-runtime"]
 markers = ["nats: isolated real JetStream (EAR_RUN_NATS_TESTS=1)", "postgres: real PostgreSQL integration (EAR_RUN_POSTGRES_TESTS=1)"]
 addopts = ["--import-mode=importlib"]

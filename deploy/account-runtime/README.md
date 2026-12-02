@@ -33,4 +33,15 @@ Ear 把同一份程序按账号绑定到不同的网络、文件卷、配置、�
 - **归属、活动提取、依赖分析**：复用现有 worker 启动命令。每户单写者、消费身份、进度和状态目录独立；活动提取的模型网关需要该账号的 Storage 权限。通用事件隔离测试不等于三种业务 worker 已端到端上线。
 - **人物记忆**：保留原服务和消费者接口；还没有受管常驻入口。由宿主接线运行，而不是让计算逻辑判断当前用户。
 
+## 录音：宿主单槽调度（未接入正式服务）
+
+`recording_slot.py` 是 Linux 宿主的单次调度入口，不改变 Compose 生成器、HTTP 收件就绪状态或录音 worker 的原有 `--once` / `--watch` 行为。它只启动同一受信 Python 环境中安装的 `ear-native-worker --scheduled-once`，不接受账号输入、任意命令、用户选定路径或 shell。只在已建立隔离的环境使用，先用合成数据验收；不要与处理同一 spool 或共享执行资源的旧 worker 同时运行。
+
+- 在受信宿主的同一本地挂载内预置私有 `0700` 根目录、持久 `slot/` 和每户目录。根下 `recording-slot.json`（`0600`）只写 `{"lanes":["account-a","account-b"]}`；名称须与 `runtime.json` 的普通账号 `subject` 一致。每户有 `runtime.json`、`recording.json`（`0600`），以及 `spool/`、`scratch/`、`worker-policy/`（`0700`）。本入口拒绝根目录下的嵌套挂载、路径串用和重复 Storage Origin 或凭据；不支持把此布局自动转成已有容器卷。权威模块设置根在调度根之外，仅供宿主访问。
+- `runtime.json` 沿用 `python -m ear_api.runtime_projection` 的账号绑定格式（无需采集命令）。`recording.json` 沿用[专用录音发布配置](../../modules/preprocessing/recording/ai-docs/recording-preprocess.md)，三个目录必须分别绑定本户 `spool/`、`scratch/`、`worker-policy/`。由运维独立确认每户 Storage 确实对应不同数据空间（不同 URL/凭据不能证明）、spool 已经过**独立、显式**的录音切换。调度器不代为切换。运行期间不得更换目录、挂载、可执行文件、固定启动器、模型资源或账号绑定。
+- 在已安装本仓库 Python 包及升级后 worker 的受信环境中，运行 `python deploy/account-runtime/recording_slot.py --root "$private_root" --init` 仅初始化新槽一次，然后由运维按需调用同命令的 `--once`。各次调用共用同一 `slot/`，不要删除或替换其锁及状态；状态丢失需核对，不能当作新槽初始化。每次最多一个 worker、最多领取一个任务。投影失败不领单；worker 完成身份和可选离线 socket 检查后，宿主再次刷新并明确放行，旧文件即使还显示开启也不能放行。放行是单次决定，不和策略写入构成跨进程原子事务。已放行作业使用固定的录音配置，不因后续停用而取消；入口收到 SIGTERM/SIGINT 后不再放行新作业，等待已放行的 worker 退出。
+- `idle` 表示没有领到作业；`claimed` 只表示处理过一个领取，不表示转录完成；`published` 表示已获可信发布回执且 worker 正常退出，不表示一定重新执行了识别。`commit_unknown` 或放行后的不确定结果持久阻塞所有账号。用 `--pending` 查询；**只有**确认旧 worker 及其离线执行已停止、且已核对进程、队列和权威提交结果后，才能手动 `--resolve <token>`。解槽不会修改或重放被阻塞的作业。
+
+这里的约束是一次只放行一个作业，不是进程/容器沙箱，也不从宿主强杀或定时取消在途作业。实际运行仍须配齐各户独立的 Storage 权限、可信离线 launchers、OS 强制无网络出口、私有临时目录及硬资源/作业清理限制。常驻共享 GPU、现有 split-UID socket 接线、`--watch` 就绪租约、真实录音与正式切换均未验证或接入。停止时只向调度器发信号；不能把它交给会自动强杀整组在途进程的停止策略。
+
 [正式切换与验收](production-cutover.md) · [多用户设计](../../docs/design/multiuser.md) · [模块开发指南](../../docs/modules/third-party-module.md) · [隔离验证](../../ai-docs/verification.md)

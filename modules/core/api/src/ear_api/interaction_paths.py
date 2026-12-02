@@ -168,6 +168,15 @@ def require_disjoint_spools(spools: Sequence[Path], static: Path | None) -> None
     )
 
 
+def require_private_settings_root(path: Path) -> None:
+    """Require a stable, owner-private local directory, with no file bind mounts inside."""
+    if not path.name or path.resolve(strict=True) != path:
+        raise ValueError("canonical private settings directory required")
+    mounts = _mounts()
+    _coordinates(path, mounts, private=True)
+    _require_no_nested_mounts(path, mounts)
+
+
 def require_disjoint_settings(
     spools: Sequence[Path],
     static: Path | None,

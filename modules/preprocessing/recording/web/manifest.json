@@ -6,6 +6,32 @@
     "description": "录音上传开关不启动处理服务。独立服务就绪后，只处理切换后接收的录音；实时状态见录音上传页。"
   },
   "config": {},
+  "admin_fields": {
+    "moss_device": {
+      "type": "string",
+      "label": "MOSS 计算设备",
+      "description": "语音转写使用 CPU 或 CUDA GPU。",
+      "default": "cuda",
+      "choices": ["cpu", "cuda"],
+      "apply": "restart"
+    },
+    "ecapa_device": {
+      "type": "string",
+      "label": "ECAPA 计算设备",
+      "description": "声纹处理使用 CPU 或 CUDA GPU。",
+      "default": "cpu",
+      "choices": ["cpu", "cuda"],
+      "apply": "restart"
+    },
+    "panns_device": {
+      "type": "string",
+      "label": "PaNNs 计算设备",
+      "description": "环境声识别使用 CPU 或 CUDA GPU。",
+      "default": "cpu",
+      "choices": ["cpu", "cuda"],
+      "apply": "restart"
+    }
+  },
   "frontend": {
     "label": "打开录音上传",
     "path": "/recording-upload/",

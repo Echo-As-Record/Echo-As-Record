@@ -1,0 +1,49 @@
+# Optional per-lane Compose file: use a distinct project name for each account.
+# Use on its own (not with the legacy API/Gateway, Octopus or New API overlays).
+# The existing lane network must attach only that lane's Storage and callers.
+# Mount only this account's private profile parent, not a shared root or the profile inode.
+# Set account_model_profile_file to /account-model/<filename> in the protected JSON.
+# The protected JSON and writer token are separate UID 10001/mode 0600 files for this lane.
+services:
+  account-gateway:
+    image: ${EAR_ACCOUNT_GATEWAY_IMAGE:?Explicit locally built gateway image required}
+    pull_policy: never
+    user: '10001:10001'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: ['/tmp:size=16m,noexec,nosuid,nodev']
+    mem_limit: 256m
+    cpus: 1.0
+    pids_limit: 128
+    stop_grace_period: 40s
+    deploy:
+      replicas: 1
+    networks: [account-lane, account-egress]
+    secrets:
+      - source: gateway-config
+        target: gateway-config.json
+      - source: gateway-storage-token
+        target: gateway-storage-token
+    volumes:
+      - gateway-journal:/state
+      - type: bind
+        source: ${EAR_ACCOUNT_PROFILE_DIR:?Explicit private profile directory for this lane required}
+        target: /account-model
+        read_only: true
+        bind:
+          create_host_path: false
+secrets:
+  gateway-config:
+    file: ${EAR_ACCOUNT_GATEWAY_CONFIG_FILE:?Explicit protected gateway config for this lane required}
+  gateway-storage-token:
+    file: ${EAR_ACCOUNT_GATEWAY_STORAGE_TOKEN_FILE:?Explicit protected writer token for this lane required}
+volumes:
+  # Project-local: do not reuse projects or journal volumes between accounts.
+  gateway-journal: {}
+networks:
+  account-lane:
+    external: true
+    name: ${EAR_ACCOUNT_LANE_NETWORK:?Explicit existing private network for this lane required}
+  # Project-local provider egress; this is not an IP-level egress policy.
+  account-egress: {}
