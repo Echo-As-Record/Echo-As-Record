@@ -21,10 +21,13 @@ def _overlap(left: Path, right: Path) -> bool:
 
 
 @contextmanager
-def _directory(path: Path, *, trusted_parents: bool = False) -> Iterator[int]:
+def _directory(
+    path: Path, *, trusted_parents: bool = False, metadata_only: bool = False
+) -> Iterator[int]:
     if path.anchor != "/" or ".." in path.parts:
         raise ValueError("absolute canonical directory required")
-    fd = os.open("/", _FLAGS)
+    flags = _FLAGS | (os.O_PATH if metadata_only else 0)
+    fd = os.open("/", flags)
     try:
         for part in path.parts[1:]:
             if trusted_parents:
@@ -33,7 +36,7 @@ def _directory(path: Path, *, trusted_parents: bool = False) -> Iterator[int]:
                     parent.st_mode & 0o022 and not parent.st_mode & stat.S_ISVTX
                 ):
                     raise ValueError("untrusted private directory parent")
-            child = os.open(part, _FLAGS, dir_fd=fd)
+            child = os.open(part, flags, dir_fd=fd)
             os.close(fd)
             fd = child
         yield fd
@@ -91,7 +94,9 @@ def _coordinates(
     ancestor = path
     while True:
         try:
-            with _directory(ancestor, trusted_parents=private) as fd:
+            # Inspect metadata without requiring directory listing rights. The
+            # mounted broker directory may permit lookup of named files only.
+            with _directory(ancestor, trusted_parents=private, metadata_only=True) as fd:
                 info = os.fstat(fd)
                 if private and not _private(info):
                     raise ValueError("root must be owner-private")

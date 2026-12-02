@@ -473,3 +473,22 @@ def test_no_operator_or_gps_is_valid_when_privileged_features_are_off():
     assert MultiuserSettings.model_validate(cfg).mode == "production"
     del cfg["mode"]
     assert MultiuserSettings.model_validate(cfg).mode == "preview"
+
+
+def test_formal_topology_does_not_require_broker_listing(tmp_path, monkeypatch):
+    import os
+
+    from ear_api.interaction_paths import require_disjoint_settings
+
+    broker = tmp_path / "lookup-only"
+    broker.mkdir()
+    broker.chmod(0o711)
+    original = os.open
+
+    def open_without_listing(path, flags, *args, **kwargs):
+        if path == broker.name and flags & os.O_DIRECTORY and not flags & os.O_PATH:
+            raise PermissionError("directory listing denied")
+        return original(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", open_without_listing)
+    require_disjoint_settings([], None, [broker], [])
