@@ -377,7 +377,18 @@ def test_public_initialization_and_three_real_worker_processes(core_http_runtime
             assert not any(s.state == "blocked" for s in finished), finished
             return len(finished) == 3 and all(s.state == "done" for s in finished)
 
-        wait_for(rt, workers, completed, "dependency requests and authoritative extraction Finish")
+        # This phase includes draining the setup backlog, then three serial
+        # extraction runs and the scheduler's authoritative Finish polls. Slow
+        # runners can exhaust 90 s while all workers are still making progress.
+        reevaluation_started = time.monotonic()
+        wait_for(
+            rt,
+            workers,
+            completed,
+            "dependency requests and authoritative extraction Finish",
+            timeout=180,
+        )
+        reevaluation_seconds = time.monotonic() - reevaluation_started
         requests = requests_for(rt, root)
         outcomes = {}
         for request in requests:
@@ -477,6 +488,7 @@ def test_public_initialization_and_three_real_worker_processes(core_http_runtime
                 "model": "synthetic_provider_only",
                 "authoritative_llm_calls": len(audits.items),
                 "completed_requests": len(requests),
+                "reevaluation_seconds": round(reevaluation_seconds, 2),
                 "outcomes": outcomes,
                 "external_actions_executed": False,
                 "outbox_events": len(events(rt)),
