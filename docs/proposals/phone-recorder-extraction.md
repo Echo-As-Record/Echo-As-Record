@@ -12,6 +12,8 @@ based-on: octopus-flutter 67869770（ios/Runner 本地录音、PC transfer、Con
 > 2026-11-13 YijieYing 在 Claude Code 对话中同意：新写原生 app；iOS 先做，Android（APK）随后、不急；新增 `clients/` 目录并改 README；去掉 100Hz IMU；码率降到 32kbps。**决策状态：accepted；正文逐字人工复审：未进行。**
 >
 > 2026-11-19 YijieYing 在 Claude Code 对话中决定：手机端拆成独立仓库 [EarRecorder](https://github.com/Echo-As-Record/EarRecorder)（保留 `clients/` 的提交历史），本仓库删除 `clients/`。协议文档与测试样例留在本仓库。第 4 节据此更新。
+>
+> 2026-12-01 YijieYing 在 Claude Code 对话中决定：手机端改为 **Flutter 界面 + 原生录音核心插件**（iOS Swift、Android Kotlin），以便 iOS 与 Android 同步开发（石伟男的建议）。依据是同一部 iPhone 上原生版与 Flutter 版并行录音约 36 小时：两边的中断次数和时间点完全一致，没有因 Flutter 被系统单独结束。**3.1 节「新写原生 app、不依赖 Flutter」据此被取代**，现行设计见 EarRecorder 仓库的 [docs/proposals/flutter-architecture.md](https://github.com/Echo-As-Record/EarRecorder/blob/flutter/cutover/docs/proposals/flutter-architecture.md)（accepted）。另外，2026-11-30 已决定两端都不再采集运动分类（`CMMotionActivityManager`）：下游没有消费它，Android 上还依赖 Google 服务。本文件其余各节（链路、Context 格式、24 小时不断的策略）仍有效。
 
 ## 1. 目标
 
@@ -75,6 +77,8 @@ PC：Octopus 的 brain channel（servicehub euxcet/octopus-service-brain-channel
 
 ### 3.1 手机端：新写一个只做 Ear 的原生 iOS app（推荐）
 
+> **已被取代（2026-12-01）**：改为 Flutter 界面 + 原生录音核心插件，见文首说明。下面保留原始讨论。录音核心（下表各行）仍是原生实现，只是界面和宿主换成了 Flutter；IMU 改用 `CMMotionActivityManager` 这一条也已在 11-30 取消。
+
 用 SwiftUI 和原生代码实现轻量的独立 app，保留以下能力：
 
 | 保留 | 来源（octopus-flutter iOS） | 改动 |
@@ -122,9 +126,11 @@ PC：Octopus 的 brain channel（servicehub euxcet/octopus-service-brain-channel
 
 ## 4. 放在哪里
 
-原定新增顶层目录 `clients/`；2026-11-19 起手机端改为独立仓库 [EarRecorder](https://github.com/Echo-As-Record/EarRecorder)：`ios/` 为 iOS app，之后的 Android app 放 `android/`。接收服务仍为本仓库的 `modules/core/ingest/`，手机客户端协议与测试样例也留在本仓库。README 第 2 节已同步。
+原定新增顶层目录 `clients/`；2026-11-19 起手机端改为独立仓库 [EarRecorder](https://github.com/Echo-As-Record/EarRecorder)：`ios/` 为 iOS app，之后的 Android app 放 `android/`。接收服务仍为本仓库的 `modules/core/ingest/`，手机客户端协议与测试样例也留在本仓库。仓库分工见[根 README](../../README.md)。手机端现行架构见文首的 2026-12-01 决定。
 
 ## 5. 已决定（2026-11-13）
+
+以下是原决定；第 1、2 项已由文首的 2026-12-01 决定取代。
 
 1. 新建独立的原生小 app。
 2. iOS 先做；Android 也要做，不急。
