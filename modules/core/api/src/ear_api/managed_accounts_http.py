@@ -1,4 +1,4 @@
-"""Opt-in directory identity and account lifecycle HTTP, with no lane provisioning."""
+"""Opt-in directory identity, lifecycle and initialization HTTP; no provisioning."""
 
 from __future__ import annotations
 
@@ -28,6 +28,8 @@ from ear_api.upstream import GatewayError
 
 ME = "/v1/me"
 ACCOUNTS = "/v1/settings/accounts"
+ACCOUNT_RUNTIME = "/v1/settings/account-runtime"
+_RUNTIME_MAX_BODY_BYTES = 1024
 _ACCOUNT_EDIT = re.compile(rf"{ACCOUNTS}/([^/]+)/(role|disable|reenable|remove)")
 _PUBLIC_FIELDS = {"subject", "role", "state", "revision"}
 
@@ -55,9 +57,14 @@ class ManagedAccountsHTTP:
         internal_digests: tuple[bytes, ...],
         *,
         prebound_personal_subjects: frozenset[str],
+        runtime_enabled: bool = False,
     ) -> None:
         self.directory = AccountDirectory(file)
         self.settings = settings
+        self._runtime_enabled = runtime_enabled
+        self._runtime_settings = settings.model_copy(
+            update={"max_body_bytes": min(settings.max_body_bytes, _RUNTIME_MAX_BODY_BYTES)}
+        )
         self._internal_digests = internal_digests
         # A trusted host must verify ownership before issuing for an existing lane.
         self._prebound_personal_subjects = prebound_personal_subjects
@@ -72,8 +79,9 @@ class ManagedAccountsHTTP:
             raise GatewayError(401, "unauthenticated")
         return await run_in_threadpool(self.directory.authenticate, bearer)
 
-    @staticmethod
-    def handles(method: str, path: str) -> bool:
+    def handles(self, method: str, path: str) -> bool:
+        if path == ACCOUNT_RUNTIME:
+            return self._runtime_enabled and method in {"GET", "POST"}
         if method == "GET" and path in {ME, ACCOUNTS}:
             return True
         if method == "POST" and path == ACCOUNTS:
@@ -92,11 +100,15 @@ class ManagedAccountsHTTP:
     ) -> None:
         async def endpoint(scope: Scope, receive: Receive, send: Send) -> None:
             path, method = scope["path"], scope["method"]
+            if not self.handles(method, path):
+                raise GatewayError(404, "not_found")
             if scope["query_string"] or (method == "GET" and scope["ear_api.body"]):
                 raise GatewayError(422, "invalid_input")
             if path == ME:
                 # An active identity is not proof of an assigned lane or Storage readiness.
                 result = response({"subject": identity.subject, "role": identity.role})
+            elif path == ACCOUNT_RUNTIME:
+                result = await self._runtime(Request(scope), identity, bearer)
             elif method == "GET":
                 accounts = await run_in_threadpool(self.directory.list_accounts, bearer)
                 result = response(
@@ -110,7 +122,29 @@ class ManagedAccountsHTTP:
                 result = await self._mutate(Request(scope), bearer)
             await result(scope, receive, send)
 
-        await Boundary(endpoint, self.settings)(scope, receive, send)
+        settings = self._runtime_settings if scope["path"] == ACCOUNT_RUNTIME else self.settings
+        await Boundary(endpoint, settings)(scope, receive, send)
+
+    async def _runtime(
+        self, request: Request, identity: AccountRecord, bearer: SecretStr
+    ) -> JSONResponse:
+        post = request.method == "POST"
+        if post and body(request, authority=False):
+            raise GatewayError(422, "invalid_input")
+        # Multiuser admits the bearer and enforces Origin. Recheck credentials
+        # at the directory operation rather than authorizing from that snapshot.
+        if identity.subject in self._prebound_personal_subjects:
+            if (await self.authenticate(bearer)).subject != identity.subject:
+                raise GatewayError(401, "unauthenticated")
+            state = "ready"
+        else:
+            if self._internal(bearer):
+                raise GatewayError(401, "unauthenticated")
+            get_state = (
+                self.directory.request_initialization if post else self.directory.initialization
+            )
+            state = await run_in_threadpool(get_state, bearer)
+        return response({"state": state}, 202 if post and state == "pending" else 200)
 
     def _issued(self, issue: IssuedAccount, status: int) -> JSONResponse:
         if self._internal(issue.credential):
@@ -163,6 +197,7 @@ class ManagedAccountsHTTP:
                         bearer,
                         subject=subject,
                         expected_revision=revision,
+                        uninitialized_only=True,
                     ),
                     200,
                 )

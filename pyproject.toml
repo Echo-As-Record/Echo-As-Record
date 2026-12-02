@@ -75,7 +75,7 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
 [tool.pyright]
 venvPath = "."
 venv = ".venv"
-extraPaths = ["tools"]
+extraPaths = ["tools", "deploy/account-runtime"]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
 include = ["modules/collection/legacy_ear", "modules/collection/librechat", "modules/core/materials", "tools", "tests", "libs", "modules/core/storage", "modules/preprocessing/recording", "modules/preprocessing/location", "modules/preprocessing/librechat", "modules/core/ingest", "modules/extraction/activity", "modules/core/api", "modules/core/llm_gateway", "modules/core/dependency", "modules/applications/habit", "modules/applications/sequential_records"]

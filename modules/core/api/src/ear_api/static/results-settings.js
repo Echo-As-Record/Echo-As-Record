@@ -480,6 +480,7 @@
           status.textContent = !values ? '已保存模块策略。' : data.apply_status === 'host_not_wired'
             ? '已保存模块参数；宿主尚未接入，当前未应用。' : '已保存模块参数。';
           if (hadFocus) next.querySelector(values ? 'button[type="submit"]' : 'button')?.focus({preventScroll:true});
+          if (data.enabled !== row.enabled) managedAccess.onModulePolicyChange?.();
         }, error => {
           writable = false;
           failed(error, true);

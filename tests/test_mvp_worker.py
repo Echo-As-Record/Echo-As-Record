@@ -359,6 +359,48 @@ def transcript_only_settings():
     }
 
 
+def managed_notes_settings():
+    return {
+        "managed_recording_notes": {
+            "rule_id": new_id(),
+            "adapter_version": "ear-native/0.1.0+synthetic",
+        },
+    }
+
+
+def test_managed_notes_settings_are_private_and_exclusive(tmp_path):
+    data = settings(tmp_path, "extraction", **managed_notes_settings())
+    config = worker.load_config(str(write_config(tmp_path, data)))
+    assert config.uses_transcript_evidence and not config.transcript_only
+    assert config.extraction_lease_seconds == 1900
+    assert config.schedule is None and not config.transcript_windows
+    for changes in (
+        transcript_only_settings(),
+        {"schedule": {"start": "2026-11-12T00:00:00Z", "every_seconds": 900}},
+        {"source_evidence": True},
+        {"transcript_windows": transcript_only_settings()["transcript_windows"]},
+        {"transcript_summary_rule_id": new_id()},
+        {"managed_recording_notes": {"adapter_version": "ear-native/0.1.0+synthetic"}},
+        {"managed_recording_notes": {"rule_id": new_id(), "adapter_version": "other"}},
+    ):
+        with pytest.raises(ValueError):
+            worker.Settings.model_validate(data | changes)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_managed_tick_without_opt_in_never_opens_clients(tmp_path, monkeypatch, legacy):
+    config = worker.Settings.model_validate(
+        settings(tmp_path, "extraction", **(transcript_only_settings() if legacy else {}))
+    )
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("missing managed profile must not start a worker or call a model")
+
+    monkeypatch.setattr(worker, "_run", forbidden)
+    with pytest.raises(ValueError, match="managed_tick_requires_recording_notes_profile"):
+        worker.run_extraction_tick(config, threading.Event(), admit=forbidden)
+
+
 def test_transcript_window_list_is_bounded_and_keeps_existing_guards(tmp_path):
     start = datetime.fromisoformat("2026-11-12T00:00:00Z")
     step = timedelta(minutes=15)
@@ -388,20 +430,17 @@ def test_transcript_window_list_is_bounded_and_keeps_existing_guards(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "module,transcript_only,profile",
+    "module,overrides,profile",
     [
-        ("attribution", False, "attribution"),
-        ("dependency", False, None),
-        ("extraction", False, None),
-        ("extraction", True, "transcript_extraction"),
+        ("attribution", {}, "attribution"),
+        ("dependency", {}, None),
+        ("extraction", {}, None),
+        ("extraction", transcript_only_settings(), "transcript_extraction"),
+        ("extraction", managed_notes_settings(), "transcript_extraction"),
     ],
 )
-def test_pump_snapshot_profile_is_selected_by_worker_mode(
-    tmp_path, module, transcript_only, profile
-):
-    config = worker.Settings.model_validate(
-        settings(tmp_path, module, **(transcript_only_settings() if transcript_only else {}))
-    )
+def test_pump_snapshot_profile_is_selected_by_worker_mode(tmp_path, module, overrides, profile):
+    config = worker.Settings.model_validate(settings(tmp_path, module, **overrides))
     sid = new_id()
     requests = []
 

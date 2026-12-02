@@ -2132,7 +2132,7 @@ test('production settings browser: scoped parameters, confirmed key clearing, an
 
 test('managed results browser: identity without a lane, account lifecycle, and same-bearer system settings',
   {skip:process.env.EAR_WORKSPACE_BROWSER!=='1', timeout:60000}, async t => {
-  const accounts = '/v1/settings/accounts', system = '/v1/settings/system';
+  const accounts = '/v1/settings/accounts', system = '/v1/settings/system', runtime = '/v1/settings/account-runtime';
   const modulePath = system + '/module-controls', modelPath = system + '/model';
   const tokens = {owner:'A'.repeat(43), pending:'U'.repeat(43), mapped:'M'.repeat(43)};
   const issued = 'C'.repeat(43), renewed = 'R'.repeat(43), stale = 'S'.repeat(43);
@@ -2149,6 +2149,7 @@ test('managed results browser: identity without a lane, account lifecycle, and s
     values:{capture:false},effective_revision:null,restart_required:false,apply_status:'host_not_wired'});
   const calls = [], unexpected = [], browserErrors = [];
   let aliases = true, conflict = true, unavailable = false, unsafeRow = false;
+  let optIn = false, runtimeState = 'uninitialized', sessionReady = false, loseInitResponse = false;
   let model = 'fixture-model', revision = 9007199254740993n;
   const reply = (res, code, data) => res.writeHead(code,{'Content-Type':'application/json',...HEADERS}).end(JSON.stringify(data));
   const server = http.createServer(async (req, res) => {
@@ -2172,8 +2173,30 @@ test('managed results browser: identity without a lane, account lifecycle, and s
     calls.push({p, method, actor, body, raw});
     if (p === '/v1/session' && method === 'GET') {
       if (actor === 'pending' && unavailable) return fail(503, 'account_directory_unavailable');
-      if (actor && actor !== 'mapped') return fail(503,'personal_lane_unavailable');
-      return reply(res,200,{multiuser:true,test_no_auth:false,...(actor ? {account_module_controls:true} : {managed_accounts:true})});
+      if (actor && actor !== 'mapped' && !(actor === 'pending' && sessionReady)) return fail(503,'personal_lane_unavailable');
+      return reply(res,200,{multiuser:true,test_no_auth:false,...(actor ? {account_module_controls:true} : {managed_accounts:true}),
+        ...(actor === 'pending' ? {account_model_settings:true} : !actor && optIn ? {managed_account_runtime:true} : {})});
+    }
+    if (optIn && p === runtime && actor && method === 'GET') {
+      return reply(res,200,{state:actor === 'mapped' ? 'ready' : runtimeState});
+    }
+    if (optIn && p === runtime && actor === 'pending' && method === 'POST') {
+      if (raw !== '{}' || runtimeState !== 'uninitialized') return reject();
+      if (loseInitResponse) {
+        loseInitResponse = false;
+        return res.writeHead(202,{'Content-Type':'application/json','Content-Length':'99',Connection:'close',...HEADERS}).end('{');
+      }
+      runtimeState = 'pending';
+      return reply(res,202,{state:runtimeState});
+    }
+    if (actor === 'pending' && method === 'GET' && sessionReady) {
+      if (p === '/v1/web-views') return reply(res,200,{modules:[]});
+      if (p === '/v1/settings/navigation') return reply(res,200,{groups:[{id:'core',label:'核心',items:[
+        {id:'preprocessing-modules',label:'预处理模块管理'},{id:'model-gateway',label:'大模型调用'}
+      ]}]});
+      if (p === '/v1/settings/module-controls') return reply(res,200,{scope:'account',modules:[]});
+      if (p === '/v1/settings/account-model') return reply(res,200,{revision:1,configured:false,has_api_key:false,
+        model:null,base_url:null,approved_base_urls:['https://provider.example.test/v1']});
     }
     if (p === '/v1/me' && actor && method === 'GET') return reply(res,200,{subject:actor,role:rows.get(actor).role});
     if (actor === 'mapped' && method === 'GET') {
@@ -2255,7 +2278,7 @@ test('managed results browser: identity without a lane, account lifecycle, and s
   };
   await c.send('Page.navigate',{url:origin+'/results/'});
   await until('document.getElementById("connect-form")?.checkVisibility()', 'managed login');
-  await run(`window.id = key => document.getElementById(key);
+  const installHelpers = () => run(`window.id = key => document.getElementById(key);
     window.enter = token => { id('token').value = token; id('connect-form').requestSubmit(); };
     window.link = key => document.querySelector('#results-settings-nav #' + key + '-link');
     window.row = subject => document.querySelector('[data-managed-subject="'+subject+'"]');
@@ -2263,13 +2286,14 @@ test('managed results browser: identity without a lane, account lifecycle, and s
     window.credential = () => id('managed-credential').value;
     window.create = subject => { id('managed-subject').value = subject; id('managed-create').requestSubmit(); };
     window.confirmations = []; window.confirm = message => { confirmations.push(message); return window.allowRemove === true; };`);
+  await installHelpers();
   const login = who => run(`enter(${JSON.stringify(tokens[who])})`);
   const noManagement = `!link('managed-accounts') && !link('system-model') && !link('global-module-controls')`;
   unavailable = true; await login('pending');
   await until(`id('connection-status').textContent.includes('暂时无法连接账号')`, 'other 503 is not a valid lane-less login');
   unavailable = false; await login('pending');
   await until(`id('managed-lane-status').checkVisibility() && id('multiuser-subject').textContent === 'pending'`, 'ordinary managed identity without a lane');
-  assert.ok(await run(noManagement));
+  assert.ok(await run(`${noManagement} && id('account-runtime').hidden`));
   await run(`id('multiuser-switch').click()`); await login('mapped');
   await until(`id('module-status')?.textContent.includes('请从导航栏')`, 'mapped managed account uses normal view discovery');
   await run(`id('settings-link').click()`);
@@ -2334,5 +2358,110 @@ test('managed results browser: identity without a lane, account lifecycle, and s
   assert.equal(calls.filter(call => call.p === '/v1/session' && call.actor === null).length,1);
   assert.deepEqual(calls.filter(call => call.p.startsWith(accounts) && call.actor !== 'owner'),[]);
   assert.deepEqual(calls.filter(call => call.p.startsWith(system) && call.actor !== 'owner'),[]);
+  assert.deepEqual(calls.filter(call => call.p === runtime),[]);
   assert.deepEqual(unexpected,[]); assert.deepEqual(browserErrors,[]);
+
+  await t.test('opt-in runtime: explicit same-bearer init, polling, recheck, and stale responses', async () => {
+    optIn = true;
+    await c.send('Page.navigate',{url:origin+'/results/?view=settings&item=account'});
+    await until('document.getElementById("connect-form")?.checkVisibility()', 'opt-in login');
+    await installHelpers();
+    assert.ok(await run(`!id('account-runtime').checkVisibility()`));
+    const runtimeReads = () => calls.filter(call => call.p === runtime && call.method === 'GET');
+    const writes = () => calls.filter(call => call.p === runtime && call.method === 'POST');
+    const sessionReads = () => calls.filter(call => call.p === '/v1/session' && call.actor === 'pending');
+    const logins = () => calls.filter(call => call.p === '/v1/me' && call.actor === 'pending');
+    const init = `id('account-runtime-initialize')`, refresh = `id('account-runtime-refresh')`;
+    const status = `id('account-runtime-status').textContent`, lane = `id('managed-lane-status').checkVisibility()`;
+    const initEnabled = `${init}.checkVisibility() && !${init}.disabled`;
+    const modelLink = `document.querySelector('#results-settings-nav a[href$="item=model-gateway"]')`;
+    const controlsLink = `document.querySelector('#results-settings-nav a[href$="item=preprocessing-modules"]')`;
+    await login('pending');
+    await until(`${initEnabled} && ${lane} && ${noManagement}`, 'only the explicit init action is offered before provisioning');
+    assert.equal(writes().length,0);
+    const loginCount = logins().length, sessionCount = sessionReads().length;
+    const eligible = calls.length;
+
+    // A truncated HTTP response makes submission uncertain, not safe to retry automatically.
+    loseInitResponse = true;
+    await run(`${init}.click(); ${init}.click()`);
+    await until(`${status}.includes('无法确认是否已提交') && ${init}.hidden && !${refresh}.disabled`, 'ambiguous POST locks init until GET');
+    assert.equal(writes().length,1);
+    const readCount = runtimeReads().length;
+    await run(`Object.defineProperty(navigator,'onLine',{configurable:true,value:false}); dispatchEvent(new Event('offline'));
+      ${refresh}.click(); ${init}.dispatchEvent(new MouseEvent('click'));`);
+    assert.ok(await run(`${status}.includes('离线') && ${refresh}.disabled && ${lane}`));
+    assert.equal(runtimeReads().length,readCount); assert.equal(writes().length,1);
+    await run(`delete navigator.onLine; dispatchEvent(new Event('online'))`);
+    await until(initEnabled, 'fresh GET is required before another explicit attempt');
+    assert.equal(writes().length,1);
+
+    await run(`${init}.click()`);
+    await until(`${status}.includes('正在初始化') && ${init}.hidden && !${refresh}.disabled`, '202 pending keeps the lane closed');
+    const pendingReads = runtimeReads().length;
+    await run(`Object.defineProperty(document,'hidden',{configurable:true,value:true}); document.dispatchEvent(new Event('visibilitychange'));`);
+    await sleep(2200);
+    assert.equal(runtimeReads().length,pendingReads,'hidden document does not poll');
+    assert.equal(sessionReads().length,sessionCount);
+    await run(`delete document.hidden; document.dispatchEvent(new Event('visibilitychange'));`);
+    await until(`${status}.includes('正在初始化') && !${refresh}.disabled`, 'visible document can resume');
+    assert.equal(runtimeReads().length,pendingReads+1);
+
+    runtimeState = 'ready';
+    await until(`${status}.includes('请重新检查状态') && ${lane} && !${refresh}.disabled`, 'poll sees ready, but the authenticated session is still unavailable');
+    assert.equal(sessionReads().length,sessionCount+1);
+    assert.deepEqual(calls.slice(eligible).filter(call => ['/v1/web-views','/v1/settings/navigation'].includes(call.p)),[]);
+    assert.ok(await run(`!${modelLink} && !${controlsLink}`));
+    sessionReady = true;
+    await run(`${refresh}.click()`);
+    await until(`${status}.includes('已就绪') && !${lane} && ${modelLink} && ${controlsLink}`, 'same bearer unlocks fresh settings navigation');
+    await run(`${modelLink}.click()`);
+    await until(`id('account-model-form').checkVisibility()`, 'personal model uses authenticated capabilities');
+    await run(`${controlsLink}.click()`);
+    await until(`id('results-preprocessing-modules').checkVisibility() && id('results-preprocessing-modules').textContent.includes('没有')`, 'personal module controls use authenticated capabilities');
+    assert.equal(sessionReads().length,sessionCount+2);
+    assert.equal(logins().length,loginCount,'readiness must not reauthenticate with /v1/me');
+    assert.deepEqual(writes().map(({actor,raw}) => [actor,raw]),[['pending','{}'],['pending','{}']]);
+    assert.ok(await run(noManagement));
+
+    sessionReady = false; runtimeState = 'pending';
+    await run(`link('account-settings').click(); id('multiuser-switch').click()`);
+    await login('pending');
+    await until(`${status}.includes('正在初始化') && !${refresh}.disabled`, 'pending account has a poll scheduled');
+    const beforeSignout = runtimeReads().length;
+    await run(`id('multiuser-switch').click()`);
+    await sleep(2200);
+    assert.equal(runtimeReads().length,beforeSignout,'signed-out page does not poll');
+    assert.ok(await run(`id('connect-form').checkVisibility() && !id('account-runtime').checkVisibility()`));
+
+    // Buffer a ready response body so abort alone cannot prevent its delivery.
+    runtimeState = 'blocked';
+    await login('pending');
+    await until(`${status}.includes('请联系管理员') && ${init}.hidden`, 'blocked state never offers init');
+    await run(`{
+      const native = fetch;
+      window.fetch = async (path, options) => {
+        const res = await native(path,options);
+        if (path !== '${runtime}' || options.headers.Authorization !== 'Bearer ${tokens.pending}') return res;
+        const data = await res.json();
+        return {ok:res.ok,status:res.status,json:() => new Promise(resolve => {
+          window.heldRuntime = {signal:options.signal,finish:() => resolve(data)};
+        })};
+      };
+    }`);
+    runtimeState = 'ready';
+    await run(`${refresh}.click()`);
+    await until(`!!window.heldRuntime`, 'old account runtime response buffered');
+    const oldSessions = sessionReads().length;
+    await run(`id('multiuser-switch').click(); enter('${tokens.mapped}'); heldRuntime.finish()`);
+    await until(`id('module-status')?.textContent.includes('请从导航栏')`, 'new account remains independently connected');
+    assert.ok(await run(`heldRuntime.signal.aborted && !id('account-runtime').checkVisibility()`));
+    assert.equal(sessionReads().length,oldSessions,'late ready must not re-read the old account session');
+    await run(`id('settings-link').click()`);
+    await until(`id('multiuser-subject').textContent === 'mapped' && ${status}.includes('已就绪')`, 'mapped account sees only its own state');
+    assert.ok(await run(`${init}.hidden && !${modelLink} && ${noManagement}`));
+    assert.ok(calls.slice(eligible).every(call => !call.p.startsWith(accounts) && !call.p.startsWith(system)));
+    assert.ok(calls.slice(eligible).filter(call => call.p === runtime).every(call => call.actor === 'pending' || call.actor === 'mapped'));
+    assert.deepEqual(unexpected,[]); assert.deepEqual(browserErrors,[]);
+  });
 });

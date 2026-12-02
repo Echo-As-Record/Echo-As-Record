@@ -77,3 +77,17 @@ EAR_RUN_POSTGRES_TESTS=1 EAR_RUN_NATS_TESTS=1 EAR_WORKSPACE_BROWSER=1 uv run pyt
 2. 第三户登录后在自己的界面发起初始化、配置获准的个人模型、启用录音和笔记模块。验证状态从未就绪推进到可用；中断后继续或重复初始化不得创建重复数据库、凭据、队列或消费者，未就绪时拒绝用其他账号接管。不使用 SSH 手工为第三户创建资源。接入一种合成图片来源时，验证复用同一套收件和账号初始化机制，且无需按户单建队列服务。
 3. 第三户上传合成录音，等到看到自己的回执和转写，手动发起提取并读回活动和笔记，验证证据归属和跨户拒绝。两个原有账号在过程中能继续工作。正式真实识别和模型另行确认范围并验收。
 4. 停用第三户后，新访问和新领取被拒绝，在途按模块规则收尾，不能串户或重跑。旧登录凭据无效，恢复使用新凭据；移除登录账号不删历史文件。验证最后一位管理员不能被降权、停用或移除，并做一次失败恢复演练。
+
+
+### C32 隔离验收证据
+
+[`test_managed_account_flow.py`](../modules/core/storage/tests/test_managed_account_flow.py) 的真实 Chromium 从「尚无第三户」开始：用管理员会话创建第三户；第三户用自己会话初始化、保存个人网关、打开录音与笔记、上传 WAV、点「提取笔记」、刷新状态并读回笔记。可信宿主通过真实独立 PostgreSQL 库、JetStream、原生录音和提取处理路径完成写入。测试还丢弃一次受理响应，核对重试使用同一请求号；停用后旧令牌被拒、已排队录音不领取，已有笔记保留。识别和模型响应是替身，旧两户测试资源不变；不是正式环境验收。
+
+[`test_managed_runtime.py`](../deploy/account-runtime/test_managed_runtime.py) 用独立进程验证宿主重新接手、复用凭据与 JetStream 消费进度，不自动重建丢失的消费者。[图片材料测试](../deploy/account-runtime/test_provision_materials.py)用一份安装配置为两户初始化和派工，验证同一材料标识在各户互不干扰；未用真实手机入口或 OCR。
+
+```sh
+EAR_RUN_POSTGRES_TESTS=1 EAR_RUN_NATS_TESTS=1 EAR_WORKSPACE_BROWSER=1 uv run pytest -q \
+  modules/core/storage/tests/test_managed_account_flow.py \
+  deploy/account-runtime/test_provision_accounts.py \
+  deploy/account-runtime/test_managed_runtime.py
+```

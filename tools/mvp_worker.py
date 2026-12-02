@@ -35,7 +35,7 @@ import signal
 import stat
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime, timedelta
 from itertools import pairwise
@@ -67,6 +67,7 @@ from ear_extraction.course_reextract import (
     validate_timeline_windows,
 )
 from ear_extraction.domain import Interval
+from ear_extraction.managed_notes import ManagedRecordingNotes
 from ear_extraction.model_io import SYSTEM
 from ear_extraction.orchestration import (
     DEFAULT_TRANSCRIPT_MAX_CALLS,
@@ -76,7 +77,7 @@ from ear_extraction.orchestration import (
     validate_course_reextract_config,
 )
 from ear_extraction.reextract_preflight import ExactInterval, PreflightInput
-from ear_extraction.worker import Schedule, serve
+from ear_extraction.worker import Schedule, serve, tick
 from ear_llm_gateway.client import MAX_CLIENT_TIMEOUT_SECONDS
 from ear_storage_client import Query
 from ear_storage_client.remote import RemoteStorageClient
@@ -180,6 +181,7 @@ class Settings(SafeModel):
         le=MAX_ACTIVITY_MIN_DURATION_MINUTES,
     )
     transcript_only: bool = Field(default=False, strict=True)
+    managed_recording_notes: ManagedRecordingNotes | None = None
     source_evidence: bool = Field(default=False, strict=True)
     transcript_course_sessions: bool = Field(default=False, strict=True)
     transcript_course_reextract: bool = Field(default=False, strict=True)
@@ -258,8 +260,12 @@ class Settings(SafeModel):
         return math.ceil(self.effective_gateway_timeout) + 2 * math.ceil(self.timeout)
 
     @property
+    def uses_transcript_evidence(self) -> bool:
+        return self.transcript_only or self.managed_recording_notes is not None
+
+    @property
     def extraction_lease_seconds(self) -> int:
-        if not self.transcript_only:
+        if not self.uses_transcript_evidence:
             return 900
         if self.transcript_course_sessions:
             # The service sizes the actual durable lease from the selected cohort.
@@ -339,6 +345,13 @@ class Settings(SafeModel):
                 asr_gaps=self.transcript_automatic_timeline_asr_gaps,
                 activity_min_duration_minutes=self.activity_min_duration_minutes,
             )
+        if self.managed_recording_notes is not None and (
+            self.module != "extraction"
+            or self.transcript_only
+            or self.schedule is not None
+            or self.source_evidence
+        ):
+            raise ValueError("managed_notes_incompatible_extraction_profile")
         if self.source_evidence and (
             self.module != "extraction" or self.transcript_only or self.schedule is not None
         ):
@@ -368,13 +381,13 @@ class Settings(SafeModel):
                     < self.course_call_seconds + COURSE_HEALTH_MARGIN_SECONDS
                 ):
                     raise ValueError("health_max_age_seconds_below_course_call_budget")
-            else:
-                # Preserve the old probe behavior while process() is running.
-                lease = self.extraction_lease_seconds
-                if lease > TRANSCRIPT_LEASE_FLOOR_SECONDS and self.health_max_age_seconds < lease:
-                    raise ValueError("health_max_age_seconds_below_transcript_lease")
         elif self.transcript_summary_rule_id is not None or self.transcript_windows:
             raise ValueError("unexpected_transcript_only_settings")
+        if self.uses_transcript_evidence and not self.transcript_course_sessions:
+            # Preserve the old probe behavior while process() is running.
+            lease = self.extraction_lease_seconds
+            if lease > TRANSCRIPT_LEASE_FLOOR_SECONDS and self.health_max_age_seconds < lease:
+                raise ValueError("health_max_age_seconds_below_transcript_lease")
         if self.module != "extraction" and (
             self.activity_min_duration_minutes != DEFAULT_ACTIVITY_MIN_DURATION_MINUTES
         ):
@@ -627,8 +640,10 @@ def healthy(config: Settings) -> bool:
 class PumpStorage(RemoteStorageClient):
     """Expose swallowed handler failures as generic pump failure, after SDK NACK."""
 
-    def __init__(self, *args, stop: Event, state: State, **kwargs):
-        self.stop, self.state = stop, state
+    def __init__(
+        self, *args, stop: Event, state: State, admit: Callable[[], bool] | None = None, **kwargs
+    ):
+        self.stop, self.state, self.admit = stop, state, admit
         self.handler_failed = False
         self._storage_failure_noted = False
         super().__init__(*args, **kwargs)
@@ -678,7 +693,7 @@ class PumpStorage(RemoteStorageClient):
         config = self.state.config
         if config.module == "attribution":
             profile = "attribution"
-        elif config.module == "extraction" and config.transcript_only:
+        elif config.module == "extraction" and config.uses_transcript_evidence:
             profile = "transcript_extraction"
         elif profile == "transcript_extraction":
             raise ValueError("transcript_extraction_profile_requires_transcript_only")
@@ -690,7 +705,9 @@ class PumpStorage(RemoteStorageClient):
 
         def guarded(event):
             try:
-                if self.stop.is_set():
+                # In managed mode this delivery was already admitted at poll.
+                # Finish its handler and ACK/NACK even if stop arrived in fetch.
+                if self.admit is None and self.stop.is_set():
                     raise RuntimeError("worker_stopping")
                 handler(event)
             except Exception:
@@ -715,8 +732,12 @@ class PumpStorage(RemoteStorageClient):
         self.state.health("busy")
         self._storage_failure_noted = False
         self.handler_failed = False
+        # Logical admission of the remote poll (including its one fetch and
+        # completion). The directory lock is released before any HTTP call.
+        if self.admit is not None and (self.stop.is_set() or not self.admit()):
+            return 0
         count = super().poll_once(consumer)
-        if self.handler_failed and not self.stop.is_set():
+        if self.handler_failed and (self.admit is not None or not self.stop.is_set()):
             raise RuntimeError("worker_handler_failed")
         return count
 
@@ -741,11 +762,20 @@ class PumpStorage(RemoteStorageClient):
 class BoundedExtraction(ExtractionService):
     """Host-only limits; existing process/schedule semantics are not reimplemented."""
 
-    def __init__(self, *args, config: Settings, stop: Event, state: State, **kwargs):
+    def __init__(
+        self,
+        *args,
+        config: Settings,
+        stop: Event,
+        state: State,
+        admit: Callable[[], bool] | None = None,
+        **kwargs,
+    ):
         super().__init__(
             *args,
             activity_min_duration_minutes=config.activity_min_duration_minutes,
             transcript_only=config.transcript_only,
+            managed_recording_notes=config.managed_recording_notes,
             source_evidence=config.source_evidence,
             transcript_course_sessions=config.transcript_course_sessions,
             course_blocks=config.transcript_course_sessions,
@@ -767,7 +797,7 @@ class BoundedExtraction(ExtractionService):
             lease_seconds=config.extraction_lease_seconds,
             **kwargs,
         )
-        self.config, self.stop, self.state = config, stop, state
+        self.config, self.stop, self.state, self.admit = config, stop, state, admit
 
     def runs(self) -> list[SystemRecord]:
         found = []
@@ -791,7 +821,7 @@ class BoundedExtraction(ExtractionService):
         return super().schedule(interval)
 
     def drain(self) -> None:
-        if self.stop.is_set():
+        if self.stop.is_set() or (self.admit is not None and not self.admit()):
             return
         processed = 0
         for run in self.runs():
@@ -802,6 +832,11 @@ class BoundedExtraction(ExtractionService):
             if status in TERMINAL or (deadline and datetime.fromisoformat(deadline) > self.clock()):
                 continue
             self.state.health("busy")
+            # This is logical admission of one synchronous stock process call.
+            # Its remote CAS still fences run ownership; no directory lock spans
+            # its HTTP preflight, claim, model calls, or completion.
+            if self.admit is not None and (self.stop.is_set() or not self.admit()):
+                break
             self.process(run.id)
             processed += 1
             if processed >= self.config.max_jobs_per_tick:
@@ -825,7 +860,38 @@ def stopping(stop: Event) -> Iterator[None]:
 
 
 def run(config: Settings, stop: Event) -> None:
-    if stop.is_set():
+    _run(config, stop)
+
+
+def run_extraction_tick(config: Settings, stop: Event, *, admit: Callable[[], bool]) -> bool:
+    """Trusted managed-host path: run at most one stock tick, without a timer.
+
+    Each successful hook call is the logical admission of one stock phase
+    (e.g. one poll or one run). The host must release its lock before returning
+    from the hook. Disabling later does not cancel an admitted phase.
+    False means a gate denied (possibly after earlier work completed in this tick).
+    """
+    if config.module != "extraction" or config.schedule is not None:
+        raise ValueError("managed_tick_requires_extraction_without_timer")
+    # Managed dispatch must never fall back to general or legacy allowlisted
+    # processing if a lane predates the profile or is misconfigured.
+    if config.managed_recording_notes is None:
+        raise ValueError("managed_tick_requires_recording_notes_profile")
+    denied = False
+
+    def gate() -> bool:
+        nonlocal denied
+        if stop.is_set() or not admit():
+            denied = True
+            return False
+        return True
+
+    _run(config, stop, admit=gate)
+    return not denied and not stop.is_set()
+
+
+def _run(config: Settings, stop: Event, *, admit: Callable[[], bool] | None = None) -> None:
+    if stop.is_set() or (admit is not None and not admit()):
         return
     with ExitStack() as stack:
         state = State(config)
@@ -840,6 +906,7 @@ def run(config: Settings, stop: Event) -> None:
                 transport=httpx.HTTPTransport(retries=0, trust_env=False),
                 stop=stop,
                 state=state,
+                **({"admit": admit} if admit is not None else {}),
             )
             stack.callback(client.close)
             if stop.is_set():
@@ -855,7 +922,7 @@ def run(config: Settings, stop: Event) -> None:
                 system = SYSTEM
                 if config.transcript_course_sessions:
                     system += "\n" + COURSE_BLOCK_SYSTEM + COURSE_NOTE_SYSTEM
-                elif config.transcript_only:
+                elif config.uses_transcript_evidence:
                     system += (
                         "\nGroup the ordered utterances into coherent activities. "
                         "Usually one to three per short recording; use fewer where supported. "
@@ -872,13 +939,24 @@ def run(config: Settings, stop: Event) -> None:
                     transport=httpx.HTTPTransport(retries=0, trust_env=False),
                 )
                 stack.callback(gateway.close)
-                service = BoundedExtraction(client, gateway, config=config, stop=stop, state=state)
-                serve(
-                    service,
-                    stop,
-                    schedule=config.schedule.schedule() if config.schedule else None,
-                    poll_seconds=config.poll_seconds,
+                service = BoundedExtraction(
+                    client,
+                    gateway,
+                    config=config,
+                    stop=stop,
+                    state=state,
+                    **({"admit": admit} if admit is not None else {}),
                 )
+                if admit is None:
+                    serve(
+                        service,
+                        stop,
+                        schedule=config.schedule.schedule() if config.schedule else None,
+                        poll_seconds=config.poll_seconds,
+                    )
+                elif admit():
+                    service.subscribe()
+                    tick(service)
             else:
                 if config.module == "attribution":
                     from ear_attribution.service import AttributionService

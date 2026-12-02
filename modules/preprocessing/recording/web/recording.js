@@ -135,6 +135,7 @@
       resultPage(name,data,section,new Set()); output.append(part);
     }
     target.replaceChildren(output);
+    return {start:data.recording.start, end:data.recording.end};
   }
   const resultError = error => error.status === 404 ? '没有可确认的已发布结果。' : errorText(error);
   return {endpoint, standalone, allows, activeState, audioState, recordingLane, audioUpload, readLane, readReceipt, submit, uploadGuardError, showResult, resultError};

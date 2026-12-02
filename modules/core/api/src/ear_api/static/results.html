@@ -87,12 +87,18 @@
           </div>
           <section id="results-settings-content" class="settings-content" aria-labelledby="results-settings-heading" hidden>
             <h2 id="results-settings-heading">设置</h2>
-            <p id="managed-lane-status" class="subtle" role="status" hidden>此账号未配置个人数据环境。你仍可查看账号身份及有权访问的设置，但不能浏览个人结果或使用个人模块。</p>
+            <p id="managed-lane-status" class="subtle" role="status" hidden></p>
             <p id="results-settings-empty" class="subtle" hidden>此部署暂未开放可在此处修改的设置。</p>
             <article id="account-settings-panel" class="settings-panel" data-setting-id="account" aria-labelledby="account-settings-heading" hidden>
               <h2 id="account-settings-heading">账号</h2>
               <p>当前账号：<strong id="multiuser-subject"></strong></p>
               <p id="managed-current-role" hidden></p>
+              <section id="account-runtime" aria-labelledby="account-runtime-heading" hidden>
+                <h3 id="account-runtime-heading">个人数据环境</h3>
+                <p id="account-runtime-status" class="subtle" role="status"></p>
+                <button id="account-runtime-initialize" type="button" hidden disabled>初始化个人数据环境</button>
+                <button id="account-runtime-refresh" type="button">重新检查状态</button>
+              </section>
               <p class="subtle">切换账号时会退出本页。请使用另一个账号的访问令牌重新登录。</p>
               <button id="multiuser-switch" type="button">退出并切换账号</button>
             </article>

@@ -8,6 +8,14 @@
   'use strict';
   const ROOT = '/results/';
   const LEGACY_PERSONAL = ROOT + '?view=user-modules';
+  const ACCOUNT_RUNTIME = '/v1/settings/account-runtime';
+  const RUNTIME_POLL_DELAY = 2000, RUNTIME_POLL_LIMIT = 30;
+  const runtimeMessages = new Map([
+    ['uninitialized', '尚未初始化个人数据环境。初始化后可使用此账号的个人功能。'],
+    ['pending', '正在初始化个人数据环境…'],
+    ['ready', '个人数据环境已就绪。'],
+    ['blocked', '暂无法初始化个人数据环境。请联系管理员。'],
+  ]);
   const TOKEN = /^[A-Za-z0-9_-]{43}$/;
   const plainClick = e => !e.button && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && !e.defaultPrevented;
   const tokenPrompt = '输入 API 令牌以继续。令牌只在当前页面内存中保留。';
@@ -21,15 +29,19 @@
     const settingsLink = $('settings-link'), toggle = $('sidebar-toggle');
     const connection = $('connection'), accountPanel = $('account-settings-panel');
     const laneStatus = $('managed-lane-status');
+    const runtimePanel = $('account-runtime'), runtimeStatus = $('account-runtime-status');
+    const runtimeInit = $('account-runtime-initialize'), runtimeRefresh = $('account-runtime-refresh');
     const narrow = win.matchMedia('(max-width: 720px)');
     let wideSidebar = true, narrowSidebar = false;
     let session = null, token = null, connected = false, inSettings = false;
     let connecting, discovery, policyRefresh, policyDirty = false, stamp = 0, account = null;
     let baseSession = null, loginTarget = ROOT, role = null, personalLaneUnavailable = false;
+    let runtimeState = null, runtimeRequest = null, runtimeTimer = null, runtimePolls = 0;
     const isPreview = () => baseSession?.multiuser_preview === true;
     const isFormal = () => baseSession?.multiuser === true;
     const isMultiuser = () => isFormal() || isPreview();
     const isManaged = () => isFormal() && baseSession?.managed_accounts === true;
+    const hasRuntime = () => isManaged() && baseSession.managed_account_runtime === true;
     const loginPrompt = () => isManaged() ? managedPrompt : accountPrompt;
     const tokenRejected = '令牌无效或已失效，请重新输入。';
     const accountGet = (value, signal, path) => win.EarModuleUI.scopedRequest(win,
@@ -114,8 +126,10 @@
             $('multiuser-subject').parentElement.hidden = !connected;
             switchButton.previousElementSibling.hidden = switchButton.hidden = !connected;
           }
+          showRuntime();
         },
         hide() {
+          hideRuntime();
           $('multiuser-subject').textContent = '';
           const roleLine = $('managed-current-role');
           if (roleLine) {
@@ -131,6 +145,11 @@
         else if (error?.status === 403 && error.code === 'admin_required') {
           disconnect('管理员权限已变更，请重新登录。');
         }
+      },
+      onModulePolicyChange() {
+        if (!connected || !inSettings || personalLaneUnavailable) return;
+        discovery?.controller.abort(); discovery = null;
+        void discoverBundles().catch(() => {});
       },
       onAccountChange(record) {
         if (record.subject === account && (record.role !== role || record.state !== 'active')) {
@@ -168,9 +187,112 @@
       }).finally(() => { if (policyRefresh === state) policyRefresh = null; });
       return state.promise;
     }
+    const online = () => win.navigator?.onLine !== false;
+    const runtimeVisible = () => hasRuntime() && connected && !runtimePanel.hidden && !doc.hidden;
+    function paintRuntime(message) {
+      if (runtimeStatus.textContent !== message) runtimeStatus.textContent = message;
+      const canInitialize = personalLaneUnavailable && runtimeState === 'uninitialized';
+      runtimeInit.hidden = !canInitialize;
+      runtimeInit.disabled = !canInitialize || !!runtimeRequest || !runtimeVisible() || !online();
+      runtimeRefresh.disabled = !!runtimeRequest || !runtimeVisible() || !online();
+    }
+    function cancelRuntimePoll() {
+      if (runtimeTimer !== null) win.clearTimeout(runtimeTimer);
+      runtimeTimer = null;
+    }
+    function cancelRuntimeRequest() {
+      const request = runtimeRequest;
+      runtimeRequest = null;
+      request?.controller.abort();
+    }
+    function hideRuntime() {
+      cancelRuntimePoll(); cancelRuntimeRequest();
+      runtimeState = null; runtimePanel.hidden = true;
+      paintRuntime('');
+    }
+    function showRuntime() {
+      if (!hasRuntime() || !connected) return;
+      runtimePanel.hidden = false;
+      if (!online()) paintRuntime('当前离线，无法检查初始化状态。');
+      else if (runtimeState === 'ready') paintRuntime(runtimeMessages.get('ready'));
+      else if (doc.hidden) paintRuntime('等待检查初始化状态。');
+      else void checkRuntime();
+    }
+    async function checkRuntime({initialize = false, poll = false} = {}) {
+      if (!runtimeVisible() || !online() || runtimeRequest || !TOKEN.test(token ?? '') ||
+          (initialize && (!personalLaneUnavailable || runtimeState !== 'uninitialized'))) return;
+      cancelRuntimePoll();
+      if (!poll) runtimePolls = RUNTIME_POLL_LIMIT;
+      const bearer = token, request = runtimeRequest = {controller:new win.AbortController(), initialize};
+      const signal = win.AbortSignal.any([request.controller.signal, win.AbortSignal.timeout(15000)]);
+      const headers = {Accept:'application/json', Authorization:'Bearer ' + bearer};
+      if (initialize) headers['Content-Type'] = 'application/json';
+      runtimeState = null;
+      let message = initialize ? '正在提交初始化…' : poll ? runtimeMessages.get('pending') : '正在检查初始化状态…';
+      let checkingSession = false;
+      paintRuntime(message);
+      try {
+        const response = await win.fetch(ACCOUNT_RUNTIME, {
+          method:initialize ? 'POST' : 'GET', body:initialize ? '{}' : undefined, headers, signal,
+          mode:'same-origin', redirect:'error', credentials:'omit', cache:'no-store', referrerPolicy:'no-referrer',
+        });
+        if (runtimeRequest !== request) return;
+        signal.throwIfAborted();
+        if (!response.ok) throw {status:response.status};
+        const state = (await response.json())?.state;
+        // A response body may already have been buffered when the account switched.
+        if (runtimeRequest !== request) return;
+        signal.throwIfAborted();
+        if (!runtimeMessages.has(state) || response.status !== (initialize && state === 'pending' ? 202 : 200)) throw Error();
+        // Provisioning status alone cannot unlock the personal lane.
+        if (state === 'ready' && personalLaneUnavailable) {
+          checkingSession = true;
+          message = '初始化服务已报告就绪，但仍无法进入个人数据环境。请重新检查状态。';
+          if (!runtimeVisible()) return;
+          const data = await loginCapabilities(bearer, signal);
+          if (runtimeRequest !== request) return;
+          signal.throwIfAborted();
+          if (data?.test_no_auth !== false || data.multiuser !== true || data.multiuser_preview === true) return;
+          personalLaneUnavailable = false;
+          session = Object.freeze({...data});
+          runtimeRequest = null;
+          discovery?.controller.abort(); discovery = null;
+          bundles.reset();
+          settings.reset(); // Lane-less settings navigation was marked loaded without fetching it.
+          runtimeState = 'ready';
+          void renderRoute();
+          return;
+        }
+        runtimeState = state;
+        message = runtimeMessages.get(state);
+      } catch (error) {
+        if (runtimeRequest !== request) return;
+        if (error?.status === 401) { disconnect(tokenRejected); return; }
+        if (!checkingSession) {
+          message = error?.status === 404 ? '当前部署未开放个人数据环境初始化。'
+            : initialize ? '无法确认是否已提交初始化。请重新检查状态，不要直接重试。'
+            : '暂时无法读取初始化状态。请重新检查。';
+        }
+      } finally {
+        if (runtimeRequest === request) {
+          runtimeRequest = null;
+          if (runtimeState === 'pending' && runtimeVisible() && online()) {
+            if (runtimePolls > 0) {
+              runtimePolls--;
+              runtimeTimer = win.setTimeout(() => {
+                runtimeTimer = null;
+                void checkRuntime({poll:true});
+              }, RUNTIME_POLL_DELAY);
+            } else message = '初始化仍在进行。请稍后重新检查状态。';
+          }
+          paintRuntime(message);
+        }
+      }
+    }
     function stopData() {
       ++stamp;
       connected = false; token = null;
+      hideRuntime();
       connecting?.abort(); connecting = null;
       discovery?.controller.abort(); discovery = null;
       policyRefresh?.controller.abort(); policyRefresh = null; policyDirty = false;
@@ -247,7 +369,12 @@
         }
         inSettings = true;
         showBoard(); settingsLink.setAttribute('aria-current','page');
-        if (laneStatus) laneStatus.hidden = !personalLaneUnavailable;
+        if (laneStatus) {
+          laneStatus.hidden = !personalLaneUnavailable;
+          laneStatus.textContent = hasRuntime()
+            ? '个人数据环境尚不可用。你可以在账号设置中检查状态，但目前不能使用个人功能。'
+            : '此账号未配置个人数据环境。你仍可查看账号身份及有权访问的设置，但不能浏览个人结果或使用个人模块。';
+        }
         settings.show(route.key, new URL(settingsHref(),win.location.origin).search, {
           account: isFormal() || (isPreview() && connected && account !== null),
           modules: canUsePersonal(),
@@ -284,7 +411,7 @@
           if (view) {
             bundles.select(view.key, modules.queryHref(view, home, route.query));
             viewport.setAttribute('aria-label',view.label);
-            void bundles.show(view, home, route.query, session, notice);
+            void bundles.show(view, home, route.query, Object.freeze({...session, managed_account_runtime:hasRuntime() && !personalLaneUnavailable}), notice);
           } else if (route.kind === 'home') bundles.status('请从导航栏选择页面或打开设置。','结果浏览');
           else bundles.status('无法打开未知或未登记的模块。','模块不可用');
         } catch (error) {
@@ -357,6 +484,22 @@
       }
     });
     $('reconnect').addEventListener('click', discover);
+    runtimeInit.addEventListener('click', () => void checkRuntime({initialize:true}));
+    runtimeRefresh.addEventListener('click', () => void checkRuntime());
+    doc.addEventListener('visibilitychange', () => {
+      if (runtimePanel.hidden) return;
+      if (doc.hidden) {
+        cancelRuntimePoll();
+        if (!runtimeRequest?.initialize) cancelRuntimeRequest();
+      } else void checkRuntime();
+    });
+    win.addEventListener('offline', () => {
+      if (runtimePanel.hidden) return;
+      cancelRuntimePoll(); cancelRuntimeRequest();
+      runtimeState = null;
+      paintRuntime('当前离线，无法检查初始化状态。');
+    });
+    win.addEventListener('online', () => void checkRuntime());
     $('multiuser-switch').addEventListener('click', () => {
       if (!isMultiuser() || !connected) return;
       if (isFormal()) disconnect(loginPrompt());

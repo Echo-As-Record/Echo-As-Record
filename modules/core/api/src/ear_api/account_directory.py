@@ -1,4 +1,4 @@
-"""Local one-login identities only; no account resources or HTTP integration."""
+"""Local one-login identities and initialization state; no resource provisioning."""
 
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ _BEARER = re.compile(r"[A-Za-z0-9_-]{43}")
 Subject = Annotated[str, Field(pattern=r"\A[a-z0-9][a-z0-9_-]{0,31}\z")]
 AccountRole = Literal["user", "admin"]
 AccountState = Literal["active", "disabled", "removed"]
+_Initialization = Literal["uninitialized", "pending", "ready", "blocked"]
 _Revision = Annotated[int, Field(ge=1, le=MAX_REVISION)]
 _Digest = Annotated[str, Field(pattern=r"\A[0-9a-f]{64}\z")]
 Bearer = str | SecretStr | None
@@ -75,6 +76,7 @@ class _Entry(AccountRecord):
     # Only the last issue of an active account authenticates. Keep retired hashes
     # even in tombstones so a generator collision cannot restore an old credential.
     issued: list[_Digest] = Field(min_length=1, repr=False)
+    initialization: _Initialization = "uninitialized"  # Also the default for legacy entries.
 
     def public(self) -> AccountRecord:
         return AccountRecord(
@@ -208,6 +210,73 @@ class AccountDirectory:
         with self._authorized(bearer) as (_, _, caller):
             return caller.public()
 
+    def initialization(self, bearer: Bearer) -> str:
+        """Read only the active caller's private initialization state."""
+        with self._authorized(bearer) as (_, _, caller):
+            return caller.initialization
+
+    def request_initialization(self, bearer: Bearer) -> str:
+        """Durably queue the active caller once, without running host work."""
+        with self._authorized(bearer, write=True) as (directory, state, caller):
+            if caller.initialization != "uninitialized":
+                return caller.initialization
+            self._set_initialization(directory, state, caller, "pending")
+            return "pending"
+
+    def runtime_status(self, subject: str) -> tuple[str, str]:
+        """Trusted local snapshot of lifecycle and initialization; missing raises."""
+        request = _input(_SubjectInput, subject=subject)
+        with self._file.locked(write=False) as directory:
+            entry = self._find(self._read(directory), request.subject)
+            return entry.state, entry.initialization
+
+    @contextmanager
+    def runtime_admission(self, subject: str) -> Iterator[bool]:
+        """Hold the shared lifecycle lock for a short trusted admission decision.
+
+        Use only for a local grant or a logical decision before remote work.
+        Never hold this across network calls, worker waits, or model execution.
+        """
+        request = _input(_SubjectInput, subject=subject)
+        with self._file.locked(write=False) as directory:
+            entry = self._find(self._read(directory), request.subject)
+            yield entry.state == "active" and entry.initialization == "ready"
+
+    def pending_initializations(self) -> tuple[str, ...]:
+        """Trusted host enumeration; a snapshot, not a claim on any work."""
+        with self._file.locked(write=False) as directory:
+            return tuple(
+                entry.subject
+                for entry in self._read(directory).accounts
+                if entry.state == "active" and entry.initialization == "pending"
+            )
+
+    def finish_initialization(self, subject: str, *, ready: bool) -> bool:
+        """Trusted host CAS. Leave retriable work pending; blocked stays blocked."""
+        request = _input(_SubjectInput, subject=subject)
+        if type(ready) is not bool:
+            raise GatewayError(422, "invalid_input")
+        with self._file.locked(write=True) as directory:
+            state = self._read(directory)
+            entry = next(
+                (entry for entry in state.accounts if entry.subject == request.subject), None
+            )
+            if entry is None or entry.state != "active" or entry.initialization != "pending":
+                return False
+            self._set_initialization(directory, state, entry, "ready" if ready else "blocked")
+            return True
+
+    def _set_initialization(
+        self,
+        directory: int,
+        state: _State,
+        entry: _Entry,
+        initialization: _Initialization,
+    ) -> None:
+        # This is private host state, independent of the public lifecycle revision.
+        updated = entry.model_copy(update={"initialization": initialization})
+        self._write(directory, [updated if other is entry else other for other in state.accounts])
+
     def list_accounts(self, bearer: Bearer) -> tuple[AccountRecord, ...]:
         with self._authorized(bearer, admin=True) as (_, state, _):
             return tuple(entry.public() for entry in state.accounts)
@@ -274,6 +343,7 @@ class AccountDirectory:
             state=new_state,
             revision=entry.revision + 1,
             issued=entry.issued if new_digest is None else [*entry.issued, new_digest],
+            initialization=entry.initialization,
         )
         self._write(directory, [updated if other is entry else other for other in state.accounts])
         return updated.public()
@@ -299,13 +369,20 @@ class AccountDirectory:
             return self._replace(directory, state, entry, role=entry.role, new_state="disabled")
 
     def reenable_with_new_credential(
-        self, bearer: Bearer, *, subject: str, expected_revision: int
+        self,
+        bearer: Bearer,
+        *,
+        subject: str,
+        expected_revision: int,
+        uninitialized_only: bool = False,
     ) -> IssuedAccount:
         with self._authorized(bearer, admin=True, write=True) as (directory, state, _):
             request = _input(_Edit, subject=subject, expected_revision=expected_revision)
             entry = self._edit_target(state, request)
             if entry.state != "disabled":
                 raise GatewayError(409, "account_state_conflict")
+            if uninitialized_only and entry.initialization != "uninitialized":
+                raise GatewayError(409, "account_recovery_required")
             credential, digest = self._issue(state.accounts)
             account = self._replace(
                 directory, state, entry, role=entry.role, new_state="active", new_digest=digest

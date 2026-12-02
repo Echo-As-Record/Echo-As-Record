@@ -375,8 +375,10 @@ JSON 配置必须是当前用户拥有的单链接普通文件，路径指向实
 `serve-multiuser` 的 `mode: "production"` 可显式设 `account_directory_file`。目录路径由部署方配置，父目录须受信、归 API UID 所有且为 `0700`，不得与数据卷、静态文件和其他配置重叠。首次目录只由宿主初始化；API 不自动创建账号目录。启用前须先安排既有账号身份迁移。外部认证只接受目录登录令牌，受保护的内部 Storage 和运维绑定不作外部登录。
 
 - `GET /v1/me` 返回目录当前主体和角色，不证明个人运行空间就绪。还没有绑定个人运行空间时，个人接口返回 `503 personal_lane_unavailable`。
-- 「设置 → 用户管理」使用管理员当前登录凭据访问 `/v1/settings/accounts`（查询、创建）及其 `/{subject}/role`、`/disable`、`/reenable`、`/remove` 子路由（修改须附当前修订号）。创建或恢复未绑定主体时只回传一次登录凭据；移除不删除业务数据。拒绝在网页认领预绑定的主体或代为恢复其访问凭据。
+- 「设置 → 用户管理」使用管理员当前登录凭据访问 `/v1/settings/accounts`（查询、创建）及其 `/{subject}/role`、`/disable`、`/reenable`、`/remove` 子路由（修改须附当前修订号）。创建或恢复从未启动初始化且未绑定个人空间的主体时只回传一次登录凭据；移除不删除业务数据。拒绝在网页认领预绑定的主体或代为恢复其访问凭据。
 - 「设置」内的系统模型和全局模块设置使用同一凭据访问 `/v1/settings/system/model`、`/v1/settings/system/module-controls`；只在对应受信系统配置已接入时可操作。不开放原运维历史和凭据签发接口。管理员调用个人接口时仍按自己账号的普通权限执行。
+
+另设 `managed_runtime_directory` 和 `managed_runtime_resources_directory`，以及模块策略根和获准模型基址，才开启自主初始化。`GET /v1/settings/account-runtime` 返回当前账号的 `uninitialized`、`pending`、`ready` 或 `blocked`；同源 `POST {}` 持久提交初始化请求，待处理返回 `202`。请求不接受账号选择、凭据或运行配置。可信宿主完成验证后发布按户绑定，个人页面无需重新登录或重启 API。`ready` 指个人空间已完成初始化，不表示每个模块已启用、模型已配置或录音任务已经执行。见[宿主配置](../../../deploy/account-runtime/provision_handoff.md)。
 
 ### MCP（Codex 与 Claude Code）
 
