@@ -37,6 +37,7 @@ from pydantic import (
     Field,
     SecretStr,
     SerializerFunctionWrapHandler,
+    field_validator,
     model_serializer,
     model_validator,
 )
@@ -46,7 +47,7 @@ _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 _SUBJECT = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 _CODE = "provision_unavailable"
 PendingStatus = Literal["ready", "stopped", "retry", "unknown"]
-NatsDockerMode = Literal["system", "rootless-nats-test"]
+NatsDockerMode = Literal["system", "rootless-nats-test", "octopus-rootless"]
 
 
 class UnknownOutcome(RuntimeError):
@@ -81,6 +82,19 @@ class HostInventory(_Strict):
     max_lanes: int = Field(default=8, ge=1, le=16, strict=True)
     materials_policy_file: Path | None = None
     nats_docker_mode: NatsDockerMode = "system"
+    storage_socket_root: Path | None = None
+    api_host_uid: int | None = Field(default=None, strict=True, gt=0, lt=2**32 - 1)
+
+    @field_validator("storage_socket_root", mode="before")
+    @classmethod
+    def canonical_socket_root(cls, value: object) -> object:
+        if value is not None:
+            if not isinstance(value, (str, Path)):
+                raise ValueError("canonical Storage socket root required")
+            path = Path(value)
+            if path.anchor != "/" or not path.name or ".." in path.parts or str(path) != str(value):
+                raise ValueError("canonical Storage socket root required")
+        return value
 
     @model_serializer(mode="wrap")
     def serialize(self, serialize: SerializerFunctionWrapHandler) -> dict:
@@ -88,6 +102,9 @@ class HostInventory(_Strict):
         payload = serialize(self)
         if self.nats_docker_mode == "system":
             payload.pop("nats_docker_mode", None)
+        if self.storage_socket_root is None:
+            payload.pop("storage_socket_root", None)
+            payload.pop("api_host_uid", None)
         return payload
 
     @model_validator(mode="after")
@@ -97,13 +114,17 @@ class HostInventory(_Strict):
         urls = self.approved_model_base_urls
         if tuple(map(approved_base, urls)) != urls or len(set(urls)) != len(urls):
             raise ValueError("invalid model allowlist")
+        if (self.storage_socket_root is None) != (self.api_host_uid is None):
+            raise ValueError("Storage socket root and API host UID must be configured together")
+        if self.api_host_uid == os.geteuid():
+            raise ValueError("API host UID must differ from the Storage owner")
         return self
 
     def require_managed_nats(self) -> None:
-        if self.nats_docker_mode != "system":
-            raise ValueError("rootless Docker is only for disposable NATS tests")
+        if self.nats_docker_mode not in {"system", "octopus-rootless"}:
+            raise ValueError("this rootless Docker mode is only for disposable NATS tests")
 
-    def check_paths(self) -> None:
+    def check_paths(self, *, mapped_resource_root: Path | None = None) -> None:
         self.require_managed_nats()
         roots = (
             self.account_directory_file.parent,
@@ -111,13 +132,28 @@ class HostInventory(_Strict):
             self.managed_runtime_resources_directory,
             self.policy_root,
         )
-        for root in roots:
+        private = roots
+        if mapped_resource_root is not None:
+            # Only the control tree is host-owned. Check physical overlap here;
+            # the trusted adapter checks ownership and mounts in the API view.
+            private = (self.managed_runtime_resources_directory,)
+            roots = (*roots, mapped_resource_root)
+        for root in private:
             require_private_settings_root(root)
         if not self.account_directory_file.name:
             raise ValueError("invalid account directory file")
         policy = self.materials_policy_file
         if policy is not None:
             require_private_settings_root(policy.parent)
+        if self.storage_socket_root is not None:
+            from provision_lane_socket import require_socket_root
+
+            assert self.api_host_uid is not None
+            require_socket_root(self.storage_socket_root, self.api_host_uid)
+            roots = (*roots, self.storage_socket_root)
+            if policy is not None:
+                # The API socket mount must not expose a materials policy parent either.
+                require_disjoint_settings((), None, (self.storage_socket_root, policy.parent), ())
         require_disjoint_settings((), None, roots, (policy,) if policy is not None else ())
 
     def fingerprint(self) -> str:
@@ -236,15 +272,72 @@ class LaneBackend(Protocol):
         ...
 
 
+class MappedLayoutBackend(Protocol):
+    """Trusted code, never a request or an inventory-supplied launcher.
+
+    resource_root is the host source of the API's mapped resources, not the
+    host plan/lock root. Verify the same live API view (including lifecycle,
+    registry, resources, policy and public origin) before allowing operations.
+    The caller supplies a service backend for those exact split binds.
+    """
+
+    @property
+    def resource_root(self) -> Path: ...
+
+    def check_view(self, inventory: HostInventory) -> None: ...
+    def require_unclaimed(self, subject: str) -> None:
+        """Require both the descriptor and mapped subject directory to be absent."""
+        ...
+
+    def prepare(self, plan: Plan) -> None: ...
+    def verify(self, plan: Plan) -> None:
+        """Read-only verification of the exact layout/claim, never prepare or arm."""
+        ...
+
+    def publish(self, plan: Plan, verified: VerifiedLane) -> None:
+        """Write the exact API DTO and CAS pending to ready in the mapped view."""
+        ...
+
+
 class Directory(Protocol):
     def pending_initializations(self) -> Iterable[str]: ...
     def runtime_status(self, subject: str) -> tuple[str, str]: ...
     def finish_initialization(self, subject: str, *, ready: bool) -> bool: ...
 
 
-def _plan(path: Path, subject: str, inventory: HostInventory) -> Plan:
+def _mapped_fingerprint(inventory: HostInventory, resource_root: Path) -> str:
+    # A different mapping or a legacy run must not use an existing mapped plan
+    # to provision a second physical lane. No files inside mapped roots are read.
+    roots = (
+        inventory.managed_runtime_resources_directory,
+        inventory.account_directory_file.parent,
+        inventory.managed_runtime_directory,
+        inventory.policy_root,
+        resource_root,
+    )
+    identities = []
+    for path in roots:
+        with _directory(path, metadata_only=True) as fd:
+            info = os.fstat(fd)
+            identities.append((str(path), info.st_dev, info.st_ino, info.st_uid, info.st_gid))
+    return hashlib.sha256(
+        _encode({"mapped_layout": 1, "inventory": inventory.fingerprint(), "roots": identities})
+    ).hexdigest()
+
+
+def _plan(
+    path: Path,
+    subject: str,
+    inventory: HostInventory,
+    *,
+    layout: MappedLayoutBackend | None = None,
+) -> Plan:
     existing = read_document(path)
-    fingerprint = inventory.fingerprint()
+    fingerprint = (
+        inventory.fingerprint()
+        if layout is None
+        else _mapped_fingerprint(inventory, layout.resource_root)
+    )
     if existing is not None:
         plan = Plan.model_validate(existing)
         if plan.subject != subject or plan.fingerprint != fingerprint:
@@ -252,9 +345,12 @@ def _plan(path: Path, subject: str, inventory: HostInventory) -> Plan:
         return plan
     if any(path.parent.iterdir()):
         raise UnknownOutcome("unexpected resources without a lane plan")
-    published = inventory.managed_runtime_directory / (subject + ".json")
-    if read_document(published) is not None:
-        raise UnknownOutcome("binding exists without its lane plan")
+    if layout is None:
+        published = inventory.managed_runtime_directory / (subject + ".json")
+        if read_document(published) is not None:
+            raise UnknownOutcome("binding exists without its lane plan")
+    else:
+        layout.require_unclaimed(subject)
     reserved = {int(inventory.public_origin.rsplit(":", 1)[1])}
     for sibling in path.parent.parent.iterdir():
         if sibling == path.parent:
@@ -327,6 +423,82 @@ def _layout(lane: Lane, inventory: HostInventory) -> None:
         provision_materials(lane, inventory.materials_policy_file)
 
 
+def _require_control_lane(lane: Lane) -> None:
+    for part in ("spool", "model-profile", "intake.json"):
+        try:
+            (lane.root / part).lstat()
+        except FileNotFoundError:
+            continue
+        raise UnknownOutcome("host control lane contains API resources")
+
+
+def _prepare_mapped(lane: Lane, layout: MappedLayoutBackend) -> None:
+    _require_control_lane(lane)
+    attempt = lane.root / "layout-attempt.json"
+    expected = {"version": 1, "claim": lane.plan.claim}
+    previous = read_document(attempt)
+    if previous is None:
+        # Persist intent before crossing the process boundary. A lost result,
+        # missing mapped directory, or missing receipt must never re-arm it.
+        write_document(attempt, expected)
+        try:
+            layout.prepare(lane.plan)
+        except Exception:
+            pass  # Only exact read-only verification can resolve this attempt.
+        else:
+            return
+    elif _encode(previous) != _encode(expected):
+        raise UnknownOutcome("mapped layout attempt differs")
+    try:
+        layout.verify(lane.plan)
+    except Exception:
+        raise UnknownOutcome("mapped layout could not be verified") from None
+
+
+def _publish_mapped(
+    directory: Directory,
+    layout: MappedLayoutBackend,
+    lane: Lane,
+    verified: VerifiedLane,
+    check: Callable[[], None],
+) -> PendingStatus:
+    _require_control_lane(lane)
+    if not _TOKEN.fullmatch(verified.storage_token):
+        raise ValueError("invalid Storage credential")
+    plan = lane.plan
+    # Retries may verify an existing service, never publish a different identity.
+    write_document(
+        lane.root / "publication-attempt.json",
+        {
+            "version": 1,
+            "claim": plan.claim,
+            "storage_digest": hashlib.sha256(verified.storage_token.encode()).hexdigest(),
+        },
+    )
+    check()
+    # Only the mapped helper may publish or run the pending-to-ready CAS.
+    # No second call or compensating withdrawal on a lost result. The same
+    # authoritative directory is read even if the helper reports success.
+    ack = False
+    try:
+        layout.publish(plan, verified)
+        ack = True
+    except Exception:
+        pass
+    try:
+        current = directory.runtime_status(plan.subject)
+    except Exception:
+        raise UnknownOutcome("mapped readiness could not be read back") from None
+    if current == ("active", "ready"):
+        return "ready"
+    if current != ("active", "pending"):
+        return "stopped"
+    if not ack:
+        # A later pass must verify the same layout and services before replay.
+        return "retry"
+    raise UnknownOutcome("mapped publication did not attest readiness")
+
+
 def _dto(lane: Lane, inventory: HostInventory, verified: VerifiedLane) -> dict:
     if not _TOKEN.fullmatch(verified.storage_token):
         raise ValueError("invalid Storage credential")
@@ -363,17 +535,33 @@ def reconcile_once(
     backend: LaneBackend,
     *,
     stopping: Callable[[], bool] = lambda: False,
+    layout: MappedLayoutBackend | None = None,
 ) -> dict[str, PendingStatus]:
-    """Replay only the same plan. Never delete account data or claim disabled work."""
+    """Replay only the same plan. Never delete account data or claim disabled work.
+
+    With a mapped layout, inventory.managed_runtime_resources_directory is the
+    host-only control root. Pass the matching lifecycle view and a split-aware
+    service verifier, not the stock same-UID LocalLaneBackend.
+    """
     if not config.enabled:
         return {}
     inventory = config.inventory
     if inventory is None:
         raise ValueError("enabled provisioning requires an inventory")
-    inventory.check_paths()
     resources = inventory.managed_runtime_resources_directory
+    if layout is None:
+        inventory.check_paths()
+    else:
+        if inventory.materials_policy_file is not None:
+            raise ValueError("mapped materials bindings are not supported")
+        mapped_root = layout.resource_root
+        if not isinstance(mapped_root, Path):
+            raise ValueError("mapped resources require their own root")
+        inventory.check_paths(mapped_resource_root=mapped_root)
     results: dict[str, PendingStatus] = {}
     with _locked(resources):
+        if layout is not None:
+            layout.check_view(inventory)
         for subject in directory.pending_initializations():
             if stopping():
                 break
@@ -382,7 +570,9 @@ def reconcile_once(
             if subject in results:
                 continue
             try:
-                results[subject] = _reconcile_lane(inventory, directory, backend, subject, stopping)
+                results[subject] = _reconcile_lane(
+                    inventory, directory, backend, subject, stopping, layout
+                )
             except Stopped:
                 results[subject] = "stopped"
             except UnknownOutcome:
@@ -398,6 +588,7 @@ def _reconcile_lane(
     backend: LaneBackend,
     subject: str,
     stopping: Callable[[], bool],
+    layout: MappedLayoutBackend | None = None,
 ) -> PendingStatus:
     lifecycle, init = directory.runtime_status(subject)
 
@@ -413,12 +604,19 @@ def _reconcile_lane(
     if not root.exists() and len(list(resources.iterdir())) >= inventory.max_lanes:
         return "retry"
     root = child_directory(resources, subject)
-    lane = Lane(_plan(root / "plan.json", subject, inventory), root)
+    lane = Lane(_plan(root / "plan.json", subject, inventory, layout=layout), root)
     check()
-    _layout(lane, inventory)
+    if layout is None:
+        _layout(lane, inventory)
+    else:
+        _prepare_mapped(lane, layout)
+        check()
+        child_directory(lane.root, "extraction-state")
     check()
     verified = backend(lane, check)
     check()
+    if layout is not None:
+        return _publish_mapped(directory, layout, lane, verified, check)
     dto = _dto(lane, inventory, verified)
     target = inventory.managed_runtime_directory / (subject + ".json")
     write_document(target, dto)

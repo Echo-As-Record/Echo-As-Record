@@ -136,7 +136,9 @@ class ManagedAccountsHTTP:
         if identity.subject in self._prebound_personal_subjects:
             if (await self.authenticate(bearer)).subject != identity.subject:
                 raise GatewayError(401, "unauthenticated")
-            state = "ready"
+            # Static routing is not an initialization proof. Never enqueue a
+            # prebound household into the fresh provisioner, including on POST.
+            state = await run_in_threadpool(self.directory.initialization, bearer)
         else:
             if self._internal(bearer):
                 raise GatewayError(401, "unauthenticated")

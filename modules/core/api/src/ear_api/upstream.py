@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
@@ -29,19 +29,32 @@ class GatewayError(Exception):
 
 
 class Upstream:
-    def __init__(self, settings: Settings, transport: httpx.BaseTransport | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        transport: httpx.BaseTransport | None = None,
+        *,
+        transport_factory: Callable[[], httpx.BaseTransport] | None = None,
+    ) -> None:
+        if transport_factory is not None and (
+            transport is not None or settings.location_upload_storage_token is not None
+        ):
+            raise ValueError("dedicated Storage transport requires a managed lane")
         self.settings, self.transport = settings, transport
+        self._transport_factory = transport_factory
+
+    def _new_transport(self) -> httpx.BaseTransport | None:
+        return self._transport_factory() if self._transport_factory is not None else self.transport
 
     @contextmanager
     def _http(self, binding: Binding) -> Iterator[httpx.Client]:
+        transport = self._new_transport()
         with httpx.Client(
             base_url=self.settings.storage_url,
             timeout=self.settings.timeout,
             trust_env=False,
             follow_redirects=False,
-            transport=self.transport
-            if self.transport is not None
-            else httpx.HTTPTransport(retries=0),
+            transport=transport if transport is not None else httpx.HTTPTransport(retries=0),
             headers={"Authorization": "Bearer " + binding.storage_token.get_secret_value()},
         ) as client:
             yield client
@@ -113,7 +126,7 @@ class Upstream:
             binding.storage_token.get_secret_value(),
             self.settings.storage_url,
             timeout=self.settings.timeout,
-            transport=self.transport,
+            transport=self._new_transport(),
         ) as client:
             yield client
 

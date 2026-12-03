@@ -175,7 +175,9 @@ def test_hot_publish_isolates_four_lanes_and_reuses_apps(env, terminals, monkeyp
             assert reply.status_code == 200, reply.text
             assert reply.json()["payload"]["title_md"] == expected
         assert web.get("/v1/session").json()["managed_account_runtime"] is True
-        assert web.get(ACCOUNT_RUNTIME, headers=auth(env.admin)).json() == {"state": "ready"}
+        assert web.get(ACCOUNT_RUNTIME, headers=auth(env.admin)).json() == {
+            "state": "uninitialized"
+        }
         assert web.get(ACCOUNT_RUNTIME, headers=auth(charlie)).json() == {"state": "uninitialized"}
         for route in (path, MODEL, "/v1/session", "/v1/web-views", "/v1/settings/navigation"):
             fail(web.get(route, headers=auth(charlie)), 503, "personal_lane_unavailable")

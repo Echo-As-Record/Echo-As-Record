@@ -299,9 +299,9 @@ def test_runtime_http_validates_exact_empty_input_before_mutation_or_prebound_re
     )
     assert path.read_bytes() == before
     if subject == "personal":
-        assert client.get(ACCOUNT_RUNTIME, headers=headers).json() == {"state": "ready"}
+        assert client.get(ACCOUNT_RUNTIME, headers=headers).json() == {"state": "uninitialized"}
         reply = client.post(ACCOUNT_RUNTIME, headers=headers, content=b"{ }")
-        assert (reply.status_code, reply.json()) == (200, {"state": "ready"})
+        assert (reply.status_code, reply.json()) == (200, {"state": "uninitialized"})
         assert directory.runtime_status(subject) == ("active", "uninitialized")
         assert directory.pending_initializations() == ()
         assert path.read_bytes() == before
@@ -347,3 +347,27 @@ def test_web_reenable_cannot_replace_credentials_at_or_after_initialization(
     assert (reply.status_code, reply.json()) == (409, {"code": "account_recovery_required"})
     assert path.read_bytes() == previous
     assert client.get(ME, headers=_headers(user)).status_code == 401
+
+
+@pytest.mark.parametrize("state", ["uninitialized", "pending", "ready", "blocked"])
+def test_prebound_runtime_reports_directory_fact_without_requesting_initialization(
+    path, seeded, state
+):
+    directory, owner, _ = seeded
+    user = directory.create(owner.credential, subject="personal")
+    if state != "uninitialized":
+        directory.request_initialization(user.credential)
+    if state in {"ready", "blocked"}:
+        directory.finish_initialization("personal", ready=state == "ready")
+    client = _client(_http(path, runtime_enabled=True))
+    before = path.read_bytes()
+    for method in ("GET", "POST"):
+        reply = client.request(
+            method,
+            ACCOUNT_RUNTIME,
+            headers=_headers(user),
+            **({"json": {}} if method == "POST" else {}),
+        )
+        assert reply.status_code == (202 if method == "POST" and state == "pending" else 200)
+        assert reply.json() == {"state": state}
+        assert path.read_bytes() == before

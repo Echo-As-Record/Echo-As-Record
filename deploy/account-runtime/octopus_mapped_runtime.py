@@ -1,0 +1,699 @@
+#!/usr/bin/env python3
+"""Trusted Octopus assembly, not a deployment/cutover tool.
+
+Use --config HOST_CONFIG --assembly ASSEMBLY --binding BINDING
+--slot-directory SLOT --mapped --once/--serve. Protected host-0600 JSON only;
+no discovery, fallback daemon, trial, remote mode, migration or slot init.
+The release supplies the reviewed immutable rootfs, split-UID offline shims,
+canonical /ear-c32 API view and OS Docker-TCP/egress exclusions. This module
+checks the actual running API, not a copied account store or a UID-only claim.
+The two static households must remain in the protected production config.
+
+The EXISTING fresh/.offline-gpu-smoke.lock covers recording selection through
+admission/execution/reply. Unknown retains that flock AND durable FairSlot.
+On exit after unknown this process parks until proof-based external slot
+recovery; TERM is not permission to release. SIGKILL/host death cannot preserve
+kernel flocks: independently exclude the legacy service before such recovery.
+No timeout, automatic resolution, kill, data adoption, or spool re-arm.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import logging
+import os
+import re
+import signal
+import stat
+import sys
+import time
+from dataclasses import dataclass, replace
+from datetime import datetime
+from pathlib import Path
+from threading import Event
+
+import octopus_existing_runtime as existing_runtime
+import octopus_mapped_launcher as launch
+import provision_local as local
+from ear_api.interaction_paths import _directory
+from fair_slot import FairSlot, Readiness
+from managed_directory_client import ManagedDirectoryClient
+from managed_runtime import MappedRuntime, Report, Runtime, _emit
+from mapped_layout_client import MappedLayoutClient
+from octopus_mapped_backend import OctopusMappedBackend, _helper_exchange
+from provision_accounts import HostConfig, HostInventory, read_document
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from recording_slot import Result
+
+_ERROR = "octopus mapped assembly unavailable"
+_CONFIG = "/ear-c32/api-config/api.json"
+_DOCKER = Path("/home/aytony/.local/state/ear-octopus-parallel/bin/docker")
+_SOCKET = Path("/run/user/1000/docker.sock")
+_SMOKE = Path("/home/aytony/.ear-octopus-parallel/fresh/.offline-gpu-smoke.lock")
+_TARGETS = {n: "/ear-c32/" + n for n in ("directory", "registry", "resources", "policy")}
+
+
+def _started_ns(value: str) -> int:
+    # Docker RFC3339Nano, without float/microsecond truncation.
+    match = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.([0-9]{1,9}))?Z", value)
+    _require(match is not None)
+    assert match is not None
+    seconds = int(datetime.fromisoformat(match[1] + "+00:00").timestamp())
+    return seconds * 10**9 + int((match[2] or "0").ljust(9, "0"))
+
+
+def _require(condition: bool) -> None:
+    if not condition:
+        raise ValueError(_ERROR)
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+
+class ApiBind(_Strict):
+    source: Path
+    target: str
+    device: int = Field(ge=0, strict=True)
+    inode: int = Field(gt=0, strict=True)
+    uid: int = Field(ge=0, strict=True)
+    gid: int = Field(ge=0, strict=True)
+    mode: int = Field(ge=0, strict=True)
+    read_only: bool = Field(strict=True)
+
+    @field_validator("source", mode="before")
+    @classmethod
+    def canonical_source(cls, value):
+        launch._path(str(value))
+        return value
+
+    @model_validator(mode="after")
+    def validate_pin(self):
+        launch._path(str(self.source))
+        launch._path(self.target)
+        _require(stat.S_ISDIR(self.mode))
+        _require(self.uid in {1000, 110000} and self.gid == self.uid)
+        _require(self.uid != 110000 or stat.S_IMODE(self.mode) == 0o700)
+        return self
+
+    def directory_bind(self, *, read_only: bool) -> launch.DirectoryBind:
+        return launch.DirectoryBind(
+            str(self.source),
+            self.target,
+            launch.InodePin(self.device, self.inode, self.uid, self.gid, self.mode),
+            read_only,
+        )
+
+
+class BindingConfig(_Strict):
+    version: int = Field(ge=1, le=1, strict=True)
+    api_container_id: str = Field(pattern=r"\A[a-f0-9]{64}\z")
+    api_image_id: str = Field(pattern=r"\Asha256:[a-f0-9]{64}\z")
+    api_executable: str
+    api_argv: tuple[str, ...]
+    api_python: str
+    api_config_sha256: str = Field(pattern=r"\A[a-f0-9]{64}\z")
+    api_binds: tuple[ApiBind, ...] = Field(min_length=5, max_length=32)
+    resource_root: Path
+    smoke_device: int = Field(ge=0, strict=True)
+    smoke_inode: int = Field(gt=0, strict=True)
+
+    @model_validator(mode="after")
+    def selectors(self):
+        for value in (self.api_executable, self.api_python, str(self.resource_root)):
+            launch._path(value)
+        _require(len(set(b.target for b in self.api_binds)) == len(self.api_binds))
+        _require(len(set(str(b.source) for b in self.api_binds)) == len(self.api_binds))
+        _require("serve-multiuser" in self.api_argv and self.api_argv.count("--config") == 1)
+        index = self.api_argv.index("--config")
+        _require(self.api_argv[index + 1 : index + 2] == (_CONFIG,))
+        launch._argv(self.api_argv)
+        return self
+
+
+# Only whitelisted metadata leaves the API; never raw config/env/credentials.
+_API_PROBE = r"""
+import hashlib,json,os,stat,sys
+from pathlib import Path
+from ear_api.models import load_json_object
+from ear_api.multiuser import MultiuserSettings
+from ear_api.private_settings import PrivateSettingsFile
+from ear_api.interaction_paths import _mounts, _require_no_nested_mounts
+config,paths=sys.argv[1],json.loads(sys.argv[2])
+# A live API loads this immutable config at start. Any later replace/write,
+# including a same-content replace, invalidates the proof until API restart.
+before=Path(config).stat()
+assert before.st_ctime_ns <= int(sys.argv[3])
+store=PrivateSettingsFile(Path(config),1048576,"unavailable",trusted_parents=True)
+with store.locked(write=False) as fd: raw=store.read(fd)
+after=Path(config).stat()
+keys=("st_dev","st_ino","st_size","st_mtime_ns","st_ctime_ns")
+assert all(getattr(before,k)==getattr(after,k) for k in keys)
+assert raw is not None
+settings=MultiuserSettings.model_validate(load_json_object(raw, authority=False))
+s=dict(x.split(":",1) for x in Path("/proc/self/status").read_text().splitlines() if ":" in x)
+assert os.getresuid()==(10001,)*3 and os.getresgid()==(10001,)*3 and not os.getgroups()
+assert s["NoNewPrivs"].strip()=="1"
+assert all(int(s[k],16)==0 for k in ("CapEff","CapPrm","CapBnd","CapAmb","CapInh"))
+sockets=("/var/run/docker.sock","/run/docker.sock","/run/user/1000/docker.sock")
+assert not any(os.access(p,os.W_OK) for p in sockets)
+pins={}
+mounts=_mounts()
+for p in paths:
+    _require_no_nested_mounts(Path(p), mounts)
+    i=os.stat(p,follow_symlinks=False)
+    assert stat.S_ISDIR(i.st_mode)
+    pins[p]=[i.st_dev,i.st_ino,i.st_uid,i.st_gid,i.st_mode]
+print(json.dumps({"version":1,"config_sha256":hashlib.sha256(raw).hexdigest(),
+ "mode":settings.mode,"static_accounts":len(settings.accounts),
+ "static_subjects":sorted(
+     b.subject for a in settings.accounts for b in a.bindings if b.role=="user"),
+ "origins":sorted(set(a.public_origin for a in settings.accounts)),
+ "bases":list(settings.approved_model_base_urls),
+ "directory":str(settings.account_directory_file),
+ "registry":str(settings.managed_runtime_directory),
+ "resources":str(settings.managed_runtime_resources_directory),
+ "policy":str(settings.account_module_settings_directory),
+ "storage_socket":str(settings.managed_storage_socket_directory),"pins":pins},
+ separators=(",",":")),flush=True)
+"""
+_INSPECT = """{{json .Id}}
+{{json .Image}}
+{{json .Path}}
+{{json .Args}}
+{{json .State}}
+{{json .Config.User}}
+{{json .HostConfig.ReadonlyRootfs}}
+{{json .HostConfig.CapDrop}}
+{{json .HostConfig.CapAdd}}
+{{json .HostConfig.SecurityOpt}}
+{{json .HostConfig.GroupAdd}}
+{{json .HostConfig.Privileged}}
+{{json .Mounts}}"""
+
+
+@dataclass
+class ApiView:
+    inventory: HostInventory
+    binding: BindingConfig
+    assembly_path: Path
+
+    def __post_init__(self):
+        self._target = None
+        self.static_subjects: frozenset[str] = frozenset()
+        self._initial_assembly = launch.load_assembly(self.assembly_path)
+        self._validate_assembly(self._initial_assembly)
+
+    def _validate_assembly(self, assembly: launch.AssemblyConfig) -> None:
+        _require(assembly.host_script == str(Path(launch.__file__).resolve()))
+        _require(assembly.host_python == sys.executable)
+        inv = self.inventory
+        _require(inv.account_directory_file.name == "accounts.json")
+        _require(inv.public_origin == "http://127.0.0.1:18186")
+        _require(inv.storage_socket_root is not None and inv.api_host_uid == 110000)
+        _require(inv.nats_docker_mode == "octopus-rootless" and inv.materials_policy_file is None)
+        binds = {b.target: b for b in self.binding.api_binds}
+        sources = {
+            "directory": inv.account_directory_file.parent,
+            "registry": inv.managed_runtime_directory,
+            "resources": self.binding.resource_root,
+            "policy": inv.policy_root,
+        }
+        for name, source in sources.items():
+            bound = binds[_TARGETS[name]]
+            _require(bound.source == source and bound.uid == 110000 and not bound.read_only)
+        _require(binds["/ear-c32/api-config"].uid == 110000)
+        _require(binds["/ear-c32/api-config"].read_only)
+        sockets = [b for b in binds.values() if b.source == inv.storage_socket_root]
+        _require(len(sockets) == 1 and sockets[0].uid == 1000)
+        _require(sockets[0].target == "/ear-c32/storage-sockets" and sockets[0].read_only)
+        _require(stat.S_IMODE(sockets[0].mode) == 0o710)
+        host = inv.managed_runtime_resources_directory.parent
+        for b in binds.values():
+            _require(not host.is_relative_to(b.source) and not b.source.is_relative_to(host))
+        directory = assembly.select("directory")
+        _require(directory.entrypoint == "/opt/ear-c32/managed_directory_worker.py")
+        _require(directory.arguments == ("/ear-c32/directory/accounts.json",))
+        _require(directory.binds == (binds["/ear-c32/directory"].directory_bind(read_only=False),))
+        helpers = tuple(binds.values())
+        for op in ("prepare", "verify", "publish"):
+            spec = assembly.select("layout", extra_argv=(op, _CONFIG))
+            _require(spec.entrypoint == "/opt/ear-c32/mapped_lane_layout.py")
+            _require(spec.arguments == (op, _CONFIG))
+            expected = {
+                b.target: b.directory_bind(
+                    read_only=b.target
+                    not in {"/ear-c32/directory", "/ear-c32/registry", "/ear-c32/resources"}
+                )
+                for b in helpers
+            }
+            _require({b.target: b for b in spec.binds} == expected)
+        for op in ("service_prepare", "service_verify"):
+            spec = assembly.select(op)
+            _require(
+                spec.entrypoint == "/opt/ear-c32/octopus_mapped_worker.py" and not spec.arguments
+            )
+            expected = {
+                _TARGETS[n]: binds[_TARGETS[n]].directory_bind(
+                    read_only=n != "resources" or op != "service_prepare"
+                )
+                for n in _TARGETS
+            }
+            _require({b.target: b for b in spec.binds} == expected)
+        # Six fresh selectors remain untouched. Existing selectors use a fixed
+        # read-only worker, not backend provisioning or arbitrary JSON commands.
+        extra = [s for s in assembly.launches if s.extra_argv[:1] == ("existing",)]
+        self.existing_subjects = frozenset(s.subject for s in extra if s.subject is not None)
+        if extra:
+            _require(len(self.existing_subjects) == 2 and len(extra) == 7)
+            catalog = assembly.select("service_verify", extra_argv=("existing", "catalog"))
+            common = {b.target: b for b in catalog.binds}
+            for target in ("/ear-c32/directory", "/ear-c32/policy", "/ear-c32/api-config"):
+                _require(common[target] == binds[target].directory_bind(read_only=True))
+            _require("/ear-c32/existing" in common)
+            for b in common.values():
+                _require(b.read_only and not b.storage_socket and not b.recording_socket)
+                _require(not host.is_relative_to(Path(b.source)))
+                _require(not Path(b.source).is_relative_to(host))
+                if b.target in binds:
+                    _require(b == binds[b.target].directory_bind(read_only=True))
+            expected = {(None, "catalog")} | {
+                (subject, action)
+                for subject in self.existing_subjects
+                for action in ("verify", "recording", "extraction")
+            }
+            _require({(s.subject, s.extra_argv[-1]) for s in extra} == expected)
+            for spec in extra:
+                _require(
+                    spec.operation == "service_verify"
+                    and spec.entrypoint == existing_runtime._ENTRYPOINT
+                )
+                _require(spec.extra_argv == ("existing", spec.extra_argv[-1]))
+                _require(
+                    spec.arguments == existing_runtime.arguments(spec.extra_argv[-1], spec.subject)
+                )
+                _require(spec.binds == catalog.binds)
+        _require(len(assembly.launches) == 6 + len(extra))
+
+    def _docker(self, *args: str):
+        if self._target is None:
+            self._target = local._broker_target("octopus-rootless")
+            _require(self._target.client == _DOCKER and self._target.socket == _SOCKET)
+        return local._docker(*args, target=self._target)
+
+    def _inspect(self) -> dict:
+        result = self._docker(
+            "container", "inspect", "--format", _INSPECT, self.binding.api_container_id
+        )
+        _require(result.returncode == 0 and len(result.stdout) <= 65536)
+        rows = [json.loads(line) for line in result.stdout.splitlines()]
+        names = (
+            "id",
+            "image",
+            "path",
+            "args",
+            "state",
+            "user",
+            "readonly",
+            "drop",
+            "add",
+            "security",
+            "groups",
+            "privileged",
+            "mounts",
+        )
+        _require(len(rows) == len(names))
+        result = dict(zip(names, rows, strict=True))
+        state = result["state"]
+        _require(type(state) is dict)
+        # Health.Log is a rolling log, not process or mount identity.
+        result["state"] = {
+            k: state.get(k) for k in ("Pid", "StartedAt", "Running", "Restarting", "Paused", "Dead")
+        }
+        return result
+
+    def _process(self, pid: int) -> None:
+        _require(type(pid) is int and pid > 1)
+        root = Path("/proc") / str(pid)
+        for name in ("uid_map", "gid_map"):
+            launch.parse_id_map((root / name).read_text(encoding="ascii"))
+        fields = dict(
+            line.split(":", 1) for line in (root / "status").read_text().splitlines() if ":" in line
+        )
+        _require(tuple(map(int, fields["Uid"].split())) == (110000,) * 4)
+        _require(tuple(map(int, fields["Gid"].split())) == (110000,) * 4)
+        _require(not fields["Groups"].split() and fields["NoNewPrivs"].strip() == "1")
+        _require(
+            all(int(fields[k], 16) == 0 for k in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"))
+        )
+
+    def _mounts(self, current: object) -> None:
+        _require(type(current) is list and len(current) == len(self.binding.api_binds))
+        assert isinstance(current, list)
+        actual = {}
+        for item in current:
+            _require(type(item) is dict and item["Type"] == "bind")
+            _require(item["Destination"] not in actual and item["Propagation"] == "rprivate")
+            actual[item["Destination"]] = item
+        for b in self.binding.api_binds:
+            item = actual[b.target]
+            _require(item["Source"] == str(b.source) and item["RW"] is (not b.read_only))
+            with _directory(b.source, metadata_only=True) as fd:
+                i = os.fstat(fd)
+            _require(
+                (i.st_dev, i.st_ino, i.st_uid, i.st_gid, i.st_mode)
+                == (b.device, b.inode, b.uid, b.gid, b.mode)
+            )
+
+    def __call__(self) -> None:
+        try:
+            _require(sys.platform == "linux" and os.geteuid() == os.getegid() == 1000)
+            _require(launch.load_assembly(self.assembly_path) == self._initial_assembly)
+            launch._check_network(self._initial_assembly)
+            with launch._open_chain(self._initial_assembly.rootfs, protected=True) as fd:
+                self._initial_assembly.rootfs_pin.check(os.fstat(fd))
+            before = self._inspect()
+            b = self.binding
+            _require(before["id"] == b.api_container_id and before["image"] == b.api_image_id)
+            _require(before["path"] == b.api_executable and tuple(before["args"]) == b.api_argv)
+            _require(before["state"]["Running"] is True and not before["state"]["Restarting"])
+            _require(not before["state"].get("Paused") and not before["state"].get("Dead"))
+            _require(before["user"] == "10001:10001" and before["readonly"] is True)
+            _require(set(before["drop"] or ()) == {"ALL"} and not before["add"])
+            _require(not before["groups"] and before["privileged"] is False)
+            _require(set(before["security"] or ()) == {"no-new-privileges:true"})
+            self._process(before["state"]["Pid"])
+            self._mounts(before["mounts"])
+            result = self._docker(
+                "exec",
+                "--user",
+                "10001:10001",
+                b.api_container_id,
+                b.api_python,
+                "-I",
+                "-B",
+                "-c",
+                _API_PROBE,
+                _CONFIG,
+                json.dumps([m.target for m in b.api_binds], separators=(",", ":")),
+                str(_started_ns(before["state"]["StartedAt"])),
+            )
+            _require(result.returncode == 0 and len(result.stdout) <= 16384)
+            info = json.loads(result.stdout)
+            _require(
+                set(info)
+                == {
+                    "version",
+                    "config_sha256",
+                    "mode",
+                    "static_accounts",
+                    "static_subjects",
+                    "origins",
+                    "bases",
+                    "directory",
+                    "registry",
+                    "resources",
+                    "policy",
+                    "storage_socket",
+                    "pins",
+                }
+            )
+            _require(info["version"] == 1 and info["config_sha256"] == b.api_config_sha256)
+            _require(info["mode"] == "production" and info["static_accounts"] == 2)
+            subjects = info["static_subjects"]
+            _require(type(subjects) is list and len(subjects) == 2)
+            _require(
+                all(
+                    type(s) is str and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", s)
+                    for s in subjects
+                )
+            )
+            _require(len(set(subjects)) == 2)
+            _require(info["origins"] == [self.inventory.public_origin])
+            _require(info["bases"] == list(self.inventory.approved_model_base_urls))
+            for name, target in _TARGETS.items():
+                _require(info[name] == target + ("/accounts.json" if name == "directory" else ""))
+            socket_mount = next(
+                m for m in b.api_binds if m.source == self.inventory.storage_socket_root
+            )
+            _require(info["storage_socket"] == socket_mount.target)
+            expected = {
+                m.target: [
+                    m.device,
+                    m.inode,
+                    10001 if m.uid == 110000 else 0,
+                    10001 if m.gid == 110000 else 0,
+                    m.mode,
+                ]
+                for m in b.api_binds
+            }
+            _require(info["pins"] == expected)
+            _require(self._inspect() == before)
+            self.static_subjects = frozenset(subjects)
+            if self.existing_subjects:
+                _require(self.existing_subjects == self.static_subjects)
+        except Exception:
+            raise ValueError(_ERROR) from None
+
+
+class SmokeLock:
+    """Never create/rebind/probe the production lock: retain its live inode."""
+
+    def __init__(self, binding: BindingConfig):
+        self.binding = binding
+        self.fd: int | None = None
+        self.unknown = False
+
+    def acquire(self) -> bool:
+        _require(self.fd is None)
+        with _directory(_SMOKE.parent, trusted_parents=True) as parent:
+            fd = os.open(
+                _SMOKE.name, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent
+            )
+            try:
+                i = os.fstat(fd)
+                _require(stat.S_ISREG(i.st_mode) and i.st_nlink == 1)
+                _require((i.st_uid, i.st_gid, stat.S_IMODE(i.st_mode)) == (1000, 1000, 0o600))
+                _require(
+                    (i.st_dev, i.st_ino) == (self.binding.smoke_device, self.binding.smoke_inode)
+                )
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return False
+                current = os.stat(_SMOKE.name, dir_fd=parent, follow_symlinks=False)
+                _require((current.st_dev, current.st_ino) == (i.st_dev, i.st_ino))
+                self.fd = fd
+                fd = -1
+                return True
+            finally:
+                if fd >= 0:
+                    os.close(fd)
+
+    def release(self) -> None:
+        _require(not self.unknown)
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+    def park(self, slot: Path) -> None:
+        _require(self.unknown and self.fd is not None)
+        previous = {}
+        try:
+            for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+                previous[sig] = signal.signal(sig, lambda *_: None)
+            while True:
+                try:
+                    resolved = FairSlot(slot, ()).pending() is None
+                except Exception:
+                    resolved = False
+                if resolved:
+                    self.unknown = False
+                    self.release()
+                    return
+                time.sleep(1)
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+
+
+class OctopusRuntime(Runtime):
+    def __init__(self, *args, smoke: SmokeLock, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.smoke = smoke
+
+    def _mapped_recording(self, active, work, eligible, check_view, stop, **kwargs):
+        if self.smoke.unknown:
+            pending = FairSlot(self.slot_directory, ()).pending()
+            if pending is not None:
+                return Result("slot_held", pending.lane)
+            self.smoke.unknown = False  # Explicit external recovery, never auto-resolve.
+            self.smoke.release()
+        if stop.is_set():
+            return Result("stopped")
+        if not self.smoke.acquire():
+            return Result("busy")
+        deadline = [0.0]
+
+        def bounded_view():
+            deadline[0] = time.monotonic() + 540
+            check_view()
+            _require(time.monotonic() < deadline[0])
+
+        def bound(entry):
+            def probe():
+                if time.monotonic() >= deadline[0]:
+                    return Readiness.UNKNOWN
+                result = entry.recording_probe()
+                return result if time.monotonic() < deadline[0] else Readiness.UNKNOWN
+
+            return replace(entry, recording_probe=probe)
+
+        bounded = {name: bound(entry) for name, entry in work.items()}
+        try:
+            result = super()._mapped_recording(
+                active, bounded, eligible, bounded_view, stop, **kwargs
+            )
+            try:
+                held = FairSlot(self.slot_directory, ()).pending() is not None
+            except Exception:
+                held = True
+            self.smoke.unknown = held or result.status in {"unknown", "commit_unknown"}
+            return result
+        except BaseException:
+            self.smoke.unknown = True
+            raise
+        finally:
+            if not self.smoke.unknown:
+                self.smoke.release()
+
+
+class DrainingDirectoryClient(ManagedDirectoryClient):
+    """Bounded framing; join even a failed helper exchange, never kill PID 1."""
+
+    def _exchange(self, data: bytes) -> bytes:
+        from managed_directory_worker import REPLY_LIMIT, REQUEST_LIMIT
+
+        _require(len(data) <= REQUEST_LIMIT)
+        result = _helper_exchange(self._argv, data)
+        raw = (json.dumps(result, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        _require(len(raw) <= REPLY_LIMIT)
+        return raw
+
+
+class DrainingLayoutClient(MappedLayoutClient):
+    def _exchange(self, operation, data):
+        _require(len(data) <= 1024)
+        result = _helper_exchange((*self.launcher, operation, str(self.api_config)), data)
+        raw = (json.dumps(result, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        _require(len(raw) <= 64)
+        return raw
+
+
+def assemble(
+    inventory: HostInventory, assembly_path: Path, binding: BindingConfig
+) -> MappedRuntime:
+    view = ApiView(inventory, binding, assembly_path)
+    directory = DrainingDirectoryClient(launch.build_argv(assembly_path, "directory"))
+    directory._check_target = view
+
+    def verified(inv, resources, argv, config):
+        _require(
+            inv is inventory and resources == binding.resource_root and config == Path(_CONFIG)
+        )
+        fixed = launch.build_argv(assembly_path, "layout", extra_argv=("verify", _CONFIG))[:-2]
+        _require(argv == fixed)
+        _require(directory._argv == launch.build_argv(assembly_path, "directory"))
+        view()
+        return True
+
+    def unclaimed(subject):
+        view()
+        _require(bool(re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", subject)))
+        reply = _helper_exchange(
+            launch.build_argv(assembly_path, "service_verify"),
+            json.dumps({"version": 1, "op": "unclaimed", "subject": subject}).encode(),
+        )
+        return reply == {"status": "unclaimed"}
+
+    layout = DrainingLayoutClient(
+        inventory,
+        binding.resource_root,
+        launch.build_argv(assembly_path, "layout", extra_argv=("verify", _CONFIG))[:-2],
+        Path(_CONFIG),
+        verified,
+        unclaimed,
+    )
+    backend = OctopusMappedBackend(
+        inventory, assembly_path=assembly_path, attest=view, layout=layout
+    )
+    existing = (
+        existing_runtime.assemble_existing(assembly_path, view) if view.existing_subjects else None
+    )
+    return MappedRuntime(
+        directory,
+        layout,
+        backend,
+        existing=existing,
+        static_subjects=lambda: view.static_subjects,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    for name in ("config", "assembly", "binding", "slot-directory"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--mapped", action="store_true", required=True)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--once", action="store_true")
+    action.add_argument("--serve", action="store_true")
+    args = parser.parse_args(argv)
+    os.umask(0o077)
+    old_logging = logging.root.manager.disable
+    logging.disable(logging.CRITICAL)
+    smoke = None
+    stop = Event()
+    previous = {}
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        previous[sig] = signal.signal(sig, lambda *_: stop.set())
+    try:
+        for path in (args.config, args.assembly, args.binding):
+            launch._protected_bytes(str(path))
+        config = HostConfig.model_validate(read_document(args.config))
+        if not config.enabled:
+            _emit(Report("disabled"))
+            return 0
+        _require(config.inventory is not None)
+        assert config.inventory is not None
+        binding = BindingConfig.model_validate(read_document(args.binding))
+        mapped = assemble(config.inventory, args.assembly, binding)
+        smoke = SmokeLock(binding)
+        for name in tuple(os.environ):
+            if name.startswith("PG"):
+                del os.environ[name]
+        result = OctopusRuntime(config, args.slot_directory, mapped=mapped, smoke=smoke).run(
+            serve=args.serve,
+            stop=stop,
+            report=_emit,
+        )
+        return 0 if result.status in {"disabled", "done", "stopped"} else 1
+    except Exception:
+        _emit(Report("unavailable"))
+        return 1
+    finally:
+        try:
+            if smoke is not None and smoke.unknown:
+                try:
+                    _emit(Report("recording_recovery_required"))
+                finally:
+                    smoke.park(args.slot_directory)
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+            logging.disable(old_logging)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

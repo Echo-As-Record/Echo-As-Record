@@ -50,7 +50,7 @@ def test_rootless_is_explicit_and_not_a_managed_runtime_mode(tmp_path):
     assert default.fingerprint() == hashlib.sha256(old_payload + b"\0placeholder").hexdigest()
     explicit = provision.HostInventory.model_validate({**raw, "nats_docker_mode": "system"})
     assert explicit.fingerprint() == default.fingerprint() != inv.fingerprint()
-    for mode in (True, "octopus-rootless", "unix:///run/docker.sock", "tcp://example.test:2375"):
+    for mode in (True, "octopus-auto", "unix:///run/docker.sock", "tcp://example.test:2375"):
         with pytest.raises(ValueError, match="nats_docker_mode"):
             provision.HostInventory.model_validate({**raw, "nats_docker_mode": mode})
     with pytest.raises(ValueError, match="disposable NATS tests"):
@@ -253,6 +253,7 @@ def test_rootless_broker_never_uses_unverified_container_or_data(tmp_path, monke
     elif failure == "data-permissions":
         root.mkdir(mode=0o700)
         (root / "data").mkdir(mode=0o755)
+        (root / "data").chmod(0o755)  # Preserve this invalid mode even under umask 077.
     elif failure == "lost-data":
         root.mkdir(mode=0o700)
         (root / "data").mkdir(mode=0o700)

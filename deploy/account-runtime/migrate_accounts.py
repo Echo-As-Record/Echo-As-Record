@@ -5,8 +5,9 @@ admin subject(s) explicitly. A dry run validates without writing; --stage also
 creates a fresh, named 0700 directory under an existing private scratch parent.
 The output is host-path-specific and still references the original data and
 settings: do not start it as a rehearsal against live services. This neither
-starts managed runtime nor deploys or rolls back Ear. An optional, explicit
-per-account policy snapshot can seed C31 controls for the two existing lanes.
+starts managed runtime nor deploys Ear. See migration_rollback.py for the
+separate rollback gate, which never switches to static authentication. An
+explicit per-account policy snapshot can seed C31 controls for the existing lanes.
 If staging fails, do not use or rerun into the partial directory.
 """
 
@@ -35,6 +36,8 @@ from ear_api.models import load_json_object
 from ear_api.module_manifests import discover_installed_modules
 from ear_api.multiuser import MultiuserSettings
 from ear_api.private_settings import PrivateSettingsFile
+from ear_contracts.module_policy import policy_enabled
+from existing_accounts import ExistingAccounts
 
 CONFIG = "multiuser.json"
 IDENTITIES = "identities"
@@ -171,6 +174,27 @@ def _read_policy(raw: bytes | None, subjects: set[str]) -> dict[str, tuple[str, 
     return {subject: tuple(sorted(modules)) for subject, modules in enabled.items()}
 
 
+def _require_legacy_admission(old: MultiuserSettings, policy: dict[str, tuple[str, ...]]) -> None:
+    # These apps had no per-account disable switch in the static configuration.
+    # Refuse a snapshot that accidentally hides them or shuts off an active intake/read path.
+    for lane in old.accounts:
+        subject = next(binding.subject for binding in lane.bindings if binding.role == "user")
+        required = {"activity_notes", "sequential_records"}
+        if lane.chat_evidence_read:
+            required.add("librechat")
+        broker = lane.module_center_directory
+        if lane.recording_intake_root is not None and (
+            broker is None or policy_enabled(broker, "recording_upload")
+        ):
+            required.add("recording_upload")
+        if lane.location_upload_storage_token is not None and (
+            broker is None or policy_enabled(broker, "location_upload")
+        ):
+            required.add("location_upload")
+        if not required.issubset(policy[subject]):
+            raise MigrationError("module policy would disable an existing application or intake")
+
+
 def _write_policy(stage_dir: Path, root: int, policy: dict[str, tuple[str, ...]]) -> None:
     os.mkdir(POLICY, 0o700, dir_fd=root)
     path = stage_dir / POLICY
@@ -190,6 +214,8 @@ def _write_policy(stage_dir: Path, root: int, policy: dict[str, tuple[str, ...]]
         os.fsync(fd)
     catalog = discover_installed_modules()
     for subject, modules in policy.items():
+        if any(module not in catalog or catalog[module].external for module in modules):
+            raise MigrationError("policy requires a missing built-in module")
         snapshot = AccountModuleControls(path, subject, catalog).snapshot()
         if {module for module in STOCK_MODULES if snapshot.enabled(module)} != set(modules):
             raise MigrationError("staged module policy differs from reviewed snapshot")
@@ -258,9 +284,15 @@ def migrate(
     admin_subjects: Sequence[str],
     stage: bool = False,
     policy_source: Path | None = None,
+    existing_bindings_source: Path | None = None,
 ) -> None:
     """Validate a protected static snapshot; optionally write a private candidate."""
-    for path in (source, stage_dir, *((policy_source,) if policy_source is not None else ())):
+    for path in (
+        source,
+        stage_dir,
+        *((policy_source,) if policy_source is not None else ()),
+        *((existing_bindings_source,) if existing_bindings_source is not None else ()),
+    ):
         if not path.name or path.resolve() != path:
             raise MigrationError("use absolute canonical paths, not aliases")
         require_private_settings_root(path.parent)
@@ -276,11 +308,44 @@ def migrate(
         humans, identity, used = _prepare(
             old, source, stage_dir, admin_subjects, parent, policy_source
         )
+        existing = None
+        proof = None
+        if existing_bindings_source is not None:
+            existing = ExistingAccounts(existing_bindings_source, old.accounts)
+            proof = existing.load()
+            # Scratch staging may not live inside any retained resource, even
+            # those (worker state/journal/config) absent from the old API schema.
+            for binding in proof.values():
+                for pin in binding.resources.values():
+                    path = Path(pin.path)
+                    require_disjoint_settings(
+                        (),
+                        None,
+                        (stage_dir, path) if pin.kind == "directory" else (stage_dir,),
+                        (path,) if pin.kind == "file" else (),
+                    )
+            require_disjoint_settings((), None, (stage_dir,), (existing_bindings_source,))
+            # Ready means a verified initialized binding, not live service health.
+            # Without proof keep the identity uninitialized; HTTP may not invent ready.
+            identity = identity.model_copy(
+                update={
+                    "accounts": [
+                        row.model_copy(update={"initialization": "ready"})
+                        for row in identity.accounts
+                    ]
+                }
+            )
         policy = None
+        policy_proof: tuple[PrivateSettingsFile, int, bytes] | None = None
         if policy_source is not None:
             policy_file = _protected(policy_source)
             policy_root = stack.enter_context(policy_file.locked(write=False))
-            policy = _read_policy(policy_file.read(policy_root), set(humans))
+            policy_raw = policy_file.read(policy_root)
+            if policy_raw is None:
+                raise MigrationError("protected policy snapshot is required")
+            policy = _read_policy(policy_raw, set(humans))
+            _require_legacy_admission(old, policy)
+            policy_proof = policy_file, policy_root, policy_raw
         identities = stage_dir / IDENTITIES
         directory_file = identities / ACCOUNTS
         encoded = _candidate(
@@ -311,6 +376,14 @@ def migrate(
             for row in identity.accounts:
                 if store.authenticate(humans[row.subject]) != row.public():
                     raise MigrationError("staged login does not match its intended identity")
+            if policy_proof is not None:
+                checked_file, checked_root, checked_raw = policy_proof
+                if checked_file.read(checked_root) != checked_raw:
+                    raise MigrationError("module policy snapshot changed during staging")
+                assert policy is not None
+                _require_legacy_admission(old, policy)
+            if existing is not None and existing.load() != proof:
+                raise MigrationError("existing bindings changed during staging")
             if input_file.read(source_root) != raw:
                 raise MigrationError("source settings changed during staging")
             _new_file(root, CONFIG, encoded)
@@ -330,6 +403,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--admin-subject", action="append", required=True, help="repeat if needed")
     parser.add_argument("--module-policy", type=Path, help="explicit protected policy snapshot")
     parser.add_argument(
+        "--existing-bindings", type=Path, help="verified protected existing resources"
+    )
+    parser.add_argument(
         "--stage", action="store_true", help="write the candidate (default: dry run)"
     )
     args = parser.parse_args(argv)
@@ -340,6 +416,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             admin_subjects=args.admin_subject,
             stage=args.stage,
             policy_source=args.module_policy,
+            existing_bindings_source=args.existing_bindings,
         )
     except MigrationError as exc:
         print(str(exc), file=sys.stderr)

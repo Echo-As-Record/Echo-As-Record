@@ -8,6 +8,11 @@ sibling slot directory and initialize it exactly once with managed_dispatch.py
 owner lock and lane resources together. Do not run the standalone provisioner,
 dispatcher or stock workers on the same inventory while this service owns it.
 
+The split-UID mode is separate: a reviewed local wrapper calls main(...,
+mapped=MappedRuntime(...)) with --mapped. The flag alone cannot start it.
+Use a dedicated private host parent for the control root and its preinitialized
+FairSlot sibling; the owner lock/binding live in that parent, outside API mounts.
+
 For a user systemd service use the absolute Python/script/config/slot paths,
 UMask=0077, Restart=on-failure, KillMode=process and TimeoutStopSec=infinity.
 Signal the supervisor PID, never kill the service group to stop in-flight work.
@@ -32,22 +37,35 @@ from itertools import islice
 from pathlib import Path
 from threading import Event
 from time import monotonic
+from typing import Protocol
 
+import mapped_recording
 import recording_slot
 from ear_api.account_directory import AccountDirectory
-from ear_api.interaction_paths import _directory, require_private_settings_root
+from ear_api.dynamic_accounts import endpoint
+from ear_api.interaction_paths import (
+    _directory,
+    require_disjoint_settings,
+    require_private_settings_root,
+)
 from ear_extraction.orchestration import CONSUMER
-from fair_slot import SlotBusy
+from existing_accounts import ExistingBinding
+from fair_slot import Binding, FairSlot, Readiness, ReadinessUnknown, SlotBusy, SlotHeld, Snapshot
+from managed_directory_client import ManagedDirectoryClient
 from managed_dispatch import _RECORDING_OK, _document, _slot, _token, mvp_worker
 from provision_accounts import (
     HostConfig,
     HostInventory,
     Lane,
+    LaneBackend,
+    MappedLayoutBackend,
     Plan,
     Stopped,
     UnknownOutcome,
     VerifiedLane,
     _dto,
+    _mapped_fingerprint,
+    _require_control_lane,
     reconcile_once,
     write_document,
 )
@@ -63,18 +81,22 @@ _REVERIFY = 120.0
 
 
 class OwnerBusy(RuntimeError):
-    """Another host service owns this account directory; do not touch the slot."""
+    """Another host service owns this inventory; do not touch the slot."""
 
 
-@contextmanager
-def _owner(inventory: HostInventory) -> Iterator[None]:
+def _owner(inventory: HostInventory):
     # Scope ownership to the account directory, not to a caller's choice of
     # slot path. This is independent of the resources flock in reconcile_once
     # and of the slot.lock acquired by recording dispatch and recovery tooling.
     account_file = inventory.account_directory_file
     if account_file.name in {_LOCK, _BINDING}:
         raise ValueError("reserved runtime ownership path")
-    with _directory(account_file.parent, trusted_parents=True) as parent:
+    return _owner_lock(account_file.parent)
+
+
+@contextmanager
+def _owner_lock(root: Path) -> Iterator[None]:
+    with _directory(root, trusted_parents=True) as parent:
         info = os.fstat(parent)
         if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
             raise ValueError("owner lock requires a private directory")
@@ -113,6 +135,7 @@ class Report:
     recording: str | None = None
     recording_lane: str | None = None
     extraction: dict[str, str] = field(default_factory=dict)
+    modules: dict[str, dict[str, dict[str, str]]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, repr=False)
@@ -198,9 +221,15 @@ def _work(inventory: HostInventory, lane: Lane) -> _Work:
 class _Pending:
     """Bound repeated provision faults without repeating an unknown operation."""
 
-    def __init__(self, directory: AccountDirectory, deferred: dict[str, tuple[str, float]]):
+    def __init__(
+        self,
+        directory: AccountDirectory | ManagedDirectoryClient,
+        deferred: dict[str, tuple[str, float]],
+        excluded: frozenset[str] = frozenset(),
+    ):
         self.directory = directory
         self.deferred = deferred
+        self.excluded = excluded
 
     def pending_initializations(self) -> tuple[str, ...]:
         # Reconcile uses a fresh snapshot under its own resources lock.
@@ -208,22 +237,202 @@ class _Pending:
         return tuple(
             subject
             for subject in self.directory.pending_initializations()
-            if subject not in self.deferred or self.deferred[subject][1] <= now
+            if subject not in self.excluded
+            and (subject not in self.deferred or self.deferred[subject][1] <= now)
         )
 
     def runtime_status(self, subject: str) -> tuple[str, str]:
         return self.directory.runtime_status(subject)
 
     def finish_initialization(self, subject: str, *, ready: bool) -> bool:
+        if ready and isinstance(self.directory, ManagedDirectoryClient):
+            raise ValueError("only mapped publication may commit ready")
         return self.directory.finish_initialization(subject, ready=ready)
+
+
+@dataclass(frozen=True, repr=False)
+class MappedWork:
+    """Exact verified launch binding for one host plan; never from API input.
+
+    recording_probe is bounded/read-only: check live bind, policy and worker
+    readiness, returning UNKNOWN if uncertain. extraction_tick is synchronous
+    and must enforce admission in the authoritative view; permit is only a
+    host veto, not a grant. Neither callback may detach work.
+    """
+
+    recording_argv: tuple[str, ...]
+    recording_probe: Callable[[], Readiness]
+    extraction_tick: Callable[[Event, Callable[[], bool]], bool]
+    modules: dict[str, dict[str, str]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.recording_argv) is not tuple
+            or not self.recording_argv
+            or any(type(arg) is not str or not arg or "\0" in arg for arg in self.recording_argv)
+            or Path(self.recording_argv[0]).anchor != "/"
+            or not callable(self.recording_probe)
+            or not callable(self.extraction_tick)
+        ):
+            raise ValueError("invalid mapped lane launch binding")
+
+
+class ExistingAccountSource(Protocol):
+    @property
+    def subjects(self) -> frozenset[str]: ...
+
+    def load(self) -> dict[str, ExistingBinding]: ...
+
+
+@dataclass(frozen=True, repr=False)
+class ExistingRuntime:
+    """Trusted local binding plus live verifier; no commands come from JSON.
+
+    Effectful work must attest retained Storage/Publisher, Gateway journal/live
+    owner and exclusion of legacy triggers. Read-only empty-spool/disabled work
+    can instead prove no effects under the original locks; it is NOT a live
+    service attestation. Both use authoritative policy/lifecycle checks. A file
+    pin alone never suffices to grant effectful recording or extraction.
+    """
+
+    accounts: ExistingAccountSource
+    verify_ready: Callable[[ExistingBinding, Callable[[], None]], MappedWork]
+
+    def resolve(self, binding: ExistingBinding, check: Callable[[], None]) -> MappedWork:
+        def verify() -> None:
+            check()
+            if self.accounts.load()[binding.subject] != binding:
+                raise UnknownOutcome("existing binding changed")
+            check()
+
+        verify()
+        work = self.verify_ready(binding, check)
+        verify()
+        if not isinstance(work, MappedWork):
+            raise UnknownOutcome("existing live binding unavailable")
+
+        def probe() -> Readiness:
+            try:
+                verify()
+                result = work.recording_probe()
+                verify()
+                return result
+            except Exception:
+                return Readiness.UNKNOWN
+
+        def tick(stop: Event, permit: Callable[[], bool]) -> bool:
+            def guarded() -> bool:
+                try:
+                    verify()
+                    return not stop.is_set() and permit() is True
+                except Exception:
+                    return False
+
+            return work.extraction_tick(stop, guarded) if guarded() else False
+
+        return MappedWork(work.recording_argv, probe, tick, work.modules)
+
+
+class MappedRuntimeBackend(LaneBackend, Protocol):
+    def check_launches(
+        self,
+        inventory: HostInventory,
+        directory: ManagedDirectoryClient,
+        layout: MappedLayoutBackend,
+    ) -> bool:
+        """Attest the exact live lifecycle/layout view and reviewed service/worker launch paths.
+
+        Check host UID/GID maps, bind identity and posture, pinned executables,
+        and available isolation/transport. No side effects or browser control.
+        """
+        ...
+
+    def verify_ready(self, lane: Lane, check: Callable[[], None]) -> MappedWork:
+        """Verify the exact publication, split services, role identities and worker bindings.
+
+        Do not provision/arm again. Reject conflicting bindings. Call check before
+        doing work and before returning the bound launchers.
+        """
+        ...
+
+
+@dataclass(frozen=True, repr=False)
+class MappedRuntime:
+    directory: ManagedDirectoryClient
+    layout: MappedLayoutBackend
+    backend: MappedRuntimeBackend
+    existing: ExistingRuntime | None = None
+    static_subjects: Callable[[], frozenset[str]] | None = None
+
+    def reserved_subjects(self) -> frozenset[str]:
+        subjects = (
+            self.static_subjects()
+            if self.static_subjects is not None
+            else (self.existing.accounts.subjects if self.existing is not None else frozenset())
+        )
+        if (
+            type(subjects) is not frozenset
+            or any(type(s) is not str or not _SUBJECT.fullmatch(s) for s in subjects)
+            or (self.static_subjects is not None and len(subjects) != 2)
+        ):
+            raise ValueError("static account view unavailable")
+        if self.existing is not None and subjects != self.existing.accounts.subjects:
+            raise ValueError("existing accounts differ from static API view")
+        return subjects
+
+    def check_launches(self, inventory: HostInventory) -> None:
+        try:
+            if (
+                isinstance(self.directory, ManagedDirectoryClient)
+                and callable(self.backend)
+                and callable(self.backend.verify_ready)
+                and self.backend.check_launches(inventory, self.directory, self.layout) is True
+            ):
+                self.layout.check_view(inventory)
+                self.reserved_subjects()
+                return
+        except Exception:
+            pass  # Do not expose configuration or command output.
+        raise ValueError("mapped runtime launch paths not verified")
+
+
+def _mapped_owner_root(inventory: HostInventory, resource_root: Path, slot: Path) -> Path:
+    control = inventory.managed_runtime_resources_directory
+    inventory.check_paths(mapped_resource_root=resource_root)
+    parent = control.parent
+    require_private_settings_root(parent)
+    if slot.parent != parent or slot == control:
+        raise ValueError("mapped recording slot must be a sibling of the host control root")
+    require_disjoint_settings(
+        (),
+        None,
+        (
+            parent,
+            inventory.account_directory_file.parent,
+            inventory.managed_runtime_directory,
+            inventory.policy_root,
+            resource_root,
+            *((inventory.storage_socket_root,) if inventory.storage_socket_root else ()),
+        ),
+        (),
+    )
+    return parent
 
 
 class Runtime:
     """Serial host service; its public run() holds the owner lock through drain."""
 
     def __init__(
-        self, config: HostConfig, slot_directory: Path, *, backend: LocalLaneBackend | None = None
+        self,
+        config: HostConfig,
+        slot_directory: Path,
+        *,
+        backend: LocalLaneBackend | None = None,
+        mapped: MappedRuntime | None = None,
     ):
+        if mapped is not None and backend is not None:
+            raise ValueError("mapped runtime cannot use the legacy backend")
+        self.mapped = mapped
         self.config = config
         self.slot_directory = slot_directory
         self.backend = backend
@@ -244,26 +453,52 @@ class Runtime:
             self._verified.clear()
             self._retry.clear()
             self._pending.clear()
-            inventory.check_paths()
-            with _owner(inventory):
-                slot = _slot(inventory, self.slot_directory)
+            mapped = self.mapped
+            if mapped is None:
+                inventory.check_paths()
+                owner_root = inventory.account_directory_file.parent
+                owner = _owner(inventory)
+            else:
+                if inventory.materials_policy_file is not None:
+                    raise ValueError("mapped materials bindings are not supported")
+                owner_root = _mapped_owner_root(
+                    inventory, mapped.layout.resource_root, self.slot_directory
+                )
+                owner = _owner_lock(owner_root)
+            with owner:
+                if mapped is None:
+                    slot = _slot(inventory, self.slot_directory)
+                    fingerprint = inventory.fingerprint()
+                else:
+                    mapped.check_launches(inventory)
+                    require_private_settings_root(self.slot_directory)
+                    slot = FairSlot(self.slot_directory, ())
+                    fingerprint = _mapped_fingerprint(inventory, mapped.layout.resource_root)
                 slot.pending()  # Never auto-initialize/reset a missing or damaged slot.
                 info = self.slot_directory.stat()
                 write_document(
-                    inventory.account_directory_file.parent / _BINDING,
+                    owner_root / _BINDING,
                     {
                         "version": 1,
                         "slot_directory": str(self.slot_directory),
                         "device": info.st_dev,
                         "inode": info.st_ino,
-                        "inventory": inventory.fingerprint(),
+                        "inventory": fingerprint,
                     },
                 )
-                directory = AccountDirectory(inventory.account_directory_file)
-                backend = self.backend if self.backend is not None else LocalLaneBackend(inventory)
+                directory = backend = None
+                if mapped is None:
+                    directory = AccountDirectory(inventory.account_directory_file)
+                    backend = (
+                        self.backend if self.backend is not None else LocalLaneBackend(inventory)
+                    )
                 previous = result = None
                 while not stop.is_set():
-                    result = self._pass(inventory, directory, backend, stop)
+                    if mapped is None:
+                        assert directory is not None and backend is not None
+                        result = self._pass(inventory, directory, backend, stop)
+                    else:
+                        result = self._mapped_pass(inventory, mapped, fingerprint, stop)
                     if result != previous:
                         report(result)
                         previous = result
@@ -276,12 +511,19 @@ class Runtime:
         report(result)
         return result
 
-    def _pass(self, inventory, directory, backend, stop: Event) -> Report:
+    def _reconcile(
+        self, inventory, directory, backend, stop: Event, *, layout=None, check_view=None
+    ):
         provision = reconcile_once(
             self.config,
-            _Pending(directory, self._pending),
+            _Pending(
+                directory,
+                self._pending,
+                self.mapped.reserved_subjects() if self.mapped is not None else frozenset(),
+            ),
             backend,
             stopping=stop.is_set,
+            layout=layout,
         )
         for subject, result in provision.items():
             self._pending.pop(subject, None)
@@ -289,12 +531,31 @@ class Runtime:
                 try:
                     # Report a blocked request rather than silently spinning.
                     # CAS never overwrites a ready or inactive account.
+                    if check_view is not None:
+                        if stop.is_set():
+                            raise Stopped
+                        check_view()
+                        if directory.runtime_status(subject) != ("active", "pending"):
+                            continue
+                        # The mapped writer may still be completing a publication.
+                        # Do not race it with a host-side failure CAS.
+                        path = inventory.managed_runtime_resources_directory / subject
+                        require_private_settings_root(path)
+                        try:
+                            (path / "publication-attempt.json").lstat()
+                        except FileNotFoundError:
+                            pass
+                        else:
+                            raise UnknownOutcome("mapped publication in doubt")
                     directory.finish_initialization(subject, ready=False)
                 except Exception:
                     self._pending[subject] = (result, float("inf"))
             elif result == "retry":
                 self._pending[subject] = (result, monotonic() + _RETRY)
-        provisioning = {**{s: r for s, (r, _) in self._pending.items()}, **provision}
+        return provision, {**{s: r for s, (r, _) in self._pending.items()}, **provision}
+
+    def _pass(self, inventory, directory, backend, stop: Event) -> Report:
+        provision, provisioning = self._reconcile(inventory, directory, backend, stop)
         if stop.is_set():
             return Report("stopped", provisioning)
         # One credential-free lifecycle snapshot, including ready subjects with
@@ -302,12 +563,7 @@ class Runtime:
         # while probing any filesystem, database, broker or worker.
         with directory._file.locked(write=False) as fd:
             accounts = directory._read(fd).accounts
-        active = {a.subject for a in accounts if (a.state, a.initialization) == _READY}
-        pending = {
-            a.subject for a in accounts if (a.state, a.initialization) == ("active", "pending")
-        }
-        self._pending = {s: val for s, val in self._pending.items() if s in pending}
-        provisioning = {s: val for s, val in provisioning.items() if s in provision or s in pending}
+        active, provisioning = self._lifecycle(accounts, provision, provisioning)
         root = inventory.managed_runtime_resources_directory
         roots = list(islice(root.iterdir(), inventory.max_lanes + 1))
         if len(roots) > inventory.max_lanes:
@@ -383,6 +639,18 @@ class Runtime:
         for subject, result in extraction.items():
             if result == "unavailable":
                 self._verified.pop(subject, None)
+        return self._report(provisioning, kinds, recording, extraction, stop)
+
+    def _lifecycle(self, accounts, provision, provisioning):
+        active = {a.subject for a in accounts if (a.state, a.initialization) == _READY}
+        pending = {
+            a.subject for a in accounts if (a.state, a.initialization) == ("active", "pending")
+        }
+        self._pending = {s: val for s, val in self._pending.items() if s in pending}
+        return active, {s: val for s, val in provisioning.items() if s in provision or s in pending}
+
+    @staticmethod
+    def _report(provisioning, kinds, recording, extraction, stop: Event) -> Report:
         status = "done"
         if stop.is_set():
             status = "stopped"
@@ -395,6 +663,254 @@ class Runtime:
             status = "degraded"
         # Do not put the recording slot's resolution token in the service log.
         return Report(status, provisioning, kinds, recording.status, recording.lane, extraction)
+
+    def _mapped_pass(
+        self, inventory: HostInventory, mapped: MappedRuntime, fingerprint: str, stop: Event
+    ) -> Report:
+        def check_view() -> None:
+            mapped.check_launches(inventory)
+            if _mapped_fingerprint(inventory, mapped.layout.resource_root) != fingerprint:
+                raise ValueError("mapped runtime roots changed")
+
+        check_view()
+        directory = mapped.directory
+        provision, provisioning = self._reconcile(
+            inventory, directory, mapped.backend, stop, layout=mapped.layout, check_view=check_view
+        )
+        if stop.is_set():
+            return Report("stopped", provisioning)
+        check_view()
+        snapshot = directory.snapshot()
+        active, provisioning = self._lifecycle(snapshot, provision, provisioning)
+        existing = mapped.existing
+        existing_subjects = mapped.reserved_subjects()
+        # Unproven existing households remain visible blockers, never fresh requests.
+        active.update(
+            row.subject
+            for row in snapshot
+            if row.state == "active" and row.subject in existing_subjects
+        )
+        active.update(existing_subjects - {row.subject for row in snapshot})
+        root = inventory.managed_runtime_resources_directory
+        if len(list(islice(root.iterdir(), inventory.max_lanes + 1))) > inventory.max_lanes:
+            raise ValueError("managed lane capacity exceeded")
+
+        def eligible(subject: str) -> bool:
+            return not stop.is_set() and directory.runtime_status(subject) == _READY
+
+        def keys(plan: Plan):
+            return (
+                endpoint(plan.storage_url),
+                endpoint(plan.gateway_url),
+                ("localhost", plan.nats_port),
+                plan.claim,
+                plan.storage_port,
+                plan.gateway_port,
+                plan.nats_port,
+                plan.binding_token,
+                plan.pg_password,
+                plan.nats_token,
+            )
+
+        lanes: dict[str, Lane] = {}
+        kinds: dict[str, str] = {}
+        counts: Counter[object] = Counter(
+            [
+                int(inventory.public_origin.rsplit(":", 1)[1]),
+                endpoint(inventory.public_origin),
+            ]
+        )
+        retained: dict[str, ExistingBinding] = {}
+        if existing is not None:
+            try:
+                retained = existing.accounts.load()
+            except Exception:
+                retained = {}  # Missing evidence stays UNKNOWN; never fall back to Plan.
+        for binding in retained.values():
+            counts.update(binding.endpoints)  # Also reserve disabled households' endpoints.
+        for subject in sorted(active):
+            if subject in existing_subjects:
+                kinds[subject] = "unverified"
+                continue
+            try:
+                path = root / subject  # ManagedDirectoryClient validates every subject.
+                require_private_settings_root(path)
+                plan = Plan.model_validate(_document(path / "plan.json"))
+                if plan.subject != subject or plan.fingerprint != fingerprint:
+                    raise UnknownOutcome("mapped lane plan mismatch")
+                lane = Lane(plan, path)
+                _require_control_lane(lane)
+                counts.update(keys(plan))
+                lanes[subject] = lane
+            except Exception:
+                kinds[subject] = "unverified"
+        work: dict[str, MappedWork] = {}
+        for subject, lane in lanes.items():
+            if any(counts[key] != 1 for key in keys(lane.plan)):
+                kinds[subject] = "conflict"
+                continue
+
+            def check(subject: str = subject) -> None:
+                if not eligible(subject):
+                    raise Stopped
+
+            try:
+                check()
+                mapped.layout.verify(lane.plan)
+                check()
+                launch = mapped.backend.verify_ready(lane, check)
+                check()
+                if not isinstance(launch, MappedWork):
+                    raise ValueError("missing mapped lane launch binding")
+            except Stopped:
+                kinds[subject] = "stopped"
+            except Exception:
+                kinds[subject] = "unverified"
+            else:
+                kinds[subject] = "verified"
+                work[subject] = launch
+
+        if existing is not None:
+            for subject in sorted(active & existing_subjects):
+                binding = retained.get(subject)
+                if binding is None:
+                    continue
+                if any(counts[listener] != 1 for listener in binding.endpoints):
+                    kinds[subject] = "conflict"
+                    continue
+
+                def check(subject: str = subject) -> None:
+                    check_view()
+                    if not eligible(subject):
+                        raise Stopped
+                    # Existing is not allowed to acquire a fresh plan or descriptor.
+                    for path in (
+                        root / subject,
+                        inventory.managed_runtime_directory / (subject + ".json"),
+                    ):
+                        try:
+                            path.lstat()
+                        except FileNotFoundError:
+                            continue
+                        raise UnknownOutcome("ambiguous existing/fresh binding")
+
+                try:
+                    work[subject] = existing.resolve(binding, check)
+                except Stopped:
+                    kinds[subject] = "stopped"
+                except Exception:
+                    kinds[subject] = "unverified"
+                else:
+                    kinds[subject] = "verified"
+
+        recording = self._mapped_recording(
+            active,
+            work,
+            eligible,
+            check_view,
+            stop,
+            is_active=lambda subject: directory.runtime_status(subject)[0] == "active",
+        )
+        extraction = {}
+        for subject, entry in work.items():
+            if stop.is_set():
+                break
+            try:
+                check_view()
+                if not eligible(subject):
+                    extraction[subject] = "not_admitted"
+                    continue
+
+                def permit(subject: str = subject) -> bool:
+                    try:
+                        check_view()
+                        return eligible(subject)
+                    except Exception:
+                        return False
+
+                ticked = entry.extraction_tick(stop, permit)
+                if type(ticked) is not bool:
+                    raise ValueError("invalid mapped extraction result")
+                extraction[subject] = "tick" if ticked else "not_admitted"
+            except Exception:
+                extraction[subject] = "unavailable"
+        result = self._report(provisioning, kinds, recording, extraction, stop)
+        return Report(
+            result.status,
+            result.provisioning,
+            result.prerequisites,
+            result.recording,
+            result.recording_lane,
+            result.extraction,
+            {subject: entry.modules for subject, entry in work.items() if entry.modules},
+        )
+
+    def _mapped_recording(
+        self,
+        active: set[str],
+        work: dict[str, MappedWork],
+        eligible: Callable[[str], bool],
+        check_view: Callable[[], None],
+        stop: Event,
+        *,
+        is_active: Callable[[str], bool] | None = None,
+    ) -> recording_slot.Result:
+        def probe(subject: str) -> Snapshot:
+            if not eligible(subject):
+                return Snapshot(
+                    Readiness.UNKNOWN
+                    if is_active is not None and is_active(subject)
+                    else Readiness.DISABLED
+                )
+            entry = work.get(subject)
+            return Snapshot(Readiness.UNKNOWN if entry is None else entry.recording_probe())
+
+        def launch(subject: str) -> str:
+            def permit() -> bool:
+                try:
+                    check_view()
+                    for sibling in sorted(active - {subject}):
+                        if probe(sibling).readiness is Readiness.UNKNOWN:
+                            return False
+                    return (
+                        probe(subject).readiness is Readiness.READY
+                        and eligible(subject)
+                        and not stop.is_set()
+                    )
+                except Exception:
+                    return False
+
+            return mapped_recording.call_lane(work[subject].recording_argv, permit=permit)
+
+        def bind(subject: str) -> Binding:
+            return Binding(subject, lambda: probe(subject), lambda _: launch(subject))
+
+        if stop.is_set():
+            return recording_slot.Result("stopped")
+        try:
+            check_view()
+            slot = FairSlot(self.slot_directory, map(bind, active))
+            with slot.acquire(freeze_on_unknown=True) as lease:
+                if stop.is_set():
+                    return recording_slot.Result("stopped")
+                if lease is None:
+                    return recording_slot.Result("no_enabled_lane")
+                try:
+                    returned = lease.run()
+                    status = returned if isinstance(returned, str) else "unknown"
+                except Exception:
+                    status = "unknown"
+                if status in {"unknown", "commit_unknown"}:
+                    lease.hold()
+                return recording_slot.Result(status, lease.claim.lane)
+        except SlotBusy:
+            return recording_slot.Result("slot_busy")
+        except SlotHeld as held:
+            return recording_slot.Result("slot_held", held.claim.lane)
+        except ReadinessUnknown as failed:
+            return recording_slot.Result("refresh_unavailable", failed.lane)
+        except Exception:
+            return recording_slot.Result("unavailable")
 
     def _dispatch(self, inventory, directory, ready, stop: Event):
         def bound(subject, projection, native):
@@ -445,10 +961,11 @@ def _emit(report: Report) -> None:
     print(json.dumps(asdict(report), sort_keys=True), flush=True)
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, mapped: MappedRuntime | None = None) -> int:
     parser = mvp_worker.Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--slot-directory", type=Path, required=True)
+    parser.add_argument("--mapped", action="store_true", help="require a trusted local assembly")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--once", action="store_true")
     action.add_argument("--serve", action="store_true")
@@ -457,6 +974,8 @@ def main(argv: list[str] | None = None) -> int:
     previous = logging.root.manager.disable
     logging.disable(logging.CRITICAL)
     try:
+        if args.mapped != (mapped is not None):
+            raise ValueError("mapped mode requires explicit opt-in and a trusted assembly")
         stop = Event()
         with mvp_worker.stopping(stop):
             config = HostConfig.model_validate(_document(args.config))
@@ -465,7 +984,7 @@ def main(argv: list[str] | None = None) -> int:
                 for name in tuple(os.environ):
                     if name.startswith("PG"):
                         del os.environ[name]
-            result = Runtime(config, args.slot_directory).run(
+            result = Runtime(config, args.slot_directory, mapped=mapped).run(
                 serve=args.serve, stop=stop, report=_emit
             )
     except (OwnerBusy, SlotBusy):

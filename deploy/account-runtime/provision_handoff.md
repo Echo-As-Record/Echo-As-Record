@@ -50,9 +50,11 @@ Use an installed Ear Python environment on Linux and an **owner-only 0600** JSON
 - `recording.json` is the stock `ear-native-worker` configuration; `extraction.json` is the stock `tools/mvp_worker.py` configuration. The backend checks recording publish identity, Storage readiness, gateway access, and registers the exact stock extraction consumer without fetching. The provisioner starts Storage, Gateway and Outbox Relay; the separate host service dispatches the native slot and bounded extraction ticks. A managed lane gets its own no-action notes rule and a manual-only recording profile without fixed windows. No worker overrides can come from the initialization endpoint. The supplied launcher is an operator assertion of offline isolation; this provisioner validates its config but does not run it or enforce an OS sandbox.
 - `reconcile_once(config, directory, backend)` is importable from this directory. `LocalLaneBackend(inventory, services=...)` can take a **trusted** `Callable[[Lane], None]` that starts the stock services instead of using systemd (e.g. a test-owned subprocess), using `provision_lane.py <lane-root>`. The same backend still performs real PostgreSQL/JetStream work and validates HTTP and consumer readiness. `LaneBackend` is a trusted code interface, not a serialized plugin or shell option.
 
-## Rootless JetStream 隔离实验
+## Octopus 的 Rootless JetStream
 
-`nats_docker_mode` 未设置时沿用固定系统 Docker，不读取客户端环境里的 socket 或 context。`rootless-nats-test` 只供隔离的 NATS 测试夹具使用，正常宿主预置和调度会拒绝此配置。实验需要独立测试 daemon 和专用本地 socket，不能指向正式 daemon。它不解决宿主与正式 API 容器之间的私有目录归属和 Storage 连通性。
+`nats_docker_mode` 未设置时沿用固定系统 Docker。`octopus-rootless` 是显式宿主选项：只使用 Octopus 的指定本机 Rootless 客户端和套接字，不读取 Docker 环境覆盖。每户 NATS 使用各自核验的 Docker 网络和专用身份，只在宿主回环发布。两个独立合成 broker 已在目标 daemon 验证消息互不串用及重启后的持久性。`rootless-nats-test` 仍只供使用专用 daemon 的隔离测试，不能用于常规管理运行。
+
+这里只验证了 JetStream 的部署边界。即使启用 `octopus-rootless`，正式 API 与宿主仍须把账号目录、策略、动态绑定、录音暂存、模型配置和 Storage 监听按职责分开，并在实际拓扑跑通一次新账号初始化、停用与恢复。单独启用 NATS 选项不构成正式发布。
 
 ## 既有账号迁移预检
 

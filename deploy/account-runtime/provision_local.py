@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import pwd
 import re
 import stat
 import subprocess
@@ -18,7 +19,8 @@ import httpx
 import psycopg
 from ear_adapter.native_worker_cli import _settings
 from ear_adapter.recording_intake import RecordingIntake
-from ear_api.interaction_paths import require_private_settings_root
+from ear_api.interaction_paths import _directory, require_private_settings_root
+from ear_api.upstream import GatewayError
 from ear_contracts import SemanticRecord, is_id, new_id
 from ear_extraction.domain import Rule
 from ear_extraction.orchestration import CONSUMER
@@ -47,6 +49,7 @@ from provision_accounts import (
     write_document,
     write_fixed,
 )
+from provision_lane_socket import SocketSpec, require_socket_root
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
@@ -329,78 +332,171 @@ class _DockerTarget:
     mode: NatsDockerMode
     socket: Path
     broker_user: str
-    socket_identity: tuple[int, int] | None = None
+    socket_identity: tuple[int, ...] | None = None
+    client: Path | None = None
+    client_identity: tuple[int, ...] | None = None
 
 
 def _system_docker() -> _DockerTarget:
     return _DockerTarget("system", _SYSTEM_DOCKER_SOCKET, f"{os.geteuid()}:{os.getegid()}")
 
 
+def _octopus_paths(uid: int) -> tuple[Path, Path]:
+    # Resolve $HOME from the host account, never from the process environment.
+    if not uid:
+        raise ValueError("Octopus Docker requires its non-root host account")
+    home = Path(pwd.getpwuid(uid).pw_dir)
+    if home == Path("/") or home.resolve(strict=True) != home:
+        raise ValueError("invalid Octopus host home")
+    return (
+        home / ".local/state/ear-octopus-parallel/bin/docker",
+        Path(f"/run/user/{uid}/docker.sock"),
+    )
+
+
+def _octopus_identity(path: Path, *, client: bool) -> tuple[int, ...]:
+    uid, gid = os.geteuid(), os.getegid()
+    # On Octopus .local/state is group-writable, but is below an owner-only
+    # .local. Verify that barrier as well as the installation and runtime roots.
+    private = (path.parent, path.parents[1], path.parents[3]) if client else (path.parent,)
+    for parent in private:
+        with _directory(parent, metadata_only=True) as fd:
+            info = os.fstat(fd)
+            if info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o700:
+                raise ValueError("untrusted Octopus Docker directory")
+    # Validate all ancestors of that barrier, rejecting symlinks. Descendants
+    # behind it are inaccessible to other users even if state has mode 0775.
+    barrier = private[-1]
+    with _directory(barrier, trusted_parents=True, metadata_only=True):
+        pass
+    if client:
+        with _directory(path.parents[2], metadata_only=True) as fd:
+            state = os.fstat(fd)
+            if state.st_uid != uid or state.st_mode & 0o002:
+                raise ValueError("untrusted Octopus Docker state directory")
+    with _directory(path.parent, metadata_only=True) as fd:
+        info = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
+    mode = stat.S_IMODE(info.st_mode)
+    if (
+        info.st_uid != uid
+        or info.st_gid != gid
+        or info.st_nlink != 1
+        or (
+            (not stat.S_ISREG(info.st_mode) or mode not in {0o700, 0o755})
+            if client
+            else (not stat.S_ISSOCK(info.st_mode) or mode not in {0o600, 0o660, 0o1660})
+        )
+    ):
+        raise ValueError("untrusted Octopus Docker client or socket")
+    return (info.st_dev, info.st_ino, info.st_uid, info.st_gid, info.st_mode, info.st_ctime_ns)
+
+
+def _check_octopus_target(target: _DockerTarget) -> None:
+    try:
+        if (
+            target.client is None
+            or _octopus_identity(target.client, client=True) != target.client_identity
+            or _octopus_identity(target.socket, client=False) != target.socket_identity
+        ):
+            raise ValueError("identity mismatch")
+    except (OSError, ValueError):
+        raise RuntimeError("pinned Octopus Docker client or socket changed") from None
+
+
 def _docker(*args: str, target: _DockerTarget | None = None) -> subprocess.CompletedProcess[str]:
     target = _system_docker() if target is None else target
-    if target.socket_identity is not None:
+    if target.mode == "octopus-rootless":
+        _check_octopus_target(target)
+    elif target.socket_identity is not None:
         current = target.socket.lstat()
         if (current.st_dev, current.st_ino) != target.socket_identity:
             raise RuntimeError("selected Docker socket changed")
     # /proc/self/fd cannot contain a Docker config.json. Neither a home config nor
     # an inherited environment, context, proxy, plugin path or PATH selects the endpoint.
-    return _command(
-        [str(_DOCKER_CLI), "--config", "/proc/self/fd", "--host", f"unix://{target.socket}", *args],
+    result = _command(
+        [
+            str(target.client or _DOCKER_CLI),
+            "--config",
+            "/proc/self/fd",
+            "--host",
+            f"unix://{target.socket}",
+            *args,
+        ],
         env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
     )
+    if target.mode == "octopus-rootless":
+        _check_octopus_target(target)
+    return result
 
 
 def _broker_target(mode: NatsDockerMode) -> _DockerTarget:
     try:
-        if mode == "system":
-            target = _system_docker()
-            socket_uid = 0
-        elif mode == "rootless-nats-test" and (socket_uid := os.geteuid()) != 0:
-            # Deliberately not the user's normal rootless socket or any production path.
-            runtime = Path(f"/run/user/{socket_uid}")
-            lab = runtime / "ear-c32-nats-test"
-            require_private_settings_root(runtime)
-            require_private_settings_root(lab)
-            target = _DockerTarget(mode, lab / "docker.sock", "0:0")
+        if mode == "octopus-rootless":
+            client, socket = _octopus_paths(os.geteuid())
+            target = _DockerTarget(
+                mode,
+                socket,
+                "0:0",
+                _octopus_identity(socket, client=False),
+                client,
+                _octopus_identity(client, client=True),
+            )
         else:
-            raise ValueError("invalid broker Docker mode or rootless host UID")
-        executable = _DOCKER_CLI.lstat()
-        if (
-            _DOCKER_CLI.resolve(strict=True) != _DOCKER_CLI
-            or not stat.S_ISREG(executable.st_mode)
-            or executable.st_uid != 0
-            or executable.st_mode & (stat.S_ISUID | stat.S_ISGID | 0o022)
-            or not executable.st_mode & stat.S_IXUSR
-        ):
-            raise ValueError("untrusted Docker client")
-        socket = target.socket.lstat()
-        if (
-            not stat.S_ISSOCK(socket.st_mode)
-            or socket.st_uid != socket_uid
-            or socket.st_mode & 0o007
-        ):
-            raise ValueError("untrusted Docker socket")
-        target = _DockerTarget(
-            mode, target.socket, target.broker_user, (socket.st_dev, socket.st_ino)
-        )
-        result = _docker(
-            "info", "--format", "{{json .SecurityOptions}}\n{{json .Labels}}", target=target
-        )
+            if mode == "system":
+                target = _system_docker()
+                socket_uid = 0
+            elif mode == "rootless-nats-test" and (socket_uid := os.geteuid()) != 0:
+                # Deliberately not the user's normal rootless socket or any production path.
+                runtime = Path(f"/run/user/{socket_uid}")
+                lab = runtime / "ear-c32-nats-test"
+                require_private_settings_root(runtime)
+                require_private_settings_root(lab)
+                target = _DockerTarget(mode, lab / "docker.sock", "0:0")
+            else:
+                raise ValueError("invalid broker Docker mode or rootless host UID")
+            executable = _DOCKER_CLI.lstat()
+            if (
+                _DOCKER_CLI.resolve(strict=True) != _DOCKER_CLI
+                or not stat.S_ISREG(executable.st_mode)
+                or executable.st_uid != 0
+                or executable.st_mode & (stat.S_ISUID | stat.S_ISGID | 0o022)
+                or not executable.st_mode & stat.S_IXUSR
+            ):
+                raise ValueError("untrusted Docker client")
+            sock = target.socket.lstat()
+            if not stat.S_ISSOCK(sock.st_mode) or sock.st_uid != socket_uid or sock.st_mode & 0o007:
+                raise ValueError("untrusted Docker socket")
+            target = _DockerTarget(
+                mode, target.socket, target.broker_user, (sock.st_dev, sock.st_ino)
+            )
+        fmt = "{{json .SecurityOptions}}\n{{json .Labels}}"
+        if mode == "octopus-rootless":
+            fmt += "\n{{json .Name}}"
+        result = _docker("info", "--format", fmt, target=target)
         if result.returncode:
             raise ValueError("Docker info unavailable")
-        security, labels = (json.loads(line) for line in result.stdout.splitlines())
+        security, labels, *name = (json.loads(line) for line in result.stdout.splitlines())
+        if mode != "octopus-rootless" and name:
+            raise ValueError("unexpected Docker info response")
         if not isinstance(security, list) or not all(isinstance(item, str) for item in security):
             raise ValueError("Docker security options unavailable")
         options = {item.split(",", 1)[0] for item in security}
-        if "name=userns" in options or ("name=rootless" in options) != (
-            mode == "rootless-nats-test"
-        ):
+        if "name=userns" in options or ("name=rootless" in options) != (mode != "system"):
             raise ValueError("Docker namespace mode mismatch")
         if mode == "rootless-nats-test" and (
             not isinstance(labels, list) or _ROOTLESS_TEST_DAEMON_LABEL not in labels
         ):
             raise ValueError("Docker daemon is not designated for disposable NATS tests")
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+        if mode == "octopus-rootless" and (
+            name != ["vm-octopus"]
+            or not (
+                labels is None
+                or (isinstance(labels, list) and all(isinstance(label, str) for label in labels))
+            )
+            or _ROOTLESS_TEST_DAEMON_LABEL in (labels or [])
+        ):
+            raise ValueError("Docker daemon is not the Octopus runtime daemon")
+    except (KeyError, OSError, ValueError, subprocess.TimeoutExpired):
         raise RuntimeError(f"{mode} Docker unavailable or does not match the NATS mode") from None
     return target
 
@@ -462,17 +558,165 @@ async def _stream(
         await nc.close()
 
 
+_OCTOPUS_LABEL = "ear.c32.topology"
+_DOCKER_ID = re.compile(r"[a-f0-9]{64}")
+_OCTOPUS_NETWORK_OPTIONS = {
+    # Internal/isolated bridges do not publish the host port on Octopus.
+    "com.docker.network.bridge.gateway_mode_ipv4": "nat",
+    "com.docker.network.bridge.host_binding_ipv4": "127.0.0.1",
+    "com.docker.network.bridge.enable_ip_masquerade": "false",
+}
+
+
+def _octopus_names(lane: Lane) -> tuple[str, str]:
+    return lane.plan.name + "_nats", lane.plan.name + "_nats_net"
+
+
+def _octopus_labels(lane: Lane) -> dict[str, str]:
+    return {_LABEL: lane.plan.claim, _OCTOPUS_LABEL: "octopus-rootless"}
+
+
+def _labels_argv(labels: dict[str, str]) -> list[str]:
+    return [arg for key, value in labels.items() for arg in ("--label", f"{key}={value}")]
+
+
+def _resource_id(value: object) -> str:
+    if not isinstance(value, str) or not _DOCKER_ID.fullmatch(value):
+        raise UnknownOutcome("invalid Docker resource ID")
+    return value
+
+
+def _inspect_network(ref: str, target: _DockerTarget) -> dict | None:
+    result = _docker("network", "inspect", ref, target=target)
+    if not result.returncode:
+        return json.loads(result.stdout)[0]
+    if result.stderr.strip() == f"Error response from daemon: network {ref} not found":
+        return None
+    raise RuntimeError("local network lookup failed")
+
+
+def _verify_octopus_network(
+    target: _DockerTarget,
+    lane: Lane,
+    name: str,
+    network_id: str,
+    current: dict | None,
+) -> None:
+    # Verify the network by full ID and the exact set of live endpoints. A
+    # created or stopped broker may have a declared network but no endpoint.
+    network = _inspect_network(network_id, target)
+    if network is None or any(
+        network.get(k) != v
+        for k, v in {
+            "Id": network_id,
+            "Name": name,
+            "Labels": _octopus_labels(lane),
+            "Driver": "bridge",
+            "Scope": "local",
+            "Internal": False,
+            "EnableIPv4": True,
+            "EnableIPv6": False,
+            "Ingress": False,
+            "Attachable": False,
+            "ConfigOnly": False,
+            "Options": _OCTOPUS_NETWORK_OPTIONS,
+        }.items()
+    ):
+        raise UnknownOutcome("Octopus JetStream network topology mismatch")
+    members = network.get("Containers")
+    if not isinstance(members, dict):
+        raise UnknownOutcome("Octopus JetStream network membership unavailable")
+    if current is None or not current["State"]["Running"]:
+        if members:
+            raise UnknownOutcome("Octopus JetStream network is not empty before start")
+        return
+    current_id = current["Id"]
+    if set(members) != {current_id}:
+        raise UnknownOutcome("Octopus JetStream network membership mismatch")
+    member = members[current_id]
+    endpoint = current["NetworkSettings"]["Networks"][name]
+    if (
+        member["Name"] != current["Name"][1:]
+        or member["EndpointID"] != _resource_id(endpoint["EndpointID"])
+        or member["IPv6Address"] != ""
+        or endpoint["GlobalIPv6Address"] != ""
+    ):
+        raise UnknownOutcome("Octopus JetStream network endpoint mismatch")
+
+
+def _octopus_network(
+    target: _DockerTarget,
+    lane: Lane,
+    name: str,
+    *,
+    may_create: bool,
+    check: Callable[[], None],
+) -> str:
+    path = lane.root / "nats" / "network.json"
+    receipt = read_document(path)
+    if receipt is None:
+        if not may_create or _inspect_network(name, target) is not None:
+            raise UnknownOutcome("Octopus JetStream network receipt missing")
+        check()
+        options = [
+            arg for k, v in _OCTOPUS_NETWORK_OPTIONS.items() for arg in ("--opt", f"{k}={v}")
+        ]
+        result = _docker(
+            "network",
+            "create",
+            "--driver=bridge",
+            "--ipv4=true",
+            "--ipv6=false",
+            *options,
+            *_labels_argv(_octopus_labels(lane)),
+            name,
+            target=target,
+        )
+        if result.returncode:
+            raise RuntimeError("Octopus JetStream network unavailable")
+        network_id = _resource_id(result.stdout.strip())
+        _verify_octopus_network(target, lane, name, network_id, None)
+        check()
+        write_document(path, {"network_id": network_id})
+        return network_id
+    if set(receipt) != {"network_id"}:
+        raise UnknownOutcome("invalid Octopus JetStream network receipt")
+    return _resource_id(receipt["network_id"])
+
+
 def _verify_broker_container(
     current: dict,
     inventory: HostInventory,
     lane: Lane,
     target: _DockerTarget,
     receipt: dict | None,
+    *,
+    octopus: tuple[str, str, str] | None = None,
 ) -> None:
     spec = current["Config"]
     host = current["HostConfig"]
     networks = current["NetworkSettings"]["Networks"] or {}
     root = lane.root / "nats"
+    if octopus is not None:
+        name, network_name, network_id = octopus
+        _resource_id(current["Id"])
+        labels = spec["Labels"] or {}
+        if (
+            current["Name"] != "/" + name
+            or {k: v for k, v in labels.items() if k.startswith("ear.c32.")}
+            != _octopus_labels(lane)
+            or current["State"]["Status"]
+            not in ({"running"} if current["State"]["Running"] else {"created", "exited"})
+            or set(networks) != {network_name}
+            or networks[network_name]["NetworkID"]
+            not in ({network_id} if current["State"]["Running"] else {"", network_id})
+            or host["RestartPolicy"] != {"Name": "no", "MaximumRetryCount": 0}
+            or host["AutoRemove"] is not False
+        ):
+            raise UnknownOutcome("Octopus JetStream container topology mismatch")
+        expected_modes = {network_id}
+    else:
+        expected_modes = {"default", "bridge"}
     if (
         (spec["Labels"] or {}).get(_LABEL) != lane.plan.claim
         or current["Image"] != inventory.nats_image
@@ -485,9 +729,9 @@ def _verify_broker_container(
         or host["CapDrop"] != ["ALL"]
         or host["SecurityOpt"] not in (["no-new-privileges"], ["no-new-privileges=true"])
         or not host["ReadonlyRootfs"]
-        or host["NetworkMode"] not in {"default", "bridge"}
+        or host["NetworkMode"] not in expected_modes
         or host["PublishAllPorts"]
-        or set(networks) - {"bridge"}
+        or (octopus is None and set(networks) - {"bridge"})
         or host["PortBindings"] != _broker_bindings(lane)
         or {(m["Type"], m["Source"], m["Destination"], m["RW"]) for m in current["Mounts"]}
         != {
@@ -519,7 +763,8 @@ def _broker(
     ):
         raise UnknownOutcome("JetStream lane inventory binding mismatch")
     plan = lane.plan
-    name = plan.name + "_nats"
+    on_octopus = target.mode == "octopus-rootless"
+    name, network_name = _octopus_names(lane) if on_octopus else (plan.name + "_nats", "bridge")
     root, data = lane.root / "nats", lane.root / "nats" / "data"
     if any(c in str(root) for c in ",\n\r"):
         raise ValueError("invalid broker mount path")
@@ -547,18 +792,42 @@ def _broker(
                 raise UnknownOutcome("JetStream fixed configuration changed")
     check()
     current = _inspect(name, target=target)
+    network_id = "bridge"
+    octopus = None
+    created_path = root / "container.json"
+    if on_octopus:
+        created = read_document(created_path)
+        if created is None:
+            if current is not None or receipt is not None or any(data.iterdir()):
+                raise UnknownOutcome("Octopus JetStream container receipt missing")
+        elif (
+            set(created) != {"container_id"}
+            or current is None
+            or current.get("Id") != _resource_id(created["container_id"])
+            or (receipt is not None and receipt != created)
+        ):
+            raise UnknownOutcome("Octopus JetStream container receipt mismatch")
+        network_id = _octopus_network(
+            target,
+            lane,
+            network_name,
+            may_create=current is None,
+            check=check,
+        )
+        octopus = (name, network_name, network_id)
+        if current is None:
+            _verify_octopus_network(target, lane, network_name, network_id, None)
     if current is None:
         if receipt is not None or any(data.iterdir()):
             raise UnknownOutcome("JetStream container disappeared")
         check()
-        _docker(
+        result = _docker(
             "create",
             "--pull=never",
-            "--network=bridge",
+            f"--network={network_id}",
             "--name",
             name,
-            "--label",
-            f"{_LABEL}={plan.claim}",
+            *_labels_argv(_octopus_labels(lane) if on_octopus else {_LABEL: plan.claim}),
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges",
             "--user",
@@ -584,30 +853,70 @@ def _broker(
             "/lane-nats.conf",
             target=target,
         )
-        current = _inspect(name, target=target)
+        if on_octopus:
+            if result.returncode:
+                raise RuntimeError("Octopus JetStream container unavailable")
+            container_id = _resource_id(result.stdout.strip())
+            current = _inspect(container_id, target=target)
+            if current is None or current["State"]["Status"] != "created":
+                raise UnknownOutcome("Octopus JetStream container not in created state")
+            created = {"container_id": container_id}
+            _verify_broker_container(current, inventory, lane, target, created, octopus=octopus)
+            _verify_octopus_network(target, lane, network_name, network_id, current)
+            check()
+            write_document(created_path, created)
+        else:
+            current = _inspect(name, target=target)
     if current is None:
         raise RuntimeError("JetStream container unavailable")
-    _verify_broker_container(current, inventory, lane, target, receipt)
+    _verify_broker_container(current, inventory, lane, target, receipt, octopus=octopus)
+    if on_octopus and not current["State"]["Running"]:
+        _verify_octopus_network(target, lane, network_name, network_id, current)
     check()
-    if not current["State"]["Running"]:
-        container_id = current["Id"]
-        if _docker("start", container_id, target=target).returncode:
-            raise RuntimeError("JetStream container unavailable")
-        current = _inspect(container_id, target=target)
-        if current is None or not current["State"]["Running"]:
-            raise RuntimeError("JetStream container not running")
-        _verify_broker_container(current, inventory, lane, target, {"container_id": container_id})
-    # Inspect effective state rather than trusting the requested PortBindings alone.
-    network = current["NetworkSettings"]
-    bindings = {k: v for k, v in (network["Ports"] or {}).items() if v}
-    if not bindings:
-        raise RuntimeError("JetStream loopback publication unavailable")
-    if bindings != _broker_bindings(lane) or set(network["Networks"] or {}) != {"bridge"}:
-        raise UnknownOutcome("JetStream effective network mismatch")
+    container_id = current["Id"]
+    start_attempted = False
+    try:
+        if not current["State"]["Running"]:
+            start_attempted = True
+            if _docker("start", container_id, target=target).returncode:
+                raise RuntimeError("JetStream container unavailable")
+            current = _inspect(container_id, target=target)
+            if current is None or not current["State"]["Running"]:
+                raise RuntimeError("JetStream container not running")
+            _verify_broker_container(
+                current,
+                inventory,
+                lane,
+                target,
+                {"container_id": container_id},
+                octopus=octopus,
+            )
+        # Inspect effective state rather than trusting the requested PortBindings alone.
+        network = current["NetworkSettings"]
+        bindings = {k: v for k, v in (network["Ports"] or {}).items() if v}
+        if not bindings:
+            raise RuntimeError("JetStream loopback publication unavailable")
+        if bindings != _broker_bindings(lane) or set(network["Networks"] or {}) != {network_name}:
+            raise UnknownOutcome("JetStream effective network mismatch")
+        if on_octopus:
+            _verify_octopus_network(target, lane, network_name, network_id, current)
+            check()
+    except Exception:
+        # Stop only the previously verified ID we attempted to start. Do not
+        # leave an unexpected publication active or remove lane data.
+        if (
+            on_octopus
+            and start_attempted
+            and _docker("stop", "--time", "3", container_id, target=target).returncode
+        ):
+            raise UnknownOutcome("could not stop unverified Octopus JetStream") from None
+        raise
     cfg = relay_config(lane)
     check()
     asyncio.run(_stream(cfg, may_create=receipt is None, consumer=consumer))
     require_private_settings_root(data)
+    if on_octopus:
+        check()
     if consumer is None:
         write_document(receipt_path, {"container_id": current["Id"]})
 
@@ -666,6 +975,13 @@ class SystemdServices:
         if command[:3] != [sys.executable, self.argv(lane), False]:
             raise UnknownOutcome("lane service entrypoint mismatch")
 
+    def verify_listener(self, lane: Lane, pid: int) -> None:
+        state = _command(
+            ["/usr/bin/systemctl", "--user", "show", "--property=MainPID", self.unit(lane)]
+        )
+        if state.returncode or state.stdout.strip() != f"MainPID={pid}":
+            raise UnknownOutcome("Storage socket does not belong to the lane service")
+
     def __call__(self, lane: Lane) -> None:
         unit = self.unit(lane)
         label = "Ear C32 lane " + lane.plan.claim
@@ -722,20 +1038,66 @@ class SystemdServices:
 
 
 class LocalLaneBackend:
-    def __init__(self, inventory: HostInventory, *, services: Callable[[Lane], None] | None = None):
+    def __init__(
+        self, inventory: HostInventory, *, services: Callable[[Lane], int | None] | None = None
+    ):
+        # A trusted alternate supervisor must return its listener's host PID in socket mode.
         inventory.require_managed_nats()
         self.inventory = inventory
         self.services = SystemdServices() if services is None else services
 
+    def _socket_spec(self, lane: Lane, *, create: bool = False) -> SocketSpec | None:
+        root, uid = self.inventory.storage_socket_root, self.inventory.api_host_uid
+        path = lane.root / "storage-socket.json"
+        try:
+            existing = read_document(path)
+            if root is None:
+                if existing is not None:
+                    raise UnknownOutcome("unexpected Storage socket spec")
+                return None
+            assert uid is not None  # HostInventory validates the pair.
+            # Host-side recording and extraction still use the existing lane
+            # loopback. Only the managed API view is bound to the shared UDS.
+            expected = SocketSpec(root, uid, storage_loopback=True).document()
+            spec = SocketSpec.from_document(expected, lane.root)
+            require_socket_root(root, uid)
+            if create and existing is None:
+                spec.require_unbound(lane.plan.subject)
+                write_document(path, expected)
+                existing = read_document(path)
+            if existing is None or SocketSpec.from_document(existing, lane.root) != spec:
+                raise UnknownOutcome("Storage socket spec missing or changed")
+            return spec
+        except (GatewayError, ValueError) as exc:
+            raise UnknownOutcome("unsafe Storage socket binding") from exc
+
+    def _verify_socket(self, lane: Lane, service_pid: int | None) -> None:
+        spec = self._socket_spec(lane)
+        if spec is not None:
+            try:
+                pid = spec.listener_pid(lane.plan.subject)
+            except ValueError as exc:
+                raise UnknownOutcome("unsafe Storage socket binding") from exc
+            if isinstance(self.services, SystemdServices):
+                self.services.verify_listener(lane, pid)
+            elif type(service_pid) is not int or pid != service_pid:
+                raise UnknownOutcome("Storage socket does not belong to the lane service")
+
     def __call__(self, lane: Lane, check: Callable[[], None]) -> VerifiedLane:
         profile = self.inventory.recording
         check()
+        self._socket_spec(lane, create=True)
+        check()
         target = _broker_target(self.inventory.nats_docker_mode)
         check()
+        on_octopus = target.mode == "octopus-rootless"
+        if on_octopus:
+            _broker(self.inventory, lane, check, target=target)
         dsn = _database(self.inventory, lane, check)
         entries = _identities(dsn, lane, check)
         rule_id = _notes_rule(dsn, lane, entries["extraction"]["token"], check)
-        _broker(self.inventory, lane, check, target=target)
+        if not on_octopus:
+            _broker(self.inventory, lane, check, target=target)
         write_document(
             lane.root / "recording.json",
             {
@@ -779,8 +1141,10 @@ class LocalLaneBackend:
             },
         )
         check()
-        self.services(lane)
-        self._verify(lane, entries, check)
+        self._socket_spec(lane)
+        check()
+        pid = self.services(lane)
+        self._verify(lane, entries, check, service_pid=pid)
         return VerifiedLane(entries["api_user"]["token"])
 
     def resume(self, lane: Lane, check: Callable[[], None]) -> VerifiedLane:
@@ -792,6 +1156,7 @@ class LocalLaneBackend:
             or lane.plan.fingerprint != self.inventory.fingerprint()
         ):
             raise UnknownOutcome("lane inventory binding mismatch")
+        self._socket_spec(lane)
         target = _broker_target(self.inventory.nats_docker_mode)
         check()
         dsn = _database(self.inventory, lane, check, resume=True)
@@ -865,14 +1230,14 @@ class LocalLaneBackend:
             raise UnknownOutcome("registered extraction configuration mismatch")
         _broker(self.inventory, lane, check, target=target, consumer=(row[2], start, filters))
         check()
-        self.services(lane)
-        self._verify(lane, entries, check, register=False)
+        self._socket_spec(lane)
+        check()
+        pid = self.services(lane)
+        self._verify(lane, entries, check, service_pid=pid, register=False)
         return VerifiedLane(entries["api_user"]["token"])
 
     @staticmethod
-    def _verify(
-        lane: Lane, entries: dict, check: Callable[[], None], *, register: bool = True
-    ) -> None:
+    def _verify_http(lane: Lane, entries: dict, check: Callable[[], None]) -> None:
         def headers(role: str) -> dict[str, str]:
             return {"Authorization": "Bearer " + entries[role]["token"]}
 
@@ -907,6 +1272,19 @@ class LocalLaneBackend:
                 time.sleep(0.2)
             else:
                 raise RuntimeError("stock lane HTTP unavailable")
+
+    def _verify(
+        self,
+        lane: Lane,
+        entries: dict,
+        check: Callable[[], None],
+        *,
+        service_pid: int | None,
+        register: bool = True,
+    ) -> None:
+        self._verify_http(lane, entries, check)
+        check()
+        self._verify_socket(lane, service_pid)
         check()
         if not register:
             return
@@ -915,3 +1293,7 @@ class LocalLaneBackend:
             entries["extraction"]["token"], lane.plan.storage_url, timeout=5
         ) as storage:
             storage.subscribe(CONSUMER, lambda _: None)
+        if self.inventory.storage_socket_root is not None:
+            # Registration does network I/O; recheck before publishing readiness.
+            check()
+            self._verify_socket(lane, service_pid)

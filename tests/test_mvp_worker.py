@@ -1285,6 +1285,7 @@ class HostedCourseHarness(SyntheticStorage):
         self.audit_receipts = {}
         self.last_lease = None
         self.health_after_calls = []
+        self.owner_thread = threading.get_ident()
         self.max_batch_bytes = 0
         monkeypatch.setattr(httpx, "HTTPTransport", lambda **_: httpx.MockTransport(self.transport))
         monkeypatch.setattr(worker.time, "time", lambda: self.now.timestamp())
@@ -1312,7 +1313,11 @@ class HostedCourseHarness(SyntheticStorage):
             reply = self.replies.pop(0)
             if callable(reply):
                 reply = reply(body)
-            self.health_after_calls.append(worker.healthy(self.config))
+            # The coordinator atomically replaces health.json on Storage progress.
+            # A concurrent strict read can raise unsafe_file/file_changed; that fixture
+            # probe must not turn a valid synthetic reply into an unknown model outcome.
+            if threading.get_ident() == self.owner_thread:
+                self.health_after_calls.append(worker.healthy(self.config))
             if isinstance(reply, BaseException):
                 raise reply
             OutputSchema(body["output_schema"]).validate(reply)
@@ -4890,6 +4895,14 @@ def wider_prewrite_predecessor(
 def test_automatic_timeline_gapped_25_captures_atomic_fragment_replacement(
     tmp_path, monkeypatch, predecessor
 ):
+    health_threads = []
+    healthy = worker.healthy
+
+    def health_probe(config):
+        health_threads.append(threading.get_ident())
+        return healthy(config)
+
+    monkeypatch.setattr(worker, "healthy", health_probe)
     host = CourseHost(tmp_path, monkeypatch, count=2, transcript_window_review_concurrency=3)
     failures = []
     if predecessor == "wider_failure":
@@ -4953,6 +4966,9 @@ def test_automatic_timeline_gapped_25_captures_atomic_fragment_replacement(
     event = host.feedback(command)
     [run] = host.run(event)
     assert run.payload["status"] == "succeeded", run.payload["error"]
+    # Only the two serial generations probe health, never the five concurrent reviews.
+    assert health_threads == [threading.get_ident()] * 2
+    assert host.health_after_calls == [True, True]
     assert run.payload["detail"]["declared_gap_intervals"] == 1
     final = host.batch_ops(-1)
     assert {op.id for op in final if isinstance(op, Supersede)} == set(targets)

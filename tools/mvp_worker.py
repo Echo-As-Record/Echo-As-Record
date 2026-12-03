@@ -508,14 +508,17 @@ def state_binding(config: Settings) -> str:
 class State:
     """Pinned private directory and process lock; no business data in health.json."""
 
-    def __init__(self, config: Settings):
+    def __init__(self, config: Settings, *, existing_only: bool = False):
         self.config = config
         self.path = checked_path(config.state_dir)
         self.fd, self.chain = directory(self.path, private=True)
         self.lock: int | None = None
         try:
             self.lock = os.open(
-                "runtime.lock", os.O_RDWR | os.O_CREAT | FILE_FLAGS, 0o600, dir_fd=self.fd
+                "runtime.lock",
+                os.O_RDWR | (0 if existing_only else os.O_CREAT) | FILE_FLAGS,
+                0o600,
+                dir_fd=self.fd,
             )
             private_file(os.fstat(self.lock))
             fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -524,6 +527,8 @@ class State:
             try:
                 saved = read_private_at(self.fd, "identity.json")
             except FileNotFoundError:
+                if existing_only:
+                    raise
                 self.write("identity.json", {"binding": binding})
             else:
                 if json.loads(saved) != {"binding": binding}:
@@ -890,11 +895,43 @@ def run_extraction_tick(config: Settings, stop: Event, *, admit: Callable[[], bo
     return not denied and not stop.is_set()
 
 
-def _run(config: Settings, stop: Event, *, admit: Callable[[], bool] | None = None) -> None:
+def run_existing_extraction_tick(
+    config: Settings, stop: Event, *, admit: Callable[[], bool]
+) -> bool:
+    """Trusted retained-binding host ONLY; no managed profile conversion or timer.
+
+    The host must verify the original config, state identity/lock and live owner
+    before entry and at each admission. Keep schedule metadata intact, but do
+    not activate it: _run's admitted path calls tick(service), never serve or
+    schedule. Existing queued/scheduled jobs retain stock scope/recovery rules.
+    False may follow completed work; exceptions never prove absence of effects.
+    """
+    if config.module != "extraction":
+        raise ValueError("existing_tick_requires_extraction")
+    denied = False
+
+    def gate() -> bool:
+        nonlocal denied
+        if denied or stop.is_set() or admit() is not True:
+            denied = True
+            return False
+        return True
+
+    _run(config, stop, admit=gate, existing_state=True)
+    return not denied and not stop.is_set()
+
+
+def _run(
+    config: Settings,
+    stop: Event,
+    *,
+    admit: Callable[[], bool] | None = None,
+    existing_state: bool = False,
+) -> None:
     if stop.is_set() or (admit is not None and not admit()):
         return
     with ExitStack() as stack:
-        state = State(config)
+        state = State(config, existing_only=True) if existing_state else State(config)
         stack.callback(state.close)
         state.health("starting")
         try:

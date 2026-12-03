@@ -3,23 +3,28 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import stat
 import subprocess
 import sys
-from contextlib import ExitStack
+import wave
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import httpx
 import pytest
+from ear_adapter.recording_intake import RecordingIntake
 from ear_api.cli import _load_config
 from ear_api.multiuser import MultiuserSettings, create_multiuser_app
 from ear_api.upstream import Upstream
-from ear_contracts import new_id
+from ear_contracts import NewRawRecord, new_id
+from ear_contracts.optional_sources import chat_specs
+from ear_storage_client import AppendRaw, Context
 from fastapi.testclient import TestClient
 
 from modules.core.api.tests.conftest import ADMIN, STORAGE_ADMIN, STORAGE_USER
-from modules.core.api.tests.test_multiuser import KEY_A, KEY_B, ORIGIN, auth
+from modules.core.api.tests.test_multiuser import KEY_A, KEY_B, auth
 from modules.core.api.tests.test_production_multiuser import (
     GPS_A,
     GPS_B,
@@ -28,21 +33,30 @@ from modules.core.api.tests.test_production_multiuser import (
     gps,
     production_config,
 )
+from modules.core.api.tests.test_source_timeline import record
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 try:
     import migrate_accounts as migration
+    import migration_rollback as rollback
+    from fair_slot import Binding, FairSlot, Readiness, SlotHeld, Snapshot
 finally:
     sys.path.pop(0)
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux host migration")
+ORIGIN = "http://127.0.0.1:18186"
+IMAGE = "sha256:" + "1" * 64
 URLS = ("http://migration-a.invalid", "http://migration-b.invalid")
 SUBJECTS = ("preview-a", "preview-b")
 ME = "/v1/me"
 ADMIN_ACCOUNTS = "/v1/settings/accounts"
 SYSTEM_MODEL = "/v1/settings/system/model"
 GPS = "/v1/location-uploads"
+RECORDING = "/v1/recording-uploads"
+APPS = ("activity_notes", "sequential_records")
+OWNER_MODULES = [*APPS, "recording_upload", "location_upload", "librechat"]
+MEMBER_MODULES = [*APPS, "location_upload"]
 
 
 def private(path: Path) -> Path:
@@ -63,8 +77,22 @@ def inputs(tmp_path):
     put(model, {"model": "synthetic/unchanged", "revision": 1})
     old = production_config(*URLS)
     left, right = old["accounts"]
+    left["public_origin"] = right["public_origin"] = ORIGIN
+    broker = private(tmp_path / "broker")
+    put(
+        broker / "module-center-state.json",
+        {
+            "version": 3,
+            "recording_upload_enabled": True,
+            "location_upload_enabled": True,
+            "location_upload_revision": 3,
+        },
+    )
     left.update(
         model_settings_file=str(model),
+        authenticated_module_center=True,
+        module_center_directory=str(broker),
+        chat_evidence_read=True,
         recording_intake_root=str(tmp_path / "spool-a"),
         recording_intake_owner=SUBJECTS[0],
     )
@@ -203,21 +231,12 @@ def test_rejects_unsafe_input_without_writes(inputs, case, capsys):
     assert destination.exists() == (case == "partial_stage")
 
 
-@pytest.mark.parametrize("seed_policy", [False, True], ids=["identity-only", "with-policies"])
-def test_real_c32_keeps_both_logins_and_data_but_never_legacy_admin(
-    inputs, monkeypatch, seed_policy
-):
-    source, destination, _ = inputs
+@contextmanager
+def synthetic_apps(monkeypatch):
     stores = (
         ProductionStorage(STORAGE_USER, GPS_A, admin=True),
         ProductionStorage(OTHER_STORAGE, GPS_B),
     )
-    shared = new_id()
-    only = (new_id(), new_id())
-    receipts = (new_id(), new_id())
-    for store, subject, own, receipt in zip(stores, SUBJECTS, only, receipts, strict=True):
-        store.seed([shared, own], subject)
-        store.location[receipt] = ({"id": receipt, "state": "accepted", "point_count": 1}, [])
 
     def no_network(*_, **__):
         pytest.fail("unexpected network access")
@@ -244,6 +263,28 @@ def test_real_c32_keeps_both_logins_and_data_but_never_legacy_admin(
         def serve(path):
             settings = MultiuserSettings.model_validate(_load_config(str(path)))
             return TestClient(create_multiuser_app(settings), base_url=ORIGIN)
+
+        yield stores, serve
+
+
+def policy_snapshot(source, left=OWNER_MODULES, right=MEMBER_MODULES):
+    path = source.with_name("policy.json")
+    put(path, {"version": 1, "enabled_by_subject": dict(zip(SUBJECTS, (left, right), strict=True))})
+    return path
+
+
+@pytest.mark.parametrize("seed_policy", [False, True], ids=["identity-only", "with-policies"])
+def test_real_c32_keeps_both_logins_and_data_but_never_legacy_admin(
+    inputs, monkeypatch, seed_policy
+):
+    source, destination, _ = inputs
+    with synthetic_apps(monkeypatch) as (stores, serve):
+        shared = new_id()
+        only = (new_id(), new_id())
+        receipts = (new_id(), new_id())
+        for store, subject, own, receipt in zip(stores, SUBJECTS, only, receipts, strict=True):
+            store.seed([shared, own], subject)
+            store.location[receipt] = ({"id": receipt, "state": "accepted", "point_count": 1}, [])
 
         def read_personal(web):
             result = []
@@ -284,24 +325,7 @@ def test_real_c32_keeps_both_logins_and_data_but_never_legacy_admin(
 
         # No ASGI/model/Storage startup or calls during migration itself.
         calls = [store.requests.copy() for store in stores]
-        policy_path = None
-        if seed_policy:
-            policy_path = source.with_name("policy.json")
-            put(
-                policy_path,
-                {
-                    "version": 1,
-                    "enabled_by_subject": {
-                        SUBJECTS[0]: [
-                            "activity_notes",
-                            "sequential_records",
-                            "location_upload",
-                            "recording_upload",
-                        ],
-                        SUBJECTS[1]: ["activity_notes", "sequential_records", "location_upload"],
-                    },
-                },
-            )
+        policy_path = policy_snapshot(source) if seed_policy else None
         migration.migrate(
             source, destination, admin_subjects=[SUBJECTS[1]], stage=True, policy_source=policy_path
         )
@@ -319,7 +343,7 @@ def test_real_c32_keeps_both_logins_and_data_but_never_legacy_admin(
             assert read_personal(web) == original
             for key, old_caps in zip((KEY_A, KEY_B), previous_caps, strict=True):
                 new_caps = web.get("/v1/session", headers=auth(key)).json()
-                for capability in ("recording_upload", "location_upload"):
+                for capability in ("recording_upload", "location_upload", "chat_evidence_read"):
                     assert new_caps.get(capability) == old_caps.get(capability)
             if seed_policy:
                 path = "/v1/settings/module-controls/recording_upload"
@@ -416,4 +440,244 @@ def test_stage_policy_refuses_ambiguous_or_replacement_input(inputs, capsys, cas
     )
     assert result.returncode != 0
     assert not destination.exists()
+    assert snapshot(before) == before
+
+
+@pytest.mark.parametrize("missing", OWNER_MODULES)
+def test_policy_cannot_hide_live_owner_paths(inputs, capsys, missing):
+    source, destination, _ = inputs
+    path = policy_snapshot(source, [module for module in OWNER_MODULES if module != missing])
+    result = cli(
+        capsys, source, destination, "--admin-subject", SUBJECTS[0], "--module-policy", str(path)
+    )
+    assert (result.returncode, result.stdout, result.stderr) == (
+        1,
+        "",
+        "module policy would disable an existing application or intake\n",
+    )
+    assert not destination.exists()
+
+
+def test_policy_respects_existing_broker_pause(inputs):
+    source, stage_dir, _ = inputs
+    broker = Path(_load_config(str(source))["accounts"][0]["module_center_directory"])
+    state = broker / "module-center-state.json"
+    put(state, json.loads(state.read_bytes()) | {"recording_upload_enabled": False})
+    path = policy_snapshot(source, [m for m in OWNER_MODULES if m != "recording_upload"])
+    before = snapshot([source, state, path])
+    migration.migrate(
+        source, stage_dir, admin_subjects=[SUBJECTS[0]], stage=True, policy_source=path
+    )
+    assert snapshot(before) == before
+
+
+@pytest.fixture
+def apps(monkeypatch):
+    with synthetic_apps(monkeypatch) as running:
+        yield running
+
+
+def test_directory_aware_rollback_preserves_live_roles_revocations_and_slots(inputs, apps):
+    source, destination, model = inputs
+    (owner, _), serve = apps
+    legacy_doc = _load_config(str(source))
+    lane = legacy_doc["accounts"][0]
+    spool = Path(lane["recording_intake_root"])
+    broker = Path(lane["module_center_directory"]) / "module-center-state.json"
+    intake = RecordingIntake(spool)
+    wav = io.BytesIO()
+    with wave.open(wav, "wb") as writer:
+        writer.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        writer.writeframes(b"\0" * 128_000)
+    wav.seek(0)
+    receipt = intake.accept(
+        wav,
+        source="fixture",
+        source_id="fixture-1",
+        started_at="2026-01-01T00:00:00Z",
+        media_type="audio/wav",
+    )
+    intake.arm_new_uploads()
+    watermark = intake._cutover()
+    assert watermark > 0
+
+    chat = record("chat_message", "librechat", source_system="librechat", text="synthetic chat")
+    owner.storage.registry = owner.storage.registry.extend_core(*chat_specs())
+    owner.storage.client("adapter").write(
+        [AppendRaw(NewRawRecord(**chat.model_dump(exclude={"version", "ingested_at"})))],
+        Context.system(),
+    ).check()
+    gps_id = new_id()
+    owner.location[gps_id] = ({"id": gps_id, "state": "accepted", "point_count": 1}, [])
+    slot_dir = private(destination.parent / "existing-slot")
+    slot = FairSlot(
+        slot_dir, [Binding(SUBJECTS[0], lambda: Snapshot(Readiness.READY), lambda _: None)]
+    )
+    slot.initialize()
+    with slot.acquire() as lease:
+        assert lease is not None
+        lease.hold()
+    held = slot.pending()
+    assert held is not None
+
+    def owner_view(web):
+        headers = auth(KEY_A)
+        results = []
+        for route in (
+            "/v1/web-views",
+            GPS,
+            f"{RECORDING}/{receipt.id}",
+            f"/v1/source-evidence/{chat.id}",
+        ):
+            response = web.get(route, headers=headers)
+            assert response.status_code == 200
+            results.append(response.json())
+        assert {m["id"] for m in results[0]["modules"]} == {
+            *APPS,
+            "recording_upload",
+            "location_upload",
+        }
+        assert [item["id"] for item in results[1]["items"]] == [gps_id]
+        assert results[2]["state"] == "queued"
+        assert results[3]["text"] == "synthetic chat"
+        return results
+
+    with serve(source) as old:
+        original = owner_view(old)
+
+    candidate = destination / migration.CONFIG
+    policy_source = policy_snapshot(source)
+    unchanged = snapshot(
+        [
+            source,
+            model,
+            broker,
+            policy_source,
+            *slot_dir.iterdir(),
+            *(path for path in spool.rglob("*") if path.is_file()),
+        ]
+    )
+    migration.migrate(
+        source, destination, admin_subjects=[SUBJECTS[0]], stage=True, policy_source=policy_source
+    )
+    rollback.rollback_gate(candidate, IMAGE, seal=True)
+    state = destination / migration.IDENTITIES / migration.ACCOUNTS
+    seed = state.read_bytes()
+    with serve(candidate) as live:
+        assert owner_view(live) == original
+        assert live.get(ME, headers=auth(KEY_A)).json()["role"] == "admin"
+        assert live.get(ME, headers=auth(KEY_B)).json()["role"] == "user"
+        for actor, subject, role in ((KEY_A, SUBJECTS[1], "admin"), (KEY_B, SUBJECTS[0], "user")):
+            reply = live.put(
+                f"{ADMIN_ACCOUNTS}/{subject}/role",
+                headers=auth(actor) | {"Origin": ORIGIN},
+                json={"expected_revision": 1, "role": role},
+            )
+            assert reply.status_code == 200 and reply.json()["revision"] == 2
+        admin = auth(KEY_B) | {"Origin": ORIGIN}
+        created = live.post(ADMIN_ACCOUNTS, headers=admin, json={"subject": "synthetic-extra"})
+        assert created.status_code == 201
+        retired = created.json()["credential"]
+        extra = ADMIN_ACCOUNTS + "/synthetic-extra"
+        assert (
+            live.post(extra + "/disable", headers=admin, json={"expected_revision": 1}).status_code
+            == 200
+        )
+        assert live.get(ME, headers=auth(retired)).status_code == 401
+        rotated = live.post(extra + "/reenable", headers=admin, json={"expected_revision": 2})
+        assert rotated.status_code == 200
+        replacement = rotated.json()["credential"]
+        withdrawn = live.post(ADMIN_ACCOUNTS, headers=admin, json={"subject": "synthetic-removed"})
+        assert withdrawn.status_code == 201
+        tombstoned = withdrawn.json()["credential"]
+        removed = live.post(
+            ADMIN_ACCOUNTS + "/synthetic-removed/remove",
+            headers=admin,
+            json={"expected_revision": 1},
+        )
+        assert removed.status_code == 200 and removed.json()["state"] == "removed"
+        control_path = "/v1/settings/module-controls/sequential_records"
+        pref = live.put(
+            control_path, headers=admin, json={"enabled": False, "expected_revision": 1}
+        )
+        assert pref.status_code == 200
+        live_preference = pref.json()
+    assert state.read_bytes() != seed
+    live_files = snapshot(
+        [
+            state,
+            state.with_suffix(".json.initialized"),
+            candidate,
+            destination / rollback.RECEIPT,
+            *(destination / migration.POLICY).iterdir(),
+        ]
+    )
+
+    # No state is restored; restart a separate ASGI instance implementing the fallback contract.
+    rollback.rollback_gate(candidate, IMAGE)
+    with serve(candidate) as fallback:
+        assert fallback.get(ME, headers=auth(KEY_A)).json() == {
+            "subject": SUBJECTS[0],
+            "role": "user",
+        }
+        assert fallback.get(ME, headers=auth(KEY_B)).json() == {
+            "subject": SUBJECTS[1],
+            "role": "admin",
+        }
+        assert fallback.get(SYSTEM_MODEL, headers=auth(KEY_A)).status_code == 403
+        assert fallback.get(SYSTEM_MODEL, headers=auth(KEY_B)).status_code == 200
+        assert owner_view(fallback) == original
+        assert fallback.get(control_path, headers=auth(KEY_B)).json() == live_preference
+        for rejected in (ADMIN, retired, tombstoned):
+            assert fallback.get(ME, headers=auth(rejected)).status_code == 401
+        assert fallback.get(ME, headers=auth(replacement)).json()["subject"] == "synthetic-extra"
+        accounts = fallback.get(ADMIN_ACCOUNTS, headers=auth(KEY_B)).json()["accounts"]
+        assert {a["subject"] for a in accounts if a["state"] == "removed"} == {"synthetic-removed"}
+        assert {a["subject"]: a["revision"] for a in accounts} == {
+            SUBJECTS[0]: 2,
+            SUBJECTS[1]: 2,
+            "synthetic-extra": 3,
+            "synthetic-removed": 2,
+        }
+    with pytest.raises(SlotHeld), slot.acquire():
+        pytest.fail("rollback released an unresolved existing slot")
+    assert slot.pending() == held and intake._cutover() == watermark
+    assert snapshot(live_files) == live_files
+    assert snapshot(unchanged) == unchanged
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "unsealed",
+        "other-image",
+        "legacy-config",
+        "changed-config",
+        "lost-marker",
+        "replaced-marker",
+    ],
+)
+def test_rollback_gate_rejects_without_writes(inputs, case, capsys):
+    source, destination, _ = inputs
+    migration.migrate(source, destination, admin_subjects=[SUBJECTS[0]], stage=True)
+    config = destination / migration.CONFIG
+    if case != "unsealed":
+        rollback.rollback_gate(config, IMAGE, seal=True)
+    if case == "changed-config":
+        config.write_bytes(config.read_bytes() + b" ")
+    if case in {"lost-marker", "replaced-marker"}:
+        marker = destination / migration.IDENTITIES / "accounts.json.initialized"
+        raw = marker.read_bytes()
+        marker.rename(marker.with_name("old-marker"))
+        if case == "replaced-marker":
+            marker.write_bytes(raw)
+            marker.chmod(0o600)
+    if case == "legacy-config":
+        put(config, _load_config(str(source)))
+    image = "sha256:" + "2" * 64 if case == "other-image" else IMAGE
+    before = snapshot([source, *(p for p in destination.rglob("*") if p.is_file())])
+    assert rollback.main(["check", "--config", str(config), "--fallback-image-id", image]) == 1
+    out, err = capsys.readouterr()
+    assert not out and err
+    assert not any(value in err for value in (KEY_A, KEY_B, ADMIN, str(config), image))
     assert snapshot(before) == before

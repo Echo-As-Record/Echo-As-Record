@@ -81,6 +81,22 @@ EAR_RUN_POSTGRES_TESTS=1 EAR_RUN_NATS_TESTS=1 EAR_WORKSPACE_BROWSER=1 uv run pyt
 
 ### C32 隔离验收证据
 
+#### Catalog／bundle 本地修复验证（未提交、未部署）
+
+**candidate NOT deployable。** 交接报告的默认全量 **6937 passed / 924 skipped / 29 subtests passed** 早于后来非空 stock 测试的 **194 targeted passed**；这两组历史数字不能表示本轮全部通过。下列结果仅对应本轮工作树和明确的验证范围。
+
+- Catalog v2 省略完整资源路径，用完整 binding 指纹与逐资源／身份摘要保留变化检测；两户都保留。测试覆盖两户各 12 个资源、第二户补齐导致旧 full dump 超 8192、8191／8192（含换行）可接收与 8193 拒绝、超长单调扩展不推进旧快照、不改写已有效 manifest，以及 migration 在 staging 前拒绝。
+- Builder 将两个 existing 脚本纳入 source hash、实际复制及封装清单；修改任一源码都会改变 hash。实际复制／封装测试使用合成 stdlib/依赖，不冒充完整 rootfs。尝试以本机 CPython 3.12 和已安装依赖、384 MiB 上限构建完整 bundle，因 `_crypt` 缺 `libcrypt.so.1` 在输出目录创建前失败；未下载、安装、放宽 ELF 或预算检查。目标 real-release exec 门控未开启。
+- 定向回归：`PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/c32fc deploy/account-runtime/test_existing_accounts.py deploy/account-runtime/test_octopus_existing_runtime.py deploy/account-runtime/test_build_mapped_bundle.py` → **128 passed, 1 skipped, 1 warning**（196.44s，退出码 0）。跳过的是 `EAR_MAPPED_EXEC_ROOT` 目标执行门控，未使用真实模型／音频。完整日志与退出码位于本机 `/var/tmp/c32-catalog-review/focused-confirmed.log`、`focused-confirmed.exit`。
+- 本轮默认全量：`PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/c32ff` → **7002 passed, 924 skipped, 2 warnings, 29 subtests passed**（906.57s，退出码 0）。未启用额外集成／目标执行门控；最终运行前后代码与测试文件 SHA-256 快照一致。日志和退出码为同目录 `full-final.log`、`full-final.exit`。此前测试夹具修正及中断运行不计为本轮通过证据；本结果不覆盖跳过的目标／集成验收。
+- 全仓 `ruff check .`、`ruff format --check .`（617 文件）、`pyright` 均通过；另对两份 existing 实现显式运行 Pyright，0 errors。`tools/check_docs.py --base origin/dev` 通过（86 个 Markdown），相关标题锚点人工核对；检查不是人工批准。日志在同一目录；source hash 为 `d4dc688bf50113b09543a436cd1f5227db22ed19989655bd0ab3f4d7523b8530`（含两个 existing 脚本；不是 HEAD 或部署标识）。
+- Gateway 私有 stop/drain ACK 与 launcher join 已有实现，不再把“无法停止”列为代码缺项；本轮未修改 Gateway 或 managed runtime。真实 stock 非空录音证据仅为 **local** 合成 WAV／loopback Storage／识别子进程。target 仍全 RO，缺原路径 RW spool/scratch/worker-policy、offline 挂载和旧队列执行权交接；原提取仍拒绝 enabled，enabled 真实链路未验。目标整栈、真实输入／模型／GPU、两旧户加第三户完整验收与部署均未完成。
+- 不 stage、commit、push、改 PR 或操作生产；HEAD 与暂存内容保持不变。Gateway／managed runtime 实现的文件哈希未变；会话期间两份 Gateway 测试的非本次改动原样保留，最终测试启动后无代码／测试漂移。历史正常 secret 扫描曾因依赖下载失败而未完成，本轮没有重试网络，不能标记 secret 扫描通过。
+
+#### 目标隔离证据与限制
+
+2026-12-03 UTC，`vm-octopus` 额外执行四项 mapped kernel／offline 协议用例，均通过、无跳过。真实 user/mount/PID namespace、UID/GID 映射、目录绑定和降权检查参与；固定 offline wrappers 实际 exec，对合成 socket 对端发送协议帧，错误 UID/GID 在首字节发送前拒绝。launcher kernel fixture 的主要 Python `_exec` 仍有测试替身，因此不证明完整 release Python 入口可用。没有调用模型、处理真实音频或切换正式服务；API、Compose 与原录音服务前后指纹一致。首轮因 SSH soft FD limit 1024 无法构造高位 FD 样本，只有重跑测试 shell 临时提高限制，未改系统或服务配置。源码清单 SHA-256 为 `2e8267ae23b5450ec353d70c0556849b09c7a620f6243fae1b54524b1019a58e`；[固定 offline 封装](octopus-mapped-offline.md)与[完整发布缺项](../deploy/account-runtime/mapped_uid_handoff.md)分别说明边界。该证据不能替代两旧户原位保留与第三户网页完整验收。
+
 在 `vm-octopus` 对本地模型路径做了额外合成演练（`656fc85`，2026-12-03 UTC）：43 项通过，包括 Chromium 第三户、真实 PostgreSQL／JetStream 初始化及恢复。临时测试副本只为隔离夹具适配 rootless Docker socket、NATS 容器 UID 和夹具所有权标签；正式服务及工作树未改。识别和生成使用替身，不接远端模型，也不证明原版宿主预置可直接运行在正式 rootless 拓扑。实际本地识别要复用正式 GPU 排他锁，使用合成录音与隔离 Storage 单独验收。
 
 [`test_managed_account_flow.py`](../modules/core/storage/tests/test_managed_account_flow.py) 的真实 Chromium 从「尚无第三户」开始：用管理员会话创建第三户；第三户用自己会话初始化、保存个人网关、打开录音与笔记、上传 WAV、点「提取笔记」、刷新状态并读回笔记。可信宿主通过真实独立 PostgreSQL 库、JetStream、原生录音和提取处理路径完成写入。测试还丢弃一次受理响应，核对重试使用同一请求号；停用后旧令牌被拒、已排队录音不领取，已有笔记保留。识别和模型响应是替身，旧两户测试资源不变；不是正式环境验收。

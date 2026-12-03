@@ -42,7 +42,8 @@ from ear_api.module_worker import (
     validate_worker_provisioning,
     worker_endpoint,
 )
-from ear_api.upstream import GatewayError
+from ear_api.storage_socket import StorageSocketRoot
+from ear_api.upstream import GatewayError, Upstream
 from ear_api.user_modules import UserModules
 
 
@@ -53,6 +54,7 @@ class MultiuserSettings(BaseModel):
     account_directory_file: Path | None = Field(default=None, repr=False)
     managed_runtime_directory: Path | None = Field(default=None, repr=False)
     managed_runtime_resources_directory: Path | None = Field(default=None, repr=False)
+    managed_storage_socket_directory: Path | None = Field(default=None, repr=False)
     account_module_settings_directory: Path | None = None
     account_model_profile_files: dict[str, Path] | None = Field(default=None, repr=False)
     approved_model_base_urls: tuple[str, ...] = Field(default=(), max_length=32, repr=False)
@@ -87,6 +89,7 @@ class MultiuserSettings(BaseModel):
         directory_file = self.account_directory_file
         runtime_root = self.managed_runtime_directory
         resources_root = self.managed_runtime_resources_directory
+        storage_sockets = self.managed_storage_socket_directory
         if not production and (
             module_root is not None
             or profiles is not None
@@ -104,6 +107,8 @@ class MultiuserSettings(BaseModel):
             )
         if runtime_root is not None and module_root is None:
             raise ValueError("managed runtime requires account module controls")
+        if storage_sockets is not None and (not production or runtime_root is None):
+            raise ValueError("Storage sockets require a production managed runtime")
         if (profiles is not None or runtime_root is not None) != bool(approved) or profiles == {}:
             raise ValueError("account model profiles require approved base URLs")
         if approved and len({approved_base(url) for url in approved}) != len(approved):
@@ -194,6 +199,9 @@ class MultiuserSettings(BaseModel):
                     if root is not None:
                         require_private_settings_root(root)
                         setting_dirs.append(root)
+                if storage_sockets is not None:
+                    StorageSocketRoot(storage_sockets)
+                    setting_dirs.append(storage_sockets)
                 require_disjoint_settings(spools, first.static_dir, setting_dirs, setting_files)
             except (OSError, RuntimeError, ValueError):
                 raise ValueError("unsafe production settings topology") from None
@@ -393,12 +401,14 @@ class _RuntimeApps:
         packaged: InstalledCatalog,
         module_root: Path,
         approved: tuple[str, ...],
+        storage_sockets: StorageSocketRoot | None,
     ) -> None:
         self._registry = registry
         self._directory = directory
         self._packaged = packaged
         self._module_root = module_root
         self._approved = approved
+        self._storage_sockets = storage_sockets
         self._lock = Lock()
         self._cache: dict[str, _CachedLane] = {}
 
@@ -430,8 +440,13 @@ class _RuntimeApps:
                     # create_app's lifespan only owns a journal when explicitly
                     # configured (forbidden here). Upstream/Spool open and close
                     # clients/descriptors per operation, not on app startup.
+                    upstream = None
+                    if self._storage_sockets is not None:
+                        factory = self._storage_sockets.lane(subject, settings.storage_url)
+                        upstream = Upstream(settings, transport_factory=factory)
                     app = create_app(
                         settings,
+                        upstream=upstream,
                         installed_catalog=self._packaged,
                         production_multiuser=True,
                         account_controls=AccountModuleControls(
@@ -628,7 +643,14 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             runtime=registry,
         )
         runtime_apps = _RuntimeApps(
-            registry, managed.directory, packaged, module_root, settings.approved_model_base_urls
+            registry,
+            managed.directory,
+            packaged,
+            module_root,
+            settings.approved_model_base_urls,
+            StorageSocketRoot(settings.managed_storage_socket_directory)
+            if settings.managed_storage_socket_directory is not None
+            else None,
         )
     elif directory_file is not None:
         managed = ManagedAccountsHTTP(
