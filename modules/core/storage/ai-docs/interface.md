@@ -18,7 +18,7 @@ based-on: docs/modules/storage.md、ADR-0001、contracts/；当前 ear_storage_c
 
 - 模块身份只来自部署签发的 token。部署内 `AuthOperator` 负责签发，业务代码只使用部署显式注入的凭据。SDK 使用显式配置，由调用方控制重试。
 - `write(ops, context, request_id=None)` 默认生成 UUIDv7。遇到 `CommitUnknown` 时，显式用 `e.request_id` 与原 ops、context 重放，即使使用的是 `write_with_retry`。冲突按第 3 节处理。
-- `snapshot()` 创建有界持久租约（默认 TTL 300 s，上限见[持久化指南](persistent-service-plan.md#7-远程-snapshot实际)），超限报 `ResourceLimit`，过期或不可用报 `SnapshotUnavailable`。每次读取复核当前授权；持写闸还原同一快照时，同一消费者的历史处理标记共享一次当前归属查询，权限复用限于该请求。可信归属 worker 可请求 `snapshot(profile="attribution")`，可信仅转写提取 worker 可请求 `snapshot(profile="transcript_extraction")`；这两种配置省略依赖组和边，依赖查询返回拒绝。仅转写配置在 SQL 统计行数和字节数之前，只保留 `transcript_segment`、`feedback` 两种原始记录及其类型登记和集合修订；非原始类型、处理标记和因果读授权规则不变。旧租约仍按实际存储大小复核上限，但重新打开时不暴露配置之外的原始记录及其类型元数据。默认、归属和历史执行快照的原始记录范围不变。
+- `snapshot()` 创建有界持久租约（默认 TTL 300 s，上限见[持久化指南](persistent-service-plan.md#7-远程-snapshot实际)），超限报 `ResourceLimit`，过期或不可用报 `SnapshotUnavailable`。每次读取复核当前授权；持共享读锁还原同一快照时，同一消费者的历史处理标记共享一次当前归属查询，权限复用限于该请求。可信归属 worker 可请求 `snapshot(profile="attribution")`，可信仅转写提取 worker 可请求 `snapshot(profile="transcript_extraction")`；这两种配置省略依赖组和边，依赖查询返回拒绝。仅转写配置在 SQL 统计行数和字节数之前，只保留 `transcript_segment`、`feedback` 两种原始记录及其类型登记和集合修订；非原始类型、处理标记和因果读授权规则不变。旧租约仍按实际存储大小复核上限，但重新打开时不暴露配置之外的原始记录及其类型元数据。默认、归属和历史执行快照的原始记录范围不变。
 - 远程 `subscribe`（签名以 `remote.py` 为准）向服务注册持久 consumer。调用方用 `poll_once()` 或 `run_until_idle(max_deliveries=100)` 驱动投递；`max_deliveries` 接受 1–10 000，轮询轮数也受同一有界泵限制。
 - 只投递有读权限且带 `can_subscribe` 的类型的 `data_changed`；`reevaluation_requested` 只投给该类型的 writer，目标类型须可读、获准订阅且有 `supports_reevaluation`，请求起因也须通过授权复核。注册默认从已发布的最大 stream seq 之后接收；已有恢复交接的类型按对应 watermark 接续。显式 `from_beginning` 仅供策略列出的核心类型所属模块；插件历史补处理经管理反馈显式发起。改变现有订阅须经存储管理反馈完整重配置；重新注册沿用原配置。新增类型只收切换后的事件，原有积压保留。
 - 语义是有限去重的**至少一次**：同一事件可能重投，handler 必须把业务写入与 `MarkProcessed` 放同一批；consumer 名必须属于本 principal。默认租约 30 秒、broker ack wait 60 秒、最多尝试 5 次、退避 1–60 秒（`ConsumerPolicy`）。租约过期的 ack/nack 得到确定的 `DeliveryExpired`（HTTP 410），之后会重投同一事件；超过最大尝试次数入死信，`replay` 只放回同一 consumer。旧消费标记没有 principal 时不自动认领，须由部署方用 `AuthOperator.reserve_consumer_identity` / `adopt_consumer_markers` 显式处理。
@@ -163,7 +163,7 @@ handler 内写入的固定处理方式（见第 2 节示例）：`already_proces
 签名以 `preflight.py`、`remote.py`、`http.py`、`service.py` 为准。
 
 - **管理目录** `RemoteStorageClient.list_plugin_directory(*, limit=50, after="")`，对应 `GET /v1/management/plugins?limit=&after=`（SDK 的 `limit` 为 1–100，`after` 为上一页最后一个模块名）。仅限模块 `api` 且主体带可信管理员角色，存储每次调用都重新鉴权。该控制面路径仅做 SELECT，业务读取走另行授权的登记表。返回 `{"items": [...], "next_after": 模块名|None}`（HTTP 外层另有 `"codec": 1`）；每项只含 `module`、`types`（`name`、`kind`、`supports_reevaluation`、`requires_dependencies`）、`enabled`、`online`、`status_source`，以及可选的 `revision`、`resources_ready`、`ever_enabled`、`need_recovery_decision`、`read_types`、`subscribe_types`。`online` **恒为 `None`**，`status_source` 恒为 `"storage_management"`。SDK 对响应严格校验（多余字段、伪造的 online、乱序、坏游标或超限均报 `ProtocolError`）；服务端单页类型/权限/体积超限会拒绝（`ProjectionLimit`），应请求更小的页。
-- **调用预检** `preflight_llm_call(LLMCallPreflight) -> LLMCallPreflight`，对应 `POST /v1/llm/preflight`，任何已认证模块都能调用，`caller_module` 必须等于认证出的模块。模型网关对带 `request_event_id` 的调用使用调用方自己的令牌。请求只含因果元数据：`caller_module`、`request_event_id`、`root_feedback_id`、`depth`、`started_at`、`additional_causes`。存储在持有写入准入闸门期间先对声明的全部起因类型（以及非 `system` 根所需的 `feedback`）复核读权限，通过后才披露请求细节。请求必须是真实已提交的重判请求，目标类型的 writer 必须是调用方，`started_at` 限请求时刻至当前时刻。起因必须指向真实带类型的版本，根必须是 `feedback` 记录。响应仅返回规范化起因（保留请求的全部起因）。预检在当前授权下检查当时的状态，每次尝试前须重新调用；使用实时客户端的可选能力 `LLMPreflightClient`。
+- **调用预检** `preflight_llm_call(LLMCallPreflight) -> LLMCallPreflight`，对应 `POST /v1/llm/preflight`，任何已认证模块都能调用，`caller_module` 必须等于认证出的模块。模型网关对带 `request_event_id` 的调用使用调用方自己的令牌。请求只含因果元数据：`caller_module`、`request_event_id`、`root_feedback_id`、`depth`、`started_at`、`additional_causes`。存储在持有共享准入锁期间先对声明的全部起因类型（以及非 `system` 根所需的 `feedback`）复核读权限，通过后才披露请求细节。请求必须是真实已提交的重判请求，目标类型的 writer 必须是调用方，`started_at` 限请求时刻至当前时刻。起因必须指向真实带类型的版本，根必须是 `feedback` 记录。响应仅返回规范化起因（保留请求的全部起因）。预检在当前授权下检查当时的状态，每次尝试前须重新调用；使用实时客户端的可选能力 `LLMPreflightClient`。
 - **call_id 占用检查** `call_id_occupied(call_id) -> bool`，对应 `POST /v1/llm/call-id-check`（请求体恰为 `{"call_id": ...}`，响应恰为 `{"occupied": bool}`）。**仅 `llm_gateway` 可调用**，检查当时该全局 ID 是否已被任一类别占用，取值独立于 ACL 隐藏及普通读取。旧存储缺该入口时 SDK 调用失败，调用方须停止本次请求。
 - 内存版 `MemoryStorage` 只在测试里提供 `call_id_occupied`、`preflight_llm_call`（无凭据，TEST-ONLY）；目录只有远程客户端。
 
@@ -202,7 +202,7 @@ uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run 
 
 ### 写入依赖校验的读取范围
 
-SQL 写入事务持同一写闸。依赖投影只读取本批可能修改或重用的当前依赖组，以及从本批拟登记的语义目标按当前版本可达的已有路径；旧依赖边指向对象身份，沿路径使用当前版本。任何新环至少含一条本批登记边，最后用纯校验器检查批末图。保留缺版本、权限、旧组比较、唯一约束、批末新鲜度和回执检查。`max_graph_edges` 约束本次相关投影与批末局部校验；语义对象集合仍受原投影预算。
+SQL 写入事务持全局读写闸的独占锁；完全只读操作持共享锁，带状态修复的读取保持独占，见[逐项分类](persistent-service-plan.md#操作与锁分类)。依赖投影只读取本批可能修改或重用的当前依赖组，以及从本批拟登记的语义目标按当前版本可达的已有路径；旧依赖边指向对象身份，沿路径使用当前版本。任何新环至少含一条本批登记边，最后用纯校验器检查批末图。保留缺版本、权限、旧组比较、唯一约束、批末新鲜度和回执检查。`max_graph_edges` 约束本次相关投影与批末局部校验；语义对象集合仍受原投影预算。
 
 
 ## 可选渠道证据入库

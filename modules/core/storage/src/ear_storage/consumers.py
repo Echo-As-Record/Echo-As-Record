@@ -37,7 +37,7 @@ from ear_storage.recording_publish import RecordingPublishPolicy
 from ear_storage.relay import RelayConfig
 from ear_storage.repository import registry_from_db
 from ear_storage.scheduler_access import guard_graph, strict_scheduler
-from ear_storage.schema import check_schema, connection, one, writer
+from ear_storage.schema import check_schema, connection, one, reader, writer
 
 
 @dataclass(frozen=True)
@@ -126,8 +126,8 @@ class ConsumerService:
         self.broker = ConsumerBroker(relay, ack_wait=self.policy.ack_wait)
 
     @contextmanager
-    def session(self, token: str):
-        with connection(self.dsn) as conn, writer(conn):
+    def session(self, token: str, *, shared: bool = False):
+        with connection(self.dsn) as conn, reader(conn) if shared else writer(conn):
             check_schema(conn)
             principal = authenticate(conn, token_digest(token))
             if self._recording_publish_policy.scoped(principal):
@@ -167,7 +167,7 @@ class ConsumerService:
         return row
 
     def register(self, token: str, request: RegisterConsumer) -> dict[str, Any]:
-        with self.session(token) as (conn, principal, registry):
+        with self.session(token, shared=False) as (conn, principal, registry):
             if not principal.owns_consumer(request.consumer):
                 raise PermissionDenied("access denied")
             if request.from_beginning and (
@@ -285,7 +285,7 @@ class ConsumerService:
             )
         except ConsumerUnavailable:
             return {"codec": 1, "status": "pending"}
-        with self.session(token) as (conn, principal, registry):
+        with self.session(token, shared=False) as (conn, principal, registry):
             current_row = self.owned(conn, principal, request.consumer)
             if current_row[2] != durable:
                 return {"codec": 1, "status": "pending"}
@@ -398,7 +398,7 @@ class ConsumerService:
         )
 
     def _flush(self, token: str, name: str) -> None:
-        with self.session(token) as (conn, principal, registry):
+        with self.session(token, shared=True) as (conn, principal, registry):
             row = self.owned(conn, principal, name)
             # One broker operation per call. Prioritize the active generation;
             # SQL excludes retired ordinary completions lacking CURRENT rights,
@@ -478,7 +478,7 @@ class ConsumerService:
                 raise
             self._cleanup_pending("broker_unavailable")
             return
-        with self.session(token) as (conn, principal, _registry):
+        with self.session(token, shared=False) as (conn, principal, _registry):
             self.owned(conn, principal, name)
             conn.execute(
                 "UPDATE storage.consumer_deliveries SET ack_pending=false "
@@ -502,7 +502,7 @@ class ConsumerService:
     def fetch(self, token: str, request: ConsumerRequest) -> dict[str, Any]:
         name = request.consumer
         self._flush(token, name)
-        with self.session(token) as (conn, principal, registry):
+        with self.session(token, shared=False) as (conn, principal, registry):
             row = self.owned(conn, principal, name)
             if not row[6]:
                 return {"codec": 1, "status": "pending", "delivery": None}
@@ -535,7 +535,7 @@ class ConsumerService:
             message: BrokerDelivery | None = self.broker.call(
                 "fetch", durable=durable, timeout=self.policy.poll_timeout
             )
-            with self.session(token) as (conn, principal, registry):
+            with self.session(token, shared=False) as (conn, principal, registry):
                 row = self.owned(conn, principal, name)
                 if row[8] != fence or not row[9] or row[2] != durable or not row[6]:
                     return {"codec": 1, "status": "busy", "delivery": None}
@@ -618,7 +618,7 @@ class ConsumerService:
                 )
 
     def finish(self, token: str, request: DeliveryCommand, *, nack: bool) -> dict[str, Any]:
-        with self.session(token) as (conn, principal, registry):
+        with self.session(token, shared=False) as (conn, principal, registry):
             row = self.owned(conn, principal, request.consumer)
             delivery = conn.execute(
                 "SELECT d.delivery_id,d.event_id,d.attempt,d.state,"
@@ -675,7 +675,7 @@ class ConsumerService:
         return {"codec": 1, "status": desired}
 
     def deadletters(self, token: str, request: ConsumerRequest) -> dict[str, Any]:
-        with self.session(token) as (conn, principal, registry):
+        with self.session(token, shared=True) as (conn, principal, registry):
             row = self.owned(conn, principal, request.consumer)
             rows = conn.execute(
                 "SELECT delivery_id,event_id,attempt,error_code FROM storage.consumer_deliveries "
@@ -701,7 +701,7 @@ class ConsumerService:
             return {"codec": 1, "deadletters": result}
 
     def replay(self, token: str, request: ReplayCommand) -> dict[str, Any]:
-        with self.session(token) as (conn, principal, registry):
+        with self.session(token, shared=False) as (conn, principal, registry):
             row = self.owned(conn, principal, request.consumer)
             # Management recovery requires a new approved feedback, not a raw
             # transport replay that could lose the task/result recovery stage.

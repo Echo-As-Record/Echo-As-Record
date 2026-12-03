@@ -609,7 +609,7 @@ def switch(conn, body):
 def job_status(client, job_id):
     if not is_id(job_id):
         raise InvalidRequest("invalid job id")
-    with client._session() as (conn, principal, _reader):
+    with client._session(shared=False) as (conn, principal, _reader):
         if (
             principal.module != "api"
             and conn.execute(

@@ -305,7 +305,9 @@ def test_storage_occupancy_ignores_read_acl_but_checks_live_identity():
         module = "llm_gateway"
 
         @contextmanager
-        def _session(self):
+        def _session(self, *, shared):
+            assert shared is True
+
             def execute(sql, params):
                 calls.append((sql, params))
                 return SimpleNamespace(fetchone=lambda: (1,))

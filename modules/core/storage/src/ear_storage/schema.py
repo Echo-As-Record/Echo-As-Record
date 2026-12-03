@@ -13,6 +13,7 @@ from ear_storage_client.engine import canonical_json
 from psycopg import sql
 
 SCHEMA_VERSION = 14
+# Stable admission key: readers share it; every possible mutation takes it exclusively.
 WRITER_GATE = 0x45415253544F5245
 
 
@@ -60,9 +61,18 @@ def one(
 
 @contextmanager
 def writer(conn: psycopg.Connection) -> Iterator[None]:
+    """Exclusive admission, including operations that may repair state while reading."""
     with conn.transaction():
         # First application statement after BEGIN. Same gate for migrations/bootstrap/batches.
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (WRITER_GATE,))
+        yield
+
+
+@contextmanager
+def reader(conn: psycopg.Connection) -> Iterator[None]:
+    """Read-only admission; authenticate only after the shared lock is granted."""
+    with conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock_shared(%s)", (WRITER_GATE,))
         yield
 
 

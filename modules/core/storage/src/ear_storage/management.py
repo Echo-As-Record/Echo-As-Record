@@ -138,7 +138,7 @@ def attach_feedback(conn, backend, principal: Principal, ops, result) -> None:
 
 def submit(client, body: ManagementInput) -> dict[str, Any]:
     # Reuse the original raw envelope on response loss; authority is rechecked by write().
-    with client._session() as (conn, principal, _reader):
+    with client._session(shared=True) as (conn, principal, _reader):
         require_admin(principal)
         old = conn.execute(
             "SELECT feedback_id,body_text FROM storage.management_authority "
@@ -167,7 +167,7 @@ def submit(client, body: ManagementInput) -> dict[str, Any]:
         payload=body.payload(),
     )
     receipt = client.write([AppendRaw(raw)], Context.system()).check()[0]
-    with client._session() as (conn, principal, _reader):
+    with client._session(shared=True) as (conn, principal, _reader):
         row = one(
             conn,
             "SELECT result_id FROM storage.management_tasks WHERE feedback_id=%s",
@@ -298,7 +298,7 @@ class ManagementProcessor:
 
         Use the latest scoped delivery, so an approved replay supersedes older DLQ
         entries. No broker I/O, business event or successful consumption marker.
-        The caller holds the writer gate; status reads and workers share this path.
+        The caller holds the exclusive gate, including status reads that repair state.
         """
         tasks = conn.execute(
             "SELECT t.feedback_id,d.delivery_id,d.state,d.attempt,"

@@ -1,4 +1,4 @@
-"""Bounded durable leases, captured under the shared READ COMMITTED writer gate.
+"""Bounded durable leases, created under exclusive WRITER_GATE; read under shared WRITER_GATE.
 
 No pickle/state blob: one canonical text per record revision, edge, set, grant
 specification or processed marker. SQL measures every source before hydration.
@@ -434,7 +434,7 @@ def load_reader(
     blocked: set[tuple[str, int]] = set()
     groups: list[Sequence[Any]] = []
     edges: dict[tuple[str, int], list[DependencyRecord]] = {}
-    # The caller holds the writer gate throughout this hydration. Check current
+    # The caller holds the shared gate throughout this hydration. Check current
     # ownership once per consumer, including denials, never across reads or leases.
     consumer_access: dict[str, bool] = {}
     for kind, key, dtype, text in conn.execute(
