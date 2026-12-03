@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
@@ -37,6 +38,7 @@ from nats.js.errors import NotFoundError
 from provision_accounts import (
     HostInventory,
     Lane,
+    NatsDockerMode,
     UnknownOutcome,
     VerifiedLane,
     _file,
@@ -309,17 +311,102 @@ def _notes_rule(dsn: str, lane: Lane, token: str, check: Callable[[], None]) -> 
     return rule_id
 
 
-def _command(argv: list[str], *, timeout: float = 12) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
+def _command(
+    argv: list[str], *, timeout: float = 12, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        argv, capture_output=True, text=True, timeout=timeout, check=False, env=env
+    )
 
 
-def _docker(*args: str) -> subprocess.CompletedProcess[str]:
-    # Do not use an ambient Docker context or remote daemon.
-    return _command(["/usr/bin/docker", "--host", "unix:///var/run/docker.sock", *args])
+_DOCKER_CLI = Path("/usr/bin/docker")
+_SYSTEM_DOCKER_SOCKET = Path("/var/run/docker.sock")
+_ROOTLESS_TEST_DAEMON_LABEL = "ear.c32.disposable=nats-only"
 
 
-def _inspect(name: str) -> dict | None:
-    result = _docker("container", "inspect", name)
+@dataclass(frozen=True)
+class _DockerTarget:
+    mode: NatsDockerMode
+    socket: Path
+    broker_user: str
+    socket_identity: tuple[int, int] | None = None
+
+
+def _system_docker() -> _DockerTarget:
+    return _DockerTarget("system", _SYSTEM_DOCKER_SOCKET, f"{os.geteuid()}:{os.getegid()}")
+
+
+def _docker(*args: str, target: _DockerTarget | None = None) -> subprocess.CompletedProcess[str]:
+    target = _system_docker() if target is None else target
+    if target.socket_identity is not None:
+        current = target.socket.lstat()
+        if (current.st_dev, current.st_ino) != target.socket_identity:
+            raise RuntimeError("selected Docker socket changed")
+    # /proc/self/fd cannot contain a Docker config.json. Neither a home config nor
+    # an inherited environment, context, proxy, plugin path or PATH selects the endpoint.
+    return _command(
+        [str(_DOCKER_CLI), "--config", "/proc/self/fd", "--host", f"unix://{target.socket}", *args],
+        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+    )
+
+
+def _broker_target(mode: NatsDockerMode) -> _DockerTarget:
+    try:
+        if mode == "system":
+            target = _system_docker()
+            socket_uid = 0
+        elif mode == "rootless-nats-test" and (socket_uid := os.geteuid()) != 0:
+            # Deliberately not the user's normal rootless socket or any production path.
+            runtime = Path(f"/run/user/{socket_uid}")
+            lab = runtime / "ear-c32-nats-test"
+            require_private_settings_root(runtime)
+            require_private_settings_root(lab)
+            target = _DockerTarget(mode, lab / "docker.sock", "0:0")
+        else:
+            raise ValueError("invalid broker Docker mode or rootless host UID")
+        executable = _DOCKER_CLI.lstat()
+        if (
+            _DOCKER_CLI.resolve(strict=True) != _DOCKER_CLI
+            or not stat.S_ISREG(executable.st_mode)
+            or executable.st_uid != 0
+            or executable.st_mode & (stat.S_ISUID | stat.S_ISGID | 0o022)
+            or not executable.st_mode & stat.S_IXUSR
+        ):
+            raise ValueError("untrusted Docker client")
+        socket = target.socket.lstat()
+        if (
+            not stat.S_ISSOCK(socket.st_mode)
+            or socket.st_uid != socket_uid
+            or socket.st_mode & 0o007
+        ):
+            raise ValueError("untrusted Docker socket")
+        target = _DockerTarget(
+            mode, target.socket, target.broker_user, (socket.st_dev, socket.st_ino)
+        )
+        result = _docker(
+            "info", "--format", "{{json .SecurityOptions}}\n{{json .Labels}}", target=target
+        )
+        if result.returncode:
+            raise ValueError("Docker info unavailable")
+        security, labels = (json.loads(line) for line in result.stdout.splitlines())
+        if not isinstance(security, list) or not all(isinstance(item, str) for item in security):
+            raise ValueError("Docker security options unavailable")
+        options = {item.split(",", 1)[0] for item in security}
+        if "name=userns" in options or ("name=rootless" in options) != (
+            mode == "rootless-nats-test"
+        ):
+            raise ValueError("Docker namespace mode mismatch")
+        if mode == "rootless-nats-test" and (
+            not isinstance(labels, list) or _ROOTLESS_TEST_DAEMON_LABEL not in labels
+        ):
+            raise ValueError("Docker daemon is not designated for disposable NATS tests")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        raise RuntimeError(f"{mode} Docker unavailable or does not match the NATS mode") from None
+    return target
+
+
+def _inspect(name: str, *, target: _DockerTarget | None = None) -> dict | None:
+    result = _docker("container", "inspect", name, target=target)
     if result.returncode == 0:
         return json.loads(result.stdout)[0]
     if "No such container:" in result.stderr or "No such object:" in result.stderr:
@@ -375,24 +462,65 @@ async def _stream(
         await nc.close()
 
 
+def _verify_broker_container(
+    current: dict,
+    inventory: HostInventory,
+    lane: Lane,
+    target: _DockerTarget,
+    receipt: dict | None,
+) -> None:
+    spec = current["Config"]
+    host = current["HostConfig"]
+    networks = current["NetworkSettings"]["Networks"] or {}
+    root = lane.root / "nats"
+    if (
+        (spec["Labels"] or {}).get(_LABEL) != lane.plan.claim
+        or current["Image"] != inventory.nats_image
+        or spec["Entrypoint"] != ["nats-server"]
+        or spec["Cmd"] != ["-c", "/lane-nats.conf"]
+        or spec["User"] != target.broker_user
+        or host["Privileged"]
+        or host["UsernsMode"]
+        or host["CapAdd"]
+        or host["CapDrop"] != ["ALL"]
+        or host["SecurityOpt"] not in (["no-new-privileges"], ["no-new-privileges=true"])
+        or not host["ReadonlyRootfs"]
+        or host["NetworkMode"] not in {"default", "bridge"}
+        or host["PublishAllPorts"]
+        or set(networks) - {"bridge"}
+        or host["PortBindings"] != _broker_bindings(lane)
+        or {(m["Type"], m["Source"], m["Destination"], m["RW"]) for m in current["Mounts"]}
+        != {
+            ("bind", str(root / "server.conf"), "/lane-nats.conf", False),
+            ("bind", str(root / "data"), "/jetstream", True),
+        }
+        or (receipt is not None and receipt != {"container_id": current["Id"]})
+    ):
+        raise UnknownOutcome("JetStream container claim mismatch")
+
+
+def _broker_bindings(lane: Lane) -> dict:
+    return {"4222/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(lane.plan.nats_port)}]}
+
+
 def _broker(
     inventory: HostInventory,
     lane: Lane,
     check: Callable[[], None],
     *,
+    target: _DockerTarget,
     consumer: tuple[str, int, list[str]] | None = None,
 ) -> None:
+    if target.mode != inventory.nats_docker_mode or target.socket_identity is None:
+        raise ValueError("JetStream requires a verified Docker target for the inventory mode")
+    if (
+        lane.plan.fingerprint != inventory.fingerprint()
+        or lane.root != inventory.managed_runtime_resources_directory / lane.plan.subject
+    ):
+        raise UnknownOutcome("JetStream lane inventory binding mismatch")
     plan = lane.plan
     name = plan.name + "_nats"
     root, data = lane.root / "nats", lane.root / "nats" / "data"
-    if consumer is None:
-        child_directory(lane.root, "nats")
-        child_directory(root, "data")
-    else:
-        require_private_settings_root(root)
-        require_private_settings_root(data)
-        if not any(data.iterdir()):
-            raise UnknownOutcome("JetStream persisted data missing")
     if any(c in str(root) for c in ",\n\r"):
         raise ValueError("invalid broker mount path")
     config = (
@@ -401,25 +529,32 @@ def _broker(
     ).encode()
     path = root / "server.conf"
     receipt_path = lane.root / "broker.json"
-    if consumer is None:
+    receipt = read_document(receipt_path)
+    if receipt is None and consumer is None:
+        child_directory(lane.root, "nats")
+        child_directory(root, "data")
         write_fixed(path, config)
-        receipt = read_document(receipt_path)
     else:
+        if receipt is None:
+            raise UnknownOutcome("JetStream receipt missing")
+        require_private_settings_root(root)
+        require_private_settings_root(data)
+        if not any(data.iterdir()):
+            raise UnknownOutcome("JetStream persisted data missing")
         file = _file(path)
         with file.locked(write=False) as fd:
             if file.read(fd) != config:
                 raise UnknownOutcome("JetStream fixed configuration changed")
-        receipt = read_document(receipt_path)
-        if receipt is None:
-            raise UnknownOutcome("JetStream receipt missing")
     check()
-    current = _inspect(name)
+    current = _inspect(name, target=target)
     if current is None:
-        if receipt is not None:
+        if receipt is not None or any(data.iterdir()):
             raise UnknownOutcome("JetStream container disappeared")
+        check()
         _docker(
             "create",
             "--pull=never",
+            "--network=bridge",
             "--name",
             name,
             "--label",
@@ -427,7 +562,7 @@ def _broker(
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges",
             "--user",
-            f"{os.geteuid()}:{os.getegid()}",
+            target.broker_user,
             "--read-only",
             "--memory",
             "128m",
@@ -447,30 +582,32 @@ def _broker(
             inventory.nats_image,
             "-c",
             "/lane-nats.conf",
+            target=target,
         )
-        current = _inspect(name)
+        current = _inspect(name, target=target)
     if current is None:
         raise RuntimeError("JetStream container unavailable")
-    if (
-        current["Config"]["Labels"].get(_LABEL) != plan.claim
-        or current["Image"] != inventory.nats_image
-        or current["Config"]["Entrypoint"] != ["nats-server"]
-        or current["Config"]["Cmd"] != ["-c", "/lane-nats.conf"]
-        or current["HostConfig"]["PortBindings"]
-        != {"4222/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(plan.nats_port)}]}
-        or {(m["Type"], m["Source"], m["Destination"], m["RW"]) for m in current["Mounts"]}
-        != {
-            ("bind", str(root / "server.conf"), "/lane-nats.conf", False),
-            ("bind", str(data), "/jetstream", True),
-        }
-        or (receipt is not None and receipt != {"container_id": current["Id"]})
-    ):
-        raise UnknownOutcome("JetStream container claim mismatch")
+    _verify_broker_container(current, inventory, lane, target, receipt)
     check()
-    if not current["State"]["Running"] and _docker("start", current["Id"]).returncode:
-        raise RuntimeError("JetStream container unavailable")
+    if not current["State"]["Running"]:
+        container_id = current["Id"]
+        if _docker("start", container_id, target=target).returncode:
+            raise RuntimeError("JetStream container unavailable")
+        current = _inspect(container_id, target=target)
+        if current is None or not current["State"]["Running"]:
+            raise RuntimeError("JetStream container not running")
+        _verify_broker_container(current, inventory, lane, target, {"container_id": container_id})
+    # Inspect effective state rather than trusting the requested PortBindings alone.
+    network = current["NetworkSettings"]
+    bindings = {k: v for k, v in (network["Ports"] or {}).items() if v}
+    if not bindings:
+        raise RuntimeError("JetStream loopback publication unavailable")
+    if bindings != _broker_bindings(lane) or set(network["Networks"] or {}) != {"bridge"}:
+        raise UnknownOutcome("JetStream effective network mismatch")
     cfg = relay_config(lane)
+    check()
     asyncio.run(_stream(cfg, may_create=receipt is None, consumer=consumer))
+    require_private_settings_root(data)
     if consumer is None:
         write_document(receipt_path, {"container_id": current["Id"]})
 
@@ -586,16 +723,19 @@ class SystemdServices:
 
 class LocalLaneBackend:
     def __init__(self, inventory: HostInventory, *, services: Callable[[Lane], None] | None = None):
+        inventory.require_managed_nats()
         self.inventory = inventory
         self.services = SystemdServices() if services is None else services
 
     def __call__(self, lane: Lane, check: Callable[[], None]) -> VerifiedLane:
         profile = self.inventory.recording
         check()
+        target = _broker_target(self.inventory.nats_docker_mode)
+        check()
         dsn = _database(self.inventory, lane, check)
         entries = _identities(dsn, lane, check)
         rule_id = _notes_rule(dsn, lane, entries["extraction"]["token"], check)
-        _broker(self.inventory, lane, check)
+        _broker(self.inventory, lane, check, target=target)
         write_document(
             lane.root / "recording.json",
             {
@@ -652,6 +792,8 @@ class LocalLaneBackend:
             or lane.plan.fingerprint != self.inventory.fingerprint()
         ):
             raise UnknownOutcome("lane inventory binding mismatch")
+        target = _broker_target(self.inventory.nats_docker_mode)
+        check()
         dsn = _database(self.inventory, lane, check, resume=True)
         entries = _identities(dsn, lane, check, resume=True)
         expected = {
@@ -721,7 +863,7 @@ class LocalLaneBackend:
             or config.get("event_types") != ["data_changed", "reevaluation_requested"]
         ):
             raise UnknownOutcome("registered extraction configuration mismatch")
-        _broker(self.inventory, lane, check, consumer=(row[2], start, filters))
+        _broker(self.inventory, lane, check, target=target, consumer=(row[2], start, filters))
         check()
         self.services(lane)
         self._verify(lane, entries, check, register=False)

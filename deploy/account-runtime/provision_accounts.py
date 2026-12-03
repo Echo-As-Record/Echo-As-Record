@@ -31,13 +31,22 @@ from ear_api.models import decode_json_object
 from ear_api.private_settings import PrivateSettingsFile
 from ear_api.runtime_projection import RuntimeLane
 from ear_api.upstream import GatewayError
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 _LIMIT = 65536
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 _SUBJECT = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 _CODE = "provision_unavailable"
 PendingStatus = Literal["ready", "stopped", "retry", "unknown"]
+NatsDockerMode = Literal["system", "rootless-nats-test"]
 
 
 class UnknownOutcome(RuntimeError):
@@ -71,6 +80,15 @@ class HostInventory(_Strict):
     recording: Recording
     max_lanes: int = Field(default=8, ge=1, le=16, strict=True)
     materials_policy_file: Path | None = None
+    nats_docker_mode: NatsDockerMode = "system"
+
+    @model_serializer(mode="wrap")
+    def serialize(self, serialize: SerializerFunctionWrapHandler) -> dict:
+        # Preserve the old serialized inventory and fingerprints, including explicit system mode.
+        payload = serialize(self)
+        if self.nats_docker_mode == "system":
+            payload.pop("nats_docker_mode", None)
+        return payload
 
     @model_validator(mode="after")
     def validate_fixed(self) -> Self:
@@ -81,7 +99,12 @@ class HostInventory(_Strict):
             raise ValueError("invalid model allowlist")
         return self
 
+    def require_managed_nats(self) -> None:
+        if self.nats_docker_mode != "system":
+            raise ValueError("rootless Docker is only for disposable NATS tests")
+
     def check_paths(self) -> None:
+        self.require_managed_nats()
         roots = (
             self.account_directory_file.parent,
             self.managed_runtime_directory,

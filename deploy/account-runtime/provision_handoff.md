@@ -50,6 +50,16 @@ Use an installed Ear Python environment on Linux and an **owner-only 0600** JSON
 - `recording.json` is the stock `ear-native-worker` configuration; `extraction.json` is the stock `tools/mvp_worker.py` configuration. The backend checks recording publish identity, Storage readiness, gateway access, and registers the exact stock extraction consumer without fetching. The provisioner starts Storage, Gateway and Outbox Relay; the separate host service dispatches the native slot and bounded extraction ticks. A managed lane gets its own no-action notes rule and a manual-only recording profile without fixed windows. No worker overrides can come from the initialization endpoint. The supplied launcher is an operator assertion of offline isolation; this provisioner validates its config but does not run it or enforce an OS sandbox.
 - `reconcile_once(config, directory, backend)` is importable from this directory. `LocalLaneBackend(inventory, services=...)` can take a **trusted** `Callable[[Lane], None]` that starts the stock services instead of using systemd (e.g. a test-owned subprocess), using `provision_lane.py <lane-root>`. The same backend still performs real PostgreSQL/JetStream work and validates HTTP and consumer readiness. `LaneBackend` is a trusted code interface, not a serialized plugin or shell option.
 
+## Rootless JetStream 隔离实验
+
+`nats_docker_mode` 未设置时沿用固定系统 Docker，不读取客户端环境里的 socket 或 context。`rootless-nats-test` 只供隔离的 NATS 测试夹具使用，正常宿主预置和调度会拒绝此配置。实验需要独立测试 daemon 和专用本地 socket，不能指向正式 daemon。它不解决宿主与正式 API 容器之间的私有目录归属和 Storage 连通性。
+
+## 既有账号迁移预检
+
+`migrate_accounts.py --legacy-config /private/input/multiuser.json --stage-dir /private/staging/candidate --admin-subject <现有普通账号标识>` 默认只校验一份受保护的正式配置副本；加 `--stage` 才会写一个全新私有目录。明确选择系统管理员，不导入旧运维令牌为登录身份。工具保留两户原登录，在新目录中只保存其散列；Storage、GPS、收件路径、原模块状态不改。它不会启动任何服务或修改原配置。候选仍引用原有数据路径，不能直接当作合成环境启动。
+
+可选 `--module-policy /private/input/policy.json` 接收一份经人工核对的 `0600` 快照，例如 `{"version":1,"enabled_by_subject":{"owner":["recording_upload","location_upload","activity_notes","sequential_records"],"member":["activity_notes","sequential_records"]}}`。必须明确列出两户；未列出的模块初始关闭，不能用一户的设置替另一户推断。只写新的账号策略根，不覆盖已有策略或修改 broker，更不启动 worker。发布时仍要在目标 API 命名空间验证账号、入口和历史回执；镜像回退不能越过已撤销的登录或角色变更，不可直接恢复旧的静态账号配置。
+
 ## 发布边界
 
 这是一套隔离运行实现，不是正式切换工具。真实 Octopus 的 Docker、录音 launcher、跨 UID 挂载、系统重启和原有账号迁移仍须在该宿主验证。没有上线账号目录或迁移旧凭据；不把合成语音和提供者替身当作真实识别、上游模型或共享 GPU 验收。不要用真实用户库作为这里的初始化资源。
