@@ -1,0 +1,9 @@
+{
+  "metadata": {
+    "id": "librechat",
+    "name": "LibreChat 预处理",
+    "category": "preprocessing",
+    "description": "将 LibreChat 采集取得的会话、消息和附件转换为 Ear 时序记录。此处开关控制既有的 LibreChat 导入服务。"
+  },
+  "config": {}
+}

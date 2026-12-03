@@ -1,0 +1,31 @@
+{
+  "api_version": 1,
+  "metadata": {
+    "id": "daily_digest",
+    "name": "Daily Digest",
+    "description": "Assemble a synthetic digest",
+    "category": "application"
+  },
+  "interaction": {
+    "settings": {
+      "prefix": {
+        "type": "string",
+        "label": "Prefix",
+        "description": "Text before the digest",
+        "default": "Digest",
+        "max_length": 50
+      }
+    },
+    "job_fields": {
+      "days": {
+        "type": "integer",
+        "label": "Days",
+        "description": "Days to include",
+        "default": 1,
+        "min": 1,
+        "max": 7
+      }
+    },
+    "job_label": "Build digest"
+  }
+}

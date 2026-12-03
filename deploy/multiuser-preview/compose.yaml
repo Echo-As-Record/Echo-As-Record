@@ -1,0 +1,91 @@
+# Standalone preview only; do not merge with deploy/compose.yaml or live Ear.
+x-storage: &storage
+  image: ${PREVIEW_STORAGE_IMAGE:?set a pinned preview storage image}
+  pull_policy: never
+  entrypoint: [python, /preview.py]
+  command: [serve]
+  user: '10001:10001'
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  volumes:
+    - ./preview.py:/preview.py:ro
+  tmpfs: ['/tmp:size=16m,noexec,nosuid,mode=1777']
+  mem_limit: 256m
+  cpus: 1.0
+  pids_limit: 128
+  stop_grace_period: 40s
+  healthcheck:
+    test: [CMD, python, -c, 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8000/health/ready", timeout=4).close()']
+    interval: 3s
+    timeout: 5s
+    retries: 20
+
+services:
+  postgres:
+    image: ${PREVIEW_PG_IMAGE:?set a pinned preview Postgres image}
+    pull_policy: never
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_admin_password
+      POSTGRES_INITDB_ARGS: '--auth-local=peer --auth-host=scram-sha-256'
+    secrets: [pg_admin_password]
+    volumes: [postgres_data:/var/lib/postgresql/data]
+    networks: [db_a, db_b]
+    mem_limit: 512m
+    cpus: 1.0
+    healthcheck:
+      # Force TCP so the image's temporary socket-only init server never passes.
+      test: [CMD, pg_isready, -q, -h, 127.0.0.1, -U, postgres, -d, postgres]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+  storage-a: &storage-a
+    <<: *storage
+    environment: {PREVIEW_ACCOUNT: a}
+    networks: [db_a, account_a]
+    secrets:
+      - {source: owner_a, target: owner_password, uid: '10001', gid: '10001', mode: 0400}
+  storage-b: &storage-b
+    <<: *storage
+    environment: {PREVIEW_ACCOUNT: b}
+    networks: [db_b, account_b]
+    secrets:
+      - {source: owner_b, target: owner_password, uid: '10001', gid: '10001', mode: 0400}
+  bootstrap-a:
+    <<: *storage-a
+    profiles: [tools]
+    command: [bootstrap]
+    healthcheck: {disable: true}
+    logging: {driver: none}
+  bootstrap-b:
+    <<: *storage-b
+    profiles: [tools]
+    command: [bootstrap]
+    healthcheck: {disable: true}
+    logging: {driver: none}
+  probe:
+    profiles: [tools]
+    image: ${PREVIEW_STORAGE_IMAGE:?set a pinned preview storage image}
+    pull_policy: never
+    user: '10001:10001'
+    entrypoint: [python, /preview.py]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes: [./preview.py:/preview.py:ro]
+    networks: [account_a, account_b]
+    secrets:
+      - {source: probe_credentials, target: probe.json, uid: '10001', gid: '10001', mode: 0400}
+
+secrets:
+  probe_credentials: {environment: PREVIEW_PROBE_JSON}
+  pg_admin_password: {environment: PREVIEW_PG_ADMIN_PASSWORD}
+  owner_a: {environment: PREVIEW_OWNER_A_PASSWORD}
+  owner_b: {environment: PREVIEW_OWNER_B_PASSWORD}
+volumes:
+  postgres_data: {}
+networks:
+  db_a: {internal: true}
+  db_b: {internal: true}
+  account_a: {internal: true}
+  account_b: {internal: true}

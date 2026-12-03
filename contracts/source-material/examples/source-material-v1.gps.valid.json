@@ -1,0 +1,9 @@
+{
+  "kind": "gps_points",
+  "version": 1,
+  "material_id": "synthetic-gps-01",
+  "captured_at": "2026-01-02T03:04:05Z",
+  "ended_at": null,
+  "media_type": "application/json",
+  "capture_id": "synthetic-capture-01"
+}

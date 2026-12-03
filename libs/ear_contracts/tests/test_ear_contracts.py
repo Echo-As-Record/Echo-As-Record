@@ -30,6 +30,7 @@ from ear_contracts import (
     to_json_dict,
 )
 from ear_contracts.source_evidence import EvidenceSubmission
+from ear_contracts.source_material import Material
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ValidationError
 
@@ -38,6 +39,7 @@ MODELS: dict[str, type[BaseModel]] = {
     "llm-call-record": LLMCallRecord,
     "raw-record": RawRecord,
     "source-evidence-submission": EvidenceSubmission,
+    "source-material-v1": Material,
     "semantic-record": SemanticRecord,
     "system-record": SystemRecord,
     "dependency-record": DependencyRecord,

@@ -1,7 +1,7 @@
 """① 存储与事件的客户端。
 
 各模块依赖 StorageClient（protocol.py）；开发和测试时用 MemoryStorage（memory.py）。
-接口说明见 services/storage/ai-docs/interface.md。
+接口说明见 modules/core/storage/ai-docs/interface.md。
 """
 
 from ear_contracts import TracedCause

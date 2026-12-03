@@ -1,0 +1,112 @@
+---
+audience: human
+doc-type: reference
+based-on: 录音、位置与 LibreChat 预处理源码、ingest 兼容接线、部署脚本与测试；设计 v1.2 §3、渠道扩展设计、手机客户端协议与 GPS 逆地理编码设计
+---
+
+# 录音预处理
+
+录音模块处理音频、转写、环境音、局部说话人、声纹与人物归属。原生音频和旧 Ear 已有识别结果分别走识别与转换路径，输出共用记录格式。
+
+| 路径 | 代码与入口 |
+|---|---|
+| 原生收件及识别 | [`ear_adapter`](src/ear_adapter/recording_worker.py)、[录音 worker](ai-docs/recording-preprocess.md)。手机材料由[核心收件](../../core/materials/README.md)分派。 |
+| 旧 Ear 结果转换 | [旧 Ear 采集](../../collection/legacy_ear/README.md)读取 Evidence，本模块的 [`convert.py`](src/ear_adapter/convert.py)转换结果。 |
+| 人物归属 | [`ear_recording_attribution`](src/ear_recording_attribution/voice_matching.py)负责声纹验证、评分、匹配和未命名人物规划。存储写入沿用[共用归属事务](../../../libs/ear_attribution/README.md)。 |
+| Web | 本模块 `web/` 提供清单、上传和结果视图；[API 宿主](../../core/api/README.md#内置预处理视图)处理授权与路由。 |
+
+## 原始录音接入（新版替代路径）
+
+原生渠道接口与 Octopus Brain inbox 文件实现和旧 Evidence 导入并行。`OctopusInboxChannel.load()` 读取显式选定的 `richVoice` 清单，生成统一采集描述；`ingest_native()` 通过 `RecognitionProvider` 编排转写、局部说话人/声纹和环境声，共用现有音频结果转换和逐录音原子入库。输入渠道负责读取；新增目录或清单格式时实现同一渠道接口，由预处理负责写入。原生批次使用 `ear-native/0.1.0` 命名空间，与旧 Evidence 批次分开保存。
+
+显式单条入口：`uv run python tools/ear_native_once.py --config /absolute/private.json`（Linux），默认只写入临时内存库；`--remote` 才使用专用适配器身份写入目标存储。配置字段与保护要求见脚本头部。当前解码范围为单音轨 M4A/MP4（AAC-LC 或 ALAC）及支持的 PCM WAV，归一化后只处理 **1–30 秒**，超限拒绝整段录音。原始音频引用仍指向源文件。处理进程离线桥接仓库之外固定版本的旧模型实现及权重（MOSS、ECAPA、PaNNs），输入来自所选音频文件。
+
+长录音走下述 spool worker。单条 CLI 只处理显式选定的音频。启动器需可信模型资产、无网络、无凭据、私有临时盘和资源隔离，见[离线识别设置与隔离验证](ai-docs/offline-recognition.md)。单机长期运行和生产验收须另行验证。
+
+### 共享上传的时间与去重
+
+网页与手机以相同录音字节和相同 UTC 开始时间共用一个任务。新发布的录音区间从上传方提供的开始时间算起，以 worker 完整解码所得时长确定结束时间。手机提供的结束时间只作校验：与实际媒体相差超过 1 ms 则失败，不发布录音；已经保存的两条结束时间声明在 UTC 归一化后必须完全一致，不使用这项容差。
+
+手机先上传时，不提供结束时间的网页上传可以直接取得同一任务的当前状态。网页先上传时，只有等 worker 保存了已验证的结束时间，才可接收匹配的手机声明；此前显式拒绝，可在有验证结果后重试。旧作业没有保存这一验证信息时也会拒绝，不离线补算或重跑。重复接收沿用既有发布区间和作业状态；通过作业状态确认入库。实现见[共享录音接入](ai-docs/recording-intake.md)。
+
+## 独立录音上传预处理（本地、显式启用）
+
+`ear-native-worker` 是 `RecordingIntake` 的唯一 worker 实现；`tools/ear_recording_preprocess.py` 是同一实现的兼容入口。
+两个入口都只处理经验证的新音频，领取前必须核验专用发布身份，不接受普通 `adapter` 凭据。
+可信运维人员必须先显式建立持久切换点；只有切换后首次接收的新作业可领取。
+录音引用、转写、局部说话人、声纹和环境声按现有原始数据格式原子写入，不读取 GPS 或手机状态，
+也不负责人物、地点归属。配置、切换、结果未知处理和下游关联方式见[实现说明](ai-docs/recording-preprocess.md)。
+
+## 旧 Ear Evidence 导入（兼容入口）
+
+`ear-adapter` 读取旧 Ear 的 Evidence API，不重新识别。音频、转写、局部说话人、声纹、环境声、GPS 和手机上下文按旧适配器规则入库。支持列表扫描，也可指定已知 capture ID；旧服务版本缺少 Evidence 列表时，须传入显式 ID。接口形状见[旧 Ear Evidence 协议](ai-docs/implementation.md#3-旧-ear-evidence-协议)。
+
+```bash
+# 先在私有环境中设置旧 Ear 凭据；once / run 另需下述存储配置
+uv run ear-adapter dry-run                       # 内存首轮 + 模拟重启重扫；兼容 --dry-run
+uv run ear-adapter once                          # 向存储导入一轮
+uv run ear-adapter run --interval 60             # 常驻；SIGTERM/SIGINT 完成当前录音后退出
+```
+
+- `dry-run`、`once`、`run` 均可重复传入 `--capture-id ID`。指定时先校验、去重、冻结 ID，再逐个读取；非法或显式空选择一律拒绝。读取仍须具备旧 Ear Evidence 授权，返回的 Evidence 须与请求 ID 一致。真实 ID 可能出现在进程列表、shell 历史和运行日志；日志与摘要按私有数据管理，不放进 Git、PR 或共享脚本。
+- 首次音频保持一个原子批次，超限不拆批；迟到的 Context 独立追加。存储短暂不可用或提交未知留待下轮；配置、授权或协议错误直接报错。
+- 音频定位只在可信只读的 Brain inbox 视图中检查固定目录、媒体类型/扩展名、大小和整文件 SHA-256，拒绝软链接、硬链接和非常规文件。目录身份复核仅作尽力检测；运维须保持挂载与路径稳定。返回的定位结果为路径引用。HTTP 不跟随重定向、不使用环境代理，错误不记录敏感路径或响应。
+
+配置只读环境变量：`EAR_ADAPTER_EAR_URL`（通常为 `http://127.0.0.1:<port>/internal`）、`EAR_ADAPTER_EAR_TOKEN`、`EAR_ADAPTER_DATA_ROOT`（默认 `~/.octopus/local`）；远程另需 `EAR_ADAPTER_STORAGE_URL`（存储根地址，不带 `/v1`）和 `EAR_ADAPTER_STORAGE_TOKEN`。不自动加载 `deploy/.env`，不通过命令参数或日志传凭据。旧 Ear 读凭据须有 `evidence_readers` 和 `embedding_readers`，否则会隐藏声纹。
+
+`ear-adapter` 的存储身份是 `adapter`，需要七类读权限：`audio_ref`、`local_speaker`、`voiceprint`、`transcript_segment`、`ambient_sound`、`gps_point`、`phone_info`；不需要订阅。每轮先验证七类读取权限。core 轮廓使用专用 `init-core-identities`；常规 `init-identities` 后须另行签发 adapter 身份。既有库按[存储的部署/身份说明](../../core/storage/ai-docs/deployment.md)核对，由获授权的运维签发或补足 adapter 专用权限。
+
+### 独立运行旧 Ear 识别后端
+
+手机经 `ear-ingest` 接收：兼容通路是 multipart `POST /api/v1/record`（旧实例路径 `/api/v1/instances/{instance}/service/api/v1/record` 仍由 ingest 按设备校验）；`richVoice` 与 `phoneContext` 独立上传，识别和入库状态须在各自环节核对。字段、配对及中继以[手机客户端协议](../../../docs/modules/phone-client-protocol.md#3-上传接口与重传)为准。`EAR_INGEST_EVENT_URL` 配置的定向通知把兼容收件交给旧 Ear 识别进程；预处理 从该进程的 Evidence 接口取结果。这样部署时，Octopus Manager 和原 Octopus 手机 App 均可退出。仍需旧 Ear 的识别代码、FFmpeg、可访问的 MOSS 语音服务及本地 ECAPA/PANNs 模型。以下从本机已有的模型配置建立独立实例，运行目录、数据库、凭据和 inbox 都独立。首次准备在本仓库根目录的 Bash 中执行；遇任何失败即停止，不启动部分配置的实例：
+
+```bash
+original="${EAR_LEGACY_SOURCE:?设置旧 Ear 源码目录}"
+profile="${EAR_LEGACY_CONFIG:?设置已有模型配置}"
+recognition="${EAR_LEGACY_RUNTIME_DIR:?设置新的专用识别运行目录}"
+service_dir="${EAR_LEGACY_SERVICE_DIR:?设置与旧 Ear 服务身份对应的目标服务数据目录}"
+umask 077
+mkdir -p "$recognition"
+git clone --no-local "$original" "$recognition/source" &&
+git -C "$recognition/source" checkout --detach 7b21bb81c8f6caacd95bccd61584d1a81d88a066 &&
+uv sync --project "$recognition/source" --frozen --no-default-groups --group speaker --group environment &&
+"$recognition/source/.venv/bin/python" deploy/legacy_ear.py \
+  --config "$profile" --service-dir "$service_dir"
+```
+
+两个目录均使用绝对路径；`service_dir` 须对应 `$recognition/data/local/service/` 下旧源码定义的服务身份。准备脚本把已配置的模型端点、检查点路径和对应的模型服务凭据复制到新实例，为预处理签发独立的只读凭据。已有的目标实例会受到保护。模型权重沿用配置中的路径，源模型服务必须能直连。启动命令可跨进程重启复用：
+
+```bash
+(cd "$recognition/source" && OCTOPUS_DATA_HOME="$recognition/data" HF_HUB_OFFLINE=1 NO_PROXY='*' no_proxy='*' \
+  .venv/bin/python -m uvicorn ear.standalone:app --host 127.0.0.1 --port 8794)
+```
+
+`GET http://127.0.0.1:8794/internal/api/health` 可检查后端存活。为隔离回放，另起接收进程，用独立 token 和端口（例如 8795），把 `EAR_INGEST_INBOX_ROOT` 设为 `$recognition/data/local/inbox/brain`，将 `EAR_INGEST_EVENT_URL` 指向 `http://127.0.0.1:8794/internal/api/ingest/brain-event`。预处理 的 `EAR_ADAPTER_DATA_ROOT` 设为 `$recognition/data/local`，`EAR_ADAPTER_EAR_URL` 设为 `http://127.0.0.1:8794/internal`。`EAR_ADAPTER_EAR_TOKEN` 从独立数据目录内 `local/service/<owner>/octopus-service-ear/secrets/gateway.json` 的 `service_tokens.adapter` 读取。
+
+隔离回放时，使用接收端的 `EAR_INGEST_TOKEN`，明确选择同一段的两份元数据。下例中，`device` 是 inbox 的设备目录名，`context_metadata` 和 `audio_metadata` 分别指向该段的 `phoneContext`、`richVoice` 元数据 JSON。两个命令各发送一份附件，先发送 Context 的顺序用于测试旧 Ear 等待音频的行为。
+
+```bash
+uv run python modules/core/ingest/scripts/replay_record.py --device "$device" --url http://127.0.0.1:8795 "$context_metadata"
+uv run python modules/core/ingest/scripts/replay_record.py --device "$device" --url http://127.0.0.1:8795 "$audio_metadata"
+```
+
+切换在用手机链路时，同步切换在用接收服务的 inbox 和事件目标，并让负责正式数据的预处理指向同一实例；只启动隔离实例，手机仍沿用已有接收端。旧识别后端属于兼容依赖，将来由自有识别实现接替。
+
+常驻预处理可配置 `EAR_ADAPTER_DELIVERY_DB=<inbox>/.ear-ingest/delivery.sqlite3`。Context 晚于首次音频入库时，下一轮扫描按回执补写新增 GPS 和手机状态，保留原转写与声纹。
+
+读回可使用只读脚本，指定手机和带时区的起止时间，每行输出一个与区间相交的 `transcript_segment`，包括 `id`、`audio_ref_id` 和 `local_speaker_id`。说话人标签仅在同一 `speaker_scope` 有意义。
+
+```bash
+# 先配置 EAR_ADAPTER_STORAGE_URL 和 EAR_ADAPTER_STORAGE_TOKEN
+uv run python modules/preprocessing/recording/scripts/read_transcripts.py --device "$device" --start "$start" --end "$end"
+```
+
+可配置的 Mac 启动入口与占位 LaunchAgent 见[部署说明](../../../deploy/launchagents/README.md)；隔离回放及其限度见[实现说明 7.4](ai-docs/implementation.md#74-独立识别进程的历史录音回放2026-11-14)。
+
+## 手动旧 Ear 导入纳入模块中心
+
+使用既有的受信任实例、来源账号与存储凭据运行 `uv run ear-adapter module-once --module-state-dir /absolute/private/control --capture-id ID`（可重复传多个 `--capture-id`）。也可用 `uv run python -m ear_adapter` 加同样的参数。每次只导入明确指定的录音；检查启用状态后才连接来源或 Storage。模块中心只控制受管入口的启用状态；导入由上述命令显式运行，停用保留已有记录。内部管理和维护命令仅供受信运维使用，须遵守模块停用状态。
+
+## 旧 Ear 材料收件与分派（可选）
+
+旧流程保持默认。需要显式隔离收件和处理时，`ear-adapter material-accept` 将选定的 Evidence 及必要声纹响应持久收件（每件最多 16 MiB）；`ear-adapter material-deliver` 从收件队列将所选录音交给原处理逻辑入库，复用已保存的 Evidence 和识别结果。两者均要求已启用的旧 Ear 模块，以及相同的 `--materials-root`、`--source-id`、`--module-state-dir` 与显式 `--capture-id`。旧音频文件仍通过已有只读目录访问；缺文件或 Storage 未确认时不确认投递。不使用真实 ID 作为示例或写入日志。

@@ -1,0 +1,22 @@
+{
+  "api_version": 1,
+  "metadata": {
+    "id": "recording_demo",
+    "name": "Recording Demo",
+    "description": "Turn a preset synthetic clip into a note. No uploads or live audio.",
+    "category": "application"
+  },
+  "interaction": {
+    "job_fields": {
+      "fixture": {
+        "type": "integer",
+        "label": "Synthetic clip number",
+        "description": "Choose 1–8. Running the same clip again shows the same note.",
+        "default": 1,
+        "min": 1,
+        "max": 8
+      }
+    },
+    "job_label": "Generate synthetic note"
+  }
+}

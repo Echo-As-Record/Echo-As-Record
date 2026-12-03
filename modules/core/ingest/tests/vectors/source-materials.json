@@ -1,0 +1,19 @@
+{
+  "gps": {
+    "kind": "gps_points",
+    "version": 1,
+    "material_id": "synthetic-location-01",
+    "captured_at": "2026-01-02T03:04:05Z",
+    "media_type": "application/json",
+    "capture_id": "synthetic-capture-01"
+  },
+  "recording": {
+    "kind": "recording_audio",
+    "version": 1,
+    "material_id": "synthetic-recording-01",
+    "captured_at": "2026-01-02T03:04:05Z",
+    "ended_at": "2026-01-02T03:04:06Z",
+    "media_type": "audio/wav",
+    "capture_id": "synthetic-capture-01"
+  }
+}

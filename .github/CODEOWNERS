@@ -11,10 +11,12 @@
 /README.md              @ay-tony
 
 # 各模块（会后填写负责人）
-/services/storage/      @ay-tony
-# /services/adapters/     @<②负责人>
-/services/attribution/  @yixiang-fan
-# /services/extraction/   @<④负责人>
-# /services/dependency/   @<⑤负责人>
-# /services/api/          @<⑥负责人>
-# /services/llm_gateway/  @<⑦负责人>
+/modules/core/storage/      @ay-tony
+# /modules/preprocessing/recording/     @<录音负责人>
+/libs/ear_attribution/  @yixiang-fan
+/modules/preprocessing/recording/src/ear_recording_attribution/  @yixiang-fan
+/modules/preprocessing/location/src/ear_location_attribution/  @yixiang-fan
+# /modules/extraction/activity/   @<④负责人>
+# /modules/core/dependency/   @<⑤负责人>
+# /modules/core/api/          @<⑥负责人>
+# /modules/core/llm_gateway/  @<⑦负责人>

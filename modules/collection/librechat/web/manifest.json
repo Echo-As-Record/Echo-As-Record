@@ -1,0 +1,9 @@
+{
+  "metadata": {
+    "id": "collect_librechat",
+    "name": "LibreChat 采集",
+    "category": "collection",
+    "description": "只读取得 LibreChat 会话、消息和附件的导出材料，交由 LibreChat 预处理归档；没有独立启停。"
+  },
+  "config": {}
+}

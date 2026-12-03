@@ -1,0 +1,10 @@
+[project]
+name = "ear-collect-librechat"
+version = "0.1.0"
+description = "Read-only LibreChat export transport and wire protocol for Ear"
+requires-python = ">=3.12"
+dependencies = ["pydantic>=2.9"]
+
+[build-system]
+requires = ["uv_build>=0.8,<0.14"]
+build-backend = "uv_build"

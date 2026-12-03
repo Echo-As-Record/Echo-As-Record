@@ -1,0 +1,9 @@
+{
+  "metadata": {
+    "id": "legacy_ear",
+    "name": "旧 Ear 导入",
+    "category": "collection",
+    "description": "手动从旧 Ear 读取明确选定的录音 Evidence，交由录音预处理转换。启用不会自动导入历史。"
+  },
+  "config": {}
+}

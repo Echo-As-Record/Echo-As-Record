@@ -4,6 +4,7 @@ import ctypes
 import hashlib
 import importlib.util
 import io
+import json
 import os
 import shutil
 import socket
@@ -15,6 +16,7 @@ from collections.abc import Iterator
 from contextlib import closing, suppress
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from itertools import product
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -346,8 +348,147 @@ with os.fdopen(os.memfd_create('client'), 'w+b') as src:
     assert _rpc(path, offline.PROBE, b"ok") == _frame(offline.OK, b"ok")
 
 
-def test_wav_round_trip_through_existing_recognition_and_real_silent_worker(tmp_path, lane):
-    rule = offline.operations("recognize", "synthetic")[offline.RECOGNIZE]
+_DEVICE_CONFIG = b'{"moss_device":"cuda","ecapa_device":"cpu","panns_device":"cpu"}'
+
+
+@pytest.fixture
+def device_file(tmp_path: Path) -> Path:
+    directory = tmp_path / "approved"
+    directory.mkdir(mode=0o700)
+    path = directory / "devices.json"
+    path.write_bytes(_DEVICE_CONFIG)
+    path.chmod(0o600)
+    return path
+
+
+def test_operator_render_is_a_snapshot_not_a_runtime_or_api_ack(device_file, monkeypatch, capsys):
+    stock = offline.operations("recognize", "synthetic")
+    monkeypatch.setattr(
+        offline, "_container_policy", lambda *_a, **_kw: pytest.fail("not a server")
+    )
+    monkeypatch.setattr(offline, "serve", lambda *_a, **_kw: pytest.fail("not a server"))
+    assert offline.main(["render-recognize", str(device_file), "--model-profile", "synthetic"]) == 0
+    result = capsys.readouterr()
+    assert not result.err
+    snapshot = json.loads(result.out)
+    assert snapshot == {
+        "devices": json.loads(_DEVICE_CONFIG),
+        "server_argv": [
+            "recognize",
+            "--model-profile",
+            "synthetic",
+            "--model-devices",
+            "cuda",
+            "cpu",
+            "cpu",
+        ],
+    }
+
+    # The container receives the frozen values, never a config path or file mount.
+    device_file.unlink()
+    checked = []
+    monkeypatch.setattr(offline, "_container_policy", lambda lane, **_kw: checked.append(lane))
+
+    def fake_serve(path, table, scratch, *, peer_uid):
+        assert checked == ["recognize"]
+        assert (path, table, scratch, peer_uid) == (offline.SOCKET, stock, offline.SCRATCH, None)
+        assert table[offline.RECOGNIZE].argv[3:8] == (
+            str(CUDA),
+            "--offline-isolated",
+            "--device",
+            "cuda",
+            "--model-profile",
+        )
+
+    monkeypatch.setattr(offline, "serve", fake_serve)
+    assert offline.main(["server", *snapshot["server_argv"]]) == 0
+
+
+@pytest.mark.parametrize("devices", list(product(("cpu", "cuda"), repeat=3)))
+def test_device_tuples_approved_as_a_whole(device_file, devices, monkeypatch, capsys):
+    keys = ("moss_device", "ecapa_device", "panns_device")
+    device_file.write_text(json.dumps(dict(zip(keys, devices, strict=True))))
+    monkeypatch.setattr(
+        offline, "_container_policy", lambda *_a, **_kw: pytest.fail("must not run")
+    )
+    if devices == ("cuda", "cpu", "cpu"):
+        assert offline.operations("recognize", "synthetic", devices) == offline.operations(
+            "recognize", "synthetic"
+        )
+        return
+    for argv in (
+        ["render-recognize", str(device_file), "--model-profile", "synthetic"],
+        ["server", "recognize", "--model-profile", "synthetic", "--model-devices", *devices],
+    ):
+        assert offline.main(argv) == offline.FAILED
+        result = capsys.readouterr()
+        assert not result.out
+        assert result.err == "offline recognition devices unavailable: needs validation\n"
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"",
+        b"\xff",
+        b'["cuda","cpu","cpu"]',
+        b'{"moss_device":"cuda"}',
+        _DEVICE_CONFIG.replace(b'"cuda"', b'"CUDA"'),
+        _DEVICE_CONFIG.replace(b'"cuda"', b"0"),
+        _DEVICE_CONFIG[:-1] + b',"moss_device":"cuda"}',
+        _DEVICE_CONFIG[:-1] + b',"enabled":true}',
+        _DEVICE_CONFIG + b" " * 512,
+    ],
+)
+def test_invalid_device_config_never_renders(device_file, data, capsys):
+    device_file.write_bytes(data)
+    assert offline.main(["render-recognize", str(device_file), "--model-profile", "synthetic"]) == 1
+    result = capsys.readouterr()
+    assert not result.out
+    assert result.err == "offline audio request rejected\n"
+
+
+def test_render_rejects_untrusted_device_files(device_file):
+    alias = device_file.with_name("alias")
+    alias.symlink_to(device_file)
+    parent_alias = device_file.parent.with_name("alias")
+    parent_alias.symlink_to(device_file.parent, target_is_directory=True)
+    fifo = device_file.with_name("pipe")
+    os.mkfifo(fifo, 0o600)
+    for path in (
+        alias,
+        parent_alias / device_file.name,
+        fifo,
+        device_file.name,
+        alias / "../devices.json",
+    ):
+        assert offline.main(["render-recognize", str(path), "--model-profile", "synthetic"]) == 1
+    alias.unlink()
+    os.link(device_file, alias)
+    assert offline.main(["render-recognize", str(device_file), "--model-profile", "synthetic"]) == 1
+    alias.unlink()
+    device_file.chmod(0o644)
+    assert offline.main(["render-recognize", str(device_file), "--model-profile", "synthetic"]) == 1
+    device_file.chmod(0o600)
+    device_file.parent.chmod(0o755)
+    assert offline.main(["render-recognize", str(device_file), "--model-profile", "synthetic"]) == 1
+
+
+def test_device_arguments_not_accepted_on_decode_or_client_and_no_duplicates(monkeypatch):
+    monkeypatch.setattr(
+        offline, "_container_policy", lambda *_a, **_kw: pytest.fail("must not run")
+    )
+    args = ["--model-devices", "cuda", "cpu", "cpu"]
+    assert offline.main(["server", "decode", *args]) == 1
+    assert offline.main(["server", "recognize", "--model-profile", "synthetic", *args, *args]) == 1
+    assert offline.main(["client", "/unused.sock", "recognize", *args]) == 1
+
+
+@pytest.mark.parametrize("devices", [None, ("cuda", "cpu", "cpu")], ids=["stock", "opt-in"])
+def test_wav_round_trip_through_existing_recognition_and_real_silent_worker(
+    tmp_path, lane, devices
+):
+    rule = offline.operations("recognize", "synthetic", devices)[offline.RECOGNIZE]
     assert str(CUDA) in rule.argv
     path, scratch = lane("recognize", {offline.RECOGNIZE: rule})
     shims = _shims(tmp_path, tmp_path / "unused.sock", path)

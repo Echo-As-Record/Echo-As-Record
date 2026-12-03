@@ -1,0 +1,43 @@
+"""Bundle module-owned Web sources into non-editable API distributions."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from runpy import run_path
+
+from hatchling.builders.hooks.plugin.interface import BuildHookInterface  # pyright: ignore[reportMissingImports]
+
+
+class WebAssetsBuildHook(BuildHookInterface):
+    def initialize(self, version: str, build_data: dict) -> None:
+        if version == "editable":
+            # The editable API reads directly from the checkout at runtime.
+            return
+        package = Path(self.root).resolve() / "src/ear_api"
+        # Reuse the stdlib-only layout checks without importing API runtime dependencies.
+        layout = run_path(str(package / "module_web_paths.py"))
+        source = layout["source_modules_root"](package)
+        bundled = package / layout["PACKAGED_WEB"]
+        if source is None:
+            # Building a wheel from the sdist: the files are already in the package.
+            if not bundled.is_dir():
+                raise ValueError("API Web sources are missing")
+            return
+        if bundled.exists() or bundled.is_symlink():
+            raise ValueError("API checkout must not contain staged Web bundles")
+
+        prefix = bundled.relative_to(package.parent.parent)
+        if self.target_name == "wheel":
+            prefix = prefix.relative_to("src")
+        for web, _, _ in layout["web_directories"](source):
+            for asset in web.iterdir():
+                if asset.name != "manifest.json" and not re.fullmatch(
+                    layout["ASSET_BASENAME"], asset.name
+                ):
+                    continue
+                if not layout["regular_file"](asset):
+                    raise ValueError(f"unsafe Web source file: {asset.relative_to(source)}")
+                build_data["force_include"][str(asset)] = (
+                    prefix / asset.relative_to(source)
+                ).as_posix()

@@ -1,0 +1,35 @@
+---
+audience: ai
+doc-type: status
+based-on: 源材料收件基线 10f8d0d、review/refactor-docs e211491 及账号控制和网关工作区源码、正式发布只读回执与服务状态（2026-12-02 UTC）
+---
+
+# 当前实现与设计差距
+
+**源码范围：服务端重构及审阅分支的模块拆分。** 详细用法见[模块入口](../docs/README.md#按模块阅读)；部署状态按实例核对。
+
+| 范围 | 当前实现 | 待办或运行条件 |
+|---|---|---|
+| 采集与核心收件 | [LibreChat 采集](../modules/collection/librechat/README.md)、[旧 Ear 采集](../modules/collection/legacy_ear/README.md)和业务记录转换分别维护。[核心收件](../modules/core/materials/README.md)持久保存材料及去向后回执；默认关闭，可显式开启配对设备直连或加密中继。 | iOS 联调、客户端第三方采集插件的安装与运行机制待完成。旧手机、网页和拉取命令保留各自的默认路径。 |
+| 预处理 | 录音转写、环境音、声纹、位置转换与归属；LibreChat 单轮和指定旧 Ear Evidence 可选持久分派。见[录音](../modules/preprocessing/recording/README.md)、[位置](../modules/preprocessing/location/README.md)和 [LibreChat](../modules/preprocessing/librechat/README.md)。 | 收件、投递、业务入库各有状态；旧 Ear 路径转换既有识别结果。 |
+| 存储与事件 | 内存与 PostgreSQL 后端、远程 SDK、Outbox/Relay、持久订阅、类型级权限、管理反馈、凭据及存储侧历史恢复。见[存储接口](../modules/core/storage/ai-docs/interface.md)。 | 新空库可显式初始化 core 轮廓；旧库沿用原轮廓。备份回环在隔离环境验证。 |
+| 归属与调度 | 声纹和 GPS 分别处理，复用归属写入方；可信 core 轮廓与持久 journal 提供远程调度。见[归属](../libs/ear_attribution/README.md)和[依赖分析](../modules/core/dependency/README.md)。 | `reevaluate_related` 消费与历史任务分配待接线。 |
+| 活动提取与模型网关 | 提取模块处理活动划分、选规则、纯 Markdown 和建议；模型经网关调用，有 Octopus 与兼容 New API 的入口。见[提取](../modules/extraction/activity/README.md)和[网关](../modules/core/llm_gateway/README.md)。 | 真实识别、模型效果和真实外部动作各自验收；未知结果走显式恢复流程。 |
+| API、Web 与外部动作 | Web 宿主挂载「活动与笔记」和「时序记录」，API 提供收件、业务反馈和管理入口。见[API](../modules/core/api/README.md)。 | action-v2 由宿主显式接入可信适配器；运维分别检查管理状态和进程就绪状态。 |
+| 多用户 | [正式双账号入口](../deploy/account-runtime/production-cutover.md)已认证切换；双账号合成验证和审阅工作区的账号设置见下节。 | 真实双账号录音与提取、运行编排和新版设置正式接线未验。 |
+| 第三方模块 | [统一清单与 SDK](../docs/modules/third-party-module.md)、受信外部包目录、权限状态和运行心跳；模块中心按清单分类。 | 进程由部署方管理；客户端第三方插件运行与安装待设计。隔离验收使用仓库外的合成模块。 |
+| MCP 与实验功能 | [MCP 入口](../modules/core/api/README.md#mcpcodex-与-claude-code)提供证据／人物查询和归属纠正；[人物记忆](../modules/applications/habit/README.md)为实验功能。 | [只读优先 MCP](../docs/proposals/mcp-interface.md)待评审。 |
+
+## 多用户证据与限制
+
+- **正式环境，只读核对（2026-12-02 UTC，`e211491`）。** `vm-octopus` 正式回环入口返回认证多用户标记，匿名身份请求返回 401。发布回执记录原账号既有业务可读、新账号业务视图为空及跨账号拒绝；上传仅做只读回查，未提交真实录音，本次也未重新使用两户凭据验收。正式配置有两套 Storage，录音 spool 和 GPS 入站凭据只绑定原账号；账号开关和个人模型配置两项 opt-in 均未打开。旧 `ear-formal-recording-watch.service` 已屏蔽，原账号的 `ear-native-recording.service` 仍运行；这只证明该旧单元的状态，不证明旧调度路径已全面替换，或两户已具备运行编排。合成预览曾部署 Recording Demo；此次预览入口未监听，不能当作在线正式能力。
+- **审阅工作区，未部署。** 正式模式可独立开启两项配置。`account_module_settings_directory` 启用 `/v1/settings/module-controls`：仅限七个预装采集／预处理／应用模块；管理员读写全局允许上限（默认允许），普通账号读写本账号期望状态（默认关闭），按模块、按作用域做修订检查。`effective_enabled` 是两层策略的交集，不等于 `ready`，也不是进程状态。API 据此过滤应用入口，拒绝停用应用的专属列表请求（含游标翻页），并控制网页录音／GPS 新提交和 LibreChat 证据读取。通用记录与历史版本继续以 Storage 授权为准，原上传回执保留。录音就绪看 worker 租约，若准入已配置，worker 未就绪仍可能入队。GPS 仅显示准入已配置，应用仅显示视图可用；LibreChat／旧 Ear 等没有通用进程状态读回。开关不启停进程、不删除积压，也不接管手机／旧渠道或直连 Storage。录音采用单槽入口时，停用后不再放行新作业。
+- **模块参数保存，不是应用。** 清单分别声明管理员 `admin_fields` 和账号 `user_fields`；两类字段按作用域校验与保存，和开关共用修订。内置录音目前只声明全局 `moss_device`、`ecapa_device`、`panns_device`，对应 MOSS 转写、ECAPA 声纹、PaNNs 环境声；可保存 `cpu` 或 `cuda`，清单默认依次为 `cuda`、`cpu`、`cpu`。这些只是期望配置：`apply_status: host_not_wired`、`effective_revision: null`；提示需重启不代表现有 worker 重启就能应用。宿主可读取按账号和模块绑定的任务配置快照。录音单槽在领取前重读启用策略，并在本次作业固定原生 CLI 的运行配置；全局设备参数尚未接到正式模型启动器。预览工作台的模块设置与任务仍是另一套接口。
+- **个人模型配置。** `account_model_profile_files` 与 `approved_model_base_urls` 启用映射账号的 `/v1/settings/account-model`：URL、模型及密钥存入私有文件；读回只含获准的 URL、模型、修订及配置／密钥存在状态等，不回显密钥；创建或换 URL 必须提供新密钥；清除会保留并推进修订，同时移除活动配置中的密钥。清除不取消已领用旧快照的调用，也不在提供者侧撤销密钥。管理员仍走独立的全局设置入口，不能读个人配置。网关有账号 profile provider，但必须另行按账号组成，使用私有 journal、该户 Storage 写入身份和同一受信 HTTPS 白名单；每次逻辑调用固定一份 URL／密钥／模型快照，缺失或不允许则拒绝，不回退到全局配置。隔离验收中，提取进程已连接各户网关。配置成功不代表提供者实际可用；正式提取接线和共享 GPU 未变。
+- **已验证的合成链路。** 两户从网页上传合成 WAV，经[宿主单槽](../deploy/account-runtime/README.md#录音宿主单槽调度未接入正式服务)调用原生录音 CLI，写入各自的真实 PostgreSQL；各户的提取 CLI 从独立 JetStream 领取手动任务，经本户网关生成笔记。Chromium 验证两户各自读回，接口检查跨户拒绝、来源追溯和模型审计归属。单独测试覆盖 A/B/A 轮转、刷新失败拒领、停领、未知回执阻塞与网关密钥轮换。识别和上游模型都用替身；正式录音、定时提取、生产监督器及共享推理仍按[验收指南](verification.md#正式双账号端到端验收)分别取证。
+
+## 待对齐事项从哪里查
+
+- **设计是否已确认**：以[决策索引](../docs/decisions/mvp-confirmed-decisions.md)和[现行设计](../docs/design/design-v1.2.md)为准；候选设计走[提案索引](../docs/proposals/README.md)。
+- **接口与权限**：用 `contracts/`、模块测试及当前源码核对。调度接口、历史分配和插件动作交接有单独边界；字段冻结、权限扩大或产品行为改变按仓库规范审核。
+- **是否验证过**：用[验证与验收指南](verification.md)确定口径。小样本、隔离容器、真实模型和连续运行分别取证。

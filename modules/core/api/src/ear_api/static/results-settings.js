@@ -1,0 +1,700 @@
+'use strict';
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory;
+  else root.EarResultsSettings = factory;
+})(typeof window !== 'undefined' ? window : globalThis, function (win, navigate, navigateBundle, localControllers = {}, getAccountToken = () => null) {
+  const doc = win.document;
+  const $ = id => doc.getElementById(id);
+  const nav = $('results-settings-nav');
+  const progress = $('results-settings-nav-status');
+  const panels = new Map([...doc.querySelectorAll('#results-settings-content [data-setting-id]')]
+    .map(panel => [panel.dataset.settingId, panel]));
+  const categories = new Map([
+    ['collection-modules', 'collection'], ['preprocessing-modules', 'preprocessing'],
+    ['application-modules', 'application']
+  ]);
+  const accountModelPanel = $('results-account-model');
+  const mounts = new Map();
+  if (typeof win.EarModelSettings === 'function' || accountModelPanel) {
+    mounts.set('model-gateway', panel => accountModel
+      ? mountAccountModel(getAccountToken)
+      : win.EarModelSettings(panel, {requireAdmin:formal}));
+  }
+  for (const [id, category] of categories) {
+    mounts.set(id, panel => accountModules
+      ? mountModuleControls(panel, {category, getToken:getAccountToken})
+      : win.EarModuleCenter(panel, category, navigateBundle, {requireAdmin:formal}));
+  }
+  const links = new Map(), controllers = new Map(), sections = new Set(), dynamicPanels = new Set();
+  const personalNav = $('personal-settings-nav'), moduleNav = $('user-modules-setting-nav');
+  const operatorNav = $('operator-settings-nav'), globalId = 'global-module-controls';
+  const localLinks = new Map([
+    ['account', $('account-settings-link')], ['user-modules', $('user-modules-link')],
+    [globalId, $('global-module-controls-link')]
+  ].filter(([, anchor]) => anchor));
+  const localVisible = new Set();
+  personalNav?.remove(); operatorNav?.remove();
+  for (const [id, anchor] of localLinks) {
+    anchor.addEventListener('click', event => {
+      if (!localVisible.has(id) || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault(); navigate(id);
+    });
+  }
+  mounts.set(globalId, () => mountModuleControls($('global-module-content'), {
+    adminForm: $('global-module-connect'), disconnect: $('global-module-disconnect'),
+    adminInput: $('global-module-token')
+  }));
+  let mountModule, formal = false, accountModules = false, accountModel = false;
+  let loaded = false, pending, active = false, selected = null, search = '', current = null, coreDefault;
+
+  function deactivate() {
+    (localControllers[current] ?? controllers.get(current))?.hide?.();
+    current = null;
+  }
+  function itemHref(id) {
+    const q = new URLSearchParams(search);
+    q.set('view', 'settings'); q.set('item', id);
+    return '/results/?' + q.toString();
+  }
+  function addCollectionPanel(item) {
+    const panel = doc.createElement('article');
+    panel.id = 'results-collection-modules'; panel.className = 'embedded-module-center';
+    panel.hidden = true; panel.dataset.settingId = item.id;
+    const heading = doc.createElement('h2'); heading.textContent = item.label;
+    heading.id = 'results-collection-modules-heading';
+    panel.setAttribute('aria-labelledby', heading.id);
+    const help = doc.createElement('p'); help.className = 'subtle';
+    help.dataset.legacyModuleHelp = '';
+    help.textContent = '启用或停用已接入管理的采集渠道，不会自动导入历史记录。';
+    panel.append(heading, help);
+    $('results-settings-content').append(panel);
+    panels.set(item.id, panel); dynamicPanels.add(item.id);
+    return true;
+  }
+  function hasMount(id) {
+    if (id === 'model-gateway') return accountModel ? !!accountModelPanel : typeof win.EarModelSettings === 'function';
+    if (categories.has(id)) return accountModules || typeof win.EarModuleCenter === 'function';
+    return mounts.has(id);
+  }
+  function addModulePanel(groupId, item) {
+    if (groupId === 'core' && item.id === 'collection-modules' && hasMount(item.id)) {
+      return addCollectionPanel(item);
+    }
+    if (groupId !== 'preprocessing-settings' && groupId !== 'application-settings') return false;
+    const modules = win.EarResultsModules;
+    const view = modules?.settingsView?.(item);
+    if (!view || typeof modules.settingsHost !== 'function') return false;
+    const panel = doc.createElement('article');
+    panel.className = 'settings-panel'; panel.hidden = true; panel.dataset.settingId = view.key;
+    const heading = doc.createElement('h2'); heading.textContent = view.label;
+    heading.id = `results-${view.key}-heading`;
+    panel.setAttribute('aria-labelledby', heading.id);
+    const slot = doc.createElement('div'); panel.append(heading, slot);
+    $('results-settings-content').append(panel);
+    panels.set(view.key, panel); dynamicPanels.add(view.key);
+    mounts.set(view.key, () => (mountModule ??= modules.settingsHost(win)).mount(view, slot));
+    return true;
+  }
+  function paint() {
+    if (!active) return;
+    const id = localVisible.has(selected) || links.has(selected) ? selected
+      : localVisible.values().next().value ?? coreDefault ?? links.keys().next().value;
+    for (const [key, anchor] of localLinks) {
+      if (id === key && localVisible.has(key)) anchor.setAttribute('aria-current', 'page');
+      else anchor.removeAttribute('aria-current');
+    }
+    for (const [key, link] of links) {
+      link.href = itemHref(key);
+      if (key === id) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    }
+    for (const [key, panel] of panels) panel.hidden = key !== id || (key === 'model-gateway' && accountModel);
+    if (accountModelPanel) accountModelPanel.hidden = id !== 'model-gateway' || !accountModel;
+    $('results-settings-empty').hidden = !loaded || id !== undefined;
+    if (id === current) return;
+    deactivate();
+    current = id;
+    if (id === undefined) return;
+    if (localControllers[id]) localControllers[id].show();
+    else if (controllers.has(id)) controllers.get(id).show?.();
+    else controllers.set(id, mounts.get(id)(panels.get(id)));
+  }
+  async function load(token) {
+    // Public navigation is unchanged outside the formal account gate.
+    if (loaded || pending || (formal && !token)) return;
+    const controller = pending = new AbortController();
+    progress.hidden = false; progress.textContent = '正在读取可用设置…';
+    try {
+      const res = await win.fetch('/v1/settings/navigation', {
+        method: 'GET', mode: 'same-origin', redirect: 'error', credentials: 'omit',
+        cache: 'no-store', referrerPolicy: 'no-referrer',
+        headers: formal ? {Accept:'application/json', Authorization:`Bearer ${token}`} : {Accept:'application/json'},
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)])
+      });
+      if (pending !== controller) return;
+      if (!res.ok) throw Error();
+      const {groups} = await res.json();
+      if (pending !== controller) return;
+      if (!Array.isArray(groups) || groups.length > 8) throw Error();
+      for (const group of groups) {
+        if (!group || typeof group.label !== 'string' || !Array.isArray(group.items) || group.items.length > 32) continue;
+        const section = doc.createElement('section');
+        if (group.id === 'core') section.dataset.settingsGroup = 'core';
+        const heading = doc.createElement('h3'); heading.textContent = group.label;
+        const list = doc.createElement('ul');
+        for (const item of group.items) {
+          if (!item || links.has(item.id) || localLinks.has(item.id) || typeof item.label !== 'string' || !item.label.trim()) continue;
+          if (panels.has(item.id) ? !hasMount(item.id) : !addModulePanel(group.id, item)) continue;
+          if (group.id === 'core') coreDefault ??= item.id;
+          const cell = doc.createElement('li');
+          const a = doc.createElement('a'); a.className = 'day';
+          a.textContent = item.id === 'model-gateway' && accountModel ? '个人模型网关' : item.label;
+          a.href = itemHref(item.id);
+          a.addEventListener('click', event => {
+            if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            event.preventDefault(); navigate(item.id);
+          });
+          links.set(item.id, a); cell.append(a); list.append(cell);
+        }
+        if (list.childElementCount) {
+          section.append(heading, list);
+          if (operatorNav?.parentNode === nav) nav.insertBefore(section, operatorNav);
+          else nav.append(section);
+          sections.add(section);
+        }
+      }
+      loaded = true; progress.hidden = true; paint();
+    } catch (_) {
+      if (pending === controller) progress.textContent = '暂时无法读取设置。切换视图后可重试。';
+    } finally {
+      if (pending === controller) pending = null;
+    }
+  }
+  function visible(show) {
+    for (const id of ['results-list-head','week-pages','results-list-footer','results-feed']) $(id).hidden = show;
+    for (const id of ['results-settings-menu','results-settings-content']) $(id).hidden = !show;
+    if (show) $('source-filters').hidden = true;
+    $('reader').setAttribute('aria-labelledby', show ? 'results-settings-heading' : 'reading-date');
+  }
+  function hide() {
+    active = false; deactivate(); visible(false); localVisible.clear();
+    personalNav?.remove(); operatorNav?.remove();
+    if (accountModelPanel) accountModelPanel.hidden = true;
+    if (moduleNav) moduleNav.hidden = true;
+    for (const [id, anchor] of localLinks) {
+      anchor.removeAttribute('aria-current');
+      const panel = panels.get(id);
+      if (panel) panel.hidden = true;
+    }
+  }
+  const moduleEndpoint = '/v1/settings/module-controls';
+  const modelEndpoint = '/v1/settings/account-model';
+  const tokenFormat = /^[A-Za-z0-9_-]{43}$/;
+  const revisionOK = n => Number.isInteger(n) && n >= 1 && n <= 2147483647;
+  const categoryLabels = {collection:'采集渠道', preprocessing:'预处理', application:'应用'};
+  const readiness = new Map([
+    ['view_available', '页面已提供'], ['admission_configured', '已配置接收（非健康检查）'],
+    ['worker_ready', '工作进程已就绪'], ['runtime_not_ready', '运行未就绪'],
+    ['runtime_not_configured', '未配置运行环境'], ['runtime_not_observed', '未观测到运行状态']
+  ]);
+
+  async function request(path, token, signal, body) {
+    if (typeof token !== 'string' || token.length !== 43 || !tokenFormat.test(token)) throw {status:401};
+    const headers = {Accept:'application/json', Authorization:'Bearer ' + token};
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    // Fetch supplies Origin for the same-origin PUT; secrets never appear in a URL.
+    const res = await win.fetch(path, {method:body === undefined ? 'GET' : 'PUT', headers,
+      body: body === undefined ? undefined : JSON.stringify(body), mode:'same-origin', redirect:'error',
+      credentials:'omit', cache:'no-store', referrerPolicy:'no-referrer', signal});
+    if (!res.ok) {
+      const data = [409, 422].includes(res.status) ? await res.json().catch(() => null) : null;
+      throw {status:res.status, code:data?.code};
+    }
+    return res.json();
+  }
+
+  // Each panel has one in-flight operation. Check the lifetime again after the
+  // entire response is decoded: abort alone cannot revoke an already-buffered body.
+  function task() {
+    let pending = null;
+    return {
+      busy: () => pending !== null,
+      abort() { pending?.abort(); pending = null; },
+      async run(work, success, failure) {
+        if (pending) return;
+        const controller = pending = new AbortController();
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
+        try {
+          const data = await work(signal);
+          if (pending !== controller) return;
+          if (signal.aborted) throw Error();
+          success(data);
+        } catch (error) {
+          if (pending === controller) {
+            controller.abort(); // Cancel any sibling detail reads on failure.
+            failure(error);
+          }
+        } finally {
+          if (pending === controller) pending = null;
+        }
+      }
+    };
+  }
+
+  function element(tag, text, cls) {
+    const node = doc.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    if (cls) node.className = cls;
+    return node;
+  }
+  function button(text, action) {
+    const node = element('button', text); node.type = 'button';
+    node.addEventListener('click', action);
+    return node;
+  }
+  function errorMessage(error, writing) {
+    if (error?.status === 401) return '令牌无效或已撤销，请重新连接。';
+    if (error?.status === 403) return '权限不足，或请求未获允许。';
+    if (error?.status === 404) return '此设置未开放或已不可用。';
+    if (error?.status === 409) {
+      if (['module_revision_exhausted', 'account_model_revision_exhausted'].includes(error.code)) {
+        return '修订已达到上限，未保存。';
+      }
+      return '修订已变化，未保存。请重新读取并核对后再修改。';
+    }
+    if (error?.status === 422) {
+      if (error.code === 'account_model_base_not_approved') return '此 URL 不再获准使用。请重新读取并选择已批准的 URL。';
+      if (error.code === 'account_model_key_required') return '此操作需要新的 API 密钥。请重新读取后再修改。';
+      return '输入不符合要求，未保存。请重新读取并核对后再修改。';
+    }
+    return writing ? '无法确认保存结果。请重新读取，不要直接重试保存。' : '暂时无法读取设置，请重试。';
+  }
+
+  function validRow(row, scope) {
+    return row && typeof row.id === 'string' && /^[a-z][a-z0-9_]{0,54}$/.test(row.id) &&
+      !/[^a-z0-9_]/.test(row.id) && typeof row.category === 'string' && Object.hasOwn(categoryLabels, row.category) &&
+      typeof row.name === 'string' && typeof row.description === 'string' &&
+      typeof row.enabled === 'boolean' && revisionOK(row.revision) &&
+      (scope === 'global'
+        ? row.effective_enabled === null && row.ready === null && row.readiness === null
+        : typeof row.effective_enabled === 'boolean' && typeof row.ready === 'boolean' && readiness.has(row.readiness));
+  }
+
+  const isRecord = value => value && typeof value === 'object' && !Array.isArray(value);
+  function validValue(spec, value) {
+    if (spec.type === 'boolean') return typeof value === 'boolean';
+    if (spec.type === 'string') {
+      if (typeof value !== 'string' || !value.isWellFormed()) return false;
+      const length = [...value].length;
+      return length >= (spec.min_length ?? 0) && length <= (spec.max_length ?? 512) &&
+        (!spec.choices || spec.choices.includes(value));
+    }
+    return (spec.type === 'integer' ? Number.isSafeInteger(value) : Number.isFinite(value)) &&
+      (spec.min === undefined || value >= spec.min) && (spec.max === undefined || value <= spec.max);
+  }
+  function validDetail(row, summary, scope) {
+    if (row?.scope !== scope || !validRow(row, scope) || row.id !== summary.id || row.category !== summary.category ||
+        !isRecord(row.fields) || !isRecord(row.values)) return false;
+    const keys = Object.keys(row.fields);
+    return keys.length <= 16 && keys.length === Object.keys(row.values).length &&
+      row.has_fields === !!keys.length && row.effective_revision === null &&
+      row.apply_status === (keys.length ? 'host_not_wired' : 'not_applicable') &&
+      keys.every(key => {
+        const spec = row.fields[key];
+        return /^[a-z][a-z0-9_]{0,54}$/.test(key) && !/[^a-z0-9_]/.test(key) && Object.hasOwn(row.values, key) && isRecord(spec) &&
+          ['boolean', 'integer', 'number', 'string'].includes(spec.type) &&
+          ['live', 'restart'].includes(spec.apply) && typeof spec.label === 'string' && typeof spec.description === 'string' &&
+          (spec.choices === undefined || (spec.type === 'string' && Array.isArray(spec.choices) && spec.choices.length > 0 &&
+            spec.choices.every(choice => typeof choice === 'string'))) &&
+          validValue(spec, spec.default) && validValue(spec, row.values[key]);
+      }) && row.restart_required === keys.some(key => row.fields[key].apply === 'restart');
+  }
+  function fieldControl(key, spec, value) {
+    const choices = spec.choices;
+    const control = element(choices ? 'select' : spec.type === 'string' ? 'textarea' : 'input');
+    control.dataset.policyField = key;
+    if (choices) {
+      for (const choice of choices) {
+        const captions = {cpu:'CPU', cuda:'GPU (CUDA)'};
+        const option = element('option', Object.hasOwn(captions, choice) ? captions[choice] : choice);
+        option.value = choice; control.append(option);
+      }
+    } else if (spec.type === 'boolean') {
+      control.type = 'checkbox'; control.checked = value;
+    } else if (spec.type === 'string') {
+      control.rows = 2;
+    } else {
+      control.type = 'number'; control.step = 'any'; control.required = true;
+      if (spec.min !== undefined) control.min = spec.min;
+      if (spec.max !== undefined) control.max = spec.max;
+    }
+    if (spec.type !== 'boolean') control.value = value;
+    return control;
+  }
+  function fieldValue(control, spec, original, initialText) {
+    if (spec.type === 'boolean') return control.checked;
+    if (spec.type === 'string') {
+      if (spec.choices && control.selectedIndex === -1) return undefined;
+      // Textareas normalize line endings; don't alter an untouched saved value.
+      return control.value === initialText ? original : control.value;
+    }
+    return control.valueAsNumber;
+  }
+  const uncertain = error => !error?.status || error.status >= 500 || error.status === 409;
+
+  function mountModuleControls(panel, {category, getToken, adminForm, adminInput, disconnect}) {
+    const operation = task(), lifetime = new AbortController();
+    const admin = !!adminForm, scope = admin ? 'global' : 'account';
+    const slot = element('div', undefined, 'production-settings');
+    const status = element('p'); status.setAttribute('role', 'status');
+    const refresh = button('重新读取', () => load()); refresh.hidden = true;
+    const rows = element('div');
+    const help = panel.querySelector('[data-legacy-module-help]');
+    if (help) help.hidden = true;
+    if (!admin) slot.append(element('p', '账号开关、实际策略和运行状态分别显示。启用不会创建或启动工作进程。', 'subtle'));
+    slot.append(status, refresh, rows); panel.append(slot);
+    let adminToken = null, writable = false, confirmed = [];
+    const rowControls = () => rows.querySelectorAll('button, input, select, textarea');
+
+    function clear(message, showPrompt = true) {
+      operation.abort(); writable = false; confirmed = []; rows.replaceChildren(); refresh.hidden = true; refresh.disabled = false;
+      status.textContent = message;
+      if (admin) {
+        adminToken = null; adminInput.value = ''; adminForm.hidden = !showPrompt; disconnect.hidden = true;
+      }
+    }
+    function failed(error, writing) {
+      const message = errorMessage(error, writing);
+      if (admin && [401, 403, 404].includes(error?.status)) {
+        clear(message, error.status !== 404); return;
+      }
+      const keep = confirmed.length > 0 && uncertain(error);
+      if (keep) draw(confirmed, false);
+      else { confirmed = []; rows.replaceChildren(); }
+      refresh.hidden = [401, 403, 404].includes(error?.status); refresh.disabled = false;
+      status.textContent = message + (keep ? ' 当前显示上次确认的设置。' : '');
+    }
+    function draw(modules, editable = true) {
+      rows.replaceChildren();
+      for (const key of category ? [category] : Object.keys(categoryLabels)) {
+        const list = element('ul', undefined, 'policy-list');
+        for (const row of modules.filter(row => row.category === key)) list.append(renderRow(row));
+        if (list.childElementCount) {
+          if (!category) rows.append(element('h3', categoryLabels[key]));
+          rows.append(list);
+        }
+      }
+      status.textContent = rows.childElementCount ? '已读取模块设置。' : '此分类没有已接入管理的模块。';
+      confirmed = modules; writable = editable;
+      if (!editable) for (const control of rowControls()) control.disabled = true;
+      refresh.hidden = false; refresh.disabled = false;
+    }
+    function renderRow(row, draft) {
+      const item = element('li', undefined, 'policy-row');
+      item.dataset.policyModule = row.id;
+      const state = element('dl', undefined, 'policy-state');
+      const field = (name, value) => state.append(element('dt', name), element('dd', value));
+      field(admin ? '全局策略' : '账号开关', row.enabled ? (admin ? '允许' : '已启用') : (admin ? '禁止' : '已停用'));
+      if (!admin) {
+        field('实际策略', row.effective_enabled ? '已启用' : row.enabled ? '被全局策略阻止' : '未启用');
+        field('运行状态', readiness.get(row.readiness));
+      }
+      const action = admin ? (row.enabled ? '全局禁止' : '全局允许') : (row.enabled ? '停用' : '启用');
+      const toggle = button(action, () => save(toggle));
+      toggle.setAttribute('aria-label', `${action}：${row.name}`);
+      item.append(element(category ? 'h3' : 'h4', row.name), element('p', row.description, 'subtle'), state, toggle);
+      const inputs = new Map();
+      if (row.has_fields) {
+        const form = element('form', undefined, 'policy-parameters');
+        form.method = 'post'; form.autocomplete = 'off'; form.noValidate = true;
+        const group = element('fieldset'); group.append(element('legend', '模块参数'));
+        for (const [key, spec] of Object.entries(row.fields)) {
+          const control = fieldControl(key, spec, row.values[key]);
+          const initialText = control.value;
+          if (draft?.has(key)) {
+            if (spec.type === 'boolean') control.checked = draft.get(key);
+            else control.value = draft.get(key);
+          }
+          inputs.set(key, {control, spec, initialText});
+          const wrap = element('div', undefined, 'policy-field');
+          const label = element('label', spec.label + (spec.apply === 'restart' ? '（宿主接入后需重启）' : '') +
+            (spec.type === 'boolean' ? ' ' : ''));
+          label.append(control);
+          wrap.append(label, element('p', spec.description, 'subtle')); group.append(wrap);
+        }
+        group.append(element('p', row.restart_required
+          ? '参数仅保存，宿主尚未接入，当前未应用。仅重启现有工作进程不会应用这些参数。'
+          : '参数仅保存，宿主尚未接入，当前未应用。', 'subtle policy-apply-status'));
+        const submit = element('button', '保存参数'); submit.type = 'submit';
+        group.append(submit); form.append(group); item.append(form);
+        form.addEventListener('submit', event => {
+          event.preventDefault();
+          if (!writable || operation.busy() || !rows.contains(item)) return;
+          const values = {};
+          for (const [key, {control, spec, initialText}] of inputs) {
+            const value = fieldValue(control, spec, row.values[key], initialText);
+            if (!validValue(spec, value)) {
+              status.textContent = `请为「${spec.label}」输入符合类型和范围的值。`;
+              control.focus(); return;
+            }
+            values[key] = value;
+          }
+          save(submit, values);
+        });
+      }
+      function save(trigger, values) {
+        if (!writable || operation.busy() || !rows.contains(item)) return;
+        const hadFocus = doc.activeElement === trigger;
+        const controls = rowControls();
+        const body = {enabled:values ? row.enabled : !row.enabled, expected_revision:row.revision};
+        if (values) body.values = values;
+        refresh.disabled = true;
+        for (const control of controls) control.disabled = true;
+        status.textContent = '正在保存…';
+        void operation.run(signal => request(`${moduleEndpoint}/${row.id}`, admin ? adminToken : getToken(), signal, body), data => {
+          if (!validDetail(data, row, scope)) throw Error();
+          let drafts;
+          if (!values && data.has_fields && row.has_fields) {
+            drafts = new Map();
+            for (const [key, {control, spec, initialText}] of inputs) {
+              if (data.fields[key]?.type !== spec.type || data.values[key] !== row.values[key]) continue;
+              const read = fieldValue(control, spec, row.values[key], initialText);
+              if (read !== row.values[key]) drafts.set(key, spec.type === 'boolean' ? control.checked : control.value);
+            }
+          }
+          const next = renderRow(data, drafts);
+          item.replaceWith(next);
+          confirmed = confirmed.map(other => other.id === row.id ? data : other);
+          for (const control of controls) control.disabled = false;
+          refresh.disabled = false;
+          status.textContent = !values ? '已保存模块策略。' : data.apply_status === 'host_not_wired'
+            ? '已保存模块参数；宿主尚未接入，当前未应用。' : '已保存模块参数。';
+          if (hadFocus) next.querySelector(values ? 'button[type="submit"]' : 'button')?.focus({preventScroll:true});
+        }, error => {
+          writable = false;
+          failed(error, true);
+          if (hadFocus && !refresh.hidden) refresh.focus({preventScroll:true});
+        });
+      }
+      return item;
+    }
+    function load(candidate) {
+      if (operation.busy()) return;
+      writable = false; refresh.disabled = true;
+      for (const control of rowControls()) control.disabled = true;
+      status.textContent = candidate ? '正在验证管理员身份…' : '正在读取…';
+      void operation.run(async signal => {
+        if (candidate) {
+          // These endpoints also accept an ordinary bearer. Verify the role
+          // before sending it to the shared path; never fall into account scope.
+          const identity = await request('/v1/me', candidate, signal);
+          if (signal.aborted) throw Error();
+          if (identity?.role !== 'admin') throw {status:403};
+        }
+        const token = admin ? candidate ?? adminToken : getToken();
+        const data = await request(moduleEndpoint, token, signal);
+        if (signal.aborted || data?.scope !== scope || !Array.isArray(data.modules) || data.modules.length > 32 ||
+            !data.modules.every(row => validRow(row, scope) && typeof row.has_fields === 'boolean') ||
+            new Set(data.modules.map(row => row.id)).size !== data.modules.length) throw Error();
+        const visible = data.modules.filter(row => !category || row.category === category);
+        return Promise.all(visible.map(async row => {
+          if (!row.has_fields) return row;
+          const detail = await request(`${moduleEndpoint}/${row.id}`, token, signal);
+          if (!validDetail(detail, row, scope)) throw Error();
+          return detail;
+        }));
+      }, modules => {
+        draw(modules);
+        if (candidate) {
+          adminToken = candidate; adminForm.hidden = true; disconnect.hidden = false;
+        }
+      }, error => {
+        if (candidate) clear(errorMessage(error, false), error?.status !== 404);
+        else failed(error, false);
+      });
+    }
+    function show() {
+      if (admin) clear('请使用独立的管理员 API 令牌连接。');
+      else load();
+    }
+    if (admin) {
+      adminForm.addEventListener('submit', event => {
+        event.preventDefault();
+        const candidate = adminInput.value; adminInput.value = '';
+        if (adminForm.hidden || operation.busy()) return;
+        if (candidate.length !== 43 || !tokenFormat.test(candidate)) {
+          status.textContent = '请输入 43 位管理员 API 令牌。'; return;
+        }
+        load(candidate);
+      }, {signal:lifetime.signal});
+      disconnect.addEventListener('click', show, {signal:lifetime.signal});
+    }
+    show();
+    return {show, hide:() => clear('', false), destroy() {
+      clear('', false); lifetime.abort(); slot.remove(); if (help) help.hidden = false;
+    }};
+  }
+
+  function mountAccountModel(getToken) {
+    const $ = key => doc.getElementById('account-model-' + key);
+    const form = $('form'), base = $('base'), model = $('name'), key = $('key'), replace = $('replace');
+    const refresh = $('refresh'), status = $('status'), clearSaved = $('clear-saved');
+    const lifetime = new AbortController(), events = {signal:lifetime.signal}, operation = task();
+    let profile = null, needsRefresh = false;
+    const validModel = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,127}$/.test(value) &&
+      !value.includes('://') && !/[^A-Za-z0-9_.:/@+-]/.test(value);
+    const validKey = value => /^[A-Za-z0-9._~+/-]{1,8192}={0,2}$/.test(value) && !/[^A-Za-z0-9._~+/=-]/.test(value);
+    function approvedURL(value) {
+      if (typeof value !== 'string' || value.length > 2048 || !/^https:\/\/[a-z0-9.-]+(?::[1-9][0-9]{0,4})?(?:\/[A-Za-z0-9._~-]+)*$/.test(value) || /\s/.test(value)) return false;
+      try {
+        const url = new URL(value);
+        return url.href === value || url.href === value + '/';
+      } catch (_) { return false; }
+    }
+    function clear() {
+      profile = null; needsRefresh = false; form.hidden = clearSaved.hidden = true;
+      base.replaceChildren(); model.value = key.value = '';
+      replace.checked = false;
+      $('replace-label').hidden = $('key-fields').hidden = true;
+      $('summary').textContent = $('key-help').textContent = '';
+    }
+    function needsKey() {
+      return profile && (!profile.configured || profile.base_url !== base.value);
+    }
+    function keyFields() {
+      const required = needsKey();
+      $('replace-label').hidden = !!required;
+      key.required = !!(required || replace.checked);
+      key.disabled = needsRefresh || !key.required;
+      $('key-fields').hidden = !key.required;
+      $('key-help').textContent = required ? '首次配置或更换地址时必须提供新密钥。' : '保存后，新密钥将替换已保存的密钥。';
+      if (!key.required) key.value = '';
+    }
+    function readProfile(data) {
+      if (!data || !revisionOK(data.revision) || typeof data.configured !== 'boolean' ||
+          typeof data.has_api_key !== 'boolean' || !Array.isArray(data.approved_base_urls) ||
+          !data.approved_base_urls.length || data.approved_base_urls.length > 32 ||
+          !data.approved_base_urls.every(approvedURL) ||
+          (data.configured ? !data.has_api_key || !data.approved_base_urls.includes(data.base_url) || !validModel(data.model)
+            : data.base_url !== null || data.model !== null)) throw Error();
+      const {revision, configured, base_url, model, has_api_key, approved_base_urls} = data;
+      return {revision, configured, base_url, model, has_api_key, approved_base_urls};
+    }
+    function draw(data, locked = false) {
+      profile = data; needsRefresh = locked;
+      for (const control of [base, model, replace, $('clear'), $('save'), clearSaved]) control.disabled = locked;
+      clearSaved.hidden = !data.has_api_key;
+      const placeholder = element('option', '请选择已批准的 URL');
+      placeholder.value = ''; placeholder.disabled = true;
+      base.replaceChildren(placeholder);
+      for (const value of new Set(data.approved_base_urls)) {
+        const option = element('option', value); option.value = value; base.append(option);
+      }
+      base.value = data.base_url ?? '';
+      model.value = data.model ?? '';
+      $('summary').textContent = data.configured ? '已保存个人网关和密钥（未测试连接）。' : data.has_api_key
+        ? '已保存的配置不可用。请选择已批准的 URL，并填写新密钥。' : '尚未配置个人网关。';
+      keyFields(); form.hidden = false;
+    }
+    function load(body) {
+      if (operation.busy()) return;
+      const confirmed = profile, writing = body !== undefined, clearing = body?.clear === true;
+      const returnFocus = clearing && doc.activeElement === clearSaved;
+      clear(); refresh.hidden = false; refresh.disabled = true;
+      status.textContent = clearing ? '正在清除…' : writing ? '正在保存…' : '正在读取…';
+      void operation.run(signal => {
+        const pending = request(modelEndpoint, getToken(), signal, body);
+        body = undefined;
+        return pending;
+      }, data => {
+        const next = readProfile(data);
+        if (clearing && (next.configured || next.has_api_key || next.revision <= confirmed.revision)) throw Error();
+        draw(next); refresh.disabled = false;
+        status.textContent = clearing ? '已清除保存的 API 密钥和个人网关配置。' : writing ? '已保存个人网关设置。' : '已读取个人网关设置。';
+        if (returnFocus) base.focus({preventScroll:true});
+      }, error => {
+        const keep = confirmed && uncertain(error);
+        if (keep) draw(confirmed, true);
+        status.textContent = errorMessage(error, writing) + (keep ? ' 当前显示上次确认的配置。' : '');
+        refresh.hidden = [401, 403, 404].includes(error?.status); refresh.disabled = false;
+        if (returnFocus && !refresh.hidden) refresh.focus({preventScroll:true});
+      });
+    }
+    base.addEventListener('change', () => {
+      key.value = ''; replace.checked = false; keyFields();
+    }, events);
+    replace.addEventListener('change', keyFields, events);
+    $('clear').addEventListener('click', () => { key.value = ''; key.focus(); }, events);
+    refresh.addEventListener('click', () => load(), events);
+    clearSaved.addEventListener('click', () => {
+      if (!profile?.has_api_key || needsRefresh || operation.busy() || form.hidden) return;
+      if (!win.confirm('清除已保存的 API 密钥和个人网关配置？重新配置前，新的个人网关请求将不可用。此操作不会撤销供应商处的密钥。')) return;
+      load({clear:true, expected_revision:profile.revision});
+    }, events);
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      if (!profile || needsRefresh || operation.busy() || form.hidden) return;
+      if (!profile.approved_base_urls.includes(base.value) || !validModel(model.value)) {
+        status.textContent = '请选择已批准的 URL，并输入有效的模型标识。'; return;
+      }
+      const body = {expected_revision:profile.revision, base_url:base.value, model:model.value};
+      if (needsKey() || replace.checked) {
+        if (!validKey(key.value)) { status.textContent = '请输入有效的新 API 密钥。'; return; }
+        body.api_key = key.value;
+      }
+      load(body);
+    }, events);
+    function hide() {
+      operation.abort(); clear(); refresh.hidden = true; refresh.disabled = false; status.textContent = '';
+    }
+    load();
+    return {show:() => load(), hide, destroy() { hide(); lifetime.abort(); }};
+  }
+
+  return {
+    show(id, query, {account = false, modules = false, formal: formalMode = false, token = null,
+      accountModuleControls = false, accountModelSettings = false} = {}) {
+      formal = formalMode;
+      accountModules = formal && !!token && accountModuleControls;
+      accountModel = formal && !!token && accountModelSettings;
+      localVisible.clear();
+      if (account && localControllers.account && localLinks.has('account') && panels.has('account')) {
+        localVisible.add('account');
+        if (modules && localControllers['user-modules'] && localLinks.has('user-modules') && panels.has('user-modules')) {
+          localVisible.add('user-modules');
+        }
+      }
+      if (personalNav && localVisible.has('account')) {
+        personalNav.hidden = false;
+        if (personalNav.parentNode !== nav) nav.prepend(personalNav);
+      } else personalNav?.remove();
+      if (moduleNav) moduleNav.hidden = !localVisible.has('user-modules');
+      if (accountModules && operatorNav && localLinks.has(globalId) && panels.has(globalId)) {
+        localVisible.add(globalId);
+        operatorNav.hidden = false;
+        if (operatorNav.parentNode !== nav) nav.append(operatorNav);
+      } else operatorNav?.remove();
+      active = true; selected = id === 'module-center' ? 'preprocessing-modules' : id; search = query;
+      visible(true); paint(); void load(token);
+    },
+    hide,
+    reset() {
+      pending?.abort(); pending = null;
+      loaded = false; selected = null; search = ''; coreDefault = undefined;
+      hide();
+      for (const controller of controllers.values()) controller?.destroy?.();
+      controllers.clear();
+      mountModule?.reset(); mountModule = null;
+      for (const section of sections) section.remove();
+      sections.clear(); links.clear();
+      for (const key of dynamicPanels) {
+        panels.get(key).remove(); panels.delete(key);
+        if (key !== 'collection-modules') mounts.delete(key);
+      }
+      dynamicPanels.clear();
+      for (const panel of panels.values()) panel.hidden = true;
+      progress.hidden = true; progress.textContent = '';
+      $('results-settings-empty').hidden = true;
+    }
+  };
+});

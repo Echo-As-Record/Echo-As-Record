@@ -4,6 +4,13 @@
 Install shims: install-shims DIR DECODE_SOCKET RECOGNIZE_SOCKET [--server-uid 0].
 Lanes: server decode | server recognize --model-profile LABEL [--peer-uid 10001].
 Omit UID flags for same-UID operation; use both flags for the split-UID topology.
+Host only: render-recognize DEVICE_CONFIG --model-profile LABEL prints JSON with
+named devices and server_argv (arguments after "server" in the image entrypoint).
+The opt-in file is a separate UTF-8 JSON object with exactly moss_device,
+ecapa_device, panns_device (cpu/cuda). It must be a 0600 file in a host-owned 0700
+trusted directory, not an API settings store, RPC input, or a container mount.
+The operator maintains it (use atomic replacement). Rendering does not start a
+lane or validate hardware. Without --model-devices the server remains unchanged.
 One request per connection (do NOT half-close); close to cancel. Bytes only, no
 SCM_RIGHTS. No production paths, IDs, secrets, subprocess stderr or logs cross RPC.
 """
@@ -13,6 +20,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import fcntl
+import json
 import os
 import re
 import select
@@ -55,6 +63,16 @@ SCRATCH = Path("/tmp")
 _SPLIT_CLIENT_UID = 10001
 _SPLIT_SERVER_UID = 0
 _UCRED = struct.Struct("=iII")
+_DEVICE_FIELDS = ("moss_device", "ecapa_device", "panns_device")
+_DEVICE_CONFIG_CAP = 512
+_DEVICE_CHOICES = ("cpu", "cuda")
+_STOCK_DEVICES = ("cuda", "cpu", "cpu")
+# Approval is for an entire tuple and its pinned worker, never independent device
+# switches. Do not add a tuple until its bundle, resource limits and isolation
+# are validated. The current recognize lane still requires the stock GPU mounts.
+_APPROVED_RECOGNIZERS: dict[tuple[str, ...], tuple[str, ...]] = {
+    _STOCK_DEVICES: ("ear_recording_offline_cuda.py", "--device", "cuda"),
+}
 
 # Deliberate copy of the narrow FFmpegDecoder interface. The sandbox image does
 # not need Ear adapter/storage dependencies; a parity test guards these templates.
@@ -134,6 +152,10 @@ class Rejected(Exception):
     """Invalid, expired, cancelled, over limit, or failed execution."""
 
 
+class DevicesUnavailable(Rejected):
+    """Well-formed device tuple without an approved recognizer."""
+
+
 class CleanupFailed(Exception):
     """Fatal to the lane; PID 1 exits so the kernel tears down the PID namespace."""
 
@@ -146,8 +168,10 @@ class Operation:
     seconds: float
 
 
-def operations(lane: str, profile: str | None) -> dict[int, Operation]:
-    if lane == "decode" and profile is None:
+def operations(
+    lane: str, profile: str | None, devices: tuple[str, ...] | None = None
+) -> dict[int, Operation]:
+    if lane == "decode" and profile is None and devices is None:
         return {
             PROBE: Operation(("/usr/bin/ffprobe", *PROBE_ARGS), MOV_CAP, PROBE_CAP, 60),
             AAC: Operation(("/usr/bin/ffmpeg", *pcm_args("aac")), MOV_CAP, PCM_CAP, 60),
@@ -155,16 +179,22 @@ def operations(lane: str, profile: str | None) -> dict[int, Operation]:
         }
     if lane != "recognize" or profile is None or PROFILE.fullmatch(profile) is None:
         raise Rejected
+    # The pinned worker takes a separate profile argument, not an option token.
+    _require(devices is None or not profile.startswith("-"))
+    selected = _STOCK_DEVICES if devices is None else devices
+    worker = _APPROVED_RECOGNIZERS.get(selected)
+    if worker is None:
+        raise DevicesUnavailable
+    script, *device_args = worker
     return {
         RECOGNIZE: Operation(
             (
                 sys.executable,
                 "-I",
                 "-B",
-                str(Path(__file__).with_name("ear_recording_offline_cuda.py")),
+                str(Path(__file__).with_name(script)),
                 "--offline-isolated",
-                "--device",
-                "cuda",
+                *device_args,
                 "--model-profile",
                 profile,
                 "--source",
@@ -188,6 +218,57 @@ def operations(lane: str, profile: str | None) -> dict[int, Operation]:
 def _require(ok: bool) -> None:
     if not ok:
         raise Rejected
+
+
+def _read_device_config(path: Path) -> tuple[str, ...]:
+    # Only the host renderer reads this. Pin each directory during traversal;
+    # no symlink or untrusted ancestor may redirect the operator's selection.
+    _require(path.anchor == "/" and bool(path.name) and ".." not in path.parts)
+    uid = os.geteuid()
+    flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    directory = os.open("/", flags)
+    try:
+        for part in path.parts[1:-1]:
+            parent = os.fstat(directory)
+            _require(parent.st_uid in (0, uid))
+            _require(not parent.st_mode & 0o022 or bool(parent.st_mode & stat.S_ISVTX))
+            child = os.open(part, flags, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        parent = os.fstat(directory)
+        _require(parent.st_uid == uid and stat.S_IMODE(parent.st_mode) == 0o700)
+        with os.fdopen(
+            os.open(
+                path.name,
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
+                dir_fd=directory,
+            ),
+            "rb",
+        ) as handle:
+            before = os.fstat(handle.fileno())
+            _require(stat.S_ISREG(before.st_mode) and before.st_uid == uid)
+            _require(stat.S_IMODE(before.st_mode) == 0o600 and before.st_nlink == 1)
+            _require(0 < before.st_size <= _DEVICE_CONFIG_CAP)
+            raw = handle.read(_DEVICE_CONFIG_CAP + 1)
+            after = os.fstat(handle.fileno())
+            _require(
+                len(raw) == before.st_size == after.st_size
+                and before.st_mtime_ns == after.st_mtime_ns
+                and before.st_ctime_ns == after.st_ctime_ns
+            )
+    finally:
+        os.close(directory)
+
+    def unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        fields = dict(pairs)
+        _require(len(fields) == len(pairs))
+        return fields
+
+    config = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+    _require(isinstance(config, dict) and config.keys() == set(_DEVICE_FIELDS))
+    devices = tuple(config[key] for key in _DEVICE_FIELDS)
+    _require(all(isinstance(device, str) and device in _DEVICE_CHOICES for device in devices))
+    return devices
 
 
 def _timestamps(start: str, end: str) -> tuple[str, str]:
@@ -796,15 +877,51 @@ def main(argv: list[str]) -> int:
                 server_uid=args.server_uid,
             )
             return 0
+        if argv[:1] == ["render-recognize"]:
+            parser = argparse.ArgumentParser(
+                prog="ear_recording_offline.py render-recognize", allow_abbrev=False
+            )
+            parser.add_argument("device_config", type=Path, metavar="DEVICE_CONFIG")
+            parser.add_argument("--model-profile", required=True, metavar="LABEL")
+            args = parser.parse_args(argv[1:])
+            devices = _read_device_config(args.device_config)
+            operations("recognize", args.model_profile, devices)
+            print(
+                json.dumps(
+                    {
+                        "devices": dict(zip(_DEVICE_FIELDS, devices, strict=True)),
+                        "server_argv": [
+                            "recognize",
+                            "--model-profile",
+                            args.model_profile,
+                            "--model-devices",
+                            *devices,
+                        ],
+                    }
+                )
+            )
+            return 0
         if argv[:1] == ["server"]:
             parser = argparse.ArgumentParser(
                 prog="ear_recording_offline.py server", allow_abbrev=False
             )
             parser.add_argument("lane", choices=("decode", "recognize"))
             parser.add_argument("--model-profile")
+            parser.add_argument(
+                "--model-devices",
+                nargs=3,
+                action="append",
+                choices=_DEVICE_CHOICES,
+                metavar="DEVICE",
+                help="recognize only; specify once, in MOSS ECAPA PaNNs order",
+            )
             parser.add_argument("--peer-uid", type=int, choices=(_SPLIT_CLIENT_UID,))
             args = parser.parse_args(argv[1:])
-            table = operations(args.lane, args.model_profile)
+            devices = None
+            if args.model_devices is not None:
+                _require(len(args.model_devices) == 1)
+                devices = tuple(args.model_devices[0])
+            table = operations(args.lane, args.model_profile, devices)
             _container_policy(args.lane, peer_uid=args.peer_uid)
             serve(SOCKET, table, SCRATCH, peer_uid=args.peer_uid)
             return 0
@@ -812,6 +929,9 @@ def main(argv: list[str]) -> int:
             print(__doc__)
             return 0
         raise Rejected
+    except DevicesUnavailable:
+        print("offline recognition devices unavailable: needs validation", file=sys.stderr)
+        return FAILED
     except (Rejected, CleanupFailed, OSError, ValueError, struct.error, subprocess.SubprocessError):
         # The trusted wrapper normally has stderr suppressed. Never echo input,
         # metadata, paths, or subprocess output even when invoked directly.

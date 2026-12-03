@@ -1,0 +1,32 @@
+---
+audience: human
+doc-type: reference
+---
+
+# 存储与事件
+
+独立存储服务，负责统一读写、版本、去重、依赖与权限、事件基础设施及动态模块管理。存储消费自己的管理反馈；归属、提取和传播调度由各业务模块处理。
+
+- [职责与接口目标](../../../docs/modules/storage.md)
+- [已确认决定](../../../docs/decisions/mvp-confirmed-decisions.md)
+- [动态插件 MVP](../../../docs/design/plugins-mvp.md)
+- [SDK 与服务接口](ai-docs/interface.md)（读写、消费者、管理反馈、重判完成与历史交接）
+- [持久化与 Relay 工程指南](ai-docs/persistent-service-plan.md)（事务、授权、回执、快照、总线）
+- [隔离部署指南](ai-docs/deployment.md)（隔离 Compose、显式初始化、健康检查和备份交接）
+
+## 结果页周覆盖
+
+只读的 `POST /v1/coverage/week` 供 API 批量取得最多七个日期区间的 5 分钟占用格。存储按当前读授权聚合录音、转写、可选聊天事件和未整体替代的活动，响应仅含聚合覆盖信息。活动覆盖复用普通查询的因果来源可见性。现有 schema 即可使用；API 的调用及占用格语义见[结果页](../api/README.md#只读活动与笔记)。
+
+## 可选渠道证据入库
+
+`POST /v1/source-evidence` 接受[证据提交](../../../contracts/records/source-evidence-submission.schema.json)。此入口默认关闭：须由部署方注册核心原始类型 `source_evidence`，并逐一批准输入模块和凭据主体。存储是唯一写入方，通过此专用端点落库，以该主体的受信模块名作为 `source.channel`，并生成入库时间。查询和订阅须分别显式授权。
+
+同一渠道、`source_id`、`revision` 下，业务时间和完整载荷（包括 `kind`、`text`、`context`）相同则返回原记录；有差异则拒绝，已有记录和事件保持原样。去重以渠道为界；新的修订号追加独立原始记录，旧记录仍可读，原始记录 `version` 均为 1。同一渠道和 `source_id` 的所有修订必须使用相同事件时间区间。`context` 与 `text` 按提交值保存，活动推断和内容核实由下游负责。见[启用和调用步骤](ai-docs/interface.md#可选渠道证据入库)。
+
+## 实现与部署边界
+
+- 内存实现用于开发与测试；独立 PostgreSQL 服务通过 `/v1` 与同步 `RemoteStorageClient` 提供可信授权、写入批次、请求 ID 重放和有界快照。业务写入与 Outbox 同事务提交；Relay 投递到 JetStream，再由存储代理持久消费者。投递为有限去重的至少一次；消费方须处理重复投递。
+- 管理动作经 API 受理，随后由存储异步处理；从管理结果确认生效。`AuthOperator` 用于部署和应急。存储提供调度权威、重判完成索引和插件历史交接接口；依赖分析已有[实时远程调度](../dependency/README.md)，历史分配待接入。
+- 在新空库显式启用核心轮廓，可为指定类型开启强制依赖和重判，并为依赖分析提供严格覆盖检查。`bootstrap-core` 仅用于新空库初始化或完全相同轮廓的复核；迁移须显式执行。配置与命令见[部署指南](ai-docs/deployment.md)。
+- 全局写闸限制并发；JetStream 流满时拒收新消息，Outbox 持续重试。运维须单独规划流清理、调用正文保留、生产容量、升级及恢复，并在目标环境验收。

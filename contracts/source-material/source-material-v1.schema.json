@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Ear source material metadata v1",
+  "description": "The transport separately carries raw bytes. Source identity is authenticated by the server, not a client field. Timestamp intervals are checked by the runtime.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kind", "version", "material_id", "captured_at", "media_type"],
+  "properties": {
+    "kind": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,47}$"},
+    "version": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+    "material_id": {"$ref": "#/$defs/id"},
+    "captured_at": {"$ref": "#/$defs/timestamp"},
+    "ended_at": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/timestamp"}]},
+    "media_type": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.+_-]{0,63}/[a-z0-9][a-z0-9.+_-]{0,63}$"},
+    "capture_id": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/id"}]}
+  },
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"},
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,6})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$",
+      "not": {"pattern": "-00:00$"}
+    }
+  }
+}

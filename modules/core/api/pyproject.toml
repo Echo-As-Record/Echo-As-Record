@@ -1,0 +1,57 @@
+[project]
+name = "ear-api"
+version = "0.1.0"
+description = "Authenticated feedback and read-only user gateway"
+requires-python = ">=3.12"
+dependencies = [
+    "ear-preprocess-recording",
+    "ear-contracts",
+    "ear-storage-client",
+    "ear-module-sdk",
+    "ear-storage",
+    "ear-extraction",
+    "ear-sequential-records",
+    "fastapi>=0.115",
+    "httpx>=0.28",
+    "uvicorn>=0.34",
+    "mcp>=1.12,<2",
+]
+
+[project.scripts]
+ear-mcp = "ear_api.mcp:main"
+ear-api = "ear_api.cli:main"
+
+[tool.uv.sources]
+ear-preprocess-recording = { workspace = true }
+ear-contracts = { workspace = true }
+ear-storage-client = { workspace = true }
+ear-module-sdk = { workspace = true }
+ear-storage = { workspace = true }
+ear-extraction = { workspace = true }
+ear-sequential-records = { workspace = true }
+
+[build-system]
+requires = ["hatchling>=1.31,<2"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.hooks.custom]
+path = "hatch_build.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ear_api"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/hatch_build.py", "/pyproject.toml"]
+
+[tool.uv]
+# The wheel consumes assets from outside this workspace member. Invalidate a
+# cached build when these source bundles change, not just when pyproject changes.
+cache-keys = [{ file = "pyproject.toml" }, { file = "hatch_build.py" }, { file = "src/ear_api/module_web_paths.py" }, { file = "../../applications/*/web/*" }, { file = "../../preprocessing/*/web/*" }, { file = "../../collection/*/web/*" }]
+
+[tool.pyright]
+venvPath = "../../.."
+venv = ".venv"
+pythonVersion = "3.12"
+typeCheckingMode = "standard"
+extraPaths = ["src"]
+include = ["src", "tests"]

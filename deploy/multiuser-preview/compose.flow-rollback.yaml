@@ -1,0 +1,18 @@
+# Append to the ORIGINAL base Storage compose. Only apply to proven issued lanes.
+# Keep the publish-only profile, with no relay or broker in the old topology.
+services:
+  storage-a:
+    volumes:
+      - ${PREVIEW_FLOW_SOURCE:?set the retained release source}/flow_runtime.py:/flow_runtime.py:ro
+      - flow_policy_a:/run/preview-storage-flow:ro
+    entrypoint: [python, -B, /flow_runtime.py]
+    command: [rollback]
+  storage-b:
+    volumes:
+      - ${PREVIEW_FLOW_SOURCE:?set the retained release source}/flow_runtime.py:/flow_runtime.py:ro
+      - flow_policy_b:/run/preview-storage-flow:ro
+    entrypoint: [python, -B, /flow_runtime.py]
+    command: [rollback]
+volumes:
+  flow_policy_a: {external: true, name: '${PREVIEW_FLOW_PREFIX:?set release prefix}_storage_a'}
+  flow_policy_b: {external: true, name: '${PREVIEW_FLOW_PREFIX:?set release prefix}_storage_b'}
