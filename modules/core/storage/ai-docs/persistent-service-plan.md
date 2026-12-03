@@ -127,21 +127,40 @@ PostgreSQL 17 的 [`lock.c`](https://github.com/postgres/postgres/blob/REL_17_ST
 
 ### 读写闸测试复核（2026-12-04）
 
-- `uv run ruff check .`、`uv run ruff format --check .`、`uv run python tools/check_docs.py --base origin/dev` 通过；已人工核对新增分类锚点、相对链接和审核字段未改动。Linux 的 Pyright（临时 Debian 13 / Python 3.12 环境，`uv run pyright --venvpath /tmp`）通过，Mac 上 `uv run pyright --pythonplatform Linux` 也为 0 errors。
-- Mac 原生 `uv run pyright` 报 28 项 Linux API／平台分支类型错误；全仓库 pytest 在 `FFmpegDecoder` 的 Linux-only 配置检查处收集失败。另行运行的 Mac 存储全套结果为 1342 passed、37 failed、69 errors、16 skipped（凭据故障注入器适配前）；平台相关路径、SQLite journal、native worker 等失败不能算通过。不是沙箱拒绝。
-- 临时 Linux 容器启用 `EAR_RUN_POSTGRES_TESTS=1 EAR_RUN_NATS_TESTS=1`，完整 `uv run pytest -q -p no:cacheprovider`：**6511 passed、3 failed、81 skipped、29 subtests passed**，耗时 1132.16 秒。失败分别为 `tests/test_mvp_worker.py::test_automatic_timeline_legacy_review_exact_pinned_one_trial[original_pins]`（得到 `overlapping_unresolved_model_call`，期望 `automatic_timeline_legacy_trial_already_used`）、`modules/core/api/tests/test_mcp.py::test_project_command_lists_tools_without_dotenv`（子进程不继承 UV_PROJECT_ENVIRONMENT，试图替换只读挂载里的 Mac .venv，报 `Read-only file system (os error 30)`）、`modules/core/llm_gateway/tests/test_journal_hardening.py::test_storage_occupancy_ignores_read_acl_but_checks_live_identity`（测试替身未接收 shared 参数）。
-- 已适配凭据故障注入器及网关测试替身，分别断言独占／共享选择；MCP 在同一容器的临时可写源码副本及独立 Linux .venv 中复核。最终复核命令如下，PostgreSQL/NATS 开关仍启用：**492 passed，0 skipped，50.00 秒**。包含新增真实 PostgreSQL 测试 7 项；授权、snapshot、Postgres 原定向 110 项也已通过。
+**交付前已取得单次全量全绿：6514 passed、81 skipped、0 failed、5 warnings，1137.35 秒。** 验证代码为 `64e6a83`；后续仅更新本文验证记录。最终命令为 `EAR_RUN_POSTGRES_TESTS=1 EAR_RUN_NATS_TESTS=1 uv run pytest -x`，收集的 6595 项全部处理完。`-x` 只在失败时停止，本次未触发；没有筛选、自动重试或新增跳过条件。81 项跳过按现有测试门控执行，不代表全部可选集成都已开启。
+
+- 环境：`origin/dev` 的 `a383a37` 与分支 `64e6a83` 用 `git archive` 放入同一临时 Debian 13 / Linux aarch64 容器的可写目录，各自通过 `uv sync --locked` 建立 Python 3.12.16 `.venv`，不挂载 Mac `.venv`。全程设置 `EAR_RUN_POSTGRES_TESTS=1 EAR_RUN_NATS_TESTS=1`，只用合成数据和夹具创建的临时 PostgreSQL/NATS。
+- 单项对照：`tests/test_mvp_worker.py::test_automatic_timeline_legacy_review_exact_pinned_one_trial[original_pins]` 两边各单独运行 **100 次，均 100 passed / 0 failed / 0 skipped**；每次启动独立 pytest 进程，逐轮交替先跑 dev 或分支。200 份 JUnit 均核对为实际执行 1 项、无失败/错误/跳过。该用例实际使用 `SyntheticStorage` / `MemoryStorage` 和模拟 HTTP，不经过 PostgreSQL advisory gate；测试、worker、内存存储、提取 orchestration 及 `uv.lock` 在两边的 SHA-256 相同。未复现历史错误，证据不支持共享锁竞态或可见性回归；也不能据此声称已证明 dev 不稳定。未修改该测试或提取逻辑。
+- MCP：`modules/core/api/tests/test_mcp.py::test_project_command_lists_tools_without_dotenv` 在可写 Linux 副本中单项 **1 passed，2.27 秒**，并在最终全量中通过。此前子进程尝试替换只读挂载的 Mac `.venv`，报 `Read-only file system (os error 30)`；可写源码和独立 Linux `.venv` 消除了该环境失败，无需改测试。
+- README 检查：同一 Linux 副本的 `uv run ruff check .`、`uv run ruff format --check .`、`uv run pyright` 通过（548 个 Python 文件格式不变，Pyright 0 errors）。`uv run python tools/check_docs.py --base origin/dev` 在实际 Git worktree 通过；人工核对分类锚点、相对链接及审核字段未改动。
+- 新增真实 PostgreSQL 读写闸回归 7 项在最终全量中全部通过，覆盖共享读并发、读阻塞写／排队写阻塞后续读、撤权／轮换／grant 提交后读取重新认证，以及并发 snapshot 创建不突破主体上限。snapshot 创建仍独占，没有改变锁分类。CommitUnknown、回执、commit_seq 等原有测试随整套通过。
+
+复核过程保留失败，不将定向复跑拼接成全量通过：
+
+| 本轮全仓库尝试 | 命令 | 结果与限制 |
+|---|---|---|
+| 1 | `uv run pytest` | 6513 passed、1 failed、81 skipped，1104.41 秒；八步 `[normal]` 在 extraction 启动阶段的本地 `--healthcheck` 返回 1、stdout/stderr 为空，尚未开始业务八步 |
+| 2 | `uv run pytest` | 6513 passed、1 failed、81 skipped，1499.74 秒；三 worker 集成重判出现 `gateway_outcome_unknown`，等待 Finish 超过 180 秒 |
+| 3 | `uv run pytest` | 八步 `[lookup-recovery]` 的 attribution 本地健康检查返回 1 后主动中断；1856 passed、1 failed、67 skipped，214.95 秒；不是完整运行 |
+| 4 | `uv run pytest` | 迁移用例 `test_explicit_v9_to_v10_migration_preserves_request_history` 失败后主动中断；pytest teardown 又报内部 `KeyError`，没有原断言堆栈或完整汇总 |
+| 5 | `uv run pytest -x` | 598 passed、1 failed、55 skipped，181.67 秒；八步 `[lookup-recovery]` 重判出现 `gateway_outcome_unknown` 并等待 Finish 超时，失败即停 |
+| 6 | `uv run pytest -x` | **6514 passed、81 skipped、0 failed，1137.35 秒；单次完整全绿** |
+
+排查边界：dev 单独复跑八步 `[normal]` 为 1 passed（46.74 秒），三 worker 为 1 passed（43.04 秒）。健康检查只读本地元数据、不访问数据库；临时 dev 诊断副本增加返回 False 分支观测后，三个集成用例 3 passed（256.54 秒），未捕获拒绝。第二轮失败留下的合成网关 journal 为 success/saved；另一次分支诊断复现了 preflight 返回 `403 invalid_call_context`，被调用方折叠为结果未知（2 passed、1 failed，195.09 秒）。再增加 preflight 分支观测的两轮均 3 passed（127.78 / 122.22 秒），未定位最内层拒绝条件。迁移单项复跑 1 passed（2.57 秒），整个 `test_completion.py` 73 passed（26.74 秒）。这些偶发失败根因仍未解决，不宣称已修复或已证明全都来自 dev。所有临时观测均仅在容器副本内，最终全量前已恢复并核对 SHA-256；未修改仓库测试、超时或业务代码。
+
+单项复现命令（对照分别在两个可写源码目录执行 100 次）：
 
 ```sh
-EAR_RUN_POSTGRES_TESTS=1 EAR_RUN_NATS_TESTS=1 uv run pytest -q -p no:cacheprovider \
-  tests/test_mvp_worker.py \
-  modules/core/api/tests/test_mcp.py \
-  modules/core/llm_gateway/tests/test_journal_hardening.py \
-  modules/core/storage/tests/test_reader_gate.py \
-  modules/core/storage/tests/test_credentials.py
+EAR_RUN_POSTGRES_TESTS=1 EAR_RUN_NATS_TESTS=1 uv run --locked pytest -q \
+  'tests/test_mvp_worker.py::test_automatic_timeline_legacy_review_exact_pinned_one_trial[original_pins]'
+EAR_RUN_POSTGRES_TESTS=1 EAR_RUN_NATS_TESTS=1 uv run pytest -q \
+  modules/core/api/tests/test_mcp.py::test_project_command_lists_tools_without_dotenv
+EAR_RUN_POSTGRES_TESTS=1 EAR_RUN_NATS_TESTS=1 uv run pytest -x
 ```
 
-限制与待复核：修正后未再次运行整套，**不宣称已取得全量单次全绿**。提取模块独立复跑曾出现 `all_unclassified` 的 `gateway_outcome_unknown` 和 `empty` 的 legacy-trial 断言失败，最后整个模块通过；未修改的 `a383a37` 基线整个模块 414 项也通过，尚未定位非稳定失败原因，未修改提取业务逻辑。backup、隔离 API/gateway 镜像部署、浏览器等可选门控未额外开启；生产、真实数据和模型未验证。锁公平性测试是在有界事务下观察排队顺序与完成期限，不是生产 SLA。
+本机复核材料：`/tmp/ear-gate-followup-evidence/compare/` 保存逐次 JUnit/log 与 summary；`/tmp/ear-gate-followup-evidence/environment.json` 保存环境与源码摘要；最终全量日志为 `/tmp/ear-gate-followup-full-6.log`，此前尝试和诊断日志同前缀保留。这些临时文件不随仓库分发。
+
+此前只读挂载环境全量为 6511 passed、3 failed、81 skipped；除 legacy-trial 和 MCP 外，网关测试替身缺少 `shared` 参数，已在 `64e6a83` 适配并断言共享选择。Mac 原生 Pyright 曾报 28 项 Linux API／平台分支错误，pytest 受 Linux-only 解码器收集检查阻断，不能算 Mac 全量通过；不是沙箱拒绝。backup、隔离 API/gateway 镜像部署、浏览器等可选门控未额外开启；生产、真实数据和模型未验证。锁公平性测试是在有界事务下观察排队顺序与完成期限，不是生产 SLA。
 
 ### 读写闸合成负载复核（2026-12-04）
 
