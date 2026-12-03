@@ -170,8 +170,36 @@ def test_no_general_cli_or_socket_selector(monkeypatch, args):
     client.assert_not_called()
 
 
-def test_generated_wrappers_are_fixed_and_no_overwrite(tmp_path):
+@pytest.fixture
+def shim_directory(tmp_path, monkeypatch):
+    identity = SimpleNamespace(owner=1000, euid=1000)
+
+    class ReleasePath(type(tmp_path)):
+        def lstat(self):
+            info = super().lstat()
+            assert self == tmp_path and info.st_uid == os.geteuid()
+            values = list(info)
+            values[4] = identity.owner
+            return os.stat_result(values)
+
+    # Private module/Path facades, only for this non-kernel installer fixture.
+    monkeypatch.setattr(m, "os", SimpleNamespace(**vars(os)))
+    monkeypatch.setattr(m.os, "geteuid", lambda: identity.euid)
     tmp_path.chmod(0o755)
+    return ReleasePath(tmp_path), identity
+
+
+@pytest.mark.parametrize("owner,euid", [(0, 1000), (110000, 1000), (1000, 0), (110000, 110000)])
+def test_install_shims_refuses_wrong_owner_or_identity(shim_directory, owner, euid):
+    directory, identity = shim_directory
+    identity.owner, identity.euid = owner, euid
+    with pytest.raises(ValueError, match="mapped offline unavailable"):
+        m.install_shims(directory)
+    assert not list(directory.iterdir())
+
+
+def test_generated_wrappers_are_fixed_and_no_overwrite(shim_directory):
+    tmp_path, _ = shim_directory
     m.install_shims(tmp_path)
     assert {p.name for p in tmp_path.iterdir()} == set(m._SOCKETS)
     for name in m._SOCKETS:

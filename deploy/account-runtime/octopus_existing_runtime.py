@@ -52,7 +52,7 @@ import logging
 import os
 import sqlite3
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from pathlib import Path
 from threading import Event
@@ -78,6 +78,7 @@ from existing_accounts import (
     ExistingAccounts,
     ExistingBinding,
     ResourcePin,
+    SameStorageProof,
     _read,
     catalog_reply,
     encode_catalog,
@@ -131,8 +132,16 @@ class Context:
     """Local protected config -> retained binding -> authoritative policy/lifecycle."""
 
     def __init__(
-        self, config: Path, manifest: Path, directory: Path, policy: Path, *, mapped: bool = False
+        self,
+        config: Path,
+        manifest: Path,
+        directory: Path,
+        policy: Path,
+        *,
+        mapped: bool = False,
+        same_storage: Mapping[str, SameStorageProof] | None = None,
     ):
+        _require(not mapped or same_storage is None)  # No local assertion as target evidence.
         self.mapped = mapped
         self.config, self.manifest = config, manifest
         self.raw = _read(config)
@@ -140,7 +149,7 @@ class Context:
         _require(settings.mode == "production")
         _require(settings.account_directory_file == directory)
         _require(settings.account_module_settings_directory == policy)
-        self.store = ExistingAccounts(manifest, settings.accounts)
+        self.store = ExistingAccounts(manifest, settings.accounts, same_storage=same_storage)
         self.directory = AccountDirectory(directory)
         self.policy = policy
         self.catalog = discover_installed_modules()
@@ -271,7 +280,7 @@ class Context:
         _require(len(frame) <= mapped_recording._MAX_CONFIG_BYTES)
         settings = mapped_recording._settings_bytes(frame)
         _require(settings.spool_root == Path(binding.resources["spool"].path))
-        _require(settings.storage_url == binding.storage_url)
+        _require(settings.storage_url == binding.role_storage_urls["native"])
         _require(settings.module_state_dir is not None)
         assert settings.module_state_dir is not None
         roots = (settings.scratch_dir, settings.module_state_dir)
@@ -438,6 +447,8 @@ class RemoteAccounts:
         entries = [CatalogBinding.model_validate(e) for e in reply["accounts"]]
         result = {b.subject: b for b in entries}
         _require(result.keys() == self.subjects)
+        listeners = [listener for binding in result.values() for listener in binding.endpoints]
+        _require(len(listeners) == len(set(listeners)))
         _require(all(result[s].extends(b) for s, b in self.previous.items()))
         self.view()
         self.previous = result

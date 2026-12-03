@@ -294,7 +294,7 @@ def test_parent_argv_exact_and_no_passthrough(monkeypatch):
 
 
 def test_all_operation_labels_are_registered_not_arbitrary_commands():
-    for operation in m.OPERATIONS:
+    for operation in m.OPERATIONS - {"retained_probe"}:
         s = spec(operation)
         assert config(s).select(operation, "alice") == s
     with pytest.raises(ValueError):

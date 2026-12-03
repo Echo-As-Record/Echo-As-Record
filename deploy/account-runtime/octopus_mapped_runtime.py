@@ -295,7 +295,29 @@ class ApiView:
                     spec.arguments == existing_runtime.arguments(spec.extra_argv[-1], spec.subject)
                 )
                 _require(spec.binds == catalog.binds)
-        _require(len(assembly.launches) == 6 + len(extra))
+        retained = [s for s in assembly.launches if s.operation == "retained_probe"]
+        _require(len({s.extra_argv for s in retained}) == len(retained))
+        for spec in retained:
+            _require(spec.subject in self.existing_subjects)
+            catalog = assembly.select("service_verify", extra_argv=("existing", "catalog"))
+            common = {b.target: b for b in catalog.binds}
+            for b in spec.binds:
+                if type(b) is launch.DirectoryBind:
+                    _require(b == common[b.target] and b.read_only)
+        _require(len(assembly.launches) == 6 + len(extra) + len(retained))
+
+    def retained_probe_argv(self, subject: str, role: str) -> tuple[str, ...]:
+        """Next-integration API: attested original-path probe, NOT an execution permit.
+
+        Only pre-registered recording/extraction roles of a static existing account
+        can be selected. Existing resolvers and their all-RO selectors are unchanged.
+        Success proves filesystem posture only; it cannot establish original DNS,
+        Storage identity, peer authorization, legacy-owner exclusion or slot grant.
+        """
+        self()
+        _require(subject in self.static_subjects and subject in self.existing_subjects)
+        _require(role in {"recording", "extraction"})
+        return launch.build_argv(self.assembly_path, "retained_probe", subject, (role,))
 
     def _docker(self, *args: str):
         if self._target is None:

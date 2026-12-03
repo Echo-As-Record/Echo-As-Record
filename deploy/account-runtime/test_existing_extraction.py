@@ -824,3 +824,89 @@ def test_original_general_scope_and_preexisting_scheduled_job_are_not_managed(lo
     assert tick(Event(), lambda: True)
     assert local.peer.client.count(Query("extraction_run")) == 1
     assert len(local.peer.gateway_calls) == 3
+
+
+def bind_alias_fixture(local):
+    from existing_accounts import SameStorageProof
+    from test_existing_accounts import SyntheticIdentityStorage
+
+    # Change only disposable API-side fixture settings. The original extraction
+    # config, consumer and persistent State identity are NEVER recreated here.
+    accounts = tuple(local.accounts.accounts.values())
+    api = accounts[0].model_copy(update={"storage_url": "http://api-old-a.invalid:8000"})
+    document = json.loads(local.accounts.path.read_bytes())
+    entry = document["accounts"][0]
+    entry.update(
+        storage_url=api.storage_url,
+        storage_urls={
+            "api": api.storage_url,
+            "native": "http://native-old-a.invalid:18100",
+            "extraction": local.config["storage_url"],
+        },
+        api_sha256=account_digest(api),
+    )
+    native = local.root / "old-a" / "original-native.json"
+    put(native, {"storage_url": entry["storage_urls"]["native"], "storage_token": "N" * 43})
+    entry["resources"]["recording_config"] = pin(native, digest=True)
+    put(local.accounts.path, document)
+    binding = ExistingBinding.model_validate(entry)
+    peer = SyntheticIdentityStorage(
+        {
+            api.bindings[0].storage_token.get_secret_value(): "api",
+            SECRET: "extraction",
+            "N" * 43: "adapter",
+        }
+    )
+    peer.memory = local.peer.memory  # Both aliases address this SAME synthetic Storage.
+    proof = SameStorageProof(CatalogBinding.from_binding(binding).fingerprint, peer.transport)
+    local.accounts = ExistingAccounts(
+        local.accounts.path, (api, accounts[1]), same_storage={binding.subject: proof}
+    )
+    local.binding = local.accounts.load()[binding.subject]
+    local.owner = replace(local.owner, binding_fingerprint=proof.binding_fingerprint)
+    local.verify.return_value = local.owner
+    return peer
+
+
+def test_alias_tick_preserves_extraction_url_state_identity_and_consumer(local, monkeypatch):
+    identity = Path(local.binding.resources["extraction_identity"].path).read_bytes()
+    config = Path(local.binding.resources["extraction_config"].path).read_bytes()
+    peer = bind_alias_fixture(local)
+    before = snapshot(local.root)
+    job = local.peer.queue()
+    original = worker.State
+    seen = []
+
+    def state(settings, *, existing_only):
+        assert existing_only is True
+        assert settings.storage_url == local.config["storage_url"] != local.binding.storage_url
+        seen.append(settings.storage_url)
+        return original(settings, existing_only=existing_only)
+
+    monkeypatch.setattr(worker, "State", state)
+    assert local.bind()(Event(), lambda: True)
+    assert len(seen) == 1
+    assert local.peer.client.get_system_record(job).payload["status"] == "succeeded"
+    assert Path(local.binding.resources["extraction_identity"].path).read_bytes() == identity
+    assert Path(local.binding.resources["extraction_config"].path).read_bytes() == config
+    assert snapshot(local.root) == before
+    assert len(peer.calls) > 4  # Live credential evidence rechecked, not cached.
+    assert all(local.binding.storage_url not in url for url, _ in local.peer.calls)
+
+
+@pytest.mark.parametrize("fault", ["missing-proof", "revoked", "wrong-identity"])
+def test_alias_identity_failure_precedes_state_consumer_and_gateway(local, monkeypatch, fault):
+    peer = bind_alias_fixture(local)
+    tick = local.bind()
+    if fault == "missing-proof":
+        local.accounts.same_storage.clear()
+    elif fault == "revoked":
+        peer.credentials.clear()
+    else:
+        peer.credentials[SECRET] = "api"
+    before = snapshot(local.root)
+    monkeypatch.setattr(worker, "State", Mock(side_effect=AssertionError("State forbidden")))
+    with pytest.raises(gate.ExistingExtractionUnavailable):
+        tick(Event(), lambda: True)
+    assert not local.peer.calls
+    assert snapshot(local.root) == before

@@ -1101,3 +1101,92 @@ def test_opaque_catalog_retains_extension_and_drift_checks(partial, monkeypatch,
     new = bindings.CatalogBinding.model_validate(data)
     assert new != old
     assert new.extends(old) is (field == "fingerprint")
+
+
+def test_native_alias_keeps_original_config_and_publisher_url(queued):
+    from test_existing_accounts import SyntheticIdentityStorage
+
+    p = queued
+    entry = p.data["accounts"][0]
+    config = json.loads(p.config.read_bytes())
+    config["accounts"][0]["storage_url"] = "http://api-old-a.invalid:8000"
+    account = MultiuserSettings.model_validate(config).accounts[0]
+    entry.update(
+        storage_url=account.storage_url,
+        storage_urls={
+            "api": account.storage_url,
+            "native": p.publisher.origin,
+            "extraction": p.publisher.origin,
+        },
+        api_sha256=bindings.account_digest(account),
+    )
+    put(p.config, config)
+    put(p.manifest, p.data)
+    binding = bindings.ExistingBinding.model_validate(entry)
+    extraction = json.loads(Path(binding.resources["extraction_config"].path).read_bytes())
+    api_token = next(
+        b.storage_token.get_secret_value() for b in account.bindings if b.role == "user"
+    )
+    peer = SyntheticIdentityStorage(
+        {api_token: "api", p.publisher.token: "adapter", extraction["storage_token"]: "extraction"}
+    )
+    peer.memory = p.publisher.store._storage
+    proof = bindings.SameStorageProof(
+        bindings.CatalogBinding.from_binding(binding).fingerprint, peer.transport
+    )
+    ctx = m.Context(
+        p.config, p.manifest, p.directory, p.policy, same_storage={binding.subject: proof}
+    )
+    before_config = p.recording_config.read_bytes()
+    identity_path = Path(binding.resources["extraction_identity"].path)
+    before_identity = identity_path.read_bytes()
+    frame, settings, _, _ = ctx.native(binding)
+    assert settings.storage_url == p.publisher.origin != binding.storage_url
+    assert json.loads(frame) == json.loads(before_config)
+    assert p.recording_config.read_bytes() == before_config
+    assert identity_path.read_bytes() == before_identity
+    with pytest.raises(bindings.ExistingBindingError):
+        p.context()  # No default transport/assertion from CLI or production config.
+    with pytest.raises(ValueError):
+        m.Context(
+            p.config,
+            p.manifest,
+            p.directory,
+            p.policy,
+            mapped=True,
+            same_storage={binding.subject: proof},
+        )
+    assert p.publisher.requests == []  # Preflight never initializes Publisher.
+    job = p.lane.job(102)
+    assert ctx.recording(binding, lambda: True) == "published"
+    assert (p.lane.state(job), p.lane.attempts(job)) == ("succeeded", 1)
+    assert p.publisher.texts() == {"synthetic 102"}
+    assert p.recording_config.read_bytes() == before_config
+    assert identity_path.read_bytes() == before_identity
+    requests = list(p.publisher.requests)
+    peer.credentials.clear()
+    with pytest.raises(bindings.ExistingBindingError):
+        ctx.native(binding)
+    assert p.publisher.requests == requests
+
+
+@pytest.mark.parametrize("role", ["native", "extraction"])
+def test_remote_catalog_checks_collisions_on_every_role(partial, monkeypatch, role):
+    p = partial
+    remote = _remote(p, monkeypatch)
+    entries = p.context().bindings
+    first, second = (bindings.CatalogBinding.from_binding(entries[s]) for s in SUBJECTS)
+    data = first.model_dump(mode="json")
+    data["storage_urls"] = first.role_storage_urls | {role: second.storage_url}
+    first = bindings.CatalogBinding.model_validate(data)
+    import hashlib
+
+    reply = {
+        "version": 2,
+        "api_sha256": hashlib.sha256(p.config.read_bytes()).hexdigest(),
+        "accounts": [first.model_dump(mode="json"), second.model_dump(mode="json")],
+    }
+    monkeypatch.setattr(m, "_helper_exchange", lambda *_: reply)
+    with pytest.raises(ValueError):
+        remote.load()
+    assert remote.previous == {}

@@ -22,6 +22,7 @@ import subprocess
 import sys
 from dataclasses import asdict, replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -32,6 +33,23 @@ spec = importlib.util.spec_from_file_location(
 assert spec and spec.loader
 builder = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(builder)
+
+
+@pytest.fixture
+def build_host(monkeypatch):
+    # Unit-only identity facade; never change the process/global os or exec proof.
+    monkeypatch.setattr(builder, "os", SimpleNamespace(**vars(os)))
+    monkeypatch.setattr(builder.os, "getuid", lambda: 1000)
+    monkeypatch.setattr(builder.os, "getgid", lambda: 1000)
+
+
+@pytest.mark.parametrize("field", ["getuid", "getgid"])
+@pytest.mark.parametrize("wrong_id", [0, 110000])
+def test_build_refuses_wrong_host_identity(build_host, tmp_path, monkeypatch, field, wrong_id):
+    monkeypatch.setattr(builder.os, field, lambda: wrong_id)
+    with pytest.raises(ValueError, match="build as launcher host UID/GID 1000, never root"):
+        builder.build(HERE.parents[1], [], tmp_path / "bundle", "0" * 64, builder.MIB)
+    assert not list(tmp_path.iterdir())
 
 
 def test_current_sources_include_tools_and_catalog_not_tests():
@@ -162,7 +180,7 @@ def test_source_change_changes_pin(tmp_path):
 
 
 @pytest.mark.parametrize("kind", ["directory", "manifest", "symlink"])
-def test_never_overwrites_existing_output(tmp_path, kind):
+def test_never_overwrites_existing_output(build_host, tmp_path, kind):
     out = tmp_path / "bundle"
     if kind == "directory":
         out.mkdir()
@@ -174,14 +192,14 @@ def test_never_overwrites_existing_output(tmp_path, kind):
         builder.build(HERE.parents[1], [], out, "0" * 64, builder.MIB)
 
 
-def test_bad_hash_creates_nothing(tmp_path):
+def test_bad_hash_creates_nothing(build_host, tmp_path):
     with pytest.raises(ValueError, match="source hash mismatch"):
         builder.build(HERE.parents[1], [], tmp_path / "bundle", "0" * 64, builder.MIB)
     assert not (tmp_path / "bundle").exists()
 
 
 @pytest.mark.parametrize("budget", [0, -1, 1025 * builder.MIB])
-def test_bad_budget_creates_nothing(tmp_path, budget):
+def test_bad_budget_creates_nothing(build_host, tmp_path, budget):
     with pytest.raises(ValueError, match="budget"):
         builder.build(HERE.parents[1], [], tmp_path / "bundle", "0" * 64, budget)
     assert not (tmp_path / "bundle").exists()
@@ -299,18 +317,18 @@ def synthetic_config():
     }
 
 
-def verify_manifest(root: Path, manifest: dict) -> None:
+def verify_manifest(root: Path, manifest: dict, *, owner=(1000, 1000)) -> None:
     assert stat.S_IMODE(root.stat().st_mode) == 0o755
     for path in (root, *root.rglob("*")):
         builder.no_acl(path)
-        assert path.lstat().st_uid == path.lstat().st_gid == 1000
+        assert (path.lstat().st_uid, path.lstat().st_gid) == owner
         if path != root and path.is_dir():
             assert stat.S_IMODE(path.stat().st_mode) == 0o555
     actual = {str(p.relative_to(root)) for p in root.rglob("*") if not p.is_dir()}
     assert actual == set(manifest["files"])
     for name, row in manifest["files"].items():
         path = root / name
-        assert path.lstat().st_uid == path.lstat().st_gid == 1000
+        assert (path.lstat().st_uid, path.lstat().st_gid) == owner
         if "link" in row:
             assert os.readlink(path) == row["link"]
         else:
@@ -503,7 +521,7 @@ if __name__ == "__main__":
     seed(Path(sys.argv[2]))
 
 
-def test_bounded_bundle_copies_and_hashes_existing_scripts(tmp_path, monkeypatch):
+def test_bounded_bundle_copies_and_hashes_existing_scripts(build_host, tmp_path, monkeypatch):
     """Real copier/sealing/manifest, synthetic stdlib/deps; not target exec."""
     repo = HERE.parents[1]
     site = tmp_path / "packages"
@@ -522,10 +540,49 @@ def test_bounded_bundle_copies_and_hashes_existing_scripts(tmp_path, monkeypatch
         builder.build(repo, [site], tmp_path / "too-small", source_hash, builder.MIB)
     assert not (tmp_path / "too-small").exists()
     out = tmp_path / "bundle"
+    real_run = subprocess.run
+
+    def install_shims(argv, **kwargs):
+        # Keep a real child and the copied installer's real main/writes/errors.
+        # Only its private identity and this one staging directory's owner differ.
+        assert argv == [
+            sys.executable,
+            "-I",
+            "-B",
+            str(out / "opt/ear-c32/octopus_mapped_offline.py"),
+            "install-shims",
+            str(out / "opt/ear-c32/offline"),
+        ]
+        assert kwargs == {"check": True, "env": {"PATH": "/usr/bin:/bin"}}
+        bootstrap = """
+import importlib.util, os, sys
+from pathlib import Path
+from types import SimpleNamespace
+spec = importlib.util.spec_from_file_location("release_offline", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+directory = Path(sys.argv[3])
+class ReleasePath(type(directory)):
+    def lstat(self):
+        info = super().lstat()
+        assert self == directory and info.st_uid == os.geteuid()
+        values = list(info)
+        values[4] = 1000
+        return os.stat_result(values)
+module.Path = ReleasePath
+module.os = SimpleNamespace(**vars(os))
+module.os.geteuid = lambda: 1000
+raise SystemExit(module.main(sys.argv[2:]))
+"""
+        return real_run([*argv[:3], "-c", bootstrap, *argv[3:]], **kwargs)
+
+    monkeypatch.setattr(builder, "subprocess", SimpleNamespace(run=install_shims))
     manifest = builder.build(repo, [site], out, source_hash, 64 * builder.MIB)
     assert manifest["bytes"] <= 64 * builder.MIB
     assert len(manifest["files"]) <= 20000
-    verify_manifest(out, manifest)
+    # Unit files really belong to the test process; the opt-in exec proof keeps
+    # verify_manifest's strict host-1000 default and receives no identity patch.
+    verify_manifest(out, manifest, owner=(os.geteuid(), os.getegid()))
     for name in ("existing_accounts.py", "octopus_existing_runtime.py"):
         source = f"deploy/account-runtime/{name}"
         destination = f"opt/ear-c32/{name}"

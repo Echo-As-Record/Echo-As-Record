@@ -790,3 +790,398 @@ def test_incremental_candidate_budget_with_verified_old_manifest(env, tmp_path, 
         store.path = original
         assert store.load() == previous
     assert snapshot(tmp_path / "retained") == before
+
+
+class SyntheticIdentityStorage:
+    """One synthetic credential domain behind fixed aliases and real HTTP routes.
+
+    MemoryStorage and the production HTTP identity handlers are real; the token
+    table replaces PostgreSQL authentication. No sockets, database or deployment.
+    """
+
+    def __init__(self, credentials):
+        from ear_storage.http import create_app
+        from ear_storage_client import MemoryStorage
+
+        self.credentials = dict(credentials)
+        self.memory = MemoryStorage()
+        self.calls = []
+        self.web = TestClient(create_app(self))
+
+    def client(self, token):
+        from types import SimpleNamespace
+
+        from ear_storage.auth import AuthenticationError
+        from ear_storage_client import PermissionDenied
+
+        if token not in self.credentials:
+            raise AuthenticationError("synthetic credential rejected")
+        module = self.credentials[token]
+        client = self.memory.client(module)
+
+        def publish_identity():
+            if module != "adapter":
+                raise PermissionDenied("synthetic scope rejected")
+
+        return SimpleNamespace(
+            module=client.module, require_recording_publish_identity=publish_identity
+        )
+
+    def request(self, request):
+        assert request.method == "GET"
+        assert request.url.path in {"/v1/identity", "/v1/recording-publish/identity"}
+        self.calls.append((str(request.url), request.headers["Authorization"]))
+        result = self.web.get(request.url.path, headers=request.headers, follow_redirects=False)
+        return httpx.Response(result.status_code, content=result.content)
+
+    def transport(self, role):
+        assert role in {"api", "native", "extraction"}
+        return httpx.MockTransport(self.request)
+
+
+def alias_fixture(store):
+    """Construct disposable alias configs, BEFORE any retained verification."""
+    document = json.loads(store.path.read_bytes())
+    entry = document["accounts"][0]
+    entry["storage_urls"] = {
+        "api": entry["storage_url"],
+        "native": "http://native-old-a.invalid:18100",
+        "extraction": "http://extract-old-a.invalid:8000",
+    }
+    account = store.accounts[entry["subject"]]
+    token = next(b.storage_token.get_secret_value() for b in account.bindings if b.role == "user")
+    credentials = {token: "api"}
+    for role, name in existing._ROLE_CONFIGS.items():
+        path = Path(entry["resources"][name]["path"])
+        data = json.loads(path.read_bytes())
+        data["storage_url"] = entry["storage_urls"][role]
+        put(path, data)
+        entry["resources"][name] = pin(path, "file", digest=True)
+        credentials[data["storage_token"]] = "adapter" if role == "native" else "extraction"
+    identity = Path(entry["resources"]["extraction_identity"]["path"])
+    put(
+        identity,
+        {
+            "binding": hashlib.sha256(
+                json.dumps(
+                    [
+                        "extraction",
+                        entry["consumer"],
+                        entry["journal_namespace"],
+                        entry["storage_urls"]["extraction"],
+                    ]
+                ).encode()
+            ).hexdigest()
+        },
+    )
+    entry["resources"]["extraction_identity"] = pin(identity, "file", digest=True)
+    put(store.path, document)
+    binding = existing.ExistingBinding.model_validate(entry)
+    peer = SyntheticIdentityStorage(credentials)
+    proof = existing.SameStorageProof(
+        existing.CatalogBinding.from_binding(binding).fingerprint, peer.transport
+    )
+    store = existing.ExistingAccounts(
+        store.path, tuple(store.accounts.values()), same_storage={binding.subject: proof}
+    )
+    return store, binding, peer, proof
+
+
+def test_role_aliases_require_assertion_and_authorized_identity_without_writes(env, tmp_path):
+    store, binding, peer, _ = alias_fixture(retained_fixture(tmp_path / "retained", env.config))
+    before = snapshot(tmp_path / "retained")
+    assert store.load()[binding.subject] == binding
+    assert len(peer.calls) == 9
+    assert {url.rsplit("/v1/", 1)[0] for url, _ in peer.calls} == set(
+        binding.role_storage_urls.values()
+    )
+    assert snapshot(tmp_path / "retained") == before
+    peer.calls.clear()
+    with pytest.raises(existing.ExistingBindingError):
+        existing.ExistingAccounts(store.path, tuple(store.accounts.values())).load()
+    assert peer.calls == []
+    assert store.load()[binding.subject] == binding
+    assert snapshot(tmp_path / "retained") == before
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "foreign-storage",
+        "wrong-module",
+        "revoked",
+        "redirect",
+        "timeout",
+        "oversize",
+        "bad-codec",
+        "wrong-assertion",
+    ],
+)
+def test_same_storage_identity_fails_closed_and_does_not_cache(env, tmp_path, fault):
+    store, binding, peer, proof = alias_fixture(retained_fixture(tmp_path / "retained", env.config))
+    previous = store.load()
+    before = snapshot(tmp_path / "retained")
+    calls = []
+    foreign = SyntheticIdentityStorage({"F" * 43: "api"})
+
+    def request(req):
+        calls.append(str(req.url))
+        if fault == "foreign-storage":
+            # Same module vocabulary, different real credential domain.
+            return foreign.request(req)
+        if fault == "redirect":
+            return httpx.Response(302, headers={"Location": "http://forbidden.invalid/v1/identity"})
+        if fault == "timeout":
+            raise httpx.ReadTimeout("PRIVATE_CREDENTIAL_DIAGNOSTIC")
+        if fault == "oversize":
+            return httpx.Response(200, content=b" " * 4097)
+        if fault == "bad-codec":
+            return httpx.Response(200, json={"codec": True, "module": "api"})
+        return peer.request(req)
+
+    if fault == "wrong-module":
+        peer.credentials = dict.fromkeys(peer.credentials, "extraction")
+    elif fault == "revoked":
+        peer.credentials.clear()
+    bad = existing.SameStorageProof(
+        "0" * 64 if fault == "wrong-assertion" else proof.binding_fingerprint,
+        lambda role: httpx.MockTransport(request) if role == "extraction" else peer.transport(role),
+    )
+    store.same_storage[binding.subject] = bad
+    with pytest.raises(
+        existing.ExistingBindingError, match=r"^existing account binding unavailable$"
+    ):
+        store.load()
+    assert store._previous == previous
+    assert not any("forbidden.invalid" in url for url in calls)
+    assert snapshot(tmp_path / "retained") == before
+
+
+@pytest.mark.parametrize("role", ["api", "native", "extraction"])
+def test_each_role_config_digest_and_exact_url_is_pinned(env, tmp_path, role):
+    store, binding, peer, _ = alias_fixture(retained_fixture(tmp_path / "retained", env.config))
+    store.load()
+    peer.calls.clear()
+    if role == "api":
+        account = store.accounts[binding.subject]
+        store.accounts[binding.subject] = account.model_copy(
+            update={"storage_url": "http://wrong.invalid"}
+        )
+    else:
+        path = Path(binding.resources[existing._ROLE_CONFIGS[role]].path)
+        path.write_bytes(path.read_bytes() + b" ")
+    before = snapshot(tmp_path / "retained")
+    with pytest.raises(existing.ExistingBindingError):
+        store.load()
+    assert peer.calls == []
+    assert snapshot(tmp_path / "retained") == before
+
+
+def test_legacy_aliases_never_guessed_and_unknown_roles_not_synthesized(env, tmp_path):
+    store, binding, peer, _ = alias_fixture(retained_fixture(tmp_path / "retained", env.config))
+    data = json.loads(store.path.read_bytes())
+    del data["accounts"][0]["storage_urls"]
+    put(store.path, data)
+    with pytest.raises(existing.ExistingBindingError):
+        store.load()
+    assert peer.calls == []
+    data = binding.model_dump(mode="json")
+    for roles in (
+        {"api": binding.storage_url},
+        {**binding.storage_urls, "other": "http://other.invalid"},
+        {**binding.storage_urls, "api": "http://wrong.invalid"},
+    ):
+        with pytest.raises(ValueError):
+            existing.ExistingBinding.model_validate(data | {"storage_urls": roles})
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "http://user:secret@host",
+        "http://host/path",
+        "http://host?x",
+        "http://host#x",
+        "file:///etc/passwd",
+        "http://host\n",
+        "http://" + "x" * 2048,
+    ],
+)
+def test_role_urls_keep_fixed_origin_validation(env, tmp_path, address):
+    _store, binding, _, _ = alias_fixture(retained_fixture(tmp_path / "retained", env.config))
+    data = binding.model_dump(mode="json")
+    data["storage_urls"]["native"] = address
+    with pytest.raises(ValueError):
+        existing.ExistingBinding.model_validate(data)
+
+
+def test_catalog_reserves_all_roles_deduplicates_and_pins_extensions(env, tmp_path):
+    store, binding, _, _ = alias_fixture(retained_fixture(tmp_path / "retained", env.config))
+    loaded = store.load()
+    catalog = existing.CatalogBinding.from_binding(binding)
+    assert catalog.endpoints == binding.endpoints
+    assert len(catalog.endpoints) == 4
+    for role in ("native", "extraction"):
+        data = binding.model_dump(mode="json")
+        data["storage_urls"][role] = binding.storage_url
+        changed = existing.ExistingBinding.model_validate(data)
+        remote = existing.CatalogBinding.from_binding(changed)
+        assert len(changed.endpoints) == len(remote.endpoints) == 3
+        assert not changed.extends(binding) and not remote.extends(catalog)
+    # A legacy all-equal binding has two endpoints, not four counter increments.
+    other = loaded[SUBJECTS[1]]
+    assert len(other.endpoints) == 2
+    explicit = existing.ExistingBinding.model_validate(
+        other.model_dump(mode="json") | {"storage_urls": other.role_storage_urls}
+    )
+    assert explicit.extends(other)
+    assert existing.CatalogBinding.from_binding(explicit).extends(
+        existing.CatalogBinding.from_binding(other)
+    )
+
+
+@pytest.mark.parametrize("role", ["native", "extraction"])
+def test_cross_household_role_endpoint_collision_rejected(env, tmp_path, role):
+    store, binding, peer, _ = alias_fixture(retained_fixture(tmp_path / "retained", env.config))
+    data = json.loads(store.path.read_bytes())
+    # Collision with another household's Gateway requires no config rewrite.
+    data["accounts"][1]["gateway_url"] = binding.role_storage_urls[role]
+    path = Path(data["accounts"][1]["resources"]["extraction_config"]["path"])
+    config = json.loads(path.read_bytes())
+    config["gateway_url"] = binding.role_storage_urls[role]
+    put(path, config)
+    data["accounts"][1]["resources"]["extraction_config"] = pin(path, "file", digest=True)
+    put(store.path, data)
+    before = snapshot(tmp_path / "retained")
+    with pytest.raises(existing.ExistingBindingError):
+        store.load()
+    assert snapshot(tmp_path / "retained") == before
+    assert peer.calls == []  # Collision rejected before sending credentials.
+
+
+@pytest.mark.parametrize("with_proof", [False, True])
+def test_alias_runtime_missing_proof_is_unverified_never_fresh(retained_runtime, with_proof):
+    cfg, mapped, slot, _, original, _ = retained_runtime
+    store, binding, peer, _ = alias_fixture(original)
+    if not with_proof:
+        store.same_storage.clear()
+    mapped = replace(
+        mapped,
+        existing=runtime.ExistingRuntime(
+            store,
+            lambda *_: runtime.MappedWork(
+                (sys.executable,),
+                lambda: Readiness.DISABLED,
+                lambda *_: False,
+            ),
+        ),
+    )
+    result = runtime.Runtime(cfg, slot, mapped=mapped).run(
+        serve=False,
+        stop=Event(),
+        report=lambda _: None,
+    )
+    assert result.prerequisites[binding.subject] == ("verified" if with_proof else "unverified")
+    assert bool(peer.calls) == with_proof
+    assert mapped.backend.call_count == 1
+    assert all(call.args[0].plan.subject == C for call in mapped.backend.call_args_list)
+    assert not (cfg.inventory.managed_runtime_resources_directory / binding.subject).exists()
+
+
+@pytest.mark.parametrize("role", ["api", "native", "extraction"])
+def test_fresh_collision_includes_every_existing_role(retained_runtime, role):
+    cfg, mapped, slot, _, original, _ = retained_runtime
+    store, binding, peer, _ = alias_fixture(original)
+    data = json.loads(store.path.read_bytes())
+    entry = data["accounts"][0]
+    # Construct fixed loopback aliases compatible with fresh Plan endpoint keys.
+    for name, port in (("native", 19400), ("extraction", 19401)):
+        entry["storage_urls"][name] = f"http://127.0.0.1:{port}"
+        path = Path(entry["resources"][existing._ROLE_CONFIGS[name]]["path"])
+        config = json.loads(path.read_bytes())
+        config["storage_url"] = entry["storage_urls"][name]
+        put(path, config)
+        entry["resources"][existing._ROLE_CONFIGS[name]] = pin(path, "file", digest=True)
+    path = Path(entry["resources"]["extraction_identity"]["path"])
+    put(
+        path,
+        {
+            "binding": hashlib.sha256(
+                json.dumps(
+                    [
+                        "extraction",
+                        entry["consumer"],
+                        entry["journal_namespace"],
+                        entry["storage_urls"]["extraction"],
+                    ]
+                ).encode()
+            ).hexdigest()
+        },
+    )
+    entry["resources"]["extraction_identity"] = pin(path, "file", digest=True)
+    put(store.path, data)
+    binding = existing.ExistingBinding.model_validate(entry)
+    store.same_storage[binding.subject] = existing.SameStorageProof(
+        existing.CatalogBinding.from_binding(binding).fingerprint,
+        peer.transport,
+    )
+    mapped = replace(
+        mapped,
+        existing=runtime.ExistingRuntime(
+            store,
+            lambda *_: runtime.MappedWork(
+                (sys.executable,),
+                lambda: Readiness.DISABLED,
+                lambda *_: False,
+            ),
+        ),
+    )
+    host = runtime.Runtime(cfg, slot, mapped=mapped)
+    host.run(serve=False, stop=Event(), report=lambda _: None)
+    path = cfg.inventory.managed_runtime_resources_directory / C / "plan.json"
+    plan = json.loads(path.read_bytes())
+    plan["storage_port"] = existing.endpoint(binding.role_storage_urls[role])[1]
+    put(path, plan)
+    mapped.backend.verify_ready.reset_mock()
+    result = host.run(serve=False, stop=Event(), report=lambda _: None)
+    assert result.prerequisites[C] == result.prerequisites[binding.subject] == "conflict"
+    mapped.backend.verify_ready.assert_not_called()
+
+
+def test_pin_drift_during_identity_read_rejects_before_publication(env, tmp_path):
+    store, binding, peer, proof = alias_fixture(retained_fixture(tmp_path / "retained", env.config))
+    path = Path(binding.resources["recording_config"].path)
+
+    def request(req):
+        response = peer.request(req)
+        path.write_bytes(path.read_bytes() + b" ")  # synthetic concurrent operator edit
+        return response
+
+    store.same_storage[binding.subject] = existing.SameStorageProof(
+        proof.binding_fingerprint,
+        lambda _: httpx.MockTransport(request),
+    )
+    with pytest.raises(existing.ExistingBindingError):
+        store.load()
+    assert store._previous == {}
+    assert peer.calls
+
+
+def test_unknown_pending_role_has_no_default_address(env, tmp_path):
+    store = retained_fixture(tmp_path / "retained", env.config)
+    entry = json.loads(store.path.read_bytes())["accounts"][0]
+    entry["modules"] = {
+        name: {"state": "bound" if name == "storage" else "pending", "enabled": name == "storage"}
+        for name in existing._MODULE_ROLES
+    }
+    entry["resources"] = {"storage_config": entry["resources"]["storage_config"]}
+    for key in ("gateway_url", "consumer", "journal_namespace"):
+        entry.pop(key)
+    binding = existing.ExistingBinding.model_validate(entry)
+    assert binding.role_storage_urls == {"api": binding.storage_url}
+    assert (
+        existing.CatalogBinding.from_binding(binding).role_storage_urls == binding.role_storage_urls
+    )
+    entry["storage_urls"] = {"api": binding.storage_url, "native": binding.storage_url}
+    with pytest.raises(ValueError):
+        existing.ExistingBinding.model_validate(entry)

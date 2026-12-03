@@ -52,6 +52,7 @@ import json
 import os
 import re
 import resource
+import shlex
 import signal
 import stat
 import subprocess
@@ -88,6 +89,7 @@ OPERATIONS = frozenset(
         "gateway",
         "service_prepare",
         "service_verify",
+        "retained_probe",
     }
 )
 _PATH = re.compile(r"/[A-Za-z0-9_./-]+")
@@ -230,6 +232,94 @@ class DirectoryBind:
         return (self.source, self.target) in _RECORDING_BINDS
 
 
+# This is a closed deployment-role table, NOT a host-path escape for DirectoryBind.
+# Changing a source requires a reviewed release, never an HTTP/user setting. Pins
+# are supplied only by the protected assembly; facts are evidence, not authority.
+_VOLUMES = "/home/aytony/.local/state/ear-octopus-parallel/docker-data/volumes/"
+_NATIVE_ROOT = "/run/user/1000/ear-native-recording"
+_RETAINED_PATHS = {
+    "/private/worker.json": (
+        _VOLUMES + "ear-rpub-watchretrykkleys77-config/_data/worker.json",
+        110000,
+        0o600,
+        True,
+    ),
+    "/recording-spool/intake": (
+        _VOLUMES + "ear-octopus-parallel_recording_trial_spool/_data/intake",
+        110000,
+        0o700,
+        False,
+    ),
+    "/recording-policy": (_NATIVE_ROOT + "/p", 1000, 0o711, True),
+    "/d": (_NATIVE_ROOT + "/d", 1000, 0o711, True),
+    "/r": (_NATIVE_ROOT + "/r", 1000, 0o711, True),
+    "/private/config.json": (
+        _VOLUMES + "ear-octopus-parallel_extraction_configs/_data/config.json",
+        110000,
+        0o600,
+        True,
+    ),
+    "/state": (_VOLUMES + "ear-octopus-parallel_extraction_state/_data", 110000, 0o700, False),
+}
+_RETAINED_ROLES = {
+    "recording": frozenset(
+        {"/private/worker.json", "/recording-spool/intake", "/recording-policy", "/d", "/r"}
+    ),
+    "extraction": frozenset({"/private/config.json", "/state"}),
+}
+_RETAINED_AUTHORITY = frozenset(
+    {
+        "/ear-c32/api-config",
+        "/ear-c32/existing",
+        "/ear-c32/directory",
+        "/ear-c32/policy",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class FilePin(InodePin):
+    """Retained immutable config inode, including size and mutation timestamps."""
+
+    def __post_init__(self) -> None:
+        for name in ("dev", "ino", "uid", "gid", "mode", "mtime_ns", "ctime_ns", "size"):
+            value = getattr(self, name)
+            _require(type(value) is int and value >= 0)
+        _require(
+            self.ino > 0 and stat.S_ISREG(self.mode) and self.size is not None and self.size > 0
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class RetainedBind:
+    """Only the seven exact original role paths. Cannot be used by ordinary launches."""
+
+    source: str
+    target: str
+    pin: InodePin
+    read_only: bool
+
+    def __post_init__(self) -> None:
+        _path(self.source)
+        _path(self.target)
+        _require(self.target in _RETAINED_PATHS)
+        source, uid, mode, ro = _RETAINED_PATHS[self.target]
+        _require(self.source == source and type(self.read_only) is bool and self.read_only == ro)
+        file = self.target in {"/private/worker.json", "/private/config.json"}
+        _require(type(self.pin) is (FilePin if file else InodePin))
+        _require((self.pin.uid, self.pin.gid, stat.S_IMODE(self.pin.mode)) == (uid, uid, mode))
+        if not file:
+            _require(self.pin.mtime_ns is self.pin.ctime_ns is self.pin.size is None)
+
+    @property
+    def storage_socket(self) -> bool:
+        return False
+
+    @property
+    def recording_socket(self) -> bool:
+        return self.target in {"/d", "/r"}
+
+
 @dataclass(frozen=True, slots=True)
 class LaunchSpec:
     operation: str
@@ -237,7 +327,7 @@ class LaunchSpec:
     extra_argv: tuple[str, ...]
     entrypoint: str  # Fixed reviewed /opt/ear-c32/*.py, or @probe / @unclaimed.
     arguments: tuple[str, ...]
-    binds: tuple[DirectoryBind, ...]
+    binds: tuple[DirectoryBind | RetainedBind, ...]
 
     def __post_init__(self) -> None:
         _require(type(self.operation) is str and self.operation in OPERATIONS)
@@ -247,7 +337,12 @@ class LaunchSpec:
         )
         _argv(self.extra_argv)
         _argv(self.arguments)
-        if self.entrypoint in {"@probe", "@unclaimed"}:
+        if self.operation == "retained_probe":
+            _require(
+                self.subject is not None and self.extra_argv in (("recording",), ("extraction",))
+            )
+            _require(self.entrypoint == "@retained-" + self.extra_argv[0] and not self.arguments)
+        elif self.entrypoint in {"@probe", "@unclaimed"}:
             _require(self.entrypoint == "@" + self.operation and not self.arguments)
             _require(not self.extra_argv)
             if self.operation == "unclaimed":
@@ -260,8 +355,21 @@ class LaunchSpec:
         _require(
             type(self.binds) is tuple
             and len(self.binds) <= 32
-            and all(type(b) is DirectoryBind for b in self.binds)
+            and all(type(b) in {DirectoryBind, RetainedBind} for b in self.binds)
         )
+        retained = tuple(b for b in self.binds if type(b) is RetainedBind)
+        if self.operation == "retained_probe":
+            role = self.extra_argv[0]
+            _require({b.target for b in retained} == _RETAINED_ROLES[role])
+            authority = tuple(b for b in self.binds if type(b) is DirectoryBind)
+            _require({b.target for b in authority} == _RETAINED_AUTHORITY)
+            _require(all(b.read_only for b in authority))
+            # Do not alias a retained source through a second authority mount.
+            for b in retained:
+                for a in authority:
+                    _require(not _under(b.source, a.source) and not _under(a.source, b.source))
+        else:
+            _require(not retained)
         storage = tuple(b for b in self.binds if b.storage_socket)
         if storage:
             _require(len(storage) == 1 and self.operation == "layout")
@@ -274,7 +382,7 @@ class LaunchSpec:
                     (op, "/ear-c32/api-config/api.json") for op in ("prepare", "verify", "publish")
                 )
             )
-        offline = tuple(b for b in self.binds if b.recording_socket)
+        offline = tuple(b for b in self.binds if type(b) is DirectoryBind and b.recording_socket)
         if offline or self.entrypoint == _RECORDING_ENTRYPOINT:
             _require(
                 self.operation == "recording"
@@ -331,6 +439,8 @@ class AssemblyConfig:
         )
         keys = [(s.operation, s.subject, s.extra_argv) for s in self.launches]
         _require(len(keys) == len(set(keys)))
+        roles = [s.extra_argv for s in self.launches if s.operation == "retained_probe"]
+        _require(len(roles) == len(set(roles)))  # Never give one retained volume to two subjects.
         for s in self.launches:
             for b in s.binds:
                 _require(not _under(b.source, self.rootfs) and not _under(self.rootfs, b.source))
@@ -343,6 +453,46 @@ class AssemblyConfig:
             if (s.operation, s.subject, s.extra_argv) == (operation, subject, extra_argv):
                 return s
         raise ValueError(_ERROR)
+
+
+def retained_probe_spec(
+    subject: str,
+    role: str,
+    *,
+    pins: dict[str, InodePin],
+    authority: tuple[DirectoryBind, ...],
+) -> LaunchSpec:
+    """Trusted release-registration API; never expose this to user/API requests.
+
+    role is exactly recording or extraction. pins keys are the original target
+    paths in _RETAINED_ROLES; values attest the ORIGINAL source inodes, not copies.
+    Config files need FilePin.capture(stat, immutable=True); directories need
+    InodePin.capture(stat). Capture as the authorized source owner, translate
+    namespace IDs to host IDs if needed; do not chown/read through a daemon.
+    Source paths, RO/RW and entrypoint are fixed here, never caller selected.
+
+    authority contains the four SAME catalog DirectoryBinds, all RO. Register
+    this result alongside (not instead of) the existing seven selectors. Freeze
+    the assembly via the existing protected-0600 mechanism. Invoke only via
+    ApiView.retained_probe_argv(subject, role) after live API attestation.
+
+    Release prerequisite for recording: use octopus_mapped_offline.install_shims
+    in the unpublished rootfs/opt/ear-formal/peer directory; install that module
+    and tools/ear_recording_offline.py at rootfs/opt/ear-c32. The assembler creates
+    only /d and /r binds and fixed /ear-c32 aliases for that unchanged client.
+    No runtime config literal, DNS name or endpoint is rewritten. This probe
+    does not take leases, contact peers, launch stock workers or authorize work.
+    """
+    _require(type(role) is str and role in _RETAINED_ROLES)
+    _require(type(pins) is dict and set(pins) == _RETAINED_ROLES[role])
+    _require(type(authority) is tuple and all(type(b) is DirectoryBind for b in authority))
+    binds = tuple(
+        RetainedBind(_RETAINED_PATHS[target][0], target, pins[target], _RETAINED_PATHS[target][3])
+        for target in sorted(pins)
+    )
+    return LaunchSpec(
+        "retained_probe", subject, (role,), "@retained-" + role, (), (*binds, *authority)
+    )
 
 
 def _object(value: object, cls: type) -> dict:
@@ -374,8 +524,14 @@ def _decode(raw: bytes) -> AssemblyConfig:
         binds = []
         for b in row["binds"]:
             b = dict(_object(b, DirectoryBind))
-            b["pin"] = pin(b["pin"])
-            binds.append(DirectoryBind(**b))
+            cls = RetainedBind if b["target"] in _RETAINED_PATHS else DirectoryBind
+            pin_cls = (
+                FilePin
+                if b["target"] in {"/private/worker.json", "/private/config.json"}
+                else InodePin
+            )
+            b["pin"] = pin_cls(**_object(b["pin"], pin_cls))
+            binds.append(cls(**b))
         row["binds"] = tuple(binds)
         launches.append(LaunchSpec(**row))
     data["launches"] = tuple(launches)
@@ -754,7 +910,7 @@ def _mapped_fs(linux: Linux) -> Iterator[None]:
 
 
 @contextmanager
-def _open_mapped_source(linux: Linux, binding: DirectoryBind) -> Iterator[int]:
+def _open_mapped_source(linux: Linux, binding: DirectoryBind | RetainedBind) -> Iterator[int]:
     """Cross host-0700 ancestors as ns0, then walk mapped components as fsuid.
 
     O_PATH can pin the first mapped-owned directory without reading/searching
@@ -763,6 +919,14 @@ def _open_mapped_source(linux: Linux, binding: DirectoryBind) -> Iterator[int]:
     is O_NOFOLLOW and every FD (including ancestors) closes before chroot.
     """
     _require(linux.fsuid() == 0 and linux.fsgid() == 0)
+    if type(binding) is RetainedBind and binding.pin.uid == HOST_ID:
+        with _open_chain(binding.source, protected=True, mapped=True) as fd:
+            binding.pin.check(os.fstat(fd), mapped=True)
+            _no_nested_mounts(binding.source)
+            if binding.recording_socket:
+                _check_recording_socket(fd)
+            yield fd
+        return
     if binding.storage_socket:
         with _open_chain(binding.source, protected=True, mapped=True) as fd:
             binding.pin.check(os.fstat(fd), mapped=True)
@@ -791,11 +955,18 @@ def _open_mapped_source(linux: Linux, binding: DirectoryBind) -> Iterator[int]:
         else:
             raise ValueError(_ERROR)  # No mapped-owned boundary, never bind host control.
         with _mapped_fs(linux):
-            for part in parts[_boundary + 1 :]:
-                new = os.open(part, flags, dir_fd=fd)
+            for index, part in enumerate(parts[_boundary + 1 :], start=_boundary + 1):
+                leaf_flags = flags
+                if type(binding.pin) is FilePin and index == len(parts) - 1:
+                    leaf_flags &= ~os.O_DIRECTORY
+                new = os.open(part, leaf_flags, dir_fd=fd)
                 os.close(fd)
                 fd = new
             binding.pin.check(os.fstat(fd), mapped=True)
+            if type(binding) is RetainedBind:
+                _no_nested_mounts(binding.source)
+                if type(binding.pin) is FilePin:
+                    _require(os.fstat(fd).st_nlink == 1)
             yield fd
     finally:
         os.close(fd)
@@ -882,7 +1053,11 @@ def _assemble(linux: Linux, config: AssemblyConfig, spec: LaunchSpec, stage: str
     _mkdir(root / "ear-c32")
     for b in spec.binds:
         target = root / b.target.lstrip("/")
-        _mkdir(target)
+        if type(b.pin) is FilePin:
+            _mkdir(target.parent)
+            target.touch(mode=0o600, exist_ok=False)
+        else:
+            _mkdir(target)
         # Pin the PARENT before changing fsuid (host stage ancestors are 0700).
         # A pre-bind O_PATH on the target itself keeps pointing UNDER the new
         # mount; private/remount via that FD would fail EINVAL or hit the wrong
@@ -895,6 +1070,19 @@ def _assemble(linux: Linux, config: AssemblyConfig, spec: LaunchSpec, stage: str
                 read_only=b.read_only,
             )
         _check_mounted(target, b.pin, read_only=b.read_only)
+    if spec.operation == "retained_probe" and spec.extra_argv == ("recording",):
+        _mkdir(root / "scratch")
+        linux.mount(
+            "tmpfs",
+            str(root / "scratch"),
+            "tmpfs",
+            _SAFE_MOUNT,
+            "mode=0700,uid=10001,gid=10001,size=64m,nr_inodes=8192",
+        )
+        # Only two source mounts; aliases let the unchanged mapped client work
+        # at the original /opt/ear-formal/peer paths without editing config bytes.
+        for _, target in _RECORDING_BINDS:
+            (root / target.lstrip("/")).symlink_to("/d" if target.endswith("decode") else "/r")
     _mkdir(root / "tmp")
     linux.mount(
         "tmpfs",
@@ -1024,16 +1212,69 @@ def check_posture(spec: LaunchSpec) -> None:
         "/run/user/1000",
     ):
         _require(not os.path.lexists(path))
+    if spec.operation == "retained_probe":
+        _check_retained_posture(spec)
     _check_proc()
     _check_root()
+
+
+def _check_retained_posture(spec: LaunchSpec) -> None:
+    if spec.extra_argv == ("recording",):
+        scratch = Path("/scratch")
+        info = scratch.lstat()
+        _require((info.st_uid, info.st_gid, info.st_mode) == (10001, 10001, stat.S_IFDIR | 0o700))
+        flags = os.statvfs(scratch).f_flag
+        _require(
+            flags & (os.ST_NOSUID | os.ST_NODEV | os.ST_NOEXEC)
+            == os.ST_NOSUID | os.ST_NODEV | os.ST_NOEXEC
+        )
+        _require(not flags & os.ST_RDONLY)
+        mounts = [
+            line
+            for line in Path("/proc/self/mountinfo").read_text().splitlines()
+            if line.split()[4] == "/scratch"
+        ]
+        _require(len(mounts) == 1 and mounts[0].split(" - ")[1].split()[0] == "tmpfs")
+        _require(not list(scratch.iterdir()))
+        for _, target in _RECORDING_BINDS:
+            _require(os.readlink(target) == ("/d" if target.endswith("decode") else "/r"))
+        # Reject a merely registered, absent, stock or substituted wrapper.
+        boot = (
+            'import runpy,sys; sys.path.insert(0,"/opt/ear-c32"); '
+            'runpy.run_module("octopus_mapped_offline",run_name="__main__")'
+        )
+        for name in ("ffmpeg", "ffprobe", "recognize"):
+            path = Path("/opt/ear-formal/peer") / name
+            command = ("/usr/bin/python3", "-I", "-B", "-c", boot, name)
+            expected = f'#!/bin/sh\nexec {shlex.join(command)} "$@"\n'.encode()
+            _require(path.read_bytes() == expected)
+            info = path.lstat()
+            _require((info.st_uid, info.st_gid, info.st_mode) == (0, 0, stat.S_IFREG | 0o755))
+        for path in (
+            "/opt/ear-c32/octopus_mapped_offline.py",
+            "/opt/ear-c32/ear_recording_offline.py",
+        ):
+            info = os.lstat(path)
+            _require(
+                stat.S_ISREG(info.st_mode)
+                and info.st_size > 0
+                and info.st_uid == 0
+                and not info.st_mode & 0o022
+            )
+        _require(os.access("/usr/bin/python3", os.X_OK) and os.access("/bin/sh", os.X_OK))
 
 
 def _exec(spec: LaunchSpec, config: AssemblyConfig) -> NoReturn:
     if spec.entrypoint.startswith("@"):
         # Builtins are copied from this already-reviewed host code into a fixed -c
         # string. No config or HTTP input is interpreted as source code.
-        code = _PROBE_CODE if spec.entrypoint == "@probe" else _UNCLAIMED_CODE
-        args = () if spec.subject is None else (spec.subject,)
+        if spec.operation == "retained_probe":
+            code = _PROBE_CODE.rsplit("print(", 1)[0] + _RETAINED_PROBE_CODE
+            proof = {b.target: [b.pin.dev, b.pin.ino, b.read_only] for b in spec.binds}
+            args = (spec.extra_argv[0], json.dumps(proof, separators=(",", ":")))
+        else:
+            code = _PROBE_CODE if spec.entrypoint == "@probe" else _UNCLAIMED_CODE
+            args = () if spec.subject is None else (spec.subject,)
         command = (config.runtime_python, "-I", "-B", "-c", code, *args)
     else:
         command = (config.runtime_python, "-I", "-B", "-c", _BOOT, spec.entrypoint, *spec.arguments)
@@ -1056,6 +1297,25 @@ assert s["NoNewPrivs"].strip()=="1"
 assert all(int(s[k],16)==0 for k in ("CapEff","CapPrm","CapBnd","CapAmb","CapInh"))
 print('{"status":"verified"}',flush=True)
 """
+_RETAINED_PROBE_CODE = """import sys
+role=sys.argv[1]; expected=json.loads(sys.argv[2]); paths={}
+for path,(dev,ino,ro) in expected.items():
+    info=os.stat(path,follow_symlinks=False)
+    assert (info.st_dev,info.st_ino)==(dev,ino)
+    assert bool(os.statvfs(path).f_flag & os.ST_RDONLY)==ro
+    paths[path]={"same_inode":True,"read_only":ro,"uid":info.st_uid,"gid":info.st_gid}
+if role=="recording":
+    assert not list(Path("/scratch").iterdir())
+    paths["/scratch"]={"private_tmpfs":True,"uid":10001,"mode":"0700"}
+    for name in ("ffmpeg","ffprobe","recognize"):
+        assert os.access("/opt/ear-formal/peer/"+name,os.X_OK)
+    for path in ("/d","/r"):
+        alias="/ear-c32/offline-"+("decode" if path=="/d" else "recognize")
+        assert os.path.samefile(path,alias)
+print(json.dumps({"status":"paths_verified","role":role,"paths":paths,
+                  "network_verified":False,"peer_verified":False,"execution_enabled":False}),flush=True)
+"""
+
 _UNCLAIMED_CODE = """import os,stat,sys
 subject=sys.argv[1]
 for parent,name in (("/ear-c32/registry",subject+".json"),("/ear-c32/resources",subject)):

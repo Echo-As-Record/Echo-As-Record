@@ -42,6 +42,7 @@ try:
     from test_mapped_runtime import split as split
     from test_mapped_runtime import wiring as wiring
     from test_provision_layout_backend import C
+    from test_retained_mounts import role_binds
 finally:
     sys.path.pop(0)
 
@@ -65,6 +66,12 @@ def no_live_transports(monkeypatch):
     monkeypatch.setattr(m, "os", SimpleNamespace(**vars(os)))
 
 
+def host_owner(info, **changes):
+    # Preserve actual mode, links, inode, size and nanosecond timestamps.
+    fields = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
+    return SimpleNamespace(**(fields | {"st_uid": 1000, "st_gid": 1000} | changes))
+
+
 @pytest.fixture
 def production(tmp_path, monkeypatch):
     """Complete six-selector assembly, six API directory binds, two static homes."""
@@ -81,6 +88,19 @@ def production(tmp_path, monkeypatch):
     bundle = root / "rootfs"
     bundle.mkdir(mode=0o755)
     bundle.chmod(0o755)
+    bundle_info = bundle.stat()
+    real_fstat = os.fstat
+
+    def fstat(fd):
+        info = real_fstat(fd)
+        if (info.st_dev, info.st_ino) == (bundle_info.st_dev, bundle_info.st_ino):
+            return host_owner(info)
+        return info
+
+    # Only this synthetic rootfs's owner and ApiView's process identity are mapped.
+    monkeypatch.setattr(m.os, "fstat", fstat)
+    monkeypatch.setattr(m.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(m.os, "getegid", lambda: 1000)
     control = host / "lanes"
     control.mkdir(mode=0o700)
     inv = m.HostInventory(
@@ -195,7 +215,7 @@ def production(tmp_path, monkeypatch):
         sys.executable,
         str(Path(m.launch.__file__).resolve()),
         str(bundle),
-        m.launch.InodePin.capture(bundle.stat(), immutable=True),
+        m.launch.InodePin.capture(host_owner(bundle_info), immutable=True),
         "/usr/bin/python3",
         7,
         11,
@@ -398,7 +418,7 @@ def api(production, tmp_path, monkeypatch):
         )
         for b in p.binding.api_binds
     }
-    real_fstat = os.fstat
+    real_fstat = m.os.fstat
 
     def fstat(fd):
         i = real_fstat(fd)
@@ -516,6 +536,23 @@ def api(production, tmp_path, monkeypatch):
     state.view = m.ApiView(p.inventory, p.binding, p.path)
     state.broker = broker
     return state
+
+
+@pytest.mark.parametrize("field", ["st_uid", "st_gid"])
+def test_api_refuses_wrong_rootfs_owner(production, api, monkeypatch, field):
+    real_fstat = m.os.fstat
+    pin = production.assembly.rootfs_pin
+
+    def wrong_owner(fd):
+        info = real_fstat(fd)
+        if (info.st_dev, info.st_ino) == (pin.dev, pin.ino):
+            return host_owner(info, **{field: 110000})
+        return info
+
+    monkeypatch.setattr(m.os, "fstat", wrong_owner)
+    with pytest.raises(ValueError, match=ERROR):
+        api.view()
+    assert not api.calls
 
 
 def test_api_attests_selective_inspect_metadata_and_fake_host_proc(production, api, capfd):
@@ -852,9 +889,17 @@ def assert_flock(path, *, held):
 
 @pytest.fixture
 def smoke(production, tmp_path, monkeypatch):
-    if (os.geteuid(), os.getegid()) != (1000, 1000):
-        pytest.skip("SmokeLock deliberately requires real host UID/GID 1000")
     p = production
+    real_fstat = m.os.fstat
+
+    def fstat(fd):
+        info = real_fstat(fd)
+        if (info.st_dev, info.st_ino) == (p.binding.smoke_device, p.binding.smoke_inode):
+            return host_owner(info)
+        return info
+
+    # Real open/stat/flock/close, with owner metadata only for the pinned fixture.
+    monkeypatch.setattr(m.os, "fstat", fstat)
     monkeypatch.setattr(m, "_SMOKE", p.smoke_path)
     lock = m.SmokeLock(p.binding)
     slot_path = tmp_path / "slot"
@@ -902,9 +947,14 @@ def test_smoke_real_nonblocking_contention_keeps_the_existing_inode(smoke):
     assert all(not flags & os.O_CREAT for flags in smoke.opened)
 
 
-@pytest.mark.parametrize("case", ["mode", "hardlink", "symlink", "pin", "race"])
+@pytest.mark.parametrize("case", ["uid", "gid", "mode", "hardlink", "symlink", "pin", "race"])
 def test_smoke_refuses_rebinding_and_bad_metadata(smoke, monkeypatch, case):
-    if case == "mode":
+    if case in {"uid", "gid"}:
+        real_fstat = m.os.fstat
+        monkeypatch.setattr(
+            m.os, "fstat", lambda fd: host_owner(real_fstat(fd), **{f"st_{case}": 110000})
+        )
+    elif case == "mode":
         smoke.path.chmod(0o640)
     elif case == "hardlink":
         os.link(smoke.path, smoke.path.with_name("alias.lock"))
@@ -1444,3 +1494,52 @@ def test_existing_assembly_is_exact_read_only_and_api_bound(production, api, fau
     with pytest.raises(ValueError):
         mapped = m.assemble(p.inventory, p.path, p.binding)
         mapped.check_launches(p.inventory)
+
+
+@pytest.mark.parametrize("role", ["recording", "extraction"])
+def test_registered_retained_probe_api_preserves_existing_selectors(production, api, role):
+    p = production
+    extra = existing_selectors(p)
+    retained = m.launch.retained_probe_spec(
+        "static-alpha",
+        role,
+        pins={b.target: b.pin for b in role_binds(role)},
+        authority=extra[0].binds,
+    )
+    p.path.write_text(
+        json.dumps(asdict(replace(p.assembly, launches=(*p.assembly.launches, *extra, retained))))
+    )
+    view = m.ApiView(p.inventory, p.binding, p.path)
+    command = view.retained_probe_argv("static-alpha", role)
+    assert command == m.launch.build_argv(p.path, "retained_probe", "static-alpha", (role,))
+    assert m.launch.load_assembly(p.path).launches[6:13] == extra
+    for subject, requested in (
+        ("static-beta", role),
+        ("fresh-user", role),
+        ("static-alpha", "shell"),
+    ):
+        with pytest.raises(ValueError):
+            view.retained_probe_argv(subject, requested)
+
+
+@pytest.mark.parametrize(
+    "fault", ["no-existing", "wrong-subject", "authority-copy", "duplicate-role"]
+)
+def test_retained_probe_must_belong_to_existing_live_api_catalog(production, api, fault):
+    p = production
+    extra = existing_selectors(p)
+    common = extra[0].binds
+    if fault == "authority-copy":
+        common = (replace(common[0], source=str(p.path.parent / "copied-authority")), *common[1:])
+    retained = m.launch.retained_probe_spec(
+        "other" if fault == "wrong-subject" else "static-alpha",
+        "recording",
+        pins={b.target: b.pin for b in role_binds()},
+        authority=common,
+    )
+    launches = (*p.assembly.launches, *(() if fault == "no-existing" else extra), retained)
+    with pytest.raises(ValueError):
+        if fault == "duplicate-role":
+            launches = (*launches, replace(retained, subject="static-beta"))
+        p.path.write_text(json.dumps(asdict(replace(p.assembly, launches=launches))))
+        m.ApiView(p.inventory, p.binding, p.path)

@@ -105,7 +105,7 @@ def _bind_local_tick(
     _require(_read(Path(config_pin.path)) == raw)
     _require(
         config.module == "extraction"
-        and config.storage_url == fixed.storage_url
+        and config.storage_url == fixed.role_storage_urls["extraction"]
         and config.gateway_url == fixed.gateway_url
         and config.consumer == fixed.consumer
         and config.journal_namespace == fixed.journal_namespace

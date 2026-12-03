@@ -1,6 +1,9 @@
 """Read-only, trusted existing-household bindings; never a provisioning recipe.
 
 A protected manifest pins reviewed resource metadata and unchanged worker configs.
+storage_url remains the API URL; optional storage_urls binds api/native/extraction
+separately to the API digest and respective original config digests. Different
+URLs require an independently authorized SameStorageProof, never alias inference.
 Storage identity is mandatory; module resources may be prepared incrementally.
 It proves initialized bindings, NOT live service ownership or exclusive dispatch.
 Effectful runtime work additionally needs a live verifier and locked admission.
@@ -14,6 +17,8 @@ import hashlib
 import json
 import os
 import stat
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -32,6 +37,8 @@ _LIMIT = 65536
 # backend dependencies into the mapped helper bundle. Never truncate accounts.
 CATALOG_REPLY_LIMIT = 8192
 _Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+_StorageRole = Literal["api", "native", "extraction"]
+_ROLE_CONFIGS = {"native": "recording_config", "extraction": "extraction_config"}
 _IDENTITIES = {"consumer", "journal_namespace", "recording_cutoff"}
 _ROLES = {
     "storage_config": "file",
@@ -151,11 +158,94 @@ class ModuleBinding(_Strict):
     enabled: bool | None = None
 
 
+def _role_urls(storage_url: str, explicit: dict | None, resources: dict) -> dict[str, str]:
+    # Legacy defaults are candidates only: verify() must match retained config
+    # bytes before they count as evidence. A pending/missing role has NO URL.
+    roles = {"api", *(role for role, config in _ROLE_CONFIGS.items() if config in resources)}
+    if explicit is None:
+        return dict.fromkeys(sorted(roles), storage_url)
+    if explicit.keys() != roles or explicit.get("api") != storage_url:
+        raise ExistingBindingError(_ERROR)
+    return dict(explicit)
+
+
+@dataclass(frozen=True)
+class SameStorageProof:
+    """Explicit trusted deployment assertion PLUS fresh authorized identity reads.
+
+    Construct only in reviewed assembly code after independently establishing one
+    Storage deployment/data space for these exact role URLs and config digests.
+    The full binding fingerprint pins that assertion; DNS names, equal module
+    names, accepted credentials or different addresses alone are NOT the proof.
+    Never deserialize this hook/assertion from user settings or discovery facts.
+
+    transport_for_role supplies a fresh authorized transport in that role's
+    namespace (no proxy, redirects or retries). Only fixed authenticated identity
+    GETs are issued, with bounded response/timeout; no writes/consumer operations.
+    There is deliberately no default network transport: the caller must authorize
+    and install it. Native-only proxies unable to serve these reads stay unverified.
+    This verifies authorization, not live exclusive ownership or target readiness.
+    """
+
+    binding_fingerprint: str
+    transport_for_role: Callable[[str], httpx.BaseTransport]
+
+    def verify(self, binding: ExistingBinding, account: Settings, configs: dict) -> str:
+        try:
+            if self.binding_fingerprint != CatalogBinding.from_binding(binding).fingerprint:
+                return "unverified"
+            user = next(b for b in account.bindings if b.role == "user")
+            credentials = [(user.storage_token.get_secret_value(), "/v1/identity", "module", "api")]
+            for role, config in _ROLE_CONFIGS.items():
+                if role not in binding.role_storage_urls:
+                    continue
+                token = configs[config]["storage_token"]
+                if not isinstance(token, str) or not token:
+                    return "unverified"
+                credentials.append(
+                    (token, "/v1/recording-publish/identity", "scope", "recording_publish")
+                    if role == "native"
+                    else (token, "/v1/identity", "module", "extraction")
+                )
+            # Check the SAME pinned credentials at EVERY asserted alias. Merely
+            # checking each alias with its own token accepts two different homes.
+            for role, url in binding.role_storage_urls.items():
+                with httpx.Client(
+                    transport=self.transport_for_role(role),
+                    trust_env=False,
+                    follow_redirects=False,
+                    timeout=5,
+                ) as client:
+                    for token, path, key, value in credentials:
+                        with client.stream(
+                            "GET",
+                            url.rstrip("/") + path,
+                            headers={"Authorization": "Bearer " + token},
+                        ) as response:
+                            if response.status_code != 200:
+                                return "unverified"
+                            raw = bytearray()
+                            for chunk in response.iter_bytes(chunk_size=4096):
+                                raw.extend(chunk)
+                                if len(raw) > 4096:
+                                    return "unverified"
+                        result = load_json_object(bytes(raw), max_bytes=4096, authority=False)
+                        if type(result.get("codec")) is not int or result != {
+                            "codec": 1,
+                            key: value,
+                        }:
+                            return "unverified"
+            return "verified"
+        except Exception:
+            return "unverified"  # No URLs, credentials, response or exception text.
+
+
 class ExistingBinding(_Strict):
     kind: Literal["existing"]
     subject: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,31}$")
     api_sha256: str = Field(pattern=r"^[a-f0-9]{64}$", repr=False)
     storage_url: str = Field(min_length=1, max_length=2048, repr=False)
+    storage_urls: dict[_StorageRole, str] | None = Field(default=None, repr=False)
     gateway_url: str | None = Field(default=None, min_length=1, max_length=2048, repr=False)
     consumer: str | None = Field(default=None, min_length=1, max_length=128)
     journal_namespace: str | None = Field(default=None, min_length=1, max_length=128)
@@ -191,12 +281,16 @@ class ExistingBinding(_Strict):
         for name, pin in self.resources.items():
             if pin.kind != _ROLES[name] or (pin.sha256 is not None) != (name in _CONFIGS):
                 raise ValueError(_ERROR)
-        for address in (self.storage_url, self.gateway_url):
+        for address in (*self.role_storage_urls.values(), self.gateway_url):
             if address is None:
                 continue
-            url = httpx.URL(address)
+            try:
+                url = httpx.URL(address)
+            except httpx.InvalidURL:
+                raise ExistingBindingError(_ERROR) from None
             if (
-                any(c in "?#" or ord(c) <= 32 or ord(c) == 127 for c in address)
+                not 1 <= len(address) <= 2048
+                or any(c in "?#" or ord(c) <= 32 or ord(c) == 127 for c in address)
                 or url.scheme not in {"http", "https"}
                 or not url.host
                 or url.userinfo
@@ -218,12 +312,21 @@ class ExistingBinding(_Strict):
         return self
 
     @property
+    def role_storage_urls(self) -> dict[str, str]:
+        return _role_urls(self.storage_url, self.storage_urls, self.resources)
+
+    @property
     def endpoints(self) -> tuple[tuple[str, int], ...]:
+        # Reserve every role, but count each listener only once per household.
         return tuple(
-            endpoint(url) for url in (self.storage_url, self.gateway_url) if url is not None
+            dict.fromkeys(
+                endpoint(url)
+                for url in (*self.role_storage_urls.values(), self.gateway_url)
+                if url is not None
+            )
         )
 
-    def verify(self, account: Settings) -> None:
+    def verify(self, account: Settings, *, same_storage: SameStorageProof | None = None) -> None:
         users = [binding.subject for binding in account.bindings if binding.role == "user"]
         if (
             users != [self.subject]
@@ -256,20 +359,25 @@ class ExistingBinding(_Strict):
         ):
             identity = hashlib.sha256(
                 json.dumps(
-                    ["extraction", self.consumer, self.journal_namespace, self.storage_url]
+                    [
+                        "extraction",
+                        self.consumer,
+                        self.journal_namespace,
+                        self.role_storage_urls["extraction"],
+                    ]
                 ).encode()
             ).hexdigest()
             if configs["extraction_identity"] != {"binding": identity}:
                 raise ExistingBindingError(_ERROR)
         if recording is not None and (
-            recording.get("storage_url") != self.storage_url
+            recording.get("storage_url") != self.role_storage_urls["native"]
             or (
                 "spool" in self.resources
                 and recording.get("spool_root") != self.resources["spool"].path
             )
         ):
             raise ExistingBindingError(_ERROR)
-        expected = {"module": "extraction", "storage_url": self.storage_url}
+        expected = {"module": "extraction", "storage_url": self.role_storage_urls.get("extraction")}
         for key in ("gateway_url", "consumer", "journal_namespace"):
             value = getattr(self, key)
             if value is not None:
@@ -278,6 +386,18 @@ class ExistingBinding(_Strict):
             expected["state_dir"] = self.resources["extraction_state"].path
         if extraction is not None and any(extraction.get(k) != v for k, v in expected.items()):
             raise ExistingBindingError(_ERROR)
+        if len(set(self.role_storage_urls.values())) > 1:
+            if same_storage is None or same_storage.verify(self, account, configs) != "verified":
+                raise ExistingBindingError(_ERROR)
+            # A trusted read hook can perform IO. Do not advance evidence if any
+            # pin/config drifted while the authenticated reads were in flight.
+            for name, pin in self.resources.items():
+                pin.verify()
+                if (
+                    name in _CONFIGS
+                    and hashlib.sha256(_read(Path(pin.path))).hexdigest() != pin.sha256
+                ):
+                    raise ExistingBindingError(_ERROR)
 
     def extends(self, previous: ExistingBinding) -> bool:
         """Monotonic preparation; rotation/replacement needs separate review.
@@ -288,6 +408,9 @@ class ExistingBinding(_Strict):
         return (
             self.subject == previous.subject
             and self.storage_url == previous.storage_url
+            and all(
+                self.role_storage_urls.get(k) == v for k, v in previous.role_storage_urls.items()
+            )
             and all(self.resources.get(k) == v for k, v in previous.resources.items())
             and all(
                 getattr(previous, key) is None or getattr(self, key) == getattr(previous, key)
@@ -312,6 +435,7 @@ class CatalogBinding(_Strict):
     subject: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,31}$")
     fingerprint: _Digest
     storage_url: str = Field(min_length=1, max_length=2048, repr=False)
+    storage_urls: dict[_StorageRole, str] | None = Field(default=None, repr=False)
     gateway_url: str | None = Field(default=None, min_length=1, max_length=2048, repr=False)
     resources: dict[str, _Digest] = Field(repr=False)
     identities: dict[str, _Digest] = Field(repr=False)
@@ -335,12 +459,16 @@ class CatalogBinding(_Strict):
             )
         ):
             raise ExistingBindingError(_ERROR)
-        for address in (self.storage_url, self.gateway_url):
+        for address in (*self.role_storage_urls.values(), self.gateway_url):
             if address is None:
                 continue
-            url = httpx.URL(address)
+            try:
+                url = httpx.URL(address)
+            except httpx.InvalidURL:
+                raise ExistingBindingError(_ERROR) from None
             if (
-                any(c in "?#" or ord(c) <= 32 or ord(c) == 127 for c in address)
+                not 1 <= len(address) <= 2048
+                or any(c in "?#" or ord(c) <= 32 or ord(c) == 127 for c in address)
                 or url.scheme not in {"http", "https"}
                 or not url.host
                 or url.userinfo
@@ -360,6 +488,7 @@ class CatalogBinding(_Strict):
             subject=binding.subject,
             fingerprint=digest(binding.model_dump(mode="json")),
             storage_url=binding.storage_url,
+            storage_urls=binding.storage_urls,
             gateway_url=binding.gateway_url,
             resources={k: digest(v.model_dump(mode="json")) for k, v in binding.resources.items()},
             identities={
@@ -375,15 +504,27 @@ class CatalogBinding(_Strict):
         )
 
     @property
+    def role_storage_urls(self) -> dict[str, str]:
+        return _role_urls(self.storage_url, self.storage_urls, self.resources)
+
+    @property
     def endpoints(self) -> tuple[tuple[str, int], ...]:
+        # Reserve every role, but count each listener only once per household.
         return tuple(
-            endpoint(url) for url in (self.storage_url, self.gateway_url) if url is not None
+            dict.fromkeys(
+                endpoint(url)
+                for url in (*self.role_storage_urls.values(), self.gateway_url)
+                if url is not None
+            )
         )
 
     def extends(self, previous: CatalogBinding) -> bool:
         return (
             self.subject == previous.subject
             and self.storage_url == previous.storage_url
+            and all(
+                self.role_storage_urls.get(k) == v for k, v in previous.role_storage_urls.items()
+            )
             and (previous.gateway_url is None or self.gateway_url == previous.gateway_url)
             and all(self.resources.get(k) == v for k, v in previous.resources.items())
             and all(self.identities.get(k) == v for k, v in previous.identities.items())
@@ -426,7 +567,14 @@ class ExistingAccounts:
     Every load revalidates both households, including inactive reserved resources.
     """
 
-    def __init__(self, path: Path, accounts: tuple[Settings, ...]):
+    def __init__(
+        self,
+        path: Path,
+        accounts: tuple[Settings, ...],
+        *,
+        same_storage: Mapping[str, SameStorageProof] | None = None,
+    ):
+        self.same_storage = dict(same_storage or {})
         self.path = path
         self.accounts = {
             binding.subject: account
@@ -452,13 +600,14 @@ class ExistingAccounts:
             # or advancing _previous. Migration already calls load before staging
             # and again before publishing; incremental callers get the same gate.
             catalog_reply(bindings)
-            endpoints, identities, paths = set(), set(), set()
+            listeners = [
+                listener for binding in bindings.values() for listener in binding.endpoints
+            ]
+            if len(listeners) != len(set(listeners)):
+                raise ExistingBindingError(_ERROR)
+            identities, paths = set(), set()
             for subject, binding in bindings.items():
-                binding.verify(self.accounts[subject])
-                for listener in binding.endpoints:
-                    if listener in endpoints:
-                        raise ExistingBindingError(_ERROR)
-                    endpoints.add(listener)
+                binding.verify(self.accounts[subject], same_storage=self.same_storage.get(subject))
                 for pin in binding.resources.values():
                     identity, path = (pin.device, pin.inode), Path(pin.path)
                     if identity in identities or path in paths:
