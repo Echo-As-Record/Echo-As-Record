@@ -290,3 +290,29 @@ PY
 - `recording_audio` v1：`audio/wav` 或 `audio/mp4`；时间取实际录制开始，结束可选，若提供由原生录音 worker 核对。`gps_points` v1：`application/json`，正文沿用 `{"points":[{"sampled_at":"…","latitude":0,"longitude":0}]}`。1–128 点，最多 64 KiB，首末采样时间是该批时间边界；所有采样时刻相同时省略结束时间。
 - 加密中继仍用已有封包。内层 `method` / `path` 用上述精确值、`device` 与外层一致，材料头按上述名字作为字符串字段放入元数据，后接原始材料字节；最后认证帧验证通过才转交接收。新版直连和中继都不要走旧版 `record` 的 multipart 回执格式。
 - HTTP 200 的 `{"id":"…","state":"accepted","duplicate":false}` 确认服务端已持久收件；转写与归属另行处理。用同一材料 ID、同样的元数据与字节重试，返回同一回执及当前交接状态；材料状态也可能为 `dispatched` 或 `rejected`。已有材料凭有效凭据重试时，沿用已记录的收件和分派信息；新材料无兼容分派返回 403。仅重试尚未确认的材料。
+
+## 12. EarLink 录音传输
+
+可选服务端 PC 角色使用与 EAR-Desktop 相同的 `recording.import`，手机无需改协议。
+EarLink SDK 固定提交 `2ebfac12b6b193386735c97dd2373595a72259fb`。
+手机先发送 M4A 和可选 `.jsonl.gz` 文件流，再在控制流发送：
+
+```json
+{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","started_at_ms":1800000000000,"ended_at_ms":1800000001000,"audio":"cccccccccccccccccccccccccccccccc","context":null}
+```
+
+id/audio/context 为 32 位小写十六进制；audio/context 是 SDK 内容派生的传输 ID，示例只作格式占位。
+Context 可省略或为 null。时间为绝对 UTC Unix 毫秒，`0 <= start <= end <= 253402300799999`，
+不再加 HTTP 会话偏移。相等时间沿原生规则不提交结束断言；实际结束由解码 worker 决定。
+只有已配对且在服务端配置映射到账户/设备的认证 EndpointId 可上传，不能以显示名或负载字段冒充身份。
+
+文件流回执仅确认文件传输。服务端确认全部附件的持久原生收件回执后才返回
+`{id, imported:true}`；错误为 `{id, imported:false, error}`，沿用
+`missing_files`、`invalid_recording`、`conflict`、`busy`、`device_removed`、`storage_error`。
+相同设备与 id 的完整请求和字节重试保持回执；冲突不覆盖。客户端在失败、超时或断线时保留原件，
+重试时保留文件名/内容/录音 id，用新的控制命令 ID。
+
+传输上限 256 MiB 音频 / 32 MiB 压缩 Context；容器签名和 SHA-256 与桌面端一致，另执行原生
+Context gzip/JSONL 校验。当前使用获准的原生收件回退，不走 §11 的材料分派；Context 仅独立归档，
+自动 GPS/手机状态提取尚未接通。运行、配对、固定启用时刻和持久性边界见
+[ingest EarLink](../../modules/core/ingest/README.md#earlink-传输可选)。
