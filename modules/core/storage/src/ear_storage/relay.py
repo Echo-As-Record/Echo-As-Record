@@ -15,8 +15,9 @@ import hashlib
 import json
 import math
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, Protocol, TypedDict
 from urllib.parse import urlsplit
 
 from ear_contracts import DataChanged
@@ -33,6 +34,11 @@ class StreamMismatch(RuntimeError):
         super().__init__("relay stream configuration mismatch")
 
 
+class Capacity(TypedDict, total=False):
+    max_bytes: int
+    max_msgs: int
+
+
 @dataclass(frozen=True)
 class RelayConfig:
     servers: tuple[str, ...] = field(repr=False)
@@ -47,6 +53,22 @@ class RelayConfig:
     max_bytes: int = 256 * 1024 * 1024
     max_msgs: int = 1_000_000
     duplicate_window: float = 120
+
+    @staticmethod
+    def capacity_from_env(env: Mapping[str, str]) -> Capacity:
+        """Explicit deployment input, shared by every broker entry point."""
+        result: Capacity = {}
+        for field_name in ("max_bytes", "max_msgs"):
+            name = "EAR_NATS_STREAM_" + field_name.upper()
+            if name in env:
+                value = env[name]
+                if not re.fullmatch(r"[1-9][0-9]*", value):
+                    raise ValueError(f"{name} must be a positive decimal integer")
+                if field_name == "max_bytes":
+                    result["max_bytes"] = int(value)
+                else:
+                    result["max_msgs"] = int(value)
+        return result
 
     def __post_init__(self) -> None:
         if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", self.stream):
@@ -83,7 +105,9 @@ class RelayConfig:
             self.timeout < self.lease_seconds <= 3600 and self.retry_base <= self.retry_max <= 3600
         ):
             raise ValueError("invalid relay timing bounds")
-        if not 1 <= self.batch_size <= 1000 or self.max_bytes < 1 or self.max_msgs < 1:
+        if not 1 <= self.batch_size <= 1000 or any(
+            type(value) is not int or value < 1 for value in (self.max_bytes, self.max_msgs)
+        ):
             raise ValueError("invalid relay capacity")
 
     @property

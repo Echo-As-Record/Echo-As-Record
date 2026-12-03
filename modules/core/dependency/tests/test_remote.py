@@ -74,7 +74,11 @@ def remote(w, port, path):
 def stored_triggers(w):
     # Independent fixture observer: inspect retained evidence after scheduler denial,
     # never use this to authorize a remote read or a scheduling decision.
-    return [r for r, _ in load(w.client, w.service.max_records).values() if isinstance(r, Trigger)]
+    return [
+        r
+        for r, _ in load(w.client, w.service.max_records, history=True).values()
+        if isinstance(r, Trigger)
+    ]
 
 
 def world():
@@ -198,10 +202,10 @@ def test_coverage_fail_closed_never_empty_success(tmp_path, mutation, reason):
             w.service.tick()
         assert not w.requests()
         if mutation == "changed":
-            assert w.service.records() == stored_triggers(w)
+            assert w.service.records(history=True) == stored_triggers(w)
         else:
             with pytest.raises(PermissionDenied if mutation == "denied" else SchedulerBlocked):
-                w.service.records()
+                w.service.records(history=True)
         assert stored_triggers(w)[0].status != "closed"
         status = w.client.get_system_record(cast(RemoteDependencyService, w.service).status_id)
         assert status is not None
@@ -402,7 +406,7 @@ def test_malformed_coverage_is_blocked(tmp_path, field, value):
             w.service.tick()
         assert not w.requests()
         with pytest.raises(SchedulerBlocked):
-            w.service.records()
+            w.service.records(history=True)
         assert stored_triggers(w) and all(t.status != "closed" for t in stored_triggers(w))
     finally:
         journal.close()
@@ -530,7 +534,7 @@ def test_remote_admission_rechecks_authority_after_current_read(tmp_path, monkey
             w.service.handle(created)
         assert not w.client.is_processed(w.service.consumer, created.event_id)
         with pytest.raises(SchedulerBlocked, match="coverage_incomplete"):
-            w.service.records()
+            w.service.records(history=True)
         assert not w.requests() and not stored_triggers(w)
     finally:
         journal.close()
@@ -653,7 +657,7 @@ def test_remote_records_require_current_authority(tmp_path, monkeypatch, populat
     port = FakePort(w.client)
     journal = remote(w, port, tmp_path / "journal")
     try:
-        before = w.service.records()
+        before = w.service.records(history=True)
         assert bool(before) == populated
         calls = []
 
@@ -685,7 +689,7 @@ def test_remote_records_require_current_authority(tmp_path, monkeypatch, populat
         # A matching module string and a previous successful read are not authority.
         assert port.module == "dependency"
         with pytest.raises(error, match=reason):
-            w.service.records()
+            w.service.records(history=True)
         assert calls == [] and port.sends == [] and not journal.pending_ids()
     finally:
         journal.close()
@@ -726,7 +730,7 @@ def test_remote_records_fence_entire_read_before_return(tmp_path, monkeypatch, p
     try:
         error = PermissionDenied if mutation == "revoked" else SchedulerBlocked
         with pytest.raises(error):
-            w.service.records()
+            w.service.records(history=True)
         assert len(pages) == (3 if populated else 1)
         assert not port.sends and not journal.pending_ids()
     finally:
@@ -756,7 +760,7 @@ def test_remote_records_are_fresh_bounded_reads_without_snapshot(tmp_path, monke
     monkeypatch.setattr(port, "query", query, raising=False)
     monkeypatch.setattr(port, "snapshot", no_snapshot, raising=False)
     try:
-        first = w.service.records()
+        first = w.service.records(history=True)
         assert len(first) == len(queries) == 3
         assert port.state_calls == 2
         # No record cache or proof cache between public reads.
@@ -766,13 +770,13 @@ def test_remote_records_are_fresh_bounded_reads_without_snapshot(tmp_path, monke
         record.reason = "synthetic_new_reason"
         w.client.write([put(record, envelope.revision)], Context.system()).check()
         port.proof["coverage_revision"] = "new-authorized-round"
-        second = w.service.records()
+        second = w.service.records(history=True)
         assert second[0].reason == "synthetic_new_reason" and first[0].reason is None
         assert len(queries) == 6 and port.state_calls == 4
         assert cast(RemoteDependencyService, w.service)._round is None
         w.service.max_records = 2
         with pytest.raises(RuntimeError, match="record_limit"):
-            w.service.records()
+            w.service.records(history=True)
         assert not port.sends and not journal.pending_ids()
     finally:
         journal.close()

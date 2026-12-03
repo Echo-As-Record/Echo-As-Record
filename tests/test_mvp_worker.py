@@ -1122,12 +1122,16 @@ def test_dependency_host_batches_admission_before_each_tick(tmp_path, monkeypatc
     client.poll_once.assert_not_called()
 
 
-def test_dependency_default_yields_to_scheduler_after_each_delivery(tmp_path, monkeypatch):
-    """Backlogged old roots must get a decision before admitting the next root.
+@pytest.mark.parametrize(
+    "module, expected", [("dependency", 100), ("extraction", 1), ("attribution", 1)]
+)
+def test_admission_default_is_scoped_to_dependency(tmp_path, module, expected):
+    cfg = worker.Settings.model_validate(settings(tmp_path, module))
+    assert cfg.max_events_per_tick == expected
 
-    An explicit batch remains supported, but the default CLI must not collect
-    32 deliveries while starving decisions/Finish polling between them.
-    """
+
+def test_dependency_default_yields_to_scheduler_after_bounded_batch(tmp_path, monkeypatch):
+    """Bulk raw imports amortize ticks, with a decision after at most 100 deliveries."""
     import ear_dependency.remote
 
     cfg = worker.Settings.model_validate(settings(tmp_path, "dependency"))
@@ -1137,7 +1141,7 @@ def test_dependency_default_yields_to_scheduler_after_each_delivery(tmp_path, mo
 
     def batch(consumer, *, max_deliveries):
         assert consumer == cfg.consumer
-        assert max_deliveries == 1
+        assert max_deliveries == 100
         order.append("delivery")
         return 1
 

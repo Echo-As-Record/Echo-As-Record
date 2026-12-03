@@ -102,6 +102,19 @@ dc ps relay
 dc run --rm --no-deps relay relay-health      # 只读数据库，不探测 broker
 ```
 
+### 流容量调整
+
+`EAR_NATS_STREAM_MAX_BYTES` / `EAR_NATS_STREAM_MAX_MSGS` 默认 268435456 字节 / 1000000 条；必须为无符号、无空格、无前导零的正十进制。Compose 共享 broker 环境会传给 storage、relay 和 manage-worker；其他部署也必须给所有流校验入口传入相同值。应用仅创建缺失流、严格校验已有流，绝不自动更新。流满保持 `discard=new`，Outbox 队首重试。
+
+已有流只允许调大，不能缩小、删除或 purge。运维使用已经配置好目标和凭据的 NATS CLI context（不把 token 放进命令行），先保存 `nats stream info EAR_EVENTS --json` 的配置；核对实际 stream 名与新数值均不小于原值，至少一项增加。暂停 relay，并暂停依赖流校验的消费入口；例如将默认流增至 512 MiB / 2000000 条：
+
+```sh
+nats stream edit EAR_EVENTS --max-bytes 536870912 --max-msgs 2000000
+nats stream info EAR_EVENTS --json
+```
+
+审阅 CLI 的变更确认，只允许两项容量增加，其余配置保持一致。核实结果后，在部署配置中同步设置 `EAR_NATS_STREAM_MAX_BYTES=536870912`、`EAR_NATS_STREAM_MAX_MSGS=2000000`，重建或重启全部读取该配置的服务，再恢复 relay 和消费者。容量不匹配期间 `stream_mismatch` 是预期的失败关闭。最后检查 broker 容量和 Outbox pending 下降；不要把服务启动当成交付成功。本操作指南不授权对生产执行。
+
 ## 4. 故障检查
 
 | 现象 | 可能原因 | 检查与处理 |
@@ -113,7 +126,7 @@ dc run --rm --no-deps relay relay-health      # 只读数据库，不探测 brok
 | `init-identities` 报 `operator recovery required; refusing automatic reissue` | 库内已有身份但文件缺失/不一致、文件非 0600、授权漂移，或文件来自另一套数据库 | 停止，保留全部卷，不删 principal、不删文件、不换项目名重试；交负责人恢复（无自动轮换） |
 | NATS 不启动或不健康 | token 为空或格式不符 | 按 2.2 的格式（`n` + hex）准备新值；**不得覆盖已有 `deploy/.env`**（2.2 的命令在 noclobber 下会拒绝），本文不提供改写已有文件的命令，确需更换由操作者另行手工处理并先确认它属于哪套部署；NATS 卷已有数据时换 token 后需同步重启依赖服务 |
 | storage ready 而 worker `unhealthy` | worker 崩溃/停止、管理 consumer 未就绪或未启用、broker 问题 | `dc ps manage-worker`、`dc logs --tail=50 manage-worker`、`dc restart manage-worker` |
-| Outbox 积压 | 流满拒收（无清理，已知限制）或 broker 故障 | `relay-health`；容量与保留策略待与 I 确定 |
+| Outbox 积压 | 流满拒收（无清理，已知限制）或 broker 故障 | `relay-health`；按下节核对并调大流容量，禁止缩小或清空已有流 |
 | 端口冲突 | `EAR_STORAGE_PORT` 已占用 | 改端口后 `dc up -d` |
 
 ## 5. 三套卷：何时必须一起保留
