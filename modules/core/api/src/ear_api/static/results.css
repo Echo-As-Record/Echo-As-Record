@@ -266,3 +266,8 @@ button:not(:disabled):hover{background:var(--hover)}
 .policy-field :is(input[type="number"], select, textarea) { display: block; margin: .2rem 0; }
 .policy-field textarea { box-sizing: border-box; width: min(100%, 22rem); resize: vertical; font: inherit; color: inherit; background: var(--control); border: 1px solid var(--control-line); border-radius: 8px; padding: .37rem .62rem; }
 .policy-field textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+
+.managed-issuance { padding: .75rem; margin: .75rem 0; border: 2px solid currentColor; border-radius: .5rem; }
+.managed-issuance input { display: block; inline-size: 46ch; max-inline-size: 100%; font-family: monospace; }
+.managed-account-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+#managed-accounts-list { margin-block-start: .75rem; }

@@ -19,8 +19,114 @@
         <button type="submit">上传录音</button>
       </fieldset>
     </form>`;
-  const {endpoint, allows, audioState, audioUpload, recordingLane, readLane, readReceipt, submit, uploadGuardError, showResult, resultError} = recording;
-  const {errorText} = ui;
+  const {endpoint, audioState, audioUpload, recordingLane, readLane, readReceipt, submit, uploadGuardError, showResult, resultError} = recording;
+  const {errorText, isId, utc} = ui;
+  const feedback = '/v1/feedback';
+  const runStatus = new Map([
+    ['queued','提取任务已排队。'], ['running','正在提取。'], ['retry_wait','提取任务等待服务重试。'],
+    ['waiting_attribution','提取任务正在等待归因。'], ['blocked','提取任务受阻。'],
+    ['failed','提取任务失败。'], ['succeeded','提取运行已确认完成；可到「活动与笔记」查看已有结果。'],
+  ]);
+  const statusPath = id => `${feedback}/${id}/status`;
+  let extractionAccess;
+  function allows(method, path) {
+    if (recording.allows(method,path)) return true;
+    const access = extractionAccess;
+    if (!access || access.signal.aborted) return false;
+    if (access.action === 'submit') return method === 'POST' && path === feedback;
+    return access.action === 'status' && method === 'GET' && isId(access.id) && path === statusPath(access.id);
+  }
+  function newRequestId(win) {
+    const b = win.crypto.getRandomValues(new Uint8Array(16));
+    let ms = Date.now();
+    for (let i = 5; i >= 0; i--, ms = Math.floor(ms / 256)) b[i] = ms % 256;
+    b[6] = (b[6] & 15) | 0x70;
+    b[8] = (b[8] & 63) | 0x80;
+    const groups = [b.slice(0,4), b.slice(4,6), b.slice(6,8), b.slice(8,10), b.slice(10)];
+    return groups.map(group => Array.from(group,n => n.toString(16).padStart(2,'0')).join('')).join('-');
+  }
+  function extractionPanel({win, el, button, request, signal}, interval, access, setBusy) {
+    const panel = el('section','module-result-part');
+    const summary = el('p','subtle','提取所选时段内已确认的转写。可从导航栏打开「活动与笔记」浏览结果。');
+    const cap = 15 * 60 * 1000;
+    const start = utc(interval.start), end = utc(interval.end);
+    const ranges = [];
+    for (let cursor = start; cursor < end; cursor += cap) {
+      const right = Math.min(cursor + cap, end);
+      ranges.push({start:cursor === start ? interval.start : new Date(cursor).toISOString(),
+        end:right === end ? interval.end : new Date(right).toISOString()});
+    }
+    const label = el('label',null,'提取时段（UTC，每次最多 15 分钟）');
+    const selection = el('select'); selection.id = 'recording-extraction-window';
+    for (const [i, range] of ranges.entries()) {
+      const option = el('option',null,`${range.start} — ${range.end}`);
+      option.value = String(i); selection.append(option);
+    }
+    label.append(selection); label.hidden = ranges.length < 2;
+    const status = el('p','subtle'); status.id = 'recording-extraction-status'; status.setAttribute('role','status');
+    let body, terminal = false;
+    function paint() {
+      extract.hidden = !!access.id;
+      extract.disabled = refresh.disabled = !!access.action;
+      refresh.hidden = !access.id;
+      selection.disabled = !!body;
+      changeWindow.hidden = ranges.length < 2 || !terminal;
+      changeWindow.disabled = !!access.action;
+    }
+    async function act(action, operation) {
+      if (signal.aborted || access.action || extractionAccess !== access || !panel.isConnected) return;
+      access.action = action; setBusy(true); paint();
+      try { await operation(); }
+      finally { access.action = null; if (!signal.aborted) { setBusy(false); paint(); } }
+    }
+    const extract = button('提取笔记', () => act('submit', async () => {
+      if (access.id) return;
+      try {
+        // Preserve the exact body in view memory once a user attempts a submission.
+        const selected = ranges[selection.selectedIndex];
+        if (!selected) throw Error();
+        body ??= JSON.stringify({request_id:newRequestId(win),module:'extraction',command:{kind:'extract',interval:selected}});
+        paint();
+        status.textContent = '正在提交提取请求…';
+        const data = await request(feedback,signal,{body,headers:{'Content-Type':'application/json'}});
+        if (signal.aborted) return;
+        if (data?.status !== 'accepted' || data.business_status !== 'pending' || data.integration !== 'existing_command' ||
+            !isId(data.feedback_id) || data.feedback_id !== data.root_feedback_id) throw Error();
+        access.id = data.feedback_id;
+        status.textContent = '提取请求已收件，尚未确认完成。';
+      } catch (error) {
+        if (signal.aborted) return;
+        status.textContent = [401,403].includes(error.status) ? errorText(error) :
+          '未能确认提取请求是否收件。可在此页手动重试同一请求；页面不会自动重试。';
+        extract.textContent = '重试提交';
+      }
+    }));
+    extract.id = 'recording-extract';
+    const refresh = button('刷新提取状态', () => act('status', async () => {
+      if (!access.id) return;
+      try {
+        const data = await request(statusPath(access.id),signal);
+        if (signal.aborted) return;
+        if (data?.feedback_id !== access.id || data.integration !== 'existing_command') throw Error();
+        if (data.status === 'pending' && data.completion_source === null) {
+          status.textContent = '提取请求已收件，尚未确认完成。'; return;
+        }
+        if (data.completion_source !== 'extraction_run' || !isId(data.run_id) || !runStatus.has(data.status)) throw Error();
+        terminal = ['succeeded','failed','blocked'].includes(data.status);
+        status.textContent = runStatus.get(data.status);
+      } catch (error) {
+        if (!signal.aborted) status.textContent = '未能确认提取状态。' + errorText(error);
+      }
+    }));
+    refresh.id = 'recording-extraction-refresh';
+    const changeWindow = button('选择另一时段', () => {
+      if (!terminal || access.action || signal.aborted) return;
+      body = undefined; access.id = null; terminal = false; status.textContent = '';
+      extract.textContent = '提取笔记'; paint(); selection.focus();
+    });
+    panel.append(el('h4',null,'提取笔记'),summary,label,extract,refresh,changeWindow,status); paint();
+    return panel;
+  }
   function writeError(error) {
     if ([401,403,404].includes(error.status)) return errorText(error);
     if (error.status === 413) return '所选文件超过此部署的大小上限。';
@@ -31,12 +137,17 @@
     return '未能确认收件。请先刷新并核对已有记录；页面不会自动重试。';
   }
   function mount(ctx) {
-    const {win, el, button, route, signal, request, navigate} = ctx;
+    const {win, el, button, route, session, signal, request, navigate} = ctx;
     const {$, status, listStatus, detail, upload, refresh, list, active, receiptItem} = ui.uploadPanels(ctx,label,'任务',formMarkup);
     const form = $('module-audio-form');
     const {receipt, invalidReceipt} = route;
     let enabled, processing, busy = false, loading = false, readController;
-    signal.addEventListener('abort',() => readController?.abort(),{once:true});
+    let extractPanel, extractInterval;
+    const access = receipt && session?.managed_account_runtime === true ? {signal} : null;
+    signal.addEventListener('abort',() => {
+      readController?.abort();
+      if (extractionAccess === access) extractionAccess = null;
+    },{once:true});
     const canWrite = () => enabled === true && !receipt && !invalidReceipt;
     function paint() {
       upload.hidden = form.hidden = !canWrite();
@@ -70,8 +181,19 @@
         detail.replaceChildren(el('p',null,audioState(row.state,processing,enabled)),el('p','subtle',`任务编号：${row.id}`));
         if (row.state === 'succeeded') {
           const output = el('div');
-          await showResult({el,button,request,signal:readSignal},row.id,output);
-          if (!readSignal.aborted) detail.append(...output.childNodes);
+          const interval = await showResult({el,button,request,signal:readSignal},row.id,output);
+          if (readSignal.aborted) return;
+          detail.append(...output.childNodes);
+          if (access && utc(interval.end) > utc(interval.start)) {
+            if (!extractPanel) {
+              extractInterval = interval;
+              extractPanel = extractionPanel(ctx,interval,access,value => { busy = value; paint(); });
+            }
+            if (extractInterval.start === interval.start && extractInterval.end === interval.end) {
+              extractionAccess = access;
+              detail.append(extractPanel);
+            }
+          }
         }
         if (!readSignal.aborted) status.textContent = '';
       } catch (error) {

@@ -370,6 +370,24 @@ JSON 配置必须是当前用户拥有的单链接普通文件，路径指向实
   - **`dependency` 命令**：写入后返回 `integration: "pending_contract"`，状态保持 `pending`，消费处理待接入。
 - `status_scope` 固定为 `feedback_processing_not_external_execution`；外部执行状态走动作建议端点。
 
+### 托管账号目录（可选）
+
+`serve-multiuser` 的 `mode: "production"` 可显式设 `account_directory_file`。目录路径由部署方配置，父目录须受信、归 API UID 所有且为 `0700`，不得与数据卷、静态文件和其他配置重叠。首次目录只由宿主初始化；API 不自动创建账号目录。启用前须先安排既有账号身份迁移。外部认证只接受目录登录令牌，受保护的内部 Storage 和运维绑定不作外部登录。
+
+- `GET /v1/me` 返回目录当前主体和角色，不证明个人运行空间就绪。还没有绑定个人运行空间时，个人接口返回 `503 personal_lane_unavailable`。
+- 「设置 → 用户管理」使用管理员当前登录凭据访问 `/v1/settings/accounts`（查询、创建）及其 `/{subject}/role`、`/disable`、`/reenable`、`/remove` 子路由（修改须附当前修订号）。创建或恢复从未启动初始化且未绑定个人空间的主体时只回传一次登录凭据；移除不删除业务数据。拒绝在网页认领预绑定的主体或代为恢复其访问凭据。
+- 「设置」内的系统模型和全局模块设置使用同一凭据访问 `/v1/settings/system/model`、`/v1/settings/system/module-controls`；只在对应受信系统配置已接入时可操作。不开放原运维历史和凭据签发接口。管理员调用个人接口时仍按自己账号的普通权限执行。
+
+另设 `managed_runtime_directory` 和 `managed_runtime_resources_directory`，以及模块策略根和获准模型基址，才开启自主初始化。`GET /v1/settings/account-runtime` 返回当前账号的 `uninitialized`、`pending`、`ready` 或 `blocked`；同源 `POST {}` 持久提交初始化请求，待处理返回 `202`。请求不接受账号选择、凭据或运行配置。可信宿主完成验证后发布按户绑定，个人页面无需重新登录或重启 API。`ready` 指个人空间已完成初始化，不表示每个模块已启用、模型已配置或录音任务已经执行。见[宿主配置](../../../deploy/account-runtime/provision_handoff.md)。
+
+既有静态户也从账号目录读取真实初始化状态，不因静态路由存在而直接返回 `ready`。它们的 `POST {}` 只读当前状态，不进入新户 provision 队列；受信离线迁移只有核验 [existing binding](../../../deploy/account-runtime/mapped_uid_handoff.md#existing-binding--admission-slice-synthetic-verification-only) 后才写入初始化完成事实。缺证保留 `uninitialized`，不影响既有静态个人路由，也不授予 runtime 执行权限。
+
+#### 托管账号 Storage 的 Unix socket（可选）
+
+仅正式模式且已配置托管运行目录时，可在 API 私有配置顶层设置 `managed_storage_socket_directory`。此目录是单独的只读绑定挂载，不能放在账号目录、运行资源、spool 或静态文件目录内，也不能含嵌套挂载。根目录和 socket 在 API 容器内须显示为 UID 0 所有，API 以非 root 用户运行。每个动态账号只连接 `<subject>.sock`；受保护的账号描述仍用原有 `http://127.0.0.1:<port>` Storage 地址。浏览器不提供路径，缺失或不安全的 socket 不回退到 TCP。既有静态账号和预览仍用原 HTTP 接线。
+
+宿主在单独目录下发布 socket：只授予 API 映射 UID 对目录的遍历权和对 socket 的连接所需写权限，不授予目录修改权。仅挂载到 API，不把宿主的账号注册表、凭据、worker 数据或 Docker socket 放进此目录。[宿主转发原型](../../../deploy/account-runtime/storage_socket_bridge.py)只供合成验证，不是生产接线。生产接入前须将 socket 生命周期绑定到同一户 Storage 实例，并在实际镜像中验证权限拒绝、重启和只读挂载。
+
 ### MCP（Codex 与 Claude Code）
 
 在仓库根目录启动客户端。仓库提供 Claude Code 的 `.mcp.json` 和 Codex 的 `.codex/config.toml`，使用同一启动命令，服务名都是 `ear`。Codex 需信任本项目，Claude Code 首次使用时按客户端提示启用。启动命令为 `uv run --frozen --package ear-api ear-mcp`。stdio 使用 stdout 传协议消息。

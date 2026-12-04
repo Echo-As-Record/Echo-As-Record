@@ -56,6 +56,7 @@ from ear_extraction.domain import (
     SessionCoverageBlocked,
 )
 from ear_extraction.long_input import generate, segment
+from ear_extraction.managed_notes import ManagedRecordingNotes
 from ear_extraction.persistence import range_of, records, semantic
 from ear_extraction.reevaluation import ReevaluationPlan, terminate, unavailable
 from ear_extraction.rules import eligible
@@ -133,6 +134,7 @@ def extract_plan(
     transcript_only: bool = False,
     source_evidence: bool = False,
     transcript_summary_rule_id: str | None = None,
+    managed_recording_notes: ManagedRecordingNotes | None = None,
     release_snapshot: Callable[[], None] | None = None,
     session_windows: tuple[Interval, ...] = (),
     course_blocks: bool = False,
@@ -235,6 +237,8 @@ def extract_plan(
         raw = raw_inputs(
             reader, interval, transcript_only=transcript_only, source_evidence=source_evidence
         )
+    if managed_recording_notes is not None:
+        raw = managed_recording_notes.scoped_evidence(raw, interval)
     if old is not None:
         old.check_evidence(raw)
     candidates = None

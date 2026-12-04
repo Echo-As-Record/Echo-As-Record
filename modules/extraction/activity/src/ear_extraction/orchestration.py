@@ -85,6 +85,7 @@ from ear_extraction.domain import (
     Waiting,
     now_utc,
 )
+from ear_extraction.managed_notes import MAX_MANAGED_NOTES_WINDOW, ManagedRecordingNotes
 from ear_extraction.model_io import ModelGateway, build_call
 from ear_extraction.planning import (
     apply_plan,
@@ -274,6 +275,7 @@ class ExtractionService:
         max_input_chars: int = 100_000,
         activity_min_duration_minutes: int = DEFAULT_ACTIVITY_MIN_DURATION_MINUTES,
         transcript_only: bool = False,
+        managed_recording_notes: ManagedRecordingNotes | None = None,
         source_evidence: bool = False,
         transcript_summary_rule_id: str | None = None,
         transcript_max_calls: int = DEFAULT_TRANSCRIPT_MAX_CALLS,
@@ -300,6 +302,15 @@ class ExtractionService:
         if type(source_evidence) is not bool or (source_evidence and transcript_only):
             raise ValueError("source_evidence_requires_general_extraction")
         validate_summary_rule_config(transcript_only, transcript_summary_rule_id)
+        if managed_recording_notes is not None and (
+            not isinstance(managed_recording_notes, ManagedRecordingNotes)
+            or transcript_only
+            or source_evidence
+            or transcript_allowed_windows
+            or transcript_course_sessions
+            or transcript_automatic_timeline is not None
+        ):
+            raise ValueError("managed_notes_incompatible_extraction_profile")
         if type(transcript_max_calls) is not int or transcript_max_calls <= 0:
             raise ValueError("transcript_max_calls_must_be_positive_int")
         if type(transcript_course_sessions) is not bool:
@@ -337,8 +348,13 @@ class ExtractionService:
         validate_activity_min_duration(activity_min_duration_minutes)
         self.activity_min_duration_minutes = activity_min_duration_minutes
         self.source_evidence = source_evidence
-        self.transcript_only = transcript_only
-        self.transcript_summary_rule_id = transcript_summary_rule_id
+        self.managed_recording_notes = managed_recording_notes
+        self.transcript_only = transcript_only or managed_recording_notes is not None
+        self.transcript_summary_rule_id = (
+            managed_recording_notes.rule_id
+            if managed_recording_notes is not None
+            else transcript_summary_rule_id
+        )
         self.transcript_max_calls = transcript_max_calls
         self.transcript_allowed_windows = transcript_allowed_windows
         self.transcript_course_sessions = transcript_course_sessions
@@ -441,7 +457,7 @@ class ExtractionService:
             )
         )
 
-    def _refuse_course_replay(
+    def _refuse_overlapping_runs(
         self, reader: Reader, windows: tuple[Interval, ...], run_id: str
     ) -> None:
         # Creating new feedback must not silently replay an unresolved overlapping
@@ -957,6 +973,8 @@ class ExtractionService:
         ]
 
     def schedule(self, interval: Interval) -> list[str]:
+        if self.managed_recording_notes is not None:
+            raise Blocked("managed_notes_manual_extract_only")
         if self.transcript_course_sessions:
             raise Blocked("transcript_course_sessions_manual_extract_only")
         runs = self.runs()
@@ -1158,6 +1176,15 @@ class ExtractionService:
         if reason := _retry_barrier(run):
             self._finish(run, context, "blocked", reason)
             return
+        if self.managed_recording_notes is not None and (
+            run.payload["command"].get("kind") != "extract"
+            or run.payload.get("scheduled") is not False
+            or run.payload.get("event_id") != run.id
+            or not is_id(run.payload.get("root_feedback_id"))
+            or run.payload.get("request_event_id") is not None
+        ):
+            self._finish(run, context, "failed", "managed_notes_manual_extract_only")
+            return
         if (
             self.transcript_only
             and run.payload["command"].get("kind") not in TRANSCRIPT_ONLY_COMMANDS
@@ -1344,6 +1371,10 @@ class ExtractionService:
         business_ready = False
         try:
             command = Command.model_validate(payload["command"])
+            if self.managed_recording_notes is not None:
+                assert command.interval is not None
+                if command.interval.end - command.interval.start > MAX_MANAGED_NOTES_WINDOW:
+                    raise Blocked("managed_notes_interval_too_long")
             if automatic_timeline is not None:
                 self._refuse_automatic_timeline_replay(automatic_timeline, run)
                 automatic_timeline.empty_success_history_guard(self.storage, scan=True)
@@ -1384,7 +1415,10 @@ class ExtractionService:
                         raise Blocked("rule_selection_registration_required")
                     if session_windows and scoped_transcript_guard is None:
                         self._refuse_course_overlaps(reader, session_windows)
-                        self._refuse_course_replay(reader, session_windows, run.id)
+                        self._refuse_overlapping_runs(reader, session_windows, run.id)
+                    elif self.managed_recording_notes is not None:
+                        assert command.interval is not None
+                        self._refuse_overlapping_runs(reader, (command.interval,), run.id)
                     ops, detail = extract_plan(
                         reader,
                         command,
@@ -1394,6 +1428,7 @@ class ExtractionService:
                         transcript_only=self.transcript_only,
                         source_evidence=self.source_evidence,
                         transcript_summary_rule_id=self.transcript_summary_rule_id,
+                        managed_recording_notes=self.managed_recording_notes,
                         release_snapshot=snapshots.close
                         if scoped_transcript_guard is None
                         else None,

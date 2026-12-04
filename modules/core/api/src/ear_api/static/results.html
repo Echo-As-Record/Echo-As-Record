@@ -66,7 +66,11 @@
               </section>
               <section id="operator-settings-nav" hidden>
                 <h3>管理员</h3>
-                <ul><li><a class="day" id="global-module-controls-link" href="/results/?view=settings&amp;item=global-module-controls">全局模块策略</a></li></ul>
+                <ul>
+                  <li hidden><a class="day" id="managed-accounts-link" href="/results/?view=settings&amp;item=managed-accounts">账号管理</a></li>
+                  <li><a class="day" id="global-module-controls-link" href="/results/?view=settings&amp;item=global-module-controls">全局模块策略</a></li>
+                  <li hidden><a class="day" id="system-model-link" href="/results/?view=settings&amp;item=system-model">系统模型</a></li>
+                </ul>
               </section>
             </nav>
             <p id="results-settings-nav-status" class="settings-nav-status subtle" role="status">正在读取可用设置…</p>
@@ -83,10 +87,18 @@
           </div>
           <section id="results-settings-content" class="settings-content" aria-labelledby="results-settings-heading" hidden>
             <h2 id="results-settings-heading">设置</h2>
+            <p id="managed-lane-status" class="subtle" role="status" hidden></p>
             <p id="results-settings-empty" class="subtle" hidden>此部署暂未开放可在此处修改的设置。</p>
             <article id="account-settings-panel" class="settings-panel" data-setting-id="account" aria-labelledby="account-settings-heading" hidden>
               <h2 id="account-settings-heading">账号</h2>
               <p>当前账号：<strong id="multiuser-subject"></strong></p>
+              <p id="managed-current-role" hidden></p>
+              <section id="account-runtime" aria-labelledby="account-runtime-heading" hidden>
+                <h3 id="account-runtime-heading">个人数据环境</h3>
+                <p id="account-runtime-status" class="subtle" role="status"></p>
+                <button id="account-runtime-initialize" type="button" hidden disabled>初始化个人数据环境</button>
+                <button id="account-runtime-refresh" type="button">重新检查状态</button>
+              </section>
               <p class="subtle">切换账号时会退出本页。请使用另一个账号的访问令牌重新登录。</p>
               <button id="multiuser-switch" type="button">退出并切换账号</button>
             </article>
@@ -139,6 +151,39 @@
                 <button id="account-model-clear-saved" type="button" hidden>清除已保存的 API 密钥</button>
               </form>
               <button id="account-model-refresh" type="button" hidden>重新读取</button>
+            </article>
+            <article id="results-managed-accounts" class="settings-panel production-settings" data-setting-id="managed-accounts" aria-labelledby="managed-accounts-heading" hidden>
+              <h2 id="managed-accounts-heading">账号管理</h2>
+              <p>创建账号只会登记身份并签发令牌，不会分配个人数据环境或启动服务。</p>
+              <form id="managed-create" method="post" autocomplete="off" hidden>
+                <label for="managed-subject">账号标识（1–32 位小写字母、数字、下划线或连字符；首位为字母或数字）</label>
+                <input id="managed-subject" maxlength="32" required autocomplete="off" spellcheck="false" autocapitalize="off">
+                <label for="managed-role">角色</label>
+                <select id="managed-role"><option value="user">普通账号</option><option value="admin">管理员</option></select>
+                <button id="managed-create-button" type="submit">创建账号</button>
+              </form>
+              <p id="managed-accounts-status" role="status"></p>
+              <section id="managed-issuance" class="managed-issuance" aria-labelledby="managed-issuance-heading" hidden>
+                <h3 id="managed-issuance-heading">新访问令牌（仅显示一次）</h3>
+                <p>请立即妥善保存，并通过可信渠道交给账号持有人。关闭、切换页面或发起下一次操作后将无法再查看。</p>
+                <label for="managed-credential">新访问令牌</label>
+                <input id="managed-credential" type="text" readonly autocomplete="off" spellcheck="false" autocapitalize="off">
+                <button id="managed-dismiss" type="button">关闭并清除令牌</button>
+              </section>
+              <button id="managed-refresh" type="button">重新读取账号</button>
+              <ul id="managed-accounts-list" class="policy-list" aria-label="受管账号"></ul>
+            </article>
+            <article id="results-system-model" class="settings-panel production-settings" data-setting-id="system-model" aria-labelledby="system-model-heading" hidden>
+              <h2 id="system-model-heading">系统模型</h2>
+              <p>只修改系统模型标识，不设置供应商密钥。保存不会调用模型或重启网关；网关在下次启动时才读取保存的设置。</p>
+              <p id="system-model-status" role="status"></p>
+              <form id="system-model-form" method="post" autocomplete="off" hidden>
+                <p>已保存的模型：<code id="system-model-saved"></code>（修订 <span id="system-model-revision"></span>）</p>
+                <label for="system-model-input">模型标识</label>
+                <input id="system-model-input" maxlength="128" required autocomplete="off" spellcheck="false" autocapitalize="off">
+                <button type="submit">保存系统模型</button>
+              </form>
+              <button id="system-model-refresh" type="button">重新读取</button>
             </article>
             <article id="results-global-modules" class="settings-panel production-settings" data-setting-id="global-module-controls" aria-labelledby="results-global-modules-heading" hidden>
               <h2 id="results-global-modules-heading">全局模块策略</h2>

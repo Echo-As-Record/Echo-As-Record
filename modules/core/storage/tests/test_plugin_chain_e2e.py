@@ -47,7 +47,7 @@ from ear_storage_client import (
     WriteOp,
 )
 from ear_storage_client.remote import RemoteStorageClient
-from ear_storage_client.remote_errors import AuthenticationError
+from ear_storage_client.remote_errors import AuthenticationError, CommitUnknown
 
 from .test_http_postgres import live_server
 from .test_management_integration import setup as setup
@@ -504,9 +504,30 @@ def test_live_failure_admin_recovery_watermark_and_finite_current_history(chain)
     c.drain("beta")
     _, disabled = c.manage("beta", "disable")
     historical = new_id()
-    c.clients["extraction"].write(
-        [Create("activity", historical, {"n": 20}, event_start=DAY, event_end=DAY)], SYS
-    ).check()
+    extraction = c.clients["extraction"]
+    historical_ops = [Create("activity", historical, {"n": 20}, event_start=DAY, event_end=DAY)]
+    historical_request_id = new_id()
+    before = c.event_count()
+    try:
+        receipt = extraction.write(historical_ops, SYS, request_id=historical_request_id)
+    except CommitUnknown as exc:
+        # A transport loss may happen before or after commit. Replay once, without
+        # re-planning; a bad receipt or server error is not covered by this retry.
+        if not isinstance(exc.__context__, httpx.TransportError):
+            raise
+        assert exc.request_id == historical_request_id
+        receipt = extraction.write(historical_ops, SYS, request_id=historical_request_id)
+    receipt.check()
+    (change,) = receipt.events
+    assert isinstance(change, DataChanged)
+    assert (change.data_type, change.data_id, change.new_version) == ("activity", historical, 1)
+    reader = c.clients["dependency"]
+    seeded = reader.get(historical)
+    assert isinstance(seeded, SemanticRecord) and seeded.batch_id == receipt.batch_id
+    assert seeded.version == 1 and seeded.payload == {"n": 20}
+    assert seeded.event_start == seeded.event_end == DAY
+    assert reader.history(historical) == [seeded]
+    assert c.event_count() == before + 1
     accepted, recovered = c.manage(
         "beta", "enable", resume_choice="catch_up", expected_revision=disabled["revision"]
     )
