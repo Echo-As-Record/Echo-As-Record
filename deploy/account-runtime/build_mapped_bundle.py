@@ -37,6 +37,7 @@ from pathlib import Path
 
 MIB = 1024 * 1024
 SCRIPTS = (
+    "clean_network_guard.py",
     "existing_accounts.py",
     "octopus_existing_runtime.py",
     "managed_directory_worker.py",
@@ -116,7 +117,15 @@ def source_plan(repo: Path, site: Path) -> dict[str, Path]:
 
 
 def source_manifest(repo: Path, plan: dict[str, Path]) -> dict[str, str]:
-    paths = {*plan.values(), repo / "deploy/account-runtime/build_mapped_bundle.py"}
+    # Host supervisor/backend and fresh installer must also change the release
+    # identity, even though they are not copied into the mapped rootfs.
+    host = repo / "deploy/account-runtime"
+    clean = repo / "deploy/clean-install"
+    paths = {
+        *plan.values(),
+        *(p for p in host.glob("*.py") if not p.name.startswith("test_")),
+        *(p for p in clean.glob("*.py") if not p.name.startswith("test_")),
+    }
     return {str(p.relative_to(repo)): digest(p) for p in sorted(paths)}
 
 

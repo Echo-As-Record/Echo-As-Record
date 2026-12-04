@@ -138,10 +138,19 @@ class DynamicAccounts:
         resources: Path,
         static_accounts: tuple[Settings, ...],
         static_digests: tuple[bytes, ...],
+        *,
+        shared: Settings | None = None,
     ) -> None:
         self._bindings = bindings
         self._resources = resources
-        self._shared = static_accounts[0]
+        if static_accounts:
+            if shared is not None:
+                raise ValueError("static accounts cannot override shared presentation")
+            self._shared = static_accounts[0]
+        else:
+            if shared is None or shared.bindings or shared.public_origin is None:
+                raise ValueError("empty registry requires explicit unbound server presentation")
+            self._shared = shared
         origin = self._shared.public_origin
         assert origin is not None
         self._reserved = {

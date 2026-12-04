@@ -47,10 +47,47 @@ from ear_api.upstream import GatewayError, Upstream
 from ear_api.user_modules import UserModules
 
 
+class ManagedServerSettings(BaseModel):
+    """Presentation only; never a static data account or an authentication binding."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    public_origin: str = Field(strict=True)
+    static_dir: Path | None = Path(__file__).with_name("static")
+
+    @model_validator(mode="after")
+    def valid_origin(self) -> Self:
+        try:
+            address = self.public_origin
+            url = httpx.URL(address)
+            if (
+                any(char in "?#" or ord(char) <= 32 or ord(char) == 127 for char in address)
+                or url.scheme not in {"http", "https"}
+                or not url.host
+                or url.userinfo
+                or url.raw_path != b"/"
+            ):
+                raise ValueError
+        except (httpx.InvalidURL, ValueError):
+            raise ValueError("invalid configured server origin") from None
+        return self
+
+    def presentation(self) -> Settings:
+        # Same unreachable Storage sentinel as the existing neutral public app.
+        # No fake account/token: this object is never added to accounts/registry.
+        return Settings.model_construct(
+            storage_url="http://127.0.0.1:1",
+            bindings=(),
+            public_origin=self.public_origin,
+            static_dir=self.static_dir,
+        )
+
+
 class MultiuserSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
     mode: Literal["preview", "production"] = "preview"
-    accounts: tuple[Settings, ...] = Field(min_length=2, max_length=8)
+    accounts: tuple[Settings, ...] = Field(max_length=8)
+    managed_accounts_only: bool = Field(default=False, strict=True)
+    server: ManagedServerSettings | None = None
     account_directory_file: Path | None = Field(default=None, repr=False)
     managed_runtime_directory: Path | None = Field(default=None, repr=False)
     managed_runtime_resources_directory: Path | None = Field(default=None, repr=False)
@@ -65,7 +102,24 @@ class MultiuserSettings(BaseModel):
     @model_validator(mode="after")
     def isolated_accounts(self) -> Self:
         production = self.mode == "production"
-        first = self.accounts[0]
+        if self.managed_accounts_only:
+            if (
+                not production
+                or self.accounts
+                or self.server is None
+                or self.account_directory_file is None
+                or self.managed_runtime_directory is None
+                or self.managed_runtime_resources_directory is None
+                or self.account_module_settings_directory is None
+                or not self.approved_model_base_urls
+                or self.account_model_profile_files is not None
+            ):
+                raise ValueError("managed-only requires empty accounts, server and full runtime")
+        elif len(self.accounts) < 2 or self.server is not None:
+            raise ValueError(
+                "static multiuser requires at least two accounts and no server override"
+            )
+        first = self.presentation_settings()
         if first.public_origin is None:
             raise ValueError("explicit multiuser origin required")
         origin = httpx.URL(first.public_origin)
@@ -215,6 +269,13 @@ class MultiuserSettings(BaseModel):
         if self.interaction_paths() is None and self.interaction_workers:
             raise ValueError("workers require interaction catalog and roots")
         return self
+
+    def presentation_settings(self) -> Settings:
+        if self.accounts:
+            return self.accounts[0]
+        if not self.managed_accounts_only or self.server is None:
+            raise ValueError("empty accounts require an explicit managed server")
+        return self.server.presentation()
 
     def load_interaction_catalog(
         self, *, paths: InteractionPaths | None = None
@@ -586,7 +647,7 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
 
     # Reuse trusted packaged presentation only. The public routes below cannot
     # reach an account or its Storage, even when account capabilities differ.
-    neutral = settings.accounts[0].model_copy(
+    neutral = settings.presentation_settings().model_copy(
         update={
             "chat_evidence_read": False,
             "source_evidence_read": False,
@@ -633,7 +694,11 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
         assert resource_root is not None and directory_file is not None
         assert packaged is not None and module_root is not None
         registry = DynamicAccounts(
-            runtime_root, resource_root, settings.accounts, tuple(internal_digests)
+            runtime_root,
+            resource_root,
+            settings.accounts,
+            tuple(internal_digests),
+            shared=neutral if settings.managed_accounts_only else None,
         )
         managed = _ManagedWithRuntime(
             directory_file,

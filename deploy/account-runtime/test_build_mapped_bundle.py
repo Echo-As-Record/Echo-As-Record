@@ -591,3 +591,14 @@ raise SystemExit(module.main(sys.argv[2:]))
         assert manifest["input_files"][destination] == expected
         assert manifest["files"][destination]["sha256"] == expected
         assert (out / destination).read_bytes() == (HERE / name).read_bytes()
+
+
+def test_release_hash_also_covers_host_runtime_backend_and_fresh_installer():
+    repo = HERE.parents[1]
+    hashes = builder.source_manifest(repo, builder.source_plan(repo, Path("site")))
+    for name in ("octopus_mapped_runtime.py", "octopus_mapped_backend.py", "managed_runtime.py"):
+        assert hashes["deploy/account-runtime/" + name] == builder.digest(HERE / name)
+    for name in ("prepare.py", "refresh.py"):
+        assert hashes["deploy/clean-install/" + name] == builder.digest(
+            repo / "deploy/clean-install" / name
+        )

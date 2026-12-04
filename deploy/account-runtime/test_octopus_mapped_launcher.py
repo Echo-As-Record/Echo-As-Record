@@ -159,7 +159,7 @@ def test_wrong_maps_fail_closed(bad):
         ("version", True),
         ("version", 2),
         ("trusted_rootfs_immutable", False),
-        ("trusted_network_no_docker", False),
+        ("trusted_network_no_docker", 1),
         ("network_ino", True),
         ("network_dev", -1),
         ("rootfs", "/srv/../root"),
@@ -1530,3 +1530,13 @@ raise SystemExit(launcher._run_pid1(None, None))
 if __name__ == "__main__":
     assert len(sys.argv) == 4 and sys.argv[1] == "--_kernel"
     raise SystemExit(_kernel_fixture_main(sys.argv[2], sys.argv[3]))
+
+
+def test_unverified_network_is_loadable_hold_not_launch_permission(monkeypatch):
+    held = replace(config(), trusted_network_no_docker=False)
+    assert m._decode(json.dumps(asdict(held)).encode()) == held
+    inspected = Mock(side_effect=AssertionError("must fail before namespace access"))
+    monkeypatch.setattr(m, "_namespace", inspected)
+    with pytest.raises(ValueError, match="mapped launcher unavailable"):
+        m._check_network(held)
+    inspected.assert_not_called()

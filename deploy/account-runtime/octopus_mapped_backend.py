@@ -48,6 +48,7 @@ from typing import cast
 import mapped_extraction
 import octopus_mapped_launcher as launcher
 import provision_local as local
+from clean_network_guard import guard as network_guard
 from ear_api.interaction_paths import _directory, require_private_settings_root
 from ear_api.models import load_json_object
 from ear_api.private_settings import PrivateSettingsFile
@@ -555,6 +556,7 @@ class OctopusMappedBackend(local.LocalLaneBackend):
         _require(inventory is self.inventory and layout is self.layout)
         _require(isinstance(directory, ManagedDirectoryClient))
         self._global()
+        network_guard(self.inventory.managed_runtime_resources_directory, register=True)
         return True
 
     def _bound(self, lane: Lane, check: Callable[[], None]) -> None:
@@ -823,6 +825,7 @@ class OctopusMappedBackend(local.LocalLaneBackend):
 
     def __call__(self, lane: Lane, check: Callable[[], None]) -> VerifiedLane:
         self._bound(lane, check)
+        network_guard(lane.root.parent, register=True)
         self._socket_spec(lane, create=True)
         check()
         target = local._broker_target(self.inventory.nats_docker_mode)
@@ -843,6 +846,7 @@ class OctopusMappedBackend(local.LocalLaneBackend):
         write_document(lane.root / _INTENT, _marker(lane, assembly))
         self._socket_spec(lane)
         check()
+        network_guard(lane.root.parent)
         pid = self.services(lane)
         check()
         self.gateway_services(lane)
@@ -853,6 +857,7 @@ class OctopusMappedBackend(local.LocalLaneBackend):
         write_document(lane.root / _READY, _marker(lane, assembly))
         self.layout.verify(lane.plan)
         check()
+        network_guard(lane.root.parent)
         return VerifiedLane(entries["api_user"]["token"])
 
     def _resume_metadata(self, lane: Lane, check: Callable[[], None]):
@@ -923,19 +928,23 @@ class OctopusMappedBackend(local.LocalLaneBackend):
 
     def resume(self, lane: Lane, check: Callable[[], None]) -> VerifiedLane:
         self._bound(lane, check)
+        network_guard(lane.root.parent)
         entries, rule_id = self._resume_metadata(lane, check)
         self.layout.verify(lane.plan)
         self._verify_assembly(lane, entries, rule_id)
         check()
+        network_guard(lane.root.parent)
         pid = self.services(lane)
         check()
         self.gateway_services(lane)  # Persisted ready/start fences force normal.
         self._verify(lane, entries, check, service_pid=pid, register=False)
         check()
+        network_guard(lane.root.parent)
         return VerifiedLane(entries["api_user"]["token"])
 
     def verify_ready(self, lane: Lane, check: Callable[[], None]) -> MappedWork:
         self._bound(lane, check)
+        network_guard(lane.root.parent)
         entries, rule_id = self._resume_metadata(lane, check)
         self.layout.verify(lane.plan)
         self._verify_assembly(lane, entries, rule_id)
@@ -1024,6 +1033,7 @@ def gateway_wrapper(root: Path) -> int:
         lane = Lane(Plan.model_validate(read_document(root / "plan.json")), root)
         _require(root.name == lane.plan.subject)
         _require_control_lane(lane)
+        network_guard(root.parent)
         path = root / _ASSEMBLY
         assembly = launcher.load_assembly(path)
         marker = _marker(lane, assembly)

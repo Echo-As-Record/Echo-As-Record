@@ -192,7 +192,7 @@ def _dto(settings: MultiuserSettings, root: Path, request: PublishRequest) -> by
         {
             "version": 1,
             "account": {
-                "public_origin": settings.accounts[0].public_origin,
+                "public_origin": settings.presentation_settings().public_origin,
                 "storage_url": f"http://127.0.0.1:{request.storage_port}",
                 "recording_intake_owner": request.subject,
                 "recording_intake_root": str(root / "spool"),
@@ -269,7 +269,11 @@ def _publish(
         if token is not None
     )
     registry = dynamic.DynamicAccounts(
-        target.path.parent, resources, settings.accounts, static_bindings + static_gps
+        target.path.parent,
+        resources,
+        settings.accounts,
+        static_bindings + static_gps,
+        shared=settings.presentation_settings() if settings.managed_accounts_only else None,
     )
     data = _dto(settings, root, request)
     binding = registry._decode(request.subject, data, set())

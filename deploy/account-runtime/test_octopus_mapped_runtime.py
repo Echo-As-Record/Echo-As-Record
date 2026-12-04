@@ -454,10 +454,13 @@ def api(production, tmp_path, monkeypatch):
             for b in p.binding.api_binds
         ],
     }
+    inspected["network"] = "none"
+    inspected["ports"] = {}
     info = dict(
         version=1,
         config_sha256=p.binding.api_config_sha256,
         mode="production",
+        managed_accounts_only=False,
         static_accounts=len(p.static),
         static_subjects=sorted(a["subject"] for a in p.static),
         origins=[p.inventory.public_origin],
@@ -568,6 +571,29 @@ def test_api_attests_selective_inspect_metadata_and_fake_host_proc(production, a
     assert api.info["static_accounts"] == 2 and capfd.readouterr() == ("", "")
 
 
+@pytest.mark.parametrize("groups", ["", "110000", "110000 110000"])
+def test_api_primary_group_is_strictly_equivalent(api, groups):
+    path = api.proc / "4242/status"
+    path.write_text(path.read_text().replace("Groups: ", "Groups: " + groups))
+    assert api.view() is None
+
+
+@pytest.mark.parametrize("groups", ["1000", "10001", "110001", "110000 1000", "110000 110001"])
+def test_api_foreignGroup_rejected(api, groups, capfd):
+    path = api.proc / "4242/status"
+    path.write_text(path.read_text().replace("Groups: ", "Groups: " + groups))
+    with pytest.raises(ValueError, match=ERROR):
+        api.view()
+    assert not any(a[0] == "exec" for a in api.calls)
+    assert capfd.readouterr() == ("", "")
+
+
+def test_api_explicit_group_add_still_rejected(api):
+    api.inspect["groups"] = ["10001"]
+    with pytest.raises(ValueError, match=ERROR):
+        api.view()
+
+
 @pytest.mark.parametrize(
     "case",
     [
@@ -591,8 +617,13 @@ def test_api_attests_selective_inspect_metadata_and_fake_host_proc(production, a
         "oversized",
     ],
 )
-def test_api_rejects_drift_without_secret_output(production, api, capfd, case):
+@pytest.mark.parametrize("installation_mode", ["existing", "fresh"])
+def test_api_rejects_drift_without_secret_output(production, api, capfd, case, installation_mode):
     p = production
+    if installation_mode == "fresh":
+        p.binding = p.binding.model_copy(update={"installation_mode": "fresh"})
+        api.info.update(static_accounts=0, static_subjects=[], managed_accounts_only=True)
+        api.view = m.ApiView(p.inventory, p.binding, p.path)
     if case in {"uid-map", "gid-map"}:
         (api.proc / "4242" / case.replace("-", "_")).write_text("0 1000 65536\n")
     elif case in {"saved-uid", "host-cap", "host-group"}:
@@ -652,16 +683,30 @@ def test_api_rejects_drift_without_secret_output(production, api, capfd, case):
     [
         "safe",
         "daemon-access",
+        "primary-group",
+        "foreignGroup",
+        "primary-plus-foreignGroup",
+        "hostGroup",
         "atomic-config-race",
         "config-after-start",
         "config-stat-race",
     ],
 )
+@pytest.mark.parametrize("installation_mode", ["existing", "fresh"])
 def test_actual_metadata_probe_binds_snapshot_and_enforces_daemon_inaccessibility(
-    production, monkeypatch, capsys, case
+    production, monkeypatch, capsys, case, installation_mode
 ):
     daemon_access = case == "daemon-access"
     p = production
+    fresh = installation_mode == "fresh"
+    if fresh:
+        p.config_path.write_text(json.dumps({"mode": "production", "accounts": []}))
+        p.binding = p.binding.model_copy(
+            update={
+                "installation_mode": "fresh",
+                "api_config_sha256": hashlib.sha256(p.config_path.read_bytes()).hexdigest(),
+            }
+        )
     b = p.binding
     fields = {
         "NoNewPrivs": "1",
@@ -672,6 +717,8 @@ def test_actual_metadata_probe_binds_snapshot_and_enforces_daemon_inaccessibilit
     }
     settings = SimpleNamespace(
         mode="production",
+        managed_accounts_only=fresh,
+        presentation_settings=lambda: SimpleNamespace(public_origin=p.inventory.public_origin),
         accounts=[SimpleNamespace(**a) for a in p.static],
         approved_model_base_urls=p.inventory.approved_model_base_urls,
         account_directory_file="/ear-c32/directory/accounts.json",
@@ -755,7 +802,12 @@ def test_actual_metadata_probe_binds_snapshot_and_enforces_daemon_inaccessibilit
             | {
                 "getresuid": lambda: (10001,) * 3,
                 "getresgid": lambda: (10001,) * 3,
-                "getgroups": lambda: [],
+                "getgroups": lambda: {
+                    "primary-group": [10001],
+                    "foreignGroup": [10002],
+                    "primary-plus-foreignGroup": [10001, 10002],
+                    "hostGroup": [1000],
+                }.get(case, []),
                 "access": access,
                 "stat": lambda path, **kw: SimpleNamespace(
                     st_dev=next(x.device for x in b.api_binds if x.target == path),
@@ -793,7 +845,13 @@ def test_actual_metadata_probe_binds_snapshot_and_enforces_daemon_inaccessibilit
         patch.setitem(
             sys.modules, "ear_api.private_settings", SimpleNamespace(PrivateSettingsFile=store)
         )
-        rejected = daemon_access or case in {"config-after-start", "config-stat-race"}
+        rejected = daemon_access or case in {
+            "config-after-start",
+            "config-stat-race",
+            "foreignGroup",
+            "primary-plus-foreignGroup",
+            "hostGroup",
+        }
         if rejected:
             with pytest.raises(AssertionError):
                 exec(compile(m._API_PROBE, "<synthetic-api-probe>", "exec"), {})
@@ -805,7 +863,10 @@ def test_actual_metadata_probe_binds_snapshot_and_enforces_daemon_inaccessibilit
         assert captured.out == ""
     else:
         info = json.loads(captured.out)
-        assert info["static_accounts"] == 2 and info["config_sha256"] == b.api_config_sha256
+        assert info["static_accounts"] == (0 if fresh else 2)
+        assert info["managed_accounts_only"] is fresh
+        assert info["origins"] == [p.inventory.public_origin]
+        assert info["config_sha256"] == b.api_config_sha256
         assert "accounts" not in info and "credentials" not in info
         assert len(accesses) == 3
         # Metadata must be derived from the very bytes whose hash is returned.
@@ -1543,3 +1604,236 @@ def test_retained_probe_must_belong_to_existing_live_api_catalog(production, api
             launches = (*launches, replace(retained, subject="static-beta"))
         p.path.write_text(json.dumps(asdict(replace(p.assembly, launches=launches))))
         m.ApiView(p.inventory, p.binding, p.path)
+
+
+@pytest.fixture
+def fresh(production, api):
+    p = production
+    p.binding = p.binding.model_copy(update={"installation_mode": "fresh"})
+    api.info.update(static_accounts=0, static_subjects=[], managed_accounts_only=True)
+    api.view = m.ApiView(p.inventory, p.binding, p.path)
+    return p, api
+
+
+def test_explicit_fresh_attests_zero_static_and_builds_without_existing(fresh):
+    p, api = fresh
+    api.view()
+    assert api.view.static_subjects == api.view.existing_subjects == frozenset()
+    mapped = m.assemble(p.inventory, p.path, p.binding)
+    mapped.check_launches(p.inventory)
+    assert mapped.existing is None and mapped.reserved_subjects() == frozenset()
+    assert len(p.assembly.launches) == 6
+    api.info["static_accounts"] = 2
+    api.info["static_subjects"] = ["static-alpha", "static-beta"]
+    with pytest.raises(ValueError):
+        mapped.check_launches(p.inventory)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"static_accounts": 1},
+        {"static_accounts": 2},
+        {"static_accounts": False},
+        {"static_subjects": ["unexpected"]},
+        {"static_subjects": None},
+        {"managed_accounts_only": False},
+        {"managed_accounts_only": 1},
+        {"origins": []},
+        {"origins": ["http://127.0.0.1:18286"]},
+        {"mode": "preview"},
+        {"directory": "None"},
+        {"registry": "None"},
+        {"resources": "None"},
+        {"policy": "None"},
+        {"storage_socket": "None"},
+    ],
+)
+def test_fresh_does_not_accept_static_or_unbound_server_metadata(fresh, change):
+    _, api = fresh
+    api.info.update(change)
+    with pytest.raises(ValueError, match=ERROR):
+        api.view()
+
+
+def test_default_existing_rejects_zero_static_opt_in(api):
+    api.info.update(static_accounts=0, static_subjects=[], managed_accounts_only=True)
+    with pytest.raises(ValueError, match=ERROR):
+        api.view()
+
+
+def test_fresh_refuses_existing_selectors(production):
+    p = production
+    extra = existing_selectors(p)
+    p.path.write_text(
+        json.dumps(asdict(replace(p.assembly, launches=(*p.assembly.launches, *extra))))
+    )
+    binding = p.binding.model_copy(update={"installation_mode": "fresh"})
+    with pytest.raises(ValueError, match=ERROR):
+        m.ApiView(p.inventory, binding, p.path)
+
+
+@pytest.mark.parametrize("reply", [{"status": "unknown"}, {"status": "claimed"}, {}])
+def test_fresh_still_requires_unclaimed_resource_proof(fresh, monkeypatch, reply):
+    p, api = fresh
+    mapped = m.assemble(p.inventory, p.path, p.binding)
+    exchange = Mock(return_value=reply)
+    monkeypatch.setattr(m, "_helper_exchange", exchange)
+    with pytest.raises(runtime.UnknownOutcome, match="not proven absent"):
+        mapped.layout.require_unclaimed("new-user")
+    exchange.assert_called_once()
+    assert api.calls  # Never bypass the live API proof to check resources.
+
+
+@pytest.mark.parametrize("mode", ["fresh", "existing"])
+def test_cli_installation_mode_must_match_binding(production, monkeypatch, capfd, mode):
+    p = production
+    monkeypatch.setattr(m.os, "umask", Mock())
+    monkeypatch.setattr(m.launch, "_protected_bytes", lambda _: b"{}")
+    config = m.HostConfig(enabled=True, inventory=p.inventory)
+    binding = p.binding.model_copy(
+        update={"installation_mode": "existing" if mode == "fresh" else "fresh"}
+    )
+    monkeypatch.setattr(
+        m,
+        "read_document",
+        lambda path: config.model_dump() if path.name == "host.json" else binding.model_dump(),
+    )
+    assemble = Mock(side_effect=AssertionError("mismatched mode assembled"))
+    monkeypatch.setattr(m, "assemble", assemble)
+    assert (
+        m.main(
+            [
+                "--config",
+                str(p.path.parent / "host.json"),
+                "--assembly",
+                str(p.path),
+                "--binding",
+                str(p.path.parent / "binding.json"),
+                "--slot-directory",
+                str(p.path.parent / "slot"),
+                "--mapped",
+                "--once",
+                "--installation-mode",
+                mode,
+            ]
+        )
+        == 1
+    )
+    assemble.assert_not_called()
+    assert json.loads(capfd.readouterr().out)["status"] == "unavailable"
+
+
+@pytest.mark.parametrize("mode", ["existing", "fresh"])
+def test_cli_explicit_mode_reaches_assembly_without_live_operations(
+    production, monkeypatch, capfd, mode
+):
+    p = production
+    monkeypatch.setattr(m.os, "umask", Mock())
+    monkeypatch.setattr(m.launch, "_protected_bytes", lambda _: b"{}")
+    config = m.HostConfig(enabled=True, inventory=p.inventory)
+    binding = p.binding.model_copy(update={"installation_mode": mode})
+    monkeypatch.setattr(
+        m,
+        "read_document",
+        lambda path: config.model_dump() if path.name == "host.json" else binding.model_dump(),
+    )
+    assembled = object()
+    assemble = Mock(return_value=assembled)
+    run = Mock(return_value=m.Report("done"))
+    host = Mock(return_value=SimpleNamespace(run=run))
+    monkeypatch.setattr(m, "assemble", assemble)
+    monkeypatch.setattr(m, "OctopusRuntime", host)
+    assert (
+        m.main(
+            [
+                "--config",
+                str(p.path.parent / "host.json"),
+                "--assembly",
+                str(p.path),
+                "--binding",
+                str(p.path.parent / "binding.json"),
+                "--slot-directory",
+                str(p.path.parent / "slot"),
+                "--mapped",
+                "--once",
+                "--installation-mode",
+                mode,
+            ]
+        )
+        == 0
+    )
+    assert assemble.call_args.args[2].installation_mode == mode
+    assert host.call_args.kwargs["mapped"] is assembled
+    assert run.call_args.kwargs["serve"] is False
+    assert capfd.readouterr() == ("", "")
+
+
+def test_fresh_refuses_retained_selectors(production):
+    p = production
+    authority = tuple(
+        b for b in existing_selectors(p)[0].binds if isinstance(b, m.launch.DirectoryBind)
+    )
+    retained = m.launch.retained_probe_spec(
+        "static-alpha",
+        "recording",
+        pins={b.target: b.pin for b in role_binds()},
+        authority=authority,
+    )
+    p.path.write_text(
+        json.dumps(asdict(replace(p.assembly, launches=(*p.assembly.launches, retained))))
+    )
+    binding = p.binding.model_copy(update={"installation_mode": "fresh"})
+    with pytest.raises(ValueError):
+        m.ApiView(p.inventory, binding, p.path)
+
+
+@pytest.mark.parametrize(
+    "provisioning, expected",
+    [({C: "ready"}, "done"), ({C: "unknown"}, "degraded"), ({C: "retry"}, "degraded")],
+)
+def test_provision_only_never_selects_work_or_touches_gpu(
+    wiring, smoke, monkeypatch, provisioning, expected
+):
+    cfg, mapped, slot_path, _events = wiring
+    host = m.OctopusRuntime(cfg, slot_path, mapped=mapped, smoke=smoke.lock, provision_only=True)
+    reconcile = Mock(return_value=(provisioning, provisioning))
+    monkeypatch.setattr(host, "_reconcile", reconcile)
+    forbidden = Mock(side_effect=AssertionError("work admission forbidden"))
+    monkeypatch.setattr(host, "_mapped_recording", forbidden)
+    monkeypatch.setattr(host, "_dispatch", forbidden)
+    monkeypatch.setattr(smoke.lock, "acquire", forbidden)
+    mapped.backend.verify_ready.side_effect = forbidden
+    reports = []
+    result = host.run(serve=False, stop=Event(), report=reports.append)
+    assert result.status == expected and result.provisioning == provisioning
+    assert result.prerequisites == {} and result.extraction == {}
+    assert reconcile.call_count == 1 and not forbidden.called
+    assert smoke.lock.fd is None and not smoke.lock.unknown
+    assert FairSlot(slot_path, ()).pending() is None
+
+
+@pytest.mark.parametrize(
+    "network, ports, accepted",
+    [
+        ("none", {}, True),
+        ("host", {}, False),
+        ("bridge", {}, False),
+        ("none", {"80/tcp": [{}]}, False),
+    ],
+)
+def test_no_network_api_preflight_never_admits_helpers(production, api, network, ports, accepted):
+    p = production
+    held = replace(p.assembly, trusted_network_no_docker=False)
+    p.path.write_text(json.dumps(asdict(held)))
+    api.view = m.ApiView(p.inventory, p.binding, p.path)
+    api.inspect.update(network=network, ports=ports)
+    if accepted:
+        assert api.view.preflight_no_network() is None
+    else:
+        with pytest.raises(ValueError, match=ERROR):
+            api.view.preflight_no_network()
+    api.calls.clear()
+    with pytest.raises(ValueError, match=ERROR):
+        api.view()
+    assert api.calls == []

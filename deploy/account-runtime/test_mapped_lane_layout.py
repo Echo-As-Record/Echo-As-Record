@@ -35,6 +35,7 @@ from modules.core.api.tests.test_dynamic_accounts import (
 from modules.core.api.tests.test_dynamic_accounts import env as env
 from modules.core.api.tests.test_dynamic_accounts import terminals as terminals
 from modules.core.api.tests.test_managed_accounts_http import MODEL, fail, write_headers
+from modules.core.api.tests.test_managed_only_multiuser import fresh_env as fresh_env
 from modules.core.api.tests.test_multiuser import ORIGIN, auth
 
 HERE = Path(__file__).resolve().parent
@@ -393,3 +394,52 @@ def test_cli_fixed_protected_config_and_bounded_frames(env, tmp_path, monkeypatc
     for fields in ({"version": True}, {"subject": "../alpha"}, {"command": "sh"}):
         with pytest.raises(ValidationError):
             layout.LaneRequest.model_validate(req.model_dump() | fields)
+
+
+def test_fresh_zero_static_real_layout_publication_and_asgi(fresh_env, terminals):
+    env = fresh_env
+    config = settings(env)
+    assert not config.accounts
+    token = env.enroll(C)
+    req = request()
+    with TestClient(env.app(), base_url=ORIGIN) as web:
+        assert layout.run(config, "prepare", req) == "prepared"
+        assert layout.run(config, "verify", req) == "verified"
+        assert layout.run(config, "publish", publication(req)) == "ready"
+        assert layout.run(config, "publish", publication(req)) == "ready"
+        assert web.get(ACCOUNT_RUNTIME, headers=auth(token)).json() == {"state": "ready"}
+        assert web.get(MODEL, headers=auth(token)).json()["configured"] is False
+        assert not web.get(
+            "/v1/settings/module-controls/recording_upload", headers=auth(token)
+        ).json()["enabled"]
+        dto = json.loads(env.target(C).read_bytes())
+        assert dto["account"]["public_origin"] == ORIGIN
+        assert not Path(dto["model_profile_file"]).exists()
+        assert not config.accounts
+
+
+@pytest.mark.parametrize("fault", ["unknown-root", "unknown-registry", "api-endpoint"])
+def test_fresh_layout_preserves_unknown_resource_and_collision_checks(fresh_env, fault):
+    env = fresh_env
+    env.enroll(C)
+    config, req = settings(env), request()
+    if fault == "unknown-root":
+        (env.resources / C).mkdir(mode=0o700)
+        marker = env.resources / C / "unclaimed.txt"
+        marker.write_text("synthetic unknown data")
+        with pytest.raises(GatewayError, match="mapped_layout_unavailable"):
+            layout.run(config, "prepare", req)
+        assert marker.read_text() == "synthetic unknown data"
+    else:
+        assert layout.run(config, "prepare", req) == "prepared"
+        if fault == "unknown-registry":
+            marker = env.registry / "unknown.json"
+            marker.write_text("{}")
+            marker.chmod(0o600)
+        port = int(ORIGIN.rsplit(":", 1)[1]) if fault == "api-endpoint" else 18292
+        with pytest.raises(layout.LayoutError):
+            layout.run(config, "publish", publication(req, storage_port=port))
+        if fault == "unknown-registry":
+            assert (env.registry / "unknown.json").read_text() == "{}"
+    assert not env.target(C).exists()
+    assert env.directory.runtime_status(C) == ("active", "pending")

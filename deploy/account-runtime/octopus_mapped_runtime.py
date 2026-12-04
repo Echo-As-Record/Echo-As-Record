@@ -7,7 +7,10 @@ no discovery, fallback daemon, trial, remote mode, migration or slot init.
 The release supplies the reviewed immutable rootfs, split-UID offline shims,
 canonical /ear-c32 API view and OS Docker-TCP/egress exclusions. This module
 checks the actual running API, not a copied account store or a UID-only claim.
-The two static households must remain in the protected production config.
+Default existing mode requires exactly two static households. Explicit fresh mode
+requires zero static data accounts and a managed-only API/server configuration;
+AccountDirectory bootstraps the administrator. No existing/retained selectors in fresh.
+Pass --installation-mode fresh AND binding installation_mode="fresh" to opt in.
 
 The EXISTING fresh/.offline-gpu-smoke.lock covers recording selection through
 admission/execution/reply. Unknown retains that flock AND durable FairSlot.
@@ -33,17 +36,19 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from threading import Event
+from typing import Literal
 
 import octopus_existing_runtime as existing_runtime
 import octopus_mapped_launcher as launch
 import provision_local as local
+from clean_network_guard import guard as network_guard
 from ear_api.interaction_paths import _directory
 from fair_slot import FairSlot, Readiness
 from managed_directory_client import ManagedDirectoryClient
 from managed_runtime import MappedRuntime, Report, Runtime, _emit
 from mapped_layout_client import MappedLayoutClient
 from octopus_mapped_backend import OctopusMappedBackend, _helper_exchange
-from provision_accounts import HostConfig, HostInventory, read_document
+from provision_accounts import HostConfig, HostInventory, _mapped_fingerprint, read_document
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from recording_slot import Result
 
@@ -108,6 +113,7 @@ class ApiBind(_Strict):
 
 
 class BindingConfig(_Strict):
+    installation_mode: Literal["existing", "fresh"] = "existing"
     version: int = Field(ge=1, le=1, strict=True)
     api_container_id: str = Field(pattern=r"\A[a-f0-9]{64}\z")
     api_image_id: str = Field(pattern=r"\Asha256:[a-f0-9]{64}\z")
@@ -154,7 +160,10 @@ assert all(getattr(before,k)==getattr(after,k) for k in keys)
 assert raw is not None
 settings=MultiuserSettings.model_validate(load_json_object(raw, authority=False))
 s=dict(x.split(":",1) for x in Path("/proc/self/status").read_text().splitlines() if ":" in x)
-assert os.getresuid()==(10001,)*3 and os.getresgid()==(10001,)*3 and not os.getgroups()
+# Docker may repeat the primary gid. This adds no group access; reject every
+# foreign gid. Only the Docker API view permits this; mapped helpers still clear groups.
+assert os.getresuid()==(10001,)*3 and os.getresgid()==(10001,)*3
+assert set(os.getgroups()) <= {10001}
 assert s["NoNewPrivs"].strip()=="1"
 assert all(int(s[k],16)==0 for k in ("CapEff","CapPrm","CapBnd","CapAmb","CapInh"))
 sockets=("/var/run/docker.sock","/run/docker.sock","/run/user/1000/docker.sock")
@@ -168,9 +177,11 @@ for p in paths:
     pins[p]=[i.st_dev,i.st_ino,i.st_uid,i.st_gid,i.st_mode]
 print(json.dumps({"version":1,"config_sha256":hashlib.sha256(raw).hexdigest(),
  "mode":settings.mode,"static_accounts":len(settings.accounts),
+ "managed_accounts_only":settings.managed_accounts_only,
  "static_subjects":sorted(
      b.subject for a in settings.accounts for b in a.bindings if b.role=="user"),
- "origins":sorted(set(a.public_origin for a in settings.accounts)),
+ "origins":([settings.presentation_settings().public_origin] if settings.managed_accounts_only
+            else sorted(set(a.public_origin for a in settings.accounts))),
  "bases":list(settings.approved_model_base_urls),
  "directory":str(settings.account_directory_file),
  "registry":str(settings.managed_runtime_directory),
@@ -191,7 +202,9 @@ _INSPECT = """{{json .Id}}
 {{json .HostConfig.SecurityOpt}}
 {{json .HostConfig.GroupAdd}}
 {{json .HostConfig.Privileged}}
-{{json .Mounts}}"""
+{{json .Mounts}}
+{{json .HostConfig.NetworkMode}}
+{{json .HostConfig.PortBindings}}"""
 
 
 @dataclass
@@ -266,6 +279,8 @@ class ApiView:
         # read-only worker, not backend provisioning or arbitrary JSON commands.
         extra = [s for s in assembly.launches if s.extra_argv[:1] == ("existing",)]
         self.existing_subjects = frozenset(s.subject for s in extra if s.subject is not None)
+        if self.binding.installation_mode == "fresh":
+            _require(not extra)
         if extra:
             _require(len(self.existing_subjects) == 2 and len(extra) == 7)
             catalog = assembly.select("service_verify", extra_argv=("existing", "catalog"))
@@ -296,6 +311,8 @@ class ApiView:
                 )
                 _require(spec.binds == catalog.binds)
         retained = [s for s in assembly.launches if s.operation == "retained_probe"]
+        if self.binding.installation_mode == "fresh":
+            _require(not retained)
         _require(len({s.extra_argv for s in retained}) == len(retained))
         for spec in retained:
             _require(spec.subject in self.existing_subjects)
@@ -345,6 +362,8 @@ class ApiView:
             "groups",
             "privileged",
             "mounts",
+            "network",
+            "ports",
         )
         _require(len(rows) == len(names))
         result = dict(zip(names, rows, strict=True))
@@ -366,7 +385,10 @@ class ApiView:
         )
         _require(tuple(map(int, fields["Uid"].split())) == (110000,) * 4)
         _require(tuple(map(int, fields["Gid"].split())) == (110000,) * 4)
-        _require(not fields["Groups"].split() and fields["NoNewPrivs"].strip() == "1")
+        # Exact effective group-set equivalence: empty or primary only. Never
+        # accept host 1000, another mapped gid, or Docker GroupAdd privileges.
+        _require(set(map(int, fields["Groups"].split())) <= {110000})
+        _require(fields["NoNewPrivs"].strip() == "1")
         _require(
             all(int(fields[k], 16) == 0 for k in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"))
         )
@@ -390,13 +412,27 @@ class ApiView:
             )
 
     def __call__(self) -> None:
+        self._verify()
+
+    def preflight_no_network(self) -> None:
+        """API-only proof under Docker network=none; NOT helper admission.
+
+        A held assembly can be inspected without claiming host egress enforcement.
+        Runtime/backends keep calling __call__, which still requires that policy.
+        """
+        self._verify(api_only=True)
+
+    def _verify(self, *, api_only: bool = False) -> None:
         try:
             _require(sys.platform == "linux" and os.geteuid() == os.getegid() == 1000)
             _require(launch.load_assembly(self.assembly_path) == self._initial_assembly)
-            launch._check_network(self._initial_assembly)
+            if not api_only:
+                launch._check_network(self._initial_assembly)
             with launch._open_chain(self._initial_assembly.rootfs, protected=True) as fd:
                 self._initial_assembly.rootfs_pin.check(os.fstat(fd))
             before = self._inspect()
+            if api_only:
+                _require(before["network"] == "none" and not before["ports"])
             b = self.binding
             _require(before["id"] == b.api_container_id and before["image"] == b.api_image_id)
             _require(before["path"] == b.api_executable and tuple(before["args"]) == b.api_argv)
@@ -431,6 +467,7 @@ class ApiView:
                     "config_sha256",
                     "mode",
                     "static_accounts",
+                    "managed_accounts_only",
                     "static_subjects",
                     "origins",
                     "bases",
@@ -443,16 +480,20 @@ class ApiView:
                 }
             )
             _require(info["version"] == 1 and info["config_sha256"] == b.api_config_sha256)
-            _require(info["mode"] == "production" and info["static_accounts"] == 2)
+            fresh = b.installation_mode == "fresh"
+            count = 0 if fresh else 2
+            _require(info["mode"] == "production")
+            _require(type(info["static_accounts"]) is int and info["static_accounts"] == count)
+            _require(info["managed_accounts_only"] is fresh)
             subjects = info["static_subjects"]
-            _require(type(subjects) is list and len(subjects) == 2)
+            _require(type(subjects) is list and len(subjects) == count)
             _require(
                 all(
                     type(s) is str and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", s)
                     for s in subjects
                 )
             )
-            _require(len(set(subjects)) == 2)
+            _require(len(set(subjects)) == count)
             _require(info["origins"] == [self.inventory.public_origin])
             _require(info["bases"] == list(self.inventory.approved_model_base_urls))
             for name, target in _TARGETS.items():
@@ -542,9 +583,43 @@ class SmokeLock:
 
 
 class OctopusRuntime(Runtime):
-    def __init__(self, *args, smoke: SmokeLock, **kwargs):
+    def __init__(self, *args, smoke: SmokeLock, provision_only: bool = False, **kwargs):
         super().__init__(*args, **kwargs)
         self.smoke = smoke
+        self.provision_only = provision_only
+
+    def _mapped_pass(self, inventory, mapped, fingerprint, stop):
+        if not self.provision_only:
+            return super()._mapped_pass(inventory, mapped, fingerprint, stop)
+
+        def check_view():
+            mapped.check_launches(inventory)
+            _require(_mapped_fingerprint(inventory, mapped.layout.resource_root) == fingerprint)
+
+        # Explicit fresh maintenance mode, not a readiness shortcut: use the
+        # unchanged backend/read-back/publication path, but never select workers.
+        # Runtime.run still holds the owner lock and checks durable slot state.
+        _require(mapped.existing is None and not mapped.reserved_subjects())
+        check_view()
+        _, provisioning = self._reconcile(
+            inventory,
+            mapped.directory,
+            mapped.backend,
+            stop,
+            layout=mapped.layout,
+            check_view=check_view,
+        )
+        check_view()
+        status = (
+            "stopped"
+            if stop.is_set()
+            else (
+                "degraded"
+                if any(v in {"retry", "unknown"} for v in provisioning.values())
+                else "done"
+            )
+        )
+        return Report(status, provisioning)
 
     def _mapped_recording(self, active, work, eligible, check_view, stop, **kwargs):
         if self.smoke.unknown:
@@ -629,6 +704,7 @@ def assemble(
         _require(argv == fixed)
         _require(directory._argv == launch.build_argv(assembly_path, "directory"))
         view()
+        network_guard(inv.managed_runtime_resources_directory, register=True)
         return True
 
     def unclaimed(subject):
@@ -659,7 +735,11 @@ def assemble(
         layout,
         backend,
         existing=existing,
-        static_subjects=lambda: view.static_subjects,
+        # Fresh has no reserved static lanes. Every check_view still attests zero
+        # accounts; generic existing-mode cardinality and unknown checks stay intact.
+        static_subjects=(lambda: view.static_subjects)
+        if binding.installation_mode == "existing"
+        else None,
     )
 
 
@@ -668,6 +748,12 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("config", "assembly", "binding", "slot-directory"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--mapped", action="store_true", required=True)
+    parser.add_argument("--installation-mode", choices=("existing", "fresh"), default="existing")
+    parser.add_argument(
+        "--provision-only",
+        action="store_true",
+        help="fresh reconcile only; never dispatch recording/extraction/materials",
+    )
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--once", action="store_true")
     action.add_argument("--serve", action="store_true")
@@ -690,12 +776,20 @@ def main(argv: list[str] | None = None) -> int:
         _require(config.inventory is not None)
         assert config.inventory is not None
         binding = BindingConfig.model_validate(read_document(args.binding))
+        _require(binding.installation_mode == args.installation_mode)
+        _require(not args.provision_only or binding.installation_mode == "fresh")
         mapped = assemble(config.inventory, args.assembly, binding)
         smoke = SmokeLock(binding)
         for name in tuple(os.environ):
             if name.startswith("PG"):
                 del os.environ[name]
-        result = OctopusRuntime(config, args.slot_directory, mapped=mapped, smoke=smoke).run(
+        result = OctopusRuntime(
+            config,
+            args.slot_directory,
+            mapped=mapped,
+            smoke=smoke,
+            provision_only=args.provision_only,
+        ).run(
             serve=args.serve,
             stop=stop,
             report=_emit,

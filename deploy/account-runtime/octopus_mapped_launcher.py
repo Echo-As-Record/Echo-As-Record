@@ -429,7 +429,10 @@ class AssemblyConfig:
         _require(
             all(getattr(self.rootfs_pin, n) is not None for n in ("mtime_ns", "ctime_ns", "size"))
         )
-        _require(self.trusted_rootfs_immutable is True and self.trusted_network_no_docker is True)
+        _require(self.trusted_rootfs_immutable is True)
+        # False is a prepared HOLD, never a launch permission. Admission below
+        # rejects it before any helper subprocess or namespace setup.
+        _require(type(self.trusted_network_no_docker) is bool)
         _require(type(self.network_dev) is int and self.network_dev >= 0)
         _require(type(self.network_ino) is int and self.network_ino > 0)
         _require(
@@ -665,6 +668,7 @@ def _check_maps() -> None:
 
 
 def _check_network(config: AssemblyConfig) -> None:
+    _require(config.trusted_network_no_docker is True)
     _require(_namespace("net") == (config.network_dev, config.network_ino))
     # Read only kernel socket metadata. No socket is opened and no address is contacted.
     for name in ("tcp", "tcp6"):
