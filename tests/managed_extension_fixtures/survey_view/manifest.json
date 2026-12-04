@@ -1,0 +1,19 @@
+{
+  "api_version": 1,
+  "metadata": {
+    "id": "survey_view",
+    "category": "application",
+    "name": "survey view",
+    "description": "Synthetic survey fixture"
+  },
+  "requires": [
+    "survey_decoder"
+  ],
+  "frontend": {
+    "label": "Survey",
+    "view_id": "survey-view",
+    "assets": [
+      "survey.js"
+    ]
+  }
+}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from dataclasses import asdict
@@ -173,6 +174,83 @@ else:
         if case == "lost":
             assert persisted.recording == "slot_held"
         assert events.count("services") == events.count("prepare") == events.count("publish") == 1
+
+
+def test_verified_lane_reaches_external_module_fence_without_touching_other_subject(wiring):
+    """Selector/wiring proof only: mapped backend verification is a fixture."""
+    cfg, mapped, slot, _ = wiring
+    mod = runtime.managed_module_tick
+    ext = mod.Extensions.model_validate(
+        {
+            "bindings": [
+                {
+                    "subject": s,
+                    "module_id": "maptrail_fixture",
+                    "socket_path": f"/run/{s}/maptrail.sock",
+                    "worker_uid": 15000 + i,
+                    "permit_token": t * 43,
+                }
+                for i, (s, t) in enumerate(((C, "a"), ("absent", "b")))
+            ]
+        }
+    )
+    cfg = cfg.model_copy(update={"module_extensions": ext})
+    mod.init_ledger(slot.parent)
+    mod._reserve(slot.parent, C + ":maptrail_fixture", "b" * 32)
+    mapped.backend.verify_ready.return_value = runtime.MappedWork(
+        (sys.executable, "-I", "-c", "raise AssertionError('disabled recording ran')"),
+        lambda: Readiness.DISABLED,
+        lambda *_: False,
+    )
+    host = runtime.Runtime(cfg, slot, mapped=mapped)
+    if os.geteuid() == 0:
+        with pytest.raises(ValueError, match="dedicated UIDs"):
+            host.run(serve=False, stop=Event(), report=lambda _: None)
+        return
+    result = host.run(serve=False, stop=Event(), report=lambda _: None)
+    assert result.prerequisites[C] == "verified"
+    assert result.modules == {C: {"maptrail_fixture": {"tick": "unknown"}}}
+
+
+def test_resident_extension_rotation_ignores_denial_and_removed_accounts(wiring):
+    cfg, mapped, slot, _ = wiring
+    mod = runtime.managed_module_tick
+    bindings = tuple(
+        mod.Binding.model_validate(
+            {
+                "subject": s,
+                "module_id": "gps_fixture",
+                "socket_path": f"/run/{s}/tick",
+                "worker_uid": 16000 + i,
+                "permit_token": t * 43,
+            }
+        )
+        for i, (s, t) in enumerate((("alpha", "a"), ("beta", "b"), ("cedar", "c")))
+    )
+    cfg = cfg.model_copy(update={"module_extensions": mod.Extensions(bindings=bindings)})
+    host = runtime.Runtime(cfg, slot, mapped=mapped)
+    work = {
+        b.subject: runtime.MappedWork(
+            (sys.executable,), lambda: Readiness.DISABLED, lambda *_: False
+        )
+        for b in bindings
+    }
+    mod.init_ledger(slot.parent)
+    assert host._extension_bindings(work) == bindings  # standalone --once scans all
+    host._rotate_modules = True
+    (a,) = host._extension_bindings(work)
+    assert (
+        a.subject == "alpha"
+        and mod.dispatch(slot.parent, a, "http://127.0.0.1:1", lambda: False) == "not_admitted"
+    )
+    (b,) = host._extension_bindings(work)
+    assert (
+        b.subject == "beta"
+        and mod.dispatch(slot.parent, b, "http://127.0.0.1:1", lambda: True) == "unavailable"
+    )
+    assert host._extension_bindings(work) == (bindings[2],)
+    work.pop("alpha")
+    assert host._extension_bindings(work) == (bindings[1],)
 
 
 def test_opt_in_without_verified_launches_is_closed(wiring):

@@ -14,6 +14,16 @@ based-on: 已采纳 MVP 工作分解、README 提交前规范与服务端重构 
 
 [CI](../.github/workflows/ci.yml) 另跑 Node Web 与导出器测试，并在临时容器中打开集成门控。门控为 `EAR_RUN_POSTGRES_TESTS`、`EAR_RUN_NATS_TESTS`、`EAR_RUN_BACKUP_TESTS`、`EAR_RUN_API_GATEWAY_DEPLOY_TESTS`。镜像标签和命令以 CI 为准；本机没打开开关，或仅通过合成测试时如实说明。测试夹具用专用临时数据库和总线。首次隔离环境看[部署指南](../modules/core/storage/ai-docs/deployment.md)。
 
+## 正式多用户陌生扩展包
+
+[独立安装验收](../tests/test_managed_extension_flow.py)使用三个合成模块包（[采集](../tests/managed_extension_fixtures/survey_capture/manifest.json)、[预处理](../tests/managed_extension_fixtures/survey_decoder/manifest.json)、[应用](../tests/managed_extension_fixtures/survey_view/manifest.json)）。不要用预览目录或手工 worker tick 代替：在隔离的 Linux 开发机用下列开关跑实际浏览器、PostgreSQL 和原 mapped 调度器的单次循环。需要 Docker、可用的 Chromium 和已配置的非特权用户命名空间及 subordinate UID，不使用生产账号或外部推理服务。
+
+```sh
+TMPDIR=/var/tmp EAR_RUN_POSTGRES_TESTS=1 EAR_RUN_MANAGED_EXTENSION_TESTS=1 EAR_WORKSPACE_BROWSER=1 uv run pytest -q tests/test_managed_extension_flow.py
+```
+
+验证新材料提交、按户参数、调度票据、独立进程、真实持久结果、各户浏览器读回、逐类卸载及重装不重放；存储的普通身份不为应用扩权。使用保留账号及测试的生命周期/空闲录音提取接线，不是生产 VM 挂载、自启动或推理质量测试。宿主证据边界和附加 Linux 权限用例见[扩展部署指南](../deploy/account-runtime/managed-module-extensions.md)，未知领取不应通过清锁恢复。
+
 ## 四个证据维度
 
 | 维度 | 分开记录 | 验证重点 |

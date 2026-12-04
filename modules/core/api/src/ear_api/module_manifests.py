@@ -187,6 +187,9 @@ class ControlField(SettingSpec):
 class ModuleManifest(_ManifestModel):
     api_version: Annotated[int, Field(strict=True, ge=1, le=1)] | None = None
     metadata: ModuleMetadata
+    requires: tuple[Annotated[str, Field(pattern=rf"^{MODULE_ID}$")], ...] = Field(
+        default=(), strict=False, max_length=16
+    )
     config: dict[str, SettingSpec] = Field(default_factory=dict, max_length=16, repr=False)
     admin_fields: dict[str, ControlField] = Field(default_factory=dict, max_length=16, repr=False)
     user_fields: dict[str, ControlField] = Field(default_factory=dict, max_length=16, repr=False)
@@ -195,6 +198,8 @@ class ModuleManifest(_ManifestModel):
 
     @model_validator(mode="after")
     def check_declarations(self) -> Self:
+        if self.metadata.id in self.requires or len(set(self.requires)) != len(self.requires):
+            raise ValueError("invalid module dependencies")
         validate_fields(self.config)
         legacy = self.config.keys()
         admin, user = self.admin_fields.keys(), self.user_fields.keys()
@@ -216,6 +221,8 @@ class ModuleManifest(_ManifestModel):
     @model_serializer(mode="wrap")
     def omit_optional_sections(self, serialize: SerializerFunctionWrapHandler) -> dict:
         data = serialize(self)
+        if not self.requires:
+            data.pop("requires", None)
         if self.interaction is None:
             data.pop("interaction", None)
         if not self.admin_fields:
@@ -244,6 +251,7 @@ class InstalledModule:
     manifest: ModuleManifest
     directory: Path
     external: bool = False
+    frozen_assets: Mapping[str, bytes] | None = None
 
     @property
     def declared_assets(self) -> tuple[str, ...]:
@@ -264,7 +272,10 @@ class InstalledModule:
             frontend is None
             or frontend.view_id is None
             or not frontend.assets
-            or any(self.asset_file(name) is None for name in frontend.assets)
+            or (
+                self.frozen_assets is None
+                and any(self.asset_file(name) is None for name in frontend.assets)
+            )
         ):
             return None
         presentation = frontend.business_presentation()

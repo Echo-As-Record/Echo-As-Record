@@ -70,8 +70,18 @@ with ModuleContext.connect(
 
 当前交付覆盖受信的服务端模块。客户端插件安装、外部进程自动启停和动态挂载后端路由留作后续能力。
 
+## 正式多用户：新增模块不改框架源码
+
+正式受管部署与单用户的 `external_modules_directory`、下文的预览任务目录是三条不同路径。部署者可以新增/移除模块包、修改安装与授权配置并受控重启；**安装不等于授予 Storage 权限，不等于替用户启用，也不等于允许宿主执行任意命令**。配置字段只在模块处理程序实际读取并采用后生效。
+
+1. 在正式配置中提供受信的 `managed_modules_directory` 与明确允许的 `managed_module_grants`。每个包使用前述稳定 ID 和版本化清单。清单可用 `requires` 声明所需模块；例如应用依赖处理器，而不是将处理器代码复制到应用。重启后宿主按清单发现入口；现有普通账号开关属于该账号，不能借另一个账号的授权。
+2. 提供隔离的材料存储、受管 worker 绑定和**单独的数据授权**。处理器通过自己账号的最小权限 Storage 身份写自有类型；展示应用仅从当前账号获准的投影读回，不能任意选表或填写他人的账号。配置、回执和故障边界见[受管材料接线](../../ai-docs/managed-module-materials.md)。
+3. 用户在个人模块设置中启用获准的渠道、处理器、应用。卸载前停止新准入、让已准入的工作收尾，再撤包、路由和 worker 绑定；保留原账号的队列、结果、配置与尚未确认的任务。缺少依赖时应用不可用，不应为了恢复菜单而给其他账号开权限。
+
+本路径支持受信安装包、受控重启及明确绑定的独立 worker，不是热加载、不受信代码沙箱或自动安装服务。配对设备的既有上传路径及大录音处理路径不因安装新包而迁移。
+
 ## 多用户的个人设置与任务
 
-清单可以额外声明 `interaction.settings`（个人字段）和 `interaction.job_fields`（结构化任务输入），配合可选的 `job_label`。Web 的「设置 → 模块设置与任务」按声明生成界面。字段支持字符串、整数、数字和布尔值；运行配置和凭据由部署方单独管理。查看[简报清单](../../deploy/multiuser-preview/catalog/daily_digest/manifest.json)和[示例 worker](../../deploy/multiuser-preview/catalog/daily_digest/worker.py)。
+以下是预览交互任务路径，不是正式受管材料运行时。清单可以额外声明 `interaction.settings`（个人字段）和 `interaction.job_fields`（结构化任务输入），配合可选的 `job_label`。Web 的「设置 → 模块设置与任务」按声明生成界面。字段支持字符串、整数、数字和布尔值；运行配置和凭据由部署方单独管理。查看[简报清单](../../deploy/multiuser-preview/catalog/daily_digest/manifest.json)和[示例 worker](../../deploy/multiuser-preview/catalog/daily_digest/worker.py)。
 
 部署方为每个启用的账号和模块提供独立任务凭据。业务程序调用 [SDK](../../libs/ear_module_sdk/README.md) 的 `ctx.tasks.run_once(handler)`，只接收任务编号、输入和领取时的设置。同份代码适用于各账号；框架按运行身份隔离设置、队列和结果。任务结果会对该账号可见；实际文件、数据和模型访问由各自的受控能力提供。

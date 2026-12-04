@@ -223,6 +223,36 @@ class AccountDirectory:
             self._set_initialization(directory, state, caller, "pending")
             return "pending"
 
+    @contextmanager
+    def personal_admission(
+        self, bearer: SecretStr, identity: AccountRecord, *, prebound: bool
+    ) -> Iterator[None]:
+        """Reauthenticate after the full body arrived; hold only over local queue admission."""
+        with self._authorized(bearer) as (_, _, caller):
+            if caller.subject != identity.subject or caller.role != identity.role:
+                raise GatewayError(401, "unauthenticated")
+            if not prebound and caller.initialization != "ready":
+                raise GatewayError(503, "personal_lane_unavailable")
+            yield
+
+    @contextmanager
+    def module_admission(
+        self, subject: str, worker: SecretStr, signer: SecretStr, *, prebound: bool
+    ) -> Iterator[bool]:
+        """Local claim admission only. Reject collisions with *all* issued login credentials."""
+        digests = (_digest(worker), _digest(signer))
+        with self._file.locked(write=False) as directory:
+            state = self._read(directory)
+            if any(
+                hmac.compare_digest(digest, old)
+                for entry in state.accounts
+                for old in entry.issued
+                for digest in digests
+            ):
+                raise GatewayError(401, "unauthenticated")
+            entry = self._find(state, subject)
+            yield entry.state == "active" and (prebound or entry.initialization == "ready")
+
     def runtime_status(self, subject: str) -> tuple[str, str]:
         """Trusted local snapshot of lifecycle and initialization; missing raises."""
         request = _input(_SubjectInput, subject=subject)

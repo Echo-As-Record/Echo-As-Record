@@ -235,6 +235,8 @@ def create_app(
     account_controls: AccountModuleControls | None = None,
     account_model: AccountModelSettings | None = None,
     asset_catalog: InstalledCatalog | None = None,
+    managed_materials_root: Path | None = None,
+    managed_subject: str | None = None,
 ) -> FastAPI:
     if (account_controls is not None or account_model is not None) and not production_multiuser:
         raise ValueError("account settings require production multiuser mode")
@@ -295,6 +297,7 @@ def create_app(
         settings=settings,
         user_modules_enabled=user_modules is not None,
         account_model_enabled=account_model is not None,
+        managed_materials_enabled=managed_materials_root is not None,
     )
     static_dir = settings.static_dir
     # The Web asset routes and Module Center use the same validated startup snapshot.
@@ -1249,6 +1252,19 @@ def create_app(
 
     if account_controls is not None:
         controls = account_controls
+        if managed_materials_root is not None:
+            from ear_api.managed_material_http import register_managed_materials
+
+            assert production_multiuser and managed_subject is not None
+            register_managed_materials(
+                app,
+                root=managed_materials_root,
+                subject=managed_subject,
+                controls=controls,
+                catalog=catalog,
+                authenticated=authenticated,
+                remote=remote,
+            )
 
         def control_row(module_id: str, policy: PolicySnapshot, *, detail: bool = False) -> dict:
             installed = catalog.get(module_id)
@@ -1258,7 +1274,11 @@ def create_app(
             effective = ready = reason = None
             if policy.account is not None:
                 effective = policy.enabled(module_id)
-                if module_id == "recording_upload":
+                if policy.conflicted(module_id):
+                    ready, reason = False, "configuration_conflict"
+                elif policy.blockers(module_id):
+                    ready, reason = False, "dependency_unavailable"
+                elif module_id == "recording_upload":
                     ready = intake is not None and intake.processing_ready()
                     reason = (
                         "runtime_not_configured"
@@ -1284,6 +1304,19 @@ def create_app(
                 "effective_enabled": effective,
                 "ready": ready,
                 "readiness": reason,
+                **(
+                    {"unavailable_dependencies": list(policy.blockers(module_id))}
+                    if installed.external and policy.account is not None
+                    else {}
+                ),
+                **(
+                    {
+                        "parameter_repair_required": policy.repair_needed(module_id),
+                        "global_parameter_conflict": module_id in policy.global_conflicts,
+                    }
+                    if installed.external
+                    else {}
+                ),
                 "has_fields": bool(controls.fields(module_id, operator=policy.account is None)),
                 **(controls.details(module_id, policy) if detail else {}),
             }
@@ -1480,11 +1513,18 @@ def create_app(
                 name="location-upload",
             )
 
-        def results_module_asset(request: Request) -> FileResponse:
+        def results_module_asset(request: Request) -> Response:
             # Handle malformed nested paths here too: the flat static mount
             # normalizes paths, and must not reinterpret them as shell files.
             module_id, _, filename = request.path_params["asset_path"].partition("/")
             installed = assets.get(module_id)
+            if installed is not None and installed.frozen_assets is not None:
+                if filename not in installed.frozen_assets:
+                    raise GatewayError(404, "not_found")
+                return Response(
+                    installed.frozen_assets[filename],
+                    media_type="text/javascript" if filename.endswith(".js") else "text/css",
+                )
             path = installed.asset_file(filename) if installed is not None else None
             if path is None:
                 raise GatewayError(404, "not_found")

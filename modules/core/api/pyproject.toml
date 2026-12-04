@@ -8,6 +8,7 @@ dependencies = [
     "ear-contracts",
     "ear-storage-client",
     "ear-module-sdk",
+    "ear-materials",
     "ear-storage",
     "ear-extraction",
     "ear-sequential-records",
@@ -26,6 +27,7 @@ ear-preprocess-recording = { workspace = true }
 ear-contracts = { workspace = true }
 ear-storage-client = { workspace = true }
 ear-module-sdk = { workspace = true }
+ear-materials = { workspace = true }
 ear-storage = { workspace = true }
 ear-extraction = { workspace = true }
 ear-sequential-records = { workspace = true }
