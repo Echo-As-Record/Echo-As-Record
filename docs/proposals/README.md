@@ -21,4 +21,4 @@ doc-type: guide
 | 采集和输入 | [ASR 用户词表](asr-user-glossary.md)、[转写纠错](transcript-correction.md)、[微信来源](wechat-source-adapter.md) |
 | 归属和记忆 | [归属与活动提取 设计纲领](attribution-extraction-outline.md)、[本人声音与按需识别](attribution-self-model-and-lazy-identity.md)、[人物合并](person-merge-mvp.md)、[人物记忆](person-memory.md)、[地点命名](place-names-editable.md) |
 | 提取和结果 | [活动重要性](activity-assessment.md)、[提取结果复核](extraction-result-audit.md)、[有效时间投影](effective-time-projection.md) |
-| 接口和基础设施 | [依赖调度接口](dependency-scheduler-interfaces.md)、[Codex 网关备选](llm-gateway-codex-provider.md)、[只读优先 MCP](mcp-interface.md) |
+| 接口和基础设施 | [依赖调度接口](dependency-scheduler-interfaces.md)、[Codex 网关备选](llm-gateway-codex-provider.md)、[只读优先 MCP](mcp-interface.md)、[按字段查询的索引](declared-field-index.md) |
