@@ -1,15 +1,15 @@
 ---
 audience: human
 doc-type: proposal
-status: proposed
+status: accepted
 generated-by: Claude (AI)，应 YijieYing 要求起草
 generated-at: 2026-12-02
-based-on: origin/dev b7e2a5f；YijieYing 2026-11-29～12-01 的部署目标与 D1～D7 答复（原 PR #42 的讨论）；ay-tony 12-01 五类模块说明；草稿 PR #44（modules/ 五类目录、核心收件）与 #45（文档重整）；docs/design/channel-extensions.md；services/adapters/src/ear_adapter/recognition_{process,long}.py 与 tools/ear_legacy_recognition_worker.py（现有识别路径）；2026-12-01 对 vps-hw 的只读检查
+based-on: origin/dev dda2137（#48 合入后）；YijieYing 2026-12-03 采纳本提案；origin/dev b7e2a5f；YijieYing 2026-11-29～12-01 的部署目标与 D1～D7 答复（原 PR #42 的讨论）；ay-tony 12-01 五类模块说明；草稿 PR #44（modules/ 五类目录、核心收件）与 #45（文档重整）；docs/design/channel-extensions.md；services/adapters/src/ear_adapter/recognition_{process,long}.py 与 tools/ear_legacy_recognition_worker.py（现有识别路径）；2026-12-01 对 vps-hw 的只读检查
 ---
 
 # 提案：服务器部署、计算服务 inference 与端侧联动
 
-> **状态：proposed，未采纳。** 本文收拢原 PR #42 中未被 #44、#45 覆盖的结论：计算服务 inference 的定义与部署位置、网页上传的去向、手机与电脑联动的方向。#42 的目录重排部分已由 #44 的 `modules/` 五类目录取代，不在本文重复。文中“已定”是 YijieYing 在讨论中的答复，本文整体仍待正式采纳；不改变现有契约、模块身份和产品行为。
+> **状态：accepted。** YijieYing 于 2026-12-03 采纳（见本次 PR）。本文收拢原 PR #42 中未被 #44、#45（均已并入 #48）覆盖的结论：计算服务 inference 的定义与部署位置、网页上传的去向、手机与电脑联动的方向。目录重排已由 #48 的 `modules/` 五类目录实现，不在本文重复。D4、D7 仍待定，见第 6 节。采纳只确定目标，inference 的接口字段、实现和验收另行提交。
 
 ## 1. 背景
 
@@ -43,7 +43,7 @@ inference 自己运行模型：输入一个音频窗口，返回转写、局部�
 
 ### 2.4 目录
 
-放在核心目录下：#44 合入后为 `modules/core/inference/`，否则为 `services/inference/`。先在本仓库起步，接口稳定后可按 README“基础处理模块在各自仓库维护”的说法拆出。
+放在核心目录下：`modules/core/inference/`（#48 已建立五类目录）。先在本仓库起步，接口稳定后可按 README“基础处理模块在各自仓库维护”的说法拆出。
 
 ## 3. 部署位置（D3，已定）
 
@@ -59,7 +59,7 @@ inference 自己运行模型：输入一个音频窗口，返回转写、局部�
 
 **服务器部署与本地部署的差别。** 代码相同，差别在配置与运维：
 
-- 用户数：MVP 前提是一人一套，多用户隔离是“以后”。服务器给多人用时按每人一套部署，不提前做多租户。
+- 用户数：服务器上按[多用户设计](../design/multiuser.md)（C30、C31）运行，每个账号有私有空间，inference 作为共享推理由各账号的录音预处理调用；需要数据不出本机的用户仍可整套本地部署。
 - 对外入口：服务器需要域名、TLS、令牌签发和撤销；⑥ 的关闭令牌检查测试模式只限回环来源，服务器上不可用。
 - 仅本地的功能：⑦ 的 Codex 后备（提案限本地部署）、微信采集（读本机微信库）、LaunchAgent 常驻、手机局域网配对。
 - 运维：服务器要做备份、磁盘配额、监控；本地要处理睡眠时收不到上传。
@@ -74,11 +74,11 @@ inference 自己运行模型：输入一个音频窗口，返回转写、局部�
 | 活动提取 | ④ | — |
 | 应用 | 后端部分 | 各端界面由客户端渲染 |
 
-**当前计算节点。** vps-hw（1×Ascend 910B3，aarch64）是借用的 GPU 容器：没有 Docker、PostgreSQL、NATS 和 systemd，只开放 SSH 端口。适合先只跑 inference；其余服务放在有 Docker 和公网入口的服务器上（找到之前暂留 Mac），两边经隧道连接。
+**当前计算节点。** vps-hw（1×Ascend 910B3，aarch64）是借用的 GPU 容器：没有 Docker 和 systemd，只开放 SSH 端口；PostgreSQL、NATS 可原生安装。2026-12-01 起旧 Ear 的 MOSS 转写在此运行；ECAPA、PANNs 的 HTTP 服务已部署待用（旧 Ear 尚未切换，经隧道上传延迟高）。Ear 服务端按原生方式部署到 vps-hw 的方案另行实施；依赖 Docker 的部署脚本在该节点上不可用。
 
 ## 4. 网页上传的去向（D2，已定）
 
-网页录音上传的**页面留在 ⑥ 的 Web 宿主，上传请求直接发给收件入口**，⑥ 不再接收和暂存大文件。#44 的核心收件已提供通用的持久收件与分派；网页上传接入它时，按本条改为直发收件入口。
+网页录音上传的**页面留在 ⑥ 的 Web 宿主，上传请求直接发给收件入口**，⑥ 不再接收和暂存大文件。#48 的核心收件已提供通用的持久收件与分派；网页上传接入它时，按本条改为直发收件入口。
 
 ## 5. 手机与电脑联动（D1 方向，细节暂缓）
 

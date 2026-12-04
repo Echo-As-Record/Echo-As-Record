@@ -48,7 +48,14 @@ from ear_storage.auth import AuthOperator, Principal, authenticate, token_digest
 from ear_storage.consumers import approved_filters
 from ear_storage.repository import registry_from_db
 from ear_storage.scheduler_access import PROFILE_TYPES, scheduler_state, strict_profile
-from ear_storage.schema import check_schema, connection, create_module, module_schema, writer
+from ear_storage.schema import (
+    check_schema,
+    connection,
+    create_module,
+    module_schema,
+    reader,
+    writer,
+)
 
 PROFILE = "mvp-core-v1"
 _INIT_LOCK = 0x454152434F5245
@@ -563,7 +570,7 @@ def init_core_identities(dsn: str, output: Path) -> bool:
     try:
         policies = core_identity_policies()
         with _Bundle(output) as bundle, _initialization(dsn) as conn:
-            with writer(conn):
+            with reader(conn):
                 fingerprint = _profile(conn)
             plan = _plan(fingerprint, policies)
             if not bundle.created:
@@ -581,14 +588,14 @@ def init_core_identities(dsn: str, output: Path) -> bool:
                 credentials = {role: bundle.read(role + ".json") for role in policies}
                 if canonical_json(final) != canonical_json({**intent, "credentials": credentials}):
                     raise CoreDeploymentError(_ERROR)
-                with writer(conn):
+                with reader(conn):
                     _profile(conn)
                     _verify(conn, policies, credentials)
                 bundle.check()
                 return False
             if os.listdir(bundle.fd):
                 raise CoreDeploymentError(_ERROR)
-            with writer(conn):
+            with reader(conn):
                 if _preflight(conn, policies) != fingerprint:
                     raise CoreDeploymentError(_ERROR)
             intent = {"operation_id": new_id(), "plan": plan}
@@ -607,7 +614,7 @@ def init_core_identities(dsn: str, output: Path) -> bool:
                 for name in policy.consumers:
                     bundle.check()
                     operator.reserve_consumer_identity(name, issued.principal_id)
-            with writer(conn):
+            with reader(conn):
                 _profile(conn)
                 _verify(conn, policies, credentials)
                 bundle.publish(output.name, {**intent, "credentials": credentials})
