@@ -2,6 +2,8 @@
 
 No automatic grants, including owner reads. A grant row means read permission;
 can_subscribe is an additional capability on that row, never a standalone grant.
+Authentication and grant checks never write tables; shared admission is sufficient.
+AuthOperator mutations hold the exclusive gate through commit.
 Do not expose AuthOperator through a token-authenticated transport.
 """
 
@@ -55,7 +57,7 @@ def token_digest(token: str) -> str:
 
 
 def authenticate(conn: psycopg.Connection, digest: str) -> Principal:
-    """Only under WRITER_GATE, READ COMMITTED, after any lock wait; never cached."""
+    """Read-only under shared/exclusive WRITER_GATE, READ COMMITTED, after waiting; never cached."""
     row = conn.execute(
         "SELECT id,module FROM storage.principals WHERE token_hash=%s AND active", (digest,)
     ).fetchone()

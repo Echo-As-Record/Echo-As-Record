@@ -343,8 +343,9 @@ def test_claim_transaction_failure_never_commits_partial_hash_or_claim(mgmt, mon
     session = client._session
 
     @contextmanager
-    def aborted():
-        with session() as values:
+    def aborted(*, shared):
+        assert shared is False
+        with session(shared=shared) as values:
             yield values
             raise RuntimeError("synthetic precommit failure")
 

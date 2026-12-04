@@ -1,6 +1,6 @@
 """Token-authenticated service with bounded persistent leases; HTTP is in http.py.
 
-Reads deliberately share WRITER_GATE with writes and administration. Revocation
+Read-only operations take shared WRITER_GATE; mutations take it exclusively. Revocation
 commits only after earlier admitted operations finish; any operation admitted
 after it sees fresh credentials/grants. No lock survives a method return.
 Owner writes need active identity and ownership, not an implicit owner read grant.
@@ -77,6 +77,7 @@ from ear_storage.scheduler_access import (
     scheduler_state,
 )
 from ear_storage.schema import ProjectionLimit, check_schema, connection, writer
+from ear_storage.schema import reader as read_gate
 from ear_storage.snapshots import (
     SnapshotLease,
     SnapshotLimits,
@@ -381,9 +382,9 @@ class AuthenticatedClient(AuthorizedReaderMethods):
 
     @contextmanager
     def _session(
-        self, *, allow_recording_publish: bool = False
+        self, *, shared: bool = False, allow_recording_publish: bool = False
     ) -> Iterator[tuple[psycopg.Connection, Principal, ConnectionBoundReader]]:
-        with connection(self._backend._dsn) as conn, writer(conn):
+        with connection(self._backend._dsn) as conn, read_gate(conn) if shared else writer(conn):
             check_schema(conn)
             principal = authenticate(conn, self._digest)
             if self._recording_publish_policy.scoped(principal):
@@ -395,17 +396,21 @@ class AuthenticatedClient(AuthorizedReaderMethods):
 
     @property
     def module(self) -> str:
-        with self._session() as (_conn, principal, _reader):
+        with self._session(shared=True) as (_conn, principal, _reader):
             return principal.module
 
     def require_recording_publish_identity(self) -> None:
-        with self._session(allow_recording_publish=True) as (_conn, principal, _reader):
+        with self._session(shared=True, allow_recording_publish=True) as (
+            _conn,
+            principal,
+            _reader,
+        ):
             if not self._recording_publish_policy.scoped(principal):
                 raise PermissionDenied("access denied")
 
     @property
     def registry(self) -> Registry:
-        with self._session() as (conn, principal, _reader):
+        with self._session(shared=True) as (conn, principal, _reader):
             guard_graph(conn, principal)
             registry = registry_from_db(conn)
             types = {
@@ -421,7 +426,7 @@ class AuthenticatedClient(AuthorizedReaderMethods):
             return Registry(types, publishers, registry.core_types & frozenset(types))
 
     def submit_location_upload(self, raw: bytes) -> tuple[dict, bool]:
-        with self._session() as (conn, principal, _reader):
+        with self._session(shared=False) as (conn, principal, _reader):
             self._location_upload_policy.authorize(principal)
             return location_upload.admit(
                 conn, self._backend, principal, location_upload.decode_upload(raw)
@@ -430,14 +435,14 @@ class AuthenticatedClient(AuthorizedReaderMethods):
     def read_location_uploads(self, identifier: str | None = None) -> dict | None:
         if identifier is not None and not is_id(identifier):
             raise InvalidRequest("invalid upload id")
-        with self._session() as (conn, principal, _reader):
+        with self._session(shared=True) as (conn, principal, _reader):
             self._location_upload_policy.authorize(principal)
             return location_upload.read_uploads(conn, principal, identifier)
 
     def submit_source_evidence(
         self, body: bytes, *, expected_channel: str | None = None
     ) -> EvidenceReceipt:
-        with self._session() as (conn, principal, _reader):
+        with self._session(shared=False) as (conn, principal, _reader):
             return submit(
                 conn,
                 principal,
@@ -455,12 +460,12 @@ class AuthenticatedClient(AuthorizedReaderMethods):
     ) -> dict[str, Any]:
         from ear_storage.week_coverage import project
 
-        with self._session() as (conn, principal, _reader):
+        with self._session(shared=True) as (conn, principal, _reader):
             conn.execute("SET LOCAL statement_timeout = '2000ms'")
             return project(conn, principal, days, include_chat, shift)
 
     def scheduler_state(self) -> dict[str, Any]:
-        with self._session() as (conn, principal, _reader):
+        with self._session(shared=True) as (conn, principal, _reader):
             return scheduler_state(conn, principal)
 
     def list_plugin_directory(self, *, limit: int = 50, after: str = "") -> dict[str, Any]:
@@ -471,7 +476,7 @@ class AuthenticatedClient(AuthorizedReaderMethods):
         """
         from ear_storage.management import _status, require_admin
 
-        with self._session() as (conn, principal, _reader):
+        with self._session(shared=True) as (conn, principal, _reader):
             require_admin(principal)
             if (
                 type(limit) is not int
@@ -551,7 +556,7 @@ class AuthenticatedClient(AuthorizedReaderMethods):
         """
         if not is_id(call_id):
             raise InvalidRequest("invalid call id")
-        with self._session() as (conn, principal, _reader):
+        with self._session(shared=True) as (conn, principal, _reader):
             if principal.module != "llm_gateway":
                 raise PermissionDenied("access denied")
             return (
@@ -563,7 +568,7 @@ class AuthenticatedClient(AuthorizedReaderMethods):
         call = LLMCallPreflight.model_validate(call.model_dump())
         # Unlike _read, this path NEVER reconciles management state or creates a lease.
         # Authentication, enabled lifecycle, grants and committed request share the gate.
-        with self._session() as (conn, principal, reader):
+        with self._session(shared=True) as (conn, principal, reader):
             if call.caller_module != principal.module:
                 raise PermissionDenied("access denied")
             registry = registry_from_db(conn)
@@ -592,7 +597,14 @@ class AuthenticatedClient(AuthorizedReaderMethods):
             )
 
     def _read(self, method: str, *args: Any, **kwargs: Any) -> Any:
-        with self._session() as (conn, principal, reader):
+        # These ID-based paths may reconcile management results after authorization.
+        # Select before BEGIN; never upgrade a shared lock or split the transaction.
+        from ear_storage.management import RESULT
+
+        reconcile = method in {"get", "get_system_record", "system_history", "get_many"} or (
+            method in {"query", "count"} and args[0].data_type == RESULT
+        )
+        with self._session(shared=not reconcile) as (conn, principal, reader):
             if method in GRAPH_READS:
                 guard_graph(conn, principal)
 
@@ -685,7 +697,7 @@ class AuthenticatedClient(AuthorizedReaderMethods):
             raise ProjectionLimit("request byte limit exceeded")
         ops, context = decode_request(text)
         digest = hashlib.sha256(text.encode()).hexdigest()
-        with self._session(allow_recording_publish=True) as (conn, principal, reader):
+        with self._session(shared=False, allow_recording_publish=True) as (conn, principal, reader):
             scoped_recording = self._recording_publish_policy.scoped(principal)
             if scoped_recording:
                 self._recording_publish_policy.authorize_batch(principal, ops, context, request_id)
@@ -829,15 +841,15 @@ class AuthenticatedClient(AuthorizedReaderMethods):
         self, *, ttl_seconds: int | None = None, profile: SnapshotProfile | None = None
     ) -> SnapshotLease:
         """Create and commit before returning; descriptor.to_json() is transport-ready."""
-        with self._session() as (conn, principal, _reader):
+        with self._session(shared=False) as (conn, principal, _reader):
             return create_lease(
                 conn, principal, self._snapshot_limits, ttl_seconds, profile=profile
             )
 
     @contextmanager
-    def _lease_session(self, snapshot_id: str):
+    def _lease_session(self, snapshot_id: str, *, shared: bool):
         try:
-            with self._session() as (conn, principal, _reader):
+            with self._session(shared=shared) as (conn, principal, _reader):
                 conn.execute("SET LOCAL transaction_timeout = '30s'")
                 validate_lease(conn, principal, snapshot_id)
                 yield conn, principal
@@ -846,13 +858,13 @@ class AuthenticatedClient(AuthorizedReaderMethods):
 
     def read_snapshot(self, snapshot_id: str) -> SnapshotReader:
         """Return a handle, not a cached authorized reader; every method revalidates."""
-        with self._lease_session(snapshot_id):
+        with self._lease_session(snapshot_id, shared=True):
             pass
         return SnapshotReader(self, snapshot_id)
 
     def release_snapshot(self, snapshot_id: str) -> None:
         """Only the active owner may release an unexpired lease; otherwise generic denial."""
-        with self._lease_session(snapshot_id) as (conn, _principal):
+        with self._lease_session(snapshot_id, shared=False) as (conn, _principal):
             conn.execute("DELETE FROM storage.snapshot_leases WHERE snapshot_id=%s", (snapshot_id,))
 
     @contextmanager
@@ -876,7 +888,7 @@ class SnapshotReader(AuthorizedReaderMethods):
         self._client, self.snapshot_id = client, snapshot_id
 
     def _read(self, method: str, *args: Any, **kwargs: Any) -> Any:
-        with self._client._lease_session(self.snapshot_id) as (conn, principal):
+        with self._client._lease_session(self.snapshot_id, shared=True) as (conn, principal):
             reader = load_reader(conn, principal, self.snapshot_id, self._client._snapshot_limits)
             result = reader.authorized_read(method, *args, **kwargs)
             validate_lease(conn, principal, self.snapshot_id)
