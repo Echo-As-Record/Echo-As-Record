@@ -126,7 +126,7 @@ async function main() {
         await login(token, '?view=settings&item=managed-accounts');
         await waitFor('admin account list and create form', () => page(`${visible('#managed-create')} &&
           !document.querySelector('#managed-create-button').disabled &&
-          [...document.querySelectorAll('[data-managed-subject]')].map(el => el.dataset.managedSubject).sort().join(',') === 'alpha,beta'`));
+          [...document.querySelectorAll('[data-managed-subject]')].map(el => el.dataset.managedSubject).sort().join(',') === ${q(peers.slice().sort().join(','))}`));
         await fill('#managed-subject', subject);
         await click('#managed-create-button');
         await expectPost(accounts, 201);

@@ -1,10 +1,10 @@
-"""C32, on disposable Linux Docker: a third account from Chromium to visible notes.
+"""C32 on disposable Linux Docker: two new ordinary accounts from Chromium to notes.
 
 Run with EAR_RUN_POSTGRES_TESTS=1 EAR_RUN_NATS_TESTS=1 EAR_WORKSPACE_BROWSER=1.
-Chromium creates and initializes the third account, uploads its WAV, manually
-submits extraction, checks status and browses notes. The third account also
-configures its gateway and module switches in Chromium; HTTPX probes isolation.
-The third lane uses the real managed host dispatcher;
+Each browser creates and initializes a new account, configures its own gateway
+and module switches, uploads its WAV, manually submits extraction, checks status
+and browses notes. HTTPX checks isolation including the two prebound accounts.
+Both new lanes use the real managed host dispatcher;
 there is no deployed Web service or daemon scheduler.
 """
 
@@ -73,8 +73,9 @@ pytestmark = [
     pytest.mark.nats,
     pytest.mark.skipif(sys.platform != "linux", reason="requires native Linux host runtime"),
 ]
-SUBJECTS = {"alpha": 101, "beta": 202, "charlie": 303}
+SUBJECTS = {"alpha": 101, "beta": 202, "charlie": 303, "delta": 404}
 DYNAMIC = "charlie"
+SECOND = "delta"
 MANAGED_INTERVAL = {"start": START, "end": f"{START[:10]}T09:01:30Z"}
 MANAGED_CHUNKS = 3
 
@@ -89,7 +90,7 @@ with wave.open(io.BytesIO(sys.stdin.buffer.read())) as wav:
     assert wav.getnframes() == 480000
     pcm = wav.readframes(wav.getnframes())
 sample = int.from_bytes(pcm[:2], 'little')
-assert sample in (101, 202, 303) and pcm == sample.to_bytes(2, 'little') * 480000
+assert sample in (101, 202, 303, 404) and pcm == sample.to_bytes(2, 'little') * 480000
 chunk = dict(audio_chunk_id='chunk', model_version='fixture', started_at=start, ended_at=end)
 segment = dict(chunk, speech_segment_id='segment', diarization_scope_id='chunk',
                local_speaker_id='speaker', original_text=f'synthetic waveform {sample}',
@@ -118,7 +119,7 @@ def upstream(request):
     assert body['model'] == model
     message = json.loads(body['messages'][-1]['content'])
     evidence = sorted(message['data']['evidence'], key=lambda row: row['event_start'])
-    assert len(evidence) == (3 if text.endswith('303') else 2)
+    assert len(evidence) == (3 if text.endswith(('303', '404')) else 2)
     assert all(row['text'] == text for row in evidence)
     first, last = evidence[0], evidence[-1]
     ids = [first['id'], last['id']]
@@ -808,7 +809,7 @@ def test_managed_account_flow(request, monkeypatch):
 
             # No CLI/admin API enrollment: the credential is read from the actual
             # one-time issuance UI. No third runtime identity exists at this point.
-            created = browser("create", token=tokens["alpha"], subject=DYNAMIC)
+            created = browser("create", token=tokens["alpha"], subject=DYNAMIC, peers=list(tokens))
             assert created is not None and len(created) == 43
             tokens[DYNAMIC] = created
             assert _call(http, created, "GET", ME) == {"role": "user", "subject": DYNAMIC}
@@ -863,6 +864,23 @@ def test_managed_account_flow(request, monkeypatch):
                 "code": "unauthenticated"
             }
 
+        # Start with a second empty browser profile, not a seeded identity or
+        # prebound lane. Its deployment must not replace the first user's lane.
+        other = Browser(stack, _dir(root / "other-browser"), origin, node, chrome)
+        credential = other("create", token=tokens["alpha"], subject=SECOND, peers=list(tokens))
+        assert credential is not None
+        tokens[SECOND] = credential
+        assert _call(http, credential, "GET", ME) == {"role": "user", "subject": SECOND}
+        other("uninitialized", token=credential, subject=SECOND)
+        assert not (resources / SECOND).exists()
+        other("initialize")
+        assert directory.pending_initializations() == (SECOND,)
+        _reconcile(inventory, directory, services, {SECOND: "ready"})
+        other("ready", subject=SECOND)
+        lanes[SECOND] = _lane(resources, SECOND)
+        assert _fingerprint(lanes[DYNAMIC], published) == lane_ids
+        browsers = {DYNAMIC: browser, SECOND: other}
+
         slot_directory = _dir(root / "recording-slot")
         managed_dispatch.initialize_slot(inventory, slot_directory)
 
@@ -872,7 +890,7 @@ def test_managed_account_flow(request, monkeypatch):
                 slot_directory=slot_directory,
             )
             assert report.status == "done", report.status
-            assert report.extraction == {DYNAMIC: "tick"}
+            assert report.extraction == dict.fromkeys(browsers, "tick")
             return report
 
         outputs = {}
@@ -880,7 +898,7 @@ def test_managed_account_flow(request, monkeypatch):
         for subject, lane in lanes.items():
             token, profile = tokens[subject], services.profiles[subject]
             actual: _ManagedDrivers = (
-                {"browser": browser, "dispatch": dispatch} if subject == DYNAMIC else {}
+                {"browser": browsers[subject], "dispatch": dispatch} if subject in browsers else {}
             )
             recording_paths, evidence = _capture(http, directory, lane, token, profile, **actual)
             extraction_paths = _extract(
@@ -906,7 +924,7 @@ def test_managed_account_flow(request, monkeypatch):
                     ).status_code
                     == 401
                 )
-            browser(
+            browsers.get(subject, browser)(
                 "results", token=tokens[subject], text=_text(subject), peers=list(map(_text, peers))
             )
 
@@ -949,7 +967,8 @@ def test_managed_account_flow(request, monkeypatch):
             slot_directory=slot_directory,
         )
         assert stopped.status == "done" and stopped.recording is not None
-        assert stopped.recording.status == "no_enabled_lane" and not stopped.extraction
+        assert stopped.recording.status in {"idle", "no_enabled_lane"}
+        assert stopped.extraction == {SECOND: "tick"}
         row = RecordingIntake(lane.root / "spool").get(queued["id"])
         assert row is not None and row["state"] == "queued" and row["attempts"] == 0
         with RemoteStorageClient(_storage_identity(lane, "api_user"), lane.plan.storage_url) as own:

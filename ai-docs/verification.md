@@ -99,7 +99,7 @@ EAR_RUN_POSTGRES_TESTS=1 EAR_RUN_NATS_TESTS=1 EAR_WORKSPACE_BROWSER=1 uv run pyt
 
 在 `vm-octopus` 对本地模型路径做了额外合成演练（`656fc85`，2026-12-03 UTC）：43 项通过，包括 Chromium 第三户、真实 PostgreSQL／JetStream 初始化及恢复。临时测试副本只为隔离夹具适配 rootless Docker socket、NATS 容器 UID 和夹具所有权标签；正式服务及工作树未改。识别和生成使用替身，不接远端模型，也不证明原版宿主预置可直接运行在正式 rootless 拓扑。实际本地识别要复用正式 GPU 排他锁，使用合成录音与隔离 Storage 单独验收。
 
-[`test_managed_account_flow.py`](../modules/core/storage/tests/test_managed_account_flow.py) 的真实 Chromium 从「尚无第三户」开始：用管理员会话创建第三户；第三户用自己会话初始化、保存个人网关、打开录音与笔记、上传 WAV、点「提取笔记」、刷新状态并读回笔记。可信宿主通过真实独立 PostgreSQL 库、JetStream、原生录音和提取处理路径完成写入。测试还丢弃一次受理响应，核对重试使用同一请求号；停用后旧令牌被拒、已排队录音不领取，已有笔记保留。识别和模型响应是替身，旧两户测试资源不变；不是正式环境验收。
+[`test_managed_account_flow.py`](../modules/core/storage/tests/test_managed_account_flow.py) 在两个独立 Chromium 环境中从零创建两个普通账号。管理员创建账号后，各户用自己的会话初始化、配置个人网关、启用录音与笔记，再上传不同的合成 WAV、查看转写、点「提取笔记」，并在重新登录后读回自己的活动和笔记。测试使用实际宿主初始化、独立 PostgreSQL 库、JetStream 和录音及提取处理路径，并检查各户输入、结果和模型凭据不串户。丢弃一次受理响应后，重试使用同一请求号；停用一户后旧令牌被拒、排队录音不领取，另一户仍可调度。识别和生成模型是替身，两个预绑测试账号保留；不代表正式实例上的真实模型或整机重启验收。
 
 [`test_managed_runtime.py`](../deploy/account-runtime/test_managed_runtime.py) 用独立进程验证宿主重新接手、复用凭据与 JetStream 消费进度，不自动重建丢失的消费者。[图片材料测试](../deploy/account-runtime/test_provision_materials.py)用一份安装配置为两户初始化和派工，验证同一材料标识在各户互不干扰；未用真实手机入口或 OCR。
 

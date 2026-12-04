@@ -12,7 +12,7 @@ import struct
 import subprocess
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
@@ -24,6 +24,7 @@ from ear_contracts import new_id
 from ear_storage import backend as storage_db
 from ear_storage import service as storage_backend
 from ear_storage.auth import AuthenticationError, Principal, token_digest
+from ear_storage.schema import WRITER_GATE
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -381,15 +382,17 @@ def _fixture_main() -> int:
     # only external resources. Authorization still enters through bearer + digest.
     @contextmanager
     def connection(_dsn):
-        def execute(sql):
-            assert sql == "SELECT 1 FROM storage.registry LIMIT 1"
+        def execute(sql, params=None):
+            if sql in (
+                "SELECT pg_advisory_xact_lock(%s)",
+                "SELECT pg_advisory_xact_lock_shared(%s)",
+            ):
+                assert params == (WRITER_GATE,)
+            else:
+                assert sql == "SELECT 1 FROM storage.registry LIMIT 1" and params is None
             return SimpleNamespace(fetchone=lambda: (1,))
 
-        yield SimpleNamespace(execute=execute)
-
-    @contextmanager
-    def writer(_conn):
-        yield
+        yield SimpleNamespace(execute=execute, transaction=nullcontext)
 
     def authenticate(_conn, digest):
         module = {token_digest(_API): "api_user", token_digest(_WRITER): "llm_gateway"}.get(digest)
@@ -404,7 +407,6 @@ def _fixture_main() -> int:
         patch.setattr(storage_db, "connection", connection)
         patch.setattr(storage_db, "check_schema", lambda _conn: None)
         patch.setattr(storage_backend, "connection", connection)
-        patch.setattr(storage_backend, "writer", writer)
         patch.setattr(storage_backend, "check_schema", lambda _conn: None)
         patch.setattr(storage_backend, "authenticate", authenticate)
         patch.setattr(lane_service, "RelayStore", lambda _dsn, _broker: None)
