@@ -1,0 +1,9 @@
+{
+  "api_version": 1,
+  "metadata": {
+    "id": "survey_capture",
+    "category": "collection",
+    "name": "survey capture",
+    "description": "Synthetic survey fixture"
+  }
+}

@@ -31,6 +31,7 @@ from ear_api.models import decode_json_object
 from ear_api.private_settings import PrivateSettingsFile
 from ear_api.runtime_projection import RuntimeLane
 from ear_api.upstream import GatewayError
+from managed_module_tick import Extensions
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -169,6 +170,8 @@ class HostConfig(_Strict):
     version: Literal[1] = 1
     enabled: bool = Field(default=False, strict=True)
     inventory: HostInventory | None = None
+    # Outside inventory: approved package topology is not an account's identity/fingerprint.
+    module_extensions: Extensions | None = Field(default=None, repr=False)
 
 
 def _file(path: Path) -> PrivateSettingsFile:

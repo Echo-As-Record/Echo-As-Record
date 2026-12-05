@@ -16,6 +16,15 @@ based-on: 重构基线 10f8d0d 的 modules/core/api、测试与部署接线；�
 
 `ear-api serve-multiuser` 使用独立私有配置，按普通账号访问令牌将请求绑定到各自的 Storage。合成预览配置、隔离验证和启动命令见[运维手册](../../../deploy/multiuser-preview/README.md)；设计见[多用户与共享推理](../../../docs/design/multiuser.md)。常规 `ear-api serve` 保持现有单用户行为。 启用个人模块后，`/v1/user-modules` 使用原有普通账号凭据提供设置与任务；`/v1/module-worker/{claim,complete}` 只接受独立的账号／模块任务凭据。参见[第三方开发指南](../../../docs/modules/third-party-module.md#多用户的个人设置与任务)。
 
+## 正式多用户：部署批准的扩展包（显式启用）
+
+在 `production` 的多用户私有配置中设置 `managed_modules_directory`（API 只读、受信安装目录）、`managed_module_grants`（批准的模块 ID 列表）及原有 `account_module_settings_directory`。安装目录与授权是两件事：未批准的包不会出现在正式网页；已批准的包也默认没有在任何账号启用。浏览器 JS 与 Ear 同源，必须像 Ear Web 源码一样审核；不得在静态资源中嵌入令牌或私有数据。增删包后受控重启 API；公开静态路由只提供本次快照的已批准资源。包格式见[第三方模块开发指南](../../../docs/modules/third-party-module.md)。
+
+- 清单可用 `requires: ["other_module"]` 声明本户依赖。个人在原有模块设置中启停，部署全局策略仍是上限。`effective_enabled` 要求本模块和递归依赖均已安装、批准且本户开启。缺少依赖时保留本户偏好，设置页列出不可用的依赖；既有数据不因此删除，已处理历史不由 API 重放。停止或移除独立进程、放弃未完成材料、撤销 Storage 授权仍是各自独立的运维操作。
+- 若重装同一 ID 后旧参数不再符合新的字段声明，仅隔离该模块以及依赖它的模块；其他模块仍可使用。网页标明账号还是全局参数需要修复，展示新声明的默认值作为**待确认的修复建议**，不会自动覆盖已存值。使用本范围的设置页保存完整合法值；若新声明已无字段，选择「确认清除旧版参数」。也可读取本范围详情后连同当前 `expected_revision`、保留的 `enabled` 和完整 `values`（无字段时 `{}`）提交原控制端点；全局参数须由管理员修复。修订不匹配返回 409，不会覆盖并发变更。
+- `managed_materials_directory` 可选，使用独立的 API 所有者 `0700` 数据根。`POST /api/v1/source-materials` 接收本户的小型材料，`GET /v1/module-results/{module_id}` 先验证登录账号的个人绑定，再用部署方为**本户、本应用**单独授予的只读 Storage 凭据查询获准结果，不扩展原有 `api_user` 的读取权限。这不是大录音上传或真实设备配对的替代。账号由登录绑定而非请求字段决定，管理员的个人入口仍只使用自己的普通数据绑定。
+- 宿主按受信配置为每个 `(subject,module_id)` 设置两条 `managed_module_workers`：`permit_only: true` 的调度凭据和 `permit_only: false` 的执行凭据，二者皆为独立的 43 字符 URL-safe bearer，不能与其他账号或模块共用。`GET /v1/module-worker/permit` 只返回固定主体、模块及当前布尔准入。预处理 worker 的 `POST /v1/module-worker/claim` 要求执行凭据加对应调度器签发的短时单次票据；`complete` 使用本次领取回执。领取返回的 `job.settings.admin` 和 `job.settings.user` 各有 `revision` 和 `values`，仅含本户该模块声明的非秘密参数；传给任务不等于模块已实际应用。领取时复核当前账号、模块开关、全局上限与依赖。停用模块或其依赖只阻止新任务；已领取的这一项仍可用准确的 `id` 与 `claim_token` 正常完成确认，但要求同一账号仍有效就绪、该预处理器仍安装获准、专属执行凭据仍有效。不释放未知任务，不因停用自动确认或重放。配置示例、领单回执与未知状态处理见[受管扩展部署说明](../../../deploy/account-runtime/managed-module-extensions.md)和[材料链路验证说明](../../../ai-docs/managed-module-materials.md)。
+
 ## 原生录音上传（默认关闭）
 
 在受保护的 API JSON 配置中显式设置 `recording_intake_root`（绝对路径）和 `public_origin`。

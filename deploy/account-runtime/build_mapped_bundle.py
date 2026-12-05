@@ -47,6 +47,7 @@ SCRIPTS = (
     "recording_slot.py",
     "fair_slot.py",
     "provision_accounts.py",
+    "managed_module_tick.py",
     "provision_lane.py",
     "provision_lane_socket.py",
     "provision_local.py",
@@ -263,6 +264,9 @@ def build(repo: Path, roots: list[Path], output: Path, expected: str, max_bytes:
         if (
             set(rel.parts) & SKIP_DIRS
             or path.suffix in {".pyc", ".a"}
+            # CPython's build-only linker inputs are relocatable objects, not
+            # executable dependencies (ldd rejects config-*/python.o on Debian).
+            or (rel.parts[0].startswith("config-") and path.suffix == ".o")
             or path.name.startswith("_tkinter.")
         ):
             continue

@@ -200,7 +200,7 @@
   const revisionOK = n => Number.isSafeInteger(n) && n >= 1 && n <= 2147483647;
   const categoryLabels = {collection:'采集渠道', preprocessing:'预处理', application:'应用'};
   const readiness = new Map([
-    ['view_available', '页面已提供'], ['admission_configured', '已配置接收（非健康检查）'],
+    ['configuration_conflict', '已保存参数与当前模块声明不兼容，修复前不可用'], ['dependency_unavailable', '依赖未安装、未获准或未启用'], ['view_available', '页面已提供'], ['admission_configured', '已配置接收（非健康检查）'],
     ['worker_ready', '工作进程已就绪'], ['runtime_not_ready', '运行未就绪'],
     ['runtime_not_configured', '未配置运行环境'], ['runtime_not_observed', '未观测到运行状态']
   ]);
@@ -305,7 +305,7 @@
     const keys = Object.keys(row.fields);
     return keys.length <= 16 && keys.length === Object.keys(row.values).length &&
       row.has_fields === !!keys.length && row.effective_revision === null &&
-      row.apply_status === (keys.length ? 'host_not_wired' : 'not_applicable') &&
+      (keys.length ? ['host_not_wired','provided_on_claim'].includes(row.apply_status) : row.apply_status === 'not_applicable') &&
       keys.every(key => {
         const spec = row.fields[key];
         return /^[a-z][a-z0-9_]{0,54}$/.test(key) && !/[^a-z0-9_]/.test(key) && Object.hasOwn(row.values, key) && isRecord(spec) &&
@@ -406,8 +406,9 @@
       const field = (name, value) => state.append(element('dt', name), element('dd', value));
       field(admin ? '全局策略' : '账号开关', row.enabled ? (admin ? '允许' : '已启用') : (admin ? '禁止' : '已停用'));
       if (!admin) {
-        field('实际策略', row.effective_enabled ? '已启用' : row.enabled ? '被全局策略阻止' : '未启用');
+        field('实际策略', row.effective_enabled ? '已启用' : row.readiness === 'configuration_conflict' ? '等待修复不兼容参数' : row.readiness === 'dependency_unavailable' ? '依赖不可用' : row.enabled ? '被全局策略阻止' : '未启用');
         field('运行状态', readiness.get(row.readiness));
+        if (row.readiness === 'dependency_unavailable' && Array.isArray(row.unavailable_dependencies)) field('不可用的依赖', row.unavailable_dependencies.join('、'));
       }
       const action = admin ? (row.enabled ? '全局禁止' : '全局允许') : (row.enabled ? '停用' : '启用');
       const toggle = button(action, () => save(toggle));
@@ -432,7 +433,7 @@
           label.append(control);
           wrap.append(label, element('p', spec.description, 'subtle')); group.append(wrap);
         }
-        group.append(element('p', row.restart_required
+        group.append(element('p', row.apply_status === 'provided_on_claim' ? '成功领取新任务时会收到本次参数快照；是否实际应用由模块负责。' : row.restart_required
           ? '参数仅保存，宿主尚未接入，当前未应用。仅重启现有工作进程不会应用这些参数。'
           : '参数仅保存，宿主尚未接入，当前未应用。', 'subtle policy-apply-status'));
         const submit = element('button', '保存参数'); submit.type = 'submit';
@@ -480,7 +481,8 @@
           status.textContent = !values ? '已保存模块策略。' : data.apply_status === 'host_not_wired'
             ? '已保存模块参数；宿主尚未接入，当前未应用。' : '已保存模块参数。';
           if (hadFocus) next.querySelector(values ? 'button[type="submit"]' : 'button')?.focus({preventScroll:true});
-          if (data.enabled !== row.enabled) managedAccess.onModulePolicyChange?.();
+          if (data.enabled !== row.enabled || data.effective_enabled !== row.effective_enabled ||
+              data.parameter_repair_required !== row.parameter_repair_required) managedAccess.onModulePolicyChange?.();
         }, error => {
           writable = false;
           failed(error, true);

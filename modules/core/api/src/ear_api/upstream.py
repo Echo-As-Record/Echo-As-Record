@@ -130,6 +130,27 @@ class Upstream:
         ) as client:
             yield client
 
+    @contextmanager
+    def module_reader(
+        self, binding: Binding, *, module: str, token: str
+    ) -> Iterator[RemoteStorageClient]:
+        """Verify the ordinary viewer, then use an explicitly bound read principal.
+
+        Reuse the very same server-selected account endpoint/UDS. Never broaden or
+        replace the original API identity, and never try another account on failure.
+        """
+        self._verify(binding)
+        if binding.role != "user" or token == binding.storage_token.get_secret_value():
+            raise PermissionDenied("dedicated application reader required")
+        with RemoteStorageClient(
+            token,
+            self.settings.storage_url,
+            module=module,
+            timeout=self.settings.timeout,
+            transport=self._new_transport(),
+        ) as client:
+            yield client
+
     def plugin_directory(
         self, binding: Binding, *, limit: int = 50, after: str = ""
     ) -> dict[str, Any]:

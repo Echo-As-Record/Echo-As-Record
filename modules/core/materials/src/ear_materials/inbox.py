@@ -6,17 +6,20 @@ import fcntl
 import hashlib
 import os
 import re
+import secrets
 import sqlite3
 import stat
 import tempfile
+import time
 from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import BinaryIO, Literal, cast
 from uuid import uuid4
 
-from ear_contracts.source_material import IDENTIFIER, KIND, Material
+from ear_contracts.source_material import IDENTIFIER, KIND, MAX_MATERIAL_BYTES, Material
 
 from ear_materials.policy import (
     InvalidPayload,
@@ -27,6 +30,7 @@ from ear_materials.policy import (
 )
 
 _CHUNK = 256 << 10
+_MAX_TICKETS = 4096
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS materials_v1 (
   seq INTEGER PRIMARY KEY,
@@ -44,6 +48,20 @@ CREATE TABLE IF NOT EXISTS materials_v1 (
   UNIQUE (source, kind, material_id)
 );
 CREATE INDEX IF NOT EXISTS materials_v1_dispatch ON materials_v1(target, state, seq);
+CREATE TABLE IF NOT EXISTS material_remote_claims_v1 (
+  receipt_id TEXT PRIMARY KEY NOT NULL,
+  token_digest BLOB NOT NULL CHECK(length(token_digest) = 32)
+);
+CREATE TABLE IF NOT EXISTS material_tick_clock_v1 (
+  singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+  observed INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO material_tick_clock_v1 VALUES (1, 0);
+CREATE TABLE IF NOT EXISTS material_tick_nonces_v1 (
+  operation_digest BLOB PRIMARY KEY NOT NULL,
+  expires INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS material_tick_expiration_v1 ON material_tick_nonces_v1(expires);
 """
 
 
@@ -62,8 +80,7 @@ class Delivery:
     material: Material
 
 
-def _secure_file(fd: int) -> None:
-    info = os.fstat(fd)
+def _secure_file(info: os.stat_result) -> None:
     if (
         not stat.S_ISREG(info.st_mode)
         or info.st_nlink != 1
@@ -73,9 +90,34 @@ def _secure_file(fd: int) -> None:
         raise MaterialUnavailable("unsafe materials file")
 
 
+_BOUND_SCHEMA = """
+CREATE TABLE material_binding_v1 (
+  singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+  binding TEXT NOT NULL
+);
+"""
+
+
+def _schema_signature(db: sqlite3.Connection) -> tuple[tuple, ...]:
+    return tuple(
+        tuple(row)
+        for row in db.execute("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name")
+    )
+
+
+@cache
+def _expected_schema() -> tuple[tuple, ...]:
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.executescript(_SCHEMA + _BOUND_SCHEMA)
+        return _schema_signature(db)
+
+
 class Inbox:
+    _binding: str | None
+
     def __init__(self, root: Path) -> None:
         self.root = root
+        self._binding = None
         self._check_root()
         with self._connect() as db:
             try:
@@ -83,6 +125,50 @@ class Inbox:
                 db.executescript(_SCHEMA)
             except sqlite3.Error:
                 raise MaterialUnavailable("material inbox unavailable") from None
+
+    @classmethod
+    def _bound(cls, root: Path, binding: str) -> Inbox:
+        if (
+            not isinstance(binding, str)
+            or not 1 <= len(binding) <= 256
+            or not binding.isprintable()
+            or not binding.strip()
+        ):
+            raise ValueError("invalid material inbox binding")
+        inbox = cls.__new__(cls)
+        inbox.root = root
+        inbox._binding = binding
+        return inbox
+
+    @classmethod
+    def initialize_bound(cls, root: Path, binding: str) -> Inbox:
+        """Exclusively provision a new database. Partial initialization is never retried."""
+        inbox = cls._bound(root, binding)
+        with inbox._connect(initialize=True) as db, db:
+            if db.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
+                raise MaterialUnavailable("cannot initialize bound material inbox")
+            db.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA + _BOUND_SCHEMA)
+            db.execute("INSERT INTO material_binding_v1 VALUES (1, ?)", (binding,))
+            inbox._verify_bound(db)
+        return inbox
+
+    @classmethod
+    def open_bound(cls, root: Path, binding: str) -> Inbox:
+        """Open only an existing, intact database, revalidating on every connection."""
+        inbox = cls._bound(root, binding)
+        with inbox._connect():
+            pass
+        return inbox
+
+    def _verify_bound(self, db: sqlite3.Connection) -> None:
+        if _schema_signature(db) != _expected_schema():
+            raise MaterialUnavailable("invalid bound material inbox schema")
+        rows = db.execute("SELECT singleton,binding FROM material_binding_v1").fetchall()
+        if len(rows) != 1 or tuple(rows[0]) != (1, self._binding):
+            raise MaterialUnavailable("material inbox binding mismatch")
+        clock = db.execute("SELECT singleton,observed FROM material_tick_clock_v1").fetchall()
+        if len(clock) != 1 or clock[0][0] != 1 or type(clock[0][1]) is not int or clock[0][1] < 0:
+            raise MaterialUnavailable("invalid material inbox clock")
 
     @property
     def _path(self) -> Path:
@@ -103,17 +189,45 @@ class Inbox:
             raise MaterialUnavailable("materials inbox must be a private directory") from None
 
     @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
+    def _connect(self, *, initialize: bool = False) -> Iterator[sqlite3.Connection]:
         self._check_root()
         try:
-            fd = os.open(self._path, os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_RDWR, 0o600)
-            try:
-                _secure_file(fd)
-            finally:
-                os.close(fd)
-            with closing(sqlite3.connect(self._path, timeout=10)) as db:
+            # Do not open/close a separate fd of an existing DB: doing so may release
+            # POSIX locks held by SQLite on other connections in this process.
+            flags = os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_RDWR
+            if initialize:
+                # Never replay stray journals into a newly created account database.
+                if any(
+                    os.path.lexists(str(self._path) + ext) for ext in ("-wal", "-shm", "-journal")
+                ):
+                    raise MaterialUnavailable("bound material inbox already exists")
+                os.close(os.open(self._path, flags, 0o600))
+            elif self._binding is None and not os.path.lexists(self._path):
+                with suppress(FileExistsError):
+                    os.close(os.open(self._path, flags, 0o600))
+            before = self._path.lstat()
+            _secure_file(before)
+            # SQLite opens its own descriptor: mode=rw never recreates the DB.
+            with closing(
+                sqlite3.connect(self._path.as_uri() + "?mode=rw", uri=True, timeout=10)
+            ) as db:
+                after = self._path.lstat()
+                _secure_file(after)
+                if not os.path.samestat(before, after):
+                    raise MaterialUnavailable("material inbox changed while opening")
                 db.row_factory = sqlite3.Row
+                db.execute("PRAGMA trusted_schema=OFF")
                 db.execute("PRAGMA synchronous=FULL")
+                if self._binding is not None and not initialize:
+                    self._verify_bound(db)
+                elif (
+                    self._binding is None
+                    and db.execute(
+                        "SELECT 1 FROM sqlite_schema WHERE name='material_binding_v1'"
+                    ).fetchone()
+                    is not None
+                ):
+                    raise MaterialUnavailable("material inbox requires a binding")
                 yield db
         except (OSError, sqlite3.Error):
             raise MaterialUnavailable("material inbox unavailable") from None
@@ -207,10 +321,8 @@ class Inbox:
                     blob.write(block)
             return Receipt(identifier, "accepted", False)
 
-    def deliver_once(
-        self, target: str, handle: Callable[[Delivery, BinaryIO], None]
-    ) -> Literal["idle", "busy", "dispatched", "rejected"]:
-        """One job per target. Handler must acknowledge idempotent durable acceptance."""
+    @contextmanager
+    def _worker_lock(self, target: str) -> Iterator[bool]:
         if re.fullmatch(KIND, target) is None:
             raise ValueError("invalid material target")
         self._check_root()
@@ -223,22 +335,45 @@ class Inbox:
         except OSError:
             raise MaterialUnavailable("cannot open material worker lock") from None
         try:
-            _secure_file(fd)
+            _secure_file(os.fstat(fd))
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
+                yield False
+            else:
+                yield True
+        finally:
+            os.close(fd)
+
+    @staticmethod
+    def _head(db: sqlite3.Connection, target: str) -> sqlite3.Row | None:
+        return db.execute(
+            "SELECT seq,id,source,metadata,digest,size,c.receipt_id IS NOT NULL AS claimed "
+            "FROM materials_v1 LEFT JOIN material_remote_claims_v1 c ON c.receipt_id=id "
+            "WHERE target=? AND state='accepted' ORDER BY seq LIMIT 1",
+            (target,),
+        ).fetchone()
+
+    @staticmethod
+    def _delivery(row: sqlite3.Row, target: str) -> Delivery:
+        return Delivery(
+            row["id"], row["source"], target, Material.model_validate_json(row["metadata"])
+        )
+
+    def deliver_once(
+        self, target: str, handle: Callable[[Delivery, BinaryIO], None]
+    ) -> Literal["idle", "busy", "dispatched", "rejected"]:
+        """One job per target. Handler must acknowledge idempotent durable acceptance."""
+        with self._worker_lock(target) as locked:
+            if not locked:
                 return "busy"
             with self._connect() as db:
-                row = db.execute(
-                    "SELECT seq,id,source,metadata,digest,size FROM materials_v1 "
-                    "WHERE target=? AND state='accepted' ORDER BY seq LIMIT 1",
-                    (target,),
-                ).fetchone()
+                row = self._head(db, target)
                 if row is None:
                     return "idle"
-                delivery = Delivery(
-                    row["id"], row["source"], target, Material.model_validate_json(row["metadata"])
-                )
+                if row["claimed"]:
+                    return "busy"
+                delivery = self._delivery(row, target)
                 state: Literal["dispatched", "rejected"] = "dispatched"
                 with db.blobopen("materials_v1", "payload", row["seq"], readonly=True) as blob:
                     digest = hashlib.sha256()
@@ -257,5 +392,108 @@ class Inbox:
                         (state, row["seq"]),
                     )
                 return state
-        finally:
-            os.close(fd)
+
+    def _consume_ticket(self, operation: str | None, expires: int | None) -> None:
+        """Burn an authenticated operation before looking at queue state, including idle.
+
+        Persist clock advancement/expiry cleanup even when the candidate is rejected.
+        Otherwise a later clock rollback could resurrect the very ticket we discarded.
+        """
+        if not isinstance(operation, str) or not re.fullmatch(r"[a-f0-9]{32}", operation):
+            raise MaterialRejected("invalid material claim ticket")
+        if type(expires) is not int:
+            raise MaterialRejected("invalid material claim ticket")
+        digest = hashlib.sha256(operation.encode("ascii")).digest()
+        with self._connect() as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            now = int(time.time())
+            floor = db.execute(
+                "SELECT observed FROM material_tick_clock_v1 WHERE singleton=1"
+            ).fetchone()
+            if floor is None or now < floor[0]:
+                raise MaterialUnavailable("material claim clock unavailable")
+            db.execute("UPDATE material_tick_clock_v1 SET observed=? WHERE singleton=1", (now,))
+            db.execute("DELETE FROM material_tick_nonces_v1 WHERE expires<=?", (now,))
+            full = False
+            if now < expires <= now + 60:
+                full = (
+                    db.execute("SELECT count(*) FROM material_tick_nonces_v1").fetchone()[0]
+                    >= _MAX_TICKETS
+                )
+                if (
+                    not full
+                    and db.execute(
+                        "INSERT OR IGNORE INTO material_tick_nonces_v1 VALUES (?,?)",
+                        (digest, expires),
+                    ).rowcount
+                    == 1
+                ):
+                    return
+        if full:
+            raise MaterialUnavailable("material claim ticket store full")
+        raise MaterialRejected("invalid or used material claim ticket")
+
+    def claim_remote(
+        self,
+        target: str,
+        *,
+        max_bytes: int,
+        operation: str | None = None,
+        expires: int | None = None,
+    ) -> tuple[Delivery, bytes, str] | None:
+        """Persist a one-shot claim before releasing any bytes to the trusted transport.
+
+        A lost response pins this target's head indefinitely; neither pump replays it.
+        """
+        if type(max_bytes) is not int or not 1 <= max_bytes <= MAX_MATERIAL_BYTES:
+            raise ValueError("invalid remote material limit")
+        if operation is not None or expires is not None:
+            self._consume_ticket(operation, expires)
+        with self._worker_lock(target) as locked:
+            if not locked:
+                raise MaterialUnavailable("material target busy")
+            with self._connect() as db:
+                row = self._head(db, target)
+                if row is None:
+                    return None
+                if row["claimed"]:
+                    raise MaterialUnavailable("material claim outstanding")
+                delivery = self._delivery(row, target)
+                with db.blobopen("materials_v1", "payload", row["seq"], readonly=True) as blob:
+                    if not 0 < len(blob) == row["size"] <= max_bytes:
+                        raise MaterialUnavailable("remote material size not admissible")
+                    payload = blob.read(row["size"])
+                    if hashlib.sha256(payload).hexdigest() != row["digest"]:
+                        raise MaterialUnavailable("stored material integrity check failed")
+                token = secrets.token_urlsafe(32)
+                with db:
+                    db.execute(
+                        "INSERT INTO material_remote_claims_v1(receipt_id,token_digest) "
+                        "VALUES (?,?)",
+                        (delivery.id, hashlib.sha256(token.encode("ascii")).digest()),
+                    )
+                return delivery, payload, token
+
+    def complete_remote(self, target: str, receipt_id: str, claim_token: str) -> None:
+        """Acknowledge exactly this remote claim; retries of that acknowledgment are safe."""
+        if re.fullmatch(KIND, target) is None:
+            raise ValueError("invalid material target")
+        if re.fullmatch(r"[A-Za-z0-9_-]{43}", claim_token) is None:
+            raise MaterialRejected("invalid material claim")
+        digest = hashlib.sha256(claim_token.encode("ascii")).digest()
+        with self._connect() as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT state,c.token_digest FROM materials_v1 "
+                "JOIN material_remote_claims_v1 c ON c.receipt_id=id WHERE id=? AND target=?",
+                (receipt_id, target),
+            ).fetchone()
+            if row is None or not secrets.compare_digest(digest, row["token_digest"]):
+                raise MaterialRejected("invalid material claim")
+            if row["state"] == "dispatched":
+                return
+            if row["state"] != "accepted":
+                raise MaterialUnavailable("inconsistent material claim state")
+            db.execute(
+                "UPDATE materials_v1 SET state='dispatched',payload=NULL WHERE id=?", (receipt_id,)
+            )

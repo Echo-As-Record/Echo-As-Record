@@ -39,6 +39,7 @@ from threading import Event
 from time import monotonic
 from typing import Protocol
 
+import managed_module_tick
 import mapped_recording
 import recording_slot
 from ear_api.account_directory import AccountDirectory
@@ -439,6 +440,27 @@ class Runtime:
         self._verified: dict[str, tuple[_Work, float]] = {}
         self._retry: dict[str, tuple[str, float]] = {}
         self._pending: dict[str, tuple[str, float]] = {}
+        self._rotate_modules = False
+        self._module_cursor: tuple[str, str] | None = None
+
+    def _extension_bindings(
+        self, work: dict[str, MappedWork]
+    ) -> tuple[managed_module_tick.Binding, ...]:
+        extensions = self.config.module_extensions
+        if extensions is None:
+            return ()
+        keys = {(b.subject, b.module_id): b for b in extensions.bindings if b.subject in work}
+        if not keys or not self._rotate_modules:
+            return tuple(
+                keys.values()
+            )  # explicit --once scans all, even across separate invocations.
+        # Advance before permission/I/O. A disabled or disconnected binding must
+        # not starve a different household. The cursor is not an execution lease.
+        ordered = sorted(keys)
+        prev = self._module_cursor
+        key = next((k for k in ordered if prev is None or k > prev), ordered[0])
+        self._module_cursor = key
+        return (keys[key],)
 
     def run(self, *, serve: bool, stop: Event, report: Callable[[Report], None]) -> Report:
         if not self.config.enabled:
@@ -453,14 +475,30 @@ class Runtime:
             self._verified.clear()
             self._retry.clear()
             self._pending.clear()
+            self._rotate_modules = serve
+            self._module_cursor = None
             mapped = self.mapped
             if mapped is None:
+                if self.config.module_extensions is not None:
+                    raise ValueError("external module tick bindings require mapped runtime")
                 inventory.check_paths()
                 owner_root = inventory.account_directory_file.parent
                 owner = _owner(inventory)
             else:
                 if inventory.materials_policy_file is not None:
                     raise ValueError("mapped materials bindings are not supported")
+                if self.config.module_extensions is not None:
+                    reserved_uids = {
+                        0,
+                        os.geteuid(),
+                        inventory.api_host_uid,
+                        mapped.layout.resource_root.stat().st_uid,
+                    }
+                    if os.geteuid() == 0 or any(
+                        b.worker_uid in reserved_uids
+                        for b in self.config.module_extensions.bindings
+                    ):
+                        raise ValueError("module workers require separate dedicated UIDs")
                 owner_root = _mapped_owner_root(
                     inventory, mapped.layout.resource_root, self.slot_directory
                 )
@@ -834,6 +872,24 @@ class Runtime:
                 extraction[subject] = "tick" if ticked else "not_admitted"
             except Exception:
                 extraction[subject] = "unavailable"
+        # This is the existing serial owner loop, after lifecycle and per-lane
+        # verification. Unknown module outcomes have a separate durable fence;
+        # extensions have no access to the recording/GPU slot or host commands.
+        modules = {s: dict(w.modules) for s, w in work.items() if w.modules}
+        for binding in self._extension_bindings(work):
+            if stop.is_set():
+                break
+            subject = binding.subject
+
+            def module_eligible(subject: str = subject) -> bool:
+                check_view()
+                return eligible(subject)
+
+            owner_root = inventory.managed_runtime_resources_directory.parent
+            state = managed_module_tick.dispatch(
+                owner_root, binding, inventory.public_origin, module_eligible
+            )
+            modules.setdefault(subject, {})[binding.module_id] = {"tick": state}
         result = self._report(provisioning, kinds, recording, extraction, stop)
         return Report(
             result.status,
@@ -842,7 +898,7 @@ class Runtime:
             result.recording,
             result.recording_lane,
             result.extraction,
-            {subject: entry.modules for subject, entry in work.items() if entry.modules},
+            modules,
         )
 
     def _mapped_recording(
