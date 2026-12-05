@@ -104,6 +104,7 @@ CONSUMERS = {
     "extraction": "extraction.jobs",
     "dependency": "dependency.changes",
 }
+ATTRIBUTION_FETCH_BACKOFF = (1, 2, 4, 8, 16, 30, 30, 30)
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 FILE_FLAGS = os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 MAX_CONFIG = 65536
@@ -642,6 +643,10 @@ def healthy(config: Settings) -> bool:
         os.close(fd)
 
 
+class AttributionFetchUnavailable(ServiceUnavailable):
+    """Only the existing attribution consumer's fetch can enter backoff."""
+
+
 class PumpStorage(RemoteStorageClient):
     """Expose swallowed handler failures as generic pump failure, after SDK NACK."""
 
@@ -686,6 +691,14 @@ class PumpStorage(RemoteStorageClient):
                                 "observed_at": time.time(),
                             },
                         )
+            if (
+                self.state.config.module == "attribution"
+                and method == "POST"
+                and path == "/v1/consumers/fetch"
+                and request_id is None
+                and isinstance(exc, ServiceUnavailable)
+            ):
+                raise AttributionFetchUnavailable("attribution fetch unavailable") from None
             raise
         if self.state.config.transcript_course_sessions:
             # Successful authenticated Storage progress (including intent/return
@@ -1026,13 +1039,23 @@ def _run(
                     )
                     scheduler.subscribe()  # authority + recovery, never a visibility override
                     advance = scheduler.tick
+                fetch_failures = 0
                 while not stop.is_set():
                     if config.module == "dependency":
                         client.poll_batch(
                             config.consumer, max_deliveries=config.max_events_per_tick
                         )
                     else:
-                        client.poll_once(config.consumer)
+                        try:
+                            client.poll_once(config.consumer)
+                        except AttributionFetchUnavailable:
+                            if fetch_failures >= len(ATTRIBUTION_FETCH_BACKOFF):
+                                raise
+                            state.health("backoff")
+                            stop.wait(ATTRIBUTION_FETCH_BACKOFF[fetch_failures])
+                            fetch_failures += 1
+                            continue
+                        fetch_failures = 0
                     if not stop.is_set():
                         advance()
                         state.health("ready")
