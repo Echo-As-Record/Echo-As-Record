@@ -43,6 +43,7 @@ import octopus_mapped_launcher as launch
 import provision_local as local
 from clean_network_guard import guard as network_guard
 from ear_api.interaction_paths import _directory
+from ear_api.upstream import GatewayError
 from fair_slot import FairSlot, Readiness
 from managed_directory_client import ManagedDirectoryClient
 from managed_runtime import MappedRuntime, Report, Runtime, _emit
@@ -51,6 +52,7 @@ from octopus_mapped_backend import OctopusMappedBackend, _helper_exchange
 from provision_accounts import HostConfig, HostInventory, _mapped_fingerprint, read_document
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from recording_slot import Result
+from warm_api_probe import WarmProbe, worker_script
 
 _ERROR = "octopus mapped assembly unavailable"
 _CONFIG = "/ear-c32/api-config/api.json"
@@ -140,56 +142,59 @@ class BindingConfig(_Strict):
 
 
 # Only whitelisted metadata leaves the API; never raw config/env/credentials.
-_API_PROBE = r"""
+_PROBE_DEFINITIONS = r"""
 import hashlib,json,os,stat,sys
 from pathlib import Path
 from ear_api.models import load_json_object
 from ear_api.multiuser import MultiuserSettings
 from ear_api.private_settings import PrivateSettingsFile
 from ear_api.interaction_paths import _mounts, _require_no_nested_mounts
-config,paths=sys.argv[1],json.loads(sys.argv[2])
-# A live API loads this immutable config at start. Any later replace/write,
-# including a same-content replace, invalidates the proof until API restart.
-before=Path(config).stat()
-assert before.st_ctime_ns <= int(sys.argv[3])
-store=PrivateSettingsFile(Path(config),1048576,"unavailable",trusted_parents=True)
-with store.locked(write=False) as fd: raw=store.read(fd)
-after=Path(config).stat()
-keys=("st_dev","st_ino","st_size","st_mtime_ns","st_ctime_ns")
-assert all(getattr(before,k)==getattr(after,k) for k in keys)
-assert raw is not None
-settings=MultiuserSettings.model_validate(load_json_object(raw, authority=False))
-s=dict(x.split(":",1) for x in Path("/proc/self/status").read_text().splitlines() if ":" in x)
-# Docker may repeat the primary gid. This adds no group access; reject every
-# foreign gid. Only the Docker API view permits this; mapped helpers still clear groups.
-assert os.getresuid()==(10001,)*3 and os.getresgid()==(10001,)*3
-assert set(os.getgroups()) <= {10001}
-assert s["NoNewPrivs"].strip()=="1"
-assert all(int(s[k],16)==0 for k in ("CapEff","CapPrm","CapBnd","CapAmb","CapInh"))
-sockets=("/var/run/docker.sock","/run/docker.sock","/run/user/1000/docker.sock")
-assert not any(os.access(p,os.W_OK) for p in sockets)
-pins={}
-mounts=_mounts()
-for p in paths:
-    _require_no_nested_mounts(Path(p), mounts)
-    i=os.stat(p,follow_symlinks=False)
-    assert stat.S_ISDIR(i.st_mode)
-    pins[p]=[i.st_dev,i.st_ino,i.st_uid,i.st_gid,i.st_mode]
-print(json.dumps({"version":1,"config_sha256":hashlib.sha256(raw).hexdigest(),
- "mode":settings.mode,"static_accounts":len(settings.accounts),
- "managed_accounts_only":settings.managed_accounts_only,
- "static_subjects":sorted(
-     b.subject for a in settings.accounts for b in a.bindings if b.role=="user"),
- "origins":([settings.presentation_settings().public_origin] if settings.managed_accounts_only
-            else sorted(set(a.public_origin for a in settings.accounts))),
- "bases":list(settings.approved_model_base_urls),
- "directory":str(settings.account_directory_file),
- "registry":str(settings.managed_runtime_directory),
- "resources":str(settings.managed_runtime_resources_directory),
- "policy":str(settings.account_module_settings_directory),
- "storage_socket":str(settings.managed_storage_socket_directory),"pins":pins},
- separators=(",",":")),flush=True)
+
+def probe():
+    config,paths=sys.argv[1],json.loads(sys.argv[2])
+    # A live API loads this immutable config at start. Any later replace/write,
+    # including a same-content replace, invalidates the proof until API restart.
+    before=Path(config).stat()
+    assert before.st_ctime_ns <= int(sys.argv[3])
+    store=PrivateSettingsFile(Path(config),1048576,"unavailable",trusted_parents=True)
+    with store.locked(write=False) as fd: raw=store.read(fd)
+    after=Path(config).stat()
+    keys=("st_dev","st_ino","st_size","st_mtime_ns","st_ctime_ns")
+    assert all(getattr(before,k)==getattr(after,k) for k in keys)
+    assert raw is not None
+    settings=MultiuserSettings.model_validate(load_json_object(raw, authority=False))
+    s=dict(x.split(":",1) for x in Path("/proc/self/status").read_text().splitlines() if ":" in x)
+    # Docker may repeat the primary gid. This adds no group access; reject every
+    # foreign gid. Only the Docker API view permits this; mapped helpers still clear groups.
+    assert os.getresuid()==(10001,)*3 and os.getresgid()==(10001,)*3
+    assert set(os.getgroups()) <= {10001}
+    assert s["NoNewPrivs"].strip()=="1"
+    assert all(int(s[k],16)==0 for k in ("CapEff","CapPrm","CapBnd","CapAmb","CapInh"))
+    sockets=("/var/run/docker.sock","/run/docker.sock","/run/user/1000/docker.sock")
+    assert not any(os.access(p,os.W_OK) for p in sockets)
+    pins={}
+    mounts=_mounts()
+    for p in paths:
+        _require_no_nested_mounts(Path(p), mounts)
+        i=os.stat(p,follow_symlinks=False)
+        assert stat.S_ISDIR(i.st_mode)
+        pins[p]=[i.st_dev,i.st_ino,i.st_uid,i.st_gid,i.st_mode]
+    return {"version":1,"config_sha256":hashlib.sha256(raw).hexdigest(),
+     "mode":settings.mode,"static_accounts":len(settings.accounts),
+     "managed_accounts_only":settings.managed_accounts_only,
+     "static_subjects":sorted(
+         b.subject for a in settings.accounts for b in a.bindings if b.role=="user"),
+     "origins":([settings.presentation_settings().public_origin] if settings.managed_accounts_only
+                else sorted(set(a.public_origin for a in settings.accounts))),
+     "bases":list(settings.approved_model_base_urls),
+     "directory":str(settings.account_directory_file),
+     "registry":str(settings.managed_runtime_directory),
+     "resources":str(settings.managed_runtime_resources_directory),
+     "policy":str(settings.account_module_settings_directory),
+     "storage_socket":str(settings.managed_storage_socket_directory),"pins":pins}
 """
+_API_PROBE = _PROBE_DEFINITIONS + '\nprint(json.dumps(probe(), separators=(",",":")), flush=True)\n'
+_WARM_API_PROBE = worker_script(_PROBE_DEFINITIONS)
 _INSPECT = """{{json .Id}}
 {{json .Image}}
 {{json .Path}}
@@ -212,6 +217,7 @@ class ApiView:
     inventory: HostInventory
     binding: BindingConfig
     assembly_path: Path
+    warm: WarmProbe | None = None
 
     def __post_init__(self):
         self._target = None
@@ -422,7 +428,7 @@ class ApiView:
         """
         self._verify(api_only=True)
 
-    def _verify(self, *, api_only: bool = False) -> None:
+    def _verify(self, *, api_only: bool = False, subject: str | None = None) -> dict | None:
         try:
             _require(sys.platform == "linux" and os.geteuid() == os.getegid() == 1000)
             _require(launch.load_assembly(self.assembly_path) == self._initial_assembly)
@@ -444,22 +450,51 @@ class ApiView:
             _require(set(before["security"] or ()) == {"no-new-privileges:true"})
             self._process(before["state"]["Pid"])
             self._mounts(before["mounts"])
-            result = self._docker(
-                "exec",
-                "--user",
-                "10001:10001",
-                b.api_container_id,
-                b.api_python,
-                "-I",
-                "-B",
-                "-c",
-                _API_PROBE,
-                _CONFIG,
-                json.dumps([m.target for m in b.api_binds], separators=(",", ":")),
-                str(_started_ns(before["state"]["StartedAt"])),
-            )
-            _require(result.returncode == 0 and len(result.stdout) <= 16384)
-            info = json.loads(result.stdout)
+            paths = json.dumps([m.target for m in b.api_binds], separators=(",", ":"))
+            started = str(_started_ns(before["state"]["StartedAt"]))
+
+            def args(script):
+                return (
+                    "--user",
+                    "10001:10001",
+                    b.api_container_id,
+                    b.api_python,
+                    "-I",
+                    "-B",
+                    "-c",
+                    script,
+                    _CONFIG,
+                    paths,
+                    started,
+                )
+
+            status = None
+            if self.warm is not None and not api_only:
+                _require(b.installation_mode == "fresh" and self._target is not None)
+                local._check_octopus_target(self._target)
+                reply = self.warm.query(
+                    before["state"]["Pid"],
+                    (
+                        str(_DOCKER),
+                        "--config",
+                        "/proc/self/fd",
+                        "--host",
+                        "unix://" + str(_SOCKET),
+                        "exec",
+                        "-i",
+                        *args(_WARM_API_PROBE),
+                    ),
+                    subject=subject,
+                )
+                _require(type(reply) is list and len(reply) == 2)
+                info, status = reply
+                _require(status is None if subject is None else type(status) is dict)
+                local._check_octopus_target(self._target)
+            else:
+                _require(subject is None)
+                result = self._docker("exec", *args(_API_PROBE))
+                _require(result.returncode == 0 and len(result.stdout) <= 16384)
+                info = json.loads(result.stdout)
             _require(
                 set(info)
                 == {
@@ -517,7 +552,10 @@ class ApiView:
             self.static_subjects = frozenset(subjects)
             if self.existing_subjects:
                 _require(self.existing_subjects == self.static_subjects)
+            return status
         except Exception:
+            if self.warm is not None:
+                self.warm.close()
             raise ValueError(_ERROR) from None
 
 
@@ -670,6 +708,22 @@ class OctopusRuntime(Runtime):
 class DrainingDirectoryClient(ManagedDirectoryClient):
     """Bounded framing; join even a failed helper exchange, never kill PID 1."""
 
+    status_view: ApiView | None = None
+
+    def _call(self, op, **args):
+        if op != "runtime_status" or self.status_view is None:
+            return super()._call(op, **args)
+        try:
+            reply = self.status_view._verify(subject=args["subject"])
+        except ValueError:
+            reply = None
+        if type(reply) is dict and type(reply.get("v")) is int and reply["v"] == 1:
+            if reply == {"v": 1, "error": "not_found"}:
+                raise GatewayError(404, "account_not_found")
+            if reply.keys() == {"v", "op", "result"} and reply["op"] == op:
+                return reply["result"]  # runtime_status validates both enums
+        raise GatewayError(503, "account_directory_unavailable")
+
     def _exchange(self, data: bytes) -> bytes:
         from managed_directory_worker import REPLY_LIMIT, REQUEST_LIMIT
 
@@ -690,11 +744,19 @@ class DrainingLayoutClient(MappedLayoutClient):
 
 
 def assemble(
-    inventory: HostInventory, assembly_path: Path, binding: BindingConfig
+    inventory: HostInventory,
+    assembly_path: Path,
+    binding: BindingConfig,
+    *,
+    warm: WarmProbe | None = None,
 ) -> MappedRuntime:
     view = ApiView(inventory, binding, assembly_path)
+    view.warm = warm
     directory = DrainingDirectoryClient(launch.build_argv(assembly_path, "directory"))
     directory._check_target = view
+    if warm is not None:
+        _require(binding.installation_mode == "fresh")
+        directory.status_view = view
 
     def verified(inv, resources, argv, config):
         _require(
@@ -762,6 +824,7 @@ def main(argv: list[str] | None = None) -> int:
     old_logging = logging.root.manager.disable
     logging.disable(logging.CRITICAL)
     smoke = None
+    warm = None
     stop = Event()
     previous = {}
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
@@ -778,7 +841,8 @@ def main(argv: list[str] | None = None) -> int:
         binding = BindingConfig.model_validate(read_document(args.binding))
         _require(binding.installation_mode == args.installation_mode)
         _require(not args.provision_only or binding.installation_mode == "fresh")
-        mapped = assemble(config.inventory, args.assembly, binding)
+        warm = WarmProbe() if args.serve and binding.installation_mode == "fresh" else None
+        mapped = assemble(config.inventory, args.assembly, binding, warm=warm)
         smoke = SmokeLock(binding)
         for name in tuple(os.environ):
             if name.startswith("PG"):
@@ -800,6 +864,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     finally:
         try:
+            if warm is not None:
+                warm.close()
             if smoke is not None and smoke.unknown:
                 try:
                     _emit(Report("recording_recovery_required"))

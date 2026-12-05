@@ -15,9 +15,8 @@ import sys
 from pathlib import Path
 
 from ear_api.account_directory import AccountDirectory
+from ear_api.directory_primitives import GatewayError, decode_json_object
 from ear_api.interaction_paths import require_private_settings_root
-from ear_api.models import decode_json_object
-from ear_api.upstream import GatewayError
 
 VERSION = 1
 REQUEST_LIMIT = 256

@@ -31,7 +31,7 @@ import stat
 import sys
 from collections import Counter
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field
 from itertools import islice
 from pathlib import Path
@@ -79,6 +79,44 @@ _SUBJECT = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 _POLL = 1.0
 _RETRY = 30.0
 _REVERIFY = 120.0
+
+
+class _InitializationWake:
+    """Scheduling hint only; never read the API-owned account file on the host.
+
+    An AccountDirectory write atomically replaces a child of this directory. Take
+    the first stamp BEFORE the ordinary pending scan, not after it. Even when
+    directory metadata is unavailable/coarse, the normal per-pass scan remains;
+    a bounded recheck also covers long idle verification passes on those filesystems.
+    """
+
+    def __init__(self, directory: Path, pending: Callable[[], bool]) -> None:
+        self.directory = directory
+        self.pending = pending
+        self.stamp = self._stamp()
+        self.again = monotonic() + 4.0
+        self.requested = False
+
+    def _stamp(self) -> tuple[int, ...] | None:
+        try:
+            st = self.directory.stat(follow_symlinks=False)
+        except OSError:
+            return None
+        return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns
+
+    def due(self) -> bool:
+        if self.requested:
+            return True
+        stamp = self._stamp()
+        if stamp == self.stamp and monotonic() < self.again:
+            return False
+        # Capture before the authoritative probe so a concurrent change is not lost.
+        self.stamp = stamp
+        # A failed hint grants nothing and does not bypass any normal checks.
+        with suppress(Exception):
+            self.requested = self.pending()
+        self.again = monotonic() + 4.0
+        return self.requested
 
 
 class OwnerBusy(RuntimeError):
@@ -441,6 +479,7 @@ class Runtime:
         self._retry: dict[str, tuple[str, float]] = {}
         self._pending: dict[str, tuple[str, float]] = {}
         self._rotate_modules = False
+        self._resident = False
         self._module_cursor: tuple[str, str] | None = None
 
     def _extension_bindings(
@@ -476,6 +515,7 @@ class Runtime:
             self._retry.clear()
             self._pending.clear()
             self._rotate_modules = serve
+            self._resident = serve
             self._module_cursor = None
             mapped = self.mapped
             if mapped is None:
@@ -540,7 +580,9 @@ class Runtime:
                     if result != previous:
                         report(result)
                         previous = result
-                    if not serve or stop.wait(_POLL):
+                    if not serve or stop.is_set():
+                        break
+                    if result.status != "initialization_pending" and stop.wait(_POLL):
                         break
                 if result is None or (stop.is_set() and result.status != "stopped"):
                     result = Report("stopped")
@@ -710,8 +752,24 @@ class Runtime:
             if _mapped_fingerprint(inventory, mapped.layout.resource_root) != fingerprint:
                 raise ValueError("mapped runtime roots changed")
 
-        check_view()
         directory = mapped.directory
+        wake = (
+            _InitializationWake(
+                inventory.account_directory_file.parent,
+                lambda: bool(
+                    _Pending(
+                        directory, self._pending, mapped.reserved_subjects()
+                    ).pending_initializations()
+                ),
+            )
+            if self._resident
+            else None
+        )
+
+        def due() -> bool:
+            return wake is not None and not stop.is_set() and wake.due()
+
+        check_view()
         provision, provisioning = self._reconcile(
             inventory, directory, mapped.backend, stop, layout=mapped.layout, check_view=check_view
         )
@@ -783,13 +841,16 @@ class Runtime:
             except Exception:
                 kinds[subject] = "unverified"
         work: dict[str, MappedWork] = {}
+        verifying = True
         for subject, lane in lanes.items():
+            if due():
+                return Report("initialization_pending", provisioning)
             if any(counts[key] != 1 for key in keys(lane.plan)):
                 kinds[subject] = "conflict"
                 continue
 
             def check(subject: str = subject) -> None:
-                if not eligible(subject):
+                if (verifying and due()) or not eligible(subject):
                     raise Stopped
 
             try:
@@ -810,6 +871,8 @@ class Runtime:
 
         if existing is not None:
             for subject in sorted(active & existing_subjects):
+                if due():
+                    return Report("initialization_pending", provisioning)
                 binding = retained.get(subject)
                 if binding is None:
                     continue
@@ -818,6 +881,8 @@ class Runtime:
                     continue
 
                 def check(subject: str = subject) -> None:
+                    if verifying and due():
+                        raise Stopped
                     check_view()
                     if not eligible(subject):
                         raise Stopped
@@ -841,6 +906,11 @@ class Runtime:
                 else:
                     kinds[subject] = "verified"
 
+        # Some bound launchers retain their check closure. Never interrupt an
+        # admitted recording/extraction or leave its FairSlot claim uncertain.
+        verifying = False
+        if due():
+            return Report("initialization_pending", provisioning)
         recording = self._mapped_recording(
             active,
             work,
@@ -848,10 +918,13 @@ class Runtime:
             check_view,
             stop,
             is_active=lambda subject: directory.runtime_status(subject)[0] == "active",
+            yield_before_claim=due,
         )
+        if recording.status == "initialization_pending":
+            return Report("initialization_pending", provisioning, kinds, recording.status)
         extraction = {}
         for subject, entry in work.items():
-            if stop.is_set():
+            if stop.is_set() or due():
                 break
             try:
                 check_view()
@@ -877,7 +950,7 @@ class Runtime:
         # extensions have no access to the recording/GPU slot or host commands.
         modules = {s: dict(w.modules) for s, w in work.items() if w.modules}
         for binding in self._extension_bindings(work):
-            if stop.is_set():
+            if stop.is_set() or due():
                 break
             subject = binding.subject
 
@@ -892,7 +965,7 @@ class Runtime:
             modules.setdefault(subject, {})[binding.module_id] = {"tick": state}
         result = self._report(provisioning, kinds, recording, extraction, stop)
         return Report(
-            result.status,
+            "initialization_pending" if due() and result.status == "done" else result.status,
             result.provisioning,
             result.prerequisites,
             result.recording,
@@ -910,7 +983,10 @@ class Runtime:
         stop: Event,
         *,
         is_active: Callable[[str], bool] | None = None,
+        yield_before_claim: Callable[[], bool] | None = None,
     ) -> recording_slot.Result:
+        postponed = False
+
         def probe(subject: str) -> Snapshot:
             if not eligible(subject):
                 return Snapshot(
@@ -938,8 +1014,21 @@ class Runtime:
 
             return mapped_recording.call_lane(work[subject].recording_argv, permit=permit)
 
+        def selection(subject: str) -> Snapshot:
+            # FairSlot scans every binding in strict mode BEFORE writing a claim.
+            # Never use this yield in permit() after a lease has been issued.
+            nonlocal postponed
+            if yield_before_claim is not None and yield_before_claim():
+                postponed = True
+                return Snapshot(Readiness.UNKNOWN)
+            snapshot = probe(subject)
+            if yield_before_claim is not None and yield_before_claim():
+                postponed = True
+                return Snapshot(Readiness.UNKNOWN)
+            return snapshot
+
         def bind(subject: str) -> Binding:
-            return Binding(subject, lambda: probe(subject), lambda _: launch(subject))
+            return Binding(subject, lambda: selection(subject), lambda _: launch(subject))
 
         if stop.is_set():
             return recording_slot.Result("stopped")
@@ -964,6 +1053,8 @@ class Runtime:
         except SlotHeld as held:
             return recording_slot.Result("slot_held", held.claim.lane)
         except ReadinessUnknown as failed:
+            if postponed:
+                return recording_slot.Result("initialization_pending")
             return recording_slot.Result("refresh_unavailable", failed.lane)
         except Exception:
             return recording_slot.Result("unavailable")

@@ -14,9 +14,8 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
-from ear_api.models import MAX_REVISION, decode_json_object
+from ear_api.directory_primitives import MAX_REVISION, GatewayError, decode_json_object
 from ear_api.private_settings import PrivateSettingsFile
-from ear_api.upstream import GatewayError
 
 _UNAVAILABLE = "account_directory_unavailable"
 _LIMIT = 1 << 20
