@@ -161,7 +161,8 @@ def init_any(browser):
     return reply["initStatus"]
 
 
-def test_isolated_preparation_and_mapped_api(request, monkeypatch):
+@pytest.mark.parametrize("external", [False, True], ids=["loopback-browser", "external-origin-api"])
+def test_isolated_preparation_and_mapped_api(request, monkeypatch, external):
     if os.getenv("EAR_RUN_STANDBY_SLOT_E2E") != "1":
         pytest.skip("requires disposable local PostgreSQL, JetStream, Chromium and mapped UID")
     for k in ("EAR_RUN_POSTGRES_TESTS", "EAR_RUN_NATS_TESTS", "EAR_WORKSPACE_BROWSER"):
@@ -279,6 +280,14 @@ def test_isolated_preparation_and_mapped_api(request, monkeypatch):
                 )
                 assert src.is_dir() and not dst.exists()
                 src.rename(dst)
+        public_host = "ear.example.test"
+        public_origin = "https://" + public_host
+        origin_headers = {"Host": public_host, "Origin": public_origin} if external else {}
+        api_env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
+        if external:
+            # Model the HTTP leg *after* trusted TLS termination. All actual network
+            # connections stay in this local, disposable test. No public DNS or PKI.
+            api_env["EAR_API_EXTERNAL_HTTPS_ORIGIN"] = public_origin
         api = subprocess.Popen(
             [
                 "/usr/bin/unshare",
@@ -305,7 +314,7 @@ def test_isolated_preparation_and_mapped_api(request, monkeypatch):
             pass_fds=(listener.fileno(),),
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
-            env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+            env=api_env,
         )
 
         def stop_api():
@@ -332,11 +341,27 @@ def test_isolated_preparation_and_mapped_api(request, monkeypatch):
         assert (
             flow._call(http, key, "GET", "/v1/session", 503)["code"] == "personal_lane_unavailable"
         )
+        if external:
+            assert http.get(flow.ACCOUNTS, headers=origin_headers).status_code == 401
+            assert http.get("/v1/module-worker/permit", headers=origin_headers).status_code == 404
+            # Mismatched origins must not consume the pre-warmed slot.
+            rejected = flow._call(
+                http, key, "POST", flow.ACCOUNT_RUNTIME, 403, headers={"Host": public_host}, json={}
+            )
+            assert rejected["code"] == "cross_origin_denied"
+            assert flow._call(http, key, "GET", flow.ACCOUNT_RUNTIME) == {"state": "uninitialized"}
         tick = time.monotonic()
-        code = init_any(browser)
-        assert code == 200, "pre-verified slot not claimed"
-        assert flow._call(http, key, "GET", flow.ACCOUNT_RUNTIME) == {"state": "ready"}
-        browser("ready", subject="charlie")
+        if external:
+            activated = flow._call(
+                http, key, "POST", flow.ACCOUNT_RUNTIME, headers=origin_headers, json={}
+            )
+            assert activated == {"state": "ready"}
+        else:
+            assert init_any(browser) == 200, "pre-verified slot not claimed"
+            browser("ready", subject="charlie")
+        assert flow._call(http, key, "GET", flow.ACCOUNT_RUNTIME, headers=origin_headers) == {
+            "state": "ready"
+        }
         assert flow._call(http, key, "GET", flow.ME) == {"role": "user", "subject": "charlie"}
         ctrl = f"{flow.CONTROLS}/{flow.NOTES}"
         enable = {"enabled": True, "expected_revision": 1}
@@ -350,6 +375,7 @@ def test_isolated_preparation_and_mapped_api(request, monkeypatch):
             "POST",
             "/v1/feedback",
             202,
+            headers=origin_headers,
             json={
                 "request_id": flow.new_id(),
                 "module": "extraction",
@@ -357,15 +383,18 @@ def test_isolated_preparation_and_mapped_api(request, monkeypatch):
             },
         )
         feedback = f"/v1/feedback/{reply['feedback_id']}/status"
-        assert flow._call(http, key, "GET", feedback)["status"] == "pending"
+        assert flow._call(http, key, "GET", feedback, headers=origin_headers)["status"] == "pending"
         print(
-            "EAR_ISOLATED_MAPPED_API_CLICK_MS",
+            "EAR_ISOLATED_EXTERNAL_API_MS" if external else "EAR_ISOLATED_MAPPED_API_CLICK_MS",
             round(1000 * (time.monotonic() - tick), 1),
             "initial_http",
-            code,
+            200,
         )
         flow._call(http, owner_key, "PUT", ctrl, json=enable)
-        assert flow._call(http, owner_key, "GET", feedback, 404)["code"] == "not_found"
+        assert (
+            flow._call(http, owner_key, "GET", feedback, 404, headers=origin_headers)["code"]
+            == "not_found"
+        )
         # This writes a real intake receipt, but intentionally does not start ASR.
         recording = f"{flow.CONTROLS}/{flow.RECORDING}"
         flow._call(http, key, "PUT", recording, json=enable)

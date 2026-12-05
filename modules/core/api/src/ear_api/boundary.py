@@ -34,6 +34,9 @@ RECORDING_UPLOADS = "/v1/recording-uploads"
 USER_MODULES = "/v1/user-modules"
 USER_MODULE_REVISION_MAX = (1 << 53) - 1
 _USER_MODULE_SETTINGS = re.compile(rf"{USER_MODULES}/{MODULE_ID}/settings")
+# Private ASGI metadata set only after the outer multiuser dispatcher validates
+# the exact configured Host/Origin pair. It is not an HTTP or forwarding header.
+VERIFIED_EXTERNAL_ORIGIN = "ear_api.verified_external_origin"
 
 HEADERS = {
     "Cache-Control": "no-store",
@@ -154,12 +157,25 @@ class Boundary:
         broker_request = self.settings.authenticated_module_center and (
             route_path == "/v1/module-center" or route_path.startswith("/v1/module-center/")
         )
-        if self.settings.test_no_auth or upload or job_status or location_request or broker_request:
+        external_origin = scope.get(VERIFIED_EXTERNAL_ORIGIN)
+        if external_origin is not None and (
+            self.settings.test_no_auth or not isinstance(external_origin, str)
+        ):
+            raise GatewayError(403, "cross_origin_denied")
+        public_origin = external_origin or self.settings.public_origin
+        if (
+            external_origin is not None
+            or self.settings.test_no_auth
+            or upload
+            or job_status
+            or location_request
+            or broker_request
+        ):
             hosts = [v.decode("latin1") for k, v in headers if k.lower() == b"host"]
-            assert self.settings.public_origin is not None
-            expected = httpx.URL(self.settings.public_origin).netloc.decode("ascii")
+            assert public_origin is not None
+            expected = httpx.URL(public_origin).netloc.decode("ascii")
             # Container-local health checks use the service port, not the browser port.
-            health = path in {"/health/live", "/health/ready"}
+            health = external_origin is None and path in {"/health/live", "/health/ready"}
             if hosts != [expected] and not (health and hosts == ["127.0.0.1:8086"]):
                 raise GatewayError(403, "host_denied")
             sites = [v for k, v in headers if k.lower() == b"sec-fetch-site"]
@@ -178,9 +194,7 @@ class Boundary:
             raise GatewayError(422, "invalid_input")
         origins = [v.decode("latin1") for k, v in headers if k.lower() == b"origin"]
         if origins and (
-            len(origins) != 1
-            or self.settings.public_origin is None
-            or origins[0] != self.settings.public_origin.rstrip("/")
+            len(origins) != 1 or public_origin is None or origins[0] != public_origin.rstrip("/")
         ):
             raise GatewayError(403, "cross_origin_denied")
         if any(k.lower() == b"content-encoding" and v != b"identity" for k, v in headers):

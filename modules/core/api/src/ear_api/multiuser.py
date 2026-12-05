@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import os
 import re
 import time
 from collections.abc import Iterator
@@ -24,7 +25,13 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from ear_api.account_directory import AccountDirectory, AccountRecord
 from ear_api.account_model_settings import ACCOUNT_MODEL, AccountModelSettings, approved_base
 from ear_api.account_module_controls import MODULE_CONTROLS, STOCK_MODULES, AccountModuleControls
-from ear_api.boundary import USER_MODULES, Boundary, failure, response
+from ear_api.boundary import (
+    USER_MODULES,
+    VERIFIED_EXTERNAL_ORIGIN,
+    Boundary,
+    failure,
+    response,
+)
 from ear_api.config import LOOPBACK_HOSTS, Settings
 from ear_api.dynamic_accounts import UNAVAILABLE as LANE_UNAVAILABLE
 from ear_api.dynamic_accounts import BindingView, DynamicAccounts, DynamicBinding, endpoint
@@ -64,6 +71,7 @@ class ManagedServerSettings(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
     public_origin: str = Field(strict=True)
+    external_https_origin: str | None = Field(default=None, strict=True, max_length=261)
     static_dir: Path | None = Path(__file__).with_name("static")
 
     @model_validator(mode="after")
@@ -81,6 +89,16 @@ class ManagedServerSettings(BaseModel):
                 raise ValueError
         except (httpx.InvalidURL, ValueError):
             raise ValueError("invalid configured server origin") from None
+        if (
+            self.external_https_origin is not None
+            and re.fullmatch(
+                r"https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
+                r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?",
+                self.external_https_origin,
+            )
+            is None
+        ):
+            raise ValueError("external origin must be a canonical HTTPS DNS name")
         return self
 
     def presentation(self) -> Settings:
@@ -823,6 +841,21 @@ async def _recording_entry(scope: Scope, receive: Receive, send: Send) -> None:
 
 
 def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
+    # Some deployed hosts also validate the same JSON with a separately pinned
+    # runtime. Allow the HTTP process to opt in without changing that shared file.
+    deployed_origin = os.environ.get("EAR_API_EXTERNAL_HTTPS_ORIGIN")
+    if deployed_origin is not None:
+        server = settings.server
+        if server is None or server.external_https_origin is not None:
+            raise ValueError(
+                "external HTTPS origin requires one managed server configuration source"
+            )
+        settings = MultiuserSettings.model_validate(
+            {
+                **settings.model_dump(),
+                "server": {**server.model_dump(), "external_https_origin": deployed_origin},
+            }
+        )
     production = settings.mode == "production"
     module_root = settings.account_module_settings_directory
     profile_files = settings.account_model_profile_files or {}
@@ -1006,7 +1039,9 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
     origin = neutral.public_origin
     assert origin is not None  # Validated by MultiuserSettings.
     expected_host = httpx.URL(origin).netloc
-    origins = ([], [origin.rstrip("/").encode("ascii")])
+    canonical_origin = origin.rstrip("/").encode("ascii")
+    external_origin = settings.server.external_https_origin if settings.server is not None else None
+    external_host = httpx.URL(external_origin).netloc if external_origin is not None else None
     allowed_headers = (
         _REQUEST_HEADERS | {CONFIRM.encode("ascii")} if production else _REQUEST_HEADERS
     )
@@ -1249,16 +1284,30 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             await reject(422, "invalid_material_metadata")
             return
         headers = [(k.lower(), v) for k, v in raw if k.lower() in allowed_headers]
-        if [v for k, v in headers if k == b"host"] != [expected_host]:
+        hosts = [v for k, v in headers if k == b"host"]
+        request_external_origin = None
+        if hosts == [expected_host]:
+            expected_origin = canonical_origin
+        elif external_origin is not None and hosts == [external_host]:
+            request_external_origin = external_origin
+            expected_origin = external_origin.encode("ascii")
+        else:
             await reject(403, "host_denied")
             return
         sites = [v for k, v in headers if k == b"sec-fetch-site"]
-        if (
-            sites not in ([], [b"same-origin"], [b"none"])
-            or [v for k, v in headers if k == b"origin"] not in origins
+        request_origins = [v for k, v in headers if k == b"origin"]
+        if sites not in ([], [b"same-origin"], [b"none"]) or request_origins not in (
+            [],
+            [expected_origin],
         ):
             await reject(403, "cross_origin_denied")
             return
+        if request_external_origin is not None and (
+            scope["method"] not in {"GET", "HEAD", "OPTIONS"} and not request_origins
+        ):
+            await reject(403, "origin_required")
+            return
+        scope = {**scope, VERIFIED_EXTERNAL_ORIGIN: request_external_origin}
         supplied = [v for k, v in headers if k == b"authorization"]
         external = (
             supplied[0][7:]
@@ -1272,6 +1321,9 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             "/v1/module-worker/permit",
             "/v1/module-worker/settings",
         }:
+            if request_external_origin is not None:
+                await reject(404, "not_found")
+                return
             candidates = (
                 production_workers if production else (workers if path in WORKER_PATHS else [])
             )
