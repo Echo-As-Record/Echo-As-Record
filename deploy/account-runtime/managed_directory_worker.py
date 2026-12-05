@@ -127,4 +127,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if "EAR_FIXED_HELPER_PROOF" in os.environ:
+        from warm_mapped_helpers import worker_entry
+
+        raise SystemExit(worker_entry(main))
     raise SystemExit(main())

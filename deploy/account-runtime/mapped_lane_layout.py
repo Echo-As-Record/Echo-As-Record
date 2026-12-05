@@ -11,17 +11,17 @@ import stat
 import sys
 from contextlib import closing
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-from ear_adapter.recording_intake import RecordingIntake
 from ear_api import dynamic_accounts as dynamic
 from ear_api.account_directory import AccountDirectory
-from ear_api.cli import _load_config
+from ear_api.directory_primitives import decode_json_object
 from ear_api.interaction_paths import _directory, require_private_settings_root
-from ear_api.models import decode_json_object
-from ear_api.multiuser import MultiuserSettings
 from ear_api.private_settings import PrivateSettingsFile
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
+
+if TYPE_CHECKING:
+    from ear_api.multiuser import MultiuserSettings
 
 _REQUEST_LIMIT = 1024
 _UNAVAILABLE = "mapped_layout_unavailable"
@@ -156,6 +156,8 @@ def _prepare(
     resources_fd: int,
     request: LaneRequest,
 ) -> None:
+    from ear_adapter.recording_intake import RecordingIntake
+
     # Same lifecycle flock as the API; only local I/O. No creation for a stale
     # or withdrawn request, and no adoption of an existing subject path.
     with store._file.locked(write=False) as fd:
@@ -374,6 +376,9 @@ def main() -> int:
             sys.stdin.buffer.read(_REQUEST_LIMIT + 1), max_bytes=_REQUEST_LIMIT
         )
         request = (PublishRequest if operation == "publish" else LaneRequest).model_validate(raw)
+        from ear_api.cli import _load_config
+        from ear_api.multiuser import MultiuserSettings
+
         settings = MultiuserSettings.model_validate(_load_config(str(config)))
         status = run(settings, operation, request)
     except Exception:
@@ -386,4 +391,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if "EAR_FIXED_HELPER_PROOF" in os.environ:
+        from warm_mapped_helpers import worker_entry
+
+        raise SystemExit(worker_entry(main, ("ear_api.cli", "ear_api.multiuser")))
     raise SystemExit(main())

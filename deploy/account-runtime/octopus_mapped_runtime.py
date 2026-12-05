@@ -626,12 +626,20 @@ class SmokeLock:
 
 
 class OctopusRuntime(Runtime):
-    def __init__(self, *args, smoke: SmokeLock, provision_only: bool = False, **kwargs):
+    def __init__(
+        self, *args, smoke: SmokeLock, provision_only: bool = False, helper_pool=None, **kwargs
+    ):
         super().__init__(*args, **kwargs)
+        self.helper_pool = helper_pool
         self.smoke = smoke
         self.provision_only = provision_only
 
     def _mapped_pass(self, inventory, mapped, fingerprint, stop):
+        # Runtime.run already acquired the sole inventory owner lock. Warm no
+        # per-account service, only fixed global helper launchers after attestation.
+        if self.helper_pool is not None and self.helper_pool.token is None:
+            mapped.check_launches(inventory)
+            self.helper_pool.__enter__()
         if not self.provision_only:
             return super()._mapped_pass(inventory, mapped, fingerprint, stop)
 
@@ -828,6 +836,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="fresh reconcile only; never dispatch recording/extraction/materials",
     )
+    parser.add_argument("--warm-helper-limit", type=int, choices=range(7), default=0)
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--once", action="store_true")
     action.add_argument("--serve", action="store_true")
@@ -837,6 +846,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.disable(logging.CRITICAL)
     smoke = None
     warm = None
+    helper_pool = None
     stop = Event()
     previous = {}
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
@@ -853,6 +863,13 @@ def main(argv: list[str] | None = None) -> int:
         binding = BindingConfig.model_validate(read_document(args.binding))
         _require(binding.installation_mode == args.installation_mode)
         _require(not args.provision_only or binding.installation_mode == "fresh")
+        if args.warm_helper_limit:
+            from warm_mapped_helpers import WarmPool
+
+            _require(
+                args.serve and binding.installation_mode == "fresh" and not args.provision_only
+            )
+            helper_pool = WarmPool(args.assembly, max_idle=args.warm_helper_limit)
         warm = WarmProbe() if args.serve and binding.installation_mode == "fresh" else None
         mapped = assemble(config.inventory, args.assembly, binding, warm=warm)
         smoke = SmokeLock(binding)
@@ -865,6 +882,7 @@ def main(argv: list[str] | None = None) -> int:
             mapped=mapped,
             smoke=smoke,
             provision_only=args.provision_only,
+            helper_pool=helper_pool,
         ).run(
             serve=args.serve,
             stop=stop,
@@ -876,6 +894,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     finally:
         try:
+            if helper_pool is not None:
+                helper_pool.close()
             if warm is not None:
                 warm.close()
             if smoke is not None and smoke.unknown:

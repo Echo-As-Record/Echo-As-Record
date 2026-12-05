@@ -142,3 +142,38 @@ def test_missing_hint_and_retry_backoff_do_not_authorize_or_starve(tmp_path, mon
     assert not wake.due()
     clock[0] = 10.0
     assert wake.due()
+
+
+@pytest.mark.parametrize("mode", ["normal", "during-pass", "during-wait", "stop", "missing"])
+def test_resident_wait_checks_metadata_only_and_preserves_poll(mode, tmp_path, monkeypatch):
+    clock = [0.0]
+    waits = []
+    monkeypatch.setattr(runtime, "monotonic", lambda: clock[0])
+    before = None if mode == "missing" else runtime._directory_stamp(tmp_path)
+    if mode == "during-pass":
+        (tmp_path / "update").touch()
+
+    class Stop(Event):
+        def wait(self, seconds):
+            waits.append(seconds)
+            clock[0] += seconds
+            if mode == "during-wait":
+                (tmp_path / "update").touch()
+            if mode == "stop":
+                self.set()
+            return self.is_set()
+
+    assert runtime._wait_for_account_change(Stop(), tmp_path, before) == (mode == "stop")
+    if mode == "normal":
+        assert len(waits) >= 20 and max(waits) <= 0.05
+        assert sum(waits) == pytest.approx(runtime._POLL)
+    else:
+        assert (
+            waits
+            == {
+                "during-pass": [],
+                "during-wait": [0.05],
+                "stop": [0.05],
+                "missing": [runtime._POLL],
+            }[mode]
+        )

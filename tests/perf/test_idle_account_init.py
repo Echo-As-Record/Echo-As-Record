@@ -5,6 +5,7 @@ EAR_WORKSPACE_BROWSER=1 .venv/bin/python -m pytest -qs tests/perf/test_idle_acco
 
 Repeat in separate pytest processes for independent cold-account samples. One run
 does not estimate p95. Optional EAR_IDLE_INIT_MAX_MS sets a per-sample budget.
+EAR_IDLE_INIT_STANDBY_DB=1 fills one anonymous DB reserve before the new account exists.
 """
 
 from __future__ import annotations
@@ -113,24 +114,31 @@ def test_idle_click_to_usable(request, monkeypatch):
         flow._call(http, owner, "PUT", ctrl, json=enable)
         ui = flow.Browser(stack, root, origin, node, chrome)
         subject = flow.DYNAMIC
-        key = ui("create", token=owner, subject=subject, peers=["alpha"])
-        assert key is not None
-        ui("uninitialized", token=key, subject=subject)
-        assert not (resources / subject).exists() and not (registry / f"{subject}.json").exists()
-        assert (
-            flow._call(http, key, "GET", "/v1/session", 503)["code"] == "personal_lane_unavailable"
+        use_standby = os.getenv("EAR_IDLE_INIT_STANDBY_DB") == "1"
+        runtime_config = flow.provision.HostConfig(
+            enabled=True, inventory=inventory, standby_database=use_standby
         )
+        if use_standby:
+            from standby_db import fill
+
+            assert not flow.provision.read_document(resources / "alpha" / "plan.json").get(
+                "standby_database"
+            )
+            fill_started = time.monotonic()
+            assert fill(runtime_config) == "prepared"
+            print("EAR_ANONYMOUS_DB_FILL_MS", round((time.monotonic() - fill_started) * 1000, 1))
         flow.managed_dispatch.initialize_slot(inventory, slot)
         times = {}
 
         class ObservedBackend(flow.local.LocalLaneBackend):
             def __call__(self, lane, check):
                 if lane.plan.subject == subject:
+                    assert bool(lane.plan.standby_database) == use_standby
                     times.setdefault("backend_enter", time.monotonic())
                 return super().__call__(lane, check)
 
         runtime = Runtime(
-            flow.provision.HostConfig(enabled=True, inventory=inventory),
+            runtime_config,
             slot,
             backend=ObservedBackend(inventory, services=services),
         )
@@ -144,6 +152,19 @@ def test_idle_click_to_usable(request, monkeypatch):
             worker = pool.submit(runtime.run, serve=True, stop=stop, report=report)
             try:
                 assert idle.wait(60), "no successful idle round"
+                # Establish idle BEFORE account creation, never wait for a subject-specific warmup.
+                times["create_started"] = time.monotonic()
+                key = ui("create", token=owner, subject=subject, peers=["alpha"])
+                assert key is not None
+                ui("uninitialized", token=key, subject=subject)
+                assert (
+                    not (resources / subject).exists()
+                    and not (registry / f"{subject}.json").exists()
+                )
+                assert (
+                    flow._call(http, key, "GET", "/v1/session", 503)["code"]
+                    == "personal_lane_unavailable"
+                )
                 times["click"] = time.monotonic()
                 ui("initialize")  # Real DOM click and 202/pending; no manual reconcile.
                 times["pending_seen"] = time.monotonic()

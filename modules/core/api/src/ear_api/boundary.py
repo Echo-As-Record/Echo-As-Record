@@ -18,8 +18,8 @@ from ear_storage_client.remote_errors import (
     ServiceUnavailable,
     SnapshotUnavailable,
 )
-from fastapi.responses import JSONResponse
 from pydantic import ValidationError
+from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from ear_api.account_model_settings import ACCOUNT_MODEL, ACCOUNT_MODEL_MAX_TEXT

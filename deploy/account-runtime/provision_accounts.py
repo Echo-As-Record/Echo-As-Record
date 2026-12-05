@@ -172,6 +172,8 @@ class HostConfig(_Strict):
     inventory: HostInventory | None = None
     # Outside inventory: approved package topology is not an account's identity/fingerprint.
     module_extensions: Extensions | None = Field(default=None, repr=False)
+    # Host-only opt-in; never changes the fingerprint of an already published lane.
+    standby_database: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
 
 
 def _file(path: Path) -> PrivateSettingsFile:
@@ -237,6 +239,9 @@ class Plan(_Strict):
     binding_token: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$", repr=False)
     pg_password: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$", repr=False)
     nats_token: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$", repr=False)
+    standby_database: Literal[True] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     storage_port: int = Field(ge=1024, le=65535, strict=True)
     gateway_port: int = Field(ge=1024, le=65535, strict=True)
     nats_port: int = Field(ge=1024, le=65535, strict=True)
@@ -328,12 +333,17 @@ def _mapped_fingerprint(inventory: HostInventory, resource_root: Path) -> str:
     ).hexdigest()
 
 
+def _standby_pool(control: Path) -> Path:
+    return control.parent / ("." + control.name + "-standby-db-v1")
+
+
 def _plan(
     path: Path,
     subject: str,
     inventory: HostInventory,
     *,
     layout: MappedLayoutBackend | None = None,
+    standby_database: bool = False,
 ) -> Plan:
     existing = read_document(path)
     fingerprint = (
@@ -348,6 +358,12 @@ def _plan(
         return plan
     if any(path.parent.iterdir()):
         raise UnknownOutcome("unexpected resources without a lane plan")
+    if not standby_database and os.path.lexists(
+        _standby_pool(inventory.managed_runtime_resources_directory)
+        / "claims"
+        / (subject + ".json")
+    ):
+        raise UnknownOutcome("unresolved standby assignment; refuse a replacement lane")
     if layout is None:
         published = inventory.managed_runtime_directory / (subject + ".json")
         if read_document(published) is not None:
@@ -387,6 +403,12 @@ def _plan(
             gateway_port=ports[1],
             nats_port=ports[2],
         )
+        if standby_database:
+            from standby_db import take
+
+            acquired = take(inventory, path.parent, plan, layout=layout, reserved_ports=reserved)
+            if acquired is not None:
+                return acquired
         write_document(path, plan.model_dump(mode="json"))
     return plan
 
@@ -574,7 +596,13 @@ def reconcile_once(
                 continue
             try:
                 results[subject] = _reconcile_lane(
-                    inventory, directory, backend, subject, stopping, layout
+                    inventory,
+                    directory,
+                    backend,
+                    subject,
+                    stopping,
+                    layout,
+                    config.standby_database,
                 )
             except Stopped:
                 results[subject] = "stopped"
@@ -592,6 +620,7 @@ def _reconcile_lane(
     subject: str,
     stopping: Callable[[], bool],
     layout: MappedLayoutBackend | None = None,
+    standby_database: bool = False,
 ) -> PendingStatus:
     lifecycle, init = directory.runtime_status(subject)
 
@@ -607,7 +636,12 @@ def _reconcile_lane(
     if not root.exists() and len(list(resources.iterdir())) >= inventory.max_lanes:
         return "retry"
     root = child_directory(resources, subject)
-    lane = Lane(_plan(root / "plan.json", subject, inventory, layout=layout), root)
+    lane = Lane(
+        _plan(
+            root / "plan.json", subject, inventory, layout=layout, standby_database=standby_database
+        ),
+        root,
+    )
     check()
     if layout is None:
         _layout(lane, inventory)

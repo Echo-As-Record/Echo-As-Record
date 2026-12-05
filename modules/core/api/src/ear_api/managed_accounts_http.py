@@ -7,10 +7,10 @@ import hmac
 import re
 from pathlib import Path
 
-from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
+from starlette.responses import JSONResponse
 from starlette.types import Receive, Scope, Send
 
 from ear_api.account_directory import (
@@ -20,7 +20,6 @@ from ear_api.account_directory import (
     IssuedAccount,
     Subject,
 )
-from ear_api.app import body
 from ear_api.boundary import Boundary, response
 from ear_api.config import Settings
 from ear_api.models import MAX_REVISION
@@ -128,6 +127,8 @@ class ManagedAccountsHTTP:
     async def _runtime(
         self, request: Request, identity: AccountRecord, bearer: SecretStr
     ) -> JSONResponse:
+        from ear_api.app import body
+
         post = request.method == "POST"
         if post and body(request, authority=False):
             raise GatewayError(422, "invalid_input")
@@ -161,6 +162,8 @@ class ManagedAccountsHTTP:
         )
 
     async def _mutate(self, request: Request, bearer: SecretStr) -> JSONResponse:
+        from ear_api.app import body
+
         # `role` is an administrative target field, not requester authority.
         # Each closed envelope is validated independently of Boundary's JSON limits.
         data = body(request, authority=False)

@@ -41,6 +41,8 @@ SCRIPTS = (
     "existing_accounts.py",
     "octopus_existing_runtime.py",
     "managed_directory_worker.py",
+    "warm_mapped_helpers.py",
+    "standby_db.py",
     "mapped_lane_layout.py",
     "mapped_extraction.py",
     "mapped_recording.py",

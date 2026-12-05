@@ -81,6 +81,31 @@ _RETRY = 30.0
 _REVERIFY = 120.0
 
 
+def _directory_stamp(path: Path) -> tuple[int, ...] | None:
+    try:
+        st = path.stat(follow_symlinks=False)
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _wait_for_account_change(stop: Event, path: Path, before: tuple[int, ...] | None) -> bool:
+    """Sleep up to one normal poll. Only stat the directory on short ticks."""
+    if before is None:
+        return stop.wait(_POLL)
+    deadline = monotonic() + _POLL
+    while not stop.is_set():
+        now = _directory_stamp(path)
+        remaining = deadline - monotonic()
+        if now is None:
+            return stop.wait(max(0, remaining))
+        if now != before or remaining <= 0:
+            break  # A hint starts a normal authenticated scan, never an admission.
+        if stop.wait(min(0.05, remaining)):
+            return True
+    return stop.is_set()
+
+
 class _InitializationWake:
     """Scheduling hint only; never read the API-owned account file on the host.
 
@@ -93,21 +118,14 @@ class _InitializationWake:
     def __init__(self, directory: Path, pending: Callable[[], bool]) -> None:
         self.directory = directory
         self.pending = pending
-        self.stamp = self._stamp()
+        self.stamp = _directory_stamp(directory)
         self.again = monotonic() + 4.0
         self.requested = False
-
-    def _stamp(self) -> tuple[int, ...] | None:
-        try:
-            st = self.directory.stat(follow_symlinks=False)
-        except OSError:
-            return None
-        return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns
 
     def due(self) -> bool:
         if self.requested:
             return True
-        stamp = self._stamp()
+        stamp = _directory_stamp(self.directory)
         if stamp == self.stamp and monotonic() < self.again:
             return False
         # Capture before the authoritative probe so a concurrent change is not lost.
@@ -571,7 +589,9 @@ class Runtime:
                         self.backend if self.backend is not None else LocalLaneBackend(inventory)
                     )
                 previous = result = None
+                accounts_parent = inventory.account_directory_file.parent
                 while not stop.is_set():
+                    before = _directory_stamp(accounts_parent) if serve else None
                     if mapped is None:
                         assert directory is not None and backend is not None
                         result = self._pass(inventory, directory, backend, stop)
@@ -582,7 +602,9 @@ class Runtime:
                         previous = result
                     if not serve or stop.is_set():
                         break
-                    if result.status != "initialization_pending" and stop.wait(_POLL):
+                    if result.status != "initialization_pending" and _wait_for_account_change(
+                        stop, accounts_parent, before
+                    ):
                         break
                 if result is None or (stop.is_set() and result.status != "stopped"):
                     result = Report("stopped")

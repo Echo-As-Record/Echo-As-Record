@@ -24,7 +24,6 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from ear_api.account_directory import AccountDirectory, AccountRecord
 from ear_api.account_model_settings import ACCOUNT_MODEL, AccountModelSettings, approved_base
 from ear_api.account_module_controls import MODULE_CONTROLS, STOCK_MODULES, AccountModuleControls
-from ear_api.app import create_app
 from ear_api.boundary import USER_MODULES, Boundary, failure, response
 from ear_api.config import LOOPBACK_HOSTS, Settings
 from ear_api.dynamic_accounts import UNAVAILABLE as LANE_UNAVAILABLE
@@ -50,6 +49,14 @@ from ear_api.module_worker import (
 from ear_api.storage_socket import StorageSocketRoot
 from ear_api.upstream import GatewayError, Upstream
 from ear_api.user_modules import UserModules
+
+
+def create_app(*args, **kwargs):
+    # Settings validation in a mapped helper must not import the HTTP server
+    # (including Storage, provider and recording routes). Construct no app here.
+    from ear_api.app import create_app as factory
+
+    return factory(*args, **kwargs)
 
 
 class ManagedServerSettings(BaseModel):
