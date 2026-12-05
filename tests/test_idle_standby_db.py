@@ -27,7 +27,7 @@ finally:
 def cfg(tmp_path, postgres_server):
     fields = conninfo_to_dict(postgres_server)
     fields.pop("connect_timeout")
-    return config(tmp_path, dsn=make_conninfo(**fields)).model_copy(
+    return config(tmp_path, dsn=make_conninfo("", **fields)).model_copy(
         update={"standby_database": True}
     )
 
@@ -43,6 +43,7 @@ def plan(inv, name, layout=None, *, enabled=True):
 def test_actual_database_claim_and_replenish(tmp_path, postgres_server, mapped, record_property):
     config = cfg(tmp_path, postgres_server)
     inv = config.inventory
+    assert inv is not None
     mapped_root = tmp_path / "mapped-private" if mapped else None
     if mapped_root:
         mapped_root.mkdir(mode=0o700)
@@ -55,7 +56,8 @@ def test_actual_database_claim_and_replenish(tmp_path, postgres_server, mapped, 
     assert not list(inv.account_directory_file.parent.iterdir()) and not list(
         inv.managed_runtime_directory.iterdir()
     )
-    assert not mapped or not list(mapped_root.iterdir())
+    if mapped:
+        assert mapped_root is not None and not list(mapped_root.iterdir())
     start = perf_counter()
     lane = plan(inv, "new-alpha", layout)
     dsn, entries, rule = local._standby_resources(inv, lane, lambda: None)
@@ -73,9 +75,9 @@ def test_actual_database_claim_and_replenish(tmp_path, postgres_server, mapped, 
             psycopg.connect(make_conninfo(left, dbname=conninfo_to_dict(right)["dbname"]))
     # A fresh request on an empty reserve follows normal setup. No synthetic usernames.
     empty = plan(inv, "cold", layout)
-    assert empty.plan.standby_database is None and "standby_database" not in p.read_document(
-        empty.root / "plan.json"
-    )
+    cold_plan = p.read_document(empty.root / "plan.json")
+    assert empty.plan.standby_database is None
+    assert cold_plan is not None and "standby_database" not in cold_plan
     # An ACL edit on the server is not overridden or inferred safe from a disk receipt.
     with psycopg.connect(local.admin_dsn(inv), autocommit=True) as conn:
         conn.execute(
@@ -92,6 +94,7 @@ def test_failed_move_pins_subject_and_partial_fill_cannot_reissue(
 ):
     config = cfg(tmp_path, postgres_server)
     inv = config.inventory
+    assert inv is not None
     assert standby.fill(config) == "prepared"
     replace = os.replace
 
@@ -122,14 +125,13 @@ def test_failed_move_pins_subject_and_partial_fill_cannot_reissue(
     assert lane.plan == claimed
     local._standby_resources(inv, lane, lambda: None)
     with monkeypatch.context() as patch:
-        patch.setattr(
-            local, "_identities", Mock(side_effect=p.UnknownOutcome("synthetic lost issuance"))
-        )
+        issuance = Mock(side_effect=p.UnknownOutcome("synthetic lost issuance"))
+        patch.setattr(local, "_identities", issuance)
         with pytest.raises(p.UnknownOutcome):
             standby.fill(config)
         with pytest.raises(p.UnknownOutcome, match="incomplete"):
             standby.fill(config)
-        assert local._identities.call_count == 1
+        issuance.assert_called_once()
     assert plan(inv, "gamma").plan.standby_database is None
 
 
@@ -137,4 +139,5 @@ def test_disabled_fill_never_creates_resource(tmp_path):
     c = config(tmp_path)
     with pytest.raises(ValueError, match="disabled"):
         standby.fill(c)
+    assert c.inventory is not None
     assert not standby._pool(c.inventory, None).exists()

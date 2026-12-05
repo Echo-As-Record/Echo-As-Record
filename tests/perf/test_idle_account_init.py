@@ -121,9 +121,8 @@ def test_idle_click_to_usable(request, monkeypatch):
         if use_standby:
             from standby_db import fill
 
-            assert not flow.provision.read_document(resources / "alpha" / "plan.json").get(
-                "standby_database"
-            )
+            alpha_plan = flow.provision.read_document(resources / "alpha" / "plan.json")
+            assert alpha_plan is not None and not alpha_plan.get("standby_database")
             fill_started = time.monotonic()
             assert fill(runtime_config) == "prepared"
             print("EAR_ANONYMOUS_DB_FILL_MS", round((time.monotonic() - fill_started) * 1000, 1))

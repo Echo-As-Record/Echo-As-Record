@@ -154,9 +154,10 @@ def test_resident_wait_checks_metadata_only_and_preserves_poll(mode, tmp_path, m
         (tmp_path / "update").touch()
 
     class Stop(Event):
-        def wait(self, seconds):
-            waits.append(seconds)
-            clock[0] += seconds
+        def wait(self, timeout: float | None = None) -> bool:
+            assert timeout is not None
+            waits.append(timeout)
+            clock[0] += timeout
             if mode == "during-wait":
                 (tmp_path / "update").touch()
             if mode == "stop":
