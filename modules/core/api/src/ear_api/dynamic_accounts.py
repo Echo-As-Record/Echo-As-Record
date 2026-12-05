@@ -97,6 +97,9 @@ class DynamicBinding:
     listener: tuple[str, int] = field(repr=False)
     digests: frozenset[bytes] = field(repr=False)
 
+    # Hash the protected descriptor exactly as published; pin it across API restarts.
+    source_sha256: str = field(repr=False, compare=False)
+
     @property
     def keys(self) -> tuple[tuple[str, int] | bytes, ...]:
         return (self.listener, *self.digests)
@@ -216,6 +219,7 @@ class DynamicAccounts:
                 frozenset(
                     _digest(t.get_secret_value()) for t in (binding.token, binding.storage_token)
                 ),
+                hashlib.sha256(raw).hexdigest(),
             )
         except (httpx.InvalidURL, OSError, RuntimeError, ValueError, TypeError, OverflowError):
             return None

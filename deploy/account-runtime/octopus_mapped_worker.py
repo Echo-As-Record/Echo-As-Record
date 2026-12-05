@@ -454,8 +454,10 @@ def _prepare(root: Path, request: WorkerRequest) -> None:
     _require(not os.path.lexists(root / "registry" / (request.subject + ".json")))
     directory = AccountDirectory(root / "directory/accounts.json")
     with directory._file.locked(write=False) as fd:
-        entry = directory._find(directory._read(fd), request.subject)
-        _require((entry.state, entry.initialization) == ("active", "pending"))
+        _require(
+            directory._physical_status(directory._read(fd), request.subject)
+            == ("active", "pending")
+        )
         _write_new(lane / _INTENT, _intent(request, request.configuration, pins))
         with _directory(lane, trusted_parents=True) as parent:
             for name in _ADDED:

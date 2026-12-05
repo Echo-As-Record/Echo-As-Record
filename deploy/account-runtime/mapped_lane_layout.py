@@ -42,6 +42,10 @@ class LaneRequest(BaseModel):
     claim: str = Field(pattern=r"\A[0-9a-f]{24}\z")
 
 
+class BlankRequest(LaneRequest):
+    blank: Literal[True]
+
+
 class PublishRequest(LaneRequest):
     storage_port: int = Field(ge=1024, le=65535)
     binding_token: SecretStr = Field(repr=False)
@@ -149,6 +153,42 @@ def _verify(root: Path, request: LaneRequest) -> None:
         os.fsync(fd)
 
 
+def verify_blank_files(root: Path, *, mapped: bool) -> None:
+    """No historical upload, profile, writer call or published artifact may be offered."""
+    _private_dir(root)
+    spool = root / "spool"
+    journal = root / ("gateway-journal" if mapped else "gateway")
+    for folder in (
+        spool,
+        spool / "blobs",
+        root / "model-profile",
+        journal,
+        root / "extraction-state",
+    ):
+        _private_dir(folder)
+    if (
+        any((spool / "blobs").iterdir())
+        or any((root / "model-profile").iterdir())
+        or any((root / "extraction-state").iterdir())
+    ):
+        raise _fail()
+    for file, tables in (
+        (spool / _DB, ("jobs", "source_bindings")),
+        (journal / "journal.sqlite3", ("calls",)),
+    ):
+        before = _private_file(file)
+        for suffix in ("-wal", "-shm", "-journal"):
+            _private_file(file.with_name(file.name + suffix), optional=True)
+        with closing(sqlite3.connect(file.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            if any(db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() for table in tables):
+                raise _fail()
+        if before != _private_file(file):
+            raise _fail()
+
+
 def _prepare(
     store: AccountDirectory,
     target: PrivateSettingsFile,
@@ -161,8 +201,7 @@ def _prepare(
     # Same lifecycle flock as the API; only local I/O. No creation for a stale
     # or withdrawn request, and no adoption of an existing subject path.
     with store._file.locked(write=False) as fd:
-        entry = store._find(store._read(fd), request.subject)
-        if (entry.state, entry.initialization) != ("active", "pending"):
+        if store._physical_status(store._read(fd), request.subject) != ("active", "pending"):
             raise _fail()
         with target.locked(write=False) as fd:
             if target.read(fd) is not None:
@@ -287,8 +326,8 @@ def _publish(
     # Readers may see an atomic descriptor first, but only active+ready admits.
     with store._file.locked(write=True) as lifecycle_fd:
         state = store._read(lifecycle_fd)
-        entry = store._find(state, request.subject)
-        if entry.state != "active" or entry.initialization not in ("pending", "ready"):
+        lifecycle, initialization = store._physical_status(state, request.subject)
+        if lifecycle != "active" or initialization not in ("pending", "ready"):
             raise _fail()
         if any(
             digest.hex() in account.issued
@@ -298,7 +337,7 @@ def _publish(
             raise _fail()
         with target.locked(write=True) as registry_fd:
             previous = target.read(registry_fd)
-            if previous != data and (previous is not None or entry.initialization == "ready"):
+            if previous != data and (previous is not None or initialization == "ready"):
                 raise _fail()
             _private_file(target.path, optional=previous is None)
             _check_registry(registry, target, registry_fd, binding, new=previous is None)
@@ -306,8 +345,9 @@ def _publish(
                 target.write(registry_fd, data)
             else:
                 os.fsync(registry_fd)
-            if entry.initialization == "pending":
-                store._set_initialization(lifecycle_fd, state, entry, "ready")
+            if initialization == "pending":
+                if not store._finish_physical(lifecycle_fd, state, request.subject, ready=True):
+                    raise _fail()
             else:
                 os.fsync(lifecycle_fd)
 
@@ -322,6 +362,8 @@ def run(settings: MultiuserSettings, operation: Operation, request: LaneRequest)
     if operation not in ("prepare", "verify", "publish") or (
         isinstance(request, PublishRequest) != (operation == "publish")
     ):
+        raise _fail()
+    if isinstance(request, BlankRequest) and operation != "verify":
         raise _fail()
     if any(
         binding.subject == request.subject
@@ -340,6 +382,14 @@ def run(settings: MultiuserSettings, operation: Operation, request: LaneRequest)
         if operation == "prepare" and not os.path.lexists(root):
             _prepare(store, target, root, fd, request)
         _verify(root, request)
+        if isinstance(request, BlankRequest):
+            with store._file.locked(write=False) as directory_fd:
+                state = store._read(directory_fd)
+                if request.subject in {a.subject for a in state.accounts}:
+                    raise _fail()
+                if store._physical_status(state, request.subject) != ("active", "ready"):
+                    raise _fail()
+                verify_blank_files(root, mapped=True)
         if isinstance(request, PublishRequest):
             _publish(settings, store, target, root, resources, request)
             return "ready"
@@ -375,7 +425,14 @@ def main() -> int:
         raw = decode_json_object(
             sys.stdin.buffer.read(_REQUEST_LIMIT + 1), max_bytes=_REQUEST_LIMIT
         )
-        request = (PublishRequest if operation == "publish" else LaneRequest).model_validate(raw)
+        model = (
+            PublishRequest
+            if operation == "publish"
+            else BlankRequest
+            if operation == "verify" and "blank" in raw
+            else LaneRequest
+        )
+        request = model.model_validate(raw)
         from ear_api.cli import _load_config
         from ear_api.multiuser import MultiuserSettings
 

@@ -241,11 +241,18 @@
         });
         if (runtimeRequest !== request) return;
         signal.throwIfAborted();
-        if (!response.ok) throw {status:response.status};
-        const state = (await response.json())?.state;
+        if (!response.ok && !(initialize && response.status === 503)) throw {status:response.status};
+        const body = await response.json();
         // A response body may already have been buffered when the account switched.
         if (runtimeRequest !== request) return;
         signal.throwIfAborted();
+        if (!response.ok) {
+          if (body?.code !== 'standby_slot_unavailable') throw {status:response.status};
+          runtimeState = 'uninitialized'; // This specific POST rejection guarantees no submission.
+          message = '个人环境正在准备，尚未开通，请稍后再试';
+          return;
+        }
+        const state = body?.state;
         if (!runtimeMessages.has(state) || response.status !== (initialize && state === 'pending' ? 202 : 200)) throw Error();
         // Provisioning status alone cannot unlock the personal lane.
         if (state === 'ready' && personalLaneUnavailable) {

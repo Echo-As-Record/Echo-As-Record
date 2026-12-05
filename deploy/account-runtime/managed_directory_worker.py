@@ -21,7 +21,7 @@ from ear_api.interaction_paths import require_private_settings_root
 VERSION = 1
 REQUEST_LIMIT = 256
 REPLY_LIMIT = 24 * 1024
-MAX_SUBJECTS = 256
+MAX_SUBJECTS = 257  # Private scheduler projection: 256 logical accounts + one building slot.
 SUBJECT = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 STATES = ("active", "disabled", "removed")
 INITIALIZATIONS = ("uninitialized", "pending", "ready", "blocked")
@@ -30,6 +30,11 @@ _FIELDS = {
     "pending_initializations": {"v", "op"},
     "runtime_status": {"v", "op", "subject"},
     "finish_initialization": {"v", "op", "subject", "ready"},
+    "standby_slot": {"v", "op"},
+    "reserve_slot": {"v", "op"},
+    "slot_bindings": {"v", "op"},
+    "withdraw_slot_offer": {"v", "op", "subject"},
+    "offer_slot": {"v", "op", "subject", "proof", "ttl", "boot"},
 }
 
 
@@ -57,6 +62,18 @@ def _request(raw: bytes) -> dict:
         or data.keys() != _FIELDS.get(op)
         or ("subject" in data and not valid_subject(data["subject"]))
         or ("ready" in data and type(data["ready"]) is not bool)
+        or (
+            "proof" in data
+            and not (type(data["proof"]) is str and re.fullmatch("[0-9a-f]{64}", data["proof"]))
+        )
+        or (
+            "boot" in data
+            and not (
+                type(data["boot"]) is str
+                and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", data["boot"])
+            )
+        )
+        or ("ttl" in data and not (type(data["ttl"]) is int and 1 <= data["ttl"] <= 300))
     ):
         raise ValueError("invalid directory request")
     return data
@@ -69,12 +86,22 @@ def _handle(path: Path, request: dict) -> dict:
     require_private_settings_root(path.parent)
     store = AccountDirectory(path)
     if op == "snapshot":
-        # No public bulk lifecycle API yet. Keep the private read in this
-        # process and explicitly project; never serialize the underlying entries.
-        with store._file.locked(write=False) as directory:
-            result = [
-                (a.subject, a.state, a.initialization) for a in store._read(directory).accounts
-            ]
+        result = store.runtime_snapshot()
+    elif op == "standby_slot":
+        result = store.standby_slot()
+    elif op == "slot_bindings":
+        result = store.slot_bindings()
+    elif op == "reserve_slot":
+        result = store.reserve_slot()
+    elif op == "offer_slot":
+        result = store.offer_slot(
+            request["subject"],
+            request["proof"],
+            ttl_seconds=request["ttl"],
+            boot_id=request["boot"],
+        )
+    elif op == "withdraw_slot_offer":
+        result = store.withdraw_slot_offer(request["subject"])
     elif op == "pending_initializations":
         result = store.pending_initializations()
     elif op == "runtime_status":

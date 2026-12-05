@@ -124,6 +124,10 @@ class ManagedAccountsHTTP:
         settings = self._runtime_settings if scope["path"] == ACCOUNT_RUNTIME else self.settings
         await Boundary(endpoint, settings)(scope, receive, send)
 
+    def start_initialization(self, bearer: SecretStr) -> str:
+        """Legacy cold path. A slot-capable override may raise 503 without enqueuing."""
+        return self.directory.request_initialization(bearer)
+
     async def _runtime(
         self, request: Request, identity: AccountRecord, bearer: SecretStr
     ) -> JSONResponse:
@@ -143,9 +147,7 @@ class ManagedAccountsHTTP:
         else:
             if self._internal(bearer):
                 raise GatewayError(401, "unauthenticated")
-            get_state = (
-                self.directory.request_initialization if post else self.directory.initialization
-            )
+            get_state = self.start_initialization if post else self.directory.initialization
             state = await run_in_threadpool(get_state, bearer)
         return response({"state": state}, 202 if post and state == "pending" else 200)
 

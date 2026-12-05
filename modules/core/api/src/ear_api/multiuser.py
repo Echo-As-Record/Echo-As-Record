@@ -27,7 +27,7 @@ from ear_api.account_module_controls import MODULE_CONTROLS, STOCK_MODULES, Acco
 from ear_api.boundary import USER_MODULES, Boundary, failure, response
 from ear_api.config import LOOPBACK_HOSTS, Settings
 from ear_api.dynamic_accounts import UNAVAILABLE as LANE_UNAVAILABLE
-from ear_api.dynamic_accounts import DynamicAccounts, DynamicBinding, endpoint
+from ear_api.dynamic_accounts import BindingView, DynamicAccounts, DynamicBinding, endpoint
 from ear_api.interaction_paths import (
     InteractionPaths,
     require_disjoint_settings,
@@ -532,6 +532,18 @@ class _ManagedWithRuntime(ManagedAccountsHTTP):
             runtime_enabled=True,
         )
         self._runtime_registry = runtime
+        self.slot_apps: _RuntimeApps | None = None
+
+    def start_initialization(self, bearer: SecretStr) -> str:
+        if self.slot_apps is not None:
+            if self.slot_apps.try_slot(bearer):
+                return "ready"
+            # One atomic decision under the directory write lock: a retained but
+            # unclaimable slot may occupy the last physical lane. Leave the login
+            # retryable instead of writing a pending request it can never satisfy.
+            return self.directory.request_initialization(bearer, wait_for_standby=True)
+        # Static/legacy deployments retain their unchanged cold path.
+        return super().start_initialization(bearer)
 
     async def authenticate(self, bearer: SecretStr) -> AccountRecord:
         if super()._internal(bearer):
@@ -575,21 +587,125 @@ class _RuntimeApps:
         self._cache: dict[str, _CachedLane] = {}
         self._worker_fences: dict[str, tuple[tuple[int, int, int], ...]] = {}
 
+    def _resource(self, logical: str, view: BindingView) -> tuple[str, DynamicBinding] | None:
+        slot = self._directory.slot_binding(logical)
+        physical = slot[0] if slot else logical
+        binding = view.lanes.get(physical)
+        if binding is None or (
+            slot
+            and (
+                self._storage_sockets is None
+                or not self._config.managed_accounts_only
+                or not hmac.compare_digest(binding.source_sha256, slot[1])
+            )
+        ):
+            return None
+        return physical, binding
+
+    def policy_subject(self, logical: str) -> str:
+        if not self._config.managed_accounts_only:
+            return logical
+        return self._directory.physical_subject(logical)
+
+    def try_slot(self, bearer: SecretStr) -> bool:
+        # No client-controlled selector and no loopback TCP fallback. The host
+        # offers only fully-provisioned anonymous slots with a current lease.
+        if self._storage_sockets is None or not self._config.managed_accounts_only:
+            return False
+        with self._lock:
+            offer = self._directory.slot_offer(bearer)
+            if offer is None:
+                return False
+            logical = self._directory.authenticate(bearer).subject
+            physical, proof = offer
+            if not re.fullmatch(r"earslot_[a-f0-9]{24}", physical):
+                return False
+            try:
+                view = self._registry.view()
+                if self._registry.denied(bearer):
+                    raise GatewayError(401, "unauthenticated")
+                binding = view.lanes.get(physical)
+                if (
+                    logical in view.lanes
+                    or binding is None
+                    or not hmac.compare_digest(binding.source_sha256, proof)
+                ):
+                    return False
+                pins = self._registry.validate_resources(physical, binding, cold=True)
+                settings = binding.document.account
+                if settings.recording_owner != settings.bindings[0]:
+                    return False
+                transport = self._storage_sockets.lane(physical, settings.storage_url)
+                with httpx.Client(
+                    base_url=settings.storage_url,
+                    transport=transport(),
+                    trust_env=False,
+                    follow_redirects=False,
+                    timeout=0.8,
+                ) as storage:
+
+                    def get(path: str, headers: dict[str, str]) -> dict:
+                        with storage.stream("GET", path, headers=headers) as reply:
+                            if reply.status_code != 200:
+                                return {}
+                            data = bytearray()
+                            for chunk in reply.iter_raw():
+                                if len(data) + len(chunk) > 512:
+                                    return {}
+                                data.extend(chunk)
+                            return load_json_object(bytes(data), max_bytes=512)
+
+                    if get("/health/ready", {}) != {"status": "ready"}:
+                        return False
+                    token = settings.bindings[0].storage_token.get_secret_value()
+                    who = get("/v1/identity", {"Authorization": "Bearer " + token})
+                    if type(who.get("codec")) is not int or who != {"codec": 1, "module": "api"}:
+                        return False
+                current = self._registry.view().lanes.get(physical)
+                if self._registry.denied(bearer):
+                    raise GatewayError(401, "unauthenticated")
+                if (
+                    current is None
+                    or current != binding
+                    or current.source_sha256 != proof
+                    or self._registry.validate_resources(physical, current, cold=True) != pins
+                ):
+                    return False
+                self._registry.claim(physical, binding)
+            except GatewayError as exc:
+                if exc.status == 401:
+                    raise
+                return False
+            except (OSError, ValueError, RuntimeError, httpx.HTTPError):
+                return False
+            # Only the directory may commit the immutable mapping and ready bit;
+            # a lost write acknowledgement is not an invitation to allocate twice.
+            if self._directory.claim_slot(bearer, physical, proof):
+                self._worker_fences[logical] = pins
+                return True
+            return False
+
     def worker_ready(self, subject: str, credential: SecretStr, signer: SecretStr) -> bool:
         with self._lock:
             view = self._registry.view()
             if self._registry.denied(credential) or self._registry.denied(signer):
                 raise GatewayError(401, "unauthenticated")
-            lane = view.lanes.get(subject)
-            if lane is None:
+            try:
+                selected = self._resource(subject, view)
+            except GatewayError as exc:
+                if exc.status == 404:
+                    return False
+                raise
+            if selected is None:
                 return False
+            physical, lane = selected
             cached = self._cache.get(subject)
-            resources = self._registry.validate_resources(subject, lane, cold=cached is None)
+            resources = self._registry.validate_resources(physical, lane, cold=cached is None)
             if (
                 cached is not None and (cached.binding != lane or cached.resources != resources)
             ) or self._worker_fences.setdefault(subject, resources) != resources:
                 raise GatewayError(503, LANE_UNAVAILABLE)
-            self._registry.claim(subject, lane)
+            self._registry.claim(physical, lane)
             return True
 
     def _check_ready(self, subject: str) -> None:
@@ -605,18 +721,32 @@ class _RuntimeApps:
                 # Publication may have changed while auth or another app build
                 # was in flight. Never use the earlier authentication snapshot
                 # to dispatch into a withdrawn or newly conflicting lane.
-                binding = self._registry.view().lanes.get(subject)
-                if binding is None:
+                selected = self._resource(subject, self._registry.view())
+                if selected is None:
                     raise GatewayError(503, LANE_UNAVAILABLE)
+                physical, binding = selected
                 if self._registry.denied(bearer):
                     raise GatewayError(401, "unauthenticated")
                 cached = self._cache.get(subject)
-                resources = self._registry.validate_resources(subject, binding, cold=cached is None)
+                resources = self._registry.validate_resources(
+                    physical, binding, cold=cached is None
+                )
                 if self._worker_fences.get(subject, resources) != resources:
                     raise GatewayError(503, LANE_UNAVAILABLE)
                 if cached is None:
-                    self._registry.claim(subject, binding)
+                    self._registry.claim(physical, binding)
                     settings = binding.document.account
+                    if physical != subject:
+                        # Project only business identity. Never remap filesystem paths,
+                        # socket origin, or either internal credential.
+                        settings = settings.model_copy(
+                            update={
+                                "bindings": (
+                                    settings.bindings[0].model_copy(update={"subject": subject}),
+                                ),
+                                "recording_intake_owner": subject,
+                            }
+                        )
                     token = settings.bindings[0].token
                     assert token is not None
                     # create_app's lifespan only owns a journal when explicitly
@@ -624,7 +754,7 @@ class _RuntimeApps:
                     # clients/descriptors per operation, not on app startup.
                     upstream = None
                     if self._storage_sockets is not None:
-                        factory = self._storage_sockets.lane(subject, settings.storage_url)
+                        factory = self._storage_sockets.lane(physical, settings.storage_url)
                         upstream = Upstream(settings, transport_factory=factory)
                     app = create_app(
                         settings,
@@ -633,7 +763,7 @@ class _RuntimeApps:
                         production_multiuser=True,
                         account_controls=AccountModuleControls(
                             self._module_root,
-                            subject,
+                            physical,
                             self._packaged,
                             managed_grants=self._config.managed_module_grants,
                             claim_modules=self._config.claim_modules(subject),
@@ -862,6 +992,8 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             if settings.managed_storage_socket_directory is not None
             else None,
         )
+        if settings.managed_accounts_only and settings.managed_storage_socket_directory is not None:
+            managed.slot_apps = runtime_apps
     elif directory_file is not None:
         managed = ManagedAccountsHTTP(
             directory_file,
@@ -964,10 +1096,7 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
 
     def build_endpoint(worker: ManagedModuleWorker) -> ASGIApp:
         assert module_root is not None and packaged is not None
-        installed = packaged
-        controls = AccountModuleControls(
-            module_root, worker.subject, installed, managed_grants=settings.managed_module_grants
-        )
+        installed, controls_root = packaged, module_root
 
         def operation(action: str, raw: bytes) -> tuple[int, dict]:
             signer = signers[worker.subject, worker.module_id]
@@ -990,6 +1119,19 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
                     registry.view()
                     if registry.denied(worker.token) or registry.denied(signer):
                         raise GatewayError(401, "unauthenticated")
+            # Resolve before acquiring the lifecycle lock. Mappings are immutable,
+            # including after disable/remove. Credentials and task keys stay logical.
+            policy_subject = (
+                runtime_apps.policy_subject(worker.subject)
+                if runtime_apps is not None and worker.subject not in personal
+                else worker.subject
+            )
+            controls = AccountModuleControls(
+                controls_root,
+                policy_subject,
+                installed,
+                managed_grants=settings.managed_module_grants,
+            )
             with lifecycle_lock as active:
                 if not active:
                     raise GatewayError(403, "module_worker_inactive")

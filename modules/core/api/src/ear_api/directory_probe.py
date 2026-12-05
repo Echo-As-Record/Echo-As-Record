@@ -20,10 +20,7 @@ def probe_listing(directory_file: Path, operation: str) -> dict:
         if operation == "pending_initializations":
             rows = store.pending_initializations()
         elif operation == "snapshot":
-            with store._file.locked(write=False) as directory:
-                rows = [
-                    (a.subject, a.state, a.initialization) for a in store._read(directory).accounts
-                ]
+            rows = store.runtime_snapshot()
         else:
             return {"v": 1, "error": "invalid"}
         return {"v": 1, "op": operation, "result": rows}

@@ -168,13 +168,17 @@ def _wait(proc: subprocess.Popen) -> int:
             continue
 
 
-def _helper_exchange(argv: tuple[str, ...], data: bytes) -> dict:
+def _helper_exchange(
+    argv: tuple[str, ...], data: bytes, *, directory_projection: bool = False
+) -> dict:
     """Bound output in memory, reject late replies, and still join the trusted helper.
 
     The fixed helper has its own alarm. A transport deadline/oversized reply is
     UNKNOWN, not proof that prepare did not commit. Never kill the namespace's
     PID 1 to implement a host timeout. No stderr or exception text is exposed.
     """
+    # The directory protocol projects up to 257 rows; all other fixed ops retain 8 KiB.
+    limit = 24 * 1024 if directory_projection else _REPLY_LIMIT
     _require(len(data) <= _REQUEST_LIMIT)
     try:
         with _draining_signals() as stopped:
@@ -185,13 +189,11 @@ def _helper_exchange(argv: tuple[str, ...], data: bytes) -> dict:
                     argv,
                     data,
                     timeout=_HELPER_TIMEOUT,
-                    reply_limit=_REPLY_LIMIT,
+                    reply_limit=limit,
                     permit=lambda: not stopped[0],
                 )
                 _require(not stopped[0])
-                return load_json_object(
-                    raw.decode("utf-8"), max_bytes=_REPLY_LIMIT, authority=False
-                )
+                return load_json_object(raw.decode("utf-8"), max_bytes=limit, authority=False)
             proc = subprocess.Popen(
                 argv,
                 cwd="/",
@@ -218,15 +220,13 @@ def _helper_exchange(argv: tuple[str, ...], data: bytes) -> dict:
                     while True:
                         _require(not stopped[0] and monotonic() < deadline)
                         _require(bool(selector.select(max(0, deadline - monotonic()))))
-                        chunk = os.read(proc.stdout.fileno(), _REPLY_LIMIT + 1 - len(reply))
+                        chunk = os.read(proc.stdout.fileno(), limit + 1 - len(reply))
                         if not chunk:
                             break
                         reply.extend(chunk)
-                        _require(len(reply) <= _REPLY_LIMIT)
+                        _require(len(reply) <= limit)
                 _require(_wait(proc) == 0 and not stopped[0] and monotonic() < deadline)
-                return load_json_object(
-                    reply.decode("utf-8"), max_bytes=_REPLY_LIMIT, authority=False
-                )
+                return load_json_object(reply.decode("utf-8"), max_bytes=limit, authority=False)
             finally:
                 proc.stdin.close()
                 proc.stdout.close()

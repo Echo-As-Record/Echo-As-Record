@@ -172,6 +172,8 @@ class HostConfig(_Strict):
     inventory: HostInventory | None = None
     # Outside inventory: approved package topology is not an account's identity/fingerprint.
     module_extensions: Extensions | None = Field(default=None, repr=False)
+    # Full physical slots are opt-in; lifecycle/claim publication remains in AccountDirectory.
+    standby_slot: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     # Host-only opt-in; never changes the fingerprint of an already published lane.
     standby_database: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
 

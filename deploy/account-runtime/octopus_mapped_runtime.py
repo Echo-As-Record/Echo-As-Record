@@ -748,7 +748,7 @@ class DrainingDirectoryClient(ManagedDirectoryClient):
         from managed_directory_worker import REPLY_LIMIT, REQUEST_LIMIT
 
         _require(len(data) <= REQUEST_LIMIT)
-        result = _helper_exchange(self._argv, data)
+        result = _helper_exchange(self._argv, data, directory_projection=True)
         raw = (json.dumps(result, sort_keys=True, separators=(",", ":")) + "\n").encode()
         _require(len(raw) <= REPLY_LIMIT)
         return raw
