@@ -404,6 +404,24 @@ def test_operator_render_is_a_snapshot_not_a_runtime_or_api_ack(device_file, mon
     assert offline.main(["server", *snapshot["server_argv"]]) == 0
 
 
+def test_task_placement_selects_fixed_server_worker_before_inference(monkeypatch):
+    seen = []
+    monkeypatch.setattr(offline, "_container_policy", lambda *_a, **_kw: None)
+    monkeypatch.setattr(offline, "serve", lambda _path, table, *_a, **_kw: seen.append(table))
+    assert (
+        offline.main(["server", "recognize", "--model-profile", "synthetic", "--task-placements"])
+        == 0
+    )
+    table = seen.pop()
+    for placement, opcode in offline.TASK_PROFILES.items():
+        argv = table[opcode].argv
+        assert argv[argv.index("--device") + 1] == placement.split("-")[0]
+        assert argv[3] == str(CUDA)
+    assert table[offline.TASK_PROFILES["cuda-cpu-cpu"]] == table[offline.RECOGNIZE]
+    assert offline.main(["server", "decode", "--task-placements"]) == offline.FAILED
+    assert not seen
+
+
 @pytest.mark.parametrize("devices", list(product(("cpu", "cuda"), repeat=3)))
 def test_device_tuples_approved_as_a_whole(device_file, devices, monkeypatch, capsys):
     keys = ("moss_device", "ecapa_device", "panns_device")

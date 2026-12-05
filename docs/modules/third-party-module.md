@@ -80,6 +80,16 @@ with ModuleContext.connect(
 
 本路径支持受信安装包、受控重启及明确绑定的独立 worker，不是热加载、不受信代码沙箱或自动安装服务。配对设备的既有上传路径及大录音处理路径不因安装新包而迁移。
 
+### 普通配置只声明一次
+
+在清单里写 `settings`，或者用 `"settings_file": "settings.json"` 指向同目录一个受信的普通 JSON 文件（不可同时使用）。文件内容例如：
+
+```json
+{"version":1,"fields":{"language":{"scope":"account","type":"string","label":"转写语言","description":"新任务使用的语言","default":"auto","choices":["auto","zh","en"],"apply":"live"}}}
+```
+
+`system` 字段由管理员维护，`account` 字段由当前账号维护；不要声明凭据或账号选择器。同一键不可同时跨两个作用域。旧清单的 `admin_fields` / `user_fields` 保持兼容，升级不迁移账号文件，不和新写法混用。安装时框架冻结声明，生成设置页并校验写入。受管材料预处理任务领取时拿到 `job.settings`，其中 `admin`、`user` 分别携带修订号和已填默认值的参数；不需要给工作进程挂载配置根目录。保存不是应用回执，后续修改不改变已领取任务的数据。材料任务直接使用 `TaskSettings.from_claim(job["settings"])`，不要在领取后重新读取。其他获准的受管工作进程可以在任务开始时调用 `RemoteModuleWorker.task_settings()`；服务端从 worker 凭据确定模块和账号，不接受账号选择器，调度器的 permit 凭据不能用来读取参数。业务代码从 `snapshot.values` 读值；仅支持文件的同步子进程用 `with snapshot.as_json_file(directory=私有任务目录) as path:` 取得独立的只读 JSON 路径，退出时清理。
+
 ## 多用户的个人设置与任务
 
 以下是预览交互任务路径，不是正式受管材料运行时。清单可以额外声明 `interaction.settings`（个人字段）和 `interaction.job_fields`（结构化任务输入），配合可选的 `job_label`。Web 的「设置 → 模块设置与任务」按声明生成界面。字段支持字符串、整数、数字和布尔值；运行配置和凭据由部署方单独管理。查看[简报清单](../../deploy/multiuser-preview/catalog/daily_digest/manifest.json)和[示例 worker](../../deploy/multiuser-preview/catalog/daily_digest/worker.py)。

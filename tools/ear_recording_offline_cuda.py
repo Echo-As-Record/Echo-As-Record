@@ -26,6 +26,10 @@ def main() -> int:
             import os
             from dataclasses import replace
 
+            if assets.device == "cpu":
+                # No CUDA initialization or implicit device selection for CPU jobs.
+                super().__init__(audio, replace(assets, moss_cpu_fp32=True, cpu_threads=2), root)
+                return
             if assets.device != "cuda":
                 raise legacy.Rejected
             # legacy._offline has already scrubbed the environment.

@@ -353,6 +353,13 @@ class MultiuserSettings(BaseModel):
             raise ValueError("empty accounts require an explicit managed server")
         return self.server.presentation()
 
+    def settings_workers(self, subject: str) -> frozenset[str]:
+        return frozenset(
+            w.module_id
+            for w in self.managed_module_workers
+            if not w.permit_only and w.subject == subject
+        )
+
     def claim_modules(self, subject: str) -> frozenset[str]:
         return frozenset(
             w.module_id
@@ -623,6 +630,7 @@ class _RuntimeApps:
                             self._packaged,
                             managed_grants=self._config.managed_module_grants,
                             claim_modules=self._config.claim_modules(subject),
+                            settings_workers=self._config.settings_workers(subject),
                         ),
                         managed_materials_root=self._config.managed_materials_directory,
                         managed_subject=subject,
@@ -731,6 +739,7 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
                 packaged,
                 managed_grants=settings.managed_module_grants,
                 claim_modules=settings.claim_modules(subject),
+                settings_workers=settings.settings_workers(subject),
             )
         app = create_app(
             account,
@@ -977,6 +986,13 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             with lifecycle_lock as active:
                 if not active:
                     raise GatewayError(403, "module_worker_inactive")
+                if action == "settings":
+                    if worker.permit_only:
+                        raise GatewayError(403, "module_worker_not_permitted")
+                    with controls.admission() as policy:
+                        if not policy.enabled(worker.module_id):
+                            raise GatewayError(403, "module_worker_not_permitted")
+                        return 200, controls.task_parameters(worker.module_id, policy)
                 if action == "permit":
                     return 200, {
                         "subject": worker.subject,
@@ -1019,8 +1035,8 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             ):
                 raise GatewayError(422, "invalid_input")
             raw = scope["ear_api.body"]
-            if (action == "permit" and (scope["method"] != "GET" or raw)) or (
-                action != "permit"
+            if (action in {"permit", "settings"} and (scope["method"] != "GET" or raw)) or (
+                action not in {"permit", "settings"}
                 and (
                     scope["method"] != "POST"
                     or [v for k, v in scope["headers"] if k == b"content-type"]
@@ -1103,9 +1119,12 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
 
         # Exact worker paths and a separate credential table. Neither application
         # receives the other realm's Authorization header, even on public routes.
-        if path in WORKER_PATHS or path == "/v1/module-worker/permit":
+        if path in WORKER_PATHS or path in {
+            "/v1/module-worker/permit",
+            "/v1/module-worker/settings",
+        }:
             candidates = (
-                production_workers if production else ([] if path.endswith("/permit") else workers)
+                production_workers if production else (workers if path in WORKER_PATHS else [])
             )
             if not candidates:
                 await reject(404, "not_found")

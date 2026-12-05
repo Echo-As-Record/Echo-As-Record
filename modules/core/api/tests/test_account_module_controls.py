@@ -685,7 +685,7 @@ def test_recording_stock_fields_are_admin_only_and_not_reported_applied(lane):
     reply = control(web, ADMIN, RECORDING, False, values=values)
     assert reply.status_code == 200, reply.text
     assert reply.json() == detail | {"values": values, "revision": 2, "enabled": False}
-    assert reply.json()["apply_status"] == "host_not_wired"
+    assert reply.json()["apply_status"] == "scheduled_placement"
     assert reply.json()["restart_required"] is True
     assert reply.json()["effective_revision"] is None
     for key in (KEY_A, KEY_B):

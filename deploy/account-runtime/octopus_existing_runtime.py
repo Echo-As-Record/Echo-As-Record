@@ -389,6 +389,19 @@ class Context:
                 # Reuse _worker: literal grant write AND flush happen here.
                 yield allowed and not stopping()
 
+        task = AccountModuleControls(self.policy, binding.subject, self.catalog).bind_for_task(
+            "recording_upload"
+        )()
+        if task is None:
+            return "disabled"
+        try:
+            frame = mapped_recording.bind_placement(
+                frame,
+                task.global_settings.values,
+                (task.global_settings.revision, task.account_settings.revision),
+            )
+        except mapped_recording.PlacementUnavailable:
+            return "invalid_config"
         status = mapped_recording._worker(executable, frame, grant)
         # A claimed result can hide a lost offline execution. The outer runtime
         # already holds unknown/commit_unknown; never release it as mere claimed.

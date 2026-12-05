@@ -398,6 +398,25 @@ def test_scoped_manifest_roundtrips_without_exposing_schemas_in_presentation():
     assert {"config", "admin_fields", "user_fields"}.isdisjoint(recording.presentation())
 
 
+@pytest.mark.parametrize(
+    "name", ["../outside.json", "/outside.json", "manifest.json", "link.json", "absent.json"]
+)
+def test_settings_file_is_a_regular_package_sibling(tmp_path, name):
+    package = _install(tmp_path, "example", settings_file=name)
+    sibling = tmp_path / "outside.json"
+    sibling.write_text('{"version":1,"fields":{}}')
+    (package / "link.json").symlink_to(sibling)
+    with pytest.raises(ValueError, match="invalid module manifest"):
+        discover_installed_modules(tmp_path)
+
+
+@pytest.mark.parametrize("extra", [{"admin_fields": {}}, {"user_fields": {}}])
+def test_settings_declaration_cannot_be_mixed_with_legacy_scopes(tmp_path, extra):
+    _install(tmp_path, "example", settings={"version": 1, "fields": {}}, **extra)
+    with pytest.raises(ValueError, match="invalid module manifest"):
+        discover_installed_modules(tmp_path)
+
+
 def test_legacy_config_and_scoped_fields_validate_independently():
     data = discover_installed_modules()["recording_upload"].manifest.model_dump(mode="json")
     legacy = {

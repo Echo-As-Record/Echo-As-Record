@@ -150,6 +150,7 @@ class AccountModuleControls:
         *,
         managed_grants: Collection[str] = (),
         claim_modules: Collection[str] = (),
+        settings_workers: Collection[str] = (),
     ) -> None:
         if re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", subject) is None:
             raise ValueError("invalid module controls lane")
@@ -164,6 +165,7 @@ class AccountModuleControls:
             or (key in managed_grants and item.external)
         }
         self._allowed = frozenset(declarations)
+        self._settings_workers = self._allowed.intersection(settings_workers)
         self._claim_modules = frozenset(
             k
             for k in claim_modules
@@ -237,8 +239,12 @@ class AccountModuleControls:
             "effective_revision": None,
             "apply_status": "not_applicable"
             if not fields
+            else "scheduled_placement"
+            if module == "recording_upload"
             else "provided_on_claim"
             if module in self._claim_modules
+            else "bound_worker_read"
+            if module in self._settings_workers
             else "host_not_wired",
             "restart_required": any(spec.apply == "restart" for spec in fields.values()),
         }
