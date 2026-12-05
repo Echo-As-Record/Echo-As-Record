@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -24,6 +25,7 @@ from ear_api.module_web_paths import (
     ASSET_BASENAME,
     MODULE_ID,
     PACKAGED_WEB,
+    SETTINGS_BASENAME,
     WebCategory,
     regular_file,
     source_modules_root,
@@ -184,7 +186,33 @@ class ControlField(SettingSpec):
             raise ValueError("invalid choice")
 
 
+class ScopedControlField(ControlField):
+    scope: Literal["system", "account"]
+
+
+class SettingsDeclaration(_ManifestModel):
+    version: Annotated[int, Field(strict=True, ge=1, le=1)]
+    fields: dict[str, ScopedControlField] = Field(max_length=32)
+
+
 class ModuleManifest(_ManifestModel):
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_settings(cls, data: object) -> object:
+        if not isinstance(data, dict) or "settings" not in data:
+            return data
+        if "admin_fields" in data or "user_fields" in data:
+            raise ValueError("use a single settings declaration")
+        data = dict(data)
+        declaration = SettingsDeclaration.model_validate(data.pop("settings"))
+        for scope, key in (("system", "admin_fields"), ("account", "user_fields")):
+            data[key] = {
+                name: field.model_dump(exclude={"scope"})
+                for name, field in declaration.fields.items()
+                if field.scope == scope
+            }
+        return data
+
     api_version: Annotated[int, Field(strict=True, ge=1, le=1)] | None = None
     metadata: ModuleMetadata
     requires: tuple[Annotated[str, Field(pattern=rf"^{MODULE_ID}$")], ...] = Field(
@@ -361,9 +389,30 @@ def discover_installed_modules(
         try:
             with path.open("rb") as stream:
                 raw = stream.read(_MAX_MANIFEST_BYTES + 1).decode("utf-8")
-            manifest = ModuleManifest.model_validate(
-                load_json_object(raw, max_bytes=_MAX_MANIFEST_BYTES, authority=False)
-            )
+            data = load_json_object(raw, max_bytes=_MAX_MANIFEST_BYTES, authority=False)
+            if "settings_file" in data:
+                name = data.pop("settings_file")
+                if (
+                    "settings" in data
+                    or not isinstance(name, str)
+                    or not re.fullmatch(SETTINGS_BASENAME, name)
+                    or name == "manifest.json"
+                    or not regular_file(path.parent / name)
+                ):
+                    raise ValueError("invalid package settings file")
+                with (path.parent / name).open("rb") as stream:
+                    info = os.fstat(stream.fileno())
+                    if external and (
+                        info.st_uid not in (0, os.geteuid())
+                        or info.st_mode & 0o022
+                        or info.st_nlink != 1
+                    ):
+                        raise ValueError("untrusted package settings file")
+                    settings = stream.read(_MAX_MANIFEST_BYTES + 1).decode("utf-8")
+                data["settings"] = load_json_object(
+                    settings, max_bytes=_MAX_MANIFEST_BYTES, authority=False
+                )
+            manifest = ModuleManifest.model_validate(data)
         except (OSError, ValueError):
             raise ValueError(f"invalid module manifest: {expected_id}") from None
         module_id = manifest.metadata.id

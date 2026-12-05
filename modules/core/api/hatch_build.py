@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from runpy import run_path
@@ -31,8 +32,20 @@ class WebAssetsBuildHook(BuildHookInterface):
         if self.target_name == "wheel":
             prefix = prefix.relative_to("src")
         for web, _, _ in layout["web_directories"](source):
+            manifest = web / "manifest.json"
+            if not layout["regular_file"](manifest) or manifest.stat().st_size > 16 * 1024:
+                raise ValueError("unsafe module manifest")
+            definition = json.loads(manifest.read_bytes()).get("settings_file")
+            if definition is not None and (
+                not isinstance(definition, str)
+                or not re.fullmatch(layout["SETTINGS_BASENAME"], definition)
+                or definition == manifest.name
+                or not layout["regular_file"](web / definition)
+                or (web / definition).stat().st_size > 16 * 1024
+            ):
+                raise ValueError("unsafe module settings definition")
             for asset in web.iterdir():
-                if asset.name != "manifest.json" and not re.fullmatch(
+                if asset.name not in ("manifest.json", definition) and not re.fullmatch(
                     layout["ASSET_BASENAME"], asset.name
                 ):
                     continue

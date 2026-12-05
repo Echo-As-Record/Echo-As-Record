@@ -44,6 +44,9 @@ from typing import BinaryIO
 MAGIC = b"EAO1"
 FRAME = struct.Struct("!4sBI")
 PROBE, AAC, ALAC, RECOGNIZE = 1, 2, 3, 4
+# Distinct opcodes: an old daemon must reject, not silently run its own profile.
+TASK_PROFILES = {"cuda-cpu-cpu": 5, "cpu-cpu-cpu": 6}
+_RECOGNITION_OPS = {RECOGNIZE, *TASK_PROFILES.values()}
 OK, FAILED, PARTIAL = 0, 1, 3
 BLOCK = 65_536
 MOV_CAP = 128 << 20
@@ -186,7 +189,7 @@ def operations(
     if worker is None:
         raise DevicesUnavailable
     script, *device_args = worker
-    return {
+    table = {
         RECOGNIZE: Operation(
             (
                 sys.executable,
@@ -213,6 +216,11 @@ def operations(
             243,
         ),
     }
+
+    # The placement-specific opcode can only address this exact approved tuple.
+    if selected == _STOCK_DEVICES:
+        table[TASK_PROFILES["cuda-cpu-cpu"]] = table[RECOGNIZE]
+    return table
 
 
 def _require(ok: bool) -> None:
@@ -478,11 +486,11 @@ def _job(
     magic, op, size = FRAME.unpack(_read(sock, FRAME.size, start + 3, stop))
     _require(magic == MAGIC and op in table)
     rule = table[op]
-    _require((44 if op == RECOGNIZE else 1) <= size <= rule.input_cap)
+    _require((44 if op in _RECOGNITION_OPS else 1) <= size <= rule.input_cap)
     deadline = start + rule.seconds
     upload = min(start + 15, deadline)
     argv = rule.argv
-    if op == RECOGNIZE:
+    if op in _RECOGNITION_OPS:
         stamp = _read(sock, TIME_BYTES, upload, stop).decode("ascii")
         start_at, end_at = _timestamps(stamp[:27], stamp[27:])
         argv = (*argv, "--started-at", start_at, "--ended-at", end_at)
@@ -501,7 +509,7 @@ def _job(
 
         with _job_dir(scratch) as tmp:
             code, data = _run(argv, src, tmp, rule.output_cap, deadline, guard)
-    if code == PARTIAL and op == RECOGNIZE:
+    if code == PARTIAL and op in _RECOGNITION_OPS:
         return PARTIAL, bytearray(), deadline
     _require(code == 0 and bool(data))
     return OK, data, deadline
@@ -651,9 +659,14 @@ def _client_call(
     metadata = b""
     wav = bytearray()
     if name == "recognize":
+        op = RECOGNIZE
+        if args[:1] == ("--ear-placement",):
+            _require(len(args) == 6 and args[1] in TASK_PROFILES)
+            op = TASK_PROFILES[args[1]]
+            args = args[2:]
         _require(len(args) == 4 and args[0] == "--started-at" and args[2] == "--ended-at")
         metadata = "".join(_timestamps(args[1], args[3])).encode("ascii")
-        op, cap, deadline = RECOGNIZE, JSON_CAP, start + 244
+        cap, deadline = JSON_CAP, start + 244
         wav = _read_wav(min(start + 5, deadline))
         size = len(wav)
     else:
@@ -679,7 +692,7 @@ def _client_call(
         sock.connect(path)
         _peer(sock, server_uid)
         _send(sock, FRAME.pack(MAGIC, op, size) + metadata, deadline, _parent_alive)
-        if op == RECOGNIZE:
+        if op in _RECOGNITION_OPS:
             _send(sock, wav, deadline, _parent_alive)
         else:
             offset = 0
@@ -693,7 +706,7 @@ def _client_call(
             magic == MAGIC
             and (
                 (code == OK and 0 < length <= cap)
-                or (not length and (code == FAILED or (op == RECOGNIZE and code == PARTIAL)))
+                or (not length and (code == FAILED or (op in _RECOGNITION_OPS and code == PARTIAL)))
             )
         )
         reply = _read(sock, length, deadline, _parent_alive)
@@ -915,6 +928,11 @@ def main(argv: list[str]) -> int:
                 metavar="DEVICE",
                 help="recognize only; specify once, in MOSS ECAPA PaNNs order",
             )
+            parser.add_argument(
+                "--task-placements",
+                action="store_true",
+                help="enable per-job CPU and stock GPU placement on a provisioned recognize lane",
+            )
             parser.add_argument("--peer-uid", type=int, choices=(_SPLIT_CLIENT_UID,))
             args = parser.parse_args(argv[1:])
             devices = None
@@ -922,6 +940,14 @@ def main(argv: list[str]) -> int:
                 _require(len(args.model_devices) == 1)
                 devices = tuple(args.model_devices[0])
             table = operations(args.lane, args.model_profile, devices)
+            if args.task_placements:
+                _require(args.lane == "recognize" and devices is None)
+                stock = table[RECOGNIZE]
+                cpu = list(stock.argv)
+                cpu[cpu.index("--device") + 1] = "cpu"
+                table[TASK_PROFILES["cpu-cpu-cpu"]] = Operation(
+                    tuple(cpu), stock.input_cap, stock.output_cap, stock.seconds
+                )
             _container_policy(args.lane, peer_uid=args.peer_uid)
             serve(SOCKET, table, SCRATCH, peer_uid=args.peer_uid)
             return 0

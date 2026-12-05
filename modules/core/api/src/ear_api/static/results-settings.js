@@ -305,7 +305,7 @@
     const keys = Object.keys(row.fields);
     return keys.length <= 16 && keys.length === Object.keys(row.values).length &&
       row.has_fields === !!keys.length && row.effective_revision === null &&
-      (keys.length ? ['host_not_wired','provided_on_claim'].includes(row.apply_status) : row.apply_status === 'not_applicable') &&
+      (keys.length ? ['host_not_wired','provided_on_claim','scheduled_placement','bound_worker_read'].includes(row.apply_status) : row.apply_status === 'not_applicable') &&
       keys.every(key => {
         const spec = row.fields[key];
         return /^[a-z][a-z0-9_]{0,54}$/.test(key) && !/[^a-z0-9_]/.test(key) && Object.hasOwn(row.values, key) && isRecord(spec) &&
@@ -428,12 +428,12 @@
           }
           inputs.set(key, {control, spec, initialText});
           const wrap = element('div', undefined, 'policy-field');
-          const label = element('label', spec.label + (spec.apply === 'restart' ? '（宿主接入后需重启）' : '') +
+          const label = element('label', spec.label + (row.apply_status === 'scheduled_placement' ? '（下次任务）' : spec.apply === 'restart' ? '（宿主接入后需重启）' : '') +
             (spec.type === 'boolean' ? ' ' : ''));
           label.append(control);
           wrap.append(label, element('p', spec.description, 'subtle')); group.append(wrap);
         }
-        group.append(element('p', row.apply_status === 'provided_on_claim' ? '成功领取新任务时会收到本次参数快照；是否实际应用由模块负责。' : row.restart_required
+        group.append(element('p', row.apply_status === 'scheduled_placement' ? '下次录音任务绑定此配置；需要支持所选设备的离线宿主。保存不代表已经采用，实际版本以任务结果为准。' : row.apply_status === 'bound_worker_read' ? '工作进程可在任务开始时读取账号绑定的参数；保存不等于已采用。' : row.apply_status === 'provided_on_claim' ? '成功领取新任务时会收到本次参数快照；是否实际应用由模块负责。' : row.restart_required
           ? '参数仅保存，宿主尚未接入，当前未应用。仅重启现有工作进程不会应用这些参数。'
           : '参数仅保存，宿主尚未接入，当前未应用。', 'subtle policy-apply-status'));
         const submit = element('button', '保存参数'); submit.type = 'submit';

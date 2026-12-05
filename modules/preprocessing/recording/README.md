@@ -37,6 +37,8 @@ based-on: 录音、位置与 LibreChat 预处理源码、ingest 兼容接线、�
 录音引用、转写、局部说话人、声纹和环境声按现有原始数据格式原子写入，不读取 GPS 或手机状态，
 也不负责人物、地点归属。配置、切换、结果未知处理和下游关联方式见[实现说明](ai-docs/recording-preprocess.md)。
 
+受管调度按每次任务绑定录音设备设置。在使用新版离线识别 shim 与服务的主机上，服务端以 `server recognize --model-profile LABEL --task-placements` 显式开放经过部署验证的任务设备路径；MOSS 可选 CPU 或 CUDA，ECAPA 和 PaNNs 在这两条路径均使用 CPU。CPU 路径使用 float32，部署者须确认模型内存和限时足够。旧 daemon 不识别新请求时拒绝，不会把旧 GPU 的结果当作 CPU 成功。原始独立 CLI 不读取账号策略。设置页保存不代表成功；已发布结果的适配器版本带本任务的两个修订号与设备组合。
+
 ## 旧 Ear Evidence 导入（兼容入口）
 
 `ear-adapter` 读取旧 Ear 的 Evidence API，不重新识别。音频、转写、局部说话人、声纹、环境声、GPS 和手机上下文按旧适配器规则入库。支持列表扫描，也可指定已知 capture ID；旧服务版本缺少 Evidence 列表时，须传入显式 ID。接口形状见[旧 Ear Evidence 协议](ai-docs/implementation.md#3-旧-ear-evidence-协议)。
