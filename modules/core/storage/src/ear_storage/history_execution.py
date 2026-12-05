@@ -164,7 +164,7 @@ def _finish_progress(conn, job_id, job):
 
 
 def claim(client, job_id):
-    with client._session() as (conn, principal, reader):
+    with client._session(shared=False) as (conn, principal, reader):
         if conn.execute(
             "SELECT 1 FROM storage.history_request_links WHERE job_id=%s LIMIT 1", (job_id,)
         ).fetchone():
@@ -327,7 +327,7 @@ def commit(client, job_id, body):
         raise InvalidRequest("history_operation_not_allowed")
     digest = hashlib.sha256(text.encode()).hexdigest()
     claim_hash = hashlib.sha256(token.encode()).hexdigest()
-    with client._session() as (conn, principal, reader):
+    with client._session(shared=False) as (conn, principal, reader):
         job, identity = _job(conn, principal, job_id)
         item = conn.execute(
             "SELECT data_type,object_id,state,fence,principal_id,credential_epoch,"

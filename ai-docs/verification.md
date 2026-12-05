@@ -14,6 +14,18 @@ based-on: 已采纳 MVP 工作分解、README 提交前规范与服务端重构 
 
 [CI](../.github/workflows/ci.yml) 另跑 Node Web 与导出器测试，并在临时容器中打开集成门控。门控为 `EAR_RUN_POSTGRES_TESTS`、`EAR_RUN_NATS_TESTS`、`EAR_RUN_BACKUP_TESTS`、`EAR_RUN_API_GATEWAY_DEPLOY_TESTS`。镜像标签和命令以 CI 为准；本机没打开开关，或仅通过合成测试时如实说明。测试夹具用专用临时数据库和总线。首次隔离环境看[部署指南](../modules/core/storage/ai-docs/deployment.md)。
 
+## 正式多用户陌生扩展包
+
+[独立安装验收](../tests/test_managed_extension_flow.py)使用三个合成模块包（[采集](../tests/managed_extension_fixtures/survey_capture/manifest.json)、[预处理](../tests/managed_extension_fixtures/survey_decoder/manifest.json)、[应用](../tests/managed_extension_fixtures/survey_view/manifest.json)）。不要用预览目录或手工 worker tick 代替：在隔离的 Linux 开发机用下列开关跑实际浏览器、PostgreSQL 和原 mapped 调度器的单次循环。需要 Docker、可用的 Chromium 和已配置的非特权用户命名空间及 subordinate UID，不使用生产账号或外部推理服务。
+
+```sh
+TMPDIR=/var/tmp EAR_RUN_POSTGRES_TESTS=1 EAR_RUN_MANAGED_EXTENSION_TESTS=1 EAR_WORKSPACE_BROWSER=1 uv run pytest -q tests/test_managed_extension_flow.py
+```
+
+验证新材料提交、按户参数、调度票据、独立进程、真实持久结果、各户浏览器读回、逐类卸载及重装不重放；存储的普通身份不为应用扩权。使用保留账号及测试的生命周期/空闲录音提取接线，不是生产 VM 挂载、自启动或推理质量测试。宿主证据边界和附加 Linux 权限用例见[扩展部署指南](../deploy/account-runtime/managed-module-extensions.md)，未知领取不应通过清锁恢复。
+
+既有实例换版时，还需单独审查[三户启动、首写界限与回退验收](../deploy/account-runtime/managed-module-rollout.md)。隔离模块验收通过不替代主机停机许可。
+
 ## 四个证据维度
 
 | 维度 | 分开记录 | 验证重点 |
@@ -68,3 +80,44 @@ EAR_RUN_POSTGRES_TESTS=1 EAR_RUN_NATS_TESTS=1 EAR_WORKSPACE_BROWSER=1 uv run pyt
 1. **先验配置边界。** 跑 [正式 API](../modules/core/api/tests/test_production_multiuser.py)、[账号控制](../modules/core/api/tests/test_account_module_controls.py)、[个人模型设置](../modules/core/api/tests/test_account_model_settings.py)、[网关 profile](../modules/core/llm_gateway/tests/test_account_profile.py)及 [Web 设置](../modules/core/api/tests/ui/workspace-flat-browser.test.js)回归。两户不同账号、单独运维身份：核对核心／提取不进入启停列表、个人默认关闭、全局上限不代开、账号修改不串户、过期修订被拒。验证管理员录音设备字段不可由普通账号读写、个人字段只在本户可见、保存不冒充已应用；验证上传准入、旧回执和应用可见性。个人模型验密钥不可读、同 URL 轮换、换 URL 重填、清除后新调用失败，以及未批准地址和未配置无回退。用 `EAR_RUN_POSTGRES_TESTS=1` 跑[隔离配置链路](../modules/core/storage/tests/test_account_configuration_flow.py)验证两个网关实际读取各户快照和审计归属；上游模型用替身，录音止于入队，不是识别或提取验收。
 2. **再验受管运行与旧入口。** [单槽测试](../deploy/account-runtime/test_recording_slot.py)覆盖实际原生 CLI 的轮转、刷新失败、停止与未知回执；双账号合成链路把单槽、提取 CLI 和各户网关接在一起，使用识别和模型替身。正式实例仍须验证确切监督器、离线算力和接线。为第二户配独立录音准入、spool、发布凭据、Storage、队列与水位、事件消费、提取 worker 和模型网关；需要真实手机或其他渠道时另验设备及来源绑定。对两户分别验证开启后的实际准入与 worker 就绪、停领与排空、已领／未知任务保全、重启恢复、互拒。验证管理员选的 CPU／GPU 已实际应用，并单独确认共享推理的任务隔离；若替换旧调度，逐项清点旧触发器和新所有者，证明同一任务不会被两边领取，同时保留可回退证据。不要把旧 watcher 被屏蔽当作上述证明。自动排程若纳入验收，应另证明每户只有一个调度者、进度独立且重启不补跑未授权历史；手动提取通过不代替它。
 3. **最后授权并跑真实录音。** 用各自普通账号各提交一段经授权的真实录音，分别等到独立的收件回执、识别发布、手动提取及活动／笔记显示；从该户结果追溯到该户录音并检查另一户不能读其业务记录、回执或文件。先在生产形状的隔离环境验证，同时复核原账号历史和水位未被改写；实际正式测试须另行授权，涉及真实模型、外发、付费和真实渠道的范围分别确认。不记正文、密钥、个人标识或录音路径。只记录版本、环境、处理阶段和脱敏结果。
+
+## 自主初始化与第三账号验收
+
+依据 [C32](../docs/design/multiuser.md#账号生命周期与自主初始化)，合成验收从网页上尚不存在的第三账号开始，不能拿提前配好资源的测试账号代替。
+
+1. 管理员用同一个登录会话打开用户管理和系统设置，新建第三个账号；核对普通账号无法调用这些设置，并验证同一个账号升降权后下一次请求使用当前角色。只允许查看自己的个人资料和数据，不能通过管理员角色读取其他账号的录音、笔记或密钥。
+2. 第三户登录后在自己的界面发起初始化、配置获准的个人模型、启用录音和笔记模块。验证状态从未就绪推进到可用；中断后继续或重复初始化不得创建重复数据库、凭据、队列或消费者，未就绪时拒绝用其他账号接管。不使用 SSH 手工为第三户创建资源。接入一种合成图片来源时，验证复用同一套收件和账号初始化机制，且无需按户单建队列服务。
+3. 第三户上传合成录音，等到看到自己的回执和转写，手动发起提取并读回活动和笔记，验证证据归属和跨户拒绝。两个原有账号在过程中能继续工作。正式真实识别和模型另行确认范围并验收。
+4. 停用第三户后，新访问和新领取被拒绝，在途按模块规则收尾，不能串户或重跑。旧登录凭据无效，恢复使用新凭据；移除登录账号不删历史文件。验证最后一位管理员不能被降权、停用或移除，并做一次失败恢复演练。
+
+
+### C32 隔离验收证据
+
+#### Catalog／bundle 本地修复验证（未提交、未部署）
+
+**candidate NOT deployable。** 交接报告的默认全量 **6937 passed / 924 skipped / 29 subtests passed** 早于后来非空 stock 测试的 **194 targeted passed**；这两组历史数字不能表示本轮全部通过。下列结果仅对应本轮工作树和明确的验证范围。
+
+- Catalog v2 省略完整资源路径，用完整 binding 指纹与逐资源／身份摘要保留变化检测；两户都保留。测试覆盖两户各 12 个资源、第二户补齐导致旧 full dump 超 8192、8191／8192（含换行）可接收与 8193 拒绝、超长单调扩展不推进旧快照、不改写已有效 manifest，以及 migration 在 staging 前拒绝。
+- Builder 将两个 existing 脚本纳入 source hash、实际复制及封装清单；修改任一源码都会改变 hash。实际复制／封装测试使用合成 stdlib/依赖，不冒充完整 rootfs。尝试以本机 CPython 3.12 和已安装依赖、384 MiB 上限构建完整 bundle，因 `_crypt` 缺 `libcrypt.so.1` 在输出目录创建前失败；未下载、安装、放宽 ELF 或预算检查。目标 real-release exec 门控未开启。
+- 定向回归：`PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/c32fc deploy/account-runtime/test_existing_accounts.py deploy/account-runtime/test_octopus_existing_runtime.py deploy/account-runtime/test_build_mapped_bundle.py` → **128 passed, 1 skipped, 1 warning**（196.44s，退出码 0）。跳过的是 `EAR_MAPPED_EXEC_ROOT` 目标执行门控，未使用真实模型／音频。完整日志与退出码位于本机 `/var/tmp/c32-catalog-review/focused-confirmed.log`、`focused-confirmed.exit`。
+- 本轮默认全量：`PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/c32ff` → **7002 passed, 924 skipped, 2 warnings, 29 subtests passed**（906.57s，退出码 0）。未启用额外集成／目标执行门控；最终运行前后代码与测试文件 SHA-256 快照一致。日志和退出码为同目录 `full-final.log`、`full-final.exit`。此前测试夹具修正及中断运行不计为本轮通过证据；本结果不覆盖跳过的目标／集成验收。
+- 全仓 `ruff check .`、`ruff format --check .`（617 文件）、`pyright` 均通过；另对两份 existing 实现显式运行 Pyright，0 errors。`tools/check_docs.py --base origin/dev` 通过（86 个 Markdown），相关标题锚点人工核对；检查不是人工批准。日志在同一目录；source hash 为 `d4dc688bf50113b09543a436cd1f5227db22ed19989655bd0ab3f4d7523b8530`（含两个 existing 脚本；不是 HEAD 或部署标识）。
+- Gateway 私有 stop/drain ACK 与 launcher join 已有实现，不再把“无法停止”列为代码缺项；本轮未修改 Gateway 或 managed runtime。真实 stock 非空录音证据仅为 **local** 合成 WAV／loopback Storage／识别子进程。target 仍全 RO，缺原路径 RW spool/scratch/worker-policy、offline 挂载和旧队列执行权交接；原提取仍拒绝 enabled，enabled 真实链路未验。目标整栈、真实输入／模型／GPU、两旧户加第三户完整验收与部署均未完成。
+- 不 stage、commit、push、改 PR 或操作生产；HEAD 与暂存内容保持不变。Gateway／managed runtime 实现的文件哈希未变；会话期间两份 Gateway 测试的非本次改动原样保留，最终测试启动后无代码／测试漂移。历史正常 secret 扫描曾因依赖下载失败而未完成，本轮没有重试网络，不能标记 secret 扫描通过。
+
+#### 目标隔离证据与限制
+
+2026-12-03 UTC，`vm-octopus` 额外执行四项 mapped kernel／offline 协议用例，均通过、无跳过。真实 user/mount/PID namespace、UID/GID 映射、目录绑定和降权检查参与；固定 offline wrappers 实际 exec，对合成 socket 对端发送协议帧，错误 UID/GID 在首字节发送前拒绝。launcher kernel fixture 的主要 Python `_exec` 仍有测试替身，因此不证明完整 release Python 入口可用。没有调用模型、处理真实音频或切换正式服务；API、Compose 与原录音服务前后指纹一致。首轮因 SSH soft FD limit 1024 无法构造高位 FD 样本，只有重跑测试 shell 临时提高限制，未改系统或服务配置。源码清单 SHA-256 为 `2e8267ae23b5450ec353d70c0556849b09c7a620f6243fae1b54524b1019a58e`；[固定 offline 封装](octopus-mapped-offline.md)与[完整发布缺项](../deploy/account-runtime/mapped_uid_handoff.md)分别说明边界。该证据不能替代两旧户原位保留与第三户网页完整验收。
+
+在 `vm-octopus` 对本地模型路径做了额外合成演练（`656fc85`，2026-12-03 UTC）：43 项通过，包括 Chromium 第三户、真实 PostgreSQL／JetStream 初始化及恢复。临时测试副本只为隔离夹具适配 rootless Docker socket、NATS 容器 UID 和夹具所有权标签；正式服务及工作树未改。识别和生成使用替身，不接远端模型，也不证明原版宿主预置可直接运行在正式 rootless 拓扑。实际本地识别要复用正式 GPU 排他锁，使用合成录音与隔离 Storage 单独验收。
+
+[`test_managed_account_flow.py`](../modules/core/storage/tests/test_managed_account_flow.py) 在两个独立 Chromium 环境中从零创建两个普通账号。管理员创建账号后，各户用自己的会话初始化、配置个人网关、启用录音与笔记，再上传不同的合成 WAV、查看转写、点「提取笔记」，并在重新登录后读回自己的活动和笔记。测试使用实际宿主初始化、独立 PostgreSQL 库、JetStream 和录音及提取处理路径，并检查各户输入、结果和模型凭据不串户。丢弃一次受理响应后，重试使用同一请求号；停用一户后旧令牌被拒、排队录音不领取，另一户仍可调度。识别和生成模型是替身，两个预绑测试账号保留；不代表正式实例上的真实模型或整机重启验收。
+
+[`test_managed_runtime.py`](../deploy/account-runtime/test_managed_runtime.py) 用独立进程验证宿主重新接手、复用凭据与 JetStream 消费进度，不自动重建丢失的消费者。[图片材料测试](../deploy/account-runtime/test_provision_materials.py)用一份安装配置为两户初始化和派工，验证同一材料标识在各户互不干扰；未用真实手机入口或 OCR。
+
+```sh
+EAR_RUN_POSTGRES_TESTS=1 EAR_RUN_NATS_TESTS=1 EAR_WORKSPACE_BROWSER=1 uv run pytest -q \
+  modules/core/storage/tests/test_managed_account_flow.py \
+  deploy/account-runtime/test_provision_accounts.py \
+  deploy/account-runtime/test_managed_runtime.py
+```

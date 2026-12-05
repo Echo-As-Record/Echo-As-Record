@@ -42,7 +42,7 @@ reviewed-at: 2026-11-01
 
 「原始数据」沿用[数据分类](#数据分类)中的存储含义。例如 M4A 是源材料，入库后的 `audio_ref` 可归入 `raw_record`。本节统一中文业务用语，沿用既有 API、字段、存储类型及代码标识。
 
-以下是[服务器部署与计算服务提案](proposals/server-deployment-and-inference.md)中的术语，不代表已采纳接口或上线能力。
+以下术语来自[服务器部署与计算服务](proposals/server-deployment-and-inference.md)（2026-12-03 采纳）；采纳的是目标与分工，不代表接口已冻结或能力已上线。
 
 | 暂拟术语 | 含义 |
 |---|---|

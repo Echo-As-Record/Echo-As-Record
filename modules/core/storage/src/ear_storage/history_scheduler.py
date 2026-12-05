@@ -294,7 +294,7 @@ def list_reevaluations(client, job_id=None, *, limit=50, cursor=None):
         if not all(is_id(x) for x in parts):
             raise InvalidRequest("invalid history cursor")
         key = (parts[0], parts[1])
-    with client._session() as (conn, actor, reader):
+    with client._session(shared=False) as (conn, actor, reader):
         guard_graph(conn, actor)
         if actor.module != "dependency":
             raise PermissionDenied("scheduler_required")
@@ -369,7 +369,7 @@ def attach(client, job_id, item_id, request_event_id):
 
     if not all(is_id(x) for x in (job_id, item_id, request_event_id)):
         raise InvalidRequest("invalid history assignment")
-    with client._session() as (conn, actor, reader):
+    with client._session(shared=False) as (conn, actor, reader):
         guard_graph(conn, actor)
         if actor.module != "dependency":
             raise PermissionDenied("scheduler_required")
@@ -516,7 +516,7 @@ def claim_assignment(client, job_id, *, consumer):
         ConsumerRequest(consumer=consumer)
     except ValueError:
         raise InvalidRequest("invalid consumer") from None
-    with client._session() as (conn, actor, reader):
+    with client._session(shared=False) as (conn, actor, reader):
         _job(conn, actor, job_id)  # Owner only, never the scheduler or a self-reported module.
         job, owner, rows = _authority(conn, actor, job_id)
         if _frozen(conn, job):

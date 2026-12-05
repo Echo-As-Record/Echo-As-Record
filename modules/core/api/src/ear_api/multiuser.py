@@ -4,24 +4,31 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import ipaddress
 import re
-import socket
-from contextlib import AsyncExitStack, asynccontextmanager
+import time
+from collections.abc import Iterator
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, nullcontext
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
+from threading import Lock
 from typing import Literal, Self
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
+from starlette.concurrency import run_in_threadpool
 from starlette.responses import RedirectResponse
 from starlette.routing import Router
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from ear_api.account_directory import AccountDirectory, AccountRecord
 from ear_api.account_model_settings import ACCOUNT_MODEL, AccountModelSettings, approved_base
 from ear_api.account_module_controls import MODULE_CONTROLS, STOCK_MODULES, AccountModuleControls
 from ear_api.app import create_app
 from ear_api.boundary import USER_MODULES, Boundary, failure, response
 from ear_api.config import LOOPBACK_HOSTS, Settings
+from ear_api.dynamic_accounts import UNAVAILABLE as LANE_UNAVAILABLE
+from ear_api.dynamic_accounts import DynamicAccounts, DynamicBinding, endpoint
 from ear_api.interaction_paths import (
     InteractionPaths,
     require_disjoint_settings,
@@ -29,6 +36,9 @@ from ear_api.interaction_paths import (
     require_private_settings_root,
 )
 from ear_api.location_upload import CONFIRM, LOCATION_UPLOADS
+from ear_api.managed_accounts_http import ACCOUNT_RUNTIME, ME, ManagedAccountsHTTP
+from ear_api.managed_extensions import load_managed_catalog
+from ear_api.models import load_json_object
 from ear_api.module_manifests import InstalledCatalog, discover_installed_modules
 from ear_api.module_web_paths import ASSET_BASENAME, MODULE_ID
 from ear_api.module_worker import (
@@ -37,17 +47,97 @@ from ear_api.module_worker import (
     validate_worker_provisioning,
     worker_endpoint,
 )
-from ear_api.upstream import GatewayError
+from ear_api.storage_socket import StorageSocketRoot
+from ear_api.upstream import GatewayError, Upstream
 from ear_api.user_modules import UserModules
+
+
+class ManagedServerSettings(BaseModel):
+    """Presentation only; never a static data account or an authentication binding."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    public_origin: str = Field(strict=True)
+    static_dir: Path | None = Path(__file__).with_name("static")
+
+    @model_validator(mode="after")
+    def valid_origin(self) -> Self:
+        try:
+            address = self.public_origin
+            url = httpx.URL(address)
+            if (
+                any(char in "?#" or ord(char) <= 32 or ord(char) == 127 for char in address)
+                or url.scheme not in {"http", "https"}
+                or not url.host
+                or url.userinfo
+                or url.raw_path != b"/"
+            ):
+                raise ValueError
+        except (httpx.InvalidURL, ValueError):
+            raise ValueError("invalid configured server origin") from None
+        return self
+
+    def presentation(self) -> Settings:
+        # Same unreachable Storage sentinel as the existing neutral public app.
+        # No fake account/token: this object is never added to accounts/registry.
+        return Settings.model_construct(
+            storage_url="http://127.0.0.1:1",
+            bindings=(),
+            public_origin=self.public_origin,
+            static_dir=self.static_dir,
+        )
+
+
+class ManagedModuleWorker(InteractionWorker):
+    permit_only: bool = Field(strict=True)
+
+
+def _claim_ticket(worker: ManagedModuleWorker, signer: SecretStr, request: dict) -> dict:
+    ticket = request.get("ticket")
+    if (
+        set(request) != {"ticket"}
+        or not isinstance(ticket, dict)
+        or set(ticket) != {"operation", "expires", "proof"}
+    ):
+        raise GatewayError(403, "module_dispatch_required")
+    operation, expires, proof = ticket["operation"], ticket["expires"], ticket["proof"]
+    now = int(time.time())
+    if (
+        not isinstance(operation, str)
+        or not re.fullmatch("[0-9a-f]{32}", operation)
+        or type(expires) is not int
+        or not now < expires <= now + 60
+        or not isinstance(proof, str)
+        or not re.fullmatch("[0-9a-f]{64}", proof)
+    ):
+        raise GatewayError(403, "module_dispatch_required")
+    message = (
+        f"ear-module-claim-v1\n{worker.subject}\n{worker.module_id}\n{operation}\n{expires}".encode(
+            "ascii"
+        )
+    )
+    expected = hmac.digest(signer.get_secret_value().encode("ascii"), message, "sha256").hex()
+    if not hmac.compare_digest(expected, proof):
+        raise GatewayError(403, "module_dispatch_required")
+    return {"operation": operation, "expires": expires}
 
 
 class MultiuserSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
     mode: Literal["preview", "production"] = "preview"
-    accounts: tuple[Settings, ...] = Field(min_length=2, max_length=8)
+    accounts: tuple[Settings, ...] = Field(max_length=8)
+    managed_accounts_only: bool = Field(default=False, strict=True)
+    server: ManagedServerSettings | None = None
+    account_directory_file: Path | None = Field(default=None, repr=False)
+    managed_runtime_directory: Path | None = Field(default=None, repr=False)
+    managed_runtime_resources_directory: Path | None = Field(default=None, repr=False)
+    managed_storage_socket_directory: Path | None = Field(default=None, repr=False)
     account_module_settings_directory: Path | None = None
     account_model_profile_files: dict[str, Path] | None = Field(default=None, repr=False)
     approved_model_base_urls: tuple[str, ...] = Field(default=(), max_length=32, repr=False)
+    managed_modules_directory: Path | None = None
+    managed_module_grants: tuple[str, ...] = Field(default=(), max_length=32)
+    managed_materials_directory: Path | None = None
+    managed_module_workers: tuple[ManagedModuleWorker, ...] = Field(default=(), max_length=128)
     interaction_catalog_directory: Path | None = None
     interaction_roots: dict[str, Path] | None = Field(default=None, repr=False)
     interaction_workers: tuple[InteractionWorker, ...] = Field(default=(), repr=False)
@@ -55,7 +145,24 @@ class MultiuserSettings(BaseModel):
     @model_validator(mode="after")
     def isolated_accounts(self) -> Self:
         production = self.mode == "production"
-        first = self.accounts[0]
+        if self.managed_accounts_only:
+            if (
+                not production
+                or self.accounts
+                or self.server is None
+                or self.account_directory_file is None
+                or self.managed_runtime_directory is None
+                or self.managed_runtime_resources_directory is None
+                or self.account_module_settings_directory is None
+                or not self.approved_model_base_urls
+                or self.account_model_profile_files is not None
+            ):
+                raise ValueError("managed-only requires empty accounts, server and full runtime")
+        elif len(self.accounts) < 2 or self.server is not None:
+            raise ValueError(
+                "static multiuser requires at least two accounts and no server override"
+            )
+        first = self.presentation_settings()
         if first.public_origin is None:
             raise ValueError("explicit multiuser origin required")
         origin = httpx.URL(first.public_origin)
@@ -76,13 +183,44 @@ class MultiuserSettings(BaseModel):
         module_root = self.account_module_settings_directory
         profiles = self.account_model_profile_files
         approved = self.approved_model_base_urls
-        if not production and (module_root is not None or profiles is not None or approved):
+        directory_file = self.account_directory_file
+        runtime_root = self.managed_runtime_directory
+        resources_root = self.managed_runtime_resources_directory
+        storage_sockets = self.managed_storage_socket_directory
+        if not production and (
+            module_root is not None
+            or profiles is not None
+            or approved
+            or directory_file is not None
+            or runtime_root is not None
+            or resources_root is not None
+        ):
             raise ValueError("account settings require production mode")
-        if (profiles is not None) != bool(approved) or profiles == {}:
-            raise ValueError("model profile files and approved base URLs are required together")
+        if (runtime_root is None) != (resources_root is None) or (
+            runtime_root is not None and directory_file is None
+        ):
+            raise ValueError(
+                "managed runtime requires its directory, resources and account directory"
+            )
+        if runtime_root is not None and module_root is None:
+            raise ValueError("managed runtime requires account module controls")
+        if storage_sockets is not None and (not production or runtime_root is None):
+            raise ValueError("Storage sockets require a production managed runtime")
+        if (profiles is not None or runtime_root is not None) != bool(approved) or profiles == {}:
+            raise ValueError("account model profiles require approved base URLs")
         if approved and len({approved_base(url) for url in approved}) != len(approved):
             raise ValueError("duplicate approved model base URL")
 
+        grants = self.managed_module_grants
+        if self.managed_modules_directory is not None:
+            if not production or module_root is None:
+                raise ValueError("managed modules require production account controls")
+        elif grants or self.managed_module_workers or self.managed_materials_directory is not None:
+            raise ValueError("managed extensions require a trusted modules directory")
+        if len(set(grants)) != len(grants) or any(
+            not re.fullmatch(MODULE_ID, key) or key in STOCK_MODULES for key in grants
+        ):
+            raise ValueError("invalid managed extension grants")
         ordinary_subjects: set[str] = set()
         subjects, credentials, endpoints = set(), set(), set()
         spools, setting_dirs, setting_files = [], [], []
@@ -132,10 +270,10 @@ class MultiuserSettings(BaseModel):
                 if credential in credentials:
                     raise ValueError("aliased multiuser credentials")
                 credentials.add(credential)
-            endpoint = _endpoint(account.storage_url)
-            if endpoint in endpoints:
+            listener = endpoint(account.storage_url)
+            if listener in endpoints:
                 raise ValueError("distinct Storage endpoints required")
-            endpoints.add(endpoint)
+            endpoints.add(listener)
             if account.recording_intake_root is not None:
                 spools.append(account.recording_intake_root)
         if production and admins > 1:
@@ -158,9 +296,45 @@ class MultiuserSettings(BaseModel):
                     # replacement is visible to the separately composed gateway.
                     require_private_settings_root(path.parent)
                     setting_dirs.append(path.parent)
+                if directory_file is not None:
+                    if not directory_file.name or directory_file.resolve() != directory_file:
+                        raise ValueError("canonical account directory file required")
+                    # The store uses a sibling marker, temporary files and a parent lock.
+                    require_private_settings_root(directory_file.parent)
+                    setting_dirs.append(directory_file.parent)
+                for root in (runtime_root, resources_root):
+                    if root is not None:
+                        require_private_settings_root(root)
+                        setting_dirs.append(root)
+                if storage_sockets is not None:
+                    StorageSocketRoot(storage_sockets)
+                    setting_dirs.append(storage_sockets)
+                if self.managed_modules_directory is not None:
+                    setting_dirs.append(self.managed_modules_directory)
+                if self.managed_materials_directory is not None:
+                    require_private_settings_root(self.managed_materials_directory)
+                    setting_dirs.append(self.managed_materials_directory)
                 require_disjoint_settings(spools, first.static_dir, setting_dirs, setting_files)
             except (OSError, RuntimeError, ValueError):
                 raise ValueError("unsafe production settings topology") from None
+        worker_keys: set[tuple[str, str, bool]] = set()
+        for worker in self.managed_module_workers:
+            key = worker.subject, worker.module_id, worker.permit_only
+            credential = worker.token.get_secret_value()
+            if (
+                worker.module_id not in grants
+                or credential in credentials
+                or key in worker_keys
+                or (worker.subject not in ordinary_subjects and runtime_root is None)
+            ):
+                raise ValueError("invalid managed module worker binding")
+            worker_keys.add(key)
+            credentials.add(credential)
+        if any(
+            (subject, module, not permit) not in worker_keys
+            for subject, module, permit in worker_keys
+        ):
+            raise ValueError("managed worker requires distinct scheduler and worker credentials")
         for worker in self.interaction_workers:
             if worker.subject not in subjects:
                 raise ValueError("worker requires a configured account subject")
@@ -171,6 +345,22 @@ class MultiuserSettings(BaseModel):
         if self.interaction_paths() is None and self.interaction_workers:
             raise ValueError("workers require interaction catalog and roots")
         return self
+
+    def presentation_settings(self) -> Settings:
+        if self.accounts:
+            return self.accounts[0]
+        if not self.managed_accounts_only or self.server is None:
+            raise ValueError("empty accounts require an explicit managed server")
+        return self.server.presentation()
+
+    def claim_modules(self, subject: str) -> frozenset[str]:
+        return frozenset(
+            w.module_id
+            for w in self.managed_module_workers
+            if not w.permit_only
+            and w.subject == subject
+            and self.managed_materials_directory is not None
+        )
 
     def load_interaction_catalog(
         self, *, paths: InteractionPaths | None = None
@@ -208,28 +398,9 @@ class MultiuserSettings(BaseModel):
             raise ValueError("unsafe multiuser interaction directory layout") from None
 
 
-def _endpoint(address: str) -> tuple[str, int]:
-    """Reject obvious aliases; the operator must still provision independent databases."""
-    url = httpx.URL(address)
-    host = url.host.lower().rstrip(".")
-    # Different schemes on an identical listener aren't separate Storage instances.
-    port = url.port if url.port is not None else (443 if url.scheme == "https" else 80)
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        try:
-            # POSIX connectors accept legacy short, octal, and hex IPv4 spellings.
-            ip = ipaddress.IPv4Address(socket.inet_aton(host))
-        except OSError:
-            return host, port
-    if isinstance(ip, ipaddress.IPv6Address):
-        ip = ip.ipv4_mapped or ip
-    host = "localhost" if ip.is_loopback else str(ip)
-    return host, port
-
-
 # Only audited presentation endpoints can use the shared app. In particular, a
 # '/v1/' prefix is never sufficient to make a route public.
+_PERSONAL_PRESENTATION = {"/v1/session", "/v1/settings/navigation", "/v1/web-views"}
 _PUBLIC_GET = {"/", "/health/live", "/v1/settings/navigation", "/v1/web-views"}
 _STATIC = re.compile(r"/(?:results|workspace|settings|model-settings)/(?:[A-Za-z0-9_.-]+)?")
 _INTERACTION = re.compile(rf"{USER_MODULES}(?:/[^/]+(?:/settings|/jobs(?:/[^/]+)?)?)?")
@@ -267,6 +438,10 @@ _PRODUCTION_USER_POST = frozenset(
 )
 _PRODUCTION_PLUGINS_PAGE = re.compile(r"/plugins/(?:[A-Za-z0-9_.-]+)?")
 _ACCOUNT_MODULE = re.compile(rf"{MODULE_CONTROLS}/({MODULE_ID})")
+_SYSTEM_CONTROLS = "/v1/settings/system/module-controls"
+_SYSTEM_MODULE = re.compile(rf"{_SYSTEM_CONTROLS}/({MODULE_ID})")
+_SYSTEM_MODEL = "/v1/settings/system/model"
+_GLOBAL_MODEL = "/v1/settings/model"
 # Drop cookies, proxy identity/routing headers, and anything not needed by the
 # existing gateway. Normalize names without collapsing duplicate Authorization.
 _REQUEST_HEADERS = {
@@ -284,10 +459,215 @@ _REQUEST_HEADERS = {
 }
 
 
-async def _multiuser_session(scope: Scope, receive: Receive, send: Send, *, marker: str) -> None:
+def _production_user_route(method: str, path: str, *, profiles: bool) -> bool:
+    return (
+        (method == "GET" and _PRODUCTION_USER_GET.fullmatch(path) is not None)
+        or (method == "POST" and path in _PRODUCTION_USER_POST)
+        or (profiles and path == ACCOUNT_MODEL and method in {"GET", "PUT"})
+    )
+
+
+def _production_control_route(method: str, path: str) -> bool:
+    return (method == "GET" and path == MODULE_CONTROLS) or (
+        method in {"GET", "PUT"} and _ACCOUNT_MODULE.fullmatch(path) is not None
+    )
+
+
+def _system_alias(method: str, path: str) -> str | None:
+    if method in {"GET", "PUT"}:
+        if path == _SYSTEM_MODEL:
+            return _GLOBAL_MODEL
+        if method == "GET" and path == _SYSTEM_CONTROLS:
+            return MODULE_CONTROLS
+        if match := _SYSTEM_MODULE.fullmatch(path):
+            return f"{MODULE_CONTROLS}/{match[1]}"
+    return None
+
+
+@dataclass(frozen=True)
+class _InternalRoute:
+    app: ASGIApp
+    token: SecretStr
+
+    async def dispatch(
+        self, scope: Scope, receive: Receive, send: Send, *, path: str | None = None
+    ) -> None:
+        headers = [(k, v) for k, v in scope["headers"] if k != b"authorization"]
+        authorization = b"Bearer " + self.token.get_secret_value().encode("ascii")
+        target = {**scope, "headers": [*headers, (b"authorization", authorization)]}
+        if path is not None:
+            target.update(path=path, raw_path=path.encode("ascii"))
+        await self.app(target, receive, send)
+
+
+class _ManagedWithRuntime(ManagedAccountsHTTP):
+    def __init__(
+        self,
+        file: Path,
+        settings: Settings,
+        internal_digests: tuple[bytes, ...],
+        *,
+        prebound_personal_subjects: frozenset[str],
+        runtime: DynamicAccounts,
+    ) -> None:
+        super().__init__(
+            file,
+            settings,
+            internal_digests,
+            prebound_personal_subjects=prebound_personal_subjects,
+            runtime_enabled=True,
+        )
+        self._runtime_registry = runtime
+
+    async def authenticate(self, bearer: SecretStr) -> AccountRecord:
+        if super()._internal(bearer):
+            raise GatewayError(401, "unauthenticated")
+        # Full deny-set, including pending or never-requested lanes. A broken
+        # registry snapshot cannot be treated as an empty deny-set.
+        await run_in_threadpool(self._runtime_registry.view)
+        return await super().authenticate(bearer)
+
+    def _internal(self, credential: SecretStr) -> bool:
+        # Applies to both admission and the one-time credential issuance guard.
+        return super()._internal(credential) or self._runtime_registry.denied(credential)
+
+
+@dataclass(frozen=True)
+class _CachedLane:
+    binding: DynamicBinding
+    resources: tuple[tuple[int, int, int], ...]
+    route: _InternalRoute
+
+
+class _RuntimeApps:
+    def __init__(
+        self,
+        registry: DynamicAccounts,
+        directory: AccountDirectory,
+        packaged: InstalledCatalog,
+        module_root: Path,
+        approved: tuple[str, ...],
+        config: MultiuserSettings,
+        storage_sockets: StorageSocketRoot | None,
+    ) -> None:
+        self._config = config
+        self._registry = registry
+        self._directory = directory
+        self._packaged = packaged
+        self._module_root = module_root
+        self._approved = approved
+        self._storage_sockets = storage_sockets
+        self._lock = Lock()
+        self._cache: dict[str, _CachedLane] = {}
+        self._worker_fences: dict[str, tuple[tuple[int, int, int], ...]] = {}
+
+    def worker_ready(self, subject: str, credential: SecretStr, signer: SecretStr) -> bool:
+        with self._lock:
+            view = self._registry.view()
+            if self._registry.denied(credential) or self._registry.denied(signer):
+                raise GatewayError(401, "unauthenticated")
+            lane = view.lanes.get(subject)
+            if lane is None:
+                return False
+            cached = self._cache.get(subject)
+            resources = self._registry.validate_resources(subject, lane, cold=cached is None)
+            if (
+                cached is not None and (cached.binding != lane or cached.resources != resources)
+            ) or self._worker_fences.setdefault(subject, resources) != resources:
+                raise GatewayError(503, LANE_UNAVAILABLE)
+            self._registry.claim(subject, lane)
+            return True
+
+    def _check_ready(self, subject: str) -> None:
+        if self._directory.runtime_status(subject) != ("active", "ready"):
+            raise GatewayError(503, LANE_UNAVAILABLE)
+
+    def load(self, subject: str, bearer: SecretStr) -> _InternalRoute:
+        # This is called off the event loop. Serialize construction and keep one
+        # app (including its recording admission lock) per immutable assignment.
+        with self._lock:
+            try:
+                self._check_ready(subject)
+                # Publication may have changed while auth or another app build
+                # was in flight. Never use the earlier authentication snapshot
+                # to dispatch into a withdrawn or newly conflicting lane.
+                binding = self._registry.view().lanes.get(subject)
+                if binding is None:
+                    raise GatewayError(503, LANE_UNAVAILABLE)
+                if self._registry.denied(bearer):
+                    raise GatewayError(401, "unauthenticated")
+                cached = self._cache.get(subject)
+                resources = self._registry.validate_resources(subject, binding, cold=cached is None)
+                if self._worker_fences.get(subject, resources) != resources:
+                    raise GatewayError(503, LANE_UNAVAILABLE)
+                if cached is None:
+                    self._registry.claim(subject, binding)
+                    settings = binding.document.account
+                    token = settings.bindings[0].token
+                    assert token is not None
+                    # create_app's lifespan only owns a journal when explicitly
+                    # configured (forbidden here). Upstream/Spool open and close
+                    # clients/descriptors per operation, not on app startup.
+                    upstream = None
+                    if self._storage_sockets is not None:
+                        factory = self._storage_sockets.lane(subject, settings.storage_url)
+                        upstream = Upstream(settings, transport_factory=factory)
+                    app = create_app(
+                        settings,
+                        upstream=upstream,
+                        installed_catalog=self._packaged,
+                        production_multiuser=True,
+                        account_controls=AccountModuleControls(
+                            self._module_root,
+                            subject,
+                            self._packaged,
+                            managed_grants=self._config.managed_module_grants,
+                            claim_modules=self._config.claim_modules(subject),
+                        ),
+                        managed_materials_root=self._config.managed_materials_directory,
+                        managed_subject=subject,
+                        account_model=AccountModelSettings(
+                            binding.document.model_profile_file, self._approved
+                        ),
+                    )
+                    cached = _CachedLane(binding, resources, _InternalRoute(app, token))
+                    self._cache[subject] = cached
+                if cached.binding != binding or cached.resources != resources:
+                    raise GatewayError(503, LANE_UNAVAILABLE)
+                self._check_ready(subject)
+                # A disable/reenable during a load cannot revive the old login.
+                if self._directory.authenticate(bearer).subject != subject:
+                    raise GatewayError(401, "unauthenticated")
+                return cached.route
+            except GatewayError as exc:
+                if exc.status == 401:
+                    raise
+                raise GatewayError(503, LANE_UNAVAILABLE) from None
+            except (OSError, RuntimeError, ValueError):
+                raise GatewayError(503, LANE_UNAVAILABLE) from None
+
+    def close(self) -> None:
+        with self._lock:
+            self._cache.clear()
+
+
+async def _multiuser_session(
+    scope: Scope,
+    receive: Receive,
+    send: Send,
+    *,
+    marker: str,
+    managed_accounts: bool,
+    runtime_enabled: bool,
+) -> None:
     if scope["query_string"] or scope["ear_api.body"]:
         raise GatewayError(422, "invalid_input")
-    await response({"test_no_auth": False, marker: True})(scope, receive, send)
+    capabilities = {"test_no_auth": False, marker: True}
+    if managed_accounts:
+        capabilities["managed_accounts"] = True
+    if runtime_enabled:
+        capabilities["managed_account_runtime"] = True
+    await response(capabilities)(scope, receive, send)
 
 
 async def _recording_entry(scope: Scope, receive: Receive, send: Send) -> None:
@@ -319,26 +699,47 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             digest = hashlib.sha256(worker.token.get_secret_value().encode("ascii")).digest()
             workers.append((digest, worker_endpoint(by_subject[worker.subject], paths, worker)))
     if production:
-        packaged = {
-            module_id: item
-            for module_id, item in discover_installed_modules().items()
-            if module_id in STOCK_MODULES and not item.external
-        }
+        packaged = (
+            load_managed_catalog(settings.managed_modules_directory, settings.managed_module_grants)
+            if settings.managed_modules_directory is not None
+            else {
+                key: item
+                for key, item in discover_installed_modules().items()
+                if key in STOCK_MODULES and not item.external
+            }
+        )
+    directory_file = settings.account_directory_file
+    runtime_root = settings.managed_runtime_directory
+    resource_root = settings.managed_runtime_resources_directory
     accounts = []
     account_apps = []
+    personal: dict[str, _InternalRoute] = {}
+    system: dict[str, _InternalRoute] = {}
+    internal_digests = [
+        hashlib.sha256(w.token.get_secret_value().encode("ascii")).digest()
+        for w in settings.managed_module_workers
+    ]
     for account in settings.accounts:
         subject = next(binding.subject for binding in account.bindings if binding.role == "user")
         profile = profile_files.get(subject)
         controls = None
         if module_root is not None:
             assert production and packaged is not None
-            controls = AccountModuleControls(module_root, subject, packaged)
+            controls = AccountModuleControls(
+                module_root,
+                subject,
+                packaged,
+                managed_grants=settings.managed_module_grants,
+                claim_modules=settings.claim_modules(subject),
+            )
         app = create_app(
             account,
             user_modules=user_modules,
             installed_catalog=packaged,
             production_multiuser=production,
             account_controls=controls,
+            managed_subject=subject,
+            managed_materials_root=settings.managed_materials_directory,
             account_model=(
                 AccountModelSettings(profile, settings.approved_model_base_urls)
                 if profile
@@ -350,11 +751,31 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             token = binding.token
             assert token is not None  # Validated by MultiuserSettings.
             digest = hashlib.sha256(token.get_secret_value().encode("ascii")).digest()
-            accounts.append((digest, binding.role, app))
+            if directory_file is None:
+                accounts.append((digest, binding.role, app))
+                continue
+            internal_digests.append(digest)
+            internal_digests.append(
+                hashlib.sha256(binding.storage_token.get_secret_value().encode("ascii")).digest()
+            )
+            internal = _InternalRoute(app, token)
+            if binding.role == "user":
+                personal[binding.subject] = internal
+            else:
+                # Only the unique operator explicitly configured by the host.
+                if module_root is not None:
+                    system[MODULE_CONTROLS] = internal
+                if account.model_settings_file is not None:
+                    system[_GLOBAL_MODEL] = internal
+        if (
+            directory_file is not None
+            and (gps := account.location_upload_storage_token) is not None
+        ):
+            internal_digests.append(hashlib.sha256(gps.get_secret_value().encode("ascii")).digest())
 
     # Reuse trusted packaged presentation only. The public routes below cannot
     # reach an account or its Storage, even when account capabilities differ.
-    neutral = settings.accounts[0].model_copy(
+    neutral = settings.presentation_settings().model_copy(
         update={
             "chat_evidence_read": False,
             "source_evidence_read": False,
@@ -386,10 +807,54 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
 
     async def anonymous_session(scope: Scope, receive: Receive, send: Send) -> None:
         await _multiuser_session(
-            scope, receive, send, marker="multiuser" if production else "multiuser_preview"
+            scope,
+            receive,
+            send,
+            marker="multiuser" if production else "multiuser_preview",
+            managed_accounts=directory_file is not None,
+            runtime_enabled=runtime_root is not None,
         )
 
     shared_session = Boundary(anonymous_session, neutral)
+    registry = None
+    runtime_apps = None
+    if runtime_root is not None:
+        assert resource_root is not None and directory_file is not None
+        assert packaged is not None and module_root is not None
+        registry = DynamicAccounts(
+            runtime_root,
+            resource_root,
+            settings.accounts,
+            tuple(internal_digests),
+            shared=neutral if settings.managed_accounts_only else None,
+        )
+        managed = _ManagedWithRuntime(
+            directory_file,
+            neutral,
+            tuple(internal_digests),
+            prebound_personal_subjects=frozenset(personal),
+            runtime=registry,
+        )
+        runtime_apps = _RuntimeApps(
+            registry,
+            managed.directory,
+            packaged,
+            module_root,
+            settings.approved_model_base_urls,
+            settings,
+            StorageSocketRoot(settings.managed_storage_socket_directory)
+            if settings.managed_storage_socket_directory is not None
+            else None,
+        )
+    elif directory_file is not None:
+        managed = ManagedAccountsHTTP(
+            directory_file,
+            neutral,
+            tuple(internal_digests),
+            prebound_personal_subjects=frozenset(personal),
+        )
+    else:
+        managed = None
     origin = neutral.public_origin
     assert origin is not None  # Validated by MultiuserSettings.
     expected_host = httpx.URL(origin).netloc
@@ -397,6 +862,11 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
     allowed_headers = (
         _REQUEST_HEADERS | {CONFIRM.encode("ascii")} if production else _REQUEST_HEADERS
     )
+    if settings.managed_materials_directory is not None:
+        allowed_headers = allowed_headers | {
+            b"x-ear-material-" + n
+            for n in (b"kind", b"version", b"id", b"captured-at", b"ended-at", b"capture-id")
+        }
     public_recording_entry = Boundary(_recording_entry, neutral)
 
     @asynccontextmanager
@@ -404,9 +874,172 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
         async with AsyncExitStack() as stack:
             for app in (public, *account_apps):
                 await stack.enter_async_context(app.router.lifespan_context(app))
-            yield
+            try:
+                yield
+            finally:
+                if runtime_apps is not None:
+                    runtime_apps.close()
+                if registry is not None:
+                    registry.close()
 
     lifecycle = Router(lifespan=lifespan)
+
+    def presentation_target(
+        method: str, path: str, selected: ASGIApp | None, role: str | None
+    ) -> ASGIApp | None:
+        if method == "GET" and path == "/v1/session":
+            return (
+                selected
+                if role == "user" or (module_root is not None and role == "admin")
+                else shared_session
+            )
+        if method == "GET" and path in _PUBLIC_GET:
+            account_view = path == "/v1/web-views" or (
+                production and path == "/v1/settings/navigation"
+            )
+            admin_navigation = (
+                module_root is not None and path == "/v1/settings/navigation" and role == "admin"
+            )
+            return selected if (account_view and role == "user") or admin_navigation else public
+        if method == "GET" and path == "/recording-upload/" and neutral.static_dir is not None:
+            return public_recording_entry
+        if method in {"GET", "HEAD"} and (
+            _STATIC.fullmatch(path)
+            or _MODULE_ASSET.fullmatch(path)
+            or (production and _PRODUCTION_PLUGINS_PAGE.fullmatch(path))
+        ):
+            return public
+        return None
+
+    def is_user_business(method: str, path: str) -> bool:
+        return _production_user_route(
+            method, path, profiles=bool(profile_files) or registry is not None
+        ) or (
+            settings.managed_materials_directory is not None
+            and (
+                (method == "POST" and path == "/api/v1/source-materials")
+                or (
+                    method == "GET"
+                    and re.fullmatch(rf"/v1/module-results/{MODULE_ID}", path) is not None
+                )
+            )
+        )
+
+    @contextmanager
+    def personal_admission(
+        identity: AccountRecord, bearer: SecretStr, lane: _InternalRoute
+    ) -> Iterator[None]:
+        assert managed is not None
+        prebound = identity.subject in personal
+        # Reject a revoked login before inspecting (and potentially exposing) lane readiness.
+        if managed.directory.authenticate(bearer).subject != identity.subject:
+            raise GatewayError(401, "unauthenticated")
+        if not prebound and (
+            runtime_apps is None or runtime_apps.load(identity.subject, bearer) is not lane
+        ):
+            raise GatewayError(503, LANE_UNAVAILABLE)
+        with managed.directory.personal_admission(bearer, identity, prebound=prebound):
+            yield
+
+    production_workers: list[tuple[bytes, ASGIApp]] = []
+    signers = {
+        (w.subject, w.module_id): w.token for w in settings.managed_module_workers if w.permit_only
+    }
+
+    def build_endpoint(worker: ManagedModuleWorker) -> ASGIApp:
+        assert module_root is not None and packaged is not None
+        installed = packaged
+        controls = AccountModuleControls(
+            module_root, worker.subject, installed, managed_grants=settings.managed_module_grants
+        )
+
+        def operation(action: str, raw: bytes) -> tuple[int, dict]:
+            signer = signers[worker.subject, worker.module_id]
+            lifecycle_lock = (
+                managed.directory.module_admission(
+                    worker.subject, worker.token, signer, prebound=worker.subject in personal
+                )
+                if managed is not None
+                else nullcontext(True)
+            )
+            # Inspect the cached lane BEFORE taking the directory lock: user-lane construction
+            # also inspects the directory while holding the cache lock. Never take these in reverse.
+            if runtime_apps is not None:
+                # Even prebound workers must not match an observed private lane credential.
+                if worker.subject not in personal:
+                    if not runtime_apps.worker_ready(worker.subject, worker.token, signer):
+                        raise GatewayError(503, LANE_UNAVAILABLE)
+                else:
+                    assert registry is not None
+                    registry.view()
+                    if registry.denied(worker.token) or registry.denied(signer):
+                        raise GatewayError(401, "unauthenticated")
+            with lifecycle_lock as active:
+                if not active:
+                    raise GatewayError(403, "module_worker_inactive")
+                if action == "permit":
+                    return 200, {
+                        "subject": worker.subject,
+                        "module_id": worker.module_id,
+                        "enabled": controls.snapshot().enabled(worker.module_id),
+                    }
+                if (
+                    worker.permit_only
+                    or worker.module_id not in installed
+                    or installed[worker.module_id].manifest.metadata.category != "preprocessing"
+                ):
+                    raise GatewayError(403, "module_worker_not_permitted")
+                root = settings.managed_materials_directory
+                if root is None:
+                    raise GatewayError(404, "not_found")
+                from ear_api.managed_material_http import worker_operation
+
+                body = load_json_object(raw, max_bytes=neutral.max_body_bytes, authority=False)
+                if action == "complete":
+                    # A late ACK settles only this exact account/module/receipt/claim. It
+                    # cannot start work. Revocation of the account/credential is still final.
+                    return worker_operation(root, worker.subject, worker.module_id, action, body)
+                with controls.admission() as policy:
+                    if not policy.enabled(worker.module_id):
+                        raise GatewayError(403, "module_worker_not_permitted")
+                    claim = _claim_ticket(worker, signer, body)
+                    parameters = controls.task_parameters(worker.module_id, policy)
+                    status, data = worker_operation(
+                        root, worker.subject, worker.module_id, "claim", claim
+                    )
+                    if status == 200 and isinstance(data.get("job"), dict):
+                        data["job"]["settings"] = parameters
+                    return status, data
+
+        async def endpoint_app(scope: Scope, receive: Receive, send: Send) -> None:
+            action = scope["path"].rsplit("/", 1)[1]
+            if (
+                scope.get("raw_path", scope["path"].encode()) != scope["path"].encode()
+                or scope["query_string"]
+            ):
+                raise GatewayError(422, "invalid_input")
+            raw = scope["ear_api.body"]
+            if (action == "permit" and (scope["method"] != "GET" or raw)) or (
+                action != "permit"
+                and (
+                    scope["method"] != "POST"
+                    or [v for k, v in scope["headers"] if k == b"content-type"]
+                    != [b"application/json"]
+                )
+            ):
+                raise GatewayError(422, "invalid_input")
+            status, data = await run_in_threadpool(operation, action, raw)
+            await response(data, status)(scope, receive, send)
+
+        return Boundary(endpoint_app, neutral)
+
+    for worker in settings.managed_module_workers:
+        production_workers.append(
+            (
+                hashlib.sha256(worker.token.get_secret_value().encode("ascii")).digest(),
+                build_endpoint(worker),
+            )
+        )
 
     async def dispatch(scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
@@ -440,6 +1073,16 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             # The preview is served at the origin root, not mounted below a proxy prefix.
             await reject(404, "not_found")
             return
+        if (
+            path == "/api/v1/source-materials"
+            and settings.managed_materials_directory is not None
+            and any(
+                k.lower().startswith(b"x-ear-material-") and k.lower() not in allowed_headers
+                for k, _ in raw
+            )
+        ):
+            await reject(422, "invalid_material_metadata")
+            return
         headers = [(k.lower(), v) for k, v in raw if k.lower() in allowed_headers]
         if [v for k, v in headers if k == b"host"] != [expected_host]:
             await reject(403, "host_denied")
@@ -452,19 +1095,25 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             await reject(403, "cross_origin_denied")
             return
         supplied = [v for k, v in headers if k == b"authorization"]
-        digest = None
-        if len(supplied) == 1 and re.fullmatch(rb"Bearer [A-Za-z0-9_-]{43}", supplied[0]):
-            digest = hashlib.sha256(supplied[0][7:]).digest()
+        external = (
+            supplied[0][7:]
+            if len(supplied) == 1 and re.fullmatch(rb"Bearer [A-Za-z0-9_-]{43}", supplied[0])
+            else None
+        )
 
         # Exact worker paths and a separate credential table. Neither application
         # receives the other realm's Authorization header, even on public routes.
-        if path in WORKER_PATHS:
-            if not workers:
+        if path in WORKER_PATHS or path == "/v1/module-worker/permit":
+            candidates = (
+                production_workers if production else ([] if path.endswith("/permit") else workers)
+            )
+            if not candidates:
                 await reject(404, "not_found")
                 return
             worker_app = None
-            if digest is not None:
-                for expected, candidate in workers:
+            if external is not None:
+                digest = hashlib.sha256(external).digest()
+                for expected, candidate in candidates:
                     if hmac.compare_digest(expected, digest):
                         worker_app = candidate
             if worker_app is None:
@@ -474,10 +1123,111 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             await worker_app({**scope, "headers": worker_headers}, receive, no_cookies)
             return
 
+        method = scope["method"]
+        origin_supplied = any(k == b"origin" for k, _ in headers)
+        if managed is not None:
+            if path == ACCOUNT_RUNTIME and scope.get("raw_path", path.encode()) != path.encode():
+                await reject(404, "not_found")
+                return
+            system_alias = _system_alias(method, path)
+            system_route = None
+            if system_alias is not None:
+                key = _GLOBAL_MODEL if system_alias == _GLOBAL_MODEL else MODULE_CONTROLS
+                system_route = system.get(key)
+                if system_route is None:
+                    await reject(404, "not_found")
+                    return
+            # This branch never consults the static external-token table.
+            headers = [(k, v) for k, v in headers if k != b"authorization"]
+            clean_scope = {**scope, "headers": headers}
+            identity = bearer = lane = None
+            if supplied:
+                if external is None:
+                    await reject(401, "unauthenticated")
+                    return
+                bearer = SecretStr(external.decode("ascii"))
+                try:
+                    identity = await managed.authenticate(bearer)
+                except GatewayError as exc:
+                    await reject(exc.status, exc.code)
+                    return
+                except Exception:
+                    await reject(500, "internal_error")
+                    return
+                lane = personal.get(identity.subject)
+            if managed.handles(method, path) or system_route is not None:
+                if identity is None or bearer is None:
+                    await reject(401, "unauthenticated")
+                    return
+                if (system_route is not None or path not in {ME, ACCOUNT_RUNTIME}) and (
+                    identity.role != "admin"
+                ):
+                    await reject(403, "admin_required")
+                    return
+                if method in {"POST", "PUT"} and not origin_supplied:
+                    await reject(403, "origin_required")
+                    return
+                if system_route is not None:
+                    await system_route.dispatch(clean_scope, receive, no_cookies, path=system_alias)
+                else:
+                    await managed.handle(
+                        clean_scope, receive, no_cookies, identity=identity, bearer=bearer
+                    )
+                return
+            personal_presentation = (
+                method == "GET" and path in _PERSONAL_PRESENTATION and identity is not None
+            )
+            if not personal_presentation:
+                target = presentation_target(method, path, None, None)
+                if target is not None:
+                    await target(clean_scope, receive, no_cookies)
+                    return
+                if not (
+                    is_user_business(method, path)
+                    or (module_root is not None and _production_control_route(method, path))
+                ):
+                    await reject(404, "not_found")
+                    return
+            if identity is None:
+                await reject(401, "unauthenticated")
+                return
+            if lane is None and runtime_apps is not None and bearer is not None:
+                if method in {"POST", "PUT"} and not origin_supplied:
+                    await reject(403, "origin_required")
+                    return
+                try:
+                    lane = await run_in_threadpool(runtime_apps.load, identity.subject, bearer)
+                except GatewayError as exc:
+                    await reject(exc.status, exc.code)
+                    return
+            if lane is None:
+                await reject(503, LANE_UNAVAILABLE)
+                return
+            if method in {"POST", "PUT"} and not origin_supplied:
+                await reject(403, "origin_required")
+                return
+            if (
+                path == ACCOUNT_MODEL
+                and identity.subject in personal
+                and identity.subject not in profile_files
+            ):
+                await reject(404, "not_found")
+                return
+            # Whether the directory role is user or admin, use the ordinary lane binding.
+            if method == "POST" and path == "/api/v1/source-materials":
+                assert bearer is not None
+                # The queue route invokes this after receiving the complete body.
+                clean_scope["ear_api.managed_admission"] = partial(
+                    personal_admission, identity, bearer, lane
+                )
+            await lane.dispatch(clean_scope, receive, no_cookies)
+            return
+
         selected = None
         role = None
         if supplied:
-            if digest is not None:
+            if external is not None:
+                digest = hashlib.sha256(external).digest()
                 for expected, account_role, account_app in accounts:
                     if hmac.compare_digest(expected, digest):
                         selected, role = account_app, account_role
@@ -485,44 +1235,23 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
                 await reject(401, "unauthenticated")
                 return
 
-        method = scope["method"]
-        if method == "GET" and path == "/v1/session":
-            target = (
-                selected
-                if role == "user" or (module_root is not None and role == "admin")
-                else shared_session
-            )
-        elif method == "GET" and path in _PUBLIC_GET:
-            account_view = path == "/v1/web-views" or (
-                production and path == "/v1/settings/navigation"
-            )
-            admin_navigation = (
-                module_root is not None and path == "/v1/settings/navigation" and role == "admin"
-            )
-            target = selected if (account_view and role == "user") or admin_navigation else public
-        elif method == "GET" and path == "/recording-upload/" and neutral.static_dir is not None:
-            target = public_recording_entry
-        elif method in {"GET", "HEAD"} and (
-            _STATIC.fullmatch(path)
-            or _MODULE_ASSET.fullmatch(path)
-            or (production and _PRODUCTION_PLUGINS_PAGE.fullmatch(path))
-        ):
-            target = public
-        elif production:
+        target = presentation_target(method, path, selected, role)
+        if target is not None:
+            if target is not selected:
+                headers = [(k, v) for k, v in headers if k != b"authorization"]
+            await target({**scope, "headers": headers}, receive, no_cookies)
+            return
+        if method == "POST" and path == "/api/v1/source-materials" and production:
+            # Static credentials and subject binding are immutable for this app generation.
+            scope = {**scope, "ear_api.managed_admission": nullcontext}
+        if production:
             admin_route = (method == "GET" and _PRODUCTION_ADMIN_GET.fullmatch(path)) or (
                 method == "PUT" and _PRODUCTION_ADMIN_PUT.fullmatch(path)
             )
-            user_route = (method == "GET" and _PRODUCTION_USER_GET.fullmatch(path)) or (
-                method == "POST" and path in _PRODUCTION_USER_POST
-            )
-            if profile_files and path == ACCOUNT_MODEL and method in {"GET", "PUT"}:
-                user_route = True
-            control_route = module_root is not None and (
-                (method == "GET" and path == MODULE_CONTROLS)
-                or (method in {"GET", "PUT"} and _ACCOUNT_MODULE.fullmatch(path))
-            )
+            user_route = is_user_business(method, path)
+            control_route = module_root is not None and _production_control_route(method, path)
             closed_admin = method == "POST" and _CLOSED_MANAGEMENT_POST.fullmatch(path)
-            shared_me = method == "GET" and path == "/v1/me"
+            shared_me = method == "GET" and path == ME
             if not (admin_route or user_route or shared_me or closed_admin or control_route):
                 await reject(404, "not_found")
                 return
@@ -538,7 +1267,7 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             if user_route and role != "user":
                 await reject(403, "user_required")
                 return
-            if method in {"POST", "PUT"} and not any(k == b"origin" for k, _ in headers):
+            if method in {"POST", "PUT"} and not origin_supplied:
                 await reject(403, "origin_required")
                 return
             target = selected
@@ -553,8 +1282,6 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             await reject(404, "not_found")
             return
         assert target is not None  # Only authorized routes can select an account app.
-        if target is not selected:
-            headers = [(k, v) for k, v in headers if k != b"authorization"]
         await target({**scope, "headers": headers}, receive, no_cookies)
 
     return dispatch

@@ -359,6 +359,48 @@ def transcript_only_settings():
     }
 
 
+def managed_notes_settings():
+    return {
+        "managed_recording_notes": {
+            "rule_id": new_id(),
+            "adapter_version": "ear-native/0.1.0+synthetic",
+        },
+    }
+
+
+def test_managed_notes_settings_are_private_and_exclusive(tmp_path):
+    data = settings(tmp_path, "extraction", **managed_notes_settings())
+    config = worker.load_config(str(write_config(tmp_path, data)))
+    assert config.uses_transcript_evidence and not config.transcript_only
+    assert config.extraction_lease_seconds == 1900
+    assert config.schedule is None and not config.transcript_windows
+    for changes in (
+        transcript_only_settings(),
+        {"schedule": {"start": "2026-11-12T00:00:00Z", "every_seconds": 900}},
+        {"source_evidence": True},
+        {"transcript_windows": transcript_only_settings()["transcript_windows"]},
+        {"transcript_summary_rule_id": new_id()},
+        {"managed_recording_notes": {"adapter_version": "ear-native/0.1.0+synthetic"}},
+        {"managed_recording_notes": {"rule_id": new_id(), "adapter_version": "other"}},
+    ):
+        with pytest.raises(ValueError):
+            worker.Settings.model_validate(data | changes)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_managed_tick_without_opt_in_never_opens_clients(tmp_path, monkeypatch, legacy):
+    config = worker.Settings.model_validate(
+        settings(tmp_path, "extraction", **(transcript_only_settings() if legacy else {}))
+    )
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("missing managed profile must not start a worker or call a model")
+
+    monkeypatch.setattr(worker, "_run", forbidden)
+    with pytest.raises(ValueError, match="managed_tick_requires_recording_notes_profile"):
+        worker.run_extraction_tick(config, threading.Event(), admit=forbidden)
+
+
 def test_transcript_window_list_is_bounded_and_keeps_existing_guards(tmp_path):
     start = datetime.fromisoformat("2026-11-12T00:00:00Z")
     step = timedelta(minutes=15)
@@ -388,20 +430,17 @@ def test_transcript_window_list_is_bounded_and_keeps_existing_guards(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "module,transcript_only,profile",
+    "module,overrides,profile",
     [
-        ("attribution", False, "attribution"),
-        ("dependency", False, None),
-        ("extraction", False, None),
-        ("extraction", True, "transcript_extraction"),
+        ("attribution", {}, "attribution"),
+        ("dependency", {}, None),
+        ("extraction", {}, None),
+        ("extraction", transcript_only_settings(), "transcript_extraction"),
+        ("extraction", managed_notes_settings(), "transcript_extraction"),
     ],
 )
-def test_pump_snapshot_profile_is_selected_by_worker_mode(
-    tmp_path, module, transcript_only, profile
-):
-    config = worker.Settings.model_validate(
-        settings(tmp_path, module, **(transcript_only_settings() if transcript_only else {}))
-    )
+def test_pump_snapshot_profile_is_selected_by_worker_mode(tmp_path, module, overrides, profile):
+    config = worker.Settings.model_validate(settings(tmp_path, module, **overrides))
     sid = new_id()
     requests = []
 
@@ -1250,6 +1289,7 @@ class HostedCourseHarness(SyntheticStorage):
         self.audit_receipts = {}
         self.last_lease = None
         self.health_after_calls = []
+        self.owner_thread = threading.get_ident()
         self.max_batch_bytes = 0
         monkeypatch.setattr(httpx, "HTTPTransport", lambda **_: httpx.MockTransport(self.transport))
         monkeypatch.setattr(worker.time, "time", lambda: self.now.timestamp())
@@ -1277,7 +1317,11 @@ class HostedCourseHarness(SyntheticStorage):
             reply = self.replies.pop(0)
             if callable(reply):
                 reply = reply(body)
-            self.health_after_calls.append(worker.healthy(self.config))
+            # The coordinator atomically replaces health.json on Storage progress.
+            # A concurrent strict read can raise unsafe_file/file_changed; that fixture
+            # probe must not turn a valid synthetic reply into an unknown model outcome.
+            if threading.get_ident() == self.owner_thread:
+                self.health_after_calls.append(worker.healthy(self.config))
             if isinstance(reply, BaseException):
                 raise reply
             OutputSchema(body["output_schema"]).validate(reply)
@@ -4855,6 +4899,14 @@ def wider_prewrite_predecessor(
 def test_automatic_timeline_gapped_25_captures_atomic_fragment_replacement(
     tmp_path, monkeypatch, predecessor
 ):
+    health_threads = []
+    healthy = worker.healthy
+
+    def health_probe(config):
+        health_threads.append(threading.get_ident())
+        return healthy(config)
+
+    monkeypatch.setattr(worker, "healthy", health_probe)
     host = CourseHost(tmp_path, monkeypatch, count=2, transcript_window_review_concurrency=3)
     failures = []
     if predecessor == "wider_failure":
@@ -4918,6 +4970,9 @@ def test_automatic_timeline_gapped_25_captures_atomic_fragment_replacement(
     event = host.feedback(command)
     [run] = host.run(event)
     assert run.payload["status"] == "succeeded", run.payload["error"]
+    # Only the two serial generations probe health, never the five concurrent reviews.
+    assert health_threads == [threading.get_ident()] * 2
+    assert host.health_after_calls == [True, True]
     assert run.payload["detail"]["declared_gap_intervals"] == 1
     final = host.batch_ops(-1)
     assert {op.id for op in final if isinstance(op, Supersede)} == set(targets)

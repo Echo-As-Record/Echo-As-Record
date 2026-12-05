@@ -16,6 +16,15 @@ based-on: 重构基线 10f8d0d 的 modules/core/api、测试与部署接线；�
 
 `ear-api serve-multiuser` 使用独立私有配置，按普通账号访问令牌将请求绑定到各自的 Storage。合成预览配置、隔离验证和启动命令见[运维手册](../../../deploy/multiuser-preview/README.md)；设计见[多用户与共享推理](../../../docs/design/multiuser.md)。常规 `ear-api serve` 保持现有单用户行为。 启用个人模块后，`/v1/user-modules` 使用原有普通账号凭据提供设置与任务；`/v1/module-worker/{claim,complete}` 只接受独立的账号／模块任务凭据。参见[第三方开发指南](../../../docs/modules/third-party-module.md#多用户的个人设置与任务)。
 
+## 正式多用户：部署批准的扩展包（显式启用）
+
+在 `production` 的多用户私有配置中设置 `managed_modules_directory`（API 只读、受信安装目录）、`managed_module_grants`（批准的模块 ID 列表）及原有 `account_module_settings_directory`。安装目录与授权是两件事：未批准的包不会出现在正式网页；已批准的包也默认没有在任何账号启用。浏览器 JS 与 Ear 同源，必须像 Ear Web 源码一样审核；不得在静态资源中嵌入令牌或私有数据。增删包后受控重启 API；公开静态路由只提供本次快照的已批准资源。包格式见[第三方模块开发指南](../../../docs/modules/third-party-module.md)。
+
+- 清单可用 `requires: ["other_module"]` 声明本户依赖。个人在原有模块设置中启停，部署全局策略仍是上限。`effective_enabled` 要求本模块和递归依赖均已安装、批准且本户开启。缺少依赖时保留本户偏好，设置页列出不可用的依赖；既有数据不因此删除，已处理历史不由 API 重放。停止或移除独立进程、放弃未完成材料、撤销 Storage 授权仍是各自独立的运维操作。
+- 若重装同一 ID 后旧参数不再符合新的字段声明，仅隔离该模块以及依赖它的模块；其他模块仍可使用。网页标明账号还是全局参数需要修复，展示新声明的默认值作为**待确认的修复建议**，不会自动覆盖已存值。使用本范围的设置页保存完整合法值；若新声明已无字段，选择「确认清除旧版参数」。也可读取本范围详情后连同当前 `expected_revision`、保留的 `enabled` 和完整 `values`（无字段时 `{}`）提交原控制端点；全局参数须由管理员修复。修订不匹配返回 409，不会覆盖并发变更。
+- `managed_materials_directory` 可选，使用独立的 API 所有者 `0700` 数据根。`POST /api/v1/source-materials` 接收本户的小型材料，`GET /v1/module-results/{module_id}` 先验证登录账号的个人绑定，再用部署方为**本户、本应用**单独授予的只读 Storage 凭据查询获准结果，不扩展原有 `api_user` 的读取权限。这不是大录音上传或真实设备配对的替代。账号由登录绑定而非请求字段决定，管理员的个人入口仍只使用自己的普通数据绑定。
+- 宿主按受信配置为每个 `(subject,module_id)` 设置两条 `managed_module_workers`：`permit_only: true` 的调度凭据和 `permit_only: false` 的执行凭据，二者皆为独立的 43 字符 URL-safe bearer，不能与其他账号或模块共用。`GET /v1/module-worker/permit` 只返回固定主体、模块及当前布尔准入。预处理 worker 的 `POST /v1/module-worker/claim` 要求执行凭据加对应调度器签发的短时单次票据；`complete` 使用本次领取回执。领取返回的 `job.settings.admin` 和 `job.settings.user` 各有 `revision` 和 `values`，仅含本户该模块声明的非秘密参数；传给任务不等于模块已实际应用。领取时复核当前账号、模块开关、全局上限与依赖。停用模块或其依赖只阻止新任务；已领取的这一项仍可用准确的 `id` 与 `claim_token` 正常完成确认，但要求同一账号仍有效就绪、该预处理器仍安装获准、专属执行凭据仍有效。不释放未知任务，不因停用自动确认或重放。配置示例、领单回执与未知状态处理见[受管扩展部署说明](../../../deploy/account-runtime/managed-module-extensions.md)和[材料链路验证说明](../../../ai-docs/managed-module-materials.md)。
+
 ## 原生录音上传（默认关闭）
 
 在受保护的 API JSON 配置中显式设置 `recording_intake_root`（绝对路径）和 `public_origin`。
@@ -369,6 +378,24 @@ JSON 配置必须是当前用户拥有的单链接普通文件，路径指向实
   - 为保留原请求指纹与重放，原始反馈信封中的 `integration` 保持 `pending_contract`；响应与状态投影使用 `attribution_result_query`。
   - **`dependency` 命令**：写入后返回 `integration: "pending_contract"`，状态保持 `pending`，消费处理待接入。
 - `status_scope` 固定为 `feedback_processing_not_external_execution`；外部执行状态走动作建议端点。
+
+### 托管账号目录（可选）
+
+`serve-multiuser` 的 `mode: "production"` 可显式设 `account_directory_file`。目录路径由部署方配置，父目录须受信、归 API UID 所有且为 `0700`，不得与数据卷、静态文件和其他配置重叠。首次目录只由宿主初始化；API 不自动创建账号目录。启用前须先安排既有账号身份迁移。外部认证只接受目录登录令牌，受保护的内部 Storage 和运维绑定不作外部登录。
+
+- `GET /v1/me` 返回目录当前主体和角色，不证明个人运行空间就绪。还没有绑定个人运行空间时，个人接口返回 `503 personal_lane_unavailable`。
+- 「设置 → 用户管理」使用管理员当前登录凭据访问 `/v1/settings/accounts`（查询、创建）及其 `/{subject}/role`、`/disable`、`/reenable`、`/remove` 子路由（修改须附当前修订号）。创建或恢复从未启动初始化且未绑定个人空间的主体时只回传一次登录凭据；移除不删除业务数据。拒绝在网页认领预绑定的主体或代为恢复其访问凭据。
+- 「设置」内的系统模型和全局模块设置使用同一凭据访问 `/v1/settings/system/model`、`/v1/settings/system/module-controls`；只在对应受信系统配置已接入时可操作。不开放原运维历史和凭据签发接口。管理员调用个人接口时仍按自己账号的普通权限执行。
+
+另设 `managed_runtime_directory` 和 `managed_runtime_resources_directory`，以及模块策略根和获准模型基址，才开启自主初始化。`GET /v1/settings/account-runtime` 返回当前账号的 `uninitialized`、`pending`、`ready` 或 `blocked`；同源 `POST {}` 持久提交初始化请求，待处理返回 `202`。请求不接受账号选择、凭据或运行配置。可信宿主完成验证后发布按户绑定，个人页面无需重新登录或重启 API。`ready` 指个人空间已完成初始化，不表示每个模块已启用、模型已配置或录音任务已经执行。见[宿主配置](../../../deploy/account-runtime/provision_handoff.md)。
+
+既有静态户也从账号目录读取真实初始化状态，不因静态路由存在而直接返回 `ready`。它们的 `POST {}` 只读当前状态，不进入新户 provision 队列；受信离线迁移只有核验 [existing binding](../../../deploy/account-runtime/mapped_uid_handoff.md#existing-binding--admission-slice-synthetic-verification-only) 后才写入初始化完成事实。缺证保留 `uninitialized`，不影响既有静态个人路由，也不授予 runtime 执行权限。
+
+#### 托管账号 Storage 的 Unix socket（可选）
+
+仅正式模式且已配置托管运行目录时，可在 API 私有配置顶层设置 `managed_storage_socket_directory`。此目录是单独的只读绑定挂载，不能放在账号目录、运行资源、spool 或静态文件目录内，也不能含嵌套挂载。根目录和 socket 在 API 容器内须显示为 UID 0 所有，API 以非 root 用户运行。每个动态账号只连接 `<subject>.sock`；受保护的账号描述仍用原有 `http://127.0.0.1:<port>` Storage 地址。浏览器不提供路径，缺失或不安全的 socket 不回退到 TCP。既有静态账号和预览仍用原 HTTP 接线。
+
+宿主在单独目录下发布 socket：只授予 API 映射 UID 对目录的遍历权和对 socket 的连接所需写权限，不授予目录修改权。仅挂载到 API，不把宿主的账号注册表、凭据、worker 数据或 Docker socket 放进此目录。[宿主转发原型](../../../deploy/account-runtime/storage_socket_bridge.py)只供合成验证，不是生产接线。生产接入前须将 socket 生命周期绑定到同一户 Storage 实例，并在实际镜像中验证权限拒绝、重启和只读挂载。
 
 ### MCP（Codex 与 Claude Code）
 

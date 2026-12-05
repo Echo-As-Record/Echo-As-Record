@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from ear_api.models import MAX_REVISION, load_json_object
+from ear_api.models import MAX_REVISION, decode_json_object, load_json_object
 from ear_api.module_manifests import ControlField, InstalledCatalog
 from ear_api.module_settings import SettingValue
 from ear_api.private_settings import PrivateSettingsFile
@@ -51,7 +52,12 @@ class _Entry(_Strict):
     values: dict[str, SettingValue] = Field(default_factory=dict, max_length=16, repr=False)
 
 
-class _File(_Strict):
+class _State(_Strict):
+    version: Literal[1]
+    modules: dict[str, _Entry] = Field(max_length=256)
+
+
+class _File(_State):
     version: Literal[1]
     modules: dict[str, _Entry] = Field(max_length=len(STOCK_MODULES))
 
@@ -64,8 +70,19 @@ class _File(_Strict):
 
 @dataclass(frozen=True)
 class PolicySnapshot:
-    global_policy: _File
-    account: _File | None
+    global_policy: _State
+    account: _State | None
+    allowed: frozenset[str] = STOCK_MODULES
+    dependencies: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+
+    global_conflicts: frozenset[str] = frozenset()
+    account_conflicts: frozenset[str] = frozenset()
+
+    def repair_needed(self, module: str) -> bool:
+        return module in (self.global_conflicts if self.account is None else self.account_conflicts)
+
+    def conflicted(self, module: str) -> bool:
+        return module in self.global_conflicts or module in self.account_conflicts
 
     def saved(self, module: str) -> _Entry:
         if self.account is None:
@@ -75,14 +92,34 @@ class PolicySnapshot:
     def global_saved(self, module: str) -> _Entry:
         return self.global_policy.modules.get(module, _Entry(enabled=True, revision=1))
 
-    def enabled(self, module: str) -> bool:
-        assert self.account is not None
-        ceiling = self.global_policy.modules.get(module)
+    def own_enabled(self, module: str) -> bool:
         return (
-            module in STOCK_MODULES
-            and (ceiling is None or ceiling.enabled)
+            module in self.allowed
+            and not self.conflicted(module)
+            and self.global_saved(module).enabled
             and self.saved(module).enabled
         )
+
+    def blockers(self, module: str) -> tuple[str, ...]:
+        # Iterative traversal; each reachable dependency examined at most once.
+        # Cycles among installed modules are rejected at catalog construction.
+        pending = list(self.dependencies.get(module, ()))
+        visited: set[str] = set()
+        missing: set[str] = set()
+        while pending:
+            key = pending.pop()
+            if key in visited:
+                continue
+            visited.add(key)
+            if not self.own_enabled(key):
+                missing.add(key)
+            else:
+                pending.extend(self.dependencies.get(key, ()))
+        return tuple(sorted(missing))
+
+    def enabled(self, module: str) -> bool:
+        assert self.account is not None
+        return self.own_enabled(module) and not self.blockers(module)
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,21 +142,46 @@ def _resolved(fields: Mapping[str, ControlField], entry: _Entry) -> ScopeSnapsho
 class AccountModuleControls:
     """A shared global ceiling and one lane preference file, bound by trusted assembly."""
 
-    def __init__(self, root: Path, subject: str, catalog: InstalledCatalog) -> None:
+    def __init__(
+        self,
+        root: Path,
+        subject: str,
+        catalog: InstalledCatalog,
+        *,
+        managed_grants: Collection[str] = (),
+        claim_modules: Collection[str] = (),
+    ) -> None:
         if re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", subject) is None:
             raise ValueError("invalid module controls lane")
         self._global = self._file(root / "global.json")
         self._account = self._file(root / f"account-{subject}.json")
-        stock = {
+        self._ext_global = self._file(root / "extensions.global.json")
+        self._ext_account = self._file(root / f"extensions.account-{subject}.json")
+        declarations = {
             key: item.manifest
             for key, item in catalog.items()
-            if key in STOCK_MODULES and not item.external
+            if (key in STOCK_MODULES and not item.external)
+            or (key in managed_grants and item.external)
         }
+        self._allowed = frozenset(declarations)
+        self._claim_modules = frozenset(
+            k
+            for k in claim_modules
+            if k in self._allowed
+            and catalog[k].external
+            and catalog[k].manifest.metadata.category == "preprocessing"
+        )
+        self._deps = MappingProxyType(
+            {k: m.requires for k, m in declarations.items() if m.requires}
+        )
+        self._read_extensions = bool(self._allowed - STOCK_MODULES)
         self._admin_fields = {
-            key: MappingProxyType(dict(manifest.admin_fields)) for key, manifest in stock.items()
+            key: MappingProxyType(dict(manifest.admin_fields))
+            for key, manifest in declarations.items()
         }
         self._user_fields = {
-            key: MappingProxyType(dict(manifest.user_fields)) for key, manifest in stock.items()
+            key: MappingProxyType(dict(manifest.user_fields))
+            for key, manifest in declarations.items()
         }
 
     def fields(self, module: str, *, operator: bool) -> Mapping[str, ControlField]:
@@ -127,6 +189,18 @@ class AccountModuleControls:
         if module not in declarations:
             raise GatewayError(404, "not_found")
         return declarations[module]
+
+    def task_parameters(self, module: str, snapshot: PolicySnapshot) -> dict:
+        """Serialize only the bound module's declared non-secret controls at admission."""
+        assert snapshot.account is not None
+        scopes = {
+            "admin": _resolved(self.fields(module, operator=True), snapshot.global_saved(module)),
+            "user": _resolved(self.fields(module, operator=False), snapshot.saved(module)),
+        }
+        return {
+            scope: {"revision": value.revision, "values": dict(value.values)}
+            for scope, value in scopes.items()
+        }
 
     def bind_for_task(self, module: str) -> Callable[[], TaskModuleSettings | None]:
         """Trusted assembly only: hand out a lane- and module-bound read function.
@@ -155,9 +229,17 @@ class AccountModuleControls:
             "fields": {
                 key: spec.model_dump(mode="json", exclude_none=True) for key, spec in fields.items()
             },
-            "values": dict(_resolved(fields, snapshot.saved(module)).values),
+            # For repair show a valid proposed replacement, never pass incompatible
+            # saved values as if they had been applied. The CAS revision remains intact.
+            "values": {key: spec.default for key, spec in fields.items()}
+            if snapshot.repair_needed(module)
+            else dict(_resolved(fields, snapshot.saved(module)).values),
             "effective_revision": None,
-            "apply_status": "host_not_wired" if fields else "not_applicable",
+            "apply_status": "not_applicable"
+            if not fields
+            else "provided_on_claim"
+            if module in self._claim_modules
+            else "host_not_wired",
             "restart_required": any(spec.apply == "restart" for spec in fields.values()),
         }
 
@@ -167,28 +249,83 @@ class AccountModuleControls:
             path, _LIMIT, "module_settings_unavailable", trusted_parents=True
         )
 
-    def _read(self, file: PrivateSettingsFile, directory: int, *, operator: bool) -> _File:
+    def _read(
+        self,
+        file: PrivateSettingsFile,
+        directory: int,
+        *,
+        operator: bool,
+        conflicts: set[str] | None = None,
+    ) -> _State:
+        external = conflicts is not None
         raw = file.read(directory)
         if raw is None:
             return _File(version=1, modules={})
         try:
-            state = _File.model_validate(load_json_object(raw, max_bytes=_LIMIT))
+            # External IDs are operator-provisioned map keys, not request authority or CAS fields.
+            state = (
+                _State.model_validate(decode_json_object(raw, max_bytes=_LIMIT))
+                if external
+                else _File.model_validate(load_json_object(raw, max_bytes=_LIMIT))
+            )
             declarations = self._admin_fields if operator else self._user_fields
             for module, entry in state.modules.items():
+                if external and (
+                    module in STOCK_MODULES or re.fullmatch(r"[a-z][a-z0-9_]{0,54}", module) is None
+                ):
+                    raise ValueError("invalid stored extension id")
+                if external and module not in declarations:
+                    continue  # Dormant preferences from an uninstalled package confer no grant.
                 fields = declarations.get(module, {})
-                if entry.values.keys() - fields.keys():
-                    raise ValueError("unexpected stored keys")
-                for key, value in entry.values.items():
-                    fields[key].validate_value(value)
+                try:
+                    if entry.values.keys() - fields.keys():
+                        raise ValueError("unexpected stored keys")
+                    for key, value in entry.values.items():
+                        fields[key].validate_value(value)
+                except ValueError:
+                    if conflicts is None:
+                        raise  # stock state corruption is not an extension schema migration
+                    # Structurally valid old entry that no longer matches the installed
+                    # module. Preserve it and its revision; only this module is quarantined.
+                    conflicts.add(module)
             return state
         except ValueError:
             raise GatewayError(503, "module_settings_unavailable") from None
 
     def _snapshot(self, directory: int, *, operator: bool) -> PolicySnapshot:
+        global_conflicts: set[str] = set()
+        account_conflicts: set[str] = set()
+
+        def state(operator: bool) -> _State:
+            stock = self._read(
+                self._global if operator else self._account, directory, operator=operator
+            )
+            if not self._read_extensions:
+                return stock
+            extra = self._read(
+                self._ext_global if operator else self._ext_account,
+                directory,
+                operator=operator,
+                conflicts=global_conflicts if operator else account_conflicts,
+            )
+            return _State.model_construct(version=1, modules={**stock.modules, **extra.modules})
+
+        global_state = state(True)
+        account_state = None if operator else state(False)
         return PolicySnapshot(
-            self._read(self._global, directory, operator=True),
-            None if operator else self._read(self._account, directory, operator=False),
+            global_state,
+            account_state,
+            self._allowed,
+            self._deps,
+            frozenset(global_conflicts),
+            frozenset(account_conflicts),
         )
+
+    @contextmanager
+    def admission(self) -> Iterator[PolicySnapshot]:
+        """Keep short local queue operations serialized with policy changes (never model work)."""
+        with self._global.locked(write=False) as directory:
+            yield self._snapshot(directory, operator=False)
 
     def snapshot(self, *, operator: bool = False) -> PolicySnapshot:
         # Both reads use the same directory descriptor and cannot straddle a writer.
@@ -209,7 +346,10 @@ class AccountModuleControls:
                     raise ValueError("exact declared control keys required")
                 for key, spec in fields.items():
                     spec.validate_value(desired.values[key])
-                if desired.values != _resolved(fields, current).values:
+                if (
+                    snapshot.repair_needed(module)
+                    or desired.values != _resolved(fields, current).values
+                ):
                     values = desired.values
                     values_changed = True
             if current.enabled == desired.enabled and not values_changed:
@@ -221,5 +361,17 @@ class AccountModuleControls:
                 enabled=desired.enabled, revision=current.revision + 1, values=values
             )
             file = self._global if operator else self._account
-            file.write(directory, state.model_dump_json(exclude_defaults=True).encode() + b"\n")
-            return snapshot
+            external = module not in STOCK_MODULES
+            if external:
+                file = self._ext_global if operator else self._ext_account
+            entries = {
+                k: v for k, v in state.modules.items() if (k not in STOCK_MODULES) == external
+            }
+            stored = _State(version=1, modules=entries)
+            file.write(directory, stored.model_dump_json(exclude_defaults=True).encode() + b"\n")
+            # Re-evaluate quarantined entries under the same directory lock after a repair.
+            return (
+                self._snapshot(directory, operator=operator)
+                if snapshot.repair_needed(module)
+                else snapshot
+            )

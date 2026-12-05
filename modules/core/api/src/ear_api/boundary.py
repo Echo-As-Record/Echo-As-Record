@@ -66,11 +66,13 @@ class Boundary:
         user_modules_enabled: bool = False,
         preflight_json: bool = True,
         account_model_enabled: bool = False,
+        managed_materials_enabled: bool = False,
     ) -> None:
         self.app, self.settings = app, settings
         self.user_modules_enabled = user_modules_enabled
         self.preflight_json = preflight_json
         self.account_model_enabled = account_model_enabled
+        self.managed_materials_enabled = managed_materials_enabled
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -209,6 +211,11 @@ class Boundary:
         content_types = [v for k, v in headers if k.lower() == b"content-type"]
         if (
             self.preflight_json
+            and not (
+                self.managed_materials_enabled
+                and method == "POST"
+                and route_path == "/api/v1/source-materials"
+            )
             and chunks
             and content_types
             and content_types[0].split(b";", 1)[0] == b"application/json"

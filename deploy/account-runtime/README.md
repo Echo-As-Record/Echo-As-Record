@@ -9,6 +9,23 @@ Ear 把同一份程序按账号绑定到不同的网络、文件卷、配置、�
 
 本目录交付受信部署方使用的 Compose 配置生成器和模板。生成器检查配置和已存在的资源，不创建数据库、签发凭据、启停服务或迁移数据。配置模板中重复的十六进制镜像 ID 是占位值，必须替换。生产配置留在仓库之外。
 
+## 网页自助初始化（C32，可选）
+
+[受管账号初始化](provision_handoff.md)提供独立的受信宿主服务，读取已认证用户的初始化请求，自动准备新账号的资源和手动录音提取路径，不由网页执行部署命令。这是可选的新运行方式；下文的 Compose 生成器和既有部署保持原样。
+
+受信的新模块可选择[逐账号被动 worker 绑定](managed-module-extensions.md)：不向宿主提交命令、不复用普通用户凭据，已有 mapped 调度器向固定包身份发一次性领单许可。
+
+### Octopus mapped 实现与发布边界
+
+[Mapped runtime 与切换清单](mapped_uid_handoff.md)说明已实现的 `octopus_mapped_{runtime,backend,launcher,recording,worker,services,offline}.py`、`mapped_extraction.py` 和[布局发布](mapped_lane_layout_handoff.md)。它们已提供新动态户初始化／恢复、真实 API 视图核验、固定 mapped 启动器、分离 Storage/relay 与 Gateway、录音单槽和逐阶段提取准入，以及[固定 offline wrappers](../../ai-docs/octopus-mapped-offline.md)，不再是仅有接口的候选。
+
+- **启动入口**：受信宿主运行 `octopus_mapped_runtime.py --config HOST_CONFIG --assembly ASSEMBLY --binding BINDING --slot-directory SLOT --mapped --once`（常驻改用 `--serve`）。参数指向受保护的固定绝对路径；须先准备不可变 release、真实 API 绑定及既有 slot/GPU 锁，不会自动迁移、初始化锁或回退。
+- **已实现的停止与未知保护**：Gateway 恢复遍历全部批次后才监听；私有 stop 帧关闭准入、排空请求和 writer/journal 后返回 ACK，宿主同时 join launcher 才确认停止。提取每阶段重验同一 live Gateway 与 journal；mapped 录音把 `claimed` 视作 `unknown`，保留 durable slot 与共享 GPU 锁，等待核对后显式恢复。
+- **不是两户升级完成**：已加入 [existing binding／准入闭环](mapped_uid_handoff.md#existing-binding--admission-slice-synthetic-verification-only)，assembly 在配置完整七个 existing selectors 时安装 resolver；缺证的 active 静态户仍以 UNKNOWN 阻塞，不会伪造 ready 或转成 fresh。manifest 支持模块资源逐步补齐；catalog v2 只传完整指纹、资源／身份摘要和 endpoint，loader 与传输端共用 8192-byte（含换行）预算，超长候选拒绝且不推进旧快照，不能靠丢户缩减回复。先验证候选，再由授权发布流程替换 manifest；直接覆盖成无效文件仍会 fail closed，不会自动用旧证据执行。真实 stock 非空录音只在 local 合成夹具验证；target 全 RO selectors 尚缺原路径 RW spool/scratch/worker-policy、offline 挂载及旧队列执行权交接。原提取仍拒绝 enabled，enabled 链路未验；两户完整原位升级与正式部署未完成。
+- **验证与发布**：当前命令、结果和未验项见[验证记录](../../ai-docs/verification.md#c32-隔离验收证据)；历史全量／定向通过不是当前工作树全量通过。local 非空执行与 offline kernel 证据不等于目标 rootfs、API 视图或整栈验收。尚需确切 release 打包、目标形状双旧户加新户验收和回退证明；不据此部署、绕过审阅或调用真实模型。
+
+Gateway 不向 namespace PID 1／在途 worker 转发停止信号，而使用私有管道请求排空；EOF 或坏 ACK 不是停止成功。保留非强杀停止策略，未知结果不自动解锁，Storage 不得先于在途 Gateway writer 停止。`build_mapped_bundle.py` 将 `existing_accounts.py` 与 `octopus_existing_runtime.py` 纳入 source hash、复制计划及输出清单；字节／文件预算不变，目标 bundle 仍须独立验证。完整切换门槛见 mapped runtime handoff。
+
 ## 定义一次，按账号绑定
 
 - `profiles` 定义共享的本地镜像 ID、原入口命令、内存/CPU、容器路径和所需配置名。`{"secret":"worker-config.json"}` 展开成容器内路径；`{"mount":"state"}` 展开成已声明的挂载点。镜像中的固定程序路径用 `{"image_path":"/app/worker.py"}`。
@@ -42,6 +59,6 @@ Ear 把同一份程序按账号绑定到不同的网络、文件卷、配置、�
 - 在已安装本仓库 Python 包及升级后 worker 的受信环境中，运行 `python deploy/account-runtime/recording_slot.py --root "$private_root" --init` 仅初始化新槽一次，然后由运维按需调用同命令的 `--once`。各次调用共用同一 `slot/`，不要删除或替换其锁及状态；状态丢失需核对，不能当作新槽初始化。每次最多一个 worker、最多领取一个任务。投影失败不领单；worker 完成身份和可选离线 socket 检查后，宿主再次刷新并明确放行，旧文件即使还显示开启也不能放行。放行是单次决定，不和策略写入构成跨进程原子事务。已放行作业使用固定的录音配置，不因后续停用而取消；入口收到 SIGTERM/SIGINT 后不再放行新作业，等待已放行的 worker 退出。
 - `idle` 表示没有领到作业；`claimed` 只表示处理过一个领取，不表示转录完成；`published` 表示已获可信发布回执且 worker 正常退出，不表示一定重新执行了识别。`commit_unknown` 或放行后的不确定结果持久阻塞所有账号。用 `--pending` 查询；**只有**确认旧 worker 及其离线执行已停止、且已核对进程、队列和权威提交结果后，才能手动 `--resolve <token>`。解槽不会修改或重放被阻塞的作业。
 
-这里的约束是一次只放行一个作业，不是进程/容器沙箱，也不从宿主强杀或定时取消在途作业。实际运行仍须配齐各户独立的 Storage 权限、可信离线 launchers、OS 强制无网络出口、私有临时目录及硬资源/作业清理限制。常驻共享 GPU、现有 split-UID socket 接线、`--watch` 就绪租约、真实录音与正式切换均未验证或接入。停止时只向调度器发信号；不能把它交给会自动强杀整组在途进程的停止策略。
+这里的约束是一次只放行一个作业，不是进程/容器沙箱，也不从宿主强杀或定时取消在途作业。实际运行仍须配齐各户独立的 Storage 权限、可信离线 launchers、OS 强制无网络出口、私有临时目录及硬资源/作业清理限制。常驻共享 GPU、正式 split-UID socket 接线与目标整栈、`--watch` 就绪租约、真实录音与正式切换均未在此入口验收；上文 mapped 实现与本地验证不改变这一发布边界。停止时只向调度器发信号；不能把它交给会自动强杀整组在途进程的停止策略。
 
 [正式切换与验收](production-cutover.md) · [多用户设计](../../docs/design/multiuser.md) · [模块开发指南](../../docs/modules/third-party-module.md) · [隔离验证](../../ai-docs/verification.md)

@@ -80,7 +80,7 @@ def claim_credentials(client, feedback_id: str) -> IssuedPrincipal:
 
     if not is_id(feedback_id):
         raise InvalidRequest("invalid feedback id")
-    with client._session() as (conn, principal, _reader):
+    with client._session(shared=False) as (conn, principal, _reader):
         require_admin(principal)
         row = conn.execute(
             "SELECT e.principal_id FROM storage.credential_exchanges e "

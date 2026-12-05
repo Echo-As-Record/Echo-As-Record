@@ -9,20 +9,30 @@ import re
 import signal
 import subprocess
 import sys
-from collections.abc import Callable
-from contextlib import suppress
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import asdict, dataclass
 from functools import cache
 from ipaddress import ip_address
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from ear_adapter.native_worker_cli import _MAX_CONFIG_BYTES, _executable, _settings_bytes
+from ear_adapter.native_worker_cli import (
+    _MAX_CONFIG_BYTES,
+    _executable,
+    _settings_bytes,
+)
+from ear_adapter.native_worker_cli import (
+    Settings as NativeSettings,
+)
 from ear_api.interaction_paths import require_disjoint_settings, require_private_settings_root
 from ear_api.models import load_json_object
 from ear_api.private_settings import PrivateSettingsFile
 from ear_api.runtime_projection import RuntimeLane
 from fair_slot import Binding, FairSlot, Readiness, ReadinessUnknown, SlotBusy, SlotHeld, Snapshot
+
+Admission = Callable[[str], AbstractContextManager[bool]]
+ValidateLane = Callable[[str, RuntimeLane, NativeSettings], None]
 
 _UNAVAILABLE = "recording_slot_unavailable"
 _STATE = "module-center-state.json"
@@ -121,7 +131,9 @@ class _Lane:
         return Readiness.READY if enabled else Readiness.DISABLED
 
 
-def _load_lanes(root: Path, names: tuple[str, ...]) -> dict[str, _Lane]:
+def _load_lanes(
+    root: Path, names: tuple[str, ...], validate_lane: ValidateLane | None = None
+) -> dict[str, _Lane]:
     lanes = {}
     origins, credentials, sources = set(), set(), set()
     for name in names:
@@ -141,6 +153,8 @@ def _load_lanes(root: Path, names: tuple[str, ...]) -> dict[str, _Lane]:
             or settings.module_state_dir != directory / "worker-policy"
         ):
             raise ValueError("recording paths do not match their lane")
+        if validate_lane is not None:
+            validate_lane(name, projection, settings)
         origin = _origin(settings.storage_url)
         if origin in origins or settings.storage_token in credentials:
             raise ValueError("recording storage bindings must be distinct")
@@ -153,7 +167,11 @@ def _load_lanes(root: Path, names: tuple[str, ...]) -> dict[str, _Lane]:
     return lanes
 
 
-def _worker(executable: str, config: bytes, can_claim: Callable[[], bool]) -> str:
+def _worker(
+    executable: str,
+    config: bytes,
+    can_claim: Callable[[], AbstractContextManager[bool]],
+) -> str:
     # Run the installed console script, not a configurable shell/argv. The config
     # (including the credential) is passed once on a private pipe, never via argv,
     # env, logs, or a second on-disk copy. A separate session shields the worker
@@ -164,20 +182,34 @@ def _worker(executable: str, config: bytes, can_claim: Callable[[], bool]) -> st
         cwd="/",
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
+        # No buffered grant can be retried by close() after the fence is released.
+        bufsize=0,
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     ) as worker:
         assert worker.stdin is not None and worker.stdout is not None
-        granted = False
+        granted = admission_failed = False
         try:
-            worker.stdin.write(config)
+            frame = memoryview(config)
+            while frame:
+                written = worker.stdin.write(frame)
+                if not written:
+                    raise OSError("failed to write native configuration")
+                frame = frame[written:]
             worker.stdin.flush()
             raw = worker.stdout.readline(512)
             if raw == _AWAITING:
-                if can_claim():
-                    # Once a grant is attempted, a lost or invalid reply is unknown.
-                    granted = True
-                    worker.stdin.write(b"grant\n")
+                try:
+                    with can_claim() as allowed:
+                        if allowed:
+                            # Once attempted, a lost or invalid reply is unknown. The
+                            # actual write AND flush belong inside the lifecycle fence.
+                            granted = True
+                            if worker.stdin.write(b"grant\n") != len(b"grant\n"):
+                                raise OSError("failed to write native grant")
+                            worker.stdin.flush()
+                except Exception:
+                    admission_failed = True
                 worker.stdin.close()  # EOF denies (also on parent exit before grant).
                 raw = worker.stdout.readline(512)
         except OSError:
@@ -186,6 +218,8 @@ def _worker(executable: str, config: bytes, can_claim: Callable[[], bool]) -> st
             worker.stdin.close()
             worker.stdout.close()
         code = worker.wait()
+    if admission_failed:
+        return "unknown" if granted else "worker_unavailable"
     try:
         report = (
             load_json_object(raw, max_bytes=511, authority=False) if raw.endswith(b"\n") else None
@@ -204,27 +238,63 @@ def _worker(executable: str, config: bytes, can_claim: Callable[[], bool]) -> st
     return "unknown" if granted else "worker_unavailable"
 
 
-def _slot(root: Path, bindings: tuple[Binding, ...] = ()) -> FairSlot:
+def _slot(
+    root: Path, bindings: tuple[Binding, ...] = (), *, directory: Path | None = None
+) -> FairSlot:
     require_private_settings_root(root)
-    directory = root / "slot"
+    if directory is None:
+        directory = root / "slot"
+    else:
+        if directory.parent != root.parent:
+            raise ValueError("managed recording slot must be a sibling of the resources root")
+        require_disjoint_settings((), None, (root, directory), ())
     require_private_settings_root(directory)
     return FairSlot(directory, bindings)
 
 
-def dispatch(root: Path, *, stopping: Callable[[], bool] = lambda: False) -> Result:
-    """Refresh, dispatch at most one native claim, and wait for its outcome."""
+def dispatch(
+    root: Path,
+    *,
+    stopping: Callable[[], bool] = lambda: False,
+    candidates: tuple[str, ...] | None = None,
+    slot_directory: Path | None = None,
+    admission: Admission | None = None,
+    validate_lane: ValidateLane | None = None,
+) -> Result:
+    """Run at most one native claim; managed candidates and callbacks are host-only."""
     if stopping():
         return Result("stopped")
     require_private_settings_root(root)
-    names = _registry(root)
-    executable = _executable(str(Path(sys.executable).with_name("ear-native-worker")))
+    if candidates is None:
+        names = _registry(root)
+    else:
+        if (
+            slot_directory is None
+            or admission is None
+            or len(candidates) > 16
+            or any(not isinstance(name, str) or not _SUBJECT.fullmatch(name) for name in candidates)
+            or len(set(candidates)) != len(candidates)
+        ):
+            raise ValueError("invalid managed recording candidates")
+        names = candidates
+    executable = (
+        _executable(str(Path(sys.executable).with_name("ear-native-worker"))) if names else ""
+    )
 
     @cache
     def lanes() -> dict[str, _Lane]:
         # Lazy: configuration loads only under the slot lock and only once per pass.
-        return _load_lanes(root, names)
+        return _load_lanes(root, names, validate_lane)
+
+    def eligible(name: str) -> bool:
+        if admission is None:
+            return True
+        with admission(name) as allowed:
+            return allowed
 
     def probe(name: str) -> Snapshot:
+        if not eligible(name):
+            return Snapshot(Readiness.DISABLED)
         lane = lanes()[name]
         return Snapshot(lane.refresh(), lane.config)
 
@@ -235,7 +305,7 @@ def dispatch(root: Path, *, stopping: Callable[[], bool] = lambda: False) -> Res
             # Revalidate each projection after native preflight (which can block).
             # Refresh the selected lane last; do not reload its pinned worker config.
             for other, lane in lanes().items():
-                if other != name and lane.refresh() is Readiness.UNKNOWN:
+                if other != name and eligible(other) and lane.refresh() is Readiness.UNKNOWN:
                     return False
             return lanes()[name].refresh() is Readiness.READY and not stopping()
         except Exception:
@@ -245,10 +315,20 @@ def dispatch(root: Path, *, stopping: Callable[[], bool] = lambda: False) -> Res
         return Binding(
             name,
             lambda: probe(name),
-            lambda snap: _worker(executable, snap.config, lambda: admit(name)),
+            lambda snap: _worker(executable, snap.config, lambda: grant(name)),
         )
 
-    slot = _slot(root, tuple(map(bind, names)))
+    @contextmanager
+    def grant(name: str) -> Iterator[bool]:
+        # Projection can involve filesystem work. Do it before taking the short
+        # lifecycle lock; recheck stop and lifecycle with the child at the gate.
+        if not admit(name):
+            yield False
+            return
+        with admission(name) if admission is not None else nullcontext(True) as allowed:
+            yield allowed and not stopping()
+
+    slot = _slot(root, tuple(map(bind, names)), directory=slot_directory)
     try:
         with slot.acquire(freeze_on_unknown=True) as lease:
             if stopping():
