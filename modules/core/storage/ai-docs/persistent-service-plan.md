@@ -106,17 +106,19 @@ PostgreSQL 17 的 [`lock.c`](https://github.com/postgres/postgres/blob/REL_17_ST
 ## 8. 迁移、Outbox Relay 与能力启用
 
 - 迁移：`ear-storage migrate` 显式逐级执行 [`schema.py`](../src/ear_storage/schema.py) 中的 DDL，当前 `SCHEMA_VERSION = 14`。已发布 revision 不原地改写；启动不自动迁移或重建，`check_schema` 不匹配即拒绝。旧版升级保留记录、依赖和 Outbox 的回归见 `test_relay_schema.py`；生产升级不在本文范围内。
-- CLI：`ear-storage {migrate,bootstrap,serve} [--host 127.0.0.1] [--port 8000]`，只读显式 `EAR_STORAGE_DSN`，不读 `.env`、无默认库，`serve` 不自动迁移。`relay [--once]`（持续运行，或只跑一批并输出 JSON 摘要）、`relay-health`、`relay-pause`、`relay-resume`；这些命令另读部署环境的 `EAR_NATS_SERVERS`（逗号分隔，`nats://`/`tls://`，须带端口，URL 不得含用户名/密码）及可选 `EAR_NATS_TOKEN`、`EAR_NATS_STREAM`（默认 `EAR_EVENTS`）、`EAR_NATS_PREFIX`（默认 `ear.events`），其余参数取 `RelayConfig` 默认值。NATS 凭据只来自部署环境，不写入数据库或普通记录，不出现在健康输出。
+- CLI：`ear-storage {migrate,bootstrap,serve} [--host 127.0.0.1] [--port 8000]`，只读显式 `EAR_STORAGE_DSN`，不读 `.env`、无默认库，`serve` 不自动迁移。`relay [--once]`（持续运行，或只跑一批并输出 JSON 摘要）、`relay-health`、`relay-pause`、`relay-resume`；这些命令另读部署环境的 `EAR_NATS_SERVERS`（逗号分隔，`nats://`/`tls://`，须带端口，URL 不得含用户名/密码）及可选 `EAR_NATS_TOKEN`、`EAR_NATS_STREAM`（默认 `EAR_EVENTS`）、`EAR_NATS_PREFIX`（默认 `ear.events`），以及 `EAR_NATS_STREAM_MAX_BYTES` / `EAR_NATS_STREAM_MAX_MSGS`（严格正十进制，不接受空值、符号、空格、前导零或指数；默认 268435456 / 1000000）。relay、manage-worker、serve 和预览流入口使用同一解析函数；其余参数取 `RelayConfig` 默认值。NATS 凭据只来自部署环境，不写入数据库或普通记录，不出现在健康输出。
 - Outbox：写事务内原子写入 Outbox 行。Relay（`relay.py`）：
   - 顺序与 fence：数据库全局唯一租约（默认 30 s）加单调 fence。认领在短事务内 `FOR UPDATE` 锁 `relay_state`，只取按 `(commit_seq, ordinal)` 的**队首**并递增 fence，提交后才做网络 I/O；broker 调用不在任何数据库事务内。标记须 fence 一致、租约未过期、未暂停，否则不推进。租约过期的慢发布者仍可能把同一事件再发到 broker，但不能标记或推进其他事件。
   - 先 PubAck 后标记：拿到 PubAck（校验 stream 与 seq ≥ 1）后在新事务写 `delivered_at`、`ack_stream`、`ack_seq`。PubAck 后数据库标记失败或进程退出会重发，交付语义为至少一次。`Nats-Msg-Id` 为 `event_id`，在流的 `duplicate_window`（默认 120 s）内去重；消费方须按 `event_id` 幂等处理重复。
   - 失败处理：失败队首阻塞后续事件，**从不跳过**；退避 `min(retry_max, retry_base × 2^(attempts−1))`，默认 1 s 起、上限 60 s，次数不限。单次网络总时限 `timeout`（默认 5 s，含连接、流校验与 PubAck）。安全错误码仅 `publish_failed`、`invalid_event`、`stream_mismatch`。没有 Relay 侧死信或跳过命令：无效队首需人工处置，可用 `relay-pause` 暂停（同时递增 fence，使在途认领无法标记）。
-  - 流：不存在时创建——文件存储、limits 保留、`discard=new`、默认 256 MiB / 1 000 000 条、`max_age=0`（无 TTL）、单副本、禁止 delete/purge、`duplicate_window` 120 s。已存在的流（含并发创建者建立的）逐项比对上述配置，并拒绝 mirror、sources、republish、subject transform、rollup、消息 TTL 等额外能力；不符即 `stream_mismatch` 失败关闭，**绝不修改**已有流。流满时 broker 拒收新消息、不淘汰已接受消息，Outbox 行保持未投递并按退避重试。无自动流清理，默认持久化不强制每条 fsync。
+  - 流：不存在时创建——文件存储、limits 保留、`discard=new`、默认 256 MiB / 1 000 000 条（上述环境变量可覆盖）、`max_age=0`（无 TTL）、单副本、禁止 delete/purge、`duplicate_window` 120 s。已存在的流（含并发创建者建立的）逐项比对上述配置，并拒绝 mirror、sources、republish、subject transform、rollup、消息 TTL 等额外能力；不符即 `stream_mismatch` 失败关闭，**绝不修改**已有流。流满时 broker 拒收新消息、不淘汰已接受消息，Outbox 行保持未投递并按退避重试。无自动流清理，默认持久化不强制每条 fsync。
   - 主题：`<prefix>.<event_type>.<类型>.<所属模块>`；`data_changed` 取 `data_type`，`reevaluation_requested` 取 `target_type`，所属模块为 registry 中该类型的 `writer`。仍只有这两类事件，消息体是 Outbox 中原样的事件 JSON，不附加记录正文。类型缺失或路由字段不合法记为 `invalid_event`。
   - 目标：servers/stream/prefix 的 SHA-256 摘要记入 `relay_state.destination`；部署改指其他目标时认领失败关闭，不静默换流。
   - 健康：`relay-health` 仅读数据库（`scope: database_relay_state`、`broker_probed: false`），给出 `paused`、`leased`、`pending`、`delivered`、队首（`commit_seq`、`ordinal`、`attempts`、安全错误码、`next_attempt_at`）、`ready` 与 `status`（idle / pending / retry / in_flight / paused）。Broker 连通性须另行探测，输出仅含上述数据库状态。
   - 持久消费者经存储按类型过滤；隔离切片不配置按模块隔离的 NATS 账户/主题权限。
 - 能力项：通用 `bootstrap` 不默认开启强制依赖与重判。新空库要选严格核心轮廓，见[部署指南第 9 节](deployment.md)；已有库不能靠重跑 bootstrap 改规格。
+
+已有流只允许运维调大容量，应用不会自动更新；步骤及 NATS 管理命令见[流容量调整](deployment.md#流容量调整)。
 
 ## 9. 测试与验收（实际）
 

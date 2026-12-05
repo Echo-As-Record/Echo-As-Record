@@ -393,14 +393,16 @@ def verify_round(rt, root, expected, *, requests=None):
     outcomes = {}
     for request in requests:
         finish = rt.clients["dependency"].get_reevaluation_result(request.event_id)
-        assert finish is not None, [s for s in rt.scheduler.records() if isinstance(s, Step)]
+        assert finish is not None, [
+            s for s in rt.scheduler.records(history=True) if isinstance(s, Step)
+        ]
         outcomes[request.target_id] = finish.outcome
         assert finish.root_feedback_id == root and finish.depth == request.depth
         assert finish.request_event_id == request.event_id
         assert rt.clients["extraction"].is_processed(COMPLETION_CONSUMER, request.event_id)
     steps = [
         s
-        for s in rt.scheduler.records()
+        for s in rt.scheduler.records(history=True)
         if isinstance(s, Step) and s.request_event_id in {r.event_id for r in requests}
     ]
     assert len(steps) == len(expected) and all(s.state == "done" for s in steps)
@@ -728,7 +730,9 @@ def test_d1_core_loop_real_http_gateway_and_finish(core_runtime, restart):
     ):
         assert rt.clients[module].deadletters(consumer) == []
     assert all(
-        s.state in {"done", "unaffected"} for s in rt.scheduler.records() if isinstance(s, Step)
+        s.state in {"done", "unaffected"}
+        for s in rt.scheduler.records(history=True)
+        if isinstance(s, Step)
     )
 
     print(

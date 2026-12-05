@@ -107,7 +107,7 @@ for name,value in json.load(sys.stdin).items():
 
 
 STREAM = """
-import asyncio, json, sys
+import asyncio, json, os, sys
 from pathlib import Path
 from nats.aio.client import Client
 from nats.js.errors import NotFoundError
@@ -116,6 +116,7 @@ lane,=sys.argv[1:]
 assert lane in ('a','b')
 settings=json.loads(Path('/work/broker.json').read_text())
 cfg=RelayConfig((f'nats://flow-nats-{lane}:4222',), token=settings['token'],
+                **RelayConfig.capacity_from_env(os.environ),
                 stream=f'EAR_PREVIEW_FLOW_{lane.upper()}', prefix=f'ear.preview.flow.{lane}')
 async def quiet(_error):
     pass

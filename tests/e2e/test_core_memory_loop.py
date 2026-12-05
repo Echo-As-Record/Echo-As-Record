@@ -328,7 +328,7 @@ def test_import_correction_and_real_owners_finish_in_memory(rebuild_scheduler):
     )
     assert {c.request_event_id for c in calls} == {e.event_id for e in requests}
     assert all(c.root_feedback_id == root and c.depth > 0 for c in calls)
-    steps = [r for r in scheduler.records() if isinstance(r, Step)]
+    steps = [r for r in scheduler.records(history=True) if isinstance(r, Step)]
     assert len(steps) == len(expected_targets)
     assert {r.request_event_id for r in steps} == {e.event_id for e in requests}
     assert {r.target_id for r in steps} == set(expected_targets)

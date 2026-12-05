@@ -153,10 +153,14 @@ class Settings(SafeModel):
     timeout: float = Field(default=35, strict=True, gt=0, le=120, allow_inf_nan=False)
     health_max_age_seconds: int = Field(default=300, strict=True, ge=5, le=3600)
     max_jobs_per_tick: int = Field(default=1, strict=True, ge=1, le=100)
-    # Decide after each delivery by default: a batch can otherwise keep old
-    # roots open until later corrections arrive and delay authoritative Finish
-    # polling. Larger finite batches remain an explicit throughput trade-off.
-    max_events_per_tick: int = Field(default=1, strict=True, ge=1, le=100)
+    # Dependency admission amortizes raw-only ticks; explicit smaller batches
+    # trade throughput for earlier decisions and authoritative Finish polling.
+    max_events_per_tick: int = Field(
+        default_factory=lambda data: 100 if data.get("module") == "dependency" else 1,
+        strict=True,
+        ge=1,
+        le=100,
+    )
     max_records: int = Field(default=5000, strict=True, ge=1, le=10000)
     cosine_threshold: float | None = Field(default=None, strict=True, allow_inf_nan=False)
     gps_threshold_m: float | None = Field(default=None, strict=True, allow_inf_nan=False)

@@ -24,6 +24,8 @@ x-storage: &storage
   secrets: [service_db_password, nats_token]
   environment: &broker-env
     EAR_NATS_SERVERS: nats://nats:4222
+    EAR_NATS_STREAM_MAX_BYTES: ${EAR_NATS_STREAM_MAX_BYTES-268435456}
+    EAR_NATS_STREAM_MAX_MSGS: ${EAR_NATS_STREAM_MAX_MSGS-1000000}
   depends_on: &runtime-deps
     postgres:
       condition: service_healthy

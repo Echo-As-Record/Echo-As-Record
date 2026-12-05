@@ -27,9 +27,23 @@ based-on: 设计 v1.2 §8、信号补充 §3.4 与 §4；ear_dependency 的 serv
 
 两个构造器的默认限额：`max_nodes=200`、`max_records=5000`、`max_depth=64`、`max_generations=5`、`request_timeout=600` 秒。请求至多 257 个起因（含主起因）。超限失败关闭；限额与状态机以 `service.py` 为准。
 
+### 在途读取与限额
+
+`max_records` 限制调度所需的在途闭包，不限制保留的历史审计总量；超限仍失败关闭，不能用部分集合推进或结算。原始追加仍原子写入 `ignored/raw_append` Trigger 与 `MarkProcessed`。沿用 `Trigger`、`Step` 名称和 `dependency_core_v1` 载荷，无新增字段或迁移。
+
+- `load()` / `tick()` / 默认 `records()`：用 `Query.where` 分别读取 open/expanded/waiting Trigger、reason 为 null 的 blocked Trigger，以及无 successor 的 pending/intent/requested/blocked Step。再用 `Query.contains(trigger_ids)` 读取未结算 Trigger 的全部 Step（含终态），按 ID 递归补齐 upstream 和 successor 链。集合去重后计入限额。done 且仍有 pending_causes 的 Step 由未结算 Trigger 恢复；timeout/failed 等 blocked Step 保持现有观察语义。
+- `_expand()`：上述集合，加上对闭包内每个 target 的定点查询；扫描该 target 的无 successor Step，以一个候选保留最高 generation，包括终态。历史候选不累积到在途集合，不消耗在途预算；已有活跃输入仍用于跨根屏障。
+- `_advance()` / `_followup()`：使用同一闭包，沿 successor 追到当前代；终态上游仍提供完成证据与派生原因。
+- `_summarize()`：使用未结算 Trigger 的关联 Step，只统计末代；不能因过滤终态而误判空成功。
+- `records(history=True)` 显式提供旧式审计读取，仍受 `max_records` 作为诊断结果条数上限约束；调度路径不调用该模式。大量历史应直接通过 SDK 分页查询。
+
+无在途工作的 tick 固定执行 8 次过滤查询，返回 0 条传播记录，不加载 ignored/closed 历史。默认每轮最多受理 100 个事件再 tick，摊薄空轮和 1 秒轮询等待；需要更低调度延迟可显式设为 1。事件受理写批次保持不变。
+
+规模脚本：`uv run python -m modules.core.dependency.tests.scale_raw`。使用带等值索引的合成测试存储，调用真实 `handle()` / `tick()`，每 100 个事件 tick 一次；不包含 HTTP、journal、PostgreSQL 扫描、fsync 或 NATS 成本。本次 20 万条耗时 15.931 秒，审计及 marker 均保留；四段 5 万条分别为 4.184 / 3.857 / 4.086 / 3.803 秒，每轮 8 次查询、0 条返回。实际 PostgreSQL 的 payload 过滤仍可能扫描历史行，业务图 snapshot 也仍有既有限额；此测试不能证明生产总吞吐或数据库执行时间与历史无关。
+
 ## 3. 远程启动与故障处置
 
-- 先有[存储的严格核心轮廓及身份](../../storage/ai-docs/deployment.md)，用 `dependency` 凭据。`RemoteDependencyService(client, journal=...)` 在 `subscribe()` 前恢复未决提交；宿主交替拉取和 `tick()`。[`tools/mvp_worker.py`](../../../../tools/mvp_worker.py) 的私有 JSON 要设置 `module: "dependency"`、`consumer: "dependency.changes"`、`storage_url`、`storage_token`、稳定的 `journal_namespace` 与私有 `state_dir`。`poll_seconds` 默认 1 秒，`max_events_per_tick` 默认 1（1–100），`max_records` 默认 5000（1–10000）。Compose 使用 `EAR_MVP_DEPENDENCY_CONFIG_FILE` 指向容器 UID 10001 可读的私有 0600 文件，状态卷挂载到 `/state`；令牌仅经私有配置交付，命令行和日志使用脱敏信息。
+- 先有[存储的严格核心轮廓及身份](../../storage/ai-docs/deployment.md)，用 `dependency` 凭据。`RemoteDependencyService(client, journal=...)` 在 `subscribe()` 前恢复未决提交；宿主交替拉取和 `tick()`。[`tools/mvp_worker.py`](../../../../tools/mvp_worker.py) 的私有 JSON 要设置 `module: "dependency"`、`consumer: "dependency.changes"`、`storage_url`、`storage_token`、稳定的 `journal_namespace` 与私有 `state_dir`。`poll_seconds` 默认 1 秒，`max_events_per_tick` 默认 100（1–100），`max_records` 默认 5000（1–10000）。Compose 使用 `EAR_MVP_DEPENDENCY_CONFIG_FILE` 指向容器 UID 10001 可读的私有 0600 文件，状态卷挂载到 `/state`；令牌仅经私有配置交付，命令行和日志使用脱敏信息。
 - 权威来自 `GET /v1/scheduler/state`：校验 codec、完整覆盖、覆盖修订及所属方 `enabled` / `can_receive` / `revision`，`online` 必须为 null。每轮、每步及发布/重放前复核。覆盖或所有者可接收能力变化则阻塞。公开的 `records()` 在有界读取前后复核覆盖；旧库或覆盖被撤销报 `PermissionDenied`，其他一致性阻塞（如 `scheduler_state_changed`）报 `SchedulerBlocked`。
 - `CommitUnknown` 后先用同一 `request_id`、规范化 ops 和 context 恢复，即使事件 marker 已提交。未知发布期间权威变化时保留 pending 和原请求 ID。解除阻塞时保留原 journal 和命名空间。若撤权使存储无法写入阻塞状态，将证据保留在本地。
 - journal 使用当前用户私有的 0700 目录和单链接 0600 SQLite 文件，校验不跟随符号链接的祖先链和目录/文件身份；拒绝 fork 和 WAL，使用本地非阻塞文件锁。每套部署、主体、consumer 在同一主机运行单 worker，使用同一目录与命名空间。未知发布按待决传输流程恢复。
