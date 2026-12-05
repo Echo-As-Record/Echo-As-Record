@@ -428,7 +428,9 @@ class ApiView:
         """
         self._verify(api_only=True)
 
-    def _verify(self, *, api_only: bool = False, subject: str | None = None) -> dict | None:
+    def _verify(
+        self, *, api_only: bool = False, subject: str | None = None, listing: str | None = None
+    ) -> dict | None:
         try:
             _require(sys.platform == "linux" and os.geteuid() == os.getegid() == 1000)
             _require(launch.load_assembly(self.assembly_path) == self._initial_assembly)
@@ -485,13 +487,16 @@ class ApiView:
                         *args(_WARM_API_PROBE),
                     ),
                     subject=subject,
+                    **({"listing": listing} if listing else {}),
                 )
                 _require(type(reply) is list and len(reply) == 2)
                 info, status = reply
-                _require(status is None if subject is None else type(status) is dict)
+                _require(
+                    status is None if subject is None and listing is None else type(status) is dict
+                )
                 local._check_octopus_target(self._target)
             else:
-                _require(subject is None)
+                _require(subject is None and listing is None)
                 result = self._docker("exec", *args(_API_PROBE))
                 _require(result.returncode == 0 and len(result.stdout) <= 16384)
                 info = json.loads(result.stdout)
@@ -711,14 +716,21 @@ class DrainingDirectoryClient(ManagedDirectoryClient):
     status_view: ApiView | None = None
 
     def _call(self, op, **args):
-        if op != "runtime_status" or self.status_view is None:
+        if self.status_view is None or op not in (
+            "runtime_status",
+            "pending_initializations",
+            "snapshot",
+        ):
             return super()._call(op, **args)
         try:
-            reply = self.status_view._verify(subject=args["subject"])
+            if op == "runtime_status":
+                reply = self.status_view._verify(subject=args["subject"])
+            else:
+                reply = self.status_view._verify(listing=op)
         except ValueError:
             reply = None
         if type(reply) is dict and type(reply.get("v")) is int and reply["v"] == 1:
-            if reply == {"v": 1, "error": "not_found"}:
+            if op == "runtime_status" and reply == {"v": 1, "error": "not_found"}:
                 raise GatewayError(404, "account_not_found")
             if reply.keys() == {"v", "op", "result"} and reply["op"] == op:
                 return reply["result"]  # runtime_status validates both enums

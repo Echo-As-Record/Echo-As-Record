@@ -34,7 +34,8 @@ while True:
     request = sys.stdin.buffer.readline(67)
     if not request:
         break
-    match = re.fullmatch(rb'([0-9a-f]{32})(?: ([a-z0-9][a-z0-9_-]{0,31}))?\n', request)
+    match = re.fullmatch(rb'([0-9a-f]{32})(?: ([a-z0-9][a-z0-9_-]{0,31}'
+                         rb'|!pending_initializations|!snapshot))?\n', request)
     if not match:
         sys.exit(1)
     signal.alarm(12)
@@ -53,12 +54,16 @@ while True:
                 # read. Re-read the full proof after reading account state as well.
                 if info['directory'] != '/ear-c32/directory/accounts.json':
                     raise ValueError('unbound directory')
-                status = probe_status(Path(info['directory']), match[2].decode('ascii'))
+                if match[2].startswith(b'!'):
+                    from ear_api.directory_probe import probe_listing
+                    status = probe_listing(Path(info['directory']), match[2][1:].decode('ascii'))
+                else:
+                    status = probe_status(Path(info['directory']), match[2].decode('ascii'))
                 if info != probe():
                     raise ValueError('view changed')
             namespaces()
             reply = json.dumps([match[1].decode('ascii'), [info, status]], separators=(',', ':'))
-            if len(reply) + 1 > 16384:
+            if len(reply) + 1 > (32768 if match[2] == b'!snapshot' else 16384):
                 os._exit(1)
             print(reply, flush=True)
         except BaseException:
@@ -92,13 +97,19 @@ class WarmProbe:
         finally:
             proc.stdout.close()
 
-    def query(self, generation, argv, *, subject=None):
+    def query(self, generation, argv, *, subject=None, listing=None):
         # Process identity includes host PID + StartedAt; argv pins container,
         # executable, binds and config time. Never use a reply across requests.
         if subject is not None and (
             type(subject) is not str or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", subject)
         ):
             raise ValueError("invalid status subject")
+        if listing is not None and (
+            subject is not None or listing not in ("snapshot", "pending_initializations")
+        ):
+            raise ValueError("invalid read operation")
+        selector = "!" + listing if listing else subject
+        limit = 32768 if listing == "snapshot" else _LIMIT
         key = (generation, tuple(argv))
         if self._proc is not None and (key != self._key or self._proc.poll() is not None):
             self.close()
@@ -119,7 +130,7 @@ class WarmProbe:
             proc = self._proc
             nonce = secrets.token_hex(16)
             deadline = time.monotonic() + _TIMEOUT
-            request = (nonce + (" " + subject if subject is not None else "") + "\n").encode(
+            request = (nonce + (" " + selector if selector is not None else "") + "\n").encode(
                 "ascii"
             )
             if proc.stdin.write(request) != len(request):
@@ -129,11 +140,11 @@ class WarmProbe:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or not select.select([proc.stdout], [], [], remaining)[0]:
                     raise TimeoutError
-                chunk = os.read(proc.stdout.fileno(), _LIMIT + 1 - len(data))
+                chunk = os.read(proc.stdout.fileno(), limit + 1 - len(data))
                 if not chunk:
                     raise EOFError
                 data.extend(chunk)
-                if len(data) > _LIMIT or b"\n" in data[:-1]:
+                if len(data) > limit or b"\n" in data[:-1]:
                     raise ValueError("invalid frame")
             if time.monotonic() >= deadline:
                 raise TimeoutError

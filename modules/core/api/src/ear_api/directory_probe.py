@@ -12,6 +12,25 @@ from ear_api.interaction_paths import require_private_settings_root
 _SUBJECT = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 
 
+def probe_listing(directory_file: Path, operation: str) -> dict:
+    """Same limited projections as the directory helper; never return entry objects."""
+    try:
+        require_private_settings_root(directory_file.parent)
+        store = AccountDirectory(directory_file)
+        if operation == "pending_initializations":
+            rows = store.pending_initializations()
+        elif operation == "snapshot":
+            with store._file.locked(write=False) as directory:
+                rows = [
+                    (a.subject, a.state, a.initialization) for a in store._read(directory).accounts
+                ]
+        else:
+            return {"v": 1, "error": "invalid"}
+        return {"v": 1, "op": operation, "result": rows}
+    except (GatewayError, OSError, ValueError):
+        return {"v": 1, "error": "unavailable"}
+
+
 def probe_status(directory_file: Path, subject: str) -> dict:
     """The caller supplies the *validated API config's* path, never one from the request.
 

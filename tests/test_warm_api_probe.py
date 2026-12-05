@@ -122,6 +122,27 @@ sys.modules['ear_api.directory_probe']=types.SimpleNamespace(probe_status=status
         warm.query(1, command, subject="changed")
 
 
+def test_fixed_listing_protocol(tmp_path, warm):
+    path = tmp_path / "config"
+    path.write_text("before")
+    command = program(
+        path,
+        """
+def listing(file, op):
+    assert file == Path('/ear-c32/directory/accounts.json')
+    return {'op':op, 'row':path.read_text()}
+sys.modules['ear_api.directory_probe']=types.SimpleNamespace(
+    probe_status=None, probe_listing=listing)
+""",
+    )
+    for op in ("snapshot", "pending_initializations"):
+        path.write_text(op)
+        assert warm.query(1, command, listing=op)[1] == {"op": op, "row": op}
+    for args in ({"listing": "finish_initialization"}, {"listing": "snapshot", "subject": "x"}):
+        with pytest.raises(ValueError):
+            warm.query(1, command, **args)
+
+
 def test_status_discarded_on_second_inspect_drift_and_404_503(fresh, monkeypatch):
     p, api = fresh
     transport = Mock()

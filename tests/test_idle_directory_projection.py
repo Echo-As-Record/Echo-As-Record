@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from ear_api.account_directory import AccountDirectory
-from ear_api.directory_probe import probe_status
+from ear_api.directory_probe import probe_listing, probe_status
 
 
 def test_projection_never_retains_lifecycle_or_credential(tmp_path: Path):
@@ -19,6 +19,13 @@ def test_projection_never_retains_lifecycle_or_credential(tmp_path: Path):
     }
     assert store.request_initialization(key) == "pending"
     assert probe_status(path, "first")["result"] == ["active", "pending"]
+    assert probe_listing(path, "pending_initializations")["result"] == ("first",)
+    assert probe_listing(path, "snapshot")["result"] == [
+        ("owner", "active", "uninitialized"),
+        ("first", "active", "pending"),
+        ("second", "active", "uninitialized"),
+    ]
+    assert probe_listing(path, "finish_initialization") == {"v": 1, "error": "invalid"}
     assert store.initialization(other) == "uninitialized"
     store.disable(owner, subject="first", expected_revision=1)
     assert probe_status(path, "first")["result"] == ["disabled", "pending"]
