@@ -10,6 +10,7 @@ from ear_attribution.transactions import CommitJournal
 from ear_contracts import DEFAULT_REGISTRY, DataTypeSpec, Registry, new_id
 from ear_storage_client import Context
 from ear_storage_client.remote_errors import AuthenticationError, ResourceLimit, ServiceUnavailable
+from pydantic import SecretStr
 
 from tools import mvp_worker as worker
 
@@ -38,7 +39,7 @@ def case(tmp_path, monkeypatch):
         journal_namespace="synthetic",
         state_dir=str(state),
         storage_url="http://synthetic.invalid",
-        storage_token="a" * 43,
+        storage_token=SecretStr("a" * 43),
         cosine_threshold=0.90,
         gps_threshold_m=50.0,
         poll_seconds=0.2,
