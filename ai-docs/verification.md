@@ -24,6 +24,8 @@ TMPDIR=/var/tmp EAR_RUN_POSTGRES_TESTS=1 EAR_RUN_MANAGED_EXTENSION_TESTS=1 EAR_W
 
 验证新材料提交、按户参数、调度票据、独立进程、真实持久结果、各户浏览器读回、逐类卸载及重装不重放；存储的普通身份不为应用扩权。使用保留账号及测试的生命周期/空闲录音提取接线，不是生产 VM 挂载、自启动或推理质量测试。宿主证据边界和附加 Linux 权限用例见[扩展部署指南](../deploy/account-runtime/managed-module-extensions.md)，未知领取不应通过清锁恢复。
 
+既有实例换版时，还需单独审查[三户启动、首写界限与回退验收](../deploy/account-runtime/managed-module-rollout.md)。隔离模块验收通过不替代主机停机许可。
+
 ## 四个证据维度
 
 | 维度 | 分开记录 | 验证重点 |
