@@ -543,29 +543,40 @@ def submit_feedback(cfg: Settings, client: Any, sample: int) -> None:
 
 def verify_evidence(cfg: Settings, storage: Any, sample: int, audio_id: str):
     from ear_adapter.native_pipeline import NATIVE_ADAPTER_VERSION
-    from ear_contracts import RawRecord
+    from ear_contracts.sequential import SequentialRecord
     from ear_storage_client import Query, TimeRange
 
     start, end = cfg.bounds(sample)
-    expected_version = f"{NATIVE_ADAPTER_VERSION}+{PROFILE}"
+    expected_version = f"{NATIVE_ADAPTER_VERSION}+{PROFILE}".split("/", 1)[1]
     audio = storage.get(audio_id)
     require(
-        isinstance(audio, RawRecord)
+        isinstance(audio, SequentialRecord)
         and audio.data_type == "audio_ref"
-        and audio.adapter_version == expected_version
+        and audio.collection_channel_id == "demo:stock-recording"
+        and audio.preprocessor_id == "recording"
+        and audio.preprocessor_version == expected_version
         and (audio.event_start, audio.event_end) == (start, end)
         and audio.payload.get("file_ref", {}).get("sha256")
         == hashlib.sha256(synthetic_wav(sample)).hexdigest(),
         "foreign_audio_reference",
     )
-    page = storage.query(Query("transcript_segment", time=TimeRange(start, end), limit=3))
+    page = storage.query(
+        Query(
+            "transcript_segment",
+            collection_channel_id=audio.collection_channel_id,
+            time=TimeRange(start, end),
+            limit=3,
+        )
+    )
     require(len(page.items) == 2 and page.next_cursor is None, "unexpected_transcript_count")
     middle = start + timedelta(seconds=30)
     rows = sorted(page.items, key=lambda row: row.event_start)
     for row, bounds in zip(rows, ((start, middle), (middle, end)), strict=True):
         require(
-            isinstance(row, RawRecord)
-            and row.adapter_version == expected_version
+            isinstance(row, SequentialRecord)
+            and row.collection_channel_id == audio.collection_channel_id
+            and row.preprocessor_id == "recording"
+            and row.preprocessor_version == expected_version
             and (row.event_start, row.event_end) == bounds
             and row.payload.get("text") == TEXT.format(sample)
             and row.payload.get("audio_ref_id") == audio_id,

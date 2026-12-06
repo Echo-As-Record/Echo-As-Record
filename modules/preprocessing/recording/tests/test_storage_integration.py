@@ -98,15 +98,19 @@ def test_import_events_restart_and_replay(stack, monkeypatch, lose_response):
         expected = runner(MemoryStorage().client("adapter")).run_once().outcomes[0]
         assert isinstance(outcome, Ingested) and isinstance(expected, Ingested)
         assert outcome.written == expected.written
-        schema = json.loads(
-            (
-                Path(__file__).resolve().parents[4] / "contracts/records/raw-record.schema.json"
-            ).read_text()
+        from referencing import Registry, Resource
+
+        contracts = Path(__file__).resolve().parents[4] / "contracts/records"
+        raw = json.loads((contracts / "raw-record.schema.json").read_text())
+        validator = jsonschema.Draft202012Validator(
+            json.loads((contracts / "sequential-record.schema.json").read_text()),
+            registry=Registry().with_resource(raw["$id"], Resource.from_contents(raw)),
+            format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER,
         )
         for name in READ_TYPES:
             assert remote.count(Query(name)) == expected.written[name]
             for item in remote.query(Query(name)).items:
-                jsonschema.validate(item.model_dump(mode="json"), schema)
+                validator.validate(item.model_dump(mode="json"))
         assert asyncio.run(run_relay(relay, once=True)).delivered == 13
         consumer.run_until_idle()
         assert len(set(seen)) == 2

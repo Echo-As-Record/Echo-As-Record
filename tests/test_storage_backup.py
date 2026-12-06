@@ -165,7 +165,7 @@ class Fake:
     def sql(self, *args):
         return "0"
     def meta(self, *args):
-        return 17, 14
+        return 17, 15
     def run(self, command, output):
         assert self.running == {"postgres"}
         assert "pg_dump" in command and "-Fc" in command
@@ -335,7 +335,7 @@ for name in ("nats.tar", "identities.tar"):
         m.uid, m.gid, m.mode, m.size = 10001, 10001, 0o600, 1
         archive.addfile(m, io.BytesIO(b"x"))
     b.put(name, data.getvalue())
-manifest = dict(formatVersion=1, schemaVersion=14, databaseServerMajor=17,
+manifest = dict(formatVersion=1, schemaVersion=15, databaseServerMajor=17,
     sourceProject="source", natsImage="nats:test", natsImageId="sha256:test",
     files={name: b.digest(name) for name in FILES})
 b.put("manifest.json", json.dumps(manifest).encode())

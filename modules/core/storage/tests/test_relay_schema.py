@@ -293,6 +293,15 @@ def test_revision7_consumers_receipts_markers_credentials_and_grants_preserved(p
                     "SELECT to_jsonb(t) - 'broker_generation' FROM storage.{} t ORDER BY 1"
                 ).format(sql.Identifier(name))
             ).fetchall()
+            if name == "identity":
+                # v15 adds provenance slots without synthesizing facts on retained identities.
+                for (body,) in current:
+                    for key in ("collection_channel_id", "preprocessor_id", "preprocessor_version"):
+                        assert body.pop(key) is None
+                assert sorted(canonical_json(body) for (body,) in current) == sorted(
+                    canonical_json(body) for (body,) in rows
+                ), name
+                continue
             assert current == rows, name
         assert conn.execute(
             "SELECT broker_generation FROM storage.consumer_deliveries"
