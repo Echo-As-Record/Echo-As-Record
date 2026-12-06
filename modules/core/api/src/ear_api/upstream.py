@@ -19,13 +19,8 @@ from ear_storage_client.remote_errors import (
 )
 
 from ear_api.config import Binding, Settings
+from ear_api.directory_primitives import GatewayError as GatewayError
 from ear_api.models import bound_json, load_json_object
-
-
-class GatewayError(Exception):
-    def __init__(self, status: int, code: str) -> None:
-        self.status, self.code = status, code
-        super().__init__(code)
 
 
 class Upstream:

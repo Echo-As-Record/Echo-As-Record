@@ -154,7 +154,12 @@ class _StateReader:
 
         items: list[QueryItem]
         if spec.kind == "raw_record":
-            raws = [r for r in self._s.raw.values() if r.data_type == query.data_type]
+            raws = [
+                r
+                for r in self._s.raw.values()
+                if r.data_type == query.data_type
+                and (not spec.is_sequential_record or isinstance(r, SequentialRecord))
+            ]
             if query.source_user is not None:
                 raws = [
                     r

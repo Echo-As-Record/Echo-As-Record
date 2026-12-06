@@ -84,12 +84,24 @@ class MappedLayoutClient:
     def verify(self, plan: Plan) -> None:
         self._call("verify", plan)
 
+    def verify_blank(self, plan: Plan) -> None:
+        self._call("verify", plan, blank=True)
+
     def publish(self, plan: Plan, verified: VerifiedLane) -> None:
         self._call("publish", plan, verified)
 
-    def _call(self, operation: _Op, plan: Plan, verified: VerifiedLane | None = None) -> None:
+    def _call(
+        self,
+        operation: _Op,
+        plan: Plan,
+        verified: VerifiedLane | None = None,
+        *,
+        blank: bool = False,
+    ) -> None:
         self.check_view(self.inventory)
         request: dict = {"version": 1, "subject": plan.subject, "claim": plan.claim}
+        if blank:
+            request["blank"] = True
         if verified is not None:
             request.update(
                 storage_port=plan.storage_port,

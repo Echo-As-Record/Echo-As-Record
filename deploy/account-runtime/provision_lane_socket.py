@@ -23,6 +23,7 @@ from contextlib import AbstractContextManager, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
+import uvicorn
 from ear_api.interaction_paths import (
     _directory,
     _mount_id,
@@ -41,6 +42,12 @@ _ACL_UNDEFINED_ID = 0xFFFFFFFF
 _PEER = struct.Struct("iII")  # Linux struct ucred: pid, uid, gid
 _CONNECTION_SECONDS = 75
 _MAX_SOCKET_CONNECTIONS = 32
+
+
+class _Server(uvicorn.Server):
+    @contextmanager
+    def capture_signals(self) -> Iterator[None]:
+        yield  # The owner drives shutdown of both listeners and relay, together.
 
 
 @dataclass(frozen=True)

@@ -251,6 +251,10 @@ class PostgresReader:
             raise InvalidRequest("collection_channel_id only applies to sequential records")
         params: list[Any] = [query.data_type]
         predicates: list[sql.SQL | sql.Composed] = [sql.SQL("r.data_type=%s")]
+        if spec.is_sequential_record:
+            # Retained pre-channel records are still resolvable by ID, but cannot
+            # represent a current observation. Filter before counting or paging.
+            predicates.append(sql.SQL("i.collection_channel_id IS NOT NULL"))
         if self.read_types is not None:
             predicates.append(visible_trace_sql(self.read_types))
         if spec.versioned and not query.include_superseded:

@@ -25,6 +25,20 @@ based-on: 重构基线 10f8d0d 的 modules/core/api、测试与部署接线；�
 - `managed_materials_directory` 可选，使用独立的 API 所有者 `0700` 数据根。`POST /api/v1/source-materials` 接收本户的小型材料，`GET /v1/module-results/{module_id}` 先验证登录账号的个人绑定，再用部署方为**本户、本应用**单独授予的只读 Storage 凭据查询获准结果，不扩展原有 `api_user` 的读取权限。这不是大录音上传或真实设备配对的替代。账号由登录绑定而非请求字段决定，管理员的个人入口仍只使用自己的普通数据绑定。
 - 宿主按受信配置为每个 `(subject,module_id)` 设置两条 `managed_module_workers`：`permit_only: true` 的调度凭据和 `permit_only: false` 的执行凭据，二者皆为独立的 43 字符 URL-safe bearer，不能与其他账号或模块共用。`GET /v1/module-worker/permit` 只返回固定主体、模块及当前布尔准入。预处理 worker 的 `POST /v1/module-worker/claim` 要求执行凭据加对应调度器签发的短时单次票据；`complete` 使用本次领取回执。领取返回的 `job.settings.admin` 和 `job.settings.user` 各有 `revision` 和 `values`，仅含本户该模块声明的非秘密参数；传给任务不等于模块已实际应用。领取时复核当前账号、模块开关、全局上限与依赖。停用模块或其依赖只阻止新任务；已领取的这一项仍可用准确的 `id` 与 `claim_token` 正常完成确认，但要求同一账号仍有效就绪、该预处理器仍安装获准、专属执行凭据仍有效。不释放未知任务，不因停用自动确认或重放。配置示例、领单回执与未知状态处理见[受管扩展部署说明](../../../deploy/account-runtime/managed-module-extensions.md)和[材料链路验证说明](../../../ai-docs/managed-module-materials.md)。
 
+### 受信 HTTPS 反代入口（默认关闭）
+
+使用 `production` 和 `managed_accounts_only` 的部署可在私有配置中保留
+`server.public_origin` 为原回环来源，并可选设置 `server.external_https_origin`，
+例如 `https://ear.example.org`。外部来源须为小写 DNS 域名、标准 HTTPS 端口，不写
+端口、路径或尾随斜杠。它只适用于浏览器入口，不改变内部回环探针、按户绑定、
+worker 接线或账号权限，不开放 worker 请求路径。若旧版宿主工具必须继续读取同份
+配置，也可只在 API 进程的受信部署环境中设置 `EAR_API_EXTERNAL_HTTPS_ORIGIN`，
+保持共享 JSON 不变；这两种设置方式只能选择一种。
+
+反代必须终止 HTTPS，保留真正的浏览器 Host 和 Origin，且只允许受信的入口访问
+后端。应用会独立核对 Host 与 Origin 是同一对，外部非只读请求需要匹配的 Origin；
+伪造的转发头不能添加来源，也不能代替登录。配置本身不启用外部监听。
+
 ## 原生录音上传（默认关闭）
 
 在受保护的 API JSON 配置中显式设置 `recording_intake_root`（绝对路径）和 `public_origin`。

@@ -11,8 +11,8 @@ from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
+from ear_api.directory_primitives import GatewayError
 from ear_api.interaction_paths import _directory, _private
-from ear_api.upstream import GatewayError
 
 _FLAGS = os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 

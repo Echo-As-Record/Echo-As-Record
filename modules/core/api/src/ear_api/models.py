@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 from typing import Any, Literal, Self
 
@@ -11,7 +10,9 @@ from ear_contracts.base import Id
 from ear_extraction.domain import Command, Interval
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-MAX_REVISION = 2147483647
+from ear_api.directory_primitives import MAX_REVISION as MAX_REVISION
+from ear_api.directory_primitives import decode_json_object as decode_json_object
+
 PUBLIC_COMMAND_FIELDS = {
     "extract": {"interval"},
     "reextract": {"interval", "preview"},
@@ -222,33 +223,6 @@ def bound_json(
                 raise ValueError("finite number required")
         else:
             raise ValueError("JSON value required")
-
-
-def decode_json_object(raw: str | bytes | bytearray, *, max_bytes: int = 65536) -> dict[str, Any]:
-    """Decode a size-bounded JSON object with unique keys and no nonstandard constants."""
-
-    def pairs(items):
-        result = {}
-        for key, value in items:
-            if key in result:
-                raise ValueError("duplicate JSON key")
-            result[key] = value
-        return result
-
-    def bad_constant(_value):
-        raise ValueError("nonfinite number")
-
-    try:
-        if isinstance(raw, str):
-            raw = raw.encode("utf-8")
-        if len(raw) > max_bytes:
-            raise ValueError("JSON size limit")
-        data = json.loads(raw, object_pairs_hook=pairs, parse_constant=bad_constant)
-        if not isinstance(data, dict):
-            raise ValueError("object required")
-        return data
-    except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
-        raise ValueError("invalid JSON object") from None
 
 
 def load_json_object(

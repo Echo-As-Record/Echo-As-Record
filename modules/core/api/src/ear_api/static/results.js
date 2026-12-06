@@ -9,7 +9,10 @@
   const ROOT = '/results/';
   const LEGACY_PERSONAL = ROOT + '?view=user-modules';
   const ACCOUNT_RUNTIME = '/v1/settings/account-runtime';
-  const RUNTIME_POLL_DELAY = 2000, RUNTIME_POLL_LIMIT = 30;
+  function runtimePollDelay(attempt) {
+    // Twelve half-second checks followed by 27 two-second checks: 60 s total.
+    return attempt < 12 ? 500 : attempt < 39 ? 2000 : null;
+  }
   const runtimeMessages = new Map([
     ['uninitialized', '尚未初始化个人数据环境。初始化后可使用此账号的个人功能。'],
     ['pending', '正在初始化个人数据环境…'],
@@ -222,7 +225,7 @@
       if (!runtimeVisible() || !online() || runtimeRequest || !TOKEN.test(token ?? '') ||
           (initialize && (!personalLaneUnavailable || runtimeState !== 'uninitialized'))) return;
       cancelRuntimePoll();
-      if (!poll) runtimePolls = RUNTIME_POLL_LIMIT;
+      if (!poll) runtimePolls = 0;
       const bearer = token, request = runtimeRequest = {controller:new win.AbortController(), initialize};
       const signal = win.AbortSignal.any([request.controller.signal, win.AbortSignal.timeout(15000)]);
       const headers = {Accept:'application/json', Authorization:'Bearer ' + bearer};
@@ -238,11 +241,18 @@
         });
         if (runtimeRequest !== request) return;
         signal.throwIfAborted();
-        if (!response.ok) throw {status:response.status};
-        const state = (await response.json())?.state;
+        if (!response.ok && !(initialize && response.status === 503)) throw {status:response.status};
+        const body = await response.json();
         // A response body may already have been buffered when the account switched.
         if (runtimeRequest !== request) return;
         signal.throwIfAborted();
+        if (!response.ok) {
+          if (body?.code !== 'standby_slot_unavailable') throw {status:response.status};
+          runtimeState = 'uninitialized'; // This specific POST rejection guarantees no submission.
+          message = '个人环境正在准备，尚未开通，请稍后再试';
+          return;
+        }
+        const state = body?.state;
         if (!runtimeMessages.has(state) || response.status !== (initialize && state === 'pending' ? 202 : 200)) throw Error();
         // Provisioning status alone cannot unlock the personal lane.
         if (state === 'ready' && personalLaneUnavailable) {
@@ -277,12 +287,12 @@
         if (runtimeRequest === request) {
           runtimeRequest = null;
           if (runtimeState === 'pending' && runtimeVisible() && online()) {
-            if (runtimePolls > 0) {
-              runtimePolls--;
+            const delay = runtimePollDelay(runtimePolls++);
+            if (delay !== null) {
               runtimeTimer = win.setTimeout(() => {
                 runtimeTimer = null;
                 void checkRuntime({poll:true});
-              }, RUNTIME_POLL_DELAY);
+              }, delay);
             } else message = '初始化仍在进行。请稍后重新检查状态。';
           }
           paintRuntime(message);
@@ -524,5 +534,5 @@
     });
     void discover();
   }
-  return {boot};
+  return {boot, runtimePollDelay};
 });

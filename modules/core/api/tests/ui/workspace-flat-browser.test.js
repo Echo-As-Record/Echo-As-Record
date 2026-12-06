@@ -2151,7 +2151,7 @@ test('managed results browser: identity without a lane, account lifecycle, and s
     values:{capture:false},effective_revision:null,restart_required:false,apply_status:'host_not_wired'});
   const calls = [], unexpected = [], browserErrors = [];
   let aliases = true, conflict = true, unavailable = false, unsafeRow = false;
-  let optIn = false, runtimeState = 'uninitialized', sessionReady = false, loseInitResponse = false;
+  let optIn = false, runtimeState = 'uninitialized', sessionReady = false, loseInitResponse = false, initError = null;
   let model = 'fixture-model', revision = 9007199254740993n;
   const reply = (res, code, data) => res.writeHead(code,{'Content-Type':'application/json',...HEADERS}).end(JSON.stringify(data));
   const server = http.createServer(async (req, res) => {
@@ -2184,6 +2184,7 @@ test('managed results browser: identity without a lane, account lifecycle, and s
     }
     if (optIn && p === runtime && actor === 'pending' && method === 'POST') {
       if (raw !== '{}' || runtimeState !== 'uninitialized') return reject();
+      if (initError) return fail(503,initError);
       if (loseInitResponse) {
         loseInitResponse = false;
         return res.writeHead(202,{'Content-Type':'application/json','Content-Length':'99',Connection:'close',...HEADERS}).end('{');
@@ -2398,6 +2399,16 @@ test('managed results browser: identity without a lane, account lifecycle, and s
     await until(initEnabled, 'fresh GET is required before another explicit attempt');
     assert.equal(writes().length,1);
 
+    initError = 'account_directory_unavailable';
+    await run(`${init}.click()`);
+    await until(`${status}.includes('无法确认是否已提交') && ${init}.hidden`, 'other 503 does not permit resubmission');
+    await run(`${refresh}.click()`);
+    await until(initEnabled, 'recheck confirms still uninitialized');
+    initError = 'standby_slot_unavailable';
+    await run(`${init}.click()`);
+    await until(`${status} === '个人环境正在准备，尚未开通，请稍后再试' && ${initEnabled} && ${lane}`, 'standby exhaustion permits explicit retry, not personal access');
+    assert.equal(writes().length,3);
+    initError = null;
     await run(`${init}.click()`);
     await until(`${status}.includes('正在初始化') && ${init}.hidden && !${refresh}.disabled`, '202 pending keeps the lane closed');
     const pendingReads = runtimeReads().length;
@@ -2423,7 +2434,7 @@ test('managed results browser: identity without a lane, account lifecycle, and s
     await until(`id('results-preprocessing-modules').checkVisibility() && id('results-preprocessing-modules').textContent.includes('没有')`, 'personal module controls use authenticated capabilities');
     assert.equal(sessionReads().length,sessionCount+2);
     assert.equal(logins().length,loginCount,'readiness must not reauthenticate with /v1/me');
-    assert.deepEqual(writes().map(({actor,raw}) => [actor,raw]),[['pending','{}'],['pending','{}']]);
+    assert.deepEqual(writes().map(({actor,raw}) => [actor,raw]),Array(4).fill(['pending','{}']));
     assert.ok(await run(noManagement));
 
     sessionReady = false; runtimeState = 'pending';
@@ -2440,17 +2451,20 @@ test('managed results browser: identity without a lane, account lifecycle, and s
     runtimeState = 'blocked';
     await login('pending');
     await until(`${status}.includes('请联系管理员') && ${init}.hidden`, 'blocked state never offers init');
-    await run(`{
+    const bufferNext = method => run(`{
+      delete window.heldRuntime;
       const native = fetch;
       window.fetch = async (path, options) => {
         const res = await native(path,options);
-        if (path !== '${runtime}' || options.headers.Authorization !== 'Bearer ${tokens.pending}') return res;
+        if (path !== '${runtime}' || options.method !== '${method}' || options.headers.Authorization !== 'Bearer ${tokens.pending}') return res;
+        window.fetch = native;
         const data = await res.json();
         return {ok:res.ok,status:res.status,json:() => new Promise(resolve => {
           window.heldRuntime = {signal:options.signal,finish:() => resolve(data)};
         })};
       };
     }`);
+    await bufferNext('GET');
     runtimeState = 'ready';
     await run(`${refresh}.click()`);
     await until(`!!window.heldRuntime`, 'old account runtime response buffered');
@@ -2462,6 +2476,23 @@ test('managed results browser: identity without a lane, account lifecycle, and s
     await run(`id('settings-link').click()`);
     await until(`id('multiuser-subject').textContent === 'mapped' && ${status}.includes('已就绪')`, 'mapped account sees only its own state');
     assert.ok(await run(`${init}.hidden && !${modelLink} && ${noManagement}`));
+
+    // A buffered POST rejection from the previous login cannot reopen a blocked account.
+    await run(`id('multiuser-switch').click()`);
+    runtimeState = 'uninitialized'; initError = 'standby_slot_unavailable';
+    await login('pending');
+    await until(initEnabled, 'request may be attempted');
+    await bufferNext('POST');
+    await run(`${init}.click()`);
+    await until('!!window.heldRuntime', 'old POST rejection buffered');
+    await run(`id('multiuser-switch').click()`);
+    runtimeState = 'blocked';
+    await login('pending');
+    await until(`${status}.includes('请联系管理员')`, 'new login sees a blocked account');
+    await run(`heldRuntime.finish()`);
+    await run(`${init}.dispatchEvent(new MouseEvent('click'))`);
+    assert.ok(await run(`heldRuntime.signal.aborted && ${init}.hidden && ${status}.includes('请联系管理员')`));
+    assert.equal(writes().length,5);
     assert.ok(calls.slice(eligible).every(call => !call.p.startsWith(accounts) && !call.p.startsWith(system)));
     assert.ok(calls.slice(eligible).filter(call => call.p === runtime).every(call => call.actor === 'pending' || call.actor === 'mapped'));
     assert.deepEqual(unexpected,[]); assert.deepEqual(browserErrors,[]);
