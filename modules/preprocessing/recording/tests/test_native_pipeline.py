@@ -32,7 +32,8 @@ from ear_adapter.recording_intake import RecordingIntake, RecordingJob
 from ear_adapter.recording_worker import NativeRecordingPreparation, NativeRecordingPublication
 from ear_adapter.runtime import AlreadyIngested, Failed, Ingested, Pending, ingest_capture
 from ear_adapter.testing import FakeLocator, FakeSource, evidence_json
-from ear_contracts import DataChanged, RawRecord, format_utc
+from ear_contracts import DataChanged, format_utc
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import MemoryStorage, Query
 from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.remote_errors import CommitUnknown, ResourceLimit
@@ -51,7 +52,7 @@ WAV = _wav()
 START = datetime(2026, 5, 13, tzinfo=UTC)
 END = START + timedelta(seconds=1)
 SHA = hashlib.sha256(WAV).hexdigest()
-FIXTURE_CONFIG = AdapterConfig(channel="fixture_channel")
+FIXTURE_CONFIG = AdapterConfig(channel="fixture_channel", collection_channel_id="synthetic:1")
 EMBEDDING = Embedding(
     model_version="synthetic-speaker/1", shape=(2,), dtype="float32", values=[1, 2]
 )
@@ -194,7 +195,9 @@ def test_channel_links_and_batch(tmp_path: Path, capture: CaptureInput) -> None:
     octopus, octopus_capture = _octopus(tmp_path)
     fixture = _SecondChannel(tmp_path)
     for channel, item in ((octopus, octopus_capture), (fixture, capture)):
-        cfg = AdapterConfig(channel=channel.channel_id)
+        cfg = AdapterConfig(
+            channel=channel.channel_id, collection_channel_id=f"demo:{channel.channel_id}"
+        )
         provider = _FakeProvider()
         outcome = _run(tmp_path, item, storage, provider, config=cfg)
         assert isinstance(outcome, Ingested)
@@ -206,11 +209,11 @@ def test_channel_links_and_batch(tmp_path: Path, capture: CaptureInput) -> None:
         records = {}
         for evt in events:
             rec = client.get(evt.data_id)
-            assert isinstance(rec, RawRecord) and rec.source.channel == channel.channel_id
-            assert (
-                rec.source.device == item.device_id
-                and rec.adapter_version == NATIVE_ADAPTER_VERSION
-            )
+            assert isinstance(rec, SequentialRecord)
+            assert rec.collection_channel_id == cfg.collection_channel_id
+            assert rec.preprocessor_id == "recording"
+            assert rec.preprocessor_version == NATIVE_ADAPTER_VERSION.split("/", 1)[1]
+            assert rec.display_text.strip()
             records[rec.data_type] = rec
         audio = records["audio_ref"]
         assert audio.id == native_audio_ref_id(item, cfg)
@@ -255,12 +258,12 @@ def test_distinct_from_legacy_and_profile_changes(tmp_path: Path, capture: Captu
             source=FakeSource({"cap-1": raw}),
             storage=client,
             locator=FakeLocator(),
-            config=AdapterConfig(),
+            config=AdapterConfig(collection_channel_id="synthetic:legacy"),
         ),
         Ingested,
     )
     [old] = client.query(Query("audio_ref")).items
-    config = AdapterConfig()
+    config = AdapterConfig(collection_channel_id="synthetic:native")
     native_id = native_audio_ref_id(capture, config)
     assert native_id != old.id
     assert isinstance(_run(tmp_path, capture, storage, _FakeProvider(), config=config), Ingested)
@@ -487,7 +490,7 @@ def test_get_race_revalidated_before_write(tmp_path: Path, capture: CaptureInput
 
     remote.get.side_effect = read
     outcome = ingest_native(
-        capture, root=tmp_path, storage=remote, provider=_FakeProvider(), config=AdapterConfig()
+        capture, root=tmp_path, storage=remote, provider=_FakeProvider(), config=FIXTURE_CONFIG
     )
     assert isinstance(outcome, Failed)
     remote.write.assert_not_called()
@@ -514,7 +517,7 @@ def test_uncertain_commit_replays_only_verified_input(
     remote.write.side_effect = write
     monkeypatch.setattr("ear_preprocessing_support.publish.time.sleep", lambda _: None)
     outcome = ingest_native(
-        capture, root=tmp_path, storage=remote, provider=_FakeProvider(), config=AdapterConfig()
+        capture, root=tmp_path, storage=remote, provider=_FakeProvider(), config=FIXTURE_CONFIG
     )
     if mutate:
         assert isinstance(outcome, Pending) and len(calls) == 1 and not storage.events
@@ -527,7 +530,7 @@ def test_batch_limit_never_splits(tmp_path: Path, capture: CaptureInput) -> None
     remote.get.return_value = None
     remote.write.side_effect = ResourceLimit()
     outcome = ingest_native(
-        capture, root=tmp_path, storage=remote, provider=_FakeProvider(), config=AdapterConfig()
+        capture, root=tmp_path, storage=remote, provider=_FakeProvider(), config=FIXTURE_CONFIG
     )
     assert isinstance(outcome, Failed)
     assert remote.write.call_count == 1 and len(remote.write.call_args.args[0]) == 5
@@ -541,6 +544,7 @@ def test_recording_worker_native_publication(tmp_path: Path, response: str) -> N
     intake.arm_new_uploads()
     receipt = intake.accept(
         io.BytesIO(WAV),
+        collection_channel_id="demo:web-audio",
         source="web",
         source_id=None,
         started_at=format_utc(START),
@@ -592,7 +596,9 @@ def test_recording_worker_native_publication(tmp_path: Path, response: str) -> N
         records = authority.query(Query(data_type="audio_ref")).items
         assert len(records) == 1
         audio_ref = records[0]
-        assert isinstance(audio_ref, RawRecord)
+        assert isinstance(audio_ref, SequentialRecord)
+        assert audio_ref.collection_channel_id == "demo:web-audio"
+        assert audio_ref.preprocessor_id == "recording"
         assert intake.published_audio_ref_id(receipt.id) == (
             audio_ref.id if response == "success" else None
         )

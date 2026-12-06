@@ -2,7 +2,7 @@
 
 import math
 
-from ear_contracts import RawRecord
+from ear_contracts.sequential import SequentialRecord
 
 RECORDING_LANE = "recording"
 RECORDING_KIND = "voiceprint"
@@ -12,7 +12,7 @@ class InvalidVoiceprint(ValueError):
     """A bounded voiceprint input error."""
 
 
-def vector(record: RawRecord) -> tuple[str, tuple[float, ...]]:
+def vector(record: SequentialRecord) -> tuple[str, tuple[float, ...]]:
     model = record.payload.get("model_version")
     embedding = record.payload.get("embedding")
     if not isinstance(model, str) or not model.strip() or not isinstance(embedding, dict):

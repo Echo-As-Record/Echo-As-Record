@@ -50,6 +50,7 @@ from ear_contracts.registry import (
     Registry,
     UnknownDataTypeError,
 )
+from ear_contracts.sequential import NewSequentialRecord, SequentialRecord
 
 __all__ = [
     "DEFAULT_REGISTRY",
@@ -70,6 +71,7 @@ __all__ = [
     "LLMUsage",
     "ModuleName",
     "NewRawRecord",
+    "NewSequentialRecord",
     "Operation",
     "RawRecord",
     "Record",
@@ -78,6 +80,7 @@ __all__ = [
     "Registry",
     "RootFeedbackId",
     "SemanticRecord",
+    "SequentialRecord",
     "Source",
     "SystemRecord",
     "TracedCause",

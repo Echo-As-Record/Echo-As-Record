@@ -61,12 +61,12 @@ def test_all_operation_codec_roundtrips_without_numeric_coercion() -> None:
         Supersede,
         Update,
     )
-    from ear_storage_client.testing import make_raw
+    from ear_storage_client.testing import make_sequential
 
     id = new_id()
     ref = VersionRef(data_type="activity", id=id, version=1)
     ops = [
-        AppendRaw(make_raw("voiceprint", {"n": 1.0}, start="2026-10-30T00:00:00Z")),
+        AppendRaw(make_sequential("voiceprint", {"n": 1.0}, start="2026-10-30T00:00:00Z")),
         Create("activity", id, {"n": 1, "float": 1.0, "bool": True}),
         Update("activity", id, 1, {"x": None}),
         Supersede("activity", id, 2),

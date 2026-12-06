@@ -55,6 +55,7 @@ def _wav(sample: int) -> bytes:
 def _upload(intake: RecordingIntake, sample: int, *, start: str = _START):
     return intake.accept(
         io.BytesIO(_wav(sample)),
+        collection_channel_id="synthetic:worker",
         source="test",
         source_id=None,
         started_at=start,
@@ -142,6 +143,7 @@ def test_cli_audio_outputs_and_no_replay_after_write(
     command(["--arm-new-uploads", str(intake.root)], "armed")
     context = intake.accept(
         io.BytesIO(gzip.compress(b'{"fixture":"not audio"}\n')),
+        collection_channel_id="synthetic:worker",
         source="test",
         source_id=None,
         started_at=_START,

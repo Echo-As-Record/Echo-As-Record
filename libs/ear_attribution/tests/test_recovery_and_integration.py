@@ -36,7 +36,7 @@ from ear_storage_client import (
 )
 from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.remote_errors import CommitUnknown
-from ear_storage_client.testing import make_raw, ts
+from ear_storage_client.testing import make_sequential, ts
 from ear_storage_client.wire import decode_request, encode_result
 
 from .support import CONFIG, append, attr, feedback, present, request, setup, voice
@@ -51,12 +51,12 @@ def test_actual_adapter_conversion_to_extraction_read_and_legacy_compatibility()
         embeddings={
             r: Embedding.model_validate(embedding_json(r)) for r in ("run-1-res-1", "run-1-res-3")
         },
-        config=AdapterConfig(),
+        config=AdapterConfig(collection_channel_id="synthetic-evidence"),
     )
     storage.client("adapter").write([AppendRaw(r) for r in raw], Context.system()).check()
     [point] = [r for r in raw if r.data_type == "gps_point"]
     # Offline synthetic map result, written by the actual adapter identity.
-    geocode = make_raw(
+    geocode = make_sequential(
         "gps_geocode",
         {
             "gps_point_id": point.id,
@@ -81,10 +81,9 @@ def test_actual_adapter_conversion_to_extraction_read_and_legacy_compatibility()
         },
         start=point.event_start,
         end=point.event_end,
-        device=point.source.device,
-        channel=point.source.channel,
-        user=point.source.user,
-        adapter_version="offline-fixture/1.0",
+        collection_channel_id=point.collection_channel_id,
+        preprocessor_id="offline-fixture",
+        preprocessor_version="1.0",
         dedup_key=f"{point.id}:geocode:offline",
     )
     storage.client("adapter").write([AppendRaw(geocode)], Context.system()).check()

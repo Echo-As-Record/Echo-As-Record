@@ -20,6 +20,7 @@ class PluginTypeInput(BaseModel):
     requires_dependencies: StrictBool = False
     supports_reevaluation: StrictBool = False
     reevaluation_result: StrictBool = False
+    is_sequential_record: StrictBool = False
     unique_fields: tuple[Name, ...] = ()
     exclusive_members: tuple[Name, ...] = ()
     time_from: Name | None = None
@@ -32,6 +33,7 @@ class PluginTypeInput(BaseModel):
             unique_fields=self.unique_fields,
             exclusive_members=self.exclusive_members,
             time_from=self.time_from,
+            is_sequential_record=self.is_sequential_record,
             requires_dependencies=self.requires_dependencies,
             supports_reevaluation=self.supports_reevaluation,
             reevaluation_result=self.reevaluation_result
@@ -97,8 +99,9 @@ class ManagementInput(BaseModel):
 
         # Preserve old feedback fingerprints when the additive capability is absent/false.
         for item in data["types"]:
-            if not item["reevaluation_result"]:
-                item.pop("reevaluation_result")
+            for key in ("reevaluation_result", "is_sequential_record"):
+                if not item[key]:
+                    item.pop(key)
         return data
 
     @model_validator(mode="after")

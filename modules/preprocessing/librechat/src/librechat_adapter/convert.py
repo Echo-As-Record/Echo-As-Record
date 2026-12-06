@@ -4,7 +4,7 @@
 
 - 一条逻辑对象（会话、消息、消息的某个附件）有基础键 `base_key`；它的内容指纹 `fingerprint`
   是不含易变字段（来源 updatedAt）的规范 JSON 的 SHA-256。
-- 第 n 次修订的去重键是 `<device>:<base_key>:r<n>`，id 由 (事件时间, 类型, 版本, 去重键) 确定。
+- 第 n 次修订的本地去重键是 `<base_key>:r<n>`，ID 同时纳入采集渠道、处理器及版本。
   事件时间对一个对象的所有修订相同（消息/附件取消息创建时间，会话取创建时间）。
 - 写入前沿 r1、r2、… 探测 ① 里已有的修订，取最后一个；指纹相同就跳过，不同则写 r(n+1)。
   因此：重放不新增；编辑产生新修订；内容改回旧值（A→B→A）也是新修订；仅 updatedAt 变化
@@ -20,15 +20,16 @@ from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Any
 
-from ear_collect_librechat.config import CHANNEL, LibreChatConfig
+from ear_collect_librechat.config import LibreChatConfig
 from ear_collect_librechat.wire import (
     AttachmentFrame,
     ConversationFrame,
     MessageFrame,
     clean_text,
 )
-from ear_contracts import FileRef, NewRawRecord, Source
+from ear_contracts import FileRef
 from ear_contracts.native_audio import deterministic_id
+from ear_contracts.sequential import NewSequentialRecord
 
 from librechat_adapter.registry import CHAT_ATTACHMENT, CHAT_MESSAGE, CHAT_SESSION
 from librechat_adapter.volume import PrivateVolume
@@ -143,28 +144,51 @@ class Draft:
         return (self.data_type, self.base_key)
 
 
-def dedup_key(draft: Draft, revision: int, config: LibreChatConfig) -> str:
-    return f"{config.device}:{draft.base_key}:r{revision}"
+PREPROCESSOR_ID = "librechat-chat"
+PREPROCESSOR_VERSION = "0.1.0"
+
+
+def dedup_key(draft: Draft, revision: int) -> str:
+    return f"{draft.base_key}:r{revision}"
 
 
 def record_id(draft: Draft, revision: int, config: LibreChatConfig) -> str:
     return deterministic_id(
         draft.event_time,
         draft.data_type,
-        config.adapter_version,
-        dedup_key(draft, revision, config),
+        canonical([config.collection_channel_id, PREPROCESSOR_ID, PREPROCESSOR_VERSION]),
+        dedup_key(draft, revision),
     )
 
 
-def build_record(draft: Draft, revision: int, config: LibreChatConfig) -> NewRawRecord:
-    return NewRawRecord(
+def _display_text(draft: Draft) -> str:
+    payload = draft.payload
+    # Only user-visible fields; never serialize reasoning, tool calls, or private file refs.
+    if draft.data_type == CHAT_SESSION:
+        label = "会话"
+        value = payload.get("title")
+    elif draft.data_type == CHAT_ATTACHMENT:
+        label = "附件" if payload.get("available") else "附件（不可用）"
+        value = payload.get("filename")
+    elif draft.data_type == CHAT_MESSAGE:
+        label = "用户" if payload["role"] == "user" else "助手"
+        value = payload.get("text")
+    else:
+        raise ValueError("unknown chat record type")
+    return f"【{label}】{value}" if isinstance(value, str) and value.strip() else f"【{label}】"
+
+
+def build_record(draft: Draft, revision: int, config: LibreChatConfig) -> NewSequentialRecord:
+    return NewSequentialRecord(
         id=record_id(draft, revision, config),
         data_type=draft.data_type,
         event_start=draft.event_time,
         event_end=draft.event_time,
-        source=Source(device=config.device, channel=CHANNEL, user=config.user),
-        adapter_version=config.adapter_version,
-        dedup_key=dedup_key(draft, revision, config),
+        collection_channel_id=config.collection_channel_id,
+        preprocessor_id=PREPROCESSOR_ID,
+        preprocessor_version=PREPROCESSOR_VERSION,
+        dedup_key=dedup_key(draft, revision),
+        display_text=_display_text(draft),
         payload={**draft.payload, "revision": revision, "content_sha256": draft.fingerprint},
     )
 

@@ -23,7 +23,7 @@ from ear_storage_client import (
 )
 from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.remote_errors import CommitUnknown
-from ear_storage_client.testing import make_raw
+from ear_storage_client.testing import make_raw, make_sequential
 
 from .test_attribution_runtime import CONFIG, worker
 from .test_attribution_runtime import attribution_runtime as attribution_runtime
@@ -32,7 +32,9 @@ pytestmark = [pytest.mark.postgres, pytest.mark.nats]
 
 
 def gps(rt):
-    raw = make_raw("gps_point", {"latitude": 0, "longitude": 0}, start="2026-11-05T09:00:00Z")
+    raw = make_sequential(
+        "gps_point", {"latitude": 0, "longitude": 0}, start="2026-11-05T09:00:00Z"
+    )
     return rt.clients["adapter"].write([AppendRaw(raw)], Context.system()).check().events[0]
 
 

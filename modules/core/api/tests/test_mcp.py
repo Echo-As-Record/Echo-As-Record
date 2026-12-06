@@ -8,7 +8,7 @@ from ear_api.app import create_app
 from ear_api.attribution_results import INTEGRATION, RESULT_TYPE
 from ear_contracts import DEFAULT_REGISTRY, DataTypeSpec, new_id
 from ear_storage_client import AppendRaw, Context, Create, MemoryStorage
-from ear_storage_client.testing import make_raw
+from ear_storage_client.testing import make_sequential
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import TextContent
@@ -32,9 +32,9 @@ def test_stdio_workflow(gateway):
     voice, audio, old, new = (new_id() for _ in range(4))
     source.write(
         [
-            AppendRaw(make_raw("voiceprint", id=voice, start=START)),
+            AppendRaw(make_sequential("voiceprint", id=voice, start=START)),
             AppendRaw(
-                make_raw(
+                make_sequential(
                     "audio_ref",
                     {"file_ref": {"path": "synthetic.m4a"}},
                     id=audio,
@@ -44,7 +44,7 @@ def test_stdio_workflow(gateway):
             ),
             *[
                 AppendRaw(
-                    make_raw(
+                    make_sequential(
                         "transcript_segment",
                         {
                             "text": "合成句子",

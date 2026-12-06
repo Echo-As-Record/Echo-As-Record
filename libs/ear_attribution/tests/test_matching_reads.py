@@ -7,7 +7,8 @@ from unittest.mock import Mock
 import pytest
 from ear_attribution.matching import MatchConfig, distance_m, match
 from ear_attribution.payloads import DomainError
-from ear_contracts import RawRecord, SemanticRecord, new_id
+from ear_contracts import SemanticRecord, new_id
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import Context, Create, Page, PermissionDenied, Reader
 
 from .support import CONFIG, append, present, setup, voice
@@ -31,7 +32,7 @@ def test_batch_reads_cross_candidate_and_query_page_boundaries(grouped):
     ).check()
     with client.snapshot() as snap:
         subject = snap.get(subject_id)
-        assert isinstance(subject, RawRecord)
+        assert isinstance(subject, SequentialRecord)
         reader = Mock(spec=Reader, wraps=snap)
         result = match(reader, subject, config, new_id())
         assert (result.diagnostic is not None) == grouped
@@ -46,7 +47,7 @@ def test_batch_reads_cross_candidate_and_query_page_boundaries(grouped):
         reader.get.assert_not_called()
         # The explicit owner must still win against every equally good candidate.
         explicit = snap.get(known[-1])
-        assert isinstance(explicit, RawRecord)
+        assert isinstance(explicit, SequentialRecord)
         direct = match(snap, explicit, config, new_id())
         assert direct.target_id == owners[-1]
         assert direct.diagnostic is None
@@ -81,7 +82,7 @@ def test_bulk_read_does_not_treat_bad_references_as_no_match(second, code):
     )
     with client.snapshot() as snap:
         subject = present(snap.get(subject_id))
-        assert isinstance(subject, RawRecord)
+        assert isinstance(subject, SequentialRecord)
         reader = Mock(spec=Reader, wraps=snap)
         reader.query.return_value = Page(candidates, None)
         with pytest.raises(DomainError, match=f"^{code}$"):
@@ -98,7 +99,7 @@ def test_earlier_missing_reference_is_reported_before_later_error(later_error):
     client.write([Create("person", owner, {"references": [existing]})], Context.system()).check()
     entity = client.get(owner)
     subject = client.get(existing)
-    assert isinstance(entity, SemanticRecord) and isinstance(subject, RawRecord)
+    assert isinstance(entity, SemanticRecord) and isinstance(subject, SequentialRecord)
     bad_first = entity.model_copy(update={"payload": {"references": [lost]}})
     bad_later = entity.model_copy(update={"id": new_id(), "payload": {"references": False}})
     other = entity.model_copy(update={"id": new_id()})
@@ -126,7 +127,7 @@ def test_permission_fallback_respects_batch_order_and_does_not_mask_snapshot_los
     ).check()
     with client.snapshot() as snap:
         subject = snap.get(query)
-        assert isinstance(subject, RawRecord)
+        assert isinstance(subject, SequentialRecord)
         reader = Mock(spec=Reader, wraps=snap)
         if fallback is None:
             reader.get_many.side_effect = SnapshotUnavailable("expired synthetic snapshot")
@@ -155,7 +156,7 @@ def test_production_aggregation_combines_references_for_one_person(aggregation, 
     ).check()
     with client.snapshot() as snap:
         subject = snap.get(query)
-        assert isinstance(subject, RawRecord)
+        assert isinstance(subject, SequentialRecord)
         result = match(snap, subject, config, new_id())
     assert result.target_id == (first if aggregation == "max" else second)
     diagnostic = present(result.diagnostic)
@@ -190,7 +191,7 @@ def test_gps_threshold_tie_and_explicit_reference_are_exact(voice_options):
     with client.snapshot() as snap:
         subject = snap.get(subject_id)
         explicit = snap.get(refs[1])
-        assert isinstance(subject, RawRecord) and isinstance(explicit, RawRecord)
+        assert isinstance(subject, SequentialRecord) and isinstance(explicit, SequentialRecord)
         tied = match(snap, subject, config, unknown)
         out_of_range = match(snap, subject, below, unknown)
         direct = match(snap, explicit, config, unknown)
@@ -210,7 +211,7 @@ def test_gps_candidate_policy_preserves_reference_error_order(missing_reference)
     client.write([Create("place", place, {"references": [ref]})], Context.system()).check()
     with client.snapshot() as snap:
         owner, subject = snap.get(place), snap.get(subject_id)
-        assert isinstance(owner, SemanticRecord) and isinstance(subject, RawRecord)
+        assert isinstance(owner, SemanticRecord) and isinstance(subject, SequentialRecord)
         first = owner.model_copy(
             update={"payload": {"references": [new_id() if missing_reference else ref]}}
         )

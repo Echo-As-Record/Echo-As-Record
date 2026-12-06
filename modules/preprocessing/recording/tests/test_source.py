@@ -215,7 +215,9 @@ def test_missing_list_404_explicit_evidence_import_and_new_runner(tmp_path):
                 source=source,
                 storage=storage.client("adapter"),
                 locator=InboxAudioLocator(tmp_path),
-                config=AdapterConfig(data_root=tmp_path),
+                config=AdapterConfig(
+                    data_root=tmp_path, collection_channel_id="legacy-ear:synthetic"
+                ),
             )
 
         assert isinstance(fresh().run_once(capture_ids=["cap-1"]).outcomes[0], Ingested)

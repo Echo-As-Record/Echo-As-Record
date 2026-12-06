@@ -7,7 +7,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from ear_contracts import RawRecord, SemanticRecord
+from ear_contracts import SemanticRecord
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import Reader
 
 from ear_habit.recognition_baseline import _at_time
@@ -44,12 +45,12 @@ def address_hints(
         raise ValueError("invalid alias mapping")
     context = recognition_context(reader, target_id, lookback=max_gap, as_of=as_of)
     target = reader.get(target_id)
-    if not isinstance(target, RawRecord) or not context.target_local_speaker_id:
+    if not isinstance(target, SequentialRecord) or not context.target_local_speaker_id:
         return ()
     previous = []
     for segment in context.preceding:
         source = reader.get(segment.segment_id)
-        if isinstance(source, RawRecord):
+        if isinstance(source, SequentialRecord):
             previous.append((source.event_end, source.id, source, segment))
     if not previous:
         return ()

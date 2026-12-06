@@ -24,6 +24,7 @@ from ear_contracts import (
     SystemRecord,
     VersionRef,
 )
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import (
     AppendRaw,
     AssertTypeRevision,
@@ -39,9 +40,11 @@ from ear_storage_client import (
 )
 from ear_storage_client.engine import State, Transaction, canonical_json
 from ear_storage_client.queries import DependencySet
+from ear_storage_client.raw_envelope import RawItem, SequentialKey, decode_stored_json, raw_key
 from psycopg import sql
 
 from ear_storage.schema import ProjectionLimit, SchemaMismatch, has_type_revisions, table
+from ear_storage.sequential_identity import existing_sequential
 
 
 @dataclass(frozen=True)
@@ -259,6 +262,7 @@ class Projection:
                 when,
             )
         raw_keys = set()
+        sequential_keys: set[SequentialKey] = set()
         processed_keys = set()
         published_ids = set()
         request_ids = set()
@@ -305,7 +309,11 @@ class Projection:
                     ids.add(value)
             if isinstance(op, AppendRaw):
                 ids.add(op.record.id)
-                raw_keys.add((op.record.data_type, op.record.adapter_version, op.record.dedup_key))
+                raw_identity = raw_key(op.record)
+                if len(raw_identity) == 5:
+                    sequential_keys.add(raw_identity)
+                else:
+                    raw_keys.add(raw_identity)
             if isinstance(op, RegisterDependencies):
                 refs.update((item.id, item.version) for item in op.inputs())
             if isinstance(op, Create | Update | PutSystemRecord):
@@ -322,6 +330,8 @@ class Projection:
                 published_ids.add(op.event_id)
         if len(refs) > self.limits.max_graph_edges:
             raise ProjectionLimit("batch referenced-version limit exceeded")
+        for key, record_id in existing_sequential(self.conn, sequential_keys).items():
+            s.raw_keys[key] = record_id
         if raw_keys:
             keys = sorted(raw_keys)
             for dtype, adapter, dedup, id in self.conn.execute(
@@ -394,9 +404,9 @@ class Projection:
                     query.format(table(module, table_name(kind))), (wanted,), cap=len(wanted)
                 ):
                     if kind == "raw_record":
-                        raw = RawRecord.model_validate_json(text)
+                        raw = decode_stored_json(text)
                         s.raw[raw.id] = raw
-                        s.raw_keys[(raw.data_type, raw.adapter_version, raw.dedup_key)] = raw.id
+                        s.raw_keys[raw_key(raw)] = raw.id
                     else:
                         system = SystemRecord.model_validate_json(text)
                         s.system[system.id] = system
@@ -431,7 +441,7 @@ def persist(conn: psycopg.Connection, before: State, txn: Transaction, seq: int)
                 )
                 if updated.rowcount != 1:
                     raise SchemaMismatch("missing collection revision")
-    records: list[RawRecord | SemanticRecord | SystemRecord] = list(
+    records: list[RawItem | SemanticRecord | SystemRecord] = list(
         r for id, r in s.raw.items() if id not in before.raw
     )
     records.extend(
@@ -444,21 +454,33 @@ def persist(conn: psycopg.Connection, before: State, txn: Transaction, seq: int)
     for record in records:
         spec = txn.registry.get(record.data_type)
         revision = record.revision if isinstance(record, SystemRecord) else record.version
-        conn.execute(
-            "INSERT INTO storage.identity "
-            "(id,module,data_type,kind,current_seq,dedup_key,adapter_version) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(id) "
-            "DO UPDATE SET current_seq=excluded.current_seq",
-            (
-                record.id,
-                spec.writer,
-                record.data_type,
-                spec.kind,
-                revision,
-                getattr(record, "dedup_key", None),
-                getattr(record, "adapter_version", None),
-            ),
-        )
+        identity = (record.id, spec.writer, record.data_type, spec.kind, revision)
+        if isinstance(record, SequentialRecord):
+            # Append-only: the engine validated both the object ID and provenance key.
+            conn.execute(
+                "INSERT INTO storage.identity (id,module,data_type,kind,current_seq,"
+                "collection_channel_id,preprocessor_id,preprocessor_version,dedup_key) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                (
+                    *identity,
+                    record.collection_channel_id,
+                    record.preprocessor_id,
+                    record.preprocessor_version,
+                    record.dedup_key,
+                ),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO storage.identity "
+                "(id,module,data_type,kind,current_seq,dedup_key,adapter_version) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(id) "
+                "DO UPDATE SET current_seq=excluded.current_seq",
+                (
+                    *identity,
+                    getattr(record, "dedup_key", None),
+                    record.adapter_version if isinstance(record, RawRecord) else None,
+                ),
+            )
         conn.execute(
             sql.SQL(
                 "INSERT INTO {} (id,seq,data_type,record_text,payload_text,"

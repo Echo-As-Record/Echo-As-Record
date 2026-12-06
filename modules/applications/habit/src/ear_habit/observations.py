@@ -10,13 +10,14 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 
-from ear_contracts import RawRecord, SemanticRecord
+from ear_contracts import SemanticRecord
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import Query, Reader, TimeRange, iter_query
 
 
 @dataclass(frozen=True, slots=True)
 class Observation:
-    segment: RawRecord
+    segment: SequentialRecord
     attribution: SemanticRecord | None
     person_id: str | None
 
@@ -32,7 +33,7 @@ def observations(reader: Reader, start: datetime, end: datetime) -> list[Observa
         raise ValueError("window must be non-empty")
     segments = []
     for item in iter_query(reader, Query("transcript_segment", time=window)):
-        if not isinstance(item, RawRecord):
+        if not isinstance(item, SequentialRecord):
             raise ValueError("invalid transcript record")
         if start <= item.event_start < end:
             segments.append(item)
@@ -44,7 +45,7 @@ def resolve_segments(reader: Reader, segments: Iterable[object]) -> list[Observa
     result = []
     cache: dict[str, tuple[SemanticRecord | None, str | None]] = {}
     for item in segments:
-        if not isinstance(item, RawRecord):
+        if not isinstance(item, SequentialRecord):
             raise ValueError("invalid transcript record")
         if item.data_type != "transcript_segment":
             raise ValueError("invalid transcript record")

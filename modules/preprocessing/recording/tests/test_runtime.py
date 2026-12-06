@@ -23,10 +23,16 @@ from ear_adapter.testing import AUDIO_BYTES, AUDIO_FILE, AUDIO_SHA, FakeLocator,
 from ear_contracts import DataChanged
 from ear_storage_client import AppendRaw, Context, MemoryStorage, PermissionDenied, Query
 from ear_storage_client.testing import make_raw
+from referencing import Registry, Resource
 
 MakeEvidence = Callable[..., dict[str, Any]]
 REPO = Path(__file__).resolve().parents[4]
-RAW_SCHEMA = json.loads((REPO / "contracts/records/raw-record.schema.json").read_text())
+SCHEMAS = REPO / "contracts/records"
+_RAW = json.loads((SCHEMAS / "raw-record.schema.json").read_text())
+SEQUENTIAL = jsonschema.Draft202012Validator(
+    json.loads((SCHEMAS / "sequential-record.schema.json").read_text()),
+    registry=Registry().with_resource(_RAW["$id"], Resource.from_contents(_RAW)),
+)
 
 
 def _runner(
@@ -49,11 +55,11 @@ def test_ingest_writes_one_atomic_batch(make_evidence: MakeEvidence, config: Ada
     assert sum(outcome.written.values()) == 13
     batches = {e.batch_id for e in storage.events if isinstance(e, DataChanged)}
     assert len(batches) == 1
-    # 每条都通过 contracts 里的 raw-record Schema
+    # 每条都通过 contracts 里的 时序记录 Schema
     reader = storage.client("adapter")
     for data_type in outcome.written:
         for item in reader.query(Query(data_type, limit=1000)).items:
-            jsonschema.validate(item.model_dump(mode="json"), RAW_SCHEMA)
+            SEQUENTIAL.validate(item.model_dump(mode="json"))
 
 
 def test_voiceprint_event_arrives_after_its_local_speaker(
@@ -141,7 +147,9 @@ def test_new_adapter_version_imports_a_new_batch(
 ) -> None:
     storage = MemoryStorage()
     _runner(storage, FakeSource({"cap-1": make_evidence("run-1")}), config).run_once()
-    newer = AdapterConfig(adapter_version="ear-audio/0.2.0")
+    newer = AdapterConfig(
+        collection_channel_id="legacy-ear:synthetic", adapter_version="ear-audio/0.2.0"
+    )
     report = _runner(storage, FakeSource({"cap-1": make_evidence("run-2")}), newer).run_once()
     assert isinstance(report.outcomes[0], Ingested)
     assert _count(storage, "transcript_segment") == 6  # 旧批次保留
@@ -214,13 +222,7 @@ def test_conflict_marks_capture_failed(make_evidence: MakeEvidence, config: Adap
     embeddings = {r: source.read_embedding(r) for r in ("run-1-res-1", "run-1-res-3")}
     records = capture_records(evidence, audio_file=AUDIO_FILE, embeddings=embeddings, config=config)
     transcript = next(r for r in records if r.data_type == "transcript_segment")
-    blocker = make_raw(
-        "transcript_segment",
-        {},
-        start="2026-10-26T00:00:00Z",
-        id=transcript.id,
-        dedup_key="something-else",
-    )
+    blocker = transcript.model_copy(update={"dedup_key": "something-else"})
     storage.client("adapter").write([AppendRaw(blocker)], Context.system()).check()
     outcome = ingest_capture(
         "cap-1",

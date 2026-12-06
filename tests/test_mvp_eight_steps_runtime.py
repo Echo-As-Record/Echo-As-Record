@@ -309,7 +309,7 @@ def test_eight_steps_real_workers_and_http_actions(eight_runtime, lost_reply):
             source=source,
             storage=rt.clients["adapter"],
             locator=FakeLocator(),
-            config=AdapterConfig(),
+            config=AdapterConfig(collection_channel_id="synthetic:legacy"),
         )
         assert isinstance(importer.run_once(capture_ids=["cap-1"]).outcomes[0], Ingested)
         core.append_synthetic_geocode(rt)
@@ -573,7 +573,7 @@ def test_eight_steps_real_workers_and_http_actions(eight_runtime, lost_reply):
             source=source,
             storage=rt.clients["adapter"],
             locator=FakeLocator(),
-            config=AdapterConfig(),
+            config=AdapterConfig(collection_channel_id="synthetic:legacy"),
         )
         assert isinstance(replay.run_once(capture_ids=["cap-1"]).outcomes[0], AlreadyIngested)
         assert (

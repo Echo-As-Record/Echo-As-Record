@@ -121,7 +121,7 @@ def _vector(
             visible += [sql.SQL("NOT r.superseded"), visible_trace_sql(principal.read_types)]
         elif kind in CHAT_TYPES:
             visible += [
-                sql.SQL("r.record_text::json->'source'->>'channel'='librechat'"),
+                sql.SQL("i.preprocessor_id='librechat-chat'"),
                 sql.SQL("r.payload_text::json->>'source_system'='librechat'"),
             ]
         selects.append(

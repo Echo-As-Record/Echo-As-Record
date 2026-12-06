@@ -16,7 +16,7 @@ def runner(storage):
         source=FakeSource({"cap-1": evidence_json()}),
         storage=storage,
         locator=FakeLocator(),
-        config=AdapterConfig(),
+        config=AdapterConfig(collection_channel_id="legacy-ear:synthetic"),
     )
 
 

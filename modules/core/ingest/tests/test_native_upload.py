@@ -87,6 +87,7 @@ def test_native_upload_utc_queue_retry_conflict_and_no_legacy(native_root, monke
     assert Path(receipt["path"]).is_dir()
     assert calls == [
         {
+            "collection_channel_id": f"phone:{DEVICE}",
             "source": "phone",
             "source_id": "phone-v1:"
             + hashlib.sha256(f"{DEVICE}:{data['group_id']}:1:audio".encode()).hexdigest(),

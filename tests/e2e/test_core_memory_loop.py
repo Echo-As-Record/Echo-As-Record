@@ -19,19 +19,19 @@ from ear_attribution.feedback import feedback_result_id
 from ear_contracts import (
     DEFAULT_REGISTRY,
     DataTypeSpec,
-    RawRecord,
     ReevaluationRequested,
     Registry,
     SemanticRecord,
     new_id,
 )
+from ear_contracts.sequential import SequentialRecord
 from ear_dependency import DependencyService
 from ear_dependency.domain import Step
 from ear_extraction.demo import DemoGateway
 from ear_extraction.domain import Call
 from ear_extraction.orchestration import ExtractionService
 from ear_storage_client import AppendRaw, Context, MemoryStorage, Query
-from ear_storage_client.testing import make_raw
+from ear_storage_client.testing import make_raw, make_sequential
 
 
 class SelectedSource(FakeSource):
@@ -152,14 +152,14 @@ def test_import_correction_and_real_owners_finish_in_memory(rebuild_scheduler):
             source=source,
             storage=storage.client("adapter"),
             locator=FakeLocator(),
-            config=AdapterConfig(),
+            config=AdapterConfig(collection_channel_id="legacy-synthetic"),
         )
 
     assert isinstance(importer().run_once(capture_ids=["cap-1"]).outcomes[0], Ingested)
     [point] = storage.client("adapter").query(Query("gps_point")).items
-    assert isinstance(point, RawRecord)
+    assert isinstance(point, SequentialRecord)
     # Offline synthetic map result, written by the actual adapter identity.
-    geocode = make_raw(
+    geocode = make_sequential(
         "gps_geocode",
         {
             "gps_point_id": point.id,
@@ -184,10 +184,10 @@ def test_import_correction_and_real_owners_finish_in_memory(rebuild_scheduler):
         },
         start=point.event_start,
         end=point.event_end,
-        device=point.source.device,
-        channel=point.source.channel,
-        user=point.source.user,
-        adapter_version="offline-fixture/1.0",
+        collection_channel_id=point.collection_channel_id,
+        preprocessor_id="offline-fixture",
+        preprocessor_version="1.0",
+        display_text="Synthetic fixture address",
         dedup_key=f"{point.id}:geocode:offline",
     )
     storage.client("adapter").write([AppendRaw(geocode)], Context.system()).check()

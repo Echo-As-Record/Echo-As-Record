@@ -25,7 +25,8 @@ from ear_adapter.native_channels import CaptureInput
 from ear_adapter.native_pipeline import ASRResult, ingest_native
 from ear_adapter.runtime import Ingested, Runner
 from ear_adapter.testing import FakeLocator, FakeSource, evidence_json
-from ear_contracts import NewRawRecord, RawRecord, new_id
+from ear_contracts import new_id
+from ear_contracts.sequential import NewSequentialRecord, SequentialRecord
 from ear_contracts.source_evidence import SOURCE_EVIDENCE, EvidenceSubmission
 from ear_storage_client import MemoryStorage, Query
 from ear_storage_client.protocol import Reader
@@ -57,23 +58,25 @@ def _receipt(status: int = 200) -> httpx.Response:
     )
 
 
-def _rows(client: Reader, *types: str) -> list[RawRecord]:
-    return [cast(RawRecord, item) for kind in types for item in client.query(Query(kind)).items]
+def _rows(client: Reader, *types: str) -> list[SequentialRecord]:
+    return [
+        cast(SequentialRecord, item) for kind in types for item in client.query(Query(kind)).items
+    ]
 
 
-def _dump(path: Path, rows: Iterable[RawRecord | NewRawRecord]) -> Path:
+def _dump(path: Path, rows: Iterable[SequentialRecord | NewSequentialRecord]) -> Path:
     path.write_text("".join(row.model_dump_json() + "\n" for row in rows), encoding="utf-8")
     return path
 
 
 @pytest.fixture
-def legacy() -> list[RawRecord]:
+def legacy() -> list[SequentialRecord]:
     store = MemoryStorage().client("adapter")
     runner = Runner(
         source=FakeSource({"cap-1": evidence_json()}),
         storage=store,
         locator=FakeLocator(),
-        config=AdapterConfig(),
+        config=AdapterConfig(collection_channel_id="legacy-test"),
     )
     [outcome] = runner.run_once(capture_ids=["cap-1"]).outcomes
     assert isinstance(outcome, Ingested)
@@ -81,7 +84,7 @@ def legacy() -> list[RawRecord]:
 
 
 @pytest.fixture
-def native(tmp_path: Path) -> list[RawRecord]:
+def native(tmp_path: Path) -> list[SequentialRecord]:
     store = MemoryStorage().client("adapter")
     payload = b"synthetic input for the recognition provider stub"
     (tmp_path / "sample.wav").write_bytes(payload)
@@ -113,14 +116,18 @@ def native(tmp_path: Path) -> list[RawRecord]:
     provider.speakers.return_value = (SpeakerResult("resolution", "scope", "A", ("segment",)),)
     provider.ambient.return_value = ()
     outcome = ingest_native(
-        capture, root=tmp_path, provider=provider, storage=store, config=AdapterConfig()
+        capture,
+        root=tmp_path,
+        provider=provider,
+        storage=store,
+        config=AdapterConfig(collection_channel_id="native-test"),
     )
     assert isinstance(outcome, Ingested)
     return _rows(store, "transcript_segment", "audio_ref")
 
 
 @pytest.fixture
-def chat(tmp_path: Path) -> list[RawRecord]:
+def chat(tmp_path: Path) -> list[SequentialRecord]:
     root = tmp_path / "volume"
     root.mkdir(mode=0o700)
     _, store = memory_storage()
@@ -176,7 +183,10 @@ def _config(root: Path, channel: Channel = "legacy_ear") -> ChannelConfig:
 
 
 def test_file_adapters_use_real_normalizers_and_distinct_identities(
-    tmp_path: Path, legacy: list[RawRecord], native: list[RawRecord], chat: list[RawRecord]
+    tmp_path: Path,
+    legacy: list[SequentialRecord],
+    native: list[SequentialRecord],
+    chat: list[SequentialRecord],
 ) -> None:
     posted: dict[str, list[EvidenceSubmission]] = {}
 
@@ -227,10 +237,10 @@ def test_file_adapters_use_real_normalizers_and_distinct_identities(
 
 
 def test_newraw_round_trip_and_same_revision_conflict(
-    tmp_path: Path, legacy: list[RawRecord]
+    tmp_path: Path, legacy: list[SequentialRecord]
 ) -> None:
     row = legacy[0]
-    new = NewRawRecord.model_validate(row.model_dump(exclude={"version", "ingested_at"}))
+    new = NewSequentialRecord.model_validate(row.model_dump(exclude={"version", "ingested_at"}))
     a, b = legacy_ear(row), legacy_ear(new)
     assert a and a == b
     cfg = _config(tmp_path / "state")
@@ -245,8 +255,8 @@ def test_newraw_round_trip_and_same_revision_conflict(
 
 def test_partial_progress_retries_same_wire_and_does_not_block_other_lanes(
     tmp_path: Path,
-    legacy: list[RawRecord],
-    native: list[RawRecord],
+    legacy: list[SequentialRecord],
+    native: list[SequentialRecord],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("tools.channel_evidence.runner.time.sleep", lambda _: None)
@@ -283,7 +293,7 @@ def test_partial_progress_retries_same_wire_and_does_not_block_other_lanes(
 
 @pytest.mark.parametrize("status", [307, 401, 403, 409, 422])
 def test_permanent_failure_does_not_retry_or_checkpoint(
-    status: int, tmp_path: Path, legacy: list[RawRecord]
+    status: int, tmp_path: Path, legacy: list[SequentialRecord]
 ) -> None:
     cfg = replace(_config(tmp_path / "state"), attempts=3)
     sink = Mock(return_value=httpx.Response(status, headers={"Location": "https://bad.example"}))
@@ -319,7 +329,9 @@ def test_config_and_checkpoint_are_bound_to_one_lane(tmp_path: Path) -> None:
         run_records(_config(state, "librechat"), [])
 
 
-def test_wrong_lane_and_bad_file_do_not_submit(tmp_path: Path, legacy: list[RawRecord]) -> None:
+def test_wrong_lane_and_bad_file_do_not_submit(
+    tmp_path: Path, legacy: list[SequentialRecord]
+) -> None:
     cfg = _config(tmp_path / "state", "uploaded_recording")
     sink = Mock()
     with pytest.raises(ChannelError, match="not a native recognition output"):
@@ -347,7 +359,7 @@ def test_cli_is_explicit_and_manifest_does_not_echo_credentials(tmp_path: Path) 
 
 
 def test_unrecognized_success_does_not_mark_progress(
-    tmp_path: Path, legacy: list[RawRecord]
+    tmp_path: Path, legacy: list[SequentialRecord]
 ) -> None:
     cfg = _config(tmp_path / "state")
     sink = Mock(return_value=httpx.Response(200, json={"status": "ok"}))
@@ -358,7 +370,7 @@ def test_unrecognized_success_does_not_mark_progress(
 
 
 def test_cli_posts_to_loopback_with_only_the_selected_bearer(
-    tmp_path: Path, native: list[RawRecord]
+    tmp_path: Path, native: list[SequentialRecord]
 ) -> None:
     received: list[tuple[str, str, bytes]] = []
 

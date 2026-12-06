@@ -525,7 +525,8 @@ REAL_STORAGE_CHECK = r"""
 import asyncio, json, time
 from datetime import UTC, datetime
 from pathlib import Path
-from ear_contracts import NewRawRecord, new_id
+from ear_contracts import new_id
+from ear_contracts.sequential import NewSequentialRecord
 from ear_storage.relay import RelayConfig, RelayStore, run_relay
 from ear_storage_client import AppendRaw, Context, Query
 from ear_storage_client.remote import RemoteStorageClient
@@ -538,9 +539,10 @@ try:
     assert all(state['owners'][m]['can_receive'] for m in ('attribution', 'extraction'))
     assert clients['extraction'].count(Query('extraction_run')) == 0
     now = datetime.now(UTC)
-    raw = NewRawRecord(id=new_id(), data_type='gps_point', event_start=now, event_end=now,
-                       source={'device': 'synthetic-image', 'channel': 'gps', 'user': 'default'},
-                       adapter_version='image-smoke', dedup_key='image-smoke',
+    raw = NewSequentialRecord(id=new_id(), data_type='gps_point', event_start=now, event_end=now,
+                       collection_channel_id='synthetic-image', preprocessor_id='gps',
+                       preprocessor_version='image-smoke', display_text='Synthetic GPS point',
+                       dedup_key='image-smoke',
                        payload={'latitude': 0.0, 'longitude': 0.0})
     event = clients['adapter'].write([AppendRaw(raw)], Context.system()).check().events[0]
     cfg = RelayConfig(servers=('nats://nats:4222',), token='synthetic-only',

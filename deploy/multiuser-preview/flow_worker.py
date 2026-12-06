@@ -409,6 +409,7 @@ def enqueue(cfg: Settings, intake: Any, sample: int) -> dict[str, Any]:
         raw = synthetic_wav(sample)
         receipt = intake.accept(
             io.BytesIO(raw),
+            collection_channel_id="demo:stock-recording",
             source=SOURCE,
             source_id=f"clip-{sample}",
             started_at=_utc(start),

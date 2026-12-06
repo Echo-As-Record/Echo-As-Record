@@ -8,17 +8,18 @@ from pathlib import Path
 from typing import BinaryIO
 from urllib.parse import urlsplit
 
-from ear_contracts import NewRawRecord, Source
 from ear_contracts.location_upload import MAX_BYTES, LocationUpload
 from ear_contracts.native_audio import deterministic_id
+from ear_contracts.sequential import NewSequentialRecord
 from ear_materials import Delivery, Inbox, InvalidPayload, MaterialUnavailable
 from ear_storage_client import AppendRaw, Context, InvalidRequest, Query, StorageClient
 from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.wire import load_json
 
 GPS = "gps_points"
-_CHANNEL = "material_gps"
-_VERSION = "material-gps/1"
+_PROCESSOR = "material-gps"
+_PROCESSOR_VERSION = "1"
+_VERSION = f"{_PROCESSOR}/{_PROCESSOR_VERSION}"
 
 
 def publish_gps(storage: StorageClient, job: Delivery, stream: BinaryIO) -> None:
@@ -40,20 +41,23 @@ def publish_gps(storage: StorageClient, job: Delivery, stream: BinaryIO) -> None
 
     # Source identity is server-derived; overlapping/reordered batches from one device
     # cannot duplicate a point, and equal measurements from different sources stay separate.
-    source = Source(device=job.source, channel=_CHANNEL, user="default")
     ops = []
     for point in sorted(upload.points, key=lambda p: p.key):
         key = hashlib.sha256(f"{job.source}\n{point.key}".encode()).hexdigest()
         ops.append(
             AppendRaw(
-                NewRawRecord(
+                NewSequentialRecord(
                     id=deterministic_id(point.at, "gps_point", _VERSION, key),
-                    source=source,
+                    collection_channel_id=job.source,
                     data_type="gps_point",
                     event_start=point.at,
                     event_end=point.at,
-                    adapter_version=_VERSION,
-                    dedup_key=key,
+                    preprocessor_id=_PROCESSOR,
+                    preprocessor_version=_PROCESSOR_VERSION,
+                    dedup_key=point.key,
+                    display_text=(
+                        f"定位：纬度 {point.latitude or 0.0}°，经度 {point.longitude or 0.0}°。"
+                    ),
                     payload={
                         **point.projection(),
                         "latitude": point.latitude or 0.0,

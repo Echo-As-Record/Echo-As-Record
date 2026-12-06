@@ -28,7 +28,7 @@ LibreChat 源实例（显式配置）
 
 登记类型（`raw_record`，writer=`adapter`）：`chat_session`、`chat_message`、`chat_attachment`。不进入默认登记表；在迁移且已初始化的个人库上显式运行 `ear-storage bootstrap-chat-source`，只登记这三类，不改现有定义。`librechat-adapter registry` 可核对定义。按用途显式批准专用 adapter 身份及可选 API 证据绑定的读取权限；不自动授予任何身份，包括 extraction、Gateway 和 dependency。提取接入另行审查。严格调度模式的覆盖条件仍独立核对，启用本渠道不自动扩权。
 
-时间：消息与附件 `event_start == event_end`，取**消息创建时间**（附件随消息；库内未关联文件取自身存储时间并标为 `unlinked`）；会话取会话创建时间（点事件）。全部 UTC `Z`。`source = {device: <实例名，默认 librechat>, channel: "librechat", user: "default"}`，`adapter_version = "librechat-chat/0.1.0"`。
+时间：消息与附件 `event_start == event_end`，取**消息创建时间**（附件随消息；库内未关联文件取自身存储时间并标为 `unlinked`）；会话取会话创建时间。预处理器 `librechat-chat` / `0.1.0` 用可信配置的渠道实例 ID 写入，并生成默认纯文本；附件只展示名称和可用性，消息不展示内部推理或工具参数。
 
 | 类型 | payload |
 |---|---|
@@ -38,7 +38,7 @@ LibreChat 源实例（显式配置）
 
 三类都带：`revision`（从 1 起）、`content_sha256`（内容指纹）、`source_updated_at`、`source_system="librechat"`。`file_ref.path` 相对 **Ear 私有文件卷根**，仅经授权的归档维护进程可解析；路径内容寻址，不含任何来源路径、用户名或 URL。附件的 `payload` 永不含 LibreChat 的 `filepath`。
 
-**修订（编辑/重放）**：同一对象（会话、消息、消息的某个附件）的第 n 次修订去重键为 `<device>:<类型>:<ids>:r<n>`，id 由 (事件时间, 类型, 版本, 去重键) 确定。写入前沿 r1、r2… 向 存储 探测已有修订并比较 `content_sha256`：相同不写；不同写 r(n+1)。因此重放不新增、编辑追加新修订（旧修订保留）、A→B→A 是第三次修订、仅 `updatedAt` 变化（点赞等）不新增、本地状态丢失后全量重导同样幂等。**读取方对同一 (conversation_id, message_id) 取 `revision` 最大的一条**；附件用 (message_id, file_id)，会话用 conversation_id。覆盖同名代码产物（LibreChat 复用 file_id）会产生附件新修订并保留旧字节。
+**修订（编辑/重放）**：第 n 次修订使用来源内去重键 `<类型>:<ids>:r<n>`。确定性 ID 同时纳入事件时间、类型、渠道实例、预处理器及版本。写入前探测本实例的已有修订并比较 `content_sha256`；相同不写，不同写 r(n+1)，A→B→A 是第三次修订，仅 `updatedAt` 变化不新增。读取方在同一渠道和处理器版本内对消息 (conversation_id, message_id)、附件 (message_id, file_id)、会话 conversation_id 分别取最新 revision。不同渠道同名对象不得合并。
 
 **批次顺序**：会话 → 附件 → 消息；附件总先于引用它的消息提交。
 
@@ -65,7 +65,7 @@ LibreChat 源实例（显式配置）
 | `EAR_LIBRECHAT_FILE_ROOT` | Ear 私有文件卷根（绝对路径，真实目录，不对其他用户可写）；`once`/`run` 必填 |
 | `EAR_LIBRECHAT_STORAGE_URL`、`…_STORAGE_TOKEN(_FILE)` | 存储 根地址与 adapter 身份令牌 |
 | `EAR_LIBRECHAT_EXPORT_ARGV` | 受信任的导出命令（JSON 数组）；命令收到请求 JSON，返回 NDJSON |
-| `EAR_LIBRECHAT_DEVICE` | `source.device`，默认 `librechat` |
+| `EAR_LIBRECHAT_COLLECTION_CHANNEL_ID` | 账号下唯一且稳定的采集渠道 ID；远程写入必填，不能从输入帧指定。同时用于该来源的私有归档状态命名空间。 |
 | `EAR_LIBRECHAT_FULL_EVERY_HOURS` | 周期性全量重同步，默认 168，0 关闭 |
 | `EAR_LIBRECHAT_FILE_MODE` | 卷内文件权限（八进制，默认 640；目录自动加 x） |
 | `EAR_LIBRECHAT_ACCEPT_VERSIONS`、`…_EXPORT_TIMEOUT` | 额外放行版本、导出超时秒数 |
@@ -78,11 +78,11 @@ uv run librechat-adapter run --interval 300                      # 常驻；SIGT
 
 退出码：0 完整成功；1 暂时失败（导出命令/存储 不可用、流不完整、有可重试的不可用附件）或有被拒绝的条目；2 配置、权限、登记、协议或文件卷问题；3 版本/格式不在核对范围。日志只有计数和状态，不含正文、文件名或路径。
 
-默认直写的水位和锁在 `<卷>/librechat/state/<device>.{json,lock}`：导出器给出 `watermark = 开始时间 − 120 s`，只在收到完整结束帧且没有可重试的附件失败后保存（已拒绝的个别格式错误条目仍返回非零；全量重扫可重访）；丢失或损坏退回全量（对 存储 幂等）。暂时性不可用（`read_error`、`changed_during_read`、完整性失败）会写入“不可用”修订但**不推进水位**，下轮重导成功后追加可用的新修订；确定性的原因（`missing_on_disk`、`too_large`、`unsupported_source`…）不阻塞。校验不过的条目计入 `rejected_frames`，不回显内容。
+默认直写的水位和锁在 `<卷>/librechat/state/<collection_channel_id>.{json,lock}`：导出器给出 `watermark = 开始时间 − 120 s`，只在收到完整结束帧且没有可重试的附件失败后保存（已拒绝的个别格式错误条目仍返回非零；全量重扫可重访）；丢失或损坏退回全量（对 存储 幂等）。暂时性不可用（`read_error`、`changed_during_read`、完整性失败）会写入“不可用”修订但**不推进水位**，下轮重导成功后追加可用的新修订；确定性的原因（`missing_on_disk`、`too_large`、`unsupported_source`…）不阻塞。校验不过的条目计入 `rejected_frames`，不回显内容。
 
 ### 5.1 显式持久分派（仅 `once`）
 
-- 为使用 `EAR_LIBRECHAT_EXPORT_ARGV` 的 `once` 设置 `EAR_LIBRECHAT_MATERIAL_ROOT`（也可来自私有 JSON）：共享收件根须**已存在**，为绝对非符号链接路径、当前 UID 持有的 `0700` 目录，位于可信本机文件系统。先停止同一设备的直写实例；保持同一 `FILE_ROOT`、`DEVICE`、来源账号和目标 存储。未设置时，其他设备仍走默认路径。该设置不用于 `run`、`dry-run` 或 `--from-file`；不能用历史文件回放绕过顺序检查。
+- 为使用 `EAR_LIBRECHAT_EXPORT_ARGV` 的 `once` 设置 `EAR_LIBRECHAT_MATERIAL_ROOT`（也可来自私有 JSON）：共享收件根须**已存在**，为绝对非符号链接路径、当前 UID 持有的 `0700` 目录，位于可信本机文件系统。先停止同一设备的直写实例；保持同一 `FILE_ROOT`、`COLLECTION_CHANNEL_ID`、来源账号和目标 存储。未设置时，其他设备仍走默认路径。该设置不用于 `run`、`dry-run` 或 `--from-file`；不能用历史文件回放绕过顺序检查。
 - 显式路由只允许一个受信来源和一个私用逻辑目标（按归档卷与设备派生，保留给 LibreChat）。复用 `ear_materials.Inbox`，无需改全局策略或启动通用分派命令。材料种类为 `librechat_export` v1，媒体类型为 `application/x-ndjson`，ID 是原始字节的 SHA-256。队列收完整 stdout，不改写 JSON 或其换行，也不把规范化业务记录放入队列。
 - 整份导出上限是 **512 MiB（含 NDJSON 和 Base64 开销）**，且限 250,000 行；现有单行和附件限制仍适用。超总字节上限返回 `material_too_large`（退出 2 和 `material_limit_bytes`）；不截断、不切片、不回退直写。源命令成功退出后方可持久收件。校验请求的模式与游标、导出版本、完整的结束帧、无重复业务对象及附件序列和字节完整性；确定失败的条目与暂时性附件失败不会入队，也不推进水位。配置不适合大规模全量历史归档。
 - 每个 `once` 在同一个设备锁内最多处理一份快照。已有 `accepted` 时仅处理该份，成功也先返回，下一次调用才拉取更新的快照。没有待处理项时才取材，`--full` 也不能越过积压。入队后，在按现有方式写入 存储 并持久保存附件、完成水位及快照身份之前，不确认投递。投递确认失败时，已确认的水位仍有效；已保存身份且时间相同的那份只补确认，不重写。较旧的快照不能重放；相同内容在更新的快照中再次出现仍遵守原有修订规则。

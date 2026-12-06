@@ -5,7 +5,8 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
-from ear_contracts import NewRawRecord, RawRecord, format_utc, new_id
+from ear_contracts import format_utc, new_id
+from ear_contracts.sequential import NewSequentialRecord, SequentialRecord
 from ear_extraction.course_blocks import COURSE_BLOCK_SYSTEM, _BlockResult, segment_course_blocks
 from ear_extraction.demo import fixture_registry
 from ear_extraction.domain import Command, Interval, Rule
@@ -14,7 +15,7 @@ from ear_llm_gateway.models import CallRequest
 from ear_llm_gateway.openai_compatible import OpenAICompatibleProvider
 from ear_llm_gateway.output_json import OutputSchema
 from ear_storage_client import AppendRaw, Context, Create, MemoryStorage
-from ear_storage_client.testing import make_raw, ts
+from ear_storage_client.testing import make_sequential, ts
 from pydantic import BaseModel
 
 BASE = ts("2026-11-05T09:00:00Z")
@@ -28,15 +29,15 @@ def window(start: int, end: int) -> Interval:
     return Interval(start=at(start), end=at(end))
 
 
-def row(start: int, end: int, text: str) -> RawRecord:
-    source = make_raw(
+def row(start: int, end: int, text: str) -> SequentialRecord:
+    source = make_sequential(
         "transcript_segment",
         {"text": text, "audio_ref_id": "HIDDEN_AUDIO", "speaker_id": "HIDDEN_SPEAKER"},
         start=at(start),
         end=at(end),
-        device="HIDDEN_DEVICE",
+        collection_channel_id="HIDDEN_DEVICE",
     )
-    return RawRecord(**source.model_dump(), ingested_at=BASE)
+    return SequentialRecord(**source.model_dump(), version=1, ingested_at=BASE)
 
 
 def cite(i: int, quote: str) -> dict:
@@ -344,11 +345,13 @@ def test_planner_blocks_if_selected_window_missing_without_generating_a_note():
     assert [p for p, _ in ask.calls] == ["course_blocks"]
 
 
-def seed(raw: list[RawRecord], rule: str):
+def seed(raw: list[SequentialRecord], rule: str):
     store = MemoryStorage(fixture_registry())
     store.client("adapter").write(
         [
-            AppendRaw(NewRawRecord.model_validate(r.model_dump(exclude={"version", "ingested_at"})))
+            AppendRaw(
+                NewSequentialRecord.model_validate(r.model_dump(exclude={"version", "ingested_at"}))
+            )
             for r in raw
         ],
         Context.system(),

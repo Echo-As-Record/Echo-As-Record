@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from typing import Protocol
 
 from ear_contracts import DataChanged, Event, RawRecord, Record, SemanticRecord
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import (
     Context,
     FinishReevaluation,
@@ -138,7 +139,8 @@ class AttributionService:
                 # 不静默确认缺失数据的事件，让总线按重试/死信机制处理。
                 raise LookupError(f"事件目标不存在：{record_id}")
             if isinstance(event, DataChanged):
-                if not isinstance(record, RawRecord) or record.data_type != event.data_type:
+                envelope = RawRecord if event.data_type == "feedback" else SequentialRecord
+                if not isinstance(record, envelope) or record.data_type != event.data_type:
                     raise ValueError("事件与当前原始数据类型不一致")
             else:
                 if not isinstance(record, SemanticRecord) or record.data_type != "attribution":

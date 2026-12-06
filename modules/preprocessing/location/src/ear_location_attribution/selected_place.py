@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from typing import Any, Protocol
 
 from ear_contracts import RawRecord, SemanticRecord, VersionRef, is_id, new_id
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import (
     Create,
     DependencyInput,
@@ -33,7 +34,7 @@ class AttributionView(Protocol):
 class AttributionPayloads(Protocol):
     """Shared attribution payload access, supplied by the sole writer at dispatch."""
 
-    def raw_subject(self, reader: Reader, id: str) -> RawRecord: ...
+    def raw_subject(self, reader: Reader, id: str) -> SequentialRecord: ...
 
     def current_attribution(self, reader: Reader, subject_id: str) -> SemanticRecord | None: ...
 
@@ -45,7 +46,7 @@ class AttributionPayloads(Protocol):
 
     def attribution_payload(
         self,
-        subject: RawRecord,
+        subject: SequentialRecord,
         target_id: str,
         *,
         previous: Mapping[str, Any] | None,
@@ -77,7 +78,7 @@ def plan_selected_place(
     if command.get("expected_version") is not None:
         raise InvalidLocationInput("invalid_expected_version")
 
-    selected: list[tuple[RawRecord, SemanticRecord | None]] = []
+    selected: list[tuple[SequentialRecord, SemanticRecord | None]] = []
     for id in ids:
         subject = payloads.raw_subject(reader, id)
         if subject.data_type != LOCATION_KIND:

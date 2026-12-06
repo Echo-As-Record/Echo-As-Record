@@ -29,13 +29,13 @@ from ear_contracts import (
     DEFAULT_REGISTRY,
     DataChanged,
     DataTypeSpec,
-    RawRecord,
     Registry,
     SemanticRecord,
     SystemRecord,
     format_utc,
     new_id,
 )
+from ear_contracts.sequential import SequentialRecord
 from ear_extraction import automatic_timeline, course_blocks, orchestration
 from ear_extraction import planning as extraction_planning
 from ear_extraction.activity_duration import meets_activity_floor
@@ -72,7 +72,7 @@ from ear_storage_client import (
     Update,
 )
 from ear_storage_client.remote_errors import ServiceUnavailable
-from ear_storage_client.testing import make_raw
+from ear_storage_client.testing import make_raw, make_sequential
 from ear_storage_client.wire import (
     decode_read,
     decode_request,
@@ -1356,7 +1356,7 @@ class HostedCourseHarness(SyntheticStorage):
         return httpx.Response(status, json=payload)
 
     def transcript(self, start, text, *, seconds=1):
-        row = make_raw(
+        row = make_sequential(
             "transcript_segment",
             {"text": text, "audio_path": CANARY},
             start=start,
@@ -2639,10 +2639,14 @@ def test_course_reextract_private_plan_fits_config_with_2090_ordered_rows(tmp_pa
     raw = []
     for i in range(2090):
         start = host.windows[i // 90].start + timedelta(seconds=(i % 90) // 2 * 3)
-        row = make_raw(
+        row = make_sequential(
             "transcript_segment", {"text": "合成"}, start=start, end=start + timedelta(seconds=1)
         )
-        raw.append(RawRecord.model_validate(row.model_dump() | {"ingested_at": host.now}))
+        raw.append(
+            SequentialRecord.model_validate(
+                row.model_dump() | {"ingested_at": host.now, "version": 1}
+            )
+        )
     parts = [raw[:1000], raw[1000:]]
     spans = [
         reviewed_span(1, 1000, parts[0][0], parts[0][-1]),
@@ -2726,7 +2730,7 @@ def timeline_replacement_setup(host, *, one_candidate=False, paired_family=True)
     raw = []
     for item in (omitted, b, a, a):  # Unsorted with a repeat, like a touching seam query.
         record = host.client.get(item.id)
-        assert isinstance(record, RawRecord)
+        assert isinstance(record, SequentialRecord)
         raw.append(record)
     projections = []
     for id in targets:
@@ -2941,7 +2945,7 @@ def test_reviewed_timeline_handoff_and_host_config_fail_closed(tmp_path, monkeyp
         )
     blank_ref = host.transcript(raw[0].event_end + timedelta(seconds=1), "   ")
     blank = host.client.get(blank_ref.id)
-    assert isinstance(blank, RawRecord)
+    assert isinstance(blank, SequentialRecord)
     with pytest.raises(Blocked, match="blank_transcript_rows"):
         draft.compile(host.windows, [*raw, blank])
     changed_only_omission = raw[0].model_copy(update={"payload": {"text": "ALTERED OMITTED TEXT"}})
@@ -4540,7 +4544,7 @@ def asr_gap_setup(host):
 
 
 def asr_row(host, start, end, capture_id, text="synthetic observed evidence"):
-    row = make_raw(
+    row = make_sequential(
         "transcript_segment",
         {"text": text, "audio_path": CANARY}
         | ({"audio_ref_id": capture_id} if capture_id is not None else {}),
@@ -4803,7 +4807,7 @@ def gapped_timeline_setup(host, *, malformed_evidence=False, activity_only_citat
             a = component.start + i * clip
             capture_id = new_id()
             captures.append({"start": a, "end": a + clip, "id": capture_id})
-            row = make_raw(
+            row = make_sequential(
                 "transcript_segment",
                 {"text": f"synthetic line {len(rows) + 1}", "audio_ref_id": capture_id},
                 start=a + timedelta(seconds=17),

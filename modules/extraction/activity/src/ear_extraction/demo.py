@@ -7,7 +7,7 @@ from dataclasses import replace
 
 from ear_contracts import DEFAULT_REGISTRY, DataTypeSpec, Registry, new_id
 from ear_storage_client import AppendRaw, Context, Create, MemoryStorage, Query, iter_query
-from ear_storage_client.testing import make_raw, ts
+from ear_storage_client.testing import make_raw, make_sequential, ts
 
 from ear_extraction.domain import Call, Command, Interval, Rule
 from ear_extraction.orchestration import ExtractionService
@@ -89,7 +89,7 @@ def fixture() -> tuple[MemoryStorage, dict[str, str]]:
     adapter.write(
         [
             AppendRaw(
-                make_raw(
+                make_sequential(
                     "transcript_segment",
                     {
                         "text": "我在11月6日UTC九点前整理实验结果。",
@@ -101,7 +101,7 @@ def fixture() -> tuple[MemoryStorage, dict[str, str]]:
                 )
             ),
             AppendRaw(
-                make_raw(
+                make_sequential(
                     "voiceprint",
                     {"local_speaker": "A"},
                     id=voice,

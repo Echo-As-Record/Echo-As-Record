@@ -13,7 +13,6 @@ from typing import Annotated, Any, Literal
 from ear_contracts import (
     DependencyRecord,
     Event,
-    NewRawRecord,
     Record,
     ReevaluationResult,
     SemanticRecord,
@@ -42,6 +41,7 @@ from ear_storage_client import (
 )
 from ear_storage_client.engine import canonical_json
 from ear_storage_client.queries import DependencySet, Page, Query, StaleDependency
+from ear_storage_client.raw_envelope import decode_input
 
 RESULT_ADAPTER = TypeAdapter(WriteResult)
 EVENT_ADAPTER = TypeAdapter(Event)
@@ -142,11 +142,7 @@ def decode_request(text: str) -> tuple[tuple[WriteOp, ...], Context]:
                 raise InvalidRequest("unknown write operation")
             validate_operation(item["op"], item["body"])
             if item["op"] == "AppendRaw":
-                # UtcDatetime's BeforeValidator needs the contract's JSON date parser.
-                # Payload values remain Any: this does not coerce 1 / 1.0 / True.
-                op = AppendRaw(
-                    NewRawRecord.model_validate_json(canonical_json(item["body"]["record"]))
-                )
+                op = AppendRaw(decode_input(item["body"]["record"]))
             elif item["op"] == "FinishReevaluation":
                 # UtcDatetime's before-validator needs contract JSON date parsing.
                 # Numeric result fields are individually strict; cause versions
@@ -260,8 +256,10 @@ def validate_operation(name: str, body: dict[str, Any]) -> None:
     validate_traces(body.get("additional_causes", []))
     if name == "AppendRaw":
         record = body["record"]
-        check_keys(record, set(NewRawRecord.model_fields))
-        check_keys(record["source"], {"device", "channel", "user"})
+        if not isinstance(record, dict):
+            raise InvalidRequest("record must be an object")
+        if "source" in record:
+            check_keys(record["source"], {"device", "channel", "user"})
         utc_fields(record, ("event_start", "event_end"))
     elif name == "RegisterDependencies":
         for dep in body["depends_on"]:

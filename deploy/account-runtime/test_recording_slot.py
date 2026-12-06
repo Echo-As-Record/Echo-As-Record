@@ -149,6 +149,7 @@ class Lane:
             audio.writeframes(sample.to_bytes(2, "little") * 32000)
         return self.intake.accept(
             io.BytesIO(buffer.getvalue()),
+            collection_channel_id="fixture:recording",
             source="synthetic",
             source_id=None,
             started_at=START,
@@ -277,6 +278,7 @@ def test_real_cli_round_robin_one_claim_and_drained(host: Host):
     # A Context does not qualify as a recording task either.
     b.intake.accept(
         io.BytesIO(gzip.compress(b'{"synthetic":true}\n')),
+        collection_channel_id="fixture:recording",
         source="synthetic",
         source_id=None,
         started_at=START,
@@ -324,9 +326,11 @@ def test_scheduled_placement_is_frozen_through_real_native_publication(host: Hos
     assert host.call("--once") == {"status": "published", "lane": "A"}
     assert (a.state(first), a.state(second)) == ("succeeded", "succeeded")
     segments = a.publisher.store.query(Query("transcript_segment")).items
-    assert {(row.payload["text"], row.adapter_version) for row in segments} == {
-        ("cuda-cpu-cpu 101", "ear-native/0.1.0+slot-fixture.g1.a2.cuda-cpu-cpu"),
-        ("cpu-cpu-cpu 102", "ear-native/0.1.0+slot-fixture.g2.a2.cpu-cpu-cpu"),
+    assert {
+        (row.payload["text"], row.preprocessor_id, row.preprocessor_version) for row in segments
+    } == {
+        ("cuda-cpu-cpu 101", "recording", "0.1.0+slot-fixture.g1.a2.cuda-cpu-cpu"),
+        ("cpu-cpu-cpu 102", "recording", "0.1.0+slot-fixture.g2.a2.cpu-cpu-cpu"),
     }
 
 

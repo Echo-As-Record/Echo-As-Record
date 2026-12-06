@@ -26,7 +26,8 @@ import pytest
 from ear_adapter.recording_intake import RecordingIntake
 from ear_api.app import create_app as api_app
 from ear_api.config import Settings
-from ear_contracts import RawRecord, format_utc
+from ear_contracts import format_utc
+from ear_contracts.sequential import SequentialRecord
 from ear_ingest.app import create_app as ingest_app
 from ear_storage import AuthOperator, PostgresStorage, migrate
 from ear_storage.auth import authenticate, token_digest
@@ -189,13 +190,13 @@ def _records(web, web_auth, dtype):
     items = page.pop("items")
     assert page == {"next_cursor": None, "consistency": "live"}
     for item in items:
-        assert RawRecord.model_validate(item).data_type == dtype
-        assert item["source"] == {
-            "device": "recording_intake",
-            "channel": "recording_intake",
-            "user": "default",
-        }
-        assert item["adapter_version"] == PROFILE and item["version"] == 1
+        row = SequentialRecord.model_validate(item)
+        assert row.data_type == dtype and row.collection_channel_id == f"phone:{PHONE_DEVICE}"
+        assert (
+            row.preprocessor_id == "recording"
+            and row.preprocessor_version == PROFILE.split("/", 1)[1]
+        )
+        assert row.version == 1 and row.display_text.strip()
     return items
 
 
@@ -205,6 +206,7 @@ def _check_reads(web, auth, job, path, media):
     with path.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
     assert audio["payload"] == {
+        "source_system": "ear-native",
         "file_ref": {
             "path": f"blobs/{digest}{path.suffix}",
             "sha256": digest,
@@ -238,6 +240,7 @@ def _check_reads(web, auth, job, path, media):
         assert (segment["event_start"], segment["event_end"]) == bounds
         assert (speaker["event_start"], speaker["event_end"]) == bounds
         assert payload == {
+            "source_system": "ear-native",
             "text": "synthetic recording",
             "language": "en",
             "local_speaker_id": speaker["id"],
@@ -249,6 +252,7 @@ def _check_reads(web, auth, job, path, media):
         }
         assert set(payload["upstream"]) == {"speech_segment_id", "audio_chunk_id"}
         assert speaker["payload"] == {
+            "source_system": "ear-native",
             "audio_ref_id": audio["id"],
             "label": "speaker",
             "upstream": {"diarization_scope_id": payload["upstream"]["audio_chunk_id"]},
@@ -279,7 +283,7 @@ async def _check_relay(dsn, relay, saved):
 
 
 @pytest.mark.parametrize("encoding", ["wav", "aac"])
-def test_native_phone_web_duplicate_reaches_official_reads(
+def test_native_phone_web_channel_isolation_and_official_reads(
     pg_dsn, nats_server, tmp_path, monkeypatch, encoding
 ):
     tmp_path = tmp_path.resolve()  # The worker forbids symlinked directory components.
@@ -367,7 +371,7 @@ def test_native_phone_web_duplicate_reaches_official_reads(
             job = _post_phone(ingest, path, media, phone_token)
             auth = headers(web_token)
 
-            def web_duplicate(state):
+            def web_upload():
                 with path.open("rb") as f:
                     duplicate = web.post(
                         ROUTE,
@@ -380,10 +384,8 @@ def test_native_phone_web_duplicate_reaches_official_reads(
                         },
                         content=iter(lambda: f.read(1 << 20), b""),
                     )
-                assert duplicate.status_code == 200, duplicate.text
-                assert duplicate.json() == {"id": job, "state": state, "duplicate": True}
+                return duplicate
 
-            web_duplicate("queued")
             status = web.get(f"{ROUTE}/{job}", headers=auth)
             assert status.status_code == 200
             assert status.json() == {"id": job, "state": "queued", "attempts": 0, "error": None}
@@ -410,10 +412,18 @@ def test_native_phone_web_duplicate_reaches_official_reads(
             status = web.get(f"{ROUTE}/{job}", headers=auth)
             assert status.status_code == 200
             assert status.json() == {"id": job, "state": "succeeded", "attempts": 1, "error": None}
-            web_duplicate("succeeded")
             assert _post_phone(ingest, path, media, phone_token) == job
             assert _once(worker_config, settings) == "idle"
             _check_reads(web, auth, job, path, media)
+            fresh = web_upload()
+            assert fresh.status_code == 202 and fresh.json()["id"] != job
+            repeat = web_upload()
+            assert repeat.status_code == 200 and repeat.json() == {
+                "id": fresh.json()["id"],
+                "state": "queued",
+                "duplicate": True,
+            }
+
     assert [json.loads(line) for line in call_log.read_text().splitlines()] == [
         [
             format_utc(START + timedelta(seconds=30 * i)),

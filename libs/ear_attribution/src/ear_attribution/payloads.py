@@ -6,7 +6,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from ear_contracts import RawRecord, SemanticRecord, is_id
+from ear_contracts import SemanticRecord, is_id
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import Query, Reader, iter_query
 
 PAIRS = {"voiceprint": "person", "gps_point": "place"}
@@ -16,11 +17,11 @@ class DomainError(ValueError):
     """A bounded, public error code, never raw personal input."""
 
 
-def raw_subject(reader: Reader, id: str) -> RawRecord:
+def raw_subject(reader: Reader, id: str) -> SequentialRecord:
     if not is_id(id):
         raise DomainError("invalid_subject")
     record = reader.get(id)
-    if not isinstance(record, RawRecord) or record.data_type not in PAIRS:
+    if not isinstance(record, SequentialRecord) or record.data_type not in PAIRS:
         raise DomainError("invalid_subject")
     return record
 
@@ -62,7 +63,7 @@ def current_attribution(reader: Reader, subject_id: str) -> SemanticRecord | Non
 
 @dataclass(frozen=True)
 class Attribution:
-    subject: RawRecord
+    subject: SequentialRecord
     target_type: str
     target_id: str
     # None is legacy/unknown, NOT False.
@@ -84,7 +85,7 @@ def read_attribution(reader: Reader, record: SemanticRecord) -> Attribution:
 
 
 def attribution_payload(
-    subject: RawRecord,
+    subject: SequentialRecord,
     target_id: str,
     *,
     previous: Mapping[str, Any] | None = None,

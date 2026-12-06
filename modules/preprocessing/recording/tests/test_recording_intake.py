@@ -43,7 +43,13 @@ def wav(byte: bytes = b"\x01") -> bytes:
 def submit(
     intake: RecordingIntake, data: bytes | None = None, **metadata: str | None
 ) -> ri.Receipt:
-    fields = dict(source="web", source_id=None, started_at=START, media_type="audio/wav")
+    fields = dict(
+        collection_channel_id="synthetic:1",
+        source="web",
+        source_id=None,
+        started_at=START,
+        media_type="audio/wav",
+    )
     fields.update(metadata)
     return intake.accept(io.BytesIO(wav() if data is None else data), **fields)  # type: ignore
 
@@ -89,6 +95,7 @@ def test_same_phone_id_changed_known_end_is_conflict_before_copy(tmp_path: Path)
     with pytest.raises(IntakeConflict, match="end conflict"):
         intake.accept(
             Unreadable(wav()),
+            collection_channel_id="synthetic:1",
             source="phone",
             source_id=source_id,
             started_at="2026-01-01T20:04:05-07:00",
@@ -157,7 +164,12 @@ def test_invalid_start_never_reads_stream(tmp_path: Path, bad: str) -> None:
     intake = RecordingIntake(tmp_path / "spool")
     with pytest.raises(IntakeInvalid, match="time"):
         intake.accept(
-            Unreadable(), source="web", source_id=None, started_at=bad, media_type="audio/wav"
+            Unreadable(),
+            collection_channel_id="synthetic:1",
+            source="web",
+            source_id=None,
+            started_at=bad,
+            media_type="audio/wav",
         )
 
 
@@ -178,7 +190,13 @@ def test_other_invalid_metadata_never_reads(tmp_path: Path, metadata: dict[str, 
             pytest.fail("invalid metadata read from stream")
 
     intake = RecordingIntake(tmp_path / "spool")
-    fields = dict(source="web", source_id=None, started_at=START, media_type="audio/wav")
+    fields = dict(
+        collection_channel_id="synthetic:1",
+        source="web",
+        source_id=None,
+        started_at=START,
+        media_type="audio/wav",
+    )
     fields.update(metadata)
     with pytest.raises(IntakeInvalid):
         intake.accept(Unreadable(), **fields)  # type: ignore
@@ -213,7 +231,12 @@ def test_limits_and_stream_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
     with pytest.raises(IntakeInvalid, match="size limit"):
         intake.accept(
-            ReadSizes(wav()), source="web", source_id=None, started_at=START, media_type="audio/wav"
+            ReadSizes(wav()),
+            collection_channel_id="synthetic:1",
+            source="web",
+            source_id=None,
+            started_at=START,
+            media_type="audio/wav",
         )
     assert sizes == [17]
 
@@ -223,7 +246,12 @@ def test_limits_and_stream_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
     with pytest.raises(IntakeInvalid, match=r"^recording stream read failed$"):
         intake.accept(
-            BadStream(), source="web", source_id=None, started_at=START, media_type="audio/wav"
+            BadStream(),
+            collection_channel_id="synthetic:1",
+            source="web",
+            source_id=None,
+            started_at=START,
+            media_type="audio/wav",
         )
     assert not list((intake.root / "blobs").iterdir())
 
@@ -320,7 +348,8 @@ def test_symlinks_are_rejected(tmp_path: Path, where: str) -> None:
 
 def test_insecure_modes_and_hard_links(tmp_path: Path) -> None:
     root = tmp_path / "spool"
-    root.mkdir(mode=0o755)
+    root.mkdir()
+    root.chmod(0o755)  # Explicitly construct the unsafe fixture even under umask 077.
     with pytest.raises(IntakeStorageError):
         RecordingIntake(root)
     root.chmod(0o700)
@@ -575,7 +604,12 @@ def test_bound_identity_metadata_conflict_never_reads(tmp_path: Path) -> None:
     submit(intake, source_id="bound")
     with pytest.raises(IntakeConflict, match="source metadata"):
         intake.accept(
-            Unreadable(), source="web", source_id="bound", started_at=END, media_type="audio/wav"
+            Unreadable(),
+            collection_channel_id="synthetic:1",
+            source="web",
+            source_id="bound",
+            started_at=END,
+            media_type="audio/wav",
         )
 
 

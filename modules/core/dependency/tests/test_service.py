@@ -15,7 +15,7 @@ from ear_storage_client import (
     PutSystemRecord,
     StorageClient,
 )
-from ear_storage_client.testing import make_raw
+from ear_storage_client.testing import make_raw, make_sequential
 
 from .fixtures import World
 
@@ -97,7 +97,7 @@ def test_unchanged_does_not_resurrect_gated_stale_rule():
 def test_gates(gate):
     w = World()
     if gate == "raw":
-        raw = make_raw("voiceprint", {"synthetic": True}, start=utcnow())
+        raw = make_sequential("voiceprint", {"synthetic": True}, start=utcnow())
         event = (
             w.storage.client("adapter").write([AppendRaw(raw)], Context.system()).check().events[0]
         )

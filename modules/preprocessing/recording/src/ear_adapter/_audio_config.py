@@ -20,3 +20,4 @@ class AdapterConfig:
     user: str = "default"
     data_root: Path = field(default_factory=lambda: Path("~/.octopus/local").expanduser())
     """file_ref.path 相对于这个目录（术语表「大文件引用」）。"""
+    collection_channel_id: str | None = field(default=None, kw_only=True)

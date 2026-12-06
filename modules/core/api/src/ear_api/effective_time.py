@@ -11,7 +11,8 @@ from datetime import datetime, timedelta
 from secrets import token_bytes
 from typing import Any
 
-from ear_contracts import RawRecord, is_id
+from ear_contracts import is_id
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import Query, TimeRange
 from ear_storage_client.protocol import Reader
 from ear_storage_client.queries import Page
@@ -62,11 +63,11 @@ class TimeProjection:
         # uses actual stored times, and returns occupancy (not records or counts).
         return {"seconds": self._seconds, "ids": {k: sorted(v) for k, v in self._ids.items()}}
 
-    def selected(self, row: RawRecord) -> bool:
+    def selected(self, row: SequentialRecord) -> bool:
         ids = self._ids.get(row.data_type)
         return ids is not None and row.id in ids
 
-    def interval(self, row: RawRecord) -> tuple[datetime, datetime]:
+    def interval(self, row: SequentialRecord) -> tuple[datetime, datetime]:
         if not self.selected(row):
             return row.event_start, row.event_end
         try:
@@ -129,7 +130,7 @@ class TimeProjection:
         original_pos, shifted_pos = self._resume(cursor, scope)
         ordinary = _Stream(reader, Query(kind, time=time, limit=_BATCH), original_pos, self, False)
         moved = _Stream(reader, Query(kind, time=shifted, limit=_BATCH), shifted_pos, self, True)
-        items: list[RawRecord] = []
+        items: list[SequentialRecord] = []
         while len(items) < limit:
             left, right = ordinary.head(), moved.head()
             if left is not None and (
@@ -167,7 +168,7 @@ class _Stream:
     ) -> None:
         self.reader, self.query, self.position = reader, query, position
         self.view, self.moved = view, moved
-        self.rows: tuple[RawRecord, ...] = ()
+        self.rows: tuple[SequentialRecord, ...] = ()
         self.next_cursor: str | None = None
         self.reads = 0
         self.last_key: tuple[datetime, str] | None = None
@@ -194,10 +195,10 @@ class _Stream:
             page.next_cursor is not None and (not page.next_cursor or page.next_cursor in self.seen)
         ):
             raise ProtocolError("invalid_effective_time_upstream_page")
-        rows: list[RawRecord] = []
+        rows: list[SequentialRecord] = []
         for row in page.items:
             if (
-                not isinstance(row, RawRecord)
+                not isinstance(row, SequentialRecord)
                 or row.data_type != self.query.data_type
                 or self.query.time is None
                 or not self.query.time.overlaps(row.event_start, row.event_end)
@@ -210,7 +211,7 @@ class _Stream:
             rows.append(row)
         self.rows, self.next_cursor = tuple(rows), page.next_cursor
 
-    def head(self) -> RawRecord | None:
+    def head(self) -> SequentialRecord | None:
         while (position := self.position) is not None:
             if not self.rows:
                 if self.reads >= _READS_PER_STREAM:

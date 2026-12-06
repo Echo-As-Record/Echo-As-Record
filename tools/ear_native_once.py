@@ -7,6 +7,7 @@ Required keys (no other keys): record (relative Octopus manifest path), data_roo
 (absolute, trusted read-only view), launcher_argv (nonempty array of strings,
 absolute executable first), ffmpeg_path and ffprobe_path (absolute executable
 paths), adapter_version (ear-native/0.1.0+<profile>), offline_isolated (true).
+Set collection_channel_id to the trusted instance corresponding to the selected manifest.
 Optional paired keys: storage_url (HTTPS origin or literal loopback HTTP origin)
 and storage_token (internal 43-character token). Both are required by --remote.
 Use a dedicated adapter storage identity; no old Ear or provider credential.
@@ -70,6 +71,7 @@ _REQUIRED = {
     "ffmpeg_path",
     "ffprobe_path",
     "adapter_version",
+    "collection_channel_id",
     "offline_isolated",
 }
 _TARGET = {"storage_url", "storage_token"}
@@ -97,6 +99,7 @@ class _Settings:
     ffmpeg: str
     ffprobe: str
     version: str
+    collection_channel_id: str
     target: tuple[str, str] | None
 
 
@@ -208,6 +211,7 @@ def _settings(filename: str, *, remote: bool) -> _Settings:
         _executable(value["ffmpeg_path"]),
         _executable(value["ffprobe_path"]),
         version,
+        _text(value["collection_channel_id"], 512),
         target,
     )
 
@@ -257,7 +261,10 @@ def main(argv: list[str] | None = None) -> int:
     except Exception:
         return _result("failed", remote=remote)
     config = AdapterConfig(
-        adapter_version=settings.version, channel=channel.channel_id, data_root=settings.root
+        adapter_version=settings.version,
+        channel=channel.channel_id,
+        data_root=settings.root,
+        collection_channel_id=settings.collection_channel_id,
     )
     try:
         outcome: Outcome
