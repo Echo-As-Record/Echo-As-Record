@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -24,6 +25,7 @@ from ear_api.module_web_paths import (
     ASSET_BASENAME,
     MODULE_ID,
     PACKAGED_WEB,
+    SETTINGS_BASENAME,
     WebCategory,
     regular_file,
     source_modules_root,
@@ -160,9 +162,13 @@ class ModuleInteraction(_ManifestModel):
         return self
 
 
+ControlScope = Literal["system", "account"]
+
+
 class ControlField(SettingSpec):
     """A non-secret parameter for production module controls."""
 
+    scope: ControlScope
     choices: Annotated[tuple[str, ...], Field(min_length=1, max_length=16, strict=False)] | None = (
         None
     )
@@ -184,6 +190,21 @@ class ControlField(SettingSpec):
             raise ValueError("invalid choice")
 
 
+class SettingsDeclaration(_ManifestModel):
+    version: Annotated[int, Field(strict=True, ge=1, le=1)]
+    fields: dict[str, ControlField] = Field(max_length=32)
+
+    @model_validator(mode="after")
+    def check_fields(self) -> Self:
+        validate_fields(self.fields)
+        if self.fields.keys() & (_SCOPE_NAMES | {"enabled", "revision"}):
+            raise ValueError("reserved module control field name")
+        for scope in ("system", "account"):
+            if sum(field.scope == scope for field in self.fields.values()) > 16:
+                raise ValueError("too many settings in one scope")
+        return self
+
+
 class ModuleManifest(_ManifestModel):
     api_version: Annotated[int, Field(strict=True, ge=1, le=1)] | None = None
     metadata: ModuleMetadata
@@ -191,8 +212,9 @@ class ModuleManifest(_ManifestModel):
         default=(), strict=False, max_length=16
     )
     config: dict[str, SettingSpec] = Field(default_factory=dict, max_length=16, repr=False)
-    admin_fields: dict[str, ControlField] = Field(default_factory=dict, max_length=16, repr=False)
-    user_fields: dict[str, ControlField] = Field(default_factory=dict, max_length=16, repr=False)
+    settings: SettingsDeclaration = Field(
+        default_factory=lambda: SettingsDeclaration(version=1, fields={}), repr=False
+    )
     frontend: ModuleFrontend | None = None
     interaction: ModuleInteraction | None = None
 
@@ -201,14 +223,8 @@ class ModuleManifest(_ManifestModel):
         if self.metadata.id in self.requires or len(set(self.requires)) != len(self.requires):
             raise ValueError("invalid module dependencies")
         validate_fields(self.config)
-        legacy = self.config.keys()
-        admin, user = self.admin_fields.keys(), self.user_fields.keys()
-        if admin & user or legacy & (admin | user):
+        if self.config.keys() & self.settings.fields.keys():
             raise ValueError("module config and control field names must be disjoint")
-        for fields in (self.admin_fields, self.user_fields):
-            validate_fields(fields)
-            if fields.keys() & (_SCOPE_NAMES | {"enabled", "revision"}):
-                raise ValueError("reserved module control field name")
         if self.frontend is not None:
             if self.metadata.category == "collection" and (
                 self.frontend.home or self.frontend.settings is not None
@@ -225,10 +241,8 @@ class ModuleManifest(_ManifestModel):
             data.pop("requires", None)
         if self.interaction is None:
             data.pop("interaction", None)
-        if not self.admin_fields:
-            data.pop("admin_fields", None)
-        if not self.user_fields:
-            data.pop("user_fields", None)
+        if "settings" not in self.model_fields_set:
+            data.pop("settings", None)
         return data
 
     def presentation(self) -> dict:
@@ -361,9 +375,30 @@ def discover_installed_modules(
         try:
             with path.open("rb") as stream:
                 raw = stream.read(_MAX_MANIFEST_BYTES + 1).decode("utf-8")
-            manifest = ModuleManifest.model_validate(
-                load_json_object(raw, max_bytes=_MAX_MANIFEST_BYTES, authority=False)
-            )
+            data = load_json_object(raw, max_bytes=_MAX_MANIFEST_BYTES, authority=False)
+            if "settings_file" in data:
+                name = data.pop("settings_file")
+                if (
+                    "settings" in data
+                    or not isinstance(name, str)
+                    or not re.fullmatch(SETTINGS_BASENAME, name)
+                    or name == "manifest.json"
+                    or not regular_file(path.parent / name)
+                ):
+                    raise ValueError("invalid package settings file")
+                with (path.parent / name).open("rb") as stream:
+                    info = os.fstat(stream.fileno())
+                    if external and (
+                        info.st_uid not in (0, os.geteuid())
+                        or info.st_mode & 0o022
+                        or info.st_nlink != 1
+                    ):
+                        raise ValueError("untrusted package settings file")
+                    settings = stream.read(_MAX_MANIFEST_BYTES + 1).decode("utf-8")
+                data["settings"] = load_json_object(
+                    settings, max_bytes=_MAX_MANIFEST_BYTES, authority=False
+                )
+            manifest = ModuleManifest.model_validate(data)
         except (OSError, ValueError):
             raise ValueError(f"invalid module manifest: {expected_id}") from None
         module_id = manifest.metadata.id

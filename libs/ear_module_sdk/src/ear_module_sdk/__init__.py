@@ -9,6 +9,7 @@ from ear_module_sdk.interactions import (
     ModuleInteractions,
 )
 from ear_module_sdk.materials import MaterialConsumer, MaterialSender
+from ear_module_sdk.task_settings import TaskSettings
 from ear_module_sdk.worker import RemoteModuleWorker, WorkerCompletionUnknown, WorkerError
 
 API_VERSION = 1
@@ -24,6 +25,7 @@ __all__ = [
     "ModuleContext",
     "ModuleInteractions",
     "RemoteModuleWorker",
+    "TaskSettings",
     "WorkerCompletionUnknown",
     "WorkerError",
 ]

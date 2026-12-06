@@ -652,16 +652,13 @@ def test_production_opt_ins_reject_unsafe_config(tmp_path, case):
 def typed_lane(monkeypatch, request):
     catalog = dict(discover_installed_modules())
     item = catalog[RECORDING]
-    synthetic = {"label": "Synthetic option", "description": "Test only"}
-    manifest = ModuleManifest.model_validate(
-        item.manifest.model_dump()
-        | {
-            "user_fields": {
-                "sample_count": synthetic | {"type": "integer", "default": 2, "min": 1, "max": 5},
-                "short_labels": synthetic | {"type": "boolean", "default": False},
-            }
-        }
+    synthetic = {"scope": "account", "label": "Synthetic option", "description": "Test only"}
+    data = item.manifest.model_dump()
+    data["settings"]["fields"].update(
+        sample_count=synthetic | {"type": "integer", "default": 2, "min": 1, "max": 5},
+        short_labels=synthetic | {"type": "boolean", "default": False},
     )
+    manifest = ModuleManifest.model_validate(data)
     catalog[RECORDING] = replace(item, manifest=manifest)
     monkeypatch.setattr("ear_api.multiuser.discover_installed_modules", lambda: catalog)
     return request.getfixturevalue("lane"), catalog
@@ -685,7 +682,7 @@ def test_recording_stock_fields_are_admin_only_and_not_reported_applied(lane):
     reply = control(web, ADMIN, RECORDING, False, values=values)
     assert reply.status_code == 200, reply.text
     assert reply.json() == detail | {"values": values, "revision": 2, "enabled": False}
-    assert reply.json()["apply_status"] == "host_not_wired"
+    assert reply.json()["apply_status"] == "scheduled_placement"
     assert reply.json()["restart_required"] is True
     assert reply.json()["effective_revision"] is None
     for key in (KEY_A, KEY_B):

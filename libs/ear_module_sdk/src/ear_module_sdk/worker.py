@@ -19,6 +19,7 @@ from ear_module_sdk.interactions import (
     _encode_object,
     _validate_request_id,
 )
+from ear_module_sdk.task_settings import TaskSettings
 
 _LABEL = r"[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?"
 _AUTHORITY = rf"(?:{_LABEL}(?:\.{_LABEL})*\.?|\[[0-9A-Fa-f:.]+\])(?::([0-9]{{1,5}}))?"
@@ -168,11 +169,22 @@ class RemoteModuleWorker:
             self._closed = True
             self._transport.close()
 
+    def task_settings(self) -> TaskSettings:
+        """Managed worker only: call once per task, never to refresh an in-flight claim."""
+        data = self._request("GET", "/v1/module-worker/settings", b"", 128 * 1024)
+        try:
+            return TaskSettings.from_claim(data)
+        except ValueError:
+            raise WorkerError("worker_invalid_response") from None
+
     def _post(self, path: str, body: bytes, response_limit: int) -> Any:
+        return self._request("POST", path, body, response_limit)
+
+    def _request(self, method: str, path: str, body: bytes, response_limit: int) -> Any:
         if self._closed:
             raise WorkerError("worker_closed")
         request = httpx.Request(
-            "POST",
+            method,
             self._origin.copy_with(path=path),
             content=body,
             headers=self._headers,

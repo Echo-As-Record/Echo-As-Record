@@ -10,6 +10,7 @@ from typing import Literal
 
 MODULE_ID = r"[a-z][a-z0-9_]{0,54}"
 ASSET_BASENAME = r"[a-z][a-z0-9_-]{0,54}\.(js|css)"
+SETTINGS_BASENAME = r"[a-z][a-z0-9_-]{0,63}\.json"
 PACKAGED_WEB = "web_modules"
 WebCategory = Literal["application", "collection", "preprocessing"]
 _WEB_CATEGORIES: tuple[tuple[str, WebCategory], ...] = (
