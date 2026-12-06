@@ -543,7 +543,8 @@ def test_reinstall_drift_is_quarantined_by_module_and_scope_and_repaired_by_cas(
         "description": "synthetic",
         "apply": "live",
     }
-    obj.update(user_fields={"scale": f}, admin_fields={"factor": f})
+    fields = {"scale": f | {"scope": "account"}, "factor": f | {"scope": "system"}}
+    obj["settings"] = {"version": 1, "fields": fields}
     mf.write_text(json.dumps(obj))
     c = env.enroll(C, ready=True)
     env.publish(C, env.descriptor(C))
@@ -568,8 +569,8 @@ def test_reinstall_drift_is_quarantined_by_module_and_scope_and_repaired_by_cas(
         assert global_update(web, 1, {"factor": 8}).status_code == 200
         assert APP in views(web, c) and APP in views(web, d)
     # Reinstall same ID with removed global field and narrower user field.
-    del obj["admin_fields"]
-    obj["user_fields"]["scale"]["max"] = 4
+    del fields["factor"]
+    fields["scale"]["max"] = 4
     mf.write_text(json.dumps(obj))
     with TestClient(env.app(), base_url=ORIGIN) as web:
         assert (

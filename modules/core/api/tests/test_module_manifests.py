@@ -362,40 +362,59 @@ def test_builtin_directory_has_seven_entries_in_their_own_source_layouts():
 
 
 @pytest.mark.parametrize(
-    "declarations",
+    ("name", "extra"),
     [
-        {"admin_fields": {"layout": {}}, "user_fields": {"layout": {}}},
-        {"config": {"layout": {}}, "admin_fields": {"layout": {}}},
-        {"config": {"layout": {}}, "user_fields": {"layout": {}}},
-        {"user_fields": {"subject": {}}},
-        {"user_fields": {"revision": {}}},
-        {"admin_fields": {"api_key": {}}},
-        {"admin_fields": {"key_ref": {"type": "credential_ref", "default": "env:VALUE"}}},
-        {"admin_fields": {"layout": {"choices": ["wide", "wide"]}}},
-        {"user_fields": {"layout": {"choices": ["narrow"]}}},
-        {"user_fields": {"layout": {"choices": ["wide", 1]}}},
-        {"user_fields": {"layout": {"choices": ["wide", "too long"], "max_length": 4}}},
-        {"user_fields": {"layout": {"type": "boolean", "default": True, "choices": ["wide"]}}},
+        ("subject", {}),
+        ("revision", {}),
+        ("api_key", {}),
+        ("key_ref", {"type": "credential_ref", "default": "env:VALUE"}),
+        ("layout", {"choices": ["wide", "wide"]}),
+        ("layout", {"choices": ["narrow"]}),
+        ("layout", {"choices": ["wide", 1]}),
+        ("layout", {"choices": ["wide", "too long"], "max_length": 4}),
+        ("layout", {"type": "boolean", "default": True, "choices": ["wide"]}),
+        ("layout", {"scope": "admin"}),
     ],
 )
-def test_scoped_manifest_rejects_overlaps_reserved_names_and_invalid_choices(declarations):
-    base = {"type": "string", "label": "Layout", "description": "Width", "default": "wide"}
-    sections = {
-        section: {name: base | extra for name, extra in fields.items()}
-        for section, fields in declarations.items()
+def test_scoped_manifest_rejects_reserved_names_and_invalid_choices(name, extra):
+    base = {
+        "scope": "account",
+        "type": "string",
+        "label": "Layout",
+        "description": "Width",
+        "default": "wide",
     }
     data = discover_installed_modules()["activity_notes"].manifest.model_dump()
     with pytest.raises(ValidationError):
-        ModuleManifest.model_validate(data | sections)
+        ModuleManifest.model_validate(
+            data | {"settings": {"version": 1, "fields": {name: base | extra}}}
+        )
+
+
+@pytest.mark.parametrize("scope", ["system", "account"])
+def test_settings_limit_and_config_overlap(scope):
+    base = {"type": "string", "label": "Layout", "description": "Width", "default": "wide"}
+    fields = {f"option_{i}": base | {"scope": scope} for i in range(16)}
+    data = discover_installed_modules()["activity_notes"].manifest.model_dump() | {
+        "settings": {"version": 1, "fields": fields}
+    }
+    ModuleManifest.model_validate(data)
+    with pytest.raises(ValidationError):
+        ModuleManifest.model_validate(data | {"config": {"option_0": base}})
+    fields["another"] = base | {"scope": scope}
+    with pytest.raises(ValidationError):
+        ModuleManifest.model_validate(data)
 
 
 def test_scoped_manifest_roundtrips_without_exposing_schemas_in_presentation():
     recording = discover_installed_modules()["recording_upload"].manifest
     data = recording.model_dump(mode="json")
-    assert not recording.config and not recording.user_fields
-    assert data["admin_fields"]["moss_device"]["choices"] == ["cpu", "cuda"]
+    assert not recording.config and {f.scope for f in recording.settings.fields.values()} == {
+        "system"
+    }
+    assert data["settings"]["fields"]["moss_device"]["choices"] == ["cpu", "cuda"]
     assert ModuleManifest.model_validate(data) == recording
-    assert {"config", "admin_fields", "user_fields"}.isdisjoint(recording.presentation())
+    assert {"config", "settings"}.isdisjoint(recording.presentation())
 
 
 @pytest.mark.parametrize(
@@ -411,8 +430,13 @@ def test_settings_file_is_a_regular_package_sibling(tmp_path, name):
 
 
 @pytest.mark.parametrize("extra", [{"admin_fields": {}}, {"user_fields": {}}])
-def test_settings_declaration_cannot_be_mixed_with_legacy_scopes(tmp_path, extra):
-    _install(tmp_path, "example", settings={"version": 1, "fields": {}}, **extra)
+@pytest.mark.parametrize(
+    "declaration",
+    [{}, {"settings": {"version": 1, "fields": {}}}, {"settings_file": "fields.json"}],
+)
+def test_legacy_scopes_are_rejected_even_used_alone(tmp_path, extra, declaration):
+    package = _install(tmp_path, "example", **declaration, **extra)
+    (package / "fields.json").write_text('{"version":1,"fields":{}}')
     with pytest.raises(ValueError, match="invalid module manifest"):
         discover_installed_modules(tmp_path)
 
@@ -429,5 +453,5 @@ def test_legacy_config_and_scoped_fields_validate_independently():
     }
     manifest = ModuleManifest.model_validate(data | {"config": legacy})
     assert manifest.config["api_key"].default == "env:EXAMPLE_KEY"
-    assert "api_key" not in manifest.admin_fields
+    assert "api_key" not in manifest.settings.fields
     assert "config" not in manifest.presentation()

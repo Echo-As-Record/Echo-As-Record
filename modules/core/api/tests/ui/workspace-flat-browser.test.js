@@ -1828,7 +1828,9 @@ test('production settings browser: scoped parameters, confirmed key clearing, an
   const controls = '/v1/settings/module-controls', modelPath = '/v1/settings/account-model';
   const recording = {id:'recording_upload',category:'preprocessing',name:'录音示例',description:'合成录音模块',version:null,frontend:null};
   const view = {id:'activity_notes',category:'application',name:'应用示例',description:'合成应用',version:null,frontend:null};
-  const {admin_fields:adminFields} = require(path.join(recordingWeb,'manifest.json'));
+  const {settings} = require(path.join(recordingWeb,'manifest.json'));
+  const adminFields = Object.fromEntries(Object.entries(settings.fields)
+    .filter(([, field]) => field.scope === 'system').map(([key, {scope, ...field}]) => [key, field]));
   const spec = (type,label,value,bounds = {}) => ({type,label,description:'Synthetic setting',default:value,apply:'live',...bounds});
   const accountFields = {flag:spec('boolean','Flag',false), count:spec('integer','Count',2,{min:1,max:4}),
     ratio:spec('number','Ratio',0.25,{min:0,max:1}), note:spec('string','Note','first',{min_length:1,max_length:6})};

@@ -162,9 +162,13 @@ class ModuleInteraction(_ManifestModel):
         return self
 
 
+ControlScope = Literal["system", "account"]
+
+
 class ControlField(SettingSpec):
     """A non-secret parameter for production module controls."""
 
+    scope: ControlScope
     choices: Annotated[tuple[str, ...], Field(min_length=1, max_length=16, strict=False)] | None = (
         None
     )
@@ -186,41 +190,31 @@ class ControlField(SettingSpec):
             raise ValueError("invalid choice")
 
 
-class ScopedControlField(ControlField):
-    scope: Literal["system", "account"]
-
-
 class SettingsDeclaration(_ManifestModel):
     version: Annotated[int, Field(strict=True, ge=1, le=1)]
-    fields: dict[str, ScopedControlField] = Field(max_length=32)
+    fields: dict[str, ControlField] = Field(max_length=32)
+
+    @model_validator(mode="after")
+    def check_fields(self) -> Self:
+        validate_fields(self.fields)
+        if self.fields.keys() & (_SCOPE_NAMES | {"enabled", "revision"}):
+            raise ValueError("reserved module control field name")
+        for scope in ("system", "account"):
+            if sum(field.scope == scope for field in self.fields.values()) > 16:
+                raise ValueError("too many settings in one scope")
+        return self
 
 
 class ModuleManifest(_ManifestModel):
-    @model_validator(mode="before")
-    @classmethod
-    def normalize_settings(cls, data: object) -> object:
-        if not isinstance(data, dict) or "settings" not in data:
-            return data
-        if "admin_fields" in data or "user_fields" in data:
-            raise ValueError("use a single settings declaration")
-        data = dict(data)
-        declaration = SettingsDeclaration.model_validate(data.pop("settings"))
-        for scope, key in (("system", "admin_fields"), ("account", "user_fields")):
-            data[key] = {
-                name: field.model_dump(exclude={"scope"})
-                for name, field in declaration.fields.items()
-                if field.scope == scope
-            }
-        return data
-
     api_version: Annotated[int, Field(strict=True, ge=1, le=1)] | None = None
     metadata: ModuleMetadata
     requires: tuple[Annotated[str, Field(pattern=rf"^{MODULE_ID}$")], ...] = Field(
         default=(), strict=False, max_length=16
     )
     config: dict[str, SettingSpec] = Field(default_factory=dict, max_length=16, repr=False)
-    admin_fields: dict[str, ControlField] = Field(default_factory=dict, max_length=16, repr=False)
-    user_fields: dict[str, ControlField] = Field(default_factory=dict, max_length=16, repr=False)
+    settings: SettingsDeclaration = Field(
+        default_factory=lambda: SettingsDeclaration(version=1, fields={}), repr=False
+    )
     frontend: ModuleFrontend | None = None
     interaction: ModuleInteraction | None = None
 
@@ -229,14 +223,8 @@ class ModuleManifest(_ManifestModel):
         if self.metadata.id in self.requires or len(set(self.requires)) != len(self.requires):
             raise ValueError("invalid module dependencies")
         validate_fields(self.config)
-        legacy = self.config.keys()
-        admin, user = self.admin_fields.keys(), self.user_fields.keys()
-        if admin & user or legacy & (admin | user):
+        if self.config.keys() & self.settings.fields.keys():
             raise ValueError("module config and control field names must be disjoint")
-        for fields in (self.admin_fields, self.user_fields):
-            validate_fields(fields)
-            if fields.keys() & (_SCOPE_NAMES | {"enabled", "revision"}):
-                raise ValueError("reserved module control field name")
         if self.frontend is not None:
             if self.metadata.category == "collection" and (
                 self.frontend.home or self.frontend.settings is not None
@@ -253,10 +241,8 @@ class ModuleManifest(_ManifestModel):
             data.pop("requires", None)
         if self.interaction is None:
             data.pop("interaction", None)
-        if not self.admin_fields:
-            data.pop("admin_fields", None)
-        if not self.user_fields:
-            data.pop("user_fields", None)
+        if "settings" not in self.model_fields_set:
+            data.pop("settings", None)
         return data
 
     def presentation(self) -> dict:

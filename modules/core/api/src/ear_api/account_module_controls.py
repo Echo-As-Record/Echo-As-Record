@@ -177,17 +177,18 @@ class AccountModuleControls:
             {k: m.requires for k, m in declarations.items() if m.requires}
         )
         self._read_extensions = bool(self._allowed - STOCK_MODULES)
-        self._admin_fields = {
-            key: MappingProxyType(dict(manifest.admin_fields))
-            for key, manifest in declarations.items()
-        }
-        self._user_fields = {
-            key: MappingProxyType(dict(manifest.user_fields))
-            for key, manifest in declarations.items()
+        self._fields = {
+            scope: {
+                key: MappingProxyType(
+                    {k: f for k, f in manifest.settings.fields.items() if f.scope == scope}
+                )
+                for key, manifest in declarations.items()
+            }
+            for scope in ("system", "account")
         }
 
     def fields(self, module: str, *, operator: bool) -> Mapping[str, ControlField]:
-        declarations = self._admin_fields if operator else self._user_fields
+        declarations = self._fields["system" if operator else "account"]
         if module not in declarations:
             raise GatewayError(404, "not_found")
         return declarations[module]
@@ -229,7 +230,8 @@ class AccountModuleControls:
         fields = self.fields(module, operator=snapshot.account is None)
         return {
             "fields": {
-                key: spec.model_dump(mode="json", exclude_none=True) for key, spec in fields.items()
+                key: spec.model_dump(mode="json", exclude_none=True, exclude={"scope"})
+                for key, spec in fields.items()
             },
             # For repair show a valid proposed replacement, never pass incompatible
             # saved values as if they had been applied. The CAS revision remains intact.
@@ -274,7 +276,7 @@ class AccountModuleControls:
                 if external
                 else _File.model_validate(load_json_object(raw, max_bytes=_LIMIT))
             )
-            declarations = self._admin_fields if operator else self._user_fields
+            declarations = self._fields["system" if operator else "account"]
             for module, entry in state.modules.items():
                 if external and (
                     module in STOCK_MODULES or re.fullmatch(r"[a-z][a-z0-9_]{0,54}", module) is None
