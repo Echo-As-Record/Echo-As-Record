@@ -23,21 +23,21 @@ based-on: 录音、位置与 LibreChat 预处理源码、ingest 兼容接线、�
 
 长录音走下述 spool worker。单条 CLI 只处理显式选定的音频。启动器需可信模型资产、无网络、无凭据、私有临时盘和资源隔离，见[离线识别设置与隔离验证](ai-docs/offline-recognition.md)。单机长期运行和生产验收须另行验证。
 
-### 共享上传的时间与去重
+### 按渠道记录时间与去重
 
-网页与手机以相同录音字节和相同 UTC 开始时间共用一个任务。新发布的录音区间从上传方提供的开始时间算起，以 worker 完整解码所得时长确定结束时间。手机提供的结束时间只作校验：与实际媒体相差超过 1 ms 则失败，不发布录音；已经保存的两条结束时间声明在 UTC 归一化后必须完全一致，不使用这项容差。
+收件端将经核验的具体采集渠道绑定到任务。不同渠道即使上传相同字节、相同开始时间，也不能共用一个任务或录音记录。同一渠道重试复用该渠道的任务。录音区间从上传方提供的开始时间算起，以 worker 完整解码所得时长确定结束时间。手机声明的结束时间只作校验：与媒体相差超过 1 ms 则不发布；同一任务已经保存的两条结束时间声明在 UTC 归一化后须完全一致。
 
-手机先上传时，不提供结束时间的网页上传可以直接取得同一任务的当前状态。网页先上传时，只有等 worker 保存了已验证的结束时间，才可接收匹配的手机声明；此前显式拒绝，可在有验证结果后重试。旧作业没有保存这一验证信息时也会拒绝，不离线补算或重跑。重复接收沿用既有发布区间和作业状态；通过作业状态确认入库。实现见[共享录音接入](ai-docs/recording-intake.md)。
+发布的五类时序记录都带 `collection_channel_id`、`preprocessor_id=recording`、实际 `preprocessor_version` 和纯文本 `display_text`。局部说话人标签不是已确认的人名。准确查询、音频引用和跨记录关联仍以结构化 payload 为准。
 
 ## 独立录音上传预处理（本地、显式启用）
 
 `ear-native-worker` 是 `RecordingIntake` 的唯一 worker 实现；`tools/ear_recording_preprocess.py` 是同一实现的兼容入口。
 两个入口都只处理经验证的新音频，领取前必须核验专用发布身份，不接受普通 `adapter` 凭据。
 可信运维人员必须先显式建立持久切换点；只有切换后首次接收的新作业可领取。
-录音引用、转写、局部说话人、声纹和环境声按现有原始数据格式原子写入，不读取 GPS 或手机状态，
+录音引用、转写、局部说话人、声纹和环境声按采集时序记录契约原子写入，不读取 GPS 或手机状态，
 也不负责人物、地点归属。配置、切换、结果未知处理和下游关联方式见[实现说明](ai-docs/recording-preprocess.md)。
 
-受管调度按每次任务绑定录音设备设置。在使用新版离线识别 shim 与服务的主机上，服务端以 `server recognize --model-profile LABEL --task-placements` 显式开放经过部署验证的任务设备路径；MOSS 可选 CPU 或 CUDA，ECAPA 和 PaNNs 在这两条路径均使用 CPU。CPU 路径使用 float32，部署者须确认模型内存和限时足够。旧 daemon 不识别新请求时拒绝，不会把旧 GPU 的结果当作 CPU 成功。原始独立 CLI 不读取账号策略。设置页保存不代表成功；已发布结果的适配器版本带本任务的两个修订号与设备组合。
+受管调度按每次任务绑定录音设备设置。在使用新版离线识别 shim 与服务的主机上，服务端以 `server recognize --model-profile LABEL --task-placements` 显式开放经过部署验证的任务设备路径；MOSS 可选 CPU 或 CUDA，ECAPA 和 PaNNs 在这两条路径均使用 CPU。CPU 路径使用 float32，部署者须确认模型内存和限时足够。旧 daemon 不识别新请求时拒绝，不会把旧 GPU 的结果当作 CPU 成功。原始独立 CLI 不读取账号策略。设置页保存不代表成功；已发布结果的 `preprocessor_version` 带本任务的两个修订号与设备组合。
 
 ## 旧 Ear Evidence 导入（兼容入口）
 
@@ -55,6 +55,8 @@ uv run ear-adapter run --interval 60             # 常驻；SIGTERM/SIGINT 完�
 - 音频定位只在可信只读的 Brain inbox 视图中检查固定目录、媒体类型/扩展名、大小和整文件 SHA-256，拒绝软链接、硬链接和非常规文件。目录身份复核仅作尽力检测；运维须保持挂载与路径稳定。返回的定位结果为路径引用。HTTP 不跟随重定向、不使用环境代理，错误不记录敏感路径或响应。
 
 配置只读环境变量：`EAR_ADAPTER_EAR_URL`（通常为 `http://127.0.0.1:<port>/internal`）、`EAR_ADAPTER_EAR_TOKEN`、`EAR_ADAPTER_DATA_ROOT`（默认 `~/.octopus/local`）；远程另需 `EAR_ADAPTER_STORAGE_URL`（存储根地址，不带 `/v1`）和 `EAR_ADAPTER_STORAGE_TOKEN`。不自动加载 `deploy/.env`，不通过命令参数或日志传凭据。旧 Ear 读凭据须有 `evidence_readers` 和 `embedding_readers`，否则会隐藏声纹。
+
+直接旧 Ear 导入须另设可信的 `EAR_ADAPTER_COLLECTION_CHANNEL_ID`，和受管材料导入的 `--source-id` 指向同一渠道时使用同一值；不从 Evidence 自报的设备名推断。独立 `ear_native_once` 对应的渠道写入私有设置 `collection_channel_id`，不以通用的 `octopus` 代替。
 
 `ear-adapter` 的存储身份是 `adapter`，需要七类读权限：`audio_ref`、`local_speaker`、`voiceprint`、`transcript_segment`、`ambient_sound`、`gps_point`、`phone_info`；不需要订阅。每轮先验证七类读取权限。core 轮廓使用专用 `init-core-identities`；常规 `init-identities` 后须另行签发 adapter 身份。既有库按[存储的部署/身份说明](../../core/storage/ai-docs/deployment.md)核对，由获授权的运维签发或补足 adapter 专用权限。
 
@@ -96,11 +98,11 @@ uv run python modules/core/ingest/scripts/replay_record.py --device "$device" --
 
 常驻预处理可配置 `EAR_ADAPTER_DELIVERY_DB=<inbox>/.ear-ingest/delivery.sqlite3`。Context 晚于首次音频入库时，下一轮扫描按回执补写新增 GPS 和手机状态，保留原转写与声纹。
 
-读回可使用只读脚本，指定手机和带时区的起止时间，每行输出一个与区间相交的 `transcript_segment`，包括 `id`、`audio_ref_id` 和 `local_speaker_id`。说话人标签仅在同一 `speaker_scope` 有意义。
+读回可使用只读脚本，指定采集渠道 ID 和带时区的起止时间，每行输出一个与区间相交的 `transcript_segment`，包括 `id`、`audio_ref_id` 和 `local_speaker_id`。说话人标签仅在同一 `speaker_scope` 有意义。
 
 ```bash
 # 先配置 EAR_ADAPTER_STORAGE_URL 和 EAR_ADAPTER_STORAGE_TOKEN
-uv run python modules/preprocessing/recording/scripts/read_transcripts.py --device "$device" --start "$start" --end "$end"
+uv run python modules/preprocessing/recording/scripts/read_transcripts.py --collection-channel-id "$collection_channel_id" --start "$start" --end "$end"
 ```
 
 可配置的 Mac 启动入口与占位 LaunchAgent 见[部署说明](../../../deploy/launchagents/README.md)；隔离回放及其限度见[实现说明 7.4](ai-docs/implementation.md#74-独立识别进程的历史录音回放2026-11-14)。

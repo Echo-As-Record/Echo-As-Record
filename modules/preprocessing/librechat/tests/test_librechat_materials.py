@@ -75,7 +75,7 @@ class _Setup:
                 [sys.executable, str(self.script)], max_line_bytes=config.max_line_bytes
             ),
             ingestor=Ingestor(self.client, self.volume, config),
-            state=RunState(self.volume.root, config.device),
+            state=RunState(self.volume.root, config.collection_channel_id),
             material_root=self.inbox if material else None,
         )
 
@@ -285,6 +285,7 @@ def test_cli_routing_is_opt_in_one_shot_and_reports_total_size(
     setup.export.write_bytes(raw)
     monkeypatch.setattr(cli, "_remote", lambda _: setup.client)
     env = {
+        "EAR_LIBRECHAT_COLLECTION_CHANNEL_ID": "librechat",
         "EAR_LIBRECHAT_FILE_ROOT": str(setup.volume.root),
         "EAR_LIBRECHAT_MATERIAL_ROOT": str(setup.inbox),
         "EAR_LIBRECHAT_EXPORT_ARGV": json.dumps([sys.executable, str(setup.script)]),
@@ -358,6 +359,7 @@ def test_routed_cli_accepts_the_native_exporter_with_fixture_attachments(
     ]
     monkeypatch.setattr(cli, "_remote", lambda _: setup.client)
     env = {
+        "EAR_LIBRECHAT_COLLECTION_CHANNEL_ID": "librechat",
         "EAR_LIBRECHAT_FILE_ROOT": str(setup.volume.root),
         "EAR_LIBRECHAT_MATERIAL_ROOT": str(setup.inbox),
         "EAR_LIBRECHAT_EXPORT_ARGV": json.dumps(argv),

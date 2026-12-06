@@ -54,7 +54,11 @@ def _root(tmp_path: Path) -> Path:
 
 
 def _env(tmp_path: Path, **extra: str) -> dict[str, str]:
-    return {"EAR_LIBRECHAT_FILE_ROOT": str(_root(tmp_path)), **extra}
+    return {
+        "EAR_LIBRECHAT_COLLECTION_CHANNEL_ID": "librechat",
+        "EAR_LIBRECHAT_FILE_ROOT": str(_root(tmp_path)),
+        **extra,
+    }
 
 
 # -- registry --------------------------------------------------------------------------------------
@@ -87,7 +91,7 @@ def test_with_chat_types_is_idempotent_and_rejects_conflicting_definitions() -> 
 # -- configuration ---------------------------------------------------------------------------------
 def test_load_settings_defaults_and_validation() -> None:
     settings = cli.load_settings({})
-    assert settings.config.device == "librechat"
+    assert settings.config.collection_channel_id == "librechat"
     assert settings.full_every is not None and settings.full_every.days == 7
     assert settings.file_mode == 0o640 and settings.export_argv is None
 
@@ -95,7 +99,7 @@ def test_load_settings_defaults_and_validation() -> None:
         {
             "EAR_LIBRECHAT_EXPORT_ARGV": json.dumps(["ssh", "fixture-export-host", "exporter"]),
             "EAR_LIBRECHAT_FULL_EVERY_HOURS": "0",
-            "EAR_LIBRECHAT_DEVICE": "fixture-export-host",
+            "EAR_LIBRECHAT_COLLECTION_CHANNEL_ID": "fixture-export-host",
             "EAR_LIBRECHAT_ACCEPT_VERSIONS": "0.8.8, 0.9.0",
             "EAR_LIBRECHAT_FILE_MODE": "600",
         }
@@ -109,7 +113,7 @@ def test_load_settings_defaults_and_validation() -> None:
         {"EAR_LIBRECHAT_EXPORT_ARGV": "[]"},
         {"EAR_LIBRECHAT_EXPORT_ARGV": '["ssh", 5]'},
         {"EAR_LIBRECHAT_EXPORT_ARGV": '"ssh host"'},
-        {"EAR_LIBRECHAT_DEVICE": "bad device!"},
+        {"EAR_LIBRECHAT_COLLECTION_CHANNEL_ID": "bad device!"},
         {"EAR_LIBRECHAT_FULL_EVERY_HOURS": "nan"},
         {"EAR_LIBRECHAT_FULL_EVERY_HOURS": "-1"},
         {"EAR_LIBRECHAT_EXPORT_TIMEOUT": "0"},
@@ -198,7 +202,14 @@ def test_configuration_problems_exit_2_with_fixed_messages(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     export = _export_file(tmp_path)
-    assert cli.main(["once", "--from-file", str(export)], {}) == 2  # 缺 FILE_ROOT
+    assert cli.main(["once", "--from-file", str(export)], {}) == 2
+    assert "COLLECTION_CHANNEL_ID" in capsys.readouterr().out
+    assert (
+        cli.main(
+            ["once", "--from-file", str(export)], {"EAR_LIBRECHAT_COLLECTION_CHANNEL_ID": "test"}
+        )
+        == 2
+    )
     assert "FILE_ROOT" in capsys.readouterr().out
     assert (
         cli.main(

@@ -8,7 +8,8 @@ import httpx
 import jsonschema
 import pytest
 from ear_adapter.runtime import READ_TYPES as EAR_READ_TYPES
-from ear_contracts import NewRawRecord, RawRecord, Source, new_id
+from ear_contracts import new_id
+from ear_contracts.sequential import NewSequentialRecord, SequentialRecord
 from ear_storage_client import AppendRaw, Context, Create, MemoryStorage, Query
 from geo_adapter.providers import (
     AmapProvider,
@@ -19,17 +20,20 @@ from geo_adapter.providers import (
     select,
 )
 from geo_adapter.runtime import PENDING, Cache, Runner
+from referencing import Registry, Resource
 
 
 def point(storage, *, lat=35.0, lon=139.0, at=None):
     at = at or datetime(2026, 11, 1, tzinfo=UTC)
-    record = NewRawRecord(
+    record = NewSequentialRecord(
         id=new_id(),
         data_type="gps_point",
         event_start=at,
         event_end=at,
-        source=Source(device="synthetic", channel="test", user="default"),
-        adapter_version="test/1",
+        collection_channel_id="synthetic-point-channel",
+        preprocessor_id="test",
+        preprocessor_version="1",
+        display_text="合成定位观测",
         dedup_key=new_id(),
         payload={"latitude": lat, "longitude": lon},
     )
@@ -87,18 +91,13 @@ def test_cache_restart_rescan_and_pagination(tmp_path):
     assert Runner(store, [n], cache, delay=0).run_once()["written"] == 1
     assert len(calls) == 1
     result = store.query(Query("gps_geocode", where={"gps_point_id": p.id})).items[0]
-    assert isinstance(result, RawRecord)
+    assert isinstance(result, SequentialRecord)
+    assert result.collection_channel_id == p.collection_channel_id
+    assert result.preprocessor_id == "geo"
+    assert result.display_text == "定位地址解析：Synthetic address"
     assert result.event_start == result.event_end == p.event_start
     assert result.dedup_key == f"{p.id}:geocode:nominatim"
-    import json
-    from pathlib import Path
-
-    schema = json.loads(
-        (
-            Path(__file__).resolve().parents[4] / "contracts/records/raw-record.schema.json"
-        ).read_text()
-    )
-    jsonschema.validate(result.model_dump(mode="json"), schema)
+    _validate(result)
     cache.close()
 
 
@@ -461,9 +460,6 @@ def test_transient_defers_queue_and_recovers(tmp_path, age):
     ],
 )
 def test_invalid_coordinates_fail_and_continue(tmp_path, monkeypatch, lat, lon):
-    import json
-    from pathlib import Path
-
     store = MemoryStorage().client("adapter")
     # Storage rejects non-JSON NaN/Infinity on write; inject corrupt read data
     # to exercise the runner's defensive handling without weakening storage.
@@ -500,7 +496,8 @@ def test_invalid_coordinates_fail_and_continue(tmp_path, monkeypatch, lat, lon):
     }
     assert len(calls) == 1
     result = store.query(Query("gps_geocode", where={"gps_point_id": bad.id})).items[0]
-    assert isinstance(result, RawRecord)
+    assert isinstance(result, SequentialRecord)
+    assert result.display_text == "定位地址解析失败。"
     assert result.payload["provider"] == "invalid"
     assert result.dedup_key == f"{bad.id}:geocode:invalid"
     assert all(
@@ -508,12 +505,7 @@ def test_invalid_coordinates_fail_and_continue(tmp_path, monkeypatch, lat, lon):
         for key, value in result.payload.items()
         if key not in {"gps_point_id", "provider", "status"}
     )
-    schema = json.loads(
-        (
-            Path(__file__).resolve().parents[4] / "contracts/records/raw-record.schema.json"
-        ).read_text()
-    )
-    jsonschema.validate(result.model_dump(mode="json"), schema)
+    _validate(result)
     assert (
         store.query(Query("gps_geocode", where={"gps_point_id": good.id}))
         .items[0]
@@ -645,3 +637,16 @@ def test_building_cache_namespace_ignores_v1(tmp_path, name):
     assert "building_name" in result
     assert len(calls) == 1
     cache.close()
+
+
+def _validate(result: SequentialRecord) -> None:
+    import json
+    from pathlib import Path
+
+    directory = Path(__file__).resolve().parents[4] / "contracts/records"
+    schema = json.loads((directory / "sequential-record.schema.json").read_text())
+    raw = json.loads((directory / "raw-record.schema.json").read_text())
+    validator = jsonschema.Draft202012Validator(
+        schema, registry=Registry().with_resource(raw["$id"], Resource.from_contents(raw))
+    )
+    validator.validate(result.model_dump(mode="json"))

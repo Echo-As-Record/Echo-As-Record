@@ -16,7 +16,7 @@ from ear_storage.source_evidence import (
 )
 from ear_storage_client import AppendRaw, Context, PermissionDenied, Query
 from ear_storage_client.remote import RemoteStorageClient
-from ear_storage_client.testing import make_raw
+from ear_storage_client.testing import make_raw, make_sequential
 from fastapi.testclient import TestClient
 
 from .test_http_postgres import live_server
@@ -107,7 +107,7 @@ def test_intake_acl_is_exact_and_separate_from_read_and_writes(pg_dsn):
                             remote.query(Query(SOURCE_EVIDENCE))
                         with pytest.raises(PermissionDenied):
                             remote.write(
-                                [AppendRaw(make_raw("transcript_segment", {}, start=POINT))],
+                                [AppendRaw(make_sequential("transcript_segment", {}, start=POINT))],
                                 Context.system(),
                             )
                     with pytest.raises(PermissionDenied):

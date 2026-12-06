@@ -30,6 +30,7 @@ from ear_contracts.base import (
     UtcDatetime,
 )
 from ear_contracts.events import TraceFields
+from ear_contracts.sequential import SequentialRecord
 from ear_contracts.source_evidence import SOURCE_EVIDENCE, SourceEvidencePayload
 
 DataKind = Literal["raw_record", "semantic", "rule", "system_record"]
@@ -199,7 +200,7 @@ class SemanticRecord(TraceFields):
         return self.status == "superseded"
 
 
-Record = RawRecord | SemanticRecord
+Record = SequentialRecord | RawRecord | SemanticRecord
 """按 id 读取时可能得到的数据。规则也用 SemanticRecord 表示。"""
 
 
@@ -282,5 +283,7 @@ class DependencyRecord(BaseModel):
 def record_from_dict(data: dict[str, Any]) -> Record:
     """按字段区分原始数据和有版本的数据。"""
     if "ingested_at" in data:
+        if "collection_channel_id" in data:
+            return SequentialRecord.model_validate(data)
         return RawRecord.model_validate(data)
     return SemanticRecord.model_validate(data)

@@ -162,7 +162,9 @@ class Runner:
         report: IngestReport | None = None
         advanced = False
         try:
-            route = SnapshotRoute(root, self.ingestor.volume.root, self.ingestor.config.device)
+            route = SnapshotRoute(
+                root, self.ingestor.volume.root, self.ingestor.config.collection_channel_id
+            )
             state.check_route(root, route.target)
             inbox = Inbox(root)
             state.check_route(root, route.target, bind=True)

@@ -69,7 +69,7 @@ from ear_storage_client import (
 )
 from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.remote_errors import CommitUnknown
-from ear_storage_client.testing import make_raw, ts
+from ear_storage_client.testing import make_raw, make_sequential, ts
 from nats.js.errors import NotFoundError
 from starlette.responses import Response
 
@@ -274,7 +274,7 @@ def seed_request(rt):
     rt.store.client("adapter").write(
         [
             AppendRaw(
-                make_raw(
+                make_sequential(
                     "transcript_segment",
                     {"text": "synthetic only"},
                     id=transcript,
@@ -283,7 +283,9 @@ def seed_request(rt):
                 )
             ),
             AppendRaw(
-                make_raw("voiceprint", {"local_speaker": "A"}, id=voice, start=START, end=END)
+                make_sequential(
+                    "voiceprint", {"local_speaker": "A"}, id=voice, start=START, end=END
+                )
             ),
         ],
         Context.system(),

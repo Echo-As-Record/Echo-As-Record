@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from .conftest import STORAGE_USER, headers, settings
-from .test_evidence import MockWire, raw
+from .test_evidence import MockWire, raw, source_evidence_record
 from .test_no_auth import ORIGIN
 
 
@@ -41,7 +41,12 @@ def test_source_evidence_projects_only_bounded_text_with_live_ordinary_access(
     mode, kind, key, text
 ):
     wire = MockWire()
-    row = raw(kind, **{key: text}, file_ref={"path": "private"}, filename="private")
+    row = raw(
+        kind,
+        **{key: text},
+        file_ref={"path": "private", "sha256": "0" * 64, "size": 1},
+        filename="private",
+    )
     wire.reader.records[row.id] = row
     path = f"/v1/source-evidence/{row.id}"
     no_auth = mode != "bearer"
@@ -143,8 +148,8 @@ def test_source_evidence_no_auth_rejects_invalid_requests_before_storage():
 
 def test_generic_source_read_is_an_independent_opt_in():
     wire = MockWire()
-    row = raw(
-        "source_evidence", source_id="private-source-id", revision=2, kind="text", text="synthetic"
+    row = source_evidence_record(
+        source_id="private-source-id", revision=2, kind="text", text="synthetic"
     )
     chat = raw("chat_message", text="synthetic chat")
     wire.reader.records.update({r.id: r for r in (row, chat)})

@@ -10,25 +10,19 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-ADAPTER_VERSION = "librechat-chat/0.1.0"
-"""同一 adapter_version 内用确定性 id 和修订号去重；升级它会产生一批新数据，旧数据保留。"""
-
-CHANNEL = "librechat"
 EXPORT_FORMAT = "ear-librechat-export/1"
 REQUEST_FORMAT = "ear-librechat-export-request/1"
 
 SUPPORTED_LIBRECHAT_VERSIONS: frozenset[str] = frozenset({"0.8.9"})
 """已对照其 data-schemas 核对过字段的 LibreChat 版本；其他版本须显式 --accept-version。"""
 
-_DEVICE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_CHANNEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
 @dataclass(frozen=True, slots=True)
 class LibreChatConfig:
-    adapter_version: str = ADAPTER_VERSION
-    device: str = "librechat"
-    """`source.device`：LibreChat 实例名，只在配置里选择，不从数据里读取。"""
-    user: str = "default"
+    collection_channel_id: str = "librechat"
+    """可信宿主指定的采集实例。远程 CLI 必须显式指定，导出帧不能覆盖。"""
     max_text_chars: int = 200_000
     """单条 chat_message.text 的上限；更长的全文进入私有文件卷，payload 带 text_file_ref。"""
     max_aux_chars: int = 64_000
@@ -40,8 +34,8 @@ class LibreChatConfig:
     supported_versions: frozenset[str] = field(default=SUPPORTED_LIBRECHAT_VERSIONS)
 
     def __post_init__(self) -> None:
-        if not _DEVICE.fullmatch(self.device):
-            raise ValueError("device 必须是 1–64 个字母数字、点、下划线或连字符")
+        if not _CHANNEL_ID.fullmatch(self.collection_channel_id):
+            raise ValueError("collection_channel_id 必须是 1–64 个字母数字、点、下划线或连字符")
         for name in (
             "max_text_chars",
             "max_aux_chars",

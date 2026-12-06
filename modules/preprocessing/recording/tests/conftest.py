@@ -13,7 +13,7 @@ from ear_adapter.testing import evidence_json
 
 @pytest.fixture
 def config() -> AdapterConfig:
-    return AdapterConfig()
+    return AdapterConfig(collection_channel_id="legacy-ear:synthetic")
 
 
 @pytest.fixture

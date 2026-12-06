@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
-from ear_contracts import RawRecord
 from ear_storage_client import TimeRange
 
 from ear_extraction.artifacts import plain_markdown
@@ -22,12 +21,17 @@ from ear_extraction.segmentation import (
     validate_anonymous_activity,
     validate_segments,
 )
+from ear_extraction.source_evidence import EvidenceRecord
 
 Ask = Callable[[str, dict[str, Any], type], Any]
 
 
 def segment(
-    ask: Ask, interval: Interval, evidence: list[RawRecord], *, transcript_only: bool = False
+    ask: Ask,
+    interval: Interval,
+    evidence: Sequence[EvidenceRecord],
+    *,
+    transcript_only: bool = False,
 ) -> Segmentation:
     data = {
         "interval": interval.model_dump(mode="json"),

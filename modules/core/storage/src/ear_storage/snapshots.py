@@ -19,7 +19,6 @@ import psycopg
 from ear_contracts import (
     DataTypeSpec,
     DependencyRecord,
-    RawRecord,
     ReevaluationResult,
     Registry,
     SemanticRecord,
@@ -32,6 +31,7 @@ from ear_storage_client.completion import _indexed_result
 from ear_storage_client.engine import State, canonical_json
 from ear_storage_client.memory import _StateReader
 from ear_storage_client.queries import DependencySet
+from ear_storage_client.raw_envelope import decode_stored_json
 from ear_storage_client.wire import SnapshotProfile
 from psycopg import sql
 
@@ -483,7 +483,7 @@ def load_reader(
                 raise SnapshotUnavailable("invalid collection revision metadata")
             state.type_revisions[dtype] = revision
         elif kind == "raw":
-            raw = RawRecord.model_validate_json(text)
+            raw = decode_stored_json(text)
             state.raw[raw.id] = raw
         elif kind == "version":
             record = SemanticRecord.model_validate_json(text)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 from collections.abc import Mapping, Sequence
@@ -9,19 +10,19 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from ear_contracts import NewRawRecord, Source, is_id
+from ear_contracts import is_id
 from ear_contracts.native_audio import (
     NATIVE_ADAPTER_VERSION,
     NATIVE_PROFILE,
     deterministic_id,
     native_input_key,
 )
+from ear_contracts.sequential import NewSequentialRecord
 from ear_storage_client import AppendRaw, Context, PermissionDenied, WriteOp, WriteResult
 
 from ear_storage.auth import Principal
 
 _CHANNEL = "recording_intake"
-_SOURCE = Source(device=_CHANNEL, channel=_CHANNEL, user="default")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _LABEL = re.compile(r"[A-Za-z0-9._-]{1,128}")
 _AUDIO_SUFFIXES = {"audio/wav": ".wav", "audio/mp4": ".m4a"}
@@ -69,14 +70,23 @@ class RecordingPublishPolicy:
             if self.profile is None
             else (NATIVE_ADAPTER_VERSION + "+" + self.profile)
         )
-        records: dict[str, NewRawRecord] = {}
+        records: dict[str, NewSequentialRecord] = {}
         keys: set[tuple[str, str]] = set()
-        audio: NewRawRecord | None = None
+        audio: NewSequentialRecord | None = None
         for op in ops:
-            if not isinstance(op, AppendRaw):
+            if not isinstance(op, AppendRaw) or not isinstance(op.record, NewSequentialRecord):
                 raise PermissionDenied("access denied")
             record = op.record
-            _require(record.source == _SOURCE and record.adapter_version == version)
+            _require(
+                record.preprocessor_id == "recording"
+                and "ear-native/" + record.preprocessor_version == version
+                and bool(record.collection_channel_id.strip())
+                and record.collection_channel_id == record.collection_channel_id.strip()
+                and record.collection_channel_id.isprintable()
+                and record.collection_channel_id != _CHANNEL
+                and record.payload.get("source_system") == "ear-native"
+                and _text(record.display_text)
+            )
             key = (record.data_type, record.dedup_key)
             _require(record.id not in records and key not in keys)
             keys.add(key)
@@ -98,6 +108,7 @@ class RecordingPublishPolicy:
             if record is audio:
                 continue
             p = record.payload
+            _require(record.collection_channel_id == audio.collection_channel_id)
             _require(p.get("audio_ref_id") == audio.id)
             _require(audio.event_start <= record.event_start < record.event_end <= audio.event_end)
             suffix = _derived_suffix(record)
@@ -173,23 +184,27 @@ def _number(value: Any) -> bool:
         return False
 
 
-def _ref(records: Mapping[str, NewRawRecord], value: Any, data_type: str) -> NewRawRecord:
+def _ref(
+    records: Mapping[str, NewSequentialRecord], value: Any, data_type: str
+) -> NewSequentialRecord:
     row = records.get(value) if is_id(value) else None
     if row is None or row.data_type != data_type:
         raise PermissionDenied("access denied")
     return row
 
 
-def _identity(record: NewRawRecord, key: str) -> None:
+def _identity(record: NewSequentialRecord, key: str) -> None:
     _require(
         record.dedup_key == key
         and record.id
-        == deterministic_id(record.event_start, record.data_type, record.adapter_version, key)
+        == deterministic_id(
+            record.event_start, record.data_type, "ear-native/" + record.preprocessor_version, key
+        )
     )
 
 
-def _audio_key(record: NewRawRecord, request_id: str) -> str:
-    p = _object(record.payload, "file_ref media_type upstream")
+def _audio_key(record: NewSequentialRecord, request_id: str) -> str:
+    p = _object(record.payload, "file_ref media_type upstream source_system")
     _require(
         p["upstream"]
         == {
@@ -210,8 +225,8 @@ def _audio_key(record: NewRawRecord, request_id: str) -> str:
     _require(file["path"] == path)
     return native_input_key(
         _CHANNEL,
-        _SOURCE.user,
-        _CHANNEL,
+        "default",
+        hashlib.sha256(record.collection_channel_id.encode()).hexdigest(),
         request_id,
         request_id,
         request_id,
@@ -224,18 +239,18 @@ def _audio_key(record: NewRawRecord, request_id: str) -> str:
     )
 
 
-def _derived_suffix(record: NewRawRecord) -> str:
+def _derived_suffix(record: NewSequentialRecord) -> str:
     p = record.payload
     match record.data_type:
         case "local_speaker":
-            _object(p, "audio_ref_id label upstream")
+            _object(p, "audio_ref_id label upstream source_system")
             scope = _object(p["upstream"], "diarization_scope_id")
             return f"speaker:{_label(scope['diarization_scope_id'])}:{_label(p['label'])}"
         case "transcript_segment":
             _object(
                 p,
                 "audio_ref_id text language local_speaker_id voiceprint_id overlap "
-                "model_version upstream",
+                "model_version upstream source_system",
             )
             _require(_text(p["text"]) and _text(p["model_version"]))
             _require(p["language"] is None or _text(p["language"]))
@@ -247,7 +262,7 @@ def _derived_suffix(record: NewRawRecord) -> str:
             _object(
                 p,
                 "audio_ref_id local_speaker_id embedding sample_quality "
-                "transcript_segment_ids model_version upstream",
+                "transcript_segment_ids model_version upstream source_system",
             )
             _require(_text(p["model_version"]))
             _require(p["sample_quality"] is None or _number(p["sample_quality"]))
@@ -265,7 +280,7 @@ def _derived_suffix(record: NewRawRecord) -> str:
             upstream = _object(p["upstream"], "resolution_id")
             return f"voiceprint:{_label(upstream['resolution_id'])}"
         case "ambient_sound":
-            _object(p, "audio_ref_id label taxonomy model_version upstream")
+            _object(p, "audio_ref_id label taxonomy model_version upstream source_system")
             _require(all(_text(p[key]) for key in ("label", "taxonomy", "model_version")))
             upstream = _object(p["upstream"], "audio_event_id")
             return f"ambient:{_label(upstream['audio_event_id'])}"

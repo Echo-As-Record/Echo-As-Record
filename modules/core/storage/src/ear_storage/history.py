@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 
 from ear_contracts import DataChanged, is_id, new_id
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import FinishReevaluation, InvalidRequest, MarkProcessed, PermissionDenied
 from ear_storage_client.engine import canonical_json
 from psycopg import sql
@@ -243,11 +244,11 @@ def _stale_owned(conn, module, types, allowed):
         state = State()
         current = get_record(conn, ref.id)
         previous = get_record(conn, ref.id, ref.version)
-        if isinstance(current, RawRecord):
+        if isinstance(current, RawRecord | SequentialRecord):
             state.raw[ref.id] = current
         elif isinstance(current, SemanticRecord):
             state.versions[ref.id] = (current,)
-        if isinstance(previous, RawRecord | SemanticRecord):
+        if isinstance(previous, RawRecord | SequentialRecord | SemanticRecord):
             state.prior[(ref.id, ref.version)] = previous
         if stale(state, ref, edge.fields):
             items.setdefault((dtype, rid), "candidate")

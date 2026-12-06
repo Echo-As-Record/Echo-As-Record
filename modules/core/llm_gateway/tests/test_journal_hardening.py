@@ -11,7 +11,7 @@ from ear_llm_gateway.journal import Journal
 from ear_llm_gateway.models import GatewayError, ProviderResult
 from ear_storage_client import AppendRaw, Context, Create, PermissionDenied, PutSystemRecord
 from ear_storage_client.protocol import StorageClient
-from ear_storage_client.testing import make_raw
+from ear_storage_client.testing import make_sequential
 
 from .test_gateway import HEADERS, Harness
 
@@ -25,7 +25,7 @@ def row_for(journal, call_id, module):
 def seed(h, kind, call_id):
     if kind == "raw":
         h.store.client("adapter").write(
-            [AppendRaw(make_raw("gps_point", {}, start=datetime.now(UTC), id=call_id))],
+            [AppendRaw(make_sequential("gps_point", {}, start=datetime.now(UTC), id=call_id))],
             Context.system(),
         ).check()
     elif kind == "system":

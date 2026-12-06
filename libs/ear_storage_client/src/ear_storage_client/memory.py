@@ -36,6 +36,7 @@ from ear_contracts import (
     new_id,
     utcnow,
 )
+from ear_contracts.sequential import SequentialRecord
 
 from ear_storage_client.completion import _indexed_result
 from ear_storage_client.context import Context
@@ -126,8 +127,12 @@ class _StateReader:
 
     def _select(self, query: Query) -> list[QueryItem]:
         spec = self._spec(query.data_type)
-        if query.source_user is not None and spec.kind != "raw_record":
-            raise InvalidRequest("source_user 只用于原始数据")
+        if query.source_user is not None and (
+            spec.kind != "raw_record" or spec.is_sequential_record
+        ):
+            raise InvalidRequest("source_user only applies to direct raw records")
+        if query.collection_channel_id is not None and not spec.is_sequential_record:
+            raise InvalidRequest("collection_channel_id only applies to sequential records")
         excluded: set[str] = set()
         if query.unreferenced_by is not None:
             ref_type, ref_field = query.unreferenced_by
@@ -149,9 +154,25 @@ class _StateReader:
 
         items: list[QueryItem]
         if spec.kind == "raw_record":
-            raws = [r for r in self._s.raw.values() if r.data_type == query.data_type]
+            raws = [
+                r
+                for r in self._s.raw.values()
+                if r.data_type == query.data_type
+                and (not spec.is_sequential_record or isinstance(r, SequentialRecord))
+            ]
             if query.source_user is not None:
-                raws = [r for r in raws if r.source.user == query.source_user]
+                raws = [
+                    r
+                    for r in raws
+                    if not isinstance(r, SequentialRecord) and r.source.user == query.source_user
+                ]
+            if query.collection_channel_id is not None:
+                raws = [
+                    r
+                    for r in raws
+                    if isinstance(r, SequentialRecord)
+                    and r.collection_channel_id == query.collection_channel_id
+                ]
             items = list(raws)
         elif spec.versioned:
             items = [

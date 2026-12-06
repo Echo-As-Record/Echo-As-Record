@@ -9,11 +9,11 @@ from ear_attribution.transactions import CommitJournal, Transactions
 from ear_contracts import (
     DataChanged,
     Event,
-    RawRecord,
     ReevaluationRequested,
     ReevaluationResult,
     SemanticRecord,
 )
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import (
     Context,
     FinishReevaluation,
@@ -128,9 +128,9 @@ class PersonMemoryWorker:
                 check_scope(existing, scope_key(self.since))
                 return [Supersede(EPISODE_TYPE, existing.id, existing.version)]
             return episode_ops(reader, record.id, since=self.since)
-        segments: list[RawRecord] = []
+        segments: list[SequentialRecord] = []
         if event.data_type == "transcript_segment":
-            if not isinstance(record, RawRecord):
+            if not isinstance(record, SequentialRecord):
                 raise ValueError("invalid transcript")
             segments = [record]
         elif isinstance(record, SemanticRecord):
@@ -142,7 +142,7 @@ class PersonMemoryWorker:
             for item in iter_query(
                 reader, Query("transcript_segment", where={"voiceprint_id": subject})
             ):
-                if not isinstance(item, RawRecord):
+                if not isinstance(item, SequentialRecord):
                     raise ValueError("invalid transcript")
                 segments.append(item)
         else:

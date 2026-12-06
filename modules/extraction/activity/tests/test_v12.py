@@ -20,7 +20,7 @@ from ear_storage_client import (
     Supersede,
     Update,
 )
-from ear_storage_client.testing import make_raw, ts
+from ear_storage_client.testing import make_sequential, ts
 
 RANGE = Interval(start=ts("2026-11-05T09:00:00Z"), end=ts("2026-11-05T10:00:00Z"))
 
@@ -198,7 +198,7 @@ def test_missing_name_is_depended_on_for_first_naming(env):
 
 def offline_geocode(point, status="ok"):
     # Offline synthetic map result, written by the actual adapter identity.
-    geocode = make_raw(
+    geocode = make_sequential(
         "gps_geocode",
         {
             "gps_point_id": point.id,
@@ -223,10 +223,9 @@ def offline_geocode(point, status="ok"):
         },
         start=point.event_start,
         end=point.event_end,
-        device=point.source.device,
-        channel=point.source.channel,
-        user=point.source.user,
-        adapter_version="offline-fixture/1.0",
+        collection_channel_id=point.collection_channel_id,
+        preprocessor_id="offline-fixture",
+        preprocessor_version="1.0",
         dedup_key=f"{point.id}:geocode:offline",
     )
     return geocode
@@ -234,7 +233,7 @@ def offline_geocode(point, status="ok"):
 
 def test_all_interval_attributions_even_uncited_are_registered(env):
     gps, place, attr = new_id(), new_id(), new_id()
-    point = make_raw(
+    point = make_sequential(
         "gps_point", {"latitude": 0.0, "longitude": 0.0}, id=gps, start="2026-11-05T09:30:00Z"
     )
     env.store.client("adapter").write(
@@ -262,7 +261,9 @@ def test_all_interval_attributions_even_uncited_are_registered(env):
 
 @pytest.mark.parametrize("status", ["ok", "no_result", "failed"])
 def test_geocode_gate_waits_for_record_and_accepts_terminal_offline_results(env, status):
-    point = make_raw("gps_point", {"latitude": 0.0, "longitude": 0.0}, start="2026-11-05T09:30:00Z")
+    point = make_sequential(
+        "gps_point", {"latitude": 0.0, "longitude": 0.0}, start="2026-11-05T09:30:00Z"
+    )
     env.store.client("adapter").write([AppendRaw(point)], Context.system()).check()
     with pytest.raises(Waiting, match="attributions_pending"):
         raw_inputs(env.client, RANGE)
@@ -290,6 +291,36 @@ def test_geocode_gate_waits_for_record_and_accepts_terminal_offline_results(env,
     assert evidence["payload"] == geocode.payload
     assert evidence["event_start"] == point.model_dump(mode="json")["event_start"]
     assert evidence["event_end"] == point.model_dump(mode="json")["event_end"]
+
+
+def test_geocode_cannot_claim_another_channels_point(env):
+    from ear_extraction.domain import Blocked
+
+    point = make_sequential(
+        "gps_point",
+        {"latitude": 0.0, "longitude": 0.0},
+        start=RANGE.start,
+        collection_channel_id="phone:a",
+    )
+    geocode = offline_geocode(point).model_copy(update={"collection_channel_id": "phone:b"})
+    env.store.client("adapter").write(
+        [AppendRaw(point), AppendRaw(geocode)], Context.system()
+    ).check()
+    place = new_id()
+    env.store.client("attribution").write(
+        [
+            Create("place", place, {"name": "Synthetic place", "references": []}),
+            Create(
+                "attribution",
+                new_id(),
+                {"subject_id": point.id, "target_type": "place", "target_id": place},
+            ),
+        ],
+        Context.system(),
+    ).check()
+    with pytest.raises(Blocked, match="geocode_source_mismatch"):
+        raw_inputs(env.client, RANGE)
+    assert not env.model.calls
 
 
 def test_zero_rules_still_saves_selection_and_new_rule_does_not_scan_history(env):

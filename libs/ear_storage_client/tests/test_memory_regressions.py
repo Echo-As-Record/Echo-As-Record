@@ -28,7 +28,7 @@ from ear_storage_client import (
     StorageClient,
     TimeRange,
 )
-from ear_storage_client.testing import make_raw, ts
+from ear_storage_client.testing import make_sequential, ts
 
 SYS = Context.system()
 TIMEOUT = 5.0
@@ -38,7 +38,7 @@ def _voiceprints(storage: MemoryStorage, n: int = 2) -> list[str]:
     """写入 n 条声纹，返回对应 data_changed 的 event_id（按发布顺序）。"""
     adapter = storage.client("adapter")
     for i in range(n):
-        rec = make_raw("voiceprint", {"local_speaker": "C"}, start=f"2026-10-29T06:0{i}:00Z")
+        rec = make_sequential("voiceprint", {"local_speaker": "C"}, start=f"2026-10-29T06:0{i}:00Z")
         adapter.write([AppendRaw(rec)], SYS).check()
     return [e.event_id for e in storage.events]
 
@@ -230,7 +230,7 @@ def test_empty_time_range_matches_nothing() -> None:
     adapter = MemoryStorage().client("adapter")
     spans = [(t, t), (t - minute, t + minute), (t, t + 5 * minute), (t - 5 * minute, t)]
     for start, end in spans:
-        adapter.write([AppendRaw(make_raw("gps_point", start=start, end=end))], SYS).check()
+        adapter.write([AppendRaw(make_sequential("gps_point", start=start, end=end))], SYS).check()
 
     assert adapter.count(Query("gps_point", time=empty)) == 0
     assert adapter.query(Query("gps_point", time=empty)).items == ()

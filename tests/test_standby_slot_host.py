@@ -90,22 +90,38 @@ def test_actual_directory_protocol_only_proof_and_binding_leave_worker(tmp_path)
 def test_blank_file_audit_rejects_spool_journal_and_profile(tmp_path):
     for sub in ("spool", "spool/blobs", "gateway", "model-profile", "extraction-state"):
         (tmp_path / sub).mkdir(mode=0o700)
-    for filename, tables in [
-        ("spool/intake.sqlite3", ("jobs", "source_bindings")),
-        ("gateway/journal.sqlite3", ("calls",)),
-    ]:
-        with sqlite3.connect(tmp_path / filename) as c:
-            for table in tables:
-                c.execute(f"create table {table}(i int)")
-        (tmp_path / filename).chmod(0o600)
+    from ear_adapter.recording_intake import RecordingIntake
+
+    RecordingIntake(tmp_path / "spool").arm_new_uploads()
+    spool_db = tmp_path / "spool/intake.sqlite3"
+    journal_db = tmp_path / "gateway/journal.sqlite3"
+    with sqlite3.connect(journal_db) as c:
+        c.execute("create table calls(i int)")
+    journal_db.chmod(0o600)
     verify_blank_files(tmp_path, mapped=False)
-    for filename, table in [
-        ("spool/intake.sqlite3", "jobs"),
-        ("spool/intake.sqlite3", "source_bindings"),
-        ("gateway/journal.sqlite3", "calls"),
+    with sqlite3.connect(spool_db) as c:
+        c.execute("PRAGMA user_version=1")
+    with pytest.raises(LayoutError):
+        verify_blank_files(tmp_path, mapped=False)
+    with sqlite3.connect(spool_db) as c:
+        assert c.execute("PRAGMA user_version").fetchone() == (1,)  # Never migrate at offer.
+        c.execute("PRAGMA user_version=2")
+    for filename, table, insert in [
+        (
+            spool_db,
+            "jobs",
+            "insert into jobs (id,collection_channel_id,digest,size,kind,media,"
+            "started_at,state) values ('one','test','digest',1,'audio','audio/wav','now','queued')",
+        ),
+        (
+            spool_db,
+            "source_bindings",
+            "insert into source_bindings values ('test','phone','1','one')",
+        ),
+        (journal_db, "calls", "insert into calls values(1)"),
     ]:
-        with sqlite3.connect(tmp_path / filename) as c:
-            c.execute(f"insert into {table} values(1)")
+        with sqlite3.connect(filename) as c:
+            c.execute(insert)
         with pytest.raises(LayoutError):
             verify_blank_files(tmp_path, mapped=False)
         with sqlite3.connect(tmp_path / filename) as c:

@@ -23,6 +23,6 @@ def with_chat_types(registry: Registry = DEFAULT_REGISTRY) -> Registry:
             missing.append(spec)
             continue
         have = registry.get(spec.name)
-        if (have.kind, have.writer) != (spec.kind, spec.writer):
+        if not registry.is_core(spec.name) or have != spec:
             raise ValueError(f"{spec.name} 已登记为 {have.kind}/{have.writer}，与本适配器不一致")
     return registry.extend_core(*missing) if missing else registry

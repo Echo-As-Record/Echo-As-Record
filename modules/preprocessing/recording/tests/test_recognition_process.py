@@ -20,13 +20,18 @@ from ear_adapter.native_channels import CaptureInput
 from ear_adapter.native_pipeline import RecognitionProvider, ingest_native, native_audio_ref_id
 from ear_adapter.recognition_process import RecognitionProcess, RecognitionProcessError
 from ear_adapter.runtime import AlreadyIngested, Failed, Ingested
-from ear_contracts import DataChanged, RawRecord, format_utc
+from ear_contracts import DataChanged, format_utc
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import MemoryStorage
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux worker transport")
 START = datetime(2000, 1, 1, microsecond=123456, tzinfo=UTC)
 END = START + timedelta(seconds=1)
-CFG = AdapterConfig(channel="fixture", adapter_version="ear-native/0.1.0+synthetic")
+CFG = AdapterConfig(
+    collection_channel_id="synthetic:native",
+    channel="fixture",
+    adapter_version="ear-native/0.1.0+synthetic",
+)
 DIAGNOSTIC = "SYNTHETIC_PRIVATE_BODY"
 
 # No import of the legacy bridge or any model. Marker files contain synthetic
@@ -199,10 +204,10 @@ def test_atomic_native_read_dedup_and_distinct_successive_jobs(
             assert isinstance(ingested, Ingested) and ingested.deduplicated == 0
             events = [e for e in store.events[-5:] if isinstance(e, DataChanged)]
             assert len(events) == 5 and len({e.batch_id for e in events}) == 1
-            records: dict[str, RawRecord] = {}
+            records: dict[str, SequentialRecord] = {}
             for event in events:
                 record = client.get(event.data_id)
-                assert isinstance(record, RawRecord)
+                assert isinstance(record, SequentialRecord)
                 records[record.data_type] = record
             audio = records.pop("audio_ref")
             assert audio.id == native_audio_ref_id(capture, CFG)
@@ -337,7 +342,8 @@ def test_bounded_process_io_and_group_teardown(
             try:
                 if "State:\tZ" in status.read_text():
                     break
-            except FileNotFoundError:
+            except (FileNotFoundError, ProcessLookupError):
+                # procfs may report ENOENT on open or ESRCH on read after exit.
                 break
             time.sleep(0.01)
         else:

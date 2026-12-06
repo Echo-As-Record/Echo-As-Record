@@ -6,14 +6,14 @@ based-on: modules/preprocessing/recording/src/ear_adapter/convert.py；contracts
 
 # 预处理 写入的原始数据：payload 字段
 
-统一字段（id、时间、来源、适配器版本、去重键）见 `contracts/records/raw-record.schema.json`。本文只列 payload。旧 Ear 输入字段随 `convert.py` 同步；gps_geocode 按已采纳提案和共享契约实现。
+公共字段（ID、时间、采集渠道、预处理器及版本、去重键和缺省显示文本）见[时序记录契约](../../../../contracts/records/sequential-record.schema.json)。本文只列 payload。旧 Ear 输入字段随 `convert.py` 同步；gps_geocode 按已采纳提案和共享契约实现。
 
 ## 旧 Ear 输入共同约定（ear_adapter）
 
 - 时间一律 UTC。一段录音的数据在**同一批**写入：收到任何一条的事件时，它引用的其他数据都已经能读到。
 - `*_id` 字段都是 Ear 原始数据的 id，可以直接 `get`。
 - `upstream` 只用于排查，记下旧 Ear 里的 id；不要依赖它做业务判断。
-- `source.device` 是 Brain 实例 id（手机），`source.channel = "octopus"`，`source.user = "default"`。
+- `collection_channel_id` 来自可信收件或进程配置。每条输出的 `payload.source_system` 由预处理器写定：旧 Ear 转换是 `ear`，原生识别是 `ear-native`。它区分材料系统，不是渠道实例，也不参与账号鉴权。
 - 不写置信度：旧 Ear 的转写置信度、环境声置信度、推断出的手机事件都不导入（设计：不使用置信度；原始数据只来自确定计算）。
 
 ## audio_ref：一段录音

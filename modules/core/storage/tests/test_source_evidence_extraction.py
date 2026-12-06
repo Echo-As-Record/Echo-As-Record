@@ -20,7 +20,7 @@ from ear_storage.source_evidence import (
 )
 from ear_storage_client import AppendRaw, Context, Query
 from ear_storage_client.remote import RemoteStorageClient
-from ear_storage_client.testing import make_raw, ts
+from ear_storage_client.testing import make_raw, make_sequential, ts
 
 from .test_http_postgres import live_server
 
@@ -135,34 +135,40 @@ def test_fourth_source_joins_processing_and_channel_settings_stay_independent(
             )
             path = tmp_path / f"{name}.ndjson"
             if name == "legacy_ear":
-                row = make_raw(
+                row = make_sequential(
                     "transcript_segment",
-                    {"text": "legacy"},
+                    {"text": "legacy", "source_system": "ear"},
                     start=BEGIN,
                     end=LATER,
-                    adapter_version="ear-audio/0.1.0",
+                    collection_channel_id="synthetic-legacy",
+                    preprocessor_id="recording",
+                    preprocessor_version="0.1.0",
                 )
             elif name == "uploaded_recording":
-                row = make_raw(
+                row = make_sequential(
                     "transcript_segment",
-                    {"text": "upload"},
+                    {"text": "upload", "source_system": "ear-native"},
                     start=BEGIN,
                     end=LATER,
-                    adapter_version="ear-native/0.1.0",
+                    collection_channel_id="synthetic-upload",
+                    preprocessor_id="recording",
+                    preprocessor_version="0.1.0",
                 )
             else:
-                row = make_raw(
+                row = make_sequential(
                     "chat_message",
                     {
                         "text": "assistant context",
+                        "source_system": "librechat",
                         "role": "assistant",
                         "conversation_id": "chat1",
                         "message_id": "message1",
                         "revision": 1,
                     },
                     start=LATER,
-                    channel="librechat",
-                    adapter_version="librechat/0.1.0",
+                    collection_channel_id="synthetic-chat",
+                    preprocessor_id="librechat-chat",
+                    preprocessor_version="0.1.0",
                 )
             if name != "uploaded_recording":
                 path.write_text(row.model_dump_json() + "\n")

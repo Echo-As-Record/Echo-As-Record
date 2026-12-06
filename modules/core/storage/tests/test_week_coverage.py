@@ -10,7 +10,7 @@ from ear_storage.auth import AuthOperator
 from ear_storage.http import create_app as storage_app
 from ear_storage.service import StorageService
 from ear_storage_client import AppendRaw, Context, Create, Supersede
-from ear_storage_client.testing import make_raw
+from ear_storage_client.testing import make_sequential
 from fastapi.testclient import TestClient
 
 from ...api.tests.conftest import headers, settings
@@ -25,7 +25,7 @@ def test_week_projection_real_storage_and_fresh_grants(pg_dsn):
     types = dict(DEFAULT_REGISTRY.data_types)
     types.update(
         {
-            k: DataTypeSpec(k, "raw_record", "adapter")
+            k: DataTypeSpec(k, "raw_record", "adapter", is_sequential_record=True)
             for k in ("chat_session", "chat_message", "chat_attachment")
         }
     )
@@ -33,32 +33,47 @@ def test_week_projection_real_storage_and_fresh_grants(pg_dsn):
         pg_dsn, Registry(types, DEFAULT_REGISTRY.event_publishers, DEFAULT_REGISTRY.core_types)
     )
     store, auth = PostgresStorage(pg_dsn), AuthOperator(pg_dsn)
-    audio = make_raw("audio_ref", start="2026-11-02T04:55:00Z", end="2026-11-02T05:06:00Z")
+    audio = make_sequential("audio_ref", start="2026-11-02T04:55:00Z", end="2026-11-02T05:06:00Z")
     store.client("adapter").write(
         [
             AppendRaw(
-                make_raw(
+                make_sequential(
                     "chat_message",
-                    {"source_system": "librechat", "text": "SYNTHETIC_PRIVATE"},
+                    {
+                        "source_system": "librechat",
+                        "text": "SYNTHETIC_PRIVATE",
+                        "role": "user",
+                        "message_id": "m",
+                        "conversation_id": "c",
+                    },
                     start="2026-11-01T06:03:00Z",
-                    channel="librechat",
+                    collection_channel_id="librechat-test",
+                    preprocessor_id="librechat-chat",
                 )
             ),
             AppendRaw(
-                make_raw(
+                make_sequential(
                     "chat_attachment",
-                    {"source_system": "wrong"},
+                    {
+                        "source_system": "wrong",
+                        "text": "",
+                        "file_id": "f",
+                        "message_id": "m",
+                        "conversation_id": "c",
+                    },
                     start="2026-11-01T07:03:00Z",
-                    channel="librechat",
+                    collection_channel_id="librechat-test",
+                    preprocessor_id="librechat-chat",
                 )
             ),
             AppendRaw(audio),
             AppendRaw(
-                make_raw(
+                make_sequential(
                     "chat_session",
-                    {"source_system": "librechat"},
+                    {"source_system": "librechat", "conversation_id": "c"},
                     start="2026-11-02T06:00:00Z",
-                    channel="librechat",
+                    collection_channel_id="librechat-test",
+                    preprocessor_id="librechat-chat",
                 )
             ),
         ],

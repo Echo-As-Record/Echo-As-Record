@@ -13,13 +13,13 @@ from ear_contracts import (
     DataChanged,
     DataTypeSpec,
     Event,
-    RawRecord,
     ReevaluationRequested,
     SemanticRecord,
     VersionRef,
     new_id,
     to_json_dict,
 )
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import (
     AppendRaw,
     ConflictError,
@@ -41,8 +41,9 @@ from ear_storage_client import (
     iter_query,
     write_with_retry,
 )
-from ear_storage_client.testing import make_raw, ts
+from ear_storage_client.testing import make_sequential, ts
 from jsonschema import Draft202012Validator
+from referencing import Registry, Resource
 
 CONTRACTS = Path(__file__).resolve().parents[3] / "contracts"
 SYS = Context.system()
@@ -52,6 +53,11 @@ def schema(name: str) -> Draft202012Validator:
     (path,) = CONTRACTS.rglob(f"{name}.schema.json")
     return Draft202012Validator(
         json.loads(path.read_text(encoding="utf-8")),
+        registry=Registry().with_resources(
+            (s["$id"], Resource.from_contents(s))
+            for p in CONTRACTS.rglob("*.schema.json")
+            if "$id" in (s := json.loads(p.read_text()))
+        ),
         format_checker=Draft202012Validator.FORMAT_CHECKER,
     )
 
@@ -59,7 +65,7 @@ def schema(name: str) -> Draft202012Validator:
 DATA_CHANGED = schema("data-changed")
 REEVALUATION = schema("reevaluation-requested")
 SEMANTIC = schema("semantic-record")
-RAW = schema("raw-record")
+RAW = schema("sequential-record")
 
 
 def assert_contract(event: Event) -> None:
@@ -94,7 +100,7 @@ def dependency(storage: MemoryStorage) -> StorageClient:
 
 
 def voiceprint(adapter: StorageClient, start: str = "2026-10-29T06:05:12Z", **kw: Any) -> str:
-    rec = make_raw("voiceprint", {"local_speaker": "C"}, start=start, **kw)
+    rec = make_sequential("voiceprint", {"local_speaker": "C"}, start=start, **kw)
     return adapter.write([AppendRaw(rec)], SYS).check()[0].id or ""
 
 
@@ -118,7 +124,9 @@ def attribute(attribution: StorageClient, subject: str, target: str) -> str:
 
 def test_raw_dedup(storage: MemoryStorage, adapter: StorageClient) -> None:
     results = [
-        adapter.write([AppendRaw(make_raw("gps_point", {"lat": 1}, start=t, dedup_key="k"))], SYS)
+        adapter.write(
+            [AppendRaw(make_sequential("gps_point", {"lat": 1}, start=t, dedup_key="k"))], SYS
+        )
         for t in ("2026-10-29T06:00:00Z",) * 3
     ]
     assert [r[0].outcome for r in results] == ["written", "deduplicated", "deduplicated"]
@@ -128,17 +136,17 @@ def test_raw_dedup(storage: MemoryStorage, adapter: StorageClient) -> None:
     assert results[1].events == ()
 
 
-def test_raw_new_adapter_version_is_new_data(adapter: StorageClient) -> None:
+def test_sequential_new_preprocessor_version_is_new_data(adapter: StorageClient) -> None:
     for version in ("gps/1", "gps/2"):
-        rec = make_raw("gps_point", {}, start="2026-10-29T06:00:00Z", dedup_key="k")
-        adapter.write([AppendRaw(rec.model_copy(update={"adapter_version": version}))], SYS)
+        rec = make_sequential("gps_point", {}, start="2026-10-29T06:00:00Z", dedup_key="k")
+        adapter.write([AppendRaw(rec.model_copy(update={"preprocessor_version": version}))], SYS)
     assert adapter.count(Query("gps_point")) == 2
 
 
 def test_raw_record_matches_contract(adapter: StorageClient) -> None:
     vid = voiceprint(adapter)
     record = adapter.get(vid)
-    assert isinstance(record, RawRecord)
+    assert isinstance(record, SequentialRecord)
     assert list(RAW.iter_errors(record.model_dump(mode="json"))) == []
     assert record.version == 1
 
@@ -547,7 +555,9 @@ def test_subscribe_from_beginning(storage: MemoryStorage, adapter: StorageClient
 
 def test_write_permission(adapter: StorageClient, attribution: StorageClient) -> None:
     with pytest.raises(PermissionDenied):
-        attribution.write([AppendRaw(make_raw("voiceprint", start="2026-10-29T06:00:00Z"))], SYS)
+        attribution.write(
+            [AppendRaw(make_sequential("voiceprint", start="2026-10-29T06:00:00Z"))], SYS
+        )
     with pytest.raises(PermissionDenied):
         adapter.write([Create("person", new_id(), {"name": "甲", "references": []})], SYS)
     with pytest.raises(PermissionDenied):
@@ -617,7 +627,7 @@ def test_unreferenced_and_time_queries(adapter: StorageClient, attribution: Stor
 
 def test_point_time_semantics(adapter: StorageClient) -> None:
     for t in ("2026-10-29T06:00:00Z", "2026-10-29T07:00:00Z"):
-        adapter.write([AppendRaw(make_raw("gps_point", {}, start=t))], SYS)
+        adapter.write([AppendRaw(make_sequential("gps_point", {}, start=t))], SYS)
     window = TimeRange(ts("2026-10-29T06:00:00Z"), ts("2026-10-29T07:00:00Z"))
     assert adapter.count(Query("gps_point", time=window)) == 1
 
@@ -625,7 +635,8 @@ def test_point_time_semantics(adapter: StorageClient) -> None:
 def test_pagination(adapter: StorageClient) -> None:
     for minute in range(25):
         adapter.write(
-            [AppendRaw(make_raw("gps_point", {}, start=f"2026-10-29T06:{minute:02d}:00Z"))], SYS
+            [AppendRaw(make_sequential("gps_point", {}, start=f"2026-10-29T06:{minute:02d}:00Z"))],
+            SYS,
         )
     query = Query("gps_point", limit=10)
     first = adapter.query(query)

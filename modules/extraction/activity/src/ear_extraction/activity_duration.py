@@ -3,10 +3,8 @@
 from collections.abc import Mapping
 from datetime import timedelta
 
-from ear_contracts import RawRecord
-
 from ear_extraction.domain import Activity
-from ear_extraction.source_evidence import supports_activity
+from ear_extraction.source_evidence import EvidenceRecord, supports_activity
 
 DEFAULT_ACTIVITY_MIN_DURATION_MINUTES = 10
 MAX_ACTIVITY_MIN_DURATION_MINUTES = 1440
@@ -18,7 +16,7 @@ def validate_activity_min_duration(minutes: int) -> None:
 
 
 def meets_activity_floor(
-    activity: Activity, raw_by_id: Mapping[str, RawRecord], minimum: timedelta
+    activity: Activity, raw_by_id: Mapping[str, EvidenceRecord], minimum: timedelta
 ) -> bool:
     """Measure the span of the cited evidence within the final activity interval.
 

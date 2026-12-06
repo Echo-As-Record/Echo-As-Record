@@ -293,6 +293,7 @@ def test_retry_operation_is_closed_and_old_payload_compatible():
     # Reconstruct the legacy declaration before the additive completion capability.
     for item in old["types"]:
         item.pop("reevaluation_result")
+        item.pop("is_sequential_record")
     assert original.payload() == old
     assert ManagementInput.model_validate(old).payload() == old
     assert old["types"][0]["time_from"] is None

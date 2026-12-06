@@ -23,7 +23,7 @@ from ear_storage_client import (
     Update,
 )
 from ear_storage_client.engine import State
-from ear_storage_client.testing import make_raw
+from ear_storage_client.testing import make_sequential
 from ear_storage_client.wire import decode_request, encode_request
 
 SYS = Context.system()
@@ -72,7 +72,7 @@ def test_batch_start_and_final_guard(first, expected):
 def test_counters_actual_changes_and_non_record_noops():
     store = MemoryStorage()
     client = store.client("extraction")
-    raw = make_raw("gps_point", {}, start="2026-10-30T00:00:00Z")
+    raw = make_sequential("gps_point", {}, start="2026-10-30T00:00:00Z")
     adapter = store.client("adapter")
     adapter.write([AppendRaw(raw), AppendRaw(raw)], SYS).check()
     assert adapter.type_revision("gps_point") == 1

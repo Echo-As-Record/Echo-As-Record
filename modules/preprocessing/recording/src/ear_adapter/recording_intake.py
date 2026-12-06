@@ -321,19 +321,23 @@ class RecordingIntake:
                         raise IntakeStorageError("recording spool database is uninitialized")
                     db.execute("""CREATE TABLE jobs (
                         seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE,
-                        digest TEXT NOT NULL UNIQUE, size INTEGER NOT NULL,
+                        collection_channel_id TEXT NOT NULL,
+                        digest TEXT NOT NULL, size INTEGER NOT NULL,
                         kind TEXT NOT NULL, media TEXT NOT NULL,
                         started_at TEXT NOT NULL, ended_at TEXT,
                         state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
-                        ready_at REAL NOT NULL DEFAULT 0, error TEXT, result TEXT
+                        ready_at REAL NOT NULL DEFAULT 0, error TEXT, result TEXT,
+                        UNIQUE(collection_channel_id, digest)
                     )""")
                     db.execute("CREATE INDEX ready_jobs ON jobs(state, seq) WHERE state='queued'")
                     db.execute("""CREATE TABLE source_bindings (
+                        collection_channel_id TEXT NOT NULL,
                         source TEXT NOT NULL, source_id TEXT NOT NULL,
-                        job_id TEXT NOT NULL REFERENCES jobs(id), PRIMARY KEY(source, source_id)
+                        job_id TEXT NOT NULL REFERENCES jobs(id),
+                        PRIMARY KEY(collection_channel_id, source, source_id)
                     )""")
-                    db.execute("PRAGMA user_version=1")
-                elif version != 1:
+                    db.execute("PRAGMA user_version=2")
+                elif version != 2:
                     raise IntakeStorageError("unsupported recording spool version")
             os.fsync(db_dir)
 
@@ -397,6 +401,7 @@ class RecordingIntake:
         self,
         stream: BinaryIO,
         *,
+        collection_channel_id: str,
         source: str,
         source_id: str | None,
         started_at: str,
@@ -405,6 +410,10 @@ class RecordingIntake:
         kind: str = "audio",
     ) -> Receipt:
         """Copy from the current stream position. Return only after file and queue commit."""
+        if not isinstance(collection_channel_id, str) or not _SOURCE_ID.fullmatch(
+            collection_channel_id
+        ):
+            raise IntakeInvalid("invalid collection channel")
         if not _component(source) or (
             source_id is not None
             and (
@@ -425,8 +434,9 @@ class RecordingIntake:
             with self._db() as db:
                 prior = db.execute(
                     "SELECT j.started_at, j.kind, j.media, j.ended_at FROM source_bindings s "
-                    "JOIN jobs j ON s.job_id=j.id WHERE s.source=? AND s.source_id=?",
-                    (source, source_id),
+                    "JOIN jobs j ON s.job_id=j.id WHERE s.collection_channel_id=? "
+                    "AND s.source=? AND s.source_id=?",
+                    (collection_channel_id, source, source_id),
                 ).fetchone()
                 if prior is not None:
                     if (prior["started_at"], prior["kind"], prior["media"]) != (start, kind, media):
@@ -451,6 +461,7 @@ class RecordingIntake:
                         digest,
                         suffix,
                         size,
+                        collection_channel_id,
                         source,
                         source_id,
                         start,
@@ -473,6 +484,7 @@ class RecordingIntake:
         digest: str,
         suffix: str,
         size: int,
+        collection_channel_id: str,
         source: str,
         source_id: str | None,
         start: str,
@@ -481,14 +493,16 @@ class RecordingIntake:
         media: str,
     ) -> Receipt:
         row = db.execute(
-            "SELECT id, started_at, ended_at, kind, media, size, state FROM jobs WHERE digest=?",
-            (digest,),
+            "SELECT id, started_at, ended_at, kind, media, size, state FROM jobs "
+            "WHERE collection_channel_id=? AND digest=?",
+            (collection_channel_id, digest),
         ).fetchone()
         binding = None
         if source_id is not None:
             binding = db.execute(
-                "SELECT job_id FROM source_bindings WHERE source=? AND source_id=?",
-                (source, source_id),
+                "SELECT job_id FROM source_bindings "
+                "WHERE collection_channel_id=? AND source=? AND source_id=?",
+                (collection_channel_id, source, source_id),
             ).fetchone()
         if binding is not None and (row is None or binding["job_id"] != row["id"]):
             raise IntakeConflict("recording source identity conflict")
@@ -539,14 +553,17 @@ class RecordingIntake:
         if row is None:
             job_id, state = new_id(), "queued" if kind == "audio" else "archived"
             db.execute(
-                "INSERT INTO jobs (id, digest, size, kind, media, started_at, ended_at, state) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (job_id, digest, size, kind, media, start, end, state),
+                "INSERT INTO jobs (id, collection_channel_id, digest, size, kind, media, "
+                "started_at, ended_at, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (job_id, collection_channel_id, digest, size, kind, media, start, end, state),
             )
         else:
             job_id, state = row["id"], row["state"]
         if source_id is not None and binding is None:
-            db.execute("INSERT INTO source_bindings VALUES (?, ?, ?)", (source, source_id, job_id))
+            db.execute(
+                "INSERT INTO source_bindings VALUES (?, ?, ?, ?)",
+                (collection_channel_id, source, source_id, job_id),
+            )
         return Receipt(job_id, row is not None, state)
 
     def get(self, id: str) -> dict[str, object] | None:
@@ -672,6 +689,7 @@ class RecordingJob:
     """Private worker descriptor; content path is relative to the intake root."""
 
     id: str
+    collection_channel_id: str = field(kw_only=True)
     started_at: str
     ended_at: str | None  # Source assertion, never the worker-derived publication boundary.
     media_type: str
@@ -790,6 +808,7 @@ class RecordingWorker:
                 job["size"],
                 attempt,
                 self._lease,
+                collection_channel_id=job["collection_channel_id"],
             )
 
     @contextmanager

@@ -10,7 +10,7 @@ from ear_habit.service import PersonMemoryService
 from ear_habit.social import activity_observation
 from ear_habit.store import extend_registry, find_bucket, rollup_ops
 from ear_storage_client import AppendRaw, Context, Create, MemoryStorage, Update, write_with_retry
-from ear_storage_client.testing import make_raw, ts
+from ear_storage_client.testing import make_sequential, ts
 
 
 def fixtures():
@@ -23,8 +23,8 @@ def fixtures():
         [Create("person", person_a, {"name": "A"}), Create("person", person_b, {"name": "B"})], ctx
     ).check()
     raw = [
-        make_raw("voiceprint", {}, start="2026-11-23T10:00:00Z", id=voice),
-        make_raw(
+        make_sequential("voiceprint", {}, start="2026-11-23T10:00:00Z", id=voice),
+        make_sequential(
             "transcript_segment",
             {
                 "text": "我觉得很好",
@@ -36,7 +36,7 @@ def fixtures():
             end="2026-11-23T10:01:05Z",
             id=segment,
         ),
-        make_raw(
+        make_sequential(
             "transcript_segment",
             {
                 "text": "你好",
@@ -133,7 +133,7 @@ def test_rebuild_rejects_snapshot_after_new_source_arrives():
     client = storage.client("habit")
     with client.snapshot() as reader:
         ops = rebuild_day_ops(reader, "2026-11-23")
-    new_segment = make_raw(
+    new_segment = make_sequential(
         "transcript_segment", {"text": "later", "voiceprint_id": None}, start="2026-11-23T10:03:00Z"
     )
     storage.client("adapter").write([AppendRaw(new_segment)], Context.system()).check()
@@ -154,8 +154,8 @@ def test_social_window_reports_shared_activity_with_evidence():
     storage, a, b, _, _, _, activity, _ = fixtures()
     voice, segment = new_id(), new_id()
     raw = [
-        make_raw("voiceprint", {}, start="2026-11-23T10:05:00Z", id=voice),
-        make_raw(
+        make_sequential("voiceprint", {}, start="2026-11-23T10:05:00Z", id=voice),
+        make_sequential(
             "transcript_segment",
             {"text": "test", "voiceprint_id": voice},
             start="2026-11-23T10:06:00Z",
@@ -186,8 +186,8 @@ def test_adjacent_turns_and_conditional_profile_remain_evidence_backed():
     storage, a, b, _, a_segment, _, activity, _ = fixtures()
     voice, b_segment = new_id(), new_id()
     raw = [
-        make_raw("voiceprint", {}, start="2026-11-23T10:00:00Z", id=voice),
-        make_raw(
+        make_sequential("voiceprint", {}, start="2026-11-23T10:00:00Z", id=voice),
+        make_sequential(
             "transcript_segment",
             {"text": "我觉得可以", "voiceprint_id": voice},
             start="2026-11-23T10:01:10Z",
@@ -225,7 +225,7 @@ def test_adjacent_turns_and_conditional_profile_remain_evidence_backed():
 
 def test_expression_candidates_require_multiple_observed_days_and_cite_buckets():
     storage, a, _, voice, _, _, _, _ = fixtures()
-    second = make_raw(
+    second = make_sequential(
         "transcript_segment",
         {"text": "我觉得不错", "voiceprint_id": voice},
         start="2026-11-24T10:00:00Z",

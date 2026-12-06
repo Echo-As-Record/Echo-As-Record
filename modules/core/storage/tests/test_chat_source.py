@@ -6,7 +6,7 @@ from ear_contracts.optional_sources import CHAT_TYPES, chat_source_registry
 from ear_storage import AuthOperator, StorageService, bootstrap, migrate
 from ear_storage.health import HealthProbe
 from ear_storage_client import AppendRaw, Context, PermissionDenied, Query
-from ear_storage_client.testing import make_raw
+from ear_storage_client.testing import make_sequential
 
 from .test_relay import env as env
 
@@ -26,7 +26,7 @@ def test_optional_registry_retains_default_health_and_requires_explicit_acl(pg_d
     assert HealthProbe(pg_dsn).ready()
     importer = op.issue_principal("adapter", read_types=CHAT_TYPES)
     channel = service.client(importer.token)
-    record = make_raw(
+    record = make_sequential(
         "chat_message",
         {"text": "fixture", "conversation_id": "c", "message_id": "m", "role": "user"},
         start="2026-11-22T01:00:00Z",

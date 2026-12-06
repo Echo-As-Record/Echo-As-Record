@@ -173,7 +173,8 @@ class BrokerTests(unittest.TestCase):
         )
 
     def test_legacy_state_retains_policy_revisions_and_pending_intent_on_upgrade(self) -> None:
-        self.directory.mkdir(mode=0o711)
+        self.directory.mkdir()
+        self.directory.chmod(0o711)  # Reproduce the broker's bind-directory permissions.
         host = FakeHost()
         for trigger in ("queued", "submitted"):
             with self.subTest(trigger=trigger):
@@ -441,7 +442,8 @@ class BrokerTests(unittest.TestCase):
             self.assertTrue(self.exchange_json({"op": "list"}))
 
     def test_missing_malformed_or_unsafe_state_fails_closed(self) -> None:
-        self.directory.mkdir(mode=0o711)
+        self.directory.mkdir()
+        self.directory.chmod(0o711)  # Reproduce the broker's bind-directory permissions.
         cli = ["--directory", str(self.directory), "check-enabled"]
         self.assertEqual(broker.main(cli), 1)
         self.state.write_text('{"results_enabled":true,"librechat":{"enabled":true}}')
@@ -467,7 +469,8 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(broker.main(cli), 1)
 
     def test_v2_never_enables_location_and_upgrades_on_explicit_change(self) -> None:
-        self.directory.mkdir(mode=0o711)
+        self.directory.mkdir()
+        self.directory.chmod(0o711)  # Reproduce the broker's bind-directory permissions.
         self.state.write_text(
             json.dumps(
                 {

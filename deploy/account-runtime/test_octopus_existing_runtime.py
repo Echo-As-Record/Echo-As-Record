@@ -210,8 +210,9 @@ def test_empty_execution_fail_closed_no_fresh_creation(partial, fault):
     else:
         with sqlite3.connect(p.spool / "intake.sqlite3") as db:
             db.execute(
-                "INSERT INTO jobs(seq,id,digest,size,kind,media,started_at,state) "
-                "VALUES(1,'synthetic','opaque',1,'audio','audio/wav','synthetic','queued')"
+                "INSERT INTO jobs(seq,id,collection_channel_id,digest,size,kind,media,"
+                "started_at,state) "
+                "VALUES(1,'synthetic','fixture','opaque',1,'audio','audio/wav','synthetic','queued')"
             )
     before = snapshot(p.root)
     result = cli(p, "recording", SUBJECTS[0], "continue\n")
@@ -406,8 +407,9 @@ def test_append_between_preflight_and_grant_is_unknown(partial):
     def permit():
         with sqlite3.connect(p.spool / "intake.sqlite3") as db:
             db.execute(
-                "INSERT INTO jobs(seq,id,digest,size,kind,media,started_at,state) "
-                "VALUES(1,'synthetic','opaque',1,'audio','audio/wav','synthetic','queued')"
+                "INSERT INTO jobs(seq,id,collection_channel_id,digest,size,kind,media,"
+                "started_at,state) "
+                "VALUES(1,'synthetic','fixture','opaque',1,'audio','audio/wav','synthetic','queued')"
             )
         return True
 
@@ -632,8 +634,10 @@ def test_completed_postcutoff_audio_is_idle_without_stock_or_replay(partial):
     p = partial
     with sqlite3.connect(p.spool / "intake.sqlite3") as db:
         db.execute(
-            "INSERT INTO jobs(seq,id,digest,size,kind,media,started_at,state,attempts) "
-            "VALUES(1,'already-published','opaque',1,'audio','audio/wav','synthetic','succeeded',1)"
+            "INSERT INTO jobs(seq,id,collection_channel_id,digest,size,kind,media,"
+            "started_at,state,attempts) "
+            "VALUES(1,'already-published','fixture','opaque',1,'audio',"
+            "'audio/wav','synthetic','succeeded',1)"
         )
     before = snapshot(p.root)
     assert json.loads(cli(p, "verify", SUBJECTS[0]).stdout)["readiness"] == "ready"

@@ -2,12 +2,12 @@ from ear_contracts import new_id
 from ear_extraction.domain import Generated, InputBudgetExceeded, Interval
 from ear_extraction.long_input import generate, segment
 from ear_extraction.segmentation import validate_segments
-from ear_storage_client.testing import make_raw, ts
+from ear_storage_client.testing import make_sequential, ts
 
 
 def test_long_segmentation_splits_and_merges_without_cutting_speech():
     evidence = [
-        make_raw(
+        make_sequential(
             "transcript_segment",
             {"text": "合成证据"},
             start=f"2026-11-05T{hour:02d}:00:00Z",
@@ -15,10 +15,12 @@ def test_long_segmentation_splits_and_merges_without_cutting_speech():
         )
         for hour in range(24)
     ]
-    # Convert using the storage read shape, as actual adapters return RawRecord.
-    from ear_contracts import RawRecord
+    # Convert using the storage read shape, as actual adapters return SequentialRecord.
+    from ear_contracts.sequential import SequentialRecord
 
-    evidence = [RawRecord(**r.model_dump(), ingested_at=r.event_start) for r in evidence]
+    evidence = [
+        SequentialRecord(**r.model_dump(), version=1, ingested_at=r.event_start) for r in evidence
+    ]
     interval = Interval(start=ts("2026-11-05T00:00:00Z"), end=ts("2026-11-06T00:00:00Z"))
     seen = []
 

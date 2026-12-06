@@ -8,6 +8,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from ear_contracts import NewRawRecord, new_id
+from ear_contracts.sequential import NewSequentialRecord
 from ear_storage_client import AppendRaw, Context, StorageClient
 from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.remote_errors import CommitUnknown, ResourceLimit, ServiceUnavailable
@@ -48,7 +49,7 @@ Outcome = Ingested | AlreadyIngested | Pending | Failed
 
 def append_capture_batch(
     capture_id: str,
-    records: Sequence[NewRawRecord],
+    records: Sequence[NewRawRecord | NewSequentialRecord],
     *,
     storage: StorageClient,
     can_retry: Callable[[], bool] | None = None,

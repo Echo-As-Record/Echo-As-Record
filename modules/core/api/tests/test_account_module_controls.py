@@ -16,14 +16,16 @@ from ear_api.account_module_controls import AccountModuleControls
 from ear_api.module_manifests import ModuleManifest, discover_installed_modules
 from ear_api.multiuser import MultiuserSettings, create_multiuser_app
 from ear_api.upstream import GatewayError, Upstream
-from ear_contracts import NewRawRecord, new_id
+from ear_contracts import DEFAULT_REGISTRY, Source, new_id
+from ear_contracts.optional_sources import chat_specs
+from ear_contracts.sequential import NewSequentialRecord
 from ear_storage_client import AppendRaw, Context, Create
 from ear_storage_client.queries import Page
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from .conftest import ADMIN, STORAGE_USER
-from .test_evidence import END, START, ScriptedReader, raw
+from .test_evidence import END, START, ScriptedReader, source_evidence_record
 from .test_multiuser import KEY_A, KEY_B, ORIGIN, auth
 from .test_production_multiuser import (
     BODY,
@@ -35,7 +37,8 @@ from .test_production_multiuser import (
     gps,
     production_config,
 )
-from .test_source_timeline import URL, record
+from .test_source_timeline import URL
+from .test_source_timeline import legacy_record as record
 
 CONTROLS = "/v1/settings/module-controls"
 RECORDING = "recording_upload"
@@ -242,10 +245,12 @@ def test_application_reads_follow_lane_policy_without_masking_core_records(lane,
             ],
             Context.system(),
         ).check()
-        audio = [record("audio_ref", file_ref=f"synthetic-{marker}-{i}") for i in range(2)]
+        audio = [
+            record("audio_ref", "synthetic", file_ref=f"synthetic-{marker}-{i}") for i in range(2)
+        ]
         storage.storage.client("adapter").write(
             [
-                AppendRaw(NewRawRecord(**row.model_dump(exclude={"version", "ingested_at"})))
+                AppendRaw(NewSequentialRecord(**row.model_dump(exclude={"version", "ingested_at"})))
                 for row in audio
             ],
             Context.system(),
@@ -422,14 +427,14 @@ def test_disabled_recording_and_gps_reject_real_posts_but_keep_receipts(lane, tm
 def test_chat_gate_covers_both_read_paths_without_starting_runtime(lane):
     web, owner, other, _, _ = lane
     row = record("chat_message", "librechat", source_system="librechat", text="synthetic-message")
-    evidence = raw(
-        "source_evidence",
+    evidence = source_evidence_record(
         source_id="synth",
         revision=1,
         kind="text",
         text="synthetic-channel-evidence",
-    ).model_copy(update={"source": row.source})
+    ).model_copy(update={"source": Source(device="synthetic", channel="librechat", user="default")})
     owner.client = ScriptedReader(lambda _: Page((row,), None))
+    owner.client.registry = DEFAULT_REGISTRY.extend_core(*chat_specs())
     owner.client.records.update({entry.id: entry for entry in (row, evidence)})
     timeline = URL + "&kind=chat_message&source=librechat"
     direct = f"/v1/source-evidence/{row.id}"

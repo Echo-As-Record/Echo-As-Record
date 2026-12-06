@@ -5,7 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
-from ear_contracts import RawRecord, SemanticRecord
+from ear_contracts import SemanticRecord
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import Query, Reader, TimeRange, iter_query
 
 from ear_habit.buckets import Stats, Utterance, stats_of
@@ -35,7 +36,7 @@ def conditional_profile(
         raise ValueError("invalid conditional profile bounds")
     window = TimeRange(start, end)
     activity_refs = []
-    segments: dict[str, RawRecord] = {}
+    segments: dict[str, SequentialRecord] = {}
     examined = 0
     for activity in iter_query(reader, Query("activity", time=window)):
         examined += 1
@@ -52,7 +53,10 @@ def conditional_profile(
         activity_refs.append((view.activity_id, view.activity_version))
         for segment_id in by_person[person_id].segment_ids:
             segment = reader.get(segment_id)
-            if not isinstance(segment, RawRecord) or segment.data_type != "transcript_segment":
+            if (
+                not isinstance(segment, SequentialRecord)
+                or segment.data_type != "transcript_segment"
+            ):
                 raise ValueError("source transcript unavailable")
             segments[segment.id] = segment
     utterances = [

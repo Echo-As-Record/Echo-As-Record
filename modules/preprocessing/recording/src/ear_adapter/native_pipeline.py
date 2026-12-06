@@ -12,13 +12,13 @@ from pathlib import Path
 from threading import Lock
 from typing import BinaryIO, Literal, Protocol
 
-from ear_contracts import NewRawRecord, RawRecord
 from ear_contracts.native_audio import (
     NATIVE_ADAPTER_VERSION,
     NATIVE_PROFILE,
     deterministic_id,
     native_input_key,
 )
+from ear_contracts.sequential import NewSequentialRecord, SequentialRecord
 from ear_preprocessing_support.audio_models import AudioChunk, Embedding, SpeechSegment
 from ear_preprocessing_support.publish import (
     AlreadyIngested,
@@ -30,9 +30,15 @@ from ear_preprocessing_support.publish import (
 from ear_storage_client import InvalidRequest, StorageClient
 from ear_storage_client.remote_errors import ServiceUnavailable
 
-from ear_adapter._audio import AmbientEvent, SpeakerResult, audio_records
+from ear_adapter._audio import AmbientEvent, SpeakerResult, audio_records, identity_key
 from ear_adapter._audio_config import ADAPTER_VERSION, AdapterConfig
 from ear_adapter.native_channels import CaptureInput, ChannelInputError, verified_audio
+from ear_adapter.recording_envelope import (
+    RECORDING_PREPROCESSOR,
+    PreparedObservation,
+    recording_rows,
+    require_channel,
+)
 
 __all__ = [
     "NATIVE_ADAPTER_VERSION",
@@ -125,8 +131,12 @@ def _input_key(capture: CaptureInput, config: AdapterConfig) -> str:
 def native_audio_ref_id(capture: CaptureInput, config: AdapterConfig) -> str:
     """The atomic batch marker's ID, without reading the file or calling a provider."""
     cfg = _config(config)
+    require_channel(cfg.collection_channel_id)
     return deterministic_id(
-        capture.started_at, "audio_ref", cfg.adapter_version, _input_key(capture, cfg)
+        capture.started_at,
+        "audio_ref",
+        cfg.adapter_version,
+        identity_key(cfg, _input_key(capture, cfg)),
     )
 
 
@@ -326,13 +336,13 @@ class NativePreparationFailed(ValueError):
     """A native provider or conversion failed without exposing its inputs."""
 
 
-def prepare_native_records(
+def _prepare_native_rows(
     capture: CaptureInput,
     audio: BinaryIO,
     *,
     provider: RecognitionProvider,
     config: AdapterConfig,
-) -> list[NewRawRecord]:
+) -> list[PreparedObservation]:
     """Build a native batch from a verified private stream; never touch storage.
 
     The caller owns the stream and must validate it against the capture first.
@@ -355,7 +365,6 @@ def prepare_native_records(
         stage = "conversion"
         records = audio_records(
             config=cfg,
-            device_id=capture.device_id,
             ckey=key,
             started_at=capture.started_at,
             ended_at=capture.ended_at,
@@ -380,6 +389,19 @@ def prepare_native_records(
         raise NativePreparationFailed(f"native {stage} failed or incomplete") from None
 
 
+def prepare_native_records(
+    capture: CaptureInput,
+    audio: BinaryIO,
+    *,
+    provider: RecognitionProvider,
+    config: AdapterConfig,
+) -> list[NewSequentialRecord]:
+    """Prepare verified source data for publication without touching storage."""
+    channel = require_channel(config.collection_channel_id)
+    rows = _prepare_native_rows(capture, audio, provider=provider, config=config)
+    return recording_rows(rows, channel, producer="ear-native")
+
+
 def ingest_native(
     capture: CaptureInput,
     *,
@@ -400,20 +422,29 @@ def ingest_native(
     """
     try:
         cfg = _config(config)
+        channel = require_channel(cfg.collection_channel_id)
     except ValueError:
         return Failed(capture.capture_id, "invalid native adapter configuration")
     key = _input_key(capture, cfg)
-    marker_id = deterministic_id(capture.started_at, "audio_ref", cfg.adapter_version, key)
+    marker_id = native_audio_ref_id(capture, cfg)
 
     def existing() -> Outcome | None:
         old = storage.get(marker_id)
         if old is None:
             return None
-        if not isinstance(old, RawRecord) or (
+        if not isinstance(old, SequentialRecord) or (
             old.data_type,
-            old.adapter_version,
+            old.collection_channel_id,
+            old.preprocessor_id,
+            old.preprocessor_version,
             old.dedup_key,
-        ) != ("audio_ref", cfg.adapter_version, key):
+        ) != (
+            "audio_ref",
+            channel,
+            RECORDING_PREPROCESSOR,
+            cfg.adapter_version.split("/", 1)[1],
+            key,
+        ):
             return Failed(capture.capture_id, "native batch marker mismatch")
         return AlreadyIngested(capture.capture_id)
 

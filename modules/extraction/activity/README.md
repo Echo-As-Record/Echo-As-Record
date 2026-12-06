@@ -8,6 +8,8 @@ based-on: 设计 v1.2 §7、信号补充 §3.3 与 §4；重构基线 10f8d0d �
 
 负责活动划分、选规则、生成 Markdown 产物和外部动作建议。通过存储读取证据、规则及相关归属，所有模型调用经模型网关；人物、地点和归属由归属模块写入；外部动作交给经授权的执行路径。
 
+采集观测按[时序记录契约](../../../contracts/records/sequential-record.schema.json)读取：提取使用结构化 `payload`，不从面向界面的 `display_text` 反解析证据。定位与逆地理编码通过具体定位记录 ID 关联，且两者渠道须相同。托管录音笔记核对转写的预处理器和固定处理版本，不把局部说话人标记当作身份。反馈命令和显式接入的 `source_evidence` 属于直接写入记录，不按采集观测解析。
+
 - [目标设计](../../../docs/design/design-v1.2.md)第 7 节与[模块间信号](../../../docs/design/signals-supplement.md)第 3.3 节：产品语义与跨模块职责。
 - [使用与接入](ai-docs/implementation.md)：演示、宿主注入、注册与权限、故障处理和定向测试；另见[网页演示](ai-docs/web-demo.md)（合成数据和固定模型回复）。
 - [工程状态](../../../ai-docs/status.md)与[验证边界](../../../ai-docs/verification.md)：代码基线与验收口径。浏览已有记录是只读操作；API 的[只读 MCP 设计](../../../docs/proposals/mcp-interface.md)仍为 `proposed`，范围为只读查询。

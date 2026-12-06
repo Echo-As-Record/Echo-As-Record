@@ -244,7 +244,7 @@ API 启动时读取可信安装包各自的 `manifest.json`；业务视图的源
 
 「时序记录」不等待活动提取。以浏览器本地时间合并录音、转写及已启用的 LibreChat 会话、消息、附件。旧 Ear 筛选以登记来源和明确的录音引用为准；来源不明的条目只在「全部来源」出现。LibreChat 只读已归档记录，不在线查询或下载附件。
 
-`GET /v1/source-timeline` 每页只投影一个固定事件类型，窗口最长 26 小时、每页最多 16 项；已有 Storage 类型授权每次重新核对。返回时间、类型、来源、短标题和有限文本摘录。按流分页归并；滚动接近底部自动加载下一批，首批内容不满视口或过滤出空页时自动继续。权限不足与确实为空分别提示，读取失败才提供重试。分页读取实时归档，各页可能反映不同时间的状态。已归档的 LibreChat 消息以正文文本呈现；用户和助手消息的摘录在现有长度内按安全 Markdown 渲染，禁用 HTML 执行和远程图片。原始记录照常保留，其它事件按文字显示。
+`GET /v1/source-timeline` 不带参数时发现有读取权限的时序类型；`view=records` 提供通用纯文本列表，支持按具体 `collection_channel_id` 筛选（见[时序记录接口](../../applications/sequential_records/README.md#列表读取)）。既有 Web 页面继续调用分类视图，每页只投影一个事件类型，窗口最长 26 小时、每页最多 16 项；已有 Storage 类型授权每次重新核对。返回时间、类型、来源、短标题和有限文本摘录。按流分页归并；滚动接近底部自动加载下一批，首批内容不满视口或过滤出空页时自动继续。权限不足与确实为空分别提示，读取失败才提供重试。分页读取实时归档，各页可能反映不同时间的状态。已归档的 LibreChat 消息以正文文本呈现；用户和助手消息的摘录在现有长度内按安全 Markdown 渲染，禁用 HTML 执行和远程图片。原始记录照常保留，其它事件按文字显示。
 
 #### 有效时间投影（实验性，仅宿主显式注入）
 
@@ -340,7 +340,7 @@ JSON 配置必须是当前用户拥有的单链接普通文件，路径指向实
 | `GET /v1/evidence`、`GET /v1/persons` | 任一绑定 | 转写证据与人物精确查名，供 [MCP](#mcpcodex-与-claude-code) 使用，与 `/v1/evidence/search` 分开 |
 | `GET /v1/timeline` | 任一绑定；启用账号模块控制时须开启 `activity_notes`，否则返回 404 | 活动与笔记列表；底层 `activity` 读权限独立 |
 | `GET /v1/week-coverage` | 任一绑定，存储逐类型复核 | `days` 为 1–7 个逗号分隔的 `start/end`（UTC Z 整秒），每段最长 26 小时、总范围最长 8 天；仅返回覆盖格和授权可用性 |
-| `GET /v1/source-timeline` | 任一绑定，存储逐类型复核；启用账号模块控制时须开启 `sequential_records`，否则返回 404 | `start`、`end`、`kind`，可带 `source`、`limit`、`cursor`；单类型有界摘录 |
+| `GET /v1/source-timeline` | 任一绑定，存储逐类型复核；启用账号模块控制时须开启 `sequential_records`，否则返回 404 | 空查询发现可读类型；通用列表用 `view=records`，可带 `collection_channel_id`；原 Web 视图使用 `source` 分类。两者均按 `start`、`end`、`kind`、`limit`、`cursor` 逐类型分页 |
 | `GET /v1/recording-intervals` | 任一绑定，须有 `audio_ref` 读权限 | `start`、`end`（最长 48 小时）、`limit`、`cursor`；只返回录音区间 |
 | `GET /v1/records/{type}/{id}`（可加 `?version=`） | 任一绑定 | 单条 |
 | `GET /v1/records/{type}/{id}/history` | 任一绑定 | 版本历史（`after_version`、`limit`） |

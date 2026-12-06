@@ -24,12 +24,14 @@ from ear_collect_legacy.ear_api import (
     SpeechSegment,
 )
 from ear_collect_legacy.ear_api import Capture as EarCapture
-from ear_contracts import NewRawRecord, format_utc
+from ear_contracts import format_utc
 from ear_contracts.native_audio import deterministic_id
+from ear_contracts.sequential import NewSequentialRecord
 
 from ear_adapter._audio import AmbientEvent as AmbientEvent
-from ear_adapter._audio import FileRef, SpeakerResult, _Builder, audio_records, utc
+from ear_adapter._audio import FileRef, SpeakerResult, _Builder, audio_records, identity_key, utc
 from ear_adapter._audio_config import AdapterConfig
+from ear_adapter.recording_envelope import recording_rows, require_channel
 
 AUDIO_STAGES = ("speech_segment", "audio_event", "speaker_resolution")
 """这些感知阶段都成功跑完（available 或 empty）才导入；failed / partial 是降级结果，不导入。
@@ -104,8 +106,12 @@ def capture_key(capture: EarCapture) -> str:
 
 def audio_ref_id(capture: EarCapture, config: AdapterConfig) -> str:
     """这段录音的 audio_ref 的 id。它已存在，说明这段录音已整批导入过。"""
+    require_channel(config.collection_channel_id)
     return deterministic_id(
-        utc(capture.started_at), "audio_ref", config.adapter_version, capture_key(capture)
+        utc(capture.started_at),
+        "audio_ref",
+        config.adapter_version,
+        identity_key(config, capture_key(capture)),
     )
 
 
@@ -120,8 +126,9 @@ def capture_records(
     audio_file: FileRef,
     embeddings: Mapping[str, Embedding],
     config: AdapterConfig,
-) -> list[NewRawRecord]:
+) -> list[NewSequentialRecord]:
     """Convert complete old Ear Evidence, including its optional sensor/context data."""
+    channel_id = require_channel(config.collection_channel_id)
     state = readiness(evidence)
     if not isinstance(state, Ready):
         raise ValueError(f"录音尚不能导入：{state.reason}")
@@ -142,10 +149,8 @@ def capture_records(
                 r.sample_quality,
             )
         )
-    device = capture.instance_id
     audio = audio_records(
         config=config,
-        device_id=device,
         ckey=capture_key(capture),
         started_at=capture.started_at,
         ended_at=capture.ended_at or evidence.ended_at,
@@ -163,14 +168,16 @@ def capture_records(
         resolutions=resolutions,
         events=evidence.of_type("audio_event", AudioEvent),
     )
-    return audio + context_records(evidence, capture, config)
+    return recording_rows(audio, channel_id, producer="ear-audio") + context_records(
+        evidence, capture, config
+    )
 
 
 def context_records(
     evidence: CaptureEvidence, capture: EarCapture, config: AdapterConfig
-) -> list[NewRawRecord]:
+) -> list[NewSequentialRecord]:
     device = capture.instance_id
-    b = _Builder(device, config)
+    b = _Builder(config)
     observations = sorted(
         evidence.of_type("sensor_observation", SensorObservation),
         key=lambda o: (o.observed_at, o.sensor_observation_id),
@@ -231,4 +238,4 @@ def context_records(
             },
         )
 
-    return b.records
+    return recording_rows(b.records, config.collection_channel_id, producer="ear-audio")

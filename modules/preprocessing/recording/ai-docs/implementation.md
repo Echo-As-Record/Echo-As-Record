@@ -26,7 +26,7 @@ based-on: 重构基线 10f8d0d 的 modules/preprocessing/adapters、测试与兼
      3. 存储 get(audio_ref 的确定性 id)          已存在 → 仅检查新增 Context
      4. InboxAudioLocator.locate()           固定层级内按组 id 跨日期查找，并核对媒体、大小和 SHA-256
      5. read_embedding()                     取每条声纹向量
-     6. capture_records()（纯函数）           → 一批 NewRawRecord
+     6. capture_records()（纯函数）           → 一批 NewSequentialRecord
      7. 存储 write([AppendRaw…], Context.system(), request_id=…)   一段录音一批，原子写入
                          │
                          ▼
@@ -53,10 +53,10 @@ based-on: 重构基线 10f8d0d 的 modules/preprocessing/adapters、测试与兼
    - 已知实例（2026-10-20～10-27）：旧 Ear 的声纹模型目录改名，加载失败一次后被 `ear/runtime/model_lifecycle.py` 永久锁住，此后一周所有 run 都是 `degraded`、声纹阶段 `failed`，直到改 config 重建才恢复。
    - **看不到声纹引用也不导入。** 旧 Ear 对没有 `embedding_readers` 授权的服务隐藏 `embedding_ref`。availability 显示 `speaker_embedding` 为 `available`、却没有任何说话人结果带引用时 → `Failed`（原因写明缺授权），否则会导入一批没有声纹的数据且换不回来。
    - 看不到的降级：阶段任务成功、但提供方内部退回了备用输出（例如二次分离退回一次分离）时，Evidence API 不暴露，预处理 无法识别。
-2. **每个 adapter_version 的音频识别结果只导入一次。** 旧 Ear 重新处理后 Evidence id 全变，不跟着重导，避免同一时间出现两份转写。要换成新结果，升级 `config.ADAPTER_VERSION`，重新导入一批；旧批次保留（设计 3.3）。
-3. **确定性 id。** `ids.deterministic_id(事件时间, data_type, adapter_version, dedup_key)`：前 48 位为事件时间毫秒，随机位取自 SHA-256。重扫时同一条数据 id 不变，批内引用不会断。
+2. **每个渠道、每个预处理器版本的音频识别结果只导入一次。** 旧 Ear 重新处理后 Evidence id 全变，不跟着重导，避免同一时间出现两份转写。要换成新结果，升级 `config.ADAPTER_VERSION`，重新导入一批；旧批次保留（设计 3.3）。
+3. **确定性 id。** `deterministic_id(事件时间, data_type, 处理配置标识, 渠道作用域内的派生键)`：前 48 位为事件时间毫秒，随机位取自 SHA-256。重扫时同一条数据 id 不变，批内引用不会断。
 4. **一段录音一批。** 批内顺序 audio_ref → local_speaker → voiceprint → transcript_segment → ambient_sound → gps_point → phone_info。首次提交是原子的。之后的 Context 按确定性 ID 比对存储，只补入新增 gps_point 和 phone_info。
-5. **去重键**（同一 adapter_version 内唯一）：
+5. **去重键**（同一渠道、数据类型和预处理器 ID/版本内唯一）：
 
 | 类型 | dedup_key |
 |---|---|

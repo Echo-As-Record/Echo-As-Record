@@ -11,7 +11,7 @@ from ear_extraction.managed_notes import MAX_MANAGED_NOTES_WINDOW, ManagedRecord
 from ear_extraction.orchestration import ExtractionService
 from ear_extraction.persistence import records
 from ear_storage_client import AppendRaw, Context, Create, MemoryStorage
-from ear_storage_client.testing import make_raw, ts
+from ear_storage_client.testing import make_sequential, ts
 
 START = ts("2026-11-19T01:23:42.700Z")
 WINDOW = Interval(start=START, end=START + MAX_MANAGED_NOTES_WINDOW)
@@ -104,16 +104,16 @@ class World:
             "upstream": {"speech_segment_id": "s", "audio_chunk_id": "c"},
         }
         payload.update(changes.pop("payload", {}))
-        row = make_raw(
+        row = make_sequential(
             "transcript_segment",
             payload,
             start=start,
             end=end,
             **(
                 {
-                    "device": "recording_intake",
-                    "channel": "recording_intake",
-                    "adapter_version": ADAPTER,
+                    "collection_channel_id": "phone:synthetic-a",
+                    "preprocessor_id": "recording",
+                    "preprocessor_version": ADAPTER.split("/", 1)[1],
                 }
                 | changes
             ),
@@ -157,7 +157,7 @@ def test_arbitrary_manual_scope_keeps_native_evidence_and_stock_floor(minutes, o
     before = w.seed(start - timedelta(seconds=3), start + timedelta(seconds=2))
     after = w.seed(end - timedelta(seconds=2), end + timedelta(seconds=3))
     # This raw input would make general extraction wait for attribution/geocoding.
-    gps = make_raw("gps_point", {"latitude": 1, "longitude": 2}, start=start)
+    gps = make_sequential("gps_point", {"latitude": 1, "longitude": 2}, start=start)
     w.store.client("adapter").write([AppendRaw(gps)], Context.system()).check()
 
     run = w.run(scope)
@@ -213,6 +213,7 @@ def test_arbitrary_manual_scope_keeps_native_evidence_and_stock_floor(minutes, o
         ("only_crossing", "transcript_evidence_unavailable"),
         ("blank", "managed_notes_recording_evidence_unverified"),
         ("other_adapter", "managed_notes_recording_evidence_unverified"),
+        ("other_preprocessor", "managed_notes_recording_evidence_unverified"),
         ("other_channel", "managed_notes_recording_evidence_unverified"),
         ("bad_reference", "managed_notes_recording_evidence_unverified"),
         ("point", "managed_notes_recording_evidence_unverified"),
@@ -232,9 +233,17 @@ def test_unverified_input_fails_before_any_gateway_intent(problem, reason):
     elif problem == "blank":
         w.seed(START, end, payload={"text": " \t "})
     elif problem == "other_channel":
-        w.seed(START, end, channel="legacy")
+        first = w.seed(START, end)
+        w.seed(
+            START,
+            end,
+            collection_channel_id="phone:synthetic-b",
+            payload={"audio_ref_id": first.payload["audio_ref_id"]},
+        )
     elif problem == "other_adapter":
-        w.seed(START, end, adapter_version="ear-native/0.1.0+other")
+        w.seed(START, end, preprocessor_version="0.1.0+other")
+    elif problem == "other_preprocessor":
+        w.seed(START, end, preprocessor_id="other")
     elif problem == "bad_reference":
         w.seed(START, end, payload={"audio_ref_id": None})
     elif problem == "point":

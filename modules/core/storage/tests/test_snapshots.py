@@ -55,7 +55,7 @@ from ear_storage_client.engine import State, Transaction, canonical_json
 from ear_storage_client.protocol import iter_query
 from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.remote_errors import ResourceLimit
-from ear_storage_client.testing import make_raw
+from ear_storage_client.testing import make_raw, make_sequential
 
 from .test_api_gateway_integration import loopback
 from .test_auth import env as env
@@ -88,7 +88,7 @@ def expire(dsn, sid):
 def seeded(env):
     dsn, store, service, operator = env
     source, target, system, empty, event = (new_id() for _ in range(5))
-    raw = make_raw("voiceprint", {"unicode": "中文", "n": 1.0}, start="2026-10-30T00:00:00Z")
+    raw = make_sequential("voiceprint", {"unicode": "中文", "n": 1.0}, start="2026-10-30T00:00:00Z")
     store.client("adapter").write([AppendRaw(raw)], SYS).check()
     store.client("attribution").write(
         [
@@ -203,7 +203,7 @@ def test_graphless_snapshot_excludes_graph_without_raising_the_limit(
     dsn, store, _service, operator = env
     person = new_id()
     store.client("attribution").write([Create("person", person, {})], SYS).check()
-    subject = make_raw(raw_type, {"text": "synthetic"}, start="2026-01-01T00:00:00Z")
+    subject = make_sequential(raw_type, {"text": "synthetic"}, start="2026-01-01T00:00:00Z")
     store.client("adapter").write([AppendRaw(subject)], SYS).check()
     activities = [new_id() for _ in range(22)]
     store.client("extraction").write(
@@ -275,10 +275,10 @@ def test_graphless_snapshot_excludes_graph_without_raising_the_limit(
 def test_transcript_snapshot_excludes_unrelated_raw_before_sql_accounting(env, limits):
     dsn, store, _service, operator = env
     start = "2026-01-01T00:00:00Z"
-    transcript = make_raw("transcript_segment", {"text": "synthetic"}, start=start)
+    transcript = make_sequential("transcript_segment", {"text": "synthetic"}, start=start)
     feedback = make_raw("feedback", {"text": "synthetic"}, start=start)
-    other = [make_raw("voiceprint", {"n": n}, start=start) for n in range(25)]
-    other.append(make_raw("gps_point", {"large": "中" * 5000}, start=start))
+    other = [make_sequential("voiceprint", {"n": n}, start=start) for n in range(25)]
+    other.append(make_sequential("gps_point", {"large": "中" * 5000}, start=start))
     store.client("adapter").write([AppendRaw(r) for r in [transcript, *other]], SYS).check()
     store.client("api").write([AppendRaw(feedback)], SYS).check()
     activity, run = new_id(), new_id()
@@ -338,8 +338,8 @@ def test_transcript_snapshot_excludes_unrelated_raw_before_sql_accounting(env, l
 def test_reopen_legacy_transcript_snapshot_applies_profile_and_current_grants(env):
     dsn, store, service, operator = env
     start = "2026-01-01T00:00:00Z"
-    transcript = make_raw("transcript_segment", {"text": "synthetic"}, start=start)
-    excluded = make_raw("voiceprint", {"text": "synthetic"}, start=start)
+    transcript = make_sequential("transcript_segment", {"text": "synthetic"}, start=start)
+    excluded = make_sequential("voiceprint", {"text": "synthetic"}, start=start)
     store.client("adapter").write([AppendRaw(transcript), AppendRaw(excluded)], SYS).check()
     reads = ["transcript_segment", "voiceprint"]
     issued = operator.issue_principal("extraction", read_types=reads)

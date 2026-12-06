@@ -331,7 +331,7 @@ class DynamicAccounts:
                 # RecordingIntake can initialize a new DB at construction.
                 # Dynamic assembly must not do host provisioning on demand.
                 with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as conn:
-                    if conn.execute("PRAGMA user_version").fetchone() != (1,):
+                    if conn.execute("PRAGMA user_version").fetchone() != (2,):
                         raise ValueError("recording spool is not initialized")
             # The queue DB is fixed; the profile itself is intentionally replaced.
             return (*identities, (db.st_dev, db.st_ino, identities[1][2]))

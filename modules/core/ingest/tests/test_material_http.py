@@ -385,7 +385,7 @@ def test_real_inbox_and_paired_transport_deliver_independently(tmp_path, monkeyp
 
     from ear_adapter.material_processing import enqueue_audio
     from ear_adapter.recording_intake import RecordingIntake
-    from ear_contracts import RawRecord
+    from ear_contracts.sequential import SequentialRecord
     from ear_materials import Inbox
     from ear_storage_client import MemoryStorage, Query
     from geo_adapter.material_processing import publish_gps
@@ -443,5 +443,5 @@ def test_real_inbox_and_paired_transport_deliver_independently(tmp_path, monkeyp
         == "dispatched"
     )
     (point,) = storage.query(Query("gps_point")).items
-    assert isinstance(point, RawRecord) and point.source.device == f"phone:{DEVICE}"
+    assert isinstance(point, SequentialRecord) and point.collection_channel_id == f"phone:{DEVICE}"
     assert len(recording.recent_receipts()) == 1

@@ -31,7 +31,7 @@ from ear_storage_client import (
     Update,
     WriteOp,
 )
-from ear_storage_client.testing import make_raw, ts
+from ear_storage_client.testing import make_raw, make_sequential, ts
 
 
 def ignore(reader: Reader, record: Record, event: Event) -> None:
@@ -45,7 +45,8 @@ def service(storage: MemoryStorage, planner: Planner) -> AttributionService:
 
 
 def append(storage: MemoryStorage, data_type: str = "voiceprint") -> DataChanged:
-    record = make_raw(data_type, start="2026-11-05T00:00:00Z")
+    factory = make_raw if data_type == "feedback" else make_sequential
+    record = factory(data_type, start="2026-11-05T00:00:00Z")
     module = "api" if data_type == "feedback" else "adapter"
     result = storage.client(module).write([AppendRaw(record)], Context.system()).check()
     event = result.events[0]

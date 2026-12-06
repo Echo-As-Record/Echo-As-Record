@@ -12,7 +12,9 @@ from ear_contracts import DEFAULT_REGISTRY, Registry
 from ear_storage_client.engine import canonical_json
 from psycopg import sql
 
-SCHEMA_VERSION = 14
+from ear_storage.sequential_identity import DDL_V15
+
+SCHEMA_VERSION = 15
 # Stable admission key: readers share it; every possible mutation takes it exclusively.
 WRITER_GATE = 0x45415253544F5245
 
@@ -542,6 +544,19 @@ def check_schema(conn: psycopg.Connection) -> None:
             for name, required in _REQUIRED_V14_COLUMNS.items():
                 if any((name, column) not in present for column in required.split()):
                     raise SchemaMismatch("incomplete schema: " + name)
+        if SCHEMA_VERSION >= 15:
+            if any(
+                ("identity", c) not in present
+                for c in ("collection_channel_id", "preprocessor_id", "preprocessor_version")
+            ):
+                raise SchemaMismatch("incomplete schema: sequential provenance")
+            if not one(
+                conn,
+                "SELECT EXISTS (SELECT 1 FROM pg_index WHERE "
+                "indexrelid=to_regclass('storage.sequential_dedup') "
+                "AND indisunique AND indisvalid)",
+            )[0]:
+                raise SchemaMismatch("incomplete schema: sequential dedup index")
         if ("consumer_deliveries", "queue_seq", "a") not in columns:
             raise SchemaMismatch("incomplete schema: consumer_deliveries queue identity")
 
@@ -623,6 +638,10 @@ def migrate(dsn: str) -> None:
             for (job_id,) in conn.execute("SELECT job_id FROM storage.history_jobs").fetchall():
                 capture_authority(conn, job_id)
             conn.execute("UPDATE storage.meta SET schema_revision=14 WHERE singleton")
+        if SCHEMA_VERSION >= 15 and revision in range(1, 15):
+            for statement in DDL_V15:
+                conn.execute(statement)
+            conn.execute("UPDATE storage.meta SET schema_revision=15 WHERE singleton")
         check_schema(conn)
 
 

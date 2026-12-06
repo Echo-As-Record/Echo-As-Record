@@ -3,6 +3,7 @@
 import asyncio
 import gzip
 import hashlib
+import io
 import json
 import sqlite3
 import threading
@@ -33,10 +34,10 @@ AUDIO = b"\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00M4A isom" + b"synthetic"
 CONTEXT = gzip.compress(b'{"type":"baseline","context":{"battery":50}}\n')
 
 
-def store(root, content, name):
+def store(root, content, name, *, peer=PEER):
     sha = hashlib.sha256(content).hexdigest()
     info = FileInfo(derived_file_id(name, sha), name, len(content), sha)
-    directory = root / "received" / PEER / info.id
+    directory = root / "received" / peer / info.id
     (directory / "files").mkdir(parents=True, exist_ok=True)
     (directory / "metadata.json").write_text(json.dumps(info.frame()))
     (directory / "files" / name).write_bytes(content)
@@ -119,6 +120,61 @@ def test_durable_retry_restart_conflict(setup):
         with pytest.raises(ImportRejected, match="conflict"):
             Imports(root).accept(PEER, device, {**request, **change})
     assert jobs(device.root) == records
+
+
+def test_two_paired_phones_isolate_jobs_and_same_phone_reuses_native_receipt(setup):
+    from ear_ingest import native
+
+    root, device_a, request = setup
+    peer_b = "c" * 64
+    device_b = replace(device_a, device="synthetic-phone-b")
+    assert store(root, AUDIO, "segment.m4a", peer=peer_b) == request["audio"]
+    assert store(root, CONTEXT, "context.jsonl.gz", peer=peer_b) == request["context"]
+    service = endpoint(setup)
+    service.mappings[peer_b] = device_b
+    service.server.peers = lambda: [Peer(peer, "Synthetic", True, None) for peer in (PEER, peer_b)]
+    intake = RecordingIntake(device_a.root)
+    intake.arm_new_uploads()
+    # Client fields cannot claim another authenticated peer's device/channel.
+    forged = {
+        **request,
+        "device": device_b.device,
+        "collection_channel_id": "phone:" + device_b.device,
+    }
+    for peer, payload in ((PEER, forged), (peer_b, request), (PEER, request), (peer_b, request)):
+        assert asyncio.run(service.receive(peer, payload)) == {
+            "id": request["id"],
+            "imported": True,
+        }
+    receipts = {row["device"]: row["receipts"] for row in service.imports.recent()}
+    assert set(receipts) == {device_a.device, device_b.device}
+    for key in ("richVoice", "phoneContext"):
+        assert (
+            receipts[device_a.device][key]["record_id"]
+            != receipts[device_b.device][key]["record_id"]
+        )
+    with intake.worker() as worker:
+        first, second = worker.claim(), worker.claim()
+        assert first and second and worker.claim() is None
+        assert {job.collection_channel_id: job.id for job in (first, second)} == {
+            "phone:" + device: result["richVoice"]["record_id"]
+            for device, result in receipts.items()
+        }
+        assert first.relative_path == second.relative_path
+    same = native.accept(
+        intake,
+        io.BytesIO(AUDIO),
+        root=device_a.root,
+        device=device_a.device,
+        group=request["id"],
+        index=0,
+        record_type="richVoice",
+        start=datetime.fromtimestamp(START / 1000, UTC),
+        end=datetime.fromtimestamp((START + 1000) / 1000, UTC),
+        media="audio/mp4",
+    )
+    assert same["record_id"] == receipts[device_a.device]["richVoice"]["record_id"]
+    assert len(jobs(device_a.root)) == 4  # Two audio jobs and two archived contexts.
 
 
 def test_partial_receipt_is_not_success_and_recovers(setup, monkeypatch):

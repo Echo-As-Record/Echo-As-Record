@@ -145,7 +145,7 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         accept = frozenset(
             v.strip() for v in (get("ACCEPT_VERSIONS") or "").split(",") if v.strip()
         )
-        config = LibreChatConfig(device=get("DEVICE") or "librechat")
+        config = LibreChatConfig(collection_channel_id=get("COLLECTION_CHANNEL_ID") or "librechat")
     except ValueError:
         raise ConfigurationError("环境变量值无效") from None
     if not math.isfinite(full_hours) or full_hours < 0 or not 1 <= timeout <= 86400:
@@ -240,7 +240,9 @@ def _one_round(
             ingestor=Ingestor(
                 storage, volume, settings.config, accept_versions=settings.accept_versions
             ),
-            state=RunState(volume.root, settings.config.device, dir_mode=volume.dir_mode),
+            state=RunState(
+                volume.root, settings.config.collection_channel_id, dir_mode=volume.dir_mode
+            ),
             full_every=settings.full_every,
             material_root=settings.material_root,
         )
@@ -272,6 +274,8 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) ->
             raise ConfigurationError("MATERIAL_ROOT 必须是绝对路径")
         if args.command == "dry-run":
             return _dry_run(settings, args.from_file, args.full)
+        if not merged.get(PREFIX + "COLLECTION_CHANNEL_ID"):
+            raise ConfigurationError("需要显式配置 EAR_LIBRECHAT_COLLECTION_CHANNEL_ID")
         if settings.file_root is None:
             raise ConfigurationError("需要 EAR_LIBRECHAT_FILE_ROOT")
         volume = PrivateVolume(

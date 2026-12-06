@@ -185,7 +185,15 @@ def _check_trial_capacity(
 
 def _accept(intake: RecordingIntake, staged: BinaryIO, start: str, media: str) -> Receipt:
     staged.seek(0)
-    return intake.accept(staged, source="web", source_id=None, started_at=start, media_type=media)
+    # This handler is mounted on one authenticated owner's private spool.
+    return intake.accept(
+        staged,
+        collection_channel_id="web:manual-upload",
+        source="web",
+        source_id=None,
+        started_at=start,
+        media_type=media,
+    )
 
 
 def recording_list(intake: RecordingIntake, *, enabled: bool) -> dict[str, object]:

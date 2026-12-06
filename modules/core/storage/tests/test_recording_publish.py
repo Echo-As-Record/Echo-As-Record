@@ -15,8 +15,9 @@ from ear_adapter.ear_api import AudioChunk, Embedding, SpeechSegment
 from ear_adapter.native_pipeline import ASRResult
 from ear_adapter.recording_intake import RecordingJob
 from ear_adapter.recording_worker import NativeRecordingPreparation
-from ear_contracts import Source, new_id
+from ear_contracts import new_id
 from ear_contracts.native_audio import NATIVE_ADAPTER_VERSION, deterministic_id
+from ear_contracts.sequential import NewSequentialRecord
 from ear_storage import AuthOperator, PostgresStorage, StorageService, bootstrap, migrate
 from ear_storage.auth import Principal
 from ear_storage.core_deployment import core_mvp_registry
@@ -34,7 +35,7 @@ from ear_storage_client import (
 )
 from ear_storage_client.consumer_wire import RegisterConsumer
 from ear_storage_client.remote import RemoteStorageClient
-from ear_storage_client.testing import make_raw
+from ear_storage_client.testing import make_raw, make_sequential
 from ear_storage_client.wire import decode_request, encode_request
 from fastapi.testclient import TestClient
 from psycopg import sql
@@ -95,12 +96,23 @@ class Provider:
         return (AmbientEvent("event", capture.started_at, capture.ended_at, "bird", "demo", "z"),)
 
 
-def packet(*, version=VERSION, silence=False, media_type="audio/wav"):
-    capture = new_id()
+def packet(
+    *, version=VERSION, silence=False, media_type="audio/wav", channel="demo:A", capture=None
+):
+    capture = new_id() if capture is None else capture
     sha = "a" * 64
     suffix = ".wav" if media_type == "audio/wav" else ".m4a"
     job = RecordingJob(
-        capture, START, None, media_type, f"blobs/{sha}{suffix}", sha, 32044, 1, object()
+        capture,
+        START,
+        None,
+        media_type,
+        f"blobs/{sha}{suffix}",
+        sha,
+        32044,
+        1,
+        object(),
+        collection_channel_id=channel,
     )
     prepare = NativeRecordingPreparation(
         Provider(silence=silence),
@@ -159,6 +171,36 @@ def test_config_and_silent_or_full_native_packet(principal):
             profile.authorize_batch(other, ops, ctx, capture)
 
 
+def test_channel_namespaces_all_ids_and_links_and_yields_default_text(principal):
+    capture, first, ctx = packet()
+    _, retry, _ = packet(capture=capture)
+    _, second, _ = packet(capture=capture, channel="demo:B")
+    assert retry == first
+    assert {op.record.id for op in first}.isdisjoint(op.record.id for op in second)
+    policy = RecordingPublishPolicy(principal.id, PROFILE)
+    for channel, packet_ops in (("demo:A", first), ("demo:B", second)):
+        policy.authorize_batch(principal, packet_ops, ctx, capture)
+        audio, speaker, voice, transcript, ambient = (op.record for op in packet_ops)
+        assert transcript.payload["audio_ref_id"] == audio.id
+        assert transcript.payload["local_speaker_id"] == speaker.id
+        assert voice.payload["transcript_segment_ids"] == [transcript.id]
+        assert isinstance(transcript, NewSequentialRecord) and isinstance(
+            ambient, NewSequentialRecord
+        )
+        assert transcript.display_text == "【说话人 s1】synthetic sentence"
+        assert ambient.display_text == "检测到环境声：bird。"
+        for op in packet_ops:
+            row = op.record
+            assert isinstance(row, NewSequentialRecord)
+            assert row.collection_channel_id == channel
+            assert row.preprocessor_id == "recording"
+            assert row.preprocessor_version == VERSION.split("/", 1)[1]
+            assert row.display_text.strip()
+            assert not {"source", "adapter_version"}.intersection(row.model_dump())
+    with pytest.raises(ValueError):
+        packet(channel="recording_intake")
+
+
 def test_scope_rejects_every_foreign_operation_source_and_relationship(principal):
     capture, ops, ctx = packet()
     other, other_ops, _ = packet()
@@ -182,9 +224,6 @@ def test_scope_rejects_every_foreign_operation_source_and_relationship(principal
             ambient.record.dedup_key,
         ),
     )
-    foreign_device = Source(channel="recording_intake", device="phone", user="default")
-    foreign_channel = Source(channel="octopus", device="recording_intake", user="default")
-    foreign_user = Source(channel="recording_intake", device="recording_intake", user="other")
     cases = {
         "empty": (),
         "no-audio": ops[1:],
@@ -195,10 +234,17 @@ def test_scope_rejects_every_foreign_operation_source_and_relationship(principal
         "phone": (*ops, raw_change(ambient, data_type="phone_info", id=new_id())),
         "mark-processed": (*ops, MarkProcessed("adapter.recording", new_id())),
         "assert-type": (*ops, AssertTypeRevision("audio_ref", 0)),
-        "foreign-device": (raw_change(audio, source=foreign_device), *ops[1:]),
-        "foreign-channel": (*ops[:-1], raw_change(ambient, source=foreign_channel)),
-        "foreign-user": (*ops[:-1], raw_change(ambient, source=foreign_user)),
-        "wrong-profile": (*ops[:-1], raw_change(ambient, adapter_version=BASE)),
+        "forged-origin": (raw_change(audio, collection_channel_id="other"), *ops[1:]),
+        "foreign-channel": (*ops[:-1], raw_change(ambient, collection_channel_id="other")),
+        "relabel-whole-packet": tuple(raw_change(op, collection_channel_id="other") for op in ops),
+        "placeholder": tuple(
+            raw_change(op, collection_channel_id="recording_intake") for op in ops
+        ),
+        "foreign-source-system": (*ops[:-1], payload(ambient, source_system="ear")),
+        "foreign-preprocessor": (*ops[:-1], raw_change(ambient, preprocessor_id="other")),
+        "wrong-profile": (*ops[:-1], raw_change(ambient, preprocessor_version="different")),
+        "empty-display": (*ops[:-1], raw_change(ambient, display_text=" ")),
+        "non-sequential-envelope": (AppendRaw(make_raw("audio_ref", {}, start=START)),),
         "outside-time": (*ops[:-1], raw_change(ambient, **outside)),
         "foreign-audio": (*ops[:-1], payload(ambient, audio_ref_id=other_ops[0].record.id)),
         "detached-transcript": (audio, transcript),
@@ -258,7 +304,7 @@ def headers(issued):
 def test_pg_replay_is_atomic_and_rechecks_live_grants_rotation_and_revocation(pg_dsn, deployment):
     operator, publisher, legacy, policy = deployment
     capture, ops, ctx = packet()
-    gps = AppendRaw(make_raw("gps_point", {"latitude": 1, "longitude": 2}, start=START))
+    gps = AppendRaw(make_sequential("gps_point", {"latitude": 1, "longitude": 2}, start=START))
     store = PostgresStorage(pg_dsn).client("adapter")
     app = create_app_from_dsn(pg_dsn, recording_publish_policy=policy)
     with (
@@ -346,9 +392,7 @@ def test_pg_foreign_dedup_alias_cannot_leave_a_partial_batch(pg_dsn, deployment)
     # publication may re-use that row, even if the row would deduplicate silently.
     store = PostgresStorage(pg_dsn).client("adapter")
     service = StorageService(pg_dsn, recording_publish_policy=policy)
-    alias = raw_change(
-        ops[-1], id=new_id(), source=Source(channel="octopus", device="demo", user="default")
-    )
+    alias = raw_change(ops[-1], id=new_id())
     service.client(legacy.token).write((alias,), ctx).check()
     with pytest.raises(PermissionDenied):
         service.client(publisher.token).write(ops, ctx, request_id=capture)

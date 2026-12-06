@@ -224,7 +224,7 @@ class Context:
                     try:
                         db.execute("PRAGMA query_only=ON")
                         db.execute("BEGIN")
-                        _require(db.execute("PRAGMA user_version").fetchone() == (1,))
+                        _require(db.execute("PRAGMA user_version").fetchone() == (2,))
                         _require(db.execute("PRAGMA journal_mode").fetchone() == ("delete",))
                         _require(
                             db.execute(
@@ -244,8 +244,11 @@ class Context:
                                 for state, error in rows
                             )
                         )
-                        # Existing version-1 schema only; no initialization by stock.
-                        db.execute("SELECT source,source_id,job_id FROM source_bindings LIMIT 0")
+                        # Existing version-2 schema only; no initialization by stock.
+                        db.execute(
+                            "SELECT collection_channel_id,source,source_id,job_id "
+                            "FROM source_bindings LIMIT 0"
+                        )
                         self.check(binding)
                         yield "queued" if any(state == "queued" for state, _ in rows) else "idle"
                         self.check(binding)

@@ -574,11 +574,11 @@ def test_admitted_read_holds_gate_until_data_read_finishes(env, monkeypatch):
 def test_raw_read_write_and_implicit_time_source_require_explicit_grants(env):
     _dsn, store, service, operator = env
     from ear_storage_client import AppendRaw
-    from ear_storage_client.testing import make_raw
+    from ear_storage_client.testing import make_sequential
 
     issued = operator.issue_principal("adapter")
     client = service.client(issued.token)
-    raw = make_raw("voiceprint", {"n": 1}, start="2026-10-30T00:00:00Z")
+    raw = make_sequential("voiceprint", {"n": 1}, start="2026-10-30T00:00:00Z")
     client.write([AppendRaw(raw)], SYS).check()
     assert client.get(raw.id) is None
     operator.set_grants(issued.principal_id, read_types=["voiceprint"])

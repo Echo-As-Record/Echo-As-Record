@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, suppress
 
@@ -11,18 +10,23 @@ import pytest
 from ear_api.app import create_app as api_app
 from ear_api.config import Settings
 from ear_attribution import AttributionService, CommitJournal
-from ear_contracts import DataChanged, RawRecord, new_id
-from ear_contracts.location_upload import ADAPTER_VERSION, CHANNEL, LocationUpload
+from ear_contracts import DataChanged, new_id
+from ear_contracts.location_upload import CHANNEL, LocationPoint, LocationUpload
+from ear_contracts.sequential import SequentialRecord
 from ear_storage import AuthOperator, PostgresStorage, StorageService, bootstrap, migrate
 from ear_storage.core_deployment import core_identity_policies, core_mvp_registry
 from ear_storage.http import create_app
-from ear_storage.location_upload import READ_TYPES, LocationUploadPolicy, bootstrap_location_upload
+from ear_storage.location_upload import (
+    READ_TYPES,
+    LocationUploadPolicy,
+    _record,
+    bootstrap_location_upload,
+)
 from ear_storage.relay import RelayConfig, RelayStore, run_relay
 from ear_storage.repository import Projection
 from ear_storage.schema import connection
 from ear_storage_client import AppendRaw, Context, Create, PermissionDenied, Query
 from ear_storage_client.remote import RemoteStorageClient
-from ear_storage_client.testing import make_raw
 from fastapi import Request
 from fastapi.testclient import TestClient
 from nats.js.errors import NotFoundError
@@ -85,7 +89,7 @@ def test_atomic_receipt_dedupe_restarts_concurrency_and_exact_scope(pg_dsn, scop
     service = StorageService(pg_dsn, location_upload_policy=policy)
     with pytest.raises(PermissionDenied):
         service.client(issued.token).write(
-            [AppendRaw(make_raw("gps_point", {}, start=B["sampled_at"]))], Context.system()
+            [AppendRaw(_record(LocationPoint.model_validate(B)))], Context.system()
         )
 
     def refuse_global_projection(*_args, **_kwargs):
@@ -113,7 +117,14 @@ def test_atomic_receipt_dedupe_restarts_concurrency_and_exact_scope(pg_dsn, scop
     assert store.count(Query("gps_point")) == 2
     assert store.type_revision("gps_point") == 2
     records = store.query(Query("gps_point")).items
-    assert all(isinstance(r, RawRecord) and r.adapter_version == ADAPTER_VERSION for r in records)
+    assert all(
+        isinstance(r, SequentialRecord)
+        and r.preprocessor_id == "location-upload"
+        and r.preprocessor_version == "1"
+        and r.collection_channel_id == "manual-web-gps"
+        and r.display_text.startswith("手动定位：")
+        for r in records
+    )
     assert records[0].payload["sampled_at"] == A["sampled_at"]
     with connection(pg_dsn) as conn:
         assert conn.execute("SELECT count(*) FROM storage.outbox").fetchone() == (2,)
@@ -141,15 +152,13 @@ def test_unrelated_row_does_not_reconcile_or_partially_write(pg_dsn, scope, coll
     _operator, issued, policy = scope
     upload = LocationUpload.model_validate({"points": [A, B]})
     point = upload.points[1]
-    update = (
-        {"id": point.id}
-        if collide == "id"
-        else {
-            "adapter_version": ADAPTER_VERSION,
-            "dedup_key": hashlib.sha256(point.key.encode()).hexdigest(),
-        }
+    false = _record(point).model_copy(
+        update=(
+            {"collection_channel_id": "different-gps-channel"}
+            if collide == "id"
+            else {"id": new_id()}
+        )
     )
-    false = make_raw("gps_point", {"latitude": 99}, start=B["sampled_at"]).model_copy(update=update)
     store = PostgresStorage(pg_dsn).client("adapter")
     store.write([AppendRaw(false)], Context.system()).check()
     with TestClient(create_app(StorageService(pg_dsn, location_upload_policy=policy))) as http:
@@ -199,9 +208,9 @@ def test_public_api_uses_one_real_attribution_worker_and_no_history_replay(
                 CommitJournal(tmp_path / "location-worker", namespace="test-location-worker")
             ) as journal,
         ):
-            known = make_raw(
-                "gps_point", {"latitude": 10.0, "longitude": 0.0}, start=B["sampled_at"]
-            )
+            known = _record(
+                LocationPoint.model_validate({**B, "latitude": 10.0, "longitude": 0.0})
+            ).model_copy(update={"id": new_id(), "collection_channel_id": "reference-gps-channel"})
             adapter = PostgresStorage(pg_dsn).client("adapter")
             adapter.write([AppendRaw(known)], Context.system()).check()
             owner.write(

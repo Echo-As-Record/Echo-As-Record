@@ -104,7 +104,7 @@ def _cutover(spool: Path) -> tuple[tuple[int, int], int]:
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
-        if db.execute("PRAGMA user_version").fetchone() != (1,) or db.execute(
+        if db.execute("PRAGMA user_version").fetchone() != (2,) or db.execute(
             "PRAGMA journal_mode"
         ).fetchone() != ("delete",):
             raise _fail()
@@ -115,10 +115,12 @@ def _cutover(spool: Path) -> tuple[tuple[int, int], int]:
         if len(tables) != 3:
             raise _fail()
         db.execute(
-            "SELECT seq,id,digest,size,kind,media,started_at,ended_at,state,attempts,"
-            "ready_at,error,result FROM jobs LIMIT 0"
+            "SELECT seq,id,collection_channel_id,digest,size,kind,media,started_at,ended_at,"
+            "state,attempts,ready_at,error,result FROM jobs LIMIT 0"
         )
-        db.execute("SELECT source,source_id,job_id FROM source_bindings LIMIT 0")
+        db.execute(
+            "SELECT collection_channel_id,source,source_id,job_id FROM source_bindings LIMIT 0"
+        )
         rows = db.execute("SELECT singleton, skip_through FROM audio_cutover LIMIT 2").fetchall()
         if len(rows) != 1 or rows[0][0] != 1 or type(rows[0][1]) is not int or rows[0][1] < 0:
             raise _fail()
@@ -183,6 +185,15 @@ def verify_blank_files(root: Path, *, mapped: bool) -> None:
             db.execute("PRAGMA trusted_schema=OFF")
             db.execute("PRAGMA query_only=ON")
             db.execute("BEGIN")
+            if file == spool / _DB:
+                # Empty tables alone do not make an old spool usable by a new owner.
+                if db.execute("PRAGMA user_version").fetchone() != (2,):
+                    raise _fail()
+                for table in tables:
+                    if "collection_channel_id" not in {
+                        row[1] for row in db.execute(f"PRAGMA table_info({table})")
+                    }:
+                        raise _fail()
             if any(db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() for table in tables):
                 raise _fail()
         if before != _private_file(file):

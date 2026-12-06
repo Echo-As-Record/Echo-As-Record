@@ -16,6 +16,7 @@ from ear_storage_client.memory import MemoryClient
 from librechat_adapter import CHAT_TYPES, Ingestor, LibreChatConfig, PrivateVolume
 from librechat_adapter.engine import IngestReport, SourceVersionError
 from librechat_adapter.testing import memory_storage
+from referencing import Registry, Resource
 
 from modules.preprocessing.librechat.tests.exporter_fixture import (
     CHART,
@@ -32,6 +33,13 @@ from modules.preprocessing.librechat.tests.exporter_fixture import (
 pytestmark = pytest.mark.skipif(not has_node(), reason="node is required for the exporter")
 
 RAW_SCHEMA = json.loads((REPO / "contracts/records/raw-record.schema.json").read_text())
+SEQUENTIAL_SCHEMA = json.loads(
+    (REPO / "contracts/records/sequential-record.schema.json").read_text()
+)
+VALIDATOR = jsonschema.Draft202012Validator(
+    SEQUENTIAL_SCHEMA,
+    registry=Registry().with_resource(RAW_SCHEMA["$id"], Resource.from_contents(RAW_SCHEMA)),
+)
 RANK = {"chat_session": 0, "chat_attachment": 1, "chat_message": 2}
 
 
@@ -78,9 +86,12 @@ def test_full_export_ingests_sessions_messages_attachments_and_bytes(tmp_path: P
 
     everything = [r for t in CHAT_TYPES for r in _records(client, t)]
     for record in everything:
-        jsonschema.validate(record.model_dump(mode="json"), RAW_SCHEMA)
-        assert record.source.channel == "librechat"
-        assert record.source.user == "default"
+        VALIDATOR.validate(record.model_dump(mode="json"))
+        assert record.collection_channel_id == "librechat"
+        assert record.preprocessor_id == "librechat-chat"
+        assert record.preprocessor_version == "0.1.0"
+        assert record.display_text.strip()
+        assert "INNER" not in record.display_text
         assert record.event_start == record.event_end  # 单点时间
         assert record.payload["revision"] == 1
         assert record.payload["source_system"] == "librechat"
@@ -160,6 +171,22 @@ def test_replay_writes_nothing_and_keeps_volume_stable(tmp_path: Path) -> None:
     assert again.blobs_new == 0
     assert len(storage.events) == events
     assert sorted(p for p in volume.root.rglob("*") if p.is_file()) == files
+
+
+def test_channel_isolation_for_identical_chat_exports(tmp_path: Path) -> None:
+    fixture = make_fixture(tmp_path)
+    _, client = memory_storage()
+    lines = _export(fixture)
+    volume = _volume(tmp_path)
+    for channel in ("chat-a", "chat-b"):
+        cfg = LibreChatConfig(collection_channel_id=channel)
+        assert _ingest(lines, client, volume, cfg).written["chat_message"] == 4
+        assert not _ingest(lines, client, volume, cfg).written
+    copies = _latest(client, "chat_message", "message_id", "m1")
+    assert {r.collection_channel_id for r in copies} == {"chat-a", "chat-b"}
+    assert len({r.id for r in copies}) == 2
+    assert len({r.dedup_key for r in copies}) == 1
+    assert {r.display_text for r in copies} == {"【用户】请阅读附件 notes.txt"}
 
 
 def test_edits_append_revisions_and_reverting_is_a_new_revision(tmp_path: Path) -> None:

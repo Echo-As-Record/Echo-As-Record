@@ -11,23 +11,23 @@ based-on: d868bad；本地原生录音接入、故障恢复与结束时间去重
 ## 上游接口
 
 - `RecordingIntake(root: Path)`：所有生产者与同一 worker 使用同一个根。在可信且路径稳定的本地 POSIX 卷上，以同一 UID 运行；现有父目录路径不得有软链接，根和 `blobs/` 为该 UID 所有且 `0700`。根缺失时只创建末级。部署期间保持锁、数据库、附件与挂载原位，限制同 UID 程序的访问。锁仅协调同一可信本地卷上的 worker。
-- `accept(stream, *, source, source_id, started_at, media_type, ended_at=None, kind="audio")` 从当前位置读取但不关闭调用者的流。`source` 是受信入口的命名空间，不由用户配置文件名决定；`source_id=None` 不绑定源身份。`phone_source_id(device, group, segment_index, kind)` 归一设备为小写，保留组大小写，校验段号并区分 audio/Context；同一手机来源经不同通路进入时使用 `source="phone"` 和同一助手函数。调用方先校验来源、段偏移、附件与清单一致性。
+- `accept(stream, *, collection_channel_id, source, source_id, started_at, media_type, ended_at=None, kind="audio")` 从当前位置读取但不关闭调用者的流。`source` 是受信入口的命名空间，不由用户配置文件名决定；`source_id=None` 不绑定源身份。`phone_source_id(device, group, segment_index, kind)` 归一设备为小写，保留组大小写，校验段号并区分 audio/Context；同一手机来源经不同通路进入时使用 `source="phone"` 和同一助手函数。调用方先校验来源、段偏移、附件与清单一致性。
 - 元数据先于读流检查。RFC 3339 带偏移时间归一到 UTC（至多 6 位小数，不接受闰秒）；同内容的开始时间必须一致。可选的 `ended_at` 用于校验；发布边界由 worker 根据解码时长计算。源身份、开始时间或不一致/无法验证的结束声明抛 `IntakeConflict`；入参、音频容器头、Context 格式、单次读取超限抛 `IntakeInvalid`；本地安全/持久化故障抛 `IntakeStorageError`。
 - 音频 `audio/wav`（兼容 `audio/x-wav`）或 `audio/mp4`，512 MiB；这里只检测容器标记，完整解码、实际时长与声道判定归 worker。`kind="context"` 仅接收 gzip（`application/gzip` 或 `application/x-gzip`）内非空 UTF-8 JSONL 对象行（默认压缩与解压各 16 MiB，每行 256 KiB；构造参数 `context_max_bytes` 可显式设置压缩上限至多 32 MiB，供 EarLink 使用，解压上限不变），只归档，不判定字段业务语义，不提交 GPS 或手机信息，不排识别作业。生产者不能传入服务器路径。
-- `Receipt(id, duplicate, state)` 用同一 UUIDv7 标识同内容同开始时间的上传。`get(id)` 只返回 `id/state/attempts/error` 或 `None`；路由仍须做身份验证。不可透出私有 worker 对象、结果、内部路径和原出错正文。
+- `Receipt(id, duplicate, state)` 用同一 UUIDv7 标识同渠道、同内容同开始时间的上传。`get(id)` 只返回 `id/state/attempts/error` 或 `None`；路由仍须做身份验证。不可透出私有 worker 对象、结果、内部路径和原出错正文。
 - 临时文件先完整写入并 `fsync`。SQLite `BEGIN IMMEDIATE` 序列化源 ID 和内容去重；SHA-256 文件名的只读 blob 先原子命名及目录 `fsync`，再提交作业和绑定，成功后才回执。SQLite 使用回滚日志与 `synchronous=EXTRA`。中途故障可能留下 `.upload-*` 或未引用 blob，不会自动删除；没有聚合容量限额、清理策略或上游节流。
 
 ### 结束时间声明与旧 spool
 
-- [时间与去重规则](../README.md#共享上传的时间与去重)适用于共享 spool。省略结束声明的重复请求沿用作业现有时序约束；已有声明时，新的已知结束必须与其 UTC 值精确相等（微秒精度）。入队不探测/解码媒体；原始声明与媒体之间的容差仍为 1 ms（包括边界）。
-- 原生 worker 校验首个声明后，将 `decoded_ended_at` 与 `native_batch` 一起冻结在私有结果中。网页先进入时，只有带有此证据的作业能接受之后匹配的手机声明；在同一 SQLite 事务中记下首次声明并绑定来源，不修改已保存的结果、队列状态或尝试数。时长验证先于入库；即使当前状态为 `committing` 或 `blocked`，声明匹配时也返回该现有状态。冲突时拒绝新增身份绑定。
-- 沿用现有 spool schema 和已保存的结果。旧任务若有声明仍可作精确比较；若既无声明又未保存 `decoded_ended_at`，拒绝新增结束声明，不根据旧批次正文、容器头或缺失值推定已核对。已有 `succeeded` 或 `blocked` 作业不重跑；已有已准备结果继续按原快照恢复。不要混用新旧接收端及 worker；旧接收端不会执行此校验。
+- [时间与去重规则](../README.md#按渠道记录时间与去重)适用于共享 spool。省略结束声明的重复请求沿用作业现有时序约束；已有声明时，新的已知结束必须与其 UTC 值精确相等（微秒精度）。入队不探测/解码媒体；原始声明与媒体之间的容差仍为 1 ms（包括边界）。
+- 原生 worker 校验首个声明后，将 `decoded_ended_at` 与 `native_batch` 一起冻结在私有结果中。同一渠道的无结束声明请求先进入时，只有带有此证据的作业能接受之后匹配的结束声明；在同一 SQLite 事务中记下首次声明并绑定来源，不修改已保存的结果、队列状态或尝试数。时长验证先于入库；即使当前状态为 `committing` 或 `blocked`，声明匹配时也返回该现有状态。冲突时拒绝新增身份绑定。
+- 新 spool 为 schema 2；拒绝旧 spool，测试 demo 可重新初始化，无旧记录迁移。
 
 ## Worker 接入与恢复
 
 持有 `with intake.worker() as worker:`，单一调用循环，拒绝另一个持锁 worker。可用 `worker.run_one(prepare, publish)`（无任务返回 `False`），或使用 `claim()`、`open_audio(job)`、`save_result(job, result)`、`get_result(id)`、`begin_commit(job)`、`finish(job, state=...)`。`prepare(job, audio)` 收到已校验的借用只读流，其结果必须是 16 MiB 以内的 JSON 对象，且回调须保持无存储写入。`publish(job, result)` 收到已持久保存的结果，只在确认存储成功时返回 `None`，仅在明确拒绝时抛 `PublicationRejected`。需要长音频时更换 prepare 或 `RecognitionProvider`（并使用相应 profile）；分块和 FFmpeg／模型启动方式由准备端确定，队列接口保持一致。
 
-`NativeRecordingPreparation` 与 `NativeRecordingPublication(storage)` 实现这两个回调。确定性音频描述使用 intake job ID 和固定的 intake 设备标记（各渠道绑定保留在 spool，不把其中任一上游 ID 当成跨渠道原始批次标识）。所有共享 spool 音频通过 `normalized_duration(job, audio)` 获得已完全归一化的样本时长 `timedelta`，并在同一作用域内复用解码结果；也可提供负责媒体校验的独立 `duration` 回调。实际时长须由媒体校验得出。确保 `config.channel` 和 `device_id` 配置稳定，并让下游按同一根解析记录中的相对文件引用。
+`NativeRecordingPreparation` 与 `NativeRecordingPublication(storage)` 实现这两个回调。确定性音频描述使用 intake job ID 和受信渠道的摘要；生成的记录保留原始渠道 ID。所有共享 spool 音频通过 `normalized_duration(job, audio)` 获得已完全归一化的样本时长 `timedelta`，并在同一作用域内复用解码结果；也可提供负责媒体校验的独立 `duration` 回调。实际时长须由媒体校验得出。保持采集渠道登记稳定，并让下游按同一根解析记录中的相对文件引用。
 
 重启可重新 claim 处于 `processing` 的作业，并优先使用已经保存的结果；`ProcessingRetry` 最多三次尝试（退避 2、4 秒）。**必须在调用任何权威写入前记录 `committing`。** `prepare` 使用无写入的 `prepare_native_records()` 或上面的回调，再由 `NativeRecordingPublication` 仅提交一次。`ingest_native()` 留给原入口：它自行提交、在进程内重试同一请求，并将未知结果归入 `Pending`。已进入 `committing` 后遇到未知、进程退出或无可验证回执，改为 `blocked`；不会重跑模型、创建新请求或重放。结果保留，以便人工核对；没有自动解封或重放流程。`committing` 后即使缺少发送标记也按未知结果阻塞，由人工核对权威提交状态。
 

@@ -160,14 +160,17 @@ def main(argv: list[str] | None = None) -> int:
             assert selected is not None
             return _legacy_material_command(args, selected)
         args.command = "once"
-    required = ["EAR_ADAPTER_EAR_URL", "EAR_ADAPTER_EAR_TOKEN"]
+    required = ["EAR_ADAPTER_EAR_URL", "EAR_ADAPTER_EAR_TOKEN", "EAR_ADAPTER_COLLECTION_CHANNEL_ID"]
     if args.command != "dry-run":
         required += ["EAR_ADAPTER_STORAGE_URL", "EAR_ADAPTER_STORAGE_TOKEN"]
     if any(not os.environ.get(name) for name in required):
         _emit("configuration_error", reason="需要环境变量 " + ", ".join(required))
         return 2
     data_root = Path(os.environ.get("EAR_ADAPTER_DATA_ROOT", "~/.octopus/local")).expanduser()
-    config = AdapterConfig(data_root=data_root)
+    config = AdapterConfig(
+        data_root=data_root,
+        collection_channel_id=os.environ["EAR_ADAPTER_COLLECTION_CHANNEL_ID"],
+    )
     configure_logging()
     stop = Event()
     previous = {}

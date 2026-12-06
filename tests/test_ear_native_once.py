@@ -116,6 +116,7 @@ def sample(tmp_path: Path) -> tuple[Path, dict[str, Any], Path]:
             "ffmpeg_path": sys.executable,
             "ffprobe_path": sys.executable,
             "adapter_version": "ear-native/0.1.0+synthetic",
+            "collection_channel_id": "synthetic:cli",
             "offline_isolated": True,
             "storage_url": "http://127.0.0.1:3217",
             "storage_token": _TOKEN,

@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections import Counter
 from datetime import datetime
 
-from ear_contracts import RawRecord, SemanticRecord, VersionRef, new_id
+from ear_contracts import SemanticRecord, VersionRef, new_id
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import (
     AssertTypeRevision,
     Create,
@@ -54,7 +55,7 @@ def episode_ops(
     ]
     segments = []
     for item in iter_query(reader, Query("transcript_segment", time=TimeRange(start, end))):
-        if not isinstance(item, RawRecord):
+        if not isinstance(item, SequentialRecord):
             raise ValueError("invalid transcript")
         if since is not None and item.ingested_at < since:
             continue

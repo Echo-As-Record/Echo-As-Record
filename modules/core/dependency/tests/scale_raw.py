@@ -9,7 +9,8 @@ from contextlib import nullcontext
 from time import perf_counter
 from typing import cast
 
-from ear_contracts import DataChanged, RawRecord, SystemRecord, new_id, utcnow
+from ear_contracts import DataChanged, SystemRecord, new_id, utcnow
+from ear_contracts.sequential import SequentialRecord
 from ear_dependency import DependencyService
 from ear_storage_client import (
     MarkProcessed,
@@ -20,7 +21,7 @@ from ear_storage_client import (
     StorageClient,
     WriteResult,
 )
-from ear_storage_client.testing import make_raw
+from ear_storage_client.testing import make_sequential
 
 
 class Store:
@@ -29,8 +30,8 @@ class Store:
     def __init__(self):
         self.registry = MemoryStorage().registry
         now = utcnow()
-        raw = make_raw("gps_point", {"synthetic": True}, start=now)
-        self.raw = RawRecord(**raw.model_dump(), ingested_at=now)
+        raw = make_sequential("gps_point", {"synthetic": True}, start=now)
+        self.raw = SequentialRecord(**raw.model_dump(), version=1, ingested_at=now)
         self.records: dict[str, SystemRecord] = {}
         self.processed: set[str] = set()
         self.index: dict[tuple[str, str], set[str]] = {}

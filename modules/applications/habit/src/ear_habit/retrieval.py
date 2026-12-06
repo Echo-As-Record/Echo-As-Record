@@ -6,7 +6,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
-from ear_contracts import RawRecord, SemanticRecord
+from ear_contracts import SemanticRecord
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import Query, Reader, TimeRange, iter_query
 
 from ear_habit.episodes import MAX_SEGMENTS
@@ -127,7 +128,10 @@ def search_episodes(
         if mode != "summary":
             for segment_id in ids:
                 segment = reader.get(segment_id)
-                if not isinstance(segment, RawRecord) or segment.data_type != "transcript_segment":
+                if (
+                    not isinstance(segment, SequentialRecord)
+                    or segment.data_type != "transcript_segment"
+                ):
                     raise ValueError("source evidence unavailable")
                 if as_of is not None and (segment.ingested_at > as_of or segment.event_end > as_of):
                     continue

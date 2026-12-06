@@ -319,7 +319,7 @@ def test_public_initialization_and_three_real_worker_processes(core_http_runtime
             source=source,
             storage=rt.clients["adapter"],
             locator=FakeLocator(),
-            config=AdapterConfig(),
+            config=AdapterConfig(collection_channel_id="legacy-synthetic"),
         )
         assert isinstance(importer.run_once(capture_ids=["cap-1"]).outcomes[0], Ingested)
         core.append_synthetic_geocode(rt)
