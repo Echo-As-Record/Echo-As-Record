@@ -468,7 +468,8 @@ def test_real_nats_queued_delivery_rechecks_all_causes_and_scheduler_revocation(
         token=nats_server.token,
         stream="SCHED_" + suffix,
         prefix="sched_" + suffix,
-        timeout=0.2,
+        # Budget the full broker round trip, not just the 50 ms empty poll.
+        timeout=0.4,
         lease_seconds=5,
         max_bytes=1024 * 1024,
         max_msgs=1000,
