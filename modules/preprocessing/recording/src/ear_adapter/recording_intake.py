@@ -293,7 +293,11 @@ class RecordingIntake:
     Any HTTP authentication, source path validation, and rate limits are outside it.
     """
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, context_max_bytes: int = MAX_CONTEXT_BYTES) -> None:
+        # EarLink permits 32 MiB on the wire; retain the independent inflate bound.
+        if type(context_max_bytes) is not int or not 0 < context_max_bytes <= 32 << 20:
+            raise ValueError("invalid compressed Context limit")
+        self.context_max_bytes = context_max_bytes
         self.root = root.absolute()
         if not self.root.name or ".." in self.root.parts:
             raise IntakeStorageError("invalid recording spool location")
@@ -413,6 +417,8 @@ class RecordingIntake:
         start = _utc(started_at)
         end = _end(ended_at, start)
         media, suffix, limit = _media(media_type, kind)
+        if kind == "context":
+            limit = self.context_max_bytes
         if source_id is not None:
             # Known identity metadata can be rejected before reading any bytes.
             # The final binding is still checked in the serialized write transaction.

@@ -13,7 +13,7 @@ based-on: d868bad；本地原生录音接入、故障恢复与结束时间去重
 - `RecordingIntake(root: Path)`：所有生产者与同一 worker 使用同一个根。在可信且路径稳定的本地 POSIX 卷上，以同一 UID 运行；现有父目录路径不得有软链接，根和 `blobs/` 为该 UID 所有且 `0700`。根缺失时只创建末级。部署期间保持锁、数据库、附件与挂载原位，限制同 UID 程序的访问。锁仅协调同一可信本地卷上的 worker。
 - `accept(stream, *, source, source_id, started_at, media_type, ended_at=None, kind="audio")` 从当前位置读取但不关闭调用者的流。`source` 是受信入口的命名空间，不由用户配置文件名决定；`source_id=None` 不绑定源身份。`phone_source_id(device, group, segment_index, kind)` 归一设备为小写，保留组大小写，校验段号并区分 audio/Context；同一手机来源经不同通路进入时使用 `source="phone"` 和同一助手函数。调用方先校验来源、段偏移、附件与清单一致性。
 - 元数据先于读流检查。RFC 3339 带偏移时间归一到 UTC（至多 6 位小数，不接受闰秒）；同内容的开始时间必须一致。可选的 `ended_at` 用于校验；发布边界由 worker 根据解码时长计算。源身份、开始时间或不一致/无法验证的结束声明抛 `IntakeConflict`；入参、音频容器头、Context 格式、单次读取超限抛 `IntakeInvalid`；本地安全/持久化故障抛 `IntakeStorageError`。
-- 音频 `audio/wav`（兼容 `audio/x-wav`）或 `audio/mp4`，512 MiB；这里只检测容器标记，完整解码、实际时长与声道判定归 worker。`kind="context"` 仅接收 gzip（`application/gzip` 或 `application/x-gzip`）内非空 UTF-8 JSONL 对象行（压缩与解压各 16 MiB，每行 256 KiB），只归档，不判定字段业务语义，不提交 GPS 或手机信息，不排识别作业。生产者不能传入服务器路径。
+- 音频 `audio/wav`（兼容 `audio/x-wav`）或 `audio/mp4`，512 MiB；这里只检测容器标记，完整解码、实际时长与声道判定归 worker。`kind="context"` 仅接收 gzip（`application/gzip` 或 `application/x-gzip`）内非空 UTF-8 JSONL 对象行（默认压缩与解压各 16 MiB，每行 256 KiB；构造参数 `context_max_bytes` 可显式设置压缩上限至多 32 MiB，供 EarLink 使用，解压上限不变），只归档，不判定字段业务语义，不提交 GPS 或手机信息，不排识别作业。生产者不能传入服务器路径。
 - `Receipt(id, duplicate, state)` 用同一 UUIDv7 标识同内容同开始时间的上传。`get(id)` 只返回 `id/state/attempts/error` 或 `None`；路由仍须做身份验证。不可透出私有 worker 对象、结果、内部路径和原出错正文。
 - 临时文件先完整写入并 `fsync`。SQLite `BEGIN IMMEDIATE` 序列化源 ID 和内容去重；SHA-256 文件名的只读 blob 先原子命名及目录 `fsync`，再提交作业和绑定，成功后才回执。SQLite 使用回滚日志与 `synchronous=EXTRA`。中途故障可能留下 `.upload-*` 或未引用 blob，不会自动删除；没有聚合容量限额、清理策略或上游节流。
 

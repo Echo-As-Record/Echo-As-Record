@@ -10,7 +10,7 @@ based-on: 源材料收件基线 10f8d0d、review/refactor-docs e211491 及账号
 
 | 范围 | 当前实现 | 待办或运行条件 |
 |---|---|---|
-| 采集与核心收件 | [LibreChat 采集](../modules/collection/librechat/README.md)、[旧 Ear 采集](../modules/collection/legacy_ear/README.md)和业务记录转换分别维护。[核心收件](../modules/core/materials/README.md)持久保存材料及去向后回执；默认关闭，可显式开启配对设备直连或加密中继。 | iOS 联调、客户端第三方采集插件的安装与运行机制待完成。旧手机、网页和拉取命令保留各自的默认路径。 |
+| 采集与核心收件 | [LibreChat 采集](../modules/collection/librechat/README.md)、[旧 Ear 采集](../modules/collection/legacy_ear/README.md)和业务记录转换分别维护。[核心收件](../modules/core/materials/README.md)持久保存材料及去向后回执；默认关闭，可显式开启配对设备直连或加密中继。另有可选 [EarLink PC 收件端](../modules/core/ingest/README.md#earlink-传输可选)，经原生队列取得录音及 Context 持久回执；已用本机中继和合成手机验证，未部署。 | iOS 联调、客户端第三方采集插件的安装与运行机制待完成。旧手机、网页和拉取命令保留各自的默认路径。 |
 | 预处理 | 录音转写、环境音、声纹、位置转换与归属；LibreChat 单轮和指定旧 Ear Evidence 可选持久分派。见[录音](../modules/preprocessing/recording/README.md)、[位置](../modules/preprocessing/location/README.md)和 [LibreChat](../modules/preprocessing/librechat/README.md)。 | 收件、投递、业务入库各有状态；旧 Ear 路径转换既有识别结果。 |
 | 存储与事件 | 内存与 PostgreSQL 后端、远程 SDK、Outbox/Relay、持久订阅、类型级权限、管理反馈、凭据及存储侧历史恢复。见[存储接口](../modules/core/storage/ai-docs/interface.md)。 | 新空库可显式初始化 core 轮廓；旧库沿用原轮廓。备份回环在隔离环境验证。 |
 | 归属与调度 | 声纹和 GPS 分别处理，复用归属写入方；可信 core 轮廓与持久 journal 提供远程调度。见[归属](../libs/ear_attribution/README.md)和[依赖分析](../modules/core/dependency/README.md)。 | `reevaluate_related` 消费与历史任务分配待接线。 |
