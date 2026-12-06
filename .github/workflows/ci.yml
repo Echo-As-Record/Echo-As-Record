@@ -9,16 +9,26 @@ on:
 permissions:
   contents: read
 
+env:
+  EAR_PYTEST_SHARDS: "16"
+  EAR_RUN_POSTGRES_TESTS: "1"
+  EAR_RUN_NATS_TESTS: "1"
+  EAR_RUN_BACKUP_TESTS: "1"
+  EAR_RUN_API_GATEWAY_DEPLOY_TESTS: "1"
+  EAR_STORAGE_TEST_IMAGE: ear-storage:ci-${{ github.sha }}
+  EAR_API_TEST_IMAGE: ear-api:ci-${{ github.sha }}
+  EAR_GATEWAY_TEST_IMAGE: ear-gateway:ci-${{ github.sha }}
+  EAR_MVP_WORKER_TEST_IMAGE: ear-mvp-worker:ci-${{ github.sha }}
+  EAR_TEST_BACKUP_IMAGE: ear-storage:ci-${{ github.sha }}
+
 jobs:
-  check:
+  static:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-
       - uses: astral-sh/setup-uv@v10.3.3
-
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -30,55 +40,122 @@ jobs:
       - name: LibreChat exporter tests
         run: node --test modules/collection/librechat/tests/librechat_export.test.mjs
 
-      - name: Install
-        run: uv sync --locked
-
-      - name: Ruff lint
-        run: uv run ruff check .
-
-      - name: Ruff format
-        run: uv run ruff format --check .
-
-      - name: Pyright
-        run: uv run pyright
-
-      - name: Prepare isolated PostgreSQL test image
-        run: docker pull postgres:17-alpine
-
-      - name: Prepare isolated NATS test image
-        run: timeout 90 docker pull nats:2.11-alpine
-
-      - name: Prepare isolated backup roundtrip images
-        env:
-          EAR_TEST_BACKUP_IMAGE: ear-storage:ci-${{ github.sha }}
-        run: |
-          docker compose version
-          docker pull python:3.12-alpine
-          docker build -f deploy/Dockerfile -t "$EAR_TEST_BACKUP_IMAGE" .
-
-      - name: Prepare isolated API and gateway images
-        run: |
-          docker build -f deploy/Dockerfile.api -t "ear-api:ci-${{ github.sha }}" .
-          docker build -f deploy/Dockerfile.gateway -t "ear-gateway:ci-${{ github.sha }}" .
-          docker build -f deploy/Dockerfile.worker -t "ear-mvp-worker:ci-${{ github.sha }}" .
-
-      - name: Tests (including real PostgreSQL, NATS, backup and API-gateway containers)
-        env:
-          EAR_RUN_POSTGRES_TESTS: "1"
-          EAR_RUN_NATS_TESTS: "1"
-          EAR_RUN_BACKUP_TESTS: "1"
-          EAR_RUN_API_GATEWAY_DEPLOY_TESTS: "1"
-          EAR_STORAGE_TEST_IMAGE: ear-storage:ci-${{ github.sha }}
-          EAR_API_TEST_IMAGE: ear-api:ci-${{ github.sha }}
-          EAR_GATEWAY_TEST_IMAGE: ear-gateway:ci-${{ github.sha }}
-          EAR_MVP_WORKER_TEST_IMAGE: ear-mvp-worker:ci-${{ github.sha }}
-          EAR_TEST_BACKUP_IMAGE: ear-storage:ci-${{ github.sha }}
-        run: uv run pytest -q
+      - run: uv sync --locked
+      - run: uv run --no-sync ruff check .
+      - run: uv run --no-sync ruff format --check .
+      - run: uv run --no-sync pyright
 
       - name: 文档结构与链接检查
+        env:
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            uv run python tools/check_docs.py --base "origin/${{ github.base_ref }}"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            uv run --no-sync python tools/check_docs.py --base "origin/$BASE_REF"
           else
-            uv run python tools/check_docs.py
+            uv run --no-sync python tools/check_docs.py
           fi
+
+  pytest-plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v10.3.3
+      - run: uv sync --locked
+
+      - name: Plan an exhaustive partition of the collected suite
+        id: plan
+        run: |
+          uv run --no-sync python -m pytest -c pyproject.toml -p tools.ci_pytest_shard --collect-only -q \
+            --ear-write-plan="$RUNNER_TEMP/pytest-plan.json" \
+            --ear-shards="$EAR_PYTEST_SHARDS" --ear-weights=tools/ci_pytest_weights.json \
+            > "$RUNNER_TEMP/pytest-collection.log" || {
+              tail -n 80 "$RUNNER_TEMP/pytest-collection.log"
+              exit 1
+            }
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          plan = json.loads(Path(os.environ["RUNNER_TEMP"], "pytest-plan.json").read_text())
+          count = len(plan["shards"])
+          if count != int(os.environ["EAR_PYTEST_SHARDS"]):
+              raise SystemExit("Unexpected pytest shard count")
+          print(f"Planned {len(plan['nodeids'])} pytest cases across {count} shards")
+          print(f"Longest estimated shard: {max(plan['expected_seconds']):.1f}s (not a timing result)")
+          matrix = json.dumps({"shard": list(range(count))}, separators=(",", ":"))
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+              print("matrix=" + matrix, file=output)
+          PY
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pytest-plan
+          path: ${{ runner.temp }}/pytest-plan.json
+          if-no-files-found: error
+          retention-days: 7
+
+  pytest:
+    needs: pytest-plan
+    runs-on: ubuntu-latest
+    name: pytest (${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.pytest-plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: actions/download-artifact@v8
+        with:
+          name: pytest-plan
+          path: ${{ runner.temp }}
+      - run: uv sync --locked
+
+      - name: Prepare isolated integration images
+        run: |
+          docker pull postgres:17-alpine
+          timeout 90 docker pull nats:2.11-alpine
+          docker compose version
+          docker pull python:3.12-alpine
+          docker build -f deploy/Dockerfile -t "$EAR_STORAGE_TEST_IMAGE" .
+          docker build -f deploy/Dockerfile.api -t "$EAR_API_TEST_IMAGE" .
+          docker build -f deploy/Dockerfile.gateway -t "$EAR_GATEWAY_TEST_IMAGE" .
+          docker build -f deploy/Dockerfile.worker -t "$EAR_MVP_WORKER_TEST_IMAGE" .
+
+      - name: Run pytest shard (real integration gates enabled)
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          uv run --no-sync python -m pytest -c pyproject.toml -p tools.ci_pytest_shard -q \
+            --ear-plan="$RUNNER_TEMP/pytest-plan.json" --ear-shard="$SHARD" \
+            --durations=20 --junitxml="$RUNNER_TEMP/pytest-$SHARD.xml"
+
+      - name: Upload shard timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: pytest-${{ matrix.shard }}
+          path: ${{ runner.temp }}/pytest-${{ matrix.shard }}.xml
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Branch rulesets for dev and main require this exact check name.
+  check:
+    if: ${{ always() }}
+    needs: [static, pytest-plan, pytest]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every CI job and pytest shard to pass
+        env:
+          STATIC_RESULT: ${{ needs.static.result }}
+          PLAN_RESULT: ${{ needs.pytest-plan.result }}
+          PYTEST_RESULT: ${{ needs.pytest.result }}
+        run: |
+          printf 'static=%s plan=%s pytest=%s\n' "$STATIC_RESULT" "$PLAN_RESULT" "$PYTEST_RESULT"
+          [[ "$STATIC_RESULT" == success && "$PLAN_RESULT" == success && "$PYTEST_RESULT" == success ]]
