@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import re
 import secrets
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -14,9 +15,8 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
-from ear_api.models import MAX_REVISION, decode_json_object
+from ear_api.directory_primitives import MAX_REVISION, GatewayError, decode_json_object
 from ear_api.private_settings import PrivateSettingsFile
-from ear_api.upstream import GatewayError
 
 _UNAVAILABLE = "account_directory_unavailable"
 _LIMIT = 1 << 20
@@ -84,9 +84,42 @@ class _Entry(AccountRecord):
         )
 
 
+_SLOT = re.compile(r"earslot_[0-9a-f]{24}")
+_SLOT_PROOF = re.compile(r"[0-9a-f]{64}")
+_Boot = Annotated[str, Field(pattern=r"\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z")]
+_SlotId = Annotated[str, Field(pattern=r"\Aearslot_[0-9a-f]{24}\z")]
+
+
+class _Offer(_Strict):
+    boot: _Boot
+    until_ns: int = Field(gt=0)
+    proof: _Digest
+
+
+class _Slot(_Strict):
+    # No account, role, credential, login or public revision exists for a reserve.
+    physical: _SlotId
+    phase: Literal["building", "prepared", "blocked", "bound"]
+    owner: Subject | None = None
+    bound_proof: _Digest | None = None
+    offer: _Offer | None = None
+
+    @model_validator(mode="after")
+    def consistent(self) -> Self:
+        bound = self.phase == "bound"
+        if (self.owner is not None) != bound or (self.bound_proof is not None) != bound:
+            raise ValueError("invalid slot assignment")
+        if self.offer is not None and self.phase != "prepared":
+            raise ValueError("invalid slot offer")
+        return self
+
+
 class _State(_Strict):
     version: int = Field(ge=1, le=1)
     accounts: list[_Entry] = Field(min_length=1, max_length=_MAX_ACCOUNTS)
+    slots: list[_Slot] = Field(
+        default_factory=list, max_length=_MAX_ACCOUNTS, exclude_if=lambda v: not v, repr=False
+    )
 
     @model_validator(mode="after")
     def consistent(self) -> Self:
@@ -98,7 +131,28 @@ class _State(_Strict):
             or not any(_active_admin(account) for account in self.accounts)
         ):
             raise ValueError("inconsistent account directory")
+        subjects = {a.subject: a for a in self.accounts}
+        physical = {slot.physical for slot in self.slots}
+        owners = [slot.owner for slot in self.slots if slot.owner is not None]
+        if (
+            len(physical) != len(self.slots)
+            or physical.intersection(subjects)
+            or len(set(owners)) != len(owners)
+            or len(self.slots) - len(owners) > 1
+            or any(
+                name not in subjects or subjects[name].initialization != "ready" for name in owners
+            )
+        ):
+            raise ValueError("inconsistent slot directory")
         return self
+
+
+def _clock() -> tuple[str, int]:
+    # Monotonic across suspend within a boot, never renewed by a wall-clock adjustment.
+    return (
+        Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+        time.clock_gettime_ns(time.CLOCK_BOOTTIME),
+    )
 
 
 def _active_admin(account: AccountRecord) -> bool:
@@ -150,8 +204,8 @@ class AccountDirectory:
                 pass
         raise GatewayError(503, _UNAVAILABLE)
 
-    def _write(self, directory: int, accounts: list[_Entry]) -> None:
-        state = _State(version=1, accounts=accounts)
+    def _write(self, directory: int, accounts: list[_Entry], slots: list[_Slot]) -> None:
+        state = _State(version=1, accounts=accounts, slots=slots)
         data = (state.model_dump_json() + "\n").encode("ascii")
         if len(data) > _LIMIT:
             raise GatewayError(409, "account_directory_capacity")
@@ -172,6 +226,8 @@ class AccountDirectory:
     def bootstrap(self, *, subject: str) -> IssuedAccount:
         """Initialize a fresh host path once, issuing its initial admin credential."""
         request = _input(_SubjectInput, subject=subject)
+        if _SLOT.fullmatch(request.subject):
+            raise GatewayError(409, "account_subject_reserved")
         with self._file.locked(write=True) as directory:
             marker = self._marker.read(directory)
             if marker is not None and marker != _MARKER:
@@ -185,7 +241,7 @@ class AccountDirectory:
             # Record the one-time claim first. A failure after the claim leaves
             # the store closed, even if the data file never became visible.
             self._marker.write(directory, _MARKER)
-            self._write(directory, [entry])
+            self._write(directory, [entry], [])
             return IssuedAccount(entry.public(), credential)
 
     @contextmanager
@@ -215,11 +271,21 @@ class AccountDirectory:
         with self._authorized(bearer) as (_, _, caller):
             return caller.initialization
 
-    def request_initialization(self, bearer: Bearer) -> str:
-        """Durably queue the active caller once, without running host work."""
+    def request_initialization(self, bearer: Bearer, *, wait_for_standby: bool = False) -> str:
+        """Queue once, or leave the caller eligible for an unclaimed full-service slot.
+
+        The optional mode is the API's fallback after its live offer check; never
+        a client-selected resource. At last-lane capacity, marking this account
+        pending would make it ineligible to claim the very slot occupying that lane.
+        Read the latest borrower and offers under the same lock as the cold CAS.
+        """
+        if type(wait_for_standby) is not bool:
+            raise GatewayError(422, "invalid_input")
         with self._authorized(bearer, write=True) as (directory, state, caller):
             if caller.initialization != "uninitialized":
                 return caller.initialization
+            if wait_for_standby and any(s.owner is None for s in state.slots):
+                raise GatewayError(503, "standby_slot_unavailable")
             self._set_initialization(directory, state, caller, "pending")
             return "pending"
 
@@ -253,48 +319,211 @@ class AccountDirectory:
             entry = self._find(state, subject)
             yield entry.state == "active" and (prebound or entry.initialization == "ready")
 
+    @staticmethod
+    def _physical_status(state: _State, subject: str) -> tuple[AccountState, _Initialization]:
+        for slot in state.slots:
+            if slot.physical == subject:
+                if slot.owner is not None:
+                    entry = AccountDirectory._find(state, slot.owner)
+                    return entry.state, entry.initialization
+                if slot.phase == "prepared":
+                    return "active", "ready"  # prerequisite probe only; never admission
+                return "active", "pending" if slot.phase == "building" else "blocked"
+        entry = AccountDirectory._find(state, subject)
+        return entry.state, entry.initialization
+
     def runtime_status(self, subject: str) -> tuple[str, str]:
-        """Trusted local snapshot of lifecycle and initialization; missing raises."""
         request = _input(_SubjectInput, subject=subject)
-        with self._file.locked(write=False) as directory:
-            entry = self._find(self._read(directory), request.subject)
-            return entry.state, entry.initialization
+        with self._file.locked(write=False) as fd:
+            return self._physical_status(self._read(fd), request.subject)
+
+    def runtime_snapshot(self) -> list[tuple[str, str, str]]:
+        """Private scheduler view; only the physical name is used for bound work."""
+        with self._file.locked(write=False) as fd:
+            state = self._read(fd)
+            bound = {s.owner: s.physical for s in state.slots if s.owner is not None}
+            rows = [
+                (bound.get(a.subject, a.subject), a.state, a.initialization) for a in state.accounts
+            ]
+            rows.extend(
+                (s.physical, "active", "pending") for s in state.slots if s.phase == "building"
+            )
+            return rows
 
     @contextmanager
     def runtime_admission(self, subject: str) -> Iterator[bool]:
-        """Hold the shared lifecycle lock for a short trusted admission decision.
-
-        Use only for a local grant or a logical decision before remote work.
-        Never hold this across network calls, worker waits, or model execution.
-        """
         request = _input(_SubjectInput, subject=subject)
-        with self._file.locked(write=False) as directory:
-            entry = self._find(self._read(directory), request.subject)
-            yield entry.state == "active" and entry.initialization == "ready"
+        with self._file.locked(write=False) as fd:
+            state = self._read(fd)
+            if any(
+                (s.physical == request.subject and s.owner is None) or s.owner == request.subject
+                for s in state.slots
+            ):
+                yield False  # no unclaimed execution; no second execution via a logical alias
+            else:
+                yield self._physical_status(state, request.subject) == ("active", "ready")
 
     def pending_initializations(self) -> tuple[str, ...]:
-        """Trusted host enumeration; a snapshot, not a claim on any work."""
-        with self._file.locked(write=False) as directory:
-            return tuple(
-                entry.subject
-                for entry in self._read(directory).accounts
-                if entry.state == "active" and entry.initialization == "pending"
-            )
+        return tuple(
+            subject
+            for subject, lifecycle, init in self.runtime_snapshot()
+            if (lifecycle, init) == ("active", "pending")
+        )
+
+    def _finish_physical(self, fd: int, state: _State, subject: str, *, ready: bool) -> bool:
+        for slot in state.slots:
+            if slot.physical == subject:
+                if slot.phase != "building":
+                    return False
+                self._put_slot(
+                    fd,
+                    state,
+                    slot,
+                    slot.model_copy(update={"phase": "prepared" if ready else "blocked"}),
+                )
+                return True
+        entry = next((a for a in state.accounts if a.subject == subject), None)
+        if entry is None or (entry.state, entry.initialization) != ("active", "pending"):
+            return False
+        self._set_initialization(fd, state, entry, "ready" if ready else "blocked")
+        return True
 
     def finish_initialization(self, subject: str, *, ready: bool) -> bool:
-        """Trusted host CAS. Leave retriable work pending; blocked stays blocked."""
         request = _input(_SubjectInput, subject=subject)
         if type(ready) is not bool:
             raise GatewayError(422, "invalid_input")
-        with self._file.locked(write=True) as directory:
-            state = self._read(directory)
-            entry = next(
-                (entry for entry in state.accounts if entry.subject == request.subject), None
-            )
-            if entry is None or entry.state != "active" or entry.initialization != "pending":
+        with self._file.locked(write=True) as fd:
+            return self._finish_physical(fd, self._read(fd), request.subject, ready=ready)
+
+    def _put_slot(self, fd: int, state: _State, old: _Slot, new: _Slot) -> None:
+        self._write(fd, state.accounts, [new if s is old else s for s in state.slots])
+
+    def reserve_slot(self) -> str | None:
+        """Return an existing reserve, or create one only if no real signup is queued."""
+        with self._file.locked(write=True) as fd:
+            state = self._read(fd)
+            for slot in state.slots:
+                if slot.owner is None:
+                    return slot.physical
+            # A user may have queued a normal opening after the scheduler's idle scan.
+            # This read and the reservation share the same writer lock as the user POST.
+            if any((a.state, a.initialization) == ("active", "pending") for a in state.accounts):
+                return None
+            if len(state.slots) >= _MAX_ACCOUNTS:
+                raise GatewayError(409, "account_directory_capacity")
+            taken = {s.physical for s in state.slots} | {a.subject for a in state.accounts}
+            for _ in range(4):
+                name = "earslot_" + secrets.token_hex(12)
+                if name not in taken:
+                    self._write(
+                        fd, state.accounts, [*state.slots, _Slot(physical=name, phase="building")]
+                    )
+                    return name
+            raise GatewayError(503, _UNAVAILABLE)
+
+    def standby_slot(self) -> tuple[str, str] | None:
+        with self._file.locked(write=False) as fd:
+            for slot in self._read(fd).slots:
+                if slot.owner is None:
+                    return slot.physical, slot.phase
+        return None
+
+    def offer_slot(
+        self, physical: str, proof: str, *, ttl_seconds: int = 60, boot_id: str | None = None
+    ) -> bool:
+        """Trusted host only, after verifying an empty live slot in this generation."""
+        if (
+            not isinstance(proof, str)
+            or not _SLOT_PROOF.fullmatch(proof)
+            or type(ttl_seconds) is not int
+            or not 1 <= ttl_seconds <= 300
+        ):
+            raise GatewayError(422, "invalid_input")
+        with self._file.locked(write=True) as fd:
+            state = self._read(fd)
+            for s in state.slots:
+                if s.physical == physical and s.phase == "prepared":
+                    boot, now = (
+                        _clock()
+                        if boot_id is None
+                        else (boot_id, time.clock_gettime_ns(time.CLOCK_BOOTTIME))
+                    )
+                    offer = _Offer(boot=boot, until_ns=now + ttl_seconds * 10**9, proof=proof)
+                    self._put_slot(fd, state, s, s.model_copy(update={"offer": offer}))
+                    return True
+        return False
+
+    def withdraw_slot_offer(self, physical: str) -> bool:
+        with self._file.locked(write=True) as fd:
+            state = self._read(fd)
+            for s in state.slots:
+                if s.physical == physical and s.phase == "prepared" and s.offer is not None:
+                    self._put_slot(fd, state, s, s.model_copy(update={"offer": None}))
+                    return True
+        return False
+
+    @staticmethod
+    def _offer(state: _State, caller: _Entry) -> tuple[str, str] | None:
+        if caller.initialization == "uninitialized":
+            for s in state.slots:
+                if s.phase == "prepared" and s.offer is not None:
+                    boot, now = _clock()
+                    if boot == s.offer.boot and now < s.offer.until_ns:
+                        return s.physical, s.offer.proof
+        return None
+
+    def slot_offer(self, bearer: Bearer) -> tuple[str, str] | None:
+        with self._authorized(bearer) as (_, state, caller):
+            return self._offer(state, caller)
+
+    def claim_slot(self, bearer: Bearer, physical: str, proof: str) -> bool:
+        """Private CAS after API verifies this exact physical offer. Not a public DTO."""
+        with self._authorized(bearer, write=True) as (fd, state, caller):
+            if self._offer(state, caller) != (physical, proof):
                 return False
-            self._set_initialization(directory, state, entry, "ready" if ready else "blocked")
+            slot = next(s for s in state.slots if s.physical == physical)
+            bound = slot.model_copy(
+                update={
+                    "phase": "bound",
+                    "offer": None,
+                    "owner": caller.subject,
+                    "bound_proof": proof,
+                }
+            )
+            ready = caller.model_copy(update={"initialization": "ready"})
+            self._write(
+                fd,
+                [ready if a is caller else a for a in state.accounts],
+                [bound if s is slot else s for s in state.slots],
+            )
             return True
+
+    def slot_binding(self, logical: str) -> tuple[str, str] | None:
+        with self._file.locked(write=False) as fd:
+            state = self._read(fd)
+            self._find(state, logical)
+            for s in state.slots:
+                if s.owner == logical and s.bound_proof is not None:
+                    return s.physical, s.bound_proof
+        return None
+
+    def physical_subject(self, logical: str) -> str:
+        binding = self.slot_binding(logical)
+        return binding[0] if binding is not None else logical
+
+    def logical_subject(self, physical: str) -> str | None:
+        with self._file.locked(write=False) as fd:
+            state = self._read(fd)
+            for s in state.slots:
+                if s.physical == physical:
+                    return s.owner
+                if s.owner == physical:
+                    return None  # logical alias is not a second physical lane
+            return self._find(state, physical).subject
+
+    def slot_bindings(self) -> dict[str, str]:
+        with self._file.locked(write=False) as fd:
+            return {s.physical: s.owner for s in self._read(fd).slots if s.owner is not None}
 
     def _set_initialization(
         self,
@@ -305,7 +534,11 @@ class AccountDirectory:
     ) -> None:
         # This is private host state, independent of the public lifecycle revision.
         updated = entry.model_copy(update={"initialization": initialization})
-        self._write(directory, [updated if other is entry else other for other in state.accounts])
+        self._write(
+            directory,
+            [updated if other is entry else other for other in state.accounts],
+            state.slots,
+        )
 
     def list_accounts(self, bearer: Bearer) -> tuple[AccountRecord, ...]:
         with self._authorized(bearer, admin=True) as (_, state, _):
@@ -319,7 +552,9 @@ class AccountDirectory:
     def create(self, bearer: Bearer, *, subject: str, role: AccountRole = "user") -> IssuedAccount:
         with self._authorized(bearer, admin=True, write=True) as (directory, state, _):
             request = _input(_CreateInput, subject=subject, role=role)
-            if any(entry.subject == request.subject for entry in state.accounts):
+            if _SLOT.fullmatch(request.subject) or any(
+                entry.subject == request.subject for entry in state.accounts
+            ):
                 raise GatewayError(409, "account_subject_reserved")
             if len(state.accounts) >= _MAX_ACCOUNTS:
                 raise GatewayError(409, "account_directory_capacity")
@@ -331,7 +566,7 @@ class AccountDirectory:
                 revision=1,
                 issued=[digest],
             )
-            self._write(directory, [*state.accounts, entry])
+            self._write(directory, [*state.accounts, entry], state.slots)
             return IssuedAccount(entry.public(), credential)
 
     @staticmethod
@@ -375,7 +610,11 @@ class AccountDirectory:
             issued=entry.issued if new_digest is None else [*entry.issued, new_digest],
             initialization=entry.initialization,
         )
-        self._write(directory, [updated if other is entry else other for other in state.accounts])
+        self._write(
+            directory,
+            [updated if other is entry else other for other in state.accounts],
+            state.slots,
+        )
         return updated.public()
 
     def set_role(

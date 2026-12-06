@@ -121,7 +121,7 @@ async function main() {
     commands = readline.createInterface({input:process.stdin, crlfDelay:Infinity});
     for await (const line of commands) {
       const {action, token, subject, text, peers, wav, start, offset, interval, base, model, key} = JSON.parse(line);
-      let credential, receipt, feedbackId;
+      let credential, receipt, feedbackId, initStatus;
       if (action === 'create') {
         await login(token, '?view=settings&item=managed-accounts');
         await waitFor('admin account list and create form', () => page(`${visible('#managed-create')} &&
@@ -142,6 +142,13 @@ async function main() {
           ${visible('#account-runtime-initialize')} && !document.querySelector('#account-runtime-initialize').disabled`));
         requireThat(sent(runtime).length === 0, 'initialization POST before click');
         requireThat(!await page(visible('#recording-extract')), 'browser exposed extraction before READY');
+      } else if (action === 'initialize_any') {
+        requireThat(sent(runtime).length === 0, 'initialization POST before click');
+        await click('#account-runtime-initialize');
+        await waitFor('browser initialization response', () => sent(runtime).some(post => post.status !== undefined));
+        const attempts = sent(runtime);
+        requireThat(attempts.length === 1 && [200, 202].includes(attempts[0].status), 'browser initialization POST count or status');
+        initStatus = attempts[0].status;
       } else if (action === 'initialize') {
         await click('#account-runtime-initialize');
         await expectPost(runtime, 202);
@@ -242,7 +249,7 @@ async function main() {
       } else {
         throw Error('unknown browser action');
       }
-      process.stdout.write(JSON.stringify({ok:true, credential, receipt, feedbackId}) + '\n');
+      process.stdout.write(JSON.stringify({ok:true, credential, receipt, feedbackId, initStatus}) + '\n');
     }
   } finally {
     commands?.close();
