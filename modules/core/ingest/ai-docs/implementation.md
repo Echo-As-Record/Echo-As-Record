@@ -90,6 +90,8 @@ uv run python tools/check_docs.py --base origin/dev
   不使用客户端账户信息。时间是 UTC epoch + 整数毫秒，避免 float 精度和重复偏移。
 - 规范术语沿用 `Endpoint`、`Device`、`Imports`、`Inbox`、`Receipt`；EarLink 是 ingest 传输，
   没有建立新的采集/预处理层，也没有需删除的旧同义模块。
+- 映射允许为空对象：服务启动并持有身份，但 `approve` 与导入都按「未登记」拒绝，用于先拿到 EndpointId 申请中继审批（vps-hw 部署补丁合入，2026-12-06）。
+- `status` 的 `relay` 字段在 3 秒内等待同一 SDK 实例的 `_running_endpoint().online()`。固定 SDK 没有公开的在线查询，这里与 `_inbox` 一样依赖内部扩展点，升级 SDK 时要复核；它只观察，不发起审批或第二个身份。
 - `RecordingIntake` 增加有界可选构造参数 `context_max_bytes`（默认 16 MiB，最大 32 MiB），
   仅 EarLink 使用 32 MiB。解压防膨胀上限和其他入口不变；职责仍是 Context 归档。
 

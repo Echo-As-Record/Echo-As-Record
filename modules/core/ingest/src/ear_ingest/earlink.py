@@ -53,8 +53,8 @@ def private(path: Path, *, directory: bool) -> None:
 def devices(path: Path) -> dict[str, Device]:
     private(path, directory=False)
     raw = json.loads(path.read_text())
-    if not isinstance(raw, dict) or not raw:
-        raise ValueError("Configure endpoint mappings before starting")
+    if not isinstance(raw, dict):
+        raise ValueError("Endpoint mappings must be an object")
     result = {}
     roots: dict[str, Path] = {}
     seen = set()
@@ -206,6 +206,15 @@ class Endpoint:
         finally:
             self.running.pop(peer, None)
 
+    async def relay_status(self) -> str:
+        # Observe the existing SDK instance; never start another identity or request approval.
+        try:
+            async with asyncio.timeout(3):
+                await self.server._running_endpoint().online()
+            return "online"
+        except TimeoutError:
+            return "not_online"
+
     async def command(self, method: str, argument: str | None = None) -> Any:
         if method == "invite":
             return {"text": self.server.create_invite()}
@@ -214,6 +223,7 @@ class Endpoint:
         if method == "status":
             return {
                 "endpoint_id": self.server.endpoint_id,
+                "relay": await self.relay_status(),
                 "peers": await self.command("peers"),
                 "imports": await asyncio.to_thread(self.imports.recent),
                 "importing": len(self.running),

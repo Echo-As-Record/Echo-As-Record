@@ -259,6 +259,17 @@ def test_config_account_isolation(setup):
         devices(config)
 
 
+def test_empty_mapping_starts_but_admits_no_device(setup):
+    root, _device, _ = setup
+    config = root / "devices.json"
+    config.write_text("{}")
+    config.chmod(0o600)
+    assert devices(config) == {}
+    config.write_text("[]")
+    with pytest.raises(ValueError, match="must be an object"):
+        devices(config)
+
+
 def test_pairing_requires_explicit_operator(setup):
     service = endpoint(setup)
 
