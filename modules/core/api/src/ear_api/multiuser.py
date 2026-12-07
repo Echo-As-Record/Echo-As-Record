@@ -22,6 +22,7 @@ from starlette.responses import RedirectResponse
 from starlette.routing import Router
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from ear_api import device_http
 from ear_api.account_directory import AccountDirectory, AccountRecord
 from ear_api.account_model_settings import ACCOUNT_MODEL, AccountModelSettings, approved_base
 from ear_api.account_module_controls import MODULE_CONTROLS, STOCK_MODULES, AccountModuleControls
@@ -840,7 +841,9 @@ async def _recording_entry(scope: Scope, receive: Receive, send: Send) -> None:
     )
 
 
-def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
+def create_multiuser_app(
+    settings: MultiuserSettings, *, device_exchange: device_http.Exchange | None = None
+) -> ASGIApp:
     # Some deployed hosts also validate the same JSON with a separately pinned
     # runtime. Allow the HTTP process to opt in without changing that shared file.
     deployed_origin = os.environ.get("EAR_API_EXTERNAL_HTTPS_ORIGIN")
@@ -1040,6 +1043,34 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
     canonical_origin = origin.rstrip("/").encode("ascii")
     external_origin = settings.server.external_https_origin if settings.server is not None else None
     external_host = httpx.URL(external_origin).netloc if external_origin is not None else None
+    exchange_config = os.environ.get("EAR_API_DEVICE_EXCHANGE_CONFIG")
+    exchange_socket_config = os.environ.get("EAR_API_DEVICE_SOCKET_CONFIG")
+    ingress_rewrites = os.environ.get("EAR_API_DEVICE_REWRITTEN_INGRESS")
+    if ingress_rewrites is not None and (ingress_rewrites != "1" or exchange_socket_config is None):
+        raise ValueError("rewritten device ingress requires explicit private socket mode")
+    if (
+        sum(item is not None for item in (exchange_config, exchange_socket_config, device_exchange))
+        > 1
+    ):
+        raise ValueError("device exchange must have exactly one composition source")
+    if any(item is not None for item in (exchange_config, exchange_socket_config, device_exchange)):
+        if not production or managed is None or not external_origin:
+            raise ValueError(
+                "device exchange requires managed production accounts and an HTTPS origin"
+            )
+        if exchange_config is not None:
+            from ear_api.device_config import configured_exchange
+
+            device_exchange = configured_exchange(
+                exchange_config,
+                origin=external_origin,
+                directory=managed.directory,
+                prebound=personal,
+            )
+        if exchange_socket_config is not None:
+            from ear_api.device_config import configured_socket_exchange
+
+            device_exchange = configured_socket_exchange(exchange_socket_config)
     allowed_headers = (
         _REQUEST_HEADERS | {CONFIRM.encode("ascii")} if production else _REQUEST_HEADERS
     )
@@ -1056,6 +1087,9 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             for app in (public, *account_apps):
                 await stack.enter_async_context(app.router.lifespan_context(app))
             try:
+                if device_exchange is not None:
+                    stack.push_async_callback(device_exchange.close)
+                    await device_exchange.start()
                 yield
             finally:
                 if runtime_apps is not None:
@@ -1351,6 +1385,31 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
 
         method = scope["method"]
         origin_supplied = any(k == b"origin" for k, _ in headers)
+        device_route = device_exchange is not None and device_http.handles(method, path)
+        if device_route:
+            # A private ingress can supply the pinned loopback Host/Origin pair.
+            # Never derive the invitation origin or authority from forwarded headers.
+            if (request_external_origin is None and ingress_rewrites != "1") or (
+                scope.get("raw_path", path.encode()) != path.encode()
+            ):
+                await reject(404, "not_found")
+                return
+            if method not in {"GET", "HEAD"} and not origin_supplied:
+                await reject(403, "origin_required")
+                return
+            if path == device_http.REDEEM:
+                if supplied:
+                    await reject(400, "unexpected_authorization")
+                    return
+                assert device_exchange is not None
+                await device_http.dispatch(
+                    device_exchange,
+                    {**scope, "headers": headers},
+                    receive,
+                    no_cookies,
+                    account=None,
+                )
+                return
         if managed is not None:
             if path == ACCOUNT_RUNTIME and scope.get("raw_path", path.encode()) != path.encode():
                 await reject(404, "not_found")
@@ -1381,6 +1440,16 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
                     await reject(500, "internal_error")
                     return
                 lane = personal.get(identity.subject)
+            if device_route:
+                assert device_exchange is not None
+                await device_http.dispatch(
+                    device_exchange,
+                    clean_scope,
+                    receive,
+                    no_cookies,
+                    account=identity.subject if identity is not None else None,
+                )
+                return
             if managed.handles(method, path) or system_alias is not None:
                 if identity is None or bearer is None:
                     await reject(401, "unauthenticated")

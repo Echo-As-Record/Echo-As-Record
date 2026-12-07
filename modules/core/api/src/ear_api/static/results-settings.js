@@ -35,7 +35,7 @@
   const localLinks = new Map([
     ['account', $('account-settings-link')], ['user-modules', $('user-modules-link')],
     [globalId, $('global-module-controls-link')], [accountsId, $('managed-accounts-link')],
-    [systemModelId, $('system-model-link')]
+    [systemModelId, $('system-model-link')], ['my-devices', $('my-devices-link')]
   ].filter(([, anchor]) => anchor));
   const localVisible = new Set();
   personalNav?.remove(); operatorNav?.remove();
@@ -46,6 +46,7 @@
     });
   }
   mounts.set(accountsId, mountManagedAccounts);
+  mounts.set('my-devices', mountMyDevices);
   mounts.set(systemModelId, mountSystemModel);
   mounts.set(globalId, () => mountModuleControls($('global-module-content'), managedMode
     ? {system:true, getToken:managedAccess.getToken}
@@ -221,6 +222,83 @@
       throw {status:res.status, code:data?.code};
     }
     return raw ? res.text() : res.json();
+  }
+
+  function mountMyDevices() {
+    const add = $('my-devices-add'), refresh = $('my-devices-refresh');
+    const status = $('my-devices-status'), list = $('my-devices-list');
+    const invitation = $('my-devices-invitation'), code = $('my-devices-code');
+    const qr = $('my-devices-qr'), lifetime = new AbortController(), operation = task();
+    let expiry;
+    function clearInvitation() {
+      if (expiry !== undefined) win.clearTimeout(expiry);
+      expiry = undefined; code.value = ''; invitation.hidden = true; qr.hidden = true;
+      qr.width = 240; // Drop the previous raster as well as the invitation text.
+    }
+    function run(work, success, writing = false) {
+      if (operation.busy()) return;
+      add.disabled = true; refresh.disabled = true;
+      void operation.run(work, result => {
+        success(result); refresh.disabled = false; add.disabled = false;
+      }, error => {
+        status.textContent = error?.status === 404 && !writing
+          ? '当前实例未启用设备配对。' : error?.code === 'busy'
+          ? '还有配对进行中，请稍后重试。' : errorMessage(error, writing);
+        refresh.disabled = false; add.disabled = error?.status === 404 || error?.status === 401;
+      });
+    }
+    function show() {
+      const token = getAccountToken();
+      run(signal => request('/v1/devices', token, signal), data => {
+        if (!Array.isArray(data?.devices)) throw Error();
+        list.replaceChildren();
+        for (const row of data.devices) {
+          if (typeof row?.device_id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(row.device_id)) continue;
+          const item = element('li', `${row.name || '设备'} `);
+          item.append(button('撤销', () => {
+            if (!win.confirm('撤销后，这台设备不能继续上传。确认撤销？')) return;
+            run(signal => request('/v1/devices/' + row.device_id, getAccountToken(), signal, undefined,
+              {method:'DELETE'}), () => { item.remove(); status.textContent = '设备已撤销。'; }, true);
+          }));
+          list.append(item);
+        }
+        status.textContent = list.childElementCount ? '已读取配对设备。' : '尚未配对设备。';
+      });
+    }
+    add.addEventListener('click', () => {
+      clearInvitation();
+      run(signal => request('/v1/devices/invitations', getAccountToken(), signal, {}, {method:'POST'}), data => {
+        if (typeof data?.link !== 'string' || !data.link.startsWith('ear-device-pair:?')) throw Error();
+        code.value = data.link;
+        const matrix = data.qr;
+        if (Array.isArray(matrix) && matrix.length > 0 && matrix.length <= 177 &&
+            matrix.every(row => typeof row === 'string' && row.length === matrix.length && /^[01]+$/.test(row))) {
+          const pixels = Math.max(1, Math.floor(240 / matrix.length));
+          qr.width = qr.height = pixels * matrix.length;
+          const ctx = qr.getContext('2d');
+          if (ctx) {
+            ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, qr.width, qr.height); ctx.fillStyle = '#000';
+            matrix.forEach((row, y) => [...row].forEach((bit, x) => {
+              if (bit === '1') ctx.fillRect(x * pixels, y * pixels, pixels, pixels);
+            }));
+            qr.hidden = false;
+          }
+        }
+        invitation.hidden = false;
+        status.textContent = '在 EarRecorder 扫码或粘贴配对码，完成后刷新设备列表。';
+        const expires = typeof data.expires_at === 'number' ? data.expires_at * 1000 : Date.parse(data.expires_at);
+        expiry = win.setTimeout(() => {
+          clearInvitation(); status.textContent = '邀请已过期，请重新生成。';
+        }, Number.isFinite(expires) ? Math.max(0, Math.min(300000, expires - Date.now())) : 120000);
+      }, true);
+    }, {signal:lifetime.signal});
+    refresh.addEventListener('click', show, {signal:lifetime.signal});
+    function hide() {
+      operation.abort(); clearInvitation(); list.replaceChildren(); status.textContent = '';
+      add.disabled = true;
+    }
+    show();
+    return {show, hide, destroy() { hide(); lifetime.abort(); }};
   }
 
   // Each panel has one in-flight operation. Check the lifetime again after the
@@ -932,6 +1010,12 @@
         if (personalNav.parentNode !== nav) nav.prepend(personalNav);
       } else personalNav?.remove();
       if (moduleNav) moduleNav.hidden = !localVisible.has('user-modules');
+      const deviceLink = localLinks.get('my-devices');
+      if (deviceLink) {
+        const visible = managedMode && !!token && localVisible.has('account');
+        deviceLink.parentElement.hidden = !visible;
+        if (visible && panels.has('my-devices')) localVisible.add('my-devices');
+      }
       for (const id of [accountsId, systemModelId]) {
         const anchor = localLinks.get(id);
         if (anchor) anchor.parentElement.hidden = !managedAdmin;

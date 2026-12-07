@@ -61,6 +61,7 @@
                 <h3>个人</h3>
                 <ul>
                   <li><a class="day" id="account-settings-link" href="/results/?view=settings&amp;item=account">账号</a></li>
+                  <li hidden><a class="day" id="my-devices-link" href="/results/?view=settings&amp;item=my-devices">我的设备</a></li>
                   <li id="user-modules-setting-nav" hidden><a class="day" id="user-modules-link" href="/results/?view=settings&amp;item=user-modules">模块设置与任务</a></li>
                 </ul>
               </section>
@@ -103,6 +104,19 @@
               </section>
               <p class="subtle">切换账号时会退出本页。请使用另一个账号的访问令牌重新登录。</p>
               <button id="multiuser-switch" type="button">退出并切换账号</button>
+            </article>
+            <article id="my-devices-panel" class="settings-panel" data-setting-id="my-devices" aria-labelledby="my-devices-heading" hidden>
+              <h2 id="my-devices-heading">我的设备</h2>
+              <p class="subtle">邀请只授予设备采集上传权限。请仅向你要添加的设备展示配对码。</p>
+              <button id="my-devices-add" type="button" disabled>添加设备</button>
+              <button id="my-devices-refresh" type="button">刷新设备</button>
+              <p id="my-devices-status" role="status" class="subtle"></p>
+              <div id="my-devices-invitation" hidden>
+                <canvas id="my-devices-qr" width="240" height="240" role="img" aria-label="设备配对二维码" hidden></canvas>
+                <label for="my-devices-code">或在设备中粘贴</label>
+                <input id="my-devices-code" readonly autocomplete="off" spellcheck="false">
+              </div>
+              <ul id="my-devices-list"></ul>
             </article>
             <article id="user-modules-panel" data-setting-id="user-modules" aria-labelledby="user-modules-heading" hidden>
               <h2 id="user-modules-heading">模块设置与任务</h2>

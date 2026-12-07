@@ -319,6 +319,14 @@ class AccountDirectory:
             entry = self._find(state, subject)
             yield entry.state == "active" and (prebound or entry.initialization == "ready")
 
+    @contextmanager
+    def device_admission(self, subject: str, *, prebound: bool) -> Iterator[bool]:
+        """Resolve the logical account and hold its approval over local device admission."""
+        request = _input(_SubjectInput, subject=subject)
+        with self._file.locked(write=False) as fd:
+            entry = self._find(self._read(fd), request.subject)
+            yield entry.state == "active" and (prebound or entry.initialization == "ready")
+
     @staticmethod
     def _physical_status(state: _State, subject: str) -> tuple[AccountState, _Initialization]:
         for slot in state.slots:
