@@ -220,7 +220,7 @@
     return {mount, reset:assets.reset};
   }
 
-  function boot(win, {sidebar, reader, viewport, beforeTab, footer, el, link, button, navigate, openSidebar,
+  function boot(win, {sidebar, reader, viewport, beforeTab, footer, el, link, button, navigate, moduleSettingsLink, openSidebar,
     collapseSidebar, getToken, authFailure}) {
     const tabs = new Map(), assets = assetLoader(win), standalone = [];
     let selected = null, controller, activeStyles = [];
@@ -294,7 +294,7 @@
         const receipt = receipts.length === 1 && ui.isId(receipts[0]) ? receipts[0] : null;
         const route = {query:new URLSearchParams(query), receipt, invalidReceipt:receipts.length > 0 && receipt === null};
         await adapter.mount(Object.freeze({win, sidebar, reader, viewport, session, route, signal, el, link, button,
-          hrefQuery, navigateQuery, collapseSidebar:() => { if (!signal.aborted) collapseSidebar(); }, request,
+          settingsLink:moduleSettingsLink?.(view.id), hrefQuery, navigateQuery, collapseSidebar:() => { if (!signal.aborted) collapseSidebar(); }, request,
           notice, href:receipt => hrefQuery(receiptParams(receipt)),
           navigate:(receipt,msg) => navigateQuery(receiptParams(receipt),{notice:msg})}));
       } catch (_) {

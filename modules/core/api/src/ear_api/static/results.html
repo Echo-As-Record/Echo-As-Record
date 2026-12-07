@@ -69,6 +69,7 @@
                 <ul>
                   <li hidden><a class="day" id="managed-accounts-link" href="/results/?view=settings&amp;item=managed-accounts">账号管理</a></li>
                   <li><a class="day" id="global-module-controls-link" href="/results/?view=settings&amp;item=global-module-controls">全局模块策略</a></li>
+                  <li hidden><a class="day" id="recording-system-settings-link" href="/results/?view=settings&amp;item=recording-system-settings">录音处理参数</a></li>
                   <li hidden><a class="day" id="system-model-link" href="/results/?view=settings&amp;item=system-model">系统模型</a></li>
                 </ul>
               </section>
@@ -173,11 +174,17 @@
               <button id="managed-refresh" type="button">重新读取账号</button>
               <ul id="managed-accounts-list" class="policy-list" aria-label="受管账号"></ul>
             </article>
+            <article class="settings-panel production-settings" data-setting-id="recording-system-settings" aria-labelledby="recording-settings-heading" hidden>
+              <h2 id="recording-settings-heading">录音处理参数</h2>
+              <p>管理员在这里设置所有账号录音任务的计算设备。保存不改变账号开关，也不影响已领取的任务。</p>
+            </article>
             <article id="results-system-model" class="settings-panel production-settings" data-setting-id="system-model" aria-labelledby="system-model-heading" hidden>
               <h2 id="system-model-heading">系统模型</h2>
-              <p>只修改系统模型标识，不设置供应商密钥。保存不会调用模型或重启网关；网关在下次启动时才读取保存的设置。</p>
+              <p>这里显示部署使用的模型配置方式，不管理本地录音识别设备。</p>
               <p id="system-model-status" role="status"></p>
+              <a id="system-model-personal" href="/results/?view=settings&amp;item=model-gateway" hidden>打开我的个人模型网关</a>
               <form id="system-model-form" method="post" autocomplete="off" hidden>
+                <p>共享直连网关在下次启动时才读取此模型。保存不会调用模型、修改密钥或重启网关。</p>
                 <p>已保存的模型：<code id="system-model-saved"></code>（修订 <span id="system-model-revision"></span>）</p>
                 <label for="system-model-input">模型标识</label>
                 <input id="system-model-input" maxlength="128" required autocomplete="off" spellcheck="false" autocapitalize="off">

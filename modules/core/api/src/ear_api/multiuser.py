@@ -1025,6 +1025,10 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             if settings.managed_storage_socket_directory is not None
             else None,
         )
+        if settings.managed_accounts_only:
+            managed.system_controls = AccountModuleControls(
+                module_root, None, packaged, managed_grants=settings.managed_module_grants
+            )
         if settings.managed_accounts_only and settings.managed_storage_socket_directory is not None:
             managed.slot_apps = runtime_apps
     elif directory_file is not None:
@@ -1354,7 +1358,7 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             if system_alias is not None:
                 key = _GLOBAL_MODEL if system_alias == _GLOBAL_MODEL else MODULE_CONTROLS
                 system_route = system.get(key)
-                if system_route is None:
+                if system_route is None and not managed.handles_system(method, system_alias):
                     await reject(404, "not_found")
                     return
             # This branch never consults the static external-token table.
@@ -1375,11 +1379,11 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
                     await reject(500, "internal_error")
                     return
                 lane = personal.get(identity.subject)
-            if managed.handles(method, path) or system_route is not None:
+            if managed.handles(method, path) or system_alias is not None:
                 if identity is None or bearer is None:
                     await reject(401, "unauthenticated")
                     return
-                if (system_route is not None or path not in {ME, ACCOUNT_RUNTIME}) and (
+                if (system_alias is not None or path not in {ME, ACCOUNT_RUNTIME}) and (
                     identity.role != "admin"
                 ):
                     await reject(403, "admin_required")
@@ -1391,7 +1395,12 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
                     await system_route.dispatch(clean_scope, receive, no_cookies, path=system_alias)
                 else:
                     await managed.handle(
-                        clean_scope, receive, no_cookies, identity=identity, bearer=bearer
+                        clean_scope,
+                        receive,
+                        no_cookies,
+                        identity=identity,
+                        bearer=bearer,
+                        system_alias=system_alias,
                     )
                 return
             personal_presentation = (

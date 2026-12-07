@@ -148,3 +148,67 @@ def test_bootstrap_admin_creates_first_dynamic_lane_default_off_no_model_fallbac
                 fail(web.get(route, headers=auth(binding[key])), 401, "unauthenticated")
         fail(web.get(route, headers=auth(env.admin)), 503, "personal_lane_unavailable")
     assert all(not terminal.requests for terminal in (terminals[0], terminals[1], terminals[3]))
+
+
+def test_managed_only_system_controls_are_global_and_durable(fresh_env, terminals):
+    env = fresh_env
+    user = env.enroll(C, ready=True)
+    env.publish(C, env.descriptor())
+    base = "/v1/settings/system/module-controls"
+    path = base + "/recording_upload"
+    personal = "/v1/settings/module-controls/recording_upload"
+    write = write_headers(env.admin)
+    with TestClient(env.app(), base_url=ORIGIN) as web:
+        rows = web.get(base, headers=auth(env.admin)).json()
+        assert rows["scope"] == "global"
+        assert any(x["id"] == "recording_upload" and x["has_fields"] for x in rows["modules"])
+        config = web.get(path, headers=auth(env.admin)).json()
+        assert config["effective_enabled"] is None and config["ready"] is None
+        assert config["values"] == {
+            "moss_device": "cuda",
+            "ecapa_device": "cpu",
+            "panns_device": "cpu",
+        }
+        inner = web.put(
+            personal, headers=write_headers(user), json={"enabled": True, "expected_revision": 1}
+        ).json()
+        assert inner["enabled"] and inner["effective_enabled"] and not inner["fields"]
+        change = {
+            "enabled": False,
+            "expected_revision": config["revision"],
+            "values": config["values"] | {"moss_device": "cpu"},
+        }
+        fail(web.get(base), 401, "unauthenticated")
+        fail(web.get(path, headers=auth(user)), 403, "admin_required")
+        fail(web.put(path, headers=write_headers(user), json=change), 403, "admin_required")
+        fail(web.put(path, headers=auth(env.admin), json=change), 403, "origin_required")
+        fail(web.put(path, headers=write, json=change | {"subject": C}), 422, "invalid_input")
+        changed = web.put(path, headers=write, json=change).json()
+        assert changed["revision"] == config["revision"] + 1
+        assert changed["values"]["moss_device"] == "cpu"
+        fail(web.put(path, headers=write, json=change), 409, "module_revision_conflict")
+    # A new server instance observes the same global ceiling; the account's own
+    # preference, revision and settings are untouched, not recopied from global.
+    with TestClient(env.app(), base_url=ORIGIN) as web:
+        assert web.get(path, headers=auth(env.admin)).json() == changed
+        own = web.get(personal, headers=auth(user)).json()
+        assert own["enabled"] and not own["effective_enabled"]
+        assert own["revision"] == inner["revision"] and own["values"] == {}
+
+
+def test_managed_only_model_reports_account_mode_without_shared_fallback(fresh_env):
+    env = fresh_env
+    user = env.directory.create(env.admin, subject=C).credential.get_secret_value()
+    model = "/v1/settings/system/model"
+    with TestClient(env.app(), base_url=ORIGIN) as web:
+        fail(web.get(model), 401, "unauthenticated")
+        fail(web.get(model, headers=auth(user)), 403, "admin_required")
+        assert web.get(model, headers=auth(env.admin)).json() == {"mode": "account"}
+        fail(web.get(model, params={"subject": C}, headers=auth(env.admin)), 422, "invalid_input")
+        fail(
+            web.put(model, headers=write_headers(env.admin), json={"revision": 1, "model": "fake"}),
+            404,
+            "not_found",
+        )
+        fail(web.get(MODEL, headers=auth(env.admin)), 503, "personal_lane_unavailable")
+    assert not list(env.resources.iterdir())

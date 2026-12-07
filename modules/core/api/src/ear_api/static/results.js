@@ -106,6 +106,8 @@
       const b = el('button', cls, text); b.type = 'button'; b.addEventListener('click', fn); return b;
     }
     const bundles = modules.boot(win, {sidebar:$('results-module-sidebar'), reader:$('results-module-content'), viewport,
+      moduleSettingsLink:id => id === 'recording_upload' && isManaged() && connected && role === 'admin'
+        ? link('录音处理参数（管理员）', settingsHref('recording-system-settings'), 'day', () => navigate(settingsHref('recording-system-settings'))) : null,
       beforeTab:settingsLink, footer:$('results-list-footer'), el, link, button, navigate,
       openSidebar:() => setSidebar(true), collapseSidebar:() => { if (narrow.matches) setSidebar(false); },
       getToken:() => {

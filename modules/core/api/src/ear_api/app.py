@@ -1303,10 +1303,8 @@ def create_app(
             installed = catalog.get(module_id)
             if installed is None:
                 raise GatewayError(404, "not_found")
-            entry = policy.saved(module_id)
-            effective = ready = reason = None
+            ready = reason = None
             if policy.account is not None:
-                effective = policy.enabled(module_id)
                 if policy.conflicted(module_id):
                     ready, reason = False, "configuration_conflict"
                 elif policy.blockers(module_id):
@@ -1328,31 +1326,7 @@ def create_app(
                     reason = "view_available" if ready else "runtime_not_configured"
                 else:
                     ready, reason = False, "runtime_not_observed"
-            return {
-                **installed.manifest.presentation(),
-                "id": module_id,
-                "category": installed.manifest.metadata.category,
-                "enabled": entry.enabled,
-                "revision": entry.revision,
-                "effective_enabled": effective,
-                "ready": ready,
-                "readiness": reason,
-                **(
-                    {"unavailable_dependencies": list(policy.blockers(module_id))}
-                    if installed.external and policy.account is not None
-                    else {}
-                ),
-                **(
-                    {
-                        "parameter_repair_required": policy.repair_needed(module_id),
-                        "global_parameter_conflict": module_id in policy.global_conflicts,
-                    }
-                    if installed.external
-                    else {}
-                ),
-                "has_fields": bool(controls.fields(module_id, operator=policy.account is None)),
-                **(controls.details(module_id, policy) if detail else {}),
-            }
+            return controls.row(module_id, policy, detail=detail, ready=ready, reason=reason)
 
         @app.get(MODULE_CONTROLS)
         def list_account_controls(request: Request):
