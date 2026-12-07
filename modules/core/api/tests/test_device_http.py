@@ -16,7 +16,18 @@ ENDPOINT = "a" * 64
 TICKET = "synthetic-non-secret-token-for-tests"
 
 
-class Exchange:
+class NoAdminCalls:
+    async def get_admin_settings(self) -> dict:
+        raise AssertionError("unexpected admin read")
+
+    async def set_admin_settings(self, body: dict) -> dict:
+        raise AssertionError("unexpected admin write")
+
+    async def check_admin_settings(self) -> dict:
+        raise AssertionError("unexpected admin check")
+
+
+class Exchange(NoAdminCalls):
     started = False
     closed = False
 
@@ -150,3 +161,27 @@ def test_device_configuration_starts_real_endpoint(fresh_env, tmp_path, monkeypa
         assert issued.status_code == 403
         assert issued.json()["code"] == "forbidden"
         assert web.get("/v1/devices", headers=headers).json() == {"devices": []}
+        # Real managed HTTP -> EarLink listener. Saving a relay must not connect
+        # to the draft target, change the running relay or expose its token.
+        path = "/v1/admin/device-exchange/settings"
+        before = web.get(path, headers=headers).json()
+        assert before["relay"]["url"] is None and before["origin"] == PUBLIC
+        draft = {
+            "url": "https://relay.example.test",
+            "quic_port": None,
+            "token_action": "replace",
+            "token": "synthetic-replacement",
+        }
+        saved = web.put(
+            path,
+            headers=headers,
+            json={"revision": before["revision"], "allow_new_pairing": False, "relay": draft},
+        )
+        assert saved.status_code == 200 and draft["token"] not in saved.text
+        assert saved.json()["restart_required"] and saved.json()["relay"]["token_configured"]
+        check = web.post("/v1/admin/device-exchange/check", headers=headers, json={}).json()
+        assert (check["service"], check["relay"], check["public_origin"]) == (
+            "running",
+            "disabled",
+            PUBLIC,
+        )

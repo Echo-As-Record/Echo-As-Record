@@ -9,8 +9,11 @@ from pathlib import Path
 import httpx
 import pytest
 import uvicorn
+from ear_api.device_http import Exchange
 from ear_api.device_socket import SocketExchange, SocketExchangeError, socket_app
 from pydantic import SecretStr
+
+from .test_device_http import NoAdminCalls
 
 _BEARER = SecretStr("s" * 43)
 _AUTH = {"authorization": "Bearer " + _BEARER.get_secret_value()}
@@ -19,7 +22,7 @@ _ENDPOINT = "a" * 64
 _TOKEN = "t" * 43
 
 
-class FakeExchange:
+class FakeExchange(NoAdminCalls):
     def __init__(self) -> None:
         self.calls: list[tuple] = []
         self.started = False
@@ -63,7 +66,7 @@ class FakeExchange:
 
 
 @asynccontextmanager
-async def run_uds(path: Path, fake: FakeExchange, *, timeout: float = 1.0):
+async def run_uds(path: Path, fake: Exchange, *, timeout: float = 1.0):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         listener.bind(str(path))
         path.chmod(0o600)

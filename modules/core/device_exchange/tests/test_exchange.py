@@ -246,6 +246,13 @@ def test_real_iroh_loopback_pair_and_upload(tmp_path):
         phone = None
         try:
             async with asyncio.timeout(25):
+                assert await exchange.check_admin_settings() == {
+                    "service": "running",
+                    "origin": exchange.origin,
+                    "relay": "disabled",
+                    "admission": "not_applicable",
+                    "end_to_end": "not_tested",
+                }
                 phone = await iroh.Endpoint.bind(
                     iroh.EndpointOptions(
                         preset=iroh.preset_minimal(),

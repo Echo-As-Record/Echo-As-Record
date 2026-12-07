@@ -82,6 +82,27 @@ class Registry:
                     CREATE INDEX IF NOT EXISTS exchange_account_v1
                         ON exchange_devices_v1(account, revoked_at);
                 """)
+                # Seed only when upgrading a legacy registry. A missing singleton or secret
+                # in an initialized settings store must fail closed, never re-enable pairing.
+                if not db.execute(
+                    "SELECT 1 FROM sqlite_schema "
+                    "WHERE name IN ('exchange_admin_v1','exchange_secret_v1')"
+                ).fetchone():
+                    db.executescript("""
+                    BEGIN IMMEDIATE;
+                    CREATE TABLE exchange_admin_v1 (
+                        id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL,
+                        pairing INTEGER NOT NULL CHECK(pairing IN (0,1)),
+                        override INTEGER NOT NULL CHECK(override IN (0,1)),
+                        url TEXT, port INTEGER,
+                        token_ref TEXT CHECK(token_ref IN ('operator','deployment'))
+                    );
+                    CREATE TABLE exchange_secret_v1 (
+                        ref TEXT PRIMARY KEY CHECK(ref='operator'), token TEXT NOT NULL
+                    );
+                    INSERT INTO exchange_admin_v1 (id,revision,pairing,override) VALUES (1,0,1,0);
+                    COMMIT;
+                    """)
         except (OSError, sqlite3.Error, ValueError):
             raise ExchangeError("unavailable") from None
 

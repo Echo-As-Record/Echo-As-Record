@@ -22,7 +22,7 @@ from starlette.responses import RedirectResponse
 from starlette.routing import Router
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from ear_api import device_http
+from ear_api import device_admin, device_http
 from ear_api.account_directory import AccountDirectory, AccountRecord
 from ear_api.account_model_settings import ACCOUNT_MODEL, AccountModelSettings, approved_base
 from ear_api.account_module_controls import MODULE_CONTROLS, STOCK_MODULES, AccountModuleControls
@@ -1071,6 +1071,9 @@ def create_multiuser_app(
             from ear_api.device_config import configured_socket_exchange
 
             device_exchange = configured_socket_exchange(exchange_socket_config)
+    device_management_limits = neutral.model_copy(
+        update={"max_body_bytes": min(neutral.max_body_bytes, device_admin.MAX_BYTES)}
+    )
     allowed_headers = (
         _REQUEST_HEADERS | {CONFIRM.encode("ascii")} if production else _REQUEST_HEADERS
     )
@@ -1386,7 +1389,10 @@ def create_multiuser_app(
         method = scope["method"]
         origin_supplied = any(k == b"origin" for k, _ in headers)
         device_route = device_exchange is not None and device_http.handles(method, path)
-        if device_route:
+        device_management = (
+            device_exchange is not None and (method, path) in device_admin.OPERATIONS
+        )
+        if device_route or device_management:
             # A private ingress can supply the pinned loopback Host/Origin pair.
             # Never derive the invitation origin or authority from forwarded headers.
             if (request_external_origin is None and ingress_rewrites != "1") or (
@@ -1440,6 +1446,28 @@ def create_multiuser_app(
                     await reject(500, "internal_error")
                     return
                 lane = personal.get(identity.subject)
+            if device_management:
+                if identity is None or bearer is None:
+                    await reject(401, "unauthenticated")
+                    return
+                if identity.role != "admin":
+                    await reject(403, "admin_required")
+                    return
+                assert device_exchange is not None and external_origin is not None
+
+                async def recheck() -> None:
+                    assert managed is not None and bearer is not None
+                    if (await managed.authenticate(bearer)).role != "admin":
+                        raise GatewayError(403, "admin_required")
+
+                endpoint = partial(
+                    device_admin.dispatch,
+                    device_exchange,
+                    public_origin=external_origin,
+                    recheck=recheck,
+                )
+                await Boundary(endpoint, device_management_limits)(clean_scope, receive, no_cookies)
+                return
             if device_route:
                 assert device_exchange is not None
                 await device_http.dispatch(
