@@ -71,8 +71,8 @@ permissions. Use only upgraded worker binaries with this spool.
   internal lookup** for confirmed publication. Verify intake ownership before
   using the lookup, then fetch the returned `audio_ref` via authorized Storage
   reads. The public intake status has no paths, embeddings, or transcript text.
-- `audio_ref.payload.upstream.capture_id == job_id`; `source.channel` and
-  `source.device` are both set to the synthetic label `recording_intake`.
+- `audio_ref.payload.upstream.capture_id == job_id`; each record carries the verified `collection_channel_id`,
+  recording preprocessor ID/version and plain `display_text`. `source_system` in the payload is `ear-native`; the spool label is not a channel.
   `file_ref.path` is relative to the configured **spool root** and describes the
   original uploaded bytes with `sha256` and `size`.
 - Query `transcript_segment`, `local_speaker`, `voiceprint`, and `ambient_sound`

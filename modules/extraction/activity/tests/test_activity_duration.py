@@ -10,7 +10,7 @@ from ear_extraction.orchestration import ExtractionService
 from ear_extraction.persistence import records
 from ear_extraction.worker import Schedule, tick
 from ear_storage_client import AppendRaw, Context, Create, MemoryStorage, Query
-from ear_storage_client.testing import make_raw, ts
+from ear_storage_client.testing import make_sequential, ts
 
 START = ts("2026-11-05T09:00:00Z")
 SCOPE = Interval(start=START, end=START + timedelta(hours=1))
@@ -63,7 +63,7 @@ def setup(*, transcript_only=False, **config):
 
 def add_raw(store, offset, duration):
     start = START + timedelta(seconds=offset)
-    raw = make_raw(
+    raw = make_sequential(
         "transcript_segment",
         {"text": "Synthetic evidence"},
         start=start,

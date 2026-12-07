@@ -15,6 +15,7 @@ from ear_contracts import (
     SystemRecord,
     VersionRef,
 )
+from ear_contracts.sequential import SequentialRecord
 
 from ear_storage_client.errors import InvalidRequest
 
@@ -64,7 +65,8 @@ class Query:
     - unreferenced_by=(类型, 字段)：只返回 id 没有出现在该类型任何未被替代对象的该字段里的数据。
       引用方支持 raw_record 和有版本类型；原始记录全部有效，有版本类型只看未替代的当前版。
       例如 ("attribution", "subject_id") 查未归属点，("gps_geocode", "gps_point_id") 查未编码点。
-    - source_user：只用于原始数据。
+    - source_user：只用于非时序的直接原始数据。
+    - collection_channel_id：时序记录的具体采集渠道标识；先过滤再排序、分页。
     - include_superseded：有版本的数据默认不返回已被整体替代的对象。
     - order：time 按 event_start（没有时间的排在最后）再按 id；id 按 id（UUIDv7 大致按创建时间）。
     """
@@ -79,8 +81,14 @@ class Query:
     order: Literal["time", "id"] = "time"
     limit: int = 100
     cursor: str | None = None
+    collection_channel_id: str | None = None
 
     def __post_init__(self) -> None:
+        if self.collection_channel_id is not None and (
+            not isinstance(self.collection_channel_id, str)
+            or not self.collection_channel_id.strip()
+        ):
+            raise InvalidRequest("collection_channel_id must not be blank")
         if not 1 <= self.limit <= MAX_LIMIT:
             raise InvalidRequest(f"limit 必须在 1～{MAX_LIMIT} 之间")
         if self.order not in ("time", "id"):
@@ -89,7 +97,7 @@ class Query:
         object.__setattr__(self, "contains", MappingProxyType(dict(self.contains)))
 
 
-QueryItem = RawRecord | SemanticRecord | SystemRecord
+QueryItem = SequentialRecord | RawRecord | SemanticRecord | SystemRecord
 
 
 @dataclass(frozen=True, slots=True)

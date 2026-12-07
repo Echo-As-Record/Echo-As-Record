@@ -149,6 +149,60 @@ def test_production_extension_lifecycle(env, terminals, tmp_path):
         assert APP in views(web, c) and APP not in views(web, d)
 
 
+def test_declared_settings_reach_only_the_bound_application_task(env, terminals, tmp_path):
+    from ear_module_sdk import TaskSettings
+
+    root = setup(env, tmp_path)
+    path = root / CHANNEL / "manifest.json"
+    manifest = json.loads(path.read_bytes())
+    manifest["settings"] = {
+        "version": 1,
+        "fields": {
+            "language": {
+                "type": "string",
+                "scope": "account",
+                "label": "语言",
+                "description": "合成参数",
+                "default": "auto",
+                "choices": ["auto", "zh", "en"],
+            }
+        },
+    }
+    path.write_text(json.dumps(manifest))
+    endpoint = "/v1/module-worker/settings"
+    actors = []
+    for subject, permit, worker, language in ((C, "X", "Y", "zh"), (D, "J", "K", "en")):
+        user = env.enroll(subject, ready=True)
+        env.publish(subject, env.descriptor(subject))
+        for key, only in ((permit, True), (worker, False)):
+            env.config["managed_module_workers"].append(
+                dict(module_id=CHANNEL, subject=subject, token=key * 43, permit_only=only)
+            )
+        actors.append((user, permit * 43, worker * 43, language))
+    with TestClient(env.app(), base_url=ORIGIN) as web:
+        snapshots = []
+        for user, permit, worker, language in actors:
+            assert web.get(endpoint, headers=auth(worker)).status_code == 403
+            detail = control(web, user, CHANNEL, True, values={"language": language}).json()
+            assert detail["apply_status"] == "bound_worker_read"
+            assert web.get(endpoint, headers=auth(permit)).status_code == 403
+            assert web.get(endpoint, headers=auth(user)).status_code == 401
+            assert web.get(endpoint + "?subject=" + D, headers=auth(worker)).status_code == 422
+            result = web.get(endpoint, headers=auth(worker))
+            assert result.status_code == 200, result.text
+            snapshots.append(TaskSettings.from_claim(result.json()))
+        user, _, worker, _ = actors[0]
+        assert control(web, user, CHANNEL, True, 2, values={"language": "auto"}).status_code == 200
+        next_task = TaskSettings.from_claim(web.get(endpoint, headers=auth(worker)).json())
+        assert (next_task.values["language"], next_task.account_revision) == ("auto", 3)
+        with (
+            snapshots[0].as_json_file(directory=tmp_path) as first,
+            snapshots[1].as_json_file(directory=tmp_path) as second,
+        ):
+            assert json.loads(first.read_bytes()) == {"language": "zh"}
+            assert json.loads(second.read_bytes()) == {"language": "en"}
+
+
 def test_production_worker_rejects_revoked_and_aliased_credentials(env, terminals, tmp_path):
     setup(env, tmp_path)
     c = env.enroll(C)
@@ -219,8 +273,18 @@ def test_claim_uses_bound_ticket_and_single_parameters_snapshot(
         "default": 1,
         "apply": "restart",
     }
-    obj["user_fields"] = {"precision": field}
-    obj["admin_fields"] = {"batch": field}
+    obj["settings_file"] = "settings.json"
+    (policy.parent / "settings.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "fields": {
+                    "precision": field | {"scope": "account"},
+                    "batch": field | {"scope": "system"},
+                },
+            }
+        )
+    )
     policy.write_text(json.dumps(obj))
     data = tmp_path / "data"
     data.mkdir(mode=0o700)
@@ -479,7 +543,8 @@ def test_reinstall_drift_is_quarantined_by_module_and_scope_and_repaired_by_cas(
         "description": "synthetic",
         "apply": "live",
     }
-    obj.update(user_fields={"scale": f}, admin_fields={"factor": f})
+    fields = {"scale": f | {"scope": "account"}, "factor": f | {"scope": "system"}}
+    obj["settings"] = {"version": 1, "fields": fields}
     mf.write_text(json.dumps(obj))
     c = env.enroll(C, ready=True)
     env.publish(C, env.descriptor(C))
@@ -504,8 +569,8 @@ def test_reinstall_drift_is_quarantined_by_module_and_scope_and_repaired_by_cas(
         assert global_update(web, 1, {"factor": 8}).status_code == 200
         assert APP in views(web, c) and APP in views(web, d)
     # Reinstall same ID with removed global field and narrower user field.
-    del obj["admin_fields"]
-    obj["user_fields"]["scale"]["max"] = 4
+    del fields["factor"]
+    fields["scale"]["max"] = 4
     mf.write_text(json.dumps(obj))
     with TestClient(env.app(), base_url=ORIGIN) as web:
         assert (

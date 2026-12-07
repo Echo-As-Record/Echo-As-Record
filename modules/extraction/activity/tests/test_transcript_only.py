@@ -7,7 +7,8 @@ from datetime import timedelta
 from typing import Any, cast
 
 import pytest
-from ear_contracts import Cause, NewRawRecord, RawRecord, SemanticRecord, format_utc, new_id
+from ear_contracts import Cause, SemanticRecord, format_utc, new_id
+from ear_contracts.sequential import NewSequentialRecord, SequentialRecord
 from ear_extraction import planning
 from ear_extraction.activity_duration import meets_activity_floor
 from ear_extraction.demo import fixture_registry, submit
@@ -29,7 +30,7 @@ from ear_storage_client import (
     iter_query,
 )
 from ear_storage_client.memory import MemoryClient
-from ear_storage_client.testing import make_raw, ts
+from ear_storage_client.testing import make_sequential, ts
 
 RANGE = Interval(start=ts("2026-11-05T09:00:00Z"), end=ts("2026-11-05T10:00:00Z"))
 
@@ -164,13 +165,13 @@ class World:
         with_gps_and_voiceprint: bool = False,
         interval: Interval = RANGE,
         stride: float = 1,
-    ) -> tuple[list[NewRawRecord], list[str]]:
+    ) -> tuple[list[NewSequentialRecord], list[str]]:
         refs = {
             kind: new_id() for kind in ("audio_ref", "voiceprint", "local_speaker", "gps_point")
         }
         person_id, place_id = new_id(), new_id()
         rows = [
-            make_raw(
+            make_sequential(
                 "transcript_segment",
                 {
                     "text": text,
@@ -188,18 +189,18 @@ class World:
                 },
                 start=interval.start + timedelta(seconds=i * stride, microseconds=123456),
                 end=interval.start + timedelta(seconds=i * stride, microseconds=654321),
-                device="private-device",
+                collection_channel_id="private-device",
                 dedup_key=f"private-dedup-{i}",
-                adapter_version="private-adapter-version",
+                preprocessor_version="private-adapter-version",
             )
             for i, text in enumerate(texts)
         ]
         extras = [
-            make_raw(kind, {"hidden": f"private-{kind}"}, id=id, start=RANGE.start)
+            make_sequential(kind, {"hidden": f"private-{kind}"}, id=id, start=RANGE.start)
             for kind, id in refs.items()
             if with_gps_and_voiceprint or kind not in {"gps_point", "voiceprint"}
         ] + [
-            make_raw(kind, {"hidden": f"private-{kind}"}, start=RANGE.start)
+            make_sequential(kind, {"hidden": f"private-{kind}"}, start=RANGE.start)
             for kind in ("phone_info", "ambient_sound")
         ]
         self.store.client("adapter").write(
@@ -222,7 +223,7 @@ def assert_private_fields_absent(calls: list[Call], private_ids: list[str]):
     assert all(id not in wire for id in private_ids)
 
 
-def projected(row: NewRawRecord, *, links: bool = True) -> dict[str, Any]:
+def projected(row: NewSequentialRecord, *, links: bool = True) -> dict[str, Any]:
     values = {
         "text": row.payload["text"],
         "event_start": format_utc(row.event_start),
@@ -333,7 +334,7 @@ def test_full_transcripts_only_actual_product_links_and_dependencies(monkeypatch
     api_reader = w.store.client("api")
     for source in raw:
         row = api_reader.get_version(source.id, 1)
-        assert isinstance(row, RawRecord) and row.data_type == "transcript_segment"
+        assert isinstance(row, SequentialRecord) and row.data_type == "transcript_segment"
         assert row.payload == source.payload
         assert (row.event_start, row.event_end) == (source.event_start, source.event_end)
     assert len(list(iter_query(api_reader, Query("transcript_segment")))) == len(raw)
@@ -378,7 +379,11 @@ def test_missing_malformed_or_unauthorized_transcript_never_calls_model(bad_inpu
     w = World(transcript_only=True, max_attempts=1)
     if bad_input == "malformed":
         w.store.client("adapter").write(
-            [AppendRaw(make_raw("transcript_segment", {"text": ["not text"]}, start=RANGE.start))],
+            [
+                AppendRaw(
+                    make_sequential("transcript_segment", {"text": ["not text"]}, start=RANGE.start)
+                )
+            ],
             Context.system(),
         ).check()
     if bad_input == "permission_denied":

@@ -4,7 +4,8 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
-from ear_contracts import NewRawRecord, RawRecord, new_id
+from ear_contracts import new_id
+from ear_contracts.sequential import NewSequentialRecord, SequentialRecord
 from ear_extraction.demo import fixture_registry
 from ear_extraction.domain import Blocked, Command, InputBudgetExceeded, Interval, Rule
 from ear_extraction.planning import extract_plan
@@ -12,7 +13,7 @@ from ear_extraction.sessions import segment_sessions
 from ear_llm_gateway.models import GatewayError
 from ear_llm_gateway.output_json import OutputSchema
 from ear_storage_client import AppendRaw, Context, Create, MemoryStorage, RegisterDependencies
-from ear_storage_client.testing import make_raw, ts
+from ear_storage_client.testing import make_sequential, ts
 from pydantic import BaseModel, ValidationError
 
 BASE = ts("2026-11-05T09:00:00Z")
@@ -26,15 +27,15 @@ def window(start: float, end: float):
     return Interval(start=at(start), end=at(end))
 
 
-def row(start: float, end: float, text: Any) -> RawRecord:
-    source = make_raw(
+def row(start: float, end: float, text: Any) -> SequentialRecord:
+    source = make_sequential(
         "transcript_segment",
         {"text": text, "audio": "UNSENT_AUDIO", "speaker_id": "UNSENT_SPEAKER"},
         start=at(start),
         end=at(end),
-        device="UNSENT_DEVICE",
+        collection_channel_id="UNSENT_DEVICE",
     )
-    return RawRecord(**source.model_dump(), ingested_at=BASE)
+    return SequentialRecord(**source.model_dump(), version=1, ingested_at=BASE)
 
 
 def quote(i: int, text: str):
@@ -431,11 +432,13 @@ def test_invalid_input_fails_before_model_call(windows, raw, match):
     assert not ask.calls
 
 
-def _seed(raw: list[RawRecord]):
+def _seed(raw: list[SequentialRecord]):
     store = MemoryStorage(fixture_registry())
     store.client("adapter").write(
         [
-            AppendRaw(NewRawRecord.model_validate(r.model_dump(exclude={"version", "ingested_at"})))
+            AppendRaw(
+                NewSequentialRecord.model_validate(r.model_dump(exclude={"version", "ingested_at"}))
+            )
             for r in raw
         ],
         Context.system(),

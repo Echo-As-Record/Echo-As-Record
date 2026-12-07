@@ -313,10 +313,10 @@ def test_invalid_model_outputs_never_publish(env, fault):
 
 def test_missing_attribution_waits_then_times_out(env):
     from ear_storage_client import AppendRaw
-    from ear_storage_client.testing import make_raw
+    from ear_storage_client.testing import make_sequential
 
     env[0].client("adapter").write(
-        [AppendRaw(make_raw("gps_point", {"lat": 0}, start="2026-11-05T09:30:00Z"))],
+        [AppendRaw(make_sequential("gps_point", {"lat": 0}, start="2026-11-05T09:30:00Z"))],
         Context.system(),
     ).check()
     id = extract(env)
@@ -472,12 +472,12 @@ def test_scheduled_job_rechecks_manual_coverage(env):
 
 def test_bounded_long_input_through_real_model_port(env):
     from ear_storage_client import AppendRaw
-    from ear_storage_client.testing import make_raw
+    from ear_storage_client.testing import make_sequential
 
     env[0].client("adapter").write(
         [
             AppendRaw(
-                make_raw(
+                make_sequential(
                     "transcript_segment",
                     {"text": "合成测试内容" * 100},
                     start=f"2026-11-05T09:{minute:02d}:00Z",

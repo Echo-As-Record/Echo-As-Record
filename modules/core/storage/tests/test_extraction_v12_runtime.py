@@ -17,7 +17,7 @@ from ear_storage.auth import AuthOperator
 from ear_storage.service import StorageService
 from ear_storage_client import AppendRaw, Context, Create, PublishReevaluation, Update
 from ear_storage_client.remote import RemoteStorageClient
-from ear_storage_client.testing import make_raw, ts
+from ear_storage_client.testing import make_raw, make_sequential, ts
 
 from .test_http_postgres import live_server
 
@@ -33,7 +33,7 @@ def test_v12_selection_and_artifact_finish_over_real_pg_http(pg_dsn):
     store.client("adapter").write(
         [
             AppendRaw(
-                make_raw(
+                make_sequential(
                     "voiceprint",
                     {"speaker": "A"},
                     id=voice,
@@ -42,7 +42,7 @@ def test_v12_selection_and_artifact_finish_over_real_pg_http(pg_dsn):
                 )
             ),
             AppendRaw(
-                make_raw(
+                make_sequential(
                     "transcript_segment",
                     {"text": "合成待办", "voiceprint_id": voice},
                     id=transcript,

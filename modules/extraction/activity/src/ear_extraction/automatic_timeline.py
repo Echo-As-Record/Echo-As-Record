@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from itertools import pairwise
 from typing import Annotated, Any, Literal, Self
 
-from ear_contracts import Id, RawRecord, SemanticRecord, SystemRecord, format_utc
+from ear_contracts import Id, SemanticRecord, SystemRecord, format_utc
 from ear_storage_client import Query, Reader, TimeRange, iter_query
 from pydantic import ConfigDict, Field, ValidationError, model_validator
 
@@ -46,6 +46,7 @@ from ear_extraction.reextract_preflight import (
     plan_reextract_preflight,
 )
 from ear_extraction.sessions import SessionResult, pack_session_windows
+from ear_extraction.source_evidence import EvidenceRecord
 from ear_extraction.timeline_preview import (
     AdmittedHostedReview,
     FixedWindowBudgetExceeded,
@@ -540,7 +541,7 @@ class AutomaticTimeline:
                     raise Blocked("automatic_timeline_old_family_out_of_scope")
         return old
 
-    def check_capture_provenance(self, raw: list[RawRecord]) -> None:
+    def check_capture_provenance(self, raw: Sequence[EvidenceRecord]) -> None:
         if not (self.gaps or self.asr_gaps):
             return
         captures = {c.id: c for c in self.captures}
@@ -560,7 +561,7 @@ class AutomaticTimeline:
 def segment_automatic_timeline(
     scope: AutomaticTimeline,
     windows: tuple[Interval, ...],
-    raw: list[RawRecord],
+    raw: Sequence[EvidenceRecord],
     review_wave: ReviewWave,
     old: CourseReplacement,
     *,

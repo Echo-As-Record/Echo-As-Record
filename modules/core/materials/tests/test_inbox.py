@@ -133,6 +133,7 @@ def test_private_policy_and_declared_destination(root):
         "max_bytes": 32,
     }
     conf.write_text(json.dumps({"targets": targets, "routes": [route]}))
+    conf.chmod(0o644)  # Explicitly exercise rejection of a non-private policy file.
     with pytest.raises(MaterialUnavailable):
         Policy.from_file(conf)
     conf.chmod(0o600)

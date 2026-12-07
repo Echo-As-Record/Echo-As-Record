@@ -30,7 +30,7 @@ from ear_dependency.causal_fields import (
 )
 from ear_dependency.domain import Step, Trigger, event_causes, union
 from ear_dependency.graph import IncompleteGraph, closure
-from ear_dependency.records import Record, load, put
+from ear_dependency.records import Record, latest, load, put
 
 TERMINAL = {"done", "unaffected"}
 
@@ -162,9 +162,9 @@ class DependencyService:
         """Scheduler-owned state, separate from consistent business graph reads."""
         return self.client.snapshot()
 
-    def records(self) -> list[Record]:
+    def records(self, *, history: bool = False) -> list[Record]:
         with self._records_reader() as reader:
-            return [r for r, _ in load(reader, self.max_records).values()]
+            return [r for r, _ in load(reader, self.max_records, history=history).values()]
 
     def tick(self) -> None:
         """One finite pass. New work/second generations progress on subsequent calls."""
@@ -221,16 +221,21 @@ class DependencyService:
                 trigger.reason = str(exc) if isinstance(exc, IncompleteGraph) else "read_denied"
                 self._save(trigger, rev)
                 return
-            latest: dict[str, Step] = {}
+            latest_by_target: dict[str, Step] = {}
             for record, _ in records.values():
                 if isinstance(record, Step) and record.successor_id is None:
-                    old = latest.get(record.target_id)
+                    old = latest_by_target.get(record.target_id)
                     if old is None or record.generation > old.generation:
-                        latest[record.target_id] = record
+                        latest_by_target[record.target_id] = record
+            # Only targets in this expansion need terminal generation evidence.
+            for target in parents:
+                latest_step = latest(reader, target)
+                if latest_step is not None:
+                    latest_by_target[target] = latest_step[0]
             planned: dict[str, Step] = {}
             causes = event_causes(trigger.event)
             for target in sorted(parents):
-                previous = latest.get(target)
+                previous = latest_by_target.get(target)
                 current = objects[target]
                 if previous is not None and (
                     previous.state not in TERMINAL or previous.pending_causes
@@ -264,7 +269,7 @@ class DependencyService:
                 # Include other roots' active inputs, not just this trigger's closure.
                 inputs = {e.depends_on.id for e in reader.dependencies_of(target)}
                 for source in inputs | parents[target]:
-                    upstream = planned.get(source) or latest.get(source)
+                    upstream = planned.get(source) or latest_by_target.get(source)
                     if (
                         upstream
                         and upstream.id != step.id

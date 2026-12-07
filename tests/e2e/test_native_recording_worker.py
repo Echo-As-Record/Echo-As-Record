@@ -324,7 +324,12 @@ def test_packaged_worker_once_watch_and_authoritative_reads(config, tmp_path, mo
             assert {r["payload"]["upstream"]["capture_id"] for r in refs} == {web_job, phone_job}
             # Both media streams have 32,007 frames; the phone's rounded end is only an assertion.
             assert {r["event_end"] for r in refs} == {_WEB_END}
-            assert all(r["adapter_version"] == _PROFILE for r in refs)
+            assert len({r["collection_channel_id"] for r in refs}) == 2
+            assert all(
+                r["preprocessor_id"] == "recording"
+                and r["preprocessor_version"] == _PROFILE.split("/", 1)[1]
+                for r in refs
+            )
             transcripts = web.get("/v1/records/transcript_segment", headers=_WEB_AUTH).json()[
                 "items"
             ]
@@ -342,6 +347,7 @@ def test_committed_but_no_receipt_is_not_replayed(config, tmp_path, script_alias
     intake.arm_new_uploads()
     job = intake.accept(
         io.BytesIO(_wav(32000)),
+        collection_channel_id="web:synthetic",
         source="web",
         source_id=None,
         started_at=_START,
@@ -372,6 +378,7 @@ def test_generic_adapter_cannot_claim_from_armed_spool(config, tmp_path, script_
     intake.arm_new_uploads()
     job = intake.accept(
         io.BytesIO(_wav(32000)),
+        collection_channel_id="web:synthetic",
         source="web",
         source_id=None,
         started_at=_START,
@@ -398,6 +405,7 @@ def test_cutover_requires_explicit_arm_before_transport(config, tmp_path, monkey
     intake = RecordingIntake(tmp_path / "spool")
     older = intake.accept(
         io.BytesIO(_wav(32000)),
+        collection_channel_id="web:synthetic",
         source="web",
         source_id=None,
         started_at=_START,

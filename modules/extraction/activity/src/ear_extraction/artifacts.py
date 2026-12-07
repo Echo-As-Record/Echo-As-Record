@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from ear_contracts import RawRecord, SemanticRecord, VersionRef
+from collections.abc import Sequence
+
+from ear_contracts import SemanticRecord, VersionRef
 from ear_contracts.source_evidence import SOURCE_EVIDENCE
 from ear_storage_client import Create, DependencyInput, RegisterDependencies, WriteOp
 
 from ear_extraction.domain import Activity, Generated, Rule
 from ear_extraction.persistence import ref
 from ear_extraction.segmentation import Inputs
-from ear_extraction.source_evidence import supports_activity
+from ear_extraction.source_evidence import EvidenceRecord, supports_activity
 from ear_extraction.suggestions import create_suggestion
 
 
@@ -48,7 +50,7 @@ def dependencies(
     return [activity_ref, rule_ref, *input_dependencies(data)]
 
 
-def transcript_dependencies(raw: list[RawRecord]) -> list[VersionRef]:
+def transcript_dependencies(raw: Sequence[EvidenceRecord]) -> list[VersionRef]:
     return [VersionRef(data_type=r.data_type, id=r.id, version=r.version) for r in raw]
 
 
@@ -96,7 +98,7 @@ def create_artifact(
     ]
 
 
-def source_citations(rows: list[RawRecord], ids: list[str]) -> dict[str, list[str]]:
+def source_citations(rows: Sequence[EvidenceRecord], ids: list[str]) -> dict[str, list[str]]:
     sources = {row.id for row in rows if row.data_type == SOURCE_EVIDENCE}
     cited = [id for id in ids if id in sources]
     return {"source_evidence_ids": cited} if cited else {}

@@ -7,8 +7,7 @@ import os
 import signal
 import socket
 import sys
-from collections.abc import Iterator
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing
 from pathlib import Path
 
 import httpx
@@ -25,14 +24,8 @@ from ear_storage.recording_publish import RecordingPublishPolicy
 from ear_storage.relay import RelayStore, run_relay
 from ear_storage_client.remote import RemoteStorageClient
 from provision_accounts import Lane, Plan, read_document
-from provision_lane_socket import SocketSpec, gateway_listener, socket_http_protocol
+from provision_lane_socket import SocketSpec, _Server, gateway_listener, socket_http_protocol
 from provision_local import relay_config
-
-
-class _Server(uvicorn.Server):
-    @contextmanager
-    def capture_signals(self) -> Iterator[None]:
-        yield  # The owner drives shutdown of both listeners and relay, together.
 
 
 def _listen(port: int) -> socket.socket:

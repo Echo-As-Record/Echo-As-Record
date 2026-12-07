@@ -126,6 +126,7 @@ def accept(
             source_id = "phone-v1:" + hashlib.sha256(identity.encode("ascii")).hexdigest()
         receipt = intake.accept(
             stream,
+            collection_channel_id=f"phone:{component(device).lower()}",
             source=SOURCE,
             source_id=source_id,
             started_at=start.isoformat().replace("+00:00", "Z"),

@@ -38,7 +38,7 @@ from ear_storage_client import (
     Supersede,
     Update,
 )
-from ear_storage_client.testing import make_raw
+from ear_storage_client.testing import make_sequential
 
 SYS = Context.system()
 
@@ -57,7 +57,7 @@ def ref(id: str, version: int = 1) -> VersionRef:
 def test_shared_reader_paths(request: pytest.FixtureRequest, backend: str) -> None:
     store = MemoryStorage() if backend == "memory" else setup(request.getfixturevalue("pg_dsn"))
     c = store.client("extraction")
-    raw = make_raw("voiceprint", {"x": 1.0}, start="2026-10-30T00:00:00Z")
+    raw = make_sequential("voiceprint", {"x": 1.0}, start="2026-10-30T00:00:00Z")
     store.client("adapter").write([AppendRaw(raw)], SYS).check()
     a, b, down, system, event = (new_id() for _ in range(5))
     c.write(
@@ -76,7 +76,7 @@ def test_shared_reader_paths(request: pytest.FixtureRequest, backend: str) -> No
     assert c.get(system) is None and c.get_version(system, 1) is None
     assert c.get_many([a, system, new_id()]).keys() == {a}
     assert c.query(Query("extraction_run")).items[0] == c.get_system_record(system)
-    assert c.count(Query("voiceprint", source_user="default")) == 1
+    assert c.count(Query("voiceprint", collection_channel_id="test-channel")) == 1
     assert c.is_processed("extraction", event) and not c.is_processed("other", event)
     assert len(c.dependencies_of(down)) == 2
     assert c.dependency_set(a) is None
@@ -212,7 +212,7 @@ def test_independent_process_races(pg_dsn: str, race: str) -> None:
         [Create("activity", a, {}), Create("activity", b, {})], SYS
     ).check()
     module = "adapter" if race == "raw" else "extraction"
-    raw = make_raw("voiceprint", {}, start="2026-10-30T00:00:00Z")
+    raw = make_sequential("voiceprint", {}, start="2026-10-30T00:00:00Z")
     batches = {
         "raw": [[AppendRaw(raw.model_copy(update={"id": new_id()}))] for _ in range(2)],
         "cycle": [
@@ -370,7 +370,7 @@ def test_waiting_writer_reads_fresh_state_after_gate(pg_dsn: str) -> None:
 def test_attribution_writes_past_fifty_thousand_unrelated_edges(pg_dsn):
     store = setup(pg_dsn)
     caller = store.client("attribution")
-    subjects = [make_raw("voiceprint", {}, start="2026-10-12T00:00:00Z") for _ in range(321)]
+    subjects = [make_sequential("voiceprint", {}, start="2026-10-12T00:00:00Z") for _ in range(321)]
     store.client("adapter").write([AppendRaw(v) for v in subjects], SYS).check()
     people = [new_id() for _ in range(160)]
     caller.write([Create("person", id, {"references": []}) for id in people], SYS).check()
@@ -455,7 +455,7 @@ def test_unreadable_transitive_raw_edges_do_not_affect_authorized_cycle_budget(p
     c = store.client("extraction")
     a, b = new_id(), new_id()
     c.write([Create("activity", i, {}) for i in (a, b)], SYS).check()
-    subjects = [make_raw("voiceprint", {}, start="2026-10-12T00:00:00Z") for _ in range(12)]
+    subjects = [make_sequential("voiceprint", {}, start="2026-10-12T00:00:00Z") for _ in range(12)]
     store.client("adapter").write([AppendRaw(v) for v in subjects], SYS).check()
     c.write(
         [

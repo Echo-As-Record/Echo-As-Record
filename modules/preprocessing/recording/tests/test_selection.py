@@ -38,7 +38,7 @@ def runner(source, storage, locator=None):
         source=source,
         storage=storage,
         locator=locator if locator is not None else FakeLocator(),
-        config=AdapterConfig(),
+        config=AdapterConfig(collection_channel_id="legacy-ear:synthetic"),
     )
 
 

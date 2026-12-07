@@ -236,6 +236,59 @@ class ManagedDirectoryClient:
             raise GatewayError(503, _UNAVAILABLE)
         return tuple(result)
 
+    def standby_slot(self) -> tuple[str, str] | None:
+        result = self._call("standby_slot")
+        if result is None:
+            return None
+        if (
+            type(result) is not list
+            or len(result) != 2
+            or not isinstance(result[0], str)
+            or not re.fullmatch(r"earslot_[a-f0-9]{24}", result[0])
+            or result[1] not in ("building", "prepared", "blocked")
+        ):
+            raise GatewayError(503, _UNAVAILABLE)
+        return result[0], result[1]
+
+    def reserve_slot(self) -> str | None:
+        result = self._call("reserve_slot")
+        if result is None:
+            return None  # An ordinary signup won the directory write-lock race.
+        if not isinstance(result, str) or not re.fullmatch(r"earslot_[a-f0-9]{24}", result):
+            raise GatewayError(503, _UNAVAILABLE)
+        return result
+
+    def slot_bindings(self) -> dict[str, str]:
+        result = self._call("slot_bindings")
+        if (
+            type(result) is not dict
+            or len(result)
+            > MAX_SUBJECTS - 1  # Logical bindings exclude the pending anonymous slot.
+            or not all(
+                re.fullmatch(r"earslot_[a-f0-9]{24}", k)
+                and valid_subject(v)
+                and not re.fullmatch(r"earslot_[a-f0-9]{24}", v)
+                for k, v in result.items()
+            )
+            or len(result) != len(set(result.values()))
+        ):
+            raise GatewayError(503, _UNAVAILABLE)
+        return result
+
+    def offer_slot(self, subject: str, proof: str, *, ttl_seconds: int, boot_id: str) -> bool:
+        result = self._call(
+            "offer_slot", subject=subject, proof=proof, ttl=ttl_seconds, boot=boot_id
+        )
+        if type(result) is not bool:
+            raise GatewayError(503, _UNAVAILABLE)
+        return result
+
+    def withdraw_slot_offer(self, subject: str) -> bool:
+        result = self._call("withdraw_slot_offer", subject=subject)
+        if type(result) is not bool:
+            raise GatewayError(503, _UNAVAILABLE)
+        return result
+
     def pending_initializations(self) -> tuple[str, ...]:
         rows = _many(self._call("pending_initializations"))
         if not all(map(valid_subject, rows)) or len(set(rows)) != len(rows):

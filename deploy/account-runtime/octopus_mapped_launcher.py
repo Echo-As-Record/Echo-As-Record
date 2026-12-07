@@ -1282,7 +1282,27 @@ def _exec(spec: LaunchSpec, config: AssemblyConfig) -> NoReturn:
         command = (config.runtime_python, "-I", "-B", "-c", code, *args)
     else:
         command = (config.runtime_python, "-I", "-B", "-c", _BOOT, spec.entrypoint, *spec.arguments)
-    os.execve(config.runtime_python, command, dict(_EXEC_ENV))
+    env = dict(_EXEC_ENV)
+    if spec.subject is None and (
+        (spec.operation, spec.extra_argv, spec.entrypoint)
+        in {
+            ("directory", (), "/opt/ear-c32/managed_directory_worker.py"),
+            ("service_prepare", (), "/opt/ear-c32/octopus_mapped_worker.py"),
+            ("service_verify", (), "/opt/ear-c32/octopus_mapped_worker.py"),
+        }
+        or (
+            spec.operation == "layout"
+            and spec.entrypoint == "/opt/ear-c32/mapped_lane_layout.py"
+            and spec.extra_argv
+            in tuple(
+                (op, "/ear-c32/api-config/api.json") for op in ("prepare", "verify", "publish")
+            )
+        )
+    ):
+        # Describe the exact protected configuration this launcher actually selected,
+        # not an assembly re-read by the host after speculative namespace startup.
+        env["EAR_FIXED_HELPER_PROOF"] = hashlib.sha256(repr((config, spec)).encode()).hexdigest()
+    os.execve(config.runtime_python, command, env)
     raise AssertionError("exec returned")
 
 

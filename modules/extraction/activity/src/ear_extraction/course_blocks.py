@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from typing import Any, Literal
 
-from ear_contracts import RawRecord, format_utc
+from ear_contracts import format_utc
 from pydantic import Field
 
 from ear_extraction.activity_duration import meets_activity_floor
@@ -16,6 +16,7 @@ from ear_extraction.domain import Activity, Interval, Model, Segmentation
 from ear_extraction.long_input import Ask
 from ear_extraction.segmentation import validate_anonymous_activity
 from ear_extraction.sessions import SessionResult, _Row, _window_rows, validate_session_windows
+from ear_extraction.source_evidence import EvidenceRecord
 
 _CAPTURE_GAP = timedelta(minutes=10)
 _SAMPLE_ROWS = 8  # six interior ranks plus the two endpoints, spread across each window
@@ -299,7 +300,7 @@ def _compile(
 def segment_course_blocks(
     ask: Ask,
     windows: tuple[Interval, ...],
-    raw: list[RawRecord],
+    raw: Sequence[EvidenceRecord],
     *,
     require_complete_coverage: bool = False,
     minimum: timedelta | None = None,

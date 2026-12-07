@@ -40,20 +40,15 @@ import sys
 from collections.abc import Callable, Coroutine, Iterator, Sequence
 from contextlib import ExitStack, closing, contextmanager, suppress
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import uvicorn
 from ear_api.interaction_paths import _directory, require_private_settings_root
-from ear_storage import StorageService
-from ear_storage.health import HealthProbe
-from ear_storage.http import create_app as storage_app
-from ear_storage.recording_publish import RecordingPublishPolicy
-from ear_storage.relay import RelayStore, run_relay
 from octopus_mapped_launcher import GATEWAY_STOP, GATEWAY_STOPPED
-from provision_accounts import Lane, Plan, read_document
-from provision_lane import _Server
-from provision_lane_socket import SocketSpec, socket_http_protocol
-from provision_local import relay_config
+from provision_lane_socket import SocketSpec, _Server, socket_http_protocol
+
+if TYPE_CHECKING:
+    from provision_accounts import Lane
 
 _ERROR = "mapped services unavailable"
 _ROOT = Path("/ear-c32")
@@ -385,6 +380,13 @@ async def serve(
     lane: Lane, *, storage_socket: SocketSpec | None = None, stopping: asyncio.Event | None = None
 ) -> None:
     """Host Storage + stock relay only. No profile/spool/journal/Gateway access."""
+    from ear_storage import StorageService
+    from ear_storage.health import HealthProbe
+    from ear_storage.http import create_app as storage_app
+    from ear_storage.recording_publish import RecordingPublishPolicy
+    from ear_storage.relay import RelayStore, run_relay
+    from provision_accounts import read_document
+    from provision_local import relay_config
 
     async def body(stop):
         if stop.is_set():
@@ -673,6 +675,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             _require(bool(_SUBJECT.fullmatch(args[1])))
             asyncio.run(_controlled_gateway(args[1], initialize=len(args) == 3))
         else:
+            from provision_accounts import Lane, Plan, read_document
+
             if len(args) == 2 and args[0] == "host":
                 args = args[1:]
             _require(len(args) == 1)

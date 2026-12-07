@@ -160,6 +160,7 @@ def test_only_configured_owner_can_access_shared_audio_status(tmp_path):
     phone = intake.accept(
         io.BytesIO(wav()),
         source="phone",
+        collection_channel_id="phone:test",
         source_id="phone-1",
         started_at=TIME,
         media_type="audio/wav",
@@ -167,6 +168,7 @@ def test_only_configured_owner_can_access_shared_audio_status(tmp_path):
     context = intake.accept(
         io.BytesIO(gzip.compress(b"{}\n")),
         source="phone",
+        collection_channel_id="phone:test",
         source_id="context-1",
         started_at=TIME,
         media_type="application/gzip",
@@ -216,7 +218,8 @@ def test_owner_config_validation_and_protected_path(tmp_path):
     ):
         with pytest.raises(ValidationError):
             settings(url, **(base | overrides))
-    root.mkdir(mode=0o755)
+    root.mkdir()
+    root.chmod(0o755)  # Explicitly construct the unsafe fixture even under umask 077.
     with pytest.raises(IntakeStorageError):
         create_app(settings(url, **base, bindings=[OWNER]))
 
@@ -490,6 +493,7 @@ def test_audio_list_bounded_owner_projection_and_receive_only(api):
         intake.accept(
             io.BytesIO(wav() + bytes([i])),
             source="web",
+            collection_channel_id="web:test",
             source_id=None,
             started_at=TIME,
             media_type="audio/wav",
@@ -499,6 +503,7 @@ def test_audio_list_bounded_owner_projection_and_receive_only(api):
     intake.accept(
         io.BytesIO(gzip.compress(b"{}\n")),
         source="phone",
+        collection_channel_id="phone:test",
         source_id="context-private",
         started_at=TIME,
         media_type="application/gzip",

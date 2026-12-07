@@ -18,6 +18,7 @@ def enqueue_audio(intake: RecordingIntake, job: Delivery, stream: BinaryIO) -> N
     try:
         intake.accept(
             stream,
+            collection_channel_id=job.source,
             source="source_material",
             source_id=identity,
             started_at=material.captured_at,

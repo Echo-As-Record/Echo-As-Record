@@ -134,3 +134,52 @@ def test_subject_preserves_contract_type_without_relay_length_limit(
     store = RelayStore("synthetic-unit-dsn", config)
     claim = Claim(1, 0, event_id, json.dumps(event), 1, 1)
     assert store.subject(claim) == f"{config.prefix}.{event_type}.{dtype}.extraction"
+
+
+@pytest.mark.parametrize("field", ["MAX_BYTES", "MAX_MSGS"])
+@pytest.mark.parametrize("value", ["", "0", "-1", "+1", "01", " 1", "1 ", "1.0", "1e6", "١"])
+def test_capacity_env_rejects_non_positive_decimal(field, value):
+    with pytest.raises(ValueError, match="positive decimal"):
+        RelayConfig.capacity_from_env({"EAR_NATS_STREAM_" + field: value})
+
+
+def test_capacity_env_defaults_and_exact_stream_validation():
+    defaults = RelayConfig(("nats://localhost:4222",), **RelayConfig.capacity_from_env({}))
+    assert (defaults.max_bytes, defaults.max_msgs) == (268435456, 1000000)
+    configured = RelayConfig(
+        defaults.servers,
+        **RelayConfig.capacity_from_env(
+            {"EAR_NATS_STREAM_MAX_BYTES": "536870912", "EAR_NATS_STREAM_MAX_MSGS": "2000000"}
+        ),
+    )
+    validate_stream(configured.stream_config(), configured)
+    with pytest.raises(StreamMismatch):
+        validate_stream(defaults.stream_config(), configured)
+    with pytest.raises(StreamMismatch):
+        validate_stream(configured.stream_config(), defaults)
+    assert configured.destination == defaults.destination
+
+
+@pytest.mark.parametrize("command", ["relay", "manage-worker", "serve"])
+def test_cli_entrypoints_share_capacity_environment(command, monkeypatch):
+    import sys
+
+    from ear_storage.cli import main
+
+    class Inspected(BaseException):
+        pass
+
+    class InspectConfig(RelayConfig):
+        def __post_init__(self):
+            super().__post_init__()
+            assert (self.max_bytes, self.max_msgs) == (536870912, 2000000)
+            raise Inspected()
+
+    monkeypatch.setattr(relay_module, "RelayConfig", InspectConfig)
+    monkeypatch.setattr(sys, "argv", ["ear-storage", command])
+    monkeypatch.setenv("EAR_STORAGE_DSN", "postgresql://synthetic.invalid/synthetic")
+    monkeypatch.setenv("EAR_NATS_SERVERS", "nats://localhost:4222")
+    monkeypatch.setenv("EAR_NATS_STREAM_MAX_BYTES", "536870912")
+    monkeypatch.setenv("EAR_NATS_STREAM_MAX_MSGS", "2000000")
+    with pytest.raises(Inspected):
+        main()

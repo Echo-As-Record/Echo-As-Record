@@ -30,7 +30,7 @@ reviewed-at: 2026-11-01
 
 | 首选术语 | 含义与边界 |
 |---|---|
-| 采集渠道 | 数据进入 Ear 的方式，例如手机录音上传、电脑录音上传、读取某个 Agent 的会话日志。「来源」描述数据来自哪台设备、哪个账号或哪次会话；「传感器」留给麦克风、GPS 等设备能力。 |
+| 采集渠道 | 在账号内具有稳定标识的具体采集实例。两台手机上的录音器属于两个渠道，虽同属「手机录音」类型，也可以共用录音预处理器。一条渠道可提交多份不同的材料；渠道标识不等于录音或会话 ID。见[采集时序记录](modules/sequential-records.md)。 |
 | 采集模块 | 在客户端或服务端主动获得源材料的实现；可以声明多种输出类型及版本。 |
 | 核心收件与分派 | 服务端核心职责：验证来源、持久保存、发回执，再按来源与材料类型送往兼容的预处理。 |
 | 源材料（也称原材料） | 进入 Ear 后、尚未转成 Ear 记录的输入，例如 M4A 文件、GPS 导出文件或从 API 读到的一批会话消息。可包含源端加工结果，由预处理转换成 Ear 记录。 |
@@ -115,9 +115,10 @@ reviewed-at: 2026-11-01
 | 版本号 | `version`（原始数据固定为 1） |
 | 事件时间区间 | `event_start`、`event_end`（半开区间；单点时相等） |
 | 入库时间 | `ingested_at` |
-| 来源：设备、渠道、用户 | `source.device`、`source.channel`、`source.user` |
-| 适配器版本 | `adapter_version` |
-| 去重键 | `dedup_key`（存储 按 `data_type`、`adapter_version`、`dedup_key` 三者判断重复） |
+| 采集时序记录的来源与处理器 | `collection_channel_id`、`preprocessor_id`、`preprocessor_version` |
+| 采集时序记录的默认显示文本 | `display_text`（纯文本） |
+| 直接写入的原始数据（如反馈） | 沿用 `source` 和 `adapter_version`，不要求虚构采集渠道或预处理器 |
+| 去重键 | `dedup_key`；采集记录按[渠道、处理器和类型共同去重](modules/sequential-records.md)，直接写入记录按 `data_type`、`adapter_version`、`dedup_key` 去重 |
 | 数据 | `payload` |
 | 大文件引用 | `file_ref`：`path`（相对 Octopus 数据根目录）、`sha256`、`size`（字节） |
 

@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from ear_contracts import RawRecord, Record, SemanticRecord, format_utc, is_id
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import (
     AssertTypeRevision,
     PutSystemRecord,
@@ -67,7 +68,7 @@ def _expected(command: dict, record: SemanticRecord) -> None:
 def _references(
     reader: Reader,
     record: SemanticRecord,
-    subject: RawRecord,
+    subject: SequentialRecord,
     fence: Fence,
 ) -> list[str]:
     if record.id == fence.unknown_id or record.payload.get("is_unknown") is True:

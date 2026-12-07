@@ -267,6 +267,7 @@ def test_exact_replays_never_write_or_rearm_and_preserve_new_jobs(lane, monkeypa
     intake = RecordingIntake(lane.path / "spool")
     job = intake.accept(
         io.BytesIO(b"RIFF\0\0\0\0WAVE"),
+        collection_channel_id="fixture:recording",
         source="synthetic",
         source_id=None,
         started_at="2026-01-01T00:00:00Z",

@@ -25,13 +25,18 @@ from ear_adapter.recognition_decode import FFmpegDecoder
 from ear_adapter.recognition_long import ChunkedRecognitionProvider, LongRecognitionError
 from ear_adapter.recognition_process import RecognitionProcess
 from ear_adapter.runtime import AlreadyIngested, Failed, Ingested
-from ear_contracts import DataChanged, RawRecord
+from ear_contracts import DataChanged
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import MemoryStorage
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux recognition transport")
 START = datetime(2030, 1, 1, 23, 59, 45, 123_456, tzinfo=UTC)
 RATE = 16_000
-CFG = AdapterConfig(channel="octopus", adapter_version="ear-native/0.1.0+long-v1-fixture")
+CFG = AdapterConfig(
+    collection_channel_id="synthetic:native",
+    channel="octopus",
+    adapter_version="ear-native/0.1.0+long-v1-fixture",
+)
 
 # Deterministic one-shot stand-in. Deliberately reuse the exact same upstream
 # identifiers across windows, including speaker label and provenance references.
@@ -148,14 +153,14 @@ def _ingest(
     )
 
 
-def _records(store: MemoryStorage) -> dict[str, list[RawRecord]]:
+def _records(store: MemoryStorage) -> dict[str, list[SequentialRecord]]:
     client = store.client("adapter")
     events = [e for e in store.events if isinstance(e, DataChanged)]
     assert len({e.batch_id for e in events}) == 1
-    by_type: dict[str, list[RawRecord]] = {}
+    by_type: dict[str, list[SequentialRecord]] = {}
     for event in events:
         record = client.get(event.data_id)
-        assert isinstance(record, RawRecord)
+        assert isinstance(record, SequentialRecord)
         by_type.setdefault(record.data_type, []).append(record)
     return by_type
 

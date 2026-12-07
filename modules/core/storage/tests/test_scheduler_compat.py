@@ -302,7 +302,7 @@ def test_profile_is_persistent_fingerprinted_and_never_auto_grants(access, caplo
     )
     assert a["dep"].token not in caplog.text
     with connection(a["dsn"]) as conn:
-        assert conn.execute("SELECT schema_revision FROM storage.meta").fetchone() == (14,)
+        assert conn.execute("SELECT schema_revision FROM storage.meta").fetchone() == (15,)
         grants = set(
             conn.execute(
                 "SELECT data_type,can_subscribe FROM storage.type_grants WHERE principal_id=%s",

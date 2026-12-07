@@ -19,7 +19,16 @@ from pathlib import Path
 import pytest
 from ear_adapter import AdapterConfig, Ingested, Runner
 from ear_adapter.testing import FakeLocator, evidence_json
-from ear_contracts import LLMCallRecord, SemanticRecord, TracedCause
+from ear_contracts import (
+    Cause,
+    LLMCallRecord,
+    ReevaluationRequested,
+    SemanticRecord,
+    TracedCause,
+    new_id,
+    utcnow,
+)
+from ear_contracts.events import unique_traces
 from ear_dependency.domain import SCHEMA, Step
 from ear_extraction.orchestration import COMPLETION_CONSUMER
 from ear_storage.core_deployment import init_core_identities
@@ -27,7 +36,6 @@ from ear_storage_client import Query
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "tools" / "mvp_worker.py"
-pytestmark = [pytest.mark.postgres, pytest.mark.nats]
 
 
 def shared_fixtures():
@@ -52,7 +60,7 @@ Harness = core.Harness
 INTERVAL, RAW_TYPES = core.INTERVAL, core.RAW_TYPES
 SelectedSource = core.SelectedSource
 api_status, events, relay = core.api_status, core.events, core.relay
-requests_for, rows, submit = core.requests_for, core.rows, core.submit
+rows, submit = core.rows, core.submit
 CONSUMERS = {
     "attribution": "attribution",
     "extraction": "extraction.jobs",
@@ -258,6 +266,41 @@ def steps(rt):
     return [Step.model_validate(item.payload) for item in page.items]
 
 
+def requests_with_root(stream, root):
+    # Setup renames can coalesce with the correction before dispatch.
+    return [
+        e
+        for e in stream
+        if isinstance(e, ReevaluationRequested)
+        and (
+            e.root_feedback_id == root
+            or any(t.root_feedback_id == root for t in e.additional_causes)
+        )
+    ]
+
+
+def test_requests_with_root_includes_primary_and_additional_causes():
+    primary, additional = new_id(), new_id()
+    cause = Cause(data_type="person", data_id=new_id(), old_version=1, new_version=2)
+    correction = Cause(data_type="attribution", data_id=new_id(), old_version=1, new_version=2)
+    request = ReevaluationRequested(
+        event_id=new_id(),
+        occurred_at=utcnow(),
+        target_type="artifact",
+        target_id=new_id(),
+        cause=cause,
+        change_description="Synthetic merged changes",
+        root_feedback_id=primary,
+        depth=1,
+        additional_causes=(TracedCause(cause=correction, root_feedback_id=additional, depth=1),),
+    )
+    assert requests_with_root([request], primary) == [request]
+    assert requests_with_root([request], additional) == [request]
+    assert requests_with_root([request], new_id()) == []
+
+
+@pytest.mark.postgres
+@pytest.mark.nats
 def test_public_initialization_and_three_real_worker_processes(core_http_runtime):
     rt = core_http_runtime
     assert rt.scheduler is None and not hasattr(rt, "attribution")
@@ -276,7 +319,7 @@ def test_public_initialization_and_three_real_worker_processes(core_http_runtime
             source=source,
             storage=rt.clients["adapter"],
             locator=FakeLocator(),
-            config=AdapterConfig(),
+            config=AdapterConfig(collection_channel_id="legacy-synthetic"),
         )
         assert isinstance(importer.run_once(capture_ids=["cap-1"]).outcomes[0], Ingested)
         core.append_synthetic_geocode(rt)
@@ -361,7 +404,7 @@ def test_public_initialization_and_three_real_worker_processes(core_http_runtime
         expected = {owner.id: "artifact", fixed.id: "artifact", selection.id: "rule_selection"}
 
         def completed():
-            requests = requests_for(rt, root)
+            requests = requests_with_root(events(rt), root)
             assert len(requests) <= 3
             if len(requests) != 3:
                 return False
@@ -389,12 +432,16 @@ def test_public_initialization_and_three_real_worker_processes(core_http_runtime
             timeout=180,
         )
         reevaluation_seconds = time.monotonic() - reevaluation_started
-        requests = requests_for(rt, root)
+        requests = requests_with_root(events(rt), root)
         outcomes = {}
         for request in requests:
             finish = rt.clients["dependency"].get_reevaluation_result(request.event_id)
             assert finish is not None
-            assert finish.root_feedback_id == root and finish.depth == request.depth
+            assert (
+                finish.root_feedback_id == request.root_feedback_id
+                and finish.depth == request.depth
+            )
+            assert finish.additional_causes == request.additional_causes
             assert finish.request_event_id == request.event_id
             assert rt.clients["extraction"].is_processed(COMPLETION_CONSUMER, request.event_id)
             outcomes[request.target_id] = finish.outcome
@@ -428,10 +475,10 @@ def test_public_initialization_and_three_real_worker_processes(core_http_runtime
             "Synthetic owner: Synthetic B",
             "Synthetic unchanged note.",
         }
-        calls = [c for c in rt.provider.calls if c.root_feedback_id == root]
-        assert len(calls) == 3
-        assert {c.request_event_id for c in calls} == {r.event_id for r in requests}
         by_request = {r.event_id: r for r in requests}
+        calls = [c for c in rt.provider.calls if c.request_event_id in by_request]
+        assert len(calls) == 3
+        assert {c.request_event_id for c in calls} == set(by_request)
         audits = rt.clients["llm_gateway"].query(Query("llm_call"))
         assert audits.next_cursor is None
         assert {r.id for r in audits.items} == {c.call_id for c in rt.provider.calls}
@@ -454,19 +501,25 @@ def test_public_initialization_and_three_real_worker_processes(core_http_runtime
             assert audit.request_event_id == call.request_event_id
             assert audit.usage is None
             assert "request_text" not in record.payload and "response_text" not in record.payload
-            if call.root_feedback_id == root:
+            if call.request_event_id in by_request:
                 request = by_request[call.request_event_id]
+                assert (
+                    call.root_feedback_id == request.root_feedback_id
+                    and call.depth == request.depth
+                )
+                assert call.additional_causes == request.additional_causes
                 assert call.purpose == (
                     "selection" if request.target_type == "rule_selection" else "reevaluation"
                 )
-                traces = list(call.additional_causes)
                 primary = TracedCause(
-                    cause=request.cause, root_feedback_id=root, depth=request.depth
+                    cause=request.cause,
+                    root_feedback_id=request.root_feedback_id,
+                    depth=request.depth,
                 )
-                if primary not in traces:
-                    traces.append(primary)
-                assert audit.additional_causes == tuple(traces)
-                assert all(t in audit.additional_causes for t in request.additional_causes)
+                # The audit canonicalizes its traces; the primary need not sort last.
+                assert audit.additional_causes == unique_traces(
+                    (primary, *request.additional_causes)
+                )
             else:
                 assert call.root_feedback_id == extract_root and call.request_event_id is None
         assert api_status(rt, extract_root)["status"] == "succeeded"

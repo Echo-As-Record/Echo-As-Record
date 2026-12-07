@@ -662,7 +662,7 @@ def synthetic_runner(tmp_path, url):
         source=HttpEarSource(url, "synthetic-source-only", timeout=2),
         storage=storage,
         locator=InboxAudioLocator(tmp_path),
-        config=AdapterConfig(data_root=tmp_path),
+        config=AdapterConfig(data_root=tmp_path, collection_channel_id="legacy-synthetic"),
     ), storage
 
 

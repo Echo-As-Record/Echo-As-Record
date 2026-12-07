@@ -9,23 +9,20 @@ from typing import Any
 
 import psycopg
 from ear_contracts import (
-    NewRawRecord,
-    RawRecord,
     Registry,
     SemanticRecord,
-    Source,
     format_utc,
     is_id,
     new_id,
     utcnow,
 )
 from ear_contracts.location_upload import (
-    ADAPTER_VERSION,
     CHANNEL,
     MAX_BYTES,
     LocationPoint,
     LocationUpload,
 )
+from ear_contracts.sequential import NewSequentialRecord, SequentialRecord
 from ear_storage_client import AppendRaw, Context, PermissionDenied
 from ear_storage_client.engine import State, Transaction
 from ear_storage_client.wire import load_json
@@ -37,11 +34,16 @@ from ear_storage.codec import encode_request
 from ear_storage.reader import ConnectionBoundReader
 from ear_storage.repository import persist, registry_from_db
 from ear_storage.schema import ProjectionLimit, SchemaMismatch, bootstrap, connection, one, writer
+from ear_storage.sequential_identity import existing_sequential
 
 GPS = "gps_point"
 READ_TYPES = frozenset({GPS, "attribution", "place"})
 LIST_LIMIT = 25
-_SOURCE = Source(device=CHANNEL, channel=CHANNEL, user="default")
+# This closed endpoint represents exactly one trusted manual-web source per account store.
+# Neither channel nor preprocessor is accepted as part of the upload body.
+_MANUAL_CHANNEL_ID = "manual-web-gps"
+_PREPROCESSOR_ID = "location-upload"
+_PREPROCESSOR_VERSION = "1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,14 +90,16 @@ def bootstrap_location_upload(dsn: str) -> None:
         """)
 
 
-def _record(point: LocationPoint) -> NewRawRecord:
-    return NewRawRecord(
+def _record(point: LocationPoint) -> NewSequentialRecord:
+    return NewSequentialRecord(
         id=point.id,
         data_type=GPS,
         event_start=point.at,
         event_end=point.at,
-        source=_SOURCE,
-        adapter_version=ADAPTER_VERSION,
+        collection_channel_id=_MANUAL_CHANNEL_ID,
+        preprocessor_id=_PREPROCESSOR_ID,
+        preprocessor_version=_PREPROCESSOR_VERSION,
+        display_text=f"手动定位：纬度 {point.latitude}°，经度 {point.longitude}°。",
         dedup_key=hashlib.sha256(point.key.encode("ascii")).hexdigest(),
         payload={
             "sampled_at": point.sampled_at,
@@ -108,11 +112,12 @@ def _record(point: LocationPoint) -> NewRawRecord:
 
 def _verify(raw: object, identifier: str) -> LocationPoint:
     if (
-        not isinstance(raw, RawRecord)
+        not isinstance(raw, SequentialRecord)
         or raw.id != identifier
         or raw.data_type != GPS
-        or raw.source != _SOURCE
-        or raw.adapter_version != ADAPTER_VERSION
+        or raw.collection_channel_id != _MANUAL_CHANNEL_ID
+        or raw.preprocessor_id != _PREPROCESSOR_ID
+        or raw.preprocessor_version != _PREPROCESSOR_VERSION
         or raw.payload.keys() != {"sampled_at", "latitude", "longitude", "accuracy_m"}
         or raw.payload["accuracy_m"] is not None
     ):
@@ -127,6 +132,7 @@ def _verify(raw: object, identifier: str) -> LocationPoint:
     if (
         expected.id != identifier
         or expected.dedup_key != raw.dedup_key
+        or expected.display_text != raw.display_text
         or raw.event_start != point.at
         or raw.event_end != point.at
     ):
@@ -150,6 +156,7 @@ def _registry(conn: psycopg.Connection) -> Registry:
             name not in registry.core_types
             or spec is None
             or (spec.writer, spec.kind) != (owner, kind)
+            or (name == GPS and not spec.is_sequential_record)
         ):
             raise SchemaMismatch("location intake requires the existing core registry")
     return registry
@@ -177,7 +184,8 @@ def admit(
             raise LocationUploadConflict
         return {"id": upload.id, "state": "accepted", "point_count": len(ids)}, False
 
-    ops = tuple(AppendRaw(_record(point)) for point in upload.points if point.id not in existing)
+    records = [_record(point) for point in upload.points if point.id not in existing]
+    ops = tuple(AppendRaw(record) for record in records)
     if ops:
         context = Context.system()
         text = encode_request(ops, context).encode()
@@ -187,17 +195,10 @@ def admit(
         # Like source-evidence intake, this path is provably raw-only: check
         # occupancy using exact indexed keys under WRITER_GATE, then run the
         # same pure engine and persistence with an empty dependency graph.
-        if (
-            conn.execute(
-                "SELECT 1 FROM storage.identity WHERE id=ANY(%s) LIMIT 1",
-                ([op.record.id for op in ops],),
-            ).fetchone()
-            or conn.execute(
-                "SELECT 1 FROM storage.identity WHERE kind='raw_record' AND data_type=%s "
-                "AND adapter_version=%s AND dedup_key=ANY(%s) LIMIT 1",
-                (GPS, ADAPTER_VERSION, [op.record.dedup_key for op in ops]),
-            ).fetchone()
-        ):
+        if conn.execute(
+            "SELECT 1 FROM storage.identity WHERE id=ANY(%s) LIMIT 1",
+            ([op.record.id for op in ops],),
+        ).fetchone() or existing_sequential(conn, [record.dedup_identity() for record in records]):
             raise LocationUploadConflict
         before = State()
         txn = Transaction(before.copy(), registry, "adapter", context, utcnow(), new_id())

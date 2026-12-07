@@ -14,6 +14,12 @@ based-on: 已采纳 MVP 工作分解、README 提交前规范与服务端重构 
 
 [CI](../.github/workflows/ci.yml) 另跑 Node Web 与导出器测试，并在临时容器中打开集成门控。门控为 `EAR_RUN_POSTGRES_TESTS`、`EAR_RUN_NATS_TESTS`、`EAR_RUN_BACKUP_TESTS`、`EAR_RUN_API_GATEWAY_DEPLOY_TESTS`。镜像标签和命令以 CI 为准；本机没打开开关，或仅通过合成测试时如实说明。测试夹具用专用临时数据库和总线。首次隔离环境看[部署指南](../modules/core/storage/ai-docs/deployment.md)。
 
+### CI 全量 pytest 分片
+
+计划 job 仍按根目录的默认 pytest 配置收集全部用例。[分片工具](../tools/ci_pytest_shard.py)按耗时分配用例，执行 job 重新收集并核对清单，仅运行所属分片，不按 PR 的文件路径跳过测试。通常同文件放在一片；重文件可按用例拆分，分片内保留原顺序。所有分片用独立 runner 和隔离夹具，统一开启上述四个 CI 集成门控；`check` 仍是分支规则要求的检查，只有计划、全部分片和静态检查成功才通过。
+
+[耗时权重](../tools/ci_pytest_weights.json)只影响分配，不决定覆盖。排查长尾时查看每片 `--durations` 日志和 JUnit 工件；优先用成功完整运行的持续时间调权重。比较优化前后时，同时报告 workflow 从创建到 `check` 完成的墙钟时间、pytest 各分片从最早开始到最晚结束的墙钟时间，以及最长分片和用例状态；不要把并行用例的耗时相加当作 PR 等待时间。
+
 ## 正式多用户陌生扩展包
 
 [独立安装验收](../tests/test_managed_extension_flow.py)使用三个合成模块包（[采集](../tests/managed_extension_fixtures/survey_capture/manifest.json)、[预处理](../tests/managed_extension_fixtures/survey_decoder/manifest.json)、[应用](../tests/managed_extension_fixtures/survey_view/manifest.json)）。不要用预览目录或手工 worker tick 代替：在隔离的 Linux 开发机用下列开关跑实际浏览器、PostgreSQL 和原 mapped 调度器的单次循环。需要 Docker、可用的 Chromium 和已配置的非特权用户命名空间及 subordinate UID，不使用生产账号或外部推理服务。

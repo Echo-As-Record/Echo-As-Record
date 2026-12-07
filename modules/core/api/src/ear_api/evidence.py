@@ -31,7 +31,8 @@ from time import monotonic
 from time import time as timestamp
 from typing import Any
 
-from ear_contracts import RawRecord, SemanticRecord, is_id
+from ear_contracts import SemanticRecord, is_id
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import Query, TimeRange
 from ear_storage_client.protocol import Reader
 from ear_storage_client.queries import Page
@@ -239,7 +240,9 @@ def _id(value: Any) -> str | None:
     return value if is_id(value) else None
 
 
-def _candidate(budget: _Budget, segment: RawRecord, text: str, position: int) -> dict[str, Any]:
+def _candidate(
+    budget: _Budget, segment: SequentialRecord, text: str, position: int
+) -> dict[str, Any]:
     data = segment.payload
     voice = _id(data.get("voiceprint_id"))
     audio_id = _id(data.get("audio_ref_id"))
@@ -260,7 +263,12 @@ def _candidate(budget: _Budget, segment: RawRecord, text: str, position: int) ->
     }
     # Only read the authorized audio_ref RECORD, never its file_ref/path/URL.
     audio = budget.get(audio_id) if audio_id is not None else None
-    if isinstance(audio, RawRecord) and audio.id == audio_id and audio.data_type == "audio_ref":
+    if (
+        isinstance(audio, SequentialRecord)
+        and audio.id == audio_id
+        and audio.data_type == "audio_ref"
+        and audio.collection_channel_id == segment.collection_channel_id
+    ):
         start = (segment.event_start - audio.event_start).total_seconds()
         end = (segment.event_end - audio.event_start).total_seconds()
         duration = (audio.event_end - audio.event_start).total_seconds()
@@ -368,7 +376,7 @@ def search(
                 budget.check()
                 scanned += 1
                 if not (
-                    isinstance(segment, RawRecord)
+                    isinstance(segment, SequentialRecord)
                     and segment.data_type == "transcript_segment"
                     and time.overlaps(segment.event_start, segment.event_end)
                 ):

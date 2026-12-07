@@ -8,7 +8,8 @@ import pytest
 from ear_api.app import create_app
 from ear_api.effective_time import TimeProjection
 from ear_api.upstream import Upstream
-from ear_contracts import RawRecord, new_id
+from ear_contracts import new_id
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import Query, TimeRange
 from ear_storage_client.protocol import Reader
 from ear_storage_client.queries import Page
@@ -19,7 +20,7 @@ from .conftest import headers, settings
 from .test_evidence import NOW, MockWire, ScriptedReader, raw
 
 
-def record(kind: str, minute: int, duration: int = 2) -> RawRecord:
+def record(kind: str, minute: int, duration: int = 2) -> SequentialRecord:
     start = NOW + timedelta(minutes=minute)
     return raw(kind, text="synthetic").model_copy(
         update={"event_start": start, "event_end": start + timedelta(minutes=duration)}
@@ -34,7 +35,7 @@ def z(value):
     return value.isoformat().replace("+00:00", "Z")
 
 
-def physical(rows: list[RawRecord], q: Query) -> Page:
+def physical(rows: list[SequentialRecord], q: Query) -> Page:
     # Storage cursors deliberately are not decimal offsets and may be sparse.
     ordered = sorted(
         (

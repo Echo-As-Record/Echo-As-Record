@@ -7,10 +7,10 @@ import hmac
 import re
 from pathlib import Path
 
-from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
+from starlette.responses import JSONResponse
 from starlette.types import Receive, Scope, Send
 
 from ear_api.account_directory import (
@@ -20,7 +20,7 @@ from ear_api.account_directory import (
     IssuedAccount,
     Subject,
 )
-from ear_api.app import body
+from ear_api.account_module_controls import MODULE_CONTROLS, AccountModuleControls, ModulePreference
 from ear_api.boundary import Boundary, response
 from ear_api.config import Settings
 from ear_api.models import MAX_REVISION
@@ -59,6 +59,7 @@ class ManagedAccountsHTTP:
         prebound_personal_subjects: frozenset[str],
         runtime_enabled: bool = False,
     ) -> None:
+        self.system_controls: AccountModuleControls | None = None
         self.directory = AccountDirectory(file)
         self.settings = settings
         self._runtime_enabled = runtime_enabled
@@ -79,6 +80,35 @@ class ManagedAccountsHTTP:
             raise GatewayError(401, "unauthenticated")
         return await run_in_threadpool(self.directory.authenticate, bearer)
 
+    def handles_system(self, method: str, alias: str) -> bool:
+        if alias == "/v1/settings/model":
+            return method == "GET" and self.system_controls is not None
+        return self.system_controls is not None and (
+            alias == MODULE_CONTROLS or alias.startswith(MODULE_CONTROLS + "/")
+        )
+
+    def _system(self, request: Request, alias: str) -> dict:
+        from ear_api.app import body
+
+        if alias == "/v1/settings/model":
+            # Managed-only runtimes use account-scoped gateway profiles. No shared
+            # model is selected or synthesized, including on first read.
+            assert request.method == "GET"
+            return {"mode": "account"}
+        controls = self.system_controls
+        assert controls is not None
+        if alias == MODULE_CONTROLS:
+            return {"scope": "global", "modules": controls.global_rows()}
+        module = alias.removeprefix(MODULE_CONTROLS + "/")
+        policy = (
+            controls.snapshot(operator=True)
+            if request.method == "GET"
+            else controls.update(
+                module, ModulePreference.model_validate(body(request)), operator=True
+            )
+        )
+        return {"scope": "global", **controls.row(module, policy, detail=True)}
+
     def handles(self, method: str, path: str) -> bool:
         if path == ACCOUNT_RUNTIME:
             return self._runtime_enabled and method in {"GET", "POST"}
@@ -97,14 +127,25 @@ class ManagedAccountsHTTP:
         *,
         identity: AccountRecord,
         bearer: SecretStr,
+        system_alias: str | None = None,
     ) -> None:
         async def endpoint(scope: Scope, receive: Receive, send: Send) -> None:
             path, method = scope["path"], scope["method"]
-            if not self.handles(method, path):
+            if not self.handles(method, path) and not (
+                system_alias and self.handles_system(method, system_alias)
+            ):
                 raise GatewayError(404, "not_found")
             if scope["query_string"] or (method == "GET" and scope["ear_api.body"]):
                 raise GatewayError(422, "invalid_input")
-            if path == ME:
+            if system_alias is not None:
+                # Recheck the current directory role and private credential deny-set
+                # after Boundary has received and validated the complete request.
+                if (await self.authenticate(bearer)).role != "admin":
+                    raise GatewayError(403, "admin_required")
+                result = response(
+                    await run_in_threadpool(self._system, Request(scope), system_alias)
+                )
+            elif path == ME:
                 # An active identity is not proof of an assigned lane or Storage readiness.
                 result = response({"subject": identity.subject, "role": identity.role})
             elif path == ACCOUNT_RUNTIME:
@@ -125,9 +166,15 @@ class ManagedAccountsHTTP:
         settings = self._runtime_settings if scope["path"] == ACCOUNT_RUNTIME else self.settings
         await Boundary(endpoint, settings)(scope, receive, send)
 
+    def start_initialization(self, bearer: SecretStr) -> str:
+        """Legacy cold path. A slot-capable override may raise 503 without enqueuing."""
+        return self.directory.request_initialization(bearer)
+
     async def _runtime(
         self, request: Request, identity: AccountRecord, bearer: SecretStr
     ) -> JSONResponse:
+        from ear_api.app import body
+
         post = request.method == "POST"
         if post and body(request, authority=False):
             raise GatewayError(422, "invalid_input")
@@ -142,9 +189,7 @@ class ManagedAccountsHTTP:
         else:
             if self._internal(bearer):
                 raise GatewayError(401, "unauthenticated")
-            get_state = (
-                self.directory.request_initialization if post else self.directory.initialization
-            )
+            get_state = self.start_initialization if post else self.directory.initialization
             state = await run_in_threadpool(get_state, bearer)
         return response({"state": state}, 202 if post and state == "pending" else 200)
 
@@ -161,6 +206,8 @@ class ManagedAccountsHTTP:
         )
 
     async def _mutate(self, request: Request, bearer: SecretStr) -> JSONResponse:
+        from ear_api.app import body
+
         # `role` is an administrative target field, not requester authority.
         # Each closed envelope is validated independently of Boundary's JSON limits.
         data = body(request, authority=False)

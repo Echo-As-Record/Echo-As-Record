@@ -25,8 +25,11 @@ from ear_adapter.native_worker_cli import (
 from ear_adapter.native_worker_cli import (
     Settings as NativeSettings,
 )
+from ear_adapter.task_placement import PlacementUnavailable, bind_placement
+from ear_api.account_module_controls import AccountModuleControls
 from ear_api.interaction_paths import require_disjoint_settings, require_private_settings_root
 from ear_api.models import load_json_object
+from ear_api.module_manifests import discover_installed_modules
 from ear_api.private_settings import PrivateSettingsFile
 from ear_api.runtime_projection import RuntimeLane
 from fair_slot import Binding, FairSlot, Readiness, ReadinessUnknown, SlotBusy, SlotHeld, Snapshot
@@ -311,11 +314,29 @@ def dispatch(
         except Exception:
             return False
 
+    def run(name: str, snap: Snapshot) -> str:
+        lane = lanes()[name]
+        controls = AccountModuleControls(
+            lane.projection._policy_root, name, discover_installed_modules()
+        )
+        task = controls.bind_for_task("recording_upload")()
+        if task is None:
+            return "disabled"
+        try:
+            frame = bind_placement(
+                snap.config,
+                task.global_settings.values,
+                (task.global_settings.revision, task.account_settings.revision),
+            )
+        except PlacementUnavailable:
+            return "invalid_config"
+        return _worker(executable, frame, lambda: grant(name))
+
     def bind(name: str) -> Binding:
         return Binding(
             name,
             lambda: probe(name),
-            lambda snap: _worker(executable, snap.config, lambda: grant(name)),
+            lambda snap: run(name, snap),
         )
 
     @contextmanager

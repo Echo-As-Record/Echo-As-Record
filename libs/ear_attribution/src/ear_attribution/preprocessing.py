@@ -8,7 +8,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from ear_contracts import DataChanged, RawRecord, Record
+from ear_contracts import DataChanged, Record
+from ear_contracts.sequential import SequentialRecord
 from ear_location_attribution.gps_input import LOCATION_KIND, LOCATION_LANE
 from ear_recording_attribution.voiceprint_input import RECORDING_KIND, RECORDING_LANE
 from ear_storage_client import Reader, WriteOp
@@ -16,7 +17,7 @@ from ear_storage_client import Reader, WriteOp
 Lane = Literal["recording", "location"]
 
 
-RawPlanner = Callable[[Reader, RawRecord, DataChanged], Sequence[WriteOp] | None]
+RawPlanner = Callable[[Reader, SequentialRecord, DataChanged], Sequence[WriteOp] | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,7 +41,7 @@ class PreprocessingInput:
     def plan(self, planner: RawPlanner, reader: Reader, record: Record, event: DataChanged):
         if (
             not self.accepts(event)
-            or not isinstance(record, RawRecord)
+            or not isinstance(record, SequentialRecord)
             or record.data_type != self.kind
             or record.id != event.data_id
         ):

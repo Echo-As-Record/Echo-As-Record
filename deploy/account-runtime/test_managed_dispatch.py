@@ -270,6 +270,7 @@ def test_disable_or_remove_during_real_native_preflight_never_claims(host, monke
     audio.seek(0)
     accepted = intake.accept(
         audio,
+        collection_channel_id="fixture:recording",
         source="synthetic",
         source_id=None,
         started_at="2026-01-01T00:00:00Z",

@@ -29,7 +29,7 @@ from ear_storage_client import (
     TimeRange,
     Update,
 )
-from ear_storage_client.testing import make_raw, ts
+from ear_storage_client.testing import make_sequential, ts
 
 pytestmark = pytest.mark.postgres
 SYS = Context.system()
@@ -81,7 +81,7 @@ def test_explicit_migration_registry_atomic_reentry(pg_dsn: str) -> None:
 def test_restart_persistence_replay_and_histories(pg_dsn: str) -> None:
     store = setup(pg_dsn)
     client = store.client("extraction")
-    raw = make_raw("voiceprint", {"n": 1.0}, start="2026-10-30T00:00:00Z")
+    raw = make_sequential("voiceprint", {"n": 1.0}, start="2026-10-30T00:00:00Z")
     store.client("adapter").write([AppendRaw(raw)], SYS).check()
     up, down, sysid, event, request = (new_id() for _ in range(5))
     ops = [
@@ -258,7 +258,7 @@ def test_dedup_unique_members_global_ids_and_publish(pg_dsn: str) -> None:
     store = setup(pg_dsn)
     a = store.client("attribution")
     c = store.client("extraction")
-    raw = make_raw("voiceprint", {}, start="2026-10-30T00:00:00Z")
+    raw = make_sequential("voiceprint", {}, start="2026-10-30T00:00:00Z")
     adapter = store.client("adapter")
     adapter.write([AppendRaw(raw)], SYS).check()
     other = raw.model_copy(update={"id": new_id()})
@@ -341,7 +341,7 @@ def test_two_connections_version_cycle_and_raw_races(pg_dsn: str) -> None:
         results = list(pool.map(edge, [(a, b), (b, a)]))
     assert sum(r.ok for r in results) == 1
     assert next(r.conflict.reason for r in results if r.conflict) == "dependency_cycle"
-    raw = make_raw("voiceprint", {}, start="2026-10-30T00:00:00Z")
+    raw = make_sequential("voiceprint", {}, start="2026-10-30T00:00:00Z")
     barrier = threading.Barrier(2)
 
     def append(_: int):

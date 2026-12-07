@@ -57,6 +57,8 @@ def prepare_feedback(conn, principal: Principal, ops) -> None:
         if not isinstance(op, AppendRaw) or op.record.data_type != FEEDBACK:
             continue
         require_admin(principal)
+        if not isinstance(op.record, NewRawRecord):
+            raise InvalidRequest("management feedback requires a direct raw record")
         body = ManagementInput.model_validate(op.record.payload)
         text = canonical_json(body.payload())
         # Check both raw-ID and dedup aliases BEFORE accepting any raw receipt.

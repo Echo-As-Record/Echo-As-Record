@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import re
+from dataclasses import replace
 from datetime import UTC
 from typing import Any, BinaryIO, Literal
 
@@ -89,7 +90,9 @@ class LegacyMaterialHandoff:
         self.inbox = inbox
         self.source_id = source_id
         self.storage = storage
-        self.config = config
+        if config.collection_channel_id not in (None, source_id):
+            raise MaterialRejected("legacy material collection channel binding mismatch")
+        self.config = replace(config, collection_channel_id=source_id)
         require_read_access(storage)
 
     def _target(self, capture_id: str) -> str:

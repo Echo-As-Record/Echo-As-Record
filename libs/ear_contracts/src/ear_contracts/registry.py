@@ -65,8 +65,16 @@ class DataTypeSpec:
     supports_reevaluation: bool = False
     reevaluation_result: bool = False
     llm_call_metadata: bool = False
+    is_sequential_record: bool = False
 
     def __post_init__(self) -> None:
+        if not isinstance(self.is_sequential_record, bool):
+            raise ValueError("is_sequential_record must be bool")
+        if self.is_sequential_record and (
+            self.kind != "raw_record"
+            or self.name in {SOURCE_EVIDENCE, "feedback", "plugin_management_feedback"}
+        ):
+            raise ValueError("is_sequential_record requires a preprocessor-owned raw type")
         if self.name == SOURCE_EVIDENCE and (self.kind, self.writer) != ("raw_record", "storage"):
             raise ValueError("source_evidence is reserved for Storage intake")
         if not isinstance(self.llm_call_metadata, bool):
@@ -117,6 +125,7 @@ class DataTypeSpec:
             supports_reevaluation=_json_bool(data, "supports_reevaluation"),
             reevaluation_result=_json_bool(data, "reevaluation_result"),
             llm_call_metadata=_json_bool(data, "llm_call_metadata"),
+            is_sequential_record=_json_bool(data, "is_sequential_record"),
         )
 
     def to_json(self) -> dict[str, Any]:
@@ -138,6 +147,8 @@ class DataTypeSpec:
             data["reevaluation_result"] = True
         if self.llm_call_metadata:
             data["llm_call_metadata"] = True
+        if self.is_sequential_record:
+            data["is_sequential_record"] = True
         return data
 
 
@@ -243,8 +254,10 @@ class Registry:
         }
 
 
-def _raw(name: str, writer: str, description: str) -> DataTypeSpec:
-    return DataTypeSpec(name, "raw_record", writer, description=description)
+def _raw(name: str, writer: str, description: str, *, sequential: bool = False) -> DataTypeSpec:
+    return DataTypeSpec(
+        name, "raw_record", writer, description=description, is_sequential_record=sequential
+    )
 
 
 def _semantic(name: str, writer: str, description: str, **kwargs: Any) -> DataTypeSpec:
@@ -257,14 +270,14 @@ _BUILTIN = Registry(
             spec.name: spec
             for spec in (
                 DataTypeSpec("llm_call", "system_record", "llm_gateway", llm_call_metadata=True),
-                _raw("audio_ref", "adapter", "录音引用"),
-                _raw("transcript_segment", "adapter", "转写段"),
-                _raw("local_speaker", "adapter", "局部说话人"),
-                _raw("voiceprint", "adapter", "声纹"),
-                _raw("ambient_sound", "adapter", "环境声"),
-                _raw("gps_point", "adapter", "GPS 点"),
-                _raw("gps_geocode", "adapter", "GPS 逆地理编码"),
-                _raw("phone_info", "adapter", "手机信息"),
+                _raw("audio_ref", "adapter", "录音引用", sequential=True),
+                _raw("transcript_segment", "adapter", "转写段", sequential=True),
+                _raw("local_speaker", "adapter", "局部说话人", sequential=True),
+                _raw("voiceprint", "adapter", "声纹", sequential=True),
+                _raw("ambient_sound", "adapter", "环境声", sequential=True),
+                _raw("gps_point", "adapter", "GPS 点", sequential=True),
+                _raw("gps_geocode", "adapter", "GPS 逆地理编码", sequential=True),
+                _raw("phone_info", "adapter", "手机信息", sequential=True),
                 _raw("feedback", "api", "用户反馈"),
                 _raw("plugin_management_feedback", "api", "插件管理反馈"),
                 DataTypeSpec(

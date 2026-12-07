@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from ear_contracts import (
     Event,
-    RawRecord,
     Record,
     ReevaluationRequested,
     SemanticRecord,
     new_id,
 )
+from ear_contracts.sequential import SequentialRecord
 from ear_location_attribution.gps_input import LOCATION_KIND
 from ear_location_attribution.gps_matching import unmatched_place
 from ear_recording_attribution.voice_matching import plan_unnamed_person
@@ -42,7 +42,7 @@ class BusinessPlanner:
     def _match(
         self,
         reader: Reader,
-        subject: RawRecord,
+        subject: SequentialRecord,
         fence: Fence,
         generation: str,
     ) -> tuple[str, list[WriteOp], list[DependencyInput]]:
@@ -66,7 +66,7 @@ class BusinessPlanner:
         return target, ops, deps
 
     def new_record(self, reader: Reader, record: Record, event: Event) -> list[WriteOp]:
-        if not isinstance(record, RawRecord) or record.data_type not in PAIRS:
+        if not isinstance(record, SequentialRecord) or record.data_type not in PAIRS:
             raise DomainError("invalid_subject")
         if current_attribution(reader, record.id) is not None:
             return []

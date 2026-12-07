@@ -320,6 +320,7 @@ def provision(lane: str, dsn: str, fd: int) -> None:
 def runtime(lane: str, dsn: str, mode: str) -> None:
     # Parent sets explicit, distinct broker config per lane on private networks.
     relay = RelayConfig(
+        **RelayConfig.capacity_from_env(os.environ),
         servers=tuple(os.environ["EAR_NATS_SERVERS"].split(",")),
         token=os.environ["EAR_NATS_TOKEN"],
         stream=os.environ["EAR_NATS_STREAM"],

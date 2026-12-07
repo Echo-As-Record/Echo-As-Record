@@ -23,7 +23,8 @@ from ear_collect_legacy.source import (
     SourceUnavailable,
     matched_captures,
 )
-from ear_contracts import SYSTEM, NewRawRecord
+from ear_contracts import SYSTEM
+from ear_contracts.sequential import NewSequentialRecord
 from ear_preprocessing_support.publish import (
     AlreadyIngested,
     Failed,
@@ -68,8 +69,8 @@ def require_read_access(storage: StorageClient) -> None:
 
 def new_context_records(
     evidence: CaptureEvidence, capture: Capture, *, storage: StorageClient, config: AdapterConfig
-) -> list[NewRawRecord]:
-    records: list[NewRawRecord] = []
+) -> list[NewSequentialRecord]:
+    records: list[NewSequentialRecord] = []
     for batch in batched(context_records(evidence, capture, config), 100):
         existing = storage.get_many([r.id for r in batch])
         records.extend(r for r in batch if r.id not in existing)

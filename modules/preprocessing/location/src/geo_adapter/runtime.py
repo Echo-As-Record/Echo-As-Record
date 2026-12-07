@@ -10,15 +10,17 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ear_contracts import NewRawRecord, RawRecord, new_id
+from ear_contracts import new_id
 from ear_contracts.native_audio import deterministic_id
+from ear_contracts.sequential import NewSequentialRecord, SequentialRecord
 from ear_storage_client import AppendRaw, Context, InvalidRequest, Query, StorageClient
 from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.remote_errors import CommitUnknown
 
 from geo_adapter.providers import Provider, TransientError, empty, select
 
-VERSION = "geo/0.1.0"
+PREPROCESSOR_ID = "geo"
+VERSION = "0.1.0"
 READ_TYPES = ("gps_point", "gps_geocode")
 PENDING = Query("gps_point", unreferenced_by=("gps_geocode", "gps_point_id"), limit=100)
 
@@ -66,7 +68,7 @@ class Runner:
         self.wall_clock, self.max_wait = wall_clock, max_wait
         self.next_request = 0.0
 
-    def resolve(self, point: RawRecord) -> dict | None:
+    def resolve(self, point: SequentialRecord) -> dict | None:
         lat, lon = point.payload.get("latitude"), point.payload.get("longitude")
         if (
             isinstance(lat, bool)
@@ -118,23 +120,36 @@ class Runner:
             for point in points:
                 if should_stop():
                     return counts
-                if not isinstance(point, RawRecord):
-                    raise InvalidRequest("expected raw GPS point")
+                if not isinstance(point, SequentialRecord) or point.data_type != "gps_point":
+                    raise InvalidRequest("expected sequential GPS point")
                 payload = self.resolve(point)
                 if payload is None:
                     counts["deferred"] = self.storage.count(PENDING)
                     return counts
                 payload = payload | {"gps_point_id": point.id}
                 key = f"{point.id}:geocode:{payload['provider']}"
-                record = NewRawRecord(
-                    id=deterministic_id(point.event_start, "gps_geocode", VERSION, key),
+                if payload["status"] == "failed":
+                    display = "定位地址解析失败。"
+                elif payload["status"] == "no_result":
+                    display = "定位地址解析：未找到匹配结果。"
+                else:
+                    detail = payload.get("formatted_address") or payload.get("building_name")
+                    display = (
+                        f"定位地址解析：{detail}" if detail else "定位地址解析：已返回地理信息。"
+                    )
+                record = NewSequentialRecord(
+                    id=deterministic_id(
+                        point.event_start, "gps_geocode", f"{PREPROCESSOR_ID}/{VERSION}", key
+                    ),
                     data_type="gps_geocode",
                     event_start=point.event_start,
                     event_end=point.event_end,
-                    source=point.source,
-                    adapter_version=VERSION,
+                    collection_channel_id=point.collection_channel_id,
+                    preprocessor_id=PREPROCESSOR_ID,
+                    preprocessor_version=VERSION,
                     dedup_key=key,
                     payload=payload,
+                    display_text=display,
                 )
                 ops, context, request_id = [AppendRaw(record)], Context.system(), new_id()
                 for attempt in range(3):

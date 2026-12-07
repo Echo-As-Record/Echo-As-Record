@@ -92,10 +92,20 @@ def admin_dsn(inventory: HostInventory) -> str:
 
 
 def _database(
-    inventory: HostInventory, lane: Lane, check: Callable[[], None], *, resume: bool = False
+    inventory: HostInventory,
+    lane: Lane,
+    check: Callable[[], None],
+    *,
+    resume: bool = False,
+    create_only: bool = False,
 ) -> str:
     dsn = admin_dsn(inventory)
     plan = lane.plan
+    standby = not create_only and plan.standby_database is True
+    if standby:
+        from standby_db import verify_seed
+
+        verify_seed(lane)
     role, db = plan.name + "_owner", plan.name
     owner, database = sql.Identifier(role), sql.Identifier(db)
     dsn_file = lane.root / "database.json"
@@ -132,6 +142,12 @@ def _database(
             "FROM pg_roles WHERE rolname=%s",
             (role,),
         ).fetchone()
+        if create_only and (
+            row is not None
+            or receipt is not None
+            or admin.execute("SELECT 1 FROM pg_database WHERE datname=%s", (db,)).fetchone()
+        ):
+            raise UnknownOutcome("standby database name is in use")
         if row is None:
             if receipt is not None:
                 raise UnknownOutcome("database role disappeared")
@@ -164,6 +180,8 @@ def _database(
             ).fetchone()
 
         row = probe()
+        if create_only and row is not None:
+            raise UnknownOutcome("standby database already exists")
         if row is None:
             if receipt is not None:
                 raise UnknownOutcome("database disappeared")
@@ -183,6 +201,14 @@ def _database(
                 admin.execute(sql.SQL("ALTER DATABASE {} ALLOW_CONNECTIONS true").format(database))
         if probe() != (role, True, True):
             raise UnknownOutcome("database boundary mismatch")
+        if standby and admin.execute(
+            "SELECT EXISTS(SELECT 1 FROM pg_database d, "
+            "LATERAL aclexplode(coalesce(d.datacl,acldefault('d',d.datdba))) a "
+            "WHERE d.datname=%s AND a.grantee<>d.datdba) "
+            "OR EXISTS(SELECT 1 FROM pg_auth_members WHERE roleid=%s::regrole)",
+            (db, role),
+        ).fetchone() != (False,):
+            raise UnknownOutcome("standby database privileges changed")
     lane_dsn = make_conninfo(dsn, dbname=db, user=role, password=plan.pg_password)
     with connection(lane_dsn) as conn:
         if conn.execute("SELECT current_database(), current_user, session_user").fetchone() != (
@@ -312,6 +338,46 @@ def _notes_rule(dsn: str, lane: Lane, token: str, check: Callable[[], None]) -> 
     ):
         raise UnknownOutcome("managed notes rule mismatch")
     return rule_id
+
+
+def _standby_resources(
+    inventory: HostInventory, lane: Lane, check: Callable[[], None]
+) -> tuple[str, dict, str]:
+    """Verify the consumed reserve live; never repair or reissue missing grants."""
+    dsn = _database(inventory, lane, check, resume=True)
+    entries = _identities(dsn, lane, check, resume=True)
+    receipt = read_document(lane.root / "managed-notes-rule.json")
+    if receipt is None or set(receipt) != {"rule_id"} or not is_id(receipt["rule_id"]):
+        raise UnknownOutcome("standby rule receipt differs")
+    check()
+    rule_id = receipt["rule_id"]
+    rule = StorageService(dsn).client(entries["extraction"]["token"]).get(rule_id)
+    if (
+        not isinstance(rule, SemanticRecord)
+        or rule.data_type != "rule"
+        or rule.writer != "extraction"
+        or rule.superseded
+        or rule.payload != _DEFAULT_NOTES_RULE.model_dump(mode="json")
+    ):
+        raise UnknownOutcome("standby rule differs")
+    with connection(dsn) as conn:
+        if (
+            conn.execute("SELECT id,module FROM storage.identity LIMIT 2").fetchall()
+            != [(rule_id, "extraction")]
+            or {row[0] for row in conn.execute("SELECT id FROM storage.principals LIMIT 5")}
+            != {entry["id"] for entry in entries.values()}
+            or set(
+                conn.execute("SELECT name,principal_id FROM storage.consumer_identities LIMIT 16")
+            )
+            != {
+                (name, entries[role]["id"])
+                for role, policy in _POLICIES.items()
+                for name in policy.consumers
+            }
+        ):
+            raise UnknownOutcome("standby database is not exclusive or blank")
+    check()
+    return dsn, entries, rule_id
 
 
 def _command(
@@ -1093,9 +1159,12 @@ class LocalLaneBackend:
         on_octopus = target.mode == "octopus-rootless"
         if on_octopus:
             _broker(self.inventory, lane, check, target=target)
-        dsn = _database(self.inventory, lane, check)
-        entries = _identities(dsn, lane, check)
-        rule_id = _notes_rule(dsn, lane, entries["extraction"]["token"], check)
+        if lane.plan.standby_database:
+            dsn, entries, rule_id = _standby_resources(self.inventory, lane, check)
+        else:
+            dsn = _database(self.inventory, lane, check)
+            entries = _identities(dsn, lane, check)
+            rule_id = _notes_rule(dsn, lane, entries["extraction"]["token"], check)
         if not on_octopus:
             _broker(self.inventory, lane, check, target=target)
         write_document(

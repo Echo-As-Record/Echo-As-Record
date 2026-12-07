@@ -5,8 +5,12 @@ description = "Phone upload receiver for Ear native intake or the legacy inbox"
 requires-python = ">=3.12"
 dependencies = ["ear-preprocess-recording", "ear-contracts", "ear-materials", "cryptography>=45", "segno>=1.6", "fastapi>=0.115", "httpx>=0.28", "python-multipart>=0.0.20", "uvicorn>=0.34"]
 
+[project.optional-dependencies]
+earlink = ["earlink-pc @ git+https://github.com/Echo-As-Record/EarLink.git@2ebfac12b6b193386735c97dd2373595a72259fb#subdirectory=examples/pc", "iroh==1.2.0"]
+
 [project.scripts]
 ear-ingest = "ear_ingest.__main__:main"
+ear-ingest-earlink = "ear_ingest.earlink:main"
 
 [tool.uv.sources]
 ear-preprocess-recording = { workspace = true }

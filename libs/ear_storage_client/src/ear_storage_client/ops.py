@@ -14,6 +14,7 @@ from typing import Annotated, Any
 
 from ear_contracts import Cause, NewRawRecord, ReevaluationResult, VersionRef, is_id
 from ear_contracts.events import AdditionalCauses
+from ear_contracts.sequential import NewSequentialRecord
 from pydantic import BaseModel, Field
 
 from ear_storage_client.context import checked_traces
@@ -34,10 +35,9 @@ def _check_id(value: str, name: str = "id") -> None:
 
 @dataclass(frozen=True, slots=True)
 class AppendRaw:
-    """追加一条原始数据。按 (data_type, adapter_version, dedup_key) 去重：已存在时跳过，
-    结果为 deduplicated，返回已有数据的 id，不发事件。"""
+    """按登记类型追加直接记录或时序记录。重试返回原 ID，不再发事件。"""
 
-    record: NewRawRecord
+    record: NewRawRecord | NewSequentialRecord
 
 
 @dataclass(frozen=True, slots=True)

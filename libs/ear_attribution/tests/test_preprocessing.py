@@ -14,7 +14,8 @@ from ear_adapter.native_pipeline import ASRResult
 from ear_adapter.recording_intake import RecordingIntake
 from ear_adapter.recording_worker import NativeRecordingPreparation, NativeRecordingPublication
 from ear_adapter.result_view import recording_result
-from ear_contracts import DataChanged, RawRecord
+from ear_contracts import DataChanged
+from ear_contracts.sequential import SequentialRecord
 from ear_contracts.source_material import Material
 from ear_materials import Inbox, Policy, Route
 from ear_storage_client import Query
@@ -138,6 +139,7 @@ def test_new_upload_and_same_time_gps_are_independent(tmp_path, via_materials):
     else:
         job_id = spool.accept(
             io.BytesIO(buf.getvalue()),
+            collection_channel_id="synthetic-recording",
             source="fixture",
             source_id="audio-1",
             started_at=START,
@@ -157,7 +159,7 @@ def test_new_upload_and_same_time_gps_are_independent(tmp_path, via_materials):
     audio = spool.published_audio_ref_id(job_id)
     assert audio is not None
     (sample,) = client.query(Query("voiceprint")).items
-    assert isinstance(sample, RawRecord)
+    assert isinstance(sample, SequentialRecord)
     before = recording_result(
         client, audio, part="all", limit=32, transcript_cursor=None, ambient_cursor=None
     )

@@ -10,12 +10,13 @@ from ear_adapter import AdapterConfig, Blocked, Ready, Waiting, capture_records,
 from ear_adapter.ear_api import CaptureEvidence, Embedding
 from ear_adapter.ids import deterministic_id
 from ear_adapter.testing import AUDIO_FILE, embedding_json
-from ear_contracts import NewRawRecord, is_id
+from ear_contracts import is_id
+from ear_contracts.sequential import NewSequentialRecord
 
 MakeEvidence = Callable[..., dict[str, Any]]
 
 
-def _convert(data: dict[str, Any], config: AdapterConfig) -> list[NewRawRecord]:
+def _convert(data: dict[str, Any], config: AdapterConfig) -> list[NewSequentialRecord]:
     evidence = CaptureEvidence.model_validate(data)
     embeddings = {
         rid: Embedding.model_validate(embedding_json(rid)) for rid in ("run-1-res-1", "run-1-res-3")
@@ -23,8 +24,8 @@ def _convert(data: dict[str, Any], config: AdapterConfig) -> list[NewRawRecord]:
     return capture_records(evidence, audio_file=AUDIO_FILE, embeddings=embeddings, config=config)
 
 
-def _by_type(records: list[NewRawRecord]) -> dict[str, list[NewRawRecord]]:
-    out: dict[str, list[NewRawRecord]] = {}
+def _by_type(records: list[NewSequentialRecord]) -> dict[str, list[NewSequentialRecord]]:
+    out: dict[str, list[NewSequentialRecord]] = {}
     for r in records:
         out.setdefault(r.data_type, []).append(r)
     return out

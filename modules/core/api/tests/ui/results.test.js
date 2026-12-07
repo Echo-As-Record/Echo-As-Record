@@ -16,6 +16,15 @@ const shell = fs.readFileSync(path.join(__dirname,'../../src/ear_api/static/resu
 const id = '0199f0a0-0009-7aaa-9bbb-000000000001';
 const ref = '0199f0a0-0002-7aaa-9bbb-000000000002';
 
+test('first five seconds detect readiness quickly without shortening slow observation', () => {
+  const delays = Array.from({length:39}, (_, i) => results.runtimePollDelay(i));
+  assert.deepEqual(delays.slice(0, 12), Array(12).fill(500));
+  assert.deepEqual(delays.slice(12), Array(27).fill(2000));
+  assert.equal(delays.reduce((a,b) => a+b, 0), 60000);
+  assert.equal(results.runtimePollDelay(39), null);
+  assert.equal(results.runtimePollDelay(40), null);
+});
+
 test('readers validate dates, IDs, versions and source without carrying unrelated parameters', () => {
   const query = value => new URLSearchParams(value);
   assert.deepEqual(activity.activityQuery(query('date=2026-02-30&activity=bad&version=1&token=hidden')),

@@ -28,12 +28,12 @@ from ear_attribution import CommitJournal as AttributionJournal
 from ear_contracts import (
     Cause,
     LLMCallRecord,
-    RawRecord,
     ReevaluationRequested,
     SemanticRecord,
     TracedCause,
     new_id,
 )
+from ear_contracts.sequential import SequentialRecord
 from ear_dependency import CommitJournal as DependencyJournal
 from ear_dependency import RemoteDependencyService
 from ear_dependency.domain import Step
@@ -52,7 +52,7 @@ from ear_storage.relay import RelayConfig, RelayStore, run_relay
 from ear_storage.service import StorageService
 from ear_storage_client import AppendRaw, Context, PublishReevaluation, Query
 from ear_storage_client.remote import RemoteStorageClient
-from ear_storage_client.testing import make_raw
+from ear_storage_client.testing import make_sequential
 from nats.js.errors import NotFoundError
 
 from .test_api_gateway_integration import Harness, loopback
@@ -393,14 +393,16 @@ def verify_round(rt, root, expected, *, requests=None):
     outcomes = {}
     for request in requests:
         finish = rt.clients["dependency"].get_reevaluation_result(request.event_id)
-        assert finish is not None, [s for s in rt.scheduler.records() if isinstance(s, Step)]
+        assert finish is not None, [
+            s for s in rt.scheduler.records(history=True) if isinstance(s, Step)
+        ]
         outcomes[request.target_id] = finish.outcome
         assert finish.root_feedback_id == root and finish.depth == request.depth
         assert finish.request_event_id == request.event_id
         assert rt.clients["extraction"].is_processed(COMPLETION_CONSUMER, request.event_id)
     steps = [
         s
-        for s in rt.scheduler.records()
+        for s in rt.scheduler.records(history=True)
         if isinstance(s, Step) and s.request_event_id in {r.event_id for r in requests}
     ]
     assert len(steps) == len(expected) and all(s.state == "done" for s in steps)
@@ -440,9 +442,9 @@ def verify_round(rt, root, expected, *, requests=None):
 def append_synthetic_geocode(rt):
     """Complete the fixture's GPS input via authenticated adapter HTTP, offline."""
     [point] = rt.clients["adapter"].query(Query("gps_point")).items
-    assert isinstance(point, RawRecord)
+    assert isinstance(point, SequentialRecord)
     # Offline synthetic map result, written by the actual adapter identity.
-    geocode = make_raw(
+    geocode = make_sequential(
         "gps_geocode",
         {
             "gps_point_id": point.id,
@@ -467,15 +469,14 @@ def append_synthetic_geocode(rt):
         },
         start=point.event_start,
         end=point.event_end,
-        device=point.source.device,
-        channel=point.source.channel,
-        user=point.source.user,
-        adapter_version="offline-fixture/1.0",
+        collection_channel_id=point.collection_channel_id,
+        preprocessor_id="offline-fixture",
+        preprocessor_version="1.0",
         dedup_key=f"{point.id}:geocode:offline",
     )
     rt.clients["adapter"].write([AppendRaw(geocode)], Context.system()).check()
     stored = rt.clients["extraction"].get(geocode.id)
-    assert isinstance(stored, RawRecord) and stored.data_type == "gps_geocode"
+    assert isinstance(stored, SequentialRecord) and stored.data_type == "gps_geocode"
     assert stored.payload == geocode.payload
     assert (stored.event_start, stored.event_end) == (point.event_start, point.event_end)
     assert (
@@ -495,7 +496,10 @@ def test_d1_core_loop_real_http_gateway_and_finish(core_runtime, restart):
             item["payload"]["text"] = "Synthetic meeting task due 2026-11-06 09:00 UTC."
     source = SelectedSource({"cap-1": evidence})
     importer = Runner(
-        source=source, storage=rt.clients["adapter"], locator=FakeLocator(), config=AdapterConfig()
+        source=source,
+        storage=rt.clients["adapter"],
+        locator=FakeLocator(),
+        config=AdapterConfig(collection_channel_id="test-legacy-ear"),
     )
     assert isinstance(importer.run_once(capture_ids=["cap-1"]).outcomes[0], Ingested)
     append_synthetic_geocode(rt)
@@ -515,7 +519,10 @@ def test_d1_core_loop_real_http_gateway_and_finish(core_runtime, restart):
     assert len(attrs) == 3
     count = len(events(rt))
     replay_importer = Runner(
-        source=source, storage=rt.clients["adapter"], locator=FakeLocator(), config=AdapterConfig()
+        source=source,
+        storage=rt.clients["adapter"],
+        locator=FakeLocator(),
+        config=AdapterConfig(collection_channel_id="test-legacy-ear"),
     )
     assert isinstance(replay_importer.run_once(capture_ids=["cap-1"]).outcomes[0], AlreadyIngested)
     assert len(events(rt)) == count
@@ -728,7 +735,9 @@ def test_d1_core_loop_real_http_gateway_and_finish(core_runtime, restart):
     ):
         assert rt.clients[module].deadletters(consumer) == []
     assert all(
-        s.state in {"done", "unaffected"} for s in rt.scheduler.records() if isinstance(s, Step)
+        s.state in {"done", "unaffected"}
+        for s in rt.scheduler.records(history=True)
+        if isinstance(s, Step)
     )
 
     print(

@@ -83,6 +83,7 @@ assert seen == [record.id]
 
 入口为 `client.write(ops, context)`。常用操作包括 `AppendRaw`、`Create`、`Update`、`Supersede`、`RegisterDependencies`、`PutSystemRecord`、`PublishReevaluation`、`MarkProcessed`；完整操作集与签名见[操作定义](../../../../libs/ear_storage_client/src/ear_storage_client/ops.py)。
 
+- `AppendRaw` 写入前按登记项 `is_sequential_record` 检查封装。预处理器提交 `NewSequentialRecord`；直接反馈等仍提交 `NewRawRecord`。时序记录的渠道、处理版本、显示文本及去重范围见[时序记录契约](../../../../docs/modules/sequential-records.md)。
 - `Context.system()`：系统行为；`Context.feedback(id)`：反馈执行；`Context.of(event)`：沿用触发上下文；仅依赖分析构造请求时用 `.deeper()`。
 - `skip_history` 在每个 Create/Update/Supersede 上设置，不放 Context。
 - 新对象 ID 由 `ear_contracts.new_id()` 生成。重试计划不要无意改变本应稳定的 ID 或去重键。
@@ -96,7 +97,7 @@ assert seen == [record.id]
 
 `get`、`get_version`、`history` 读取对象；`get_many` 批量读取，缺失项不在字典中；系统记录用 `get_system_record`。`history` 对原始数据返回空列表，原始数据用 `get_version(id, 1)`。
 
-`Query` 支持 time、where、contains、unreferenced_by、source_user、include_superseded、order、limit、cursor。批量分页使用 offset，每次实时查询可看到不同状态；需要稳定的跨页读取时使用 snapshot。
+`Query` 支持 time、where、contains、unreferenced_by、source_user、collection_channel_id、include_superseded、order、limit、cursor。`source_user` 仅适用于非时序的直接原始记录；对时序记录可用 `collection_channel_id` 按具体渠道过滤，先过滤再分页。批量分页使用 offset，每次实时查询可看到不同状态；需要稳定的跨页读取时使用 snapshot。
 
 | 调用表达式 | 用途 |
 |---|---|

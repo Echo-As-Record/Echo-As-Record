@@ -7,26 +7,36 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
-from ear_contracts import NewRawRecord, Source
 from ear_contracts.native_audio import deterministic_id
 from ear_preprocessing_support.audio_models import AudioChunk, Embedding, FileRef, SpeechSegment
 
 from ear_adapter._audio_config import AdapterConfig
+from ear_adapter.recording_envelope import PreparedObservation, channel_token
 
 
 def utc(value: datetime) -> datetime:
     return value.astimezone(UTC)
 
 
+def identity_key(config: AdapterConfig, key: str) -> str:
+    # Legacy Evidence and standalone native captures use their real source descriptor as input.
+    # Bind the public channel before computing every local ID and forward reference. The spool
+    # has its own verified identity scheme and prepares private rows with an unscoped config.
+    if config.collection_channel_id is None:
+        return key
+    return f"channel-v1:{channel_token(config.collection_channel_id)}:{key}"
+
+
 class _Builder:
-    def __init__(self, device_id: str, config: AdapterConfig) -> None:
+    def __init__(self, config: AdapterConfig) -> None:
         self.config = config
-        self.source = Source(device=device_id, channel=config.channel, user=config.user)
-        self.records: list[NewRawRecord] = []
+        self.records: list[PreparedObservation] = []
         self._keys: set[tuple[str, str]] = set()
 
     def id_for(self, data_type: str, key: str, start: datetime) -> str:
-        return deterministic_id(utc(start), data_type, self.config.adapter_version, key)
+        return deterministic_id(
+            utc(start), data_type, self.config.adapter_version, identity_key(self.config, key)
+        )
 
     def add(
         self,
@@ -41,13 +51,12 @@ class _Builder:
             return record_id
         self._keys.add((data_type, key))
         self.records.append(
-            NewRawRecord(
+            PreparedObservation(
                 id=record_id,
                 data_type=data_type,
                 event_start=utc(start),
                 event_end=utc(end),
-                source=self.source,
-                adapter_version=self.config.adapter_version,
+                profile=self.config.adapter_version,
                 dedup_key=key,
                 payload=dict(payload),
             )
@@ -104,7 +113,6 @@ class _AudioEvent(Protocol):
 def audio_records(
     *,
     config: AdapterConfig,
-    device_id: str,
     ckey: str,
     started_at: datetime,
     ended_at: datetime,
@@ -115,9 +123,9 @@ def audio_records(
     segments: Sequence[SpeechSegment],
     resolutions: Sequence[SpeakerResult],
     events: Sequence[_AudioEvent],
-) -> list[NewRawRecord]:
+) -> list[PreparedObservation]:
     """Pure conversion of prepared audio results; caller owns readiness/validation."""
-    b = _Builder(device_id, config)
+    b = _Builder(config)
     segments = sorted(segments, key=lambda s: (s.started_at, s.speech_segment_id))
     resolutions = sorted(resolutions, key=lambda r: r.resolution_id)
     events = sorted(events, key=lambda e: (e.started_at, e.audio_event_id))

@@ -6,12 +6,13 @@ import hashlib
 import json
 import re
 from bisect import bisect_left
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from itertools import accumulate, pairwise
 from typing import Literal, Self
 
-from ear_contracts import RawRecord, SemanticRecord, format_utc
+from ear_contracts import SemanticRecord, format_utc
 from ear_contracts.base import Id
 from ear_storage_client import AssertTypeRevision, Query, Reader, TimeRange, iter_query
 from pydantic import ConfigDict, Field, model_validator
@@ -22,6 +23,7 @@ from ear_extraction.persistence import range_of, records
 from ear_extraction.reextract_preflight import ExactInterval, TargetType, has_covered_endpoints
 from ear_extraction.segmentation import validate_anonymous_activity
 from ear_extraction.sessions import SessionResult, _Row, _window_rows, validate_session_windows
+from ear_extraction.source_evidence import EvidenceRecord
 
 MAX_COURSE_REEXTRACT_PREDECESSORS = 64
 MAX_SCHEMA_DISCARD_ATTESTATIONS = 4
@@ -93,7 +95,9 @@ class ReviewedTimelineDraft(Model):
         }:
             raise Blocked("course_reextract_timeline_old_pins_changed")
 
-    def compile(self, windows: tuple[Interval, ...], raw: list[RawRecord]) -> SessionResult:
+    def compile(
+        self, windows: tuple[Interval, ...], raw: Sequence[EvidenceRecord]
+    ) -> SessionResult:
         parts = reviewed_timeline_rows(windows, raw)
         if reviewed_input_sha256(windows, parts) != self.input_sha256:
             raise Blocked("course_reextract_timeline_input_changed")
@@ -152,7 +156,7 @@ def validate_timeline_windows(windows: tuple[Interval, ...]) -> None:
 
 def reviewed_timeline_rows(
     windows: tuple[Interval, ...],
-    raw: list[RawRecord],
+    raw: Sequence[EvidenceRecord],
     *,
     gapped: bool = False,
     allow_empty_windows: bool = False,
@@ -190,14 +194,16 @@ def course_draft_sha256(activities: list[Activity]) -> str:
 
 
 def compile_course_draft(
-    spans: tuple[CourseDraftSpan, ...], windows: tuple[Interval, ...], raw: list[RawRecord]
+    spans: tuple[CourseDraftSpan, ...], windows: tuple[Interval, ...], raw: Sequence[EvidenceRecord]
 ) -> SessionResult:
     """Rebuild the reviewed evidence locally; no model, sampling, or fallback."""
     validate_session_windows(windows)
     return _compile_course_draft(spans, windows, _course_draft_rows(windows, raw))
 
 
-def _course_draft_rows(windows: tuple[Interval, ...], raw: list[RawRecord]) -> list[list[_Row]]:
+def _course_draft_rows(
+    windows: tuple[Interval, ...], raw: Sequence[EvidenceRecord]
+) -> list[list[_Row]]:
     by_window, blanks = _window_rows(windows, raw)
     if any(not part for part in by_window):
         raise Blocked("session_windows_without_transcript")
@@ -361,7 +367,7 @@ class CourseReplacement:
             if not evidence.issuperset(target.payload["evidence_ids"]):
                 raise Blocked("automatic_timeline_old_family_uncertain")
 
-    def check_evidence(self, raw: list[RawRecord]) -> None:
+    def check_evidence(self, raw: Sequence[EvidenceRecord]) -> None:
         by_id = {r.id: r for r in raw}
         for target in self.activities + self.artifacts:
             interval = range_of(target)

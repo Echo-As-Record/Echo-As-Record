@@ -224,7 +224,7 @@ class Context:
                     try:
                         db.execute("PRAGMA query_only=ON")
                         db.execute("BEGIN")
-                        _require(db.execute("PRAGMA user_version").fetchone() == (1,))
+                        _require(db.execute("PRAGMA user_version").fetchone() == (2,))
                         _require(db.execute("PRAGMA journal_mode").fetchone() == ("delete",))
                         _require(
                             db.execute(
@@ -244,8 +244,11 @@ class Context:
                                 for state, error in rows
                             )
                         )
-                        # Existing version-1 schema only; no initialization by stock.
-                        db.execute("SELECT source,source_id,job_id FROM source_bindings LIMIT 0")
+                        # Existing version-2 schema only; no initialization by stock.
+                        db.execute(
+                            "SELECT collection_channel_id,source,source_id,job_id "
+                            "FROM source_bindings LIMIT 0"
+                        )
                         self.check(binding)
                         yield "queued" if any(state == "queued" for state, _ in rows) else "idle"
                         self.check(binding)
@@ -389,6 +392,19 @@ class Context:
                 # Reuse _worker: literal grant write AND flush happen here.
                 yield allowed and not stopping()
 
+        task = AccountModuleControls(self.policy, binding.subject, self.catalog).bind_for_task(
+            "recording_upload"
+        )()
+        if task is None:
+            return "disabled"
+        try:
+            frame = mapped_recording.bind_placement(
+                frame,
+                task.global_settings.values,
+                (task.global_settings.revision, task.account_settings.revision),
+            )
+        except mapped_recording.PlacementUnavailable:
+            return "invalid_config"
         status = mapped_recording._worker(executable, frame, grant)
         # A claimed result can hide a lost offline execution. The outer runtime
         # already holds unknown/commit_unknown; never release it as mere claimed.

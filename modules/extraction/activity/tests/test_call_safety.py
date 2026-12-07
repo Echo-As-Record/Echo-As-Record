@@ -15,7 +15,7 @@ from ear_extraction.persistence import records
 from ear_llm_gateway import GatewayClient
 from ear_storage_client import AppendRaw, Context, PutSystemRecord
 from ear_storage_client.remote_errors import CommitUnknown
-from ear_storage_client.testing import make_raw, ts
+from ear_storage_client.testing import make_sequential, ts
 
 RANGE = Interval(start=ts("2026-11-05T09:00:00Z"), end=ts("2026-11-05T10:00:00Z"))
 
@@ -282,7 +282,7 @@ def test_legacy_never_attempted_job_gets_tracking_before_wait():
         [PutSystemRecord("extraction_run", id, payload, expected_revision=run.revision)],
         service._context(run),
     ).check()
-    raw = make_raw("gps_point", {"latitude": 0}, start="2026-11-05T09:30:00Z")
+    raw = make_sequential("gps_point", {"latitude": 0}, start="2026-11-05T09:30:00Z")
     store.client("adapter").write([AppendRaw(raw)], Context.system()).check()
     service.drain()
     assert get_run(service, id).payload["status"] == "waiting_attribution"

@@ -11,17 +11,17 @@ import stat
 import sys
 from contextlib import closing
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-from ear_adapter.recording_intake import RecordingIntake
 from ear_api import dynamic_accounts as dynamic
 from ear_api.account_directory import AccountDirectory
-from ear_api.cli import _load_config
+from ear_api.directory_primitives import decode_json_object
 from ear_api.interaction_paths import _directory, require_private_settings_root
-from ear_api.models import decode_json_object
-from ear_api.multiuser import MultiuserSettings
 from ear_api.private_settings import PrivateSettingsFile
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
+
+if TYPE_CHECKING:
+    from ear_api.multiuser import MultiuserSettings
 
 _REQUEST_LIMIT = 1024
 _UNAVAILABLE = "mapped_layout_unavailable"
@@ -40,6 +40,10 @@ class LaneRequest(BaseModel):
     version: int = Field(ge=1, le=1)
     subject: str = Field(pattern=r"\A[a-z0-9][a-z0-9_-]{0,31}\z")
     claim: str = Field(pattern=r"\A[0-9a-f]{24}\z")
+
+
+class BlankRequest(LaneRequest):
+    blank: Literal[True]
 
 
 class PublishRequest(LaneRequest):
@@ -100,7 +104,7 @@ def _cutover(spool: Path) -> tuple[tuple[int, int], int]:
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
-        if db.execute("PRAGMA user_version").fetchone() != (1,) or db.execute(
+        if db.execute("PRAGMA user_version").fetchone() != (2,) or db.execute(
             "PRAGMA journal_mode"
         ).fetchone() != ("delete",):
             raise _fail()
@@ -111,10 +115,12 @@ def _cutover(spool: Path) -> tuple[tuple[int, int], int]:
         if len(tables) != 3:
             raise _fail()
         db.execute(
-            "SELECT seq,id,digest,size,kind,media,started_at,ended_at,state,attempts,"
-            "ready_at,error,result FROM jobs LIMIT 0"
+            "SELECT seq,id,collection_channel_id,digest,size,kind,media,started_at,ended_at,"
+            "state,attempts,ready_at,error,result FROM jobs LIMIT 0"
         )
-        db.execute("SELECT source,source_id,job_id FROM source_bindings LIMIT 0")
+        db.execute(
+            "SELECT collection_channel_id,source,source_id,job_id FROM source_bindings LIMIT 0"
+        )
         rows = db.execute("SELECT singleton, skip_through FROM audio_cutover LIMIT 2").fetchall()
         if len(rows) != 1 or rows[0][0] != 1 or type(rows[0][1]) is not int or rows[0][1] < 0:
             raise _fail()
@@ -149,6 +155,51 @@ def _verify(root: Path, request: LaneRequest) -> None:
         os.fsync(fd)
 
 
+def verify_blank_files(root: Path, *, mapped: bool) -> None:
+    """No historical upload, profile, writer call or published artifact may be offered."""
+    _private_dir(root)
+    spool = root / "spool"
+    journal = root / ("gateway-journal" if mapped else "gateway")
+    for folder in (
+        spool,
+        spool / "blobs",
+        root / "model-profile",
+        journal,
+        root / "extraction-state",
+    ):
+        _private_dir(folder)
+    if (
+        any((spool / "blobs").iterdir())
+        or any((root / "model-profile").iterdir())
+        or any((root / "extraction-state").iterdir())
+    ):
+        raise _fail()
+    for file, tables in (
+        (spool / _DB, ("jobs", "source_bindings")),
+        (journal / "journal.sqlite3", ("calls",)),
+    ):
+        before = _private_file(file)
+        for suffix in ("-wal", "-shm", "-journal"):
+            _private_file(file.with_name(file.name + suffix), optional=True)
+        with closing(sqlite3.connect(file.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            if file == spool / _DB:
+                # Empty tables alone do not make an old spool usable by a new owner.
+                if db.execute("PRAGMA user_version").fetchone() != (2,):
+                    raise _fail()
+                for table in tables:
+                    if "collection_channel_id" not in {
+                        row[1] for row in db.execute(f"PRAGMA table_info({table})")
+                    }:
+                        raise _fail()
+            if any(db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() for table in tables):
+                raise _fail()
+        if before != _private_file(file):
+            raise _fail()
+
+
 def _prepare(
     store: AccountDirectory,
     target: PrivateSettingsFile,
@@ -156,11 +207,12 @@ def _prepare(
     resources_fd: int,
     request: LaneRequest,
 ) -> None:
+    from ear_adapter.recording_intake import RecordingIntake
+
     # Same lifecycle flock as the API; only local I/O. No creation for a stale
     # or withdrawn request, and no adoption of an existing subject path.
     with store._file.locked(write=False) as fd:
-        entry = store._find(store._read(fd), request.subject)
-        if (entry.state, entry.initialization) != ("active", "pending"):
+        if store._physical_status(store._read(fd), request.subject) != ("active", "pending"):
             raise _fail()
         with target.locked(write=False) as fd:
             if target.read(fd) is not None:
@@ -285,8 +337,8 @@ def _publish(
     # Readers may see an atomic descriptor first, but only active+ready admits.
     with store._file.locked(write=True) as lifecycle_fd:
         state = store._read(lifecycle_fd)
-        entry = store._find(state, request.subject)
-        if entry.state != "active" or entry.initialization not in ("pending", "ready"):
+        lifecycle, initialization = store._physical_status(state, request.subject)
+        if lifecycle != "active" or initialization not in ("pending", "ready"):
             raise _fail()
         if any(
             digest.hex() in account.issued
@@ -296,7 +348,7 @@ def _publish(
             raise _fail()
         with target.locked(write=True) as registry_fd:
             previous = target.read(registry_fd)
-            if previous != data and (previous is not None or entry.initialization == "ready"):
+            if previous != data and (previous is not None or initialization == "ready"):
                 raise _fail()
             _private_file(target.path, optional=previous is None)
             _check_registry(registry, target, registry_fd, binding, new=previous is None)
@@ -304,8 +356,9 @@ def _publish(
                 target.write(registry_fd, data)
             else:
                 os.fsync(registry_fd)
-            if entry.initialization == "pending":
-                store._set_initialization(lifecycle_fd, state, entry, "ready")
+            if initialization == "pending":
+                if not store._finish_physical(lifecycle_fd, state, request.subject, ready=True):
+                    raise _fail()
             else:
                 os.fsync(lifecycle_fd)
 
@@ -320,6 +373,8 @@ def run(settings: MultiuserSettings, operation: Operation, request: LaneRequest)
     if operation not in ("prepare", "verify", "publish") or (
         isinstance(request, PublishRequest) != (operation == "publish")
     ):
+        raise _fail()
+    if isinstance(request, BlankRequest) and operation != "verify":
         raise _fail()
     if any(
         binding.subject == request.subject
@@ -338,6 +393,14 @@ def run(settings: MultiuserSettings, operation: Operation, request: LaneRequest)
         if operation == "prepare" and not os.path.lexists(root):
             _prepare(store, target, root, fd, request)
         _verify(root, request)
+        if isinstance(request, BlankRequest):
+            with store._file.locked(write=False) as directory_fd:
+                state = store._read(directory_fd)
+                if request.subject in {a.subject for a in state.accounts}:
+                    raise _fail()
+                if store._physical_status(state, request.subject) != ("active", "ready"):
+                    raise _fail()
+                verify_blank_files(root, mapped=True)
         if isinstance(request, PublishRequest):
             _publish(settings, store, target, root, resources, request)
             return "ready"
@@ -373,7 +436,17 @@ def main() -> int:
         raw = decode_json_object(
             sys.stdin.buffer.read(_REQUEST_LIMIT + 1), max_bytes=_REQUEST_LIMIT
         )
-        request = (PublishRequest if operation == "publish" else LaneRequest).model_validate(raw)
+        model = (
+            PublishRequest
+            if operation == "publish"
+            else BlankRequest
+            if operation == "verify" and "blank" in raw
+            else LaneRequest
+        )
+        request = model.model_validate(raw)
+        from ear_api.cli import _load_config
+        from ear_api.multiuser import MultiuserSettings
+
         settings = MultiuserSettings.model_validate(_load_config(str(config)))
         status = run(settings, operation, request)
     except Exception:
@@ -386,4 +459,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if "EAR_FIXED_HELPER_PROOF" in os.environ:
+        from warm_mapped_helpers import worker_entry
+
+        raise SystemExit(worker_entry(main, ("ear_api.cli", "ear_api.multiuser")))
     raise SystemExit(main())

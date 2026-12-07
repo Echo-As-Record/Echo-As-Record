@@ -43,6 +43,18 @@ Use an installed Ear Python environment on Linux and an **owner-only 0600** JSON
 
 可选 `materials_policy_file` 放在独立的受信 `0700` 父目录下，权限 `0600`。使用现行材料策略声明来源、类型、版本和目标。初始化为每户绑定公共 Intake 的私有 SQLite inbox、配对存储和处理范围；安装的可信调用方使用 `provision_materials.bind_materials_ingress` / `bind_materials_worker`，不为图片或每个账号额外创建消息服务。不提供新的公开手机路由，不运行通用 OCR。安装或改变策略必须考虑已有 inventory 指纹，不会替现有账号重建收件。
 
+## 空闲开通与计时
+
+默认仍在用户点击后为该户创建资源。仅在显式开启的受管部署上，可将耗时从用户请求移到实例空闲期：
+
+- `standby_database: true`（HostConfig 顶层）只预备一份不属于任何用户的 PostgreSQL 库、独立角色与默认规则；`standby_db.py --fill` 用于补货。后端仍在点击后启动 Storage、Gateway 和消息队列。不能把“库已准备好”当作“用户已开通”。
+- `standby_slot: true` 是完整运行槽模式。只有受信宿主可以准备和核验匿名槽。它没有登录凭据、没有业务数据，对账号列表不可见，不领取任何账号的业务任务；它有自己的库、队列、目录、Storage 和 Gateway。用户用自己的凭据提交空对象，不能选择物理槽。API 只在有当前有效的宿主供给、描述符匹配、实际受保护的 Storage 套接字可用时，才把槽永久绑定给一个账号。管理员停用、移除或轮换凭据不会将已绑定的环境还给空闲池。已有账号的目录和已发布数据不改名。
+- `max_lanes` 是物理容量限制，空闲槽也消耗一个名额。点击时没有可用槽，不能伪报就绪。若已有未领取槽但尚在准备、租约过期或无法通过验证，用户仍是未开通状态，返回可重试的 `503 standby_slot_unavailable`，不另外排一个抢占同一容量的冷开通任务；没有储备时仍可走原有冷开通路径。首次部署、资源耗尽、服务故障及接连开通不享有与空闲且准备完成时相同的延迟。
+
+首次预备完整槽后，账号目录会包含私有 `slots`，原来的严格解析器不能读取它。API、目录助手、调度器和探针应从同一候选制品切换。需要停止继续备槽时使用仍能读取该映射的版本并关闭补货；这不是切回原冷开通的开关。若还有已准备但停发租约的无主槽，新的初始化会明确暂不可用，须恢复可信宿主续租或人工核查后处理。不得删除 slots、把物理目录改名、用旧账号目录覆盖已生效的撤权，或宣称旧二进制可无损回退。
+
+测量应在同一账号、同一页面，从实际点击计时到页面进入个人功能，并以该户第一次真实写入及读回确认；还应验证另一账号读同一对象被拒绝。单报 200/202、规划文件的时间戳或只测本机单 UID 均不能作为现场开通耗时。
+
 ## API and E2E seam
 
 - The only API publication is `<managed_runtime_directory>/<subject>.json` (0600), with `{version: 1, account: <ear_api.config.Settings input>, model_profile_file: <absolute path>}`. The binding contains a generated placeholder API token that is **never issued** and must not authenticate anywhere. Directory credentials and the current lifecycle remain authoritative. A descriptor may be visible before `finish_initialization` returns (or after an interrupted run). API and dispatch must gate on `active` **and** `ready`, not file existence. The last host recheck and the directory CAS are not a cross-file transaction.

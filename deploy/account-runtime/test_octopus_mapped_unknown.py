@@ -64,6 +64,7 @@ def test_stock_failed_prepare_claimed_holds_mapped_slot_and_shared_smoke(
     audio.seek(0)
     receipt = intake.accept(
         audio,
+        collection_channel_id="fixture:recording",
         source="web",
         source_id=None,
         started_at="2026-01-02T00:00:00Z",

@@ -15,6 +15,7 @@ from ear_contracts import RawRecord, SemanticRecord, SystemRecord, is_id
 from ear_contracts.base import UtcDatetime
 from ear_contracts.location_upload import LocationUpload
 from ear_contracts.optional_sources import CHAT_TYPES
+from ear_contracts.sequential import SequentialRecord
 from ear_contracts.source_evidence import SOURCE_EVIDENCE
 from ear_extraction.domain import Interval
 from ear_sequential_records import source_timeline
@@ -589,10 +590,11 @@ def create_app(
             raise GatewayError(404, "not_found")
         with remote.client(binding) as client:
             record = client.get(record_id)
-        if not isinstance(record, RawRecord) or not (
-            (chat and record.data_type in CHAT_TYPES)
+        if not (
+            (isinstance(record, SequentialRecord) and chat and record.data_type in CHAT_TYPES)
             or (
-                settings.source_evidence_read
+                isinstance(record, RawRecord)
+                and settings.source_evidence_read
                 and record.data_type == SOURCE_EVIDENCE
                 and (account_controls is None or record.source.channel != "librechat" or chat)
             )
@@ -610,7 +612,7 @@ def create_app(
                 "text": text[:20000],
                 **(
                     {"channel": record.source.channel, "revision": record.payload["revision"]}
-                    if record.data_type == SOURCE_EVIDENCE
+                    if isinstance(record, RawRecord) and record.data_type == SOURCE_EVIDENCE
                     else {}
                 ),
             }
@@ -761,7 +763,7 @@ def create_app(
             )
         items = []
         for row in page.items:
-            if not isinstance(row, RawRecord) or row.data_type != "audio_ref":
+            if not isinstance(row, SequentialRecord) or row.data_type != "audio_ref":
                 raise GatewayError(503, "storage_unavailable")
             start, end = (
                 (row.event_start, row.event_end)
@@ -841,22 +843,52 @@ def create_app(
     def source_events(request: Request):
         binding = authenticated(request)
         policy = require_application("sequential_records")
-        values = params(request, {"start", "end", "kind", "source", "limit", "cursor"})
-        kind, source = values.get("kind", ""), values.get("source", "all")
-        if source not in source_timeline.SOURCES:
+        values = params(
+            request,
+            {"start", "end", "kind", "collection_channel_id", "source", "limit", "cursor", "view"},
+        )
+        if not values:
+            with remote.client(binding) as client:
+                kinds = source_timeline.readable_types(
+                    client, client.registry, chat=chat_enabled(policy)
+                )
+            return response({"kinds": kinds})
+        kind = values.get("kind", "")
+        source = values.get("collection_channel_id")
+        view = values.get("view")
+        if view not in (None, "records") or (view and "source" in values):
             raise GatewayError(422, "invalid_input")
-        if kind in source_timeline.CHAT:
-            if not chat_enabled(policy):
-                raise GatewayError(404, "not_found")
-            if source == "legacy-ear":
-                raise GatewayError(422, "invalid_input")
-        elif kind not in source_timeline.RECORDINGS or source == "librechat":
+        legacy_source = values.get("source")
+        if view is None and source is None and legacy_source is None:
+            legacy_source = "all"
+        if legacy_source is not None and (
+            source is not None or not source_timeline.legacy_view.valid_filter(kind, legacy_source)
+        ):
             raise GatewayError(422, "invalid_input")
+        if not re.fullmatch(r"[a-z][a-z0-9_]*", kind) or (
+            source is not None and not source.strip()
+        ):
+            raise GatewayError(422, "invalid_input")
+        if kind in source_timeline.CHAT and not chat_enabled(policy):
+            raise GatewayError(404, "not_found")
         time = source_timeline.window(values.get("start", ""), values.get("end", ""))
         limit, cursor = pagination({"limit": str(source_timeline.MAX_PAGE), **values})
         if limit > source_timeline.MAX_PAGE:
             raise GatewayError(422, "invalid_input")
         with remote.client(binding) as client:
+            registry = client.registry
+            # Storage omits unreadable types from this principal's registry. Never
+            # distinguish an undisclosed registration from a nonexistent name.
+            if kind not in registry:
+                raise GatewayError(403, "forbidden")
+            if not source_timeline.registered(registry, kind):
+                raise GatewayError(404, "not_found")
+            if (
+                legacy_source is not None
+                and kind in source_timeline.CHAT
+                and not (registry.is_core(kind) and registry.writer_of(kind) == "adapter")
+            ):
+                raise GatewayError(404, "not_found")
             return response(
                 source_timeline.page(
                     client,
@@ -867,6 +899,7 @@ def create_app(
                     cursor,
                     projection=time_projection,
                     subject=binding.subject,
+                    legacy_source=legacy_source,
                 )
             )
 
@@ -1270,10 +1303,8 @@ def create_app(
             installed = catalog.get(module_id)
             if installed is None:
                 raise GatewayError(404, "not_found")
-            entry = policy.saved(module_id)
-            effective = ready = reason = None
+            ready = reason = None
             if policy.account is not None:
-                effective = policy.enabled(module_id)
                 if policy.conflicted(module_id):
                     ready, reason = False, "configuration_conflict"
                 elif policy.blockers(module_id):
@@ -1295,31 +1326,7 @@ def create_app(
                     reason = "view_available" if ready else "runtime_not_configured"
                 else:
                     ready, reason = False, "runtime_not_observed"
-            return {
-                **installed.manifest.presentation(),
-                "id": module_id,
-                "category": installed.manifest.metadata.category,
-                "enabled": entry.enabled,
-                "revision": entry.revision,
-                "effective_enabled": effective,
-                "ready": ready,
-                "readiness": reason,
-                **(
-                    {"unavailable_dependencies": list(policy.blockers(module_id))}
-                    if installed.external and policy.account is not None
-                    else {}
-                ),
-                **(
-                    {
-                        "parameter_repair_required": policy.repair_needed(module_id),
-                        "global_parameter_conflict": module_id in policy.global_conflicts,
-                    }
-                    if installed.external
-                    else {}
-                ),
-                "has_fields": bool(controls.fields(module_id, operator=policy.account is None)),
-                **(controls.details(module_id, policy) if detail else {}),
-            }
+            return controls.row(module_id, policy, detail=detail, ready=ready, reason=reason)
 
         @app.get(MODULE_CONTROLS)
         def list_account_controls(request: Request):

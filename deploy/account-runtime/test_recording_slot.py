@@ -149,6 +149,7 @@ class Lane:
             audio.writeframes(sample.to_bytes(2, "little") * 32000)
         return self.intake.accept(
             io.BytesIO(buffer.getvalue()),
+            collection_channel_id="fixture:recording",
             source="synthetic",
             source_id=None,
             started_at=START,
@@ -277,6 +278,7 @@ def test_real_cli_round_robin_one_claim_and_drained(host: Host):
     # A Context does not qualify as a recording task either.
     b.intake.accept(
         io.BytesIO(gzip.compress(b'{"synthetic":true}\n')),
+        collection_channel_id="fixture:recording",
         source="synthetic",
         source_id=None,
         started_at=START,
@@ -288,6 +290,48 @@ def test_real_cli_round_robin_one_claim_and_drained(host: Host):
     assert b.publisher.texts() == {"synthetic 202"}
     assert [job for kind, job in a.publisher.requests if kind == "write"] == [first, last]
     assert [job for kind, job in b.publisher.requests if kind == "write"] == [middle]
+
+
+def test_scheduled_placement_is_frozen_through_real_native_publication(host: Host, tmp_path):
+    a = host.a
+    a.toggle(True)
+    shim = tmp_path / "fixture-recognizer"
+    shim.write_text(
+        f"#!{sys.executable} -I\n"
+        + MODEL.replace(
+            "_, start, _, end = sys.argv[1:]",
+            "flag, placement, _, start, _, end = sys.argv[1:]\nassert flag == '--ear-placement'",
+        ).replace("f'synthetic {sample}'", "f'{placement} {sample}'")
+    )
+    shim.chmod(0o700)
+    config = a.path / "recording.json"
+    write(
+        config,
+        json.loads(config.read_bytes()) | {"launcher_argv": [str(shim), "--ear-task-settings"]},
+    )
+    cpu = {"moss_device": "cpu", "ecapa_device": "cpu", "panns_device": "cpu"}
+    first = a.job(101)
+
+    def switch_at_preflight():
+        a.control.update(
+            RECORDING,
+            ModulePreference(enabled=True, expected_revision=1, values=cpu),
+            operator=True,
+        )
+        a.publisher.at_identity = lambda: None
+
+    a.publisher.at_identity = switch_at_preflight
+    assert host.call("--once") == {"status": "published", "lane": "A"}
+    second = a.job(102)
+    assert host.call("--once") == {"status": "published", "lane": "A"}
+    assert (a.state(first), a.state(second)) == ("succeeded", "succeeded")
+    segments = a.publisher.store.query(Query("transcript_segment")).items
+    assert {
+        (row.payload["text"], row.preprocessor_id, row.preprocessor_version) for row in segments
+    } == {
+        ("cuda-cpu-cpu 101", "recording", "0.1.0+slot-fixture.g1.a2.cuda-cpu-cpu"),
+        ("cpu-cpu-cpu 102", "recording", "0.1.0+slot-fixture.g2.a2.cpu-cpu-cpu"),
+    }
 
 
 def test_worker_config_is_pinned_and_disabled_before_claim_is_refused(host: Host):

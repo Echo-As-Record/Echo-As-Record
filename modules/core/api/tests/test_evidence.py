@@ -18,8 +18,9 @@ import pytest
 from ear_api import evidence
 from ear_api.app import create_app
 from ear_api.upstream import Upstream
-from ear_contracts import RawRecord, SemanticRecord, new_id
+from ear_contracts import DEFAULT_REGISTRY, RawRecord, SemanticRecord, new_id
 from ear_contracts.records import Source
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import PermissionDenied, Query, TimeRange
 from ear_storage_client.protocol import Reader
 from ear_storage_client.queries import Page
@@ -36,10 +37,10 @@ WINDOW = TimeRange(NOW, NOW + timedelta(days=1))
 PARAMS = {"start": START, "end": END, "q": "needle"}
 
 
-def raw(data_type="transcript_segment", **payload: Any) -> RawRecord:
+def source_evidence_record(**payload: Any) -> RawRecord:
     return RawRecord(
         id=new_id(),
-        data_type=data_type,
+        data_type="source_evidence",
         event_start=NOW + timedelta(seconds=10),
         event_end=NOW + timedelta(seconds=20),
         ingested_at=NOW,
@@ -47,6 +48,29 @@ def raw(data_type="transcript_segment", **payload: Any) -> RawRecord:
         adapter_version="test",
         dedup_key=new_id(),
         payload=payload,
+    )
+
+
+def raw(data_type="transcript_segment", **payload: Any) -> SequentialRecord:
+    if data_type.startswith("chat_"):
+        payload.setdefault("conversation_id", "c1")
+        payload.setdefault("message_id", "m1")
+        payload.setdefault("role", "user")
+        if data_type == "chat_attachment":
+            payload.setdefault("file_id", "f1")
+    return SequentialRecord(
+        id=new_id(),
+        version=1,
+        data_type=data_type,
+        event_start=NOW + timedelta(seconds=10),
+        event_end=NOW + timedelta(seconds=20),
+        ingested_at=NOW,
+        collection_channel_id="synthetic",
+        preprocessor_id="librechat-chat" if data_type.startswith("chat_") else "recording",
+        preprocessor_version="1",
+        dedup_key=new_id(),
+        payload=payload,
+        display_text="synthetic display",
     )
 
 
@@ -73,10 +97,11 @@ class ScriptedReader:
     """Only query/get are available: any snapshot, count or write is a test failure."""
 
     def __init__(self, query: Callable[[Query], Page] | None = None):
+        self.registry = DEFAULT_REGISTRY
         self.queries: list[Query] = []
         self.gets: list[str] = []
         self.query_fn = query or (lambda _q: Page((), None))
-        self.records: dict[str, RawRecord | SemanticRecord | None] = {}
+        self.records: dict[str, SequentialRecord | RawRecord | SemanticRecord | None] = {}
         self.denied_types: set[str] = set()
         self.denied_ids: set[str] = set()
 
@@ -97,7 +122,9 @@ def search(reader: ScriptedReader, phrase="needle", cursor=None, limit=10):
     return evidence.search(cast(Reader, reader), WINDOW, phrase, cursor, limit)
 
 
-def joined_reader() -> tuple[ScriptedReader, RawRecord, RawRecord, SemanticRecord, SemanticRecord]:
+def joined_reader() -> tuple[
+    ScriptedReader, SequentialRecord, SequentialRecord, SemanticRecord, SemanticRecord
+]:
     audio = raw("audio_ref", file_ref={"path": "private/not-to-be-opened.wav"}, token=STORAGE_USER)
     audio = audio.model_copy(update={"event_start": NOW, "event_end": NOW + timedelta(seconds=30)})
     person = semantic("person", name="Synthetic Person", embedding=[0.1], token=STORAGE_USER)
@@ -211,6 +238,7 @@ def test_closed_projection_valid_offsets_and_no_file_access(monkeypatch):
         ({"event_start": NOW + timedelta(seconds=15)}, "invalid_offsets"),
         ({"event_end": NOW + timedelta(seconds=15)}, "invalid_offsets"),
         ({"data_type": "phone_info"}, "unavailable"),
+        ({"collection_channel_id": "another-channel"}, "unavailable"),
         ({"id": new_id()}, "unavailable"),
     ],
 )
@@ -543,6 +571,15 @@ class MockWire:
             return httpx.Response(401, text="private " + token)
         if request.url.path == "/v1/identity":
             return httpx.Response(200, json={"codec": 1, "module": "api"})
+        if request.url.path == "/v1/registry":
+            return httpx.Response(
+                200,
+                json={
+                    "codec": 1,
+                    "registry": DEFAULT_REGISTRY.to_json(),
+                    "core_types": sorted(DEFAULT_REGISTRY.core_types),
+                },
+            )
         assert request.url.path == "/v1/read", "no snapshots, file downloads or writes"
         if self.transport_failure:
             raise self.transport_failure

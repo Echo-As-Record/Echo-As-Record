@@ -34,6 +34,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 try:
     import octopus_mapped_services as m
+    from provision_accounts import Lane, Plan
 finally:
     sys.path.pop(0)
 
@@ -58,12 +59,14 @@ def config():
 
 @pytest.fixture(autouse=True)
 def no_live_operations(monkeypatch):
+    monkeypatch.syspath_prepend(str(HERE))  # Match script execution for role-local imports.
+
     def forbidden(*args, **kwargs):
         pytest.fail("unexpected live service/network/child operation")
 
     monkeypatch.setattr(m, "_listen", forbidden)
     monkeypatch.setattr(m, "_Server", forbidden)
-    monkeypatch.setattr(m, "run_relay", forbidden)
+    monkeypatch.setattr("ear_storage.relay.run_relay", forbidden)
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", forbidden)
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", forbidden)
     monkeypatch.setattr(importlib.import_module("subprocess"), "Popen", forbidden)
@@ -592,14 +595,14 @@ def test_host_storage_and_stock_relay_only(tmp_path, monkeypatch, loopback, canc
             "identities/recording.json": {"id": "synthetic-publisher"},
         }[documents[-1]]
 
-    monkeypatch.setattr(m, "read_document", document)
-    monkeypatch.setattr(m, "relay_config", lambda lane: "synthetic-broker")
+    monkeypatch.setattr("provision_accounts.read_document", document)
+    monkeypatch.setattr("provision_local.relay_config", lambda lane: "synthetic-broker")
     policy, health, service, store = Mock(), Mock(), Mock(), Mock()
-    monkeypatch.setattr(m, "RecordingPublishPolicy", policy)
-    monkeypatch.setattr(m, "HealthProbe", health)
-    monkeypatch.setattr(m, "StorageService", service)
-    monkeypatch.setattr(m, "RelayStore", store)
-    monkeypatch.setattr(m, "storage_app", lambda s, **k: "storage")
+    monkeypatch.setattr("ear_storage.recording_publish.RecordingPublishPolicy", policy)
+    monkeypatch.setattr("ear_storage.health.HealthProbe", health)
+    monkeypatch.setattr("ear_storage.StorageService", service)
+    monkeypatch.setattr("ear_storage.relay.RelayStore", store)
+    monkeypatch.setattr("ear_storage.http.create_app", lambda s, **k: "storage")
     monkeypatch.setattr(m, "socket_http_protocol", lambda peers: ("peer_checked", peers))
 
     def listen(port):
@@ -642,7 +645,7 @@ def test_host_storage_and_stock_relay_only(tmp_path, monkeypatch, loopback, canc
         await asyncio.to_thread(write)
         return SimpleNamespace(delivered=1)
 
-    monkeypatch.setattr(m, "run_relay", relay)
+    monkeypatch.setattr("ear_storage.relay.run_relay", relay)
     spec = None
     if loopback is not None:
         spec = SimpleNamespace(
@@ -654,9 +657,7 @@ def test_host_storage_and_stock_relay_only(tmp_path, monkeypatch, loopback, canc
 
     async def scenario():
         task = asyncio.create_task(
-            m.serve(
-                cast(m.Lane, lane), storage_socket=cast(m.SocketSpec | None, spec), stopping=stop
-            )
+            m.serve(cast(Lane, lane), storage_socket=cast(m.SocketSpec | None, spec), stopping=stop)
         )
         try:
             async with asyncio.timeout(3):
@@ -840,7 +841,7 @@ def test_signal_callbacks_only_request_stop_and_restore(monkeypatch):
 def test_host_cli_is_a_distinct_fixed_service_argv(tmp_path, monkeypatch):
     root = tmp_path / "alice"
     root.mkdir(mode=0o700)
-    plan = m.Plan(
+    plan = Plan(
         subject="alice",
         claim="a" * 24,
         fingerprint="b" * 64,
@@ -861,12 +862,12 @@ def test_host_cli_is_a_distinct_fixed_service_argv(tmp_path, monkeypatch):
         calls.append(lane)
         assert storage_socket is None
 
-    monkeypatch.setattr(m, "read_document", document)
+    monkeypatch.setattr("provision_accounts.read_document", document)
     monkeypatch.setattr(m, "serve", serve)
     for argv in ([str(root)], ["host", str(root)]):
         assert m.main(argv) == 0
     assert reads == ["plan.json", "storage-socket.json"] * 2
-    assert calls == [m.Lane(plan, root)] * 2
+    assert calls == [Lane(plan, root)] * 2
 
 
 @pytest.mark.usefixtures("cli_process_state")

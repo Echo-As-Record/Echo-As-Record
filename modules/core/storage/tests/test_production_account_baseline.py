@@ -137,7 +137,12 @@ def _seed_existing(lane: Lane) -> tuple[str, str, str]:
         wav.writeframes(b"\x00\x00" * 32000)
     audio.seek(0)
     recording = RecordingIntake(lane.spool).accept(
-        audio, source="web", source_id=None, started_at=START, media_type="audio/wav"
+        audio,
+        collection_channel_id="web:manual-upload",
+        source="web",
+        source_id=None,
+        started_at=START,
+        media_type="audio/wav",
     )
     assert recording.state == "queued"
     return activity_id, accepted.json()["id"], recording.id

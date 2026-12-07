@@ -56,7 +56,7 @@ from ear_storage_client import (
 from ear_storage_client.queries import Page
 from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.remote_errors import ProtocolError, ServiceUnavailable
-from ear_storage_client.testing import make_raw, ts
+from ear_storage_client.testing import make_raw, make_sequential, ts
 from ear_storage_client.wire import EVENT_ADAPTER
 from starlette.responses import Response
 
@@ -463,7 +463,7 @@ def event_for(rt, fid):
 
 
 def seed(rt, values=(1.0, 0.0)):
-    raw = make_raw(
+    raw = make_sequential(
         "voiceprint",
         {
             "embedding": {"values": list(values), "shape": [2], "dtype": "float32"},
@@ -1042,7 +1042,7 @@ def api_place_runtime(attribution_runtime):
 
 
 def place_gps(rt):
-    raw = make_raw("gps_point", {"latitude": 0, "longitude": 0}, start=WHEN)
+    raw = make_sequential("gps_point", {"latitude": 0, "longitude": 0}, start=WHEN)
     rt.clients["adapter"].write([AppendRaw(raw)], Context.system()).check()
     return raw.id
 

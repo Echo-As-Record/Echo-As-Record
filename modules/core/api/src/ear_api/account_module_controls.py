@@ -145,18 +145,22 @@ class AccountModuleControls:
     def __init__(
         self,
         root: Path,
-        subject: str,
+        subject: str | None,
         catalog: InstalledCatalog,
         *,
         managed_grants: Collection[str] = (),
         claim_modules: Collection[str] = (),
+        settings_workers: Collection[str] = (),
     ) -> None:
-        if re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", subject) is None:
+        if subject is not None and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", subject) is None:
             raise ValueError("invalid module controls lane")
         self._global = self._file(root / "global.json")
-        self._account = self._file(root / f"account-{subject}.json")
+        self._account = self._file(root / f"account-{subject}.json") if subject else None
         self._ext_global = self._file(root / "extensions.global.json")
-        self._ext_account = self._file(root / f"extensions.account-{subject}.json")
+        self._ext_account = (
+            self._file(root / f"extensions.account-{subject}.json") if subject else None
+        )
+        self._catalog = catalog
         declarations = {
             key: item.manifest
             for key, item in catalog.items()
@@ -164,6 +168,7 @@ class AccountModuleControls:
             or (key in managed_grants and item.external)
         }
         self._allowed = frozenset(declarations)
+        self._settings_workers = self._allowed.intersection(settings_workers)
         self._claim_modules = frozenset(
             k
             for k in claim_modules
@@ -175,17 +180,18 @@ class AccountModuleControls:
             {k: m.requires for k, m in declarations.items() if m.requires}
         )
         self._read_extensions = bool(self._allowed - STOCK_MODULES)
-        self._admin_fields = {
-            key: MappingProxyType(dict(manifest.admin_fields))
-            for key, manifest in declarations.items()
-        }
-        self._user_fields = {
-            key: MappingProxyType(dict(manifest.user_fields))
-            for key, manifest in declarations.items()
+        self._fields = {
+            scope: {
+                key: MappingProxyType(
+                    {k: f for k, f in manifest.settings.fields.items() if f.scope == scope}
+                )
+                for key, manifest in declarations.items()
+            }
+            for scope in ("system", "account")
         }
 
     def fields(self, module: str, *, operator: bool) -> Mapping[str, ControlField]:
-        declarations = self._admin_fields if operator else self._user_fields
+        declarations = self._fields["system" if operator else "account"]
         if module not in declarations:
             raise GatewayError(404, "not_found")
         return declarations[module]
@@ -223,11 +229,56 @@ class AccountModuleControls:
 
         return read
 
+    def global_rows(self) -> list[dict]:
+        snapshot = self.snapshot(operator=True)
+        return [self.row(key, snapshot) for key in self._catalog if key in self._allowed]
+
+    def row(
+        self,
+        module_id: str,
+        policy: PolicySnapshot,
+        *,
+        detail: bool = False,
+        ready: bool | None = None,
+        reason: str | None = None,
+    ) -> dict:
+        installed = self._catalog.get(module_id)
+        if installed is None:
+            raise GatewayError(404, "not_found")
+        entry = policy.saved(module_id)
+        effective = policy.enabled(module_id) if policy.account is not None else None
+        return {
+            **installed.manifest.presentation(),
+            "id": module_id,
+            "category": installed.manifest.metadata.category,
+            "enabled": entry.enabled,
+            "revision": entry.revision,
+            "effective_enabled": effective,
+            "ready": ready,
+            "readiness": reason,
+            **(
+                {"unavailable_dependencies": list(policy.blockers(module_id))}
+                if installed.external and policy.account is not None
+                else {}
+            ),
+            **(
+                {
+                    "parameter_repair_required": policy.repair_needed(module_id),
+                    "global_parameter_conflict": module_id in policy.global_conflicts,
+                }
+                if installed.external
+                else {}
+            ),
+            "has_fields": bool(self.fields(module_id, operator=policy.account is None)),
+            **(self.details(module_id, policy) if detail else {}),
+        }
+
     def details(self, module: str, snapshot: PolicySnapshot) -> dict:
         fields = self.fields(module, operator=snapshot.account is None)
         return {
             "fields": {
-                key: spec.model_dump(mode="json", exclude_none=True) for key, spec in fields.items()
+                key: spec.model_dump(mode="json", exclude_none=True, exclude={"scope"})
+                for key, spec in fields.items()
             },
             # For repair show a valid proposed replacement, never pass incompatible
             # saved values as if they had been applied. The CAS revision remains intact.
@@ -237,8 +288,12 @@ class AccountModuleControls:
             "effective_revision": None,
             "apply_status": "not_applicable"
             if not fields
+            else "scheduled_placement"
+            if module == "recording_upload"
             else "provided_on_claim"
             if module in self._claim_modules
+            else "bound_worker_read"
+            if module in self._settings_workers
             else "host_not_wired",
             "restart_required": any(spec.apply == "restart" for spec in fields.values()),
         }
@@ -268,7 +323,7 @@ class AccountModuleControls:
                 if external
                 else _File.model_validate(load_json_object(raw, max_bytes=_LIMIT))
             )
-            declarations = self._admin_fields if operator else self._user_fields
+            declarations = self._fields["system" if operator else "account"]
             for module, entry in state.modules.items():
                 if external and (
                     module in STOCK_MODULES or re.fullmatch(r"[a-z][a-z0-9_]{0,54}", module) is None
@@ -297,13 +352,16 @@ class AccountModuleControls:
         account_conflicts: set[str] = set()
 
         def state(operator: bool) -> _State:
-            stock = self._read(
-                self._global if operator else self._account, directory, operator=operator
-            )
+            file = self._global if operator else self._account
+            if file is None:
+                raise GatewayError(403, "account_scope_unavailable")
+            stock = self._read(file, directory, operator=operator)
             if not self._read_extensions:
                 return stock
+            extra_file = self._ext_global if operator else self._ext_account
+            assert extra_file is not None
             extra = self._read(
-                self._ext_global if operator else self._ext_account,
+                extra_file,
                 directory,
                 operator=operator,
                 conflicts=global_conflicts if operator else account_conflicts,
@@ -368,6 +426,7 @@ class AccountModuleControls:
                 k: v for k, v in state.modules.items() if (k not in STOCK_MODULES) == external
             }
             stored = _State(version=1, modules=entries)
+            assert file is not None
             file.write(directory, stored.model_dump_json(exclude_defaults=True).encode() + b"\n")
             # Re-evaluate quarantined entries under the same directory lock after a repair.
             return (

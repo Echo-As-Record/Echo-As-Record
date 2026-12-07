@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from ear_adapter.native_worker_cli import _MAX_CONFIG_BYTES, _enabled, _executable, _settings_bytes
+from ear_adapter.task_placement import PlacementUnavailable, bind_placement
 from ear_api.account_directory import AccountDirectory
 from ear_api.account_module_controls import AccountModuleControls
 from ear_api.interaction_paths import require_disjoint_settings, require_private_settings_root
@@ -94,6 +95,17 @@ def run_lane(
             yield allowed and not stopping()
 
     executable = _executable(str(Path(sys.executable).with_name("ear-native-worker")))
+    task = controls.bind_for_task("recording_upload")()
+    if task is None:
+        return "disabled"
+    try:
+        frame = bind_placement(
+            frame,
+            task.global_settings.values,
+            (task.global_settings.revision, task.account_settings.revision),
+        )
+    except PlacementUnavailable:
+        return "invalid_config"
     return _worker(executable, frame, grant)
 
 
