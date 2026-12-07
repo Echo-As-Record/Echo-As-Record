@@ -14,7 +14,7 @@ doc-type: guide
 | 已做到哪里，怎么验证？ | [当前实现与设计差距](../ai-docs/status.md)、[验证与验收指南](../ai-docs/verification.md)。 |
 | 多个用户怎样共用一套服务？ | [多用户与共享推理](design/multiuser.md)：私有空间、框架绑定与双账号预览。 |
 | 第三方模块怎么接？ | [开发第三方 Ear 模块](modules/third-party-module.md)：清单、SDK、授权与运行。 |
-| 手机客户端怎么接？ | [手机客户端协议](modules/phone-client-protocol.md)、[EarRecorder 双端同步守则](https://github.com/Echo-As-Record/EarRecorder#双端同步守则)（独立仓库）。 |
+| 手机客户端怎么接？ | [设备交换与材料提交](modules/device-exchange.md)、[兼容手机客户端协议](modules/phone-client-protocol.md)、[EarRecorder 双端同步守则](https://github.com/Echo-As-Record/EarRecorder#双端同步守则)（独立仓库）。 |
 | 某项提议是否生效？ | [已确认决策](decisions/mvp-confirmed-decisions.md)、[专题决策与待评审提案](proposals/README.md)。 |
 | AI 开发从哪里开始？ | [AGENTS.md](../AGENTS.md)、[工程文档入口](../ai-docs/README.md)。 |
 

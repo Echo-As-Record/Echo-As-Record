@@ -20,6 +20,7 @@ dev = [
     "ear-preprocess-librechat",
     "ear-habit",
     "ear-dependency",
+    "ear-device-exchange",
     "ear-ingest",
     "ear-extraction",
     "ear-api",
@@ -45,6 +46,7 @@ members = [
     "modules/collection/librechat",
     "modules/core/api",
     "modules/core/dependency",
+    "modules/core/device_exchange",
     "modules/core/framework/contracts",
     "modules/core/framework/primitives",
     "modules/core/framework/sdk",
@@ -82,6 +84,7 @@ ear-preprocess-location = { workspace = true }
 ear-preprocess-librechat = { workspace = true }
 ear-habit = { workspace = true }
 ear-dependency = { workspace = true }
+ear-device-exchange = { workspace = true }
 ear-ingest = { workspace = true }
 ear-extraction = { workspace = true }
 ear-api = { workspace = true }

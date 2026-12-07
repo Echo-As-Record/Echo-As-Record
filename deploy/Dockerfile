@@ -24,6 +24,7 @@ COPY modules/preprocessing/recording/interface/pyproject.toml modules/preprocess
 COPY modules/applications/habit/pyproject.toml modules/applications/habit/pyproject.toml
 COPY modules/applications/sequential_records/pyproject.toml modules/applications/sequential_records/pyproject.toml
 COPY modules/core/dependency/pyproject.toml modules/core/dependency/pyproject.toml
+COPY modules/core/device_exchange/pyproject.toml modules/core/device_exchange/pyproject.toml
 COPY modules/extraction/activity/pyproject.toml modules/extraction/activity/pyproject.toml
 COPY modules/core/api/pyproject.toml modules/core/api/pyproject.toml
 COPY modules/core/llm_gateway/pyproject.toml modules/core/llm_gateway/pyproject.toml

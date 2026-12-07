@@ -18,6 +18,9 @@ dependencies = [
     "mcp>=1.12,<2",
 ]
 
+[project.optional-dependencies]
+device-exchange = ["ear-device-exchange[earlink]", "qrcode>=8,<9"]
+
 [project.scripts]
 ear-mcp = "ear_api.mcp:main"
 ear-api = "ear_api.cli:main"
@@ -28,6 +31,7 @@ ear-contracts = { workspace = true }
 ear-storage-client = { workspace = true }
 ear-module-sdk = { workspace = true }
 ear-materials = { workspace = true }
+ear-device-exchange = { workspace = true }
 ear-storage = { workspace = true }
 ear-extraction = { workspace = true }
 ear-sequential-records = { workspace = true }

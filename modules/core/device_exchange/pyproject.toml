@@ -1,0 +1,17 @@
+[project]
+name = "ear-device-exchange"
+version = "0.1.0"
+description = "Account-scoped device enrollment and source material exchange"
+requires-python = ">=3.12"
+dependencies = ["ear-contracts", "ear-materials"]
+
+[project.optional-dependencies]
+earlink = ["earlink-pc @ git+https://github.com/Echo-As-Record/EarLink.git@2ebfac12b6b193386735c97dd2373595a72259fb#subdirectory=examples/pc", "iroh==1.2.0"]
+
+[tool.uv.sources]
+ear-contracts = { workspace = true }
+ear-materials = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.8,<0.14"]
+build-backend = "uv_build"

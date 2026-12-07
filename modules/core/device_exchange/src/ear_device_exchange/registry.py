@@ -1,0 +1,145 @@
+"""Private persistent registry. SDK trust alone never grants Ear account access."""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+import stat
+from collections.abc import Iterator
+from contextlib import closing, contextmanager, suppress
+from dataclasses import dataclass
+from pathlib import Path
+
+
+class ExchangeError(Exception):
+    """Sanitized application error safe for the API or a remote peer."""
+
+    def __init__(self, code: str) -> None:
+        self.code = code
+        super().__init__(code)
+
+
+@dataclass(frozen=True, slots=True)
+class Device:
+    device_id: str
+    endpoint_id: str
+    account: str
+    name: str
+    paired_at: int
+
+    def view(self) -> dict[str, str | int]:
+        return {
+            "device_id": self.device_id,
+            "endpoint_id": self.endpoint_id,
+            "name": self.name,
+            "paired_at": self.paired_at,
+        }
+
+
+def private_directory(path: Path, *, create: bool = False) -> None:
+    if not path.is_absolute() or path.resolve() != path:
+        raise ValueError("device exchange requires a physical absolute path")
+    if create:
+        path.mkdir(mode=0o700, exist_ok=True)
+    info = path.lstat()
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.geteuid()
+        or info.st_mode & 0o777 != 0o700
+    ):
+        raise ValueError("device exchange requires an owned 0700 directory")
+
+
+def private_file(path: Path) -> None:
+    info = path.lstat()
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != os.geteuid()
+        or info.st_mode & 0o777 != 0o600
+        or info.st_nlink != 1
+    ):
+        raise ValueError("device exchange requires an owned 0600 file")
+
+
+class Registry:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.path = root / "devices.sqlite3"
+        try:
+            with suppress(FileExistsError):
+                os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+            with self.connect() as db:
+                db.execute("PRAGMA journal_mode=WAL")
+                db.executescript("""
+                    CREATE TABLE IF NOT EXISTS exchange_devices_v1 (
+                        device_id TEXT PRIMARY KEY,
+                        endpoint_id TEXT NOT NULL UNIQUE,
+                        account TEXT NOT NULL,
+                        name TEXT NOT NULL,
+                        paired_at INTEGER NOT NULL,
+                        revoked_at INTEGER
+                    );
+                    CREATE INDEX IF NOT EXISTS exchange_account_v1
+                        ON exchange_devices_v1(account, revoked_at);
+                """)
+        except (OSError, sqlite3.Error, ValueError):
+            raise ExchangeError("unavailable") from None
+
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        try:
+            private_directory(self.root)
+            private_file(self.path)
+            with closing(
+                sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=1)
+            ) as db:
+                db.execute("PRAGMA trusted_schema=OFF")
+                db.execute("PRAGMA synchronous=FULL")
+                yield db
+        except (OSError, sqlite3.Error, ValueError):
+            raise ExchangeError("unavailable") from None
+
+    def endpoint(self, endpoint_id: str, *, include_revoked: bool = False) -> Device | None:
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT device_id,endpoint_id,account,name,paired_at FROM exchange_devices_v1 "
+                "WHERE endpoint_id=? AND (revoked_at IS NULL OR ?)",
+                (endpoint_id, include_revoked),
+            ).fetchone()
+        return Device(*row) if row else None
+
+    def activate(self, device: Device) -> None:
+        with self.connect() as db, db:
+            cursor = db.execute(
+                "INSERT INTO exchange_devices_v1 VALUES (?,?,?,?,?,NULL) "
+                "ON CONFLICT(endpoint_id) DO UPDATE SET name=excluded.name, "
+                "paired_at=excluded.paired_at, revoked_at=NULL "
+                "WHERE account=excluded.account AND device_id=excluded.device_id",
+                (
+                    device.device_id,
+                    device.endpoint_id,
+                    device.account,
+                    device.name,
+                    device.paired_at,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise ExchangeError("forbidden")
+
+    def devices(self, account: str) -> list[Device]:
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT device_id,endpoint_id,account,name,paired_at FROM exchange_devices_v1 "
+                "WHERE account=? AND revoked_at IS NULL ORDER BY paired_at, device_id",
+                (account,),
+            ).fetchall()
+        return [Device(*row) for row in rows]
+
+    def revoke(self, account: str, device_id: str, now: int) -> str | None:
+        with self.connect() as db, db:
+            row = db.execute(
+                "UPDATE exchange_devices_v1 SET revoked_at=? "
+                "WHERE account=? AND device_id=? AND revoked_at IS NULL RETURNING endpoint_id",
+                (now, account, device_id),
+            ).fetchone()
+        return row[0] if row else None

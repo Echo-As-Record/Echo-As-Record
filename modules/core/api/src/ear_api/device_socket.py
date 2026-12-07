@@ -1,0 +1,401 @@
+"""Private HTTP RPC between the authenticated API and a Unix-socket sidecar.
+
+Only the API may hold the dedicated RPC bearer: it asserts the authenticated
+account on behalf of the caller. Bind the sidecar to an owner-private 0600 Unix
+socket in a trusted directory, never to a TCP listener or a public proxy.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hmac
+import math
+import os
+import re
+import stat
+from pathlib import Path
+from typing import Any, cast
+
+import httpx
+from pydantic import SecretStr
+from starlette.requests import ClientDisconnect, Request
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from ear_api.device_http import Exchange
+from ear_api.models import load_json_object
+
+_HOST = "ear-device-exchange.local"
+_PATHS = {op: f"/device-rpc/v1/{op}" for op in ("invite", "redeem", "list", "revoke")}
+_MAX_REQUEST = 4096
+_MAX_RESPONSE = 128 * 1024
+_MAX_DEVICES = 512
+_ACCOUNT = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
+_TOKEN = re.compile(r"[A-Za-z0-9_-]{24,128}")
+_ENDPOINT = re.compile(r"[0-9a-f]{64}")
+_DEVICE = re.compile(r"[A-Za-z0-9_-]{1,128}")
+_ERRORS = {
+    "busy": 409,
+    "forbidden": 403,
+    "invalid_invitation": 403,
+    "invalid_request": 422,
+    "not_found": 404,
+    "unavailable": 503,
+}
+
+
+class SocketExchangeError(RuntimeError):
+    """A fixed local error code understood by device_http, not a remote message."""
+
+    def __init__(self, code: str) -> None:
+        self.code = code if code in _ERRORS else "unavailable"
+        super().__init__(self.code)
+
+
+def _authorization(bearer: str | SecretStr) -> bytes:
+    token = bearer.get_secret_value() if isinstance(bearer, SecretStr) else bearer
+    if not isinstance(token, str) or re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token) is None:
+        raise ValueError("a dedicated device RPC bearer is required")
+    return b"Bearer " + token.encode("ascii")
+
+
+def _timeout(value: float) -> float:
+    if isinstance(value, bool) or not math.isfinite(value) or not 0 < value <= 60:
+        raise ValueError("device RPC timeout must be between zero and 60 seconds")
+    return value
+
+
+def _matches(pattern: re.Pattern[str], value: object) -> bool:
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def _name(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and value.isprintable()
+        and 1 <= len(value.strip()) <= 64
+        and len(value) <= 64
+    )
+
+
+def _input_ok(op: str, args: dict[str, Any]) -> bool:
+    if op == "redeem":
+        return (
+            args.keys() == {"token", "endpoint_id", "name"}
+            and _matches(_TOKEN, args["token"])
+            and _matches(_ENDPOINT, args["endpoint_id"])
+            and _name(args["name"])
+        )
+    keys = {"account", "device_id"} if op == "revoke" else {"account"}
+    return (
+        args.keys() == keys
+        and _matches(_ACCOUNT, args["account"])
+        and (op != "revoke" or _matches(_DEVICE, args["device_id"]))
+    )
+
+
+def _valid_time(value: object) -> bool:
+    return type(value) is int and 0 <= value <= 2**63 - 1
+
+
+def _valid_link(value: object, prefix: str, limit: int) -> bool:
+    return (
+        isinstance(value, str)
+        and value.startswith(prefix)
+        and len(prefix) < len(value) <= limit
+        and value.isascii()
+        and all(33 <= ord(ch) <= 126 for ch in value)
+    )
+
+
+def _output_ok(op: str, result: object) -> bool:
+    if not isinstance(result, dict):
+        return False
+    if op == "invite":
+        return (
+            result.keys() == {"link", "expires_at"}
+            and _valid_link(result["link"], "ear-device-pair:?", 2048)
+            and _valid_time(result["expires_at"])
+        )
+    if op == "redeem":
+        return (
+            result.keys() == {"invite", "device_id"}
+            and _valid_link(result["invite"], "earlink-pair:", 4096)
+            and _matches(_DEVICE, result["device_id"])
+        )
+    if op == "revoke":
+        return result.keys() == {"revoked"} and type(result["revoked"]) is bool
+    rows = result.get("devices")
+    return (
+        result.keys() == {"devices"}
+        and isinstance(rows, list)
+        and len(rows) <= _MAX_DEVICES
+        and all(
+            isinstance(row, dict)
+            and row.keys() == {"device_id", "endpoint_id", "name", "paired_at"}
+            and _matches(_DEVICE, row["device_id"])
+            and _matches(_ENDPOINT, row["endpoint_id"])
+            and _name(row["name"])
+            and _valid_time(row["paired_at"])
+            for row in rows
+        )
+    )
+
+
+class SocketExchange(Exchange):
+    """Linux UDS proxy. Each request pins the verified inode, with no fallback or retry."""
+
+    def __init__(
+        self,
+        socket_path: str | Path,
+        *,
+        bearer: str | SecretStr,
+        expected_uid: int | None = None,
+        timeout: float = 5.0,
+    ) -> None:
+        self._path = Path(socket_path)
+        if not self._path.is_absolute() or ".." in self._path.parts:
+            raise ValueError("device RPC socket requires an absolute path")
+        if expected_uid is not None and (type(expected_uid) is not int or expected_uid < 0):
+            raise ValueError("invalid device RPC socket owner")
+        self._uid = os.geteuid() if expected_uid is None else expected_uid
+        self._authorization = _authorization(bearer)
+        self._timeout = _timeout(timeout)
+        self._started = False
+
+    async def start(self) -> None:
+        self._started = True
+
+    async def close(self) -> None:
+        self._started = False
+
+    async def create_invitation(self, account: str) -> dict:
+        return await self._request("invite", {"account": account})
+
+    async def redeem(self, token: str, endpoint_id: str, name: str) -> dict:
+        return await self._request(
+            "redeem", {"token": token, "endpoint_id": endpoint_id, "name": name}
+        )
+
+    async def list_devices(self, account: str) -> list[dict]:
+        result = await self._request("list", {"account": account})
+        return cast(list[dict], result["devices"])
+
+    async def revoke(self, account: str, device_id: str) -> bool:
+        result = await self._request("revoke", {"account": account, "device_id": device_id})
+        return cast(bool, result["revoked"])
+
+    async def _request(self, op: str, args: dict[str, Any]) -> dict:
+        if not _input_ok(op, args):
+            raise SocketExchangeError("invalid_request")
+        if not self._started or not hasattr(os, "O_PATH"):
+            raise SocketExchangeError("unavailable")
+        try:
+            return await self._exchange(op, args)
+        except (OSError, httpx.HTTPError, TimeoutError, ValueError, RecursionError):
+            raise SocketExchangeError("unavailable") from None
+
+    async def _exchange(self, op: str, args: dict[str, Any]) -> dict:
+        fd = os.open(self._path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            info = os.fstat(fd)
+            if (
+                not stat.S_ISSOCK(info.st_mode)
+                or stat.S_IMODE(info.st_mode) != 0o600
+                or info.st_uid != self._uid
+                or info.st_nlink != 1
+            ):
+                raise SocketExchangeError("unavailable")
+            transport = httpx.AsyncHTTPTransport(
+                uds=f"/proc/self/fd/{fd}", retries=0, trust_env=False
+            )
+            async with (
+                asyncio.timeout(self._timeout),
+                httpx.AsyncClient(
+                    transport=transport,
+                    trust_env=False,
+                    follow_redirects=False,
+                    timeout=self._timeout,
+                ) as client,
+                client.stream(
+                    "POST",
+                    f"http://{_HOST}{_PATHS[op]}",
+                    json=args,
+                    headers={
+                        "authorization": self._authorization.decode("ascii"),
+                        "accept-encoding": "identity",
+                    },
+                ) as response,
+            ):
+                count = _content_length(response.headers.get_list("content-length"), _MAX_RESPONSE)
+                if (
+                    count is None
+                    or response.headers.get_list("content-type") != ["application/json"]
+                    or response.headers.get_list("content-encoding")
+                    or response.headers.get_list("transfer-encoding")
+                ):
+                    raise SocketExchangeError("unavailable")
+                data = bytearray()
+                async for chunk in response.aiter_raw():
+                    if len(data) + len(chunk) > count:
+                        raise SocketExchangeError("unavailable")
+                    data.extend(chunk)
+                if len(data) != count:
+                    raise SocketExchangeError("unavailable")
+                result = load_json_object(data, max_bytes=_MAX_RESPONSE, authority=True)
+                if response.status_code != 200:
+                    code = result.get("code")
+                    if (
+                        result.keys() == {"code"}
+                        and isinstance(code, str)
+                        and _ERRORS.get(code) == response.status_code
+                    ):
+                        raise SocketExchangeError(code)
+                    raise SocketExchangeError("unavailable")
+                if not _output_ok(op, result):
+                    raise SocketExchangeError("unavailable")
+                return result
+        finally:
+            os.close(fd)
+
+
+def _content_length(values: list[str], limit: int) -> int | None:
+    if len(values) != 1 or re.fullmatch(r"[1-9][0-9]{0,5}", values[0]) is None:
+        return None
+    length = int(values[0])
+    return length if length <= limit else None
+
+
+async def _invoke(exchange: Exchange, op: str, args: dict[str, Any]) -> dict:
+    if op == "invite":
+        return await exchange.create_invitation(args["account"])
+    if op == "redeem":
+        return await exchange.redeem(args["token"], args["endpoint_id"], args["name"])
+    if op == "revoke":
+        return {"revoked": await exchange.revoke(args["account"], args["device_id"])}
+    return {"devices": await exchange.list_devices(args["account"])}
+
+
+def _response(status: int, payload: dict) -> JSONResponse:
+    return JSONResponse(payload, status_code=status, headers={"cache-control": "no-store"})
+
+
+def socket_app(exchange: Exchange, *, bearer: str | SecretStr, timeout: float = 5.0) -> ASGIApp:
+    """Build an ASGI app for a deployment-provided AF_UNIX FD; no listener is opened here."""
+    auth = _authorization(bearer)
+    limit = _timeout(timeout)
+    routes = {path: op for op, path in _PATHS.items()}
+    slots = asyncio.Semaphore(8)
+    started = False
+
+    async def run_lifespan(receive: Receive, send: Send) -> None:
+        nonlocal started
+        if (await receive())["type"] != "lifespan.startup":
+            return
+        try:
+            await exchange.start()
+        except Exception:
+            with contextlib.suppress(Exception):
+                await exchange.close()
+            await send(
+                {"type": "lifespan.startup.failed", "message": "device exchange unavailable"}
+            )
+            return
+        started = True
+        try:
+            await send({"type": "lifespan.startup.complete"})
+            await receive()
+        finally:
+            started = False
+            try:
+                await exchange.close()
+            except Exception:
+                await send(
+                    {"type": "lifespan.shutdown.failed", "message": "device exchange close failed"}
+                )
+            else:
+                await send({"type": "lifespan.shutdown.complete"})
+
+    async def request(scope: Scope, receive: Receive, op: str) -> JSONResponse:
+        req = Request(scope, receive)
+        if (
+            req.headers.getlist("content-type") != ["application/json"]
+            or req.headers.getlist("content-encoding")
+            or req.headers.getlist("transfer-encoding")
+        ):
+            return _response(422, {"code": "invalid_request"})
+        count = _content_length(req.headers.getlist("content-length"), _MAX_REQUEST)
+        if count is None:
+            return _response(422, {"code": "invalid_request"})
+        async with asyncio.timeout(limit):
+            body = bytearray()
+            async for chunk in req.stream():
+                if len(body) + len(chunk) > count:
+                    return _response(422, {"code": "invalid_request"})
+                body.extend(chunk)
+            if len(body) != count:
+                return _response(422, {"code": "invalid_request"})
+            try:
+                args = load_json_object(body, max_bytes=_MAX_REQUEST, authority=False)
+            except (ValueError, RecursionError):
+                return _response(422, {"code": "invalid_request"})
+            if not _input_ok(op, args):
+                return _response(422, {"code": "invalid_request"})
+            result = await _invoke(exchange, op, args)
+            if not _output_ok(op, result):
+                return _response(503, {"code": "unavailable"})
+            result_response = _response(200, result)
+            if len(result_response.body) > _MAX_RESPONSE:
+                return _response(503, {"code": "unavailable"})
+            return result_response
+
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "lifespan":
+            await run_lifespan(receive, send)
+            return
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        if scope["type"] != "http":
+            return
+        addr = scope.get("server")
+        path = scope["path"]
+        op = routes.get(path)
+        headers = scope.get("headers", ())
+        auth_headers = [v for k, v in headers if k == b"authorization"]
+        hosts = [v for k, v in headers if k == b"host"]
+        # Uvicorn uses (path, None) or None on AF_UNIX and a port tuple on TCP.
+        if (
+            scope.get("client") is not None
+            or (addr is not None and addr[1] is not None)
+            or op is None
+            or scope["method"] != "POST"
+            or scope.get("root_path")
+            or scope.get("query_string")
+            or scope.get("raw_path", path.encode()) != path.encode()
+            or hosts != [_HOST.encode("ascii")]
+        ):
+            reply = _response(404, {"code": "not_found"})
+        elif len(headers) > 24 or sum(len(k) + len(v) for k, v in headers) > 4096:
+            reply = _response(431, {"code": "invalid_request"})
+        elif len(auth_headers) != 1 or not hmac.compare_digest(auth, auth_headers[0]):
+            reply = _response(401, {"code": "forbidden"})
+        elif not started:
+            reply = _response(503, {"code": "unavailable"})
+        elif slots.locked():
+            reply = _response(409, {"code": "busy"})
+        else:
+            async with slots:
+                try:
+                    reply = await request(scope, receive, op)
+                except ClientDisconnect:
+                    return
+                except Exception as exc:
+                    code = getattr(exc, "code", None)
+                    if not isinstance(code, str) or code not in _ERRORS:
+                        code = "unavailable"
+                    reply = _response(_ERRORS[code], {"code": code})
+        await reply(scope, receive, send)
+
+    return app

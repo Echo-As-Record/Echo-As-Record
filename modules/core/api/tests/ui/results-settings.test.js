@@ -7,7 +7,7 @@ const modules = '/v1/settings/module-controls', path = modules + '/recording_upl
 const modelPath = '/v1/settings/account-model', base = 'https://provider.example/v1';
 const tokenA = 'A'.repeat(43), tokenB = 'B'.repeat(43);
 const flush = () => new Promise(resolve => setImmediate(resolve));
-const json = (body, status = 200) => ({ok:status === 200, status, json:async () => body});
+const json = (body, status = 200) => ({ok:status >= 200 && status < 300, status, json:async () => body});
 
 function harness(item, handle) {
   let token = tokenA;
@@ -39,8 +39,15 @@ function harness(item, handle) {
       'replace-label','key-fields','summary','key-help'].map(key => 'account-model-' + key)];
   const nodes = Object.fromEntries(ids.map(id => [id,make('div')]));
   const panel = make('article'); panel.dataset.settingId = item;
-  Object.assign(doc,{getElementById:id => nodes[id], querySelectorAll:() => [panel], createElement:make});
-  const win = {document:doc, confirm:() => true, fetch:async (url, init) => {
+  const account = make('article'); account.dataset.settingId = 'account';
+  if (item === 'my-devices') {
+    for (const id of ['account-settings-link','my-devices-link','my-devices-add','my-devices-refresh',
+      'my-devices-status','my-devices-list','my-devices-invitation','my-devices-code','my-devices-qr']) nodes[id] = make('div');
+    nodes['my-devices-link'].parentElement = make('li');
+    nodes['my-devices-qr'].getContext = () => ({fillRect() {}});
+  }
+  Object.assign(doc,{getElementById:id => nodes[id], querySelectorAll:() => item === 'my-devices' ? [panel,account] : [panel], createElement:make});
+  const win = {document:doc, confirm:() => true, setTimeout, clearTimeout, fetch:async (url, init) => {
     calls.push({url,init,body:init.body === undefined ? undefined : JSON.parse(init.body)});
     assert.equal(init.mode, 'same-origin'); assert.equal(init.redirect, 'error');
     assert.equal(init.credentials, 'omit'); assert.equal(init.cache, 'no-store'); assert.equal(init.referrerPolicy, 'no-referrer');
@@ -48,8 +55,9 @@ function harness(item, handle) {
     if (url === '/v1/settings/navigation') return json({groups:[{id:'core',label:'Core',items:[{id:item,label:'Setting'}]}]});
     return handle(calls.at(-1), token);
   }};
-  const controller = settings(win, assert.fail, undefined, {}, () => token);
-  const show = () => controller.show(item, '', {formal:true,token,accountModuleControls:true,accountModelSettings:true});
+  const controller = settings(win, assert.fail, undefined, {account:{show() {}}}, () => token);
+  const show = () => controller.show(item, '', {formal:true,token,accountModuleControls:true,accountModelSettings:true,
+    account:item === 'my-devices', managed:item === 'my-devices'});
   return {panel,nodes,win,calls,show,controller,changeToken(next) { controller.reset(); token = next; show(); }};
 }
 
@@ -122,4 +130,30 @@ test('confirmed clearing uses an exact PUT; a late clear response cannot affect 
   await flush();
   assert.equal(node('name').value,'second'); assert.equal(node('clear-saved').hidden,false);
   assert.equal(ui.calls.filter(call => call.init.method === 'PUT').length,1);
+});
+
+test('device invitations are shown only in the logged-in panel and cleared when leaving', async () => {
+  const invite = 'ear-device-pair:?origin=https%3A%2F%2Fear.example.test&token=synthetic';
+  const ui = harness('my-devices', ({url,init}) => {
+    if (url === '/v1/devices') return json({devices:[{device_id:'test-a', name:'Mobile'}]});
+    if (url === '/v1/devices/invitations') {
+      assert.equal(init.method,'POST');
+      return json({link:invite,qr:['01','10'],expires_at:Date.now()/1000 + 300},201);
+    }
+    assert.equal(url,'/v1/devices/test-a');
+    assert.equal(init.method,'DELETE');
+    return json({revoked:true});
+  });
+  ui.show(); await flush();
+  const node = id => ui.nodes['my-devices-' + id];
+  assert.equal(node('add').disabled,false);
+  node('add').fire('click'); await flush();
+  assert.equal(node('code').value,invite);
+  assert.equal(node('qr').hidden,false);
+  node('list').find(e => e.tag === 'button')[0].fire('click'); await flush();
+  assert.equal(node('list').childElementCount,0);
+  ui.controller.hide();
+  assert.equal(node('code').value,'');
+  assert.equal(node('qr').hidden,true);
+  assert.ok(ui.calls.every(call => !call.url.includes('token=')));
 });

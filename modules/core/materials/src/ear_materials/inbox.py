@@ -21,6 +21,7 @@ from uuid import uuid4
 
 from ear_contracts.source_material import IDENTIFIER, KIND, MAX_MATERIAL_BYTES, Material
 
+from ear_materials.context_archive import MAX_CONTEXT_BYTES, validate_context
 from ear_materials.policy import (
     InvalidPayload,
     MaterialConflict,
@@ -235,7 +236,8 @@ class Inbox:
     @staticmethod
     def _existing(db: sqlite3.Connection, source: str, material: Material) -> sqlite3.Row | None:
         return db.execute(
-            "SELECT id,metadata,size,limit_bytes,digest,state FROM materials_v1 "
+            "SELECT id,metadata,size,limit_bytes,digest,state,payload IS NOT NULL AS retained "
+            "FROM materials_v1 "
             "WHERE source=? AND kind=? AND material_id=?",
             (source, material.kind, material.material_id),
         ).fetchone()
@@ -252,8 +254,89 @@ class Inbox:
             return row["limit_bytes"]
         return policy.limit(source, material.kind, material.version)
 
+    @staticmethod
+    def _matching_receipt(
+        row: sqlite3.Row, metadata: str, size: int, sha256: str, *, archive: bool
+    ) -> Receipt:
+        if (row["metadata"], row["size"], row["digest"]) != (metadata, size, sha256) or (
+            archive and (row["state"] != "dispatched" or not row["retained"])
+        ):
+            raise MaterialConflict("material identity conflict")
+        return Receipt(row["id"], row["state"], True)
+
+    def receipt(
+        self, source: str, material: Material, *, size: int, sha256: str, archive: bool = False
+    ) -> Receipt | None:
+        """Look up an authenticated replay without accepting or re-uploading its bytes."""
+        if re.fullmatch(IDENTIFIER, source) is None:
+            raise MaterialRejected("invalid source")
+        with self._connect() as db:
+            row = self._existing(db, source, material)
+        if row is None:
+            return None
+        return self._matching_receipt(
+            row, material.model_dump_json(), size, sha256, archive=archive
+        )
+
     def accept(self, source: str, material: Material, stream: BinaryIO, policy: Policy) -> Receipt:
+        return self._accept(source, material, stream, policy)
+
+    def accept_verified(
+        self,
+        source: str,
+        material: Material,
+        stream: BinaryIO,
+        policy: Policy,
+        *,
+        size: int,
+        sha256: str,
+    ) -> Receipt:
+        """Compare the transport manifest to the same bytes that are durably saved."""
+        return self._accept(source, material, stream, policy, expected=(size, sha256))
+
+    def archive_context(
+        self,
+        source: str,
+        material: Material,
+        stream: BinaryIO,
+        policy: Policy,
+        *,
+        size: int,
+        sha256: str,
+    ) -> Receipt:
+        """Commit the original Context to its terminal archive in the account inbox.
+
+        Unlike queue delivery, completion here must not discard the durable blob.
+        """
+        if (
+            (material.kind, material.version, material.media_type)
+            != ("recording_context", 1, "application/gzip")
+            or type(size) is not int
+            or not 1 <= size <= MAX_CONTEXT_BYTES
+        ):
+            raise MaterialRejected("invalid recording context format or size")
+        return self._accept(source, material, stream, policy, expected=(size, sha256), archive=True)
+
+    def _accept(
+        self,
+        source: str,
+        material: Material,
+        stream: BinaryIO,
+        policy: Policy,
+        *,
+        expected: tuple[int, str] | None = None,
+        archive: bool = False,
+    ) -> Receipt:
         limit = self.limit(source, material, policy)
+        if expected is not None:
+            if (
+                type(expected[0]) is not int
+                or not 1 <= expected[0] <= MAX_MATERIAL_BYTES
+                or not isinstance(expected[1], str)
+                or not re.fullmatch(r"[0-9a-f]{64}", expected[1])
+            ):
+                raise MaterialRejected("invalid material attachment")
+            limit = min(limit, expected[0])
         try:
             with tempfile.TemporaryFile(dir=self.root) as staged:
                 digest = hashlib.sha256()
@@ -272,8 +355,16 @@ class Inbox:
                     staged.write(block)
                 if not size:
                     raise MaterialRejected("empty material")
+                fingerprint = digest.hexdigest()
+                if expected is not None and (size, fingerprint) != expected:
+                    raise MaterialRejected("material attachment mismatch")
                 staged.seek(0)
-                return self._save(source, material, staged, policy, size, digest.hexdigest())
+                if archive:
+                    validate_context(staged)
+                    staged.seek(0)
+                return self._save(
+                    source, material, staged, policy, size, fingerprint, archive=archive
+                )
         except OSError:
             raise MaterialUnavailable("cannot stage material") from None
 
@@ -285,15 +376,16 @@ class Inbox:
         policy: Policy,
         size: int,
         digest: str,
+        *,
+        archive: bool = False,
     ) -> Receipt:
         meta = material.model_dump_json()
+        state = "dispatched" if archive else "accepted"
         with self._connect() as db, db:
             db.execute("BEGIN IMMEDIATE")
             row = self._existing(db, source, material)
             if row is not None:
-                if (row["metadata"], row["size"], row["digest"]) != (meta, size, digest):
-                    raise MaterialConflict("material identity conflict")
-                return Receipt(row["id"], row["state"], True)
+                return self._matching_receipt(row, meta, size, digest, archive=archive)
             route = policy.route(source, material.kind, material.version)
             if size > route.max_bytes:
                 raise MaterialRejected("material exceeds size limit")
@@ -301,7 +393,7 @@ class Inbox:
             seq = db.execute(
                 "INSERT INTO materials_v1 (id,source,kind,material_id,metadata,target,"
                 "size,limit_bytes,digest,"
-                "state,payload) VALUES (?,?,?,?,?,?,?,?,?,'accepted',zeroblob(?))",
+                "state,payload) VALUES (?,?,?,?,?,?,?,?,?,?,zeroblob(?))",
                 (
                     identifier,
                     source,
@@ -312,6 +404,7 @@ class Inbox:
                     size,
                     route.max_bytes,
                     digest,
+                    state,
                     size,
                 ),
             ).lastrowid
@@ -319,7 +412,7 @@ class Inbox:
             with db.blobopen("materials_v1", "payload", seq) as blob:
                 while block := staged.read(_CHUNK):
                     blob.write(block)
-            return Receipt(identifier, "accepted", False)
+            return Receipt(identifier, state, False)
 
     @contextmanager
     def _worker_lock(self, target: str) -> Iterator[bool]:

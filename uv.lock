@@ -16,6 +16,7 @@ members = [
     "ear-contract-primitives",
     "ear-contracts",
     "ear-dependency",
+    "ear-device-exchange",
     "ear-extraction",
     "ear-habit",
     "ear-ingest",
@@ -300,9 +301,16 @@ dependencies = [
     { name = "uvicorn" },
 ]
 
+[package.optional-dependencies]
+device-exchange = [
+    { name = "ear-device-exchange", extra = ["earlink"] },
+    { name = "qrcode" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "ear-contracts", editable = "modules/core/framework/contracts" },
+    { name = "ear-device-exchange", extras = ["earlink"], marker = "extra == 'device-exchange'", editable = "modules/core/device_exchange" },
     { name = "ear-extraction", editable = "modules/extraction/activity" },
     { name = "ear-materials", editable = "modules/core/materials" },
     { name = "ear-module-sdk", editable = "modules/core/framework/sdk" },
@@ -313,8 +321,10 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.115" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "mcp", specifier = ">=1.12,<2" },
+    { name = "qrcode", marker = "extra == 'device-exchange'", specifier = ">=8,<9" },
     { name = "uvicorn", specifier = ">=0.34" },
 ]
+provides-extras = ["device-exchange"]
 
 [[package]]
 name = "ear-collect-legacy"
@@ -390,6 +400,30 @@ requires-dist = [
     { name = "ear-contracts", editable = "modules/core/framework/contracts" },
     { name = "ear-storage-client", editable = "modules/core/storage/client" },
 ]
+
+[[package]]
+name = "ear-device-exchange"
+version = "0.1.0"
+source = { editable = "modules/core/device_exchange" }
+dependencies = [
+    { name = "ear-contracts" },
+    { name = "ear-materials" },
+]
+
+[package.optional-dependencies]
+earlink = [
+    { name = "earlink-pc" },
+    { name = "iroh" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "ear-contracts", editable = "modules/core/framework/contracts" },
+    { name = "ear-materials", editable = "modules/core/materials" },
+    { name = "earlink-pc", marker = "extra == 'earlink'", git = "https://github.com/Echo-As-Record/EarLink.git?subdirectory=examples%2Fpc&rev=2ebfac12b6b193386735c97dd2373595a72259fb" },
+    { name = "iroh", marker = "extra == 'earlink'", specifier = "==1.2.0" },
+]
+provides-extras = ["earlink"]
 
 [[package]]
 name = "ear-extraction"
@@ -726,6 +760,7 @@ dev = [
     { name = "ear-collect-librechat" },
     { name = "ear-contracts" },
     { name = "ear-dependency" },
+    { name = "ear-device-exchange" },
     { name = "ear-extraction" },
     { name = "ear-habit" },
     { name = "ear-ingest" },
@@ -755,6 +790,7 @@ dev = [
     { name = "ear-collect-librechat", editable = "modules/collection/librechat" },
     { name = "ear-contracts", editable = "modules/core/framework/contracts" },
     { name = "ear-dependency", editable = "modules/core/dependency" },
+    { name = "ear-device-exchange", editable = "modules/core/device_exchange" },
     { name = "ear-extraction", editable = "modules/extraction/activity" },
     { name = "ear-habit", editable = "modules/applications/habit" },
     { name = "ear-ingest", editable = "modules/core/ingest" },
