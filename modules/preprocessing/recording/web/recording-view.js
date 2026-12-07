@@ -139,6 +139,7 @@
   function mount(ctx) {
     const {win, el, button, route, session, signal, request, navigate} = ctx;
     const {$, status, listStatus, detail, upload, refresh, list, active, receiptItem} = ui.uploadPanels(ctx,label,'任务',formMarkup);
+    if (ctx.settingsLink) $('results-module-heading').after(ctx.settingsLink);
     const form = $('module-audio-form');
     const {receipt, invalidReceipt} = route;
     let enabled, processing, busy = false, loading = false, readController;
