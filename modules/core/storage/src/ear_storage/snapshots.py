@@ -117,8 +117,11 @@ def validate_lease(conn: psycopg.Connection, principal: Principal, snapshot_id: 
             raise SnapshotUnavailable("snapshot coverage changed; create a new snapshot")
 
 
+_ATTRIBUTION_PROFILES = ("attribution", "recording_attribution", "location_attribution")
+
+
 def _profile_module(profile: object) -> str | None:
-    if profile in ("attribution", "recording_attribution", "location_attribution"):
+    if profile in _ATTRIBUTION_PROFILES:
         return str(profile)
     if profile == "transcript_extraction":
         return "extraction"
@@ -192,7 +195,7 @@ def _sources(
         ):
             if (
                 kind == "system"
-                and profile == "attribution"
+                and profile in _ATTRIBUTION_PROFILES
                 and os.getenv("EAR_ATTR_GROUP_VISIBILITY") == "1"
             ):
                 # NULL verdicts neither admit a row nor veto its siblings.
@@ -503,13 +506,15 @@ def load_reader(
         "WHERE snapshot_id=%s"
     )
     params: list[object] = [sid]
-    if operation is not None and principal.module == "attribution":
+    if operation is not None and principal.module in _ATTRIBUTION_PROFILES:
+        # The writer can also own unprofiled leases. Only narrow its matching profile;
+        # a different marker must reach the full reader's metadata validation.
         scope = attribution_item_filter(*operation)
         if scope and conn.execute(
             "SELECT record_text FROM storage.snapshot_items WHERE snapshot_id=%s "
             "AND kind='profile' AND item_key='v1'",
             (sid,),
-        ).fetchone() == ('"attribution"',):
+        ).fetchone() == (canonical_json(principal.module),):
             clause, values = scope
             statement += sql.SQL(
                 " AND (kind IN ('registry','profile','type_revision','completion_index') OR ({}))"
