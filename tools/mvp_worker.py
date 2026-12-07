@@ -621,7 +621,19 @@ def healthy(config: Settings) -> bool:
                 return False
         finally:
             os.close(lock)
-        data = json.loads(read_private_at(fd, "health.json", limit=2048))
+        # State.health publishes via os.replace. A reader of the old inode can
+        # observe nlink == 0 or a different named inode during strict validation.
+        # Discard that snapshot and validate the replacement from scratch once.
+        snapshot = os.stat("health.json", dir_fd=fd, follow_symlinks=False)
+        try:
+            body = read_private_at(fd, "health.json", limit=2048)
+        except ValueError:
+            if identity(snapshot) == identity(
+                os.stat("health.json", dir_fd=fd, follow_symlinks=False)
+            ):
+                raise
+            body = read_private_at(fd, "health.json", limit=2048)
+        data = json.loads(body)
         fresh, current = directory(checked_path(config.state_dir), private=True)
         os.close(fresh)
         if chain != current or set(data) != {

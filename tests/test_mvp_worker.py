@@ -1053,6 +1053,34 @@ def test_health_is_readonly_rejects_stale_namespace_and_unlocked_state(tmp_path)
     assert path.read_bytes() == before
 
 
+@pytest.mark.parametrize(("new_status", "exit_code"), [("busy", 0), ("failed", 1)])
+def test_healthcheck_reads_new_snapshot_after_atomic_replace(
+    tmp_path, monkeypatch, capsys, new_status, exit_code
+):
+    path = write_config(tmp_path, settings(tmp_path))
+    state = worker.State(worker.load_config(str(path)))
+    try:
+        state.health("ready")
+        original_read = os.read
+        replaced = False
+
+        def read(fd, limit):
+            nonlocal replaced
+            content = original_read(fd, limit)
+            if not replaced and worker.identity(os.fstat(fd)) == worker.identity(
+                (state.path / "health.json").stat()
+            ):
+                replaced = True
+                state.health(new_status)
+            return content
+
+        monkeypatch.setattr(os, "read", read)
+        assert worker.main(["--config", str(path), "--healthcheck"]) == exit_code
+        assert replaced and capsys.readouterr() == ("", "")
+    finally:
+        state.close()
+
+
 def test_healthcheck_does_not_connect_or_acquire_worker_state(tmp_path, monkeypatch):
     cfg = worker.Settings.model_validate(settings(tmp_path))
     path = write_config(
