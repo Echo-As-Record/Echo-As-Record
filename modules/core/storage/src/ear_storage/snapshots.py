@@ -8,11 +8,12 @@ Only deployment code may call sweep_expired; transport exposes client methods.
 from __future__ import annotations
 
 import json
+import os
 import secrets
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 import psycopg
@@ -26,7 +27,7 @@ from ear_contracts import (
     VersionRef,
     is_id,
 )
-from ear_storage_client import InvalidRequest, PermissionDenied
+from ear_storage_client import InvalidRequest, PermissionDenied, Query
 from ear_storage_client.completion import _indexed_result
 from ear_storage_client.engine import State, canonical_json
 from ear_storage_client.memory import _StateReader
@@ -189,6 +190,25 @@ def _sources(
             ("version", "versions"),
             ("system", "system_records"),
         ):
+            if (
+                kind == "system"
+                and profile == "attribution"
+                and os.getenv("EAR_ATTR_GROUP_VISIBILITY") == "1"
+            ):
+                # NULL verdicts neither admit a row nor veto its siblings.
+                yield (
+                    sql.SQL(
+                        "WITH checked AS MATERIALIZED ("
+                        "SELECT r.id,r.seq,r.data_type,r.record_text,({}) AS allowed FROM {} r"
+                        ") "
+                        "SELECT %s::text,r.id||'/'||r.seq,r.data_type,r.record_text FROM checked r "
+                        "WHERE r.data_type=ANY(%s) AND r.allowed IS TRUE "
+                        "AND NOT EXISTS (SELECT 1 FROM checked AS c "
+                        "WHERE c.id = r.id AND c.allowed IS FALSE)"
+                    ).format(visible_trace_sql(reads), table(module, name)),
+                    [kind, projected],
+                )
+                continue
             yield (
                 sql.SQL(
                     "SELECT %s::text,r.id||'/'||r.seq,r.data_type,r.record_text FROM {} r "
@@ -409,8 +429,49 @@ class MaterializedReader(_StateReader):
         return getattr(self, method)(*args, **kwargs)
 
 
+def attribution_item_filter(
+    method: str, args: tuple[object, ...]
+) -> tuple[sql.Composable, Sequence[object]] | None:
+    if method == "is_processed" and len(args) == 2:
+        consumer, event_id = args
+        if (
+            isinstance(consumer, str)
+            and consumer
+            and "\x00" not in consumer
+            and isinstance(event_id, str)
+            and event_id
+            and "\x00" not in event_id
+        ):
+            return sql.SQL("kind='processed' AND item_key=%s"), [consumer + "/" + event_id]
+    if method in {"get", "get_many", "get_system_record"} and len(args) == 1:
+        batch = args[0]
+        ids: Sequence[object] = (batch,)
+        if method == "get_many":
+            if not isinstance(batch, (list, tuple)) or not 1 <= len(batch) <= 1000:
+                return None
+            ids = cast(Sequence[object], batch)
+        if all(isinstance(item, str) and is_id(item) for item in ids):
+            return (
+                sql.SQL(
+                    "kind IN ('raw','version','system','completion') AND "
+                    "split_part(item_key,'/',1)=ANY(%s)"
+                ),
+                [list(ids)],
+            )
+    if method == "query" and len(args) == 1:
+        query = args[0]
+        if isinstance(query, Query) and query.unreferenced_by is None:
+            return sql.SQL("kind IN ('raw','version','system') AND data_type=%s"), [query.data_type]
+    return None
+
+
 def load_reader(
-    conn: psycopg.Connection, principal: Principal, sid: str, limits: SnapshotLimits
+    conn: psycopg.Connection,
+    principal: Principal,
+    sid: str,
+    limits: SnapshotLimits,
+    *,
+    operation: tuple[str, tuple[object, ...]] | None = None,
 ) -> MaterializedReader:
     validate_lease(conn, principal, sid)
     # Recheck actual persisted sizes before driver buffering, including after service restart.
@@ -437,11 +498,25 @@ def load_reader(
     # The caller holds the shared gate throughout this hydration. Check current
     # ownership once per consumer, including denials, never across reads or leases.
     consumer_access: dict[str, bool] = {}
-    for kind, key, dtype, text in conn.execute(
+    statement: sql.Composable = sql.SQL(
         "SELECT kind,item_key,data_type,record_text FROM storage.snapshot_items "
-        "WHERE snapshot_id=%s ORDER BY kind,item_key",
-        (sid,),
-    ):
+        "WHERE snapshot_id=%s"
+    )
+    params: list[object] = [sid]
+    if operation is not None and principal.module == "attribution":
+        scope = attribution_item_filter(*operation)
+        if scope and conn.execute(
+            "SELECT record_text FROM storage.snapshot_items WHERE snapshot_id=%s "
+            "AND kind='profile' AND item_key='v1'",
+            (sid,),
+        ).fetchone() == ('"attribution"',):
+            clause, values = scope
+            statement += sql.SQL(
+                " AND (kind IN ('registry','profile','type_revision','completion_index') OR ({}))"
+            ).format(clause)
+            params.extend(values)
+    statement += sql.SQL(" ORDER BY kind,item_key")
+    for kind, key, dtype, text in conn.execute(statement, params):
         if kind == "profile":
             try:
                 captured = json.loads(text)
@@ -451,6 +526,15 @@ def load_reader(
                 raise SnapshotUnavailable("invalid snapshot profile metadata")
             profile = captured
             continue
+        if kind == "completion_index":
+            try:
+                marker = json.loads(text)
+            except ValueError:
+                raise SnapshotUnavailable("invalid completion index metadata") from None
+            if key != "v1" or dtype or type(marker) is not int or marker != 1:
+                raise SnapshotUnavailable("invalid completion index metadata")
+            completion_index = True
+            continue
         # The marker sorts before raw/registry items. Old leases may have
         # persisted the broader raw projection; never hydrate those payloads.
         if kind == "raw" and not _projects_type(profile, dtype, "raw_record"):
@@ -459,11 +543,7 @@ def load_reader(
             if kind in {"raw", "version", "system", "completion"}:
                 denied.add(key.split("/")[0])
             continue
-        if kind == "completion_index":
-            if key != "v1" or json.loads(text) != 1:
-                raise SnapshotUnavailable("invalid completion index metadata")
-            completion_index = True
-        elif kind == "completion":
+        if kind == "completion":
             if json.loads(text) != dtype:
                 raise SnapshotUnavailable("invalid completion index metadata")
             state.completions[key] = dtype

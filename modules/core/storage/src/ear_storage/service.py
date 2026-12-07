@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
@@ -922,7 +923,16 @@ class SnapshotReader(AuthorizedReaderMethods):
 
     def _read(self, method: str, *args: Any, **kwargs: Any) -> Any:
         with self._client._lease_session(self.snapshot_id, shared=True) as (conn, principal):
-            reader = load_reader(conn, principal, self.snapshot_id, self._client._snapshot_limits)
+            operation = (
+                (method, args) if not kwargs and os.getenv("EAR_ATTR_SCOPED_READS") == "1" else None
+            )
+            reader = load_reader(
+                conn,
+                principal,
+                self.snapshot_id,
+                self._client._snapshot_limits,
+                operation=operation,
+            )
             result = reader.authorized_read(method, *args, **kwargs)
             validate_lease(conn, principal, self.snapshot_id)
             return result
