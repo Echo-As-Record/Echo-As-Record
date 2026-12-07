@@ -21,7 +21,8 @@ SYSTEM: Final = "system"
 MODULES: Final = (
     "storage",
     "adapter",
-    "attribution",
+    "recording_attribution",
+    "location_attribution",
     "extraction",
     "dependency",
     "api",

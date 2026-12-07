@@ -1,4 +1,4 @@
-"""Additive business readers; legacy uncertainty is never an automatic unlock."""
+"""Read only complete attribution records from the responsible domain writer."""
 
 from __future__ import annotations
 
@@ -68,20 +68,21 @@ class Attribution:
     subject: SequentialRecord
     target_type: str
     target_id: str
-    # None is legacy/unknown, NOT False.
-    protected: bool | None
+    protected: bool
 
 
 def read_attribution(reader: Reader, record: SemanticRecord) -> Attribution:
+    if record.data_type != "person_attribution" or record.writer != "recording_attribution":
+        raise DomainError("invalid_attribution")
     payload = record.payload
     subject = raw_subject(reader, payload.get("subject_id", ""))
     kind = PAIRS[subject.data_type]
-    if payload.get("subject_type", subject.data_type) != subject.data_type:
+    if payload.get("subject_type") != subject.data_type:
         raise DomainError("subject_type_mismatch")
     if payload.get("target_type") != kind or not is_id(payload.get("target_id", "")):
         raise DomainError("target_type_mismatch")
     protected = payload.get("user_protected")
-    if protected is not None and type(protected) is not bool:
+    if type(protected) is not bool:
         raise DomainError("invalid_protection")
     return Attribution(subject, kind, payload["target_id"], protected)
 

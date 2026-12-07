@@ -97,16 +97,6 @@ class BusinessPlanner:
         event: ReevaluationRequested,
     ) -> list[WriteOp]:
         attribution = read_attribution(reader, record)
-        if attribution.protected is None:
-            return [
-                finish(
-                    event,
-                    record,
-                    "not_applicable",
-                    reason="legacy_protection_unknown",
-                    disposition="kept_protected",
-                )
-            ]
         fence = read_fence(reader)
         if attribution.protected:
             try:
@@ -136,7 +126,7 @@ class BusinessPlanner:
             fence,
             f"reevaluation:{record.version}:{fence.reference_revision}",
         )
-        # Preserve legacy/extensions; never upgrade protection by inference from references.
+        # Preserve extension fields; never upgrade protection by inference from references.
         payload = dict(record.payload)
         payload["target_id"] = target
         changed = payload != record.payload

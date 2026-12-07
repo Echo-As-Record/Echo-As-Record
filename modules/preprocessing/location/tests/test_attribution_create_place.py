@@ -5,10 +5,11 @@ from threading import Barrier
 
 import pytest
 from ear_api.models import FeedbackInput
-from ear_attribution import AttributionService, BusinessPlanner
-from ear_attribution.feedback import feedback_result_id
-from ear_attribution.state import STATE_ID, read_fence
 from ear_contracts import DataChanged, SemanticRecord, new_id
+from ear_location_attribution.feedback import feedback_result_id
+from ear_location_attribution.planning import BusinessPlanner
+from ear_location_attribution.service import AttributionService
+from ear_location_attribution.state import STATE_ID, read_fence
 from ear_storage_client import (
     Context,
     Create,
@@ -20,7 +21,7 @@ from ear_storage_client import (
     Update,
 )
 
-from .support import CONFIG, append, attr, feedback, present, request, setup
+from .attribution_support import CONFIG, append, attr, feedback, present, request, setup
 
 
 def receipt(client, event):
@@ -32,7 +33,7 @@ def command_event(storage, ids, **extra):
         storage,
         "feedback",
         {
-            "module": "attribution",
+            "module": "location_attribution",
             "command": {"kind": "create_place", "name": "Synthetic place", "gps_ids": ids, **extra},
         },
     )
@@ -68,9 +69,11 @@ def seed_place(client, refs, **extra):
 def edit_attribution(client, record, payload):
     client.write(
         [
-            Update("attribution", record.id, record.version, payload),
+            Update("place_attribution", record.id, record.version, payload),
             RegisterDependencies(
-                "attribution", record.id, [d.depends_on for d in client.dependencies_of(record.id)]
+                "place_attribution",
+                record.id,
+                [d.depends_on for d in client.dependencies_of(record.id)],
             ),
         ],
         Context.system(),
@@ -120,7 +123,7 @@ def test_create_before_raw_delivery_normalized_api_shape_and_repeat():
         assert deps[0].depends_on.id == target.id and deps[0].depends_on.version == 1
         assert set(deps[0].fields or ()) == {"references", "is_unknown"}
     state = present(client.get_system_record(STATE_ID))
-    assert state.payload["reference_revision"] == 1 and state.payload["next_person_number"] == 1
+    assert state.payload["reference_revision"] == 1 and "next_person_number" not in state.payload
     unknown = present(client.get(state.payload["unknown_place_id"]))
     assert unknown.payload["references"] == [] and unknown.payload["is_unknown"] is True
     before = len(storage.events)
@@ -129,7 +132,7 @@ def test_create_before_raw_delivery_normalized_api_shape_and_repeat():
     # Same feedback, different delivery ID must also reuse its durable receipt.
     service.handle(event.model_copy(update={"event_id": new_id()}))
     assert len(storage.events) == before
-    assert client.count(Query("place")) == 2 and client.count(Query("attribution")) == 2
+    assert client.count(Query("place")) == 2 and client.count(Query("place_attribution")) == 2
     assert receipt(client, event) == p
 
 
@@ -147,7 +150,7 @@ def test_move_multiple_old_references_same_batch_preserves_fields_history_and_de
     client.write(
         [
             PutSystemRecord(
-                "attribution_state",
+                "location_attribution_state",
                 STATE_ID,
                 {**state.payload, "extension": ["state"]},
                 expected_revision=state.revision,
@@ -182,7 +185,7 @@ def test_move_multiple_old_references_same_batch_preserves_fields_history_and_de
     after_state = present(client.get_system_record(STATE_ID))
     assert after_state.payload["extension"] == ["state"]
     assert after_state.payload["reference_revision"] == state.payload["reference_revision"] + 1
-    assert after_state.payload["next_person_number"] == state.payload["next_person_number"]
+    assert "next_person_number" not in after_state.payload
     changes = [
         e
         for e in storage.events[before:]
@@ -214,9 +217,9 @@ def test_bad_gps_list_no_business_writes(ids):
     event = command_event(storage, ids)
     service.handle(event)
     assert receipt(client, event)["error_code"] == "invalid_gps_ids"
-    assert client.count(Query("place")) == 0 and client.count(Query("attribution")) == 0
+    assert client.count(Query("place")) == 0 and client.count(Query("place_attribution")) == 0
     assert client.get_system_record(STATE_ID) is None
-    assert client.is_processed("attribution", event.event_id)
+    assert client.is_processed("location_attribution", event.event_id)
 
 
 def test_duplicate_gps_rejected_not_silently_deduplicated():
@@ -248,7 +251,7 @@ def test_mixed_selection_invalid_last_item_rolls_back_everything(bad):
         receipt(client, event)["error_code"]
         == {
             "missing": "invalid_subject",
-            "voiceprint": "subject_type_mismatch",
+            "voiceprint": "invalid_subject",
             "semantic": "invalid_subject",
             "coordinates": "invalid_coordinates",
         }[bad]
@@ -284,11 +287,7 @@ def test_protection_conflict_entire_selection_rejected(protection):
     event = command_event(storage, [a.data_id, b.data_id])
     service.handle(event)
     assert receipt(client, event)["error_code"] == (
-        "protected_attribution_conflict"
-        if protection is True
-        else "invalid_protection"
-        if protection == "invalid"
-        else "legacy_protection_unknown"
+        "protected_attribution_conflict" if protection is True else "invalid_protection"
     )
     assert attr(client, b) == previous and attr(client, a).version == 1
     assert client.count(Query("place")) == 1 and client.get_system_record(STATE_ID) == before
@@ -352,7 +351,7 @@ def test_late_failure_no_half_write_including_fence_receipt_and_marker(late_faul
     before = len(storage.events)
     if late_fault == "collision":
         result = client.write(
-            [*ops, MarkProcessed("attribution", event.event_id), Create("place", old, {})],
+            [*ops, MarkProcessed("location_attribution", event.event_id), Create("place", old, {})],
             Context.feedback(event.data_id),
         )
         assert present(result.conflict).reason == "id_exists"
@@ -360,14 +359,14 @@ def test_late_failure_no_half_write_including_fence_receipt_and_marker(late_faul
         ops = [op for op in ops if not isinstance(op, RegisterDependencies)]
         with pytest.raises(InvalidRequest):
             client.write(
-                [*ops, MarkProcessed("attribution", event.event_id)],
+                [*ops, MarkProcessed("location_attribution", event.event_id)],
                 Context.feedback(event.data_id),
             )
     assert client.get(target) is None and client.get_system_record(STATE_ID) == state
     assert attr(client, e) == original
     assert present(client.get(old)).payload["references"] == [e.data_id]
     assert client.get_system_record(feedback_result_id(event.data_id)) is None
-    assert not client.is_processed("attribution", event.event_id)
+    assert not client.is_processed("location_attribution", event.event_id)
     assert len(storage.events) == before
     service.handle(event)
     assert receipt(client, event)["status"] == "succeeded"
@@ -434,7 +433,7 @@ def test_create_and_automatic_match_stale_plans_conflict_and_recompute(which_fir
     result = client.write(second, context2)
     if which_first == "create":
         assert present(result.conflict).reason == "revision_mismatch"
-        assert client.query(Query("attribution", where={"subject_id": b.data_id})).items == ()
+        assert client.query(Query("place_attribution", where={"subject_id": b.data_id})).items == ()
         service.handle(b)
         assert attr(client, b).payload["target_id"] == receipt(client, event)["new_target_id"]
     else:
@@ -484,13 +483,13 @@ def test_concurrent_workers_fenced_no_duplicate_or_orphan(race, initialized):
         ["rejected", "succeeded"] if race == "overlap" else ["succeeded", "succeeded"]
     )
     assert client.count(Query("place")) == (3 if race == "disjoint" else 2)
-    assert client.count(Query("attribution")) == (2 if race == "disjoint" else 1)
+    assert client.count(Query("place_attribution")) == (2 if race == "disjoint" else 1)
     if race == "overlap":
         assert {receipt(client, e)["error_code"] for e in events} == {
             None,
             "protected_attribution_conflict",
         }
-    assert all(client.is_processed("attribution", e.event_id) for e in events)
+    assert all(client.is_processed("location_attribution", e.event_id) for e in events)
     assert all(
         isinstance(client.get(id), SemanticRecord)
         for e in events
@@ -535,4 +534,4 @@ def test_malformed_candidate_state_fails_closed_without_initializing_state(damag
         "invalid_references" if damage == "malformed_refs" else "invalid_unknown_place"
     )
     assert client.get_system_record(STATE_ID) is None
-    assert client.count(Query("attribution")) == 0 and client.count(Query("place")) == 1
+    assert client.count(Query("place_attribution")) == 0 and client.count(Query("place")) == 1

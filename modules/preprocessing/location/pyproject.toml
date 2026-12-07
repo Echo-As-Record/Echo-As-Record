@@ -20,3 +20,7 @@ build-backend = "uv_build"
 
 [tool.uv.build-backend]
 module-name = ["geo_adapter", "ear_location_attribution"]
+
+[tool.uv]
+# In-place demo updates must rebuild local wheels when runtime sources change.
+cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*.py" }]

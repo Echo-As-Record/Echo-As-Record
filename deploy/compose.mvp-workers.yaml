@@ -5,9 +5,8 @@
 # Each host JSON must be UID 10001, exactly 0600, regular, singly linked; no symlinks.
 # All JSONs set state_dir=/state and their own stable journal_namespace + consumer.
 # Required: module, storage_url (http://storage:8000), storage_token (PRIVATE JSON ONLY),
-# consumer (attribution / extraction.jobs / dependency.changes), journal_namespace, state_dir.
-# ③: cosine_threshold and gps_threshold_m are required (no defaults). Keep only
-# those two for legacy matching; see the attribution implementation guide for grouped scoring.
+# consumer (extraction.jobs / dependency.changes), journal_namespace, state_dir.
+# Domain attribution workers are independently configured via compose.split-attribution.yaml.
 # ④: gateway_url (e.g. http://gateway:8087), model; no provider/token environment variables.
 # schedule is absent by default; opt in with start=<explicit UTC RFC3339 Z>, every_seconds.
 # ⑤: server scheduler authority/explicit grants required; no full_visibility escape hatch.
@@ -38,12 +37,6 @@ x-mvp-worker: &mvp-worker
     replicas: 1
 
 services:
-  mvp-attribution:
-    <<: *mvp-worker
-    secrets:
-      - source: mvp_attribution_config
-        target: worker-config.json
-    volumes: [mvp_attribution_state:/state]
   mvp-extraction:
     <<: *mvp-worker
     secrets:
@@ -60,13 +53,10 @@ services:
 # These environment variables contain paths only, NEVER secret values.
 # Local Compose preserves host ownership/mode instead of enforcing secret.uid/mode.
 secrets:
-  mvp_attribution_config:
-    file: ${EAR_MVP_ATTRIBUTION_CONFIG_FILE:?Explicit private attribution JSON required}
   mvp_extraction_config:
     file: ${EAR_MVP_EXTRACTION_CONFIG_FILE:?Explicit private extraction JSON required}
   mvp_dependency_config:
     file: ${EAR_MVP_DEPENDENCY_CONFIG_FILE:?Explicit private dependency JSON required}
 volumes:
-  mvp_attribution_state:
   mvp_extraction_state:
   mvp_dependency_state:

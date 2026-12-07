@@ -73,15 +73,14 @@ class CommitJournal:
     @classmethod
     @contextmanager
     def hold_drained(cls, directory: Path, *, namespace: str) -> Iterator[Callable[[], None]]:
-        """Hold legacy inode locks across an offline handoff. Never initialize a journal.
+        """Check and hold an existing, drained journal for standby readiness.
 
-        Not a storage cutover or proof that the consumer has no work. The operator
-        must also fence the old credential and check the durable consumer and graph.
+        This is a local integrity/emptiness check, not proof of broker or database state.
         """
         files = JournalFiles(directory, existing_only=True)
         try:
             # No DDL, no initialization, no checkpointing. A hot rollback journal
-            # is handled by the original worker, not by the handoff check.
+            # is handled by the original worker, not by the readiness check.
             db = sqlite3.connect(files.uri.replace("?mode=rw", "?mode=ro"), uri=True)
             try:
                 db.execute("PRAGMA trusted_schema=OFF")
@@ -94,7 +93,7 @@ class CommitJournal:
                     or db.execute("SELECT namespace FROM identity").fetchall() != [(namespace,)]
                     or db.execute("SELECT 1 FROM pending LIMIT 1").fetchone() is not None
                 ):
-                    raise ValueError("legacy journal not drained or namespace mismatch")
+                    raise ValueError("worker journal not drained or namespace mismatch")
                 files.validate()
                 yield files.validate
                 files.validate()

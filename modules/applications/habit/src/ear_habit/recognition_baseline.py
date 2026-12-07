@@ -97,7 +97,8 @@ def confirmed_candidates(
             continue
         attrs = list(
             iter_query(
-                reader, Query("attribution", where={"subject_id": voice}, include_superseded=True)
+                reader,
+                Query("person_attribution", where={"subject_id": voice}, include_superseded=True),
             )
         )
         if len(attrs) > 1:

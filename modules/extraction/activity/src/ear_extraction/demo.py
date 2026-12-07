@@ -82,6 +82,19 @@ def fixture_registry() -> Registry:
     )
 
 
+def observation_dependency(kind: str, relation_id: str, subject_id: str):
+    """Synthetic explicit mappings use a fixed target, not a candidate reference search."""
+    from ear_contracts import VersionRef
+    from ear_storage_client import RegisterDependencies
+
+    raw_type = {"person": "voiceprint", "place": "gps_point"}[kind]
+    return RegisterDependencies(
+        f"{kind}_attribution",
+        relation_id,
+        [VersionRef(data_type=raw_type, id=subject_id, version=1)],
+    )
+
+
 def fixture() -> tuple[MemoryStorage, dict[str, str]]:
     storage = MemoryStorage(fixture_registry(), duplicate_delivery=True)
     person, voice, transcript, attribution = [new_id() for _ in range(4)]
@@ -112,18 +125,21 @@ def fixture() -> tuple[MemoryStorage, dict[str, str]]:
         ],
         Context.system(),
     ).check()
-    storage.client("attribution").write(
+    storage.client("recording_attribution").write(
         [
             Create("person", person, {"name": "合成人物甲", "references": [voice]}),
             Create(
-                "attribution",
+                "person_attribution",
                 attribution,
                 {
+                    "subject_type": "voiceprint",
+                    "user_protected": False,
                     "subject_id": voice,
                     "target_type": "person",
                     "target_id": person,
                 },
             ),
+            observation_dependency("person", attribution, voice),
         ],
         Context.system(),
     ).check()
@@ -131,7 +147,7 @@ def fixture() -> tuple[MemoryStorage, dict[str, str]]:
         "person": person,
         "voice": voice,
         "transcript": transcript,
-        "attribution": attribution,
+        "person_attribution": attribution,
     }
 
 

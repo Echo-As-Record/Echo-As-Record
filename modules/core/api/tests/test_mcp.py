@@ -5,8 +5,9 @@ from pathlib import Path
 from typing import Any
 
 from ear_api.app import create_app
-from ear_api.attribution_results import INTEGRATION, RESULT_TYPE
-from ear_contracts import DEFAULT_REGISTRY, DataTypeSpec, new_id
+from ear_api.attribution_results import INTEGRATION
+from ear_contracts import new_id
+from ear_extraction.demo import observation_dependency
 from ear_storage_client import AppendRaw, Context, Create, MemoryStorage
 from ear_storage_client.testing import make_sequential
 from mcp import ClientSession, StdioServerParameters
@@ -22,11 +23,7 @@ END = "2026-11-05T09:01:00Z"
 def test_stdio_workflow(gateway):
     http, fake, config = gateway
     # Test-only registry capability; no ③ consumer is installed here.
-    fake.storage = MemoryStorage(
-        registry=DEFAULT_REGISTRY.extend_core(
-            DataTypeSpec(RESULT_TYPE, "system_record", "attribution")
-        )
-    )
+    fake.storage = MemoryStorage()
     fake.client = fake.storage.client("api")
     source = fake.storage.client("adapter")
     voice, audio, old, new = (new_id() for _ in range(4))
@@ -60,15 +57,22 @@ def test_stdio_workflow(gateway):
         ],
         Context.system(),
     ).check()
-    fake.storage.client("attribution").write(
+    fake.storage.client("recording_attribution").write(
         [
             Create("person", old, {"name": "甲"}),
             Create("person", new, {"name": "乙"}),
             Create(
-                "attribution",
-                new_id(),
-                {"subject_id": voice, "target_type": "person", "target_id": old},
+                "person_attribution",
+                (attr_id := new_id()),
+                {
+                    "subject_type": "voiceprint",
+                    "user_protected": False,
+                    "subject_id": voice,
+                    "target_type": "person",
+                    "target_id": old,
+                },
             ),
+            observation_dependency("person", attr_id, voice),
         ],
         Context.system(),
     ).check()

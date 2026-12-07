@@ -8,3 +8,7 @@ dependencies = ["ear-contracts", "httpx>=0.27,<1"]
 [build-system]
 requires = ["uv_build>=0.8,<0.14"]
 build-backend = "uv_build"
+
+[tool.uv]
+# In-place demo updates must rebuild local wheels when runtime sources change.
+cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*.py" }]

@@ -7,12 +7,12 @@ import httpx
 import pytest
 from ear_contracts import DataChanged
 from ear_contracts.source_evidence import SOURCE_EVIDENCE
-from ear_extraction.demo import fixture_registry
 from ear_extraction.domain import Command, Interval, Rule
 from ear_extraction.orchestration import COMPLETION_CONSUMER, CONSUMER, ExtractionService
 from ear_extraction.persistence import records
 from ear_extraction.segmentation import RAW_TYPES
-from ear_storage import AuthOperator, StorageService, bootstrap, migrate
+from ear_storage import AuthOperator, StorageService, migrate
+from ear_storage.core_deployment import bootstrap_core
 from ear_storage.source_evidence import (
     BUILTIN_SOURCE_MODULES,
     SourceEvidencePolicy,
@@ -79,7 +79,7 @@ def test_fourth_source_joins_processing_and_channel_settings_stay_independent(
     spec.loader.exec_module(cli)
 
     migrate(pg_dsn)
-    bootstrap(pg_dsn, fixture_registry())
+    bootstrap_core(pg_dsn)
     bootstrap_source_evidence(pg_dsn, (MAIL,))
     operator = AuthOperator(pg_dsn)
     inputs = {name: operator.issue_principal(name) for name in (*BUILTIN_SOURCE_MODULES, MAIL)}
@@ -92,7 +92,8 @@ def test_fourth_source_joins_processing_and_channel_settings_stay_independent(
             "voiceprint",
             "person",
             "place",
-            "attribution",
+            "person_attribution",
+            "place_attribution",
             "feedback",
             "activity",
             "rule",

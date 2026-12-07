@@ -5,14 +5,16 @@ import sqlite3
 from unittest.mock import patch
 
 import pytest
-from ear_attribution.transactions import CommitJournal
 from ear_contracts import new_id
 from ear_storage_client import Context, MarkProcessed
+from ear_storage_client.worker_transactions import CommitJournal
 
 
 def prepare(journal):
     event = new_id()
-    return event, journal.prepare(event, [MarkProcessed("attribution", event)], Context.system())
+    return event, journal.prepare(
+        event, [MarkProcessed("recording_attribution", event)], Context.system()
+    )
 
 
 @pytest.mark.parametrize("shared", [True, False], ids=["0777-parent", "connect-swap"])
@@ -33,7 +35,7 @@ def test_connect_directory_swap_never_writes_outside(tmp_path, shared):
         return connect(path, *args, **kwargs)
 
     with (
-        patch("ear_attribution.transactions.sqlite3.connect", swap),
+        patch("ear_storage_client.worker_transactions.sqlite3.connect", swap),
         pytest.raises((ValueError, OSError, sqlite3.Error)),
     ):
         journal = CommitJournal(directory, namespace="synthetic")
@@ -99,7 +101,7 @@ def test_unsafe_files_rejected_without_sqlite_or_repair(tmp_path, name, kind):
     else:
         path.mkdir(mode=0o700)
     before = path.lstat()
-    with patch("ear_attribution.transactions.sqlite3.connect") as connect:
+    with patch("ear_storage_client.worker_transactions.sqlite3.connect") as connect:
         with pytest.raises((ValueError, OSError)):
             CommitJournal(directory, namespace="synthetic")
         connect.assert_not_called()
@@ -124,7 +126,7 @@ def test_private_final_directory_required_without_repair(tmp_path, mode):
 
 
 def test_wrong_owners_rejected():
-    from ear_attribution.secure_files import _trusted_directory, private_file
+    from ear_storage_client.worker_journal_files import _trusted_directory, private_file
 
     uid = os.geteuid() + 10001
     for mode, check in (
@@ -287,15 +289,15 @@ def test_directory_change_before_remote_send_blocks_write(tmp_path, recovery):
     from typing import cast
     from unittest.mock import Mock
 
-    from ear_attribution import transactions
     from ear_storage_client import StorageClient
+    from ear_storage_client import worker_transactions as transactions
 
     directory = tmp_path / "journal"
     journal = CommitJournal(directory, namespace="synthetic")
     event, _ = prepare(journal)
     client = Mock()
     tx = transactions.Transactions(cast(StorageClient, client), journal)
-    decode = transactions.decode_request
+    from ear_storage_client.wire import decode_request as decode
 
     def swap(body):
         directory.rename(tmp_path / "detached")
@@ -339,7 +341,7 @@ def test_initialization_failures_release_fds_connections_and_locks(tmp_path, fai
         return conn
 
     with (
-        patch("ear_attribution.transactions.sqlite3.connect", connect_or_fail),
+        patch("ear_storage_client.worker_transactions.sqlite3.connect", connect_or_fail),
         pytest.raises((ValueError, OSError, sqlite3.Error)),
     ):
         CommitJournal(directory, namespace="different" if failure == "namespace" else "synthetic")
@@ -382,7 +384,7 @@ conn.close()
     before = {p.name: p.read_bytes() for p in directory.iterdir()}
     if crash:
         assert before["commits.sqlite3-wal"]
-    with patch("ear_attribution.transactions.sqlite3.connect") as connect:
+    with patch("ear_storage_client.worker_transactions.sqlite3.connect") as connect:
         with pytest.raises(ValueError, match="WAL"):
             CommitJournal(directory, namespace="synthetic")
         connect.assert_not_called()

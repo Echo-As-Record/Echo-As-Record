@@ -10,19 +10,16 @@ from __future__ import annotations
 
 import secrets
 from contextlib import ExitStack
-from dataclasses import replace
 from typing import cast
 
 import httpx
 import pytest
 from ear_api.app import create_app as api_app
-from ear_api.attribution_results import INTEGRATION, RESULT_TYPE, SUPPORTED
+from ear_api.attribution_results import INTEGRATION, RESULT_TYPES, SUPPORTED
 from ear_api.business import feedback_identity, feedback_status
 from ear_api.config import Settings
 from ear_api.upstream import GatewayError
-from ear_attribution import AttributionService, CommitJournal, MatchConfig
 from ear_contracts import (
-    DEFAULT_REGISTRY,
     DataChanged,
     DataTypeSpec,
     NewRawRecord,
@@ -34,8 +31,15 @@ from ear_contracts import (
     new_id,
 )
 from ear_contracts.registry import UnknownDataTypeError
-from ear_storage import bootstrap, migrate
+from ear_location_attribution.feedback import feedback_result_id as place_receipt_id
+from ear_location_attribution.matching import MatchConfig as LocationConfig
+from ear_location_attribution.service import AttributionService as LocationService
+from ear_recording_attribution.feedback import feedback_result_id as person_receipt_id
+from ear_recording_attribution.matching import MatchConfig
+from ear_recording_attribution.service import AttributionService
+from ear_storage import migrate
 from ear_storage.auth import AuthOperator
+from ear_storage.core_deployment import bootstrap_core, core_identity_policies, core_mvp_registry
 from ear_storage.http import create_app as storage_app
 from ear_storage.schema import connection
 from ear_storage.service import StorageService
@@ -58,6 +62,7 @@ from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.remote_errors import ProtocolError, ServiceUnavailable
 from ear_storage_client.testing import make_raw, make_sequential, ts
 from ear_storage_client.wire import EVENT_ADAPTER
+from ear_storage_client.worker_transactions import CommitJournal
 from starlette.responses import Response
 
 from .test_api_gateway_integration import Harness, loopback
@@ -66,18 +71,24 @@ from .test_attribution_runtime import relay, worker
 
 WHEN = "2026-11-05T09:00:00Z"
 PRIVATE = "synthetic_private_body"
-READS = {"feedback", RESULT_TYPE}  # Ordinary API user: explicitly just these types.
-OWNER_READS = READS | {
-    "voiceprint",
-    "gps_point",
+VOICE = "recording_attribution"
+GPS = "location_attribution"
+RESULT_TYPE = RESULT_TYPES[VOICE]
+PLACE_RESULT = RESULT_TYPES[GPS]
+# API classifies authorized inputs but cannot see either worker's private state.
+READS = {
+    "feedback",
+    RESULT_TYPE,
+    PLACE_RESULT,
     "person",
     "place",
-    "attribution",
-    "attribution_state",
+    "voiceprint",
+    "gps_point",
+    "person_attribution",
+    "place_attribution",
 }
 CONFIG = MatchConfig(
     cosine_threshold=0.9,
-    gps_threshold_m=100,
     unnamed_margin=0.0,
     named_threshold=0.9,
     named_margin=0.0,
@@ -87,21 +98,9 @@ CONFIG = MatchConfig(
 )
 
 
-def registry():
-    types = dict(DEFAULT_REGISTRY.data_types)
-    types["attribution"] = replace(
-        types["attribution"], requires_dependencies=True, supports_reevaluation=True
-    )
-    # Test-only trusted registry. Not shipped core configuration or automatic registration.
-    return Registry(
-        types, DEFAULT_REGISTRY.event_publishers, DEFAULT_REGISTRY.core_types
-    ).extend_core(
-        DataTypeSpec("attribution_state", "system_record", "attribution"),
-        DataTypeSpec(RESULT_TYPE, "system_record", "attribution"),
-    )
-
-
-def raw_feedback(command=None, module="attribution"):
+def raw_feedback(command=None, module=None):
+    if module is None:
+        module = GPS if command and command["kind"] == "create_place" else VOICE
     raw = make_raw(
         "feedback",
         {
@@ -116,11 +115,11 @@ def raw_feedback(command=None, module="attribution"):
 def receipt(raw, **changes):
     return SystemRecord(
         id=new_id(),
-        data_type=RESULT_TYPE,
+        data_type=RESULT_TYPES.get(raw.payload["module"], RESULT_TYPE),
         revision=1,
         event_start=None,
         event_end=None,
-        writer="attribution",
+        writer=raw.payload["module"],
         created_at=ts(WHEN),
         updated_at=ts(WHEN),
         payload={
@@ -141,7 +140,7 @@ class ProjectionReader:
 
     def __init__(self, raw, items=(), cursor=None):
         self.raw, self.items, self.cursor = raw, items, cursor
-        self.registry = registry()
+        self.registry = core_mvp_registry()
         self.queries = []
         self.error: Exception | None = None
 
@@ -151,7 +150,7 @@ class ProjectionReader:
 
     def query(self, query):
         self.queries.append(query)
-        assert query.data_type == RESULT_TYPE
+        assert query.data_type == RESULT_TYPES[self.raw.payload["module"]]
         assert dict(query.where) == {"feedback_id": self.raw.id}
         assert query.limit == 2 and query.cursor is None
         if self.error:
@@ -273,11 +272,11 @@ def test_query_must_return_one_unique_system_record(mode):
     elif mode == "raw":
         reader.items = [raw]
     else:
-        memory = MemoryStorage()
+        memory = MemoryStorage(core_mvp_registry())
         from ear_storage_client import Create
 
         id = new_id()
-        memory.client("attribution").write([Create("person", id, {})], Context.system()).check()
+        memory.client(VOICE).write([Create("person", id, {})], Context.system()).check()
         reader.items = [memory.client("api").get(id)]
     invalid(reader)
 
@@ -286,14 +285,16 @@ def test_query_must_return_one_unique_system_record(mode):
     "spec,core",
     [
         (DataTypeSpec(RESULT_TYPE, "system_record", "api"), True),
-        (DataTypeSpec(RESULT_TYPE, "raw_record", "attribution"), True),
-        (DataTypeSpec(RESULT_TYPE, "system_record", "attribution"), False),
+        (DataTypeSpec(RESULT_TYPE, "raw_record", VOICE), True),
+        (DataTypeSpec(RESULT_TYPE, "system_record", VOICE), False),
     ],
 )
 def test_result_requires_trusted_core_single_writer_type(spec, core):
     raw = raw_feedback()
     reader = ProjectionReader(raw, [receipt(raw)])
-    reader.registry = DEFAULT_REGISTRY.extend_core(spec) if core else DEFAULT_REGISTRY.extend(spec)
+    reader.registry = Registry(
+        {RESULT_TYPE: spec}, {}, frozenset({RESULT_TYPE}) if core else frozenset()
+    )
     invalid(reader)
 
 
@@ -309,7 +310,7 @@ def test_upstream_failures_propagate_not_hidden_as_pending(error):
 
 def test_missing_registry_safe_unavailable_and_no_grant_mutation():
     reader = ProjectionReader(raw_feedback())
-    reader.registry = DEFAULT_REGISTRY
+    reader.registry = Registry({}, {}, frozenset())
     with pytest.raises(GatewayError, match="attribution_result_unavailable"):
         projected(reader)
     for error in (UnknownDataTypeError(PRIVATE), InvalidRequest(PRIVATE)):
@@ -355,18 +356,22 @@ def test_rejected_codes_are_allowlisted_not_arbitrary_text_or_tokens(code):
 @pytest.fixture
 def api_attribution_runtime(pg_dsn, tmp_path):
     migrate(pg_dsn)
-    bootstrap(pg_dsn, registry())
+    bootstrap_core(pg_dsn)
     operator = AuthOperator(pg_dsn)
     principals = {
         "api": operator.issue_principal("api", read_types=READS),
-        "owner": operator.issue_principal(
-            "attribution",
-            read_types=OWNER_READS,
-            subscribe_types=["voiceprint", "gps_point", "feedback", "attribution"],
-        ),
+        **{
+            owner: operator.issue_principal(
+                owner,
+                read_types=core_identity_policies()[owner].reads,
+                subscribe_types=core_identity_policies()[owner].subscriptions,
+            )
+            for owner in (VOICE, GPS)
+        },
         "adapter": operator.issue_principal("adapter", read_types=["voiceprint", "gps_point"]),
     }
-    operator.reserve_consumer_identity("attribution", principals["owner"].principal_id)
+    for owner in (VOICE, GPS):
+        operator.reserve_consumer_identity(owner, principals[owner].principal_id)
     storage = storage_app(StorageService(pg_dsn))
     fault = Harness(armed=False, committed=True, bodies=[])
 
@@ -422,12 +427,17 @@ def api_attribution_runtime(pg_dsn, tmp_path):
             tmp_path / "private-api-attribution", namespace="synthetic-api-second"
         )
         stack.callback(journal.close)
-        worker = AttributionService.business(clients["owner"], config=CONFIG, journal=journal)
+        location_journal = CommitJournal(tmp_path / GPS, namespace="synthetic-api-location")
+        stack.callback(location_journal.close)
+        worker = AttributionService.business(clients[VOICE], config=CONFIG, journal=journal)
         yield Harness(
             dsn=pg_dsn,
             http=http,
             clients=clients,
             worker=worker,
+            location=LocationService.business(
+                clients[GPS], config=LocationConfig(gps_threshold_m=100), journal=location_journal
+            ),
             operator=operator,
             principals=principals,
             fault=fault,
@@ -473,7 +483,9 @@ def seed(rt, values=(1.0, 0.0)):
     )
     event = rt.clients["adapter"].write([AppendRaw(raw)], Context.system()).check().events[0]
     rt.worker.handle(event)
-    attr = rt.clients["owner"].query(Query("attribution", where={"subject_id": raw.id})).items[0]
+    attr = (
+        rt.clients[VOICE].query(Query("person_attribution", where={"subject_id": raw.id})).items[0]
+    )
     assert isinstance(attr, SemanticRecord)
     return raw.id, attr
 
@@ -523,13 +535,13 @@ def test_real_five_commands_pending_to_authoritative_result_and_replay(api_attri
         assert status(rt, fid).json() == done
         assert post(rt, command, request_id=request_id) == fid
         assert status(rt, fid).json() == done
-    current = rt.clients["owner"].get(attr.id)
+    current = rt.clients[VOICE].get(attr.id)
     assert current.payload["target_id"] == target and current.payload["user_protected"] is True
-    assert subject not in rt.clients["owner"].get(old).payload["references"]
-    assert subject in rt.clients["owner"].get(target).payload["references"]
-    assert rt.clients["owner"].get(target).payload["name"] == PRIVATE
+    assert subject not in rt.clients[VOICE].get(old).payload["references"]
+    assert subject in rt.clients[VOICE].get(target).payload["references"]
+    assert rt.clients[VOICE].get(target).payload["name"] == PRIVATE
     # Granting result read does NOT authorize the raw input or any other business type.
-    for dtype in ("voiceprint", "person", "attribution_state", "llm_call"):
+    for dtype in ("location_attribution_state", "recording_attribution_state", "llm_call"):
         with pytest.raises(PermissionDenied):
             rt.clients["api"].query(Query(dtype))
     assert set(rt.clients["api"].registry.data_types) == READS | {"plugin_management_feedback"}
@@ -538,17 +550,18 @@ def test_real_five_commands_pending_to_authoritative_result_and_replay(api_attri
 @pytest.mark.postgres
 def test_real_unsupported_rejected_and_dependency_marker_is_not_completion(api_attribution_runtime):
     rt = api_attribution_runtime
-    commands = [
-        {"kind": "reattribute_range", "interval": {"start": WHEN, "end": "2026-11-05T10:00:00Z"}},
-    ]
-    for command in commands:
-        fid = post(rt, command)
-        rt.worker.handle(event_for(rt, fid))
-        response = status(rt, fid)
-        assert response.status_code == 200
-        assert response.json()["status"] == "rejected"
-        assert response.json()["error_code"] == "unsupported_command"
-        assert PRIVATE not in response.text
+    _, attr = seed(rt)
+    body = {
+        "request_id": new_id(),
+        "module": "attribution",
+        "command": {
+            "kind": "reattribute_range",
+            "interval": {"start": WHEN, "end": "2026-11-05T10:00:00Z"},
+        },
+    }
+    response = rt.http.post("/v1/feedback", json=body)
+    assert response.status_code == 422 and response.json() == {"code": "unsupported_command"}
+    assert rt.clients["api"].count(Query("feedback")) == 0
     for module, command in [
         (
             "dependency",
@@ -558,21 +571,24 @@ def test_real_unsupported_rejected_and_dependency_marker_is_not_completion(api_a
                 "new_target_id": new_id(),
             },
         ),
-        ("attribution", {"kind": "rename", "target_id": new_id(), "name": PRIVATE}),
+        (
+            "attribution",
+            {"kind": "rename", "target_id": attr.payload["target_id"], "name": PRIVATE},
+        ),
     ]:
         fid = post(rt, command, module=module)
         event = event_for(rt, fid)
-        rt.clients["owner"].write(
-            [MarkProcessed("attribution", event.event_id)], Context.feedback(fid)
+        rt.clients[VOICE].write(
+            [MarkProcessed(VOICE, event.event_id)], Context.feedback(fid)
         ).check()
         assert status(rt, fid).json()["status"] == "pending"
         if module == "dependency":
             raw = rt.clients["api"].get(fid)
-            rt.clients["owner"].write(
-                [PutSystemRecord(RESULT_TYPE, new_id(), receipt(raw).payload)],
-                Context.feedback(fid),
-            ).check()
-            assert status(rt, fid).json()["status"] == "pending"
+            with pytest.raises(PermissionDenied):
+                rt.clients[VOICE].write(
+                    [PutSystemRecord(RESULT_TYPE, person_receipt_id(fid), receipt(raw).payload)],
+                    Context.feedback(fid),
+                )
             assert status(rt, fid).json()["integration"] == "pending_contract"
 
 
@@ -623,7 +639,7 @@ def test_real_lost_acceptance_replays_identical_canonical_request(
     assert rt.clients["api"].count(Query("feedback")) == 1
     raw = rt.clients["api"].get(fid)
     assert raw.payload["integration"] == "pending_contract"
-    rt.worker.handle(event_for(rt, fid))
+    (rt.worker if kind == "rename" else rt.location).handle(event_for(rt, fid))
     assert status(rt, fid).json()["status"] == "succeeded"
     changed = {**body, "command": {**body["command"], "name": "changed"}}
     assert rt.http.post("/v1/feedback", json=changed).status_code == 422
@@ -631,12 +647,13 @@ def test_real_lost_acceptance_replays_identical_canonical_request(
 
 @pytest.mark.postgres
 @pytest.mark.parametrize("kind", ["rename", "create_place"])
-def test_real_preupgrade_fingerprint_replay(api_attribution_runtime, kind):
+def test_real_domain_fingerprint_replay(api_attribution_runtime, kind):
     rt = api_attribution_runtime
-    request_id, target = new_id(), new_id()
-    gps_ids = [new_id(), new_id()] if kind == "create_place" else []
+    request_id = new_id()
+    target = seed(rt)[1].payload["target_id"] if kind == "rename" else None
+    gps_ids = [place_gps(rt), place_gps(rt)] if kind == "create_place" else []
     fid, when = feedback_identity("synthetic_user", request_id)
-    # Exact 79e8dc3 normalized payload, not rebuilt with the new submit function.
+    # Explicit normalized domain-owned payload, not rebuilt with the new submit function.
     command = {
         "kind": kind,
         "target_id": target if kind == "rename" else None,
@@ -657,7 +674,11 @@ def test_real_preupgrade_fingerprint_replay(api_attribution_runtime, kind):
         source=Source(device="api_synthetic_user", channel="api", user="default"),
         adapter_version="api-v1",
         dedup_key="synthetic_user:" + request_id,
-        payload={"module": "attribution", "command": command, "integration": "pending_contract"},
+        payload={
+            "module": GPS if gps_ids else VOICE,
+            "command": command,
+            "integration": "pending_contract",
+        },
     )
     rt.clients["api"].write([AppendRaw(raw)], Context.feedback(fid), request_id=fid).check()
     public = {"kind": kind, "name": PRIVATE}
@@ -672,7 +693,9 @@ def test_real_forgery_wrong_writer_raw_collision_duplicates_and_bad_payload(
     api_attribution_runtime,
 ):
     rt = api_attribution_runtime
-    fid = post(rt, {"kind": "rename", "target_id": new_id(), "name": PRIVATE})
+    fid = post(
+        rt, {"kind": "rename", "target_id": seed(rt)[1].payload["target_id"], "name": PRIVATE}
+    )
     raw = rt.clients["api"].get(fid)
     payload = receipt(raw).payload
     with pytest.raises(PermissionDenied):
@@ -683,24 +706,22 @@ def test_real_forgery_wrong_writer_raw_collision_duplicates_and_bad_payload(
     fake = make_raw("feedback", payload, start=WHEN)
     rt.clients["api"].write([AppendRaw(fake)], Context.system()).check()
     assert status(rt, fid).json()["status"] == "pending"
-    rid = new_id()
-    rt.clients["owner"].write(
+    rid = person_receipt_id(fid)
+    rt.clients[VOICE].write(
         [PutSystemRecord(RESULT_TYPE, rid, {**payload, "schema_version": True, "token": PRIVATE})],
         Context.feedback(fid),
     ).check()
     bad = status(rt, fid)
     assert bad.status_code == 503 and bad.json() == {"code": "attribution_result_invalid"}
-    rt.clients["owner"].write(
+    rt.clients[VOICE].write(
         [PutSystemRecord(RESULT_TYPE, rid, payload, expected_revision=1)], Context.feedback(fid)
     ).check()
     assert status(rt, fid).json()["status"] == "succeeded"
-    rt.clients["owner"].write(
-        [PutSystemRecord(RESULT_TYPE, new_id(), payload)], Context.feedback(fid)
-    ).check()
-    duplicate = status(rt, fid)
-    assert duplicate.status_code == 503 and duplicate.json() == {
-        "code": "attribution_result_invalid"
-    }
+    with pytest.raises(PermissionDenied):
+        rt.clients[VOICE].write(
+            [PutSystemRecord(RESULT_TYPE, new_id(), payload)], Context.feedback(fid)
+        )
+    assert status(rt, fid).json()["status"] == "succeeded"
 
 
 @pytest.mark.parametrize(
@@ -779,51 +800,20 @@ def test_rejection_requires_bounded_code(code):
 
 @pytest.mark.postgres
 @pytest.mark.parametrize("kind", ["rename", "create_place"])
-def test_real_old_registry_no_result_grant_keeps_admission_and_denies_projection(pg_dsn, kind):
-    migrate(pg_dsn)
-    bootstrap(pg_dsn, DEFAULT_REGISTRY)
-    principal = AuthOperator(pg_dsn).issue_principal("api", read_types=["feedback"])
-    with ExitStack() as stack:
-        url = stack.enter_context(loopback(storage_app(StorageService(pg_dsn))))
-        token = secrets.token_urlsafe(32)
-        settings = Settings.model_validate(
-            {
-                "storage_url": url,
-                "bindings": [
-                    {
-                        "subject": "old",
-                        "role": "user",
-                        "token": token,
-                        "storage_token": principal.token,
-                    }
-                ],
-            }
-        )
-        api_url = stack.enter_context(loopback(api_app(settings)))
-        http = stack.enter_context(
-            httpx.Client(
-                base_url=api_url, headers={"Authorization": "Bearer " + token}, trust_env=False
-            )
-        )
-        command = {"kind": kind, "name": PRIVATE}
-        command.update({"target_id": new_id()} if kind == "rename" else {"gps_ids": [new_id()]})
-        body = {
-            "request_id": new_id(),
-            "module": "attribution",
-            "command": command,
-        }
-        accepted = http.post("/v1/feedback", json=body)
-        assert accepted.status_code == 202
-        fid = accepted.json()["feedback_id"]
-        assert http.post("/v1/feedback", json=body).json() == accepted.json()
-        response = http.get(f"/v1/feedback/{fid}/status")
-        assert response.status_code == 403 and response.json() == {"code": "forbidden"}
-        # Old deployments require explicit registry/bootstrap + read grant from the owner.
-        with RemoteStorageClient(principal.token, url) as client:
-            assert RESULT_TYPE not in client.registry
-            record = client.get(fid)
-            assert record is not None
-            assert record.payload["integration"] == "pending_contract"
+def test_real_missing_route_grants_cannot_enqueue(api_attribution_runtime, kind):
+    rt = api_attribution_runtime
+    target = seed(rt)[1].payload["target_id"] if kind == "rename" else place_gps(rt)
+    rt.operator.set_grants(rt.principals["api"].principal_id, read_types=["feedback"])
+    cmd = {
+        "kind": kind,
+        "name": PRIVATE,
+        **({"target_id": target} if kind == "rename" else {"gps_ids": [target]}),
+    }
+    response = rt.http.post(
+        "/v1/feedback", json={"request_id": new_id(), "module": "attribution", "command": cmd}
+    )
+    assert response.status_code == 404 and response.json() == {"code": "not_found"}
+    assert rt.clients["api"].count(Query("feedback")) == 0
 
 
 def test_status_never_echoes_raw_integration_or_accepts_another_feedback_id():
@@ -976,7 +966,7 @@ def test_create_place_success_bound_to_stored_command_and_exact_metadata(mutatio
         "invalid_gps_ids",
         "duplicate_gps_ids",
         "protected_attribution_conflict",
-        "legacy_protection_unknown",
+        "invalid_protection",
         "invalid_candidate",
         "invalid_expected_version",
         "reference_owner_conflict",
@@ -1028,7 +1018,7 @@ def api_place_runtime(attribution_runtime):
                 timeout=10,
             )
         )
-        service, journal = worker(rt)
+        service, journal = worker(rt, GPS)
         stack.callback(journal.close)
         yield Harness(
             **{
@@ -1049,15 +1039,15 @@ def place_gps(rt):
 
 def pump_place(rt):
     assert relay(rt).delivered > 0
-    rt.clients["owner"].run_until_idle()
-    assert not rt.clients["owner"].deadletters("attribution")
+    rt.clients[GPS].run_until_idle()
+    assert not rt.clients[GPS].deadletters(GPS)
 
 
 @pytest.mark.postgres
 @pytest.mark.nats
 def test_real_api_create_place_broker_projection_replay_and_user_protection(api_place_runtime):
     rt = api_place_runtime
-    owner = rt.clients["owner"]
+    owner = rt.clients[GPS]
     rt.worker.subscribe()
     a, b = place_gps(rt), place_gps(rt)
     old = new_id()
@@ -1070,7 +1060,7 @@ def test_real_api_create_place_broker_projection_replay_and_user_protection(api_
         Context.system(),
     ).check()
     pump_place(rt)
-    original = {r.payload["subject_id"]: r for r in owner.query(Query("attribution")).items}
+    original = {r.payload["subject_id"]: r for r in owner.query(Query("place_attribution")).items}
     assert set(original) == {a, b}
     command = {"kind": "create_place", "name": PRIVATE, "gps_ids": [b, a]}
     request_id = new_id()
@@ -1086,7 +1076,7 @@ def test_real_api_create_place_broker_projection_replay_and_user_protection(api_
     response = status(rt, fid)
     assert response.status_code == 200, response.text
     done = response.json()
-    assert done["status"] == "succeeded" and done["completion_source"] == RESULT_TYPE
+    assert done["status"] == "succeeded" and done["completion_source"] == PLACE_RESULT
     assert done["command_kind"] == "create_place" and done["error_code"] is None
     target_id = done["metadata"]["new_target_id"]
     assert done["metadata"] == {
@@ -1107,13 +1097,13 @@ def test_real_api_create_place_broker_projection_replay_and_user_protection(api_
         deps = owner.dependencies_of(current.id)
         assert len(deps) == 1 and deps[0].depends_on.id == target_id
         assert set(deps[0].fields or ()) == {"references", "is_unknown"}
-    snapshot = {dtype: owner.query(Query(dtype)).items for dtype in ("place", "attribution")}
+    snapshot = {dtype: owner.query(Query(dtype)).items for dtype in ("place", "place_attribution")}
     assert post(rt, command, request_id=request_id) == fid
     rt.worker.handle(event_for(rt, fid))  # duplicate delivery after actual broker consumption
     assert status(rt, fid).json() == done
     assert rt.clients["api"].get(fid) == raw
     assert rt.clients["api"].count(Query("feedback")) == 1
-    assert rt.clients["api"].count(Query(RESULT_TYPE)) == 1
+    assert rt.clients["api"].count(Query(PLACE_RESULT)) == 1
     changed = {
         "request_id": request_id,
         "module": "attribution",
@@ -1129,13 +1119,16 @@ def test_real_api_create_place_broker_projection_replay_and_user_protection(api_
     assert rejected.json()["metadata"] == {} and PRIVATE not in rejected.text
     for dtype, records in snapshot.items():
         assert owner.query(Query(dtype)).items == records
-    for dtype in ("place", "gps_point", "attribution", "attribution_state", "llm_call"):
+    for dtype in ("recording_attribution_state", "location_attribution_state", "llm_call"):
         with pytest.raises(PermissionDenied):
             rt.clients["api"].query(Query(dtype))
     rt.operator.set_grants(rt.api_principal.principal_id, read_types=["feedback"])
     denied = status(rt, fid)
     assert denied.status_code == 403 and denied.json() == {"code": "forbidden"}
-    assert post(rt, command, request_id=request_id) == fid
+    replay = rt.http.post(
+        "/v1/feedback", json={"request_id": request_id, "module": "attribution", "command": command}
+    )
+    assert replay.status_code == 404 and replay.json() == {"code": "not_found"}
 
 
 @pytest.mark.postgres
@@ -1154,7 +1147,7 @@ def test_real_api_create_place_undeployed_pending_guard_rejection_and_forgery(ap
     ).payload
     with pytest.raises(PermissionDenied):
         rt.clients["api"].write(
-            [PutSystemRecord(RESULT_TYPE, new_id(), payload)], Context.feedback(fid)
+            [PutSystemRecord(PLACE_RESULT, new_id(), payload)], Context.feedback(fid)
         )
     fake = make_raw("feedback", payload, start=WHEN)
     rt.clients["api"].write([AppendRaw(fake)], Context.system()).check()
@@ -1174,7 +1167,7 @@ def test_real_api_create_place_undeployed_pending_guard_rejection_and_forgery(ap
     done = status(rt, fid)
     assert done.status_code == 200 and done.json()["status"] == "succeeded"
     snapshot = {
-        dtype: rt.clients["owner"].query(Query(dtype)).items for dtype in ("place", "attribution")
+        dtype: rt.clients[GPS].query(Query(dtype)).items for dtype in ("place", "place_attribution")
     }
     guarded = post(rt, {**command, "expected_version": 1})
     pump_place(rt)
@@ -1183,7 +1176,7 @@ def test_real_api_create_place_undeployed_pending_guard_rejection_and_forgery(ap
     assert rejected.json()["error_code"] == "invalid_expected_version"
     assert rejected.json()["metadata"] == {}
     for dtype, records in snapshot.items():
-        assert rt.clients["owner"].query(Query(dtype)).items == records
+        assert rt.clients[GPS].query(Query(dtype)).items == records
     # A trusted-owner but malformed receipt still cannot claim success at the API boundary.
     bad_fid = post(rt, command)
     raw = rt.clients["api"].get(bad_fid)
@@ -1194,8 +1187,9 @@ def test_real_api_create_place_undeployed_pending_guard_rejection_and_forgery(ap
         attribution_ids=[new_id()],
         token=PRIVATE,
     )
-    rt.clients["owner"].write(
-        [PutSystemRecord(RESULT_TYPE, bad.id, bad.payload)], Context.feedback(bad_fid)
+    rt.clients[GPS].write(
+        [PutSystemRecord(PLACE_RESULT, place_receipt_id(bad_fid), bad.payload)],
+        Context.feedback(bad_fid),
     ).check()
     response = status(rt, bad_fid)
     assert response.status_code == 503 and response.json() == {"code": "attribution_result_invalid"}
@@ -1204,41 +1198,47 @@ def test_real_api_create_place_undeployed_pending_guard_rejection_and_forgery(ap
 @pytest.mark.postgres
 @pytest.mark.nats
 @pytest.mark.parametrize("protection", ["missing", "null"])
-def test_real_api_create_place_legacy_protection_rejects_atomically(api_place_runtime, protection):
+def test_real_api_create_place_invalid_protection_rejects_atomically(api_place_runtime, protection):
     rt = api_place_runtime
-    owner = rt.clients["owner"]
+    owner = rt.clients[GPS]
     rt.worker.subscribe()
     a, b = place_gps(rt), place_gps(rt)
     pump_place(rt)
-    old = owner.query(Query("attribution", where={"subject_id": b})).items[0]
+    old = owner.query(Query("place_attribution", where={"subject_id": b})).items[0]
     payload = dict(old.payload)
     if protection == "missing":
         del payload["user_protected"]
     else:
         payload["user_protected"] = None
-    # Synthetic pre-upgrade row, keeping its existing full dependency set.
-    deps = [DependencyInput(d.depends_on, d.fields) for d in owner.dependencies_of(old.id)]
-    owner.write(
-        [
-            Update("attribution", old.id, old.version, payload),
-            RegisterDependencies("attribution", old.id, deps),
-        ],
-        Context.system(),
-    ).check()
+    # Reject a malformed update before any relation/dependency versions or place
+    # references change. A valid create_place command can still use both inputs.
+    deps = owner.dependencies_of(old.id)
     snapshot = {
         dtype: owner.query(Query(dtype)).items
-        for dtype in ("place", "attribution", "attribution_state")
+        for dtype in ("place", "place_attribution", "location_attribution_state")
     }
+    with pytest.raises(PermissionDenied):
+        owner.write(
+            [
+                Update("place_attribution", old.id, old.version, payload),
+                RegisterDependencies(
+                    "place_attribution",
+                    old.id,
+                    [DependencyInput(d.depends_on, d.fields) for d in deps],
+                ),
+            ],
+            Context.system(),
+        )
+    assert owner.dependencies_of(old.id) == deps
+    for dtype, records in snapshot.items():
+        assert owner.query(Query(dtype)).items == records
     command = {"kind": "create_place", "name": PRIVATE, "gps_ids": [a, b]}
     request_id = new_id()
     fid = post(rt, command, request_id=request_id)
     pump_place(rt)
     response = status(rt, fid)
-    assert response.status_code == 200 and response.json()["status"] == "rejected"
-    assert response.json()["error_code"] == "legacy_protection_unknown"
-    assert response.json()["metadata"] == {} and PRIVATE not in response.text
-    for dtype, records in snapshot.items():
-        assert owner.query(Query(dtype)).items == records
+    assert response.status_code == 200 and response.json()["status"] == "succeeded"
+    assert response.json()["metadata"]["subject_ids"] == [a, b] and PRIVATE not in response.text
     assert post(rt, command, request_id=request_id) == fid
     rt.worker.handle(event_for(rt, fid))
     assert status(rt, fid).json() == response.json()

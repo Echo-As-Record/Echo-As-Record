@@ -7,24 +7,18 @@ from typing import cast
 
 import httpx
 import pytest
-from ear_adapter.config import AdapterConfig
-from ear_adapter.convert import capture_records
-from ear_adapter.ear_api import CaptureEvidence, Embedding
-from ear_adapter.testing import AUDIO_FILE, embedding_json, evidence_json
 from ear_api.models import FeedbackInput
-from ear_attribution import AttributionService, BusinessPlanner, CommitJournal
-from ear_attribution.feedback import feedback_result_id
-from ear_attribution.state import STATE_ID
 from ear_contracts import (
     Cause,
     ReevaluationRequested,
     TracedCause,
     new_id,
 )
-from ear_extraction.domain import Interval
-from ear_extraction.segmentation import inputs
+from ear_recording_attribution.feedback import feedback_result_id
+from ear_recording_attribution.planning import BusinessPlanner
+from ear_recording_attribution.service import AttributionService
+from ear_recording_attribution.state import STATE_ID
 from ear_storage_client import (
-    AppendRaw,
     Context,
     InvalidRequest,
     MarkProcessed,
@@ -32,83 +26,13 @@ from ear_storage_client import (
     Query,
     RegisterDependencies,
     StorageClient,
-    Update,
 )
 from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.remote_errors import CommitUnknown
-from ear_storage_client.testing import make_sequential, ts
 from ear_storage_client.wire import decode_request, encode_result
+from ear_storage_client.worker_transactions import CommitJournal
 
-from .support import CONFIG, append, attr, feedback, present, request, setup, voice
-
-
-def test_actual_adapter_conversion_to_extraction_read_and_legacy_compatibility():
-    storage, client, service = setup()
-    service.subscribe()
-    raw = capture_records(
-        CaptureEvidence.model_validate(evidence_json()),
-        audio_file=AUDIO_FILE,
-        embeddings={
-            r: Embedding.model_validate(embedding_json(r)) for r in ("run-1-res-1", "run-1-res-3")
-        },
-        config=AdapterConfig(collection_channel_id="synthetic-evidence"),
-    )
-    storage.client("adapter").write([AppendRaw(r) for r in raw], Context.system()).check()
-    [point] = [r for r in raw if r.data_type == "gps_point"]
-    # Offline synthetic map result, written by the actual adapter identity.
-    geocode = make_sequential(
-        "gps_geocode",
-        {
-            "gps_point_id": point.id,
-            "status": "ok",
-            "provider": "offline",
-            "language": "en",
-            "formatted_address": "Synthetic fixture address",
-            "country": None,
-            "province": None,
-            "city": None,
-            "district": None,
-            "township": None,
-            "street": None,
-            "building_name": None,
-            "building_type": None,
-            "building_distance_m": None,
-            "query_coordinate": {
-                "latitude": point.payload["latitude"],
-                "longitude": point.payload["longitude"],
-                "crs": "WGS84",
-            },
-        },
-        start=point.event_start,
-        end=point.event_end,
-        collection_channel_id=point.collection_channel_id,
-        preprocessor_id="offline-fixture",
-        preprocessor_version="1.0",
-        dedup_key=f"{point.id}:geocode:offline",
-    )
-    storage.client("adapter").write([AppendRaw(geocode)], Context.system()).check()
-    storage.run_until_idle()
-    assert not storage.dead_letters
-    assert client.count(Query("voiceprint")) == 2
-    assert client.count(Query("local_speaker")) == 3  # one speaker has no embedding, intentionally
-    assert client.count(Query("person")) == 1
-    assert client.count(Query("attribution")) == 3
-    interval = Interval(start=ts("2026-10-26T00:00:00Z"), end=ts("2026-10-27T00:00:00Z"))
-    evidence = inputs(client, interval)
-    assert len(evidence.attributions) == 3
-    assert {e.data_type for e in evidence.entities} == {"person", "place"}
-    for a in evidence.attributions:
-        legacy = {k: a.payload[k] for k in ("subject_id", "target_type", "target_id")}
-        client.write(
-            [
-                Update("attribution", a.id, a.version, legacy),
-                RegisterDependencies(
-                    "attribution", a.id, [d.depends_on for d in client.dependencies_of(a.id)]
-                ),
-            ],
-            Context.system(),
-        ).check()
-    assert len(inputs(client, interval).attributions) == 3
+from .attribution_support import CONFIG, append, attr, feedback, present, request, setup, voice
 
 
 def test_actual_api_normalized_feedback_with_null_fields():
@@ -129,7 +53,7 @@ def test_actual_api_normalized_feedback_with_null_fields():
     event = append(
         storage,
         "feedback",
-        {"module": "attribution", "command": command, "integration": "pending_contract"},
+        {"module": "recording_attribution", "command": command, "integration": "pending_contract"},
     )
     service.handle(event)
     assert (
@@ -162,8 +86,8 @@ def test_two_workers_initializing_reread_conflict_without_orphans():
         list(pool.map(worker, (0, 1)))
     assert sorted(calls) == [1, 2]
     assert client.count(Query("person")) == 1
-    assert client.count(Query("place")) == 1
-    assert client.count(Query("attribution")) == 2
+    assert storage.client("location_attribution").count(Query("place")) == 0
+    assert client.count(Query("person_attribution")) == 2
     assert present(client.get_system_record(STATE_ID)).payload["next_person_number"] == 2
 
 
@@ -176,7 +100,7 @@ def test_same_feedback_concurrent_workers_use_receipt_not_id_exists_bypass():
         storage,
         "feedback",
         {
-            "module": "attribution",
+            "module": "recording_attribution",
             "command": {
                 "kind": "rename",
                 "target_id": a.payload["target_id"],
@@ -204,8 +128,8 @@ def test_same_feedback_concurrent_workers_use_receipt_not_id_exists_bypass():
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(worker, (0, 1)))
     assert present(client.get(a.payload["target_id"])).version == 2
-    assert client.count(Query("attribution_feedback_result")) == 1
-    assert client.is_processed("attribution", event.event_id)
+    assert client.count(Query("recording_attribution_feedback_result")) == 1
+    assert client.is_processed("recording_attribution", event.event_id)
 
 
 def test_stale_candidate_reference_plan_rejected_and_new_plan_recomputes():
@@ -229,7 +153,7 @@ def test_stale_candidate_reference_plan_rejected_and_new_plan_recomputes():
     )
     result = client.write(stale, Context.system())
     assert present(result.conflict).reason == "revision_mismatch"
-    assert client.count(Query("attribution")) == 2
+    assert client.count(Query("person_attribution")) == 2
     service.handle(z)
     assert attr(client, z).payload["target_id"] == b.payload["target_id"]
 
@@ -250,7 +174,7 @@ def test_multicause_finish_retains_all_roots_and_request():
         .write(
             [
                 PublishReevaluation(
-                    "attribution",
+                    "person_attribution",
                     a.id,
                     Cause(
                         data_type="person",
@@ -291,11 +215,11 @@ def test_finish_rejects_incomplete_or_forged_batches_atomically(omit):
     if omit == "dependencies":
         ops = [op for op in ops if not isinstance(op, RegisterDependencies)]
     if omit != "marker":
-        ops.append(MarkProcessed("attribution", event.event_id))
+        ops.append(MarkProcessed("recording_attribution", event.event_id))
     with pytest.raises(InvalidRequest):
         client.write(ops, Context.of(event))
     assert client.get_reevaluation_result(event.event_id) is None
-    assert not client.is_processed("attribution", event.event_id)
+    assert not client.is_processed("recording_attribution", event.event_id)
 
 
 def test_framework_rejects_marker_only_reevaluation():
@@ -312,7 +236,7 @@ def test_framework_rejects_marker_only_reevaluation():
     )
     with pytest.raises(ValueError, match="FinishReevaluation"):
         runtime.handle(r)
-    assert not client.is_processed("attribution", r.event_id)
+    assert not client.is_processed("recording_attribution", r.event_id)
 
 
 @pytest.mark.parametrize("committed", [False, True])
@@ -369,7 +293,7 @@ def test_unknown_commit_restart_replays_identical_wire_before_any_replan(tmp_pat
     runtime.handle(event)
     assert len(requests) == 2 and requests[0] == requests[1]
     assert client.count(Query("person")) == 1
-    assert client.count(Query("attribution")) == 1
+    assert client.count(Query("person_attribution")) == 1
     assert journal.pending(event.event_id) is None
     journal.close()
     remote.close()

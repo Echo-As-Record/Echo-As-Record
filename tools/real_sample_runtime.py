@@ -51,7 +51,8 @@ SERVICES = (
     "relay",
     "manage-worker",
     "api",
-    "mvp-attribution",
+    "mvp-recording-attribution",
+    "mvp-location-attribution",
     "mvp-dependency",
 )
 INIT = ("migrate", "bootstrap", "init-identities", "init-core-identities", "real-sample-config")
@@ -60,10 +61,12 @@ VOLUMES = (
     "nats_data",
     "identities",
     "real_api_config",
-    "real_attribution_config",
+    "real_recording_attribution_config",
+    "real_location_attribution_config",
     "real_dependency_config",
     "api_execution",
-    "mvp_attribution_state",
+    "mvp_recording_attribution_state",
+    "mvp_location_attribution_state",
     "mvp_dependency_state",
 )
 IMAGES = {
@@ -446,7 +449,7 @@ def validate_compose(state: Path, compose: str) -> None:
     image_for.update(
         {
             name: f"{IMAGES['EAR_MVP_WORKER_IMAGE']}:{PROJECT}"
-            for name in ("mvp-attribution", "mvp-dependency")
+            for name in ("mvp-recording-attribution", "mvp-location-attribution", "mvp-dependency")
         }
     )
     allowed_binds = {
@@ -517,7 +520,12 @@ def validate_compose(state: Path, compose: str) -> None:
             )
         ):
             raise Refused("unsafe_runtime_identity")
-        if name in {"api", "mvp-attribution", "mvp-dependency"} and not service.get("read_only"):
+        if name in {
+            "api",
+            "mvp-recording-attribution",
+            "mvp-location-attribution",
+            "mvp-dependency",
+        } and not service.get("read_only"):
             raise Refused("readonly_runtime_required")
     secrets_spec = config.get("secrets", {})
     if set(secrets_spec) != {
@@ -720,14 +728,25 @@ def make_configs(bundle: dict, options: dict) -> dict[str, dict]:
     validate_options(options)
     credentials = bundle["credentials"]
     tokens = [
-        credentials[role]["token"] for role in ("adapter", "api_user", "attribution", "dependency")
+        credentials[role]["token"]
+        for role in (
+            "adapter",
+            "api_user",
+            "recording_attribution",
+            "location_attribution",
+            "dependency",
+        )
     ]
     if any(
         not isinstance(t, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", t) for t in tokens
     ) or len(set(tokens)) != len(tokens):
         raise Refused("invalid_issued_credentials")
     configs = {}
-    for module, consumer in (("attribution", "attribution"), ("dependency", "dependency.changes")):
+    for module, consumer in (
+        ("recording_attribution", "recording_attribution"),
+        ("location_attribution", "location_attribution"),
+        ("dependency", "dependency.changes"),
+    ):
         configs[module] = {
             "module": module,
             "storage_url": "http://storage:8000",
@@ -736,9 +755,8 @@ def make_configs(bundle: dict, options: dict) -> dict[str, dict]:
             "journal_namespace": PROJECT,
             "state_dir": "/state",
         }
-    configs["attribution"].update(
-        cosine_threshold=options["cosine_threshold"], gps_threshold_m=options["gps_threshold_m"]
-    )
+    configs["recording_attribution"]["cosine_threshold"] = options["cosine_threshold"]
+    configs["location_attribution"]["gps_threshold_m"] = options["gps_threshold_m"]
     configs["api"] = {
         "storage_url": "http://storage:8000",
         "public_origin": "http://127.0.0.1:18186",
@@ -811,7 +829,7 @@ def plan(state: Path, compose: str) -> dict:
             "transport": "HttpEarSource and InboxAudioLocator, never DB/artifact bypass",
             "selection": "explicit bounded capture_ids; never list/scan all captures",
             "logging": "private only; Runner includes capture identifiers",
-            "consumer_gate": "attribution and dependency healthy before any import",
+            "consumer_gate": "both attribution workers and dependency healthy before any import",
             "gps_gate": "unchanged; GPS extraction waits for gps_geocode",
             "result_kind": "deterministic evidence view, not LLM activities/artifacts",
         },

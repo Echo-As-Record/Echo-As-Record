@@ -204,12 +204,12 @@ uv run pytest modules/preprocessing/recording/tests/test_batch_size.py -s
 2. 对于未选 core 轮廓的临时项目，在 `init-identities` 后单独签发 adapter 身份。由存储负责人 / I 在该临时项目的部署内 Python 环境，用其受控 DSN 执行 `AuthOperator(dsn).issue_principal("adapter", read_types=list(READ_TYPES))`，READ_TYPES 使用 README 列出的七种类型；不要在部署环境依赖安装预处理包。明文只返回一次，写到该临时部署的私有 0600 文件，不打印、不通过命令行传递；将所需值安全填入被忽略的 `deploy/.env`，保留已有配置。在该临时项目内把以上步骤作为本地操作草案执行。
 3. 依照5.2准备旧 Ear evidence_readers + embedding_readers，设置五个 EAR_ADAPTER 环境变量；存储地址是临时 storage 的回环端口，数据根目录只读指向真实音频所在目录。确认 `/health/ready` 成功，不打印解析后的 Compose 环境或 token。
 4. 加载环境后执行 `uv run ear-adapter once`，保存摘要到仓库外的私有位置，记录七类型条数、Pending/Failed原因和退出码。再次执行 once（新进程）应为 AlreadyIngested、written为空；期间旧 Ear 新完成的录音需单独核对，不能误判为重复。
-5. 执行 `uv run ear-adapter run --interval 60`，验证掉线后下轮恢复，并在处理中发 SIGTERM 或 Ctrl-C，确认当前录音整批提交或 Pending、没有开始下一段。可选由存储负责人签发只读/订阅 voiceprint、local_speaker、audio_ref 的 attribution 测试身份，按门控测试的 handler 核对引用；不要借用 api 管理员充当预处理。
+5. 执行 `uv run ear-adapter run --interval 60`，验证掉线后下轮恢复，并在处理中发 SIGTERM 或 Ctrl-C，确认当前录音整批提交或 Pending、没有开始下一段。需要检查归属交付时，在新分域库使用明确获准的 `recording_attribution` 测试凭据核对声纹事件，勿为检查录音引用而扩大归属权限；不要借用 api 管理员充当预处理。
 6. 回填本机执行日期、环境、计数与失败原因，禁止回填录音、GPS、转写或凭据。停止临时项目；清理按存储指南第6节人工核对专属项目及三套卷，真实数据与身份按私密数据管理。7.3 记录测试夹具的执行结果；此节记录 Compose 操作草案。
 
 ### 7.3 真实旧 Ear → 测试夹具临时存储（2026-11-11 本机结果）
 
-做法：仓库外的一次性 pytest 脚本，复用 7.1 的夹具起临时 PostgreSQL/NATS 和 存储 HTTP 服务，用 `AuthOperator.issue_principal` 签发 adapter（读七种原始类型）和 attribution（读并订阅 voiceprint、local_speaker、audio_ref）两个身份；`Runner` 经 `RemoteStorageClient` 从本机旧 Ear 导入，再新建 `Runner` 重扫，最后跑 Relay 投递、attribution 用 `run_until_idle` 消费。没有经过 `ear-adapter` 命令行入口。脚本、数据、凭据都不进仓库，结束后容器已销毁。
+以下仅记录当时夹具及其旧身份名，不是现行数据库配置。做法：仓库外的一次性 pytest 脚本，复用 7.1 的夹具起临时 PostgreSQL/NATS 和 存储 HTTP 服务，用 `AuthOperator.issue_principal` 签发 adapter（读七种原始类型）和 attribution（读并订阅 voiceprint、local_speaker、audio_ref）两个身份；`Runner` 经 `RemoteStorageClient` 从本机旧 Ear 导入，再新建 `Runner` 重扫，最后跑 Relay 投递、attribution 用 `run_until_idle` 消费。没有经过 `ear-adapter` 命令行入口。脚本、数据、凭据都不进仓库，结束后容器已销毁。
 
 | 项目 | 结果 |
 |---|---|
@@ -236,7 +236,7 @@ uv run pytest modules/preprocessing/recording/tests/test_batch_size.py -s
 
 - `geo_adapter/providers.py`：`Provider` 协议及 `AmapProvider`、`NominatimProvider`，归一化 payload。协议依据[高德逆地理编码](https://lbs.amap.com/api/webservice/guide/api/georegeo)、[Nominatim reverse](https://nominatim.org/release-docs/latest/api/Reverse/)。楼宇筛选遵循[提案第3节](../../../../docs/proposals/gps-reverse-geocoding.md#3-payload草案以契约为准)：高德合并商务住宅 AOI/POI 后取最近候选，`BUILDING_MAX_DISTANCE_M = 200`；忽略缺名称、无效或缺失距离的候选。Nominatim 使用 `zoom=18`，只从楼宇字段取名称，距离留 null。通用 User-Agent 为 `EchoAsRecord-GeoAdapter/0.1`。不跟随重定向。
 - `china.json`：从 [Natural Earth 官方仓库的 1:110m countries](https://github.com/nvkelso/natural-earth-vector/blob/master/geojson/ne_110m_admin_0_countries.geojson) 提取中国 geometry，数据为[公有领域](https://www.naturalearthdata.com/about/terms-of-use/)。用作服务路由和坐标转换的粗分辨率陆地掩膜，覆盖主陆地和海南；离岸小岛、边境和海岸存在分辨率误差。射线法避免传统矩形误包含日本、韩国、蒙古等地区，境外坐标保持 WGS84。
-- `geo_adapter/runtime.py`：`Runner` 每次取待处理集合第一页100点，写后重查第一页，不用偏移游标扫描正在缩小的集合。存储 memory/PostgreSQL 的 `unreferenced_by` 新增 raw 引用方支持，有版本引用方仍只看未替代当前版。引用字段是 payload 顶层字符串，与 attribution.subject_id 的查询方式一致，不需要额外 registry 字段，也不把 gps_point_id 设为全局唯一（允许未来不同 provider）。
+- `geo_adapter/runtime.py`：`Runner` 每次取待处理集合第一页100点，写后重查第一页，不用偏移游标扫描正在缩小的集合。存储 memory/PostgreSQL 的 `unreferenced_by` 新增 raw 引用方支持，有版本引用方仍只看未替代当前版。引用字段是 payload 顶层字符串，与 `place_attribution.subject_id` 的查询方式一致，不需要额外 registry 字段，也不把 gps_point_id 设为全局唯一（允许未来不同 provider）。
 - `Cache` 使用 data root 下 SQLite，文件0600。WGS84 四位小数取整后转换、请求并保存；解析缓存命名空间为 `amap:v2` / `nominatim:v2:<reverse URL>`，隔离旧解析结果；缓存键含 provider、服务端地址、语言和实际查询坐标，payload 中 query_coordinate 保留真实请求值。`ok`/`no_result` 持久缓存，`failed` 不缓存；无 TTL。每点重新附加自身 gps_point_id 和时间。改变服务端可隔离缓存，但已写存储的点不会自动重查；换 provider 的历史补写需另行显式操作，本扫描器只处理无任何结果的点。
 - 地图超时/传输错误、HTTP 429/5xx、无效 JSON/结构与高德瞬态错误按次数上限重试，退避1、2、4、8秒。耗尽后停止整轮请求；`Runner.resolve` 在尚未超时返回 None，不写存储，下轮重扫；只有注入的 `wall_clock`（默认 UTC 墙钟）减 `point.ingested_at` 严格大于 `max_wait`（环境变量 `GEO_ADAPTER_MAX_WAIT_SECONDS`，默认21600秒）时返回 failed，写后仍停止本轮。`clock` 单调时钟仅用于限速，不能与入库时间比较。`deferred` 用存储 count 统计停止时剩余全部待处理点（含未请求的后续页）。非法、非有限或越界坐标直接返回 provider=invalid、status=failed，其余地图字段全 null；不选 provider、不查缓存、不请求地图，写后继续。HTTP 其他非成功状态、无效 key/权限/配置停止，不记录响应体。Nominatim 明确 `Unable to geocode`（含404）及高德成功空结果为 no_result。未识别的高德错误保守作为配置错误，不伪装成功或无结果。
 - 原始记录使用 `ear_adapter.ids.deterministic_id`，来源继承 GPS 点，时间保持相同，版本 `geo/0.1.0`。存储去重键为 `{gps_point_id}:geocode:{provider}`。写入 CommitUnknown 使用同一 ops/context/request_id 最多重放三次；仍未知/存储不可用交给下轮扫描，绝不转换为地图 failed。进程重启靠存储引用查询与确定性 id/去重键恢复，不靠缓存判断完成。

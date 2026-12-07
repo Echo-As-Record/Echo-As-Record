@@ -64,7 +64,7 @@ class Query:
     - contains：payload 顶层数组字段包含某个值，例如 {"references": 声纹 id}。
     - unreferenced_by=(类型, 字段)：只返回 id 没有出现在该类型任何未被替代对象的该字段里的数据。
       引用方支持 raw_record 和有版本类型；原始记录全部有效，有版本类型只看未替代的当前版。
-      例如 ("attribution", "subject_id") 查未归属点，("gps_geocode", "gps_point_id") 查未编码点。
+      例如 ("place_attribution", "subject_id") 查未归属点。
     - source_user：只用于非时序的直接原始数据。
     - collection_channel_id：时序记录的具体采集渠道标识；先过滤再排序、分页。
     - include_superseded：有版本的数据默认不返回已被整体替代的对象。

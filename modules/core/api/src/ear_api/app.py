@@ -33,7 +33,7 @@ from starlette.routing import Route, Router
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
-from ear_api import attribution_pages, evidence, transcript_search
+from ear_api import evidence, transcript_search
 from ear_api.account_model_settings import (
     ACCOUNT_MODEL,
     ACCOUNT_MODEL_MAX_TEXT,
@@ -59,8 +59,6 @@ from ear_api.business import (
     feedback_status,
     management_result,
     preview_reextract,
-    record_type_matches,
-    storage_attribution_mode,
     submit_feedback,
 )
 from ear_api.config import Binding, Settings
@@ -396,14 +394,14 @@ def create_app(
         return binding
 
     def business_type(value: str) -> str:
-        if value not in BUSINESS_TYPES and value not in {v[1] for v in DOMAINS.values()}:
+        if value not in BUSINESS_TYPES:
             raise GatewayError(404, "not_found")
         return value
 
     def check_relation_type(reader, data_type: str) -> None:
-        for entity, (_, split) in DOMAINS.items():
-            if data_type == split and relation_for(reader.registry, entity) != split:
-                raise GatewayError(404, "not_found")
+        for entity, (_, relation) in DOMAINS.items():
+            if data_type == relation:
+                relation_for(reader.registry, entity)  # verifies trusted core writer and type
 
     @app.get("/health/live")
     def live(request: Request):
@@ -714,9 +712,7 @@ def create_app(
     def read_record_list(data_type: str, request: Request, binding: Binding):
         business_type(data_type)
         values = params(request, {"limit", "cursor", "start", "end", "include_superseded"})
-        limit, cursor = pagination(
-            values, max_cursor=attribution_pages.MAX_CURSOR if data_type == "attribution" else 512
-        )
+        limit, cursor = pagination(values)
         include = values.get("include_superseded", "false")
         if include not in {"true", "false"}:
             raise ValueError("boolean required")
@@ -736,11 +732,7 @@ def create_app(
                 cursor=cursor,
                 include_superseded=include == "true",
             )
-            if data_type == "attribution" and storage_attribution_mode(client)[1] == "split":
-                with client.snapshot() as reader:
-                    page = attribution_pages.split_page(reader, query, binding)
-            else:
-                page = client.query(query)
+            page = client.query(query)
         return response(
             {
                 "items": [r.model_dump(mode="json") for r in page.items],
@@ -942,11 +934,7 @@ def create_app(
                 if "version" in values
                 else client.get(record_id)
             )
-            if (
-                record is None
-                or record.id != record_id
-                or not record_type_matches(client, data_type, record)
-            ):
+            if record is None or record.id != record_id or record.data_type != data_type:
                 raise GatewayError(404, "not_found")
         return response(record.model_dump(mode="json"))
 
@@ -962,11 +950,7 @@ def create_app(
         with remote.client(binding) as client, client.snapshot() as reader:
             check_relation_type(reader, data_type)
             current = reader.get(record_id)
-            if (
-                current is None
-                or current.id != record_id
-                or not record_type_matches(reader, data_type, current)
-            ):
+            if current is None or current.id != record_id or current.data_type != data_type:
                 raise GatewayError(404, "not_found")
             last = min(current.version, after + limit)
             items = []

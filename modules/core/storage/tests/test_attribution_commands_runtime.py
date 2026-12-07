@@ -8,10 +8,11 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
 import pytest
-from ear_attribution import AttributionService, BusinessPlanner, CommitJournal
-from ear_attribution.feedback import feedback_result_id
-from ear_attribution.state import STATE_ID, read_fence
 from ear_contracts import SemanticRecord, new_id
+from ear_location_attribution.feedback import feedback_result_id
+from ear_location_attribution.planning import BusinessPlanner
+from ear_location_attribution.service import AttributionService
+from ear_location_attribution.state import STATE_ID, read_fence
 from ear_storage_client import (
     AppendRaw,
     ConflictError,
@@ -24,8 +25,9 @@ from ear_storage_client import (
 from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.remote_errors import CommitUnknown
 from ear_storage_client.testing import make_raw, make_sequential
+from ear_storage_client.worker_transactions import CommitJournal
 
-from .test_attribution_runtime import CONFIG, worker
+from .test_attribution_runtime import LOCATION_CONFIG, worker
 from .test_attribution_runtime import attribution_runtime as attribution_runtime
 
 pytestmark = [pytest.mark.postgres, pytest.mark.nats]
@@ -42,7 +44,7 @@ def command(rt, ids):
     raw = make_raw(
         "feedback",
         {
-            "module": "attribution",
+            "module": "location_attribution",
             "command": {"kind": "create_place", "name": "Synthetic place", "gps_ids": ids},
         },
         start="2026-11-05T09:00:00Z",
@@ -58,7 +60,7 @@ def receipt(rt, event):
 
 def test_create_place_authorized_atomic_moves_and_unauthorized_batch_rejected(attribution_runtime):
     rt = attribution_runtime
-    client = rt.clients["owner"]
+    client = rt.clients["location_attribution"]
     a, b, c = gps(rt), gps(rt), gps(rt)
     old = new_id()
     with client.snapshot() as reader:
@@ -81,27 +83,27 @@ def test_create_place_authorized_atomic_moves_and_unauthorized_batch_rejected(at
         ],
         Context.system(),
     ).check()
-    service, journal = worker(rt)
+    service, journal = worker(rt, "location_attribution")
     try:
         service.handle(a)
         service.handle(b)
-        original = client.query(Query("attribution")).items
+        original = client.query(Query("place_attribution")).items
         assert len(original) == 2
         event = command(rt, [b.data_id, a.data_id, c.data_id])
         with client.snapshot() as reader:
             raw = reader.get(event.data_id)
             assert raw is not None
-            ops = BusinessPlanner(CONFIG).feedback(reader, raw, event)
+            ops = BusinessPlanner(LOCATION_CONFIG).feedback(reader, raw, event)
         assert ops is not None
         # Correct payload/observed versions cannot authorize an API principal to write ③.
         with pytest.raises(PermissionDenied):
             rt.clients["api"].write(
-                [*ops, MarkProcessed("attribution", event.event_id)],
+                [*ops, MarkProcessed("location_attribution", event.event_id)],
                 Context.feedback(event.data_id),
             )
         assert rt.clients["api"].get_system_record(feedback_result_id(event.data_id)) is None
         assert client.count(Query("place")) == 2
-        assert not client.is_processed("attribution", event.event_id)
+        assert not client.is_processed("location_attribution", event.event_id)
         service.handle(event)
         p = receipt(rt, event)
         assert p["schema_version"] == 1 and p["status"] == "succeeded"
@@ -146,17 +148,20 @@ def test_create_place_unknown_commit_replays_exact_batch_before_replanning(
     rt = attribution_runtime
     a, b = gps(rt), gps(rt)
     event = command(rt, [a.data_id, b.data_id])
-    service, journal = worker(rt)
+    service, journal = worker(rt, "location_attribution")
+    rt.fault.owner = "location_attribution"
     rt.fault.committed, rt.fault.armed = committed, True
     try:
         with pytest.raises(CommitUnknown):
             service.handle(event)
         assert journal.pending(event.event_id) is not None
-        assert rt.clients["owner"].count(Query("place")) == (2 if committed else 0)
-        assert rt.clients["owner"].count(Query("attribution")) == (2 if committed else 0)
+        assert rt.clients["location_attribution"].count(Query("place")) == (2 if committed else 0)
+        assert rt.clients["location_attribution"].count(Query("place_attribution")) == (
+            2 if committed else 0
+        )
     finally:
         journal.close()
-    service, journal = worker(rt)
+    service, journal = worker(rt, "location_attribution")
     try:
 
         def forbidden(reader, record, event):
@@ -168,8 +173,8 @@ def test_create_place_unknown_commit_replays_exact_batch_before_replanning(
         assert journal.pending(event.event_id) is None
         p = receipt(rt, event)
         assert p["status"] == "succeeded" and len(p["attribution_ids"]) == 2
-        assert rt.clients["owner"].count(Query("place")) == 2
-        assert rt.clients["owner"].count(Query("attribution")) == 2
+        assert rt.clients["location_attribution"].count(Query("place")) == 2
+        assert rt.clients["location_attribution"].count(Query("place_attribution")) == 2
         service.handle(event)
         assert len(rt.fault.bodies) == 2
     finally:
@@ -187,10 +192,10 @@ def test_real_concurrent_create_initialization_no_orphans(
     barrier = Barrier(2)
     calls = [0, 0]
     redeliveries = [0, 0]
-    planner = BusinessPlanner(CONFIG)
+    planner = BusinessPlanner(LOCATION_CONFIG)
 
     def run(index):
-        with RemoteStorageClient(rt.caller.token, rt.url) as client:
+        with RemoteStorageClient(rt.principals["location_attribution"].token, rt.url) as client:
             journal = CommitJournal(tmp_path / f"worker-{index}", namespace="synthetic-commands")
             try:
 
@@ -227,8 +232,8 @@ def test_real_concurrent_create_initialization_no_orphans(
         list(pool.map(run, (0, 1)))
     statuses = sorted(receipt(rt, e)["status"] for e in events)
     assert statuses == (["succeeded", "succeeded"] if same_feedback else ["rejected", "succeeded"])
-    client = rt.clients["owner"]
-    assert client.count(Query("place")) == 2 and client.count(Query("attribution")) == 1
-    assert all(client.is_processed("attribution", e.event_id) for e in events)
+    client = rt.clients["location_attribution"]
+    assert client.count(Query("place")) == 2 and client.count(Query("place_attribution")) == 1
+    assert all(client.is_processed("location_attribution", e.event_id) for e in events)
 
     assert sum(redeliveries) <= 1

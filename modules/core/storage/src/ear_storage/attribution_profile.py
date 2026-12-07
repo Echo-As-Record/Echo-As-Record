@@ -2,7 +2,6 @@
 
 import hashlib
 from collections.abc import Sequence
-from dataclasses import replace
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -19,37 +18,24 @@ LANES = (
 
 
 def split_specs() -> tuple[DataTypeSpec, ...]:
-    specs = []
-    for writer, _, kind, relation in LANES:
-        specs.extend(
-            (
-                replace(DEFAULT_REGISTRY.get(kind), writer=writer),
-                replace(
-                    DEFAULT_REGISTRY.get("attribution"),
-                    name=relation,
-                    writer=writer,
-                    description="",
-                    supports_reevaluation=True,
-                    requires_dependencies=True,
-                ),
-                DataTypeSpec(
-                    writer + "_completion", "system_record", writer, reevaluation_result=True
-                ),
-                DataTypeSpec(writer + "_state", "system_record", writer),
-                DataTypeSpec(writer + "_feedback_result", "system_record", writer),
-            )
+    return tuple(
+        DEFAULT_REGISTRY.get(name)
+        for owner, _, kind, relation in LANES
+        for name in (
+            kind,
+            relation,
+            owner + "_completion",
+            owner + "_state",
+            owner + "_feedback_result",
         )
-    return tuple(specs)
-
-
-def split_candidate(registry: Registry) -> bool:
-    return any(
-        spec.name in registry.core_types
-        for spec in split_specs()
-        if spec.name not in {"person", "place"}
-    ) or any(
-        registry.get(kind).writer == writer for writer, _, kind, _ in LANES if kind in registry
     )
+
+
+def supported(registry: Registry) -> bool:
+    return all(
+        spec.name in registry.core_types and registry.data_types.get(spec.name) == spec
+        for spec in split_specs()
+    ) and all(spec.writer != "attribution" for spec in registry.data_types.values())
 
 
 def derived_id(domain: str, anchor: str) -> str:
@@ -74,13 +60,10 @@ def referenced_scope(
     from a caller's supplied labels. Same-batch new entities are admitted.
     """
     lane = next((lane for lane in LANES if lane[0] == owner), None)
-    if lane is None or not split_candidate(registry):
+    if lane is None:
         return set()
     _, subject, kind, relation = lane
-    if not all(
-        spec.name in registry.core_types and registry.data_types.get(spec.name) == spec
-        for spec in split_specs()
-    ):
+    if not supported(registry):
         raise PermissionDenied("access denied")
     expected = {}
     created = {}
@@ -116,7 +99,8 @@ def referenced_scope(
                 expect(ref, subject)
         else:
             if (
-                op.payload.get("subject_type", subject) != subject
+                op.payload.get("subject_type") != subject
+                or type(op.payload.get("user_protected")) is not bool
                 or op.payload.get("target_type") != kind
             ):
                 raise PermissionDenied("access denied")

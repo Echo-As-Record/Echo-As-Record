@@ -63,7 +63,8 @@ services:
       - ${EAR_REAL_RUNTIME_SCRIPT:?Explicit runtime script required}:/opt/real_sample_runtime.py:ro
       - identities:/run/secrets/ear
       - real_api_config:/config/api
-      - real_attribution_config:/config/attribution
+      - real_recording_attribution_config:/config/recording_attribution
+      - real_location_attribution_config:/config/location_attribution
       - real_dependency_config:/config/dependency
     secrets:
       - source: real_options
@@ -91,12 +92,30 @@ services:
     depends_on:
       storage:
         condition: service_healthy
-  mvp-attribution:
+  mvp-recording-attribution:
     <<: *real-worker
+    cpus: 0.5
+    mem_limit: 256m
+    pids_limit: 64
     command: [--config, /private/runtime/config.json]
     volumes:
-      - real_attribution_config:/private:ro
-      - mvp_attribution_state:/state
+      - real_recording_attribution_config:/private:ro
+      - mvp_recording_attribution_state:/state
+    healthcheck:
+      test: [CMD, python, /app/mvp_worker.py, --config, /private/runtime/config.json, --healthcheck]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+  mvp-location-attribution:
+    <<: *real-worker
+    cpus: 0.5
+    mem_limit: 256m
+    pids_limit: 64
+    command: [--config, /private/runtime/config.json]
+    volumes:
+      - real_location_attribution_config:/private:ro
+      - mvp_location_attribution_state:/state
     healthcheck:
       test: [CMD, python, /app/mvp_worker.py, --config, /private/runtime/config.json, --healthcheck]
       interval: 15s
@@ -121,10 +140,12 @@ secrets:
     file: ${EAR_REAL_OPTIONS_FILE:?Explicit private options file required}
 volumes:
   real_api_config:
-  real_attribution_config:
+  real_recording_attribution_config:
+  real_location_attribution_config:
   real_dependency_config:
   api_execution:
-  mvp_attribution_state:
+  mvp_recording_attribution_state:
+  mvp_location_attribution_state:
   mvp_dependency_state:
 networks:
   frontend:

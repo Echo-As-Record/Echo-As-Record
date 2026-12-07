@@ -29,7 +29,7 @@
     },
     "data_type": {
       "$ref": "#/$defs/snake_case",
-      "description": "例如 person、place、attribution、activity、artifact、action_suggestion、rule。扩展模块可登记新类型，因此不用枚举"
+      "description": "例如 person、place、person_attribution、place_attribution、activity、artifact、action_suggestion、rule。扩展模块可登记新类型，因此不用枚举"
     },
     "version": {
       "type": "integer",

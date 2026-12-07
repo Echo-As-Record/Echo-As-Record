@@ -139,9 +139,9 @@ def test_malformed_json_no_diagnostics(http, payload, path):
 def test_batch_closed_fields(http, mutation):
     value = batch()
     if mutation == "module":
-        value["module"] = "attribution"
+        value["module"] = "recording_attribution"
     elif mutation == "context":
-        value["context"]["module"] = "attribution"
+        value["context"]["module"] = "recording_attribution"
     elif mutation == "operation":
         value["ops"][0]["optional_deps"] = []
     elif mutation == "body":
@@ -428,7 +428,9 @@ def test_snapshot_finally_releases_on_plan_error():
 
 def test_module_expectation_never_authorizes_or_sends_module(http):
     with pytest.raises(PermissionDenied):
-        RemoteStorageClient(TOKEN, "http://test", "attribution", transport=TestTransport(http))
+        RemoteStorageClient(
+            TOKEN, "http://test", "recording_attribution", transport=TestTransport(http)
+        )
 
 
 def test_cli_serve_explicit_configuration_and_failure_redaction(monkeypatch, capsys):

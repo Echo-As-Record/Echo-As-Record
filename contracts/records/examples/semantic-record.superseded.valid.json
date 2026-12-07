@@ -10,7 +10,7 @@
     "name": null,
     "references": []
   },
-  "writer": "attribution",
+  "writer": "recording_attribution",
   "root_feedback_id": "system",
   "depth": 0,
   "skip_history": true,

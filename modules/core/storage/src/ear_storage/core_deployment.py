@@ -44,7 +44,7 @@ from ear_contracts import DEFAULT_REGISTRY, Registry, is_id, new_id
 from ear_storage_client.engine import canonical_json
 from psycopg import sql
 
-from ear_storage.attribution_profile import LANES, split_specs
+from ear_storage.attribution_profile import LANES
 from ear_storage.auth import AuthOperator, Principal, authenticate, token_digest
 from ear_storage.consumers import approved_filters
 from ear_storage.repository import registry_from_db
@@ -58,7 +58,7 @@ from ear_storage.schema import (
     writer,
 )
 
-PROFILE = "mvp-core-v1"
+PROFILE = "mvp-core-split-v1"
 _INIT_LOCK = 0x454152434F5245
 _MAX_JSON = 65536
 _ERROR = "core initialization refused; preserve all recovery materials; operator recovery required"
@@ -80,20 +80,14 @@ class CoreDeploymentError(ValueError):
     """Sanitized failure; never carries credentials, DSN or filesystem contents."""
 
 
-def core_mvp_registry(*, split: bool = False) -> Registry:
+def core_mvp_registry() -> Registry:
     """Fresh trusted profile; leaves the public DEFAULT_REGISTRY untouched."""
     types = dict(DEFAULT_REGISTRY.data_types)
-    for name in ("attribution", "artifact"):
-        types[name] = replace(types[name], requires_dependencies=True, supports_reevaluation=True)
+    types["artifact"] = replace(
+        types["artifact"], requires_dependencies=True, supports_reevaluation=True
+    )
     registry = Registry(types, dict(DEFAULT_REGISTRY.event_publishers), DEFAULT_REGISTRY.core_types)
     registry = registry.extend_core(*PROFILE_TYPES)
-    if split:
-        owned = {s.name: s for s in split_specs()}
-        registry = Registry(
-            {**registry.data_types, **owned},
-            registry.event_publishers,
-            registry.core_types | frozenset(owned),
-        )
     if strict_profile(registry) is None:
         raise CoreDeploymentError(_ERROR)
     return registry
@@ -116,9 +110,9 @@ class IdentityPolicy:
         }
 
 
-def core_identity_policies(*, split: bool = False) -> dict[str, IdentityPolicy]:
+def core_identity_policies() -> dict[str, IdentityPolicy]:
     """Fixed deployment-approved scopes, NOT computed from a live plugin registry."""
-    registry = core_mvp_registry(split=split)
+    registry = core_mvp_registry()
     business = frozenset(
         n
         for n, s in registry.data_types.items()
@@ -127,24 +121,6 @@ def core_identity_policies(*, split: bool = False) -> dict[str, IdentityPolicy]:
     completions = frozenset(n for n, s in registry.data_types.items() if s.reevaluation_result)
     policies = {
         "adapter": IdentityPolicy("adapter", RAW_TYPES),
-        "attribution": IdentityPolicy(
-            "attribution",
-            frozenset(
-                {
-                    "voiceprint",
-                    "gps_point",
-                    "person",
-                    "place",
-                    "attribution",
-                    "feedback",
-                    "attribution_state",
-                    "attribution_feedback_result",
-                    "attribution_completion",
-                }
-            ),
-            frozenset({"voiceprint", "gps_point", "feedback", "attribution"}),
-            ("attribution",),
-        ),
         "extraction": IdentityPolicy(
             "extraction",
             RAW_TYPES
@@ -152,7 +128,8 @@ def core_identity_policies(*, split: bool = False) -> dict[str, IdentityPolicy]:
                 {
                     "person",
                     "place",
-                    "attribution",
+                    "person_attribution",
+                    "place_attribution",
                     "feedback",
                     "activity",
                     "rule",
@@ -168,44 +145,35 @@ def core_identity_policies(*, split: bool = False) -> dict[str, IdentityPolicy]:
         ),
         "dependency": IdentityPolicy(
             "dependency",
-            business
-            | completions
-            | frozenset({"propagation_record", "attribution_feedback_result"}),
+            business | completions | frozenset({"propagation_record"}),
             business,
             ("dependency.changes",),
         ),
-        "api_user": IdentityPolicy(
-            "api", business | frozenset({"extraction_run", "attribution_feedback_result"})
-        ),
+        "api_user": IdentityPolicy("api", business | frozenset({"extraction_run"})),
         # Audit replay reads the saved call and all its target/cause types. It
         # does not require scheduler internals, completion bodies or management.
         "llm_gateway": IdentityPolicy("llm_gateway", business | frozenset({"llm_call"})),
     }
 
-    if split:
-        del policies["attribution"]
-        receipts = set()
-        for owner, subject, kind, relation in LANES:
-            subscribed = frozenset({subject, "feedback", relation})
-            receipt = owner + "_feedback_result"
-            receipts.add(receipt)
-            policies[owner] = IdentityPolicy(
-                owner,
-                subscribed | {kind, owner + "_state", receipt, owner + "_completion"},
-                subscribed,
-                (owner,),
-            )
-        for role in ("dependency", "api_user"):
-            policies[role] = replace(policies[role], reads=policies[role].reads | receipts)
-        policies["extraction"] = replace(
-            policies["extraction"], reads=policies["extraction"].reads | {r for _, _, _, r in LANES}
+    receipts = set()
+    for owner, subject, kind, relation in LANES:
+        subscribed = frozenset({subject, "feedback", relation})
+        receipt = owner + "_feedback_result"
+        receipts.add(receipt)
+        policies[owner] = IdentityPolicy(
+            owner,
+            subscribed | {kind, owner + "_state", receipt, owner + "_completion"},
+            subscribed,
+            (owner,),
         )
+    for role in ("dependency", "api_user"):
+        policies[role] = replace(policies[role], reads=policies[role].reads | receipts)
     return policies
 
 
-def _profile(conn: psycopg.Connection, *, split: bool = False) -> str:
+def _profile(conn: psycopg.Connection) -> str:
     check_schema(conn)
-    expected = core_mvp_registry(split=split)
+    expected = core_mvp_registry()
     actual = registry_from_db(conn)
     if actual.to_json() != expected.to_json() or actual.core_types != expected.core_types:
         raise CoreDeploymentError(_ERROR)
@@ -234,7 +202,7 @@ def _initialization(dsn: str) -> Iterator[psycopg.Connection]:
             conn.execute("SELECT pg_advisory_unlock(%s)", (_INIT_LOCK,))
 
 
-def bootstrap_core(dsn: str, *, split: bool = False) -> bool:
+def bootstrap_core(dsn: str) -> bool:
     """Initialize an explicitly migrated EMPTY store, or verify an exact profile.
 
     Uses the existing module creation primitive in one writer transaction. Unlike
@@ -245,7 +213,7 @@ def bootstrap_core(dsn: str, *, split: bool = False) -> bool:
         with _initialization(dsn) as conn, writer(conn):
             check_schema(conn)
             if conn.execute("SELECT 1 FROM storage.registry LIMIT 1").fetchone():
-                _profile(conn, split=split)
+                _profile(conn)
                 return False
             for name in (
                 "modules",
@@ -264,7 +232,7 @@ def bootstrap_core(dsn: str, *, split: bool = False) -> bool:
                     raise CoreDeploymentError(_ERROR)
             if conn.execute("SELECT commit_seq FROM storage.meta").fetchall() != [(0,)]:
                 raise CoreDeploymentError(_ERROR)
-            registry = core_mvp_registry(split=split)
+            registry = core_mvp_registry()
             modules = {s.writer for s in registry.data_types.values()}
             modules.update(m for ms in registry.event_publishers.values() for m in ms)
             for module in sorted(modules):
@@ -280,7 +248,7 @@ def bootstrap_core(dsn: str, *, split: bool = False) -> bool:
                     "INSERT INTO storage.publishers VALUES (%s,%s)",
                     (event, canonical_json(publishers)),
                 )
-            _profile(conn, split=split)
+            _profile(conn)
         return True
     except Exception:
         raise CoreDeploymentError(_ERROR) from None
@@ -449,7 +417,7 @@ class _Bundle:
 def _plan(fingerprint: str, policies: dict[str, IdentityPolicy]) -> dict[str, Any]:
     return {
         "codec": 1,
-        "profile": "mvp-core-split-v1" if "recording_attribution" in policies else PROFILE,
+        "profile": PROFILE,
         "profile_fingerprint": fingerprint,
         "identities": {role: p.document() for role, p in policies.items()},
         "gateway_caller": "extraction",
@@ -471,7 +439,7 @@ def _scope(conn: psycopg.Connection, policies: dict[str, IdentityPolicy]) -> set
 
 
 def _preflight(conn: psycopg.Connection, policies: dict[str, IdentityPolicy]) -> str:
-    fingerprint = _profile(conn, split="recording_attribution" in policies)
+    fingerprint = _profile(conn)
     if _scope(conn, policies):
         raise CoreDeploymentError(_ERROR)
     names = [n for p in policies.values() for n in p.consumers]
@@ -587,16 +555,12 @@ def _verify(
         raise CoreDeploymentError(_ERROR)
     dependency = authenticate(conn, token_digest(credentials["dependency"]["token"]))
     state = scheduler_state(conn, dependency)
-    owners = (
-        ("recording_attribution", "location_attribution", "extraction")
-        if "recording_attribution" in policies
-        else ("attribution", "extraction")
-    )
+    owners = ("recording_attribution", "location_attribution", "extraction")
     if not all(state["owners"][m]["can_receive"] for m in owners):
         raise CoreDeploymentError(_ERROR)
 
 
-def init_core_identities(dsn: str, output: Path, *, split: bool = False) -> bool:
+def init_core_identities(dsn: str, output: Path) -> bool:
     """Issue once into a NEW private directory, or read-only verify the same file.
 
     Returns a non-secret created flag only. Existing incomplete directories are
@@ -605,10 +569,10 @@ def init_core_identities(dsn: str, output: Path, *, split: bool = False) -> bool
     with file publication. Back up the whole bundle, not just the final JSON.
     """
     try:
-        policies = core_identity_policies(split=split)
+        policies = core_identity_policies()
         with _Bundle(output) as bundle, _initialization(dsn) as conn:
             with reader(conn):
-                fingerprint = _profile(conn, split=split)
+                fingerprint = _profile(conn)
             plan = _plan(fingerprint, policies)
             if not bundle.created:
                 expected_names = {output.name, "intent.json", *(k + ".json" for k in policies)}
@@ -626,7 +590,7 @@ def init_core_identities(dsn: str, output: Path, *, split: bool = False) -> bool
                 if canonical_json(final) != canonical_json({**intent, "credentials": credentials}):
                     raise CoreDeploymentError(_ERROR)
                 with reader(conn):
-                    _profile(conn, split=split)
+                    _profile(conn)
                     _verify(conn, policies, credentials)
                 bundle.check()
                 return False
@@ -652,7 +616,7 @@ def init_core_identities(dsn: str, output: Path, *, split: bool = False) -> bool
                     bundle.check()
                     operator.reserve_consumer_identity(name, issued.principal_id)
             with reader(conn):
-                _profile(conn, split=split)
+                _profile(conn)
                 _verify(conn, policies, credentials)
                 bundle.publish(output.name, {**intent, "credentials": credentials})
             bundle.check()

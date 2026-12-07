@@ -50,6 +50,9 @@ def test_docker_build_copies_locked_workspace_inputs_before_sync(name):
         if readme := metadata["project"].get("readme"):
             check(path / readme)
         pending.extend(d["name"] for d in spec.get("dependencies", []) if d["name"] in local)
+    if name == "Dockerfile.worker":
+        assert {"ear-preprocess-recording", "ear-preprocess-location"} <= seen
+        assert "ear-attribution" not in seen
     if "ear-api" in seen:
         check(Path("modules/core/api/hatch_build.py"))
         for manifest in (ROOT / "modules").glob("*/*/**/manifest.json"):

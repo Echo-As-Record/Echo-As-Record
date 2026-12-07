@@ -75,7 +75,7 @@ def test_dependency_input_rejects_bad_ref() -> None:
 
 
 def test_register_accepts_mixed_inputs_in_order() -> None:
-    a, b = ref(), ref("attribution")
+    a, b = ref(), ref("person_attribution")
     op = RegisterDependencies("artifact", new_id(), [a, DependencyInput(b, ("target_id",))])
     assert op.depends_on == (a, DependencyInput(b, ("target_id",)))
     assert op.inputs() == (DependencyInput(a), DependencyInput(b, ("target_id",)))

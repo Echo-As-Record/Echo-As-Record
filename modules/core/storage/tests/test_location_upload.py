@@ -9,10 +9,11 @@ from contextlib import closing, suppress
 import pytest
 from ear_api.app import create_app as api_app
 from ear_api.config import Settings
-from ear_attribution import AttributionService, CommitJournal
 from ear_contracts import DataChanged, new_id
 from ear_contracts.location_upload import CHANNEL, LocationPoint, LocationUpload
 from ear_contracts.sequential import SequentialRecord
+from ear_location_attribution.matching import MatchConfig
+from ear_location_attribution.service import AttributionService
 from ear_storage import AuthOperator, PostgresStorage, StorageService, bootstrap, migrate
 from ear_storage.core_deployment import core_identity_policies, core_mvp_registry
 from ear_storage.http import create_app
@@ -27,16 +28,17 @@ from ear_storage.repository import Projection
 from ear_storage.schema import connection
 from ear_storage_client import AppendRaw, Context, Create, PermissionDenied, Query
 from ear_storage_client.remote import RemoteStorageClient
+from ear_storage_client.worker_transactions import CommitJournal
 from fastapi import Request
 from fastapi.testclient import TestClient
 from nats.js.errors import NotFoundError
 from starlette.responses import Response
 
 from .test_api_gateway_integration import loopback
-from .test_attribution_runtime import CONFIG
 from .test_http_postgres import live_server
 from .test_relay import reader
 
+CONFIG = MatchConfig(100)
 PATH = "/v1/location-intake"
 PUBLIC = "/v1/location-uploads"
 A = {"sampled_at": "1970-01-02T03:04:05.123456+05:45", "latitude": 10, "longitude": 0}
@@ -174,11 +176,11 @@ def test_public_api_uses_one_real_attribution_worker_and_no_history_replay(
     pg_dsn, nats_server, scope, tmp_path
 ):
     operator, issued, policy = scope
-    p = core_identity_policies()["attribution"]
+    p = core_identity_policies()["location_attribution"]
     attributed = operator.issue_principal(
         p.module, read_types=p.reads, subscribe_types=p.subscriptions
     )
-    operator.reserve_consumer_identity("attribution", attributed.principal_id)
+    operator.reserve_consumer_identity("location_attribution", attributed.principal_id)
     api_identity = operator.issue_principal("api")
     suffix = new_id().replace("-", "")
     relay_config = RelayConfig(
@@ -259,7 +261,7 @@ def test_public_api_uses_one_real_attribution_worker_and_no_history_replay(
                     for p in detail["points"]
                 )
                 assert http.get(PUBLIC, headers=h).json()["items"][0]["state"] == "processed"
-                before = owner.count(Query("attribution"))
+                before = owner.count(Query("place_attribution"))
                 assert before == 2
                 assert http.post(PUBLIC, headers=h, json={"points": [B, A]}).status_code == 200
                 with connection(pg_dsn) as conn:
@@ -270,7 +272,7 @@ def test_public_api_uses_one_real_attribution_worker_and_no_history_replay(
                 assert len([e for e in events if e.data_type == "gps_point"]) == 3
                 relay()
                 owner.run_until_idle()
-                assert owner.count(Query("attribution")) == before
+                assert owner.count(Query("place_attribution")) == before
     finally:
         asyncio.run(cleanup())
 

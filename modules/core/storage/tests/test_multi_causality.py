@@ -211,7 +211,7 @@ def test_secondary_revocation_write_replay_reads_and_snapshots(pg_dsn):
     store.client("extraction").write(
         [Create("artifact", target, {"n": 1}), Create("rule", source, {})], SYS
     ).check()
-    store.client("attribution").write([Create("person", person, {})], SYS).check()
+    store.client("recording_attribution").write([Create("person", person, {})], SYS).check()
     a = trace(person, dtype="person")
     request = publish_multi(store, target, source, (a,))
     op = finish(

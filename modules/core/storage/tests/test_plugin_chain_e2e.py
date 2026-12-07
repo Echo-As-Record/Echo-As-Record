@@ -32,6 +32,7 @@ from ear_storage.management_input import ManagementInput
 from ear_storage.relay import RelayStore, run_relay
 from ear_storage.schema import connection
 from ear_storage_client import (
+    AppendRaw,
     AssertTypeRevision,
     Context,
     Create,
@@ -48,6 +49,7 @@ from ear_storage_client import (
 )
 from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.remote_errors import AuthenticationError, CommitUnknown
+from ear_storage_client.testing import make_sequential
 
 from .test_http_postgres import live_server
 from .test_management_integration import setup as setup
@@ -127,8 +129,9 @@ class Chain:
             spec = self.clients[layer].registry.get(layer)
             assert spec.requires_dependencies and spec.supports_reevaluation
             assert self.clients[layer].registry.get(spec.writer + "_completion").reevaluation_result
-        for module in ("extraction", "attribution", "dependency"):
-            principal = operator.issue_principal(module, read_types=ALL)
+        for module in ("extraction", "recording_attribution", "dependency"):
+            reads = ("voiceprint", "person") if module == "recording_attribution" else ALL
+            principal = operator.issue_principal(module, read_types=reads)
             self.clients[module] = self.remote(principal.token)
         assert len({id(self.clients[t]) for t in LAYERS}) == 4
         self.no_restart()
@@ -182,7 +185,7 @@ class Chain:
             ],
             SYS,
         ).check()
-        self.clients["attribution"].write(
+        self.clients["recording_attribution"].write(
             [Create("person", self.ids["person"], {"name": "Synthetic A", "references": []})],
             SYS,
         ).check()
@@ -357,16 +360,19 @@ def cause(record, old=None):
     )
 
 
-def test_live_multilayer_diamond_completion_roots_and_atomic_rejections(chain):
+def test_live_multilayer_diamond_completion_roots_and_atomic_rejections(chain, setup):
     c = chain
+    voice = make_sequential("voiceprint", {}, start="2026-01-01T00:00:00Z")
+    adapter = setup[4].issue_principal("adapter")
+    c.remote(adapter.token).write([AppendRaw(voice)], SYS).check()
     person = c.current("person")
-    c.clients["attribution"].write(
+    c.clients["recording_attribution"].write(
         [
             Update(
                 "person",
                 person.id,
                 1,
-                {"name": "Synthetic A", "references": ["synthetic-unused-reference"]},
+                {"name": "Synthetic A", "references": [voice.id]},
             )
         ],
         SYS,
@@ -374,7 +380,7 @@ def test_live_multilayer_diamond_completion_roots_and_atomic_rejections(chain):
     assert c.clients["dependency"].stale_dependencies([person.id]) == []
     assert c.published == []  # reference-only change is not a selected name input
     root_a, root_b = new_id(), new_id()
-    c.clients["attribution"].write(
+    c.clients["recording_attribution"].write(
         [Update("person", person.id, 2, {"name": "Synthetic B", "references": []})],
         Context.feedback(root_a),
     ).check()
@@ -485,7 +491,7 @@ def test_live_failure_admin_recovery_watermark_and_finite_current_history(chain)
     ):
         with pytest.raises(AuthenticationError):
             operation()
-    c.clients["attribution"].write(
+    c.clients["recording_attribution"].write(
         [Update("person", c.ids["person"], 1, {"name": "Synthetic skipped", "references": []})],
         SYS,
     ).check()

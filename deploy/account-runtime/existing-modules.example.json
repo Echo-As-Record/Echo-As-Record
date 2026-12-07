@@ -36,10 +36,6 @@
         "name": "ear-runtime-alpha-extraction",
         "account": "alpha"
       },
-      "alpha-attribution": {
-        "name": "ear-runtime-alpha-attribution",
-        "account": "alpha"
-      },
       "alpha-dependency": {
         "name": "ear-runtime-alpha-dependency",
         "account": "alpha"
@@ -68,12 +64,24 @@
         "name": "ear-runtime-bravo-extraction",
         "account": "bravo"
       },
-      "bravo-attribution": {
-        "name": "ear-runtime-bravo-attribution",
-        "account": "bravo"
-      },
       "bravo-dependency": {
         "name": "ear-runtime-bravo-dependency",
+        "account": "bravo"
+      },
+      "alpha-recording-attribution": {
+        "name": "ear-runtime-alpha-recording-attribution",
+        "account": "alpha"
+      },
+      "alpha-location-attribution": {
+        "name": "ear-runtime-alpha-location-attribution",
+        "account": "alpha"
+      },
+      "bravo-recording-attribution": {
+        "name": "ear-runtime-bravo-recording-attribution",
+        "account": "bravo"
+      },
+      "bravo-location-attribution": {
+        "name": "ear-runtime-bravo-location-attribution",
         "account": "bravo"
       }
     },
@@ -217,28 +225,6 @@
         "worker-config.json"
       ]
     },
-    "attribution": {
-      "image": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
-      "argv": [
-        "--config",
-        {
-          "secret": "worker-config.json"
-        }
-      ],
-      "uid": 10001,
-      "gid": 10001,
-      "cpu_millis": 500,
-      "memory_mib": 256,
-      "mounts": {
-        "attribution": {
-          "target": "/state",
-          "read_only": false
-        }
-      },
-      "secrets": [
-        "worker-config.json"
-      ]
-    },
     "dependency": {
       "image": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
       "argv": [
@@ -260,6 +246,50 @@
       "secrets": [
         "worker-config.json"
       ]
+    },
+    "recording-attribution": {
+      "image": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+      "argv": [
+        "--config",
+        {
+          "secret": "worker-config.json"
+        }
+      ],
+      "uid": 10001,
+      "gid": 10001,
+      "cpu_millis": 250,
+      "memory_mib": 128,
+      "mounts": {
+        "recording-attribution": {
+          "target": "/state",
+          "read_only": false
+        }
+      },
+      "secrets": [
+        "worker-config.json"
+      ]
+    },
+    "location-attribution": {
+      "image": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+      "argv": [
+        "--config",
+        {
+          "secret": "worker-config.json"
+        }
+      ],
+      "uid": 10001,
+      "gid": 10001,
+      "cpu_millis": 250,
+      "memory_mib": 128,
+      "mounts": {
+        "location-attribution": {
+          "target": "/state",
+          "read_only": false
+        }
+      },
+      "secrets": [
+        "worker-config.json"
+      ]
     }
   },
   "accounts": {
@@ -272,8 +302,9 @@
         "scratch": "alpha-scratch",
         "geo-cache": "alpha-geo-cache",
         "extraction": "alpha-extraction",
-        "attribution": "alpha-attribution",
-        "dependency": "alpha-dependency"
+        "dependency": "alpha-dependency",
+        "recording-attribution": "alpha-recording-attribution",
+        "location-attribution": "alpha-location-attribution"
       },
       "modules": {
         "librechat-file": {
@@ -314,16 +345,22 @@
             "worker-config.json": "EAR_ACCOUNT_ALPHA__EXTRACTION_WORKER_CONFIG_JSON"
           }
         },
-        "attribution": {
-          "profile": "attribution",
-          "secrets": {
-            "worker-config.json": "EAR_ACCOUNT_ALPHA__ATTRIBUTION_WORKER_CONFIG_JSON"
-          }
-        },
         "dependency": {
           "profile": "dependency",
           "secrets": {
             "worker-config.json": "EAR_ACCOUNT_ALPHA__DEPENDENCY_WORKER_CONFIG_JSON"
+          }
+        },
+        "recording-attribution": {
+          "profile": "recording-attribution",
+          "secrets": {
+            "worker-config.json": "EAR_ACCOUNT_ALPHA__RECORDING_ATTRIBUTION_WORKER_CONFIG_JSON"
+          }
+        },
+        "location-attribution": {
+          "profile": "location-attribution",
+          "secrets": {
+            "worker-config.json": "EAR_ACCOUNT_ALPHA__LOCATION_ATTRIBUTION_WORKER_CONFIG_JSON"
           }
         }
       }
@@ -337,8 +374,9 @@
         "scratch": "bravo-scratch",
         "geo-cache": "bravo-geo-cache",
         "extraction": "bravo-extraction",
-        "attribution": "bravo-attribution",
-        "dependency": "bravo-dependency"
+        "dependency": "bravo-dependency",
+        "recording-attribution": "bravo-recording-attribution",
+        "location-attribution": "bravo-location-attribution"
       },
       "modules": {
         "librechat-file": {
@@ -379,16 +417,22 @@
             "worker-config.json": "EAR_ACCOUNT_BRAVO__EXTRACTION_WORKER_CONFIG_JSON"
           }
         },
-        "attribution": {
-          "profile": "attribution",
-          "secrets": {
-            "worker-config.json": "EAR_ACCOUNT_BRAVO__ATTRIBUTION_WORKER_CONFIG_JSON"
-          }
-        },
         "dependency": {
           "profile": "dependency",
           "secrets": {
             "worker-config.json": "EAR_ACCOUNT_BRAVO__DEPENDENCY_WORKER_CONFIG_JSON"
+          }
+        },
+        "recording-attribution": {
+          "profile": "recording-attribution",
+          "secrets": {
+            "worker-config.json": "EAR_ACCOUNT_BRAVO__RECORDING_ATTRIBUTION_WORKER_CONFIG_JSON"
+          }
+        },
+        "location-attribution": {
+          "profile": "location-attribution",
+          "secrets": {
+            "worker-config.json": "EAR_ACCOUNT_BRAVO__LOCATION_ATTRIBUTION_WORKER_CONFIG_JSON"
           }
         }
       }

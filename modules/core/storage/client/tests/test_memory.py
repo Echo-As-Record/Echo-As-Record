@@ -86,7 +86,7 @@ def adapter(storage: MemoryStorage) -> StorageClient:
 
 @pytest.fixture
 def attribution(storage: MemoryStorage) -> StorageClient:
-    return storage.client("attribution")
+    return storage.client("recording_attribution")
 
 
 @pytest.fixture
@@ -114,8 +114,21 @@ def person(attribution: StorageClient, references: list[str], name: str | None =
 
 def attribute(attribution: StorageClient, subject: str, target: str) -> str:
     aid = new_id()
-    payload = {"subject_type": "voiceprint", "subject_id": subject, "target_type": "person"}
-    attribution.write([Create("attribution", aid, {**payload, "target_id": target})], SYS).check()
+    payload = {
+        "user_protected": False,
+        "subject_type": "voiceprint",
+        "subject_id": subject,
+        "target_type": "person",
+    }
+    attribution.write(
+        [
+            Create("person_attribution", aid, {**payload, "target_id": target}),
+            RegisterDependencies(
+                "person_attribution", aid, [VersionRef(data_type="person", id=target, version=1)]
+            ),
+        ],
+        SYS,
+    ).check()
     return aid
 
 
@@ -297,7 +310,7 @@ def test_stale_dependencies(
                 art,
                 [
                     VersionRef(data_type="activity", id=act, version=1),
-                    VersionRef(data_type="attribution", id=att, version=1),
+                    VersionRef(data_type="person_attribution", id=att, version=1),
                 ],
             ),
         ],
@@ -306,8 +319,21 @@ def test_stale_dependencies(
     assert extraction.stale_dependencies([att, act]) == []
     assert len(extraction.dependents_of(att)) == 1
 
-    payload = {"subject_type": "voiceprint", "subject_id": v1, "target_type": "person"}
-    attribution.write([Update("attribution", att, 1, {**payload, "target_id": b})], SYS).check()
+    payload = {
+        "user_protected": False,
+        "subject_type": "voiceprint",
+        "subject_id": v1,
+        "target_type": "person",
+    }
+    attribution.write(
+        [
+            Update("person_attribution", att, 1, {**payload, "target_id": b}),
+            RegisterDependencies(
+                "person_attribution", att, [VersionRef(data_type="person", id=b, version=1)]
+            ),
+        ],
+        SYS,
+    ).check()
     (stale,) = extraction.stale_dependencies([att, act])
     assert (stale.dependent.id, stale.dependent.version) == (art, 1)
     assert (stale.depends_on.version, stale.current_version) == (1, 2)
@@ -322,7 +348,7 @@ def test_stale_dependencies(
                 art,
                 [
                     VersionRef(data_type="activity", id=act, version=1),
-                    VersionRef(data_type="attribution", id=att, version=2),
+                    VersionRef(data_type="person_attribution", id=att, version=2),
                 ],
             ),
         ],
@@ -371,14 +397,27 @@ def test_register_stale_dependency_is_rejected(
     vid = voiceprint(adapter)
     a, b = person(attribution, [vid]), person(attribution, [])
     att = attribute(attribution, vid, a)
-    payload = {"subject_type": "voiceprint", "subject_id": vid, "target_type": "person"}
-    attribution.write([Update("attribution", att, 1, {**payload, "target_id": b})], SYS).check()
+    payload = {
+        "user_protected": False,
+        "subject_type": "voiceprint",
+        "subject_id": vid,
+        "target_type": "person",
+    }
+    attribution.write(
+        [
+            Update("person_attribution", att, 1, {**payload, "target_id": b}),
+            RegisterDependencies(
+                "person_attribution", att, [VersionRef(data_type="person", id=b, version=1)]
+            ),
+        ],
+        SYS,
+    ).check()
     art = new_id()
     result = extraction.write(
         [
             Create("artifact", art, {"body": "x"}),
             RegisterDependencies(
-                "artifact", art, [VersionRef(data_type="attribution", id=att, version=1)]
+                "artifact", art, [VersionRef(data_type="person_attribution", id=att, version=1)]
             ),
         ],
         SYS,
@@ -409,7 +448,12 @@ def test_correct_attribution_batch(
     b = person(attribution, [], "乙")
     att = attribute(attribution, vid, a)
     feedback = new_id()
-    payload = {"subject_type": "voiceprint", "subject_id": vid, "target_type": "person"}
+    payload = {
+        "user_protected": False,
+        "subject_type": "voiceprint",
+        "subject_id": vid,
+        "target_type": "person",
+    }
 
     # 只把 V 加进乙、不从甲移出：违反「一条数据最多只作为一个对象的参考」
     bad = attribution.write(
@@ -422,7 +466,10 @@ def test_correct_attribution_batch(
         [
             Update("person", b, 1, {"name": "乙", "references": [vid]}, skip_history=True),
             Update("person", a, 1, {"name": "甲", "references": [other]}, skip_history=True),
-            Update("attribution", att, 1, {**payload, "target_id": b}),
+            Update("person_attribution", att, 1, {**payload, "target_id": b}),
+            RegisterDependencies(
+                "person_attribution", att, [VersionRef(data_type="person", id=b, version=2)]
+            ),
         ],
         Context.feedback(feedback),
     ).check()
@@ -438,8 +485,21 @@ def test_attribution_subject_is_unique(adapter: StorageClient, attribution: Stor
     vid = voiceprint(adapter)
     a = person(attribution, [])
     attribute(attribution, vid, a)
-    payload = {"subject_type": "voiceprint", "subject_id": vid, "target_type": "person"}
-    result = attribution.write([Create("attribution", new_id(), {**payload, "target_id": a})], SYS)
+    payload = {
+        "user_protected": False,
+        "subject_type": "voiceprint",
+        "subject_id": vid,
+        "target_type": "person",
+    }
+    result = attribution.write(
+        [
+            Create("person_attribution", (relation_id := new_id()), {**payload, "target_id": a}),
+            RegisterDependencies(
+                "person_attribution", relation_id, [VersionRef(data_type="person", id=a, version=1)]
+            ),
+        ],
+        SYS,
+    )
     assert result.conflict is not None and result.conflict.reason == "unique_field_taken"
 
 
@@ -505,7 +565,7 @@ def test_snapshot_is_stable(attribution: StorageClient) -> None:
 
 def test_duplicate_delivery_with_mark_processed() -> None:
     storage = MemoryStorage(duplicate_delivery=True)
-    adapter, attribution = storage.client("adapter"), storage.client("attribution")
+    adapter, attribution = storage.client("adapter"), storage.client("recording_attribution")
     outcomes: list[str] = []
 
     def on_event(event: Event) -> None:
@@ -514,13 +574,13 @@ def test_duplicate_delivery_with_mark_processed() -> None:
         result = attribution.write(
             [
                 Create("person", new_id(), {"name": None, "references": [event.data_id]}),
-                MarkProcessed("attribution", event.event_id),
+                MarkProcessed("recording_attribution", event.event_id),
             ],
             Context.of(event),
         )
         outcomes.append("ok" if result.ok else result.conflict.reason if result.conflict else "")
 
-    attribution.subscribe("attribution", on_event, event_types=["data_changed"])
+    attribution.subscribe("recording_attribution", on_event, event_types=["data_changed"])
     voiceprint(adapter)
     storage.run_until_idle()
     assert outcomes == ["ok", "already_processed"]
@@ -561,7 +621,7 @@ def test_write_permission(adapter: StorageClient, attribution: StorageClient) ->
     with pytest.raises(PermissionDenied):
         adapter.write([Create("person", new_id(), {"name": "甲", "references": []})], SYS)
     with pytest.raises(PermissionDenied):
-        adapter.subscribe("attribution", lambda e: None)
+        adapter.subscribe("recording_attribution", lambda e: None)
 
 
 def test_reevaluation_requested(
@@ -581,7 +641,7 @@ def test_reevaluation_requested(
 
     feedback = new_id()
     ctx = Context.feedback(feedback)
-    cause = Cause(data_type="attribution", data_id=att, old_version=1, new_version=2)
+    cause = Cause(data_type="person_attribution", data_id=att, old_version=1, new_version=2)
     publish = PublishReevaluation("artifact", art, cause, "局部说话人 C：甲 → 乙")
     with pytest.raises(PermissionDenied):
         extraction.write([publish], ctx.deeper())
@@ -608,7 +668,7 @@ def test_reevaluation_requested(
 def test_unreferenced_and_time_queries(adapter: StorageClient, attribution: StorageClient) -> None:
     v1 = voiceprint(adapter, start="2026-10-29T06:00:00Z", end="2026-10-29T06:00:30Z")
     v2 = voiceprint(adapter, start="2026-10-29T07:00:00Z", end="2026-10-29T07:00:30Z")
-    pending = Query("voiceprint", unreferenced_by=("attribution", "subject_id"))
+    pending = Query("voiceprint", unreferenced_by=("person_attribution", "subject_id"))
     assert adapter.count(pending) == 2
     a = person(attribution, [v1])
     att = attribute(attribution, v1, a)
@@ -617,11 +677,13 @@ def test_unreferenced_and_time_queries(adapter: StorageClient, attribution: Stor
     record = attribution.get(att)
     assert record is not None and record.event_start == ts("2026-10-29T06:00:00Z")
     window = TimeRange(ts("2026-10-29T06:00:00Z"), ts("2026-10-29T06:30:00Z"))
-    assert [r.id for r in attribution.query(Query("attribution", time=window)).items] == [att]
-    assert attribution.count(Query("attribution", where={"target_id": a})) == 1
+    assert [r.id for r in attribution.query(Query("person_attribution", time=window)).items] == [
+        att
+    ]
+    assert attribution.count(Query("person_attribution", where={"target_id": a})) == 1
     assert attribution.count(Query("person", contains={"references": v1})) == 1
 
-    attribution.write([Supersede("attribution", att, 1)], SYS)
+    attribution.write([Supersede("person_attribution", att, 1)], SYS)
     assert adapter.count(pending) == 2  # 归属关系被替代后，声纹重新算作未归属
 
 
@@ -684,6 +746,13 @@ def test_bad_payload_is_rejected(attribution: StorageClient) -> None:
         attribution.write([Create("person", new_id(), {"when": ts("2026-10-29T06:00:00Z")})], SYS)
     with pytest.raises(InvalidRequest):
         attribution.write(
-            [Create("attribution", new_id(), {"subject_id": new_id(), "target_id": new_id()})],
+            [
+                Create(
+                    "person_attribution",
+                    (relation_id := new_id()),
+                    {"subject_id": new_id(), "target_id": new_id()},
+                ),
+                RegisterDependencies("person_attribution", relation_id, []),
+            ],
             SYS,
         )

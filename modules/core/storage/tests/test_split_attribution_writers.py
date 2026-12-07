@@ -23,8 +23,8 @@ from ear_storage_client.worker_transactions import CommitJournal
 
 
 def test_two_writers_separate_scopes_atomic_feedback_and_rejudgment():
-    registry = core_mvp_registry(split=True)
-    policies = core_identity_policies(split=True)
+    registry = core_mvp_registry()
+    policies = core_identity_policies()
     assert "attribution" not in policies
     assert not (
         {"place", "gps_point", "place_attribution"} & policies["recording_attribution"].reads
@@ -106,8 +106,8 @@ def test_two_writers_separate_scopes_atomic_feedback_and_rejudgment():
         assert isinstance(final, SemanticRecord) and final.payload == now.payload
 
 
-def test_existing_only_handoff_never_creates_or_discards(tmp_path: Path):
-    path = tmp_path / "old"
+def test_standby_journal_check_never_creates_or_discards(tmp_path: Path):
+    path = tmp_path / "recording"
     with (
         pytest.raises(FileNotFoundError),
         CommitJournal.hold_drained(path, namespace="account:test"),
@@ -137,7 +137,6 @@ def test_postgres_split_bootstrap_and_fenced_legacy(pg_dsn, tmp_path):
     from ear_storage import migrate
     from ear_storage.auth import AuthOperator
     from ear_storage.core_deployment import (
-        CoreDeploymentError,
         bootstrap_core,
         init_core_identities,
     )
@@ -149,14 +148,12 @@ def test_postgres_split_bootstrap_and_fenced_legacy(pg_dsn, tmp_path):
     from .test_api_gateway_integration import loopback
 
     migrate(pg_dsn)
-    assert bootstrap_core(pg_dsn, split=True)
-    assert not bootstrap_core(pg_dsn, split=True)
-    with pytest.raises(CoreDeploymentError):
-        bootstrap_core(pg_dsn)
+    assert bootstrap_core(pg_dsn)
+    assert not bootstrap_core(pg_dsn)
     with pytest.raises(InvalidRequest):
         AuthOperator(pg_dsn).issue_principal("attribution")
     output = tmp_path / "private" / "credentials.json"
-    assert init_core_identities(pg_dsn, output, split=True)
+    assert init_core_identities(pg_dsn, output)
     creds = json.loads(output.read_text())["credentials"]
     assert "attribution" not in creds
     with loopback(create_app(StorageService(pg_dsn))) as url:
@@ -184,13 +181,34 @@ def test_postgres_split_bootstrap_and_fenced_legacy(pg_dsn, tmp_path):
                     [Create("person", new_id(), {"references": [point.id]})], Context.system()
                 ).check()
 
+            voice = make_sequential("voiceprint", {}, start="2026-11-05T00:00:00Z")
+            adapter.write([AppendRaw(voice)], Context.system()).check()
+            target = new_id()
+            recording.write([Create("person", target, {})], Context.system()).check()
+            payload = {
+                "subject_type": "voiceprint",
+                "subject_id": voice.id,
+                "target_type": "person",
+                "target_id": target,
+                "user_protected": False,
+            }
+            for invalid in (
+                {k: v for k, v in payload.items() if k != "subject_type"},
+                {k: v for k, v in payload.items() if k != "user_protected"},
+                {**payload, "user_protected": 1},
+            ):
+                with pytest.raises(PermissionDenied):
+                    recording.write(
+                        [Create("person_attribution", new_id(), invalid)], Context.system()
+                    )
+
 
 def test_worker_rejects_mutated_entity_registration():
     from dataclasses import replace
 
     from ear_contracts import Registry
 
-    registry = core_mvp_registry(split=True)
+    registry = core_mvp_registry()
     specs = dict(registry.data_types)
     specs["place"] = replace(specs["place"], writer="recording_attribution")
     client = MemoryStorage(
@@ -202,11 +220,15 @@ def test_worker_rejects_mutated_entity_registration():
 
 @pytest.mark.postgres
 def test_postgres_existing_profile_never_auto_upgrades(pg_dsn):
-    from ear_storage import migrate
+    from ear_contracts import DataTypeSpec, Registry
+    from ear_storage import bootstrap, migrate
     from ear_storage.core_deployment import CoreDeploymentError, bootstrap_core
+    from ear_storage.service import _attribution_mode
 
+    # This represents an unsupported persisted database, never an initialization option.
+    old = Registry({}).extend_core(DataTypeSpec("person", "semantic", "attribution"))
     migrate(pg_dsn)
-    assert bootstrap_core(pg_dsn)
+    bootstrap(pg_dsn, old)
+    assert _attribution_mode(old) == "unavailable"
     with pytest.raises(CoreDeploymentError):
-        bootstrap_core(pg_dsn, split=True)
-    assert not bootstrap_core(pg_dsn)
+        bootstrap_core(pg_dsn)

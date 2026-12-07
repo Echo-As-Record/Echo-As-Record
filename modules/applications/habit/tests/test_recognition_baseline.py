@@ -2,10 +2,17 @@
 
 from datetime import timedelta
 
-from ear_contracts import DEFAULT_REGISTRY, new_id
+from ear_contracts import DEFAULT_REGISTRY, VersionRef, new_id
 from ear_habit.recognition_baseline import confirmed_candidates
 from ear_habit.store import extend_registry
-from ear_storage_client import AppendRaw, Context, Create, MemoryStorage, Update
+from ear_storage_client import (
+    AppendRaw,
+    Context,
+    Create,
+    MemoryStorage,
+    RegisterDependencies,
+    Update,
+)
 from ear_storage_client.testing import make_sequential, ts
 
 
@@ -13,7 +20,7 @@ def test_only_confirmed_prior_independent_references_are_candidates():
     now = [ts("2026-11-20T12:00:00Z")]
     storage = MemoryStorage(extend_registry(DEFAULT_REGISTRY), clock=lambda: now[0])
     a, b, va, vb, target_voice, target_audio = (new_id() for _ in range(6))
-    owner, adapter = storage.client("attribution"), storage.client("adapter")
+    owner, adapter = storage.client("recording_attribution"), storage.client("adapter")
     owner.write(
         [Create("person", a, {"name": "A"}), Create("person", b, {"name": "B"})], Context.system()
     ).check()
@@ -26,19 +33,32 @@ def test_only_confirmed_prior_independent_references_are_candidates():
     owner.write(
         [
             Create(
-                "attribution",
+                "person_attribution",
                 attr_a,
-                {"subject_id": va, "target_type": "person", "target_id": a, "user_protected": True},
+                {
+                    "subject_type": "voiceprint",
+                    "subject_id": va,
+                    "target_type": "person",
+                    "target_id": a,
+                    "user_protected": True,
+                },
+            ),
+            RegisterDependencies(
+                "person_attribution", attr_a, [VersionRef(data_type="person", id=a, version=1)]
             ),
             Create(
-                "attribution",
+                "person_attribution",
                 attr_b,
                 {
+                    "subject_type": "voiceprint",
                     "subject_id": vb,
                     "target_type": "person",
                     "target_id": b,
                     "user_protected": False,
                 },
+            ),
+            RegisterDependencies(
+                "person_attribution", attr_b, [VersionRef(data_type="person", id=b, version=1)]
             ),
         ],
         Context.system(),
@@ -82,8 +102,12 @@ def test_only_confirmed_prior_independent_references_are_candidates():
     owner.write(
         [
             Update(
-                "attribution", attr_b, current.version, {**current.payload, "user_protected": True}
-            )
+                "person_attribution",
+                attr_b,
+                current.version,
+                {**current.payload, "user_protected": True},
+            ),
+            RegisterDependencies("person_attribution", attr_b, []),
         ],
         Context.system(),
     ).check()

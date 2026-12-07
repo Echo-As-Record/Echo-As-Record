@@ -286,30 +286,43 @@ _BUILTIN = Registry(
                     "storage",
                     description="插件管理结果",
                 ),
-                _semantic(
-                    "person", "attribution", "人物（含参考）", exclusive_members=("references",)
-                ),
-                _semantic(
-                    "place", "attribution", "地点（含参考）", exclusive_members=("references",)
-                ),
-                _semantic(
-                    "attribution",
-                    "attribution",
-                    "归属关系：声纹 → 人物、GPS 点 → 地点",
-                    unique_fields=("subject_id",),
-                    time_from="subject_id",
+                *(
+                    spec
+                    for kind, writer in (
+                        ("person", "recording_attribution"),
+                        ("place", "location_attribution"),
+                    )
+                    for spec in (
+                        _semantic(
+                            kind,
+                            writer,
+                            "人物（含参考）" if kind == "person" else "地点（含参考）",
+                            exclusive_members=("references",),
+                        ),
+                        _semantic(
+                            kind + "_attribution",
+                            writer,
+                            "",
+                            unique_fields=("subject_id",),
+                            time_from="subject_id",
+                            requires_dependencies=True,
+                            supports_reevaluation=True,
+                        ),
+                        DataTypeSpec(
+                            writer + "_completion",
+                            "system_record",
+                            writer,
+                            reevaluation_result=True,
+                        ),
+                        DataTypeSpec(writer + "_state", "system_record", writer),
+                        DataTypeSpec(writer + "_feedback_result", "system_record", writer),
+                    )
                 ),
                 _semantic("activity", "extraction", "活动"),
                 _semantic("artifact", "extraction", "md 产物"),
                 _semantic("action_suggestion", "extraction", "外部动作建议"),
                 DataTypeSpec(
                     "rule", "rule", "extraction", description="提取规则（含只改这一次的提取）"
-                ),
-                DataTypeSpec(
-                    "attribution_completion",
-                    "system_record",
-                    "attribution",
-                    reevaluation_result=True,
                 ),
                 DataTypeSpec(
                     "extraction_completion", "system_record", "extraction", reevaluation_result=True
@@ -335,6 +348,4 @@ DEFAULT_REGISTRY = Registry(
     _BUILTIN.event_publishers,
     core_types=frozenset(_BUILTIN.data_types),
 )
-"""内置核心配置：全部类型都是核心类型。
-业务重判/依赖能力保持缺省 false；完成记录能力显式启用。候选类型
-（attribution、artifact，以及尚未登记的 rule_selection）按类型取得 ③④ 实际输入后再启用。"""
+"""内置可信登记：分域关系均强制依赖与重判。"""

@@ -92,13 +92,14 @@ def _speaker(reader: Reader, audio: SequentialRecord, local: str, voice: str) ->
         and _producer(sample) == _producer(audio)
     ):
         return unknown
-    page = reader.query(Query("attribution", where={"subject_id": voice}, limit=2))
+    page = reader.query(Query("person_attribution", where={"subject_id": voice}, limit=2))
     if len(page.items) != 1 or page.next_cursor is not None:
         return unknown
     relation = page.items[0]
     if not (
         isinstance(relation, SemanticRecord)
-        and relation.data_type == "attribution"
+        and relation.data_type == "person_attribution"
+        and relation.writer == "recording_attribution"
         and not relation.superseded
         and relation.payload.get("subject_id") == voice
         and relation.payload.get("subject_type") == "voiceprint"
@@ -112,6 +113,7 @@ def _speaker(reader: Reader, audio: SequentialRecord, local: str, voice: str) ->
     if not (
         isinstance(person, SemanticRecord)
         and person.data_type == "person"
+        and person.writer == "recording_attribution"
         and not person.superseded
     ):
         return unknown

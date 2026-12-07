@@ -1,5 +1,5 @@
-# Optional fresh single-account deployment only. Do not combine with the unified attribution
-# worker or use this overlay for a C32 lane. See deploy/account-runtime/provision_handoff.md.
+# Optional single-account workers. Configure each threshold and credential explicitly.
+# Do not use this overlay for a C32 lane. See deploy/account-runtime/provision_handoff.md.
 x-attribution-worker: &worker
   profiles: [split-attribution]
   image: ${EAR_MVP_WORKER_IMAGE:-ear-mvp-worker:local}

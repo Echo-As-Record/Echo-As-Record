@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 from ear_contracts import new_id
@@ -38,9 +39,11 @@ OPTIONS = pa.FreshAttribution(cosine_threshold=0.8, gps_threshold_m=10)
 
 def test_existing_plan_never_adopts_new_profile(tmp_path):
     inv = config(tmp_path).inventory
+    assert inv is not None
     root = pa.child_directory(inv.managed_runtime_resources_directory, "old")
     old = pa._plan(root / "plan.json", "old", inv)
-    assert "fresh_attribution" not in pa.read_document(root / "plan.json")
+    saved = pa.read_document(root / "plan.json")
+    assert saved is not None and "fresh_attribution" not in saved
     assert old == pa._plan(root / "plan.json", "old", inv, fresh_attribution=OPTIONS)
     assert not set(local._OWNERS).intersection(local.lane_policies(pa.Lane(old, root)))
     fresh = pa.child_directory(inv.managed_runtime_resources_directory, "new")
@@ -53,12 +56,15 @@ def test_existing_plan_never_adopts_new_profile(tmp_path):
 
 def test_unassigned_standby_and_disabled_dispatch_never_open_state(tmp_path):
     inv = config(tmp_path).inventory
+    assert inv is not None
     subject = "earslot_" + "c" * 24
     root = pa.child_directory(inv.managed_runtime_resources_directory, subject)
     lane = pa.Lane(pa._plan(root / "plan.json", subject, inv, fresh_attribution=OPTIONS), root)
     report = runtime.Report("done")
     for option in (None, OPTIONS):
-        host = SimpleNamespace(config=SimpleNamespace(fresh_attribution=option))
+        host = cast(
+            runtime.Runtime, SimpleNamespace(config=SimpleNamespace(fresh_attribution=option))
+        )
         directory = SimpleNamespace(slot_bindings=lambda: {})
         assert (
             runtime.Runtime._attribution_pass(host, report, {subject: lane}, directory, Event())
@@ -68,16 +74,47 @@ def test_unassigned_standby_and_disabled_dispatch_never_open_state(tmp_path):
 
 
 @pytest.mark.postgres
+def test_uncalibrated_fresh_database_has_domain_owners_but_no_worker_tokens(
+    tmp_path, postgres_server
+):
+    from ear_storage.repository import registry_from_db
+    from ear_storage.schema import connection
+
+    opts = conninfo_to_dict(postgres_server)
+    opts.pop("connect_timeout")
+    inv = config(tmp_path, dsn=make_conninfo("", **{k: str(v) for k, v in opts.items()})).inventory
+    assert inv is not None
+    root = pa.child_directory(inv.managed_runtime_resources_directory, "uncalibrated")
+    lane = pa.Lane(pa._plan(root / "plan.json", "uncalibrated", inv), root)
+    dsn = local._database(inv, lane, lambda: None)
+    entries = local._identities(dsn, lane, lambda: None)
+    assert not set(local._OWNERS).intersection(entries)
+    with connection(dsn) as conn:
+        registry = registry_from_db(conn)
+        for dtype, owner in (
+            ("person_attribution", "recording_attribution"),
+            ("place_attribution", "location_attribution"),
+        ):
+            assert registry.get(dtype).writer == owner
+            assert not conn.execute(
+                "SELECT 1 FROM storage.principals WHERE module=%s", (owner,)
+            ).fetchone()
+    receipt = pa.read_document(root / "database.json")
+    assert receipt is not None and receipt["profile"] == "mvp-core-split-v1"
+
+
+@pytest.mark.postgres
 def test_blank_seed_pins_profile_and_recovers_exact_six_scoped_identities(
     tmp_path, postgres_server
 ):
     opts = conninfo_to_dict(postgres_server)
     opts.pop("connect_timeout")
-    cfg = config(tmp_path, dsn=make_conninfo(**opts)).model_copy(
-        update={"standby_database": True, "fresh_attribution": OPTIONS}
-    )
+    cfg = config(
+        tmp_path, dsn=make_conninfo("", **{k: str(v) for k, v in opts.items()})
+    ).model_copy(update={"standby_database": True, "fresh_attribution": OPTIONS})
     assert standby_db.fill(cfg) == "prepared"
     inv = cfg.inventory
+    assert inv is not None
     root = pa.child_directory(inv.managed_runtime_resources_directory, "example")
     with pytest.raises(pa.UnknownOutcome, match="profile mismatch"):
         pa._plan(root / "plan.json", "example", inv, standby_database=True)
@@ -100,11 +137,12 @@ def test_fresh_storage_provision_issues_scoped_tokens_then_host_processes_both_e
 ):
     opts = conninfo_to_dict(postgres_server)
     opts.pop("connect_timeout")
-    inv = config(tmp_path, dsn=make_conninfo(**opts)).inventory
+    inv = config(tmp_path, dsn=make_conninfo("", **{k: str(v) for k, v in opts.items()})).inventory
+    assert inv is not None
     root = pa.child_directory(inv.managed_runtime_resources_directory, "example")
     claim = secrets.token_hex(12)
     directory = SimpleNamespace(runtime_status=lambda subject: ("active", "ready"))
-    host = SimpleNamespace(config=SimpleNamespace(fresh_attribution=OPTIONS))
+    host = cast(runtime.Runtime, SimpleNamespace(config=SimpleNamespace(fresh_attribution=OPTIONS)))
     ctx = {}
 
     def build(url):

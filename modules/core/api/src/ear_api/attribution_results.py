@@ -1,9 +1,7 @@
-"""Read-only projection of ③'s v1 receipts, never a consumer/liveness probe.
+"""Project confirmed receipts from the authorized recording/location writer.
 
-The runtime deliberately has no ear_attribution dependency or derived-ID copy.
-Until a shared contract is published, validate the producer's existing shape at
-this boundary. Only the trusted core single-writer type is authoritative; a
-MarkProcessed, raw feedback, similarly named plugin type or body is not a result.
+Only the core receipt type for the owner of this accepted feedback is authoritative;
+a raw feedback, consumer progress marker or similarly named plugin type is not a result.
 """
 
 from __future__ import annotations
@@ -20,9 +18,7 @@ from ear_storage_client.remote import RemoteStorageClient
 from ear_api.models import MAX_REVISION, PENDING_FIELDS
 from ear_api.upstream import GatewayError
 
-RESULT_TYPE = "attribution_feedback_result"
 RESULT_TYPES = {
-    "attribution": RESULT_TYPE,
     "recording_attribution": "recording_attribution_feedback_result",
     "location_attribution": "location_attribution_feedback_result",
 }
@@ -69,7 +65,6 @@ PUBLIC_ERRORS = frozenset(
         "invalid_gps_ids",
         "duplicate_gps_ids",
         "protected_attribution_conflict",
-        "legacy_protection_unknown",
         "invalid_candidate",
     }
 )

@@ -117,7 +117,7 @@ def validate_lease(conn: psycopg.Connection, principal: Principal, snapshot_id: 
             raise SnapshotUnavailable("snapshot coverage changed; create a new snapshot")
 
 
-_ATTRIBUTION_PROFILES = ("attribution", "recording_attribution", "location_attribution")
+_ATTRIBUTION_PROFILES = ("recording_attribution", "location_attribution")
 
 
 def _profile_module(profile: object) -> str | None:

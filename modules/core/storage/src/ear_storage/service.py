@@ -249,21 +249,7 @@ def _write_permissions(
 
 
 def _attribution_mode(registry: Registry) -> str:
-    if attribution_profile.split_candidate(registry):
-        if all(
-            spec.name in registry.core_types and registry.data_types.get(spec.name) == spec
-            for spec in attribution_profile.split_specs()
-        ):
-            return "split"
-        return "unavailable"
-    if all(
-        name in registry.core_types
-        and registry.get(name).kind == "semantic"
-        and registry.get(name).writer == "attribution"
-        for name in ("person", "place", "attribution")
-    ):
-        return "legacy"
-    return "unavailable"
+    return "split" if attribution_profile.supported(registry) else "unavailable"
 
 
 class StorageService:

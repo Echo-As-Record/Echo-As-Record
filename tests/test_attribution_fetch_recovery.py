@@ -1,15 +1,15 @@
 """Exercise the candidate worker against a synthetic HTTP Storage peer."""
 
 import json
-from dataclasses import replace
 from threading import Event
 
 import httpx
 import pytest
-from ear_attribution.transactions import CommitJournal
-from ear_contracts import DEFAULT_REGISTRY, DataTypeSpec, Registry, new_id
+from ear_contracts import new_id
+from ear_storage.core_deployment import core_mvp_registry
 from ear_storage_client import Context
 from ear_storage_client.remote_errors import AuthenticationError, ResourceLimit, ServiceUnavailable
+from ear_storage_client.worker_transactions import CommitJournal
 from pydantic import SecretStr
 
 from tools import mvp_worker as worker
@@ -29,36 +29,29 @@ class Stop(Event):
         return self.is_set()
 
 
-@pytest.fixture
-def case(tmp_path, monkeypatch):
+@pytest.fixture(params=["recording_attribution", "location_attribution"])
+def case(tmp_path, monkeypatch, request):
+    owner = request.param
     state = tmp_path / "state"
     state.mkdir(mode=0o700)
     cfg = worker.Settings(
-        module="attribution",
-        consumer="attribution",
+        module=owner,
+        consumer=owner,
         journal_namespace="synthetic",
         state_dir=str(state),
         storage_url="http://synthetic.invalid",
         storage_token=SecretStr("a" * 43),
-        cosine_threshold=0.90,
-        gps_threshold_m=50.0,
+        cosine_threshold=0.9 if owner == "recording_attribution" else None,
+        gps_threshold_m=50 if owner == "location_attribution" else None,
         poll_seconds=0.2,
     )
     calls, faults = [], []
-    specs = dict(DEFAULT_REGISTRY.data_types)
-    specs["attribution"] = replace(
-        specs["attribution"], requires_dependencies=True, supports_reevaluation=True
-    )
-    registry = Registry(specs, DEFAULT_REGISTRY.event_publishers, DEFAULT_REGISTRY.core_types)
-    registry = registry.extend_core(
-        DataTypeSpec("attribution_state", "system_record", "attribution"),
-        DataTypeSpec("attribution_feedback_result", "system_record", "attribution"),
-    )
+    registry = core_mvp_registry()
 
     def peer(req):
         path = req.url.path
         if path == "/v1/identity":
-            return httpx.Response(200, json={"codec": 1, "module": "attribution"})
+            return httpx.Response(200, json={"codec": 1, "module": owner})
         if path == "/v1/registry":
             return httpx.Response(
                 200,
@@ -102,7 +95,7 @@ def test_transient_fetch_recovers_and_resets_backoff(case):
     assert calls.pop(0)[0] == "/v1/consumers/register"
     assert {path for path, _ in calls} == {"/v1/consumers/fetch"}
     assert len({body for _, body in calls}) == 1
-    assert json.loads(calls[0][1])["consumer"] == "attribution"
+    assert json.loads(calls[0][1])["consumer"] == cfg.module
 
 
 def test_persistent_fetch_stops_at_budget_without_reregistering(case):

@@ -30,7 +30,7 @@ def test_growth_delivers_future_type_preserves_old_backlog_for_two_consumers(set
         == "ready"
     )
     old_person, activity, new_person = new_id(), new_id(), new_id()
-    backend.client("attribution").write(
+    backend.client("recording_attribution").write(
         [Create("person", old_person, {})], Context.system()
     ).check()
     backend.client("extraction").write([Create("activity", activity, {})], Context.system()).check()
@@ -45,7 +45,7 @@ def test_growth_delivers_future_type_preserves_old_backlog_for_two_consumers(set
     )
     assert result["status"] == "succeeded", result
     assert processor.process(accepted["feedback_id"]) == result
-    backend.client("attribution").write(
+    backend.client("recording_attribution").write(
         [Create("person", new_person, {})], Context.system()
     ).check()
     asyncio.run(run_relay(RelayStore(dsn, cfg), once=True))
@@ -197,7 +197,7 @@ def test_partial_broker_create_retry_stable_all_consumers_and_ack_loss(setup, mo
         ]
     assert set(calls) == {r["generation"] for r in plan["resources"]}
     new_person = new_id()
-    backend.client("attribution").write(
+    backend.client("recording_attribution").write(
         [Create("person", new_person, {})], Context.system()
     ).check()
     asyncio.run(run_relay(RelayStore(dsn, cfg), once=True))
@@ -261,7 +261,7 @@ def test_existing_inflight_receipt_remains_ackable_and_backlog_not_skipped(
                     )
                 pool.submit(
                     lambda: (
-                        backend.client("attribution")
+                        backend.client("recording_attribution")
                         .write([Create("person", during_person, {})], Context.system())
                         .check()
                     )
@@ -281,7 +281,9 @@ def test_existing_inflight_receipt_remains_ackable_and_backlog_not_skipped(
     if when == "after_switch":
         assert consumers.finish(plugin.token, receipt, nack=False)["status"] == "acked"
     future = new_id()
-    backend.client("attribution").write([Create("person", future, {})], Context.system()).check()
+    backend.client("recording_attribution").write(
+        [Create("person", future, {})], Context.system()
+    ).check()
     asyncio.run(run_relay(RelayStore(dsn, cfg), once=True))
     assert drain(consumers, plugin.token, "sample.managed") == [backlog, during_activity, future]
 
@@ -369,7 +371,9 @@ def test_expired_old_inflight_retries_same_event_then_accepts_new_type(setup):
         DeliveryCommand(consumer="sample.managed", delivery_token=retried["delivery_token"]),
         nack=False,
     )
-    backend.client("attribution").write([Create("person", future, {})], Context.system()).check()
+    backend.client("recording_attribution").write(
+        [Create("person", future, {})], Context.system()
+    ).check()
     asyncio.run(run_relay(RelayStore(dsn, cfg), once=True))
     assert drain(consumers, plugin.token, "sample.managed") == [backlog, future]
 
@@ -528,7 +532,9 @@ def test_retired_ack_does_not_block_current_authorized_delivery(setup, monkeypat
             "SELECT recovery_pending FROM storage.module_lifecycle WHERE module='sample'"
         ).fetchone() == (False,)
     future = new_id()
-    backend.client("attribution").write([Create("person", future, {})], Context.system()).check()
+    backend.client("recording_attribution").write(
+        [Create("person", future, {})], Context.system()
+    ).check()
     asyncio.run(run_relay(RelayStore(dsn, cfg), once=True))
     with TestClient(create_app(service)) as http:
 
@@ -663,7 +669,9 @@ def test_retired_secondary_only_revocation_does_not_block_current(setup, monkeyp
         subscribe_types=["activity", "person"],
     )
     future = new_id()
-    backend.client("attribution").write([Create("person", future, {})], Context.system()).check()
+    backend.client("recording_attribution").write(
+        [Create("person", future, {})], Context.system()
+    ).check()
     asyncio.run(run_relay(RelayStore(dsn, cfg), once=True))
     consumers = service.consumers
     assert consumers is not None

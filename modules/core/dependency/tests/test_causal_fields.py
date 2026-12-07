@@ -695,7 +695,7 @@ def test_created_gate_does_not_discard_independent_additional_cause(backend, tmp
         w.node("refs", ["x"], "plugin_b", fields=("references",))
         root = w.feedback()
         # Commit a real update, but deliver it only as a traced additional cause.
-        w.storage.client("attribution").write(
+        w.storage.client("recording_attribution").write(
             [Update("person", w.ids["x"], 1, {"name": "renamed", "references": []})],
             Context(root),
         ).check()

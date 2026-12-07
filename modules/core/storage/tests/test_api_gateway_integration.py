@@ -634,7 +634,7 @@ def gateway(database, tmp_path):
     db = database
     caller = db.operator.issue_principal("extraction", read_types=READS)
     writer_id = db.operator.issue_principal("llm_gateway", read_types=READS | {"llm_call"})
-    observer = db.operator.issue_principal("attribution", read_types=["llm_call"])
+    observer = db.operator.issue_principal("recording_attribution", read_types=["llm_call"])
     service = StorageService(db.dsn)
     app = storage_app(service)
     preflights = []
@@ -742,7 +742,9 @@ def seed_request(gateway):
             [Create("artifact", target, {"synthetic": True}), Create("rule", rule, {})],
             Context.system(),
         ).check()
-    attribution_id = gateway.db.operator.issue_principal("attribution", read_types=["person"])
+    attribution_id = gateway.db.operator.issue_principal(
+        "recording_attribution", read_types=["person"]
+    )
     with RemoteStorageClient(attribution_id.token, gateway.url) as attribution:
         attribution.write([Create("person", person, {})], Context.system()).check()
     trace = TracedCause(
@@ -809,7 +811,7 @@ def test_gateway_caller_auth_denied_before_provider(gateway, denial):
     elif denial == "invalid":
         response = complete(gateway, body, secrets.token_urlsafe(32))
     elif denial == "spoofed":
-        response = complete(gateway, body | {"module": "attribution"})
+        response = complete(gateway, body | {"module": "recording_attribution"})
     else:
         gateway.db.operator.revoke(gateway.caller.principal_id)
         response = complete(gateway, body)

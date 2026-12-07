@@ -23,7 +23,7 @@ class FakePort:
             "coverage_revision": "grant-v1",
             "owners": {
                 name: {"enabled": True, "can_receive": True, "revision": 1, "online": None}
-                for name in ("alpha", "beta", "gamma", "attribution")
+                for name in ("alpha", "beta", "gamma", "recording_attribution")
             },
         }
         self.receipts = {}

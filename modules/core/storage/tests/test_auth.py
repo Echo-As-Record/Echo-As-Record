@@ -35,6 +35,7 @@ from ear_storage.reader import ConnectionBoundReader
 from ear_storage.repository import persist
 from ear_storage.schema import DDL, connection, writer
 from ear_storage_client import (
+    AppendRaw,
     Context,
     Create,
     DependencyInput,
@@ -51,6 +52,7 @@ from ear_storage_client import (
     WriteResult,
 )
 from ear_storage_client.engine import State, Transaction
+from ear_storage_client.testing import make_sequential
 
 pytestmark = pytest.mark.postgres
 SYS = Context.system()
@@ -72,14 +74,12 @@ def scheduler_env(pg_dsn: str):
     capability is specific to these generic transport/ACL tests, not core MVP.
     """
     types = dict(DEFAULT_REGISTRY.data_types)
-    for name in ("attribution", "artifact"):
+    for name in ("person_attribution", "artifact"):
         types[name] = replace(types[name], requires_dependencies=True, supports_reevaluation=True)
     types["activity"] = replace(types["activity"], supports_reevaluation=True)
     registry = Registry(
         types, DEFAULT_REGISTRY.event_publishers, DEFAULT_REGISTRY.core_types
     ).extend_core(
-        DataTypeSpec("attribution_state", "system_record", "attribution"),
-        DataTypeSpec("attribution_feedback_result", "system_record", "attribution"),
         DataTypeSpec(
             "rule_selection",
             "semantic",
@@ -105,7 +105,8 @@ def scheduler_grants(registry):
         | {name for name, spec in registry.data_types.items() if spec.reevaluation_result}
         | {
             "propagation_record",
-            "attribution_feedback_result",
+            "recording_attribution_feedback_result",
+            "location_attribution_feedback_result",
         }
     )
     return reads, subscriptions
@@ -120,14 +121,14 @@ def test_tokens_default_deny_owner_write_and_no_self_administration(env, caplog)
     issued = operator.issue_principal("extraction")
     client = service.client(issued.token)
     id, request = new_id(), new_id()
-    ops = [Create("activity", id, {"module": "attribution", "admin": True})]
+    ops = [Create("activity", id, {"module": "recording_attribution", "admin": True})]
     receipt = client.write(ops, SYS, request_id=request).check()
     assert client.get(id) is None  # Owner writes do NOT implicitly grant owner reads.
     assert client.write(ops, SYS, request_id=request) == receipt
     with pytest.raises(PermissionDenied, match=r"^access denied$"):
         client.write([Create("person", new_id(), {})], SYS)
     with pytest.raises(TypeError):
-        service.client(issued.token, module="attribution")
+        service.client(issued.token, module="recording_attribution")
     for name in ("operator", "issue_principal", "set_grants", "revoke", "client", "outbox"):
         assert not hasattr(client, name)
     with pytest.raises(AuthenticationError, match=r"^invalid credentials$"):
@@ -265,7 +266,7 @@ def test_query_count_filters_and_unreferenced_type_authorization(env):
 def test_dependency_both_ends_complete_sets_and_filtered_reverse_stale(env):
     _dsn, store, service, operator = env
     source, allowed, secret = new_id(), new_id(), new_id()
-    store.client("attribution").write([Create("person", source, {"n": 1})], SYS).check()
+    store.client("recording_attribution").write([Create("person", source, {"n": 1})], SYS).check()
     store.client("extraction").write(
         [
             Create("activity", allowed, {}),
@@ -285,7 +286,9 @@ def test_dependency_both_ends_complete_sets_and_filtered_reverse_stale(env):
     operator.set_grants(issued.principal_id, read_types=["person", "activity"])
     assert len(client.dependency_set(allowed).dependencies) == 1
     assert [e.dependent.id for e in client.dependents_of(source)] == [allowed]
-    store.client("attribution").write([Update("person", source, 1, {"n": 2})], SYS).check()
+    store.client("recording_attribution").write(
+        [Update("person", source, 1, {"n": 2})], SYS
+    ).check()
     assert [e.dependent.id for e in client.stale_dependencies([source, secret])] == [allowed]
     operator.set_grants(issued.principal_id, read_types=["person"])
     assert client.dependents_of(source, only_current_dependents=False) == []
@@ -296,7 +299,7 @@ def test_dependency_input_publish_cause_target_and_consumer_checks(scheduler_env
     _dsn, store, service, operator = scheduler_env
     target, cause = new_id(), new_id()
     store.client("extraction").write([Create("activity", target, {})], SYS).check()
-    store.client("attribution").write([Create("person", cause, {})], SYS).check()
+    store.client("recording_attribution").write([Create("person", cause, {})], SYS).check()
     issued = operator.issue_principal("extraction", read_types=["activity"])
     client = service.client(issued.token)
     for dtype in ("person", "activity"):  # A forged ref type cannot hide the actual type.
@@ -309,7 +312,7 @@ def test_dependency_input_publish_cause_target_and_consumer_checks(scheduler_env
     operator.reserve_consumer_identity("extraction.worker", issued.principal_id)
     operator.set_grants(issued.principal_id, read_types=["person"], subscribe_types=["person"])
     event = (
-        store.client("attribution")
+        store.client("recording_attribution")
         .write([Create("person", new_id(), {})], SYS)
         .check()
         .events[0]
@@ -370,7 +373,7 @@ def test_principal_request_scopes_replay_reauthorization_and_old_internal_namesp
     b = operator.issue_principal("extraction", read_types=["person"])
     ca, cb = service.client(a.token), service.client(b.token)
     request, target, source = new_id(), new_id(), new_id()
-    store.client("attribution").write([Create("person", source, {})], SYS).check()
+    store.client("recording_attribution").write([Create("person", source, {})], SYS).check()
     ops = [
         Create("activity", target, {}),
         RegisterDependencies("activity", target, [reference("person", source)]),
@@ -397,7 +400,7 @@ def test_principal_request_scopes_replay_reauthorization_and_old_internal_namesp
 def test_registry_and_conflicts_do_not_disclose_other_ids_or_payloads(env):
     _dsn, store, service, operator = env
     hidden = new_id()
-    store.client("attribution").write(
+    store.client("recording_attribution").write(
         [Create("person", hidden, {"private": "hidden-payload"})], SYS
     ).check()
     issued = operator.issue_principal("extraction")
@@ -413,9 +416,13 @@ def test_registry_and_conflicts_do_not_disclose_other_ids_or_payloads(env):
     assert hidden not in repr(result) and "hidden-payload" not in repr(result)
     # Unique-field/member conflicts can embed OTHER ids even on an owned type.
     other = new_id()
-    person_client = service.client(operator.issue_principal("attribution").token)
-    person_client.write([Create("person", other, {"references": ["shared"]})], SYS).check()
-    conflict = person_client.write([Create("person", new_id(), {"references": ["shared"]})], SYS)
+    voice = make_sequential("voiceprint", {}, start="2026-10-30T00:00:00Z")
+    store.client("adapter").write([AppendRaw(voice)], SYS).check()
+    person_client = service.client(
+        operator.issue_principal("recording_attribution", read_types=["voiceprint"]).token
+    )
+    person_client.write([Create("person", other, {"references": [voice.id]})], SYS).check()
+    conflict = person_client.write([Create("person", new_id(), {"references": [voice.id]})], SYS)
     assert conflict.conflict.reason == "member_taken"
     assert other not in repr(conflict) and not conflict.conflict.details
     with client.snapshot() as snapshot:
@@ -442,7 +449,7 @@ def wait_blocked(conn, expected: int):
 def test_waiting_requests_reauthenticate_after_revocation_commits(env, change: str, action: str):
     dsn, store, service, operator = env
     source, target, request = new_id(), new_id(), new_id()
-    store.client("attribution").write([Create("person", source, {})], SYS).check()
+    store.client("recording_attribution").write([Create("person", source, {})], SYS).check()
     issued = operator.issue_principal("extraction", read_types=["person"])
     client = service.client(issued.token)
     ops = [
@@ -573,8 +580,6 @@ def test_admitted_read_holds_gate_until_data_read_finishes(env, monkeypatch):
 
 def test_raw_read_write_and_implicit_time_source_require_explicit_grants(env):
     _dsn, store, service, operator = env
-    from ear_storage_client import AppendRaw
-    from ear_storage_client.testing import make_sequential
 
     issued = operator.issue_principal("adapter")
     client = service.client(issued.token)
@@ -584,21 +589,36 @@ def test_raw_read_write_and_implicit_time_source_require_explicit_grants(env):
     operator.set_grants(issued.principal_id, read_types=["voiceprint"])
     assert client.get(raw.id).payload == {"n": 1}
     assert client.get_version(raw.id, 1) == client.get(raw.id)
-    attr = operator.issue_principal("attribution")
+    attr = operator.issue_principal("recording_attribution")
     attribution = service.client(attr.token)
-    ops = [Create("attribution", new_id(), {"subject_id": raw.id})]
+    target, relation = new_id(), new_id()
+    ops = [
+        Create("person", target, {}),
+        Create(
+            "person_attribution",
+            relation,
+            {
+                "subject_id": raw.id,
+                "target_id": target,
+                "subject_type": "voiceprint",
+                "user_protected": False,
+                "target_type": "person",
+            },
+        ),
+        RegisterDependencies("person_attribution", relation, []),
+    ]
     with pytest.raises(PermissionDenied):
         attribution.write(ops, SYS)
-    operator.set_grants(attr.principal_id, read_types=["voiceprint"])
+    operator.set_grants(attr.principal_id, read_types=["voiceprint", "person"])
     attribution.write(ops, SYS).check()
-    assert store.count(Query("attribution")) == 1
+    assert store.count(Query("person_attribution")) == 1
 
 
 @pytest.fixture
 def reused_input(env):
     dsn, store, service, operator = env
     source, target = new_id(), new_id()
-    store.client("attribution").write([Create("person", source, {})], SYS).check()
+    store.client("recording_attribution").write([Create("person", source, {})], SYS).check()
     store.client("extraction").write(
         [
             Create("activity", target, {}),
@@ -624,7 +644,9 @@ def test_reused_input_revocation_denies_before_result(reused_input, changed, mix
     dsn, store, service, operator, issued, source, target = reused_input
     client = service.client(issued.token)
     if changed:
-        store.client("attribution").write([Update("person", source, 1, {"n": 2})], SYS).check()
+        store.client("recording_attribution").write(
+            [Update("person", source, 1, {"n": 2})], SYS
+        ).check()
     operator.set_grants(issued.principal_id)
     created, system, event, request = (new_id() for _ in range(4))
     ops: list[WriteOp] = [Update("activity", target, 1, {})]
@@ -668,7 +690,9 @@ def test_reused_input_receipt_replay_requires_original_inputs(reused_input, chan
     dsn, store, service, operator, issued, source, target = reused_input
     client = service.client(issued.token)
     if changed:
-        store.client("attribution").write([Update("person", source, 1, {"n": 2})], SYS).check()
+        store.client("recording_attribution").write(
+            [Update("person", source, 1, {"n": 2})], SYS
+        ).check()
     request = new_id()
     ops = [Update("activity", target, 1, {})]
     receipt = client.write(ops, SYS, request_id=request)
@@ -695,7 +719,9 @@ def test_reused_input_receipt_replay_requires_original_inputs(reused_input, chan
 @pytest.mark.parametrize("mode", ["clear-first", "clear-last", "terminal", "new-version"])
 def test_reused_input_no_longer_used_needs_no_old_grant(reused_input, mode):
     _dsn, store, service, operator, issued, source, target = reused_input
-    store.client("attribution").write([Update("person", source, 1, {"n": 2})], SYS).check()
+    store.client("recording_attribution").write(
+        [Update("person", source, 1, {"n": 2})], SYS
+    ).check()
     operator.set_grants(issued.principal_id)
     client = service.client(issued.token)
     update = Update("activity", target, 1, {})
@@ -760,7 +786,9 @@ def test_reused_input_historical_fields_and_unrelated_graph(reused_input):
         SYS,
     ).check()
     # Requires P@1 and P@2 internally even though the selected field is unchanged.
-    store.client("attribution").write([Update("person", source, 1, {"other": 2})], SYS).check()
+    store.client("recording_attribution").write(
+        [Update("person", source, 1, {"other": 2})], SYS
+    ).check()
     operator.set_grants(issued.principal_id)
     client = service.client(issued.token)
     request = new_id()

@@ -58,7 +58,9 @@ def resolve_segments(reader: Reader, segments: Iterable[object]) -> list[Observa
         if not isinstance(voice, str):
             raise ValueError("invalid voiceprint reference")
         if voice not in cache:
-            matches = list(iter_query(reader, Query("attribution", where={"subject_id": voice})))
+            matches = list(
+                iter_query(reader, Query("person_attribution", where={"subject_id": voice}))
+            )
             if len(matches) > 1:
                 raise ValueError("ambiguous attribution")
             if not matches:

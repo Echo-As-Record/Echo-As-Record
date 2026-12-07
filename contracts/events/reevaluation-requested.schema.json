@@ -29,7 +29,7 @@
     },
     "target_type": {
       "$ref": "#/$defs/data_type",
-      "description": "要重新判断的数据类型；MVP 只有 attribution（→ ③）和 artifact（→ ④）"
+      "description": "要重新判断的数据类型；人物/地点关系分别由录音/位置写者重判，其他类型由受信登记指定的所有者重判"
     },
     "target_id": {
       "$ref": "#/$defs/id"

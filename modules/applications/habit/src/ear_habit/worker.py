@@ -5,7 +5,6 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Literal, cast
 
-from ear_attribution.transactions import CommitJournal, Transactions
 from ear_contracts import (
     DataChanged,
     Event,
@@ -27,6 +26,7 @@ from ear_storage_client import (
     WriteOp,
     iter_query,
 )
+from ear_storage_client.worker_transactions import CommitJournal, Transactions
 
 from ear_habit.aggregate import Scale, parent_period, period_of
 from ear_habit.episodes import episode_ops, find_episode
@@ -66,7 +66,7 @@ class PersonMemoryWorker:
         if isinstance(event, DataChanged):
             if event.data_type not in {
                 "transcript_segment",
-                "attribution",
+                "person_attribution",
                 "activity",
                 BUCKET_TYPE,
             }:

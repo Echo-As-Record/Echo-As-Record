@@ -256,7 +256,7 @@ def test_sql_query_filters_paging_and_numeric_distinct(pg_dsn: str) -> None:
 
 def test_dedup_unique_members_global_ids_and_publish(pg_dsn: str) -> None:
     store = setup(pg_dsn)
-    a = store.client("attribution")
+    a = store.client("recording_attribution")
     c = store.client("extraction")
     raw = make_sequential("voiceprint", {}, start="2026-10-30T00:00:00Z")
     adapter = store.client("adapter")
@@ -273,9 +273,25 @@ def test_dedup_unique_members_global_ids_and_publish(pg_dsn: str) -> None:
         SYS,
     ).check()
     attr = new_id()
-    a.write([Create("attribution", attr, {"subject_id": raw.id})], SYS).check()
+    a.write(
+        [
+            Create(
+                "person_attribution",
+                attr,
+                {
+                    "subject_id": raw.id,
+                    "subject_type": "voiceprint",
+                    "user_protected": False,
+                    "target_type": "person",
+                    "target_id": q,
+                },
+            ),
+            RegisterDependencies("person_attribution", attr, []),
+        ],
+        SYS,
+    ).check()
     assert a.get(attr).event_start == raw.event_start  # type: ignore[union-attr]
-    r = a.write([Create("attribution", new_id(), {"subject_id": raw.id})], SYS)
+    r = a.write([Create("person_attribution", new_id(), {"subject_id": raw.id})], SYS)
     assert r.conflict is not None and r.conflict.reason == "unique_field_taken"
     target = new_id()
     c.write([Create("activity", target, {})], SYS).check()

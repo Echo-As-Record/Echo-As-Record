@@ -36,7 +36,7 @@ _ADAPTER_VERSION = "source-evidence/1"
 
 def _validate_module(module: str) -> None:
     module_schema(module)
-    if module in MODULES:
+    if module in MODULES or module == "attribution":
         raise ValueError("core application modules cannot be source-evidence input identities")
 
 

@@ -1,23 +1,19 @@
 """Only synthetic inputs and the real in-memory SDK; registry changes stay local."""
 
-from dataclasses import replace
-
-from ear_attribution import AttributionService, MatchConfig
 from ear_contracts import (
-    DEFAULT_REGISTRY,
     Cause,
     DataChanged,
-    DataTypeSpec,
-    Registry,
     SemanticRecord,
     new_id,
 )
+from ear_recording_attribution.matching import MatchConfig
+from ear_recording_attribution.service import AttributionService
+from ear_storage.core_deployment import core_mvp_registry
 from ear_storage_client import AppendRaw, Context, MemoryStorage, PublishReevaluation, Query
 from ear_storage_client.testing import make_raw, make_sequential
 
 CONFIG = MatchConfig(
     cosine_threshold=0.9,
-    gps_threshold_m=100,
     unnamed_margin=0.0,
     named_threshold=0.9,
     named_margin=0.0,
@@ -27,22 +23,9 @@ CONFIG = MatchConfig(
 )
 
 
-def registry():
-    specs = dict(DEFAULT_REGISTRY.data_types)
-    specs["attribution"] = replace(
-        specs["attribution"], requires_dependencies=True, supports_reevaluation=True
-    )
-    return Registry(
-        specs, DEFAULT_REGISTRY.event_publishers, DEFAULT_REGISTRY.core_types
-    ).extend_core(
-        DataTypeSpec("attribution_state", "system_record", "attribution"),
-        DataTypeSpec("attribution_feedback_result", "system_record", "attribution"),
-    )
-
-
 def setup():
-    storage = MemoryStorage(registry=registry())
-    client = storage.client("attribution")
+    storage = MemoryStorage(registry=core_mvp_registry())
+    client = storage.client("recording_attribution")
     service = AttributionService.business(client, config=CONFIG)
     return storage, client, service
 
@@ -75,7 +58,7 @@ def append(storage, kind="voiceprint", payload=None):
 
 
 def attr(client, event):
-    record = client.query(Query("attribution", where={"subject_id": event.data_id})).items[0]
+    record = client.query(Query("person_attribution", where={"subject_id": event.data_id})).items[0]
     assert isinstance(record, SemanticRecord)
     return record
 
@@ -88,7 +71,7 @@ def request(storage, attribution, cause_id=None):
         .write(
             [
                 PublishReevaluation(
-                    "attribution",
+                    "person_attribution",
                     attribution.id,
                     Cause(
                         data_type=cause.data_type,
@@ -124,7 +107,11 @@ def feedback(storage, service, command):
     event = append(
         storage,
         "feedback",
-        {"module": "attribution", "command": normalized, "integration": "pending_contract"},
+        {
+            "module": "recording_attribution",
+            "command": normalized,
+            "integration": "pending_contract",
+        },
     )
     service.handle(event)
     return event

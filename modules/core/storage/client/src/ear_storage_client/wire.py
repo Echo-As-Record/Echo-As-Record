@@ -360,9 +360,7 @@ class ReadRequest(ClosedModel):
     snapshot_id: Id | None = None
 
 
-SnapshotProfile = Literal[
-    "attribution", "location_attribution", "recording_attribution", "transcript_extraction"
-]
+SnapshotProfile = Literal["location_attribution", "recording_attribution", "transcript_extraction"]
 
 
 class SnapshotRequest(ClosedModel):

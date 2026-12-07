@@ -22,7 +22,6 @@ COPY modules/preprocessing/location/pyproject.toml modules/preprocessing/locatio
 COPY modules/preprocessing/librechat/pyproject.toml modules/preprocessing/librechat/pyproject.toml
 COPY modules/preprocessing/recording/interface/pyproject.toml modules/preprocessing/recording/interface/pyproject.toml
 COPY modules/core/ingest/pyproject.toml modules/core/ingest/pyproject.toml
-COPY modules/preprocessing/attribution_compat/pyproject.toml modules/preprocessing/attribution_compat/pyproject.toml
 COPY modules/applications/habit/pyproject.toml modules/applications/habit/pyproject.toml
 COPY modules/applications/sequential_records/pyproject.toml modules/applications/sequential_records/pyproject.toml
 COPY modules/core/dependency/pyproject.toml modules/core/dependency/pyproject.toml
@@ -35,7 +34,6 @@ COPY modules/preprocessing/location/contracts/src modules/preprocessing/location
 COPY modules/preprocessing/recording/contracts/src modules/preprocessing/recording/contracts/src
 COPY modules/preprocessing/librechat/contracts/src modules/preprocessing/librechat/contracts/src
 COPY modules/core/storage/client/src modules/core/storage/client/src
-COPY modules/preprocessing/attribution_compat/src modules/preprocessing/attribution_compat/src
 COPY modules/core/framework/sdk/README.md modules/core/framework/sdk/README.md
 COPY modules/core/framework/sdk/src modules/core/framework/sdk/src
 COPY modules/preprocessing/location/src modules/preprocessing/location/src
@@ -46,7 +44,7 @@ COPY modules/core/materials/src modules/core/materials/src
 COPY modules/core/dependency/src modules/core/dependency/src
 COPY modules/extraction/activity/src modules/extraction/activity/src
 COPY modules/core/llm_gateway/src modules/core/llm_gateway/src
-RUN uv sync --locked --package ear-attribution --package ear-extraction --package ear-dependency --no-dev --no-editable --no-cache
+RUN uv sync --locked --package ear-preprocess-recording --package ear-preprocess-location --package ear-extraction --package ear-dependency --no-dev --no-editable --no-cache
 
 FROM python:3.12-slim AS runtime
 WORKDIR /app
@@ -57,7 +55,7 @@ RUN mkdir -p /state /run/secrets && chown 10001:10001 /state && chmod 0700 /stat
 USER 10001:10001
 # Exercise the installed wheels and CLI as the runtime UID, without configuration
 # or network access. This catches omitted workspace packages and unreadable code.
-RUN --network=none python -c "import ear_attribution, ear_extraction, ear_dependency" \
+RUN --network=none python -c "import ear_recording_attribution, ear_location_attribution, ear_extraction, ear_dependency" \
     && python /app/mvp_worker.py --help > /dev/null
 # Rootfs/capability restrictions are applied by the opt-in Compose overlay.
 # A fresh durable volume inherits /state UID/mode; existing volumes are not repaired.

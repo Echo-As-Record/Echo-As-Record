@@ -23,22 +23,19 @@ from psycopg import sql
 pytestmark = pytest.mark.postgres
 
 
-@pytest.mark.parametrize("owner", ["attribution", "recording_attribution", "location_attribution"])
+@pytest.mark.parametrize("owner", ["recording_attribution", "location_attribution"])
 def test_attribution_snapshot_fast_paths_match_full_and_preserve_isolation(
     pg_dsn, monkeypatch, owner
 ):
-    split = owner != "attribution"
     location = owner == "location_attribution"
     raw_type, foreign_type = (
         ("gps_point", "voiceprint") if location else ("voiceprint", "gps_point")
     )
-    other = (
-        ("recording_attribution" if location else "location_attribution") if split else "extraction"
-    )
-    wrong_profile = "transcript_extraction" if other == "extraction" else other
+    other = "recording_attribution" if location else "location_attribution"
+    wrong_profile = other
     system_type = owner + "_state"
     migrate(pg_dsn)
-    bootstrap_core(pg_dsn, split=split)
+    bootstrap_core(pg_dsn)
     store = PostgresStorage(pg_dsn)
     issued = AuthOperator(pg_dsn).issue_principal(owner, read_types=[raw_type, system_type])
     peer = AuthOperator(pg_dsn).issue_principal(other, read_types=[foreign_type])

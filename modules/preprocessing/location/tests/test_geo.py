@@ -226,22 +226,26 @@ def test_stop_and_resume(tmp_path):
 def test_extraction_wait_and_evidence(tmp_path, status):
     from ear_extraction.domain import Interval, Waiting
     from ear_extraction.segmentation import inputs
+    from ear_storage.core_deployment import core_mvp_registry
+    from ear_storage_client import RegisterDependencies
     from geo_adapter.providers import empty
 
-    store = MemoryStorage()
+    store = MemoryStorage(core_mvp_registry())
     adapter, attribution, extraction = (
-        store.client(x) for x in ("adapter", "attribution", "extraction")
+        store.client(x) for x in ("adapter", "location_attribution", "extraction")
     )
     p = point(adapter)
     place = new_id()
+    relation = new_id()
     attribution.write(
         [
             Create("place", place, {"name": "Synthetic"}),
             Create(
-                "attribution",
-                new_id(),
+                "place_attribution",
+                relation,
                 {"subject_id": p.id, "target_type": "place", "target_id": place},
             ),
+            RegisterDependencies("place_attribution", relation, []),
         ],
         Context.system(),
     ).check()

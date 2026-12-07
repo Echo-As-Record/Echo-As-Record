@@ -48,7 +48,7 @@ include = ["/src", "/hatch_build.py", "/pyproject.toml"]
 [tool.uv]
 # The wheel consumes assets from outside this workspace member. Invalidate a
 # cached build when these source bundles change, not just when pyproject changes.
-cache-keys = [{ file = "pyproject.toml" }, { file = "hatch_build.py" }, { file = "src/ear_api/module_web_paths.py" }, { file = "../../applications/*/web/*" }, { file = "../../preprocessing/*/web/*" }, { file = "../../collection/*/web/*" }, { file = "../../applications/*/*.json" }, { file = "../../applications/*/*.js" }, { file = "../../applications/*/*.css" }, { file = "../../collection/*/*.json" }, { file = "../../collection/*/*.js" }, { file = "../../collection/*/*.css" }, { file = "../../preprocessing/*/*.json" }, { file = "../../preprocessing/*/*.js" }, { file = "../../preprocessing/*/*.css" }, { file = "../*/manifest.json" }, { file = "../../extraction/*/manifest.json" }]
+cache-keys = [{ file = "pyproject.toml" }, { file = "hatch_build.py" }, { file = "src/**/*.py" }, { file = "src/ear_api/static/*" }, { file = "../../applications/*/web/*" }, { file = "../../preprocessing/*/web/*" }, { file = "../../collection/*/web/*" }, { file = "../../applications/*/*.json" }, { file = "../../applications/*/*.js" }, { file = "../../applications/*/*.css" }, { file = "../../collection/*/*.json" }, { file = "../../collection/*/*.js" }, { file = "../../collection/*/*.css" }, { file = "../../preprocessing/*/*.json" }, { file = "../../preprocessing/*/*.js" }, { file = "../../preprocessing/*/*.css" }, { file = "../*/manifest.json" }, { file = "../../extraction/*/manifest.json" }]
 
 [tool.pyright]
 venvPath = "../../.."

@@ -95,10 +95,12 @@ def test_shared_reader_paths(request: pytest.FixtureRequest, backend: str) -> No
     c.write([Supersede("activity", down, 2)], SYS).check()
     assert [r.version for r in c.history(down)] == [1, 2, 3]
     assert c.get_version(down, 2).payload == {"new": True}  # type: ignore[union-attr]
-    assert all(
-        not spec.requires_dependencies and not spec.supports_reevaluation
-        for spec in DEFAULT_REGISTRY.data_types.values()
-    )
+    assert {
+        spec.name for spec in DEFAULT_REGISTRY.data_types.values() if spec.requires_dependencies
+    } == {"person_attribution", "place_attribution"}
+    assert {
+        spec.name for spec in DEFAULT_REGISTRY.data_types.values() if spec.supports_reevaluation
+    } == {"person_attribution", "place_attribution"}
     with pytest.raises(PermissionDenied):
         store.client("adapter").write([Create("activity", new_id(), {})], SYS)
 
@@ -369,7 +371,7 @@ def test_waiting_writer_reads_fresh_state_after_gate(pg_dsn: str) -> None:
 @pytest.mark.postgres
 def test_attribution_writes_past_fifty_thousand_unrelated_edges(pg_dsn):
     store = setup(pg_dsn)
-    caller = store.client("attribution")
+    caller = store.client("recording_attribution")
     subjects = [make_sequential("voiceprint", {}, start="2026-10-12T00:00:00Z") for _ in range(321)]
     store.client("adapter").write([AppendRaw(v) for v in subjects], SYS).check()
     people = [new_id() for _ in range(160)]
@@ -383,9 +385,17 @@ def test_attribution_writes_past_fifty_thousand_unrelated_edges(pg_dsn):
             for i in range(lo, hi)
             for op in (
                 Create(
-                    "attribution", ids[i], {"subject_id": subjects[i].id, "target_id": people[0]}
+                    "person_attribution",
+                    ids[i],
+                    {
+                        "subject_id": subjects[i].id,
+                        "target_id": people[0],
+                        "subject_type": "voiceprint",
+                        "user_protected": False,
+                        "target_type": "person",
+                    },
                 ),
-                RegisterDependencies("attribution", ids[i], refs),
+                RegisterDependencies("person_attribution", ids[i], refs),
             )
         ]
 
@@ -399,14 +409,16 @@ def test_attribution_writes_past_fifty_thousand_unrelated_edges(pg_dsn):
         assert not projected.deps
     request = new_id()
     event = new_id()
-    tail = [*batch(320, 321), MarkProcessed("attribution", event)]
+    tail = [*batch(320, 321), MarkProcessed("recording_attribution", event)]
     result = caller.write(tail, SYS, request_id=request).check()
     assert caller.write(tail, SYS, request_id=request) == result
-    assert caller.is_processed("attribution", event)
-    assert caller.count(Query("attribution")) == 321
+    assert caller.is_processed("recording_attribution", event)
+    assert caller.count(Query("person_attribution")) == 321
     assert len(caller.dependencies_of(ids[0])) == len(caller.dependencies_of(ids[-1])) == 160
     # Resource bounds still fail atomically for work that is actually in scope.
-    limited = PostgresStorage(pg_dsn, limits=Limits(max_graph_edges=10)).client("attribution")
+    limited = PostgresStorage(pg_dsn, limits=Limits(max_graph_edges=10)).client(
+        "recording_attribution"
+    )
     fresh = new_id()
     seq = store.commit_seq
     with pytest.raises(ProjectionLimit):

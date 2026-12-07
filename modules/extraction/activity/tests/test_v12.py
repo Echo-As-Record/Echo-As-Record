@@ -4,7 +4,13 @@ from typing import Literal
 
 import pytest
 from ear_contracts import DEFAULT_REGISTRY, Cause, SemanticRecord, TracedCause, new_id
-from ear_extraction.demo import DemoGateway, fixture, fixture_registry, submit
+from ear_extraction.demo import (
+    DemoGateway,
+    fixture,
+    fixture_registry,
+    observation_dependency,
+    submit,
+)
 from ear_extraction.domain import Command, Interval, Rule, Waiting
 from ear_extraction.orchestration import COMPLETION_CONSUMER, ExtractionService, reevaluation_run_id
 from ear_extraction.persistence import records
@@ -73,7 +79,7 @@ class Env:
         return records(self.client, "artifact")
 
     def request(self, target, *, run=True, context=None):
-        attr = self.client.get(self.ids["attribution"])
+        attr = self.client.get(self.ids["person_attribution"])
         assert isinstance(attr, SemanticRecord)
         result = (
             self.store.client("dependency")
@@ -83,7 +89,7 @@ class Env:
                         target.data_type,
                         target.id,
                         Cause(
-                            data_type="attribution",
+                            data_type="person_attribution",
                             data_id=attr.id,
                             old_version=None,
                             new_version=attr.version,
@@ -110,7 +116,7 @@ class Env:
         return result
 
     def rename(self, **fields):
-        writer = self.store.client("attribution")
+        writer = self.store.client("recording_attribution")
         person = writer.get(self.ids["person"])
         assert isinstance(person, SemanticRecord)
         writer.write(
@@ -166,7 +172,7 @@ def test_raw_segmentation_plain_markdown_and_actual_name_dependencies(env):
             "activity",
             "rule",
             "person",
-            "attribution",
+            "person_attribution",
         }
         assert next(d for d in deps if d.depends_on.data_type == "person").fields == ("name",)
     assert env.client.dependency_set(records(env.client, "activity")[0].id).empty
@@ -186,7 +192,7 @@ def test_raw_segmentation_plain_markdown_and_actual_name_dependencies(env):
 
 def test_missing_name_is_depended_on_for_first_naming(env):
     person = env.client.get(env.ids["person"])
-    env.store.client("attribution").write(
+    env.store.client("recording_attribution").write(
         [Update("person", person.id, 1, {"references": []})], Context.system()
     ).check()
     env.rule()
@@ -239,12 +245,21 @@ def test_all_interval_attributions_even_uncited_are_registered(env):
     env.store.client("adapter").write(
         [AppendRaw(point), AppendRaw(offline_geocode(point))], Context.system()
     ).check()
-    env.store.client("attribution").write(
+    env.store.client("location_attribution").write(
         [
             Create("place", place, {"name": "合成地点", "references": []}),
             Create(
-                "attribution", attr, {"subject_id": gps, "target_type": "place", "target_id": place}
+                "place_attribution",
+                attr,
+                {
+                    "subject_type": "gps_point",
+                    "user_protected": False,
+                    "subject_id": gps,
+                    "target_type": "place",
+                    "target_id": place,
+                },
             ),
+            observation_dependency("place", attr, gps),
         ],
         Context.system(),
     ).check()
@@ -252,9 +267,13 @@ def test_all_interval_attributions_even_uncited_are_registered(env):
     artifact = env.extract()[0]
     assert gps not in artifact.payload["evidence_ids"]
     deps = env.client.dependencies_of(artifact.id)
-    assert {d.depends_on.id for d in deps if d.depends_on.data_type == "attribution"} == {
+    assert {
+        d.depends_on.id
+        for d in deps
+        if d.depends_on.data_type in ("person_attribution", "place_attribution")
+    } == {
         attr,
-        env.ids["attribution"],
+        env.ids["person_attribution"],
     }
     assert next(d for d in deps if d.depends_on.id == place).fields == ("name",)
 
@@ -268,14 +287,21 @@ def test_geocode_gate_waits_for_record_and_accepts_terminal_offline_results(env,
     with pytest.raises(Waiting, match="attributions_pending"):
         raw_inputs(env.client, RANGE)
     place = new_id()
-    env.store.client("attribution").write(
+    env.store.client("location_attribution").write(
         [
             Create("place", place, {"name": "Synthetic place", "references": []}),
             Create(
-                "attribution",
-                new_id(),
-                {"subject_id": point.id, "target_type": "place", "target_id": place},
+                "place_attribution",
+                (attr := new_id()),
+                {
+                    "subject_type": "gps_point",
+                    "user_protected": False,
+                    "subject_id": point.id,
+                    "target_type": "place",
+                    "target_id": place,
+                },
             ),
+            observation_dependency("place", attr, point.id),
         ],
         Context.system(),
     ).check()
@@ -307,14 +333,21 @@ def test_geocode_cannot_claim_another_channels_point(env):
         [AppendRaw(point), AppendRaw(geocode)], Context.system()
     ).check()
     place = new_id()
-    env.store.client("attribution").write(
+    env.store.client("location_attribution").write(
         [
             Create("place", place, {"name": "Synthetic place", "references": []}),
             Create(
-                "attribution",
-                new_id(),
-                {"subject_id": point.id, "target_type": "place", "target_id": place},
+                "place_attribution",
+                (attr := new_id()),
+                {
+                    "subject_type": "gps_point",
+                    "user_protected": False,
+                    "subject_id": point.id,
+                    "target_type": "place",
+                    "target_id": place,
+                },
             ),
+            observation_dependency("place", attr, point.id),
         ],
         Context.system(),
     ).check()

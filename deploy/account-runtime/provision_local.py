@@ -62,7 +62,7 @@ _OWNERS = ("recording_attribution", "location_attribution")
 def lane_policies(lane):
     if lane.plan.fresh_attribution is None:
         return _POLICIES
-    selected = core_identity_policies(split=True)
+    selected = core_identity_policies()
     return {key: selected[key] for key in ("api_user", "extraction", "llm_gateway", *_OWNERS)} | {
         "recording": _POLICIES["recording"]
     }
@@ -247,9 +247,9 @@ def _database(
     owner, database = sql.Identifier(role), sql.Identifier(db)
     dsn_file = lane.root / "database.json"
     receipt = read_document(dsn_file)
-    expected_receipt = {"database": db, "role": role}
-    if plan.fresh_attribution is not None:
-        expected_receipt["profile"] = "split-attribution-v1"
+    # A database always has domain owners. Thresholds govern provisioning the
+    # pumps, never the registry or the authority to adopt an old database.
+    expected_receipt = {"database": db, "role": role, "profile": "mvp-core-split-v1"}
     if resume and receipt != expected_receipt:
         raise UnknownOutcome("database receipt missing or changed")
     with psycopg.connect(
@@ -361,7 +361,7 @@ def _database(
     check()
     if receipt is None:
         migrate(lane_dsn)
-        bootstrap_core(lane_dsn, split=plan.fresh_attribution is not None)
+        bootstrap_core(lane_dsn)
         write_document(dsn_file, expected_receipt)
     elif receipt != expected_receipt:
         raise UnknownOutcome("database receipt mismatch")

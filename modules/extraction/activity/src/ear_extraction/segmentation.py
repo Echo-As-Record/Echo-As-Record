@@ -134,16 +134,14 @@ def inputs(reader: Reader, interval: Interval, *, source_evidence: bool = False)
     raw = raw_inputs(reader, interval, source_evidence=source_evidence)
     attrs = [
         a
-        for relation in dict.fromkeys(relations_for(reader.registry))
+        for relation in relations_for(reader.registry)
         for a in records(reader, relation, interval)
     ]
     attrs.sort(key=lambda a: (a.event_start or interval.start, a.id))
     entities = {}
     for a in attrs:
         kind, id = a.payload.get("target_type"), a.payload.get("target_id")
-        if kind not in {"person", "place"} or (
-            a.data_type != "attribution" and a.data_type != f"{kind}_attribution"
-        ):
+        if kind not in {"person", "place"} or a.data_type != f"{kind}_attribution":
             raise Waiting("attribution_target_pending")
         entity = semantic(reader, id, kind)
         entities[entity.id] = entity

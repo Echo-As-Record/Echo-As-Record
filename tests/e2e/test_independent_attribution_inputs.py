@@ -17,11 +17,21 @@ from ear_adapter.result_view import recording_result
 from ear_contracts import DataChanged
 from ear_contracts.sequential import SequentialRecord
 from ear_contracts.source_material import Material
+from ear_location_attribution.matching import MatchConfig as GPSConfig
+from ear_location_attribution.service import AttributionService as GPSService
 from ear_materials import Inbox, Policy, Route
 from ear_storage_client import Query
 from geo_adapter.material_processing import publish_gps
 
-from .support import append, attr, feedback, present, setup, voice
+from modules.preprocessing.location.tests.attribution_support import attr as place_match_for
+from modules.preprocessing.recording.tests.attribution_support import (
+    append,
+    attr,
+    feedback,
+    present,
+    setup,
+    voice,
+)
 
 START = "2026-11-05T00:00:00Z"
 
@@ -87,6 +97,8 @@ class RecordedRecognition:
 @pytest.mark.parametrize("via_materials", [False, True])
 def test_new_upload_and_same_time_gps_are_independent(tmp_path, via_materials):
     store, client, service = setup()
+    gps = store.client("location_attribution")
+    gps_service = GPSService.business(gps, config=GPSConfig(100))
     spool = RecordingIntake(tmp_path / "audio")
     buf = io.BytesIO()
     with wave.open(buf, "wb") as f:
@@ -146,8 +158,7 @@ def test_new_upload_and_same_time_gps_are_independent(tmp_path, via_materials):
             media_type="audio/wav",
         ).id
         point = append(store, "gps_point")
-    assert service.process_location(point, enabled=False) is False
-    assert not client.query(Query("attribution")).items
+    assert not gps.query(Query("place_attribution")).items
     provider = RecordedRecognition()
     prepare = NativeRecordingPreparation(
         provider, AdapterConfig(), duration=lambda *_: timedelta(seconds=2)
@@ -161,7 +172,12 @@ def test_new_upload_and_same_time_gps_are_independent(tmp_path, via_materials):
     (sample,) = client.query(Query("voiceprint")).items
     assert isinstance(sample, SequentialRecord)
     before = recording_result(
-        client, audio, part="all", limit=32, transcript_cursor=None, ambient_cursor=None
+        store.client("api"),
+        audio,
+        part="all",
+        limit=32,
+        transcript_cursor=None,
+        ambient_cursor=None,
     )
     assert before["recording"]["start"] == START
     assert before["transcript"]["items"][0]["speaker"]["label"] == "未知说话人"
@@ -170,29 +186,34 @@ def test_new_upload_and_same_time_gps_are_independent(tmp_path, via_materials):
     voice_event = next(
         e for e in store.events if isinstance(e, DataChanged) and e.data_id == sample.id
     )
-    with pytest.raises(ValueError, match="wrong_preprocessing_input"):
-        service.process_recording(point)
-    with pytest.raises(ValueError, match="wrong_preprocessing_input"):
-        service.process_location(voice_event)
-    service.process_recording(voice_event)
+    # A wrong-domain event must never update a relation or claim the other lane's progress.
+    service.handle(point)
+    gps_service.handle(voice_event)
+    assert not client.is_processed("recording_attribution", point.event_id)
+    assert not gps.is_processed("location_attribution", voice_event.event_id)
+    service.handle(voice_event)
     person_match = attr(client, voice_event)
     assert person_match.payload["target_type"] == "person"
-    assert client.count(Query("attribution", where={"subject_id": point.data_id})) == 0
-    assert service.process_recording(voice_event, enabled=False) is False
-    assert service.process_location(point)
-    place_match = attr(client, point)
+    assert gps.count(Query("place_attribution")) == 0
+    gps_service.handle(point)
+    place_match = place_match_for(gps, point)
     assert place_match.payload["target_type"] == "place"
-    assert present(client.get(place_match.payload["target_id"])).payload["is_unknown"] is True
-    service.process_location(point)
-    assert client.count(Query("attribution")) == 2
+    assert present(gps.get(place_match.payload["target_id"])).payload["is_unknown"] is True
+    gps_service.handle(point)
+    assert client.count(Query("person_attribution")) == gps.count(Query("place_attribution")) == 1
     after = recording_result(
-        client, audio, part="all", limit=32, transcript_cursor=None, ambient_cursor=None
+        store.client("api"),
+        audio,
+        part="all",
+        limit=32,
+        transcript_cursor=None,
+        ambient_cursor=None,
     )
     assert after["transcript"]["items"][0]["speaker"]["correction"]["subject_id"] == sample.id
     assert before["recording"] == after["recording"] and before["ambient"] == after["ambient"]
     # A single user correction updates this match and adds a future reference.
     other = append(store, payload=voice((0.0, 1.0) + (0.0,) * 190, model="fixture"))
-    service.process_recording(other)
+    service.handle(other)
     old_other = attr(client, other)
     target = old_other.payload["target_id"]
     person = present(client.get(target))
@@ -218,15 +239,20 @@ def test_new_upload_and_same_time_gps_are_independent(tmp_path, via_materials):
         },
     )
     corrected = recording_result(
-        client, audio, part="transcript", limit=32, transcript_cursor=None, ambient_cursor=None
+        store.client("api"),
+        audio,
+        part="transcript",
+        limit=32,
+        transcript_cursor=None,
+        ambient_cursor=None,
     )
     shown = corrected["transcript"]["items"][0]
     assert shown["speaker"]["label"] == "合成人物"
     assert {k: shown[k] for k in ("id", "start", "end", "text")} == {
         k: before["transcript"]["items"][0][k] for k in ("id", "start", "end", "text")
     }
-    assert attr(client, other) == old_other and attr(client, point) == place_match
+    assert attr(client, other) == old_other and place_match_for(gps, point) == place_match
     assert sample.id in present(client.get(target)).payload["references"]
     later = append(store, payload=dict(sample.payload))
-    service.process_recording(later)
+    service.handle(later)
     assert attr(client, later).payload["target_id"] == target

@@ -1,4 +1,4 @@
-"""Public feedback/read compatibility across isolated storage ownership profiles."""
+"""Public commands resolve strictly within each account and attribution domain."""
 
 from dataclasses import replace
 from typing import cast
@@ -8,14 +8,13 @@ from ear_api.business import attribution_owner, feedback_status, submit_feedback
 from ear_api.config import Binding
 from ear_api.models import FeedbackInput
 from ear_api.upstream import GatewayError
-from ear_contracts import DEFAULT_REGISTRY, Registry, new_id
+from ear_contracts import Registry, new_id
 from ear_extraction.attribution_reads import relations_for
 from ear_extraction.domain import Interval
 from ear_extraction.segmentation import inputs
 from ear_recording_attribution.matching import MatchConfig
 from ear_recording_attribution.service import AttributionService
 from ear_storage.core_deployment import core_mvp_registry
-from ear_storage.service import _attribution_mode
 from ear_storage_client import AppendRaw, Context, MemoryStorage, ProtocolError, Query
 from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.testing import make_sequential
@@ -48,36 +47,23 @@ def binding(subject):
     )
 
 
-def test_existing_data_remain_legacy_and_no_untrusted_or_partial_fallback():
-    legacy = core_mvp_registry()
-    assert _attribution_mode(legacy) == "legacy"
-    split = core_mvp_registry(split=True)
-    assert _attribution_mode(split) == "split"
-    broken = dict(split.data_types)
-    broken["location_attribution_feedback_result"] = replace(
-        broken["location_attribution_feedback_result"], writer="other"
-    )
-    malformed = Registry(broken, split.event_publishers, split.core_types)
-    assert _attribution_mode(malformed) == "unavailable"
-    restricted = Local(MemoryStorage(registry=legacy), None)
-    assert attribution_owner(restricted.upstream, {}) == "attribution"
-    restricted.registry = Registry({}, {}, frozenset())
+def test_feedback_requires_authenticated_split_profile_and_trusted_core_relations():
+    split = core_mvp_registry()
+    api = Local(MemoryStorage(registry=split), "unavailable")
+    for mode in (None, "unavailable", "legacy"):
+        api.marker = mode
+        with pytest.raises(GatewayError, match="attribution_profile_unavailable"):
+            attribution_owner(api.upstream, {})
+    wrong = dict(split.data_types)
+    wrong["place_attribution"] = replace(wrong["place_attribution"], writer="other")
     with pytest.raises(ProtocolError):
-        attribution_owner(
-            restricted.upstream, {}
-        )  # Old server with an incomplete visible registry.
-    restricted.marker = "legacy"
-    assert attribution_owner(restricted.upstream, {}) == "attribution"  # trusted server signal
-    restricted.marker = "unavailable"
-    with pytest.raises(GatewayError):
-        attribution_owner(restricted.upstream, {})
-    restricted.registry = Registry(split.data_types, {}, DEFAULT_REGISTRY.core_types)
+        relations_for(Registry(wrong, split.event_publishers, split.core_types))
     with pytest.raises(ProtocolError):
-        relations_for(restricted.registry)  # similarly named plugin types are not proof
+        relations_for(Registry(split.data_types, {}, frozenset()))
 
 
 def test_split_account_scoped_feedback_worker_receipt_and_extraction():
-    registry = core_mvp_registry(split=True)
+    registry = core_mvp_registry()
     storage = MemoryStorage(registry=registry)
     api = Local(storage, "split")
     foreign = Local(MemoryStorage(registry=registry), "split")
@@ -115,7 +101,6 @@ def test_split_account_scoped_feedback_worker_receipt_and_extraction():
         == "recording_attribution_feedback_result"
     )
     assert api.get(attr.id).payload["user_protected"] is True
-    assert not api.query(Query("attribution_feedback_result")).items
     with api.snapshot() as reader:
         data = inputs(
             reader,
@@ -143,7 +128,7 @@ def test_split_account_scoped_feedback_worker_receipt_and_extraction():
 
 
 @pytest.mark.postgres
-def test_postgres_split_authenticated_api_old_ids_and_receipt(pg_dsn, tmp_path):
+def test_postgres_authenticated_domain_reads_and_receipts(pg_dsn, tmp_path):
     import json
     from contextlib import ExitStack
     from types import SimpleNamespace
@@ -164,9 +149,9 @@ def test_postgres_split_authenticated_api_old_ids_and_receipt(pg_dsn, tmp_path):
     from .test_api_gateway_integration import loopback
 
     migrate(pg_dsn)
-    bootstrap_core(pg_dsn, split=True)
+    bootstrap_core(pg_dsn)
     dest = tmp_path / "private" / "credentials.json"
-    init_core_identities(pg_dsn, dest, split=True)
+    init_core_identities(pg_dsn, dest)
     creds = json.loads(dest.read_text())["credentials"]
     limited = AuthOperator(pg_dsn).issue_principal("api", read_types=["feedback"])
     with ExitStack() as stack:
@@ -208,13 +193,12 @@ def test_postgres_split_authenticated_api_old_ids_and_receipt(pg_dsn, tmp_path):
         http = stack.enter_context(
             TestClient(api_app(settings), headers={"Authorization": "Bearer " + "a" * 43})
         )
-        for dtype in ("attribution", "person_attribution"):
-            base = f"/v1/records/{dtype}/{attr.id}"
-            assert http.get(base + "?version=1").json()["id"] == attr.id
-            assert (
-                http.get(base + "/history").json()["items"][0]["data_type"] == "person_attribution"
-            )
-        assert http.get(f"/v1/records/attribution/{voice.id}").status_code == 404
+        base = f"/v1/records/person_attribution/{attr.id}"
+        assert http.get(base + "?version=1").json()["id"] == attr.id
+        assert http.get(base + "/history").json()["items"][0]["data_type"] == "person_attribution"
+        for path in ("", f"/{attr.id}", f"/{attr.id}/history"):
+            assert http.get("/v1/records/attribution" + path).status_code == 404
+        assert http.get(f"/v1/records/place_attribution/{attr.id}").status_code == 404
         command = {
             "kind": "confirm_attribution",
             "subject_id": voice.id,
@@ -253,7 +237,7 @@ def test_postgres_split_authenticated_api_old_ids_and_receipt(pg_dsn, tmp_path):
         )
         assert [
             r["version"]
-            for r in http.get(f"/v1/records/attribution/{attr.id}/history").json()["items"]
+            for r in http.get(f"/v1/records/person_attribution/{attr.id}/history").json()["items"]
         ] == [1, 2]
         gps = make_sequential(
             "gps_point", {"latitude": 1.0, "longitude": 0.0}, start="2026-11-05T00:00:01Z"
@@ -284,89 +268,6 @@ def test_postgres_split_authenticated_api_old_ids_and_receipt(pg_dsn, tmp_path):
             result["status"] == "succeeded"
             and result["completion_source"] == "location_attribution_feedback_result"
         )
-        route = "/v1/records/attribution"
-        first = http.get(route, params={"limit": 1}).json()
-        second = http.get(route, params={"limit": 1, "cursor": first["next_cursor"]}).json()
-        assert [r["data_type"] for r in [*first["items"], *second["items"]]] == [
-            "person_attribution",
-            "place_attribution",
-        ]
-        assert second["next_cursor"] is None
-
-
-def test_legacy_list_cursor_merges_ties_and_is_bound_to_scope_and_filters():
-    from ear_api.attribution_pages import split_page
-    from ear_location_attribution.matching import MatchConfig as GeoConfig
-    from ear_location_attribution.service import AttributionService as Geo
-
-    store = MemoryStorage(registry=core_mvp_registry(split=True))
-    reader = store.client("api")
-    recording = AttributionService.business(
-        store.client("recording_attribution"), config=MatchConfig(0.8)
-    )
-    location = Geo.business(store.client("location_attribution"), config=GeoConfig(100))
-    for i, is_voice in enumerate((True, False, True, False, True, False)):
-        kind, payload, worker = (
-            (
-                "voiceprint",
-                {"embedding": {"values": [1.0], "shape": [1]}, "model_version": "v"},
-                recording,
-            )
-            if is_voice
-            else ("gps_point", {"latitude": 0, "longitude": 0}, location)
-        )
-        material = make_sequential(kind, payload, start=f"2026-11-05T00:00:0{i // 2}Z")
-        event = (
-            store.client("adapter").write([AppendRaw(material)], Context.system()).check().events[0]
-        )
-        worker.handle(event)
-    expected = sorted(
-        [
-            row
-            for kind in ("person_attribution", "place_attribution")
-            for row in reader.query(Query(kind)).items
-        ],
-        key=lambda row: (row.event_start, row.id),
-    )
-    for size in (1, 2, 3, 6, 20):
-        query = Query("attribution", limit=size)
-        page = split_page(reader, query, binding("a"))
-        actual = list(page.items)
-        if page.next_cursor:
-            for bad in (
-                replace(query, cursor=page.next_cursor, include_superseded=True),
-                replace(query, cursor=page.next_cursor + "x"),
-            ):
-                with pytest.raises(GatewayError, match="invalid_cursor"):
-                    split_page(reader, bad, binding("a"))
-            with pytest.raises(GatewayError, match="invalid_cursor"):
-                split_page(reader, replace(query, cursor=page.next_cursor), binding("b"))
-        for _ in range(8):
-            if page.next_cursor is None:
-                break
-            page = split_page(reader, replace(query, cursor=page.next_cursor), binding("a"))
-            actual.extend(page.items)
-        assert actual == expected
-        assert page.next_cursor is None
-
-
-def test_sealed_legacy_feedback_replay_never_reappends_or_changes_domain():
-    legacy = Local(MemoryStorage(registry=core_mvp_registry()), "legacy")
-    body = FeedbackInput(
-        request_id=new_id(),
-        module="attribution",
-        command={"kind": "rename", "target_id": new_id(), "name": "synthetic"},
-    )
-    accepted = submit_feedback(legacy.upstream, binding("account"), body)
-    # Imported raw feedback retains immutable old envelope (no old writer running).
-    legacy.registry = core_mvp_registry(split=True)
-    legacy.marker = "split"
-
-    def forbid_write(*args, **kwargs):
-        pytest.fail("legacy feedback must not be resubmitted to either writer")
-
-    legacy.write = forbid_write
-    assert submit_feedback(legacy.upstream, binding("account"), body) == accepted
-    other = body.model_copy(update={"command": {**body.command, "name": "changed"}})
-    with pytest.raises(GatewayError, match="feedback_replay_conflict"):
-        submit_feedback(legacy.upstream, binding("account"), other)
+        for relation in ("person_attribution", "place_attribution"):
+            page = http.get("/v1/records/" + relation, params={"limit": 8}).json()
+            assert page["items"] and all(r["data_type"] == relation for r in page["items"])

@@ -12,7 +12,7 @@ based-on: 录音、位置与 LibreChat 预处理源码、ingest 兼容接线、�
 |---|---|
 | 原生收件及识别 | [`ear_adapter`](src/ear_adapter/recording_worker.py)、[录音 worker](ai-docs/recording-preprocess.md)。手机材料由[核心收件](../../core/materials/README.md)分派。 |
 | 旧 Ear 结果转换 | [旧 Ear 采集](../../collection/legacy_ear/README.md)读取 Evidence，本模块的 [`convert.py`](src/ear_adapter/convert.py)转换结果。 |
-| 人物归属 | [`ear_recording_attribution`](src/ear_recording_attribution/voice_matching.py)负责声纹验证、评分、匹配和未命名人物规划。分域写者由[录音归属服务](src/ear_recording_attribution/service.py)维护人物、参考和 `person_attribution`，处理纠正与重判。旧轮廓见[兼容写者](../attribution_compat/README.md)。 |
+| 人物归属 | [`ear_recording_attribution`](src/ear_recording_attribution/voice_matching.py)负责声纹验证、评分、匹配和未命名人物规划。分域写者由[录音归属服务](src/ear_recording_attribution/service.py)维护人物、参考和 `person_attribution`，处理纠正与重判。 |
 | Web | 本模块 `web/` 提供清单、上传和结果视图；[API 宿主](../../core/api/README.md#内置预处理视图)处理授权与路由。 |
 
 ## 原始录音接入（新版替代路径）

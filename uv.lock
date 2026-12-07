@@ -11,7 +11,6 @@ resolution-markers = [
 [manifest]
 members = [
     "ear-api",
-    "ear-attribution",
     "ear-collect-legacy",
     "ear-collect-librechat",
     "ear-contract-primitives",
@@ -318,25 +317,6 @@ requires-dist = [
 ]
 
 [[package]]
-name = "ear-attribution"
-version = "0.1.0"
-source = { editable = "modules/preprocessing/attribution_compat" }
-dependencies = [
-    { name = "ear-contracts" },
-    { name = "ear-preprocess-location" },
-    { name = "ear-preprocess-recording" },
-    { name = "ear-storage-client" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "ear-contracts", editable = "modules/core/framework/contracts" },
-    { name = "ear-preprocess-location", editable = "modules/preprocessing/location" },
-    { name = "ear-preprocess-recording", editable = "modules/preprocessing/recording" },
-    { name = "ear-storage-client", editable = "modules/core/storage/client" },
-]
-
-[[package]]
 name = "ear-collect-legacy"
 version = "0.1.0"
 source = { editable = "modules/collection/legacy_ear" }
@@ -435,7 +415,6 @@ name = "ear-habit"
 version = "0.1.0"
 source = { editable = "modules/applications/habit" }
 dependencies = [
-    { name = "ear-attribution" },
     { name = "ear-contracts" },
     { name = "ear-storage-client" },
     { name = "jieba" },
@@ -443,7 +422,6 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "ear-attribution", editable = "modules/preprocessing/attribution_compat" },
     { name = "ear-contracts", editable = "modules/core/framework/contracts" },
     { name = "ear-storage-client", editable = "modules/core/storage/client" },
     { name = "jieba", specifier = "==0.42.1" },
@@ -744,7 +722,6 @@ source = { virtual = "." }
 [package.dev-dependencies]
 dev = [
     { name = "ear-api" },
-    { name = "ear-attribution" },
     { name = "ear-collect-legacy" },
     { name = "ear-collect-librechat" },
     { name = "ear-contracts" },
@@ -774,7 +751,6 @@ dev = [
 [package.metadata.requires-dev]
 dev = [
     { name = "ear-api", editable = "modules/core/api" },
-    { name = "ear-attribution", editable = "modules/preprocessing/attribution_compat" },
     { name = "ear-collect-legacy", editable = "modules/collection/legacy_ear" },
     { name = "ear-collect-librechat", editable = "modules/collection/librechat" },
     { name = "ear-contracts", editable = "modules/core/framework/contracts" },

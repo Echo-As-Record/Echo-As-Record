@@ -63,7 +63,8 @@ define('./ws-core.js', function (module, require) {
   var TYPES = {
     person: { label: '人物', kind: 'semantic', view: 'people', time: false },
     place: { label: '地点', kind: 'semantic', view: 'places', time: false },
-    attribution: { label: '归属关系', kind: 'semantic', view: null, time: true },
+    place_attribution: { label: '地点归属', kind: 'semantic', view: null, time: true },
+    person_attribution: { label: '人物归属', kind: 'semantic', view: null, time: true },
     activity: { label: '活动', kind: 'semantic', view: 'activities', time: true },
     artifact: { label: '产物', kind: 'semantic', view: 'artifacts', time: true },
     action_suggestion: { label: '动作建议', kind: 'semantic', view: 'actions', time: true },
@@ -80,7 +81,7 @@ define('./ws-core.js', function (module, require) {
     feedback: { label: '用户反馈', kind: 'raw_record', view: null, time: true }
   };
   var TYPE_ORDER = [
-    'activity', 'artifact', 'action_suggestion', 'rule', 'rule_selection', 'person', 'place', 'attribution',
+    'activity', 'artifact', 'action_suggestion', 'rule', 'rule_selection', 'person', 'place', 'person_attribution', 'place_attribution',
     'transcript_segment', 'audio_ref', 'local_speaker', 'voiceprint', 'ambient_sound',
     'gps_point', 'gps_geocode', 'phone_info', 'feedback'
   ];
@@ -643,7 +644,8 @@ define('./ws-core.js', function (module, require) {
         gps.forEach(function (id) { out.refs.push(ref('参考 GPS 点', 'gps_point', id)); });
         break;
       }
-      case 'attribution': {
+      case 'person_attribution':
+      case 'place_attribution': {
         var st = str(p.subject_type, 32), tt = str(p.target_type, 32);
         out.headline = '归属：' + typeLabel(st) + ' → ' + typeLabel(tt);
         if (isId(p.subject_id)) out.refs.push(ref('归属主体', has(TYPES, st) ? st : null, p.subject_id)); else warn('缺少有效的 subject_id。');
@@ -2191,7 +2193,7 @@ define('./ws-pages.js', function (module, require) {
   const LOAD_CAP = 500;          // 单个列表最多加载的条数
   const SCAN_PAGES = 5;          // 为“关联对象”做的有界扫描页数（每页 100）
   const PROBE_ORDER = ['transcript_segment', 'gps_point', 'phone_info', 'voiceprint', 'ambient_sound', 'audio_ref', 'local_speaker',
-    'gps_geocode', 'activity', 'artifact', 'action_suggestion', 'person', 'place', 'attribution', 'rule', 'rule_selection', 'feedback'];
+    'gps_geocode', 'activity', 'artifact', 'action_suggestion', 'person', 'place', 'person_attribution', 'place_attribution', 'rule', 'rule_selection', 'feedback'];
 
   // ================================================================ 数据层（只读）
 

@@ -387,7 +387,9 @@ def test_cli_repairs_stopped_ready_lane_without_recreating_credentials_or_state(
         # Use the real Storage writer and relay to advance the existing
         # extraction durable. Other-module feedback is ACKed without model work.
         feedback = make_raw(
-            "feedback", {"module": "attribution", "command": {}}, start="2026-11-05T00:00:00Z"
+            "feedback",
+            {"module": "recording_attribution", "command": {}},
+            start="2026-11-05T00:00:00Z",
         )
         api_token = _receipt_string(root / "identities/api_user.json", "token")
         with RemoteStorageClient(api_token, lane.plan.storage_url) as storage:

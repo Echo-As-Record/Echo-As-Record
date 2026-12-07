@@ -1,8 +1,8 @@
 """① 的内存实现：供各模块开发和测试使用，语义与正式实现相同。
 
     storage = MemoryStorage()
-    attribution = storage.client("attribution")
-    attribution.subscribe("attribution", handler)
+    attribution = storage.client("recording_attribution")
+    attribution.subscribe("recording_attribution", handler)
     adapter = storage.client("adapter")
     adapter.write([AppendRaw(make_raw(...))], Context.system())
     storage.run_until_idle()   # 投递事件，直到没有待投递的事件

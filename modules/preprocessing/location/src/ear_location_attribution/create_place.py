@@ -1,4 +1,4 @@
-"""Compatibility entry point and shared fence for the location-owned plan."""
+"""Serialize location-owned place creation with automatic matching."""
 
 from typing import Any
 
@@ -23,7 +23,6 @@ def plan_create_place(
             command,
             unknown_id=fence.unknown_id,
             payloads=payloads,
-            relation_type="place_attribution",
         )
     except InvalidLocationInput as exc:
         raise DomainError(str(exc)) from None

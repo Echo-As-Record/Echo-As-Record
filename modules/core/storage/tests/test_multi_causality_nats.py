@@ -48,7 +48,9 @@ def test_http_multi_origin_delivery_execution_and_revoke(setup, mode):
     store.client("extraction").write(
         [Create("synthetic_result", target, {"n": 1}), Create("rule", source, {})], Context.system()
     ).check()
-    store.client("attribution").write([Create("person", secondary, {})], Context.system()).check()
+    store.client("recording_attribution").write(
+        [Create("person", secondary, {})], Context.system()
+    ).check()
     with TestClient(create_app(service)) as http:
         assert (
             command(http, issued, "register", event_types=["reevaluation_requested"]).status_code

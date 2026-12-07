@@ -9,11 +9,11 @@ from pathlib import Path
 import httpx
 import pytest
 from ear_api.app import create_app
-from ear_api.attribution_results import INTEGRATION, RESULT_TYPE
+from ear_api.attribution_results import INTEGRATION, RESULT_TYPES
 from ear_api.business import BUSINESS_TYPES
 from ear_api.cli import load_settings, main
 from ear_api.config import Settings
-from ear_contracts import DEFAULT_REGISTRY, DataTypeSpec, new_id
+from ear_contracts import DEFAULT_REGISTRY, new_id
 from ear_storage_client import (
     Context,
     Create,
@@ -46,7 +46,8 @@ def test_business_types_match_core_allowlist():
         "place",
         "rule",
         "action_suggestion",
-        "attribution",
+        "person_attribution",
+        "place_attribution",
         "voiceprint",
         "gps_point",
         "gps_geocode",
@@ -572,13 +573,16 @@ def test_no_cross_module_writes_or_direct_admin_code():
 def test_create_place_admission_projection_support_is_not_worker_liveness(gateway):
     client, fake, _ = gateway
     # Test-only registry capability; no consumer is installed or deployed here.
-    fake.storage = MemoryStorage(
-        registry=DEFAULT_REGISTRY.extend_core(
-            DataTypeSpec(RESULT_TYPE, "system_record", "attribution")
-        )
-    )
+    fake.storage = MemoryStorage()
     fake.client = fake.storage.client("api")
     ids = [new_id(), new_id()]
+    from ear_storage_client import AppendRaw, Context
+    from ear_storage_client.testing import make_sequential
+
+    fake.storage.client("adapter").write(
+        [AppendRaw(make_sequential("gps_point", id=i, start="2026-11-05T09:00:00Z")) for i in ids],
+        Context.system(),
+    ).check()
     data = command(
         module="attribution",
         command={
@@ -595,7 +599,7 @@ def test_create_place_admission_projection_support_is_not_worker_liveness(gatewa
     record = fake.client.get(fid)
     assert record is not None
     assert record.payload == {
-        "module": "attribution",
+        "module": "location_attribution",
         "integration": "pending_contract",
         "command": {
             "kind": "create_place",
@@ -617,7 +621,7 @@ def test_create_place_admission_projection_support_is_not_worker_liveness(gatewa
     changed = {**data, "command": {**data["command"], "gps_ids": ids[::-1]}}
     assert client.post("/v1/feedback", headers=headers(), json=changed).status_code == 422
     assert fake.client.count(Query("feedback")) == 1
-    assert fake.client.count(Query(RESULT_TYPE)) == 0
+    assert fake.client.count(Query(RESULT_TYPES["location_attribution"])) == 0
 
 
 @pytest.mark.parametrize("mutation", ["empty", "duplicate", "too_many", "bad_id", "blank_name"])

@@ -141,7 +141,7 @@ def test_concurrent_runners_serialize_consumer(mode: str) -> None:
     def on_y(event: Event) -> None:
         y_seen.append(event.event_id)
 
-    storage.client("attribution").subscribe("attribution", on_x)
+    storage.client("recording_attribution").subscribe("recording_attribution", on_x)
     storage.client("extraction").subscribe("extraction", on_y)
     e1, e2 = _voiceprints(storage)
 
@@ -161,7 +161,7 @@ def test_concurrent_runners_serialize_consumer(mode: str) -> None:
     assert probe.max_active == 1
     assert probe.errors == []
     dead = [(d.consumer, d.event.event_id) for d in storage.dead_letters]
-    assert dead == ([("attribution", e1)] if mode == "dead_letter" else [])
+    assert dead == ([("recording_attribution", e1)] if mode == "dead_letter" else [])
     assert storage.bus.pending() == 0
 
 
@@ -181,7 +181,7 @@ def test_nested_runner_skips_busy_consumer() -> None:
     def on_y(event: Event) -> None:
         y_seen.append(event.event_id)
 
-    storage.client("attribution").subscribe("attribution", on_x)
+    storage.client("recording_attribution").subscribe("recording_attribution", on_x)
     storage.client("extraction").subscribe("extraction", on_y)
     e1, e2 = _voiceprints(storage)
 

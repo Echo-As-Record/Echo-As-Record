@@ -104,19 +104,22 @@ def dependency_runtime(pg_dsn, nats_server, tmp_path):
         | {n for n, s in registry.data_types.items() if s.reevaluation_result}
         | {
             "propagation_record",
-            "attribution_feedback_result",
+            "recording_attribution_feedback_result",
+            "location_attribution_feedback_result",
         }
     )
     operator = AuthOperator(pg_dsn)
     principals = {}
-    for module in ("dependency", "alpha", "beta", "attribution"):
+    for module in ("dependency", "alpha", "beta", "recording_attribution"):
         subs = (
             events
             if module == "dependency"
             else {t for t in KINDS.values() if t.startswith(module + "_")}
         )
         principals[module] = operator.issue_principal(
-            module, read_types=reads, subscribe_types=subs
+            module,
+            read_types={"person"} if module == "recording_attribution" else reads,
+            subscribe_types=subs,
         )
         operator.reserve_consumer_identity(
             "dependency.changes" if module == "dependency" else module + ".fixture",
@@ -190,7 +193,7 @@ def dependency_runtime(pg_dsn, nats_server, tmp_path):
                     owner + ".fixture", rt.requests.append, event_types=["reevaluation_requested"]
                 )
             source = new_id()
-            clients["attribution"].write(
+            clients["recording_attribution"].write(
                 [Create("person", source, {"name": "synthetic"})], Context.system()
             ).check()
             rt.ids["source"] = source
@@ -233,7 +236,7 @@ def relay(rt):
 
 def change(rt):
     event = (
-        rt.clients["attribution"]
+        rt.clients["recording_attribution"]
         .write(
             [Update("person", rt.ids["source"], 1, {"name": "changed synthetic"})], Context.system()
         )

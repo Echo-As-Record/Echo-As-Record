@@ -35,8 +35,8 @@ VS Code Remote SSH 的「端口 / Ports」面板中点击「转发端口」，�
 
 ## 实现与验证边界
 
-- `web_demo.py` 为独立演示入口，复用真实 `ExtractionService`、共享 `MemoryStorage` 和固定 `DemoGateway` 回复。
-- 用户反馈由 api 身份入库，纠正由模拟 attribution 身份写入；模拟 dependency 通过依赖查询发送重判请求。模拟外部执行只使用内存记录和活动提取回执流程。
+- `web_demo.py` 为独立演示入口，复用真实 `ExtractionService`、使用新分域登记的临时 `MemoryStorage` 和固定 `DemoGateway` 回复，不连接或接管旧归属数据库。
+- 用户反馈由 api 身份入库，纠正由模拟的 `recording_attribution` 写者更新 `person_attribution`；模拟 dependency 通过依赖查询发送重判请求。模拟外部执行只使用内存记录和活动提取回执流程。
 - HTTP 接口仅服务本地固定合成场景，提供演示状态查询及场景内操作。
 - 初版产物存储人物 ID 引用，页面展示时替换成名字；演示沿用初版数据格式。
 - 页面用原生 HTML/CSS/JavaScript，无 CDN。源文件在包内 `web/`，Python 直接提供这些资源。

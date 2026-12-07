@@ -38,7 +38,7 @@ based-on: 负责人确认的模块职责、术语、逐渠道适配、设置入�
 ## 源码归属
 
 - 采集：[`collection/librechat`](../../modules/collection/librechat/README.md) 与 [`collection/legacy_ear`](../../modules/collection/legacy_ear/README.md) 各自维护取材和源协议。
-- 预处理：[`recording`](../../modules/preprocessing/recording/README.md) 负责录音和人物归属，也转换旧 Ear 已识别的录音；[`location`](../../modules/preprocessing/location/README.md) 负责 GPS、地点归属和逆地理编码；[`librechat`](../../modules/preprocessing/librechat/README.md) 负责聊天记录转换。录音和位置的上传界面随各自模块维护。两个模块各自持有本域写入权限，提交自己的归属关系；旧存储轮廓使用兼容写者，不因升级源码自动更换所有者。
+- 预处理：[`recording`](../../modules/preprocessing/recording/README.md) 负责录音和人物归属，也转换旧 Ear 已识别的录音；[`location`](../../modules/preprocessing/location/README.md) 负责 GPS、地点归属和逆地理编码；[`librechat`](../../modules/preprocessing/librechat/README.md) 负责聊天记录转换。录音和位置的上传界面随各自模块维护。两个模块各自持有本域写入权限，提交自己的归属关系。演示版只支持新分域库，不从旧库接管归属关系。
 - 采集、预处理和应用可在模块内提供可选的 `web/` 视图。Web 宿主发现受信安装包的视图并负责挂载。
 
 ## 采集与收件的边界

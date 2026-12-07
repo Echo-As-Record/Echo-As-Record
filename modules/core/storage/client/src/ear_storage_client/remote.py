@@ -333,7 +333,9 @@ class RemoteStorageClient(RemoteReader):
     def registry_metadata(self) -> tuple[Registry, str | None]:
         data = self._metadata("/v1/registry")
         mode = data.get("attribution_profile")
-        if "attribution_profile" in data and mode not in ("legacy", "split", "unavailable"):
+        if mode == "legacy":
+            mode = "unavailable"
+        if "attribution_profile" in data and mode not in ("split", "unavailable"):
             raise ProtocolError("invalid registry response")
         try:
             registry = Registry.from_json(data["registry"])

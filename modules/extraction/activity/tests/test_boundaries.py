@@ -38,7 +38,7 @@ def test_other_modules_feedback_is_ignored():
     service = ExtractionService(storage.client("extraction"), DemoGateway())
     service.subscribe()
     raw = make_raw(
-        "feedback", {"module": "attribution", "command": {}}, start="2026-11-05T00:00:00Z"
+        "feedback", {"module": "recording_attribution", "command": {}}, start="2026-11-05T00:00:00Z"
     )
     storage.client("api").write([AppendRaw(raw)], Context.feedback(raw.id)).check()
     storage.run_until_idle()

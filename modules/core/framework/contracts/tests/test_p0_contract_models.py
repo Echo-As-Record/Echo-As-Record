@@ -111,10 +111,16 @@ def test_default_registry_json_unchanged_and_capabilities_default_false() -> Non
     data.pop("$comment", None)
     assert DEFAULT_REGISTRY.to_json() == data
     for spec in DEFAULT_REGISTRY.data_types.values():
-        # 候选核心类型（attribution、artifact、rule_selection）待 ③④ 实际输入后按类型启用
-        assert not spec.requires_dependencies and not spec.supports_reevaluation
-        assert "requires_dependencies" not in spec.to_json()
-        expected_result = spec.name in {"attribution_completion", "extraction_completion"}
+        is_relation = spec.name in {"person_attribution", "place_attribution"}
+        assert (
+            spec.requires_dependencies is is_relation and spec.supports_reevaluation is is_relation
+        )
+        assert ("requires_dependencies" in spec.to_json()) is is_relation
+        expected_result = spec.name in {
+            "recording_attribution_completion",
+            "location_attribution_completion",
+            "extraction_completion",
+        }
         assert spec.reevaluation_result is expected_result
         assert DataTypeSpec.from_json(spec.name, spec.to_json()) == spec
         assert spec.to_json().get("reevaluation_result", False) is expected_result
@@ -200,7 +206,7 @@ def test_capability_only_for_versioned_kinds(capability: str, kind: str) -> None
 
 def test_builtin_registry_is_all_core() -> None:
     assert DEFAULT_REGISTRY.core_types == frozenset(DEFAULT_REGISTRY.data_types)
-    assert DEFAULT_REGISTRY.is_core("attribution")
+    assert DEFAULT_REGISTRY.is_core("person_attribution")
     assert Registry.load(REGISTRY_JSON, trusted_core=True) == DEFAULT_REGISTRY
     assert Registry.from_json(DEFAULT_REGISTRY.to_json(), trusted_core=True) == DEFAULT_REGISTRY
     with pytest.raises(UnknownDataTypeError):

@@ -12,8 +12,8 @@ based-on: 源材料收件基线 10f8d0d、review/refactor-docs e211491 及账号
 |---|---|---|
 | 采集与核心收件 | [LibreChat 采集](../modules/collection/librechat/README.md)、[旧 Ear 采集](../modules/collection/legacy_ear/README.md)和业务记录转换分别维护。[核心收件](../modules/core/materials/README.md)持久保存材料及去向后回执；默认关闭，可显式开启配对设备直连或加密中继。另有可选 [EarLink PC 收件端](../modules/core/ingest/README.md#earlink-传输可选)，经原生队列取得录音及 Context 持久回执；已用本机中继和合成手机验证，未部署。 | iOS 联调、客户端第三方采集插件的安装与运行机制待完成。旧手机、网页和拉取命令保留各自的默认路径。 |
 | 预处理 | 录音转写、环境音、声纹、位置转换与归属；LibreChat 单轮和指定旧 Ear Evidence 可选持久分派。见[录音](../modules/preprocessing/recording/README.md)、[位置](../modules/preprocessing/location/README.md)和 [LibreChat](../modules/preprocessing/librechat/README.md)。 | 收件、投递、业务入库各有状态；旧 Ear 路径转换既有识别结果。 |
-| 存储与事件 | 内存与 PostgreSQL 后端、远程 SDK、Outbox/Relay、持久订阅、类型级权限、管理反馈、凭据及存储侧历史恢复。见[存储接口](../modules/core/storage/ai-docs/interface.md)。 | 新空库可显式初始化 core 轮廓；旧库沿用原轮廓。备份回环在隔离环境验证。 |
-| 归属与调度 | 声纹和 GPS 的分域写者分别维护人物与地点关系。既有统一轮廓保留[兼容写者](../modules/preprocessing/attribution_compat/README.md)；调度另见[录音](../modules/preprocessing/recording/README.md)和[依赖分析](../modules/core/dependency/README.md)。 | `reevaluate_related` 消费与历史任务分配待接线。 |
+| 存储与事件 | 内存与 PostgreSQL 后端、远程 SDK、Outbox/Relay、持久订阅、类型级权限、管理反馈、凭据及存储侧历史恢复。见[存储接口](../modules/core/storage/ai-docs/interface.md)。 | 新空库可显式初始化分域 core 轮廓；旧归属库不受支持，保持原样。备份回环在隔离环境验证。 |
+| 归属与调度 | 声纹和 GPS 的分域写者分别维护人物与地点关系。纠正与重判各自由所属写者处理；见[录音](../modules/preprocessing/recording/README.md)和[依赖分析](../modules/core/dependency/README.md)。 | `reevaluate_related` 消费与历史任务分配待接线。 |
 | 活动提取与模型网关 | 提取模块处理活动划分、选规则、纯 Markdown 和建议；模型经网关调用，有 Octopus 与兼容 New API 的入口。见[提取](../modules/extraction/activity/README.md)和[网关](../modules/core/llm_gateway/README.md)。 | 真实识别、模型效果和真实外部动作各自验收；未知结果走显式恢复流程。 |
 | API、Web 与外部动作 | Web 宿主挂载「活动与笔记」和「时序记录」，API 提供收件、业务反馈和管理入口。见[API](../modules/core/api/README.md)。 | action-v2 由宿主显式接入可信适配器；运维分别检查管理状态和进程就绪状态。 |
 | 多用户 | [正式双账号入口](../deploy/account-runtime/production-cutover.md)已认证切换；双账号合成验证和审阅工作区的账号设置见下节。 | 真实双账号录音与提取、运行编排和新版设置正式接线未验。 |

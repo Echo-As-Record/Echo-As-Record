@@ -42,7 +42,9 @@ def seed(store):
         [Create("artifact", target, {"private": "synthetic target"}), Create("rule", source, {})],
         Context.system(),
     ).check()
-    store.client("attribution").write([Create("person", person, {})], Context.system()).check()
+    store.client("recording_attribution").write(
+        [Create("person", person, {})], Context.system()
+    ).check()
     for rid in (root, extra_root):
         store.client("api").write(
             [

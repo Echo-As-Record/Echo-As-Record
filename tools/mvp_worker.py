@@ -1,9 +1,9 @@
 """Linux single-process ③/④/⑤ host; only --config accepts runtime configuration.
 
-Private JSON keys: module (attribution/extraction/dependency), storage_url,
-storage_token, consumer, journal_namespace, state_dir (existing owned 0700).
-Consumers are fixed: attribution / extraction.jobs / dependency.changes.
-③ requires explicit cosine_threshold and gps_threshold_m; all six additional
+Private JSON keys: module, storage_url, storage_token, consumer, journal_namespace,
+state_dir (existing owned 0700).
+Attribution consumers match their module; others use extraction.jobs/dependency.changes.
+Each attribution lane requires its own explicit threshold; all six additional
 voice options are required to opt into grouped scoring. ④ requires gateway_url
 and model; its storage identity authenticates at ⑦ too. Optional
 ④ gateway_timeout configures only the gateway client; omitted, it uses timeout
@@ -41,7 +41,7 @@ from datetime import datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
 from threading import Event
-from typing import TYPE_CHECKING, Any, Literal, Self
+from typing import Any, Literal, Self
 
 import httpx
 from ear_contracts import SystemRecord, is_id
@@ -85,11 +85,7 @@ from ear_storage_client.remote_errors import CommitUnknown, ResourceLimit, Servi
 from ear_storage_client.wire import SnapshotProfile
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
-if TYPE_CHECKING:
-    from ear_attribution.matching import MatchConfig
-
-
-LEGACY_THRESHOLD_FIELDS = {"cosine_threshold", "gps_threshold_m"}
+THRESHOLD_FIELDS = {"cosine_threshold", "gps_threshold_m"}
 GROUPED_VOICE_FIELDS = {
     "unnamed_margin",
     "named_threshold",
@@ -100,7 +96,6 @@ GROUPED_VOICE_FIELDS = {
 }
 
 CONSUMERS = {
-    "attribution": "attribution",
     "recording_attribution": "recording_attribution",
     "location_attribution": "location_attribution",
     "extraction": "extraction.jobs",
@@ -146,9 +141,7 @@ class Timer(SafeModel):
 
 
 class Settings(SafeModel):
-    module: Literal[
-        "attribution", "recording_attribution", "location_attribution", "extraction", "dependency"
-    ]
+    module: Literal["recording_attribution", "location_attribution", "extraction", "dependency"]
     storage_url: str = Field(strict=True, repr=False)
     storage_token: SecretStr = Field(repr=False)
     consumer: str = Field(strict=True)
@@ -225,39 +218,6 @@ class Settings(SafeModel):
     )
     transcript_summary_rule_id: str | None = Field(default=None, strict=True)
     transcript_windows: tuple[Interval, ...] = Field(default=(), max_length=24)
-
-    def attribution_match_config(self) -> MatchConfig:
-        from ear_attribution.matching import MatchConfig
-
-        if (
-            not LEGACY_THRESHOLD_FIELDS.issubset(self.model_fields_set)
-            or self.cosine_threshold is None
-            or self.gps_threshold_m is None
-        ):
-            raise ValueError("explicit_thresholds_required")
-        grouped = self.model_fields_set & GROUPED_VOICE_FIELDS
-        if not grouped:
-            return MatchConfig(self.cosine_threshold, self.gps_threshold_m)
-        if grouped != GROUPED_VOICE_FIELDS:
-            raise ValueError("explicit_thresholds_required")
-        if (
-            self.unnamed_margin is None
-            or self.named_threshold is None
-            or self.named_margin is None
-            or self.aggregation is None
-            or self.safe_anonymous_reuse is None
-        ):
-            raise ValueError("null_voice_option")
-        return MatchConfig(
-            self.cosine_threshold,
-            self.gps_threshold_m,
-            self.unnamed_margin,
-            self.named_threshold,
-            self.named_margin,
-            self.aggregation,
-            self.top_k,
-            self.safe_anonymous_reuse,
-        )
 
     def recording_match_config(self):
         from ear_recording_attribution.matching import MatchConfig as VoiceConfig
@@ -348,15 +308,12 @@ class Settings(SafeModel):
                 or url.raw_path != b"/"
             ):
                 raise ValueError("invalid_origin")
-        if self.module == "attribution":
-            self.attribution_match_config()
-        elif self.module == "recording_attribution":
+        if self.module == "recording_attribution":
             self.recording_match_config()
         elif self.module == "location_attribution":
             self.location_match_config()
         elif any(
-            getattr(self, field) is not None
-            for field in LEGACY_THRESHOLD_FIELDS | GROUPED_VOICE_FIELDS
+            getattr(self, field) is not None for field in THRESHOLD_FIELDS | GROUPED_VOICE_FIELDS
         ):
             # Preserve dev's round-trip for other workers: their serialized defaults
             # include nulls, which don't configure attribution or enable scoring.
@@ -694,7 +651,7 @@ def healthy(config: Settings) -> bool:
 
 
 class AttributionFetchUnavailable(ServiceUnavailable):
-    """Only the existing attribution consumer's fetch can enter backoff."""
+    """Only a domain attribution consumer's fetch can enter backoff."""
 
 
 class PumpStorage(RemoteStorageClient):
@@ -712,7 +669,10 @@ class PumpStorage(RemoteStorageClient):
         try:
             response = super()._request(method, path, text, request_id=request_id)
         except (ResourceLimit, CommitUnknown, ServiceUnavailable) as exc:
-            if self.state.config.module == "attribution" and not self._storage_failure_noted:
+            if (
+                self.state.config.module in ("recording_attribution", "location_attribution")
+                and not self._storage_failure_noted
+            ):
                 phase = {
                     "/v1/batches": "commit",
                     "/v1/snapshots": "create_snapshot",
@@ -735,14 +695,14 @@ class PumpStorage(RemoteStorageClient):
                         self.state.write(
                             "last_storage_failure.json",
                             {
-                                "module": "attribution",
+                                "module": self.state.config.module,
                                 "phase": phase,
                                 "code": code,
                                 "observed_at": time.time(),
                             },
                         )
             if (
-                self.state.config.module == "attribution"
+                self.state.config.module in ("recording_attribution", "location_attribution")
                 and method == "POST"
                 and path == "/v1/consumers/fetch"
                 and request_id is None
@@ -759,7 +719,7 @@ class PumpStorage(RemoteStorageClient):
 
     def snapshot(self, *, profile: SnapshotProfile | None = None):
         config = self.state.config
-        if config.module in ("attribution", "recording_attribution", "location_attribution"):
+        if config.module in ("recording_attribution", "location_attribution"):
             profile = config.module
         elif config.module == "extraction" and config.uses_transcript_evidence:
             profile = "transcript_extraction"
@@ -1078,7 +1038,6 @@ def _run(
                     tick(service)
             else:
                 if config.module in {
-                    "attribution",
                     "recording_attribution",
                     "location_attribution",
                 }:
@@ -1096,7 +1055,7 @@ def _run(
                         worker = VoiceService.business(
                             client, config=config.recording_match_config(), journal=voice_journal
                         )
-                    elif config.module == "location_attribution":
+                    else:
                         from ear_location_attribution.service import (
                             AttributionService as PlaceService,
                         )
@@ -1105,15 +1064,6 @@ def _run(
                         stack.callback(place_journal.close)
                         worker = PlaceService.business(
                             client, config=config.location_match_config(), journal=place_journal
-                        )
-                    else:
-                        from ear_attribution.service import AttributionService
-                        from ear_attribution.transactions import CommitJournal
-
-                        journal = CommitJournal(state.path / "journal", namespace=namespace)
-                        stack.callback(journal.close)
-                        worker = AttributionService.business(
-                            client, config=config.attribution_match_config(), journal=journal
                         )
                     if admit is not None and not admit():
                         state.health("stopped")
@@ -1184,32 +1134,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--healthcheck", action="store_true", help="local metadata only, no network"
     )
-    parser.add_argument(
-        "--check-attribution-journal",
-        action="store_true",
-        help="offline existing legacy journal preflight only; does not authorize cutover",
-    )
     old_logging = logging.root.manager.disable
     logging.disable(logging.CRITICAL)
     try:
         args = parser.parse_args(argv)
         config = load_config(args.config)
-        if args.check_attribution_journal:
-            if args.healthcheck or config.module != "attribution":
-                raise ValueError("invalid_arguments")
-            from ear_attribution.transactions import CommitJournal
-
-            with ExitStack() as stack:
-                state = State(config, existing_only=True)
-                stack.callback(state.close)
-                namespace = json.dumps(
-                    [config.journal_namespace, config.module, config.consumer, config.storage_url]
-                )
-                stack.enter_context(
-                    CommitJournal.hold_drained(state.path / "journal", namespace=namespace)
-                )
-                state.validate()
-            return 0
         if args.healthcheck:
             return 0 if healthy(config) else 1
         stop = Event()

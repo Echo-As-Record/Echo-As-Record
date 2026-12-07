@@ -2,8 +2,8 @@ from collections.abc import Sequence
 from typing import Any, Literal
 
 import pytest
-from ear_attribution import MatchConfig
-from ear_attribution.scoring import (
+from ear_recording_attribution.matching import MatchConfig
+from ear_recording_attribution.voice_scoring import (
     IdentityScore,
     Reference,
     decide,
@@ -125,12 +125,12 @@ def test_support_bonus_counts_only_references_over_explicit_floor():
 
 
 def test_match_config_validates_explicit_options():
-    MatchConfig(0.7, 100, 0.1, 0.8, 0.2, "max", None, True)
-    MatchConfig(0.7, 100, 0.1, 0.8, 0.2, "top_k_mean", 2, True)
+    MatchConfig(0.7, 0.1, 0.8, 0.2, "max", None, True)
+    MatchConfig(0.7, 0.1, 0.8, 0.2, "top_k_mean", 2, True)
     with pytest.raises(ValueError):
-        MatchConfig(0.7, 100, float("nan"), 0.8, 0.2, "max", None, True)
+        MatchConfig(0.7, float("nan"), 0.8, 0.2, "max", None, True)
     with pytest.raises(ValueError):
-        MatchConfig(0.7, 100, 0.1, 0.8, 0.2, "max", 2, True)
+        MatchConfig(0.7, 0.1, 0.8, 0.2, "max", 2, True)
 
 
 @pytest.mark.parametrize(
@@ -147,14 +147,13 @@ def test_match_config_validates_explicit_options():
 def test_match_config_rejects_partial_explicit_options(field):
     invalid: dict[str, Any] = {field: None}
     with pytest.raises(ValueError, match="all be explicitly supplied"):
-        MatchConfig(0.7, 100, **invalid)
+        MatchConfig(0.7, **invalid)
 
 
 @pytest.mark.parametrize(
     "field",
     [
         "cosine_threshold",
-        "gps_threshold_m",
         "unnamed_margin",
         "named_threshold",
         "named_margin",
@@ -165,7 +164,6 @@ def test_match_config_rejects_partial_explicit_options(field):
 def test_match_config_rejects_null_even_when_all_options_supplied(field):
     options: dict[str, Any] = dict(
         cosine_threshold=0.7,
-        gps_threshold_m=100,
         unnamed_margin=0.1,
         named_threshold=0.8,
         named_margin=0.2,

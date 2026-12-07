@@ -3,8 +3,8 @@
 EAR_RUN_API_GATEWAY_DEPLOY_TESTS=1 EAR_MVP_WORKER_TEST_IMAGE=<explicit-local-tag>
 pytest tests/test_mvp_worker_image.py
 Missing worker image skips, including when the existing deployment gate is on.
-The small real-storage smoke additionally uses optional EAR_STORAGE_TEST_IMAGE,
-local postgres:17-alpine/nats:2.11-alpine and read-only current storage/SDK source.
+The real-storage smoke additionally needs EAR_STORAGE_TEST_IMAGE built from this
+revision and local postgres:17-alpine/nats:2.11-alpine. No source overlays.
 No model/provider, API, relay daemon, ear-dev, host installs or full business E2E.
 EAR_MVP_WORKER_EVIDENCE_DIR optionally retains command/ID/log evidence in /tmp.
 """
@@ -24,7 +24,8 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = {
-    "attribution": "attribution",
+    "location_attribution": "location_attribution",
+    "recording_attribution": "recording_attribution",
     "extraction": "extraction.jobs",
     "dependency": "dependency.changes",
 }
@@ -54,7 +55,7 @@ HARDENED = [
 PRIVATE_STATE = "/state:rw,noexec,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700"
 
 
-def synthetic_config(module="attribution"):
+def synthetic_config(module="recording_attribution"):
     value = {
         "module": module,
         "consumer": MODULES[module],
@@ -65,10 +66,11 @@ def synthetic_config(module="attribution"):
         "poll_seconds": 0.1,
         "timeout": 3.0,
     }
-    if module == "attribution":
+    if module == "location_attribution":
+        value.update(gps_threshold_m=100.0)
+    if module == "recording_attribution":
         value.update(
             cosine_threshold=0.9,
-            gps_threshold_m=100.0,
             unnamed_margin=0.0,
             named_threshold=0.9,
             named_margin=0.0,
@@ -275,8 +277,8 @@ def test_missing_worker_image_is_explicit_skip_without_docker(monkeypatch):
 
 def test_overlay_opt_in_policy_without_runtime_claim():
     overlay = yaml.safe_load((ROOT / "deploy/compose.mvp-workers.yaml").read_text())
-    assert set(overlay["services"]) == {"mvp-" + m for m in MODULES}
-    for module in MODULES:
+    assert set(overlay["services"]) == {"mvp-extraction", "mvp-dependency"}
+    for module in ("extraction", "dependency"):
         service = overlay["services"]["mvp-" + module]
         assert service["profiles"] == ["mvp-workers"]
         assert service["user"] == "10001:10001"
@@ -303,20 +305,29 @@ def test_compose_real_parser_with_only_synthetic_inputs(task, tmp_path):
     cli_image = task.image_available("docker:29-cli")
     placeholder = tmp_path / "synthetic-config.json"
     placeholder.write_text("{}")
-    placeholder.chmod(0o600)
+    placeholder.chmod(0o444)  # Empty test placeholder, no credentials.
     options = ["-v", str(placeholder) + ":/synthetic.json:ro"]
-    for name in ("compose.yaml", "compose.mvp-workers.yaml"):
-        options += ["-v", str(ROOT / "deploy" / name) + ":/repo/deploy/" + name + ":ro"]
+    for name in ("compose.yaml", "compose.mvp-workers.yaml", "compose.split-attribution.yaml"):
+        target = tmp_path / name
+        target.write_bytes((ROOT / "deploy" / name).read_bytes())
+        target.chmod(0o444)  # Only synthetic/public test inputs, not the host checkout.
+        options += ["-v", str(target) + ":/repo/deploy/" + name + ":ro"]
     for key in ("EAR_POSTGRES_PASSWORD", "EAR_SERVICE_DB_PASSWORD", "EAR_NATS_TOKEN"):
         options += ["-e", key + "=synthetic-only"]
     for module in MODULES:
-        options += ["-e", "EAR_MVP_" + module.upper() + "_CONFIG_FILE=/synthetic.json"]
+        prefix = "EAR_" if module.endswith("_attribution") else "EAR_MVP_"
+        options += ["-e", prefix + module.upper() + "_CONFIG_FILE=/synthetic.json"]
     options += ["-e", "EAR_MVP_WORKER_IMAGE=" + task.image]
 
     def compile_config(overlay):
         files = ["-f", "/repo/deploy/compose.yaml"]
         if overlay:
-            files += ["-f", "/repo/deploy/compose.mvp-workers.yaml"]
+            files += [
+                "-f",
+                "/repo/deploy/compose.mvp-workers.yaml",
+                "-f",
+                "/repo/deploy/compose.split-attribution.yaml",
+            ]
         _, result = task.run(
             "compose",
             "-p",
@@ -339,20 +350,21 @@ def test_compose_real_parser_with_only_synthetic_inputs(task, tmp_path):
     for name, value in base["services"].items():
         assert merged["services"][name] == value
     for module in MODULES:
-        service = merged["services"]["mvp-" + module]
+        name = module.replace("_", "-") if module.endswith("_attribution") else "mvp-" + module
+        service = merged["services"][name]
         assert service["image"] == task.image
         assert service["read_only"] is True
         assert service["secrets"][0]["target"] == "worker-config.json"
-    assert all(
-        merged["secrets"]["mvp_" + m + "_config"]["file"] == "/synthetic.json" for m in MODULES
-    )
+        secret = service["secrets"][0]["source"]
+        assert merged["secrets"][secret]["file"] == "/synthetic.json"
 
 
 def test_image_imports_help_and_effective_runtime_hardening(task):
     program = r"""
 import errno, json, os, pathlib, stat
-import ear_attribution, ear_extraction, ear_dependency
-from ear_attribution.service import AttributionService
+import ear_recording_attribution, ear_location_attribution, ear_extraction, ear_dependency
+from ear_recording_attribution.service import AttributionService as VoiceService
+from ear_location_attribution.service import AttributionService as PlaceService
 from ear_extraction.orchestration import ExtractionService
 from ear_dependency.remote import RemoteDependencyService
 assert os.geteuid() == os.getegid() == 10001
@@ -376,7 +388,8 @@ quota, period = pathlib.Path('/sys/fs/cgroup/cpu.max').read_text().split()
 assert int(quota) == int(period)
 assert {p.name for p in pathlib.Path('/sys/class/net').iterdir()} == {'lo'}
 print(json.dumps({'uid': os.geteuid(), 'modules': [m.__file__ for m in
-    (ear_attribution, ear_extraction, ear_dependency)], 'caps': 0, 'no_new_privs': True}))
+    (ear_recording_attribution, ear_location_attribution, ear_extraction, ear_dependency)],
+    'caps': 0, 'no_new_privs': True}))
 """
     name, _ = task.python(program)
     info = task.inspect(name)
@@ -500,14 +513,18 @@ root = Path('/run/secrets/ear')
 output = root / 'core' / 'identities.json'
 assert init_core_identities(DSN, output)
 credentials = json.loads(output.read_text())['credentials']
-for module, consumer in [('attribution', 'attribution'), ('extraction', 'extraction.jobs'),
+for module, consumer in [('recording_attribution', 'recording_attribution'),
+                         ('location_attribution', 'location_attribution'),
+                         ('extraction', 'extraction.jobs'),
                          ('dependency', 'dependency.changes')]:
     config = dict(module=module, consumer=consumer, storage_url='http://storage:8000',
                   storage_token=credentials[module]['token'],
                   journal_namespace='isolated-image-' + module, state_dir='/state',
                   poll_seconds=.1, timeout=5.0)
-    if module == 'attribution':
-        config.update(cosine_threshold=.9, gps_threshold_m=100.0)
+    if module == 'recording_attribution':
+        config.update(cosine_threshold=.9)
+    if module == 'location_attribution':
+        config.update(gps_threshold_m=100.0)
     if module == 'extraction':
         config.update(gateway_url='http://127.0.0.1:1', model='unused-synthetic')
     fd = os.open(root / (module + '.json'), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -532,11 +549,13 @@ from ear_storage_client import AppendRaw, Context, Query
 from ear_storage_client.remote import RemoteStorageClient
 credentials = json.loads(Path('/run/secrets/ear/core/identities.json').read_text())['credentials']
 clients = {m: RemoteStorageClient(credentials[m]['token'], 'http://127.0.0.1:8000')
-           for m in ('adapter', 'attribution', 'extraction', 'dependency')}
+           for m in ('adapter', 'recording_attribution', 'location_attribution',
+                     'extraction', 'dependency')}
 try:
     state = clients['dependency'].scheduler_state()
     assert state['coverage_complete'] is True
-    assert all(state['owners'][m]['can_receive'] for m in ('attribution', 'extraction'))
+    assert all(state['owners'][m]['can_receive']
+               for m in ('recording_attribution','location_attribution', 'extraction'))
     assert clients['extraction'].count(Query('extraction_run')) == 0
     now = datetime.now(UTC)
     raw = NewSequentialRecord(id=new_id(), data_type='gps_point', event_start=now, event_end=now,
@@ -551,7 +570,7 @@ try:
     for attempt in range(80):
         asyncio.run(run_relay(RelayStore('postgresql://postgres:synthetic-only@postgres:5432/ear',
                                         cfg), once=True))
-        attrs = clients['attribution'].query(Query('attribution')).items
+        attrs = clients['location_attribution'].query(Query('place_attribution')).items
         if attrs and clients['dependency'].is_processed('dependency.changes', event.event_id):
             assert len(attrs) == 1 and attrs[0].payload['subject_id'] == raw.id
             assert clients['extraction'].count(Query('extraction_run')) == 0
@@ -636,21 +655,8 @@ def test_valid_configs_with_temporary_real_storage_and_one_delivery(task, tmp_pa
         "-v",
         secrets + ":/run/secrets/ear",
     ]
-    # The optional dependency image supplies installed third-party dependencies.
-    # Overlay ONLY current read-only source, explicitly not a rebuilt storage image.
-    overlays = {
-        "storage": "modules/core/storage/src",
-        "sdk": "modules/core/storage/client/src",
-        "contracts": "modules/core/framework/contracts/src",
-        "primitives": "modules/core/framework/primitives/src",
-        **{
-            name: f"modules/preprocessing/{name}/contracts/src"
-            for name in ("recording", "location", "librechat")
-        },
-    }
-    for target, source in overlays.items():
-        options += ["-v", str(ROOT / source) + ":/opt/current/" + target + ":ro"]
-    options += ["-e", "PYTHONPATH=" + ":".join(f"/opt/current/{name}" for name in overlays)]
+    # Exercise the matching built storage image itself, not a source overlay.
+    # Otherwise unreadable bind mounts can silently import stale installed code.
     storage, _ = task.run(
         "/boot.py",
         image=storage_image,

@@ -38,7 +38,7 @@ from .conftest import TestDsn, docker
 from .test_http_postgres import live_server
 
 pytestmark = [pytest.mark.postgres, pytest.mark.nats]
-CONSUMER = "attribution"
+CONSUMER = "recording_attribution"
 RESULT_TYPE = "account_event_result"
 SYSTEM = Context.system()
 
@@ -288,7 +288,10 @@ async def _assert_broker(scope: AccountScope, *expected: Event) -> None:
         assert (info.state.messages, info.state.last_seq) == (len(expected), len(expected))
         for seq, event in enumerate(expected, 1):
             message = await js.get_msg(stream, seq=seq)
-            assert message.subject == f"{scope.broker.prefix}.data_changed.person.attribution"
+            assert (
+                message.subject
+                == f"{scope.broker.prefix}.data_changed.person.recording_attribution"
+            )
             assert message.data is not None
             assert json.loads(message.data) == event.model_dump(mode="json")
         (consumer,) = await js.consumers_info(stream)

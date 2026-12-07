@@ -49,7 +49,9 @@ def seed(dsn, registry):
     bootstrap(dsn, registry)
     store = PostgresStorage(dsn)
     source, target = new_id(), new_id()
-    store.client("attribution").write([Create("person", source, {"name": "before"})], SYS).check()
+    store.client("recording_attribution").write(
+        [Create("person", source, {"name": "before"})], SYS
+    ).check()
     store.client("extraction").write(
         [
             Create("artifact", target, {"text": "synthetic"}),
@@ -60,7 +62,7 @@ def seed(dsn, registry):
         SYS,
     ).check()
     event = (
-        store.client("attribution")
+        store.client("recording_attribution")
         .write([Update("person", source, 1, {"name": "after"})], SYS)
         .check()
         .events[0]
@@ -147,9 +149,9 @@ def test_original_peer_probe_cannot_inject_pending_step(security, tmp_path):
         "subscriptions",
         "person",
         "artifact",
-        "attribution_completion",
+        "recording_attribution_completion",
         "propagation_record",
-        "attribution_feedback_result",
+        "recording_attribution_feedback_result",
         "voiceprint",
     ],
 )
@@ -346,22 +348,12 @@ def test_strict_snapshot_proof_cannot_be_restored_as_legacy(security):
         client.read_snapshot(sid)
 
 
-@pytest.mark.parametrize("profile", ["default", "attribution", "extraction", "both_caps"])
-def test_plugin_name_collision_does_not_select_strict_or_break_legacy(pg_dsn, profile):
-    full = core_mvp_registry()
-    types, core = dict(DEFAULT_REGISTRY.data_types), DEFAULT_REGISTRY.core_types
-    additions = []
-    if profile == "both_caps":
-        types["attribution"] = full.get("attribution")
-        types["artifact"] = full.get("artifact")
-        additions = list(PROFILE_TYPES[:2])
-    elif profile == "attribution":
-        types["attribution"] = full.get("attribution")
-        additions = list(PROFILE_TYPES[:2])
-    elif profile == "extraction":
-        types["artifact"] = full.get("artifact")
-        additions = [PROFILE_TYPES[2]]
-    registry = Registry(types, DEFAULT_REGISTRY.event_publishers, core).extend_core(*additions)
+@pytest.mark.parametrize("capable_artifact", [False, True])
+def test_plugin_name_collision_does_not_select_strict_or_break_legacy(pg_dsn, capable_artifact):
+    types = dict(DEFAULT_REGISTRY.data_types)
+    if capable_artifact:
+        types["artifact"] = core_mvp_registry().get("artifact")
+    registry = Registry(types, DEFAULT_REGISTRY.event_publishers, DEFAULT_REGISTRY.core_types)
     # A plugin occupying every missing profile name still cannot opt this database in.
     registry = registry.extend(
         *(replace(s, writer="sample") for s in PROFILE_TYPES if s.name not in registry.data_types)
@@ -387,16 +379,20 @@ def test_mixed_provenance_with_bad_specs_is_not_legacy(defect):
     full = core_mvp_registry()
     types, publishers = dict(full.data_types), dict(full.event_publishers)
     if defect == "owner":
-        types["attribution_state"] = replace(types["attribution_state"], writer="sample")
+        types["recording_attribution_state"] = replace(
+            types["recording_attribution_state"], writer="sample"
+        )
     elif defect == "kind":
-        types["attribution_state"] = replace(types["attribution_state"], kind="semantic")
+        types["recording_attribution_state"] = replace(
+            types["recording_attribution_state"], kind="semantic"
+        )
     elif defect == "capability":
         types["artifact"] = replace(
             types["artifact"], requires_dependencies=False, supports_reevaluation=False
         )
     elif defect == "completion":
-        types["attribution_completion"] = replace(
-            types["attribution_completion"], reevaluation_result=False
+        types["recording_attribution_completion"] = replace(
+            types["recording_attribution_completion"], reevaluation_result=False
         )
     else:
         publishers["reevaluation_requested"] = ("dependency", "sample")

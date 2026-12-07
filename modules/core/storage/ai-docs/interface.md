@@ -18,8 +18,8 @@ based-on: docs/modules/storage.md、ADR-0001、contracts/；当前 ear_storage_c
 
 - 模块身份只来自部署签发的 token。部署内 `AuthOperator` 负责签发，业务代码只使用部署显式注入的凭据。SDK 使用显式配置，由调用方控制重试。
 - `write(ops, context, request_id=None)` 默认生成 UUIDv7。遇到 `CommitUnknown` 时，显式用 `e.request_id` 与原 ops、context 重放，即使使用的是 `write_with_retry`。冲突按第 3 节处理。
-- `snapshot()` 创建有界持久租约（默认 TTL 300 s，上限见[持久化指南](persistent-service-plan.md#7-远程-snapshot实际)），超限报 `ResourceLimit`，过期或不可用报 `SnapshotUnavailable`。每次读取复核当前授权；持共享读锁还原同一快照时，同一消费者的历史处理标记共享一次当前归属查询，权限复用限于该请求。可信归属 worker 只能请求与自身身份同名的归属 profile：旧写者为 `attribution`，分域写者分别为 `recording_attribution` 和 `location_attribution`，可信仅转写提取 worker 可请求 `snapshot(profile="transcript_extraction")`；这两种配置省略依赖组和边，依赖查询返回拒绝。仅转写配置在 SQL 统计行数和字节数之前，只保留 `transcript_segment`、`feedback` 两种原始记录及其类型登记和集合修订；非原始类型、处理标记和因果读授权规则不变。旧租约仍按实际存储大小复核上限，但重新打开时不暴露配置之外的原始记录及其类型元数据。默认、归属和历史执行快照的原始记录范围不变。
-- 上述三个归属 profile 共用两个独立的存储端优化开关，均默认关闭，仅精确设置为 `1` 时启用。`EAR_ATTR_GROUP_VISIBILITY` 优化创建租约时系统记录的可见性计算；`EAR_ATTR_SCOPED_READS` 仅在租约标记与当前归属身份完全一致时按目标行读取。未指定 profile 或不支持局部读取的操作仍完整加载；两条路径都复核租约权限、整租约容量和完成索引标记，不扩大跨域读取范围。
+- `snapshot()` 创建有界持久租约（默认 TTL 300 s，上限见[持久化指南](persistent-service-plan.md#7-远程-snapshot实际)），超限报 `ResourceLimit`，过期或不可用报 `SnapshotUnavailable`。每次读取复核当前授权；持共享读锁还原同一快照时，同一消费者的历史处理标记共享一次当前归属查询，权限复用限于该请求。可信归属 worker 只能请求与自身身份同名的归属 profile：人物与地点分别为 `recording_attribution` 和 `location_attribution`，可信仅转写提取 worker 可请求 `snapshot(profile="transcript_extraction")`；这两种配置省略依赖组和边，依赖查询返回拒绝。仅转写配置在 SQL 统计行数和字节数之前，只保留 `transcript_segment`、`feedback` 两种原始记录及其类型登记和集合修订；非原始类型、处理标记和因果读授权规则不变。旧租约仍按实际存储大小复核上限，但重新打开时不暴露配置之外的原始记录及其类型元数据。默认、归属和历史执行快照的原始记录范围不变。
+- 上述两个归属 profile 共用两个独立的存储端优化开关，均默认关闭，仅精确设置为 `1` 时启用。`EAR_ATTR_GROUP_VISIBILITY` 优化创建租约时系统记录的可见性计算；`EAR_ATTR_SCOPED_READS` 仅在租约标记与当前归属身份完全一致时按目标行读取。未指定 profile 或不支持局部读取的操作仍完整加载；两条路径都复核租约权限、整租约容量和完成索引标记，不扩大跨域读取范围。
 - 远程 `subscribe`（签名以 `remote.py` 为准）向服务注册持久 consumer。调用方用 `poll_once()` 或 `run_until_idle(max_deliveries=100)` 驱动投递；`max_deliveries` 接受 1–10 000，轮询轮数也受同一有界泵限制。
 - 只投递有读权限且带 `can_subscribe` 的类型的 `data_changed`；`reevaluation_requested` 只投给该类型的 writer，目标类型须可读、获准订阅且有 `supports_reevaluation`，请求起因也须通过授权复核。注册默认从已发布的最大 stream seq 之后接收；已有恢复交接的类型按对应 watermark 接续。显式 `from_beginning` 仅供策略列出的核心类型所属模块；插件历史补处理经管理反馈显式发起。改变现有订阅须经存储管理反馈完整重配置；重新注册沿用原配置。新增类型只收切换后的事件，原有积压保留。
 - 语义是有限去重的**至少一次**：同一事件可能重投，handler 必须把业务写入与 `MarkProcessed` 放同一批；consumer 名必须属于本 principal。默认租约 30 秒、broker ack wait 60 秒、最多尝试 5 次、退避 1–60 秒（`ConsumerPolicy`）。租约过期的 ack/nack 得到确定的 `DeliveryExpired`（HTTP 410），之后会重投同一事件；超过最大尝试次数入死信，`replay` 只放回同一 consumer。旧消费标记没有 principal 时不自动认领，须由部署方用 `AuthOperator.reserve_consumer_identity` / `adopt_consumer_markers` 显式处理。
@@ -51,11 +51,11 @@ based-on: docs/modules/storage.md、ADR-0001、contracts/；当前 ear_storage_c
 ```python
 from ear_contracts import DataChanged, Event
 from ear_storage_client import AppendRaw, Context, MarkProcessed, MemoryStorage
-from ear_storage_client.testing import make_raw
+from ear_storage_client.testing import make_sequential
 
 storage = MemoryStorage(duplicate_delivery=True)
 adapter = storage.client("adapter")
-consumer = storage.client("attribution")
+consumer = storage.client("recording_attribution")
 seen = []
 
 def on_event(event: Event) -> None:
@@ -64,15 +64,15 @@ def on_event(event: Event) -> None:
     current = consumer.get(event.data_id)
     assert current is not None
     result = consumer.write(
-        [MarkProcessed("attribution.demo", event.event_id)], Context.of(event)
+        [MarkProcessed("recording_attribution.demo", event.event_id)], Context.of(event)
     )
     if result.conflict is not None and result.conflict.reason == "already_processed":
         return
     result.check()
     seen.append(current.id)
 
-consumer.subscribe("attribution.demo", on_event)
-record = make_raw("voiceprint", {"sample": "synthetic"}, start="2026-10-29T06:05:12Z")
+consumer.subscribe("recording_attribution.demo", on_event)
+record = make_sequential("voiceprint", {"sample": "synthetic"}, start="2026-10-29T06:05:12Z")
 adapter.write([AppendRaw(record)], Context.system()).check()
 storage.run_until_idle()
 assert seen == [record.id]
@@ -102,10 +102,10 @@ assert seen == [record.id]
 
 | 调用表达式 | 用途 |
 |---|---|
-| `Query("voiceprint", unreferenced_by=("attribution", "subject_id"))` | 待归属声纹 |
-| `Query("gps_point", time=rng, unreferenced_by=("attribution", "subject_id"))` | 配合 count 做提取前置检查 |
-| `Query("attribution", time=rng)` | 时间内的归属关系 |
-| `Query("attribution", where={"target_id": pid})` | 归属某个人物的数据 |
+| `Query("voiceprint", unreferenced_by=("person_attribution", "subject_id"))` | 待归属声纹 |
+| `Query("gps_point", time=rng, unreferenced_by=("place_attribution", "subject_id"))` | 配合 count 做提取前置检查 |
+| `Query("place_attribution", time=rng)` | 时间内的地点归属关系 |
+| `Query("person_attribution", where={"target_id": pid})` | 归属某个人物的数据 |
 | `Query("person", contains={"references": vid})` | 声纹是哪位人物的参考 |
 | `Query("extraction_run", where={"status": "succeeded"})` | 成功提取记录 |
 
@@ -125,7 +125,7 @@ assert seen == [record.id]
 - `depends_on` 接受 `VersionRef` 与 `DependencyInput(ref, fields)` 的混合序列。`VersionRef` 等同 `DependencyInput(ref)`，依赖整个对象。带 `fields` 额外字段的 `VersionRef` 以 `InvalidRequest` 拒绝（以前被静默丢弃），字段依赖必须用 `DependencyInput`。
 - `fields` 是被依赖方 payload 的顶层键集合，任意字符串（含空串），自动去重排序；空集合、单个字符串、非字符串元素拒绝。同一对象同版本多次出现时合并（任一项为整个对象则按整个对象，否则取并集）；版本或类型不同拒绝。
 - 默认 dependent_version 为同批前面操作执行后的当前版本。可显式传入预期依赖方版本。
-- 推荐把 Update/Create 与登记放在一批。Update 不自动继承依赖。登记表中 `requires_dependencies=true` 的类型，Create/Update（含 unchanged）必须同批登记结果版本（可为显式空集），否则整批 `InvalidRequest`；Supersede 免登记。`DEFAULT_REGISTRY` 未默认开启此能力；新空库的 `mvp-core-v1` 轮廓对 `attribution`、`artifact`、`rule_selection` 启用。
+- 推荐把 Update/Create 与登记放在一批。Update 不自动继承依赖。登记表中 `requires_dependencies=true` 的类型，Create/Update（含 unchanged）必须同批登记结果版本（可为显式空集），否则整批 `InvalidRequest`；Supersede 免登记。新空库的 core 轮廓对两类归属关系、`artifact` 和 `rule_selection` 启用。
 - 批末检查：本批登记或重算、且最终仍为当前有效版本的依赖按最终状态复查新鲜度（`stale_dependency`）；当前有效对象图成环返回 `dependency_cycle`（`details.path` 给出环路径）；核心类型依赖插件类型为 `InvalidRequest`。其他对象已有的过时依赖不影响提交。内存实现的核心/插件来源由构造时的登记表决定（`extend` 为插件、`extend_core` 为受信核心）；持久化服务按数据库里的可信核心来源和运行时插件登记区分。
 - 内容无变化时也可刷新依赖登记，不产生新的业务版本或 data_changed。
 - 整个对象模式只允许登记未整体替代的当前输入版本；字段模式允许登记较旧版本，只要所选字段的值（`canonical_json` 比较，`1`≠`1.0`、缺失≠null）与当前版本相同且未终止。规则选择与失效的业务语义见[设计 §7.4](../../../../docs/design/design-v1.2.md#74-规则与重判mvp)，不由存储执行。
@@ -182,8 +182,8 @@ handler 内写入的固定处理方式（见第 2 节示例）：`already_proces
 此接口提供依赖分析的服务端调度权威；业务读取继续走按 ACL 过滤的普通接口。签名以 `remote.py`、`http.py`、`scheduler_access.py` 为准。
 
 - **SDK**：`RemoteStorageClient.scheduler_state()` 对应 `GET /v1/scheduler/state`，无参数、无请求体；只有认证出的 `dependency` 模块能调用，其他模块 `PermissionDenied`。SDK 严格校验响应为 `{codec: 1, coverage_complete: true, coverage_revision, owners}`。`owners` 里每个模块只有 `enabled`、`can_receive`、`revision`、`online`；`online` 恒为 `None`。`can_receive` 表示该所属方的全部重判目标类型被某个活跃身份同时获准读与订阅；发布时再复核每个实际起因的授权。`coverage_revision` 标识登记与有效显式授权，数据新鲜度另查对象及依赖。
-- **strict 如何选择**：由数据库中完整且可信的 `mvp-core-scheduler-v1` 轮廓唯一决定（`attribution_state`、`attribution_feedback_result`、`rule_selection`，加 `attribution`、`artifact` 的重判与强制依赖能力等，由 `bootstrap-core` 为显式迁移过的空库提供）。对该库里**所有** `dependency` 身份生效。旧库与部分轮廓保持按授权过滤读取、旧 Publish 语义，拒绝 `scheduler_state`。外形完整但缺少部分可信 core 来源位的候选直接拒绝。
-- **覆盖要求**：`dependency` 身份须对每个会发事件的业务类型（排除 `plugin_management_feedback`、`plugin_management_result`、`llm_call`、`source_evidence`）、它们所属方的完成类型、`propagation_record`、`attribution_feedback_result` 有读授权，并对业务类型有订阅授权，且每个可重判的所属方有受保护的 `<writer>_completion` 类型。任一缺失，状态、图读取（`dependency_set`、`dependents_of`、`stale_dependencies`）、快照、消费者注册与 `PublishReevaluation` 一律 `PermissionDenied`，不给部分图，也不回显缺哪个类型。已有消费者的过滤不可变，新增授权不会自动扩展它。
+- **strict 如何选择**：演示版 `bootstrap-core` 在新空库登记完整、可信的分域轮廓后，严格调度适用于该库全部 `dependency` 身份。不能用调用方自报的模块名或权限不足的登记表推断旧轮廓，不能用部分授权冒充完整的依赖覆盖。
+- **覆盖要求**：`dependency` 身份须对每个会发事件的业务类型（排除 `plugin_management_feedback`、`plugin_management_result`、`llm_call`、`source_evidence`）、它们所属方的完成类型、`propagation_record`、两侧的归属反馈回执有读授权，并对业务类型有订阅授权，且每个可重判的所属方有受保护的 `<writer>_completion` 类型。任一缺失，状态、图读取（`dependency_set`、`dependents_of`、`stale_dependencies`）、快照、消费者注册与 `PublishReevaluation` 一律 `PermissionDenied`，不给部分图，也不回显缺哪个类型。已有消费者的过滤不可变，新增授权不会自动扩展它。
 - **快照**：strict 的快照带覆盖指纹。登记、授权或轮廓变化时，旧 strict 租约报 `SnapshotUnavailable`；须在有效轮廓下重新创建快照。
 - **写入与发布闸门**：`StorageService.write` 在变更与回执重放之前，对每一个写 `propagation_record` 的批次调用 `authorize_propagation_write`，strict 路径要求完整实时覆盖，被撤权的 worker 得到 `write_denied`，证据留在本地。`PublishReevaluation` 另经 `authorize_publication` 核对声明的起因类型与实际对象类型一致，要求同一个活跃的所属方身份对主起因和全部额外起因逐一通过事件授权。
 - **验证与信任范围**：回归见 `test_scheduler_access.py`、`test_scheduler_compat.py`、`test_scheduler_security.py`。历史追赶、consumer 就绪、模型正确性与数据新鲜度须分别验证。插件类型继续使用显式授权（提案 A2 未决）。闸门覆盖 Storage 服务调用；直接访问后端仅限可信部署管理员，既有记录的完整性须单独审计。

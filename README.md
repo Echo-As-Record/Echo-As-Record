@@ -25,6 +25,8 @@ Ear 是面向个人部署的活动建模系统。它把录音、位置和聊天�
 
 如果 Ear 认错了说话人，你可以直接纠正人物归属，原始录音继续保留。依赖分析找出可能受影响的结果，再由各自的负责模块判断是否需要更新。
 
+**演示数据库边界。** 新演示库分别由录音模块写 `person_attribution`、位置模块写 `place_attribution`。请按[存储初始化说明](modules/core/storage/ai-docs/deployment.md#9-mvp-core-轮廓初始化opt-in仅新空库)使用独立新库。本版本不支持旧统一归属数据库，不迁移、接管或自动删除其中的数据。这里的“旧库”不是[旧 Ear 采集渠道](modules/collection/legacy_ear/README.md)：后者仍可读取明确选取的源材料，交给录音模块转换。
+
 ### 服务部署位置
 
 ![服务部署位置：全流程位于服务端；或由客户端采集并上传源材料；或在客户端采集并预处理后交接时序记录（设计方向，接入方式待定）。双色框代表两端各有一份。](docs/assets/ear-deployment-boundaries.svg)

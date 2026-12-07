@@ -60,8 +60,10 @@ _RESERVED_IDS = frozenset(
         "ingest",
         "llm_gateway",
         "location",
+        "location_attribution",
         "materials",
         "recording",
+        "recording_attribution",
         "results",
         "storage",
     }

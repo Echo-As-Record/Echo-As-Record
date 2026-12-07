@@ -13,7 +13,7 @@ def test_address_hint_uses_prior_turn_and_caller_supplied_alias_only():
     now = [ts("2026-11-20T11:00:00Z")]
     storage = MemoryStorage(extend_registry(DEFAULT_REGISTRY), clock=lambda: now[0])
     person, audio = new_id(), new_id()
-    storage.client("attribution").write(
+    storage.client("recording_attribution").write(
         [Create("person", person, {"name": "小王"})], Context.system()
     ).check()
     adapter = storage.client("adapter")

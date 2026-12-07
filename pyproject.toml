@@ -18,7 +18,6 @@ dev = [
     "ear-preprocess-recording",
     "ear-preprocess-location",
     "ear-preprocess-librechat",
-    "ear-attribution",
     "ear-habit",
     "ear-dependency",
     "ear-ingest",
@@ -40,7 +39,6 @@ package = false
 [tool.uv.workspace]
 # 新建模块包时加到这里。
 members = [
-    "modules/preprocessing/attribution_compat",
     "modules/applications/habit",
     "modules/applications/sequential_records",
     "modules/collection/legacy_ear",
@@ -82,7 +80,6 @@ ear-storage = { workspace = true }
 ear-preprocess-recording = { workspace = true }
 ear-preprocess-location = { workspace = true }
 ear-preprocess-librechat = { workspace = true }
-ear-attribution = { workspace = true }
 ear-habit = { workspace = true }
 ear-dependency = { workspace = true }
 ear-ingest = { workspace = true }

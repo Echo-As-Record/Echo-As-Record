@@ -1,25 +1,24 @@
 import math
 
 import pytest
-from ear_attribution import AttributionService, BusinessPlanner, MatchConfig
-from ear_attribution.feedback import feedback_result_id
-from ear_attribution.matching import distance_m, vector
-from ear_attribution.payloads import DomainError, read_attribution
-from ear_attribution.state import STATE_ID
-from ear_contracts import DEFAULT_REGISTRY, DataChanged, SemanticRecord, new_id
+from ear_contracts import DataChanged, new_id
 from ear_contracts.sequential import SequentialRecord
+from ear_recording_attribution.feedback import feedback_result_id
+from ear_recording_attribution.matching import MatchConfig, vector
+from ear_recording_attribution.payloads import DomainError
+from ear_recording_attribution.planning import BusinessPlanner
+from ear_recording_attribution.service import AttributionService
+from ear_recording_attribution.state import STATE_ID
 from ear_storage_client import (
     Context,
-    Create,
     MarkProcessed,
-    MemoryStorage,
     Query,
     RegisterDependencies,
     Supersede,
     Update,
 )
 
-from .support import CONFIG, append, attr, feedback, present, request, setup, voice
+from .attribution_support import CONFIG, append, attr, feedback, present, request, setup, voice
 
 
 def test_unknown_person_repeat_no_automatic_reference_growth():
@@ -38,7 +37,7 @@ def test_unknown_person_repeat_no_automatic_reference_growth():
     assert attr(client, second).payload["target_id"] == person.id
     assert present(client.get(person.id)).version == 1
     assert client.count(Query("person")) == 1
-    assert client.count(Query("attribution")) == 2
+    assert client.count(Query("person_attribution")) == 2
     assert {d.depends_on.id for d in client.dependencies_of(a.id)} == {person.id}
 
 
@@ -106,49 +105,6 @@ def test_siblings_rejudge_without_cross_edges_and_user_correction_stays_protecte
     ]
 
 
-def test_gps_unknown_singleton_restart_and_distance():
-    storage, client, service = setup()
-    first, second = append(storage, "gps_point"), append(storage, "gps_point")
-    service.handle(first)
-    AttributionService.business(client, config=CONFIG).handle(second)
-    target = attr(client, first).payload["target_id"]
-    assert attr(client, second).payload["target_id"] == target
-    assert client.count(Query("place")) == 1
-    assert all(
-        d.fields == ("is_unknown", "references")
-        for d in client.dependencies_of(attr(client, first).id)
-    )
-    assert present(client.get(target)).payload == {
-        "name": None,
-        "references": [],
-        "is_unknown": True,
-    }
-    # Synthetic existing user-created place. Real create_place feedback is out of this slice.
-    place = new_id()
-    state = present(client.get_system_record(STATE_ID))
-    from ear_storage_client import PutSystemRecord
-
-    client.write(
-        [
-            Create("place", place, {"name": "Synthetic", "references": [first.data_id]}),
-            PutSystemRecord(
-                "attribution_state",
-                STATE_ID,
-                {**state.payload, "reference_revision": state.payload["reference_revision"] + 1},
-                expected_revision=state.revision,
-            ),
-        ],
-        Context.system(),
-    ).check()
-    near = append(storage, "gps_point", {"latitude": 0.0001, "longitude": 0.0})
-    service.handle(near)
-    assert attr(client, near).payload["target_id"] == place
-    far = append(storage, "gps_point", {"latitude": 1.0, "longitude": 0.0})
-    service.handle(far)
-    assert attr(client, far).payload["target_id"] == target
-    assert distance_m((0, 179.9999), (0, -179.9999)) < 30
-
-
 @pytest.mark.parametrize(
     ("payload", "scored"),
     [(voice(model="other/v1"), False), (voice((1, 0, 0)), False), (voice((0, 1)), True)],
@@ -175,7 +131,7 @@ def test_configurable_threshold_and_all_actual_candidates():
     service.handle(y)
     z = append(storage, payload=voice((1, 1)))
     relaxed = AttributionService.business(
-        client, config=MatchConfig(0.7, 100, 0.0, 0.7, 0.0, "max", None, True)
+        client, config=MatchConfig(0.7, 0.0, 0.7, 0.0, "max", None, True)
     )
     relaxed.handle(z)
     deps = client.dependencies_of(attr(client, z).id)
@@ -202,8 +158,8 @@ def test_invalid_embedding_not_unknown_person_or_ack(payload):
     with pytest.raises(DomainError):
         service.handle(event)
     assert client.count(Query("person")) == 0
-    assert client.count(Query("attribution")) == 0
-    assert not client.is_processed("attribution", event.event_id)
+    assert client.count(Query("person_attribution")) == 0
+    assert not client.is_processed("recording_attribution", event.event_id)
     assert client.get_system_record(STATE_ID) is None
 
 
@@ -220,22 +176,6 @@ def test_nonfinite_vector_and_scale_are_validated_without_storage_json_coercion(
         ] == pytest.approx((2**-0.5, 2**-0.5))
 
 
-@pytest.mark.parametrize(
-    "payload",
-    [
-        {"latitude": 91, "longitude": 0},
-        {"latitude": False, "longitude": 0},
-        {"latitude": 0, "longitude": 181},
-    ],
-)
-def test_invalid_gps_does_not_create_unknown(payload):
-    storage, client, service = setup()
-    event = append(storage, "gps_point", payload)
-    with pytest.raises(DomainError):
-        service.handle(event)
-    assert client.count(Query("place")) == 0
-
-
 def test_correction_atomic_protection_reference_gate_extensions_and_receipt():
     storage, client, service = setup()
     first, second = append(storage), append(storage, payload=voice((0, 1)))
@@ -246,9 +186,11 @@ def test_correction_atomic_protection_reference_gate_extensions_and_receipt():
     # Existing extension survives full-payload Update.
     client.write(
         [
-            Update("attribution", a.id, a.version, {**a.payload, "extension": {"keep": True}}),
+            Update(
+                "person_attribution", a.id, a.version, {**a.payload, "extension": {"keep": True}}
+            ),
             RegisterDependencies(
-                "attribution", a.id, [d.depends_on for d in client.dependencies_of(a.id)]
+                "person_attribution", a.id, [d.depends_on for d in client.dependencies_of(a.id)]
             ),
         ],
         Context.system(),
@@ -372,27 +314,6 @@ def test_automatic_changed_finish_after_reference_correction():
     }
 
 
-def test_legacy_readable_but_not_automatically_unlocked():
-    storage, client, service = setup()
-    event = append(storage)
-    service.handle(event)
-    a = attr(client, event)
-    old = {key: a.payload[key] for key in ("subject_id", "target_type", "target_id")}
-    client.write(
-        [Update("attribution", a.id, 1, old), RegisterDependencies("attribution", a.id, [])],
-        Context.system(),
-    ).check()
-    legacy = present(client.get(a.id))
-    assert isinstance(legacy, SemanticRecord)
-    assert read_attribution(client, legacy).protected is None
-    r = request(storage, legacy)
-    service.handle(r)
-    result = present(client.get_reevaluation_result(r.event_id))
-    assert result.reason_code == "legacy_protection_unknown"
-    assert result.disposition == "kept_protected"
-    assert present(client.get(a.id)).payload == old
-
-
 def test_terminated_attribution_and_protected_terminated_target_finish():
     storage, client, service = setup()
     event = append(storage)
@@ -413,7 +334,7 @@ def test_terminated_attribution_and_protected_terminated_target_finish():
     service.handle(r)
     assert present(client.get_reevaluation_result(r.event_id)).disposition == "kept_protected"
     current = present(client.get(a.id))
-    client.write([Supersede("attribution", a.id, current.version)], Context.system()).check()
+    client.write([Supersede("person_attribution", a.id, current.version)], Context.system()).check()
     r = request(storage, a)
     service.handle(r)
     assert present(client.get_reevaluation_result(r.event_id)).disposition == "terminated"
@@ -509,14 +430,7 @@ def test_unsupported_feedback_is_explicit_not_success_and_foreign_ignored():
         storage, "feedback", {"module": "dependency", "command": {"kind": "reevaluate_related"}}
     )
     service.handle(foreign)
-    assert not client.is_processed("attribution", foreign.event_id)
-
-
-def test_registry_not_silently_patched():
-    with pytest.raises(LookupError):
-        AttributionService.business(MemoryStorage().client("attribution"), config=CONFIG)
-    assert "attribution_state" not in DEFAULT_REGISTRY
-    assert not DEFAULT_REGISTRY.get("attribution").supports_reevaluation
+    assert not client.is_processed("recording_attribution", foreign.event_id)
 
 
 def test_same_raw_concurrent_plans_atomic_no_orphan_then_reread():
@@ -526,12 +440,16 @@ def test_same_raw_concurrent_plans_atomic_no_orphan_then_reread():
     with client.snapshot() as reader:
         p1 = planner.new_record(reader, present(reader.get(event.data_id)), event)
         p2 = planner.new_record(reader, present(reader.get(event.data_id)), event)
-    client.write([*p1, MarkProcessed("attribution", event.event_id)], Context.system()).check()
-    result = client.write([*p2, MarkProcessed("attribution", event.event_id)], Context.system())
+    client.write(
+        [*p1, MarkProcessed("recording_attribution", event.event_id)], Context.system()
+    ).check()
+    result = client.write(
+        [*p2, MarkProcessed("recording_attribution", event.event_id)], Context.system()
+    )
     assert present(result.conflict) is not None
     service.handle(event)
-    assert client.count(Query("person")) == client.count(Query("attribution")) == 1
-    assert client.count(Query("place")) == 1
+    assert client.count(Query("person")) == client.count(Query("person_attribution")) == 1
+    assert storage.client("location_attribution").count(Query("place")) == 0
 
 
 def test_empty_candidate_plan_rejected_after_new_person_then_retry_reuses_match():
@@ -560,7 +478,7 @@ def test_empty_candidate_plan_rejected_after_new_person_then_retry_reuses_match(
 def test_name_changes_only_invalidate_eligible_scored_attributions(grouped):
     storage, client, service = setup()
     if not grouped:
-        service = AttributionService.business(client, config=MatchConfig(0.9, 100))
+        service = AttributionService.business(client, config=MatchConfig(0.9))
     seed = append(storage)
     incompatible = append(storage, payload=voice(model="other"))
     scored = append(storage)

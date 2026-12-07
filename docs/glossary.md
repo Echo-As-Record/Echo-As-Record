@@ -60,7 +60,7 @@ reviewed-at: 2026-11-01
 |---|---|
 | 基础设施 | `modules/core/`：存储 `storage`、依赖分析 `dependency`、模型网关 `llm_gateway`、API `api`，以及手机传输和材料收件。 |
 | 采集渠道 | `modules/collection/`：服务端外部来源拉取；客户端也可采集，EarRecorder 不在本仓库。采集、预处理及应用是扩展点。 |
-| 预处理 | `modules/preprocessing/`：录音、位置、LibreChat、旧 Ear 转换。既有写入身份为 `adapter` 和 `attribution`；录音与位置共用归属写入方。 |
+| 预处理 | `modules/preprocessing/`：录音、位置、LibreChat、旧 Ear 转换。预处理材料由 `adapter` 写入；人物与地点归属的专用写者分别为 `recording_attribution` 和 `location_attribution`。 |
 | 活动提取 | `modules/extraction/`：Ear 内置处理；现有写入身份 `extraction`。 |
 | 应用 | `modules/applications/`：活动与笔记、时序记录、实验性人物记忆；检索索引是未来方向。 |
 
@@ -99,7 +99,8 @@ reviewed-at: 2026-11-01
 | 未命名人物 | `person`（`name` 为空），显示为 `#N` |
 | 地点 | `place` |
 | 未知地点 | `place`，固定常量 `UNKNOWN_PLACE_ID` |
-| 归属关系 | `attribution` |
+| 人物归属关系 | `person_attribution`（声纹 → 人物） |
+| 地点归属关系 | `place_attribution`（GPS 点 → 地点） |
 | 参考 | `reference`（作为人物或地点的属性保存） |
 | 活动 | `activity` |
 | md 产物 | `artifact`（正文为纯 Markdown） |

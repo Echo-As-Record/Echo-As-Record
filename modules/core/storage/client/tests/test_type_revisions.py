@@ -163,10 +163,10 @@ def test_phantom_guard_is_not_a_dependency_or_trigger():
     client.write([AssertTypeRevision("rule", 1)], SYS).check()
     assert len(store.events) == count
     assert all(e.event_type == "data_changed" for e in store.events)
-    assert all(
-        not s.requires_dependencies and not s.supports_reevaluation
-        for s in DEFAULT_REGISTRY.data_types.values()
-    )
+    # Tracking revisions does not opt the guarded rule or resulting activity into rejudgment.
+    for name in ("rule", "activity"):
+        spec = DEFAULT_REGISTRY.get(name)
+        assert not spec.requires_dependencies and not spec.supports_reevaluation
     registry = DEFAULT_REGISTRY.extend(DataTypeSpec("synthetic_item", "semantic", "synthetic"))
     assert MemoryStorage(registry).reader().type_revision("synthetic_item") == 0
     with pytest.raises(InvalidRequest):
