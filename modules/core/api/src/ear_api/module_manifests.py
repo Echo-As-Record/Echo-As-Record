@@ -8,25 +8,35 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Annotated, Literal, Self
 
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    SerializerFunctionWrapHandler,
-    model_serializer,
-    model_validator,
+from ear_module_sdk.module_contract import (
+    ControlField as ControlField,
 )
+from ear_module_sdk.module_contract import (
+    InternalManifest,
+)
+from ear_module_sdk.module_contract import (
+    ModuleFrontend as ModuleFrontend,
+)
+from ear_module_sdk.module_contract import (
+    ModuleInteraction as ModuleInteraction,
+)
+from ear_module_sdk.module_contract import (
+    ModuleManifest as ModuleManifest,
+)
+from ear_module_sdk.module_contract import (
+    ModuleMetadata as ModuleMetadata,
+)
+from pydantic import ValidationError
 
 from ear_api.models import load_json_object
-from ear_api.module_settings import SettingSpec, SettingValue, validate_fields
 from ear_api.module_web_paths import (
-    ASSET_BASENAME,
     MODULE_ID,
+    PACKAGED_INTERNAL,
     PACKAGED_WEB,
     SETTINGS_BASENAME,
     WebCategory,
+    internal_directories,
     regular_file,
     source_modules_root,
     web_directories,
@@ -50,214 +60,14 @@ _RESERVED_IDS = frozenset(
         "ingest",
         "llm_gateway",
         "location",
+        "location_attribution",
         "materials",
         "recording",
+        "recording_attribution",
         "results",
         "storage",
     }
 )
-AssetName = Annotated[str, Field(pattern=rf"^{ASSET_BASENAME}$")]
-# JSON arrays become immutable tuples; their entries are still strict strings.
-AssetBundle = Annotated[tuple[AssetName, ...], Field(min_length=1, max_length=8, strict=False)]
-
-
-def _valid_bundle(assets: tuple[str, ...]) -> bool:
-    return len(set(assets)) == len(assets) and any(name.endswith(".js") for name in assets)
-
-
-class _ManifestModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, hide_input_in_errors=True)
-
-
-class ModuleMetadata(_ManifestModel):
-    id: str = Field(pattern=rf"^{MODULE_ID}$")
-    name: str = Field(min_length=1, max_length=80)
-    description: str = Field(min_length=1, max_length=300)
-    category: WebCategory
-    version: str | None = Field(default=None, min_length=1, max_length=40)
-
-
-class SettingsFrontend(_ManifestModel):
-    # One explicit settings adapter per module; register as settings-<metadata.id>.
-    # This bundle is mounted under /results/?view=settings, never as a business view.
-    label: str = Field(min_length=1, max_length=40, pattern=r"\S")
-    assets: AssetBundle
-
-    @model_validator(mode="after")
-    def check_bundle(self) -> Self:
-        if not _valid_bundle(self.assets):
-            raise ValueError("invalid settings bundle")
-        return self
-
-
-class ModuleFrontend(_ManifestModel):
-    label: str | None = Field(default=None, min_length=1, max_length=40)
-    # An existing hosted page. Never a scheme, query, fragment or traversal.
-    path: str | None = Field(default=None, pattern=r"^/[a-z][a-z0-9-]{0,54}/$")
-    view_id: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9-]{0,54}$")
-    assets: AssetBundle | None = None
-    home: bool = False
-    rail_icon: Literal["calendar", "sequence", "pin", "microphone"] | None = None
-    settings: SettingsFrontend | None = None
-
-    @model_validator(mode="after")
-    def check_target(self) -> Self:
-        business = self.path is not None or self.view_id is not None
-        if not business and self.settings is None:
-            raise ValueError("missing frontend target")
-        if business and self.label is None:
-            raise ValueError("missing business frontend label")
-        if self.assets is not None and (self.view_id is None or not _valid_bundle(self.assets)):
-            raise ValueError("invalid frontend bundle")
-        if self.home and self.assets is None:
-            raise ValueError("shell home requires a hosted view bundle")
-        if self.rail_icon is not None and self.assets is None:
-            raise ValueError("rail icon requires a hosted view bundle")
-        return self
-
-    def business_presentation(self) -> dict:
-        return self.model_dump(
-            mode="json", exclude={"settings", "rail_icon"}, exclude_defaults=True
-        )
-
-
-# These names cannot declare a browser-controlled identity or scope. Record
-# references, if any, are ordinary task input; the worker must authorize them.
-_SCOPE_NAMES = frozenset(
-    {
-        "account",
-        "account_id",
-        "admin",
-        "authorization",
-        "is_admin",
-        "owner",
-        "owner_id",
-        "principal",
-        "principal_id",
-        "role",
-        "scope",
-        "subject",
-        "subject_id",
-        "user",
-        "user_id",
-    }
-)
-
-
-class ModuleInteraction(_ManifestModel):
-    settings: dict[str, SettingSpec] = Field(default_factory=dict, max_length=16, repr=False)
-    job_fields: dict[str, SettingSpec] | None = Field(default=None, max_length=16, repr=False)
-    job_label: str | None = Field(default=None, min_length=1, max_length=80, pattern=r"\S")
-
-    @model_validator(mode="after")
-    def check_fields(self) -> Self:
-        if self.job_fields is None and (not self.settings or self.job_label is not None):
-            raise ValueError("interaction must declare personal settings or a job")
-        for fields in (self.settings, self.job_fields or {}):
-            validate_fields(fields)
-            if fields.keys() & _SCOPE_NAMES or any(
-                spec.type == "credential_ref" or spec.apply != "live" for spec in fields.values()
-            ):
-                raise ValueError("interaction fields must be non-credential values")
-        return self
-
-
-ControlScope = Literal["system", "account"]
-
-
-class ControlField(SettingSpec):
-    """A non-secret parameter for production module controls."""
-
-    scope: ControlScope
-    choices: Annotated[tuple[str, ...], Field(min_length=1, max_length=16, strict=False)] | None = (
-        None
-    )
-
-    @model_validator(mode="after")
-    def check_control(self) -> Self:
-        if self.type == "credential_ref":
-            raise ValueError("control fields cannot declare credentials")
-        if self.choices is not None:
-            if self.type != "string" or len(self.choices) != len(set(self.choices)):
-                raise ValueError("choices require distinct string values")
-            for choice in self.choices:
-                super().validate_value(choice)
-        return self
-
-    def validate_value(self, value: SettingValue) -> None:
-        super().validate_value(value)
-        if self.choices is not None and value not in self.choices:
-            raise ValueError("invalid choice")
-
-
-class SettingsDeclaration(_ManifestModel):
-    version: Annotated[int, Field(strict=True, ge=1, le=1)]
-    fields: dict[str, ControlField] = Field(max_length=32)
-
-    @model_validator(mode="after")
-    def check_fields(self) -> Self:
-        validate_fields(self.fields)
-        if self.fields.keys() & (_SCOPE_NAMES | {"enabled", "revision"}):
-            raise ValueError("reserved module control field name")
-        for scope in ("system", "account"):
-            if sum(field.scope == scope for field in self.fields.values()) > 16:
-                raise ValueError("too many settings in one scope")
-        return self
-
-
-class ModuleManifest(_ManifestModel):
-    api_version: Annotated[int, Field(strict=True, ge=1, le=1)] | None = None
-    metadata: ModuleMetadata
-    requires: tuple[Annotated[str, Field(pattern=rf"^{MODULE_ID}$")], ...] = Field(
-        default=(), strict=False, max_length=16
-    )
-    config: dict[str, SettingSpec] = Field(default_factory=dict, max_length=16, repr=False)
-    settings: SettingsDeclaration = Field(
-        default_factory=lambda: SettingsDeclaration(version=1, fields={}), repr=False
-    )
-    frontend: ModuleFrontend | None = None
-    interaction: ModuleInteraction | None = None
-
-    @model_validator(mode="after")
-    def check_declarations(self) -> Self:
-        if self.metadata.id in self.requires or len(set(self.requires)) != len(self.requires):
-            raise ValueError("invalid module dependencies")
-        validate_fields(self.config)
-        if self.config.keys() & self.settings.fields.keys():
-            raise ValueError("module config and control field names must be disjoint")
-        if self.frontend is not None:
-            if self.metadata.category == "collection" and (
-                self.frontend.home or self.frontend.settings is not None
-            ):
-                raise ValueError("collection views cannot declare home or settings")
-            if self.frontend.settings is not None and not self.config:
-                raise ValueError("settings adapter requires own config declarations")
-        return self
-
-    @model_serializer(mode="wrap")
-    def omit_optional_sections(self, serialize: SerializerFunctionWrapHandler) -> dict:
-        data = serialize(self)
-        if not self.requires:
-            data.pop("requires", None)
-        if self.interaction is None:
-            data.pop("interaction", None)
-        if "settings" not in self.model_fields_set:
-            data.pop("settings", None)
-        return data
-
-    def presentation(self) -> dict:
-        # Module Center exposes business links only. Settings navigation is separate.
-        frontend = self.frontend
-        return {
-            "name": self.metadata.name,
-            "description": self.metadata.description,
-            "version": self.metadata.version,
-            "frontend": (
-                frontend.business_presentation()
-                if frontend and (frontend.path is not None or frontend.view_id is not None)
-                else None
-            ),
-        }
 
 
 @dataclass(frozen=True)
@@ -266,6 +76,20 @@ class InstalledModule:
     directory: Path
     external: bool = False
     frozen_assets: Mapping[str, bytes] | None = None
+
+    def validate_extension_identity(self) -> None:
+        m = self.manifest
+        if (
+            m.api_version not in (1, 2)
+            or m.metadata.id in _RESERVED_IDS
+            or not _EXTERNAL_ID.fullmatch(m.metadata.id)
+            or (m.frontend is not None and (m.frontend.home or m.frontend.path is not None))
+        ):
+            raise ValueError(f"invalid external module manifest: {m.metadata.id}")
+
+    @property
+    def has_system_fields(self) -> bool:
+        return any(field.scope == "system" for field in self.manifest.settings.fields.values())
 
     @property
     def declared_assets(self) -> tuple[str, ...]:
@@ -299,6 +123,7 @@ class InstalledModule:
             "id": self.manifest.metadata.id,
             "category": self.manifest.metadata.category,
             "frontend": presentation,
+            **({"system_settings": True} if self.has_system_fields else {}),
         }
 
     def settings_item(self) -> dict | None:
@@ -316,6 +141,28 @@ class InstalledModule:
 
 
 InstalledCatalog = Mapping[str, InstalledModule]
+
+
+def discover_internal_modules(package_dir: Path | None = None) -> Mapping[str, InternalManifest]:
+    """Trusted package inventory; never add these IDs to grants, Web or optional controls."""
+    root = (_PACKAGE_DIR if package_dir is None else package_dir).resolve(strict=True)
+    result: dict[str, InternalManifest] = {}
+    for directory in (root / PACKAGED_INTERNAL, source_modules_root(root)):
+        if directory is None:
+            continue
+        for child, key, category in internal_directories(directory):
+            with (child / "manifest.json").open("rb") as stream:
+                raw = stream.read(_MAX_MANIFEST_BYTES + 1)
+            data = load_json_object(raw, max_bytes=_MAX_MANIFEST_BYTES, authority=False)
+            internal = InternalManifest.model_validate(data)
+            if (
+                key != internal.metadata.id
+                or category != internal.metadata.category
+                or key in result
+            ):
+                raise ValueError(f"invalid internal module identity: {key}")
+            result[key] = internal
+    return MappingProxyType(result)
 
 
 def _manifest_paths(package_dir: Path) -> Iterator[tuple[Path, str, WebCategory | None]]:
@@ -355,6 +202,7 @@ def discover_installed_modules(
 ) -> InstalledCatalog:
     """Load one bounded, validated catalog snapshot when the API app is constructed."""
     root = (_PACKAGE_DIR if package_dir is None else package_dir).resolve(strict=True)
+    internal_ids = discover_internal_modules(root).keys()
     modules: dict[str, InstalledModule] = {}
     views: set[str] = set()
 
@@ -399,16 +247,24 @@ def discover_installed_modules(
                     settings, max_bytes=_MAX_MANIFEST_BYTES, authority=False
                 )
             manifest = ModuleManifest.model_validate(data)
+        except ValidationError as exc:
+            # Report which declaration to repair, never the field value, arbitrary key,
+            # or frontend text. A root validator may fail before Pydantic gives a location.
+            sections = {
+                str(err["loc"][0])
+                for err in exc.errors(include_input=False, include_context=False)
+                if err["loc"] and err["loc"][0] in ModuleManifest.model_fields
+            }
+            detail = ", ".join(sorted(sections)) or "check metadata, settings and category contract"
+            raise ValueError(f"invalid module manifest: {expected_id} ({detail})") from None
         except (OSError, ValueError):
             raise ValueError(f"invalid module manifest: {expected_id}") from None
         module_id = manifest.metadata.id
-        frontend = manifest.frontend
-        if external and (
-            manifest.api_version != 1
-            or module_id in _RESERVED_IDS
-            or (frontend is not None and (frontend.home or frontend.path is not None))
-        ):
-            raise ValueError(f"invalid external module manifest: {expected_id}")
+        installed = InstalledModule(manifest, path.parent, external=external)
+        if external:
+            installed.validate_extension_identity()
+        if module_id in internal_ids:
+            raise ValueError(f"reserved internal module id: {module_id}")
         if module_id in modules:
             raise ValueError(f"duplicate module id: {module_id}")
         view_id = manifest.frontend.view_id if manifest.frontend else None
@@ -420,7 +276,6 @@ def discover_installed_modules(
             raise ValueError(f"module id does not match installed directory: {expected_id}")
         if expected_category is not None and manifest.metadata.category != expected_category:
             raise ValueError(f"module category does not match installed directory: {expected_id}")
-        installed = InstalledModule(manifest, path.parent, external=external)
         if any(installed.asset_file(name) is None for name in installed.declared_assets):
             raise ValueError(f"unsafe or missing asset in module: {module_id}")
         modules[module_id] = installed

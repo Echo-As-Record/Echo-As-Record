@@ -11,6 +11,6 @@ from ear_collect_librechat.sources import CommandSource, FileSource
 from ear_collect_librechat.wire import parse_frame
 assert callable(CommandSource) and callable(FileSource) and callable(parse_frame)
 assert not {'librechat_adapter', 'ear_adapter', 'ear_collect_legacy',
-            'ear_preprocessing_support'} & set(sys.modules)
+            'ear_recording_interface'} & set(sys.modules)
 """
     subprocess.run([sys.executable, "-c", code], check=True)

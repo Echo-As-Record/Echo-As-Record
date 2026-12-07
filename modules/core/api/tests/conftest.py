@@ -104,6 +104,7 @@ class FakeStorage:
                 return {
                     "codec": 1,
                     "registry": registry.to_json(),
+                    "attribution_profile": "split",
                     "core_types": sorted(self.client.registry.core_types),
                 }
             if path == "v1/batches":

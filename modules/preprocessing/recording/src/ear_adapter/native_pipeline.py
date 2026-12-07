@@ -12,27 +12,27 @@ from pathlib import Path
 from threading import Lock
 from typing import BinaryIO, Literal, Protocol
 
-from ear_contracts.native_audio import (
+from ear_contract_primitives.ids import deterministic_id
+from ear_contracts.sequential import NewSequentialRecord, SequentialRecord
+from ear_recording_contracts.native_audio import (
     NATIVE_ADAPTER_VERSION,
     NATIVE_PROFILE,
-    deterministic_id,
     native_input_key,
 )
-from ear_contracts.sequential import NewSequentialRecord, SequentialRecord
-from ear_preprocessing_support.audio_models import AudioChunk, Embedding, SpeechSegment
-from ear_preprocessing_support.publish import (
-    AlreadyIngested,
-    Failed,
-    Outcome,
-    Pending,
-    append_capture_batch,
-)
+from ear_recording_interface.audio_models import AudioChunk, Embedding, SpeechSegment
 from ear_storage_client import InvalidRequest, StorageClient
 from ear_storage_client.remote_errors import ServiceUnavailable
 
 from ear_adapter._audio import AmbientEvent, SpeakerResult, audio_records, identity_key
 from ear_adapter._audio_config import ADAPTER_VERSION, AdapterConfig
 from ear_adapter.native_channels import CaptureInput, ChannelInputError, verified_audio
+from ear_adapter.publication import (
+    AlreadyIngested,
+    Failed,
+    Outcome,
+    Pending,
+    append_capture_batch,
+)
 from ear_adapter.recording_envelope import (
     RECORDING_PREPROCESSOR,
     PreparedObservation,

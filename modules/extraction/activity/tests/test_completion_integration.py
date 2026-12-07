@@ -14,7 +14,7 @@ from ear_contracts import (
     TracedCause,
     is_id,
 )
-from ear_extraction.demo import DemoGateway, fixture, submit
+from ear_extraction.demo import DemoGateway, fixture, observation_dependency, submit
 from ear_extraction.domain import Command, Interval, Rule
 from ear_extraction.model_io import SYSTEM
 from ear_extraction.orchestration import COMPLETION_CONSUMER, CONSUMER, ExtractionService
@@ -52,22 +52,25 @@ def prepare():
 def publish(storage, ids, artifact) -> ReevaluationRequested:
     api = storage.client("api")
     roots = [
-        make_raw("feedback", {"module": "attribution", "test": i}, start="2026-11-05T10:00:00Z")
+        make_raw(
+            "feedback", {"module": "recording_attribution", "test": i}, start="2026-11-05T10:00:00Z"
+        )
         for i in range(3)
     ]
     for feedback in roots:
         api.write([AppendRaw(feedback)], Context.feedback(feedback.id)).check()
-    attribution = storage.client("attribution")
-    attr = semantic(attribution, ids["attribution"], "attribution")
+    attribution = storage.client("recording_attribution")
+    attr = semantic(attribution, ids["person_attribution"], "person_attribution")
     person = semantic(attribution, ids["person"], "person")
     attribution.write(
         [
-            Update("attribution", attr.id, 1, {**attr.payload, "test": "updated"}),
+            Update("person_attribution", attr.id, 1, {**attr.payload, "test": "updated"}),
+            observation_dependency("person", attr.id, ids["voice"]),
             Update("person", person.id, 1, {**person.payload, "name": "合成姓名"}),
         ],
         Context.feedback(roots[0].id),
     ).check()
-    cause = Cause(data_type="attribution", data_id=attr.id, old_version=1, new_version=2)
+    cause = Cause(data_type="person_attribution", data_id=attr.id, old_version=1, new_version=2)
     traces = (
         TracedCause(cause=cause, root_feedback_id=roots[1].id, depth=5),
         TracedCause(
@@ -104,7 +107,7 @@ def test_finish_uses_real_request_id_and_context_on_gateway_and_storage(tmp_path
     assert client.is_processed(CONSUMER, event.event_id)
     assert not client.is_processed(COMPLETION_CONSUMER, event.event_id)
     assert client.get_reevaluation_result(event.event_id) is None
-    assert client.stale_dependencies([ids["attribution"]])
+    assert client.stale_dependencies([ids["person_attribution"]])
 
     class Provider:
         def complete(self, call, *, model, timeout):
@@ -187,7 +190,7 @@ def test_finish_uses_real_request_id_and_context_on_gateway_and_storage(tmp_path
     assert client.is_processed(COMPLETION_CONSUMER, event.event_id)
     assert all(
         d.dependent.data_type == "rule_selection"
-        for d in client.stale_dependencies([ids["attribution"]])
+        for d in client.stale_dependencies([ids["person_attribution"]])
     )
     final = client.get_system_record(admitted.id)
     assert final is not None and final.payload["status"] == "succeeded"
@@ -282,7 +285,7 @@ def test_unknown_rejudge_leaves_admission_only_and_old_artifact():
     assert not client.is_processed(COMPLETION_CONSUMER, event.event_id)
     assert client.get_reevaluation_result(event.event_id) is None
     assert semantic(client, artifact.id, "artifact").version == 1
-    assert client.stale_dependencies([ids["attribution"]])
+    assert client.stale_dependencies([ids["person_attribution"]])
     service.handle_event(event)
     service.drain()
     with pytest.raises(ValueError, match="gateway_outcome_unknown"):

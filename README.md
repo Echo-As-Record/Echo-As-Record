@@ -25,6 +25,8 @@ Ear 是面向个人部署的活动建模系统。它把录音、位置和聊天�
 
 如果 Ear 认错了说话人，你可以直接纠正人物归属，原始录音继续保留。依赖分析找出可能受影响的结果，再由各自的负责模块判断是否需要更新。
 
+**演示数据库边界。** 新演示库分别由录音模块写 `person_attribution`、位置模块写 `place_attribution`。请按[存储初始化说明](modules/core/storage/ai-docs/deployment.md#9-mvp-core-轮廓初始化opt-in仅新空库)使用独立新库。本版本不支持旧统一归属数据库，不迁移、接管或自动删除其中的数据。这里的“旧库”不是[旧 Ear 采集渠道](modules/collection/legacy_ear/README.md)：后者仍可读取明确选取的源材料，交给录音模块转换。
+
 ### 服务部署位置
 
 ![服务部署位置：全流程位于服务端；或由客户端采集并上传源材料；或在客户端采集并预处理后交接时序记录（设计方向，接入方式待定）。双色框代表两端各有一份。](docs/assets/ear-deployment-boundaries.svg)
@@ -61,4 +63,4 @@ uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run 
 uv run python tools/check_docs.py --base origin/dev
 ```
 
-`contracts/` 保存公共 Schema、示例与类型登记；`libs/` 提供 Python 契约和存储 SDK；`tests/` 放跨模块测试，模块自身的测试随模块维护；`fixtures/` 为合成样本预留。`deploy/` 放镜像与 Compose 配置；`tools/` 既有检查工具，也有被镜像使用的 worker 和运维入口。CI 额外运行 Web、导出器和隔离集成测试，模型使用回放或替身。[隔离部署](modules/core/storage/ai-docs/deployment.md) · [验证与验收](ai-docs/verification.md)
+`contracts/` 保存公共 Schema、示例与类型登记。Python 接口包随能力提供方维护、可独立安装：框架提供[模块接入 SDK](modules/core/framework/sdk/README.md)，存储提供[客户端](modules/core/storage/ai-docs/interface.md)，录音、位置和 LibreChat 的业务数据契约分别放在对应预处理模块内。调用方依赖公开接口，不导入服务端内部实现。`tests/` 放跨模块测试，模块自身的测试随模块维护；`fixtures/` 为合成样本预留。`deploy/` 放镜像与 Compose 配置；`tools/` 既有检查工具，也有被镜像使用的 worker 和运维入口。CI 额外运行 Web、导出器和隔离集成测试，模型使用回放或替身。[隔离部署](modules/core/storage/ai-docs/deployment.md) · [验证与验收](ai-docs/verification.md)

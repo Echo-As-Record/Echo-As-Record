@@ -8,9 +8,9 @@ from pathlib import Path
 from typing import BinaryIO
 from urllib.parse import urlsplit
 
-from ear_contracts.location_upload import MAX_BYTES, LocationUpload
-from ear_contracts.native_audio import deterministic_id
+from ear_contract_primitives.ids import deterministic_id
 from ear_contracts.sequential import NewSequentialRecord
+from ear_location_contracts.location_upload import MAX_BYTES, LocationUpload
 from ear_materials import Delivery, Inbox, InvalidPayload, MaterialUnavailable
 from ear_storage_client import AppendRaw, Context, InvalidRequest, Query, StorageClient
 from ear_storage_client.remote import RemoteStorageClient

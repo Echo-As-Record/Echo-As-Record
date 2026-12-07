@@ -2,7 +2,7 @@
 
 import pytest
 from ear_contracts import Cause, DataChanged, ReevaluationRequested, SemanticRecord, new_id
-from ear_extraction.demo import DemoGateway, fixture_registry
+from ear_extraction.demo import DemoGateway
 from ear_extraction.domain import Command, Interval, Rule
 from ear_extraction.orchestration import (
     COMPLETION_CONSUMER,
@@ -12,10 +12,18 @@ from ear_extraction.orchestration import (
 )
 from ear_extraction.persistence import records
 from ear_extraction.segmentation import RAW_TYPES
-from ear_storage import PostgresStorage, bootstrap, migrate
+from ear_storage import PostgresStorage, migrate
 from ear_storage.auth import AuthOperator
+from ear_storage.core_deployment import bootstrap_core
 from ear_storage.service import StorageService
-from ear_storage_client import AppendRaw, Context, Create, PublishReevaluation, Update
+from ear_storage_client import (
+    AppendRaw,
+    Context,
+    Create,
+    PublishReevaluation,
+    RegisterDependencies,
+    Update,
+)
 from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.testing import make_raw, make_sequential, ts
 
@@ -25,9 +33,9 @@ pytestmark = pytest.mark.postgres
 
 
 def test_v12_selection_and_artifact_finish_over_real_pg_http(pg_dsn):
-    # Fixture-only trusted registration; DEFAULT_REGISTRY and production untouched.
+    # Real core ownership and dependency rules, in the fixture's isolated database.
     migrate(pg_dsn)
-    bootstrap(pg_dsn, fixture_registry())
+    bootstrap_core(pg_dsn)
     store = PostgresStorage(pg_dsn)
     voice, transcript, person, attribution = [new_id() for _ in range(4)]
     store.client("adapter").write(
@@ -53,14 +61,21 @@ def test_v12_selection_and_artifact_finish_over_real_pg_http(pg_dsn):
         ],
         Context.system(),
     ).check()
-    store.client("attribution").write(
+    store.client("recording_attribution").write(
         [
             Create("person", person, {"name": "合成人物", "references": [voice]}),
             Create(
-                "attribution",
+                "person_attribution",
                 attribution,
-                {"subject_id": voice, "target_type": "person", "target_id": person},
+                {
+                    "user_protected": False,
+                    "subject_type": "voiceprint",
+                    "subject_id": voice,
+                    "target_type": "person",
+                    "target_id": person,
+                },
             ),
+            RegisterDependencies("person_attribution", attribution, []),
         ],
         Context.system(),
     ).check()
@@ -72,7 +87,8 @@ def test_v12_selection_and_artifact_finish_over_real_pg_http(pg_dsn):
             "voiceprint",
             "person",
             "place",
-            "attribution",
+            "person_attribution",
+            "place_attribution",
             "feedback",
             "activity",
             "rule",
@@ -120,7 +136,7 @@ def test_v12_selection_and_artifact_finish_over_real_pg_http(pg_dsn):
                             target.data_type,
                             target.id,
                             Cause(
-                                data_type="attribution",
+                                data_type="person_attribution",
                                 data_id=attribution,
                                 old_version=None,
                                 new_version=1,
@@ -168,7 +184,7 @@ def test_v12_selection_and_artifact_finish_over_real_pg_http(pg_dsn):
         assert all(d.depends_on.data_type != "rule_selection" for d in deps)
         old_person = client.get(person)
         assert isinstance(old_person, SemanticRecord)
-        store.client("attribution").write(
+        store.client("recording_attribution").write(
             [Update("person", person, 1, {**old_person.payload, "name": "合成改名"})],
             Context.system(),
         ).check()

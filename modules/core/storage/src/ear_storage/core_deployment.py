@@ -44,6 +44,7 @@ from ear_contracts import DEFAULT_REGISTRY, Registry, is_id, new_id
 from ear_storage_client.engine import canonical_json
 from psycopg import sql
 
+from ear_storage.attribution_profile import LANES
 from ear_storage.auth import AuthOperator, Principal, authenticate, token_digest
 from ear_storage.consumers import approved_filters
 from ear_storage.repository import registry_from_db
@@ -57,7 +58,7 @@ from ear_storage.schema import (
     writer,
 )
 
-PROFILE = "mvp-core-v1"
+PROFILE = "mvp-core-split-v1"
 _INIT_LOCK = 0x454152434F5245
 _MAX_JSON = 65536
 _ERROR = "core initialization refused; preserve all recovery materials; operator recovery required"
@@ -82,8 +83,9 @@ class CoreDeploymentError(ValueError):
 def core_mvp_registry() -> Registry:
     """Fresh trusted profile; leaves the public DEFAULT_REGISTRY untouched."""
     types = dict(DEFAULT_REGISTRY.data_types)
-    for name in ("attribution", "artifact"):
-        types[name] = replace(types[name], requires_dependencies=True, supports_reevaluation=True)
+    types["artifact"] = replace(
+        types["artifact"], requires_dependencies=True, supports_reevaluation=True
+    )
     registry = Registry(types, dict(DEFAULT_REGISTRY.event_publishers), DEFAULT_REGISTRY.core_types)
     registry = registry.extend_core(*PROFILE_TYPES)
     if strict_profile(registry) is None:
@@ -117,26 +119,8 @@ def core_identity_policies() -> dict[str, IdentityPolicy]:
         if s.emits_events and n != "plugin_management_feedback"
     )
     completions = frozenset(n for n, s in registry.data_types.items() if s.reevaluation_result)
-    return {
+    policies = {
         "adapter": IdentityPolicy("adapter", RAW_TYPES),
-        "attribution": IdentityPolicy(
-            "attribution",
-            frozenset(
-                {
-                    "voiceprint",
-                    "gps_point",
-                    "person",
-                    "place",
-                    "attribution",
-                    "feedback",
-                    "attribution_state",
-                    "attribution_feedback_result",
-                    "attribution_completion",
-                }
-            ),
-            frozenset({"voiceprint", "gps_point", "feedback", "attribution"}),
-            ("attribution",),
-        ),
         "extraction": IdentityPolicy(
             "extraction",
             RAW_TYPES
@@ -144,7 +128,8 @@ def core_identity_policies() -> dict[str, IdentityPolicy]:
                 {
                     "person",
                     "place",
-                    "attribution",
+                    "person_attribution",
+                    "place_attribution",
                     "feedback",
                     "activity",
                     "rule",
@@ -160,19 +145,30 @@ def core_identity_policies() -> dict[str, IdentityPolicy]:
         ),
         "dependency": IdentityPolicy(
             "dependency",
-            business
-            | completions
-            | frozenset({"propagation_record", "attribution_feedback_result"}),
+            business | completions | frozenset({"propagation_record"}),
             business,
             ("dependency.changes",),
         ),
-        "api_user": IdentityPolicy(
-            "api", business | frozenset({"extraction_run", "attribution_feedback_result"})
-        ),
+        "api_user": IdentityPolicy("api", business | frozenset({"extraction_run"})),
         # Audit replay reads the saved call and all its target/cause types. It
         # does not require scheduler internals, completion bodies or management.
         "llm_gateway": IdentityPolicy("llm_gateway", business | frozenset({"llm_call"})),
     }
+
+    receipts = set()
+    for owner, subject, kind, relation in LANES:
+        subscribed = frozenset({subject, "feedback", relation})
+        receipt = owner + "_feedback_result"
+        receipts.add(receipt)
+        policies[owner] = IdentityPolicy(
+            owner,
+            subscribed | {kind, owner + "_state", receipt, owner + "_completion"},
+            subscribed,
+            (owner,),
+        )
+    for role in ("dependency", "api_user"):
+        policies[role] = replace(policies[role], reads=policies[role].reads | receipts)
+    return policies
 
 
 def _profile(conn: psycopg.Connection) -> str:
@@ -320,7 +316,11 @@ class _Bundle:
                 or self.output.suffix != ".json"
                 or len(self.output.parts) < 4
                 or self.output.name
-                in {"intent.json", *(k + ".json" for k in core_identity_policies())}
+                in {
+                    "intent.json",
+                    *(k + ".json" for k in core_identity_policies()),
+                    *(w + ".json" for w, *_ in LANES),
+                }
             ):
                 raise CoreDeploymentError(_ERROR)
             self.fds.append(os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
@@ -498,7 +498,7 @@ def _verify_consumers(
         prefix = filters[0].rsplit(".", 3)[0]
         if re.fullmatch(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){0,7}", prefix) is None:
             raise CoreDeploymentError(_ERROR)
-        expected = approved_filters(principal, core_mvp_registry(), kinds, prefix)
+        expected = approved_filters(principal, registry_from_db(conn), kinds, prefix)
         if sorted(filters) != sorted(expected):
             raise CoreDeploymentError(_ERROR)
 
@@ -555,7 +555,8 @@ def _verify(
         raise CoreDeploymentError(_ERROR)
     dependency = authenticate(conn, token_digest(credentials["dependency"]["token"]))
     state = scheduler_state(conn, dependency)
-    if not all(state["owners"][m]["can_receive"] for m in ("attribution", "extraction")):
+    owners = ("recording_attribution", "location_attribution", "extraction")
+    if not all(state["owners"][m]["can_receive"] for m in owners):
         raise CoreDeploymentError(_ERROR)
 
 

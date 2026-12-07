@@ -30,13 +30,13 @@ from ear_materials import (
     Receipt,
     Route,
 )
-from ear_preprocessing_support.publish import Ingested, append_capture_batch
 from ear_storage_client import InvalidRequest, StorageClient
 from ear_storage_client.engine import canonical_json
 from ear_storage_client.wire import load_json
 
 from ear_adapter._audio_config import AdapterConfig
 from ear_adapter.convert import Blocked, Waiting, audio_ref_id, capture_records, readiness
+from ear_adapter.publication import Ingested, append_capture_batch
 from ear_adapter.runtime import new_context_records, require_read_access
 
 KIND = "legacy_ear_evidence"

@@ -8,7 +8,7 @@ based-on: deploy/compose.yaml、deploy/compose.mvp-workers.yaml、deploy/.env.ex
 
 本指南覆盖存储切片：`postgres`、`nats`、`storage`、`relay`、`manage-worker`。在独立隔离环境中执行以下命令；生产升级、管理员凭据交付及生产验收由部署方另行安排。
 
-- 基础 Compose 使用通用登记与身份初始化（第 2 节）；严格调度的 `mvp-core-v1` 是新空库专用的另一条初始化路径（第 9 节）。可选 worker 覆盖文件只启动已配置的进程，不执行初始化。
+- 基础 Compose 使用通用登记与身份初始化（第 2 节）；严格调度的 `mvp-core-split-v1` 是新空库专用的另一条初始化路径（第 9 节）。可选 worker 覆盖文件只启动已配置的进程，不执行初始化。
 
 ## 0. 隔离验证覆盖
 
@@ -172,31 +172,33 @@ dc down                                          # 停止并移除容器，保�
 
 `bootstrap-core` 和 `init-core-identities` 实现在 [`core_deployment.py`](../src/ear_storage/core_deployment.py)，由操作者在已迁移的新空库上显式运行。基础 `deploy/compose.yaml` 的初始化 profile 走第 2 节的通用登记；服务启动、迁移和既有库恢复各自处理。
 
-**9.1 core 轮廓与 strict 调度模式**
+**9.1 归属演示使用新的分域数据库**
 
-- 轮廓名 `mvp-core-v1`，由 `core_mvp_registry()` 从 `DEFAULT_REGISTRY` 副本生成：对 `attribution`、`artifact` 启用重判与强制依赖，再加入可信 core 类型 `attribution_state`、`attribution_feedback_result`、`rule_selection`（`PROFILE_TYPES`，定义在 [`scheduler_access.py`](../src/ear_storage/scheduler_access.py)）。通用登记继续以 `DEFAULT_REGISTRY` 和 `contracts/registry/data-types.json` 为准，迁移使用 `schema.py`。
-- **strict 模式须显式初始化**：其选择只由数据库中完整的可信 core 轮廓决定，对该库里**所有** `dependency` 身份生效。旧库和部分轮廓按授权过滤读取、使用旧 Publish 语义，并拒绝 `GET /v1/scheduler/state`。覆盖要求与失败关闭行为见[存储接口说明](interface.md)和本模块 `src/ear_storage/scheduler_access.py`。
+`mvp-core-split-v1` 是 `bootstrap-core` 的唯一轮廓，无须另加切换参数。录音写者 `recording_attribution` 维护 `person` 和 `person_attribution`，位置写者 `location_attribution` 维护 `place` 和 `place_attribution`。两者使用独立的凭据、消费者、状态目录和 journal。签发身份不等于 worker 已启动。
+
+本版本不支持旧统一归属数据库：请为演示选择独立新库，保留旧库及其卷原样。不提供旧库接管、迁移或自动清理。初始化工具在轮廓不符时拒绝，不会改写所有者。严格调度覆盖与权限校验见[存储接口说明](interface.md)。
 
 **9.2 `bootstrap-core`**
 
 - 前置：显式给出 `EAR_STORAGE_DSN`（不读 `.env`）；库已用既有 `migrate` 显式迁移，并且**是空的**：没有任何登记、模块、发布者、主体、身份、处理记录、consumer、outbox、幂等回执，`commit_seq` 为 0。
-- 行为：在一个写事务里按 `mvp-core-v1` 建模块与登记，输出 `{"status":"created"}`；库里已是完全相同的轮廓时只验证，输出 `{"status":"unchanged"}`。
+- 行为：在一个写事务里按 `mvp-core-split-v1` 建模块与登记，输出 `{"status":"created"}`；库里已是完全相同的轮廓时只验证，输出 `{"status":"unchanged"}`。
 - **拒绝**：非空旧库、默认登记表、部分轮廓、schema 不符或规格/模块映射与轮廓不一致，一律统一报 `core initialization refused; preserve all recovery materials; operator recovery required`。不迁移、不补齐、不接管。
-- 与通用 `bootstrap` 互斥（见 `schema.py`、`core_deployment.py`）：对 core 轮廓执行通用 `bootstrap` 会因 `attribution`、`artifact` 规格不同而报 `registry bootstrap conflict`；`bootstrap-core` 拒绝已执行通用 `bootstrap` 的库。core 轮廓应使用本节的初始化链条，通用 `init` profile 留给第 2.4 节的基础部署。
+- 与通用 `bootstrap` 互斥（见 `schema.py`、`core_deployment.py`）：对 core 轮廓执行通用 `bootstrap` 会因登记规格不同而报 `registry bootstrap conflict`；`bootstrap-core` 拒绝已执行通用 `bootstrap` 的库。core 轮廓应使用本节的初始化链条，通用 `init` profile 留给第 2.4 节的基础部署。
 
 **9.3 `init-core-identities`**
 
 - 顺序：新空库 `migrate` → `bootstrap-core` →（需要管理页时）既有 `init-identities` → `init-core-identities --output /绝对路径/新私有目录/identities.json`。既有 `init-identities` 须在本命令**之前**：它在 `api` 用户已存在后拒绝签发管理员，本工具不绕开，也不签发、替换或授权任何管理身份。
 - 输出路径：绝对路径、`.json` 结尾；叶目录是工具新建的私有 0700 目录，祖先链逐级不跟随符号链接，属主须是 root 或当前用户且不可被组/其他人写（root 的 sticky 目录除外）；文件名不能是 `intent.json` 或身份角色名。
-- 结果：六个非管理员身份和四个 consumer 名字预留。角色与读/订阅范围固定取自 `core_identity_policies()`：
+- 结果：七个非管理员身份和五个 consumer 名字预留。角色与读/订阅范围固定取自 `core_identity_policies()`：
 
 | 角色 | 模块 | 读 | 订阅 | 预留 consumer |
 |---|---|---|---|---|
 | adapter | adapter | `RAW_TYPES` 的八类原始数据（含 `gps_geocode`） | 无 | 无 |
-| attribution | attribution | 声纹、GPS、人物、地点、归属、反馈，及归属自有的状态、结果与完成类型 | 声纹、GPS、反馈、归属 | `attribution` |
+| recording_attribution | recording_attribution | 声纹、人物、人物归属、反馈及本域状态、回执和完成类型 | 声纹、反馈、人物归属 | `recording_attribution` |
+| location_attribution | location_attribution | GPS 点、地点、地点归属、反馈及本域状态、回执和完成类型 | GPS 点、反馈、地点归属 | `location_attribution` |
 | extraction | extraction | `RAW_TYPES` 的八类原始数据（含 `gps_geocode`）、人物、地点、归属、反馈、活动、规则、`rule_selection`、产物、建议、`extraction_run`、`extraction_completion` | 反馈、产物、`rule_selection` | `extraction.jobs`、`extraction.completion` |
-| dependency | dependency | 全部会发事件的业务类型、全部重判结果类型、`propagation_record`、`attribution_feedback_result` | 全部会发事件的业务类型 | `dependency.changes` |
-| api_user | api（存储身份，非管理员） | 业务类型、`extraction_run`、`attribution_feedback_result` | 无 | 无 |
+| dependency | dependency | 全部会发事件的业务类型、全部重判结果类型、`propagation_record`、两个分域归属反馈回执 | 全部会发事件的业务类型 | `dependency.changes` |
+| api_user | api（存储身份，非管理员） | 业务类型、`extraction_run`、两个分域归属反馈回执 | 无 | 无 |
 | llm_gateway | llm_gateway | 业务类型与 `llm_call` | 无 | 无 |
 
 - `extraction` 的存储凭据同时是 模型网关 的调用方凭据（不另造网关权限）；`llm_gateway` 是独立的 `llm_call` 写入身份；`api_user` 不生成API的公开 API 令牌绑定。
@@ -205,7 +207,7 @@ dc down                                          # 停止并移除容器，保�
 
 **9.4 测试与边界**
 
-[`test_core_deployment.py`](../tests/test_core_deployment.py) 使用临时 PostgreSQL，覆盖初始化与重复核验、旧库拒绝、严格调度权限、consumer 预留、文件安全和失败恢复材料。Compose、断电、OS 强杀、NFS 与分布式锁另行核验。API 公开绑定、模型网关 provider 与 worker 均需单独配置；worker 入口见[宿主](../../../../tools/mvp_worker.py)和[覆盖文件](../../../../deploy/compose.mvp-workers.yaml)。
+[`test_core_deployment.py`](../tests/test_core_deployment.py) 使用临时 PostgreSQL，覆盖初始化与重复核验、旧库拒绝、严格调度权限、consumer 预留、文件安全和失败恢复材料。Compose、断电、OS 强杀、NFS 与分布式锁另行核验。API 公开绑定、模型网关 provider 与 worker 均需单独配置；worker 入口见[宿主](../../../../tools/mvp_worker.py)、[分域归属覆盖文件](../../../../deploy/compose.split-attribution.yaml)和[提取/依赖覆盖文件](../../../../deploy/compose.mvp-workers.yaml)。
 
 相关：[SDK 与接口](interface.md)、[模块入口](../README.md)、[Compose](../../../../deploy/compose.yaml)、[环境模板](../../../../deploy/.env.example)、[健康探针](../src/ear_storage/health.py)、[身份初始化](../src/ear_storage/deployment.py)、[core 轮廓初始化](../src/ear_storage/core_deployment.py)、[调度读授权](../src/ear_storage/scheduler_access.py)、[CLI](../src/ear_storage/cli.py)。
 

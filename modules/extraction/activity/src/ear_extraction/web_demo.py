@@ -26,7 +26,7 @@ from ear_storage_client import (
 )
 from ear_storage_client.testing import make_raw, ts
 
-from ear_extraction.demo import DemoGateway, fixture, submit
+from ear_extraction.demo import DemoGateway, fixture, observation_dependency, submit
 from ear_extraction.domain import Blocked, Call, Command, Interval, Rule
 from ear_extraction.orchestration import ExtractionService
 from ear_extraction.persistence import records, semantic
@@ -53,7 +53,7 @@ class DemoSession:
     def reset(self) -> None:
         self.storage, self.ids = fixture()
         self.ids["second_person"] = new_id()
-        self.storage.client("attribution").write(
+        self.storage.client("recording_attribution").write(
             [Create("person", self.ids["second_person"], {"name": "合成人物乙", "references": []})],
             Context.system(),
         ).check()
@@ -106,7 +106,7 @@ class DemoSession:
             }
             for r in self.service.runs()
         ]
-        attr = semantic(client, self.ids["attribution"], "attribution")
+        attr = semantic(client, self.ids["person_attribution"], "person_attribution")
         state.update(
             revision=self.revision,
             corrected=attr.payload["target_id"] == self.ids["second_person"],
@@ -178,13 +178,13 @@ class DemoSession:
     def correct(self) -> None:
         if not records(self.service.storage, "artifact"):
             raise ValueError("请先生成活动和待办。")
-        client = self.storage.client("attribution")
-        attr = semantic(client, self.ids["attribution"], "attribution")
+        client = self.storage.client("recording_attribution")
+        attr = semantic(client, self.ids["person_attribution"], "person_attribution")
         if attr.payload["target_id"] == self.ids["second_person"]:
             raise ValueError("本场景已经纠正为乙。")
         raw = make_raw(
             "feedback",
-            {"module": "attribution", "mock": "correct_to_second_person"},
+            {"module": "recording_attribution", "mock": "correct_to_second_person"},
             start=INTERVAL.end,
             channel="api",
         )
@@ -208,7 +208,13 @@ class DemoSession:
                     {**new.payload, "references": [self.ids["voice"]]},
                     skip_history=True,
                 ),
-                Update("attribution", attr.id, attr.version, {**attr.payload, "target_id": new.id}),
+                Update(
+                    "person_attribution",
+                    attr.id,
+                    attr.version,
+                    {**attr.payload, "target_id": new.id, "user_protected": True},
+                ),
+                observation_dependency("person", attr.id, self.ids["voice"]),
             ],
             context,
         ).check()
@@ -225,7 +231,7 @@ class DemoSession:
                     "artifact",
                     target,
                     Cause(
-                        data_type="attribution",
+                        data_type="person_attribution",
                         data_id=attr.id,
                         old_version=attr.version,
                         new_version=attr.version + 1,

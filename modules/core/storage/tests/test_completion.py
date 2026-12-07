@@ -330,7 +330,7 @@ def test_http_replay_reauthorization_cause_target_and_marker_owner(setup):
         return  # shared semantics above; this case exercises authenticated HTTP
     event = publish(store, target, source)
     person = new_id()
-    store.client("attribution").write([Create("person", person, {})], SYS).check()
+    store.client("recording_attribution").write([Create("person", person, {})], SYS).check()
     operator.set_grants(
         issued.principal_id,
         read_types=["artifact", "rule", "person", "extraction_completion"],
@@ -374,12 +374,13 @@ def test_wrong_owner_and_consumer_cannot_finish(setup):
     store, client, target, source, *_ = setup
     event = publish(store, target, source)
     with pytest.raises(PermissionDenied):
-        store.client("attribution").write(
-            [finish(event, target), MarkProcessed("attribution.completion", event)], CTX
+        store.client("recording_attribution").write(
+            [finish(event, target), MarkProcessed("recording_attribution.completion", event)], CTX
         )
     with pytest.raises(PermissionDenied):
         client.write(
-            [deps(target), finish(event, target), MarkProcessed("attribution.x", event)], CTX
+            [deps(target), finish(event, target), MarkProcessed("recording_attribution.x", event)],
+            CTX,
         )
     assert store.client("extraction").get_system_record(event) is None
 
@@ -419,7 +420,7 @@ def test_wire_strict_model_dates_and_cause_forward_read():
     fields = op.result.model_dump()
     fields["extra_causes"] = [cause.model_dump()]
     assert ReevaluationResult.model_validate(fields).model_dump()["extra_causes"][0]["future_trace"]
-    for module in ("attribution", "extraction"):
+    for module in ("recording_attribution", "extraction"):
         spec = DEFAULT_REGISTRY.get(module + "_completion")
         assert spec.kind == "system_record" and spec.writer == module and not spec.emits_events
     from ear_storage.management_input import ManagementInput
@@ -733,8 +734,8 @@ def test_request_context_and_duplicate_event_keep_original_metadata(setup):
 def test_owner_authorized_before_existing_marker_conflict(setup):
     store, _, target, source, *_ = setup
     event = publish(store, target, source)
-    alien = store.client("attribution")
-    marker = MarkProcessed("attribution.old", event)
+    alien = store.client("recording_attribution")
+    marker = MarkProcessed("recording_attribution.old", event)
     alien.write([marker], CTX).check()
     with pytest.raises(PermissionDenied):
         alien.write([marker, finish(event, target)], CTX)

@@ -32,7 +32,7 @@ import sys
 from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from itertools import islice
 from pathlib import Path
 from threading import Event
@@ -70,7 +70,7 @@ from provision_accounts import (
     reconcile_once,
     write_document,
 )
-from provision_local import LocalLaneBackend
+from provision_local import _OWNERS, LocalLaneBackend, _attribution_files
 from standby_slot import StandbySlot
 
 _READY = ("active", "ready")
@@ -231,7 +231,11 @@ def _receipt_stats(lane: Lane) -> tuple[tuple[int, ...], ...]:
         "services.json",
         "intake.json",
         "managed-notes-rule.json",
-        *(f"identities/{role}{tail}.json" for role in _ROLES for tail in ("", ".intent")),
+        *(
+            f"identities/{role}{tail}.json"
+            for role in _lane_roles(lane)
+            for tail in ("", ".intent")
+        ),
     ):
         info = (root / name).lstat()
         result.append((info.st_dev, info.st_ino, info.st_mode, info.st_mtime_ns, info.st_ctime_ns))
@@ -244,10 +248,14 @@ def _receipt_stats(lane: Lane) -> tuple[tuple[int, ...], ...]:
 _ROLES = ("api_user", "recording", "extraction", "llm_gateway")
 
 
+def _lane_roles(lane):
+    return (*_ROLES, *_OWNERS) if lane.plan.fresh_attribution is not None else _ROLES
+
+
 def _work(inventory: HostInventory, lane: Lane) -> _Work:
     root, plan = lane.root, lane.plan
     receipts = _receipt_stats(lane)
-    tokens = tuple(_token(lane, role) for role in _ROLES)
+    tokens = tuple(_token(lane, role) for role in _lane_roles(lane))
     if _document(inventory.managed_runtime_directory / (plan.subject + ".json")) != _dto(
         lane, inventory, VerifiedLane(tokens[0])
     ):
@@ -497,7 +505,9 @@ class Runtime:
         self._verified: dict[str, tuple[_Work, float]] = {}
         self._retry: dict[str, tuple[str, float]] = {}
         self._pending: dict[str, tuple[str, float]] = {}
-        self._standby = StandbySlot() if config.standby_slot else None
+        self._standby = (
+            StandbySlot(fresh_attribution=config.fresh_attribution) if config.standby_slot else None
+        )
         self._rotate_modules = False
         self._resident = False
         self._module_cursor: tuple[str, str] | None = None
@@ -779,7 +789,10 @@ class Runtime:
         for subject, result in extraction.items():
             if result == "unavailable":
                 self._verified.pop(subject, None)
-        return self._report(provisioning, kinds, recording, extraction, stop)
+        report = self._report(provisioning, kinds, recording, extraction, stop)
+        return self._attribution_pass(
+            report, {s: w.lane for s, w in ready.items()}, directory, stop
+        )
 
     def _lifecycle(self, accounts, provision, provisioning):
         active = {a.subject for a in accounts if (a.state, a.initialization) == _READY}
@@ -792,6 +805,70 @@ class Runtime:
             for s, val in provisioning.items()
             if s in provision or s in pending or s == "__standby__"
         }
+
+    def _attribution_pass(
+        self, report, lanes, directory, stop, *, check_view=lambda: None, due=lambda: False
+    ):
+        # Trusted serial supervisor only. Never use a retained subject's binding,
+        # a native-adapter credential, or a lane lacking the fresh split receipt.
+        options = self.config.fresh_attribution
+        if options is None:
+            return report
+        modules = dict(report.modules)
+        degraded = False
+        for physical, lane in lanes.items():
+            if stop.is_set() or due():
+                break
+            if lane.plan.fresh_attribution is None:
+                continue
+            try:
+                check_view()
+                logical = physical
+                if physical.startswith("earslot_"):
+                    logical = directory.slot_bindings().get(physical)
+                    if logical is None:
+                        continue  # prepared but not assigned to a real account
+
+                def eligible(logical=logical, physical=physical, lane=lane):
+                    check_view()
+                    return (
+                        not stop.is_set()
+                        and directory.runtime_status(logical) == _READY
+                        and directory.runtime_status(physical) == _READY
+                        and (
+                            physical == logical
+                            or directory.slot_bindings().get(physical) == logical
+                        )
+                        and Plan.model_validate(_document(lane.root / "plan.json")) == lane.plan
+                    )
+
+                if not eligible():
+                    continue
+                if options != lane.plan.fresh_attribution:
+                    raise UnknownOutcome("attribution profile differs; explicit handoff required")
+                for owner in _OWNERS:
+                    if stop.is_set() or due() or not eligible():
+                        break
+                    # Re-check the per-principal receipt against the pinned state identity.
+                    try:
+                        credential = _document(lane.root / "identities" / (owner + ".json"))
+                        cfg = _attribution_files(lane, owner, {owner: credential}, prepare=False)
+                        ran = mvp_worker.run_attribution_tick(cfg, stop, admit=eligible)
+                        status = "tick" if ran else "not_admitted"
+                    except Exception:
+                        # A per-domain transport or journal failure is not authority
+                        # to write as another worker, nor to discard pending events.
+                        status = "unavailable"
+                        degraded = True
+                    modules.setdefault(logical, {})[owner] = {"tick": status}
+            except Exception:
+                degraded = True
+                modules.setdefault(physical, {})["attribution_dispatch"] = {"tick": "unavailable"}
+        return replace(
+            report,
+            modules=modules,
+            status="degraded" if degraded and report.status == "done" else report.status,
+        )
 
     @staticmethod
     def _report(provisioning, kinds, recording, extraction, stop: Event) -> Report:
@@ -1040,7 +1117,7 @@ class Runtime:
             )
             modules.setdefault(subject, {})[binding.module_id] = {"tick": state}
         result = self._report(provisioning, kinds, recording, extraction, stop)
-        return Report(
+        report = Report(
             "initialization_pending" if due() and result.status == "done" else result.status,
             result.provisioning,
             result.prerequisites,
@@ -1048,6 +1125,14 @@ class Runtime:
             result.recording_lane,
             result.extraction,
             modules,
+        )
+        return self._attribution_pass(
+            report,
+            {s: lane for s, lane in lanes.items() if s in work},
+            directory,
+            stop,
+            check_view=check_view,
+            due=due,
         )
 
     def _mapped_recording(

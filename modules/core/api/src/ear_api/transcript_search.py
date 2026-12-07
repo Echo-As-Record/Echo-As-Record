@@ -4,6 +4,7 @@ from typing import Any
 
 from ear_contracts import SemanticRecord, is_id
 from ear_contracts.sequential import SequentialRecord
+from ear_extraction.attribution_reads import relation_for
 from ear_storage_client import Query, TimeRange
 from ear_storage_client.protocol import Reader
 
@@ -39,7 +40,8 @@ def candidate(
             "end_seconds": (segment.event_end - audio.event_start).total_seconds(),
         }
     if is_id(voice):
-        matches = reader.query(Query("attribution", where={"subject_id": voice}, limit=2))
+        relation = relation_for(reader.registry, "person")
+        matches = reader.query(Query(relation, where={"subject_id": voice}, limit=2))
         if len(matches.items) == 1 and matches.next_cursor is None:
             attr = matches.items[0]
             if isinstance(attr, SemanticRecord) and attr.payload.get("target_type") == "person":

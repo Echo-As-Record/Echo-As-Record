@@ -71,7 +71,7 @@ def test_consumerless_handoff_preserves_w_plus_without_new_type_history(setup, r
     if choice == "catch_up":
         assert claim(client, result["history_job_id"])["status"] == "completed"
     backend.client("extraction").write([Create("activity", future, {})], SYS).check()
-    backend.client("attribution").write([Create("person", unrelated, {})], SYS).check()
+    backend.client("recording_attribution").write([Create("person", unrelated, {})], SYS).check()
     execute(
         setup,
         command(
@@ -227,7 +227,7 @@ def test_dependency_scope_permission_and_bounded_planning(setup, monkeypatch, ca
     if case == "denied_input":
         execute(setup, command("set_permissions", read_types=("sample_item", "activity", "person")))
         person = new_id()
-        backend.client("attribution").write([Create("person", person, {})], SYS).check()
+        backend.client("recording_attribution").write([Create("person", person, {})], SYS).check()
         refs.append(VersionRef(data_type="person", id=person, version=1))
     owner.write([Create(dtype, target, {}), RegisterDependencies(dtype, target, refs)], SYS).check()
     _, state = execute(setup, command("set_permissions", read_types=("sample_item",)))

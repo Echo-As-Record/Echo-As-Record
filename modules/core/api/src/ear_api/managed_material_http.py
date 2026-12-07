@@ -16,8 +16,16 @@ from typing import Annotated, Literal, Self
 
 from ear_contracts import SemanticRecord
 from ear_contracts.source_material import Material
-from ear_materials import Inbox, MaterialConflict, MaterialRejected, MaterialUnavailable, Policy
+from ear_materials import (
+    Delivery,
+    Inbox,
+    MaterialConflict,
+    MaterialRejected,
+    MaterialUnavailable,
+    Policy,
+)
 from ear_materials.policy import Route
+from ear_module_sdk.module_contract import Application, Collection, MaterialFormat, Preprocessing
 from ear_storage_client import Query
 from fastapi import FastAPI, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -165,7 +173,13 @@ def _metadata(request: Request) -> Material:
 
 
 def worker_operation(
-    root: Path, subject: str, module_id: str, action: str, body: dict
+    root: Path,
+    subject: str,
+    module_id: str,
+    action: str,
+    body: dict,
+    *,
+    contract: Preprocessing | None = None,
 ) -> tuple[int, dict]:
     """Trusted caller already checked exact worker capability and current effective admission."""
     inbox = _inbox(root, subject)
@@ -173,11 +187,21 @@ def worker_operation(
         if action == "claim" and set(body) == {"operation", "expires"}:
             # The caller verified the scheduler signature for this worker; consume
             # that exact one-use operation in the same store as the claim.
+            def admissible(delivery: Delivery) -> None:
+                material = delivery.material
+                if (
+                    contract is not None
+                    and MaterialFormat(kind=material.kind, version=material.version)
+                    not in contract.accepts_materials
+                ):
+                    raise GatewayError(409, "module_material_contract_mismatch")
+
             job = inbox.claim_remote(
                 module_id,
                 max_bytes=MAX_PAYLOAD,
                 operation=body["operation"],
                 expires=body["expires"],
+                check_delivery=admissible,
             )
             if job is None:
                 return 200, {"job": None}
@@ -256,6 +280,14 @@ def register_managed_materials(
             with request.scope["ear_api.managed_admission"](), controls.admission() as policy:
                 allowed(route.source, "collection", policy)
                 allowed(route.target, "preprocessing", policy)
+                # Declarations narrow operator-approved routes; never build a route from them.
+                source = catalog[route.source].manifest.contract
+                target = catalog[route.target].manifest.contract
+                fmt = MaterialFormat(kind=material.kind, version=material.version)
+                if (isinstance(source, Collection) and fmt not in source.produces_materials) or (
+                    isinstance(target, Preprocessing) and fmt not in target.accepts_materials
+                ):
+                    raise GatewayError(409, "module_material_contract_mismatch")
                 receipt = _inbox(root, subject).accept(
                     route.source, material, BytesIO(payload), Policy([route])
                 )
@@ -285,6 +317,12 @@ def register_managed_materials(
         allowed(view.producer, "preprocessing", snapshot)
         if view.producer not in catalog[module_id].manifest.requires:
             raise GatewayError(409, "module_dependency_unavailable")
+        producer = catalog[view.producer].manifest.contract
+        consumer = catalog[module_id].manifest.contract
+        if (isinstance(producer, Preprocessing) and not producer.publishes(view.type)) or (
+            isinstance(consumer, Application) and view.type not in consumer.reads_records
+        ):
+            raise GatewayError(409, "module_result_contract_mismatch")
         reader = _reader_token(root, subject, module_id)
         with remote.module_reader(binding, module=module_id, token=reader) as client:
             page = client.query(Query(view.type, limit=25, cursor=cursors[0] if cursors else None))

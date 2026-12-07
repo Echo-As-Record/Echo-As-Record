@@ -509,7 +509,7 @@ def test_inherited_origins_and_parent_context_survive_changed_chain():
         depth=1,
     )
     result = (
-        w.storage.client("attribution")
+        w.storage.client("recording_attribution")
         .write(
             [Update("person", w.ids["x"], 1, {"name": "changed", "references": []})],
             Context(rx, additional_causes=(extra,)),
@@ -689,3 +689,56 @@ def test_tick_recovers_unsummarized_empty_expansion():
     w.service.tick()
     assert w.triggers()[0].status == "closed"
     assert not w.steps() and not w.requests()
+
+
+@pytest.mark.parametrize(
+    ("relation", "owner"),
+    [
+        ("person_attribution", "recording_attribution"),
+        ("place_attribution", "location_attribution"),
+    ],
+)
+def test_domain_relation_rejudgment_uses_registered_owner_and_finish(relation, owner):
+    w = World()
+    from ear_contracts import VersionRef
+    from ear_storage_client import Create, RegisterDependencies
+
+    entity = "person" if relation == "person_attribution" else "place"
+    kind = "voiceprint" if entity == "person" else "gps_point"
+    assert w.storage.registry.writer_of(relation) == owner
+    target = w.seed("synthetic-input", entity)
+    raw = make_sequential(kind, start="2026-01-01T00:00:00Z")
+    w.storage.client("adapter").write([AppendRaw(raw)], Context.system()).check()
+    result_id = w.ids["result"] = new_id()
+    w.types["result"] = relation
+    w.storage.client(owner).write(
+        [
+            Create(
+                relation,
+                result_id,
+                {
+                    "subject_type": kind,
+                    "subject_id": raw.id,
+                    "target_type": entity,
+                    "target_id": target,
+                    "user_protected": False,
+                },
+            ),
+            RegisterDependencies(
+                relation,
+                result_id,
+                [
+                    VersionRef(data_type=entity, id=target, version=1),
+                    VersionRef(data_type=kind, id=raw.id, version=1),
+                ],
+            ),
+        ],
+        Context.system(),
+    ).check()
+    w.change("synthetic-input")
+    w.ticks()
+    [queued] = w.requests("result")
+    assert queued.target_type == relation and w.steps("result")[0].owner == owner
+    w.finish("result", "unchanged")
+    w.ticks()
+    assert all(t.status == "closed" for t in w.triggers())

@@ -1,9 +1,9 @@
 """Linux single-process ③/④/⑤ host; only --config accepts runtime configuration.
 
-Private JSON keys: module (attribution/extraction/dependency), storage_url,
-storage_token, consumer, journal_namespace, state_dir (existing owned 0700).
-Consumers are fixed: attribution / extraction.jobs / dependency.changes.
-③ requires explicit cosine_threshold and gps_threshold_m; all six additional
+Private JSON keys: module, storage_url, storage_token, consumer, journal_namespace,
+state_dir (existing owned 0700).
+Attribution consumers match their module; others use extraction.jobs/dependency.changes.
+Each attribution lane requires its own explicit threshold; all six additional
 voice options are required to opt into grouped scoring. ④ requires gateway_url
 and model; its storage identity authenticates at ⑦ too. Optional
 ④ gateway_timeout configures only the gateway client; omitted, it uses timeout
@@ -41,7 +41,7 @@ from datetime import datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
 from threading import Event
-from typing import TYPE_CHECKING, Any, Literal, Self
+from typing import Any, Literal, Self
 
 import httpx
 from ear_contracts import SystemRecord, is_id
@@ -85,11 +85,7 @@ from ear_storage_client.remote_errors import CommitUnknown, ResourceLimit, Servi
 from ear_storage_client.wire import SnapshotProfile
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
-if TYPE_CHECKING:
-    from ear_attribution.matching import MatchConfig
-
-
-LEGACY_THRESHOLD_FIELDS = {"cosine_threshold", "gps_threshold_m"}
+THRESHOLD_FIELDS = {"cosine_threshold", "gps_threshold_m"}
 GROUPED_VOICE_FIELDS = {
     "unnamed_margin",
     "named_threshold",
@@ -100,7 +96,8 @@ GROUPED_VOICE_FIELDS = {
 }
 
 CONSUMERS = {
-    "attribution": "attribution",
+    "recording_attribution": "recording_attribution",
+    "location_attribution": "location_attribution",
     "extraction": "extraction.jobs",
     "dependency": "dependency.changes",
 }
@@ -144,7 +141,7 @@ class Timer(SafeModel):
 
 
 class Settings(SafeModel):
-    module: Literal["attribution", "extraction", "dependency"]
+    module: Literal["recording_attribution", "location_attribution", "extraction", "dependency"]
     storage_url: str = Field(strict=True, repr=False)
     storage_token: SecretStr = Field(repr=False)
     consumer: str = Field(strict=True)
@@ -222,31 +219,25 @@ class Settings(SafeModel):
     transcript_summary_rule_id: str | None = Field(default=None, strict=True)
     transcript_windows: tuple[Interval, ...] = Field(default=(), max_length=24)
 
-    def attribution_match_config(self) -> MatchConfig:
-        from ear_attribution.matching import MatchConfig
+    def recording_match_config(self):
+        from ear_recording_attribution.matching import MatchConfig as VoiceConfig
 
-        if (
-            not LEGACY_THRESHOLD_FIELDS.issubset(self.model_fields_set)
-            or self.cosine_threshold is None
-            or self.gps_threshold_m is None
-        ):
-            raise ValueError("explicit_thresholds_required")
+        if self.cosine_threshold is None or self.gps_threshold_m is not None:
+            raise ValueError("recording_requires_voice_threshold_only")
         grouped = self.model_fields_set & GROUPED_VOICE_FIELDS
         if not grouped:
-            return MatchConfig(self.cosine_threshold, self.gps_threshold_m)
-        if grouped != GROUPED_VOICE_FIELDS:
-            raise ValueError("explicit_thresholds_required")
+            return VoiceConfig(self.cosine_threshold)
         if (
-            self.unnamed_margin is None
+            grouped != GROUPED_VOICE_FIELDS
+            or self.unnamed_margin is None
             or self.named_threshold is None
             or self.named_margin is None
             or self.aggregation is None
             or self.safe_anonymous_reuse is None
         ):
-            raise ValueError("null_voice_option")
-        return MatchConfig(
+            raise ValueError("explicit_voice_options_required")
+        return VoiceConfig(
             self.cosine_threshold,
-            self.gps_threshold_m,
             self.unnamed_margin,
             self.named_threshold,
             self.named_margin,
@@ -254,6 +245,17 @@ class Settings(SafeModel):
             self.top_k,
             self.safe_anonymous_reuse,
         )
+
+    def location_match_config(self):
+        from ear_location_attribution.matching import MatchConfig as PlaceConfig
+
+        if (
+            self.gps_threshold_m is None
+            or self.cosine_threshold is not None
+            or any(getattr(self, f) is not None for f in GROUPED_VOICE_FIELDS)
+        ):
+            raise ValueError("location_requires_gps_threshold_only")
+        return PlaceConfig(self.gps_threshold_m)
 
     @property
     def effective_gateway_timeout(self) -> float:
@@ -306,11 +308,12 @@ class Settings(SafeModel):
                 or url.raw_path != b"/"
             ):
                 raise ValueError("invalid_origin")
-        if self.module == "attribution":
-            self.attribution_match_config()
+        if self.module == "recording_attribution":
+            self.recording_match_config()
+        elif self.module == "location_attribution":
+            self.location_match_config()
         elif any(
-            getattr(self, field) is not None
-            for field in LEGACY_THRESHOLD_FIELDS | GROUPED_VOICE_FIELDS
+            getattr(self, field) is not None for field in THRESHOLD_FIELDS | GROUPED_VOICE_FIELDS
         ):
             # Preserve dev's round-trip for other workers: their serialized defaults
             # include nulls, which don't configure attribution or enable scoring.
@@ -618,7 +621,19 @@ def healthy(config: Settings) -> bool:
                 return False
         finally:
             os.close(lock)
-        data = json.loads(read_private_at(fd, "health.json", limit=2048))
+        # State.health publishes via os.replace. A reader of the old inode can
+        # observe nlink == 0 or a different named inode during strict validation.
+        # Discard that snapshot and validate the replacement from scratch once.
+        snapshot = os.stat("health.json", dir_fd=fd, follow_symlinks=False)
+        try:
+            body = read_private_at(fd, "health.json", limit=2048)
+        except ValueError:
+            if identity(snapshot) == identity(
+                os.stat("health.json", dir_fd=fd, follow_symlinks=False)
+            ):
+                raise
+            body = read_private_at(fd, "health.json", limit=2048)
+        data = json.loads(body)
         fresh, current = directory(checked_path(config.state_dir), private=True)
         os.close(fresh)
         if chain != current or set(data) != {
@@ -648,7 +663,7 @@ def healthy(config: Settings) -> bool:
 
 
 class AttributionFetchUnavailable(ServiceUnavailable):
-    """Only the existing attribution consumer's fetch can enter backoff."""
+    """Only a domain attribution consumer's fetch can enter backoff."""
 
 
 class PumpStorage(RemoteStorageClient):
@@ -666,7 +681,10 @@ class PumpStorage(RemoteStorageClient):
         try:
             response = super()._request(method, path, text, request_id=request_id)
         except (ResourceLimit, CommitUnknown, ServiceUnavailable) as exc:
-            if self.state.config.module == "attribution" and not self._storage_failure_noted:
+            if (
+                self.state.config.module in ("recording_attribution", "location_attribution")
+                and not self._storage_failure_noted
+            ):
                 phase = {
                     "/v1/batches": "commit",
                     "/v1/snapshots": "create_snapshot",
@@ -689,14 +707,14 @@ class PumpStorage(RemoteStorageClient):
                         self.state.write(
                             "last_storage_failure.json",
                             {
-                                "module": "attribution",
+                                "module": self.state.config.module,
                                 "phase": phase,
                                 "code": code,
                                 "observed_at": time.time(),
                             },
                         )
             if (
-                self.state.config.module == "attribution"
+                self.state.config.module in ("recording_attribution", "location_attribution")
                 and method == "POST"
                 and path == "/v1/consumers/fetch"
                 and request_id is None
@@ -713,8 +731,8 @@ class PumpStorage(RemoteStorageClient):
 
     def snapshot(self, *, profile: SnapshotProfile | None = None):
         config = self.state.config
-        if config.module == "attribution":
-            profile = "attribution"
+        if config.module in ("recording_attribution", "location_attribution"):
+            profile = config.module
         elif config.module == "extraction" and config.uses_transcript_evidence:
             profile = "transcript_extraction"
         elif profile == "transcript_extraction":
@@ -912,6 +930,25 @@ def run_extraction_tick(config: Settings, stop: Event, *, admit: Callable[[], bo
     return not denied and not stop.is_set()
 
 
+def run_attribution_tick(config: Settings, stop: Event, *, admit: Callable[[], bool]) -> bool:
+    """One managed, independently scoped recovery/subscription and at most one delivery."""
+    if config.module not in {"recording_attribution", "location_attribution"}:
+        raise ValueError("split_attribution_required")
+    denied = False
+
+    def gate() -> bool:
+        nonlocal denied
+        if denied or stop.is_set() or admit() is not True:
+            denied = True
+            return False
+        return True
+
+    if not gate():
+        return False
+    _run(config, stop, admit=gate)
+    return not denied and not stop.is_set()
+
+
 def run_existing_extraction_tick(
     config: Settings, stop: Event, *, admit: Callable[[], bool]
 ) -> bool:
@@ -1012,17 +1049,37 @@ def _run(
                     service.subscribe()
                     tick(service)
             else:
-                if config.module == "attribution":
-                    from ear_attribution.service import AttributionService
-                    from ear_attribution.transactions import CommitJournal
-
-                    journal = CommitJournal(state.path / "journal", namespace=namespace)
-                    stack.callback(journal.close)
-                    worker = AttributionService.business(
-                        client,
-                        config=config.attribution_match_config(),
-                        journal=journal,
+                if config.module in {
+                    "recording_attribution",
+                    "location_attribution",
+                }:
+                    from ear_storage_client.worker_transactions import (
+                        CommitJournal as DomainJournal,
                     )
+
+                    if config.module == "recording_attribution":
+                        from ear_recording_attribution.service import (
+                            AttributionService as VoiceService,
+                        )
+
+                        voice_journal = DomainJournal(state.path / "journal", namespace=namespace)
+                        stack.callback(voice_journal.close)
+                        worker = VoiceService.business(
+                            client, config=config.recording_match_config(), journal=voice_journal
+                        )
+                    else:
+                        from ear_location_attribution.service import (
+                            AttributionService as PlaceService,
+                        )
+
+                        place_journal = DomainJournal(state.path / "journal", namespace=namespace)
+                        stack.callback(place_journal.close)
+                        worker = PlaceService.business(
+                            client, config=config.location_match_config(), journal=place_journal
+                        )
+                    if admit is not None and not admit():
+                        state.health("stopped")
+                        return
                     worker.subscribe(from_beginning=False)  # recovery MUST precede registration
 
                     def advance():
@@ -1043,6 +1100,13 @@ def _run(
                     )
                     scheduler.subscribe()  # authority + recovery, never a visibility override
                     advance = scheduler.tick
+                if admit is not None:
+                    if config.module not in {"recording_attribution", "location_attribution"}:
+                        raise ValueError("unsupported_managed_worker")
+                    if admit():
+                        client.poll_once(config.consumer)
+                    state.health("stopped")
+                    return
                 fetch_failures = 0
                 while not stop.is_set():
                     if config.module == "dependency":

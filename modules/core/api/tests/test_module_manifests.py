@@ -60,7 +60,7 @@ def test_assets_are_unique_literal_css_js_basenames(assets):
 def test_manifest_sections_and_config_is_not_exposed():
     entry = discover_installed_modules()["activity_notes"].manifest
     data = entry.model_dump()
-    assert set(data) == {"api_version", "metadata", "config", "frontend"}
+    assert set(data) == {"api_version", "metadata", "config", "frontend", "settings", "contract"}
     with pytest.raises(ValidationError):
         ModuleManifest.model_validate(data | {"runtime": "execute"})
     with pytest.raises(ValidationError):
@@ -261,7 +261,6 @@ def test_module_owned_discovery_is_anchored_and_validated(
 
     web = modules / directory / "web"
     web.mkdir(parents=True)
-    (web.parent / "manifest.json").write_text("{}")
     manifest = web / "manifest.json"
     manifest.write_text(
         json.dumps(

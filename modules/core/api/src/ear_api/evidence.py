@@ -33,6 +33,7 @@ from typing import Any
 
 from ear_contracts import SemanticRecord, is_id
 from ear_contracts.sequential import SequentialRecord
+from ear_extraction.attribution_reads import relation_for
 from ear_storage_client import Query, TimeRange
 from ear_storage_client.protocol import Reader
 from ear_storage_client.queries import Page
@@ -150,6 +151,7 @@ class _Budget:
         self.reader = reader
         self.deadline = monotonic() + DEADLINE_SECONDS
         self.calls = 0
+        self._person_relation: str | None = None
         self.pages = 0
         self.read_rows = 0
         self.row_bytes = 0
@@ -205,6 +207,13 @@ class _Budget:
         if self.calls >= MAX_CALLS:
             raise _Stop("call_budget")
         self.calls += 1
+
+    def person_relation(self) -> str:
+        if self._person_relation is None:
+            self.before_call()
+            self._person_relation = relation_for(self.reader.registry, "person")
+            self.check()
+        return self._person_relation
 
     def query(self, query: Query) -> Page:
         self.check()
@@ -283,14 +292,15 @@ def _candidate(
             item["playback_status"] = "invalid_offsets"
     if voice is None:
         return item
-    matches = budget.query(Query("attribution", where={"subject_id": voice}, limit=2))
+    relation = budget.person_relation()
+    matches = budget.query(Query(relation, where={"subject_id": voice}, limit=2))
     if len(matches.items) > 1 or matches.next_cursor is not None:
         item["attribution_status"] = "ambiguous"
         return item
     attr = matches.items[0] if matches.items else None
     if not (
         isinstance(attr, SemanticRecord)
-        and attr.data_type == "attribution"
+        and attr.data_type == relation
         and not attr.superseded
         and attr.payload.get("subject_id") == voice
         and attr.payload.get("subject_type", "voiceprint") == "voiceprint"

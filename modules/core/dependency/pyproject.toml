@@ -20,3 +20,7 @@ extraPaths = ["src"]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
 include = ["src", "tests"]
+
+[tool.uv]
+# In-place demo updates must rebuild local wheels when runtime sources change.
+cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*.py" }]

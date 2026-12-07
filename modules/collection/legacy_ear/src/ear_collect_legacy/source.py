@@ -16,17 +16,27 @@ from email.message import Message
 from pathlib import Path
 from typing import Any, Protocol
 
-from ear_preprocessing_support.audio_models import FileRef
-from ear_preprocessing_support.fs import (
-    _AUDIO_SUFFIXES,
-    _check_chain,
-    _directory,
-    _same_file,
-    _sha256_fd,
-    _signature,
+from ear_recording_interface.audio_models import FileRef
+from ear_recording_interface.files import (
+    AUDIO_SUFFIXES as _AUDIO_SUFFIXES,
 )
-from ear_preprocessing_support.fs import (
+from ear_recording_interface.files import (
     AudioAccessError as AudioAccessError,
+)
+from ear_recording_interface.files import (
+    check_chain as _check_chain,
+)
+from ear_recording_interface.files import (
+    file_signature as _signature,
+)
+from ear_recording_interface.files import (
+    open_directory as _directory,
+)
+from ear_recording_interface.files import (
+    same_file as _same_file,
+)
+from ear_recording_interface.files import (
+    sha256_fd as _sha256_fd,
 )
 from ear_storage_client import InvalidRequest
 from ear_storage_client.wire import load_json

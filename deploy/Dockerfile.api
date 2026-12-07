@@ -4,41 +4,12 @@ COPY --from=uv /uv /usr/local/bin/uv
 WORKDIR /app
 ENV UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy UV_COMPILE_BYTECODE=0
 COPY pyproject.toml uv.lock ./
-COPY libs/ear_contracts/pyproject.toml libs/ear_contracts/pyproject.toml
-COPY libs/ear_storage_client/pyproject.toml libs/ear_storage_client/pyproject.toml
-COPY libs/ear_module_sdk/pyproject.toml libs/ear_module_sdk/pyproject.toml
-COPY modules/core/storage/pyproject.toml modules/core/storage/pyproject.toml
-COPY modules/collection/legacy_ear/pyproject.toml modules/collection/legacy_ear/pyproject.toml
-COPY modules/collection/librechat/pyproject.toml modules/collection/librechat/pyproject.toml
-COPY modules/core/materials/pyproject.toml modules/core/materials/pyproject.toml
-COPY modules/core/ingest/pyproject.toml modules/core/ingest/pyproject.toml
-COPY modules/preprocessing/recording/pyproject.toml modules/preprocessing/recording/pyproject.toml
-COPY modules/preprocessing/location/pyproject.toml modules/preprocessing/location/pyproject.toml
-COPY modules/preprocessing/librechat/pyproject.toml modules/preprocessing/librechat/pyproject.toml
-COPY libs/ear_preprocessing_support/pyproject.toml libs/ear_preprocessing_support/pyproject.toml
-COPY libs/ear_attribution/pyproject.toml libs/ear_attribution/pyproject.toml
-COPY modules/applications/habit/pyproject.toml modules/applications/habit/pyproject.toml
-COPY modules/applications/sequential_records/pyproject.toml modules/applications/sequential_records/pyproject.toml
-COPY modules/core/dependency/pyproject.toml modules/core/dependency/pyproject.toml
-COPY modules/extraction/activity/pyproject.toml modules/extraction/activity/pyproject.toml
-COPY modules/core/api/pyproject.toml modules/core/api/pyproject.toml
-COPY modules/core/llm_gateway/pyproject.toml modules/core/llm_gateway/pyproject.toml
-COPY libs/ear_contracts/src libs/ear_contracts/src
-COPY libs/ear_storage_client/src libs/ear_storage_client/src
-COPY libs/ear_module_sdk/README.md libs/ear_module_sdk/README.md
-COPY libs/ear_module_sdk/src libs/ear_module_sdk/src
-COPY modules/core/storage/src modules/core/storage/src
-COPY libs/ear_preprocessing_support/src libs/ear_preprocessing_support/src
-COPY modules/core/materials/src modules/core/materials/src
-COPY modules/extraction/activity/src modules/extraction/activity/src
-COPY modules/core/llm_gateway/src modules/core/llm_gateway/src
-COPY modules/core/api/src modules/core/api/src
-# Build the API wheel from the module-owned Web sources; runtime only needs the wheel.
-COPY modules/core/api/hatch_build.py modules/core/api/hatch_build.py
-COPY modules/collection modules/collection
-COPY modules/preprocessing modules/preprocessing
-COPY modules/applications modules/applications
+# All module-owned contracts and manifests are build inputs to the non-editable
+# API wheel (including core/extraction); only installed wheels enter the runtime.
+COPY modules modules
 RUN uv sync --locked --package ear-api --no-dev --no-editable --no-cache
+# Verify discovery against the built wheel, never editable imports from the checkout.
+RUN --network=none .venv/bin/python -I -B -c "from pathlib import Path; from ear_api.module_manifests import discover_internal_modules, discover_installed_modules; from ear_api.module_web_paths import internal_directories, web_directories; root = Path('/app/modules'); internal = {key for _, key, _ in internal_directories(root)}; web = {key for _, key, _ in web_directories(root)}; assert internal and internal == set(discover_internal_modules()); assert web and web == set(discover_installed_modules())"
 
 FROM python:3.12-slim AS runtime
 WORKDIR /app

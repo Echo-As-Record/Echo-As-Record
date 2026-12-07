@@ -1,0 +1,20 @@
+[project]
+name = "ear-contracts"
+version = "0.1.0"
+description = "Ear 模块间约定（contracts/）的 Python 类型：事件、原始数据、语义信息、系统记录、依赖登记、数据类型登记表"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.9",
+    "ear-contract-primitives",
+    "ear-librechat-contracts",
+    "ear-location-contracts",
+    "ear-recording-contracts",
+]
+
+[build-system]
+requires = ["uv_build>=0.8,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv]
+# In-place demo updates must rebuild local wheels when runtime sources change.
+cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*.py" }]

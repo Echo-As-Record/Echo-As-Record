@@ -48,6 +48,9 @@ def test_deployment_policy_rejects_unsafe_or_inexact_configuration():
         "*",
         "legacy_ear:*",
         f"api:{identity}",
+        f"attribution:{identity}",
+        f"recording_attribution:{identity}",
+        f"location_attribution:{identity}",
         f"storage:{identity}",
         f"legacy_ear:{identity},new_adapter:{identity}",
     ):

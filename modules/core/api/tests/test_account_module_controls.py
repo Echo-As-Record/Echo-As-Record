@@ -665,7 +665,9 @@ def typed_lane(monkeypatch, request):
     )
     manifest = ModuleManifest.model_validate(data)
     catalog[RECORDING] = replace(item, manifest=manifest)
-    monkeypatch.setattr("ear_api.multiuser.discover_installed_modules", lambda: catalog)
+    monkeypatch.setattr(
+        "ear_api.managed_extensions.discover_installed_modules", lambda **_: catalog
+    )
     return request.getfixturevalue("lane"), catalog
 
 

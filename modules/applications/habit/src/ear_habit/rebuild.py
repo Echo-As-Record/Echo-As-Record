@@ -25,7 +25,7 @@ def rebuild_day_ops(reader: Reader, period: str, *, since: datetime | None = Non
     scope = scope_key(since)
     guards = [
         AssertTypeRevision(kind, reader.type_revision(kind))
-        for kind in ("transcript_segment", "attribution", "person")
+        for kind in ("transcript_segment", "person_attribution", "person")
     ]
     grouped = defaultdict(list)
     dependencies: dict[str, dict[str, VersionRef]] = defaultdict(dict)
@@ -38,7 +38,7 @@ def rebuild_day_ops(reader: Reader, period: str, *, since: datetime | None = Non
         duration_ms = int((obs.segment.event_end - obs.segment.event_start).total_seconds() * 1000)
         grouped[obs.person_id].append(Utterance(obs.segment.payload["text"], duration_ms))
         dependencies[obs.person_id][obs.attribution.id] = VersionRef(
-            data_type="attribution", id=obs.attribution.id, version=obs.attribution.version
+            data_type="person_attribution", id=obs.attribution.id, version=obs.attribution.version
         )
         evidence[obs.person_id].append(obs.segment.id)
     existing = iter_query(reader, Query(BUCKET_TYPE, time=TimeRange(start, end)))

@@ -152,7 +152,7 @@ def test_live_all_commands_fields_numeric_and_request_identity(scheduler_env):
             if module == "extraction"
             else [],
         )
-        for module in ("adapter", "attribution", "extraction", "dependency")
+        for module in ("adapter", "recording_attribution", "extraction", "dependency")
     }
     reads_all, subscriptions = scheduler_grants(_store.registry)
     operator.set_grants(
@@ -173,7 +173,7 @@ def test_live_all_commands_fields_numeric_and_request_identity(scheduler_env):
             )
             clients["adapter"].write([AppendRaw(raw)], SYS).check()
             event = (
-                clients["attribution"]
+                clients["recording_attribution"]
                 .write([Create("person", source, {"x": [1, {"v": 1.0}]})], SYS)
                 .check()
                 .events[0]
@@ -182,7 +182,11 @@ def test_live_all_commands_fields_numeric_and_request_identity(scheduler_env):
             sdk = clients["extraction"]
             ref = VersionRef(data_type="person", id=source, version=1)
             ops = [
-                Create("activity", target, {"module": "attribution", "nested": [1, 1.0, True]}),
+                Create(
+                    "activity",
+                    target,
+                    {"module": "recording_attribution", "nested": [1, 1.0, True]},
+                ),
                 RegisterDependencies("activity", target, [DependencyInput(ref, ("x",))]),
                 PutSystemRecord("extraction_run", system, {"state": "done"}),
                 MarkProcessed("extraction.http", event),
@@ -195,7 +199,7 @@ def test_live_all_commands_fields_numeric_and_request_identity(scheduler_env):
             assert [type(x) for x in record.payload["nested"]] == [int, float, bool]
             group = sdk.dependency_set(target)
             assert group is not None and group.dependencies[0].fields == ("x",)
-            clients["attribution"].write(
+            clients["recording_attribution"].write(
                 [Update("person", source, 1, {"x": [1.0, {"v": 1.0}]})], SYS
             ).check()
             assert sdk.stale_dependencies([source])[0].fields == ("x",)
@@ -300,16 +304,16 @@ def test_permissions_no_existence_or_identity_spoof_and_revoked_cache(seeded):
         assert sdk.dependencies_of(target) == []
         assert sdk.dependents_of(source) == []
         assert sdk.stale_dependencies([source]) == []
-        assert not sdk.is_processed("attribution", event)
+        assert not sdk.is_processed("recording_attribution", event)
         for query in (Query("person"), Query("nonexistent"), Query("activity")):
             with pytest.raises(PermissionDenied):
                 sdk.query(query)
             with pytest.raises(PermissionDenied):
                 sdk.count(query)
         with pytest.raises(PermissionDenied):
-            sdk.write([Create("person", new_id(), {"module": "attribution"})], SYS)
+            sdk.write([Create("person", new_id(), {"module": "recording_attribution"})], SYS)
         value = json.loads(encode_request([], SYS))
-        value.update(request_id=new_id(), module="attribution")
+        value.update(request_id=new_id(), module="recording_attribution")
         response = http.post(
             "/v1/batches", json=value, headers={"Authorization": "Bearer " + issued.token}
         )

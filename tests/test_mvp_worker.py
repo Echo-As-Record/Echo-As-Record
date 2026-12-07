@@ -14,7 +14,6 @@ import threading
 import time
 import tomllib
 from contextlib import contextmanager
-from dataclasses import replace
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import pairwise
@@ -26,10 +25,7 @@ import httpx
 import pytest
 import yaml
 from ear_contracts import (
-    DEFAULT_REGISTRY,
     DataChanged,
-    DataTypeSpec,
-    Registry,
     SemanticRecord,
     SystemRecord,
     format_utc,
@@ -91,7 +87,7 @@ sys.modules[spec.name] = worker
 spec.loader.exec_module(worker)
 
 
-def settings(tmp_path, module="attribution", **changes):
+def settings(tmp_path, module="recording_attribution", **changes):
     state = tmp_path / "state"
     state.mkdir(mode=0o700, exist_ok=True)
     value = {
@@ -104,10 +100,11 @@ def settings(tmp_path, module="attribution", **changes):
         "poll_seconds": 0.05,
         "timeout": 1,
     }
-    if module == "attribution":
+    if module == "location_attribution":
+        value.update(gps_threshold_m=100)
+    if module == "recording_attribution":
         value.update(
             cosine_threshold=0.9,
-            gps_threshold_m=100,
             unnamed_margin=0.0,
             named_threshold=0.9,
             named_margin=0.0,
@@ -217,7 +214,7 @@ def test_cli_rejects_secret_arguments_without_echo(args, capsys):
         {"from_beginning": True},
         {"provider_factory": "arbitrary:code"},
         {"cosine_threshold": None},
-        {"gps_threshold_m": None},
+        {"module": "attribution", "consumer": "attribution", "gps_threshold_m": 100},
         {"gps_threshold_m": -1},
         {"cosine_threshold": 2},
         {"cosine_threshold": True},
@@ -243,7 +240,9 @@ def test_config_fail_closed(tmp_path, changes):
         worker.Settings.model_validate({**settings(tmp_path), **changes})
 
 
-@pytest.mark.parametrize("module", ["attribution", "extraction", "dependency"])
+@pytest.mark.parametrize(
+    "module", ["recording_attribution", "location_attribution", "extraction", "dependency"]
+)
 def test_valid_configs_no_default_timer_or_history(tmp_path, module):
     cfg = worker.load_config(str(write_config(tmp_path, settings(tmp_path, module))))
     assert cfg.schedule is None and "from_beginning" not in cfg.model_fields_set
@@ -254,7 +253,6 @@ def test_valid_configs_no_default_timer_or_history(tmp_path, module):
     "field",
     [
         "cosine_threshold",
-        "gps_threshold_m",
         "unnamed_margin",
         "named_threshold",
         "named_margin",
@@ -266,7 +264,9 @@ def test_valid_configs_no_default_timer_or_history(tmp_path, module):
 def test_attribution_voice_configuration_is_explicit(tmp_path, field):
     value = settings(tmp_path)
     value.pop(field)
-    with pytest.raises(ValueError, match="explicit_thresholds_required"):
+    with pytest.raises(
+        ValueError, match=r"recording_requires_voice_threshold_only|explicit_voice_options_required"
+    ):
         worker.Settings.model_validate(value)
 
 
@@ -282,11 +282,11 @@ def test_attribution_cli_accepts_legacy_and_full_configs(tmp_path, mode, monkeyp
     monkeypatch.setattr(worker, "healthy", health)
     path = write_config(tmp_path, data)
     assert worker.main(["--config", str(path), "--healthcheck"]) == 0
-    cfg = health.call_args.args[0].attribution_match_config()
+    cfg = health.call_args.args[0].recording_match_config()
     if mode == "legacy":
-        from ear_attribution.matching import MatchConfig
+        from ear_recording_attribution.matching import MatchConfig
 
-        assert cfg == MatchConfig(0.9, 100)
+        assert cfg == MatchConfig(0.9)
     else:
         assert cfg.aggregation == mode and cfg.top_k == data["top_k"]
 
@@ -295,7 +295,6 @@ def test_attribution_cli_accepts_legacy_and_full_configs(tmp_path, mode, monkeyp
     "field",
     [
         "cosine_threshold",
-        "gps_threshold_m",
         "unnamed_margin",
         "named_threshold",
         "named_margin",
@@ -305,7 +304,9 @@ def test_attribution_cli_accepts_legacy_and_full_configs(tmp_path, mode, monkeyp
 )
 def test_attribution_cli_rejects_null_voice_settings(tmp_path, field, capsys):
     path = write_config(tmp_path, settings(tmp_path) | {field: None})
-    with pytest.raises(ValueError, match=r"explicit_thresholds_required|null_voice_option"):
+    with pytest.raises(
+        ValueError, match=r"recording_requires_voice_threshold_only|explicit_voice_options_required"
+    ):
         worker.load_config(str(path))
     assert worker.main(["--config", str(path), "--healthcheck"]) == 1
     assert capsys.readouterr().err == worker.ERROR_METADATA + "\n"
@@ -338,7 +339,7 @@ def test_extraction_rejects_invalid_gateway_timeout(tmp_path, value):
         worker.Settings.model_validate(settings(tmp_path, "extraction", gateway_timeout=value))
 
 
-@pytest.mark.parametrize("module", ["attribution", "dependency"])
+@pytest.mark.parametrize("module", ["recording_attribution", "dependency"])
 def test_gateway_timeout_is_extraction_only(tmp_path, module):
     with pytest.raises(ValueError, match="unexpected_gateway_or_timer"):
         worker.Settings.model_validate(settings(tmp_path, module, gateway_timeout=330))
@@ -432,7 +433,8 @@ def test_transcript_window_list_is_bounded_and_keeps_existing_guards(tmp_path):
 @pytest.mark.parametrize(
     "module,overrides,profile",
     [
-        ("attribution", {}, "attribution"),
+        ("recording_attribution", {}, "recording_attribution"),
+        ("location_attribution", {}, "location_attribution"),
         ("dependency", {}, None),
         ("extraction", {}, None),
         ("extraction", transcript_only_settings(), "transcript_extraction"),
@@ -796,16 +798,9 @@ class SyntheticStorage:
     """
 
     def __init__(self, module, *, authority=True, registry=None):
-        specs = dict(DEFAULT_REGISTRY.data_types)
-        specs["attribution"] = replace(
-            specs["attribution"], requires_dependencies=True, supports_reevaluation=True
-        )
-        self.registry = registry or Registry(
-            specs, DEFAULT_REGISTRY.event_publishers, DEFAULT_REGISTRY.core_types
-        ).extend_core(
-            DataTypeSpec("attribution_state", "system_record", "attribution"),
-            DataTypeSpec("attribution_feedback_result", "system_record", "attribution"),
-        )
+        from ear_storage.core_deployment import core_mvp_registry
+
+        self.registry = registry or core_mvp_registry()
         self.memory = MemoryStorage(registry=self.registry)
         self.client = self.memory.client(module)
         self.module, self.authority = module, authority
@@ -931,7 +926,9 @@ def stop_process(process):
             process.communicate(timeout=3)
 
 
-@pytest.mark.parametrize("module", ["attribution", "extraction", "dependency"])
+@pytest.mark.parametrize(
+    "module", ["recording_attribution", "location_attribution", "extraction", "dependency"]
+)
 def test_real_cli_fake_http_pump_signal_health_no_history(tmp_path, module):
     fixture = SyntheticStorage(module)
     with fixture.listening() as url:
@@ -975,9 +972,9 @@ def test_dependency_remote_authority_denied_no_memory_fallback(tmp_path):
 
 
 def test_attribution_subprocess_replay_before_subscribe_after_lost_receipt(tmp_path):
-    from ear_attribution.transactions import CommitJournal
+    from ear_storage_client.worker_transactions import CommitJournal
 
-    fixture = SyntheticStorage("attribution")
+    fixture = SyntheticStorage("recording_attribution")
     with fixture.listening() as url:
         value = settings(tmp_path, storage_url=url)
         path = write_config(tmp_path, value)
@@ -989,7 +986,7 @@ def test_attribution_subprocess_replay_before_subscribe_after_lost_receipt(tmp_p
         event_id = new_id()
         journal.prepare(
             event_id,
-            [PutSystemRecord("attribution_state", new_id(), {"synthetic": True})],
+            [PutSystemRecord("recording_attribution_state", new_id(), {"synthetic": True})],
             Context.system(),
         )
         journal.close()
@@ -1024,7 +1021,7 @@ def test_worker_image_and_opt_in_overlay_static():
     assert "--locked" in dockerfile and "--no-dev" in dockerfile
     assert "USER 10001:10001" in dockerfile and "COPY --chmod=0444" in dockerfile
     overlay = yaml.safe_load((ROOT / "deploy/compose.mvp-workers.yaml").read_text())
-    assert set(overlay["services"]) == {"mvp-attribution", "mvp-extraction", "mvp-dependency"}
+    assert set(overlay["services"]) == {"mvp-extraction", "mvp-dependency"}
     for service in overlay["services"].values():
         assert service["profiles"] == ["mvp-workers"]
         assert service["user"] == "10001:10001" and service["read_only"] is True
@@ -1033,7 +1030,7 @@ def test_worker_image_and_opt_in_overlay_static():
         assert service["deploy"]["replicas"] == 1 and service["restart"] == "no"
         assert service["volumes"][0].endswith(":/state")
         assert "environment" not in service and "ports" not in service
-    assert len(overlay["volumes"]) == 3
+    assert len(overlay["volumes"]) == 2
 
 
 def test_health_is_readonly_rejects_stale_namespace_and_unlocked_state(tmp_path):
@@ -1054,6 +1051,34 @@ def test_health_is_readonly_rejects_stale_namespace_and_unlocked_state(tmp_path)
         state.close()
     assert not worker.healthy(cfg)  # same PID alive, but no worker lock
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(("new_status", "exit_code"), [("busy", 0), ("failed", 1)])
+def test_healthcheck_reads_new_snapshot_after_atomic_replace(
+    tmp_path, monkeypatch, capsys, new_status, exit_code
+):
+    path = write_config(tmp_path, settings(tmp_path))
+    state = worker.State(worker.load_config(str(path)))
+    try:
+        state.health("ready")
+        original_read = os.read
+        replaced = False
+
+        def read(fd, limit):
+            nonlocal replaced
+            content = original_read(fd, limit)
+            if not replaced and worker.identity(os.fstat(fd)) == worker.identity(
+                (state.path / "health.json").stat()
+            ):
+                replaced = True
+                state.health(new_status)
+            return content
+
+        monkeypatch.setattr(os, "read", read)
+        assert worker.main(["--config", str(path), "--healthcheck"]) == exit_code
+        assert replaced and capsys.readouterr() == ("", "")
+    finally:
+        state.close()
 
 
 def test_healthcheck_does_not_connect_or_acquire_worker_state(tmp_path, monkeypatch):
@@ -1162,7 +1187,7 @@ def test_dependency_host_batches_admission_before_each_tick(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize(
-    "module, expected", [("dependency", 100), ("extraction", 1), ("attribution", 1)]
+    "module, expected", [("dependency", 100), ("extraction", 1), ("recording_attribution", 1)]
 )
 def test_admission_default_is_scoped_to_dependency(tmp_path, module, expected):
     cfg = worker.Settings.model_validate(settings(tmp_path, module))
@@ -1220,7 +1245,11 @@ def test_attribution_storage_failure_records_only_safe_first_phase(tmp_path):
                 client._request("POST", path, "private payload", request_id=new_id())
         d = json.loads((state.path / "last_storage_failure.json").read_bytes())
         assert set(d) == {"module", "phase", "code", "observed_at"}
-        assert (d["module"], d["phase"], d["code"]) == ("attribution", "commit", "resource_limit")
+        assert (d["module"], d["phase"], d["code"]) == (
+            "recording_attribution",
+            "commit",
+            "resource_limit",
+        )
     finally:
         client.close()
         state.close()

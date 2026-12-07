@@ -17,6 +17,7 @@ from ear_contracts.location_upload import LocationUpload
 from ear_contracts.optional_sources import CHAT_TYPES
 from ear_contracts.sequential import SequentialRecord
 from ear_contracts.source_evidence import SOURCE_EVIDENCE
+from ear_extraction.attribution_reads import DOMAINS, relation_for
 from ear_extraction.domain import Interval
 from ear_sequential_records import source_timeline
 from ear_storage.management_input import ManagementInput
@@ -87,7 +88,12 @@ from ear_api.model_settings import (
 )
 from ear_api.models import MAX_REVISION, FeedbackInput, load_json_object
 from ear_api.module_center import ModuleCenter, ModuleControl, ModuleId
-from ear_api.module_manifests import InstalledCatalog, InstalledModule, discover_installed_modules
+from ear_api.module_manifests import (
+    InstalledCatalog,
+    InstalledModule,
+    discover_installed_modules,
+    discover_internal_modules,
+)
 from ear_api.module_settings import ModuleSettingsChange, ModuleSettingsStore
 from ear_api.recording_result import recording_result
 from ear_api.recording_upload import accept_recording, recording_list, recording_status
@@ -209,9 +215,9 @@ def integer(value: str, minimum: int = 1, maximum: int = 100) -> int:
     return int(value)
 
 
-def pagination(values: dict[str, str]) -> tuple[int, str | None]:
+def pagination(values: dict[str, str], *, max_cursor: int = 512) -> tuple[int, str | None]:
     cursor = values.get("cursor")
-    if cursor is not None and (not cursor or len(cursor) > 512):
+    if cursor is not None and (not cursor or len(cursor) > max_cursor):
         raise GatewayError(422, "invalid_input")
     return integer(values.get("limit", "50")), cursor
 
@@ -287,6 +293,7 @@ def create_app(
     )
     v2_enabled = settings.execution_action_v2 and adapter is not None
     app.state.execution_http_enabled = v2_enabled
+    app.state.internal_module_catalog = discover_internal_modules()
 
     def current_journal() -> ExecutionJournal | None:
         if settings.execution_journal is not None and journal is None:
@@ -390,6 +397,11 @@ def create_app(
         if value not in BUSINESS_TYPES:
             raise GatewayError(404, "not_found")
         return value
+
+    def check_relation_type(reader, data_type: str) -> None:
+        for entity, (_, relation) in DOMAINS.items():
+            if data_type == relation:
+                relation_for(reader.registry, entity)  # verifies trusted core writer and type
 
     @app.get("/health/live")
     def live(request: Request):
@@ -712,15 +724,15 @@ def create_app(
                 adapter.validate_python(values.get("end")),
             )
         with remote.client(binding) as client:
-            page = client.query(
-                Query(
-                    data_type,
-                    time=time,
-                    limit=limit,
-                    cursor=cursor,
-                    include_superseded=include == "true",
-                )
+            check_relation_type(client, data_type)
+            query = Query(
+                data_type,
+                time=time,
+                limit=limit,
+                cursor=cursor,
+                include_superseded=include == "true",
             )
+            page = client.query(query)
         return response(
             {
                 "items": [r.model_dump(mode="json") for r in page.items],
@@ -916,13 +928,14 @@ def create_app(
         valid_id(record_id)
         values = params(request, {"version"})
         with remote.client(binding) as client:
+            check_relation_type(client, data_type)
             record = (
                 client.get_version(record_id, integer(values["version"], maximum=2147483647))
                 if "version" in values
                 else client.get(record_id)
             )
-        if record is None or record.data_type != data_type:
-            raise GatewayError(404, "not_found")
+            if record is None or record.id != record_id or record.data_type != data_type:
+                raise GatewayError(404, "not_found")
         return response(record.model_dump(mode="json"))
 
     @app.get("/v1/records/{data_type}/{record_id}/history")
@@ -935,14 +948,20 @@ def create_app(
         after = integer(values.get("after_version", "0"), minimum=0, maximum=2147483647)
         # Freeze current version and pages without reading full history.
         with remote.client(binding) as client, client.snapshot() as reader:
+            check_relation_type(reader, data_type)
             current = reader.get(record_id)
-            if current is None or current.data_type != data_type:
+            if current is None or current.id != record_id or current.data_type != data_type:
                 raise GatewayError(404, "not_found")
             last = min(current.version, after + limit)
             items = []
             for version in range(after + 1, last + 1):
                 item = reader.get_version(record_id, version)
-                if item is None:
+                if (
+                    item is None
+                    or item.id != record_id
+                    or item.version != version
+                    or item.data_type != current.data_type
+                ):
                     raise GatewayError(503, "history_incomplete")
                 items.append(item.model_dump(mode="json"))
         return response(
@@ -987,7 +1006,9 @@ def create_app(
             person = reader.get(person_id)
             if person is None or person.data_type != "person":
                 raise GatewayError(404, "not_found")
-            count = reader.count(Query("attribution", where={"target_id": person_id}))
+            count = reader.count(
+                Query(relation_for(reader.registry, "person"), where={"target_id": person_id})
+            )
         return response(
             {"person_id": person_id, "attributed_records": count, "candidate_identity": None}
         )

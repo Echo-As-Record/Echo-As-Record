@@ -53,7 +53,7 @@ function id(kind, n) {
   return '0199f0a0-' + k.toString(16).padStart(4, '0') + '-7aaa-9bbb-' + String(n).padStart(12, '0');
 }
 
-const KIND_OF = { person: 'person', place: 'place', attribution: 'attribution', activity: 'activity', rule: 'rule', rule_selection: 'selection', artifact: 'artifact', action_suggestion: 'suggestion' };
+const KIND_OF = { person: 'person', place: 'place', person_attribution: 'attribution', place_attribution: 'attribution', activity: 'activity', rule: 'rule', rule_selection: 'selection', artifact: 'artifact', action_suggestion: 'suggestion' };
 function sem(type, n, version, payload, o) {
   const x = o || {};
   return {
@@ -93,11 +93,11 @@ function createWorld() {
   }));
   add(raw('phone_info', 'phone', 1, '2026-10-29T09:00:00Z', '2026-10-29T09:00:00Z', { kind: 'snapshot', state: { battery: 80 } }));
   // 人物：v1 未命名，v2 命名。
-  add(sem('person', 1, 1, { name: null, display_number: 1, references: [id('voiceprint', 1)] }, { writer: 'attribution', created: '2026-10-29T07:00:00Z' }));
-  add(sem('person', 1, 2, { name: '合成人物甲', display_number: 1, references: [id('voiceprint', 1)] }, { writer: 'attribution', created: '2026-10-29T08:00:00Z', root: id('feedback', 1), batch: 2 }));
-  add(sem('place', 1, 1, { name: '合成会议室', references: [id('gps', 1), id('gps', 2)], is_unknown: false }, { writer: 'attribution' }));
-  add(sem('place', 2, 1, { name: null, references: [], is_unknown: true }, { writer: 'attribution' }));
-  add(sem('attribution', 1, 1, { subject_type: 'voiceprint', subject_id: id('voiceprint', 1), target_type: 'person', target_id: id('person', 1), user_protected: true }, { writer: 'attribution', start: '2026-10-29T09:05:00Z', end: '2026-10-29T09:06:00Z' }));
+  add(sem('person', 1, 1, { name: null, display_number: 1, references: [id('voiceprint', 1)] }, { writer: 'recording_attribution', created: '2026-10-29T07:00:00Z' }));
+  add(sem('person', 1, 2, { name: '合成人物甲', display_number: 1, references: [id('voiceprint', 1)] }, { writer: 'recording_attribution', created: '2026-10-29T08:00:00Z', root: id('feedback', 1), batch: 2 }));
+  add(sem('place', 1, 1, { name: '合成会议室', references: [id('gps', 1), id('gps', 2)], is_unknown: false }, { writer: 'location_attribution' }));
+  add(sem('place', 2, 1, { name: null, references: [], is_unknown: true }, { writer: 'location_attribution' }));
+  add(sem('person_attribution', 1, 1, { subject_type: 'voiceprint', subject_id: id('voiceprint', 1), target_type: 'person', target_id: id('person', 1), user_protected: true }, { writer: 'recording_attribution', start: '2026-10-29T09:05:00Z', end: '2026-10-29T09:06:00Z' }));
   add(sem('activity', 1, 1, { start: '2026-10-29T09:00:00Z', end: '2026-10-29T09:30:00Z', title_md: '**预算会议**', description_md: '讨论下周三的预算安排。\n\n- 议题一\n- 议题二', evidence_ids: [id('transcript', 1), id('transcript', 2), id('gps', 1), id('voiceprint', 1)] }, { start: '2026-10-29T09:00:00Z', end: '2026-10-29T09:30:00Z' }));
   add(sem('activity', 2, 1, { start: '2026-10-29T10:00:00Z', end: '2026-10-29T10:10:00Z', title_md: '午间散步', description_md: '', evidence_ids: [] }, { start: '2026-10-29T10:00:00Z', end: '2026-10-29T10:10:00Z' }));
   add(sem('rule', 1, 1, { scope: '会议类活动', instruction: '提取待办事项并给出提醒', action: 'reminder', activity_id: null, enabled: true }));
@@ -106,7 +106,7 @@ function createWorld() {
   add(sem('artifact', 1, 1, { activity_id: id('activity', 1), rule_id: id('rule', 1), rule_version: 1, body_md: '# 会议纪要\n\n- [ ] 准备预算表\n\n![像素](https://tracker.example/p.gif) [官网](javascript:alert(1)) <script>alert(1)</script>', evidence_ids: [id('transcript', 1)], action_reason: '会议里提到截止时间', run_id: 'run-1', manual: false, source: 'automatic' }, { start: '2026-10-29T09:00:00Z', end: '2026-10-29T09:30:00Z' }));
   add(sem('artifact', 1, 2, { activity_id: id('activity', 1), rule_id: id('rule', 1), rule_version: 2, body_md: '# 会议纪要（修订）\n\n- [x] 准备预算表\n- [ ] 发邮件', evidence_ids: [id('transcript', 1)], action_reason: '会议里提到截止时间', run_id: 'run-2', manual: false, source: 'automatic' }, { start: '2026-10-29T09:00:00Z', end: '2026-10-29T09:30:00Z', batch: 2 }));
   add(sem('action_suggestion', 1, 1, { artifact_id: id('artifact', 1), artifact_version: 1, action: { kind: 'reminder', title: '准备预算表', notes: '周三前', due_at: '2026-10-30T01:00:00Z' }, state: 'pending' }, { start: '2026-10-29T09:00:00Z', end: '2026-10-29T09:30:00Z' }));
-  add(raw('feedback', 'feedback', 1, '2026-10-29T08:00:00Z', '2026-10-29T08:00:00Z', { module: 'attribution', command: { kind: 'rename', target_id: id('person', 1), name: '合成人物甲' }, integration: 'pending_contract' }));
+  add(raw('feedback', 'feedback', 1, '2026-10-29T08:00:00Z', '2026-10-29T08:00:00Z', { module: 'recording_attribution', command: { kind: 'rename', target_id: id('person', 1), name: '合成人物甲' }, integration: 'pending_contract' }));
   return w;
 }
 
@@ -168,7 +168,7 @@ function createHandler(world, opts) {
       return hit ? { body: hit } : bad(404, 'not_found');
     }
     if ((m = /^\/v1\/previews\/person\/([0-9a-f-]{36})$/.exec(p))) {
-      const n = world.records.filter((r) => r.data_type === 'attribution' && r.payload.target_id === m[1]).length;
+      const n = world.records.filter((r) => r.data_type === 'person_attribution' && r.payload.target_id === m[1]).length;
       return { body: { person_id: m[1], attributed_records: n, candidate_identity: null } };
     }
     if ((m = /^\/v1\/actions\/([0-9a-f-]{36})\/execution$/.exec(p))) {
@@ -2147,6 +2147,18 @@ test('managed results browser: identity without a lane, account lifecycle, and s
   const rows = new Map(Object.keys(tokens).map(subject => [subject, {subject,role:subject === 'owner' ? 'admin' : 'user',state:'active',revision:1}]));
   const policy = {id:'recording_upload',name:'Fixture recording',description:'Fixture',category:'preprocessing',
     enabled:true,effective_enabled:null,ready:null,readiness:null,revision:2,has_fields:true};
+  // Use actual module identities/categories; the HTTP responses remain synthetic.
+  const moduleRoot = path.dirname(preprocessing);
+  const installed = ['collection/legacy_ear','collection/librechat','preprocessing/librechat',
+    'preprocessing/location','preprocessing/recording','applications/activity_notes','applications/sequential_records']
+    .map(dir => require(path.join(moduleRoot,dir,'web/manifest.json')).metadata);
+  const extensions = ['survey_capture','survey_decoder','survey_view'].map(id =>
+    require(path.join(moduleRoot,'../tests/managed_extension_fixtures',id,'manifest.json')).metadata);
+  const headless = {...policy,id:'fixture_headless',name:'无界面参数示例',category:'application'};
+  const others = [...installed,...extensions].filter(row => row.id !== policy.id)
+    .map(metadata => ({...policy,...metadata,has_fields:false}));
+  const threshold = {type:'integer',label:'计数上限',description:'合成限定值',default:2,min:1,max:10,apply:'live'};
+  let count = 2;
   const fields = Object.fromEntries(Object.entries(require(path.join(recordingWeb,'manifest.json')).settings.fields)
     .map(([key,{scope,...spec}]) => [key,spec]));
   let values = Object.fromEntries(Object.entries(fields).map(([key,spec]) => [key,spec.default]));
@@ -2196,7 +2208,7 @@ test('managed results browser: identity without a lane, account lifecycle, and s
       return reply(res,202,{state:runtimeState});
     }
     if (actor === 'owner' && ownerLane && method === 'GET') {
-      if (p === '/v1/web-views') return reply(res,200,{modules:[{id:policy.id,frontend:require(path.join(recordingWeb,'manifest.json')).frontend}]});
+      if (p === '/v1/web-views') return reply(res,200,{modules:[{id:policy.id,system_settings:true,frontend:require(path.join(recordingWeb,'manifest.json')).frontend}]});
       if (p === '/v1/recording-uploads') return reply(res,200,{enabled:true,processing:false,items:[]});
       if (p === '/v1/settings/navigation') return reply(res,200,{groups:[{id:'core',label:'核心',items:[{id:'model-gateway',label:'模型网关'}]}]});
       if (p === '/v1/settings/account-model') return reply(res,200,{revision:1,configured:false,has_api_key:false,model:null,base_url:null,approved_base_urls:['https://provider.example.test/v1']});
@@ -2234,7 +2246,14 @@ test('managed results browser: identity without a lane, account lifecycle, and s
       return reply(res,200,action === 'reenable' ? {account:row,credential:renewed} : row);
     }
     if (!aliases && p.startsWith(system + '/')) return fail(404,'not_found');
-    if (p === modulePath && method === 'GET') return reply(res,200,{scope:'global',modules:[policy]});
+    if (p === modulePath && method === 'GET') return reply(res,200,{scope:'global',modules:[policy,...others,headless]});
+    if (p === modulePath + '/' + headless.id) {
+      if (method === 'PUT') {
+        if (body.expected_revision !== headless.revision || body.enabled !== headless.enabled || body.values?.max !== 4) return reject();
+        count = body.values.max; headless.revision++;
+      } else if (method !== 'GET') return reject();
+      return reply(res,200,{scope:'global',...headless,fields:{max:threshold},values:{max:count},effective_revision:null,restart_required:false,apply_status:'host_not_wired'});
+    }
     if (p === modulePath + '/' + policy.id) {
       if (settingFailure) return fail(settingFailure,'fixture_error');
       if (method === 'PUT') {
@@ -2303,7 +2322,7 @@ test('managed results browser: identity without a lane, account lifecycle, and s
     window.confirmations = []; window.confirm = message => { confirmations.push(message); return window.allowRemove === true; };`);
   await installHelpers();
   const login = who => run(`enter(${JSON.stringify(tokens[who])})`);
-  const noManagement = `!link('managed-accounts') && !link('system-model') && !link('global-module-controls') && !link('recording-system-settings')`;
+  const noManagement = `!link('managed-accounts') && !link('system-model') && !link('global-module-controls') && !link('system-parameters-recording_upload') && !link('system-parameters-fixture_headless')`;
   unavailable = true; await login('pending');
   await until(`id('connection-status').textContent.includes('暂时无法连接账号')`, 'other 503 is not a valid lane-less login');
   unavailable = false; await login('pending');
@@ -2346,6 +2365,8 @@ test('managed results browser: identity without a lane, account lifecycle, and s
   await run(`link('global-module-controls').click()`);
   const policyRow = `document.querySelector('[data-policy-module="recording_upload"]')`;
   await until(`${policyRow}`, 'system module list + detail');
+  assert.deepEqual(await run(`Array.from(id('global-module-content').querySelectorAll('[data-policy-module]'),node=>node.dataset.policyModule).sort()`),
+    [policy.id,...others.map(row=>row.id),headless.id].sort());
   assert.ok(await run(`id('global-module-connect').hidden && id('global-module-disconnect').hidden && !${policyRow}.textContent.includes('运行状态')`));
   await run(`${policyRow}.querySelector('button').click()`);
   await until(`${policyRow}.textContent.includes('全局允许')`, 'global policy saved');
@@ -2382,10 +2403,10 @@ test('managed results browser: identity without a lane, account lifecycle, and s
     await login('owner');
     await until(`document.querySelector('[data-module-view="recording"]')`, 'recording visible');
     await run(`document.querySelector('[data-module-view="recording"]').click()`);
-    const direct = `id('results-module-content').querySelector('a[href$="item=recording-system-settings"]')`;
+    const direct = `id('results-module-content').querySelector('a[href$="item=system-parameters-recording_upload"]')`;
     await until(`${direct}?.checkVisibility()`, 'direct recording settings link');
     await run(`${direct}.click()`);
-    const editor = `document.querySelector('[data-setting-id="recording-system-settings"]')`;
+    const editor = `document.querySelector('[data-setting-id="system-parameters-recording_upload"]')`;
     const controls = `${editor}.querySelectorAll('select')`;
     await until(`${editor}.checkVisibility() && ${controls}.length === 3`, 'all declared device fields mounted');
     await run(`${editor}.querySelector('[data-policy-field="moss_device"]').value='cpu'; ${editor}.querySelector('form').requestSubmit()`);
@@ -2393,10 +2414,18 @@ test('managed results browser: identity without a lane, account lifecycle, and s
     assert.deepEqual(values,{moss_device:'cpu',ecapa_device:'cpu',panns_device:'cpu'});
     for (const [status,word] of [[503,'暂时无法读取'],[403,'权限不足'],[404,'未接通']]) {
       settingFailure = status;
-      await run(`link('system-model').click(); link('recording-system-settings').click()`);
+      await run(`link('system-model').click(); link('system-parameters-recording_upload').click()`);
       await until(`${editor}.textContent.includes('${word}') && !${editor}.querySelector('form')`, 'closed editor on '+status);
     }
     settingFailure = 0;
+    await run(`link('system-parameters-fixture_headless').click()`);
+    const extra = `document.querySelector('[data-setting-id="system-parameters-fixture_headless"]')`;
+    await until(`${extra}?.querySelector('[data-policy-field=max]')?.checkVisibility()`, 'headless unfamiliar module receives a system editor');
+    await run(`${extra}.querySelector('input').value=4; ${extra}.querySelector('form').requestSubmit()`);
+    await until(`${extra}.textContent.includes('已保存模块参数')`, 'unfamiliar module settings saved');
+    assert.equal(count,4);
+    await run(`history.pushState(null,'','/results/?view=settings&item=recording-system-settings'); dispatchEvent(new PopStateEvent('popstate'));`);
+    await until(`${editor}.checkVisibility() && ${controls}.length === 3`, 'old recording settings bookmark remains valid');
     await run(`link('system-model').click()`);
     await until(`id('system-model-status').textContent.includes('按账号独立') && id('system-model-form').hidden && id('system-model-personal').checkVisibility()`, 'real account mode, no shared editor');
     await run(`id('system-model-personal').click()`);

@@ -14,15 +14,17 @@ import pytest
 from ear_adapter import native_worker_cli
 from ear_adapter.recording_intake import RecordingIntake
 from ear_api.multiuser import MultiuserSettings, create_multiuser_app
-from ear_attribution.matching import MatchConfig
-from ear_attribution.service import AttributionService
 from ear_contracts import DEFAULT_REGISTRY, DataChanged, Registry, SemanticRecord, new_id
 from ear_extraction.domain import Call
 from ear_extraction.orchestration import ExtractionService
 from ear_extraction.worker import tick
 from ear_ingest.app import create_app as ingest_app
 from ear_ingest.pairing import Pairing
+from ear_location_attribution.matching import MatchConfig as LocationConfig
+from ear_location_attribution.service import AttributionService as LocationService
 from ear_materials.builtin_dispatch import main as dispatch
+from ear_recording_attribution.matching import MatchConfig
+from ear_recording_attribution.service import AttributionService
 from ear_storage.core_deployment import core_mvp_registry
 from ear_storage_client import AppendRaw, Context, Create, MemoryStorage, Query
 from ear_storage_client.wire import decode_read, decode_request, encode_read_result, encode_result
@@ -537,8 +539,11 @@ def assert_activity_notes_from_phone(lanes: tuple[Lane, Lane]) -> None:
         for lane, other in (lanes, lanes[::-1]):
             before = list(other.calls)
             AttributionService.business(
-                lane.memory.client("attribution"),
-                config=MatchConfig(cosine_threshold=0.8, gps_threshold_m=100),
+                lane.memory.client("recording_attribution"),
+                config=MatchConfig(cosine_threshold=0.8),
+            ).subscribe(from_beginning=True)
+            LocationService.business(
+                lane.memory.client("location_attribution"), config=LocationConfig(100)
             ).subscribe(from_beginning=True)
             model = PhoneExtractionModel()
             service = ExtractionService(

@@ -301,7 +301,7 @@ def test_revoked_shrink_provisions_then_explicit_claim_keeps_only_a(
     else:
         a, b = new_id(), new_id()
         backend.client("extraction").write([Create("activity", a, {})], SYS).check()
-        backend.client("attribution").write([Create("person", b, {})], SYS).check()
+        backend.client("recording_attribution").write([Create("person", b, {})], SYS).check()
         assert service.client(current.token).get(a)
         assert service.client(current.token).get(b) is None
         asyncio.run(run_relay(RelayStore(dsn, cfg), once=True))

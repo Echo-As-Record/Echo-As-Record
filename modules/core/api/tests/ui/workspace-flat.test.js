@@ -246,7 +246,7 @@ function id(kind, n) {
   return '0199f0a0-' + k.toString(16).padStart(4, '0') + '-7aaa-9bbb-' + String(n).padStart(12, '0');
 }
 
-const KIND_OF = { person: 'person', place: 'place', attribution: 'attribution', activity: 'activity', rule: 'rule', rule_selection: 'selection', artifact: 'artifact', action_suggestion: 'suggestion' };
+const KIND_OF = { person: 'person', place: 'place', person_attribution: 'attribution', place_attribution: 'attribution', activity: 'activity', rule: 'rule', rule_selection: 'selection', artifact: 'artifact', action_suggestion: 'suggestion' };
 function sem(type, n, version, payload, o) {
   const x = o || {};
   return {
@@ -286,11 +286,11 @@ function createWorld() {
   }));
   add(raw('phone_info', 'phone', 1, '2026-10-29T09:00:00Z', '2026-10-29T09:00:00Z', { kind: 'snapshot', state: { battery: 80 } }));
   // 人物：v1 未命名，v2 命名。
-  add(sem('person', 1, 1, { name: null, display_number: 1, references: [id('voiceprint', 1)] }, { writer: 'attribution', created: '2026-10-29T07:00:00Z' }));
-  add(sem('person', 1, 2, { name: '合成人物甲', display_number: 1, references: [id('voiceprint', 1)] }, { writer: 'attribution', created: '2026-10-29T08:00:00Z', root: id('feedback', 1), batch: 2 }));
-  add(sem('place', 1, 1, { name: '合成会议室', references: [id('gps', 1), id('gps', 2)], is_unknown: false }, { writer: 'attribution' }));
-  add(sem('place', 2, 1, { name: null, references: [], is_unknown: true }, { writer: 'attribution' }));
-  add(sem('attribution', 1, 1, { subject_type: 'voiceprint', subject_id: id('voiceprint', 1), target_type: 'person', target_id: id('person', 1), user_protected: true }, { writer: 'attribution', start: '2026-10-29T09:05:00Z', end: '2026-10-29T09:06:00Z' }));
+  add(sem('person', 1, 1, { name: null, display_number: 1, references: [id('voiceprint', 1)] }, { writer: 'recording_attribution', created: '2026-10-29T07:00:00Z' }));
+  add(sem('person', 1, 2, { name: '合成人物甲', display_number: 1, references: [id('voiceprint', 1)] }, { writer: 'recording_attribution', created: '2026-10-29T08:00:00Z', root: id('feedback', 1), batch: 2 }));
+  add(sem('place', 1, 1, { name: '合成会议室', references: [id('gps', 1), id('gps', 2)], is_unknown: false }, { writer: 'location_attribution' }));
+  add(sem('place', 2, 1, { name: null, references: [], is_unknown: true }, { writer: 'location_attribution' }));
+  add(sem('person_attribution', 1, 1, { subject_type: 'voiceprint', subject_id: id('voiceprint', 1), target_type: 'person', target_id: id('person', 1), user_protected: true }, { writer: 'recording_attribution', start: '2026-10-29T09:05:00Z', end: '2026-10-29T09:06:00Z' }));
   add(sem('activity', 1, 1, { start: '2026-10-29T09:00:00Z', end: '2026-10-29T09:30:00Z', title_md: '**预算会议**', description_md: '讨论下周三的预算安排。\n\n- 议题一\n- 议题二', evidence_ids: [id('transcript', 1), id('transcript', 2), id('gps', 1), id('voiceprint', 1)] }, { start: '2026-10-29T09:00:00Z', end: '2026-10-29T09:30:00Z' }));
   add(sem('activity', 2, 1, { start: '2026-10-29T10:00:00Z', end: '2026-10-29T10:10:00Z', title_md: '午间散步', description_md: '', evidence_ids: [] }, { start: '2026-10-29T10:00:00Z', end: '2026-10-29T10:10:00Z' }));
   add(sem('rule', 1, 1, { scope: '会议类活动', instruction: '提取待办事项并给出提醒', action: 'reminder', activity_id: null, enabled: true }));
@@ -299,7 +299,7 @@ function createWorld() {
   add(sem('artifact', 1, 1, { activity_id: id('activity', 1), rule_id: id('rule', 1), rule_version: 1, body_md: '# 会议纪要\n\n- [ ] 准备预算表\n\n![像素](https://tracker.example/p.gif) [官网](javascript:alert(1)) <script>alert(1)</script>', evidence_ids: [id('transcript', 1)], action_reason: '会议里提到截止时间', run_id: 'run-1', manual: false, source: 'automatic' }, { start: '2026-10-29T09:00:00Z', end: '2026-10-29T09:30:00Z' }));
   add(sem('artifact', 1, 2, { activity_id: id('activity', 1), rule_id: id('rule', 1), rule_version: 2, body_md: '# 会议纪要（修订）\n\n- [x] 准备预算表\n- [ ] 发邮件', evidence_ids: [id('transcript', 1)], action_reason: '会议里提到截止时间', run_id: 'run-2', manual: false, source: 'automatic' }, { start: '2026-10-29T09:00:00Z', end: '2026-10-29T09:30:00Z', batch: 2 }));
   add(sem('action_suggestion', 1, 1, { artifact_id: id('artifact', 1), artifact_version: 1, action: { kind: 'reminder', title: '准备预算表', notes: '周三前', due_at: '2026-10-30T01:00:00Z' }, state: 'pending' }, { start: '2026-10-29T09:00:00Z', end: '2026-10-29T09:30:00Z' }));
-  add(raw('feedback', 'feedback', 1, '2026-10-29T08:00:00Z', '2026-10-29T08:00:00Z', { module: 'attribution', command: { kind: 'rename', target_id: id('person', 1), name: '合成人物甲' }, integration: 'pending_contract' }));
+  add(raw('feedback', 'feedback', 1, '2026-10-29T08:00:00Z', '2026-10-29T08:00:00Z', { module: 'recording_attribution', command: { kind: 'rename', target_id: id('person', 1), name: '合成人物甲' }, integration: 'pending_contract' }));
   return w;
 }
 
@@ -361,7 +361,7 @@ function createHandler(world, opts) {
       return hit ? { body: hit } : bad(404, 'not_found');
     }
     if ((m = /^\/v1\/previews\/person\/([0-9a-f-]{36})$/.exec(p))) {
-      const n = world.records.filter((r) => r.data_type === 'attribution' && r.payload.target_id === m[1]).length;
+      const n = world.records.filter((r) => r.data_type === 'person_attribution' && r.payload.target_id === m[1]).length;
       return { body: { person_id: m[1], attributed_records: n, candidate_identity: null } };
     }
     if ((m = /^\/v1\/actions\/([0-9a-f-]{36})\/execution$/.exec(p))) {
@@ -731,9 +731,9 @@ test('describe: 各类型的展示描述——缺失显示为缺失，畸形进�
   assert.equal(unnamed.refs[0].type, 'voiceprint');
   const unknownPlace = n(sem('place', 2, 1, { name: null, references: [], is_unknown: true }));
   assert.equal(unknownPlace.headline, '未知地点');
-  const badAttr = n(sem('attribution', 1, 1, { subject_type: 'voiceprint', subject_id: 'bad', target_type: 'person', target_id: id('person', 1) }, { start: null, end: null }));
+  const badAttr = n(sem('person_attribution', 1, 1, { subject_type: 'voiceprint', subject_id: 'bad', target_type: 'person', target_id: id('person', 1) }, { start: null, end: null }));
   assert.ok(badAttr.warnings.some((w) => w.includes('subject_id')));
-  assert.ok(n(sem('attribution', 1, 1, { subject_type: 'voiceprint', subject_id: id('voiceprint', 1), target_type: 'person', target_id: id('person', 1) })).fields[0].value.includes('未知'));
+  assert.ok(n(sem('person_attribution', 1, 1, { subject_type: 'voiceprint', subject_id: id('voiceprint', 1), target_type: 'person', target_id: id('person', 1) })).fields[0].value.includes('未知'));
   const art = n(sem('artifact', 1, 1, { activity_id: id('activity', 1), rule_id: id('rule', 1), rule_version: 2, body_md: '# 标题\n\n正文', manual: true, evidence_ids: [id('transcript', 1), 'bad'] }));
   assert.equal(art.markdown[0].text, '# 标题\n\n正文');
   assert.ok(art.fields.find((f) => f.label === '来源').value === '手动应用');
@@ -756,7 +756,7 @@ test('describe: 各类型的展示描述——缺失显示为缺失，畸形进�
   assert.ok(gps.warnings.length);
   assert.equal(gps.headline, '（坐标缺失）');
   assert.equal(n(sem('rule', 1, 1, { scope: 'a', instruction: 'b', enabled: false, activity_id: id('activity', 1) })).fields.find((f) => f.label === '启用').value, '已停用');
-  assert.equal(n(raw('feedback', 'feedback', 1, '2026-10-29T08:00:00Z', '2026-10-29T08:00:00Z', { module: 'attribution', command: { kind: 'rename', target_id: id('person', 1), name: '甲' } })).headline, '反馈：attribution / rename');
+  assert.equal(n(raw('feedback', 'feedback', 1, '2026-10-29T08:00:00Z', '2026-10-29T08:00:00Z', { module: 'recording_attribution', command: { kind: 'rename', target_id: id('person', 1), name: '甲' } })).headline, '反馈：recording_attribution / rename');
 });
 
 test('layout: 时间条泳道分配、裁剪与窗口外计数；刻度随跨度变化；GPS 投影保持比例', () => {
@@ -1287,10 +1287,11 @@ test('overview: 逐类给出 有数据/无数据/无授权/读取失败，不显
   const open = fake.links(env.root()).map((a) => a.attrs.href);
   assert.ok(open.includes('#/people') && open.includes('#/activities'));
   assert.ok(open.includes('#/trace/gps_point'), '没有专属页面的类型落到追溯页');
-  // 17 个类型各探测一次，且只读 1 条
+  // 人物与地点的归属类型独立探测，各，且只读 1 条
   const probes = env.gets().filter((u) => /^\/v1\/records\/[a-z_]+\?limit=1$/.test(u));
-  assert.equal(probes.length, 17);
-  assert.equal(new Set(probes).size, 17);
+  assert.equal(probes.length, 18);
+  assert.ok(probes.includes('/v1/records/person_attribution?limit=1') && probes.includes('/v1/records/place_attribution?limit=1'));
+  assert.equal(new Set(probes).size, 18);
 });
 
 test('overview: 管理员看到插件管理页提示，普通用户没有；服务未就绪会说明', async () => {
@@ -1628,8 +1629,8 @@ test('people: 未知版本号→明确的“没有找到/无授权”，并提�
 
 test('people: “包含已被整体替代的对象”开关改变请求参数；终止版本有醒目标记', async () => {
   const world = mock.createWorld();
-  world.records.push(sem('person', 5, 1, { name: '已替代的人', references: [] }, { writer: 'attribution' }));
-  world.records.push(sem('person', 5, 2, { name: '已替代的人', references: [] }, { writer: 'attribution', status: 'superseded' }));
+  world.records.push(sem('person', 5, 1, { name: '已替代的人', references: [] }, { writer: 'recording_attribution' }));
+  world.records.push(sem('person', 5, 2, { name: '已替代的人', references: [] }, { writer: 'recording_attribution', status: 'superseded' }));
   const env = await ready({ world }, '#/people');
   assert.ok(!env.text().includes('已替代的人'));
   const cb = fake.find(env.root(), (n) => n.localName === 'input' && n.attrs.type === 'checkbox');
@@ -1774,7 +1775,7 @@ test('actions: 结果未知(unknown)状态高亮为需人工核对，不显示�
 test('trace: 输入 ID 自动识别类型（按固定顺序探测）；显示写入方/根反馈/批次；根反馈可查询处理状态（只读）', async () => {
   const P = id('person', 1);
   const env = await ready({}, '#/trace');
-  assert.ok(env.text().includes('用户反馈记录') && env.text().includes('反馈：attribution / rename'));
+  assert.ok(env.text().includes('用户反馈记录') && env.text().includes('反馈：recording_attribution / rename'));
   const idInput = fake.find(env.root(), (n) => n.localName === 'input' && n.attrs.placeholder && n.attrs.placeholder.includes('UUIDv7'));
   idInput.value = 'not-an-id';
   const form = fake.find(env.root(), (n) => n.localName === 'form' && fake.byTag(n, 'select').length === 1 && n.attrs.class === 'row');

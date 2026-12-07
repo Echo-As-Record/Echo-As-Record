@@ -53,7 +53,7 @@ def legacy(pg_dsn):
     bootstrap(pg_dsn, registry)
     store = PostgresStorage(pg_dsn)
     source, target, hidden = (new_id() for _ in range(3))
-    store.client("attribution").write([Create("person", source, {"v": 1})], SYS).check()
+    store.client("recording_attribution").write([Create("person", source, {"v": 1})], SYS).check()
     for module, dtype, rid in (
         ("extraction", "artifact", target),
         ("sample", "sample_item", hidden),
@@ -71,7 +71,9 @@ def legacy(pg_dsn):
             ],
             SYS,
         ).check()
-    store.client("attribution").write([Update("person", source, 1, {"v": 2})], SYS).check()
+    store.client("recording_attribution").write(
+        [Update("person", source, 1, {"v": 2})], SYS
+    ).check()
     operator = AuthOperator(pg_dsn)
     issued = operator.issue_principal("dependency", read_types=["person", "artifact"])
     return dict(
@@ -101,7 +103,7 @@ def test_legacy_partial_graph_live_and_snapshot_still_filter_without_proof(legac
     a = legacy
     with TestClient(create_app(a["service"])) as http, sdk(http, a["dep"]) as client:
         assert "sample_item" not in client.registry.data_types
-        assert "attribution_feedback_result" not in client.registry.data_types
+        assert "recording_attribution_feedback_result" not in client.registry.data_types
         with client.snapshot() as snapshot:
             for reader in (client, snapshot):
                 assert [e.dependent.id for e in reader.dependents_of(a["source"])] == [a["target"]]
@@ -177,30 +179,11 @@ def test_legacy_full_grants_and_request_flags_cannot_mint_strict_proof(legacy, t
             assert conn.execute("SELECT count(*) FROM storage.consumers").fetchone() == (0,)
 
 
-@pytest.mark.parametrize(
-    "profile", ["feedback_only", "attribution_only", "extraction_only", "untrusted"]
-)
-def test_partial_or_plugin_profiles_do_not_enable_strict(pg_dsn, profile):
-    full = registration()
-    extras = [
-        full.get(n) for n in ("attribution_state", "attribution_feedback_result", "rule_selection")
-    ]
-    if profile == "feedback_only":
-        registry = DEFAULT_REGISTRY.extend_core(extras[1])
-    elif profile == "attribution_only":
-        types = dict(DEFAULT_REGISTRY.data_types)
-        types["attribution"] = full.get("attribution")
-        registry = Registry(
-            types, DEFAULT_REGISTRY.event_publishers, DEFAULT_REGISTRY.core_types
-        ).extend_core(*extras[:2])
-    elif profile == "extraction_only":
-        types = dict(DEFAULT_REGISTRY.data_types)
-        types["artifact"] = full.get("artifact")
-        registry = Registry(
-            types, DEFAULT_REGISTRY.event_publishers, DEFAULT_REGISTRY.core_types
-        ).extend_core(extras[2])
-    else:
-        registry = DEFAULT_REGISTRY.extend(*extras)
+@pytest.mark.parametrize("plugin", [True, False])
+def test_generic_registry_and_plugin_name_do_not_enable_strict(pg_dsn, plugin):
+    registry = DEFAULT_REGISTRY
+    if plugin:
+        registry = registry.extend(replace(registration().get("rule_selection"), writer="sample"))
     migrate(pg_dsn)
     bootstrap(pg_dsn, registry)
     operator = AuthOperator(pg_dsn)
@@ -233,7 +216,9 @@ def test_complete_but_invalid_core_bundle_fails_closed_not_legacy(pg_dsn, defect
         registry.core_types,
     )
     if defect == "attribution_caps":
-        types["attribution"] = replace(types["attribution"], requires_dependencies=False)
+        types["person_attribution"] = replace(
+            types["person_attribution"], requires_dependencies=False
+        )
     elif defect == "artifact_caps":
         types["artifact"] = replace(types["artifact"], supports_reevaluation=False)
     elif defect == "selection_caps":
@@ -241,8 +226,8 @@ def test_complete_but_invalid_core_bundle_fails_closed_not_legacy(pg_dsn, defect
     elif defect == "selection_owner":
         types["rule_selection"] = replace(types["rule_selection"], writer="sample")
     elif defect == "completion":
-        types["attribution_completion"] = replace(
-            types["attribution_completion"], reevaluation_result=False
+        types["recording_attribution_completion"] = replace(
+            types["recording_attribution_completion"], reevaluation_result=False
         )
     elif defect == "publisher":
         publishers["reevaluation_requested"] = ("dependency", "sample")
@@ -336,7 +321,12 @@ def test_ordinary_plugin_cannot_switch_mode_or_claim_core_authority(access):
         assert response.status_code == 403
         with pytest.raises(PermissionDenied):
             client.write(
-                [PutSystemRecord("attribution_state", new_id(), {"scheduler_authority": True})], SYS
+                [
+                    PutSystemRecord(
+                        "recording_attribution_state", new_id(), {"scheduler_authority": True}
+                    )
+                ],
+                SYS,
             )
         with pytest.raises(PermissionDenied):
             client.write([request_op(a)], SYS.deeper())
@@ -394,7 +384,7 @@ def test_legacy_consumer_grant_growth_does_not_require_full_graph_or_reconfigure
             restarted.subscribe("dependency.legacy", seen.append, event_types=["data_changed"])
         event = (
             a["store"]
-            .client("attribution")
+            .client("recording_attribution")
             .write([Update("person", a["source"], 2, {"v": 3})], SYS)
             .check()
             .events[0]

@@ -1,9 +1,11 @@
 {
+  "api_version": 2,
   "metadata": {
     "id": "sequential_records",
     "name": "时序记录",
     "category": "application",
-    "description": "按时间浏览可读取的来源记录。"
+    "description": "按时间浏览可读取的来源记录。",
+    "version": "0.1.0"
   },
   "config": {},
   "frontend": {
@@ -13,5 +15,19 @@
       "sequential-records.js"
     ],
     "rail_icon": "sequence"
+  },
+  "requests": [
+    "source_timeline"
+  ],
+  "contract": {
+    "reads_records": [],
+    "entry": "web",
+    "reads_record_classes": [
+      "sequential_record"
+    ]
+  },
+  "settings": {
+    "version": 1,
+    "fields": {}
   }
 }

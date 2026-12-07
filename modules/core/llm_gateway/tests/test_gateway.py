@@ -57,7 +57,7 @@ class SyntheticProvider:
 class Harness:
     def __init__(self, path, *, provider=None, body_policy=None, **options):
         self.store = MemoryStorage(model_body_policy=body_policy or ModelBodyPolicy())
-        self.identities = {TOKEN: "extraction", OTHER: "attribution"}
+        self.identities = {TOKEN: "extraction", OTHER: "recording_attribution"}
         self.journal = Journal(str(path))
         self.provider = provider or SyntheticProvider()
         self.writer = self.store.client("llm_gateway")
@@ -189,7 +189,7 @@ def test_success_metadata_usage_unknown_and_no_events(harness, caplog):
     "change",
     [
         {"module": None},
-        {"module": "attribution"},
+        {"module": "recording_attribution"},
         {"depth": 1},
         {"root_feedback_id": new_id()},
         {"include_body": True},
@@ -253,7 +253,7 @@ def test_no_privileged_caller_impersonation(harness):
     assert harness.post().status_code == 200
     assert harness.post(harness.call(module="llm_gateway")).status_code == 403
     response = harness.client.get("/v1/stats", headers={"Authorization": "Bearer " + OTHER})
-    assert response.json() == {"module": "attribution", "roots": {}}
+    assert response.json() == {"module": "recording_attribution", "roots": {}}
     assert len(harness.provider.calls) == 1
 
 
@@ -381,7 +381,9 @@ def test_rate_limit_persists_restart_and_caller_scoping(tmp_path):
     h = Harness(path, global_rpm=2, caller_rpm=1)
     assert h.post().status_code == 200
     assert h.post().status_code == 429
-    response = h.post(h.call(module="attribution"), headers={"Authorization": "Bearer " + OTHER})
+    response = h.post(
+        h.call(module="recording_attribution"), headers={"Authorization": "Bearer " + OTHER}
+    )
     assert response.status_code == 200
     h.close()
     h = Harness(path, global_rpm=2, caller_rpm=1)
@@ -444,7 +446,7 @@ def test_explicit_body_policy_bounded_scope(tmp_path):
         record = saved.payload
         assert sum(len(record.get(k, "").encode()) for k in ("request_text", "response_text")) <= 24
         assert "request_text" in record
-        other = h.call(module="attribution")
+        other = h.call(module="recording_attribution")
         assert h.post(other, headers={"Authorization": "Bearer " + OTHER}).status_code == 200
         saved = h.writer.get_system_record(other["call_id"])
         assert saved is not None

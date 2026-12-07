@@ -61,7 +61,7 @@ def authenticate(conn: psycopg.Connection, digest: str) -> Principal:
     row = conn.execute(
         "SELECT id,module FROM storage.principals WHERE token_hash=%s AND active", (digest,)
     ).fetchone()
-    if row is None:
+    if row is None or row[1] == "attribution":
         raise AuthenticationError("invalid credentials")
     grants = conn.execute(
         "SELECT data_type,can_subscribe FROM storage.type_grants WHERE principal_id=%s", (row[0],)
@@ -155,6 +155,8 @@ class AuthOperator:
                 "SELECT 1 FROM storage.modules WHERE module=%s", (module,)
             ).fetchone():
                 raise InvalidRequest("module not bootstrapped")
+            if module == "attribution":
+                raise InvalidRequest("unsupported attribution writer")
             # Managed plugins have one stable identity, including while revoked.
             # Core workers may have independent deployment identities. Keep genuine
             # pre-v6 fixtures operable without changing their historical definition.

@@ -34,6 +34,7 @@ from ear_contracts.source_evidence import SOURCE_EVIDENCE
 from ear_storage_client import Context, InvalidRequest, PermissionDenied, PublishReevaluation
 from ear_storage_client.engine import canonical_json
 
+from ear_storage.attribution_profile import LANES, split_specs
 from ear_storage.auth import AuthenticationError, Principal, authenticate
 from ear_storage.reader import ConnectionBoundReader
 from ear_storage.repository import registry_from_db
@@ -43,16 +44,14 @@ from ear_storage.repository import registry_from_db
 EXCLUDED = frozenset(
     {"plugin_management_feedback", "plugin_management_result", "llm_call", SOURCE_EVIDENCE}
 )
-REQUIRED = frozenset({"propagation_record", "attribution_feedback_result"})
+REQUIRED = frozenset({"propagation_record", *(owner + "_feedback_result" for owner, *_ in LANES)})
 GRAPH_READS = frozenset({"dependency_set", "dependents_of", "stale_dependencies"})
 
 
 # This bundle, not a type name or a caller-supplied flag, is deployment opt-in.
-# Attribution-only and extraction-only legacy profiles do not select strict.
+# Generic registrations without the activity-extraction bundle do not select strict.
 PROFILE = "mvp-core-scheduler-v1"
 PROFILE_TYPES = (
-    DataTypeSpec("attribution_state", "system_record", "attribution"),
-    DataTypeSpec("attribution_feedback_result", "system_record", "attribution"),
     DataTypeSpec(
         "rule_selection",
         "semantic",
@@ -73,43 +72,20 @@ def strict_profile(registry: Registry) -> str | None:
     in a candidate are errors, NOT a downgrade. Extensions do not weaken it.
     Read the live database registry, never the caller's filtered registry view.
     """
-    declared = {s.name for s in PROFILE_TYPES} <= registry.core_types
-    present = all(s.name in registry.data_types for s in PROFILE_TYPES)
-    # Recognize a complete candidate BEFORE validating it. Requiring every
-    # is_core bit here would turn one missing provenance bit into a downgrade.
-    # Names alone are not opt-in: genuine single-module profiles may coexist
-    # with plugins occupying other names. Use persisted core/owner evidence.
-    owned_slots = present and all(
-        s.name in registry.core_types or registry.get(s.name).writer == s.writer
-        for s in PROFILE_TYPES
-    )
-    core_slot = any(s.name in registry.core_types for s in PROFILE_TYPES)
-    # A full MVP specification with *all* new provenance bits missing is also
-    # suspicious. Both trusted old core modules must advertise upgraded
-    # capabilities; DEFAULT + untrusted additions remains genuine legacy.
-    upgraded_core = all(
-        name in registry.core_types
-        and name in registry.data_types
-        and registry.get(name).writer == DEFAULT_REGISTRY.get(name).writer
-        and (registry.get(name).requires_dependencies or registry.get(name).supports_reevaluation)
-        for name in ("attribution", "artifact")
-    )
-    if not (declared or (owned_slots and (upgraded_core or core_slot))):
+    # Generic registries need not enable activity extraction or strict scheduling.
+    # Once either trusted designation is present, incomplete coverage is an error.
+    if not (
+        "rule_selection" in registry.core_types
+        or ("rule_selection" in registry and registry.get("rule_selection").writer == "extraction")
+    ):
         return None
     expected = (
         *PROFILE_TYPES,
-        *(
-            replace(
-                DEFAULT_REGISTRY.get(name),
-                supports_reevaluation=True,
-                requires_dependencies=True,
-            )
-            for name in ("attribution", "artifact")
+        *split_specs(),
+        replace(
+            DEFAULT_REGISTRY.get("artifact"), supports_reevaluation=True, requires_dependencies=True
         ),
-        *(
-            DEFAULT_REGISTRY.get(name)
-            for name in ("attribution_completion", "extraction_completion", "propagation_record")
-        ),
+        *(DEFAULT_REGISTRY.get(name) for name in ("extraction_completion", "propagation_record")),
     )
     for spec in expected:
         actual = registry.data_types.get(spec.name)

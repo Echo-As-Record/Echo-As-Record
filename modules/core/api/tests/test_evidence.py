@@ -84,7 +84,7 @@ def semantic(data_type: str, **payload: Any) -> SemanticRecord:
         event_end=None,
         dedup_key=None,
         payload=payload,
-        writer="attribution",
+        writer="recording_attribution",
         root_feedback_id="system",
         depth=0,
         skip_history=False,
@@ -97,13 +97,23 @@ class ScriptedReader:
     """Only query/get are available: any snapshot, count or write is a test failure."""
 
     def __init__(self, query: Callable[[Query], Page] | None = None):
-        self.registry = DEFAULT_REGISTRY
+        self.registry_reads = 0
+        self._registry = DEFAULT_REGISTRY
         self.queries: list[Query] = []
         self.gets: list[str] = []
         self.query_fn = query or (lambda _q: Page((), None))
         self.records: dict[str, SequentialRecord | RawRecord | SemanticRecord | None] = {}
         self.denied_types: set[str] = set()
         self.denied_ids: set[str] = set()
+
+    @property
+    def registry(self):
+        self.registry_reads += 1
+        return self._registry
+
+    @registry.setter
+    def registry(self, value):
+        self._registry = value
 
     def query(self, query: Query) -> Page:
         self.queries.append(query)
@@ -129,7 +139,9 @@ def joined_reader() -> tuple[
     audio = audio.model_copy(update={"event_start": NOW, "event_end": NOW + timedelta(seconds=30)})
     person = semantic("person", name="Synthetic Person", embedding=[0.1], token=STORAGE_USER)
     voice = new_id()
-    attr = semantic("attribution", subject_id=voice, target_id=person.id, target_type="person")
+    attr = semantic(
+        "person_attribution", subject_id=voice, target_id=person.id, target_type="person"
+    )
     segment = raw(
         text="prefix needle suffix",
         voiceprint_id=voice,
@@ -198,7 +210,7 @@ def test_closed_projection_valid_offsets_and_no_file_access(monkeypatch):
     assert result["truncated"] is False
     assert result["next_cursor"] is None
     assert result["report"]["stop_reason"] == "exhausted"
-    assert result["report"]["calls"] == 4
+    assert result["report"]["calls"] == 5
     assert result["report"]["pages"] == 2
     assert result["report"]["read_rows"] == 4
     assert result["report"]["deadline_mode"] == "cooperative"
@@ -311,7 +323,7 @@ def test_no_voiceprint_missing_audio_and_bounded_literal_excerpt():
     assert not search(reader, phrase="Needle")["items"]
 
 
-@pytest.mark.parametrize("where", ["transcript_segment", "attribution", "audio", "person"])
+@pytest.mark.parametrize("where", ["transcript_segment", "person_attribution", "audio", "person"])
 def test_permission_errors_propagate_instead_of_empty_or_partial_success(where):
     reader, _, audio, _, person = joined_reader()
     if where in {"audio", "person"}:
@@ -398,7 +410,7 @@ def test_call_budget_during_join_has_no_unsafe_continuation(monkeypatch, maximum
     monkeypatch.setattr(evidence, "MAX_CALLS", maximum)
     result = search(reader)
     assert result["report"]["calls"] == maximum
-    assert len(reader.queries) + len(reader.gets) == maximum
+    assert len(reader.queries) + len(reader.gets) + reader.registry_reads == maximum
     assert result["report"]["stop_reason"] == "call_budget"
     assert result["items"] == [] and result["truncated"]
     assert result["next_cursor"] is None
@@ -730,7 +742,9 @@ def test_http_live_revocation_and_no_admin_fallback(evidence_http):
     )
 
 
-@pytest.mark.parametrize("target", ["transcript_segment", "attribution", "audio_ref", "person"])
+@pytest.mark.parametrize(
+    "target", ["transcript_segment", "person_attribution", "audio_ref", "person"]
+)
 def test_http_denied_reads_never_return_partial_success(evidence_http, target):
     client, wire, _ = evidence_http
     if target in {"audio_ref", "person"}:

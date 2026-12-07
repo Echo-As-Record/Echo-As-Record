@@ -51,13 +51,11 @@ SYS = Context.system()
 
 def registration():
     types = dict(DEFAULT_REGISTRY.data_types)
-    for name in ("attribution", "artifact"):
+    for name in ("person_attribution", "artifact"):
         types[name] = replace(types[name], supports_reevaluation=True, requires_dependencies=True)
     return (
         Registry(types, DEFAULT_REGISTRY.event_publishers, DEFAULT_REGISTRY.core_types)
         .extend_core(
-            DataTypeSpec("attribution_state", "system_record", "attribution"),
-            DataTypeSpec("attribution_feedback_result", "system_record", "attribution"),
             DataTypeSpec(
                 "rule_selection",
                 "semantic",
@@ -83,7 +81,11 @@ def explicit_grants(registry):
     reads = (
         events
         | {n for n, s in registry.data_types.items() if s.reevaluation_result}
-        | {"propagation_record", "attribution_feedback_result"}
+        | {
+            "propagation_record",
+            "recording_attribution_feedback_result",
+            "location_attribution_feedback_result",
+        }
     )
     return reads, events
 
@@ -103,7 +105,7 @@ def access(pg_dsn):
     )
     store = PostgresStorage(pg_dsn)
     source, target, secondary = new_id(), new_id(), new_id()
-    store.client("attribution").write(
+    store.client("recording_attribution").write(
         [Create("person", source, {"name": "synthetic"})], SYS
     ).check()
     store.client("extraction").write([Create("rule", secondary, {})], SYS).check()
@@ -120,7 +122,7 @@ def access(pg_dsn):
         ],
         SYS,
     ).check()
-    store.client("attribution").write(
+    store.client("recording_attribution").write(
         [Update("person", source, 1, {"name": "changed"})], SYS
     ).check()
     return dict(
@@ -249,7 +251,7 @@ def test_state_rejects_roles_and_self_reported_identity(access, role):
         ("sample_item", True),
         ("sample_completion", False),
         ("propagation_record", False),
-        ("attribution_feedback_result", False),
+        ("recording_attribution_feedback_result", False),
         ("voiceprint", False),
     ],
 )
@@ -363,7 +365,7 @@ def test_revoked_credentials_and_absent_required_registration(pg_dsn):
     issued = operator.issue_principal("dependency", read_types=reads, subscribe_types=reads)
     with TestClient(create_app(StorageService(pg_dsn))) as http, sdk(http, issued) as client:
         with pytest.raises(PermissionDenied):
-            client.scheduler_state()  # baseline lacks attribution_feedback_result
+            client.scheduler_state()  # baseline lacks recording_attribution_feedback_result
         operator.revoke(issued.principal_id)
         with pytest.raises(AuthenticationError):
             client.scheduler_state()

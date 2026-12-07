@@ -27,8 +27,8 @@ from ear_collect_librechat.wire import (
     MessageFrame,
     clean_text,
 )
+from ear_contract_primitives.ids import deterministic_id
 from ear_contracts import FileRef
-from ear_contracts.native_audio import deterministic_id
 from ear_contracts.sequential import NewSequentialRecord
 
 from librechat_adapter.registry import CHAT_ATTACHMENT, CHAT_MESSAGE, CHAT_SESSION

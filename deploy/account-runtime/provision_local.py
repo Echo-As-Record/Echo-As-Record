@@ -56,6 +56,143 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 _LABEL = "ear.c32.claim"
 _POLICIES = {k: core_identity_policies()[k] for k in ("api_user", "extraction", "llm_gateway")}
 _POLICIES["recording"] = IdentityPolicy("adapter", frozenset())
+_OWNERS = ("recording_attribution", "location_attribution")
+
+
+def lane_policies(lane):
+    if lane.plan.fresh_attribution is None:
+        return _POLICIES
+    selected = core_identity_policies()
+    return {key: selected[key] for key in ("api_user", "extraction", "llm_gateway", *_OWNERS)} | {
+        "recording": _POLICIES["recording"]
+    }
+
+
+def _stock_worker():
+    # The restricted rootfs installs tools/mvp_worker.py in site-packages. A
+    # direct host script instead runs from deploy/account-runtime in a trusted
+    # release checkout. Never import the host scheduler to obtain this module.
+    script_dir = Path(__file__).resolve().parent
+    if script_dir.parts[-2:] == ("deploy", "account-runtime"):
+        sys.path.insert(0, str(script_dir.parents[1]))
+        try:
+            from tools import mvp_worker
+        finally:
+            sys.path.pop(0)
+    else:
+        from tools import mvp_worker
+    return mvp_worker
+
+
+def attribution_config(lane, owner, token):
+    mvp_worker = _stock_worker()
+
+    options = lane.plan.fresh_attribution
+    if options is None or owner not in _OWNERS:
+        raise UnknownOutcome("no fresh attribution binding")
+    field = "cosine_threshold" if owner == "recording_attribution" else "gps_threshold_m"
+    return mvp_worker.Settings.model_validate(
+        {
+            "module": owner,
+            "consumer": owner,
+            "storage_token": token,
+            "storage_url": lane.plan.storage_url,
+            "state_dir": str(lane.root / (owner + "-state")),
+            "journal_namespace": lane.plan.claim + ":" + owner,
+            field: getattr(options, field),
+        }
+    )
+
+
+def _attribution_files(lane, owner, entries, *, prepare):
+    from ear_storage_client.worker_transactions import CommitJournal
+
+    mvp_worker = _stock_worker()
+    cfg = attribution_config(lane, owner, entries[owner]["token"])
+    root = Path(cfg.state_dir)
+    receipt = lane.root / (owner + "-state.json")
+    saved = read_document(receipt)
+    if prepare and saved is None:
+        child_directory(lane.root, root.name)
+        state = mvp_worker.State(cfg)
+        try:
+            namespace = json.dumps([cfg.journal_namespace, owner, owner, cfg.storage_url])
+            journal = CommitJournal(root / "journal", namespace=namespace)
+            journal.close()
+        finally:
+            state.close()
+    require_private_settings_root(root)
+    require_private_settings_root(root / "journal")
+    expected = {
+        "identity": entries[owner]["id"],
+        "credential_digest": token_digest(entries[owner]["token"]),
+        "binding": mvp_worker.state_binding(cfg),
+        "inodes": {},
+    }
+    for name in ("identity.json", "runtime.lock", "journal/commits.sqlite3", "journal/worker.lock"):
+        info = (root / name).lstat()
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or stat.S_IMODE(info.st_mode) != 0o600
+            or info.st_uid != os.geteuid()
+            or info.st_nlink != 1
+            or (name == "journal/commits.sqlite3" and info.st_size == 0)
+        ):
+            raise UnknownOutcome("invalid attribution state file")
+        expected["inodes"][name] = [info.st_dev, info.st_ino]
+    if read_document(root / "identity.json") != {"binding": expected["binding"]}:
+        raise UnknownOutcome("attribution worker binding differs")
+    if saved is None and prepare:
+        write_document(receipt, expected)
+    elif expected != saved:
+        raise UnknownOutcome("attribution state receipt differs")
+    return cfg
+
+
+def verify_blank_attribution(lane, entries):
+    from ear_storage_client.worker_transactions import CommitJournal
+
+    for owner in _OWNERS:
+        cfg = _attribution_files(lane, owner, entries, prepare=False)
+        namespace = json.dumps([cfg.journal_namespace, owner, owner, cfg.storage_url])
+        with CommitJournal.hold_drained(Path(cfg.state_dir) / "journal", namespace=namespace):
+            pass
+
+
+def _check_attribution_consumers(dsn, lane, entries, check):
+    if lane.plan.fresh_attribution is None:
+        return
+    broker = relay_config(lane)
+    events = ["data_changed", "reevaluation_requested"]
+    for owner in _OWNERS:
+        check()
+        with connection(dsn) as conn:
+            principal = authenticate(conn, token_digest(entries[owner]["token"]))
+            row = conn.execute(
+                "SELECT principal_id,module,generation,config_text,destination,ready,enabled "
+                "FROM storage.consumers WHERE name=%s",
+                (owner,),
+            ).fetchone()
+            filters = approved_filters(principal, registry_from_db(conn), events, broker.prefix)
+        if (
+            not row
+            or row[:2] != (principal.id, owner)
+            or row[4:] != (broker.destination, True, True)
+            or not re.fullmatch(r"c_[a-f0-9]{48}", row[2])
+        ):
+            raise UnknownOutcome("attribution consumer differs")
+        settings = json.loads(row[3])
+        start = settings.get("start_seq")
+        if (
+            type(start) is not int
+            or start < 1
+            or settings.get("filters") != filters
+            or settings.get("from_beginning") is not False
+            or settings.get("event_types") != events
+        ):
+            raise UnknownOutcome("attribution consumer policy differs")
+        asyncio.run(_stream(broker, may_create=False, consumer=(row[2], start, filters)))
+        _attribution_files(lane, owner, entries, prepare=False)
 
 
 def relay_config(lane: Lane) -> RelayConfig:
@@ -110,7 +247,9 @@ def _database(
     owner, database = sql.Identifier(role), sql.Identifier(db)
     dsn_file = lane.root / "database.json"
     receipt = read_document(dsn_file)
-    expected_receipt = {"database": db, "role": role}
+    # A database always has domain owners. Thresholds govern provisioning the
+    # pumps, never the registry or the authority to adopt an old database.
+    expected_receipt = {"database": db, "role": role, "profile": "mvp-core-split-v1"}
     if resume and receipt != expected_receipt:
         raise UnknownOutcome("database receipt missing or changed")
     with psycopg.connect(
@@ -223,7 +362,7 @@ def _database(
     if receipt is None:
         migrate(lane_dsn)
         bootstrap_core(lane_dsn)
-        write_document(dsn_file, {"database": db, "role": role})
+        write_document(dsn_file, expected_receipt)
     elif receipt != expected_receipt:
         raise UnknownOutcome("database receipt mismatch")
     return lane_dsn
@@ -237,7 +376,7 @@ def _identities(dsn: str, lane: Lane, check: Callable[[], None], *, resume: bool
         child_directory(lane.root, "identities")
     operator = AuthOperator(dsn)
     entries = {}
-    for name, policy in _POLICIES.items():
+    for name, policy in lane_policies(lane).items():
         check()
         path = root / (name + ".json")
         intent = root / (name + ".intent.json")
@@ -364,14 +503,14 @@ def _standby_resources(
         if (
             conn.execute("SELECT id,module FROM storage.identity LIMIT 2").fetchall()
             != [(rule_id, "extraction")]
-            or {row[0] for row in conn.execute("SELECT id FROM storage.principals LIMIT 5")}
+            or {row[0] for row in conn.execute("SELECT id FROM storage.principals LIMIT 16")}
             != {entry["id"] for entry in entries.values()}
             or set(
                 conn.execute("SELECT name,principal_id FROM storage.consumer_identities LIMIT 16")
             )
             != {
                 (name, entries[role]["id"])
-                for role, policy in _POLICIES.items()
+                for role, policy in lane_policies(lane).items()
                 for name in policy.consumers
             }
         ):
@@ -1298,6 +1437,7 @@ class LocalLaneBackend:
         ):
             raise UnknownOutcome("registered extraction configuration mismatch")
         _broker(self.inventory, lane, check, target=target, consumer=(row[2], start, filters))
+        _check_attribution_consumers(dsn, lane, entries, check)
         check()
         self._socket_spec(lane)
         check()
@@ -1362,6 +1502,15 @@ class LocalLaneBackend:
             entries["extraction"]["token"], lane.plan.storage_url, timeout=5
         ) as storage:
             storage.subscribe(CONSUMER, lambda _: None)
+        if lane.plan.fresh_attribution is not None:
+            for owner in _OWNERS:
+                check()
+                _attribution_files(lane, owner, entries, prepare=True)
+                with RemoteStorageClient(
+                    entries[owner]["token"], lane.plan.storage_url, module=owner, timeout=5
+                ) as storage:
+                    storage.subscribe(owner, lambda _: None, from_beginning=False)
+
         if self.inventory.storage_socket_root is not None:
             # Registration does network I/O; recheck before publishing readiness.
             check()

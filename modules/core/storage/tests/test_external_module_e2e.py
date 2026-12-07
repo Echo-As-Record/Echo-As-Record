@@ -155,17 +155,23 @@ def test_external_manifest_cannot_declare_storage_authority(external_package, fi
     manifest = json.loads(path.read_text(encoding="utf-8"))
     manifest[field] = [{"name": OWN_TYPE, "kind": "semantic"}] if field == "types" else ["person"]
     path.write_text(json.dumps(manifest), encoding="utf-8")
-    with pytest.raises(ValueError, match=f"^invalid module manifest: {MODULE}$"):
+    with pytest.raises(
+        ValueError, match=rf"^invalid module manifest: {MODULE}(?: \([^)]*\))?$"
+    ) as exc:
         discover_installed_modules(external_dir=external_package.parent)
+    # No untrusted permission field/value should be echoed through diagnostics.
+    assert field not in str(exc.value) and OWN_TYPE not in str(exc.value)
 
 
-@pytest.mark.parametrize("version", [None, True, "1", 2])
+@pytest.mark.parametrize("version", [None, True, "1", 3])
 def test_external_manifest_requires_supported_version(external_package, version):
     path = external_package / "manifest.json"
     manifest = json.loads(path.read_text(encoding="utf-8"))
     manifest["api_version"] = version
     path.write_text(json.dumps(manifest), encoding="utf-8")
-    with pytest.raises(ValueError, match=f"^invalid (external )?module manifest: {MODULE}$"):
+    with pytest.raises(
+        ValueError, match=rf"^invalid (external )?module manifest: {MODULE}(?: \(api_version\))?$"
+    ):
         discover_installed_modules(external_dir=external_package.parent)
 
 

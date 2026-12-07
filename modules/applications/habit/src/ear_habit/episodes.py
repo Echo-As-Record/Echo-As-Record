@@ -51,7 +51,7 @@ def episode_ops(
         raise ValueError("invalid activity time")
     guards = [
         AssertTypeRevision(kind, reader.type_revision(kind))
-        for kind in ("activity", "transcript_segment", "attribution", "person")
+        for kind in ("activity", "transcript_segment", "person_attribution", "person")
     ]
     segments = []
     for item in iter_query(reader, Query("transcript_segment", time=TimeRange(start, end))):
@@ -78,7 +78,7 @@ def episode_ops(
     for item in resolved:
         if item.attribution is not None:
             a = item.attribution
-            deps[a.id] = VersionRef(data_type="attribution", id=a.id, version=a.version)
+            deps[a.id] = VersionRef(data_type="person_attribution", id=a.id, version=a.version)
     payload = {
         "schema": 1,
         "scope_start": scope,

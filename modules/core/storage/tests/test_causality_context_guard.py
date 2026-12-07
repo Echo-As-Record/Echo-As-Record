@@ -78,7 +78,9 @@ def test_foreign_request_cannot_label_business_execution(setup):
     store, _, target, source, *_ = setup
     req = publish_multi(store, target, source, ())
     with pytest.raises(PermissionDenied):
-        store.client("attribution").write([Create("person", new_id(), {})], Context.of(req))
+        store.client("recording_attribution").write(
+            [Create("person", new_id(), {})], Context.of(req)
+        )
 
 
 @pytest.mark.parametrize("merge", [False, True])
@@ -140,7 +142,7 @@ def test_association_authorization_and_replay_without_finish(setup, denied):
     if operator is None:
         pytest.skip("requires authenticated PostgreSQL")
     person = new_id()
-    store.client("attribution").write([Create("person", person, {})], SYS).check()
+    store.client("recording_attribution").write([Create("person", person, {})], SYS).check()
     operator.set_grants(
         issued.principal_id, read_types=["artifact", "rule", "person", "extraction_completion"]
     )
@@ -170,7 +172,7 @@ def test_new_context_origin_permission_and_source_metadata_precedence(setup):
     if operator is None:
         pytest.skip("requires authenticated PostgreSQL")
     person = new_id()
-    store.client("attribution").write([Create("person", person, {})], SYS).check()
+    store.client("recording_attribution").write([Create("person", person, {})], SYS).check()
     req = publish_multi(store, target, source, ())
     ctx = replace(Context.of(req), additional_causes=(trace(person, dtype="person"),))
     before = events(store)

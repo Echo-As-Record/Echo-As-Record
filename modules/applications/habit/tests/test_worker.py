@@ -3,7 +3,7 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from ear_contracts import DEFAULT_REGISTRY, Cause, SemanticRecord, new_id
+from ear_contracts import DEFAULT_REGISTRY, Cause, SemanticRecord, VersionRef, new_id
 from ear_habit.episodes import find_episode
 from ear_habit.store import BUCKET_TYPE, extend_registry, find_bucket
 from ear_habit.worker import PersonMemoryWorker
@@ -13,6 +13,7 @@ from ear_storage_client import (
     Create,
     MemoryStorage,
     PublishReevaluation,
+    RegisterDependencies,
     Update,
 )
 from ear_storage_client.testing import make_sequential, ts
@@ -21,7 +22,7 @@ from ear_storage_client.testing import make_sequential, ts
 def setup_worker():
     since = datetime.now(UTC) - timedelta(seconds=1)
     storage = MemoryStorage(extend_registry(DEFAULT_REGISTRY), duplicate_delivery=True)
-    owner, adapter = storage.client("attribution"), storage.client("adapter")
+    owner, adapter = storage.client("recording_attribution"), storage.client("adapter")
     a, b, voice, attr, activity = (new_id() for _ in range(5))
     owner.write(
         [Create("person", a, {"name": "A"}), Create("person", b, {"name": "B"})], Context.system()
@@ -33,8 +34,19 @@ def setup_worker():
     owner.write(
         [
             Create(
-                "attribution", attr, {"subject_id": voice, "target_id": a, "target_type": "person"}
-            )
+                "person_attribution",
+                attr,
+                {
+                    "subject_type": "voiceprint",
+                    "user_protected": False,
+                    "subject_id": voice,
+                    "target_id": a,
+                    "target_type": "person",
+                },
+            ),
+            RegisterDependencies(
+                "person_attribution", attr, [VersionRef(data_type="person", id=a, version=1)]
+            ),
         ],
         Context.system(),
     ).check()
@@ -77,16 +89,25 @@ def test_automatic_event_and_correction_update_daily_weekly_and_episode():
     worker.handle(event)  # redelivery must not create a version
     redelivered = find_bucket(client, f"{a}:day:2026-11-20")
     assert redelivered is not None and redelivered.version == before_version
-    current = storage.client("attribution").get(attr)
+    current = storage.client("recording_attribution").get(attr)
     assert isinstance(current, SemanticRecord)
-    storage.client("attribution").write(
+    storage.client("recording_attribution").write(
         [
             Update(
-                "attribution",
+                "person_attribution",
                 attr,
                 current.version,
-                {"subject_id": voice, "target_id": b, "target_type": "person"},
-            )
+                {
+                    "subject_type": "voiceprint",
+                    "user_protected": False,
+                    "subject_id": voice,
+                    "target_id": b,
+                    "target_type": "person",
+                },
+            ),
+            RegisterDependencies(
+                "person_attribution", attr, [VersionRef(data_type="person", id=b, version=1)]
+            ),
         ],
         Context.system(),
     ).check()
@@ -116,7 +137,12 @@ def test_reevaluation_writes_unchanged_completion_atomically():
                 PublishReevaluation(
                     BUCKET_TYPE,
                     bucket.id,
-                    Cause(data_type="attribution", data_id=attr, old_version=None, new_version=1),
+                    Cause(
+                        data_type="person_attribution",
+                        data_id=attr,
+                        old_version=None,
+                        new_version=1,
+                    ),
                     "check",
                 )
             ],

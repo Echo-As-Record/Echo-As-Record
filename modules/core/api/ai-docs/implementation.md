@@ -32,7 +32,7 @@ based-on: 重构基线 10f8d0d 的 modules/core/api、Storage SDK、部署接线
 
 - `load_settings` 只读受保护文件（无符号链接、当前 UID、普通单链接、无组/其他权限、≤64 KiB、拒绝重复键并核对读取前后元数据）。默认只收一份 Authorization Bearer；`Boundary` 限制请求总量、时长与 Origin，免登录模式再校验 Host、`Sec-Fetch-Site` 以及写请求的显式同源 Origin。部署须保持回环隔离并仅允许获准操作者访问转发。
 - `authenticated(..., admin=False, session=False)` 在回环管理员测试模式固定选择普通业务、管理或会话绑定；不根据请求自报或 403 回退。`Upstream._verify` 复核存储的身份并阻止两绑定解析到同一存储主体；真正读写仍由存储按其当前授权决定。插件目录只调存储的管理目录，不回退到业务登记表。公开 `/v1/session` 不返回凭据、角色或绑定。
-- `submit_feedback` 用主体和 `request_id` 导出反馈 ID，通过 `Context.feedback` 写 `AppendRaw`；回执不可信时重放同一请求并复用 ID。活动提取查 `extraction_run`；归属查 `attribution_feedback_result`。旧持久信封使用 `pending_contract` 以保持重放；对外投影可为 `attribution_result_query`。依赖分析的 `reevaluate_related` 在这个入口只记录。跨模块共享字段须按仓库规则审核。
+- `submit_feedback` 用主体和 `request_id` 导出反馈 ID，通过 `Context.feedback` 写 `AppendRaw`；回执不可信时重放同一请求并复用 ID。活动提取查 `extraction_run`；归属按真实所属方查 `recording_attribution_feedback_result` 或 `location_attribution_feedback_result`，对外投影为 `attribution_result_query`。依赖分析的 `reevaluate_related` 在这个入口只记录。跨模块共享字段须按仓库规则审核。
 - `evidence.py` 走 `Reader.query/get`、候选/页/对象计账与响应限额；签名短期游标绑定查询，仅当前进程有效，每次读取仍须授权。`live_best_effort` 可截断，10 秒检查点位于同步调用之间；单次底层读取可能继续执行并在返回前占用超过计账预算的内存。`transcript_search.py` 在单次请求内使用同一快照，MCP 的后续分页请求重新取快照。MCP 仅用客户端注入的 `EAR_API_URL`、`EAR_API_TOKEN`；写反馈工具须用户确认。[只读优先提案](../../../../docs/proposals/mcp-interface.md)尚未采纳。
 - 通用记录 API 按服务端权限返回完整 payload；UI 字段裁剪用于显示。专用投影通常只返回元数据；MCP 音频片段定位可返回获准记录中的相对文件引用。聊天证据、通用证据有独立开关，读取须有对应类型授权。
 
@@ -40,7 +40,7 @@ based-on: 重构基线 10f8d0d 的 modules/core/api、Storage SDK、部署接线
 
 - `create_app` 发现一次可信 `manifest.json`，Web 展示、模块资源和 `ModuleCenter` 使用同一目录快照。公开 `/v1/web-views`、`/v1/settings/navigation` 只返回展示信息；资源路由仅加载清单声明的同包 JS/CSS。只有具备运行控制接线的安装项才可启停。`RetiredResultsStatus` 只验证并丢弃旧宿主返回的 `results` 状态。宿主代理及权限见 [宿主代理模板](../../../../deploy/systemd/ear-module-broker.service) 和 [`tools/ear_module_broker.py`](../../../../tools/ear_module_broker.py)。
 - 录音 Web 入口受理上传并查状态，另由预处理识别和入库。身份、同源、策略、上传槽位在读取大请求体前检查，真正提交前还要复核。共享 spool 与兼容通路见[录音收件](../../../preprocessing/recording/ai-docs/recording-intake.md)和[手机客户端协议](../../../../docs/modules/phone-client-protocol.md)。
-- GPS 的 `LocationConnection` 使用独立凭据访问存储的专用 `/v1/location-intake`。预览只读；确认须带专用同源头，并再次核对准入后才写入。关闭收件阻止新提交，保留回执和归属已有订阅。归属处理边界见[归属的实现](../../../../libs/ear_attribution/ai-docs/implementation.md)。
+- GPS 的 `LocationConnection` 使用独立凭据访问存储的专用 `/v1/location-intake`。预览只读；确认须带专用同源头，并再次核对准入后才写入。关闭收件阻止新提交，保留回执和归属已有订阅。归属处理边界见[位置模块](../../../preprocessing/location/README.md)。
 
 ## 外部动作与恢复
 

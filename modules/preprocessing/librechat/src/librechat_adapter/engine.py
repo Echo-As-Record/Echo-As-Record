@@ -3,7 +3,7 @@
 一个数据批次内的顺序固定为 会话 → 附件 → 消息，保证收到消息事件时它引用的附件记录已可读；
 附件总是先于引用它的消息出现在流里，因此即使分批提交，附件也先于消息提交。
 文件字节先落盘（校验大小和 SHA-256）再写记录，所以 file_ref 永远指向已存在的文件。
-写入复用共享的 `append_capture_batch`：CommitUnknown 用同一 request_id 重放，
+写入复用共享的 `append_record_batch`：CommitUnknown 用同一 request_id 重放，
 资源限制不拆批地报告，冲突和不可用都映射为明确的结果。
 """
 
@@ -34,8 +34,8 @@ from ear_collect_librechat.wire import (
     parse_frame,
 )
 from ear_contracts.sequential import SequentialRecord
-from ear_preprocessing_support.publish import Failed, Ingested, Pending, append_capture_batch
-from ear_storage_client import StorageClient
+from ear_storage_client import Context, StorageClient
+from ear_storage_client.batch import BatchPending, BatchWritten, append_record_batch
 
 from librechat_adapter.convert import (
     PREPROCESSOR_ID,
@@ -378,8 +378,8 @@ class Ingestor:
                 records.append(build_record(draft, revision + 1, self.config))
         if not records:
             return
-        outcome = append_capture_batch("librechat", records, storage=self.storage)
-        if isinstance(outcome, Ingested):
+        outcome = append_record_batch(records, storage=self.storage, context=Context.system())
+        if isinstance(outcome, BatchWritten):
             report.written.update(outcome.written)
             report.deduplicated += outcome.deduplicated
             if outcome.deduplicated:
@@ -387,13 +387,11 @@ class Ingestor:
                 # get_many 静默返回空）。编辑可能没有落地，必须报警而不是推进水位。
                 report.anomalies += outcome.deduplicated
                 report.retry_needed = True
-        elif isinstance(outcome, Pending):
+        elif isinstance(outcome, BatchPending):
             report.retry_needed = True
             raise RetryLater(outcome.reason)
-        elif isinstance(outcome, Failed):
+        else:
             raise StorageRejected(outcome.reason)
-        else:  # pragma: no cover - append_capture_batch never returns AlreadyIngested
-            raise StorageRejected("未知的写入结果")
 
     def _latest_revisions(self, drafts: list[Draft]) -> dict[tuple[str, str], tuple[int, Any]]:
         """沿 r1、r2、… 探测 ① 里已有的修订；返回每个对象的 (最大修订号, 其内容指纹)。"""

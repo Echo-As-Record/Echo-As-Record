@@ -3,7 +3,7 @@ name = "ear-preprocess-recording"
 version = "0.1.0"
 description = "Native recording, voice attribution and migration of recognized recordings"
 requires-python = ">=3.12"
-dependencies = ["ear-collect-legacy", "ear-contracts", "ear-materials", "ear-preprocessing-support", "ear-storage-client", "httpx>=0.28", "pydantic>=2.9"]
+dependencies = ["ear-collect-legacy", "ear-contracts", "ear-recording-contracts", "ear-contract-primitives", "ear-materials", "ear-recording-interface", "ear-module-sdk", "ear-storage-client", "httpx>=0.28", "pydantic>=2.9"]
 
 [project.scripts]
 ear-adapter = "ear_adapter.__main__:main"
@@ -13,7 +13,8 @@ ear-native-worker = "ear_adapter.native_worker_cli:main"
 ear-collect-legacy = { workspace = true }
 ear-contracts = { workspace = true }
 ear-materials = { workspace = true }
-ear-preprocessing-support = { workspace = true }
+ear-recording-interface = { workspace = true }
+ear-module-sdk = { workspace = true }
 ear-storage-client = { workspace = true }
 
 [build-system]
@@ -22,3 +23,7 @@ build-backend = "uv_build"
 
 [tool.uv.build-backend]
 module-name = ["ear_adapter", "ear_recording_attribution"]
+
+[tool.uv]
+# In-place demo updates must rebuild local wheels when runtime sources change.
+cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*.py" }]

@@ -24,6 +24,7 @@ from ear_api.interaction_paths import (
     require_private_settings_root,
 )
 from provision_accounts import (
+    FreshAttribution,
     HostConfig,
     HostInventory,
     MappedLayoutBackend,
@@ -40,6 +41,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class Seed(BaseModel):
+    fresh_attribution: FreshAttribution | None = Field(default=None, exclude_if=lambda v: v is None)
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True, hide_input_in_errors=True)
     claim: str = Field(pattern=r"\A[0-9a-f]{24}\z")
     pg_password: str = Field(pattern=r"\A[A-Za-z0-9_-]{43}\z", repr=False)
@@ -116,6 +118,7 @@ def fill(cfg: HostConfig, mapped_root: Path | None = None) -> str:
         os.fsync(fd)
         info = root.lstat()
         seed = Seed(
+            fresh_attribution=cfg.fresh_attribution,
             claim=secrets.token_hex(12),
             pg_password=secrets.token_urlsafe(32),
             fingerprint=fp,
@@ -159,6 +162,8 @@ def take(
         return None
     require_private_settings_root(source)
     seed = _seed(source, fresh.fingerprint)
+    if seed.fresh_attribution != fresh.fresh_attribution:
+        raise UnknownOutcome("standby database attribution profile mismatch")
     binding = {
         "version": 1,
         "claim": seed.claim,
@@ -183,10 +188,15 @@ def take(
             if consumed is not None:
                 raise UnknownOutcome("standby assignment subject conflict")
             return None
-        if not plan.standby_database or (plan.fingerprint, plan.claim, plan.pg_password) != (
-            fresh.fingerprint,
-            seed.claim,
-            seed.pg_password,
+        if (
+            plan.fresh_attribution != seed.fresh_attribution
+            or not plan.standby_database
+            or (plan.fingerprint, plan.claim, plan.pg_password)
+            != (
+                fresh.fingerprint,
+                seed.claim,
+                seed.pg_password,
+            )
         ):
             raise UnknownOutcome("standby claim differs")
     if {plan.storage_port, plan.nats_port, plan.gateway_port} & reserved_ports:
@@ -209,9 +219,14 @@ def take(
 
 def verify_seed(lane) -> None:
     seed = _seed(lane.root, lane.plan.fingerprint)
-    if not lane.plan.standby_database or (seed.claim, seed.pg_password) != (
-        lane.plan.claim,
-        lane.plan.pg_password,
+    if (
+        lane.plan.fresh_attribution != seed.fresh_attribution
+        or not lane.plan.standby_database
+        or (seed.claim, seed.pg_password)
+        != (
+            lane.plan.claim,
+            lane.plan.pg_password,
+        )
     ):
         raise UnknownOutcome("claimed database differs from standby source")
     # Complete uncertain move durability even when resuming after a crash.

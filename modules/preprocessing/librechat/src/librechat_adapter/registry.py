@@ -7,8 +7,8 @@ from __future__ import annotations
 
 from ear_contracts import DEFAULT_REGISTRY, Registry
 from ear_contracts import DataTypeSpec as DataTypeSpec
-from ear_contracts.optional_sources import CHAT_TYPES as CHAT_TYPES
 from ear_contracts.optional_sources import chat_specs as chat_specs
+from ear_librechat_contracts.chat import CHAT_TYPES as CHAT_TYPES
 
 CHAT_SESSION = "chat_session"
 CHAT_MESSAGE = "chat_message"

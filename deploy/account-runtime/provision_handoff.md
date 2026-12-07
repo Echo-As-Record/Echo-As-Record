@@ -43,6 +43,14 @@ Use an installed Ear Python environment on Linux and an **owner-only 0600** JSON
 
 可选 `materials_policy_file` 放在独立的受信 `0700` 父目录下，权限 `0600`。使用现行材料策略声明来源、类型、版本和目标。初始化为每户绑定公共 Intake 的私有 SQLite inbox、配对存储和处理范围；安装的可信调用方使用 `provision_materials.bind_materials_ingress` / `bind_materials_worker`，不为图片或每个账号额外创建消息服务。不提供新的公开手机路由，不运行通用 OCR。安装或改变策略必须考虑已有 inventory 指纹，不会替现有账号重建收件。
 
+## 新账号的人物和地点归属（可选）
+
+受信宿主可在 `HostConfig` 顶层提供 `fresh_attribution` 对象，显式填写目标环境校准的 `cosine_threshold`（−1 至 1）和 `gps_threshold_m`（正数）。缺省不开启；账号请求、模块清单和用户上传均不能设置它。这不启用语音识别、位置采集或补扫。新账号计划和备用库锁定该选择。此选项控制新账号的归属凭据和调度，不选择库的归属格式：未设置阈值的新账号同样使用分域库。旧统一归属库不受支持；校验失败应保留旧资源并另建新库，不补发凭据、不自动清理。
+
+启用 `fresh_attribution` 时，宿主为分域新库单独签发 `recording_attribution` 和 `location_attribution`，在账号发布前为两者分别绑定持久消费者和事务日志。受信的 `managed_runtime.py` 在原有串行循环内按实际账号状态工作，每户每轮两侧各最多取一条，不新增常驻进程或 GPU 配额。未归属的备用槽不领取；不复用录音采集器、API或其他账号的令牌。停用或移除账号后不允许新轮询，已准入的操作可以完成；关闭宿主选项并重启后停止调度，但不删除历史、积压和身份。恢复时参数须与实体计划匹配。不要重建缺失的身份、消息消费者或日志来消除错误。上传开关不是这个后台消费者的开关。
+
+非 C32 的单账号空库可分别运行 `ear-storage bootstrap-core` 与 `ear-storage init-core-identities --output <新的绝对私有输出文件>`（数据库连接与管理身份的顺序见[存储部署](../../modules/core/storage/ai-docs/deployment.md)）。为两侧准备不同的 `0600` 私有 JSON（UID 10001）：`module` 与 `consumer` 都填各自的上述身份，`storage_url` 指向该账号 Storage，`storage_token` 取本侧凭据，`state_dir` 填 `/state`，`journal_namespace` 取各自稳定的命名空间；人物侧只给声纹阈值，地点侧只给 GPS 阈值。将两份文件路径分别绑定 `EAR_RECORDING_ATTRIBUTION_CONFIG_FILE`、`EAR_LOCATION_ATTRIBUTION_CONFIG_FILE`，用[分域 overlay](../compose.split-attribution.yaml)与基础 Compose 组合，显式选 `--profile split-attribution`。这两个服务不共享凭据或卷；各消费者均应在首次接入该账号材料之前就绪。这不是针对已写入数据库的在线升级方式。
+
 ## 空闲开通与计时
 
 默认仍在用户点击后为该户创建资源。仅在显式开启的受管部署上，可将耗时从用户请求移到实例空闲期：

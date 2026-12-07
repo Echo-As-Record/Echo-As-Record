@@ -219,7 +219,7 @@ Ear Web 宿主管理导航、设置、明暗主题、侧栏和主区。位置信
 
 模块 Web 视图随自己的安装包提供；挂载和设置入口见下文。
 
-- **位置**：`/results/?view=module&item=location`。只收手动选取的 UTF-8 JSON 文件，结构为 `{"points":[{"sampled_at":"2026-11-28T09:30:00-07:00","latitude":0,"longitude":0}]}`。每批 1–128 点且不超过 64 KiB；时间必须带明确时区，纬度 `[-90,90]`，经度 `[-180,180]`。确认后才接收；同一时刻和坐标的点幂等去重，同批任意排序复用同一回执。可明确选择以前采集的点，处理范围限本次手动提交。可选配置为 `location_upload_owner`（指定普通用户 `subject`）、独立的 `location_upload_storage_token`（存储的专用收件身份）及 `public_origin`。API：`POST /v1/location-uploads/preview` 预览、`POST /v1/location-uploads` 确认（须带 `X-Location-Upload-Confirm: true`）、`GET /v1/location-uploads` 与 `GET /v1/location-uploads/{id}` 查看回执。回执确认收件，新入库点由既有唯一归属写者处理。关闭位置收件只阻止新提交，保留既有回执、归属订阅和其他来源的独立路径。
+- **位置**：`/results/?view=module&item=location`。只收手动选取的 UTF-8 JSON 文件，结构为 `{"points":[{"sampled_at":"2026-11-28T09:30:00-07:00","latitude":0,"longitude":0}]}`。每批 1–128 点且不超过 64 KiB；时间必须带明确时区，纬度 `[-90,90]`，经度 `[-180,180]`。确认后才接收；同一时刻和坐标的点幂等去重，同批任意排序复用同一回执。可明确选择以前采集的点，处理范围限本次手动提交。可选配置为 `location_upload_owner`（指定普通用户 `subject`）、独立的 `location_upload_storage_token`（存储的专用收件身份）及 `public_origin`。API：`POST /v1/location-uploads/preview` 预览、`POST /v1/location-uploads` 确认（须带 `X-Location-Upload-Confirm: true`）、`GET /v1/location-uploads` 与 `GET /v1/location-uploads/{id}` 查看回执。回执确认收件，新入库点由位置归属写者处理。关闭位置收件只阻止新提交，保留既有回执、归属订阅和其他来源的独立路径。
 - **录音**：`/results/?view=module&item=recording`，保留 `/recording-upload/`。仅接受录音和必要采集元数据。列表与结果由同一个普通所有者绑定读取；只有已确认入库的录音才展示转写、当前说话人标签与环境音。正式识别 worker 单独部署；无可验证的处理状态时仅展示收件状态。
 
 录音结果由 `GET /v1/recording-uploads/{id}/result` 返回：未确认发布为 404；`part=transcript` 或 `part=ambient` 可跟随相应 `next_cursor`。人物取同一授权快照内的当前归属，未知时保留局部说话人标识；不返回文件路径、向量或 GPS。
@@ -386,10 +386,12 @@ JSON 配置必须是当前用户拥有的单链接普通文件，路径指向实
 
 - `module` 为 `extraction` 时，`command` 沿用 活动提取 既有的 `Command`，返回 `integration: "existing_command"`，状态来自对应的 `extraction_run`。
 - `module` 为 `attribution` 或 `dependency` 时，只接受 `correct_attribution`、`confirm_attribution`、`add_reference`、`remove_reference`、`rename`、`create_place`、`reattribute_range`（属 attribution）和 `reevaluate_related`（属 dependency）。
-  - **`attribution` 命令**：受理时返回 `integration: "attribution_result_query"` 和业务状态 `pending`。状态查询读归属写的 `attribution_feedback_result`（可信 core 单写类型）；在归属写出该回执前保持 `pending`，即使反馈已被领取或标为 `MarkProcessed`。成功或拒绝由回执给出，拒绝只回显白名单内的错误码，其余统一为 `attribution_rejected`；畸形或有歧义的回执、类型未登记时返回 503，缺该类型的读授权返回 403（旧登记表上的受理与重放仍可用）。
+  - **`attribution` 命令**：这是客户端传递的业务名，不是存储写者。API 使用当前账号的存储凭据核对声纹/GPS 和目标实体，选择 `recording_attribution` 或 `location_attribution`。跨域、无权、未知或不完整的输入不会转发；客户端不能自行指定写者。
+  - 受理返回 `integration: "attribution_result_query"` 和 `pending`。只有可信的 `recording_attribution_feedback_result` 或 `location_attribution_feedback_result` 才能证明对应操作完成，不能把“已受理”当成“已生效”。
+  - 记录、列表、版本与历史按实际类型分别查询：`/v1/records/person_attribution` 或 `/v1/records/place_attribution`，遵循普通记录接口的授权和分页规则。不提供旧统一关系的查询别名。
   - **`create_place`**：请求体为 `name`（1–256 字符）与 `gps_ids`（非空、至多 100 个、无重复、UUIDv7）；归属 在一个受围栏的批次里新建地点，并把这些 GPS 点归属到它（沿用已有归属对象的 ID，移除旧参考，新版本带完整依赖字段），`expected_version` 须为空，受保护的归属拒绝。成功回执的元数据只含 `new_target_id`、`subject_ids`、`attribution_ids`；`new_target_id` 是单个 UUIDv7，两个数组各有 1–100 个唯一 UUIDv7、等长，且 `subject_ids` 与存储的 `gps_ids` 顺序一致；不透传名字、提示词或令牌。
-  - **`reattribute_range`**：API 按请求模型受理，归属写 `unsupported_command` 拒绝回执；此命令在 API 的结果投影支持集之外。
-  - 为保留原请求指纹与重放，原始反馈信封中的 `integration` 保持 `pending_contract`；响应与状态投影使用 `attribution_result_query`。
+  - **`reattribute_range`**：无法唯一选择所属域，返回 422，不广播、不排队。
+  - 归属反馈信封中的 `integration` 保持 `pending_contract`；响应与状态投影使用 `attribution_result_query`。
   - **`dependency` 命令**：写入后返回 `integration: "pending_contract"`，状态保持 `pending`，消费处理待接入。
 - `status_scope` 固定为 `feedback_processing_not_external_execution`；外部执行状态走动作建议端点。
 
@@ -434,7 +436,7 @@ env_vars = ["EAR_API_URL", "EAR_API_TOKEN"]
 | `find_person` | 按完整姓名查当前人物，返回 ID，支持游标。同名时让用户明确目标。 |
 | `new_request_id` | 为一次新纠正分配 UUIDv7，调用方保存供重试。 |
 | `correct_attribution` | 用户确认后，传声纹 ID、原人物 ID、新人物 ID 和请求 ID；同一操作重试复用全部参数。纠正对象是声纹，同一声纹可能对应多条转写。 |
-| `feedback_status` | 用受理回执中的反馈 ID 查处理状态。归属的纠正显示 `attribution_result_query`；归属尚未写入结果时为 `pending`，存储的登记表没有 `attribution_feedback_result` 时返回 503。 |
+| `feedback_status` | 用受理回执中的反馈 ID 查处理状态。归属的纠正显示 `attribution_result_query`；归属尚未写入结果时为 `pending`，存储未登记对应的可信回执类型时返回 503。 |
 
 查询对应 API 的 `GET /v1/evidence` 和 `GET /v1/persons`，沿用调用方对存储的权限。录音位置依据预处理的 `audio_ref.file_ref`（相对 Octopus 数据根目录）；实际回听需要客户端能访问对应文件。读取工具查询已入库的数据；纠正由独立的反馈写工具受理。[只读优先 MCP 提案](../../../docs/proposals/mcp-interface.md)仍待采纳。
 

@@ -1,0 +1,45 @@
+# Optional single-account workers. Configure each threshold and credential explicitly.
+# Do not use this overlay for a C32 lane. See deploy/account-runtime/provision_handoff.md.
+x-attribution-worker: &worker
+  profiles: [split-attribution]
+  image: ${EAR_MVP_WORKER_IMAGE:-ear-mvp-worker:local}
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile.worker
+  user: "10001:10001"
+  restart: "no"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: ['/tmp:size=8m,noexec,nosuid,nodev']
+  mem_limit: 256m
+  cpus: 0.5
+  pids_limit: 64
+  stop_grace_period: 5m
+  networks: [frontend]
+  depends_on:
+    storage:
+      condition: service_healthy
+  deploy:
+    replicas: 1
+services:
+  recording-attribution:
+    <<: *worker
+    secrets:
+      - source: recording_attribution_config
+        target: worker-config.json
+    volumes: [recording_attribution_state:/state]
+  location-attribution:
+    <<: *worker
+    secrets:
+      - source: location_attribution_config
+        target: worker-config.json
+    volumes: [location_attribution_state:/state]
+secrets:
+  recording_attribution_config:
+    file: ${EAR_RECORDING_ATTRIBUTION_CONFIG_FILE:?Private recording-attribution configuration required}
+  location_attribution_config:
+    file: ${EAR_LOCATION_ATTRIBUTION_CONFIG_FILE:?Private location-attribution configuration required}
+volumes:
+  recording_attribution_state:
+  location_attribution_state:

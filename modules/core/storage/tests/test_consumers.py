@@ -770,7 +770,7 @@ def test_data_changed_type_filters_no_other_types(setup):
     ):
         seen = []
         sdk.subscribe("extraction.worker", seen.append, event_types=["data_changed"])
-        store.client("attribution").write([Create("person", new_id(), {})], SYS).check()
+        store.client("recording_attribution").write([Create("person", new_id(), {})], SYS).check()
         wanted = (
             store.client("extraction")
             .write([Create("activity", new_id(), {})], SYS)

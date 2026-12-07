@@ -7,11 +7,12 @@ import math
 import os
 import signal
 import sqlite3
+from functools import partial
 from pathlib import Path
 from threading import Event
 
 import httpx
-from ear_preprocessing_support.cli import _emit, _interval
+from ear_module_sdk.cli import emit_event, polling_interval
 from ear_storage_client import InvalidRequest, PermissionDenied
 from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.remote_errors import (
@@ -24,6 +25,8 @@ from ear_storage_client.remote_errors import (
 
 from geo_adapter.providers import AmapProvider, ConfigurationError, NominatimProvider, Provider
 from geo_adapter.runtime import Cache, Runner
+
+_emit = partial(emit_event, "adapter")
 
 
 def number(name: str, default: str, low: float, high: float) -> float:
@@ -38,7 +41,7 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("dry-run")
     commands.add_parser("once")
-    commands.add_parser("run").add_argument("--interval", type=_interval, default=60.0)
+    commands.add_parser("run").add_argument("--interval", type=polling_interval, default=60.0)
     args = parser.parse_args(argv)
     stop = Event()
     previous = {

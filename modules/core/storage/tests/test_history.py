@@ -273,7 +273,7 @@ def test_permission_restoration_failure_retry_and_selected_types(setup, monkeypa
     assert pending["status"] == "pending" and pending["need_recovery_decision"]
     future, old_newtype = new_id(), new_id()
     backend.client("extraction").write([Create("activity", future, {})], SYS).check()
-    backend.client("attribution").write([Create("person", old_newtype, {})], SYS).check()
+    backend.client("recording_attribution").write([Create("person", old_newtype, {})], SYS).check()
     monkeypatch.setattr(service.consumers.broker, "call", original)
     final = processor.process(accepted["feedback_id"])
     if choice == "catch_up":
@@ -285,7 +285,7 @@ def test_permission_restoration_failure_retry_and_selected_types(setup, monkeypa
         return
     assert final["status"] == "succeeded" and not final["need_recovery_decision"]
     newtype = new_id()
-    backend.client("attribution").write([Create("person", newtype, {})], SYS).check()
+    backend.client("recording_attribution").write([Create("person", newtype, {})], SYS).check()
     relay(setup)
     assert drain(service.consumers, plugin.token, "sample.managed") == [future, newtype]
 

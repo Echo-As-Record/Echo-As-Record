@@ -6,9 +6,13 @@ WORKDIR /app
 ENV UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy UV_COMPILE_BYTECODE=0
 COPY pyproject.toml uv.lock ./
 # Keep every workspace manifest visible even when selecting only worker packages.
-COPY libs/ear_contracts/pyproject.toml libs/ear_contracts/pyproject.toml
-COPY libs/ear_storage_client/pyproject.toml libs/ear_storage_client/pyproject.toml
-COPY libs/ear_module_sdk/pyproject.toml libs/ear_module_sdk/pyproject.toml
+COPY modules/core/framework/contracts/pyproject.toml modules/core/framework/contracts/pyproject.toml
+COPY modules/core/framework/primitives/pyproject.toml modules/core/framework/primitives/pyproject.toml
+COPY modules/preprocessing/location/contracts/pyproject.toml modules/preprocessing/location/contracts/pyproject.toml
+COPY modules/preprocessing/recording/contracts/pyproject.toml modules/preprocessing/recording/contracts/pyproject.toml
+COPY modules/preprocessing/librechat/contracts/pyproject.toml modules/preprocessing/librechat/contracts/pyproject.toml
+COPY modules/core/storage/client/pyproject.toml modules/core/storage/client/pyproject.toml
+COPY modules/core/framework/sdk/pyproject.toml modules/core/framework/sdk/pyproject.toml
 COPY modules/core/storage/pyproject.toml modules/core/storage/pyproject.toml
 COPY modules/collection/legacy_ear/pyproject.toml modules/collection/legacy_ear/pyproject.toml
 COPY modules/collection/librechat/pyproject.toml modules/collection/librechat/pyproject.toml
@@ -16,27 +20,31 @@ COPY modules/core/materials/pyproject.toml modules/core/materials/pyproject.toml
 COPY modules/preprocessing/recording/pyproject.toml modules/preprocessing/recording/pyproject.toml
 COPY modules/preprocessing/location/pyproject.toml modules/preprocessing/location/pyproject.toml
 COPY modules/preprocessing/librechat/pyproject.toml modules/preprocessing/librechat/pyproject.toml
-COPY libs/ear_preprocessing_support/pyproject.toml libs/ear_preprocessing_support/pyproject.toml
+COPY modules/preprocessing/recording/interface/pyproject.toml modules/preprocessing/recording/interface/pyproject.toml
 COPY modules/core/ingest/pyproject.toml modules/core/ingest/pyproject.toml
-COPY libs/ear_attribution/pyproject.toml libs/ear_attribution/pyproject.toml
 COPY modules/applications/habit/pyproject.toml modules/applications/habit/pyproject.toml
 COPY modules/applications/sequential_records/pyproject.toml modules/applications/sequential_records/pyproject.toml
 COPY modules/core/dependency/pyproject.toml modules/core/dependency/pyproject.toml
 COPY modules/extraction/activity/pyproject.toml modules/extraction/activity/pyproject.toml
 COPY modules/core/api/pyproject.toml modules/core/api/pyproject.toml
 COPY modules/core/llm_gateway/pyproject.toml modules/core/llm_gateway/pyproject.toml
-COPY libs/ear_contracts/src libs/ear_contracts/src
-COPY libs/ear_storage_client/src libs/ear_storage_client/src
-COPY libs/ear_attribution/src libs/ear_attribution/src
+COPY modules/core/framework/contracts/src modules/core/framework/contracts/src
+COPY modules/core/framework/primitives/src modules/core/framework/primitives/src
+COPY modules/preprocessing/location/contracts/src modules/preprocessing/location/contracts/src
+COPY modules/preprocessing/recording/contracts/src modules/preprocessing/recording/contracts/src
+COPY modules/preprocessing/librechat/contracts/src modules/preprocessing/librechat/contracts/src
+COPY modules/core/storage/client/src modules/core/storage/client/src
+COPY modules/core/framework/sdk/README.md modules/core/framework/sdk/README.md
+COPY modules/core/framework/sdk/src modules/core/framework/sdk/src
 COPY modules/preprocessing/location/src modules/preprocessing/location/src
 COPY modules/preprocessing/recording/src modules/preprocessing/recording/src
 COPY modules/collection/legacy_ear/src modules/collection/legacy_ear/src
-COPY libs/ear_preprocessing_support/src libs/ear_preprocessing_support/src
+COPY modules/preprocessing/recording/interface/src modules/preprocessing/recording/interface/src
 COPY modules/core/materials/src modules/core/materials/src
 COPY modules/core/dependency/src modules/core/dependency/src
 COPY modules/extraction/activity/src modules/extraction/activity/src
 COPY modules/core/llm_gateway/src modules/core/llm_gateway/src
-RUN uv sync --locked --package ear-attribution --package ear-extraction --package ear-dependency --no-dev --no-editable --no-cache
+RUN uv sync --locked --package ear-preprocess-recording --package ear-preprocess-location --package ear-extraction --package ear-dependency --no-dev --no-editable --no-cache
 
 FROM python:3.12-slim AS runtime
 WORKDIR /app
@@ -47,7 +55,7 @@ RUN mkdir -p /state /run/secrets && chown 10001:10001 /state && chmod 0700 /stat
 USER 10001:10001
 # Exercise the installed wheels and CLI as the runtime UID, without configuration
 # or network access. This catches omitted workspace packages and unreadable code.
-RUN --network=none python -c "import ear_attribution, ear_extraction, ear_dependency" \
+RUN --network=none python -c "import ear_recording_attribution, ear_location_attribution, ear_extraction, ear_dependency" \
     && python /app/mvp_worker.py --help > /dev/null
 # Rootfs/capability restrictions are applied by the opt-in Compose overlay.
 # A fresh durable volume inherits /state UID/mode; existing volumes are not repaired.

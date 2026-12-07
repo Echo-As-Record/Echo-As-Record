@@ -1,0 +1,14 @@
+{
+  "api_version": 2,
+  "metadata": {
+    "id": "materials",
+    "category": "core",
+    "version": "0.1.0",
+    "name": "源材料服务",
+    "description": "接收、去重并分派来源材料。"
+  },
+  "settings": {
+    "version": 1,
+    "fields": {}
+  }
+}

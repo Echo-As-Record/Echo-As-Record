@@ -14,7 +14,9 @@ based-on: 已确认决定 C29、模块 SDK、API 安装目录和隔离集成测�
 
 ```json
 {
-  "api_version": 1,
+  "api_version": 2,
+  "settings": {"version": 1, "fields": {}},
+  "contract": {"entry": "web", "reads_records": ["activity"]},
   "metadata": {
     "id": "weekly_digest",
     "name": "每周活动简报",
@@ -33,6 +35,24 @@ based-on: 已确认决定 C29、模块 SDK、API 安装目录和隔离集成测�
 - 目录名、清单 ID、存储身份和运行目录的末级名称使用同一 ID。ID 由小写英文字母开头，可用数字和下划线分隔，总长至多 55。类别用 `collection`、`preprocessing` 或 `application`。后台模块可省略 `frontend`。
 - 清单可声明配置字段。预处理和应用可提供设置视图；实际配置值由部署注入，接入 Ear 的配置编辑须使用授权接口。权限、凭据和进程命令由部署方管理。
 - 业务视图 JS 用 `window.EarWebModules.register('weekly-digest', {mount})` 注册，`mount` 接收宿主的界面容器。它和 Ear 同源，安装前按 Ear Web 代码的标准审核。宿主只提供已声明的 JS/CSS；业务 API 照常检查用户权限，新增记录类型不会自动进入内置浏览页或活动提取。第三方视图在宿主中挂载，自定义 HTTP 路由须另行提供。
+
+### v2：共同注册 + 类别契约
+
+新官方和第三方包都可以将 `manifest.json` 放在模块根目录（目录名就是模块 ID），不需要 `web/` 或页面。包内版本化清单可以附带同目录的设置文件与 JS/CSS。兼容既有官方 `web/manifest.json` 布局，但同包两处都存在会拒绝启动，不选其中一份。除原有显式批准的七个内置模块外，新打包模块仍须获部署方的受管授权，打进镜像不会得到任何账号准入。
+
+官方包与受信安装的扩展由同一 SDK `ModuleManifest` 和宿主加载器校验；在模块自己的测试中可用 `ear_module_sdk.module_contract.ModuleManifest.model_validate_json(...)` 检查展开后的清单。不依赖 API 宿主。`metadata.version` 是包版本，`api_version` 是清单协议版本，材料的 `version` 是另一个独立的格式版本。v2 必须明确注册 `settings`（或安装时展开 `settings_file`）；没有普通设置时显式给空 `fields`。`requires` 声明模块依赖，可选的 `requests` 列举所需能力名称，仅供审核，绝不增加权限或启动进程。内置基础设施和活动提取使用 `InternalManifest` 的相同基础字段，但不注册为三种可安装扩展，不生成账号开关；内置部署参数和凭据不写入清单。
+
+| `metadata.category` | 必须提供的 `contract` | 含义 |
+|---|---|---|
+| `collection` | `{"produces_materials":[{"kind":"survey_fix","version":1}],"delivery":"source_material_v1"}` | 每条材料携带来源内稳定的材料标识；按来源材料协议重传、去重并取得收件回执，不等待预处理完成。 |
+| `preprocessing` | `{"accepts_materials":[{"kind":"survey_fix","version":1}],"produces_records":["survey_decoder_result"],"handler":"material_worker_v1"}` | 表明可处理的类型/版本与产出；由获准 worker 处理，`handler` 是协议标识，不是可执行命令。无需前端。 |
+| `application` | `{"reads_records":["survey_decoder_result"],"entry":"web"}` | 可选择 `web`、`service` 或 `worker`。`web` 须提供业务前端，非 Web 应用不强制提供页面；不读记录可声明空数组。 |
+
+处理器的 `produces_records` 描述材料处理的稳定产物；`domain_records` 单独描述模块依据已存观测、反馈或重判维护的公开结果，不表示每次上传都同步产出。录音侧维护 `person` 和 `person_attribution`；位置侧维护 `gps_geocode`、`place` 和 `place_attribution`。录音只在兼容导入 `legacy_ear_evidence` 时可能转换旧 GPS 和手机上下文：这些类型绑定到该输入的 `compatibility_outputs`，不是原生音频处理产物或地点写权限。私有系统回执不列为公开输出。
+
+应用可以显式声明 `reads_record_classes: ["sequential_record"]` 依赖时序记录投影，如 `sequential_records` 通过 `source_timeline` 读取登记为时序记录且当前账号获准的每个具体类型；这不是静态类型名单、`*` 或存储通配授权。普通受管结果接口仍要求 `reads_records` 中列出具体结果类型，并独立检查后端授权。
+
+正式多用户的小材料通路同时检查**部署路由、双方的类别契约和账号准入**：只有来源声明产出且预处理器声明接收的格式才会进入该账号的队列。结果投影同时检查生产者声明的输出、应用声明的输入及部署批准的读者身份。任一方没有声明该格式时拒绝，不自动扩大路由或存储权限。升级前应先排空队列或让新包保留旧格式。受管 worker 领取时还会检查队头是否符合当前处理器声明；不兼容返回 `409 module_material_contract_mismatch`，不读取正文、不产生领取记录、不跳过队头，恢复兼容包后可持新票据继续。已经领取的任务仍可按原凭据和领取令牌确认。既有大录音、设备上传和其他专用接线不因为发布清单而改走小材料通路。既有 `api_version: 1`（以及包内无版本的旧清单）继续由兼容模式解析，旧包没有声明的类别信息不会被伪造；升级时补齐版本、设置注册与类别契约。独立三件套示例见[采集清单](../../tests/managed_extension_fixtures/survey_capture/manifest.json)、[处理器清单](../../tests/managed_extension_fixtures/survey_decoder/manifest.json)和[应用清单](../../tests/managed_extension_fixtures/survey_view/manifest.json)。
 
 ## 2. 从同一 SDK 使用能力
 
@@ -59,7 +79,7 @@ with ModuleContext.connect(
 | 调模型 | `ctx.models`。需配置 `gateway_url`，调用按模块身份审计。 |
 | 报告就绪 | `ctx.report_ready()`。进程实际可用后上报，建议在正常工作循环中至少每 30 秒更新。 |
 
-参数和重试约定见 [SDK 使用说明](../../libs/ear_module_sdk/README.md)。
+参数和重试约定见 [SDK 使用说明](../../modules/core/framework/sdk/README.md)。
 
 ## 3. 装包、授权、运行
 
@@ -94,4 +114,4 @@ with ModuleContext.connect(
 
 以下是预览交互任务路径，不是正式受管材料运行时。清单可以额外声明 `interaction.settings`（个人字段）和 `interaction.job_fields`（结构化任务输入），配合可选的 `job_label`。Web 的「设置 → 模块设置与任务」按声明生成界面。字段支持字符串、整数、数字和布尔值；运行配置和凭据由部署方单独管理。查看[简报清单](../../deploy/multiuser-preview/catalog/daily_digest/manifest.json)和[示例 worker](../../deploy/multiuser-preview/catalog/daily_digest/worker.py)。
 
-部署方为每个启用的账号和模块提供独立任务凭据。业务程序调用 [SDK](../../libs/ear_module_sdk/README.md) 的 `ctx.tasks.run_once(handler)`，只接收任务编号、输入和领取时的设置。同份代码适用于各账号；框架按运行身份隔离设置、队列和结果。任务结果会对该账号可见；实际文件、数据和模型访问由各自的受控能力提供。
+部署方为每个启用的账号和模块提供独立任务凭据。业务程序调用 [SDK](../../modules/core/framework/sdk/README.md) 的 `ctx.tasks.run_once(handler)`，只接收任务编号、输入和领取时的设置。同份代码适用于各账号；框架按运行身份隔离设置、队列和结果。任务结果会对该账号可见；实际文件、数据和模型访问由各自的受控能力提供。

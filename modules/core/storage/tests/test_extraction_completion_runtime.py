@@ -23,11 +23,9 @@ from threading import Barrier
 
 import pytest
 from ear_contracts import (
-    DEFAULT_REGISTRY,
     Cause,
     LLMCallRecord,
     ReevaluationRequested,
-    Registry,
     SemanticRecord,
     TracedCause,
     VersionRef,
@@ -48,8 +46,9 @@ from ear_extraction.worker import tick
 from ear_llm_gateway import Gateway, GatewayClient, ProviderResult
 from ear_llm_gateway.http import create_app as gateway_app
 from ear_llm_gateway.journal import Journal
-from ear_storage import PostgresStorage, bootstrap, migrate
+from ear_storage import PostgresStorage, migrate
 from ear_storage.auth import AuthOperator
+from ear_storage.core_deployment import bootstrap_core
 from ear_storage.http import create_app as storage_app
 from ear_storage.relay import RelayConfig, RelayStore, run_relay
 from ear_storage.schema import connection
@@ -81,7 +80,9 @@ READS = set(RAW_TYPES) | {
     "voiceprint",
     "person",
     "place",
-    "attribution",
+    "person_attribution",
+    "place_attribution",
+    "rule_selection",
     "activity",
     "artifact",
     "rule",
@@ -92,15 +93,6 @@ READS = set(RAW_TYPES) | {
     "llm_call",
 }
 START, END = ts("2026-11-05T09:00:00Z"), ts("2026-11-05T10:00:00Z")
-
-
-@pytest.fixture
-def completion_registry():
-    types = dict(DEFAULT_REGISTRY.data_types)
-    types["artifact"] = replace(
-        types["artifact"], supports_reevaluation=True, requires_dependencies=True
-    )
-    return Registry(types, DEFAULT_REGISTRY.event_publishers, DEFAULT_REGISTRY.core_types)
 
 
 class SyntheticProvider:
@@ -143,11 +135,10 @@ class SyntheticProvider:
 
 
 @pytest.fixture
-def completion_env(pg_dsn, nats_server, completion_registry):
-    # Bootstrap the explicit fixture registry into a NEW database; never upgrade
-    # an already bootstrapped registry or mutate DEFAULT_REGISTRY globally.
+def completion_env(pg_dsn, nats_server):
+    # Use the same split core as a fresh deployment, in a disposable database.
     migrate(pg_dsn)
-    bootstrap(pg_dsn, completion_registry)
+    bootstrap_core(pg_dsn)
     suffix = new_id().replace("-", "")
     cfg = RelayConfig(
         servers=(nats_server.url,),
@@ -177,7 +168,7 @@ def runtime(completion_env, tmp_path):
     caller = operator.issue_principal(
         "extraction",
         read_types=READS,
-        subscribe_types=["artifact", "feedback", "attribution", "person"],
+        subscribe_types=["artifact", "feedback", "rule_selection", "person_attribution", "person"],
     )
     for name in (CONSUMER, COMPLETION_CONSUMER):
         operator.reserve_consumer_identity(name, caller.principal_id)
@@ -290,14 +281,21 @@ def seed_request(rt):
         ],
         Context.system(),
     ).check()
-    rt.store.client("attribution").write(
+    rt.store.client("recording_attribution").write(
         [
             Create("person", person, {"name": "Synthetic A"}),
             Create(
-                "attribution",
+                "person_attribution",
                 attr,
-                {"subject_id": voice, "target_type": "person", "target_id": person},
+                {
+                    "user_protected": False,
+                    "subject_type": "voiceprint",
+                    "subject_id": voice,
+                    "target_type": "person",
+                    "target_id": person,
+                },
             ),
+            RegisterDependencies("person_attribution", attr, []),
         ],
         Context.system(),
     ).check()
@@ -333,32 +331,41 @@ def seed_request(rt):
                 artifact,
                 [
                     VersionRef(data_type=kind, id=id, version=1)
-                    for kind, id in (("activity", activity), ("rule", rule), ("attribution", attr))
+                    for kind, id in (
+                        ("activity", activity),
+                        ("rule", rule),
+                        ("person_attribution", attr),
+                    )
                 ],
             ),
         ],
         Context.system(),
     ).check()
-    roots = [make_raw("feedback", {"module": "attribution"}, start=utcnow()) for _ in range(3)]
+    roots = [
+        make_raw("feedback", {"module": "recording_attribution"}, start=utcnow()) for _ in range(3)
+    ]
     rt.store.client("api").write([AppendRaw(r) for r in roots], Context.system()).check()
-    rt.store.client("attribution").write(
+    rt.store.client("recording_attribution").write(
         [
             Update(
-                "attribution",
+                "person_attribution",
                 attr,
                 1,
                 {
+                    "user_protected": False,
+                    "subject_type": "voiceprint",
                     "subject_id": voice,
                     "target_type": "person",
                     "target_id": person,
                     "revised": True,
                 },
             ),
+            RegisterDependencies("person_attribution", attr, []),
             Update("person", person, 1, {"name": "Synthetic B"}),
         ],
         Context.feedback(roots[0].id),
     ).check()
-    cause = Cause(data_type="attribution", data_id=attr, old_version=1, new_version=2)
+    cause = Cause(data_type="person_attribution", data_id=attr, old_version=1, new_version=2)
     traces = (
         TracedCause(cause=cause, root_feedback_id=roots[1].id, depth=5),
         TracedCause(
@@ -747,10 +754,15 @@ def test_concurrent_input_change_prevents_finish_and_does_not_recompute(runtime)
     run = admit(rt, event)
 
     def advance_input():
-        current = rt.store.client("attribution").get(attr)
+        current = rt.store.client("recording_attribution").get(attr)
         assert isinstance(current, SemanticRecord)
-        rt.store.client("attribution").write(
-            [Update("attribution", attr, current.version, {**current.payload, "later": True})],
+        rt.store.client("recording_attribution").write(
+            [
+                Update(
+                    "person_attribution", attr, current.version, {**current.payload, "later": True}
+                ),
+                RegisterDependencies("person_attribution", attr, []),
+            ],
             Context.system(),
         ).check()
 

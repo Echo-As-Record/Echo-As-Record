@@ -375,7 +375,7 @@ def test_concurrent_writers_do_not_lose_counter_increments(env):
 
 def test_guard_needs_read_not_ownership_and_snapshot_rechecks_revoke(env):
     _, store, service, operator = env
-    issued = operator.issue_principal("attribution", read_types=["rule"])
+    issued = operator.issue_principal("recording_attribution", read_types=["rule"])
     client = service.client(issued.token)
     receipt = client.write([AssertTypeRevision("rule", 0)], SYS).check()
     assert receipt.events == () and store.outbox() == ()

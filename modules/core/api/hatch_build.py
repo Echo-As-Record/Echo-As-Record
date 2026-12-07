@@ -20,17 +20,27 @@ class WebAssetsBuildHook(BuildHookInterface):
         layout = run_path(str(package / "module_web_paths.py"))
         source = layout["source_modules_root"](package)
         bundled = package / layout["PACKAGED_WEB"]
+        internal = package / layout["PACKAGED_INTERNAL"]
         if source is None:
             # Building a wheel from the sdist: the files are already in the package.
-            if not bundled.is_dir():
-                raise ValueError("API Web sources are missing")
+            if not bundled.is_dir() or not internal.is_dir():
+                raise ValueError("API module resources are missing")
             return
-        if bundled.exists() or bundled.is_symlink():
-            raise ValueError("API checkout must not contain staged Web bundles")
+        if any(path.exists() or path.is_symlink() for path in (bundled, internal)):
+            raise ValueError("API checkout must not contain staged module resources")
 
         prefix = bundled.relative_to(package.parent.parent)
         if self.target_name == "wheel":
             prefix = prefix.relative_to("src")
+        # No static module IDs here: internal modules carry their own manifests.
+        internal_prefix = prefix.parent / internal.name
+        for directory, _, _ in layout["internal_directories"](source):
+            manifest = directory / "manifest.json"
+            if not layout["regular_file"](manifest) or manifest.stat().st_size > 16 * 1024:
+                raise ValueError("unsafe internal module manifest")
+            build_data["force_include"][str(manifest)] = (
+                internal_prefix / manifest.relative_to(source)
+            ).as_posix()
         for web, _, _ in layout["web_directories"](source):
             manifest = web / "manifest.json"
             if not layout["regular_file"](manifest) or manifest.stat().st_size > 16 * 1024:

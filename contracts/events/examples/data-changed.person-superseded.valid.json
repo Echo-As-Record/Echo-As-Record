@@ -10,6 +10,6 @@
   "root_feedback_id": "0199f0a2-7c3e-7a10-8b2c-4d5e6f708192",
   "depth": 1,
   "skip_history": true,
-  "writer": "attribution",
+  "writer": "recording_attribution",
   "batch_id": "0199f0a3-0000-7aaa-9bbb-000000000020"
 }

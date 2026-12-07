@@ -77,7 +77,7 @@ def calls(request):
     store.client("extraction").write(
         [Create("artifact", target, {}), Create("rule", source, {})], SYS
     ).check()
-    store.client("attribution").write([Create("person", person, {})], SYS).check()
+    store.client("recording_attribution").write([Create("person", person, {})], SYS).check()
     with server as url:
         remote = (
             RemoteStorageClient(issued.token, str(url))
@@ -280,7 +280,7 @@ def test_authenticated_read_revoke_and_replay(pg_dsn, revoked):
     store.client("extraction").write(
         [Create("artifact", target, {}), Create("rule", source, {})], SYS
     ).check()
-    store.client("attribution").write([Create("person", person, {})], SYS).check()
+    store.client("recording_attribution").write([Create("person", person, {})], SYS).check()
     a = trace(person, dtype="person")
     request = publish_multi(store, target, source, (a,))
     operator = AuthOperator(pg_dsn)

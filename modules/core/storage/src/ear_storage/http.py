@@ -187,9 +187,14 @@ def create_app(
     @app.get("/v1/registry")
     def registry(request: Request):
         _token, client, _module = authenticated(request)
-        value = client.registry
+        value, mode = client.registry_metadata()
         return json_response(
-            {"codec": 1, "registry": value.to_json(), "core_types": sorted(value.core_types)}
+            {
+                "codec": 1,
+                "registry": value.to_json(),
+                "core_types": sorted(value.core_types),
+                "attribution_profile": mode,
+            }
         )
 
     @app.post("/v1/llm/call-id-check")

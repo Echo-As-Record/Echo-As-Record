@@ -24,8 +24,8 @@ from ear_collect_legacy.ear_api import (
     SpeechSegment,
 )
 from ear_collect_legacy.ear_api import Capture as EarCapture
+from ear_contract_primitives.ids import deterministic_id
 from ear_contracts import format_utc
-from ear_contracts.native_audio import deterministic_id
 from ear_contracts.sequential import NewSequentialRecord
 
 from ear_adapter._audio import AmbientEvent as AmbientEvent

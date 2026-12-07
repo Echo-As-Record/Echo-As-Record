@@ -227,7 +227,7 @@ def feedback(rt, workers, module, value):
 
     w.wait_for(rt, workers, done, module + " real feedback completion")
     assert core.api_status(rt, fid)["completion_source"] == (
-        "attribution_feedback_result" if module == "attribution" else "extraction_run"
+        "recording_attribution_feedback_result" if module == "attribution" else "extraction_run"
     )
     return fid, body, accepted
 
@@ -251,6 +251,29 @@ def all_rows(rt, kind):
     page = rt.clients["extraction"].query(Query(kind, limit=100, include_superseded=True))
     assert page.next_cursor is None, "never silently truncate acceptance evidence"
     return list(page.items)
+
+
+def wait_for_propagation(rt, workers, label):
+    initial_events = {e.event_id for e in core.events(rt) if e.event_type == "data_changed"}
+
+    def baseline_settled():
+        page = rt.clients["dependency"].query(
+            Query("propagation_record", where={"schema_tag": w.SCHEMA}, limit=100)
+        )
+        assert page.next_cursor is None
+        handled = {
+            r.payload["event"]["event_id"]
+            for r in page.items
+            if r.payload["record_kind"] == "trigger"
+            and r.payload["status"] in {"closed", "ignored"}
+        }
+        return initial_events <= handled and all(
+            r.payload["state"] in {"done", "unaffected"}
+            for r in page.items
+            if r.payload["record_kind"] == "step"
+        )
+
+    w.wait_for(rt, workers, baseline_settled, label)
 
 
 def verify_trace(rt, root, expected):
@@ -300,7 +323,7 @@ def verify_trace(rt, root, expected):
 def test_eight_steps_real_workers_and_http_actions(eight_runtime, lost_reply):
     rt = eight_runtime
     rt.external.lose_reply = lost_reply
-    assert rt.scheduler is None and not hasattr(rt, "extraction") and not hasattr(rt, "attribution")
+    assert rt.scheduler is None and not hasattr(rt, "extraction") and not rt.attribution_workers
     with w.worker_processes(rt) as workers:
         # 1–2: real adapter writes synthetic evidence; actual ③ CLI consumes it.
         evidence, timer_start = recent_evidence()
@@ -313,7 +336,15 @@ def test_eight_steps_real_workers_and_http_actions(eight_runtime, lost_reply):
         )
         assert isinstance(importer.run_once(capture_ids=["cap-1"]).outcomes[0], Ingested)
         core.append_synthetic_geocode(rt)
-        w.wait_for(rt, workers, lambda: len(core.rows(rt, "attribution")) == 3, "raw attribution")
+        w.wait_for(
+            rt,
+            workers,
+            lambda: (
+                len(core.rows(rt, "person_attribution")) == 2
+                and len(core.rows(rt, "place_attribution")) == 1
+            ),
+            "two person attributions and one place attribution",
+        )
         raw_counts = {kind: rt.clients["adapter"].count(Query(kind)) for kind in core.RAW_TYPES}
         assert raw_counts == {
             "audio_ref": 1,
@@ -324,8 +355,10 @@ def test_eight_steps_real_workers_and_http_actions(eight_runtime, lost_reply):
             "gps_point": 1,
             "phone_info": 2,
         }
-        attrs = core.rows(rt, "attribution")
-        original, peer = [a for a in attrs if a.payload["target_type"] == "person"]
+        original, peer = core.rows(rt, "person_attribution")
+        [place_attr] = core.rows(rt, "place_attribution")
+        assert original.writer == peer.writer == "recording_attribution"
+        assert place_attr.writer == "location_attribution"
         assert len(core.rows(rt, "person")) == 2 and len(core.rows(rt, "place")) == 1
         rt.provider.subject = original.payload["subject_id"]
         for attr, name in ((original, "Synthetic A"), (peer, "Synthetic B")):
@@ -354,6 +387,8 @@ def test_eight_steps_real_workers_and_http_actions(eight_runtime, lost_reply):
                 },
             )
         # 3: opt in ONLY now, after rules/attribution are ready. No direct schedule call.
+        # Earlier rename triggers must not discover artifacts created by the timer.
+        wait_for_propagation(rt, workers, "setup settled before starting extraction timer")
         restart_worker(
             rt,
             workers,
@@ -376,9 +411,11 @@ def test_eight_steps_real_workers_and_http_actions(eight_runtime, lost_reply):
         assert rt.clients["extraction"].dependencies_of(activity.id) == []
         for artifact in artifacts:
             deps = rt.clients["extraction"].dependencies_of(artifact.id)
-            assert {d.depends_on.id for d in deps if d.depends_on.data_type == "attribution"} == {
-                a.id for a in attrs
-            }
+            assert {
+                (d.depends_on.data_type, d.depends_on.id)
+                for d in deps
+                if d.depends_on.data_type in {"person_attribution", "place_attribution"}
+            } == {(a.data_type, a.id) for a in (original, peer, place_attr)}
             assert not any(d.depends_on.data_type == "rule_selection" for d in deps)
             assert all(
                 d.fields == ("name",) for d in deps if d.depends_on.data_type in {"person", "place"}
@@ -396,26 +433,7 @@ def test_eight_steps_real_workers_and_http_actions(eight_runtime, lost_reply):
         # import/rename backlog as correction latency. Read-only barrier; no owner
         # pumping, history skipping, scheduler writes or larger timeout. This is
         # deliberately NOT a sustained-load/backlog performance acceptance test.
-        initial_events = {e.event_id for e in core.events(rt)}
-
-        def baseline_settled():
-            page = rt.clients["dependency"].query(
-                Query("propagation_record", where={"schema_tag": w.SCHEMA}, limit=100)
-            )
-            assert page.next_cursor is None
-            handled = {
-                r.payload["event"]["event_id"]
-                for r in page.items
-                if r.payload["record_kind"] == "trigger"
-                and r.payload["status"] in {"closed", "ignored"}
-            }
-            return initial_events <= handled and all(
-                r.payload["state"] in {"done", "unaffected"}
-                for r in page.items
-                if r.payload["record_kind"] == "step"
-            )
-
-        w.wait_for(rt, workers, baseline_settled, "initial events settled before correction")
+        wait_for_propagation(rt, workers, "initial events settled before correction")
         # 5–6: correction via API -> real ③ -> real ⑤ requests -> real ④ Finish.
         correction_started = time.monotonic()
         root, correction_body, correction_reply = feedback(
@@ -454,7 +472,8 @@ def test_eight_steps_real_workers_and_http_actions(eight_runtime, lost_reply):
         assert core.rows(rt, "activity") == [activity] and core.rows(rt, "rule_selection") == [
             selection
         ]
-        corrected = rt.clients["attribution"].get(original.id)
+        corrected = rt.clients["recording_attribution"].get(original.id)
+        assert isinstance(corrected, SemanticRecord) and corrected.writer == "recording_attribution"
         assert corrected.payload["user_protected"] is True
         assert corrected.payload["target_id"] == peer.payload["target_id"]
         retired = rt.clients["extraction"].get(old_suggestion.id)
@@ -550,9 +569,10 @@ def test_eight_steps_real_workers_and_http_actions(eight_runtime, lost_reply):
         assert all(
             c.root_feedback_id == "system" for c in rt.provider.calls if c.request_event_id is None
         )
-        # All three real processes + API reopen; durable requests/versions/effects must stay fixed.
+        # All four real processes + API reopen; durable requests/versions/effects must stay fixed.
         kinds = (
-            "attribution",
+            "person_attribution",
+            "place_attribution",
             "person",
             "place",
             "activity",
@@ -642,7 +662,7 @@ def test_eight_steps_real_workers_and_http_actions(eight_runtime, lost_reply):
                 "real_calendar": False,
                 "http_in_pytest_process": True,
                 "duplicate_api_and_input_no_business_effect": True,
-                "three_cli_workers_restarted_gracefully": True,
+                "restarted_cli_modules": sorted({r["module"] for r in rt.exits}),
                 "os_crash_tested": False,
                 "trace_read_channel": "authenticated_storage_http_sdk",
             },

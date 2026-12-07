@@ -26,18 +26,28 @@ from ear_contracts.sequential import NewSequentialRecord, SequentialRecord
 from ear_storage_client import AppendRaw, Context, PermissionDenied
 from ear_storage_client.engine import State, Transaction
 from ear_storage_client.wire import load_json
+from psycopg import sql
 
+from ear_storage.attribution_profile import supported
 from ear_storage.auth import Principal
 from ear_storage.backend import PostgresStorage
 from ear_storage.causality import record_input_types
 from ear_storage.codec import encode_request
 from ear_storage.reader import ConnectionBoundReader
 from ear_storage.repository import persist, registry_from_db
-from ear_storage.schema import ProjectionLimit, SchemaMismatch, bootstrap, connection, one, writer
+from ear_storage.schema import (
+    ProjectionLimit,
+    SchemaMismatch,
+    bootstrap,
+    connection,
+    one,
+    table,
+    writer,
+)
 from ear_storage.sequential_identity import existing_sequential
 
 GPS = "gps_point"
-READ_TYPES = frozenset({GPS, "attribution", "place"})
+READ_TYPES = frozenset({GPS, "place_attribution", "place"})
 LIST_LIMIT = 25
 # This closed endpoint represents exactly one trusted manual-web source per account store.
 # Neither channel nor preprocessor is accepted as part of the upload body.
@@ -69,7 +79,7 @@ def bootstrap_location_upload(dsn: str) -> None:
     """Optional deployment step; run after Storage and existing core identities are ready."""
     bootstrap(dsn, Registry({}), additional_modules=(CHANNEL,))
     with connection(dsn) as conn, writer(conn):
-        _registry(conn)
+        registry = _registry(conn)
         conn.execute("""
             CREATE TABLE IF NOT EXISTS storage.location_upload_receipts (
                 principal_id text NOT NULL REFERENCES storage.principals(id),
@@ -83,11 +93,13 @@ def bootstrap_location_upload(dsn: str) -> None:
             CREATE INDEX IF NOT EXISTS location_upload_receipts_recent
             ON storage.location_upload_receipts (principal_id,received_at DESC,id DESC)
         """)
-        conn.execute("""
-            CREATE INDEX IF NOT EXISTS location_upload_attribution_subject
-            ON ear_m_attribution.versions ((payload_text::jsonb ->> 'subject_id'))
-            WHERE data_type='attribution' AND NOT superseded
-        """)
+        relation = "place_attribution"
+        conn.execute(
+            sql.SQL(
+                "CREATE INDEX IF NOT EXISTS location_upload_attribution_subject ON {} "
+                "((payload_text::jsonb ->> 'subject_id')) WHERE data_type={} AND NOT superseded"
+            ).format(table(registry.writer_of(relation), "versions"), sql.Literal(relation))
+        )
 
 
 def _record(point: LocationPoint) -> NewSequentialRecord:
@@ -140,16 +152,25 @@ def _verify(raw: object, identifier: str) -> LocationPoint:
     return point
 
 
+def _check_profile_grants(principal: Principal) -> None:
+    if principal.read_types != READ_TYPES:
+        raise PermissionDenied("location intake requires matching profile grants")
+
+
 def _registry(conn: psycopg.Connection) -> Registry:
     registry = registry_from_db(conn)
     if any(spec.writer == CHANNEL for spec in registry.data_types.values()) or any(
         CHANNEL in publishers for publishers in registry.event_publishers.values()
     ):
         raise SchemaMismatch("location intake principal must not own business records or events")
+    relation = "place_attribution"
+    if not supported(registry):
+        raise SchemaMismatch("location intake requires split attribution")
+    owner_id = "location_attribution"
     for name, owner, kind in (
         (GPS, "adapter", "raw_record"),
-        ("attribution", "attribution", "semantic"),
-        ("place", "attribution", "semantic"),
+        (relation, owner_id, "semantic"),
+        ("place", owner_id, "semantic"),
     ):
         spec = registry.data_types.get(name)
         if (
@@ -167,6 +188,7 @@ def admit(
 ) -> tuple[dict, bool]:
     """Caller authenticated and holds the Storage write gate through commit."""
     registry = _registry(conn)
+    _check_profile_grants(principal)
     ids = [point.id for point in upload.points]
     expected = {point.id: point for point in upload.points}
     if len(expected) != len(ids):
@@ -221,20 +243,22 @@ def _resolve(
     conn: psycopg.Connection, principal: Principal, ids: set[str]
 ) -> tuple[dict[str, LocationPoint], dict[str, str | None]]:
     registry = _registry(conn)
+    _check_profile_grants(principal)
+    relation_type = "place_attribution"
     reader = ConnectionBoundReader(conn)
     raw = reader.get_many(sorted(ids))
     if ids != raw.keys():
         raise LocationUploadConflict
     points = {identifier: _verify(raw[identifier], identifier) for identifier in ids}
     rows = conn.execute(
-        """
-        SELECT r.record_text FROM ear_m_attribution.versions r
+        sql.SQL("""
+        SELECT r.record_text FROM {} r
         JOIN storage.identity i ON i.id=r.id AND i.current_seq=r.seq
-        WHERE r.data_type='attribution' AND NOT r.superseded
+        WHERE r.data_type=%s AND NOT r.superseded
         AND (r.payload_text::jsonb ->> 'subject_id')=ANY(%s)
         LIMIT %s
-        """,
-        (sorted(ids), len(ids) + 1),
+        """).format(table(registry.writer_of(relation_type), "versions")),
+        (relation_type, sorted(ids), len(ids) + 1),
     ).fetchall()
     if len(rows) > len(ids):
         return points, {}
@@ -251,7 +275,7 @@ def _resolve(
         relation = found[0]
         target = relation.payload.get("target_id")
         if (
-            relation.data_type == "attribution"
+            relation.data_type == relation_type
             and not relation.superseded
             and relation.event_start == relation.event_end == points[subject].at
             and relation.payload.get("subject_type") == GPS

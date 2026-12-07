@@ -14,6 +14,7 @@ import json
 import secrets
 import threading
 from contextlib import ExitStack, suppress
+from time import monotonic
 from typing import Any
 
 import httpx
@@ -23,8 +24,6 @@ from ear_adapter.ear_api import Embedding
 from ear_adapter.testing import FakeLocator, FakeSource, embedding_json, evidence_json
 from ear_api.app import create_app as api_app
 from ear_api.config import Settings
-from ear_attribution import AttributionService, MatchConfig
-from ear_attribution import CommitJournal as AttributionJournal
 from ear_contracts import (
     Cause,
     LLMCallRecord,
@@ -56,6 +55,7 @@ from ear_storage_client.testing import make_sequential
 from nats.js.errors import NotFoundError
 
 from .test_api_gateway_integration import Harness, loopback
+from .test_attribution_runtime import LOCATION, RECORDING, worker
 from .test_relay import reader
 
 pytestmark = [pytest.mark.postgres, pytest.mark.nats]
@@ -182,7 +182,8 @@ def core_http_runtime(pg_dsn, nats_server, tmp_path):
     }
     assert set(principals) == {
         "adapter",
-        "attribution",
+        RECORDING,
+        LOCATION,
         "extraction",
         "dependency",
         "api",
@@ -264,7 +265,8 @@ def core_http_runtime(pg_dsn, nats_server, tmp_path):
                 http=http,
                 directory=tmp_path,
                 scheduler=None,
-                attr_journal=None,
+                attribution_workers={},
+                attribution_journals={},
                 dep_journal=None,
             )
             yield rt
@@ -288,26 +290,12 @@ def core_runtime(core_http_runtime):
 
 
 def start_attribution(rt):
-    journal = AttributionJournal(
-        rt.directory / "attribution", namespace="synthetic-core-attribution"
-    )
-    rt.stack.callback(journal.close)
-    rt.attr_journal = journal
-    rt.attribution = AttributionService.business(
-        rt.clients["attribution"],
-        config=MatchConfig(
-            cosine_threshold=0.9,
-            gps_threshold_m=100,
-            unnamed_margin=0.0,
-            named_threshold=0.9,
-            named_margin=0.0,
-            aggregation="max",
-            top_k=None,
-            safe_anonymous_reuse=True,
-        ),
-        journal=journal,
-    )
-    rt.attribution.subscribe()
+    for owner in (RECORDING, LOCATION):
+        service, journal = worker(rt, owner)
+        rt.attribution_workers[owner] = service
+        rt.attribution_journals[owner] = journal
+        rt.stack.callback(journal.close)
+        service.subscribe()
 
 
 def start_scheduler(rt):
@@ -318,7 +306,7 @@ def start_scheduler(rt):
     rt.scheduler.subscribe()
     state = rt.clients["dependency"].scheduler_state()
     assert state["coverage_complete"] is True
-    for module in ("attribution", "extraction"):
+    for module in (RECORDING, LOCATION, "extraction"):
         assert state["owners"][module]["enabled"] is True
         assert state["owners"][module]["can_receive"] is True
         assert state["owners"][module]["online"] is None
@@ -331,7 +319,8 @@ def relay(rt):
 def pump(rt, rounds=2):
     for _ in range(rounds):
         relay(rt)
-        rt.clients["attribution"].run_until_idle()
+        for owner in (RECORDING, LOCATION):
+            rt.clients[owner].run_until_idle()
         rt.clients["extraction"].run_until_idle()
         rt.extraction.drain()
         if rt.scheduler is not None:
@@ -370,7 +359,7 @@ def command(rt, module, value):
     status = api_status(rt, fid)
     assert status["status"] == "succeeded", (status, [r.payload for r in rt.extraction.runs()])
     assert status["completion_source"] == (
-        "attribution_feedback_result" if module == "attribution" else "extraction_run"
+        "recording_attribution_feedback_result" if module == "attribution" else "extraction_run"
     )
     return fid
 
@@ -503,7 +492,16 @@ def test_d1_core_loop_real_http_gateway_and_finish(core_runtime, restart):
     )
     assert isinstance(importer.run_once(capture_ids=["cap-1"]).outcomes[0], Ingested)
     append_synthetic_geocode(rt)
-    pump(rt)
+    # The two independent durable consumers do not reach the input watermark
+    # together. Drive the real relay and both workers until all three relations
+    # materialize; an empty poll in one lane is not an end-to-end barrier.
+    deadline = monotonic() + 60
+    while True:
+        pump(rt, rounds=1)
+        progress = (len(rows(rt, "person_attribution")), len(rows(rt, "place_attribution")))
+        if progress == (2, 1):
+            break
+        assert monotonic() < deadline, f"attribution consumers did not converge: {progress}"
     raw_counts = {name: rt.clients["adapter"].count(Query(name)) for name in RAW_TYPES}
     assert raw_counts == {
         "audio_ref": 1,
@@ -515,7 +513,7 @@ def test_d1_core_loop_real_http_gateway_and_finish(core_runtime, restart):
         "phone_info": 2,
     }
     assert len(rows(rt, "person")) == 2 and len(rows(rt, "place")) == 1
-    attrs = rows(rt, "attribution")
+    attrs = rows(rt, "person_attribution") + rows(rt, "place_attribution")
     assert len(attrs) == 3
     count = len(events(rt))
     replay_importer = Runner(
@@ -569,9 +567,11 @@ def test_d1_core_loop_real_http_gateway_and_finish(core_runtime, restart):
         assert {r["id"] for r in response.json()["items"]} == ids
     for artifact in before.values():
         deps = rt.clients["extraction"].dependencies_of(artifact.id)
-        assert {d.depends_on.id for d in deps if d.depends_on.data_type == "attribution"} == {
-            a.id for a in attrs
-        }
+        assert {
+            d.depends_on.id
+            for d in deps
+            if d.depends_on.data_type in {"person_attribution", "place_attribution"}
+        } == {a.id for a in attrs}
         assert all(d.depends_on.data_type != "rule_selection" for d in deps)
         assert all(
             d.fields == ("name",) for d in deps if d.depends_on.data_type in {"person", "place"}
@@ -591,11 +591,11 @@ def test_d1_core_loop_real_http_gateway_and_finish(core_runtime, restart):
     )
     # Pause with real requests in the persistent outbox, before extraction consumes them.
     relay(rt)
-    rt.clients["attribution"].run_until_idle()
+    rt.clients[RECORDING].run_until_idle()
     status = api_status(rt, root)
     assert (
         status["status"] == "succeeded"
-        and status["completion_source"] == "attribution_feedback_result"
+        and status["completion_source"] == "recording_attribution_feedback_result"
     )
     relay(rt)
     rt.clients["dependency"].run_until_idle()
@@ -604,9 +604,10 @@ def test_d1_core_loop_real_http_gateway_and_finish(core_runtime, restart):
     assert {e.target_id for e in requests_for(rt, root)} == set(expected)
     assert not any(c.root_feedback_id == root for c in rt.provider.calls)
     if restart:
-        rt.attr_journal.close()
+        for journal in rt.attribution_journals.values():
+            journal.close()
         rt.dep_journal.close()
-        for module in ("attribution", "dependency", "extraction"):
+        for module in (RECORDING, LOCATION, "dependency", "extraction"):
             rt.clients[module].close()
             rt.clients[module] = rt.stack.enter_context(
                 RemoteStorageClient(rt.principals[module].token, rt.url)
@@ -630,7 +631,7 @@ def test_d1_core_loop_real_http_gateway_and_finish(core_runtime, restart):
     [replacement] = rows(rt, "action_suggestion")
     assert replacement.id != old_suggestion.id and replacement.payload["state"] == "pending"
     assert replacement.payload["artifact_version"] == after[owner.id].version
-    corrected = rt.clients["attribution"].get(original.id)
+    corrected = rt.clients[RECORDING].get(original.id)
     assert corrected is not None and corrected.payload["user_protected"] is True
     assert corrected.payload["target_id"] == peer.payload["target_id"]
 
@@ -680,7 +681,7 @@ def test_d1_core_loop_real_http_gateway_and_finish(core_runtime, restart):
             "rejudge_history": False,
         },
     )
-    person = rt.clients["attribution"].get(peer.payload["target_id"])
+    person = rt.clients[RECORDING].get(peer.payload["target_id"])
     assert person is not None and original.payload["subject_id"] not in person.payload["references"]
     assert requests_for(rt, removed) == []  # reference edit's history gate remains in force
     # Authorized explicit recheck through real broker, never fabricated Finish.
@@ -689,7 +690,7 @@ def test_d1_core_loop_real_http_gateway_and_finish(core_runtime, restart):
         .write(
             [
                 PublishReevaluation(
-                    "attribution",
+                    "person_attribution",
                     original.id,
                     Cause(
                         data_type="person",
@@ -711,25 +712,27 @@ def test_d1_core_loop_real_http_gateway_and_finish(core_runtime, restart):
     assert finish is not None and finish.outcome == "unchanged"
     assert finish.root_feedback_id == removed
     assert len(rows(rt, "person")) == 2
-    assert rt.clients["attribution"].get(original.id) == corrected
-    assert rt.clients["attribution"].is_processed("attribution", protected_request.event_id)
+    assert rt.clients[RECORDING].get(original.id) == corrected
+    assert rt.clients[RECORDING].is_processed(RECORDING, protected_request.event_id)
     calls_before, events_before = len(rt.provider.calls), len(events(rt))
     for request in [*requests, *next_requests]:
         rt.extraction.handle_event(
             request
         )  # actual duplicate committed event, not fabricated request
-    rt.attribution.handle(protected_request)
+    rt.attribution_workers[RECORDING].handle(protected_request)
     rt.extraction.drain()
     rt.scheduler.tick()
     pump(rt)
     assert len(rt.provider.calls) == calls_before and len(events(rt)) == events_before
     assert all(r.payload["status"] == "succeeded" for r in rt.extraction.runs())
-    assert not rt.attr_journal.pending_ids() and not rt.dep_journal.pending_ids()
+    assert all(not j.pending_ids() for j in rt.attribution_journals.values())
+    assert not rt.dep_journal.pending_ids()
     all_audit = rt.clients["llm_gateway"].query(Query("llm_call")).items
     assert {r.id for r in all_audit} == {c.call_id for c in rt.provider.calls}
     assert sum(c.purpose == "segmentation" for c in rt.provider.calls) == 1
     for module, consumer in (
-        ("attribution", "attribution"),
+        (RECORDING, RECORDING),
+        (LOCATION, LOCATION),
         ("extraction", CONSUMER),
         ("dependency", "dependency.changes"),
     ):

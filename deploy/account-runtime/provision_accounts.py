@@ -166,11 +166,19 @@ class HostInventory(_Strict):
         ).hexdigest()
 
 
+class FreshAttribution(_Strict):
+    """Explicit operator calibration; absent in old plans and disabled by default."""
+
+    cosine_threshold: float = Field(strict=True, ge=-1, le=1, allow_inf_nan=False)
+    gps_threshold_m: float = Field(strict=True, gt=0, allow_inf_nan=False)
+
+
 class HostConfig(_Strict):
     version: Literal[1] = 1
     enabled: bool = Field(default=False, strict=True)
     inventory: HostInventory | None = None
     # Outside inventory: approved package topology is not an account's identity/fingerprint.
+    fresh_attribution: FreshAttribution | None = Field(default=None, exclude_if=lambda v: v is None)
     module_extensions: Extensions | None = Field(default=None, repr=False)
     # Full physical slots are opt-in; lifecycle/claim publication remains in AccountDirectory.
     standby_slot: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
@@ -234,6 +242,7 @@ def child_directory(parent: Path, name: str) -> Path:
 
 
 class Plan(_Strict):
+    fresh_attribution: FreshAttribution | None = Field(default=None, exclude_if=lambda v: v is None)
     version: Literal[1] = 1
     subject: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,31}$")
     claim: str = Field(pattern=r"^[0-9a-f]{24}$")
@@ -346,6 +355,7 @@ def _plan(
     *,
     layout: MappedLayoutBackend | None = None,
     standby_database: bool = False,
+    fresh_attribution: FreshAttribution | None = None,
 ) -> Plan:
     existing = read_document(path)
     fingerprint = (
@@ -395,6 +405,7 @@ def _plan(
         if len(ports) != 3:
             raise RuntimeError("no distinct loopback ports available")
         plan = Plan(
+            fresh_attribution=fresh_attribution,
             subject=subject,
             claim=secrets.token_hex(12),
             fingerprint=fingerprint,
@@ -605,6 +616,7 @@ def reconcile_once(
                     stopping,
                     layout,
                     config.standby_database,
+                    config.fresh_attribution,
                 )
             except Stopped:
                 results[subject] = "stopped"
@@ -623,6 +635,7 @@ def _reconcile_lane(
     stopping: Callable[[], bool],
     layout: MappedLayoutBackend | None = None,
     standby_database: bool = False,
+    fresh_attribution: FreshAttribution | None = None,
 ) -> PendingStatus:
     lifecycle, init = directory.runtime_status(subject)
 
@@ -640,7 +653,12 @@ def _reconcile_lane(
     root = child_directory(resources, subject)
     lane = Lane(
         _plan(
-            root / "plan.json", subject, inventory, layout=layout, standby_database=standby_database
+            root / "plan.json",
+            subject,
+            inventory,
+            layout=layout,
+            standby_database=standby_database,
+            fresh_attribution=fresh_attribution,
         ),
         root,
     )

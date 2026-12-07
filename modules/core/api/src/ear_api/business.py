@@ -16,6 +16,7 @@ from ear_contracts import (
     SystemRecord,
 )
 from ear_contracts.optional_sources import CHAT_TYPES
+from ear_extraction.attribution_reads import DOMAINS, relation_for
 from ear_extraction.domain import Interval
 from ear_storage_client import AppendRaw, Context, Query, TimeRange
 from ear_storage_client.protocol import Reader
@@ -69,6 +70,54 @@ def feedback_identity(subject: str, request_id: str) -> tuple[str, datetime]:
     return str(UUID(int=value)), datetime.fromtimestamp(timestamp / 1000, tz=UTC)
 
 
+def attribution_owner(client: RemoteStorageClient, command: dict[str, Any]) -> str:
+    registry, mode = client.registry_metadata()
+    if mode != "split":
+        raise GatewayError(503, "attribution_profile_unavailable")
+    kind = command["kind"]
+    if kind == "reattribute_range":
+        # No subject and no owning domain; never broadcast a single command to two writers.
+        raise GatewayError(422, "unsupported_command")
+    subject_ids = (
+        command["gps_ids"]
+        if kind == "create_place"
+        else [command["subject_id"]]
+        if command.get("subject_id")
+        else []
+    )
+    target_ids = [
+        command[k] for k in ("target_id", "previous_target_id", "new_target_id") if command.get(k)
+    ]
+    ids = list(dict.fromkeys([*subject_ids, *target_ids]))
+    # get_many is one authorized read at a single consistency point: no
+    # account-wide snapshot or per-ID fallback for a bounded feedback request.
+    rows = client.get_many(ids)
+    domains: set[str] = set()
+    for identifier in ids:
+        record = rows.get(identifier)
+        if record is None or record.id != identifier:
+            raise GatewayError(404, "not_found")
+        dtype = record.data_type
+        if dtype not in registry.core_types:
+            raise GatewayError(422, "attribution_target_mismatch")
+        if identifier in subject_ids:
+            if dtype not in ("voiceprint", "gps_point") or (
+                kind == "create_place" and dtype != "gps_point"
+            ):
+                raise GatewayError(422, "attribution_target_mismatch")
+            domains.add("person" if dtype == "voiceprint" else "place")
+        if identifier in target_ids:
+            if not isinstance(record, SemanticRecord) or dtype not in DOMAINS:
+                raise GatewayError(422, "attribution_target_mismatch")
+            domains.add(dtype)
+    if len(domains) != 1:
+        raise GatewayError(422, "attribution_target_mismatch")
+    domain = domains.pop()
+    # Reject partial or non-core registrations even when the endpoints have the right names.
+    relation_for(registry, domain)
+    return DOMAINS[domain][0]
+
+
 def submit_feedback(
     client: RemoteStorageClient,
     binding: Binding,
@@ -76,9 +125,10 @@ def submit_feedback(
 ) -> dict[str, Any]:
     command = body.normalized_command()
     fid, when = feedback_identity(binding.subject, body.request_id)
-    payload: dict[str, Any] = {"module": body.module, "command": command}
-    # Persisted compatibility envelope: changing this legacy marker changes the
-    # canonical request fingerprint and breaks replay of already accepted writes.
+    owner = attribution_owner(client, command) if body.module == "attribution" else body.module
+    payload: dict[str, Any] = {"module": owner, "command": command}
+    # Part of the canonical request fingerprint for this writer, not an assertion
+    # that a consumer has run or that the command has completed.
     if body.module != "extraction":
         payload["integration"] = "pending_contract"
     raw = NewRawRecord(
@@ -127,11 +177,16 @@ def feedback_status(client: RemoteStorageClient, fid: str) -> dict[str, Any]:
             else "pending_contract"
         ),
     }
-    if record.payload.get("module") == "attribution":
+    if record.payload.get("module") in (
+        "recording_attribution",
+        "location_attribution",
+    ):
         result.update(attribution_status(client, record))
         return result
-    if record.payload.get("module") != "extraction":
+    if record.payload.get("module") == "dependency":
         return result
+    if record.payload.get("module") != "extraction":
+        raise GatewayError(503, "feedback_owner_invalid")
     runs = client.query(Query("extraction_run", where={"root_feedback_id": fid}, limit=2))
     if len(runs.items) != 1 or runs.next_cursor is not None:
         return result

@@ -6,7 +6,6 @@ Feedback uses the API input model, NOT the HTTP authentication/status endpoints.
 No external actions run. Includes independent v1.2 rule selection; no deployment.
 """
 
-from dataclasses import replace
 from typing import Literal
 
 import pytest
@@ -14,13 +13,8 @@ from ear_adapter import AdapterConfig, AlreadyIngested, Ingested, Runner
 from ear_adapter.ear_api import Embedding
 from ear_adapter.testing import FakeLocator, FakeSource, embedding_json, evidence_json
 from ear_api.models import FeedbackInput
-from ear_attribution import AttributionService, MatchConfig
-from ear_attribution.feedback import feedback_result_id
 from ear_contracts import (
-    DEFAULT_REGISTRY,
-    DataTypeSpec,
     ReevaluationRequested,
-    Registry,
     SemanticRecord,
     new_id,
 )
@@ -30,6 +24,12 @@ from ear_dependency.domain import Step
 from ear_extraction.demo import DemoGateway
 from ear_extraction.domain import Call
 from ear_extraction.orchestration import ExtractionService
+from ear_location_attribution.matching import MatchConfig as LocationConfig
+from ear_location_attribution.service import AttributionService as LocationService
+from ear_recording_attribution.feedback import feedback_result_id
+from ear_recording_attribution.matching import MatchConfig
+from ear_recording_attribution.service import AttributionService
+from ear_storage.core_deployment import core_mvp_registry
 from ear_storage_client import AppendRaw, Context, MemoryStorage, Query
 from ear_storage_client.testing import make_raw, make_sequential
 
@@ -84,26 +84,6 @@ class SyntheticModel(DemoGateway):
         return result
 
 
-def capable_registry() -> Registry:
-    specs = dict(DEFAULT_REGISTRY.data_types)
-    for name in ("attribution", "artifact"):
-        specs[name] = replace(specs[name], requires_dependencies=True, supports_reevaluation=True)
-    return Registry(
-        specs, DEFAULT_REGISTRY.event_publishers, DEFAULT_REGISTRY.core_types
-    ).extend_core(
-        DataTypeSpec("attribution_state", "system_record", "attribution"),
-        DataTypeSpec("attribution_feedback_result", "system_record", "attribution"),
-        DataTypeSpec(
-            "rule_selection",
-            "semantic",
-            "extraction",
-            unique_fields=("activity_id",),
-            requires_dependencies=True,
-            supports_reevaluation=True,
-        ),
-    )
-
-
 def feedback(
     storage: MemoryStorage,
     module: Literal["extraction", "attribution", "dependency"],
@@ -114,7 +94,10 @@ def feedback(
     ).normalized_command()
     record = make_raw(
         "feedback",
-        {"module": module, "command": normalized},
+        {
+            "module": "recording_attribution" if module == "attribution" else module,
+            "command": normalized,
+        },
         start="2026-11-05T10:00:00Z",
         channel="api",
     )
@@ -130,12 +113,11 @@ def rows(storage: MemoryStorage, kind: str) -> list[SemanticRecord]:
 
 @pytest.mark.parametrize("rebuild_scheduler", [False, True])
 def test_import_correction_and_real_owners_finish_in_memory(rebuild_scheduler):
-    storage = MemoryStorage(capable_registry(), duplicate_delivery=True)
+    storage = MemoryStorage(core_mvp_registry(), duplicate_delivery=True)
     attribution = AttributionService.business(
-        storage.client("attribution"),
+        storage.client("recording_attribution"),
         config=MatchConfig(
             cosine_threshold=0.9,
-            gps_threshold_m=100,
             unnamed_margin=0.0,
             named_threshold=0.9,
             named_margin=0.0,
@@ -145,6 +127,9 @@ def test_import_correction_and_real_owners_finish_in_memory(rebuild_scheduler):
         ),
     )
     attribution.subscribe()
+    LocationService.business(
+        storage.client("location_attribution"), config=LocationConfig(100)
+    ).subscribe()
     source = SelectedSource({"cap-1": evidence_json()})
 
     def importer():
@@ -195,12 +180,13 @@ def test_import_correction_and_real_owners_finish_in_memory(rebuild_scheduler):
     assert not storage.dead_letters
     assert len(rows(storage, "person")) == 2
     assert len(rows(storage, "place")) == 1
-    assert len(rows(storage, "attribution")) == 3
+    assert len(rows(storage, "person_attribution")) == 2
+    assert len(rows(storage, "place_attribution")) == 1
     event_count = len(storage.events)
     assert isinstance(importer().run_once(capture_ids=["cap-1"]).outcomes[0], AlreadyIngested)
     assert len(storage.events) == event_count
 
-    attrs = [a for a in rows(storage, "attribution") if a.payload["target_type"] == "person"]
+    attrs = rows(storage, "person_attribution")
     original = attrs[0]
     target = next(a.payload["target_id"] for a in attrs if a.id != original.id)
     assert target != original.payload["target_id"]

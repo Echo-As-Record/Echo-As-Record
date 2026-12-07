@@ -515,7 +515,7 @@ def test_uncertain_commit_replays_only_verified_input(
         return storage.client("adapter").write(ops, context)
 
     remote.write.side_effect = write
-    monkeypatch.setattr("ear_preprocessing_support.publish.time.sleep", lambda _: None)
+    monkeypatch.setattr("ear_storage_client.batch.time.sleep", lambda _: None)
     outcome = ingest_native(
         capture, root=tmp_path, storage=remote, provider=_FakeProvider(), config=FIXTURE_CONFIG
     )

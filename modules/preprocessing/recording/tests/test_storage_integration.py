@@ -12,8 +12,9 @@ import pytest
 from ear_adapter import AlreadyIngested, Ingested
 from ear_adapter.runtime import READ_TYPES
 from ear_contracts import DataChanged, new_id
-from ear_storage import bootstrap, migrate
+from ear_storage import migrate
 from ear_storage.auth import AuthOperator
+from ear_storage.core_deployment import bootstrap_core
 from ear_storage.relay import RelayConfig, RelayStore, run_relay
 from ear_storage.service import StorageService
 from ear_storage_client import MemoryStorage, PermissionDenied, Query
@@ -42,7 +43,7 @@ pytestmark = [
 @pytest.fixture
 def stack(pg_dsn, nats_server):
     migrate(pg_dsn)
-    bootstrap(pg_dsn)
+    bootstrap_core(pg_dsn)
     operator = AuthOperator(pg_dsn)
     suffix = new_id().replace("-", "")
     relay = RelayConfig(
@@ -63,8 +64,10 @@ def stack(pg_dsn, nats_server):
 def test_import_events_restart_and_replay(stack, monkeypatch, lose_response):
     operator, url, relay = stack
     adapter = operator.issue_principal("adapter", read_types=list(READ_TYPES))
-    reads = ["voiceprint", "local_speaker", "audio_ref"]
-    attribution = operator.issue_principal("attribution", read_types=reads, subscribe_types=reads)
+    reads = ["voiceprint"]
+    attribution = operator.issue_principal(
+        "recording_attribution", read_types=reads, subscribe_types=reads
+    )
     with (
         RemoteStorageClient(adapter.token, url) as remote,
         RemoteStorageClient(attribution.token, url) as consumer,
@@ -75,11 +78,11 @@ def test_import_events_restart_and_replay(stack, monkeypatch, lose_response):
             if isinstance(event, DataChanged) and event.data_type == "voiceprint":
                 voice = consumer.get(event.data_id)
                 assert voice is not None
-                assert consumer.get(voice.payload["local_speaker_id"]) is not None
-                assert consumer.get(voice.payload["audio_ref_id"]) is not None
+                assert remote.get(voice.payload["local_speaker_id"]) is not None
+                assert remote.get(voice.payload["audio_ref_id"]) is not None
                 seen.append(event.event_id)
 
-        consumer.subscribe("attribution.adapter_test", handler)
+        consumer.subscribe("recording_attribution.adapter_test", handler)
         write = remote.write
         calls = []
 

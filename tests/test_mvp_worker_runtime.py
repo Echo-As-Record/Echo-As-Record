@@ -62,7 +62,8 @@ SelectedSource = core.SelectedSource
 api_status, events, relay = core.api_status, core.events, core.relay
 rows, submit = core.rows, core.submit
 CONSUMERS = {
-    "attribution": "attribution",
+    "recording_attribution": "recording_attribution",
+    "location_attribution": "location_attribution",
     "extraction": "extraction.jobs",
     "dependency": "dependency.changes",
 }
@@ -178,10 +179,11 @@ def worker_processes(rt):
                 "poll_seconds": 0.1,
                 "timeout": 35.0,
             }
-            if module == "attribution":
+            if module == "location_attribution":
+                config.update(gps_threshold_m=100.0)
+            if module == "recording_attribution":
                 config.update(
                     cosine_threshold=0.9,
-                    gps_threshold_m=100.0,
                     unnamed_margin=0.0,
                     named_threshold=0.9,
                     named_margin=0.0,
@@ -220,7 +222,7 @@ def worker_processes(rt):
                 check=False,
             )
             assert probe.returncode == 0 and probe.stdout == probe.stderr == b""
-        assert len({w.process.pid for w in workers}) == 3
+        assert len({w.process.pid for w in workers}) == len(CONSUMERS)
         yield workers
     finally:
         # Send SIGTERM to every child before joining; never touch unrelated PIDs.
@@ -253,7 +255,7 @@ def command(rt, workers, module, value):
     wait_for(rt, workers, succeeded, module + " feedback")
     status = api_status(rt, fid)
     assert status["completion_source"] == (
-        "attribution_feedback_result" if module == "attribution" else "extraction_run"
+        "recording_attribution_feedback_result" if module == "attribution" else "extraction_run"
     )
     return fid
 
@@ -282,7 +284,9 @@ def requests_with_root(stream, root):
 def test_requests_with_root_includes_primary_and_additional_causes():
     primary, additional = new_id(), new_id()
     cause = Cause(data_type="person", data_id=new_id(), old_version=1, new_version=2)
-    correction = Cause(data_type="attribution", data_id=new_id(), old_version=1, new_version=2)
+    correction = Cause(
+        data_type="person_attribution", data_id=new_id(), old_version=1, new_version=2
+    )
     request = ReevaluationRequested(
         event_id=new_id(),
         occurred_at=utcnow(),
@@ -301,14 +305,14 @@ def test_requests_with_root_includes_primary_and_additional_causes():
 
 @pytest.mark.postgres
 @pytest.mark.nats
-def test_public_initialization_and_three_real_worker_processes(core_http_runtime):
+def test_public_initialization_and_four_real_worker_processes(core_http_runtime):
     rt = core_http_runtime
     assert rt.scheduler is None and not hasattr(rt, "attribution")
     assert not hasattr(rt, "extraction")
     with worker_processes(rt) as workers:
         state = rt.clients["dependency"].scheduler_state()
         assert state["coverage_complete"] is True
-        for module in ("attribution", "extraction"):
+        for module in ("recording_attribution", "location_attribution", "extraction"):
             assert state["owners"][module]["enabled"] is True
             assert state["owners"][module]["can_receive"] is True
             assert state["owners"][module]["online"] is None
@@ -324,7 +328,10 @@ def test_public_initialization_and_three_real_worker_processes(core_http_runtime
         assert isinstance(importer.run_once(capture_ids=["cap-1"]).outcomes[0], Ingested)
         core.append_synthetic_geocode(rt)
         wait_for(
-            rt, workers, lambda: len(rows(rt, "attribution")) == 3, "synthetic raw attribution"
+            rt,
+            workers,
+            lambda: len(rows(rt, "person_attribution") + rows(rt, "place_attribution")) == 3,
+            "synthetic raw attribution",
         )
         assert {kind: rt.clients["adapter"].count(Query(kind)) for kind in RAW_TYPES} == {
             "audio_ref": 1,
@@ -335,12 +342,13 @@ def test_public_initialization_and_three_real_worker_processes(core_http_runtime
             "gps_point": 1,
             "phone_info": 2,
         }
-        attrs = rows(rt, "attribution")
+        attrs = rows(rt, "person_attribution") + rows(rt, "place_attribution")
         original, peer = [a for a in attrs if a.payload["target_type"] == "person"]
         assert len(rows(rt, "person")) == 2 and len(rows(rt, "place")) == 1
         rt.provider.subject = original.payload["subject_id"]
+        rename_roots = set()
         for attr, name in ((original, "Synthetic A"), (peer, "Synthetic B")):
-            command(
+            rename_root = command(
                 rt,
                 workers,
                 "attribution",
@@ -350,6 +358,30 @@ def test_public_initialization_and_three_real_worker_processes(core_http_runtime
                     "name": name,
                 },
             )
+            rename_roots.add(rename_root)
+
+        def renames_settled():
+            # Feedback acceptance is NOT completion of its derived dependency work.
+            # Let the actual scheduler settle setup before later artifacts exist;
+            # otherwise delayed setup triggers coalesce into the correction round.
+            page = rt.clients["dependency"].query(
+                Query("propagation_record", where={"record_kind": "trigger"}, limit=100)
+            )
+            assert page.next_cursor is None
+            triggers = [
+                r.payload
+                for r in page.items
+                if r.payload["event"]["data_type"] == "person"
+                and r.payload["event"]["root_feedback_id"] in rename_roots
+            ]
+            assert not any(t["status"] == "blocked" for t in triggers)
+            return {t["event"]["root_feedback_id"] for t in triggers} == rename_roots and all(
+                t["status"] == "closed" for t in triggers
+            )
+
+        wait_for(
+            rt, workers, renames_settled, "both setup renames closed by scheduler", timeout=180
+        )
         for instruction in ("owner", "fixed"):
             command(
                 rt,
@@ -375,9 +407,11 @@ def test_public_initialization_and_three_real_worker_processes(core_http_runtime
         assert rt.clients["extraction"].dependencies_of(activity.id) == []
         for artifact in artifacts:
             deps = rt.clients["extraction"].dependencies_of(artifact.id)
-            assert {d.depends_on.id for d in deps if d.depends_on.data_type == "attribution"} == {
-                a.id for a in attrs
-            }
+            assert {
+                d.depends_on.id
+                for d in deps
+                if d.depends_on.data_type in {"person_attribution", "place_attribution"}
+            } == {a.id for a in attrs}
             assert not any(d.depends_on.data_type == "rule_selection" for d in deps)
             assert all(
                 d.fields == ("name",) for d in deps if d.depends_on.data_type in {"person", "place"}
@@ -452,7 +486,7 @@ def test_public_initialization_and_three_real_worker_processes(core_http_runtime
         assert rt.clients["extraction"].get_version(owner.id, owner.version) == owner
         assert rt.clients["extraction"].get(fixed.id) == fixed
         assert rows(rt, "activity") == [activity] and rows(rt, "rule_selection") == [selection]
-        corrected = rt.clients["attribution"].get(original.id)
+        corrected = rt.clients["recording_attribution"].get(original.id)
         assert corrected is not None and corrected.payload["user_protected"] is True
         assert corrected.payload["target_id"] == peer.payload["target_id"]
         retired = rt.clients["extraction"].get(suggestion.id)

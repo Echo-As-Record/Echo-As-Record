@@ -67,7 +67,7 @@ def test_voiceprint_event_arrives_after_its_local_speaker(
 ) -> None:
     """③ 收到「新增声纹」时，声纹引用的局部说话人和录音都已经能读到。"""
     storage = MemoryStorage(duplicate_delivery=True)
-    attribution = storage.client("attribution")
+    attribution = storage.client("recording_attribution")
     seen: list[str] = []
 
     def on_event(event: object) -> None:
@@ -78,7 +78,7 @@ def test_voiceprint_event_arrives_after_its_local_speaker(
             assert attribution.get(voiceprint.payload["audio_ref_id"]) is not None
             seen.append(event.data_id)
 
-    attribution.subscribe("attribution", on_event)
+    attribution.subscribe("recording_attribution", on_event)
     _runner(storage, FakeSource({"cap-1": make_evidence()}), config).run_once()
     storage.run_until_idle()
     assert len(set(seen)) == 2
@@ -239,7 +239,7 @@ def test_only_adapter_may_write_raw_records(config: AdapterConfig) -> None:
     storage = MemoryStorage()
     record = make_raw("voiceprint", {}, start="2026-10-26T00:00:00Z")
     with pytest.raises(PermissionDenied):
-        storage.client("attribution").write([AppendRaw(record)], Context.system())
+        storage.client("recording_attribution").write([AppendRaw(record)], Context.system())
 
 
 def test_inbox_locator_matches_size_and_hash(tmp_path: Path, make_evidence: MakeEvidence) -> None:

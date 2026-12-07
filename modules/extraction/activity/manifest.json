@@ -1,0 +1,14 @@
+{
+  "api_version": 2,
+  "metadata": {
+    "id": "activity",
+    "category": "extraction",
+    "version": "0.1.0",
+    "name": "活动提取",
+    "description": "根据时序记录划分活动并生成产物与动作建议。"
+  },
+  "settings": {
+    "version": 1,
+    "fields": {}
+  }
+}

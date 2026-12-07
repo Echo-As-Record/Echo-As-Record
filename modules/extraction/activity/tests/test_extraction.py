@@ -4,7 +4,7 @@ from datetime import timedelta
 
 import pytest
 from ear_contracts import Cause, new_id
-from ear_extraction.demo import DemoGateway, fixture, submit
+from ear_extraction.demo import DemoGateway, fixture, observation_dependency, submit
 from ear_extraction.domain import Command, Interval, Rule
 from ear_extraction.orchestration import ExtractionService, reevaluation_run_id
 from ear_extraction.persistence import records
@@ -91,8 +91,8 @@ def rejudge(env, artifact, *, version=2):
                 "artifact",
                 artifact.id,
                 Cause(
-                    data_type="attribution",
-                    data_id=ids["attribution"],
+                    data_type="person_attribution",
+                    data_id=ids["person_attribution"],
                     old_version=version - 1,
                     new_version=version,
                 ),
@@ -114,7 +114,12 @@ def test_manual_extraction_and_duplicate_delivery(env):
     assert len(items(env, "action_suggestion")) == 1
     artifact = items(env, "artifact")[0]
     deps = env[0].client("extraction").dependencies_of(artifact.id)
-    assert {d.depends_on.data_type for d in deps} == {"activity", "rule", "attribution", "person"}
+    assert {d.depends_on.data_type for d in deps} == {
+        "activity",
+        "rule",
+        "person_attribution",
+        "person",
+    }
     assert all(c.module == "extraction" and c.root_feedback_id != "system" for c in env[2].calls)
     env[4].drain()
     env[0].run_until_idle()
@@ -182,15 +187,22 @@ def test_rejudge_changed_preserves_activity_and_approved_suggestions(env):
     )
     service.drain()
     p2 = new_id()
-    storage.client("attribution").write(
+    storage.client("recording_attribution").write(
         [
             Create("person", p2, {"name": "合成人物乙", "references": []}),
             Update(
-                "attribution",
-                ids["attribution"],
+                "person_attribution",
+                ids["person_attribution"],
                 1,
-                {"subject_id": ids["voice"], "target_type": "person", "target_id": p2},
+                {
+                    "subject_type": "voiceprint",
+                    "user_protected": True,
+                    "subject_id": ids["voice"],
+                    "target_type": "person",
+                    "target_id": p2,
+                },
             ),
+            observation_dependency("person", ids["person_attribution"], ids["voice"]),
         ],
         Context.system(),
     ).check()
@@ -206,9 +218,12 @@ def test_rejudge_unchanged_refreshes_dependencies(env):
     storage, ids, gateway, _, _ = env
     extract(env)
     artifact = items(env, "artifact")[0]
-    current = storage.client("attribution").get(ids["attribution"])
-    storage.client("attribution").write(
-        [Update("attribution", current.id, 1, {**current.payload, "reason": "确认归属"})],
+    current = storage.client("recording_attribution").get(ids["person_attribution"])
+    storage.client("recording_attribution").write(
+        [
+            Update("person_attribution", current.id, 1, {**current.payload, "reason": "确认归属"}),
+            observation_dependency("person", current.id, ids["voice"]),
+        ],
         Context.system(),
     ).check()
     gateway.unchanged = True
@@ -217,7 +232,7 @@ def test_rejudge_unchanged_refreshes_dependencies(env):
     assert items(env, "artifact")[0].version == 1
     assert all(
         d.dependent.data_type == "rule_selection"
-        for d in storage.client("dependency").stale_dependencies([ids["attribution"]])
+        for d in storage.client("dependency").stale_dependencies([ids["person_attribution"]])
     )
 
 
@@ -343,21 +358,22 @@ def test_gateway_timeout_is_blocked_not_transient_retry(env):
 
 
 def test_storage_conflict_does_not_publish_stale_artifact(env):
-    original = env[0].client("attribution").get(env[1]["attribution"])
+    original = env[0].client("recording_attribution").get(env[1]["person_attribution"])
     fired = False
 
     def mutate(call, result):
         nonlocal fired
         if call.purpose == "generation" and not fired:
             fired = True
-            env[0].client("attribution").write(
+            env[0].client("recording_attribution").write(
                 [
                     Update(
-                        "attribution",
+                        "person_attribution",
                         original.id,
                         1,
                         {**original.payload, "reason": "new revision"},
-                    )
+                    ),
+                    observation_dependency("person", original.id, env[1]["voice"]),
                 ],
                 Context.system(),
             ).check()

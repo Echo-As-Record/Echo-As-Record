@@ -1,0 +1,14 @@
+{
+  "api_version": 2,
+  "metadata": {
+    "id": "storage",
+    "category": "core",
+    "version": "0.1.0",
+    "name": "存储服务",
+    "description": "按权限读写记录、维护依赖并发布事件。"
+  },
+  "settings": {
+    "version": 1,
+    "fields": {}
+  }
+}

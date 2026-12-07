@@ -90,7 +90,7 @@ def seeded(env):
     source, target, system, empty, event = (new_id() for _ in range(5))
     raw = make_sequential("voiceprint", {"unicode": "中文", "n": 1.0}, start="2026-10-30T00:00:00Z")
     store.client("adapter").write([AppendRaw(raw)], SYS).check()
-    store.client("attribution").write(
+    store.client("recording_attribution").write(
         [
             Create("person", source, {"name": "old"}),
             Update("person", source, 1, {"name": "new"}),
@@ -113,7 +113,9 @@ def seeded(env):
         ],
         SYS,
     ).check()
-    store.client("attribution").write([Update("person", source, 2, {"name": "stale"})], SYS).check()
+    store.client("recording_attribution").write(
+        [Update("person", source, 2, {"name": "stale"})], SYS
+    ).check()
     issued = operator.issue_principal(
         "extraction", read_types=["activity", "person", "voiceprint", "extraction_run", "artifact"]
     )
@@ -193,8 +195,8 @@ def test_all_reader_results_frozen_restart_and_no_transaction_while_paused(seede
 @pytest.mark.parametrize(
     "profile,module,peer,raw_type",
     [
-        ("attribution", "attribution", "extraction", "voiceprint"),
-        ("transcript_extraction", "extraction", "attribution", "transcript_segment"),
+        ("recording_attribution", "recording_attribution", "extraction", "voiceprint"),
+        ("transcript_extraction", "extraction", "recording_attribution", "transcript_segment"),
     ],
 )
 def test_graphless_snapshot_excludes_graph_without_raising_the_limit(
@@ -202,7 +204,7 @@ def test_graphless_snapshot_excludes_graph_without_raising_the_limit(
 ):
     dsn, store, _service, operator = env
     person = new_id()
-    store.client("attribution").write([Create("person", person, {})], SYS).check()
+    store.client("recording_attribution").write([Create("person", person, {})], SYS).check()
     subject = make_sequential(raw_type, {"text": "synthetic"}, start="2026-01-01T00:00:00Z")
     store.client("adapter").write([AppendRaw(subject)], SYS).check()
     activities = [new_id() for _ in range(22)]
@@ -345,8 +347,8 @@ def test_reopen_legacy_transcript_snapshot_applies_profile_and_current_grants(en
     issued = operator.issue_principal("extraction", read_types=reads)
     ordinary = service.create_snapshot(issued.token)
     assert service.read_snapshot(issued.token, ordinary.snapshot_id).get(excluded.id) is not None
-    attribution = operator.issue_principal("attribution", read_types=reads)
-    lease = service.client(attribution.token).create_snapshot(profile="attribution")
+    attribution = operator.issue_principal("recording_attribution", read_types=reads)
+    lease = service.client(attribution.token).create_snapshot(profile="recording_attribution")
     assert service.read_snapshot(attribution.token, lease.snapshot_id).get(excluded.id) is not None
     service.release_snapshot(attribution.token, lease.snapshot_id)
     # Before the hotfix this graphless lease was identical to a default lease

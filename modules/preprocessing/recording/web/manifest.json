@@ -1,9 +1,11 @@
 {
+  "api_version": 2,
   "metadata": {
     "id": "recording_upload",
     "name": "录音预处理",
     "category": "preprocessing",
-    "description": "录音上传开关不启动处理服务。独立服务就绪后，只处理切换后接收的录音；实时状态见录音上传页。"
+    "description": "录音上传开关不启动处理服务。独立服务就绪后，只处理切换后接收的录音；实时状态见录音上传页。",
+    "version": "0.1.0"
   },
   "config": {},
   "frontend": {
@@ -57,5 +59,41 @@
         "apply": "restart"
       }
     }
+  },
+  "contract": {
+    "accepts_materials": [
+      {
+        "kind": "recording_audio",
+        "version": 1
+      },
+      {
+        "kind": "legacy_ear_evidence",
+        "version": 1
+      }
+    ],
+    "produces_records": [
+      "audio_ref",
+      "transcript_segment",
+      "voiceprint",
+      "local_speaker",
+      "ambient_sound"
+    ],
+    "handler": "material_worker_v1",
+    "domain_records": [
+      "person",
+      "person_attribution"
+    ],
+    "compatibility_outputs": [
+      {
+        "material": {
+          "kind": "legacy_ear_evidence",
+          "version": 1
+        },
+        "records": [
+          "gps_point",
+          "phone_info"
+        ]
+      }
+    ]
   }
 }

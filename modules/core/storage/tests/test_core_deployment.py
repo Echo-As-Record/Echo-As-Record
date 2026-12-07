@@ -66,23 +66,23 @@ def test_profile_is_fresh_strict_and_does_not_mutate_public_defaults():
     assert strict_profile(registry) is not None
     assert core.core_mvp_registry() is not registry
     assert DEFAULT_REGISTRY.to_json() == before
-    assert not DEFAULT_REGISTRY.get("attribution").supports_reevaluation
+    assert DEFAULT_REGISTRY.get("person_attribution").supports_reevaluation
     assert not DEFAULT_REGISTRY.get("artifact").requires_dependencies
     assert "rule_selection" not in DEFAULT_REGISTRY.data_types
-    for name in ("attribution", "artifact", "rule_selection"):
+    for name in ("person_attribution", "artifact", "rule_selection"):
         spec = registry.get(name)
         assert spec.supports_reevaluation and spec.requires_dependencies
-    for name in ("attribution_completion", "extraction_completion"):
+    for name in ("recording_attribution_completion", "extraction_completion"):
         assert registry.get(name).reevaluation_result
     policies = core.core_identity_policies()
-    assert len(policies) == 6
+    assert len(policies) == 7
     for p in policies.values():
         assert p.subscriptions <= p.reads <= registry.data_types.keys()
         assert not p.reads & {"plugin_management_feedback", "plugin_management_result"}
         assert not p.document()["admin"]
     assert "gps_geocode" in policies["extraction"].reads
     assert "gps_geocode" in policies["adapter"].reads
-    assert "gps_geocode" not in policies["attribution"].reads
+    assert "gps_geocode" not in policies["recording_attribution"].reads
     assert policies["adapter"].reads == core.RAW_TYPES
     assert not policies["adapter"].subscriptions
     assert policies["llm_gateway"].reads - {"llm_call"} == policies["dependency"].subscriptions
@@ -114,8 +114,10 @@ def test_legacy_profiles_are_not_upgraded(pg_dsn, tmp_path, variant):
     migrate(pg_dsn)
     registry = DEFAULT_REGISTRY
     if variant == "partial":
-        registry = registry.extend_core(
-            DataTypeSpec("attribution_state", "system_record", "attribution")
+        registry = Registry(
+            {k: v for k, v in registry.data_types.items() if k != "recording_attribution_state"},
+            registry.event_publishers,
+            registry.core_types - {"recording_attribution_state"},
         )
     elif variant in {"untrusted", "wrong_capability"}:
         registry = core.core_mvp_registry()
@@ -157,7 +159,7 @@ def test_complete_retry_verifies_db_and_preserves_bytes_and_management(initializ
     assert not core.init_core_identities(dsn, output)
     assert snapshot(output.parent) == before
     assert not management.exists()
-    assert count_principals(dsn) == 6
+    assert count_principals(dsn) == 7
     assert stat.S_IMODE(output.parent.stat().st_mode) == 0o700
     for path in output.parent.iterdir():
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
@@ -165,7 +167,7 @@ def test_complete_retry_verifies_db_and_preserves_bytes_and_management(initializ
     credentials = load(output)
     with connection(dsn) as conn, writer(conn):
         assert conn.execute("SELECT count(*) FROM storage.consumers").fetchone() == (0,)
-        assert conn.execute("SELECT count(*) FROM storage.consumer_identities").fetchone() == (4,)
+        assert conn.execute("SELECT count(*) FROM storage.consumer_identities").fetchone() == (5,)
         for role, p in core.core_identity_policies().items():
             principal = authenticate(conn, token_digest(credentials[role]["token"]))
             assert principal.module == p.module and not principal.admin
@@ -189,7 +191,7 @@ def test_existing_management_first_is_preserved(pg_dsn, tmp_path):
     assert core.init_core_identities(pg_dsn, output)
     assert not core.init_core_identities(pg_dsn, output)
     assert snapshot(deploy) == before
-    assert count_principals(pg_dsn) == 8
+    assert count_principals(pg_dsn) == 9
 
 
 @pytest.mark.postgres
@@ -205,10 +207,17 @@ def test_strict_scheduler_status_and_least_privilege_over_http(initialized):
         assert response.status_code == 200
         state = response.json()
         assert state["coverage_complete"] is True
-        for module in ("attribution", "extraction"):
+        for module in ("recording_attribution", "location_attribution", "extraction"):
             assert state["owners"][module]["can_receive"] is True
             assert state["owners"][module]["online"] is None
-        for role in ("adapter", "attribution", "extraction", "api_user", "llm_gateway"):
+        for role in (
+            "adapter",
+            "recording_attribution",
+            "location_attribution",
+            "extraction",
+            "api_user",
+            "llm_gateway",
+        ):
             assert request(role, "/v1/scheduler/state").status_code == 403
     service = StorageService(dsn)
     for role, policy in core.core_identity_policies().items():
@@ -322,12 +331,21 @@ def test_policy_drift_never_repairs_or_reissues(initialized, mutation):
     with pytest.raises(core.CoreDeploymentError):
         core.init_core_identities(dsn, output)
     assert snapshot(output.parent) == before
-    assert count_principals(dsn) == 6
+    assert count_principals(dsn) == 7
 
 
 @pytest.mark.postgres
 @pytest.mark.parametrize(
-    "module", ["adapter", "attribution", "extraction", "dependency", "api", "llm_gateway"]
+    "module",
+    [
+        "adapter",
+        "recording_attribution",
+        "location_attribution",
+        "extraction",
+        "dependency",
+        "api",
+        "llm_gateway",
+    ],
 )
 def test_missing_material_does_not_reissue_existing_identity(pg_dsn, tmp_path, module):
     migrate(pg_dsn)
@@ -357,10 +375,10 @@ def test_unknown_and_partial_outcomes_preserve_recovery_materials(
     publish = core._Bundle.publish
 
     def issue_fault(self, module, **kwargs):
-        if module == "attribution" and stage == "issue_before":
+        if module == "recording_attribution" and stage == "issue_before":
             raise RuntimeError("synthetic lost response")
         result = issue(self, module, **kwargs)
-        if module == "attribution" and stage == "issue_after":
+        if module == "recording_attribution" and stage == "issue_after":
             raise RuntimeError("synthetic lost response")
         return result
 
@@ -372,7 +390,7 @@ def test_unknown_and_partial_outcomes_preserve_recovery_materials(
             raise RuntimeError("synthetic lost response")
 
     def publish_fault(self, name, value):
-        if (stage == "receipt" and name == "attribution.json") or (
+        if (stage == "receipt" and name == "recording_attribution.json") or (
             stage == "final" and name == output.name
         ):
             raise OSError("synthetic disk failure")
@@ -452,7 +470,7 @@ def test_corrupt_or_unsafe_bundle_is_preserved(initialized, damage):
     with pytest.raises(core.CoreDeploymentError):
         core.init_core_identities(dsn, output)
     assert snapshot(output.parent) == before
-    assert count_principals(dsn) == 6
+    assert count_principals(dsn) == 7
     if damage == "mode":
         assert stat.S_IMODE(output.stat().st_mode) == 0o640
     if damage == "fifo":
@@ -674,7 +692,7 @@ def test_actual_registered_consumer_is_verified_not_just_reservation(initialized
         with pytest.raises(core.CoreDeploymentError):
             core.init_core_identities(dsn, output)
     assert snapshot(output.parent) == before
-    assert count_principals(dsn) == 6
+    assert count_principals(dsn) == 7
 
 
 @pytest.mark.postgres
@@ -697,7 +715,7 @@ def test_issued_extraction_gateway_caller_and_distinct_writer_over_http(initiali
     dsn, output = initialized
     credentials = load(output)
     service = StorageService(dsn)
-    attr = service.client(credentials["attribution"]["token"])
+    attr = service.client(credentials["recording_attribution"]["token"])
     person, artifact, request_id = new_id(), new_id(), new_id()
     attr.write([Create("person", person, {"name": "synthetic"})], Context.system()).check()
     with (
@@ -803,11 +821,11 @@ def test_partial_file_publication_is_retained_and_not_resumed(pg_dsn, tmp_path, 
         with pytest.raises(core.CoreDeploymentError):
             core.init_core_identities(pg_dsn, output)
     before = snapshot(output.parent)
-    assert count_principals(pg_dsn) == 3
+    assert count_principals(pg_dsn) == list(core.core_identity_policies()).index("extraction") + 1
     with pytest.raises(core.CoreDeploymentError):
         core.init_core_identities(pg_dsn, output)
     assert snapshot(output.parent) == before
-    assert count_principals(pg_dsn) == 3
+    assert count_principals(pg_dsn) == list(core.core_identity_policies()).index("extraction") + 1
 
 
 @pytest.mark.postgres

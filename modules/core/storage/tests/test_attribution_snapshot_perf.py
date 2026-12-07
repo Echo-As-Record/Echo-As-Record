@@ -15,7 +15,7 @@ from psycopg import sql
 
 @pytest.fixture
 def principal():
-    return Principal("test", "attribution", frozenset({"annotation"}), frozenset())
+    return Principal("test", "recording_attribution", frozenset({"annotation"}), frozenset())
 
 
 def test_item_filter_selects_supported_operations():
@@ -83,7 +83,7 @@ def test_completion_index_validation_matches_full_reader(
 ):
     monkeypatch.setattr(snapshots, "validate_lease", lambda *_: None)
     monkeypatch.setattr(snapshots, "one", lambda *_: (2, 100))
-    profile = ('"attribution"',)
+    profile = ('"recording_attribution"',)
     conn = MagicMock()
 
     def execute(statement, params):
@@ -127,7 +127,7 @@ def test_grouped_visibility_matches_legacy_with_nullable_verdicts(monkeypatch, p
     def execute(statement: object, _params: object = None) -> object:
         if isinstance(statement, str) and "to_regclass" in statement:
             return MagicMock(fetchone=lambda: (None,))
-        return [("attribution",)]
+        return [("recording_attribution",)]
 
     conn.execute.side_effect = execute
     with closing(sqlite3.connect(":memory:")) as db:
@@ -149,7 +149,9 @@ def test_grouped_visibility_matches_legacy_with_nullable_verdicts(monkeypatch, p
             monkeypatch.setenv("EAR_ATTR_GROUP_VISIBILITY", enabled)
             ((statement, params),) = (
                 (statement, params)
-                for statement, params in snapshots._sources(conn, principal, profile="attribution")
+                for statement, params in snapshots._sources(
+                    conn, principal, profile="recording_attribution"
+                )
                 if params and params[0] == "system"
             )
             rendered = statement.as_string()

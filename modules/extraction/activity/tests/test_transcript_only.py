@@ -11,7 +11,7 @@ from ear_contracts import Cause, SemanticRecord, format_utc, new_id
 from ear_contracts.sequential import NewSequentialRecord, SequentialRecord
 from ear_extraction import planning
 from ear_extraction.activity_duration import meets_activity_floor
-from ear_extraction.demo import fixture_registry, submit
+from ear_extraction.demo import fixture_registry, observation_dependency, submit
 from ear_extraction.domain import Call, Command, Interval, Rule
 from ear_extraction.orchestration import ExtractionService, reevaluation_run_id
 from ear_extraction.persistence import records
@@ -206,12 +206,11 @@ class World:
         self.store.client("adapter").write(
             [AppendRaw(r) for r in [*reversed(rows), *extras]], Context.system()
         ).check()
-        self.store.client("attribution").write(
-            [
-                Create("person", person_id, {"name": "private-person"}),
-                Create("place", place_id, {"name": "private-place"}),
-            ],
-            Context.system(),
+        self.store.client("recording_attribution").write(
+            [Create("person", person_id, {"name": "private-person"})], Context.system()
+        ).check()
+        self.store.client("location_attribution").write(
+            [Create("place", place_id, {"name": "private-place"})], Context.system()
         ).check()
         return rows, [*refs.values(), person_id, place_id, *[r.id for r in extras]]
 
@@ -354,17 +353,28 @@ def test_default_waits_on_attribution_and_geocode_profile_skips_both():
     assert not default_gateway.calls
     voiceprint, gps = private_ids[1], private_ids[3]
     person, place = private_ids[4:6]
-    w.store.client("attribution").write(
-        [
-            Create(
-                "attribution",
-                new_id(),
-                {"subject_id": subject, "target_id": target, "target_type": kind},
-            )
-            for subject, target, kind in [(voiceprint, person, "person"), (gps, place, "place")]
-        ],
-        Context.system(),
-    ).check()
+    for owner, kind, subject_type, subject, target in [
+        ("recording_attribution", "person", "voiceprint", voiceprint, person),
+        ("location_attribution", "place", "gps_point", gps, place),
+    ]:
+        relation_id = new_id()
+        w.store.client(owner).write(
+            [
+                Create(
+                    f"{kind}_attribution",
+                    relation_id,
+                    {
+                        "subject_type": subject_type,
+                        "subject_id": subject,
+                        "target_id": target,
+                        "target_type": kind,
+                        "user_protected": False,
+                    },
+                ),
+                observation_dependency(kind, relation_id, subject),
+            ],
+            Context.system(),
+        ).check()
     second_id = submit(w.store, Command(kind="extract", interval=RANGE))
     default.process(second_id)
     run = w.client.get_system_record(second_id)

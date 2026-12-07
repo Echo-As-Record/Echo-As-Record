@@ -28,7 +28,7 @@ class AttributionView(Protocol):
     def target_id(self) -> str: ...
 
     @property
-    def protected(self) -> bool | None: ...
+    def protected(self) -> bool: ...
 
 
 class AttributionPayloads(Protocol):
@@ -91,8 +91,6 @@ def plan_selected_place(
             # correct_attribution, this command has no explicit previous-target consent.
             if view.protected is True:
                 raise InvalidLocationInput("protected_attribution_conflict")
-            if view.protected is None:
-                raise InvalidLocationInput("legacy_protection_unknown")
             payloads.entity(reader, view.target_id, "place")
         selected.append((subject, current))
 
@@ -148,12 +146,12 @@ def plan_selected_place(
         id = current.id if current is not None else new_id()
         attribution_ids.append(id)
         if current is None:
-            ops.append(Create("attribution", id, payload))
+            ops.append(Create("place_attribution", id, payload))
         else:
-            ops.append(Update("attribution", id, current.version, payload))
+            ops.append(Update("place_attribution", id, current.version, payload))
         # Explicit selection, not automatic matching: the new target is the complete
         # mutable computation input. Do not inherit old candidate/name dependencies.
-        ops.append(RegisterDependencies("attribution", id, [dependency]))
+        ops.append(RegisterDependencies("place_attribution", id, [dependency]))
 
     return ops, {
         "new_target_id": target_id,

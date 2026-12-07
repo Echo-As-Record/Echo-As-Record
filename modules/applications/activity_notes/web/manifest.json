@@ -1,9 +1,11 @@
 {
+  "api_version": 2,
   "metadata": {
     "id": "activity_notes",
     "name": "活动与笔记",
     "category": "application",
-    "description": "按日期浏览已有活动与关联笔记。"
+    "description": "按日期浏览已有活动与关联笔记。",
+    "version": "0.1.0"
   },
   "config": {},
   "frontend": {
@@ -14,5 +16,16 @@
     ],
     "home": true,
     "rail_icon": "calendar"
+  },
+  "contract": {
+    "reads_records": [
+      "activity",
+      "artifact"
+    ],
+    "entry": "web"
+  },
+  "settings": {
+    "version": 1,
+    "fields": {}
   }
 }

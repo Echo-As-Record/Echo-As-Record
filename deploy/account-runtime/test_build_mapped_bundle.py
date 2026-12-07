@@ -55,6 +55,9 @@ def test_build_refuses_wrong_host_identity(build_host, tmp_path, monkeypatch, fi
 def test_current_sources_include_tools_and_catalog_not_tests():
     repo = HERE.parents[1]
     plan = builder.source_plan(repo, Path("site"))
+    for package in builder.package_roots(repo):
+        for src in (package / "src").glob("*/__init__.py"):
+            assert plan[f"site/{src.parent.name}/__init__.py"] == src
     assert "site/tools/mvp_worker.py" in plan
     assert "opt/ear-c32/octopus_mapped_worker.py" in plan
     for name in ("existing_accounts.py", "octopus_existing_runtime.py"):
@@ -62,6 +65,14 @@ def test_current_sources_include_tools_and_catalog_not_tests():
     assert "site/ear_api/web_modules/preprocessing/recording/web/manifest.json" in plan
     assert not any("test_" in Path(key).name for key in plan)
     assert any(key.startswith("site/ear_api/static/") for key in plan)
+    for source in (
+        *repo.glob("modules/core/*/manifest.json"),
+        *repo.glob("modules/extraction/*/manifest.json"),
+    ):
+        assert (
+            plan[f"site/ear_api/internal_modules/{source.relative_to(repo / 'modules')}"] == source
+        )
+
     for script in builder.SCRIPTS:
         tree = ast.parse((HERE / script).read_text())
         # Only these named host-only boundaries may import modules outside the
@@ -95,23 +106,49 @@ def test_current_sources_include_tools_and_catalog_not_tests():
     )
 
 
-@pytest.mark.parametrize("name", ["existing_accounts.py", "octopus_existing_runtime.py"])
-def test_existing_script_changes_source_pin(tmp_path, name):
+def test_new_and_legacy_resource_roots_are_exclusive(tmp_path):
+    module = tmp_path / "collection/synthetic"
+    web = module / "web"
+    web.mkdir(parents=True)
+    manifest = module / "manifest.json"
+    manifest.write_text('{"settings_file":"settings.json"}')
+    (module / "settings.json").write_text("{}")
+    (module / "not-public.json").write_text("{}")
+    (module / "view.js").write_text("// sample")
+    assert set(builder.extension_assets(tmp_path)) == {
+        manifest,
+        module / "settings.json",
+        module / "view.js",
+    }
+    (web / "manifest.json").write_text("{}")
+    with pytest.raises(ValueError, match="duplicate module manifest"):
+        list(builder.extension_assets(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "deploy/account-runtime/existing_accounts.py",
+        "deploy/account-runtime/octopus_existing_runtime.py",
+        "modules/core/storage/client/pyproject.toml",
+        "uv.lock",
+    ],
+)
+def test_release_input_changes_source_pin(tmp_path, name):
     repo = HERE.parents[1]
     # A minimal reviewed-source copy; use source_plan itself, not a hand-made
     # manifest that could hide a missing SCRIPTS entry.
-    for source in set(builder.source_plan(repo, Path("site")).values()) | {
-        HERE / "build_mapped_bundle.py"
-    }:
+    for name_in_snapshot in builder.source_manifest(repo, builder.source_plan(repo, Path("site"))):
+        source = repo / name_in_snapshot
         target = tmp_path / source.relative_to(repo)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(source.read_bytes())
     plan = builder.source_plan(tmp_path, Path("site"))
     before = builder.source_manifest(tmp_path, plan)
-    target = tmp_path / "deploy/account-runtime" / name
+    target = tmp_path / name
     target.write_bytes(target.read_bytes() + b"\n# synthetic source change\n")
     after = builder.source_manifest(tmp_path, plan)
-    assert {k for k in before if before[k] != after[k]} == {f"deploy/account-runtime/{name}"}
+    assert {k for k in before if before[k] != after[k]} == {name}
     assert (
         hashlib.sha256(builder.encoded(before)).digest()
         != hashlib.sha256(builder.encoded(after)).digest()
@@ -171,6 +208,8 @@ def test_duplicate_distribution_rejected(tmp_path):
 
 
 def test_source_change_changes_pin(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[tool.uv.workspace]\nmembers=[]\n")
+    (tmp_path / "uv.lock").write_text("version = 1\n")
     (tmp_path / "deploy/account-runtime").mkdir(parents=True)
     self = tmp_path / "deploy/account-runtime/build_mapped_bundle.py"
     self.write_text("one")

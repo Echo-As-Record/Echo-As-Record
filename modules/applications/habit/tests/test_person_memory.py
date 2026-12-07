@@ -3,13 +3,21 @@
 from datetime import timedelta
 
 import pytest
-from ear_contracts import DEFAULT_REGISTRY, SemanticRecord, new_id
+from ear_contracts import DEFAULT_REGISTRY, SemanticRecord, VersionRef, new_id
 from ear_habit.rebuild import rebuild_day_ops
 from ear_habit.recognition_context import recognition_context
 from ear_habit.service import PersonMemoryService
 from ear_habit.social import activity_observation
 from ear_habit.store import extend_registry, find_bucket, rollup_ops
-from ear_storage_client import AppendRaw, Context, Create, MemoryStorage, Update, write_with_retry
+from ear_storage_client import (
+    AppendRaw,
+    Context,
+    Create,
+    MemoryStorage,
+    RegisterDependencies,
+    Update,
+    write_with_retry,
+)
 from ear_storage_client.testing import make_sequential, ts
 
 
@@ -18,7 +26,7 @@ def fixtures():
     ctx = Context.system()
     person_a, person_b, voice, segment, unknown, activity, audio = (new_id() for _ in range(7))
     attr = new_id()
-    owner = storage.client("attribution")
+    owner = storage.client("recording_attribution")
     owner.write(
         [Create("person", person_a, {"name": "A"}), Create("person", person_b, {"name": "B"})], ctx
     ).check()
@@ -53,10 +61,19 @@ def fixtures():
     owner.write(
         [
             Create(
-                "attribution",
+                "person_attribution",
                 attr,
-                {"subject_id": voice, "target_id": person_a, "target_type": "person"},
-            )
+                {
+                    "subject_type": "voiceprint",
+                    "user_protected": False,
+                    "subject_id": voice,
+                    "target_id": person_a,
+                    "target_type": "person",
+                },
+            ),
+            RegisterDependencies(
+                "person_attribution", attr, [VersionRef(data_type="person", id=person_a, version=1)]
+            ),
         ],
         ctx,
     ).check()
@@ -77,7 +94,7 @@ def fixtures():
 
 def test_rebuild_after_correction_and_week_rollup():
     storage, person_a, person_b, voice, segment, _, _, attr = fixtures()
-    client, owner = storage.client("habit"), storage.client("attribution")
+    client, owner = storage.client("habit"), storage.client("recording_attribution")
     write_with_retry(client, lambda r: rebuild_day_ops(r, "2026-11-23"), Context.system()).check()
     first = find_bucket(client, f"{person_a}:day:2026-11-23")
     assert first is not None and first.payload["evidence_ids"] == [segment]
@@ -87,11 +104,20 @@ def test_rebuild_after_correction_and_week_rollup():
     owner.write(
         [
             Update(
-                "attribution",
+                "person_attribution",
                 attr,
                 old.version,
-                {"subject_id": voice, "target_id": person_b, "target_type": "person"},
-            )
+                {
+                    "subject_type": "voiceprint",
+                    "user_protected": False,
+                    "subject_id": voice,
+                    "target_id": person_b,
+                    "target_type": "person",
+                },
+            ),
+            RegisterDependencies(
+                "person_attribution", attr, [VersionRef(data_type="person", id=person_b, version=1)]
+            ),
         ],
         Context.system(),
     ).check()
@@ -144,7 +170,7 @@ def test_rebuild_rejects_snapshot_after_new_source_arrives():
 def test_service_uses_plugin_identity():
     storage, person_a, _, _, _, _, activity, _ = fixtures()
     with pytest.raises(ValueError, match="habit"):
-        PersonMemoryService(storage.client("attribution"))
+        PersonMemoryService(storage.client("recording_attribution"))
     service = PersonMemoryService(storage.client("habit"))
     service.rebuild_day("2026-11-23", Context.system())
     assert service.activity(activity).participants[0].person_id == person_a
@@ -163,13 +189,22 @@ def test_social_window_reports_shared_activity_with_evidence():
         ),
     ]
     storage.client("adapter").write([AppendRaw(x) for x in raw], Context.system()).check()
-    storage.client("attribution").write(
+    storage.client("recording_attribution").write(
         [
             Create(
-                "attribution",
-                new_id(),
-                {"subject_id": voice, "target_id": b, "target_type": "person"},
-            )
+                "person_attribution",
+                (relation_id := new_id()),
+                {
+                    "subject_type": "voiceprint",
+                    "user_protected": False,
+                    "subject_id": voice,
+                    "target_id": b,
+                    "target_type": "person",
+                },
+            ),
+            RegisterDependencies(
+                "person_attribution", relation_id, [VersionRef(data_type="person", id=b, version=1)]
+            ),
         ],
         Context.system(),
     ).check()
@@ -196,13 +231,22 @@ def test_adjacent_turns_and_conditional_profile_remain_evidence_backed():
         ),
     ]
     storage.client("adapter").write([AppendRaw(x) for x in raw], Context.system()).check()
-    storage.client("attribution").write(
+    storage.client("recording_attribution").write(
         [
             Create(
-                "attribution",
-                new_id(),
-                {"subject_id": voice, "target_id": b, "target_type": "person"},
-            )
+                "person_attribution",
+                (relation_id := new_id()),
+                {
+                    "subject_type": "voiceprint",
+                    "user_protected": False,
+                    "subject_id": voice,
+                    "target_id": b,
+                    "target_type": "person",
+                },
+            ),
+            RegisterDependencies(
+                "person_attribution", relation_id, [VersionRef(data_type="person", id=b, version=1)]
+            ),
         ],
         Context.system(),
     ).check()

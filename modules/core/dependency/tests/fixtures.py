@@ -179,8 +179,8 @@ class World:
             refs = []
             for edge in client.dependencies_of(current.id):
                 source = client.get(edge.depends_on.id)
-                assert isinstance(source, SemanticRecord)
-                if not source.superseded:
+                assert source is not None
+                if not isinstance(source, SemanticRecord) or not source.superseded:
                     refs.append(
                         DependencyInput(
                             VersionRef(
