@@ -1,11 +1,16 @@
 """Source-neutral, bounded projection for the opt-in general extraction pipeline."""
 
+from collections.abc import Sequence
+
 from ear_contracts import RawRecord, SemanticRecord, format_utc
+from ear_contracts.sequential import SequentialRecord
 from ear_contracts.source_evidence import SOURCE_EVIDENCE, SourceEvidencePayload
 from ear_storage_client import PermissionDenied, Query, Reader, TimeRange, iter_query
 from ear_storage_client.remote_errors import SnapshotUnavailable
 
 from ear_extraction.domain import Blocked
+
+EvidenceRecord = SequentialRecord | RawRecord
 
 MAX_SOURCE_ROWS = 2_000
 
@@ -38,7 +43,7 @@ def read_source_evidence(reader: Reader, time: TimeRange) -> list[RawRecord]:
     return [row for _, row in latest.values()]
 
 
-def supports_activity(row: RawRecord) -> bool:
+def supports_activity(row: EvidenceRecord) -> bool:
     return row.data_type != SOURCE_EVIDENCE or row.payload["kind"] == "text"
 
 
@@ -53,7 +58,7 @@ def model_row(row: RawRecord) -> dict:
     }
 
 
-def require_available_citations(rows: list[RawRecord], *payloads: dict) -> None:
+def require_available_citations(rows: Sequence[EvidenceRecord], *payloads: dict) -> None:
     """Protect generic evidence in old results when using a reduced input profile."""
     visible = {row.id for row in rows}
     for payload in payloads:

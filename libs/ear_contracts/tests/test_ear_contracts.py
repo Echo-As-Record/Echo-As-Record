@@ -29,15 +29,19 @@ from ear_contracts import (
     parse_event,
     to_json_dict,
 )
+from ear_contracts.sequential import SequentialRecord
 from ear_contracts.source_evidence import EvidenceSubmission
 from ear_contracts.source_material import Material
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ValidationError
+from referencing import Registry as SchemaRegistry
+from referencing import Resource
 
 CONTRACTS = Path(__file__).resolve().parents[3] / "contracts"
 MODELS: dict[str, type[BaseModel]] = {
     "llm-call-record": LLMCallRecord,
     "raw-record": RawRecord,
+    "sequential-record": SequentialRecord,
     "source-evidence-submission": EvidenceSubmission,
     "source-material-v1": Material,
     "semantic-record": SemanticRecord,
@@ -58,7 +62,13 @@ def load(path: Path) -> Any:
 
 def schema_for(name: str) -> Draft202012Validator:
     (path,) = CONTRACTS.rglob(f"{name}.schema.json")
-    return Draft202012Validator(load(path), format_checker=Draft202012Validator.FORMAT_CHECKER)
+    resources = (load(p) for p in CONTRACTS.rglob("*.schema.json"))
+    registry = SchemaRegistry().with_resources(
+        (s["$id"], Resource.from_contents(s)) for s in resources if "$id" in s
+    )
+    return Draft202012Validator(
+        load(path), registry=registry, format_checker=Draft202012Validator.FORMAT_CHECKER
+    )
 
 
 def test_every_schema_has_a_model() -> None:

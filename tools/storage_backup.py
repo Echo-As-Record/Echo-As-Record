@@ -34,7 +34,7 @@ APPS = ("storage", "relay", "manage-worker")
 SERVICES = {"postgres", "nats", *APPS, "migrate", "bootstrap", "init-identities"}
 FILES = ("database.dump", "nats.tar", "identities.tar")
 LABEL = "com.docker.compose."
-SCHEMA = 14
+SCHEMA = 15
 
 # This exact stdlib helper runs in a cached Python image, never in an application.
 # Only the one validated volume is mounted; no socket, host directory or secrets.

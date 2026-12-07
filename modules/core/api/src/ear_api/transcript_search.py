@@ -2,12 +2,15 @@
 
 from typing import Any
 
-from ear_contracts import RawRecord, SemanticRecord, is_id
+from ear_contracts import SemanticRecord, is_id
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import Query, TimeRange
 from ear_storage_client.protocol import Reader
 
 
-def candidate(reader: Reader, segment: RawRecord, text: str, position: int) -> dict[str, Any]:
+def candidate(
+    reader: Reader, segment: SequentialRecord, text: str, position: int
+) -> dict[str, Any]:
     data = segment.payload
     voice = data.get("voiceprint_id")
     audio_id = data.get("audio_ref_id")
@@ -24,7 +27,12 @@ def candidate(reader: Reader, segment: RawRecord, text: str, position: int) -> d
         "attribution": None,
     }
     audio = reader.get(audio_id) if isinstance(audio_id, str) and is_id(audio_id) else None
-    if isinstance(audio, RawRecord) and audio.data_type == "audio_ref":
+    if (
+        isinstance(audio, SequentialRecord)
+        and audio.id == audio_id
+        and audio.data_type == "audio_ref"
+        and audio.collection_channel_id == segment.collection_channel_id
+    ):
         item["playback"] = {
             "file_ref": audio.payload.get("file_ref"),
             "start_seconds": (segment.event_start - audio.event_start).total_seconds(),
@@ -60,7 +68,7 @@ def search(
         for index, segment in enumerate(page.items):
             scanned += 1
             text = segment.payload.get("text")
-            if isinstance(segment, RawRecord) and isinstance(text, str):
+            if isinstance(segment, SequentialRecord) and isinstance(text, str):
                 position = text.find(phrase)
                 if position >= 0:
                     items.append(candidate(reader, segment, text, position))

@@ -28,11 +28,12 @@
   const links = new Map(), controllers = new Map(), sections = new Set(), dynamicPanels = new Set();
   const personalNav = $('personal-settings-nav'), moduleNav = $('user-modules-setting-nav');
   const operatorNav = $('operator-settings-nav'), globalId = 'global-module-controls';
+  const recordingId = 'recording-system-settings';
   const accountsId = 'managed-accounts', systemModelId = 'system-model';
   const localLinks = new Map([
     ['account', $('account-settings-link')], ['user-modules', $('user-modules-link')],
     [globalId, $('global-module-controls-link')], [accountsId, $('managed-accounts-link')],
-    [systemModelId, $('system-model-link')]
+    [systemModelId, $('system-model-link')], [recordingId, $('recording-system-settings-link')]
   ].filter(([, anchor]) => anchor));
   const localVisible = new Set();
   personalNav?.remove(); operatorNav?.remove();
@@ -44,6 +45,7 @@
   }
   mounts.set(accountsId, mountManagedAccounts);
   mounts.set(systemModelId, mountSystemModel);
+  mounts.set(recordingId, panel => mountModuleControls(panel, {system:true, moduleId:'recording_upload', category:'preprocessing', getToken:managedAccess.getToken}));
   mounts.set(globalId, () => mountModuleControls($('global-module-content'), managedMode
     ? {system:true, getToken:managedAccess.getToken}
     : {adminForm:$('global-module-connect'), disconnect:$('global-module-disconnect'), adminInput:$('global-module-token')}));
@@ -259,10 +261,10 @@
     node.addEventListener('click', action);
     return node;
   }
-  function errorMessage(error, writing) {
+  function errorMessage(error, writing, system = false) {
     if (error?.status === 401) return '令牌无效或已撤销，请重新连接。';
     if (error?.status === 403) return '权限不足，或请求未获允许。';
-    if (error?.status === 404) return '此设置未开放或已不可用。';
+    if (error?.status === 404) return system ? '当前部署未接通此系统设置，请联系部署管理员。' : '此设置未开放或已不可用。';
     if (error?.status === 409) {
       if (['module_revision_exhausted', 'account_model_revision_exhausted'].includes(error.code)) {
         return '修订已达到上限，未保存。';
@@ -305,7 +307,7 @@
     const keys = Object.keys(row.fields);
     return keys.length <= 16 && keys.length === Object.keys(row.values).length &&
       row.has_fields === !!keys.length && row.effective_revision === null &&
-      (keys.length ? ['host_not_wired','provided_on_claim'].includes(row.apply_status) : row.apply_status === 'not_applicable') &&
+      (keys.length ? ['host_not_wired','provided_on_claim','scheduled_placement','bound_worker_read'].includes(row.apply_status) : row.apply_status === 'not_applicable') &&
       keys.every(key => {
         const spec = row.fields[key];
         return /^[a-z][a-z0-9_]{0,54}$/.test(key) && !/[^a-z0-9_]/.test(key) && Object.hasOwn(row.values, key) && isRecord(spec) &&
@@ -349,7 +351,7 @@
   }
   const uncertain = error => !error?.status || error.status >= 500 || error.status === 409;
 
-  function mountModuleControls(panel, {category, getToken, adminForm, adminInput, disconnect, system = false}) {
+  function mountModuleControls(panel, {category, getToken, adminForm, adminInput, disconnect, system = false, moduleId}) {
     const operation = task(), lifetime = new AbortController();
     const admin = system || !!adminForm, scope = admin ? 'global' : 'account';
     const endpoint = system ? systemEndpoint + '/module-controls' : moduleEndpoint;
@@ -372,7 +374,7 @@
       }
     }
     function failed(error, writing) {
-      const message = errorMessage(error, writing);
+      const message = errorMessage(error, writing, system);
       if (admin && [401, 403, 404].includes(error?.status)) {
         clear(message, error.status !== 404);
         if (system) managedAccess.onFailure?.(error);
@@ -414,6 +416,12 @@
       const toggle = button(action, () => save(toggle));
       toggle.setAttribute('aria-label', `${action}：${row.name}`);
       item.append(element(category ? 'h3' : 'h4', row.name), element('p', row.description, 'subtle'), state, toggle);
+      if (moduleId) {
+        toggle.remove();
+        if (!row.has_fields) item.append(element('p', '当前模块没有可编辑的系统参数。'));
+      } else if (!admin && row.id === 'recording_upload' && localVisible.has(recordingId)) {
+        item.append(button('录音处理参数（管理员）', () => navigate(recordingId)));
+      }
       const inputs = new Map();
       if (row.has_fields) {
         const form = element('form', undefined, 'policy-parameters');
@@ -428,12 +436,12 @@
           }
           inputs.set(key, {control, spec, initialText});
           const wrap = element('div', undefined, 'policy-field');
-          const label = element('label', spec.label + (spec.apply === 'restart' ? '（宿主接入后需重启）' : '') +
+          const label = element('label', spec.label + (row.apply_status === 'scheduled_placement' ? '（下次任务）' : spec.apply === 'restart' ? '（宿主接入后需重启）' : '') +
             (spec.type === 'boolean' ? ' ' : ''));
           label.append(control);
           wrap.append(label, element('p', spec.description, 'subtle')); group.append(wrap);
         }
-        group.append(element('p', row.apply_status === 'provided_on_claim' ? '成功领取新任务时会收到本次参数快照；是否实际应用由模块负责。' : row.restart_required
+        group.append(element('p', row.apply_status === 'scheduled_placement' ? '下次录音任务绑定此配置；需要支持所选设备的离线宿主。保存不代表已经采用，实际版本以任务结果为准。' : row.apply_status === 'bound_worker_read' ? '工作进程可在任务开始时读取账号绑定的参数；保存不等于已采用。' : row.apply_status === 'provided_on_claim' ? '成功领取新任务时会收到本次参数快照；是否实际应用由模块负责。' : row.restart_required
           ? '参数仅保存，宿主尚未接入，当前未应用。仅重启现有工作进程不会应用这些参数。'
           : '参数仅保存，宿主尚未接入，当前未应用。', 'subtle policy-apply-status'));
         const submit = element('button', '保存参数'); submit.type = 'submit';
@@ -505,6 +513,11 @@
           if (identity?.role !== 'admin') throw {status:403};
         }
         const token = adminForm ? candidate ?? adminToken : getToken();
+        if (moduleId) {
+          const detail = await request(`${endpoint}/${moduleId}`, token, signal);
+          if (!validDetail(detail, {id:moduleId, category}, scope)) throw Error();
+          return [detail];
+        }
         const data = await request(endpoint, token, signal);
         if (signal.aborted || data?.scope !== scope || !Array.isArray(data.modules) || data.modules.length > 32 ||
             !data.modules.every(row => validRow(row, scope) && typeof row.has_fields === 'boolean') ||
@@ -687,10 +700,16 @@
     const form = $('system-model-form'), input = $('system-model-input'), refresh = $('system-model-refresh');
     const status = $('system-model-status'), saved = $('system-model-saved'), displayedRevision = $('system-model-revision');
     const lifetime = new AbortController(), events = {signal:lifetime.signal}, operation = task();
+    const personal = $('system-model-personal');
+    personal.addEventListener('click', event => {
+      if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      if (active && accountModel && !personal.hidden) navigate('model-gateway');
+    }, events);
     const maximum = 9223372036854775807n;
     let active = false, revision = null;
     function clear() {
-      revision = null; input.value = saved.textContent = displayedRevision.textContent = ''; form.hidden = true;
+      personal.hidden = true; revision = null; input.value = saved.textContent = displayedRevision.textContent = ''; form.hidden = true;
     }
     function load(model) {
       if (!active || operation.busy()) return;
@@ -703,6 +722,11 @@
       void operation.run(signal => request(systemEndpoint + '/model', managedAccess.getToken(), signal, body, {raw:true}), text => {
         if (text.length > 4096) throw Error();
         const data = JSON.parse(text);
+        if (!writing && data?.mode === 'account' && Object.keys(data).length === 1) {
+          status.textContent = '此部署使用按账号独立的模型网关，没有可修改的共享默认模型。' +
+            (accountModel ? '请到个人模型网关配置自己的模型。' : '当前账号尚未接通个人模型设置。');
+          personal.hidden = !accountModel; refresh.disabled = false; return;
+        }
         const digits = [...text.matchAll(/"revision"\s*:\s*([1-9][0-9]{0,18})(?=\s*[,}])/g)];
         const exact = digits[0]?.[1];
         if (!data || Object.keys(data).length !== 2 || !modelID(data.model) || typeof data.revision !== 'number' ||
@@ -712,7 +736,7 @@
         form.hidden = false; form.querySelector('button').disabled = BigInt(revision) === maximum; refresh.disabled = false;
         status.textContent = writing ? '已保存系统模型。' : BigInt(revision) === maximum ? '修订已达到上限，无法保存。' : '已读取系统模型设置。';
       }, error => {
-        status.textContent = errorMessage(error, writing);
+        status.textContent = errorMessage(error, writing, true);
         refresh.hidden = [401, 403, 404].includes(error?.status); refresh.disabled = false;
         managedAccess.onFailure?.(error);
       });
@@ -866,7 +890,7 @@
         if (personalNav.parentNode !== nav) nav.prepend(personalNav);
       } else personalNav?.remove();
       if (moduleNav) moduleNav.hidden = !localVisible.has('user-modules');
-      for (const id of [accountsId, systemModelId]) {
+      for (const id of [accountsId, systemModelId, recordingId]) {
         const anchor = localLinks.get(id);
         if (anchor) anchor.parentElement.hidden = !managedAdmin;
         if (managedMode && managedAdmin && anchor && panels.has(id)) localVisible.add(id);

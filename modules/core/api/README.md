@@ -25,6 +25,20 @@ based-on: 重构基线 10f8d0d 的 modules/core/api、测试与部署接线；�
 - `managed_materials_directory` 可选，使用独立的 API 所有者 `0700` 数据根。`POST /api/v1/source-materials` 接收本户的小型材料，`GET /v1/module-results/{module_id}` 先验证登录账号的个人绑定，再用部署方为**本户、本应用**单独授予的只读 Storage 凭据查询获准结果，不扩展原有 `api_user` 的读取权限。这不是大录音上传或真实设备配对的替代。账号由登录绑定而非请求字段决定，管理员的个人入口仍只使用自己的普通数据绑定。
 - 宿主按受信配置为每个 `(subject,module_id)` 设置两条 `managed_module_workers`：`permit_only: true` 的调度凭据和 `permit_only: false` 的执行凭据，二者皆为独立的 43 字符 URL-safe bearer，不能与其他账号或模块共用。`GET /v1/module-worker/permit` 只返回固定主体、模块及当前布尔准入。预处理 worker 的 `POST /v1/module-worker/claim` 要求执行凭据加对应调度器签发的短时单次票据；`complete` 使用本次领取回执。领取返回的 `job.settings.admin` 和 `job.settings.user` 各有 `revision` 和 `values`，仅含本户该模块声明的非秘密参数；传给任务不等于模块已实际应用。领取时复核当前账号、模块开关、全局上限与依赖。停用模块或其依赖只阻止新任务；已领取的这一项仍可用准确的 `id` 与 `claim_token` 正常完成确认，但要求同一账号仍有效就绪、该预处理器仍安装获准、专属执行凭据仍有效。不释放未知任务，不因停用自动确认或重放。配置示例、领单回执与未知状态处理见[受管扩展部署说明](../../../deploy/account-runtime/managed-module-extensions.md)和[材料链路验证说明](../../../ai-docs/managed-module-materials.md)。
 
+### 受信 HTTPS 反代入口（默认关闭）
+
+使用 `production` 和 `managed_accounts_only` 的部署可在私有配置中保留
+`server.public_origin` 为原回环来源，并可选设置 `server.external_https_origin`，
+例如 `https://ear.example.org`。外部来源须为小写 DNS 域名、标准 HTTPS 端口，不写
+端口、路径或尾随斜杠。它只适用于浏览器入口，不改变内部回环探针、按户绑定、
+worker 接线或账号权限，不开放 worker 请求路径。若旧版宿主工具必须继续读取同份
+配置，也可只在 API 进程的受信部署环境中设置 `EAR_API_EXTERNAL_HTTPS_ORIGIN`，
+保持共享 JSON 不变；这两种设置方式只能选择一种。
+
+反代必须终止 HTTPS，保留真正的浏览器 Host 和 Origin，且只允许受信的入口访问
+后端。应用会独立核对 Host 与 Origin 是同一对，外部非只读请求需要匹配的 Origin；
+伪造的转发头不能添加来源，也不能代替登录。配置本身不启用外部监听。
+
 ## 原生录音上传（默认关闭）
 
 在受保护的 API JSON 配置中显式设置 `recording_intake_root`（绝对路径）和 `public_origin`。
@@ -230,7 +244,7 @@ API 启动时读取可信安装包各自的 `manifest.json`；业务视图的源
 
 「时序记录」不等待活动提取。以浏览器本地时间合并录音、转写及已启用的 LibreChat 会话、消息、附件。旧 Ear 筛选以登记来源和明确的录音引用为准；来源不明的条目只在「全部来源」出现。LibreChat 只读已归档记录，不在线查询或下载附件。
 
-`GET /v1/source-timeline` 每页只投影一个固定事件类型，窗口最长 26 小时、每页最多 16 项；已有 Storage 类型授权每次重新核对。返回时间、类型、来源、短标题和有限文本摘录。按流分页归并；滚动接近底部自动加载下一批，首批内容不满视口或过滤出空页时自动继续。权限不足与确实为空分别提示，读取失败才提供重试。分页读取实时归档，各页可能反映不同时间的状态。已归档的 LibreChat 消息以正文文本呈现；用户和助手消息的摘录在现有长度内按安全 Markdown 渲染，禁用 HTML 执行和远程图片。原始记录照常保留，其它事件按文字显示。
+`GET /v1/source-timeline` 不带参数时发现有读取权限的时序类型；`view=records` 提供通用纯文本列表，支持按具体 `collection_channel_id` 筛选（见[时序记录接口](../../applications/sequential_records/README.md#列表读取)）。既有 Web 页面继续调用分类视图，每页只投影一个事件类型，窗口最长 26 小时、每页最多 16 项；已有 Storage 类型授权每次重新核对。返回时间、类型、来源、短标题和有限文本摘录。按流分页归并；滚动接近底部自动加载下一批，首批内容不满视口或过滤出空页时自动继续。权限不足与确实为空分别提示，读取失败才提供重试。分页读取实时归档，各页可能反映不同时间的状态。已归档的 LibreChat 消息以正文文本呈现；用户和助手消息的摘录在现有长度内按安全 Markdown 渲染，禁用 HTML 执行和远程图片。原始记录照常保留，其它事件按文字显示。
 
 #### 有效时间投影（实验性，仅宿主显式注入）
 
@@ -326,7 +340,7 @@ JSON 配置必须是当前用户拥有的单链接普通文件，路径指向实
 | `GET /v1/evidence`、`GET /v1/persons` | 任一绑定 | 转写证据与人物精确查名，供 [MCP](#mcpcodex-与-claude-code) 使用，与 `/v1/evidence/search` 分开 |
 | `GET /v1/timeline` | 任一绑定；启用账号模块控制时须开启 `activity_notes`，否则返回 404 | 活动与笔记列表；底层 `activity` 读权限独立 |
 | `GET /v1/week-coverage` | 任一绑定，存储逐类型复核 | `days` 为 1–7 个逗号分隔的 `start/end`（UTC Z 整秒），每段最长 26 小时、总范围最长 8 天；仅返回覆盖格和授权可用性 |
-| `GET /v1/source-timeline` | 任一绑定，存储逐类型复核；启用账号模块控制时须开启 `sequential_records`，否则返回 404 | `start`、`end`、`kind`，可带 `source`、`limit`、`cursor`；单类型有界摘录 |
+| `GET /v1/source-timeline` | 任一绑定，存储逐类型复核；启用账号模块控制时须开启 `sequential_records`，否则返回 404 | 空查询发现可读类型；通用列表用 `view=records`，可带 `collection_channel_id`；原 Web 视图使用 `source` 分类。两者均按 `start`、`end`、`kind`、`limit`、`cursor` 逐类型分页 |
 | `GET /v1/recording-intervals` | 任一绑定，须有 `audio_ref` 读权限 | `start`、`end`（最长 48 小时）、`limit`、`cursor`；只返回录音区间 |
 | `GET /v1/records/{type}/{id}`（可加 `?version=`） | 任一绑定 | 单条 |
 | `GET /v1/records/{type}/{id}/history` | 任一绑定 | 版本历史（`after_version`、`limit`） |
@@ -385,7 +399,8 @@ JSON 配置必须是当前用户拥有的单链接普通文件，路径指向实
 
 - `GET /v1/me` 返回目录当前主体和角色，不证明个人运行空间就绪。还没有绑定个人运行空间时，个人接口返回 `503 personal_lane_unavailable`。
 - 「设置 → 用户管理」使用管理员当前登录凭据访问 `/v1/settings/accounts`（查询、创建）及其 `/{subject}/role`、`/disable`、`/reenable`、`/remove` 子路由（修改须附当前修订号）。创建或恢复从未启动初始化且未绑定个人空间的主体时只回传一次登录凭据；移除不删除业务数据。拒绝在网页认领预绑定的主体或代为恢复其访问凭据。
-- 「设置」内的系统模型和全局模块设置使用同一凭据访问 `/v1/settings/system/model`、`/v1/settings/system/module-controls`；只在对应受信系统配置已接入时可操作。不开放原运维历史和凭据签发接口。管理员调用个人接口时仍按自己账号的普通权限执行。
+- **全局模块策略**：管理员使用当前登录凭据访问 `/v1/settings/system/module-controls`。纯受管账号部署直接使用宿主配置的模块策略目录，不需要另设静态运维账号或先初始化管理员个人空间。管理员也可从录音页面或设置侧栏进入「录音处理参数」，修改转写、声纹、环境声的系统设备选择；保存参数不会替用户启用录音，也不证明运行中的任务已应用新值。
+- **系统模型**：管理员访问 `/v1/settings/system/model`。纯受管账号模式返回 `{"mode":"account"}`，网页解释模型由各账号配置，并在个人网关可用时提供入口；这里不能写共享模型，也不会读取其他账号的配置。采用已绑定的共享直连网关时仍可修改其默认模型标识，待网关下次启动读取。两个系统入口均不开放原运维历史和凭据签发接口。
 
 另设 `managed_runtime_directory` 和 `managed_runtime_resources_directory`，以及模块策略根和获准模型基址，才开启自主初始化。`GET /v1/settings/account-runtime` 返回当前账号的 `uninitialized`、`pending`、`ready` 或 `blocked`；同源 `POST {}` 持久提交初始化请求，待处理返回 `202`。请求不接受账号选择、凭据或运行配置。可信宿主完成验证后发布按户绑定，个人页面无需重新登录或重启 API。`ready` 指个人空间已完成初始化，不表示每个模块已启用、模型已配置或录音任务已经执行。见[宿主配置](../../../deploy/account-runtime/provision_handoff.md)。
 

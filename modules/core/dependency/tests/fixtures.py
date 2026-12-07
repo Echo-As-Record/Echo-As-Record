@@ -144,12 +144,12 @@ class World:
     def steps(self, name: str | None = None) -> list[Step]:
         return [
             r
-            for r in self.service.records()
+            for r in self.service.records(history=True)
             if isinstance(r, Step) and (name is None or r.target_id == self.ids[name])
         ]
 
     def triggers(self) -> list[Trigger]:
-        return [r for r in self.service.records() if isinstance(r, Trigger)]
+        return [r for r in self.service.records(history=True) if isinstance(r, Trigger)]
 
     def finish(
         self,

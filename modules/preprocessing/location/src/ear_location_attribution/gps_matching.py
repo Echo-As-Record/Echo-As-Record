@@ -1,6 +1,7 @@
 """Location-specific matching and unknown-place dependency on a read-only view."""
 
-from ear_contracts import RawRecord, SemanticRecord, VersionRef
+from ear_contracts import SemanticRecord, VersionRef
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import DependencyInput
 
 from ear_location_attribution.gps_input import InvalidLocationInput, coordinates, distance_m
@@ -17,7 +18,7 @@ def include_candidate(item: SemanticRecord, refs: list[str], unknown_id: str) ->
 
 def match_gps(
     query_point: tuple[float, float],
-    candidates: list[tuple[SemanticRecord, RawRecord]],
+    candidates: list[tuple[SemanticRecord, SequentialRecord]],
     gps_threshold_m: float,
 ) -> str | None:
     best: tuple[float, str] | None = None

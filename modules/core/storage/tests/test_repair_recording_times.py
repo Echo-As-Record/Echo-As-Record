@@ -10,7 +10,7 @@ from ear_storage import AuthOperator, PostgresStorage, StorageService, bootstrap
 from ear_storage.http import create_app
 from ear_storage_client import AppendRaw, Context, Query, TimeRange
 from ear_storage_client.remote import RemoteStorageClient
-from ear_storage_client.testing import make_raw
+from ear_storage_client.testing import make_sequential
 
 from modules.core.storage.scripts.repair_recording_times import Mode, generate_sql
 
@@ -22,20 +22,20 @@ SHIFT = timedelta(hours=5)
 
 
 def _fixture():
-    recording = make_raw(
+    recording = make_sequential(
         "audio_ref",
         {"upstream": {"service": "ear", "import_scope": "1125_range_verified_transcript"}},
         start=START,
         end=END,
     )
-    speaker = make_raw("local_speaker", {"audio_ref_id": recording.id}, start=START, end=END)
-    transcript = make_raw(
+    speaker = make_sequential("local_speaker", {"audio_ref_id": recording.id}, start=START, end=END)
+    transcript = make_sequential(
         "transcript_segment",
         {"audio_ref_id": recording.id, "local_speaker_id": speaker.id, "text": "合成片段"},
         start=START + timedelta(seconds=1),
         end=START + timedelta(seconds=2),
     )
-    unrelated = make_raw("transcript_segment", {"text": "合成对照"}, start=START)
+    unrelated = make_sequential("transcript_segment", {"text": "合成对照"}, start=START)
     return (recording, speaker, transcript), unrelated
 
 
@@ -139,7 +139,7 @@ def test_extra_related_row_blocks_whole_repair(pg_dsn):
     store = PostgresStorage(pg_dsn)
     records, _ = _fixture()
     raw = _manifest(records)
-    ambient = make_raw("ambient_sound", {"audio_ref_id": records[0].id}, start=START)
+    ambient = make_sequential("ambient_sound", {"audio_ref_id": records[0].id}, start=START)
     store.client("adapter").write(
         [AppendRaw(r) for r in (*records, ambient)], Context.system()
     ).check()

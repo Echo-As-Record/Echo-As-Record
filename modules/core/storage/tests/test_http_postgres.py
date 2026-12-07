@@ -35,7 +35,7 @@ from ear_storage_client import (
 )
 from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.remote_errors import AuthenticationError, CommitUnknown, SnapshotUnavailable
-from ear_storage_client.testing import make_raw
+from ear_storage_client.testing import make_sequential
 from ear_storage_client.wire import encode_request, encode_result
 from fastapi.testclient import TestClient
 
@@ -168,7 +168,9 @@ def test_live_all_commands_fields_numeric_and_request_identity(scheduler_env):
             assert authority["owners"]["extraction"]["enabled"] is True
             assert authority["owners"]["extraction"]["can_receive"] is True
             source, target, system = (new_id() for _ in range(3))
-            raw = make_raw("voiceprint", {"nested": [1, 1.0, True]}, start="2026-10-30T00:00:00Z")
+            raw = make_sequential(
+                "voiceprint", {"nested": [1, 1.0, True]}, start="2026-10-30T00:00:00Z"
+            )
             clients["adapter"].write([AppendRaw(raw)], SYS).check()
             event = (
                 clients["attribution"]

@@ -7,14 +7,12 @@ import json
 from collections.abc import Callable
 from typing import Any, Literal
 
-from ear_adapter.config import ADAPTER_VERSION as LEGACY_VERSION
-from ear_adapter.native_pipeline import NATIVE_ADAPTER_VERSION
-from ear_contracts import NewRawRecord, RawRecord
+from ear_contracts.sequential import NewSequentialRecord, SequentialRecord
 from ear_contracts.source_evidence import SOURCE_EVIDENCE, EvidenceSubmission
-from librechat_adapter.config import CHANNEL as CHAT_CHANNEL
+from librechat_adapter.convert import PREPROCESSOR_ID as CHAT_PROCESSOR
 
 Channel = Literal["legacy_ear", "uploaded_recording", "librechat"]
-Record = RawRecord | NewRawRecord
+Record = SequentialRecord | NewSequentialRecord
 Project = Callable[[Record], EvidenceSubmission | None]
 
 
@@ -51,11 +49,10 @@ def _submission(
     identity = (
         SOURCE_EVIDENCE,
         channel,
-        row.source.user,
-        row.source.device,
-        row.source.channel,
+        row.collection_channel_id,
+        row.preprocessor_id,
         row.data_type,
-        row.adapter_version,
+        row.preprocessor_version,
         *key,
     )
     source_id = hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
@@ -88,21 +85,21 @@ def _audio(row: Record, channel: Channel) -> EvidenceSubmission | None:
 
 def legacy_ear(row: Record) -> EvidenceSubmission | None:
     """Consume normalized raw records from the existing legacy Evidence Runner."""
-    if not row.adapter_version.startswith(LEGACY_VERSION.split("/", 1)[0] + "/"):
+    if row.preprocessor_id != "recording" or row.payload.get("source_system") != "ear":
         raise ChannelError("not a legacy Ear output")
     return _audio(row, "legacy_ear")
 
 
 def uploaded_recording(row: Record) -> EvidenceSubmission | None:
     """Consume normalized raw records from the existing native recognition path."""
-    if not row.adapter_version.startswith(NATIVE_ADAPTER_VERSION.split("/", 1)[0] + "/"):
+    if row.preprocessor_id != "recording" or row.payload.get("source_system") != "ear-native":
         raise ChannelError("not a native recognition output")
     return _audio(row, "uploaded_recording")
 
 
 def librechat(row: Record) -> EvidenceSubmission | None:
     """Consume normalized raw records from the existing LibreChat file importer."""
-    if row.source.channel != CHAT_CHANNEL:
+    if row.preprocessor_id != CHAT_PROCESSOR or row.payload.get("source_system") != "librechat":
         raise ChannelError("not a LibreChat output")
     if row.data_type not in {"chat_session", "chat_message"}:
         return None  # Attachment bytes, tool output and reasoning are not evidence.

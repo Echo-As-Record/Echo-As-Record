@@ -38,20 +38,15 @@ import sys
 from pathlib import Path
 from typing import Literal, Self
 
-import mapped_extraction as extraction
 import mapped_lane_layout as layout
-from ear_adapter import native_worker_cli as native
 from ear_api.account_directory import AccountDirectory
-from ear_api.account_module_controls import AccountModuleControls
 from ear_api.interaction_paths import (
     _directory,
     require_disjoint_settings,
     require_private_settings_root,
 )
 from ear_api.models import load_json_object
-from ear_api.module_manifests import discover_installed_modules
 from ear_api.private_settings import PrivateSettingsFile
-from ear_llm_gateway.account_profile import validate_model_base_url
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 _ROOT = Path("/ear-c32")
@@ -241,6 +236,10 @@ def _origin(value: object) -> str:
 
 def _configuration(config: Configuration, root: Path, subject: str, *, fresh: bool) -> None:
     """Validate stock settings without construction, process launch or remote I/O."""
+    import mapped_extraction as extraction
+    from ear_adapter import native_worker_cli as native
+    from ear_llm_gateway.account_profile import validate_model_base_url
+
     recording, worker, writer = config.recording, config.extraction, config.writer
     for field, name in (
         ("spool_root", "spool"),
@@ -311,6 +310,8 @@ def _configuration(config: Configuration, root: Path, subject: str, *, fresh: bo
 
 
 def _documents(config: Configuration, subject: str, pins: dict[str, list[int]]) -> dict[str, bytes]:
+    import mapped_extraction as extraction
+
     worker, notes = config.extraction, config.extraction["managed_recording_notes"]
     binding = extraction.ExtractionBinding(
         version=1,
@@ -453,8 +454,10 @@ def _prepare(root: Path, request: WorkerRequest) -> None:
     _require(not os.path.lexists(root / "registry" / (request.subject + ".json")))
     directory = AccountDirectory(root / "directory/accounts.json")
     with directory._file.locked(write=False) as fd:
-        entry = directory._find(directory._read(fd), request.subject)
-        _require((entry.state, entry.initialization) == ("active", "pending"))
+        _require(
+            directory._physical_status(directory._read(fd), request.subject)
+            == ("active", "pending")
+        )
         _write_new(lane / _INTENT, _intent(request, request.configuration, pins))
         with _directory(lane, trusted_parents=True) as parent:
             for name in _ADDED:
@@ -485,6 +488,9 @@ def _run(root: Path, request: WorkerRequest) -> dict:
             _prepare(root, request)
         pins = _verify(root, request)
         if request.op == "probe":
+            from ear_api.account_module_controls import AccountModuleControls
+            from ear_api.module_manifests import discover_installed_modules
+
             catalog = discover_installed_modules()
             policy = AccountModuleControls(root / "policy", request.subject, catalog).snapshot()
             state = AccountDirectory(root / "directory/accounts.json").runtime_status(
@@ -547,4 +553,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if "EAR_FIXED_HELPER_PROOF" in os.environ:
+        from warm_mapped_helpers import worker_entry
+
+        raise SystemExit(worker_entry(main, ("mapped_extraction", "ear_adapter.native_worker_cli")))
     raise SystemExit(main())

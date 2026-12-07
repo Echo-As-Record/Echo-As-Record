@@ -8,7 +8,8 @@ from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import Literal, TypeGuard
 
-from ear_contracts import RawRecord, SemanticRecord, VersionRef
+from ear_contracts import SemanticRecord, VersionRef
+from ear_contracts.sequential import SequentialRecord
 from ear_location_attribution.gps_input import InvalidLocationInput
 from ear_location_attribution.gps_input import coordinates as gps_coordinates
 from ear_location_attribution.gps_input import distance_m as distance_m
@@ -88,14 +89,14 @@ class MatchConfig:
         )
 
 
-def vector(record: RawRecord) -> tuple[str, tuple[float, ...]]:
+def vector(record: SequentialRecord) -> tuple[str, tuple[float, ...]]:
     try:
         return voice_vector(record)
     except InvalidVoiceprint as exc:
         raise DomainError(str(exc)) from None
 
 
-def coordinates(record: RawRecord) -> tuple[float, float]:
+def coordinates(record: SequentialRecord) -> tuple[float, float]:
     try:
         return gps_coordinates(record)
     except InvalidLocationInput as exc:
@@ -147,11 +148,11 @@ def _reference_batches(
         yield pending
 
 
-def match(reader: Reader, subject: RawRecord, config: MatchConfig, unknown_id: str) -> Match:
+def match(reader: Reader, subject: SequentialRecord, config: MatchConfig, unknown_id: str) -> Match:
     kind = PAIRS[subject.data_type]
     query_vector = vector(subject) if kind == "person" else None
     query_point = coordinates(subject) if kind == "place" else None
-    candidates: list[tuple[SemanticRecord, RawRecord]] = []
+    candidates: list[tuple[SemanticRecord, SequentialRecord]] = []
     dependencies: list[DependencyInput] = []
     owners: dict[str, str] = {}
 
@@ -174,7 +175,7 @@ def match(reader: Reader, subject: RawRecord, config: MatchConfig, unknown_id: s
             rows = None
         for owner, id in group:
             raw = reader.get(id) if rows is None else rows.get(id)
-            if not isinstance(raw, RawRecord) or raw.data_type not in PAIRS:
+            if not isinstance(raw, SequentialRecord) or raw.data_type not in PAIRS:
                 raise DomainError("invalid_subject")
             if raw.data_type != subject.data_type:
                 raise DomainError("reference_type_mismatch")

@@ -15,7 +15,7 @@ from ear_storage_client import (
     PublishReevaluation,
     Update,
 )
-from ear_storage_client.testing import make_raw, ts
+from ear_storage_client.testing import make_sequential, ts
 
 
 def setup_worker():
@@ -27,7 +27,7 @@ def setup_worker():
         [Create("person", a, {"name": "A"}), Create("person", b, {"name": "B"})], Context.system()
     ).check()
     adapter.write(
-        [AppendRaw(make_raw("voiceprint", {}, start="2026-11-20T10:00:00Z", id=voice))],
+        [AppendRaw(make_sequential("voiceprint", {}, start="2026-11-20T10:00:00Z", id=voice))],
         Context.system(),
     ).check()
     owner.write(
@@ -52,7 +52,7 @@ def setup_worker():
         ],
         Context.system(),
     ).check()
-    segment = make_raw(
+    segment = make_sequential(
         "transcript_segment",
         {"text": "我觉得红色方案", "voiceprint_id": voice},
         start="2026-11-20T10:01:00Z",

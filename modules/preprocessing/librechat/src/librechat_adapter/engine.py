@@ -33,10 +33,13 @@ from ear_collect_librechat.wire import (
     StreamError,
     parse_frame,
 )
+from ear_contracts.sequential import SequentialRecord
 from ear_preprocessing_support.publish import Failed, Ingested, Pending, append_capture_batch
 from ear_storage_client import StorageClient
 
 from librechat_adapter.convert import (
+    PREPROCESSOR_ID,
+    PREPROCESSOR_VERSION,
     BlobInfo,
     Draft,
     attachment_draft,
@@ -408,8 +411,16 @@ class Ingestor:
                 record = found.get(rid)
                 if record is None:
                     continue
-                payload = getattr(record, "payload", {})
-                latest[draft.identity] = (revision, payload.get("content_sha256"))
+                if (
+                    not isinstance(record, SequentialRecord)
+                    or record.data_type != draft.data_type
+                    or record.collection_channel_id != self.config.collection_channel_id
+                    or record.preprocessor_id != PREPROCESSOR_ID
+                    or record.preprocessor_version != PREPROCESSOR_VERSION
+                    or record.payload.get("revision") != revision
+                ):
+                    raise StorageRejected("修订记录的来源或类型不匹配")
+                latest[draft.identity] = (revision, record.payload.get("content_sha256"))
                 active.append(draft)
             revision += 1
         return latest

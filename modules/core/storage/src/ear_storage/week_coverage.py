@@ -117,11 +117,13 @@ def _vector(
             sql.SQL("r.event_start < %s"),
             sql.SQL("(r.event_end > %s OR (r.event_start=r.event_end AND r.event_start >= %s))"),
         ]
+        if spec.is_sequential_record:
+            visible.append(sql.SQL("i.collection_channel_id IS NOT NULL"))
         if kind == "activity":
             visible += [sql.SQL("NOT r.superseded"), visible_trace_sql(principal.read_types)]
         elif kind in CHAT_TYPES:
             visible += [
-                sql.SQL("r.record_text::json->'source'->>'channel'='librechat'"),
+                sql.SQL("i.preprocessor_id='librechat-chat'"),
                 sql.SQL("r.payload_text::json->>'source_system'='librechat'"),
             ]
         selects.append(

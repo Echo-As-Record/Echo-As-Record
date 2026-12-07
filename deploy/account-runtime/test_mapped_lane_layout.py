@@ -181,6 +181,7 @@ def test_prepare_does_not_adopt_or_rearm_unknown_sqlite(env, armed):
     if armed:
         intake.accept(
             io.BytesIO(b"RIFF\0\0\0\0WAVE"),
+            collection_channel_id="fixture:recording",
             source="fixture",
             source_id=None,
             started_at="2026-01-01T00:00:00Z",
@@ -224,7 +225,8 @@ def test_rejects_changed_fixed_state(env, defect):
     elif defect == "profile-link":
         profile.symlink_to(db_path)
     else:
-        profile.touch(mode=0o644)
+        profile.touch()
+        profile.chmod(0o644)  # Make the test defect independent of the process umask.
     for operation in ("prepare", "verify", "publish"):
         with pytest.raises((layout.LayoutError, ValueError, GatewayError)):
             layout.run(config, operation, publication(req) if operation == "publish" else req)
@@ -240,6 +242,7 @@ def test_verify_preserves_post_cutover_jobs_and_atomic_profile_replacement(env, 
     spool = RecordingIntake(root / "spool")
     job = spool.accept(
         io.BytesIO(b"RIFF\0\0\0\0WAVE"),
+        collection_channel_id="fixture:recording",
         source="fixture",
         source_id=None,
         started_at="2026-01-01T00:00:00Z",

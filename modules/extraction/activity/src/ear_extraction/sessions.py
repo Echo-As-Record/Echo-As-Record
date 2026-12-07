@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from itertools import pairwise
 from typing import Any, Literal
 
-from ear_contracts import RawRecord, format_utc
+from ear_contracts import format_utc
 from pydantic import Field
 
 from ear_extraction.activity_duration import meets_activity_floor
@@ -15,6 +16,7 @@ from ear_extraction.domain import Activity, Interval, Model, Segmentation
 from ear_extraction.long_input import Ask
 from ear_extraction.model_io import SESSION_SYSTEM as SESSION_SYSTEM
 from ear_extraction.segmentation import validate_anonymous_activity
+from ear_extraction.source_evidence import EvidenceRecord
 
 _MAX_WINDOWS = 24
 _MAX_WINDOW = timedelta(minutes=15)
@@ -77,7 +79,7 @@ class SessionResult:
 @dataclass(frozen=True, slots=True)
 class _Row:
     index: int
-    raw: RawRecord
+    raw: EvidenceRecord
     start: datetime
     end: datetime
     text: str
@@ -146,7 +148,7 @@ def pack_session_windows(components: tuple[Interval, ...]) -> tuple[Interval, ..
 
 
 def _window_rows(
-    windows: tuple[Interval, ...], raw: list[RawRecord]
+    windows: tuple[Interval, ...], raw: Sequence[EvidenceRecord]
 ) -> tuple[list[list[_Row]], list[int]]:
     # A row may straddle a touching seam, but its text cannot be time-sliced. Send it
     # exactly once, in its starting window, and only if entirely in the selected union.
@@ -154,7 +156,7 @@ def _window_rows(
     for i in range(len(windows) - 2, -1, -1):
         if windows[i].end == windows[i + 1].start:
             covered_until[i] = covered_until[i + 1]
-    seen: dict[str, RawRecord] = {}
+    seen: dict[str, EvidenceRecord] = {}
     rows: list[list[_Row]] = [[] for _ in windows]
     blanks = [0] * len(windows)
     for record in sorted(raw, key=lambda r: (r.event_start, r.event_end, r.id)):
@@ -322,7 +324,7 @@ def _check_boundary(ask: Ask, left: _Fragment, right: _Fragment) -> str:
 def segment_sessions(
     ask: Ask,
     windows: tuple[Interval, ...],
-    raw: list[RawRecord],
+    raw: Sequence[EvidenceRecord],
     *,
     minimum: timedelta | None = None,
 ) -> SessionResult:

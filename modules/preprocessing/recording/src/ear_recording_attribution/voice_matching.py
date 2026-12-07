@@ -7,7 +7,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
-from ear_contracts import RawRecord, SemanticRecord, VersionRef, new_id
+from ear_contracts import SemanticRecord, VersionRef, new_id
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import Create, DependencyInput
 
 from ear_recording_attribution.voice_scoring import (
@@ -31,7 +32,7 @@ class VoiceOptions:
 
 def match_voice(
     query_vector: tuple[str, tuple[float, ...]],
-    candidates: list[tuple[SemanticRecord, RawRecord]],
+    candidates: list[tuple[SemanticRecord, SequentialRecord]],
     dependencies: list[DependencyInput],
     cosine_threshold: float,
     options: VoiceOptions | None,
@@ -56,7 +57,7 @@ def match_voice(
 
 def _score_voice(
     query_vector: tuple[str, tuple[float, ...]],
-    candidates: list[tuple[SemanticRecord, RawRecord]],
+    candidates: list[tuple[SemanticRecord, SequentialRecord]],
     dependencies: list[DependencyInput],
     cosine_threshold: float,
     options: VoiceOptions,
@@ -103,7 +104,7 @@ def _score_voice(
 
 
 def plan_unnamed_person(
-    subject: RawRecord, generation: str, allocate_person: Callable[[], int]
+    subject: SequentialRecord, generation: str, allocate_person: Callable[[], int]
 ) -> tuple[str, Create, DependencyInput]:
     target = new_id()
     number = allocate_person()

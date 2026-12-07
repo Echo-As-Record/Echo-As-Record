@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from ear_contracts import RawRecord
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import Query, Reader, TimeRange, iter_query
 
 
@@ -40,7 +40,7 @@ def recognition_context(
     if lookback <= timedelta(0) or not 1 <= limit <= 1000:
         raise ValueError("invalid context bounds")
     target = reader.get(target_id)
-    if not isinstance(target, RawRecord) or target.data_type != "transcript_segment":
+    if not isinstance(target, SequentialRecord) or target.data_type != "transcript_segment":
         raise ValueError("target transcript unavailable")
     if as_of is not None:
         if as_of.utcoffset() != timedelta(0):
@@ -53,9 +53,14 @@ def recognition_context(
         raise ValueError("invalid source references")
     time = TimeRange(target.event_start - lookback, target.event_start)
     selected: list[ContextSegment] = []
-    query = Query("transcript_segment", time=time, where={"audio_ref_id": audio})
+    query = Query(
+        "transcript_segment",
+        time=time,
+        where={"audio_ref_id": audio},
+        collection_channel_id=target.collection_channel_id,
+    )
     for item in iter_query(reader, query):
-        if not isinstance(item, RawRecord):
+        if not isinstance(item, SequentialRecord):
             raise ValueError("invalid transcript record")
         if (
             item.event_end > target.event_start

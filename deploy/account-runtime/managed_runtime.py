@@ -31,7 +31,7 @@ import stat
 import sys
 from collections import Counter
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import asdict, dataclass, field
 from itertools import islice
 from pathlib import Path
@@ -52,7 +52,7 @@ from ear_api.interaction_paths import (
 from ear_extraction.orchestration import CONSUMER
 from existing_accounts import ExistingBinding
 from fair_slot import Binding, FairSlot, Readiness, ReadinessUnknown, SlotBusy, SlotHeld, Snapshot
-from managed_directory_client import ManagedDirectoryClient
+from managed_directory_client import Lifecycle, ManagedDirectoryClient
 from managed_dispatch import _RECORDING_OK, _document, _slot, _token, mvp_worker
 from provision_accounts import (
     HostConfig,
@@ -71,6 +71,7 @@ from provision_accounts import (
     write_document,
 )
 from provision_local import LocalLaneBackend
+from standby_slot import StandbySlot
 
 _READY = ("active", "ready")
 _LOCK = "managed-runtime.lock"
@@ -79,6 +80,62 @@ _SUBJECT = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 _POLL = 1.0
 _RETRY = 30.0
 _REVERIFY = 120.0
+
+
+def _directory_stamp(path: Path) -> tuple[int, ...] | None:
+    try:
+        st = path.stat(follow_symlinks=False)
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _wait_for_account_change(stop: Event, path: Path, before: tuple[int, ...] | None) -> bool:
+    """Sleep up to one normal poll. Only stat the directory on short ticks."""
+    if before is None:
+        return stop.wait(_POLL)
+    deadline = monotonic() + _POLL
+    while not stop.is_set():
+        now = _directory_stamp(path)
+        remaining = deadline - monotonic()
+        if now is None:
+            return stop.wait(max(0, remaining))
+        if now != before or remaining <= 0:
+            break  # A hint starts a normal authenticated scan, never an admission.
+        if stop.wait(min(0.05, remaining)):
+            return True
+    return stop.is_set()
+
+
+class _InitializationWake:
+    """Scheduling hint only; never read the API-owned account file on the host.
+
+    An AccountDirectory write atomically replaces a child of this directory. Take
+    the first stamp BEFORE the ordinary pending scan, not after it. Even when
+    directory metadata is unavailable/coarse, the normal per-pass scan remains;
+    a bounded recheck also covers long idle verification passes on those filesystems.
+    """
+
+    def __init__(self, directory: Path, pending: Callable[[], bool]) -> None:
+        self.directory = directory
+        self.pending = pending
+        self.stamp = _directory_stamp(directory)
+        self.again = monotonic() + 4.0
+        self.requested = False
+
+    def due(self) -> bool:
+        if self.requested:
+            return True
+        stamp = _directory_stamp(self.directory)
+        if stamp == self.stamp and monotonic() < self.again:
+            return False
+        # Capture before the authoritative probe so a concurrent change is not lost.
+        self.stamp = stamp
+        # A failed hint grants nothing and does not bypass any normal checks.
+        with suppress(Exception):
+            self.requested = self.pending()
+        self.again = monotonic() + 4.0
+        return self.requested
 
 
 class OwnerBusy(RuntimeError):
@@ -440,7 +497,9 @@ class Runtime:
         self._verified: dict[str, tuple[_Work, float]] = {}
         self._retry: dict[str, tuple[str, float]] = {}
         self._pending: dict[str, tuple[str, float]] = {}
+        self._standby = StandbySlot() if config.standby_slot else None
         self._rotate_modules = False
+        self._resident = False
         self._module_cursor: tuple[str, str] | None = None
 
     def _extension_bindings(
@@ -476,9 +535,14 @@ class Runtime:
             self._retry.clear()
             self._pending.clear()
             self._rotate_modules = serve
+            self._resident = serve
             self._module_cursor = None
             mapped = self.mapped
             if mapped is None:
+                if serve and self._standby is not None:
+                    raise ValueError(
+                        "resident standby slots require a fresh mapped API and protected UDS"
+                    )
                 if self.config.module_extensions is not None:
                     raise ValueError("external module tick bindings require mapped runtime")
                 inventory.check_paths()
@@ -503,7 +567,7 @@ class Runtime:
                     inventory, mapped.layout.resource_root, self.slot_directory
                 )
                 owner = _owner_lock(owner_root)
-            with owner:
+            with owner, ExitStack() as session_cleanup:
                 if mapped is None:
                     slot = _slot(inventory, self.slot_directory)
                     fingerprint = inventory.fingerprint()
@@ -530,8 +594,23 @@ class Runtime:
                     backend = (
                         self.backend if self.backend is not None else LocalLaneBackend(inventory)
                     )
+                if self._standby is not None:
+                    if mapped is not None and (
+                        mapped.existing is not None or mapped.reserved_subjects()
+                    ):
+                        raise ValueError("standby slots require a fresh managed-only deployment")
+                    authority = mapped.directory if mapped is not None else directory
+                    assert authority is not None
+                    self._standby.next_check = 0.0
+                    first = authority.standby_slot()
+                    if first is not None and first[1] == "prepared":
+                        authority.withdraw_slot_offer(first[0])
+                    if serve:
+                        session_cleanup.callback(self._standby.revoke, authority)
                 previous = result = None
+                accounts_parent = inventory.account_directory_file.parent
                 while not stop.is_set():
+                    before = _directory_stamp(accounts_parent) if serve else None
                     if mapped is None:
                         assert directory is not None and backend is not None
                         result = self._pass(inventory, directory, backend, stop)
@@ -540,7 +619,11 @@ class Runtime:
                     if result != previous:
                         report(result)
                         previous = result
-                    if not serve or stop.wait(_POLL):
+                    if not serve or stop.is_set():
+                        break
+                    if result.status != "initialization_pending" and _wait_for_account_change(
+                        stop, accounts_parent, before
+                    ):
                         break
                 if result is None or (stop.is_set() and result.status != "stopped"):
                     result = Report("stopped")
@@ -552,6 +635,13 @@ class Runtime:
     def _reconcile(
         self, inventory, directory, backend, stop: Event, *, layout=None, check_view=None
     ):
+        slot = None
+        problem = False
+        if self._standby is not None:
+            try:
+                slot = self._standby.reserve(inventory, directory, stop)
+            except Exception:
+                problem = True
         provision = reconcile_once(
             self.config,
             _Pending(
@@ -590,7 +680,20 @@ class Runtime:
                     self._pending[subject] = (result, float("inf"))
             elif result == "retry":
                 self._pending[subject] = (result, monotonic() + _RETRY)
-        return provision, {**{s: r for s, (r, _) in self._pending.items()}, **provision}
+        state = None
+        if self._standby is not None and not problem:
+            try:
+                state = self._standby.renew(
+                    inventory, directory, backend, slot, stop, layout=layout
+                )
+            except Exception:
+                problem = True
+        result = {**{s: r for s, (r, _) in self._pending.items()}, **provision}
+        if problem:
+            result["__standby__"] = "unavailable"
+        elif state is not None:
+            result["__standby__"] = state
+        return provision, result
 
     def _pass(self, inventory, directory, backend, stop: Event) -> Report:
         provision, provisioning = self._reconcile(inventory, directory, backend, stop)
@@ -599,8 +702,7 @@ class Runtime:
         # One credential-free lifecycle snapshot, including ready subjects with
         # missing roots. Do not use the snapshot as a grant or hold this lock
         # while probing any filesystem, database, broker or worker.
-        with directory._file.locked(write=False) as fd:
-            accounts = directory._read(fd).accounts
+        accounts = [Lifecycle(*row) for row in directory.runtime_snapshot()]
         active, provisioning = self._lifecycle(accounts, provision, provisioning)
         root = inventory.managed_runtime_resources_directory
         roots = list(islice(root.iterdir(), inventory.max_lanes + 1))
@@ -685,7 +787,11 @@ class Runtime:
             a.subject for a in accounts if (a.state, a.initialization) == ("active", "pending")
         }
         self._pending = {s: val for s, val in self._pending.items() if s in pending}
-        return active, {s: val for s, val in provisioning.items() if s in provision or s in pending}
+        return active, {
+            s: val
+            for s, val in provisioning.items()
+            if s in provision or s in pending or s == "__standby__"
+        }
 
     @staticmethod
     def _report(provisioning, kinds, recording, extraction, stop: Event) -> Report:
@@ -710,8 +816,24 @@ class Runtime:
             if _mapped_fingerprint(inventory, mapped.layout.resource_root) != fingerprint:
                 raise ValueError("mapped runtime roots changed")
 
-        check_view()
         directory = mapped.directory
+        wake = (
+            _InitializationWake(
+                inventory.account_directory_file.parent,
+                lambda: bool(
+                    _Pending(
+                        directory, self._pending, mapped.reserved_subjects()
+                    ).pending_initializations()
+                ),
+            )
+            if self._resident
+            else None
+        )
+
+        def due() -> bool:
+            return wake is not None and not stop.is_set() and wake.due()
+
+        check_view()
         provision, provisioning = self._reconcile(
             inventory, directory, mapped.backend, stop, layout=mapped.layout, check_view=check_view
         )
@@ -783,13 +905,16 @@ class Runtime:
             except Exception:
                 kinds[subject] = "unverified"
         work: dict[str, MappedWork] = {}
+        verifying = True
         for subject, lane in lanes.items():
+            if due():
+                return Report("initialization_pending", provisioning)
             if any(counts[key] != 1 for key in keys(lane.plan)):
                 kinds[subject] = "conflict"
                 continue
 
             def check(subject: str = subject) -> None:
-                if not eligible(subject):
+                if (verifying and due()) or not eligible(subject):
                     raise Stopped
 
             try:
@@ -810,6 +935,8 @@ class Runtime:
 
         if existing is not None:
             for subject in sorted(active & existing_subjects):
+                if due():
+                    return Report("initialization_pending", provisioning)
                 binding = retained.get(subject)
                 if binding is None:
                     continue
@@ -818,6 +945,8 @@ class Runtime:
                     continue
 
                 def check(subject: str = subject) -> None:
+                    if verifying and due():
+                        raise Stopped
                     check_view()
                     if not eligible(subject):
                         raise Stopped
@@ -841,6 +970,11 @@ class Runtime:
                 else:
                     kinds[subject] = "verified"
 
+        # Some bound launchers retain their check closure. Never interrupt an
+        # admitted recording/extraction or leave its FairSlot claim uncertain.
+        verifying = False
+        if due():
+            return Report("initialization_pending", provisioning)
         recording = self._mapped_recording(
             active,
             work,
@@ -848,10 +982,13 @@ class Runtime:
             check_view,
             stop,
             is_active=lambda subject: directory.runtime_status(subject)[0] == "active",
+            yield_before_claim=due,
         )
+        if recording.status == "initialization_pending":
+            return Report("initialization_pending", provisioning, kinds, recording.status)
         extraction = {}
         for subject, entry in work.items():
-            if stop.is_set():
+            if stop.is_set() or due():
                 break
             try:
                 check_view()
@@ -876,14 +1013,26 @@ class Runtime:
         # verification. Unknown module outcomes have a separate durable fence;
         # extensions have no access to the recording/GPU slot or host commands.
         modules = {s: dict(w.modules) for s, w in work.items() if w.modules}
-        for binding in self._extension_bindings(work):
-            if stop.is_set():
+        # Core workers consume the immutable physical config/UDS and policy file.
+        # Grant selection and external module queues are keyed by the logical user.
+        aliases = (
+            directory.slot_bindings()
+            if self.config.module_extensions
+            and any(re.fullmatch(r"earslot_[a-f0-9]{24}", p) for p in work)
+            else {}
+        )
+        logical_work = {aliases.get(p, p): value for p, value in work.items()}
+        if len(logical_work) != len(work):
+            raise UnknownOutcome("slot binding conflict")
+        physical = {aliases.get(p, p): p for p in work}
+        for binding in self._extension_bindings(logical_work):
+            if stop.is_set() or due():
                 break
             subject = binding.subject
 
             def module_eligible(subject: str = subject) -> bool:
                 check_view()
-                return eligible(subject)
+                return eligible(physical[subject])
 
             owner_root = inventory.managed_runtime_resources_directory.parent
             state = managed_module_tick.dispatch(
@@ -892,7 +1041,7 @@ class Runtime:
             modules.setdefault(subject, {})[binding.module_id] = {"tick": state}
         result = self._report(provisioning, kinds, recording, extraction, stop)
         return Report(
-            result.status,
+            "initialization_pending" if due() and result.status == "done" else result.status,
             result.provisioning,
             result.prerequisites,
             result.recording,
@@ -910,7 +1059,10 @@ class Runtime:
         stop: Event,
         *,
         is_active: Callable[[str], bool] | None = None,
+        yield_before_claim: Callable[[], bool] | None = None,
     ) -> recording_slot.Result:
+        postponed = False
+
         def probe(subject: str) -> Snapshot:
             if not eligible(subject):
                 return Snapshot(
@@ -938,8 +1090,21 @@ class Runtime:
 
             return mapped_recording.call_lane(work[subject].recording_argv, permit=permit)
 
+        def selection(subject: str) -> Snapshot:
+            # FairSlot scans every binding in strict mode BEFORE writing a claim.
+            # Never use this yield in permit() after a lease has been issued.
+            nonlocal postponed
+            if yield_before_claim is not None and yield_before_claim():
+                postponed = True
+                return Snapshot(Readiness.UNKNOWN)
+            snapshot = probe(subject)
+            if yield_before_claim is not None and yield_before_claim():
+                postponed = True
+                return Snapshot(Readiness.UNKNOWN)
+            return snapshot
+
         def bind(subject: str) -> Binding:
-            return Binding(subject, lambda: probe(subject), lambda _: launch(subject))
+            return Binding(subject, lambda: selection(subject), lambda _: launch(subject))
 
         if stop.is_set():
             return recording_slot.Result("stopped")
@@ -964,6 +1129,8 @@ class Runtime:
         except SlotHeld as held:
             return recording_slot.Result("slot_held", held.claim.lane)
         except ReadinessUnknown as failed:
+            if postponed:
+                return recording_slot.Result("initialization_pending")
             return recording_slot.Result("refresh_unavailable", failed.lane)
         except Exception:
             return recording_slot.Result("unavailable")

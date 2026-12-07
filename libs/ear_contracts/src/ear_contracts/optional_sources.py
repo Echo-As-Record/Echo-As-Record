@@ -7,10 +7,15 @@ CHAT_TYPES = ("chat_session", "chat_message", "chat_attachment")
 
 
 def chat_specs() -> tuple[DataTypeSpec, ...]:
-    return (
-        DataTypeSpec("chat_session", "raw_record", "adapter", description="聊天会话元数据"),
-        DataTypeSpec("chat_message", "raw_record", "adapter", description="聊天消息"),
-        DataTypeSpec("chat_attachment", "raw_record", "adapter", description="聊天附件"),
+    return tuple(
+        DataTypeSpec(
+            name, "raw_record", "adapter", description=description, is_sequential_record=True
+        )
+        for name, description in (
+            ("chat_session", "聊天会话元数据"),
+            ("chat_message", "聊天消息"),
+            ("chat_attachment", "聊天附件"),
+        )
     )
 
 

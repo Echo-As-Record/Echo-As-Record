@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 from jsonschema import Draft202012Validator
+from referencing import Registry, Resource
 
 CONTRACTS = Path(__file__).resolve().parent.parent / "contracts"
 SCHEMAS = sorted(CONTRACTS.rglob("*.schema.json"))
@@ -34,7 +35,11 @@ def validator_for(example: Path) -> Draft202012Validator:
     schema_path = example.parent.parent / f"{schema_name_of(example)}.schema.json"
     assert schema_path.is_file(), f"{example.name} 找不到对应的 {schema_path.name}"
     return Draft202012Validator(
-        load(schema_path), format_checker=Draft202012Validator.FORMAT_CHECKER
+        load(schema_path),
+        registry=Registry().with_resource(
+            "urn:ear:contracts:records:raw-record", Resource.from_contents(load(RAW_RECORD))
+        ),
+        format_checker=Draft202012Validator.FORMAT_CHECKER,
     )
 
 

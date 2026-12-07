@@ -366,10 +366,12 @@ def test_real_broker_diamond_changed_unchanged_new_worker(dependency_runtime):
         assert len(rt.requests) == 4
         finish(rt, "tail", "unchanged")
         ticks(service)
-        steps = [r for r in service.records() if isinstance(r, Step)]
+        steps = [r for r in service.records(history=True) if isinstance(r, Step)]
         assert len(steps) == 4 and all(s.state == "done" for s in steps)
         assert {s.result.outcome for s in steps if s.result is not None} == {"changed", "unchanged"}
-        assert all(t.status == "closed" for t in service.records() if isinstance(t, Trigger))
+        assert all(
+            t.status == "closed" for t in service.records(history=True) if isinstance(t, Trigger)
+        )
         ticks(service)
         assert not journal.pending_ids()
         assert len(rt.requests) == 4
@@ -405,7 +407,7 @@ def test_real_identical_receipt_replay_with_new_process(dependency_runtime, phas
         assert len(rt.requests) == 2
         service.handle(event)
         ticks(service)
-        assert len([r for r in service.records() if isinstance(r, Trigger)]) == 1
+        assert len([r for r in service.records(history=True) if isinstance(r, Trigger)]) == 1
         assert not journal.pending_ids()
     finally:
         journal.close()
@@ -452,7 +454,7 @@ def test_real_blocking_never_claims_empty_graph_success(dependency_runtime, mode
             # Coverage revocation must also invalidate snapshot reads; do not
             # bypass that boundary just to inspect the test's propagation graph.
             with pytest.raises(PermissionDenied):
-                service.records()
+                service.records(history=True)
         else:
             if mode == "owner":
                 rt.operator.revoke(rt.principals["alpha"].principal_id)
@@ -461,13 +463,15 @@ def test_real_blocking_never_claims_empty_graph_success(dependency_runtime, mode
             if mode == "failed":
                 finish(rt, "a", "failed")
                 ticks(service)
-            steps = {s.target_id: s for s in service.records() if isinstance(s, Step)}
+            steps = {s.target_id: s for s in service.records(history=True) if isinstance(s, Step)}
             assert steps[rt.ids["a"]].reason == (
                 "owner_unauthorized" if mode == "owner" else "failed"
             )
             assert steps[rt.ids["join"]].reason == "upstream_blocked"
             assert not any(
-                t.status == "closed" for t in service.records() if isinstance(t, Trigger)
+                t.status == "closed"
+                for t in service.records(history=True)
+                if isinstance(t, Trigger)
             )
     finally:
         journal.close()
@@ -523,9 +527,9 @@ def test_real_records_reject_revision_change_then_read_fresh(dependency_runtime,
     rt = dependency_runtime
     service, journal = worker(rt)
     try:
-        assert service.records() == []
+        assert service.records(history=True) == []
         service.handle(change(rt))
-        before = service.records()
+        before = service.records(history=True)
         assert len(before) == 1 and isinstance(before[0], Trigger)
         client = rt.clients["dependency"]
         query = client.query
@@ -548,17 +552,18 @@ def test_real_records_reject_revision_change_then_read_fresh(dependency_runtime,
         monkeypatch.setattr(client, "snapshot", no_snapshot)
         monkeypatch.setattr(client, "query", changed)
         with pytest.raises(SchedulerBlocked, match="scheduler_state_changed"):
-            service.records()
+            service.records(history=True)
         assert len(calls) == 1
         monkeypatch.setattr(client, "query", query)
-        assert service.records() == before  # a new call takes new authority, no stale round
+        # A new call takes new authority, no stale round.
+        assert service.records(history=True) == before
         record = before[0].model_copy(update={"reason": "synthetic_updated_record"})
         from ear_dependency.records import put
 
         envelope = client.get_system_record(record.id)
         assert envelope is not None
         client.write([put(record, envelope.revision)], Context.system()).check()
-        assert service.records() == [record]  # no cache of records either
+        assert service.records(history=True) == [record]  # no cache of records either
 
         def revoked(args):
             page = query(args)
@@ -571,14 +576,15 @@ def test_real_records_reject_revision_change_then_read_fresh(dependency_runtime,
 
         monkeypatch.setattr(client, "query", revoked)
         with pytest.raises(PermissionDenied):
-            service.records()  # a fetched page must not escape after coverage revocation
+            # A fetched page must not escape after coverage revocation.
+            service.records(history=True)
         monkeypatch.setattr(client, "query", query)
         rt.operator.set_grants(
             rt.principals["dependency"].principal_id,
             read_types=rt.reads,
             subscribe_types=rt.subscriptions,
         )
-        assert service.records() == [record]
+        assert service.records(history=True) == [record]
         assert not journal.pending_ids() and not rt.requests
     finally:
         journal.close()
@@ -603,7 +609,7 @@ def test_real_records_refuse_legacy_even_with_module_and_read_grant(pg_dsn, tmp_
 
             assert client.query(Query("propagation_record")).items == ()
             with pytest.raises(PermissionDenied):
-                service.records()
+                service.records(history=True)
             assert not journal.pending_ids()
         finally:
             journal.close()

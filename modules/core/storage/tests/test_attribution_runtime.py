@@ -19,12 +19,12 @@ from ear_contracts import (
     DEFAULT_REGISTRY,
     Cause,
     DataTypeSpec,
-    RawRecord,
     ReevaluationRequested,
     Registry,
     SemanticRecord,
     new_id,
 )
+from ear_contracts.sequential import SequentialRecord
 from ear_storage import bootstrap, migrate
 from ear_storage.auth import AuthOperator
 from ear_storage.core_deployment import core_identity_policies
@@ -34,7 +34,7 @@ from ear_storage.service import StorageService
 from ear_storage_client import AppendRaw, Context, PermissionDenied, PublishReevaluation, Query
 from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.remote_errors import CommitUnknown
-from ear_storage_client.testing import make_raw
+from ear_storage_client.testing import make_raw, make_sequential
 from nats.js.errors import NotFoundError
 from starlette.responses import Response
 
@@ -192,7 +192,7 @@ def test_import_feedback_and_finish_through_broker(attribution_runtime, profile,
                 source=source,
                 storage=rt.clients["adapter"],
                 locator=FakeLocator(),
-                config=AdapterConfig(),
+                config=AdapterConfig(collection_channel_id="test-legacy-ear"),
             )
 
         assert isinstance(importer().run_once(capture_ids=["cap-1"]).outcomes[0], Ingested)
@@ -205,13 +205,13 @@ def test_import_feedback_and_finish_through_broker(attribution_runtime, profile,
         assert isinstance(importer().run_once(capture_ids=["cap-1"]).outcomes[0], AlreadyIngested)
         current = next(a for a in attrs if a.payload["target_type"] == "person")
         source_voice = rt.clients["owner"].get(current.payload["subject_id"])
-        assert isinstance(source_voice, RawRecord)
+        assert isinstance(source_voice, SequentialRecord)
         speaker_id = source_voice.payload["local_speaker_id"]
         assert rt.clients["adapter"].get(speaker_id) is not None
         assert rt.clients["owner"].get(speaker_id) is None  # hidden by the read policy
         # A second, non-reference match under the real worker's read scope. In
         # particular the attribution-profile snapshot need not allow speaker reads.
-        probe = make_raw("voiceprint", source_voice.payload, start="2026-11-05T09:00:00Z")
+        probe = make_sequential("voiceprint", source_voice.payload, start="2026-11-05T09:00:00Z")
         rt.clients["adapter"].write([AppendRaw(probe)], Context.system()).check()
         relay(rt)
         rt.clients["owner"].run_until_idle()
@@ -290,7 +290,7 @@ def test_import_feedback_and_finish_through_broker(attribution_runtime, profile,
 @pytest.mark.parametrize("committed", [False, True])
 def test_identical_commit_replay_after_journal_reopen(attribution_runtime, committed):
     rt = attribution_runtime
-    voice = make_raw(
+    voice = make_sequential(
         "voiceprint",
         {
             "embedding": {"values": [1.0, 0.0], "shape": [2], "dtype": "float32"},
@@ -329,7 +329,7 @@ def test_subscription_restart_resolves_pending_without_handler_redelivery(
     rt = attribution_runtime
     service, journal = worker(rt)
     service.subscribe()
-    voice = make_raw(
+    voice = make_sequential(
         "voiceprint",
         {
             "embedding": {"values": [1.0, 0.0], "shape": [2], "dtype": "float32"},

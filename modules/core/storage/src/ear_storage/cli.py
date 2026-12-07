@@ -127,6 +127,7 @@ def main() -> None:
             from ear_storage.schema import connection
 
             config = RelayConfig(
+                **RelayConfig.capacity_from_env(os.environ),
                 servers=tuple(os.environ["EAR_NATS_SERVERS"].split(",")),
                 token=os.environ.get("EAR_NATS_TOKEN"),
                 stream=os.environ.get("EAR_NATS_STREAM", "EAR_EVENTS"),
@@ -150,6 +151,7 @@ def main() -> None:
             from ear_storage.relay import RelayConfig, RelayStore, run_relay
 
             config = RelayConfig(
+                **RelayConfig.capacity_from_env(os.environ),
                 servers=tuple(os.environ["EAR_NATS_SERVERS"].split(",")),
                 token=os.environ.get("EAR_NATS_TOKEN"),
                 stream=os.environ.get("EAR_NATS_STREAM", "EAR_EVENTS"),
@@ -176,6 +178,7 @@ def main() -> None:
                 None
                 if not servers
                 else RelayConfig(
+                    **RelayConfig.capacity_from_env(os.environ),
                     servers=tuple(servers.split(",")),
                     token=os.environ.get("EAR_NATS_TOKEN"),
                     stream=os.environ.get("EAR_NATS_STREAM", "EAR_EVENTS"),

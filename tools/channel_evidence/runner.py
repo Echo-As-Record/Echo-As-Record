@@ -14,18 +14,18 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
-from ear_contracts import NewRawRecord, RawRecord, is_id
+from ear_contracts import is_id
 from pydantic import TypeAdapter
 
 from .config import INTAKE_PATH, ChannelConfig
 from .projection import PROJECTORS, ChannelError, Record
 
 MAX_LINE_BYTES = 2 * 1024 * 1024
-_RECORD = TypeAdapter(RawRecord | NewRawRecord)
+_RECORD = TypeAdapter(Record)
 
 
 def read_records(path: Path) -> Generator[Record]:
-    """Read one explicitly selected UTF-8 NDJSON file of RawRecord/NewRawRecord values."""
+    """Read one explicitly selected UTF-8 NDJSON file of stored or write-form sequential records."""
     try:
         with path.open("rb") as stream:
             line = 0

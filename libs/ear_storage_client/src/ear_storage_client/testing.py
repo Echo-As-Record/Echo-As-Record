@@ -7,6 +7,38 @@ from datetime import UTC, datetime
 from typing import Any
 
 from ear_contracts import NewRawRecord, Source, new_id
+from ear_contracts.sequential import NewSequentialRecord
+
+
+def make_sequential(
+    data_type: str,
+    payload: Mapping[str, Any] | None = None,
+    *,
+    start: datetime | str,
+    end: datetime | str | None = None,
+    id: str | None = None,
+    dedup_key: str | None = None,
+    collection_channel_id: str = "test-channel",
+    preprocessor_id: str = "test",
+    preprocessor_version: str = "0.0.0",
+    display_text: str | None = None,
+) -> NewSequentialRecord:
+    """Construct a synthetic observation; direct raw intake must still use make_raw."""
+    record_id = id or new_id()
+    start_dt = ts(start) if isinstance(start, str) else start
+    end_dt = ts(end) if isinstance(end, str) else end
+    return NewSequentialRecord(
+        id=record_id,
+        data_type=data_type,
+        event_start=start_dt,
+        event_end=start_dt if end_dt is None else end_dt,
+        collection_channel_id=collection_channel_id,
+        preprocessor_id=preprocessor_id,
+        preprocessor_version=preprocessor_version,
+        display_text=f"Synthetic {data_type}" if display_text is None else display_text,
+        dedup_key=record_id if dedup_key is None else dedup_key,
+        payload=dict(payload or {}),
+    )
 
 
 def ts(value: str) -> datetime:

@@ -22,7 +22,7 @@
     "id": { "$ref": "#/$defs/id", "description": "由写入方生成" },
     "data_type": {
       "$ref": "#/$defs/snake_case",
-      "description": "原始数据类型。MVP 用到：audio_ref、transcript_segment、local_speaker、voiceprint、ambient_sound、gps_point、gps_geocode、phone_info、feedback；聊天适配器增加 chat_session、chat_message、chat_attachment（payload 见 $defs）。以后新增适配器可登记新类型，因此不用枚举"
+      "description": "直接写入记录的类型，如 feedback。注册为 is_sequential_record 的类型（含录音、GPS 和已启用的聊天预处理输出）写入时必须使用 urn:ear:contracts:records:sequential-record。登记表决定选用哪种封装，不由写入方选择。$defs 中供两个契约复用的载荷定义不代表允许用本封装写入该类型。"
     },
     "version": {
       "const": 1,

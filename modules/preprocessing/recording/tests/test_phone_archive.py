@@ -61,7 +61,7 @@ def test_phone_archive_without_preview(tmp_path, monkeypatch, capsys):
         source=FakeSource({"cap-1": evidence}),
         storage=storage.client("adapter"),
         locator=InboxAudioLocator(tmp_path),
-        config=AdapterConfig(),
+        config=AdapterConfig(collection_channel_id="legacy-ear:synthetic"),
     ).run_once()
     assert isinstance(report.outcomes[0], Ingested)
     script = Path(__file__).parents[1] / "scripts/read_transcripts.py"
@@ -88,8 +88,8 @@ def test_phone_archive_without_preview(tmp_path, monkeypatch, capsys):
         "argv",
         [
             "read_transcripts",
-            "--device",
-            "ios-test",
+            "--collection-channel-id",
+            "legacy-ear:synthetic",
             "--start",
             "2026-10-26T10:56:00+09:00",
             "--end",

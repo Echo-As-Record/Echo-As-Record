@@ -19,7 +19,6 @@ from ear_contracts import (
     DependencyRecord,
     Event,
     LLMCallRecord,
-    RawRecord,
     Record,
     ReevaluationRequested,
     ReevaluationResult,
@@ -51,6 +50,7 @@ from ear_storage_client.ops import (
 )
 from ear_storage_client.preflight import canonical_call_causes, validate_cause
 from ear_storage_client.queries import DependencySet
+from ear_storage_client.raw_envelope import RawItem, RawKey, materialize, raw_key, require_envelope
 from ear_storage_client.results import Conflict, ConflictReason, OpResult
 
 
@@ -88,8 +88,8 @@ def _copy[M: BaseModel](record: M) -> M:
 
 @dataclass(slots=True)
 class State:
-    raw: dict[str, RawRecord] = field(default_factory=dict)
-    raw_keys: dict[tuple[str, str, str], str] = field(default_factory=dict)
+    raw: dict[str, RawItem] = field(default_factory=dict)
+    raw_keys: dict[RawKey, str] = field(default_factory=dict)
     versions: dict[str, tuple[SemanticRecord, ...]] = field(default_factory=dict)
     semantic_keys: dict[tuple[str, str], str] = field(default_factory=dict)
     system: dict[str, SystemRecord] = field(default_factory=dict)
@@ -495,16 +495,15 @@ class Transaction:
         if spec.kind != "raw_record":
             self.invalid(f"{rec.data_type} 不是原始数据，不能用 AppendRaw")
         self.require_writer(spec)
-        key = (rec.data_type, rec.adapter_version, rec.dedup_key)
+        require_envelope(spec, rec)
+        key = raw_key(rec)
         existing = self.s.raw_keys.get(key)
         if existing is not None:
             self.result("deduplicated", rec.data_type, existing, 1)
             return
         if self.s.id_in_use(rec.id):
             self.conflict("id_exists", f"id {rec.id} 已被使用", data_type=rec.data_type, id=rec.id)
-        fields = rec.model_dump()
-        fields["payload"] = _json_payload(rec.payload)
-        stored = _build(RawRecord, **fields, version=1, ingested_at=self.now)
+        stored = materialize(rec, now=self.now, payload=_json_payload(rec.payload))
         self.s.raw[rec.id] = stored
         self.s.raw_keys[key] = rec.id
         event = self.changed(rec.data_type, rec.id, "created", 1, None, False)

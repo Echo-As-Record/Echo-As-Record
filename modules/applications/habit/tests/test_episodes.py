@@ -6,7 +6,7 @@ from ear_contracts import DEFAULT_REGISTRY, new_id
 from ear_habit.service import PersonMemoryService
 from ear_habit.store import extend_registry
 from ear_storage_client import AppendRaw, Context, Create, MemoryStorage, Update
-from ear_storage_client.testing import make_raw, ts
+from ear_storage_client.testing import make_sequential, ts
 
 
 def setup_memory():
@@ -16,7 +16,7 @@ def setup_memory():
     activities = []
     for day, color in (("20", "红色"), ("21", "蓝色")):
         start = ts(f"2026-11-{day}T10:00:00Z")
-        segment = make_raw(
+        segment = make_sequential(
             "transcript_segment",
             {"text": f"会议决定采用{color}方案", "voiceprint_id": None},
             start=start,

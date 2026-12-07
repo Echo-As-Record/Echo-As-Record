@@ -19,7 +19,7 @@ def test_typical_batch_size():
             source.read_capture("cap-1"),
             audio_file=AUDIO_FILE,
             embeddings={r: source.read_embedding(r) for r in ("run-1-res-1", "run-1-res-3")},
-            config=AdapterConfig(),
+            config=AdapterConfig(collection_channel_id="legacy-ear:synthetic"),
         )
     }
     counts = dict(

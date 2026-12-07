@@ -16,10 +16,12 @@ from ear_contracts import (
     SystemRecord,
     VersionRef,
 )
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import InvalidRequest, Query
 from ear_storage_client.completion import _indexed_result
 from ear_storage_client.engine import State, canonical_json, stale
 from ear_storage_client.queries import DependencySet, Page, QueryItem, StaleDependency
+from ear_storage_client.raw_envelope import decode_stored_json
 from psycopg import sql
 
 from ear_storage.causality import visible_trace_sql
@@ -51,7 +53,9 @@ def get_record(
     ).fetchone()
     if row is None:
         return None
-    model = RawRecord if kind == "raw_record" else SystemRecord if system else SemanticRecord
+    if kind == "raw_record":
+        return decode_stored_json(row[0])
+    model = SystemRecord if system else SemanticRecord
     return model.model_validate_json(row[0])
 
 
@@ -140,13 +144,17 @@ class PostgresReader:
     def get(self, id: str) -> Record | None:
         with self._connection() as conn:
             record = get_record(conn, id)
-            assert record is None or isinstance(record, RawRecord | SemanticRecord)
+            assert record is None or isinstance(
+                record, SequentialRecord | RawRecord | SemanticRecord
+            )
             return record
 
     def get_version(self, id: str, version: int) -> Record | None:
         with self._connection() as conn:
             record = get_record(conn, id, version)
-            assert record is None or isinstance(record, RawRecord | SemanticRecord)
+            assert record is None or isinstance(
+                record, SequentialRecord | RawRecord | SemanticRecord
+            )
             return record
 
     def get_many(self, ids: Sequence[str]) -> dict[str, Record]:
@@ -164,8 +172,11 @@ class PostgresReader:
                     "ON i.id=r.id AND i.current_seq=r.seq WHERE r.id=ANY(%s)"
                 ).format(table(module, table_name(kind)))
                 for (text,) in conn.execute(query, (wanted,)):
-                    model = RawRecord if kind == "raw_record" else SemanticRecord
-                    record = model.model_validate_json(text)
+                    record = (
+                        decode_stored_json(text)
+                        if kind == "raw_record"
+                        else SemanticRecord.model_validate_json(text)
+                    )
                     result[record.id] = record
             return result
 
@@ -232,10 +243,18 @@ class PostgresReader:
             spec = registry.get(query.data_type)
         except LookupError as exc:
             raise InvalidRequest(str(exc)) from None
-        if query.source_user is not None and spec.kind != "raw_record":
-            raise InvalidRequest("source_user only applies to raw records")
+        if query.source_user is not None and (
+            spec.kind != "raw_record" or spec.is_sequential_record
+        ):
+            raise InvalidRequest("source_user only applies to direct raw records")
+        if query.collection_channel_id is not None and not spec.is_sequential_record:
+            raise InvalidRequest("collection_channel_id only applies to sequential records")
         params: list[Any] = [query.data_type]
         predicates: list[sql.SQL | sql.Composed] = [sql.SQL("r.data_type=%s")]
+        if spec.is_sequential_record:
+            # Retained pre-channel records are still resolvable by ID, but cannot
+            # represent a current observation. Filter before counting or paging.
+            predicates.append(sql.SQL("i.collection_channel_id IS NOT NULL"))
         if self.read_types is not None:
             predicates.append(visible_trace_sql(self.read_types))
         if spec.versioned and not query.include_superseded:
@@ -243,6 +262,9 @@ class PostgresReader:
         if query.source_user is not None:
             predicates.append(sql.SQL("r.source_user=%s"))
             params.append(query.source_user)
+        if query.collection_channel_id is not None:
+            predicates.append(sql.SQL("i.collection_channel_id=%s"))
+            params.append(query.collection_channel_id)
         if query.time is not None:
             if query.time.start == query.time.end:
                 predicates.append(sql.SQL("false"))
@@ -312,7 +334,9 @@ class PostgresReader:
         )
         rows = conn.execute(statement, [*params, query.limit + 1, offset]).fetchall()
         model = (
-            RawRecord
+            SequentialRecord
+            if spec.is_sequential_record
+            else RawRecord
             if spec.kind == "raw_record"
             else SemanticRecord
             if spec.versioned
@@ -355,14 +379,14 @@ class PostgresReader:
             state = State()
             for id in {e.depends_on.id for e in edges}:
                 record = get_record(conn, id)
-                if isinstance(record, RawRecord):
+                if isinstance(record, SequentialRecord | RawRecord):
                     state.raw[id] = record
                 elif isinstance(record, SemanticRecord):
                     state.versions[id] = (record,)
             for edge in edges:
                 ref = edge.depends_on
                 record = get_record(conn, ref.id, ref.version)
-                if isinstance(record, RawRecord | SemanticRecord):
+                if isinstance(record, SequentialRecord | RawRecord | SemanticRecord):
                     state.prior[(ref.id, ref.version)] = record
             # Preserve the caller's target order, matching the reference Reader.
             order = {id: index for index, id in enumerate(dict.fromkeys(targets))}

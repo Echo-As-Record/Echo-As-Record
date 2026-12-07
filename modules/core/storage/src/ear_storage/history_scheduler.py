@@ -12,6 +12,7 @@ from ear_contracts import (
     is_id,
     new_id,
 )
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import InvalidRequest, PermissionDenied
 from ear_storage_client.engine import State, canonical_json, stale
 
@@ -44,9 +45,9 @@ def _refs(reader, target, edges=None):
         state = State()
         if isinstance(current, SemanticRecord):
             state.versions[ref.id] = (current,)
-        elif isinstance(current, RawRecord):
+        elif isinstance(current, RawRecord | SequentialRecord):
             state.raw[ref.id] = current
-        if isinstance(previous, RawRecord | SemanticRecord):
+        if isinstance(previous, RawRecord | SequentialRecord | SemanticRecord):
             state.prior[(ref.id, ref.version)] = previous
         if current is None or stale(state, ref, edge.fields):
             refs.append(

@@ -6,7 +6,8 @@ from ear_attribution.feedback import feedback_result_id
 from ear_attribution.matching import distance_m, vector
 from ear_attribution.payloads import DomainError, read_attribution
 from ear_attribution.state import STATE_ID
-from ear_contracts import DEFAULT_REGISTRY, DataChanged, RawRecord, SemanticRecord, new_id
+from ear_contracts import DEFAULT_REGISTRY, DataChanged, SemanticRecord, new_id
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import (
     Context,
     Create,
@@ -209,7 +210,7 @@ def test_invalid_embedding_not_unknown_person_or_ack(payload):
 def test_nonfinite_vector_and_scale_are_validated_without_storage_json_coercion():
     storage, client, _ = setup()
     raw = present(client.get(append(storage).data_id))
-    assert isinstance(raw, RawRecord)
+    assert isinstance(raw, SequentialRecord)
     for value in (math.nan, math.inf, -math.inf):
         with pytest.raises(DomainError):
             vector(raw.model_copy(update={"payload": voice((value, 1))}))

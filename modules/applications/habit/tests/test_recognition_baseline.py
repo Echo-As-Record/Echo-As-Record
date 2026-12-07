@@ -6,7 +6,7 @@ from ear_contracts import DEFAULT_REGISTRY, new_id
 from ear_habit.recognition_baseline import confirmed_candidates
 from ear_habit.store import extend_registry
 from ear_storage_client import AppendRaw, Context, Create, MemoryStorage, Update
-from ear_storage_client.testing import make_raw, ts
+from ear_storage_client.testing import make_sequential, ts
 
 
 def test_only_confirmed_prior_independent_references_are_candidates():
@@ -19,7 +19,7 @@ def test_only_confirmed_prior_independent_references_are_candidates():
     ).check()
     for voice in (va, vb, target_voice):
         adapter.write(
-            [AppendRaw(make_raw("voiceprint", {}, start="2026-11-20T10:00:00Z", id=voice))],
+            [AppendRaw(make_sequential("voiceprint", {}, start="2026-11-20T10:00:00Z", id=voice))],
             Context.system(),
         ).check()
     attr_a, attr_b = new_id(), new_id()
@@ -43,17 +43,17 @@ def test_only_confirmed_prior_independent_references_are_candidates():
         ],
         Context.system(),
     ).check()
-    reference_a = make_raw(
+    reference_a = make_sequential(
         "transcript_segment",
         {"text": "电池 续航 方案", "voiceprint_id": va, "audio_ref_id": new_id()},
         start="2026-11-20T10:01:00Z",
     )
-    reference_b = make_raw(
+    reference_b = make_sequential(
         "transcript_segment",
         {"text": "电池 续航 方案", "voiceprint_id": vb, "audio_ref_id": new_id()},
         start="2026-11-20T10:02:00Z",
     )
-    same_recording = make_raw(
+    same_recording = make_sequential(
         "transcript_segment",
         {"text": "电池 续航 方案", "voiceprint_id": va, "audio_ref_id": target_audio},
         start="2026-11-20T10:03:00Z",
@@ -63,7 +63,7 @@ def test_only_confirmed_prior_independent_references_are_candidates():
         Context.system(),
     ).check()
     now[0] = ts("2026-11-21T12:00:00Z")
-    target = make_raw(
+    target = make_sequential(
         "transcript_segment",
         {"text": "电池 续航 方案", "voiceprint_id": target_voice, "audio_ref_id": target_audio},
         start="2026-11-21T10:00:00Z",

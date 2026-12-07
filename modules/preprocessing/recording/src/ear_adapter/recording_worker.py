@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from typing import BinaryIO
 
 from ear_contracts import format_utc
+from ear_contracts.sequential import NewSequentialRecord
 from ear_storage_client import AppendRaw, Context, InvalidRequest, PermissionDenied, StorageClient
 from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.remote_errors import AuthenticationError, ResourceLimit
@@ -17,7 +18,9 @@ from ear_storage_client.wire import decode_request, encode_request
 from ear_adapter._audio import FileRef
 from ear_adapter._audio_config import AdapterConfig
 from ear_adapter.native_channels import CaptureInput
-from ear_adapter.native_pipeline import RecognitionProvider, prepare_native_records
+from ear_adapter.native_pipeline import RecognitionProvider
+from ear_adapter.native_sequential import prepare_spool_records
+from ear_adapter.recording_envelope import RECORDING_PREPROCESSOR, channel_token
 from ear_adapter.recording_intake import (
     DECODED_END_KEY,
     MEDIA_END_TOLERANCE,
@@ -33,8 +36,8 @@ _DERIVED_AUDIO_TYPES = {"transcript_segment", "local_speaker", "voiceprint", "am
 class NativeRecordingPreparation:
     """Pure recognition/conversion callback for RecordingWorker.run_one.
 
-    Configure a fixed channel and device label for the shared intake, not per retry
-    or uploader. The start comes from intake; the end always comes from decoded
+    Intake binds the authenticated channel to the durable job before the worker claims it.
+    The start comes from intake; the end always comes from decoded
     media. Supply scoped normalization to reuse the samples in recognition, or
     a trusted duration callback that validates the media. A supplied phone end
     is only an assertion against the decoded end.
@@ -43,7 +46,6 @@ class NativeRecordingPreparation:
     provider: RecognitionProvider
     config: AdapterConfig
     duration: Callable[[RecordingJob, BinaryIO], timedelta] | None = None
-    device_id: str = "recording_intake"
     normalized_duration: (
         Callable[[RecordingJob, BinaryIO], AbstractContextManager[timedelta]] | None
     ) = field(default=None, kw_only=True)
@@ -69,14 +71,18 @@ class NativeRecordingPreparation:
                 capture_id=job.id,
                 group_id=job.id,
                 record_id=job.id,
-                device_id=self.device_id,
+                device_id=channel_token(job.collection_channel_id),
                 started_at=start,
                 ended_at=end,
                 media_type=job.media_type,
                 file_ref=FileRef(job.relative_path, job.sha256, job.size),
             )
-            records = prepare_native_records(
-                capture, audio, provider=self.provider, config=self.config
+            records = prepare_spool_records(
+                capture,
+                audio,
+                provider=self.provider,
+                config=self.config,
+                collection_channel_id=job.collection_channel_id,
             )
         return {
             DECODED_END_KEY: format_utc(end),
@@ -103,7 +109,10 @@ class NativeRecordingPublication:
             raise PublicationRejected("recording publication has an invalid batch")
         marker = ops[0].record
         if (
-            marker.data_type != "audio_ref"
+            not isinstance(marker, NewSequentialRecord)
+            or marker.collection_channel_id != job.collection_channel_id
+            or marker.preprocessor_id != RECORDING_PREPROCESSOR
+            or marker.data_type != "audio_ref"
             or marker.id != result.get(PUBLISHED_AUDIO_REF_KEY)
             or format_utc(marker.event_start) != job.started_at
             or format_utc(marker.event_end) != result.get(DECODED_END_KEY)
@@ -119,6 +128,10 @@ class NativeRecordingPublication:
             }
             or not all(
                 isinstance(op, AppendRaw)
+                and isinstance(op.record, NewSequentialRecord)
+                and op.record.collection_channel_id == job.collection_channel_id
+                and op.record.preprocessor_id == marker.preprocessor_id
+                and op.record.preprocessor_version == marker.preprocessor_version
                 and op.record.data_type in _DERIVED_AUDIO_TYPES
                 and op.record.payload.get("audio_ref_id") == marker.id
                 for op in ops[1:]

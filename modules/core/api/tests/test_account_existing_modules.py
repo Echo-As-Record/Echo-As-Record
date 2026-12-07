@@ -85,6 +85,16 @@ class Lane:
             return httpx.Response(
                 200, json={"codec": 1, "module": "api" if token == self.api else "adapter"}
             )
+        if path == "/v1/registry" and token in grants:
+            registry = self.reader.registry
+            return httpx.Response(
+                200,
+                json={
+                    "codec": 1,
+                    "registry": registry.to_json(),
+                    "core_types": sorted(registry.core_types),
+                },
+            )
         if path == "/v1/read" and token in grants:
             read, args = decode_read(request.content)
             value = getattr(self.reader, read.method.value)(**args)
@@ -170,7 +180,7 @@ def test_librechat_capture_processing_and_existing_app_reads(lanes):
                 "EAR_LIBRECHAT_STORAGE_URL": lane.url,
                 "EAR_LIBRECHAT_STORAGE_TOKEN": lane.chat,
                 "EAR_LIBRECHAT_FILE_ROOT": str(volume),
-                "EAR_LIBRECHAT_DEVICE": f"lc-{lane.name}",
+                "EAR_LIBRECHAT_COLLECTION_CHANNEL_ID": f"lc-{lane.name}",
                 "EAR_LIBRECHAT_FULL_EVERY_HOURS": "0",
                 "EAR_LIBRECHAT_FILE_MODE": "600",
             },
@@ -416,7 +426,10 @@ def test_paired_phone_to_activity_and_notes_isolated_by_account(extraction_lanes
         (point,) = lane.rows("gps_point")
         assert [row.payload["text"] for row in speech] == [f"speech-{lane.name}"] * 2
         assert {row.payload["audio_ref_id"] for row in speech} == {audio.id}
-        assert point.payload["latitude"] == latitude and point.source.device == f"phone:{DEVICE}"
+        assert (
+            point.payload["latitude"] == latitude
+            and point.collection_channel_id == f"phone:{DEVICE}"
+        )
         job_id = audio.payload["upstream"]["capture_id"]
         assert RecordingIntake(spool).published_audio_ref_id(job_id) == audio.id
         assert (spool / audio.payload["file_ref"]["path"]).read_bytes() == payloads[

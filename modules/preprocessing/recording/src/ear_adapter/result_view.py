@@ -2,7 +2,8 @@
 
 from typing import Any
 
-from ear_contracts import RawRecord, SemanticRecord, format_utc, is_id
+from ear_contracts import SemanticRecord, format_utc, is_id
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import Query, Reader
 
 
@@ -10,20 +11,23 @@ class RecordingResultUnavailable(RuntimeError):
     """An expected published recording or related record could not be verified."""
 
 
-def _interval(row: RawRecord) -> dict[str, str]:
+def _producer(row: SequentialRecord) -> tuple[str, str, str]:
+    return row.collection_channel_id, row.preprocessor_id, row.preprocessor_version
+
+
+def _interval(row: SequentialRecord) -> dict[str, str]:
     return {"id": row.id, "start": format_utc(row.event_start), "end": format_utc(row.event_end)}
 
 
-def _related(reader: Reader, audio: RawRecord, kind: str, limit: int, cursor: str | None):
+def _related(reader: Reader, audio: SequentialRecord, kind: str, limit: int, cursor: str | None):
     page = reader.query(Query(kind, where={"audio_ref_id": audio.id}, limit=limit, cursor=cursor))
-    rows: list[RawRecord] = []
+    rows: list[SequentialRecord] = []
     for raw in page.items:
         if (
-            not isinstance(raw, RawRecord)
+            not isinstance(raw, SequentialRecord)
             or raw.data_type != kind
             or raw.payload.get("audio_ref_id") != audio.id
-            or raw.source != audio.source
-            or raw.adapter_version != audio.adapter_version
+            or _producer(raw) != _producer(audio)
             or not audio.event_start <= raw.event_start <= raw.event_end <= audio.event_end
         ):
             raise RecordingResultUnavailable("recording_result_unavailable")
@@ -41,7 +45,11 @@ def recording_result(
     part: str,
 ) -> dict[str, Any]:
     audio = reader.get(audio_id)
-    if not isinstance(audio, RawRecord) or audio.data_type != "audio_ref" or audio.id != audio_id:
+    if (
+        not isinstance(audio, SequentialRecord)
+        or audio.data_type != "audio_ref"
+        or audio.id != audio_id
+    ):
         raise RecordingResultUnavailable("recording_result_unavailable")
     result: dict[str, Any] = {"recording": _interval(audio)}
     if part in {"all", "transcript"}:
@@ -71,18 +79,17 @@ def recording_result(
     return result
 
 
-def _speaker(reader: Reader, audio: RawRecord, local: str, voice: str) -> dict[str, Any]:
+def _speaker(reader: Reader, audio: SequentialRecord, local: str, voice: str) -> dict[str, Any]:
     unknown = {"local_id": local, "person_id": None, "label": "未知说话人", "correction": None}
     if not voice:
         return unknown
     sample = reader.get(voice)
     if not (
-        isinstance(sample, RawRecord)
+        isinstance(sample, SequentialRecord)
         and sample.data_type == "voiceprint"
         and sample.payload.get("local_speaker_id") == local
         and sample.payload.get("audio_ref_id") == audio.id
-        and sample.source == audio.source
-        and sample.adapter_version == audio.adapter_version
+        and _producer(sample) == _producer(audio)
     ):
         return unknown
     page = reader.query(Query("attribution", where={"subject_id": voice}, limit=2))

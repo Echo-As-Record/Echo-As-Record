@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ear_contracts import RawRecord
+from collections.abc import Sequence
 
 from ear_extraction.course_reextract import (
     ReviewedFamilyPin,
@@ -14,6 +14,7 @@ from ear_extraction.course_reextract import (
 )
 from ear_extraction.domain import Interval
 from ear_extraction.reextract_preflight import PreflightInput, plan_reextract_preflight
+from ear_extraction.source_evidence import EvidenceRecord
 from ear_extraction.timeline_preview import (
     CompletedReview,
     Timeline,
@@ -24,13 +25,15 @@ from ear_extraction.timeline_preview import (
 
 
 def project_timeline(
-    windows: tuple[Interval, ...], raw: list[RawRecord], preflight: PreflightInput
+    windows: tuple[Interval, ...], raw: Sequence[EvidenceRecord], preflight: PreflightInput
 ) -> Timeline:
     """Project the exact owner rows, using actual capture boundaries for review seams."""
     return _prepare(windows, raw, preflight)[0]
 
 
-def _prepare(windows: tuple[Interval, ...], raw: list[RawRecord], preflight: PreflightInput):
+def _prepare(
+    windows: tuple[Interval, ...], raw: Sequence[EvidenceRecord], preflight: PreflightInput
+):
     parts = reviewed_timeline_rows(windows, raw)
     scope = Interval(start=windows[0].start, end=windows[-1].end)
     plan = plan_reextract_preflight(preflight)
@@ -60,7 +63,7 @@ def _prepare(windows: tuple[Interval, ...], raw: list[RawRecord], preflight: Pre
 
 def build_reviewed_timeline_draft(
     windows: tuple[Interval, ...],
-    raw: list[RawRecord],
+    raw: Sequence[EvidenceRecord],
     preflight: PreflightInput,
     completed: CompletedReview,
     spans: tuple[ReviewedTimelineSpan, ...],

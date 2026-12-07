@@ -2,7 +2,7 @@
 
 import math
 
-from ear_contracts import RawRecord
+from ear_contracts.sequential import SequentialRecord
 
 LOCATION_LANE = "location"
 LOCATION_KIND = "gps_point"
@@ -12,7 +12,7 @@ class InvalidLocationInput(ValueError):
     """A bounded location input error."""
 
 
-def coordinates(record: RawRecord) -> tuple[float, float]:
+def coordinates(record: SequentialRecord) -> tuple[float, float]:
     lat, lon = record.payload.get("latitude"), record.payload.get("longitude")
     if (
         not isinstance(lat, int | float)

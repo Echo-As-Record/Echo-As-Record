@@ -27,7 +27,7 @@ from ear_storage_client import (
     WriteResult,
     write_with_retry,
 )
-from ear_storage_client.testing import make_raw, ts
+from ear_storage_client.testing import make_sequential, ts
 
 SYS = Context.system()
 
@@ -428,7 +428,7 @@ def test_core_plugin_boundary_uses_registration_not_writer_name() -> None:
 
 def test_raw_target_fields_and_snapshot_stale_copies() -> None:
     storage, client, _, down = seeded()
-    raw = make_raw("voiceprint", {"": [True, None]}, start="2026-10-30T00:00:00Z")
+    raw = make_sequential("voiceprint", {"": [True, None]}, start="2026-10-30T00:00:00Z")
     storage.client("adapter").write([AppendRaw(raw)], SYS).check()
     client.write(
         [

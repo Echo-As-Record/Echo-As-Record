@@ -36,6 +36,11 @@
           "description": "术语表「数据分类」。raw_record 只追加并按去重键去重；semantic、rule 有版本；system_record 普通读写、不发事件"
         },
         "writer": { "$ref": "#/$defs/snake_case", "description": "唯一负责写这类数据的模块" },
+        "is_sequential_record": {
+          "type": "boolean",
+          "default": false,
+          "description": "预处理生成的可按事件时间展示的输入记录。登记此能力不授予读写权限。"
+        },
         "unique_fields": {
           "type": "array",
           "items": { "$ref": "#/$defs/snake_case" },
@@ -76,6 +81,10 @@
       },
       "$comment": "核心类型与插件类型的区别不在本结构中表达：由可信注册来源（内置核心配置或 ① 处理的动态插件登记）决定，不采信 spec 中的自报字段。",
       "allOf": [
+        {
+          "if": { "required": ["is_sequential_record"], "properties": { "is_sequential_record": { "const": true } } },
+          "then": { "properties": { "kind": { "const": "raw_record" } } }
+        },
         {
           "if": { "required": ["llm_call_metadata"], "properties": { "llm_call_metadata": { "const": true } } },
           "then": { "properties": { "kind": { "const": "system_record" }, "writer": { "const": "llm_gateway" } } }

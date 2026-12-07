@@ -32,7 +32,7 @@ from ear_storage_client import (
     Update,
 )
 from ear_storage_client.remote import RemoteStorageClient
-from ear_storage_client.testing import make_raw
+from ear_storage_client.testing import make_raw, make_sequential
 from ear_storage_client.wire import encode_request
 from psycopg import sql
 
@@ -146,7 +146,7 @@ def test_http_strict_and_default_deny_without_existence_leak(env):
 def test_actual_raw_semantic_system_changes_and_metadata_noops(env):
     _, store, _, _ = env
     client = store.client("extraction")
-    raw = make_raw("gps_point", {}, start="2026-10-30T00:00:00Z")
+    raw = make_sequential("gps_point", {}, start="2026-10-30T00:00:00Z")
     store.client("adapter").write([AppendRaw(raw), AppendRaw(raw)], SYS).check()
     assert store.type_revision("gps_point") == 1
     rid, aid, sid, event = (new_id() for _ in range(4))
@@ -294,6 +294,16 @@ def test_genuine_schema8_upgrade_preserves_all_rows_and_old_snapshot(pg_dsn, mon
         for t, rows in before.items():
             if t == ("storage", "meta"):
                 continue
+            if t == ("storage", "identity"):
+                rows = [
+                    (
+                        row
+                        | dict.fromkeys(
+                            ("collection_channel_id", "preprocessor_id", "preprocessor_version")
+                        ),
+                    )
+                    for (row,) in rows
+                ]
             assert (
                 conn.execute(
                     sql.SQL("SELECT to_jsonb(t) FROM {}.{} t ORDER BY 1").format(

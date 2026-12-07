@@ -9,7 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from ear_contracts import RawRecord, SemanticRecord
+from ear_contracts import SemanticRecord
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import Query, Reader, TimeRange, iter_query
 
 from ear_habit.tokenize import ChineseTokenizer
@@ -54,7 +55,7 @@ def confirmed_candidates(
     if type(min_shared_terms) is not int or min_shared_terms < 1 or not 1 <= limit <= 50:
         raise ValueError("invalid candidate bounds")
     target = reader.get(target_id)
-    if not isinstance(target, RawRecord) or target.data_type != "transcript_segment":
+    if not isinstance(target, SequentialRecord) or target.data_type != "transcript_segment":
         raise ValueError("target transcript unavailable")
     if target.ingested_at > as_of or target.event_end > as_of:
         raise ValueError("target unavailable at evaluation time")
@@ -75,7 +76,7 @@ def confirmed_candidates(
         scanned += 1
         if scanned > 1000:
             raise ValueError("reference scan limit exceeded")
-        if not isinstance(segment, RawRecord):
+        if not isinstance(segment, SequentialRecord):
             raise ValueError("invalid reference transcript")
         voice = segment.payload.get("voiceprint_id")
         source = segment.payload.get("audio_ref_id")

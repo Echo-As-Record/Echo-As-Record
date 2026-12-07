@@ -13,7 +13,7 @@ from ear_contracts import (
     new_id,
 )
 from ear_storage_client import AppendRaw, Context, MemoryStorage, PublishReevaluation, Query
-from ear_storage_client.testing import make_raw
+from ear_storage_client.testing import make_raw, make_sequential
 
 CONFIG = MatchConfig(
     cosine_threshold=0.9,
@@ -66,7 +66,8 @@ def append(storage, kind="voiceprint", payload=None):
             if kind == "voiceprint"
             else {"latitude": 0.0, "longitude": 0.0, "accuracy_m": None}
         )
-    raw = make_raw(kind, payload, start="2026-11-05T00:00:00Z")
+    factory = make_raw if kind == "feedback" else make_sequential
+    raw = factory(kind, payload, start="2026-11-05T00:00:00Z")
     client = storage.client("api" if kind == "feedback" else "adapter")
     event = client.write([AppendRaw(raw)], Context.system()).check().events[0]
     assert isinstance(event, DataChanged)

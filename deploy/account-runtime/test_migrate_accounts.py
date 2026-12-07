@@ -18,9 +18,10 @@ from ear_adapter.recording_intake import RecordingIntake
 from ear_api.cli import _load_config
 from ear_api.multiuser import MultiuserSettings, create_multiuser_app
 from ear_api.upstream import Upstream
-from ear_contracts import NewRawRecord, new_id
+from ear_contracts import new_id
 from ear_contracts.optional_sources import chat_specs
 from ear_storage_client import AppendRaw, Context
+from ear_storage_client.testing import make_sequential
 from fastapi.testclient import TestClient
 
 from modules.core.api.tests.conftest import ADMIN, STORAGE_ADMIN, STORAGE_USER
@@ -33,7 +34,6 @@ from modules.core.api.tests.test_production_multiuser import (
     gps,
     production_config,
 )
-from modules.core.api.tests.test_source_timeline import record
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -492,6 +492,7 @@ def test_directory_aware_rollback_preserves_live_roles_revocations_and_slots(inp
     wav.seek(0)
     receipt = intake.accept(
         wav,
+        collection_channel_id="fixture:recording",
         source="fixture",
         source_id="fixture-1",
         started_at="2026-01-01T00:00:00Z",
@@ -501,10 +502,23 @@ def test_directory_aware_rollback_preserves_live_roles_revocations_and_slots(inp
     watermark = intake._cutover()
     assert watermark > 0
 
-    chat = record("chat_message", "librechat", source_system="librechat", text="synthetic chat")
+    chat = make_sequential(
+        "chat_message",
+        {
+            "source_system": "librechat",
+            "text": "synthetic chat",
+            "role": "user",
+            "conversation_id": "c1",
+            "message_id": "m1",
+        },
+        start="2026-01-01T00:00:00Z",
+        collection_channel_id="librechat:demo",
+        preprocessor_id="librechat-chat",
+        display_text="synthetic chat",
+    )
     owner.storage.registry = owner.storage.registry.extend_core(*chat_specs())
     owner.storage.client("adapter").write(
-        [AppendRaw(NewRawRecord(**chat.model_dump(exclude={"version", "ingested_at"})))],
+        [AppendRaw(chat)],
         Context.system(),
     ).check()
     gps_id = new_id()

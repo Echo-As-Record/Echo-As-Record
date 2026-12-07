@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ear:contracts:records:sequential-record",
+  "title": "预处理生成的时序记录（已入库）",
+  "description": "事件时间与入库时间分开；存储填写 version 与 ingested_at，并校验 event_end >= event_start。采集渠道是经收件端核验的具体实例。此契约不用于用户反馈。",
+  "type": "object",
+  "required": ["id", "data_type", "version", "event_start", "event_end", "ingested_at", "collection_channel_id", "preprocessor_id", "preprocessor_version", "dedup_key", "payload", "display_text"],
+  "properties": {
+    "id": {"$ref": "urn:ear:contracts:records:raw-record#/$defs/id"},
+    "data_type": {"$ref": "urn:ear:contracts:records:raw-record#/$defs/snake_case"},
+    "version": {"const": 1},
+    "event_start": {"$ref": "urn:ear:contracts:records:raw-record#/$defs/timestamp"},
+    "event_end": {"$ref": "urn:ear:contracts:records:raw-record#/$defs/timestamp"},
+    "ingested_at": {"$ref": "urn:ear:contracts:records:raw-record#/$defs/timestamp"},
+    "collection_channel_id": {"$ref": "#/$defs/nonblank"},
+    "preprocessor_id": {"$ref": "#/$defs/nonblank"},
+    "preprocessor_version": {"$ref": "#/$defs/nonblank"},
+    "dedup_key": {"$ref": "#/$defs/nonblank"},
+    "payload": {"type": "object"},
+    "display_text": {"$ref": "#/$defs/nonblank"},
+    "source": false,
+    "adapter_version": false
+  },
+  "$defs": {"nonblank": {"type": "string", "pattern": "\\S"}},
+  "allOf": [
+    {"if": {"properties": {"data_type": {"const": "gps_geocode"}}}, "then": {"properties": {"payload": {"$ref": "urn:ear:contracts:records:raw-record#/$defs/gps_geocode"}}}},
+    {"if": {"properties": {"data_type": {"const": "chat_session"}}}, "then": {"properties": {"payload": {"$ref": "urn:ear:contracts:records:raw-record#/$defs/chat_session"}}}},
+    {"if": {"properties": {"data_type": {"const": "chat_message"}}}, "then": {"properties": {"payload": {"$ref": "urn:ear:contracts:records:raw-record#/$defs/chat_message"}}}},
+    {"if": {"properties": {"data_type": {"const": "chat_attachment"}}}, "then": {"properties": {"payload": {"$ref": "urn:ear:contracts:records:raw-record#/$defs/chat_attachment"}}}}
+  ]
+}

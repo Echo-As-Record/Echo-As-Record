@@ -4,6 +4,7 @@ import io
 import json
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 from unittest.mock import Mock
 from urllib.parse import quote, unquote, urlsplit
 
@@ -13,7 +14,7 @@ from ear_adapter.__main__ import main
 from ear_adapter.legacy_material import LegacyMaterialHandoff
 from ear_adapter.source import SourceProtocolError
 from ear_adapter.testing import AUDIO_BYTES, AUDIO_FILE, FakeLocator, embedding_json
-from ear_materials import Inbox, MaterialUnavailable, Receipt
+from ear_materials import Inbox, MaterialRejected, MaterialUnavailable, Receipt
 from ear_storage_client import MemoryStorage, PermissionDenied, Query
 from ear_storage_client.remote_errors import CommitUnknown
 
@@ -91,7 +92,14 @@ def test_durable_raw_handoff_and_capture_scope(inbox_root, make_evidence, config
 
     calls.clear()
     consumer = LegacyMaterialHandoff(Inbox(inbox_root), SOURCE, storage, config)
-    wrong_source = LegacyMaterialHandoff(Inbox(inbox_root), "legacy-ear:different", storage, config)
+    with pytest.raises(MaterialRejected, match="channel binding mismatch"):
+        LegacyMaterialHandoff(Inbox(inbox_root), "legacy-ear:different", storage, config)
+    wrong_source = LegacyMaterialHandoff(
+        Inbox(inbox_root),
+        "legacy-ear:different",
+        storage,
+        replace(config, collection_channel_id=None),
+    )
     assert wrong_source.deliver_once(CAPTURE, FakeLocator()) == "idle"
     assert consumer.deliver_once(CAPTURE, FakeLocator()) == "dispatched"
     assert consumer.deliver_once(CAPTURE, FakeLocator()) == "idle"

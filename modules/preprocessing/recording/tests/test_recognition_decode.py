@@ -29,13 +29,17 @@ from ear_adapter.recognition_decode import (
     RecognitionDecodeError,
 )
 from ear_adapter.runtime import AlreadyIngested, Failed, Ingested
-from ear_contracts import RawRecord
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import MemoryStorage
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux decoder transport")
 START = datetime(2000, 1, 1, tzinfo=UTC)
 MARKER = "SYNTHETIC_PRIVATE"
-CFG = AdapterConfig(channel="octopus", adapter_version="ear-native/0.1.0+decode-fixture")
+CFG = AdapterConfig(
+    collection_channel_id="synthetic:native",
+    channel="octopus",
+    adapter_version="ear-native/0.1.0+decode-fixture",
+)
 DECODER = FFmpegDecoder("/trusted/ffmpeg", "/trusted/ffprobe")
 
 
@@ -351,7 +355,7 @@ def test_native_with_recognition_process_preserves_original_ref_and_dedup(
 
     assert isinstance(ingest(capture), Ingested)
     marker = client.get(native_audio_ref_id(capture, CFG))
-    assert isinstance(marker, RawRecord)
+    assert isinstance(marker, SequentialRecord)
     assert marker.payload["file_ref"] == capture.file_ref.to_json()
     assert marker.payload["media_type"] == capture.media_type
     assert marker.payload["upstream"] == {
@@ -546,6 +550,7 @@ print('{"status":"complete","asr":{"status":"complete","chunks":[],"segments":[]
     def web():
         return intake.accept(
             io.BytesIO(raw),
+            collection_channel_id="synthetic:clock",
             source="web",
             source_id=None,
             started_at=format_utc(START),
@@ -556,6 +561,7 @@ print('{"status":"complete","asr":{"status":"complete","chunks":[],"segments":[]
         offset = UTC if end == bad_end else timezone(timedelta(hours=-7))
         return intake.accept(
             io.BytesIO(raw),
+            collection_channel_id="synthetic:clock",
             source="phone",
             source_id=source_id,
             started_at=START.astimezone(offset).isoformat(),

@@ -250,3 +250,119 @@ uv run ear-ingest pair --relay http://ear.example.org:8080
 ### 实时转写
 
 若宿主另行提供兼容的本机转写进程，可将 `EAR_TRANSCRIPTION_URL` 设为例如 `http://127.0.0.1:8793`，重启 ingest 后通过已鉴权的 `/api/v1/transcription/` 访问。仅接受带端口的 HTTP 回环 IP 根地址。接收服务将实时 PCM 预览请求代理给该进程；手机上传接口见[手机客户端协议](../../../docs/modules/phone-client-protocol.md)，代理行为和回归见[实现说明](ai-docs/implementation.md)。
+
+## EarLink 传输（可选）
+
+`ear-ingest-earlink` 是独立常驻的 **PC 角色**，由手机发起连接。不启动旧 HTTP 服务、不读取旧 inbox。
+手机先发 M4A 和可选 `.jsonl.gz` 文件，再发桌面兼容的 `recording.import`；协议见
+[手机客户端协议](../../../docs/modules/phone-client-protocol.md#12-earlink-录音传输)。
+
+### 安装与平台
+
+只为 ingest 安装 extra，普通 `uv sync --locked` 不引入 iroh：
+
+```sh
+# Git 凭据须有私有 Echo-As-Record/EarLink 仓库的只读权限。
+# 交互式部署机可先 gh auth login，再 gh auth setup-git；无人值守机配置 Git credential helper。
+# 不把 token 放进 URL、命令行、配置样本或 Git。
+uv sync --locked --package ear-ingest --extra earlink
+uv run --no-sync ear-ingest-earlink --help
+```
+
+extra 的直接 Git 依赖固定为 EarLink `2ebfac12b6b193386735c97dd2373595a72259fb` 的
+`examples/pc`，与手机一致，`uv.lock` 同时固定 `iroh==1.2.0`。2026-12-04 核对 PyPI：
+该版本有 `iroh-1.2.0-py3-none-manylinux_2_28_aarch64.whl`（约 6.95 MB），支持 Python 3.12、
+Linux aarch64、glibc ≥ 2.28；Kunpeng 无需源码编译。该 wheel 不适用于 musl/Alpine。
+本服务只允许 POSIX，使用原子文件操作、SQLite 和 flock；部署持久卷必须支持这些语义。
+
+### 配置与启动
+
+每个 EndpointId 必须同时满足 **iroh 已认证、SDK 已配对、操作者已登记**。
+配置文件为服务用户所有、0600 的 JSON，键是手机的 64 位小写十六进制 EndpointId；
+手机传来的名字、文件名、账户字段均不用于授权。以下全是占位值：
+
+```json
+{
+  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+    "account": "test-account",
+    "device": "test-phone",
+    "root": "/srv/ear-test/account-a/recording",
+    "after": "2026-12-04T00:00:00Z"
+  }
+}
+```
+
+`root` 是该账户的原生 RecordingIntake 队列，必须与该账户 worker 使用同一个本机持久卷。
+不同账户的 root 不得相同或嵌套；同一账户只用一个 root，设备 ID 在账户内唯一。
+父目录须预先创建且为物理路径。账户是操作者绑定标签，不能替代下游 worker 的账户凭据配置。
+`after` 是固定启用时刻，不随重启更新。段起点早于它即拒绝，即使段结束在启用后。
+`started_at_ms` 已是 UTC 绝对时间，直接转换，绝不再加段偏移。
+
+```sh
+umask 077
+mkdir -p /srv/ear-test/link /srv/ear-test/account-a
+chmod 700 /srv/ear-test/link
+chmod 600 /srv/ear-test/devices.json
+uv run --no-sync ear-ingest-earlink --state-dir /srv/ear-test/link serve \
+  --devices /srv/ear-test/devices.json --name 'EAR Server (vps-hw test)'
+```
+
+默认中继 `https://relay.mythlink.cn:30000`，地址发现 UDP 端口沿用 SDK 默认 7842；
+`serve --relay URL --relay-quic-port PORT` 可覆盖。`--bind 127.0.0.1:0` 可用于隔离本机测试。
+生产中继的设备审批是独立步骤，配对成功不证明中继已放行。此次实现和测试未连接该公网中继。
+
+状态目录 0700、密钥 `device.key` 0600，仅允许所属用户访问；身份与信任列表持久保留。
+state-dir 使用短的绝对物理路径（含 `/control.sock` 不超过 100 字节），不要放在共享目录。
+一个 profile 只运行一个服务；`serve` 持有 `service.lock`，SDK 另有身份锁。
+所有管理命令只连该服务的 0600 Unix socket `control.sock`，**不创建第二个 SDK 实例**。
+服务不在线时命令失败。SIGTERM/SIGINT 停止接收并等待在途持久写入完成后退出。
+映射可以为空对象 `{}`：服务照常启动、生成身份和邀请，但拒绝所有配对与导入，便于先取得服务器 EndpointId 去申请中继审批。配置只在启动时读取；登记新设备须停止该测试服务、修改私有配置、再启动。不要修改已有
+账户/设备/队列/启用时间绑定来迁移数据；迁移需要单独核验历史回执。
+
+### 邀请、配对和管理
+
+下面各命令前缀相同：`uv run --no-sync ear-ingest-earlink --state-dir /srv/ear-test/link`。
+
+| 子命令 | 行为 |
+|---|---|
+| `serve --devices /绝对路径/devices.json` | 常驻收件，邀请名称必须包含 `Server` |
+| `invite` | 输出有效 120 秒的 `earlink-pair:` 文本及终端二维码 |
+| `pairing list` | 列出待审批请求号、已认证 EndpointId 和显示名 |
+| `pairing approve <request>` | 操作者核对 EndpointId 后明确批准；再用 peers 确认配对完成 |
+| `pairing reject <request>` | 明确拒绝；不批准或超时也拒绝，绝不自动批准 |
+| `peers` | 已配对设备、连接状态和 SDK 可观察到的 direct/relay 路径 |
+| `remove <EndpointId>` | 禁止新导入、等待已准入的持久写入完成、撤销配对并断开连接；不删除历史材料 |
+| `status` | endpoint id、中继在线状态（`online` / `not_online`，3 秒内观察同一 SDK 实例，不申请审批）、对端状态、在途导入数、最近 20 条导入及持久原生回执 |
+
+先登记手机 EndpointId，再 invite，手机粘贴或扫码，操作者在另一个终端批准。
+未登记手机的配对请求直接拒绝；即使 SDK 曾配对，移出配置后也不能写文件或导入。
+邀请仅在终端展示，包含短期凭据，不要进入公开日志。
+
+### 回执、幂等与容量
+
+当前选择获准的 **`native.accept` 回退**：材料收件已有 `recording_audio` / `gps_points` 分派，
+但没有既有 Context 分派和归档路径。为保留 Context 原始字节和现有处理边界，不新增材料种类。
+音频入原生队列、Context 独立归档；两份都取得持久原生回执，并持久登记导入日志，才返回
+`{id, imported:true}`。文件流确认和内存中的任务均不算导入成功。回执不保证识别、业务入库，
+也不保证 GPS/手机状态已提取：**现有原生路径仅归档 Context，尚不自动提取这两类记录**。
+与版本化 HTTPS 的材料 ID/收件队列不相同；不要同时开启同一录音的多条正式写入路径。
+
+渠道身份来自已配对 EndpointId 的服务端登记，不读客户端自报的渠道。原生队列使用
+`phone:<设备 ID 小写>`；同账户两台手机上传相同字节仍产生各自的作业，
+同一手机经 EarLink 与原生上传同一段时则可复用回执（须匹配段键、内容和时间）。
+
+同账户设备、同 id 的完整请求及附件摘要固定；更改元数据、字节或 Context 有无均冲突，
+不能覆盖。身份映射使用设备 ID、group 为 EarLink 录音 id、index=0，通过现有
+`phone_source_id` 生成稳定键。SDK 文件 ID 自带文件名和摘要绑定，import 再检查签名、长度与 SHA-256。
+相同重试（包括重启、回执丢失）返回同一应用回执和相同原生 record_id。
+
+两份附件不是跨数据库原子提交：若音频已接手、Context 收件失败，返回 `storage_error`，
+保留已接手材料和完整请求的持久绑定；重试补齐 Context，不允许改成无 Context。
+启动只清理 EarLink `staging/.pending-*` 临时副本，保留导入日志、SDK 文件/断点及原生材料。
+不自动扫历史重导；由手机保留原件并重试。不要手动删除 `imports.sqlite3` 或原生数据库。
+
+传输上限：M4A 256 MiB，压缩 Context 32 MiB。原生 Context 还检查完整 gzip/JSONL：
+解压总量 16 MiB、单行 256 KiB、非空对象行；非法负载不确认成功。其他原生入口的压缩上限仍为 16 MiB。
+最多同时导入 4 台设备，每台一个；相同在途请求共享回执，不同请求忙时返回 `busy`，断线不取消已开始的持久写入。
+为 state-dir 和原生队列配置磁盘配额并监控容量；接收文件和原生材料各保留一份，导入期间另有临时副本。
+首版没有自动保留期清理，不得把清理接收暂存当作删除已确认的原生材料。
