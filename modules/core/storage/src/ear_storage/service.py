@@ -53,7 +53,7 @@ from ear_storage_client.queries import DependencySet, Page, StaleDependency
 from ear_storage_client.results import Conflict
 from ear_storage_client.wire import SnapshotProfile
 
-from ear_storage import location_upload
+from ear_storage import attribution_profile, location_upload
 from ear_storage.auth import (
     AuthenticationError,
     Principal,
@@ -124,6 +124,11 @@ def _write_permissions(
     context: Context,
 ) -> frozenset[str]:
     reads: set[str] = {t.cause.data_type for t in context.additional_causes}
+    reads.update(
+        attribution_profile.referenced_scope(
+            principal.module, reader, registry, ops, principal.read_types
+        )
+    )
     referenced_ids: list[str] = [t.cause.data_id for t in context.additional_causes]
     # Authorize raw outbox source types before model/index validation or replay.
     principal.require_read(reads)
@@ -240,6 +245,24 @@ def _write_permissions(
     reads.update(reader.record_types(referenced_ids).values())
     principal.require_read(reads)
     return frozenset(reads)
+
+
+def _attribution_mode(registry: Registry) -> str:
+    if attribution_profile.split_candidate(registry):
+        if all(
+            spec.name in registry.core_types and registry.data_types.get(spec.name) == spec
+            for spec in attribution_profile.split_specs()
+        ):
+            return "split"
+        return "unavailable"
+    if all(
+        name in registry.core_types
+        and registry.get(name).kind == "semantic"
+        and registry.get(name).writer == "attribution"
+        for name in ("person", "place", "attribution")
+    ):
+        return "legacy"
+    return "unavailable"
 
 
 class StorageService:
@@ -410,6 +433,9 @@ class AuthenticatedClient(AuthorizedReaderMethods):
 
     @property
     def registry(self) -> Registry:
+        return self.registry_metadata()[0]
+
+    def registry_metadata(self) -> tuple[Registry, str]:
         with self._session(shared=True) as (conn, principal, _reader):
             guard_graph(conn, principal)
             registry = registry_from_db(conn)
@@ -423,7 +449,10 @@ class AuthenticatedClient(AuthorizedReaderMethods):
                 for event, modules in registry.event_publishers.items()
                 if principal.module in modules
             }
-            return Registry(types, publishers, registry.core_types & frozenset(types))
+            # Expose only the immutable core ownership mode, never hidden type grants.
+            # Crucially a feedback-only principal need not be granted person/place reads.
+            mode = _attribution_mode(registry)
+            return Registry(types, publishers, registry.core_types & frozenset(types)), mode
 
     def submit_location_upload(self, raw: bytes) -> tuple[dict, bool]:
         with self._session(shared=False) as (conn, principal, _reader):
@@ -883,6 +912,10 @@ class AuthenticatedClient(AuthorizedReaderMethods):
 
 class SnapshotReader(AuthorizedReaderMethods):
     """Lease-bound Reader. No open connection, transaction or cached data between calls."""
+
+    @property
+    def registry(self) -> Registry:
+        return self._client.registry
 
     def __init__(self, client: AuthenticatedClient, snapshot_id: str) -> None:
         self._client, self.snapshot_id = client, snapshot_id

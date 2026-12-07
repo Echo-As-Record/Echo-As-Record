@@ -30,7 +30,7 @@ from itertools import pairwise
 from typing import BinaryIO, Literal
 
 from ear_contracts import format_utc
-from ear_preprocessing_support.audio_models import AudioChunk, SpeechSegment
+from ear_recording_interface.audio_models import AudioChunk, SpeechSegment
 
 from ear_adapter._audio import FileRef
 from ear_adapter.native_channels import CaptureInput

@@ -440,6 +440,7 @@ class Inbox:
         max_bytes: int,
         operation: str | None = None,
         expires: int | None = None,
+        check_delivery: Callable[[Delivery], None] | None = None,
     ) -> tuple[Delivery, bytes, str] | None:
         """Persist a one-shot claim before releasing any bytes to the trusted transport.
 
@@ -459,6 +460,10 @@ class Inbox:
                 if row["claimed"]:
                     raise MaterialUnavailable("material claim outstanding")
                 delivery = self._delivery(row, target)
+                # Trusted, local, read-only check: rejecting the head must not open the
+                # body, pin a one-shot claim, dequeue it or bypass FIFO. Ticket is spent.
+                if check_delivery is not None:
+                    check_delivery(delivery)
                 with db.blobopen("materials_v1", "payload", row["seq"], readonly=True) as blob:
                     if not 0 < len(blob) == row["size"] <= max_bytes:
                         raise MaterialUnavailable("remote material size not admissible")

@@ -25,14 +25,6 @@ from ear_collect_legacy.source import (
 )
 from ear_contracts import SYSTEM
 from ear_contracts.sequential import NewSequentialRecord
-from ear_preprocessing_support.publish import (
-    AlreadyIngested,
-    Failed,
-    Ingested,
-    Outcome,
-    Pending,
-    append_capture_batch,
-)
 from ear_storage_client import PermissionDenied, Query, StorageClient
 from ear_storage_client.remote_errors import ServiceUnavailable
 
@@ -44,6 +36,14 @@ from ear_adapter.convert import (
     capture_records,
     context_records,
     readiness,
+)
+from ear_adapter.publication import (
+    AlreadyIngested,
+    Failed,
+    Ingested,
+    Outcome,
+    Pending,
+    append_capture_batch,
 )
 
 logger = logging.getLogger("ear_adapter")

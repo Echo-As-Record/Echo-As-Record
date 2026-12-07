@@ -1,9 +1,23 @@
 {
-  "api_version": 1,
+  "api_version": 2,
   "metadata": {
     "id": "survey_capture",
     "category": "collection",
     "name": "survey capture",
-    "description": "Synthetic survey fixture"
+    "description": "Synthetic survey fixture",
+    "version": "0.1.0"
+  },
+  "contract": {
+    "produces_materials": [
+      {
+        "kind": "survey_fix",
+        "version": 1
+      }
+    ],
+    "delivery": "source_material_v1"
+  },
+  "settings": {
+    "version": 1,
+    "fields": {}
   }
 }

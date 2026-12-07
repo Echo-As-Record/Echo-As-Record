@@ -8,6 +8,7 @@ No remote URLs, host privileges, GPU, recognizer or paid model. Synthetic inputs
 
 from __future__ import annotations
 
+import importlib.metadata
 import importlib.util
 import json
 import os
@@ -37,6 +38,7 @@ from ear_storage import AuthOperator, StorageService, bootstrap, migrate
 from ear_storage_client import Context, Create, PermissionDenied, Query
 from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.remote_errors import AuthenticationError
+from packaging.requirements import Requirement
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 from pydantic import SecretStr
@@ -200,6 +202,52 @@ def browser(http, key, score, root):
     )
 
 
+def stage_worker_dependencies(target: Path) -> None:
+    """Copy installed wheel files; do not grant the worker access to the host venv.
+
+    The host and uv cache can legitimately be 0700. Copy (never hardlink) the
+    runtime closure so chmod below affects only this synthetic worker's files.
+    No editable hooks, external paths, optional dev groups or arbitrary site files.
+    """
+    pending = [Requirement("ear-api"), Requirement("ear-module-sdk")]
+    seen: set[tuple[str, frozenset[str]]] = set()
+    copied: set[str] = set()
+    while pending:
+        req = pending.pop()
+        dist = importlib.metadata.distribution(req.name)
+        name = dist.metadata["Name"].lower().replace("_", "-")
+        key = (name, frozenset(req.extras))
+        if key in seen:
+            continue
+        seen.add(key)
+        for text in dist.requires or []:
+            dep = Requirement(text)
+            if dep.marker is None or any(
+                dep.marker.evaluate({"extra": extra}) for extra in {"", *req.extras}
+            ):
+                pending.append(dep)
+        if name.startswith("ear-") or name in copied:
+            continue  # First-party source is staged explicitly from the worktree.
+        copied.add(name)
+        assert dist.files
+        for entry in dist.files:
+            rel = Path(str(entry))
+            if (
+                rel.is_absolute()
+                or ".." in rel.parts
+                or "__pycache__" in rel.parts
+                or rel.suffix in {".pth", ".pyc"}
+                or rel.name in {"direct_url.json", "RECORD"}
+            ):
+                continue
+            src = dist.locate_file(entry)
+            assert isinstance(src, Path)  # No virtual archive paths or custom import hooks.
+            assert src.is_file() and src.resolve(strict=True) == src
+            dest = target / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dest)
+
+
 @contextmanager
 def worker(arena, inner, origin, subject, lane, worker_key, permit_key, catalog):
     # Only code and this worker's socket are exposed; in particular no mount of
@@ -208,9 +256,14 @@ def worker(arena, inner, origin, subject, lane, worker_key, permit_key, catalog)
     room.mkdir(mode=0o750)
     for d in ("python", "deps", "lib"):
         (room / d).mkdir(mode=0o750)
+    stage_worker_dependencies(room / "deps")
     for pkg in (
         "ear_module_sdk",
         "ear_contracts",
+        "ear_contract_primitives",
+        "ear_recording_contracts",
+        "ear_location_contracts",
+        "ear_librechat_contracts",
         "ear_api",
         "ear_materials",
         "ear_storage_client",
@@ -218,7 +271,7 @@ def worker(arena, inner, origin, subject, lane, worker_key, permit_key, catalog)
         "ear_extraction",
         "ear_adapter",
         "ear_collect_legacy",
-        "ear_preprocessing_support",
+        "ear_recording_interface",
     ):
         spec = importlib.util.find_spec(pkg)
         assert spec and spec.origin

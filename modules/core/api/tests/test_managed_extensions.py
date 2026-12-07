@@ -293,7 +293,8 @@ def test_claim_uses_bound_ticket_and_single_parameters_snapshot(
     env.publish(C, env.descriptor(C))
     seen = []
 
-    def serve(root, subject, module, action, body):
+    def serve(root, subject, module, action, body, *, contract):
+        assert contract is None  # v1 compatibility
         assert (root, subject, module, action) == (data, C, PROC, "claim")
         assert set(body) == {"operation", "expires"}
         seen.append(body)
@@ -448,7 +449,27 @@ def test_late_ack_is_not_new_admission(env, terminals, tmp_path):
 
     from ear_api.managed_material_http import initialize_inbox
 
-    setup(env, tmp_path)
+    root = setup(env, tmp_path)
+    # Intentionally asymmetric declarations: an approved route must still
+    # reject both a target-incompatible and a source-incompatible material.
+    for module, key, versions, extra in [
+        (CHANNEL, "produces_materials", (1, 2), {"delivery": "source_material_v1"}),
+        (
+            PROC,
+            "accepts_materials",
+            (1, 3),
+            {"produces_records": [PROC + "_result"], "handler": "material_worker_v1"},
+        ),
+    ]:
+        path = root / module / "manifest.json"
+        manifest = json.loads(path.read_text())
+        manifest.update(
+            api_version=2,
+            settings={"version": 1, "fields": {}},
+            contract={key: [{"kind": "synthetic_point", "version": v} for v in versions], **extra},
+        )
+        manifest["metadata"]["version"] = "1.0"
+        path.write_text(json.dumps(manifest))
     c = env.enroll(C, ready=True)
     env.publish(C, env.descriptor(C))
     data = tmp_path / "material"
@@ -467,7 +488,7 @@ def test_late_ack_is_not_new_admission(env, terminals, tmp_path):
                         "kind": "synthetic_point",
                         "source": CHANNEL,
                         "target": PROC,
-                        "versions": [1],
+                        "versions": [1, 2, 3],
                         "max_bytes": 128,
                     }
                 ],
@@ -485,13 +506,13 @@ def test_late_ack_is_not_new_admission(env, terminals, tmp_path):
     }
     with TestClient(env.app(), base_url=ORIGIN) as web:
 
-        def claim():
+        def claim(client=web):
             op = uuid4().hex
             exp = int(time.time()) + 45
             proof = hmac.digest(
                 b"Q" * 43, f"ear-module-claim-v1\n{C}\n{PROC}\n{op}\n{exp}".encode(), "sha256"
             ).hex()
-            return web.post(
+            return client.post(
                 "/v1/module-worker/claim",
                 headers=auth("Z" * 43),
                 json={"ticket": {"operation": op, "expires": exp, "proof": proof}},
@@ -506,6 +527,16 @@ def test_late_ack_is_not_new_admission(env, terminals, tmp_path):
 
         for m in (CHANNEL, PROC):
             assert control(web, c, m, True).status_code == 200
+        for version in (2, 3):
+            rejected = web.post(
+                "/api/v1/source-materials",
+                headers=headers
+                | {"X-Ear-Material-Id": f"bad-{version}", "X-Ear-Material-Version": str(version)},
+                content=b"{}",
+            )
+            assert (
+                rejected.status_code == 409 and "module_material_contract_mismatch" in rejected.text
+            )
         for i in (1, 2):
             r = web.post(
                 "/api/v1/source-materials",
@@ -513,7 +544,22 @@ def test_late_ack_is_not_new_admission(env, terminals, tmp_path):
                 content=b"{}",
             )
             assert r.status_code == 200, r.text
+        # A replacement package no longer accepts the admitted v1 payload. A fresh
+        # worker ticket must not expose it, mark it claimed or skip the FIFO head.
+        processor_file = root / PROC / "manifest.json"
+        old = processor_file.read_text()
+        changed = json.loads(old)
+        changed["contract"]["accepts_materials"] = [{"kind": "synthetic_point", "version": 3}]
+        processor_file.write_text(json.dumps(changed))
+        with TestClient(env.app(), base_url=ORIGIN) as upgraded:
+            blocked = claim(upgraded)
+            assert (
+                blocked.status_code == 409 and "module_material_contract_mismatch" in blocked.text
+            )
+            assert "payload_base64" not in blocked.text and "claim_token" not in blocked.text
+        processor_file.write_text(old)
         first = claim().json()["job"]
+        assert first["material"]["material_id"] == "point-1"
         assert control(web, c, CHANNEL, False, 2).status_code == 200
         assert claim().status_code == 403
         assert complete(first, token="Q" * 43).status_code == 403
@@ -528,6 +574,50 @@ def test_late_ack_is_not_new_admission(env, terminals, tmp_path):
         )
         assert complete(second).status_code == 403
         assert claim().status_code == 403
+
+
+@pytest.mark.parametrize("incompatible", [APP, PROC])
+def test_v2_result_view_requires_producer_and_consumer_contracts(
+    env, terminals, tmp_path, incompatible
+):
+    root = setup(env, tmp_path)
+    data = tmp_path / "materials"
+    data.mkdir(mode=0o700)
+    env.config["managed_materials_directory"] = data
+    result_type = f"{PROC}_result"
+    f = data / "bindings.json"
+    f.write_text(
+        json.dumps(
+            {"version": 1, "routes": [], "results": {APP: {"producer": PROC, "type": result_type}}}
+        )
+    )
+    f.chmod(0o600)
+    for key in (APP, PROC):
+        path = root / key / "manifest.json"
+        m = json.loads(path.read_text())
+        records = [f"{PROC}_other" if incompatible == key else result_type]
+        m.update(
+            api_version=2,
+            settings={"version": 1, "fields": {}},
+            contract=(
+                {"reads_records": records, "entry": "web"}
+                if key == APP
+                else {
+                    "accepts_materials": [{"kind": "sample", "version": 1}],
+                    "produces_records": records,
+                    "handler": "material_worker_v1",
+                }
+            ),
+        )
+        m["metadata"]["version"] = "1"
+        path.write_text(json.dumps(m))
+    c = env.enroll(C, ready=True)
+    env.publish(C, env.descriptor(C))
+    with TestClient(env.app(), base_url=ORIGIN) as web:
+        for key in (CHANNEL, PROC, APP):
+            assert control(web, c, key, True).status_code == 200
+        res = web.get("/v1/module-results/" + APP, headers=auth(c))
+        assert res.status_code == 409 and "module_result_contract_mismatch" in res.text
 
 
 def test_reinstall_drift_is_quarantined_by_module_and_scope_and_repaired_by_cas(

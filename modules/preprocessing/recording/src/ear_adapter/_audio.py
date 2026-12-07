@@ -7,8 +7,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
-from ear_contracts.native_audio import deterministic_id
-from ear_preprocessing_support.audio_models import AudioChunk, Embedding, FileRef, SpeechSegment
+from ear_contract_primitives.ids import deterministic_id
+from ear_recording_interface.audio_models import AudioChunk, Embedding, FileRef, SpeechSegment
 
 from ear_adapter._audio_config import AdapterConfig
 from ear_adapter.recording_envelope import PreparedObservation, channel_token

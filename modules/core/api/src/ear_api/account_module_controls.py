@@ -270,6 +270,7 @@ class AccountModuleControls:
                 else {}
             ),
             "has_fields": bool(self.fields(module_id, operator=policy.account is None)),
+            "has_system_fields": installed.has_system_fields,
             **(self.details(module_id, policy) if detail else {}),
         }
 

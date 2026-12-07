@@ -1,0 +1,14 @@
+{
+  "api_version": 2,
+  "metadata": {
+    "id": "llm_gateway",
+    "category": "core",
+    "version": "0.1.0",
+    "name": "模型网关",
+    "description": "向获准调用方提供模型访问。"
+  },
+  "settings": {
+    "version": 1,
+    "fields": {}
+  }
+}

@@ -3,7 +3,7 @@ name = "ear-preprocess-location"
 version = "0.1.0"
 description = "GPS point preprocessing, matching and geocoding"
 requires-python = ">=3.12"
-dependencies = ["ear-contracts", "ear-materials", "ear-preprocessing-support", "ear-storage-client", "httpx>=0.28"]
+dependencies = ["ear-contracts", "ear-location-contracts", "ear-contract-primitives", "ear-materials", "ear-module-sdk", "ear-storage-client", "httpx>=0.28"]
 
 [project.scripts]
 geo-adapter = "geo_adapter.__main__:main"
@@ -11,7 +11,7 @@ geo-adapter = "geo_adapter.__main__:main"
 [tool.uv.sources]
 ear-contracts = { workspace = true }
 ear-materials = { workspace = true }
-ear-preprocessing-support = { workspace = true }
+ear-module-sdk = { workspace = true }
 ear-storage-client = { workspace = true }
 
 [build-system]

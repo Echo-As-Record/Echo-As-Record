@@ -49,6 +49,7 @@
       if (ids.get(id) !== 1 || keys.get(key) !== 1 || row.installed === false ||
           !validLabel(label) || !validBundle(assets)) continue;
       views.set(key, {id, key, label, assets:[...assets], home:row.frontend.home === true,
+        ...(row.system_settings === true ? {systemSettings:true} : {}),
         ...(railIcons.has(railIcon) ? {railIcon} : {}),
         path:localPath(row.frontend.path) ? row.frontend.path : null});
     }
@@ -293,10 +294,12 @@
         const receipts = query.getAll('receipt');
         const receipt = receipts.length === 1 && ui.isId(receipts[0]) ? receipts[0] : null;
         const route = {query:new URLSearchParams(query), receipt, invalidReceipt:receipts.length > 0 && receipt === null};
+        const settingsLink = moduleSettingsLink?.(view);
         await adapter.mount(Object.freeze({win, sidebar, reader, viewport, session, route, signal, el, link, button,
-          settingsLink:moduleSettingsLink?.(view.id), hrefQuery, navigateQuery, collapseSidebar:() => { if (!signal.aborted) collapseSidebar(); }, request,
+          settingsLink, hrefQuery, navigateQuery, collapseSidebar:() => { if (!signal.aborted) collapseSidebar(); }, request,
           notice, href:receipt => hrefQuery(receiptParams(receipt)),
           navigate:(receipt,msg) => navigateQuery(receiptParams(receipt),{notice:msg})}));
+        if (!signal.aborted && settingsLink && !settingsLink.isConnected) reader.append(settingsLink);
       } catch (_) {
         if (!signal.aborted) status('无法加载此内置页面。',view.label);
       }

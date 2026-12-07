@@ -33,6 +33,7 @@ import stat
 import subprocess
 import sys
 import sysconfig
+import tomllib
 from pathlib import Path
 
 MIB = 1024 * 1024
@@ -87,6 +88,68 @@ def regular(path: Path) -> None:
         raise ValueError(f"not a canonical regular file: {path}")
 
 
+def package_roots(repo: Path) -> list[Path]:
+    """Bound input to explicitly registered workspace packages, including nested interfaces."""
+    root_manifest = repo / "pyproject.toml"
+    regular(root_manifest)
+    members = tomllib.loads(root_manifest.read_text())["tool"]["uv"]["workspace"]["members"]
+    roots = []
+    for member in members:
+        # Older reviewed releases put some packages under libs/. No recursive globs,
+        # traversal, or other unlisted sources in a release rootfs.
+        if not isinstance(member, str) or not re.fullmatch(
+            r"(?:libs|modules)(?:/[a-zA-Z0-9_-]+)+", member
+        ):
+            raise ValueError("expected explicit source package under libs/ or modules/")
+        root = repo / member
+        regular(root / "pyproject.toml")
+        roots.append(root)
+    return roots
+
+
+def extension_assets(modules: Path):
+    """Stage root manifests or the explicit legacy Web layout, like the API wheel.
+
+    Do not execute Python from the source being inspected or copy arbitrary
+    module-local JSON (configs, credentials) into the public packaged catalog.
+    """
+    for category in ("collection", "preprocessing", "applications"):
+        for module in sorted((modules / category).glob("*")):
+            if not module.is_dir() or not re.fullmatch(r"[a-z][a-z0-9_]{0,54}", module.name):
+                continue
+            manifests = [
+                p
+                for p in (module / "manifest.json", module / "web/manifest.json")
+                if p.exists() or p.is_symlink()
+            ]
+            if not manifests:
+                continue
+            if len(manifests) != 1:
+                raise ValueError("duplicate module manifest layouts")
+            manifest = manifests[0]
+            regular(manifest)
+            if manifest.stat().st_size > 16 * 1024:
+                raise ValueError("oversized module manifest")
+            yield manifest
+            settings = json.loads(manifest.read_bytes()).get("settings_file")
+            if settings is not None:
+                if (
+                    not isinstance(settings, str)
+                    or settings == "manifest.json"
+                    or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}\.json", settings)
+                ):
+                    raise ValueError("unsafe module settings definition")
+                definition = manifest.with_name(settings)
+                regular(definition)
+                if definition.stat().st_size > 16 * 1024:
+                    raise ValueError("oversized module settings definition")
+                yield definition
+            for asset in sorted(manifest.parent.iterdir()):
+                if re.fullmatch(r"[a-z][a-z0-9_-]{0,54}\.(js|css)", asset.name):
+                    regular(asset)
+                    yield asset
+
+
 def source_plan(repo: Path, site: Path) -> dict[str, Path]:
     """Only runtime source subtrees/assets, never a whole checkout or test tree."""
     plan: dict[str, Path] = {}
@@ -98,7 +161,11 @@ def source_plan(repo: Path, site: Path) -> dict[str, Path]:
             raise ValueError(f"duplicate source destination: {key}")
         plan[key] = source
 
-    for src in sorted((*repo.glob("libs/*/src"), *repo.glob("modules/*/*/src"))):
+    # Include the independently packaged interfaces co-located with their owners.
+    for root in package_roots(repo):
+        src = root / "src"
+        if not src.is_dir() or src.resolve(strict=True) != src:
+            raise ValueError(f"missing canonical package source: {src}")
         for path in sorted(src.rglob("*")):
             relative = path.relative_to(src)
             if path.suffix in SOURCE_SUFFIXES and not set(relative.parts) & SKIP_DIRS:
@@ -107,13 +174,14 @@ def source_plan(repo: Path, site: Path) -> dict[str, Path]:
         add(repo / "deploy/account-runtime" / name, Path("opt/ear-c32") / name)
     add(repo / "tools/mvp_worker.py", site / "tools/mvp_worker.py")
     add(repo / "tools/ear_recording_offline.py", Path("opt/ear-c32/ear_recording_offline.py"))
-    # The API's installed catalog validates its declared JS/CSS even in a probe.
-    for web in sorted(repo.glob("modules/*/*/web")):
-        if not (web / "manifest.json").is_file():
-            continue
-        for path in sorted(web.iterdir()):
-            if path.suffix in {".json", ".js", ".css"}:
-                add(path, site / "ear_api/web_modules" / path.relative_to(repo / "modules"))
+    for asset in extension_assets(repo / "modules"):
+        add(asset, site / "ear_api/web_modules" / asset.relative_to(repo / "modules"))
+    # Match API wheel destinations without executing code from the reviewed checkout.
+    for category in ("core", "extraction"):
+        for manifest in sorted((repo / "modules" / category).glob("*/manifest.json")):
+            add(
+                manifest, site / "ear_api/internal_modules" / manifest.relative_to(repo / "modules")
+            )
     if not any(key.endswith("ear_api/account_directory.py") for key in plan):
         raise ValueError("missing API sources")
     return plan
@@ -126,9 +194,14 @@ def source_manifest(repo: Path, plan: dict[str, Path]) -> dict[str, str]:
     clean = repo / "deploy/clean-install"
     paths = {
         *plan.values(),
+        repo / "pyproject.toml",
+        repo / "uv.lock",
+        *(root / "pyproject.toml" for root in package_roots(repo)),
         *(p for p in host.glob("*.py") if not p.name.startswith("test_")),
         *(p for p in clean.glob("*.py") if not p.name.startswith("test_")),
     }
+    for path in paths:
+        regular(path)
     return {str(p.relative_to(repo)): digest(p) for p in sorted(paths)}
 
 

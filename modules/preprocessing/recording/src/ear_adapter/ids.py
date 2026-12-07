@@ -7,4 +7,4 @@
 
 from __future__ import annotations
 
-from ear_contracts.native_audio import deterministic_id as deterministic_id
+from ear_contract_primitives.ids import deterministic_id as deterministic_id

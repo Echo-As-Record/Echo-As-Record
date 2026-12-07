@@ -21,6 +21,11 @@ from ear_api.models import MAX_REVISION, PENDING_FIELDS
 from ear_api.upstream import GatewayError
 
 RESULT_TYPE = "attribution_feedback_result"
+RESULT_TYPES = {
+    "attribution": RESULT_TYPE,
+    "recording_attribution": "recording_attribution_feedback_result",
+    "location_attribution": "location_attribution_feedback_result",
+}
 INTEGRATION = "attribution_result_query"
 SUPPORTED = frozenset(
     {
@@ -89,9 +94,12 @@ def valid_id_list(value: Any) -> bool:
 
 def project_receipt(record: SystemRecord, feedback: RawRecord, kind: str) -> dict[str, Any]:
     p = record.payload
+    owner = feedback.payload.get("module")
     if (
-        record.data_type != RESULT_TYPE
-        or record.writer != "attribution"
+        not isinstance(owner, str)
+        or owner not in RESULT_TYPES
+        or record.data_type != RESULT_TYPES[owner]
+        or record.writer != owner
         or not is_id(record.id)
         or type(record.revision) is not int
         or not 1 <= record.revision <= MAX_REVISION
@@ -186,7 +194,7 @@ def project_receipt(record: SystemRecord, feedback: RawRecord, kind: str) -> dic
         metadata = {}
     return {
         "status": p["status"],
-        "completion_source": RESULT_TYPE,
+        "completion_source": record.data_type,
         "result_id": record.id,
         "result_revision": record.revision,
         "command_kind": kind,
@@ -204,18 +212,22 @@ def attribution_status(client: RemoteStorageClient, feedback: RawRecord) -> dict
     # Query FIRST: registry is ACL-filtered. An absent entry may mean revoked read
     # access, not an absent consumer. Let actual PermissionDenied propagate as 403.
     # No registry/grant mutation, unbounded scan, private helper or marker fallback.
+    owner = feedback.payload.get("module")
+    if not isinstance(owner, str) or owner not in RESULT_TYPES:
+        raise invalid_result()
+    result_type = RESULT_TYPES[owner]
     try:
-        page = client.query(Query(RESULT_TYPE, where={"feedback_id": feedback.id}, limit=2))
+        page = client.query(Query(result_type, where={"feedback_id": feedback.id}, limit=2))
     except (UnknownDataTypeError, InvalidRequest):
         raise GatewayError(503, "attribution_result_unavailable") from None
     registry = client.registry
-    spec = registry.data_types.get(RESULT_TYPE)
+    spec = registry.data_types.get(result_type)
     if spec is None:
         raise GatewayError(503, "attribution_result_unavailable")
     if (
-        spec.writer != "attribution"
+        spec.writer != owner
         or spec.kind != "system_record"
-        or RESULT_TYPE not in registry.core_types
+        or result_type not in registry.core_types
     ):
         raise invalid_result()
     if len(page.items) > 1 or page.next_cursor is not None:

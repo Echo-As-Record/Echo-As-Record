@@ -11,6 +11,7 @@ from ear_contracts.sequential import SequentialRecord
 from ear_contracts.source_evidence import SOURCE_EVIDENCE
 from ear_storage_client import Query, Reader, TimeRange, iter_query
 
+from ear_extraction.attribution_reads import relations_for
 from ear_extraction.domain import Activity, Blocked, Interval, Segmentation, Waiting
 from ear_extraction.persistence import records, semantic
 from ear_extraction.source_evidence import EvidenceRecord, model_row, read_source_evidence
@@ -100,8 +101,10 @@ def raw_inputs(
             # No capture/readiness record is consulted. Absence is not proof of silence.
             raise Blocked("transcript_evidence_unavailable")
         return sorted(transcripts, key=lambda r: (r.event_start, r.id))
-    for kind in ("voiceprint", "gps_point"):
-        if reader.count(Query(kind, time=time, unreferenced_by=("attribution", "subject_id"))):
+    for kind, relation in zip(
+        ("voiceprint", "gps_point"), relations_for(reader.registry), strict=True
+    ):
+        if reader.count(Query(kind, time=time, unreferenced_by=(relation, "subject_id"))):
             raise Waiting("attributions_pending")
     if reader.count(Query("gps_point", time=time, unreferenced_by=("gps_geocode", "gps_point_id"))):
         raise Waiting("geocode_pending")
@@ -129,11 +132,18 @@ def raw_inputs(
 
 def inputs(reader: Reader, interval: Interval, *, source_evidence: bool = False) -> Inputs:
     raw = raw_inputs(reader, interval, source_evidence=source_evidence)
-    attrs = records(reader, "attribution", interval)
+    attrs = [
+        a
+        for relation in dict.fromkeys(relations_for(reader.registry))
+        for a in records(reader, relation, interval)
+    ]
+    attrs.sort(key=lambda a: (a.event_start or interval.start, a.id))
     entities = {}
     for a in attrs:
         kind, id = a.payload.get("target_type"), a.payload.get("target_id")
-        if kind not in {"person", "place"}:
+        if kind not in {"person", "place"} or (
+            a.data_type != "attribution" and a.data_type != f"{kind}_attribution"
+        ):
             raise Waiting("attribution_target_pending")
         entity = semantic(reader, id, kind)
         entities[entity.id] = entity

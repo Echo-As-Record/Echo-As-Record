@@ -932,6 +932,7 @@ class OctopusMappedBackend(local.LocalLaneBackend):
             and config.get("event_types") == ["data_changed", "reevaluation_requested"]
         )
         self._broker(lane, check, target, consumer=(row[2], start, filters))
+        local._check_attribution_consumers(dsn, lane, entries, check)
         check()
         return entries, rule_id
 

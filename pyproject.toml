@@ -10,7 +10,7 @@ dev = [
     "ear-contracts",
     "ear-collect-legacy",
     "ear-collect-librechat",
-    "ear-preprocessing-support",
+    "ear-recording-interface",
     "ear-materials",
     "ear-storage-client",
     "ear-module-sdk",
@@ -39,13 +39,42 @@ package = false
 
 [tool.uv.workspace]
 # 新建模块包时加到这里。
-members = ["modules/collection/legacy_ear", "modules/collection/librechat", "modules/core/materials", "libs/ear_contracts", "libs/ear_storage_client", "libs/ear_module_sdk", "modules/core/storage", "modules/preprocessing/recording", "modules/preprocessing/location", "modules/preprocessing/librechat", "modules/core/ingest", "libs/ear_attribution", "libs/ear_preprocessing_support", "modules/core/dependency", "modules/extraction/activity", "modules/core/api", "modules/core/llm_gateway", "modules/applications/habit", "modules/applications/sequential_records"]
+members = [
+    "modules/preprocessing/attribution_compat",
+    "modules/applications/habit",
+    "modules/applications/sequential_records",
+    "modules/collection/legacy_ear",
+    "modules/collection/librechat",
+    "modules/core/api",
+    "modules/core/dependency",
+    "modules/core/framework/contracts",
+    "modules/core/framework/primitives",
+    "modules/core/framework/sdk",
+    "modules/core/ingest",
+    "modules/core/llm_gateway",
+    "modules/core/materials",
+    "modules/core/storage",
+    "modules/core/storage/client",
+    "modules/extraction/activity",
+    "modules/preprocessing/librechat",
+    "modules/preprocessing/librechat/contracts",
+    "modules/preprocessing/location",
+    "modules/preprocessing/location/contracts",
+    "modules/preprocessing/recording",
+    "modules/preprocessing/recording/contracts",
+    "modules/preprocessing/recording/interface",
+]
 
 [tool.uv.sources]
+ear-contract-primitives = { workspace = true }
+ear-location-contracts = { workspace = true }
+ear-recording-contracts = { workspace = true }
+ear-librechat-contracts = { workspace = true }
+
 ear-contracts = { workspace = true }
 ear-collect-legacy = { workspace = true }
 ear-collect-librechat = { workspace = true }
-ear-preprocessing-support = { workspace = true }
+ear-recording-interface = { workspace = true }
 ear-materials = { workspace = true }
 ear-storage-client = { workspace = true }
 ear-module-sdk = { workspace = true }
@@ -78,11 +107,11 @@ venv = ".venv"
 extraPaths = ["tools", "deploy/account-runtime"]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
-include = ["modules/collection/legacy_ear", "modules/collection/librechat", "modules/core/materials", "tools", "tests", "libs", "modules/core/storage", "modules/preprocessing/recording", "modules/preprocessing/location", "modules/preprocessing/librechat", "modules/core/ingest", "modules/extraction/activity", "modules/core/api", "modules/core/llm_gateway", "modules/core/dependency", "modules/applications/habit", "modules/applications/sequential_records"]
+include = ["modules", "tools", "tests"]
 
 [tool.pytest.ini_options]
 # Test helpers import the repo-local tools namespace, not an installed package.
 pythonpath = ["."]
-testpaths = ["modules/collection/legacy_ear/tests", "modules/collection/librechat/tests", "modules/core/materials/tests", "tests", "libs", "modules/core/storage/tests", "modules/preprocessing/recording/tests", "modules/preprocessing/location/tests", "modules/preprocessing/librechat/tests", "modules/core/ingest/tests", "modules/core/dependency/tests", "modules/extraction/activity/tests", "modules/core/api/tests", "modules/core/llm_gateway/tests", "modules/applications/habit/tests", "deploy/account-runtime"]
+testpaths = ["modules", "tests", "deploy/account-runtime"]
 markers = ["nats: isolated real JetStream (EAR_RUN_NATS_TESTS=1)", "postgres: real PostgreSQL integration (EAR_RUN_POSTGRES_TESTS=1)"]
 addopts = ["--import-mode=importlib"]

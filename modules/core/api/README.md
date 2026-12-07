@@ -386,9 +386,11 @@ JSON 配置必须是当前用户拥有的单链接普通文件，路径指向实
 
 - `module` 为 `extraction` 时，`command` 沿用 活动提取 既有的 `Command`，返回 `integration: "existing_command"`，状态来自对应的 `extraction_run`。
 - `module` 为 `attribution` 或 `dependency` 时，只接受 `correct_attribution`、`confirm_attribution`、`add_reference`、`remove_reference`、`rename`、`create_place`、`reattribute_range`（属 attribution）和 `reevaluate_related`（属 dependency）。
-  - **`attribution` 命令**：受理时返回 `integration: "attribution_result_query"` 和业务状态 `pending`。状态查询读归属写的 `attribution_feedback_result`（可信 core 单写类型）；在归属写出该回执前保持 `pending`，即使反馈已被领取或标为 `MarkProcessed`。成功或拒绝由回执给出，拒绝只回显白名单内的错误码，其余统一为 `attribution_rejected`；畸形或有歧义的回执、类型未登记时返回 503，缺该类型的读授权返回 403（旧登记表上的受理与重放仍可用）。
+  - **`attribution` 命令**：客户端仍只传业务名 `attribution`，不能指定写者。受信存储的 `/v1/registry` 返回所有权模式，不扩大该凭据的登记表或数据可见性。旧模式保持原反馈信封，由唯一旧写者处理；旧服务未提供模式时，只有本凭据能正向验证两个实体和旧关系的 core 单写者才受理，不凭字段缺失猜测。拆分模式下，API 用当前账号的存储凭据在一次一致批读中核对所有声纹/GPS 和目标实体 ID；跨域、无权、未知或不完整的输入不会转发给任一写者。
+  - 受理返回 `integration: "attribution_result_query"` 和 `pending`。状态只取已保存反馈指定的可信 core 单写者回执：旧 `attribution_feedback_result` 或对应的 `recording_attribution_feedback_result`、`location_attribution_feedback_result`。未有回执不宣称完成；拒绝只回显白名单错误码。无授权返回 403，缺失或畸形的回执登记返回 503。若在隔离导入中保留了旧反馈，以原 `request_id` 重放完全相同的旧信封仅返回其受理结果，不重新发送；不同正文冲突。
+  - 旧 `/v1/records/attribution/{id}`（含 `version` 和 `/history`）保留；在拆分库中仅按本账号有权读取的该 ID 接受两个新关系类型，响应返回实际类型。旧列表在拆分库中按原 `event_start`（无时间排最后）、再按 ID 合并两类关系，不按类型分组、不补查另一账号。每页同一快照，跨页仍是 live 语义；游标绑定账号、授权凭据、筛选条件与页长，切换轮廓或更换凭据后须重新从第一页开始。
   - **`create_place`**：请求体为 `name`（1–256 字符）与 `gps_ids`（非空、至多 100 个、无重复、UUIDv7）；归属 在一个受围栏的批次里新建地点，并把这些 GPS 点归属到它（沿用已有归属对象的 ID，移除旧参考，新版本带完整依赖字段），`expected_version` 须为空，受保护的归属拒绝。成功回执的元数据只含 `new_target_id`、`subject_ids`、`attribution_ids`；`new_target_id` 是单个 UUIDv7，两个数组各有 1–100 个唯一 UUIDv7、等长，且 `subject_ids` 与存储的 `gps_ids` 顺序一致；不透传名字、提示词或令牌。
-  - **`reattribute_range`**：API 按请求模型受理，归属写 `unsupported_command` 拒绝回执；此命令在 API 的结果投影支持集之外。
+  - **`reattribute_range`**：旧模式受理并写 `unsupported_command` 拒绝回执；拆分模式因无法唯一选择所属域，返回 422，不广播、不排队。
   - 为保留原请求指纹与重放，原始反馈信封中的 `integration` 保持 `pending_contract`；响应与状态投影使用 `attribution_result_query`。
   - **`dependency` 命令**：写入后返回 `integration: "pending_contract"`，状态保持 `pending`，消费处理待接入。
 - `status_scope` 固定为 `feedback_processing_not_external_execution`；外部执行状态走动作建议端点。
@@ -434,7 +436,7 @@ env_vars = ["EAR_API_URL", "EAR_API_TOKEN"]
 | `find_person` | 按完整姓名查当前人物，返回 ID，支持游标。同名时让用户明确目标。 |
 | `new_request_id` | 为一次新纠正分配 UUIDv7，调用方保存供重试。 |
 | `correct_attribution` | 用户确认后，传声纹 ID、原人物 ID、新人物 ID 和请求 ID；同一操作重试复用全部参数。纠正对象是声纹，同一声纹可能对应多条转写。 |
-| `feedback_status` | 用受理回执中的反馈 ID 查处理状态。归属的纠正显示 `attribution_result_query`；归属尚未写入结果时为 `pending`，存储的登记表没有 `attribution_feedback_result` 时返回 503。 |
+| `feedback_status` | 用受理回执中的反馈 ID 查处理状态。归属的纠正显示 `attribution_result_query`；归属尚未写入结果时为 `pending`，存储未登记对应的可信回执类型时返回 503。 |
 
 查询对应 API 的 `GET /v1/evidence` 和 `GET /v1/persons`，沿用调用方对存储的权限。录音位置依据预处理的 `audio_ref.file_ref`（相对 Octopus 数据根目录）；实际回听需要客户端能访问对应文件。读取工具查询已入库的数据；纠正由独立的反馈写工具受理。[只读优先 MCP 提案](../../../docs/proposals/mcp-interface.md)仍待采纳。
 

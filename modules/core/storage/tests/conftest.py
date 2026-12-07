@@ -105,6 +105,10 @@ def postgres_server() -> Iterator[TestDsn]:
 
 @pytest.fixture
 def pg_dsn(postgres_server: TestDsn) -> Iterator[TestDsn]:
+    yield from isolated_database(postgres_server)
+
+
+def isolated_database(postgres_server: TestDsn) -> Iterator[TestDsn]:
     name = "ear_storage_it_" + uuid.uuid4().hex
     with psycopg.connect(postgres_server, autocommit=True) as conn:
         conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))

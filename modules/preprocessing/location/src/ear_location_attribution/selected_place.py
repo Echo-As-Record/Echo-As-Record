@@ -61,6 +61,7 @@ def plan_selected_place(
     *,
     unknown_id: str,
     payloads: AttributionPayloads,
+    relation_type: str = "attribution",
 ) -> tuple[list[WriteOp], dict[str, Any]]:
     name, ids = command.get("name"), command.get("gps_ids")
     if not isinstance(name, str) or not name.strip() or len(name) > 256:
@@ -148,12 +149,12 @@ def plan_selected_place(
         id = current.id if current is not None else new_id()
         attribution_ids.append(id)
         if current is None:
-            ops.append(Create("attribution", id, payload))
+            ops.append(Create(relation_type, id, payload))
         else:
-            ops.append(Update("attribution", id, current.version, payload))
+            ops.append(Update(relation_type, id, current.version, payload))
         # Explicit selection, not automatic matching: the new target is the complete
         # mutable computation input. Do not inherit old candidate/name dependencies.
-        ops.append(RegisterDependencies("attribution", id, [dependency]))
+        ops.append(RegisterDependencies(relation_type, id, [dependency]))
 
     return ops, {
         "new_target_id": target_id,

@@ -9,9 +9,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from ear_preprocessing_support.audio_models import AudioChunk as AudioChunk
-from ear_preprocessing_support.audio_models import Embedding as Embedding
-from ear_preprocessing_support.audio_models import SpeechSegment as SpeechSegment
+from ear_recording_interface.audio_models import AudioChunk as AudioChunk
+from ear_recording_interface.audio_models import Embedding as Embedding
+from ear_recording_interface.audio_models import SpeechSegment as SpeechSegment
 from pydantic import AwareDatetime, BaseModel, ConfigDict
 
 _READ = ConfigDict(extra="ignore", frozen=True)

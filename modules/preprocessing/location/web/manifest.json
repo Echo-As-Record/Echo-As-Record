@@ -1,9 +1,11 @@
 {
+  "api_version": 2,
   "metadata": {
     "id": "location_upload",
     "name": "位置信息预处理",
     "category": "preprocessing",
-    "description": "接收确认上传的 GPS 点；不会启动录音处理或补处理历史。"
+    "description": "接收确认上传的 GPS 点；不会启动录音处理或补处理历史。",
+    "version": "0.1.0"
   },
   "config": {},
   "frontend": {
@@ -14,5 +16,26 @@
       "location-view.css"
     ],
     "rail_icon": "pin"
+  },
+  "contract": {
+    "accepts_materials": [
+      {
+        "kind": "gps_points",
+        "version": 1
+      }
+    ],
+    "produces_records": [
+      "gps_point"
+    ],
+    "handler": "material_worker_v1",
+    "domain_records": [
+      "gps_geocode",
+      "place",
+      "place_attribution"
+    ]
+  },
+  "settings": {
+    "version": 1,
+    "fields": {}
   }
 }

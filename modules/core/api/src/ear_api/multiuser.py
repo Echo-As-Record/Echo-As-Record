@@ -877,14 +877,8 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
             digest = hashlib.sha256(worker.token.get_secret_value().encode("ascii")).digest()
             workers.append((digest, worker_endpoint(by_subject[worker.subject], paths, worker)))
     if production:
-        packaged = (
-            load_managed_catalog(settings.managed_modules_directory, settings.managed_module_grants)
-            if settings.managed_modules_directory is not None
-            else {
-                key: item
-                for key, item in discover_installed_modules().items()
-                if key in STOCK_MODULES and not item.external
-            }
+        packaged = load_managed_catalog(
+            settings.managed_modules_directory, settings.managed_module_grants
         )
     directory_file = settings.account_directory_file
     runtime_root = settings.managed_runtime_directory
@@ -1196,6 +1190,8 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
                 root = settings.managed_materials_directory
                 if root is None:
                     raise GatewayError(404, "not_found")
+                from ear_module_sdk.module_contract import Preprocessing
+
                 from ear_api.managed_material_http import worker_operation
 
                 body = load_json_object(raw, max_bytes=neutral.max_body_bytes, authority=False)
@@ -1208,8 +1204,14 @@ def create_multiuser_app(settings: MultiuserSettings) -> ASGIApp:
                         raise GatewayError(403, "module_worker_not_permitted")
                     claim = _claim_ticket(worker, signer, body)
                     parameters = controls.task_parameters(worker.module_id, policy)
+                    contract = installed[worker.module_id].manifest.contract
                     status, data = worker_operation(
-                        root, worker.subject, worker.module_id, "claim", claim
+                        root,
+                        worker.subject,
+                        worker.module_id,
+                        "claim",
+                        claim,
+                        contract=contract if isinstance(contract, Preprocessing) else None,
                     )
                     if status == 200 and isinstance(data.get("job"), dict):
                         data["job"]["settings"] = parameters

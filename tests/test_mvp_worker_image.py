@@ -638,13 +638,19 @@ def test_valid_configs_with_temporary_real_storage_and_one_delivery(task, tmp_pa
     ]
     # The optional dependency image supplies installed third-party dependencies.
     # Overlay ONLY current read-only source, explicitly not a rebuilt storage image.
-    for source, target in (
-        ("modules/core/storage/src", "storage"),
-        ("libs/ear_storage_client/src", "sdk"),
-        ("libs/ear_contracts/src", "contracts"),
-    ):
+    overlays = {
+        "storage": "modules/core/storage/src",
+        "sdk": "modules/core/storage/client/src",
+        "contracts": "modules/core/framework/contracts/src",
+        "primitives": "modules/core/framework/primitives/src",
+        **{
+            name: f"modules/preprocessing/{name}/contracts/src"
+            for name in ("recording", "location", "librechat")
+        },
+    }
+    for target, source in overlays.items():
         options += ["-v", str(ROOT / source) + ":/opt/current/" + target + ":ro"]
-    options += ["-e", "PYTHONPATH=/opt/current/storage:/opt/current/sdk:/opt/current/contracts"]
+    options += ["-e", "PYTHONPATH=" + ":".join(f"/opt/current/{name}" for name in overlays)]
     storage, _ = task.run(
         "/boot.py",
         image=storage_image,

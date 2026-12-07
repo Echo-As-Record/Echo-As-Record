@@ -1,0 +1,14 @@
+{
+  "api_version": 2,
+  "metadata": {
+    "id": "api",
+    "category": "core",
+    "version": "0.1.0",
+    "name": "Web 与 API 宿主",
+    "description": "按身份向客户端提供界面与 API。"
+  },
+  "settings": {
+    "version": 1,
+    "fields": {}
+  }
+}

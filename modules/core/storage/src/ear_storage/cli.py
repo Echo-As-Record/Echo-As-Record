@@ -66,7 +66,14 @@ def main() -> None:
     parser.add_argument("--output", type=str)
     parser.add_argument("--batch-size", type=int, default=100)
     parser.add_argument("--source-module", action="append", default=[])
+    parser.add_argument(
+        "--split-attribution",
+        action="store_true",
+        help="explicit fresh split profile; incompatible existing registries are refused",
+    )
     args = parser.parse_args()
+    if args.split_attribution and args.command not in {"bootstrap-core", "init-core-identities"}:
+        parser.error("--split-attribution requires core bootstrap or issuance")
     if args.source_module and args.command != "bootstrap-source-evidence":
         parser.error("--source-module requires bootstrap-source-evidence")
     dsn = os.environ.get("EAR_STORAGE_DSN")
@@ -76,7 +83,9 @@ def main() -> None:
         if args.command == "bootstrap-core":
             from ear_storage.core_deployment import bootstrap_core
 
-            created = bootstrap_core(dsn)
+            created = (
+                bootstrap_core(dsn, split=True) if args.split_attribution else bootstrap_core(dsn)
+            )
             print(json.dumps({"status": "created" if created else "unchanged"}))
         elif args.command == "bootstrap-chat-source":
             from ear_contracts.optional_sources import chat_source_registry
@@ -97,7 +106,11 @@ def main() -> None:
 
             if not args.output:
                 parser.error("init-core-identities requires --output in a new private directory")
-            created = init_core_identities(dsn, Path(args.output))
+            created = (
+                init_core_identities(dsn, Path(args.output), split=True)
+                if args.split_attribution
+                else init_core_identities(dsn, Path(args.output))
+            )
             print(json.dumps({"status": "created" if created else "unchanged"}))
         elif args.command == "init-identities":
             from pathlib import Path

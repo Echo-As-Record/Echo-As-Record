@@ -38,7 +38,7 @@ from datetime import datetime, timedelta
 from typing import Any, BinaryIO, Literal, NoReturn
 
 from ear_contracts import format_utc
-from ear_preprocessing_support.audio_models import AudioChunk, Embedding, SpeechSegment
+from ear_recording_interface.audio_models import AudioChunk, Embedding, SpeechSegment
 
 from ear_adapter.native_channels import CaptureInput
 from ear_adapter.native_pipeline import (

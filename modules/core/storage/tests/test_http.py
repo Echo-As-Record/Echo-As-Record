@@ -38,12 +38,19 @@ class Dummy:
         self.error = None
         self.memory = MemoryStorage().client("extraction")
 
+    def __getattr__(self, name):
+        return getattr(self.memory, name)
+
+    def registry_metadata(self):
+        # Full server-side profile attestation; not inferred from caller data.
+        return self.memory.registry, "legacy"
+
     def client(self, token):
         if self.error:
             raise self.error
         if token != TOKEN:
             raise ServerAuthError("secret diagnostic " + token)
-        return self.memory
+        return self
 
 
 class TestTransport(httpx.BaseTransport):

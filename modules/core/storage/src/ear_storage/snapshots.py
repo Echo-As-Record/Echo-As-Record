@@ -117,8 +117,8 @@ def validate_lease(conn: psycopg.Connection, principal: Principal, snapshot_id: 
 
 
 def _profile_module(profile: object) -> str | None:
-    if profile == "attribution":
-        return "attribution"
+    if profile in ("attribution", "recording_attribution", "location_attribution"):
+        return str(profile)
     if profile == "transcript_extraction":
         return "extraction"
     return None

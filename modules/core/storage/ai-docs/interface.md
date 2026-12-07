@@ -14,7 +14,7 @@ based-on: docs/modules/storage.md、ADR-0001、contracts/；当前 ear_storage_c
 
 本页说明当前可调用的 SDK 和服务接口。单进程 `MemoryStorage` 用自报模块名，仅供开发与测试；真实认证、跨进程并发和持久化使用独立服务验证。默认 PostgreSQL 登记与显式启用的核心轮廓不同；初始化与兼容见[部署指南](deployment.md)。
 
-远程客户端调用规则（以 `libs/ear_storage_client/src/ear_storage_client/remote.py`、`remote_errors.py` 为准）：
+远程客户端调用规则（以 `modules/core/storage/client/src/ear_storage_client/remote.py`、`remote_errors.py` 为准）：
 
 - 模块身份只来自部署签发的 token。部署内 `AuthOperator` 负责签发，业务代码只使用部署显式注入的凭据。SDK 使用显式配置，由调用方控制重试。
 - `write(ops, context, request_id=None)` 默认生成 UUIDv7。遇到 `CommitUnknown` 时，显式用 `e.request_id` 与原 ops、context 重放，即使使用的是 `write_with_retry`。冲突按第 3 节处理。
@@ -28,8 +28,8 @@ based-on: docs/modules/storage.md、ADR-0001、contracts/；当前 ear_storage_c
 
 | 内容 | 路径（仓库根相对） |
 |---|---|
-| 公共读取/写入/订阅接口 | `libs/ear_storage_client/src/ear_storage_client/protocol.py` |
-| 写操作与参数 | `libs/ear_storage_client/src/ear_storage_client/ops.py` |
+| 公共读取/写入/订阅接口 | `modules/core/storage/client/src/ear_storage_client/protocol.py` |
+| 写操作与参数 | `modules/core/storage/client/src/ear_storage_client/ops.py` |
 | 结果、冲突、异常 | `results.py`、`errors.py`（同包） |
 | 查询与分页 | `queries.py`（同包） |
 | Context 与反馈传播 | `context.py`（同包） |
@@ -37,11 +37,11 @@ based-on: docs/modules/storage.md、ADR-0001、contracts/；当前 ear_storage_c
 | 合成数据工具 | `testing.py`（同包，仅开发/测试） |
 | 远程 SDK | `remote.py`、`remote_errors.py`、`wire.py`、`consumer_wire.py`；共享校验逻辑 `engine.py`（同包） |
 | 服务实现 | `modules/core/storage/src/ear_storage/`（`schema`、`repository`、`backend`、`auth`、`service`、`snapshots`、`reader`、`http`、`cli`、`relay`、`consumers`、`consumer_broker`、`management`、`management_input`、`credentials`、`reconfiguration`）；测试 `modules/core/storage/tests/`（Relay：`test_relay*.py`；消费者：`test_consumer*.py`、`test_marker_identity.py`、`test_p2b_mustfix.py`；管理：`test_management*.py`；凭据：`test_credentials*.py`；重配置：`test_reconfiguration.py`） |
-| 公共模型与注册表 | `libs/ear_contracts/src/ear_contracts/` |
-| 调用记录 | 模型 `libs/ear_contracts/src/ear_contracts/calls.py`；正文策略 `libs/ear_storage_client/src/ear_storage_client/model_body.py`；契约 `contracts/records/llm-call-record.schema.json`；测试 `modules/core/storage/tests/test_llm_calls.py`、`test_model_bodies.py` |
-| 历史恢复 | `modules/core/storage/src/ear_storage/history.py`（授权、范围、切换、`job_status`）、`history_execution.py`（所属方 `claim` / `commit`）、`history_scheduler.py`（供依赖分析的 `list_reevaluations` / `attach` / `claim_assignment`）；管理输入 `management_input.py`；迁移 `schema.py` `DDL_V11`–`DDL_V14`；SDK `libs/ear_storage_client/src/ear_storage_client/remote.py`；测试 `modules/core/storage/tests/test_history*.py`、`test_recovery_fixes.py` |
-| 插件目录与调用预检 | SDK `libs/ear_storage_client/src/ear_storage_client/preflight.py`（`LLMCallPreflight`、`LLMPreflightClient`、`validate_preflight`）、`remote.py`（`list_plugin_directory`、`call_id_occupied`、`preflight_llm_call`）、`engine.py` / `memory.py`（内存版 `call_id_occupied`、`preflight_llm_call`，仅测试用）；服务 `modules/core/storage/src/ear_storage/service.py`、`http.py`；测试 `libs/ear_storage_client/tests/test_plugin_directory.py`、`modules/core/storage/tests/test_llm_preflight.py`、`modules/core/storage/tests/test_api_gateway_integration.py` |
-| 行为测试 | `libs/ear_storage_client/tests/test_memory.py`；P0a 回归 `test_memory_regressions.py`；P0b `test_p0_sdk_models.py`、`test_p0_memory_dependencies.py`（同目录）；契约模型 `libs/ear_contracts/tests/test_p0_contract_models.py` |
+| 公共模型与注册表 | `modules/core/framework/contracts/src/ear_contracts/` |
+| 调用记录 | 模型 `modules/core/framework/contracts/src/ear_contracts/calls.py`；正文策略 `modules/core/storage/client/src/ear_storage_client/model_body.py`；契约 `contracts/records/llm-call-record.schema.json`；测试 `modules/core/storage/tests/test_llm_calls.py`、`test_model_bodies.py` |
+| 历史恢复 | `modules/core/storage/src/ear_storage/history.py`（授权、范围、切换、`job_status`）、`history_execution.py`（所属方 `claim` / `commit`）、`history_scheduler.py`（供依赖分析的 `list_reevaluations` / `attach` / `claim_assignment`）；管理输入 `management_input.py`；迁移 `schema.py` `DDL_V11`–`DDL_V14`；SDK `modules/core/storage/client/src/ear_storage_client/remote.py`；测试 `modules/core/storage/tests/test_history*.py`、`test_recovery_fixes.py` |
+| 插件目录与调用预检 | SDK `modules/core/storage/client/src/ear_storage_client/preflight.py`（`LLMCallPreflight`、`LLMPreflightClient`、`validate_preflight`）、`remote.py`（`list_plugin_directory`、`call_id_occupied`、`preflight_llm_call`）、`engine.py` / `memory.py`（内存版 `call_id_occupied`、`preflight_llm_call`，仅测试用）；服务 `modules/core/storage/src/ear_storage/service.py`、`http.py`；测试 `modules/core/storage/client/tests/test_plugin_directory.py`、`modules/core/storage/tests/test_llm_preflight.py`、`modules/core/storage/tests/test_api_gateway_integration.py` |
+| 行为测试 | `modules/core/storage/client/tests/test_memory.py`；P0a 回归 `test_memory_regressions.py`；P0b `test_p0_sdk_models.py`、`test_p0_memory_dependencies.py`（同目录）；契约模型 `modules/core/framework/contracts/tests/test_p0_contract_models.py` |
 
 业务模块使用 `StorageClient` 公开接口。PostgreSQL 服务的基础路由、表、Relay 与限制见[工程指南](persistent-service-plan.md)；业务模块通过存储 HTTP 代理使用远程持久消费者。数据库表和 NATS 连接由服务管理。
 
@@ -81,7 +81,7 @@ assert seen == [record.id]
 
 ## 3. 写入调用
 
-入口为 `client.write(ops, context)`。常用操作包括 `AppendRaw`、`Create`、`Update`、`Supersede`、`RegisterDependencies`、`PutSystemRecord`、`PublishReevaluation`、`MarkProcessed`；完整操作集与签名见[操作定义](../../../../libs/ear_storage_client/src/ear_storage_client/ops.py)。
+入口为 `client.write(ops, context)`。常用操作包括 `AppendRaw`、`Create`、`Update`、`Supersede`、`RegisterDependencies`、`PutSystemRecord`、`PublishReevaluation`、`MarkProcessed`；完整操作集与签名见[操作定义](../../../../modules/core/storage/client/src/ear_storage_client/ops.py)。
 
 - `AppendRaw` 写入前按登记项 `is_sequential_record` 检查封装。预处理器提交 `NewSequentialRecord`；直接反馈等仍提交 `NewRawRecord`。时序记录的渠道、处理版本、显示文本及去重范围见[时序记录契约](../../../../docs/modules/sequential-records.md)。
 - `Context.system()`：系统行为；`Context.feedback(id)`：反馈执行；`Context.of(event)`：沿用触发上下文；仅依赖分析构造请求时用 `.deeper()`。
@@ -132,7 +132,7 @@ assert seen == [record.id]
 
 ## 6. 事件与测试工具
 
-两种事件的模型位于 [ear_contracts/events.py](../../../../libs/ear_contracts/src/ear_contracts/events.py)；未知事件由 parse_event 返回 None，调用方忽略。不要新增未经决策的第三种事件。
+两种事件的模型位于 [ear_contracts/events.py](../../../../modules/core/framework/contracts/src/ear_contracts/events.py)；未知事件由 parse_event 返回 None，调用方忽略。不要新增未经决策的第三种事件。
 
 `subscribe(consumer, handler, event_types=None, from_beginning=False)` 的 consumer 必须为本模块名或以“模块名.”开头。handler 抛异常触发重投，超过次数进入 dead_letters。以上是内存实现；远程订阅的规则见第 0 节。
 
@@ -191,7 +191,7 @@ handler 内写入的固定处理方式（见第 2 节示例）：`already_proces
 ## 7. 验证与已知边界
 
 ```bash
-uv run pytest libs/ear_storage_client/tests/test_memory.py libs/ear_storage_client/tests/test_memory_regressions.py
+uv run pytest modules/core/storage/client/tests/test_memory.py modules/core/storage/client/tests/test_memory_regressions.py
 uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run pytest && uv run python tools/check_docs.py
 ```
 

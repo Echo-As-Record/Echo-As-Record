@@ -8,6 +8,7 @@ import os
 import signal
 import sys
 import urllib.error
+from functools import partial
 from pathlib import Path
 from threading import Event
 
@@ -20,13 +21,15 @@ from ear_collect_legacy.source import (
     SourceUnavailable,
 )
 from ear_contracts.module_policy import policy_enabled
-from ear_preprocessing_support.cli import _emit, _interval
+from ear_module_sdk.cli import emit_event, polling_interval
 from ear_storage_client import InvalidRequest, MemoryStorage, PermissionDenied, StorageError
 from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.remote_errors import AuthenticationError, ProtocolError, ServiceUnavailable
 
 from ear_adapter._audio_config import AdapterConfig
 from ear_adapter.runtime import Failed, Runner, configure_logging
+
+_emit = partial(emit_event, "adapter")
 
 
 def _legacy_material_command(args: argparse.Namespace, selected: tuple[str, ...]) -> int:
@@ -115,7 +118,7 @@ def main(argv: list[str] | None = None) -> int:
         subparser = commands.add_parser(command)
         subparser.add_argument("--capture-id", action="append", default=None)
         if command == "run":
-            subparser.add_argument("--interval", type=_interval, default=60.0)
+            subparser.add_argument("--interval", type=polling_interval, default=60.0)
     managed = commands.add_parser(
         "module-once", help="run selected legacy captures via the Ear module policy"
     )

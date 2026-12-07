@@ -196,7 +196,7 @@ def test_missing_audio_and_unknown_commit_do_not_ack(
 
     with monkeypatch.context() as patch:
         patch.setattr(storage, "write", lost_response)
-        patch.setattr("ear_preprocessing_support.publish.time.sleep", lambda _: None)
+        patch.setattr("ear_storage_client.batch.time.sleep", lambda _: None)
         with pytest.raises(MaterialUnavailable):
             handoff.deliver_once(CAPTURE, FakeLocator())
     assert storage.count(Query("audio_ref")) == 1

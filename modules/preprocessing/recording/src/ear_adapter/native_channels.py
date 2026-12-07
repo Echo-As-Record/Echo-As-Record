@@ -14,13 +14,23 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, BinaryIO, Literal, NoReturn, Protocol, TypeGuard, get_args
 
-from ear_preprocessing_support.fs import (
-    _AUDIO_SUFFIXES,
+from ear_recording_interface.files import (
+    AUDIO_SUFFIXES as _AUDIO_SUFFIXES,
+)
+from ear_recording_interface.files import (
     AudioAccessError,
-    _check_chain,
-    _directory,
-    _sha256_fd,
-    _signature,
+)
+from ear_recording_interface.files import (
+    check_chain as _check_chain,
+)
+from ear_recording_interface.files import (
+    file_signature as _signature,
+)
+from ear_recording_interface.files import (
+    open_directory as _directory,
+)
+from ear_recording_interface.files import (
+    sha256_fd as _sha256_fd,
 )
 
 from ear_adapter._audio import FileRef

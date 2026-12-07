@@ -4,7 +4,7 @@ from ear_adapter.ear_api import AudioChunk
 from ear_adapter.source import HttpEarSource
 from ear_collect_legacy.source import HttpEarSource as MovedHttpEarSource
 from ear_collect_librechat.config import LibreChatConfig as MovedLibreChatConfig
-from ear_preprocessing_support.audio_models import AudioChunk as MovedAudioChunk
+from ear_recording_interface.audio_models import AudioChunk as MovedAudioChunk
 from librechat_adapter import LibreChatConfig
 
 

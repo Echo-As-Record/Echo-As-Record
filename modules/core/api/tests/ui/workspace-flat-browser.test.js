@@ -2147,6 +2147,18 @@ test('managed results browser: identity without a lane, account lifecycle, and s
   const rows = new Map(Object.keys(tokens).map(subject => [subject, {subject,role:subject === 'owner' ? 'admin' : 'user',state:'active',revision:1}]));
   const policy = {id:'recording_upload',name:'Fixture recording',description:'Fixture',category:'preprocessing',
     enabled:true,effective_enabled:null,ready:null,readiness:null,revision:2,has_fields:true};
+  // Use actual module identities/categories; the HTTP responses remain synthetic.
+  const moduleRoot = path.dirname(preprocessing);
+  const installed = ['collection/legacy_ear','collection/librechat','preprocessing/librechat',
+    'preprocessing/location','preprocessing/recording','applications/activity_notes','applications/sequential_records']
+    .map(dir => require(path.join(moduleRoot,dir,'web/manifest.json')).metadata);
+  const extensions = ['survey_capture','survey_decoder','survey_view'].map(id =>
+    require(path.join(moduleRoot,'../tests/managed_extension_fixtures',id,'manifest.json')).metadata);
+  const headless = {...policy,id:'fixture_headless',name:'无界面参数示例',category:'application'};
+  const others = [...installed,...extensions].filter(row => row.id !== policy.id)
+    .map(metadata => ({...policy,...metadata,has_fields:false}));
+  const threshold = {type:'integer',label:'计数上限',description:'合成限定值',default:2,min:1,max:10,apply:'live'};
+  let count = 2;
   const fields = Object.fromEntries(Object.entries(require(path.join(recordingWeb,'manifest.json')).settings.fields)
     .map(([key,{scope,...spec}]) => [key,spec]));
   let values = Object.fromEntries(Object.entries(fields).map(([key,spec]) => [key,spec.default]));
@@ -2196,7 +2208,7 @@ test('managed results browser: identity without a lane, account lifecycle, and s
       return reply(res,202,{state:runtimeState});
     }
     if (actor === 'owner' && ownerLane && method === 'GET') {
-      if (p === '/v1/web-views') return reply(res,200,{modules:[{id:policy.id,frontend:require(path.join(recordingWeb,'manifest.json')).frontend}]});
+      if (p === '/v1/web-views') return reply(res,200,{modules:[{id:policy.id,system_settings:true,frontend:require(path.join(recordingWeb,'manifest.json')).frontend}]});
       if (p === '/v1/recording-uploads') return reply(res,200,{enabled:true,processing:false,items:[]});
       if (p === '/v1/settings/navigation') return reply(res,200,{groups:[{id:'core',label:'核心',items:[{id:'model-gateway',label:'模型网关'}]}]});
       if (p === '/v1/settings/account-model') return reply(res,200,{revision:1,configured:false,has_api_key:false,model:null,base_url:null,approved_base_urls:['https://provider.example.test/v1']});
@@ -2234,7 +2246,14 @@ test('managed results browser: identity without a lane, account lifecycle, and s
       return reply(res,200,action === 'reenable' ? {account:row,credential:renewed} : row);
     }
     if (!aliases && p.startsWith(system + '/')) return fail(404,'not_found');
-    if (p === modulePath && method === 'GET') return reply(res,200,{scope:'global',modules:[policy]});
+    if (p === modulePath && method === 'GET') return reply(res,200,{scope:'global',modules:[policy,...others,headless]});
+    if (p === modulePath + '/' + headless.id) {
+      if (method === 'PUT') {
+        if (body.expected_revision !== headless.revision || body.enabled !== headless.enabled || body.values?.max !== 4) return reject();
+        count = body.values.max; headless.revision++;
+      } else if (method !== 'GET') return reject();
+      return reply(res,200,{scope:'global',...headless,fields:{max:threshold},values:{max:count},effective_revision:null,restart_required:false,apply_status:'host_not_wired'});
+    }
     if (p === modulePath + '/' + policy.id) {
       if (settingFailure) return fail(settingFailure,'fixture_error');
       if (method === 'PUT') {
@@ -2303,7 +2322,7 @@ test('managed results browser: identity without a lane, account lifecycle, and s
     window.confirmations = []; window.confirm = message => { confirmations.push(message); return window.allowRemove === true; };`);
   await installHelpers();
   const login = who => run(`enter(${JSON.stringify(tokens[who])})`);
-  const noManagement = `!link('managed-accounts') && !link('system-model') && !link('global-module-controls') && !link('recording-system-settings')`;
+  const noManagement = `!link('managed-accounts') && !link('system-model') && !link('global-module-controls') && !link('system-parameters-recording_upload') && !link('system-parameters-fixture_headless')`;
   unavailable = true; await login('pending');
   await until(`id('connection-status').textContent.includes('暂时无法连接账号')`, 'other 503 is not a valid lane-less login');
   unavailable = false; await login('pending');
@@ -2346,6 +2365,8 @@ test('managed results browser: identity without a lane, account lifecycle, and s
   await run(`link('global-module-controls').click()`);
   const policyRow = `document.querySelector('[data-policy-module="recording_upload"]')`;
   await until(`${policyRow}`, 'system module list + detail');
+  assert.deepEqual(await run(`Array.from(id('global-module-content').querySelectorAll('[data-policy-module]'),node=>node.dataset.policyModule).sort()`),
+    [policy.id,...others.map(row=>row.id),headless.id].sort());
   assert.ok(await run(`id('global-module-connect').hidden && id('global-module-disconnect').hidden && !${policyRow}.textContent.includes('运行状态')`));
   await run(`${policyRow}.querySelector('button').click()`);
   await until(`${policyRow}.textContent.includes('全局允许')`, 'global policy saved');
@@ -2382,10 +2403,10 @@ test('managed results browser: identity without a lane, account lifecycle, and s
     await login('owner');
     await until(`document.querySelector('[data-module-view="recording"]')`, 'recording visible');
     await run(`document.querySelector('[data-module-view="recording"]').click()`);
-    const direct = `id('results-module-content').querySelector('a[href$="item=recording-system-settings"]')`;
+    const direct = `id('results-module-content').querySelector('a[href$="item=system-parameters-recording_upload"]')`;
     await until(`${direct}?.checkVisibility()`, 'direct recording settings link');
     await run(`${direct}.click()`);
-    const editor = `document.querySelector('[data-setting-id="recording-system-settings"]')`;
+    const editor = `document.querySelector('[data-setting-id="system-parameters-recording_upload"]')`;
     const controls = `${editor}.querySelectorAll('select')`;
     await until(`${editor}.checkVisibility() && ${controls}.length === 3`, 'all declared device fields mounted');
     await run(`${editor}.querySelector('[data-policy-field="moss_device"]').value='cpu'; ${editor}.querySelector('form').requestSubmit()`);
@@ -2393,10 +2414,18 @@ test('managed results browser: identity without a lane, account lifecycle, and s
     assert.deepEqual(values,{moss_device:'cpu',ecapa_device:'cpu',panns_device:'cpu'});
     for (const [status,word] of [[503,'暂时无法读取'],[403,'权限不足'],[404,'未接通']]) {
       settingFailure = status;
-      await run(`link('system-model').click(); link('recording-system-settings').click()`);
+      await run(`link('system-model').click(); link('system-parameters-recording_upload').click()`);
       await until(`${editor}.textContent.includes('${word}') && !${editor}.querySelector('form')`, 'closed editor on '+status);
     }
     settingFailure = 0;
+    await run(`link('system-parameters-fixture_headless').click()`);
+    const extra = `document.querySelector('[data-setting-id="system-parameters-fixture_headless"]')`;
+    await until(`${extra}?.querySelector('[data-policy-field=max]')?.checkVisibility()`, 'headless unfamiliar module receives a system editor');
+    await run(`${extra}.querySelector('input').value=4; ${extra}.querySelector('form').requestSubmit()`);
+    await until(`${extra}.textContent.includes('已保存模块参数')`, 'unfamiliar module settings saved');
+    assert.equal(count,4);
+    await run(`history.pushState(null,'','/results/?view=settings&item=recording-system-settings'); dispatchEvent(new PopStateEvent('popstate'));`);
+    await until(`${editor}.checkVisibility() && ${controls}.length === 3`, 'old recording settings bookmark remains valid');
     await run(`link('system-model').click()`);
     await until(`id('system-model-status').textContent.includes('按账号独立') && id('system-model-form').hidden && id('system-model-personal').checkVisibility()`, 'real account mode, no shared editor');
     await run(`id('system-model-personal').click()`);

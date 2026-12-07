@@ -69,9 +69,10 @@
                 <ul>
                   <li hidden><a class="day" id="managed-accounts-link" href="/results/?view=settings&amp;item=managed-accounts">账号管理</a></li>
                   <li><a class="day" id="global-module-controls-link" href="/results/?view=settings&amp;item=global-module-controls">全局模块策略</a></li>
-                  <li hidden><a class="day" id="recording-system-settings-link" href="/results/?view=settings&amp;item=recording-system-settings">录音处理参数</a></li>
                   <li hidden><a class="day" id="system-model-link" href="/results/?view=settings&amp;item=system-model">系统模型</a></li>
                 </ul>
+                <ul id="system-parameters-nav" aria-label="模块系统参数"></ul>
+                <p id="system-parameters-status" role="status" class="subtle" hidden></p>
               </section>
             </nav>
             <p id="results-settings-nav-status" class="settings-nav-status subtle" role="status">正在读取可用设置…</p>
@@ -173,10 +174,6 @@
               </section>
               <button id="managed-refresh" type="button">重新读取账号</button>
               <ul id="managed-accounts-list" class="policy-list" aria-label="受管账号"></ul>
-            </article>
-            <article class="settings-panel production-settings" data-setting-id="recording-system-settings" aria-labelledby="recording-settings-heading" hidden>
-              <h2 id="recording-settings-heading">录音处理参数</h2>
-              <p>管理员在这里设置所有账号录音任务的计算设备。保存不改变账号开关，也不影响已领取的任务。</p>
             </article>
             <article id="results-system-model" class="settings-panel production-settings" data-setting-id="system-model" aria-labelledby="system-model-heading" hidden>
               <h2 id="system-model-heading">系统模型</h2>

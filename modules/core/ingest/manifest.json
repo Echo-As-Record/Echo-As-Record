@@ -1,0 +1,14 @@
+{
+  "api_version": 2,
+  "metadata": {
+    "id": "ingest",
+    "category": "core",
+    "version": "0.1.0",
+    "name": "收件服务",
+    "description": "校验客户端交付的材料并转交相应处理路径。"
+  },
+  "settings": {
+    "version": 1,
+    "fields": {}
+  }
+}

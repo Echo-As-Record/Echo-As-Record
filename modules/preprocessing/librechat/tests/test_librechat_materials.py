@@ -172,7 +172,7 @@ def test_partial_storage_commit_blocks_new_fetch_and_replays_idempotently(
 ) -> None:
     raw = _snapshot("first", files=True)
     setup.export.write_bytes(raw)
-    original = engine.append_capture_batch
+    original = engine.append_record_batch
     calls = 0
 
     def interrupted(*args, **kwargs):
@@ -183,7 +183,7 @@ def test_partial_storage_commit_blocks_new_fetch_and_replays_idempotently(
         return original(*args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(engine, "append_capture_batch", interrupted)
+        patch.setattr(engine, "append_record_batch", interrupted)
         assert setup.runner(batch_records=1).run_once().status == "storage_unavailable"
     assert len(setup.storage.events) == 1 and setup.state.load() == State()
     assert setup.rows() == [(raw, "accepted", hashlib.sha256(raw).hexdigest())]

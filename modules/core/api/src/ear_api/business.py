@@ -16,6 +16,7 @@ from ear_contracts import (
     SystemRecord,
 )
 from ear_contracts.optional_sources import CHAT_TYPES
+from ear_extraction.attribution_reads import DOMAINS, relation_for, relations_for
 from ear_extraction.domain import Interval
 from ear_storage_client import AppendRaw, Context, Query, TimeRange
 from ear_storage_client.protocol import Reader
@@ -56,6 +57,19 @@ BUSINESS_TYPES = (
 )
 
 
+def record_type_matches(reader: Reader, requested: str, record) -> bool:
+    if record.data_type == requested:
+        return True
+    if requested != "attribution" or not isinstance(record, SemanticRecord):
+        return False
+    # Imported old links are aliases for this authorized ID only. No scan,
+    # account switch, second credential, name-based lookup, or fallback query.
+    for entity, (owner, relation) in DOMAINS.items():
+        if record.data_type == relation:
+            return record.writer == owner and relation_for(reader.registry, entity) == relation
+    return False
+
+
 def feedback_identity(subject: str, request_id: str) -> tuple[str, datetime]:
     # Preserve UUIDv7 time; domain-separate principals. No clock, randomness, or
     # mutable server state in the envelope, so byte-identical replay survives restart.
@@ -67,6 +81,87 @@ def feedback_identity(subject: str, request_id: str) -> tuple[str, datetime]:
     value = timestamp << 80 | (digest & ((1 << 76) - 1)) | (7 << 76)
     value = (value & ~(3 << 62)) | (2 << 62)
     return str(UUID(int=value)), datetime.fromtimestamp(timestamp / 1000, tz=UTC)
+
+
+def storage_attribution_mode(client: RemoteStorageClient):
+    # No writer ID is accepted on the public wire. The authenticated storage
+    # endpoint identifies the deployment; its filtered registry is not a list
+    # of all installed types. Old endpoints require *positive* registry proof.
+    registry, mode = client.registry_metadata()
+    if mode is None:
+        if relations_for(registry) != ("attribution", "attribution") or any(
+            r in registry.core_types for _, r in DOMAINS.values()
+        ):
+            raise GatewayError(503, "attribution_profile_unavailable")
+        mode = "legacy"
+    if mode not in ("legacy", "split"):
+        raise GatewayError(503, "attribution_profile_unavailable")
+    return registry, mode
+
+
+def attribution_owner(
+    client: RemoteStorageClient, command: dict[str, Any], *, historical: NewRawRecord | None = None
+) -> str | None:
+    registry, mode = storage_attribution_mode(client)
+    if mode == "legacy":
+        return "attribution"  # preserve the exact envelope/fingerprint of historical requests
+    # A sealed import can contain already accepted legacy feedback. Return its
+    # acknowledgement only on exact immutable-envelope equality; never append
+    # another command (or re-route it) merely to replay that old request.
+    if historical is not None:
+        prior = client.get(historical.id)
+        if (
+            isinstance(prior, RawRecord)
+            and prior.data_type == "feedback"
+            and prior.payload.get("module") == "attribution"
+        ):
+            fields = historical.model_dump(mode="json")
+            if prior.model_dump(mode="json", include=set(fields)) != fields:
+                raise GatewayError(409, "feedback_replay_conflict")
+            return None
+    kind = command["kind"]
+    if kind == "reattribute_range":
+        # No subject and no owning domain; never broadcast a single command to two writers.
+        raise GatewayError(422, "unsupported_command")
+    subject_ids = (
+        command["gps_ids"]
+        if kind == "create_place"
+        else [command["subject_id"]]
+        if command.get("subject_id")
+        else []
+    )
+    target_ids = [
+        command[k] for k in ("target_id", "previous_target_id", "new_target_id") if command.get(k)
+    ]
+    ids = list(dict.fromkeys([*subject_ids, *target_ids]))
+    # get_many is one authorized read at a single consistency point: no
+    # account-wide snapshot or per-ID fallback for a bounded feedback request.
+    rows = client.get_many(ids)
+    domains: set[str] = set()
+    for identifier in ids:
+        record = rows.get(identifier)
+        if record is None or record.id != identifier:
+            raise GatewayError(404, "not_found")
+        dtype = record.data_type
+        if dtype not in registry.core_types:
+            raise GatewayError(422, "attribution_target_mismatch")
+        if identifier in subject_ids:
+            if dtype not in ("voiceprint", "gps_point") or (
+                kind == "create_place" and dtype != "gps_point"
+            ):
+                raise GatewayError(422, "attribution_target_mismatch")
+            domains.add("person" if dtype == "voiceprint" else "place")
+        if identifier in target_ids:
+            if not isinstance(record, SemanticRecord) or dtype not in DOMAINS:
+                raise GatewayError(422, "attribution_target_mismatch")
+            domains.add(dtype)
+    if len(domains) != 1:
+        raise GatewayError(422, "attribution_target_mismatch")
+    domain = domains.pop()
+    owner, relation = DOMAINS[domain]
+    if relation_for(registry, domain) != relation:
+        raise GatewayError(503, "attribution_profile_unavailable")
+    return owner
 
 
 def submit_feedback(
@@ -91,9 +186,17 @@ def submit_feedback(
         dedup_key=binding.subject + ":" + body.request_id,
         payload=payload,
     )
-    result = client.write([AppendRaw(raw)], Context.feedback(fid), request_id=fid).check()
-    if len(result.results) != 1 or result[0].id != fid:
-        raise GatewayError(503, "acceptance_unknown_replay_identical_request")
+    owner = (
+        attribution_owner(client, command, historical=raw)
+        if body.module == "attribution"
+        else body.module
+    )
+    if owner is not None:
+        if owner != body.module:
+            raw = raw.model_copy(update={"payload": {**payload, "module": owner}})
+        result = client.write([AppendRaw(raw)], Context.feedback(fid), request_id=fid).check()
+        if len(result.results) != 1 or result[0].id != fid:
+            raise GatewayError(503, "acceptance_unknown_replay_identical_request")
     # Projection support (including create_place) is not worker deployment or
     # liveness. Admission always stays pending and does not probe/expand grants.
     return {
@@ -127,7 +230,11 @@ def feedback_status(client: RemoteStorageClient, fid: str) -> dict[str, Any]:
             else "pending_contract"
         ),
     }
-    if record.payload.get("module") == "attribution":
+    if record.payload.get("module") in (
+        "attribution",
+        "recording_attribution",
+        "location_attribution",
+    ):
         result.update(attribution_status(client, record))
         return result
     if record.payload.get("module") != "extraction":

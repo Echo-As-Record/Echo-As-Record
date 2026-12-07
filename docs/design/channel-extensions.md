@@ -38,7 +38,7 @@ based-on: 负责人确认的模块职责、术语、逐渠道适配、设置入�
 ## 源码归属
 
 - 采集：[`collection/librechat`](../../modules/collection/librechat/README.md) 与 [`collection/legacy_ear`](../../modules/collection/legacy_ear/README.md) 各自维护取材和源协议。
-- 预处理：[`recording`](../../modules/preprocessing/recording/README.md) 负责录音和人物归属，也转换旧 Ear 已识别的录音；[`location`](../../modules/preprocessing/location/README.md) 负责 GPS、地点归属和逆地理编码；[`librechat`](../../modules/preprocessing/librechat/README.md) 负责聊天记录转换。录音和位置的上传界面随各自模块维护。两条归属路径通过共用运行库提交同一类归属记录。
+- 预处理：[`recording`](../../modules/preprocessing/recording/README.md) 负责录音和人物归属，也转换旧 Ear 已识别的录音；[`location`](../../modules/preprocessing/location/README.md) 负责 GPS、地点归属和逆地理编码；[`librechat`](../../modules/preprocessing/librechat/README.md) 负责聊天记录转换。录音和位置的上传界面随各自模块维护。两个模块各自持有本域写入权限，提交自己的归属关系；旧存储轮廓使用兼容写者，不因升级源码自动更换所有者。
 - 采集、预处理和应用可在模块内提供可选的 `web/` 视图。Web 宿主发现受信安装包的视图并负责挂载。
 
 ## 采集与收件的边界
@@ -54,7 +54,7 @@ based-on: 负责人确认的模块职责、术语、逐渠道适配、设置入�
 ## 当前交付范围
 
 - [核心源材料收件](../../modules/core/materials/README.md)：配对客户端可分别上传录音和 GPS。现有网页及旧手机入口保留；LibreChat 单轮导出与指定旧 Ear 录音可显式使用持久收件，既有默认路径继续可用。iOS 联调待安排。
-- [录音预处理](../../modules/preprocessing/recording/README.md)与[位置预处理](../../modules/preprocessing/location/README.md)：分别处理材料，复用归属实现。
+- [录音预处理](../../modules/preprocessing/recording/README.md)与[位置预处理](../../modules/preprocessing/location/README.md)：分别处理材料、拥有对应的归属结果。
 - [通用渠道证据](../../ai-docs/channel-evidence.md)与[存储证据入口](../../modules/core/storage/ai-docs/interface.md)：部署管理员显式启用并逐身份授权，接收已标准化的业务证据。
 - [活动提取](../../modules/extraction/activity/README.md)：仅转写路径与手动通用提取并存，通用证据读取默认关闭。
 
@@ -64,7 +64,9 @@ based-on: 负责人确认的模块职责、术语、逐渠道适配、设置入�
 
 ### 模块清单与安装目录
 
-模块随安装包提供稳定 ID、名称、简介、类别、可选版本、配置项声明及可选的客户端前端入口。管理端与 Web 宿主使用同一个安装目录；模块可针对不同终端提供相应视图。Web 宿主按 API 启动时的安装快照加载采集、预处理和应用模块的可信本地资源，更新目录后重启 API。
+模块身份、版本、配置注册和入口描述采用共同规范。安装包随能力交付其公开契约和轻量客户端，调用方不用安装服务端实现。账号配置值由框架隔离；清单只声明字段和生效方式，不能自授权限或启动进程。基础设施与内置活动提取不因拥有清单就成为可选插件。
+
+三类扩展在共同规范上声明不同的交付责任：采集渠道说明产出的材料与交付约定；预处理器说明接受的材料、输出记录和处理入口；应用说明消费的能力和提供的入口。下游依赖稳定数据契约，而非上游的实现包。卸载运行模块不删除历史数据；已有读取方可保留解释旧记录所需的轻量协议包。`ear-contracts` 为已有 Python 调用方保留组合导入入口，独立接入者也可以只安装需要的领域契约。管理端与 Web 宿主使用同一个安装目录；模块可针对不同终端提供相应视图。Web 宿主按 API 启动时的安装快照加载可信本地资源，更新目录后可重启 API，无须修改核心源码。
 
 第三方安装使用版本化清单和一个模块 ID，并在独立进程使用统一 SDK。模块中心分别展示安装、数据授权、运行和视图。授权由存储管理，外部进程由部署方启动；宿主控制开关用于已接通的内置模块。[第三方开发指南](../modules/third-party-module.md)说明接入步骤。
 
@@ -84,4 +86,4 @@ Ear Web 统一提供导航、主题、设置与视图挂载。「活动与笔记
 
 - 录音预处理仅使用音频、录制时间、采集标识及去重元数据，输出带起止时间的录音记录、带说话人标记的转写和环境音。分段与声纹作为内部证据；未知说话人保留局部标识和转写。人物归属作为可纠正的读取投影，原始记录保留。纠正时把合格声纹加入目标人物参考，供未来匹配；历史补处理由用户显式发起。
 - 位置预处理仅使用带时间戳的 GPS 点，保留坐标并另存版本化地点归属。匹配不到时标记未知地点。下游结合录音和位置时，按时间及实际证据关联。
-- 两条路径可共用归属写入方和消费者。正式启用录音识别前先验证真实模型资源；worker 仅认领启用后新收件。
+- 两条路径可复用通用事务与恢复机制，但分域写者不共享凭据，不跨域处理反馈或重判。正式启用录音识别前先验证真实模型资源；worker 仅认领启用后新收件。

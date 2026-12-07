@@ -28,12 +28,14 @@
   const links = new Map(), controllers = new Map(), sections = new Set(), dynamicPanels = new Set();
   const personalNav = $('personal-settings-nav'), moduleNav = $('user-modules-setting-nav');
   const operatorNav = $('operator-settings-nav'), globalId = 'global-module-controls';
-  const recordingId = 'recording-system-settings';
+  const systemPrefix = 'system-parameters-';
+  const systemLinks = new Map(), systemNav = $('system-parameters-nav'), systemStatus = $('system-parameters-status');
+  const directoryTask = task(); let directoryLoaded = false;
   const accountsId = 'managed-accounts', systemModelId = 'system-model';
   const localLinks = new Map([
     ['account', $('account-settings-link')], ['user-modules', $('user-modules-link')],
     [globalId, $('global-module-controls-link')], [accountsId, $('managed-accounts-link')],
-    [systemModelId, $('system-model-link')], [recordingId, $('recording-system-settings-link')]
+    [systemModelId, $('system-model-link')]
   ].filter(([, anchor]) => anchor));
   const localVisible = new Set();
   personalNav?.remove(); operatorNav?.remove();
@@ -45,7 +47,6 @@
   }
   mounts.set(accountsId, mountManagedAccounts);
   mounts.set(systemModelId, mountSystemModel);
-  mounts.set(recordingId, panel => mountModuleControls(panel, {system:true, moduleId:'recording_upload', category:'preprocessing', getToken:managedAccess.getToken}));
   mounts.set(globalId, () => mountModuleControls($('global-module-content'), managedMode
     ? {system:true, getToken:managedAccess.getToken}
     : {adminForm:$('global-module-connect'), disconnect:$('global-module-disconnect'), adminInput:$('global-module-token')}));
@@ -182,7 +183,7 @@
     $('reader').setAttribute('aria-labelledby', show ? 'results-settings-heading' : 'reading-date');
   }
   function hide() {
-    active = false; deactivate(); visible(false); localVisible.clear();
+    active = false; directoryTask.abort(); deactivate(); visible(false); localVisible.clear();
     personalNav?.remove(); operatorNav?.remove();
     if (accountModelPanel) accountModelPanel.hidden = true;
     if (moduleNav) moduleNav.hidden = true;
@@ -318,6 +319,47 @@
           validValue(spec, spec.default) && validValue(spec, row.values[key]);
       }) && row.restart_required === keys.some(key => row.fields[key].apply === 'restart');
   }
+  // The module list is scoped and authorized by the server. Never infer system
+  // settings from a module ID, a custom view, or account-editable parameters.
+  function systemItem(moduleId) { return systemPrefix + moduleId; }
+  function ensureSystemItem(moduleId, name = moduleId) {
+    const id = systemItem(moduleId);
+    let entry = systemLinks.get(id);
+    if (!entry) {
+      const cell = element('li'), anchor = element('a', undefined, 'day');
+      anchor.id = id + '-link'; anchor.href = itemHref(id);
+      anchor.addEventListener('click', event => {
+        if (!localVisible.has(id) || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault(); navigate(id);
+      });
+      const panel = element('article', undefined, 'settings-panel production-settings');
+      panel.dataset.settingId = id; panel.hidden = true;
+      const heading = element('h2'); heading.id = id + '-heading'; panel.setAttribute('aria-labelledby', heading.id);
+      panel.append(heading); $('results-settings-content').append(panel); cell.append(anchor); systemNav.append(cell);
+      localLinks.set(id, anchor); panels.set(id, panel);
+      mounts.set(id, p => mountModuleControls(p, {system:true, moduleId, getToken:managedAccess.getToken}));
+      entry = {cell, anchor, heading}; systemLinks.set(id, entry);
+    }
+    if (name !== moduleId || !entry.heading.textContent) entry.heading.textContent = entry.anchor.textContent = name + ' · 系统参数';
+    entry.anchor.href = itemHref(id); localVisible.add(id);
+  }
+  function discoverSystemItems() {
+    if (!systemNav || directoryLoaded || directoryTask.busy()) return;
+    systemStatus.hidden = true;
+    void directoryTask.run(signal => request(systemEndpoint + '/module-controls', managedAccess.getToken(), signal).then(data => {
+      if (data?.scope !== 'global' || !Array.isArray(data.modules) || data.modules.length > 32 ||
+          !data.modules.every(row => validRow(row, 'global') && typeof row.has_fields === 'boolean') ||
+          new Set(data.modules.map(row => row.id)).size !== data.modules.length) throw Error();
+      return data.modules;
+    }), modules => {
+      directoryLoaded = true;
+      for (const row of modules) if (row.has_fields) ensureSystemItem(row.id, row.name);
+      paint();
+    }, error => {
+      systemStatus.textContent = '模块系统参数目录：' + errorMessage(error, false, true);
+      systemStatus.hidden = false;
+    });
+  }
   function fieldControl(key, spec, value) {
     const choices = spec.choices;
     const control = element(choices ? 'select' : spec.type === 'string' ? 'textarea' : 'input');
@@ -419,8 +461,8 @@
       if (moduleId) {
         toggle.remove();
         if (!row.has_fields) item.append(element('p', '当前模块没有可编辑的系统参数。'));
-      } else if (!admin && row.id === 'recording_upload' && localVisible.has(recordingId)) {
-        item.append(button('录音处理参数（管理员）', () => navigate(recordingId)));
+      } else if (managedMode && localVisible.has(systemModelId) && (admin ? row.has_fields : row.has_system_fields)) {
+        item.append(button('模块系统参数（管理员）', () => navigate(systemItem(row.id))));
       }
       const inputs = new Map();
       if (row.has_fields) {
@@ -441,7 +483,7 @@
           label.append(control);
           wrap.append(label, element('p', spec.description, 'subtle')); group.append(wrap);
         }
-        group.append(element('p', row.apply_status === 'scheduled_placement' ? '下次录音任务绑定此配置；需要支持所选设备的离线宿主。保存不代表已经采用，实际版本以任务结果为准。' : row.apply_status === 'bound_worker_read' ? '工作进程可在任务开始时读取账号绑定的参数；保存不等于已采用。' : row.apply_status === 'provided_on_claim' ? '成功领取新任务时会收到本次参数快照；是否实际应用由模块负责。' : row.restart_required
+        group.append(element('p', row.apply_status === 'scheduled_placement' ? '下次任务会绑定这份配置；执行宿主必须支持所选参数。保存不代表已经采用，实际版本以任务结果为准。' : row.apply_status === 'bound_worker_read' ? '工作进程可在任务开始时读取账号绑定的参数；保存不等于已采用。' : row.apply_status === 'provided_on_claim' ? '成功领取新任务时会收到本次参数快照；是否实际应用由模块负责。' : row.restart_required
           ? '参数仅保存，宿主尚未接入，当前未应用。仅重启现有工作进程不会应用这些参数。'
           : '参数仅保存，宿主尚未接入，当前未应用。', 'subtle policy-apply-status'));
         const submit = element('button', '保存参数'); submit.type = 'submit';
@@ -515,7 +557,7 @@
         const token = adminForm ? candidate ?? adminToken : getToken();
         if (moduleId) {
           const detail = await request(`${endpoint}/${moduleId}`, token, signal);
-          if (!validDetail(detail, {id:moduleId, category}, scope)) throw Error();
+          if (!validDetail(detail, {id:moduleId, category:detail?.category}, scope)) throw Error();
           return [detail];
         }
         const data = await request(endpoint, token, signal);
@@ -890,7 +932,7 @@
         if (personalNav.parentNode !== nav) nav.prepend(personalNav);
       } else personalNav?.remove();
       if (moduleNav) moduleNav.hidden = !localVisible.has('user-modules');
-      for (const id of [accountsId, systemModelId, recordingId]) {
+      for (const id of [accountsId, systemModelId]) {
         const anchor = localLinks.get(id);
         if (anchor) anchor.parentElement.hidden = !managedAdmin;
         if (managedMode && managedAdmin && anchor && panels.has(id)) localVisible.add(id);
@@ -902,7 +944,15 @@
         operatorNav.hidden = false;
         if (operatorNav.parentNode !== nav) nav.append(operatorNav);
       } else operatorNav?.remove();
+      // An old bookmark remains valid; new links always use the generic module ID.
+      if (id === 'recording-system-settings') id = systemItem('recording_upload');
       active = true; selected = id === 'module-center' ? 'preprocessing-modules' : id; search = query;
+      if (managedMode && managedAdmin && systemNav) {
+        for (const key of systemLinks.keys()) localVisible.add(key);
+        const moduleId = selected?.startsWith(systemPrefix) ? selected.slice(systemPrefix.length) : '';
+        if (/^[a-z][a-z0-9_]{0,54}$/.test(moduleId) && !/[^a-z0-9_]/.test(moduleId)) ensureSystemItem(moduleId);
+        discoverSystemItems();
+      }
       if (personalLaneUnavailable) { loaded = true; progress.hidden = true; }
       visible(true); paint();
       if (!personalLaneUnavailable) void load(token);
@@ -921,7 +971,12 @@
         panels.get(key).remove(); panels.delete(key);
         if (key !== 'collection-modules') mounts.delete(key);
       }
-      dynamicPanels.clear();
+      dynamicPanels.clear(); directoryLoaded = false;
+      for (const [id, entry] of systemLinks) {
+        entry.cell.remove(); panels.get(id).remove(); panels.delete(id); localLinks.delete(id); mounts.delete(id);
+      }
+      systemLinks.clear();
+      if (systemStatus) { systemStatus.hidden = true; systemStatus.textContent = ''; }
       for (const panel of panels.values()) panel.hidden = true;
       progress.hidden = true; progress.textContent = '';
       $('results-settings-empty').hidden = true;

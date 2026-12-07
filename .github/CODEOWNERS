@@ -13,7 +13,7 @@
 # 各模块（会后填写负责人）
 /modules/core/storage/      @ay-tony
 # /modules/preprocessing/recording/     @<录音负责人>
-/libs/ear_attribution/  @yixiang-fan
+/modules/preprocessing/attribution_compat/  @yixiang-fan
 /modules/preprocessing/recording/src/ear_recording_attribution/  @yixiang-fan
 /modules/preprocessing/location/src/ear_location_attribution/  @yixiang-fan
 # /modules/extraction/activity/   @<④负责人>

@@ -35,7 +35,8 @@ RENEW = 45
 
 
 class StandbySlot:
-    def __init__(self):
+    def __init__(self, *, fresh_attribution=None):
+        self.fresh_attribution = fresh_attribution
         self.next_check = 0.0
         self.offered = None
 
@@ -76,6 +77,8 @@ class StandbySlot:
         try:
             root = inventory.managed_runtime_resources_directory / subject
             lane = Lane(Plan.model_validate(read_document(root / "plan.json")), root)
+            if lane.plan.fresh_attribution != self.fresh_attribution:
+                raise UnknownOutcome("blank lane attribution profile differs")
             if lane.plan.subject != subject or not subject.startswith("earslot_"):
                 raise UnknownOutcome("unexpected blank lane")
 
@@ -102,6 +105,10 @@ class StandbySlot:
                     raise UnknownOutcome("missing blank service identity")
                 verified = VerifiedLane(credential["token"])
             _, identities, _ = _standby_resources(inventory, lane, guard)
+            if lane.plan.fresh_attribution is not None:
+                from provision_local import verify_blank_attribution
+
+                verify_blank_attribution(lane, identities)
             if identities["api_user"]["token"] != verified.storage_token:
                 raise UnknownOutcome("blank Storage identity changed")
             raw = _encode(_dto(api_lane, inventory, verified))

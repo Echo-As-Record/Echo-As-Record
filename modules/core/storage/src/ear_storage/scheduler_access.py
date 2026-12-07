@@ -34,6 +34,7 @@ from ear_contracts.source_evidence import SOURCE_EVIDENCE
 from ear_storage_client import Context, InvalidRequest, PermissionDenied, PublishReevaluation
 from ear_storage_client.engine import canonical_json
 
+from ear_storage.attribution_profile import LANES, split_candidate, split_specs
 from ear_storage.auth import AuthenticationError, Principal, authenticate
 from ear_storage.reader import ConnectionBoundReader
 from ear_storage.repository import registry_from_db
@@ -94,10 +95,14 @@ def strict_profile(registry: Registry) -> str | None:
         and (registry.get(name).requires_dependencies or registry.get(name).supports_reevaluation)
         for name in ("attribution", "artifact")
     )
+    split = split_candidate(registry)
+    if split and not declared:
+        raise PermissionDenied("access denied")
     if not (declared or (owned_slots and (upgraded_core or core_slot))):
         return None
     expected = (
         *PROFILE_TYPES,
+        *(split_specs() if split else ()),
         *(
             replace(
                 DEFAULT_REGISTRY.get(name),
@@ -171,6 +176,8 @@ def require_coverage(conn: psycopg.Connection, principal: Principal) -> tuple[Re
         if spec.reevaluation_result and spec.writer in owners
     }
     reads = business | results | REQUIRED
+    if split_candidate(registry):
+        reads.update(owner + "_feedback_result" for owner, *_ in LANES)
     if not reads <= registry.data_types.keys() or not reads <= principal.read_types:
         raise PermissionDenied("access denied")
     if not business <= principal.subscribe_types:

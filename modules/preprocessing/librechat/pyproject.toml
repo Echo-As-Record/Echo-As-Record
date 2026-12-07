@@ -5,9 +5,8 @@ description = "Convert and publish LibreChat exports to Ear storage"
 requires-python = ">=3.12"
 dependencies = [
     "ear-collect-librechat",
-    "ear-contracts",
+    "ear-contracts", "ear-librechat-contracts", "ear-contract-primitives",
     "ear-materials",
-    "ear-preprocessing-support",
     "ear-storage-client",
 ]
 
@@ -18,7 +17,6 @@ librechat-adapter = "librechat_adapter.__main__:main"
 ear-collect-librechat = { workspace = true }
 ear-contracts = { workspace = true }
 ear-materials = { workspace = true }
-ear-preprocessing-support = { workspace = true }
 ear-storage-client = { workspace = true }
 
 [build-system]

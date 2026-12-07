@@ -8,7 +8,6 @@ The mapped primary gid lets the ordinary scheduler connect to mode 0660 socket.
 import os
 import subprocess
 import sys
-import sysconfig
 from pathlib import Path
 
 
@@ -29,7 +28,7 @@ def main():
         subprocess.run(["mount", "-o", "remount,bind,ro", str(target)], check=True)
 
     bind(sys.base_prefix, "python")
-    bind(sysconfig.get_path("purelib"), "deps")
+    bind(arena / "deps", "deps")  # Only the staged runtime wheels, never the host venv.
     # First-party sources were installed read-only (not chmod'd in the checkout).
     os.chdir(arena)
     python = arena / "python/bin" / f"python{sys.version_info.major}.{sys.version_info.minor}"
@@ -51,6 +50,7 @@ def main():
             "--no-new-privs",
             str(python),
             "-B",
+            "-S",
             str(arena / "worker.py"),
         ],
         env,

@@ -56,12 +56,24 @@ def token_digest(token: str) -> str:
     return hashlib.sha256(token.encode("ascii")).hexdigest()
 
 
+def _legacy_attribution_fenced(conn: psycopg.Connection) -> bool:
+    # Only trusted bootstrap provenance selects the cutover; a plugin cannot
+    # disable the legacy credential by registering a similarly named type.
+    return (
+        conn.execute(
+            "SELECT 1 FROM storage.registry WHERE is_core AND name IN "
+            "('person_attribution','place_attribution') LIMIT 1"
+        ).fetchone()
+        is not None
+    )
+
+
 def authenticate(conn: psycopg.Connection, digest: str) -> Principal:
     """Read-only under shared/exclusive WRITER_GATE, READ COMMITTED, after waiting; never cached."""
     row = conn.execute(
         "SELECT id,module FROM storage.principals WHERE token_hash=%s AND active", (digest,)
     ).fetchone()
-    if row is None:
+    if row is None or (row[1] == "attribution" and _legacy_attribution_fenced(conn)):
         raise AuthenticationError("invalid credentials")
     grants = conn.execute(
         "SELECT data_type,can_subscribe FROM storage.type_grants WHERE principal_id=%s", (row[0],)
@@ -155,6 +167,8 @@ class AuthOperator:
                 "SELECT 1 FROM storage.modules WHERE module=%s", (module,)
             ).fetchone():
                 raise InvalidRequest("module not bootstrapped")
+            if module == "attribution" and _legacy_attribution_fenced(conn):
+                raise InvalidRequest("legacy attribution writer is fenced")
             # Managed plugins have one stable identity, including while revoked.
             # Core workers may have independent deployment identities. Keep genuine
             # pre-v6 fixtures operable without changing their historical definition.

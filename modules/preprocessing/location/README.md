@@ -11,7 +11,7 @@ based-on: 录音、位置与 LibreChat 预处理源码、ingest 兼容接线、�
 | 职责 | 代码与入口 |
 |---|---|
 | GPS 材料转换 | [`geo_adapter/material_processing.py`](src/geo_adapter/material_processing.py)接收核心分派的手机 `gps_points`；网页手动上传使用[存储专用收件事务](../../core/storage/src/ear_storage/location_upload.py)。 |
-| 地点归属 | [`ear_location_attribution`](src/ear_location_attribution/gps_matching.py)负责 GPS 验证、地点匹配及未知地点处理，[地点创建](src/ear_location_attribution/selected_place.py)处理显式反馈；写入沿用[共用归属事务](../../../libs/ear_attribution/README.md)。 |
+| 地点归属 | [`ear_location_attribution`](src/ear_location_attribution/gps_matching.py)负责 GPS 验证、地点匹配及未知地点处理，[地点创建](src/ear_location_attribution/selected_place.py)处理显式反馈；分域写者由[位置归属服务](src/ear_location_attribution/service.py)维护地点、参考和 `place_attribution`，处理纠正与重判。旧轮廓见[兼容写者](../attribution_compat/README.md)。 |
 | Web | 本模块 `web/` 提供模块清单、手动上传与详情视图，由[API 宿主](../../core/api/README.md#内置预处理视图)挂载。 |
 
 ## GPS 逆地理编码

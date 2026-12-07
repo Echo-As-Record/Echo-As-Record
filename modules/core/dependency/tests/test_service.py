@@ -689,3 +689,24 @@ def test_tick_recovers_unsummarized_empty_expansion():
     w.service.tick()
     assert w.triggers()[0].status == "closed"
     assert not w.steps() and not w.requests()
+
+
+@pytest.mark.parametrize(
+    ("relation", "owner"),
+    [
+        ("person_attribution", "recording_attribution"),
+        ("place_attribution", "location_attribution"),
+    ],
+)
+def test_domain_relation_rejudgment_uses_registered_owner_and_finish(relation, owner):
+    w = World()
+    w.add_type(relation, owner)
+    w.seed("synthetic-input")
+    w.node("result", ["synthetic-input"], relation)
+    w.change("synthetic-input")
+    w.ticks()
+    [queued] = w.requests("result")
+    assert queued.target_type == relation and w.steps("result")[0].owner == owner
+    w.finish("result", "unchanged")
+    w.ticks()
+    assert all(t.status == "closed" for t in w.triggers())

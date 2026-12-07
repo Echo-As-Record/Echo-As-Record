@@ -34,8 +34,11 @@ def load_managed_catalog(directory: Path | None, grants: Iterable[str]) -> Insta
     result = {k: v for k, v in catalog.items() if k in STOCK_MODULES and not v.external}
     total = 0
     for key, module in catalog.items():
-        if not module.external or key not in authorized:
+        if key in STOCK_MODULES or key not in authorized:
             continue
+        # New bundled packages and externally installed packages use the same extension
+        # lane. Only the seven prewired legacy modules inherit host policy grants.
+        module.validate_extension_identity()
         assets: dict[str, bytes] = {}
         for name in module.declared_assets:
             path = module.asset_file(name)
@@ -52,7 +55,7 @@ def load_managed_catalog(directory: Path | None, grants: Iterable[str]) -> Insta
             if total > 8 * 1024 * 1024:
                 raise ValueError("managed assets exceed snapshot budget")
             assets[name] = data
-        result[key] = replace(module, frozen_assets=MappingProxyType(assets))
+        result[key] = replace(module, external=True, frozen_assets=MappingProxyType(assets))
     visited: set[str] = set()
 
     def visit(k: str, stack: set[str]) -> None:

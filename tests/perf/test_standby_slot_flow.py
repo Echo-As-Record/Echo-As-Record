@@ -73,7 +73,7 @@ try:
     bind(base/'s',base/'s')
     # Bind only workspace Python packages and the interpreter, not home, .git,
     # .env, host state, Docker socket or other UIDs' directories.
-    for path in [repo/'.venv',repo/'libs',repo/'modules',repo/'pyproject.toml',Path(prefix)]:
+    for path in [repo/'.venv',repo/'modules',repo/'pyproject.toml',Path(prefix)]:
         bind(path,path)
     for p in ['/usr/lib','/dev/null','/dev/urandom']:
         if Path(p).exists(): bind(p,p)

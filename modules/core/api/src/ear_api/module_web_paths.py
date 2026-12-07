@@ -12,6 +12,8 @@ MODULE_ID = r"[a-z][a-z0-9_]{0,54}"
 ASSET_BASENAME = r"[a-z][a-z0-9_-]{0,54}\.(js|css)"
 SETTINGS_BASENAME = r"[a-z][a-z0-9_-]{0,63}\.json"
 PACKAGED_WEB = "web_modules"
+PACKAGED_INTERNAL = "internal_modules"
+InternalCategory = Literal["core", "extraction"]
 WebCategory = Literal["application", "collection", "preprocessing"]
 _WEB_CATEGORIES: tuple[tuple[str, WebCategory], ...] = (
     ("applications", "application"),
@@ -46,8 +48,27 @@ def source_modules_root(package_dir: Path) -> Path | None:
     return None
 
 
+def internal_directories(root: Path) -> Iterator[tuple[Path, str, InternalCategory]]:
+    """Internal registrations are inventory, never extension packages or account controls."""
+    categories: tuple[InternalCategory, ...] = ("core", "extraction")
+    for category in categories:
+        base = root / category
+        if root.is_symlink() or base.is_symlink() or (base.exists() and not base.is_dir()):
+            raise ValueError("unsafe internal module directory")
+        if not base.is_dir():
+            continue
+        for directory in sorted(base.iterdir()):
+            if directory.is_symlink() or not re.fullmatch(MODULE_ID, directory.name):
+                continue
+            manifest = directory / "manifest.json"
+            if manifest.is_symlink() or (manifest.exists() and not regular_file(manifest)):
+                raise ValueError("unsafe internal module manifest")
+            if manifest.is_file():
+                yield directory, directory.name, category
+
+
 def web_directories(root: Path) -> Iterator[tuple[Path, str, WebCategory]]:
-    """Enumerate direct category/module/web manifests, including metadata-only modules."""
+    """Canonical packages use module/manifest.json; also load the legacy Web layout."""
     for category_dir, category in _WEB_CATEGORIES:
         base = root / category_dir
         for path in (root, base):
@@ -61,8 +82,13 @@ def web_directories(root: Path) -> Iterator[tuple[Path, str, WebCategory]]:
             web = module / "web"
             if web.is_symlink():
                 raise ValueError(f"unsafe Web module directory: {module.name}/web")
-            if web.is_dir():
-                manifest = web / "manifest.json"
-                if manifest.exists() or manifest.is_symlink():
-                    module_id = _FIXED_IDS.get((category_dir, module.name), module.name)
-                    yield web, module_id, category
+            current = module / "manifest.json"
+            legacy = web / "manifest.json"
+            if current.exists() or current.is_symlink():
+                if legacy.exists() or legacy.is_symlink():
+                    raise ValueError(f"ambiguous module registration: {module.name}")
+                yield module, module.name, category
+            elif legacy.exists() or legacy.is_symlink():
+                # Old published layouts use directory aliases for three public IDs.
+                module_id = _FIXED_IDS.get((category_dir, module.name), module.name)
+                yield web, module_id, category

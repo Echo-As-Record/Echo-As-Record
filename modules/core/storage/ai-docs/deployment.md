@@ -172,7 +172,9 @@ dc down                                          # 停止并移除容器，保�
 
 `bootstrap-core` 和 `init-core-identities` 实现在 [`core_deployment.py`](../src/ear_storage/core_deployment.py)，由操作者在已迁移的新空库上显式运行。基础 `deploy/compose.yaml` 的初始化 profile 走第 2 节的通用登记；服务启动、迁移和既有库恢复各自处理。
 
-**9.1 core 轮廓与 strict 调度模式**
+**9.1 选择单写者或分域写者，不能原地切换**
+
+本节默认命令与下文身份表描述旧 `mvp-core-v1`。在新空库中选择分域轮廓 `mvp-core-split-v1` 时，须在 `bootstrap-core` **和** `init-core-identities` 两个命令都显式传 `--split-attribution`。分域配置使用独立的 `recording_attribution` 和 `location_attribution` 凭据、消费者、状态目录与 journal：前者写人物与 `person_attribution`，后者写地点与 `place_attribution`。不能复用旧 `attribution` token 或把两个消费者指向同一个恢复文件。存储签发身份不等价于 worker 已启动。非空旧库不能用 bootstrap 改写所有者；升级代码不会自动切换已有账号。适用的源库范围、目标隔离、双端绑定及备份要求见[离线交接说明](../../../preprocessing/attribution_compat/ai-docs/cutover.md)。
 
 - 轮廓名 `mvp-core-v1`，由 `core_mvp_registry()` 从 `DEFAULT_REGISTRY` 副本生成：对 `attribution`、`artifact` 启用重判与强制依赖，再加入可信 core 类型 `attribution_state`、`attribution_feedback_result`、`rule_selection`（`PROFILE_TYPES`，定义在 [`scheduler_access.py`](../src/ear_storage/scheduler_access.py)）。通用登记继续以 `DEFAULT_REGISTRY` 和 `contracts/registry/data-types.json` 为准，迁移使用 `schema.py`。
 - **strict 模式须显式初始化**：其选择只由数据库中完整的可信 core 轮廓决定，对该库里**所有** `dependency` 身份生效。旧库和部分轮廓按授权过滤读取、使用旧 Publish 语义，并拒绝 `GET /v1/scheduler/state`。覆盖要求与失败关闭行为见[存储接口说明](interface.md)和本模块 `src/ear_storage/scheduler_access.py`。

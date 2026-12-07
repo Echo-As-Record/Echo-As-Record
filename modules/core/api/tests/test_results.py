@@ -178,7 +178,11 @@ def test_web_views_for_configured_uploads_keep_existing_owner_auth(tmp_path):
             "recording_upload": "microphone",
         }
         for row in views:
-            assert set(row) == {"id", "category", "frontend"}
+            if row["id"] == "recording_upload":
+                assert set(row) == {"id", "category", "frontend", "system_settings"}
+                assert row["system_settings"] is True  # existence, never values or settings access
+            else:
+                assert set(row) == {"id", "category", "frontend"}
         for path in ("/v1/recording-uploads", "/v1/location-uploads"):
             assert client.get(path).status_code == 401
             assert client.get(path, headers=headers(admin=True)).status_code == 403

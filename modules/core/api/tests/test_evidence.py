@@ -97,13 +97,23 @@ class ScriptedReader:
     """Only query/get are available: any snapshot, count or write is a test failure."""
 
     def __init__(self, query: Callable[[Query], Page] | None = None):
-        self.registry = DEFAULT_REGISTRY
+        self.registry_reads = 0
+        self._registry = DEFAULT_REGISTRY
         self.queries: list[Query] = []
         self.gets: list[str] = []
         self.query_fn = query or (lambda _q: Page((), None))
         self.records: dict[str, SequentialRecord | RawRecord | SemanticRecord | None] = {}
         self.denied_types: set[str] = set()
         self.denied_ids: set[str] = set()
+
+    @property
+    def registry(self):
+        self.registry_reads += 1
+        return self._registry
+
+    @registry.setter
+    def registry(self, value):
+        self._registry = value
 
     def query(self, query: Query) -> Page:
         self.queries.append(query)
@@ -198,7 +208,7 @@ def test_closed_projection_valid_offsets_and_no_file_access(monkeypatch):
     assert result["truncated"] is False
     assert result["next_cursor"] is None
     assert result["report"]["stop_reason"] == "exhausted"
-    assert result["report"]["calls"] == 4
+    assert result["report"]["calls"] == 5
     assert result["report"]["pages"] == 2
     assert result["report"]["read_rows"] == 4
     assert result["report"]["deadline_mode"] == "cooperative"
@@ -398,7 +408,7 @@ def test_call_budget_during_join_has_no_unsafe_continuation(monkeypatch, maximum
     monkeypatch.setattr(evidence, "MAX_CALLS", maximum)
     result = search(reader)
     assert result["report"]["calls"] == maximum
-    assert len(reader.queries) + len(reader.gets) == maximum
+    assert len(reader.queries) + len(reader.gets) + reader.registry_reads == maximum
     assert result["report"]["stop_reason"] == "call_budget"
     assert result["items"] == [] and result["truncated"]
     assert result["next_cursor"] is None
