@@ -314,6 +314,53 @@ def test_api_config_writable_bind_is_rejected(production):
         m.ApiView(p.inventory, p.binding.model_copy(update={"api_binds": binds}), p.path)
 
 
+def test_fresh_purge_selector_has_no_device_socket_or_directory_write(production):
+    p = production
+    view = m.ApiView(p.inventory, p.binding, p.path)
+    old = p.assembly.select("layout", extra_argv=("verify", m._CONFIG))
+    op = ("purge", m._CONFIG)
+    # The live API may need its device-exchange mount. Layout helpers do not.
+    original = p.binding.api_binds[0]
+    api_run = original.model_copy(
+        update={
+            "source": original.source.with_name("api-run"),
+            "target": "/ear-c32/api-run",
+            "inode": original.inode + 10000,
+        }
+    )
+    view.binding = p.binding.model_copy(
+        update={"installation_mode": "fresh", "api_binds": (*p.binding.api_binds, api_run)}
+    )
+    writable = {"/ear-c32/resources", "/ear-c32/registry", "/ear-c32/policy"}
+    spec = replace(
+        old,
+        extra_argv=op,
+        arguments=op,
+        binds=tuple(replace(b, read_only=b.target not in writable) for b in old.binds),
+    )
+    view._validate_assembly(replace(p.assembly, launches=(*p.assembly.launches, spec)))
+    for unsafe in (
+        replace(spec, binds=(*spec.binds, api_run.directory_bind(read_only=True))),
+        replace(
+            spec,
+            binds=tuple(
+                replace(b, read_only=False) if b.target == "/ear-c32/directory" else b
+                for b in spec.binds
+            ),
+        ),
+    ):
+        with pytest.raises(ValueError):
+            view._validate_assembly(replace(p.assembly, launches=(*p.assembly.launches, unsafe)))
+    with pytest.raises(ValueError):
+        extra = replace(old, binds=(*old.binds, api_run.directory_bind(read_only=True)))
+        view._validate_assembly(
+            replace(
+                p.assembly,
+                launches=(*(extra if s == old else s for s in p.assembly.launches), spec),
+            )
+        )
+
+
 def test_binding_rejects_control_character_argv(production):
     data = production.binding.model_dump(mode="json")
     data["api_argv"].append("line\nbreak")

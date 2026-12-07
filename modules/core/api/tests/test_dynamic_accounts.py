@@ -531,14 +531,89 @@ def test_runtime_off_preserves_static_directory_mode(env):
         fail(web.get("/v1/me", headers=auth(KEY_A)), 401, "unauthenticated")
 
 
-def test_registry_capacity_and_io_failure_do_not_open_managed_authentication(env, monkeypatch):
+def test_full_registry_admits_all_subjects_beyond_former_limits(env):
+    settings = multiuser.MultiuserSettings.model_validate(env.config)
+    registry = dynamic_accounts.DynamicAccounts(env.registry, env.resources, settings.accounts, ())
+    dto = env.descriptor()
+    for index in range(70):
+        name = f"member-{index}"
+        dto["account"].update(
+            storage_url=f"http://127.0.0.1:{30000 + index}", recording_intake_owner=name
+        )
+        dto["account"]["bindings"][0].update(
+            subject=name, token=f"{index:043d}", storage_token=f"s{index:042d}"
+        )
+        env.publish(name, dto)
+    lanes = registry.view().lanes
+    assert len(lanes) == 70
+    for name, lane in lanes.items():
+        registry.claim(name, lane)
+    # The final publication is not silently truncated: a collision with the first
+    # publication disqualifies both rather than routing a request across users.
+    dto["account"]["storage_url"] = "http://127.0.0.1:30000"
+    env.publish("member-69", dto)
+    assert set(registry.view().lanes) == set(lanes) - {"member-0", "member-69"}
+
+
+def test_port_reuse_requires_completed_purge_and_keeps_credentials_isolated(env, monkeypatch):
+    first, second = (env.enroll(name, ready=True) for name in (C, D))
+    env.publish(C, env.descriptor())
+    a, b = ProductionStorage(STORE_C, "i" * 43), ProductionStorage(STORE_D, "j" * 43)
+    private_record = new_id()
+    a.seed([private_record], "old")
+    with TestClient(a.app, base_url=URLS[2]) as old, TestClient(b.app, base_url=URLS[2]) as fresh:
+        current = old
+
+        def upstream(settings):
+            def wire(req):
+                assert str(settings.storage_url) == URLS[2]
+                reply = current.request(
+                    req.method, str(req.url), headers=req.headers, content=req.content
+                )
+                return httpx.Response(
+                    reply.status_code, headers=reply.headers, content=reply.content
+                )
+
+            return Upstream(settings, transport=httpx.MockTransport(wire))
+
+        monkeypatch.setattr("ear_api.app.Upstream", upstream)
+        with TestClient(env.app(), base_url=ORIGIN) as web:
+            path = f"/v1/records/activity/{private_record}"
+            assert web.get(path, headers=auth(first)).status_code == 200
+            row = env.directory.request_purge(
+                env.admin, subject=C, expected_revision=1, confirm_subject=C
+            )
+            # Simulate only the host's publication withdrawal and listener handoff.
+            # Completing purge needs separate executor integration evidence.
+            assert env.target(C).resolve() == env.registry.resolve() / f"{C}.json"
+            env.target(C).unlink()
+            dto = env.descriptor(D)
+            dto["account"]["storage_url"] = URLS[2]
+            env.publish(D, dto)
+            current = fresh
+            fail(web.get(path, headers=auth(second)), 503, "personal_lane_unavailable")
+            assert env.directory.finish_purge(
+                C, physical=C, expected_revision=row.revision, success=True
+            )
+            fail(web.get(path, headers=auth(first)), 401, "unauthenticated")
+            fail(web.get(path, headers=auth(second)), 404, "not_found")
+            payload = {
+                "base_url": BASE,
+                "expected_revision": 1,
+                "model": "synthetic/b",
+                "api_key": "fixture",
+            }
+            assert web.put(MODEL, headers=write_headers(second), json=payload).status_code == 200
+            assert web.get(MODEL, headers=auth(second)).json()["model"] == "synthetic/b"
+            for historical_key in (FRONT_C, STORE_C):
+                fail(web.get("/v1/me", headers=auth(historical_key)), 401, "unauthenticated")
+
+
+def test_registry_io_failure_does_not_open_managed_authentication(env, monkeypatch):
     app = env.app()
     env.publish(C, env.descriptor())
     env.publish(D, env.descriptor(D))
     with TestClient(app, base_url=ORIGIN) as web:
-        with monkeypatch.context() as patch:
-            patch.setattr(dynamic_accounts, "MAX_DYNAMIC_LANES", 1)
-            fail(web.get("/v1/me", headers=auth(env.static_user)), 503, "personal_lane_unavailable")
         read = PrivateSettingsFile.read
 
         def read_error(file, fd):

@@ -33,7 +33,6 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import asdict, dataclass, field, replace
-from itertools import islice
 from pathlib import Path
 from threading import Event
 from time import monotonic
@@ -52,7 +51,7 @@ from ear_api.interaction_paths import (
 from ear_extraction.orchestration import CONSUMER
 from existing_accounts import ExistingBinding
 from fair_slot import Binding, FairSlot, Readiness, ReadinessUnknown, SlotBusy, SlotHeld, Snapshot
-from managed_directory_client import Lifecycle, ManagedDirectoryClient
+from managed_directory_client import Lifecycle, ManagedDirectoryClient, ProjectionChanged
 from managed_dispatch import _RECORDING_OK, _document, _slot, _token, mvp_worker
 from provision_accounts import (
     HostConfig,
@@ -625,7 +624,12 @@ class Runtime:
                         assert directory is not None and backend is not None
                         result = self._pass(inventory, directory, backend, stop)
                     else:
-                        result = self._mapped_pass(inventory, mapped, fingerprint, stop)
+                        try:
+                            result = self._mapped_pass(inventory, mapped, fingerprint, stop)
+                        except ProjectionChanged:
+                            # Reads never authorize work. Discard the partial projection;
+                            # retry via the normal wake/poll, not a spin or a service exit.
+                            result = Report("degraded")
                     if result != previous:
                         report(result)
                         previous = result
@@ -715,9 +719,6 @@ class Runtime:
         accounts = [Lifecycle(*row) for row in directory.runtime_snapshot()]
         active, provisioning = self._lifecycle(accounts, provision, provisioning)
         root = inventory.managed_runtime_resources_directory
-        roots = list(islice(root.iterdir(), inventory.max_lanes + 1))
-        if len(roots) > inventory.max_lanes:
-            raise ValueError("managed lane capacity exceeded")
         kinds: dict[str, str] = {}
         work: dict[str, _Work] = {}
         counts: Counter[str | int] = Counter([int(inventory.public_origin.rsplit(":", 1)[1])])
@@ -929,8 +930,6 @@ class Runtime:
         )
         active.update(existing_subjects - {row.subject for row in snapshot})
         root = inventory.managed_runtime_resources_directory
-        if len(list(islice(root.iterdir(), inventory.max_lanes + 1))) > inventory.max_lanes:
-            raise ValueError("managed lane capacity exceeded")
 
         def eligible(subject: str) -> bool:
             return not stop.is_set() and directory.runtime_status(subject) == _READY

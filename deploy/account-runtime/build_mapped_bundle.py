@@ -45,6 +45,7 @@ SCRIPTS = (
     "warm_mapped_helpers.py",
     "standby_db.py",
     "mapped_lane_layout.py",
+    "mapped_purge.py",
     "mapped_extraction.py",
     "mapped_recording.py",
     "recording_slot.py",

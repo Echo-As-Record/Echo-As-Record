@@ -684,10 +684,13 @@
   const subjectOK = n => typeof n === 'string' && /^[a-z0-9][a-z0-9_-]{0,31}$/.test(n) && !/[^a-z0-9_-]/.test(n);
   const roleOK = role => role === 'user' || role === 'admin';
   const stateLabel = new Map([['active','启用'], ['disabled','已停用'], ['removed','已永久移除（保留数据）']]);
+  const purgeLabel = new Map([['pending','已撤销访问，在线数据待清理'], ['failed','清理未完成，可重试'], ['completed','在线数据已清除（不含备份）']]);
   function accountRecord(row) {
     if (!subjectOK(row?.subject) || !roleOK(row.role) || !stateLabel.has(row.state) || !revisionOK(row.revision)) throw Error();
-    const {subject, role, state, revision} = row;
-    return {subject, role, state, revision};
+    const {subject, role, state, revision, purge_state, purge_protected} = row;
+    if (purge_state !== undefined && (state !== 'removed' || !purgeLabel.has(purge_state))) throw Error();
+    if (purge_protected !== undefined && purge_protected !== true) throw Error();
+    return {subject, role, state, revision, purge_state, purge_protected};
   }
   const accountErrors = new Map([
     ['account_subject_reserved', '该标识已使用或已被永久保留。'],
@@ -695,6 +698,8 @@
     ['account_revision_conflict', '修订已变化，未保存。请重新读取账号后再操作。'],
     ['account_state_conflict', '账号状态不允许此操作。请重新读取账号。'],
     ['last_active_admin', '不能移除、停用或降级最后一位仍启用的管理员。'],
+    ['account_purge_requires_host', '该账号由外部部署管理，不能在此清除数据。'],
+    ['purge_confirmation_required', '请输入完全一致的账号标识以确认删除。'],
     ['account_revision_exhausted', '账号修订已达到上限，未保存。']
   ]);
 
@@ -703,7 +708,7 @@
     const list = $('managed-accounts-list'), status = $('managed-accounts-status'), refresh = $('managed-refresh');
     const issuance = $('managed-issuance'), credential = $('managed-credential');
     const lifetime = new AbortController(), events = {signal:lifetime.signal}, operation = task();
-    let accounts = new Map(), active = false, writable = false, issuanceEpoch = 0;
+    let accounts = new Map(), active = false, writable = false, issuanceEpoch = 0, purgeEnabled = false;
 
     function clearIssuance() {
       ++issuanceEpoch;
@@ -720,7 +725,7 @@
         const item = element('li', undefined, 'policy-row');
         item.dataset.managedSubject = row.subject;
         item.append(element('h3', row.subject), element('p',
-          `${row.role === 'admin' ? '管理员' : '普通账号'} · ${stateLabel.get(row.state)} · 修订 ${row.revision}`));
+          `${row.role === 'admin' ? '管理员' : '普通账号'} · ${purgeLabel.get(row.purge_state) ?? stateLabel.get(row.state)} · 修订 ${row.revision}`));
         if (row.state !== 'removed') {
           const actions = element('div', undefined, 'managed-account-actions');
           const nextRole = row.role === 'admin' ? 'user' : 'admin';
@@ -739,8 +744,24 @@
           add('role', nextRole === 'admin' ? '提升为管理员' : '降级为普通账号', {role:nextRole}, row.state, nextRole);
           if (row.state === 'active') add('disable', '停用', {}, 'disabled');
           else add('reenable', '重新启用并签发令牌', {}, 'active');
-          add('remove', '永久移除账号', {}, 'removed');
+          if (!purgeEnabled || row.purge_protected) add('remove', '永久移除账号（保留数据）', {}, 'removed');
           item.append(actions);
+        }
+        if (purgeEnabled && !row.purge_protected && (!row.purge_state || row.purge_state === 'failed')) {
+          const label = row.purge_state === 'failed' ? '重试清除在线数据' : '删除用户并清除在线数据';
+          const purge = button(label, () => {
+            if (!active || !writable || operation.busy() || !list.contains(item)) return;
+            const typed = win.prompt(`将永久删除「${row.subject}」的在线数据及专属运行资源，撤销访问；此操作不可撤回。备份不在本次清除范围内。请输入完整账号标识以确认：`);
+            if (typed !== row.subject) {
+              status.textContent = '未提交删除请求。';
+              return;
+            }
+            change(row.subject, 'purge', {expected_revision:row.revision, confirm_subject:typed}, {
+              subject:row.subject, role:row.role, state:'removed', revision:row.revision + 1, purge_state:'pending'
+            });
+          });
+          purge.dataset.accountAction = 'purge'; purge.setAttribute('aria-label', `${label}：${row.subject}`);
+          item.append(purge);
         }
         list.append(item);
       }
@@ -763,7 +784,8 @@
     }
     function load() {
       run(signal => request(accountsEndpoint, managedAccess.getToken(), signal), data => {
-        if (!Array.isArray(data?.accounts) || data.accounts.length > 256) throw Error();
+        if (!Array.isArray(data?.accounts)) throw Error();
+        purgeEnabled = data.purge_enabled === true;
         const rows = data.accounts.map(accountRecord);
         const next = new Map(rows.map(row => [row.subject, row]));
         if (next.size !== rows.length) throw Error();
@@ -783,7 +805,7 @@
         if (issues && (typeof value !== 'string' || value.length !== 43 || !tokenFormat.test(value))) throw Error();
         accounts.set(row.subject, row); draw(); lock(false); refresh.disabled = false;
         if (create) { subject.value = ''; role.value = 'user'; }
-        status.textContent = '账号已更新。';
+        status.textContent = action === 'purge' ? '已提交删除请求；请重新读取账号以核对清理结果。' : '账号已更新。';
         if (issues && epoch === issuanceEpoch && !doc.hidden) {
           credential.value = value; issuance.hidden = false;
           credential.focus({preventScroll:true});

@@ -407,7 +407,12 @@ def prepare():
             binds=[bind(ROOT / "mapped/directory", "directory", False)],
         )
     ]
-    for op in ("prepare", "verify", "publish"):
+    for op in ("prepare", "verify", "publish", "purge"):
+        writable = (
+            {"registry", "resources", "policy", "materials"}
+            if op == "purge"
+            else {"directory", "registry", "resources"}
+        )
         specs.append(
             dict(
                 operation="layout",
@@ -415,10 +420,7 @@ def prepare():
                 extra_argv=[op, API_CONFIG],
                 entrypoint="/opt/ear-c32/mapped_lane_layout.py",
                 arguments=[op, API_CONFIG],
-                binds=[
-                    bind(p, n, n not in ("directory", "registry", "resources"))
-                    for n, p, ro in mounts
-                ],
+                binds=[bind(p, n, n not in writable) for n, p, ro in mounts if n != "api-run"],
             )
         )
     for op in ("service_prepare", "service_verify"):

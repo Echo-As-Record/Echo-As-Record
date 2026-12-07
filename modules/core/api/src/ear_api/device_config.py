@@ -33,7 +33,7 @@ class DeviceConfig(BaseModel):
     relay_url: str | None = None
     relay_token: SecretStr | None = None
     relay_quic_port: Annotated[int, Field(strict=True, ge=1, le=65535)] | None = None
-    accounts: Annotated[dict[str, AccountRoute], Field(min_length=1, max_length=256)]
+    accounts: Annotated[dict[str, AccountRoute], Field(min_length=1)]
 
 
 def _private_root(path: Path) -> Path:
@@ -61,6 +61,16 @@ def configured_socket_exchange(path: str) -> Exchange:
 def configured_exchange(
     path: str, *, origin: str, directory: AccountDirectory, prebound: Collection[str]
 ) -> Exchange:
+    return _compose(path, origin=origin, directory=directory, prebound=prebound, sidecar=False)[0]
+
+
+def configured_sidecar(path: str, *, origin: str, directory: AccountDirectory):
+    return _compose(path, origin=origin, directory=directory, prebound=(), sidecar=True)
+
+
+def _compose(
+    path: str, *, origin: str, directory: AccountDirectory, prebound: Collection[str], sidecar: bool
+):
     from ear_device_exchange import DeviceExchange, ExchangeError
 
     cfg = DeviceConfig.model_validate(_load_config(path))
@@ -102,7 +112,7 @@ def configured_exchange(
             source=source, kind=material.kind, versions=(1,), target=target, max_bytes=limit
         )
 
-    return DeviceExchange(
+    exchange = DeviceExchange(
         cfg.state_dir,
         origin=origin,
         resolve_route=resolve_route,
@@ -112,3 +122,12 @@ def configured_exchange(
         relay_token=cfg.relay_token.get_secret_value() if cfg.relay_token else None,
         relay_quic_port=cfg.relay_quic_port,
     )
+    if not sidecar:
+        return exchange, None
+    from ear_api.device_retention import DeviceRetention
+
+    def check_config():
+        if DeviceConfig.model_validate(_load_config(path)) != cfg:
+            raise ExchangeError("unavailable")
+
+    return exchange, DeviceRetention(exchange, cfg, directory, inboxes, check_config=check_config)

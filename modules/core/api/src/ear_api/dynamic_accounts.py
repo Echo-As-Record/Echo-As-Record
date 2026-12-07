@@ -32,11 +32,8 @@ from ear_api.private_settings import PrivateSettingsFile
 from ear_api.upstream import GatewayError
 
 UNAVAILABLE = "personal_lane_unavailable"
-MAX_DYNAMIC_LANES = 16
 _FILE_LIMIT = 16 * 1024
 _SPOOL_DATABASE = "intake.sqlite3"
-_MAX_DIRECTORY_ENTRIES = 64
-_MAX_OBSERVED_DIGESTS = 2048
 _FILE_NAME = re.compile(r"([a-z0-9][a-z0-9_-]{0,31})\.json")
 _TEMP_NAME = re.compile(r"\.ear-settings-[a-f0-9]{32}\.tmp")
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -108,6 +105,7 @@ class DynamicBinding:
 @dataclass(frozen=True)
 class BindingView:
     lanes: dict[str, DynamicBinding] = field(repr=False)
+    withdrawn: frozenset[str] = field(default_factory=frozenset, repr=False)
 
 
 _Identity = tuple[int, int, int]
@@ -172,11 +170,11 @@ class DynamicAccounts:
         self._resource_root_id = _coordinates(resources, mounts, private=True)[0].identity
         self._lock = Lock()
         self._observed: frozenset[bytes] = frozenset()
-        self._overflow = False
         # Reserve admitted assignments, even if a previously used descriptor is
         # withdrawn. They are immutable for this process; never switch an app or
         # in-flight request to newly supplied resources for the same subject.
         self._claimed: dict[str, DynamicBinding] = {}
+        self._retired: set[str] = set()  # only names and credential hashes outlive confirmed purge
 
     def _decode(self, subject: str, raw: bytes, deny: set[bytes]) -> DynamicBinding | None:
         try:
@@ -225,12 +223,11 @@ class DynamicAccounts:
             return None
 
     def view(self) -> BindingView:
-        """Take a bounded full snapshot under the same directory lock as publication."""
+        """Read each size-bounded descriptor under the publication lock; never truncate the set."""
         lanes: dict[str, DynamicBinding] = {}
         observed: set[bytes] = set()
         with self._lock:
-            if self._overflow:
-                raise GatewayError(503, UNAVAILABLE)
+            missing = set(self._claimed)
             with self._store.locked(write=False) as directory:
                 try:
                     mounts = _mounts()
@@ -239,14 +236,13 @@ class DynamicAccounts:
                     if (info.st_dev, info.st_ino, _mount_id(directory)) != self._binding_root_id:
                         raise ValueError("binding root changed")
                     with os.scandir(directory) as entries:
-                        for index, entry in enumerate(entries):
-                            if index >= _MAX_DIRECTORY_ENTRIES:
-                                raise ValueError("runtime directory capacity")
+                        for entry in entries:
                             match = _FILE_NAME.fullmatch(entry.name)
                             if match is None:
                                 if not _TEMP_NAME.fullmatch(entry.name):
                                     raise ValueError("unexpected runtime directory entry")
                                 continue
+                            missing.discard(match[1])  # present but invalid is not withdrawn
                             info = entry.stat(follow_symlinks=False)
                             if not _private_file(info) or info.st_size > _FILE_LIMIT:
                                 # An unsafe file is not a binding. Previously
@@ -262,20 +258,16 @@ class DynamicAccounts:
                                 raise ValueError("registry changed during read")
                             if lane := self._decode(match[1], raw, observed):
                                 lanes[match[1]] = lane
-                    if len(lanes) > MAX_DYNAMIC_LANES:
-                        raise ValueError("runtime lane capacity")
                 except (OSError, RuntimeError, ValueError):
                     raise GatewayError(503, UNAVAILABLE) from None
-            if len(self._observed | observed) > _MAX_OBSERVED_DIGESTS:
-                self._overflow = True
-                raise GatewayError(503, UNAVAILABLE)
             self._observed = self._observed | observed
             occurrences = Counter(key for lane in lanes.values() for key in lane.keys)
             claimed = {key: subject for subject, lane in self._claimed.items() for key in lane.keys}
             eligible = {
                 subject: lane
                 for subject, lane in lanes.items()
-                if self._claimed.get(subject, lane) == lane
+                if subject not in self._retired
+                and self._claimed.get(subject, lane) == lane
                 and all(
                     key not in self._reserved
                     and occurrences[key] == 1
@@ -283,7 +275,15 @@ class DynamicAccounts:
                     for key in lane.keys
                 )
             }
-            return BindingView(eligible)
+            return BindingView(eligible, frozenset(missing))
+
+    def retire_purged(self, physical: str) -> None:
+        """Only _RuntimeApps, after matching durable completion. Release the listener, not keys."""
+        with self._lock:
+            previous = self._claimed.pop(physical)
+            self._retired.add(physical)
+            self._reserved.update(previous.digests)
+            # _observed is deliberately untouched: old private keys still cannot log in.
 
     def denied(self, credential: SecretStr) -> bool:
         digest = _digest(credential.get_secret_value())
@@ -294,7 +294,6 @@ class DynamicAccounts:
         with self._lock:
             self._observed = frozenset()
             self._claimed.clear()
-            self._overflow = False
 
     def validate_resources(
         self, subject: str, lane: DynamicBinding, *, cold: bool
@@ -340,13 +339,13 @@ class DynamicAccounts:
 
     def claim(self, subject: str, lane: DynamicBinding) -> None:
         with self._lock:
+            if subject in self._retired or any(key in self._reserved for key in lane.keys):
+                raise GatewayError(503, UNAVAILABLE)
             previous = self._claimed.get(subject)
             if previous is not None:
                 if previous != lane:
                     raise GatewayError(503, UNAVAILABLE)
                 return
-            if len(self._claimed) >= MAX_DYNAMIC_LANES or any(
-                key in other.keys for other in self._claimed.values() for key in lane.keys
-            ):
+            if any(key in other.keys for other in self._claimed.values() for key in lane.keys):
                 raise GatewayError(503, UNAVAILABLE)
             self._claimed[subject] = lane

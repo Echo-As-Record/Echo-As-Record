@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, SecretStr
 
 from ear_api.account_directory import AccountDirectory
 from ear_api.cli import _load_config
-from ear_api.device_config import configured_exchange
+from ear_api.device_config import configured_sidecar
 from ear_api.device_socket import socket_app
 
 
@@ -34,13 +34,15 @@ def run(path: str) -> None:
     directory = endpoint.parent.stat()
     if directory.st_uid != os.geteuid() or stat.S_IMODE(directory.st_mode) != 0o700:
         raise ValueError("socket directory must be private and owned by the service")
-    exchange = configured_exchange(
+    exchange, retention = configured_sidecar(
         str(settings.exchange_config),
         origin=settings.origin,
         directory=AccountDirectory(settings.directory_file),
-        prebound=(),
     )
-    app = socket_app(exchange, bearer=settings.bearer)
+    assert retention is not None
+    app = socket_app(
+        exchange, bearer=settings.bearer, retention=retention, drain_retention=retention.drain
+    )
     config = uvicorn.Config(
         app, ws="none", lifespan="on", proxy_headers=False, access_log=False, log_level="warning"
     )

@@ -257,17 +257,32 @@ class ApiView:
         _require(directory.arguments == ("/ear-c32/directory/accounts.json",))
         _require(directory.binds == (binds["/ear-c32/directory"].directory_bind(read_only=False),))
         helpers = tuple(binds.values())
-        for op in ("prepare", "verify", "publish"):
+        purge_specs = [
+            s
+            for s in assembly.launches
+            if s.operation == "layout" and s.extra_argv == ("purge", _CONFIG)
+        ]
+        _require(not purge_specs or self.binding.installation_mode == "fresh")
+        for op in ("prepare", "verify", "publish", *(("purge",) if purge_specs else ())):
             spec = assembly.select("layout", extra_argv=(op, _CONFIG))
             _require(spec.entrypoint == "/opt/ear-c32/mapped_lane_layout.py")
             _require(spec.arguments == (op, _CONFIG))
+            writable = (
+                {"/ear-c32/registry", "/ear-c32/resources", "/ear-c32/policy", "/ear-c32/materials"}
+                if op == "purge"
+                else {"/ear-c32/directory", "/ear-c32/registry", "/ear-c32/resources"}
+            )
             expected = {
-                b.target: b.directory_bind(
-                    read_only=b.target
-                    not in {"/ear-c32/directory", "/ear-c32/registry", "/ear-c32/resources"}
-                )
+                b.target: b.directory_bind(read_only=b.target not in writable)
                 for b in helpers
+                if not purge_specs or b.target != "/ear-c32/api-run"
             }
+            if op == "purge":
+                _require(
+                    all(
+                        not b.read_only and b.uid == 110000 for b in helpers if b.target in writable
+                    )
+                )
             _require({b.target: b for b in spec.binds} == expected)
         for op in ("service_prepare", "service_verify"):
             spec = assembly.select(op)
@@ -327,7 +342,7 @@ class ApiView:
             for b in spec.binds:
                 if type(b) is launch.DirectoryBind:
                     _require(b == common[b.target] and b.read_only)
-        _require(len(assembly.launches) == 6 + len(extra) + len(retained))
+        _require(len(assembly.launches) == 6 + len(extra) + len(retained) + len(purge_specs))
 
     def retained_probe_argv(self, subject: str, role: str) -> tuple[str, ...]:
         """Next-integration API: attested original-path probe, NOT an execution permit.
@@ -472,7 +487,8 @@ class ApiView:
 
             status = None
             if self.warm is not None and not api_only:
-                _require(b.installation_mode == "fresh" and self._target is not None)
+                if b.installation_mode != "fresh" or self._target is None:
+                    raise ValueError(_ERROR)
                 local._check_octopus_target(self._target)
                 reply = self.warm.query(
                     before["state"]["Pid"],
@@ -489,17 +505,22 @@ class ApiView:
                     subject=subject,
                     **({"listing": listing} if listing else {}),
                 )
-                _require(type(reply) is list and len(reply) == 2)
+                if type(reply) is not list or len(reply) != 2:
+                    raise ValueError(_ERROR)
                 info, status = reply
                 _require(
                     status is None if subject is None and listing is None else type(status) is dict
                 )
+                if status is not None and type(status) is not dict:
+                    raise ValueError(_ERROR)
                 local._check_octopus_target(self._target)
             else:
                 _require(subject is None and listing is None)
                 result = self._docker("exec", *args(_API_PROBE))
                 _require(result.returncode == 0 and len(result.stdout) <= 16384)
                 info = json.loads(result.stdout)
+            if type(info) is not dict:
+                raise ValueError(_ERROR)
             _require(
                 set(info)
                 == {
@@ -627,12 +648,61 @@ class SmokeLock:
 
 class OctopusRuntime(Runtime):
     def __init__(
-        self, *args, smoke: SmokeLock, provision_only: bool = False, helper_pool=None, **kwargs
+        self,
+        *args,
+        smoke: SmokeLock,
+        provision_only: bool = False,
+        helper_pool=None,
+        account_purge=False,
+        **kwargs,
     ):
         super().__init__(*args, **kwargs)
         self.helper_pool = helper_pool
         self.smoke = smoke
         self.provision_only = provision_only
+        self.account_purge = account_purge
+        self._purge_stamp = None
+        self._purge_poll = 0.0
+
+    def _purge_pass(self, inventory, mapped, fingerprint, stop):
+        from account_purge_dispatch import DeviceResources, dispatch, journal_root
+        from fresh_lane_purge import purge_fresh_lane
+        from mapped_cleanup_services import FreshServices
+        from mapped_layout_client import MappedPurgeAdapter
+
+        # A single read-only probe on directory change (or to recheck a lease
+        # still draining). Do not repeatedly fork a helper on every idle pass.
+        info = inventory.account_directory_file.parent.stat(follow_symlinks=False)
+        stamp = (info.st_dev, info.st_ino, info.st_ctime_ns)
+        if stamp == self._purge_stamp and time.monotonic() < self._purge_poll:
+            return
+        self._purge_stamp = stamp
+        self._purge_poll = time.monotonic() + 5
+        mapped.check_launches(inventory)
+
+        def execute(ticket, guard, initialization):
+            logical, physical, revision = ticket
+            view = mapped.backend.attest
+            _require(isinstance(view, ApiView) and view.binding.installation_mode == "fresh")
+            _require(not self.provision_only and not view.existing_subjects)
+            purge_fresh_lane(
+                inventory,
+                logical_subject=logical,
+                physical_subject=physical,
+                revision=revision,
+                journal_root=journal_root(inventory.managed_runtime_resources_directory),
+                mapped_resource_root=mapped.layout.resource_root,
+                guard=guard,
+                services=FreshServices(mapped.backend, self.slot_directory, self.smoke),
+                mapped=MappedPurgeAdapter(mapped.layout, logical, physical, revision),
+                devices=DeviceResources(view, logical, physical, revision),
+                never_initialized=initialization == "uninitialized",
+                pending_without_plan=initialization == "pending",
+            )
+
+        status = dispatch(self, inventory, mapped, fingerprint, stop, execute=execute)
+        if status != "idle":
+            _emit(Report("purge_" + status))
 
     def _mapped_pass(self, inventory, mapped, fingerprint, stop):
         # Runtime.run already acquired the sole inventory owner lock. Warm no
@@ -640,6 +710,14 @@ class OctopusRuntime(Runtime):
         if self.helper_pool is not None and self.helper_pool.token is None:
             mapped.check_launches(inventory)
             self.helper_pool.__enter__()
+        if self.account_purge and not stop.is_set():
+            try:
+                self._purge_pass(inventory, mapped, fingerprint, stop)
+            except Exception:
+                # A purge helper that cannot read its queue (or lost a final CAS
+                # reply) does not authorize deletion, nor should it stop signups
+                # for every other account. The normal pass attests its own view.
+                _emit(Report("purge_unavailable"))
         if not self.provision_only:
             return super()._mapped_pass(inventory, mapped, fingerprint, stop)
 
@@ -732,9 +810,16 @@ class DrainingDirectoryClient(ManagedDirectoryClient):
             return super()._call(op, **args)
         try:
             if op == "runtime_status":
-                reply = self.status_view._verify(subject=args["subject"])
+                subject = args.get("subject")
+                if not isinstance(subject, str):
+                    raise ValueError(_ERROR)
+                reply = self.status_view._verify(subject=subject)
             else:
-                reply = self.status_view._verify(listing=op)
+                cursor = args.get("cursor", "")
+                if not isinstance(cursor, str):
+                    raise ValueError(_ERROR)
+                listing = op + (":" + cursor if cursor else "")
+                reply = self.status_view._verify(listing=listing)
         except ValueError:
             reply = None
         if type(reply) is dict and type(reply.get("v")) is int and reply["v"] == 1:
@@ -759,7 +844,7 @@ class DrainingLayoutClient(MappedLayoutClient):
         _require(len(data) <= 1024)
         result = _helper_exchange((*self.launcher, operation, str(self.api_config)), data)
         raw = (json.dumps(result, sort_keys=True, separators=(",", ":")) + "\n").encode()
-        _require(len(raw) <= 64)
+        _require(len(raw) <= (96 if operation == "purge" else 64))
         return raw
 
 
@@ -836,6 +921,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="fresh reconcile only; never dispatch recording/extraction/materials",
     )
+    parser.add_argument(
+        "--account-purge",
+        action="store_true",
+        help="consume administrator-confirmed purge requests on an attested fresh installation",
+    )
     parser.add_argument("--warm-helper-limit", type=int, choices=range(7), default=0)
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--once", action="store_true")
@@ -863,6 +953,10 @@ def main(argv: list[str] | None = None) -> int:
         binding = BindingConfig.model_validate(read_document(args.binding))
         _require(binding.installation_mode == args.installation_mode)
         _require(not args.provision_only or binding.installation_mode == "fresh")
+        _require(
+            not args.account_purge
+            or (args.serve and not args.provision_only and binding.installation_mode == "fresh")
+        )
         if args.warm_helper_limit:
             from warm_mapped_helpers import WarmPool
 
@@ -882,6 +976,7 @@ def main(argv: list[str] | None = None) -> int:
             mapped=mapped,
             smoke=smoke,
             provision_only=args.provision_only,
+            account_purge=args.account_purge,
             helper_pool=helper_pool,
         ).run(
             serve=args.serve,

@@ -46,12 +46,8 @@ class StandbySlot:
         current = directory.standby_slot()
         if current is None:
             self.offered = None
-            # Do not displace an actual cold pending signup at the last slot.
+            # Pending user work wins over speculative preparation.
             if directory.pending_initializations():
-                return None
-            control = inventory.managed_runtime_resources_directory
-            if len(list(control.iterdir())) >= inventory.max_lanes:
-                self.next_check = monotonic() + RENEW
                 return None
             return directory.reserve_slot()
         if current[1] == "blocked":

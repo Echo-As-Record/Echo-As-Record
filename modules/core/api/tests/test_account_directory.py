@@ -515,7 +515,25 @@ def test_capacity_reserves_space_for_revocation(seeded, monkeypatch) -> None:
     directory, admin = seeded
     bearer = admin.credential
     directory.create(bearer, subject="member")
-    monkeypatch.setattr(account_directory, "_MAX_ISSUES", 2)
+    # Set the byte budget to exactly two admitted entries' worst lifecycle shape.
+    with directory._file.locked(write=False) as fd:
+        state = directory._read(fd)
+    worst = state.model_copy(
+        update={
+            "accounts": [
+                a.model_copy(
+                    update={
+                        "role": "admin",
+                        "state": "disabled",
+                        "initialization": "uninitialized",
+                        "revision": account_directory.MAX_REVISION,
+                    }
+                )
+                for a in state.accounts
+            ]
+        }
+    )
+    monkeypatch.setattr(account_directory, "_LIMIT", len(worst.model_dump_json()) + 1)
     fail(409, "account_directory_capacity", directory.create, bearer, subject="extra")
     assert directory.disable(bearer, subject="member", expected_revision=1).state == "disabled"
     fail(
@@ -527,3 +545,9 @@ def test_capacity_reserves_space_for_revocation(seeded, monkeypatch) -> None:
         expected_revision=2,
     )
     assert directory.remove(bearer, subject="member", expected_revision=2).state == "removed"
+    pending = directory.request_purge(
+        bearer, subject="member", confirm_subject="member", expected_revision=3
+    )
+    assert pending.purge_state == "pending"
+    assert directory.finish_purge("member", physical="member", expected_revision=4, success=True)
+    assert directory.read_account(bearer, subject="member").purge_state == "completed"

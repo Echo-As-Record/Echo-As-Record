@@ -89,7 +89,7 @@ def _registry(root: Path) -> tuple[str, ...]:
     if (
         config.keys() != {"lanes"}
         or not isinstance(names, list)
-        or not 1 <= len(names) <= 8
+        or not names
         or any(
             not isinstance(name, str) or not _SUBJECT.fullmatch(name) or name == "slot"
             for name in names
@@ -274,7 +274,6 @@ def dispatch(
         if (
             slot_directory is None
             or admission is None
-            or len(candidates) > 16
             or any(not isinstance(name, str) or not _SUBJECT.fullmatch(name) for name in candidates)
             or len(set(candidates)) != len(candidates)
         ):

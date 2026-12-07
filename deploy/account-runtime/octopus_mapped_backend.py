@@ -177,8 +177,10 @@ def _helper_exchange(
     UNKNOWN, not proof that prepare did not commit. Never kill the namespace's
     PID 1 to implement a host timeout. No stderr or exception text is exposed.
     """
-    # The directory protocol projects up to 257 rows; all other fixed ops retain 8 KiB.
+    # The directory protocol pages large projections; other fixed ops retain 8 KiB.
     limit = 24 * 1024 if directory_projection else _REPLY_LIMIT
+    # Only the attested fixed purge selector gets the 120 s helper/135 s transport pair.
+    timeout = 135.0 if argv[-2:] == ("purge", "/ear-c32/api-config/api.json") else _HELPER_TIMEOUT
     _require(len(data) <= _REQUEST_LIMIT)
     try:
         with _draining_signals() as stopped:
@@ -188,7 +190,7 @@ def _helper_exchange(
                 raw = pool.exchange(
                     argv,
                     data,
-                    timeout=_HELPER_TIMEOUT,
+                    timeout=timeout,
                     reply_limit=limit,
                     permit=lambda: not stopped[0],
                 )
@@ -206,7 +208,7 @@ def _helper_exchange(
                 start_new_session=True,
             )
             assert proc.stdin is not None and proc.stdout is not None
-            deadline = monotonic() + _HELPER_TIMEOUT
+            deadline = monotonic() + timeout
             try:
                 with proc.stdin:
                     view = memoryview(data)
