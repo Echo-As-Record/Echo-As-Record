@@ -1,0 +1,65 @@
+---
+audience: human
+doc-type: guide
+based-on: C30–C32、独立 fresh 安装器与 mapped 运行器；生产开通和录音分别验收
+---
+
+# 在新服务器上部署受管 Ear
+
+这条路径不使用旧实例、旧账号、旧 GPU 锁或测试数据库。先部署私有 Web/API 与 PostgreSQL，再由宿主管理员准入隔离策略，最后才开账号服务。**看到登录页不是个人空间已就绪；账号开通也不代表录音已经可用。** 从旧安装升级、删库重来或接管不明容器均不在此命令范围内。
+
+## 1. 配置一次，重复执行同一命令
+
+目标环境是 Debian Linux amd64、systemd/cgroup v2、UID/GID 1000 的可信服务用户、有 ACL 的本地文件系统、专用 rootless Docker 引擎和 Unix socket。当前 mapped 后端只支持 `0 1000 1; 1 100000 65536` 的 UID/GID 映射。制品构建使用 `uv`、CPython 3.12 和目标系统原生共享库；系统 Python 需 3.11+。不要在 rootful Docker、任意 UID 或共享 mapped 业务 UID 上套用这套模板。rootless 用户服务应在注销后仍常驻。初次构建需能获取已锁定的依赖和基础镜像，或预装相同不可变制品。
+
+空 Debian 主机先按 [rootless 前置环境指引](debian-rootless.md)运行仓库的检查或显式安装命令。已有合规专用引擎时不必重装。默认在目标机从源码编译还需要系统安装的 Docker Buildx 插件；离线主机可使用独立构建机从同版仓库生成的 `api_image`。
+
+在干净的、已审阅的版本 checkout 中，以服务用户运行；复制[站点示例](site.example.json)到仓库外，并改成自己的 HTTPS 域名和允许的模型基址。`reserved_ports` 填本地管理端口和已有的回源端口；不要在站点文件中填写 API Key、账号口令或 DSN。`state` 必须是该用户家目录的直接子目录，首装时**不能已存在**。
+
+```sh
+python3 -IB deploy/fresh-host/install.py plan      --site ~/ear-site.json
+python3 -IB deploy/fresh-host/install.py bootstrap --site ~/ear-site.json
+python3 -IB deploy/fresh-host/install.py verify    --site ~/ear-site.json
+```
+
+- `plan` 不联网、不创建目录。`bootstrap` 包含 `install` 和 `prepare-runtime`：创建独立库、私有 Web、首个管理员；检查真实登录；构建冻结 rootfs、生成六项运行配置、固定客户端/daemon/挂载/锁身份；验证 PostgreSQL 回环代理的 SCRAM 正反例；最后输出给 root 审阅的包。API/PG 均 `network=none`、不向 Docker 发布 TCP 端口；新建的 PG 转发只监听 `127.0.0.1`。业务服务不挂载 Docker socket。
+- 自定义 Docker 路径用 `--docker /绝对路径/docker` 和站点字段 `docker_socket`；`api_image` 可指定独立核对的本地同版 API 镜像 ID（`sha256:…`），否则从 checkout 构建。PG/NATS 用固定 digest。构建和下载需要满足各自的供应链与网络前提。
+- **重跑不是重置。** 在未开账号的完整代上，第二次 `bootstrap` 核对原容器、原锁、原集群、运行制品及同一份宿主交付包；不会重发管理员口令。已启用且有开通回执的代再次 `bootstrap` 时转为核对原开通服务，不会重装备品。只查私有服务可用 `verify`。`verify` 是私有核心检查，不表示所有用户可用。
+- owner 凭据只在此代的 `private/mapped/bootstrap/owner.json`，由管理员本地安全交接；目录不挂入业务 API，不打印凭据。恢复请使用完整受保护的备份；不要仅复制这个文件或删除锁。
+
+## 2. 一次性的宿主准入
+
+网络规则是 root 的权限，不从 Web/API 或用户自己的 JSON 自行取得。`bootstrap` 产生一个确定性的 `host/enrollment.tar`，内含该代的保留端口、冻结运行器标识、独立 root 网络守卫、启动单元和仅 owner 可访问的 Web 转发单元，**不含口令和录音**。审核依据与限制见[网络守卫](../clean-install/fresh-network.md)。在空的专用主机完成一次；不要在已有业务占用同一映射 UID 时试运行。
+
+由独立可信的 root 管理会话将包复制至 `/root`，**与独立审核的 SHA-256 比对**，再解包到 `/root` 的全新 0700 子目录（不要在服务用户可改写的 checkout 或临时目录执行 root 脚本）。在该目录运行：
+
+```sh
+bash ./enroll.sh
+```
+
+安装器不替换内容不同的既有文件、不清空整张防火墙、不转授任意 sudo。启动时从空授权集开始；冲突的旧防火墙、活跃的不明 worker、意外监听者或动态登记失败都会拒绝。部分失败留下拒绝规则是预期行为；不能靠重新建一份锁或写 `trusted=true` 处理。root 包默认**不开放公网或局域网端口**。Web 的 owner Unix socket 可用 SSH 转发；浏览器端 HTTPS、网关身份和 LAN 回源按站点单独管理。本流程不改已有 Caddy 站点。
+
+## 3. 账号开通与录音分开
+
+新代账号运行器只允许 `fresh --provision-only --once`，只开通/验证每户的数据库、Storage、NATS 与 Gateway。新的后台服务顺序执行这个一次性动作；遇到不确认的结果停止，不盲重试。**它不启动录音、提取、配对或使用 GPU，不借用旧的录音 RPC。**
+
+准备并审核本站的[离线软件身份](recording-profile.md)。当前账号布局仍保存录音适配器配置，因此需要真实软件制品与镜像身份；这些检查不代表获得 GPU 执行权。不要临时编一个 `adapter_version`。宿主准入完成后才运行：
+
+```sh
+python3 -IB deploy/fresh-host/install.py enable-accounts --site ~/ear-site.json \
+  --recording-contract /absolute/private/recording-contract.json
+```
+
+录音配置不是宿主命令，网页不接受操作系统路径。此动作先验证真实网络准入、API 进程和七个挂载、受保护的数据路径与私有 PG，再执行一次实际 reconcile。一次 reconcile 成功只代表这次处理完成；**要验证个人空间，仍需真实账号从网页提交初始化，等待 ready，读写自己的数据，并用第二个账号证实不能跨户读写。** 未接入独立的、按任务授权的录音执行端前，不可把本模式提升为录音派工。
+
+## 4. 复验与故障处置
+
+在专用测试机使用另一份指向**从未存在的状态目录**的站点配置，运行[可复用验收](accept_empty.py)。它连续运行两次安装，检查原容器/锁回执、执行文件、配置和数据库集群是否保持一致；默认不执行特权包，也不把测试机指向现有实例。
+
+```sh
+python3 -IB deploy/fresh-host/accept_empty.py --site ~/ear-acceptance-site.json
+```
+
+安装中断、镜像/配置不符、Docker socket 换 inode、制品更换或锁丢失时会拒绝接管。保留现场，先核对运行进程、容器和私有状态再制定恢复；本命令不带强制覆盖、自动回滚或清库选项。停止账号开通应停止该代的 `ear-…-accounts.service` 并单独排空已启动的每户服务；不要误以为停定时协调器就停止数据库或已有连接。新的执行器和现有录音数据都不是安装器的回滚素材。
+
+已完成独立 root 准入的专用验收机，再按[两户真实读写验收](accept_accounts.md)建立两户、验证初始化和跨户拒绝。不要对自己的生产实例运行这个造测试账号的命令。

@@ -540,6 +540,7 @@ class _DockerTarget:
     socket_identity: tuple[int, ...] | None = None
     client: Path | None = None
     client_identity: tuple[int, ...] | None = None
+    fresh: bool = False  # Only the protected fresh mapped binding can select this posture.
 
 
 def _system_docker() -> _DockerTarget:
@@ -598,10 +599,16 @@ def _octopus_identity(path: Path, *, client: bool) -> tuple[int, ...]:
 
 def _check_octopus_target(target: _DockerTarget) -> None:
     try:
+        identity = _octopus_identity
+        if target.fresh:
+            # Host supervisor only. Restricted mapped workers never resolve Docker.
+            from fresh_docker_target import fresh_identity
+
+            identity = fresh_identity
         if (
             target.client is None
-            or _octopus_identity(target.client, client=True) != target.client_identity
-            or _octopus_identity(target.socket, client=False) != target.socket_identity
+            or identity(target.client, client=True) != target.client_identity
+            or identity(target.socket, client=False) != target.socket_identity
         ):
             raise ValueError("identity mismatch")
     except (OSError, ValueError):
@@ -634,9 +641,29 @@ def _docker(*args: str, target: _DockerTarget | None = None) -> subprocess.Compl
     return result
 
 
-def _broker_target(mode: NatsDockerMode) -> _DockerTarget:
+def _broker_target(mode: NatsDockerMode, *, fresh: dict | None = None) -> _DockerTarget:
     try:
-        if mode == "octopus-rootless":
+        expected_name = "vm-octopus"
+        if fresh is not None:
+            from fresh_docker_target import canonical_path, capture_fresh_docker
+
+            client, socket = (canonical_path(fresh[k]) for k in ("client", "socket"))
+            expected_name = fresh["daemon_name"]
+            if (
+                mode != "octopus-rootless"
+                or capture_fresh_docker(client, socket, expected_name) != fresh
+            ):
+                raise ValueError("fresh Docker binding mismatch")
+            target = _DockerTarget(
+                mode,
+                socket,
+                "0:0",
+                tuple(fresh["socket_identity"]),
+                client,
+                tuple(fresh["client_identity"]),
+                fresh=True,
+            )
+        elif mode == "octopus-rootless":
             client, socket = _octopus_paths(os.geteuid())
             target = _DockerTarget(
                 mode,
@@ -693,7 +720,7 @@ def _broker_target(mode: NatsDockerMode) -> _DockerTarget:
         ):
             raise ValueError("Docker daemon is not designated for disposable NATS tests")
         if mode == "octopus-rootless" and (
-            name != ["vm-octopus"]
+            name != [expected_name]
             or not (
                 labels is None
                 or (isinstance(labels, list) and all(isinstance(label, str) for label in labels))

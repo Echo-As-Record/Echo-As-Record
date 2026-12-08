@@ -8,7 +8,8 @@ an alternative service/worker implementation. Directory argv belongs to Runtime.
 The host Gateway wrapper must allow reviewed newuidmap/newgidmap privilege;
 NoNewPrivileges is enforced by the launcher AFTER mapping, not on that host unit.
 
-Gateway units ALWAYS run this file --gateway HOST_LANE_ROOT. Provision persists
+Gateway units run this file with the pinned --gateway (legacy) or --fresh-gateway
+entrypoint and HOST_LANE_ROOT. The fresh wrapper gates independent restarts. Provision persists
 an intent before starting the unit; the wrapper durably spends a one-time start
 fence BEFORE Popen. Only that first invocation may select --initialize. Every
 restart is normal, even if the HTTP-ready receipt was lost. A pre-journal crash
@@ -486,6 +487,7 @@ class GatewayServices(_DrainingServices):
 
     @staticmethod
     def argv(lane: Lane) -> list[str]:
+        # Keep the network gate on independent user-systemd restarts too.
         # No initialize selector, credential or private mapped path in unit argv.
         return [
             sys.executable,
@@ -498,6 +500,12 @@ class GatewayServices(_DrainingServices):
         ]
 
 
+class FreshGatewayServices(GatewayServices):
+    @staticmethod
+    def argv(lane: Lane) -> list[str]:
+        return [*GatewayServices.argv(lane)[:-2], "--fresh-gateway", str(lane.root)]
+
+
 class OctopusMappedBackend(local.LocalLaneBackend):
     """Use only the same-UID HOST helpers from LocalLaneBackend, never its flows."""
 
@@ -508,6 +516,8 @@ class OctopusMappedBackend(local.LocalLaneBackend):
         assembly_path: Path,
         attest: Callable[[], None],
         layout: MappedLayoutClient,
+        fresh_network: bool = False,
+        broker_target: Callable[[], local._DockerTarget] | None = None,
     ) -> None:
         inventory.require_managed_nats()
         _absolute(assembly_path)
@@ -525,7 +535,17 @@ class OctopusMappedBackend(local.LocalLaneBackend):
         self.attest = attest
         self.layout = layout
         self.services = StorageServices()
-        self.gateway_services = GatewayServices()
+        self.fresh_network = fresh_network
+        self._selected_broker = broker_target
+        self.gateway_services = FreshGatewayServices() if fresh_network else GatewayServices()
+
+    def _broker_target(self):
+        if self.fresh_network:
+            _require(self._selected_broker is not None)
+            assert self._selected_broker is not None
+            return self._selected_broker()
+        _require(self._selected_broker is None)
+        return local._broker_target(self.inventory.nats_docker_mode)
 
     def _view(self) -> None:
         try:
@@ -570,7 +590,11 @@ class OctopusMappedBackend(local.LocalLaneBackend):
         _require(inventory is self.inventory and layout is self.layout)
         _require(isinstance(directory, ManagedDirectoryClient))
         self._global()
-        network_guard(self.inventory.managed_runtime_resources_directory, register=True)
+        network_guard(
+            self.inventory.managed_runtime_resources_directory,
+            register=True,
+            fresh=self.fresh_network,
+        )
         return True
 
     def _bound(self, lane: Lane, check: Callable[[], None]) -> None:
@@ -689,34 +713,41 @@ class OctopusMappedBackend(local.LocalLaneBackend):
                 read_only,
             )
 
-        recording = (
-            *(bind(n, n, True) for n in ("directory", "policy")),
-            bind("recording-config", "config", True),
-            *(bind(n, n, False) for n in ("spool", "scratch", "worker-policy")),
-        )
-        for source, target in launcher._RECORDING_BINDS:
-            # These are HOST native 0711 directories, not mapped private dirs.
-            with launcher._open_chain(source, protected=True) as fd:
-                pin = launcher.InodePin.capture(os.fstat(fd))
-            recording += (launcher.DirectoryBind(source, target, pin, True),)
-        extraction = (
-            bind("directory", "directory", True),
-            bind("extraction-config", "config", True),
-            bind("extraction-state", "extraction-state", False),
-        )
+        subject = lane.plan.subject
+        workers = ()
+        # Fresh binding currently admits account services only. A protected
+        # profile/settings receipt is not a per-request grant to old RPC lanes.
+        # Do not even inspect the legacy socket directories in this mode.
+        if not self.fresh_network:
+            recording = (
+                *(bind(n, n, True) for n in ("directory", "policy")),
+                bind("recording-config", "config", True),
+                *(bind(n, n, False) for n in ("spool", "scratch", "worker-policy")),
+            )
+            for source, target in launcher._RECORDING_BINDS:
+                with launcher._open_chain(source, protected=True) as fd:
+                    pin = launcher.InodePin.capture(os.fstat(fd))
+                recording += (launcher.DirectoryBind(source, target, pin, True),)
+            extraction = (
+                bind("directory", "directory", True),
+                bind("extraction-config", "config", True),
+                bind("extraction-state", "extraction-state", False),
+            )
+            workers = (
+                launcher.LaunchSpec("recording", subject, (), _RECORDING, (subject,), recording),
+                launcher.LaunchSpec(
+                    "service_verify", subject, ("extraction",), _EXTRACTION, (subject,), extraction
+                ),
+            )
         gateway = (
             bind("model-profile", "profile", True),
             bind("gateway-journal", "journal", False),
             bind("gateway-writer", "writer", True),
         )
-        subject = lane.plan.subject
         return replace(
             base,
             launches=(
-                launcher.LaunchSpec("recording", subject, (), _RECORDING, (subject,), recording),
-                launcher.LaunchSpec(
-                    "service_verify", subject, ("extraction",), _EXTRACTION, (subject,), extraction
-                ),
+                *workers,
                 launcher.LaunchSpec(
                     "gateway", subject, (), _SERVICES, ("gateway", subject), gateway
                 ),
@@ -772,7 +803,8 @@ class OctopusMappedBackend(local.LocalLaneBackend):
                 }.items()
             )
         )
-        GatewayServices()._verify_unit(unit, lane)
+        service = FreshGatewayServices() if self.fresh_network else GatewayServices()
+        service._verify_unit(unit, lane)
         pid = state.get("MainPID", "")
         _require(pid.isascii() and pid.isdecimal() and int(pid) > 1)
         return int(pid)
@@ -839,10 +871,10 @@ class OctopusMappedBackend(local.LocalLaneBackend):
 
     def __call__(self, lane: Lane, check: Callable[[], None]) -> VerifiedLane:
         self._bound(lane, check)
-        network_guard(lane.root.parent, register=True)
+        network_guard(lane.root.parent, register=True, fresh=self.fresh_network)
         self._socket_spec(lane, create=True)
         check()
-        target = local._broker_target(self.inventory.nats_docker_mode)
+        target = self._broker_target()
         check()
         self._broker(lane, check, target)
         if lane.plan.standby_database:
@@ -863,7 +895,7 @@ class OctopusMappedBackend(local.LocalLaneBackend):
         write_document(lane.root / _INTENT, _marker(lane, assembly))
         self._socket_spec(lane)
         check()
-        network_guard(lane.root.parent)
+        network_guard(lane.root.parent, fresh=self.fresh_network)
         pid = self.services(lane)
         check()
         self.gateway_services(lane)
@@ -874,14 +906,14 @@ class OctopusMappedBackend(local.LocalLaneBackend):
         write_document(lane.root / _READY, _marker(lane, assembly))
         self.layout.verify(lane.plan)
         check()
-        network_guard(lane.root.parent)
+        network_guard(lane.root.parent, fresh=self.fresh_network)
         return VerifiedLane(entries["api_user"]["token"])
 
     def _resume_metadata(self, lane: Lane, check: Callable[[], None]):
         """Stock readonly resume checks, deliberately excluding spool/journal I/O."""
         self._socket_spec(lane)
         check()
-        target = local._broker_target(self.inventory.nats_docker_mode)
+        target = self._broker_target()
         check()
         dsn = local._database(self.inventory, lane, check, resume=True)
         entries = local._identities(dsn, lane, check, resume=True)
@@ -946,23 +978,26 @@ class OctopusMappedBackend(local.LocalLaneBackend):
 
     def resume(self, lane: Lane, check: Callable[[], None]) -> VerifiedLane:
         self._bound(lane, check)
-        network_guard(lane.root.parent)
+        network_guard(lane.root.parent, fresh=self.fresh_network)
         entries, rule_id = self._resume_metadata(lane, check)
         self.layout.verify(lane.plan)
         self._verify_assembly(lane, entries, rule_id)
         check()
-        network_guard(lane.root.parent)
+        network_guard(lane.root.parent, fresh=self.fresh_network)
         pid = self.services(lane)
         check()
         self.gateway_services(lane)  # Persisted ready/start fences force normal.
         self._verify(lane, entries, check, service_pid=pid, register=False)
         check()
-        network_guard(lane.root.parent)
+        network_guard(lane.root.parent, fresh=self.fresh_network)
         return VerifiedLane(entries["api_user"]["token"])
 
     def verify_ready(self, lane: Lane, check: Callable[[], None]) -> MappedWork:
+        # Returns executable work, not merely account/Storage readiness. No
+        # generation-scoped, server-enforced execution session exists for fresh.
+        _require(not self.fresh_network)
         self._bound(lane, check)
-        network_guard(lane.root.parent)
+        network_guard(lane.root.parent, fresh=self.fresh_network)
         entries, rule_id = self._resume_metadata(lane, check)
         self.layout.verify(lane.plan)
         self._verify_assembly(lane, entries, rule_id)
@@ -1043,7 +1078,7 @@ def _gateway_lock(root: Path) -> Iterator[None]:
             os.close(fd)
 
 
-def gateway_wrapper(root: Path) -> int:
+def gateway_wrapper(root: Path, *, fresh_network: bool = False) -> int:
     """Host-only unit entrypoint. Its stdout never escapes the private child pipe."""
     try:
         _absolute(root)
@@ -1051,7 +1086,7 @@ def gateway_wrapper(root: Path) -> int:
         lane = Lane(Plan.model_validate(read_document(root / "plan.json")), root)
         _require(root.name == lane.plan.subject)
         _require_control_lane(lane)
-        network_guard(root.parent)
+        network_guard(root.parent, fresh=fresh_network)
         path = root / _ASSEMBLY
         assembly = launcher.load_assembly(path)
         marker = _marker(lane, assembly)
@@ -1208,10 +1243,10 @@ def _gateway_child(
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    if len(args) != 2 or args[0] != "--gateway":
+    if len(args) != 2 or args[0] not in {"--gateway", "--fresh-gateway"}:
         return 2
     os.umask(0o077)
-    return gateway_wrapper(Path(args[1]))
+    return gateway_wrapper(Path(args[1]), fresh_network=args[0] == "--fresh-gateway")
 
 
 if __name__ == "__main__":

@@ -97,10 +97,79 @@ def test_controller_reject_is_not_trusted(fixture, monkeypatch, action):
     assert calls == (["set-local"] if action == "set-local" else ["set-local", "gate"])
 
 
+def test_v2_cannot_use_the_historic_clean_controller(fixture):
+    root, calls, _ = fixture
+    with pytest.raises(UnknownOutcome, match="refuses historical clean path"):
+        m.guard(root, fresh=True, register=True)
+    assert not calls
+
+
 def test_other_installation_unchanged(fixture):
     root, calls, _ = fixture
     m.guard(root.parent / "not-clean", register=True)
     assert not calls
+
+
+def test_explicit_fresh_requires_fixed_root_control_even_outside_old_path(fixture, monkeypatch):
+    root, calls, add = fixture
+    monkeypatch.setattr(m, "ROOT", root.parent / "legacy")
+    add("alice", 35000)
+    m.guard(root, register=True, fresh=True)
+    assert [argv[3] for argv, _ in calls] == ["set-local", "gate"]
+    for argv, _ in calls:
+        assert argv[:3] == ["/usr/bin/sudo", "-n", m.FRESH_CONTROL]
+        assert len(argv[4]) == 64 and argv[5] == "a" * 24 + ":35000:35001:35002"
+        assert str(root) not in repr(argv)
+    monkeypatch.setattr(m.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=1))
+    with pytest.raises(UnknownOutcome):
+        m.guard(root, fresh=True)
+
+
+def test_registered_gateway_variant_survives_independent_restarts(fixture, monkeypatch):
+    from octopus_mapped_backend import FreshGatewayServices, main
+    from provision_accounts import Lane, read_document
+
+    _, _, add = fixture
+    path = add("alice", 35000)
+    lane = Lane(Plan.model_validate(read_document(path / "plan.json")), path)
+    assert FreshGatewayServices.argv(lane)[-2:] == ["--fresh-gateway", str(path)]
+    calls = []
+    monkeypatch.setattr(
+        "octopus_mapped_backend.gateway_wrapper",
+        lambda r, *, fresh_network: calls.append((r, fresh_network)) or 0,
+    )
+    assert main(["--fresh-gateway", str(path)]) == 0 and calls == [(path, True)]
+
+
+def test_fresh_ready_attests_fresh_unit_argv(fixture, monkeypatch):
+    import json
+
+    import octopus_mapped_backend as backend
+    from provision_accounts import Lane, read_document
+
+    _, _, add = fixture
+    path = add("alice", 35000)
+    lane = Lane(Plan.model_validate(read_document(path / "plan.json")), path)
+    actual = backend.FreshGatewayServices.argv(lane)
+
+    def command(argv):
+        if argv[0].endswith("systemctl"):
+            result = (
+                "LoadState=loaded\nActiveState=active\nKillMode=process\n"
+                "TimeoutStopUSec=infinity\nSendSIGKILL=no\nMainPID=112\n"
+            )
+        elif "call" in argv:
+            result = json.dumps({"data": ["/unit"]})
+        else:
+            result = json.dumps({"data": [[sys.executable, actual, False]]})
+        return SimpleNamespace(returncode=0, stdout=result)
+
+    monkeypatch.setattr(backend.local, "_command", command)
+    view = SimpleNamespace(fresh_network=True)
+    assert backend.OctopusMappedBackend._gateway_main(view, lane) == 112
+    actual = backend.GatewayServices.argv(lane)
+    with pytest.raises(UnknownOutcome):
+        backend.OctopusMappedBackend._gateway_main(view, lane)
 
 
 def test_backend_start_and_ready_gate_order():
