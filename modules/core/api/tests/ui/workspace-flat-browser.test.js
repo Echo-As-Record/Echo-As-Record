@@ -2381,7 +2381,9 @@ test('managed results browser: identity without a lane, account lifecycle, and s
   await until(`row('new_user').textContent.includes('在线数据待清理')`, 'retry queues a fresh request');
   rows.get('new_user').purge_state = 'completed';
   await run(`id('managed-refresh').click()`);
-  await until(`row('new_user').textContent.includes('在线数据已清除（不含备份）') && !action('new_user','purge')`, 'only a host-confirmed state shows completion');
+  await until(`!row('new_user') && !!row('owner') && id('managed-accounts-status').textContent.includes('在线数据已清除（不含备份）')`, 'host-confirmed deletion removes only that account from management');
+  await run(`id('managed-refresh').click()`);
+  await until(`id('managed-accounts-status').textContent === '已读取账号。' && !row('new_user') && !!row('owner')`, 'historical completion receipts stay out of the list');
   await run(`link('global-module-controls').click()`);
   const policyRow = `document.querySelector('[data-policy-module="recording_upload"]')`;
   await until(`${policyRow}`, 'system module list + detail');

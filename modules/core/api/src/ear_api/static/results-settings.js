@@ -789,8 +789,16 @@
         const rows = data.accounts.map(accountRecord);
         const next = new Map(rows.map(row => [row.subject, row]));
         if (next.size !== rows.length) throw Error();
+        // Completed purge receipts reserve the subject but are no longer manageable accounts.
+        let newlyCleared = false;
+        for (const row of rows) {
+          if (row.purge_state !== 'completed') continue;
+          if (accounts.has(row.subject)) newlyCleared = true;
+          next.delete(row.subject);
+        }
         accounts = next; draw(); lock(false); form.hidden = false; refresh.disabled = false;
-        status.textContent = rows.length ? '已读取账号。' : '没有已登记的账号。';
+        status.textContent = newlyCleared ? '在线数据已清除（不含备份），已从账号列表移除。' :
+          (accounts.size ? '已读取账号。' : '没有可管理的账号。');
       }, false);
     }
     function change(target, action, body, expected) {
