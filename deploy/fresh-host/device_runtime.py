@@ -291,7 +291,7 @@ def loop(root):
     receipt = private(root / "installed.json")
     need(
         receipt["site"].get("device_exchange") is True
-        and "lifecycle_profile" not in receipt["site"],
+        and receipt["site"].get("lifecycle_profile") in (None, "account-purge-earlink-v1"),
         "not a device-worker generation",
     )
     target = receipt["docker"]["target"]

@@ -72,6 +72,7 @@ def test_profile_rejects_unknown_and_preserves_previous_site_receipt(tmp_path, m
     "case",
     [
         "ready",
+        "ready-managed",
         "busy",
         "timer-drift",
         "image-env",
@@ -94,10 +95,21 @@ def test_complete_paired_activation_and_replay(tmp_path, monkeypatch, case):
     for n in install.DIRS:
         (root / "private/mapped" / n).mkdir(parents=True, mode=0o700)
     (root / "private/storage-sockets").mkdir()
+    managed = case == "ready-managed"
+    if managed:
+        import device_install
+
+        monkeypatch.setattr(device_install, "verify", lambda docker, root, receipt, core: None)
+    profile = life.MANAGED if managed else life.PROFILE
+    if managed:
+        for n in ("device-rpc", "layout-config"):
+            (root / "private/mapped" / n).mkdir(mode=0o700)
     pin = lock.initialize_fresh_lock(host)
     generation = "a" * 64
     name = "ear-" + hashlib.sha256(os.fsencode(root)).hexdigest()[:12]
-    env = ["EAR_API_ACCOUNT_PURGE=1", "EAR_API_LIFECYCLE_PROFILE=" + life.PROFILE]
+    env = ["EAR_API_ACCOUNT_PURGE=1", "EAR_API_LIFECYCLE_PROFILE=" + profile]
+    if managed:
+        env.extend(install._MODULE_ENV)
     info = {
         "Id": "api",
         "Image": "image",
@@ -117,7 +129,16 @@ def test_complete_paired_activation_and_replay(tmp_path, monkeypatch, case):
     }
     target = {"daemon_name": "fixture"}
     asm, binding = runtime_files.derive(
-        root, install.DIRS, install.API_CONFIG, "hash", info, pin, target, generation=generation
+        root,
+        install.DIRS,
+        install.API_CONFIG,
+        "hash",
+        info,
+        pin,
+        target,
+        generation=generation,
+        profile=profile,
+        device=managed,
     )
     info["Mounts"] = [
         {
@@ -138,7 +159,11 @@ def test_complete_paired_activation_and_replay(tmp_path, monkeypatch, case):
         del binding["lifecycle_profile"]
     install.write_new(host / "binding.json", binding)
     receipt = {
-        "site": {"name": name, "lifecycle_profile": life.PROFILE},
+        "site": {
+            "name": name,
+            "lifecycle_profile": profile,
+            **({"device_exchange": True} if managed else {}),
+        },
         "containers": {"api": ["api", "image"]},
         "docker": {"target": target},
         "lock": pin,
@@ -163,8 +188,10 @@ def test_complete_paired_activation_and_replay(tmp_path, monkeypatch, case):
         if life._PUBLISH in args:
             assert not seal and started and enabled and lock.acquire_fresh_lock(host, pin) is None
             assert args[-2:] == (generation, "/admission") and not any(
-                "/api-run" in a for a in args
+                "/api-run" in a for a in args if a.startswith("type=bind")
             )
+            assert ("--env=EAR_API_LIFECYCLE_PROFILE=" + profile) in args
+            assert all(("--env=" + env in args) is managed for env in install._MODULE_ENV)
             seal = True
             events.append("publish")
         else:
@@ -206,15 +233,16 @@ def test_complete_paired_activation_and_replay(tmp_path, monkeypatch, case):
 
     monkeypatch.setattr(install, "run", run)
     monkeypatch.setattr(install, "user_unit_absent", lambda _: True)
-    if case != "ready":
+    if case not in ("ready", "ready-managed"):
         with pytest.raises(ValueError):
             life.activate_purge(root, receipt, docker, install)
         assert not seal and not (host / "purge-service.json").exists()
         return
-    assert life.activate_purge(root, receipt, docker, install) == "admitted-device-free"
+    expected = "admitted-device-worker" if managed else "admitted-device-free"
+    assert life.activate_purge(root, receipt, docker, install) == expected
     assert events == ["start-once", "publish", "authenticated-http"]
     before = dict(events=len(events), receipt=(host / "purge-service.json").read_bytes())
-    assert life.activate_purge(root, receipt, docker, install) == "admitted-device-free"
+    assert life.activate_purge(root, receipt, docker, install) == expected
     assert (
         len(events) == before["events"]
         and (host / "purge-service.json").read_bytes() == before["receipt"]

@@ -10,7 +10,7 @@ from pathlib import Path
 APP_DIRS = ("directory", "registry", "resources", "policy", "api-config", "api-run", "bootstrap")
 
 
-def setup_device(root, origin):
+def setup_device(root, origin, generation=None, api_config=None, *, stage_only=False):
     # The rootless creator owns the parents, so the API cannot redirect host bind sources.
     # The worker never sees api-run (which contains the Web API's own listening socket).
     area = root / "device-exchange"
@@ -20,7 +20,7 @@ def setup_device(root, origin):
         area / "state",
         area / "materials",
         root / "mapped/device-rpc",
-        root / "mapped/api-run/device-module",
+        *((root / "mapped/api-run/device-module",) if not stage_only else ()),
     ):
         p.mkdir(mode=0o700)
         os.chown(p, 10001, 10001)
@@ -34,13 +34,11 @@ def setup_device(root, origin):
             os.fsync(stream.fileno())
             os.fchown(stream.fileno(), 10001, 10001)
 
-    put(
-        root / "mapped/api-config/device-socket.json",
-        {
-            "socket_path": "/ear-c32/device-rpc/worker.sock",
-            "bearer": bearer,
-        },
-    )
+    if not stage_only:
+        put(
+            root / "mapped/api-config/device-socket.json",
+            {"socket_path": "/ear-c32/device-rpc/worker.sock", "bearer": bearer},
+        )
     put(
         area / "config/worker.json",
         {
@@ -51,9 +49,49 @@ def setup_device(root, origin):
             "exchange_config": "/exchange/config/exchange.json",
         },
     )
+    roots = {}
+    if generation is not None:
+        import tempfile
+
+        # Probe only brand-new anonymous files on the actual prospective filesystems.
+        # No real account, old receipt or preexisting material is used as a test target.
+        for parent in (area / "state", area / "materials"):
+            with tempfile.TemporaryFile(dir=parent) as f:
+                os.setxattr(f.fileno(), "user.ear-purge-preflight", b"1")
+                if os.getxattr(f.fileno(), "user.ear-purge-preflight") != b"1":
+                    raise ValueError("managed purge requires local filesystem user xattrs")
+        # The layout helper needs api.json, not the colocated RPC bearer, seal or module intent.
+        projection = root / "mapped/layout-config"
+        projection.mkdir(mode=0o700)
+        put(projection / "api.json", api_config)
+        os.chown(projection, 10001, 10001)
+        layout = area / "state/purge-layout.json"
+        with layout.open("xb") as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(
+                json.dumps({"version": 1, "generation": generation}, separators=(",", ":")).encode(
+                    "ascii"
+                )
+                + b"\n"
+            )
+            stream.flush()
+            os.fchown(stream.fileno(), 10001, 10001)
+            os.fsync(stream.fileno())
+        for name, path in (
+            ("state", area / "state"),
+            ("materials", area / "materials"),
+            ("layout", layout),
+        ):
+            i = path.stat()
+            roots[name] = [i.st_dev, i.st_ino]
     put(
         area / "config/exchange.json",
         {
+            **(
+                {"purge_generation": generation, "purge_roots": roots}
+                if generation is not None
+                else {}
+            ),
             "state_dir": "/exchange/state",
             "materials_root": "/exchange/materials",
             "audio_target": "speech",
@@ -65,7 +103,12 @@ def setup_device(root, origin):
 def main():
     os.umask(0o077)
     root = Path("/new")  # Only mounted for this helper, never for the business API.
-    if sys.argv[1:] not in ([], ["account-purge-v1"], ["device-exchange"]):
+    if sys.argv[1:] not in (
+        [],
+        ["account-purge-v1"],
+        ["account-purge-earlink-v1"],
+        ["device-exchange"],
+    ):
         raise ValueError("invalid genesis profile")
     config = json.load(sys.stdin)
     # mkdir without exist_ok everywhere: never adopt or reset a partial generation.
@@ -85,17 +128,20 @@ def main():
     with password.open("x") as f:
         f.write(secrets.token_urlsafe(48) + "\n")
     os.chown(password, 70, 70)
-    if sys.argv[1:] == ["device-exchange"]:
-        setup_device(root, config["server"]["external_https_origin"])
     cfg = root / "mapped/api-config/api.json"
     with cfg.open("x") as f:
         json.dump(config, f, sort_keys=True)
     os.chown(cfg, 10001, 10001)
-    if sys.argv[1:] == ["account-purge-v1"]:
+    generation = None
+    if sys.argv[1:] in (["account-purge-v1"], ["account-purge-earlink-v1"]):
         from ear_api.device_never import initialize
 
         config_dir, directory = cfg.parent, root / "mapped/directory"
-        initialize(config_dir, directory)
+        if sys.argv[1] == "account-purge-v1":
+            initialize(config_dir, directory)
+        else:
+            initialize(config_dir, directory, profile=sys.argv[1])
+            generation = json.loads((config_dir / "device-never.json").read_bytes())["generation"]
         for marker in (config_dir / "device-never.json", directory / ".device-never.json"):
             # The bootstrap helper has CHOWN and DAC_OVERRIDE, not FOWNER.
             # Set mode while it still owns the inode, then transfer ownership.
@@ -103,6 +149,8 @@ def main():
                 os.fchmod(stream.fileno(), 0o400)
                 os.fchown(stream.fileno(), 10001, 10001)
                 os.fsync(stream.fileno())
+    if sys.argv[1:] in (["device-exchange"], ["account-purge-earlink-v1"]):
+        setup_device(root, config["server"]["external_https_origin"], generation, config)
     entries = ((1, 7, -1), (2, 1, 10001), (4, 0, -1), (16, 1, -1), (32, 0, -1))
     acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHi", *entry) for entry in entries)
     os.setxattr(root / "storage-sockets", "system.posix_acl_access", acl)

@@ -11,9 +11,8 @@ import stat
 from pathlib import Path
 from typing import Any
 
-from ear_api.cli import _load_config
-from ear_api.device_config import SocketConfig
-from ear_api.device_socket import SocketExchange, SocketExchangeError
+from ear_api.device_config import configured_socket_exchange
+from ear_api.device_socket import SocketExchangeError
 
 _API_DIRECTORY = Path("/ear-c32/directory")
 
@@ -23,11 +22,15 @@ def request_from_api(
 ) -> dict:
     from ear_api import device_never
 
-    # A managed worker is independently stoppable and has no purge adapter. Neither
-    # a missing socket nor a conflicting genesis marker proves absence of device data.
-    if "EAR_API_DEVICE_MODULE_DIR" in os.environ:
+    profile = os.environ.get(device_never.ENV)
+    if profile == device_never.MANAGED:
+        # This generation always needs a live authenticated worker receipt, even
+        # when stopped or never paired. No fallback to the device-free proof.
+        if not device_never.enabled() or _API_DIRECTORY != device_never.DIRECTORY:
+            raise SocketExchangeError("unavailable")
+    elif "EAR_API_DEVICE_MODULE_DIR" in os.environ:
         raise SocketExchangeError("unavailable")
-    if os.environ.get(device_never.ENV) is not None or device_never.marked(_API_DIRECTORY):
+    elif profile is not None or device_never.marked(_API_DIRECTORY):
         return device_never.result(logical, physical, revision, action, proof)
     path = os.environ.get("EAR_API_DEVICE_SOCKET_CONFIG")
     if (
@@ -36,8 +39,7 @@ def request_from_api(
         or action not in {"capture", "remove", "absent"}
     ):
         raise SocketExchangeError("unavailable")
-    cfg = SocketConfig.model_validate(_load_config(path))
-    client = SocketExchange(cfg.socket_path, bearer=cfg.bearer)
+    client = configured_socket_exchange(path)
     anchor = _API_DIRECTORY.stat()
     if (
         _API_DIRECTORY.resolve(strict=True) != _API_DIRECTORY

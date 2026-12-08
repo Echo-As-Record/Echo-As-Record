@@ -22,7 +22,17 @@ def pin(path, sealed=False):
 
 
 def derive(
-    root, directories, api_config, digest, info, fields, target, *, device=False, generation=None
+    root,
+    directories,
+    api_config,
+    digest,
+    info,
+    fields,
+    target,
+    *,
+    device=False,
+    generation=None,
+    profile=None,
 ) -> tuple[dict, dict]:
     release = root / "mapped-release"
     rootfs = release / "rootfs"
@@ -33,12 +43,17 @@ def derive(
     def binds(names, writable):
         return [
             dict(
-                source=str(mounts[n]),
+                source=str(source),
                 target="/ear-c32/" + n,
-                pin=pin(mounts[n]),
+                pin=pin(source),
                 read_only=n not in writable,
             )
             for n in names
+            for source in [
+                private / "mapped/layout-config"
+                if device and generation and n == "api-config"
+                else mounts[n]
+            ]
         ]
 
     def launch(operation, script, extra, args, names, writable):
@@ -61,7 +76,17 @@ def derive(
             ["directory"],
         )
     ]
-    if generation is not None and (device or len(mounts) != 7 or "api-run" not in mounts):
+    if generation and profile is None:
+        profile = "account-purge-v1"
+    if bool(generation) != bool(profile) or (
+        profile
+        and (
+            len(mounts) != 7
+            or "api-run" not in mounts
+            or profile not in ("account-purge-v1", "account-purge-earlink-v1")
+            or device != (profile == "account-purge-earlink-v1")
+        )
+    ):
         raise ValueError("purge profile requires stock seven API mounts")
     for op in ("prepare", "verify", "publish", *(("purge",) if generation else ())):
         launches.append(
@@ -132,7 +157,10 @@ def derive(
         resource_root=str(mounts["resources"]),
         fresh_docker=target,
         **(
-            {"lifecycle_profile": "account-purge-v1", "device_never_generation": generation}
+            {
+                "lifecycle_profile": profile,
+                ("device_purge_generation" if device else "device_never_generation"): generation,
+            }
             if generation
             else {}
         ),
@@ -176,7 +204,7 @@ def prepare_metadata(root, receipt, cfg, cli, docker, core):
         target == receipt["docker"]["target"], "Docker target differs from original install"
     )
     generation = None
-    if site.get("lifecycle_profile") == "account-purge-v1":
+    if site.get("lifecycle_profile"):
         from lifecycle_profile import verify_genesis
 
         generation = verify_genesis(root, docker, core, identity)
@@ -190,6 +218,7 @@ def prepare_metadata(root, receipt, cfg, cli, docker, core):
         target,
         device=site.get("device_exchange", False),
         generation=generation,
+        profile=site.get("lifecycle_profile"),
     )
     # Parse binding before saving; an existing differing protected file is never replaced.
     release = root / "mapped-release"

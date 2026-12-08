@@ -395,7 +395,10 @@ class FreshServices:
             self._v2_guard is None and self.backend.purge_only is True and self.smoke.fd is not None
         )
         binding = self.smoke.binding
-        _check(binding.version == 2 and binding.lifecycle_profile == "account-purge-v1")
+        _check(
+            binding.version == 2
+            and binding.lifecycle_profile in ("account-purge-v1", "account-purge-earlink-v1")
+        )
         _dispatch_quiet(self.backend)
         with self._slot_lock() as slot_guard:
 

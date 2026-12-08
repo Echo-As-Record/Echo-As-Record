@@ -56,9 +56,15 @@ class SocketConfig(BaseModel):
 
 
 def configured_socket_exchange(path: str) -> SocketExchange:
+    from ear_api import device_never
     from ear_api.device_socket import SocketExchange
 
     selected = SocketConfig.model_validate(_load_config(path))
+    if (
+        os.environ.get(device_never.ENV) == device_never.MANAGED
+        and selected.socket_path != device_never.SOCKET
+    ):
+        raise ValueError("unexpected device RPC endpoint")
     return SocketExchange(selected.socket_path, bearer=selected.bearer)
 
 

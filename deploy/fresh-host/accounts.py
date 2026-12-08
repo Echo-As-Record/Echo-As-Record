@@ -62,7 +62,25 @@ WantedBy=default.target
         and binding.get("fresh_docker") == receipt["docker"]["target"],
         "account-only binding does not match installed generation",
     )
-    prepare(core.REPO, root, core.run)
+    if os.path.lexists(host / "earlink-migration.json"):
+        from earlink_cutover import digest, read, verify_release
+
+        wal = core.read_private(host / "earlink-migration.json")
+        done = core.read_private(host / "earlink-migration-prepared.json")
+        core.require(
+            binding.get("lifecycle_profile") == "account-purge-earlink-v1"
+            and done
+            == {
+                "generation": binding["device_purge_generation"],
+                "api": binding["api_container_id"],
+                "wal": digest(read(host / "earlink-migration.json", 0o600)),
+            }
+            and wal["generation"] == done["generation"],
+            "incomplete EarLink cutover",
+        )
+        verify_release(root, wal)
+    else:
+        prepare(core.REPO, root, core.run)
     lanes = host / "lanes"
     try:
         frozen("from clean_network_guard import guard;guard(Path(sys.argv[2]),fresh=True)", lanes)

@@ -79,7 +79,24 @@ def image(docker, root, core, requested, checkout=None):
     return requested
 
 
-def create_worker(docker, root, core, generation, network, worker_image):
+def require_managed_image(docker, core, selected):
+    docker(
+        "run",
+        "--rm",
+        "--pull=never",
+        *core.BASE,
+        "--user=10001:10001",
+        "--entrypoint",
+        rt.PY,
+        selected,
+        "-IB",
+        "-c",
+        "from ear_device_exchange.worker import _ManagedRoutes as R;"
+        "assert {'purge_roots','purge_generation'} <= R.model_fields.keys()",
+    )
+
+
+def create_worker(docker, root, core, generation, network, worker_image, *, transaction=None):
     name = generation + "-device-" + worker_image[7:23]
     mounts = [
         s for dst, (src, rw) in rt.volumes(root).items() for s in core.mount(src, dst, not rw)
@@ -99,6 +116,7 @@ def create_worker(docker, root, core, generation, network, worker_image):
         "--log-driver=none",
         "--pull=never",
         "--label=ear.device.generation=" + generation,
+        *(["--label=ear.migration=" + transaction] if transaction is not None else []),
         "--entrypoint",
         rt.PY,
         *mounts,
@@ -243,6 +261,8 @@ def update(docker, root, receipt, core, requested, checkout=None):
     pins = host / "device-images"
     api = receipt["containers"]["api"][0]
     worker_image = image(docker, root, core, requested, checkout)
+    if receipt.get("site", {}).get("lifecycle_profile") == "account-purge-earlink-v1":
+        require_managed_image(docker, core, worker_image)
     with rt.locked(host):
         verify(docker, root, receipt, core)
         old = rt.private(host / "device-worker.json")

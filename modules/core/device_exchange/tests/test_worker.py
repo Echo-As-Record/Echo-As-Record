@@ -21,6 +21,7 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import pytest
+from ear_api import device_never
 from ear_api.account_directory import AccountDirectory
 from ear_api.device_socket import SocketExchange, SocketExchangeError
 from ear_contracts.source_material import Material
@@ -128,7 +129,10 @@ def test_managed_routes_are_live_disjoint_and_subject_scoped(tmp_path):
     assert len(list(materials.iterdir())) == 2
 
 
-def test_process_pair_restart_reconnect_and_material_idempotence(tmp_path, short_socket_path):
+@pytest.mark.parametrize("purge", [False, True], ids=["legacy", "scoped-purge"])
+def test_process_pair_restart_reconnect_and_material_idempotence(
+    tmp_path, short_socket_path, purge
+):
     iroh = pytest.importorskip("iroh")
     pytest.importorskip("earlink")
     from earlink.transfer import send_file  # pyright: ignore[reportMissingImports]
@@ -145,12 +149,31 @@ def test_process_pair_restart_reconnect_and_material_idempotence(tmp_path, short
     root = private(tmp_path / "materials")
     state = private(tmp_path / "endpoint")
     directory_file = private(tmp_path / "directory") / "accounts.json"
+    scope = {}
+    if purge:
+        device_never.initialize(
+            private(tmp_path / "api-config"), directory_file.parent, profile=device_never.MANAGED
+        )
+        generation = json.loads((directory_file.parent / device_never.TWIN).read_bytes())[
+            "generation"
+        ]
+        manifest = config(state / "purge-layout.json", {"version": 1, "generation": generation})
+        with manifest.open("ab") as stream:
+            stream.write(b"\n")
+        scope = {
+            "purge_generation": generation,
+            "purge_roots": {
+                k: [p.stat().st_dev, p.stat().st_ino]
+                for k, p in (("state", state), ("materials", root), ("layout", manifest))
+            },
+        }
     directory = AccountDirectory(directory_file)
     admin = directory.bootstrap(subject="owner").credential
     cfg = private(tmp_path / "config")
     exchange_file = config(
         cfg / "exchange.json",
         {
+            **scope,
             "state_dir": str(state),
             "bind": bind,
             "audio_target": "speech",
@@ -343,6 +366,22 @@ def test_process_pair_restart_reconnect_and_material_idempotence(tmp_path, short
                 assert pending.purge_state == "pending"
                 assert await command("material.submit", staged) == {"error": "forbidden"}
                 assert await command("material.prepare", receipts[0][0]) == {"error": "forbidden"}
+                ticket = {
+                    "logical": "alice",
+                    "physical": "alice",
+                    "revision": pending.revision,
+                    "directory_id": [
+                        directory_file.parent.stat().st_dev,
+                        directory_file.parent.stat().st_ino,
+                    ],
+                }
+                if purge:
+                    proof = await proxy._request("capture", ticket)
+                    assert await proxy._request("absent", ticket | proof) == {"absent": False}
+                else:
+                    with pytest.raises(SocketExchangeError, match="unavailable"):
+                        await proxy._request("capture", ticket)
+                    proof = {}
                 conn.close(0, b"done")
                 # Fault injection only against this test's own, already-idle process.
                 second.kill()
@@ -351,11 +390,20 @@ def test_process_pair_restart_reconnect_and_material_idempotence(tmp_path, short
             async with running() as recovered:
                 with pytest.raises(SocketExchangeError, match="forbidden"):
                     await proxy.create_invitation("alice")
+                if purge:
+                    assert await proxy._request("capture", ticket) == proof
+                    for _ in range(2):
+                        assert await proxy._request("remove", ticket | proof) == {"removed": True}
+                        assert await proxy._request("absent", ticket | proof) == {"absent": True}
+                    assert await proxy.list_devices("alice") == []
+                    assert await proxy.create_invitation("bob")
             assert recovered.returncode == 0 and not rpc.exists()
             alice_root = root / hashlib.sha256(b"alice").hexdigest()
             assert list(root.iterdir()) == [alice_root]
             with closing(sqlite3.connect(alice_root / "materials.sqlite3")) as db:
-                assert db.execute("SELECT count(*) FROM materials_v1").fetchone() == (2,)
+                assert db.execute("SELECT count(*) FROM materials_v1").fetchone() == (
+                    (0 if purge else 2),
+                )
         finally:
             await phone.close()
             await proxy.close()

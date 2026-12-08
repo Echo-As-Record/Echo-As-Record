@@ -16,7 +16,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext, suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
@@ -40,6 +40,9 @@ from ear_device_exchange.registry import (
     private_file,
 )
 from ear_device_exchange.wire import Submission, parse_submission
+
+if TYPE_CHECKING:
+    from ear_device_exchange.managed_layout import ManagedLayout
 
 RouteResolver = Callable[[str, str, Material], tuple[Inbox, Route | Policy | None]]
 _ENDPOINT = re.compile(r"[0-9a-f]{64}")
@@ -82,6 +85,7 @@ class DeviceExchange:
         name: str = "Ear",
         relay_quic_port: int | None = None,
         relay_token: str | None = None,
+        managed_layout: ManagedLayout | None = None,
         admit_account: Callable[[str], AbstractContextManager[None]] | None = None,
     ) -> None:
         parsed = urlsplit(origin)
@@ -98,6 +102,7 @@ class DeviceExchange:
         ):
             raise ValueError("device enrollment requires a trusted HTTPS origin")
         _ = parsed.port  # Reject invalid ports during opt-in startup.
+        self.managed_layout = managed_layout
         self.state_dir = state_dir
         self.origin = origin.rstrip("/")
         self.resolve_route = resolve_route
@@ -131,6 +136,8 @@ class DeviceExchange:
         try:
             private_file(lock_path)
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if self.managed_layout is not None:
+                self.managed_layout.before_start()
             await self._start(build_sdk)
         except BaseException:
             os.close(fd)
@@ -155,6 +162,10 @@ class DeviceExchange:
             # Single SDK profile lock is held. A process restart forgets transport-only
             # grants and staging; persistent receipts remain as the retry authority.
             self._settings, self._effective = settings, effective
+            self._registry = registry
+            self._server = server
+            if self.managed_layout is not None:
+                self.managed_layout.started(self)
             for peer in self._incoming.iterdir():
                 if _ENDPOINT.fullmatch(peer.name) and not peer.is_symlink() and peer.is_dir():
                     for entry in peer.iterdir():
@@ -162,10 +173,10 @@ class DeviceExchange:
                             self._remove_stage(peer.name, entry.name)
                     with suppress(OSError):
                         peer.rmdir()
-            self._registry = registry
-            self._server = server
             self._sweeper = asyncio.create_task(self._sweep())
         except BaseException:
+            self._registry = None
+            self._server = None
             await server.close()
             raise
 

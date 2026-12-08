@@ -1070,22 +1070,29 @@ def create_multiuser_app(
     module_directory = os.environ.get("EAR_API_DEVICE_MODULE_DIR")
     from ear_api import device_never
 
-    if os.environ.get(device_never.ENV) is not None or (
+    profile = os.environ.get(device_never.ENV)
+    if profile is not None or (
         directory_file is not None and device_never.marked(directory_file.parent)
     ):
         if not (
             settings.managed_accounts_only
             and not settings.accounts
             and directory_file == device_never.DIRECTORY / "accounts.json"
-            and exchange_socket_config is None
-            and module_directory is None
+            and (
+                (exchange_socket_config is None and module_directory is None)
+                or profile == device_never.MANAGED
+            )
             and exchange_config is None
             and device_exchange is None
         ):
             raise ValueError("device exchange not available in this generation")
         device_never.genesis(admitted=False)
-    if module_directory is not None and os.environ.get("EAR_API_ACCOUNT_PURGE") == "1":
-        raise ValueError("managed device worker does not support account purge")
+    if (
+        module_directory is not None
+        and os.environ.get("EAR_API_ACCOUNT_PURGE") == "1"
+        and profile != device_never.MANAGED
+    ):
+        raise ValueError("device exchange not available in this generation")
     if module_directory is not None and exchange_socket_config is None:
         raise ValueError("managed device worker requires private socket mode")
     module = device_module.DeviceModule(module_directory) if module_directory is not None else None

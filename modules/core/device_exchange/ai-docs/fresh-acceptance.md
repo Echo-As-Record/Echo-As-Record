@@ -15,6 +15,10 @@ based-on: 设备交换的私有 RPC、受管 worker 和 fresh-host 实例模块�
 | 3. 镜像 | `python3 modules/core/device_exchange/tests/oci_worker_probe.py sha256:<已审核且本机已存在的镜像ID>` | [真实镜像验收](../tests/oci_worker_probe.py)使用两套全新合成卷，按镜像默认入口起两代无网容器。可追加第二个、不同的本地镜像 ID，首代配对后换到第二个镜像，以原身份重连并检查两种材料回执不变；只传一个 ID 时只测同镜像重建。采用本机 rootful Docker；控制与手机在单独夹具容器内走私有管理 UDS / 隔离回环。不是 HTTPS 站点或整机安装验收。 |
 | 4. 可丢弃实例 | 下述操作，使用[全新主机安装器](../../../../deploy/fresh-host/README.md)和该实例预先准入的网络 | 真实 HTTPS、管理员和个人账号、宿主管理器、原生对端及允许的设备链路，不替代正式站点、跨公网或真机后台验证。 |
 
+### 销户组合的镜像验收（本机）
+
+使用本地构建、已核对的两个镜像 ID 运行 `python3 tests/e2e/managed_earlink_purge_oci.py <API镜像ID> <worker镜像ID>`。[跨镜像测试](../../../../tests/e2e/managed_earlink_purge_oci.py)在全新合成卷运行实际 fresh 初始化器，只为此夹具发布销户批准。API 与运行默认入口的工作进程通过真实 UDS 交互：两户都有邀请，确认销户后 A 的原邀请失效、重复清理仍成功、B 的邀请仍可兑换；停机后不得出具“数据不存在”证明。加 `--migrated-fixture` 则先在旧代创建两户并开通，再调用新镜像的离线标记转换函数；用原 owner 和原两户做同一验证，不重建账号。用[真实回环测试](../tests/test_worker.py)另查两类已收材料、跨进程重启与重放。镜像测试不运行 rootless 入网准入、systemd 或 PostgreSQL；整机另按[双用户验收](../../../../deploy/fresh-host/accept_accounts.md)核实。
+
 ## 第四层：明确目标，并准备独立夹具
 
 - 由操作者提供**本次批准的可丢弃 HTTPS origin**，不要内置生产默认值，不从二维码推断站点，不跟随 HTTP 重定向，不禁用 TLS 验证。两个测试身份分别是管理员 A 和普通测试用户 B，均应 `active + ready`。只有这个实例可供本次测试改变；没有其他操作员、设备、历史材料或依赖此实例的业务。若清理需要关闭模块，要在开始前确认模块原本关闭。

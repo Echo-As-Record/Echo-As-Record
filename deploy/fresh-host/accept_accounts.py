@@ -533,6 +533,32 @@ def require_active(unit, home):
     )
 
 
+def require_lifecycle(site, binding, generation):
+    """Pin the fixture to one proof family; never reinterpret a never-stored receipt."""
+    profile = site.get("lifecycle_profile")
+    need(
+        isinstance(generation, str)
+        and re.fullmatch("[0-9a-f]{64}", generation)
+        and profile == binding.get("lifecycle_profile"),
+        "wrong lifecycle generation",
+    )
+    if profile == "account-purge-v1":
+        need(
+            not {"device_exchange", "device_worker_image"}.intersection(site)
+            and binding.get("device_never_generation") == generation
+            and binding.get("device_purge_generation") is None,
+            "wrong lifecycle generation",
+        )
+    else:
+        need(
+            profile == "account-purge-earlink-v1"
+            and site.get("device_exchange") is True
+            and binding.get("device_purge_generation") == generation
+            and binding.get("device_never_generation") is None,
+            "wrong lifecycle generation",
+        )
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--state", type=Path, required=True)
@@ -592,13 +618,7 @@ def main(argv=None):
                 "wrong generation",
             )
             if generation is not None:
-                need(
-                    receipt["site"].get("lifecycle_profile") == "account-purge-v1"
-                    and not {"device_exchange", "device_worker_image"}.intersection(receipt["site"])
-                    and binding.get("lifecycle_profile") == "account-purge-v1"
-                    and binding.get("device_never_generation") == generation,
-                    "wrong lifecycle generation",
-                )
+                require_lifecycle(receipt["site"], binding, generation)
             need(
                 private_json(root / "host/account-service.json")
                 == {"version": 1, "unit": name + "-accounts.service", "scope": "account-only"},

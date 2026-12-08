@@ -1,4 +1,4 @@
-"""Evidence for a fresh generation born without a device exchange. Never adopt an existing store."""
+"""Host-issued lifecycle markers. Only the original device-free profile can attest absence."""
 
 from __future__ import annotations
 
@@ -11,7 +11,11 @@ import stat
 from pathlib import Path
 
 PROFILE = "account-purge-v1"
+MANAGED = "account-purge-earlink-v1"
 ENV = "EAR_API_LIFECYCLE_PROFILE"
+MODULE = Path("/ear-c32/api-run/device-module")
+SOCKET = Path("/ear-c32/device-rpc/worker.sock")
+CLIENT = "device-socket.json"
 CONFIG = Path("/ear-c32/api-config")
 DIRECTORY = Path("/ear-c32/directory")
 GENESIS = "device-never.json"
@@ -21,26 +25,31 @@ ACTIVE = "purge-admitted.json"
 
 def _need(ok):
     if not ok:
-        raise ValueError("unverified fresh device-free generation")
+        raise ValueError("unverified account lifecycle generation")
 
 
-def initialize(config_dir: Path, directory_dir: Path) -> None:
+def _marker(directory: Path, profile: str, generation: str) -> bytes:
+    _need(profile in (PROFILE, MANAGED) and re.fullmatch("[0-9a-f]{64}", generation))
+    d = directory.stat()
+    return json.dumps(
+        {
+            "version": 1,
+            "profile": profile,
+            "generation": generation,
+            "directory_id": [d.st_dev, d.st_ino],
+        },
+        sort_keys=True,
+    ).encode("ascii")
+
+
+def initialize(config_dir: Path, directory_dir: Path, *, profile: str = PROFILE) -> None:
     """Exclusive genesis before bootstrap. Caller maps ownership; never repair partial state."""
     for root in (config_dir, directory_dir):
         _need(root == root.resolve(strict=True) and root.is_dir())
         _need(stat.S_IMODE(root.stat().st_mode) == 0o700)
     _need(config_dir != directory_dir and not any(directory_dir.iterdir()))
     _need({x.name for x in config_dir.iterdir()} <= {"api.json"})
-    d = directory_dir.stat()
-    data = json.dumps(
-        {
-            "version": 1,
-            "profile": PROFILE,
-            "generation": secrets.token_hex(32),
-            "directory_id": [d.st_dev, d.st_ino],
-        },
-        sort_keys=True,
-    ).encode("ascii")
+    data = _marker(directory_dir, profile, secrets.token_hex(32))
     for root, name in ((config_dir, GENESIS), (directory_dir, TWIN)):
         fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         try:
@@ -57,6 +66,13 @@ def initialize(config_dir: Path, directory_dir: Path) -> None:
             os.fsync(fd)
         finally:
             os.close(fd)
+
+
+def migrate(config_dir: Path, directory_dir: Path, *, old_generation: str, new_generation: str):
+    """Offline host entry only; no HTTP path. The host must fence all old writers."""
+    from ear_api.device_lifecycle_migration import transition
+
+    transition(config_dir, directory_dir, old_generation, new_generation)
 
 
 def marked(directory: Path) -> bool:
@@ -101,36 +117,33 @@ def _read(root: Path, name: str) -> bytes:
         os.close(fd)
 
 
+def worker_generation(directory: Path, generation: str) -> bool:
+    """Read only the worker's own directory bind, under the caller's directory lock."""
+    try:
+        return _read(directory, TWIN) == _marker(directory, MANAGED, generation)
+    except (OSError, ValueError):
+        return False
+
+
 def genesis(*, admitted: bool) -> bytes:
-    _need(os.environ.get(ENV) == PROFILE and os.environ.get("EAR_API_ACCOUNT_PURGE") == "1")
+    profile = os.environ.get(ENV)
+    _need(profile in (PROFILE, MANAGED) and os.environ.get("EAR_API_ACCOUNT_PURGE") == "1")
+    managed = profile == MANAGED
     _need(
-        all(
-            k not in os.environ
-            for k in (
-                "EAR_API_DEVICE_EXCHANGE_CONFIG",
-                "EAR_API_DEVICE_SOCKET_CONFIG",
-                "EAR_API_DEVICE_MODULE_DIR",
-                "EAR_API_DEVICE_REWRITTEN_INGRESS",
-            )
-        )
+        "EAR_API_DEVICE_EXCHANGE_CONFIG" not in os.environ
+        and "EAR_API_DEVICE_REWRITTEN_INGRESS" not in os.environ
+        and os.environ.get("EAR_API_DEVICE_SOCKET_CONFIG")
+        == (str(CONFIG / CLIENT) if managed else None)
+        and os.environ.get("EAR_API_DEVICE_MODULE_DIR") == (str(MODULE) if managed else None)
     )
     _need(_readonly(CONFIG))
     data = _read(CONFIG, GENESIS)
     _need(data == _read(DIRECTORY, TWIN))
-    d = DIRECTORY.stat()
     obj = json.loads(data)
-    _need(
-        type(obj) is dict
-        and set(obj) == {"version", "profile", "generation", "directory_id"}
-        and type(obj["version"]) is int
-        and obj["version"] == 1
-        and obj["profile"] == PROFILE
-        and isinstance(obj["generation"], str)
-        and re.fullmatch("[0-9a-f]{64}", obj["generation"])
-        and type(obj["directory_id"]) is list
-        and all(type(i) is int for i in obj["directory_id"])
-        and obj["directory_id"] == [d.st_dev, d.st_ino]
-    )
+    generation = obj.get("generation") if isinstance(obj, dict) else None
+    if not isinstance(generation, str) or profile is None:
+        raise ValueError("unverified account lifecycle generation")
+    _need(data == _marker(DIRECTORY, profile, generation))
     if admitted:
         _need(data == _read(CONFIG, ACTIVE))
     return data
@@ -150,7 +163,7 @@ def result(logical: str, physical: str, revision: int, action: str, proof: str |
     with AccountDirectory(DIRECTORY / "accounts.json").purge_guard(
         logical, physical, revision
     ) as granted:
-        _need(granted)
+        _need(granted and os.environ.get(ENV) == PROFILE)
         # Bind to identities, not revision: explicit retry advances the same account ticket.
         digest = hashlib.sha256(
             genesis(admitted=True)

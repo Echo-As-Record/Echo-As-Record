@@ -168,8 +168,14 @@ def site_inputs(args) -> dict:
         "invalid immutable device worker image",
     )
     profile = getattr(args, "lifecycle_profile", None)
-    require(profile in (None, "account-purge-v1"), "invalid lifecycle_profile")
-    require(not (profile and device), "account-purge-v1 requires a device-free generation")
+    require(
+        profile in (None, "account-purge-v1", "account-purge-earlink-v1"),
+        "invalid lifecycle_profile",
+    )
+    require(
+        not profile or device == (profile == "account-purge-earlink-v1"),
+        "lifecycle profile and explicit device composition disagree",
+    )
     return dict(
         **({"lifecycle_profile": profile} if profile else {}),
         **(
@@ -277,7 +283,10 @@ def check_live(docker, name, ident, image, label, profile=None, device_root=None
         device_env = sorted(v for v in env if v.partition("=")[0] in _DEVICE_KEYS)
         require(
             device_env == (sorted(_MODULE_ENV) if device_root is not None else [])
-            and not (profile and device_root is not None),
+            and (
+                profile is None
+                or (device_root is not None) == (profile == "account-purge-earlink-v1")
+            ),
             "unexpected API device wiring",
         )
         if device_root is not None:
@@ -301,10 +310,10 @@ def check_live(docker, name, ident, image, label, profile=None, device_root=None
                 and {m["Destination"]: (m["Source"], m["RW"]) for m in mounts} == expected,
                 "unexpected device generation API binds",
             )
-        if profile == "account-purge-v1":
+        if profile in ("account-purge-v1", "account-purge-earlink-v1"):
             require(
                 flags == ["EAR_API_ACCOUNT_PURGE=1"]
-                and profiles == ["EAR_API_LIFECYCLE_PROFILE=account-purge-v1"],
+                and profiles == ["EAR_API_LIFECYCLE_PROFILE=" + profile],
                 "incompatible account purge environment",
             )
         else:
@@ -324,7 +333,10 @@ def core(docker, site, root, cfg):
     name = site["name"]
     api = site["api_image"]
     profile = site.get("lifecycle_profile")
-    require(not (profile and site.get("device_exchange")), "incompatible genesis profiles")
+    require(
+        not profile or bool(site.get("device_exchange")) == (profile == "account-purge-earlink-v1"),
+        "incompatible genesis profiles",
+    )
     for image in (PG, NATS):
         # Permit an offline install with the exact reviewed digest already cached.
         try:
@@ -413,7 +425,7 @@ def core(docker, site, root, cfg):
         api,
         "-IB",
         "/setup.py",
-        *(["device-exchange"] if site.get("device_exchange") else [profile] if profile else []),
+        *([profile] if profile else ["device-exchange"] if site.get("device_exchange") else []),
         data=json.dumps(cfg),
     )
     mapped = staging / "mapped"
@@ -477,7 +489,7 @@ def core(docker, site, root, cfg):
             *(
                 [
                     "--env=EAR_API_ACCOUNT_PURGE=1",
-                    "--env=EAR_API_LIFECYCLE_PROFILE=account-purge-v1",
+                    "--env=EAR_API_LIFECYCLE_PROFILE=" + profile,
                 ]
                 if profile
                 else ["--env=EAR_API_ACCOUNT_PURGE=0"]
@@ -689,6 +701,8 @@ def main(args):
             worker_image = device_install.image(
                 docker, root, sys.modules[__name__], site.get("device_worker_image"), checkout
             )
+            if site.get("lifecycle_profile") == "account-purge-earlink-v1":
+                device_install.require_managed_image(docker, sys.modules[__name__], worker_image)
         if not created:
             receipt = read_private(root / "installed.json")
             require(set(receipt["containers"]) == {"api", "pg"}, "invalid set of pinned services")

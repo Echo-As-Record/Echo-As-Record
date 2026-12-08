@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Annotated
 
 import uvicorn
+from ear_api import device_never
 from ear_api.account_directory import AccountDirectory
 from ear_api.cli import _load_config
 from ear_api.device_config import configured_sidecar
@@ -24,8 +25,10 @@ from ear_api.directory_primitives import GatewayError
 from ear_api.interaction_paths import require_disjoint_settings, require_private_settings_root
 from ear_contracts.source_material import KIND, Material
 from ear_materials import Inbox, Route
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
+from ear_device_exchange.managed_layout import ManagedLayout, PurgeRoots, need
+from ear_device_exchange.managed_retention import ManagedRetention
 from ear_device_exchange.registry import ExchangeError, private_directory
 from ear_device_exchange.service import DeviceExchange
 
@@ -43,11 +46,19 @@ class _ManagedRoutes(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
     state_dir: Path
     materials_root: Path
+    purge_generation: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
+    purge_roots: PurgeRoots | None = None
     audio_target: Annotated[str, Field(pattern=KIND)]
     bind: str
     relay_url: str | None = None
     relay_token: SecretStr | None = None
     relay_quic_port: Annotated[int, Field(strict=True, ge=1, le=65535)] | None = None
+
+    @model_validator(mode="after")
+    def _generation_pair(self):
+        if (self.purge_generation is None) != (self.purge_roots is None):
+            raise ValueError("incomplete purge generation")
+        return self
 
 
 def _managed_exchange(
@@ -63,6 +74,21 @@ def _managed_exchange(
     for root in roots:
         require_private_settings_root(root)
     require_disjoint_settings((), None, roots, [config_path, settings.exchange_config])
+    layout = None
+    if cfg.purge_generation is not None and cfg.purge_roots is not None:
+        generation = cfg.purge_generation
+
+        def check_config() -> None:
+            need(device_never.worker_generation(settings.directory_file.parent, generation))
+            for root in roots:
+                require_private_settings_root(root)
+            require_disjoint_settings((), None, roots, [config_path, settings.exchange_config])
+            need(WorkerConfig.model_validate(_load_config(str(config_path))) == settings)
+            need(_ManagedRoutes.model_validate(_load_config(str(settings.exchange_config))) == cfg)
+
+        layout = ManagedLayout(
+            cfg.state_dir, cfg.materials_root, cfg.purge_roots, cfg.purge_generation, check_config
+        )
     directory = AccountDirectory(settings.directory_file)
     inboxes: dict[str, Inbox] = {}
 
@@ -71,7 +97,9 @@ def _managed_exchange(
         try:
             # No credential/bootstrap/physical alias is accepted as a subject. Re-read the
             # authoritative directory under its shared lock, including over the final write.
-            with directory.device_admission(subject, prebound=False) as allowed:
+            with directory.device_admission(
+                subject, prebound=False, device_generation=cfg.purge_generation
+            ) as allowed:
                 if not allowed:
                     raise ExchangeError("forbidden")
                 yield
@@ -82,14 +110,18 @@ def _managed_exchange(
         if material.version != 1 or material.kind not in ("recording_audio", "recording_context"):
             raise ExchangeError("forbidden")
         with admit(subject):
-            if subject not in inboxes:
+            if layout is not None:
+                inbox = layout.route(subject)
+            elif subject not in inboxes:
                 # Account names never become path components. Only allocate on first use
                 # *after* verifying admission; starting an empty instance needs no account.
                 path = cfg.materials_root / hashlib.sha256(subject.encode("ascii")).hexdigest()
                 private_directory(path, create=True)
-                inboxes[subject] = Inbox(path)
+                inboxes[subject] = inbox = Inbox(path)
+            else:
+                inbox = inboxes[subject]
         audio = material.kind == "recording_audio"
-        return inboxes[subject], Route(
+        return inbox, Route(
             source=source,
             kind=material.kind,
             versions=(1,),
@@ -100,6 +132,7 @@ def _managed_exchange(
     return DeviceExchange(
         cfg.state_dir,
         origin=settings.origin,
+        managed_layout=layout,
         admit_account=admit,
         resolve_route=route,
         bind=cfg.bind,
@@ -198,8 +231,18 @@ def run(path: str) -> None:
             directory=AccountDirectory(settings.directory_file),
         )
     else:
-        # Dynamic routes have no attested purge layout: deny capture/remove/absent.
-        exchange = _managed_exchange(settings, _ManagedRoutes.model_validate(raw), config_path)
+        cfg = _ManagedRoutes.model_validate(raw)
+        exchange = _managed_exchange(settings, cfg, config_path)
+        if exchange.managed_layout is not None:
+            # The pinned SDK creates its SQLite DBs via SQLite's default creation mode.
+            os.umask(0o077)
+            retention = ManagedRetention(
+                exchange,
+                exchange.managed_layout,
+                AccountDirectory(settings.directory_file),
+                settings.directory_file.parent,
+                cfg.audio_target,
+            )
     app = socket_app(
         exchange,
         bearer=settings.bearer,
