@@ -138,7 +138,13 @@ sys.modules['ear_api.directory_probe']=types.SimpleNamespace(
     for op in ("snapshot", "pending_initializations"):
         path.write_text(op)
         assert warm.query(1, command, listing=op)[1] == {"op": op, "row": op}
-    for args in ({"listing": "finish_initialization"}, {"listing": "snapshot", "subject": "x"}):
+    cursor = "96." + "a" * 64
+    assert warm.query(1, command, listing=f"snapshot:{cursor}")[1]["op"] == f"snapshot:{cursor}"
+    for args in (
+        {"listing": "finish_initialization"},
+        {"listing": "snapshot", "subject": "x"},
+        {"listing": "snapshot:1.foo"},
+    ):
         with pytest.raises(ValueError):
             warm.query(1, command, **args)
 

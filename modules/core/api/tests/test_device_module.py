@@ -4,7 +4,9 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from ear_api import device_module
+from ear_api import device_module, device_never
+from ear_api.device_purge import request_from_api
+from ear_api.device_socket import SocketExchangeError
 from ear_api.upstream import GatewayError
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
@@ -73,6 +75,29 @@ def test_module_works_without_worker_and_never_forwards_commands(fresh_env, tmp_
         }
         disabled = web.put(path, json={"revision": 2, "action": "disable"}, headers=headers).json()
         assert not disabled["enabled"] and disabled["observed"]["enabled"]
+        # A trusted host must not treat this stopped/unreachable worker as never-stored.
+        for action in ("capture", "absent", "remove"):
+            with pytest.raises(SocketExchangeError, match=r"^unavailable$"):
+                request_from_api(
+                    "guest", "guest", 1, action, None if action == "capture" else "a" * 64
+                )
+
+
+@pytest.mark.parametrize("source", ["profile", "genesis-marker", "legacy-purge"])
+def test_module_refuses_purge_generations(fresh_env, tmp_path, monkeypatch, source):
+    enable_external(fresh_env)
+    monkeypatch.setenv("EAR_API_DEVICE_MODULE_DIR", str(tmp_path / "module"))
+    monkeypatch.setenv("EAR_API_DEVICE_SOCKET_CONFIG", str(tmp_path / "socket.json"))
+    if source == "profile":
+        monkeypatch.setenv(device_never.ENV, device_never.PROFILE)
+    elif source == "genesis-marker":
+        (fresh_env.directory._file.path.parent / device_never.TWIN).touch()
+    else:
+        monkeypatch.setenv("EAR_API_ACCOUNT_PURGE", "1")
+    with pytest.raises(
+        ValueError, match=r"not available in this generation|does not support account purge"
+    ):
+        fresh_env.app()
 
 
 def test_invalid_metadata_fails_closed_and_parallel_changes_have_one_winner(tmp_path):

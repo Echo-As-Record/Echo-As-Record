@@ -40,6 +40,20 @@ def test_reject_unsafe_dynamic_arguments(raw):
         m.parse_lanes(raw, m.DENY | {45111}, 3)
 
 
+def test_no_count_quota_only_for_explicit_independent_approval():
+    claims = [f"{i:024x}:{10000 + 3 * i}:{10001 + 3 * i}:{10002 + 3 * i}" for i in range(1800)]
+    raw = ",".join(claims)
+    assert len(raw) > 4096
+    assert len(m.parse_lanes(raw, set(), "unlimited")) == len(claims)
+    with pytest.raises(m.Refused, match="lane count"):
+        m.parse_lanes(raw, set(), 8)
+    with pytest.raises(m.Refused, match="overlapping"):
+        m.parse_lanes(raw + "," + f"{9999:024x}:16000:16001:10000", set(), "unlimited")
+    for invalid in (None, 0, 17, True, "8", "UNLIMITED"):
+        with pytest.raises(m.Refused):
+            m.parse_lanes("-", set(), invalid)
+
+
 def test_rerun_requires_same_scope_and_boot_approval(tmp_path, monkeypatch):
     approval = tmp_path / "boot.json"
     monkeypatch.setattr(m, "APPROVAL", approval)
@@ -55,6 +69,8 @@ def test_rerun_requires_same_scope_and_boot_approval(tmp_path, monkeypatch):
         pins={},
     )
     m.match_enrollment(st, tmp_path, rootfs, {45111}, 8)
+    with pytest.raises(m.Refused, match="settings changed"):
+        m.match_enrollment(st, tmp_path, rootfs, {45111}, "unlimited")
     with pytest.raises(m.Refused, match="settings changed"):
         m.match_enrollment(st, tmp_path, rootfs, {45111, 45112}, 8)
     approval.write_text(json.dumps(m.enrollment(st)))

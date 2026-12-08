@@ -1783,7 +1783,9 @@ test('formal multiuser browser: verified login, lane-specific settings, and a cl
   await run(`openAccount()`);
   await until(`byId('multiuser-subject').textContent === 'B' && byId('results-settings-nav-status').hidden`, 'B has its own settings directory');
   await run(`holds.stream.release(); holds.navigation.release();`);
-  assert.ok(await run(`byId('results-settings-nav').querySelectorAll('a').length === 2 && byId('user-modules-setting-nav').hidden &&
+  // Test what B can actually open, not the count of hidden links in the personal menu.
+  assert.deepEqual(await run(`Array.from(byId('results-settings-nav').querySelectorAll('a')).filter(a => a.checkVisibility()).map(a => a.id)`), ['account-settings-link']);
+  assert.ok(await run(`byId('user-modules-setting-nav').hidden && !byId('my-devices-link').checkVisibility() &&
     !byId('results-collection-modules') && byId('results-model-setting-model-gateway').hidden && !demoWording()`));
   assert.deepEqual(calls.filter(([,url]) => url === '/v1/settings/navigation'),[['A','/v1/settings/navigation'],['B','/v1/settings/navigation']]);
 
@@ -2170,7 +2172,7 @@ test('managed results browser: identity without a lane, account lifecycle, and s
   const detail = () => ({scope:'global',...policy,fields,values,effective_revision:null,restart_required:true,apply_status:'scheduled_placement'});
   let accountGateway = false, ownerLane = false, settingFailure = 0;
   const calls = [], unexpected = [], browserErrors = [];
-  let aliases = true, conflict = true, unavailable = false, unsafeRow = false;
+  let aliases = true, conflict = true, unavailable = false, unsafeRow = false, purgeCap = false;
   let optIn = false, runtimeState = 'uninitialized', sessionReady = false, loseInitResponse = false, initError = null;
   let model = 'fixture-model', revision = 9007199254740993n;
   const reply = (res, code, data) => res.writeHead(code,{'Content-Type':'application/json',...HEADERS}).end(JSON.stringify(data));
@@ -2250,18 +2252,22 @@ test('managed results browser: identity without a lane, account lifecycle, and s
     if (p === exchangeRoot+'check' && method === 'POST' && raw === '{}') return reply(res,200,{service:'running',origin:exchange.origin,public_origin:publicOrigin,
       relay:'disabled',admission:'not_applicable',end_to_end:'not_tested'});
     if (p === accounts && method === 'GET') {
-      return reply(res,200,{accounts:[...rows.values()].map(row => unsafeRow && row.subject === 'mapped' ? {...row,revision:2147483648} : row)});
+      return reply(res,200,{purge_enabled:purgeCap,accounts:[...rows.values()].map(row => unsafeRow && row.subject === 'mapped' ? {...row,revision:2147483648} : row)});
     }
     if (p === accounts && method === 'POST') {
       const row = {...body,state:'active',revision:1}; rows.set(row.subject,row);
       return reply(res,201,{account:row,credential:row.subject === 'late' ? stale : issued});
     }
-    const target = /^\/v1\/settings\/accounts\/([a-z0-9_-]+)\/(role|disable|reenable|remove)$/.exec(p);
+    const target = /^\/v1\/settings\/accounts\/([a-z0-9_-]+)\/(role|disable|reenable|remove|purge)$/.exec(p);
     if (target) {
       const [,subject,action] = target, row = rows.get(subject);
       if (!row || (action === 'role' ? 'PUT' : 'POST') !== method || body?.expected_revision !== row.revision) return reject();
       if (action === 'disable' && conflict) { conflict = false; row.revision++; return fail(409,'account_revision_conflict'); }
       row.revision++;
+      if (action === 'purge') {
+        if (!purgeCap || body.confirm_subject !== subject) return reject();
+        row.state = 'removed'; row.purge_state = 'pending'; return reply(res,202,row);
+      }
       if (action === 'role') row.role = body.role;
       else row.state = {disable:'disabled',reenable:'active',remove:'removed'}[action];
       return reply(res,200,action === 'reenable' ? {account:row,credential:renewed} : row);
@@ -2401,6 +2407,24 @@ test('managed results browser: identity without a lane, account lifecycle, and s
   await run(`window.allowRemove = true; action('new_user','remove').click()`);
   await until(`row('new_user').textContent.includes('已永久移除（保留数据）') && !credential()`, 'confirmed tombstone');
   assert.ok(await run(`row('new_user').querySelectorAll('button').length === 0`));
+  purgeCap = true;
+  await run(`id('managed-refresh').click()`);
+  await until(`!!action('new_user','purge') && !action('owner','remove')`, 'delete is discoverable for legacy tombstone and active user');
+  await run(`window.prompt = message => {window.danger = message; return 'wrong'}; action('new_user','purge').click()`);
+  assert.ok(await run(`danger.includes('备份') && danger.includes('不可撤回')`));
+  assert.equal(calls.filter(call => call.p.endsWith('/purge')).length,0);
+  await run(`window.prompt = () => 'new_user'; action('new_user','purge').click()`);
+  await until(`row('new_user').textContent.includes('在线数据待清理') && !action('new_user','purge')`, '202 is not completed');
+  rows.get('new_user').purge_state = 'failed';
+  await run(`id('managed-refresh').click()`);
+  await until(`action('new_user','purge')?.textContent.includes('重试')`, 'incomplete deletion can be retried');
+  await run(`action('new_user','purge').click()`);
+  await until(`row('new_user').textContent.includes('在线数据待清理')`, 'retry queues a fresh request');
+  rows.get('new_user').purge_state = 'completed';
+  await run(`id('managed-refresh').click()`);
+  await until(`!row('new_user') && !!row('owner') && id('managed-accounts-status').textContent.includes('在线数据已清除（不含备份）')`, 'host-confirmed deletion removes only that account from management');
+  await run(`id('managed-refresh').click()`);
+  await until(`id('managed-accounts-status').textContent === '已读取账号。' && !row('new_user') && !!row('owner')`, 'historical completion receipts stay out of the list');
   await run(`link('global-module-controls').click()`);
   const policyRow = `document.querySelector('[data-policy-module="recording_upload"]')`;
   await until(`${policyRow}`, 'system module list + detail');

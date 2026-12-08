@@ -31,11 +31,12 @@ def namespaces():
 
 while True:
     signal.alarm(300)
-    request = sys.stdin.buffer.readline(67)
+    request = sys.stdin.buffer.readline(160)  # nonce, closed selector and optional bounded cursor
     if not request:
         break
     match = re.fullmatch(rb'([0-9a-f]{32})(?: ([a-z0-9][a-z0-9_-]{0,31}'
-                         rb'|!pending_initializations|!snapshot))?\n', request)
+                         rb'|!(?:pending_initializations|snapshot)'
+                         rb'(?::[1-9][0-9]{0,6}\.[0-9a-f]{64})?))?\n', request)
     if not match:
         sys.exit(1)
     signal.alarm(12)
@@ -105,7 +106,11 @@ class WarmProbe:
         ):
             raise ValueError("invalid status subject")
         if listing is not None and (
-            subject is not None or listing not in ("snapshot", "pending_initializations")
+            subject is not None
+            or type(listing) is not str
+            or not re.fullmatch(
+                r"(?:snapshot|pending_initializations)(?::[1-9][0-9]{0,6}\.[0-9a-f]{64})?", listing
+            )
         ):
             raise ValueError("invalid read operation")
         selector = "!" + listing if listing else subject

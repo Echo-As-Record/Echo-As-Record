@@ -70,5 +70,40 @@ def test_account_loop_command_cannot_dispatch(tmp_path):
     host = tmp_path / "host"
     host.mkdir()
     argv = fresh_provision_loop.command(host)
-    assert "--serve" not in argv and "--provision-only" in argv and "--once" in argv
-    assert argv[argv.index("--config") + 1] == str(host / "account-only.json")
+    assert argv[4:] == [
+        str(Path(fresh_provision_loop.__file__).with_name("octopus_mapped_runtime.py")),
+        "--mapped",
+        "--installation-mode",
+        "fresh",
+        "--provision-only",
+        "--once",
+        "--config",
+        str(host / "account-only.json"),
+        "--assembly",
+        str(host / "admitted-assembly.json"),
+        "--binding",
+        str(host / "binding.json"),
+        "--slot-directory",
+        str(host / "slot"),
+    ]
+
+
+@pytest.mark.parametrize("prior", [1, 8, 16, "unlimited"])
+def test_enrollment_replay_does_not_increase_approved_limit(tmp_path, prior):
+    active, sealed = (tmp_path / n for n in ("active.json", "approval.json"))
+    assert enrollment_paths.approved_limit(active, sealed) == "unlimited"
+    sealed.write_text(json.dumps({"limit": prior}))
+    assert enrollment_paths.approved_limit(active, sealed) == prior
+    active.write_text(json.dumps({"limit": prior}))
+    assert enrollment_paths.approved_limit(active, sealed) == prior
+    active.write_text(json.dumps({"limit": 3}))
+    with pytest.raises(ValueError, match="limits differ"):
+        enrollment_paths.approved_limit(active, sealed)
+
+
+@pytest.mark.parametrize("value", [True, 0, 17, "8", None])
+def test_malformed_root_limit_is_never_interpreted_as_unlimited(tmp_path, value):
+    active = tmp_path / "active"
+    active.write_text(json.dumps({"limit": value}))
+    with pytest.raises(ValueError, match="invalid prior"):
+        enrollment_paths.approved_limit(active, tmp_path / "missing")

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
+import re
 import selectors
 import subprocess
 from collections.abc import Callable
@@ -14,7 +17,7 @@ from typing import Literal
 
 from provision_accounts import HostInventory, Plan, UnknownOutcome, VerifiedLane, _encode
 
-_Op = Literal["prepare", "verify", "publish"]
+_Op = Literal["prepare", "verify", "publish", "purge"]
 _STATUS: dict[_Op, str] = {"prepare": "prepared", "verify": "verified", "publish": "ready"}
 _REQUEST_LIMIT = 1024
 _REPLY_LIMIT = 64
@@ -120,7 +123,7 @@ class MappedLayoutClient:
     def _exchange(self, operation: _Op, data: bytes) -> bytes:
         if len(data) > _REQUEST_LIMIT:
             raise ValueError("oversized mapped layout request")
-        deadline = monotonic() + _TIMEOUT
+        deadline = monotonic() + (135 if operation == "purge" else _TIMEOUT)
         proc = subprocess.Popen(
             (*self.launcher, operation, str(self.api_config)),
             cwd="/",
@@ -139,6 +142,7 @@ class MappedLayoutClient:
                 if proc.stdin.write(data) != len(data):
                     raise ValueError("short mapped layout request")
             reply = bytearray()
+            limit = 96 if operation == "purge" else _REPLY_LIMIT
             with proc.stdout, selectors.DefaultSelector() as selector:
                 selector.register(proc.stdout, selectors.EVENT_READ)
                 while True:
@@ -147,11 +151,11 @@ class MappedLayoutClient:
                         or monotonic() >= deadline
                     ):
                         raise TimeoutError
-                    chunk = os.read(proc.stdout.fileno(), _REPLY_LIMIT + 1 - len(reply))
+                    chunk = os.read(proc.stdout.fileno(), limit + 1 - len(reply))
                     if not chunk:
                         break
                     reply.extend(chunk)
-                    if len(reply) > _REPLY_LIMIT:
+                    if len(reply) > limit:
                         raise ValueError("oversized mapped layout response")
             if proc.wait(timeout=max(0, deadline - monotonic())) != 0 or monotonic() >= deadline:
                 raise ValueError("mapped layout worker failed")
@@ -165,3 +169,79 @@ class MappedLayoutClient:
                     proc.kill()
                 with suppress(subprocess.TimeoutExpired):
                     proc.wait(timeout=0.2)
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class MappedPurgeAdapter:
+    """Constructed by the trusted owner from one drained, pending directory intent."""
+
+    layout: MappedLayoutClient
+    logical: str
+    physical: str
+    revision: int
+
+    def _op(self, action, lane=None, proof=None):
+        self.layout.check_view(self.layout.inventory)
+        body = dict(
+            version=1,
+            logical=self.logical,
+            physical=self.physical,
+            revision=self.revision,
+            action=action,
+        )
+        if lane is not None:
+            if lane.plan.subject != self.physical:
+                raise UnknownOutcome("wrong purge plan")
+            body["claim"] = lane.plan.claim
+            if action == "capture":
+                body.update(
+                    binding_digest=hashlib.sha256(lane.plan.binding_token.encode()).hexdigest(),
+                    storage_port=lane.plan.storage_port,
+                )
+        if proof is not None:
+            if (
+                not isinstance(proof, dict)
+                or set(proof) != {"digest"}
+                or not isinstance(proof["digest"], str)
+                or not re.fullmatch("[0-9a-f]{64}", proof["digest"])
+            ):
+                raise UnknownOutcome("invalid purge evidence")
+            body["digest"] = proof["digest"]
+        try:
+            reply = json.loads(self.layout._exchange("purge", _encode(body)))
+            status = reply["status"]
+            if (
+                set(reply) == {"status"}
+                and isinstance(status, str)
+                and (
+                    re.fullmatch("[0-9a-f]{64}", status)
+                    if action == "capture"
+                    else status == "absent"
+                )
+            ):
+                return status
+        except Exception:
+            pass
+        raise UnknownOutcome("mapped purge not proven")
+
+    def capture(self, lane):
+        return {"digest": self._op("capture", lane)}
+
+    def remove(self, lane, proof, guard):
+        if guard() is False:
+            raise UnknownOutcome("purge no longer admitted")
+        self._op("remove", lane, proof)
+
+    def absent(self, lane, proof):
+        return self._op("absent", lane, proof) == "absent"
+
+    def remove_uninitialized(self, logical_subject, guard):
+        if logical_subject != self.logical or self.physical != self.logical or guard() is False:
+            raise UnknownOutcome("wrong empty lane")
+        proof = {"digest": self._op("capture")}
+        if guard() is False:
+            raise UnknownOutcome("purge no longer admitted")
+        self._op("remove", proof=proof)
+
+    def uninitialized_absent(self, logical_subject):
+        return logical_subject == self.logical == self.physical and self._op("absent") == "absent"

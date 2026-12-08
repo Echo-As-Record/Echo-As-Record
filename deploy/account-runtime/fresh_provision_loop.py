@@ -36,11 +36,24 @@ def command(host):
 def loop(argv, stop, *, execute=subprocess.run):
     while not stop.is_set():
         result = execute(argv, capture_output=True, text=True)
-        if result.returncode:
-            return 1
         try:
             report = json.loads(result.stdout)
         except ValueError:
+            return 1
+        if result.returncode:
+            # Only a *pre-admission* generation flock contention has no
+            # possible effect. All other/ambiguous failures still stop the loop.
+            if result.returncode == 75 and report == {
+                "status": "offline_lock_busy",
+                "provisioning": {},
+                "prerequisites": {},
+                "extraction": {},
+                "modules": {},
+                "recording": None,
+                "recording_lane": None,
+            }:
+                stop.wait(5)
+                continue
             return 1
         if not isinstance(report, dict) or report.get("status") != "done":
             return 1

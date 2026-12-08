@@ -3,7 +3,8 @@
 
 Never activates a provisioner, starts workers, retries writes, or reads Storage
 credentials. Uses only the generation's owner-only systemd Web Unix socket.
-A failed run can have created accounts: preserve the site; never adopt or reset.
+A failed run can have created accounts: never adopt or reset them. The explicit
+continuation mode accepts only a pinned, completed prior two-account fixture.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ import subprocess
 import sys
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 ACCOUNTS = "/v1/settings/accounts"
@@ -68,6 +70,121 @@ def private_json(path):
             len(raw) == i.st_size and os.path.samestat(i, path.lstat()), "private document changed"
         )
         return json.loads(raw)
+
+
+@contextmanager
+def acceptance_locks(root):
+    # The purge worker reads installed.json under a shared flock on this same
+    # directory inode. An EX here starves that worker for the whole acceptance.
+    d = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    name = ".accept-accounts.lock"
+    try:
+        state = os.fstat(d)
+        need(
+            state.st_uid == state.st_gid == UID
+            and stat.S_IMODE(state.st_mode) == 0o700
+            and os.path.samestat(state, root.lstat()),
+            "untrusted state directory",
+        )
+        try:
+            fcntl.flock(d, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused("generation installation or maintenance is active") from None
+        flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        fd = os.open(name, flags, 0o600, dir_fd=d)
+        try:
+
+            def verify():
+                current = os.fstat(fd)
+                need(
+                    stat.S_ISREG(current.st_mode)
+                    and stat.S_IMODE(current.st_mode) == 0o600
+                    and current.st_size == 0
+                    and current.st_nlink == 1
+                    and current.st_uid == current.st_gid == UID
+                    and os.path.samestat(current, os.stat(name, dir_fd=d, follow_symlinks=False))
+                    and os.path.samestat(state, root.lstat()),
+                    "untrusted acceptance lock",
+                )
+
+            verify()
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Refused("another acceptance is active") from None
+            verify()
+            yield verify
+            verify()
+        finally:
+            os.close(fd)  # Never unlink: all acceptance callers must see the same inode.
+    finally:
+        os.close(d)
+
+
+def check_lanes(root, expected):
+    lanes = root / "host/lanes"
+    i = lanes.lstat()
+    need(
+        lanes.resolve(strict=True) == lanes
+        and stat.S_ISDIR(i.st_mode)
+        and i.st_uid == i.st_gid == UID
+        and stat.S_IMODE(i.st_mode) == 0o700,
+        "untrusted physical lane directory",
+    )
+    need({p.name for p in lanes.iterdir()} == set(expected), "unexpected physical lane set")
+    if not expected:
+        return {}
+    slot = root / "host/slot"
+    owner = private_json(root / "host/managed-runtime-owner.json")
+    pin = slot.lstat()
+    fp = owner.get("inventory")
+    need(
+        type(fp) is str
+        and re.fullmatch("[a-f0-9]{64}", fp)
+        and slot.resolve(strict=True) == slot
+        and stat.S_ISDIR(pin.st_mode)
+        and owner
+        == dict(
+            version=1, slot_directory=str(slot), device=pin.st_dev, inode=pin.st_ino, inventory=fp
+        ),
+        "wrong physical lane generation",
+    )
+    result = {}
+    for subject in expected:
+        plan = private_json(lanes / subject / "plan.json")
+        # This disposable account-only profile provisions direct stock plans, not
+        # standby slots, retained lanes, custom adapters or calibrated variants.
+        ports = [plan.get(k) for k in ("storage_port", "gateway_port", "nats_port")]
+        need(
+            plan.keys()
+            == {
+                "version",
+                "subject",
+                "claim",
+                "fingerprint",
+                "binding_token",
+                "pg_password",
+                "nats_token",
+                "storage_port",
+                "gateway_port",
+                "nats_port",
+            }
+            and type(plan["version"]) is int
+            and plan["version"] == 1
+            and plan["subject"] == subject
+            and plan["fingerprint"] == fp
+            and type(plan["claim"]) is str
+            and re.fullmatch("[a-f0-9]{24}", plan["claim"])
+            and all(type(v) is int and 1024 <= v <= 65535 for v in ports)
+            and len(set(ports)) == 3
+            and all(
+                type(plan[k]) is str and re.fullmatch("[A-Za-z0-9_-]{43}", plan[k])
+                for k in ("binding_token", "pg_password", "nats_token")
+            ),
+            "not the matching stock fixture plan",
+        )
+        result[subject] = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).digest()
+    return result  # In memory only. Never expose plan fields or hashes.
 
 
 def token(value):
@@ -148,7 +265,16 @@ def id7():
     return str(uuid.UUID(int=n))
 
 
-def check_accounts(request, owner, *, timeout, clock=time.monotonic, pause=time.sleep):
+def check_accounts(
+    request,
+    owner,
+    *,
+    timeout,
+    purge_new=False,
+    after_fixture_run=None,
+    clock=time.monotonic,
+    pause=time.sleep,
+):
     def call(step, method, path, key, expected, body=None):
         try:
             status, obj = request(method, path, key, body)
@@ -161,22 +287,38 @@ def check_accounts(request, owner, *, timeout, clock=time.monotonic, pause=time.
         return call("identity", "GET", "/v1/me", key, 200)
 
     def users() -> list[dict]:
-        rows = call("account list", "GET", ACCOUNTS, owner, 200).get("accounts")
+        result = call("account list", "GET", ACCOUNTS, owner, 200)
+        # Require the chosen capability before issuing any credential. Never probe by mutation.
+        need(result.get("purge_enabled", False) is purge_new, "unexpected account purge capability")
+        rows = result.get("accounts")
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
             raise Refused("invalid account list")
-        return rows
+        return [dict(row) for row in rows]  # independent snapshots of public scalar fields
 
+    need(
+        after_fixture_run is None
+        or (purge_new and re.fullmatch("[a-f0-9]{12}", after_fixture_run)),
+        "prior fixture requires a pinned purge acceptance",
+    )
     need(me(owner) == {"subject": "owner", "role": "admin"}, "wrong bootstrap identity")
     before = users()
+    expected: dict[str, tuple[str, str, str | None]] = {"owner": ("admin", "active", None)}
+    if after_fixture_run is not None:
+        expected[f"accept-{after_fixture_run}-a"] = ("user", "removed", "completed")
+        expected[f"accept-{after_fixture_run}-b"] = ("user", "active", None)
     need(
-        type(before) is list
-        and len(before) == 1
-        and before[0].get("subject") == "owner"
-        and before[0].get("state") == "active"
-        and before[0].get("role") == "admin",
-        "requires owner-only disposable installation",
+        len(before) == len(expected)
+        and {
+            r.get("subject"): (r.get("role"), r.get("state"), r.get("purge_state")) for r in before
+        }
+        == expected
+        and all(type(r.get("revision")) is int and r["revision"] > 0 for r in before),
+        "requires exactly the selected disposable fixture accounts",
     )
+    # Snapshot independently of further response object mutation and compare every field.
+    prior = {r["subject"]: r.copy() for r in before}
     run = secrets.token_hex(6)
+    need(run != after_fixture_run, "fixture nonce collision")
     subjects = [f"accept-{run}-{c}" for c in "ab"]
     credentials = []
     for subject in subjects:
@@ -258,8 +400,9 @@ def check_accounts(request, owner, *, timeout, clock=time.monotonic, pause=time.
     after = users()
     need(
         type(after) is list
-        and len(after) == 3
-        and {a["subject"] for a in after} == {"owner", *subjects},
+        and len(after) == len(prior) + 2
+        and {a["subject"] for a in after} == {*prior, *subjects}
+        and all(a == prior[a["subject"]] for a in after if a["subject"] in prior),
         "unexpected account set",
     )
     revisions = {a["subject"]: a["revision"] for a in after}
@@ -298,7 +441,62 @@ def check_accounts(request, owner, *, timeout, clock=time.monotonic, pause=time.
             "foreign administration not denied",
         )
     need(users() == after, "denied write changed account directory")
+    lifecycle = {}
+    if purge_new:
+        # Never accept a subject from CLI, inventory or existing rows as an erase target.
+        target, peer = subjects
+        start = clock()
+        row = call(
+            "confirm new fixture deletion",
+            "POST",
+            ACCOUNTS + "/" + target + "/purge",
+            owner,
+            202,
+            {"confirm_subject": target, "expected_revision": revisions[target]},
+        )
+        need(
+            row.get("subject") == target
+            and row.get("state") == "removed"
+            and row.get("purge_state") == "pending",
+            "target deletion not accepted",
+        )
+        call("old credential revoked", "GET", "/v1/me", credentials[0], 401)
+        while True:
+            members = users()
+            remaining_rows = [r for r in members if r["subject"] != target]
+            need(
+                remaining_rows == [r for r in after if r["subject"] != target],
+                "peer account changed",
+            )
+            targets = [r for r in members if r["subject"] == target]
+            need(
+                len(targets) == 1 and targets[0].get("state") == "removed", "revoked target changed"
+            )
+            state = targets[0].get("purge_state")
+            if state == "completed":
+                break
+            need(state != "failed", "deletion reported failed")
+            need(state == "pending", "unexpected deletion state")
+            remaining = start + timeout - clock()
+            need(remaining > 0, "timed out waiting for deletion completion")
+            pause(min(1, remaining))
+        own = call(
+            "peer read after deletion", "GET", "/v1/records/feedback/" + ids[1], credentials[1], 200
+        )
+        need(
+            own.get("source", {}).get("device") == "api_" + peer and own.get("id") == ids[1],
+            "peer data lost",
+        )
+        call("deleted credential still denied", "GET", "/v1/me", credentials[0], 401)
+        need(users() == members, "account directory changed after deletion readback")
+        lifecycle = {
+            "fixture_run": run,
+            "purge_completed": True,
+            "purge_seconds": round(clock() - start, 3),
+            "peer_record_preserved": True,
+        }
     return {
+        **lifecycle,
         "stage": "two-account-acceptance",
         "ready_accounts": 2,
         "own_feedback_readbacks": 2,
@@ -345,10 +543,28 @@ def main(argv=None):
         help="operator-private copy of bootstrap owner JSON, never a bearer on the command line",
     )
     parser.add_argument("--create-two-test-accounts", action="store_true", required=True)
+    parser.add_argument(
+        "--purge-new-fixture-in-generation",
+        metavar="GENESIS_SHA",
+        help="pin a disposable lifecycle site by genesis ID; delete only a newly created fixture",
+    )
+    parser.add_argument(
+        "--after-fixture-run",
+        metavar="12HEX",
+        help="pin one completed disposable fixture; never reuse its subjects",
+    )
     parser.add_argument("--timeout", type=int, default=900)
     a = parser.parse_args(argv)
     try:
         root = a.state
+        generation = a.purge_new_fixture_in_generation
+        previous = a.after_fixture_run
+        need(
+            previous is None or (generation is not None and re.fullmatch("[a-f0-9]{12}", previous)),
+            "prior fixture requires a pinned purge acceptance",
+        )
+        if generation is not None:
+            need(re.fullmatch("[0-9a-f]{64}", generation), "invalid generation ID")
         need(
             os.geteuid() == os.getegid() == UID and 5 <= a.timeout <= 3600,
             "invalid identity or timeout",
@@ -356,15 +572,14 @@ def main(argv=None):
         need(
             root == root.resolve(strict=True)
             and root.parent == Path(pwd.getpwuid(UID).pw_dir)
-            and re.fullmatch("ear-accept(?:ance)?-[a-z0-9-]{1,32}", root.name),
+            and (
+                re.fullmatch("ear-accept(?:ance)?-[a-z0-9-]{1,32}", root.name)
+                or generation is not None
+            ),
             "requires a dedicated ear-accept-NAME or ear-acceptance-NAME state",
         )
         name = "ear-" + hashlib.sha256(os.fsencode(root)).hexdigest()[:12]
-        fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-        try:
-            fcntl.flock(
-                fd, fcntl.LOCK_EX | fcntl.LOCK_NB
-            )  # serialize installer/acceptance, not provisioner
+        with acceptance_locks(root) as verify_lock:
             receipt = private_json(root / "installed.json")
             binding = private_json(root / "host/binding.json")
             need(
@@ -372,23 +587,48 @@ def main(argv=None):
                 and receipt["site"]["name"] == name
                 and binding["version"] == 2
                 and binding["installation_mode"] == "fresh"
-                and binding["api_container_id"] == receipt["containers"]["api"][0],
+                and [binding["api_container_id"], binding["api_image_id"]]
+                == receipt["containers"]["api"],
                 "wrong generation",
             )
+            if generation is not None:
+                need(
+                    receipt["site"].get("lifecycle_profile") == "account-purge-v1"
+                    and not {"device_exchange", "device_worker_image"}.intersection(receipt["site"])
+                    and binding.get("lifecycle_profile") == "account-purge-v1"
+                    and binding.get("device_never_generation") == generation,
+                    "wrong lifecycle generation",
+                )
             need(
                 private_json(root / "host/account-service.json")
-                == {"version": 1, "unit": name + "-accounts.service", "scope": "account-only"}
-                and not any((root / "host/lanes").iterdir()),
-                "requires enrolled unoccupied account-only installation",
+                == {"version": 1, "unit": name + "-accounts.service", "scope": "account-only"},
+                "requires enrolled account-only installation",
             )
+            old_lanes = [f"accept-{previous}-b"] if previous else []
+            prior_plans = check_lanes(root, old_lanes)
             require_active(name + "-accounts.service", root.parent)
             ident = private_json(a.owner_file)
             need(ident.get("subject") == "owner", "invalid owner document")
             web = PrivateWeb(Path("/run") / (name + "-web.sock"))
-            result = check_accounts(web, token(ident.get("credential")), timeout=a.timeout)
+
+            def pinned_request(*args):
+                verify_lock()
+                return web(*args)
+
+            result = check_accounts(
+                pinned_request,
+                token(ident.get("credential")),
+                timeout=a.timeout,
+                purge_new=generation is not None,
+                after_fixture_run=previous,
+            )
+            if previous:
+                final = check_lanes(root, [*old_lanes, "accept-" + result["fixture_run"] + "-b"])
+                need(
+                    all(final[k] == v for k, v in prior_plans.items()), "prior fixture plan changed"
+                )
+            verify_lock()
             print(json.dumps(result))
-        finally:
-            os.close(fd)
         return 0
     except Refused as error:
         print("acceptance refused: " + str(error), file=sys.stderr)

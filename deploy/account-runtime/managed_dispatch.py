@@ -14,7 +14,6 @@ import logging
 import re
 import sys
 from dataclasses import asdict, dataclass, field
-from itertools import islice
 from pathlib import Path
 from threading import Event
 
@@ -98,15 +97,12 @@ def _token(lane: Lane, role: str) -> str:
 
 def _ready_lanes(inventory: HostInventory, directory: AccountDirectory) -> dict[str, _ReadyLane]:
     resources = inventory.managed_runtime_resources_directory
-    roots = sorted(islice(resources.iterdir(), inventory.max_lanes + 1))
-    if len(roots) > inventory.max_lanes:
-        raise ValueError("managed lane capacity exceeded")
     known_ports = {int(inventory.public_origin.rsplit(":", 1)[1])}
     known_claims: set[str] = set()
     known_tokens: set[str] = set()
     result = {}
     fingerprint = inventory.fingerprint()
-    for root in roots:
+    for root in resources.iterdir():
         subject = root.name
         if not _SUBJECT.fullmatch(subject):
             raise ValueError("invalid managed lane subject")
@@ -167,7 +163,7 @@ def _ready_lanes(inventory: HostInventory, directory: AccountDirectory) -> dict[
         known_tokens.update(tokens)
         known_claims.add(plan.claim)
         result[subject] = _ReadyLane(lane, cfg, recording)
-    return result
+    return {name: result[name] for name in sorted(result)}
 
 
 def dispatch_once(

@@ -46,7 +46,7 @@ put() {
     fi
 }
 # Validate all destination ancestors before the first write or privileged exec there.
-/usr/bin/python3 -IB ./enrollment_paths.py "$name"
+limit=$(/usr/bin/python3 -IB ./enrollment_paths.py "$name")
 check_unit() {
     local u=$1 load rc=0 fragment drops
     load=$(systemctl show --property=LoadState --value "$u") || rc=$?
@@ -76,15 +76,15 @@ for u in ear-fresh-network.service "$name-web.socket" "$name-web.service"; do ch
 if (( $# != 0 )); then
     # No fallback if either receipt appears after the preliminary check, the old table is
     # missing, or the SHA differs. The controller checks again under its root-owned lock.
-    "$ctl" install "$state" "$state/mapped-release/rootfs" "$ports" 8 "$@"
+    "$ctl" install "$state" "$state/mapped-release/rootfs" "$ports" "$limit" "$@"
 elif [[ ! -e $runtime/active.json ]]; then
     if [[ -e /etc/ear-fresh-network.json ]]; then
-        "$ctl" verify-enrollment "$state" "$state/mapped-release/rootfs" "$ports" 8
+        "$ctl" verify-enrollment "$state" "$state/mapped-release/rootfs" "$ports" "$limit"
         "$ctl" restore
-    else "$ctl" install "$state" "$state/mapped-release/rootfs" "$ports" 8; fi
+    else "$ctl" install "$state" "$state/mapped-release/rootfs" "$ports" "$limit"; fi
 fi
 # Fail closed if an old table conflicts, if lanes already exist, or if selection drifted.
-"$ctl" verify-enrollment "$state" "$state/mapped-release/rootfs" "$ports" 8
+"$ctl" verify-enrollment "$state" "$state/mapped-release/rootfs" "$ports" "$limit"
 "$ctl" gate "$selector" -
 if [[ ! -e /etc/ear-fresh-network.json ]]; then "$ctl" seal-boot; fi
 put "$sudoers" /etc/sudoers.d/ear-fresh-network 440

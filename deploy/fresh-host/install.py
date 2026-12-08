@@ -29,6 +29,16 @@ DEVICE_IMAGE_REQUIRED = (
 )
 PG = "postgres@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24"
 NATS = "nats@sha256:e4bf19f15fd3218814a4e3c9e0064e1334bd8aa20d5984b9f1a0afd084f8cc00"
+_DEVICE_KEYS = {
+    "EAR_API_DEVICE_MODULE_DIR",
+    "EAR_API_DEVICE_SOCKET_CONFIG",
+    "EAR_API_DEVICE_EXCHANGE_CONFIG",
+    "EAR_API_DEVICE_REWRITTEN_INGRESS",
+}
+_MODULE_ENV = (
+    "EAR_API_DEVICE_SOCKET_CONFIG=/ear-c32/api-config/device-socket.json",
+    "EAR_API_DEVICE_MODULE_DIR=/ear-c32/api-run/device-module",
+)
 DIRS = ("directory", "registry", "resources", "policy", "api-config", "api-run")
 BOOT = """from pathlib import Path
 import os,json
@@ -157,7 +167,11 @@ def site_inputs(args) -> dict:
         worker is None or (device and worker_selector(worker)),
         "invalid immutable device worker image",
     )
+    profile = getattr(args, "lifecycle_profile", None)
+    require(profile in (None, "account-purge-v1"), "invalid lifecycle_profile")
+    require(not (profile and device), "account-purge-v1 requires a device-free generation")
     return dict(
+        **({"lifecycle_profile": profile} if profile else {}),
         **(
             {"device_exchange": True, **({"device_worker_image": worker} if worker else {})}
             if device
@@ -231,7 +245,7 @@ def read_private(path):
     return json.loads(path.read_bytes())
 
 
-def check_live(docker, name, ident, image, label):
+def check_live(docker, name, ident, image, label, profile=None, device_root=None):
     info = json.loads(docker("inspect", "--type=container", name))[0]
     hc = info["HostConfig"]
     require(
@@ -250,6 +264,56 @@ def check_live(docker, name, ident, image, label):
         and "no-new-privileges:true" in hc["SecurityOpt"],
         "private boundary drift",
     )
+    if name == label + "-api":
+        # Legacy images may omit this opt-in. Never adopt a live process configured
+        # to revoke accounts and enqueue destructive work the v2 host cannot finish.
+        env = info["Config"]["Env"] or []
+        require(
+            isinstance(env, list) and all(isinstance(value, str) for value in env),
+            "invalid API container environment",
+        )
+        flags = [value for value in env if value.partition("=")[0] == "EAR_API_ACCOUNT_PURGE"]
+        profiles = [v for v in env if v.partition("=")[0] == "EAR_API_LIFECYCLE_PROFILE"]
+        device_env = sorted(v for v in env if v.partition("=")[0] in _DEVICE_KEYS)
+        require(
+            device_env == (sorted(_MODULE_ENV) if device_root is not None else [])
+            and not (profile and device_root is not None),
+            "unexpected API device wiring",
+        )
+        if device_root is not None:
+            # No alternate RPC, account directory, mutable config or unreviewed extra bind.
+            expected = {
+                "/ear-c32/" + n: (str(device_root / "private/mapped" / n), n != "api-config")
+                for n in DIRS
+            }
+            expected["/ear-c32/storage-sockets"] = (
+                str(device_root / "private/storage-sockets"),
+                False,
+            )
+            expected["/ear-c32/device-rpc"] = (
+                str(device_root / "private/mapped/device-rpc"),
+                False,
+            )
+            mounts = info["Mounts"]
+            require(
+                len(mounts) == len(expected)
+                and all(m["Type"] == "bind" for m in mounts)
+                and {m["Destination"]: (m["Source"], m["RW"]) for m in mounts} == expected,
+                "unexpected device generation API binds",
+            )
+        if profile == "account-purge-v1":
+            require(
+                flags == ["EAR_API_ACCOUNT_PURGE=1"]
+                and profiles == ["EAR_API_LIFECYCLE_PROFILE=account-purge-v1"],
+                "incompatible account purge environment",
+            )
+        else:
+            require(
+                profile is None
+                and not profiles
+                and (flags == ["EAR_API_ACCOUNT_PURGE=0"] or (device_root is None and not flags)),
+                "unexpected API purge flag",
+            )
     require(
         info["State"]["Running"] and info["State"]["Health"]["Status"] == "healthy",
         "not running healthy",
@@ -259,6 +323,8 @@ def check_live(docker, name, ident, image, label):
 def core(docker, site, root, cfg):
     name = site["name"]
     api = site["api_image"]
+    profile = site.get("lifecycle_profile")
+    require(not (profile and site.get("device_exchange")), "incompatible genesis profiles")
     for image in (PG, NATS):
         # Permit an offline install with the exact reviewed digest already cached.
         try:
@@ -312,6 +378,14 @@ def core(docker, site, root, cfg):
             "from ear_api.device_socket import SocketExchange;"
             "assert callable(SocketExchange.require_ready)",
         )
+    if profile or site.get("device_exchange"):
+        # Reject device configuration inherited from an image BEFORE first use.
+        env = json.loads(docker("image", "inspect", "--format", "{{json .Config.Env}}", api)) or []
+        require(
+            isinstance(env, list)
+            and all(isinstance(v, str) and v.partition("=")[0] not in _DEVICE_KEYS for v in env),
+            "device configuration incompatible with this genesis",
+        )
     # Existing runtime verifier explicitly requires these rootless UID/GID maps.
     code = (
         "from pathlib import Path\nfor n in ('uid_map','gid_map'):\n"
@@ -339,7 +413,7 @@ def core(docker, site, root, cfg):
         api,
         "-IB",
         "/setup.py",
-        *(["device-exchange"] if site.get("device_exchange") else []),
+        *(["device-exchange"] if site.get("device_exchange") else [profile] if profile else []),
         data=json.dumps(cfg),
     )
     mapped = staging / "mapped"
@@ -392,10 +466,7 @@ def core(docker, site, root, cfg):
     mounts = [a for n in DIRS for a in mount(mapped / n, "/ear-c32/" + n, n == "api-config")]
     if site.get("device_exchange"):
         mounts += mount(mapped / "device-rpc", "/ear-c32/device-rpc", True)
-        mounts += [
-            "--env=EAR_API_DEVICE_SOCKET_CONFIG=/ear-c32/api-config/device-socket.json",
-            "--env=EAR_API_DEVICE_MODULE_DIR=/ear-c32/api-run/device-module",
-        ]
+        mounts += ["--env=" + value for value in _MODULE_ENV]
     containers["api"] = (
         docker(
             "create",
@@ -403,6 +474,14 @@ def core(docker, site, root, cfg):
             "--name",
             name + "-api",
             "--user=10001:10001",
+            *(
+                [
+                    "--env=EAR_API_ACCOUNT_PURGE=1",
+                    "--env=EAR_API_LIFECYCLE_PROFILE=account-purge-v1",
+                ]
+                if profile
+                else ["--env=EAR_API_ACCOUNT_PURGE=0"]
+            ),
             "--entrypoint",
             PY,
             *mounts,
@@ -426,7 +505,15 @@ def core(docker, site, root, cfg):
             if docker("inspect", "--format", "{{.State.Health.Status}}", ident) == "healthy":
                 break
             time.sleep(1)
-        check_live(docker, name + "-" + role, ident, image, name)
+        check_live(
+            docker,
+            name + "-" + role,
+            ident,
+            image,
+            name,
+            profile,
+            root if site.get("device_exchange") else None,
+        )
     # A healthy login page is not proof that the freshly issued owner can authenticate.
     login_probe = """from pathlib import Path
 import httpx,json
@@ -436,6 +523,9 @@ with httpx.Client(transport=httpx.HTTPTransport(uds='/api/api.sock'),
  if c.get('/v1/me').status_code!=401:raise SystemExit(2)
  reply=c.get('/v1/me',headers={'Authorization':'Bearer '+credential})
  if reply.status_code!=200 or reply.json()!={'subject':'owner','role':'admin'}:raise SystemExit(3)
+ account_list=c.get('/v1/settings/accounts',headers={'Authorization':'Bearer '+credential})
+ if account_list.status_code!=200 or account_list.json().get('purge_enabled',False) is not False:
+  raise SystemExit(4)
 """
     docker(
         "run",
@@ -603,7 +693,15 @@ def main(args):
             receipt = read_private(root / "installed.json")
             require(set(receipt["containers"]) == {"api", "pg"}, "invalid set of pinned services")
             for role, (ident, image) in receipt["containers"].items():
-                check_live(docker, site["name"] + "-" + role, ident, image, site["name"])
+                check_live(
+                    docker,
+                    site["name"] + "-" + role,
+                    ident,
+                    image,
+                    site["name"],
+                    site.get("lifecycle_profile"),
+                    root if site.get("device_exchange") else None,
+                )
         else:
             require(
                 not docker("ps", "-aq", "--filter", "name=^/" + site["name"] + "-(api|pg)$"),
@@ -634,7 +732,14 @@ def main(args):
         if args.action == "enable-accounts":
             from accounts import activate
 
-            return activate(root, receipt, args.recording_contract, docker, sys.modules[__name__])
+            result = activate(root, receipt, args.recording_contract, docker, sys.modules[__name__])
+            if site.get("lifecycle_profile"):
+                from lifecycle_profile import activate_purge
+
+                result["account_purge"] = activate_purge(
+                    root, receipt, docker, sys.modules[__name__]
+                )
+            return result
         if args.action == "prepare-runtime":
             from offline_execution_lock import acquire_fresh_lock
 
@@ -696,6 +801,7 @@ def load_site(args):
         "device_exchange",
         "device_worker_image",
         "reserved_ports",
+        "lifecycle_profile",
     }
     if not isinstance(values, dict) or values.keys() - allowed:
         raise ValueError("unknown site settings")

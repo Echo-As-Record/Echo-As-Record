@@ -267,25 +267,19 @@ def _check_registry(
     target: PrivateSettingsFile,
     fd: int,
     binding: dynamic.DynamicBinding,
-    *,
-    new: bool,
 ) -> None:
     # DynamicAccounts.view takes its own flock; never nest it. Apply the stock
     # decoder and constraints to this snapshot *under the publication lock*.
     keys = set(binding.keys)
     if not keys.isdisjoint(registry._reserved):
         raise _fail()
-    count = int(new)
     with os.scandir(fd) as entries:
-        for index, entry in enumerate(entries, start=1):
-            if index + int(new) > dynamic._MAX_DIRECTORY_ENTRIES:
-                raise _fail()
+        for entry in entries:
             match = dynamic._FILE_NAME.fullmatch(entry.name)
             if match is None:
                 if not dynamic._TEMP_NAME.fullmatch(entry.name):
                     raise _fail()
                 continue
-            count += 1
             if entry.name == target.path.name:
                 continue
             path = target.path.parent / entry.name
@@ -296,8 +290,6 @@ def _check_registry(
                 raise _fail()
             if not keys.isdisjoint((other.listener, *deny)):
                 raise _fail()
-    if count > dynamic.MAX_DYNAMIC_LANES:
-        raise _fail()
 
 
 def _publish(
@@ -351,7 +343,7 @@ def _publish(
             if previous != data and (previous is not None or initialization == "ready"):
                 raise _fail()
             _private_file(target.path, optional=previous is None)
-            _check_registry(registry, target, registry_fd, binding, new=previous is None)
+            _check_registry(registry, target, registry_fd, binding)
             if previous is None:
                 target.write(registry_fd, data)
             else:
@@ -428,7 +420,10 @@ def main() -> int:
         ):
             raise _fail()
         operation = sys.argv[1]
-        if operation not in ("prepare", "verify", "publish"):
+        if operation == "purge":
+            # Filesystem audit only, after request/worker drain. Ordinary helper timings stay fixed.
+            signal.alarm(120)
+        if operation not in ("prepare", "verify", "publish", "purge"):
             raise _fail()
         config = Path(sys.argv[2])
         if not config.is_absolute() or not config.name or config.resolve(strict=True) != config:
@@ -443,12 +438,25 @@ def main() -> int:
             if operation == "verify" and "blank" in raw
             else LaneRequest
         )
-        request = model.model_validate(raw)
         from ear_api.cli import _load_config
         from ear_api.multiuser import MultiuserSettings
 
         settings = MultiuserSettings.model_validate(_load_config(str(config)))
-        status = run(settings, operation, request)
+        if operation == "purge":
+            from mapped_purge import Request
+            from mapped_purge import run as purge
+
+            # Even a trusted config must not redirect cleanup to a rootfs path that
+            # was not mounted by the dedicated selector. Legacy arbitrary roots block.
+            if settings.managed_materials_directory not in (None, Path("/ear-c32/materials")):
+                raise _fail()
+            if settings.managed_materials_directory is not None and not any(
+                m.point == settings.managed_materials_directory for m in dynamic._mounts().values()
+            ):
+                raise _fail()
+            status = purge(settings, Request.model_validate(raw))
+        else:
+            status = run(settings, operation, model.model_validate(raw))
     except Exception:
         # Neither config, request, paths, credentials nor exception detail cross stdio.
         pass

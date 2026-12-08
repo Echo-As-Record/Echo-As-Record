@@ -18,7 +18,7 @@ from typing import Annotated
 import uvicorn
 from ear_api.account_directory import AccountDirectory
 from ear_api.cli import _load_config
-from ear_api.device_config import configured_exchange
+from ear_api.device_config import configured_sidecar
 from ear_api.device_socket import socket_app
 from ear_api.directory_primitives import GatewayError
 from ear_api.interaction_paths import require_disjoint_settings, require_private_settings_root
@@ -189,17 +189,24 @@ def run(path: str) -> None:
     if not exchange_path.is_absolute() or exchange_path.resolve(strict=True) != exchange_path:
         raise ValueError("physical absolute exchange config required")
     raw = _load_config(str(exchange_path))
+    retention = None
     if "accounts" in raw:
-        # Existing static allowlist deployments retain their exact admission semantics.
-        exchange = configured_exchange(
+        # A statically attested legacy profile keeps its scoped purge handler.
+        exchange, retention = configured_sidecar(
             str(exchange_path),
             origin=settings.origin,
             directory=AccountDirectory(settings.directory_file),
-            prebound=(),
         )
     else:
+        # Dynamic routes have no attested purge layout: deny capture/remove/absent.
         exchange = _managed_exchange(settings, _ManagedRoutes.model_validate(raw), config_path)
-    app = socket_app(exchange, bearer=settings.bearer, listener_ready=exchange.listener_ready)
+    app = socket_app(
+        exchange,
+        bearer=settings.bearer,
+        listener_ready=exchange.listener_ready,
+        retention=retention,
+        drain_retention=retention.drain if retention is not None else None,
+    )
     server = uvicorn.Server(
         uvicorn.Config(
             app,

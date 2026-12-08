@@ -22,7 +22,7 @@ def pin(path, sealed=False):
 
 
 def derive(
-    root, directories, api_config, digest, info, fields, target, *, device=False
+    root, directories, api_config, digest, info, fields, target, *, device=False, generation=None
 ) -> tuple[dict, dict]:
     release = root / "mapped-release"
     rootfs = release / "rootfs"
@@ -61,15 +61,19 @@ def derive(
             ["directory"],
         )
     ]
-    for op in ("prepare", "verify", "publish"):
+    if generation is not None and (device or len(mounts) != 7 or "api-run" not in mounts):
+        raise ValueError("purge profile requires stock seven API mounts")
+    for op in ("prepare", "verify", "publish", *(("purge",) if generation else ())):
         launches.append(
             launch(
                 "layout",
                 "mapped_lane_layout",
                 [op, api_config],
                 [op, api_config],
-                mounts,
-                {"directory", "registry", "resources"},
+                [n for n in mounts if n != "api-run" or not (generation or device)],
+                {"registry", "resources", "policy"}
+                if op == "purge"
+                else {"directory", "registry", "resources"},
             )
         )
     for op in ("service_prepare", "service_verify"):
@@ -127,6 +131,11 @@ def derive(
         api_binds=api_binds,
         resource_root=str(mounts["resources"]),
         fresh_docker=target,
+        **(
+            {"lifecycle_profile": "account-purge-v1", "device_never_generation": generation}
+            if generation
+            else {}
+        ),
         **fields,
     )
     return assembly, binding
@@ -139,7 +148,15 @@ def prepare_metadata(root, receipt, cfg, cli, docker, core):
     fields = fresh_lock_fields(root / "host", receipt["lock"])
     identity, image = receipt["containers"]["api"]
     site = receipt["site"]
-    core.check_live(docker, site["name"] + "-api", identity, image, site["name"])
+    core.check_live(
+        docker,
+        site["name"] + "-api",
+        identity,
+        image,
+        site["name"],
+        site.get("lifecycle_profile"),
+        root if site.get("device_exchange") else None,
+    )
     info = json.loads(docker("inspect", "--type=container", identity))[0]
     expected = [*("-I", "-B", "-c", core.SERVE, "serve-multiuser", "--config", core.API_CONFIG)]
     core.require(info["Path"] == core.PY and info["Args"] == expected, "unrecognized API process")
@@ -158,6 +175,11 @@ def prepare_metadata(root, receipt, cfg, cli, docker, core):
     core.require(
         target == receipt["docker"]["target"], "Docker target differs from original install"
     )
+    generation = None
+    if site.get("lifecycle_profile") == "account-purge-v1":
+        from lifecycle_profile import verify_genesis
+
+        generation = verify_genesis(root, docker, core, identity)
     assembly, binding = derive(
         root,
         core.DIRS,
@@ -167,6 +189,7 @@ def prepare_metadata(root, receipt, cfg, cli, docker, core):
         fields,
         target,
         device=site.get("device_exchange", False),
+        generation=generation,
     )
     # Parse binding before saving; an existing differing protected file is never replaced.
     release = root / "mapped-release"

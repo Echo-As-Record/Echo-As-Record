@@ -248,17 +248,15 @@ def test_boot_id_from_host_works_without_reading_host_proc_in_helper(seeded, mon
     assert store.claim_slot(alpha, physical, PROOF)
 
 
-def test_reserve_cannot_consume_last_logical_identity(seeded):
+def test_reserve_and_creation_above_old_identity_limit(seeded):
     _, store, admin, _, _ = seeded
-    for index in range(directory._MAX_ACCOUNTS - 4):
+    for index in range(256):
         store.create(admin, subject=f"user{index}")
     physical = store.reserve_slot()
     last = store.create(admin, subject="last").credential
-    assert len(store.list_accounts(admin)) == directory._MAX_ACCOUNTS
-    assert len(store.runtime_snapshot()) == directory._MAX_ACCOUNTS + 1  # private rows only
-    with pytest.raises(GatewayError) as err:
-        store.create(admin, subject="overflow")
-    assert err.value.status == 409
+    count = len(store.list_accounts(admin))
+    assert count == 260
+    assert len(store.runtime_snapshot()) == count + 1  # private rows only
     with pytest.raises(GatewayError) as err:
         store.request_initialization(last, wait_for_standby=True)
     assert (err.value.status, err.value.code) == (503, "standby_slot_unavailable")
@@ -270,8 +268,8 @@ def test_reserve_cannot_consume_last_logical_identity(seeded):
     assert store.claim_slot(last, physical, PROOF)
     # An API fallback racing the successful claim reads the current state unchanged.
     assert store.request_initialization(last, wait_for_standby=True) == "ready"
-    assert len(store.runtime_snapshot()) == directory._MAX_ACCOUNTS
-    assert store.reserve_slot() != physical  # capped logins do not preclude the next reserve
+    assert len(store.runtime_snapshot()) == count
+    assert store.reserve_slot() != physical
 
 
 def test_missed_offer_does_not_enqueue_a_second_lane_and_can_be_retried(seeded, monkeypatch):

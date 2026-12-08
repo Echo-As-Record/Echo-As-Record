@@ -322,12 +322,27 @@ def test_process_pair_restart_reconnect_and_material_idempotence(tmp_path, short
                         "receipt": duplicate,
                     }
                     assert await command("material.submit", args) == duplicate
-                directory.disable(
+                # Stage a *new* upload before revocation. The already-paired live
+                # session must not commit it after disable or a pending #70 purge.
+                staged = material(audio, False)
+                staged["material"]["material_id"] = "staged-before-revoke"
+                assert await command("material.prepare", staged) == {"upload_required": True}
+                await send_file(conn, audio)
+                disabled = directory.disable(
                     admin,
                     subject="alice",
                     expected_revision=directory.authenticate(alice.credential).revision,
                 )
-                assert await command("material.submit", receipts[0][0]) == {"error": "forbidden"}
+                assert await command("material.submit", staged) == {"error": "forbidden"}
+                pending = directory.request_purge(
+                    admin,
+                    subject="alice",
+                    expected_revision=disabled.revision,
+                    confirm_subject="alice",
+                )
+                assert pending.purge_state == "pending"
+                assert await command("material.submit", staged) == {"error": "forbidden"}
+                assert await command("material.prepare", receipts[0][0]) == {"error": "forbidden"}
                 conn.close(0, b"done")
                 # Fault injection only against this test's own, already-idle process.
                 second.kill()

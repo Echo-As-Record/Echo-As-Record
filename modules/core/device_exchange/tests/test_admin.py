@@ -26,6 +26,33 @@ async def put(exchange, revision, **body):
     return await exchange.set_admin_settings({"revision": revision, **body})
 
 
+def test_scoped_purge_preserves_shared_settings_and_rejects_unknown_schema(tmp_path):
+    from ear_device_exchange.registry import Device, Registry
+
+    reg = Registry(tmp_path)
+    reg.activate(Device("a", _PEER, "alice", "First", 1))
+    reg.activate(Device("b", _OTHER, "bob", "Second", 1))
+    with reg.connect() as db, db:
+        db.execute("UPDATE exchange_admin_v1 SET pairing=0,revision=1 WHERE id=1")
+        db.execute("INSERT INTO exchange_secret_v1 VALUES ('operator','synthetic-only')")
+        db.execute(
+            "CREATE TRIGGER foreign_hook AFTER DELETE ON exchange_devices_v1 "
+            "BEGIN DELETE FROM exchange_secret_v1; END"
+        )
+    with pytest.raises(ExchangeError, match="unavailable"):
+        reg.purge_endpoints("alice", erase=(_PEER,))
+    assert reg.endpoint(_PEER) is not None
+    with reg.connect() as db, db:
+        db.execute("DROP TRIGGER foreign_hook")
+    assert reg.purge_endpoints("alice", erase=(_PEER,)) == (_PEER,)
+    assert reg.purge_endpoints("alice") == () and reg.purge_endpoints("bob") == (_OTHER,)
+    with reg.connect() as db:
+        assert db.execute("SELECT pairing,revision FROM exchange_admin_v1").fetchall() == [(0, 1)]
+        assert db.execute("SELECT token FROM exchange_secret_v1").fetchall() == [
+            ("synthetic-only",)
+        ]
+
+
 def test_private_settings_restart_and_pairing_gate(tmp_path, monkeypatch):
     fake = FakeSDK()
     original = "https://original.invalid:8443"

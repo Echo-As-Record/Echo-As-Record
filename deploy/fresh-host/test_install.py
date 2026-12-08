@@ -133,6 +133,42 @@ def test_modified_release_refused(tmp_path):
         release.verify_tree(tmp_path, expected)
 
 
+@pytest.mark.parametrize(
+    "env, valid",
+    [
+        ([], True),
+        (["EAR_API_ACCOUNT_PURGE=0"], True),
+        (["OTHER_SETTING=x", "EAR_API_ACCOUNT_PURGE=1"], False),
+        (["EAR_API_ACCOUNT_PURGE=0", "EAR_API_ACCOUNT_PURGE=1"], False),
+    ],
+)
+def test_account_only_api_rejects_unconsumable_purge_flag(env, valid):
+    doc = {
+        "Id": "A",
+        "Image": "I",
+        "Config": {"Labels": {"ear.fresh.generation": "G"}, "Env": env},
+        "HostConfig": {
+            "NetworkMode": "none",
+            "PortBindings": {},
+            "ReadonlyRootfs": True,
+            "Privileged": False,
+            "CapDrop": ["ALL"],
+            "CapAdd": [],
+            "SecurityOpt": ["no-new-privileges:true"],
+        },
+        "State": {"Running": True, "Health": {"Status": "healthy"}},
+    }
+
+    def verify():
+        installer.check_live(lambda *a: json.dumps([doc]), "G-api", "A", "I", "G")
+
+    if valid:
+        verify()
+    else:
+        with pytest.raises(ValueError, match="purge flag"):
+            verify()
+
+
 def test_private_container_verifier_rejects_published_ports():
     doc = {
         "Id": "A",

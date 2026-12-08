@@ -57,7 +57,10 @@ def test_only_one_unclaimed_lane_with_available_capacity(tmp_path):
     root.joinpath(slot).mkdir(mode=0o700)
     assert store.offer_slot(slot, "a" * 64)
     assert store.claim_slot(key, slot, "a" * 64)
-    assert manager.reserve(inv, store, Event()) is None
+    # An old inventory's max_lanes=1 does not prevent a new, separate standby.
+    replacement = manager.reserve(inv, store, Event())
+    assert replacement is not None and replacement != slot
+    assert manager.reserve(inv, store, Event()) == replacement
     assert store.slot_bindings() == {slot: "owner"}
 
 

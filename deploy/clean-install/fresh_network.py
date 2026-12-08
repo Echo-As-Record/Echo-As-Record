@@ -17,6 +17,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -26,10 +27,14 @@ APPROVAL = Path("/etc/ear-fresh-network.json")
 TABLE = "ear_fresh_mapped"
 RETIRED = "ear_c32_clean"
 REPLACE_FLAG = "--replace-ear-c32-clean"
+# The only predecessor whose kernel policy and receipt format this transfer audits.
+DEV69_CONTROLLER = "8f5d60eb97c4f8758cb20f7249e2eff4a7bb25918e167affed7bd63ffd3d1bab"
 NFT = "/usr/sbin/nft"
 PROC = Path("/proc")
 UID = 110000
-MAX_LANES = 16  # Same hard cap as the stock HostInventory.
+LEGACY_MAX = 16  # Existing independent root approvals retain their exact scope.
+UNLIMITED = "unlimited"
+MAX_FRAME = 1 << 20  # Bounded wire bytes, sufficient for every three-port IPv4 lane.
 # Includes retained administration, publication, fixture and conventional Docker ports.
 DENY = {2375, 2376, 5432, 4222, 18100, 18186, 19443, 31415, 52329, 52330}
 SETS = ("storage", "gateway")
@@ -144,10 +149,17 @@ def pins(state, rootfs):
     return result
 
 
+def valid_limit(limit):
+    return limit == UNLIMITED or (type(limit) is int and 1 <= limit <= LEGACY_MAX)
+
+
 def parse_lanes(text, denied, limit):
+    require(valid_limit(limit), "invalid site limits")
+    require(text.isascii() and len(text) <= MAX_FRAME, "lane frame")
     if text == "-":
         return {}
-    require(len(text) <= 4096 and 1 <= len(text.split(",")) <= limit <= MAX_LANES, "lane count")
+    if limit != UNLIMITED:
+        require(text.count(",") < limit, "lane count")
     result, used = {}, set()
     for row in text.split(","):
         fields = row.split(":")
@@ -470,6 +482,8 @@ def match_enrollment(st, state, rootfs, excluded, limit):
         st["state"] == str(state)
         and st["rootfs"] == str(rootfs)
         and st["excluded"] == sorted(DENY | excluded)
+        and valid_limit(st["limit"])
+        and valid_limit(limit)
         and st["limit"] == limit,
         "enrollment settings changed; independent review required",
     )
@@ -515,9 +529,7 @@ def install(state, rootfs, excluded, limit, *, approved=None, replace_sha256=Non
             approved is None and not os.path.lexists(APPROVAL), "replacement is first-boot only"
         )
         verify_retired(replace_sha256)
-    require(
-        1 <= limit <= MAX_LANES and all(1 <= p <= 65535 for p in excluded), "invalid site limits"
-    )
+    require(valid_limit(limit) and all(1 <= p <= 65535 for p in excluded), "invalid site limits")
     pinned = pins(state, rootfs)
     census()
     others = other_tables(before_replacement=True) if replacing else other_tables()
@@ -554,6 +566,325 @@ def install(state, rootfs, excluded, limit, *, approved=None, replace_sha256=Non
     st["shape"] = shape
     check(st)
     save(st)
+
+
+def _reviewed_receipt(path, expected):
+    require(re.fullmatch("[0-9a-f]{64}", expected), "invalid reviewed receipt digest")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        i = os.fstat(fd)
+        require(
+            stat.S_ISREG(i.st_mode)
+            and i.st_nlink == 1
+            and i.st_uid == i.st_gid == 0
+            and stat.S_IMODE(i.st_mode) == 0o600
+            and 0 < i.st_size <= MAX_FRAME,
+            "unsafe predecessor receipt",
+        )
+        raw = f.read(MAX_FRAME + 1)
+        require(
+            len(raw) == i.st_size
+            and hashlib.sha256(raw).hexdigest() == expected
+            and os.path.samestat(i, path.lstat()),
+            "predecessor receipt changed",
+        )
+        return json.loads(raw)
+
+
+def _sync_parent(path):
+    fd = os.open(path.parent, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+PERMIT = Path("/root/ear-fresh-handoff-once.json")
+HANDOFF_STATE = Path("/home/aytony/ear-live-v2")
+PERMIT_MAX = 16 << 10
+PERMIT_TTL = 300
+_HASH_FIELDS = (
+    "new_site",
+    "controller_sha256",
+    "manifest_sha256",
+    "seal_sha256",
+    "sealed_approval_sha256",
+    "empty_active_sha256",
+    "api_container_id",
+)
+
+
+def _no_duplicate(pairs):
+    row = dict(pairs)
+    require(len(row) == len(pairs), "duplicate handoff field")
+    return row
+
+
+def _object(raw):
+    value = json.loads(raw, object_pairs_hook=_no_duplicate)
+    require(type(value) is dict, "invalid handoff document")
+    return value
+
+
+def _bound_bytes(path, owner, limit, *, private=False):
+    # Open all parents by descriptor: root never follows a service user's link.
+    # Do not open a device/FIFO for I/O before fstat proves a regular file.
+    d = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        require(path.is_absolute() and ".." not in path.parts, "invalid handoff path")
+        for component in path.parts[1:-1]:
+            child = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=d)
+            os.close(d)
+            d = child
+            st = os.fstat(d)
+            require(st.st_uid in {0, owner} and not st.st_mode & 0o022, "unsafe handoff parent")
+        fd = os.open(path.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=d)
+        try:
+            i = os.fstat(fd)
+            require(
+                stat.S_ISREG(i.st_mode)
+                and i.st_nlink == 1
+                and i.st_uid == i.st_gid == owner
+                and not i.st_mode & 0o7022
+                and (not private or stat.S_IMODE(i.st_mode) == 0o600)
+                and 0 < i.st_size <= limit,
+                "unsafe handoff file",
+            )
+            with open(f"/proc/self/fd/{fd}", "rb") as stream:
+                raw = stream.read(limit + 1)
+            last = path.lstat()
+            require(
+                os.path.samestat(i, last)
+                and last.st_ctime_ns == i.st_ctime_ns
+                and len(raw) == i.st_size,
+                "handoff file changed",
+            )
+            return raw
+        finally:
+            os.close(fd)
+    finally:
+        os.close(d)
+
+
+def _consume():
+    # Called under the controller's exclusive root lock. A no-replace hard link
+    # is the consumption CAS: a crash at ANY later point cannot replay this file.
+    # Never replace/remove the consumed audit record automatically.
+    raw = _bound_bytes(PERMIT, 0, PERMIT_MAX, private=True)
+    used = PERMIT.with_suffix(PERMIT.suffix + ".consumed")
+    os.link(PERMIT, used, follow_symlinks=False)
+    _sync_parent(used)
+    require(os.path.samestat(used.lstat(), PERMIT.lstat()), "permit changed at consumption")
+    PERMIT.unlink()
+    _sync_parent(used)
+    require(_bound_bytes(used, 0, PERMIT_MAX, private=True) == raw, "consumed permit changed")
+    return _object(raw)
+
+
+def _sudo_admin():
+    # Sudo policy must independently permit this top-level command for the host
+    # administrator. Environment metadata is NOT an alternate grant; the root
+    # permit is also mandatory. set-local/gate do not dispatch this operation.
+    require(
+        os.getuid() == os.geteuid() == 0
+        and os.getgid() == os.getegid() == 0
+        and os.environ.get("SUDO_UID") == "1000"
+        and os.environ.get("SUDO_GID") == "1000"
+        and os.environ.get("SUDO_USER") == pwd.getpwuid(1000).pw_name
+        and os.environ.get("SUDO_COMMAND") == str(CONTROL) + " approved-handoff-once"
+        and (PROC / "self/loginuid").read_text().strip() == "1000"
+        and re.fullmatch(
+            r"0::/user\.slice/user-1000\.slice/session-[0-9]+\.scope",
+            (PROC / "self/cgroup").read_text().strip(),
+        ),
+        "exact administrative sudo invocation required",
+    )
+
+
+def _time_scope(permit):
+    a, b = permit["issued_at"], permit["expires_at"]
+    require(
+        type(a) is int and type(b) is int and 0 < b - a <= PERMIT_TTL and a <= time.time() < b,
+        "handoff permit expired or premature",
+    )
+    require(
+        permit["host"] == socket.gethostname() == "vm-octopus" and permit["boot_id"] == boot(),
+        "wrong handoff host or boot",
+    )
+
+
+def _artifact_scope(permit, state, rootfs):
+    _time_scope(permit)
+    require(
+        hashlib.sha256(CONTROL.read_bytes()).hexdigest() == permit["controller_sha256"],
+        "wrong installed handoff controller",
+    )
+    rel = rootfs.parent
+    seal = _bound_bytes(rel / "sealed.json", 1000, MAX_FRAME)
+    manifest = _bound_bytes(rel / "rootfs.manifest.json", 1000, 16 << 20)
+    require(
+        hashlib.sha256(seal).hexdigest() == permit["seal_sha256"]
+        and hashlib.sha256(manifest).hexdigest() == permit["manifest_sha256"]
+        and _object(seal).get("manifest") == permit["manifest_sha256"],
+        "different reviewed mapped release",
+    )
+    installed = _object(_bound_bytes(state / "installed.json", 1000, MAX_FRAME, private=True))
+    binding = _object(_bound_bytes(state / "host/binding.json", 1000, MAX_FRAME, private=True))
+    api = [permit["api_container_id"], permit["api_image_id"]]
+    require(
+        installed["containers"]["api"] == api
+        and installed["site"]["root"] == str(state)
+        and installed["site"].get("lifecycle_profile")
+        == binding.get("lifecycle_profile")
+        == "account-purge-v1"
+        and binding["version"] == 2
+        and binding["installation_mode"] == "fresh"
+        and [binding["api_container_id"], binding["api_image_id"]] == api,
+        "different preflighted API binding",
+    )
+    require(
+        site(state / "host/lanes", rootfs / "usr/bin/python3") == permit["new_site"],
+        "different reviewed site identity",
+    )
+
+
+def approved_handoff_once():
+    _sudo_admin()
+    permit = _consume()
+    require(
+        set(permit)
+        == set(_HASH_FIELDS)
+        | {
+            "version",
+            "action",
+            "host",
+            "boot_id",
+            "issued_at",
+            "expires_at",
+            "state",
+            "rootfs",
+            "excluded",
+            "api_image_id",
+        },
+        "unexpected handoff fields",
+    )
+    require(
+        type(permit["version"]) is int
+        and permit["version"] == 1
+        and permit["action"] == "handoff-empty-dev69"
+        and all(
+            type(permit[k]) is str and re.fullmatch(r"[0-9a-f]{64}", permit[k])
+            for k in _HASH_FIELDS
+        )
+        and type(permit["api_image_id"]) is str
+        and re.fullmatch(r"sha256:[0-9a-f]{64}", permit["api_image_id"]),
+        "invalid handoff permit",
+    )
+    state = HANDOFF_STATE
+    rootfs = state / "mapped-release/rootfs"
+    require(permit["state"] == str(state) and permit["rootfs"] == str(rootfs), "wrong handoff path")
+    ports = permit["excluded"]
+    require(
+        type(ports) is list
+        and all(type(v) is int and 1 <= v <= 65535 for v in ports)
+        and ports == sorted(set(ports))
+        and set(ports) >= DENY,
+        "incomplete handoff exclusions",
+    )
+
+    def scope():
+        _artifact_scope(permit, state, rootfs)
+
+    scope()
+    handoff_empty(
+        state,
+        rootfs,
+        set(ports),
+        permit["sealed_approval_sha256"],
+        permit["empty_active_sha256"],
+        scope=scope,
+    )
+
+
+def handoff_empty(state, rootfs, excluded, sealed_sha, active_sha, *, scope=None):
+    """Independent root only, same paths, known #69 controller, exclusively fenced test site.
+
+    Old workers, restart paths and public traffic must already be fenced. Never stop them
+    here. Never adopt external policy, install/drop a table or transfer existing grants.
+    """
+    active = R / "active.json"
+    old = _reviewed_receipt(active, active_sha)
+    approved = _reviewed_receipt(APPROVAL, sealed_sha)
+    require(
+        old["controller"] == DEV69_CONTROLLER
+        and enrollment(old) == approved
+        and not old.get("quarantined")
+        and not old["lanes"]
+        and old["state"] == str(state)
+        and old["rootfs"] == str(rootfs)
+        and state / "mapped-release/rootfs" == rootfs
+        and old["boot"] == boot()
+        and old["netns"] == identity(PROC / "1/ns/net"),
+        "not an empty current predecessor",
+    )
+    require(
+        all(type(v) is int and 1 <= v <= 65535 for v in excluded)
+        and set(old["excluded"]) <= DENY | excluded,
+        "lost predecessor port exclusion",
+    )
+    pinned = pins(state, rootfs)
+    new_site = site(state / "host/lanes", rootfs / "usr/bin/python3")
+    require(
+        new_site != old["site"]
+        and all(
+            pinned[k][:2] != old["pins"][k][:2]
+            for k in (str(state), str(state / "host/lanes"), str(rootfs))
+        ),
+        "expected a newly created generation",
+    )
+
+    def empty():
+        census()
+        require(
+            other_tables() == old["others"]
+            and table_view() == (old["shape"], {"storage": [], "gateway": []}),
+            "predecessor policy changed",
+        )
+
+    empty()
+    if scope is not None:
+        scope()
+    probe()  # same scoped packet tests as first-time installation; never import old ports.
+    empty()
+    new = dict(
+        old,
+        pins=pinned,
+        site=new_site,
+        excluded=sorted(DENY | excluded),
+        limit=UNLIMITED,
+        controller=hashlib.sha256(CONTROL.read_bytes()).hexdigest(),
+    )
+    check(new)
+    # Seal boot approval first. A crash before publishing the live empty receipt leaves
+    # the old controller hash in active.json, which cannot pass a gate on this controller.
+    require(
+        _reviewed_receipt(APPROVAL, sealed_sha) == approved
+        and _reviewed_receipt(active, active_sha) == old,
+        "reviewed receipts changed",
+    )
+    if scope is not None:
+        scope()
+        require(pins(state, rootfs) == pinned, "handoff generation pins changed")
+    with tempfile.NamedTemporaryFile(mode="w", dir=APPROVAL.parent, delete=False) as out:
+        json.dump(enrollment(new), out, sort_keys=True)
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(out.name, APPROVAL)
+    _sync_parent(APPROVAL)
+    save(new)
+    _sync_parent(active)
+    match_enrollment(json.loads(active.read_bytes()), state, rootfs, excluded, UNLIMITED)
+    check(new)
 
 
 def quarantine(st):
@@ -616,26 +947,40 @@ def main(args):
             # Do NOT grant this operation in sudoers. Run only from root's session.
             require("SUDO_USER" not in os.environ, "install requires independent root session")
             excluded = set(map(int, args[3].split(",")))
+            limit = UNLIMITED if args[4] == UNLIMITED else int(args[4])
+            require(valid_limit(limit), "invalid site limits")
             if args[0] == "install":
                 install(
                     Path(args[1]),
                     Path(args[2]),
                     excluded,
-                    int(args[4]),
+                    limit,
                     replace_sha256=args[6] if replacing else None,
                 )
             else:
                 receipt = R / "active.json"
                 # A boot-only receipt must match this submission before restore installs policy.
                 st = json.loads((receipt if receipt.exists() else APPROVAL).read_bytes())
-                match_enrollment(st, Path(args[1]), Path(args[2]), excluded, int(args[4]))
+                match_enrollment(st, Path(args[1]), Path(args[2]), excluded, limit)
+        elif args == ["approved-handoff-once"]:
+            approved_handoff_once()
+        elif len(args) == 6 and args[0] == "handoff-empty-dev69":
+            require("SUDO_USER" not in os.environ, "handoff requires independent root session")
+            handoff_empty(
+                Path(args[1]), Path(args[2]), set(map(int, args[3].split(","))), args[4], args[5]
+            )
         elif args in (["seal-boot"], ["restore"]):
             require(
                 "SUDO_USER" not in os.environ, "boot maintenance requires independent root session"
             )
             (seal_boot if args == ["seal-boot"] else restore)()
-        elif len(args) == 3 and args[0] in ("gate", "set-local"):
-            dynamic(*args)
+        elif len(args) >= 3 and args[0] in ("gate", "set-local"):
+            # Multiple argv fields avoid Linux's single argument size limit. All
+            # chunks form ONE complete snapshot, checked before one transaction.
+            require(re.fullmatch("[a-f0-9]{64}", args[1]), "wrong generation")
+            chunks = args[2:]
+            require(sum(map(len, chunks)) + len(chunks) - 1 <= MAX_FRAME, "lane frame")
+            dynamic(args[0], args[1], ",".join(chunks))
         else:
             raise Refused("invalid invocation")
 

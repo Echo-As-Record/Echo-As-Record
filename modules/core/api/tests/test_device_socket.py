@@ -218,6 +218,18 @@ def test_private_ready_checks_only_local_listener(tmp_path):
                 await proxy.require_ready()
             alive = True
             await proxy.require_ready()
+            # Readiness is not retention authority. No adapter means unknown,
+            # including on a healthy authenticated managed-worker socket.
+            ticket = {
+                "logical": "alice",
+                "physical": "alice",
+                "revision": 1,
+                "directory_id": [1, 2],
+            }
+            for op in ("capture", "absent", "remove"):
+                args = ticket if op == "capture" else ticket | {"proof": "a" * 64}
+                with pytest.raises(SocketExchangeError, match=r"^unavailable$"):
+                    await proxy._request(op, args)
             assert not fake.calls  # Fake also refuses all public diagnostics.
         await proxy.close()
 

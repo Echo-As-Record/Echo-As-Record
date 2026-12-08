@@ -379,7 +379,8 @@ class LaunchSpec:
             _require(
                 self.arguments
                 in tuple(
-                    (op, "/ear-c32/api-config/api.json") for op in ("prepare", "verify", "publish")
+                    (op, "/ear-c32/api-config/api.json")
+                    for op in ("prepare", "verify", "publish", "purge")
                 )
             )
         offline = tuple(b for b in self.binds if type(b) is DirectoryBind and b.recording_socket)

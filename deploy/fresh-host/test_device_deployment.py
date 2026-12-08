@@ -2,6 +2,7 @@
 
 import argparse
 import importlib
+import io
 import json
 import os
 import subprocess
@@ -56,6 +57,9 @@ def test_site_image_selects_composition_without_enabling_it(tmp_path, monkeypatc
     [
         dict(device_exchange=True, external_origin=None),
         dict(device_exchange="false"),
+        dict(device_exchange=True, lifecycle_profile="account-purge-v1"),
+        dict(device_worker_image=IID, lifecycle_profile="account-purge-v1"),
+        dict(earlink_checkout=Path("/fixture"), lifecycle_profile="account-purge-v1"),
         dict(device_exchange=False, device_worker_image=IID),
         dict(device_worker_image="ghcr.io/ear:latest"),
         dict(device_worker_image="--privileged"),
@@ -179,9 +183,16 @@ def test_derived_runtime_layout_never_receives_worker_rpc(tmp_path, monkeypatch)
         device=True,
     )
     binds = {a["target"]: a for a in b["api_binds"]}
+    assert "lifecycle_profile" not in b
+    assert "device_never_generation" not in b
+    assert not any(spec["extra_argv"][:1] == ["purge"] for spec in asm["launches"])
+    with pytest.raises(ValueError, match="seven API mounts"):
+        runtime_files.derive(
+            root, core.DIRS, core.API_CONFIG, "0" * 64, {}, {}, {}, device=True, generation="f" * 64
+        )
     assert len(binds) == 8 and binds["/ear-c32/device-rpc"]["read_only"]
     assert all(
-        not any(a["target"] == "/ear-c32/device-rpc" for a in launch["binds"])
+        not any(a["target"] in {"/ear-c32/device-rpc", "/ear-c32/api-run"} for a in launch["binds"])
         for launch in asm["launches"]
     )
 
@@ -405,3 +416,110 @@ def test_independent_selection_never_activates_two_generations(tmp_path, monkeyp
     active[CID] = False
     r = inst.update(None, root, receipt, core, IID)
     assert r["worker_image"] == IID and rt.private(host / "device-worker.json") == old
+
+
+@pytest.mark.parametrize(
+    "args", [[], ["account-purge-v1"], ["device-exchange"], ["device-exchange", "account-purge-v1"]]
+)
+def test_actual_one_shot_genesis_is_exclusive(tmp_path, monkeypatch, args):
+    # Use actual exclusive files and genesis code, not real UID mappings or filesystem ACLs.
+    monkeypatch.setattr(
+        container_setup, "Path", lambda name: tmp_path if name == "/new" else Path(name)
+    )
+    monkeypatch.setattr(sys, "argv", ["setup.py", *args])
+    monkeypatch.setattr(
+        sys, "stdin", io.StringIO('{"server":{"external_https_origin":"https://ear.example"}}')
+    )
+    for name in ("chown", "fchown", "setxattr", "umask"):
+        monkeypatch.setattr(os, name, lambda *a: None)
+    if len(args) > 1:
+        with pytest.raises(ValueError, match="invalid genesis profile"):
+            container_setup.main()
+        assert not list(tmp_path.iterdir())
+        return
+    container_setup.main()
+    assert (tmp_path / "device-exchange/config/worker.json").is_file() == (
+        args == ["device-exchange"]
+    )
+    for name in ["api-config/device-never.json", "directory/.device-never.json"]:
+        assert (tmp_path / "mapped" / name).is_file() == (args == ["account-purge-v1"])
+    assert not (tmp_path / "mapped/api-config/purge-admitted.json").exists()
+
+
+@pytest.mark.parametrize(
+    "drift",
+    [
+        None,
+        "purge",
+        "no-purge-flag",
+        "env",
+        "extra-env",
+        "rw-rpc",
+        "foreign-source",
+        "extra-bind",
+        "undeclared",
+    ],
+)
+def test_live_worker_api_requires_its_own_non_purge_wiring(tmp_path, drift):
+    env = [
+        "EAR_API_ACCOUNT_PURGE=0",
+        "EAR_API_DEVICE_MODULE_DIR=/ear-c32/api-run/device-module",
+        "EAR_API_DEVICE_SOCKET_CONFIG=/ear-c32/api-config/device-socket.json",
+    ]
+    dirs = [*core.DIRS, "storage-sockets", "device-rpc"]
+    mounts = [
+        dict(
+            Type="bind",
+            Destination="/ear-c32/" + n,
+            RW=n not in {"api-config", "storage-sockets", "device-rpc"},
+            Source=str(tmp_path / "private" / (n if n == "storage-sockets" else "mapped/" + n)),
+        )
+        for n in dirs
+    ]
+    if drift == "purge":
+        env[0] = "EAR_API_ACCOUNT_PURGE=1"
+    if drift == "no-purge-flag":
+        env.pop(0)
+    if drift == "env":
+        env.pop()
+    if drift == "extra-env":
+        env.append("EAR_API_DEVICE_REWRITTEN_INGRESS=1")
+    if drift == "rw-rpc":
+        mounts[-1]["RW"] = True
+    if drift == "foreign-source":
+        mounts[0]["Source"] = str(tmp_path / "foreign")
+    if drift == "extra-bind":
+        mounts.append(dict(Type="bind", Destination="/extra", RW=True, Source="/extra"))
+    info = dict(
+        Id=CID,
+        Image=IID,
+        Config={"Labels": {"ear.fresh.generation": GEN}, "Env": env},
+        HostConfig=dict(
+            NetworkMode="none",
+            PortBindings={},
+            ReadonlyRootfs=True,
+            Privileged=False,
+            CapDrop=["ALL"],
+            CapAdd=[],
+            SecurityOpt=["no-new-privileges:true"],
+        ),
+        State={"Running": True, "Health": {"Status": "healthy"}},
+        Mounts=mounts,
+    )
+
+    def verify():
+        core.check_live(
+            lambda *_: json.dumps([info]),
+            GEN + "-api",
+            CID,
+            IID,
+            GEN,
+            None,
+            None if drift == "undeclared" else tmp_path,
+        )
+
+    if drift:
+        with pytest.raises(ValueError):
+            verify()
+    else:
+        verify()

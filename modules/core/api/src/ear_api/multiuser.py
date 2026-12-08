@@ -150,7 +150,7 @@ def _claim_ticket(worker: ManagedModuleWorker, signer: SecretStr, request: dict)
 class MultiuserSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
     mode: Literal["preview", "production"] = "preview"
-    accounts: tuple[Settings, ...] = Field(max_length=8)
+    accounts: tuple[Settings, ...]
     managed_accounts_only: bool = Field(default=False, strict=True)
     server: ManagedServerSettings | None = None
     account_directory_file: Path | None = Field(default=None, repr=False)
@@ -606,6 +606,28 @@ class _RuntimeApps:
         self._cache: dict[str, _CachedLane] = {}
         self._worker_fences: dict[str, tuple[tuple[int, int, int], ...]] = {}
 
+    def _view(self) -> BindingView:
+        # Caller owns the app-cache lock. Never acquire it while the directory lock is held.
+        # A mere withdrawal (or disable, logical remove, pending, or failed cleanup) cannot
+        # release a listener. Usually no claimed descriptor is missing: no extra directory I/O.
+        view = self._registry.view()
+        if not view.withdrawn:
+            return view
+        retired = self._directory.completed_lane_purges(view.withdrawn)
+        for logical, physical in retired:
+            cached = self._cache.get(logical)
+            if (
+                cached is not None
+                and cached.binding.document.account.bindings[0].subject != physical
+            ):
+                raise GatewayError(503, LANE_UNAVAILABLE)
+            self._registry.retire_purged(physical)
+            self._cache.pop(logical, None)
+            self._worker_fences.pop(logical, None)
+        # Refresh after the retirement: fresh credentials and global endpoint uniqueness
+        # must still be proved against the complete current publication before reusing the port.
+        return self._registry.view() if retired else view
+
     def _resource(self, logical: str, view: BindingView) -> tuple[str, DynamicBinding] | None:
         slot = self._directory.slot_binding(logical)
         physical = slot[0] if slot else logical
@@ -640,7 +662,7 @@ class _RuntimeApps:
             if not re.fullmatch(r"earslot_[a-f0-9]{24}", physical):
                 return False
             try:
-                view = self._registry.view()
+                view = self._view()
                 if self._registry.denied(bearer):
                     raise GatewayError(401, "unauthenticated")
                 binding = view.lanes.get(physical)
@@ -706,7 +728,7 @@ class _RuntimeApps:
 
     def worker_ready(self, subject: str, credential: SecretStr, signer: SecretStr) -> bool:
         with self._lock:
-            view = self._registry.view()
+            view = self._view()
             if self._registry.denied(credential) or self._registry.denied(signer):
                 raise GatewayError(401, "unauthenticated")
             try:
@@ -740,7 +762,7 @@ class _RuntimeApps:
                 # Publication may have changed while auth or another app build
                 # was in flight. Never use the earlier authentication snapshot
                 # to dispatch into a withdrawn or newly conflicting lane.
-                selected = self._resource(subject, self._registry.view())
+                selected = self._resource(subject, self._view())
                 if selected is None:
                     raise GatewayError(503, LANE_UNAVAILABLE)
                 physical, binding = selected
@@ -1046,6 +1068,24 @@ def create_multiuser_app(
     exchange_config = os.environ.get("EAR_API_DEVICE_EXCHANGE_CONFIG")
     exchange_socket_config = os.environ.get("EAR_API_DEVICE_SOCKET_CONFIG")
     module_directory = os.environ.get("EAR_API_DEVICE_MODULE_DIR")
+    from ear_api import device_never
+
+    if os.environ.get(device_never.ENV) is not None or (
+        directory_file is not None and device_never.marked(directory_file.parent)
+    ):
+        if not (
+            settings.managed_accounts_only
+            and not settings.accounts
+            and directory_file == device_never.DIRECTORY / "accounts.json"
+            and exchange_socket_config is None
+            and module_directory is None
+            and exchange_config is None
+            and device_exchange is None
+        ):
+            raise ValueError("device exchange not available in this generation")
+        device_never.genesis(admitted=False)
+    if module_directory is not None and os.environ.get("EAR_API_ACCOUNT_PURGE") == "1":
+        raise ValueError("managed device worker does not support account purge")
     if module_directory is not None and exchange_socket_config is None:
         raise ValueError("managed device worker requires private socket mode")
     module = device_module.DeviceModule(module_directory) if module_directory is not None else None
@@ -1532,18 +1572,6 @@ def create_multiuser_app(
             if identity is None:
                 await reject(401, "unauthenticated")
                 return
-            if lane is None and runtime_apps is not None and bearer is not None:
-                if method in {"POST", "PUT"} and not origin_supplied:
-                    await reject(403, "origin_required")
-                    return
-                try:
-                    lane = await run_in_threadpool(runtime_apps.load, identity.subject, bearer)
-                except GatewayError as exc:
-                    await reject(exc.status, exc.code)
-                    return
-            if lane is None:
-                await reject(503, LANE_UNAVAILABLE)
-                return
             if method in {"POST", "PUT"} and not origin_supplied:
                 await reject(403, "origin_required")
                 return
@@ -1554,14 +1582,38 @@ def create_multiuser_app(
             ):
                 await reject(404, "not_found")
                 return
-            # Whether the directory role is user or admin, use the ordinary lane binding.
-            if method == "POST" and path == "/api/v1/source-materials":
-                assert bearer is not None
-                # The queue route invokes this after receiving the complete body.
-                clean_scope["ear_api.managed_admission"] = partial(
-                    personal_admission, identity, bearer, lane
+            assert bearer is not None
+            # Lease covers construction, the entire downstream ASGI operation and its
+            # response. It is per-account, not a directory lock held across an upload.
+            lease = None
+            if runtime_apps is not None or managed.purge_enabled:
+                # Participate in draining during staggered feature enablement too.
+                lease = managed.directory.personal_request_lease(
+                    bearer, identity.subject, prebound=identity.subject in personal
                 )
-            await lane.dispatch(clean_scope, receive, no_cookies)
+                try:
+                    await run_in_threadpool(lease.__enter__)
+                except GatewayError as exc:
+                    await reject(exc.status, exc.code)
+                    return
+            try:
+                if lane is None and runtime_apps is not None:
+                    try:
+                        lane = await run_in_threadpool(runtime_apps.load, identity.subject, bearer)
+                    except GatewayError as exc:
+                        await reject(exc.status, exc.code)
+                        return
+                if lane is None:
+                    await reject(503, LANE_UNAVAILABLE)
+                    return
+                if method == "POST" and path == "/api/v1/source-materials":
+                    clean_scope["ear_api.managed_admission"] = partial(
+                        personal_admission, identity, bearer, lane
+                    )
+                await lane.dispatch(clean_scope, receive, no_cookies)
+            finally:
+                if lease is not None:
+                    lease.__exit__(None, None, None)
             return
 
         selected = None

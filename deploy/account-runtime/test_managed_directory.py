@@ -166,6 +166,73 @@ def test_private_store_failures_do_not_create_or_repair(fixture_store, failure):
         )
 
 
+def test_multipage_projections_and_mixed_generation_rejection(fixture_store):
+    import hashlib
+
+    from ear_api.directory_pages import PAGE_ROWS
+    from ear_api.directory_probe import probe_listing
+
+    path, store, admin, client = fixture_store
+    # Build a large synthetic legacy-format file. Every digest, logical and
+    # physical name is unique. Even the compact pending list exceeds one frame.
+    doc = json.loads(path.read_bytes())
+    for i in range(1100):
+        subject = f"u{i:031}"
+        bound = i < 350
+        doc["accounts"].append(
+            {
+                "subject": subject,
+                "state": "active",
+                "role": "user",
+                "initialization": "ready" if bound else "pending",
+                "revision": 1,
+                "issued": [hashlib.sha256(subject.encode()).hexdigest()],
+            }
+        )
+        if bound:
+            doc.setdefault("slots", []).append(
+                {
+                    "physical": f"earslot_{i:024x}",
+                    "phase": "bound",
+                    "owner": subject,
+                    "bound_proof": "a" * 64,
+                }
+            )
+    path.write_text(json.dumps(doc))
+    for op, expected in (
+        ("snapshot", store.runtime_snapshot()),
+        ("pending_initializations", store.pending_initializations()),
+        ("slot_bindings", store.slot_bindings()),
+    ):
+        first = client._call(op)
+        assert len(first["rows"]) == PAGE_ROWS
+        assert first["total"] == len(expected)
+        if op == "snapshot":
+            assert list(client.snapshot()) == expected
+            assert json.loads(json.dumps(probe_listing(path, op)["result"])) == first
+            cursor = f"{PAGE_ROWS}.{first['digest']}"
+            continued = json.loads(json.dumps(probe_listing(path, f"{op}:{cursor}")["result"]))
+            assert continued == client._call(op, cursor=cursor)
+        else:
+            assert getattr(client, op)() == expected
+    cursor = f"{PAGE_ROWS}.{client._call('snapshot')['digest']}"
+    store.create(admin, subject="later")
+    assert probe_listing(path, f"snapshot:{cursor}")["result"] == {"changed": True}
+    assert client._call("snapshot", cursor=cursor) == {"changed": True}
+    from unittest.mock import patch
+
+    original = client._call
+
+    def raced(op, **args):
+        part = original(op, **args)
+        if not args:
+            store.create(admin, subject="concurrent")
+        return part
+
+    with patch.object(client, "_call", raced), pytest.raises(client_module.ProjectionChanged):
+        client.snapshot()
+
+
 def test_api_and_helper_share_real_flock_and_only_one_cas_wins(fixture_store):
     path, store, admin, client = fixture_store
     member = _pending(store, admin, "member")

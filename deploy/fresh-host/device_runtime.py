@@ -289,6 +289,11 @@ def loop(root):
 
     host = root / "host"
     receipt = private(root / "installed.json")
+    need(
+        receipt["site"].get("device_exchange") is True
+        and "lifecycle_profile" not in receipt["site"],
+        "not a device-worker generation",
+    )
     target = receipt["docker"]["target"]
     api = receipt["containers"]["api"][0]
     cli = host / "docker-client/docker"

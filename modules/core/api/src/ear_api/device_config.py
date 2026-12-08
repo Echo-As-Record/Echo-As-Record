@@ -37,7 +37,7 @@ class DeviceConfig(BaseModel):
     relay_url: str | None = None
     relay_token: SecretStr | None = None
     relay_quic_port: Annotated[int, Field(strict=True, ge=1, le=65535)] | None = None
-    accounts: Annotated[dict[str, AccountRoute], Field(min_length=1, max_length=256)]
+    accounts: Annotated[dict[str, AccountRoute], Field(min_length=1)]
 
 
 def _private_root(path: Path) -> Path:
@@ -65,6 +65,26 @@ def configured_socket_exchange(path: str) -> SocketExchange:
 def configured_exchange(
     path: str, *, origin: str, directory: AccountDirectory, prebound: Collection[str]
 ) -> DeviceExchange:
+    return _compose(path, origin=origin, directory=directory, prebound=prebound)[0]
+
+
+def configured_sidecar(path: str, *, origin: str, directory: AccountDirectory):
+    from ear_api.device_retention import DeviceRetention
+
+    exchange, cfg, inboxes = _compose(path, origin=origin, directory=directory, prebound=())
+
+    def check_config():
+        from ear_device_exchange import ExchangeError
+
+        if DeviceConfig.model_validate(_load_config(path)) != cfg:
+            raise ExchangeError("unavailable")
+
+    return exchange, DeviceRetention(exchange, cfg, directory, inboxes, check_config=check_config)
+
+
+def _compose(
+    path: str, *, origin: str, directory: AccountDirectory, prebound: Collection[str]
+) -> tuple[DeviceExchange, DeviceConfig, dict[str, Inbox]]:
     from ear_device_exchange import DeviceExchange, ExchangeError
 
     cfg = DeviceConfig.model_validate(_load_config(path))
@@ -106,7 +126,7 @@ def configured_exchange(
             source=source, kind=material.kind, versions=(1,), target=target, max_bytes=limit
         )
 
-    return DeviceExchange(
+    exchange = DeviceExchange(
         cfg.state_dir,
         origin=origin,
         resolve_route=resolve_route,
@@ -116,3 +136,4 @@ def configured_exchange(
         relay_token=cfg.relay_token.get_secret_value() if cfg.relay_token else None,
         relay_quic_port=cfg.relay_quic_port,
     )
+    return exchange, cfg, inboxes
