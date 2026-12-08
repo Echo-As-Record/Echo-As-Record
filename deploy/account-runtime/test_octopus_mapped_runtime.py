@@ -2176,3 +2176,69 @@ def test_no_network_api_preflight_never_admits_helpers(production, api, network,
     with pytest.raises(ValueError, match=ERROR):
         api.view()
     assert api.calls == []
+
+
+@pytest.mark.parametrize("wrong", ["v1", "untagged", "no-origin", "bad-origin", "unknown-profile"])
+def test_purge_profile_requires_independent_v2_binding_and_genesis(production, wrong):
+    fields = production.fresh_binding.model_dump() | {
+        "lifecycle_profile": "account-purge-v1",
+        "device_never_generation": "4" * 64,
+    }
+    assert m.BindingConfig.model_validate(fields).device_never_generation == "4" * 64
+    if wrong == "v1":
+        fields = production.binding.model_dump() | {
+            k: fields[k] for k in ("lifecycle_profile", "device_never_generation")
+        }
+    elif wrong == "untagged":
+        fields.pop("lifecycle_profile")
+    elif wrong == "no-origin":
+        fields.pop("device_never_generation")
+    elif wrong == "bad-origin":
+        fields["device_never_generation"] = "unknown"
+    else:
+        fields["lifecycle_profile"] = "anything-goes"
+    with pytest.raises(ValidationError):
+        m.BindingConfig.model_validate(fields)
+
+
+@pytest.mark.parametrize("status", ["idle", "completed", "failed"])
+def test_new_v2_purge_holds_all_locks_and_never_reconciles(production, wiring, monkeypatch, status):
+    monkeypatch.syspath_prepend(str(HERE))
+    import mapped_cleanup_services as drains
+    import v2_purge_scope
+
+    cfg, mapped, slot_path, _ = wiring
+    mapped.backend.purge_only = True
+    b = m.BindingConfig.model_validate(
+        production.fresh_binding.model_dump()
+        | {"lifecycle_profile": "account-purge-v1", "device_never_generation": "0" * 64}
+    )
+    lock = m.SmokeLock(b)
+    host = m.OctopusRuntime(
+        cfg, slot_path, mapped=mapped, smoke=lock, provision_only=True, account_purge=True
+    )
+    monkeypatch.setattr(drains, "_dispatch_quiet", lambda *_: None)  # No systemd fixture here.
+    genesis = Mock()
+    monkeypatch.setattr(v2_purge_scope, "verify_genesis", genesis)
+    observed = []
+
+    def purge(_, __, ___, ____, *, services, held):
+        held()
+        assert_flock(slot_path.parent / runtime._LOCK, held=True)
+        assert_flock(slot_path / "slot.lock", held=True)
+        assert_flock(b.smoke_path, held=True)
+        assert m.SmokeLock(b).acquire() is False
+        with services._quiet() as nested:
+            nested()  # Recheck, not a second acquisition of generation or FairSlot.
+        observed.append(True)
+        return status
+
+    monkeypatch.setattr(host, "_purge_pass", purge)
+    forbidden = Mock(side_effect=AssertionError("no provision or business dispatch on purge"))
+    for name in ("_reconcile", "_mapped_recording", "_dispatch"):
+        monkeypatch.setattr(host, name, forbidden)
+    result = host.run(serve=False, stop=Event(), report=lambda *_: None)
+    assert result.status == ("purge_failed" if status == "failed" else "done")
+    assert observed == [True] and not forbidden.called and genesis.called
+    assert_flock(b.smoke_path, held=False)
+    assert_flock(slot_path / "slot.lock", held=False)

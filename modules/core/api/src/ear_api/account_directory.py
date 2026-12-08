@@ -352,7 +352,16 @@ class AccountDirectory:
     def device_admission(self, subject: str, *, prebound: bool) -> Iterator[bool]:
         """Resolve the logical account and hold its approval over local device admission."""
         request = _input(_SubjectInput, subject=subject)
+        from ear_api.device_never import TWIN
+
         with self._file.locked(write=False) as fd:
+            try:
+                os.stat(TWIN, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                yield False
+                return
             entry = self._find(self._read(fd), request.subject)
             yield entry.state == "active" and (prebound or entry.initialization == "ready")
 

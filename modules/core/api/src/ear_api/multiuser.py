@@ -1067,6 +1067,21 @@ def create_multiuser_app(
     external_host = httpx.URL(external_origin).netloc if external_origin is not None else None
     exchange_config = os.environ.get("EAR_API_DEVICE_EXCHANGE_CONFIG")
     exchange_socket_config = os.environ.get("EAR_API_DEVICE_SOCKET_CONFIG")
+    from ear_api import device_never
+
+    if os.environ.get(device_never.ENV) is not None or (
+        directory_file is not None and device_never.marked(directory_file.parent)
+    ):
+        if not (
+            settings.managed_accounts_only
+            and not settings.accounts
+            and directory_file == device_never.DIRECTORY / "accounts.json"
+            and exchange_socket_config is None
+            and exchange_config is None
+            and device_exchange is None
+        ):
+            raise ValueError("device exchange not available in this generation")
+        device_never.genesis(admitted=False)
     ingress_rewrites = os.environ.get("EAR_API_DEVICE_REWRITTEN_INGRESS")
     if ingress_rewrites is not None and (ingress_rewrites != "1" or exchange_socket_config is None):
         raise ValueError("rewritten device ingress requires explicit private socket mode")

@@ -137,6 +137,8 @@ def purge_fresh_lane(
     devices,
     never_initialized: bool = False,
     pending_without_plan: bool = False,
+    broker_target=None,
+    database_cluster=None,
 ) -> None:
     """All adapters mandatory. None means proven removed; any uncertainty raises.
 
@@ -190,7 +192,17 @@ def purge_fresh_lane(
         store = PrivateSettingsFile(
             journal_root / name, 4 << 20, "purge_journal_unavailable", trusted_parents=True
         )
-        broker, database = FreshBroker(inventory), FreshDatabase(inventory)
+        _require((broker_target is None) == (database_cluster is None))
+        if broker_target is None:
+            broker, database = FreshBroker(inventory), FreshDatabase(inventory)
+        else:
+            _require(
+                broker_target.fresh
+                and isinstance(database_cluster, str)
+                and re.fullmatch(r"[0-9]+", database_cluster)
+            )
+            broker = FreshBroker(inventory, target=broker_target)
+            database = FreshDatabase(inventory, cluster=database_cluster)
         steps = {
             "services": services,
             "devices": devices,
@@ -303,7 +315,12 @@ def purge_fresh_lane(
             if j.get("empty"):
                 if pending_without_plan:
                     stage = "pending_ledger"
-                    verify_pending_ledger(inventory, physical_subject, fp, check)
+                    if broker_target is None:
+                        verify_pending_ledger(inventory, physical_subject, fp, check)
+                    else:
+                        verify_pending_ledger(
+                            inventory, physical_subject, fp, check, broker=broker, database=database
+                        )
                 stage = "never_initialized"
                 _require(
                     logical_subject == physical_subject
@@ -397,6 +414,10 @@ def purge_fresh_lane(
             with _directory(control, trusted_parents=True) as parent:
                 os.fsync(parent)
             stage = "final_verification"
+            if broker_target is not None:
+                from clean_network_guard import guard as network_guard
+
+                network_guard(control, fresh=True, retired=ref)
             check()
             _require(
                 _missing(root)

@@ -192,3 +192,48 @@ def test_backend_start_and_ready_gate_order():
         text = ast.unparse(method)
         assert text.index("network_guard(") < text.index("self.services(lane)")
         assert text.rindex("network_guard(") > text.index("self._verify(")
+
+
+@pytest.mark.parametrize("observed", ["before", "after", "foreign"])
+def test_v2_retirement_shrinks_only_exact_same_generation_set(fixture, monkeypatch, observed):
+
+    from provision_accounts import Lane, read_document
+
+    root, calls, add = fixture
+    monkeypatch.setattr(m, "ROOT", root.parent / "legacy")
+    r = add("survivor", 35000)
+    plan = Plan.model_validate(read_document(r / "plan.json"))
+    retired = Lane(
+        plan.model_copy(
+            update={
+                "subject": "retired",
+                "claim": "b" * 24,
+                "storage_port": 36000,
+                "gateway_port": 36001,
+                "nats_port": 36002,
+            }
+        ),
+        root / "retired",
+    )
+    before = "a" * 24 + ":35000:35001:35002," + "b" * 24 + ":36000:36001:36002"
+    after = "a" * 24 + ":35000:35001:35002"
+    state = {"rows": {"before": before, "after": after, "foreign": "unexpected"}[observed]}
+
+    def run(argv, **kw):
+        calls.append(argv[3:])
+        assert argv[2] == m.FRESH_CONTROL
+        action, site, rows = argv[3:]
+        assert len(site) == 64
+        if action == "set-local":
+            assert state["rows"] == before and rows == after
+            state["rows"] = rows
+        return SimpleNamespace(returncode=int(rows != state["rows"]))
+
+    monkeypatch.setattr(m.subprocess, "run", run)
+    if observed == "foreign":
+        with pytest.raises(UnknownOutcome):
+            m.guard(root, fresh=True, retired=retired)
+    else:
+        m.guard(root, fresh=True, retired=retired)
+        assert state["rows"] == after
+    assert sum(c[0] == "set-local" for c in calls) == int(observed == "before")

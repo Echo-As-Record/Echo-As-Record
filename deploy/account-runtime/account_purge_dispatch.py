@@ -39,7 +39,14 @@ if not (config.managed_accounts_only and not config.accounts
         and os.getenv('EAR_API_ACCOUNT_PURGE') == '1'
         and not os.getenv('EAR_API_DEVICE_EXCHANGE_CONFIG')):
     raise RuntimeError('unverified account resources')
-subject, physical, revision, action, proof = sys.argv[1:]
+subject, physical, revision, action, proof, generation = sys.argv[1:]
+if generation:
+    from ear_api.device_never import genesis
+    if json.loads(genesis(admitted=True))["generation"] != generation:
+        raise RuntimeError('device generation changed')
+elif (os.getenv('EAR_API_LIFECYCLE_PROFILE')
+      or os.path.lexists('/ear-c32/api-config/device-never.json')):
+    raise RuntimeError('missing device generation pin')
 reply=request_from_api(subject,physical,int(revision),action,proof or None)
 print(json.dumps(reply,separators=(',',':')))
 """
@@ -69,6 +76,7 @@ class DeviceResources:
             str(self.revision),
             action,
             proof or "",
+            getattr(binding, "device_never_generation", None) or "",
         )
         if result.returncode or len(result.stdout) > 256:
             raise PurgeViewChanged("device cleanup not verified")
@@ -123,7 +131,7 @@ def journal_root(control: Path) -> Path:
     return path
 
 
-def dispatch(runtime, inventory, mapped, fingerprint, stop, *, execute):
+def dispatch(runtime, inventory, mapped, fingerprint, stop, *, execute, held=None):
     """Called inside Runtime.run's sole owner session, never from user HTTP."""
     directory = mapped.directory
     ticket = directory.next_pending_purge()
@@ -132,6 +140,8 @@ def dispatch(runtime, inventory, mapped, fingerprint, stop, *, execute):
     logical, physical, revision = ticket
 
     def check_view():
+        if held is not None:
+            held()
         if stop.is_set() or runtime.smoke.unknown:
             raise PurgeViewChanged("host stopping or recording outcome unknown")
         mapped.check_launches(inventory)

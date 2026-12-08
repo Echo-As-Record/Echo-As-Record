@@ -56,6 +56,43 @@ doc-type: guide
 4. 其余表指纹比较从事务前开始：仅在事务前排除这两张 `inet` 表；提交之后、运行 gate 及开机恢复只排除 fresh 自管表。`ip ear_c32_clean` 等同名其他 family、Web 回源表和其他规则变化仍计入，旧表重现会阻止准入。内核计数与对象 handle 不当作规则变更。通过核验后，现场回执 `replaced_ear_c32_clean_sha256` 仅供审计；开机回执不带替换授权，`restore` 不再删除任何旧表。
 5. 摘要不符或 nft 拒绝提交时不更换表；事务已提交后，包验证、指纹或写回执失败时，**不会恢复旧表、不会放通、不会回退普通安装**。留现场给管理员核对（测试元素短期过期），不要重试替换去覆盖未知状态。无参数安装自始至终不删除其他表。
 
+## 在同一台测试机上重建已运行的 fresh v2
+
+`handoff-empty-dev69` 只适用于明确允许丢弃数据、沿用同一物理路径、前代是 `dev` #69 控制器的专用测试实例。它不是在线升级、不是恢复账号的工具，也不会停止旧服务。无需建立第二套运行环境。
+
+1. 先准备后继软件（不启动第二套服务），验证镜像、冻结 rootfs、完整录音配置和可用管理窗口。使用旧控制器，在独立管理围栏内阻止公网和本机业务写入、自动重启、其他 nft 写者及此 UID 的其他执行入口。核对并排空**仅这一代**的账号协调器、所有 Storage/Gateway、私有 Web 与数据库转发；禁用其启动入口。遇到未知进程或占用即停止。不重启机器。
+2. 在原代目录与控制器仍在原位时，由管理员确认已无该 UID 的宿主网络 helper 后，撤销原代的已登记端口，再用原代 `gate` 验证空集。**必须独立审阅并记录当时的** `/etc/ear-fresh-network.json` 和 `/run/ear-fresh-network/active.json` 两个完整文件的 SHA-256，保留前代控制代码和审核记录。不要把在交接命令中现场计算的摘要当成审核值，也不允许通过用户 sudoers 授权交接。
+3. 围栏保持至验收。封存旧代、停止或封存原容器后，在原路径从空目录准备新代（不能覆盖旧目录中的文件），使用新的目录和 rootfs 身份；保留全部原排除端口，并加入新的专用端口。独立 root 管理会话审核新网络控制器、端口、安装包及其外部可信摘要，安装准确版本到固定 root-owned 位置。下列调用**不创建、不删除、不替换任何 nft 表**；仅对已验证策略做与首装相同的短期回环包测试。若不能提供这样的独立 root 会话或完整围栏，不要先停旧服务。
+
+   ```sh
+   /usr/local/libexec/ear-fresh-network handoff-empty-dev69 \
+     "$STATE" "$STATE/mapped-release/rootfs" "$ALL_EXCLUDED_PORTS" \
+     "$REVIEWED_SEALED_SHA256" "$REVIEWED_EMPTY_ACTIVE_SHA256"
+   ```
+
+4. 工具在控制器锁内验证前代固定软件摘要、两份 root 专属回执及其一致性、当前 boot/netns、相同 state 路径、全新 inode、其他表指纹、本表结构、两个空端口集与空进程盘点。通过才签发新代 `unlimited` 空授权；不从前代导入任何 lane、设备或用户。先发布开机回执，再发布当前空回执。中途断电、结果未知或两份摘要不再吻合时，保持围栏，人工核对文件和内核状态，不自动重试、不恢复旧数据。最后按同代正常流程复核 enrollment 与空 gate，再开账号服务，做两户写读、隔离和显式单户删除验收。不得提前开放公网。
+
+### 仅本测试机的一次性管理员 sudo 许可
+
+若管理方明确批准**本次**从 `vm-octopus` 的 `/home/aytony/ear-live-v2` 重建新 `account-purge-v1` 代，完成上述同一围栏、旧空集合回执审阅和新代真实容器/绑定/制品核验后，可选固定命令 `sudo /usr/local/libexec/ear-fresh-network approved-handoff-once`。无其他参数。必须由 UID 1000 的真实管理登录会话经既有管理 sudo 发起，不接受普通服务 cgroup、其他机器、其他路径或裸 root 调用。**不要添加 sudoers 规则。** 现有业务 `gate`、`set-local` 均不能进入此分支；`install`、`restore`、常规交接仍拒绝由 sudo 代替独立 root 会话。
+
+审批人应从独立审核记录在 **root 私有目录内**新建 `/root/ear-fresh-handoff-once.json`（root:root、0600、普通单链接文件，≤16 KiB），不是从业务用户目录读取一份“批准”。只接受下列 JSON 字段（尖括号为占位；两个时间字段必须是整数 epoch 秒）：
+
+```json
+{
+  "version": 1, "action": "handoff-empty-dev69", "host": "vm-octopus", "boot_id": "<boot UUID>",
+  "issued_at": 1800000000, "expires_at": 1800000300,
+  "state": "/home/aytony/ear-live-v2", "rootfs": "/home/aytony/ear-live-v2/mapped-release/rootfs",
+  "new_site": "<新 lanes 和冻结 Python 所得的 site 标识>", "excluded": ["<含全部旧、新和控制器 DENY 端口的已排序不重复整数列表；勿使用字符串>"],
+  "controller_sha256": "<实际安装且审核通过的新控制器 SHA-256>",
+  "manifest_sha256": "<新 rootfs.manifest.json 的 SHA-256>", "seal_sha256": "<对应 sealed.json 的 SHA-256>",
+  "sealed_approval_sha256": "<前代封存批准的 SHA-256>", "empty_active_sha256": "<前代空集合当前回执的 SHA-256>",
+  "api_container_id": "<经独立实际预检的完整新 API container ID>", "api_image_id": "sha256:<该容器的不可变镜像 ID>"
+}
+```
+
+有效期至多 300 秒，只能在签发后、到期前且 boot 未变时使用。控制器核对已审核摘要、同代 site、两份私有应用回执，以及根规则、前代回执与空集合；不以 root 执行来自应用的程序，也**不把应用回执当作实际容器预检**。在解析许可或尝试内核探测前便排他消费有效文件，留存同目录 `.json.consumed`；失配、超时、断电或结果不明均不可重放。不要删除消费见证来重试，不重置防火墙。需要新决定时，维持围栏，从独立 root 管理流程重新核查现场。
+
 ## 故障边界与验证
 
 检查是**准入时**的现场复核，不是无限期证明或持续守护。端口已登记但服务尚未 bind 时存在窗口；依赖受信任宿主管理、独占部署和原有身份验证。固定拒绝规则及精确动态集合常驻内核，退出 supervisor 或停止 oneshot 不会放通。发现 drift 不得继续派工、不得绕过 gate。切代/撤销应在独立围栏下先停全体相关 supervisor、units 和 helper，复核当前代、进程、监听、表和回执，由管理员单独审核处理**仅此代**的 root 状态；没有自动回滚、清空全 ruleset 或跨 UID 接管。若在 nft 事务和状态落盘之间进程被杀，现场不一致拒绝准入，必须在围栏内复核。`--network=none` 不表明账号 provision、真实 provider/录音、跨重启或生产部署已经验收。

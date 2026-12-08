@@ -264,3 +264,34 @@ def test_nonacceptance_state_refused_before_credentials_or_http(tmp_path, monkey
         m.main(["--state", str(p), "--owner-file", "/not-read", "--create-two-test-accounts"]) == 1
     )
     assert "dedicated" in capsys.readouterr().err
+
+
+def test_purge_only_new_fixture_and_preserve_peer_record():
+    site = ScriptedSite("purge-enabled")
+    erased = []
+
+    def request(method, route, token, data=None):
+        if method == "POST" and route.endswith("/purge"):
+            assert token == OWNER and len(site.writes) == 2
+            name = site.writes[0]
+            assert route == m.ACCOUNTS + "/" + name + "/purge" and data == {
+                "expected_revision": 1,
+                "confirm_subject": name,
+            }
+            key, row = next((k, v) for k, v in site.accounts.items() if v["subject"] == name)
+            erased.append(key)
+            site.accounts[key] = row | {
+                "state": "removed",
+                "purge_state": "completed",
+                "revision": 3,
+            }
+            return 202, site.accounts[key] | {"purge_state": "pending", "revision": 2}
+        if token in erased:
+            assert method == "GET" and route == "/v1/me"
+            return 401, {"code": "unauthenticated"}
+        return site(method, route, token, data)
+
+    result = m.check_accounts(
+        request, OWNER, timeout=5, purge_new=True, clock=lambda: 0, pause=lambda _: None
+    )
+    assert len(erased) == 1 and result["peer_record_preserved"] and result["purge_completed"]

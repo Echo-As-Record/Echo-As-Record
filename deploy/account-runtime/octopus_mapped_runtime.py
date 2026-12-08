@@ -12,9 +12,10 @@ requires zero static data accounts and a managed-only API/server configuration;
 AccountDirectory bootstraps the administrator. No existing/retained selectors in fresh.
 Pass --installation-mode fresh AND binding installation_mode="fresh" to opt in.
 
-Fresh binding v2 permits only --provision-only --once. Historical v1 fresh
-requires the original clean site's protected paths. The v2 lock serializes account
-maintenance; it does NOT grant access to legacy recording RPC or enforce GPU
+Fresh binding v2 permits only --provision-only --once; a new, explicitly bound
+account-purge-v1 profile additionally admits a dedicated account-erasure one-shot.
+Historical v1 fresh requires the original clean site's protected paths. The v2
+lock serializes account maintenance; it does NOT grant access to legacy recording RPC or enforce GPU
 ownership. Fresh per-lane assemblies omit recording and extraction selectors.
 Existing recording retains its pinned smoke flock AND FairSlot on unknown.
 On exit after unknown this process parks until proof-based external slot
@@ -148,6 +149,8 @@ class BindingConfig(_Strict):
     resource_root: Path
     smoke_device: int = Field(ge=0, strict=True)
     smoke_inode: int = Field(gt=0, strict=True)
+    lifecycle_profile: Literal["account-purge-v1"] | None = None
+    device_never_generation: str | None = Field(default=None, pattern=r"\A[0-9a-f]{64}\z")
     fresh_docker: FreshDocker | None = None
     smoke_path: Path | None = None
     smoke_lock_id: str | None = Field(default=None, pattern=r"\A[0-9a-f]{64}\z")
@@ -163,6 +166,8 @@ class BindingConfig(_Strict):
     def selectors(self):
         generation = self.version == 2
         _require(not generation or self.installation_mode == "fresh")
+        _require((self.lifecycle_profile is None) == (self.device_never_generation is None))
+        _require(self.lifecycle_profile is None or generation)
         _require(
             (self.smoke_path is not None) == generation
             and (self.smoke_lock_id is not None) == generation
@@ -298,6 +303,24 @@ class ApiView:
         host = inv.managed_runtime_resources_directory.parent
         if self.binding.version == 2:
             _require(self.binding.smoke_path == offline_lock.fresh_lock_path(host))
+            if self.binding.lifecycle_profile is not None:
+                # Specifically the new stock seven-bind, device-never installation;
+                # never assume that another fresh topology contains no user data.
+                _require(
+                    host.name == "host"
+                    and inv.managed_runtime_resources_directory == host / "lanes"
+                )
+                private = host.parent / "private"
+                names = {*_TARGETS, "api-run", "api-config", "storage-sockets"}
+                _require(set(binds) == {"/ear-c32/" + n for n in names})
+                for n in names:
+                    b = binds["/ear-c32/" + n]
+                    _require(
+                        b.source
+                        == (private / n if n == "storage-sockets" else private / "mapped" / n)
+                    )
+                    _require(b.read_only == (n in {"api-config", "storage-sockets"}))
+                    _require(b.uid == (1000 if n == "storage-sockets" else 110000))
         elif self.binding.installation_mode == "fresh":
             # Never infer this historical exception from arbitrary dev/inode pins.
             _require(inv.managed_runtime_resources_directory == _LEGACY_CLEAN / "host/lanes")
@@ -318,12 +341,15 @@ class ApiView:
             for s in assembly.launches
             if s.operation == "layout" and s.extra_argv == ("purge", _CONFIG)
         ]
-        # v2 admits bounded provisioning only. A writable purge selector is a
-        # different capability, even when the caller did not request dispatch.
+        # Untagged v2 must never acquire a writable purge selector. Tagged v2
+        # uses an independent maintenance invocation, never recording dispatch.
         _require(
             not purge_specs
             or (self.binding.installation_mode, self.binding.version) == ("fresh", 1)
+            or self.binding.lifecycle_profile == "account-purge-v1"
         )
+        if self.binding.lifecycle_profile is not None:
+            _require(len(purge_specs) == 1)
         for op in ("prepare", "verify", "publish", *(("purge",) if purge_specs else ())):
             spec = assembly.select("layout", extra_argv=(op, _CONFIG))
             _require(spec.entrypoint == "/opt/ear-c32/mapped_lane_layout.py")
@@ -742,7 +768,7 @@ class OctopusRuntime(Runtime):
         self._purge_stamp = None
         self._purge_poll = 0.0
 
-    def _purge_pass(self, inventory, mapped, fingerprint, stop):
+    def _purge_pass(self, inventory, mapped, fingerprint, stop, *, services=None, held=None):
         from account_purge_dispatch import DeviceResources, dispatch, journal_root
         from fresh_lane_purge import purge_fresh_lane
         from mapped_cleanup_services import FreshServices
@@ -752,8 +778,8 @@ class OctopusRuntime(Runtime):
         # still draining). Do not repeatedly fork a helper on every idle pass.
         info = inventory.account_directory_file.parent.stat(follow_symlinks=False)
         stamp = (info.st_dev, info.st_ino, info.st_ctime_ns)
-        if stamp == self._purge_stamp and time.monotonic() < self._purge_poll:
-            return
+        if held is None and stamp == self._purge_stamp and time.monotonic() < self._purge_poll:
+            return "idle"
         self._purge_stamp = stamp
         self._purge_poll = time.monotonic() + 5
         mapped.check_launches(inventory)
@@ -762,7 +788,20 @@ class OctopusRuntime(Runtime):
             logical, physical, revision = ticket
             view = mapped.backend.attest
             _require(isinstance(view, ApiView) and view.binding.installation_mode == "fresh")
-            _require(not self.provision_only and not view.existing_subjects)
+            _require(not view.existing_subjects)
+            fresh = view.binding.version == 2
+            _require((held is not None) == fresh == self.provision_only)
+            if fresh:
+                from v2_purge_scope import database_cluster
+
+                _require(
+                    services is not None and view.binding.lifecycle_profile == "account-purge-v1"
+                )
+                target = view.docker_target()
+                _require(target.fresh)
+                cluster = database_cluster(view, inventory)
+            else:
+                target = cluster = None
             purge_fresh_lane(
                 inventory,
                 logical_subject=logical,
@@ -771,19 +810,22 @@ class OctopusRuntime(Runtime):
                 journal_root=journal_root(inventory.managed_runtime_resources_directory),
                 mapped_resource_root=mapped.layout.resource_root,
                 guard=guard,
-                services=FreshServices(mapped.backend, self.slot_directory, self.smoke),
+                services=services or FreshServices(mapped.backend, self.slot_directory, self.smoke),
+                broker_target=target,
+                database_cluster=cluster,
                 mapped=MappedPurgeAdapter(mapped.layout, logical, physical, revision),
                 devices=DeviceResources(view, logical, physical, revision),
                 never_initialized=initialization == "uninitialized",
                 pending_without_plan=initialization == "pending",
             )
 
-        status = dispatch(self, inventory, mapped, fingerprint, stop, execute=execute)
-        if status != "idle":
+        status = dispatch(self, inventory, mapped, fingerprint, stop, execute=execute, held=held)
+        if status != "idle" and held is None:
             _emit(Report("purge_" + status))
+        return status
 
     def run(self, *, serve, stop, report):
-        if self.account_purge:
+        if self.account_purge and self.smoke.binding.version == 1:
             _require(
                 serve
                 and not self.provision_only
@@ -791,6 +833,12 @@ class OctopusRuntime(Runtime):
                 and self.smoke.binding.installation_mode == "fresh"
             )
         if self.config.enabled and self.smoke.binding.version == 2:
+            if self.account_purge:
+                _require(
+                    self.smoke.binding.lifecycle_profile == "account-purge-v1"
+                    and self.config.module_extensions is None
+                    and self._standby is None
+                )
             # No fresh per-request RPC capability: a generation flock is not a
             # substitute. Permit only bounded, mapped account service preparation.
             _require(
@@ -816,6 +864,15 @@ class OctopusRuntime(Runtime):
         try:
             # A dropped kernel flock (e.g. after host loss) is not durable proof
             # that the previous recording drained. Never clear/repair the slot.
+            if self.account_purge:
+                from mapped_cleanup_services import _dispatch_quiet
+
+                if (
+                    self.mapped is None
+                    or getattr(self.mapped.backend, "purge_only", False) is not True
+                ):
+                    raise ValueError(_ERROR)
+                _dispatch_quiet(self.mapped.backend)
             _require(FairSlot(self.slot_directory, ()).pending() is None)
             return super().run(serve=False, stop=stop, report=report)
         finally:
@@ -827,6 +884,19 @@ class OctopusRuntime(Runtime):
         if self.helper_pool is not None and self.helper_pool.token is None:
             mapped.check_launches(inventory)
             self.helper_pool.__enter__()
+        if self.account_purge and self.provision_only:
+            from mapped_cleanup_services import FreshServices
+
+            _require(self.smoke.binding.version == 2 and self.smoke.fd is not None)
+            services = FreshServices(mapped.backend, self.slot_directory, self.smoke)
+            from v2_purge_scope import verify_genesis
+
+            with services.v2_scope() as held:
+                verify_genesis(getattr(mapped.backend, "attest", None))
+                status = self._purge_pass(
+                    inventory, mapped, fingerprint, stop, services=services, held=held
+                )
+            return Report("done" if status in {"idle", "completed"} else "purge_" + status)
         if self.account_purge and not stop.is_set():
             try:
                 self._purge_pass(inventory, mapped, fingerprint, stop)
@@ -972,7 +1042,14 @@ def assemble(
     binding: BindingConfig,
     *,
     warm: WarmProbe | None = None,
+    purge_only: bool = False,
 ) -> MappedRuntime:
+    if purge_only:
+        _require(
+            binding.version == 2
+            and binding.lifecycle_profile == "account-purge-v1"
+            and warm is None
+        )
     view = ApiView(inventory, binding, assembly_path)
     view.warm = warm
     directory = DrainingDirectoryClient(launch.build_argv(assembly_path, "directory"))
@@ -991,7 +1068,7 @@ def assemble(
         view()
         network_guard(
             inv.managed_runtime_resources_directory,
-            register=True,
+            register=not purge_only,
             fresh=binding.version == 2,
         )
         return True
@@ -1020,6 +1097,7 @@ def assemble(
         layout=layout,
         fresh_network=binding.version == 2,
         broker_target=view.docker_target if binding.version == 2 else None,
+        purge_only=purge_only,
     )
     existing = (
         existing_runtime.assemble_existing(assembly_path, view) if view.existing_subjects else None
@@ -1074,7 +1152,7 @@ def main(argv: list[str] | None = None) -> int:
         config = HostConfig.model_validate(read_document(args.config))
         if not config.enabled:
             _emit(Report("disabled"))
-            return 0
+            return 1 if args.account_purge else 0  # Disabled is not an idle eraser proof.
         _require(config.inventory is not None)
         assert config.inventory is not None
         binding = BindingConfig.model_validate(read_document(args.binding))
@@ -1092,6 +1170,18 @@ def main(argv: list[str] | None = None) -> int:
             )
         if binding.version == 2:
             _require(args.provision_only and args.once and args.warm_helper_limit == 0)
+            if args.account_purge:
+                host = config.inventory.managed_runtime_resources_directory.parent
+                _require(
+                    binding.lifecycle_profile == "account-purge-v1"
+                    and (args.config, args.assembly, args.binding, args.slot_directory)
+                    == (
+                        host / "account-only.json",
+                        host / "admitted-assembly.json",
+                        host / "binding.json",
+                        host / "slot",
+                    )
+                )
             offline_lock.fresh_lock_fields(
                 config.inventory.managed_runtime_resources_directory.parent,
                 binding.model_dump(mode="json"),
@@ -1099,6 +1189,7 @@ def main(argv: list[str] | None = None) -> int:
         _require(not args.provision_only or binding.installation_mode == "fresh")
         _require(
             not args.account_purge
+            or binding.version == 2
             or (args.serve and not args.provision_only and binding.installation_mode == "fresh")
         )
         if args.warm_helper_limit:
@@ -1109,7 +1200,13 @@ def main(argv: list[str] | None = None) -> int:
             )
             helper_pool = WarmPool(args.assembly, max_idle=args.warm_helper_limit)
         warm = WarmProbe() if args.serve and binding.installation_mode == "fresh" else None
-        mapped = assemble(config.inventory, args.assembly, binding, warm=warm)
+        mapped = assemble(
+            config.inventory,
+            args.assembly,
+            binding,
+            warm=warm,
+            purge_only=args.account_purge and binding.version == 2,
+        )
         smoke = SmokeLock(binding)
         for name in tuple(os.environ):
             if name.startswith("PG"):
@@ -1127,6 +1224,10 @@ def main(argv: list[str] | None = None) -> int:
             stop=stop,
             report=_emit,
         )
+        if binding.lifecycle_profile == "account-purge-v1" and result.status == "offline_lock_busy":
+            return 75  # No work admitted; new profile only. Legacy v2 stays fail-closed.
+        if args.account_purge and binding.version == 2:
+            return 0 if result.status == "done" else 1
         return 0 if result.status in {"disabled", "done", "stopped"} else 1
     except Exception:
         _emit(Report("unavailable"))

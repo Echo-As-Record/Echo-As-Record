@@ -520,6 +520,7 @@ class OctopusMappedBackend(local.LocalLaneBackend):
         layout: MappedLayoutClient,
         fresh_network: bool = False,
         broker_target: Callable[[], local._DockerTarget] | None = None,
+        purge_only: bool = False,
     ) -> None:
         inventory.require_managed_nats()
         _absolute(assembly_path)
@@ -537,6 +538,8 @@ class OctopusMappedBackend(local.LocalLaneBackend):
         self.attest = attest
         self.layout = layout
         self.services = StorageServices()
+        _require(not purge_only or (fresh_network and broker_target is not None))
+        self.purge_only = purge_only
         self.fresh_network = fresh_network
         self._selected_broker = broker_target
         self.gateway_services = FreshGatewayServices() if fresh_network else GatewayServices()
@@ -594,7 +597,7 @@ class OctopusMappedBackend(local.LocalLaneBackend):
         self._global()
         network_guard(
             self.inventory.managed_runtime_resources_directory,
-            register=True,
+            register=not self.purge_only,
             fresh=self.fresh_network,
         )
         return True

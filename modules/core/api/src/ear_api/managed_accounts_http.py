@@ -66,7 +66,8 @@ class ManagedAccountsHTTP:
     ) -> None:
         self.system_controls: AccountModuleControls | None = None
         self.directory = AccountDirectory(file)
-        self.purge_enabled = os.environ.get("EAR_API_ACCOUNT_PURGE") == "1"
+        self._purge_requested = os.environ.get("EAR_API_ACCOUNT_PURGE") == "1"
+        self._lifecycle_profile = os.environ.get("EAR_API_LIFECYCLE_PROFILE")
         self.settings = settings
         self._runtime_enabled = runtime_enabled
         self._runtime_settings = settings.model_copy(
@@ -75,6 +76,14 @@ class ManagedAccountsHTTP:
         self._internal_digests = internal_digests
         # A trusted host must verify ownership before issuing for an existing lane.
         self._prebound_personal_subjects = prebound_personal_subjects
+
+    @property
+    def purge_enabled(self) -> bool:
+        if not self._purge_requested or self._lifecycle_profile is None:
+            return self._purge_requested
+        from ear_api import device_never
+
+        return self._lifecycle_profile == device_never.PROFILE and device_never.enabled()
 
     def _internal(self, credential: SecretStr) -> bool:
         digest = hashlib.sha256(credential.get_secret_value().encode("ascii")).digest()
@@ -204,7 +213,7 @@ class ManagedAccountsHTTP:
 
     def _public(self, account: AccountRecord) -> dict:
         row = account.model_dump(include=_PUBLIC_FIELDS)
-        if self.purge_enabled and account.subject in self._prebound_personal_subjects:
+        if account.subject in self._prebound_personal_subjects and self.purge_enabled:
             row["purge_protected"] = True
         return row
 

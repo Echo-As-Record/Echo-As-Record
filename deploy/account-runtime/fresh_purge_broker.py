@@ -52,11 +52,16 @@ def _overlaps(left, right):
 
 
 class FreshBroker:
-    def __init__(self, inventory):
+    def __init__(self, inventory, *, target=None):
         self.inventory = inventory
+        self.selected = target
 
     def _target(self):
         _require(self.inventory.nats_docker_mode == "octopus-rootless")
+        if self.selected is not None:
+            _require(self.selected.fresh and self.selected.mode == self.inventory.nats_docker_mode)
+            local._check_octopus_target(self.selected)
+            return self.selected
         return local._broker_target(self.inventory.nats_docker_mode)
 
     @staticmethod

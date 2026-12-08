@@ -148,7 +148,9 @@ def id7():
     return str(uuid.UUID(int=n))
 
 
-def check_accounts(request, owner, *, timeout, clock=time.monotonic, pause=time.sleep):
+def check_accounts(
+    request, owner, *, timeout, purge_new=False, clock=time.monotonic, pause=time.sleep
+):
     def call(step, method, path, key, expected, body=None):
         try:
             status, obj = request(method, path, key, body)
@@ -162,9 +164,8 @@ def check_accounts(request, owner, *, timeout, clock=time.monotonic, pause=time.
 
     def users() -> list[dict]:
         result = call("account list", "GET", ACCOUNTS, owner, 200)
-        # This v2 generation has no purge consumer. Refuse BEFORE creating a test user,
-        # rather than trying a destructive route to find out whether it is enabled.
-        need(result.get("purge_enabled", False) is False, "unexpected account purge capability")
+        # Require the chosen capability before issuing any credential. Never probe by mutation.
+        need(result.get("purge_enabled", False) is purge_new, "unexpected account purge capability")
         rows = result.get("accounts")
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
             raise Refused("invalid account list")
@@ -302,7 +303,60 @@ def check_accounts(request, owner, *, timeout, clock=time.monotonic, pause=time.
             "foreign administration not denied",
         )
     need(users() == after, "denied write changed account directory")
+    lifecycle = {}
+    if purge_new:
+        # Never accept a subject from CLI, inventory or existing rows as an erase target.
+        target, peer = subjects
+        start = clock()
+        row = call(
+            "confirm new fixture deletion",
+            "POST",
+            ACCOUNTS + "/" + target + "/purge",
+            owner,
+            202,
+            {"confirm_subject": target, "expected_revision": revisions[target]},
+        )
+        need(
+            row.get("subject") == target
+            and row.get("state") == "removed"
+            and row.get("purge_state") == "pending",
+            "target deletion not accepted",
+        )
+        call("old credential revoked", "GET", "/v1/me", credentials[0], 401)
+        while True:
+            members = users()
+            remaining_rows = [r for r in members if r["subject"] != target]
+            need(
+                remaining_rows == [r for r in after if r["subject"] != target],
+                "peer account changed",
+            )
+            targets = [r for r in members if r["subject"] == target]
+            need(
+                len(targets) == 1 and targets[0].get("state") == "removed", "revoked target changed"
+            )
+            state = targets[0].get("purge_state")
+            if state == "completed":
+                break
+            need(
+                state == "pending" and clock() - start < timeout,
+                "deletion failed or was not completed in time",
+            )
+            pause(1)
+        own = call(
+            "peer read after deletion", "GET", "/v1/records/feedback/" + ids[1], credentials[1], 200
+        )
+        need(
+            own.get("source", {}).get("device") == "api_" + peer and own.get("id") == ids[1],
+            "peer data lost",
+        )
+        call("deleted credential still denied", "GET", "/v1/me", credentials[0], 401)
+        lifecycle = {
+            "purge_completed": True,
+            "purge_seconds": round(clock() - start, 3),
+            "peer_record_preserved": True,
+        }
     return {
+        **lifecycle,
         "stage": "two-account-acceptance",
         "ready_accounts": 2,
         "own_feedback_readbacks": 2,
@@ -349,10 +403,18 @@ def main(argv=None):
         help="operator-private copy of bootstrap owner JSON, never a bearer on the command line",
     )
     parser.add_argument("--create-two-test-accounts", action="store_true", required=True)
+    parser.add_argument(
+        "--purge-new-fixture-in-generation",
+        metavar="GENESIS_SHA",
+        help="opt in only on a disposable owner-only lifecycle site pinned by its genesis ID",
+    )
     parser.add_argument("--timeout", type=int, default=900)
     a = parser.parse_args(argv)
     try:
         root = a.state
+        generation = a.purge_new_fixture_in_generation
+        if generation is not None:
+            need(re.fullmatch("[0-9a-f]{64}", generation), "invalid generation ID")
         need(
             os.geteuid() == os.getegid() == UID and 5 <= a.timeout <= 3600,
             "invalid identity or timeout",
@@ -360,7 +422,10 @@ def main(argv=None):
         need(
             root == root.resolve(strict=True)
             and root.parent == Path(pwd.getpwuid(UID).pw_dir)
-            and re.fullmatch("ear-accept(?:ance)?-[a-z0-9-]{1,32}", root.name),
+            and (
+                re.fullmatch("ear-accept(?:ance)?-[a-z0-9-]{1,32}", root.name)
+                or generation is not None
+            ),
             "requires a dedicated ear-accept-NAME or ear-acceptance-NAME state",
         )
         name = "ear-" + hashlib.sha256(os.fsencode(root)).hexdigest()[:12]
@@ -379,6 +444,13 @@ def main(argv=None):
                 and binding["api_container_id"] == receipt["containers"]["api"][0],
                 "wrong generation",
             )
+            if generation is not None:
+                need(
+                    receipt["site"].get("lifecycle_profile") == "account-purge-v1"
+                    and binding.get("lifecycle_profile") == "account-purge-v1"
+                    and binding.get("device_never_generation") == generation,
+                    "wrong lifecycle generation",
+                )
             need(
                 private_json(root / "host/account-service.json")
                 == {"version": 1, "unit": name + "-accounts.service", "scope": "account-only"}
@@ -389,7 +461,12 @@ def main(argv=None):
             ident = private_json(a.owner_file)
             need(ident.get("subject") == "owner", "invalid owner document")
             web = PrivateWeb(Path("/run") / (name + "-web.sock"))
-            result = check_accounts(web, token(ident.get("credential")), timeout=a.timeout)
+            result = check_accounts(
+                web,
+                token(ident.get("credential")),
+                timeout=a.timeout,
+                purge_new=generation is not None,
+            )
             print(json.dumps(result))
         finally:
             os.close(fd)

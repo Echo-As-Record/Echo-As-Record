@@ -21,13 +21,12 @@ import stat
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from types import SimpleNamespace
 
 import octopus_mapped_backend as mapped
 import provision_local as local
 from ear_api.private_settings import _directory
 from fair_slot import FairSlot
-from provision_accounts import UnknownOutcome, _encode, read_document, write_document
+from provision_accounts import Lane, Plan, UnknownOutcome, _encode, read_document, write_document
 from provision_lane_socket import SocketSpec, _lane_name
 from purge_progress import PurgeInProgress
 
@@ -162,8 +161,14 @@ def _expected_root(backend, lane):
     _check(bool(re.fullmatch("[a-f0-9]{24}", lane.plan.claim)))
 
 
+def _service(backend, kind):
+    if getattr(backend, "fresh_network", False) is True and kind == "gateway":
+        return mapped.FreshGatewayServices()
+    return _KINDS[kind]
+
+
 def _unit_proof(backend, lane, kind):
-    service = _KINDS[kind]
+    service = _service(backend, kind)
     unit = service.unit(lane)
     before = _state(unit)
     for key, val in {
@@ -332,13 +337,34 @@ def _dispatch_quiet(backend):
         and ".." not in Path(group).parts
         and re.fullmatch(r"[a-zA-Z0-9_.@-]+\.service", unit)
     )
+    fresh = getattr(backend, "purge_only", False) is True
+    if fresh:
+        root = backend.inventory.managed_runtime_resources_directory.parent.parent
+        expected = "ear-" + hashlib.sha256(os.fsencode(root)).hexdigest()[:12] + "-purge.service"
+        _check(unit == expected and backend.fresh_network and backend.attest.warm is None)
+        from v2_purge_scope import verify_main_argv
+
+        verify_main_argv(root, Path("/proc/self/cmdline").read_bytes())
     state = _state(unit)
     _check(
         state["LoadState"] == "loaded"
-        and state["ActiveState"] == "active"
+        and (state["ActiveState"] == "active" or (fresh and state["ActiveState"] == "activating"))
         and state["ControlGroup"] == group
         and state["MainPID"] == str(owner)
     )
+    if fresh:
+        _check(
+            state["FragmentPath"] == str(Path.home() / ".config/systemd/user" / unit)
+            and not state["DropInPaths"]
+            and state["Names"] == unit
+            and state["Transient"] == "no"
+            and state["Restart"] == "no"
+            and state["ExecMainPID"] == str(owner)
+            and state["KillMode"] == "process"
+            and state["SendSIGKILL"] == "no"
+            and state["TimeoutStopUSec"] == "infinity"
+            and mapped.active_pool.get() is None
+        )
     cgroup = Path("/sys/fs/cgroup") / group.lstrip("/")
     _check(
         dict(row.split() for row in (cgroup / "cgroup.stat").read_text().splitlines())[
@@ -359,12 +385,57 @@ def _dispatch_quiet(backend):
 class FreshServices:
     def __init__(self, backend, slot_directory, smoke):
         self.backend, self.slot, self.smoke = backend, Path(slot_directory), smoke
+        self._v2_guard = None
+
+    @contextmanager
+    def v2_scope(self):
+        # The fresh once-only owner already holds the generation flock. Hold
+        # the fair-slot inode across every proof and the final directory CAS.
+        _check(
+            self._v2_guard is None and self.backend.purge_only is True and self.smoke.fd is not None
+        )
+        binding = self.smoke.binding
+        _check(binding.version == 2 and binding.lifecycle_profile == "account-purge-v1")
+        _dispatch_quiet(self.backend)
+        with self._slot_lock() as slot_guard:
+
+            def held():
+                slot_guard()
+                from offline_execution_lock import fresh_lock_fields
+
+                path = binding.smoke_path
+                fresh_lock_fields(path.parent.parent, binding.model_dump(mode="json"))
+                _check(
+                    self.smoke.fd is not None
+                    and os.path.samestat(os.fstat(self.smoke.fd), path.lstat())
+                )
+
+            held()
+            self._v2_guard = held
+            try:
+                yield held
+            finally:
+                self._v2_guard = None
 
     @contextmanager
     def _quiet(self):
+        _dispatch_quiet(self.backend)
+        if self._v2_guard is not None:
+            self._v2_guard()
+            yield self._v2_guard
+            return
+        _check(getattr(self.backend, "purge_only", False) is not True)
+        with self._slot_lock() as locked:
+            _check(self.smoke.acquire())
+            try:
+                yield locked
+            finally:
+                self.smoke.release()
+
+    @contextmanager
+    def _slot_lock(self):
         # Never create a missing lock as FairSlot.pending() could; take the same
         # retained inode and inspect the existing durable claim under that lock.
-        _dispatch_quiet(self.backend)
         slot = FairSlot(self.slot, ())
         with _directory(self.slot, trusted_parents=True) as directory:
             fd = os.open(
@@ -393,11 +464,7 @@ class FreshServices:
                     _check(slot._read().pending is None and not self.smoke.unknown)
 
                 locked()
-                _check(self.smoke.acquire())
-                try:
-                    yield locked
-                finally:
-                    self.smoke.release()
+                yield locked
             finally:
                 os.close(fd)
 
@@ -424,7 +491,18 @@ class FreshServices:
             self.backend._bound(lane, check)
             for kind in _KINDS:  # Gateway/writer MUST finish before Storage.
                 check()
-                _drain_unit(self.backend, lane, kind, proof["units"][kind], check)
+                deadline = time.monotonic() + 120
+                while True:
+                    try:
+                        _drain_unit(self.backend, lane, kind, proof["units"][kind], check)
+                        break
+                    except DrainPending:
+                        if self._v2_guard is None:
+                            raise
+                        # Keep this invocation's D-Bus reference until exact exit
+                        # proof is durable. Never kill or restart on uncertainty.
+                        _check(time.monotonic() < deadline)
+                        check()
             self._socket_absent(lane.plan.subject)
 
     def _socket_absent(self, subject):
@@ -495,7 +573,11 @@ class FreshServices:
                 root = Path(argv[-1])
                 _check(root == root.resolve(strict=True) and root != target)
                 kind = unit.rsplit("_", 1)[-1].removesuffix(".service")
-                _check(_KINDS[kind].argv(SimpleNamespace(root=root)) == argv)
+                _check(root.parent == target.parent)
+                peer = Lane(Plan.model_validate(read_document(root / "plan.json")), root)
+                service = _service(self.backend, kind)
+                _check(peer.plan.subject == root.name and service.unit(peer) == unit)
+                _check(service.argv(peer) == argv)
                 _check(command[:3] == [argv[0], argv, False])
             _check(_missing(target))
             self._socket_absent(subject)

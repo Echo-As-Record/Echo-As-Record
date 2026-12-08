@@ -22,8 +22,9 @@ def _require(ok) -> None:
 
 
 class FreshDatabase:
-    def __init__(self, inventory: HostInventory):
+    def __init__(self, inventory: HostInventory, *, cluster=None):
         self.inventory = inventory
+        self.cluster = cluster
 
     @contextmanager
     def _connection(self):
@@ -32,6 +33,13 @@ class FreshDatabase:
             autocommit=True,
             options="-c lock_timeout=3000 -c statement_timeout=15000 -c search_path=pg_catalog",
         ) as conn:
+            if self.cluster is not None:
+                _require(
+                    conn.execute(
+                        "SELECT system_identifier::text FROM pg_control_system()"
+                    ).fetchone()
+                    == (self.cluster,)
+                )
             yield conn
 
     @staticmethod

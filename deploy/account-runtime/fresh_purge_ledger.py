@@ -75,15 +75,17 @@ def _docker_set(target, kind):
     return found
 
 
-def verify_pending_ledger(inventory, physical, fp, guard):
+def verify_pending_ledger(inventory, physical, fp, guard, *, broker=None, database=None):
     """All C32 namespace resources must be explained by some OTHER complete plan."""
     guard()
     control = inventory.managed_runtime_resources_directory
     require_private_settings_root(control)
     _require(not _exists(control / physical))
     seed = FreshSeed(inventory)
-    target = local._broker_target(inventory.nats_docker_mode)
-    pg = FreshDatabase(inventory)
+    target = (
+        broker._target() if broker is not None else local._broker_target(inventory.nats_docker_mode)
+    )
+    pg = database if database is not None else FreshDatabase(inventory)
     expected_pg = set()
     expected_brokers = set()
     expected_nets = set()

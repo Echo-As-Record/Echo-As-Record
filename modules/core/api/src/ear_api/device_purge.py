@@ -21,6 +21,10 @@ _API_DIRECTORY = Path("/ear-c32/directory")
 def request_from_api(
     logical: str, physical: str, revision: int, action: str, proof: str | None = None
 ) -> dict:
+    from ear_api import device_never
+
+    if os.environ.get(device_never.ENV) is not None or device_never.marked(_API_DIRECTORY):
+        return device_never.result(logical, physical, revision, action, proof)
     path = os.environ.get("EAR_API_DEVICE_SOCKET_CONFIG")
     if (
         not path
