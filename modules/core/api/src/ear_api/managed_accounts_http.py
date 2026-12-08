@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import os
 import re
 from pathlib import Path
 
@@ -30,8 +31,8 @@ ME = "/v1/me"
 ACCOUNTS = "/v1/settings/accounts"
 ACCOUNT_RUNTIME = "/v1/settings/account-runtime"
 _RUNTIME_MAX_BODY_BYTES = 1024
-_ACCOUNT_EDIT = re.compile(rf"{ACCOUNTS}/([^/]+)/(role|disable|reenable|remove)")
-_PUBLIC_FIELDS = {"subject", "role", "state", "revision"}
+_ACCOUNT_EDIT = re.compile(rf"{ACCOUNTS}/([^/]+)/(role|disable|reenable|remove|purge)")
+_PUBLIC_FIELDS = {"subject", "role", "state", "revision", "purge_state"}
 
 
 class _CreateAccountInput(BaseModel):
@@ -49,6 +50,10 @@ class _Role(_Revision):
     role: AccountRole
 
 
+class _Purge(_Revision):
+    confirm_subject: Subject
+
+
 class ManagedAccountsHTTP:
     def __init__(
         self,
@@ -61,6 +66,8 @@ class ManagedAccountsHTTP:
     ) -> None:
         self.system_controls: AccountModuleControls | None = None
         self.directory = AccountDirectory(file)
+        self._purge_requested = os.environ.get("EAR_API_ACCOUNT_PURGE") == "1"
+        self._lifecycle_profile = os.environ.get("EAR_API_LIFECYCLE_PROFILE")
         self.settings = settings
         self._runtime_enabled = runtime_enabled
         self._runtime_settings = settings.model_copy(
@@ -69,6 +76,14 @@ class ManagedAccountsHTTP:
         self._internal_digests = internal_digests
         # A trusted host must verify ownership before issuing for an existing lane.
         self._prebound_personal_subjects = prebound_personal_subjects
+
+    @property
+    def purge_enabled(self) -> bool:
+        if not self._purge_requested or self._lifecycle_profile is None:
+            return self._purge_requested
+        from ear_api import device_never
+
+        return self._lifecycle_profile == device_never.PROFILE and device_never.enabled()
 
     def _internal(self, credential: SecretStr) -> bool:
         digest = hashlib.sha256(credential.get_secret_value().encode("ascii")).digest()
@@ -117,7 +132,11 @@ class ManagedAccountsHTTP:
         if method == "POST" and path == ACCOUNTS:
             return True
         edit = _ACCOUNT_EDIT.fullmatch(path)
-        return edit is not None and method == ("PUT" if edit[2] == "role" else "POST")
+        return (
+            edit is not None
+            and (edit[2] != "purge" or self.purge_enabled)
+            and method == ("PUT" if edit[2] == "role" else "POST")
+        )
 
     async def handle(
         self,
@@ -154,9 +173,8 @@ class ManagedAccountsHTTP:
                 accounts = await run_in_threadpool(self.directory.list_accounts, bearer)
                 result = response(
                     {
-                        "accounts": [
-                            account.model_dump(include=_PUBLIC_FIELDS) for account in accounts
-                        ]
+                        "accounts": [self._public(account) for account in accounts],
+                        **({"purge_enabled": True} if self.purge_enabled else {}),
                     }
                 )
             else:
@@ -193,13 +211,19 @@ class ManagedAccountsHTTP:
             state = await run_in_threadpool(get_state, bearer)
         return response({"state": state}, 202 if post and state == "pending" else 200)
 
+    def _public(self, account: AccountRecord) -> dict:
+        row = account.model_dump(include=_PUBLIC_FIELDS)
+        if account.subject in self._prebound_personal_subjects and self.purge_enabled:
+            row["purge_protected"] = True
+        return row
+
     def _issued(self, issue: IssuedAccount, status: int) -> JSONResponse:
         if self._internal(issue.credential):
             # Do not deliver an internal token even in the event of a generator collision.
             raise GatewayError(503, "account_directory_unavailable")
         return response(
             {
-                "account": issue.account.model_dump(include=_PUBLIC_FIELDS),
+                "account": self._public(issue.account),
                 "credential": issue.credential.get_secret_value(),
             },
             status,
@@ -226,6 +250,24 @@ class ManagedAccountsHTTP:
         subject, action = edit.groups()
         # Do not authorize a write with the admission snapshot. Pass the bearer
         # so the directory checks current role and target revision under its lock.
+        if action == "purge":
+            if (
+                request.scope.get("raw_path", request.url.path.encode())
+                != request.url.path.encode()
+            ):
+                raise GatewayError(404, "not_found")
+            purge = _Purge.model_validate(data)
+            if subject in self._prebound_personal_subjects:
+                # The managed host does not own the lifecycle of static installations.
+                raise GatewayError(409, "account_purge_requires_host")
+            record = await run_in_threadpool(
+                self.directory.request_purge,
+                bearer,
+                subject=subject,
+                expected_revision=purge.expected_revision,
+                confirm_subject=purge.confirm_subject,
+            )
+            return response(self._public(record), 202 if record.purge_state == "pending" else 200)
         if action == "role":
             role = _Role.model_validate(data)
             record = await run_in_threadpool(
@@ -254,4 +296,4 @@ class ManagedAccountsHTTP:
             record = await run_in_threadpool(
                 change, bearer, subject=subject, expected_revision=revision
             )
-        return response(record.model_dump(include=_PUBLIC_FIELDS))
+        return response(self._public(record))

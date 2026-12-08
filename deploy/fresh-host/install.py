@@ -24,6 +24,11 @@ API_CONFIG = "/ear-c32/api-config/api.json"
 PUBLIC = "http://127.0.0.1:18186"
 PG = "postgres@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24"
 NATS = "nats@sha256:e4bf19f15fd3218814a4e3c9e0064e1334bd8aa20d5984b9f1a0afd084f8cc00"
+_DEVICE_KEYS = {
+    "EAR_API_DEVICE_SOCKET_CONFIG",
+    "EAR_API_DEVICE_EXCHANGE_CONFIG",
+    "EAR_API_DEVICE_REWRITTEN_INGRESS",
+}
 DIRS = ("directory", "registry", "resources", "policy", "api-config", "api-run")
 BOOT = """from pathlib import Path
 import os,json
@@ -122,7 +127,10 @@ def site_inputs(args) -> dict:
         isinstance(ports, list) and all(type(n) is int and 1 <= n <= 65535 for n in ports),
         "invalid reserved_ports",
     )
+    profile = getattr(args, "lifecycle_profile", None)
+    require(profile in (None, "account-purge-v1"), "invalid lifecycle_profile")
     return dict(
+        **({"lifecycle_profile": profile} if profile else {}),
         version=1,
         reserved_ports=sorted(set(ports)),
         root=str(root),
@@ -191,7 +199,7 @@ def read_private(path):
     return json.loads(path.read_bytes())
 
 
-def check_live(docker, name, ident, image, label):
+def check_live(docker, name, ident, image, label, profile=None):
     info = json.loads(docker("inspect", "--type=container", name))[0]
     hc = info["HostConfig"]
     require(
@@ -210,6 +218,28 @@ def check_live(docker, name, ident, image, label):
         and "no-new-privileges:true" in hc["SecurityOpt"],
         "private boundary drift",
     )
+    if name == label + "-api":
+        # Legacy images may omit this opt-in. Never adopt a live process configured
+        # to revoke accounts and enqueue destructive work the v2 host cannot finish.
+        env = info["Config"]["Env"] or []
+        require(
+            isinstance(env, list) and all(isinstance(value, str) for value in env),
+            "invalid API container environment",
+        )
+        flags = [value for value in env if value.partition("=")[0] == "EAR_API_ACCOUNT_PURGE"]
+        profiles = [v for v in env if v.partition("=")[0] == "EAR_API_LIFECYCLE_PROFILE"]
+        if profile == "account-purge-v1":
+            require(
+                flags == ["EAR_API_ACCOUNT_PURGE=1"]
+                and profiles == ["EAR_API_LIFECYCLE_PROFILE=account-purge-v1"]
+                and not any(v.partition("=")[0] in _DEVICE_KEYS for v in env),
+                "incompatible account purge environment",
+            )
+        else:
+            require(
+                profile is None and not profiles and flags in ([], ["EAR_API_ACCOUNT_PURGE=0"]),
+                "unexpected API purge flag",
+            )
     require(
         info["State"]["Running"] and info["State"]["Health"]["Status"] == "healthy",
         "not running healthy",
@@ -219,6 +249,7 @@ def check_live(docker, name, ident, image, label):
 def core(docker, site, root, cfg):
     name = site["name"]
     api = site["api_image"]
+    profile = site.get("lifecycle_profile")
     for image in (PG, NATS):
         # Permit an offline install with the exact reviewed digest already cached.
         try:
@@ -256,6 +287,14 @@ def core(docker, site, root, cfg):
         docker("image", "inspect", "--format", "{{.Config.User}}", api) == "10001:10001",
         "unexpected API image identity",
     )
+    if profile:
+        # Reject device configuration inherited from an image BEFORE first use.
+        env = json.loads(docker("image", "inspect", "--format", "{{json .Config.Env}}", api)) or []
+        require(
+            isinstance(env, list)
+            and all(isinstance(v, str) and v.partition("=")[0] not in _DEVICE_KEYS for v in env),
+            "device configuration incompatible with this genesis",
+        )
     # Existing runtime verifier explicitly requires these rootless UID/GID maps.
     code = (
         "from pathlib import Path\nfor n in ('uid_map','gid_map'):\n"
@@ -283,6 +322,7 @@ def core(docker, site, root, cfg):
         api,
         "-IB",
         "/setup.py",
+        *([profile] if profile else []),
         data=json.dumps(cfg),
     )
     mapped = staging / "mapped"
@@ -340,6 +380,14 @@ def core(docker, site, root, cfg):
             "--name",
             name + "-api",
             "--user=10001:10001",
+            *(
+                [
+                    "--env=EAR_API_ACCOUNT_PURGE=1",
+                    "--env=EAR_API_LIFECYCLE_PROFILE=account-purge-v1",
+                ]
+                if profile
+                else ["--env=EAR_API_ACCOUNT_PURGE=0"]
+            ),
             "--entrypoint",
             PY,
             *mounts,
@@ -363,7 +411,7 @@ def core(docker, site, root, cfg):
             if docker("inspect", "--format", "{{.State.Health.Status}}", ident) == "healthy":
                 break
             time.sleep(1)
-        check_live(docker, name + "-" + role, ident, image, name)
+        check_live(docker, name + "-" + role, ident, image, name, profile)
     # A healthy login page is not proof that the freshly issued owner can authenticate.
     login_probe = """from pathlib import Path
 import httpx,json
@@ -373,6 +421,9 @@ with httpx.Client(transport=httpx.HTTPTransport(uds='/api/api.sock'),
  if c.get('/v1/me').status_code!=401:raise SystemExit(2)
  reply=c.get('/v1/me',headers={'Authorization':'Bearer '+credential})
  if reply.status_code!=200 or reply.json()!={'subject':'owner','role':'admin'}:raise SystemExit(3)
+ account_list=c.get('/v1/settings/accounts',headers={'Authorization':'Bearer '+credential})
+ if account_list.status_code!=200 or account_list.json().get('purge_enabled',False) is not False:
+  raise SystemExit(4)
 """
     docker(
         "run",
@@ -505,7 +556,14 @@ def main(args):
             receipt = read_private(root / "installed.json")
             require(set(receipt["containers"]) == {"api", "pg"}, "invalid set of pinned services")
             for role, (ident, image) in receipt["containers"].items():
-                check_live(docker, site["name"] + "-" + role, ident, image, site["name"])
+                check_live(
+                    docker,
+                    site["name"] + "-" + role,
+                    ident,
+                    image,
+                    site["name"],
+                    site.get("lifecycle_profile"),
+                )
         else:
             require(
                 not docker("ps", "-aq", "--filter", "name=^/" + site["name"] + "-(api|pg)$"),
@@ -521,7 +579,14 @@ def main(args):
         if args.action == "enable-accounts":
             from accounts import activate
 
-            return activate(root, receipt, args.recording_contract, docker, sys.modules[__name__])
+            result = activate(root, receipt, args.recording_contract, docker, sys.modules[__name__])
+            if site.get("lifecycle_profile"):
+                from lifecycle_profile import activate_purge
+
+                result["account_purge"] = activate_purge(
+                    root, receipt, docker, sys.modules[__name__]
+                )
+            return result
         if args.action == "prepare-runtime":
             from offline_execution_lock import acquire_fresh_lock
 
@@ -580,6 +645,7 @@ def load_site(args):
         "docker_socket",
         "api_image",
         "reserved_ports",
+        "lifecycle_profile",
     }
     if not isinstance(values, dict) or values.keys() - allowed:
         raise ValueError("unknown site settings")

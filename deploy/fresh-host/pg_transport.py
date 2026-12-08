@@ -7,6 +7,16 @@ import stat
 from pathlib import Path
 
 
+def _select_port(excluded):
+    for _ in range(32):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        if port not in excluded:
+            return port
+    raise ValueError("no available non-reserved private PG port")
+
+
 def ensure(root, receipt, docker, core):
     site = receipt["site"]
     name = site["name"] + "-postgres"
@@ -37,9 +47,7 @@ def ensure(root, receipt, docker, core):
                 not os.path.lexists(units / (name + ext)) and core.user_unit_absent(name + ext),
                 "unit name collision",
             )
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
+        port = _select_port(site["reserved_ports"])
         core.write_new(profile, {"version": 1, "port": port, "pg": pg})
         new = True
     else:

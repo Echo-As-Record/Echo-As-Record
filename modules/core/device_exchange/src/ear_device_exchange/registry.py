@@ -70,7 +70,11 @@ class Registry:
                 os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
             with self.connect() as db:
                 db.execute("PRAGMA journal_mode=WAL")
-                db.executescript("""
+                db.executescript(self.SCHEMA)
+        except (OSError, sqlite3.Error, ValueError):
+            raise ExchangeError("unavailable") from None
+
+    SCHEMA = """
                     CREATE TABLE IF NOT EXISTS exchange_devices_v1 (
                         device_id TEXT PRIMARY KEY,
                         endpoint_id TEXT NOT NULL UNIQUE,
@@ -81,9 +85,35 @@ class Registry:
                     );
                     CREATE INDEX IF NOT EXISTS exchange_account_v1
                         ON exchange_devices_v1(account, revoked_at);
-                """)
-        except (OSError, sqlite3.Error, ValueError):
-            raise ExchangeError("unavailable") from None
+    """
+
+    def purge_endpoints(
+        self, account: str, *, erase: tuple[str, ...] | None = None
+    ) -> tuple[str, ...]:
+        # Includes revoked devices. Unknown triggers/tables could change the
+        # effect of a scoped DELETE, so do not issue it against a different layout.
+        schema = "SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name"
+        with closing(sqlite3.connect(":memory:")) as expected:
+            expected.executescript(self.SCHEMA)
+            signature = expected.execute(schema).fetchall()
+        with self.connect() as db, db:
+            db.execute("PRAGMA secure_delete=ON")
+            db.execute("BEGIN" if erase is None else "BEGIN IMMEDIATE")
+            if db.execute(schema).fetchall() != signature:
+                raise ExchangeError("unavailable")
+            peers = tuple(
+                row[0]
+                for row in db.execute(
+                    "SELECT endpoint_id FROM exchange_devices_v1 "
+                    "WHERE account=? ORDER BY endpoint_id",
+                    (account,),
+                )
+            )
+            if erase is not None:
+                if erase != peers:
+                    raise ExchangeError("unavailable")
+                db.execute("DELETE FROM exchange_devices_v1 WHERE account=?", (account,))
+            return peers
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:

@@ -80,6 +80,7 @@ class HostInventory(_Strict):
     nats_image: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
     approved_model_base_urls: tuple[str, ...] = Field(min_length=1, max_length=32)
     recording: Recording
+    # Legacy fingerprint input only. Preserve field order, default and encoding for old plans.
     max_lanes: int = Field(default=8, ge=1, le=16, strict=True)
     materials_policy_file: Path | None = None
     nats_docker_mode: NatsDockerMode = "system"
@@ -647,9 +648,6 @@ def _reconcile_lane(
         return "stopped"
     check()
     resources = inventory.managed_runtime_resources_directory
-    root = resources / subject
-    if not root.exists() and len(list(resources.iterdir())) >= inventory.max_lanes:
-        return "retry"
     root = child_directory(resources, subject)
     lane = Lane(
         _plan(

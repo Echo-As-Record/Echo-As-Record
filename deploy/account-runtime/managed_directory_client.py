@@ -6,6 +6,7 @@ runtime_status cannot replace the lock held through the native recording grant.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import selectors
@@ -17,10 +18,10 @@ from pathlib import Path
 from time import monotonic
 from typing import Literal, NamedTuple
 
+from ear_api.directory_pages import DIRECTORY_BYTES, PAGE_ROWS, encoded
 from ear_api.upstream import GatewayError
 from managed_directory_worker import (
     INITIALIZATIONS,
-    MAX_SUBJECTS,
     REPLY_LIMIT,
     REQUEST_LIMIT,
     STATES,
@@ -33,6 +34,10 @@ from managed_directory_worker import (
 _UNAVAILABLE = "account_directory_unavailable"
 _LOCAL_PATH = re.compile(r"/[A-Za-z0-9_./-]+")
 _TIMEOUT = 8.0
+
+
+class ProjectionChanged(RuntimeError):
+    """A read-only projection changed between validated frames; no partial result is usable."""
 
 
 class Lifecycle(NamedTuple):
@@ -60,7 +65,7 @@ def _status(result: object) -> tuple[str, str]:
 
 
 def _many(result: object) -> list:
-    if type(result) is not list or len(result) > MAX_SUBJECTS:
+    if type(result) is not list:
         raise GatewayError(503, _UNAVAILABLE)
     return result
 
@@ -219,8 +224,59 @@ class ManagedDirectoryClient:
                     raise GatewayError(404, "account_not_found")
         raise GatewayError(503, _UNAVAILABLE)
 
+    def _listing(self, op: str):
+        result = self._call(op)
+        if type(result) is not dict or "rows" not in result:
+            return result  # legacy shape, still bounded by the frame reader
+        rows = []
+        size = 2  # compact JSON array brackets; source projection is smaller than the store
+        digest, total = result.get("digest"), result.get("total")
+        if (
+            type(digest) is not str
+            or not re.fullmatch(r"[0-9a-f]{64}", digest)
+            or type(total) is not int
+            or not PAGE_ROWS < total <= DIRECTORY_BYTES
+        ):
+            raise GatewayError(503, _UNAVAILABLE)
+        while True:
+            if (
+                type(result) is not dict
+                or result.keys() != {"digest", "total", "rows"}
+                or result["digest"] != digest
+                or type(result["total"]) is not int
+                or result["total"] != total
+                or type(result["rows"]) is not list
+                or len(result["rows"]) != min(PAGE_ROWS, total - len(rows))
+            ):
+                raise GatewayError(503, _UNAVAILABLE)
+            chunk = result["rows"]
+            size += len(encoded(chunk)) - 2 + bool(rows)
+            if size > DIRECTORY_BYTES:
+                raise GatewayError(503, _UNAVAILABLE)
+            rows.extend(chunk)
+            if len(rows) == total:
+                break
+            result = self._call(op, cursor=f"{len(rows)}.{digest}")
+            if type(result) is dict and result.keys() == {"changed"} and result["changed"] is True:
+                raise ProjectionChanged
+        if hashlib.sha256(encoded(rows)).hexdigest() != digest:
+            raise GatewayError(503, _UNAVAILABLE)
+        if op == "slot_bindings":
+            bindings = {}
+            for pair in rows:
+                if (
+                    type(pair) is not list
+                    or len(pair) != 2
+                    or type(pair[0]) is not str
+                    or pair[0] in bindings
+                ):
+                    raise GatewayError(503, _UNAVAILABLE)
+                bindings[pair[0]] = pair[1]
+            return bindings
+        return rows
+
     def snapshot(self) -> tuple[Lifecycle, ...]:
-        rows = _many(self._call("snapshot"))
+        rows = _many(self._listing("snapshot"))
         result = []
         seen = set()
         for row in rows:
@@ -235,6 +291,46 @@ class ManagedDirectoryClient:
         if not any(row.state == "active" for row in result):
             raise GatewayError(503, _UNAVAILABLE)
         return tuple(result)
+
+    def next_pending_purge(self) -> tuple[str, str, int] | None:
+        row = self._call("next_pending_purge")
+        if row is None:
+            return None
+        if type(row) is not list or len(row) != 3:
+            raise GatewayError(503, _UNAVAILABLE)
+        subject, physical, revision = row
+        if not (
+            valid_subject(subject)
+            and not re.fullmatch(r"earslot_[a-f0-9]{24}", subject)
+            and valid_subject(physical)
+            and (subject == physical or re.fullmatch(r"earslot_[a-f0-9]{24}", physical))
+            and type(revision) is int
+            and revision > 0
+        ):
+            raise GatewayError(503, _UNAVAILABLE)
+        return subject, physical, revision
+
+    def purge_initialization(self, subject: str, physical: str, revision: int) -> str | None:
+        status = self._call(
+            "purge_initialization", subject=subject, physical=physical, revision=revision
+        )
+        if status is not None and status not in INITIALIZATIONS:
+            raise GatewayError(503, _UNAVAILABLE)
+        return status
+
+    def finish_purge(
+        self, subject: str, *, physical: str, expected_revision: int, success: bool
+    ) -> bool:
+        result = self._call(
+            "finish_purge",
+            subject=subject,
+            physical=physical,
+            revision=expected_revision,
+            success=success,
+        )
+        if type(result) is not bool:
+            raise GatewayError(503, _UNAVAILABLE)
+        return result
 
     def standby_slot(self) -> tuple[str, str] | None:
         result = self._call("standby_slot")
@@ -259,11 +355,9 @@ class ManagedDirectoryClient:
         return result
 
     def slot_bindings(self) -> dict[str, str]:
-        result = self._call("slot_bindings")
+        result = self._listing("slot_bindings")
         if (
             type(result) is not dict
-            or len(result)
-            > MAX_SUBJECTS - 1  # Logical bindings exclude the pending anonymous slot.
             or not all(
                 re.fullmatch(r"earslot_[a-f0-9]{24}", k)
                 and valid_subject(v)
@@ -290,7 +384,7 @@ class ManagedDirectoryClient:
         return result
 
     def pending_initializations(self) -> tuple[str, ...]:
-        rows = _many(self._call("pending_initializations"))
+        rows = _many(self._listing("pending_initializations"))
         if not all(map(valid_subject, rows)) or len(set(rows)) != len(rows):
             raise GatewayError(503, _UNAVAILABLE)
         return tuple(rows)

@@ -376,7 +376,6 @@ def parse_ports(v):
         1024 <= p <= 65535 and p not in (2375, 2376, 18100, 18186, 19443, 31415, 52329, 52330)
         for p in a
     ), "forbidden endpoint"
-    assert len(a) <= config()["max_lanes"], "too many ports"
     return a
 
 

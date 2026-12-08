@@ -76,6 +76,37 @@ def _accounts(inventory):
     return account_dir, admin
 
 
+@pytest.mark.parametrize(
+    "legacy,expected",
+    [
+        ({}, "0472b1452ec589299bb1b278e24023e9f779c36cdfe262bc7c280ff7bb1056bf"),
+        ({"max_lanes": 1}, "664092df7662c8a199b418a27cac95bb673be9ca8613761b15babbbed8332fb5"),
+        ({"max_lanes": 8}, "0472b1452ec589299bb1b278e24023e9f779c36cdfe262bc7c280ff7bb1056bf"),
+    ],
+)
+def test_legacy_inventory_fingerprint_unchanged(legacy, expected):
+    inventory = provision.HostInventory.model_validate(
+        dict(
+            account_directory_file="/fixture/identity/accounts.json",
+            managed_runtime_directory="/fixture/published",
+            managed_runtime_resources_directory="/fixture/resources",
+            policy_root="/fixture/policy",
+            public_origin="http://127.0.0.1:8787",
+            postgres_admin_dsn="fixture-only",
+            nats_image="sha256:" + "a" * 64,
+            approved_model_base_urls=["https://models.invalid"],
+            recording=dict(
+                adapter_version="ear-native/1.0.0+fixture",
+                launcher_argv=["/fixture/run"],
+                ffmpeg_path="/fixture/ffmpeg",
+                ffprobe_path="/fixture/ffprobe",
+            ),
+            **legacy,
+        )
+    )
+    assert inventory.fingerprint() == expected
+
+
 def test_disabled_without_dependencies_or_access(tmp_path):
     config_path = tmp_path / "config.json"
     private = tmp_path / "private"
@@ -156,6 +187,32 @@ def test_retries_keep_plan_and_private_descriptor(tmp_path):
     assert dtos[0]["account"]["storage_url"] != dtos[1]["account"]["storage_url"]
     assert seen["alpha"][1] != seen["beta"][1]
     assert provision.reconcile_once(cfg, directory, backend) == {}
+
+
+def test_cold_open_above_old_physical_limit_preserves_every_lane(tmp_path):
+    cfg = config(tmp_path)
+    inv = cfg.inventory.model_copy(update={"max_lanes": 1})
+    cfg = cfg.model_copy(update={"inventory": inv})
+    directory = AccountDirectory(inv.account_directory_file)
+    owner = directory.bootstrap(subject="owner").credential
+    names = [f"member{i}" for i in range(18)]
+    for name in names:
+        bearer = directory.create(owner, subject=name).credential
+        assert directory.request_initialization(bearer) == "pending"
+    plans = []
+
+    def backend(lane, check):
+        check()
+        plans.append(lane.plan)
+        return provision.VerifiedLane(secrets.token_urlsafe(32))
+
+    assert provision.reconcile_once(cfg, directory, backend) == dict.fromkeys(names, "ready")
+    assert {p.subject for p in plans} == set(names)
+    assert len(
+        {port for p in plans for port in (p.nats_port, p.storage_port, p.gateway_port)}
+    ) == 3 * len(names)
+    assert len({p.binding_token for p in plans}) == len(names)
+    assert {p.name for p in inv.managed_runtime_resources_directory.iterdir()} == set(names)
 
 
 def test_lifecycle_change_during_work_and_finish(tmp_path, monkeypatch):

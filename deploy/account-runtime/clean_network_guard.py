@@ -19,9 +19,24 @@ CONTROL = "/var/lib/ear-c32-clean-network/control.py"
 FRESH_CONTROL = "/usr/local/libexec/ear-fresh-network"
 
 
-def guard(resources: Path, *, register: bool = False, fresh: bool = False) -> None:
+def _claim_chunks(lanes):
+    chunks, current, size = [], [], 0
+    for lane in sorted(lanes):
+        if current and size + len(lane) + 1 > 32768:
+            chunks.append(",".join(current))
+            current, size = [], 0
+        current.append(lane)
+        size += len(lane) + 1
+    return [*chunks, ",".join(current) or "-"]
+
+
+def guard(
+    resources: Path, *, register: bool = False, fresh: bool = False, retired: Lane | None = None
+) -> None:
     # The caller supplies the attested installation mode, not an optional marker
     # in an operator-writable directory. Missing controller/profile never means OK.
+    if retired is not None and (not fresh or register):
+        raise UnknownOutcome("invalid fresh retirement")
     if fresh and resources == ROOT:
         raise UnknownOutcome("v2 network guard refuses historical clean path")
     if resources != ROOT and not fresh:
@@ -63,10 +78,11 @@ def guard(resources: Path, *, register: bool = False, fresh: bool = False) -> No
                 f"{resources}:{st.st_dev}:{st.st_ino}:{exe.st_dev}:{exe.st_ino}".encode()
             ).hexdigest()
             control = FRESH_CONTROL
-            args = [site, ",".join(sorted(lanes)) or "-"]
-        for action in ("set-local", "gate") if register else ("gate",):
-            result = subprocess.run(
-                ["/usr/bin/sudo", "-n", control, action, *args],
+            args = [site, *_claim_chunks(lanes)]
+
+        def invoke(action, projection):
+            return subprocess.run(
+                ["/usr/bin/sudo", "-n", control, action, *projection],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -75,8 +91,31 @@ def guard(resources: Path, *, register: bool = False, fresh: bool = False) -> No
                 close_fds=True,
                 timeout=30,
                 check=False,
-            )
-            if result.returncode:
+            ).returncode
+
+        if retired is not None:
+            r = retired.plan
+            if (
+                retired.root != resources / r.subject
+                or {r.storage_port, r.gateway_port, r.nats_port} & occupied
+            ):
+                raise ValueError
+            try:
+                retired.root.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                raise ValueError
+            if any(row.split(":", 1)[0] == r.claim for row in lanes):
+                raise ValueError
+            if invoke("gate", args) == 0:
+                return  # An earlier authenticated shrink already landed.
+            before = [*lanes, f"{r.claim}:{r.storage_port}:{r.gateway_port}:{r.nats_port}"]
+            if invoke("gate", [args[0], *_claim_chunks(before)]):
+                raise ValueError  # Never repair a different or unaccounted-for set.
+            register = True
+        for action in ("set-local", "gate") if register else ("gate",):
+            if invoke(action, args):
                 raise ValueError
     except Exception:
         raise UnknownOutcome("clean network guard unavailable") from None

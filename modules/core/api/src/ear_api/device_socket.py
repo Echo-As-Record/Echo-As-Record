@@ -14,6 +14,7 @@ import math
 import os
 import re
 import stat
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, cast
 
@@ -27,7 +28,8 @@ from ear_api.device_http import Exchange
 from ear_api.models import load_json_object
 
 _HOST = "ear-device-exchange.local"
-_PATHS = {op: f"/device-rpc/v1/{op}" for op in ("invite", "redeem", "list", "revoke")}
+_RETENTION = {"capture", "remove", "absent"}
+_PATHS = {op: f"/device-rpc/v1/{op}" for op in ("invite", "redeem", "list", "revoke", *_RETENTION)}
 _MAX_REQUEST = 4096
 _MAX_RESPONSE = 128 * 1024
 _MAX_DEVICES = 512
@@ -80,6 +82,21 @@ def _name(value: object) -> bool:
 
 
 def _input_ok(op: str, args: dict[str, Any]) -> bool:
+    if op in _RETENTION:
+        required = {"logical", "physical", "revision", "directory_id"}
+        if op != "capture":
+            required.add("proof")
+        return (
+            args.keys() == required
+            and type(args["directory_id"]) is list
+            and len(args["directory_id"]) == 2
+            and all(type(v) is int and 0 <= v < 2**64 for v in args["directory_id"])
+            and _matches(_ACCOUNT, args["logical"])
+            and _matches(_ACCOUNT, args["physical"])
+            and type(args["revision"]) is int
+            and 0 < args["revision"] <= 2147483647
+            and (op == "capture" or _matches(_ENDPOINT, args["proof"]))
+        )
     if op == "redeem":
         return (
             args.keys() == {"token", "endpoint_id", "name"}
@@ -112,6 +129,12 @@ def _valid_link(value: object, prefix: str, limit: int) -> bool:
 def _output_ok(op: str, result: object) -> bool:
     if not isinstance(result, dict):
         return False
+    if op == "capture":
+        return result.keys() == {"proof"} and _matches(_ENDPOINT, result["proof"])
+    if op == "remove":
+        return result.keys() == {"removed"} and result["removed"] is True
+    if op == "absent":
+        return result.keys() == {"absent"} and type(result["absent"]) is bool
     if op == "invite":
         return (
             result.keys() == {"link", "expires_at"}
@@ -281,7 +304,14 @@ def _response(status: int, payload: dict) -> JSONResponse:
     return JSONResponse(payload, status_code=status, headers={"cache-control": "no-store"})
 
 
-def socket_app(exchange: Exchange, *, bearer: str | SecretStr, timeout: float = 5.0) -> ASGIApp:
+def socket_app(
+    exchange: Exchange,
+    *,
+    bearer: str | SecretStr,
+    timeout: float = 5.0,
+    retention: Callable[..., Awaitable[dict]] | None = None,
+    drain_retention: Callable[[], Awaitable[None]] | None = None,
+) -> ASGIApp:
     """Build an ASGI app for a deployment-provided AF_UNIX FD; no listener is opened here."""
     auth = _authorization(bearer)
     limit = _timeout(timeout)
@@ -309,6 +339,8 @@ def socket_app(exchange: Exchange, *, bearer: str | SecretStr, timeout: float = 
         finally:
             started = False
             try:
+                if drain_retention is not None:
+                    await drain_retention()
                 await exchange.close()
             except Exception:
                 await send(
@@ -342,7 +374,12 @@ def socket_app(exchange: Exchange, *, bearer: str | SecretStr, timeout: float = 
                 return _response(422, {"code": "invalid_request"})
             if not _input_ok(op, args):
                 return _response(422, {"code": "invalid_request"})
-            result = await _invoke(exchange, op, args)
+            if op in _RETENTION:
+                if retention is None:
+                    return _response(503, {"code": "unavailable"})
+                result = await retention(action=op, **args)
+            else:
+                result = await _invoke(exchange, op, args)
             if not _output_ok(op, result):
                 return _response(503, {"code": "unavailable"})
             result_response = _response(200, result)

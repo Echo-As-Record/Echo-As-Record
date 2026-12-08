@@ -1,5 +1,6 @@
 """Read-only destination preflight; run from the independently reviewed root staging tree."""
 
+import json
 import os
 import re
 import stat
@@ -36,6 +37,23 @@ def check_file(path, mode, *, private_dir=False):
         raise ValueError("unsafe existing destination file")
 
 
+def approved_limit(active, sealed):
+    """Fresh packages request no headcount quota; replay cannot widen an existing approval."""
+    prior = []
+    for path in (active, sealed):
+        try:
+            raw = path.read_bytes()  # Only fixed root-owned receipt paths vetted by preflight.
+        except FileNotFoundError:
+            continue
+        value = json.loads(raw)["limit"]
+        if value != "unlimited" and not (type(value) is int and 1 <= value <= 16):
+            raise ValueError("invalid prior network enrollment limit")
+        prior.append(value)
+    if len(set(prior)) > 1:
+        raise ValueError("active and sealed network enrollment limits differ")
+    return prior[0] if prior else "unlimited"
+
+
 def preflight(name):
     if not re.fullmatch(r"ear-[a-f0-9]{12}", name):
         raise ValueError("unexpected unit name")
@@ -54,4 +72,11 @@ def preflight(name):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        raise SystemExit(2)
     preflight(sys.argv[1])
+    print(
+        approved_limit(
+            Path("/run/ear-fresh-network/active.json"), Path("/etc/ear-fresh-network.json")
+        )
+    )

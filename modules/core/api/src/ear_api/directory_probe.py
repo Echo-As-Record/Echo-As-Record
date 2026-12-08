@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 from ear_api.account_directory import AccountDirectory
+from ear_api.directory_pages import page
 from ear_api.directory_primitives import GatewayError
 from ear_api.interaction_paths import require_private_settings_root
 
@@ -17,13 +18,14 @@ def probe_listing(directory_file: Path, operation: str) -> dict:
     try:
         require_private_settings_root(directory_file.parent)
         store = AccountDirectory(directory_file)
+        operation, sep, cursor = operation.partition(":")
         if operation == "pending_initializations":
             rows = store.pending_initializations()
         elif operation == "snapshot":
             rows = store.runtime_snapshot()
         else:
             return {"v": 1, "error": "invalid"}
-        return {"v": 1, "op": operation, "result": rows}
+        return {"v": 1, "op": operation, "result": page(rows, cursor if sep else None)}
     except (GatewayError, OSError, ValueError):
         return {"v": 1, "error": "unavailable"}
 

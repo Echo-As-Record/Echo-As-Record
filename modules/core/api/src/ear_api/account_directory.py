@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import hmac
+import os
 import re
 import secrets
+import stat
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -15,14 +18,11 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
+from ear_api.directory_pages import DIRECTORY_BYTES as _LIMIT
 from ear_api.directory_primitives import MAX_REVISION, GatewayError, decode_json_object
 from ear_api.private_settings import PrivateSettingsFile
 
 _UNAVAILABLE = "account_directory_unavailable"
-_LIMIT = 1 << 20
-_MAX_ACCOUNTS = 256  # Includes tombstones: never recycle a subject.
-# Leave room below the file limit for lifecycle edits even when issuance is full.
-_MAX_ISSUES = 12_000
 _MARKER = b"ear-account-directory-v1\n"
 _BEARER = re.compile(r"[A-Za-z0-9_-]{43}")
 
@@ -56,12 +56,30 @@ class _RoleEdit(_Edit):
     role: AccountRole
 
 
-class AccountRecord(_SubjectInput):
-    """Credential-free snapshot. Never use it to authorize a later write."""
-
+class _Identity(_SubjectInput):
     role: AccountRole
     state: AccountState
     revision: _Revision
+
+
+_PurgeState = Literal["pending", "failed", "completed"]
+
+
+class _PurgeIntent(_Strict):
+    physical: Subject
+    revision: _Revision
+    status: _PurgeState
+
+
+class _Purges(_Strict):
+    version: Literal[1] = 1
+    intents: dict[Subject, _PurgeIntent] = Field(default_factory=dict)
+
+
+class AccountRecord(_Identity):
+    """Credential-free snapshot. Never use it to authorize a later write."""
+
+    purge_state: _PurgeState | None = Field(default=None, exclude_if=lambda state: state is None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,15 +90,19 @@ class IssuedAccount:
     credential: SecretStr = field(repr=False, compare=False)
 
 
-class _Entry(AccountRecord):
+class _Entry(_Identity):
     # Only the last issue of an active account authenticates. Keep retired hashes
     # even in tombstones so a generator collision cannot restore an old credential.
     issued: list[_Digest] = Field(min_length=1, repr=False)
     initialization: _Initialization = "uninitialized"  # Also the default for legacy entries.
 
-    def public(self) -> AccountRecord:
+    def public(self, purge_state: _PurgeState | None = None) -> AccountRecord:
         return AccountRecord(
-            subject=self.subject, role=self.role, state=self.state, revision=self.revision
+            subject=self.subject,
+            role=self.role,
+            state=self.state,
+            revision=self.revision,
+            purge_state=purge_state,
         )
 
 
@@ -116,17 +138,14 @@ class _Slot(_Strict):
 
 class _State(_Strict):
     version: int = Field(ge=1, le=1)
-    accounts: list[_Entry] = Field(min_length=1, max_length=_MAX_ACCOUNTS)
-    slots: list[_Slot] = Field(
-        default_factory=list, max_length=_MAX_ACCOUNTS, exclude_if=lambda v: not v, repr=False
-    )
+    accounts: list[_Entry] = Field(min_length=1)
+    slots: list[_Slot] = Field(default_factory=list, exclude_if=lambda v: not v, repr=False)
 
     @model_validator(mode="after")
     def consistent(self) -> Self:
         issued = [digest for account in self.accounts for digest in account.issued]
         if (
             len({account.subject for account in self.accounts}) != len(self.accounts)
-            or len(issued) > _MAX_ISSUES
             or len(set(issued)) != len(issued)
             or not any(_active_admin(account) for account in self.accounts)
         ):
@@ -155,7 +174,7 @@ def _clock() -> tuple[str, int]:
     )
 
 
-def _active_admin(account: AccountRecord) -> bool:
+def _active_admin(account: _Identity) -> bool:
     return account.state == "active" and account.role == "admin"
 
 
@@ -186,6 +205,10 @@ class AccountDirectory:
 
     def __init__(self, path: Path) -> None:
         self._file = PrivateSettingsFile(path, _LIMIT, _UNAVAILABLE, trusted_parents=True)
+        # Same stable parent, therefore the same directory flock as the identity file.
+        self._purges = PrivateSettingsFile(
+            path.with_name(path.name + ".purges"), 2 * _LIMIT, _UNAVAILABLE, trusted_parents=True
+        )
         self._marker = PrivateSettingsFile(
             path.parent / (path.name + ".initialized"),
             len(_MARKER),
@@ -207,15 +230,21 @@ class AccountDirectory:
     def _write(self, directory: int, accounts: list[_Entry], slots: list[_Slot]) -> None:
         state = _State(version=1, accounts=accounts, slots=slots)
         data = (state.model_dump_json() + "\n").encode("ascii")
-        if len(data) > _LIMIT:
+        # Reserve the largest possible future metadata for each admitted entry.
+        # New credentials and slots must not consume the bytes needed to revoke,
+        # confirm deletion or advance a revision, even when issuance is full.
+        max_metadata = len("admin" + "disabled" + "uninitialized" + str(MAX_REVISION))
+        headroom = sum(
+            max_metadata - len(a.role + a.state + a.initialization + str(a.revision))
+            for a in accounts
+        )
+        if len(data) + headroom > _LIMIT:
             raise GatewayError(409, "account_directory_capacity")
         self._file.write(directory, data)
 
     @staticmethod
     def _issue(accounts: list[_Entry]) -> tuple[SecretStr, str]:
         issued = {digest for account in accounts for digest in account.issued}
-        if len(issued) >= _MAX_ISSUES:
-            raise GatewayError(409, "account_directory_capacity")
         for _ in range(4):
             credential = SecretStr(secrets.token_urlsafe(32))
             digest = _digest(credential)
@@ -323,7 +352,16 @@ class AccountDirectory:
     def device_admission(self, subject: str, *, prebound: bool) -> Iterator[bool]:
         """Resolve the logical account and hold its approval over local device admission."""
         request = _input(_SubjectInput, subject=subject)
+        from ear_api.device_never import TWIN
+
         with self._file.locked(write=False) as fd:
+            try:
+                os.stat(TWIN, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                yield False
+                return
             entry = self._find(self._read(fd), request.subject)
             yield entry.state == "active" and (prebound or entry.initialization == "ready")
 
@@ -378,6 +416,185 @@ class AccountDirectory:
             if (lifecycle, init) == ("active", "pending")
         )
 
+    @staticmethod
+    def _lease_fd(directory: int, subject: str, *, create: bool) -> int:
+        # Subject is a validated directory entry, never a path from an HTTP body.
+        # The zero-byte identity marker is permanent (including for a tombstone).
+        flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = os.open(
+            ".ear-personal-lease-" + subject,
+            flags | (os.O_CREAT if create else 0),
+            0o600,
+            dir_fd=directory,
+        )
+        info = os.fstat(fd)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or stat.S_IMODE(info.st_mode) != 0o600
+            or info.st_uid != os.geteuid()
+            or info.st_nlink != 1
+            or info.st_size != 0
+            or info.st_dev != os.fstat(directory).st_dev
+        ):
+            os.close(fd)
+            raise GatewayError(503, _UNAVAILABLE)
+        return fd
+
+    @contextmanager
+    def personal_request_lease(
+        self, bearer: Bearer, subject: str, *, prebound: bool
+    ) -> Iterator[None]:
+        # Serialize admission against revocation but never hold the directory lock
+        # over network I/O. The separate flock lives across the whole personal request.
+        # Kernel release on process exit makes a crashed API unable to strand a lease.
+        with self._authorized(bearer) as (directory, _, caller):
+            if caller.subject != subject:
+                raise GatewayError(401, "unauthenticated")
+            if not prebound and caller.initialization != "ready":
+                raise GatewayError(503, "personal_lane_unavailable")
+            fd = self._lease_fd(directory, caller.subject, create=True)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BaseException:
+                os.close(fd)
+                raise
+        try:
+            yield
+        finally:
+            os.close(fd)
+
+    def _drained(self, directory: int, subject: str) -> bool:
+        # Called only for revoked intents under the same identity directory lock
+        # as personal_request_lease. Once drained, new admissions are impossible.
+        try:
+            fd = self._lease_fd(directory, subject, create=False)
+        except FileNotFoundError:
+            return True
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+        finally:
+            os.close(fd)
+
+    def _read_purges(self, fd: int) -> _Purges:
+        raw = self._purges.read(fd)
+        if raw is None:
+            return _Purges()
+        try:
+            return _Purges.model_validate(decode_json_object(raw, max_bytes=2 * _LIMIT))
+        except ValueError:
+            raise GatewayError(503, _UNAVAILABLE) from None
+
+    def _put_purge(self, fd: int, purges: _Purges, subject: str, intent: _PurgeIntent) -> None:
+        value = _Purges(intents={**purges.intents, subject: intent})
+        self._purges.write(fd, (value.model_dump_json() + "\n").encode("ascii"))
+
+    @staticmethod
+    def _intent(entry: _Entry, purges: _Purges) -> _PurgeIntent | None:
+        intent = purges.intents.get(entry.subject)
+        if intent and entry.state == "removed" and intent.revision == entry.revision:
+            return intent
+        return None
+
+    def _purge_rows(self, fd: int, state: _State) -> Iterator[tuple[str, str, int]]:
+        purges = self._read_purges(fd)
+        if not purges.intents:
+            return
+        bound = {s.owner: s.physical for s in state.slots if s.owner is not None}
+        for a in state.accounts:
+            intent = self._intent(a, purges)
+            if (
+                intent
+                and intent.status == "pending"
+                and bound.get(a.subject, a.subject) == intent.physical
+                and self._drained(fd, a.subject)
+            ):
+                yield a.subject, intent.physical, a.revision
+
+    def completed_lane_purges(self, missing: frozenset[str]) -> tuple[tuple[str, str], ...]:
+        """Monotonic proof for local cache retirement; never an admission or a purge command."""
+        with self._file.locked(write=False) as fd:
+            purges = self._read_purges(fd)
+            candidates = {
+                logical: intent
+                for logical, intent in purges.intents.items()
+                if intent.physical in missing and intent.status == "completed"
+            }
+            if not candidates:
+                return ()
+            state = self._read(fd)
+            bound = {s.owner: s.physical for s in state.slots if s.owner in candidates}
+            return tuple(
+                (a.subject, intent.physical)
+                for a in state.accounts
+                if (intent := candidates.get(a.subject)) is not None
+                and a.state == "removed"
+                and a.revision == intent.revision
+                and bound.get(a.subject, a.subject) == intent.physical
+                and self._drained(fd, a.subject)
+            )
+
+    def pending_purges(self) -> tuple[tuple[str, str, int], ...]:
+        """Trusted host work: logical subject, immutable physical subject, intent revision."""
+        with self._file.locked(write=False) as fd:
+            return tuple(self._purge_rows(fd, self._read(fd)))
+
+    def next_pending_purge(self) -> tuple[str, str, int] | None:
+        with self._file.locked(write=False) as fd:
+            return next(self._purge_rows(fd, self._read(fd)), None)
+
+    def _purge_target(
+        self, fd: int, state: _State, subject: str, physical: str, revision: int
+    ) -> _Entry | None:
+        if type(revision) is not int:
+            return None
+        entry = next((a for a in state.accounts if a.subject == subject), None)
+        if entry is None or entry.revision != revision:
+            return None
+        intent = self._intent(entry, self._read_purges(fd))
+        if not intent or (intent.status, intent.physical) != ("pending", physical):
+            return None
+        bound = next((s.physical for s in state.slots if s.owner == subject), subject)
+        return entry if bound == physical and self._drained(fd, entry.subject) else None
+
+    def purge_initialization(self, subject: str, physical: str, revision: int) -> str | None:
+        with self._file.locked(write=False) as fd:
+            entry = self._purge_target(fd, self._read(fd), subject, physical, revision)
+            return entry.initialization if entry is not None else None
+
+    @contextmanager
+    def purge_guard(self, subject: str, physical: str, revision: int) -> Iterator[bool]:
+        with self._file.locked(write=False) as fd:
+            yield self._purge_target(fd, self._read(fd), subject, physical, revision) is not None
+
+    def purge_pending(self, subject: str, physical: str, revision: int) -> bool:
+        return self.purge_initialization(subject, physical, revision) is not None
+
+    def finish_purge(
+        self, subject: str, *, physical: str, expected_revision: int, success: bool
+    ) -> bool:
+        """Trusted host acknowledgement only, after verifying this exact intent's outcome."""
+        if type(success) is not bool:
+            raise GatewayError(422, "invalid_input")
+        with self._file.locked(write=True) as fd:
+            state = self._read(fd)
+            entry = self._purge_target(fd, state, subject, physical, expected_revision)
+            if entry is None:
+                return False
+            self._put_purge(
+                fd,
+                self._read_purges(fd),
+                subject,
+                _PurgeIntent(
+                    physical=physical,
+                    revision=expected_revision,
+                    status="completed" if success else "failed",
+                ),
+            )
+            return True
+
     def _finish_physical(self, fd: int, state: _State, subject: str, *, ready: bool) -> bool:
         for slot in state.slots:
             if slot.physical == subject:
@@ -417,8 +634,6 @@ class AccountDirectory:
             # This read and the reservation share the same writer lock as the user POST.
             if any((a.state, a.initialization) == ("active", "pending") for a in state.accounts):
                 return None
-            if len(state.slots) >= _MAX_ACCOUNTS:
-                raise GatewayError(409, "account_directory_capacity")
             taken = {s.physical for s in state.slots} | {a.subject for a in state.accounts}
             for _ in range(4):
                 name = "earslot_" + secrets.token_hex(12)
@@ -549,13 +764,19 @@ class AccountDirectory:
         )
 
     def list_accounts(self, bearer: Bearer) -> tuple[AccountRecord, ...]:
-        with self._authorized(bearer, admin=True) as (_, state, _):
-            return tuple(entry.public() for entry in state.accounts)
+        with self._authorized(bearer, admin=True) as (fd, state, _):
+            purges = self._read_purges(fd)
+            return tuple(
+                entry.public(intent.status if (intent := self._intent(entry, purges)) else None)
+                for entry in state.accounts
+            )
 
     def read_account(self, bearer: Bearer, *, subject: str) -> AccountRecord:
-        with self._authorized(bearer, admin=True) as (_, state, _):
+        with self._authorized(bearer, admin=True) as (fd, state, _):
             request = _input(_SubjectInput, subject=subject)
-            return self._find(state, request.subject).public()
+            entry = self._find(state, request.subject)
+            intent = self._intent(entry, self._read_purges(fd))
+            return entry.public(intent.status if intent else None)
 
     def create(self, bearer: Bearer, *, subject: str, role: AccountRole = "user") -> IssuedAccount:
         with self._authorized(bearer, admin=True, write=True) as (directory, state, _):
@@ -564,8 +785,6 @@ class AccountDirectory:
                 entry.subject == request.subject for entry in state.accounts
             ):
                 raise GatewayError(409, "account_subject_reserved")
-            if len(state.accounts) >= _MAX_ACCOUNTS:
-                raise GatewayError(409, "account_directory_capacity")
             credential, digest = self._issue(state.accounts)
             entry = _Entry(
                 subject=request.subject,
@@ -591,6 +810,36 @@ class AccountDirectory:
         if entry.state == "removed":
             raise GatewayError(409, "account_state_conflict")
         return entry
+
+    def request_purge(
+        self, bearer: Bearer, *, subject: str, expected_revision: int, confirm_subject: str
+    ) -> AccountRecord:
+        """Revoke before publishing intent. Legacy tombstones need explicit confirmation."""
+        with self._authorized(bearer, admin=True, write=True) as (fd, state, _):
+            request = _input(_Edit, subject=subject, expected_revision=expected_revision)
+            if confirm_subject != request.subject:
+                raise GatewayError(422, "purge_confirmation_required")
+            entry = self._find(state, request.subject)
+            if entry.revision != request.expected_revision:
+                raise GatewayError(409, "account_revision_conflict")
+            purges = self._read_purges(fd)
+            intent = self._intent(entry, purges)
+            if intent and intent.status in {"completed", "pending"}:
+                return entry.public(intent.status)
+            physical = next(
+                (s.physical for s in state.slots if s.owner == entry.subject), entry.subject
+            )
+            # Revoke durably FIRST. A crash between writes leaves only a tombstone;
+            # the administrator must confirm again at its new revision. Never infer
+            # an intent from a tombstone or issue destructive work from a stale row.
+            removed = self._replace(fd, state, entry, role=entry.role, new_state="removed")
+            self._put_purge(
+                fd,
+                purges,
+                entry.subject,
+                _PurgeIntent(physical=physical, revision=removed.revision, status="pending"),
+            )
+            return removed.model_copy(update={"purge_state": "pending"})
 
     def _replace(
         self,
