@@ -328,6 +328,49 @@ def test_configuration_and_real_assembly_roundtrip_without_private_reads(wiring)
     assert not (w.layout.resource_root / "alice").exists()  # not even host-created
 
 
+def test_fresh_service_assembly_never_inspects_recording_or_returns_work(wiring, monkeypatch):
+    w = wiring
+    w.backend.fresh_network = True  # Selected by generation-owned binding v2 in assemble().
+    accessed = Mock(side_effect=AssertionError("legacy RPC endpoint inspected"))
+    monkeypatch.setattr(m.launcher, "_open_chain", accessed)
+    assembly = save_ready(w)
+    assert {(s.operation, s.subject, s.extra_argv) for s in assembly.launches} == {
+        ("gateway", "alice", ()),
+        ("gateway", "alice", ("--initialize",)),
+    }
+    assert {b.target for s in assembly.launches for b in s.binds} == {
+        "/ear-c32/profile",
+        "/ear-c32/journal",
+        "/ear-c32/writer",
+    }
+    path = w.lane.root / m._ASSEMBLY
+    for op, extra in [("recording", ()), ("service_verify", ("extraction",))]:
+        with pytest.raises(ValueError):
+            m.launcher.build_argv(path, op, "alice", extra_argv=extra)
+    monkeypatch.setattr(w.backend, "_worker", lambda *a: w.pins)
+    assert w.backend._verify_assembly(w.lane, w.entries, RULE) == assembly
+    with pytest.raises(UnknownOutcome):
+        w.backend.verify_ready(w.lane, accessed)
+    accessed.assert_not_called()
+    assert (
+        w.backend._configuration(w.lane, w.entries, RULE).recording["adapter_version"]
+        == w.inventory.recording.adapter_version
+    )
+
+
+def test_fresh_never_adopts_immutable_old_lane_with_worker_selectors(wiring, monkeypatch):
+    w = wiring
+    old = save_ready(w)
+    w.backend.fresh_network = True
+    monkeypatch.setattr(w.backend, "_worker", lambda *args: w.pins)
+    monkeypatch.setattr(
+        m.launcher, "_open_chain", Mock(side_effect=AssertionError("legacy endpoint inspected"))
+    )
+    with pytest.raises(UnknownOutcome):
+        w.backend._verify_assembly(w.lane, w.entries, RULE)
+    assert m.launcher.load_assembly(w.lane.root / m._ASSEMBLY) == old
+
+
 def test_worker_uses_global_selector_expected_configuration_and_numeric_pins(wiring, monkeypatch):
     w = wiring
     calls = []
@@ -377,7 +420,8 @@ def test_bad_worker_pins_never_create_assembly(wiring, monkeypatch, damage):
     assert not (w.lane.root / m._ASSEMBLY).exists()
 
 
-def test_provision_stock_host_helpers_and_order_only(wiring, monkeypatch):
+@pytest.mark.parametrize("generation", [False, True])
+def test_provision_stock_host_helpers_and_order_only(wiring, monkeypatch, generation):
     w = wiring
     events = []
     backend = w.backend
@@ -385,6 +429,17 @@ def test_provision_stock_host_helpers_and_order_only(wiring, monkeypatch):
     monkeypatch.setattr(backend, "_socket_spec", lambda lane, **kw: events.append("socket"))
     target = SimpleNamespace(mode="octopus-rootless")
     monkeypatch.setattr(m.local, "_broker_target", lambda mode: target)
+    if generation:
+        backend.fresh_network = True
+        backend._selected_broker = lambda: target
+
+        def network(resources, *, register=False, fresh=False):
+            assert fresh and resources == w.inventory.managed_runtime_resources_directory
+
+        monkeypatch.setattr(m, "network_guard", network)
+        monkeypatch.setattr(
+            m.launcher, "_open_chain", Mock(side_effect=AssertionError("legacy RPC access"))
+        )
 
     def broker(inv, lane, check, **kwargs):
         assert lane.plan.fingerprint == inv.fingerprint()

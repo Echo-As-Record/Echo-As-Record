@@ -12,8 +12,11 @@ requires zero static data accounts and a managed-only API/server configuration;
 AccountDirectory bootstraps the administrator. No existing/retained selectors in fresh.
 Pass --installation-mode fresh AND binding installation_mode="fresh" to opt in.
 
-The EXISTING fresh/.offline-gpu-smoke.lock covers recording selection through
-admission/execution/reply. Unknown retains that flock AND durable FairSlot.
+Fresh binding v2 permits only --provision-only --once. Historical v1 fresh
+requires the original clean site's protected paths. The v2 lock serializes account
+maintenance; it does NOT grant access to legacy recording RPC or enforce GPU
+ownership. Fresh per-lane assemblies omit recording and extraction selectors.
+Existing recording retains its pinned smoke flock AND FairSlot on unknown.
 On exit after unknown this process parks until proof-based external slot
 recovery; TERM is not permission to release. SIGKILL/host death cannot preserve
 kernel flocks: independently exclude the legacy service before such recovery.
@@ -38,8 +41,10 @@ from pathlib import Path
 from threading import Event
 from typing import Literal
 
+import fresh_docker_target
 import octopus_existing_runtime as existing_runtime
 import octopus_mapped_launcher as launch
+import offline_execution_lock as offline_lock
 import provision_local as local
 from clean_network_guard import guard as network_guard
 from ear_api.interaction_paths import _directory
@@ -50,7 +55,7 @@ from managed_runtime import MappedRuntime, Report, Runtime, _emit
 from mapped_layout_client import MappedLayoutClient
 from octopus_mapped_backend import OctopusMappedBackend, _helper_exchange
 from provision_accounts import HostConfig, HostInventory, _mapped_fingerprint, read_document
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 from recording_slot import Result
 from warm_api_probe import WarmProbe, worker_script
 
@@ -59,6 +64,7 @@ _CONFIG = "/ear-c32/api-config/api.json"
 _DOCKER = Path("/home/aytony/.local/state/ear-octopus-parallel/bin/docker")
 _SOCKET = Path("/run/user/1000/docker.sock")
 _SMOKE = Path("/home/aytony/.ear-octopus-parallel/fresh/.offline-gpu-smoke.lock")
+_LEGACY_CLEAN = Path("/home/aytony/ear-c32-clean")
 _TARGETS = {n: "/ear-c32/" + n for n in ("directory", "registry", "resources", "policy")}
 
 
@@ -114,9 +120,24 @@ class ApiBind(_Strict):
         )
 
 
+class FreshDocker(_Strict):
+    client: str
+    socket: str
+    daemon_name: str
+    client_identity: tuple[StrictInt, ...] = Field(min_length=6, max_length=6)
+    socket_identity: tuple[StrictInt, ...] = Field(min_length=6, max_length=6)
+
+    @model_validator(mode="after")
+    def selectors(self):
+        fresh_docker_target.canonical_path(self.client)
+        fresh_docker_target.canonical_path(self.socket)
+        fresh_docker_target.check_daemon_name(self.daemon_name)
+        return self
+
+
 class BindingConfig(_Strict):
     installation_mode: Literal["existing", "fresh"] = "existing"
-    version: int = Field(ge=1, le=1, strict=True)
+    version: int = Field(ge=1, le=2, strict=True)
     api_container_id: str = Field(pattern=r"\A[a-f0-9]{64}\z")
     api_image_id: str = Field(pattern=r"\Asha256:[a-f0-9]{64}\z")
     api_executable: str
@@ -127,9 +148,34 @@ class BindingConfig(_Strict):
     resource_root: Path
     smoke_device: int = Field(ge=0, strict=True)
     smoke_inode: int = Field(gt=0, strict=True)
+    fresh_docker: FreshDocker | None = None
+    smoke_path: Path | None = None
+    smoke_lock_id: str | None = Field(default=None, pattern=r"\A[0-9a-f]{64}\z")
+
+    @field_validator("smoke_path", mode="before")
+    @classmethod
+    def canonical_lock_path(cls, value):
+        if value is not None:
+            launch._path(str(value))
+        return value
 
     @model_validator(mode="after")
     def selectors(self):
+        generation = self.version == 2
+        _require(not generation or self.installation_mode == "fresh")
+        _require(
+            (self.smoke_path is not None) == generation
+            and (self.smoke_lock_id is not None) == generation
+        )
+        _require((self.fresh_docker is not None) == generation)
+        if self.installation_mode == "fresh" and not generation:
+            _require(self.resource_root == _LEGACY_CLEAN / "mapped/resources")
+        if self.fresh_docker is not None:
+            for b in self.api_binds:
+                _require(not Path(self.fresh_docker.socket).is_relative_to(b.source))
+                _require(not Path(self.fresh_docker.client).is_relative_to(b.source))
+        if self.smoke_path is not None:
+            _require(self.smoke_path == offline_lock.fresh_lock_path(self.smoke_path.parent.parent))
         for value in (self.api_executable, self.api_python, str(self.resource_root)):
             launch._path(value)
         _require(len(set(b.target for b in self.api_binds)) == len(self.api_binds))
@@ -250,6 +296,16 @@ class ApiView:
         _require(sockets[0].target == "/ear-c32/storage-sockets" and sockets[0].read_only)
         _require(stat.S_IMODE(sockets[0].mode) == 0o710)
         host = inv.managed_runtime_resources_directory.parent
+        if self.binding.version == 2:
+            _require(self.binding.smoke_path == offline_lock.fresh_lock_path(host))
+        elif self.binding.installation_mode == "fresh":
+            # Never infer this historical exception from arbitrary dev/inode pins.
+            _require(inv.managed_runtime_resources_directory == _LEGACY_CLEAN / "host/lanes")
+            _require(inv.account_directory_file == _LEGACY_CLEAN / "mapped/directory/accounts.json")
+            _require(inv.managed_runtime_directory == _LEGACY_CLEAN / "mapped/registry")
+            _require(inv.policy_root == _LEGACY_CLEAN / "mapped/policy")
+            _require(inv.storage_socket_root == _LEGACY_CLEAN / "storage-sockets")
+            _require(binds["/ear-c32/api-config"].source == _LEGACY_CLEAN / "mapped/api-config")
         for b in binds.values():
             _require(not host.is_relative_to(b.source) and not b.source.is_relative_to(host))
         directory = assembly.select("directory")
@@ -262,7 +318,12 @@ class ApiView:
             for s in assembly.launches
             if s.operation == "layout" and s.extra_argv == ("purge", _CONFIG)
         ]
-        _require(not purge_specs or self.binding.installation_mode == "fresh")
+        # v2 admits bounded provisioning only. A writable purge selector is a
+        # different capability, even when the caller did not request dispatch.
+        _require(
+            not purge_specs
+            or (self.binding.installation_mode, self.binding.version) == ("fresh", 1)
+        )
         for op in ("prepare", "verify", "publish", *(("purge",) if purge_specs else ())):
             spec = assembly.select("layout", extra_argv=(op, _CONFIG))
             _require(spec.entrypoint == "/opt/ear-c32/mapped_lane_layout.py")
@@ -357,11 +418,22 @@ class ApiView:
         _require(role in {"recording", "extraction"})
         return launch.build_argv(self.assembly_path, "retained_probe", subject, (role,))
 
-    def _docker(self, *args: str):
+    def docker_target(self):
         if self._target is None:
-            self._target = local._broker_target("octopus-rootless")
-            _require(self._target.client == _DOCKER and self._target.socket == _SOCKET)
-        return local._docker(*args, target=self._target)
+            if self.binding.version == 2:
+                selected = self.binding.fresh_docker
+                _require(selected is not None)
+                assert selected is not None
+                self._target = local._broker_target(
+                    "octopus-rootless", fresh=selected.model_dump(mode="json")
+                )
+            else:
+                self._target = local._broker_target("octopus-rootless")
+                _require(self._target.client == _DOCKER and self._target.socket == _SOCKET)
+        return self._target
+
+    def _docker(self, *args: str):
+        return local._docker(*args, target=self.docker_target())
 
     def _inspect(self) -> dict:
         result = self._docker(
@@ -454,7 +526,7 @@ class ApiView:
             with launch._open_chain(self._initial_assembly.rootfs, protected=True) as fd:
                 self._initial_assembly.rootfs_pin.check(os.fstat(fd))
             before = self._inspect()
-            if api_only:
+            if api_only or self.binding.installation_mode == "fresh":
                 _require(before["network"] == "none" and not before["ports"])
             b = self.binding
             _require(before["id"] == b.api_container_id and before["image"] == b.api_image_id)
@@ -487,17 +559,17 @@ class ApiView:
 
             status = None
             if self.warm is not None and not api_only:
-                if b.installation_mode != "fresh" or self._target is None:
-                    raise ValueError(_ERROR)
-                local._check_octopus_target(self._target)
+                target = self.docker_target()
+                _require(b.installation_mode == "fresh" and target.client is not None)
+                local._check_octopus_target(target)
                 reply = self.warm.query(
                     before["state"]["Pid"],
                     (
-                        str(_DOCKER),
+                        str(target.client),
                         "--config",
                         "/proc/self/fd",
                         "--host",
-                        "unix://" + str(_SOCKET),
+                        "unix://" + str(target.socket),
                         "exec",
                         "-i",
                         *args(_WARM_API_PROBE),
@@ -511,15 +583,13 @@ class ApiView:
                 _require(
                     status is None if subject is None and listing is None else type(status) is dict
                 )
-                if status is not None and type(status) is not dict:
-                    raise ValueError(_ERROR)
-                local._check_octopus_target(self._target)
+                local._check_octopus_target(target)
             else:
                 _require(subject is None and listing is None)
                 result = self._docker("exec", *args(_API_PROBE))
                 _require(result.returncode == 0 and len(result.stdout) <= 16384)
                 info = json.loads(result.stdout)
-            if type(info) is not dict:
+            if type(info) is not dict or (status is not None and type(status) is not dict):
                 raise ValueError(_ERROR)
             _require(
                 set(info)
@@ -586,7 +656,7 @@ class ApiView:
 
 
 class SmokeLock:
-    """Never create/rebind/probe the production lock: retain its live inode."""
+    """Consume, never initialize or re-pin, the mode-specific protected inode."""
 
     def __init__(self, binding: BindingConfig):
         self.binding = binding
@@ -595,6 +665,14 @@ class SmokeLock:
 
     def acquire(self) -> bool:
         _require(self.fd is None)
+        if self.binding.version == 2:
+            path = self.binding.smoke_path
+            _require(path is not None)
+            assert path is not None
+            self.fd = offline_lock.acquire_fresh_lock(
+                path.parent.parent, self.binding.model_dump(mode="json")
+            )
+            return self.fd is not None
         with _directory(_SMOKE.parent, trusted_parents=True) as parent:
             fd = os.open(
                 _SMOKE.name, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent
@@ -704,6 +782,45 @@ class OctopusRuntime(Runtime):
         if status != "idle":
             _emit(Report("purge_" + status))
 
+    def run(self, *, serve, stop, report):
+        if self.account_purge:
+            _require(
+                serve
+                and not self.provision_only
+                and self.smoke.binding.version == 1
+                and self.smoke.binding.installation_mode == "fresh"
+            )
+        if self.config.enabled and self.smoke.binding.version == 2:
+            # No fresh per-request RPC capability: a generation flock is not a
+            # substitute. Permit only bounded, mapped account service preparation.
+            _require(
+                self.provision_only
+                and not serve
+                and self.mapped is not None
+                and self.helper_pool is None
+            )
+        if (
+            self.smoke.binding.version == 1
+            or not self.provision_only
+            or not self.config.enabled
+            or stop.is_set()
+        ):
+            return super().run(serve=serve, stop=stop, report=report)
+        # Bound maintenance is a foreground one-shot, not an unbounded claim on
+        # the execution lock. Take it BEFORE the owner/standby/reconcile paths.
+        _require(self.smoke.binding.installation_mode == "fresh" and not serve)
+        if not self.smoke.acquire():
+            result = Report("offline_lock_busy")
+            report(result)
+            return result
+        try:
+            # A dropped kernel flock (e.g. after host loss) is not durable proof
+            # that the previous recording drained. Never clear/repair the slot.
+            _require(FairSlot(self.slot_directory, ()).pending() is None)
+            return super().run(serve=False, stop=stop, report=report)
+        finally:
+            self.smoke.release()
+
     def _mapped_pass(self, inventory, mapped, fingerprint, stop):
         # Runtime.run already acquired the sole inventory owner lock. Warm no
         # per-account service, only fixed global helper launchers after attestation.
@@ -751,6 +868,7 @@ class OctopusRuntime(Runtime):
         return Report(status, provisioning)
 
     def _mapped_recording(self, active, work, eligible, check_view, stop, **kwargs):
+        _require(self.smoke.binding.version == 1)
         if self.smoke.unknown:
             pending = FairSlot(self.slot_directory, ()).pending()
             if pending is not None:
@@ -871,7 +989,11 @@ def assemble(
         _require(argv == fixed)
         _require(directory._argv == launch.build_argv(assembly_path, "directory"))
         view()
-        network_guard(inv.managed_runtime_resources_directory, register=True)
+        network_guard(
+            inv.managed_runtime_resources_directory,
+            register=True,
+            fresh=binding.version == 2,
+        )
         return True
 
     def unclaimed(subject):
@@ -892,7 +1014,12 @@ def assemble(
         unclaimed,
     )
     backend = OctopusMappedBackend(
-        inventory, assembly_path=assembly_path, attest=view, layout=layout
+        inventory,
+        assembly_path=assembly_path,
+        attest=view,
+        layout=layout,
+        fresh_network=binding.version == 2,
+        broker_target=view.docker_target if binding.version == 2 else None,
     )
     existing = (
         existing_runtime.assemble_existing(assembly_path, view) if view.existing_subjects else None
@@ -952,6 +1079,23 @@ def main(argv: list[str] | None = None) -> int:
         assert config.inventory is not None
         binding = BindingConfig.model_validate(read_document(args.binding))
         _require(binding.installation_mode == args.installation_mode)
+        if binding.installation_mode == "fresh" and binding.version == 1:
+            legacy_host = _LEGACY_CLEAN / "host"
+            _require(
+                (args.config, args.assembly, args.binding, args.slot_directory)
+                == (
+                    legacy_host / "inventory.json",
+                    legacy_host / "assembly.json",
+                    legacy_host / "binding.json",
+                    legacy_host / "slot",
+                )
+            )
+        if binding.version == 2:
+            _require(args.provision_only and args.once and args.warm_helper_limit == 0)
+            offline_lock.fresh_lock_fields(
+                config.inventory.managed_runtime_resources_directory.parent,
+                binding.model_dump(mode="json"),
+            )
         _require(not args.provision_only or binding.installation_mode == "fresh")
         _require(
             not args.account_purge

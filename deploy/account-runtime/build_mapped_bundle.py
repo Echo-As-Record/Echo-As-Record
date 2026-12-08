@@ -39,6 +39,7 @@ from pathlib import Path
 MIB = 1024 * 1024
 SCRIPTS = (
     "clean_network_guard.py",
+    "fresh_docker_target.py",
     "existing_accounts.py",
     "octopus_existing_runtime.py",
     "managed_directory_worker.py",
