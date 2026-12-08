@@ -1,10 +1,11 @@
-"""Fixed clean deployment gate; only host plans supply exact local endpoints.
+"""Legacy clean gate and explicit fresh-generation admission from host lane plans.
 
 No commands, ranges, providers or credentials are accepted from the API. The
-root-owned controller remains the authority for live rules, current-boot tests,
-forbidden ports and clean listener ownership. Other installations are unchanged.
+fixed root-owned controller verifies the live rules, boot proof and listeners.
+Non-fresh installations outside the historic clean path keep their old behavior.
 """
 
+import hashlib
 import subprocess
 from pathlib import Path
 
@@ -15,12 +16,19 @@ ROOT = Path("/home/aytony/ear-c32-clean/host/lanes")
 CONTROL = "/var/lib/ear-c32-clean-network/control.py"
 
 
-def guard(resources: Path, *, register: bool = False) -> None:
-    if resources != ROOT:
+FRESH_CONTROL = "/usr/local/libexec/ear-fresh-network"
+
+
+def guard(resources: Path, *, register: bool = False, fresh: bool = False) -> None:
+    # The caller supplies the attested installation mode, not an optional marker
+    # in an operator-writable directory. Missing controller/profile never means OK.
+    if fresh and resources == ROOT:
+        raise UnknownOutcome("v2 network guard refuses historical clean path")
+    if resources != ROOT and not fresh:
         return
     try:
         require_private_settings_root(resources)
-        storage, gateway, occupied = [], [], set()
+        storage, gateway, occupied, lanes = [], [], set(), []
         for root in sorted(resources.iterdir()):
             require_private_settings_root(root)
             raw = read_document(root / "plan.json")
@@ -39,15 +47,26 @@ def guard(resources: Path, *, register: bool = False) -> None:
             occupied.update(ports)
             storage.append(plan.storage_port)
             gateway.append(plan.gateway_port)
+            lanes.append(f"{plan.claim}:{plan.storage_port}:{plan.gateway_port}:{plan.nats_port}")
         args = [
             "--storage",
             ",".join(map(str, sorted(storage))),
             "--gateway",
             ",".join(map(str, sorted(gateway))),
         ]
+        control = CONTROL
+        if fresh and resources != ROOT:
+            if resources.resolve(strict=True) != resources:
+                raise ValueError
+            st, exe = resources.stat(), Path("/proc/self/exe").stat()
+            site = hashlib.sha256(
+                f"{resources}:{st.st_dev}:{st.st_ino}:{exe.st_dev}:{exe.st_ino}".encode()
+            ).hexdigest()
+            control = FRESH_CONTROL
+            args = [site, ",".join(sorted(lanes)) or "-"]
         for action in ("set-local", "gate") if register else ("gate",):
             result = subprocess.run(
-                ["/usr/bin/sudo", "-n", CONTROL, action, *args],
+                ["/usr/bin/sudo", "-n", control, action, *args],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,

@@ -7,7 +7,7 @@ missing shims block admission. Never execute code from the noexec socket binds.
 The shims must recheck the server peer on their actual requests: this empty
 connection is only a precheck, not a listener/GPU lock or a lifetime guarantee.
 
-The trusted host parent holds fresh/.offline-gpu-smoke.lock for the ENTIRE run,
+The trusted host parent holds the installation's pinned offline lock for the ENTIRE run,
 as well as its durable slot, and verifies the actual API's host UID/GID maps
 and shared directory pins against the launcher's fixed mapping. This process
 cannot inspect the API outside its PID namespace. A numeric UID alone, a ready
