@@ -157,18 +157,21 @@ def verify_release(root, wal):
         )
 
 
-# Only a fresh, private staging area is exposed to this namespace-root writer;
-# no live account directory, Web listener or Postgres files are mounted there.
+# Mount only newly created directories. Neither the live parents nor their children
+# (accounts, API sockets, PG files) are reachable by the namespace-root stage writer.
+_STAGE_DIRS = ("device-exchange", "mapped/device-rpc", "mapped/layout-config")
+_API_OWNER = 110000  # Required rootless mapping: container UID/GID 10001.
 _STAGE = """import os,sys,json,importlib.util
 from pathlib import Path
 os.umask(0o077)
 s=importlib.util.spec_from_file_location("ear_setup", "/setup.py")
 m=importlib.util.module_from_spec(s);s.loader.exec_module(m)
-r=Path('/new'); (r/'mapped/api-config').mkdir(parents=True); (r/'mapped/api-run').mkdir()
-c=json.load(sys.stdin)
+r=Path('/new'); c=json.load(sys.stdin)
 m.setup_device(r,c['server']['external_https_origin'],sys.argv[1],c,stage_only=True)
-for root,dirs,files in os.walk(r,topdown=False):
- fd=os.open(root, os.O_DIRECTORY|os.O_NOFOLLOW);os.fsync(fd);os.close(fd)
+def failed(e): raise e
+for name in ('device-exchange','mapped/device-rpc','mapped/layout-config'):
+ for root,dirs,files in os.walk(r/name,topdown=False,onerror=failed):
+  fd=os.open(root, os.O_DIRECTORY|os.O_NOFOLLOW);os.fsync(fd);os.close(fd)
 """
 
 
@@ -178,12 +181,52 @@ def statpin(p):
     return [s.st_dev, s.st_ino, s.st_uid, s.st_gid, s.st_mode]
 
 
+def _siblings(root, generation):
+    need(isinstance(generation, str) and re.fullmatch("[a-f0-9]{64}", generation))
+    result = {}
+    for name in _STAGE_DIRS:
+        dest = root / "private" / name
+        need(statpin(dest.parent)[2:] == [os.getuid(), os.getgid(), stat.S_IFDIR | 0o700])
+        result[name] = (dest.with_name(f".earlink-stage-{generation}-{dest.name}"), dest)
+    return result
+
+
+def check_staged(root, rec, generation):
+    # Reject a legacy/nested-scratch WAL before stopping the old API or migrating markers.
+    # Recover only inodes from this transaction, at exactly one of the two derived paths.
+    need(
+        isinstance(rec, dict)
+        and set(rec) == {"version", "generation", "dirs"}
+        and rec["version"] == 2
+        and rec["generation"] == generation
+        and isinstance(rec["dirs"], dict)
+        and set(rec["dirs"]) == set(_STAGE_DIRS)
+    )
+    paths = _siblings(root, generation)
+    for name, (source, dest) in paths.items():
+        need(os.path.lexists(source) != os.path.lexists(dest))
+        pin = statpin(source if os.path.lexists(source) else dest)
+        owner = (
+            (os.getuid(), os.getgid()) if name == "device-exchange" else (_API_OWNER, _API_OWNER)
+        )
+        need(pin == rec["dirs"][name] and pin[2:] == [*owner, stat.S_IFDIR | 0o700])
+    return paths
+
+
 def stage(root, d, image, generation, cfg):
-    # If interrupted before the stage receipt, keep the unreferenced private
-    # scratch directory for inspection. Never adopt an unknown bearer/identity.
-    p = root / "private" / (".earlink-stage-" + secrets.token_hex(16))
-    p.mkdir(mode=0o700)
-    fsync_dir(p.parent)
+    # mkdir without exist_ok (exclusive); never adopt unknown contents, even after a crash.
+    paths = _siblings(root, generation)
+    need(all(not os.path.lexists(p) for pair in paths.values() for p in pair))
+    inodes = {}
+    for name, (source, _) in paths.items():
+        source.mkdir(mode=0o700)
+        pin = statpin(source)
+        need(
+            pin[2:] == [os.getuid(), os.getgid(), stat.S_IFDIR | 0o700]
+            and not any(source.iterdir())
+        )
+        inodes[name] = pin[:2]
+        fsync_dir(source.parent)
     d(
         "run",
         "--rm",
@@ -195,7 +238,7 @@ def stage(root, d, image, generation, cfg):
         "--cap-add=DAC_OVERRIDE",
         "--entrypoint",
         core.PY,
-        *core.mount(p, "/new"),
+        *(arg for name, (source, _) in paths.items() for arg in core.mount(source, "/new/" + name)),
         *core.mount(Path(container_setup.__file__).resolve(), "/setup.py", True),
         image,
         "-IB",
@@ -204,13 +247,11 @@ def stage(root, d, image, generation, cfg):
         generation,
         data=json.dumps(cfg),
     )
-    return {
-        "scratch": p.name,
-        "dirs": {
-            name: statpin(p / name)
-            for name in ("device-exchange", "mapped/device-rpc", "mapped/layout-config")
-        },
-    }
+    pins = {name: statpin(source) for name, (source, _) in paths.items()}
+    need(all(pins[name][:2] == before for name, before in inodes.items()))
+    rec = {"version": 2, "generation": generation, "dirs": pins}
+    check_staged(root, rec, generation)
+    return rec
 
 
 _CLIENT = """import os,sys,json,stat,tempfile
@@ -236,18 +277,17 @@ sync(m.parent)
 
 
 def publish_dirs(root, d, rec, image):
-    need(re.fullmatch(r"\.earlink-stage-[a-f0-9]{32}", rec["scratch"]))
+    paths = check_staged(root, rec, rec["generation"])
     private = root / "private"
-    scratch = private / rec["scratch"]
     mapped = private / "mapped"
-    for name in ("device-exchange", "mapped/device-rpc", "mapped/layout-config"):
-        source, dest = scratch / name, private / name
+    for name, (source, dest) in paths.items():
         if os.path.lexists(dest):
             need(not os.path.lexists(source) and statpin(dest) == rec["dirs"][name])
             fsync_dir(dest.parent)
         else:
             need(statpin(source) == rec["dirs"][name])
             rename_new(source, dest)
+            need(statpin(dest) == rec["dirs"][name])
     d(
         "run",
         "--rm",

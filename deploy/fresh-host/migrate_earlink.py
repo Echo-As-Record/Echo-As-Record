@@ -12,6 +12,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -29,8 +30,86 @@ WAL = "earlink-migration.json"
 DONE = "earlink-migration-prepared.json"
 
 
+# One reviewed system-manager topology, not an operator-provided allowlist.
+_PRIVATE_WEB = "ear-fresh-private-web"
+_SYSTEM_UNITS = Path("/etc/systemd/system")
+_PRIVATE_RUN = Path("/home/aytony/ear-live-v2/private/mapped/api-run")
+_PRIVATE_TARGET = "/run/ear-fresh-private-target"
+# Per unit: the only drop-in leaf, SHA-256 of the base fragment and of the drop-in.
+_PRIVATE_PINS = {
+    ".socket": (
+        "origin-hop-group.conf",
+        "1e7439a2ff53a75c43dde98d286cdd29a783416e155a4c61d7e7ec7340643164",
+        "8c08929427bfee23a8bc32f38b4b56ef74aca21cd8372f8eb554a1d5a3ae9125",
+    ),
+    ".service": (
+        "60-live-v2.conf",
+        "ddb0fd9738b7ce75c8d061b4842ff186e73afa64aaf16999b531f146f71c1152",
+        "d514a9c330e2e17fc0a17346172006c486d54654531d8dab049c79e975887445",
+    ),
+}
+
+
+def _root_pin(path, digest):
+    # Walk from / outward. A symlink or a non-root writer anywhere is not the reviewed tree.
+    for parent in reversed(path.parents):
+        s = parent.lstat()
+        cut.need((s.st_uid, s.st_gid, s.st_mode) == (0, 0, stat.S_IFDIR | 0o755))
+    s = path.lstat()
+    cut.need((s.st_uid, s.st_gid, s.st_mode, s.st_nlink) == (0, 0, stat.S_IFREG | 0o644, 1))
+    cut.need(s.st_size <= 1024 and cut.digest(path.read_bytes()) == digest)
+
+
+def _no_private_overrides():
+    # A stale or unloaded pair must not enter the stock branch while a local override remains.
+    for suffix in _PRIVATE_PINS:
+        folder = _SYSTEM_UNITS / (_PRIVATE_WEB + suffix + ".d")
+        try:
+            info = folder.lstat()
+        except FileNotFoundError:
+            continue
+        cut.need(
+            stat.S_ISDIR(info.st_mode) and not any(p.suffix == ".conf" for p in folder.iterdir())
+        )
+
+
+def _private_pair(root, states):
+    source = root / "private/mapped/api-run"
+    cut.need(source == _PRIVATE_RUN and source.resolve(strict=True) == source and source.is_dir())
+    for suffix, v in states:
+        leaf, base_pin, drop_pin = _PRIVATE_PINS[suffix]
+        unit = _PRIVATE_WEB + suffix
+        fragment = _SYSTEM_UNITS / unit
+        drop = _SYSTEM_UNITS / (unit + ".d") / leaf
+        cut.need(v["FragmentPath"] == str(fragment) and v["DropInPaths"] == str(drop))
+        _root_pin(fragment, base_pin)
+        _root_pin(drop, drop_pin)
+        cut.need(list(drop.parent.iterdir()) == [drop])
+        if suffix == ".socket":
+            cut.need(v["SocketMode"] == "0660" and v["SocketGroup"] == "ear-fresh-web-hop")
+        else:
+            cut.need(
+                v["UnitFileState"] == "static"
+                and v["BindReadOnlyPaths"] == f"{source}:{_PRIVATE_TARGET}:rbind"
+            )
+
+
 def _state(unit, user):
-    keys = ["LoadState", "ActiveState", "UnitFileState", "FragmentPath", "DropInPaths"]
+    keys = [
+        "Id",
+        "LoadState",
+        "ActiveState",
+        "SubState",
+        "UnitFileState",
+        "FragmentPath",
+        "DropInPaths",
+        "NeedDaemonReload",
+        "Job",
+    ]
+    if not user and unit == _PRIVATE_WEB + ".socket":
+        keys.extend(["SocketMode", "SocketGroup"])
+    if not user and unit == _PRIVATE_WEB + ".service":
+        keys.append("BindReadOnlyPaths")
     p = subprocess.run(
         [
             "/usr/bin/systemctl",
@@ -46,32 +125,51 @@ def _state(unit, user):
         timeout=15,
     )
     cut.need(p.returncode in (0, 4))
-    fields = dict(line.split("=", 1) for line in p.stdout.splitlines())
+    lines = p.stdout.splitlines()
+    fields = dict(line.split("=", 1) for line in lines)
     cut.need(
-        set(fields) == set(keys)
-        and not fields["DropInPaths"]
+        len(lines) == len(keys)
+        and set(fields) == set(keys)
+        and fields["Id"] == unit
+        and (p.returncode == 0 or fields["LoadState"] == "not-found")
+        and fields["NeedDaemonReload"] == "no"
+        and not fields["Job"]
         and fields["ActiveState"] == "inactive"
+        and fields["SubState"] == "dead"
     )
     return fields
 
 
-def fence(name):
+def fence(name, root):
     """Both halves of each optional gateway must be proven absent or durably fenced."""
     for base, suffixes, user, optional in [
         (name + "-web", (".socket", ".service"), False, False),
-        ("ear-fresh-private-web", (".socket", ".service"), False, True),
+        (_PRIVATE_WEB, (".socket", ".service"), False, True),
         ("ear-fresh-web-origin", (".socket", ".service"), False, True),
         (name + "-accounts", (".service",), True, False),
         (name + "-purge", (".timer", ".service"), True, False),
     ]:
         states = [(s, _state(base + s, user)) for s in suffixes]
+        overrides = any(v["DropInPaths"] for _, v in states)
+        if base == _PRIVATE_WEB and not overrides:
+            _no_private_overrides()
         if optional and all(v["LoadState"] == "not-found" for _, v in states):
-            cut.need(all(not v["FragmentPath"] and not v["UnitFileState"] for _, v in states))
+            cut.need(
+                all(
+                    not any(v[k] for k in ("FragmentPath", "UnitFileState", "DropInPaths"))
+                    for _, v in states
+                )
+            )
             continue
         for suffix, v in states:
             cut.need(v["LoadState"] == "loaded" and v["FragmentPath"])
             if suffix in (".socket", ".timer") or base == name + "-accounts":
                 cut.need(v["UnitFileState"] == "disabled")
+            else:
+                cut.need(v["UnitFileState"] in ("disabled", "static"))
+        if overrides:
+            cut.need(optional and not user and base == _PRIVATE_WEB)
+            _private_pair(root, states)
 
 
 def preflight(root, d, rec, opts):
@@ -391,10 +489,10 @@ def execute(a):
     initial = core.read_private(root / "installed.json")
     name = "ear-" + hashlib.sha256(os.fsencode(root)).hexdigest()[:12]
     cut.need(initial["site"]["root"] == str(root) and initial["site"]["name"] == name)
-    fence(name)
+    fence(name, root)
     with ui.locks(root, initial, True):
         cut.need(initial == core.read_private(root / "installed.json"))
-        fence(name)
+        fence(name, root)
         d = ui.Engine(root, initial)
         path = host / WAL
         if not os.path.lexists(path):
@@ -409,6 +507,7 @@ def execute(a):
             and wal["receipt"]["lock"] == initial["lock"]
             and wal["receipt"]["docker"] == initial["docker"]
         )
+        cut.check_staged(root, wal["staged"], wal["generation"])
         if os.path.lexists(host / DONE):
             done = core.read_private(host / DONE)
             cut.need(

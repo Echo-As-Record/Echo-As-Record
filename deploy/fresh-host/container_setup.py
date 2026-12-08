@@ -3,6 +3,7 @@
 import json
 import os
 import secrets
+import stat
 import struct
 import sys
 from pathlib import Path
@@ -14,16 +15,27 @@ def setup_device(root, origin, generation=None, api_config=None, *, stage_only=F
     # The rootless creator owns the parents, so the API cannot redirect host bind sources.
     # The worker never sees api-run (which contains the Web API's own listening socket).
     area = root / "device-exchange"
-    area.mkdir(mode=0o700)
+    rpc = root / "mapped/device-rpc"
+    projection = root / "mapped/layout-config"
+    if stage_only:
+        # Migration binds *only* three newly created siblings, never their live parent.
+        # Prove all are pristine before writing or chowning anything in any of them.
+        for p in (area, rpc, projection):
+            s = p.lstat()
+            if (s.st_uid, s.st_gid, s.st_mode) != (0, 0, stat.S_IFDIR | 0o700) or any(p.iterdir()):
+                raise ValueError("stage mount is not a fresh private directory")
+    else:
+        area.mkdir(mode=0o700)
+        rpc.mkdir(mode=0o700)
     for p in (
         area / "config",
         area / "state",
         area / "materials",
-        root / "mapped/device-rpc",
         *((root / "mapped/api-run/device-module",) if not stage_only else ()),
     ):
         p.mkdir(mode=0o700)
         os.chown(p, 10001, 10001)
+    os.chown(rpc, 10001, 10001)
     bearer = secrets.token_urlsafe(48)
 
     def put(path, value):
@@ -61,8 +73,8 @@ def setup_device(root, origin, generation=None, api_config=None, *, stage_only=F
                 if os.getxattr(f.fileno(), "user.ear-purge-preflight") != b"1":
                     raise ValueError("managed purge requires local filesystem user xattrs")
         # The layout helper needs api.json, not the colocated RPC bearer, seal or module intent.
-        projection = root / "mapped/layout-config"
-        projection.mkdir(mode=0o700)
+        if not stage_only:
+            projection.mkdir(mode=0o700)
         put(projection / "api.json", api_config)
         os.chown(projection, 10001, 10001)
         layout = area / "state/purge-layout.json"

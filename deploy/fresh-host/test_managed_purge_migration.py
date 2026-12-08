@@ -274,7 +274,9 @@ def test_cas_rejects_third_state(tmp_path, bad):
 @pytest.mark.parametrize(
     "bad", [None, "half-installed", "pretend-absent", "unexpected-active", "unlatched"]
 )
-def test_stock_and_optional_maintenance_fences(monkeypatch, bad):
+def test_stock_and_optional_maintenance_fences(tmp_path, monkeypatch, bad):
+    monkeypatch.setattr(m, "_SYSTEM_UNITS", tmp_path)
+
     def state(unit, user):
         optional = unit.startswith("ear-fresh-")
         result = dict(
@@ -297,9 +299,223 @@ def test_stock_and_optional_maintenance_fences(monkeypatch, bad):
     monkeypatch.setattr(m, "_state", state)
     if bad:
         with pytest.raises(ValueError):
-            m.fence("base")
+            m.fence("base", Path("/unrelated"))
     else:
-        m.fence("base")
+        m.fence("base", Path("/unrelated"))
+
+
+@pytest.fixture
+def private_web(tmp_path, monkeypatch):
+    # Real, isolated files; simulate privileged ownership and the manager's read-only show.
+    units = tmp_path / "system"
+    root = tmp_path / "site"
+    run = root / "private/mapped/api-run"
+    units.mkdir()
+    units.chmod(0o755)
+    run.mkdir(parents=True)
+    monkeypatch.setattr(m, "_SYSTEM_UNITS", units)
+    assert Path("/home/aytony/ear-live-v2/private/mapped/api-run") == m._PRIVATE_RUN
+    monkeypatch.setattr(m, "_PRIVATE_RUN", run)
+    states = {}
+    for base, endings in [
+        ("base-web", (".socket", ".service")),
+        ("ear-fresh-private-web", (".socket", ".service")),
+        ("ear-fresh-web-origin", (".socket", ".service")),
+        ("base-accounts", (".service",)),
+        ("base-purge", (".timer", ".service")),
+    ]:
+        for suffix in endings:
+            unit = base + suffix
+            states[unit] = dict(
+                Id=unit,
+                LoadState="loaded",
+                ActiveState="inactive",
+                SubState="dead",
+                Job="",
+                NeedDaemonReload="no",
+                FragmentPath=str(units / unit),
+                DropInPaths="",
+                UnitFileState="static"
+                if suffix == ".service" and base != "base-accounts"
+                else "disabled",
+            )
+    sock = states["ear-fresh-private-web.socket"]
+    svc = states["ear-fresh-private-web.service"]
+    sock.update(SocketMode="0660", SocketGroup="ear-fresh-web-hop")
+    svc.update(BindReadOnlyPaths=f"{run}:/run/ear-fresh-private-target:rbind")
+    for state, leaf, contents in (
+        (
+            sock,
+            "origin-hop-group.conf",
+            b"[Socket]\nSocketGroup=ear-fresh-web-hop\nSocketMode=0660\n",
+        ),
+        (
+            svc,
+            "60-live-v2.conf",
+            b"[Service]\nBindReadOnlyPaths=\nBindReadOnlyPaths="
+            b"/home/aytony/ear-live-v2/private/mapped/api-run:/run/ear-fresh-private-target\n",
+        ),
+    ):
+        frag = Path(state["FragmentPath"])
+        frag.write_bytes(b"synthetic base: " + frag.name.encode())
+        drop = units / (frag.name + ".d") / leaf
+        drop.parent.mkdir()
+        drop.parent.chmod(0o755)
+        drop.write_bytes(contents)
+        drop.chmod(0o644)
+        frag.chmod(0o644)
+        state["DropInPaths"] = str(drop)
+        # Synthetic base fragments only; exercise the production drop-in SHA-256 pins as-is.
+        monkeypatch.setitem(
+            m._PRIVATE_PINS,
+            frag.suffix,
+            (
+                m._PRIVATE_PINS[frag.suffix][0],
+                cut.digest(frag.read_bytes()),
+                m._PRIVATE_PINS[frag.suffix][2],
+            ),
+        )
+
+    lstat = Path.lstat
+    owners = {}
+
+    def stat_as_root(path):
+        s = lstat(path)
+        if path in units.parents or path.is_relative_to(units):
+            fields = list(s)
+            fields[4:6] = owners.get(path, (0, 0))
+            if path in units.parents:
+                fields[0] = m.stat.S_IFDIR | 0o755
+            return os.stat_result(fields)
+        return s
+
+    monkeypatch.setattr(Path, "lstat", stat_as_root)
+
+    def show(args, **kw):
+        unit = args[-1]
+        user = unit.startswith(("base-purge", "base-accounts"))
+        assert args[:-2] == ["/usr/bin/systemctl", *(["--user"] if user else []), "show", "--all"]
+        keys = args[-2].removeprefix("--property=").split(",")
+        props = states[unit]
+        return SimpleNamespace(
+            returncode=0, stdout="".join(f"{k}={props[k]}\n" for k in keys if k in props)
+        )
+
+    monkeypatch.setattr(m.subprocess, "run", show)
+    return root, states, sock, svc, owners
+
+
+def test_reviewed_dropins_and_stock_modes(private_web):
+    root, states, sock, svc, _ = private_web
+    m.fence("base", root)
+    for v in (sock, svc):
+        p = Path(v["DropInPaths"])
+        p.rename(root / p.name)
+        v["DropInPaths"] = ""
+    m.fence("base", Path("/unrelated"))  # No live-v2 path requirement for the stock topology.
+    for v in states.values():
+        if v["Id"].startswith("ear-fresh-"):
+            v.update(LoadState="not-found", FragmentPath="", UnitFileState="")
+    m.fence("base", Path("/unrelated"))
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "wrong-state",
+        "redirected-run",
+        "extra-unloaded-drop",
+        "hidden-absent-drop",
+        "unreported-drop",
+        "extra-directive",
+        "missing-reset",
+        "fragment-drift",
+        "wrong-mode",
+        "owner",
+        "group",
+        "hardlink",
+        "directory-owner",
+        "writable-dir",
+        "symlink",
+        "symlink-dir",
+    ],
+)
+def test_pinned_fence_refuses_disk_drift(private_web, fault):
+    root, _, sock, svc, owners = private_web
+    drop = Path(svc["DropInPaths"])
+    if fault == "wrong-state":
+        root = root.with_name("other")
+    elif fault == "redirected-run":
+        p = root / "private/mapped/api-run"
+        p.rename(p.with_name("elsewhere"))
+        p.symlink_to(p.with_name("elsewhere"))
+    elif fault == "extra-unloaded-drop":
+        (drop.parent / "extra.conf").touch()
+    elif fault == "extra-directive":
+        drop.write_bytes(drop.read_bytes() + b"BindPaths=/etc\n")
+    elif fault == "missing-reset":
+        drop.write_bytes(drop.read_bytes().replace(b"BindReadOnlyPaths=\n", b""))
+    elif fault == "fragment-drift":
+        Path(sock["FragmentPath"]).write_text("foreign")
+    elif fault == "wrong-mode":
+        drop.chmod(0o664)
+    elif fault in ("owner", "group", "directory-owner"):
+        owners[drop.parent if fault == "directory-owner" else drop] = (
+            (0, 1000) if fault == "group" else (1000, 0)
+        )
+    elif fault == "writable-dir":
+        drop.parent.chmod(0o777)
+    elif fault == "hardlink":
+        os.link(drop, root / "other")
+    elif fault in ("symlink", "symlink-dir"):
+        p = drop if fault == "symlink" else drop.parent
+        dest = root / "replacement"
+        p.rename(dest)
+        p.symlink_to(dest)
+    elif fault == "hidden-absent-drop":
+        for s in (sock, svc):
+            s.update(LoadState="not-found", FragmentPath="", UnitFileState="")
+    elif fault == "unreported-drop":
+        svc["DropInPaths"] = sock["DropInPaths"] = ""
+    with pytest.raises((ValueError, OSError)):
+        m.fence("base", root)
+
+
+@pytest.mark.parametrize(
+    ("unit", "key", "value"),
+    [
+        ("socket", "DropInPaths", ""),
+        ("service", "DropInPaths", ""),
+        ("service", "LoadState", "not-found"),
+        ("service", "DropInPaths", "/run/foreign.d/60-live-v2.conf"),
+        ("socket", "FragmentPath", "/tmp/ear-fresh-private-web.socket"),
+        ("service", "Id", "foreign.service"),
+        ("socket", "DropInPaths", "{drop} /other.conf"),
+        ("base-web.socket", "DropInPaths", "{drop}"),
+        ("ear-fresh-web-origin.socket", "DropInPaths", "{drop}"),
+        ("base-purge.service", "DropInPaths", "{drop}"),
+        ("service", "BindReadOnlyPaths", "/other:/run/ear-fresh-private-target:rbind"),
+        ("socket", "SocketGroup", "other"),
+        ("socket", "SocketMode", "0666"),
+        ("service", "NeedDaemonReload", "yes"),
+        ("base-purge.service", "Job", "17"),
+        ("socket", "Job", None),
+        ("socket", "ActiveState", "active"),
+        ("service", "SubState", "stop-sigterm"),
+        ("socket", "UnitFileState", "enabled-runtime"),
+        ("service", "UnitFileState", "enabled"),
+        ("service", "UnitFileState", "linked"),
+    ],
+)
+def test_pinned_fence_refuses_manager_drift(private_web, unit, key, value):
+    root, states, sock, _, _ = private_web
+    props = states["ear-fresh-private-web." + unit if unit in ("socket", "service") else unit]
+    if value is None:
+        del props[key]
+    else:
+        props[key] = value.format(drop=sock["DropInPaths"])
+    with pytest.raises(ValueError):
+        m.fence("base", root)
 
 
 @pytest.mark.parametrize("real_cli", [False, True])
