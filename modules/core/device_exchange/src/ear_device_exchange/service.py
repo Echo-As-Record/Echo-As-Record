@@ -226,6 +226,12 @@ class DeviceExchange:
                 )
         return await self.get_admin_settings()
 
+    def listener_ready(self) -> bool:
+        """Local process readiness. Never probe a relay or return peer/device details."""
+        from ear_device_exchange.sdk import listener_running
+
+        return not self._closing and self._registry is not None and listener_running(self._server)
+
     async def check_admin_settings(self) -> dict:
         self._running()
         from ear_device_exchange.sdk import listener_running

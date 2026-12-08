@@ -390,7 +390,41 @@
       submit(body);
     }, events);
     mode.addEventListener('change', inputs, events); action.addEventListener('change', inputs, events);
-    id('refresh').addEventListener('click', () => submit(), events);
+    const moduleTask = task(), actions = ['enable', 'disable', 'restart'];
+    let moduleView = null;
+    function lockModule() {
+      moduleView = null;
+      for (const action of actions) id(action).disabled = true;
+    }
+    function moduleRequest(action) {
+      if (moduleTask.busy() || op.busy() || (action && (!moduleView || id(action).disabled))) return;
+      const command = action ? {revision:moduleView.revision, action} : undefined;
+      if (action && action !== 'enable' && !win.confirm('此操作将中断正在进行的设备连接。继续？')) return;
+      lockModule(); invalidate(); status.textContent = ''; id('refresh').disabled = true;
+      void moduleTask.run(signal => request(root + 'module', managedAccess.getToken(), signal, command), data => {
+        const valid = row => row && Number.isSafeInteger(row.revision) && row.revision >= 0 && typeof row.enabled === 'boolean';
+        const receipt = data?.observed;
+        if (!valid(data) || !(receipt === null || valid(receipt) && receipt.revision <= data.revision &&
+            (receipt.revision !== data.revision || receipt.enabled === data.enabled))) throw Error();
+        id('lifecycle').hidden = false; moduleView = data;
+        const acknowledged = receipt?.revision === data.revision;
+        id('lifecycle-status').textContent = acknowledged
+          ? (data.enabled ? '宿主已确认此版本的模块启动。' : '宿主已确认模块停用。')
+          : data.revision === 0 && !data.enabled ? '尚未启用。'
+          : `已请求${data.enabled ? '启动' : '停用'}，等待宿主确认。请重新读取设置。`;
+        id('enable').disabled = data.enabled; id('disable').disabled = !data.enabled;
+        id('restart').disabled = !data.enabled || !acknowledged; id('refresh').disabled = false;
+        if (data.enabled && acknowledged) submit();
+      }, error => {
+        lockModule(); id('refresh').disabled = false;
+        if (!command && error?.status === 404) { id('lifecycle').hidden = true; submit(); return; }
+        id('lifecycle').hidden = false;
+        id('lifecycle-status').textContent = errorMessage(error, !!command, true);
+        managedAccess.onFailure?.(error);
+      });
+    }
+    for (const action of actions) id(action).addEventListener('click', () => moduleRequest(action), events);
+    id('refresh').addEventListener('click', () => moduleRequest(), events);
     id('check').addEventListener('click', () => {
       if (!saved || op.busy()) return;
       const relayStates = new Map([['disabled','未使用中继'],['tls_ok','TLS 可连接'],['tcp_ok','仅确认 TCP 可连接'],['unreachable','无法连接']]);
@@ -412,13 +446,14 @@
       });
     }, events);
     function hide() {
+      moduleTask.abort(); lockModule(); id('lifecycle').hidden = true; id('lifecycle-status').textContent = '';
       op.abort(); invalidate(); id('refresh').disabled = false; status.textContent = '';
       url.value = port.value = ''; id('pairing').checked = false; action.value = 'keep'; mode.value = 'off'; inputs();
       id('advanced').open = false;
       for (const name of ['public','origin','effective','apply','token-status']) id(name).textContent = '';
     }
-    submit();
-    return {show:() => submit(), hide, destroy() { hide(); lifetime.abort(); }};
+    moduleRequest();
+    return {show:() => moduleRequest(), hide, destroy() { hide(); lifetime.abort(); }};
   }
 
   // Each panel has one in-flight operation. Check the lifetime again after the

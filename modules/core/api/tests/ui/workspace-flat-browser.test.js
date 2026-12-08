@@ -2138,6 +2138,7 @@ test('managed results browser: identity without a lane, account lifecycle, and s
   const modulePath = system + '/module-controls', modelPath = system + '/model';
   const exchangeRoot = '/v1/admin/device-exchange/', publicOrigin = 'https://fixture.example.test';
   const direct = {url:null,quic_port:null,token_configured:false};
+  let moduleIntent = {revision:0,enabled:false}, moduleReceipt = null;
   let exchange = {revision:0,allow_new_pairing:true,origin:'https://old.example.test',public_origin:publicOrigin,
     relay:direct,effective_relay:direct,restart_required:false};
   const tokens = {owner:'A'.repeat(43), pending:'U'.repeat(43), mapped:'M'.repeat(43)};
@@ -2232,6 +2233,13 @@ test('managed results browser: identity without a lane, account lifecycle, and s
       if (p === '/v1/settings/navigation') return reply(res,200,{groups:[]});
     }
     if (actor !== 'owner') return reject();
+    if (p === exchangeRoot+'module') {
+      if (method === 'PUT') {
+        if (body.action !== 'enable' || body.revision !== 0 || moduleIntent.enabled) return reject();
+        moduleIntent = {revision:1,enabled:true};
+      } else if (method !== 'GET') return reject();
+      return reply(res,200,{...moduleIntent,observed:moduleReceipt});
+    }
     if (p === exchangeRoot+'settings') {
       if (method === 'PUT') {
         if (body.revision !== exchange.revision || body.relay?.url !== 'https://relay.example.test' || body.relay.token_action !== 'replace' || body.relay.token !== 'synthetic-private') return reject();
@@ -2350,6 +2358,12 @@ test('managed results browser: identity without a lane, account lifecycle, and s
   await until(`id('managed-lane-status').checkVisibility() && link('managed-accounts')?.checkVisibility()`, 'admin without a lane can manage settings');
   assert.ok(await run(`id('managed-current-role').textContent.includes('管理员')`));
   await run(`link('device-exchange').click()`);
+  await until(`id('exchange-enable').checkVisibility() && !id('exchange-enable').disabled`, 'disabled module can be enabled without its worker');
+  await run(`id('exchange-enable').click()`);
+  await until(`id('exchange-lifecycle-status').textContent.includes('等待宿主')`, 'a requested start is not a ready worker');
+  assert.ok(await run(`!id('exchange-content').checkVisibility()`));
+  moduleReceipt = {...moduleIntent};
+  await run(`id('exchange-refresh').click()`);
   await until(`id('exchange-content').checkVisibility() && !id('exchange-fields').disabled`, 'instance settings load without a personal data environment');
   assert.ok(await run(`id('exchange-warning').checkVisibility() && !id('exchange-relay-fields').checkVisibility() && id('exchange-public').textContent === '${publicOrigin}'`));
   await run(`const select = (name,val) => { const el = id(name); el.value=val; el.dispatchEvent(new Event('change')); };

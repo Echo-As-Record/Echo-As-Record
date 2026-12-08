@@ -7,7 +7,7 @@ import stat
 from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 from ear_contracts.source_material import KIND, Material
 from ear_materials.inbox import Inbox
@@ -16,8 +16,12 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from ear_api.account_directory import AccountDirectory
 from ear_api.cli import _load_config
-from ear_api.device_http import Exchange
 from ear_api.upstream import GatewayError
+
+if TYPE_CHECKING:
+    from ear_device_exchange import DeviceExchange
+
+    from ear_api.device_socket import SocketExchange
 
 
 class AccountRoute(BaseModel):
@@ -51,7 +55,7 @@ class SocketConfig(BaseModel):
     bearer: SecretStr
 
 
-def configured_socket_exchange(path: str) -> Exchange:
+def configured_socket_exchange(path: str) -> SocketExchange:
     from ear_api.device_socket import SocketExchange
 
     selected = SocketConfig.model_validate(_load_config(path))
@@ -60,7 +64,7 @@ def configured_socket_exchange(path: str) -> Exchange:
 
 def configured_exchange(
     path: str, *, origin: str, directory: AccountDirectory, prebound: Collection[str]
-) -> Exchange:
+) -> DeviceExchange:
     from ear_device_exchange import DeviceExchange, ExchangeError
 
     cfg = DeviceConfig.model_validate(_load_config(path))

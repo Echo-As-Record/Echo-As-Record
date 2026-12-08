@@ -8,7 +8,15 @@ dependencies = ["ear-contracts", "ear-materials"]
 [project.optional-dependencies]
 earlink = ["earlink-pc @ git+https://github.com/Echo-As-Record/EarLink.git@2ebfac12b6b193386735c97dd2373595a72259fb#subdirectory=examples/pc", "iroh==1.2.0"]
 
+# Worker uses the API package's existing account admission and private RPC protocol,
+# not an HTTP API process. The SDK is installed at build time, never at worker start.
+worker = ["ear-device-exchange[earlink]", "ear-api", "uvicorn>=0.34"]
+
+[project.scripts]
+ear-device-exchange-worker = "ear_device_exchange.worker:main"
+
 [tool.uv.sources]
+ear-api = { workspace = true }
 ear-contracts = { workspace = true }
 ear-materials = { workspace = true }
 

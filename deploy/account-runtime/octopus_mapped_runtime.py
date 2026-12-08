@@ -312,7 +312,15 @@ class ApiView:
         _require(directory.entrypoint == "/opt/ear-c32/managed_directory_worker.py")
         _require(directory.arguments == ("/ear-c32/directory/accounts.json",))
         _require(directory.binds == (binds["/ear-c32/directory"].directory_bind(read_only=False),))
-        helpers = tuple(binds.values())
+        device_rpc = binds.get("/ear-c32/device-rpc")
+        if device_rpc is not None:
+            _require(
+                self.binding.version == 2 and device_rpc.read_only and device_rpc.uid == 110000
+            )
+            _require(device_rpc.source == host.parent / "private/mapped/device-rpc")
+        # The networkless API may reach its own module by a private socket. Account
+        # provisioning/layout workers need neither the mount nor the authority.
+        helpers = tuple(b for b in binds.values() if b is not device_rpc)
         for op in ("prepare", "verify", "publish"):
             spec = assembly.select("layout", extra_argv=(op, _CONFIG))
             _require(spec.entrypoint == "/opt/ear-c32/mapped_lane_layout.py")

@@ -1,0 +1,352 @@
+"""Local packaged worker. Synthetic accounts, private UDS, loopback Iroh; no deployment."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import gzip
+import hashlib
+import json
+import os
+import socket
+import sqlite3
+import stat
+import sys
+import tempfile
+import time
+from contextlib import asynccontextmanager, closing
+from importlib.metadata import distribution
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
+
+import pytest
+from ear_api.account_directory import AccountDirectory
+from ear_api.device_socket import SocketExchange, SocketExchangeError
+from ear_contracts.source_material import Material
+from ear_device_exchange.registry import ExchangeError
+from ear_device_exchange.worker import WorkerConfig, _listener, _managed_exchange, _ManagedRoutes
+
+
+def private(path: Path) -> Path:
+    path.mkdir(mode=0o700)
+    return path
+
+
+def config(path: Path, data: dict) -> Path:
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as stream:
+        json.dump(data, stream)
+    return path
+
+
+def test_package_owns_console_entry():
+    entries = distribution("ear-device-exchange").entry_points.select(
+        group="console_scripts", name="ear-device-exchange-worker"
+    )
+    assert [ep.value for ep in entries] == ["ear_device_exchange.worker:main"]
+
+
+@pytest.fixture
+def short_socket_path():
+    with tempfile.TemporaryDirectory(prefix="ear-dx-") as root:
+        yield Path(root) / "rpc"
+
+
+def test_exclusive_worker_and_refuse_unowned_socket(short_socket_path):
+    path = short_socket_path
+    with _listener(path):
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        with pytest.raises(BlockingIOError), _listener(path):
+            pytest.fail("concurrent worker")
+    assert not path.exists()
+    # Even an orphaned 0600 UDS is not ours to remove based solely on uid/mode.
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as legacy:
+        legacy.bind(str(path))
+        path.chmod(0o600)
+    # A foreign socket on the same directory could recycle the old inode. Clean shutdown
+    # should therefore leave no persistent stale-socket claim.
+    with pytest.raises(ValueError, match="foreign"), _listener(path):
+        pytest.fail("unowned socket accepted")
+    assert stat.S_ISSOCK(path.stat().st_mode)
+
+
+def test_managed_routes_are_live_disjoint_and_subject_scoped(tmp_path):
+    materials = private(tmp_path / "materials")
+    state = private(tmp_path / "state")
+    directory = private(tmp_path / "directory") / "accounts.json"
+    rpc = private(tmp_path / "rpc") / "sock"
+    configs = private(tmp_path / "cfg")
+    worker_json = config(configs / "worker.json", {})
+    exchange_json = config(configs / "exchange.json", {})
+    settings = WorkerConfig.model_validate(
+        {
+            "socket_path": rpc,
+            "directory_file": directory,
+            "origin": "https://example.invalid",
+            "bearer": "b" * 43,
+            "exchange_config": exchange_json,
+        }
+    )
+    routes = _ManagedRoutes.model_validate(
+        {
+            "materials_root": materials,
+            "state_dir": state,
+            "bind": "127.0.0.1:0",
+            "audio_target": "speech",
+        }
+    )
+    with pytest.raises(ValueError, match="disjoint"):
+        _managed_exchange(
+            settings, routes.model_copy(update={"materials_root": state}), worker_json
+        )
+    exchange = _managed_exchange(settings, routes, worker_json)
+    d = AccountDirectory(directory)
+    admin = d.bootstrap(subject="admin").credential
+    m = Material.model_validate(
+        {
+            "kind": "recording_audio",
+            "version": 1,
+            "material_id": "audio",
+            "media_type": "audio/mp4",
+            "captured_at": "2026-01-01T00:00:00Z",
+        }
+    )
+    for invalid in ("admin", "../escape", "absent"):
+        with pytest.raises(ExchangeError, match="forbidden"):
+            exchange.resolve_route(invalid, "phone:fixture", m)
+    assert not list(materials.iterdir())
+    for subject in ("alice", "bob"):
+        a = d.create(admin, subject=subject)
+        d.request_initialization(a.credential)
+        assert d.finish_initialization(subject, ready=True)
+        inbox, _ = exchange.resolve_route(subject, "phone:fixture", m)
+        assert inbox.root == materials / hashlib.sha256(subject.encode()).hexdigest()
+        assert stat.S_IMODE(inbox.root.stat().st_mode) == 0o700
+        d.disable(admin, subject=subject, expected_revision=d.authenticate(a.credential).revision)
+        with pytest.raises(ExchangeError, match="forbidden"):
+            exchange.resolve_route(subject, "phone:fixture", m)
+    assert len(list(materials.iterdir())) == 2
+
+
+def test_process_pair_restart_reconnect_and_material_idempotence(tmp_path, short_socket_path):
+    iroh = pytest.importorskip("iroh")
+    pytest.importorskip("earlink")
+    from earlink.transfer import send_file  # pyright: ignore[reportMissingImports]
+    from earlink.wire import (  # pyright: ignore[reportMissingImports]
+        DATA_ALPN,
+        PAIR_ALPN,
+        read_frame,
+        write_frame,
+    )
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind(("127.0.0.1", 0))
+        bind = f"127.0.0.1:{s.getsockname()[1]}"
+    root = private(tmp_path / "materials")
+    state = private(tmp_path / "endpoint")
+    directory_file = private(tmp_path / "directory") / "accounts.json"
+    directory = AccountDirectory(directory_file)
+    admin = directory.bootstrap(subject="owner").credential
+    cfg = private(tmp_path / "config")
+    exchange_file = config(
+        cfg / "exchange.json",
+        {
+            "state_dir": str(state),
+            "bind": bind,
+            "audio_target": "speech",
+            "materials_root": str(root),
+        },
+    )
+    # Avoid sockaddr_un's small path limit even with long --basetemp paths.
+    rpc = short_socket_path
+    bearer = "a" * 43
+    settings = config(
+        cfg / "worker.json",
+        {
+            "socket_path": str(rpc),
+            "bearer": bearer,
+            "origin": "https://example.invalid",
+            "directory_file": str(directory_file),
+            "exchange_config": str(exchange_file),
+        },
+    )
+    proxy = SocketExchange(rpc, bearer=bearer, timeout=2)
+
+    @asynccontextmanager
+    async def running():
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-IB",
+            "-m",
+            "ear_device_exchange.worker",
+            str(settings),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            async with asyncio.timeout(15):
+                while True:
+                    if process.returncode is not None:
+                        assert process.stderr
+                        raise AssertionError(
+                            f"worker stopped: {(await process.stderr.read())[-2048:]!r}"
+                        )
+                    try:
+                        if (await proxy.check_admin_settings())["service"] == "running":
+                            break
+                    except SocketExchangeError:
+                        pass
+                    await asyncio.sleep(0.025)
+            yield process
+        finally:
+            if process.returncode is None:
+                process.terminate()
+            try:
+                await asyncio.wait_for(process.wait(), 10)
+            except TimeoutError:
+                process.kill()
+                await process.wait()
+                raise
+
+    async def open_data(phone, addr):
+        conn = await phone.connect(addr, DATA_ALPN)
+        stream = await conn.open_bi()
+        await write_frame(stream.send(), {"type": "hello"})
+        assert (await read_frame(stream.recv()))["type"] == "hello"
+
+        async def command(action, args):
+            await write_frame(
+                stream.send(),
+                {
+                    "type": "command",
+                    "id": uuid4().hex,
+                    "expires_at": int(time.time() * 1000) + 10000,
+                    "action": action,
+                    "args": args,
+                },
+            )
+            reply = await read_frame(stream.recv())
+            assert reply["ok"] is True
+            return reply["value"]
+
+        return conn, command
+
+    def material(path: Path, context: bool):
+        return {
+            "material": {
+                "kind": "recording_context" if context else "recording_audio",
+                "version": 1,
+                "material_id": "context" if context else "audio",
+                "captured_at": "2026-01-01T00:00:00Z",
+                "ended_at": "2026-01-01T00:00:01Z",
+                "media_type": "application/gzip" if context else "audio/mp4",
+                "capture_id": "worker-fixture",
+            },
+            "attachment": {
+                "name": path.name,
+                "size": path.stat().st_size,
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            },
+        }
+
+    async def run():
+        await proxy.start()
+        # UniFFI callbacks target a process-wide loop. The other SDK test's loop may
+        # already be closed; attach the synthetic client to this running loop.
+        iroh.iroh_ffi.uniffi_set_event_loop(asyncio.get_running_loop())
+        phone = await iroh.Endpoint.bind(
+            iroh.EndpointOptions(
+                preset=iroh.preset_minimal(),
+                relay_mode=iroh.RelayMode.disabled(),
+                bind_addr="127.0.0.1:0",
+            )
+        )
+        audio, context = tmp_path / "synthetic.m4a", tmp_path / "synthetic.jsonl.gz"
+        audio.write_bytes(b"synthetic worker fixture; no transcription")
+        context.write_bytes(gzip.compress(b'{"type":"baseline","context":{}}\n'))
+        receipts = []
+        try:
+            async with running() as first:
+                # New accounts after the worker starts require no route regeneration or restart.
+                alice = directory.create(admin, subject="alice")
+                bob = directory.create(admin, subject="bob")
+                for subject in ("missing", "alice"):
+                    with pytest.raises(SocketExchangeError, match="forbidden"):
+                        await proxy.create_invitation(subject)
+                for account in (alice, bob):
+                    assert directory.request_initialization(account.credential) == "pending"
+                    assert directory.finish_initialization(account.account.subject, ready=True)
+                invitation = await proxy.create_invitation("alice")
+                token = parse_qs(urlsplit(invitation["link"]).query)["token"][0]
+                redeemed = await proxy.redeem(token, str(phone.id()), "Synthetic phone")
+                b64 = redeemed["invite"].removeprefix("earlink-pair:")
+                descriptor = json.loads(base64.urlsafe_b64decode(b64 + "=" * (-len(b64) % 4)))
+                assert descriptor["relay"] == "" and bind in descriptor["addrs"]
+                addr = iroh.EndpointAddr(
+                    iroh.EndpointId.from_string(descriptor["id"]), None, [bind]
+                )
+                pair = await phone.connect(addr, PAIR_ALPN)
+                handshake = await pair.open_bi()
+                await write_frame(
+                    handshake.send(),
+                    {"type": "pair", "invite": descriptor["invite"], "name": "Synthetic phone"},
+                )
+                assert (await read_frame(handshake.recv()))["type"] == "paired"
+                pair.close(0, b"paired")
+                conn, command = await open_data(phone, addr)
+                for path in (audio, context):
+                    args = material(path, path == context)
+                    assert await command("material.prepare", args) == {"upload_required": True}
+                    await send_file(conn, path)
+                    receipt = await command("material.submit", args)
+                    assert receipt["duplicate"] is False
+                    assert receipt["state"] == ("dispatched" if path == context else "accepted")
+                    receipts.append((args, receipt))
+                assert len({r["id"] for _, r in receipts}) == 2
+                assert not await proxy.revoke("bob", redeemed["device_id"])
+                assert await proxy.list_devices("bob") == []
+                conn.close(0, b"restart")
+            assert first.returncode == 0 and not rpc.exists()
+            async with running() as second:
+                assert second.pid != first.pid
+                assert [d["device_id"] for d in await proxy.list_devices("alice")] == [
+                    redeemed["device_id"]
+                ]
+                # No new invite or pair handshake; old server id + address and phone identity.
+                conn, command = await open_data(phone, addr)
+                for args, receipt in receipts:
+                    duplicate = receipt | {"duplicate": True}
+                    assert await command("material.prepare", args) == {
+                        "upload_required": False,
+                        "receipt": duplicate,
+                    }
+                    assert await command("material.submit", args) == duplicate
+                directory.disable(
+                    admin,
+                    subject="alice",
+                    expected_revision=directory.authenticate(alice.credential).revision,
+                )
+                assert await command("material.submit", receipts[0][0]) == {"error": "forbidden"}
+                conn.close(0, b"done")
+                # Fault injection only against this test's own, already-idle process.
+                second.kill()
+                await second.wait()
+            assert rpc.is_socket()
+            async with running() as recovered:
+                with pytest.raises(SocketExchangeError, match="forbidden"):
+                    await proxy.create_invitation("alice")
+            assert recovered.returncode == 0 and not rpc.exists()
+            alice_root = root / hashlib.sha256(b"alice").hexdigest()
+            assert list(root.iterdir()) == [alice_root]
+            with closing(sqlite3.connect(alice_root / "materials.sqlite3")) as db:
+                assert db.execute("SELECT count(*) FROM materials_v1").fetchone() == (2,)
+        finally:
+            await phone.close()
+            await proxy.close()
+
+    async def bounded():
+        async with asyncio.timeout(65):
+            await run()
+
+    asyncio.run(bounded())

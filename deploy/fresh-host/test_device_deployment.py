@@ -1,0 +1,407 @@
+"""Local deployment contracts; no systemd, daemon, host ports or real accounts required."""
+
+import argparse
+import importlib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+container_setup = importlib.import_module("container_setup")
+inst = importlib.import_module("device_install")
+rt = importlib.import_module("device_runtime")
+core = importlib.import_module("install")
+runtime_files = importlib.import_module("runtime_files")
+
+IID = "sha256:" + "a" * 64
+NEW = "sha256:" + "c" * 64
+OCI = "ghcr.io/example/ear-worker@sha256:" + "b" * 64
+CID = "c" * 64
+NET = "d" * 64
+GEN = "ear-generation"
+
+
+def site(home, **kw):
+    options = dict(
+        action="plan",
+        state=home / "ear-test",
+        external_origin="https://ear.example",
+        api_image=None,
+        model_base=["https://gateway.example/api"],
+        docker_socket=home / "no-socket",
+        site=None,
+    )
+    return argparse.Namespace(**(options | kw))
+
+
+@pytest.mark.parametrize(
+    "selector", [IID, OCI, "registry.example.com/ear/stable-device@sha256:" + "d" * 64]
+)
+def test_site_image_selects_composition_without_enabling_it(tmp_path, monkeypatch, selector):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    r = core.main(site(tmp_path, device_worker_image=selector))
+    assert (
+        r["device_module_packaged"] and not r["device_module_enabled"] and not r["publishes_ports"]
+    )
+    assert not (tmp_path / "ear-test").exists()
+
+
+@pytest.mark.parametrize(
+    "opts",
+    [
+        dict(device_exchange=True, external_origin=None),
+        dict(device_exchange="false"),
+        dict(device_exchange=False, device_worker_image=IID),
+        dict(device_worker_image="ghcr.io/ear:latest"),
+        dict(device_worker_image="--privileged"),
+        dict(device_worker_image="ghcr.io/ear@sha256:" + "1" * 63),
+        dict(device_worker_image="https://user:pw@site.example/app@" + IID),
+    ],
+)
+def test_rejects_unsafe_profile(tmp_path, monkeypatch, opts):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    a = site(tmp_path, **opts)
+    with pytest.raises(ValueError):
+        core.main(a)
+    assert not a.state.exists()
+
+
+def test_new_core_only_is_backward_compatible(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    a = site(tmp_path)
+    s = core.site_inputs(a)
+    assert "device_exchange" not in s and "device_worker_image" not in s
+    assert not core.main(a)["device_module_packaged"]
+
+
+def test_absent_artifact_before_state_or_daemon(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    a = site(tmp_path, action="bootstrap", device_exchange=True)
+    with pytest.raises(ValueError, match="device_worker_image"):
+        core.main(a)
+    assert not a.state.exists()
+
+
+def test_networkless_pin_and_import_probe_including_oci_pull(tmp_path):
+    calls = []
+
+    def docker(*cmd):
+        calls.append(cmd)
+        if cmd[:3] == ("image", "inspect", "--format"):
+            if cmd[3] == "{{.Id}}":
+                return IID
+            if len(calls) == 1:
+                raise ValueError("uncached")
+            return json.dumps([OCI])
+        if cmd[:2] == ("image", "inspect"):
+            return json.dumps([dict(Id=IID, Config=dict(User="10001:10001", Volumes=None))])
+        return ""
+
+    assert inst.image(docker, tmp_path, core, OCI) == IID
+    assert ("pull", "--platform", "linux/amd64", OCI) in calls
+    probe = calls[-1]
+    assert (
+        "--network=none" in probe
+        and "--cap-drop=ALL" in probe
+        and "--mount" not in probe
+        and IID in probe
+    )
+
+
+def test_worker_only_mounts_and_identity(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(rt, "mount_pins", lambda root: {"pins": "tested separately"})
+    pin = inst.create_worker(lambda *a: calls.append(a) or CID, tmp_path, core, GEN, NET, IID)
+    assert pin["id"] == CID and pin["image"] == IID and pin["network"] == NET
+    args = calls[0]
+    assert (
+        "--network=" + NET in args
+        and "--privileged" not in args
+        and "--read-only" in args
+        and "--restart=no" in args
+        and "-p" not in args
+    )
+    assert args[-len(rt.WORK) :] == tuple(rt.WORK)
+    mounts = [args[i + 1] for i, x in enumerate(args) if x == "--mount"]
+    assert len(mounts) == 5 and all(
+        "docker.sock" not in x
+        and "api-run" not in x
+        and "bootstrap" not in x
+        and "api-config" not in x
+        for x in mounts
+    )
+    assert sum(x.endswith(",readonly") for x in mounts) == 2
+
+
+def test_projection_of_new_module_dirs(tmp_path, monkeypatch):
+    for name in ("api-config", "api-run"):
+        (tmp_path / "mapped" / name).mkdir(parents=True)
+    who = []
+    monkeypatch.setattr(os, "chown", lambda p, u, g: who.append((p, u, g)))
+    monkeypatch.setattr(os, "fchown", lambda *a: None)
+    container_setup.setup_device(tmp_path, "https://ear.example")
+    cfg = json.loads((tmp_path / "device-exchange/config/worker.json").read_bytes())
+    cli = json.loads((tmp_path / "mapped/api-config/device-socket.json").read_bytes())
+    cfg2 = json.loads((tmp_path / "device-exchange/config/exchange.json").read_bytes())
+    assert cli["bearer"] == cfg["bearer"] and len(cli["bearer"]) > 40
+    assert len(who) == 5 and all(a[1:] == (10001, 10001) for a in who)
+    assert "accounts" not in cfg2 and cfg2["state_dir"] != cfg2["materials_root"]
+    assert (
+        cli["socket_path"] == "/ear-c32/device-rpc/worker.sock"
+        and cfg["socket_path"] == "/exchange/rpc/worker.sock"
+    )
+    assert cfg["directory_file"] == "/exchange/directory/accounts.json"
+    assert (tmp_path / "mapped/api-config/device-socket.json").stat().st_mode & 0o777 == 0o600
+    with pytest.raises(FileExistsError):
+        container_setup.setup_device(tmp_path, "https://ear.example")
+
+
+def test_derived_runtime_layout_never_receives_worker_rpc(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    r = root / "mapped-release/rootfs"
+    r.mkdir(parents=True)
+    for n in [*core.DIRS, "device-rpc"]:
+        (root / "private/mapped" / n).mkdir(parents=True)
+    (root / "private/storage-sockets").mkdir()
+    asm, b = runtime_files.derive(
+        root,
+        core.DIRS,
+        core.API_CONFIG,
+        "0" * 64,
+        dict(Id=CID, Image=IID, Path=rt.PY, Args=["-I"]),
+        {},
+        {},
+        device=True,
+    )
+    binds = {a["target"]: a for a in b["api_binds"]}
+    assert len(binds) == 8 and binds["/ear-c32/device-rpc"]["read_only"]
+    assert all(
+        not any(a["target"] == "/ear-c32/device-rpc" for a in launch["binds"])
+        for launch in asm["launches"]
+    )
+
+
+@pytest.mark.parametrize(
+    "drift",
+    [
+        "none",
+        "name-not-id",
+        "network-id",
+        "extra-network",
+        "volume",
+        "writable-directory",
+        "mount-inode",
+        "privileged",
+        "host-port",
+        "image",
+    ],
+)
+def test_deployed_container_topology_rejects_drift(tmp_path, monkeypatch, drift):
+    vols = rt.volumes(tmp_path)
+    pins = {key: [1, n] for n, key in enumerate(vols)}
+    monkeypatch.setattr(rt, "mount_pins", lambda root: pins)
+    pin = {
+        "id": CID,
+        "image": IID,
+        "generation": GEN,
+        "name": GEN + "-device-x",
+        "network": NET,
+        "mount_pins": dict(pins),
+    }
+    hc = dict(
+        NetworkMode=NET,
+        Privileged=False,
+        ReadonlyRootfs=True,
+        CapDrop=["ALL"],
+        CapAdd=None,
+        PortBindings={},
+        PublishAllPorts=False,
+        Devices=[],
+        GroupAdd=None,
+        SecurityOpt=["no-new-privileges:true"],
+        RestartPolicy={"Name": "no"},
+        PidMode="",
+        AutoRemove=False,
+    )
+    nd = {GEN + "-device": {"NetworkID": NET}}
+    mounts: list[dict[str, object]] = [
+        dict(Type="bind", Destination=k, Source=str(p), RW=rw) for k, (p, rw) in vols.items()
+    ]
+    item = dict(
+        Id=CID,
+        Image=IID,
+        Name="/" + pin["name"],
+        Path=rt.PY,
+        Args=rt.WORK,
+        Config={"User": "10001:10001", "Labels": {"ear.device.generation": GEN}},
+        HostConfig=hc,
+        NetworkSettings={"Networks": nd},
+        Mounts=mounts,
+        State=dict(Paused=False, Restarting=False, Dead=False, Status="running", Running=True),
+    )
+    if drift == "name-not-id":
+        hc["NetworkMode"] = GEN + "-device"
+    if drift == "network-id":
+        nd[GEN + "-device"]["NetworkID"] = "f" * 64
+    if drift == "extra-network":
+        nd["bridge"] = {"NetworkID": "f" * 64}
+    if drift == "volume":
+        mounts.append(dict(Type="bind", Destination="/host", Source="/", RW=True))
+    if drift == "writable-directory":
+        next(m for m in mounts if m["Destination"] == "/exchange/directory")["RW"] = True
+    if drift == "mount-inode":
+        pin["mount_pins"] = {}
+    if drift == "privileged":
+        hc["Privileged"] = True
+    if drift == "host-port":
+        hc["PortBindings"] = {"8888/tcp": []}
+    if drift == "image":
+        item["Image"] = NEW
+    worker = rt.Worker(lambda *args: json.dumps([item]), tmp_path, "f" * 64, pin)
+    if drift in ("none", "name-not-id"):
+        assert worker.running()
+    else:
+        with pytest.raises(ValueError):
+            worker.running()
+
+
+class Control:
+    def __init__(self):
+        self.desired = {"enabled": False, "revision": 0}
+        self.observed = None
+
+    def read(self):
+        return self.desired, self.observed
+
+    def ack(self, desired):
+        assert self.desired == desired
+        self.observed = desired
+
+
+class Process:
+    def __init__(self):
+        self.revision = None
+        self.up = False
+        self.available = False
+        self.calls = []
+
+    def start(self):
+        self.calls.append("start")
+        self.up = True
+
+    def stop(self):
+        self.calls.append("stop")
+        self.up = False
+
+    def running(self):
+        return self.up
+
+    def ready(self):
+        return self.available
+
+
+def test_reconciles_ack_only_after_real_state_and_restarts_without_api():
+    c = Control()
+    p = Process()
+    rt.reconcile_once(c, p)
+    assert c.observed == c.desired and p.calls == []
+    c.desired = {"revision": 1, "enabled": True}
+    for _ in range(2):
+        rt.reconcile_once(c, p)
+    assert p.calls == ["start"] and c.observed == {"revision": 0, "enabled": False}
+    p.available = True
+    rt.reconcile_once(c, p)
+    assert c.observed == c.desired
+    c.desired = {"revision": 2, "enabled": True}
+    rt.reconcile_once(c, p)
+    assert p.calls == ["start", "stop", "start"] and c.observed == c.desired
+    p.up = False
+    rt.reconcile_once(c, p)
+    assert p.calls[-1] == "start"
+    c.desired = {"revision": 3, "enabled": False}
+    rt.reconcile_once(c, p)
+    assert p.calls[-1] == "stop" and c.observed == c.desired
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"revision": True, "enabled": True},
+        {"revision": 0, "enabled": "true"},
+        {"revision": 1, "enabled": False, "command": "x"},
+        {"revision": 2**53, "enabled": True},
+    ],
+)
+def test_untrusted_intent_never_invokes_docker(value):
+    c = Control()
+    c.desired = value
+    p = Process()
+    with pytest.raises(ValueError):
+        rt.reconcile_once(c, p)
+    assert p.calls == []
+
+
+def test_real_file_protocol_refuses_symlink_and_stale_ack(tmp_path):
+    tmp_path.chmod(0o700)
+
+    def cli(request):
+        return subprocess.run(
+            [sys.executable, "-IB", "-c", rt.FILE_IO, str(tmp_path)],
+            input=json.dumps(request),
+            capture_output=True,
+            text=True,
+        )
+
+    assert json.loads(cli(None).stdout) == [dict(enabled=False, revision=0), None]
+    desired = tmp_path / "desired.json"
+    desired.write_text('{"revision":2,"enabled":true}')
+    desired.chmod(0o600)
+    assert (
+        cli(dict(revision=1, enabled=False)).returncode == 0
+        and not (tmp_path / "observed.json").exists()
+    )
+    assert cli(dict(revision=2, enabled=True)).returncode == 0 and json.loads(cli(None).stdout)[
+        1
+    ] == dict(revision=2, enabled=True)
+    desired.unlink()
+    desired.symlink_to(tmp_path / "observed.json")
+    assert cli(None).returncode != 0
+
+
+def test_independent_selection_never_activates_two_generations(tmp_path, monkeypatch):
+    root = tmp_path
+    host = root / "host"
+    pins = host / "device-images"
+    pins.mkdir(parents=True)
+    old = dict(id="a" * 64, generation=GEN, image=IID, network=NET, name=GEN + "-old")
+    core.write_new(host / "device-worker.json", old)
+    core.write_new(pins / (IID[7:] + ".json"), old)
+    active = {old["id"]: False, CID: False}
+    desired = {"revision": 3, "enabled": False}
+    ctrl = NS(read=lambda: [desired, desired])
+    monkeypatch.setattr(inst, "verify", lambda *a: None)
+    monkeypatch.setattr(rt, "Control", lambda *a: ctrl)
+    monkeypatch.setattr(rt, "Worker", lambda d, r, a, p: NS(running=lambda: active[p["id"]]))
+    monkeypatch.setattr(inst, "image", lambda d, r, c, s, checkout: s)
+    monkeypatch.setattr(
+        inst, "create_worker", lambda d, r, c, g, n, i: dict(old, id=CID, image=i, name=g + "-new")
+    )
+    receipt = {"containers": {"api": ["b" * 64, IID]}}
+    r = inst.update(None, root, receipt, core, NEW)
+    assert (
+        r["previous_image"] == IID
+        and rt.private(host / "device-worker.json")["id"] == CID
+        and not any(active.values())
+    )
+    active[CID] = True
+    with pytest.raises(ValueError, match="disable"):
+        inst.update(None, root, receipt, core, IID)
+    assert rt.private(host / "device-worker.json")["image"] == NEW
+    active[CID] = False
+    r = inst.update(None, root, receipt, core, IID)
+    assert r["worker_image"] == IID and rt.private(host / "device-worker.json") == old

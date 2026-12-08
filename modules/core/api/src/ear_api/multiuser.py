@@ -22,7 +22,7 @@ from starlette.responses import RedirectResponse
 from starlette.routing import Router
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from ear_api import device_admin, device_http
+from ear_api import device_admin, device_http, device_module
 from ear_api.account_directory import AccountDirectory, AccountRecord
 from ear_api.account_model_settings import ACCOUNT_MODEL, AccountModelSettings, approved_base
 from ear_api.account_module_controls import MODULE_CONTROLS, STOCK_MODULES, AccountModuleControls
@@ -1045,6 +1045,10 @@ def create_multiuser_app(
     external_host = httpx.URL(external_origin).netloc if external_origin is not None else None
     exchange_config = os.environ.get("EAR_API_DEVICE_EXCHANGE_CONFIG")
     exchange_socket_config = os.environ.get("EAR_API_DEVICE_SOCKET_CONFIG")
+    module_directory = os.environ.get("EAR_API_DEVICE_MODULE_DIR")
+    if module_directory is not None and exchange_socket_config is None:
+        raise ValueError("managed device worker requires private socket mode")
+    module = device_module.DeviceModule(module_directory) if module_directory is not None else None
     ingress_rewrites = os.environ.get("EAR_API_DEVICE_REWRITTEN_INGRESS")
     if ingress_rewrites is not None and (ingress_rewrites != "1" or exchange_socket_config is None):
         raise ValueError("rewritten device ingress requires explicit private socket mode")
@@ -1389,7 +1393,10 @@ def create_multiuser_app(
         method = scope["method"]
         origin_supplied = any(k == b"origin" for k, _ in headers)
         device_route = device_exchange is not None and device_http.handles(method, path)
-        device_management = (
+        module_route = (
+            module is not None and path == device_module.PATH and method in {"GET", "PUT"}
+        )
+        device_management = module_route or (
             device_exchange is not None and (method, path) in device_admin.OPERATIONS
         )
         if device_route or device_management:
@@ -1460,6 +1467,12 @@ def create_multiuser_app(
                     if (await managed.authenticate(bearer)).role != "admin":
                         raise GatewayError(403, "admin_required")
 
+                if module_route and module is not None:
+                    endpoint = partial(module.dispatch, recheck=recheck)
+                    await Boundary(endpoint, device_management_limits)(
+                        clean_scope, receive, no_cookies
+                    )
+                    return
                 endpoint = partial(
                     device_admin.dispatch,
                     device_exchange,

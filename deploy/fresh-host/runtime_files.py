@@ -21,7 +21,9 @@ def pin(path, sealed=False):
     )
 
 
-def derive(root, directories, api_config, digest, info, fields, target) -> tuple[dict, dict]:
+def derive(
+    root, directories, api_config, digest, info, fields, target, *, device=False
+) -> tuple[dict, dict]:
     release = root / "mapped-release"
     rootfs = release / "rootfs"
     private = root / "private"
@@ -96,6 +98,9 @@ def derive(root, directories, api_config, digest, info, fields, target) -> tuple
         launches=launches,
     )
     api_binds = []
+    # This API-only client socket must never be handed to account/layout helpers.
+    if device:
+        mounts["device-rpc"] = private / "mapped/device-rpc"
     for n, p in mounts.items():
         i = p.stat()
         api_binds.append(
@@ -107,7 +112,7 @@ def derive(root, directories, api_config, digest, info, fields, target) -> tuple
                 uid=i.st_uid,
                 gid=i.st_gid,
                 mode=i.st_mode,
-                read_only=n in ("api-config", "storage-sockets"),
+                read_only=n in ("api-config", "storage-sockets", "device-rpc"),
             )
         )
     binding = dict(
@@ -153,7 +158,16 @@ def prepare_metadata(root, receipt, cfg, cli, docker, core):
     core.require(
         target == receipt["docker"]["target"], "Docker target differs from original install"
     )
-    assembly, binding = derive(root, core.DIRS, core.API_CONFIG, digest, info, fields, target)
+    assembly, binding = derive(
+        root,
+        core.DIRS,
+        core.API_CONFIG,
+        digest,
+        info,
+        fields,
+        target,
+        device=site.get("device_exchange", False),
+    )
     # Parse binding before saving; an existing differing protected file is never replaced.
     release = root / "mapped-release"
     python = release / "rootfs/usr/bin/python3"

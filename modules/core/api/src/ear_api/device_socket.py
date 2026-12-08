@@ -14,6 +14,7 @@ import math
 import os
 import re
 import stat
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
@@ -30,7 +31,7 @@ from ear_api.models import load_json_object
 _HOST = "ear-device-exchange.local"
 _PATHS = {
     op: f"/device-rpc/v1/{op}"
-    for op in ("invite", "redeem", "list", "revoke", *device_admin.OPERATIONS.values())
+    for op in ("invite", "redeem", "list", "revoke", "ready", *device_admin.OPERATIONS.values())
 }
 _MAX_REQUEST = 4096
 _MAX_RESPONSE = 128 * 1024
@@ -85,6 +86,8 @@ def _name(value: object) -> bool:
 
 
 def _input_ok(op: str, args: dict[str, Any]) -> bool:
+    if op == "ready":
+        return not args
     if op in device_admin.OPERATIONS.values():
         return device_admin.input_ok(op, args)
     if op == "redeem":
@@ -117,6 +120,8 @@ def _valid_link(value: object, prefix: str, limit: int) -> bool:
 
 
 def _output_ok(op: str, result: object) -> bool:
+    if op == "ready":
+        return isinstance(result, dict) and result.keys() == {"ready"} and result["ready"] is True
     if op in device_admin.OPERATIONS.values():
         return device_admin.output_ok(op, result)
     if not isinstance(result, dict):
@@ -200,6 +205,9 @@ class SocketExchange(Exchange):
 
     async def set_admin_settings(self, body: dict) -> dict:
         return await self._request("configure", body)
+
+    async def require_ready(self) -> None:
+        await self._request("ready", {})
 
     async def check_admin_settings(self) -> dict:
         return await self._request("check", {})
@@ -301,7 +309,13 @@ def _response(status: int, payload: dict) -> JSONResponse:
     return JSONResponse(payload, status_code=status, headers={"cache-control": "no-store"})
 
 
-def socket_app(exchange: Exchange, *, bearer: str | SecretStr, timeout: float = 5.0) -> ASGIApp:
+def socket_app(
+    exchange: Exchange,
+    *,
+    bearer: str | SecretStr,
+    timeout: float = 5.0,
+    listener_ready: Callable[[], bool] | None = None,
+) -> ASGIApp:
     """Build an ASGI app for a deployment-provided AF_UNIX FD; no listener is opened here."""
     auth = _authorization(bearer)
     limit = _timeout(timeout)
@@ -362,7 +376,12 @@ def socket_app(exchange: Exchange, *, bearer: str | SecretStr, timeout: float = 
                 return _response(422, {"code": "invalid_request"})
             if not _input_ok(op, args):
                 return _response(422, {"code": "invalid_request"})
-            result = await _invoke(exchange, op, args)
+            if op == "ready":
+                if listener_ready is None or not listener_ready():
+                    return _response(503, {"code": "unavailable"})
+                result = {"ready": True}
+            else:
+                result = await _invoke(exchange, op, args)
             if not _output_ok(op, result):
                 return _response(503, {"code": "unavailable"})
             result_response = _response(200, result)

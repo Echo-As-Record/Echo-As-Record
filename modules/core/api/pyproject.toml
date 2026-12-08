@@ -14,12 +14,13 @@ dependencies = [
     "ear-sequential-records",
     "fastapi>=0.115",
     "httpx>=0.28",
+    "qrcode>=8,<9",  # The private Web API renders invitations, not the networked worker.
     "uvicorn>=0.34",
     "mcp>=1.12,<2",
 ]
 
 [project.optional-dependencies]
-device-exchange = ["ear-device-exchange[earlink]", "qrcode>=8,<9"]
+device-exchange = ["ear-device-exchange[earlink]"]
 
 [project.scripts]
 ear-mcp = "ear_api.mcp:main"

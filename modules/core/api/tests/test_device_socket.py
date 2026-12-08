@@ -66,14 +66,14 @@ class FakeExchange(NoAdminCalls):
 
 
 @asynccontextmanager
-async def run_uds(path: Path, fake: Exchange, *, timeout: float = 1.0):
+async def run_uds(path: Path, fake: Exchange, *, timeout: float = 1.0, listener_ready=None):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         listener.bind(str(path))
         path.chmod(0o600)
         listener.listen(16)
         server = uvicorn.Server(
             uvicorn.Config(
-                socket_app(fake, bearer=_BEARER, timeout=timeout),
+                socket_app(fake, bearer=_BEARER, timeout=timeout, listener_ready=listener_ready),
                 access_log=False,
                 log_config=None,
                 lifespan="on",
@@ -204,3 +204,21 @@ def test_tcp_scope_denied_even_with_correct_bearer():
         assert not fake.calls
 
     asyncio.run(test())
+
+
+def test_private_ready_checks_only_local_listener(tmp_path):
+    async def run():
+        path = tmp_path / "worker.sock"
+        fake = FakeExchange()
+        alive = False
+        proxy = SocketExchange(path, bearer=_BEARER)
+        await proxy.start()
+        async with run_uds(path, fake, listener_ready=lambda: alive):
+            with pytest.raises(SocketExchangeError, match="unavailable"):
+                await proxy.require_ready()
+            alive = True
+            await proxy.require_ready()
+            assert not fake.calls  # Fake also refuses all public diagnostics.
+        await proxy.close()
+
+    asyncio.run(run())

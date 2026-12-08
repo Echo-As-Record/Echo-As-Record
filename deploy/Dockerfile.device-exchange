@@ -1,0 +1,23 @@
+# Independent, locked device module artifact; the API image does not contain this SDK.
+FROM ghcr.io/astral-sh/uv:0.12.20 AS uv
+FROM python:3.12-slim AS build
+COPY --from=uv /uv /usr/local/bin/uv
+WORKDIR /app
+ENV UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy UV_COMPILE_BYTECODE=0
+COPY pyproject.toml uv.lock ./
+COPY modules modules
+# The authorized maintainer tool exports one immutable Git subtree. Secret and
+# scratch mounts never enter a layer; never pass a GitHub token as a build arg.
+RUN --mount=type=secret,id=earlink_sdk,required=true --mount=type=tmpfs,target=/scratch \
+    echo '1405579ea27069853883be1dab698741a66ca6eaa65c278cfdf97c97c05c2230  /run/secrets/earlink_sdk' | sha256sum -c - && \
+    tar -xf /run/secrets/earlink_sdk -C /scratch && \
+    uv sync --locked --package ear-device-exchange --extra worker --no-install-package earlink-pc --no-dev --no-editable --no-cache && \
+    uv pip install --python .venv/bin/python --no-deps --no-cache /scratch
+
+FROM python:3.12-slim AS runtime
+WORKDIR /app
+COPY --from=build /app/.venv /app/.venv
+USER 10001:10001
+RUN --network=none /app/.venv/bin/python -IB -c "import ear_device_exchange.worker, earlink, iroh"
+ENTRYPOINT ["/app/.venv/bin/python", "-I", "-B", "-m", "ear_device_exchange.worker"]
+CMD ["/exchange/config/worker.json"]

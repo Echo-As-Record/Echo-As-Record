@@ -22,6 +22,11 @@ sys.path.insert(0, str(REPO / "deploy/account-runtime"))
 PY = "/app/.venv/bin/python"
 API_CONFIG = "/ear-c32/api-config/api.json"
 PUBLIC = "http://127.0.0.1:18186"
+DEVICE_IMAGE_REQUIRED = (
+    "device module needs a reviewed device_worker_image (sha256 ID or registry/repo@sha256:digest) "
+    "or an authorized --earlink-checkout for the maintainer build; no public image is assumed. "
+    "Set device_exchange=false only for a core-only generation."
+)
 PG = "postgres@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24"
 NATS = "nats@sha256:e4bf19f15fd3218814a4e3c9e0064e1334bd8aa20d5984b9f1a0afd084f8cc00"
 DIRS = ("directory", "registry", "resources", "policy", "api-config", "api-run")
@@ -97,6 +102,20 @@ def config(site):
     )
 
 
+def worker_selector(value):
+    # Trust the reviewed site/operator to select bytes, never accept tags or a URL,
+    # credentials, query parameters, CLI options, implicit registry or mutable refs.
+    return (
+        isinstance(value, str)
+        and len(value) <= 255
+        and re.fullmatch(
+            r"(?:(?:[a-z0-9]+(?:[.-][a-z0-9]+)+)/[a-z0-9]+(?:[._/-][a-z0-9]+)*@)?sha256:[a-f0-9]{64}",
+            value,
+        )
+        is not None
+    )
+
+
 def site_inputs(args) -> dict:
     root = args.state
     require(
@@ -122,7 +141,28 @@ def site_inputs(args) -> dict:
         isinstance(ports, list) and all(type(n) is int and 1 <= n <= 65535 for n in ports),
         "invalid reserved_ports",
     )
+    device = getattr(args, "device_exchange", None)
+    if device is None:
+        # No source artifact means the existing default stays core-only. A publisher
+        # can preselect a worker by immutable digest in the site's release profile.
+        device = bool(
+            getattr(args, "device_worker_image", None) or getattr(args, "earlink_checkout", None)
+        )
+    require(
+        type(device) is bool and (not device or args.external_origin),
+        "device exchange requires an external HTTPS origin",
+    )
+    worker = getattr(args, "device_worker_image", None)
+    require(
+        worker is None or (device and worker_selector(worker)),
+        "invalid immutable device worker image",
+    )
     return dict(
+        **(
+            {"device_exchange": True, **({"device_worker_image": worker} if worker else {})}
+            if device
+            else {}
+        ),
         version=1,
         reserved_ports=sorted(set(ports)),
         root=str(root),
@@ -229,7 +269,7 @@ def core(docker, site, root, cfg):
         require(image in json.loads(refs), "expected pinned image digest missing")
     if not api:
         build_config = root / "host/build-client"
-        build_config.mkdir(mode=0o700)
+        build_config.mkdir(mode=0o700, exist_ok=True)
         try:
             docker("buildx", "version")
         except ValueError as e:
@@ -256,6 +296,22 @@ def core(docker, site, root, cfg):
         docker("image", "inspect", "--format", "{{.Config.User}}", api) == "10001:10001",
         "unexpected API image identity",
     )
+    if site.get("device_exchange"):
+        # Reject an older API-only image before creating the business data plane.
+        docker(
+            "run",
+            "--rm",
+            *BASE,
+            "--entrypoint",
+            PY,
+            api,
+            "-IB",
+            "-c",
+            "import qrcode;from ear_api.device_module import DeviceModule;"
+            "from ear_api.device_config import configured_socket_exchange;"
+            "from ear_api.device_socket import SocketExchange;"
+            "assert callable(SocketExchange.require_ready)",
+        )
     # Existing runtime verifier explicitly requires these rootless UID/GID maps.
     code = (
         "from pathlib import Path\nfor n in ('uid_map','gid_map'):\n"
@@ -283,6 +339,7 @@ def core(docker, site, root, cfg):
         api,
         "-IB",
         "/setup.py",
+        *(["device-exchange"] if site.get("device_exchange") else []),
         data=json.dumps(cfg),
     )
     mapped = staging / "mapped"
@@ -333,6 +390,12 @@ def core(docker, site, root, cfg):
         BOOT,
     )
     mounts = [a for n in DIRS for a in mount(mapped / n, "/ear-c32/" + n, n == "api-config")]
+    if site.get("device_exchange"):
+        mounts += mount(mapped / "device-rpc", "/ear-c32/device-rpc", True)
+        mounts += [
+            "--env=EAR_API_DEVICE_SOCKET_CONFIG=/ear-c32/api-config/device-socket.json",
+            "--env=EAR_API_DEVICE_MODULE_DIR=/ear-c32/api-run/device-module",
+        ]
     containers["api"] = (
         docker(
             "create",
@@ -404,6 +467,21 @@ def main(args):
     site = site_inputs(args)
     cfg = config(site)
     root = args.state
+    checkout = getattr(args, "earlink_checkout", None)
+    selected = getattr(args, "worker_image", None)
+    if args.action == "update-device-worker":
+        require(selected is None or worker_selector(selected), "invalid candidate worker image")
+        require(selected or checkout, DEVICE_IMAGE_REQUIRED)
+        require(
+            not (selected and checkout), "select either the candidate image or the maintainer build"
+        )
+    else:
+        require(selected is None, "--worker-image requires update-device-worker")
+    if args.action == "install" and site.get("device_exchange") and not os.path.lexists(root):
+        require(site.get("device_worker_image") or checkout, DEVICE_IMAGE_REQUIRED)
+        require(
+            not (site.get("device_worker_image") and checkout), "select one device module source"
+        )
     if args.action == "plan":
         return {
             "stage": "plan",
@@ -414,6 +492,8 @@ def main(args):
                 "owner credential",
                 "host execution lock",
             ],
+            "device_module_packaged": bool(site.get("device_exchange")),
+            "device_module_enabled": False,
             "starts_account_workers": False,
             "publishes_ports": False,
         }
@@ -461,7 +541,18 @@ def main(args):
                 "unmanaged or interrupted installation: no state will be adopted or reset",
             )
             receipt = read_private(root / "installed.json")
+            if getattr(args, "device_exchange", None) is None and not getattr(
+                args, "device_worker_image", None
+            ):
+                # Initial maintainer build may have selected composition implicitly;
+                # on re-entry the existing protected receipt decides, never a checkout flag.
+                if receipt["site"].get("device_exchange"):
+                    site["device_exchange"] = True
+                else:
+                    site.pop("device_exchange", None)
             require(receipt["site"] == site, "site settings changed; refusing in-place replacement")
+            if args.action == "update-device-worker":
+                require(site.get("device_exchange"), "generation has no device module composition")
             fresh_lock_fields(host, receipt["lock"])
             cli, pinned = target(host, args.docker, sock, receipt["docker"])
 
@@ -501,6 +592,13 @@ def main(args):
             in json.loads(docker("info", "--format", "{{json .SecurityOptions}}")),
             "expected the local rootless daemon",
         )
+        worker_image = None
+        if created and site.get("device_exchange"):
+            import device_install
+
+            worker_image = device_install.image(
+                docker, root, sys.modules[__name__], site.get("device_worker_image"), checkout
+            )
         if not created:
             receipt = read_private(root / "installed.json")
             require(set(receipt["containers"]) == {"api", "pg"}, "invalid set of pinned services")
@@ -518,6 +616,21 @@ def main(args):
             receipt = dict(site=site, containers=containers, lock=lock, docker=pinned)
             write_new(root / "installed.json", receipt)
             os.fsync(fd)
+        module = None
+        if site.get("device_exchange") and args.action in (
+            "install",
+            "verify",
+            "update-device-worker",
+        ):
+            import device_install
+
+            if created:
+                device_install.install(docker, root, receipt, sys.modules[__name__], worker_image)
+            module = device_install.verify(docker, root, receipt, sys.modules[__name__])
+            if args.action == "update-device-worker":
+                return device_install.update(
+                    docker, root, receipt, sys.modules[__name__], selected, checkout
+                )
         if args.action == "enable-accounts":
             from accounts import activate
 
@@ -561,6 +674,7 @@ def main(args):
                 os.close(held)
         return {
             "stage": "private-core-healthy",
+            "device_exchange": module,
             "state": str(root),
             "account_runtime": "not admitted by this command",
             "public_listener": False,
@@ -579,12 +693,16 @@ def load_site(args):
         "model_base",
         "docker_socket",
         "api_image",
+        "device_exchange",
+        "device_worker_image",
         "reserved_ports",
     }
     if not isinstance(values, dict) or values.keys() - allowed:
         raise ValueError("unknown site settings")
     for key, value in values.items():
-        if key == "reserved_ports":
+        if key == "device_exchange":
+            require(type(value) is bool, "device_exchange must be a boolean")
+        elif key == "reserved_ports":
             require(isinstance(value, list), "reserved_ports must be a list")
         elif key == "model_base":
             require(
@@ -605,7 +723,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "action",
-        choices=("plan", "bootstrap", "install", "verify", "prepare-runtime", "enable-accounts"),
+        choices=(
+            "plan",
+            "bootstrap",
+            "install",
+            "verify",
+            "prepare-runtime",
+            "enable-accounts",
+            "update-device-worker",
+        ),
     )
     parser.add_argument("--state", type=Path, default=Path.home() / "ear-production")
     parser.add_argument(
@@ -617,6 +743,15 @@ if __name__ == "__main__":
         "--recording-contract",
         type=Path,
         help="independently reviewed private software profile for account enrollment",
+    )
+    parser.add_argument(
+        "--worker-image",
+        help="only update-device-worker: reviewed immutable image ID, else build from checkout",
+    )
+    parser.add_argument(
+        "--earlink-checkout",
+        type=Path,
+        help="maintainer build only: authorized clone containing pinned SDK; not a runtime mount",
     )
     parser.add_argument("--external-origin")
     parser.add_argument("--model-base", action="append", default=[])

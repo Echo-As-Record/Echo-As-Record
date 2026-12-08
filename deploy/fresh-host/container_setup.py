@@ -10,6 +10,58 @@ from pathlib import Path
 APP_DIRS = ("directory", "registry", "resources", "policy", "api-config", "api-run", "bootstrap")
 
 
+def setup_device(root, origin):
+    # The rootless creator owns the parents, so the API cannot redirect host bind sources.
+    # The worker never sees api-run (which contains the Web API's own listening socket).
+    area = root / "device-exchange"
+    area.mkdir(mode=0o700)
+    for p in (
+        area / "config",
+        area / "state",
+        area / "materials",
+        root / "mapped/device-rpc",
+        root / "mapped/api-run/device-module",
+    ):
+        p.mkdir(mode=0o700)
+        os.chown(p, 10001, 10001)
+    bearer = secrets.token_urlsafe(48)
+
+    def put(path, value):
+        with path.open("x") as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            json.dump(value, stream, sort_keys=True)
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.fchown(stream.fileno(), 10001, 10001)
+
+    put(
+        root / "mapped/api-config/device-socket.json",
+        {
+            "socket_path": "/ear-c32/device-rpc/worker.sock",
+            "bearer": bearer,
+        },
+    )
+    put(
+        area / "config/worker.json",
+        {
+            "socket_path": "/exchange/rpc/worker.sock",
+            "bearer": bearer,
+            "origin": origin,
+            "directory_file": "/exchange/directory/accounts.json",
+            "exchange_config": "/exchange/config/exchange.json",
+        },
+    )
+    put(
+        area / "config/exchange.json",
+        {
+            "state_dir": "/exchange/state",
+            "materials_root": "/exchange/materials",
+            "audio_target": "speech",
+            "bind": "0.0.0.0:0",
+        },
+    )
+
+
 def main():
     os.umask(0o077)
     root = Path("/new")  # Only mounted for this helper, never for the business API.
@@ -31,6 +83,10 @@ def main():
     with password.open("x") as f:
         f.write(secrets.token_urlsafe(48) + "\n")
     os.chown(password, 70, 70)
+    if sys.argv[1:] == ["device-exchange"]:
+        setup_device(root, config["server"]["external_https_origin"])
+    elif sys.argv[1:]:
+        raise ValueError("unexpected installation profile")
     cfg = root / "mapped/api-config/api.json"
     with cfg.open("x") as f:
         json.dump(config, f, sort_keys=True)

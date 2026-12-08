@@ -9,7 +9,7 @@ const tokenA = 'A'.repeat(43), tokenB = 'B'.repeat(43);
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const json = (body, status = 200) => ({ok:status >= 200 && status < 300, status, json:async () => body});
 
-function harness(item, handle, {admin = true} = {}) {
+function harness(item, handle, {admin = true, managedWorker = false} = {}) {
   let token = tokenA;
   const calls = [];
   const doc = {};
@@ -48,7 +48,7 @@ function harness(item, handle, {admin = true} = {}) {
   }
   if (item === 'device-exchange') {
     for (const id of ['account-settings-link','device-exchange-link', ...['form','mode','url','port','pairing','action','key','status',
-      'origin','public','warning','content','fields','token-status','key-field','relay-fields','effective','check','report','apply','refresh','advanced'].map(key=>'exchange-'+key)]) nodes[id] = make('div');
+      'origin','public','warning','content','fields','token-status','key-field','relay-fields','effective','check','report','apply','refresh','advanced','lifecycle','lifecycle-status','enable','disable','restart'].map(key=>'exchange-'+key)]) nodes[id] = make('div');
     nodes['device-exchange-link'].parentElement = make('li');
   }
   Object.assign(doc,{getElementById:id => nodes[id], querySelectorAll:() => ['device-exchange','my-devices'].includes(item) ? [panel,account] : [panel], createElement:make});
@@ -58,6 +58,7 @@ function harness(item, handle, {admin = true} = {}) {
     assert.equal(init.credentials, 'omit'); assert.equal(init.cache, 'no-store'); assert.equal(init.referrerPolicy, 'no-referrer');
     assert.equal(init.headers.Authorization, 'Bearer ' + token);
     if (url === '/v1/settings/navigation') return json({groups:[{id:'core',label:'Core',items:[{id:item,label:'Setting'}]}]});
+    if (url === '/v1/admin/device-exchange/module' && !managedWorker) return json({},404);
     return handle(calls.at(-1), token);
   }};
   const controller = settings(win, assert.fail, undefined, {account:{show() {}}}, () => item === 'device-exchange' ? null : token,
@@ -238,4 +239,25 @@ test('missing backend, stale revision and ambiguous saves require a reread and n
     assert.equal(n('content').hidden,true); assert.match(n('status').textContent,message);
     const count = ui.calls.length; n('form').fire('submit'); await flush(); assert.equal(ui.calls.length,count);
   }
+});
+
+
+test('module enable and restart are revisioned host requests, not premature runtime success', async () => {
+  let revision = 0, enabled = false, observed = null; const edits = [];
+  const ui = harness('device-exchange', ({url,init,body}) => {
+    if (url === exchangePath) { assert.equal(observed?.revision,revision); return json(exchange); }
+    assert.equal(url,'/v1/admin/device-exchange/module');
+    if (init.method === 'PUT') { assert.equal(body.revision,revision); edits.push(body.action); revision++; enabled = body.action !== 'disable'; }
+    return json({revision,enabled,observed});
+  }, {managedWorker:true});
+  const n = controls(ui); ui.show(); await flush();
+  assert.equal(n('enable').disabled,false); assert.equal(n('restart').disabled,true);
+  n('enable').fire('click'); await flush(); assert.match(n('lifecycle-status').textContent,/等待宿主/);
+  assert.ok(!ui.calls.some(c => c.url === exchangePath)); observed = {revision,enabled};
+  n('refresh').fire('click'); await flush(); assert.equal(n('content').hidden,false);
+  ui.win.confirm = () => false; n('restart').fire('click'); assert.equal(revision,1);
+  ui.win.confirm = () => true; n('restart').fire('click'); await flush(); assert.equal(n('content').hidden,true);
+  n('disable').fire('click'); await flush(); assert.deepEqual(edits,['enable','restart','disable']);
+  observed = {revision,enabled}; n('refresh').fire('click'); await flush(); assert.match(n('lifecycle-status').textContent,/确认模块停用/);
+  ui.controller.hide(); assert.equal(n('enable').disabled,true); assert.equal(n('lifecycle').hidden,true);
 });

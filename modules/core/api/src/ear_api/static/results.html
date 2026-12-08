@@ -193,6 +193,14 @@
             <article class="settings-panel production-settings" data-setting-id="device-exchange" aria-labelledby="exchange-heading" hidden>
               <h2 id="exchange-heading">多端同步</h2>
               <p>管理此实例的设备配对与连接。个人设备仍在「我的设备」中添加或撤销。</p>
+              <section id="exchange-lifecycle" hidden aria-label="模块运行管理">
+                <h3>设备交换模块</h3>
+                <p id="exchange-lifecycle-status" role="status"></p>
+                <button type="button" id="exchange-enable" disabled>启用模块</button>
+                <button type="button" id="exchange-disable" disabled>停用模块</button>
+                <button type="button" id="exchange-restart" disabled>重启此模块</button>
+                <p class="subtle">停用会中断设备连接，但不会删除已有配对或已收材料。启停不重启网页服务。</p>
+              </section>
               <p id="exchange-status" role="status"></p>
               <section id="exchange-content" hidden>
                 <h3>配对入口</h3>
