@@ -24,6 +24,8 @@ CONTROL = Path("/usr/local/libexec/ear-fresh-network")
 R = Path("/run/ear-fresh-network")
 APPROVAL = Path("/etc/ear-fresh-network.json")
 TABLE = "ear_fresh_mapped"
+RETIRED = "ear_c32_clean"
+REPLACE_FLAG = "--replace-ear-c32-clean"
 NFT = "/usr/sbin/nft"
 PROC = Path("/proc")
 UID = 110000
@@ -185,11 +187,16 @@ def replace_ports(rows, *, temporary=False):
     run(NFT, "-f", "-", data="\n".join(lines) + "\n")
 
 
-def canonical(obj: Any) -> Any:
+def canonical(obj: Any, parent=None) -> Any:
     if isinstance(obj, list):
         return [canonical(v) for v in obj if not (isinstance(v, dict) and "metainfo" in v)]
     if isinstance(obj, dict):
-        return {k: canonical(v) for k, v in obj.items() if k not in ("handle", "packets", "bytes")}
+        # Ignore moving counter totals, NOT policy fields such as quota.bytes.
+        return {
+            k: canonical(v, k)
+            for k, v in obj.items()
+            if k != "handle" and not (parent == "counter" and k in ("packets", "bytes"))
+        }
     return obj
 
 
@@ -206,7 +213,11 @@ def table_view():
     return digest(entries), ports
 
 
-def other_tables():
+def other_tables(*, before_replacement=False):
+    # Only the PRE-transaction comparison may omit the retiring inet table.
+    # Ordinary checks, boot restore and all post-transaction reads include it:
+    # its reappearance must invalidate admission even if its contents match.
+    omitted = (TABLE, RETIRED) if before_replacement else (TABLE,)
     rows = canonical(json.loads(run(NFT, "-j", "list", "ruleset"))["nftables"])
     return digest(
         [
@@ -215,11 +226,27 @@ def other_tables():
             if not any(
                 isinstance(v, dict)
                 and v.get("family") == "inet"
-                and (v.get("table") == TABLE or (k == "table" and v.get("name") == TABLE))
+                and (v.get("name") if k == "table" else v.get("table")) in omitted
                 for k, v in row.items()
             )
         ]
     )
+
+
+def verify_retired(expected):
+    require(re.fullmatch("[0-9a-f]{64}", expected), "invalid reviewed table SHA-256")
+    # Match sha256sum on the exact nft -s bytes, including the final LF.
+    raw = subprocess.run(
+        [NFT, "-s", "list", "table", "inet", RETIRED],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        check=True,
+        cwd="/",
+        env={"LC_ALL": "C"},
+        timeout=10,
+        close_fds=True,
+    ).stdout
+    require(hashlib.sha256(raw).hexdigest() == expected, "retired table SHA-256 mismatch")
 
 
 def status(p):
@@ -480,14 +507,20 @@ def restore():
     )
 
 
-def install(state, rootfs, excluded, limit, *, approved=None):
-    require(not (R / "active.json").exists(), "active generation exists")
+def install(state, rootfs, excluded, limit, *, approved=None, replace_sha256=None):
+    require(not os.path.lexists(R / "active.json"), "active generation exists")
+    replacing = replace_sha256 is not None
+    if replacing:
+        require(
+            approved is None and not os.path.lexists(APPROVAL), "replacement is first-boot only"
+        )
+        verify_retired(replace_sha256)
     require(
         1 <= limit <= MAX_LANES and all(1 <= p <= 65535 for p in excluded), "invalid site limits"
     )
     pinned = pins(state, rootfs)
     census()
-    others = other_tables()
+    others = other_tables(before_replacement=True) if replacing else other_tables()
     st = dict(
         state=str(state),
         rootfs=str(rootfs),
@@ -503,8 +536,18 @@ def install(state, rootfs, excluded, limit, *, approved=None):
     )
     if approved is not None:
         require(enrollment(st) == approved, "boot approval mismatch; independent review required")
-    run(NFT, "-c", "-f", "-", data=POLICY)
-    run(NFT, "-f", "-", data=POLICY)  # CREATE, never flush/replace/adopt an extant table.
+    transaction = POLICY + (f"delete table inet {RETIRED}\n" if replacing else "")
+    run(NFT, "-c", "-f", "-", data=transaction)
+    if replacing:
+        # The operator must fence ALL other netfilter writers across this window.
+        # nft's transaction is atomic, but a separate SHA read is not a kernel CAS.
+        require(other_tables(before_replacement=True) == others, "other tables changed before swap")
+        census()
+        verify_retired(replace_sha256)
+    run(NFT, "-f", "-", data=transaction)  # One kernel batch; CREATE is exclusive.
+    if replacing:
+        require(other_tables() == others, "other tables changed at swap")
+        st["replaced_ear_c32_clean_sha256"] = replace_sha256  # Audit only; not in boot enrollment.
     shape, ports = table_view()
     require(ports == {"storage": [], "gateway": []}, "nonempty initial set")
     probe()  # Also detects a retained deny policy blocking local admission.
@@ -568,12 +611,19 @@ def main(args):
     root_paths()
     with (R / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if len(args) == 5 and args[0] in ("install", "verify-enrollment"):
+        replacing = len(args) == 7 and args[0] == "install" and args[5] == REPLACE_FLAG
+        if replacing or (len(args) == 5 and args[0] in ("install", "verify-enrollment")):
             # Do NOT grant this operation in sudoers. Run only from root's session.
             require("SUDO_USER" not in os.environ, "install requires independent root session")
             excluded = set(map(int, args[3].split(",")))
             if args[0] == "install":
-                install(Path(args[1]), Path(args[2]), excluded, int(args[4]))
+                install(
+                    Path(args[1]),
+                    Path(args[2]),
+                    excluded,
+                    int(args[4]),
+                    replace_sha256=args[6] if replacing else None,
+                )
             else:
                 receipt = R / "active.json"
                 # A boot-only receipt must match this submission before restore installs policy.

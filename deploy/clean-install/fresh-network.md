@@ -5,7 +5,7 @@ doc-type: guide
 
 # 独立 fresh 代的本地网络准入（C32）
 
-[控制器](fresh_network.py)只管理一个当前代、一个宿主 netns 和一个 `inet ear_fresh_mapped` 表。不是接管 retained 的工具，也不属于 API 镜像。它不给 **UID 110000 的宿主 netns 套接字** DNS、外部模型、任意 TCP/UDP 或 IPv6 通路；仅允许 `127.0.0.1` 上已登记的 Storage / Gateway TCP 及 Gateway 对已建立本机连接的应答。API 必须独立 `--network=none`、无发布端口，通过 UDS 服务；不能用这个表代替 API 的容器核验。Storage 是受信的 UID 1000 宿主服务；其 PostgreSQL/NATS 连接不走 mapped UID 放行集。
+[控制器](fresh_network.py)只管理一个当前代、一个宿主 netns 和一个 `inet ear_fresh_mapped` 表。仅在获准退役旧代时，支持一次性原子替换精确的 `inet ear_c32_clean`；不是接管其他防火墙的工具，也不属于 API 镜像。它不给 **UID 110000 的宿主 netns 套接字** DNS、外部模型、任意 TCP/UDP 或 IPv6 通路；仅允许 `127.0.0.1` 上已登记的 Storage / Gateway TCP 及 Gateway 对已建立本机连接的应答。API 必须独立 `--network=none`、无发布端口，通过 UDS 服务；不能用这个表代替 API 的容器核验。Storage 是受信的 UID 1000 宿主服务；其 PostgreSQL/NATS 连接不走 mapped UID 放行集。
 
 ## 前提
 
@@ -26,7 +26,7 @@ doc-type: guide
    /usr/local/libexec/ear-fresh-network install "$state" "$state/mapped-release/rootfs" "${PG_PORT:?},${PUBLIC_PORT:?}" 8
    ```
 
-   `install` 拒绝已有同名表、已登记的代、活跃的宿主 mapped UID；只能创建新表。它先从空集合开始，真实验证当前 boot 的合成本机 Storage/Gateway TCP 可达、相邻端口被拒、新建 mapped 服务端能回复宿主，然后清空临时元素。不会更改旧表或宿主默认策略。失败时可能留下本代的拒绝表；测试元素有短 TTL，不存在成功准入回执。**若 retained 规则仍拒绝新的精确端口，正向包验证将失败，而且应该失败。不要为通过验证清空或删除 retained 表。**
+   `install` 拒绝已有同名表、已登记的代、活跃的宿主 mapped UID；只能创建新表。它先从空集合开始，真实验证当前 boot 的合成本机 Storage/Gateway TCP 可达、相邻端口被拒、新建 mapped 服务端能回复宿主，然后清空临时元素。不会更改旧表或宿主默认策略。失败时可能留下本代的拒绝表；测试元素有短 TTL，不存在成功准入回执。**若 retained 规则仍拒绝新的精确端口，正向包验证将失败，而且应该失败。不要为通过验证手工清空或删除 retained 表。** 如需退役已独立批准的旧代，必须在首次执行任何安装前选择下述替换模式。
 3. 仅授权可信 UID 1000 provisioner 用 `sudo -n` 调用 `set-local` 和 `gate`；不授权 `install`、`restore`、`seal-boot` 或任何指定文件/程序的通配 sudo。使用 `visudo` 安装并核对命令解析；例（把 `earhost` 换成实际 UID 1000 用户名，不能换成 API 用户）：
 
    ```sudoers
@@ -45,6 +45,16 @@ doc-type: guide
 
    `seal-boot` 排他创建 `/etc/ear-fresh-network.json`（root:root 0600），只存审核过的代、控制器、排除项、其它表指纹，不存允许端口或旧 boot 的成功记录。下次开机在 home 与 nftables 后、UID 1000 用户管理器前运行 restore；逐项重验，重新创建**空**表并重新做包验证，绝不重放旧授权。如果系统原本会全量保存 nftables，必须审查其配置，**不能持久化此动态表**；restore 拒绝接管同名表。其它表或设备号在重启中合法变化也会阻断，需重新审核。没有这项开机设置时，每次 boot 都要 root 重新安装并验证。两种情况下缺少成功回执都会让运行时 guard 拒绝。
 5. 控制器安装成功并不授权改变 inventory、启动任何服务或切换入口。另获批准后，正常 fresh 运行时才注册新端口、启动 Storage 与 Gateway，并在发布 ready 前复核。缺少控制器、sudoers、当前代/boot 核验、或有未知监听者，全都阻断。Gateway 独立 unit 使用 `--fresh-gateway`，每次重启先 gate（不自行扩权）；Storage 使用原有 host/NNP unit，独立重启不运行 sudo，本身不是受过滤的 mapped helper。
+
+## 一次性退役旧网络表（仅独立 root 显式选择）
+
+此操作会永久删除整个 **`inet ear_c32_clean`**，包括其端口、默认拒绝以及所有历史 EarLink 例外，不迁移任何旧授权。仅限已得到退役授权、无旧服务依赖的维护窗口。管理员须排空该 UID 的宿主网络 helper，围栏所有其他 nft 写者（包括旧 unit 的启动/重启、开机恢复、配置管理和防火墙持久化）；保持围栏直至完成验收。一次进程采样、控制器自己的 `flock` 都不能代替此围栏；脚本不会停用或修改旧 unit。
+
+1. 在独立受信管理会话固定旧表完整快照：`LC_ALL=C /usr/sbin/nft -s list table inet ear_c32_clean > reviewed-old-table.nft`。检查命令成功，审阅每条规则、对象和集合；用 `sha256sum reviewed-old-table.nft` 取得并单独记录批准值。摘要基于准确 stdout 字节（含结尾换行），不是 JSON、全 ruleset 或安装包的摘要。**不要把安装时现场现算的摘要当作批准值。**
+2. 已签收的 root 包：`bash ./enroll.sh --replace-ear-c32-clean "$REVIEWED_SHA256"`。若按前文分步安装控制器，对应入口为 `/usr/local/libexec/ear-fresh-network install "$state" "$state/mapped-release/rootfs" "${PG_PORT:?},${PUBLIC_PORT:?}" 8 --replace-ear-c32-clean "$REVIEWED_SHA256"`。两者择一；只接受 64 位小写十六进制，不接受自选表名、文件路径或规则文本。不在 sudoers 或普通用户站点配置授予此操作。
+3. 此模式仅供首装：要求旧表存在、摘要匹配、无当前代/开机回执、无同名新表；不能作为失败后强制接管。控制器预检一批固定规则，复查无其他映射进程和摘要后，用**单个 nft 提交**创建空授权的 `inet ear_fresh_mapped` 并删除精确旧表。包处理只看到旧或新策略，无两次提交间的无保护窗口。读取 SHA 与内核提交不是 compare-and-swap，其他 root 写者必须已被围栏。
+4. 其余表指纹比较从事务前开始：仅在事务前排除这两张 `inet` 表；提交之后、运行 gate 及开机恢复只排除 fresh 自管表。`ip ear_c32_clean` 等同名其他 family、Web 回源表和其他规则变化仍计入，旧表重现会阻止准入。内核计数与对象 handle 不当作规则变更。通过核验后，现场回执 `replaced_ear_c32_clean_sha256` 仅供审计；开机回执不带替换授权，`restore` 不再删除任何旧表。
+5. 摘要不符或 nft 拒绝提交时不更换表；事务已提交后，包验证、指纹或写回执失败时，**不会恢复旧表、不会放通、不会回退普通安装**。留现场给管理员核对（测试元素短期过期），不要重试替换去覆盖未知状态。无参数安装自始至终不删除其他表。
 
 ## 故障边界与验证
 

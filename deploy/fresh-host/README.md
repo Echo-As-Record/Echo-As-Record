@@ -39,6 +39,8 @@ bash ./enroll.sh
 
 安装器在首次写入前检查目标父目录链必须归 root:root 且不允许组或其他用户写入；已有同名系统单元、非预期加载来源或 drop-in 会阻止准入。重跑必须与本代已批准的排除端口、资源上限和持久化记录一致。安装器不替换内容不同的既有文件、不清空整张防火墙、不转授任意 sudo。启动时从空授权集开始；冲突的旧防火墙、活跃的不明 worker、意外监听者或动态登记失败都会拒绝。部分失败留下拒绝规则是预期行为；不能靠重新建一份锁或写 `trusted=true` 处理。root 包默认**不开放公网或局域网端口**。Web 的 owner Unix socket 可用 SSH 转发；浏览器端 HTTPS、网关身份和 LAN 回源按站点单独管理。本流程不改已有 Caddy 站点。
 
+**退役旧 Ear 防火墙是另一种首次准入，不是默认行为。** 只有在确认旧服务及 EarLink 例外不再使用、围栏所有其他 nft 写者和旧代恢复入口、独立审核并记录 `LC_ALL=C /usr/sbin/nft -s list table inet ear_c32_clean` 完整输出的 SHA-256 后，才可在上述 root 目录改用 `bash ./enroll.sh --replace-ear-c32-clean "$REVIEWED_SHA256"`。不能先跑默认安装再强制接管。它在一次内核事务内创建空授权新表、删除精确旧表；不删除其他表，不会自动回退或在下次开机重放删除。详见[一次性退役与失败边界](../clean-install/fresh-network.md#一次性退役旧网络表仅独立-root-显式选择)。
+
 ## 3. 账号开通与录音分开
 
 新代账号运行器只允许 `fresh --provision-only --once`，只开通/验证每户的数据库、Storage、NATS 与 Gateway。新的后台服务顺序执行这个一次性动作；遇到不确认的结果停止，不盲重试。**它不启动录音、提取、配对或使用 GPU，不借用旧的录音 RPC。**

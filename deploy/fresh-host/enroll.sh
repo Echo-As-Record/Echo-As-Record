@@ -4,6 +4,15 @@
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 umask 077
+# Explicit first-enrollment operator input, never inferred from a table, environment or site JSON.
+if (( $# != 0 )); then
+    [[ $# == 2 && $1 == --replace-ear-c32-clean && $2 =~ ^[0-9a-f]{64}$ ]] || {
+        printf 'usage: bash ./enroll.sh [--replace-ear-c32-clean REVIEWED_SHA256]\n' >&2; exit 2;
+    }
+    for receipt in /run/ear-fresh-network/active.json /etc/ear-fresh-network.json; do
+        [[ ! -e $receipt && ! -L $receipt ]] || { printf 'replacement requires a first enrollment\n' >&2; exit 1; }
+    done
+fi
 [[ $(id -u) == 0 && ! -v SUDO_USER && $PWD == /root/* && ${PWD%/*} == /root ]]
 [[ $(realpath -e -- "$PWD") == "$PWD" && $(stat -c '%u:%g:%a' .) == 0:0:700 ]]
 for file in enroll.sh enrollment_paths.py fresh-network fresh-network.service settings.json http.socket http.service; do
@@ -64,7 +73,11 @@ printf '%s ALL=(root) NOPASSWD: NOSETENV: %s set-local *, %s gate *\n' "$account
 visudo -cf "$sudoers" >/dev/null
 systemctl daemon-reload
 for u in ear-fresh-network.service "$name-web.socket" "$name-web.service"; do check_unit "$u"; done
-if [[ ! -e $runtime/active.json ]]; then
+if (( $# != 0 )); then
+    # No fallback if either receipt appears after the preliminary check, the old table is
+    # missing, or the SHA differs. The controller checks again under its root-owned lock.
+    "$ctl" install "$state" "$state/mapped-release/rootfs" "$ports" 8 "$@"
+elif [[ ! -e $runtime/active.json ]]; then
     if [[ -e /etc/ear-fresh-network.json ]]; then
         "$ctl" verify-enrollment "$state" "$state/mapped-release/rootfs" "$ports" 8
         "$ctl" restore
