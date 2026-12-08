@@ -32,6 +32,33 @@ def args(root):
     )
 
 
+@pytest.mark.parametrize(
+    ("code", "output", "absent"),
+    [
+        (0, "not-found", True),
+        (4, "not-found", True),
+        (1, "not-found", False),
+        (4, "", False),
+        (0, "loaded", False),
+        (4, "masked", False),
+    ],
+)
+def test_missing_user_unit_requires_exact_query_result(monkeypatch, code, output, absent):
+    def fake(argv, **kwargs):
+        assert argv == [
+            "/usr/bin/systemctl",
+            "--user",
+            "show",
+            "--property=LoadState",
+            "--value",
+            "ear-test.service",
+        ]
+        return installer.subprocess.CompletedProcess(argv, code, output + "\n")
+
+    monkeypatch.setattr(installer.subprocess, "run", fake)
+    assert installer.user_unit_absent("ear-test.service") is absent
+
+
 def test_plan_is_offline_and_does_not_create_state(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     root = tmp_path / "ear-install"

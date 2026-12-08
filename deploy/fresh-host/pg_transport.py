@@ -34,8 +34,7 @@ def ensure(root, receipt, docker, core):
     if not profile.exists():
         for ext in (".socket", ".service"):
             core.require(
-                not os.path.lexists(units / (name + ext))
-                and systemctl("show", "--property=LoadState", "--value", name + ext) == "not-found",
+                not os.path.lexists(units / (name + ext)) and core.user_unit_absent(name + ext),
                 "unit name collision",
             )
         with socket.socket() as s:

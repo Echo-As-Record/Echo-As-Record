@@ -438,6 +438,18 @@ def enrollment(st):
     }
 
 
+def match_enrollment(st, state, rootfs, excluded, limit):
+    require(
+        st["state"] == str(state)
+        and st["rootfs"] == str(rootfs)
+        and st["excluded"] == sorted(DENY | excluded)
+        and st["limit"] == limit,
+        "enrollment settings changed; independent review required",
+    )
+    if APPROVAL.exists():
+        require(enrollment(st) == json.loads(APPROVAL.read_bytes()), "persisted approval mismatch")
+
+
 def seal_boot():
     st = json.loads((R / "active.json").read_bytes())
     check(st)
@@ -556,11 +568,17 @@ def main(args):
     root_paths()
     with (R / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if len(args) == 5 and args[0] == "install":
+        if len(args) == 5 and args[0] in ("install", "verify-enrollment"):
             # Do NOT grant this operation in sudoers. Run only from root's session.
             require("SUDO_USER" not in os.environ, "install requires independent root session")
             excluded = set(map(int, args[3].split(",")))
-            install(Path(args[1]), Path(args[2]), excluded, int(args[4]))
+            if args[0] == "install":
+                install(Path(args[1]), Path(args[2]), excluded, int(args[4]))
+            else:
+                receipt = R / "active.json"
+                # A boot-only receipt must match this submission before restore installs policy.
+                st = json.loads((receipt if receipt.exists() else APPROVAL).read_bytes())
+                match_enrollment(st, Path(args[1]), Path(args[2]), excluded, int(args[4]))
         elif args in (["seal-boot"], ["restore"]):
             require(
                 "SUDO_USER" not in os.environ, "boot maintenance requires independent root session"

@@ -37,7 +37,7 @@ python3 -IB deploy/fresh-host/install.py verify    --site ~/ear-site.json
 bash ./enroll.sh
 ```
 
-安装器不替换内容不同的既有文件、不清空整张防火墙、不转授任意 sudo。启动时从空授权集开始；冲突的旧防火墙、活跃的不明 worker、意外监听者或动态登记失败都会拒绝。部分失败留下拒绝规则是预期行为；不能靠重新建一份锁或写 `trusted=true` 处理。root 包默认**不开放公网或局域网端口**。Web 的 owner Unix socket 可用 SSH 转发；浏览器端 HTTPS、网关身份和 LAN 回源按站点单独管理。本流程不改已有 Caddy 站点。
+安装器在首次写入前检查目标父目录链必须归 root:root 且不允许组或其他用户写入；已有同名系统单元、非预期加载来源或 drop-in 会阻止准入。重跑必须与本代已批准的排除端口、资源上限和持久化记录一致。安装器不替换内容不同的既有文件、不清空整张防火墙、不转授任意 sudo。启动时从空授权集开始；冲突的旧防火墙、活跃的不明 worker、意外监听者或动态登记失败都会拒绝。部分失败留下拒绝规则是预期行为；不能靠重新建一份锁或写 `trusted=true` 处理。root 包默认**不开放公网或局域网端口**。Web 的 owner Unix socket 可用 SSH 转发；浏览器端 HTTPS、网关身份和 LAN 回源按站点单独管理。本流程不改已有 Caddy 站点。
 
 ## 3. 账号开通与录音分开
 

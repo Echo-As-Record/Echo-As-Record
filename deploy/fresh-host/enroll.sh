@@ -6,7 +6,7 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 umask 077
 [[ $(id -u) == 0 && ! -v SUDO_USER && $PWD == /root/* && ${PWD%/*} == /root ]]
 [[ $(realpath -e -- "$PWD") == "$PWD" && $(stat -c '%u:%g:%a' .) == 0:0:700 ]]
-for file in enroll.sh fresh-network fresh-network.service settings.json http.socket http.service; do
+for file in enroll.sh enrollment_paths.py fresh-network fresh-network.service settings.json http.socket http.service; do
     [[ -f $file && ! -L $file && $(stat -c '%u:%g:%h' "$file") == 0:0:1 ]]
     (( (8#$(stat -c %a "$file") & 022) == 0 ))
 done
@@ -36,6 +36,22 @@ put() {
         install -o root -g root -m "$mode" "$src" "$dst"
     fi
 }
+# Validate all destination ancestors before the first write or privileged exec there.
+/usr/bin/python3 -IB ./enrollment_paths.py "$name"
+check_unit() {
+    local u=$1 load rc=0 fragment drops
+    load=$(systemctl show --property=LoadState --value "$u") || rc=$?
+    if [[ ! -e $unit/$u ]]; then
+        [[ ( $rc == 0 || $rc == 4 ) && $load == not-found ]]
+    else
+        [[ $rc == 0 && $load == loaded ]]
+        fragment=$(systemctl show --property=FragmentPath --value "$u")
+        [[ $fragment == "$unit/$u" ]]
+    fi
+    rc=0; drops=$(systemctl show --property=DropInPaths --value "$u") || rc=$?
+    [[ -z $drops && ( $rc == 0 || ( $load == not-found && $rc == 4 ) ) ]]
+}
+for u in ear-fresh-network.service "$name-web.socket" "$name-web.service"; do check_unit "$u"; done
 [[ -d /usr/local/libexec ]] || install -d -m 0755 /usr/local/libexec
 [[ -d $runtime ]] || install -d -m 0700 "$runtime"
 put fresh-network "$ctl" 755
@@ -43,17 +59,22 @@ put fresh-network.service "$unit/ear-fresh-network.service" 644
 put http.socket "$unit/$name-web.socket" 644
 put http.service "$unit/$name-web.service" 644
 account=$(id -nu 1000); [[ $account =~ ^[a-z_][a-z0-9_-]*$ ]]
-printf '%s ALL=(root) NOPASSWD: NOSETENV: %s set-local *, %s gate *\n' "$account" "$ctl" "$ctl" > network.sudoers
-visudo -cf network.sudoers >/dev/null
+sudoers=$(mktemp -- "$PWD/network.sudoers.XXXXXXXX")
+printf '%s ALL=(root) NOPASSWD: NOSETENV: %s set-local *, %s gate *\n' "$account" "$ctl" "$ctl" > "$sudoers"
+visudo -cf "$sudoers" >/dev/null
+systemctl daemon-reload
+for u in ear-fresh-network.service "$name-web.socket" "$name-web.service"; do check_unit "$u"; done
 if [[ ! -e $runtime/active.json ]]; then
-    if [[ -e /etc/ear-fresh-network.json ]]; then "$ctl" restore
+    if [[ -e /etc/ear-fresh-network.json ]]; then
+        "$ctl" verify-enrollment "$state" "$state/mapped-release/rootfs" "$ports" 8
+        "$ctl" restore
     else "$ctl" install "$state" "$state/mapped-release/rootfs" "$ports" 8; fi
 fi
 # Fail closed if an old table conflicts, if lanes already exist, or if selection drifted.
+"$ctl" verify-enrollment "$state" "$state/mapped-release/rootfs" "$ports" 8
 "$ctl" gate "$selector" -
 if [[ ! -e /etc/ear-fresh-network.json ]]; then "$ctl" seal-boot; fi
-put network.sudoers /etc/sudoers.d/ear-fresh-network 440
-systemctl daemon-reload
+put "$sudoers" /etc/sudoers.d/ear-fresh-network 440
 systemctl enable ear-fresh-network.service
 systemctl enable --now "$name-web.socket"
 printf 'Private Web: /run/%s-web.sock (UID 1000). Network gate: empty. No account workers started.\n' "$name"

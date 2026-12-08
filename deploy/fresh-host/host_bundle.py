@@ -59,6 +59,7 @@ UMask=0077
     static = repo / "deploy/clean-install"
     return {
         "enroll.sh": (repo / "deploy/fresh-host/enroll.sh").read_bytes(),
+        "enrollment_paths.py": (repo / "deploy/fresh-host/enrollment_paths.py").read_bytes(),
         "fresh-network": (static / "fresh_network.py").read_bytes(),
         "fresh-network.service": (static / "ear-fresh-network.service").read_bytes(),
         "settings.json": json.dumps(settings, sort_keys=True).encode(),

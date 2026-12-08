@@ -12,10 +12,21 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "account-runtime"))
 try:
+    import enrollment_paths
     import fresh_provision_loop
     import host_bundle
 finally:
     del sys.path[:2]
+
+
+@pytest.mark.parametrize("mode", [0o040775, 0o120755, 0o100755])
+def test_root_destination_refuses_unsafe_ancestor(monkeypatch, mode):
+    def inspect(p):
+        return SimpleNamespace(st_uid=0, st_gid=0, st_mode=mode if p.name == "unsafe" else 0o040755)
+
+    monkeypatch.setattr(Path, "lstat", inspect)
+    with pytest.raises(ValueError, match="unsafe destination directory"):
+        enrollment_paths.check_dirs(Path("/unsafe/new"), may_create=True)
 
 
 def test_handoff_deterministic_and_not_a_secret_export(tmp_path):

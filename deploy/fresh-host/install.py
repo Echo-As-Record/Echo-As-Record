@@ -149,6 +149,17 @@ def run(argv, *, data=None, env=None):
     return p.stdout.strip()
 
 
+def user_unit_absent(name):
+    # Only this read-only query may interpret systemd's EXIT_UNKNOWN (4).
+    p = subprocess.run(
+        ["/usr/bin/systemctl", "--user", "show", "--property=LoadState", "--value", name],
+        stdin=subprocess.DEVNULL,
+        text=True,
+        capture_output=True,
+    )
+    return p.returncode in (0, 4) and p.stdout.strip() == "not-found"
+
+
 def mount(p, target, ro=False):
     return ["--mount", f"type=bind,source={p},target={target}" + (",readonly" if ro else "")]
 

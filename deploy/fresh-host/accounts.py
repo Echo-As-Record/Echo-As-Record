@@ -88,7 +88,7 @@ WantedBy=default.target
                 unit,
             )
         )
-        and ctl("show", "--property=LoadState", "--value", unit_name) == "not-found",
+        and core.user_unit_absent(unit_name),
         "partial or occupied admission; refusing to adopt/retry",
     )
     settings = reviewed_recording(contract, docker)

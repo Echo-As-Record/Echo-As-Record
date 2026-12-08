@@ -40,6 +40,30 @@ def test_reject_unsafe_dynamic_arguments(raw):
         m.parse_lanes(raw, m.DENY | {45111}, 3)
 
 
+def test_rerun_requires_same_scope_and_boot_approval(tmp_path, monkeypatch):
+    approval = tmp_path / "boot.json"
+    monkeypatch.setattr(m, "APPROVAL", approval)
+    rootfs = tmp_path / "rootfs"
+    st = dict(
+        state=str(tmp_path),
+        rootfs=str(rootfs),
+        excluded=sorted(m.DENY | {45111}),
+        limit=8,
+        site=SITE,
+        others={},
+        controller="controller",
+        pins={},
+    )
+    m.match_enrollment(st, tmp_path, rootfs, {45111}, 8)
+    with pytest.raises(m.Refused, match="settings changed"):
+        m.match_enrollment(st, tmp_path, rootfs, {45111, 45112}, 8)
+    approval.write_text(json.dumps(m.enrollment(st)))
+    m.match_enrollment(st, tmp_path, rootfs, {45111}, 8)
+    approval.write_text(json.dumps(m.enrollment(st) | {"controller": "old"}))
+    with pytest.raises(m.Refused, match="approval mismatch"):
+        m.match_enrollment(st, tmp_path, rootfs, {45111}, 8)
+
+
 def test_exact_role_projection_and_canonical_generation(tmp_path):
     rows = m.parse_lanes(RAW, m.DENY, 1)
     assert m.endpoints(rows) == {40000: ("storage", A), 40001: ("gateway", A)}
