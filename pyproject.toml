@@ -112,6 +112,6 @@ include = ["modules", "tools", "tests"]
 [tool.pytest.ini_options]
 # Test helpers import the repo-local tools namespace, not an installed package.
 pythonpath = ["."]
-testpaths = ["modules", "tests", "deploy/account-runtime"]
+testpaths = ["modules", "tests", "deploy/account-runtime", "deploy/fresh-host", "deploy/clean-install/test_fresh_network.py"]
 markers = ["nats: isolated real JetStream (EAR_RUN_NATS_TESTS=1)", "postgres: real PostgreSQL integration (EAR_RUN_POSTGRES_TESTS=1)"]
 addopts = ["--import-mode=importlib"]

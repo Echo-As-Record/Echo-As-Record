@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -31,6 +32,7 @@ from pydantic import ValidationError
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 try:
+    import clean_network_guard
     import managed_runtime as runtime
     import octopus_mapped_runtime as m
     import recording_slot
@@ -64,6 +66,9 @@ def no_live_transports(monkeypatch):
     monkeypatch.setattr(m.launch.Linux, "__init__", forbidden)
     # Module-private facades: never patch pytest's/global os, signal or pathlib.
     monkeypatch.setattr(m, "os", SimpleNamespace(**vars(os)))
+    monkeypatch.setattr(
+        clean_network_guard, "subprocess", SimpleNamespace(run=forbidden, DEVNULL=-3)
+    )
 
 
 def host_owner(info, **changes):
@@ -76,7 +81,7 @@ def host_owner(info, **changes):
 def production(tmp_path, monkeypatch):
     """Complete six-selector assembly, six API directory binds, two static homes."""
     root = tmp_path / "synthetic"
-    host = root / "host-control"
+    host = root / "host"
     mapped = root / "mapped"
     host.mkdir(parents=True, mode=0o700)
     mapped.mkdir(mode=0o700)
@@ -101,6 +106,22 @@ def production(tmp_path, monkeypatch):
     monkeypatch.setattr(m.os, "fstat", fstat)
     monkeypatch.setattr(m.os, "geteuid", lambda: 1000)
     monkeypatch.setattr(m.os, "getegid", lambda: 1000)
+    # Exercise real local flocks/inodes in CI even when the test UID differs
+    # from the installation's host UID (1000). Production has no UID override.
+    monkeypatch.setattr(m.offline_lock, "_HOST", os.geteuid())
+    fresh_pin = m.offline_lock.initialize_fresh_lock(host)
+    monkeypatch.setattr(m.fresh_docker_target, "_HOST", os.geteuid())
+    client, sock = host / "docker-client-fixture", host / "selected-daemon.sock"
+    client.write_bytes(b"never execute this fixture")
+    client.chmod(0o700)
+    with socket.socket(socket.AF_UNIX) as listener:
+        fd = os.open(host, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            listener.bind(f"/proc/self/fd/{fd}/{sock.name}")
+        finally:
+            os.close(fd)
+    sock.chmod(0o600)
+    target_pin = m.fresh_docker_target.capture_fresh_docker(client, sock, "fixture-host")
     control = host / "lanes"
     control.mkdir(mode=0o700)
     inv = m.HostInventory(
@@ -237,6 +258,15 @@ def production(tmp_path, monkeypatch):
     return SimpleNamespace(
         inventory=inv,
         binding=binding,
+        fresh_binding=m.BindingConfig.model_validate(
+            {
+                **binding.model_dump(mode="json"),
+                "installation_mode": "fresh",
+                "version": 2,
+                "fresh_docker": target_pin,
+                **fresh_pin,
+            }
+        ),
         assembly=assembly,
         path=path,
         config_path=config_path,
@@ -493,11 +523,33 @@ def api(production, tmp_path, monkeypatch):
         secret=SECRET,
     )
     target = SimpleNamespace(client=m._DOCKER, socket=m._SOCKET)
-    broker = Mock(return_value=target)
+    pin = p.fresh_binding.fresh_docker
+    fresh_target = m.local._DockerTarget(
+        "octopus-rootless",
+        Path(pin.socket),
+        "0:0",
+        pin.socket_identity,
+        Path(pin.client),
+        pin.client_identity,
+        fresh=True,
+    )
+
+    def choose(mode, **kwargs):
+        assert mode == "octopus-rootless"
+        if not kwargs:
+            return target
+        assert kwargs == {"fresh": pin.model_dump(mode="json")}
+        return fresh_target
+
+    broker = Mock(side_effect=choose)
     monkeypatch.setattr(m.local, "_broker_target", broker)
 
     def docker(*args, target):
-        assert target.client == m._DOCKER and target.socket == m._SOCKET
+        assert (target.client, target.socket) == (
+            (Path(pin.client), Path(pin.socket))
+            if p.binding.version == 2
+            else (m._DOCKER, m._SOCKET)
+        )
         state.calls.append(args)
         if args[:2] == ("container", "inspect"):
             assert args == (
@@ -621,7 +673,7 @@ def test_api_explicit_group_add_still_rejected(api):
 def test_api_rejects_drift_without_secret_output(production, api, capfd, case, installation_mode):
     p = production
     if installation_mode == "fresh":
-        p.binding = p.binding.model_copy(update={"installation_mode": "fresh"})
+        p.binding = p.fresh_binding
         api.info.update(static_accounts=0, static_subjects=[], managed_accounts_only=True)
         api.view = m.ApiView(p.inventory, p.binding, p.path)
     if case in {"uid-map", "gid-map"}:
@@ -701,9 +753,8 @@ def test_actual_metadata_probe_binds_snapshot_and_enforces_daemon_inaccessibilit
     fresh = installation_mode == "fresh"
     if fresh:
         p.config_path.write_text(json.dumps({"mode": "production", "accounts": []}))
-        p.binding = p.binding.model_copy(
+        p.binding = p.fresh_binding.model_copy(
             update={
-                "installation_mode": "fresh",
                 "api_config_sha256": hashlib.sha256(p.config_path.read_bytes()).hexdigest(),
             }
         )
@@ -1607,9 +1658,18 @@ def test_retained_probe_must_belong_to_existing_live_api_catalog(production, api
 
 
 @pytest.fixture
-def fresh(production, api):
+def fresh(production, api, monkeypatch):
     p = production
-    p.binding = p.binding.model_copy(update={"installation_mode": "fresh"})
+    api.network_calls = []
+
+    def controller(args, **kwargs):
+        assert args[:3] == ["/usr/bin/sudo", "-n", clean_network_guard.FRESH_CONTROL]
+        assert args[3] in {"set-local", "gate"} and args[-1] == "-"
+        api.network_calls.append(args[3])
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(clean_network_guard.subprocess, "run", controller)
+    p.binding = p.fresh_binding
     api.info.update(static_accounts=0, static_subjects=[], managed_accounts_only=True)
     api.view = m.ApiView(p.inventory, p.binding, p.path)
     return p, api
@@ -1622,6 +1682,14 @@ def test_explicit_fresh_attests_zero_static_and_builds_without_existing(fresh):
     mapped = m.assemble(p.inventory, p.path, p.binding)
     mapped.check_launches(p.inventory)
     assert mapped.existing is None and mapped.reserved_subjects() == frozenset()
+    assert api.network_calls and set(api.network_calls) == {"set-local", "gate"}
+    assert mapped.backend.fresh_network is True
+    assert mapped.backend._broker_target() is mapped.backend.attest.docker_target()
+    assert mapped.backend._broker_target().client == Path(p.binding.fresh_docker.client)
+    assert all(
+        call.kwargs == {"fresh": p.binding.fresh_docker.model_dump(mode="json")}
+        for call in api.broker.call_args_list
+    )
     assert len(p.assembly.launches) == 6
     api.info["static_accounts"] = 2
     api.info["static_subjects"] = ["static-alpha", "static-beta"]
@@ -1662,13 +1730,32 @@ def test_default_existing_rejects_zero_static_opt_in(api):
         api.view()
 
 
+def test_fresh_warm_probe_exec_uses_same_bound_target(fresh):
+    p, api = fresh
+    warm = Mock()
+    warm.query.return_value = [api.info, None]
+    api.view.warm = warm
+    api.view()
+    args = warm.query.call_args.args[1]
+    pin = p.binding.fresh_docker
+    assert args[:6] == (
+        pin.client,
+        "--config",
+        "/proc/self/fd",
+        "--host",
+        "unix://" + pin.socket,
+        "exec",
+    )
+    assert api.view.docker_target().socket == Path(pin.socket)
+
+
 def test_fresh_refuses_existing_selectors(production):
     p = production
     extra = existing_selectors(p)
     p.path.write_text(
         json.dumps(asdict(replace(p.assembly, launches=(*p.assembly.launches, *extra))))
     )
-    binding = p.binding.model_copy(update={"installation_mode": "fresh"})
+    binding = p.fresh_binding
     with pytest.raises(ValueError, match=ERROR):
         m.ApiView(p.inventory, binding, p.path)
 
@@ -1691,9 +1778,7 @@ def test_cli_installation_mode_must_match_binding(production, monkeypatch, capfd
     monkeypatch.setattr(m.os, "umask", Mock())
     monkeypatch.setattr(m.launch, "_protected_bytes", lambda _: b"{}")
     config = m.HostConfig(enabled=True, inventory=p.inventory)
-    binding = p.binding.model_copy(
-        update={"installation_mode": "existing" if mode == "fresh" else "fresh"}
-    )
+    binding = p.binding if mode == "fresh" else p.fresh_binding
     monkeypatch.setattr(
         m,
         "read_document",
@@ -1732,7 +1817,7 @@ def test_cli_explicit_mode_reaches_assembly_without_live_operations(
     monkeypatch.setattr(m.os, "umask", Mock())
     monkeypatch.setattr(m.launch, "_protected_bytes", lambda _: b"{}")
     config = m.HostConfig(enabled=True, inventory=p.inventory)
-    binding = p.binding.model_copy(update={"installation_mode": mode})
+    binding = p.fresh_binding if mode == "fresh" else p.binding
     monkeypatch.setattr(
         m,
         "read_document",
@@ -1759,6 +1844,7 @@ def test_cli_explicit_mode_reaches_assembly_without_live_operations(
                 "--once",
                 "--installation-mode",
                 mode,
+                *(["--provision-only"] if mode == "fresh" else []),
             ]
         )
         == 0
@@ -1767,6 +1853,97 @@ def test_cli_explicit_mode_reaches_assembly_without_live_operations(
     assert host.call_args.kwargs["mapped"] is assembled
     assert run.call_args.kwargs["serve"] is False
     assert capfd.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        ["--once"],
+        ["--serve"],
+        ["--provision-only", "--serve"],
+        ["--once", "--provision-only", "--warm-helper-limit", "1"],
+    ],
+)
+def test_generation_rejects_scheduler_cli_before_assembly(production, monkeypatch, capfd, action):
+    p = production
+    monkeypatch.setattr(m.os, "umask", Mock())
+    monkeypatch.setattr(m.launch, "_protected_bytes", lambda _: b"{}")
+    config = m.HostConfig(enabled=True, inventory=p.inventory)
+    monkeypatch.setattr(
+        m,
+        "read_document",
+        lambda path: (
+            config.model_dump() if path.name == "inventory.json" else p.fresh_binding.model_dump()
+        ),
+    )
+    assemble = Mock(side_effect=AssertionError("ungranted assembly"))
+    monkeypatch.setattr(m, "assemble", assemble)
+    assert (
+        m.main(
+            [
+                "--installation-mode",
+                "fresh",
+                "--mapped",
+                "--config",
+                "/host/inventory.json",
+                "--assembly",
+                "/host/assembly.json",
+                "--binding",
+                "/host/binding.json",
+                "--slot-directory",
+                "/host/slot",
+                *action,
+            ]
+        )
+        == 1
+    )
+    assert not assemble.called and json.loads(capfd.readouterr().out)["status"] == "unavailable"
+
+
+@pytest.mark.parametrize(
+    "wrong_arg", [None, "--slot-directory", "--assembly", "--binding", "--config"]
+)
+def test_v1_fresh_serve_only_at_exact_legacy_site(production, monkeypatch, capfd, wrong_arg):
+    p = production
+    root = p.path.parent
+    monkeypatch.setattr(m, "_LEGACY_CLEAN", root)
+    binding = m.BindingConfig.model_validate(
+        p.binding.model_dump() | {"installation_mode": "fresh"}
+    )
+    m.ApiView(p.inventory, binding, p.path)  # also checks inventory paths and mounts
+    with pytest.raises(ValueError):
+        m.ApiView(
+            p.inventory.model_copy(
+                update={"managed_runtime_resources_directory": root / "other/lanes"}
+            ),
+            binding,
+            p.path,
+        )
+    config = m.HostConfig(enabled=True, inventory=p.inventory)
+    monkeypatch.setattr(m.os, "umask", Mock())
+    monkeypatch.setattr(m.launch, "_protected_bytes", lambda _: b"{}")
+    monkeypatch.setattr(
+        m,
+        "read_document",
+        lambda path: config.model_dump() if path.name == "inventory.json" else binding.model_dump(),
+    )
+    assembled, run = Mock(), Mock(return_value=m.Report("done"))
+    monkeypatch.setattr(m, "assemble", assembled)
+    monkeypatch.setattr(m, "OctopusRuntime", Mock(return_value=SimpleNamespace(run=run)))
+    opts = ["--installation-mode", "fresh", "--mapped", "--serve"]
+    for flag, name in [
+        ("--config", "inventory.json"),
+        ("--binding", "binding.json"),
+        ("--assembly", "assembly.json"),
+        ("--slot-directory", "slot"),
+    ]:
+        opts += [flag, str(root / ("unrecognized" if flag == wrong_arg else "host") / name)]
+    assert m.main(opts) == (0 if wrong_arg is None else 1)
+    assert assembled.called == run.called == (wrong_arg is None)
+    if wrong_arg is None:
+        assert run.call_args.kwargs["serve"] is True
+    else:
+        assert json.loads(capfd.readouterr().out)["status"] == "unavailable"
 
 
 def test_fresh_refuses_retained_selectors(production):
@@ -1783,7 +1960,7 @@ def test_fresh_refuses_retained_selectors(production):
     p.path.write_text(
         json.dumps(asdict(replace(p.assembly, launches=(*p.assembly.launches, retained))))
     )
-    binding = p.binding.model_copy(update={"installation_mode": "fresh"})
+    binding = p.fresh_binding
     with pytest.raises(ValueError):
         m.ApiView(p.inventory, binding, p.path)
 
@@ -1792,25 +1969,134 @@ def test_fresh_refuses_retained_selectors(production):
     "provisioning, expected",
     [({C: "ready"}, "done"), ({C: "unknown"}, "degraded"), ({C: "retry"}, "degraded")],
 )
-def test_provision_only_never_selects_work_or_touches_gpu(
-    wiring, smoke, monkeypatch, provisioning, expected
+def test_provision_only_holds_fresh_lock_never_selects_work_or_touches_gpu(
+    wiring, production, monkeypatch, provisioning, expected
 ):
     cfg, mapped, slot_path, _events = wiring
-    host = m.OctopusRuntime(cfg, slot_path, mapped=mapped, smoke=smoke.lock, provision_only=True)
-    reconcile = Mock(return_value=(provisioning, provisioning))
+    lock = m.SmokeLock(production.fresh_binding)
+    host = m.OctopusRuntime(cfg, slot_path, mapped=mapped, smoke=lock, provision_only=True)
+
+    def under_lock(*args, **kwargs):
+        assert_flock(production.fresh_binding.smoke_path, held=True)
+        dispatcher = m.OctopusRuntime(
+            cfg, slot_path, mapped=mapped, smoke=m.SmokeLock(production.fresh_binding)
+        )
+        with pytest.raises(ValueError, match=ERROR):
+            dispatcher._mapped_recording(set(), {}, forbidden, forbidden, Event())
+        assert m.SmokeLock(production.fresh_binding).acquire() is False
+        return provisioning, provisioning
+
+    reconcile = Mock(side_effect=under_lock)
     monkeypatch.setattr(host, "_reconcile", reconcile)
     forbidden = Mock(side_effect=AssertionError("work admission forbidden"))
     monkeypatch.setattr(host, "_mapped_recording", forbidden)
     monkeypatch.setattr(host, "_dispatch", forbidden)
-    monkeypatch.setattr(smoke.lock, "acquire", forbidden)
     mapped.backend.verify_ready.side_effect = forbidden
     reports = []
     result = host.run(serve=False, stop=Event(), report=reports.append)
     assert result.status == expected and result.provisioning == provisioning
     assert result.prerequisites == {} and result.extraction == {}
     assert reconcile.call_count == 1 and not forbidden.called
-    assert smoke.lock.fd is None and not smoke.lock.unknown
+    assert lock.fd is None and not lock.unknown
+    assert_flock(production.fresh_binding.smoke_path, held=False)
     assert FairSlot(slot_path, ()).pending() is None
+
+
+@pytest.mark.parametrize("publish", [False, True])
+def test_account_only_readiness_is_publication_readback_not_service_preparation(
+    env, wiring, production, monkeypatch, publish
+):
+    # Real mapped layout/account directory handlers; service verification is the
+    # wiring fixture's synthetic backend, not a live PostgreSQL/Gateway proof.
+    cfg, mapped, slot_path, events = wiring
+    host = m.OctopusRuntime(
+        cfg,
+        slot_path,
+        mapped=mapped,
+        smoke=m.SmokeLock(production.fresh_binding),
+        provision_only=True,
+    )
+    denied = Mock(side_effect=AssertionError("work admission forbidden"))
+    monkeypatch.setattr(host, "_mapped_recording", denied)
+    mapped.backend.verify_ready.side_effect = denied
+    if not publish:
+        # An apparent successful publish with no real CAS must NOT mark ready.
+        monkeypatch.setattr(type(mapped.layout), "publish", lambda *args: events.append("no-cas"))
+    report = host.run(serve=False, stop=Event(), report=lambda _: None)
+    assert "prepare" in events and "services" in events
+    assert env.directory.runtime_status(C) == ("active", "ready" if publish else "pending")
+    assert report.provisioning[C] == ("ready" if publish else "unknown")
+    assert report.recording is None and not report.extraction and not denied.called
+    assert ("publish" in events) == publish
+
+
+@pytest.mark.parametrize("case", ["held", "durable-unknown", "missing", "changed"])
+def test_fresh_maintenance_refuses_before_provision(wiring, production, case):
+    cfg, mapped, slot_path, events = wiring
+    binding = production.fresh_binding
+    dispatch = m.SmokeLock(binding)
+    host = m.OctopusRuntime(
+        cfg, slot_path, mapped=mapped, smoke=m.SmokeLock(binding), provision_only=True
+    )
+    if case == "held":
+        assert dispatch.acquire()
+        try:
+            assert (
+                host.run(serve=False, stop=Event(), report=lambda _: None).status
+                == "offline_lock_busy"
+            )
+            assert_flock(binding.smoke_path, held=True)
+        finally:
+            dispatch.release()
+    else:
+        if case == "durable-unknown":
+            claim = hold_claim(slot_path)
+        elif case == "missing":
+            binding.smoke_path.unlink()
+        else:
+            binding.smoke_path.write_bytes(b"0" * 64)
+        with pytest.raises((ValueError, OSError)):
+            host.run(serve=False, stop=Event(), report=lambda _: None)
+        if case == "durable-unknown":
+            assert FairSlot(slot_path, ()).pending() == claim
+        if case == "missing":
+            assert not binding.smoke_path.exists()
+    assert not (slot_path.parent / runtime._BINDING).exists() and not events
+    assert host.smoke.fd is None
+
+
+def test_fresh_and_retained_do_not_substitute_each_others_lock(production, monkeypatch):
+    p = production
+    monkeypatch.setattr(m, "_SMOKE", p.smoke_path)
+    lock = m.SmokeLock(p.fresh_binding)
+    assert lock.acquire()
+    try:
+        assert_flock(p.fresh_binding.smoke_path, held=True)
+        assert_flock(p.smoke_path, held=False)
+    finally:
+        lock.release()
+    for wrong in (
+        {**p.binding.model_dump(), "installation_mode": "fresh"},
+        {**p.fresh_binding.model_dump(), "installation_mode": "existing"},
+        {**p.fresh_binding.model_dump(), "smoke_path": str(p.smoke_path)},
+        {**p.fresh_binding.model_dump(), "smoke_path": str(p.fresh_binding.smoke_path) + "/./"},
+    ):
+        with pytest.raises(ValidationError):
+            m.BindingConfig.model_validate(wrong)
+    other = p.fresh_binding.model_copy(update={"smoke_path": Path("/other/offline-execution/lock")})
+    with pytest.raises(ValueError, match=ERROR):
+        m.ApiView(p.inventory, other, p.path)
+
+
+@pytest.mark.parametrize(
+    "network, ports", [("host", {}), ("bridge", {}), ("none", {"80/tcp": [{}]})]
+)
+def test_fresh_admission_not_just_preflight_requires_private_api(fresh, network, ports):
+    _, api = fresh
+    api.inspect.update(network=network, ports=ports)
+    with pytest.raises(ValueError, match=ERROR):
+        api.view()
+    assert not any(call[0] == "exec" for call in api.calls)
 
 
 @pytest.mark.parametrize(

@@ -1,0 +1,19 @@
+[Unit]
+Description=Verify the pinned Ear fresh generation and install empty local-only network sets
+After=local-fs.target nftables.service
+Before=user@1000.service
+RequiresMountsFor=/home
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+RuntimeDirectory=ear-fresh-network
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/local/libexec/ear-fresh-network restore
+RemainAfterExit=yes
+# No ExecStop/rollback: stopping this unit must not open the host namespace.
+
+[Install]
+WantedBy=multi-user.target
