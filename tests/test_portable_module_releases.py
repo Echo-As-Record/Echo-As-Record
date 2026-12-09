@@ -82,6 +82,8 @@ def test_minimal_release_and_optional_upgrade(tmp_path):
         assert request(port, controls + "/recording_upload", bearer=key)[0] == 404
     with process(core, env, port, tmp_path):
         assert not inventory(secret) and not inventory(key)
+        with ui["browser"](chrome, port) as driver:
+            step(driver, "login_ready", subject=subject, token=key)
     # Install an application not known to the release. Its executable Web assets
     # are trusted only after the independent deployer grant. No Python is loaded.
     data = root.parents[2]

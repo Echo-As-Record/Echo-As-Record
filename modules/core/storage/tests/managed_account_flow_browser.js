@@ -169,12 +169,9 @@ async function main() {
           !(${visible('#account-runtime-initialize')})`));
       } else if (action === 'ready' || action === 'login_ready') {
         if (action === 'login_ready') {
-          // Signing in from the account route itself sends provisioned users home.
-          await login(token, '?view=settings&item=application-modules');
-          const accountLink = '#results-settings-nav a[href$="item=account"]';
-          await waitFor('account settings navigation', () => page(`${visible(accountLink)} &&
-            ${visible('[data-policy-module="activity_notes"] button')}`));
-          await click(accountLink);
+          // The settings root opens the account panel even with no applications.
+          // Signing in from the explicit account route would redirect home.
+          await login(token, '?view=settings');
         }
         // A cold service needs to finish broker, database and process checks.
         // Observe the real poll cycle; never resubmit a pending initialization.
