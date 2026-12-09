@@ -15,6 +15,7 @@ from pathlib import Path
 
 import httpx
 import provision_local as local
+from ear_api.account_directory import AccountDirectory
 from ear_api.interaction_paths import require_private_settings_root
 from ear_storage_client.remote import RemoteStorageClient
 from provision_accounts import (
@@ -208,6 +209,7 @@ class Backend:
         ):
             raise UnknownOutcome("wrong lane binding")
         require_private_settings_root(lane.root)
+        AccountDirectory(self.inventory.account_directory_file).verify_personal_lease(plan.subject)
         if plan.subject in self.live:
             prior, _, healthy, result = self.live[plan.subject]
             if prior != lane:

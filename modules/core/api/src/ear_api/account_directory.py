@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import stat
+import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -20,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 from ear_api.directory_pages import DIRECTORY_BYTES as _LIMIT
 from ear_api.directory_primitives import MAX_REVISION, GatewayError, decode_json_object
+from ear_api.interaction_paths import _mount_id
 from ear_api.private_settings import PrivateSettingsFile
 
 _UNAVAILABLE = "account_directory_unavailable"
@@ -430,18 +432,44 @@ class AccountDirectory:
             0o600,
             dir_fd=directory,
         )
-        info = os.fstat(fd)
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or stat.S_IMODE(info.st_mode) != 0o600
-            or info.st_uid != os.geteuid()
-            or info.st_nlink != 1
-            or info.st_size != 0
-            or info.st_dev != os.fstat(directory).st_dev
-        ):
+        try:
+            info = os.fstat(fd)
+            # A Linux overlay can report different devices for its regular files
+            # and directories. Conversely, a file bind mount can share st_dev.
+            # Compare the actual kernel mount of the two open descriptors.
+            same_mount = (
+                _mount_id(fd) == _mount_id(directory)
+                if sys.platform == "linux"
+                else info.st_dev == os.fstat(directory).st_dev
+            )
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or stat.S_IMODE(info.st_mode) != 0o600
+                or info.st_uid != os.geteuid()
+                or info.st_nlink != 1
+                or info.st_size != 0
+                or not same_mount
+            ):
+                raise ValueError("invalid personal lease")
+            return fd
+        except (OSError, ValueError):
             os.close(fd)
-            raise GatewayError(503, _UNAVAILABLE)
-        return fd
+            raise GatewayError(503, _UNAVAILABLE) from None
+
+    def verify_personal_lease(self, subject: str) -> None:
+        """Check the same kernel admission mechanism before publishing a portable lane."""
+        request = _input(_SubjectInput, subject=subject)
+        with self._file.locked(write=False) as directory:
+            if self._physical_status(self._read(directory), request.subject) not in (
+                ("active", "pending"),
+                ("active", "ready"),
+            ):
+                raise GatewayError(503, _UNAVAILABLE)
+            fd = self._lease_fd(directory, request.subject, create=True)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            finally:
+                os.close(fd)
 
     @contextmanager
     def personal_request_lease(

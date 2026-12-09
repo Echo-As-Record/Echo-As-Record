@@ -14,8 +14,8 @@ const feedback = '/v1/feedback';
 const uuid7 = '[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
 const statusRoute = new RegExp(`^${feedback}/(${uuid7})/status$`);
 function requireThat(ok, label) { if (!ok) throw Error(label); }
-async function waitFor(label, check) {
-  const deadline = Date.now() + 12000;
+async function waitFor(label, check, timeout = 12000) {
+  const deadline = Date.now() + timeout;
   do { if (await check()) return; await sleep(60); } while (Date.now() < deadline);
   throw Error(`${label} was not observed`);
 }
@@ -56,11 +56,6 @@ async function main() {
         } else if (verb === 'GET' && url.startsWith(origin + '/')) {
           const match = statusRoute.exec(url.slice(origin.length));
           if (match) statusReads.push(match[1]);
-        }
-      }
-      if (method === 'Network.responseReceived' && params.response.status >= 400) {
-        for (const route of ['/v1/me', '/v1/session', accounts, runtime]) {
-          if (params.response.url === origin + route) console.error(`browser ${route} HTTP ${params.response.status}`);
         }
       }
       if (method === 'Fetch.requestPaused') paused = params;
@@ -173,9 +168,18 @@ async function main() {
         await waitFor('pending initialization UI', () => page(`${status('#account-runtime-status', '正在初始化个人数据环境')} &&
           !(${visible('#account-runtime-initialize')})`));
       } else if (action === 'ready') {
-        await waitFor('ready initialization UI on the same login', () => page(`${status('#multiuser-subject', subject)} &&
-          ${status('#account-runtime-status', '个人数据环境已就绪')} && !(${visible('#managed-lane-status')}) &&
-          !(${visible('#account-runtime-initialize')})`));
+        // A cold service needs to finish broker, database and process checks.
+        // Observe the real poll cycle; never resubmit a pending initialization.
+        try {
+          await waitFor('ready initialization UI on the same login', () => page(`${status('#multiuser-subject', subject)} &&
+            ${status('#account-runtime-status', '个人数据环境已就绪')} && !(${visible('#managed-lane-status')}) &&
+            !(${visible('#account-runtime-initialize')})`), 35000);
+        } catch (error) {
+          const checks = await page(`[${status('#account-runtime-status', '正在初始化')},
+            ${status('#account-runtime-status', '服务已报告就绪')}, ${visible('#managed-lane-status')}, navigator.onLine]`);
+          console.error('browser pending, session unavailable, lane locked, online', checks);
+          throw error;
+        }
         requireThat(sent(runtime).length === 1, 'ready UI resubmitted initialization');
       } else if (action === 'personal_module') {
         // Independent of a model provider: exercise the account's own durable switch.

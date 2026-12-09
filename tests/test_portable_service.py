@@ -119,3 +119,25 @@ def test_real_account_services(monkeypatch):
                                     headers={"Authorization": "Bearer " + verified.storage_token},
                                 )
                                 assert resp.status_code == (200 if other == subject else 401)
+
+
+def test_private_lease_refuses_foreign_or_unverifiable_mount(tmp_path, monkeypatch):
+    from ear_api import account_directory as directory
+    from ear_api.directory_primitives import GatewayError
+
+    fd = os.open(tmp_path, os.O_DIRECTORY)
+    try:
+        lease = directory.AccountDirectory._lease_fd(fd, "example", create=True)
+        os.close(lease)
+        monkeypatch.setattr(directory, "_mount_id", lambda value: 1 if value == fd else 2)
+        with pytest.raises(GatewayError):
+            directory.AccountDirectory._lease_fd(fd, "example", create=False)
+
+        def failed(_):
+            raise ValueError("unavailable")
+
+        monkeypatch.setattr(directory, "_mount_id", failed)
+        with pytest.raises(GatewayError):
+            directory.AccountDirectory._lease_fd(fd, "example", create=False)
+    finally:
+        os.close(fd)
