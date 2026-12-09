@@ -27,10 +27,10 @@ def step(driver: subprocess.Popen, action: str, **fields) -> dict:
     with selectors.DefaultSelector() as wait:
         wait.register(driver.stdout, selectors.EVENT_READ)
         if not wait.select(45):
-            raise ValueError("browser stage timed out: " + action)
+            sys.exit("FAIL: timed out waiting for browser action " + action)
     line = driver.stdout.readline(4096)
     if not line.endswith(b"\n"):
-        raise ValueError("browser stage failed: " + action)
+        sys.exit("FAIL: browser did not finish action " + action)
     reply = json.loads(line)
     if reply.get("ok") is not True:
         raise ValueError("browser did not confirm: " + action)
@@ -75,30 +75,35 @@ def main() -> None:
             )
             if args.expect == "directory-only":
                 step(driver, "directory_only", subject=subject, token=user["credential"])
-                print(
-                    "PASS: owner created ordinary account in WebUI; ordinary login confirmed; "
+                result = (
+                    "owner created ordinary account in WebUI; ordinary login confirmed; "
                     "personal initialization explicitly unavailable (not ready)."
                 )
             else:
                 step(driver, "uninitialized", subject=subject, token=user["credential"])
                 step(driver, "initialize_any")
                 step(driver, "ready", subject=subject)
-                print("PASS: ordinary account initialized and reached ready in WebUI.")
+                result = "ordinary account initialized and reached ready in WebUI."
         finally:
             assert driver.stdin and driver.stdout
             driver.stdin.close()
             try:
-                driver.wait(timeout=5)
+                driver.wait(timeout=12)
             except subprocess.TimeoutExpired:
                 with suppress(ProcessLookupError):
                     os.killpg(driver.pid, signal.SIGKILL)
                 driver.wait()
             driver.stdout.close()
+        if driver.returncode != 0:
+            sys.exit("FAIL: browser driver did not exit cleanly")
+    print("PASS: " + result)
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, KeyError, TypeError):
+    except OSError as exc:
+        sys.exit(f"FAIL: browser harness filesystem or pipe error (errno={exc.errno})")
+    except (ValueError, KeyError, TypeError):
         # Never dump driver replies, credentials, form input, or request bodies.
         sys.exit("FAIL: check fresh instance, handoff, Chromium and expected runtime capability.")

@@ -33,8 +33,14 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - run: uv sync --locked
-      - name: Select browser for disposable WebUI acceptance
-        run: echo "EAR_PORTABLE_CHROME=$(command -v google-chrome)" >> "$GITHUB_ENV" && command -v google-chrome
+      - name: Install pinned Chromium headless shell for the test driver only
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/portable-browsers
+        run: |
+          npx --yes playwright@1.63.0 install --only-shell chromium
+          shell=$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell)
+          test -x "$shell"
+          echo "EAR_PORTABLE_CHROME=$shell" >> "$GITHUB_ENV"
       - name: Compose from empty project, UI and persisted identities
         if: matrix.kind == 'compose'
         run: EAR_RUN_PORTABLE_COMPOSE=1 uv run --no-sync pytest -q tests/test_portable_compose.py

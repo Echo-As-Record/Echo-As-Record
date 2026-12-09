@@ -260,12 +260,22 @@ async function main() {
   } finally {
     commands?.close();
     process.stdin.pause();
-    socket?.close();
     if (browser.pid && browser.exitCode === null && browser.signalCode === null) {
-      const exited = once(browser, 'exit', {signal:AbortSignal.timeout(2500)});
-      browser.kill();
-      await exited;
+      // Ask Chrome to flush the profile before the caller removes its private directory.
+      // A TERM during its final writes can leave the profile racing with test cleanup.
+      const exited = once(browser, 'exit', {signal:AbortSignal.timeout(6000)});
+      if (socket?.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({id: 2147483647, method:'Browser.close'}));
+      } else browser.kill();
+      try { await exited; } catch {
+        if (browser.exitCode === null && browser.signalCode === null) {
+          const killed = once(browser, 'exit', {signal:AbortSignal.timeout(3000)});
+          browser.kill('SIGKILL');
+          await killed;
+        }
+      }
     }
+    socket?.close();
   }
 }
 main().catch(error => {
