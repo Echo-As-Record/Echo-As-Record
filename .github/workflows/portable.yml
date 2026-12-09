@@ -71,7 +71,7 @@ jobs:
         run: |
           tar -xzf "$EAR_PORTABLE_NATIVE_ARCHIVE" -C "$RUNNER_TEMP"
           EAR_PORTABLE_TEST_NATS_SERVER="$RUNNER_TEMP/ear-portable/nats/nats-server" \
-            uv run --no-sync pytest -q tests/test_portable_native{,_postgres,_bwrap}.py tests/test_portable_jetstream.py
+            uv run --no-sync pytest -q tests/test_portable_native{,_config,_events,_lifecycle,_postgres,_bwrap}.py tests/test_portable_jetstream.py
       - name: Native WebUI, isolation, restart and offline startup in a stock Debian guest
         if: matrix.kind == 'native'
         run: sh deploy/portable/native/accept_guest.sh

@@ -214,10 +214,31 @@ def _watch(backend: Backend, directory: AccountDirectory, server):
             except Exception:
                 failed.set()
 
+    def inspect_runtime():
+        # Owner-local, on demand. Never return subjects, credentials or exception bodies.
+        import psycopg
+
+        accounts: dict[str, int] = {
+            key: 0 for key in ("uninitialized", "pending", "ready", "blocked")
+        }
+        for _, state, status in directory.runtime_snapshot():
+            if state == "active":
+                accounts[status] += 1
+        try:
+            with psycopg.connect(
+                backend.inventory.postgres_admin_dsn.get_secret_value(),
+                connect_timeout=2,
+                options="-c statement_timeout=2000",
+            ) as db:
+                database = db.execute("SELECT 1").fetchone() == (1,)
+        except psycopg.Error:
+            database = False
+        return accounts, database, thread.is_alive() and not failed.is_set()
+
     thread = threading.Thread(target=monitor, name="portable-provisioner")
     thread.start()
     try:
-        yield
+        yield inspect_runtime
     finally:
         stop.set()
         thread.join()

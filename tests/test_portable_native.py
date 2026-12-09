@@ -44,7 +44,7 @@ def test_control_socket_is_kernel_scoped_to_real_data_not_a_pid_file(tmp_path):
     first, second = tmp_path / "a", tmp_path / "b"
     first.mkdir()
     second.mkdir()
-    address = SUPERVISOR["control_address"]
+    address = runpy.run_path(str(NATIVE / "lifecycle.py"))["control_address"]
     assert address(first) != address(second)
     with (
         socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as original,

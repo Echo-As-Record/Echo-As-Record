@@ -91,7 +91,14 @@ def build(python_archive, work, *, postgres_source=None, nats_archive=None, bwra
             "uv_build.json",
         ),
     )
-    for name in ("ear", "supervisor.py", "README.md"):
+    for name in (
+        "ear",
+        "supervisor.py",
+        "site_config.py",
+        "events.py",
+        "lifecycle.py",
+        "README.md",
+    ):
         shutil.copyfile(HERE / name, release / name)
     (release / "ear").chmod(0o755)
     # No editable checkout, external interpreter, pip or executable search path in probe.

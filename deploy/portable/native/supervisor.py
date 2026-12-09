@@ -1,22 +1,20 @@
-"""Foreground Linux supervisor for the private, owner-only portable control plane."""
+"""Manage a private EAR instance on Linux. Default: run in the foreground."""
 
 from __future__ import annotations
 
 import argparse
 import contextlib
-import hashlib
+import json
 import os
 import signal
 import socket
 import stat
-import struct
 import subprocess
 import sys
-import threading
 from pathlib import Path
 
-PORT = 18186
 APP = "ear-portable"
+BUNDLE = Path(__file__).resolve().parent
 
 
 def private_root(base: Path, leaf: str, *, create: bool) -> Path:
@@ -57,72 +55,34 @@ def layout(env, *, create):
     )
 
 
-def control_address(data):
-    # Linux abstract UDS: no stale PID/socket files, length independent of XDG paths.
-    st = data.stat()
-    identity = f"{os.getuid()}:{st.st_dev}:{st.st_ino}".encode("ascii")
-    return "\0ear-portable-v1-" + hashlib.sha256(identity).hexdigest()
+def diagnostic(exc):
+    # Never pass bootstrap output, configuration or application exception text to logs.
+    trace = exc.__traceback__
+    while trace and trace.tb_next:
+        trace = trace.tb_next
+    line = trace.tb_lineno if trace else 0
+    stage = Path(trace.tb_frame.f_code.co_filename).name if trace else "unknown"
+    return f"{type(exc).__name__} at {stage}:{line}"
 
 
-def peer_is_user(conn):
-    size = struct.calcsize("3i")
-    _, uid, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, size))
-    return uid == os.getuid()
+def announce(port, handoff):
+    print(
+        f"Private Web/API: http://127.0.0.1:{port}/  |  owner handoff: {handoff / 'owner.json'}",
+        flush=True,
+    )
 
 
-def command(data, action):
-    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as conn:
-        conn.settimeout(50)
-        conn.connect(control_address(data))
-        if not peer_is_user(conn):
-            raise ValueError("not this user's service")
-        conn.sendall(action.encode("ascii"))
-        result = conn.recv(32)
-        if result not in (b"listening", b"starting", b"stopped"):
-            raise ValueError("service did not confirm command")
-        print(result.decode("ascii"))
-
-
-def serve_control(listener, server, done):
-    while not done.is_set():
-        try:
-            conn, _ = listener.accept()
-        except TimeoutError:
-            continue
-        with conn, contextlib.suppress(OSError):
-            conn.settimeout(1)
-            if not peer_is_user(conn):
-                continue
-            request = conn.recv(32)
-            if request == b"status":
-                conn.sendall(b"listening" if server.started else b"starting")
-            elif request == b"stop":
-                server.should_exit = True
-                if done.wait(48):
-                    conn.sendall(b"stopped")
-
-
-def run(paths, port, external_origin):
+def run(paths, settings, control):
     import uvicorn
-
-    bundle = Path(__file__).resolve().parent
-    sys.path[:0] = [str(bundle / "control"), str(bundle)]
     from cluster import open_cluster
     from portable.control import WebServer, activate
 
     data, config, handoff = paths
-    # The API itself runs in this foreground process: no PID-file signalling, no orphan.
-    with (
-        socket.socket(socket.AF_INET, socket.SOCK_STREAM) as web,
-        socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as control,
-    ):
-        # Kernel-enforced singleton for this data inode; bootstrap owns its own file locks.
-        control.bind(control_address(data))
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as web:
         web.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        web.bind(("127.0.0.1", port))
-        web.listen(128)
+        web.bind(("127.0.0.1", settings.port))
         cfg = config / "api.json"
-        owner = handoff / "owner.json"
+        control.log.write("checking bootstrap and instance binding")
         subprocess.run(
             [
                 sys.executable,
@@ -133,93 +93,180 @@ def run(paths, port, external_origin):
                 "--config",
                 str(cfg),
                 "--handoff",
-                str(owner),
+                str(handoff / "owner.json"),
                 "--port",
-                str(port),
+                str(settings.port),
             ],
             check=True,
             stdin=subprocess.DEVNULL,
         )
-        done = threading.Event()
-        thread = None
+        control.log.write("activating isolation, database and account runtimes")
+        with activate(
+            BUNDLE, data, cfg, open_cluster, compose=False, external_origin=settings.origin
+        ) as (app, watch):
+            server = WebServer(
+                uvicorn.Config(
+                    app,
+                    access_log=False,
+                    log_level="warning",
+                    proxy_headers=False,
+                    ws="none",
+                    timeout_graceful_shutdown=35,
+                )
+            )
+            with watch(server) as inspect_runtime:
+                control.runtime = server, inspect_runtime
+                if control.notify is None:
+                    announce(settings.port, handoff)
+                server.run(sockets=[web])
+                control.stopping = True
+
+
+def report(snapshot, as_json):
+    if as_json:
+        print(json.dumps(snapshot))
+    else:
+        print(snapshot["status"])
+        if "port" in snapshot:
+            print(f"http://127.0.0.1:{snapshot['port']}/  uptime: {snapshot['uptime_seconds']}s")
+        if "accounts" in snapshot:
+            for key in ("web", "postgresql", "provisioner"):
+                print(f"{key}: {'ok' if snapshot[key] else 'unavailable'}")
+            print("active accounts:", *(f"{k}={v}" for k, v in snapshot["accounts"].items()))
+    return {"running": 0, "listening": 0, "stopped": 3}.get(snapshot["status"], 1)
+
+
+def manage(args, settings):
+    import events
+    import lifecycle as lc
+
+    env = settings.env
+    action = args.action
+    state = Path(env["XDG_STATE_HOME"])
+    if action == "logs":
         try:
-            with activate(
-                bundle, data, cfg, open_cluster, compose=False, external_origin=external_origin
-            ) as (app, watch):
-                server = WebServer(
-                    uvicorn.Config(
-                        app,
-                        access_log=False,
-                        log_level="warning",
-                        proxy_headers=False,
-                        ws="none",
-                        timeout_graceful_shutdown=35,
-                    )
-                )
-                control.listen(4)
-                control.settimeout(0.25)
-                thread = threading.Thread(
-                    target=serve_control, args=(control, server, done), daemon=True
-                )
-                thread.start()
-                with watch(server):
-                    print(
-                        f"Private Web/API: http://127.0.0.1:{port}/  |  owner handoff: {owner}",
-                        flush=True,
-                    )
-                    server.run(sockets=[web])
-                    if not server.started:
-                        raise ValueError("service did not start")
-        finally:
-            web.close()
-            done.set()
-            if thread is not None:
-                thread.join(2)
+            logs = private_root(state, "logs", create=False)
+        except FileNotFoundError:
+            print("no logs yet", file=sys.stderr)
+            return 0
+        events.show(logs, args.tail, args.follow)
+        return 0
+    paths = None
+    if action in ("status", "stop"):
+        try:
+            data = private_root(Path(env["XDG_DATA_HOME"]), "data", create=False)
+        except FileNotFoundError:
+            if action == "status":
+                return report({"status": "stopped"}, args.json)
+            print("stopped")
+            return 0
+    else:
+        paths = layout(env, create=action != "restart")
+        data = paths[0]
+    address = lc.control_address(data)
+    if action == "status":
+        return report(lc.status(address), args.json)
+
+    # Serialize competing mutations across the stop/start gap, not for the server lifetime.
+    with lc.channel() as operation:
+        try:
+            operation.bind(address + "-operation")
+        except OSError as exc:
+            raise lc.LifecycleError("another lifecycle command is in progress") from exc
+        if action == "stop":
+            lc.stop(address)
+            print("stopped")
+            return 0
+        assert paths is not None
+        _, config, handoff = paths
+        logs = private_root(state, "logs", create=True)
+        log = events.EventLog(logs, settings.max_size_mb, settings.keep_files, settings.level)
+        if action == "restart":
+            # Verify the immutable port, all three original roots and login directory before
+            # stopping a healthy instance. Never use restart to create a new installation.
+            from ear_api.portable_bootstrap import initialize
+
+            if not (data / ".ear-portable-instance-v1").is_file():
+                raise lc.LifecycleError("no existing instance; use start")
+            initialize(data, config / "api.json", handoff / "owner.json", settings.port)
+            log.write("restart requested")
+            if not lc.stop(address):
+                raise lc.LifecycleError("no running instance; use start")
+
+        def launch(notify):
+            control = lc.Control(settings.port, log, notify)
+            try:
+                with control.listen(address, operation):
+                    log.write(f"starting on loopback port {settings.port}")
+                    run(paths, settings, control)
+            except (Exception, SystemExit) as exc:
+                with contextlib.suppress(OSError, ValueError):
+                    log.write(f"service failed ({diagnostic(exc)})", "error")
+                raise
+
+        if action == "run":
+            launch(None)
+        else:
+            lc.detach(operation, launch)
+            announce(settings.port, handoff)
+    return 0
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("run", "stop", "status"), default="run", nargs="?")
+    sys.path[:0] = [str(BUNDLE / "control"), str(BUNDLE)]
+    import lifecycle
+    import site_config
+
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument(
-        "--port", type=int, default=PORT, help="loopback port (first run and restart)"
+        "action",
+        choices=("run", "start", "restart", "stop", "status", "logs"),
+        default="run",
+        nargs="?",
     )
+    parser.add_argument("--config", type=Path, help="absolute path to private site TOML")
+    parser.add_argument("--port", type=int, help="loopback port (keep the first-run value)")
+    parser.add_argument("--external-origin", help="canonical HTTPS origin, or empty to disable")
+    parser.add_argument("--json", action="store_true", help="machine-readable status")
+    parser.add_argument("--tail", type=int, help="last N events (default 50)")
+    parser.add_argument("-f", "--follow", action="store_true", help="follow logs")
     args = parser.parse_args()
-    if not 1 <= args.port <= 65535 or sys.platform != "linux" or os.getuid() == 0:
-        parser.error("requires non-root Linux user and a valid port")
+    if sys.platform != "linux" or os.getuid() == 0:
+        parser.error("requires non-root Linux user")
+    if args.action != "logs" and (args.follow or args.tail is not None):
+        parser.error("--tail and --follow require logs")
+    if args.json and args.action != "status":
+        parser.error("--json requires status")
+    if args.tail is None:
+        args.tail = 50
+    if not 0 <= args.tail <= 10000:
+        parser.error("--tail must be 0..10000")
     os.umask(0o077)
-    # Do not inherit deployment selectors, proxy settings, tokens or Python paths.
-    env = {
-        k: os.environ[k]
-        for k in ("HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME")
-        if k in os.environ
-    }
-    external_origin = os.environ.get("EAR_PORTABLE_EXTERNAL_HTTPS_ORIGIN") or None
-    os.environ.clear()
-    os.environ.update(env)
     try:
-        if args.action == "run":
-            run(layout(env, create=True), args.port, external_origin)
-        else:
-            data = private_root(
-                Path(env.get("XDG_DATA_HOME") or Path(env["HOME"]) / ".local/share"),
-                "data",
-                create=False,
-            )
-            command(data, args.action)
-    except (OSError, ValueError, RuntimeError, KeyError, subprocess.CalledProcessError) as exc:
-        # No credential/config/error body from bootstrap or the application.
-        trace = exc.__traceback__
-        while trace and trace.tb_next:
-            trace = trace.tb_next
-        line = trace.tb_lineno if trace else 0
-        stage = Path(trace.tb_frame.f_code.co_filename).name if trace else "unknown"
+        settings = site_config.load(os.environ, args.config, args.port, args.external_origin)
+        os.environ.clear()
+        os.environ.update(settings.env)
+        if settings.origin and args.action in ("run", "start", "restart"):
+            from ear_api.multiuser import ManagedServerSettings
+
+            try:
+                ManagedServerSettings(
+                    public_origin=f"http://127.0.0.1:{settings.port}",
+                    external_https_origin=settings.origin,
+                )
+            except ValueError:
+                raise site_config.ConfigError("invalid HTTPS origin") from None
+        return manage(args, settings)
+    except (site_config.ConfigError, lifecycle.LifecycleError) as exc:
+        print(f"portable {args.action} failed: {exc}", file=sys.stderr)
+    except KeyboardInterrupt:
+        return 130
+    except Exception as exc:
         print(
-            f"portable {args.action} failed ({type(exc).__name__} at {stage}:{line}); "
-            "no state was reset",
+            f"portable {args.action} failed ({diagnostic(exc)}); no state was reset",
             file=sys.stderr,
         )
-        return 1
-    return 0
+    return 1
 
 
 if __name__ == "__main__":

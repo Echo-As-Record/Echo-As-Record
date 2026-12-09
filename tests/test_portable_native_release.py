@@ -6,6 +6,7 @@ import hashlib
 import http.client
 import json
 import os
+import pty
 import re
 import runpy
 import socket
@@ -110,7 +111,40 @@ def test_real_relocated_archive_is_private_offline_and_restartable(tmp_path):
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     owner_path = tmp_path / "state/ear-portable/handoff/owner.json"
-    with production_process(app, env, port, tmp_path) as service:
+    settings = tmp_path / "site.toml"
+    settings.write_text(f"[server]\nport = {port}\n")
+    settings.chmod(0o600)
+
+    def cli(*args, check=True):
+        return subprocess.run(
+            [app, *args, "--config", settings],
+            env=env,
+            cwd=tmp_path,
+            check=check,
+            capture_output=True,
+            timeout=100,
+        )
+
+    assert cli("status", check=False).returncode == 3
+    assert not owner_path.exists()
+    with socket.socket() as occupied:
+        occupied.bind(("127.0.0.1", port))
+        occupied.listen()
+        assert cli("start", check=False).returncode != 0
+        assert not owner_path.exists()
+    # Give the launcher a controlling terminal. Close it before the first request.
+    pid, terminal = pty.fork()
+    if pid == 0:
+        os.execve(app, [app, "start", "--config", settings], env)
+    try:
+        try:
+            assert os.waitpid(pid, 0)[1] == 0
+        finally:
+            os.close(terminal)
+        assert request(port, "/health/live")[0] == 200
+        assert cli("start", check=False).returncode != 0
+        assert cli("restart", "--port", str(1 if port != 1 else 2), check=False).returncode != 0
+        assert cli("restart", "--external-origin", "http://bad", check=False).returncode != 0
         assert request(port, "/v1/me")[0] == 401
         assert request(port, "/results/")[0] == 200
         assert request(port, "/results/results-settings.js")[0] == 200
@@ -136,23 +170,25 @@ def test_real_relocated_archive_is_private_offline_and_restartable(tmp_path):
         browser["verify_ingress"](port, users[0], enabled=False)
         before = subjects()
         assert "owner" in before and len(before) == 3
-        assert (
-            subprocess.check_output([app, "status"], env=env, cwd=tmp_path).strip() == b"listening"
-        )
-        duplicate = subprocess.run(
-            [app, "--port", str(port)], env=env, cwd=tmp_path, timeout=10, capture_output=True
-        )
-        assert duplicate.returncode != 0
-        assert (
-            subprocess.check_output([app, "stop"], env=env, cwd=tmp_path, timeout=50).strip()
-            == b"stopped"
-        )
-        assert service.wait(5) == 0
-        log = service.communicate()[0]
-        safe_log = all(
-            token.encode() not in log for token in (owner, *(u.credential for u in users))
-        )
-        assert safe_log, "credential appeared in service output"
+        snapshot = json.loads(cli("status", "--json").stdout)
+        assert snapshot["status"] == "running" and snapshot["port"] == port
+        assert all(snapshot[k] for k in ("web", "postgresql", "provisioner"))
+        assert snapshot["accounts"]["ready"] == 2
+        assert cli("run", check=False).returncode != 0
+        settings.write_text(f'[server]\nport = {port}\nexternal_origin = "{browser["SITE"]}"\n')
+        cli("restart")
+        assert subjects() == before
+        browser["verify"](port, users)
+        browser["verify_ingress"](port, users[0], enabled=True)
+        browser["login_ready"](chrome, port, users[0])
+    finally:
+        assert cli("stop").stdout.strip() == b"stopped"
+    assert cli("stop").stdout.strip() == b"stopped"
+    assert cli("status", check=False).returncode == 3
+    log = cli("logs").stdout
+    assert b"service failed" in log and log.count(b"shutdown complete") == 2
+    safe_log = all(token.encode() not in log for token in (owner, *(u.credential for u in users)))
+    assert safe_log, "credential appeared in service output"
     env["EAR_PORTABLE_EXTERNAL_HTTPS_ORIGIN"] = browser["SITE"]
     with production_process(app, env, port, tmp_path) as service:
         assert owner_digest == hashlib.sha256(owner_path.read_bytes()).digest()

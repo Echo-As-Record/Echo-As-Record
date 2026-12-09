@@ -11,7 +11,7 @@ based-on: 负责人确认的双发行目标；C32 账号生命周期、多用户
 
 | | [Docker Compose](../../deploy/portable/compose/README.md) | [Linux 原生包](../../deploy/portable/native/README.md) |
 |---|---|---|
-| 首次启动 | 在干净检出中运行 `docker compose up`，构建需要网络或缓存 | 解压完整候选包，非 root 运行 `./ear`，启动时不下载依赖 |
+| 首次启动 | 在干净检出中运行 `docker compose up`，构建需要网络或缓存 | 解压完整候选包，非 root 运行 `./ear start`（后台）或 `./ear run`（前台），启动时不下载依赖 |
 | 账号进程隔离 | 单独的无网络监督容器，独立 UID/GID 和文件树；要求 Landlock ABI ≥ 6 | 包内 Bubblewrap、非特权用户命名空间、独立挂载和网络命名空间 |
 | 持久化 | 保留同一项目的 `state`、`pool` 和 `link` 卷 | 保留同一用户的 XDG 配置、数据和交接目录 |
 
@@ -25,7 +25,9 @@ based-on: 负责人确认的双发行目标；C32 账号生命周期、多用户
 
 发行提供回环 HTTP 接口、认证和来源校验，不管理站点域名、DNS、证书、反向代理、宿主机服务或备份计划。将实际值和启动配置放在检出及发行目录之外；升级只替换程序，保留私有配置及原实例数据。不要把站点配置、凭据或代理路由放进构建上下文。
 
-两种发行均可通过 `EAR_PORTABLE_EXTERNAL_HTTPS_ORIGIN` 额外允许**一个** HTTPS 来源。留空或未设置只允许原回环入口。填写规范小写域名，例如 `https://ear.example.test`，不带路径、尾斜线、通配符、用户信息或显式端口。无效值拒绝服务启动。变更后重启原生进程或重建 Compose 服务；该值不写入账号绑定，移除后原回环登录仍可用。
+[原生管理命令](../../deploy/portable/native/README.md#状态重启与诊断)共用一份可选的[私有 TOML](../../deploy/portable/native/README.md#仓库外的站点配置)，不依赖宿主服务管理器。后台启动以回环 HTTP、数据库与开通监督线程检查为准，不替代个人环境就绪判定。
+
+两种发行均可通过 `EAR_PORTABLE_EXTERNAL_HTTPS_ORIGIN` 额外允许**一个** HTTPS 来源。最终值为空时只允许原回环入口。填写规范小写域名，例如 `https://ear.example.test`，不带路径、尾斜线、通配符、用户信息或显式端口。无效值拒绝服务启动。变更后重启原生进程或重建 Compose 服务；该值不写入账号绑定，移除后原回环登录仍可用。
 
 由站点代理终止 TLS，仅接受指定域名，其他 Host 拒绝；向回环上游传递匹配的原始 Host、浏览器 Origin 和认证头，不要替客户端补写 Origin。服务不从 `Forwarded` 或 `X-Forwarded-*` 推断信任。外部写请求必须有同源 Origin，访问仍需原凭据。保护上游端口，避免在代理日志中记录凭据或正文。设置来源并不创建 DNS、签发证书或开放监听。分开验收回环登录和实际 HTTPS 登录，不把模拟代理头测试当作真实域名验收。
 
