@@ -6,9 +6,10 @@ import hashlib
 import http.client
 import json
 import os
+import re
+import runpy
 import socket
 import subprocess
-import sys
 import tarfile
 import time
 from contextlib import contextmanager
@@ -52,7 +53,14 @@ def production_process(command, env, port, cwd):
             deadline = time.monotonic() + 35
             while time.monotonic() < deadline:
                 if service.poll() is not None:
-                    pytest.fail(f"release process exited unexpectedly: {service.returncode}")
+                    diagnostics = service.communicate()[0]
+                    stage = re.search(
+                        rb"portable run failed \([a-zA-Z]+ at [a-zA-Z_]+\.py:[0-9]+\)", diagnostics
+                    )
+                    safe = stage[0].decode() if stage else "unknown startup stage"
+                    pytest.fail(
+                        f"release process exited unexpectedly: {service.returncode} ({safe})"
+                    )
                 try:
                     if request(port, "/health/live")[0] == 200:
                         break
@@ -108,29 +116,10 @@ def test_real_relocated_archive_is_private_offline_and_restartable(tmp_path):
         }
         chrome = os.environ.get("EAR_PORTABLE_CHROME")
         accounts_path = "/v1/settings/accounts"
-        if chrome:
-            browser = Path(__file__).resolve().parents[1] / "deploy/portable/accept_browser.py"
-            with owner_path.open("rb") as handoff:
-                check = subprocess.run(
-                    [
-                        sys.executable,
-                        str(browser),
-                        "--port",
-                        str(port),
-                        "--chrome",
-                        chrome,
-                        "--expect",
-                        "ready",
-                        "--create-disposable-account",
-                    ],
-                    stdin=handoff,
-                    cwd=tmp_path,
-                    timeout=220,
-                )
-            if check.returncode:
-                pytest.fail(f"browser acceptance failed; service exit status: {service.poll()}")
-        else:
+        if not chrome:
             pytest.fail("real Chromium is required for account creation and initialization")
+        browser = runpy.run_path(str(Path(__file__).with_name("portable_browser_acceptance.py")))
+        users = browser["exercise"](chrome, port, owner_path)
 
         def subjects():
             code, result = request(port, accounts_path, bearer=owner)
@@ -138,7 +127,7 @@ def test_real_relocated_archive_is_private_offline_and_restartable(tmp_path):
             return {row["subject"] for row in json.loads(result)["accounts"]}
 
         before = subjects()
-        assert "owner" in before and len(before) == 2
+        assert "owner" in before and len(before) == 3
         assert (
             subprocess.check_output([app, "status"], env=env, cwd=tmp_path).strip() == b"listening"
         )
@@ -152,10 +141,13 @@ def test_real_relocated_archive_is_private_offline_and_restartable(tmp_path):
         )
         assert service.wait(5) == 0
         log = service.communicate()[0]
-        safe_log = all(token.encode() not in log for token in (owner,))
+        safe_log = all(
+            token.encode() not in log for token in (owner, *(u.credential for u in users))
+        )
         assert safe_log, "credential appeared in service output"
     with production_process(app, env, port, tmp_path) as service:
         assert owner_digest == hashlib.sha256(owner_path.read_bytes()).digest()
         assert subjects() == before
+        browser["verify"](port, users)
         subprocess.run([app, "stop"], env=env, cwd=tmp_path, check=True, timeout=50)
         assert service.wait(5) == 0

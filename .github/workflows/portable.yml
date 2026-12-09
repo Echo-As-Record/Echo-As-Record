@@ -64,11 +64,13 @@ jobs:
           echo "EAR_PORTABLE_SOURCE_COMMIT=$sha" >> "$GITHUB_ENV"
       - name: Native archive, UI, shutdown and restart
         if: matrix.kind == 'native'
-        run: uv run --no-sync pytest -q tests/test_portable_native*.py --basetemp="$(mktemp -d /tmp/ear.XXXXXX)"
+        run: |
+          tar -xzf "$EAR_PORTABLE_NATIVE_ARCHIVE" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/ear-portable/bwrap" --unshare-user --unshare-net --ro-bind / / -- /bin/true
+          uv run --no-sync pytest -q tests/test_portable_native*.py --basetemp="$(mktemp -d /tmp/ear.XXXXXX)"
       - name: First start with only glibc, Debian shell and no external network
         if: matrix.kind == 'native'
         run: |
-          tar -xzf "$EAR_PORTABLE_NATIVE_ARCHIVE" -C "$RUNNER_TEMP"
           EAR_PORTABLE_TEST_NATS_SERVER="$RUNNER_TEMP/ear-portable/nats/nats-server" uv run --no-sync pytest -q tests/test_portable_jetstream.py
           # Normal Docker's seccomp forbids nested namespaces. Run this test under
           # the packaged unprivileged helper, with only a shell from Debian and

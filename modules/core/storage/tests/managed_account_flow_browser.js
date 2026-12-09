@@ -165,6 +165,17 @@ async function main() {
           ${status('#account-runtime-status', '个人数据环境已就绪')} && !(${visible('#managed-lane-status')}) &&
           !(${visible('#account-runtime-initialize')})`));
         requireThat(sent(runtime).length === 1, 'ready UI resubmitted initialization');
+      } else if (action === 'personal_module') {
+        // Independent of a model provider: exercise the account's own durable switch.
+        const link = '#results-settings-nav a[href$="item=application-modules"]';
+        await waitFor('browser account module navigation', () => page(visible(link)));
+        await click(link);
+        const row = '[data-policy-module="activity_notes"]';
+        const toggle = row + ' button';
+        await waitFor('browser private module switch', () => page(`${visible(toggle)} && !document.querySelector(${q(toggle)}).disabled`));
+        requireThat(await page(status(row + ' dd', '已停用')), 'account inherited another switch');
+        await click(toggle);
+        await waitFor('browser saved private module switch', () => page(status(row + ' dd', '已启用')));
       } else if (action === 'configure') {
         const settings = id => `#results-settings-nav a[href$="item=${id}"]`;
         await waitFor('browser personal model settings', () => page(visible(settings('model-gateway'))));

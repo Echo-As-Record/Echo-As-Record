@@ -2,11 +2,11 @@
 
 import json
 import os
+import runpy
 import secrets
 import socket
 import stat
 import subprocess
-import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -57,7 +57,7 @@ def test_compose_separates_bootstrap_from_web():
     assert health[0] == "CMD" and "/health/live" in health[-1] and "ready" not in health[-1]
 
 
-def _http_probe(origin: str, owner_file: Path, *, create: bool) -> set[str]:
+def _http_probe(origin: str, owner_file: Path) -> set[str]:
     # No raw responses, generated credentials or account data in failure diagnostics.
     headers = {"Authorization": "Bearer " + json.loads(owner_file.read_bytes())["credential"]}
     with httpx.Client(base_url=origin, timeout=5, trust_env=False) as web:
@@ -66,10 +66,6 @@ def _http_probe(origin: str, owner_file: Path, *, create: bool) -> set[str]:
         if web.get("/v1/me", headers=headers).json() != {"subject": "owner", "role": "admin"}:
             raise ValueError("original owner authentication failed")
         route = "/v1/settings/accounts"
-        if create:
-            reply = web.post(route, headers=headers | {"Origin": origin}, json={"subject": "probe"})
-            if reply.status_code != 201:
-                raise ValueError("test account creation failed")
         return {a["subject"] for a in web.get(route, headers=headers).json()["accounts"]}
 
 
@@ -162,32 +158,19 @@ def test_real_compose_recreate_preserves_accounts(tmp_path):
             assert stat.S_IMODE(handoff.stat().st_mode) == 0o600
             origin = f"http://127.0.0.1:{port}"
             chrome = os.environ.get("EAR_PORTABLE_CHROME")
-            if chrome:
-                with handoff.open("rb") as stream:
-                    subprocess.run(
-                        [
-                            sys.executable,
-                            str(ROOT / "deploy/portable/accept_browser.py"),
-                            "--port",
-                            port,
-                            "--chrome",
-                            chrome,
-                            "--expect",
-                            "ready",
-                            "--create-disposable-account",
-                        ],
-                        cwd=ROOT,
-                        env=env,
-                        stdin=stream,
-                        check=True,
-                        timeout=240,
-                    )
-            before = _http_probe(origin, handoff, create=not chrome)
-            assert "owner" in before and len(before) == 2
-            assert any(a.startswith("accept-") for a in before) if chrome else "probe" in before
+            if not chrome:
+                pytest.fail("real Chromium is required for account creation and initialization")
+            browser = runpy.run_path(
+                str(Path(__file__).with_name("portable_browser_acceptance.py"))
+            )
+            users = browser["exercise"](chrome, port, handoff)
+            before = _http_probe(origin, handoff)
+            assert "owner" in before and len(before) == 3
+            assert any(a.startswith("accept-") for a in before)
             run(*compose, "down")  # no -v: recreate services against the same persistent volume
             assert start() != first
-            assert _http_probe(origin, handoff, create=False) == before
+            assert _http_probe(origin, handoff) == before
+            browser["verify"](port, users)
     finally:
         # Only this unique preflighted project; never prune the daemon or touch other volumes.
         run(*compose, "down", "--volumes", "--rmi", "local")

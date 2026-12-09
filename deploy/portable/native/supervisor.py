@@ -205,8 +205,14 @@ def main():
             command(data, args.action)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.CalledProcessError) as exc:
         # No credential/config/error body from bootstrap or the application.
+        trace = exc.__traceback__
+        while trace and trace.tb_next:
+            trace = trace.tb_next
+        line = trace.tb_lineno if trace else 0
+        stage = Path(trace.tb_frame.f_code.co_filename).name if trace else "unknown"
         print(
-            f"portable {args.action} failed ({type(exc).__name__}); no state was reset",
+            f"portable {args.action} failed ({type(exc).__name__} at {stage}:{line}); "
+            "no state was reset",
             file=sys.stderr,
         )
         return 1

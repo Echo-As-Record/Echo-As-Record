@@ -11,7 +11,7 @@ import signal
 import subprocess
 import sys
 import tempfile
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 DRIVER = (
@@ -37,6 +37,41 @@ def step(driver: subprocess.Popen, action: str, **fields) -> dict:
     return reply
 
 
+@contextmanager
+def browser(chrome: Path, port: int):
+    with tempfile.TemporaryDirectory(prefix="ear-browser-") as tmp:
+        driver = subprocess.Popen(
+            [
+                "node",
+                str(DRIVER),
+                str(chrome.resolve(strict=True)),
+                tmp + "/profile",
+                f"http://127.0.0.1:{port}",
+                "2000-01-01",
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            # The driver only writes fixed stage labels to stderr; stdout carries secrets.
+            stderr=None,
+            start_new_session=True,
+            env={"PATH": os.environ["PATH"], "HOME": tmp},
+        )
+        try:
+            yield driver
+        finally:
+            assert driver.stdin and driver.stdout
+            driver.stdin.close()
+            try:
+                driver.wait(timeout=12)
+            except subprocess.TimeoutExpired:
+                with suppress(ProcessLookupError):
+                    os.killpg(driver.pid, signal.SIGKILL)
+                driver.wait()
+            driver.stdout.close()
+        if driver.returncode != 0:
+            sys.exit("FAIL: browser driver did not exit cleanly")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--chrome", required=True, type=Path)
@@ -51,51 +86,20 @@ def main() -> None:
     if owner["subject"] != "owner":
         raise ValueError("fresh owner handoff required")
     subject = "accept-" + secrets.token_hex(6)
-    with tempfile.TemporaryDirectory(prefix="ear-browser-") as tmp:
-        driver = subprocess.Popen(
-            [
-                "node",
-                str(DRIVER),
-                str(args.chrome.resolve(strict=True)),
-                tmp + "/profile",
-                f"http://127.0.0.1:{args.port}",
-                "2000-01-01",
-            ],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            # The driver only writes fixed stage labels to stderr; stdout carries secrets.
-            stderr=None,
-            start_new_session=True,
-            env={"PATH": os.environ["PATH"], "HOME": tmp},
-        )
-        try:
-            # The driver checks the exact visible account list before the first write.
-            user = step(
-                driver, "create", subject=subject, peers=["owner"], token=owner["credential"]
+    with browser(args.chrome, args.port) as driver:
+        # The driver checks the exact visible account list before the first write.
+        user = step(driver, "create", subject=subject, peers=["owner"], token=owner["credential"])
+        if args.expect == "directory-only":
+            step(driver, "directory_only", subject=subject, token=user["credential"])
+            result = (
+                "owner created ordinary account in WebUI; ordinary login confirmed; "
+                "personal initialization explicitly unavailable (not ready)."
             )
-            if args.expect == "directory-only":
-                step(driver, "directory_only", subject=subject, token=user["credential"])
-                result = (
-                    "owner created ordinary account in WebUI; ordinary login confirmed; "
-                    "personal initialization explicitly unavailable (not ready)."
-                )
-            else:
-                step(driver, "uninitialized", subject=subject, token=user["credential"])
-                step(driver, "initialize_any")
-                step(driver, "ready", subject=subject)
-                result = "ordinary account initialized and reached ready in WebUI."
-        finally:
-            assert driver.stdin and driver.stdout
-            driver.stdin.close()
-            try:
-                driver.wait(timeout=12)
-            except subprocess.TimeoutExpired:
-                with suppress(ProcessLookupError):
-                    os.killpg(driver.pid, signal.SIGKILL)
-                driver.wait()
-            driver.stdout.close()
-        if driver.returncode != 0:
-            sys.exit("FAIL: browser driver did not exit cleanly")
+        else:
+            step(driver, "uninitialized", subject=subject, token=user["credential"])
+            step(driver, "initialize_any")
+            step(driver, "ready", subject=subject)
+            result = "ordinary account initialized and reached ready in WebUI."
     print("PASS: " + result)
 
 
