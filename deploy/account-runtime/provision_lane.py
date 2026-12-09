@@ -12,9 +12,9 @@ from pathlib import Path
 
 import httpx
 import uvicorn
+from account_model_policy import lane_provider
 from ear_api.interaction_paths import require_private_settings_root
 from ear_llm_gateway import Gateway
-from ear_llm_gateway.account_profile import AccountProfileProvider
 from ear_llm_gateway.http import create_app as gateway_app
 from ear_llm_gateway.journal import Journal
 from ear_storage import StorageService
@@ -134,10 +134,7 @@ async def serve(lane: Lane, *, storage_socket: SocketSpec | None = None) -> None
                 Gateway,
                 callers=storage_client,
                 writer=remote,
-                provider=AccountProfileProvider(
-                    profile_file=lane.profile_file,
-                    approved_base_urls=tuple(services["approved_base_urls"]),
-                ),
+                provider=lane_provider(lane.profile_file, services),
                 journal=journal,
                 aliases={"default": "default"},
             )

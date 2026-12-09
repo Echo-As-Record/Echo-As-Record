@@ -163,6 +163,7 @@ class MultiuserSettings(BaseModel):
     account_module_settings_directory: Path | None = None
     account_model_profile_files: dict[str, Path] | None = Field(default=None, repr=False)
     approved_model_base_urls: tuple[str, ...] = Field(default=(), max_length=32, repr=False)
+    account_models_disabled: bool = Field(default=False, strict=True)
     managed_modules_directory: Path | None = None
     managed_module_grants: tuple[str, ...] = Field(default=(), max_length=32)
     managed_materials_directory: Path | None = None
@@ -174,6 +175,15 @@ class MultiuserSettings(BaseModel):
     @model_validator(mode="after")
     def isolated_accounts(self) -> Self:
         production = self.mode == "production"
+        if self.account_models_disabled and (
+            not self.managed_accounts_only
+            or self.account_directory_only
+            or self.approved_model_base_urls
+            or "approved_model_base_urls" not in self.model_fields_set
+        ):
+            raise ValueError(
+                "disabled models require full managed-only mode and an empty allowlist"
+            )
         if self.account_directory_only:
             if (
                 not production
@@ -196,7 +206,6 @@ class MultiuserSettings(BaseModel):
                 or self.managed_runtime_directory is None
                 or self.managed_runtime_resources_directory is None
                 or self.account_module_settings_directory is None
-                or not self.approved_model_base_urls
                 or self.account_model_profile_files is not None
             ):
                 raise ValueError("managed-only requires empty accounts, server and full runtime")
@@ -248,7 +257,8 @@ class MultiuserSettings(BaseModel):
             raise ValueError("managed runtime requires account module controls")
         if storage_sockets is not None and (not production or runtime_root is None):
             raise ValueError("Storage sockets require a production managed runtime")
-        if (profiles is not None or runtime_root is not None) != bool(approved) or profiles == {}:
+        has_model_policy = bool(approved) or self.account_models_disabled
+        if (profiles is not None or runtime_root is not None) != has_model_policy or profiles == {}:
             raise ValueError("account model profiles require approved base URLs")
         if approved and len({approved_base(url) for url in approved}) != len(approved):
             raise ValueError("duplicate approved model base URL")

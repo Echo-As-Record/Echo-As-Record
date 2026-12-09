@@ -49,4 +49,19 @@ EAR_PORTABLE_NATIVE_ARCHIVE=/path/to/ear-portable-linux-x86_64.tar.gz \
 
 归档验收在 Linux 测试机使用 `libseccomp.so.2` 禁止被启动的服务及其子进程调用 `connect(2)`，同时清空命令搜索路径并使用全新的 XDG 目录。该库不是最终用户的启动依赖。另设 `EAR_PORTABLE_CHROME=/path/to/chromium` 可在该测试的合成实例上用无头浏览器创建并登录普通账号，重启后再核对账号目录；浏览器验收机另需 Node.js。
 
+### 从 Git 提交构建并验证数据库组件
+
+发布验收使用 `release.py` 从指定提交的 `git archive` 构建，而非打包当前工作树或复用测试机上的程序。维护者需 Python 3.12+、Docker、上文的固定解释器归档和[官方 PostgreSQL 17.12 源码](https://ftp.postgresql.org/pub/source/v17.12/postgresql-17.12.tar.bz2)。另需[官方 Linux x86-64 NATS 2.11.15 归档](https://github.com/nats-io/nats-server/releases/tag/v2.11.15)。构建器校验三个上游源码/制品摘要，在固定 Debian 12 基线编译使用的数据库，并附带许可证。Docker、编译器和下载仅用于发布方制包，不是用户启动的前置依赖。
+
+```sh
+sha=$(git rev-parse HEAD)
+python3 deploy/portable/native/release.py --revision "$sha" --python-archive /path/to/python.tar.gz \
+  --postgres-source /path/to/postgresql-17.12.tar.bz2 --nats-archive /path/to/nats-server-v2.11.15-linux-amd64.tar.gz \
+  --scratch /private/build --output /private/out/ear.tar.gz
+EAR_PORTABLE_DATABASE_ARCHIVE=/private/out/ear.tar.gz EAR_PORTABLE_SOURCE_COMMIT="$sha" \
+  uv run --locked pytest -q tests/test_portable_native_postgres.py
+```
+
+归档内的 `SOURCE_COMMIT` 可用于核对测试对象。数据库验收在搬移后的目录运行真实 PostgreSQL，无需主机 PostgreSQL：首次创建专属集群、使用 SCRAM 和私有 Unix 套接字，用正式账号建库逻辑创建两户，验证各自读写、双向跨库拒绝和重启保留。部分状态或实例标识不匹配时不接管。**这是数据库组件验收，不是 WebUI 已就绪**；普通 `./ear` 尚不启动该组件、不更改既有账号，也不自动升级。私有数据库控制目录只交给受信进程，不能作为同 UID 账号进程之间的隔离手段。
+
 普通测试只覆盖生命周期与安全约束；不传真实归档时，归档解压/移位、隔离 PATH 启动、真实认证、停止与重启的测试标为 skipped，不能据此宣称验证了可交付包。目标发行版与 glibc 兼容性需要在目标机测试，不能以构建主机测试代替。

@@ -1,0 +1,130 @@
+"""Build the native candidate from *only* a specific Git commit, on the baseline toolchain."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import shutil
+import subprocess
+import tarfile
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def release(
+    revision: str, python: Path, postgres: Path, nats: Path, output: Path, scratch: Path
+) -> None:
+    if os.path.lexists(output):
+        raise FileExistsError("refusing to overwrite release")
+    commit = subprocess.check_output(
+        ["git", "rev-parse", "--verify", "--end-of-options", revision + "^{commit}"],
+        cwd=ROOT,
+        text=True,
+    ).strip()
+    with tempfile.TemporaryDirectory(prefix="ear-release-", dir=scratch) as name:
+        work = Path(name).resolve()
+        src = work / "source"
+        src.mkdir()
+        archive = work / "snapshot.tar"
+        subprocess.run(
+            ["git", "archive", "--format=tar", f"--output={archive}", commit], cwd=ROOT, check=True
+        )
+        with tarfile.open(archive) as tar:
+            tar.extractall(src, filter="data")
+        with python.open("rb") as f:
+            from build import PBS
+
+            if hashlib.file_digest(f, "sha256").hexdigest() != PBS:
+                raise ValueError("wrong Python bootstrap archive")
+            f.seek(0)
+            with tarfile.open(fileobj=f, mode="r:gz") as tar:
+                tar.extractall(work / "bootstrap", filter="data")
+        iid = work / "builder.id"
+        empty = work / "context"
+        empty.mkdir()
+        subprocess.run(
+            [
+                "docker",
+                "build",
+                "--iidfile",
+                iid,
+                "-f",
+                src / "deploy/portable/native/Dockerfile.builder",
+                empty,
+            ],
+            check=True,
+        )
+        build = work / "build"
+        build.mkdir()
+        (build / "home").mkdir()
+        args = [
+            "docker",
+            "run",
+            "--rm",
+            "--user",
+            f"{os.getuid()}:{os.getgid()}",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "-e",
+            "HOME=/work/home",
+        ]
+        for host, guest, writable in (
+            (src, "/src", True),
+            (work / "bootstrap/python", "/interpreter", False),
+            (python.resolve(strict=True), "/inputs/python.tar.gz", False),
+            (postgres.resolve(strict=True), "/inputs/postgresql.tar.bz2", False),
+            (nats.resolve(strict=True), "/inputs/nats.tar.gz", False),
+            (build, "/work", True),
+        ):
+            if "," in str(host):
+                raise ValueError("unsupported comma in Docker bind source")
+            args.extend(
+                ["--mount", f"type=bind,src={host},dst={guest}" + ("" if writable else ",readonly")]
+            )
+        subprocess.run(
+            [
+                *args,
+                iid.read_text().strip(),
+                "--python-archive",
+                "/inputs/python.tar.gz",
+                "--postgres-source",
+                "/inputs/postgresql.tar.bz2",
+                "--nats-archive",
+                "/inputs/nats.tar.gz",
+                "--source-revision",
+                commit,
+                "--scratch",
+                "/work",
+                "--output",
+                "/work/native.tar.gz",
+            ],
+            check=True,
+        )
+        with (
+            tempfile.NamedTemporaryFile(dir=output.parent, prefix=".ear-release-") as staged,
+            (build / "native.tar.gz").open("rb") as built,
+        ):
+            shutil.copyfileobj(built, staged)
+            staged.flush()
+            os.fsync(staged.fileno())
+            os.link(staged.name, output)
+    print(f"Built Git commit {commit}")
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--revision", required=True)
+    for flag in ("python-archive", "postgres-source", "nats-archive", "output", "scratch"):
+        p.add_argument("--" + flag, type=Path, required=True)
+    args = p.parse_args()
+    release(
+        args.revision,
+        args.python_archive,
+        args.postgres_source,
+        args.nats_archive,
+        args.output,
+        args.scratch,
+    )

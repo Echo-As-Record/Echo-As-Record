@@ -13,6 +13,8 @@ Ear 把同一份程序按账号绑定到不同的网络、文件卷、配置、�
 
 [受管账号初始化](provision_handoff.md)提供独立的受信宿主服务，读取已认证用户的初始化请求，自动准备新账号的资源和手动录音提取路径，不由网页执行部署命令。这是可选的新运行方式；下文的 Compose 生成器和既有部署保持原样。
 
+完整的 `managed_accounts_only` 运行时可显式不批准任何模型提供方：API 配置及宿主 inventory 都写 `"account_models_disabled": true, "approved_model_base_urls": []`。这不取消账号的 Storage、Gateway 或 Relay。新账号的个人模型设置显示未配置；任何模型地址都不可保存。Gateway 即使发现旧的个人配置也不读取它，模型调用返回 `503 account_model_unavailable`。不写此开关时仍须提供非空批准列表；只省略地址不能选择此模式。
+
 受信的新模块可选择[逐账号被动 worker 绑定](managed-module-extensions.md)：不向宿主提交命令、不复用普通用户凭据，已有 mapped 调度器向固定包身份发一次性领单许可。
 
 ### Octopus mapped 实现与发布边界

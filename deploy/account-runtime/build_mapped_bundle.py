@@ -38,6 +38,7 @@ from pathlib import Path
 
 MIB = 1024 * 1024
 SCRIPTS = (
+    "account_model_policy.py",
     "clean_network_guard.py",
     "fresh_docker_target.py",
     "existing_accounts.py",

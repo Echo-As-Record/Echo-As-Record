@@ -43,7 +43,7 @@ def unpack_python(archive, destination):
                 tar.extract(item, destination, filter="data")
 
 
-def build(python_archive, work):
+def build(python_archive, work, *, postgres_source=None, nats_archive=None):
     release = work / "ear-portable"
     release.mkdir()
     unpack_python(python_archive, release)
@@ -113,10 +113,27 @@ def build(python_archive, work):
         env={"PATH": "", "HOME": str(work)},
         check=True,
     )
+    if postgres_source is not None:
+        from build_postgres import build_postgres
+
+        build_postgres(postgres_source, work, release)
+        shutil.copyfile(HERE / "cluster.py", release / "cluster.py")
+    if nats_archive is not None:
+        from build_nats import install_nats
+
+        install_nats(nats_archive, release)
     return release
 
 
-def publish(python_archive, output, scratch):
+def publish(
+    python_archive,
+    output,
+    scratch,
+    *,
+    postgres_source=None,
+    nats_archive=None,
+    source_revision=None,
+):
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         raise ValueError("this release target requires a Linux x86_64 build host")
     if output.exists():
@@ -126,7 +143,18 @@ def publish(python_archive, output, scratch):
         tempfile.TemporaryDirectory(prefix="ear-build-", dir=scratch) as temp,
         tempfile.NamedTemporaryFile(prefix=".ear-", dir=output.parent) as artifact,
     ):
-        release = build(python_archive, Path(temp).resolve())
+        release = build(
+            python_archive,
+            Path(temp).resolve(),
+            postgres_source=postgres_source,
+            nats_archive=nats_archive,
+        )
+        if source_revision is not None:
+            if len(source_revision) != 40 or any(
+                c not in "0123456789abcdef" for c in source_revision
+            ):
+                raise ValueError("invalid Git commit identity")
+            (release / "SOURCE_COMMIT").write_text(source_revision + "\n")
         with tarfile.open(fileobj=artifact, mode="w:gz", compresslevel=5) as tar:
             tar.add(release, arcname="ear-portable")
         artifact.flush()
@@ -139,8 +167,18 @@ def main():
     p.add_argument("--python-archive", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--scratch", type=Path, help="large temporary filesystem, not the release")
+    p.add_argument("--postgres-source", type=Path, help="bundle the pinned PostgreSQL source build")
+    p.add_argument("--nats-archive", type=Path, help="bundle the pinned NATS server and license")
+    p.add_argument("--source-revision", help="commit exported by release.py")
     args = p.parse_args()
-    publish(args.python_archive, args.output, args.scratch)
+    publish(
+        args.python_archive,
+        args.output,
+        args.scratch,
+        postgres_source=args.postgres_source,
+        nats_archive=args.nats_archive,
+        source_revision=args.source_revision,
+    )
 
 
 if __name__ == "__main__":

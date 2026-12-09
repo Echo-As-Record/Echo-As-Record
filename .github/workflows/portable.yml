@@ -27,6 +27,8 @@ jobs:
         kind: [compose, native]
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: astral-sh/setup-uv@v10.3.3
       - uses: actions/setup-node@v7
         with:
@@ -48,8 +50,13 @@ jobs:
         if: matrix.kind == 'native'
         run: |
           curl --fail --location --retry 2 -o "$RUNNER_TEMP/python.tar.gz" 'https://github.com/astral-sh/python-build-standalone/releases/download/20260901/cpython-3.12.14%2B20260901-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz'
-          uv run --no-sync python deploy/portable/native/build.py --python-archive "$RUNNER_TEMP/python.tar.gz" --scratch "$RUNNER_TEMP" --output "$RUNNER_TEMP/ear.tar.gz"
+          curl --fail --location --retry 2 -o "$RUNNER_TEMP/pg.tar.bz2" https://ftp.postgresql.org/pub/source/v17.12/postgresql-17.12.tar.bz2
+          curl --fail --location --retry 2 -o "$RUNNER_TEMP/nats.tar.gz" https://github.com/nats-io/nats-server/releases/download/v2.11.15/nats-server-v2.11.15-linux-amd64.tar.gz
+          sha=$(git rev-parse HEAD)
+          uv run --no-sync python deploy/portable/native/release.py --revision "$sha" --python-archive "$RUNNER_TEMP/python.tar.gz" --postgres-source "$RUNNER_TEMP/pg.tar.bz2" --nats-archive "$RUNNER_TEMP/nats.tar.gz" --scratch "$RUNNER_TEMP" --output "$RUNNER_TEMP/ear.tar.gz"
           echo "EAR_PORTABLE_NATIVE_ARCHIVE=$RUNNER_TEMP/ear.tar.gz" >> "$GITHUB_ENV"
+          echo "EAR_PORTABLE_DATABASE_ARCHIVE=$RUNNER_TEMP/ear.tar.gz" >> "$GITHUB_ENV"
+          echo "EAR_PORTABLE_SOURCE_COMMIT=$sha" >> "$GITHUB_ENV"
       - name: Native archive, UI, shutdown and restart
         if: matrix.kind == 'native'
         run: uv run --no-sync pytest -q tests/test_portable_native*.py
@@ -57,6 +64,7 @@ jobs:
         if: matrix.kind == 'native'
         run: |
           tar -xzf "$EAR_PORTABLE_NATIVE_ARCHIVE" -C "$RUNNER_TEMP"
+          EAR_PORTABLE_TEST_NATS_SERVER="$RUNNER_TEMP/ear-portable/nats/nats-server" uv run --no-sync pytest -q tests/test_portable_jetstream.py
           docker run --rm --network none --user "$(id -u):$(id -g)" --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,mode=1777 \
             --mount "type=bind,source=$RUNNER_TEMP/ear-portable,target=/bundle,readonly" \
             --mount "type=bind,source=$PWD/deploy/portable/offline_probe.py,target=/probe.py,readonly" \

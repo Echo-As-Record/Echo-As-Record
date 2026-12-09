@@ -74,6 +74,10 @@ def test_empty_requires_explicit_opt_in_server_and_complete_runtime(fresh_env, f
         {"managed_accounts_only": "true"},
         {"managed_accounts_only": 1},
         {"approved_model_base_urls": []},
+        {"account_models_disabled": True},  # Cannot coexist with approved destinations.
+        {"account_models_disabled": 1, "approved_model_base_urls": []},
+        {"account_models_disabled": "true", "approved_model_base_urls": []},
+        {"account_models_disabled": False, "approved_model_base_urls": []},
         {"account_model_profile_files": {}},
         {"server": {}},
         {"server": {"public_origin": "http://external.invalid:18186"}},
@@ -89,6 +93,61 @@ def test_managed_only_invalid_or_ambiguous_config_is_closed(fresh_env, change):
         multiuser.MultiuserSettings.model_validate(fresh_env.config | change)
 
 
+def test_no_models_requires_explicit_empty_allowlist(fresh_env):
+    cfg = fresh_env.config | {"account_models_disabled": True}
+    del cfg["approved_model_base_urls"]
+    with pytest.raises(ValidationError):
+        multiuser.MultiuserSettings.model_validate(cfg)
+
+
+def test_full_managed_account_with_no_approved_models(fresh_env, terminals):
+    env = fresh_env
+    env.config.update(account_models_disabled=True, approved_model_base_urls=[])
+    user = env.enroll(C, ready=True)
+    dto = env.descriptor()
+    env.publish(C, dto)
+    profile = Path(dto["model_profile_file"])
+    with TestClient(env.app(), base_url=ORIGIN) as web:
+        assert web.get("/v1/session").json()["managed_account_runtime"] is True
+        assert web.get(MODEL, headers=auth(user)).json() == {
+            "configured": False,
+            "has_api_key": False,
+            "base_url": None,
+            "model": None,
+            "revision": 1,
+            "approved_base_urls": [],
+        }
+        fail(
+            web.put(
+                MODEL,
+                headers=write_headers(user),
+                json={"expected_revision": 1, "base_url": BASE, "model": "mine", "api_key": "key"},
+            ),
+            422,
+            "account_model_base_not_approved",
+        )
+        assert not profile.exists()
+        # A prior private credential is not an approval and cannot select a destination.
+        profile.write_text(
+            '{"base_url":"https://previous.invalid","model":"old-model",'
+            '"api_key":"old-credential","revision":2}'
+        )
+        profile.chmod(0o600)
+        stale = web.get(MODEL, headers=auth(user))
+        assert stale.json() == {
+            "configured": False,
+            "has_api_key": True,
+            "base_url": None,
+            "model": None,
+            "revision": 2,
+            "approved_base_urls": [],
+        }
+        assert "old-credential" not in stale.text
+        assert web.get("/v1/settings/system/model", headers=auth(env.admin)).json() == {
+            "mode": "account"
+        }
+
+
 def test_static_mode_keeps_minimum_and_cannot_mix_server(fresh_env):
     from .test_multiuser import configuration
 
@@ -99,6 +158,7 @@ def test_static_mode_keeps_minimum_and_cannot_mix_server(fresh_env):
         {"accounts": original["accounts"][:1]},
         {"server": {"public_origin": ORIGIN}},
         {"managed_accounts_only": True},
+        {"account_models_disabled": True, "approved_model_base_urls": []},
     ):
         with pytest.raises(ValidationError):
             multiuser.MultiuserSettings.model_validate(original | change)

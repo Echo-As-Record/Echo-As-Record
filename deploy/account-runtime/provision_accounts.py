@@ -78,7 +78,8 @@ class HostInventory(_Strict):
     public_origin: str = Field(pattern=r"^http://127\.0\.0\.1:[1-9][0-9]{0,4}$")
     postgres_admin_dsn: SecretStr
     nats_image: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
-    approved_model_base_urls: tuple[str, ...] = Field(min_length=1, max_length=32)
+    approved_model_base_urls: tuple[str, ...] = Field(max_length=32)
+    account_models_disabled: bool = Field(default=False, strict=True)
     recording: Recording
     # Legacy fingerprint input only. Preserve field order, default and encoding for old plans.
     max_lanes: int = Field(default=8, ge=1, le=16, strict=True)
@@ -87,7 +88,10 @@ class HostInventory(_Strict):
     storage_socket_root: Path | None = None
     api_host_uid: int | None = Field(default=None, strict=True, gt=0, lt=2**32 - 1)
 
-    @field_validator("storage_socket_root", mode="before")
+    # Explicit only: the portable provisioner may use its own private Unix directory.
+    postgres_socket_root: Path | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @field_validator("storage_socket_root", "postgres_socket_root", mode="before")
     @classmethod
     def canonical_socket_root(cls, value: object) -> object:
         if value is not None:
@@ -102,6 +106,8 @@ class HostInventory(_Strict):
     def serialize(self, serialize: SerializerFunctionWrapHandler) -> dict:
         # Preserve the old serialized inventory and fingerprints, including explicit system mode.
         payload = serialize(self)
+        if not self.account_models_disabled:
+            payload.pop("account_models_disabled", None)
         if self.nats_docker_mode == "system":
             payload.pop("nats_docker_mode", None)
         if self.storage_socket_root is None:
@@ -114,6 +120,8 @@ class HostInventory(_Strict):
         if int(self.public_origin.rsplit(":", 1)[1]) > 65535:
             raise ValueError("invalid public origin")
         urls = self.approved_model_base_urls
+        if self.account_models_disabled == bool(urls):
+            raise ValueError("disabled models require an explicit empty allowlist")
         if tuple(map(approved_base, urls)) != urls or len(set(urls)) != len(urls):
             raise ValueError("invalid model allowlist")
         if (self.storage_socket_root is None) != (self.api_host_uid is None):
@@ -121,6 +129,11 @@ class HostInventory(_Strict):
         if self.api_host_uid == os.geteuid():
             raise ValueError("API host UID must differ from the Storage owner")
         return self
+
+    def lane_model_policy(self) -> dict:
+        # Existing lane documents are verified byte-for-byte on resume.
+        policy = {"approved_base_urls": list(self.approved_model_base_urls)}
+        return policy | ({"account_models_disabled": True} if self.account_models_disabled else {})
 
     def require_managed_nats(self) -> None:
         if self.nats_docker_mode not in {"system", "octopus-rootless"}:

@@ -208,9 +208,18 @@ def relay_config(lane: Lane) -> RelayConfig:
 def admin_dsn(inventory: HostInventory) -> str:
     opts = conninfo_to_dict(inventory.postgres_admin_dsn.get_secret_value())
     port = opts.get("port")
+    root = inventory.postgres_socket_root
+    if root is not None:
+        require_private_settings_root(root)
+        if (
+            "," in str(root)
+            or not str(root).isprintable()
+            or any(k.startswith("PG") for k in os.environ)
+        ):
+            raise ValueError("private database socket needs one trusted path and clean environment")
     if (
         set(opts) != {"host", "port", "dbname", "user", "password"}
-        or opts["host"] != "127.0.0.1"
+        or opts["host"] != (str(root) if root is not None else "127.0.0.1")
         or opts["dbname"] != "postgres"
         or not isinstance(port, str)
         or not re.fullmatch(r"[0-9]{1,5}", port)
@@ -221,7 +230,7 @@ def admin_dsn(inventory: HostInventory) -> str:
     return make_conninfo(
         "",
         **opts,
-        hostaddr="127.0.0.1",
+        **({"hostaddr": "127.0.0.1"} if root is None else {}),
         sslmode="disable",
         gssencmode="disable",
         connect_timeout=3,
@@ -1371,7 +1380,7 @@ class LocalLaneBackend:
             lane.root / "services.json",
             {
                 "dsn": dsn,
-                "approved_base_urls": list(self.inventory.approved_model_base_urls),
+                **self.inventory.lane_model_policy(),
                 "recording_profile": profile.adapter_version.split("+", 1)[1],
             },
         )
@@ -1398,7 +1407,7 @@ class LocalLaneBackend:
         entries = _identities(dsn, lane, check, resume=True)
         expected = {
             "dsn": dsn,
-            "approved_base_urls": list(self.inventory.approved_model_base_urls),
+            **self.inventory.lane_model_policy(),
             "recording_profile": self.inventory.recording.adapter_version.split("+", 1)[1],
         }
         if read_document(lane.root / "services.json") != expected:

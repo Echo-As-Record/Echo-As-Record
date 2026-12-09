@@ -237,8 +237,8 @@ def _origin(value: object) -> str:
 def _configuration(config: Configuration, root: Path, subject: str, *, fresh: bool) -> None:
     """Validate stock settings without construction, process launch or remote I/O."""
     import mapped_extraction as extraction
+    from account_model_policy import approved_lane_bases
     from ear_adapter import native_worker_cli as native
-    from ear_llm_gateway.account_profile import validate_model_base_url
 
     recording, worker, writer = config.recording, config.extraction, config.writer
     for field, name in (
@@ -269,7 +269,7 @@ def _configuration(config: Configuration, root: Path, subject: str, *, fresh: bo
         and settings.managed_recording_notes.adapter_version == native_settings.version
     )
     _require(
-        set(writer)
+        set(writer) - {"account_models_disabled"}
         == {
             "version",
             "subject",
@@ -290,11 +290,7 @@ def _configuration(config: Configuration, root: Path, subject: str, *, fresh: bo
     _require(
         type(writer["storage_token"]) is str and bool(_TOKEN.fullmatch(writer["storage_token"]))
     )
-    bases = writer["approved_base_urls"]
-    _require(type(bases) is list and 1 <= len(bases) <= 32)
-    _require(all(type(base) is str for base in bases) and len(set(bases)) == len(bases))
-    for base in bases:
-        validate_model_base_url(base)
+    approved_lane_bases(writer)
     # No credential of any of the three roles can be smuggled into offline argv.
     for token in (recording["storage_token"], worker["storage_token"], writer["storage_token"]):
         _require(
