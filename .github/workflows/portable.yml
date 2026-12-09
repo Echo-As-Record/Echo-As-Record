@@ -7,6 +7,7 @@ on:
     paths:
       - 'compose.yaml'
       - 'deploy/portable/**'
+      - 'deploy/account-runtime/**'
       - 'deploy/Dockerfile.api'
       - 'modules/**'
       - 'tests/test_portable_*.py'

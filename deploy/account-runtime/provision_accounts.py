@@ -70,13 +70,16 @@ class Recording(_Strict):
     ffprobe_path: str
 
 
-class HostInventory(_Strict):
+class _InventoryRoots(_Strict):
     account_directory_file: Path
     managed_runtime_directory: Path
     managed_runtime_resources_directory: Path
     policy_root: Path
     public_origin: str = Field(pattern=r"^http://127\.0\.0\.1:[1-9][0-9]{0,4}$")
     postgres_admin_dsn: SecretStr
+
+
+class HostInventory(_InventoryRoots):
     nats_image: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
     approved_model_base_urls: tuple[str, ...] = Field(max_length=32)
     account_models_disabled: bool = Field(default=False, strict=True)
@@ -88,10 +91,7 @@ class HostInventory(_Strict):
     storage_socket_root: Path | None = None
     api_host_uid: int | None = Field(default=None, strict=True, gt=0, lt=2**32 - 1)
 
-    # Explicit only: the portable provisioner may use its own private Unix directory.
-    postgres_socket_root: Path | None = Field(default=None, exclude_if=lambda value: value is None)
-
-    @field_validator("storage_socket_root", "postgres_socket_root", mode="before")
+    @field_validator("storage_socket_root", mode="before")
     @classmethod
     def canonical_socket_root(cls, value: object) -> object:
         if value is not None:
@@ -178,6 +178,57 @@ class HostInventory(_Strict):
         return hashlib.sha256(
             payload + b"\0" + self.postgres_admin_dsn.get_secret_value().encode()
         ).hexdigest()
+
+
+class PortableInventory(_InventoryRoots):
+    """Trusted cold-start input, never accepted by the host CLI or the HTTP API.
+
+    No Docker image, recording launcher or approved model endpoint is invented. The
+    caller must have verified the exact instance, cluster and process backend first.
+    """
+
+    instance_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    nats_server_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    postgres_socket_root: Path
+    boundary: Literal["native-namespace-v1", "compose-uid-v1"]
+    materials_policy_file: None = None
+
+    @model_validator(mode="after")
+    def validate_roots(self) -> Self:
+        if int(self.public_origin.rsplit(":", 1)[1]) > 65535:
+            raise ValueError("invalid public origin")
+        self.check_paths()
+        return self
+
+    def check_paths(self) -> None:
+        roots = (
+            self.account_directory_file.parent,
+            self.managed_runtime_directory,
+            self.managed_runtime_resources_directory,
+            self.policy_root,
+            self.postgres_socket_root,
+        )
+        for path in roots:
+            require_private_settings_root(path)
+        if self.account_directory_file.name != "accounts.json":
+            raise ValueError("expected the portable account directory")
+        require_disjoint_settings((), None, roots, ())
+
+    def fingerprint(self) -> str:
+        return hashlib.sha256(
+            b"portable-cold-v1\0"
+            + self.model_dump_json().encode()
+            + b"\0"
+            + self.postgres_admin_dsn.get_secret_value().encode()
+        ).hexdigest()
+
+
+@dataclass(frozen=True)
+class PortableConfig:
+    inventory: PortableInventory
+    enabled: Literal[True] = field(default=True, init=False)
+    standby_database: Literal[False] = field(default=False, init=False)
+    fresh_attribution: None = field(default=None, init=False)
 
 
 class FreshAttribution(_Strict):
@@ -338,7 +389,7 @@ class Directory(Protocol):
     def finish_initialization(self, subject: str, *, ready: bool) -> bool: ...
 
 
-def _mapped_fingerprint(inventory: HostInventory, resource_root: Path) -> str:
+def _mapped_fingerprint(inventory: HostInventory | PortableInventory, resource_root: Path) -> str:
     # A different mapping or a legacy run must not use an existing mapped plan
     # to provision a second physical lane. No files inside mapped roots are read.
     roots = (
@@ -365,12 +416,16 @@ def _standby_pool(control: Path) -> Path:
 def _plan(
     path: Path,
     subject: str,
-    inventory: HostInventory,
+    inventory: HostInventory | PortableInventory,
     *,
     layout: MappedLayoutBackend | None = None,
     standby_database: bool = False,
     fresh_attribution: FreshAttribution | None = None,
 ) -> Plan:
+    if isinstance(inventory, PortableInventory) and (
+        layout is not None or standby_database or fresh_attribution is not None
+    ):
+        raise ValueError("portable accounts require a dedicated cold plan")
     existing = read_document(path)
     fingerprint = (
         inventory.fingerprint()
@@ -431,6 +486,7 @@ def _plan(
             nats_port=ports[2],
         )
         if standby_database:
+            assert isinstance(inventory, HostInventory)
             from standby_db import take
 
             acquired = take(inventory, path.parent, plan, layout=layout, reserved_ports=reserved)
@@ -440,7 +496,7 @@ def _plan(
     return plan
 
 
-def _layout(lane: Lane, inventory: HostInventory) -> None:
+def _layout(lane: Lane, inventory: HostInventory | PortableInventory) -> None:
     for name in (
         "spool",
         "model-profile",
@@ -551,7 +607,7 @@ def _publish_mapped(
     raise UnknownOutcome("mapped publication did not attest readiness")
 
 
-def _dto(lane: Lane, inventory: HostInventory, verified: VerifiedLane) -> dict:
+def _dto(lane: Lane, inventory: HostInventory | PortableInventory, verified: VerifiedLane) -> dict:
     if not _TOKEN.fullmatch(verified.storage_token):
         raise ValueError("invalid Storage credential")
     # This never-issued token is solely the legacy Settings binding slot. The
@@ -582,7 +638,7 @@ def _locked(path: Path) -> Iterator[None]:
 
 
 def reconcile_once(
-    config: HostConfig,
+    config: HostConfig | PortableConfig,
     directory: Directory,
     backend: LaneBackend,
     *,
@@ -604,6 +660,8 @@ def reconcile_once(
     if layout is None:
         inventory.check_paths()
     else:
+        if isinstance(inventory, PortableInventory):
+            raise ValueError("portable accounts cannot use mapped host bindings")
         if inventory.materials_policy_file is not None:
             raise ValueError("mapped materials bindings are not supported")
         mapped_root = layout.resource_root
@@ -613,6 +671,7 @@ def reconcile_once(
     results: dict[str, PendingStatus] = {}
     with _locked(resources):
         if layout is not None:
+            assert isinstance(inventory, HostInventory)
             layout.check_view(inventory)
         for subject in directory.pending_initializations():
             if stopping():
@@ -642,7 +701,7 @@ def reconcile_once(
 
 
 def _reconcile_lane(
-    inventory: HostInventory,
+    inventory: HostInventory | PortableInventory,
     directory: Directory,
     backend: LaneBackend,
     subject: str,

@@ -41,6 +41,7 @@ from provision_accounts import (
     HostInventory,
     Lane,
     NatsDockerMode,
+    PortableInventory,
     UnknownOutcome,
     VerifiedLane,
     _file,
@@ -205,10 +206,10 @@ def relay_config(lane: Lane) -> RelayConfig:
     )
 
 
-def admin_dsn(inventory: HostInventory) -> str:
+def admin_dsn(inventory: HostInventory | PortableInventory) -> str:
     opts = conninfo_to_dict(inventory.postgres_admin_dsn.get_secret_value())
     port = opts.get("port")
-    root = inventory.postgres_socket_root
+    root = inventory.postgres_socket_root if isinstance(inventory, PortableInventory) else None
     if root is not None:
         require_private_settings_root(root)
         if (
@@ -238,7 +239,7 @@ def admin_dsn(inventory: HostInventory) -> str:
 
 
 def _database(
-    inventory: HostInventory,
+    inventory: HostInventory | PortableInventory,
     lane: Lane,
     check: Callable[[], None],
     *,
