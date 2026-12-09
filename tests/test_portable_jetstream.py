@@ -3,14 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import secrets
 import socket
 import stat
-import subprocess
-import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
@@ -19,7 +16,7 @@ from ear_storage.relay import JetStreamPublisher
 from nats.aio.client import Client
 from nats.errors import Error as NatsError
 
-from deploy.portable.jetstream import BrokerRefused, prepare_new_broker
+from deploy.portable.jetstream import BrokerRefused, managed_broker, prepare_new_broker
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -149,64 +146,51 @@ def binary():
     return path
 
 
-@contextmanager
-def running(binary, conf, endpoint):
-    # A socket responding at a planned port is NOT proof of broker ownership.
-    # Wait for THIS child's ports file before sending any synthetic credential.
-    proc = subprocess.Popen(
-        [str(binary), "-c", str(conf), "--ports_file_dir", str(conf.parent)],
-        cwd=conf.parent,
-        env={},
-        umask=0o077,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    try:
-        ports = conf.parent / f"{binary.name}_{proc.pid}.ports"
-        until = time.monotonic() + 6
-        while not ports.is_file():
-            if proc.poll() is not None or time.monotonic() >= until:
-                pytest.fail("isolated broker failed before establishing its listener")
-            time.sleep(0.03)
-        effective = json.loads(ports.read_bytes())
-        if effective != {"nats": [endpoint]}:
-            pytest.fail("broker reported an unexpected listener set")
-        assert proc.poll() is None
-        yield
-    finally:
-        if proc.poll() is None:
-            proc.terminate()
-        try:
-            proc.wait(timeout=4)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=4)
-            pytest.fail("isolated broker did not stop cleanly")
-
-
 def test_real_broker_refuses_occupied_plan_port(tmp_path, runtime, binary):
     with socket.socket() as occupied:
         occupied.bind(("127.0.0.1", 0))
         occupied.listen()
         item = plan(runtime, "collision", occupied.getsockname()[1])
-        conf = prepare_new_broker(tmp_path, item)
-        run = subprocess.run(
-            [str(binary), "-c", str(conf)],
-            cwd=conf.parent,
-            env={},
-            umask=0o077,
-            timeout=5,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
-        assert run.returncode != 0
+        pool, owner = tmp_path / "pool", tmp_path / "owner"
+        pool.mkdir(mode=0o700)
+        owner.mkdir(mode=0o700)
+        with (
+            pytest.raises(BrokerRefused, match="failed before"),
+            managed_broker(binary, pool, owner, item, resume=False),
+        ):
+            pytest.fail("broker took an occupied port")
         # The materializer never probes (or hands a token to) the occupying process.
         occupied.settimeout(0.1)
         with pytest.raises(TimeoutError):
             occupied.accept()
+
+
+def test_owned_broker_blocks_unknown_or_conflicting_restart(tmp_path, runtime, binary):
+    pool, owner = tmp_path / "pool", tmp_path / "control"
+    pool.mkdir(mode=0o700)
+    owner.mkdir(mode=0o700)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        item = plan(runtime, "member", sock.getsockname()[1])
+    with (
+        pytest.raises(BrokerRefused, match="missing"),
+        managed_broker(binary, pool, owner, item, resume=True),
+    ):
+        pytest.fail("unbound broker restarted")
+    assert not list(pool.iterdir())
+    with managed_broker(binary, pool, owner, item, resume=False) as first:
+        with pytest.raises(BlockingIOError), managed_broker(binary, pool, owner, item, resume=True):
+            pytest.fail("two supervisors started the same broker")
+        assert first.poll() is None
+    for change, reason in (
+        ({"claim": secrets.token_hex(12)}, "ownership"),
+        ({"nats_token": secrets.token_urlsafe(32)}, "configuration"),
+    ):
+        with (
+            pytest.raises(BrokerRefused, match=reason),
+            managed_broker(binary, pool, owner, item.model_copy(update=change), resume=True),
+        ):
+            pytest.fail("changed binding admitted")
 
 
 async def deny(cfg, token):
@@ -243,7 +227,11 @@ def test_two_real_ear_brokers_deny_foreign_and_recover_separately(tmp_path, runt
             plan(runtime, name, s.getsockname()[1])
             for name, s in zip(("a", "b"), sockets, strict=True)
         ]
-        configs = [prepare_new_broker(tmp_path, item) for item in plans]
+        pool = tmp_path / "pool"
+        pool.mkdir(mode=0o700)
+        controls = [tmp_path / "a-owner", tmp_path / "b-owner"]
+        for control in controls:
+            control.mkdir(mode=0o700)
     a, b = [
         runtime[1].relay_config(runtime[0].Lane(item, tmp_path / item.subject)) for item in plans
     ]
@@ -252,8 +240,8 @@ def test_two_real_ear_brokers_deny_foreign_and_recover_separately(tmp_path, runt
     durable = "c_" + "0" * 48
     filters = [subject, a.prefix + ".reevaluation_requested.rule.extraction"]
     ca, cb = ConsumerBroker(a), ConsumerBroker(b)
-    with running(binary, configs[1], b.servers[0]):
-        with running(binary, configs[0], a.servers[0]):
+    with managed_broker(binary, pool, controls[1], plans[1], resume=False):
+        with managed_broker(binary, pool, controls[0], plans[0], resume=False):
             for own, peer in ((a, b), (b, a)):
                 asyncio.run(deny(own, peer.token))
                 asyncio.run(deny(own, None))
@@ -266,7 +254,7 @@ def test_two_real_ear_brokers_deny_foreign_and_recover_separately(tmp_path, runt
             assert foreign.data == b"beta"
             cb.call("ack", reply=foreign.reply)
         # No re-provisioning or repair. Restart the SAME broker from its private file store.
-        with running(binary, configs[0], a.servers[0]):
+        with managed_broker(binary, pool, controls[0], plans[0], resume=True):
             ca.call("verify")
             saved = ca.call("fetch", durable=durable, timeout=1)
             assert saved.data == b"alpha"

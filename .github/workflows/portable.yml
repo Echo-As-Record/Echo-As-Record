@@ -46,6 +46,9 @@ jobs:
       - name: Compose from empty project, UI and persisted identities
         if: matrix.kind == 'compose'
         run: EAR_RUN_PORTABLE_COMPOSE=1 uv run --no-sync pytest -q tests/test_portable_compose.py
+      - name: Two confined Python workers in a disposable private Compose project
+        if: matrix.kind == 'compose'
+        run: EAR_RUN_COMPOSE_ISOLATION=1 uv run --no-sync pytest -q tests/test_portable_compose_isolation.py
       - name: Build relocatable native archive
         if: matrix.kind == 'native'
         run: |
