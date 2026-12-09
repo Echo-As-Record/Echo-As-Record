@@ -23,9 +23,39 @@ based-on: 负责人确认的双发行目标；C32 账号生命周期、多用户
 
 ## 可选设备交换
 
-[原生设备包](../../deploy/portable/native/README.md#可选多端同步)和 [Compose 覆盖](../../deploy/portable/compose-devices.md)共用[控制循环](../../deploy/portable/devices.py)。安装与允许网络、管理员启用、当前进程就绪、账号设备配对、材料持久回执是五项独立检查。每次核心启动更换 RPC 凭据，单独加锁的配置文件代表本次核心运行；监督进程失去租约便停止设备工作进程。设备进程只读账号目录和控制指令，回执分目录保存；停用不清除配对或历史。账号隔离工作进程保持无网络。
+[原生设备包](../../deploy/portable/native/README.md#可选多端同步)和 [Compose 覆盖](../../deploy/portable/compose-devices.md)共用[宿主租约](../../deploy/portable/devices.py)和[模块运行入口](../../modules/core/device_exchange/src/ear_device_exchange/runtime.py)。安装与允许网络、管理员启用、当前进程就绪、账号设备配对、材料持久回执是五项独立检查。每次核心启动更换 RPC 凭据，单独加锁的配置文件代表本次核心运行；监督进程失去租约便停止设备工作进程。设备进程只读账号目录和控制指令，回执分目录保存；停用不清除配对或历史。账号隔离工作进程保持无网络。
 
-使用[设备交换协议](../modules/device-exchange.md)，不接管旧配对、销户或录音消费者。公开 CI 不需要私有 SDK；[真实设备链路驱动](../../deploy/portable/accept_devices.py)需要另行在受权环境用合成客户端运行，不能以接口测试代替真机和公网验收。
+使用[设备交换协议](../modules/device-exchange.md)，不接管旧配对或销户。设备收件本身不会启动录音处理。公开 CI 不需要私有 SDK；[真实设备链路驱动](../../deploy/portable/accept_devices.py)需要另行在受权环境用合成客户端运行，不能以接口测试代替真机和公网验收。
+
+## 模块安装与运行授权
+
+**先区分安装、授权和执行。** 非编辑安装 `ear-api` 只含核心、SDK 和共享数据契约；`ear-api[stock]` 另装[官方视图包](../../modules/core/stock_web/pyproject.toml)、录音、时序投影与设备收件适配器。设备私有 SDK 只在可选的网络隔离运行环境。开发检出仍直接读取源码资源，不能用它证明基础发行独立。原生 `--core-only` 和 Compose 构建参数 `EAR_MODULES=core` 才是最小发行验收对象。已部署账号需停机、备份后切换同一后端的发行包；升级期间保持原身份、目录、属主、扩展属性及卷。首次后装只在恢复阶段初始化授权过的空资源，不在网页请求中修复或补建旧库。
+
+1. **安装普通扩展。** 以下路径相对实例私有 `data` 目录（原生为 XDG 数据根下 `ear-portable/data`，Compose 为 `/state/data`）。停机后把已审阅的同源应用放在 `extensions/r1/<模块 ID>/`，包含 `manifest.json` 和声明的资产。目录为运行用户所有、`0700`，文件为 `0600`，不用链接。独立写 `module-installations.json`：`{"version":1,"release":"r1","grants":["sample_extension"]}`。启动时冻结版本和资产，不从清单执行 Python。管理员允许后，用户仍须在自己的应用管理中启用。升级使用另一个完整版本目录并切换 `release`；卸载用不含该模块的新目录，撤销对应授权。重启生效，保留旧结果和偏好，不再提供已卸载资产。不要把未经审核的 JavaScript 当作沙箱插件。
+2. **受信运行入口。** 仅发行者锁定的 Python 包可以提供 `ear.builtin.v1`，由[宿主](../../deploy/portable/modules.py)绑定[单次调用上下文](../../modules/core/framework/sdk/src/ear_module_sdk/lifecycle.py)。入口本身不授予发布权限。模块提供 `validate`、`activate`、可选 `receive` 和 `run`；任务内部实现、模型、计算设备和执行方式由模块管理。专用发布身份由部署策略绑定而非从清单或用户表单取得。主机在准入前复核账号、开关、两级修订和停止状态；在途操作受排空租约保护。旧插件私有 HTTP 协议只作为兼容通道，不是新入口的要求。
+3. **录音执行须另行授权。** 仅在部署者已经提供可信、离线隔离的识别和解码环境时，停机写入 `module-runtime.json`，`0600`，由服务所有者独占。下例只说明格式，路径和版本应由模块交付者提供，不能复制到未验证的主机。Compose 需要单独只读挂载可信启动器及必要的 Unix 套接字，路径为容器内路径。不要挂载宿主根目录、账号目录或容器引擎。账号模型调用仍默认禁用。
+
+```json
+{
+  "version": 1,
+  "modules": {
+    "recording_upload": {
+      "accept_new": true,
+      "materials": true,
+      "options": {
+        "offline_isolated": true,
+        "adapter_version": "ear-native/0.1.0+verified-profile",
+        "launcher_argv": ["/opt/offline/recognize", "--ear-task-settings"],
+        "ffmpeg_path": "/opt/offline/ffmpeg",
+        "ffprobe_path": "/opt/offline/ffprobe",
+        "offline_sockets": {"decode":"/run/offline/decode.sock", "recognize":"/run/offline/recognize.sock"}
+      }
+    }
+  }
+}
+```
+
+`accept_new` 为显式的新任务授权。`materials` 缺省关闭，仅处理网页入口；设为真要求设备交换已部署并配置 HTTPS 来源，找不到来源不会回落到其他账号。首次授权且账号启用后，模块分别记录录音队列、设备材料库当前接收序号；后接入设备时单独设置第二个切点。以切点完成后**新收到**的材料做验证，不按采集时钟回填。重复启动不移动切点，暂停不是清空队列。切点和库身份使用 Linux `user.*` 扩展属性和 inode；文件复制式恢复可能需要人工核验，不删除标记来绕过检查。见[运行与模型边界](../../modules/preprocessing/recording/ai-docs/recording-preprocess.md#managed-single-pass)。
 
 ## 发行与站点配置分离
 

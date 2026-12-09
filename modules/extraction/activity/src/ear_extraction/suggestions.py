@@ -4,6 +4,7 @@ import hashlib
 import json
 
 from ear_contracts import SemanticRecord, new_id
+from ear_contracts.action_commands import execution_key as execution_key
 from ear_storage_client import Create, Reader, Supersede, Update, WriteOp
 
 from ear_extraction.domain import Action, Blocked, Command, Generated, Interval
@@ -61,13 +62,6 @@ def suggestion_operations(reader: Reader, command: Command) -> list[WriteOp]:
             raise Blocked("suggestion_not_approved")
         payload = {**r.payload, "state": command.outcome, "receipt": command.receipt}
     return [Update("action_suggestion", r.id, r.version, payload)]
-
-
-def execution_key(suggestion_id: str, version: int, action_hash: str) -> str:
-    digest = hashlib.sha256(
-        f"ear-api-execution-v2:{suggestion_id}:{version}:{action_hash}".encode()
-    ).hexdigest()
-    return "ear_action_" + digest
 
 
 def execution_payload(record: SemanticRecord, command: Command) -> dict:

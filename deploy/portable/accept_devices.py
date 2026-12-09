@@ -13,6 +13,12 @@ administrator's module UI. To also restart the entire native instance, pass
 at startup. The default ephemeral UDP bind may change on restart; use the
 explicit --ephemeral-bind smoke check for that case, without restart coverage.
 The browser emulates the HTTPS proxy hop via CDP, not TLS or WAN.
+
+--verify-recording is NEVER for production or an existing instance. It requires
+--restart-ear with an absolute unpacked native executable, an initially EMPTY
+0700 temporary HOME under /tmp or /var/tmp, and no XDG overrides or stdin handoff.
+It starts and stops its own disposable release and retains private test data.
+Run with the locked SDK, pytest, httpx and a short HOME path for Unix sockets.
 """
 
 from __future__ import annotations
@@ -118,11 +124,11 @@ def redeem(port, link, endpoint, target):
     return descriptor["id"], descriptor["invite"], direct
 
 
-def materials(root):
-    audio = root / "silence.wav"
+def materials(root, *, recording=False):
+    audio = root / ("synthetic.wav" if recording else "silence.wav")
     with wave.open(str(audio), "wb") as stream:
         stream.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
-        stream.writeframes(bytes(32000))
+        stream.writeframes((202).to_bytes(2, "little") * 32000 if recording else bytes(32000))
     context = root / "synthetic.jsonl.gz"
     context.write_bytes(gzip.compress(b'{"type":"baseline","context":{}}\n', mtime=0))
     for path, kind, mime in (
@@ -137,7 +143,7 @@ def materials(root):
                     "version": 1,
                     "material_id": kind,
                     "captured_at": "2026-01-01T00:00:00Z",
-                    "ended_at": "2026-01-01T00:00:01Z",
+                    "ended_at": "2026-01-01T00:00:02Z" if recording else "2026-01-01T00:00:01Z",
                     "media_type": mime,
                     "capture_id": "portable-synthetic",
                 },
@@ -150,17 +156,22 @@ def materials(root):
         )
 
 
-def native(ear, port, *, restart=False):
+def native(ear, port, *, restart=False, env=None):
     """Only control the local CLI instance that matches the operator's test port."""
     require(ear.is_absolute(), "absolute executable required")
     status = subprocess.check_output(
-        [ear, "status", "--json"], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15
+        [ear, "status", "--json"],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=15,
     )
     info = json.loads(status)
     require(info["status"] == "running" and info["port"] == port, "wrong instance")
     if restart:
         subprocess.run(
             [ear, "restart"],
+            env=env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -169,7 +180,7 @@ def native(ear, port, *, restart=False):
         )
 
 
-async def exercise(phone, ui, tmp, port, restart_ear, ephemeral_bind, target):
+async def exercise(phone, ui, tmp, port, restart_ear, ephemeral_bind, target, recording=None):
     import iroh
     from earlink.transfer import send_file
     from earlink.wire import DATA_ALPN, PAIR_ALPN, read_frame, write_frame
@@ -218,7 +229,7 @@ async def exercise(phone, ui, tmp, port, restart_ear, ephemeral_bind, target):
     receipts = []
     async with asyncio.timeout(30):
         conn, command = await connect()
-        for path, args in materials(tmp):
+        for path, args in materials(tmp, recording=recording is not None):
             prepared = await command("material.prepare", args)
             require(prepared == {"upload_required": True}, "unexpected replay")
             await send_file(conn, path)
@@ -228,6 +239,12 @@ async def exercise(phone, ui, tmp, port, restart_ear, ephemeral_bind, target):
             require(isinstance(receipt["id"], str) and receipt["id"], "missing id")
             receipts.append((args, receipt))
         require(len({r["id"] for _, r in receipts}) == 2, "receipt collision")
+    if recording is not None:
+        print("PASS: fresh SDK receipts accepted; waiting for Storage publication", flush=True)
+        await asyncio.to_thread(recording.verify, receipts[0][1]["id"])
+        # The original id is stable; only its delivery state has advanced.
+        receipts[0][1]["state"] = "dispatched"
+    async with asyncio.timeout(30):
         await replay(command, receipts)
     print("PASS: synthetic WAV + Context durable receipts and replay", flush=True)
 
@@ -245,7 +262,9 @@ async def exercise(phone, ui, tmp, port, restart_ear, ephemeral_bind, target):
         if layer == "module":
             await ui("restart")
         else:
-            await asyncio.to_thread(native, restart_ear, port, restart=True)
+            await asyncio.to_thread(
+                native, restart_ear, port, restart=True, env=recording.env if recording else None
+            )
             await ui("running")
         await disconnected(conn)
         await ui("listed")
@@ -256,7 +275,13 @@ async def exercise(phone, ui, tmp, port, restart_ear, ephemeral_bind, target):
         print(f"PASS: {layer} restart, original pairing and both receipts survived", flush=True)
     await ui("revoke")
     await disconnected(conn)
-    await ui("materials", receipts=[r["id"] for _, r in reversed(receipts)])
+    await ui(
+        "materials",
+        receipts=[r["id"] for _, r in reversed(receipts)],
+        dispatched=recording is not None,
+    )
+    if recording is not None:
+        await asyncio.to_thread(recording.verify, receipts[0][1]["id"])
     print("PASS: raw materials app showed original receipts after device revocation", flush=True)
     await ui("disable")
     print("PASS: WebUI revoked active device, empty refreshed list and module stopped")
@@ -282,17 +307,17 @@ def addresses(bridge):
     return local, target
 
 
-async def run(args):
+async def run(args, recording=None):
     import iroh
 
     local, target = addresses(args.isolated_bridge)
     account = runpy.run_path(str(Path(__file__).with_name("accept_browser.py")))
     step = account["step"]
-    owner = json.loads(sys.stdin.buffer.read(4097))
+    owner = recording.owner if recording else json.loads(sys.stdin.buffer.read(4097))
     require(owner["subject"] == "owner", "fresh owner required")
     admin = owner["credential"]
     if args.restart_ear:
-        native(args.restart_ear, args.port)
+        native(args.restart_ear, args.port, env=recording.env if recording else None)
     subject = "accept-" + secrets.token_hex(6)
     chrome = args.chrome.resolve(strict=True)
     # The existing loopback-only WebUI driver checks for exactly owner before writing.
@@ -301,7 +326,11 @@ async def run(args):
         step(browser, "uninitialized", subject=subject, token=token)
         step(browser, "initialize_any")
         step(browser, "ready", subject=subject)
+        if recording is not None:
+            recording.before(step, browser, subject, token)
     print("PASS: WebUI created and initialized disposable ordinary user", flush=True)
+    if recording is not None:
+        recording.activate()
     with (
         tempfile.TemporaryDirectory(prefix="ear-devices-") as root,
         devices(chrome, args.port, Path(root)) as driver,
@@ -324,7 +353,14 @@ async def run(args):
         )
         try:
             await exercise(
-                phone, ui, Path(root), args.port, args.restart_ear, args.ephemeral_bind, target
+                phone,
+                ui,
+                Path(root),
+                args.port,
+                args.restart_ear,
+                args.ephemeral_bind,
+                target,
+                recording,
             )
         finally:
             await phone.close()
@@ -344,11 +380,21 @@ if __name__ == "__main__":
         metavar=("CIDR", "GATEWAY", "WORKER"),
         help="only for a disposable internal Compose network",
     )
+    parser.add_argument(
+        "--verify-recording",
+        action="store_true",
+        help="NEVER production: verify synthetic recording on a new temporary native instance",
+    )
     options = parser.parse_args()
     if not 1 <= options.port <= 65535:
         parser.error("invalid local port")
     try:
-        asyncio.run(run(options))
+        if options.verify_recording:
+            scenario = runpy.run_path(str(Path(__file__).with_name("accept_device_recording.py")))
+            with scenario["disposable"](options) as recording:
+                asyncio.run(run(options, recording))
+        else:
+            asyncio.run(run(options))
     except Exception as exc:
         # SDK and browser exceptions may carry invitation material. No raw traceback.
         sys.exit(f"FAIL: device acceptance ({type(exc).__name__}); check last completed stage")

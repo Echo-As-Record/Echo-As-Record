@@ -19,6 +19,16 @@ based-on: 负责人已确认的现有 EarLink SDK 两两通信、设备自助配
 - `relay` 为保存值，`effective_relay` 为本次 SDK 实例的生效值，`restart_required` 比较两者（含不外显的凭据）。重启时重新采用保存值。禁用使用 `url=null`；固定 SDK 对没有 URL 的配置使用禁用中继模式，HTTPS 的默认 QUIC 发现端口为 7842，和 URL 中的 TCP 端口无关。网页新目标仅允许 HTTPS origin。同一有效目标可保留凭据；改变 URL/QUIC 端口须明确替换或清除已有凭据。设置界面不改变外部的出站或中继批准策略。
 - `check_admin_settings()` 仅检查当前 SDK endpoint 和监听任务；对启用中的中继做限时三秒的服务端 TLS 握手（历史 HTTP 仅 TCP），不请求网页、不发送凭据、不访问未生效的目标。握手不能证明中继批准、QUIC 通路、外网手机配对或材料交接。固定 SDK 的中继连接凭据与中继管理服务的审批是独立边界。
 
+## 便携部署运行边界
+
+宿主只在网络沙箱中运行[模块入口](../src/ear_device_exchange/runtime.py) `python -IBm ear_device_exchange.runtime /state/data`（原生增加 `--native`）。宿主持有只读挂载给模块的 `control/worker.json` 独占锁，每次激活替换文件并更换 RPC 凭据。模块在有租约且管理员已启用时才启动内部网络进程，按激活代际和意向修订号重启，经私有 RPC 核实就绪并复核租约、修订后向 `rpc/observed.json` 写入回执。回执只表示已应用，不代表实时健康。失去租约时原生入口退出，Compose 入口停止内部进程并等待下次激活；无有效授权不启动监听。账号准入、私有配置和套接字复用 API 包的现有安全原语，不要求宿主安装设备包或 SDK。见[生命周期测试](../tests/test_runtime.py)。
+
+### 便携设备收件库交接
+
+[受保护的收件库适配器](../src/ear_device_exchange/materials.py)只支持当前普通便携布局，不适用于启用销户证明的代际或自定义路由。可信宿主须在整个打开、取切点或交付期间持有目标账号的 `device_admission(subject, prebound=False)` 授权。`account_inbox(root, subject)` 只读发现；没有路由返回 `None`，已有目录缺库、来源不明或身份变化均拒绝，不迁移或重建。读取与交付复核注册表中该账号的设备来源（含已撤销设备）、目录和数据库身份，授权不等于可以回填旧材料。
+
+首次授权时在 `with arm_inbox(root, subject) as inbox:` 内取得材料切点。仅此路径与已准入的设备写入路径可互斥地首次分配空库；不在该锁内上传、转写或分派。未配对时无需伪造设备或初始化注册表。跨调用的持久切点与库身份仍由消费模块负责校验；已有切点对应的库丢失不能视为首次授权。见[普通设备收件库测试](../tests/test_materials.py)。
+
 ## 受管工作进程
 
 [工作进程入口](../src/ear_device_exchange/worker.py)随模块 wheel 发布。构建镜像选 `ear-device-exchange[worker]`（仓库中 `uv sync --locked --package ear-device-exchange --extra worker`），固定 SDK、Iroh、管理协议和受管账号准入依赖一并安装。进程启动不下载代码。以绝对路径执行 `ear-device-exchange-worker /…/worker.json` 或等价的 `python -IB -m ear_device_exchange.worker /…/worker.json`。旧的 API 侧车入口只是兼容委托。

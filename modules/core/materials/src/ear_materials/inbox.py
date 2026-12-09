@@ -496,13 +496,21 @@ class Inbox:
         finally:
             os.close(fd)
 
+    def high_watermark(self) -> int:
+        """Last committed receipt, including terminal ones. Never consult capture clocks."""
+        with self._connect(readonly=True) as db:
+            return db.execute("SELECT coalesce(max(seq),0) FROM materials_v1").fetchone()[0]
+
     @staticmethod
-    def _head(db: sqlite3.Connection, target: str) -> sqlite3.Row | None:
+    def _head(
+        db: sqlite3.Connection, target: str, *, after: int = 0, kind: str | None = None
+    ) -> sqlite3.Row | None:
         return db.execute(
             "SELECT seq,id,source,metadata,digest,size,c.receipt_id IS NOT NULL AS claimed "
             "FROM materials_v1 LEFT JOIN material_remote_claims_v1 c ON c.receipt_id=id "
-            "WHERE target=? AND state='accepted' ORDER BY seq LIMIT 1",
-            (target,),
+            "WHERE target=? AND state='accepted' AND seq>? AND (? IS NULL OR kind=?) "
+            "ORDER BY seq LIMIT 1",
+            (target, after, kind, kind),
         ).fetchone()
 
     @staticmethod
@@ -512,14 +520,23 @@ class Inbox:
         )
 
     def deliver_once(
-        self, target: str, handle: Callable[[Delivery, BinaryIO], None]
+        self,
+        target: str,
+        handle: Callable[[Delivery, BinaryIO], None],
+        *,
+        after: int = 0,
+        kind: str | None = None,
     ) -> Literal["idle", "busy", "dispatched", "rejected"]:
-        """One job per target. Handler must acknowledge idempotent durable acceptance."""
+        """Select before opening the payload. Skipped receipts remain untouched."""
+        if type(after) is not int or not 0 <= after < 2**63:
+            raise ValueError("invalid material cutoff")
+        if kind is not None and (not isinstance(kind, str) or not re.fullmatch(KIND, kind)):
+            raise ValueError("invalid material kind")
         with self._worker_lock(target) as locked:
             if not locked:
                 return "busy"
             with self._connect() as db:
-                row = self._head(db, target)
+                row = self._head(db, target, after=after, kind=kind)
                 if row is None:
                     return "idle"
                 if row["claimed"]:

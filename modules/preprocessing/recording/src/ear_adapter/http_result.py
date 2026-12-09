@@ -2,11 +2,11 @@
 
 from typing import Any
 
-from ear_adapter.result_view import RecordingResultUnavailable
-from ear_adapter.result_view import recording_result as project_recording
+from ear_api.upstream import GatewayError
 from ear_storage_client import Reader
 
-from ear_api.upstream import GatewayError
+from ear_adapter.result_view import RecordingResultUnavailable
+from ear_adapter.result_view import recording_result as project_recording
 
 
 def recording_result(

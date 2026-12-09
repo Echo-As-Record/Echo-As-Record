@@ -6,7 +6,6 @@ import hashlib
 import hmac
 import os
 import re
-import time
 from collections.abc import Iterator
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass
@@ -46,17 +45,17 @@ from ear_api.location_upload import CONFIRM, LOCATION_UPLOADS
 from ear_api.managed_accounts_http import ACCOUNT_RUNTIME, ME, ManagedAccountsHTTP
 from ear_api.managed_extensions import load_managed_catalog
 from ear_api.models import load_json_object
+from ear_api.module_access_v1 import PrivateModuleDispatch, PrivateModuleSettings, legacy_export
 from ear_api.module_manifests import InstalledCatalog, discover_installed_modules
+from ear_api.module_tasks import ModuleTasks
 from ear_api.module_web_paths import ASSET_BASENAME, MODULE_ID
-from ear_api.module_worker import (
-    WORKER_PATHS,
-    InteractionWorker,
-    validate_worker_provisioning,
-    worker_endpoint,
-)
 from ear_api.storage_socket import PrivateStorageRoot, StorageSocketRoot
 from ear_api.upstream import GatewayError, Upstream
 from ear_api.user_modules import UserModules
+
+
+def __getattr__(name: str):
+    return legacy_export(name)
 
 
 def create_app(*args, **kwargs):
@@ -113,41 +112,7 @@ class ManagedServerSettings(BaseModel):
         )
 
 
-class ManagedModuleWorker(InteractionWorker):
-    permit_only: bool = Field(strict=True)
-
-
-def _claim_ticket(worker: ManagedModuleWorker, signer: SecretStr, request: dict) -> dict:
-    ticket = request.get("ticket")
-    if (
-        set(request) != {"ticket"}
-        or not isinstance(ticket, dict)
-        or set(ticket) != {"operation", "expires", "proof"}
-    ):
-        raise GatewayError(403, "module_dispatch_required")
-    operation, expires, proof = ticket["operation"], ticket["expires"], ticket["proof"]
-    now = int(time.time())
-    if (
-        not isinstance(operation, str)
-        or not re.fullmatch("[0-9a-f]{32}", operation)
-        or type(expires) is not int
-        or not now < expires <= now + 60
-        or not isinstance(proof, str)
-        or not re.fullmatch("[0-9a-f]{64}", proof)
-    ):
-        raise GatewayError(403, "module_dispatch_required")
-    message = (
-        f"ear-module-claim-v1\n{worker.subject}\n{worker.module_id}\n{operation}\n{expires}".encode(
-            "ascii"
-        )
-    )
-    expected = hmac.digest(signer.get_secret_value().encode("ascii"), message, "sha256").hex()
-    if not hmac.compare_digest(expected, proof):
-        raise GatewayError(403, "module_dispatch_required")
-    return {"operation": operation, "expires": expires}
-
-
-class MultiuserSettings(BaseModel):
+class MultiuserSettings(PrivateModuleSettings):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
     mode: Literal["preview", "production"] = "preview"
     accounts: tuple[Settings, ...]
@@ -168,10 +133,8 @@ class MultiuserSettings(BaseModel):
     managed_modules_directory: Path | None = None
     managed_module_grants: tuple[str, ...] = Field(default=(), max_length=32)
     managed_materials_directory: Path | None = None
-    managed_module_workers: tuple[ManagedModuleWorker, ...] = Field(default=(), max_length=128)
     interaction_catalog_directory: Path | None = None
     interaction_roots: dict[str, Path] | None = Field(default=None, repr=False)
-    interaction_workers: tuple[InteractionWorker, ...] = Field(default=(), repr=False)
 
     @model_validator(mode="after")
     def isolated_accounts(self) -> Self:
@@ -228,7 +191,7 @@ class MultiuserSettings(BaseModel):
         if production and (
             self.interaction_catalog_directory is not None
             or self.interaction_roots is not None
-            or self.interaction_workers
+            or self.has_preview_callers
         ):
             raise ValueError("production does not enable interaction modules")
 
@@ -276,7 +239,7 @@ class MultiuserSettings(BaseModel):
         if self.managed_modules_directory is not None:
             if not production or module_root is None:
                 raise ValueError("managed modules require production account controls")
-        elif grants or self.managed_module_workers or self.managed_materials_directory is not None:
+        elif grants or self.has_managed_callers or self.managed_materials_directory is not None:
             raise ValueError("managed extensions require a trusted modules directory")
         if len(set(grants)) != len(grants) or any(
             not re.fullmatch(MODULE_ID, key) or key in STOCK_MODULES for key in grants
@@ -381,33 +344,10 @@ class MultiuserSettings(BaseModel):
                 require_disjoint_settings(spools, first.static_dir, setting_dirs, setting_files)
             except (OSError, RuntimeError, ValueError):
                 raise ValueError("unsafe production settings topology") from None
-        worker_keys: set[tuple[str, str, bool]] = set()
-        for worker in self.managed_module_workers:
-            key = worker.subject, worker.module_id, worker.permit_only
-            credential = worker.token.get_secret_value()
-            if (
-                worker.module_id not in grants
-                or credential in credentials
-                or key in worker_keys
-                or (worker.subject not in ordinary_subjects and runtime_root is None)
-            ):
-                raise ValueError("invalid managed module worker binding")
-            worker_keys.add(key)
-            credentials.add(credential)
-        if any(
-            (subject, module, not permit) not in worker_keys
-            for subject, module, permit in worker_keys
-        ):
-            raise ValueError("managed worker requires distinct scheduler and worker credentials")
-        for worker in self.interaction_workers:
-            if worker.subject not in subjects:
-                raise ValueError("worker requires a configured account subject")
-            credential = worker.token.get_secret_value()
-            if credential in credentials:
-                raise ValueError("aliased multiuser credentials")
-            credentials.add(credential)
-        if self.interaction_paths() is None and self.interaction_workers:
-            raise ValueError("workers require interaction catalog and roots")
+        self.validate_callers(
+            grants, credentials, subjects, ordinary_subjects, dynamic=runtime_root is not None
+        )
+        self.require_preview_layout(self.interaction_paths())
         return self
 
     def presentation_settings(self) -> Settings:
@@ -417,20 +357,11 @@ class MultiuserSettings(BaseModel):
             raise ValueError("empty accounts require an explicit managed server")
         return self.server.presentation()
 
-    def settings_workers(self, subject: str) -> frozenset[str]:
-        return frozenset(
-            w.module_id
-            for w in self.managed_module_workers
-            if not w.permit_only and w.subject == subject
-        )
-
     def claim_modules(self, subject: str) -> frozenset[str]:
-        return frozenset(
-            w.module_id
-            for w in self.managed_module_workers
-            if not w.permit_only
-            and w.subject == subject
-            and self.managed_materials_directory is not None
+        return (
+            self.settings_readers(subject)
+            if self.managed_materials_directory is not None
+            else frozenset()
         )
 
     def load_interaction_catalog(
@@ -440,10 +371,10 @@ class MultiuserSettings(BaseModel):
         if directory is None:
             return None
         catalog = discover_installed_modules(external_dir=directory)
-        if self.interaction_workers:
+        if self.has_preview_callers:
             paths = self.interaction_paths() if paths is None else paths
-            assert paths is not None  # Worker config requires catalog and roots.
-            validate_worker_provisioning(catalog, paths, self.interaction_workers)
+            assert paths is not None  # Preview callers require catalog and roots.
+            self.validate_preview(catalog, paths)
         return catalog
 
     def interaction_paths(self) -> InteractionPaths | None:
@@ -642,7 +573,7 @@ class _RuntimeApps:
         self._storage_sockets = storage_sockets
         self._lock = Lock()
         self._cache: dict[str, _CachedLane] = {}
-        self._worker_fences: dict[str, tuple[tuple[int, int, int], ...]] = {}
+        self._module_fences: dict[str, tuple[tuple[int, int, int], ...]] = {}
 
     def _view(self) -> BindingView:
         # Caller owns the app-cache lock. Never acquire it while the directory lock is held.
@@ -661,7 +592,7 @@ class _RuntimeApps:
                 raise GatewayError(503, LANE_UNAVAILABLE)
             self._registry.retire_purged(physical)
             self._cache.pop(logical, None)
-            self._worker_fences.pop(logical, None)
+            self._module_fences.pop(logical, None)
         # Refresh after the retirement: fresh credentials and global endpoint uniqueness
         # must still be proved against the complete current publication before reusing the port.
         return self._registry.view() if retired else view
@@ -760,11 +691,11 @@ class _RuntimeApps:
             # Only the directory may commit the immutable mapping and ready bit;
             # a lost write acknowledgement is not an invitation to allocate twice.
             if self._directory.claim_slot(bearer, physical, proof):
-                self._worker_fences[logical] = pins
+                self._module_fences[logical] = pins
                 return True
             return False
 
-    def worker_ready(self, subject: str, credential: SecretStr, signer: SecretStr) -> bool:
+    def module_ready(self, subject: str, credential: SecretStr, signer: SecretStr) -> bool:
         with self._lock:
             view = self._view()
             if self._registry.denied(credential) or self._registry.denied(signer):
@@ -782,7 +713,7 @@ class _RuntimeApps:
             resources = self._registry.validate_resources(physical, lane, cold=cached is None)
             if (
                 cached is not None and (cached.binding != lane or cached.resources != resources)
-            ) or self._worker_fences.setdefault(subject, resources) != resources:
+            ) or self._module_fences.setdefault(subject, resources) != resources:
                 raise GatewayError(503, LANE_UNAVAILABLE)
             self._registry.claim(physical, lane)
             return True
@@ -810,7 +741,7 @@ class _RuntimeApps:
                 resources = self._registry.validate_resources(
                     physical, binding, cold=cached is None
                 )
-                if self._worker_fences.get(subject, resources) != resources:
+                if self._module_fences.get(subject, resources) != resources:
                     raise GatewayError(503, LANE_UNAVAILABLE)
                 if cached is None:
                     self._registry.claim(physical, binding)
@@ -846,7 +777,7 @@ class _RuntimeApps:
                             self._packaged,
                             managed_grants=self._config.managed_module_grants,
                             claim_modules=self._config.claim_modules(subject),
-                            settings_workers=self._config.settings_workers(subject),
+                            settings_readers=self._config.settings_readers(subject),
                         ),
                         managed_materials_root=self._config.managed_materials_directory,
                         managed_subject=subject,
@@ -929,7 +860,6 @@ def create_multiuser_app(
     profile_files = settings.account_model_profile_files or {}
     paths = settings.interaction_paths()
     user_modules = None
-    workers: list[tuple[bytes, ASGIApp]] = []
     packaged: InstalledCatalog | None = None
     if paths is not None:
         catalog = settings.load_interaction_catalog(paths=paths)
@@ -940,10 +870,6 @@ def create_multiuser_app(
         # Only packaged assets may be served in the preview; the external catalog
         # contributes schemas and labels, never executable frontend bundles.
         packaged = {module_id: item for module_id, item in catalog.items() if not item.external}
-        by_subject = {account.bindings[0].subject: account for account in settings.accounts}
-        for worker in settings.interaction_workers:
-            digest = hashlib.sha256(worker.token.get_secret_value().encode("ascii")).digest()
-            workers.append((digest, worker_endpoint(by_subject[worker.subject], paths, worker)))
     if production:
         packaged = load_managed_catalog(
             settings.managed_modules_directory, settings.managed_module_grants
@@ -959,10 +885,7 @@ def create_multiuser_app(
     account_apps = []
     personal: dict[str, _InternalRoute] = {}
     system: dict[str, _InternalRoute] = {}
-    internal_digests = [
-        hashlib.sha256(w.token.get_secret_value().encode("ascii")).digest()
-        for w in settings.managed_module_workers
-    ]
+    internal_digests = settings.module_digests()
     for account in settings.accounts:
         subject = next(binding.subject for binding in account.bindings if binding.role == "user")
         profile = profile_files.get(subject)
@@ -975,7 +898,7 @@ def create_multiuser_app(
                 packaged,
                 managed_grants=settings.managed_module_grants,
                 claim_modules=settings.claim_modules(subject),
-                settings_workers=settings.settings_workers(subject),
+                settings_readers=settings.settings_readers(subject),
             )
         app = create_app(
             account,
@@ -1072,6 +995,7 @@ def create_multiuser_app(
             settings.accounts,
             tuple(internal_digests),
             shared=neutral if settings.managed_accounts_only else None,
+            portable=settings.portable_storage_socket_directory is not None,
         )
         managed = _ManagedWithRuntime(
             directory_file,
@@ -1281,130 +1205,23 @@ def create_multiuser_app(
         with managed.directory.personal_admission(bearer, identity, prebound=prebound):
             yield
 
-    production_workers: list[tuple[bytes, ASGIApp]] = []
-    signers = {
-        (w.subject, w.module_id): w.token for w in settings.managed_module_workers if w.permit_only
-    }
-
-    def build_endpoint(worker: ManagedModuleWorker) -> ASGIApp:
-        assert module_root is not None and packaged is not None
-        installed, controls_root = packaged, module_root
-
-        def operation(action: str, raw: bytes) -> tuple[int, dict]:
-            signer = signers[worker.subject, worker.module_id]
-            lifecycle_lock = (
-                managed.directory.module_admission(
-                    worker.subject, worker.token, signer, prebound=worker.subject in personal
-                )
-                if managed is not None
-                else nullcontext(True)
-            )
-            # Inspect the cached lane BEFORE taking the directory lock: user-lane construction
-            # also inspects the directory while holding the cache lock. Never take these in reverse.
-            if runtime_apps is not None:
-                # Even prebound workers must not match an observed private lane credential.
-                if worker.subject not in personal:
-                    if not runtime_apps.worker_ready(worker.subject, worker.token, signer):
-                        raise GatewayError(503, LANE_UNAVAILABLE)
-                else:
-                    assert registry is not None
-                    registry.view()
-                    if registry.denied(worker.token) or registry.denied(signer):
-                        raise GatewayError(401, "unauthenticated")
-            # Resolve before acquiring the lifecycle lock. Mappings are immutable,
-            # including after disable/remove. Credentials and task keys stay logical.
-            policy_subject = (
-                runtime_apps.policy_subject(worker.subject)
-                if runtime_apps is not None and worker.subject not in personal
-                else worker.subject
-            )
-            controls = AccountModuleControls(
-                controls_root,
-                policy_subject,
-                installed,
-                managed_grants=settings.managed_module_grants,
-            )
-            with lifecycle_lock as active:
-                if not active:
-                    raise GatewayError(403, "module_worker_inactive")
-                if action == "settings":
-                    if worker.permit_only:
-                        raise GatewayError(403, "module_worker_not_permitted")
-                    with controls.admission() as policy:
-                        if not policy.enabled(worker.module_id):
-                            raise GatewayError(403, "module_worker_not_permitted")
-                        return 200, controls.task_parameters(worker.module_id, policy)
-                if action == "permit":
-                    return 200, {
-                        "subject": worker.subject,
-                        "module_id": worker.module_id,
-                        "enabled": controls.snapshot().enabled(worker.module_id),
-                    }
-                if (
-                    worker.permit_only
-                    or worker.module_id not in installed
-                    or installed[worker.module_id].manifest.metadata.category != "preprocessing"
-                ):
-                    raise GatewayError(403, "module_worker_not_permitted")
-                root = settings.managed_materials_directory
-                if root is None:
-                    raise GatewayError(404, "not_found")
-                from ear_module_sdk.module_contract import Preprocessing
-
-                from ear_api.managed_material_http import worker_operation
-
-                body = load_json_object(raw, max_bytes=neutral.max_body_bytes, authority=False)
-                if action == "complete":
-                    # A late ACK settles only this exact account/module/receipt/claim. It
-                    # cannot start work. Revocation of the account/credential is still final.
-                    return worker_operation(root, worker.subject, worker.module_id, action, body)
-                with controls.admission() as policy:
-                    if not policy.enabled(worker.module_id):
-                        raise GatewayError(403, "module_worker_not_permitted")
-                    claim = _claim_ticket(worker, signer, body)
-                    parameters = controls.task_parameters(worker.module_id, policy)
-                    contract = installed[worker.module_id].manifest.contract
-                    status, data = worker_operation(
-                        root,
-                        worker.subject,
-                        worker.module_id,
-                        "claim",
-                        claim,
-                        contract=contract if isinstance(contract, Preprocessing) else None,
-                    )
-                    if status == 200 and isinstance(data.get("job"), dict):
-                        data["job"]["settings"] = parameters
-                    return status, data
-
-        async def endpoint_app(scope: Scope, receive: Receive, send: Send) -> None:
-            action = scope["path"].rsplit("/", 1)[1]
-            if (
-                scope.get("raw_path", scope["path"].encode()) != scope["path"].encode()
-                or scope["query_string"]
-            ):
-                raise GatewayError(422, "invalid_input")
-            raw = scope["ear_api.body"]
-            if (action in {"permit", "settings"} and (scope["method"] != "GET" or raw)) or (
-                action not in {"permit", "settings"}
-                and (
-                    scope["method"] != "POST"
-                    or [v for k, v in scope["headers"] if k == b"content-type"]
-                    != [b"application/json"]
-                )
-            ):
-                raise GatewayError(422, "invalid_input")
-            status, data = await run_in_threadpool(operation, action, raw)
-            await response(data, status)(scope, receive, send)
-
-        return Boundary(endpoint_app, neutral)
-
-    for worker in settings.managed_module_workers:
-        production_workers.append(
-            (
-                hashlib.sha256(worker.token.get_secret_value().encode("ascii")).digest(),
-                build_endpoint(worker),
-            )
-        )
+    private_modules = PrivateModuleDispatch(
+        settings,
+        neutral,
+        ModuleTasks(
+            controls_root=module_root,
+            catalog=packaged,
+            grants=settings.managed_module_grants,
+            materials_root=settings.managed_materials_directory,
+            prebound=frozenset(personal),
+            directory=managed.directory if managed is not None else None,
+            runtime=runtime_apps,
+            registry=registry,
+        ),
+        production=production,
+        paths=paths,
+        accounts=settings.accounts,
+    )
 
     async def dispatch(scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
@@ -1480,32 +1297,10 @@ def create_multiuser_app(
             else None
         )
 
-        # Exact worker paths and a separate credential table. Neither application
-        # receives the other realm's Authorization header, even on public routes.
-        if path in WORKER_PATHS or path in {
-            "/v1/module-worker/permit",
-            "/v1/module-worker/settings",
-        }:
-            if request_external_origin is not None:
-                await reject(404, "not_found")
-                return
-            candidates = (
-                production_workers if production else (workers if path in WORKER_PATHS else [])
-            )
-            if not candidates:
-                await reject(404, "not_found")
-                return
-            worker_app = None
-            if external is not None:
-                digest = hashlib.sha256(external).digest()
-                for expected, candidate in candidates:
-                    if hmac.compare_digest(expected, digest):
-                        worker_app = candidate
-            if worker_app is None:
-                await reject(401, "unauthenticated")
-                return
-            worker_headers = [(k, v) for k, v in headers if k != b"authorization"]
-            await worker_app({**scope, "headers": worker_headers}, receive, no_cookies)
+        # Resolve only the reserved private realm; never fall back to account auth.
+        if await private_modules.handle(
+            scope, receive, no_cookies, bearer=external, headers=headers
+        ):
             return
 
         method = scope["method"]

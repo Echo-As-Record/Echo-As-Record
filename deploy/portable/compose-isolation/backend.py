@@ -4,6 +4,7 @@ import ctypes as C
 import errno
 import fcntl
 import os
+import re
 import resource
 import secrets
 import shutil
@@ -396,7 +397,33 @@ def spawn(uid: int) -> tuple[int, socket.socket]:
     return _spawn(uid, root, service=False)
 
 
-def spawn_service(uid: int) -> tuple[int, socket.socket]:
+def check_publication(principal: object, profile: object) -> tuple[str, str]:
+    # Keep the privileged supervisor stdlib-only. Mirror is_id and NATIVE_PROFILE,
+    # not the service's argument parser or any caller-provided command line.
+    if (
+        type(principal) is not str
+        or type(profile) is not str
+        or not re.fullmatch(
+            r"[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", principal
+        )
+        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", profile)
+    ):
+        raise ValueError("invalid publication policy")
+    return principal, profile
+
+
+def _service_argv(publication: tuple[str, str] | None) -> list[str]:
+    argv = ["/usr/local/bin/python3.12", "-IB", "/service.py"]
+    if publication is not None:
+        if type(publication) is not tuple or len(publication) != 2:
+            raise ValueError("invalid publication policy")
+        argv.extend(["--publication", *check_publication(*publication)])
+    return argv
+
+
+def spawn_service(
+    uid: int, *, publication: tuple[str, str] | None = None
+) -> tuple[int, socket.socket]:
     """Launch a single app selected at image build. Its PID alone is not readiness."""
     root = _service_root(uid)
     _check(root / "grants/lane.json", 0, uid, stat.S_IFREG | 0o440)
@@ -405,10 +432,15 @@ def spawn_service(uid: int) -> tuple[int, socket.socket]:
     for name in _SERVICE_NAMES:
         if os.path.lexists(root / "state" / name):
             raise ValueError("existing service socket requires reconciliation")
-    return _spawn(uid, root, service=True)
+    return _spawn(uid, root, service=True, publication=publication)
 
 
-def _spawn(uid: int, root: Path, *, service: bool) -> tuple[int, socket.socket]:
+def _spawn(
+    uid: int, root: Path, *, service: bool, publication: tuple[str, str] | None = None
+) -> tuple[int, socket.socket]:
+    if not service and publication is not None:
+        raise ValueError("publication requires a service")
+    argv = _service_argv(publication) if service else []
     parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     parent.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
     libc = C.CDLL(None, use_errno=True)
@@ -454,7 +486,7 @@ def _spawn(uid: int, root: Path, *, service: bool) -> tuple[int, socket.socket]:
         if service:
             os.execve(
                 binary,
-                [binary, "-IB", "/service.py"],
+                argv,
                 {"LANG": "C.UTF-8", "HOME": "/state", "TMPDIR": "/state"},
             )
         os.execve(binary, [binary, "-ISB", "/worker.py"], {"LANG": "C.UTF-8"})

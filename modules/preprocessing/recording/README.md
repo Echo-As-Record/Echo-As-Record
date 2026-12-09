@@ -29,6 +29,10 @@ based-on: 录音、位置与 LibreChat 预处理源码、ingest 兼容接线、�
 
 发布的五类时序记录都带 `collection_channel_id`、`preprocessor_id=recording`、实际 `preprocessor_version` 和纯文本 `display_text`。局部说话人标签不是已确认的人名。准确查询、音频引用和跨记录关联仍以结构化 payload 为准。
 
+## 受管模块入口
+
+便携调度通过模块的 `activate`、`receive` 和 `run` 接口接入。模块在独立调度线程中使用宿主提供的账号专用存储通道，验证发布身份与两个离线监听器后再请求一次授权，不占用网页请求线程。也可通过 `ear-recording-module --once` 及私有管道受权执行。安装模块、初始化账号或切换网页开关均不等同于已授权运行。首次授权时须在可信账号边界内显式建立 Web 与材料各自的接收序号切点；可先启用 Web，后接入设备收件库。重复授权不会移动任一切点。旧材料保留原回执，不自动补跑。模型资产、隔离启动器和专用发布身份仍须单独就绪。接线、停机和恢复限制见[受管单次运行](ai-docs/recording-preprocess.md#managed-single-pass)。
+
 ## 独立录音上传预处理（本地、显式启用）
 
 `ear-native-worker` 是 `RecordingIntake` 的唯一 worker 实现；`tools/ear_recording_preprocess.py` 是同一实现的兼容入口。

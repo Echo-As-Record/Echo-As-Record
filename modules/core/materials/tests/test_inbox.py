@@ -85,6 +85,38 @@ def test_pins_destination_and_replays_after_restart_and_policy_removal(root):
     assert inbox.accept(SOURCE, material(), BytesIO(b"orig"), Policy([])).state == "dispatched"
 
 
+def test_delivery_window_preserves_old_and_unrelated_receipts(root):
+    inbox = Inbox(root)
+    assert inbox.high_watermark() == 0
+    prior = inbox.accept(SOURCE, material(), BytesIO(b"old"), policy())
+    cutoff = inbox.high_watermark()
+    other = Policy(
+        [Route(source=SOURCE, kind="other", versions=(1,), target="recording", max_bytes=32)]
+    )
+    inbox.accept(SOURCE, material(kind="other", material_id="two"), BytesIO(b"other"), other)
+    inbox.accept(SOURCE, material(material_id="three"), BytesIO(b"new"), policy())
+    queue = Inbox(root)
+    received = []
+
+    def receive(job, stream):
+        received.append(stream.read())
+
+    assert queue.deliver_once("recording", receive, after=cutoff, kind="audio") == "dispatched"
+    assert queue.deliver_once("recording", receive, after=cutoff, kind="audio") == "idle"
+    assert queue.high_watermark() == 3
+    assert queue.accept(SOURCE, material(), BytesIO(b"old"), policy()).id == prior.id
+    assert queue.deliver_once("recording", receive) == "dispatched"
+    assert queue.deliver_once("recording", receive) == "dispatched"
+    assert received == [b"new", b"old", b"other"]
+
+
+@pytest.mark.parametrize("invalid", [-1, True, 2**63, 1.0, "0"])
+def test_invalid_cutoff_never_delivers(root, invalid):
+    inbox = Inbox(root)
+    with pytest.raises(ValueError):
+        inbox.deliver_once("recording", lambda *_: pytest.fail(), after=invalid)
+
+
 def test_failure_leaves_job_and_corruption_does_not_run_handler(root):
     inbox = Inbox(root)
     first = inbox.accept(SOURCE, material(), BytesIO(b"orig"), policy())

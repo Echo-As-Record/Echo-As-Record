@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, Protocol, Self
 
-from ear_adapter.recording_intake import RecordingIntake
+from ear_api import builtins
 from ear_api.account_directory import AccountDirectory
 from ear_api.account_model_settings import approved_base
 from ear_api.config import Settings
@@ -510,9 +510,75 @@ def _plan(
     return plan
 
 
+def _intake_receipt(lane: Lane, *, optional: bool = False) -> dict | None:
+    receipt = read_document(lane.root / "intake.json")
+    if receipt is None and optional:
+        return None
+    if receipt is not None and receipt.get("claim") == lane.plan.claim:
+        version = receipt.get("version")
+        if type(version) is int and version == 1 and receipt.keys() == {"version", "claim"}:
+            return receipt
+        if (
+            type(version) is int
+            and version == 2
+            and receipt.keys() == {"version", "claim", "provisioned"}
+            and type(receipt["provisioned"]) is bool
+        ):
+            return receipt
+    raise UnknownOutcome("missing or changed module binding")
+
+
+def restore_modules(lane: Lane) -> None:
+    """Host-only portable restore, after verifying the immutable published descriptor."""
+    receipt = _intake_receipt(lane)
+    assert receipt is not None
+    adapter = builtins.provider("recording_upload")
+    spool = lane.root / "spool"
+    if receipt.get("provisioned", True):
+        # Neither uninstall nor a missing DB is permission to create a new queue.
+        require_private_settings_root(spool)
+        if not (spool / "intake.sqlite3").is_file():
+            raise UnknownOutcome("recording intake disappeared")
+        if adapter is not None:
+            adapter.provision(spool, fresh=False)
+        return
+
+    # Only an explicitly deferred lane may be extended. Never adopt a partial
+    # installation, alias or foreign queue. Hold the receipt lock across the
+    # one-way transition; no API request may provision account resources.
+    require_private_settings_root(lane.profile_file.parent)
+    marker = _file(lane.root / "intake.json")
+    with marker.locked(write=True) as fd:
+        if marker.read(fd) != _encode(receipt) or os.path.lexists(spool):
+            raise UnknownOutcome("unverified deferred resource")
+        if adapter is not None:
+            os.mkdir("spool", 0o700, dir_fd=fd)
+            os.fsync(fd)
+            require_private_settings_root(spool)
+            adapter.provision(spool, fresh=True)
+            marker.write(fd, _encode(receipt | {"provisioned": True}))
+
+
+def _provision_modules(lane: Lane, inventory: HostInventory | PortableInventory) -> None:
+    receipt = _intake_receipt(lane, optional=True)
+    if isinstance(inventory, PortableInventory) and receipt is not None:
+        restore_modules(lane)
+        return
+    adapter = builtins.provider("recording_upload")
+    if adapter is None:
+        if not isinstance(inventory, PortableInventory) or os.path.lexists(lane.root / "spool"):
+            raise UnknownOutcome("required recording provider unavailable")
+        write_document(
+            lane.root / "intake.json",
+            {"version": 2, "claim": lane.plan.claim, "provisioned": False},
+        )
+        return
+    adapter.provision(child_directory(lane.root, "spool"), fresh=receipt is None)
+    write_document(lane.root / "intake.json", {"version": 1, "claim": lane.plan.claim})
+
+
 def _layout(lane: Lane, inventory: HostInventory | PortableInventory) -> None:
     for name in (
-        "spool",
         "model-profile",
         "scratch",
         "worker-policy",
@@ -520,15 +586,7 @@ def _layout(lane: Lane, inventory: HostInventory | PortableInventory) -> None:
         "gateway",
     ):
         child_directory(lane.root, name)
-    spool_path = lane.root / "spool"
-    spool = RecordingIntake(spool_path)
-    receipt = lane.root / "intake.json"
-    if read_document(receipt) is None:
-        spool.arm_new_uploads()
-        write_document(receipt, {"version": 1, "claim": lane.plan.claim})
-    if not (spool_path / "intake.sqlite3").is_file():
-        raise UnknownOutcome("recording intake disappeared")
-    spool._cutover()  # Read the stock persisted watermark, never move it on retry.
+    _provision_modules(lane, inventory)
     write_document(
         lane.root / "runtime.json",
         {
@@ -641,7 +699,14 @@ def _dto(lane: Lane, inventory: HostInventory | PortableInventory, verified: Ver
         ],
     }
     Settings.model_validate(account)
-    return {"version": 1, "account": account, "model_profile_file": str(lane.profile_file)}
+    descriptor = {"version": 1, "account": account, "model_profile_file": str(lane.profile_file)}
+    if isinstance(inventory, PortableInventory):
+        receipt = _intake_receipt(lane)
+        assert receipt is not None
+        if receipt["version"] == 2:
+            # Installation changes only a private receipt, never the published identity.
+            return descriptor | {"version": 2, "claim": lane.plan.claim}
+    return descriptor
 
 
 @contextmanager

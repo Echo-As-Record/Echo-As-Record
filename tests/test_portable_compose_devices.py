@@ -49,7 +49,12 @@ def test_device_overlay_is_explicit_and_least_privilege():
     worker = services["devices"]
     assert worker["image"].startswith("${EAR_PORTABLE_DEVICE_IMAGE:?")
     assert worker["pull_policy"] == "never"
-    assert worker["entrypoint"] == ["/app/.venv/bin/python", "-IB", "-m", "portable.devices"]
+    assert worker["entrypoint"] == [
+        "/app/.venv/bin/python",
+        "-IB",
+        "-m",
+        "ear_device_exchange.runtime",
+    ]
     assert worker["command"] == ["/state/data"]
     assert worker["depends_on"] == {"core": {"condition": "service_healthy"}}
     assert worker["user"] == "10001:10001" and worker["read_only"] is True
@@ -128,7 +133,8 @@ def test_build_uses_locked_archive_only_on_local_default_builder(tmp_path, monke
     assert "--build-arg" not in cmd and str(checkout) not in str(calls)
     assert "test-git-secret" not in str(calls) and "BUILDKIT_HOST" not in kwargs["env"]
     assert kwargs["input"].startswith((ROOT / "deploy/Dockerfile.device-exchange").read_bytes())
-    assert b"site-packages/portable/devices.py" in kwargs["input"]
+    assert b"ear_device_exchange.runtime" in kwargs["input"]
+    assert b"site-packages/portable/devices.py" not in kwargs["input"]
 
 
 def _toggle(web, enabled):

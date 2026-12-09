@@ -172,6 +172,23 @@ def _metadata(request: Request) -> Material:
     return Material.model_validate({**values, "version": int(values["version"])})
 
 
+def task_operation(
+    root: Path,
+    subject: str,
+    module_id: str,
+    action: str,
+    body: dict,
+    *,
+    contract: Preprocessing | None = None,
+) -> tuple[int, dict]:
+    """Only the two admitted queue operations use the legacy delivery adapter."""
+    if action == "claim":
+        return worker_operation(root, subject, module_id, action, body, contract=contract)
+    if action == "complete":
+        return worker_operation(root, subject, module_id, action, body)
+    raise GatewayError(404, "not_found")
+
+
 def worker_operation(
     root: Path,
     subject: str,

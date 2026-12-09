@@ -62,6 +62,8 @@ def native_worker(
     broker: subprocess.Popen,
     storage: socket.socket,
     gateway: socket.socket,
+    *,
+    publication: tuple[str, str] | None = None,
 ):
     root = lane.root
     state = root / "worker"
@@ -93,7 +95,12 @@ def native_worker(
                 secrets=(("lane.json", config),),
                 endpoints=((".s.PGSQL.5432", pg / ".s.PGSQL.5432"), ("broker.sock", endpoint)),
             ),
-            ("/python/bin/python3.12", "-IB", "/service.py"),
+            (
+                "/python/bin/python3.12",
+                "-IB",
+                "/service.py",
+                *(("--publication", *publication) if publication else ()),
+            ),
         )
 
         def check():
@@ -186,11 +193,21 @@ class Backend:
         self.inventory, self.binary, self.pool = inventory, binary, pool
         self.sockets, self.worker = sockets, worker
         self.live: dict[str, tuple[Lane, ExitStack, Callable, VerifiedLane]] = {}
+        self.publication_profile: str | None = None
+        self.publishers: dict[str, dict[str, str]] = {}
         with binary.open("rb") as f:
             if hashlib.file_digest(f, "sha256").hexdigest() != inventory.nats_server_sha256:
                 raise ValueError("unexpected broker executable")
         for path in (pool, sockets):
             require_private_settings_root(path)
+
+    def authorize(self, installation):
+        # Narrow deployment grant: neither a browser control, a package declaration
+        # nor a supplied identifier can select any other Storage identity.
+        if installation.identifier != "recording_upload":
+            return False
+        self.publication_profile = installation.adapter.publication_profile(installation.options)
+        return True
 
     def close(self):
         with ExitStack() as stack:
@@ -256,6 +273,11 @@ class Backend:
                     process,
                     stack.enter_context(listener(storage)),
                     stack.enter_context(listener(gateway)),
+                    **(
+                        {"publication": (entries["recording"]["id"], self.publication_profile)}
+                        if self.publication_profile
+                        else {}
+                    ),
                 )
             )
 
@@ -277,5 +299,13 @@ class Backend:
             )
             fence()
             verified = VerifiedLane(entries["api_user"]["token"])
+            # Only release-approved publication identities; never expose the API,
+            # account login, database, gateway or administrative credentials.
+            self.publishers[plan.subject] = (
+                {"recording_upload": entries["recording"]["token"]}
+                if self.publication_profile
+                else {}
+            )
+            stack.callback(self.publishers.pop, plan.subject, None)
             self.live[plan.subject] = (lane, stack.pop_all(), healthy, verified)
             return verified

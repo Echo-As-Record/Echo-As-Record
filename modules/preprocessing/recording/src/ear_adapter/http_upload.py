@@ -13,20 +13,22 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import BinaryIO
 
-from ear_adapter.recording_intake import (
-    IntakeConflict,
-    IntakeInvalid,
-    IntakeStorageError,
-    Receipt,
-    RecordingIntake,
-)
+from ear_api.config import RecordingTrialCapacity, Settings
+from ear_api.upstream import GatewayError
 from ear_contracts import is_id
 from fastapi import Request
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
-from ear_api.config import RecordingTrialCapacity, Settings
-from ear_api.upstream import GatewayError
+from ear_adapter.recording_intake import (
+    IntakeConflict,
+    IntakeInvalid,
+    Receipt,
+    RecordingIntake,
+)
+from ear_adapter.recording_intake import (
+    IntakeStorageError as IntakeStorageError,
+)
 
 _TYPES = {
     "audio/wav": "audio/wav",

@@ -11,10 +11,12 @@ from pathlib import Path
 import provision_accounts as pa
 import uvicorn
 from ear_api.account_directory import AccountDirectory
+from ear_api.builtins import provider
 from ear_api.interaction_paths import require_private_settings_root
 from ear_api.multiuser import ManagedServerSettings, MultiuserSettings, create_multiuser_app
 from ear_api.portable_bootstrap import _read
 
+from . import modules
 from .isolation import jail
 from .link import compose_worker, ping
 from .runtime import Backend, native_worker
@@ -41,18 +43,17 @@ def _restore(backend: Backend, subject: str):
     root = inv.managed_runtime_resources_directory / subject
     require_private_settings_root(root)
     plan = pa.Plan.model_validate(pa.read_document(root / "plan.json"))
-    if plan.subject != subject or pa.read_document(root / "intake.json") != {
-        "version": 1,
-        "claim": plan.claim,
-    }:
+    if plan.subject != subject:
         raise pa.UnknownOutcome("missing account binding")
     lane = pa.Lane(plan, root)
+    pa._intake_receipt(lane)
     descriptor = pa.read_document(inv.managed_runtime_directory / (subject + ".json"))
     if descriptor is None:
         raise pa.UnknownOutcome("missing account descriptor")
     verified = backend(lane, lambda: None, resume=True)
     if descriptor != pa._dto(lane, inv, verified):
         raise pa.UnknownOutcome("changed account descriptor")
+    pa.restore_modules(lane)
 
 
 @contextmanager
@@ -133,6 +134,7 @@ def activate(
             account_models_disabled=True,
             approved_model_base_urls=[],
             portable_storage_socket_directory=root / "sockets",
+            **modules.extension_snapshot(data),
         )
     )
     pg = root / "pg/run"
@@ -172,12 +174,14 @@ def activate(
         with closing(
             Backend(inv, bundle / "nats/nats-server", root / "brokers", root / "sockets", worker)
         ) as backend:
+            installed = device_compose if compose else (bundle / "device-packages").is_dir()
+            source = provider("device_exchange") if installed and external_origin else None
+            plan = modules.configure(backend, data, source=source)
             for subject, state, status in rows:
                 if state == "active" and status == "ready":
                     _restore(backend, subject)
             from .devices import attach
 
-            installed = device_compose if compose else (bundle / "device-packages").is_dir()
             context = (
                 attach(
                     bundle,
@@ -192,34 +196,18 @@ def activate(
             with context as devices:
                 app = create_multiuser_app(settings, **devices)
                 pa.write_document(active, expected)
-                yield app, partial(_watch, backend, directory)
+                yield app, partial(_watch, backend, directory, data=data, plan=plan)
 
 
 @contextmanager
-def _watch(backend: Backend, directory: AccountDirectory, server):
+def _watch(backend: Backend, directory: AccountDirectory, server, *, data: Path, plan):
     stop = threading.Event()
     failed = threading.Event()
 
     def monitor():
         try:
-            while not stop.wait(0.5):
-                for subject, (_lane, owned, healthy, _) in list(backend.live.items()):
-                    state, status = directory.runtime_status(subject)
-                    if state != "active" or status not in ("pending", "ready"):
-                        del backend.live[subject]
-                        owned.close()
-                    else:
-                        healthy()
-                for subject, state, status in directory.runtime_snapshot():
-                    if state == "active" and status == "ready" and subject not in backend.live:
-                        _restore(backend, subject)
-                if directory.pending_initializations():
-                    pa.reconcile_once(
-                        pa.PortableConfig(backend.inventory),
-                        directory,
-                        backend,
-                        stopping=stop.is_set,
-                    )
+            with modules.running(backend, directory, data, plan):
+                reconcile()
         except Exception:
             failed.set()
             server.should_exit = True
@@ -230,6 +218,26 @@ def _watch(backend: Backend, directory: AccountDirectory, server):
                 backend.close()
             except Exception:
                 failed.set()
+
+    def reconcile():
+        while not stop.wait(0.5):
+            for subject, (_lane, owned, healthy, _) in list(backend.live.items()):
+                state, status = directory.runtime_status(subject)
+                if state != "active" or status not in ("pending", "ready"):
+                    del backend.live[subject]
+                    owned.close()
+                else:
+                    healthy()
+            for subject, state, status in directory.runtime_snapshot():
+                if state == "active" and status == "ready" and subject not in backend.live:
+                    _restore(backend, subject)
+            if directory.pending_initializations():
+                pa.reconcile_once(
+                    pa.PortableConfig(backend.inventory),
+                    directory,
+                    backend,
+                    stopping=stop.is_set,
+                )
 
     def inspect_runtime():
         # Owner-local, on demand. Never return subjects, credentials or exception bodies.

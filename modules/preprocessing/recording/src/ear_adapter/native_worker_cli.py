@@ -180,6 +180,15 @@ def _settings(filename: str) -> Settings:
         return _settings_bytes(pinned.read_manifest())
 
 
+def _socket_paths(names: object) -> tuple[Path, Path]:
+    if type(names) is not dict or names.keys() != {"decode", "recognize"}:
+        raise ValueError
+    decode, recognize = _absolute(names["decode"]), _absolute(names["recognize"])
+    if decode == recognize or max(len(os.fsencode(path)) for path in (decode, recognize)) > 107:
+        raise ValueError
+    return (decode, recognize)
+
+
 def _settings_bytes(raw: bytes) -> Settings:
     value = _parse_manifest(raw)
     if (
@@ -199,15 +208,7 @@ def _settings_bytes(raw: bytes) -> Settings:
         arg.split("=", 1)[0] in {"--started-at", "--ended-at"} or token in arg for arg in command
     ):
         raise ValueError
-    sockets = None
-    if "offline_sockets" in value:
-        names = value["offline_sockets"]
-        if type(names) is not dict or names.keys() != {"decode", "recognize"}:
-            raise ValueError
-        decode, recognize = _absolute(names["decode"]), _absolute(names["recognize"])
-        if decode == recognize or max(len(os.fsencode(path)) for path in (decode, recognize)) > 107:
-            raise ValueError
-        sockets = (decode, recognize)
+    sockets = _socket_paths(value["offline_sockets"]) if "offline_sockets" in value else None
     return Settings(
         spool_root=_private_directory(_absolute(value["spool_root"])),
         scratch_dir=_private_directory(_absolute(value["scratch_dir"])),
@@ -225,12 +226,19 @@ def _settings_bytes(raw: bytes) -> Settings:
 
 
 class _Shutdown:
-    requested = False
     withdraw: Callable[[], None] | None = None
+
+    def __init__(self, stopping: Callable[[], bool] | None = None) -> None:
+        self._stopping = stopping
+        self._requested = False
+
+    @property
+    def requested(self) -> bool:
+        return self._requested or (self._stopping is not None and self._stopping())
 
     def request(self, *_: object) -> None:
         # A signal handler must not raise, acquire a lock, or interrupt publication.
-        self.requested = True
+        self._requested = True
         if self.withdraw is not None:
             self.withdraw()
 
@@ -259,6 +267,17 @@ def _transport() -> httpx.HTTPTransport:
     if cafile is not None or capath is not None:
         tls.load_verify_locations(cafile=cafile, capath=capath)
     return httpx.HTTPTransport(retries=0, trust_env=False, verify=tls)
+
+
+@contextmanager
+def _publishing_transport(
+    factory: Callable[[], httpx.BaseTransport] | None,
+) -> Iterator[httpx.BaseTransport]:
+    with _transport() if factory is None else factory() as transport:
+        # Never pass None to HTTPX: it would quietly substitute its network transport.
+        if not isinstance(transport, httpx.BaseTransport):
+            raise ValueError
+        yield transport
 
 
 def _enabled(settings: Settings) -> bool:
@@ -294,7 +313,13 @@ def _run(
     *,
     watch: bool,
     admit: Callable[[], bool] | None = None,
+    after: int | None = None,
+    transport_factory: Callable[[], httpx.BaseTransport] | None = None,
 ) -> str:
+    if transport_factory is not None and (after is None or settings.offline_sockets is None):
+        raise ValueError
+    if after is not None and (admit is None or watch):
+        raise ValueError
     # Configured policy must be readable; no claim or transport after a denial.
     if not _enabled(settings):
         return "disabled"
@@ -315,8 +340,10 @@ def _run(
     if stop.requested:
         return "stopped"
     with (
-        RecordingIntake(settings.spool_root).worker() as worker,
-        _transport() as transport,
+        RecordingIntake(settings.spool_root, create=after is None).worker(
+            after=0 if after is None else after, recover=after is None
+        ) as worker,
+        _publishing_transport(transport_factory) as transport,
         RemoteStorageClient(
             settings.storage_token, settings.storage_url, transport=transport
         ) as storage,
@@ -368,6 +395,17 @@ def _run(
                     # before this one claim. No host round-trip or policy read in flight.
                     if not admit() or stop.requested or not _enabled(settings):
                         return "refused"
+                    if after is not None:
+                        # An activation probe alone must not mutate pending claims.
+                        worker._recover()
+                        if stop.requested or not _enabled(settings):
+                            return "refused"
+                    if transport_factory is not None:
+                        # The portable scheduler is not a daemon. Never leave a
+                        # readiness lease behind once this authorized pass ends.
+                        readiness.enter_context(worker.advertise_ready())
+                        if stop.requested:
+                            return "stopped"
                     if not worker.run_one(prepare, observed_publish):
                         return "idle"
                     return publication

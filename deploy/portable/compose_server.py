@@ -80,4 +80,11 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as error:
-        sys.exit(f"portable core stopped ({type(error).__name__}); no state was reset")
+        trace = error.__traceback__
+        stage = "startup"
+        while trace is not None:
+            filename = trace.tb_frame.f_code.co_filename
+            if filename.startswith("/bundle/"):
+                stage = f"{Path(filename).name}:{trace.tb_lineno}"
+            trace = trace.tb_next
+        sys.exit(f"portable core stopped ({type(error).__name__} at {stage}); no state was reset")

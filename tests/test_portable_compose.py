@@ -140,7 +140,16 @@ def test_real_compose_recreate_preserves_accounts(tmp_path):
         with socket.socket() as sock:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.bind(("127.0.0.1", int(port)))
-        run(*compose, "up", "-d", "--wait", "--wait-timeout", "120")
+        try:
+            run(*compose, "up", "-d", "--wait", "--wait-timeout", "120")
+        except subprocess.CalledProcessError:
+            import re
+
+            logs = run(*compose, "logs", "--no-color", "--tail", "10", "core")
+            stages = re.findall(r"portable core stopped \([A-Za-z]+ at [a-z_]+\.py:[0-9]+\)", logs)
+            if stages:
+                pytest.fail(stages[-1])
+            raise
         label = '{{index .Labels "com.docker.compose.project"}}'
         assert run(*cli, "volume", "inspect", f"{project}_state", "--format", label) == project
         run(
@@ -195,6 +204,49 @@ def test_real_compose_recreate_preserves_accounts(tmp_path):
                     step(browser, "ready", subject=subject)
                 print("PASS: original Compose logins and WebUI initialization after upgrade")
                 return
+        if os.environ.get("EAR_PORTABLE_CORE_ONLY") == "1":
+            run(*compose, "build", "--build-arg", "EAR_MODULES=core")
+            first = start()
+            run(
+                *compose,
+                "exec",
+                "-T",
+                "core",
+                "python",
+                "-IBc",
+                "from ear_api.module_manifests import discover_installed_modules;"
+                "from importlib.util import find_spec;assert not discover_installed_modules();"
+                "assert not any(find_spec(m) for m in ('ear_adapter','ear_device_exchange',"
+                "'ear_extraction','ear_sequential_records'))",
+            )
+            driver = runpy.run_path(str(ROOT / "deploy/portable/accept_browser.py"))
+            step = driver["step"]
+            chrome = Path(os.environ["EAR_PORTABLE_CHROME"])
+            with TemporaryDirectory(dir=tmp_path) as private:
+                handoff = Path(private, "owner.json")
+                run(*compose, "cp", "bootstrap:/state/handoff/owner.json", str(handoff))
+                assert stat.S_IMODE(handoff.stat().st_mode) == 0o600
+                subject = "sample-user"
+                with driver["browser"](chrome, int(port)) as browser:
+                    member = step(
+                        browser,
+                        "create",
+                        subject=subject,
+                        peers=["owner"],
+                        token=json.loads(handoff.read_bytes())["credential"],
+                    )["credential"]
+                    step(browser, "uninitialized", subject=subject, token=member)
+                    step(browser, "initialize_any")
+                    step(browser, "ready", subject=subject)
+                run(*compose, "down")
+                assert start() != first
+                with httpx.Client(trust_env=False, timeout=8) as http:
+                    result = http.get(
+                        f"http://127.0.0.1:{port}/v1/settings/module-controls",
+                        headers={"Authorization": "Bearer " + member},
+                    )
+                    assert result.status_code == 200 and result.json()["modules"] == []
+            return
         first = start()
         with TemporaryDirectory(dir=tmp_path) as private:
             handoff = Path(private, "owner.json")

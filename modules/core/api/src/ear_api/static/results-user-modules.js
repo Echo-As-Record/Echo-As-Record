@@ -311,7 +311,7 @@
 
         function jobsPane(specs, data) {
           const node = card('任务');
-          const note = el('p',null,'任务状态不代表工作进程在线。此处只显示该账号可见的状态与结果。');
+          const note = el('p',null,'任务状态不代表模块在线。此处只显示该账号可见的状态与结果。');
           const form = fieldForm('user-modules-job-form',specs,null,
             typeof data.job_label === 'string' ? data.job_label : '提交任务');
           const submission = status('user-modules-job-submit-status');

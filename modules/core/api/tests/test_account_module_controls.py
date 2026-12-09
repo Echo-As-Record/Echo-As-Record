@@ -397,7 +397,7 @@ def test_disabled_recording_and_gps_reject_real_posts_but_keep_receipts(lane, tm
     intake.arm_new_uploads()
     with intake.worker() as worker, worker.advertise_ready():
         item = web.get(CONTROLS + "/recording_upload", headers=auth(KEY_A)).json()
-        assert item["ready"] is True and item["readiness"] == "worker_ready"
+        assert item["ready"] is True and item["readiness"] == "module_ready"
         assert item["enabled"] is False and item["effective_enabled"] is False
         assert upload(KEY_A).status_code == 503
     toggle = control(web, KEY_A, "recording_upload", True).json()

@@ -155,7 +155,7 @@ async function main() {
     await cdp('Fetch.enable', {patterns:[{urlPattern:'*', requestStage:'Request'}]});
     commands = readline.createInterface({input:process.stdin, crlfDelay:Infinity});
     for await (const line of commands) {
-      const {action, token, receipts} = JSON.parse(line);
+      const {action, token, receipts, dispatched} = JSON.parse(line);
       let link;
       if (['enable','disable','restart','running'].includes(action)) {
         await login(token, true);
@@ -166,7 +166,7 @@ async function main() {
         await click('[data-module-view="raw-materials"]');
         await wait('original SDK receipts in application', () => page(`(() => {
           const rows = Array.from(document.querySelectorAll('.raw-materials ol li'), e => e.textContent);
-          return rows.length === 2 && rows[0].includes('已归档') && rows[1].includes('已接收') &&
+          return rows.length === 2 && rows[0].includes('已归档') && rows[1].includes(${q(dispatched ? '已分派' : '已接收')}) &&
             ${q(receipts)}.every((id, i) => rows[i].includes(id));
         })()`));
       } else if (action === 'invite') {

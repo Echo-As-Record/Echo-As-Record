@@ -189,12 +189,14 @@ async function main() {
           throw error;
         }
         requireThat(sent(runtime).length === (action === 'ready' ? 1 : 0), 'ready UI resubmitted initialization');
-      } else if (action === 'personal_module') {
+      } else if (action === 'personal_module' || action === 'personal_recording') {
         // Independent of a model provider: exercise the account's own durable switch.
-        const link = '#results-settings-nav a[href$="item=application-modules"]';
+        const [pane, id] = action === 'personal_recording'
+          ? ['preprocessing-modules', 'recording_upload'] : ['application-modules', 'activity_notes'];
+        const link = `#results-settings-nav a[href$="item=${pane}"]`;
         await waitFor('browser account module navigation', () => page(visible(link)));
         await click(link);
-        const row = '[data-policy-module="activity_notes"]';
+        const row = `[data-policy-module="${id}"]`;
         const toggle = row + ' button';
         await waitFor('browser private module switch', () => page(`${visible(toggle)} && !document.querySelector(${q(toggle)}).disabled`));
         requireThat(await page(status(row + ' dd', '已停用')), 'account inherited another switch');

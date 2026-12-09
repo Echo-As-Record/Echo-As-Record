@@ -29,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 from ear_device_exchange.managed_layout import ManagedLayout, PurgeRoots, need
 from ear_device_exchange.managed_retention import ManagedRetention
+from ear_device_exchange.materials import device_inbox
 from ear_device_exchange.registry import ExchangeError, private_directory
 from ear_device_exchange.service import DeviceExchange
 
@@ -128,9 +129,7 @@ def _managed_exchange(
             elif subject not in inboxes:
                 # Account names never become path components. Only allocate on first use
                 # *after* verifying admission; starting an empty instance needs no account.
-                path = account_path(subject)
-                private_directory(path, create=True)
-                inboxes[subject] = inbox = Inbox(path)
+                inboxes[subject] = inbox = device_inbox(cfg.materials_root, subject)
             else:
                 inbox = inboxes[subject]
         audio = material.kind == "recording_audio"

@@ -20,13 +20,13 @@ based-on: 重构基线 10f8d0d 的 modules/core/api、Storage SDK、部署接线
 | `app.py`、`upstream.py`、`business.py` | 路由与生命周期；当前身份复核、按绑定调用存储；业务类型、反馈写入和投影 |
 | `models.py`、`attribution_results.py` | 有界严格 JSON、反馈请求模型；归属单写回执的只读投影 |
 | `evidence.py`、`transcript_search.py`、`mcp.py` | 通用字面证据检索、MCP 使用的转写检索和精确人名查询、stdio 工具 |
-| `source_timeline.py`、`effective_time.py` | 单事件类型有界摘录；可信宿主才能注入的有效时间投影 |
-| `recording_upload.py`、`recording_result.py`、`location_upload.py` | 录音 spool 收件及已发布结果；去存储专用收件能力的 GPS 桥接 |
+| [时序记录路由](../../../applications/sequential_records/src/ear_sequential_records/http_routes.py)、`effective_time.py` | 单事件类型有界摘录；可信宿主才能注入的有效时间投影 |
+| [录音路由](../../../preprocessing/recording/src/ear_adapter/http_routes.py)、`location_upload.py` | 录音 spool 收件及已发布结果；去存储专用收件能力的 GPS 桥接 |
 | `module_manifests.py`、`module_center.py`、`module_settings.py`、`model_settings.py` | 可信安装目录、宿主开关状态，以及分别授权的模块设置和模型设置 |
 | `execution.py`、`execution_journal.py`、`execution_http.py` | 旧离线执行、v2 `ExecutionPump`、私有 SQLite 恢复日志及 HTTP 投影 |
-| `static/`、`installed_modules/`、`recording_page/`、`location_page/` | flat 的工作台与插件页、Ear Web 宿主、安装清单与模块资产 |
+| `static/`、`installed_modules/`、`location_page/` | flat 的工作台与插件页、Ear Web 宿主、安装清单与模块资产 |
 
-`ear-api` 依赖同工作区的存储/活动提取包校验各自的 `ManagementInput`、`Command` 等输入。修改这些模型前检查 API 边界；经 API 提交的反馈仍由各所属方处理和写入。
+`ear-api` 使用存储的 `ManagementInput` 和[共享命令契约](../../framework/contracts/src/ear_contracts/action_commands.py)，不安装活动提取实现。`builtins.py` 只解析受信发行包的 `ear.builtin.v1` 入口；外部清单不提供 Python 路径。`module_access_v1.py` 保留旧 SDK 的私有鉴权协议，`module_tasks.py` 对模块调用者执行主体、策略和凭据校验。修改这些模型前检查 API 边界；经 API 提交的反馈仍由各所属方处理和写入。
 
 ## 请求、权限与数据投影
 

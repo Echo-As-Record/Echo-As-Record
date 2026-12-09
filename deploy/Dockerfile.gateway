@@ -25,6 +25,7 @@ COPY modules/applications/sequential_records/pyproject.toml modules/applications
 COPY modules/core/dependency/pyproject.toml modules/core/dependency/pyproject.toml
 COPY modules/core/device_exchange/pyproject.toml modules/core/device_exchange/pyproject.toml
 COPY modules/extraction/activity/pyproject.toml modules/extraction/activity/pyproject.toml
+COPY modules/core/stock_web/pyproject.toml modules/core/stock_web/pyproject.toml
 COPY modules/core/api/pyproject.toml modules/core/api/pyproject.toml
 COPY modules/core/llm_gateway/pyproject.toml modules/core/llm_gateway/pyproject.toml
 COPY modules/core/framework/contracts/src modules/core/framework/contracts/src

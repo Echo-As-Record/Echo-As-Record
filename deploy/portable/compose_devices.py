@@ -8,13 +8,11 @@ import tempfile
 from pathlib import Path
 
 # Extend the actual, reviewed SDK recipe, not a fork with independent SDK pins.
-# The launcher runs in isolated Python mode, so install it in the worker venv.
+# Only the module knows how to start its internal processes.
 _PORTABLE = b"""
 FROM runtime AS portable-devices
-COPY --chmod=0555 deploy/portable/devices.py \
-    /app/.venv/lib/python3.12/site-packages/portable/devices.py
-RUN --network=none /app/.venv/bin/python -IB -c 'import portable.devices'
-ENTRYPOINT ["/app/.venv/bin/python", "-IB", "-m", "portable.devices"]
+RUN --network=none /app/.venv/bin/python -IB -c 'import ear_device_exchange.runtime'
+ENTRYPOINT ["/app/.venv/bin/python", "-IB", "-m", "ear_device_exchange.runtime"]
 CMD ["/state/data"]
 """
 

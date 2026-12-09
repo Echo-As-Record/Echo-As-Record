@@ -114,26 +114,18 @@ def install_control(deploy: Path, release: Path) -> None:
     portable = control / "portable"
     isolation = portable / "isolation"
     isolation.mkdir(parents=True)
-    for source, target in (
-        (deploy / "account-runtime", control),
-        (deploy / "portable", portable),
-        (deploy / "portable/isolation", isolation),
-    ):
-        for module in sorted(source.glob("*.py")):
-            if module.name.startswith(("test_", "accept_")) or module.name in {
-                "offline_probe.py",
-                "compose_devices.py",
-                "service.py",
-            }:
-                continue
-            _install(module, target / module.name)
-    for package in (portable, isolation):
-        if not (package / "__init__.py").exists():
-            (package / "__init__.py").touch(mode=0o444)
+    # Do not recursively copy other deployment strategies, private migration
+    # utilities, acceptance drivers or per-module schedulers into the base.
     for name in (
         "provision_local.py",
         "provision_accounts.py",
+        "provision_lane_socket.py",
+        "managed_module_tick.py",  # provision_accounts shares the legacy Extensions schema
         "account_model_policy.py",
+        "portable/control.py",
+        "portable/devices.py",
+        "portable/modules.py",
+        "portable/link.py",
         "portable/runtime.py",
         "portable/bridge.py",
         "portable/jetstream.py",
@@ -141,8 +133,10 @@ def install_control(deploy: Path, release: Path) -> None:
         "portable/isolation/policy.py",
         "portable/isolation/rootfs.py",
     ):
-        if not (control / name).is_file():
-            raise ValueError(f"missing release module: {name}")
+        source = deploy if name.startswith("portable/") else deploy / "account-runtime"
+        _install(source / name, control / name)
+    for package in (portable, isolation):
+        (package / "__init__.py").touch(mode=0o444)
 
 
 def install_worker(deploy: Path, release: Path) -> None:

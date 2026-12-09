@@ -17,13 +17,10 @@ from pathlib import Path
 
 import httpx
 import psycopg
-from ear_adapter.native_worker_cli import _settings
-from ear_adapter.recording_intake import RecordingIntake
 from ear_api.interaction_paths import _directory, require_private_settings_root
 from ear_api.upstream import GatewayError
 from ear_contracts import SemanticRecord, is_id, new_id
-from ear_extraction.domain import Rule
-from ear_extraction.orchestration import CONSUMER
+from ear_contracts.action_commands import CONSUMER, Rule
 from ear_storage import migrate
 from ear_storage.auth import AuthOperator, authenticate, token_digest
 from ear_storage.consumers import ConsumerPolicy, approved_filters
@@ -1383,6 +1380,8 @@ class LocalLaneBackend:
                 raise UnknownOutcome("Storage socket does not belong to the lane service")
 
     def __call__(self, lane: Lane, check: Callable[[], None]) -> VerifiedLane:
+        from ear_adapter.native_worker_cli import _settings
+
         profile = self.inventory.recording
         check()
         self._socket_spec(lane, create=True)
@@ -1485,6 +1484,8 @@ class LocalLaneBackend:
             raise UnknownOutcome("existing gateway journal unavailable")
         if read_document(lane.root / "intake.json") != {"version": 1, "claim": lane.plan.claim}:
             raise UnknownOutcome("recording intake receipt mismatch")
+        from ear_adapter.recording_intake import RecordingIntake
+
         RecordingIntake(lane.root / "spool")._cutover()
         check()
         verify_notes_rule(dsn, lane, entries)

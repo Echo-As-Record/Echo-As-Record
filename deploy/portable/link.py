@@ -51,18 +51,32 @@ def _receive(link: socket.socket, allowed: tuple[bytes, ...]):
 
 
 @contextmanager
-def compose_worker(pg, lane, grant, resume, broker, storage, gateway):
+def compose_worker(
+    pg, lane, grant, resume, broker, storage, gateway, *, publication: tuple[str, str] | None = None
+):
     claim = lane.plan.claim
+    start = {"op": "start", "claim": claim, "grant": grant, "resume": resume}
+    if publication is not None:
+        from ear_contracts import is_id
+        from ear_contracts.native_audio import NATIVE_PROFILE
+
+        if (
+            type(publication) is not tuple
+            or len(publication) != 2
+            or any(type(value) is not str for value in publication)
+            or not is_id(publication[0])
+            or not NATIVE_PROFILE.fullmatch(publication[1])
+            or any(publication[1] == grant[key] for key in ("password", "broker", "writer"))
+        ):
+            raise ValueError("invalid publication policy")
+        start["publication"] = {"principal": publication[0], "profile": publication[1]}
 
     def connect(op):
         with _request({"op": op, "claim": claim}) as sock:
             sock.settimeout(2)
             return _receive(sock, (b"s",))[1]
 
-    with (
-        _request({"op": "start", "claim": claim, "grant": grant, "resume": resume}) as lease,
-        Bridge() as bridge,
-    ):
+    with _request(start) as lease, Bridge() as bridge:
         _check(lease)
         lease.setblocking(False)
 

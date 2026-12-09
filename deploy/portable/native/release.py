@@ -24,6 +24,7 @@ def release(
     *,
     bwrap_source: Path | None = None,
     earlink_checkout: Path | None = None,
+    core_only: bool = False,
 ) -> None:
     if os.path.lexists(output):
         raise FileExistsError("refusing to overwrite release")
@@ -127,7 +128,7 @@ def release(
             args.extend(
                 ["--mount", f"type=bind,src={host},dst={guest}" + ("" if writable else ",readonly")]
             )
-        extra = []
+        extra = ["--core-only"] if core_only else []
         if earlink_checkout is not None:
             import runpy
 
@@ -183,6 +184,9 @@ if __name__ == "__main__":
         type=Path,
         help="include the private device worker from an authorized SDK Git checkout",
     )
+    p.add_argument(
+        "--core-only", action="store_true", help="omit stock business packages and views"
+    )
     args = p.parse_args()
     release(
         args.revision,
@@ -193,4 +197,5 @@ if __name__ == "__main__":
         args.scratch,
         bwrap_source=args.bwrap_source,
         earlink_checkout=args.earlink_checkout,
+        core_only=args.core_only,
     )

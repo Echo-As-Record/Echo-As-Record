@@ -19,6 +19,7 @@ from threading import Lock
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
+from ear_api import builtins
 from ear_api.config import Settings
 from ear_api.interaction_paths import (
     _coordinates,
@@ -83,7 +84,8 @@ def _digest(value: str) -> bytes:
 
 class _Document(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
-    version: int = Field(strict=True, ge=1, le=1)
+    version: int = Field(strict=True, ge=1, le=2)
+    claim: str | None = Field(default=None, pattern=r"^[0-9a-f]{24}$")
     account: Settings
     model_profile_file: Path
 
@@ -141,7 +143,9 @@ class DynamicAccounts:
         static_digests: tuple[bytes, ...],
         *,
         shared: Settings | None = None,
+        portable: bool = False,
     ) -> None:
+        self._portable = portable
         self._bindings = bindings
         self._resources = resources
         if static_accounts:
@@ -207,6 +211,18 @@ class DynamicAccounts:
                 or len(lane.bindings) != 1
                 or lane.recording_intake_root is None
             ):
+                return None
+            if document.version == 2:
+                root = self._resources / subject
+                if (
+                    not self._portable
+                    or document.claim is None
+                    or lane.recording_intake_root != root / "spool"
+                    or lane.recording_intake_owner != subject
+                    or document.model_profile_file != root / "model-profile/profile.json"
+                ):
+                    return None
+            elif "claim" in data:
                 return None
             binding = lane.bindings[0]
             if binding.subject != subject or binding.role != "user" or binding.token is None:
@@ -298,7 +314,7 @@ class DynamicAccounts:
     def validate_resources(
         self, subject: str, lane: DynamicBinding, *, cold: bool
     ) -> tuple[_Identity, ...]:
-        """No changes to disk; the host has already provisioned the private spool."""
+        """Read-only. Only an explicitly deferred portable lane may omit a queue."""
         spool = lane.document.account.recording_intake_root
         assert spool is not None
         profile = lane.document.model_profile_file
@@ -318,6 +334,35 @@ class DynamicAccounts:
             # can make different subjects' private resource directories alias.
             require_disjoint_settings((spool,), None, (profile.parent,), ())
             require_disjoint_settings((spool,), None, (), (profile,))
+            _check_file(profile, optional=True)
+            extra: tuple[_Identity, ...] = ()
+            if lane.document.version == 2:
+                marker = PrivateSettingsFile(root / "intake.json", 512, UNAVAILABLE)
+                with marker.locked(write=False) as fd:
+                    raw = marker.read(fd)
+                    info = _check_file(marker.path)
+                    if raw is None or info is None:
+                        raise ValueError("missing portable receipt")
+                    row = decode_json_object(raw, max_bytes=512)
+                    if (
+                        row.keys() != {"version", "claim", "provisioned"}
+                        or type(row["version"]) is not int
+                        or row["version"] != 2
+                        or row["claim"] != lane.document.claim
+                        or type(row["provisioned"]) is not bool
+                    ):
+                        raise ValueError("invalid portable receipt")
+                    extra = ((info.st_dev, info.st_ino, _mount_id(fd)),)
+                    if not row["provisioned"]:
+                        if builtins.provider("recording_upload") is not None:
+                            raise ValueError("awaiting trusted module setup")
+                        if _check_file(spool, optional=True) is not None:
+                            raise ValueError("unexpected deferred resource")
+                        return (
+                            _coordinates(root, mounts, private=True)[0].identity,
+                            _coordinates(profile.parent, mounts, private=True)[0].identity,
+                            *extra,
+                        )
             identities = tuple(
                 _coordinates(path, mounts, private=True)[0].identity
                 for path in (root, spool, spool / "blobs", profile.parent)
@@ -325,7 +370,6 @@ class DynamicAccounts:
             db_path = spool / _SPOOL_DATABASE
             db = _check_file(db_path)
             assert db is not None
-            _check_file(profile, optional=True)
             if cold:
                 # RecordingIntake can initialize a new DB at construction.
                 # Dynamic assembly must not do host provisioning on demand.
@@ -333,7 +377,7 @@ class DynamicAccounts:
                     if conn.execute("PRAGMA user_version").fetchone() != (2,):
                         raise ValueError("recording spool is not initialized")
             # The queue DB is fixed; the profile itself is intentionally replaced.
-            return (*identities, (db.st_dev, db.st_ino, identities[1][2]))
+            return (*identities, (db.st_dev, db.st_ino, identities[1][2]), *extra)
         except (OSError, RuntimeError, ValueError, sqlite3.Error):
             raise GatewayError(503, UNAVAILABLE) from None
 

@@ -14,7 +14,13 @@ COPY --from=uv /uv /usr/local/bin/uv
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
 COPY modules modules
-RUN UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy UV_COMPILE_BYTECODE=0 uv sync --locked --package ear-api --no-dev --no-editable --no-cache
+ARG EAR_MODULES=stock
+# Share only uv's download/build cache. Locked hashes and the workspace snapshot
+# still determine the install; neither the cache nor build tools enter the image.
+RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
+    set -eu; case "$EAR_MODULES" in stock) set -- --extra stock ;; core) set -- ;; *) exit 2 ;; esac; \
+    UV_HTTP_TIMEOUT=180 UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy UV_COMPILE_BYTECODE=0 \
+    uv sync --locked --package ear-api "$@" --no-dev --no-editable
 FROM wheels AS installation
 COPY deploy/account-runtime/*.py deploy/account-runtime/
 COPY deploy/portable/*.py deploy/portable/

@@ -3,26 +3,23 @@
 from __future__ import annotations
 
 import re
-from asyncio import Lock
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlencode
 
-from ear_adapter.recording_intake import IntakeStorageError, RecordingIntake
 from ear_contracts import RawRecord, SemanticRecord, SystemRecord, is_id
+from ear_contracts.action_commands import Interval
 from ear_contracts.base import UtcDatetime
 from ear_contracts.location_upload import LocationUpload
 from ear_contracts.optional_sources import CHAT_TYPES
 from ear_contracts.sequential import SequentialRecord
 from ear_contracts.source_evidence import SOURCE_EVIDENCE
-from ear_extraction.attribution_reads import DOMAINS, relation_for
-from ear_extraction.domain import Interval
-from ear_sequential_records import source_timeline
 from ear_storage.management_input import ManagementInput
 from ear_storage.week_coverage import SLOT_SECONDS, parse_days
 from ear_storage_client import Query, TimeRange
+from ear_storage_client.attribution_reads import DOMAINS, relation_for
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
@@ -33,7 +30,7 @@ from starlette.routing import Route, Router
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
-from ear_api import evidence, transcript_search
+from ear_api import builtins, evidence, transcript_search
 from ear_api.account_model_settings import (
     ACCOUNT_MODEL,
     ACCOUNT_MODEL_MAX_TEXT,
@@ -47,7 +44,6 @@ from ear_api.account_module_controls import (
     PolicySnapshot,
 )
 from ear_api.boundary import (
-    RECORDING_UPLOADS,
     USER_MODULE_REVISION_MAX,
     USER_MODULES,
     Boundary,
@@ -90,13 +86,10 @@ from ear_api.models import MAX_REVISION, FeedbackInput, load_json_object
 from ear_api.module_center import ModuleCenter, ModuleControl, ModuleId
 from ear_api.module_manifests import (
     InstalledCatalog,
-    InstalledModule,
     discover_installed_modules,
     discover_internal_modules,
 )
 from ear_api.module_settings import ModuleSettingsChange, ModuleSettingsStore
-from ear_api.recording_result import recording_result
-from ear_api.recording_upload import accept_recording, recording_list, recording_status
 from ear_api.upstream import GatewayError, Upstream
 from ear_api.user_modules import UserModules
 
@@ -104,20 +97,9 @@ from ear_api.user_modules import UserModules
 class _FlatPageFiles(StaticFiles):
     """Serve only the named flat page's HTML, JS and CSS assets."""
 
-    def __init__(
-        self, directory: Path, *, page: str, recording_module: InstalledModule | None = None
-    ) -> None:
+    def __init__(self, directory: Path, *, page: str) -> None:
         super().__init__(directory=directory)
         self.page = page
-        self.recording_module = recording_module
-        self.recording_assets = (
-            StaticFiles(directory=recording_module.directory) if recording_module else None
-        )
-        self.extra_assets: dict[str, StaticFiles] = {}
-        if page == "recording-upload":
-            self.extra_assets["module-ui.js"] = StaticFiles(
-                directory=Path(__file__).with_name("static")
-            )
 
     async def get_response(self, path: str, scope: Scope) -> Response:
         if path == ".":
@@ -140,14 +122,6 @@ class _FlatPageFiles(StaticFiles):
                     "web-reader.js",
                 }
             )
-        if self.page == "recording-upload" and path in {"recording.js", "recording-view.css"}:
-            if (
-                self.recording_assets is None
-                or self.recording_module is None
-                or self.recording_module.asset_file(path) is None
-            ):
-                raise HTTPException(status_code=404)
-            return await self.recording_assets.get_response(path, scope)
         if self.page == "settings":
             if path == "settings.html":
                 path = "model-settings.html"
@@ -162,11 +136,8 @@ class _FlatPageFiles(StaticFiles):
         if self.page == "plugin-admin":
             path = "index.html" if path == "plugin-admin.html" else path
             allowed = {"index.html", "app.js", "core.js", "styles.css"}
-        if path not in allowed and path not in self.extra_assets:
+        if path not in allowed:
             raise HTTPException(status_code=404)
-        source = self.extra_assets.get(path)
-        if source is not None:
-            return await source.get_response(path, scope)
         return await super().get_response(path, scope)
 
 
@@ -252,11 +223,6 @@ def create_app(
         ModelSettings(settings.model_settings_file)
         if settings.model_settings_file is not None
         and (not settings.test_no_auth or settings.test_no_auth_model_settings)
-        else None
-    )
-    intake = (
-        RecordingIntake(settings.recording_intake_root)
-        if settings.recording_intake_root is not None
         else None
     )
     if settings.execution_action_v2 and execution is not None:
@@ -362,12 +328,8 @@ def create_app(
             and (center is None or center.policy_enabled("location_upload"))
         )
 
-    def recording_enabled(policy: PolicySnapshot | None = None) -> bool:
-        return (
-            intake is not None
-            and policy_enabled("recording_upload", policy)
-            and (center is None or center.policy_enabled("recording_upload"))
-        )
+    def admitted(module: str, policy: PolicySnapshot | None = None) -> bool:
+        return policy_enabled(module, policy) and (center is None or center.policy_enabled(module))
 
     def chat_enabled(policy: PolicySnapshot | None = None) -> bool:
         return settings.chat_evidence_read and policy_enabled("librechat", policy)
@@ -446,98 +408,27 @@ def create_app(
             capabilities["chat_evidence_read"] = True
         if settings.source_evidence_read:
             capabilities["source_evidence_read"] = True
-        if recording_enabled(policy):
-            capabilities["recording_upload"] = True
-        if location_enabled(policy):
-            capabilities["location_upload"] = True
+        for identifier, capability in capabilities_by_id.items():
+            if capability.configured and admitted(identifier, policy):
+                capabilities[identifier] = True
         if center is not None and account_controls is None:
             capabilities["module_center"] = True
         if user_modules is not None:
             capabilities["user_modules"] = True
         return response(capabilities)
 
-    if intake is not None:
-        owner = settings.recording_owner
-        upload_slot = Lock()
-
-        def recording_binding(request: Request) -> Binding:
-            binding = authenticated(request)
-            if binding != owner:
-                raise GatewayError(403, "recording_owner_required")
-            return binding
-
-        def require_recording_admission() -> None:
-            if not recording_enabled():
-                raise GatewayError(503, "recording_upload_disabled")
-
-        @app.post(RECORDING_UPLOADS)
-        async def upload_recording(request: Request):
-            binding = recording_binding(request)
-            require_recording_admission()
-
-            def verify_owner() -> None:
-                with remote.client(binding):
-                    pass
-                # Admission can change while verifying identity or staging the body.
-                require_recording_admission()
-
-            # Admit only one active upload before its body is read or staged.
-            if upload_slot.locked():
-                raise GatewayError(429, "recording_upload_busy")
-            async with upload_slot:
-                receipt = await accept_recording(intake, request, settings, verify_owner)
-            return response(
-                {"id": receipt.id, "duplicate": receipt.duplicate, "state": receipt.state},
-                200 if receipt.duplicate else 202,
-            )
-
-        @app.get(RECORDING_UPLOADS)
-        def list_recordings(request: Request):
-            binding = recording_binding(request)
-            params(request, set())
-            if request.scope["ear_api.body"]:
-                raise GatewayError(422, "invalid_input")
-            with remote.client(binding):
-                return response(recording_list(intake, enabled=recording_enabled()))
-
-        @app.get(RECORDING_UPLOADS + "/{job_id}")
-        def get_recording_status(job_id: str, request: Request):
-            binding = recording_binding(request)
-            if request.scope["query_string"] or request.scope["ear_api.body"]:
-                raise GatewayError(422, "invalid_input")
-            valid_id(job_id)
-            with remote.client(binding):
-                return response(recording_status(intake, job_id))
-
-        @app.get(RECORDING_UPLOADS + "/{job_id}/result")
-        def get_recording_result(job_id: str, request: Request):
-            binding = recording_binding(request)
-            valid_id(job_id)
-            values = params(request, {"part", "limit", "cursor"})
-            part = values.get("part", "all")
-            limit, cursor = pagination({"limit": "32", **values})
-            if part not in {"all", "transcript", "ambient"} or (part == "all" and cursor):
-                raise GatewayError(422, "invalid_input")
-            if request.scope["ear_api.body"]:
-                raise GatewayError(422, "invalid_input")
-            with remote.client(binding) as client:
-                try:
-                    audio_id = intake.published_audio_ref_id(job_id)
-                except IntakeStorageError:
-                    raise GatewayError(503, "recording_intake_unavailable") from None
-                if audio_id is None:
-                    raise GatewayError(404, "not_found")
-                with client.snapshot() as reader:
-                    return response(
-                        recording_result(
-                            reader,
-                            audio_id,
-                            limit=limit,
-                            part=part,
-                            transcript_cursor=cursor if part == "transcript" else None,
-                            ambient_cursor=cursor if part == "ambient" else None,
-                        )
-                    )
+    capabilities_by_id = builtins.mount_http(
+        app,
+        catalog=catalog,
+        settings=settings,
+        remote=remote,
+        authenticated=authenticated,
+        enabled=admitted,
+        require_application=require_application,
+        chat_enabled=chat_enabled,
+        time_projection=time_projection,
+    )
+    capabilities_by_id["location_upload"] = builtins.Capability(location is not None)
 
     def location_binding(request: Request) -> Binding:
         binding = authenticated(request)
@@ -877,70 +768,6 @@ def create_app(
             raise GatewayError(503, "device_exchange_unavailable") from None
         return response(page)
 
-    @app.get("/v1/source-timeline")
-    def source_events(request: Request):
-        binding = authenticated(request)
-        policy = require_application("sequential_records")
-        values = params(
-            request,
-            {"start", "end", "kind", "collection_channel_id", "source", "limit", "cursor", "view"},
-        )
-        if not values:
-            with remote.client(binding) as client:
-                kinds = source_timeline.readable_types(
-                    client, client.registry, chat=chat_enabled(policy)
-                )
-            return response({"kinds": kinds})
-        kind = values.get("kind", "")
-        source = values.get("collection_channel_id")
-        view = values.get("view")
-        if view not in (None, "records") or (view and "source" in values):
-            raise GatewayError(422, "invalid_input")
-        legacy_source = values.get("source")
-        if view is None and source is None and legacy_source is None:
-            legacy_source = "all"
-        if legacy_source is not None and (
-            source is not None or not source_timeline.legacy_view.valid_filter(kind, legacy_source)
-        ):
-            raise GatewayError(422, "invalid_input")
-        if not re.fullmatch(r"[a-z][a-z0-9_]*", kind) or (
-            source is not None and not source.strip()
-        ):
-            raise GatewayError(422, "invalid_input")
-        if kind in source_timeline.CHAT and not chat_enabled(policy):
-            raise GatewayError(404, "not_found")
-        time = source_timeline.window(values.get("start", ""), values.get("end", ""))
-        limit, cursor = pagination({"limit": str(source_timeline.MAX_PAGE), **values})
-        if limit > source_timeline.MAX_PAGE:
-            raise GatewayError(422, "invalid_input")
-        with remote.client(binding) as client:
-            registry = client.registry
-            # Storage omits unreadable types from this principal's registry. Never
-            # distinguish an undisclosed registration from a nonexistent name.
-            if kind not in registry:
-                raise GatewayError(403, "forbidden")
-            if not source_timeline.registered(registry, kind):
-                raise GatewayError(404, "not_found")
-            if (
-                legacy_source is not None
-                and kind in source_timeline.CHAT
-                and not (registry.is_core(kind) and registry.writer_of(kind) == "adapter")
-            ):
-                raise GatewayError(404, "not_found")
-            return response(
-                source_timeline.page(
-                    client,
-                    kind,
-                    time,
-                    source,
-                    limit,
-                    cursor,
-                    projection=time_projection,
-                    subject=binding.subject,
-                    legacy_source=legacy_source,
-                )
-            )
-
     @app.get("/v1/timeline")
     def timeline(request: Request):
         binding = authenticated(request)
@@ -1267,8 +1094,7 @@ def create_app(
                     cursor = next_cursor
             return response(
                 center.list_modules(
-                    recording_configured=intake is not None,
-                    location_configured=location is not None,
+                    configured={key for key, cap in capabilities_by_id.items() if cap.configured},
                     plugin_enabled=enabled,
                 )
             )
@@ -1279,9 +1105,7 @@ def create_app(
         def set_module(module_id: ModuleId, request: Request):
             binding = authenticated(request, admin=True)
             params(request, set())
-            if (module_id == "recording_upload" and intake is None) or (
-                module_id == "location_upload" and location is None
-            ):
+            if module_id in capabilities_by_id and not capabilities_by_id[module_id].configured:
                 raise GatewayError(404, "not_found")
             desired = ModuleControl.model_validate(body(request))
             if settings.authenticated_module_center:
@@ -1356,18 +1180,8 @@ def create_app(
                     ready, reason = False, "configuration_conflict"
                 elif policy.blockers(module_id):
                     ready, reason = False, "dependency_unavailable"
-                elif module_id == "recording_upload":
-                    ready = intake is not None and intake.processing_ready()
-                    reason = (
-                        "runtime_not_configured"
-                        if intake is None
-                        else "worker_ready"
-                        if ready
-                        else "runtime_not_ready"
-                    )
-                elif module_id == "location_upload":
-                    ready = location is not None
-                    reason = "admission_configured" if ready else "runtime_not_configured"
+                elif not installed.external and module_id in capabilities_by_id:
+                    ready, reason = capabilities_by_id[module_id].status()
                 elif installed.manifest.metadata.category == "application":
                     ready = installed.web_view() is not None
                     reason = "view_available" if ready else "runtime_not_configured"
@@ -1527,16 +1341,10 @@ def create_app(
             modules = []
             policy = account_controls.snapshot() if account_controls is not None else None
             for module_id, installed in catalog.items():
-                if policy is not None:
-                    if (
-                        not policy_enabled(module_id, policy)
-                        or (module_id == "recording_upload" and not recording_enabled(policy))
-                        or (module_id == "location_upload" and not location_enabled(policy))
-                    ):
-                        continue
-                elif (module_id == "recording_upload" and intake is None) or (
-                    module_id == "location_upload" and location is None
-                ):
+                capability = capabilities_by_id.get(module_id)
+                if capability is not None and not capability.configured:
+                    continue
+                if policy is not None and not policy_enabled(module_id, policy):
                     continue
                 if (item := installed.web_view()) is not None:
                     modules.append(item)
@@ -1546,18 +1354,6 @@ def create_app(
         def web_home() -> Response:
             return RedirectResponse("/results/", status_code=307)
 
-        if intake is not None:
-            app.mount(
-                "/recording-upload",
-                # Keep owner history reachable when admission is paused. The
-                # POST endpoint still independently enforces current policy.
-                _FlatPageFiles(
-                    Path(__file__).with_name("recording_page"),
-                    page="recording-upload",
-                    recording_module=catalog.get("recording_upload"),
-                ),
-                name="recording-upload",
-            )
         location_page = static_dir / "location-upload.html"
         if location is not None and location_page.is_file():
             # Keep the page/receipt viewer reachable when admission is disabled.

@@ -24,7 +24,7 @@ services:
     depends_on:
       core:
         condition: service_healthy
-    entrypoint: ["/app/.venv/bin/python", "-IB", "-m", "portable.devices"]
+    entrypoint: ["/app/.venv/bin/python", "-IB", "-m", "ear_device_exchange.runtime"]
     command: ["/state/data"]
     volumes:
       - type: volume

@@ -9,9 +9,9 @@ from pathlib import Path
 from typing import Annotated, Literal, Self
 
 import httpx
-from ear_adapter.native_channels import MAX_AUDIO_BYTES
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
+MAX_AUDIO_BYTES = 512 << 20  # HTTP admission ceiling; no decoder import.
 Token = Annotated[SecretStr, Field(min_length=43, max_length=43)]
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 

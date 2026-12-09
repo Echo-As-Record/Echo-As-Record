@@ -31,6 +31,7 @@ members = [
     "ear-recording-contracts",
     "ear-recording-interface",
     "ear-sequential-records",
+    "ear-stock-web",
     "ear-storage",
     "ear-storage-client",
     "echo-as-record",
@@ -288,11 +289,8 @@ version = "0.1.0"
 source = { editable = "modules/core/api" }
 dependencies = [
     { name = "ear-contracts" },
-    { name = "ear-extraction" },
     { name = "ear-materials" },
     { name = "ear-module-sdk" },
-    { name = "ear-preprocess-recording" },
-    { name = "ear-sequential-records" },
     { name = "ear-storage" },
     { name = "ear-storage-client" },
     { name = "fastapi" },
@@ -306,16 +304,27 @@ dependencies = [
 device-exchange = [
     { name = "ear-device-exchange", extra = ["earlink"] },
 ]
+recording = [
+    { name = "ear-preprocess-recording" },
+]
+stock = [
+    { name = "ear-device-exchange" },
+    { name = "ear-preprocess-recording" },
+    { name = "ear-sequential-records" },
+    { name = "ear-stock-web" },
+]
 
 [package.metadata]
 requires-dist = [
     { name = "ear-contracts", editable = "modules/core/framework/contracts" },
+    { name = "ear-device-exchange", marker = "extra == 'stock'", editable = "modules/core/device_exchange" },
     { name = "ear-device-exchange", extras = ["earlink"], marker = "extra == 'device-exchange'", editable = "modules/core/device_exchange" },
-    { name = "ear-extraction", editable = "modules/extraction/activity" },
     { name = "ear-materials", editable = "modules/core/materials" },
     { name = "ear-module-sdk", editable = "modules/core/framework/sdk" },
-    { name = "ear-preprocess-recording", editable = "modules/preprocessing/recording" },
-    { name = "ear-sequential-records", editable = "modules/applications/sequential_records" },
+    { name = "ear-preprocess-recording", marker = "extra == 'recording'", editable = "modules/preprocessing/recording" },
+    { name = "ear-preprocess-recording", marker = "extra == 'stock'", editable = "modules/preprocessing/recording" },
+    { name = "ear-sequential-records", marker = "extra == 'stock'", editable = "modules/applications/sequential_records" },
+    { name = "ear-stock-web", marker = "extra == 'stock'", editable = "modules/core/stock_web" },
     { name = "ear-storage", editable = "modules/core/storage" },
     { name = "ear-storage-client", editable = "modules/core/storage/client" },
     { name = "fastapi", specifier = ">=0.115" },
@@ -324,7 +333,7 @@ requires-dist = [
     { name = "qrcode", specifier = ">=8,<9" },
     { name = "uvicorn", specifier = ">=0.34" },
 ]
-provides-extras = ["device-exchange"]
+provides-extras = ["stock", "recording", "device-exchange"]
 
 [[package]]
 name = "ear-collect-legacy"
@@ -708,6 +717,11 @@ requires-dist = [
     { name = "ear-contracts", editable = "modules/core/framework/contracts" },
     { name = "ear-storage-client", editable = "modules/core/storage/client" },
 ]
+
+[[package]]
+name = "ear-stock-web"
+version = "0.1.0"
+source = { editable = "modules/core/stock_web" }
 
 [[package]]
 name = "ear-storage"

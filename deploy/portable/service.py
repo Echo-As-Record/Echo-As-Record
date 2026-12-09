@@ -7,6 +7,7 @@ import json
 import os
 import signal
 import socket
+import sys
 import time
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
@@ -20,6 +21,7 @@ from ear_llm_gateway.journal import Journal
 from ear_storage import StorageService
 from ear_storage.health import HealthProbe
 from ear_storage.http import create_app as storage_app
+from ear_storage.recording_publish import RecordingPublishPolicy
 from ear_storage.relay import RelayConfig, RelayStore, run_relay
 from ear_storage_client.remote import RemoteStorageClient
 from nats.aio.client import DEFAULT_BUFFER_SIZE, Client, Srv
@@ -102,7 +104,7 @@ def _listener(name: str):
                 path.unlink()
 
 
-async def serve() -> None:
+async def serve(publication: RecordingPublishPolicy | None = None) -> None:
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -125,7 +127,7 @@ async def serve() -> None:
         max_msgs=100_000,
         client_factory=_Broker,
     )
-    service = StorageService(dsn, relay_config=broker)
+    service = StorageService(dsn, relay_config=broker, recording_publish_policy=publication)
     store = RelayStore(dsn, broker)
 
     def client(token: str, *, timeout: float = 35) -> RemoteStorageClient:
@@ -203,4 +205,9 @@ async def serve() -> None:
 
 if __name__ == "__main__":
     os.umask(0o077)
-    asyncio.run(serve())
+    policy = None
+    if len(sys.argv) != 1:
+        if len(sys.argv) != 4 or sys.argv[1] != "--publication":
+            raise SystemExit(2)
+        policy = RecordingPublishPolicy(sys.argv[2], sys.argv[3], task_placement=True)
+    asyncio.run(serve(policy))

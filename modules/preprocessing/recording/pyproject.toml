@@ -8,6 +8,10 @@ dependencies = ["ear-collect-legacy", "ear-contracts", "ear-recording-contracts"
 [project.scripts]
 ear-adapter = "ear_adapter.__main__:main"
 ear-native-worker = "ear_adapter.native_worker_cli:main"
+ear-recording-module = "ear_adapter.module_runtime:main"
+
+[project.entry-points."ear.builtin.v1"]
+recording_upload = "ear_adapter.module_runtime"
 
 [tool.uv.sources]
 ear-collect-legacy = { workspace = true }

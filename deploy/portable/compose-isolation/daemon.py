@@ -95,7 +95,7 @@ class Lease:
         if os.waitpid(self.pid, os.WNOHANG)[0] != self.pid:
             raise RuntimeError("service did not exit")
 
-    async def run(self):
+    async def run(self, *, publication: tuple[str, str] | None = None):
         loop = asyncio.get_running_loop()
         with ExitStack() as stack:
             grants = {}
@@ -103,7 +103,7 @@ class Lease:
                 sock = stack.enter_context(backend.grant_listener(self.uid, name))
                 sock.setblocking(False)
                 grants[sock] = kind
-            self.pid, channel = backend.spawn_service(self.uid)
+            self.pid, channel = backend.spawn_service(self.uid, publication=publication)
             stack.enter_context(channel)
             try:
                 pidfd = os.pidfd_open(self.pid)
@@ -164,14 +164,31 @@ class Server:
                     return
                 claim = ledger.check_claim(data["claim"])
                 op = data["op"]
-                if op == "start" and set(data) == {"op", "claim", "grant", "resume"}:
+                if op == "start":
                     if claim in self.leases:
                         raise PermissionError("active claim")
+                    publication = None
+                    fields = {"op", "claim", "grant", "resume"}
+                    if set(data) == fields | {"publication"}:
+                        policy = data["publication"]
+                        if type(policy) is not dict or set(policy) != {"principal", "profile"}:
+                            raise ValueError("invalid publication fields")
+                        publication = backend.check_publication(
+                            policy["principal"], policy["profile"]
+                        )
+                        if any(
+                            publication[1] == data["grant"][k]
+                            for k in ("password", "broker", "writer")
+                        ):
+                            raise ValueError("private publication value")
+                    elif set(data) != fields:
+                        raise ValueError("invalid start fields")
+                    # Only the original grant enters the persistent ownership ledger.
                     uid = ledger.bind(claim, data["grant"], data["resume"], self.image)
                     lease = self.leases[claim] = Lease(uid, conn)
                     started = True
                     try:
-                        await lease.run()
+                        await lease.run(publication=publication)
                     finally:
                         del self.leases[claim]
                 elif op in ("storage", "gateway") and set(data) == {"op", "claim"}:

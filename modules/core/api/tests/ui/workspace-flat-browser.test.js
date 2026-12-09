@@ -20,7 +20,7 @@ const appViews = appIds.map(id => {
 });
 const activityTab = '[data-module-view="activity-notes"]', streamTab = '[data-module-view="sequential-records"]';
 const recordingWeb = path.join(preprocessing, 'recording/web');
-const legacyRecording = path.resolve(STATIC, '../recording_page');
+const legacyRecording = path.join(preprocessing, 'recording/src/ear_adapter/recording_page');
 const MODULE_ASSETS = new Map([
   ['/results/web-reader.js','web-reader.js'],
   ['/results/results-user-modules.js','results-user-modules.js'],
@@ -1969,7 +1969,7 @@ test('production settings browser: scoped parameters, confirmed key clearing, an
     if (lane[who] && !search && (pathname === controls || pathname === controls+'/recording_upload')) {
       const global = who === 'admin', scope = global ? 'global' : 'account';
       const row = () => ({...recording,...lane[who],has_fields:true,effective_enabled:global?null:lane[who].enabled && lane.admin.enabled,
-        ready:global?null:true,readiness:global?null:'worker_ready'});
+        ready:global?null:true,readiness:global?null:'module_ready'});
       if (method === 'GET' && pathname === controls) return reply(200,{scope,modules:[row(),{...view,enabled:global,revision:1,
         has_fields:false, effective_enabled:global?null:false, ready:global?null:true,readiness:global?null:'view_available'}]});
       const detail = () => ({scope,...row(),fields:fieldsFor(who),values:values[who],
@@ -2050,7 +2050,7 @@ test('production settings browser: scoped parameters, confirmed key clearing, an
   await run(`signIn(${JSON.stringify(token.A)})`);
   const ordinary = 'results-preprocessing-modules', global = 'global-module-content';
   const recordingRow = `row('${ordinary}')`, globalRow = `row('${global}')`;
-  await until(`${recordingRow}?.textContent.includes('工作进程已就绪')`, 'readiness is shown even when the account toggle is off');
+  await until(`${recordingRow}?.textContent.includes('模块已就绪')`, 'readiness is shown even when the account toggle is off');
   assert.ok(await run(`${recordingRow}.textContent.includes('已停用') && ${recordingRow}.textContent.includes('未启用') && !row('${ordinary}','activity_notes')`));
   const panelStatus = `id('${ordinary}').querySelector('[role=status]').textContent`;
   const reread = `id('${ordinary}').querySelector('.production-settings > button').click()`;
@@ -2156,7 +2156,7 @@ test('production settings browser: scoped parameters, confirmed key clearing, an
   assert.ok(await run(`!${globalRow}.textContent.includes('运行状态') && !${globalRow}.textContent.includes('账号开关') && !id('global-module-token').value`));
   assert.ok(await run(`!param('${global}','count') && param('${global}','moss_device').tagName === 'SELECT' &&
     param('${global}','moss_device').value === 'cuda' && param('${global}','ecapa_device').value === 'cpu' &&
-    ${globalRow}.textContent.includes('仅重启现有工作进程不会应用')`));
+    ${globalRow}.textContent.includes('仅重启现有模块不会应用')`));
   await run(`param('${global}','moss_device').value = 'cpu'; saveParams('${global}')`);
   await until(`id('${global}').textContent.includes('已保存模块参数') && param('${global}','moss_device').value === 'cpu'`, 'global scoped values saved');
   await run(`${globalRow}.querySelector('button').click()`);
@@ -2181,7 +2181,7 @@ test('production settings browser: scoped parameters, confirmed key clearing, an
   await until(`!!link('model-gateway')`, 'profile visible only for mapped account');
   await run(`link('preprocessing-modules').click()`);
   await until(`${recordingRow}?.textContent.includes('被全局策略阻止')`, 'saved account toggle survives global deny and readiness stays independent');
-  assert.ok(await run(`${recordingRow}.textContent.includes('工作进程已就绪') && ${recordingRow}.textContent.includes('已启用')`));
+  assert.ok(await run(`${recordingRow}.textContent.includes('模块已就绪') && ${recordingRow}.textContent.includes('已启用')`));
   const refreshStart = calls.length;
   await run(`history.pushState({}, '', '/results/'); dispatchEvent(new PopStateEvent('popstate'));`);
   await until(`document.querySelector('.reader').textContent.includes('请从导航栏选择页面')`, 'leave settings and refresh policy-dependent business state');

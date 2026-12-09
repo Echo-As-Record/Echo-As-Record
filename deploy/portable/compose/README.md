@@ -31,7 +31,11 @@ docker compose cp bootstrap:/state/handoff/owner.json "$handoff/owner.json"
 
 1. 在可信本机私下读取 `credential`，用它登录 `http://127.0.0.1:18186/`。不要把令牌放在 URL、命令行、日志或仓库中。只有引导容器挂载完整的 `state` 卷，`core` 看不到 `handoff`。
 2. 在「设置 → 账号管理」创建普通账号，立即保存只显示一次的新令牌，私下交给本人。
-3. 在「设置 → 账号」退出并切换账号。用普通用户令牌登录，点「初始化个人数据环境」，等到「个人数据环境已就绪」。容器 `healthy` 不等于账号就绪。当前不执行录音任务、模型调用或 GPU 推理。
+3. 在「设置 → 账号」退出并切换账号。用普通用户令牌登录，点「初始化个人数据环境」，等到「个人数据环境已就绪」。容器 `healthy` 不等于账号就绪。默认不执行录音任务、模型调用或 GPU 推理。模块安装、账号允许和识别环境授权是三件事。
+
+## 最小发行与模块安装
+
+在独立项目运行 `docker compose build --build-arg EAR_MODULES=core` 后用 `docker compose up --no-build -d --wait`；不要加设备覆盖。默认 `EAR_MODULES=stock`。 最小发行可以独立建号、登录、开通个人空间和管理空清单。按[模块安装与运行授权](../../../docs/proposals/portable-distributions.md#模块安装与运行授权)安装额外应用或配置离线识别。只替换程序，不删除账号目录；启停模块不等于卸载数据。
 
 ## 仓库外的站点配置
 

@@ -472,6 +472,35 @@ class AccountDirectory:
                 os.close(fd)
 
     @contextmanager
+    def module_execution_lease(self, subject: str) -> Iterator[None]:
+        """Pin one ready, unmapped personal lane through a trusted local invocation.
+
+        The account lock only protects admission. The drain lease outlives the
+        lock, so revocation remains possible while a module finishes a claim.
+        """
+        request = _input(_SubjectInput, subject=subject)
+        with self._file.locked(write=False) as directory:
+            state = self._read(directory)
+            entry = self._find(state, request.subject)
+            if (
+                entry.role != "user"
+                or entry.state != "active"
+                or entry.initialization != "ready"
+                or any(request.subject in (s.owner, s.physical) for s in state.slots)
+            ):
+                raise GatewayError(403, "module_inactive")
+            fd = self._lease_fd(directory, request.subject, create=False)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BaseException:
+                os.close(fd)
+                raise
+        try:
+            yield
+        finally:
+            os.close(fd)
+
+    @contextmanager
     def personal_request_lease(
         self, bearer: Bearer, subject: str, *, prebound: bool
     ) -> Iterator[None]:

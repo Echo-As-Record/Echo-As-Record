@@ -206,7 +206,7 @@
   const categoryLabels = {collection:'采集渠道', preprocessing:'预处理', application:'应用'};
   const readiness = new Map([
     ['configuration_conflict', '已保存参数与当前模块声明不兼容，修复前不可用'], ['dependency_unavailable', '依赖未安装、未获准或未启用'], ['view_available', '页面已提供'], ['admission_configured', '已配置接收（非健康检查）'],
-    ['worker_ready', '工作进程已就绪'], ['runtime_not_ready', '运行未就绪'],
+    ['module_ready', '模块已就绪'], ['runtime_not_ready', '运行未就绪'],
     ['runtime_not_configured', '未配置运行环境'], ['runtime_not_observed', '未观测到运行状态']
   ]);
 
@@ -616,7 +616,7 @@
     const keys = Object.keys(row.fields);
     return keys.length <= 16 && keys.length === Object.keys(row.values).length &&
       row.has_fields === !!keys.length && row.effective_revision === null &&
-      (keys.length ? ['host_not_wired','provided_on_claim','scheduled_placement','bound_worker_read'].includes(row.apply_status) : row.apply_status === 'not_applicable') &&
+      (keys.length ? ['host_not_wired','provided_on_claim','scheduled_placement','bound_module_read'].includes(row.apply_status) : row.apply_status === 'not_applicable') &&
       keys.every(key => {
         const spec = row.fields[key];
         return /^[a-z][a-z0-9_]{0,54}$/.test(key) && !/[^a-z0-9_]/.test(key) && Object.hasOwn(row.values, key) && isRecord(spec) &&
@@ -711,7 +711,7 @@
     const rows = element('div');
     const help = panel.querySelector('[data-legacy-module-help]');
     if (help) help.hidden = true;
-    if (!admin) slot.append(element('p', '账号开关、实际策略和运行状态分别显示。启用不会创建或启动工作进程。', 'subtle'));
+    if (!admin) slot.append(element('p', '账号开关、实际策略和运行状态分别显示。启用不代表模块已就绪。', 'subtle'));
     slot.append(status, refresh, rows); panel.append(slot);
     let adminToken = null, writable = false, confirmed = [];
     const rowControls = () => rows.querySelectorAll('button, input, select, textarea');
@@ -791,8 +791,8 @@
           label.append(control);
           wrap.append(label, element('p', spec.description, 'subtle')); group.append(wrap);
         }
-        group.append(element('p', row.apply_status === 'scheduled_placement' ? '下次任务会绑定这份配置；执行宿主必须支持所选参数。保存不代表已经采用，实际版本以任务结果为准。' : row.apply_status === 'bound_worker_read' ? '工作进程可在任务开始时读取账号绑定的参数；保存不等于已采用。' : row.apply_status === 'provided_on_claim' ? '成功领取新任务时会收到本次参数快照；是否实际应用由模块负责。' : row.restart_required
-          ? '参数仅保存，宿主尚未接入，当前未应用。仅重启现有工作进程不会应用这些参数。'
+        group.append(element('p', row.apply_status === 'scheduled_placement' ? '下次任务会绑定这份配置；执行宿主必须支持所选参数。保存不代表已经采用，实际版本以任务结果为准。' : row.apply_status === 'bound_module_read' ? '模块可在任务开始时读取账号绑定的参数；保存不等于已采用。' : row.apply_status === 'provided_on_claim' ? '成功领取新任务时会收到本次参数快照；是否实际应用由模块负责。' : row.restart_required
+          ? '参数仅保存，宿主尚未接入，当前未应用。仅重启现有模块不会应用这些参数。'
           : '参数仅保存，宿主尚未接入，当前未应用。', 'subtle policy-apply-status'));
         const submit = element('button', '保存参数'); submit.type = 'submit';
         group.append(submit); form.append(group); item.append(form);

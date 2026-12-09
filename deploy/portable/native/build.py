@@ -43,8 +43,10 @@ def unpack_python(archive, destination):
                 tar.extract(item, destination, filter="data")
 
 
-def install_packages(python, venv, target, *, sdk=None):
+def install_packages(python, venv, target, *, sdk=None, core_only=False):
     package = ["--package", "ear-api"]
+    if not core_only:
+        package.extend(["--extra", "stock"])
     if sdk is not None:
         package = [
             "--package",
@@ -129,19 +131,18 @@ def build(
     nats_archive=None,
     bwrap_source=None,
     device_sdk=None,
+    core_only=False,
 ):
     release = work / "ear-portable"
     release.mkdir()
     unpack_python(python_archive, release)
     python = release / PYTHON
-    install_packages(python, work / "wheels-env", release / "python" / LIB)
+    install_packages(python, work / "wheels-env", release / "python" / LIB, core_only=core_only)
     if device_sdk is not None:
         if bwrap_source is None:
             raise ValueError("device exchange requires a complete isolated release")
         packages = release / "device-packages"
         install_packages(python, work / "device-env", packages, sdk=device_sdk)
-        (packages / "portable").mkdir()
-        shutil.copyfile(HERE.parent / "devices.py", packages / "portable/devices.py")
         subprocess.run(
             [
                 python,
@@ -149,7 +150,7 @@ def build(
                 "import sys; from importlib.util import find_spec; "
                 "assert not find_spec('earlink') and not find_spec('iroh'); "
                 "sys.path.insert(0, sys.argv[1]); "
-                "import ear_device_exchange.worker, earlink, iroh, portable.devices",
+                "import ear_device_exchange.runtime, earlink, iroh",
                 packages,
             ],
             cwd=work,
@@ -178,8 +179,11 @@ def build(
             "discover_installed_modules;"
             "p=Path(ear_api.__file__).parent;assert p.is_relative_to(Path(sys.prefix));"
             "assert (p/'static/results-settings.js').is_file();"
-            "assert discover_internal_modules() and discover_installed_modules();"
+            "assert discover_internal_modules();"
+            "assert bool(discover_installed_modules()) == (sys.argv[1] == 'stock');"
+            "assert (find_spec('ear_adapter') is not None) == (sys.argv[1] == 'stock');"
             "assert find_spec('pip') is None",
+            "core" if core_only else "stock",
         ],
         cwd=work,
         env={"PATH": "", "HOME": str(work)},
@@ -212,6 +216,7 @@ def publish(
     bwrap_source=None,
     source_revision=None,
     device_sdk=None,
+    core_only=False,
 ):
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         raise ValueError("this release target requires a Linux x86_64 build host")
@@ -229,6 +234,7 @@ def publish(
             nats_archive=nats_archive,
             bwrap_source=bwrap_source,
             device_sdk=device_sdk,
+            core_only=core_only,
         )
         if source_revision is not None:
             if len(source_revision) != 40 or any(
@@ -253,6 +259,9 @@ def main():
     p.add_argument("--bwrap-source", type=Path, help="build the pinned unprivileged worker helper")
     p.add_argument("--source-revision", help="commit exported by release.py")
     p.add_argument("--device-sdk", type=Path, help="private pinned SDK archive from release.py")
+    p.add_argument(
+        "--core-only", action="store_true", help="omit stock business packages and views"
+    )
     args = p.parse_args()
     publish(
         args.python_archive,
@@ -263,6 +272,7 @@ def main():
         bwrap_source=args.bwrap_source,
         source_revision=args.source_revision,
         device_sdk=args.device_sdk,
+        core_only=args.core_only,
     )
 
 

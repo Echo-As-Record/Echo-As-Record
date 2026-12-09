@@ -53,6 +53,7 @@ members = [
     "modules/core/ingest",
     "modules/core/llm_gateway",
     "modules/core/materials",
+    "modules/core/stock_web",
     "modules/core/storage",
     "modules/core/storage/client",
     "modules/extraction/activity",

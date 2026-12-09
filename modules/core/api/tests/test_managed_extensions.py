@@ -184,7 +184,7 @@ def test_declared_settings_reach_only_the_bound_application_task(env, terminals,
         for user, permit, worker, language in actors:
             assert web.get(endpoint, headers=auth(worker)).status_code == 403
             detail = control(web, user, CHANNEL, True, values={"language": language}).json()
-            assert detail["apply_status"] == "bound_worker_read"
+            assert detail["apply_status"] == "bound_module_read"
             assert web.get(endpoint, headers=auth(permit)).status_code == 403
             assert web.get(endpoint, headers=auth(user)).status_code == 401
             assert web.get(endpoint + "?subject=" + D, headers=auth(worker)).status_code == 422

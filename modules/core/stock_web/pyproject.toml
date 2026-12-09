@@ -1,0 +1,22 @@
+[project]
+name = "ear-stock-web"
+version = "0.1.0"
+description = "Optional stock module Web resources for the Ear API"
+requires-python = ">=3.12"
+dependencies = []
+
+[build-system]
+requires = ["hatchling>=1.31,<2"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.hooks.custom]
+path = "hatch_build.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ear_stock_web"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/hatch_build.py", "/pyproject.toml"]
+
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "hatch_build.py" }, { file = "src/**/*.py" }, { file = "../api/src/ear_api/module_web_paths.py" }, { file = "../../applications/*/web/*" }, { file = "../../preprocessing/*/web/*" }, { file = "../../collection/*/web/*" }, { file = "../../applications/*/*.json" }, { file = "../../applications/*/*.js" }, { file = "../../applications/*/*.css" }, { file = "../../collection/*/*.json" }, { file = "../../collection/*/*.js" }, { file = "../../collection/*/*.css" }, { file = "../../preprocessing/*/*.json" }, { file = "../../preprocessing/*/*.js" }, { file = "../../preprocessing/*/*.css" }, { file = "../*/manifest.json" }, { file = "../../extraction/*/manifest.json" }]

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from ear_api.directory_primitives import GatewayError
+from ear_device_exchange import runtime
 
 DEPLOY = Path(__file__).resolve().parents[1] / "deploy"
 
@@ -20,7 +21,7 @@ def devices(monkeypatch):
 def test_activation_requires_core_and_separates_intent_from_ack(tmp_path, devices):
     state = tmp_path / "devices"
     cfg = state / "control/worker.json"
-    assert devices._activation(cfg) is None
+    assert runtime._activation(cfg) is None
     leases = set()
     tokens = set()
     for revision in range(2):
@@ -32,7 +33,7 @@ def test_activation_requires_core_and_separates_intent_from_ack(tmp_path, device
             assert cfg_data["origin"] == "https://ear.example.test"
             assert cfg_data["directory_file"] == "/state/data/identity/accounts.json"
             tokens.add(cfg_data["bearer"])
-            leases.add(devices._activation(cfg))
+            leases.add(runtime._activation(cfg))
             manager = binding["portable_controller"]
             assert manager.intent.path.parent == state / "control"
             assert manager.receipt.path.parent == state / "rpc"
@@ -45,7 +46,7 @@ def test_activation_requires_core_and_separates_intent_from_ack(tmp_path, device
                     manager.apply({"action": "restart", "revision": 0})
                 devices._save(manager.receipt, {"enabled": True, "revision": 1})
             assert manager.apply(None)["observed"] == {"enabled": True, "revision": 1}
-        assert devices._activation(cfg) is None
+        assert runtime._activation(cfg) is None
     assert None not in leases and len(leases) == len(tokens) == 2
 
 
@@ -93,6 +94,7 @@ def test_native_configuration_and_worker_boundary(tmp_path, devices, monkeypatch
     monkeypatch.setattr(devices.subprocess, "Popen", lambda args, **kwargs: (args, kwargs))
     bundle, data = tmp_path / "release", tmp_path / "data"
     args, options = devices._native(bundle, data)
+    assert args[-3:] == ["ear_device_exchange.runtime", "/state/data", "--native"]
     assert options["env"] == {} and "--die-with-parent" in args and "--unshare-pid" in args
     mounts = {x: args[i - 1] for i, x in enumerate(args) if x.startswith(str(data) + "/")}
     assert mounts == {
