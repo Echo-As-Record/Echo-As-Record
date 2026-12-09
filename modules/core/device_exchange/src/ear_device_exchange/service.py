@@ -86,6 +86,7 @@ class DeviceExchange:
         relay_quic_port: int | None = None,
         relay_token: str | None = None,
         managed_layout: ManagedLayout | None = None,
+        material_root: Callable[[str], Path | None] | None = None,
         admit_account: Callable[[str], AbstractContextManager[None]] | None = None,
     ) -> None:
         parsed = urlsplit(origin)
@@ -106,6 +107,7 @@ class DeviceExchange:
         self.state_dir = state_dir
         self.origin = origin.rstrip("/")
         self.resolve_route = resolve_route
+        self._material_root = material_root if admit_account is not None else None
         self.admit_account = admit_account or (lambda _account: nullcontext())
         self.relay_url, self.bind, self.name = relay_url, bind, name
         self.relay_quic_port, self.relay_token = relay_quic_port, relay_token
@@ -357,6 +359,40 @@ class DeviceExchange:
 
     async def list_devices(self, account: str) -> list[dict[str, str | int]]:
         return [device.view() for device in self._running().devices(account)]
+
+    async def list_materials(self, account: str, before: int | None) -> dict:
+        """Return a single metadata page for the authenticated account, never a device RPC."""
+        if before is not None and (type(before) is not int or not 1 <= before < 2**63):
+            raise ExchangeError("invalid_request")
+        registry = self._running()
+        resolve = self._material_root
+        if resolve is None:
+            raise ExchangeError("unavailable")
+
+        def read() -> dict:
+            # Hold the same authoritative admission lock as final receipt commit.
+            # A write route may create a missing inbox, so never call resolve_route here.
+            with self.admit_account(account):
+                path = resolve(account)
+                if path is None:
+                    return {"items": [], "next_before": None}
+                page = Inbox.list_metadata(
+                    path,
+                    sources=registry.material_sources(account),
+                    kinds={"recording_audio", "recording_context"},
+                    before=before,
+                )
+                if resolve(account) != path:
+                    raise ExchangeError("unavailable")
+                return page
+
+        try:
+            page = await asyncio.to_thread(read)
+        except (MaterialUnavailable, OSError, ValueError, RuntimeError, KeyError, TypeError):
+            raise ExchangeError("unavailable") from None
+        if self._running() is not registry:
+            raise ExchangeError("unavailable")
+        return page
 
     async def revoke(self, account: str, device_id: str) -> bool:
         peer = self._running().revoke(account, device_id, int(time.time()))

@@ -27,11 +27,12 @@ STOCK_MODULES = frozenset(
         "legacy_ear",
         "librechat",
         "location_upload",
+        "raw_materials",
         "recording_upload",
         "sequential_records",
     }
 )
-# Seven modules per file, at most 16 bounded scalar fields per module.
+# Eight modules per file, at most 16 bounded scalar fields per module.
 # Allow even 512-character strings that each require six bytes per JSON escape.
 _LIMIT = 512 * 1024
 

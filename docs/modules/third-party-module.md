@@ -38,7 +38,7 @@ based-on: 已确认决定 C29、模块 SDK、API 安装目录和隔离集成测�
 
 ### v2：共同注册 + 类别契约
 
-新官方和第三方包都可以将 `manifest.json` 放在模块根目录（目录名就是模块 ID），不需要 `web/` 或页面。包内版本化清单可以附带同目录的设置文件与 JS/CSS。兼容既有官方 `web/manifest.json` 布局，但同包两处都存在会拒绝启动，不选其中一份。除原有显式批准的七个内置模块外，新打包模块仍须获部署方的受管授权，打进镜像不会得到任何账号准入。
+新官方和第三方包都可以将 `manifest.json` 放在模块根目录（目录名就是模块 ID），不需要 `web/` 或页面。包内版本化清单可以附带同目录的设置文件与 JS/CSS。兼容既有官方 `web/manifest.json` 布局，但同包两处都存在会拒绝启动，不选其中一份。除显式批准的内置模块外，新打包模块仍须获部署方的受管授权，打进镜像不会得到任何账号准入。
 
 官方包与受信安装的扩展由同一 SDK `ModuleManifest` 和宿主加载器校验；在模块自己的测试中可用 `ear_module_sdk.module_contract.ModuleManifest.model_validate_json(...)` 检查展开后的清单。不依赖 API 宿主。`metadata.version` 是包版本，`api_version` 是清单协议版本，材料的 `version` 是另一个独立的格式版本。v2 必须明确注册 `settings`（或安装时展开 `settings_file`）；没有普通设置时显式给空 `fields`。`requires` 声明模块依赖，可选的 `requests` 列举所需能力名称，仅供审核，绝不增加权限或启动进程。内置基础设施和活动提取使用 `InternalManifest` 的相同基础字段，但不注册为三种可安装扩展，不生成账号开关；内置部署参数和凭据不写入清单。
 

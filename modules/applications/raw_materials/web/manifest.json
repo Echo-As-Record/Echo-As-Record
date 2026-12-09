@@ -1,0 +1,19 @@
+{
+  "api_version": 2,
+  "metadata": {
+    "id": "raw_materials",
+    "name": "原材料",
+    "category": "application",
+    "description": "查看我的设备通过多端同步提交的原材料和收件状态。",
+    "version": "0.1.0"
+  },
+  "config": {},
+  "frontend": {
+    "label": "原材料",
+    "view_id": "raw-materials",
+    "assets": ["raw-materials.css", "raw-materials.js"]
+  },
+  "requests": ["raw_materials"],
+  "contract": {"reads_records": [], "entry": "web"},
+  "settings": {"version": 1, "fields": {}}
+}

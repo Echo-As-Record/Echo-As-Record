@@ -333,10 +333,11 @@ def test_collection_business_views_cannot_change_home_or_add_settings(extra_fron
         )
 
 
-def test_builtin_directory_has_seven_entries_in_their_own_source_layouts():
+def test_builtin_directory_entries_in_their_own_source_layouts():
     catalog = discover_installed_modules()
     layout = {
         "activity_notes": ("application", "applications", "activity_notes"),
+        "raw_materials": ("application", "applications", "raw_materials"),
         "sequential_records": ("application", "applications", "sequential_records"),
         "legacy_ear": ("collection", "collection", "legacy_ear"),
         "collect_librechat": ("collection", "collection", "librechat"),

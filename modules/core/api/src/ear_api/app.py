@@ -318,6 +318,9 @@ def create_app(
             or settings.external_modules_directory is not None
             else {}
         )
+    if not production_multiuser:
+        # Only a managed personal lane can be bound to the device inbox reader.
+        catalog = {key: item for key, item in catalog.items() if key != "raw_materials"}
     assets = catalog if asset_catalog is None else asset_catalog
     center = (
         ModuleCenter(
@@ -850,6 +853,29 @@ def create_app(
                 ):
                     raise GatewayError(503, "storage_unavailable")
         return response(result)
+
+    @app.get("/v1/raw-materials")
+    async def raw_materials(request: Request):
+        authenticated(request)
+        reader = request.scope.get("ear_api.raw_materials")
+        if reader is None or "raw_materials" not in catalog:
+            raise GatewayError(404, "not_found")
+        require_application("raw_materials")
+        cursor = params(request, {"before"}).get("before")
+        if request.scope["ear_api.body"] or (
+            cursor is not None and not re.fullmatch(r"[1-9][0-9]{0,15}", cursor)
+        ):
+            raise GatewayError(422, "invalid_input")
+        before = int(cursor) if cursor is not None else None
+        if before is not None and before >= 2**53:
+            raise GatewayError(422, "invalid_input")
+        try:
+            page = await reader(before)
+        except Exception as exc:
+            if getattr(exc, "code", None) == "forbidden":
+                raise GatewayError(403, "forbidden") from None
+            raise GatewayError(503, "device_exchange_unavailable") from None
+        return response(page)
 
     @app.get("/v1/source-timeline")
     def source_events(request: Request):

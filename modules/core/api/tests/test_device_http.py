@@ -7,6 +7,8 @@ from ear_api import multiuser
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
+from .test_dynamic_accounts import C, D
+from .test_dynamic_accounts import terminals as terminals
 from .test_external_https_origin import PUBLIC, enable_external
 from .test_managed_accounts_http import private
 from .test_managed_only_multiuser import fresh_env as fresh_env
@@ -36,6 +38,9 @@ class Exchange(NoAdminCalls):
 
     async def close(self):
         self.closed = True
+
+    async def list_materials(self, account, before):
+        return {"items": [], "next_before": None}
 
     async def list_devices(self, account):
         return [{"device_id": account + "-device", "name": account}]
@@ -185,3 +190,69 @@ def test_device_configuration_starts_real_endpoint(fresh_env, tmp_path, monkeypa
             "disabled",
             PUBLIC,
         )
+
+
+def test_raw_materials_personal_lane_and_application_gates(fresh_env, terminals):
+    enable_external(fresh_env)
+    calls = []
+
+    class Receipts(Exchange):
+        async def list_materials(self, account, before):
+            calls.append((account, before))
+            if before == 2:
+                raise RuntimeError("private worker detail")
+            return {"items": [], "next_before": None}
+
+    users = [fresh_env.enroll(key, ready=True) for key in (C, D)]
+    for key in (C, D):
+        fresh_env.publish(key, fresh_env.descriptor(key))
+    settings = multiuser.MultiuserSettings.model_validate(fresh_env.config)
+    app = multiuser.create_multiuser_app(settings, device_exchange=Receipts())
+    route = "/v1/raw-materials"
+    controls = "/v1/settings/module-controls/raw_materials"
+    with TestClient(app, base_url=PUBLIC) as web:
+        assert web.get(route).status_code == 401
+        assert web.get(route, headers=auth(fresh_env.admin)).status_code == 503
+        for user in users:
+            h = auth(user)
+            assert web.get(route, headers=h).status_code == 404
+            assert (
+                web.put(
+                    controls,
+                    headers=h | {"Origin": PUBLIC},
+                    json={"enabled": True, "expected_revision": 1},
+                ).status_code
+                == 200
+            )
+            views = web.get("/v1/web-views", headers=h).json()["modules"]
+            assert [v["id"] for v in views] == ["raw_materials"]
+            for asset in views[0]["frontend"]["assets"]:
+                assert web.get("/results/module-assets/raw_materials/" + asset).status_code == 200
+            for query in (
+                "account=other",
+                "before=0",
+                "before=-1",
+                "before=2&before=1",
+                "before=9007199254740992",
+            ):
+                assert web.get(route + "?" + query, headers=h).status_code == 422
+            assert web.get(ORIGIN + route, headers=h).status_code == 404
+            reply = web.get(route, headers=h)
+            assert reply.json() == {"items": [], "next_before": None}
+            assert "no-store" in reply.headers["cache-control"]
+            assert web.get(route + "?before=3", headers=h).status_code == 200
+        assert calls == [(C, None), (C, 3), (D, None), (D, 3)]
+        failed = web.get(route + "?before=2", headers=auth(users[1]))
+        assert failed.status_code == 503 and "private" not in failed.text
+        assert (
+            web.put(
+                "/v1/settings/system/module-controls/raw_materials",
+                headers=auth(fresh_env.admin) | {"Origin": PUBLIC},
+                json={"enabled": False, "expected_revision": 1},
+            ).status_code
+            == 200
+        )
+        for user in users:
+            assert web.get(route, headers=auth(user)).status_code == 404
+            assert web.get("/v1/web-views", headers=auth(user)).json()["modules"] == []
+        assert len(calls) == 5

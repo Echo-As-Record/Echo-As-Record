@@ -111,7 +111,7 @@ async function main() {
     }
     if (dialog) await wait('confirmation', () => !dialog);
   }
-  async function login(token, admin) {
+  async function login(token, admin, openDevices = true) {
     const previous = await page('performance.timeOrigin');
     const item = admin ? 'managed-accounts' : 'application-modules';
     await cdp('Page.navigate', {url:site + '/results/?view=settings&item=' + item});
@@ -122,7 +122,7 @@ async function main() {
     await click('#connect-form button[type=submit]');
     const loaded = admin ? '#managed-create' : '[data-policy-module="activity_notes"] button';
     await wait('settings after login', () => page(visible(loaded)));
-    await click(admin ? '#device-exchange-link' : '#my-devices-link');
+    if (openDevices) await click(admin ? '#device-exchange-link' : '#my-devices-link');
   }
   async function lifecycle(action) {
     if (action !== 'running') await click('#exchange-' + action, action !== 'enable');
@@ -155,11 +155,20 @@ async function main() {
     await cdp('Fetch.enable', {patterns:[{urlPattern:'*', requestStage:'Request'}]});
     commands = readline.createInterface({input:process.stdin, crlfDelay:Infinity});
     for await (const line of commands) {
-      const {action, token} = JSON.parse(line);
+      const {action, token, receipts} = JSON.parse(line);
       let link;
       if (['enable','disable','restart','running'].includes(action)) {
         await login(token, true);
         await lifecycle(action);
+      } else if (action === 'materials') {
+        await login(token, false, false);
+        await click('[data-policy-module="raw_materials"] button[aria-label="启用：原材料"]');
+        await click('[data-module-view="raw-materials"]');
+        await wait('original SDK receipts in application', () => page(`(() => {
+          const rows = Array.from(document.querySelectorAll('.raw-materials ol li'), e => e.textContent);
+          return rows.length === 2 && rows[0].includes('已归档') && rows[1].includes('已接收') &&
+            ${q(receipts)}.every((id, i) => rows[i].includes(id));
+        })()`));
       } else if (action === 'invite') {
         await login(token, false);
         await wait('empty devices', empty);

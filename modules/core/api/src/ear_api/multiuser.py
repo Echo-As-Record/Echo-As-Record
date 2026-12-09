@@ -493,7 +493,7 @@ _PRODUCTION_ADMIN_PUT = re.compile(r"/v1/(?:module-center/[^/]+|settings/(?:mode
 _CLOSED_MANAGEMENT_POST = re.compile(r"/v1/management/(?:requests|credentials/[^/]+/claim)")
 _PRODUCTION_USER_GET = re.compile(
     r"/(?:health/ready|v1/(?:evidence(?:/search)?|persons|timeline|week-coverage|"
-    r"source-timeline|recording-intervals|source-evidence/[^/]+|"
+    r"raw-materials|source-timeline|recording-intervals|source-evidence/[^/]+|"
     r"records/[^/]+(?:/[^/]+(?:/history)?)?|feedback/[^/]+/status|previews/person/[^/]+|"
     r"recording-uploads(?:/[^/]+(?:/result)?)?))"
     rf"|{LOCATION_UPLOADS}(?:/[^/]+)?"
@@ -922,6 +922,8 @@ def create_multiuser_app(
                 "server": {**server.model_dump(), "external_https_origin": deployed_origin},
             }
         )
+    exchange_config = os.environ.get("EAR_API_DEVICE_EXCHANGE_CONFIG")
+    exchange_socket_config = os.environ.get("EAR_API_DEVICE_SOCKET_CONFIG")
     production = settings.mode == "production"
     module_root = settings.account_module_settings_directory
     profile_files = settings.account_model_profile_files or {}
@@ -946,6 +948,10 @@ def create_multiuser_app(
         packaged = load_managed_catalog(
             settings.managed_modules_directory, settings.managed_module_grants
         )
+        if not any(
+            item is not None for item in (exchange_config, exchange_socket_config, device_exchange)
+        ):
+            packaged = {k: v for k, v in packaged.items() if k != "raw_materials"}
     directory_file = settings.account_directory_file
     runtime_root = settings.managed_runtime_directory
     resource_root = settings.managed_runtime_resources_directory
@@ -1108,8 +1114,6 @@ def create_multiuser_app(
     canonical_origin = origin.rstrip("/").encode("ascii")
     external_origin = settings.server.external_https_origin if settings.server is not None else None
     external_host = httpx.URL(external_origin).netloc if external_origin is not None else None
-    exchange_config = os.environ.get("EAR_API_DEVICE_EXCHANGE_CONFIG")
-    exchange_socket_config = os.environ.get("EAR_API_DEVICE_SOCKET_CONFIG")
     module_directory = os.environ.get("EAR_API_DEVICE_MODULE_DIR")
     from ear_api import device_never
 
@@ -1680,6 +1684,17 @@ def create_multiuser_app(
                 if lane is None:
                     await reject(503, LANE_UNAVAILABLE)
                     return
+                if method == "GET" and path == "/v1/raw-materials":
+                    if (
+                        device_exchange is None
+                        or (request_external_origin is None and ingress_rewrites != "1")
+                        or scope.get("raw_path", path.encode()) != path.encode()
+                    ):
+                        await reject(404, "not_found")
+                        return
+                    clean_scope["ear_api.raw_materials"] = partial(
+                        device_exchange.list_materials, identity.subject
+                    )
                 if method == "POST" and path == "/api/v1/source-materials":
                     clean_scope["ear_api.managed_admission"] = partial(
                         personal_admission, identity, bearer, lane

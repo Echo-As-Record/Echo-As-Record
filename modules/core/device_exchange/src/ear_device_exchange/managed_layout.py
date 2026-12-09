@@ -71,9 +71,11 @@ class _ExistingInbox(Inbox):
         self._sources, self._tag = sources, tag
 
     @contextmanager
-    def _connect(self, *, initialize: bool = False) -> Iterator[sqlite3.Connection]:
+    def _connect(
+        self, *, initialize: bool = False, readonly: bool = False
+    ) -> Iterator[sqlite3.Connection]:
         need(not initialize and _route_pins(self.root, self._tag) == self._pins)
-        with super()._connect() as db:
+        with super()._connect(readonly=readonly) as db:
             need(_route_pins(self.root, self._tag) == self._pins)
             if self._sources is not None:
                 need(
@@ -317,6 +319,19 @@ class ManagedLayout:
         inspect_peers(exchange, "")
         for folder in exchange._incoming.iterdir():
             _check_staging(exchange._incoming, folder.name)
+
+    def material_root(self, subject: str) -> Path | None:
+        """Verify a previously allocated route without bootstrapping one on a read."""
+        key = _digest(subject)
+        path = self.materials / key
+        with self._lock:
+            self._anchors()
+            need(self._core is not None)
+            if key not in self._routes:
+                need(not os.path.lexists(path))
+                return None
+            need(_route_pins(path, self._tag(key)) == self._routes[key])
+            return path
 
     def route(self, subject: str) -> Inbox:
         key = _digest(subject)

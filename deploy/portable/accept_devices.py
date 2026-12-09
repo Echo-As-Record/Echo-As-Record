@@ -256,6 +256,8 @@ async def exercise(phone, ui, tmp, port, restart_ear, ephemeral_bind, target):
         print(f"PASS: {layer} restart, original pairing and both receipts survived", flush=True)
     await ui("revoke")
     await disconnected(conn)
+    await ui("materials", receipts=[r["id"] for _, r in reversed(receipts)])
+    print("PASS: raw materials app showed original receipts after device revocation", flush=True)
     await ui("disable")
     print("PASS: WebUI revoked active device, empty refreshed list and module stopped")
 
@@ -305,11 +307,14 @@ async def run(args):
         devices(chrome, args.port, Path(root)) as driver,
     ):
 
-        async def ui(action):
+        async def ui(action, **kwargs):
             credential = admin if action in {"enable", "restart", "disable", "running"} else token
-            return await asyncio.to_thread(step, driver, action, token=credential)
+            return await asyncio.to_thread(step, driver, action, token=credential, **kwargs)
 
-        iroh.iroh_ffi.uniffi_set_event_loop(asyncio.get_running_loop())
+        loop = asyncio.get_running_loop()
+        if not isinstance(loop, asyncio.BaseEventLoop):
+            raise RuntimeError("SDK acceptance requires an asyncio base event loop")
+        iroh.iroh_ffi.uniffi_set_event_loop(loop)
         phone = await iroh.Endpoint.bind(
             iroh.EndpointOptions(
                 preset=iroh.preset_minimal(),

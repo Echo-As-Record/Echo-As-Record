@@ -33,7 +33,7 @@ doc-type: guide
 | 采集 `modules/collection/` | [LibreChat](../modules/collection/librechat/README.md)、[旧 Ear](../modules/collection/legacy_ear/README.md)；手机采集在 EarRecorder |
 | 预处理 `modules/preprocessing/` | [录音](../modules/preprocessing/recording/README.md)、[位置](../modules/preprocessing/location/README.md)、[LibreChat 转换](../modules/preprocessing/librechat/README.md) |
 | 活动提取 `modules/extraction/` | [活动划分、规则、产物与建议](../modules/extraction/activity/README.md) |
-| 应用 `modules/applications/` | [活动与笔记](../modules/applications/activity_notes/README.md)、[时序记录](../modules/applications/sequential_records/README.md)、[实验性人物记忆](../modules/applications/habit/README.md) |
+| 应用 `modules/applications/` | [原材料](../modules/applications/raw_materials/README.md)、[活动与笔记](../modules/applications/activity_notes/README.md)、[时序记录](../modules/applications/sequential_records/README.md)、[实验性人物记忆](../modules/applications/habit/README.md) |
 
 隔离运行见[存储部署与备份](../modules/core/storage/ai-docs/deployment.md)、[收件配置与验收](../modules/core/materials/ai-docs/operation.md)和[macOS 常驻模板](../deploy/launchagents/README.md)。
 

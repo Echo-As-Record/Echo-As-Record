@@ -106,6 +106,19 @@ def _managed_exchange(
         except GatewayError as exc:
             raise ExchangeError("forbidden") from exc
 
+    def account_path(subject: str) -> Path:
+        return cfg.materials_root / hashlib.sha256(subject.encode("ascii")).hexdigest()
+
+    def material_root(subject: str) -> Path | None:
+        if layout is not None:
+            return layout.material_root(subject)
+        private_directory(cfg.materials_root)
+        path = account_path(subject)
+        if subject not in inboxes and not os.path.lexists(path):
+            return None
+        private_directory(path)
+        return path
+
     def route(subject: str, source: str, material: Material) -> tuple[Inbox, Route]:
         if material.version != 1 or material.kind not in ("recording_audio", "recording_context"):
             raise ExchangeError("forbidden")
@@ -115,7 +128,7 @@ def _managed_exchange(
             elif subject not in inboxes:
                 # Account names never become path components. Only allocate on first use
                 # *after* verifying admission; starting an empty instance needs no account.
-                path = cfg.materials_root / hashlib.sha256(subject.encode("ascii")).hexdigest()
+                path = account_path(subject)
                 private_directory(path, create=True)
                 inboxes[subject] = inbox = Inbox(path)
             else:
@@ -134,6 +147,7 @@ def _managed_exchange(
         origin=settings.origin,
         managed_layout=layout,
         admit_account=admit,
+        material_root=material_root,
         resolve_route=route,
         bind=cfg.bind,
         relay_url=cfg.relay_url,

@@ -1636,13 +1636,23 @@ test('formal multiuser browser: verified login, lane-specific settings, and a cl
   const coreItems = [{id:'model-gateway',label:'大模型调用'}, {id:'collection-modules',label:'采集渠道管理'},
     {id:'preprocessing-modules',label:'预处理模块管理'}, {id:'application-modules',label:'应用管理'}];
   const seq = appViews.find(view => view.id === 'sequential_records');
+  const rawDir = path.join(applications,'raw_materials/web');
+  const rawApp = {id:'raw_materials',category:'application',frontend:require(path.join(rawDir,'manifest.json')).frontend};
+  const rawCalls = [];
+  const receipt = {id:'synthetic-receipt-'+ 'a'.repeat(80), kind:'recording_audio', media_type:'audio/mp4',
+    captured_at:'2026-01-01T00:00:00Z', ended_at:'2026-01-01T00:01:00Z', size:12345, state:'accepted',
+    payload:'private synthetic payload'};
+  const context = {...receipt, id:'synthetic-context', kind:'recording_context',media_type:'application/gzip',
+    captured_at:'2026-02-01T00:00:00Z',ended_at:null,state:'dispatched'};
+  let rawStatus = 200, rawEmpty = false;
   const recording = {id:'recording_upload',frontend:require(path.join(recordingWeb,'manifest.json')).frontend};
   const calls = [], unexpected = [], browserErrors = [];
   const files = new Map([
     ['/results/','results.html'],['/results/results.js','results.js'],['/results/results.css','results.css'],
     ['/results/katex.min.js','katex.min.js'],['/results/results-settings.js','results-settings.js'],
     ['/results/module-center.js','module-center.js'],['/model-settings/model-settings.js','model-settings.js'],
-    ['/workspace/workspace.js','workspace.js'],...MODULE_ASSETS
+    ['/workspace/workspace.js','workspace.js'],...MODULE_ASSETS,
+    ...rawApp.frontend.assets.map(name => ['/results/module-assets/raw_materials/'+name,path.join(rawDir,name)])
   ]);
   const reply = (res,code,value) => res.writeHead(code,{'Content-Type':'application/json',...HEADERS}).end(JSON.stringify(value));
   const server = http.createServer((req,res) => {
@@ -1668,7 +1678,13 @@ test('formal multiuser browser: verified login, lane-specific settings, and a cl
       return reply(res,200,{groups:account==='A' ? [{id:'core',label:'核心',items:coreItems}] : []});
     }
     if (pathname === '/v1/web-views' && ordinary && !searchParams.size) {
-      return reply(res,200,{modules:[{...seq,frontend:{...seq.frontend,home:true}},...(account==='A' ? [recording] : [])]});
+      return reply(res,200,{modules:[{...seq,frontend:{...seq.frontend,home:true}},...(account==='A' ? [recording,rawApp] : [])]});
+    }
+    if (pathname === '/v1/raw-materials' && account === 'A' && ['/v1/raw-materials','/v1/raw-materials?before=12'].includes(req.url)) {
+      rawCalls.push(req.url);
+      if (rawStatus !== 200) return reply(res,rawStatus,{message:'private synthetic error'});
+      if (rawEmpty) return reply(res,200,{items:[],next_before:null});
+      return reply(res,200,searchParams.size ? {items:[context],next_before:null} : {items:[receipt],next_before:12});
     }
     if (pathname === '/v1/source-timeline' && ordinary) {
       const start = new Date(Date.parse(searchParams.get('start')) + 3600000).toISOString();
@@ -1820,6 +1836,52 @@ test('formal multiuser browser: verified login, lane-specific settings, and a cl
   assert.ok(await run(`${setting('model-gateway')}.click(); byId('results-model-connect-form').checkVisibility() && !byId('results-model-token-input').value && byId('results-model-saved-model').textContent === '—'`));
   assert.deepEqual(calls.filter(([,url]) => ['/v1/settings/model','/v1/module-center'].includes(url)),
     [['operator','/v1/settings/model'],['operator','/v1/module-center'],['operator','/v1/module-center']]);
+  await t.test('raw materials application: private receipt order, pagination, mobile refresh and cleanup', async () => {
+    assert.deepEqual(rawCalls,[]);
+    const tab = `document.querySelector('[data-module-view="raw-materials"]')`;
+    assert.ok(await run(`${tab}.checkVisibility() && ${tab}.getAttribute('aria-label')==='原材料'`));
+    await c.send('Emulation.setDeviceMetricsOverride',{width:320,height:740,deviceScaleFactor:1,mobile:true});
+    await run(`${tab}.click()`);
+    await until(`document.querySelector('.raw-materials li')?.textContent.includes('synthetic-receipt')`, 'A received metadata');
+    assert.ok(await run(`location.search === '?view=module&item=raw-materials' &&
+      byId('results-module-heading').textContent === '原材料' && !byId('reader-pane').inert &&
+      document.querySelector('.raw-materials li').textContent.includes('非转写结果') &&
+      !document.body.textContent.includes('private synthetic payload') &&
+      byId('reader').scrollWidth === byId('reader').clientWidth && document.documentElement.scrollWidth === innerWidth`));
+    rawStatus = 503;
+    await run(`byId('raw-materials-older').click()`);
+    await until(`document.querySelector('.raw-materials [role=status]').textContent.includes('读取失败')`, 'older page error can be retried');
+    assert.ok(await run(`document.querySelectorAll('.raw-materials li').length === 1 && !document.body.textContent.includes('private synthetic error')`));
+    rawStatus = 200;
+    await run(`byId('raw-materials-older').click()`);
+    await until(`document.querySelector('.raw-materials li:nth-child(2)')?.textContent.includes('已归档')`, 'later capture received earlier is appended without resorting');
+    assert.ok(await run(`document.querySelector('.raw-materials li:first-child').textContent.includes('synthetic-receipt') &&
+      byId('raw-materials-older').hidden && !document.querySelector('.raw-materials a, .raw-materials audio')`));
+    assert.deepEqual(rawCalls,['/v1/raw-materials','/v1/raw-materials?before=12','/v1/raw-materials?before=12']);
+    rawEmpty = true;
+    await run(`byId('raw-materials-refresh').click()`);
+    await until(`document.querySelector('.raw-materials [role=status]').textContent.includes('尚未收到')`, 'empty list after refresh');
+    assert.ok(await run(`!document.querySelector('.raw-materials li') && byId('raw-materials-older').hidden`));
+    rawEmpty = false;
+    await run(`byId('raw-materials-refresh').click()`);
+    await until(`!!document.querySelector('.raw-materials li')`, 'list restored after refresh');
+    rawStatus = 403;
+    await run(`byId('raw-materials-older').click()`);
+    await until(`document.querySelector('.raw-materials [role=status]').textContent.includes('无权')`, 'withdrawn read permission');
+    assert.ok(await run(`!document.querySelector('.raw-materials li') && byId('raw-materials-older').hidden`));
+    rawStatus = 200;
+    await run(`byId('raw-materials-refresh').click()`);
+    await until(`!!document.querySelector('.raw-materials li')`, 'page one before switch');
+    await run(`holdNext('materials', url => url === '/v1/raw-materials?before=12'); byId('raw-materials-older').click()`);
+    await until(`typeof holds.materials.release === 'function'`, 'late response buffered');
+    await c.send('Emulation.clearDeviceMetricsOverride');
+    await run(`switchAccount(); enter(${JSON.stringify(tokens.B)})`);
+    await until(`!!document.querySelector('.sequential-feed')`, 'B signed in');
+    await run(`holds.materials.release()`);
+    assert.ok(await run(`holds.materials.signal.aborted && !${tab} && !document.querySelector('.raw-materials') &&
+      !document.body.textContent.includes('synthetic-receipt') && !document.body.textContent.includes('synthetic-context') &&
+      !sessionStorage.length && !localStorage.length && !document.cookie`));
+  });
   assert.deepEqual(unexpected,[]); assert.deepEqual(browserErrors,[]);
 });
 

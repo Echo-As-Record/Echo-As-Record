@@ -36,6 +36,7 @@ _PATHS = {
         "invite",
         "redeem",
         "list",
+        "materials",
         "revoke",
         "ready",
         *_RETENTION,
@@ -121,6 +122,12 @@ def _input_ok(op: str, args: dict[str, Any]) -> bool:
             and _matches(_ENDPOINT, args["endpoint_id"])
             and _name(args["name"])
         )
+    if op == "materials":
+        return (
+            args.keys() == {"account", "before"}
+            and _matches(_ACCOUNT, args["account"])
+            and _cursor(args["before"])
+        )
     keys = {"account", "device_id"} if op == "revoke" else {"account"}
     return (
         args.keys() == keys
@@ -140,6 +147,33 @@ def _valid_link(value: object, prefix: str, limit: int) -> bool:
         and len(prefix) < len(value) <= limit
         and value.isascii()
         and all(33 <= ord(ch) <= 126 for ch in value)
+    )
+
+
+def _cursor(value: object) -> bool:
+    return value is None or (type(value) is int and 0 < value < 2**53)
+
+
+_RECEIPT = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+_UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z")
+
+
+def _material_row(row: object) -> bool:
+    return (
+        isinstance(row, dict)
+        and row.keys() == {"id", "kind", "media_type", "captured_at", "ended_at", "size", "state"}
+        and _matches(_RECEIPT, row["id"])
+        and (row["kind"], row["media_type"])
+        in (
+            ("recording_audio", "audio/mp4"),
+            ("recording_audio", "audio/wav"),
+            ("recording_context", "application/gzip"),
+        )
+        and _matches(_UTC, row["captured_at"])
+        and (row["ended_at"] is None or _matches(_UTC, row["ended_at"]))
+        and type(row["size"]) is int
+        and 0 < row["size"] <= 512 << 20
+        and row["state"] in ("accepted", "dispatched", "rejected")
     )
 
 
@@ -170,6 +204,14 @@ def _output_ok(op: str, result: object) -> bool:
         )
     if op == "revoke":
         return result.keys() == {"revoked"} and type(result["revoked"]) is bool
+    if op == "materials":
+        return (
+            result.keys() == {"items", "next_before"}
+            and isinstance(result["items"], list)
+            and len(result["items"]) <= 25
+            and _cursor(result["next_before"])
+            and all(map(_material_row, result["items"]))
+        )
     rows = result.get("devices")
     return (
         result.keys() == {"devices"}
@@ -225,6 +267,9 @@ class SocketExchange(Exchange):
     async def list_devices(self, account: str) -> list[dict]:
         result = await self._request("list", {"account": account})
         return cast(list[dict], result["devices"])
+
+    async def list_materials(self, account: str, before: int | None) -> dict:
+        return await self._request("materials", {"account": account, "before": before})
 
     async def revoke(self, account: str, device_id: str) -> bool:
         result = await self._request("revoke", {"account": account, "device_id": device_id})
@@ -332,6 +377,8 @@ async def _invoke(exchange: Exchange, op: str, args: dict[str, Any]) -> dict:
         return await exchange.redeem(args["token"], args["endpoint_id"], args["name"])
     if op == "revoke":
         return {"revoked": await exchange.revoke(args["account"], args["device_id"])}
+    if op == "materials":
+        return await exchange.list_materials(args["account"], args["before"])
     return {"devices": await exchange.list_devices(args["account"])}
 
 

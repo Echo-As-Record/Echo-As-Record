@@ -137,6 +137,7 @@ def _compose(
         origin=origin,
         resolve_route=resolve_route,
         admit_account=admit_account,
+        material_root=lambda subject: cfg.accounts[subject].root,
         bind=cfg.bind,
         relay_url=cfg.relay_url,
         relay_token=cfg.relay_token.get_secret_value() if cfg.relay_token else None,
