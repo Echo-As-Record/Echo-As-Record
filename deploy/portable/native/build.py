@@ -140,6 +140,7 @@ def build(
     device_sdk=None,
     core_only=False,
     recording_only=False,
+    recording_runtime=None,
 ):
     release = work / "ear-portable"
     release.mkdir()
@@ -228,6 +229,25 @@ def build(
 
         build_bwrap(bwrap_source, work, release)
         install_worker(REPO / "deploy", release)
+    if recording_runtime:
+        if core_only or not bwrap_source or recording_runtime not in {"cpu", "cuda"}:
+            raise ValueError("recording runtime requires a full recording-capable release")
+        subprocess.run(
+            [
+                python,
+                "-IB",
+                REPO / "modules/preprocessing/recording/runtime/build_runtime.py",
+                "--bundle",
+                release,
+                *(["--cuda"] if recording_runtime == "cuda" else []),
+            ],
+            env={
+                **os.environ,
+                "PATH": f"{python.parent}:{os.environ['PATH']}",
+                "UV_PYTHON": str(python),
+            },
+            check=True,
+        )
     return release
 
 
@@ -243,6 +263,7 @@ def publish(
     device_sdk=None,
     core_only=False,
     recording_only=False,
+    recording_runtime=None,
 ):
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         raise ValueError("this release target requires a Linux x86_64 build host")
@@ -262,6 +283,7 @@ def publish(
             device_sdk=device_sdk,
             core_only=core_only,
             recording_only=recording_only,
+            recording_runtime=recording_runtime,
         )
         if source_revision is not None:
             if len(source_revision) != 40 or any(
@@ -295,6 +317,7 @@ def main():
     profiles.add_argument(
         "--core-only", action="store_true", help="omit stock business packages and views"
     )
+    p.add_argument("--recording-runtime", choices=("cpu", "cuda"))
     args = p.parse_args()
     publish(
         args.python_archive,
@@ -307,6 +330,7 @@ def main():
         device_sdk=args.device_sdk,
         core_only=args.core_only,
         recording_only=args.recording_only,
+        recording_runtime=args.recording_runtime,
     )
 
 

@@ -29,6 +29,7 @@ import signal
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import weakref
 from abc import ABC, abstractmethod
@@ -202,7 +203,7 @@ def _exchange(child: subprocess.Popen[bytes], wav: bytes, deadline: float) -> by
                     continue
 
 
-def _run(command: tuple[str, ...], wav: bytes, timeout: float) -> bytearray:
+def _run(command: tuple[str, ...], wav: bytes, timeout: float, *, cwd: str = "/") -> bytearray:
     deadline = time.monotonic() + timeout
     child = subprocess.Popen(
         command,
@@ -210,7 +211,7 @@ def _run(command: tuple[str, ...], wav: bytes, timeout: float) -> bytearray:
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         env={},
-        cwd="/",
+        cwd=cwd,
         shell=False,
         close_fds=True,
         start_new_session=True,
@@ -479,7 +480,13 @@ class RecognitionProcess(_RecognitionStages):
     The timeout is in seconds (default 245, maximum 300), plus bounded reap.
     """
 
-    def __init__(self, command: tuple[str, ...], *, timeout: float = 245.0) -> None:
+    def __init__(
+        self,
+        command: tuple[str, ...],
+        *,
+        timeout: float = 245.0,
+        private_scratch: str | None = None,
+    ) -> None:
         if (
             sys.platform != "linux"
             or type(command) is not tuple
@@ -493,6 +500,7 @@ class RecognitionProcess(_RecognitionStages):
             raise ValueError("invalid recognition process configuration")
         self._command = command
         self._timeout = timeout
+        self._scratch = private_scratch
         super().__init__()
 
     def _recognize(
@@ -515,7 +523,11 @@ class RecognitionProcess(_RecognitionStages):
                 timeout = min(timeout, deadline - time.monotonic())
                 if timeout <= 0:
                     raise RecognitionProcessError("recognition worker timed out")
-            raw = _run(command, wav, timeout)
+            if self._scratch is None:
+                raw = _run(command, wav, timeout)
+            else:
+                with tempfile.TemporaryDirectory(dir=self._scratch) as cwd:
+                    raw = _run(command, wav, timeout, cwd=cwd)
             failed = "result"
             return (*_result(raw, capture, end, silent), len(raw))
         except RecognitionProcessError:

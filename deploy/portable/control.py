@@ -176,7 +176,7 @@ def activate(
         ) as backend:
             installed = device_compose if compose else (bundle / "device-packages").is_dir()
             source = provider("device_exchange") if installed and external_origin else None
-            plan = modules.configure(backend, data, source=source)
+            plan = modules.configure(backend, data, source=source, bundle=bundle)
             for subject, state, status in rows:
                 if state == "active" and status == "ready":
                     _restore(backend, subject)

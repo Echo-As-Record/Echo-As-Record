@@ -74,16 +74,17 @@
   const session = ui.scopedRequest(window,(method,path) => method === 'GET' && path === '/v1/session',() => null);
 
   async function readLane(controller) {
+    let runtime;
     try {
       const lane = parseLane(await request(endpoint,controller.signal,{timeout:5000}),25);
       if (pending !== controller) return;
-      ({enabled,processing,items:recent} = lane);
+      ({enabled,processing,runtime,items:recent} = lane);
     } catch (error) {
       if (pending !== controller) return;
       enabled = processing = undefined;
       if (error.status === 401 || error.status === 403) recent = [];
     }
-    $('lane-status').textContent = recordingLane(enabled,processing);
+    $('lane-status').textContent = recordingLane(enabled,processing,runtime);
     paintRecent();
   }
 

@@ -24,7 +24,14 @@
     }
     return JOB_STATES.get(state);
   }
-  function recordingLane(enabled, processing) {
+  function recordingLane(enabled, processing, runtime) {
+    if (enabled === true && runtime) {
+      const device = runtime.device === 'cuda' ? 'GPU' : 'CPU';
+      if (runtime.state === 'starting') return `正在检查本地解码器和识别模型（${device}）。`;
+      if (runtime.state === 'unavailable') return '本地录音处理暂不可用，请检查模块发行包、隔离支持和计算资源。';
+      if (runtime.state === 'waiting' && !processing) return '已收件，等待本地处理服务。';
+      if (runtime.state === 'ready' && processing) return `本地录音处理已就绪（${device}），只自动处理首次激活后新收到的录音。`;
+    }
     if (enabled === false) return '录音上传已停用，处理已暂停；仍可查看已有记录。';
     if (enabled !== true || typeof processing !== 'boolean') return '暂时无法确认录音处理状态。';
     return processing ? '录音处理服务已就绪；结果须等待入库确认。' : '录音处理未就绪，当前仅收件。';
@@ -57,7 +64,7 @@
     if (typeof data?.enabled !== 'boolean' || !Array.isArray(data.items) || data.items.length > max ||
         !data.items.every(validReceipt) || new Set(data.items.map(row => row.id)).size !== data.items.length) throw Error();
     return {enabled:data.enabled, processing:data.enabled && typeof data.processing === 'boolean' ? data.processing : undefined,
-      items:data.items};
+      ...(data.runtime ? {runtime:data.runtime} : {}), items:data.items};
   }
   async function readReceipt(request, id, signal) {
     const row = await request(`${endpoint}/${id}`,signal,{timeout:20000});

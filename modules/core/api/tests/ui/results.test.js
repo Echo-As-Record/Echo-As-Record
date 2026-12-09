@@ -178,6 +178,9 @@ test('audio uses raw supported bytes and explicit time zone; queued jobs make no
   assert.match(recording.audioState('committing',true,false),/已暂停/);
   assert.match(recording.audioState('blocked',true,true),/入库结果未知.*不要重新上传/);
   assert.match(recording.recordingLane(true,true),/已就绪/);
+  assert.match(recording.recordingLane(true,true,{state:'ready',device:'cpu'}),/已就绪（CPU）/);
+  assert.match(recording.recordingLane(true,false,{state:'starting',device:'cuda'}),/正在检查.*GPU/);
+  assert.match(recording.recordingLane(true,false,{state:'unavailable'}),/暂不可用/);
   assert.match(recording.recordingLane(true,false),/仅收件/);
   assert.match(recording.recordingLane(false,true),/已暂停/);
   assert.match(recording.recordingLane(true,undefined),/无法确认/);

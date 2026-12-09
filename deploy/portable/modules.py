@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import threading
 from contextlib import contextmanager, nullcontext
@@ -209,15 +210,31 @@ class ModuleHost:
                     self.status[subject, item.identifier] = result
 
 
-def configure(backend, data: Path, *, source=None):
+def _release_plan(bundle: Path, catalog, source):
+    # An explicit complete release is an installation grant from its builder. Never
+    # load code or executable paths from the mutable settings/extension directory.
+    profile = json.loads((bundle / "module-grants.json").read_bytes())
+    for grant in profile["modules"].values():
+        if grant.get("materials") == "if_installed":
+            grant["materials"] = source is not None
+    for item in installations(profile, catalog, source=source):
+        options = item.adapter.bind_release(bundle / "runtimes" / item.identifier, item.options)
+        yield Installation(item.identifier, item.adapter, options, item.source)
+
+
+def configure(backend, data: Path, *, source=None, bundle: Path | None = None):
     """Freeze trusted deployment grants before any account services are created."""
     profile = pa.read_document(data / "module-runtime.json")
-    if profile is None:
+    # An explicit site policy (including an empty allowlist) always takes precedence.
+    if profile is None and (bundle is None or not (bundle / "module-grants.json").is_file()):
         return {}, ()
     catalog = load_managed_catalog(None, ())
-    installed = tuple(
-        item for item in installations(profile, catalog, source=source) if backend.authorize(item)
-    )
+    if profile is not None:
+        candidates = installations(profile, catalog, source=source)
+    else:
+        assert bundle is not None
+        candidates = _release_plan(bundle, catalog, source)
+    installed = tuple(item for item in candidates if backend.authorize(item))
     return catalog, installed
 
 

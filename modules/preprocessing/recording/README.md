@@ -29,9 +29,17 @@ based-on: 录音、位置与 LibreChat 预处理源码、ingest 兼容接线、�
 
 发布的五类时序记录都带 `collection_channel_id`、`preprocessor_id=recording`、实际 `preprocessor_version` 和纯文本 `display_text`。局部说话人标签不是已确认的人名。准确查询、音频引用和跨记录关联仍以结构化 payload 为准。
 
+## 自足录音发行包
+
+**使用者**：选择带本地识别的 CPU 或 CUDA 发行包，在应用管理中启用「录音预处理」。首次检查在后台进行，录音上传页显示准备、可用设备或不可用；检查完成后用一条新录音验证。无需另装模型、FFmpeg、Python、推理服务或填写内部路径。普通精简包没有模型时仍仅收件。CPU 包或没有 NVIDIA 设备时使用 CPU；CUDA 包用 GPU 执行 MOSS 仍要求系统驱动兼容、设备可访问。无法加载时不提交假结果。两个版本均面向 Linux x86-64、glibc 和支持 Landlock ABI ≥ 3、seccomp 的内核；模型文件和临时目录应位于本地文件系统。
+
+**发行者**：在[原生构建](../../../deploy/portable/native/release.py)现有参数上添加 `--recording-runtime cpu` 或 `--recording-runtime cuda`；容器使用 `docker compose build --build-arg EAR_RECORDING_RUNTIME=cpu`（或 `cuda`，另需容器运行时提供 GPU）。不与 `--core-only` / `EAR_MODULES=core` 组合。只在联网构建阶段运行[装配器](runtime/build_runtime.py)，离线部署只需完整发行包或镜像。包含独立解释器、[静态解码器及对应源码](runtime/decoder.md)、[锁定权重和代码](runtime/assets.json)、按哈希锁定的私有 wheels、[授权说明](runtime/NOTICE.txt)和 Linux 隔离入口。分发前复核第三方许可，尤其是 CUDA 组件。构建时将 MOSS BF16 精确展开为 FP32，减少推理时的匿名内存分配；为权重、依赖和构建临时文件预留数 GB 磁盘。
+
+安装完整发行包即部署者允许使用包内运行时；显式站点授权文件优先（空名单也能禁用）。仍须全局允许、账号启用并验证独立发布身份。设备来源可用时才接入同账号收件箱。切点之前的录音不自动重放。首次执行前校验发行清单并离线试加载；不同账号共用只读模型文件，不共享音频、声纹、可写缓存或发布凭据。每窗口在新进程和私有临时目录中处理，结束后释放资源；停用后不再领取新任务。无常驻推理服务，长录音会重复加载模型；短样本成功不代表长录音吞吐达标。
+
 ## 受管模块入口
 
-便携调度通过模块的 `activate`、`receive` 和 `run` 接口接入。模块在独立调度线程中使用宿主提供的账号专用存储通道，验证发布身份与两个离线监听器后再请求一次授权，不占用网页请求线程。也可通过 `ear-recording-module --once` 及私有管道受权执行。安装模块、初始化账号或切换网页开关均不等同于已授权运行。首次授权时须在可信账号边界内显式建立 Web 与材料各自的接收序号切点；可先启用 Web，后接入设备收件库。重复授权不会移动任一切点。旧材料保留原回执，不自动补跑。模型资产、隔离启动器和专用发布身份仍须单独就绪。接线、停机和恢复限制见[受管单次运行](ai-docs/recording-preprocess.md#managed-single-pass)。
+便携调度通过模块的 `activate`、`receive` 和 `run` 接口接入。模块在独立调度线程中使用宿主提供的账号专用存储通道，验证发布身份与运行环境（自足发行包使用本地隔离进程，外置服务使用两个监听器）后再请求一次授权，不占用网页请求线程。也可通过 `ear-recording-module --once` 及私有管道受权执行。安装模块、初始化账号或切换网页开关均不等同于已授权运行。首次授权时须在可信账号边界内显式建立 Web 与材料各自的接收序号切点；可先启用 Web，后接入设备收件库。重复授权不会移动任一切点。旧材料保留原回执，不自动补跑。模型资产、隔离启动器和专用发布身份仍须单独就绪。接线、停机和恢复限制见[受管单次运行](ai-docs/recording-preprocess.md#managed-single-pass)。
 
 ## 独立录音上传预处理（本地、显式启用）
 

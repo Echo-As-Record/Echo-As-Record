@@ -203,7 +203,18 @@ def recording_list(intake: RecordingIntake, *, enabled: bool) -> dict[str, objec
         items = intake.recent_receipts()
     except IntakeStorageError:
         raise GatewayError(503, "recording_intake_unavailable") from None
-    return {"items": items, "enabled": enabled, "processing": enabled and intake.processing_ready()}
+    from ear_adapter.bundled import health
+
+    runtime = health(intake.root) if enabled else None
+    running = enabled and (
+        intake.processing_ready() or bool(runtime and runtime["state"] == "ready")
+    )
+    return {
+        "items": items,
+        "enabled": enabled,
+        "processing": running,
+        **({"runtime": runtime} if runtime else {}),
+    }
 
 
 def recording_status(intake: RecordingIntake, job_id: str) -> dict[str, object]:

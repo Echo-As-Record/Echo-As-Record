@@ -47,7 +47,17 @@ RUN --network=none set -eu; for so in libgcc_s.so.1 libdl.so.2 libpthread.so.0 l
 COPY --chmod=0444 deploy/portable/compose-isolation/backend.py deploy/portable/compose-isolation/ledger.py deploy/portable/compose-isolation/daemon.py /opt/
 ENTRYPOINT ["/usr/local/bin/python3.12", "-IBS", "/opt/daemon.py"]
 
+FROM components AS recording-assets
+COPY --from=uv /uv /usr/local/bin/uv
+COPY modules/preprocessing/recording/runtime /build/recording
+ARG EAR_MODULES=stock
+ARG EAR_RECORDING_RUNTIME=none
+RUN set -eu; mkdir /assets; case "$EAR_RECORDING_RUNTIME" in \
+    none) exit 0 ;; cpu) set -- ;; cuda) set -- --cuda ;; *) exit 2 ;; esac; \
+    test "$EAR_MODULES" != core; python -IB /build/recording/build_runtime.py --bundle /assets "$@"
+
 FROM base AS core
+COPY --from=recording-assets /assets/ /bundle/
 ENV PATH=/app/.venv/bin:$PATH
 COPY --from=wheels /app/.venv /app/.venv
 COPY --from=components /bundle /bundle

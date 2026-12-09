@@ -26,6 +26,7 @@ def release(
     earlink_checkout: Path | None = None,
     core_only: bool = False,
     recording_only: bool = False,
+    recording_runtime: str | None = None,
 ) -> None:
     if os.path.lexists(output):
         raise FileExistsError("refusing to overwrite release")
@@ -130,6 +131,8 @@ def release(
                 ["--mount", f"type=bind,src={host},dst={guest}" + ("" if writable else ",readonly")]
             )
         extra = ["--core-only"] if core_only else []
+        if recording_runtime:
+            extra.extend(["--recording-runtime", recording_runtime])
         if recording_only:
             extra.append("--recording-only")
         if earlink_checkout is not None:
@@ -196,6 +199,7 @@ if __name__ == "__main__":
     profiles.add_argument(
         "--core-only", action="store_true", help="omit stock business packages and views"
     )
+    p.add_argument("--recording-runtime", choices=("cpu", "cuda"))
     args = p.parse_args()
     release(
         args.revision,
@@ -208,4 +212,5 @@ if __name__ == "__main__":
         earlink_checkout=args.earlink_checkout,
         core_only=args.core_only,
         recording_only=args.recording_only,
+        recording_runtime=args.recording_runtime,
     )

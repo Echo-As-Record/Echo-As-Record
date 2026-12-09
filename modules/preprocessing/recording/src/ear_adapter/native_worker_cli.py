@@ -315,8 +315,11 @@ def _run(
     admit: Callable[[], bool] | None = None,
     after: int | None = None,
     transport_factory: Callable[[], httpx.BaseTransport] | None = None,
+    bundled: bool = False,
 ) -> str:
-    if transport_factory is not None and (after is None or settings.offline_sockets is None):
+    if transport_factory is not None and (
+        after is None or (settings.offline_sockets is None and not bundled)
+    ):
         raise ValueError
     if after is not None and (admit is None or watch):
         raise ValueError
@@ -324,7 +327,9 @@ def _run(
     if not _enabled(settings):
         return "disabled"
     provider = ChunkedRecognitionProvider(
-        RecognitionProcess(settings.command),
+        RecognitionProcess(
+            settings.command, private_scratch=str(settings.scratch_dir) if bundled else None
+        ),
         FFmpegDecoder(settings.ffmpeg, settings.ffprobe, timeout=60),
         scratch_dir=str(settings.scratch_dir),
     )

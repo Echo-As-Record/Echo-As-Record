@@ -227,6 +227,34 @@ def test_trusted_pass_is_account_bound_and_rechecks_revision_before_admission(
         pytest.fail("administrator admitted")
 
 
+def test_bundled_release_respects_uninstall_and_site_denial(provisioned, tmp_path):
+    import json
+    from types import SimpleNamespace
+
+    provisioned(True)
+    modules = importlib.import_module("portable.modules")
+    release = tmp_path / "bundle"
+    release.mkdir()
+    backend = SimpleNamespace(authorize=lambda item: True)
+    assert modules.configure(backend, tmp_path, bundle=release) == ({}, ())
+    entry = {
+        "accept_new": True,
+        "materials": "if_installed",
+        "options": {"sha256": "a" * 64, "cuda": False},
+    }
+    profile = {"version": 1, "modules": {"recording_upload": entry}}
+    (release / "module-grants.json").write_text(json.dumps(profile))
+    assert not list(modules._release_plan(release, {}, None))
+    for source in (None, object()):
+        _, (item,) = modules.configure(backend, tmp_path, bundle=release, source=source)
+        assert item.source is source
+        assert item.options.root == release / "runtimes/recording_upload"
+    policy = tmp_path / "module-runtime.json"
+    policy.write_text('{"version":1,"modules":{}}')
+    policy.chmod(0o600)
+    assert not modules.configure(backend, tmp_path, bundle=release)[1]
+
+
 def test_package_presence_is_not_a_grant(provisioned, tmp_path):
     from dataclasses import replace
 

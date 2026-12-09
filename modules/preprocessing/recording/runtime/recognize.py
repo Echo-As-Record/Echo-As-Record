@@ -1,0 +1,398 @@
+"""One normalized window in, one private JSON result out. Never a sandbox itself.
+
+Launch with CPython 3.12 -I -S -B, read-only bundle, network denied and fresh
+private scratch as cwd. Dependency imports are deliberately lazy and bundle-only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import re
+import shutil
+import struct
+import sys
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from importlib import import_module
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent
+RATE = 16000
+LIMIT = RATE * 30 * 2 + 44
+PLACEMENTS = ("cpu-cpu-cpu", "cuda-cpu-cpu")
+HEADER = struct.Struct("<4sI4s4sIHHIIHH4sI")
+PROMPT = (
+    "请将音频转写为文本，每一段需以起始时间戳和说话人编号"
+    "（[S01]、[S02]、[S03]…）开头，正文为对应的语音内容，"
+    "并在段末标注结束时间戳，以清晰标明该段语音范围。"
+)
+
+
+class Incomplete(Exception):
+    """A partial transcript must not be published as silence or a complete result."""
+
+
+@dataclass(frozen=True)
+class Audio:
+    pcm: bytes
+    start: datetime
+    end: datetime
+
+    @classmethod
+    def parse(cls, raw: bytes, start: str, end: str) -> Audio:
+        # RecognitionProcess removes all metadata before handing us this exact header.
+        size = len(raw) - HEADER.size
+        if not RATE * 2 <= size <= LIMIT - HEADER.size or size % 2:
+            raise ValueError
+        if HEADER.unpack_from(raw) != (
+            b"RIFF",
+            size + 36,
+            b"WAVE",
+            b"fmt ",
+            16,
+            1,
+            1,
+            RATE,
+            RATE * 2,
+            2,
+            16,
+            b"data",
+            size,
+        ):
+            raise ValueError
+        if not all(
+            re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z", x) for x in (start, end)
+        ):
+            raise ValueError
+        left, right = datetime.fromisoformat(start), datetime.fromisoformat(end)
+        actual = left + timedelta(microseconds=round((size // 2) * 1000000 / RATE))
+        if abs(right - actual) > timedelta(milliseconds=1):
+            raise ValueError
+        return cls(raw[44:], left, min(right, actual))
+
+    def span(self, begin: float, end: float) -> dict[str, str]:
+        start = self.start + timedelta(seconds=begin)
+        stop = min(self.start + timedelta(seconds=end), self.end)
+        if not self.start <= start < stop:
+            raise ValueError
+        return {"started_at": iso(start), "ended_at": iso(stop)}
+
+
+def iso(value: datetime) -> str:
+    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+@dataclass(frozen=True)
+class Turn:
+    start: float
+    end: float
+    speaker: str
+    text: str
+
+
+# MOSS uses decimal seconds. An internal bracketed number is ordinary transcript
+# text unless followed by the end of the string or the next turn header.
+_TIME = r"\[([0-9]{1,6}(?:\.[0-9]{1,6})?)\]"
+_START = _TIME + r"\[(S[0-9]{1,4})\]"
+_TURN = re.compile(_START + r"(.*?)" + _TIME + r"\s*(?=\Z|" + _START + ")", re.S)
+
+
+def turns(text: str, duration: float) -> list[Turn]:
+    text = text.strip()
+    rows: list[Turn] = []
+    offset = 0
+    while offset < len(text):
+        match = _TURN.match(text, offset)
+        if not match or len(rows) >= 1024:
+            raise Incomplete
+        begin, speaker, words, end = match.group(1, 2, 3, 4)
+        words = words.strip()
+        if not words or len(words) > 16384 or "\0" in words or re.search(_START, words):
+            raise Incomplete
+        if not 0 <= float(begin) < min(float(end), duration) or float(end) > duration + 0.001:
+            raise Incomplete
+        rows.append(Turn(float(begin), min(float(end), duration), speaker, words))
+        offset = match.end()
+    return rows
+
+
+def configure() -> None:
+    if not sys.flags.isolated or not sys.flags.no_site or sys.version_info[:2] != (3, 12):
+        raise RuntimeError
+    scratch = str(Path.cwd())
+    os.environ.clear()
+    for key in (
+        "HOME",
+        "TMPDIR",
+        "XDG_CACHE_HOME",
+        "HF_HOME",
+        "NUMBA_CACHE_DIR",
+        "TORCHINDUCTOR_CACHE_DIR",
+        "MPLCONFIGDIR",
+    ):
+        os.environ[key] = scratch
+    os.environ.update(
+        HF_HUB_OFFLINE="1",
+        HF_HUB_DISABLE_TELEMETRY="1",
+        TRANSFORMERS_OFFLINE="1",
+        TOKENIZERS_PARALLELISM="false",
+        MPLBACKEND="Agg",
+        OMP_NUM_THREADS="2",
+        OPENBLAS_NUM_THREADS="1",
+        MKL_NUM_THREADS="2",
+        NUMBA_NUM_THREADS="1",
+    )
+    sys.path.append(str(ROOT / "packages"))
+    # panns-inference tries to fetch a label CSV on import if this file is missing.
+    labels = Path(scratch) / "panns_data"
+    labels.mkdir(mode=0o700)
+    shutil.copyfile(ROOT / "models/class_labels_indices.csv", labels / "class_labels_indices.csv")
+
+
+class Models:
+    def __init__(self, placement: str):
+        torch = self.torch = import_module("torch")
+        torch.set_num_threads(2)
+        torch.set_num_interop_threads(1)
+        torch.set_grad_enabled(False)
+        self.device = placement.split("-")[0]
+        if self.device == "cuda" and not torch.cuda.is_available():
+            raise RuntimeError
+        models = ROOT / "models"
+        # The local snapshot includes three hash-locked Apache-2.0 Python modules.
+        hf = import_module("transformers")
+        self.processor = hf.AutoProcessor.from_pretrained(
+            str(models / "moss"), local_files_only=True, trust_remote_code=True
+        )
+        self.model = (
+            hf.AutoModelForCausalLM.from_pretrained(
+                str(models / "moss"),
+                local_files_only=True,
+                trust_remote_code=True,
+                use_safetensors=True,
+                dtype=torch.float32,
+            )
+            .to(self.device)
+            .eval()
+        )
+        # Reconstruct only the embedding path from SpeechBrain's official profile;
+        # no executable HyperPyYAML, downloads, or speaker classification head.
+        self.fbank = import_module("speechbrain.lobes.features").Fbank(n_mels=80)
+        self.normalizer = import_module("speechbrain.processing.features").InputNormalization(
+            norm_type="sentence", std_norm=False
+        )
+        self.encoder = (
+            import_module("speechbrain.lobes.models.ECAPA_TDNN")
+            .ECAPA_TDNN(
+                input_size=80,
+                channels=[1024, 1024, 1024, 1024, 3072],
+                kernel_sizes=[5, 3, 3, 3, 1],
+                dilations=[1, 2, 3, 4, 1],
+                attention_channels=128,
+                lin_neurons=192,
+            )
+            .eval()
+        )
+        self.encoder.load_state_dict(
+            torch.load(models / "ecapa.ckpt", map_location="cpu", weights_only=True)
+        )
+        self.labels = import_module("panns_inference.config").labels
+        if len(self.labels) != 527:
+            raise ValueError
+        self.detector = (
+            import_module("panns_inference.models")
+            .Cnn14_DecisionLevelMax(
+                sample_rate=32000,
+                window_size=1024,
+                hop_size=320,
+                mel_bins=64,
+                fmin=50,
+                fmax=14000,
+                classes_num=527,
+            )
+            .eval()
+        )
+        self.detector.load_state_dict(
+            torch.load(models / "panns.pth", map_location="cpu", weights_only=True)["model"]
+        )
+        self.resample = import_module("torchaudio.functional").resample
+
+    def samples(self, pcm: bytes) -> Any:
+        return self.torch.frombuffer(bytearray(pcm), dtype=self.torch.int16).float() / 32768
+
+    def speech(self, pcm: bytes) -> str:
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "audio", "audio": "window.wav"},
+                    {"type": "text", "text": PROMPT},
+                ],
+            }
+        ]
+        prompt = self.processor.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True
+        )
+        inputs = self.processor(text=prompt, audio=[self.samples(pcm)], return_tensors="pt")
+        inputs = inputs.to(self.device)
+        ids = self.model.generate(**inputs, max_new_tokens=2048, do_sample=False)
+        new = ids[0, inputs["input_ids"].shape[1] :]
+        if not new.numel() or new[-1].item() != self.model.generation_config.eos_token_id:
+            raise Incomplete
+        return self.processor.tokenizer.decode(new, skip_special_tokens=True)
+
+    def embedding(self, pcm: bytes) -> list[float]:
+        features = self.fbank(self.samples(pcm)[None, :])
+        normalized = self.normalizer(features, self.torch.ones(1))
+        vector = self.encoder(normalized).flatten().float()
+        return (vector / vector.norm()).tolist()
+
+    def ambient(self, pcm: bytes) -> list[tuple[str, float, float]]:
+        samples = self.resample(self.samples(pcm), RATE, 32000)
+        frames = self.detector(samples[None, :])["framewise_output"][0]
+        if frames.shape != (len(pcm) // 320 + 1, 527) or not frames.isfinite().all():
+            raise ValueError
+        # 10 ms frames, threshold 0.5. Record contiguous runs >= 200 ms, not
+        # every local peak. Never invent an event for an unclassified window.
+        active = frames >= 0.5
+        edges = self.torch.diff(self.torch.nn.functional.pad(active, (0, 0, 1, 1)), dim=0)
+        result = []
+        for index in active.any(dim=0).nonzero().flatten().tolist():
+            boundaries = edges[:, index].nonzero().flatten().tolist()
+            for left, right in zip(boundaries[::2], boundaries[1::2], strict=True):
+                if right - left >= 20:
+                    result.append((self.labels[index], left / 100, right / 100))
+        return result
+
+
+def recognize(audio: Audio, placement: str, factory=Models) -> dict[str, Any]:
+    segments, speakers, ambient = [], [], []
+    chunks = []
+    result = {
+        "status": "complete",
+        "asr": {"status": "complete", "chunks": chunks, "segments": segments},
+        "speakers": speakers,
+        "ambient": ambient,
+    }
+    if not audio.pcm.strip(b"\0"):
+        return result
+    models = factory(placement)
+    version = "moss-e8681d68-fp32-v1-" + placement
+    chunks.append(
+        {
+            "audio_chunk_id": "window",
+            "started_at": iso(audio.start),
+            "ended_at": iso(audio.end),
+            "model_version": version,
+        }
+    )
+    rows = turns(models.speech(audio.pcm), (audio.end - audio.start).total_seconds())
+    groups: dict[str, list[int]] = defaultdict(list)
+    for i, row in enumerate(rows):
+        overlap = any(
+            other is not row and row.start < other.end and other.start < row.end for other in rows
+        )
+        groups[row.speaker].append(i)
+        segments.append(
+            {
+                **audio.span(row.start, row.end),
+                "audio_chunk_id": "window",
+                "diarization_scope_id": "window",
+                "local_speaker_id": row.speaker,
+                "model_version": version,
+                "original_text": row.text,
+                "speech_segment_id": f"s{i}",
+                "language": None,
+                "overlap": overlap,
+            }
+        )
+    for speaker, indices in groups.items():
+        selected = [i for i in indices if not segments[i]["overlap"]]
+        speech = b"".join(
+            audio.pcm[2 * round(rows[i].start * RATE) : 2 * round(rows[i].end * RATE)]
+            for i in sorted(selected, key=lambda i: rows[i].start)
+        )
+        embedding = quality = None
+        if len(speech) >= 2 * RATE and speech.strip(b"\0"):
+            values = models.embedding(speech)
+            if len(values) != 192 or not math.isclose(math.hypot(*values), 1, abs_tol=1e-5):
+                raise ValueError
+            embedding = {
+                "model_version": "ecapa-0f99f2d0-fp32-v1",
+                "shape": [192],
+                "dtype": "float32",
+                "values": values,
+                "provenance": {
+                    "speech_segment_ids": [f"s{i}" for i in selected],
+                    "preprocessing": "ear-speaker-concat-pcm16-mono16k-v1",
+                    "normalization": "l2",
+                },
+            }
+            # Duration proxy for usable speech, not a speaker identity confidence.
+            quality = min(1.0, len(speech) / (2 * RATE * 5))
+        speakers.append(
+            {
+                "resolution_id": f"r-{speaker}",
+                "diarization_scope_id": "window",
+                "local_speaker_id": speaker,
+                "evidence_segment_ids": [f"s{i}" for i in indices],
+                "embedding": embedding,
+                "sample_quality": quality,
+            }
+        )
+    for i, (label, begin, end) in enumerate(models.ambient(audio.pcm)):
+        if i >= 1024:
+            raise ValueError
+        ambient.append(
+            {
+                **audio.span(begin, end),
+                "audio_event_id": f"a{i}",
+                "original_label": label,
+                "taxonomy": "audioset-527",
+                "model_version": "panns-decisionmax-dd3b4043-v1",
+            }
+        )
+    return result
+
+
+def main() -> int:
+    # Reserve stdout for the protocol even for native libraries writing directly to fd 1.
+    output = os.dup(1)
+    with open(os.devnull, "wb") as sink:
+        os.dup2(sink.fileno(), 1)
+        os.dup2(sink.fileno(), 2)
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--check", choices=PLACEMENTS)
+    group.add_argument("--ear-placement", choices=PLACEMENTS)
+    parser.add_argument("--started-at")
+    parser.add_argument("--ended-at")
+    args = parser.parse_args()
+    try:
+        configure()
+        if args.check:
+            if args.started_at or args.ended_at:
+                return 2
+            Models(args.check)
+            return 0
+        audio = Audio.parse(sys.stdin.buffer.read(LIMIT + 1), args.started_at, args.ended_at)
+        result = recognize(audio, args.ear_placement)
+        wire = json.dumps(result, ensure_ascii=False, allow_nan=False).encode()
+        if len(wire) > 4 * 1024 * 1024:
+            return 2
+        with os.fdopen(output, "wb") as stream:
+            stream.write(wire)
+        return 0
+    except Incomplete:
+        return 3
+    except Exception:
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,30 @@
+EAR bundled recording inference: third-party assets
+EAR losslessly widens MOSS BF16 weights to FP32 for read-only memory mapping.
+All other listed model files are unmodified.
+
+OpenMOSS Team, MOSS-Transcribe-Diarize 0.9B, Apache License 2.0
+https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize/tree/e8681d68e7042738ffca8ac8212bc8fcb1131ab8
+Includes the model's Python implementation, tokenizer, template and weights.
+The recognition prompt follows the model card's default transcription example.
+
+SpeechBrain team, ECAPA-TDNN VoxCeleb embedding model, Apache License 2.0
+https://huggingface.co/speechbrain/spkrec-ecapa-voxceleb/tree/0f99f2d0ebe89ac095bcc5903c4dd8f72b367286
+Only embedding_model.ckpt is packaged. No training data or examples.
+Apache License text: LICENSE-2.0.txt, https://www.apache.org/licenses/LICENSE-2.0
+
+Qiuqiang Kong, Yin Cao, Turab Iqbal, Yuxuan Wang, Wenwu Wang, Mark Plumbley,
+PANNs: Large-Scale Pretrained Audio Neural Networks for Audio Pattern Recognition,
+Cnn14_DecisionLevelMax_mAP=0.385.pth, https://doi.org/10.5281/zenodo.3987831
+Creative Commons Attribution 4.0: https://creativecommons.org/licenses/by/4.0/
+
+Google AudioSet class label indices (no media), https://research.google.com/audioset/
+https://storage.googleapis.com/us_audioset/youtube_corpus/v1/csv/class_labels_indices.csv
+AudioSet annotations: https://creativecommons.org/licenses/by/4.0/
+AudioSet ontology: https://github.com/audioset/ontology
+https://creativecommons.org/licenses/by-sa/4.0/
+
+For Python package notices retain the installed wheel metadata and licenses.
+The optional CUDA variant includes separately licensed NVIDIA components;
+review applicable terms before redistribution, including
+https://docs.nvidia.com/cuda/eula/ and https://docs.nvidia.com/deeplearning/cudnn/.
+A hash lock is neither a redistribution grant nor a sandbox.

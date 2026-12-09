@@ -53,10 +53,17 @@ def provision(root: Path, *, fresh: bool) -> None:
     intake._cutover()
 
 
+def bind_release(root: Path, options: dict) -> dict:
+    from ear_adapter.bundled import Bundle
+
+    return Bundle(root, options)
+
+
 def readiness(root: Path) -> bool:
+    from ear_adapter.bundled import health
     from ear_adapter.recording_intake import RecordingIntake
 
-    return RecordingIntake.ready_at(root)
+    return (health(root) or {}).get("state") == "ready" or RecordingIntake.ready_at(root)
 
 
 def _lane(root: Path, subject: str) -> Path:
@@ -281,6 +288,8 @@ def _execute(
     stop: _Shutdown,
     grant: Callable[[], bool],
     transport: Callable[[], httpx.BaseTransport] | None = None,
+    *,
+    bundled: bool = False,
 ) -> str:
     from ear_adapter import native_worker_cli as cli
 
@@ -299,7 +308,13 @@ def _execute(
         )
 
     status = cli._run(
-        settings, stop, watch=False, admit=admit, after=after, transport_factory=transport
+        settings,
+        stop,
+        watch=False,
+        admit=admit,
+        after=after,
+        transport_factory=transport,
+        bundled=bundled,
     )
     if status == "refused" and stop.requested:
         return "stopped"
@@ -336,7 +351,13 @@ def needs_first_route(context: ModuleContext) -> bool:
 def validate(options: dict) -> None:
     """Validate administrator-owned offline assets, never a caller-selected command."""
     from ear_adapter import native_worker_cli as cli
+    from ear_adapter.bundled import Bundle
 
+    if isinstance(options, Bundle):
+        for key in ("ffmpeg_path", "ffprobe_path"):
+            cli._executable(options[key])
+        cli._executable(options["launcher_argv"][0])
+        return
     if type(options) is not dict or set(options) != {
         "offline_isolated",
         "adapter_version",
@@ -397,8 +418,18 @@ def run(context: ModuleContext) -> str:
                 raise ValueError
             # Freeze nested launcher/socket options before validating; the host
             # may reload configuration concurrently with this account task.
+            from ear_adapter.bundled import Bundle, report
+
+            bundle = context.options if isinstance(context.options, Bundle) else None
             options = json.loads(json.dumps(context.options, allow_nan=False))
-            validate(options)
+            validate(bundle if bundle is not None else options)
+            preferences = context.global_settings
+            if bundle is not None:
+                preferences = bundle.prepare(
+                    context.root / "spool",
+                    cli._private_directory(context.root / "scratch"),
+                    preferences,
+                )
             frame = {
                 "version": 1,
                 "subject": context.subject,
@@ -410,7 +441,7 @@ def run(context: ModuleContext) -> str:
                     "storage_url": context.storage_url,
                     "storage_token": context.storage_token,
                 },
-                "global_settings": context.global_settings,
+                "global_settings": preferences,
                 "global_revision": context.global_revision,
                 "account_revision": context.account_revision,
             }
@@ -420,9 +451,28 @@ def run(context: ModuleContext) -> str:
             subject, settings = _settings(raw)
         except (OSError, ValueError, TypeError, RecursionError, KeyError):
             return "invalid_config"
-        return _execute(
-            subject, settings, cli._Shutdown(context.stopping), context.admit, context.transport
+
+        def admit() -> bool:
+            allowed = context.admit()
+            if allowed and bundle is not None:
+                report(settings.spool_root, "ready", preferences["moss_device"])
+            return allowed
+
+        result = _execute(
+            subject,
+            settings,
+            cli._Shutdown(context.stopping),
+            admit,
+            context.transport,
+            bundled=bundle is not None,
         )
+        if bundle is not None:
+            report(
+                settings.spool_root,
+                "ready" if result in {"idle", "published"} else "unavailable",
+                preferences["moss_device"],
+            )
+        return result
     except CutoverRequired:
         return "cutover_required"
     except WorkerBusy:

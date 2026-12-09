@@ -445,6 +445,67 @@ def portable(account, monkeypatch):
         yield context, inbox, calls, listeners, storage
 
 
+@pytest.mark.skipif(
+    sys.version_info[:2] != (3, 12) or not shutil.which("gcc") or sys.platform != "linux",
+    reason="release builder",
+)
+def test_relocated_local_runtime_without_external_services(portable, tmp_path):
+    import ctypes
+    import platform
+    import runpy
+
+    from ear_adapter import bundled
+
+    if platform.machine() != "x86_64" or ctypes.CDLL(None).syscall(444, 0, 0, 1) < 3:
+        pytest.skip("Linux x86-64 with Landlock ABI 3 required")
+    context, inbox, calls, listeners, storage = portable
+    for listener in listeners.values():
+        listener.close()
+    builder = runpy.run_path(str(Path(__file__).parents[1] / "runtime/build_runtime.py"))
+    root = tmp_path / "runtimes/recording_upload"
+    (root / "bin").mkdir(parents=True)
+    # The WAV path doesn't call FFmpeg beyond startup checks.
+    subprocess.run(
+        ["gcc", "-static", "-xc", "-", "-o", root / "bin/ffmpeg"],
+        input=b"int main(){return 0;}",
+        check=True,
+    )
+    shutil.copy2(root / "bin/ffmpeg", root / "bin/ffprobe")
+    builder["interpreter"](root)
+    (root / "recognize.py").write_text(
+        """
+import os, socket, sys
+assert sys.flags.isolated and sys.flags.no_site and sys.argv[2] == 'cpu-cpu-cpu'
+for forbidden in [socket.socket, lambda:open('/etc/passwd'), lambda:open(__file__, 'ab'), os.fork]:
+    try: forbidden()
+    except PermissionError: pass
+    else: raise RuntimeError('missing isolation')
+if sys.argv[1] == '--check': sys.exit(0)
+sys.argv[1:3] = ['temporary-log']
+"""
+        + _MODEL
+    )
+    builder["seal"](tmp_path, root, cuda=False)
+    grant = json.loads((tmp_path / "module-grants.json").read_bytes())["modules"][
+        "recording_upload"
+    ]
+    options = module.bind_release(root, grant["options"])
+    preferences = {**context.global_settings, "moss_device": "cuda"}
+    context = replace(context, options=options, global_settings=preferences)
+    module.activate(context, inbox)
+    _phone(inbox, 2)
+    assert module.receive(context, inbox) == "dispatched"
+    assert module.run(context) == "published"
+    assert calls == ["identity", "grant", "publish"]
+    assert bundled.health(context.root / "spool") == {"state": "ready", "device": "cpu"}
+    assert storage.query(Query("transcript_segment")).items
+    assert not list((context.root / "scratch").iterdir())
+    (root / "recognize.py").write_text("raise SystemExit")
+    bundled.verify.cache_clear()
+    assert module.run(context) == "invalid_config"
+    assert calls.count("grant") == 1
+
+
 def test_portable_thread_has_no_global_effects_or_network_fallback(portable):
     context, inbox, calls, _, storage = portable
     module.validate(context.options)

@@ -4,7 +4,7 @@
     "id": "recording_upload",
     "name": "录音预处理",
     "category": "preprocessing",
-    "description": "录音上传开关不启动处理服务。独立服务就绪后，只处理切换后接收的录音；实时状态见录音上传页。",
+    "description": "完整发行包启用后自动准备本地识别，仅处理首次激活后收到的新录音。精简版仅收件，状态见录音上传页。",
     "version": "0.1.0"
   },
   "config": {},
@@ -26,7 +26,7 @@
         "scope": "system",
         "type": "string",
         "label": "MOSS 计算设备",
-        "description": "语音转写使用 CPU 或 CUDA GPU。",
+        "description": "优先使用所选设备。CPU 发行包或无 GPU 时使用 CPU。",
         "default": "cuda",
         "choices": [
           "cpu",

@@ -159,6 +159,7 @@
       if (!active() || busy || loading) return;
       readController?.abort(); readController = new win.AbortController();
       const readSignal = readController.signal;
+      let runtime;
       loading = true; enabled = processing = undefined; paint();
       listStatus.textContent = '正在读取上传记录…';
       list.replaceChildren(); detail.replaceChildren();
@@ -166,9 +167,9 @@
       try {
         const lane = readLane(await request(endpoint,readSignal,{timeout:5000}));
         if (readSignal.aborted) return;
-        ({enabled,processing} = lane);
+        ({enabled,processing,runtime} = lane);
         const count = lane.items.length ? `近期记录：${lane.items.length} 项。` : '暂无上传记录。';
-        listStatus.textContent = recordingLane(enabled,processing) + ' ' + count;
+        listStatus.textContent = recordingLane(enabled,processing,runtime) + ' ' + count;
         list.replaceChildren(...lane.items.map(row => receiptItem(row.id,`任务 · ${row.id.slice(-8)}`,
           audioState(row.state,processing,enabled),row.received_at ?? row.created_at)));
       } catch (error) {
@@ -176,7 +177,7 @@
       }
       try {
         if (readSignal.aborted || invalidReceipt) return;
-        if (!receipt) { status.textContent = recordingLane(enabled,processing); return; }
+        if (!receipt) { status.textContent = recordingLane(enabled,processing,runtime); return; }
         const row = await readReceipt(request,receipt,readSignal);
         if (readSignal.aborted) return;
         detail.replaceChildren(el('p',null,audioState(row.state,processing,enabled)),el('p','subtle',`任务编号：${row.id}`));
