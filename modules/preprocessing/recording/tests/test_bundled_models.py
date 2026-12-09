@@ -36,6 +36,9 @@ class Synthetic(runtime.Models):
     def __init__(self, placement):
         assert placement == "cpu-cpu-cpu"
 
+    def prepare_features(self):
+        pass
+
     def speech(self, pcm):
         return "[0][S01]第[2024]年[1.2]\n [1.3][S02]test[1.8][1.7][S01]overlap[2.999]"
 

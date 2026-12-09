@@ -33,7 +33,7 @@ based-on: 录音、位置与 LibreChat 预处理源码、ingest 兼容接线、�
 
 **使用者**：选择带本地识别的 CPU 或 CUDA 发行包，在应用管理中启用「录音预处理」。首次检查在后台进行，录音上传页显示准备、可用设备或不可用；检查完成后用一条新录音验证。无需另装模型、FFmpeg、Python、推理服务或填写内部路径。普通精简包没有模型时仍仅收件。CPU 包或没有 NVIDIA 设备时使用 CPU；CUDA 包用 GPU 执行 MOSS 仍要求系统驱动兼容、设备可访问。无法加载时不提交假结果。两个版本均面向 Linux x86-64、glibc 和支持 Landlock ABI ≥ 3、seccomp 的内核；模型文件和临时目录应位于本地文件系统。
 
-**发行者**：在[原生构建](../../../deploy/portable/native/release.py)现有参数上添加 `--recording-runtime cpu` 或 `--recording-runtime cuda`；容器使用 `docker compose build --build-arg EAR_RECORDING_RUNTIME=cpu`（或 `cuda`，另需容器运行时提供 GPU）。不与 `--core-only` / `EAR_MODULES=core` 组合。只在联网构建阶段运行[装配器](runtime/build_runtime.py)，离线部署只需完整发行包或镜像。包含独立解释器、[静态解码器及对应源码](runtime/decoder.md)、[锁定权重和代码](runtime/assets.json)、按哈希锁定的私有 wheels、[授权说明](runtime/NOTICE.txt)和 Linux 隔离入口。分发前复核第三方许可，尤其是 CUDA 组件。构建时将 MOSS BF16 精确展开为 FP32，减少推理时的匿名内存分配；为权重、依赖和构建临时文件预留数 GB 磁盘。
+**发行者**：在[原生构建](../../../deploy/portable/native/release.py)现有参数上添加 `--recording-runtime cpu` 或 `--recording-runtime cuda`；容器使用 `docker compose build --build-arg EAR_RECORDING_RUNTIME=cpu`（或 `cuda`，另需容器运行时提供 GPU）。不与 `--core-only` / `EAR_MODULES=core` 组合。只在联网构建阶段运行[装配器](runtime/build_runtime.py)，离线部署只需完整发行包或镜像。包含独立解释器、[静态解码器及对应源码](runtime/decoder.md)、[锁定权重和代码](runtime/assets.json)、按哈希锁定的私有 wheels、[授权说明](runtime/NOTICE.txt)和 Linux 隔离入口。分发前复核第三方许可，尤其是 CUDA 组件。构建时将 MOSS BF16 精确展开为 FP32，减少推理时的匿名内存分配；CPU 推理对语言解码器和输出层做 INT8 动态量化，声学编码器保留 FP32，CUDA 路径保持 FP32。转写完成后释放转写模型，再加载 ECAPA 和 PaNNs。不同数值路径在结果版本中区分；为权重、依赖和构建临时文件预留数 GB 磁盘。
 
 安装完整发行包即部署者允许使用包内运行时；显式站点授权文件优先（空名单也能禁用）。仍须全局允许、账号启用并验证独立发布身份。设备来源可用时才接入同账号收件箱。切点之前的录音不自动重放。首次执行前校验发行清单并离线试加载；不同账号共用只读模型文件，不共享音频、声纹、可写缓存或发布凭据。每窗口在新进程和私有临时目录中处理，结束后释放资源；停用后不再领取新任务。无常驻推理服务，长录音会重复加载模型；短样本成功不代表长录音吞吐达标。
 

@@ -180,6 +180,28 @@ class Models:
             .to(self.device)
             .eval()
         )
+        if self.device == "cpu":
+            # Keep the acoustic encoder in FP32. Re-reading a float32 decoder and
+            # its tied 152k output vocabulary for every token thrashes small hosts.
+            # Quantize both, not the input embedding or unrelated feature models.
+            q = torch.ao.quantization
+            self.model.lm_head = q.quantize_dynamic(
+                torch.nn.Sequential(self.model.lm_head),
+                {torch.nn.Linear},
+                dtype=torch.qint8,
+                inplace=True,
+            )[0]
+            q.quantize_dynamic(
+                self.model.model.language_model, {torch.nn.Linear}, dtype=torch.qint8, inplace=True
+            )
+
+    def prepare_features(self) -> None:
+        # No subsequent stage needs the decoder, GPU or token buffers.
+        del self.model, self.processor
+        torch = self.torch
+        if self.device == "cuda":
+            torch.cuda.empty_cache()
+        models = ROOT / "models"
         # Reconstruct only the embedding path from SpeechBrain's official profile;
         # no executable HyperPyYAML, downloads, or speaker classification head.
         self.fbank = import_module("speechbrain.lobes.features").Fbank(n_mels=80)
@@ -282,7 +304,8 @@ def recognize(audio: Audio, placement: str, factory=Models) -> dict[str, Any]:
     if not audio.pcm.strip(b"\0"):
         return result
     models = factory(placement)
-    version = "moss-e8681d68-fp32-v1-" + placement
+    precision = "int8-decoder" if placement.startswith("cpu-") else "fp32"
+    version = f"moss-e8681d68-{precision}-v1-{placement}"
     chunks.append(
         {
             "audio_chunk_id": "window",
@@ -292,6 +315,7 @@ def recognize(audio: Audio, placement: str, factory=Models) -> dict[str, Any]:
         }
     )
     rows = turns(models.speech(audio.pcm), (audio.end - audio.start).total_seconds())
+    models.prepare_features()
     groups: dict[str, list[int]] = defaultdict(list)
     for i, row in enumerate(rows):
         overlap = any(
@@ -378,7 +402,7 @@ def main() -> int:
         if args.check:
             if args.started_at or args.ended_at:
                 return 2
-            Models(args.check)
+            Models(args.check).prepare_features()
             return 0
         audio = Audio.parse(sys.stdin.buffer.read(LIMIT + 1), args.started_at, args.ended_at)
         result = recognize(audio, args.ear_placement)
