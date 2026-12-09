@@ -63,7 +63,8 @@ def main() -> None:
             ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            # The driver only writes fixed stage labels to stderr; stdout carries secrets.
+            stderr=None,
             start_new_session=True,
             env={"PATH": os.environ["PATH"], "HOME": tmp},
         )

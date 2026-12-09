@@ -136,7 +136,7 @@ def test_real_relocated_archive_is_private_offline_and_restartable(tmp_path):
         if chrome:
             browser = Path(__file__).resolve().parents[1] / "deploy/portable/accept_browser.py"
             with owner_path.open("rb") as handoff:
-                subprocess.run(
+                check = subprocess.run(
                     [
                         sys.executable,
                         str(browser),
@@ -149,10 +149,11 @@ def test_real_relocated_archive_is_private_offline_and_restartable(tmp_path):
                         "--create-disposable-account",
                     ],
                     stdin=handoff,
-                    check=True,
                     cwd=tmp_path,
                     timeout=220,
                 )
+            if check.returncode:
+                pytest.fail(f"browser acceptance failed; service exit status: {service.poll()}")
         else:
             status, body = request(port, accounts_path, bearer=owner, payload={"subject": "member"})
             assert status == 201
