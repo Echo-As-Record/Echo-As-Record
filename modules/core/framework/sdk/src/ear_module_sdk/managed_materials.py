@@ -1,4 +1,4 @@
-"""Single tick of a remotely bound, least-privilege material worker.
+"""Single tick of a remotely bound, least-privilege material consumer.
 
 No automatic retry, polling loop or tenant selector. A handler must durably commit
 its effect before returning. An exception (including a lost reply) is not completion.
@@ -24,7 +24,7 @@ class ManagedMaterialError(RuntimeError):
 
 
 class ManagedMaterialConsumer:
-    def __init__(self, origin: str, worker_token: str, module_id: str) -> None:
+    def __init__(self, origin: str, caller_token: str, module_id: str) -> None:
         url = httpx.URL(origin)
         if (
             url.scheme not in {"https", "http"}
@@ -33,16 +33,16 @@ class ManagedMaterialConsumer:
             or url.userinfo
             or url.raw_path != b"/"
             or url.fragment
-            or not re.fullmatch(r"[A-Za-z0-9_-]{43}", worker_token)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{43}", caller_token)
             or not re.fullmatch(KIND, module_id)
         ):
             raise ValueError(
-                "expected a trusted canonical API origin, worker credential and module ID"
+                "expected a trusted canonical API origin, caller credential and module ID"
             )
         self.module_id = module_id
         self._client = httpx.Client(
             base_url=url,
-            headers={"Authorization": "Bearer " + worker_token},
+            headers={"Authorization": "Bearer " + caller_token},
             timeout=15.0,
             follow_redirects=False,
             trust_env=False,
@@ -56,7 +56,7 @@ class ManagedMaterialConsumer:
 
     def _post(self, action: Literal["claim", "complete"], body: dict) -> dict:
         try:
-            with self._client.stream("POST", "/v1/module-worker/" + action, json=body) as response:
+            with self._client.stream("POST", "/v1/module-tasks/" + action, json=body) as response:
                 if response.status_code != 200:
                     raise ManagedMaterialError(
                         f"material {action} returned HTTP {response.status_code}"

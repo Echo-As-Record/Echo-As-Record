@@ -233,7 +233,7 @@ def run(settings, req: Request) -> str:
     _need(None not in (directory, policy, registry, resources))
     names = list(dict.fromkeys([req.logical, req.physical]))
     # Module workers/third-party stores require their own drain and ownership proof.
-    _need(not any(w.subject in names for w in settings.managed_module_workers))
+    _need(not any(w.subject in names for w in settings.managed_module_callers))
     _need(not settings.managed_module_grants)
     if req.physical != req.logical:
         import re

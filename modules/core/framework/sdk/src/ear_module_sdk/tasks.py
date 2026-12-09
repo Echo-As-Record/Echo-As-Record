@@ -28,16 +28,16 @@ _HOST = re.compile(_AUTHORITY)
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 _CLAIM_ID = re.compile(r"[0-9a-f]{64}")
 _JSON_TYPE = re.compile(r'application/json(?:;\s*charset=(?:utf-8|"utf-8"))?', re.IGNORECASE)
-_CLAIM = "/v1/module-worker/claim"
-_COMPLETE = "/v1/module-worker/complete"
+_CLAIM = "/v1/module-tasks/claim"
+_COMPLETE = "/v1/module-tasks/complete"
 _CLAIM_BYTES = _MAX_SETTINGS + _MAX_TASK_JSON + 1024
 _COMPLETE_BYTES = _MAX_TASK_JSON + 1024
 _TIMEOUT = httpx.Timeout(connect=3.0, read=5.0, write=5.0, pool=2.0)
 _RESPONSE_SECONDS = 10.0
 
 
-class WorkerError(RuntimeError):
-    """A worker request failed; no credentials, response text, or input are exposed."""
+class ModuleTaskError(RuntimeError):
+    """A task request failed; no credentials, response text, or input are exposed."""
 
     def __init__(self, code: str, *, status_code: int | None = None) -> None:
         super().__init__(code)
@@ -45,7 +45,7 @@ class WorkerError(RuntimeError):
         self.status_code = status_code
 
 
-class WorkerCompletionUnknown(WorkerError):
+class ModuleTaskCompletionUnknown(ModuleTaskError):
     """The handler ran, but its completion was not confirmed. Do not execute it again."""
 
     def __init__(self, request_id: str, *, status_code: int | None = None) -> None:
@@ -53,22 +53,22 @@ class WorkerCompletionUnknown(WorkerError):
         self.request_id = request_id
 
 
-def _worker_origin(url: str, host: str) -> httpx.URL:
+def _task_origin(url: str, host: str) -> httpx.URL:
     origin = _ORIGIN.fullmatch(url) if isinstance(url, str) and len(url) <= 270 else None
     presentation = _HOST.fullmatch(host) if isinstance(host, str) and len(host) <= 259 else None
     if origin is None or presentation is None:
-        raise ValueError("invalid worker URL or Host")
+        raise ValueError("invalid task client URL or Host")
     if any(
         port is not None and not 1 <= int(port) <= 65535 for port in (origin[2], presentation[1])
     ):
-        raise ValueError("invalid worker URL or Host")
+        raise ValueError("invalid task client URL or Host")
     try:
         # Check bracketed IPv6 syntax for both addresses. Preserve Host exactly as configured.
         httpx.URL("http://" + host)
         return httpx.URL(url)
     except (ValueError, httpx.InvalidURL):
         pass
-    raise ValueError("invalid worker URL or Host")
+    raise ValueError("invalid task client URL or Host")
 
 
 def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -101,10 +101,10 @@ def _read_response(response: httpx.Response, limit: int, deadline: float) -> Any
         if len(body) + len(chunk) > limit:
             raise ValueError("response too large")
         if time.monotonic() >= deadline:
-            raise TimeoutError("worker HTTP deadline exceeded")
+            raise TimeoutError("task HTTP deadline exceeded")
         body.extend(chunk)
     if time.monotonic() >= deadline:
-        raise TimeoutError("worker HTTP deadline exceeded")
+        raise TimeoutError("task HTTP deadline exceeded")
     if length is not None and len(body) != length:
         raise ValueError("incorrect content length")
     return json.loads(
@@ -144,13 +144,13 @@ def _validate_completion(reply: Any, request_id: str, result: str | None) -> Non
         raise ValueError("invalid successful completion")
 
 
-class RemoteModuleWorker:
-    """Claim/complete only; the API binds the bearer to an account and module."""
+class ModuleTaskClient:
+    """Task settings, claim and completion; the API binds the bearer to an account and module."""
 
     def __init__(self, url: str, token: str, host: str) -> None:
-        self._origin = _worker_origin(url, host)
+        self._origin = _task_origin(url, host)
         if not isinstance(token, str) or not _TOKEN.fullmatch(token):
-            raise ValueError("invalid worker bearer token")
+            raise ValueError("invalid task client bearer token")
         self._token = token
         self._headers = {
             "Host": host,
@@ -170,19 +170,19 @@ class RemoteModuleWorker:
             self._transport.close()
 
     def task_settings(self) -> TaskSettings:
-        """Managed worker only: call once per task, never to refresh an in-flight claim."""
-        data = self._request("GET", "/v1/module-worker/settings", b"", 128 * 1024)
+        """Managed callers only: call once per task, never to refresh an in-flight claim."""
+        data = self._request("GET", "/v1/module-tasks/settings", b"", 128 * 1024)
         try:
             return TaskSettings.from_claim(data)
         except ValueError:
-            raise WorkerError("worker_invalid_response") from None
+            raise ModuleTaskError("module_caller_invalid_response") from None
 
     def _post(self, path: str, body: bytes, response_limit: int) -> Any:
         return self._request("POST", path, body, response_limit)
 
     def _request(self, method: str, path: str, body: bytes, response_limit: int) -> Any:
         if self._closed:
-            raise WorkerError("worker_closed")
+            raise ModuleTaskError("module_caller_closed")
         request = httpx.Request(
             method,
             self._origin.copy_with(path=path),
@@ -194,12 +194,14 @@ class RemoteModuleWorker:
         try:
             with closing(self._transport.handle_request(request)) as response:
                 if response.status_code != 200:
-                    raise WorkerError("worker_http_error", status_code=response.status_code)
+                    raise ModuleTaskError(
+                        "module_caller_http_error", status_code=response.status_code
+                    )
                 return _read_response(response, response_limit, deadline)
         except (httpx.HTTPError, OSError):
-            error = WorkerError("worker_transport_error")
+            error = ModuleTaskError("module_caller_transport_error")
         except (ValueError, RecursionError):
-            error = WorkerError("worker_invalid_response")
+            error = ModuleTaskError("module_caller_invalid_response")
         # Do not retain a transport/decoder exception containing headers or JSON.
         raise error
 
@@ -218,7 +220,7 @@ class RemoteModuleWorker:
             pass
         else:
             return self._run_claim(claim, handler)
-        raise WorkerError("worker_invalid_response")
+        raise ModuleTaskError("module_caller_invalid_response")
 
     def _run_claim(
         self,
@@ -245,9 +247,9 @@ class RemoteModuleWorker:
             reply = self._post(_COMPLETE, body, _COMPLETE_BYTES)
             _validate_completion(reply, request_id, result)
             return reply
-        except WorkerError as exc:
+        except ModuleTaskError as exc:
             status = exc.status_code
         except (ValueError, InteractionCapacity):
             status = None
         # One complete attempt only. Never claim again to resolve an in-flight result.
-        raise WorkerCompletionUnknown(request_id, status_code=status)
+        raise ModuleTaskCompletionUnknown(request_id, status_code=status)

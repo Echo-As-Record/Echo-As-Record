@@ -62,7 +62,7 @@ OWN = PROC + "_result"
 IDS = (COL, PROC, APP)
 SUBJECTS = ("cedar", "maple")
 RESULT = f"/v1/module-results/{APP}"
-CLAIM = "/v1/module-worker/claim"
+CLAIM = "/v1/module-tasks/claim"
 CTRL = "/v1/settings/module-controls"
 pytestmark = [
     pytest.mark.postgres,
@@ -405,7 +405,7 @@ def test_managed_extension_cross_module_flow(postgres_server, tmp_path):
             "managed_modules_directory": catalog,
             "managed_module_grants": list(IDS),
             "managed_materials_directory": materials,
-            "managed_module_workers": [],
+            "managed_module_callers": [],
             "accounts": [],
         }
         for i, s in enumerate(SUBJECTS):
@@ -422,7 +422,7 @@ def test_managed_extension_cross_module_flow(postgres_server, tmp_path):
                     ],
                 }
             )
-            cfg["managed_module_workers"].extend(
+            cfg["managed_module_callers"].extend(
                 [
                     {
                         "subject": s,

@@ -334,10 +334,10 @@ class AccountDirectory:
 
     @contextmanager
     def module_admission(
-        self, subject: str, worker: SecretStr, signer: SecretStr, *, prebound: bool
+        self, subject: str, credential: SecretStr, signer: SecretStr, *, prebound: bool
     ) -> Iterator[bool]:
         """Local claim admission only. Reject collisions with *all* issued login credentials."""
-        digests = (_digest(worker), _digest(signer))
+        digests = (_digest(credential), _digest(signer))
         with self._file.locked(write=False) as directory:
             state = self._read(directory)
             if any(

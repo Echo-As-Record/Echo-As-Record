@@ -26,7 +26,7 @@ based-on: 重构基线 10f8d0d 的 modules/core/api、Storage SDK、部署接线
 | `execution.py`、`execution_journal.py`、`execution_http.py` | 旧离线执行、v2 `ExecutionPump`、私有 SQLite 恢复日志及 HTTP 投影 |
 | `static/`、`installed_modules/`、`location_page/` | flat 的工作台与插件页、Ear Web 宿主、安装清单与模块资产 |
 
-`ear-api` 使用存储的 `ManagementInput` 和[共享命令契约](../../framework/contracts/src/ear_contracts/action_commands.py)，不安装活动提取实现。`builtins.py` 只解析受信发行包的 `ear.builtin.v1` 入口；外部清单不提供 Python 路径。`module_access_v1.py` 保留旧 SDK 的私有鉴权协议，`module_tasks.py` 对模块调用者执行主体、策略和凭据校验。修改这些模型前检查 API 边界；经 API 提交的反馈仍由各所属方处理和写入。
+`ear-api` 使用存储的 `ManagementInput` 和[共享命令契约](../../framework/contracts/src/ear_contracts/action_commands.py)，不安装活动提取实现。`builtins.py` 只解析受信发行包的 `ear.builtin.v1` 入口；外部清单不提供 Python 路径。[模块任务接口](../src/ear_api/module_tasks.py)统一处理私有路由、调用方绑定与准入。预览只提供独立交互队列的领取与确认；受管模式另有许可和参数读取，按账号生命周期与策略锁校验短时签名并冻结领取时设置。没有旧协议回退或 Python 别名。修改这些模型前检查 API 边界；经 API 提交的反馈仍由各所属方处理和写入。
 
 ## 请求、权限与数据投影
 

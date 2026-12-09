@@ -283,10 +283,12 @@ def test_slot_external_module_worker_keeps_logical_grants_and_queue(slots, tmp_p
         op = "1" * 32
         expires = int(time.time()) + 30
         proof = hmac.digest(
-            b"Q" * 43, f"ear-module-claim-v1\n{who}\n{PROC}\n{op}\n{expires}".encode(), "sha256"
+            b"Q" * 43,
+            f"ear-module-task-claim-v2\n{who}\n{PROC}\n{op}\n{expires}".encode(),
+            "sha256",
         ).hex()
         return web.post(
-            "/v1/module-worker/claim",
+            "/v1/module-tasks/claim",
             headers=auth("Z" * 43),
             json={"ticket": {"proof": proof, "expires": expires, "operation": op}},
         )
@@ -295,7 +297,7 @@ def test_slot_external_module_worker_keeps_logical_grants_and_queue(slots, tmp_p
     job = claim("charlie").json()["job"]
     assert job["payload_base64"] == "e30="
     assert web.post(
-        "/v1/module-worker/complete",
+        "/v1/module-tasks/complete",
         headers=auth("Z" * 43),
         json={"id": job["id"], "claim_token": job["claim_token"]},
     ).json() == {"state": "dispatched"}

@@ -1,7 +1,11 @@
-"""Regression tests for the private v1 compatibility adapter, not a public API."""
+"""Private task bindings, legacy rejection and resource fences."""
+
+from importlib.util import find_spec
+from inspect import signature
 
 import pytest
-from ear_api import module_access_v1, module_worker, multiuser
+from ear_api import multiuser
+from ear_api.account_module_controls import AccountModuleControls
 from ear_api.dynamic_accounts import UNAVAILABLE, DynamicAccounts
 from ear_api.multiuser import MultiuserSettings
 from fastapi.testclient import TestClient
@@ -14,22 +18,37 @@ from .test_managed_extensions import PERMIT, PROC, setup
 from .test_multiuser import ORIGIN, auth
 
 
-def test_legacy_imports_and_deployment_keys_remain_usable(env, tmp_path):
+def test_no_old_imports_or_aliases():
+    for module in ("ear_api.module_access_v1", "ear_api.module_worker"):
+        assert find_spec(module) is None
+    for name in (
+        "ManagedModuleWorker",
+        "InteractionWorker",
+        "WORKER_PATHS",
+        "validate_worker_provisioning",
+        "worker_endpoint",
+        "_claim_ticket",
+    ):
+        assert not hasattr(multiuser, name)
+    assert not hasattr(MultiuserSettings, "settings_workers")
+    assert "settings_workers" not in signature(AccountModuleControls).parameters
+
+
+def test_only_task_caller_bindings_are_accepted(env, tmp_path):
     setup(env, tmp_path)
     config = MultiuserSettings.model_validate(env.config)
-    assert multiuser.ManagedModuleWorker is module_access_v1.ManagedModuleWorker
-    assert multiuser.InteractionWorker is module_worker.InteractionWorker
-    assert multiuser.WORKER_PATHS == module_worker.WORKER_PATHS
-    assert multiuser._claim_ticket is module_access_v1._claim_ticket
-    assert not hasattr(multiuser, "_managed_endpoint")
     for name in ("managed_module_workers", "interaction_workers"):
-        assert name in config.model_dump()
+        assert name not in config.model_dump()
+        for value in ([], env.config["managed_module_callers"]):
+            with pytest.raises(ValidationError, match="extra_forbidden") as error:
+                MultiuserSettings.model_validate(env.config | {name: value})
+            assert "Z" * 43 not in str(error.value)
     assert MultiuserSettings.model_validate(config.model_dump()) == config
-    assert config.settings_readers(C) == config.settings_workers(C) == {PROC}
+    assert config.settings_readers(C) == {PROC}
     assert not config.settings_readers(D)
     with pytest.raises(ValidationError, match="distinct scheduler"):
         MultiuserSettings.model_validate(
-            env.config | {"managed_module_workers": env.config["managed_module_workers"][:1]}
+            env.config | {"managed_module_callers": env.config["managed_module_callers"][:1]}
         )
 
 
@@ -39,10 +58,22 @@ def test_exact_paths_and_credentials_never_fall_back_to_user_auth(env, terminals
     env.publish(C, env.descriptor(C))
     token = "Z" * 43
     with TestClient(env.app(), base_url=ORIGIN) as web:
-        for path in (PERMIT, "/v1/module-worker/settings", *module_worker.WORKER_PATHS):
+        for path in (
+            PERMIT,
+            "/v1/module-tasks/settings",
+            "/v1/module-tasks/claim",
+            "/v1/module-tasks/complete",
+        ):
             assert web.get(path, headers=auth(login)).status_code == 401
             repeated = [("Authorization", "Bearer " + t) for t in (token, login)]
             assert web.get(path, headers=repeated).status_code == 401
+        for action in ("permit", "settings", "claim", "complete"):
+            method = "POST" if action in {"claim", "complete"} else "GET"
+            for key in (login, token):
+                reply = web.request(method, "/v1/module-worker/" + action, headers=auth(key))
+                assert reply.status_code in {401, 404}
+                assert reply.json() in ({"code": "unauthenticated"}, {"code": "not_found"})
+                assert key not in repr(reply.headers)
         assert web.get(PERMIT, headers=auth(token)).json() == {
             "subject": C,
             "module_id": PROC,
@@ -51,8 +82,8 @@ def test_exact_paths_and_credentials_never_fall_back_to_user_auth(env, terminals
         assert web.get(PERMIT.replace("permit", "%70ermit"), headers=auth(token)).status_code == 422
         assert web.get(PERMIT + "?subject=" + D, headers=auth(token)).status_code == 422
         assert web.get("/v1/me", headers=auth(token)).status_code == 401
-        assert web.get("/v1/module-worker/settings", headers=auth(token)).json() == {
-            "code": "module_worker_not_permitted"
+        assert web.get("/v1/module-tasks/settings", headers=auth(token)).json() == {
+            "code": "module_caller_not_permitted"
         }
 
 

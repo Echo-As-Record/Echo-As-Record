@@ -1,4 +1,4 @@
-"""Exercise worker HTTP isolation over real owner-side stores and fake Storage."""
+"""Exercise caller HTTP isolation over real owner-side stores and fake Storage."""
 
 from __future__ import annotations
 
@@ -34,18 +34,18 @@ from .test_user_modules import (
     layout as layout,
 )
 
-CLAIM = "/v1/module-worker/claim"
-COMPLETE = "/v1/module-worker/complete"
-WORKER_A, WORKER_B, WORKER_OTHER, WRONG = (c * 43 for c in "CDEZ")
+CLAIM = "/v1/module-tasks/claim"
+COMPLETE = "/v1/module-tasks/complete"
+CALLER_A, CALLER_B, CALLER_OTHER, WRONG = (c * 43 for c in "CDEZ")
 JOB = DIGEST + "/jobs/" + ID
 
 
-def binding(token=WORKER_A, subject="preview-a", module_id="daily_digest"):
+def binding(token=CALLER_A, subject="preview-a", module_id="daily_digest"):
     return {"subject": subject, "module_id": module_id, "token": token}
 
 
 @pytest.fixture
-def enabled_workers(layout):
+def enabled_callers(layout):
     catalog, root_a, root_b = layout
     install(
         catalog,
@@ -61,10 +61,10 @@ def enabled_workers(layout):
         settings = MultiuserSettings.model_validate(
             {
                 **config_for(layout, url_a, url_b),
-                "interaction_workers": [
+                "interaction_callers": [
                     binding(),
-                    binding(WORKER_B, "preview-b"),
-                    binding(WORKER_OTHER, module_id="unrelated_math"),
+                    binding(CALLER_B, "preview-b"),
+                    binding(CALLER_OTHER, module_id="unrelated_math"),
                 ],
             }
         )
@@ -72,7 +72,7 @@ def enabled_workers(layout):
             yield client, a, b
 
 
-def claim(client, token=WORKER_A):
+def claim(client, token=CALLER_A):
     return client.post(CLAIM, headers=auth(token), json={})
 
 
@@ -80,7 +80,7 @@ def completion(lease, result, request_id=ID):
     return {"request_id": request_id, "claim_id": lease, "result": result}
 
 
-def complete(client, lease, result, token=WORKER_A, request_id=ID):
+def complete(client, lease, result, token=CALLER_A, request_id=ID):
     return client.post(COMPLETE, headers=auth(token), json=completion(lease, result, request_id))
 
 
@@ -91,9 +91,9 @@ def safe(reply, *secrets):
     assert not any(secret in reply.text or secret in repr(reply.headers) for secret in secrets)
 
 
-def test_worker_and_browser_credentials_cannot_cross_dispatch(enabled_workers):
-    client, a, b = enabled_workers
-    client.cookies.set("token", WORKER_A)
+def test_caller_and_browser_credentials_cannot_cross_dispatch(enabled_callers):
+    client, a, b = enabled_callers
+    client.cookies.set("token", CALLER_A)
     client.cookies.set("session", KEY_A)
     missing = {"code": "unauthenticated"}
     for path, data in ((CLAIM, {}), (COMPLETE, completion("0" * 64, {}))):
@@ -105,14 +105,14 @@ def test_worker_and_browser_credentials_cannot_cross_dispatch(enabled_workers):
             auth(STORAGE_ADMIN),
             auth(WRONG),
             {"X-Forwarded-User": "preview-a", "X-Module-ID": "daily_digest"},
-            {"Authorization": f"bearer {WORKER_A}"},
-            list(auth(WORKER_A).items()) * 2,
-            [*auth(WORKER_A).items(), *auth(KEY_A).items()],
+            {"Authorization": f"bearer {CALLER_A}"},
+            list(auth(CALLER_A).items()) * 2,
+            [*auth(CALLER_A).items(), *auth(KEY_A).items()],
         ):
             reply = client.post(path, headers=headers, json=data)
             assert (reply.status_code, reply.json()) == (401, missing)
             assert reply.headers["www-authenticate"] == "Bearer"
-            safe(reply, KEY_A, KEY_B, WORKER_A, WORKER_B)
+            safe(reply, KEY_A, KEY_B, CALLER_A, CALLER_B)
     for path in (
         "/",
         "/results/",
@@ -124,17 +124,17 @@ def test_worker_and_browser_credentials_cannot_cross_dispatch(enabled_workers):
         LIST,
         JOB,
     ):
-        reply = client.get(path, headers=auth(WORKER_A))
+        reply = client.get(path, headers=auth(CALLER_A))
         assert (reply.status_code, reply.json()) == (401, missing)
-        safe(reply, WORKER_A)
-    reply = submit(client, WORKER_A, 1)
+        safe(reply, CALLER_A)
+    reply = submit(client, CALLER_A, 1)
     assert (reply.status_code, reply.json()) == (401, missing)
     assert a.requests == b.requests == []
     assert claim(client).json() is None  # No queue operation has been authorized above.
 
 
-def test_identical_request_id_isolated_by_both_subject_and_module(enabled_workers):
-    client, a, b = enabled_workers
+def test_identical_request_id_isolated_by_both_subject_and_module(enabled_callers):
+    client, a, b = enabled_callers
     assert update(client, KEY_A, "Alpha").status_code == 200
     assert update(client, KEY_B, "Beta").status_code == 200
     queued = {"request_id": ID, "state": "queued"}
@@ -147,7 +147,7 @@ def test_identical_request_id_isolated_by_both_subject_and_module(enabled_worker
         == queued
     )
 
-    # Browser verification is required, even while the workers can claim and complete.
+    # Browser verification is required, even while the callers can claim and complete.
     a.revoked.add(STORAGE_USER)
     b.revoked.add(STORAGE_ADMIN)
     assert client.get(JOB, headers=auth(KEY_A)).status_code == 401
@@ -155,9 +155,9 @@ def test_identical_request_id_isolated_by_both_subject_and_module(enabled_worker
     before = (list(a.requests), list(b.requests))
     leases = {}
     for token, payload, settings in (
-        (WORKER_A, {"days": 2}, {"revision": 2, "values": {"prefix": "Alpha"}}),
-        (WORKER_B, {"days": 3}, {"revision": 2, "values": {"prefix": "Beta"}}),
-        (WORKER_OTHER, {}, {"revision": 1, "values": {}}),
+        (CALLER_A, {"days": 2}, {"revision": 2, "values": {"prefix": "Alpha"}}),
+        (CALLER_B, {"days": 3}, {"revision": 2, "values": {"prefix": "Beta"}}),
+        (CALLER_OTHER, {}, {"revision": 1, "values": {}}),
     ):
         reply = claim(client, token)
         assert reply.status_code == 200
@@ -165,28 +165,28 @@ def test_identical_request_id_isolated_by_both_subject_and_module(enabled_worker
         lease = data.pop("claim_id")
         assert data == {"request_id": ID, "payload": payload, "settings": settings}
         assert re.fullmatch(r"[0-9a-f]{64}", lease)
-        safe(reply, KEY_A, KEY_B, STORAGE_USER, STORAGE_ADMIN, WORKER_A, WORKER_B, WORKER_OTHER)
+        safe(reply, KEY_A, KEY_B, STORAGE_USER, STORAGE_ADMIN, CALLER_A, CALLER_B, CALLER_OTHER)
         leases[token] = lease
         assert claim(client, token).json() is None
     assert len(set(leases.values())) == 3
 
     for token, lease in (
-        (WORKER_A, leases[WORKER_B]),
-        (WORKER_B, leases[WORKER_A]),
-        (WORKER_OTHER, leases[WORKER_A]),
-        (WORKER_A, leases[WORKER_OTHER]),
-        (WORKER_A, "0" * 64),
+        (CALLER_A, leases[CALLER_B]),
+        (CALLER_B, leases[CALLER_A]),
+        (CALLER_OTHER, leases[CALLER_A]),
+        (CALLER_A, leases[CALLER_OTHER]),
+        (CALLER_A, "0" * 64),
     ):
         reply = complete(client, lease, {"unexpected": "never published"}, token)
         assert (reply.status_code, reply.json()) == (409, {"code": "claim_denied"})
         safe(reply, token, *leases.values())
-    unknown = complete(client, leases[WORKER_A], {}, request_id=str(uuid4()))
+    unknown = complete(client, leases[CALLER_A], {}, request_id=str(uuid4()))
     assert (unknown.status_code, unknown.json()) == (409, {"code": "claim_denied"})
 
     for token, state, value in (
-        (WORKER_A, "succeeded", {"value": "for Alpha"}),
-        (WORKER_B, "blocked", None),
-        (WORKER_OTHER, "succeeded", {}),
+        (CALLER_A, "succeeded", {"value": "for Alpha"}),
+        (CALLER_B, "blocked", None),
+        (CALLER_OTHER, "succeeded", {}),
     ):
         expected = {"request_id": ID, "state": state}
         if value is not None:
@@ -209,19 +209,22 @@ def test_identical_request_id_isolated_by_both_subject_and_module(enabled_worker
     ):
         reply = client.get(path, headers=auth(key))
         assert (reply.status_code, reply.json()) == (200, expected)
-        safe(reply, WORKER_A, WORKER_B, WORKER_OTHER, *leases.values())
+        safe(reply, CALLER_A, CALLER_B, CALLER_OTHER, *leases.values())
 
 
-def test_worker_boundary_rejects_bad_ingress_without_claiming(enabled_workers):
-    client, a, b = enabled_workers
+def test_caller_boundary_rejects_bad_ingress_without_claiming(enabled_callers):
+    client, a, b = enabled_callers
     assert submit(client, KEY_A, 2).status_code == 200
     a.requests.clear()
     for path in (CLAIM, COMPLETE):
         for method in ("GET", "HEAD", "PUT", "DELETE", "OPTIONS"):
-            reply = client.request(method, path, headers=auth(WORKER_A))
+            reply = client.request(method, path, headers=auth(CALLER_A))
             assert reply.status_code == 405 and reply.headers["allow"] == "POST"
-            safe(reply, WORKER_A)
+            safe(reply, CALLER_A)
     for path, kwargs, status, code in (
+        ("/v1/module-worker/claim", {"json": {}}, 401, "unauthenticated"),
+        ("/v1/module-worker/complete", {"json": {}}, 401, "unauthenticated"),
+        ("/v1/module-tasks/%63laim", {"json": {}}, 422, "invalid_input"),
         (CLAIM + "?subject=preview-b", {"json": {}}, 422, "invalid_input"),
         (CLAIM + "/daily_digest", {"json": {}}, 401, "unauthenticated"),
         (CLAIM + "/", {"json": {}}, 401, "unauthenticated"),
@@ -263,15 +266,15 @@ def test_worker_boundary_rejects_bad_ingress_without_claiming(enabled_workers):
     ):
         extra = kwargs.pop("headers", {})
         assert isinstance(extra, dict)
-        headers = {**auth(WORKER_A), **extra}
+        headers = {**auth(CALLER_A), **extra}
         reply = client.post(path, headers=headers, **kwargs)
         assert (reply.status_code, reply.json()) == (status, {"code": code})
-        safe(reply, WORKER_A)
+        safe(reply, CALLER_A)
     reply = client.post(
         CLAIM,
         json={},
         headers={
-            **auth(WORKER_A),
+            **auth(CALLER_A),
             "Origin": ORIGIN,
             "X-Forwarded-User": "preview-b",
             "X-Module-ID": "unrelated_math",
@@ -281,8 +284,8 @@ def test_worker_boundary_rejects_bad_ingress_without_claiming(enabled_workers):
     assert a.requests == b.requests == []
 
 
-def test_completion_validation_sdk_byte_limit_and_no_secret_echo(enabled_workers, caplog):
-    client, _, _ = enabled_workers
+def test_completion_validation_sdk_byte_limit_and_no_secret_echo(enabled_callers, caplog):
+    client, _, _ = enabled_callers
     assert submit(client, KEY_A, 1).status_code == 200
     lease = claim(client).json()["claim_id"]
     base = completion(lease, {})
@@ -295,19 +298,19 @@ def test_completion_validation_sdk_byte_limit_and_no_secret_echo(enabled_workers
         base | {"module_id": "unrelated_math"},
         base | {"subject": "preview-b"},
         base | {"result": {"number": 2**53}},
-        base | {"result": {"field": [{"nested": "prefix " + WORKER_A}]}},
+        base | {"result": {"field": [{"nested": "prefix " + CALLER_A}]}},
         base | {"result": {"field": {lease: "private"}}},
     ):
-        reply = client.post(COMPLETE, json=data, headers=auth(WORKER_A))
+        reply = client.post(COMPLETE, json=data, headers=auth(CALLER_A))
         assert (reply.status_code, reply.json()) == (422, {"code": "invalid_input"})
-        safe(reply, WORKER_A, lease)
+        safe(reply, CALLER_A, lease)
     for wire in (b"1e999", b"NaN", rb'"\ud800"', b'{"x":1,"x":2}'):
         body = json.dumps(base).encode().replace(b'"result": {}', b'"result": {"x": ' + wire + b"}")
         reply = client.post(
-            COMPLETE, content=body, headers={**auth(WORKER_A), "Content-Type": "application/json"}
+            COMPLETE, content=body, headers={**auth(CALLER_A), "Content-Type": "application/json"}
         )
         assert (reply.status_code, reply.json()) == (422, {"code": "invalid_input"})
-        safe(reply, WORKER_A, lease)
+        safe(reply, CALLER_A, lease)
 
     # Including JSON overhead, the shorter version is exactly 16 KiB in UTF-8.
     value = {"text": "🙂" * 4093 + "x"}
@@ -319,12 +322,12 @@ def test_completion_validation_sdk_byte_limit_and_no_secret_echo(enabled_workers
         200,
         {"request_id": ID, "state": "succeeded", "result": value},
     )
-    safe(reply, WORKER_A, lease)
-    assert WORKER_A not in caplog.text and lease not in caplog.text
+    safe(reply, CALLER_A, lease)
+    assert CALLER_A not in caplog.text and lease not in caplog.text
 
 
-def test_expired_work_is_blocked_on_later_claim_not_requeued(enabled_workers, monkeypatch):
-    client, _, _ = enabled_workers
+def test_expired_work_is_blocked_on_later_claim_not_requeued(enabled_callers, monkeypatch):
+    client, _, _ = enabled_callers
     now = 1_000_000_000
     monkeypatch.setattr(interactions, "time_ns", lambda: now)
     assert submit(client, KEY_A, 1).status_code == 200
@@ -339,31 +342,31 @@ def test_expired_work_is_blocked_on_later_claim_not_requeued(enabled_workers, mo
 
 
 def test_store_failures_are_sanitized_and_do_not_fall_back(
-    enabled_workers, layout, monkeypatch, caplog, capsys
+    enabled_callers, layout, monkeypatch, caplog, capsys
 ):
-    client, a, b = enabled_workers
+    client, a, b = enabled_callers
     (layout[1] / "daily_digest").rename(layout[1] / "removed")
     reply = claim(client)
     assert (reply.status_code, reply.json()) == (503, {"code": "store_unavailable"})
-    safe(reply, WORKER_A)
-    assert claim(client, WORKER_B).json() is None
+    safe(reply, CALLER_A)
+    assert claim(client, CALLER_B).json() is None
 
-    private = "private failure text " + WORKER_B
+    private = "private failure text " + CALLER_B
 
     def crash(*_args):
         raise RuntimeError(private)
 
     monkeypatch.setattr(ModuleInteractions, "claim_remote", crash)
-    reply = claim(client, WORKER_B)
+    reply = claim(client, CALLER_B)
     assert (reply.status_code, reply.json()) == (500, {"code": "internal_error"})
-    safe(reply, private, WORKER_B)
+    safe(reply, private, CALLER_B)
     captured = capsys.readouterr()
     assert private not in caplog.text + captured.out + captured.err
     assert a.requests == b.requests == []
 
 
 @pytest.mark.parametrize(
-    "worker",
+    "caller",
     [
         binding(KEY_A),
         binding(KEY_B),
@@ -377,27 +380,27 @@ def test_store_failures_are_sanitized_and_do_not_fall_back(
         binding() | {"storage_token": WRONG},
     ],
 )
-def test_worker_credential_and_subject_config_validation(layout, worker):
+def test_caller_credential_and_subject_config_validation(layout, caller):
     with pytest.raises(ValidationError) as error:
-        MultiuserSettings.model_validate({**config_for(layout), "interaction_workers": [worker]})
-    assert worker["token"] not in str(error.value)
+        MultiuserSettings.model_validate({**config_for(layout), "interaction_callers": [caller]})
+    assert caller["token"] not in str(error.value)
     assert WRONG not in str(error.value)
 
 
-def test_worker_tokens_cannot_be_reused_even_across_subjects(layout):
+def test_caller_tokens_cannot_be_reused_even_across_subjects(layout):
     with pytest.raises(ValidationError, match="aliased multiuser credentials"):
         MultiuserSettings.model_validate(
             {
                 **config_for(layout),
-                "interaction_workers": [binding(), binding(WORKER_A, "preview-b")],
+                "interaction_callers": [binding(), binding(CALLER_A, "preview-b")],
             }
         )
-    with pytest.raises(ValidationError, match="workers require interaction catalog and roots"):
-        MultiuserSettings.model_validate({**configuration(), "interaction_workers": [binding()]})
+    with pytest.raises(ValidationError, match="callers require interaction catalog and roots"):
+        MultiuserSettings.model_validate({**configuration(), "interaction_callers": [binding()]})
 
 
 @pytest.mark.parametrize("reason", ["unknown", "no_jobs", "other_account_only", "uninitialized"])
-def test_worker_provisioning_checked_by_serve_and_config_cli(layout, reason, monkeypatch, capsys):
+def test_caller_provisioning_checked_by_serve_and_config_cli(layout, reason, monkeypatch, capsys):
     catalog, a, b = layout
     if reason == "unknown":
         provision(a, "daily_digest", {})
@@ -410,9 +413,9 @@ def test_worker_provisioning_checked_by_serve_and_config_cli(layout, reason, mon
         if reason == "uninitialized":
             (a / "daily_digest").mkdir(mode=0o700)
 
-    config = {**config_for(layout), "interaction_workers": [binding()]}
+    config = {**config_for(layout), "interaction_callers": [binding()]}
     settings = MultiuserSettings.model_validate(config)
-    with pytest.raises(ValueError, match="worker requires"):
+    with pytest.raises(ValueError, match="caller requires"):
         create_multiuser_app(settings)
     file = a.parent / "api.json"
     file.write_text(json.dumps(config))
@@ -424,12 +427,12 @@ def test_worker_provisioning_checked_by_serve_and_config_cli(layout, reason, mon
         assert list((a / "daily_digest").iterdir()) == []
 
 
-@pytest.mark.parametrize("workers", [{}, {"interaction_workers": []}])
-def test_worker_routes_are_opt_in_even_with_browser_interactions_enabled(layout, workers):
-    settings = MultiuserSettings.model_validate({**config_for(layout), **workers})
+@pytest.mark.parametrize("callers", [{}, {"interaction_callers": []}])
+def test_caller_routes_are_opt_in_even_with_browser_interactions_enabled(layout, callers):
+    settings = MultiuserSettings.model_validate({**config_for(layout), **callers})
     with TestClient(create_multiuser_app(settings), base_url=ORIGIN) as client:
         for path in (CLAIM, COMPLETE):
-            for headers in ({}, auth(KEY_A), auth(WORKER_A)):
+            for headers in ({}, auth(KEY_A), auth(CALLER_A)):
                 reply = client.post(path, headers=headers, json={})
                 assert (reply.status_code, reply.json()) == (404, {"code": "not_found"})
-                safe(reply, WORKER_A)
+                safe(reply, CALLER_A)

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ear_module_sdk import ModuleContext
 
-TOKEN_FILE = Path("/run/secrets/interaction_worker_token")
+TOKEN_FILE = Path("/run/secrets/interaction_caller_token")
 
 
 def digest(_request_id, payload, settings):
@@ -43,9 +43,9 @@ def read_token():
 def main():
     with ModuleContext.connect(
         "daily_digest",
-        interaction_worker_url="http://api:8086",
-        interaction_worker_token=read_token(),
-        interaction_worker_host="127.0.0.1:18286",
+        interaction_caller_url="http://api:8086",
+        interaction_caller_token=read_token(),
+        interaction_caller_host="127.0.0.1:18286",
     ) as ctx:
         tasks = ctx.tasks
         if tasks is None:

@@ -45,17 +45,12 @@ from ear_api.location_upload import CONFIRM, LOCATION_UPLOADS
 from ear_api.managed_accounts_http import ACCOUNT_RUNTIME, ME, ManagedAccountsHTTP
 from ear_api.managed_extensions import load_managed_catalog
 from ear_api.models import load_json_object
-from ear_api.module_access_v1 import PrivateModuleDispatch, PrivateModuleSettings, legacy_export
 from ear_api.module_manifests import InstalledCatalog, discover_installed_modules
-from ear_api.module_tasks import ModuleTasks
+from ear_api.module_tasks import ModuleTaskDispatch, ModuleTasks, ModuleTaskSettings
 from ear_api.module_web_paths import ASSET_BASENAME, MODULE_ID
 from ear_api.storage_socket import PrivateStorageRoot, StorageSocketRoot
 from ear_api.upstream import GatewayError, Upstream
 from ear_api.user_modules import UserModules
-
-
-def __getattr__(name: str):
-    return legacy_export(name)
 
 
 def create_app(*args, **kwargs):
@@ -112,7 +107,7 @@ class ManagedServerSettings(BaseModel):
         )
 
 
-class MultiuserSettings(PrivateModuleSettings):
+class MultiuserSettings(ModuleTaskSettings):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
     mode: Literal["preview", "production"] = "preview"
     accounts: tuple[Settings, ...]
@@ -1205,7 +1200,7 @@ def create_multiuser_app(
         with managed.directory.personal_admission(bearer, identity, prebound=prebound):
             yield
 
-    private_modules = PrivateModuleDispatch(
+    private_modules = ModuleTaskDispatch(
         settings,
         neutral,
         ModuleTasks(

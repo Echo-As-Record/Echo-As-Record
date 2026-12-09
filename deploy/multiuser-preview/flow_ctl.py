@@ -74,7 +74,7 @@ from ear_module_sdk import ModuleInteractions
 os.umask(0o077)
 s = MultiuserSettings.model_validate(json.load(sys.stdin))
 paths=s.interaction_paths()
-cat=s.model_copy(update={'interaction_workers': ()}).load_interaction_catalog()
+cat=s.model_copy(update={'interaction_callers': ()}).load_interaction_catalog()
 assert paths
 assert {name for name,item in cat.items() if item.external} == {'daily_digest','recording_demo'}
 i=cat['recording_demo'].manifest.interaction
@@ -649,7 +649,7 @@ with psycopg.connect(target(lane)) as conn:
             binding = account["bindings"][0]
             binding["storage_token"] = b["api_binding"]["storage_token"]
             bearer = secrets.token_urlsafe(32)
-            config["interaction_workers"].append(
+            config["interaction_callers"].append(
                 {"subject": binding["subject"], "module_id": "recording_demo", "token": bearer}
             )
             cfg = {
@@ -661,7 +661,7 @@ with psycopg.connect(target(lane)) as conn:
                 **b["worker"],
             }
             self.put(
-                "worker", lane, **{"lane.json": json.dumps(cfg), "interaction_worker_token": bearer}
+                "worker", lane, **{"lane.json": json.dumps(cfg), "interaction_caller_token": bearer}
             )
         ctl.save(self.private / "active-api.json", config)
         self.sandbox(

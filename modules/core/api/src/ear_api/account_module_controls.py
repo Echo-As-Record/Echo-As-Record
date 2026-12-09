@@ -153,7 +153,6 @@ class AccountModuleControls:
         managed_grants: Collection[str] = (),
         claim_modules: Collection[str] = (),
         settings_readers: Collection[str] = (),
-        settings_workers: Collection[str] = (),  # v1 keyword alias
     ) -> None:
         if subject is not None and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", subject) is None:
             raise ValueError("invalid module controls lane")
@@ -171,9 +170,7 @@ class AccountModuleControls:
             or (key in managed_grants and item.external)
         }
         self._allowed = frozenset(declarations)
-        if settings_readers and settings_workers:
-            raise ValueError("conflicting module settings readers")
-        self._settings_readers = self._allowed.intersection(settings_readers or settings_workers)
+        self._settings_readers = self._allowed.intersection(settings_readers)
         self._claim_modules = frozenset(
             k
             for k in claim_modules

@@ -10,27 +10,34 @@ from typing import Any, TypedDict
 
 import httpx
 import pytest
-from ear_module_sdk import ModuleContext, RemoteModuleWorker, WorkerCompletionUnknown, WorkerError
+from ear_module_sdk import (
+    ModuleContext,
+    ModuleTaskClient,
+    ModuleTaskCompletionUnknown,
+    ModuleTaskError,
+    TaskSettings,
+)
+from ear_module_sdk.managed_materials import ManagedMaterialConsumer
 
 URL = "http://ear-api:8086"
 HOST = "preview.example.invalid:8443"
 TOKEN = "t" * 43
 CLAIM_ID = "a1" * 32
 REQUEST_ID = "ac14336e-42da-4cb5-be3f-96409f211c51"
-CLAIM = "/v1/module-worker/claim"
-COMPLETE = "/v1/module-worker/complete"
+CLAIM = "/v1/module-tasks/claim"
+COMPLETE = "/v1/module-tasks/complete"
 
 
-class WorkerOptions(TypedDict):
-    interaction_worker_url: str
-    interaction_worker_token: str
-    interaction_worker_host: str
+class CallerOptions(TypedDict):
+    interaction_caller_url: str
+    interaction_caller_token: str
+    interaction_caller_host: str
 
 
-OPTIONS: WorkerOptions = {
-    "interaction_worker_url": URL,
-    "interaction_worker_token": TOKEN,
-    "interaction_worker_host": HOST,
+OPTIONS: CallerOptions = {
+    "interaction_caller_url": URL,
+    "interaction_caller_token": TOKEN,
+    "interaction_caller_host": HOST,
 }
 
 
@@ -79,9 +86,12 @@ def install(
 
     def dispatch(request: httpx.Request) -> httpx.Response:
         requests.append(request)
-        assert request.method == "POST"
         assert request.url == URL + request.url.path
-        assert request.url.path in {CLAIM, COMPLETE}
+        assert (request.method, request.url.path) in {
+            ("POST", CLAIM),
+            ("POST", COMPLETE),
+            ("GET", "/v1/module-tasks/settings"),
+        }
         assert request.headers.get_list("Host") == [HOST]
         assert request.headers.get_list("Authorization") == [f"Bearer {TOKEN}"]
         assert request.headers["Content-Type"] == "application/json"
@@ -111,6 +121,60 @@ def assert_redacted(exc: BaseException) -> None:
     assert exc.__cause__ is None and exc.__context__ is None
 
 
+def test_managed_settings_use_bound_identity_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = {"admin": {"revision": 1, "values": {}}, "user": claim()["settings"]}
+    _, requests = install(monkeypatch, lambda _: response(settings))
+    with ModuleContext.connect("sample", **OPTIONS) as ctx:
+        assert ctx.tasks is not None
+        assert ctx.tasks.task_settings() == TaskSettings.from_claim(settings)
+    assert [(r.method, r.url.path, r.content) for r in requests] == [
+        ("GET", "/v1/module-tasks/settings", b"")
+    ]
+
+
+def test_managed_material_uses_task_routes_and_one_use_ticket(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ticket = {"proof": "opaque"}
+    receipt = {"id": REQUEST_ID, "claim_token": "r" * 43}
+    calls = []
+
+    def dispatch(_transport, request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == f"Bearer {TOKEN}"
+        calls.append((request.method, request.url.path, json.loads(request.read())))
+        if request.url.path == COMPLETE:
+            return response({"state": "dispatched"})
+        return response(
+            {
+                "job": {
+                    **receipt,
+                    "source": "sample",
+                    "material": {
+                        "kind": "text",
+                        "version": 1,
+                        "material_id": "sample",
+                        "captured_at": "2000-01-01T00:00:00Z",
+                        "media_type": "text/plain",
+                    },
+                    "payload_base64": "YWJj",
+                    "settings": {"admin": {}, "user": {}},
+                }
+            }
+        )
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", dispatch)
+    contents = []
+    with ManagedMaterialConsumer(
+        "https://api.example.invalid", caller_token=TOKEN, module_id="sample"
+    ) as client:
+        assert (
+            client.run_once(lambda _, stream: contents.append(stream.read()), ticket=ticket)
+            == "done"
+        )
+    assert contents == [b"abc"]
+    assert calls == [("POST", CLAIM, {"ticket": ticket}), ("POST", COMPLETE, receipt)]
+
+
 def test_task_only_success_and_idle(monkeypatch: pytest.MonkeyPatch) -> None:
     expected = {"request_id": REQUEST_ID, "state": "succeeded", "result": {"summary": "résumé"}}
     calls = 0
@@ -137,7 +201,7 @@ def test_task_only_success_and_idle(monkeypatch: pytest.MonkeyPatch) -> None:
     transports, requests = install(monkeypatch, handle_request)
     with ModuleContext.connect("sample", **OPTIONS) as ctx:
         tasks = ctx.tasks
-        assert isinstance(tasks, RemoteModuleWorker)
+        assert isinstance(tasks, ModuleTaskClient)
         assert ctx.interactions is None and ctx.models is None
         assert not requests and TOKEN not in repr(tasks)
         with pytest.raises(RuntimeError, match="Storage is not configured"):
@@ -147,7 +211,7 @@ def test_task_only_success_and_idle(monkeypatch: pytest.MonkeyPatch) -> None:
         with pytest.raises(ValueError, match="handler must be callable"):
             tasks.run_once(None)  # type: ignore[arg-type]
     assert len(transports) == 1 and transports[0].closed
-    with pytest.raises(WorkerError, match="worker_closed"):
+    with pytest.raises(ModuleTaskError, match="module_caller_closed"):
         tasks.run_once(handler)
     assert [request.url.path for request in requests] == [CLAIM, COMPLETE, CLAIM]
 
@@ -155,21 +219,21 @@ def test_task_only_success_and_idle(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize(
     "overrides",
     [
-        {"interaction_worker_url": None},
-        {"interaction_worker_token": None},
-        {"interaction_worker_host": None},
-        {"interaction_worker_url": f"http://{TOKEN}@ear-api:8086"},
-        {"interaction_worker_url": f"{URL}/other"},
-        {"interaction_worker_url": f"{URL}?"},
-        {"interaction_worker_url": f"{URL}#"},
-        {"interaction_worker_url": "http://ear-api:0"},
-        {"interaction_worker_host": "https://preview.example.invalid"},
-        {"interaction_worker_host": "[bad]:8086"},
-        {"interaction_worker_host": "preview.example.invalid:"},
-        {"interaction_worker_host": "preview.example.invalid:65536"},
-        {"interaction_worker_host": f"{HOST}\r\nAuthorization: Bearer {TOKEN}"},
-        {"interaction_worker_token": TOKEN + "\n"},
-        {"interaction_worker_token": "SECRET_INPUT"},
+        {"interaction_caller_url": None},
+        {"interaction_caller_token": None},
+        {"interaction_caller_host": None},
+        {"interaction_caller_url": f"http://{TOKEN}@ear-api:8086"},
+        {"interaction_caller_url": f"{URL}/other"},
+        {"interaction_caller_url": f"{URL}?"},
+        {"interaction_caller_url": f"{URL}#"},
+        {"interaction_caller_url": "http://ear-api:0"},
+        {"interaction_caller_host": "https://preview.example.invalid"},
+        {"interaction_caller_host": "[bad]:8086"},
+        {"interaction_caller_host": "preview.example.invalid:"},
+        {"interaction_caller_host": "preview.example.invalid:65536"},
+        {"interaction_caller_host": f"{HOST}\r\nAuthorization: Bearer {TOKEN}"},
+        {"interaction_caller_token": TOKEN + "\n"},
+        {"interaction_caller_token": "SECRET_INPUT"},
     ],
 )
 def test_invalid_configuration_is_rejected_before_network(
@@ -183,13 +247,13 @@ def test_invalid_configuration_is_rejected_before_network(
     assert not transports
 
 
-def test_context_ignores_worker_environment_and_closes_on_setup_error(
+def test_context_ignores_caller_environment_and_closes_on_setup_error(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     transports, _requests = install(monkeypatch, lambda _: pytest.fail("unexpected network"))
-    monkeypatch.setenv("EAR_INTERACTION_WORKER_URL", URL)
-    monkeypatch.setenv("EAR_INTERACTION_WORKER_TOKEN", TOKEN)
-    monkeypatch.setenv("EAR_INTERACTION_WORKER_HOST", HOST)
+    monkeypatch.setenv("EAR_INTERACTION_CALLER_URL", URL)
+    monkeypatch.setenv("EAR_INTERACTION_CALLER_TOKEN", TOKEN)
+    monkeypatch.setenv("EAR_INTERACTION_CALLER_HOST", HOST)
     ready = tmp_path.resolve() / "sample"
     ready.mkdir()
     with ModuleContext.connect("sample", runtime_directory=ready) as ctx:
@@ -245,7 +309,7 @@ def test_invalid_claim_never_runs_handler(monkeypatch: pytest.MonkeyPatch, value
     _transports, requests = install(monkeypatch, lambda _: response(value))
     with ModuleContext.connect("sample", **OPTIONS) as ctx:
         assert ctx.tasks is not None
-        with pytest.raises(WorkerError, match="worker_invalid_response") as caught:
+        with pytest.raises(ModuleTaskError, match="module_caller_invalid_response") as caught:
             ctx.tasks.run_once(lambda *_: pytest.fail("unexpected execution"))
     assert len(requests) == 1
     assert_redacted(caught.value)
@@ -278,7 +342,7 @@ def test_streaming_response_is_bounded_and_rejects_malformed_json(
     install(monkeypatch, lambda _: reply)
     with ModuleContext.connect("sample", **OPTIONS) as ctx:
         assert ctx.tasks is not None
-        with pytest.raises(WorkerError, match="worker_invalid_response") as caught:
+        with pytest.raises(ModuleTaskError, match="module_caller_invalid_response") as caught:
             ctx.tasks.run_once(lambda *_: pytest.fail("unexpected execution"))
     assert stream.closed and stream.reads == reads
     assert_redacted(caught.value)
@@ -291,7 +355,7 @@ def test_lost_claim_response_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> 
     _transports, requests = install(monkeypatch, handle)
     with ModuleContext.connect("sample", **OPTIONS) as ctx:
         assert ctx.tasks is not None
-        with pytest.raises(WorkerError, match="worker_transport_error") as caught:
+        with pytest.raises(ModuleTaskError, match="module_caller_transport_error") as caught:
             ctx.tasks.run_once(lambda *_: pytest.fail("no validated claim"))
     assert_redacted(caught.value)
     assert [r.url.path for r in requests] == [CLAIM]
@@ -315,7 +379,7 @@ def test_non_200_is_closed_unread_and_never_retried(
 
     with ModuleContext.connect("sample", **OPTIONS) as ctx:
         assert ctx.tasks is not None
-        error = WorkerError if phase == CLAIM else WorkerCompletionUnknown
+        error = ModuleTaskError if phase == CLAIM else ModuleTaskCompletionUnknown
         with pytest.raises(error) as caught:
             ctx.tasks.run_once(handler)
     assert type(caught.value) is error and caught.value.status_code == status
@@ -396,7 +460,7 @@ def test_handler_failure_or_success_is_not_reexecuted_on_unconfirmed_completion(
     _transports, requests = install(monkeypatch, handle)
     with ModuleContext.connect("sample", **OPTIONS) as ctx:
         assert ctx.tasks is not None
-        with pytest.raises(WorkerCompletionUnknown, match="completion_unknown") as caught:
+        with pytest.raises(ModuleTaskCompletionUnknown, match="completion_unknown") as caught:
             ctx.tasks.run_once(handler)
     assert caught.value.request_id == REQUEST_ID
     assert_redacted(caught.value)
@@ -434,7 +498,7 @@ def test_actual_loopback_transport_uses_fixed_host_and_ignores_proxy_and_cookies
         thread.start()
         try:
             options = OPTIONS.copy()
-            options["interaction_worker_url"] = f"http://127.0.0.1:{server.server_port}/"
+            options["interaction_caller_url"] = f"http://127.0.0.1:{server.server_port}/"
             with ModuleContext.connect("sample", **options) as ctx:
                 assert ctx.tasks is not None
                 assert ctx.tasks.run_once(lambda *_: {}) == result

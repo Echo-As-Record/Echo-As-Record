@@ -343,7 +343,7 @@ def test_isolated_preparation_and_mapped_api(request, monkeypatch, external):
         )
         if external:
             assert http.get(flow.ACCOUNTS, headers=origin_headers).status_code == 401
-            assert http.get("/v1/module-worker/permit", headers=origin_headers).status_code == 404
+            assert http.get("/v1/module-tasks/permit", headers=origin_headers).status_code == 404
             # Mismatched origins must not consume the pre-warmed slot.
             rejected = flow._call(
                 http, key, "POST", flow.ACCOUNT_RUNTIME, 403, headers={"Host": public_host}, json={}
