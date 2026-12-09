@@ -1,0 +1,188 @@
+"""Owner-side activation and reconciliation for both portable packages."""
+
+from __future__ import annotations
+
+import threading
+from contextlib import closing, contextmanager
+from functools import partial
+from pathlib import Path
+
+import provision_accounts as pa
+from ear_api.account_directory import AccountDirectory
+from ear_api.interaction_paths import require_private_settings_root
+from ear_api.multiuser import MultiuserSettings, create_multiuser_app
+from ear_api.portable_bootstrap import _read
+
+from .isolation import jail
+from .link import compose_worker, ping
+from .runtime import Backend, native_worker
+
+NATS_SHA256 = "d3b195ee2263456a0b1e9fa4b5b36780ce89d88b7e4d167686237a557b59d4eb"
+
+
+def _restore(backend: Backend, subject: str):
+    inv = backend.inventory
+    root = inv.managed_runtime_resources_directory / subject
+    require_private_settings_root(root)
+    plan = pa.Plan.model_validate(pa.read_document(root / "plan.json"))
+    if plan.subject != subject or pa.read_document(root / "intake.json") != {
+        "version": 1,
+        "claim": plan.claim,
+    }:
+        raise pa.UnknownOutcome("missing account binding")
+    lane = pa.Lane(plan, root)
+    descriptor = pa.read_document(inv.managed_runtime_directory / (subject + ".json"))
+    if descriptor is None:
+        raise pa.UnknownOutcome("missing account descriptor")
+    verified = backend(lane, lambda: None, resume=True)
+    if descriptor != pa._dto(lane, inv, verified):
+        raise pa.UnknownOutcome("changed account descriptor")
+
+
+@contextmanager
+def activate(bundle: Path, data: Path, config: Path, open_cluster, *, compose: bool):
+    # The old immutable bootstrap file is still the exact identity and origin
+    # binding. Add a versioned runtime alongside it; never edit or reset a login.
+    base = MultiuserSettings.model_validate_json(_read(config) or b"")
+    identity = data / "identity/accounts.json"
+    if (
+        not base.account_directory_only
+        or base.account_directory_file != identity
+        or base.server is None
+    ):
+        raise ValueError("unexpected installation profile")
+    marker = _read(data / ".ear-portable-instance-v1")
+    if marker is None or marker != _read(config.parent / ".ear-portable-instance-v1"):
+        raise ValueError("installation markers disagree")
+    instance = marker.decode("ascii").strip()
+    directory = AccountDirectory(identity)
+    rows = directory.runtime_snapshot()
+    root = data / "personal"
+    receipt = data / "personal.json"
+    expected = {
+        "version": 1,
+        "instance": instance,
+        "boundary": "compose-uid-v1" if compose else "native-namespace-v1",
+    }
+    prior = pa.read_document(receipt)
+    if prior is None:
+        if any(status in ("ready", "pending") for _, _, status in rows) or root.exists():
+            raise pa.UnknownOutcome("refusing to adopt incomplete personal runtime")
+        pa.write_document(receipt, expected)
+    elif prior != expected:
+        raise pa.UnknownOutcome("personal runtime binding changed")
+    active = data / "personal-active.json"
+    binding = pa.read_document(active)
+    names = ("resources", "registry", "policy", "pg", "sockets", "brokers")
+    if binding is None:
+        if any(status in ("ready", "pending") for _, _, status in rows):
+            raise pa.UnknownOutcome("missing personal runtime receipt")
+        pa.child_directory(data, "personal")
+        for name in names:
+            pa.child_directory(root, name)
+    else:
+        if binding != expected:
+            raise pa.UnknownOutcome("wrong personal runtime receipt")
+        for path in (root, *(root / name for name in names)):
+            require_private_settings_root(path)
+        if not (root / "pg/cluster.json").is_file():
+            raise pa.UnknownOutcome("missing private cluster")
+    origin = base.server.public_origin
+    settings = MultiuserSettings.model_validate(
+        dict(
+            mode="production",
+            managed_accounts_only=True,
+            server=base.server,
+            accounts=[],
+            account_directory_file=identity,
+            managed_runtime_resources_directory=root / "resources",
+            managed_runtime_directory=root / "registry",
+            account_module_settings_directory=root / "policy",
+            account_models_disabled=True,
+            approved_model_base_urls=[],
+            portable_storage_socket_directory=root / "sockets",
+        )
+    )
+    pg = root / "pg/run"
+    if compose:
+        ping()
+        worker = partial(compose_worker, pg)
+    else:
+        helper, rootfs = bundle / "bwrap", bundle / "rootfs"
+        probe = pa.child_directory(root, "probe")
+        with jail.start_worker(
+            helper,
+            jail.Lane(rootfs, probe),
+            ("/python/bin/python3.12", "-IBc", "import ear_storage, ear_llm_gateway, uvicorn"),
+        ) as child:
+            try:
+                if child.wait(timeout=12):
+                    raise RuntimeError("native process confinement unavailable")
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        worker = partial(native_worker, helper, rootfs, pg)
+    with open_cluster(bundle / "postgresql", root / "pg", instance) as admin:
+        inv = pa.PortableInventory.model_validate(
+            dict(
+                instance_id=instance,
+                boundary=expected["boundary"],
+                account_directory_file=identity,
+                managed_runtime_directory=root / "registry",
+                managed_runtime_resources_directory=root / "resources",
+                policy_root=root / "policy",
+                public_origin=origin,
+                postgres_socket_root=pg,
+                postgres_admin_dsn=admin,
+                nats_server_sha256=NATS_SHA256,
+            )
+        )
+        with closing(
+            Backend(inv, bundle / "nats/nats-server", root / "brokers", root / "sockets", worker)
+        ) as backend:
+            for subject, state, status in rows:
+                if state == "active" and status == "ready":
+                    _restore(backend, subject)
+            app = create_multiuser_app(settings)
+            pa.write_document(active, expected)
+            yield app, partial(_watch, backend, directory)
+
+
+@contextmanager
+def _watch(backend: Backend, directory: AccountDirectory, server):
+    stop = threading.Event()
+    failed = threading.Event()
+
+    def monitor():
+        try:
+            while not stop.wait(0.5):
+                for subject, (_lane, owned, healthy, _) in list(backend.live.items()):
+                    state, status = directory.runtime_status(subject)
+                    if state != "active" or status not in ("pending", "ready"):
+                        del backend.live[subject]
+                        owned.close()
+                    else:
+                        healthy()
+                for subject, state, status in directory.runtime_snapshot():
+                    if state == "active" and status == "ready" and subject not in backend.live:
+                        _restore(backend, subject)
+                if directory.pending_initializations():
+                    pa.reconcile_once(
+                        pa.PortableConfig(backend.inventory),
+                        directory,
+                        backend,
+                        stopping=stop.is_set,
+                    )
+        except Exception:
+            failed.set()
+            server.should_exit = True
+
+    thread = threading.Thread(target=monitor, name="portable-provisioner")
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join()
+        if failed.is_set():
+            raise RuntimeError("account supervision stopped")

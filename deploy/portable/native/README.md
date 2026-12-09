@@ -49,9 +49,13 @@ EAR_PORTABLE_NATIVE_ARCHIVE=/path/to/ear-portable-linux-x86_64.tar.gz \
 
 归档验收在 Linux 测试机使用 `libseccomp.so.2` 禁止被启动的服务及其子进程调用 `connect(2)`，同时清空命令搜索路径并使用全新的 XDG 目录。该库不是最终用户的启动依赖。另设 `EAR_PORTABLE_CHROME=/path/to/chromium` 可在该测试的合成实例上用无头浏览器创建并登录普通账号，重启后再核对账号目录；浏览器验收机另需 Node.js。
 
-### 从 Git 提交构建并验证数据库组件
+### 从 Git 提交构建完整候选包
 
-发布验收使用 `release.py` 从指定提交的 `git archive` 构建，而非打包当前工作树或复用测试机上的程序。维护者需 Python 3.12+、Docker、上文的固定解释器归档和[官方 PostgreSQL 17.12 源码](https://ftp.postgresql.org/pub/source/v17.12/postgresql-17.12.tar.bz2)。另需[官方 Linux x86-64 NATS 2.11.15 归档](https://github.com/nats-io/nats-server/releases/tag/v2.11.15)。构建器校验三个上游源码/制品摘要，在固定 Debian 12 基线编译使用的数据库，并附带许可证。Docker、编译器和下载仅用于发布方制包，不是用户启动的前置依赖。
+下列步骤在**发布机器**上完成。仅运行前面的 `build.py --python-archive ...` 会得到用于开发验证的账号目录包，不含数据库、消息服务和隔离工作进程。正式候选请使用 `release.py`。
+
+发布验收使用 `release.py` 从指定提交的 `git archive` 构建，而非打包当前工作树或复用测试机上的程序。维护者需 Python 3.12+、Docker、上文的固定解释器归档和[官方 PostgreSQL 17.12 源码](https://ftp.postgresql.org/pub/source/v17.12/postgresql-17.12.tar.bz2)。另需[官方 Linux x86-64 NATS 2.11.15 归档](https://github.com/nats-io/nats-server/releases/tag/v2.11.15)。构建器核验这三份输入后，在固定 Debian 12 基线上构建。另需 [Bubblewrap 0.13.1 官方源码](https://github.com/containers/bubblewrap/releases/download/v0.13.1/bubblewrap-0.13.1.tar.xz)，SHA256 `0e85c8702248b8dd64144f594147553650cdd0e4c951690345faace79c217c4d`。可显式传入 `--bwrap-source`，否则 `release.py` 在发布主机用 curl 下载并校验，再只读挂入构建容器，编译前再次校验。Docker、编译器和下载仅用于发布方制包，不是用户启动的前置依赖。
+
+构建输出自带非 setuid、无文件能力的 `bwrap` 和对应 `libcap`、`libseccomp`、只读的工作进程程序树 `rootfs`、独立的受信 `control` 模块以及 `notices` 里的版权、许可证、Bubblewrap 对应源码与所用 Debian 软件包版本。正式分发时还须按各许可证提供对应上游源代码。隔离工作进程要求内核和站点策略允许非特权用户命名空间、挂载隔离、seccomp 等[运行条件](../isolation/README.md)；辅助程序存在不表示内核允许开通。不要用 setuid、特权容器或关闭宿主策略来解决此类拒绝。
 
 ```sh
 sha=$(git rev-parse HEAD)

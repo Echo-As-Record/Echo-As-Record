@@ -104,8 +104,11 @@ def serve_control(listener, server, done):
 
 def run(paths, port):
     import uvicorn
-    from ear_api.cli import _load_config
-    from ear_api.multiuser import MultiuserSettings, create_multiuser_app
+
+    bundle = Path(__file__).resolve().parent
+    sys.path[:0] = [str(bundle / "control"), str(bundle)]
+    from cluster import open_cluster
+    from portable.control import activate
 
     data, config, handoff = paths
     # The API itself runs in this foreground process: no PID-file signalling, no orphan.
@@ -137,31 +140,39 @@ def run(paths, port):
             check=True,
             stdin=subprocess.DEVNULL,
         )
-        settings = MultiuserSettings.model_validate(_load_config(str(cfg)))
-        server = uvicorn.Server(
-            uvicorn.Config(
-                create_multiuser_app(settings),
-                access_log=False,
-                log_level="warning",
-                proxy_headers=False,
-                ws="none",
-                timeout_graceful_shutdown=35,
-            )
-        )
         done = threading.Event()
-        control.listen(4)
-        control.settimeout(0.25)
-        thread = threading.Thread(target=serve_control, args=(control, server, done), daemon=True)
-        thread.start()
-        print(f"Private Web/API: http://127.0.0.1:{port}/  |  owner handoff: {owner}", flush=True)
+        thread = None
         try:
-            server.run(sockets=[web])
-            if not server.started:
-                raise ValueError("service did not start")
+            with activate(bundle, data, cfg, open_cluster, compose=False) as (app, watch):
+                server = uvicorn.Server(
+                    uvicorn.Config(
+                        app,
+                        access_log=False,
+                        log_level="warning",
+                        proxy_headers=False,
+                        ws="none",
+                        timeout_graceful_shutdown=35,
+                    )
+                )
+                control.listen(4)
+                control.settimeout(0.25)
+                thread = threading.Thread(
+                    target=serve_control, args=(control, server, done), daemon=True
+                )
+                thread.start()
+                with watch(server):
+                    print(
+                        f"Private Web/API: http://127.0.0.1:{port}/  |  owner handoff: {owner}",
+                        flush=True,
+                    )
+                    server.run(sockets=[web])
+                    if not server.started:
+                        raise ValueError("service did not start")
         finally:
             web.close()
             done.set()
-            thread.join(2)
+            if thread is not None:
+                thread.join(2)
 
 
 def main():

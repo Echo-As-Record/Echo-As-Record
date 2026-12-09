@@ -2,22 +2,29 @@
 
 from __future__ import annotations
 
+import hashlib
 import inspect
+import json
 import os
 import platform
 import re
+import secrets
 import shutil
 import socket
 import subprocess
 import sys
 import sysconfig
-from contextlib import closing
+import tempfile
+import time
+from contextlib import ExitStack, closing
 from pathlib import Path
 
+import httpx
 import pytest
 
 from deploy.portable.isolation.jail import Lane, start_worker
 from deploy.portable.isolation.policy import filter_fd
+from deploy.portable.isolation.rootfs import build_rootfs
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "linux" or platform.machine() != "x86_64", reason="Linux x86-64 profile"
@@ -181,3 +188,263 @@ def test_native_worker_uses_only_its_declared_resources(tmp_path, monkeypatch):
         assert (
             secret.read_text() == "A only" and (other / "credential").read_text() == "not granted"
         )
+
+
+def test_builder_rejects_aliases_and_editable_python(tmp_path):
+    python = tmp_path / "python"
+    packages = python / "lib/python3.12/site-packages"
+    for directory in (packages / "ear_storage", packages / "ear_llm_gateway", python / "bin"):
+        directory.mkdir(mode=0o700, parents=True)
+    executable = python / "bin/python3.12"
+    executable.touch(mode=0o700)
+    with pytest.raises(ValueError, match="canonical"):
+        build_rootfs(python, python / "self")
+    (packages / "editable.pth").touch()
+    with pytest.raises(ValueError, match="site hooks"):
+        build_rootfs(python, tmp_path / "untrusted")
+    assert not (tmp_path / "untrusted").exists()
+    (packages / "editable.pth").unlink()
+    (packages / "app").symlink_to(tmp_path)
+    with pytest.raises(ValueError, match="symlink"):
+        build_rootfs(python, tmp_path / "linked")
+    assert not (tmp_path / "linked/python/lib/python3.12/site-packages/app").exists()
+
+
+def _storage_probe():
+    """Executed verbatim under the release interpreter and the stock worker policy."""
+    import asyncio
+    import json
+    import socket
+    import sqlite3
+    import sys
+    from contextlib import closing
+    from pathlib import Path
+
+    import ear_llm_gateway
+    import ear_storage
+    import psycopg
+    import uvicorn
+    from ear_storage.health import HealthProbe
+    from ear_storage.http import create_app
+
+    assert not Path("/proc").exists() and not Path("/etc/passwd").exists()
+    for package in (ear_llm_gateway, ear_storage, psycopg, uvicorn):
+        assert package.__file__ is not None
+        assert Path(package.__file__).is_relative_to("/python/lib/python3.12/site-packages")
+    for family in (socket.AF_INET, socket.AF_INET6):
+        try:
+            socket.socket(family)
+        except PermissionError:
+            continue
+        raise AssertionError("unexpected IP access")
+    state = Path("/state")
+    grants = Path("/grants")
+    assert set(p.name for p in grants.iterdir()) == {".s.PGSQL.5432", "lane.json", "broker.sock"}
+    assert not Path(sys.argv[1]).exists()  # absolute peer credential path on the host
+    with socket.socket(socket.AF_UNIX) as endpoint:
+        endpoint.connect("/grants/broker.sock")
+        endpoint.sendall(b"bound")
+    cfg = json.loads((grants / "lane.json").read_bytes())
+    dsn = cfg["dsn"]
+    with psycopg.connect(dsn, connect_timeout=3) as conn:
+        assert conn.execute(
+            "select current_database(), current_user, inet_server_addr()"
+        ).fetchone() == (cfg["database"], cfg["role"], None)
+    try:
+        psycopg.connect(dsn, dbname=cfg["peer"], connect_timeout=3)
+    except psycopg.OperationalError as exc:
+        assert "permission denied for database" in str(exc)
+    else:
+        raise AssertionError("peer database available")
+    with closing(sqlite3.connect("/state/journal.sqlite3")) as db:
+        assert db.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        db.execute("CREATE TABLE probe (id integer primary key)")
+        db.execute("INSERT INTO probe VALUES (1)")
+        db.commit()
+    app = create_app(ear_storage.StorageService(dsn), health_probe=HealthProbe(dsn))
+
+    async def serve():
+        server = uvicorn.Server(
+            uvicorn.Config(
+                app,
+                uds="/state/storage.sock",
+                access_log=False,
+                proxy_headers=False,
+                log_level="critical",
+                lifespan="off",
+                ws="none",
+                http="h11",
+            )
+        )
+
+        async def shutdown(reader, writer):
+            try:
+                if await reader.readexactly(4) == b"stop":
+                    server.should_exit = True
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        async with await asyncio.start_unix_server(shutdown, path="/state/control.sock"):
+            await server.serve()
+        assert server.started
+
+    asyncio.run(serve())
+    (state / "finished").touch()
+
+
+def _wait_storage(proc, state):
+    deadline = time.monotonic() + 20
+    while proc.poll() is None and time.monotonic() < deadline:
+        if (state / "storage.sock").is_socket():
+            return
+        time.sleep(0.05)
+    if (state / "stage").is_file():
+        pytest.fail("isolated service failed at " + (state / "stage").read_text())
+    pytest.fail("isolated service did not start")
+
+
+def _stop_worker(proc):
+    if proc.poll() is None:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+@pytest.mark.skipif(
+    not (os.getenv("EAR_PORTABLE_BWRAP") and os.getenv("EAR_PORTABLE_SERVICE_RELEASE")),
+    reason="requires trusted Bubblewrap and unpacked native release",
+)
+def test_confined_stock_storage_and_private_postgres(monkeypatch):
+    """Real server + two role-bound databases; no admin credential enters either jail."""
+    import runpy
+
+    from psycopg.conninfo import make_conninfo
+
+    repo = Path(__file__).resolve().parents[1]
+    monkeypatch.syspath_prepend(str(repo / "deploy/account-runtime"))
+    import provision_accounts as provision
+    import provision_local as local
+
+    release = Path(os.environ["EAR_PORTABLE_SERVICE_RELEASE"])
+    helper = Path(os.environ["EAR_PORTABLE_BWRAP"])
+    open_cluster = runpy.run_path(str(release / "cluster.py"))["open_cluster"]
+    with (release / "nats/nats-server").open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    with tempfile.TemporaryDirectory(prefix="ear-uds-") as short, ExitStack() as stack:
+        base = Path(short)
+        pg, identity, registry, lanes, policy = [
+            base / d for d in ("pg", "id", "registry", "lanes", "policy")
+        ]
+        for root in (pg, identity, registry, lanes, policy):
+            root.mkdir(mode=0o700)
+        tree = base / "tree"
+        build_rootfs(release / "python", tree)
+        script = (
+            inspect.getsource(_storage_probe)
+            + """
+try:
+    _storage_probe()
+except BaseException as err:
+    import traceback
+    trace = traceback.extract_tb(err.__traceback__)
+    stage = type(err).__name__ + ':' + ','.join(str(f.lineno) for f in trace)
+    if isinstance(err.__context__, OSError):
+        stage += ' errno:' + str(err.__context__.errno)
+    open('/state/stage','w').write(stage)
+    raise
+"""
+        )
+        (tree / "service.py").write_text(script)
+        instance = secrets.token_hex(16)
+        admin = stack.enter_context(open_cluster(release / "postgresql", pg, instance))
+        inv = provision.PortableInventory.model_validate(
+            {
+                "instance_id": instance,
+                "nats_server_sha256": digest,
+                "postgres_admin_dsn": admin,
+                "postgres_socket_root": pg / "run",
+                "policy_root": policy,
+                "managed_runtime_directory": registry,
+                "managed_runtime_resources_directory": lanes,
+                "account_directory_file": identity / "accounts.json",
+                "public_origin": "http://127.0.0.1:18186",
+                "boundary": "native-namespace-v1",
+            }
+        )
+        credentials = []
+        for name in ("first", "second"):
+            folder = lanes / name
+            folder.mkdir(mode=0o700)
+            lane = provision.Lane(provision._plan(folder / "plan.json", name, inv), folder)
+            dsn = local._database(inv, lane, lambda: None)
+            grants = local._identities(dsn, lane, lambda: None)
+            credentials.append(
+                (
+                    folder,
+                    lane.plan.name,
+                    make_conninfo(dsn, host="/grants"),
+                    grants["api_user"]["token"],
+                )
+            )
+        workers = []
+        for i, (folder, db, dsn, _) in enumerate(credentials):
+            state = folder / "state"
+            state.mkdir(mode=0o700)
+            conf = folder / "lane.json"
+            conf.touch(mode=0o600)
+            conf.write_text(
+                json.dumps(
+                    {
+                        "dsn": dsn,
+                        "database": db,
+                        "role": db + "_owner",
+                        "peer": credentials[1 - i][1],
+                    }
+                )
+            )
+            endpoint = stack.enter_context(socket.socket(socket.AF_UNIX))
+            endpoint.bind(str(folder / "broker.sock"))
+            endpoint.listen(1)
+            endpoint.settimeout(3)
+            layout = Lane(
+                tree,
+                state,
+                (("lane.json", conf),),
+                (
+                    (".s.PGSQL.5432", pg / "run/.s.PGSQL.5432"),
+                    ("broker.sock", folder / "broker.sock"),
+                ),
+            )
+            proc = start_worker(
+                helper,
+                layout,
+                (
+                    "/python/bin/python3.12",
+                    "-IB",
+                    "/service.py",
+                    str(credentials[1 - i][0] / "plan.json"),
+                ),
+            )
+            stack.callback(_stop_worker, proc)
+            workers.append((proc, state, endpoint))
+        for i, (proc, state, endpoint) in enumerate(workers):
+            _wait_storage(proc, state)
+            with endpoint.accept()[0] as peer:
+                peer.settimeout(2)
+                assert peer.recv(16) == b"bound"
+            with httpx.Client(
+                transport=httpx.HTTPTransport(uds=str(state / "storage.sock"), trust_env=False),
+                base_url="http://localhost",
+                trust_env=False,
+                timeout=5,
+            ) as client:
+                assert client.get("/health/ready").status_code == 200
+                for who, code in ((i, 200), (1 - i, 401)):
+                    headers = {"Authorization": "Bearer " + credentials[who][3]}
+                    assert client.get("/v1/identity", headers=headers).status_code == code
+        for proc, state, _ in workers:
+            with socket.socket(socket.AF_UNIX) as control:
+                control.settimeout(2)
+                control.connect(str(state / "control.sock"))
+                control.sendall(b"stop")
+            assert proc.wait(timeout=10) == 0 and (state / "finished").is_file()

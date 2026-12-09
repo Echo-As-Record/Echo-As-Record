@@ -77,7 +77,7 @@ class Journal:
             self._validate_files()
             # Keep the directory and actual DB inode pinned for the owner's lifetime.
             self._conn = sqlite3.connect(
-                f"/proc/self/fd/{directory}/{target.name}", check_same_thread=False
+                self._sqlite_path(directory, target), check_same_thread=False
             )
             self._conn.row_factory = sqlite3.Row
             self._validate_files()
@@ -120,6 +120,10 @@ class Journal:
             if isinstance(exc, ValueError) and str(exc) == "journal_already_owned":
                 raise
             raise ValueError("journal_unavailable") from None
+
+    @staticmethod
+    def _sqlite_path(directory: int, target: Path) -> str:
+        return f"/proc/self/fd/{directory}/{target.name}"
 
     @staticmethod
     def _private_file(info):

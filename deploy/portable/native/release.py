@@ -15,7 +15,14 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 def release(
-    revision: str, python: Path, postgres: Path, nats: Path, output: Path, scratch: Path
+    revision: str,
+    python: Path,
+    postgres: Path,
+    nats: Path,
+    output: Path,
+    scratch: Path,
+    *,
+    bwrap_source: Path | None = None,
 ) -> None:
     if os.path.lexists(output):
         raise FileExistsError("refusing to overwrite release")
@@ -33,7 +40,31 @@ def release(
             ["git", "archive", "--format=tar", f"--output={archive}", commit], cwd=ROOT, check=True
         )
         with tarfile.open(archive) as tar:
+            if tar.pax_headers.get("comment") != commit:
+                raise ValueError("exported Git archive revision mismatch")
             tar.extractall(src, filter="data")
+        from build_bwrap import NAME, URL, verify_source
+
+        if bwrap_source is None:
+            bwrap_source = work / NAME
+            subprocess.run(
+                [
+                    "curl",
+                    "--fail",
+                    "--location",
+                    "--proto",
+                    "=https",
+                    "--retry",
+                    "2",
+                    "--max-time",
+                    "120",
+                    "--output",
+                    bwrap_source,
+                    URL,
+                ],
+                check=True,
+            )
+        verify_source(bwrap_source)
         with python.open("rb") as f:
             from build import PBS
 
@@ -77,6 +108,7 @@ def release(
             (python.resolve(strict=True), "/inputs/python.tar.gz", False),
             (postgres.resolve(strict=True), "/inputs/postgresql.tar.bz2", False),
             (nats.resolve(strict=True), "/inputs/nats.tar.gz", False),
+            (bwrap_source.resolve(strict=True), "/inputs/bwrap.tar.xz", False),
             (build, "/work", True),
         ):
             if "," in str(host):
@@ -94,6 +126,8 @@ def release(
                 "/inputs/postgresql.tar.bz2",
                 "--nats-archive",
                 "/inputs/nats.tar.gz",
+                "--bwrap-source",
+                "/inputs/bwrap.tar.xz",
                 "--source-revision",
                 commit,
                 "--scratch",
@@ -119,6 +153,9 @@ if __name__ == "__main__":
     p.add_argument("--revision", required=True)
     for flag in ("python-archive", "postgres-source", "nats-archive", "output", "scratch"):
         p.add_argument("--" + flag, type=Path, required=True)
+    p.add_argument(
+        "--bwrap-source", type=Path, help="verified archive (default: download on the build host)"
+    )
     args = p.parse_args()
     release(
         args.revision,
@@ -127,4 +164,5 @@ if __name__ == "__main__":
         args.nats_archive,
         args.output,
         args.scratch,
+        bwrap_source=args.bwrap_source,
     )

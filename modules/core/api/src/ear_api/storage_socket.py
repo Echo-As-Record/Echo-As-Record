@@ -80,6 +80,45 @@ class StorageSocketRoot:
             return fd
 
 
+class PrivateStorageRoot(StorageSocketRoot):
+    """Only for the co-owned portable API and supervisor, never mapped host mode."""
+
+    def __init__(self, path: Path) -> None:
+        if not path.name:
+            raise ValueError("dedicated private socket directory required")
+        self._path = path
+        _require_no_nested_mounts(path, _mounts())
+        with _directory(path, trusted_parents=True, metadata_only=True) as fd:
+            self._identity = self._root_identity(fd)
+
+    @staticmethod
+    def _root_identity(fd: int) -> tuple[int, int, int]:
+        info = os.fstat(fd)
+        if os.geteuid() == 0 or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise ValueError("unsafe private socket root")
+        return (info.st_dev, info.st_ino, _mount_id(fd))
+
+    def _open(self, name: str) -> int:
+        with _directory(self._path, trusted_parents=True, metadata_only=True) as directory:
+            if self._root_identity(directory) != self._identity:
+                raise ValueError("private socket root changed")
+            fd = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
+            try:
+                info = os.fstat(fd)
+                if (
+                    not stat.S_ISSOCK(info.st_mode)
+                    or info.st_uid != os.geteuid()
+                    or stat.S_IMODE(info.st_mode) != 0o600
+                    or info.st_nlink != 1
+                    or _mount_id(fd) != self._identity[2]
+                ):
+                    raise ValueError("unsafe private Storage socket")
+            except BaseException:
+                os.close(fd)
+                raise
+            return fd
+
+
 class _SocketTransport(httpx.BaseTransport):
     def __init__(self, open_socket: Callable[[], int], origin: httpx.URL) -> None:
         self._open_socket = open_socket

@@ -36,7 +36,7 @@ class ConsumerBroker:
             raise ConsumerUnavailable("consumer broker unavailable") from None
 
     async def _call(self, operation: str, **kwargs: Any) -> Any:
-        nc = Client()
+        nc = (self.config.client_factory or Client)()
 
         async def quiet(_error: Exception) -> None:
             pass

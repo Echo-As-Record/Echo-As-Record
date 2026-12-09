@@ -43,7 +43,7 @@ def unpack_python(archive, destination):
                 tar.extract(item, destination, filter="data")
 
 
-def build(python_archive, work, *, postgres_source=None, nats_archive=None):
+def build(python_archive, work, *, postgres_source=None, nats_archive=None, bwrap_source=None):
     release = work / "ear-portable"
     release.mkdir()
     unpack_python(python_archive, release)
@@ -122,6 +122,11 @@ def build(python_archive, work, *, postgres_source=None, nats_archive=None):
         from build_nats import install_nats
 
         install_nats(nats_archive, release)
+    if bwrap_source is not None:
+        from build_bwrap import build_bwrap, install_worker
+
+        build_bwrap(bwrap_source, work, release)
+        install_worker(REPO / "deploy", release)
     return release
 
 
@@ -132,6 +137,7 @@ def publish(
     *,
     postgres_source=None,
     nats_archive=None,
+    bwrap_source=None,
     source_revision=None,
 ):
     if platform.system() != "Linux" or platform.machine() != "x86_64":
@@ -148,6 +154,7 @@ def publish(
             Path(temp).resolve(),
             postgres_source=postgres_source,
             nats_archive=nats_archive,
+            bwrap_source=bwrap_source,
         )
         if source_revision is not None:
             if len(source_revision) != 40 or any(
@@ -169,6 +176,7 @@ def main():
     p.add_argument("--scratch", type=Path, help="large temporary filesystem, not the release")
     p.add_argument("--postgres-source", type=Path, help="bundle the pinned PostgreSQL source build")
     p.add_argument("--nats-archive", type=Path, help="bundle the pinned NATS server and license")
+    p.add_argument("--bwrap-source", type=Path, help="build the pinned unprivileged worker helper")
     p.add_argument("--source-revision", help="commit exported by release.py")
     args = p.parse_args()
     publish(
@@ -177,6 +185,7 @@ def main():
         args.scratch,
         postgres_source=args.postgres_source,
         nats_archive=args.nats_archive,
+        bwrap_source=args.bwrap_source,
         source_revision=args.source_revision,
     )
 

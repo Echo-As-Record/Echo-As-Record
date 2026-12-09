@@ -54,7 +54,7 @@ from ear_api.module_worker import (
     validate_worker_provisioning,
     worker_endpoint,
 )
-from ear_api.storage_socket import StorageSocketRoot
+from ear_api.storage_socket import PrivateStorageRoot, StorageSocketRoot
 from ear_api.upstream import GatewayError, Upstream
 from ear_api.user_modules import UserModules
 
@@ -160,6 +160,7 @@ class MultiuserSettings(BaseModel):
     managed_runtime_directory: Path | None = Field(default=None, repr=False)
     managed_runtime_resources_directory: Path | None = Field(default=None, repr=False)
     managed_storage_socket_directory: Path | None = Field(default=None, repr=False)
+    portable_storage_socket_directory: Path | None = Field(default=None, repr=False)
     account_module_settings_directory: Path | None = None
     account_model_profile_files: dict[str, Path] | None = Field(default=None, repr=False)
     approved_model_base_urls: tuple[str, ...] = Field(default=(), max_length=32, repr=False)
@@ -238,6 +239,14 @@ class MultiuserSettings(BaseModel):
         runtime_root = self.managed_runtime_directory
         resources_root = self.managed_runtime_resources_directory
         storage_sockets = self.managed_storage_socket_directory
+        private_sockets = self.portable_storage_socket_directory
+        if private_sockets is not None and (
+            storage_sockets is not None
+            or not self.account_models_disabled
+            or not production
+            or runtime_root is None
+        ):
+            raise ValueError("private sockets require the isolated portable runtime")
         if not production and (
             module_root is not None
             or profiles is not None
@@ -361,6 +370,9 @@ class MultiuserSettings(BaseModel):
                 if storage_sockets is not None:
                     StorageSocketRoot(storage_sockets)
                     setting_dirs.append(storage_sockets)
+                if private_sockets is not None:
+                    PrivateStorageRoot(private_sockets)
+                    setting_dirs.append(private_sockets)
                 if self.managed_modules_directory is not None:
                     setting_dirs.append(self.managed_modules_directory)
                 if self.managed_materials_directory is not None:
@@ -1068,6 +1080,8 @@ def create_multiuser_app(
             settings,
             StorageSocketRoot(settings.managed_storage_socket_directory)
             if settings.managed_storage_socket_directory is not None
+            else PrivateStorageRoot(settings.portable_storage_socket_directory)
+            if settings.portable_storage_socket_directory is not None
             else None,
         )
         if settings.managed_accounts_only:

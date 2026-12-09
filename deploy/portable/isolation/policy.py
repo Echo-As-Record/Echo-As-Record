@@ -68,7 +68,9 @@ def filter_fd():
             rule(name)
         for name in ("socket", "socketpair"):
             rule(name, allow, _Match(0, 4, socket.AF_UNIX, 0))  # SCMP_CMP_EQ
-        for request in (0x541B, 0x5421):  # FIONREAD / FIONBIO only; no TTY/device ioctls
+        # CPython uses FIOCLEX when opening the service script (unlike -c). Only
+        # permit close-on-exec, FIONREAD and FIONBIO, not TTY or device controls.
+        for request in (0x5451, 0x541B, 0x5421):
             rule("ioctl", allow, _Match(1, 4, request, 0))
         rule("prlimit64", allow, _Match(0, 4, 0, 0), _Match(2, 4, 0, 0))
         # pthread_create (glibc x86-64); no process fork or namespace flags.

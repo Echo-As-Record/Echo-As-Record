@@ -1,0 +1,279 @@
+"""Stock portable account backend. Keep ownership until the supervisor stops."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import os
+import socket
+import stat
+import subprocess
+import time
+from collections.abc import Callable
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+
+import httpx
+import provision_local as local
+from ear_api.interaction_paths import require_private_settings_root
+from ear_storage_client.remote import RemoteStorageClient
+from provision_accounts import (
+    Lane,
+    PortableInventory,
+    UnknownOutcome,
+    VerifiedLane,
+    child_directory,
+    read_document,
+    write_document,
+)
+
+from .bridge import Bridge, broker_socket, listener, peer, unix
+from .isolation import jail
+from .jetstream import managed_broker
+
+
+def _worker_peer(state: Path, process: subprocess.Popen, name: str) -> socket.socket:
+    # The outer private parent is never mounted inside a jail. Check the
+    # connected peer, not just the pathname in the worker-writable volume.
+    sock = unix(state / (name + ".sock"), uid=os.getuid())
+    try:
+        pid, _, _ = peer(sock)
+        for _ in range(5):
+            if pid == process.pid and process.poll() is None:
+                return sock
+            if pid <= 1:
+                break
+            pid = int(Path(f"/proc/{pid}/stat").read_bytes().rsplit(b") ", 1)[1].split()[1])
+        raise ValueError("unexpected worker peer")
+    except BaseException:
+        sock.close()
+        raise
+
+
+@contextmanager
+def native_worker(
+    helper: Path,
+    rootfs: Path,
+    pg: Path,
+    lane: Lane,
+    grant: dict,
+    resume: bool,
+    broker: subprocess.Popen,
+    storage: socket.socket,
+    gateway: socket.socket,
+):
+    root = lane.root
+    state = root / "worker"
+    config = root / "lane.json"
+    if resume:
+        require_private_settings_root(state)
+        require_private_settings_root(state / "journal")
+        info = (state / "journal/journal.sqlite3").lstat()
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o600
+            or info.st_nlink != 1
+            or not info.st_size
+            or read_document(config) != grant
+        ):
+            raise UnknownOutcome("service grant or journal mismatch")
+    else:
+        child_directory(root, "worker")
+        write_document(config, grant)
+    endpoint = root / "broker.sock"
+    with listener(endpoint) as inbound, Bridge() as bridge:
+        bridge.route(inbound, lambda: broker_socket(broker, lane.plan.nats_port), uid=os.getuid())
+        worker = jail.start_worker(
+            helper,
+            jail.Lane(
+                rootfs,
+                state,
+                secrets=(("lane.json", config),),
+                endpoints=((".s.PGSQL.5432", pg / ".s.PGSQL.5432"), ("broker.sock", endpoint)),
+            ),
+            ("/python/bin/python3.12", "-IB", "/service.py"),
+        )
+
+        def check():
+            if worker.poll() is not None or bridge.failed.is_set():
+                raise RuntimeError("isolated account service stopped")
+
+        try:
+            bridge.route(storage, lambda: _worker_peer(state, worker, "storage"), uid=os.getuid())
+            bridge.route(gateway, lambda: _worker_peer(state, worker, "gateway"), uid=os.getuid())
+            yield check
+        finally:
+            if worker.poll() is None:
+                try:
+                    with _worker_peer(state, worker, "control") as sock:
+                        sock.sendall(b"stop\n")
+                    worker.wait(timeout=12)
+                except (OSError, ValueError, subprocess.TimeoutExpired):
+                    worker.terminate()
+                    worker.wait(timeout=5)
+            if worker.returncode != 0:
+                raise RuntimeError("unclean account service shutdown")
+
+
+@contextmanager
+def http(path: Path):
+    fd = os.open(path, os.O_PATH | os.O_NOFOLLOW)
+    try:
+        with httpx.HTTPTransport(uds=f"/proc/self/fd/{fd}", retries=0, trust_env=False) as tr:
+            yield tr
+    finally:
+        os.close(fd)
+
+
+def _verify(
+    lane: Lane,
+    entries: dict,
+    storage: Path,
+    gateway: Path,
+    check: Callable[[], None],
+    *,
+    resume: bool,
+):
+    def auth(role: str):
+        return {"Authorization": "Bearer " + entries[role]["token"]}
+
+    with (
+        http(storage) as st,
+        http(gateway) as gw,
+        httpx.Client(transport=st, base_url=lane.plan.storage_url, timeout=3) as client,
+        httpx.Client(transport=gw, base_url=lane.plan.gateway_url, timeout=3) as model,
+    ):
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            check()
+            try:
+                if (
+                    client.get("/health/ready").status_code == 200
+                    and client.get("/v1/identity", headers=auth("api_user"))
+                    .raise_for_status()
+                    .json()
+                    == {"codec": 1, "module": "api"}
+                    and model.get("/v1/stats", headers=auth("llm_gateway")).status_code == 200
+                ):
+                    break
+            except httpx.TransportError:
+                pass
+            time.sleep(0.1)
+        else:
+            raise RuntimeError("account service verification failed")
+    check()
+    if not resume:
+        with (
+            http(storage) as tr,
+            RemoteStorageClient(
+                entries["extraction"]["token"], lane.plan.storage_url, timeout=5, transport=tr
+            ) as remote,
+        ):
+            remote.subscribe(local.CONSUMER, lambda _: None)
+
+
+class Backend:
+    def __init__(
+        self,
+        inventory: PortableInventory,
+        binary: Path,
+        pool: Path,
+        sockets: Path,
+        worker: Callable,
+    ):
+        self.inventory, self.binary, self.pool = inventory, binary, pool
+        self.sockets, self.worker = sockets, worker
+        self.live: dict[str, tuple[Lane, ExitStack, Callable, VerifiedLane]] = {}
+        with binary.open("rb") as f:
+            if hashlib.file_digest(f, "sha256").hexdigest() != inventory.nats_server_sha256:
+                raise ValueError("unexpected broker executable")
+        for path in (pool, sockets):
+            require_private_settings_root(path)
+
+    def close(self):
+        with ExitStack() as stack:
+            for _, owned, _, _ in self.live.values():
+                stack.callback(owned.close)
+            self.live.clear()
+
+    def __call__(
+        self, lane: Lane, check: Callable[[], None], *, resume: bool = False
+    ) -> VerifiedLane:
+        plan = lane.plan
+        check()
+        if (
+            lane.root != self.inventory.managed_runtime_resources_directory / plan.subject
+            or plan.fingerprint != self.inventory.fingerprint()
+        ):
+            raise UnknownOutcome("wrong lane binding")
+        require_private_settings_root(lane.root)
+        if plan.subject in self.live:
+            prior, _, healthy, result = self.live[plan.subject]
+            if prior != lane:
+                raise UnknownOutcome("changed lane")
+            healthy()
+            return result
+        dsn = local._database(self.inventory, lane, check, resume=resume)
+        entries = local._identities(dsn, lane, check, resume=resume)
+        if resume:
+            local.verify_notes_rule(dsn, lane, entries)
+        else:
+            local._notes_rule(dsn, lane, entries["extraction"]["token"], check)
+        grant = {
+            "database": plan.name,
+            "password": plan.pg_password,
+            "port": plan.nats_port,
+            "broker": plan.nats_token,
+            "writer": entries["llm_gateway"]["token"],
+        }
+        check()
+        with ExitStack() as stack:
+            control = lane.root / "broker"
+            if not resume:
+                child_directory(lane.root, "broker")
+            process = stack.enter_context(
+                managed_broker(self.binary, self.pool, control, plan, resume=resume)
+            )
+            cfg = local.relay_config(lane)
+            asyncio.run(
+                local._stream(
+                    cfg,
+                    may_create=not resume,
+                    consumer=local.registered_consumer(dsn, lane, entries) if resume else None,
+                )
+            )
+            check()
+            storage = self.sockets / (plan.subject + ".sock")
+            gateway = lane.root / "gateway.sock"
+            running = stack.enter_context(
+                self.worker(
+                    lane,
+                    grant,
+                    resume,
+                    process,
+                    stack.enter_context(listener(storage)),
+                    stack.enter_context(listener(gateway)),
+                )
+            )
+
+            def healthy():
+                if process.poll() is not None:
+                    raise RuntimeError("broker stopped")
+                running()
+
+            def fence():
+                check()
+                healthy()
+
+            _verify(lane, entries, storage, gateway, fence, resume=resume)
+            fence()
+            asyncio.run(
+                local._stream(
+                    cfg, may_create=False, consumer=local.registered_consumer(dsn, lane, entries)
+                )
+            )
+            fence()
+            verified = VerifiedLane(entries["api_user"]["token"])
+            self.live[plan.subject] = (lane, stack.pop_all(), healthy, verified)
+            return verified

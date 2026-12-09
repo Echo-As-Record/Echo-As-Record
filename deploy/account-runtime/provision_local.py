@@ -489,6 +489,56 @@ def _notes_rule(dsn: str, lane: Lane, token: str, check: Callable[[], None]) -> 
     return rule_id
 
 
+def verify_notes_rule(dsn: str, lane: Lane, entries: dict) -> None:
+    receipt = read_document(lane.root / "managed-notes-rule.json")
+    if receipt is None or set(receipt) != {"rule_id"} or not is_id(receipt["rule_id"]):
+        raise UnknownOutcome("managed notes rule receipt missing or changed")
+    rule = StorageService(dsn).client(entries["extraction"]["token"]).get(receipt["rule_id"])
+    if (
+        not isinstance(rule, SemanticRecord)
+        or rule.data_type != "rule"
+        or rule.writer != "extraction"
+        or rule.superseded
+        or rule.payload != _DEFAULT_NOTES_RULE.model_dump(mode="json")
+    ):
+        raise UnknownOutcome("managed notes rule mismatch")
+
+
+def registered_consumer(dsn: str, lane: Lane, entries: dict) -> tuple[str, int, list[str]]:
+    broker = relay_config(lane)
+    with connection(dsn) as conn:
+        principal = authenticate(conn, token_digest(entries["extraction"]["token"]))
+        row = conn.execute(
+            "SELECT principal_id,module,generation,config_text,destination,ready,enabled "
+            "FROM storage.consumers WHERE name=%s",
+            (CONSUMER,),
+        ).fetchone()
+        filters = approved_filters(
+            principal,
+            registry_from_db(conn),
+            ["data_changed", "reevaluation_requested"],
+            broker.prefix,
+        )
+    if (
+        row is None
+        or row[:2] != (principal.id, "extraction")
+        or row[4:] != (broker.destination, True, True)
+        or not re.fullmatch(r"c_[a-f0-9]{48}", row[2])
+    ):
+        raise UnknownOutcome("registered extraction consumer mismatch")
+    config = json.loads(row[3])
+    start = config.get("start_seq")
+    if (
+        type(start) is not int
+        or start < 1
+        or config.get("filters") != filters
+        or config.get("from_beginning") is not False
+        or config.get("event_types") != ["data_changed", "reevaluation_requested"]
+    ):
+        raise UnknownOutcome("registered extraction configuration mismatch")
+    return row[2], start, filters
+
+
 def _standby_resources(
     inventory: HostInventory, lane: Lane, check: Callable[[], None]
 ) -> tuple[str, dict, str]:
@@ -1430,50 +1480,9 @@ class LocalLaneBackend:
             raise UnknownOutcome("recording intake receipt mismatch")
         RecordingIntake(lane.root / "spool")._cutover()
         check()
-        receipt = read_document(lane.root / "managed-notes-rule.json")
-        if receipt is None or set(receipt) != {"rule_id"} or not is_id(receipt["rule_id"]):
-            raise UnknownOutcome("managed notes rule receipt missing or changed")
-        rule = StorageService(dsn).client(entries["extraction"]["token"]).get(receipt["rule_id"])
-        if (
-            not isinstance(rule, SemanticRecord)
-            or rule.data_type != "rule"
-            or rule.writer != "extraction"
-            or rule.superseded
-            or rule.payload != _DEFAULT_NOTES_RULE.model_dump(mode="json")
-        ):
-            raise UnknownOutcome("managed notes rule mismatch")
-        broker = relay_config(lane)
-        with connection(dsn) as conn:
-            principal = authenticate(conn, token_digest(entries["extraction"]["token"]))
-            row = conn.execute(
-                "SELECT principal_id,module,generation,config_text,destination,ready,enabled "
-                "FROM storage.consumers WHERE name=%s",
-                (CONSUMER,),
-            ).fetchone()
-            filters = approved_filters(
-                principal,
-                registry_from_db(conn),
-                ["data_changed", "reevaluation_requested"],
-                broker.prefix,
-            )
-        if (
-            row is None
-            or row[:2] != (principal.id, "extraction")
-            or row[4:] != (broker.destination, True, True)
-            or not re.fullmatch(r"c_[a-f0-9]{48}", row[2])
-        ):
-            raise UnknownOutcome("registered extraction consumer mismatch")
-        config = json.loads(row[3])
-        start = config.get("start_seq")
-        if (
-            type(start) is not int
-            or start < 1
-            or config.get("filters") != filters
-            or config.get("from_beginning") is not False
-            or config.get("event_types") != ["data_changed", "reevaluation_requested"]
-        ):
-            raise UnknownOutcome("registered extraction configuration mismatch")
-        _broker(self.inventory, lane, check, target=target, consumer=(row[2], start, filters))
+        verify_notes_rule(dsn, lane, entries)
+        consumer = registered_consumer(dsn, lane, entries)
+        _broker(self.inventory, lane, check, target=target, consumer=consumer)
         _check_attribution_consumers(dsn, lane, entries, check)
         check()
         self._socket_spec(lane)
