@@ -37,7 +37,7 @@ ENV PATH=/app/.venv/bin:$PATH
 COPY --from=wheels /app/.venv /app/.venv
 COPY --from=components /bundle /bundle
 COPY --from=installation /bundle/control /bundle/control
-COPY deploy/portable/native/cluster.py deploy/portable/compose_server.py /bundle/
+COPY --chmod=0444 deploy/portable/native/cluster.py deploy/portable/compose_server.py /bundle/
 RUN --network=none useradd --uid 10001 --user-group --no-create-home ear && mkdir -m 0700 /state && chown 10001:10001 /state
 USER 10001:10001
 ENTRYPOINT ["/app/.venv/bin/python", "-IB", "/bundle/compose_server.py"]

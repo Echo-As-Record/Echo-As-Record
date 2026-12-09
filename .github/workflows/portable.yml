@@ -1,4 +1,4 @@
-name: Portable account-directory distributions
+name: Portable self-service distributions
 
 on:
   workflow_dispatch:
@@ -49,7 +49,7 @@ jobs:
         run: EAR_RUN_PORTABLE_COMPOSE=1 uv run --no-sync pytest -q tests/test_portable_compose.py
       - name: Two confined Python workers in a disposable private Compose project
         if: matrix.kind == 'compose'
-        run: EAR_RUN_COMPOSE_ISOLATION=1 uv run --no-sync pytest -q tests/test_portable_compose_isolation.py
+        run: EAR_RUN_COMPOSE_ISOLATION=1 EAR_RUN_COMPOSE_SERVICE_ISOLATION=1 uv run --no-sync pytest -q tests/test_portable_compose_isolation.py
       - name: Build relocatable native archive
         if: matrix.kind == 'native'
         run: |
@@ -59,17 +59,29 @@ jobs:
           sha=$(git rev-parse HEAD)
           uv run --no-sync python deploy/portable/native/release.py --revision "$sha" --python-archive "$RUNNER_TEMP/python.tar.gz" --postgres-source "$RUNNER_TEMP/pg.tar.bz2" --nats-archive "$RUNNER_TEMP/nats.tar.gz" --scratch "$RUNNER_TEMP" --output "$RUNNER_TEMP/ear.tar.gz"
           echo "EAR_PORTABLE_NATIVE_ARCHIVE=$RUNNER_TEMP/ear.tar.gz" >> "$GITHUB_ENV"
+          echo "EAR_PORTABLE_BWRAP_ARCHIVE=$RUNNER_TEMP/ear.tar.gz" >> "$GITHUB_ENV"
           echo "EAR_PORTABLE_DATABASE_ARCHIVE=$RUNNER_TEMP/ear.tar.gz" >> "$GITHUB_ENV"
           echo "EAR_PORTABLE_SOURCE_COMMIT=$sha" >> "$GITHUB_ENV"
       - name: Native archive, UI, shutdown and restart
         if: matrix.kind == 'native'
-        run: uv run --no-sync pytest -q tests/test_portable_native*.py
-      - name: First start on minimal Debian with no network or host Python
+        run: uv run --no-sync pytest -q tests/test_portable_native*.py --basetemp="$(mktemp -d /tmp/ear.XXXXXX)"
+      - name: First start with only glibc, Debian shell and no external network
         if: matrix.kind == 'native'
         run: |
           tar -xzf "$EAR_PORTABLE_NATIVE_ARCHIVE" -C "$RUNNER_TEMP"
           EAR_PORTABLE_TEST_NATS_SERVER="$RUNNER_TEMP/ear-portable/nats/nats-server" uv run --no-sync pytest -q tests/test_portable_jetstream.py
-          docker run --rm --network none --user "$(id -u):$(id -g)" --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,mode=1777 \
-            --mount "type=bind,source=$RUNNER_TEMP/ear-portable,target=/bundle,readonly" \
-            --mount "type=bind,source=$PWD/deploy/portable/offline_probe.py,target=/probe.py,readonly" \
-            --entrypoint /bundle/python/bin/python3.12 debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e -IB /probe.py
+          # Normal Docker's seccomp forbids nested namespaces. Run this test under
+          # the packaged unprivileged helper, with only a shell from Debian and
+          # the release's own fixed glibc closure; no host paths in the guest.
+          image=debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+          cid=$(docker create "$image")
+          trap 'docker rm "${cid:?}"' EXIT
+          docker cp "$cid:/usr/bin/dash" "$RUNNER_TEMP/sh"
+          printf 'portable:x:%s:%s::/tmp:/bin/sh\n' "$(id -u)" "$(id -g)" > "$RUNNER_TEMP/passwd"
+          b="$RUNNER_TEMP/ear-portable"
+          "$b/bwrap" --unshare-user --unshare-net --unshare-pid --unshare-ipc --die-with-parent \
+            --ro-bind "$b/rootfs/lib" /lib --ro-bind "$b/rootfs/lib64" /lib64 \
+            --ro-bind "$RUNNER_TEMP/sh" /bin/sh --ro-bind "$RUNNER_TEMP/passwd" /etc/passwd \
+            --ro-bind "$b" /bundle --ro-bind "$PWD/deploy/portable/offline_probe.py" /probe.py \
+            --proc /proc --dev /dev --tmpfs /tmp --chmod 0700 /tmp --chdir /tmp \
+            -- /bundle/python/bin/python3.12 -IB /probe.py
