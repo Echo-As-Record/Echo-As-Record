@@ -91,6 +91,7 @@ def test_stock_database_provisioner_with_relocated_archive(tmp_path, monkeypatch
     monkeypatch.syspath_prepend(str(ROOT / "deploy/account-runtime"))
     import provision_accounts as provision
     import provision_local as local
+    from ear_contracts import SemanticRecord
     from ear_storage import StorageService
 
     with tarfile.open(candidate) as tar:
@@ -151,7 +152,9 @@ def test_stock_database_provisioner_with_relocated_archive(tmp_path, monkeypatch
                     client = StorageService(dsn).client(grants[index]["extraction"]["token"])
                     own = client.get(ids[index])
                     assert (
-                        own is not None and own.data_type == "rule" and own.writer == "extraction"
+                        isinstance(own, SemanticRecord)
+                        and own.data_type == "rule"
+                        and own.writer == "extraction"
                     )
                     assert client.get(ids[1 - index]) is None
                     with pytest.raises(
