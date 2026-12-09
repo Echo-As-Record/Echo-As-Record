@@ -11,6 +11,7 @@ on:
       - 'deploy/Dockerfile.api'
       - 'modules/**'
       - 'tests/test_portable_*.py'
+      - 'tests/portable_browser_acceptance.py'
       - 'pyproject.toml'
       - 'uv.lock'
       - '.github/workflows/portable.yml'
@@ -22,6 +23,9 @@ jobs:
   distribution:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # Long pytest tracebacks print function arguments, including disposable credentials.
+      PYTEST_ADDOPTS: --tb=short
     strategy:
       fail-fast: false
       matrix:
