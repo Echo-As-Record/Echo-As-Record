@@ -18,9 +18,14 @@ ARG EAR_MODULES=stock
 # Share only uv's download/build cache. Locked hashes and the workspace snapshot
 # still determine the install; neither the cache nor build tools enter the image.
 RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
-    set -eu; case "$EAR_MODULES" in stock) set -- --extra stock ;; core) set -- ;; *) exit 2 ;; esac; \
+    set -eu; case "$EAR_MODULES" in \
+      stock|recording) set -- --extra "$EAR_MODULES" ;; \
+      recording-devices) set -- --extra recording --package ear-device-exchange ;; \
+      core) set -- ;; *) exit 2 ;; esac; \
     UV_HTTP_TIMEOUT=180 UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy UV_COMPILE_BYTECODE=0 \
     uv sync --locked --package ear-api "$@" --no-dev --no-editable
+RUN --network=none if [ "${EAR_MODULES%%-*}" = recording ]; then \
+    .venv/bin/python -IB modules/core/stock_web/install.py recording_upload; fi
 FROM wheels AS installation
 COPY deploy/account-runtime/*.py deploy/account-runtime/
 COPY deploy/portable/*.py deploy/portable/

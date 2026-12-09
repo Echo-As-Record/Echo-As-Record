@@ -43,10 +43,16 @@ def unpack_python(archive, destination):
                 tar.extract(item, destination, filter="data")
 
 
-def install_packages(python, venv, target, *, sdk=None, core_only=False):
+def install_packages(
+    python, venv, target, *, sdk=None, core_only=False, recording_only=False, material_source=False
+):
     package = ["--package", "ear-api"]
+    if core_only and recording_only:
+        raise ValueError("choose one module set")
     if not core_only:
-        package.extend(["--extra", "stock"])
+        package.extend(["--extra", "recording" if recording_only else "stock"])
+    if recording_only and material_source:
+        package.extend(["--package", "ear-device-exchange"])
     if sdk is not None:
         package = [
             "--package",
@@ -75,6 +81,7 @@ def install_packages(python, venv, target, *, sdk=None, core_only=False):
             "UV_PROJECT_ENVIRONMENT": str(venv),
             "UV_PYTHON_DOWNLOADS": "never",
             "UV_COMPILE_BYTECODE": "0",
+            "UV_HTTP_TIMEOUT": "180",
         },
         check=True,
     )
@@ -132,12 +139,28 @@ def build(
     bwrap_source=None,
     device_sdk=None,
     core_only=False,
+    recording_only=False,
 ):
     release = work / "ear-portable"
     release.mkdir()
     unpack_python(python_archive, release)
     python = release / PYTHON
-    install_packages(python, work / "wheels-env", release / "python" / LIB, core_only=core_only)
+    site = release / "python" / LIB
+    install_packages(
+        python,
+        work / "wheels-env",
+        site,
+        core_only=core_only,
+        recording_only=recording_only,
+        material_source=device_sdk is not None,
+    )
+    if recording_only:
+        subprocess.run(
+            [python, "-IB", REPO / "modules/core/stock_web/install.py", "recording_upload"],
+            cwd=work,
+            env={"PATH": ""},
+            check=True,
+        )
     if device_sdk is not None:
         if bwrap_source is None:
             raise ValueError("device exchange requires a complete isolated release")
@@ -180,10 +203,12 @@ def build(
             "p=Path(ear_api.__file__).parent;assert p.is_relative_to(Path(sys.prefix));"
             "assert (p/'static/results-settings.js').is_file();"
             "assert discover_internal_modules();"
-            "assert bool(discover_installed_modules()) == (sys.argv[1] == 'stock');"
-            "assert (find_spec('ear_adapter') is not None) == (sys.argv[1] == 'stock');"
+            "installed=set(discover_installed_modules());"
+            "assert bool(installed) == (sys.argv[1] != 'core');"
+            "assert sys.argv[1] != 'recording' or installed == {'recording_upload'};"
+            "assert (find_spec('ear_adapter') is not None) == (sys.argv[1] != 'core');"
             "assert find_spec('pip') is None",
-            "core" if core_only else "stock",
+            "core" if core_only else "recording" if recording_only else "stock",
         ],
         cwd=work,
         env={"PATH": "", "HOME": str(work)},
@@ -217,6 +242,7 @@ def publish(
     source_revision=None,
     device_sdk=None,
     core_only=False,
+    recording_only=False,
 ):
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         raise ValueError("this release target requires a Linux x86_64 build host")
@@ -235,6 +261,7 @@ def publish(
             bwrap_source=bwrap_source,
             device_sdk=device_sdk,
             core_only=core_only,
+            recording_only=recording_only,
         )
         if source_revision is not None:
             if len(source_revision) != 40 or any(
@@ -259,7 +286,13 @@ def main():
     p.add_argument("--bwrap-source", type=Path, help="build the pinned unprivileged worker helper")
     p.add_argument("--source-revision", help="commit exported by release.py")
     p.add_argument("--device-sdk", type=Path, help="private pinned SDK archive from release.py")
-    p.add_argument(
+    profiles = p.add_mutually_exclusive_group()
+    profiles.add_argument(
+        "--recording-only",
+        action="store_true",
+        help="include only the recording application and runtime",
+    )
+    profiles.add_argument(
         "--core-only", action="store_true", help="omit stock business packages and views"
     )
     args = p.parse_args()
@@ -273,6 +306,7 @@ def main():
         source_revision=args.source_revision,
         device_sdk=args.device_sdk,
         core_only=args.core_only,
+        recording_only=args.recording_only,
     )
 
 

@@ -35,7 +35,7 @@ docker compose cp bootstrap:/state/handoff/owner.json "$handoff/owner.json"
 
 ## 最小发行与模块安装
 
-在独立项目运行 `docker compose build --build-arg EAR_MODULES=core` 后用 `docker compose up --no-build -d --wait`；不要加设备覆盖。默认 `EAR_MODULES=stock`。 最小发行可以独立建号、登录、开通个人空间和管理空清单。按[模块安装与运行授权](../../../docs/proposals/portable-distributions.md#模块安装与运行授权)安装额外应用或配置离线识别。只替换程序，不删除账号目录；启停模块不等于卸载数据。
+在独立项目运行 `docker compose build --build-arg EAR_MODULES=core` 后用 `docker compose up --no-build -d --wait`；不要加设备覆盖。默认 `EAR_MODULES=stock`。仅录音使用 `EAR_MODULES=recording`。录音另接设备时选 `EAR_MODULES=recording-devices`，另按设备覆盖说明准备网络模块镜像。 最小发行可以独立建号、登录、开通个人空间和管理空清单。按[模块安装与运行授权](../../../docs/proposals/portable-distributions.md#模块安装与运行授权)安装额外应用或配置离线识别。只替换程序，不删除账号目录；启停模块不等于卸载数据。
 
 ## 仓库外的站点配置
 

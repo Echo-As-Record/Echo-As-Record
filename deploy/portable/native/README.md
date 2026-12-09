@@ -27,7 +27,7 @@ cd ear-portable
 
 ## 最小发行与模块安装
 
-构建时给 `release.py` 传 `--core-only`，不要传 `--earlink-checkout`。默认构建仍带官方业务包。 最小发行可以独立建号、登录、开通个人空间和管理空清单。按[模块安装与运行授权](../../../docs/proposals/portable-distributions.md#模块安装与运行授权)安装额外应用或配置离线识别。只替换程序，不删除账号目录；启停模块不等于卸载数据。
+构建时给 `release.py` 传 `--core-only`，不要传 `--earlink-checkout`。默认构建仍带官方业务包。`--recording-only` 只装录音功能，和 `--core-only` 二选一；两者都可以另传 `--earlink-checkout` 添加设备交换。原材料浏览应用在官方组合中。 最小发行可以独立建号、登录、开通个人空间和管理空清单。按[模块安装与运行授权](../../../docs/proposals/portable-distributions.md#模块安装与运行授权)安装额外应用或配置离线识别。只替换程序，不删除账号目录；启停模块不等于卸载数据。
 
 ## 仓库外的站点配置
 

@@ -25,6 +25,7 @@ def release(
     bwrap_source: Path | None = None,
     earlink_checkout: Path | None = None,
     core_only: bool = False,
+    recording_only: bool = False,
 ) -> None:
     if os.path.lexists(output):
         raise FileExistsError("refusing to overwrite release")
@@ -129,6 +130,8 @@ def release(
                 ["--mount", f"type=bind,src={host},dst={guest}" + ("" if writable else ",readonly")]
             )
         extra = ["--core-only"] if core_only else []
+        if recording_only:
+            extra.append("--recording-only")
         if earlink_checkout is not None:
             import runpy
 
@@ -184,7 +187,13 @@ if __name__ == "__main__":
         type=Path,
         help="include the private device worker from an authorized SDK Git checkout",
     )
-    p.add_argument(
+    profiles = p.add_mutually_exclusive_group()
+    profiles.add_argument(
+        "--recording-only",
+        action="store_true",
+        help="include only the recording application and runtime",
+    )
+    profiles.add_argument(
         "--core-only", action="store_true", help="omit stock business packages and views"
     )
     args = p.parse_args()
@@ -198,4 +207,5 @@ if __name__ == "__main__":
         bwrap_source=args.bwrap_source,
         earlink_checkout=args.earlink_checkout,
         core_only=args.core_only,
+        recording_only=args.recording_only,
     )
