@@ -1,0 +1,180 @@
+"""Portable release wiring and opt-in, dedicated local Compose acceptance."""
+
+import json
+import os
+import secrets
+import socket
+import stat
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import httpx
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+COMPOSE = ROOT / "compose.yaml"
+
+
+def test_compose_separates_bootstrap_from_web():
+    spec = yaml.safe_load(COMPOSE.read_text())
+    assert set(spec["services"]) == {"bootstrap", "core"}
+    assert spec["volumes"] == {"state": {}}
+    init, core = (spec["services"][key] for key in ("bootstrap", "core"))
+    for service in (init, core):
+        assert service["user"] == "10001:10001" and service["read_only"] is True
+        assert service["cap_drop"] == ["ALL"] and not service.get("cap_add")
+        assert service["security_opt"] == ["no-new-privileges:true"]
+        assert not service.get("privileged") and not service.get("devices")
+        assert service["build"] == {"context": ".", "dockerfile": "deploy/Dockerfile.api"}
+        assert service["environment"] == {"EAR_PORT": "${EAR_PORT:-18186}"}
+    assert init["network_mode"] == "none" and init["restart"] == "no"
+    assert (
+        init["volumes"] == ["state:/state"] and "ear_api.portable_bootstrap" in init["command"][0]
+    )
+    assert core["depends_on"]["bootstrap"]["condition"] == "service_completed_successfully"
+    assert core["command"][:3] == ["serve-multiuser", "--config", "/state/config/api.json"]
+    assert core["ports"] == ["127.0.0.1:${EAR_PORT:-18186}:8086"]
+    mounts = core["volumes"]
+    assert all(m["type"] == "volume" and m["source"] == "state" for m in mounts)
+    assert [(m["target"], m["volume"], m.get("read_only", False)) for m in mounts] == [
+        ("/state/data", {"subpath": "data", "nocopy": True}, False),
+        ("/state/config", {"subpath": "config", "nocopy": True}, True),
+    ]
+    health = core["healthcheck"]["test"]
+    assert health[0] == "CMD" and "/health/live" in health[-1] and "ready" not in health[-1]
+
+
+def _http_probe(origin: str, owner_file: Path, *, create: bool) -> set[str]:
+    # No raw responses, generated credentials or account data in failure diagnostics.
+    headers = {"Authorization": "Bearer " + json.loads(owner_file.read_bytes())["credential"]}
+    with httpx.Client(base_url=origin, timeout=5, trust_env=False) as web:
+        if web.get("/health/live").status_code != 200 or web.get("/v1/me").status_code != 401:
+            raise ValueError("liveness or authentication boundary failed")
+        if web.get("/v1/me", headers=headers).json() != {"subject": "owner", "role": "admin"}:
+            raise ValueError("original owner authentication failed")
+        route = "/v1/settings/accounts"
+        if create:
+            reply = web.post(route, headers=headers | {"Origin": origin}, json={"subject": "probe"})
+            if reply.status_code != 201:
+                raise ValueError("test account creation failed")
+        return {a["subject"] for a in web.get(route, headers=headers).json()["accounts"]}
+
+
+@pytest.mark.skipif(
+    os.environ.get("EAR_RUN_PORTABLE_COMPOSE") != "1",
+    reason="opt in to building images and running a disposable local Docker project",
+)
+def test_real_compose_recreate_preserves_accounts(tmp_path):
+    # Never inherit COMPOSE_FILE, project names, overrides, profiles or env files.
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k in {"PATH", "HOME", "DOCKER_CONFIG", "BUILDX_CONFIG"}
+    }
+    project = "earptest" + secrets.token_hex(8)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = str(sock.getsockname()[1])
+    env["EAR_PORT"] = port
+
+    def run(*args):
+        return subprocess.check_output(args, cwd=ROOT, env=env, text=True).strip()
+
+    # Resolve just a local context; don't point a host-loopback probe at a remote engine.
+    host = os.environ.get("DOCKER_HOST") or run(
+        "docker",
+        "context",
+        "inspect",
+        "--format",
+        '{{(index .Endpoints "docker").Host}}',
+        os.environ.get("DOCKER_CONTEXT") or run("docker", "context", "show"),
+    )
+    if not host.startswith("unix:///"):
+        pytest.fail("a dedicated test project on a local Unix Docker endpoint is required")
+    cli = ["docker", "--host", host]
+    compose = [*cli, "compose", "--env-file", os.devnull, "-p", project, "-f", str(COMPOSE)]
+    spec = json.loads(run(*compose, "config", "--format", "json"))
+    # Check the effective model, not just our random -p: an external volume,
+    # fixed image name, host bind or extra service would defeat project isolation.
+    assert spec["name"] == project
+    assert spec["volumes"] == {"state": {"name": f"{project}_state"}}
+    assert set(spec["networks"]) == {"default"}
+    network = spec["networks"]["default"]
+    assert network["name"] == f"{project}_default" and not network.get("external")
+    assert set(spec["services"]) == {"bootstrap", "core"}
+    for name, service in spec["services"].items():
+        assert not service.get("container_name") and not service.get("privileged")
+        assert service.get("image", f"{project}-{name}") == f"{project}-{name}"
+        assert all(m["type"] == "volume" and m["source"] == "state" for m in service["volumes"])
+    mapping = spec["services"]["core"]["ports"]
+    assert [(p["host_ip"], p["published"], p["target"]) for p in mapping] == [
+        ("127.0.0.1", port, 8086)
+    ]
+    for args in (
+        ["ps", "-aq", "--filter", f"name={project}"],
+        ["ps", "-aq", "--filter", f"label=com.docker.compose.project={project}"],
+        ["volume", "ls", "-q", "--filter", f"name={project}"],
+        ["network", "ls", "-q", "--filter", f"name={project}"],
+        ["image", "ls", "-q", f"{project}-*"],
+        ["ps", "-aq", "--filter", f"publish={port}"],
+    ):
+        assert not run(*cli, *args), "test resource or port collision"
+
+    def start():
+        with socket.socket() as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(("127.0.0.1", int(port)))
+        run(*compose, "up", "-d", "--wait", "--wait-timeout", "120")
+        label = '{{index .Labels "com.docker.compose.project"}}'
+        assert run(*cli, "volume", "inspect", f"{project}_state", "--format", label) == project
+        run(
+            *compose,
+            "exec",
+            "-T",
+            "core",
+            "sh",
+            "-ec",
+            'test ! -e /state/handoff && test "$(id -u)" = 10001',
+        )
+        return run(*compose, "ps", "-q", "core")
+
+    try:
+        first = start()
+        with TemporaryDirectory(dir=tmp_path) as private:
+            handoff = Path(private, "owner.json")
+            run(*compose, "cp", "bootstrap:/state/handoff/owner.json", str(handoff))
+            assert stat.S_IMODE(handoff.stat().st_mode) == 0o600
+            origin = f"http://127.0.0.1:{port}"
+            chrome = os.environ.get("EAR_PORTABLE_CHROME")
+            if chrome:
+                with handoff.open("rb") as stream:
+                    subprocess.run(
+                        [
+                            sys.executable,
+                            str(ROOT / "deploy/portable/accept_browser.py"),
+                            "--port",
+                            port,
+                            "--chrome",
+                            chrome,
+                            "--expect",
+                            "directory-only",
+                            "--create-disposable-account",
+                        ],
+                        cwd=ROOT,
+                        env=env,
+                        stdin=stream,
+                        check=True,
+                        timeout=240,
+                    )
+            before = _http_probe(origin, handoff, create=not chrome)
+            assert "owner" in before and len(before) == 2
+            assert any(a.startswith("accept-") for a in before) if chrome else "probe" in before
+            run(*compose, "down")  # no -v: recreate services against the same persistent volume
+            assert start() != first
+            assert _http_probe(origin, handoff, create=False) == before
+    finally:
+        # Only this unique preflighted project; never prune the daemon or touch other volumes.
+        run(*compose, "down", "--volumes", "--rmi", "local")

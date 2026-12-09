@@ -135,6 +135,12 @@ async function main() {
         credential = await page(`document.querySelector('#managed-credential').value`);
         await click('#managed-dismiss');
         requireThat(await page(`!document.querySelector('#managed-credential').value && !localStorage.length && !sessionStorage.length && !document.cookie`), 'credential dismissal did not clear');
+      } else if (action === 'directory_only') {
+        await login(token, '?view=settings&item=account');
+        await waitFor('account directory-only UI', () => page(`${status('#multiuser-subject', subject)} &&
+          ${status('#managed-current-role', '普通账号')} && ${status('#managed-lane-status', '未配置个人数据环境')} &&
+          !(${visible('#account-runtime-initialize')}) && !(${visible('#managed-create')})`));
+        requireThat(sent(runtime).length === 0, 'browser submitted an unavailable initialization');
       } else if (action === 'uninitialized') {
         await login(token, '?view=settings&item=account');
         await waitFor('uninitialized account UI', () => page(`${status('#multiuser-subject', subject)} &&

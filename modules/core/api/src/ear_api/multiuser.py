@@ -152,6 +152,9 @@ class MultiuserSettings(BaseModel):
     mode: Literal["preview", "production"] = "preview"
     accounts: tuple[Settings, ...]
     managed_accounts_only: bool = Field(default=False, strict=True)
+    # Explicit identity-only installer profile. Missing runtime fields in an existing
+    # managed installation must still fail validation, not silently select this mode.
+    account_directory_only: bool = Field(default=False, strict=True)
     server: ManagedServerSettings | None = None
     account_directory_file: Path | None = Field(default=None, repr=False)
     managed_runtime_directory: Path | None = Field(default=None, repr=False)
@@ -171,7 +174,20 @@ class MultiuserSettings(BaseModel):
     @model_validator(mode="after")
     def isolated_accounts(self) -> Self:
         production = self.mode == "production"
-        if self.managed_accounts_only:
+        if self.account_directory_only:
+            if (
+                not production
+                or not self.managed_accounts_only
+                or self.accounts
+                or self.server is None
+                or self.account_directory_file is None
+                or self.managed_runtime_directory is not None
+                or self.managed_runtime_resources_directory is not None
+                or self.account_module_settings_directory is not None
+                or self.managed_modules_directory is not None
+            ):
+                raise ValueError("directory-only requires an isolated production account directory")
+        elif self.managed_accounts_only:
             if (
                 not production
                 or self.accounts
@@ -1071,6 +1087,18 @@ def create_multiuser_app(
     from ear_api import device_never
 
     profile = os.environ.get(device_never.ENV)
+    if settings.account_directory_only and any(
+        item is not None
+        for item in (
+            profile,
+            exchange_config,
+            exchange_socket_config,
+            module_directory,
+            device_exchange,
+            os.environ.get("EAR_API_ACCOUNT_PURGE"),
+        )
+    ):
+        raise ValueError("directory-only profile does not provide device or purge workers")
     if profile is not None or (
         directory_file is not None and device_never.marked(directory_file.parent)
     ):

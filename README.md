@@ -35,6 +35,8 @@ Ear 是面向个人部署的活动建模系统。它把录音、位置和聊天�
 
 **从零安装服务器。** [新服务器部署指南](deploy/fresh-host/README.md)给出站点配置、可重跑的私有 Web/API 与 PostgreSQL 首装，以及独立宿主准入后的账号开通步骤。此模式不开录音派工，不以登录成功代替个人空间或录音到笔记验收。
 
+**试用两种独立的启动方式（仅账号管理）。** [纯 Compose](deploy/portable/compose/README.md) 和[自包含 Linux 包](deploy/portable/native/README.md) 可以启动 Web、登录和创建普通账号。它们还不能初始化个人数据，不代替上述新服务器安装。完整交付范围及验收见[双发行提案](docs/proposals/portable-distributions.md)。
+
 ### 从模块分类看：谁负责什么
 
 **`modules/` 按模块类型设置五个子目录，每种类型对应一个目录。** 下表列出五类职责和它们在本仓库的源码位置。

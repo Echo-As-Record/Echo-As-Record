@@ -1,0 +1,8 @@
+#!/bin/sh
+# Use this archive's interpreter; never resolve python or an installer through PATH.
+set -eu
+case "$0" in
+    */*) base=${0%/*} ;;
+    *) base=. ;;
+esac
+exec "$base/python/bin/python3.12" -IB "$base/supervisor.py" "$@"

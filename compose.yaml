@@ -1,0 +1,68 @@
+# Portable account-directory core. Not the worker/development stack under deploy/.
+x-api: &api
+  build:
+    context: .
+    dockerfile: deploy/Dockerfile.api
+  user: "10001:10001"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 128
+  environment:
+    EAR_PORT: "${EAR_PORT:-18186}"
+
+services:
+  bootstrap:
+    <<: *api
+    network_mode: none
+    restart: "no"
+    healthcheck:
+      disable: true
+    volumes:
+      # Copy-up of the API image's private /state gives the non-root UID ownership.
+      - state:/state
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        umask 077
+        mkdir -p /state/data /state/config /state/handoff
+        exec python -Im ear_api.portable_bootstrap --data /state/data --config /state/config/api.json --handoff /state/handoff/owner.json --port "$${EAR_PORT}"
+
+  core:
+    <<: *api
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    command: ["serve-multiuser", "--config", "/state/config/api.json", "--host", "0.0.0.0", "--port", "8086"]
+    ports:
+      - "127.0.0.1:${EAR_PORT:-18186}:8086"
+    volumes:
+      - type: volume
+        source: state
+        target: /state/data
+        volume: {subpath: data, nocopy: true}
+      - type: volume
+        source: state
+        target: /state/config
+        read_only: true
+        volume: {subpath: config, nocopy: true}
+    healthcheck:
+      # The daemon probes the container port; Host must match the browser-facing origin.
+      test:
+        - CMD
+        - python
+        - -Ic
+        - >-
+          import os, urllib.request as u;
+          port = int(os.environ['EAR_PORT']);
+          host = '127.0.0.1' + (f':{port}' if port != 80 else '');
+          req = u.Request('http://127.0.0.1:8086/health/live', headers={'Host': host});
+          u.urlopen(req, timeout=3).close()
+      interval: 10s
+      timeout: 4s
+      start_period: 10s
+      retries: 3
+
+volumes:
+  state: {}
