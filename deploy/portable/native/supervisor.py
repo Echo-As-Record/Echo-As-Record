@@ -102,7 +102,13 @@ def run(paths, settings, control):
         )
         control.log.write("activating isolation, database and account runtimes")
         with activate(
-            BUNDLE, data, cfg, open_cluster, compose=False, external_origin=settings.origin
+            BUNDLE,
+            data,
+            cfg,
+            open_cluster,
+            compose=False,
+            external_origin=settings.origin,
+            device_bind=settings.device_bind,
         ) as (app, watch):
             server = WebServer(
                 uvicorn.Config(

@@ -8,9 +8,41 @@ from pathlib import Path
 import uvicorn
 
 
+def _device_origin(origin: str | None) -> None:
+    from ear_api.multiuser import ManagedServerSettings
+
+    if not origin:
+        raise ValueError("device exchange requires an HTTPS origin")
+    ManagedServerSettings(public_origin="http://127.0.0.1", external_https_origin=origin)
+
+
+def bootstrap_devices(state: Path, port: int, origin: str | None) -> None:
+    """Run the standard, verify-only-on-restart installer before creating mount sources."""
+    from ear_api.interaction_paths import require_private_settings_root
+    from ear_api.portable_bootstrap import initialize
+
+    _device_origin(origin)
+    data, config, handoff = (state / name for name in ("data", "config", "handoff"))
+    for root in (data, config, handoff):
+        root.mkdir(mode=0o700, exist_ok=True)
+    initialize(data, config / "api.json", handoff / "owner.json", port)
+    devices = data / "devices"
+    for root in (devices, *(devices / k for k in ("control", "rpc", "state", "materials"))):
+        root.mkdir(mode=0o700, exist_ok=True)
+        require_private_settings_root(root)
+
+
 def main():
     os.umask(0o077)
     external_origin = os.environ.get("EAR_PORTABLE_EXTERNAL_HTTPS_ORIGIN") or None
+    if sys.argv[1:] == ["bootstrap-devices"]:
+        bootstrap_devices(Path("/state"), int(os.environ["EAR_PORT"]), external_origin)
+        return
+    device_flag = os.environ.get("EAR_PORTABLE_DEVICE_COMPOSE")
+    if sys.argv[1:] or device_flag not in (None, "1"):
+        raise ValueError("unexpected portable entry point configuration")
+    if device_flag:
+        _device_origin(external_origin)
     os.environ.clear()
     bundle = Path("/bundle")
     sys.path[:0] = [str(bundle / "control"), str(bundle)]
@@ -24,6 +56,7 @@ def main():
         open_cluster,
         compose=True,
         external_origin=external_origin,
+        device_compose=device_flag == "1",
     ) as (app, watch):
         server = WebServer(
             uvicorn.Config(

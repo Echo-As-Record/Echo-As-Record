@@ -5,6 +5,9 @@ on:
   pull_request:
     branches: [dev, main]
     paths:
+      - 'compose.devices.yaml'
+      - 'deploy/Dockerfile.device-exchange'
+      - 'deploy/fresh-host/build_device_image.py'
       - 'compose.yaml'
       - 'deploy/portable/**'
       - 'deploy/account-runtime/**'
@@ -40,6 +43,8 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - run: uv sync --locked
+      - name: Check portable device admission and isolation without private SDK
+        run: uv run --no-sync pytest -q tests/test_portable_devices.py tests/test_portable_compose_devices.py
       - name: Install pinned Chromium headless shell for the test driver only
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/portable-browsers

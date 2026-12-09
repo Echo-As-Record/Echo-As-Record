@@ -49,6 +49,23 @@ keep_files = 5
 - `paths` 为 **XDG 根目录**，不是下表中的最终子目录，接受绝对路径或 `~/`。`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_STATE_HOME` 优先于对应字段。文件只查找一次，`paths.config` 不会触发第二次查找。沿用旧部署时先核对三个根和原端口；不能通过改路径迁移数据。
 - 配置不热加载。所有命令用同一用户、同一配置和环境；目标实例由实际数据目录确定。原有外部启动器仍可传参数和环境，不会自动加载 shell 或宿主服务环境文件。
 
+## 可选多端同步
+
+使用发行方提供的**带设备交换的私有包**（有独立 `device-packages/`），不需要另装 SDK、系统服务或配置逐户映射。无此目录的基础包，或者未配置外部 HTTPS 来源时，不装配设备服务。已有便携实例先正常停机、完整备份三个根目录，再换包并沿用原配置。站点在上面的私有 TOML 中设置 `server.external_origin`，按需另加：
+
+```toml
+[devices]
+bind = "127.0.0.1:0"
+```
+
+这是 EarLink 的 UDP 监听地址，不是网页端口。默认仅回环，端口 0 由系统选择，适合本机检查；跨端直连改用本站可达的 IP 字面量及固定端口（IPv6 用 `[地址]:端口`），或在网页配置获准中继并核实实际连通性。变更文件后重启 EAR。**HTTPS 反代只提供页面和邀请兑换，不转发 EarLink 流量**；没有自动配置 DNS、防火墙或中继准入。不要因网页正常就认定手机可用。
+
+1. 通过配置的 HTTPS 域名登录。管理员在「设置 → 多端同步」启用（新装默认关闭），重新读取设置，等宿主确认并检查实时连接。核心先就绪，设备进程启动期间可能短暂不可用。启用和禁止新增配对是不同开关。
+2. 已初始化用户在「设置 → 我的设备」生成一次性邀请。使用支持[新版材料协议](../../../docs/modules/device-exchange.md)的客户端配对。旧 `recording.import` 配对不能直接沿用。录音和 Context 分别等持久回执，文件传输完成不代表收件，收件也不代表转写、GPS 提取或笔记已生成。
+3. 只撤销某台设备时使用「我的设备」。停用整个模块或重启不删配对、材料或密钥。重新启动仍沿用上次启用意图。私有数据根的 `devices/` 和 `identity/` 应随整套实例停机一起备份，不能仅复制配对文件或让两个实例共用身份。
+
+设备管理进程由 EAR 在单独的 Bubblewrap 文件系统及 PID 空间内运行，使用宿主网络，非出站白名单。仅给它只读账号目录和控制配置、可写设备状态、材料和私有 RPC 目录，不把账号数据库和管理员交接交给它。Web 和账号进程不加载 SDK。容器版另见 [Compose 设备交换](../compose-devices.md)。
+
 ## 状态、重启与诊断
 
 | 内容 | 默认位置（可由对应的 XDG 环境变量指定） |
@@ -90,6 +107,17 @@ sha256sum "$archive"
 EAR_PORTABLE_SOURCE_COMMIT="$sha" EAR_PORTABLE_DATABASE_ARCHIVE="$archive" \
   EAR_PORTABLE_NATIVE_ARCHIVE="$archive" EAR_PORTABLE_CHROME=/absolute/path/to/chromium \
   uv run --locked pytest -q tests/test_portable_native*.py
+```
+
+构建设备版时在上面的 `release.py` 命令另加 `--earlink-checkout /private/authorized/EarLink`。仅限受权本机构建机和可信提交。[固定子树导出器](../../fresh-host/build_device_image.py)核对对象与摘要；只读挂入构建容器的是导出归档而非 Git 仓库或凭据。成品含私有 SDK，须限制交付范围，不可上传到公开 CI。未提供该选项时仍构建不含 SDK 的基础包。
+
+**设备验收**仅在全新可丢弃实例运行。用独立 HOME 和 XDG 根，默认配置位置设 `server.external_origin = "https://ear.example.test"`，端口与下例一致，`devices.bind` 选空闲固定回环端口；不配置中继。用相同环境启动和测试，另备 Node、Chromium 和装有锁定 `ear-device-exchange[worker]` 的测试 Python。驱动在本机模拟受信 HTTPS 入口，不连接实际域名；会创建账号并重启该实例，绝不能对个人站点运行。
+
+```sh
+/private/sdk-env/bin/python -B deploy/portable/accept_devices.py \
+  --chrome /absolute/path/to/chromium --port 18186 --create-disposable-account \
+  --restart-ear /private/disposable/ear-portable/ear \
+  < "$XDG_STATE_HOME/ear-portable/handoff/owner.json"
 ```
 
 用包内 `SOURCE_COMMIT` 核对源码版本。验收机另需 uv、Node.js 和 Chromium；[归档测试](../../../tests/test_portable_native_release.py)使用独立 XDG 目录，验证双账号网页开通、开关隔离和正常重启。反馈写入、重放与交叉 ID 拒绝另用认证 HTTP 检查。未指定真实归档时跳过的用例不能作为发行证据。详见[验收范围](../../../docs/proposals/portable-distributions.md)。

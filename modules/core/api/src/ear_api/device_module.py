@@ -42,12 +42,21 @@ def _record(raw: bytes | None) -> dict | None:
 class DeviceModule:
     """Bounded, single-writer CAS. A host acknowledgment is not a live health check."""
 
-    def __init__(self, directory: str) -> None:
+    def __init__(self, directory: str, *, receipt_directory: Path | None = None) -> None:
         root = Path(directory)
         if not root.is_absolute() or ".." in root.parts:
             raise ValueError("absolute private device module directory required")
         self.intent = PrivateSettingsFile(root / "desired.json", 512, _ERROR)
-        self.receipt = PrivateSettingsFile(root / "observed.json", 512, _ERROR)
+        self.receipt = PrivateSettingsFile(
+            (receipt_directory or root) / "observed.json", 512, _ERROR
+        )
+
+    def _observed(self, fd: int) -> dict | None:
+        if self.receipt.path.parent == self.intent.path.parent:
+            return _record(self.receipt.read(fd))
+        # Portable workers can acknowledge intent but cannot rewrite it.
+        with self.receipt.locked(write=False) as receipt_fd:
+            return _record(self.receipt.read(receipt_fd))
 
     def apply(self, command: dict | None) -> dict:
         if command is not None and (
@@ -58,7 +67,7 @@ class DeviceModule:
             raise GatewayError(422, "invalid_request")
         with self.intent.locked(write=command is not None) as fd:
             current = _record(self.intent.read(fd)) or {"revision": 0, "enabled": False}
-            receipt = _record(self.receipt.read(fd))
+            receipt = self._observed(fd)
             if receipt is not None and (
                 receipt["revision"] > current["revision"]
                 or (receipt["revision"] == current["revision"] and receipt != current)

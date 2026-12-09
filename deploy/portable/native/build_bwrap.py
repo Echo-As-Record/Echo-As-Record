@@ -120,9 +120,9 @@ def install_control(deploy: Path, release: Path) -> None:
         (deploy / "portable/isolation", isolation),
     ):
         for module in sorted(source.glob("*.py")):
-            if module.name.startswith("test_") or module.name in {
+            if module.name.startswith(("test_", "accept_")) or module.name in {
                 "offline_probe.py",
-                "accept_browser.py",
+                "compose_devices.py",
                 "service.py",
             }:
                 continue

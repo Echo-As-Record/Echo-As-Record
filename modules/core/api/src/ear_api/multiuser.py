@@ -902,7 +902,10 @@ async def _recording_entry(scope: Scope, receive: Receive, send: Send) -> None:
 
 
 def create_multiuser_app(
-    settings: MultiuserSettings, *, device_exchange: device_http.Exchange | None = None
+    settings: MultiuserSettings,
+    *,
+    device_exchange: device_http.Exchange | None = None,
+    portable_controller: device_module.DeviceModule | None = None,
 ) -> ASGIApp:
     # Some deployed hosts also validate the same JSON with a separately pinned
     # runtime. Allow the HTTP process to opt in without changing that shared file.
@@ -1147,7 +1150,19 @@ def create_multiuser_app(
         raise ValueError("device exchange not available in this generation")
     if module_directory is not None and exchange_socket_config is None:
         raise ValueError("managed device worker requires private socket mode")
-    module = device_module.DeviceModule(module_directory) if module_directory is not None else None
+    if portable_controller is not None and (
+        settings.portable_storage_socket_directory is None
+        or device_exchange is None
+        or module_directory is not None
+        or profile is not None
+        or os.environ.get("EAR_API_ACCOUNT_PURGE") is not None
+    ):
+        raise ValueError("portable device control requires an isolated portable exchange")
+    module = (
+        device_module.DeviceModule(module_directory)
+        if module_directory is not None
+        else portable_controller
+    )
     ingress_rewrites = os.environ.get("EAR_API_DEVICE_REWRITTEN_INGRESS")
     if ingress_rewrites is not None and (ingress_rewrites != "1" or exchange_socket_config is None):
         raise ValueError("rewritten device ingress requires explicit private socket mode")

@@ -23,9 +23,20 @@ def release(
     scratch: Path,
     *,
     bwrap_source: Path | None = None,
+    earlink_checkout: Path | None = None,
 ) -> None:
     if os.path.lexists(output):
         raise FileExistsError("refusing to overwrite release")
+    if earlink_checkout is not None:
+        # Never hand a private SDK mount to a remote Docker context.
+        endpoint = os.environ.get("DOCKER_HOST")
+        if os.environ.get("DOCKER_CONTEXT") or not endpoint:
+            endpoint = subprocess.check_output(
+                ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
+                text=True,
+            ).strip()
+        if not endpoint.startswith("unix:///"):
+            raise ValueError("private device builds require a local Unix Docker endpoint")
     commit = subprocess.check_output(
         ["git", "rev-parse", "--verify", "--end-of-options", revision + "^{commit}"],
         cwd=ROOT,
@@ -116,10 +127,21 @@ def release(
             args.extend(
                 ["--mount", f"type=bind,src={host},dst={guest}" + ("" if writable else ",readonly")]
             )
+        extra = []
+        if earlink_checkout is not None:
+            import runpy
+
+            spec = runpy.run_path(str(src / "deploy/fresh-host/build_device_image.py"))
+            sdk = work / "sdk.tar"
+            if spec["sdk_archive"](earlink_checkout, sdk) != spec["ARCHIVE_SHA256"]:
+                raise ValueError("wrong device SDK export")
+            args.extend(["--mount", f"type=bind,src={sdk},dst=/inputs/sdk.tar,readonly"])
+            extra.extend(["--device-sdk", "/inputs/sdk.tar"])
         subprocess.run(
             [
                 *args,
                 iid.read_text().strip(),
+                *extra,
                 "--python-archive",
                 "/inputs/python.tar.gz",
                 "--postgres-source",
@@ -156,6 +178,11 @@ if __name__ == "__main__":
     p.add_argument(
         "--bwrap-source", type=Path, help="verified archive (default: download on the build host)"
     )
+    p.add_argument(
+        "--earlink-checkout",
+        type=Path,
+        help="include the private device worker from an authorized SDK Git checkout",
+    )
     args = p.parse_args()
     release(
         args.revision,
@@ -165,4 +192,5 @@ if __name__ == "__main__":
         args.output,
         args.scratch,
         bwrap_source=args.bwrap_source,
+        earlink_checkout=args.earlink_checkout,
     )

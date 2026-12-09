@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import signal
 import threading
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from functools import partial
 from pathlib import Path
 
@@ -64,6 +64,8 @@ def activate(
     *,
     compose: bool,
     external_origin: str | None = None,
+    device_compose: bool = False,
+    device_bind: str = "127.0.0.1:0",
 ):
     # The old immutable bootstrap file is still the exact identity and origin
     # binding. Add a versioned runtime alongside it; never edit or reset a login.
@@ -173,9 +175,24 @@ def activate(
             for subject, state, status in rows:
                 if state == "active" and status == "ready":
                     _restore(backend, subject)
-            app = create_multiuser_app(settings)
-            pa.write_document(active, expected)
-            yield app, partial(_watch, backend, directory)
+            from .devices import attach
+
+            installed = device_compose if compose else (bundle / "device-packages").is_dir()
+            context = (
+                attach(
+                    bundle,
+                    data,
+                    external_origin,
+                    compose=compose,
+                    bind="0.0.0.0:0" if compose else device_bind,
+                )
+                if installed and external_origin
+                else nullcontext({})
+            )
+            with context as devices:
+                app = create_multiuser_app(settings, **devices)
+                pa.write_document(active, expected)
+                yield app, partial(_watch, backend, directory)
 
 
 @contextmanager

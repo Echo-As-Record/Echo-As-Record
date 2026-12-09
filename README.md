@@ -35,6 +35,8 @@ Ear 是面向个人部署的活动建模系统。它把录音、位置和聊天�
 
 两种候选版已在本地验证双账号开通、私有写入与重启隔离，不代表目标主机或跨版本升级通过。个人空间就绪不包含录音派工、模型调用、推理或 GPU。详见[双发行提案与验收范围](docs/proposals/portable-distributions.md)。
 
+**可选多端同步。** 使用[带设备交换的原生包](deploy/portable/native/README.md#可选多端同步)或 [Compose 设备覆盖](deploy/portable/compose-devices.md)，配置合法的外部 HTTPS 来源。管理员从「设置 → 多端同步」启用；已初始化的用户从「我的设备」配对。支持录音和 Context 分别持久收件，不包含转写。基础包无需私有 SDK，不能只靠填域名开启此功能。
+
 **既有受管宿主部署。** [新服务器部署指南](deploy/fresh-host/README.md)使用独立的宿主准入流程，由受信进程调用 Docker，要求可用的守护进程、用户映射和网络隔离。业务 API 和账号工作进程不应获得宿主 Docker socket。此模式不开录音派工，便携版不接管它的安装或数据。账号边界见[多用户与共享推理](docs/design/multiuser.md#运行边界)。
 
 ### 从模块分类看：谁负责什么

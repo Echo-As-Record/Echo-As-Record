@@ -43,19 +43,23 @@ def unpack_python(archive, destination):
                 tar.extract(item, destination, filter="data")
 
 
-def build(python_archive, work, *, postgres_source=None, nats_archive=None, bwrap_source=None):
-    release = work / "ear-portable"
-    release.mkdir()
-    unpack_python(python_archive, release)
-    python = release / PYTHON
-    venv = work / "wheels-env"
+def install_packages(python, venv, target, *, sdk=None):
+    package = ["--package", "ear-api"]
+    if sdk is not None:
+        package = [
+            "--package",
+            "ear-device-exchange",
+            "--extra",
+            "worker",
+            "--no-install-package",
+            "earlink-pc",
+        ]
     subprocess.run(
         [
             "uv",
             "sync",
             "--locked",
-            "--package",
-            "ear-api",
+            *package,
             "--no-editable",
             "--no-dev",
             "--link-mode",
@@ -72,6 +76,30 @@ def build(python_archive, work, *, postgres_source=None, nats_archive=None, bwra
         },
         check=True,
     )
+    if sdk is not None:
+        import runpy
+
+        spec = runpy.run_path(str(REPO / "deploy/fresh-host/build_device_image.py"))
+        private = venv / "sdk"
+        with sdk.open("rb") as f:
+            if hashlib.file_digest(f, "sha256").hexdigest() != spec["ARCHIVE_SHA256"]:
+                raise ValueError("unexpected device SDK digest")
+            f.seek(0)
+            with tarfile.open(fileobj=f, mode="r:") as archive:
+                archive.extractall(private, filter="data")
+        subprocess.run(
+            [
+                "uv",
+                "pip",
+                "install",
+                "--python",
+                venv / "bin/python",
+                "--no-deps",
+                "--no-cache",
+                private,
+            ],
+            check=True,
+        )
     deps = venv / LIB
     if list(deps.glob("*.pth")) not in ([], [deps / "_virtualenv.pth"]):
         raise ValueError("unexpected startup hook or editable dependency in runtime")
@@ -80,7 +108,7 @@ def build(python_archive, work, *, postgres_source=None, nats_archive=None, bwra
             raise ValueError("dependency escapes runtime")
     shutil.copytree(
         deps,
-        release / "python" / LIB,
+        target,
         ignore=shutil.ignore_patterns(
             "__pycache__",
             "*.pyc",
@@ -91,6 +119,43 @@ def build(python_archive, work, *, postgres_source=None, nats_archive=None, bwra
             "uv_build.json",
         ),
     )
+
+
+def build(
+    python_archive,
+    work,
+    *,
+    postgres_source=None,
+    nats_archive=None,
+    bwrap_source=None,
+    device_sdk=None,
+):
+    release = work / "ear-portable"
+    release.mkdir()
+    unpack_python(python_archive, release)
+    python = release / PYTHON
+    install_packages(python, work / "wheels-env", release / "python" / LIB)
+    if device_sdk is not None:
+        if bwrap_source is None:
+            raise ValueError("device exchange requires a complete isolated release")
+        packages = release / "device-packages"
+        install_packages(python, work / "device-env", packages, sdk=device_sdk)
+        (packages / "portable").mkdir()
+        shutil.copyfile(HERE.parent / "devices.py", packages / "portable/devices.py")
+        subprocess.run(
+            [
+                python,
+                "-IBc",
+                "import sys; from importlib.util import find_spec; "
+                "assert not find_spec('earlink') and not find_spec('iroh'); "
+                "sys.path.insert(0, sys.argv[1]); "
+                "import ear_device_exchange.worker, earlink, iroh, portable.devices",
+                packages,
+            ],
+            cwd=work,
+            env={"PATH": ""},
+            check=True,
+        )
     for name in (
         "ear",
         "supervisor.py",
@@ -146,6 +211,7 @@ def publish(
     nats_archive=None,
     bwrap_source=None,
     source_revision=None,
+    device_sdk=None,
 ):
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         raise ValueError("this release target requires a Linux x86_64 build host")
@@ -162,6 +228,7 @@ def publish(
             postgres_source=postgres_source,
             nats_archive=nats_archive,
             bwrap_source=bwrap_source,
+            device_sdk=device_sdk,
         )
         if source_revision is not None:
             if len(source_revision) != 40 or any(
@@ -185,6 +252,7 @@ def main():
     p.add_argument("--nats-archive", type=Path, help="bundle the pinned NATS server and license")
     p.add_argument("--bwrap-source", type=Path, help="build the pinned unprivileged worker helper")
     p.add_argument("--source-revision", help="commit exported by release.py")
+    p.add_argument("--device-sdk", type=Path, help="private pinned SDK archive from release.py")
     args = p.parse_args()
     publish(
         args.python_archive,
@@ -194,6 +262,7 @@ def main():
         nats_archive=args.nats_archive,
         bwrap_source=args.bwrap_source,
         source_revision=args.source_revision,
+        device_sdk=args.device_sdk,
     )
 
 

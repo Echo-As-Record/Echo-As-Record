@@ -13,6 +13,7 @@ _XDG = {"config": ".config", "data": ".local/share", "state": ".local/state"}
 _FIELDS = {
     "server": {"port", "external_origin"},
     "paths": set(_XDG),
+    "devices": {"bind"},
     "logging": {"max_size_mb", "keep_files", "level"},
 }
 
@@ -29,6 +30,7 @@ class Settings:
     max_size_mb: int
     keep_files: int
     level: str
+    device_bind: str = "127.0.0.1:0"
 
 
 def _absolute(value: str) -> Path:
@@ -160,7 +162,13 @@ def _load(
     level = logging.get("level", "info")
     if level not in ("info", "warning", "error"):
         raise ConfigError("invalid logging level")
+    bind = data.get("devices", {}).get("bind", "127.0.0.1:0")
+    if "devices" in data:
+        from portable.devices import validate_bind
+
+        validate_bind(bind)
     return Settings(
+        device_bind=bind,
         env=clean,
         port=_number(port, 65535),
         origin=origin or None,
