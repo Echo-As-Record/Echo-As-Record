@@ -31,16 +31,23 @@ def test_control_includes_runtime_modules_but_no_test_scripts(tmp_path):
     module_names = (
         "account-runtime/provision_accounts.py",
         "account-runtime/provision_local.py",
+        "account-runtime/provision_lane_socket.py",
+        "account-runtime/managed_module_tick.py",
         "account-runtime/account_model_policy.py",
+        "portable/control.py",
+        "portable/modules.py",
+        "portable/devices.py",
+        "portable/link.py",
         "portable/bridge.py",
         "portable/jetstream.py",
         "portable/runtime.py",
         "portable/isolation/jail.py",
         "portable/isolation/policy.py",
         "portable/isolation/rootfs.py",
-        "portable/new_component.py",
     )
     excluded = (
+        "portable/new_component.py",  # Unreviewed files do not enter the host by default.
+        "account-runtime/recording_slot.py",
         "account-runtime/test_provision.py",
         "portable/offline_probe.py",
         "portable/accept_browser.py",
@@ -59,9 +66,16 @@ def test_control_includes_runtime_modules_but_no_test_scripts(tmp_path):
         assert stat.S_IMODE(p.stat().st_mode) == 0o444
     for name in excluded:
         assert not (dest / "control" / name.removeprefix("account-runtime/")).exists()
-    (deploy / "portable/alias.py").symlink_to(deploy / "portable/runtime.py")
+    linked = tmp_path / "linked"
+    for name in module_names:
+        path = linked / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if name == "portable/runtime.py":
+            path.symlink_to(deploy / name)
+        else:
+            path.write_text(name)
     with pytest.raises(ValueError, match="non-regular"):
-        BUILDER["install_control"](deploy, tmp_path / "other")
+        BUILDER["install_control"](linked, tmp_path / "other")
 
 
 def test_verify_native_helper_in_relocated_release(tmp_path):
