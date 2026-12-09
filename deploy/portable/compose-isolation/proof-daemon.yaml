@@ -1,0 +1,8 @@
+services:
+  proof:
+    build:
+      target: daemon
+    volumes:
+      - link:/link
+volumes:
+  link: {}

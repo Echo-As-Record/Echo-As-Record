@@ -79,4 +79,12 @@ def child_status(pid):
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--service"]:
+        from prove_service import exercise
+
+        signal.signal(signal.SIGALRM, deadline)
+        signal.alarm(50)
+        exercise(check_status)
+    else:
+        assert len(sys.argv) == 1
+        main()

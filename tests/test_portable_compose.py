@@ -20,24 +20,34 @@ COMPOSE = ROOT / "compose.yaml"
 
 def test_compose_separates_bootstrap_from_web():
     spec = yaml.safe_load(COMPOSE.read_text())
-    assert set(spec["services"]) == {"bootstrap", "core"}
-    assert spec["volumes"] == {"state": {}}
+    assert set(spec["services"]) == {"bootstrap", "core", "jail"}
+    assert spec["volumes"] == {"state": {}, "pool": {}, "link": {}}
     init, core = (spec["services"][key] for key in ("bootstrap", "core"))
     for service in (init, core):
         assert service["user"] == "10001:10001" and service["read_only"] is True
         assert service["cap_drop"] == ["ALL"] and not service.get("cap_add")
         assert service["security_opt"] == ["no-new-privileges:true"]
         assert not service.get("privileged") and not service.get("devices")
-        assert service["build"] == {"context": ".", "dockerfile": "deploy/Dockerfile.api"}
+        assert service["build"] == {
+            "context": ".",
+            "dockerfile": "deploy/portable/Dockerfile",
+            "target": "core",
+        }
         assert service["environment"] == {"EAR_PORT": "${EAR_PORT:-18186}"}
     assert init["network_mode"] == "none" and init["restart"] == "no"
     assert (
         init["volumes"] == ["state:/state"] and "ear_api.portable_bootstrap" in init["command"][0]
     )
     assert core["depends_on"]["bootstrap"]["condition"] == "service_completed_successfully"
-    assert core["command"][:3] == ["serve-multiuser", "--config", "/state/config/api.json"]
+    jail = spec["services"]["jail"]
+    assert jail["network_mode"] == "none" and jail["read_only"] and jail["cap_drop"] == ["ALL"]
+    assert set(jail["cap_add"]) == {"CHOWN", "SETUID", "SETGID", "SYS_CHROOT"}
+    assert jail["security_opt"] == ["no-new-privileges:true"] and not jail.get("privileged")
+    assert jail["volumes"] == ["pool:/pool", "link:/link"]
+    assert core["depends_on"]["jail"]["condition"] == "service_healthy"
     assert core["ports"] == ["127.0.0.1:${EAR_PORT:-18186}:8086"]
-    mounts = core["volumes"]
+    assert core["volumes"][0] == "link:/link:ro"
+    mounts = core["volumes"][1:]
     assert all(m["type"] == "volume" and m["source"] == "state" for m in mounts)
     assert [(m["target"], m["volume"], m.get("read_only", False)) for m in mounts] == [
         ("/state/data", {"subpath": "data", "nocopy": True}, False),
@@ -100,15 +110,18 @@ def test_real_compose_recreate_preserves_accounts(tmp_path):
     # Check the effective model, not just our random -p: an external volume,
     # fixed image name, host bind or extra service would defeat project isolation.
     assert spec["name"] == project
-    assert spec["volumes"] == {"state": {"name": f"{project}_state"}}
+    assert spec["volumes"] == {k: {"name": f"{project}_{k}"} for k in ("state", "link", "pool")}
     assert set(spec["networks"]) == {"default"}
     network = spec["networks"]["default"]
     assert network["name"] == f"{project}_default" and not network.get("external")
-    assert set(spec["services"]) == {"bootstrap", "core"}
+    assert set(spec["services"]) == {"bootstrap", "core", "jail"}
     for name, service in spec["services"].items():
         assert not service.get("container_name") and not service.get("privileged")
         assert service.get("image", f"{project}-{name}") == f"{project}-{name}"
-        assert all(m["type"] == "volume" and m["source"] == "state" for m in service["volumes"])
+        allowed = {"bootstrap": {"state"}, "jail": {"pool", "link"}, "core": {"state", "link"}}
+        assert all(
+            m["type"] == "volume" and m["source"] in allowed[name] for m in service["volumes"]
+        )
     mapping = spec["services"]["core"]["ports"]
     assert [(p["host_ip"], p["published"], p["target"]) for p in mapping] == [
         ("127.0.0.1", port, 8086)
@@ -160,7 +173,7 @@ def test_real_compose_recreate_preserves_accounts(tmp_path):
                             "--chrome",
                             chrome,
                             "--expect",
-                            "directory-only",
+                            "ready",
                             "--create-disposable-account",
                         ],
                         cwd=ROOT,

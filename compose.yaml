@@ -1,13 +1,13 @@
-# Portable account-directory core. Not the worker/development stack under deploy/.
+# Portable self-service accounts. Not the worker/development stack under deploy/.
 x-api: &api
   build:
     context: .
-    dockerfile: deploy/Dockerfile.api
+    dockerfile: deploy/portable/Dockerfile
+    target: core
   user: "10001:10001"
   read_only: true
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
-  pids_limit: 128
   environment:
     EAR_PORT: "${EAR_PORT:-18186}"
 
@@ -28,16 +28,41 @@ services:
         mkdir -p /state/data /state/config /state/handoff
         exec python -Im ear_api.portable_bootstrap --data /state/data --config /state/config/api.json --handoff /state/handoff/owner.json --port "$${EAR_PORT}"
 
+  jail:
+    build:
+      context: .
+      dockerfile: deploy/portable/Dockerfile
+      target: jail
+    user: "0:0"
+    network_mode: none
+    ipc: private
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, CHOWN, SYS_CHROOT]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    volumes:
+      - pool:/pool
+      - link:/link
+    healthcheck:
+      test: ["CMD", "test", "-S", "/link/control.sock"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+
   core:
     <<: *api
+    stop_grace_period: 90s
     depends_on:
+      jail:
+        condition: service_healthy
       bootstrap:
         condition: service_completed_successfully
     restart: unless-stopped
-    command: ["serve-multiuser", "--config", "/state/config/api.json", "--host", "0.0.0.0", "--port", "8086"]
     ports:
       - "127.0.0.1:${EAR_PORT:-18186}:8086"
     volumes:
+      - link:/link:ro
       - type: volume
         source: state
         target: /state/data
@@ -66,3 +91,5 @@ services:
 
 volumes:
   state: {}
+  pool: {}
+  link: {}

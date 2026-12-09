@@ -5,7 +5,9 @@ import errno
 import fcntl
 import os
 import resource
+import secrets
 import shutil
+import signal
 import socket
 import stat
 import struct
@@ -58,7 +60,44 @@ def check_supervisor() -> None:
         raise ValueError("untrusted supervisor pool")
 
 
+def check_service_profile() -> None:
+    """Check kernel features with the same reduced identity and filter, before any lease."""
+    check_supervisor()
+    os.close(os.pidfd_open(os.getpid()))
+    libc = C.CDLL(None, use_errno=True)
+    lib = _libseccomp()
+    pid = os.fork()
+    if pid:
+        if os.waitpid(pid, 0) != (pid, 0):
+            raise RuntimeError("service isolation unavailable")
+        return
+    try:
+        if libc.close_range(3, C.c_uint(-1), 0):
+            os._exit(121)
+        os.chroot(TEMPLATE)
+        os.chdir("/")
+        os.setgroups([])
+        os.setresgid(FIRST_UID, FIRST_UID, FIRST_UID)
+        os.setresuid(FIRST_UID, FIRST_UID, FIRST_UID)
+        _landlock_service(libc)
+        _filter(lib, service=True)
+        one, two = socket.socketpair()
+        one.close()
+        two.close()
+        os._exit(0)
+    except BaseException:
+        os._exit(123)
+
+
 def allocate() -> int:
+    return _allocate(service=False)
+
+
+def allocate_service() -> int:
+    return _allocate(service=True)
+
+
+def _allocate(*, service: bool) -> int:
     """Fresh local identity only; never reclaim or adopt. Directory is its reservation."""
     check_supervisor()
     fd = os.open(POOL, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
@@ -66,6 +105,9 @@ def allocate() -> int:
         fcntl.flock(fd, fcntl.LOCK_EX)
         ids = []
         for name in os.listdir(fd):
+            if name == ".claims":
+                _check(POOL / name, 0, 0, stat.S_IFDIR | 0o700)
+                continue
             n = int(name)
             if n < FIRST_UID or str(n) != name:
                 raise ValueError("unknown allocation in pool")
@@ -76,8 +118,144 @@ def allocate() -> int:
         root.mkdir(mode=0o755)
         # Any interruption leaves the ID reserved. No adoption, repair or recursive delete.
         shutil.copytree(TEMPLATE, root, dirs_exist_ok=True)
-        os.chown(root / "work", uid, uid)
+        if service:
+            # A supervisor without DAC_OVERRIDE needs search (not list) access to
+            # connect to tenant sockets. Only root can traverse /pool itself.
+            for name, owner, mode in (("state", uid, 0o711), ("grants", 0, 0o710)):
+                folder = root / name
+                folder.mkdir(mode=0o700)
+                folder.chmod(mode)
+                os.chown(folder, owner, uid)
+        else:
+            os.chown(root / "work", uid, uid)
+        os.fsync(fd)
         return uid
+    finally:
+        os.close(fd)
+
+
+_GRANT_NAMES = {".s.PGSQL.5432", "broker.sock"}
+_SERVICE_NAMES = {"storage.sock", "gateway.sock", "control.sock"}
+
+
+def _root(uid: int) -> Path:
+    check_supervisor()
+    if type(uid) is not int or uid < FIRST_UID or uid >= 2**32 - 1:
+        raise ValueError("invalid lane ID")
+    root = POOL / str(uid)
+    info = root.lstat()
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != 0
+        or info.st_mode & 0o022
+        or root.resolve(strict=True) != root
+    ):
+        raise ValueError("untrusted lane root")
+    return root
+
+
+def _check(path: Path, owner: int, group: int, mode: int) -> None:
+    info = path.lstat()
+    if (info.st_uid, info.st_gid, info.st_mode) != (owner, group, mode) or (
+        not stat.S_ISDIR(mode) and info.st_nlink != 1
+    ):
+        raise PermissionError("invalid lane resource")
+
+
+def _service_root(uid: int) -> Path:
+    root = _root(uid)
+    _check(root / "grants", 0, uid, stat.S_IFDIR | 0o710)
+    _check(root / "state", uid, uid, stat.S_IFDIR | 0o711)
+    return root
+
+
+def install_lane(uid: int, document: bytes) -> None:
+    """The trusted caller supplies the validated, lane-specific document exactly once."""
+    if type(document) is not bytes or not 0 < len(document) <= 65536:
+        raise ValueError("invalid service document size")
+    directory = _service_root(uid) / "grants"
+    fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    try:
+        out = os.open(
+            "lane.json", os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=fd
+        )
+        with os.fdopen(out, "wb") as f:
+            f.write(document)
+            f.flush()
+            os.fchown(out, 0, uid)
+            os.fchmod(out, 0o440)
+            os.fsync(out)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def verify_lane(uid: int, document: bytes) -> None:
+    grant = _service_root(uid) / "grants/lane.json"
+    _check(grant, 0, uid, stat.S_IFREG | 0o440)
+    if not 0 < grant.stat().st_size <= 65536 or not secrets.compare_digest(
+        grant.read_bytes(), document
+    ):
+        raise PermissionError("changed lane document")
+
+
+def grant_listener(uid: int, name: str) -> socket.socket:
+    """Bind an exclusive trusted listener. Caller verifies each accepted peer before use."""
+    if name not in _GRANT_NAMES:
+        raise ValueError("invalid grant name")
+    path = _service_root(uid) / "grants" / name
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.bind(str(path))
+        path.chmod(0o620)
+        os.chown(path, 0, uid)
+        _check(path, 0, uid, stat.S_IFSOCK | 0o620)
+        sock.listen(32)
+        return sock
+    except BaseException:
+        sock.close()
+        raise
+
+
+def require_peer(conn: socket.socket, pid: int, uid: int) -> None:
+    if (
+        type(pid) is not int
+        or pid <= 0
+        or type(uid) is not int
+        or uid < FIRST_UID
+        or conn.family != socket.AF_UNIX
+        or conn.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE) != socket.SOCK_STREAM
+    ):
+        raise PermissionError("expected local stream")
+    peer = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+    if struct.unpack("=iII", peer) != (pid, uid, uid):
+        raise PermissionError("unexpected service peer")
+
+
+def connect_service(uid: int, pid: int, name: str, timeout: float = 3.0) -> socket.socket:
+    """Pin the tenant-writable socket leaf, then authenticate before sending credentials."""
+    if name not in _SERVICE_NAMES:
+        raise ValueError("invalid service name")
+    path = _service_root(uid) / "state" / name
+    fd = os.open(path, os.O_PATH | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if (info.st_uid, info.st_gid, info.st_mode, info.st_nlink) != (
+            uid,
+            uid,
+            stat.S_IFSOCK | 0o606,
+            1,
+        ):
+            raise PermissionError("invalid service listener")
+        conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            conn.settimeout(timeout)
+            conn.connect(f"/proc/self/fd/{fd}")
+            require_peer(conn, pid, uid)
+            return conn
+        except BaseException:
+            conn.close()
+            raise
     finally:
         os.close(fd)
 
@@ -105,14 +283,91 @@ def _libseccomp():
     return lib
 
 
-def _filter(lib) -> None:
-    # Native ABI only; libseccomp rejects other architectures. No clone/fork, PID/IPC,
-    # socket/connect, recvmsg/SCM_RIGHTS, io_uring, device ioctl, capset, prctl or set*id.
+def _landlock_service(libc) -> None:
+    # Linux x86-64: distinct scope on every launch. A chroot alone would still expose
+    # abstract AF_UNIX sockets in the supervisor's shared network namespace.
+    syscall = libc.syscall
+    syscall.restype = C.c_long
+    create_ruleset, restrict_self = 444, 446
+    if syscall(create_ruleset, None, 0, 1) < 6:  # LANDLOCK_CREATE_RULESET_VERSION
+        raise RuntimeError("service requires Landlock ABI 6")
+    # struct landlock_ruleset_attr: handled_access_fs, handled_access_net, scoped.
+    # LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET | LANDLOCK_SCOPE_SIGNAL
+    rules = (C.c_uint64 * 3)(0, 0, 3)
+    fd = syscall(create_ruleset, C.byref(rules), C.sizeof(rules), 0)
+    if fd < 0:
+        raise RuntimeError("cannot create service scope")
+    try:
+        if syscall(restrict_self, fd, 0) != 0:
+            raise RuntimeError("cannot restrict service scope")
+    finally:
+        os.close(fd)
+
+
+# fmt: off
+_SERVICE_ALLOW = (
+    "readv", "writev", "pwrite64", "ftruncate", "fsync", "fdatasync", "fallocate", "flock",
+    "unlink", "unlinkat", "rmdir", "rename", "renameat", "renameat2", "fchmod", "chmod",
+    "fchmodat", "fstatfs", "statfs", "dup", "dup2", "dup3", "pipe2", "pipe", "fchdir",
+    "epoll_create1", "epoll_ctl", "epoll_wait", "epoll_pwait", "poll", "ppoll", "select",
+    "pselect6", "eventfd2", "sched_yield", "getrusage", "getcpu", "restart_syscall",
+    "getppid", "getpgid", "getpgrp", "uname", "umask", "sysinfo", "clock_getres",
+    "bind", "connect", "listen", "accept4", "accept", "getsockname", "getpeername",
+    "shutdown", "recvfrom", "sendto", "getsockopt", "setsockopt",
+)
+# fmt: on
+
+
+def _service_rules(lib, ctx) -> None:
+    allow, eq = 0x7FFF0000, 4
+
+    def rule(name, action, *tests):
+        nr = lib.seccomp_syscall_resolve_name(name.encode())
+        values = (_Compare * len(tests))(*tests)
+        if nr < 0 or lib.seccomp_rule_add_array(ctx, action, nr, len(tests), values):
+            raise RuntimeError("unsupported service syscall")
+
+    for name in ("socket", "socketpair"):
+        for flags in (
+            0,
+            socket.SOCK_CLOEXEC,
+            socket.SOCK_NONBLOCK,
+            socket.SOCK_CLOEXEC | socket.SOCK_NONBLOCK,
+        ):
+            rule(
+                name,
+                allow,
+                _Compare(0, eq, socket.AF_UNIX, 0),
+                _Compare(1, eq, socket.SOCK_STREAM | flags, 0),
+                _Compare(2, eq, 0, 0),
+            )
+    # glibc NPTL on x86-64; no pointer-based clone3, process creation or namespace flags.
+    rule("clone3", 0x00050000 | errno.ENOSYS)
+    rule("clone", allow, _Compare(0, eq, 0x3D0F00, 0))
+    rule("prlimit64", allow, _Compare(0, eq, 0, 0), _Compare(2, eq, 0, 0))
+    for request in (0x541B, 0x5421):  # FIONREAD and FIONBIO
+        rule("ioctl", allow, _Compare(1, eq, request, 0))
+    for cmd in (
+        fcntl.F_SETFL,
+        fcntl.F_SETLK,
+        fcntl.F_GETLK,
+        fcntl.F_SETLKW,
+        fcntl.F_DUPFD,
+        fcntl.F_DUPFD_CLOEXEC,
+    ):
+        rule("fcntl", allow, _Compare(1, eq, cmd, 0))
+
+
+def _filter(lib, *, service: bool) -> None:
+    # Native ABI only; libseccomp rejects other architectures. Never permit process
+    # creation, recvmsg/SCM_RIGHTS, io_uring, capset, ptrace, prctl or set*id.
     ctx = lib.seccomp_init(0x00050000 | errno.EPERM)  # SCMP_ACT_ERRNO
     if not ctx:
         raise RuntimeError("seccomp_init")
     try:
-        for name in ALLOW:
+        if service:
+            _service_rules(lib, ctx)
+        for name in ALLOW + (_SERVICE_ALLOW if service else ()):
             nr = lib.seccomp_syscall_resolve_name(name.encode())
             if nr < 0 or lib.seccomp_rule_add(ctx, 0x7FFF0000, nr, 0) != 0:
                 raise RuntimeError("unsupported seccomp allowlist")
@@ -134,19 +389,31 @@ def _filter(lib) -> None:
 
 def spawn(uid: int) -> tuple[int, socket.socket]:
     """Exec only image-selected /worker.py; parent owns returned connected endpoint."""
-    check_supervisor()
-    if type(uid) is not int or uid < FIRST_UID:
-        raise ValueError("invalid lane ID")
-    root = POOL / str(uid)
-    if root.resolve(strict=True) != root or root.stat().st_uid != 0 or root.stat().st_mode & 0o022:
-        raise ValueError("untrusted lane root")
+    root = _root(uid)
     work = (root / "work").lstat()
     if (work.st_uid, work.st_gid, work.st_mode) != (uid, uid, stat.S_IFDIR | 0o700):
         raise ValueError("incomplete lane")
+    return _spawn(uid, root, service=False)
+
+
+def spawn_service(uid: int) -> tuple[int, socket.socket]:
+    """Launch a single app selected at image build. Its PID alone is not readiness."""
+    root = _service_root(uid)
+    _check(root / "grants/lane.json", 0, uid, stat.S_IFREG | 0o440)
+    for name in _GRANT_NAMES:
+        _check(root / "grants" / name, 0, uid, stat.S_IFSOCK | 0o620)
+    for name in _SERVICE_NAMES:
+        if os.path.lexists(root / "state" / name):
+            raise ValueError("existing service socket requires reconciliation")
+    return _spawn(uid, root, service=True)
+
+
+def _spawn(uid: int, root: Path, *, service: bool) -> tuple[int, socket.socket]:
     parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     parent.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
     libc = C.CDLL(None, use_errno=True)
     lib = _libseccomp()
+    supervisor_pid = os.getpid()
     try:
         pid = os.fork()
     except BaseException:
@@ -173,10 +440,23 @@ def spawn(uid: int) -> tuple[int, socket.socket]:
         if os.getresgid() != (uid,) * 3 or os.getresuid() != (uid,) * 3 or os.getgroups():
             os._exit(122)
         os.umask(0o077)
-        os.chdir("/work")
+        os.chdir("/state" if service else "/work")
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-        _filter(lib)
+        if service:
+            # Set only after dropping IDs (a credential change clears PDEATHSIG).
+            # A parent lost before this call is detected separately. Workers cannot
+            # clear this setting later because the final policy denies prctl.
+            if libc.prctl(1, signal.SIGKILL, 0, 0, 0) or os.getppid() != supervisor_pid:
+                os._exit(124)
+            _landlock_service(libc)
+        _filter(lib, service=service)
         binary = "/usr/local/bin/python3.12"
+        if service:
+            os.execve(
+                binary,
+                [binary, "-IB", "/service.py"],
+                {"LANG": "C.UTF-8", "HOME": "/state", "TMPDIR": "/state"},
+            )
         os.execve(binary, [binary, "-ISB", "/worker.py"], {"LANG": "C.UTF-8"})
     except BaseException:
         os._exit(123)
