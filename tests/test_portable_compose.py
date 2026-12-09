@@ -151,6 +151,46 @@ def test_real_compose_recreate_preserves_accounts(tmp_path):
         return run(*compose, "ps", "-q", "core")
 
     try:
+        # Optional upgrade from a trusted, separately exported directory-only revision.
+        # Only this test's fresh project may supply volumes. No bind mounts or overrides.
+        prior = os.environ.get("EAR_PORTABLE_LEGACY_COMPOSE")
+        if prior:
+            legacy = [*compose[:-1], str(Path(prior).resolve(strict=True))]
+            definition = json.loads(run(*legacy, "config", "--format", "json"))
+            assert definition["name"] == project
+            assert definition["volumes"] == {"state": {"name": f"{project}_state"}}
+            assert definition["networks"] == spec["networks"]
+            assert set(definition["services"]) == {"bootstrap", "core"}
+            for key, item in definition["services"].items():
+                assert item["user"] == "10001:10001" and not item.get("privileged")
+                assert item.get("image", f"{project}-{key}") == f"{project}-{key}"
+                assert all(
+                    m["type"] == "volume" and m["source"] == "state" for m in item["volumes"]
+                )
+            assert definition["services"]["core"]["ports"] == mapping
+            chrome = Path(os.environ["EAR_PORTABLE_CHROME"])
+            driver = runpy.run_path(str(ROOT / "deploy/portable/accept_browser.py"))
+            step = driver["step"]
+            run(*legacy, "up", "-d", "--wait", "--wait-timeout", "120")
+            with TemporaryDirectory(dir=tmp_path) as private:
+                handoff = Path(private, "owner.json")
+                run(*legacy, "cp", "bootstrap:/state/handoff/owner.json", str(handoff))
+                owner = json.loads(handoff.read_bytes())["credential"]
+                subject = "legacy-" + secrets.token_hex(6)
+                with driver["browser"](chrome, int(port)) as browser:
+                    member = step(browser, "create", subject=subject, peers=["owner"], token=owner)[
+                        "credential"
+                    ]
+                    step(browser, "directory_only", subject=subject, token=member)
+                run(*legacy, "down", "--rmi", "local")
+                start()
+                assert _http_probe(f"http://127.0.0.1:{port}", handoff) == {"owner", subject}
+                with driver["browser"](chrome, int(port)) as browser:
+                    step(browser, "uninitialized", subject=subject, token=member)
+                    step(browser, "initialize_any")
+                    step(browser, "ready", subject=subject)
+                print("PASS: original Compose logins and WebUI initialization after upgrade")
+                return
         first = start()
         with TemporaryDirectory(dir=tmp_path) as private:
             handoff = Path(private, "owner.json")

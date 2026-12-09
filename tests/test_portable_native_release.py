@@ -85,9 +85,15 @@ def test_real_relocated_archive_is_private_offline_and_restartable(tmp_path):
     if not name:
         pytest.skip("supply a real built native archive; no fake release is substituted")
     package = tmp_path / "moved release (non-ascii 测试)"
-    package.mkdir()
-    with tarfile.open(name, "r:gz") as tar:
-        tar.extractall(package, filter="data")
+    package.mkdir(mode=0o700)
+    # data_filter deliberately clears directory modes. Restore the caller's
+    # umask after creating a private release, even on group-sharing desktops.
+    previous = os.umask(0o077)
+    try:
+        with tarfile.open(name, "r:gz") as tar:
+            tar.extractall(package, filter="data")
+    finally:
+        os.umask(previous)
     app = package / "ear-portable/ear"
     env = {
         "HOME": str(tmp_path / "new home"),

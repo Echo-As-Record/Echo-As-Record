@@ -23,12 +23,12 @@ based-on: 负责人确认的双发行目标；C32 账号生命周期、多用户
 
 ## 状态兼容与限制
 
-[启动引导](../../modules/core/api/src/ear_api/portable_bootstrap.py)仍保存仅含账号目录的基线配置。[运行时激活](../../deploy/portable/control.py)核对原实例标记后，在原数据目录内增设运行时回执和个人资源，不改写原配置或重新签发账号。这个自动扩展路径针对同种便携发行的旧账号目录；[原生旧版登录与开通](../../tests/test_portable_directory_upgrade.py)已用两个实际归档验证，Compose 旧目录还需单独验证。不要手改 `account_directory_only`、混用两种后端或用空目录覆盖失败现场。
+[启动引导](../../modules/core/api/src/ear_api/portable_bootstrap.py)仍保存仅含账号目录的基线配置。[运行时激活](../../deploy/portable/control.py)核对原实例标记后，在原数据目录内增设运行时回执和个人资源，不改写原配置或重新签发账号。这个自动扩展路径针对同种便携发行的旧账号目录；[原生旧版登录与开通](../../tests/test_portable_directory_upgrade.py)已用两个实际归档验证；[Compose 验收](../../tests/test_portable_compose.py)可用 `EAR_PORTABLE_LEGACY_COMPOSE` 指定可信旧检出的 Compose 文件，在空项目中验证旧卷升级。不要手改 `account_directory_only`、混用两种后端或用空目录覆盖失败现场。
 
 正常重启要核对已开通账号的原绑定。Compose 更新账号服务程序时先核验旧树，保留旧程序和未完成切换的目标摘要，恢复时只完成同一目标。此路径不转换数据库格式。不要通过删回执或换卷规避校验。
 
 ## 本地验收与发布门槛
 
-在原生 `71185ef` 与 Compose `c1c046b` 的真实候选制品上，[共用验收](../../tests/portable_browser_acceptance.py)已在本地用 Chromium 完成管理员建号、两名普通用户分别登录和初始化，并验证应用开关互不继承。另用各自凭据通过 HTTP 写入合成反馈：同一请求重放返回同一 ID；本人能查询状态，交叉查询均为 `404`。原生重启或同镜像 Compose 重建后再次核对读取和拒绝。反馈状态为 `pending`，证明持久收件，不证明规则已执行。
+在原生 `5cc4d24` 与 Compose `c1c046b` 的真实候选制品上，[共用验收](../../tests/portable_browser_acceptance.py)已在本地用 Chromium 完成管理员建号、两名普通用户分别登录和初始化，并验证应用开关互不继承。另用各自凭据通过 HTTP 写入合成反馈：同一请求重放返回同一 ID；本人能查询状态，交叉查询均为 `404`。原生重启或同镜像 Compose 重建后再次核对读取和拒绝。反馈状态为 `pending`，证明持久收件，不证明规则已执行。
 
 这些结果不代表目标 VM 已验收、CI 已通过或已发布。发布前还需覆盖旧版升级、镜像更新、异常中断、资源不足、单户数据清除与备份恢复，并在声明支持的目标平台验证隔离和离线条件。

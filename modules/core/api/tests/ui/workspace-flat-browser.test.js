@@ -2512,8 +2512,12 @@ test('managed results browser: identity without a lane, account lifecycle, and s
     const initEnabled = `${init}.checkVisibility() && !${init}.disabled`;
     const modelLink = `document.querySelector('#results-settings-nav a[href$="item=model-gateway"]')`;
     const controlsLink = `document.querySelector('#results-settings-nav a[href$="item=preprocessing-modules"]')`;
+    // Successful authentication on a loopback-only computer is stronger
+    // evidence of local reachability than the browser's external-network hint.
+    await run(`Object.defineProperty(navigator,'onLine',{configurable:true,value:false})`);
     await login('pending');
-    await until(`${initEnabled} && ${lane} && ${noManagement}`, 'only the explicit init action is offered before provisioning');
+    await until(`${initEnabled} && ${lane} && ${noManagement}`, 'local initialization works without external connectivity');
+    await run(`delete navigator.onLine`);
     assert.equal(writes().length,0);
     const loginCount = logins().length, sessionCount = sessionReads().length;
     const eligible = calls.length;

@@ -58,6 +58,11 @@ async function main() {
           if (match) statusReads.push(match[1]);
         }
       }
+      if (method === 'Network.responseReceived' && params.response.status >= 400) {
+        for (const route of ['/v1/me', '/v1/session', accounts, runtime]) {
+          if (params.response.url === origin + route) console.error(`browser ${route} HTTP ${params.response.status}`);
+        }
+      }
       if (method === 'Fetch.requestPaused') paused = params;
       if (method === 'Network.responseReceived' && posts.has(params.requestId)) {
         posts.get(params.requestId).status = params.response.status;
@@ -110,7 +115,7 @@ async function main() {
       const previous = await page('performance.timeOrigin');
       await cdp('Page.navigate', {url:origin + '/results/' + target});
       await waitFor('account sign-in form', () => page(`location.origin === ${q(origin)} &&
-        performance.timeOrigin !== ${q(previous)} && location.search === '?view=settings&item=account' &&
+        performance.timeOrigin !== ${q(previous)} && document.readyState === 'complete' && location.search === '?view=settings&item=account' &&
         ${visible('#account-settings-panel #connect-form')}`));
       await fill('#token', token);
       await click('#connect-form button[type="submit"]');
@@ -143,9 +148,16 @@ async function main() {
         requireThat(sent(runtime).length === 0, 'browser submitted an unavailable initialization');
       } else if (action === 'uninitialized') {
         await login(token, '?view=settings&item=account');
-        await waitFor('uninitialized account UI', () => page(`${status('#multiuser-subject', subject)} &&
-          ${status('#account-runtime-status', '尚未初始化个人数据环境')} &&
-          ${visible('#account-runtime-initialize')} && !document.querySelector('#account-runtime-initialize').disabled`));
+        const conditions = [status('#multiuser-subject', subject),
+          status('#account-runtime-status', '尚未初始化个人数据环境'),
+          visible('#account-runtime-initialize'), `!document.querySelector('#account-runtime-initialize')?.disabled`];
+        try {
+          await waitFor('uninitialized account UI', () => page(conditions.join(' && ')));
+        } catch (error) {
+          const [identity, statusText, button, enabled, online] = await page(`[${conditions.join(',')},navigator.onLine]`);
+          console.error('browser checks', {identity, statusText, button, enabled, online});
+          throw error;
+        }
         requireThat(sent(runtime).length === 0, 'initialization POST before click');
         requireThat(!await page(visible('#recording-extract')), 'browser exposed extraction before READY');
       } else if (action === 'initialize_any') {

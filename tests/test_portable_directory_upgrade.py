@@ -20,8 +20,14 @@ from deploy.portable.accept_browser import browser, step
 
 def _extract(archive: Path, destination: Path) -> Path:
     destination.mkdir(mode=0o700)
-    with tarfile.open(archive, "r:gz") as package:
-        package.extractall(destination, filter="data")
+    # data_filter deliberately clears directory modes. Restore the caller's
+    # umask after creating a private release, even on group-sharing desktops.
+    previous = os.umask(0o077)
+    try:
+        with tarfile.open(archive, "r:gz") as package:
+            package.extractall(destination, filter="data")
+    finally:
+        os.umask(previous)
     command = destination / "ear-portable/ear"
     if command.resolve(strict=True) != command or not os.access(command, os.X_OK):
         pytest.fail("expected the release's own executable launcher")
