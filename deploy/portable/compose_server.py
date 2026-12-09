@@ -10,6 +10,7 @@ import uvicorn
 
 def main():
     os.umask(0o077)
+    external_origin = os.environ.get("EAR_PORTABLE_EXTERNAL_HTTPS_ORIGIN") or None
     os.environ.clear()
     bundle = Path("/bundle")
     sys.path[:0] = [str(bundle / "control"), str(bundle)]
@@ -17,7 +18,12 @@ def main():
     from portable.control import WebServer, activate
 
     with activate(
-        bundle, Path("/state/data"), Path("/state/config/api.json"), open_cluster, compose=True
+        bundle,
+        Path("/state/data"),
+        Path("/state/config/api.json"),
+        open_cluster,
+        compose=True,
+        external_origin=external_origin,
     ) as (app, watch):
         server = WebServer(
             uvicorn.Config(

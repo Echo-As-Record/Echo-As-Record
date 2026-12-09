@@ -33,7 +33,11 @@ def test_compose_separates_bootstrap_from_web():
             "dockerfile": "deploy/portable/Dockerfile",
             "target": "core",
         }
-        assert service["environment"] == {"EAR_PORT": "${EAR_PORT:-18186}"}
+    assert init["environment"] == {"EAR_PORT": "${EAR_PORT:-18186}"}
+    assert core["environment"] == {
+        **init["environment"],
+        "EAR_PORTABLE_EXTERNAL_HTTPS_ORIGIN": "${EAR_PORTABLE_EXTERNAL_HTTPS_ORIGIN:-}",
+    }
     assert init["network_mode"] == "none" and init["restart"] == "no"
     assert (
         init["volumes"] == ["state:/state"] and "ear_api.portable_bootstrap" in init["command"][0]
@@ -204,13 +208,17 @@ def test_real_compose_recreate_preserves_accounts(tmp_path):
                 str(Path(__file__).with_name("portable_browser_acceptance.py"))
             )
             users = browser["exercise"](chrome, port, handoff)
+            browser["verify_ingress"](port, users[0], enabled=False)
             before = _http_probe(origin, handoff)
             assert "owner" in before and len(before) == 3
             assert any(a.startswith("accept-") for a in before)
             run(*compose, "down")  # no -v: recreate services against the same persistent volume
+            env["EAR_PORTABLE_EXTERNAL_HTTPS_ORIGIN"] = browser["SITE"]
             assert start() != first
             assert _http_probe(origin, handoff) == before
             browser["verify"](port, users)
+            browser["verify_ingress"](port, users[0], enabled=True)
+            browser["login_ready"](chrome, port, users[0])
     finally:
         # Only this unique preflighted project; never prune the daemon or touch other volumes.
         run(*compose, "down", "--volumes", "--rmi", "local")

@@ -103,6 +103,7 @@ def test_real_relocated_archive_is_private_offline_and_restartable(tmp_path):
         "PATH": "",
         "PYTHONPATH": "/missing",
         "PYTHONHOME": "/missing",
+        "EAR_API_EXTERNAL_HTTPS_ORIGIN": "https://ear.example.test",
         "EAR_API_DEVICE_SOCKET_CONFIG": "/must-not-inherit",
     }
     with socket.socket() as probe:
@@ -132,6 +133,7 @@ def test_real_relocated_archive_is_private_offline_and_restartable(tmp_path):
             assert code == 200
             return {row["subject"] for row in json.loads(result)["accounts"]}
 
+        browser["verify_ingress"](port, users[0], enabled=False)
         before = subjects()
         assert "owner" in before and len(before) == 3
         assert (
@@ -151,9 +153,12 @@ def test_real_relocated_archive_is_private_offline_and_restartable(tmp_path):
             token.encode() not in log for token in (owner, *(u.credential for u in users))
         )
         assert safe_log, "credential appeared in service output"
+    env["EAR_PORTABLE_EXTERNAL_HTTPS_ORIGIN"] = browser["SITE"]
     with production_process(app, env, port, tmp_path) as service:
         assert owner_digest == hashlib.sha256(owner_path.read_bytes()).digest()
         assert subjects() == before
         browser["verify"](port, users)
+        browser["verify_ingress"](port, users[0], enabled=True)
+        browser["login_ready"](chrome, port, users[0])
         subprocess.run([app, "stop"], env=env, cwd=tmp_path, check=True, timeout=50)
         assert service.wait(5) == 0

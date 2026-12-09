@@ -167,7 +167,15 @@ async function main() {
         await expectPost(runtime, 202);
         await waitFor('pending initialization UI', () => page(`${status('#account-runtime-status', '正在初始化个人数据环境')} &&
           !(${visible('#account-runtime-initialize')})`));
-      } else if (action === 'ready') {
+      } else if (action === 'ready' || action === 'login_ready') {
+        if (action === 'login_ready') {
+          // Signing in from the account route itself sends provisioned users home.
+          await login(token, '?view=settings&item=application-modules');
+          const accountLink = '#results-settings-nav a[href$="item=account"]';
+          await waitFor('account settings navigation', () => page(`${visible(accountLink)} &&
+            ${visible('[data-policy-module="activity_notes"] button')}`));
+          await click(accountLink);
+        }
         // A cold service needs to finish broker, database and process checks.
         // Observe the real poll cycle; never resubmit a pending initialization.
         try {
@@ -180,7 +188,7 @@ async function main() {
           console.error('browser pending, session unavailable, lane locked, online', checks);
           throw error;
         }
-        requireThat(sent(runtime).length === 1, 'ready UI resubmitted initialization');
+        requireThat(sent(runtime).length === (action === 'ready' ? 1 : 0), 'ready UI resubmitted initialization');
       } else if (action === 'personal_module') {
         // Independent of a model provider: exercise the account's own durable switch.
         const link = '#results-settings-nav a[href$="item=application-modules"]';

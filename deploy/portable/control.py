@@ -12,7 +12,7 @@ import provision_accounts as pa
 import uvicorn
 from ear_api.account_directory import AccountDirectory
 from ear_api.interaction_paths import require_private_settings_root
-from ear_api.multiuser import MultiuserSettings, create_multiuser_app
+from ear_api.multiuser import ManagedServerSettings, MultiuserSettings, create_multiuser_app
 from ear_api.portable_bootstrap import _read
 
 from .isolation import jail
@@ -56,7 +56,15 @@ def _restore(backend: Backend, subject: str):
 
 
 @contextmanager
-def activate(bundle: Path, data: Path, config: Path, open_cluster, *, compose: bool):
+def activate(
+    bundle: Path,
+    data: Path,
+    config: Path,
+    open_cluster,
+    *,
+    compose: bool,
+    external_origin: str | None = None,
+):
     # The old immutable bootstrap file is still the exact identity and origin
     # binding. Add a versioned runtime alongside it; never edit or reset a login.
     base = MultiuserSettings.model_validate_json(_read(config) or b"")
@@ -65,8 +73,14 @@ def activate(bundle: Path, data: Path, config: Path, open_cluster, *, compose: b
         not base.account_directory_only
         or base.account_directory_file != identity
         or base.server is None
+        or base.server.external_https_origin is not None
     ):
         raise ValueError("unexpected installation profile")
+    # Site presentation is restart-scoped. Keep the loopback origin in all
+    # persisted provisioning plans and receipts, even behind a TLS proxy.
+    server = ManagedServerSettings.model_validate(
+        {**base.server.model_dump(), "external_https_origin": external_origin}
+    )
     marker = _read(data / ".ear-portable-instance-v1")
     if marker is None or marker != _read(config.parent / ".ear-portable-instance-v1"):
         raise ValueError("installation markers disagree")
@@ -108,7 +122,7 @@ def activate(bundle: Path, data: Path, config: Path, open_cluster, *, compose: b
         dict(
             mode="production",
             managed_accounts_only=True,
-            server=base.server,
+            server=server,
             accounts=[],
             account_directory_file=identity,
             managed_runtime_resources_directory=root / "resources",

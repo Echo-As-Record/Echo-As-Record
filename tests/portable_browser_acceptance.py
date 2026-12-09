@@ -81,3 +81,46 @@ def exercise(chrome, port, owner_file):
     verify(port, users)
     print("PASS: two WebUI initializations, independent switches, feedback replay and crossed IDs")
     return users
+
+
+def login_ready(chrome, port, user):
+    driver = runpy.run_path(
+        str(Path(__file__).resolve().parents[1] / "deploy/portable/accept_browser.py")
+    )
+    with driver["browser"](Path(chrome), int(port)) as session:
+        driver["step"](session, "login_ready", subject=user.subject, token=user.credential)
+
+
+SITE = "https://ear.example.test"
+
+
+def verify_ingress(port, user, *, enabled):
+    """Simulate the proxy's HTTP hop; never resolve a DNS name or send a token off-host."""
+    local = f"http://127.0.0.1:{port}"
+    host = SITE.removeprefix("https://")
+    site = {"Host": host, "Origin": SITE}
+    forged = {
+        "X-Forwarded-Host": host,
+        "X-Forwarded-Proto": "https",
+        "Forwarded": f"host={host};proto=https",
+    }
+    with httpx.Client(base_url=local, timeout=8, trust_env=False) as http:
+
+        def check(path, headers, expected, *, write=False):
+            result = http.request("POST" if write else "GET", path, headers=headers)
+            if result.status_code != expected:
+                raise ValueError(f"unexpected ingress status: {result.status_code} != {expected}")
+            return result
+
+        check("/results/", site, 200 if enabled else 403)
+        check("/v1/me", site, 401 if enabled else 403)
+        check("/results/", {**forged, "Host": "wrong.example.test"}, 403)
+        check("/results/", {**forged, "Origin": SITE}, 403)
+        check("/results/", {"Host": host, "Origin": local}, 403)
+        check("/results/", {**site, "Sec-Fetch-Site": "cross-site"}, 403)
+        check("/v1/feedback", {"Host": host}, 403, write=True)
+        if enabled:
+            check("/v1/feedback", site, 401, write=True)
+            result = check(f"/v1/feedback/{user.record}/status", {**site, **user.headers}, 200)
+            if result.json().get("status") != "pending":
+                raise ValueError("external ingress did not preserve personal state")

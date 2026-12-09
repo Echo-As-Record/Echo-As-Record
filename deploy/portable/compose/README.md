@@ -33,6 +33,10 @@ docker compose cp bootstrap:/state/handoff/owner.json "$handoff/owner.json"
 2. 在「设置 → 账号管理」创建普通账号，立即保存只显示一次的新令牌，私下交给本人。
 3. 在「设置 → 账号」退出并切换账号。用普通用户令牌登录，点「初始化个人数据环境」，等到「个人数据环境已就绪」。容器 `healthy` 不等于账号就绪。当前不执行录音任务、模型调用或 GPU 推理。
 
+## 仓库外的站点配置
+
+在检出目录之外的私有环境文件中保存 `COMPOSE_PROJECT_NAME`、`EAR_PORT`，需要已有 TLS 代理时另加 `EAR_PORTABLE_EXTERNAL_HTTPS_ORIGIN=https://ear.example.test`。用 `docker compose --env-file /private/ear/site.env up -d --wait`；所有后续操作使用同一环境文件，避免 shell 中同名变量覆盖。保留原项目名和端口。只有 core 接收站点来源；映射仍仅绑定回环。参见[入口约束](../../../docs/proposals/portable-distributions.md#发行与站点配置分离)。
+
 ## 停止、重启与排查
 
 - 运行 `docker compose stop` 停止服务，或 `docker compose down` 移除容器。用原项目名、端口和镜像执行 `docker compose up -d --no-build --wait` 重启。不要用 `down -v` 或 `volume prune`。停写后一起保护 `state`（身份、配置、交接、数据库和消息数据）、`pool`（逐户文件树与绑定）、`link`（私有通信）及原镜像。

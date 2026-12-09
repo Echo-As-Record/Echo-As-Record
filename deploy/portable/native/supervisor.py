@@ -102,7 +102,7 @@ def serve_control(listener, server, done):
                     conn.sendall(b"stopped")
 
 
-def run(paths, port):
+def run(paths, port, external_origin):
     import uvicorn
 
     bundle = Path(__file__).resolve().parent
@@ -143,7 +143,9 @@ def run(paths, port):
         done = threading.Event()
         thread = None
         try:
-            with activate(bundle, data, cfg, open_cluster, compose=False) as (app, watch):
+            with activate(
+                bundle, data, cfg, open_cluster, compose=False, external_origin=external_origin
+            ) as (app, watch):
                 server = WebServer(
                     uvicorn.Config(
                         app,
@@ -191,11 +193,12 @@ def main():
         for k in ("HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME")
         if k in os.environ
     }
+    external_origin = os.environ.get("EAR_PORTABLE_EXTERNAL_HTTPS_ORIGIN") or None
     os.environ.clear()
     os.environ.update(env)
     try:
         if args.action == "run":
-            run(layout(env, create=True), args.port)
+            run(layout(env, create=True), args.port, external_origin)
         else:
             data = private_root(
                 Path(env.get("XDG_DATA_HOME") or Path(env["HOME"]) / ".local/share"),

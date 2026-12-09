@@ -52,6 +52,9 @@ services:
 
   core:
     <<: *api
+    environment:
+      EAR_PORT: "${EAR_PORT:-18186}"
+      EAR_PORTABLE_EXTERNAL_HTTPS_ORIGIN: "${EAR_PORTABLE_EXTERNAL_HTTPS_ORIGIN:-}"
     stop_grace_period: 90s
     depends_on:
       jail:
