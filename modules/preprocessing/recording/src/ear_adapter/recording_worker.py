@@ -23,10 +23,10 @@ from ear_adapter.native_sequential import prepare_spool_records
 from ear_adapter.recording_envelope import RECORDING_PREPROCESSOR, channel_token
 from ear_adapter.recording_intake import (
     DECODED_END_KEY,
-    MEDIA_END_TOLERANCE,
     PUBLISHED_AUDIO_REF_KEY,
     PublicationRejected,
     RecordingJob,
+    media_end_tolerance,
 )
 
 _DERIVED_AUDIO_TYPES = {"transcript_segment", "local_speaker", "voiceprint", "ambient_sound"}
@@ -64,7 +64,8 @@ class NativeRecordingPreparation:
                 raise ValueError("invalid recording duration")
             end = start + duration
             if job.ended_at is not None and (
-                abs(datetime.fromisoformat(job.ended_at) - end) > MEDIA_END_TOLERANCE
+                abs(datetime.fromisoformat(job.ended_at) - end)
+                > media_end_tolerance(job.collection_channel_id, job.media_type)
             ):
                 raise ValueError("recording end does not match decoded media")
             capture = CaptureInput(

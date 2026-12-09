@@ -27,6 +27,16 @@ from ear_adapter.native_channels import MAX_AUDIO_BYTES, ChannelInputError, _par
 MAX_CONTEXT_BYTES = 16 << 20
 # Only for comparing an assertion to decoded media, not for comparing two assertions.
 MEDIA_END_TOLERANCE = timedelta(milliseconds=1)
+
+
+def media_end_tolerance(channel: str, media: str) -> timedelta:
+    # Temporary allowance for phone capture clocks vs. encoded MP4 duration.
+    # Never adjust decoded samples or use this to reconcile two declarations.
+    if channel.startswith("phone:") and media == "audio/mp4":
+        return timedelta(milliseconds=200)
+    return MEDIA_END_TOLERANCE
+
+
 DECODED_END_KEY = "decoded_ended_at"
 PUBLISHED_AUDIO_REF_KEY = "audio_ref_id"
 _MAX_CONTEXT_LINE = 256 << 10
@@ -539,7 +549,9 @@ class RecordingIntake:
                         raise ValueError
                 except ValueError:
                     raise IntakeStorageError("invalid saved recording end") from None
-                if abs(datetime.fromisoformat(end) - verified) > MEDIA_END_TOLERANCE:
+                if abs(datetime.fromisoformat(end) - verified) > media_end_tolerance(
+                    collection_channel_id, media
+                ):
                     raise IntakeConflict("recording end conflict")
                 # Record the first assertion, not a new publication time. The
                 # result and queue state remain untouched, even after publication.

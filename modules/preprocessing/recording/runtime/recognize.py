@@ -161,6 +161,12 @@ class Models:
         torch.set_num_interop_threads(1)
         torch.set_grad_enabled(False)
         self.device = placement.split("-")[0]
+        self.portable_int8 = False
+        if self.device == "cpu" and torch.backends.cpu.get_cpu_capability() == "DEFAULT":
+            # Baseline x86 guests may expose SSE but not AVX. oneDNN can load
+            # successfully and still trap on the first dynamic linear operation.
+            torch.backends.quantized.engine = "qnnpack"
+            self.portable_int8 = True
         if self.device == "cuda" and not torch.cuda.is_available():
             raise RuntimeError
         models = ROOT / "models"
@@ -305,6 +311,8 @@ def recognize(audio: Audio, placement: str, factory=Models) -> dict[str, Any]:
         return result
     models = factory(placement)
     precision = "int8-decoder" if placement.startswith("cpu-") else "fp32"
+    if getattr(models, "portable_int8", False):
+        precision = "int8-qnnpack"
     version = f"moss-e8681d68-{precision}-v1-{placement}"
     chunks.append(
         {

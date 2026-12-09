@@ -497,6 +497,23 @@ def _prepare(_job: RecordingJob, _audio: BinaryIO) -> dict[str, object]:
     return {"private": "model output"}
 
 
+def test_phone_mp4_end_allowance_does_not_change_declaration_identity(tmp_path: Path) -> None:
+    intake = RecordingIntake(tmp_path / "spool")
+    intake.arm_new_uploads()
+    payload = b"\x00\x00\x00\x14ftypM4A \x00\x00\x00\x00M4A \x00\x00\x00\x08mdat"
+    fields = {"collection_channel_id": "phone:synthetic", "media_type": "audio/mp4"}
+    receipt = submit(intake, payload, **fields)
+    with intake.worker() as worker:
+        assert worker.run_one(lambda job, audio: {ri.DECODED_END_KEY: END})
+    with pytest.raises(IntakeConflict):
+        submit(intake, payload, ended_at="2026-01-02T03:04:06.799999Z", **fields)
+    assert submit(intake, payload, ended_at="2026-01-02T03:04:06.800Z", **fields).id == receipt.id
+    with pytest.raises(IntakeConflict):
+        submit(intake, payload, ended_at=END, **fields)
+    assert ri.media_end_tolerance("phone:synthetic", "audio/wav") == ri.MEDIA_END_TOLERANCE
+    assert ri.media_end_tolerance("web:synthetic", "audio/mp4") == ri.MEDIA_END_TOLERANCE
+
+
 def test_legacy_web_result_without_decoded_end_fails_closed(tmp_path: Path) -> None:
     intake = RecordingIntake(tmp_path / "spool")
     intake.arm_new_uploads()

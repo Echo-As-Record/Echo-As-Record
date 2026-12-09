@@ -55,7 +55,8 @@ arguments free of source paths, timestamps and credentials.
 The built-in chunked bridge supports canonical 16 kHz mono PCM16 WAV and validated
 single-track AAC-LC/ALAC M4A/MP4 up to 31 minutes. The worker rejects the entire
 job if the input is unsupported or partial. The decoded sample count sets UTC
-`event_end`; a supplied end time is checked against it with a 1 ms tolerance.
+`event_end`; a supplied end time must be within 1 ms, temporarily 200 ms for
+`audio/mp4` on a `phone:` channel. Two supplied ends must still match exactly.
 
 ## Managed single pass
 

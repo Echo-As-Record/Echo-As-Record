@@ -90,6 +90,15 @@ def test_incomplete_moss_never_means_silence(text):
         runtime.turns(text, 3)
 
 
+def test_portable_int8_version_is_distinct():
+    class Portable(Synthetic):
+        portable_int8 = True
+
+    audio = runtime.Audio.parse(wav(), START, END)
+    result = runtime.recognize(audio, "cpu-cpu-cpu", Portable)
+    assert "int8-qnnpack" in result["asr"]["segments"][0]["model_version"]
+
+
 def test_noncanonical_or_out_of_range_audio_is_refused():
     raw = wav()
     for invalid in (raw + b"\0", raw[:44], raw[:22] + b"\x02" + raw[23:], b"!" + raw[1:]):
