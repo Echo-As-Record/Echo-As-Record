@@ -1,7 +1,6 @@
 """Real isolated marker/filesystem/CAS paths; Docker and systemd are synthetic."""
 
 import importlib
-import io
 import json
 import os
 import sys
@@ -17,22 +16,12 @@ cut, core, life = m.cut, m.core, m.life
 
 
 def test_new_profile_genesis_uses_pinned_empty_layout_and_credential_free_projection(
-    tmp_path, monkeypatch
+    tmp_path, run_genesis
 ):
     from ear_api import device_never as proof
 
-    setup = cut.container_setup
-    monkeypatch.setattr(setup, "Path", lambda name: tmp_path if name == "/new" else Path(name))
-    monkeypatch.setattr(sys, "argv", ["setup.py", life.MANAGED])
-    cfg = {"server": {"external_https_origin": "https://ear.example"}}
-    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(cfg)))
-    for name in ("chown", "fchown", "umask"):
-        monkeypatch.setattr(os, name, lambda *a: None)
-    setxattr = os.setxattr
-    monkeypatch.setattr(
-        os, "setxattr", lambda p, k, v: None if k.startswith("system.") else setxattr(p, k, v)
-    )
-    setup.main()
+    result = run_genesis(life.MANAGED)
+    assert result.returncode == 0, result.stderr
     mapped = tmp_path / "mapped"
     area = tmp_path / "device-exchange"
     obj = json.loads((mapped / "api-config" / proof.GENESIS).read_bytes())

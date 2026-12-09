@@ -2,7 +2,6 @@
 
 import argparse
 import importlib
-import io
 import json
 import os
 import subprocess
@@ -421,23 +420,14 @@ def test_independent_selection_never_activates_two_generations(tmp_path, monkeyp
 @pytest.mark.parametrize(
     "args", [[], ["account-purge-v1"], ["device-exchange"], ["device-exchange", "account-purge-v1"]]
 )
-def test_actual_one_shot_genesis_is_exclusive(tmp_path, monkeypatch, args):
-    # Use actual exclusive files and genesis code, not real UID mappings or filesystem ACLs.
-    monkeypatch.setattr(
-        container_setup, "Path", lambda name: tmp_path if name == "/new" else Path(name)
-    )
-    monkeypatch.setattr(sys, "argv", ["setup.py", *args])
-    monkeypatch.setattr(
-        sys, "stdin", io.StringIO('{"server":{"external_https_origin":"https://ear.example"}}')
-    )
-    for name in ("chown", "fchown", "setxattr", "umask"):
-        monkeypatch.setattr(os, name, lambda *a: None)
+def test_actual_one_shot_genesis_is_exclusive(tmp_path, run_genesis, args):
+    result = run_genesis(*args)
     if len(args) > 1:
-        with pytest.raises(ValueError, match="invalid genesis profile"):
-            container_setup.main()
+        assert result.returncode != 0
+        assert result.stderr.rstrip().endswith("ValueError: invalid genesis profile")
         assert not list(tmp_path.iterdir())
         return
-    container_setup.main()
+    assert result.returncode == 0, result.stderr
     assert (tmp_path / "device-exchange/config/worker.json").is_file() == (
         args == ["device-exchange"]
     )
