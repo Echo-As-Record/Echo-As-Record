@@ -29,6 +29,10 @@ COPY --from=wheels /app/.venv/lib/python3.12/site-packages /opt/ear-python-root/
 RUN --network=none python -IBS -c 'from pathlib import Path; p=Path("/opt/ear-python-root/usr/local/lib/python3.12/site-packages"); (p/"_virtualenv.pth").unlink(missing_ok=True); assert not list(p.glob("*.pth"))'
 COPY --chmod=0444 deploy/account-runtime/account_model_policy.py /opt/ear-python-root/usr/local/lib/python3.12/site-packages/
 COPY --chmod=0444 deploy/portable/service.py /opt/ear-python-root/
+# Wheel dependencies in addition to the stock interpreter's ABI closure.
+RUN --network=none set -eu; for so in libgcc_s.so.1 libdl.so.2 libpthread.so.0 librt.so.1 libresolv.so.2; do \
+    cp -L "/lib/x86_64-linux-gnu/$so" /opt/ear-python-root/lib/x86_64-linux-gnu/; done; \
+    chroot --userspec=20000:20000 /opt/ear-python-root /usr/local/bin/python3.12 -IBc 'import runpy; runpy.run_path("/service.py", run_name="probe")'
 COPY --chmod=0444 deploy/portable/compose-isolation/backend.py deploy/portable/compose-isolation/ledger.py deploy/portable/compose-isolation/daemon.py /opt/
 ENTRYPOINT ["/usr/local/bin/python3.12", "-IBS", "/opt/daemon.py"]
 
