@@ -15,6 +15,15 @@ if TYPE_CHECKING:
     from ear_device_exchange.service import DeviceExchange
 
 
+def listener_running(server: Any) -> bool:
+    # The pinned SDK exposes endpoint_id only for a bound endpoint, but no
+    # public liveness accessor for its accept loop. Never report a dead loop as OK.
+    try:
+        return bool(server.endpoint_id and server._listener and not server._listener.done())
+    except (AttributeError, RuntimeError):
+        return False
+
+
 def build_sdk(exchange: DeviceExchange, profile: Path) -> Any:
     from earlink import EarLinkServer  # pyright: ignore[reportMissingImports]
     from earlink.transfer import Inbox  # pyright: ignore[reportMissingImports]

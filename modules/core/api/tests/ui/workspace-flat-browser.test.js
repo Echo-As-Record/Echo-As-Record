@@ -1783,7 +1783,9 @@ test('formal multiuser browser: verified login, lane-specific settings, and a cl
   await run(`openAccount()`);
   await until(`byId('multiuser-subject').textContent === 'B' && byId('results-settings-nav-status').hidden`, 'B has its own settings directory');
   await run(`holds.stream.release(); holds.navigation.release();`);
-  assert.ok(await run(`byId('results-settings-nav').querySelectorAll('a').length === 2 && byId('user-modules-setting-nav').hidden &&
+  // Test what B can actually open, not the count of hidden links in the personal menu.
+  assert.deepEqual(await run(`Array.from(byId('results-settings-nav').querySelectorAll('a')).filter(a => a.checkVisibility()).map(a => a.id)`), ['account-settings-link']);
+  assert.ok(await run(`byId('user-modules-setting-nav').hidden && !byId('my-devices-link').checkVisibility() &&
     !byId('results-collection-modules') && byId('results-model-setting-model-gateway').hidden && !demoWording()`));
   assert.deepEqual(calls.filter(([,url]) => url === '/v1/settings/navigation'),[['A','/v1/settings/navigation'],['B','/v1/settings/navigation']]);
 
@@ -2136,6 +2138,11 @@ test('managed results browser: identity without a lane, account lifecycle, and s
   {skip:process.env.EAR_WORKSPACE_BROWSER!=='1', timeout:60000}, async t => {
   const accounts = '/v1/settings/accounts', system = '/v1/settings/system', runtime = '/v1/settings/account-runtime';
   const modulePath = system + '/module-controls', modelPath = system + '/model';
+  const exchangeRoot = '/v1/admin/device-exchange/', publicOrigin = 'https://fixture.example.test';
+  const direct = {url:null,quic_port:null,token_configured:false};
+  let moduleIntent = {revision:0,enabled:false}, moduleReceipt = null;
+  let exchange = {revision:0,allow_new_pairing:true,origin:'https://old.example.test',public_origin:publicOrigin,
+    relay:direct,effective_relay:direct,restart_required:false};
   const tokens = {owner:'A'.repeat(43), pending:'U'.repeat(43), mapped:'M'.repeat(43)};
   const issued = 'C'.repeat(43), renewed = 'R'.repeat(43), stale = 'S'.repeat(43);
   const files = new Map([
@@ -2228,6 +2235,22 @@ test('managed results browser: identity without a lane, account lifecycle, and s
       if (p === '/v1/settings/navigation') return reply(res,200,{groups:[]});
     }
     if (actor !== 'owner') return reject();
+    if (p === exchangeRoot+'module') {
+      if (method === 'PUT') {
+        if (body.action !== 'enable' || body.revision !== 0 || moduleIntent.enabled) return reject();
+        moduleIntent = {revision:1,enabled:true};
+      } else if (method !== 'GET') return reject();
+      return reply(res,200,{...moduleIntent,observed:moduleReceipt});
+    }
+    if (p === exchangeRoot+'settings') {
+      if (method === 'PUT') {
+        if (body.revision !== exchange.revision || body.relay?.url !== 'https://relay.example.test' || body.relay.token_action !== 'replace' || body.relay.token !== 'synthetic-private') return reject();
+        exchange = {...exchange,revision:1,relay:{url:body.relay.url,quic_port:body.relay.quic_port,token_configured:true},restart_required:true};
+      } else if (method !== 'GET') return reject();
+      return reply(res,200,exchange);
+    }
+    if (p === exchangeRoot+'check' && method === 'POST' && raw === '{}') return reply(res,200,{service:'running',origin:exchange.origin,public_origin:publicOrigin,
+      relay:'disabled',admission:'not_applicable',end_to_end:'not_tested'});
     if (p === accounts && method === 'GET') {
       return reply(res,200,{purge_enabled:purgeCap,accounts:[...rows.values()].map(row => unsafeRow && row.subject === 'mapped' ? {...row,revision:2147483648} : row)});
     }
@@ -2326,7 +2349,7 @@ test('managed results browser: identity without a lane, account lifecycle, and s
     window.confirmations = []; window.confirm = message => { confirmations.push(message); return window.allowRemove === true; };`);
   await installHelpers();
   const login = who => run(`enter(${JSON.stringify(tokens[who])})`);
-  const noManagement = `!link('managed-accounts') && !link('system-model') && !link('global-module-controls') && !link('system-parameters-recording_upload') && !link('system-parameters-fixture_headless')`;
+  const noManagement = `!link('device-exchange') && !link('managed-accounts') && !link('system-model') && !link('global-module-controls') && !link('system-parameters-recording_upload') && !link('system-parameters-fixture_headless')`;
   unavailable = true; await login('pending');
   await until(`id('connection-status').textContent.includes('暂时无法连接账号')`, 'other 503 is not a valid lane-less login');
   unavailable = false; await login('pending');
@@ -2340,6 +2363,24 @@ test('managed results browser: identity without a lane, account lifecycle, and s
   await run(`id('multiuser-switch').click()`); await login('owner');
   await until(`id('managed-lane-status').checkVisibility() && link('managed-accounts')?.checkVisibility()`, 'admin without a lane can manage settings');
   assert.ok(await run(`id('managed-current-role').textContent.includes('管理员')`));
+  await run(`link('device-exchange').click()`);
+  await until(`id('exchange-enable').checkVisibility() && !id('exchange-enable').disabled`, 'disabled module can be enabled without its worker');
+  await run(`id('exchange-enable').click()`);
+  await until(`id('exchange-lifecycle-status').textContent.includes('等待宿主')`, 'a requested start is not a ready worker');
+  assert.ok(await run(`!id('exchange-content').checkVisibility()`));
+  moduleReceipt = {...moduleIntent};
+  await run(`id('exchange-refresh').click()`);
+  await until(`id('exchange-content').checkVisibility() && !id('exchange-fields').disabled`, 'instance settings load without a personal data environment');
+  assert.ok(await run(`id('exchange-warning').checkVisibility() && !id('exchange-relay-fields').checkVisibility() && id('exchange-public').textContent === '${publicOrigin}'`));
+  await run(`const select = (name,val) => { const el = id(name); el.value=val; el.dispatchEvent(new Event('change')); };
+    select('exchange-mode','custom'); id('exchange-url').value='https://relay.example.test'; id('exchange-advanced').open=true;
+    select('exchange-action','replace'); id('exchange-key').value='synthetic-private'; id('exchange-form').requestSubmit();`);
+  await until(`id('exchange-apply').textContent.includes('待重启') && !id('exchange-fields').disabled`, 'saved relay distinct from current connection');
+  assert.ok(await run(`id('exchange-effective').textContent.includes('不使用中继') && !id('exchange-key').value &&
+    !document.body.innerHTML.includes('synthetic-private') && !location.href.includes('synthetic-private') && !sessionStorage.length && !localStorage.length`));
+  await run(`id('exchange-check').click()`);
+  await until(`id('exchange-report').textContent.includes('未测试')`, 'running route diagnostics are distinct from end-to-end checks');
+  assert.ok(await run(`id('exchange-report').textContent.includes('未使用中继') && id('exchange-report').textContent.includes('地址配置不一致')`));
   unsafeRow = true; await run(`link('managed-accounts').click()`);
   await until(`id('managed-accounts-status').textContent.includes('暂时无法读取') && id('managed-create').hidden`, 'invalid CAS revision disables writes');
   unsafeRow = false; await run(`id('managed-refresh').click()`);

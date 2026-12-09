@@ -39,10 +39,11 @@ if not (config.managed_accounts_only and not config.accounts
         and os.getenv('EAR_API_ACCOUNT_PURGE') == '1'
         and not os.getenv('EAR_API_DEVICE_EXCHANGE_CONFIG')):
     raise RuntimeError('unverified account resources')
-subject, physical, revision, action, proof, generation = sys.argv[1:]
+subject, physical, revision, action, proof, generation, profile = sys.argv[1:]
 if generation:
     from ear_api.device_never import genesis
-    if json.loads(genesis(admitted=True))["generation"] != generation:
+    obj = json.loads(genesis(admitted=True))
+    if obj["generation"] != generation or obj["profile"] != profile:
         raise RuntimeError('device generation changed')
 elif (os.getenv('EAR_API_LIFECYCLE_PROFILE')
       or os.path.lexists('/ear-c32/api-config/device-never.json')):
@@ -61,6 +62,10 @@ class DeviceResources:
     def _call(self, action, proof=None):
         self.view()
         binding = self.view.binding
+        managed = getattr(binding, "lifecycle_profile", None) == "account-purge-earlink-v1"
+        from v2_purge_scope import worker_scope
+
+        before = worker_scope(self.view) if managed else None
         result = self.view._docker(
             "exec",
             "--user",
@@ -76,12 +81,17 @@ class DeviceResources:
             str(self.revision),
             action,
             proof or "",
-            getattr(binding, "device_never_generation", None) or "",
+            getattr(binding, "device_purge_generation", None)
+            or getattr(binding, "device_never_generation", None)
+            or "",
+            getattr(binding, "lifecycle_profile", None) or "",
         )
         if result.returncode or len(result.stdout) > 256:
             raise PurgeViewChanged("device cleanup not verified")
         reply = json.loads(result.stdout)
         self.view()
+        if managed and worker_scope(self.view) != before:
+            raise PurgeViewChanged("device worker changed during cleanup")
         return reply
 
     def capture(self, lane):

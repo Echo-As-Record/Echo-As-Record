@@ -160,6 +160,7 @@ def test_preflight_never_touches_other_controls_on_drift(generation, case):
     [
         "other-intent",
         "unadmitted",
+        "device-site",
         "pg",
         "same-image",
         "mismatched-api",
@@ -173,6 +174,7 @@ def test_snapshot_refuses_unrelated_or_partial_generation(generation, case):
     index = {
         "other-intent": 2,
         "unadmitted": 0,
+        "device-site": 0,
         "pg": 0,
         "same-image": 0,
         "mismatched-api": 1,
@@ -185,6 +187,8 @@ def test_snapshot_refuses_unrelated_or_partial_generation(generation, case):
         obj["generation"] = "5" * 64
     if case == "unadmitted":
         obj["site"]["lifecycle_profile"] = None
+    if case == "device-site":
+        obj["site"]["device_worker_image"] = NEW[1]
     if case == "pg":
         new[0] = obj["containers"]["pg"][0]
     if case == "same-image":

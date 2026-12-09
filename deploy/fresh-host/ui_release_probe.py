@@ -13,7 +13,7 @@ import os
 import re
 from pathlib import Path
 
-from lifecycle_profile import PROFILE, _pins, verify_genesis
+from lifecycle_profile import PROFILE, _pins, device_free_site, verify_genesis
 from offline_execution_lock import fresh_lock_fields
 
 
@@ -323,7 +323,7 @@ def live_probe(root, docker, core, pair, expected_asset, *, check_name=True):
             and root.parent == Path.home()
             and site["root"] == str(root)
             and site["name"] == name
-            and site["lifecycle_profile"] == PROFILE
+            and device_free_site(site)
             and bind["installation_mode"] == "fresh"
             and bind["version"] == 2
             and bind["lifecycle_profile"] == PROFILE

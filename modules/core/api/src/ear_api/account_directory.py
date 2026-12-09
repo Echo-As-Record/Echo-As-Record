@@ -349,17 +349,20 @@ class AccountDirectory:
             yield entry.state == "active" and (prebound or entry.initialization == "ready")
 
     @contextmanager
-    def device_admission(self, subject: str, *, prebound: bool) -> Iterator[bool]:
+    def device_admission(
+        self, subject: str, *, prebound: bool, device_generation: str | None = None
+    ) -> Iterator[bool]:
         """Resolve the logical account and hold its approval over local device admission."""
         request = _input(_SubjectInput, subject=subject)
-        from ear_api.device_never import TWIN
+        from ear_api import device_never
 
         with self._file.locked(write=False) as fd:
-            try:
-                os.stat(TWIN, dir_fd=fd, follow_symlinks=False)
-            except FileNotFoundError:
-                pass
+            root = self._file.path.parent
+            if device_generation is None:
+                permitted = not device_never.marked(root)
             else:
+                permitted = not prebound and device_never.worker_generation(root, device_generation)
+            if not permitted:
                 yield False
                 return
             entry = self._find(self._read(fd), request.subject)
@@ -535,6 +538,26 @@ class AccountDirectory:
                 and bound.get(a.subject, a.subject) == intent.physical
                 and self._drained(fd, a.subject)
             )
+
+    @contextmanager
+    def lifecycle_migration_guard(self) -> Iterator[None]:
+        """Offline host only. A pending, failed, stale or undrained ticket must not move."""
+        with self._file.locked(write=True) as fd:
+            state = self._read(fd)
+            entries = {a.subject: a for a in state.accounts}
+            bound = {s.owner: s.physical for s in state.slots if s.owner is not None}
+            for logical, intent in self._read_purges(fd).intents.items():
+                entry = entries.get(logical)
+                if not (
+                    entry is not None
+                    and entry.state == "removed"
+                    and entry.revision == intent.revision
+                    and intent.status == "completed"
+                    and intent.physical == bound.get(logical, logical)
+                    and self._drained(fd, logical)
+                ):
+                    raise ValueError("unresolved purge ticket; migration refused")
+            yield
 
     def pending_purges(self) -> tuple[tuple[str, str, int], ...]:
         """Trusted host work: logical subject, immutable physical subject, intent revision."""

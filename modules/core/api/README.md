@@ -39,6 +39,10 @@ worker 接线或账号权限，不开放 worker 请求路径。若旧版宿主�
 后端。应用会独立核对 Host 与 Origin 是同一对，外部非只读请求需要匹配的 Origin；
 伪造的转发头不能添加来源，也不能代替登录。配置本身不启用外部监听。
 
+在已装配设备交换模块的受管实例上，管理员从「设置 → 多端同步」启停独立工作进程、管理配对和中继；普通账号仍在「我的设备」操作。`GET/PUT /v1/admin/device-exchange/module` 即使工作进程未启动也能读取或提交启停请求；只接受固定动作和修订号，不接受命令、镜像、路径、端口授权或账号身份。宿主确认与实时连接检查分开展示。Web API 不持有 Docker 控制权，不加载网络 SDK，仍可保持 `network=none`。公共 HTTPS 地址沿用本节的部署设置。旧的进程内和自备侧车仍可用；差异和迁移步骤见[设备交换设置](../../../docs/modules/device-exchange.md#实例管理员多端同步)。
+
+需要同时启用受管 EarLink 与「删除用户并清除在线数据」时，使用已开通的 `account-purge-earlink-v1`。HTTP 确认销户只记录撤权和清理意图；可信宿主经 API 私有通道向工作进程索取本代、本户的清理及复验证据。工作进程停用或暂时离线不能证明没有设备数据。旧 `account-purge-v1` 的无设备证明不能沿用；已有实例见[单向迁移说明](../../../deploy/fresh-host/earlink-migration.md)。已有静态侧车仍使用原来的按户清理流程。
+
 ## 原生录音上传（默认关闭）
 
 在受保护的 API JSON 配置中显式设置 `recording_intake_root`（绝对路径）和 `public_origin`。

@@ -35,7 +35,7 @@
   const localLinks = new Map([
     ['account', $('account-settings-link')], ['user-modules', $('user-modules-link')],
     [globalId, $('global-module-controls-link')], [accountsId, $('managed-accounts-link')],
-    [systemModelId, $('system-model-link')], ['my-devices', $('my-devices-link')]
+    [systemModelId, $('system-model-link')], ['device-exchange', $('device-exchange-link')], ['my-devices', $('my-devices-link')]
   ].filter(([, anchor]) => anchor));
   const localVisible = new Set();
   personalNav?.remove(); operatorNav?.remove();
@@ -47,6 +47,7 @@
   }
   mounts.set(accountsId, mountManagedAccounts);
   mounts.set('my-devices', mountMyDevices);
+  mounts.set('device-exchange', mountDeviceExchange);
   mounts.set(systemModelId, mountSystemModel);
   mounts.set(globalId, () => mountModuleControls($('global-module-content'), managedMode
     ? {system:true, getToken:managedAccess.getToken}
@@ -299,6 +300,160 @@
     }
     show();
     return {show, hide, destroy() { hide(); lifetime.abort(); }};
+  }
+
+  function mountDeviceExchange() {
+    const id = key => $('exchange-' + key);
+    const root = '/v1/admin/device-exchange/', op = task(), lifetime = new AbortController();
+    const events = {signal:lifetime.signal};
+    const form = id('form'), mode = id('mode'), url = id('url'), port = id('port');
+    const action = id('action'), key = id('key'), status = id('status');
+    let saved = null;
+    function originOK(value, legacy = false) {
+      if (typeof value !== 'string' || /[^!-~]/.test(value) || !/^https?:\/\/[^\s/?#%@\\]+\/?$/.test(value)) return false;
+      try { const u = new URL(value); return u.protocol === 'https:' || legacy && u.protocol === 'http:'; }
+      catch (_) { return false; }
+    }
+    const portOK = p => p === null || Number.isInteger(p) && p > 0 && p <= 65535;
+    const relayOK = r => r && (r.url === null || originOK(r.url, true)) && portOK(r.quic_port) && typeof r.token_configured === 'boolean';
+    function addresses(data) {
+      if (!originOK(data.origin) || !originOK(data.public_origin)) throw Error();
+      id('origin').textContent = data.origin; id('public').textContent = data.public_origin;
+      id('warning').hidden = new URL(data.origin).origin === new URL(data.public_origin).origin;
+    }
+    function inputs() {
+      const enabled = mode.value === 'custom';
+      id('relay-fields').hidden = !enabled;
+      url.disabled = port.disabled = action.disabled = !enabled;
+      const replace = enabled && action.value === 'replace';
+      id('key-field').hidden = !replace; key.disabled = !replace;
+      if (!replace) key.value = '';
+    }
+    function paint(data, wrote) {
+      if (!Number.isSafeInteger(data?.revision) || data.revision < 0 || !relayOK(data.relay) || !relayOK(data.effective_relay) ||
+          typeof data.allow_new_pairing !== 'boolean' || typeof data.restart_required !== 'boolean') throw Error();
+      addresses(data);
+      // Keep only the nonsecret fields actually required for editing. Never restore a token.
+      const r = data.relay, effective = data.effective_relay;
+      saved = {revision:data.revision, pairing:data.allow_new_pairing, url:r.url, port:r.quic_port, hasToken:r.token_configured};
+      id('pairing').checked = saved.pairing; mode.value = r.url ? 'custom' : 'off';
+      url.value = r.url ?? ''; port.value = r.quic_port === null ? '' : String(r.quic_port);
+      action.value = 'keep'; key.value = ''; inputs();
+      id('token-status').textContent = r.token_configured ? '已有凭据，不显示其内容。' : '尚未配置中继凭据。';
+      id('effective').textContent = effective.url
+        ? `${effective.url} · QUIC ${effective.quic_port ?? '默认端口'} · ${effective.token_configured ? '已配置凭据' : '无凭据'}` : '不使用中继。';
+      id('content').hidden = false; id('fields').disabled = false; id('check').disabled = false; id('refresh').disabled = false;
+      id('apply').textContent = data.restart_required ? '中继设置待重启设备交换服务后生效。' : '已保存设置与当前运行设置一致。';
+      status.textContent = wrote ? '已保存。新配对策略立即生效。' : '已读取实例设置。';
+    }
+    function invalidate() {
+      saved = null; key.value = ''; id('content').hidden = true; id('fields').disabled = true;
+      id('check').disabled = true; id('report').replaceChildren(); id('warning').hidden = true;
+    }
+    function submit(body) {
+      if (op.busy()) return;
+      invalidate(); id('refresh').disabled = true;
+      const writing = body !== undefined;
+      status.textContent = writing ? '正在保存设置…' : '正在读取设置…';
+      void op.run(signal => request(root + 'settings', managedAccess.getToken(), signal, body),
+        data => paint(data, writing), error => {
+          invalidate(); id('refresh').disabled = false;
+          status.textContent = errorMessage(error, writing, true); managedAccess.onFailure?.(error);
+        });
+    }
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      if (!saved || op.busy()) return;
+      const body = {revision:saved.revision};
+      if (id('pairing').checked !== saved.pairing) body.allow_new_pairing = id('pairing').checked;
+      const enabled = mode.value === 'custom';
+      const nextURL = enabled ? url.value.trim() : null;
+      const nextPort = enabled && port.value !== '' ? Number(port.value) : null;
+      const changed = nextURL !== saved.url || nextPort !== saved.port;
+      if (changed || enabled && action.value !== 'keep') {
+        const tokenAction = enabled ? action.value : 'clear';
+        if (enabled && (!originOK(nextURL) || nextURL.length > 512 || !portOK(nextPort))) {
+          status.textContent = '请输入有效的 HTTPS 中继地址（不含路径、账号或参数），端口可留空或填 1–65535。'; return;
+        }
+        if (changed && saved.hasToken && tokenAction === 'keep') {
+          status.textContent = '更换中继地址或端口时，须在高级设置中明确清除或替换原凭据。'; id('advanced').open = true; return;
+        }
+        if (!['keep','replace','clear'].includes(tokenAction) || tokenAction === 'replace' &&
+            (!key.value.length || key.value.length > 2048 || /[^!-~]/.test(key.value))) {
+          status.textContent = '中继凭据应为 1–2048 个可见 ASCII 字符且不含空格。'; return;
+        }
+        if (saved.hasToken && tokenAction === 'clear' && !win.confirm('确认清除已保存的中继凭据？')) return;
+        body.relay = {url:nextURL, quic_port:nextPort, token_action:tokenAction};
+        if (tokenAction === 'replace') body.relay.token = key.value;
+      }
+      if (Object.keys(body).length === 1) { status.textContent = '没有待保存的修改。'; return; }
+      submit(body);
+    }, events);
+    mode.addEventListener('change', inputs, events); action.addEventListener('change', inputs, events);
+    const moduleTask = task(), actions = ['enable', 'disable', 'restart'];
+    let moduleView = null;
+    function lockModule() {
+      moduleView = null;
+      for (const action of actions) id(action).disabled = true;
+    }
+    function moduleRequest(action) {
+      if (moduleTask.busy() || op.busy() || (action && (!moduleView || id(action).disabled))) return;
+      const command = action ? {revision:moduleView.revision, action} : undefined;
+      if (action && action !== 'enable' && !win.confirm('此操作将中断正在进行的设备连接。继续？')) return;
+      lockModule(); invalidate(); status.textContent = ''; id('refresh').disabled = true;
+      void moduleTask.run(signal => request(root + 'module', managedAccess.getToken(), signal, command), data => {
+        const valid = row => row && Number.isSafeInteger(row.revision) && row.revision >= 0 && typeof row.enabled === 'boolean';
+        const receipt = data?.observed;
+        if (!valid(data) || !(receipt === null || valid(receipt) && receipt.revision <= data.revision &&
+            (receipt.revision !== data.revision || receipt.enabled === data.enabled))) throw Error();
+        id('lifecycle').hidden = false; moduleView = data;
+        const acknowledged = receipt?.revision === data.revision;
+        id('lifecycle-status').textContent = acknowledged
+          ? (data.enabled ? '宿主已确认此版本的模块启动。' : '宿主已确认模块停用。')
+          : data.revision === 0 && !data.enabled ? '尚未启用。'
+          : `已请求${data.enabled ? '启动' : '停用'}，等待宿主确认。请重新读取设置。`;
+        id('enable').disabled = data.enabled; id('disable').disabled = !data.enabled;
+        id('restart').disabled = !data.enabled || !acknowledged; id('refresh').disabled = false;
+        if (data.enabled && acknowledged) submit();
+      }, error => {
+        lockModule(); id('refresh').disabled = false;
+        if (!command && error?.status === 404) { id('lifecycle').hidden = true; submit(); return; }
+        id('lifecycle').hidden = false;
+        id('lifecycle-status').textContent = errorMessage(error, !!command, true);
+        managedAccess.onFailure?.(error);
+      });
+    }
+    for (const action of actions) id(action).addEventListener('click', () => moduleRequest(action), events);
+    id('refresh').addEventListener('click', () => moduleRequest(), events);
+    id('check').addEventListener('click', () => {
+      if (!saved || op.busy()) return;
+      const relayStates = new Map([['disabled','未使用中继'],['tls_ok','TLS 可连接'],['tcp_ok','仅确认 TCP 可连接'],['unreachable','无法连接']]);
+      id('report').replaceChildren(); id('fields').disabled = id('check').disabled = id('refresh').disabled = true;
+      status.textContent = '正在检查当前生效的连接…';
+      function unlock() { id('fields').disabled = id('check').disabled = id('refresh').disabled = false; }
+      void op.run(signal => request(root + 'check', managedAccess.getToken(), signal, {}, {method:'POST'}), data => {
+        if (data?.service !== 'running' || !relayStates.has(data.relay) || !['unknown','not_applicable'].includes(data.admission) || data.end_to_end !== 'not_tested') throw Error();
+        addresses(data);
+        for (const text of [id('warning').hidden ? '配对入口：地址配置一致，未验证外网可达性。' : '配对入口：地址配置不一致。',
+          '设备交换服务：正在运行。', `服务端到中继：${relayStates.get(data.relay)}。`,
+          `中继准入：${data.admission === 'unknown' ? '未知，需在中继端确认' : '不适用'}。`, '设备端到端上传：未测试。']) {
+          id('report').append(element('li', text));
+        }
+        status.textContent = '当前连接检查已完成。'; unlock();
+      }, error => {
+        if ([401,403,404].includes(error?.status)) invalidate(); else unlock();
+        id('refresh').disabled = false; status.textContent = errorMessage(error, false, true); managedAccess.onFailure?.(error);
+      });
+    }, events);
+    function hide() {
+      moduleTask.abort(); lockModule(); id('lifecycle').hidden = true; id('lifecycle-status').textContent = '';
+      op.abort(); invalidate(); id('refresh').disabled = false; status.textContent = '';
+      url.value = port.value = ''; id('pairing').checked = false; action.value = 'keep'; mode.value = 'off'; inputs();
+      id('advanced').open = false;
+      for (const name of ['public','origin','effective','apply','token-status']) id(name).textContent = '';
+    }
+    moduleRequest();
+    return {show:() => moduleRequest(), hide, destroy() { hide(); lifetime.abort(); }};
   }
 
   // Each panel has one in-flight operation. Check the lifetime again after the
@@ -1046,7 +1201,7 @@
         deviceLink.parentElement.hidden = !visible;
         if (visible && panels.has('my-devices')) localVisible.add('my-devices');
       }
-      for (const id of [accountsId, systemModelId]) {
+      for (const id of [accountsId, systemModelId, 'device-exchange']) {
         const anchor = localLinks.get(id);
         if (anchor) anchor.parentElement.hidden = !managedAdmin;
         if (managedMode && managedAdmin && anchor && panels.has(id)) localVisible.add(id);

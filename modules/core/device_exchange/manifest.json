@@ -1,0 +1,11 @@
+{
+  "api_version": 2,
+  "metadata": {
+    "id": "device_exchange",
+    "category": "core",
+    "version": "0.1.0",
+    "name": "设备交换",
+    "description": "运行实例的 EarLink 端点，在已准入的账号内配对设备、接收源材料。"
+  },
+  "settings": {"version": 1, "fields": {}}
+}

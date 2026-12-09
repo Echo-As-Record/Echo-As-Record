@@ -298,13 +298,13 @@ dependencies = [
     { name = "fastapi" },
     { name = "httpx" },
     { name = "mcp" },
+    { name = "qrcode" },
     { name = "uvicorn" },
 ]
 
 [package.optional-dependencies]
 device-exchange = [
     { name = "ear-device-exchange", extra = ["earlink"] },
-    { name = "qrcode" },
 ]
 
 [package.metadata]
@@ -321,7 +321,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.115" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "mcp", specifier = ">=1.12,<2" },
-    { name = "qrcode", marker = "extra == 'device-exchange'", specifier = ">=8,<9" },
+    { name = "qrcode", specifier = ">=8,<9" },
     { name = "uvicorn", specifier = ">=0.34" },
 ]
 provides-extras = ["device-exchange"]
@@ -415,15 +415,24 @@ earlink = [
     { name = "earlink-pc" },
     { name = "iroh" },
 ]
+worker = [
+    { name = "ear-api" },
+    { name = "earlink-pc" },
+    { name = "iroh" },
+    { name = "uvicorn" },
+]
 
 [package.metadata]
 requires-dist = [
+    { name = "ear-api", marker = "extra == 'worker'", editable = "modules/core/api" },
     { name = "ear-contracts", editable = "modules/core/framework/contracts" },
+    { name = "ear-device-exchange", extras = ["earlink"], marker = "extra == 'worker'", editable = "modules/core/device_exchange" },
     { name = "ear-materials", editable = "modules/core/materials" },
     { name = "earlink-pc", marker = "extra == 'earlink'", git = "https://github.com/Echo-As-Record/EarLink.git?subdirectory=examples%2Fpc&rev=2ebfac12b6b193386735c97dd2373595a72259fb" },
     { name = "iroh", marker = "extra == 'earlink'", specifier = "==1.2.0" },
+    { name = "uvicorn", marker = "extra == 'worker'", specifier = ">=0.34" },
 ]
-provides-extras = ["earlink"]
+provides-extras = ["earlink", "worker"]
 
 [[package]]
 name = "ear-extraction"

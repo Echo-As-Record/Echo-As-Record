@@ -70,6 +70,7 @@
                 <ul>
                   <li hidden><a class="day" id="managed-accounts-link" href="/results/?view=settings&amp;item=managed-accounts">账号管理</a></li>
                   <li><a class="day" id="global-module-controls-link" href="/results/?view=settings&amp;item=global-module-controls">全局模块策略</a></li>
+                  <li hidden><a class="day" id="device-exchange-link" href="/results/?view=settings&amp;item=device-exchange">多端同步</a></li>
                   <li hidden><a class="day" id="system-model-link" href="/results/?view=settings&amp;item=system-model">系统模型</a></li>
                 </ul>
                 <ul id="system-parameters-nav" aria-label="模块系统参数"></ul>
@@ -188,6 +189,57 @@
               </section>
               <button id="managed-refresh" type="button">重新读取账号</button>
               <ul id="managed-accounts-list" class="policy-list" aria-label="受管账号"></ul>
+            </article>
+            <article class="settings-panel production-settings" data-setting-id="device-exchange" aria-labelledby="exchange-heading" hidden>
+              <h2 id="exchange-heading">多端同步</h2>
+              <p>管理此实例的设备配对与连接。个人设备仍在「我的设备」中添加或撤销。</p>
+              <section id="exchange-lifecycle" hidden aria-label="模块运行管理">
+                <h3>设备交换模块</h3>
+                <p id="exchange-lifecycle-status" role="status"></p>
+                <button type="button" id="exchange-enable" disabled>启用模块</button>
+                <button type="button" id="exchange-disable" disabled>停用模块</button>
+                <button type="button" id="exchange-restart" disabled>重启此模块</button>
+                <p class="subtle">停用会中断设备连接，但不会删除已有配对或已收材料。启停不重启网页服务。</p>
+              </section>
+              <p id="exchange-status" role="status"></p>
+              <section id="exchange-content" hidden>
+                <h3>配对入口</h3>
+                <p>实例公开地址：<code id="exchange-public"></code><br>配对码使用的地址：<code id="exchange-origin"></code></p>
+                <p id="exchange-warning" role="alert" hidden><strong>配对入口不一致。</strong>请检查实例及设备交换服务的部署配置，再生成配对码。</p>
+                <form id="exchange-form" method="post" autocomplete="off">
+                  <fieldset id="exchange-fields" disabled>
+                    <legend>实例设置</legend>
+                    <label><input id="exchange-pairing" type="checkbox"> 允许配对新设备</label>
+                    <p class="subtle">关闭后不能再建立新配对；已配对设备仍能上传。</p>
+                    <label for="exchange-mode">中继连接</label>
+                    <select id="exchange-mode"><option value="off">不使用中继</option><option value="custom">使用指定中继</option></select>
+                    <div id="exchange-relay-fields" hidden>
+                      <label for="exchange-url">中继 HTTPS 地址（域名和可选端口）</label>
+                      <input id="exchange-url" type="url" placeholder="https://relay.example.org" autocomplete="off" spellcheck="false" autocapitalize="off">
+                      <details id="exchange-advanced"><summary>高级：QUIC 端口与中继凭据</summary>
+                        <label for="exchange-port">中继 QUIC 端口（留空使用 SDK 默认端口）</label>
+                        <input id="exchange-port" type="number" min="1" max="65535" step="1">
+                        <p id="exchange-token-status"></p>
+                        <label for="exchange-action">已保存的中继凭据</label>
+                        <select id="exchange-action"><option value="keep">保留</option><option value="replace">替换</option><option value="clear">清除</option></select>
+                        <div id="exchange-key-field" hidden>
+                          <label for="exchange-key">新的中继凭据</label>
+                          <input id="exchange-key" type="password" autocomplete="new-password" spellcheck="false" autocapitalize="off">
+                        </div>
+                      </details>
+                    </div>
+                    <p class="subtle">保存不会自动重启服务或修改防火墙。停用中继会清除已保存的中继凭据。</p>
+                    <button type="submit">保存设置</button>
+                  </fieldset>
+                </form>
+                <h3>当前生效的连接</h3>
+                <p id="exchange-effective"></p>
+                <p id="exchange-apply"></p>
+                <button type="button" id="exchange-check">检查当前连接</button>
+                <p class="subtle">检查从服务端发起，不会请求中继批准，也不会发起手机上传。</p>
+                <ul id="exchange-report" aria-live="polite"></ul>
+              </section>
+              <button type="button" id="exchange-refresh">重新读取设置</button>
             </article>
             <article id="results-system-model" class="settings-panel production-settings" data-setting-id="system-model" aria-labelledby="system-model-heading" hidden>
               <h2 id="system-model-heading">系统模型</h2>

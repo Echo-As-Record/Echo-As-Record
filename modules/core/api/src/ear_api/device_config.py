@@ -7,7 +7,7 @@ import stat
 from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 from ear_contracts.source_material import KIND, Material
 from ear_materials.inbox import Inbox
@@ -16,8 +16,12 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from ear_api.account_directory import AccountDirectory
 from ear_api.cli import _load_config
-from ear_api.device_http import Exchange
 from ear_api.upstream import GatewayError
+
+if TYPE_CHECKING:
+    from ear_device_exchange import DeviceExchange
+
+    from ear_api.device_socket import SocketExchange
 
 
 class AccountRoute(BaseModel):
@@ -51,26 +55,42 @@ class SocketConfig(BaseModel):
     bearer: SecretStr
 
 
-def configured_socket_exchange(path: str) -> Exchange:
+def configured_socket_exchange(path: str) -> SocketExchange:
+    from ear_api import device_never
     from ear_api.device_socket import SocketExchange
 
     selected = SocketConfig.model_validate(_load_config(path))
+    if (
+        os.environ.get(device_never.ENV) == device_never.MANAGED
+        and selected.socket_path != device_never.SOCKET
+    ):
+        raise ValueError("unexpected device RPC endpoint")
     return SocketExchange(selected.socket_path, bearer=selected.bearer)
 
 
 def configured_exchange(
     path: str, *, origin: str, directory: AccountDirectory, prebound: Collection[str]
-) -> Exchange:
-    return _compose(path, origin=origin, directory=directory, prebound=prebound, sidecar=False)[0]
+) -> DeviceExchange:
+    return _compose(path, origin=origin, directory=directory, prebound=prebound)[0]
 
 
 def configured_sidecar(path: str, *, origin: str, directory: AccountDirectory):
-    return _compose(path, origin=origin, directory=directory, prebound=(), sidecar=True)
+    from ear_api.device_retention import DeviceRetention
+
+    exchange, cfg, inboxes = _compose(path, origin=origin, directory=directory, prebound=())
+
+    def check_config():
+        from ear_device_exchange import ExchangeError
+
+        if DeviceConfig.model_validate(_load_config(path)) != cfg:
+            raise ExchangeError("unavailable")
+
+    return exchange, DeviceRetention(exchange, cfg, directory, inboxes, check_config=check_config)
 
 
 def _compose(
-    path: str, *, origin: str, directory: AccountDirectory, prebound: Collection[str], sidecar: bool
-):
+    path: str, *, origin: str, directory: AccountDirectory, prebound: Collection[str]
+) -> tuple[DeviceExchange, DeviceConfig, dict[str, Inbox]]:
     from ear_device_exchange import DeviceExchange, ExchangeError
 
     cfg = DeviceConfig.model_validate(_load_config(path))
@@ -122,12 +142,4 @@ def _compose(
         relay_token=cfg.relay_token.get_secret_value() if cfg.relay_token else None,
         relay_quic_port=cfg.relay_quic_port,
     )
-    if not sidecar:
-        return exchange, None
-    from ear_api.device_retention import DeviceRetention
-
-    def check_config():
-        if DeviceConfig.model_validate(_load_config(path)) != cfg:
-            raise ExchangeError("unavailable")
-
-    return exchange, DeviceRetention(exchange, cfg, directory, inboxes, check_config=check_config)
+    return exchange, cfg, inboxes

@@ -21,6 +21,7 @@ def site(tmp_path, monkeypatch):
     for key in (
         "EAR_API_DEVICE_EXCHANGE_CONFIG",
         "EAR_API_DEVICE_SOCKET_CONFIG",
+        "EAR_API_DEVICE_MODULE_DIR",
         "EAR_API_DEVICE_REWRITTEN_INGRESS",
     ):
         monkeypatch.delenv(key, raising=False)
@@ -67,7 +68,17 @@ def test_new_generation_and_host_current_ticket(site):
 
 @pytest.mark.parametrize(
     "drift",
-    ["rw", "twin", "grant", "owner-mode", "socket", "generation", "wrong-root", "unknown-profile"],
+    [
+        "rw",
+        "twin",
+        "grant",
+        "owner-mode",
+        "socket",
+        "module",
+        "generation",
+        "wrong-root",
+        "unknown-profile",
+    ],
 )
 def test_substitutions_never_open_profile(site, monkeypatch, drift):
     cfg, directory = site
@@ -84,6 +95,8 @@ def test_substitutions_never_open_profile(site, monkeypatch, drift):
         (cfg / d.GENESIS).chmod(0o600)
     elif drift == "socket":
         monkeypatch.setenv("EAR_API_DEVICE_SOCKET_CONFIG", "")
+    elif drift == "module":
+        monkeypatch.setenv("EAR_API_DEVICE_MODULE_DIR", "")
     elif drift == "generation":
         (directory / d.TWIN).chmod(0o600)
         (directory / d.TWIN).write_text("{}")

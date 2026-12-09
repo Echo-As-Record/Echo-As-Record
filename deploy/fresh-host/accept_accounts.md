@@ -27,7 +27,9 @@ based-on: fresh v2 账号开通、受管账号 HTTP 和反馈读写契约
 
 ## 已准入的清除能力与同代复验
 
-对于明确可丢弃的 `account-purge-v1` 测试代，在上述命令追加 `--purge-new-fixture-in-generation <genesis-id>`。程序要求该 ID 与实际绑定一致，且管理员接口明确开放清除。它只以本次随机生成的 A 户名称和从管理员接口读到的 revision 请求清除，不允许指定任意待删账号。通过还需观察 A 凭据被拒、票据从 `pending` 变为 `completed`、B 的原凭据仍能读回原反馈，且所有非目标账号行不变。失败与超时分别报告，不自动重试。每个测试代的安装状态目录均须直接位于服务用户家目录；只有显式固定 genesis 的模式才允许该目录不以 `ear-accept` 命名。
+对于明确可丢弃的 `account-purge-v1` 或 `account-purge-earlink-v1` 测试代，在上述命令追加 `--purge-new-fixture-in-generation <genesis-id>`。程序要求该 ID 与实际绑定一致，且管理员接口明确开放清除。它只以本次随机生成的 A 户名称和从管理员接口读到的 revision 请求清除，不允许指定任意待删账号。通过还需观察 A 凭据被拒、票据从 `pending` 变为 `completed`、B 的原凭据仍能读回原反馈，且所有非目标账号行不变。失败与超时分别报告，不自动重试。每个测试代的安装状态目录均须直接位于服务用户家目录；只有显式固定 genesis 的模式才允许该目录不以 `ear-accept` 命名。
+
+在 EarLink 测试代，使用绑定中的 `device_purge_generation`（不是迁移前的 `device_never_generation`）。先从管理页确认模块已启用并检查实际服务可用；验收程序不会为销户临时启用模块、修改中继或恢复凭据。这里只验证宿主与在线模块能完成一次真实账号销户，即使本户从未上传过设备材料；要验证已经配对和写入的目标及其余账号的设备数据，再按[设备交换验收](../../modules/core/device_exchange/ai-docs/fresh-acceptance.md)使用隔离的设备夹具。
 
 同代复验无需重建实例：仅在上一轮 A 已确认清除、B 是唯一保留的物理通道、目录恰为 owner 和上一轮两户时，额外指定 `--after-fixture-run <上一轮12位标识>`。程序核对原 B 的 stock plan，重新创建一对账号并只清除**新 A**。不恢复旧凭据，不复用旧账号作为新验收样本。若残留状态不匹配，应先保留现场并核查，不能仅凭部分回执认定成功。
 

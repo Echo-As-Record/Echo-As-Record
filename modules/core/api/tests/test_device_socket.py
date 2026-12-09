@@ -9,8 +9,11 @@ from pathlib import Path
 import httpx
 import pytest
 import uvicorn
+from ear_api.device_http import Exchange
 from ear_api.device_socket import SocketExchange, SocketExchangeError, socket_app
 from pydantic import SecretStr
+
+from .test_device_http import NoAdminCalls
 
 _BEARER = SecretStr("s" * 43)
 _AUTH = {"authorization": "Bearer " + _BEARER.get_secret_value()}
@@ -19,7 +22,7 @@ _ENDPOINT = "a" * 64
 _TOKEN = "t" * 43
 
 
-class FakeExchange:
+class FakeExchange(NoAdminCalls):
     def __init__(self) -> None:
         self.calls: list[tuple] = []
         self.started = False
@@ -63,14 +66,14 @@ class FakeExchange:
 
 
 @asynccontextmanager
-async def run_uds(path: Path, fake: FakeExchange, *, timeout: float = 1.0):
+async def run_uds(path: Path, fake: Exchange, *, timeout: float = 1.0, listener_ready=None):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         listener.bind(str(path))
         path.chmod(0o600)
         listener.listen(16)
         server = uvicorn.Server(
             uvicorn.Config(
-                socket_app(fake, bearer=_BEARER, timeout=timeout),
+                socket_app(fake, bearer=_BEARER, timeout=timeout, listener_ready=listener_ready),
                 access_log=False,
                 log_config=None,
                 lifespan="on",
@@ -201,3 +204,33 @@ def test_tcp_scope_denied_even_with_correct_bearer():
         assert not fake.calls
 
     asyncio.run(test())
+
+
+def test_private_ready_checks_only_local_listener(tmp_path):
+    async def run():
+        path = tmp_path / "worker.sock"
+        fake = FakeExchange()
+        alive = False
+        proxy = SocketExchange(path, bearer=_BEARER)
+        await proxy.start()
+        async with run_uds(path, fake, listener_ready=lambda: alive):
+            with pytest.raises(SocketExchangeError, match="unavailable"):
+                await proxy.require_ready()
+            alive = True
+            await proxy.require_ready()
+            # Readiness is not retention authority. No adapter means unknown,
+            # including on a healthy authenticated managed-worker socket.
+            ticket = {
+                "logical": "alice",
+                "physical": "alice",
+                "revision": 1,
+                "directory_id": [1, 2],
+            }
+            for op in ("capture", "absent", "remove"):
+                args = ticket if op == "capture" else ticket | {"proof": "a" * 64}
+                with pytest.raises(SocketExchangeError, match=r"^unavailable$"):
+                    await proxy._request(op, args)
+            assert not fake.calls  # Fake also refuses all public diagnostics.
+        await proxy.close()
+
+    asyncio.run(run())

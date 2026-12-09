@@ -16,7 +16,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext, suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
@@ -31,6 +31,7 @@ from ear_materials import (
     Route,
 )
 
+from ear_device_exchange.admin import Relay, Settings, check_relay
 from ear_device_exchange.registry import (
     Device,
     ExchangeError,
@@ -39,6 +40,9 @@ from ear_device_exchange.registry import (
     private_file,
 )
 from ear_device_exchange.wire import Submission, parse_submission
+
+if TYPE_CHECKING:
+    from ear_device_exchange.managed_layout import ManagedLayout
 
 RouteResolver = Callable[[str, str, Material], tuple[Inbox, Route | Policy | None]]
 _ENDPOINT = re.compile(r"[0-9a-f]{64}")
@@ -81,6 +85,7 @@ class DeviceExchange:
         name: str = "Ear",
         relay_quic_port: int | None = None,
         relay_token: str | None = None,
+        managed_layout: ManagedLayout | None = None,
         admit_account: Callable[[str], AbstractContextManager[None]] | None = None,
     ) -> None:
         parsed = urlsplit(origin)
@@ -97,12 +102,16 @@ class DeviceExchange:
         ):
             raise ValueError("device enrollment requires a trusted HTTPS origin")
         _ = parsed.port  # Reject invalid ports during opt-in startup.
+        self.managed_layout = managed_layout
         self.state_dir = state_dir
         self.origin = origin.rstrip("/")
         self.resolve_route = resolve_route
         self.admit_account = admit_account or (lambda _account: nullcontext())
         self.relay_url, self.bind, self.name = relay_url, bind, name
         self.relay_quic_port, self.relay_token = relay_quic_port, relay_token
+        self._deployment = Relay(relay_url, relay_quic_port if relay_url else None, relay_token)
+        self._effective = self._deployment
+        self._settings = Settings()
         self._server: Any = None  # Lazy dependency: no SDK import unless opted in.
         self._registry: Registry | None = None
         self._invites: dict[bytes, tuple[str, float]] = {}
@@ -127,6 +136,8 @@ class DeviceExchange:
         try:
             private_file(lock_path)
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if self.managed_layout is not None:
+                self.managed_layout.before_start()
             await self._start(build_sdk)
         except BaseException:
             os.close(fd)
@@ -137,12 +148,24 @@ class DeviceExchange:
         profile = self.state_dir / "sdk"
         private_directory(profile, create=True)
         private_directory(self._incoming, create=True)
+        registry = Registry(self.state_dir)
+        settings = Settings.load(registry, self._deployment)
+        effective = settings.override or self._deployment
+        self.relay_url, self.relay_quic_port, self.relay_token = (
+            effective.url,
+            effective.port,
+            effective.token,
+        )
         server = build_sdk(self, profile)
         await server.start()
         try:
             # Single SDK profile lock is held. A process restart forgets transport-only
             # grants and staging; persistent receipts remain as the retry authority.
-            registry = Registry(self.state_dir)
+            self._settings, self._effective = settings, effective
+            self._registry = registry
+            self._server = server
+            if self.managed_layout is not None:
+                self.managed_layout.started(self)
             for peer in self._incoming.iterdir():
                 if _ENDPOINT.fullmatch(peer.name) and not peer.is_symlink() and peer.is_dir():
                     for entry in peer.iterdir():
@@ -150,10 +173,10 @@ class DeviceExchange:
                             self._remove_stage(peer.name, entry.name)
                     with suppress(OSError):
                         peer.rmdir()
-            self._registry = registry
-            self._server = server
             self._sweeper = asyncio.create_task(self._sweep())
         except BaseException:
+            self._registry = None
+            self._server = None
             await server.close()
             raise
 
@@ -191,6 +214,54 @@ class DeviceExchange:
             raise ExchangeError("unavailable")
         return self._registry
 
+    async def get_admin_settings(self) -> dict:
+        self._running()
+        desired = self._settings.override or self._deployment
+        return {
+            "revision": self._settings.revision,
+            "origin": self.origin,
+            "allow_new_pairing": self._settings.allow_new_pairing,
+            "relay": desired.public(),
+            "effective_relay": self._effective.public(),
+            "restart_required": desired != self._effective,
+        }
+
+    async def set_admin_settings(self, body: dict) -> dict:
+        # A single SDK host holds exchange.lock. No await between durable CAS and gates.
+        self._settings = self._settings.update(body, self._running(), self._deployment)
+        if not self._settings.allow_new_pairing:
+            self._invites.clear()
+            if self._pairing is not None:
+                self._pairing = Enrollment(
+                    self._pairing.device, self._pairing.deadline, canceled=True
+                )
+        return await self.get_admin_settings()
+
+    def listener_ready(self) -> bool:
+        """Local process readiness. Never probe a relay or return peer/device details."""
+        from ear_device_exchange.sdk import listener_running
+
+        return not self._closing and self._registry is not None and listener_running(self._server)
+
+    async def check_admin_settings(self) -> dict:
+        self._running()
+        from ear_device_exchange.sdk import listener_running
+
+        effective, server = self._effective, self._server
+        if not listener_running(server):
+            raise ExchangeError("unavailable")
+        relay = await check_relay(effective)
+        self._running()
+        if self._server is not server or not listener_running(server):
+            raise ExchangeError("unavailable")
+        return {
+            "service": "running",
+            "origin": self.origin,
+            "relay": relay,
+            "admission": "unknown" if effective.url else "not_applicable",
+            "end_to_end": "not_tested",
+        }
+
     def _expire_invites(self, now: float) -> None:
         self._invites = {key: value for key, value in self._invites.items() if value[1] > now}
         if self._pairing is not None and self._pairing.deadline <= now:
@@ -198,6 +269,8 @@ class DeviceExchange:
 
     async def create_invitation(self, account: str) -> dict[str, str | int]:
         self._running()
+        if not self._settings.allow_new_pairing:
+            raise ExchangeError("forbidden")
         if (
             not isinstance(account, str)
             or not 1 <= len(account) <= 256
@@ -217,7 +290,11 @@ class DeviceExchange:
 
     async def redeem(self, token: str, endpoint_id: str, name: str) -> dict[str, str]:
         registry = self._running()
-        if not isinstance(token, str) or _TOKEN.fullmatch(token) is None:
+        if (
+            not self._settings.allow_new_pairing
+            or not isinstance(token, str)
+            or not _TOKEN.fullmatch(token)
+        ):
             raise ExchangeError("invalid_invitation")
         if (
             not isinstance(endpoint_id, str)
@@ -261,7 +338,8 @@ class DeviceExchange:
         pending = self._pairing
         self._pairing = None  # SDK consumes the invite before invoking this callback.
         if (
-            pending is None
+            not self._settings.allow_new_pairing
+            or pending is None
             or pending.canceled
             or pending.deadline <= time.monotonic()
             or request.endpoint_id != pending.device.endpoint_id

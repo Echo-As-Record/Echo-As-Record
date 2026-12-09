@@ -83,7 +83,11 @@ class ManagedAccountsHTTP:
             return self._purge_requested
         from ear_api import device_never
 
-        return self._lifecycle_profile == device_never.PROFILE and device_never.enabled()
+        return (
+            self._lifecycle_profile in (device_never.PROFILE, device_never.MANAGED)
+            and self._lifecycle_profile == os.environ.get(device_never.ENV)
+            and device_never.enabled()
+        )
 
     def _internal(self, credential: SecretStr) -> bool:
         digest = hashlib.sha256(credential.get_secret_value().encode("ascii")).digest()

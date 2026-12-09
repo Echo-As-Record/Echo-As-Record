@@ -17,7 +17,7 @@ import stat
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
-from lifecycle_profile import PROFILE, descriptors
+from lifecycle_profile import PROFILE, descriptors, device_free_site
 from offline_execution_lock import fresh_lock_fields
 
 _NAMES = ("installed.json", "binding.json", "purge-service.intent", "purge-service.json")
@@ -114,9 +114,7 @@ def _targets(root, before, old, new):
     installed, binding, intent, stamp = [_object(raw) for raw in before]
     site = installed["site"]
     name = "ear-" + hashlib.sha256(os.fsencode(root)).hexdigest()[:12]
-    _need(
-        site["name"] == name and site["root"] == str(root) and site["lifecycle_profile"] == PROFILE
-    )
+    _need(site["name"] == name and site["root"] == str(root) and device_free_site(site))
     _need(set(installed["containers"]) == {"api", "pg"} and installed["containers"]["api"] == old)
     pg = _pair(installed["containers"]["pg"])
     _need(pg[0] not in (old[0], new[0]) and pg[1] not in (old[1], new[1]))

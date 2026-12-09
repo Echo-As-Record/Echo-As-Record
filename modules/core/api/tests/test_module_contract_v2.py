@@ -98,6 +98,7 @@ def test_internal_registration_uses_common_fields_but_is_not_an_extension():
     assert set(internal) == {
         "api",
         "materials",
+        "device_exchange",
         "ingest",
         "dependency",
         "llm_gateway",

@@ -71,6 +71,18 @@ class Registry:
             with self.connect() as db:
                 db.execute("PRAGMA journal_mode=WAL")
                 db.executescript(self.SCHEMA)
+                # Seed a legacy (device-only) registry once. Never reset an existing
+                # settings store if its singleton row or secret is missing.
+                if not db.execute(
+                    "SELECT 1 FROM sqlite_schema "
+                    "WHERE name IN ('exchange_admin_v1','exchange_secret_v1')"
+                ).fetchone():
+                    db.executescript(
+                        "BEGIN IMMEDIATE;\n"
+                        + self.ADMIN_SCHEMA
+                        + "INSERT INTO exchange_admin_v1 (id,revision,pairing,override) "
+                        "VALUES (1,0,1,0); COMMIT;"
+                    )
         except (OSError, sqlite3.Error, ValueError):
             raise ExchangeError("unavailable") from None
 
@@ -87,6 +99,21 @@ class Registry:
                         ON exchange_devices_v1(account, revoked_at);
     """
 
+    # Keep the original CREATE text: purge verifies SQLite's exact schema,
+    # including pre-upgrade registries which already contain admin settings.
+    ADMIN_SCHEMA = """
+                    CREATE TABLE exchange_admin_v1 (
+                        id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL,
+                        pairing INTEGER NOT NULL CHECK(pairing IN (0,1)),
+                        override INTEGER NOT NULL CHECK(override IN (0,1)),
+                        url TEXT, port INTEGER,
+                        token_ref TEXT CHECK(token_ref IN ('operator','deployment'))
+                    );
+                    CREATE TABLE exchange_secret_v1 (
+                        ref TEXT PRIMARY KEY CHECK(ref='operator'), token TEXT NOT NULL
+                    );
+    """
+
     def purge_endpoints(
         self, account: str, *, erase: tuple[str, ...] | None = None
     ) -> tuple[str, ...]:
@@ -94,7 +121,7 @@ class Registry:
         # effect of a scoped DELETE, so do not issue it against a different layout.
         schema = "SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name"
         with closing(sqlite3.connect(":memory:")) as expected:
-            expected.executescript(self.SCHEMA)
+            expected.executescript(self.SCHEMA + self.ADMIN_SCHEMA)
             signature = expected.execute(schema).fetchall()
         with self.connect() as db, db:
             db.execute("PRAGMA secure_delete=ON")

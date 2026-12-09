@@ -8,6 +8,15 @@ import stat
 from pathlib import Path
 
 PROFILE = "account-purge-v1"
+MANAGED = "account-purge-earlink-v1"
+
+
+def device_free_site(site):
+    # Canonical original receipt: absence, not "worker currently stopped".
+    return site.get("lifecycle_profile") == PROFILE and not {
+        "device_exchange",
+        "device_worker_image",
+    }.intersection(site)
 
 
 def verify_genesis(root, docker, core, identity, *, admitted=False):
@@ -98,6 +107,8 @@ def _pins(root, binding, info, core):
         "policy",
         "storage-sockets",
     }
+    if binding.get("lifecycle_profile") == MANAGED:
+        dirs.add("device-rpc")
     rows = binding["api_binds"]
     actual = info["Mounts"]
     core.require(
@@ -116,7 +127,7 @@ def _pins(root, binding, info, core):
         )
         m = next(item for item in actual if item["Destination"] == row["target"])
         s = src.stat()
-        ro = name in {"api-config", "storage-sockets"}
+        ro = name in {"api-config", "storage-sockets", "device-rpc"}
         core.require(
             src == src.resolve(strict=True)
             and stat.S_ISDIR(s.st_mode)
@@ -132,7 +143,7 @@ def _pins(root, binding, info, core):
 
 # Run only in a one-shot helper with the exact pinned directory and config RO,
 # plus a writable alias for that same config directory. Publish with no replace.
-_PUBLISH = """import os,sys,json,tempfile
+_PUBLISH = """import ctypes,os,sys,json,tempfile
 from pathlib import Path
 from ear_api.device_never import CONFIG, ACTIVE, genesis
 raw = genesis(admitted=False)
@@ -142,9 +153,12 @@ if not os.path.samefile(CONFIG, p): raise ValueError
 fd=os.open(p,os.O_DIRECTORY|os.O_NOFOLLOW)
 try:
  if not os.path.lexists(p/ACTIVE):
-  with tempfile.NamedTemporaryFile(dir=p,delete=True) as f:
+  with tempfile.NamedTemporaryFile(dir=p,delete=False) as f:
    os.fchmod(f.fileno(),0o400); f.write(raw); f.flush(); os.fsync(f.fileno())
-   os.link(f.name, ACTIVE, dst_dir_fd=fd, follow_symlinks=False)
+  # No transient second link: after a crash the active seal is either absent or complete.
+  libc=ctypes.CDLL(None,use_errno=True)
+  if libc.renameat2(fd,os.fsencode(Path(f.name).name),fd,os.fsencode(ACTIVE),1):
+   raise OSError(ctypes.get_errno(), 'exclusive admission failed')
  os.fsync(fd)
  if genesis(admitted=True) != raw: raise ValueError
 finally: os.close(fd)
@@ -159,8 +173,11 @@ def activate_purge(root, receipt, docker, core):
     name = site["name"]
     binding = core.read_private(host / "binding.json")
     container, image = receipt["containers"]["api"]
+    profile = site.get("lifecycle_profile")
+    managed = profile == MANAGED
     core.require(
-        site.get("lifecycle_profile") == binding.get("lifecycle_profile") == PROFILE
+        (device_free_site(site) or (managed and site.get("device_exchange") is True))
+        and binding.get("lifecycle_profile") == profile
         and binding["version"] == 2
         and binding["installation_mode"] == "fresh"
         and name == "ear-" + hashlib.sha256(os.fsencode(root)).hexdigest()[:12]
@@ -172,14 +189,22 @@ def activate_purge(root, receipt, docker, core):
         and binding["fresh_docker"] == receipt["docker"]["target"],
         "purge profile is not the installed fresh generation",
     )
-    generation = binding["device_never_generation"]
+    generation = binding["device_purge_generation" if managed else "device_never_generation"]
     paths = descriptors(root, name)
     service, timer = paths
     folder = Path.home() / ".config/systemd/user"
     core.require(folder == folder.resolve(strict=True), "noncanonical unit directory")
 
     def live():
-        core.check_live(docker, name + "-api", container, image, name, PROFILE)
+        if managed:
+            # A stopped but attested module is still installed. Do not start it, and
+            # never activate purge against an absent/unpinned manager or worker.
+            from device_install import verify
+
+            verify(docker, root, receipt, core)
+        core.check_live(
+            docker, name + "-api", container, image, name, profile, root if managed else None
+        )
         info = json.loads(docker("inspect", "--type=container", container))[0]
         _pins(root, binding, info, core)
         core.require(
@@ -191,7 +216,7 @@ def activate_purge(root, receipt, docker, core):
     stamp = host / "purge-service.json"
     record = dict(
         version=1,
-        profile=PROFILE,
+        profile=profile,
         generation=generation,
         api=container,
         units={k: hashlib.sha256(v.encode()).hexdigest() for k, v in paths.items()},
@@ -283,7 +308,8 @@ def activate_purge(root, receipt, docker, core):
                 "--pull=never",
                 *core.BASE,
                 "--user=10001:10001",
-                "--env=EAR_API_LIFECYCLE_PROFILE=" + PROFILE,
+                "--env=EAR_API_LIFECYCLE_PROFILE=" + profile,
+                *(["--env=" + e for e in core._MODULE_ENV] if managed else []),
                 "--env=EAR_API_ACCOUNT_PURGE=1",
                 "--entrypoint",
                 core.PY,
@@ -335,4 +361,4 @@ with httpx.Client(transport=transport,base_url='http://127.0.0.1:18186',trust_en
             code,
         )
         core.write_new(stamp, record)
-    return "admitted-device-free"
+    return "admitted-device-worker" if managed else "admitted-device-free"

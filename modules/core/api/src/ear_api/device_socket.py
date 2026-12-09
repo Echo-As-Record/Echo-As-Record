@@ -24,12 +24,24 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from ear_api import device_admin
 from ear_api.device_http import Exchange
 from ear_api.models import load_json_object
 
 _HOST = "ear-device-exchange.local"
 _RETENTION = {"capture", "remove", "absent"}
-_PATHS = {op: f"/device-rpc/v1/{op}" for op in ("invite", "redeem", "list", "revoke", *_RETENTION)}
+_PATHS = {
+    op: f"/device-rpc/v1/{op}"
+    for op in (
+        "invite",
+        "redeem",
+        "list",
+        "revoke",
+        "ready",
+        *_RETENTION,
+        *device_admin.OPERATIONS.values(),
+    )
+}
 _MAX_REQUEST = 4096
 _MAX_RESPONSE = 128 * 1024
 _MAX_DEVICES = 512
@@ -39,6 +51,7 @@ _ENDPOINT = re.compile(r"[0-9a-f]{64}")
 _DEVICE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _ERRORS = {
     "busy": 409,
+    "conflict": 409,
     "forbidden": 403,
     "invalid_invitation": 403,
     "invalid_request": 422,
@@ -82,6 +95,10 @@ def _name(value: object) -> bool:
 
 
 def _input_ok(op: str, args: dict[str, Any]) -> bool:
+    if op == "ready":
+        return not args
+    if op in device_admin.OPERATIONS.values():
+        return device_admin.input_ok(op, args)
     if op in _RETENTION:
         required = {"logical", "physical", "revision", "directory_id"}
         if op != "capture":
@@ -127,6 +144,10 @@ def _valid_link(value: object, prefix: str, limit: int) -> bool:
 
 
 def _output_ok(op: str, result: object) -> bool:
+    if op == "ready":
+        return isinstance(result, dict) and result.keys() == {"ready"} and result["ready"] is True
+    if op in device_admin.OPERATIONS.values():
+        return device_admin.output_ok(op, result)
     if not isinstance(result, dict):
         return False
     if op == "capture":
@@ -208,6 +229,18 @@ class SocketExchange(Exchange):
     async def revoke(self, account: str, device_id: str) -> bool:
         result = await self._request("revoke", {"account": account, "device_id": device_id})
         return cast(bool, result["revoked"])
+
+    async def get_admin_settings(self) -> dict:
+        return await self._request("settings", {})
+
+    async def set_admin_settings(self, body: dict) -> dict:
+        return await self._request("configure", body)
+
+    async def require_ready(self) -> None:
+        await self._request("ready", {})
+
+    async def check_admin_settings(self) -> dict:
+        return await self._request("check", {})
 
     async def _request(self, op: str, args: dict[str, Any]) -> dict:
         if not _input_ok(op, args):
@@ -291,6 +324,8 @@ def _content_length(values: list[str], limit: int) -> int | None:
 
 
 async def _invoke(exchange: Exchange, op: str, args: dict[str, Any]) -> dict:
+    if op in device_admin.OPERATIONS.values():
+        return await device_admin.invoke(exchange, op, args)
     if op == "invite":
         return await exchange.create_invitation(args["account"])
     if op == "redeem":
@@ -309,6 +344,7 @@ def socket_app(
     *,
     bearer: str | SecretStr,
     timeout: float = 5.0,
+    listener_ready: Callable[[], bool] | None = None,
     retention: Callable[..., Awaitable[dict]] | None = None,
     drain_retention: Callable[[], Awaitable[None]] | None = None,
 ) -> ASGIApp:
@@ -374,7 +410,11 @@ def socket_app(
                 return _response(422, {"code": "invalid_request"})
             if not _input_ok(op, args):
                 return _response(422, {"code": "invalid_request"})
-            if op in _RETENTION:
+            if op == "ready":
+                if listener_ready is None or not listener_ready():
+                    return _response(503, {"code": "unavailable"})
+                result = {"ready": True}
+            elif op in _RETENTION:
                 if retention is None:
                     return _response(503, {"code": "unavailable"})
                 result = await retention(action=op, **args)

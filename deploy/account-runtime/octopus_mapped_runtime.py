@@ -136,6 +136,9 @@ class FreshDocker(_Strict):
         return self
 
 
+_PURGE_PROFILES = ("account-purge-v1", "account-purge-earlink-v1")
+
+
 class BindingConfig(_Strict):
     installation_mode: Literal["existing", "fresh"] = "existing"
     version: int = Field(ge=1, le=2, strict=True)
@@ -149,8 +152,9 @@ class BindingConfig(_Strict):
     resource_root: Path
     smoke_device: int = Field(ge=0, strict=True)
     smoke_inode: int = Field(gt=0, strict=True)
-    lifecycle_profile: Literal["account-purge-v1"] | None = None
+    lifecycle_profile: Literal["account-purge-v1", "account-purge-earlink-v1"] | None = None
     device_never_generation: str | None = Field(default=None, pattern=r"\A[0-9a-f]{64}\z")
+    device_purge_generation: str | None = Field(default=None, pattern=r"\A[0-9a-f]{64}\z")
     fresh_docker: FreshDocker | None = None
     smoke_path: Path | None = None
     smoke_lock_id: str | None = Field(default=None, pattern=r"\A[0-9a-f]{64}\z")
@@ -166,7 +170,14 @@ class BindingConfig(_Strict):
     def selectors(self):
         generation = self.version == 2
         _require(not generation or self.installation_mode == "fresh")
-        _require((self.lifecycle_profile is None) == (self.device_never_generation is None))
+        _require(
+            (self.lifecycle_profile == "account-purge-v1")
+            == (self.device_never_generation is not None)
+        )
+        _require(
+            (self.lifecycle_profile == "account-purge-earlink-v1")
+            == (self.device_purge_generation is not None)
+        )
         _require(self.lifecycle_profile is None or generation)
         _require(
             (self.smoke_path is not None) == generation
@@ -312,6 +323,8 @@ class ApiView:
                 )
                 private = host.parent / "private"
                 names = {*_TARGETS, "api-run", "api-config", "storage-sockets"}
+                if self.binding.lifecycle_profile == "account-purge-earlink-v1":
+                    names.add("device-rpc")
                 _require(set(binds) == {"/ear-c32/" + n for n in names})
                 for n in names:
                     b = binds["/ear-c32/" + n]
@@ -319,7 +332,7 @@ class ApiView:
                         b.source
                         == (private / n if n == "storage-sockets" else private / "mapped" / n)
                     )
-                    _require(b.read_only == (n in {"api-config", "storage-sockets"}))
+                    _require(b.read_only == (n in {"api-config", "storage-sockets", "device-rpc"}))
                     _require(b.uid == (1000 if n == "storage-sockets" else 110000))
         elif self.binding.installation_mode == "fresh":
             # Never infer this historical exception from arbitrary dev/inode pins.
@@ -335,7 +348,15 @@ class ApiView:
         _require(directory.entrypoint == "/opt/ear-c32/managed_directory_worker.py")
         _require(directory.arguments == ("/ear-c32/directory/accounts.json",))
         _require(directory.binds == (binds["/ear-c32/directory"].directory_bind(read_only=False),))
-        helpers = tuple(binds.values())
+        device_rpc = binds.get("/ear-c32/device-rpc")
+        if device_rpc is not None:
+            _require(
+                self.binding.version == 2 and device_rpc.read_only and device_rpc.uid == 110000
+            )
+            _require(device_rpc.source == host.parent / "private/mapped/device-rpc")
+        # The networkless API may reach its own module by a private socket. Account
+        # provisioning/layout workers need neither the mount nor the authority.
+        helpers = tuple(b for b in binds.values() if b is not device_rpc)
         purge_specs = [
             s
             for s in assembly.launches
@@ -346,7 +367,7 @@ class ApiView:
         _require(
             not purge_specs
             or (self.binding.installation_mode, self.binding.version) == ("fresh", 1)
-            or self.binding.lifecycle_profile == "account-purge-v1"
+            or self.binding.lifecycle_profile in _PURGE_PROFILES
         )
         if self.binding.lifecycle_profile is not None:
             _require(len(purge_specs) == 1)
@@ -362,8 +383,16 @@ class ApiView:
             expected = {
                 b.target: b.directory_bind(read_only=b.target not in writable)
                 for b in helpers
-                if not purge_specs or b.target != "/ear-c32/api-run"
+                if b.target != "/ear-c32/api-run" or not (purge_specs or device_rpc)
             }
+            if self.binding.lifecycle_profile == "account-purge-earlink-v1":
+                projection = str(host.parent / "private/mapped/layout-config")
+                expected["/ear-c32/api-config"] = launch.DirectoryBind(
+                    projection,
+                    "/ear-c32/api-config",
+                    launch.InodePin.capture(os.stat(projection, follow_symlinks=False)),
+                    True,
+                )
             if op == "purge":
                 _require(
                     all(
@@ -794,9 +823,7 @@ class OctopusRuntime(Runtime):
             if fresh:
                 from v2_purge_scope import database_cluster
 
-                _require(
-                    services is not None and view.binding.lifecycle_profile == "account-purge-v1"
-                )
+                _require(services is not None and view.binding.lifecycle_profile in _PURGE_PROFILES)
                 target = view.docker_target()
                 _require(target.fresh)
                 cluster = database_cluster(view, inventory)
@@ -835,7 +862,7 @@ class OctopusRuntime(Runtime):
         if self.config.enabled and self.smoke.binding.version == 2:
             if self.account_purge:
                 _require(
-                    self.smoke.binding.lifecycle_profile == "account-purge-v1"
+                    self.smoke.binding.lifecycle_profile in _PURGE_PROFILES
                     and self.config.module_extensions is None
                     and self._standby is None
                 )
@@ -1046,9 +1073,7 @@ def assemble(
 ) -> MappedRuntime:
     if purge_only:
         _require(
-            binding.version == 2
-            and binding.lifecycle_profile == "account-purge-v1"
-            and warm is None
+            binding.version == 2 and binding.lifecycle_profile in _PURGE_PROFILES and warm is None
         )
     view = ApiView(inventory, binding, assembly_path)
     view.warm = warm
@@ -1173,7 +1198,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.account_purge:
                 host = config.inventory.managed_runtime_resources_directory.parent
                 _require(
-                    binding.lifecycle_profile == "account-purge-v1"
+                    binding.lifecycle_profile in _PURGE_PROFILES
                     and (args.config, args.assembly, args.binding, args.slot_directory)
                     == (
                         host / "account-only.json",
@@ -1224,7 +1249,7 @@ def main(argv: list[str] | None = None) -> int:
             stop=stop,
             report=_emit,
         )
-        if binding.lifecycle_profile == "account-purge-v1" and result.status == "offline_lock_busy":
+        if binding.lifecycle_profile in _PURGE_PROFILES and result.status == "offline_lock_busy":
             return 75  # No work admitted; new profile only. Legacy v2 stays fail-closed.
         if args.account_purge and binding.version == 2:
             return 0 if result.status == "done" else 1
