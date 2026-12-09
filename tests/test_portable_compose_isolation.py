@@ -137,6 +137,38 @@ def daemon_roundtrip(docker, run, cid, project, env):
     run_client(10001)
     run(*docker, "stop", "--timeout", "15", cid)
     assert json.loads(run(*docker, "inspect", cid))[0]["State"]["ExitCode"] == 0
+    # The stopped daemon no longer owns the test volume. Exercise changed
+    # program bytes and a process interruption; the next start restores the
+    # original image and verifies the same two journal contents via real peers.
+    upgrade = subprocess.check_output(
+        [
+            *docker,
+            "run",
+            "--rm",
+            "--network=none",
+            "--read-only",
+            "--cap-drop=ALL",
+            "--cap-add=CHOWN",
+            "--cap-add=SYS_CHROOT",
+            "--cap-add=SETUID",
+            "--cap-add=SETGID",
+            "--security-opt=no-new-privileges",
+            "--tmpfs",
+            "/tmp:mode=0700",
+            "--mount",
+            f"type=volume,src={project}_pool,dst=/pool",
+            "--entrypoint",
+            "/usr/local/bin/python3.12",
+            "-i",
+            image,
+            "-IBS",
+            "/opt/prove_upgrade.py",
+        ],
+        input=json.dumps(starts[0]).encode(),
+        env=env,
+        timeout=30,
+    )
+    assert upgrade.startswith(b"PASS: interrupted image transition")
     for entry in starts:
         entry["resume"] = True
     run(*docker, "start", cid)

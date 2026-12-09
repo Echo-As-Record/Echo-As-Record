@@ -5,7 +5,7 @@ RUN python3 -ISB /opt/build_runtime.py && mkdir -m 0700 /pool
 COPY backend.py /opt/
 
 FROM base AS daemon
-COPY --chmod=0444 ledger.py daemon.py client.py /opt/
+COPY --chmod=0444 ledger.py daemon.py client.py prove_upgrade.py /opt/
 COPY --chmod=0444 roundtrip.py /opt/ear-python-root/service.py
 RUN mkdir -m 0755 /link
 USER 0:0

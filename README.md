@@ -31,11 +31,11 @@ Ear 是面向个人部署的活动建模系统。它把录音、位置和聊天�
 
 ![服务部署位置：全流程位于服务端；或由客户端采集并上传源材料；或在客户端采集并预处理后交接时序记录（设计方向，接入方式待定）。双色框代表两端各有一份。](docs/assets/ear-deployment-boundaries.svg)
 
-**多用户部署前提。** 当前 C32 账号初始化由受信的宿主进程调用 Docker 来准备账号的隔离运行资源。部署机需要可用的 Docker 守护进程，并满足所选后端的 Unix socket、用户映射和网络隔离要求；只安装 Docker 命令不够。业务 API 和账号工作进程不应获得宿主 Docker socket。没有可用 Docker 的容器内，原生进程跑通单账号不等于支持 C32 多用户；请先与宿主管理员确认部署条件，不要跳过隔离检查。账号与数据的边界见[多用户与共享推理](docs/design/multiuser.md#运行边界)。
+**试用个人空间（候选版，非生产发布）。** 选一种方式：[Docker Compose](deploy/portable/compose/README.md) 在仓库根执行 `docker compose up`，要求 Linux x86-64、Landlock ABI ≥ 6；[原生 Linux 包](deploy/portable/native/README.md) 解压后执行 `./ear`，要求 x86-64/glibc 和非特权用户命名空间，无需 Docker。按指南领取首次管理员凭据，打开 `http://127.0.0.1:18186/`。管理员在「设置 → 账号管理」创建普通账号；用户用自己的令牌登录，在「设置 → 账号」点「初始化个人数据环境」，等到显示「个人数据环境已就绪」。
 
-**从零安装服务器。** [新服务器部署指南](deploy/fresh-host/README.md)给出站点配置、可重跑的私有 Web/API 与 PostgreSQL 首装，以及独立宿主准入后的账号开通步骤。此模式不开录音派工，不以登录成功代替个人空间或录音到笔记验收。
+两种候选版已在本地验证双账号开通、私有写入与重启隔离，不代表目标主机或跨版本升级通过。个人空间就绪不包含录音派工、模型调用、推理或 GPU。详见[双发行提案与验收范围](docs/proposals/portable-distributions.md)。
 
-**试用两种独立的启动方式（仅账号管理）。** [纯 Compose](deploy/portable/compose/README.md) 和[自包含 Linux 包](deploy/portable/native/README.md) 可以启动 Web、登录和创建普通账号。它们还不能初始化个人数据，不代替上述新服务器安装。完整交付范围及验收见[双发行提案](docs/proposals/portable-distributions.md)。
+**既有受管宿主部署。** [新服务器部署指南](deploy/fresh-host/README.md)使用独立的宿主准入流程，由受信进程调用 Docker，要求可用的守护进程、用户映射和网络隔离。业务 API 和账号工作进程不应获得宿主 Docker socket。此模式不开录音派工，便携版不接管它的安装或数据。账号边界见[多用户与共享推理](docs/design/multiuser.md#运行边界)。
 
 ### 从模块分类看：谁负责什么
 

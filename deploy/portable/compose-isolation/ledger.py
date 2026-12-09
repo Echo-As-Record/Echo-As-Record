@@ -1,4 +1,4 @@
-"""Private claim binding and exact same-release restart, under the daemon's exclusive lock."""
+"""Private claim binding and verified image transitions under the daemon's exclusive lock."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import signal
 import socket
 import stat
@@ -146,6 +147,73 @@ def remove_stale(path: Path) -> None:
     raise PermissionError("socket is not proven stale")
 
 
+def _publish(receipt: Path, value: dict) -> None:
+    draft = CLAIMS / (".receipt-" + secrets.token_hex(16))
+    fd = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(encode(value))
+        stream.flush()
+        os.fsync(fd)
+    os.replace(draft, receipt)
+    _sync(CLAIMS)
+
+
+def _transfer(source: Path, destination: Path) -> None:
+    # Both parents are root-owned and exclusively locked. Never descend into,
+    # rename or replace the two persistent account directories.
+    for item in sorted(source.iterdir()):
+        if item.name in {"state", "grants"}:
+            continue
+        dest = destination / item.name
+        if item.is_symlink() or item.lstat().st_uid != 0 or os.path.lexists(dest):
+            raise PermissionError("unsafe program transition")
+        item.rename(dest)
+        _sync(source)
+        _sync(destination)
+
+
+def _upgrade(root: Path, receipt: Path, old: dict, new: dict, transition: str | None) -> None:
+    # No active lease. Persist intent before changing the old program. Every
+    # rename is same-volume and retries move only the remaining top-level entries.
+    if transition is None:
+        if runtime_digest(root) != old["image_sha256"]:
+            raise PermissionError("changed installed service")
+        transition = secrets.token_hex(16)
+        stage = CLAIMS / (".program-" + transition)
+        stage.mkdir(mode=0o700)
+        (stage / "previous").mkdir(mode=0o700)
+        shutil.copytree(backend.TEMPLATE, stage / "incoming")
+        if runtime_digest(stage / "incoming") != new["image_sha256"]:
+            raise PermissionError("incomplete incoming service")
+        _sync(stage)
+        _publish(receipt, old | {"transition": transition, "target": new["image_sha256"]})
+    else:
+        stage = CLAIMS / (".program-" + transition)
+    backend._check(stage, 0, 0, stat.S_IFDIR | 0o700)
+    previous = stage / "previous"
+    incoming = stage / "incoming"
+    installing = stage / "installing"
+    backend._check(previous, 0, 0, stat.S_IFDIR | 0o700)
+    if os.path.lexists(incoming):
+        if (
+            incoming.is_symlink()
+            or os.path.lexists(installing)
+            or runtime_digest(incoming) != new["image_sha256"]
+        ):
+            raise PermissionError("unsafe staging area")
+        _transfer(root, previous)
+        if runtime_digest(previous) != old["image_sha256"]:
+            raise PermissionError("unverified previous image")
+        incoming.rename(installing)
+        _sync(stage)
+    if installing.is_symlink() or runtime_digest(previous) != old["image_sha256"]:
+        raise PermissionError("invalid program transition")
+    _transfer(installing, root)
+    if runtime_digest(root) != new["image_sha256"]:
+        raise PermissionError("incomplete program transition")
+    _publish(receipt, new)
+
+
 def bind(claim: str, grant: object, resume: bool, image: str) -> int:
     """No replacement on missing journal, changed binding, unknown outcome or partial state."""
     payload = grant_payload(claim, grant)
@@ -163,14 +231,38 @@ def bind(claim: str, grant: object, resume: bool, image: str) -> int:
         if receipt.stat().st_size > 1024:
             raise ValueError("invalid receipt size")
         raw = receipt.read_bytes()
-        uid = json.loads(raw)["uid"]
-        if type(uid) is not int or not secrets.compare_digest(raw, encode(common | {"uid": uid})):
+        saved = json.loads(raw)
+        uid = saved["uid"]
+        prior = saved["image_sha256"]
+        if (
+            type(uid) is not int
+            or not isinstance(prior, str)
+            or not re.fullmatch("[a-f0-9]{64}", prior)
+        ):
+            raise PermissionError("invalid installed service")
+        new = common | {"uid": uid}
+        old = new | {"image_sha256": prior}
+        expected = old
+        transition = saved.get("transition")
+        if transition is not None:
+            if (
+                not isinstance(transition, str)
+                or not re.fullmatch("[a-f0-9]{32}", transition)
+                or prior == image
+            ):
+                raise PermissionError("invalid service transition")
+            expected = old | {"transition": transition, "target": image}
+        if not secrets.compare_digest(raw, encode(expected)):
             raise PermissionError("claim binding mismatch")
         backend.verify_lane(uid, payload)
         root = backend._service_root(uid)
+        _same_uid(uid)
+        if prior != image:
+            if not resume:
+                raise PermissionError("only verified existing accounts may upgrade")
+            _upgrade(root, receipt, old, new, transition)
         if runtime_digest(root) != image:
             raise PermissionError("service release mismatch")
-        _same_uid(uid)
         for name in backend._GRANT_NAMES:
             path = root / "grants" / name
             if os.path.lexists(path):
