@@ -23,6 +23,7 @@ import base64
 import gzip
 import hashlib
 import http.client
+import ipaddress
 import json
 import os
 import re
@@ -78,7 +79,7 @@ def devices(chrome, port, tmp):
     require(driver.returncode == 0, "unclean browser exit")
 
 
-def redeem(port, link, endpoint):
+def redeem(port, link, endpoint, target):
     # Phone-only operation. Never send an account token, resolve the invitation
     # host, follow redirects, consult ambient proxies or accept a relay address.
     parsed = urlsplit(link)
@@ -110,9 +111,10 @@ def redeem(port, link, endpoint):
     direct = [
         addr
         for addr in descriptor["addrs"]
-        if re.fullmatch(r"127\.0\.0\.1:[1-9][0-9]{0,4}", addr) and int(addr.split(":")[1]) <= 65535
+        if re.fullmatch(re.escape(target) + r":[1-9][0-9]{0,4}", addr)
+        and int(addr.split(":")[1]) <= 65535
     ]
-    require(len(direct) == 1, "need one loopback address")
+    require(len(direct) == 1, "need one matching isolated address")
     return descriptor["id"], descriptor["invite"], direct
 
 
@@ -167,14 +169,14 @@ def native(ear, port, *, restart=False):
         )
 
 
-async def exercise(phone, ui, tmp, port, restart_ear, ephemeral_bind):
+async def exercise(phone, ui, tmp, port, restart_ear, ephemeral_bind, target):
     import iroh
     from earlink.transfer import send_file
     from earlink.wire import DATA_ALPN, PAIR_ALPN, read_frame, write_frame
 
     await ui("enable")
     invitation = await ui("invite")
-    server_id, secret, direct = redeem(port, invitation["link"], str(phone.id()))
+    server_id, secret, direct = redeem(port, invitation["link"], str(phone.id()), target)
     addr = iroh.EndpointAddr(iroh.EndpointId.from_string(server_id), None, direct)
     async with asyncio.timeout(15):
         pair = await phone.connect(addr, PAIR_ALPN)
@@ -258,9 +260,30 @@ async def exercise(phone, ui, tmp, port, restart_ear, ephemeral_bind):
     print("PASS: WebUI revoked active device, empty refreshed list and module stopped")
 
 
+def addresses(bridge):
+    if bridge is None:
+        return "127.0.0.1", "127.0.0.1"
+    # Only the disposable Compose test supplies these values, from Docker inspect.
+    subnet, local, target = bridge
+    network = ipaddress.IPv4Network(subnet)
+    require(
+        any(
+            network.subnet_of(ipaddress.IPv4Network(n))
+            for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+        ),
+        "private bridge required",
+    )
+    require(
+        local != target and all(ipaddress.IPv4Address(addr) in network for addr in (local, target)),
+        "wrong bridge endpoints",
+    )
+    return local, target
+
+
 async def run(args):
     import iroh
 
+    local, target = addresses(args.isolated_bridge)
     account = runpy.run_path(str(Path(__file__).with_name("accept_browser.py")))
     step = account["step"]
     owner = json.loads(sys.stdin.buffer.read(4097))
@@ -291,11 +314,13 @@ async def run(args):
             iroh.EndpointOptions(
                 preset=iroh.preset_minimal(),
                 relay_mode=iroh.RelayMode.disabled(),
-                bind_addr="127.0.0.1:0",
+                bind_addr=local + ":0",
             )
         )
         try:
-            await exercise(phone, ui, Path(root), args.port, args.restart_ear, args.ephemeral_bind)
+            await exercise(
+                phone, ui, Path(root), args.port, args.restart_ear, args.ephemeral_bind, target
+            )
         finally:
             await phone.close()
 
@@ -308,6 +333,12 @@ if __name__ == "__main__":
     restart.add_argument("--restart-ear", type=Path, help="also restart this disposable native EAR")
     restart.add_argument("--ephemeral-bind", action="store_true", help="skip restart checks for :0")
     parser.add_argument("--create-disposable-account", required=True, action="store_true")
+    parser.add_argument(
+        "--isolated-bridge",
+        nargs=3,
+        metavar=("CIDR", "GATEWAY", "WORKER"),
+        help="only for a disposable internal Compose network",
+    )
     options = parser.parse_args()
     if not 1 <= options.port <= 65535:
         parser.error("invalid local port")

@@ -283,5 +283,35 @@ def test_real_isolated_device_lifecycle(tmp_path):
                 pytest.fail("device RPC unavailable after core restart")
             assert run(*compose, "ps", "-q", "devices") == sidecar
             _toggle(web, False)
+            if python := os.environ.get("EAR_PORTABLE_DEVICE_CLIENT_PYTHON"):
+                # Discover this exact project's disposable bridge, not any LAN address.
+                nets = json.loads(
+                    run(*cli, "inspect", "--format", "{{json .NetworkSettings.Networks}}", sidecar)
+                )
+                assert set(nets) == {project + "_device_egress"}
+                net = nets[project + "_device_egress"]
+                network = json.loads(run(*cli, "network", "inspect", net["NetworkID"]))[0]
+                assert network["Internal"] and network["Name"] == project + "_device_egress"
+                subnet = network["IPAM"]["Config"][0]
+                subprocess.run(
+                    [
+                        python,
+                        "-IB",
+                        ROOT / "deploy/portable/accept_devices.py",
+                        "--chrome",
+                        os.environ["EAR_PORTABLE_CHROME"],
+                        "--port",
+                        port,
+                        "--create-disposable-account",
+                        "--ephemeral-bind",
+                        "--isolated-bridge",
+                        subnet["Subnet"],
+                        subnet["Gateway"],
+                        net["IPAddress"],
+                    ],
+                    input=json.dumps({"subject": "owner", "credential": token}).encode(),
+                    env=env,
+                    check=True,
+                )
     finally:
         run(*compose, "down", "--volumes", "--rmi", "local")

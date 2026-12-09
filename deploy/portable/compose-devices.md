@@ -53,3 +53,5 @@ EAR_RUN_PORTABLE_COMPOSE_DEVICES=1 uv run --locked pytest -q tests/test_portable
 ```
 
 [专属测试](../../tests/test_portable_compose_devices.py)默认只验配置、受限构建和初始化。显式启用后使用随机项目、回环端口和独立卷，将设备网络额外设为内部网络，验证非 root 挂载、管理回执、真实私有 RPC、核心进程停止与恢复、模块停用，并清理测试项目。不访问外部中继、不配对真机，不证明公网、移动端或完整材料链路已通过。
+
+要同时验证材料交接，在运行专属测试前另设 `EAR_PORTABLE_DEVICE_CLIENT_PYTHON` 为含锁定 SDK 的测试解释器绝对路径，`EAR_PORTABLE_CHROME` 为 Chromium 可执行文件绝对路径，主机需有 Node 和访问本机 Docker 内部网桥的能力。测试从本次临时内部网络读取私有地址，只向该容器配对，通过真实网页建号、初始化、邀请、撤销，并由 SDK 客户端验证合成音频和 Context 的持久回执与重放。设备容器绑定动态端口，重启恢复由上述控制测试独立覆盖，不验证换端口后的手机重连。

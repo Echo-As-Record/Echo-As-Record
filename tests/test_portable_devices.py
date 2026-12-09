@@ -1,5 +1,6 @@
 """Public regression coverage without importing a private SDK or opening any network."""
 
+import importlib
 import json
 import stat
 from pathlib import Path
@@ -13,9 +14,7 @@ DEPLOY = Path(__file__).resolve().parents[1] / "deploy"
 @pytest.fixture
 def devices(monkeypatch):
     monkeypatch.syspath_prepend(str(DEPLOY))
-    from portable import devices
-
-    return devices
+    return importlib.import_module("portable.devices")
 
 
 def test_activation_requires_core_and_separates_intent_from_ack(tmp_path, devices):
@@ -82,7 +81,7 @@ def test_device_bind_must_be_a_canonical_socket_address(devices, value):
 
 def test_native_configuration_and_worker_boundary(tmp_path, devices, monkeypatch):
     monkeypatch.syspath_prepend(str(DEPLOY / "portable/native"))
-    import site_config
+    site_config = importlib.import_module("site_config")
 
     cfg = tmp_path / "config.toml"
     cfg.write_text('[devices]\nbind = "[::1]:32988"\n')
