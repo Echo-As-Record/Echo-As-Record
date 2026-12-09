@@ -210,17 +210,24 @@ def admin_dsn(inventory: HostInventory | PortableInventory) -> str:
     opts = conninfo_to_dict(inventory.postgres_admin_dsn.get_secret_value())
     port = opts.get("port")
     root = inventory.postgres_socket_root if isinstance(inventory, PortableInventory) else None
+    expected_host = "127.0.0.1"
     if root is not None:
         require_private_settings_root(root)
+        expected_host = str(root)
+        alias = opts.get("host")
+        if isinstance(alias, str) and re.fullmatch(r"/proc/self/fd/[0-9]+/run", alias):
+            if Path(alias).resolve(strict=True) != root:
+                raise ValueError("wrong pinned private database socket")
+            expected_host = alias
         if (
-            "," in str(root)
+            "," in expected_host
             or not str(root).isprintable()
             or any(k.startswith("PG") for k in os.environ)
         ):
             raise ValueError("private database socket needs one trusted path and clean environment")
     if (
         set(opts) != {"host", "port", "dbname", "user", "password"}
-        or opts["host"] != (str(root) if root is not None else "127.0.0.1")
+        or opts["host"] != expected_host
         or opts["dbname"] != "postgres"
         or not isinstance(port, str)
         or not re.fullmatch(r"[0-9]{1,5}", port)

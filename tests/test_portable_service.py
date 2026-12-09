@@ -74,8 +74,10 @@ def test_real_account_services(monkeypatch):
         for subject in subjects:
             token = directory.create(owner, subject=subject).credential
             assert directory.request_initialization(token) == "pending"
+        pg = root / ("long-data-directory-" * 7)
+        pg.mkdir(mode=0o700)
         for resume in (False, True):
-            with open_cluster(release / "postgresql", root / "pg", instance) as admin:
+            with open_cluster(release / "postgresql", pg, instance) as admin:
                 inv = pa.PortableInventory.model_validate(
                     dict(
                         instance_id=instance,
@@ -84,13 +86,13 @@ def test_real_account_services(monkeypatch):
                         managed_runtime_resources_directory=root / "resources",
                         policy_root=root / "policy",
                         public_origin="http://127.0.0.1:18186",
-                        postgres_socket_root=root / "pg/run",
+                        postgres_socket_root=pg / "run",
                         postgres_admin_dsn=admin,
                         boundary="native-namespace-v1",
                         nats_server_sha256=digest,
                     )
                 )
-                worker = partial(native_worker, Path(helper), rootfs, root / "pg/run")
+                worker = partial(native_worker, Path(helper), rootfs, pg / "run")
                 with closing(
                     Backend(inv, binary, root / "brokers", root / "sockets", worker)
                 ) as backend:

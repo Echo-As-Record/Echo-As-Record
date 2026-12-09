@@ -93,7 +93,7 @@ def test_real_relocated_archive_is_private_offline_and_restartable(tmp_path):
         "HOME": str(tmp_path / "new home"),
         "XDG_CONFIG_HOME": str(tmp_path / "configuration"),
         "XDG_STATE_HOME": str(tmp_path / "state"),
-        "XDG_DATA_HOME": str(tmp_path / "data"),
+        "XDG_DATA_HOME": str(tmp_path / ("private release data " * 6)),
         "PATH": "",
         "PYTHONPATH": "/missing",
         "PYTHONHOME": "/missing",

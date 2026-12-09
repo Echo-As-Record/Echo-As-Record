@@ -187,6 +187,7 @@ class PortableInventory(_InventoryRoots):
     caller must have verified the exact instance, cluster and process backend first.
     """
 
+    public_origin: str = Field(pattern=r"^http://127\.0\.0\.1(?::[1-9][0-9]{0,4})?$")
     instance_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     nats_server_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     postgres_socket_root: Path
@@ -195,7 +196,10 @@ class PortableInventory(_InventoryRoots):
 
     @model_validator(mode="after")
     def validate_roots(self) -> Self:
-        if int(self.public_origin.rsplit(":", 1)[1]) > 65535:
+        if (
+            self.public_origin != "http://127.0.0.1"
+            and int(self.public_origin.rsplit(":", 1)[1]) > 65535
+        ):
             raise ValueError("invalid public origin")
         self.check_paths()
         return self
@@ -219,7 +223,13 @@ class PortableInventory(_InventoryRoots):
             b"portable-cold-v1\0"
             + self.model_dump_json().encode()
             + b"\0"
-            + self.postgres_admin_dsn.get_secret_value().encode()
+            # File descriptor numbers are ephemeral. The canonical socket root
+            # is part of the inventory and checked against the live pin before use.
+            + re.sub(
+                r"^host=/proc/self/fd/[0-9]+/run ",
+                "host=<pinned> ",
+                self.postgres_admin_dsn.get_secret_value(),
+            ).encode()
         ).hexdigest()
 
 
@@ -451,7 +461,11 @@ def _plan(
             raise UnknownOutcome("binding exists without its lane plan")
     else:
         layout.require_unclaimed(subject)
-    reserved = {int(inventory.public_origin.rsplit(":", 1)[1])}
+    reserved = {
+        80
+        if inventory.public_origin == "http://127.0.0.1"
+        else int(inventory.public_origin.rsplit(":", 1)[1])
+    }
     for sibling in path.parent.parent.iterdir():
         if sibling == path.parent:
             continue

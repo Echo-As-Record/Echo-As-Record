@@ -44,8 +44,9 @@ def open_cluster(bundle: Path, root: Path, instance: str) -> Iterator[str]:
     require_private_settings_root(root)
     bin_root = bundle / "bin"
     data, sockets = root / "pgdata", root / "run"
-    if len(os.fsencode(sockets / ".s.PGSQL.5432")) >= 108 or any(c in str(sockets) for c in ',"\\'):
-        raise ValueError("private PostgreSQL socket path too long or unsupported")
+    short = len(os.fsencode(sockets / ".s.PGSQL.5432")) >= 108 or any(
+        c in str(sockets) for c in ',"\\'
+    )
     env = {"PATH": "", "LC_ALL": "C", "TZ": "UTC", "LD_LIBRARY_PATH": str(bundle / "lib")}
     receipt = PrivateSettingsFile(
         root / "cluster.json", 1024, "invalid_cluster", trusted_parents=True
@@ -97,8 +98,12 @@ def open_cluster(bundle: Path, root: Path, instance: str) -> Iterator[str]:
         # unclean orphan must be reconciled by the outer supervisor before retrying.
         if any(sockets.iterdir()) or (data / "postmaster.pid").exists():
             raise ValueError("private PostgreSQL process or stale endpoint requires reconciliation")
+        # PostgreSQL creates sockets after chdir(PGDATA). Clients run in this
+        # supervisor process, whose private root stays pinned for its lifetime.
+        # No shared /tmp socket, symlink or CWD change is needed for long XDG paths.
+        listen = "../run" if short else str(sockets)
         dsn = make_conninfo(
-            host=str(sockets),
+            host=f"/proc/self/fd/{fd}/run" if short else str(sockets),
             port=5432,
             dbname="postgres",
             user="postgres",
@@ -114,7 +119,7 @@ def open_cluster(bundle: Path, root: Path, instance: str) -> Iterator[str]:
                 "-c",
                 "port=5432",
                 "-c",
-                f'unix_socket_directories="{sockets}"',
+                f'unix_socket_directories="{listen}"',
                 "-c",
                 "unix_socket_permissions=0700",
             ],
