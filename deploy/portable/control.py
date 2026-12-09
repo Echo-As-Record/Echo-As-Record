@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import signal
 import threading
 from contextlib import closing, contextmanager
 from functools import partial
 from pathlib import Path
 
 import provision_accounts as pa
+import uvicorn
 from ear_api.account_directory import AccountDirectory
 from ear_api.interaction_paths import require_private_settings_root
 from ear_api.multiuser import MultiuserSettings, create_multiuser_app
@@ -18,6 +20,20 @@ from .link import compose_worker, ping
 from .runtime import Backend, native_worker
 
 NATS_SHA256 = "d3b195ee2263456a0b1e9fa4b5b36780ce89d88b7e4d167686237a557b59d4eb"
+
+
+class WebServer(uvicorn.Server):
+    @contextmanager
+    def capture_signals(self):
+        # Uvicorn's default re-raises SIGTERM before outer resources can close.
+        previous = {
+            sig: signal.signal(sig, self.handle_exit) for sig in (signal.SIGTERM, signal.SIGINT)
+        }
+        try:
+            yield
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
 
 
 def _restore(backend: Backend, subject: str):
@@ -176,6 +192,13 @@ def _watch(backend: Backend, directory: AccountDirectory, server):
         except Exception:
             failed.set()
             server.should_exit = True
+        finally:
+            # Linux PDEATHSIG follows the *thread* that launched Bubblewrap.
+            # Drain its children cooperatively while that thread is still alive.
+            try:
+                backend.close()
+            except Exception:
+                failed.set()
 
     thread = threading.Thread(target=monitor, name="portable-provisioner")
     thread.start()

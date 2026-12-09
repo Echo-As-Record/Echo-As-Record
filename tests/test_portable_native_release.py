@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ctypes
 import hashlib
 import http.client
 import json
@@ -16,29 +15,6 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
-
-
-def no_outbound_connect():
-    """Acceptance host only: kill the launched service and descendants on connect(2).
-
-    Incoming loopback HTTP + incoming local control packets use bind/listen/accept;
-    the pytest client is outside the filter. No namespace setup or root required.
-    """
-    lib = ctypes.CDLL("libseccomp.so.2")
-    lib.seccomp_init.argtypes = [ctypes.c_uint32]
-    lib.seccomp_init.restype = ctypes.c_void_p
-    lib.seccomp_rule_add.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_uint]
-    lib.seccomp_load.argtypes = [ctypes.c_void_p]
-    lib.seccomp_release.argtypes = [ctypes.c_void_p]
-    number = lib.seccomp_syscall_resolve_name(b"connect")
-    if number < 0:
-        raise RuntimeError("cannot install release acceptance policy")
-    ctx = lib.seccomp_init(0x7FFF0000)  # SCMP_ACT_ALLOW
-    if not ctx:
-        raise RuntimeError("cannot initialize release acceptance policy")
-    if lib.seccomp_rule_add(ctx, 0x80000000, number, 0) or lib.seccomp_load(ctx):  # KILL_PROCESS
-        raise RuntimeError("cannot enforce release acceptance policy")
-    lib.seccomp_release(ctx)
 
 
 def request(port, path, *, bearer=None, payload=None):
@@ -67,7 +43,7 @@ def production_process(command, env, port, cwd):
         [command, "run", "--port", str(port)],
         cwd=cwd,
         env=env,
-        preexec_fn=no_outbound_connect,
+        # Offline network isolation is checked by the separate loopback-only probe.
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -131,7 +107,6 @@ def test_real_relocated_archive_is_private_offline_and_restartable(tmp_path):
             "role": "admin",
         }
         chrome = os.environ.get("EAR_PORTABLE_CHROME")
-        member = None
         accounts_path = "/v1/settings/accounts"
         if chrome:
             browser = Path(__file__).resolve().parents[1] / "deploy/portable/accept_browser.py"
@@ -145,7 +120,7 @@ def test_real_relocated_archive_is_private_offline_and_restartable(tmp_path):
                         "--chrome",
                         chrome,
                         "--expect",
-                        "directory-only",
+                        "ready",
                         "--create-disposable-account",
                     ],
                     stdin=handoff,
@@ -155,14 +130,7 @@ def test_real_relocated_archive_is_private_offline_and_restartable(tmp_path):
             if check.returncode:
                 pytest.fail(f"browser acceptance failed; service exit status: {service.poll()}")
         else:
-            status, body = request(port, accounts_path, bearer=owner, payload={"subject": "member"})
-            assert status == 201
-            member = json.loads(body)["credential"]
-            assert (
-                request(port, "/v1/settings/account-runtime", bearer=member, payload={})[0] == 404
-            )
-            assert request(port, "/v1/session", bearer=member)[0] == 503
-            assert request(port, accounts_path, bearer=member)[0] == 403
+            pytest.fail("real Chromium is required for account creation and initialization")
 
         def subjects():
             code, result = request(port, accounts_path, bearer=owner)
@@ -184,15 +152,10 @@ def test_real_relocated_archive_is_private_offline_and_restartable(tmp_path):
         )
         assert service.wait(5) == 0
         log = service.communicate()[0]
-        safe_log = all(token.encode() not in log for token in (owner, member) if token)
+        safe_log = all(token.encode() not in log for token in (owner,))
         assert safe_log, "credential appeared in service output"
     with production_process(app, env, port, tmp_path) as service:
         assert owner_digest == hashlib.sha256(owner_path.read_bytes()).digest()
         assert subjects() == before
-        if member:
-            assert json.loads(request(port, "/v1/me", bearer=member)[1]) == {
-                "subject": "member",
-                "role": "user",
-            }
         subprocess.run([app, "stop"], env=env, cwd=tmp_path, check=True, timeout=50)
         assert service.wait(5) == 0

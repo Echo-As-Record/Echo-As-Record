@@ -108,7 +108,7 @@ def run(paths, port):
     bundle = Path(__file__).resolve().parent
     sys.path[:0] = [str(bundle / "control"), str(bundle)]
     from cluster import open_cluster
-    from portable.control import activate
+    from portable.control import WebServer, activate
 
     data, config, handoff = paths
     # The API itself runs in this foreground process: no PID-file signalling, no orphan.
@@ -144,7 +144,7 @@ def run(paths, port):
         thread = None
         try:
             with activate(bundle, data, cfg, open_cluster, compose=False) as (app, watch):
-                server = uvicorn.Server(
+                server = WebServer(
                     uvicorn.Config(
                         app,
                         access_log=False,
