@@ -329,13 +329,18 @@
       id('key-field').hidden = !replace; key.disabled = !replace;
       if (!replace) key.value = '';
     }
-    function paint(data, wrote) {
+    function validateSettings(data) {
       if (!Number.isSafeInteger(data?.revision) || data.revision < 0 || !relayOK(data.relay) || !relayOK(data.effective_relay) ||
           typeof data.allow_new_pairing !== 'boolean' || typeof data.restart_required !== 'boolean') throw Error();
+      if (!originOK(data.origin) || !originOK(data.public_origin)) throw Error();
+    }
+    function paint(data, wrote) {
+      validateSettings(data);
       addresses(data);
+      id('save-apply').hidden = id('apply-help').hidden = !moduleView;
       // Keep only the nonsecret fields actually required for editing. Never restore a token.
       const r = data.relay, effective = data.effective_relay;
-      saved = {revision:data.revision, pairing:data.allow_new_pairing, url:r.url, port:r.quic_port, hasToken:r.token_configured};
+      saved = {revision:data.revision, pending:data.restart_required, pairing:data.allow_new_pairing, url:r.url, port:r.quic_port, hasToken:r.token_configured};
       id('pairing').checked = saved.pairing; mode.value = r.url ? 'custom' : 'off';
       url.value = r.url ?? ''; port.value = r.quic_port === null ? '' : String(r.quic_port);
       action.value = 'keep'; key.value = ''; inputs();
@@ -350,16 +355,73 @@
       saved = null; key.value = ''; id('content').hidden = true; id('fields').disabled = true;
       id('check').disabled = true; id('report').replaceChildren(); id('warning').hidden = true;
     }
-    function submit(body) {
+    function pause(signal) {
+      return new Promise((resolve, reject) => {
+        signal.throwIfAborted();
+        const timer = win.setTimeout(() => { signal.removeEventListener('abort', cancel); resolve(); }, 500);
+        function cancel() { win.clearTimeout(timer); reject(Error()); }
+        signal.addEventListener('abort', cancel, {once:true});
+      });
+    }
+    function submit(body, apply = false, mayRestart = false) {
       if (op.busy()) return;
+      const writing = body !== undefined, token = managedAccess.getToken();
+      const expected = saved?.revision, worker = moduleView?.revision;
+      let persisted = false, restarting = false;
       invalidate(); id('refresh').disabled = true;
-      const writing = body !== undefined;
       status.textContent = writing ? '正在保存设置…' : '正在读取设置…';
-      void op.run(signal => request(root + 'settings', managedAccess.getToken(), signal, body),
-        data => paint(data, writing), error => {
-          invalidate(); id('refresh').disabled = false;
-          status.textContent = errorMessage(error, writing, true); managedAccess.onFailure?.(error);
-        });
+      void op.run(async signal => {
+        const data = await request(root + 'settings', token, signal, body);
+        signal.throwIfAborted();
+        if (!apply) return data;
+        validateSettings(data);
+        if (data.revision !== expected + (writing ? 1 : 0)) throw {status:409};
+        persisted = true;
+        if (!data.restart_required) return data;
+        if (!mayRestart) throw Error();
+        // Only the explicit second button can issue a restart. Use the original
+        // host revision, never a refreshed revision or another login's authority.
+        if (!Number.isSafeInteger(worker) || token !== managedAccess.getToken()) throw Error();
+        restarting = true; lockModule();
+        id('lifecycle-status').textContent = '正在请求重启设备交换模块…';
+        status.textContent = '设置已保存，正在等待模块重启并核对生效状态…';
+        let state = await request(root + 'module', token, signal, {revision:worker, action:'restart'});
+        for (;;) {
+          signal.throwIfAborted();
+          validateModule(state);
+          if (!state.enabled || state.revision !== worker + 1) throw {status:409};
+          if (state.observed?.revision === state.revision) {
+            try {
+              const live = await request(root + 'settings', token, signal);
+              signal.throwIfAborted();
+              validateSettings(live);
+              if (live.revision !== data.revision) throw {status:409};
+              if (live.restart_required || ['url','quic_port','token_configured'].some(
+                field => live.effective_relay[field] !== data.relay[field])) throw Error();
+              paintModule(state);
+              return live;
+            } catch (error) {
+              if (error?.status !== 503) throw error;
+            }
+          }
+          // Read-only retries: never replay the save or restart on a timeout.
+          await pause(signal);
+          state = await request(root + 'module', token, signal);
+        }
+      }, data => {
+        paint(data, writing);
+        if (apply) status.textContent = restarting
+          ? '已保存并应用。设备交换模块已重启，请使用新生成的配对码。'
+          : '已保存并应用。无需重启模块。';
+      }, error => {
+        invalidate(); id('refresh').disabled = false;
+        if (restarting) id('lifecycle-status').textContent = '未能确认本次重启结果。';
+        status.textContent = persisted
+          ? (error?.status === 409 ? '设置已保存，但修订已变化。请重新读取设置并核对运行值。'
+            : '设置已保存，尚未确认生效。请重新读取设置，不要重复提交。')
+          : errorMessage(error, writing, true);
+        managedAccess.onFailure?.(error);
+      }, apply ? 35000 : 15000);
     }
     form.addEventListener('submit', event => {
       event.preventDefault();
@@ -386,8 +448,14 @@
         body.relay = {url:nextURL, quic_port:nextPort, token_action:tokenAction};
         if (tokenAction === 'replace') body.relay.token = key.value;
       }
-      if (Object.keys(body).length === 1) { status.textContent = '没有待保存的修改。'; return; }
-      submit(body);
+      const apply = event.submitter === id('save-apply');
+      if (apply && (!moduleView || id('restart').disabled)) return;
+      const dirty = Object.keys(body).length > 1;
+      if (!dirty && !(apply && saved.pending)) { status.textContent = '没有待保存的修改。'; return; }
+      const mayRestart = apply && (saved.pending || !!body.relay);
+      if (mayRestart &&
+          !win.confirm('如需重启设备交换模块，将中断当前设备连接并使未完成的邀请失效。继续保存并应用？')) return;
+      submit(dirty ? body : undefined, apply, mayRestart);
     }, events);
     mode.addEventListener('change', inputs, events); action.addEventListener('change', inputs, events);
     const moduleTask = task(), actions = ['enable', 'disable', 'restart'];
@@ -396,25 +464,32 @@
       moduleView = null;
       for (const action of actions) id(action).disabled = true;
     }
+    function validateModule(data) {
+      const valid = row => row && Number.isSafeInteger(row.revision) && row.revision >= 0 && typeof row.enabled === 'boolean';
+      const receipt = data?.observed;
+      if (!valid(data) || !(receipt === null || valid(receipt) && receipt.revision <= data.revision &&
+          (receipt.revision !== data.revision || receipt.enabled === data.enabled))) throw Error();
+    }
+    function paintModule(data) {
+      const receipt = data.observed;
+      id('lifecycle').hidden = false; moduleView = data;
+      const acknowledged = receipt?.revision === data.revision;
+      id('lifecycle-status').textContent = acknowledged
+        ? (data.enabled ? '宿主已确认此版本的模块启动。' : '宿主已确认模块停用。')
+        : data.revision === 0 && !data.enabled ? '尚未启用。'
+        : `已请求${data.enabled ? '启动' : '停用'}，等待宿主确认。请重新读取设置。`;
+      id('enable').disabled = data.enabled; id('disable').disabled = !data.enabled;
+      id('restart').disabled = !data.enabled || !acknowledged; id('refresh').disabled = false;
+    }
     function moduleRequest(action) {
       if (moduleTask.busy() || op.busy() || (action && (!moduleView || id(action).disabled))) return;
       const command = action ? {revision:moduleView.revision, action} : undefined;
       if (action && action !== 'enable' && !win.confirm('此操作将中断正在进行的设备连接。继续？')) return;
       lockModule(); invalidate(); status.textContent = ''; id('refresh').disabled = true;
       void moduleTask.run(signal => request(root + 'module', managedAccess.getToken(), signal, command), data => {
-        const valid = row => row && Number.isSafeInteger(row.revision) && row.revision >= 0 && typeof row.enabled === 'boolean';
-        const receipt = data?.observed;
-        if (!valid(data) || !(receipt === null || valid(receipt) && receipt.revision <= data.revision &&
-            (receipt.revision !== data.revision || receipt.enabled === data.enabled))) throw Error();
-        id('lifecycle').hidden = false; moduleView = data;
-        const acknowledged = receipt?.revision === data.revision;
-        id('lifecycle-status').textContent = acknowledged
-          ? (data.enabled ? '宿主已确认此版本的模块启动。' : '宿主已确认模块停用。')
-          : data.revision === 0 && !data.enabled ? '尚未启用。'
-          : `已请求${data.enabled ? '启动' : '停用'}，等待宿主确认。请重新读取设置。`;
-        id('enable').disabled = data.enabled; id('disable').disabled = !data.enabled;
-        id('restart').disabled = !data.enabled || !acknowledged; id('refresh').disabled = false;
-        if (data.enabled && acknowledged) submit();
+        validateModule(data);
+        paintModule(data);
+        if (data.enabled && data.observed?.revision === data.revision) submit();
       }, error => {
         lockModule(); id('refresh').disabled = false;
         if (!command && error?.status === 404) { id('lifecycle').hidden = true; submit(); return; }
@@ -463,10 +538,10 @@
     return {
       busy: () => pending !== null,
       abort() { pending?.abort(); pending = null; },
-      async run(work, success, failure) {
+      async run(work, success, failure, timeout = 15000) {
         if (pending) return;
         const controller = pending = new AbortController();
-        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeout)]);
         try {
           const data = await work(signal);
           if (pending !== controller) return;

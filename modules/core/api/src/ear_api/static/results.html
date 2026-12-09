@@ -228,8 +228,10 @@
                         </div>
                       </details>
                     </div>
-                    <p class="subtle">保存不会自动重启服务或修改防火墙。停用中继会清除已保存的中继凭据。</p>
-                    <button type="submit">保存设置</button>
+                    <p class="subtle">保存后，配对策略立即生效，中继变更需重启模块。停用中继会清除已保存的中继凭据。</p>
+                    <button type="submit" id="exchange-save">保存</button>
+                    <button type="submit" id="exchange-save-apply" hidden>保存并应用</button>
+                    <p class="subtle" id="exchange-apply-help" hidden>保存并应用只在需要时重启设备交换模块，会短暂中断设备连接，不会重启网页服务。</p>
                   </fieldset>
                 </form>
                 <h3>当前生效的连接</h3>

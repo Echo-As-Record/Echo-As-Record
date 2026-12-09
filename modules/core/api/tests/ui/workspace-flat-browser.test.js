@@ -2237,8 +2237,11 @@ test('managed results browser: identity without a lane, account lifecycle, and s
     if (actor !== 'owner') return reject();
     if (p === exchangeRoot+'module') {
       if (method === 'PUT') {
-        if (body.action !== 'enable' || body.revision !== 0 || moduleIntent.enabled) return reject();
-        moduleIntent = {revision:1,enabled:true};
+        if (body.action === 'enable' && body.revision === 0 && !moduleIntent.enabled) {
+          moduleIntent = {revision:1,enabled:true};
+        } else if (body.action === 'restart' && body.revision === 1 && moduleIntent.revision === 1) {
+          moduleIntent = {revision:2,enabled:true};
+        } else return reject();
       } else if (method !== 'GET') return reject();
       return reply(res,200,{...moduleIntent,observed:moduleReceipt});
     }
@@ -2374,13 +2377,23 @@ test('managed results browser: identity without a lane, account lifecycle, and s
   assert.ok(await run(`id('exchange-warning').checkVisibility() && !id('exchange-relay-fields').checkVisibility() && id('exchange-public').textContent === '${publicOrigin}'`));
   await run(`const select = (name,val) => { const el = id(name); el.value=val; el.dispatchEvent(new Event('change')); };
     select('exchange-mode','custom'); id('exchange-url').value='https://relay.example.test'; id('exchange-advanced').open=true;
-    select('exchange-action','replace'); id('exchange-key').value='synthetic-private'; id('exchange-form').requestSubmit();`);
+    select('exchange-action','replace'); id('exchange-key').value='synthetic-private'; id('exchange-save').click();`);
   await until(`id('exchange-apply').textContent.includes('待重启') && !id('exchange-fields').disabled`, 'saved relay distinct from current connection');
   assert.ok(await run(`id('exchange-effective').textContent.includes('不使用中继') && !id('exchange-key').value &&
     !document.body.innerHTML.includes('synthetic-private') && !location.href.includes('synthetic-private') && !sessionStorage.length && !localStorage.length`));
   await run(`id('exchange-check').click()`);
   await until(`id('exchange-report').textContent.includes('未测试')`, 'running route diagnostics are distinct from end-to-end checks');
   assert.ok(await run(`id('exchange-report').textContent.includes('未使用中继') && id('exchange-report').textContent.includes('地址配置不一致')`));
+  assert.equal(moduleIntent.revision,1);
+  await run(`window.allowRemove=true; id('exchange-save-apply').click()`);
+  await until(`id('exchange-status').textContent.includes('等待模块')`, 'save and apply waits for device worker');
+  for (let i=0; i<100 && moduleIntent.revision===1; i++) await sleep(20);
+  assert.equal(moduleIntent.revision,2);
+  moduleReceipt = {...moduleIntent};
+  exchange = {...exchange,effective_relay:exchange.relay,restart_required:false};
+  await until(`id('exchange-status').textContent.includes('已保存并应用') && id('exchange-effective').textContent.includes('relay.example.test')`, 'verified applied relay');
+  assert.equal(calls.filter(call=>call.p===exchangeRoot+'settings' && call.method==='PUT').length,1);
+  await run(`window.allowRemove=false; confirmations.length=0;`);
   unsafeRow = true; await run(`link('managed-accounts').click()`);
   await until(`id('managed-accounts-status').textContent.includes('暂时无法读取') && id('managed-create').hidden`, 'invalid CAS revision disables writes');
   unsafeRow = false; await run(`id('managed-refresh').click()`);
