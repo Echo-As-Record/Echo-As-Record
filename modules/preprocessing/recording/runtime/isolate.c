@@ -1,5 +1,5 @@
 /* Linux x86-64. Static entry point; never load a provider or parse untrusted
- * media before confinement. No listeners, inherited environment or ambient FDs.
+ * media before confinement. No host listeners, inherited environment or ambient FDs.
  * Each child handles one window (or probe) and cannot create other processes. */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -48,7 +49,25 @@ static void limit(int key, rlim_t value) {
 #define OK(name) BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, SYS_##name, 0, 1), \
                  BPF_STMT(BPF_RET|BPF_K, SECCOMP_RET_ALLOW)
 #define LOAD(field) BPF_STMT(BPF_LD|BPF_W|BPF_ABS, offsetof(struct seccomp_data, field))
-static void restrict_calls(void) {
+static void write_map(const char *path, const char *value) {
+    int fd = open(path, O_WRONLY|O_CLOEXEC);
+    REQUIRE(fd >= 0 && write(fd, value, strlen(value)) == (ssize_t)strlen(value));
+    REQUIRE(!close(fd));
+}
+
+/* NVIDIA's UVM helper must bind an abstract Unix address during cuInit.
+ * Never bind in the caller's namespace. No interfaces, peers or inherited sockets. */
+static void private_net(void) {
+    char uid[64], gid[64];
+    snprintf(uid, sizeof(uid), "%u %u 1", geteuid(), geteuid());
+    snprintf(gid, sizeof(gid), "%u %u 1", getegid(), getegid());
+    REQUIRE(!unshare(CLONE_NEWUSER|CLONE_NEWNET));
+    write_map("/proc/self/uid_map", uid);
+    write_map("/proc/self/setgroups", "deny");
+    write_map("/proc/self/gid_map", gid);
+}
+
+static void restrict_calls(int cuda) {
     struct sock_filter code[] = {
         LOAD(arch), BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, AUDIT_ARCH_X86_64, 1, 0),
         BPF_STMT(BPF_RET|BPF_K, SECCOMP_RET_KILL_PROCESS), LOAD(nr),
@@ -82,6 +101,13 @@ static void restrict_calls(void) {
         BPF_STMT(BPF_RET|BPF_K, SECCOMP_RET_ALLOW),
         OK(statfs), OK(fstatfs), OK(poll), OK(ppoll), OK(select), OK(pselect6),
         OK(epoll_create1), OK(epoll_wait), OK(epoll_ctl), OK(eventfd2), OK(pipe2), OK(pipe),
+        /* Only in the new empty netns. No connect, accept, sendto, sendmsg or socketpair. */
+        BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, SYS_bind, 6, 0),
+        BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, SYS_listen, 5, 0),
+        BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, SYS_socket, 0, 5),
+        LOAD(args[0]), BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, AF_UNIX, 0, 3),
+        LOAD(args[1]), BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, SOCK_SEQPACKET|SOCK_CLOEXEC, 0, 1),
+        BPF_STMT(BPF_RET|BPF_K, cuda ? SECCOMP_RET_ALLOW : (SECCOMP_RET_ERRNO|EPERM)),
         BPF_STMT(BPF_RET|BPF_K, SECCOMP_RET_ERRNO|EPERM)
     };
     struct sock_fprog p = {.len = sizeof(code) / sizeof(*code), .filter = code};
@@ -117,6 +143,10 @@ int main(int argc, char **argv) {
     limit(RLIMIT_CPU, model ? 1200 : 120);
     limit(RLIMIT_AS, cuda ? 256UL << 30 : model ? 16UL << 30 : 1UL << 30);
     alarm(model ? 300 : 65);
+    if (cuda) {
+        private_net();
+        REQUIRE(!prctl(PR_SET_PDEATHSIG, SIGKILL) && getppid() == parent);
+    }
     REQUIRE(syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION) >= 3);
     struct landlock_ruleset_attr a = {.handled_access_fs = (TRUNC << 1) - 1};
     int rules = syscall(SYS_landlock_create_ruleset, &a, sizeof(a), 0);
@@ -145,9 +175,14 @@ int main(int argc, char **argv) {
         for (int i = 0; sonames[i]; i++) allow(rules, join("/usr/lib", sonames[i]), READ, 1);
         allow(rules, "/dev/null", READ|WRITE, 0);
         if (cuda) {
+            /* libcuda names new helper threads via /proc/self/task/<tid>/comm.
+             * Grant only writes under this process's task subtree, never /proc at large. */
+            allow(rules, "/proc/self/task", WRITE|TRUNC, 0);
             allow(rules, "/dev/nvidiactl", READ|WRITE, 0);
             allow(rules, "/dev/nvidia0", READ|WRITE, 0);
             allow(rules, "/dev/nvidia-uvm", READ|WRITE, 0);
+            /* Discover the dynamically assigned UVM major without nvidia-modprobe. */
+            allow(rules, "/proc/devices", READ, 0);
             allow(rules, "/proc/driver/nvidia", READ, 1);
             allow(rules, "/usr/lib/libcuda.so.1", READ, 1);
         }
@@ -160,7 +195,7 @@ int main(int argc, char **argv) {
     REQUIRE(!syscall(SYS_landlock_restrict_self, rules, 0)); close(rules);
     char *env[] = {"HOME=.", "TMPDIR=.", "HF_HUB_OFFLINE=1", "TRANSFORMERS_OFFLINE=1",
         "OMP_NUM_THREADS=2", "OPENBLAS_NUM_THREADS=2", "MKL_NUM_THREADS=2", "LANG=C.UTF-8", NULL};
-    restrict_calls();
+    restrict_calls(cuda);
     execve(args[0], args, env);
     return 125;
 }

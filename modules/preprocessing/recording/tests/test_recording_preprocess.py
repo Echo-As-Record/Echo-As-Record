@@ -476,7 +476,10 @@ def test_relocated_local_runtime_without_external_services(portable, tmp_path):
         """
 import os, socket, sys
 assert sys.flags.isolated and sys.flags.no_site and sys.argv[2] == 'cpu-cpu-cpu'
-for forbidden in [socket.socket, lambda:open('/etc/passwd'), lambda:open(__file__, 'ab'), os.fork]:
+def uvm_socket():
+    return socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET | socket.SOCK_CLOEXEC)
+for forbidden in [socket.socket, uvm_socket, lambda:open('/etc/passwd'),
+                  lambda:open(__file__, 'ab'), os.fork]:
     try: forbidden()
     except PermissionError: pass
     else: raise RuntimeError('missing isolation')
