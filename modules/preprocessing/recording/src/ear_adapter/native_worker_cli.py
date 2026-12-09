@@ -83,6 +83,9 @@ class Settings:
     storage_token: str
     module_state_dir: Path | None = None
     offline_sockets: tuple[Path, Path] | None = None
+    # Bound only by the trusted bundled adapter; never accepted from CLI JSON.
+    resident: bool = False
+    split_threshold: float | None = None
 
 
 def _text(value: object, limit: int) -> str:
@@ -332,6 +335,8 @@ def _run(
         ),
         FFmpegDecoder(settings.ffmpeg, settings.ffprobe, timeout=60),
         scratch_dir=str(settings.scratch_dir),
+        resident=settings.resident if bundled else False,
+        split_threshold=settings.split_threshold if bundled else None,
     )
     prepare = NativeRecordingPreparation(
         provider,

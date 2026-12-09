@@ -42,7 +42,8 @@ from .test_source_timeline import legacy_record as record
 
 CONTROLS = "/v1/settings/module-controls"
 RECORDING = "recording_upload"
-DEVICES = {"moss_device": "cuda", "ecapa_device": "cpu", "panns_device": "cpu"}
+LEGACY_DEVICES = {"moss_device": "cuda", "ecapa_device": "cpu", "panns_device": "cpu"}
+DEVICES = LEGACY_DEVICES | {"resident": True, "split_threshold": 1.0}
 MODEL = "/v1/settings/account-model"
 VIEWS = "/v1/web-views"
 UPLOAD = "/v1/recording-uploads"
@@ -681,8 +682,12 @@ def test_recording_stock_fields_are_admin_only_and_not_reported_applied(lane):
     assert detail["values"] == DEVICES
     assert all(
         field["choices"] == ["cpu", "cuda"] and field["apply"] == "restart"
-        for field in detail["fields"].values()
+        for key, field in detail["fields"].items()
+        if key in LEGACY_DEVICES
     )
+    assert detail["fields"]["resident"]["type"] == "boolean"
+    threshold = detail["fields"]["split_threshold"]
+    assert (threshold["type"], threshold["min"], threshold["max"]) == ("number", 1, 30)
     assert control(web, ADMIN, RECORDING, True, values=DEVICES).json() == detail
     assert not list(controls.iterdir())  # Defaults are not materialized by a no-op.
     values = DEVICES | {"moss_device": "cpu"}
@@ -697,6 +702,27 @@ def test_recording_stock_fields_are_admin_only_and_not_reported_applied(lane):
         assert personal["fields"] == personal["values"] == {}
         assert personal["apply_status"] == "not_applicable"
         assert personal["restart_required"] is False and not personal["effective_enabled"]
+
+
+def test_recording_old_device_preferences_pick_up_processing_defaults(lane):
+    web, _, _, controls, _ = lane
+    old = LEGACY_DEVICES | {"moss_device": "cpu"}
+    entry = {"enabled": True, "revision": 7, "values": old}
+    path = controls / "global.json"
+    path.touch(mode=0o600)
+    path.write_text(json.dumps({"version": 1, "modules": {RECORDING: entry}}))
+    detail = web.get(f"{CONTROLS}/{RECORDING}", headers=auth(ADMIN)).json()
+    assert detail["values"] == DEVICES | old and detail["revision"] == 7
+    assert json.loads(path.read_text())["modules"][RECORDING] == entry
+    for invalid in ({"resident": 1}, {"split_threshold": True}, {"split_threshold": 30.01}):
+        reply = control(web, ADMIN, RECORDING, True, 7, values=detail["values"] | invalid)
+        assert reply.status_code == 422
+    values = detail["values"] | {"resident": False, "split_threshold": 1.5}
+    assert control(web, ADMIN, RECORDING, True, 7, values=values).json()["revision"] == 8
+    assert control(web, KEY_A, RECORDING, True).status_code == 200
+    binding = AccountModuleControls(controls, "preview-a", discover_installed_modules())
+    task = binding.bind_for_task(RECORDING)()
+    assert task is not None and task.global_settings.values == values
 
 
 def test_typed_controls_preserve_scope_and_share_toggle_cas(typed_lane, monkeypatch):

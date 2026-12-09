@@ -71,6 +71,7 @@ class ASRResult:
     status: Literal["complete", "partial"]
     chunks: tuple[AudioChunk, ...] = ()
     segments: tuple[SpeechSegment, ...] = ()
+    gaps: tuple[tuple[datetime, datetime], ...] = ()
 
 
 class RecognitionProvider(Protocol):
@@ -162,13 +163,25 @@ def _range(start: datetime, end: datetime, lower: datetime, upper: datetime) -> 
         raise _InvalidResult
 
 
-def _asr(result: ASRResult, capture: CaptureInput) -> tuple[ASRResult, dict[str, AudioChunk]]:
+def _asr(
+    result: ASRResult, capture: CaptureInput, *, allow_gaps: bool = False
+) -> tuple[ASRResult, dict[str, AudioChunk]]:
     if (
         type(result) is not ASRResult
-        or result.status != "complete"
+        or type(result.gaps) is not tuple
+        or (result.gaps and not allow_gaps)
+        or result.status != ("partial" if result.gaps else "complete")
         or type(result.chunks) is not tuple
         or type(result.segments) is not tuple
     ):
+        raise _InvalidResult
+    cursor = capture.started_at
+    covered = capture.ended_at - cursor
+    for start, end in result.gaps:
+        _range(start, end, cursor, capture.ended_at)
+        cursor = end
+        covered -= end - start
+    if covered.total_seconds() <= 0:
         raise _InvalidResult
     chunks: dict[str, AudioChunk] = {}
     for chunk in result.chunks:
@@ -177,7 +190,9 @@ def _asr(result: ASRResult, capture: CaptureInput) -> tuple[ASRResult, dict[str,
         _id(chunk.audio_chunk_id)
         _text(chunk.model_version)
         _range(chunk.started_at, chunk.ended_at, capture.started_at, capture.ended_at)
-        if chunk.audio_chunk_id in chunks:
+        if chunk.audio_chunk_id in chunks or any(
+            chunk.started_at < end and start < chunk.ended_at for start, end in result.gaps
+        ):
             raise _InvalidResult
         chunks[chunk.audio_chunk_id] = chunk.model_copy(
             update={
@@ -218,7 +233,7 @@ def _asr(result: ASRResult, capture: CaptureInput) -> tuple[ASRResult, dict[str,
                 }
             )
         )
-    return ASRResult("complete", tuple(chunks.values()), tuple(checked)), chunks
+    return ASRResult(result.status, tuple(chunks.values()), tuple(checked), result.gaps), chunks
 
 
 def _number(value: object) -> bool:
@@ -342,6 +357,7 @@ def _prepare_native_rows(
     *,
     provider: RecognitionProvider,
     config: AdapterConfig,
+    gaps: list[tuple[datetime, datetime]] | None = None,
 ) -> list[PreparedObservation]:
     """Build a native batch from a verified private stream; never touch storage.
 
@@ -353,7 +369,7 @@ def _prepare_native_rows(
         key = _input_key(capture, cfg)
         audio.seek(0)
         asr = provider.asr(audio, capture)
-        asr, chunks = _asr(asr, capture)
+        asr, chunks = _asr(asr, capture, allow_gaps=gaps is not None)
         stage = "speaker"
         speakers = ()
         if asr.segments:
@@ -362,6 +378,12 @@ def _prepare_native_rows(
         stage = "ambient"
         audio.seek(0)
         events = _ambient(provider.ambient(audio, capture), capture)
+        if gaps is not None:
+            if any(
+                e.started_at < end and start < e.ended_at for e in events for start, end in asr.gaps
+            ):
+                raise _InvalidResult
+            gaps.extend(asr.gaps)
         stage = "conversion"
         records = audio_records(
             config=cfg,

@@ -449,7 +449,8 @@ def portable(account, monkeypatch):
     sys.version_info[:2] != (3, 12) or not shutil.which("gcc") or sys.platform != "linux",
     reason="release builder",
 )
-def test_relocated_local_runtime_without_external_services(portable, tmp_path):
+@pytest.mark.parametrize("resident", [True, False])
+def test_relocated_local_runtime_without_external_services(portable, tmp_path, resident):
     import ctypes
     import platform
     import runpy
@@ -484,8 +485,20 @@ for forbidden in [socket.socket, uvm_socket, lambda:open('/etc/passwd'),
     except PermissionError: pass
     else: raise RuntimeError('missing isolation')
 if sys.argv[1] == '--check': sys.exit(0)
+if sys.argv[1] == '--session':
+    import json
+    while header := sys.stdin.buffer.readline():
+        start,end,length = header.decode().split()
+        raw = sys.stdin.buffer.read(int(length))
+        if len(raw) == 64044 or start.endswith('01Z'):
+            print(json.dumps(dict(status='partial')),flush=True)
+        else:
+            assert len(raw) in (32044,16044)
+            exec(MODEL)
+            sys.stdout.flush()
+    sys.exit(0)
 sys.argv[1:3] = ['temporary-log']
-"""
+""".replace("exec(MODEL)", "exec(" + repr(_MODEL[_MODEL.index("chunk = dict") :]) + ")")
         + _MODEL
     )
     builder["seal"](tmp_path, root, cuda=False)
@@ -493,7 +506,7 @@ sys.argv[1:3] = ['temporary-log']
         "recording_upload"
     ]
     options = module.bind_release(root, grant["options"])
-    preferences = {**context.global_settings, "moss_device": "cuda"}
+    preferences = {**context.global_settings, "moss_device": "cuda", "resident": resident}
     context = replace(context, options=options, global_settings=preferences)
     module.activate(context, inbox)
     _phone(inbox, 2)
@@ -501,7 +514,13 @@ sys.argv[1:3] = ['temporary-log']
     assert module.run(context) == "published"
     assert calls == ["identity", "grant", "publish"]
     assert bundled.health(context.root / "spool") == {"state": "ready", "device": "cpu"}
-    assert storage.query(Query("transcript_segment")).items
+    assert len(storage.query(Query("transcript_segment")).items) == (2 if resident else 1)
+    (audio,) = storage.query(Query("audio_ref")).items
+    assert ("仅部分识别" in audio.display_text) == resident
+    intake = module.open_intake(context.root / "spool")
+    assert intake.published_gaps(audio.payload["upstream"]["capture_id"]) == (
+        [["2026-01-02T00:00:01Z", "2026-01-02T00:00:01.500000Z"]] if resident else []
+    )
     assert not list((context.root / "scratch").iterdir())
     (root / "recognize.py").write_text("raise SystemExit")
     bundled.verify.cache_clear()

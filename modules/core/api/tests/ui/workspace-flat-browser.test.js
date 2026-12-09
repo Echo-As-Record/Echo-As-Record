@@ -1056,7 +1056,8 @@ test('bundled browser: explicit GPS preview and confirmation, owner lists, pinne
       if (exposedResult === 'unconfirmed') return send(404,{});
       const interval = {start:stamp,end:stamp};
       const next = searchParams.get('cursor') === 'next';
-      const metadata = {recording:{...interval,id:published}};
+      const metadata = {recording:{start:stamp,end:'1999-01-02T03:04:08Z',id:published},
+        recognition_gaps:[['1999-01-02T03:04:06Z','1999-01-02T03:04:06.500000Z']]};
       const transcript = {items:[{...interval,id:mock.id('transcript',next ? 2:1),text:next?'第二页':'<img src="//network.invalid/p">',
         speaker:{label:'未知说话人',local_id:mock.id('speaker',1),person_id:null}}],next_cursor:next?null:'next'};
       return send(200,next?{...metadata,transcript}:{...metadata,transcript,ambient:{items:[],next_cursor:null}});
@@ -1178,6 +1179,9 @@ test('bundled browser: explicit GPS preview and confirmation, owner lists, pinne
   exposedResult = true;
   await click('#module-refresh');
   await until(text('#module-detail','已确认入库的录音结果'),'display only confirmed results');
+  await until(text('#module-detail summary','仅部分识别'),'failed windows are not silence');
+  await click('#module-detail summary');
+  await until(text('#module-detail details','03:04:06.500000Z'),'show missing UTC ranges');
   assert.ok(await evalIn(`${$('#module-detail')}.textContent.includes('<img') && !${$('#module-detail img')}`));
   await click('#module-detail button');
   await until(text('#module-detail','第二页'),'load the next transcript page');
@@ -2162,7 +2166,7 @@ test('production settings browser: scoped parameters, confirmed key clearing, an
   await run(`${globalRow}.querySelector('button').click()`);
   await until(`${globalRow}?.querySelector('button').textContent === '全局允许'`, 'global ceiling saved');
   assert.deepEqual(calls.filter(call => call.method==='PUT' && call.who==='admin').map(call => call.body),[
-    {enabled:true,expected_revision:1,values:{moss_device:'cpu',ecapa_device:'cpu',panns_device:'cpu'}},
+    {enabled:true,expected_revision:1,values:{moss_device:'cpu',ecapa_device:'cpu',panns_device:'cpu',resident:true,split_threshold:1}},
     {enabled:false,expected_revision:2}]);
   await run(`held = {url:${JSON.stringify(controls+'/recording_upload')}}; id('${global}').querySelector('.production-settings > button').click()`);
   await until(`typeof held.release === 'function'`, 'admin response body buffered');
@@ -2547,9 +2551,12 @@ test('managed results browser: identity without a lane, account lifecycle, and s
     const editor = `document.querySelector('[data-setting-id="system-parameters-recording_upload"]')`;
     const controls = `${editor}.querySelectorAll('select')`;
     await until(`${editor}.checkVisibility() && ${controls}.length === 3`, 'all declared device fields mounted');
-    await run(`${editor}.querySelector('[data-policy-field="moss_device"]').value='cpu'; ${editor}.querySelector('form').requestSubmit()`);
+    await run(`${editor}.querySelector('[data-policy-field="moss_device"]').value='cpu';
+      ${editor}.querySelector('[data-policy-field="resident"]').checked=false;
+      ${editor}.querySelector('[data-policy-field="split_threshold"]').value='2.5';
+      ${editor}.querySelector('form').requestSubmit()`);
     await until(`${editor}.textContent.includes('已保存模块参数')`, 'confirmed admin save');
-    assert.deepEqual(values,{moss_device:'cpu',ecapa_device:'cpu',panns_device:'cpu'});
+    assert.deepEqual(values,{moss_device:'cpu',ecapa_device:'cpu',panns_device:'cpu',resident:false,split_threshold:2.5});
     for (const [status,word] of [[503,'暂时无法读取'],[403,'权限不足'],[404,'未接通']]) {
       settingFailure = status;
       await run(`link('system-model').click(); link('system-parameters-recording_upload').click()`);

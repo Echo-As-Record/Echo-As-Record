@@ -309,7 +309,13 @@ def test_scheduled_placement_is_frozen_through_real_native_publication(host: Hos
         config,
         json.loads(config.read_bytes()) | {"launcher_argv": [str(shim), "--ear-task-settings"]},
     )
-    cpu = {"moss_device": "cpu", "ecapa_device": "cpu", "panns_device": "cpu"}
+    cpu = {
+        "moss_device": "cpu",
+        "ecapa_device": "cpu",
+        "panns_device": "cpu",
+        "resident": True,
+        "split_threshold": 1.0,
+    }
     first = a.job(101)
 
     def switch_at_preflight():

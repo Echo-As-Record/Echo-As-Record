@@ -208,7 +208,9 @@ def dispatch(root: Path, *, subject: str, inbox: Inbox) -> str:
     )
 
 
-def _settings(raw: bytes) -> tuple[str, Settings]:
+def _settings(raw: bytes, *, bundled: bool = False) -> tuple[str, Settings]:
+    from dataclasses import replace
+
     from ear_adapter.native_channels import _parse_manifest
     from ear_adapter.native_worker_cli import _MAX_CONFIG_BYTES, _settings_bytes
     from ear_adapter.task_placement import bind_placement
@@ -237,6 +239,14 @@ def _settings(raw: bytes) -> tuple[str, Settings]:
     if len(bound) > _MAX_CONFIG_BYTES:
         raise ValueError
     settings = _settings_bytes(bound)
+    if bundled:
+        # Placement validation above covers this immutable per-task snapshot.
+        values = frame["global_settings"]
+        settings = replace(
+            settings,
+            resident=values.get("resident", True),
+            split_threshold=float(values.get("split_threshold", 1.0)),
+        )
     lane = _lane(settings.spool_root, frame["subject"])
     if (
         settings.scratch_dir != lane / "scratch"
@@ -448,7 +458,7 @@ def run(context: ModuleContext) -> str:
             raw = json.dumps(frame, allow_nan=False).encode()
             if len(raw) > cli._MAX_CONFIG_BYTES:
                 raise ValueError
-            subject, settings = _settings(raw)
+            subject, settings = _settings(raw, bundled=bundle is not None)
         except (OSError, ValueError, TypeError, RecursionError, KeyError):
             return "invalid_config"
 

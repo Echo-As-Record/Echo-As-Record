@@ -1,15 +1,6 @@
-"""Opt-in full-capture recognition through the existing one-shot offline launcher.
-
-Use serially with ``ingest_native`` and a distinct adapter +profile. No successful
-prefix is published on failure. Read ``last_report`` after an actual recognition
-attempt, not as a storage receipt (e.g. dedup can skip this provider entirely).
-Only the original capture's audio_ref is published by the native pipeline.
-
-Use trusted private scratch with room for up to 128 MiB of source and 57 MiB of
-PCM. Neither scratch fd nor a source pathname reaches the model launcher. Give
-the one-shot launcher the same OS isolation/limits as for short recognition.
-This runs one subprocess per window; non-silent windows may cold-start models.
-Cutting at fixed boundaries loses acoustic context, and does not link speakers.
+"""Bounded full-capture recognition. The bundled worker can reuse one private
+session per recording. Never forward source paths or scratch descriptors. Only
+validated leaf results survive splitting; failed leaves are not silence.
 """
 
 from __future__ import annotations
@@ -22,6 +13,7 @@ import tempfile
 import time
 import wave
 import weakref
+from collections import deque
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
@@ -42,7 +34,10 @@ from ear_adapter.recognition_process import (
     _PartialRecognition,
     _RecognitionStages,
     _Staged,
+    _WindowFailure,
+    _WindowTimeout,
 )
+from ear_adapter.recognition_session import RecordingSession
 
 _RATE = 16_000
 _WINDOW = _RATE * 30
@@ -148,6 +143,28 @@ def _window_wav(pcm: BinaryIO, frames: int) -> bytes:
         return wav.getvalue()
 
 
+def _split(window: ChunkReport, start: datetime) -> tuple[ChunkReport, ChunkReport]:
+    mid = (window.first_frame + window.end_frame) // 2
+    at = start + _duration(mid)
+    prefix = window.chunk_id.rsplit("_", 1)[0]
+    return (
+        replace(window, end_frame=mid, ended_at=at),
+        replace(window, chunk_id=f"{prefix}_{mid}", first_frame=mid, started_at=at),
+    )
+
+
+def _input(pcm: BinaryIO, window: ChunkReport, capture: CaptureInput) -> tuple[bytes, CaptureInput]:
+    pcm.seek(2 * window.first_frame)
+    part = _window_wav(pcm, window.end_frame - window.first_frame)
+    return part, replace(
+        capture,
+        started_at=window.started_at,
+        ended_at=window.ended_at,
+        media_type="audio/wav",
+        file_ref=FileRef("chunk.wav", hashlib.sha256(part).hexdigest(), len(part)),
+    )
+
+
 def _scoped_id(scope: str, raw: str) -> str:
     return hashlib.sha256(f"{scope}:{raw}".encode("ascii")).hexdigest()
 
@@ -211,7 +228,7 @@ class _Decoded:
 
 
 class ChunkedRecognitionProvider(_RecognitionStages):
-    """Up to 31 minutes, at most 62 sequential one-shot calls and one storage batch.
+    """Up to 31 minutes, bounded retries and one storage batch.
 
     ``timeout`` bounds normalization and model work together (seconds, default
     7200); each child is still limited by its own transport timeout. OS process
@@ -227,11 +244,20 @@ class ChunkedRecognitionProvider(_RecognitionStages):
         *,
         timeout: float = 7200,
         scratch_dir: str | None = None,
+        resident: bool = False,
+        split_threshold: float | None = None,
     ) -> None:
         if type(timeout) not in (int, float) or not 0 < timeout <= 14_400:
             raise ValueError("invalid long recognition timeout")
         if scratch_dir is not None and (not os.path.isabs(scratch_dir) or "\0" in scratch_dir):
             raise ValueError("invalid long recognition scratch directory")
+        if type(resident) is not bool or (
+            split_threshold is not None
+            and (type(split_threshold) not in (int, float) or not 1 <= split_threshold <= 30)
+        ):
+            raise ValueError("invalid recording window policy")
+        self._resident = resident
+        self._split_frames = None if split_threshold is None else split_threshold * _RATE
         super().__init__()
         self._process = process
         self._decoder = decoder
@@ -313,35 +339,67 @@ class ChunkedRecognitionProvider(_RecognitionStages):
                     decoded.used = True
                     pcm, frames, codec = decoded.pcm, decoded.frames, decoded.codec
                 windows = _windows(frames, capture)
-                pcm.seek(0)
+                queue = deque(windows)
+                leaves = {w.first_frame: w for w in windows}
+                verified: dict[
+                    int, tuple[ASRResult, tuple[SpeakerResult, ...], tuple[AmbientEvent, ...]]
+                ] = {}
+                session_stack = stack.enter_context(ExitStack())
+                session = None
                 failure = None
-                for i, window in enumerate(windows):
+                while queue:
                     if time.monotonic() >= deadline:
                         failure = "deadline"
                         break
-                    part = _window_wav(pcm, window.end_frame - window.first_frame)
-                    descriptor = replace(
-                        capture,
-                        started_at=window.started_at,
-                        ended_at=window.ended_at,
-                        media_type="audio/wav",
-                        file_ref=FileRef("chunk.wav", hashlib.sha256(part).hexdigest(), len(part)),
-                    )
+                    window = queue[0]
+                    first = window.first_frame
                     try:
-                        with io.BytesIO(part) as wav:
-                            a, s, e, size = self._process._recognize(
-                                wav, descriptor, deadline=deadline
-                            )
-                    except _PartialRecognition:
-                        windows[i] = replace(window, status="partial")
-                        failure = "partial_chunk"
+                        if self._resident:
+                            if session is None:
+                                session = RecordingSession(self._process, session_stack, deadline)
+                            while len(session.pending) < min(2, len(queue)):
+                                session.submit(*_input(pcm, queue[len(session.pending)], capture))
+                            a, s, e, size = session.receive()
+                        else:
+                            part, descriptor = _input(pcm, window, capture)
+                            with io.BytesIO(part) as wav:
+                                a, s, e, size = self._process._recognize(
+                                    wav, descriptor, deadline=deadline
+                                )
+                    except _WindowFailure as exc:
+                        queue.popleft()
+                        if isinstance(exc, _WindowTimeout):
+                            # A queued lookahead stays in the deque. Discard the old
+                            # pipes so a late reply cannot be applied to another span.
+                            session_stack.close()
+                            session = None
+                            if time.monotonic() >= deadline:
+                                leaves[first] = replace(window, status="failed")
+                                failure = "deadline"
+                                break
+                        partial = isinstance(exc, _PartialRecognition)
+                        if (
+                            self._split_frames is not None
+                            and window.end_frame - first >= self._split_frames
+                        ):
+                            left, right = _split(window, capture.started_at)
+                            leaves[first], leaves[right.first_frame] = left, right
+                            # Leave the lookahead in place. Finish the original pass
+                            # before retrying, then assemble by absolute frame, not arrival.
+                            queue.extend((left, right))
+                            continue
+                        leaves[first] = replace(window, status="partial" if partial else "failed")
+                        if self._split_frames is not None:
+                            continue
+                        failure = "partial_chunk" if partial else "worker"
                         break
                     except RecognitionProcessError:
-                        windows[i] = replace(window, status="failed")
+                        leaves[first] = replace(window, status="failed")
                         failure = "deadline" if time.monotonic() >= deadline else "worker"
                         break
+                    queue.popleft()
                     missing = sum(r.embedding is None for r in s)
-                    windows[i] = replace(
+                    leaves[first] = replace(
                         window,
                         status="complete",
                         segments=len(a.segments),
@@ -352,17 +410,35 @@ class ChunkedRecognitionProvider(_RecognitionStages):
                     if nbytes > _MAX_REPLY_BYTES or nrecords > _MAX_RECORDS:
                         failure = "result_limit"
                         break
-                    a, s, e = _scoped(window.chunk_id, a, s, e)
+                    verified[first] = _scoped(window.chunk_id, a, s, e)
+                windows = [leaves[k] for k in sorted(leaves)]
+                if failure is None and session is not None:
+                    session.finish()
+                if failure is None and not verified:
+                    failure = (
+                        "partial_chunk" if any(w.status == "partial" for w in windows) else "worker"
+                    )
+                for key in sorted(verified):
+                    a, s, e = verified[key]
                     chunks.extend(a.chunks)
                     segments.extend(a.segments)
                     speakers.extend(s)
                     ambient.extend(e)
+        except RecognitionProcessError:
+            failure = "deadline" if time.monotonic() >= deadline else "worker"
         except (RecognitionDecodeError, OSError):
             failure = "deadline" if time.monotonic() >= deadline else "normalization"
 
         if failure is None:
             try:
-                result, _ = _asr(ASRResult("complete", tuple(chunks), tuple(segments)), capture)
+                gaps = tuple((w.started_at, w.ended_at) for w in windows if w.status != "complete")
+                result, _ = _asr(
+                    ASRResult(
+                        "partial" if gaps else "complete", tuple(chunks), tuple(segments), gaps
+                    ),
+                    capture,
+                    allow_gaps=True,
+                )
                 checked = _speakers(tuple(speakers), result)  # Includes cross-window vector space.
             except ValueError:
                 failure = "results"

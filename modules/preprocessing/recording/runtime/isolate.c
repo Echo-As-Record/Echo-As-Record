@@ -1,6 +1,6 @@
 /* Linux x86-64. Static entry point; never load a provider or parse untrusted
  * media before confinement. No host listeners, inherited environment or ambient FDs.
- * Each child handles one window (or probe) and cannot create other processes. */
+ * Each child handles at most one recording and cannot create other processes. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -136,13 +136,15 @@ int main(int argc, char **argv) {
     char *dir = strrchr(root, '/');
     REQUIRE(dir && !strcmp(dir, "/isolated")); *dir = 0;
     int model = !strcmp(leaf, "recognize");
+    int session = model && argc == 3 && !strcmp(argv[1], "--session");
     int cuda = model && argc >= 3 && !strcmp(argv[2], "cuda-cpu-cpu");
     REQUIRE(model || !strcmp(leaf, "ffprobe") || !strcmp(leaf, "ffmpeg"));
     REQUIRE(argc > 1 && argc < 128);
     limit(RLIMIT_CORE, 0); limit(RLIMIT_FSIZE, 256UL << 20); limit(RLIMIT_NOFILE, 512);
-    limit(RLIMIT_CPU, model ? 1200 : 120);
+    /* CPU time counts every thread. Keep the same 4:1 budget for a whole recording. */
+    limit(RLIMIT_CPU, session ? 4 * 7200 : model ? 1200 : 120);
     limit(RLIMIT_AS, cuda ? 256UL << 30 : model ? 16UL << 30 : 1UL << 30);
-    alarm(model ? 300 : 65);
+    alarm(session ? 7200 : model ? 300 : 65);
     if (cuda) {
         private_net();
         REQUIRE(!prctl(PR_SET_PDEATHSIG, SIGKILL) && getppid() == parent);
@@ -154,7 +156,8 @@ int main(int argc, char **argv) {
     char *args[140], **next = args;
     if (model) {
         struct stat st;
-        REQUIRE(argc >= 3 && (!strcmp(argv[1], "--check") || !strcmp(argv[1], "--ear-placement")));
+        REQUIRE(argc >= 3 && (session || !strcmp(argv[1], "--check") ||
+                              !strcmp(argv[1], "--ear-placement")));
         REQUIRE(cuda || !strcmp(argv[2], "cpu-cpu-cpu"));
         REQUIRE(!stat(".", &st) && st.st_uid == geteuid() && (st.st_mode & 0777) == 0700);
         allow(rules, ".", READ|WRITE|TRUNC|LANDLOCK_ACCESS_FS_MAKE_REG|LANDLOCK_ACCESS_FS_MAKE_DIR|

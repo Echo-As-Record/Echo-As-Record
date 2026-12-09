@@ -78,15 +78,22 @@ class NativeRecordingPreparation:
                 media_type=job.media_type,
                 file_ref=FileRef(job.relative_path, job.sha256, job.size),
             )
+            gaps: list[tuple[datetime, datetime]] = []
             records = prepare_spool_records(
                 capture,
                 audio,
                 provider=self.provider,
+                gaps=gaps,
                 config=self.config,
                 collection_channel_id=job.collection_channel_id,
             )
         return {
             DECODED_END_KEY: format_utc(end),
+            **(
+                {"recognition_gaps": [[format_utc(a), format_utc(b)] for a, b in gaps]}
+                if gaps
+                else {}
+            ),
             PUBLISHED_AUDIO_REF_KEY: records[0].id,
             "native_batch": encode_request([AppendRaw(r) for r in records], Context.system()),
         }

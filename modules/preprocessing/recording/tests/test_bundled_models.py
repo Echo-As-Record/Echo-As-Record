@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import io
 import json
 import re
+import select
 import shutil
 import subprocess
 import sys
+import threading
 import wave
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -18,17 +22,18 @@ from ear_adapter.native_channels import CaptureInput
 from ear_adapter.recognition_process import _result
 
 from modules.preprocessing.recording.runtime import build_models as builder
+from modules.preprocessing.recording.runtime import build_runtime
 from modules.preprocessing.recording.runtime import recognize as runtime
 
 START = "2026-01-01T00:00:01.123456Z"
 END = "2026-01-01T00:00:04.123456Z"
 
 
-def wav(*, silent=False):
+def wav(*, silent=False, frames=48000):
     out = io.BytesIO()
     with wave.open(out, "wb") as stream:
         stream.setparams((1, 2, 16000, 0, "NONE", ""))
-        stream.writeframes((b"\0\0" if silent else b"\1\0") * 48000)
+        stream.writeframes((b"\0\0" if silent else b"\1\0") * frames)
     return out.getvalue()
 
 
@@ -36,8 +41,8 @@ class Synthetic(runtime.Models):
     def __init__(self, placement):
         assert placement == "cpu-cpu-cpu"
 
-    def prepare_features(self):
-        pass
+    def prepare_features(self, *, resident=False):
+        assert not resident
 
     def speech(self, pcm):
         return "[0][S01]第[2024]年[1.2]\n [1.3][S02]test[1.8][1.7][S01]overlap[2.999]"
@@ -138,6 +143,173 @@ def test_isolated_protocol_and_no_fallback(tmp_path):
                 "chunks": [],
                 "segments": [],
             }
+
+
+SHORT_END = "2026-01-01T00:00:01.623456Z"
+
+
+def frame(data: bytes, end=END) -> bytes:
+    return f"{START} {end} {len(data)}\n".encode() + data
+
+
+def test_session_overlaps_stages_once_and_keeps_order():
+    feature_started, next_speech = threading.Event(), threading.Event()
+    local = threading.local()
+    loaded = []
+
+    class Pipelined(Synthetic):
+        def __init__(self, placement):
+            super().__init__(placement)
+            self.torch = self
+            self.count = 0
+            loaded.append("speech")
+
+        def prepare_features(self, *, resident=False):
+            assert resident
+            loaded.append("features")
+
+        @contextmanager
+        def no_grad(self):
+            local.disabled = True
+            try:
+                yield
+            finally:
+                local.disabled = False
+
+        def speech(self, pcm):
+            self.count += 1
+            if self.count == 2:
+                assert feature_started.wait(3)
+                next_speech.set()
+                raise runtime.Incomplete
+            if self.count == 3:
+                raise RuntimeError("must not escape")
+            return super().speech(pcm)
+
+        def ambient(self, pcm):
+            assert local.disabled
+            if not feature_started.is_set():
+                feature_started.set()
+                assert next_speech.wait(3)
+            if pcm[0] == 2:
+                raise ValueError("private feature failure")
+            return super().ambient(pcm)
+
+    normal = frame(wav())
+    broken = frame(wav()[:44] + b"\x02\x00" * 48000)
+    data = normal * 3 + broken + normal + frame(wav(silent=True))
+    out = io.BytesIO()
+    runtime.session(io.BytesIO(data), out, "cpu-cpu-cpu", Pipelined)
+    lines = out.getvalue().splitlines()
+    assert loaded == ["speech", "features"]
+    assert lines[1:4] == [b'{"status":"partial"}', b'{"status":"failed"}', b'{"status":"failed"}']
+    assert (
+        json.loads(lines[0])
+        == json.loads(lines[4])
+        == runtime.recognize(runtime.Audio.parse(wav(), START, END), "cpu-cpu-cpu", Synthetic)
+    )
+    assert json.loads(lines[5])["asr"]["chunks"] == []
+    assert out.getvalue().endswith(b"\n")
+
+
+def test_session_framing_is_bounded_and_exact():
+    half = wav(frames=8000)
+    audio = runtime._request(io.BytesIO(frame(half, SHORT_END)))
+    assert audio and audio.pcm == half[44:] and runtime.iso(audio.end) == SHORT_END
+    for invalid in (
+        b"x" * 130,
+        b"\xff\n",
+        b"\n",
+        frame(half, SHORT_END)[:-1],
+        frame(half, SHORT_END).replace(b"16044", b"016044"),
+        frame(half, SHORT_END).replace(b"16044", b"999999"),
+        frame(half, SHORT_END).replace(b"RIFF", b"WAVE"),
+        frame(half, END),
+        frame(wav(frames=7999), SHORT_END),
+    ):
+        with pytest.raises(ValueError):
+            runtime._request(io.BytesIO(invalid))
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux" or sys.version_info[:2] != (3, 12) or not shutil.which("gcc"),
+    reason="native runtime builder",
+)
+def test_isolated_session_replies_before_next_request_and_retains_confinement(tmp_path):
+    if ctypes.CDLL(None).syscall(444, 0, 0, 1) < 3:
+        pytest.skip("Landlock ABI 3 required")
+    root = tmp_path / "bundle"
+    (root / "models").mkdir(parents=True)
+    (root / "models/class_labels_indices.csv").write_text("synthetic")
+    build_runtime.interpreter(root)
+    # Keep the production CLI, threading, DSP result framing and sandbox; substitute only models.
+    script = Path(runtime.__file__).read_text()
+    fixture = r"""
+import contextlib, resource, socket
+class Models:
+    def __init__(self, placement):
+        assert placement == "cpu-cpu-cpu"
+        self.torch = self
+        self.no_grad = contextlib.nullcontext
+        if "--session" in sys.argv:
+            assert resource.getrlimit(resource.RLIMIT_CPU)[0] > 1200
+    def prepare_features(self, *, resident=False):
+        assert resident == ("--session" in sys.argv)
+    def speech(self, pcm):
+        if pcm[0] == 2: raise RuntimeError
+        if pcm[0] == 3: raise Incomplete
+        return "[0][S01]test[0.5]"
+    def ambient(self, pcm):
+        for forbidden in (socket.socket, os.fork, lambda: open("/etc/passwd")):
+            try: forbidden()
+            except PermissionError: pass
+            else: raise RuntimeError
+        return []
+"""
+    (root / "recognize.py").write_text(script.replace("def _speech(", fixture + "\ndef _speech("))
+    build_runtime.seal(tmp_path, root, cuda=False)
+    command = [str(root / "isolated/recognize")]
+    scratch = tmp_path / "scratch"
+    scratch.mkdir(mode=0o700)
+    half = wav(frames=8000)
+    with subprocess.Popen(
+        [*command, "--session", "cpu-cpu-cpu"],
+        cwd=scratch,
+        env={},
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    ) as proc:
+        try:
+            assert proc.stdin and proc.stdout
+            proc.stdin.write(frame(half, SHORT_END))
+            proc.stdin.flush()
+            assert select.select([proc.stdout], [], [], 5)[0]
+            first = json.loads(proc.stdout.readline())
+            assert first["asr"]["chunks"][0]["ended_at"] == SHORT_END
+            assert first["speakers"][0]["embedding"] is None
+            remaining, _ = proc.communicate(frame(half, SHORT_END), timeout=5)
+            assert json.loads(remaining) == first and proc.returncode == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    one = ["--ear-placement", "cpu-cpu-cpu", "--started-at", START, "--ended-at", SHORT_END]
+    for i, (args, data, expected) in enumerate(
+        [
+            (one, half, 0),
+            (one, half[:44] + b"\x02" * 16000, 4),
+            (one, half[:44] + b"\x03" * 16000, 3),
+            (["--session", "cpu-cpu-cpu"], frame(half, SHORT_END)[:-2], 2),
+            (["--session", "cpu-cpu-cpu", "--started-at", START], b"", 125),
+        ]
+    ):
+        cwd = tmp_path / f"probe{i}"
+        cwd.mkdir(mode=0o700)
+        check = subprocess.run(command + args, input=data, cwd=cwd, capture_output=True, timeout=5)
+        assert check.returncode == expected
+        if expected:
+            assert not check.stdout
+        else:
+            assert json.loads(check.stdout) == first
 
 
 def test_cpu_build_widens_verified_weights_without_rounding(tmp_path):

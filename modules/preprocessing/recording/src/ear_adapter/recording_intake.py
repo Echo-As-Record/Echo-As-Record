@@ -675,6 +675,16 @@ class RecordingIntake:
             ).fetchone()
         return row[0] if row and isinstance(row[0], str) and is_id(row[0]) else None
 
+    def published_gaps(self, id: str) -> list[list[str]]:
+        """Private UTC ranges, only for a confirmed publication in this account."""
+        with self._db() as db:
+            row = db.execute(
+                "SELECT json_extract(result, '$.recognition_gaps') FROM jobs "
+                "WHERE id=? AND kind='audio' AND state='succeeded'",
+                (id,),
+            ).fetchone()
+        return json.loads(row[0]) if row and row[0] else []
+
     @contextmanager
     def worker(self, *, after: int = 0, recover: bool = True) -> Iterator[RecordingWorker]:
         """An authorized module activation may narrow, never widen, the armed range."""

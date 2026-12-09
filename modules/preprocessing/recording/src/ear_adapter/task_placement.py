@@ -14,8 +14,19 @@ class PlacementUnavailable(ValueError):
 def bind_placement(frame: bytes, values: Mapping[str, object], revisions: tuple[int, int]) -> bytes:
     config = json.loads(frame)
     keys = ("moss_device", "ecapa_device", "panns_device")
-    if set(values) != set(keys) or not all(values[k] in ("cpu", "cuda") for k in keys):
+    # Old snapshots contain only the three device keys. Internal processing
+    # options never alter the argv or serialized configuration of external shims.
+    if values.keys() - {*keys, "resident", "split_threshold"} or not all(
+        values.get(k) in ("cpu", "cuda") for k in keys
+    ):
         raise PlacementUnavailable("invalid recording device settings")
+    threshold = values.get("split_threshold", 1.0)
+    if (
+        type(values.get("resident", True)) is not bool
+        or not (type(threshold) is int or type(threshold) is float)
+        or not 1 <= threshold <= 30
+    ):
+        raise PlacementUnavailable("invalid recording processing settings")
     selection = "-".join(str(values[k]) for k in keys)
     argv = config["launcher_argv"]
     if selection not in {"cpu-cpu-cpu", "cuda-cpu-cpu"}:

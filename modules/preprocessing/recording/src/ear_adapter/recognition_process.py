@@ -75,12 +75,25 @@ def _require(ok: bool) -> None:
         raise ValueError
 
 
-class _PartialRecognition(RecognitionProcessError):
+class _WindowFailure(RecognitionProcessError):
+    """A valid response identifying a failed inference, not a transport fault."""
+
+
+class _WindowTimeout(_WindowFailure):
+    """The current inference exceeded its window budget."""
+
+
+class _PartialRecognition(_WindowFailure):
     """The pinned worker reported incomplete ASR (exit 3); not silence."""
 
 
 def _wav_extent(
-    audio: BinaryIO, size: int, max_pcm: int, *, max_chunks: int | None = None
+    audio: BinaryIO,
+    size: int,
+    max_pcm: int,
+    *,
+    max_chunks: int | None = None,
+    min_pcm: int = 2 * _RATE,
 ) -> tuple[int, int]:
     """Find the sole canonical PCM data extent, without reading any metadata bodies."""
     head = audio.read(12)
@@ -104,7 +117,7 @@ def _wav_extent(
             _require(len(fmt) == 16 and struct.unpack("<HHIIHH", fmt) == _PCM_FORMAT)
             formatted = True
         elif tag == b"data":
-            _require(formatted and not pcm_size and 2 * _RATE <= length <= max_pcm)
+            _require(formatted and not pcm_size and min_pcm <= length <= max_pcm)
             _require(length % 2 == 0)
             offset, pcm_size = left, length
         else:
@@ -113,13 +126,17 @@ def _wav_extent(
     return offset, pcm_size
 
 
-def _read_wav(audio: BinaryIO, capture: CaptureInput) -> tuple[bytes, datetime, bool]:
+def _read_wav(
+    audio: BinaryIO, capture: CaptureInput, *, subwindow: bool = False
+) -> tuple[bytes, datetime, bool]:
     size = capture.file_ref.size
     _require(capture.media_type in ("audio/wav", "audio/x-wav") and 44 <= size <= _MAX_WAV)
     _require(audio.tell() == 0)
     raw = audio.read(size + 1)
     _require(len(raw) == size)
-    offset, length = _wav_extent(io.BytesIO(raw), size, _MAX_PCM)
+    offset, length = _wav_extent(
+        io.BytesIO(raw), size, _MAX_PCM, min_pcm=_RATE if subwindow else 2 * _RATE
+    )
     pcm = raw[offset : offset + length]
     end = capture.started_at + timedelta(microseconds=round((len(pcm) // 2) * 1_000_000 / _RATE))
     _require(abs(capture.ended_at - end) <= timedelta(milliseconds=1))
@@ -165,16 +182,18 @@ def _exchange(child: subprocess.Popen[bytes], wav: bytes, deadline: float) -> by
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise RecognitionProcessError("recognition worker timed out")
+                raise _WindowTimeout("recognition worker timed out")
             # Peek without reaping. A dead leader with a descendant holding its
             # pipes is not allowed to hold up the caller until the deadline.
             exited = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
             if exited is not None:
                 if (
                     exited.si_code == os.CLD_EXITED
-                    and exited.si_status == 3
+                    and exited.si_status in (3, 4)
                     and offset == len(data)
                 ):
+                    if exited.si_status == 4:
+                        raise _WindowFailure("recognition window failed")
                     raise _PartialRecognition("recognition worker failed")
                 if exited.si_code != os.CLD_EXITED or exited.si_status or offset != len(data):
                     raise RecognitionProcessError("recognition worker failed")
@@ -203,9 +222,8 @@ def _exchange(child: subprocess.Popen[bytes], wav: bytes, deadline: float) -> by
                     continue
 
 
-def _run(command: tuple[str, ...], wav: bytes, timeout: float, *, cwd: str = "/") -> bytearray:
-    deadline = time.monotonic() + timeout
-    child = subprocess.Popen(
+def _spawn(command: tuple[str, ...], cwd: str) -> subprocess.Popen[bytes]:
+    return subprocess.Popen(
         command,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -217,6 +235,11 @@ def _run(command: tuple[str, ...], wav: bytes, timeout: float, *, cwd: str = "/"
         start_new_session=True,
         bufsize=0,
     )
+
+
+def _run(command: tuple[str, ...], wav: bytes, timeout: float, *, cwd: str = "/") -> bytearray:
+    deadline = time.monotonic() + timeout
+    child = _spawn(command, cwd)
     try:
         return _exchange(child, wav, deadline)
     finally:
@@ -509,7 +532,7 @@ class RecognitionProcess(_RecognitionStages):
         """Run one window, returning validated results and the bounded reply byte count."""
         failed: Literal["input", "process", "result"] = "input"
         try:
-            wav, end, silent = _read_wav(audio, capture)
+            wav, end, silent = _read_wav(audio, capture, subwindow=self._scratch is not None)
             command = (
                 *self._command,
                 "--started-at",
@@ -522,7 +545,7 @@ class RecognitionProcess(_RecognitionStages):
             if deadline is not None:
                 timeout = min(timeout, deadline - time.monotonic())
                 if timeout <= 0:
-                    raise RecognitionProcessError("recognition worker timed out")
+                    raise _WindowTimeout("recognition worker timed out")
             if self._scratch is None:
                 raw = _run(command, wav, timeout)
             else:

@@ -57,6 +57,24 @@
           "cuda"
         ],
         "apply": "restart"
+      },
+      "resident": {
+        "scope": "system",
+        "type": "boolean",
+        "label": "单条录音内常驻模型",
+        "description": "内置识别在同一条录音的多个窗口间复用模型，任务结束后释放。关闭后逐窗口加载。仅对新任务生效。",
+        "default": true,
+        "apply": "live"
+      },
+      "split_threshold": {
+        "scope": "system",
+        "type": "number",
+        "label": "识别失败时的切分阈值（秒）",
+        "description": "内置识别失败时，时长达到阈值的窗口会对半切分并分别重试。更短的窗口仍失败时标记缺口。可填 1～30 秒，仅对新任务生效。",
+        "default": 1.0,
+        "min": 1,
+        "max": 30,
+        "apply": "live"
       }
     }
   },

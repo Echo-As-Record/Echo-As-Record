@@ -140,18 +140,20 @@ def _routes(
         with remote.client(binding) as client:
             try:
                 audio_id = intake.published_audio_ref_id(job_id)
+                gaps = intake.published_gaps(job_id) if audio_id and part == "all" else []
             except IntakeStorageError:
                 raise GatewayError(503, "recording_intake_unavailable") from None
             if audio_id is None:
                 raise GatewayError(404, "not_found")
             with client.snapshot() as reader:
-                return response(
-                    recording_result(
-                        reader,
-                        audio_id,
-                        limit=limit,
-                        part=part,
-                        transcript_cursor=cursor if part == "transcript" else None,
-                        ambient_cursor=cursor if part == "ambient" else None,
-                    )
+                result = recording_result(
+                    reader,
+                    audio_id,
+                    limit=limit,
+                    part=part,
+                    transcript_cursor=cursor if part == "transcript" else None,
+                    ambient_cursor=cursor if part == "ambient" else None,
                 )
+                if gaps:
+                    result["recognition_gaps"] = gaps
+                return response(result)

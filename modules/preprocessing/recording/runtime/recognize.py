@@ -1,4 +1,4 @@
-"""One normalized window in, one private JSON result out. Never a sandbox itself.
+"""One private recording per process; one reply per normalized window. Not a sandbox.
 
 Launch with CPython 3.12 -I -S -B, read-only bundle, network denied and fresh
 private scratch as cwd. Dependency imports are deliberately lazy and bundle-only.
@@ -15,15 +15,17 @@ import shutil
 import struct
 import sys
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 ROOT = Path(__file__).resolve().parent
 RATE = 16000
 LIMIT = RATE * 30 * 2 + 44
+REPLY_LIMIT = 4 * 1024 * 1024
 PLACEMENTS = ("cpu-cpu-cpu", "cuda-cpu-cpu")
 HEADER = struct.Struct("<4sI4s4sIHHIIHH4sI")
 PROMPT = (
@@ -31,6 +33,10 @@ PROMPT = (
     "（[S01]、[S02]、[S03]…）开头，正文为对应的语音内容，"
     "并在段末标注结束时间戳，以清晰标明该段语音范围。"
 )
+
+
+class InferenceFailure(Exception):
+    """Single-window inference failed after model initialization."""
 
 
 class Incomplete(Exception):
@@ -47,7 +53,8 @@ class Audio:
     def parse(cls, raw: bytes, start: str, end: str) -> Audio:
         # RecognitionProcess removes all metadata before handing us this exact header.
         size = len(raw) - HEADER.size
-        if not RATE * 2 <= size <= LIMIT - HEADER.size or size % 2:
+        # Half-second subwindows are real samples, never pad them to a full second.
+        if not RATE <= size <= LIMIT - HEADER.size or size % 2:
             raise ValueError
         if HEADER.unpack_from(raw) != (
             b"RIFF",
@@ -201,12 +208,13 @@ class Models:
                 self.model.model.language_model, {torch.nn.Linear}, dtype=torch.qint8, inplace=True
             )
 
-    def prepare_features(self) -> None:
-        # No subsequent stage needs the decoder, GPU or token buffers.
-        del self.model, self.processor
+    def prepare_features(self, *, resident: bool = False) -> None:
         torch = self.torch
-        if self.device == "cuda":
-            torch.cuda.empty_cache()
+        if not resident:
+            # Retain the smaller one-shot memory footprint outside a session.
+            del self.model, self.processor
+            if self.device == "cuda":
+                torch.cuda.empty_cache()
         models = ROOT / "models"
         # Reconstruct only the embedding path from SpeechBrain's official profile;
         # no executable HyperPyYAML, downloads, or speaker classification head.
@@ -298,7 +306,32 @@ class Models:
         return result
 
 
+def _speech(audio: Audio, models: Models) -> list[Turn]:
+    return turns(models.speech(audio.pcm), (audio.end - audio.start).total_seconds())
+
+
 def recognize(audio: Audio, placement: str, factory=Models) -> dict[str, Any]:
+    if not audio.pcm.strip(b"\0"):
+        return _features(audio, placement, None, [])
+    models = factory(placement)
+    try:
+        rows = _speech(audio, models)
+    except Incomplete:
+        raise
+    except Exception as exc:
+        raise InferenceFailure from exc
+    models.prepare_features()
+    try:
+        return _features(audio, placement, models, rows)
+    except Incomplete:
+        raise
+    except Exception as exc:
+        raise InferenceFailure from exc
+
+
+def _features(
+    audio: Audio, placement: str, models: Models | None, rows: list[Turn]
+) -> dict[str, Any]:
     segments, speakers, ambient = [], [], []
     chunks = []
     result = {
@@ -307,9 +340,8 @@ def recognize(audio: Audio, placement: str, factory=Models) -> dict[str, Any]:
         "speakers": speakers,
         "ambient": ambient,
     }
-    if not audio.pcm.strip(b"\0"):
+    if models is None:
         return result
-    models = factory(placement)
     precision = "int8-decoder" if placement.startswith("cpu-") else "fp32"
     if getattr(models, "portable_int8", False):
         precision = "int8-qnnpack"
@@ -322,8 +354,6 @@ def recognize(audio: Audio, placement: str, factory=Models) -> dict[str, Any]:
             "model_version": version,
         }
     )
-    rows = turns(models.speech(audio.pcm), (audio.end - audio.start).total_seconds())
-    models.prepare_features()
     groups: dict[str, list[int]] = defaultdict(list)
     for i, row in enumerate(rows):
         overlap = any(
@@ -392,6 +422,68 @@ def recognize(audio: Audio, placement: str, factory=Models) -> dict[str, Any]:
     return result
 
 
+def _request(stream: BinaryIO) -> Audio | None:
+    line = stream.readline(129)
+    if not line:
+        return None
+    frame = re.fullmatch(rb"([!-~]{1,27}) ([!-~]{1,27}) ([1-9][0-9]{0,5})\n", line)
+    if not frame:
+        raise ValueError
+    size = int(frame[3])
+    if not HEADER.size + RATE <= size <= LIMIT or size % 2:
+        raise ValueError
+    raw = stream.read(size)
+    if len(raw) != size:
+        raise ValueError
+    return Audio.parse(raw, frame[1].decode("ascii"), frame[2].decode("ascii"))
+
+
+def session(stream: BinaryIO, output: BinaryIO, placement: str, factory=Models) -> None:
+    """The reader runs MOSS; a single ordered feature writer flushes even if input stalls."""
+    models = factory(placement)
+    models.prepare_features(resident=True)
+
+    def reply(audio: Audio, rows: list[Turn] | None, status: str | None) -> None:
+        try:
+            if status:
+                result = {"status": status}
+            else:
+                # Autograd state is thread-local, not inherited from the MOSS thread.
+                with models.torch.no_grad():
+                    result = _features(
+                        audio, placement, None if rows is None else models, rows or []
+                    )
+            wire = json.dumps(
+                result, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+            ).encode()
+            if len(wire) > REPLY_LIMIT:
+                raise ValueError
+        except Incomplete:
+            wire = b'{"status":"partial"}'
+        except Exception:
+            wire = b'{"status":"failed"}'
+        output.write(wire + b"\n")
+        output.flush()
+
+    with ThreadPoolExecutor(max_workers=1) as features:
+        pending = None
+        while (audio := _request(stream)) is not None:
+            rows = status = None
+            try:
+                if audio.pcm.strip(b"\0"):
+                    rows = _speech(audio, models)
+            except Incomplete:
+                status = "partial"
+            except Exception:
+                status = "failed"
+            # Hold at most one previous window and this one, including failed replies.
+            if pending is not None:
+                pending.result()
+            pending = features.submit(reply, audio, rows, status)
+        if pending is not None:
+            pending.result()
+
+
 def main() -> int:
     # Reserve stdout for the protocol even for native libraries writing directly to fd 1.
     output = os.dup(1)
@@ -402,11 +494,18 @@ def main() -> int:
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--check", choices=PLACEMENTS)
     group.add_argument("--ear-placement", choices=PLACEMENTS)
+    group.add_argument("--session", choices=PLACEMENTS)
     parser.add_argument("--started-at")
     parser.add_argument("--ended-at")
     args = parser.parse_args()
     try:
         configure()
+        if args.session:
+            if sys.argv[1:] != ["--session", args.session]:
+                return 2
+            with os.fdopen(output, "wb") as stream:
+                session(sys.stdin.buffer, stream, args.session)
+            return 0
         if args.check:
             if args.started_at or args.ended_at:
                 return 2
@@ -415,13 +514,15 @@ def main() -> int:
         audio = Audio.parse(sys.stdin.buffer.read(LIMIT + 1), args.started_at, args.ended_at)
         result = recognize(audio, args.ear_placement)
         wire = json.dumps(result, ensure_ascii=False, allow_nan=False).encode()
-        if len(wire) > 4 * 1024 * 1024:
+        if len(wire) > REPLY_LIMIT:
             return 2
         with os.fdopen(output, "wb") as stream:
             stream.write(wire)
         return 0
     except Incomplete:
         return 3
+    except InferenceFailure:
+        return 4
     except Exception:
         return 2
 

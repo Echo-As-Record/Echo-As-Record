@@ -376,3 +376,110 @@ def test_full_30minute_phone_m4a_e2e(tmp_path: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(decode, "_run_to", track_call)
     _assert_full_phone_capture(tmp_path, path, FFmpegDecoder(ffmpeg, ffprobe, timeout=60))
     assert seen == [(ffprobe, False), (ffmpeg, True)]
+
+
+_SESSION = r"""
+import sys,json,os,time
+from pathlib import Path
+log,mode,flag,placement = sys.argv[1:]
+assert placement == 'cpu-cpu-cpu' and flag in ('--session','--ear-placement')
+assert flag == '--session'
+stream=sys.stdin.buffer
+while line:=stream.readline():
+    start,end,n=line.decode().split()
+    raw=stream.read(int(n))
+    assert len(raw)==int(n) and raw[:4]==b'RIFF'
+    frames=(len(raw)-44)//2
+    with Path(log).open('a') as f: print(os.getpid(),frames,file=f)
+    if mode=='timeout' and frames==480000: time.sleep(10)
+    if mode=='extra': print('{}',flush=True)
+    if mode=='all' or (mode=='bad-first' and start.endswith('45.123456Z')):
+        print('{"status":"failed"}',flush=True)
+    elif mode=='recover' and frames>=16000:
+        print('{"status":"partial"}',flush=True)
+    else:
+        asr=dict(status='complete',chunks=[],segments=[])
+        reply=dict(status='complete',asr=asr,speakers=[],ambient=[])
+        print(' '*100000+json.dumps(reply),flush=True)
+"""
+
+
+def _resident(tmp_path: Path, mode: str, threshold: float = 1.0):
+    process = RecognitionProcess(
+        (
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            _SESSION,
+            str(tmp_path / "calls"),
+            mode,
+            "--ear-placement",
+            "cpu-cpu-cpu",
+        ),
+        timeout=1 if mode == "timeout" else 5,
+        private_scratch=str(tmp_path),
+    )
+    return ChunkedRecognitionProvider(
+        process,
+        FFmpegDecoder("/unused", "/unused"),
+        resident=True,
+        split_threshold=threshold,
+        timeout=10,
+        scratch_dir=str(tmp_path),
+    )
+
+
+def test_resident_odd_frames_recursive_exact_threshold_and_single_load(tmp_path):
+    path = tmp_path / "input.wav"
+    _wav(path, 2 * RATE + 1, silent=True)
+    capture = _capture(path, START + decode._duration(2 * RATE + 1))
+    provider = _resident(tmp_path, "recover")
+    with path.open("rb") as f:
+        assert provider.asr(f, capture).status == "complete"
+        f.seek(0)
+        assert provider.ambient(f, capture) == ()
+    report = provider.last_report
+    assert report and not report.degraded
+    assert [(c.first_frame, c.end_frame) for c in report.chunks] == [
+        (0, 8000),
+        (8000, 16000),
+        (16000, 24000),
+        (24000, 32001),
+    ]
+    calls = [line.split() for line in (tmp_path / "calls").read_text().splitlines()]
+    assert len({pid for pid, _ in calls}) == 1
+    assert [int(n) for _, n in calls] == [32001, 16000, 16001, 8000, 8000, 8000, 8001]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["calls", "input.wav"]
+
+
+@pytest.mark.parametrize("mode", ["bad-first", "timeout"])
+def test_resident_lookahead_when_first_window_fails(tmp_path, mode):
+    path = tmp_path / "input.wav"
+    _wav(path, 32 * RATE, silent=True)
+    capture = _capture(path, START + timedelta(seconds=32))
+    provider = _resident(tmp_path, mode, threshold=10.5)
+    with path.open("rb") as f:
+        result = provider.asr(f, capture)
+    report = provider.last_report
+    assert report and report.failure is None and report.chunks[-1].status == "complete"
+    assert report.chunks[-1].first_frame == 30 * RATE
+    if mode == "bad-first":
+        assert result.status == "partial" and result.gaps == report.gaps == (
+            (START, START + timedelta(seconds=7.5)),
+        )
+    else:
+        assert result.status == "complete" and not report.gaps
+        assert len({line.split()[0] for line in (tmp_path / "calls").read_text().splitlines()}) == 2
+
+
+@pytest.mark.parametrize("mode", ["all", "extra"])
+def test_resident_no_valid_windows_or_broken_protocol_never_publishes(tmp_path, mode):
+    path = tmp_path / "input.wav"
+    _wav(path, RATE, silent=True)
+    capture = _capture(path, START + timedelta(seconds=1))
+    provider = _resident(tmp_path, mode)
+    with path.open("rb") as f, pytest.raises(LongRecognitionError) as exc:
+        provider.asr(f, capture)
+    assert exc.value.report.failure == "worker"
+    assert len(exc.value.report.chunks) == (2 if mode == "all" else 1)

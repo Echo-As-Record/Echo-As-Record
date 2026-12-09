@@ -95,6 +95,15 @@
     const output = el('section');
     output.append(el('h3',null,'已确认入库的录音结果'),
       el('p','subtle',`录音时间（UTC）：${data.recording.start} — ${data.recording.end}`));
+    if (data.recognition_gaps !== undefined) {
+      const gaps = data.recognition_gaps;
+      if (!Array.isArray(gaps) || !gaps.length || !gaps.every(pair => Array.isArray(pair) && pair.length === 2 &&
+          pair.every(t => moduleUtc(t) !== null) && moduleUtc(pair[0]) < moduleUtc(pair[1]))) throw Error();
+      const details = el('details');
+      details.append(el('summary',null,`仅部分识别：${gaps.length} 个片段未能识别，不代表静音。查看缺口（UTC）`));
+      for (const [start,end] of gaps) details.append(el('p','subtle',`${start} — ${end}`));
+      output.append(details);
+    }
     function resultPage(name, data, section, seen) {
       const part = data?.[name];
       if (!intervalOk(data?.recording) || data.recording.id !== recordingId || !Array.isArray(part?.items) ||

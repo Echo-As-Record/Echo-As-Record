@@ -228,6 +228,8 @@ def test_managed_only_system_controls_are_global_and_durable(fresh_env, terminal
             "moss_device": "cuda",
             "ecapa_device": "cpu",
             "panns_device": "cpu",
+            "resident": True,
+            "split_threshold": 1.0,
         }
         inner = web.put(
             personal, headers=write_headers(user), json={"enabled": True, "expected_revision": 1}
