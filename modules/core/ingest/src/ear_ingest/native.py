@@ -34,8 +34,6 @@ def config() -> tuple[Path, int] | None:
     value = os.environ.get("EAR_INGEST_NATIVE_ROOT", "")
     if not value:
         return None
-    if any(os.environ.get(k) for k in ("EAR_INGEST_EVENT_URL", "EAR_INGEST_NOTIFY_URL")):
-        raise RuntimeError("EAR_INGEST_NATIVE_ROOT is incompatible with legacy notification URLs")
     root = Path(value).expanduser()
     if not root.is_absolute() or not value.strip():
         raise RuntimeError("EAR_INGEST_NATIVE_ROOT must be an absolute path")

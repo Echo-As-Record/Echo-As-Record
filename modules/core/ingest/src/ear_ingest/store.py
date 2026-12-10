@@ -11,7 +11,6 @@ from typing import IO, Any
 
 from starlette.datastructures import UploadFile
 
-from ear_ingest.delivery import Delivery
 from ear_ingest.record import component, filename, layout
 
 CHUNK_SIZE = 1024 * 1024
@@ -42,7 +41,6 @@ def persist(
     instance: str,
     payload: dict[str, Any],
     upload: UploadFile,
-    delivery: Delivery | None = None,
 ) -> dict:
     root = root.expanduser().resolve()
     instance_dir = contained(root, root / component(instance))
@@ -50,9 +48,7 @@ def persist(
     lock_path = contained(root, instance_dir / ".ingest.lock")
     with lock_path.open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if delivery:
-            delivery.publish(instance)
-        return _persist(root, instance_dir, payload, upload, delivery)
+        return _persist(root, instance_dir, payload, upload)
 
 
 def _persist(
@@ -60,7 +56,6 @@ def _persist(
     instance_dir: Path,
     payload: dict[str, Any],
     upload: UploadFile,
-    delivery: Delivery | None = None,
 ) -> dict:
     date, session, stem, attachment = layout(payload)
     directory = contained(root, instance_dir / date / "phone" / session)
@@ -128,17 +123,10 @@ def _persist(
                 old_file = contained(root, old_path.parent / entry["stored_name"])
                 if old_file != target and old_file not in referenced:
                     obsolete.append(old_file)
-        if delivery:
-            delivery.prepare(
-                instance_dir.name, record, staged_file, target, staged_record, path, obsolete
-            )
-            temporaries.clear()  # Durable publication owns both files through crashes.
-            delivery.publish(instance_dir.name)
-        else:
-            os.replace(staged_file, target)
-            os.replace(staged_record, path)
-            for old in obsolete:
-                old.unlink(missing_ok=True)
+        os.replace(staged_file, target)
+        os.replace(staged_record, path)
+        for old in obsolete:
+            old.unlink(missing_ok=True)
     finally:
         for temporary in temporaries:
             temporary.unlink(missing_ok=True)

@@ -19,7 +19,6 @@ from starlette.datastructures import Headers, UploadFile
 def setup(tmp_path, monkeypatch):
     monkeypatch.setenv("EAR_INGEST_TOKEN", "synthetic-secret")
     monkeypatch.setenv("EAR_INGEST_INBOX_ROOT", str(tmp_path / "inbox"))
-    monkeypatch.delenv("EAR_INGEST_NOTIFY_URL", raising=False)
     previous = os.environ.get("TZ")
     monkeypatch.setenv("TZ", "Asia/Tokyo")
     time.tzset()
@@ -293,21 +292,32 @@ def test_concurrent_retransmits(setup):
     assert len(list(setup.rglob("*.json"))) == len(list(setup.rglob("*.m4a"))) == 1
 
 
-def test_notify_failure_does_not_fail_upload(setup, monkeypatch, caplog):
-    monkeypatch.setenv("EAR_INGEST_NOTIFY_URL", "http://127.0.0.1:9999/api/ingest/reconcile")
+@pytest.mark.parametrize("key", ["EAR_INGEST_EVENT_URL", "EAR_INGEST_NOTIFY_URL"])
+def test_retired_notifications_leave_historical_receipts_untouched(setup, monkeypatch, key):
+    import sqlite3
+    from contextlib import closing
+
+    monkeypatch.setenv(key, "http://retired.invalid/")
     calls = []
 
-    async def post(self, url):
-        calls.append(url)
-        assert len(list(setup.rglob("*.json"))) == 1
-        raise httpx.ConnectError("private-url-or-token")
+    def unexpected_post(*args, **kwargs):
+        calls.append(1)
+        raise AssertionError("upload attempted an outbound HTTP notification")
 
-    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", unexpected_post)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", unexpected_post)
+    history = setup / ".ear-ingest" / "delivery.sqlite3"
+    history.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(history)) as db, db:
+        db.execute("CREATE TABLE receipts(seq INTEGER PRIMARY KEY, capture_id TEXT)")
+        db.execute("INSERT INTO receipts VALUES (1,'historical')")
+    before = history.read_bytes()
     with TestClient(create_app()) as client:
-        assert send(client).status_code == 200
-    assert len(calls) == 1
-    assert "notify_failed" in caplog.text
-    assert "private-url-or-token" not in caplog.text
+        result = send(client)
+        assert result.is_success and Path(result.json()["path"]).is_file()
+    assert calls == [] and history.read_bytes() == before
+    with closing(sqlite3.connect(f"{history.as_uri()}?mode=ro", uri=True)) as db:
+        assert db.execute("SELECT seq,capture_id FROM receipts").fetchall() == [(1, "historical")]
 
 
 def test_mismatched_legacy_instance(setup):
@@ -407,126 +417,7 @@ def test_receiver_challenge(setup):
         assert client.get("/health?challenge=invalid").status_code == 400
 
 
-def test_directed_delivery_after_restart_and_context_dependency(setup, monkeypatch):
-    from ear_ingest.delivery import Delivery
-
-    url = "http://legacy.test/internal/api/ingest/brain-event"
-    monkeypatch.setenv("EAR_INGEST_EVENT_URL", url)
-    # TestClient without lifespan: simulate an unavailable dispatcher.
-    uploader = TestClient(create_app())
-    delivery = Delivery(setup)
-    observed = []
-
-    def legacy(request):
-        event = json.loads(request.content)
-        assert str(request.url) == url
-        assert "authorization" not in request.headers
-        assert event["event_type"] == "brain.record.received"
-        payload = event["payload"]
-        assert Path(payload["record_path"]).is_file()
-        assert Path(payload["file_path"]).is_file()
-        first = not observed
-        observed.append(payload["type"])
-        if first:
-            return httpx.Response(
-                200, json={"status": "retry", "reason": "matching_audio_capture_not_ready"}
-            )
-        return httpx.Response(202, json={"status": "accepted", "reason": "ok", "capture_id": "c1"})
-
-    with httpx.Client(transport=httpx.MockTransport(legacy)) as downstream:
-        for kind in ("phoneContext", "phoneIMU", "phoneNotes"):
-            assert send(uploader, data=fields(type=kind), name=kind + ".gz").is_success
-        assert delivery.dispatch(downstream, url)
-        assert not delivery.dispatch(downstream, url)
-        assert send(uploader).is_success
-        restarted = Delivery(setup)
-        restarted.recover()
-        assert restarted.dispatch(downstream, url)
-        assert restarted.dispatch(downstream, url)
-        assert observed == ["phoneContext", "richVoice", "phoneContext"]
-        assert not restarted.dispatch(downstream, url)
-        assert send(uploader).is_success
-        assert not restarted.dispatch(downstream, url)
-        with restarted.connect() as db:
-            assert [
-                (r[0], r[1]) for r in db.execute("SELECT kind,state FROM jobs ORDER BY kind")
-            ] == [
-                ("phoneContext", "accepted"),
-                ("phoneIMU", "archived"),
-                ("phoneNotes", "archived"),
-                ("richVoice", "accepted"),
-            ]
-            assert [
-                tuple(r) for r in db.execute("SELECT kind,capture_id FROM receipts ORDER BY seq")
-            ] == [("richVoice", "c1"), ("phoneContext", "c1")]
-        assert send(uploader, content=b"changed bytes").is_success
-        assert restarted.dispatch(downstream, url)
-        assert not restarted.dispatch(downstream, url)
-
-
-def test_recover_interrupted_publication(setup, monkeypatch):
-    from ear_ingest.delivery import Delivery
-
-    monkeypatch.setenv("EAR_INGEST_EVENT_URL", "http://legacy.test/event")
-    uploader = TestClient(create_app())
-    replace = os.replace
-
-    def fail_before_record(source, target):
-        if str(target).endswith(".json"):
-            raise OSError("simulated interruption")
-        replace(source, target)
-
-    with monkeypatch.context() as fault:
-        fault.setattr(os, "replace", fail_before_record)
-        with pytest.raises(OSError, match="simulated interruption"):
-            send(uploader)
-    durable = Delivery(setup)
-    durable.recover()
-    durable.recover()
-    record = json.loads(next(setup.rglob("*.json")).read_text())
-    with durable.connect() as db:
-        assert db.execute("SELECT count(*) FROM publications").fetchone()[0] == 0
-        assert tuple(db.execute("SELECT record_id,state FROM jobs").fetchone()) == (
-            record["id"],
-            "pending",
-        )
-    assert send(uploader).json()["record_id"] == record["id"]
-
-
-@pytest.mark.parametrize("reply", [503, "broken", "paused", "rejected"])
-def test_delivery_outcome_does_not_change_upload_ack(setup, monkeypatch, reply):
-    from ear_ingest.delivery import Delivery
-
-    url = "http://legacy.test/event"
-    monkeypatch.setenv("EAR_INGEST_EVENT_URL", url)
-    uploader = TestClient(create_app())
-    result = send(uploader)
-    assert result.is_success
-    durable = Delivery(setup)
-
-    def transport(request):
-        if reply == "broken":
-            return httpx.Response(200, content=b"invalid")
-        if reply == 503:
-            return httpx.Response(503)
-        state = "retry" if reply == "paused" else "rejected"
-        return httpx.Response(200, json={"status": state, "reason": reply})
-
-    with httpx.Client(transport=httpx.MockTransport(transport)) as client:
-        assert durable.dispatch(client, url)
-        assert not durable.dispatch(client, url)
-    with durable.connect() as db:
-        assert tuple(db.execute("SELECT state,attempts FROM jobs").fetchone()) == (
-            "rejected" if reply == "rejected" else "pending",
-            1,
-        )
-        assert db.execute("SELECT count(*) FROM receipts").fetchone()[0] == 0
-
-
-def test_session_wide_phone_notes_matches_original_sender(setup, monkeypatch):
-    from ear_ingest.delivery import Delivery
-
-    monkeypatch.setenv("EAR_INGEST_EVENT_URL", "http://legacy.test/event")
+def test_session_wide_phone_notes_matches_original_sender(setup):
     uploader = TestClient(create_app())
     zero = dict(
         segment_start_ms="0",
@@ -539,19 +430,9 @@ def test_session_wide_phone_notes_matches_original_sender(setup, monkeypatch):
     assert notes.is_success
     for kind in ("richVoice", "phoneContext", "phoneIMU"):
         assert send(uploader, data=fields(type=kind, **zero)).status_code == 400
-    with Delivery(setup).connect() as db:
-        assert tuple(db.execute("SELECT kind,state,segment_index FROM jobs").fetchone()) == (
-            "phoneNotes",
-            "archived",
-            0,
-        )
-
-
-def test_event_and_legacy_reconcile_are_mutually_exclusive(setup, monkeypatch):
-    monkeypatch.setenv("EAR_INGEST_EVENT_URL", "http://legacy.test/event")
-    monkeypatch.setenv("EAR_INGEST_NOTIFY_URL", "http://legacy.test/reconcile")
-    with pytest.raises(RuntimeError, match="Configure only one"):
-        create_app()
+    record = json.loads(Path(notes.json()["path"]).read_text())
+    assert record["type"] == "phoneNotes" and record["segment_meta"]["segmentIndex"] == 0
+    assert not (setup / ".ear-ingest").exists()
 
 
 def test_receiver_pairing(tmp_path, setup):

@@ -237,7 +237,7 @@ Kotlin 自测时按 UTF-8 编码 secret 和所有标签，以 hex 解码 `*_hex`
 uv run pytest modules/core/ingest/tests/test_protocol_vectors.py -q
 ```
 
-本机端到端验收可复用 [ingest 的 curl 验收](../../modules/core/ingest/README.md#临时-inbox-的-curl-验收)；下面直接发送向量中的完整 body。先使用空闲回环端口，在专用终端启动，无外部通知/转写：
+本机端到端验收可复用 [ingest 的 curl 验收](../../modules/core/ingest/README.md#临时-inbox-的-curl-验收)；下面直接发送向量中的完整 body。先使用空闲回环端口，在专用终端启动；清除旧通知配置，不启用独立转写：
 
 ```sh
 export EAR_VECTOR_DIR=$(mktemp -d)

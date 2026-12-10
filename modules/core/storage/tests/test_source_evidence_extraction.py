@@ -1,4 +1,4 @@
-"""Optional adapters -> authenticated intake -> unchanged generic extractor for a fourth source."""
+"""Recording and independent sources share authenticated intake and the generic extractor."""
 
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
@@ -65,9 +65,7 @@ class SyntheticModel:
 
 
 @pytest.mark.postgres
-def test_fourth_source_joins_processing_and_channel_settings_stay_independent(
-    pg_dsn, tmp_path, monkeypatch
-):
+def test_additional_source_joins_recording_and_context_in_extraction(pg_dsn, tmp_path, monkeypatch):
     from ear_api.module_settings import ModuleSettingsChange, ModuleSettingsStore
 
     from tools.channel_evidence.config import PREFIX
@@ -161,10 +159,19 @@ def test_fourth_source_joins_processing_and_channel_settings_stay_independent(
                     expected_revision=2, values=edit["stored"] | {"enabled": True}
                 ),
             )
-            path.write_text(row.model_dump_json() + "\n")
+            ambient = make_sequential(
+                "ambient_sound",
+                {"label": "typing", "source_system": "ear-native"},
+                start=BEGIN,
+                end=LATER,
+                collection_channel_id="synthetic-upload",
+                preprocessor_id="recording",
+                preprocessor_version="0.1.0",
+            )
+            path.write_text(row.model_dump_json() + "\n" + ambient.model_dump_json() + "\n")
             assert cli.main(command) == 0
         assert settings.get("uploaded_recording")["effective_revision"] == 3
-        assert len(core.query(Query(SOURCE_EVIDENCE)).items) == 1
+        assert len(core.query(Query(SOURCE_EVIDENCE)).items) == 2
 
         # Another source doesn't need a Storage or Extraction source-specific branch.
         mail_id: str | None = None
@@ -227,5 +234,7 @@ def test_fourth_source_joins_processing_and_channel_settings_stay_independent(
         assert mail_id in {entry.depends_on.id for entry in core.dependencies_of(activity.id)}
         assert {row["text"] for row in model.evidence} == {
             "upload",
+            "Detected ambient sound: typing",
             "revised email",
         }
+        assert [r["kind"] for r in model.evidence if r["text"].endswith("typing")] == ["context"]

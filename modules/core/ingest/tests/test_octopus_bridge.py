@@ -67,8 +67,6 @@ def export(tmp_path, monkeypatch):
         "size": len(data),
     }
     for key in (
-        "EAR_INGEST_EVENT_URL",
-        "EAR_INGEST_NOTIFY_URL",
         "EAR_INGEST_NATIVE_MAX_BYTES",
         "EAR_INGEST_NATIVE_PHONE_DEVICE_ID",
         "EAR_INGEST_NATIVE_PHONE_AFTER",

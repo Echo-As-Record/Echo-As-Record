@@ -38,8 +38,7 @@ def native_root(tmp_path, monkeypatch):
     monkeypatch.delenv("EAR_INGEST_OCTOPUS_DEVICE_ID", raising=False)
     monkeypatch.delenv("EAR_INGEST_OCTOPUS_FINALIZED_AFTER", raising=False)
     monkeypatch.setenv("EAR_INGEST_INBOX_ROOT", str(tmp_path / "legacy"))
-    for name in ("EAR_INGEST_EVENT_URL", "EAR_INGEST_NOTIFY_URL", "EAR_INGEST_NATIVE_MAX_BYTES"):
-        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("EAR_INGEST_NATIVE_MAX_BYTES", raising=False)
     return tmp_path / "native"
 
 
@@ -233,15 +232,6 @@ def test_native_rejects_invalid_audio_and_fails_without_durable_ack(native_root,
         response = send(client)
         assert response.status_code == 500 and b'"ok"' not in response.content
     assert not list((native_root / "blobs").iterdir())
-
-
-@pytest.mark.parametrize("key", ["EAR_INGEST_EVENT_URL", "EAR_INGEST_NOTIFY_URL"])
-def test_native_and_legacy_notification_fail_before_startup(native_root, monkeypatch, key):
-    monkeypatch.setenv(key, "http://synthetic.invalid/")
-    with pytest.raises(RuntimeError, match="incompatible"):
-        create_app()
-    assert not native_root.exists()
-    assert not (native_root.parent / "legacy").exists()
 
 
 @pytest.mark.parametrize(
