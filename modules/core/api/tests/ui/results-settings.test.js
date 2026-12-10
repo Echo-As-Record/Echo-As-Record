@@ -36,7 +36,7 @@ function harness(item, handle, {admin = true, managedWorker = false} = {}) {
   const ids = ['results-settings-nav','results-settings-nav-status','results-settings-empty','results-list-head','week-pages',
     'results-list-footer','results-feed','results-settings-menu','results-settings-content','reader','source-filters',
     'results-account-model', ...['form','base','name','key','replace','refresh','status','clear-saved','clear','save',
-      'replace-label','key-fields','summary','key-help'].map(key => 'account-model-' + key)];
+      'replace-label','key-fields','summary','key-help','public-base','base-options','approved-fields','public-fields'].map(key => 'account-model-' + key)];
   const nodes = Object.fromEntries(ids.map(id => [id,make('div')]));
   const panel = make('article'); panel.dataset.settingId = item;
   const account = make('article'); account.dataset.settingId = 'account';
@@ -138,6 +138,33 @@ test('confirmed clearing uses an exact PUT; a late clear response cannot affect 
   await flush();
   assert.equal(node('name').value,'second'); assert.equal(node('clear-saved').hidden,false);
   assert.equal(ui.calls.filter(call => call.init.method === 'PUT').length,1);
+});
+
+test('account model custom URL needs an explicit grant, and changing the destination clears the draft key', async () => {
+  const prior = 'https://one.example.com/v1', next = 'https://two.example.com/v1';
+  const profile = {revision:3, configured:true, base_url:prior, model:'mine', has_api_key:true,
+    approved_base_urls:[], allow_public_https:true};
+  const writes = [];
+  const ui = harness('model-gateway', ({url,init,body}) => {
+    assert.equal(url,modelPath);
+    if (init.method === 'GET') return json(profile);
+    writes.push(body); return json({...profile,revision:4,base_url:body.base_url});
+  });
+  const n = id => ui.nodes['account-model-'+id];
+  ui.show(); await flush();
+  assert.equal(n('public-fields').hidden,false); assert.equal(n('base').disabled,true);
+  assert.equal(n('public-base').value,prior); assert.equal(n('key').required,false);
+  n('replace').checked = true; n('replace').fire('change'); n('key').value = 'draft-for-first';
+  n('public-base').value = next; n('public-base').fire('input');
+  assert.equal(n('key').value,''); assert.equal(n('key').required,true);
+  n('form').fire('submit'); assert.deepEqual(writes,[]);
+  n('key').value = 'draft-for-second'; n('form').fire('submit'); await flush();
+  assert.deepEqual(writes,[{expected_revision:3,base_url:next,model:'mine',api_key:'draft-for-second'}]);
+  assert.equal(n('key').value,''); assert.equal(n('key').required,false);
+  Object.assign(profile,{allow_public_https:false,configured:false,base_url:null,model:null});
+  n('refresh').fire('click'); await flush(); assert.equal(n('public-fields').hidden,true);
+  assert.equal(n('save').disabled,true); assert.equal(n('clear-saved').disabled,false);
+  n('form').fire('submit'); assert.equal(writes.length,1); assert.match(n('summary').textContent,/关闭模型出口/);
 });
 
 test('device invitations are shown only in the logged-in panel and cleared when leaving', async () => {

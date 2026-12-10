@@ -31,6 +31,7 @@ from provision_accounts import (
 from .bridge import Bridge, broker_socket, listener, peer, unix
 from .isolation import jail
 from .jetstream import managed_broker
+from .model_policy import ModelPolicy, serve_account_provider
 from .ports import MODEL, PUBLISH, LanePorts, authorized_writer
 
 
@@ -184,6 +185,9 @@ def _verify(
             remote.subscribe(local.CONSUMER, lambda _: None)
 
 
+_OFFLINE = ModelPolicy()
+
+
 class Backend:
     def __init__(
         self,
@@ -193,13 +197,13 @@ class Backend:
         sockets: Path,
         worker: Callable,
         *,
-        model_bases: tuple[str, ...] = (),
+        model_policy: ModelPolicy = _OFFLINE,
     ):
         self.inventory, self.binary, self.pool = inventory, binary, pool
         self.sockets, self.worker = sockets, worker
         self.live: dict[str, tuple[Lane, ExitStack, Callable, VerifiedLane]] = {}
         self.publication_profile: str | None = None
-        self.model_bases = model_bases
+        self.model_policy = model_policy
         self.model_approved = False
         self.roles: dict[str, str] = {}
         self.lane_ports: dict[str, LanePorts] = {}
@@ -294,11 +298,9 @@ class Backend:
             storage = self.sockets / (plan.subject + ".sock")
             gateway = lane.root / "gateway.sock"
             model_args = {}
-            if self.model_bases and self.model_approved:
-                from .model_policy import serve_account_provider
-
+            if self.model_policy.enabled and self.model_approved:
                 model_args["model_endpoint"] = stack.enter_context(
-                    serve_account_provider(lane, self.model_bases)
+                    serve_account_provider(lane, self.model_policy)
                 )
             running = stack.enter_context(
                 self.worker(

@@ -78,6 +78,13 @@ def test_empty_requires_explicit_opt_in_server_and_complete_runtime(fresh_env, f
         {"account_models_disabled": 1, "approved_model_base_urls": []},
         {"account_models_disabled": "true", "approved_model_base_urls": []},
         {"account_models_disabled": False, "approved_model_base_urls": []},
+        {"allow_public_https": 1},
+        {"allow_public_https": "true"},
+        {
+            "allow_public_https": True,
+            "account_models_disabled": True,
+            "approved_model_base_urls": [],
+        },
         {"account_model_profile_files": {}},
         {"server": {}},
         {"server": {"public_origin": "http://external.invalid:18186"}},
@@ -98,6 +105,29 @@ def test_no_models_requires_explicit_empty_allowlist(fresh_env):
     del cfg["approved_model_base_urls"]
     with pytest.raises(ValidationError):
         multiuser.MultiuserSettings.model_validate(cfg)
+
+
+@pytest.mark.parametrize("approved", [[], [BASE]])
+def test_managed_public_mode_projects_explicit_grant_to_own_profile(fresh_env, terminals, approved):
+    env = fresh_env
+    env.config.update(allow_public_https=True, approved_model_base_urls=approved)
+    user = env.enroll(C, ready=True)
+    env.publish(C, env.descriptor())
+    with TestClient(env.app(), base_url=ORIGIN) as web:
+        assert web.get(MODEL, headers=auth(user)).json()["allow_public_https"] is True
+        for i, base in enumerate([*approved, "https://model-a.example.com/v1"]):
+            reply = web.put(
+                MODEL,
+                headers=write_headers(user),
+                json={
+                    "expected_revision": i + 1,
+                    "base_url": base,
+                    "model": "fixture",
+                    "api_key": "secret-01234",
+                },
+            )
+            assert reply.status_code == 200 and reply.json()["base_url"] == base
+            assert "secret-01234" not in reply.text
 
 
 def test_full_managed_account_with_no_approved_models(fresh_env, terminals):

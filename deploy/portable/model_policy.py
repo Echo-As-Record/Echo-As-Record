@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from pathlib import Path
 from threading import Event, Thread
 
@@ -16,30 +17,53 @@ from provision_accounts import Lane, read_document
 from .bridge import listener
 
 
-def policy(path: Path) -> tuple[str, ...]:
-    """Absent/empty is offline. Only exact canonical HTTPS bases, never a proxy or token."""
+@dataclass(frozen=True)
+class ModelPolicy:
+    bases: tuple[str, ...] = ()
+    allow_public_https: bool = False
+
+    @property
+    def enabled(self) -> bool:
+        return self.allow_public_https or bool(self.bases)
+
+
+def policy(path: Path) -> ModelPolicy:
+    """No file is offline. Never reinterpret an empty v1 list as public egress."""
     require_private_settings_root(path.parent)
     document = read_document(path)
     if document is None:
-        return ()
+        return ModelPolicy()
+    version = document.get("version")
+    if type(version) is not int:
+        raise ValueError("invalid private model policy")
+    fields = {"version", "approved_base_urls"}
+    if version == 2:
+        fields.add("allow_public_https")
     if (
-        set(document) != {"version", "approved_base_urls"}
-        or type(document["version"]) is not int
-        or document["version"] != 1
+        version not in (1, 2)
+        or set(document) != fields
+        or type(document.get("allow_public_https", False)) is not bool
     ):
         raise ValueError("invalid private model policy")
     bases = document["approved_base_urls"]
-    return approved_lane_bases(
+    approved = approved_lane_bases(
         {"approved_base_urls": bases, "account_models_disabled": bases == []}
     )
+    return ModelPolicy(approved, document.get("allow_public_https", False))
 
 
 @contextmanager
-def serve_account_provider(lane: Lane, bases: Sequence[str]) -> Iterator[Path]:
+def serve_account_provider(lane: Lane, access: ModelPolicy) -> Iterator[Path]:
     """No configuration or credentials in the worker grant. One local connection at a time."""
     require_private_settings_root(lane.root)
     require_private_settings_root(lane.profile_file.parent)
-    provider = AccountProfileProvider(profile_file=lane.profile_file, approved_base_urls=bases)
+    if not access.enabled:
+        raise ValueError("model access is disabled")
+    provider = AccountProfileProvider(
+        profile_file=lane.profile_file,
+        approved_base_urls=access.bases,
+        allow_public_https=access.allow_public_https,
+    )
     key = port_key(lane.plan.pg_password)
     endpoint = lane.root / "model-provider.sock"
     with listener(endpoint) as sock:

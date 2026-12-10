@@ -123,7 +123,7 @@ def activate(
     origin = base.server.public_origin
     from .model_policy import policy
 
-    model_bases = policy(config.parent / "model-policy.json")
+    access = policy(config.parent / "model-policy.json")
     settings = MultiuserSettings.model_validate(
         dict(
             mode="production",
@@ -134,8 +134,9 @@ def activate(
             managed_runtime_resources_directory=root / "resources",
             managed_runtime_directory=root / "registry",
             account_module_settings_directory=root / "policy",
-            account_models_disabled=not model_bases,
-            approved_model_base_urls=model_bases,
+            account_models_disabled=not access.enabled,
+            approved_model_base_urls=access.bases,
+            allow_public_https=access.allow_public_https,
             portable_storage_socket_directory=root / "sockets",
             **modules.extension_snapshot(data),
             **modules.query_grants(data),
@@ -182,7 +183,7 @@ def activate(
                 root / "brokers",
                 root / "sockets",
                 worker,
-                model_bases=model_bases,
+                model_policy=access,
             )
         ) as backend:
             installed = device_compose if compose else (bundle / "device-packages").is_dir()

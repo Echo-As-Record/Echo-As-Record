@@ -581,7 +581,7 @@
       return '修订已变化，未保存。请重新读取并核对后再修改。';
     }
     if (error?.status === 422) {
-      if (error.code === 'account_model_base_not_approved') return '此 URL 不再获准使用。请重新读取并选择已批准的 URL。';
+      if (error.code === 'account_model_base_not_approved') return '当前部署不允许此地址。请重新读取，核对允许的地址后再保存。';
       if (error.code === 'account_model_key_required') return '此操作需要新的 API 密钥。请重新读取后再修改。';
       return '输入不符合要求，未保存。请重新读取并核对后再修改。';
     }
@@ -1200,6 +1200,7 @@
   function mountAccountModel(getToken) {
     const $ = key => doc.getElementById('account-model-' + key);
     const form = $('form'), base = $('base'), model = $('name'), key = $('key'), replace = $('replace');
+    const publicBase = $('public-base'), baseOptions = $('base-options');
     const refresh = $('refresh'), status = $('status'), clearSaved = $('clear-saved');
     const lifetime = new AbortController(), events = {signal:lifetime.signal}, operation = task();
     let profile = null, needsRefresh = false;
@@ -1208,22 +1209,32 @@
       if (typeof value !== 'string' || value.length > 2048 || !/^https:\/\/[a-z0-9.-]+(?::[1-9][0-9]{0,4})?(?:\/[A-Za-z0-9._~-]+)*$/.test(value) || /\s/.test(value)) return false;
       try {
         const url = new URL(value);
-        return url.href === value || url.href === value + '/';
+        const labels = url.hostname.split('.');
+        return labels.length >= 2 && url.hostname.length <= 253 && /^[a-z]/.test(labels.at(-1)) &&
+          labels.every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) &&
+          (url.href === value || url.href === value + '/');
       } catch (_) { return false; }
+    }
+    const addressField = () => profile?.allow_public_https ? publicBase : base;
+    const canConfigure = data => data.allow_public_https || data.approved_base_urls.length > 0;
+    function allowedURL(data, value) {
+      return data.approved_base_urls.includes(value) || (data.allow_public_https && approvedURL(value));
     }
     function clear() {
       profile = null; needsRefresh = false; form.hidden = clearSaved.hidden = true;
-      base.replaceChildren(); model.value = key.value = '';
+      base.replaceChildren(); baseOptions.replaceChildren(); publicBase.value = model.value = key.value = '';
+      $('public-fields').hidden = publicBase.disabled = true;
       replace.checked = false;
       $('replace-label').hidden = $('key-fields').hidden = true;
       $('summary').textContent = $('key-help').textContent = '';
     }
     function needsKey() {
-      return profile && (!profile.configured || profile.base_url !== base.value);
+      return profile && (!profile.configured || profile.base_url !== addressField().value);
     }
     function keyFields() {
-      const required = needsKey();
-      $('replace-label').hidden = !!required;
+      const enabled = profile && canConfigure(profile);
+      const required = enabled && needsKey();
+      $('replace-label').hidden = !enabled || !!required;
       key.required = !!(required || replace.checked);
       key.disabled = needsRefresh || !key.required;
       $('key-fields').hidden = !key.required;
@@ -1233,27 +1244,33 @@
     function readProfile(data) {
       if (!data || !revisionOK(data.revision) || typeof data.configured !== 'boolean' ||
           typeof data.has_api_key !== 'boolean' || !Array.isArray(data.approved_base_urls) ||
-          !data.approved_base_urls.length || data.approved_base_urls.length > 32 ||
+          (data.allow_public_https !== undefined && typeof data.allow_public_https !== 'boolean') ||
+          data.approved_base_urls.length > 32 ||
           !data.approved_base_urls.every(approvedURL) ||
-          (data.configured ? !data.has_api_key || !data.approved_base_urls.includes(data.base_url) || !modelID(data.model)
+          (data.configured ? !data.has_api_key || !allowedURL(data,data.base_url) || !modelID(data.model)
             : data.base_url !== null || data.model !== null)) throw Error();
       const {revision, configured, base_url, model, has_api_key, approved_base_urls} = data;
-      return {revision, configured, base_url, model, has_api_key, approved_base_urls};
+      return {revision, configured, base_url, model, has_api_key, approved_base_urls, allow_public_https:data.allow_public_https === true};
     }
     function draw(data, locked = false) {
       profile = data; needsRefresh = locked;
-      for (const control of [base, model, replace, $('clear'), $('save'), clearSaved]) control.disabled = locked;
+      const enabled = canConfigure(data), custom = data.allow_public_https;
+      for (const control of [model, replace, $('clear'), $('save')]) control.disabled = locked || !enabled;
+      clearSaved.disabled = locked;
+      $('approved-fields').hidden = custom; base.disabled = custom || locked || !enabled;
+      $('public-fields').hidden = !custom; publicBase.disabled = !custom || locked; publicBase.required = custom;
       clearSaved.hidden = !data.has_api_key;
       const placeholder = element('option', '请选择已批准的 URL');
       placeholder.value = ''; placeholder.disabled = true;
       base.replaceChildren(placeholder);
+      baseOptions.replaceChildren();
       for (const value of new Set(data.approved_base_urls)) {
-        const option = element('option', value); option.value = value; base.append(option);
+        const option = element('option', value); option.value = value; (custom ? baseOptions : base).append(option);
       }
-      base.value = data.base_url ?? '';
+      addressField().value = data.base_url ?? '';
       model.value = data.model ?? '';
-      $('summary').textContent = data.configured ? '已保存个人网关和密钥（未测试连接）。' : data.has_api_key
-        ? '已保存的配置不可用。请选择已批准的 URL，并填写新密钥。' : '尚未配置个人网关。';
+      $('summary').textContent = !enabled ? '此部署已关闭模型出口，不能保存新的个人网关配置。' : data.configured ? '已保存个人网关和密钥（未测试连接）。' : data.has_api_key
+        ? '已保存的配置不可用。请选择允许的 URL，并填写新密钥。' : '尚未配置个人网关。';
       keyFields(); form.hidden = false;
     }
     function load(body) {
@@ -1271,7 +1288,7 @@
         if (clearing && (next.configured || next.has_api_key || next.revision <= confirmed.revision)) throw Error();
         draw(next); refresh.disabled = false;
         status.textContent = clearing ? '已清除保存的 API 密钥和个人网关配置。' : writing ? '已保存个人网关设置。' : '已读取个人网关设置。';
-        if (returnFocus) base.focus({preventScroll:true});
+        if (returnFocus) (canConfigure(next) ? addressField() : refresh).focus({preventScroll:true});
       }, error => {
         const keep = confirmed && uncertain(error);
         if (keep) draw(confirmed, true);
@@ -1280,9 +1297,12 @@
         if (returnFocus && !refresh.hidden) refresh.focus({preventScroll:true});
       });
     }
-    base.addEventListener('change', () => {
+    function changeAddress() {
+      // A draft credential belongs to the previous destination even before first save.
       key.value = ''; replace.checked = false; keyFields();
-    }, events);
+    }
+    base.addEventListener('change', changeAddress, events);
+    publicBase.addEventListener('input', changeAddress, events);
     replace.addEventListener('change', keyFields, events);
     $('clear').addEventListener('click', () => { key.value = ''; key.focus(); }, events);
     refresh.addEventListener('click', () => load(), events);
@@ -1294,10 +1314,12 @@
     form.addEventListener('submit', event => {
       event.preventDefault();
       if (!profile || needsRefresh || operation.busy() || form.hidden) return;
-      if (!profile.approved_base_urls.includes(base.value) || !modelID(model.value)) {
-        status.textContent = '请选择已批准的 URL，并输入有效的模型标识。'; return;
+      if (!canConfigure(profile)) return;
+      const value = addressField().value;
+      if (!allowedURL(profile,value) || !modelID(model.value)) {
+        status.textContent = profile.allow_public_https ? '请填写规范的 HTTPS 基址和有效的模型标识。' : '请选择已批准的 URL，并输入有效的模型标识。'; return;
       }
-      const body = {expected_revision:profile.revision, base_url:base.value, model:model.value};
+      const body = {expected_revision:profile.revision, base_url:value, model:model.value};
       if (needsKey() || replace.checked) {
         if (!validKey(key.value)) { status.textContent = '请输入有效的新 API 密钥。'; return; }
         body.api_key = key.value;

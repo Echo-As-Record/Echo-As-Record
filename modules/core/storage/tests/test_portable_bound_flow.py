@@ -37,6 +37,13 @@ def test_portable_stored_transcripts_to_notes(tmp_path, monkeypatch):
     host = importlib.import_module("portable.modules")
     model_policy = importlib.import_module("portable.model_policy")
     open_cluster = importlib.import_module("portable.native.cluster").open_cluster
+
+    # Mock DNS and the HTTP transport. Use public-mode syntax without any network traffic.
+    async def fixture_ip(host, port):
+        assert (host, port) == ("alpha.example.org", 443)
+        return "93.184.215.14"
+
+    monkeypatch.setattr("ear_llm_gateway.openai_compatible.resolve_public_ip", fixture_ip)
     upstream = SyntheticModelHTTP()
     monkeypatch.setattr(
         model_policy,
@@ -51,7 +58,10 @@ def test_portable_stored_transcripts_to_notes(tmp_path, monkeypatch):
     owner = SecretStr(json.loads((handoff / "owner.json").read_bytes())["credential"])
     user = account.create(owner, subject="alpha").credential
     other = account.create(owner, subject="beta").credential
-    pa.write_document(conf / "model-policy.json", {"version": 1, "approved_base_urls": [ALPHA[0]]})
+    pa.write_document(
+        conf / "model-policy.json",
+        {"version": 2, "approved_base_urls": [], "allow_public_https": True},
+    )
     pa.write_document(
         data / "module-runtime.json",
         {
@@ -152,7 +162,7 @@ def test_portable_stored_transcripts_to_notes(tmp_path, monkeypatch):
         assert not upstream.requests
         profile = {
             "expected_revision": 1,
-            "base_url": ALPHA[0],
+            "base_url": "https://alpha.example.org/v1",
             "model": ALPHA[1],
             "api_key": ALPHA[2],
         }
