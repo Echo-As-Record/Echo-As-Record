@@ -15,6 +15,8 @@ based-on: octopus-flutter 67869770（ios/Runner 本地录音、PC transfer、Con
 >
 > 2026-12-01 YijieYing 在 Claude Code 对话中决定：手机端改为 **Flutter 界面 + 原生录音核心插件**（iOS Swift、Android Kotlin），以便 iOS 与 Android 同步开发（石伟男的建议）。依据是同一部 iPhone 上原生版与 Flutter 版并行录音约 36 小时：两边的中断次数和时间点完全一致，没有因 Flutter 被系统单独结束。**3.1 节「新写原生 app、不依赖 Flutter」据此被取代**，现行设计见 EarRecorder 仓库的 [docs/proposals/flutter-architecture.md](https://github.com/Echo-As-Record/EarRecorder/blob/flutter/cutover/docs/proposals/flutter-architecture.md)（accepted）。另外，2026-11-30 已决定两端都不再采集运动分类（`CMMotionActivityManager`）：下游没有消费它，Android 上还依赖 Google 服务。本文件其余各节（链路、Context 格式、24 小时不断的策略）仍有效。
 
+> **历史链路说明：** 下文的旧 Ear Evidence 处理与适配器联调是该版本的方案，不是当前发行支持的导入流程。手机采集格式与历史上传协议独立保留；当前设备接入见[设备交换协议](../modules/device-exchange.md)。
+
 ## 1. 目标
 
 把 octopus-flutter 里和 Ear 有关的部分（手机录音、分段、GPS/上下文、传到电脑）最小化地抽出来，作为 Ear 的数据入口。要解决三件事：

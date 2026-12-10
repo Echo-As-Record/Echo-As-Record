@@ -8,7 +8,7 @@ import stat
 from pathlib import Path
 from typing import Literal
 
-PolicyId = Literal["legacy_ear", "recording_upload", "location_upload"]
+PolicyId = Literal["recording_upload", "location_upload"]
 
 
 def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -20,7 +20,7 @@ def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 def policy_enabled(directory: Path, module: PolicyId) -> bool:
     """Read current policy or its historical default; raise on missing/unsafe state."""
-    if module not in ("legacy_ear", "recording_upload", "location_upload"):
+    if module not in ("recording_upload", "location_upload"):
         raise ValueError("unknown module policy")
     if not directory.is_absolute() or ".." in directory.parts:
         raise ValueError("absolute module state directory required")
@@ -46,7 +46,7 @@ def policy_enabled(directory: Path, module: PolicyId) -> bool:
             type(state.get("results_enabled")) is not bool
         ):
             raise ValueError("bad module state")
-        if module in ("legacy_ear", "recording_upload"):
+        if module == "recording_upload":
             return True
     if module == "location_upload":
         if version < 3:

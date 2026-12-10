@@ -11,6 +11,7 @@ from typing import Literal
 MODULE_ID = r"[a-z][a-z0-9_]{0,54}"
 ASSET_BASENAME = r"[a-z][a-z0-9_-]{0,54}\.(js|css)"
 SETTINGS_BASENAME = r"[a-z][a-z0-9_-]{0,63}\.json"
+RETIRED_MODULES = frozenset({"legacy_ear", "librechat", "collect_librechat"})
 PACKAGED_WEB = "web_modules"
 PACKAGED_INTERNAL = "internal_modules"
 InternalCategory = Literal["core", "extraction"]
@@ -22,7 +23,6 @@ _WEB_CATEGORIES: tuple[tuple[str, WebCategory], ...] = (
 )
 # Layout names are not public IDs. Upload routes and policy wiring use the original IDs.
 _FIXED_IDS = {
-    ("collection", "librechat"): "collect_librechat",
     ("preprocessing", "recording"): "recording_upload",
     ("preprocessing", "location"): "location_upload",
 }
@@ -79,6 +79,8 @@ def web_directories(root: Path) -> Iterator[tuple[Path, str, WebCategory]]:
         for module in base.iterdir():
             if not re.fullmatch(MODULE_ID, module.name) or module.is_symlink():
                 continue
+            if module.name in RETIRED_MODULES:
+                continue
             web = module / "web"
             if web.is_symlink():
                 raise ValueError(f"unsafe Web module directory: {module.name}/web")
@@ -89,6 +91,6 @@ def web_directories(root: Path) -> Iterator[tuple[Path, str, WebCategory]]:
                     raise ValueError(f"ambiguous module registration: {module.name}")
                 yield module, module.name, category
             elif legacy.exists() or legacy.is_symlink():
-                # Old published layouts use directory aliases for three public IDs.
+                # Old published layouts use directory aliases for two public IDs.
                 module_id = _FIXED_IDS.get((category_dir, module.name), module.name)
                 yield web, module_id, category

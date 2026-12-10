@@ -114,7 +114,6 @@ def test_fourth_source_joins_processing_and_channel_settings_stay_independent(
     assert cli.main(["register-settings", "--settings-file", str(settings_path)]) == 0
     settings = ModuleSettingsStore(settings_path)
     assert {row["module_id"] for row in settings.list_modules()} == set(BUILTIN_SOURCE_MODULES)
-    # Separate permissions, files, and applied revisions for all three adapters.
     for name in BUILTIN_SOURCE_MODULES:
         monkeypatch.setenv(PREFIX[name] + "INTAKE_TOKEN", inputs[name].token)
 
@@ -129,50 +128,21 @@ def test_fourth_source_joins_processing_and_channel_settings_stay_independent(
                 "intake_url": url,
                 "intake_token": "env:" + PREFIX[name] + "INTAKE_TOKEN",
                 "checkpoint_dir": str(tmp_path / name),
-                "enabled": name != "uploaded_recording",
+                "enabled": False,
             }
             settings.update(
                 name, ModuleSettingsChange(expected_revision=old["revision"], values=desired)
             )
             path = tmp_path / f"{name}.ndjson"
-            if name == "legacy_ear":
-                row = make_sequential(
-                    "transcript_segment",
-                    {"text": "legacy", "source_system": "ear"},
-                    start=BEGIN,
-                    end=LATER,
-                    collection_channel_id="synthetic-legacy",
-                    preprocessor_id="recording",
-                    preprocessor_version="0.1.0",
-                )
-            elif name == "uploaded_recording":
-                row = make_sequential(
-                    "transcript_segment",
-                    {"text": "upload", "source_system": "ear-native"},
-                    start=BEGIN,
-                    end=LATER,
-                    collection_channel_id="synthetic-upload",
-                    preprocessor_id="recording",
-                    preprocessor_version="0.1.0",
-                )
-            else:
-                row = make_sequential(
-                    "chat_message",
-                    {
-                        "text": "assistant context",
-                        "source_system": "librechat",
-                        "role": "assistant",
-                        "conversation_id": "chat1",
-                        "message_id": "message1",
-                        "revision": 1,
-                    },
-                    start=LATER,
-                    collection_channel_id="synthetic-chat",
-                    preprocessor_id="librechat-chat",
-                    preprocessor_version="0.1.0",
-                )
-            if name != "uploaded_recording":
-                path.write_text(row.model_dump_json() + "\n")
+            row = make_sequential(
+                "transcript_segment",
+                {"text": "upload", "source_system": "ear-native"},
+                start=BEGIN,
+                end=LATER,
+                collection_channel_id="synthetic-upload",
+                preprocessor_id="recording",
+                preprocessor_version="0.1.0",
+            )
             command = [
                 "submit",
                 name,
@@ -183,27 +153,20 @@ def test_fourth_source_joins_processing_and_channel_settings_stay_independent(
             ]
             assert cli.main(command) == 0
             assert settings.get(name)["effective_revision"] == 2
-            if name == "uploaded_recording":
-                assert not (tmp_path / name).exists()
-                # Enabling only this lane must not revise/restart either other lane.
-                edit = settings.get(name)
-                settings.update(
-                    name,
-                    ModuleSettingsChange(
-                        expected_revision=2, values=edit["stored"] | {"enabled": True}
-                    ),
-                )
-                path.write_text(row.model_dump_json() + "\n")
-                assert cli.main(command) == 0
+            assert not (tmp_path / name).exists()
+            edit = settings.get(name)
+            settings.update(
+                name,
+                ModuleSettingsChange(
+                    expected_revision=2, values=edit["stored"] | {"enabled": True}
+                ),
+            )
+            path.write_text(row.model_dump_json() + "\n")
+            assert cli.main(command) == 0
         assert settings.get("uploaded_recording")["effective_revision"] == 3
-        assert (
-            settings.get("legacy_ear")["effective_revision"]
-            == settings.get("librechat")["effective_revision"]
-            == 2
-        )
-        assert len(core.query(Query(SOURCE_EVIDENCE)).items) == 3
+        assert len(core.query(Query(SOURCE_EVIDENCE)).items) == 1
 
-        # A fourth source doesn't need a Storage or Extraction source-specific branch.
+        # Another source doesn't need a Storage or Extraction source-specific branch.
         mail_id: str | None = None
         with httpx.Client(base_url=url, trust_env=False) as http:
             for revision, value in ((2, "revised email"), (1, "old email")):
@@ -263,11 +226,6 @@ def test_fourth_source_joins_processing_and_channel_settings_stay_independent(
         )
         assert mail_id in {entry.depends_on.id for entry in core.dependencies_of(activity.id)}
         assert {row["text"] for row in model.evidence} == {
-            "legacy",
             "upload",
-            "Assistant response (context only): assistant context",
             "revised email",
         }
-        assert [
-            row["kind"] for row in model.evidence if row["text"].endswith("assistant context")
-        ] == ["context"]

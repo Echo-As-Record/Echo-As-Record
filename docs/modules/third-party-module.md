@@ -48,7 +48,7 @@ based-on: 已确认决定 C29、模块 SDK、API 安装目录和隔离集成测�
 | `preprocessing` | `{"accepts_materials":[{"kind":"survey_fix","version":1}],"produces_records":["survey_decoder_result"],"handler":"material_worker_v1"}` | 表明可处理的类型/版本与产出；由获准 worker 处理，`handler` 是协议标识，不是可执行命令。无需前端。 |
 | `application` | `{"reads_records":["survey_decoder_result"],"entry":"web"}` | 可选择 `web`、`service` 或 `worker`。`web` 须提供业务前端，非 Web 应用不强制提供页面；不读记录可声明空数组。 |
 
-处理器的 `produces_records` 描述材料处理的稳定产物；`domain_records` 单独描述模块依据已存观测、反馈或重判维护的公开结果，不表示每次上传都同步产出。录音侧维护 `person` 和 `person_attribution`；位置侧维护 `gps_geocode`、`place` 和 `place_attribution`。录音只在兼容导入 `legacy_ear_evidence` 时可能转换旧 GPS 和手机上下文：这些类型绑定到该输入的 `compatibility_outputs`，不是原生音频处理产物或地点写权限。私有系统回执不列为公开输出。
+处理器的 `produces_records` 描述材料处理的稳定产物；`domain_records` 单独描述模块依据已存观测、反馈或重判维护的公开结果，不表示每次上传都同步产出。录音侧维护 `person` 和 `person_attribution`；位置侧维护 `gps_geocode`、`place` 和 `place_attribution`。原生录音不产出 GPS 或手机上下文，也不持有地点写权限。私有系统回执不列为公开输出。
 
 应用可以显式声明 `reads_record_classes: ["sequential_record"]` 依赖时序记录投影，如 `sequential_records` 通过 `source_timeline` 读取登记为时序记录且当前账号获准的每个具体类型；这不是静态类型名单、`*` 或存储通配授权。普通受管结果接口仍要求 `reads_records` 中列出具体结果类型，并独立检查后端授权。
 

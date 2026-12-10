@@ -125,9 +125,7 @@ def test_domain_ownership_and_registry_projection_are_explicit_without_granting_
     assert isinstance(recording, Preprocessing) and isinstance(location, Preprocessing)
     assert {"person", "person_attribution"} == set(recording.domain_records)
     assert not recording.publishes("gps_point") and not recording.publishes("place")
-    (legacy,) = recording.compatibility_outputs
-    assert (legacy.material.kind, legacy.material.version) == ("legacy_ear_evidence", 1)
-    assert set(legacy.records) == {"gps_point", "phone_info"}
+    assert not recording.compatibility_outputs
     assert location.publishes("gps_point")
     assert set(location.domain_records) == {"gps_geocode", "place", "place_attribution"}
     assert isinstance(app, Application) and app.reads_record_classes == ("sequential_record",)

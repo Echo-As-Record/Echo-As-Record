@@ -14,9 +14,7 @@ from ear_contracts.source_evidence import SOURCE_EVIDENCE
 from .projection import PROJECTORS, Channel, ChannelError
 
 PREFIX: dict[Channel, str] = {
-    "legacy_ear": "EAR_CHANNEL_LEGACY_EAR_",
     "uploaded_recording": "EAR_CHANNEL_UPLOADED_RECORDING_",
-    "librechat": "EAR_CHANNEL_LIBRECHAT_",
 }
 
 INTAKE_PATH = "/v1/source-evidence"

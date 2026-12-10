@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass
 
 import pytest
 from ear_api.app import create_app
@@ -11,7 +10,7 @@ from ear_api.upstream import GatewayError, Upstream
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from tools.ear_module_broker import Observation, serve
+from tools.ear_module_broker import serve
 
 from .conftest import settings
 
@@ -19,21 +18,7 @@ ORIGIN = "http://127.0.0.1:18186"
 API = "/v1/module-center"
 WEB_VIEWS = "/v1/web-views"
 READING_APPS = {"activity_notes", "sequential_records"}
-BASE_MODULES = {"legacy_ear", "collect_librechat", "librechat"} | READING_APPS
-
-
-@dataclass
-class _Host:
-    running: bool = True
-    operations: int = 0
-
-    def observe(self) -> Observation:
-        return Observation("running" if self.running else "stopped")
-
-    def request(self, enabled: bool) -> bool:
-        self.operations += 1
-        self.running = enabled
-        return True
+BASE_MODULES = READING_APPS
 
 
 @pytest.fixture
@@ -41,8 +26,7 @@ def broker(tmp_path):
     stop = threading.Event()
     path = tmp_path / "control"
     tmp_path.chmod(0o700)
-    host = _Host()
-    thread = threading.Thread(target=serve, args=(path, host, stop.is_set), daemon=True)
+    thread = threading.Thread(target=serve, args=(path, stop.is_set), daemon=True)
     thread.start()
     try:
         for _ in range(100):
@@ -51,7 +35,7 @@ def broker(tmp_path):
             stop.wait(0.02)
         else:
             pytest.fail("broker did not start")
-        yield path, host
+        yield path
     finally:
         stop.set()
         thread.join(3)
@@ -79,7 +63,7 @@ def test_defaults_leave_routes_unchanged_and_require_explicit_loopback_admin(tmp
 
 
 def test_independent_no_bearer_toggles_and_boundary(broker):
-    path, host = broker
+    path = broker
     configured = _settings(
         test_no_auth=True, test_no_auth_role="admin", module_center_directory=path
     )
@@ -99,15 +83,6 @@ def test_independent_no_bearer_toggles_and_boundary(broker):
         assert client.get("/results/").status_code == 200
         before = {v["id"]: v for v in client.get(API).json()["modules"]}
         assert set(before) == BASE_MODULES
-        assert before["legacy_ear"]["category"] == "collection"
-        assert before["legacy_ear"]["frontend"] is None
-        collect = before["collect_librechat"]
-        assert collect["category"] == "collection" and not collect["manageable"]
-        assert collect["frontend"] is None and collect["enabled"] is None
-        assert before["librechat"]["category"] == "preprocessing"
-        assert before["legacy_ear"]["state"] == "manual"
-        assert before["legacy_ear"]["name"] == "旧 Ear 导入"
-        assert before["librechat"]["frontend"] is None
         for app_id in READING_APPS:
             app = before[app_id]
             assert app["category"] == "application" and not app["manageable"]
@@ -115,11 +90,8 @@ def test_independent_no_bearer_toggles_and_boundary(broker):
             assert app["frontend"]["view_id"] == app_id.replace("_", "-")
         assert all("config" not in m and "settings" not in m for m in before.values())
         assert client.get("/v1/settings/modules").status_code == 404
-        for module_id in ("legacy_ear", "librechat"):
-            row = before[module_id]
-            assert row["manageable"] and row["enabled"] and row["revision"] == 1
         new = {"enabled": False, "expected_revision": 1}
-        url = API + "/legacy_ear"
+        url = API + "/recording_upload"
         for hdr in (
             {},
             {"Origin": "http://localhost:18186"},
@@ -128,11 +100,15 @@ def test_independent_no_bearer_toggles_and_boundary(broker):
         ):
             assert client.put(url, headers=hdr, json=new).status_code == 403
         ok = {"Origin": ORIGIN, "Sec-Fetch-Site": "same-origin"}
-        for retired in ("results", *READING_APPS, "collect_librechat", "anything"):
+        for retired in (
+            "results",
+            *READING_APPS,
+            "legacy_ear",
+            "librechat",
+            "collect_librechat",
+            "anything",
+        ):
             assert client.put(f"{API}/{retired}", headers=ok, json=new).status_code == 422
-        assert client.put(url, headers=ok, json=new | {"unit": "other.service"}).status_code == 422
-        assert client.put(url, headers=ok, json=new | {"enabled": 0}).status_code == 422
-        assert client.put(url, headers=ok, json=new | {"expected_revision": 9}).status_code == 409
         assert client.put(API + "/recording_upload", headers=ok, json=new).status_code == 404
         assert (
             client.put(
@@ -140,31 +116,10 @@ def test_independent_no_bearer_toggles_and_boundary(broker):
             ).status_code
             == 404
         )
-        assert client.put(url, headers=ok, json=new).json() == {
-            "id": "legacy_ear",
-            "category": "collection",
-            "state": "stopped",
-            "revision": 2,
-            "enabled": False,
-            "pending": False,
-        }
         assert client.get("/", follow_redirects=False).headers["location"] == "/results/"
         assert client.get("/results/").status_code == 200
         assert client.get("/results/results.js").status_code == 200
         assert client.get("/workspace/").status_code == 200
-        assert host.running and host.operations == 0
-        change = client.put(API + "/librechat", headers=ok, json=new)
-        assert change.status_code == 200 and change.json()["pending"]
-        assert client.get("/results/").status_code == 200
-        modules = {}
-        for _ in range(50):
-            modules = {v["id"]: v for v in client.get(API).json()["modules"]}
-            if not modules["librechat"]["pending"]:
-                break
-            threading.Event().wait(0.05)
-        assert modules["librechat"]["state"] == "stopped" and host.operations == 1
-        assert modules["legacy_ear"]["enabled"] is False
-        assert all(modules[app_id] == before[app_id] for app_id in READING_APPS)
 
 
 def test_recording_admission_separate_from_existing_receipts_and_modules(broker, tmp_path):
@@ -172,7 +127,7 @@ def test_recording_admission_separate_from_existing_receipts_and_modules(broker,
 
     from .test_recording_upload import TIME, gateway, wav
 
-    path, host = broker
+    path = broker
     app, wire = gateway(
         tmp_path / "spool",
         public_origin=ORIGIN,
@@ -244,11 +199,10 @@ def test_recording_admission_separate_from_existing_receipts_and_modules(broker,
         )
         again = client.post("/v1/recording-uploads", headers=upload, content=wav())
         assert again.status_code == 200 and again.json()["id"] == receipt
-        assert host.operations == 0
 
 
 def test_settings_navigation_lists_three_management_items_with_the_center(broker):
-    path, host = broker
+    path = broker
     base = dict(test_no_auth=True, test_no_auth_role="admin", module_center_directory=path)
     route = "/v1/settings/navigation"
     management = [
@@ -283,11 +237,10 @@ def test_settings_navigation_lists_three_management_items_with_the_center(broker
         assert old.headers["location"] == "/results/?view=settings"
         assert client.get("/modules/module-center.js").status_code == 404
         assert client.get("/model-settings/").status_code == 200
-        assert host.operations == 0
 
 
 def test_installed_manifest_without_controller_is_display_only(broker, monkeypatch, tmp_path):
-    path, host = broker
+    path = broker
     manifest = ModuleManifest.model_validate(
         {
             "metadata": {
@@ -328,13 +281,12 @@ def test_installed_manifest_without_controller_is_display_only(broker, monkeypat
             json={"enabled": True, "expected_revision": 1},
         )
         assert change.status_code == 422
-        assert host.operations == 0
 
 
 def test_location_policy_is_explicit_and_preserves_owner_receipts(broker):
     from .test_location_upload import BODY, CONFIG, GPS_ID, PATH, make_wire
 
-    path, host = broker
+    path = broker
     cfg = _settings(
         **CONFIG, test_no_auth=True, test_no_auth_role="admin", module_center_directory=path
     )
@@ -387,12 +339,11 @@ def test_location_policy_is_explicit_and_preserves_owner_receipts(broker):
         before.pop("location_upload")
         after.pop("location_upload")
         assert after == before
-        assert host.operations == 0
         assert sum(method == "POST" for method, _ in calls) == 1
 
 
 def test_new_center_accepts_old_socket_list_without_projecting_retired_results(broker, monkeypatch):
-    path, _ = broker
+    path = broker
     real_request = ModuleCenter._request
 
     def legacy_request(self, payload):
@@ -413,56 +364,14 @@ def test_new_center_accepts_old_socket_list_without_projecting_retired_results(b
     result = ModuleCenter(path).list_modules(recording_configured=True, location_configured=True)
     rows = {m["id"]: m for m in result["modules"]}
     assert set(rows) == BASE_MODULES | {"recording_upload", "raw_materials"}
-    assert rows["legacy_ear"]["category"] == "collection"
-    assert rows["legacy_ear"]["manageable"] is True
+    assert set(rows).isdisjoint({"legacy_ear", "collect_librechat", "librechat"})
 
 
-@pytest.mark.parametrize("broker_category", ["preprocessing", "collection"])
-def test_legacy_reclassification_preserves_broker_protocol(monkeypatch, tmp_path, broker_category):
-    calls = []
-
-    def request(self, payload):
-        calls.append(payload)
-        status = {
-            "id": "legacy_ear",
-            "category": broker_category,
-            "enabled": True,
-            "revision": 7,
-            "pending": False,
-            "state": "manual",
-        }
-        if payload == {"op": "list"}:
-            return {"modules": [status]}
-        return status | {"enabled": False, "state": "stopped", "revision": 8}
-
-    monkeypatch.setattr(ModuleCenter, "_request", request)
-    center = ModuleCenter(tmp_path)
-    rows = {m["id"]: m for m in center.list_modules(recording_configured=False)["modules"]}
-    assert rows["legacy_ear"]["category"] == "collection"
-    assert rows["legacy_ear"]["state"] == "manual" and rows["legacy_ear"]["manageable"]
-    assert not rows["collect_librechat"]["manageable"]
-    changed = center.set("legacy_ear", ModuleControl(enabled=False, expected_revision=7))
-    assert changed == {
-        "id": "legacy_ear",
-        "category": "collection",
-        "enabled": False,
-        "revision": 8,
-        "pending": False,
-        "state": "stopped",
-    }
-    assert calls == [
-        {"op": "list"},
-        {"op": "set", "id": "legacy_ear", "enabled": False, "expected_revision": 7},
-    ]
-
-
-@pytest.mark.parametrize(
-    ("module_id", "category"), [("librechat", "collection"), ("legacy_ear", "application")]
-)
-def test_only_legacy_accepts_a_changed_broker_category(monkeypatch, tmp_path, module_id, category):
+@pytest.mark.parametrize("module_id", ["recording_upload", "location_upload"])
+def test_wrong_broker_category_fails_closed(monkeypatch, tmp_path, module_id):
     row = {
         "id": module_id,
-        "category": category,
+        "category": "application",
         "enabled": False,
         "revision": 8,
         "pending": False,

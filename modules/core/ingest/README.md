@@ -5,7 +5,7 @@ doc-type: reference
 
 # 核心收件：手机上传与兼容传输
 
-接收手机 multipart 上传。默认保存到旧 Ear 的 Brain inbox，可按单条事件通知旧 Ear 转写和处理上下文；也可显式切换到预处理的原生录音队列。识别、业务入库和 Octopus 服务发现由各自的服务负责。
+接收手机 multipart 上传。该独立工具默认写历史 Brain inbox 布局；要把新录音交给本版处理，须显式配置原生队列。历史通知协议不是旧 Ear Evidence 导入入口，本版不再交付该导入器。识别、业务入库和 Octopus 服务发现由各自的服务负责。
 
 `ingest` 管配对、直连、中继和旧版上传协议。版本化上传的字节交给[源材料收件](../materials/README.md)，由它持久保存、发回执并按路由分派给预处理模块。
 
@@ -28,14 +28,14 @@ uv run ear-ingest serve --host 0.0.0.0 --port 8791
 |---|---|
 | `EAR_INGEST_TOKEN` | 必需的共享 bearer token；未配置或全空白时启动失败 |
 | `EAR_INGEST_INBOX_ROOT` | 仅旧模式使用，默认 `~/.local/share/ear/inbox/brain`；旧部署可显式设为 `~/.octopus/local/inbox/brain`；测试务必使用临时目录 |
-| `EAR_INGEST_EVENT_URL` | 推荐配置。旧 Ear 可直连的单条事件完整 URL，例如 `http://127.0.0.1:8794/internal/api/ingest/brain-event` |
+| `EAR_INGEST_EVENT_URL` | 仅存量通知协议使用，原生模式不得设置；不是新部署的识别地址 |
 | `EAR_INGEST_NOTIFY_URL` | 兼容旧部署，可选的 `/api/ingest/reconcile` 完整 URL。与 EVENT_URL 互斥 |
 | `EAR_INGEST_NATIVE_ROOT` | 预处理原生队列的私有绝对路径。HTTP 进程还必须同时设置以下两个 PHONE 变量才会启动原生模式。与两种旧通知 URL 均互斥；不读写旧 inbox |
 | `EAR_INGEST_NATIVE_PHONE_DEVICE_ID` | 原生 HTTP 唯一允许的设备 ID，大小写无关。必须是操作者拥有且已核验使用 EarRecorder 会话时钟的设备 |
 | `EAR_INGEST_NATIVE_PHONE_AFTER` | 原生 HTTP 的固定启用时刻，使用带已知偏移的时间（建议 UTC `Z`）。以**实际段起点**为准，从该时刻起接收，不补旧段 |
 | `EAR_INGEST_NATIVE_MAX_BYTES` | 原生上传的请求正文上限（含 multipart 开销），默认 134217728 字节，允许 1–536870912；预处理仍可按媒体类型施加更小的附件上限 |
 
-公开的 `GET /health` 返回 `{"ok": true}`，用于探测接收进程存活。旧 Ear、磁盘空间和通知连接需分别检查。CLI 默认绑定 `127.0.0.1:8791`，可用 `--host`、`--port` 修改。文件锁采用 POSIX `flock`，支持本机 macOS/Linux；部署文件系统须支持该锁与原子 rename。
+公开的 `GET /health` 返回 `{"ok": true}`，用于探测接收进程存活。磁盘空间、下游队列或历史通知连接需分别检查。CLI 默认绑定 `127.0.0.1:8791`，可用 `--host`、`--port` 修改。文件锁采用 POSIX `flock`，支持本机 macOS/Linux；部署文件系统须支持该锁与原子 rename。
 
 ## 原生自动接入（可选）
 
@@ -119,7 +119,7 @@ record 保留上传字段，增加 `id` 和 `files` 清单，JSON 使用 UTF-8�
 
 ## 旧 Ear 通知与兼容差异
 
-配置 `EAR_INGEST_EVENT_URL` 后，接收端独立保存每个附件，再异步 POST 一条 `brain.record.received` 到指定的旧 Ear。两端须看到相同绝对路径的 inbox，通常都在 Mac 上。上传响应只确认文件和投递状态已保存。旧 Ear 暂停、离线或重启期间，手机仍可持续上传。接收端重启后继续待办，不扫描其他来源的记录，也不追发启用前就存在的文件。
+以下记录既有部署的传输和回执语义，不是本版业务入库或识别部署指南。在存量通知模式下，接收端独立保存每个附件，再异步 POST 一条 `brain.record.received` 到指定的旧 Ear。两端须看到相同绝对路径的 inbox，通常都在 Mac 上。上传响应只确认文件和投递状态已保存。旧 Ear 暂停、离线或重启期间，手机仍可持续上传。接收端重启后继续待办，不扫描其他来源的记录，也不追发启用前就存在的文件。
 
 | 类型 | 定向投递行为 |
 |---|---|
@@ -136,9 +136,9 @@ SELECT seq, instance, record_id, kind, capture_id, pipeline_run_id, accepted_at
 FROM receipts WHERE seq > 0 ORDER BY seq;
 ```
 
-网络错误、无效响应及旧 Ear 的 `retry` 会退避 1 秒至 5 分钟，再次投递同一条。旧 Ear 明确返回 `rejected` 才终止该版本。相同内容的重传保留受理状态，修改后的 record 或附件会重新投递。远端接受与本地写回之间发生崩溃可导致重复调用，依赖旧 Ear 的 capture / Context 幂等规则。上传 token 不发给旧 Ear。切换独立部署时要同时选用该部署的 inbox 和队列。
+网络错误、无效响应及旧 Ear 的 `retry` 会退避 1 秒至 5 分钟，再次投递同一条。旧 Ear 明确返回 `rejected` 才终止该版本。相同内容的重传保留受理状态，修改后的 record 或附件会重新投递。远端接受与本地写回之间发生崩溃可导致重复调用，依赖旧 Ear 的 capture / Context 幂等规则。上传 token 不发给旧 Ear。
 
-历史部署可单独配置 `EAR_INGEST_NOTIFY_URL`。它在上传后后台 POST 一次全 inbox reconcile（5 秒超时），失败只记录日志。此旧接口可绕过自动摄取暂停开关；需要持久重试和暂停控制时使用 `EAR_INGEST_EVENT_URL`。两个变量均未设置时只写 inbox。
+历史部署可单独配置 `EAR_INGEST_NOTIFY_URL`。它在上传后后台 POST 一次全 inbox reconcile（5 秒超时），失败只记录日志。此旧接口可绕过自动摄取暂停开关；与具备持久重试的历史单条通知协议不同。两个变量均未设置时只写 inbox。
 
 与 brain channel 的已知差异：
 
@@ -243,7 +243,7 @@ uv run ear-ingest pair --relay http://ear.example.org:8080
 
 这种 FRP 配置只连接专用加密入口。手机与 Mac 以邀请中的随机秘密完成加密配对，再用每台手机的独立凭据派生请求、响应和回执密钥。每个请求使用随机标识，录音和 GPS 分块用 AES-256-GCM 加密；Mac 验证完整结束帧后提交给本地接口。手机校验与该请求绑定的回执后才将附件标为已上传。中继能看到设备标识、传输时间和大小。如需常驻，可为加密入口和配对服务分别配置用户 LaunchAgent（例如 `com.prts.ear-ingest-relay` 和 `com.prts.ear-paired-relay`）。不同 Mac 使用各自分配的子域名。
 
-同一接收地址的直连（示例 8791）、配对（8792）与加密入口（18873）应使用相同接收配置。旧模式定向投递时，各进程使用同一个 `EAR_INGEST_EVENT_URL`，并让 `EAR_INGEST_INBOX_ROOT` 与旧 Ear 看到的绝对路径一致；原生模式改用同一私有队列和设备门控，旧通知 URL 留空。识别和预处理入库的结果见[适配器说明](../../preprocessing/recording/README.md)。
+同一接收地址的直连（示例 8791）、配对（8792）与加密入口（18873）应使用相同接收配置。使用原生录音时，各进程使用同一私有队列和设备门控，旧通知 URL 留空。识别和预处理入库的结果见[适配器说明](../../preprocessing/recording/README.md)。
 
 中继地址通过 `EAR_INGEST_RELAY_URL` 或 `pair --relay` 配置。HTTP 加密中继还须设置 `EAR_INGEST_HTTP_RELAY` 为完全相同的根地址；默认不允许 HTTP 中继。手机仅使用配对得到的地址。
 

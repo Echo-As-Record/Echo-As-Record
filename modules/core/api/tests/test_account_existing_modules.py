@@ -5,7 +5,6 @@ import json
 import sys
 import wave
 from contextlib import closing
-from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,7 +13,7 @@ import pytest
 from ear_adapter import native_worker_cli
 from ear_adapter.recording_intake import RecordingIntake
 from ear_api.multiuser import MultiuserSettings, create_multiuser_app
-from ear_contracts import DEFAULT_REGISTRY, DataChanged, Registry, SemanticRecord, new_id
+from ear_contracts import DataChanged, Registry, SemanticRecord, new_id
 from ear_extraction.domain import Call
 from ear_extraction.orchestration import ExtractionService
 from ear_extraction.worker import tick
@@ -26,13 +25,10 @@ from ear_materials.builtin_dispatch import main as dispatch
 from ear_recording_attribution.matching import MatchConfig
 from ear_recording_attribution.service import AttributionService
 from ear_storage.core_deployment import core_mvp_registry
-from ear_storage_client import AppendRaw, Context, Create, MemoryStorage, Query
+from ear_storage_client import AppendRaw, MemoryStorage, Query
 from ear_storage_client.wire import decode_read, decode_request, encode_read_result, encode_result
 from fastapi.testclient import TestClient
 from geo_adapter import __main__ as geo_cli
-from librechat_adapter import __main__ as chat_cli
-from librechat_adapter.registry import CHAT_TYPES, with_chat_types
-from librechat_adapter.testing import attachment, blob, conversation, end, header, join, message
 
 ORIGIN = "http://127.0.0.1:18286"
 START = "2026-11-01T10:00:00Z"
@@ -60,11 +56,11 @@ class Lane:
         self.name, self.root, self.port = name, root, port
         root.mkdir(mode=0o700)
         self.url = f"http://127.0.0.1:{port}"
-        self.web, self.api, self.chat, self.gps, self.publish, self.geo = (
-            (name + str(i)) * 21 + name for i in range(6)
+        self.web, self.api, self.gps, self.publish, self.geo = (
+            (name + str(i)) * 21 + name for i in range(5)
         )
         self.phone = ("ab" if name == "a" else "cd") * 32
-        self.memory = MemoryStorage(registry=with_chat_types(registry))
+        self.memory = MemoryStorage(registry=registry)
         self.reader = self.memory.client("api")
         self.calls, self.events = [], []
         self.memory.client("dependency").subscribe("dependency.changes", self.events.append)
@@ -76,8 +72,7 @@ class Lane:
         if (token, path) == (self.publish, "/v1/recording-publish/identity"):
             return httpx.Response(200, json={"codec": 1, "scope": "recording_publish"})
         grants = {
-            self.api: {"activity", "artifact", "feedback", "extraction_run", *CHAT_TYPES},
-            self.chat: set(CHAT_TYPES),
+            self.api: {"activity", "artifact", "feedback", "extraction_run"},
             self.gps: {"gps_point"},
             self.geo: {"gps_point", "gps_geocode"},
         }
@@ -116,7 +111,6 @@ class Lane:
             ops, ctx = decode_request(json.dumps(body))
             allowed = {
                 self.api: {"feedback"},
-                self.chat: set(CHAT_TYPES),
                 self.gps: {"gps_point"},
                 self.publish: AUDIO,
                 self.geo: {"gps_geocode"},
@@ -134,7 +128,6 @@ class Lane:
         return {
             "public_origin": ORIGIN,
             "storage_url": self.url,
-            "chat_evidence_read": True,
             "bindings": [
                 {"subject": self.name, "role": "user", "token": self.web, "storage_token": self.api}
             ],
@@ -161,110 +154,8 @@ def make_lanes(
 
 
 @pytest.fixture
-def lanes(tmp_path, monkeypatch):
-    return make_lanes(tmp_path, monkeypatch, DEFAULT_REGISTRY)
-
-
-@pytest.fixture
 def extraction_lanes(tmp_path, monkeypatch):
     return make_lanes(tmp_path, monkeypatch, core_mvp_registry())
-
-
-def test_librechat_capture_processing_and_existing_app_reads(lanes):
-    activity_id, artifact_id = new_id(), new_id()
-    for lane, other in (lanes, lanes[::-1]):
-        before = list(other.calls)
-        volume = lane.root / "volume"
-        volume.mkdir(mode=0o700)
-        config = private_json(
-            lane.root / "librechat.json",
-            {
-                "EAR_LIBRECHAT_STORAGE_URL": lane.url,
-                "EAR_LIBRECHAT_STORAGE_TOKEN": lane.chat,
-                "EAR_LIBRECHAT_FILE_ROOT": str(volume),
-                "EAR_LIBRECHAT_COLLECTION_CHANNEL_ID": f"lc-{lane.name}",
-                "EAR_LIBRECHAT_FULL_EVERY_HOURS": "0",
-                "EAR_LIBRECHAT_FILE_MODE": "600",
-            },
-        )
-        export = lane.root / "export.ndjson"
-        data = f"attachment-{lane.name}".encode()
-        export.write_text(
-            "".join(
-                join(
-                    [
-                        header(),
-                        conversation(),
-                        blob(1, data),
-                        attachment(blob_id=1),
-                        message(text=f"message-{lane.name}"),
-                        end(),
-                    ]
-                )
-            )
-        )
-        args = ["once", "--config", str(config), "--from-file", str(export), "--full"]
-        for _ in range(2):  # full import followed by exact replay
-            assert chat_cli.main(args, env={}) == 0
-        assert [len(lane.rows(t)) for t in CHAT_TYPES] == [1, 1, 1]
-        (file,) = lane.rows("chat_attachment")
-        ref = file.payload["file_ref"]["path"]
-        assert (volume / ref).read_bytes() == data
-        assert not (other.root / "volume" / ref).exists()
-        assert (volume / "librechat" / "state" / f"lc-{lane.name}.json").is_file()
-        assert {token for token, _ in lane.calls} == {lane.chat}
-        assert other.calls == before
-        lane.memory.client("extraction").write(
-            [
-                Create(
-                    "activity",
-                    activity_id,
-                    {"title_md": f"activity-{lane.name}"},
-                    event_start=datetime.fromisoformat(START),
-                    event_end=datetime.fromisoformat(END),
-                ),
-                Create(
-                    "artifact",
-                    artifact_id,
-                    {"activity_id": activity_id, "body_md": f"# note-{lane.name}"},
-                    event_start=datetime.fromisoformat(START),
-                    event_end=datetime.fromisoformat(END),
-                ),
-            ],
-            Context.system(),
-        ).check()
-    settings = MultiuserSettings.model_validate({"accounts": [lane.account() for lane in lanes]})
-    with TestClient(create_multiuser_app(settings), base_url=ORIGIN) as web:
-        views = web.get("/v1/web-views").json()["modules"]
-        assert {"activity_notes", "sequential_records"} <= {view["id"] for view in views}
-        for lane, other in (lanes, lanes[::-1], lanes):
-            before = list(other.calls)
-            result = web.get(f"/v1/records/activity/{activity_id}", headers=auth(lane.web))
-            assert result.status_code == 200
-            assert result.json()["payload"]["title_md"] == f"activity-{lane.name}"
-            note = web.get(f"/v1/records/artifact/{artifact_id}", headers=auth(lane.web))
-            assert note.status_code == 200
-            assert note.json()["payload"]["body_md"] == f"# note-{lane.name}"
-            timeline = web.get(
-                "/v1/source-timeline",
-                headers=auth(lane.web),
-                params={
-                    "start": START,
-                    "end": END,
-                    "kind": "chat_message",
-                    "source": "librechat",
-                },
-            )
-            assert timeline.status_code == 200, timeline.text
-            assert [row["text"] for row in timeline.json()["items"]] == [f"message-{lane.name}"]
-            assert other.calls == before
-    for lane in lanes:
-        assert lane.memory.run_until_idle() == 5
-        assert {e.data_id for e in lane.events} == {
-            activity_id,
-            artifact_id,
-            *(row.id for t in CHAT_TYPES for row in lane.rows(t)),
-        }
 
 
 MODEL = f"""

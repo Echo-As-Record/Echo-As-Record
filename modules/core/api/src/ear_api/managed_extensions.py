@@ -37,7 +37,7 @@ def load_managed_catalog(directory: Path | None, grants: Iterable[str]) -> Insta
         if key in STOCK_MODULES or key not in authorized:
             continue
         # New bundled packages and externally installed packages use the same extension
-        # lane. Only the seven prewired legacy modules inherit host policy grants.
+        # lane. Only prewired stock modules inherit host policy grants.
         module.validate_extension_identity()
         assets: dict[str, bytes] = {}
         for name in module.declared_assets:

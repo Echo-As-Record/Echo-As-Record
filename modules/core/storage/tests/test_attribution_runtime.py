@@ -10,8 +10,6 @@ from contextlib import ExitStack, suppress
 from functools import partial
 
 import pytest
-from ear_adapter import AdapterConfig, AlreadyIngested, Ingested, Runner
-from ear_adapter.testing import FakeLocator, FakeSource, evidence_json
 from ear_contracts import (
     Cause,
     ReevaluationRequested,
@@ -37,6 +35,8 @@ from ear_storage_client.testing import make_raw, make_sequential
 from ear_storage_client.worker_transactions import CommitJournal
 from nats.js.errors import NotFoundError
 from starlette.responses import Response
+
+from tests.synthetic_observations import observations, publish
 
 from .test_api_gateway_integration import Harness, loopback
 from .test_relay import reader
@@ -185,17 +185,8 @@ def test_import_feedback_and_finish_through_broker(attribution_runtime, profile,
         location, location_journal = worker(rt, LOCATION)
         rt.stack.callback(location_journal.close)
         location.subscribe()
-        source = FakeSource({"cap-1": evidence_json()})
-
-        def importer():
-            return Runner(
-                source=source,
-                storage=rt.clients["adapter"],
-                locator=FakeLocator(),
-                config=AdapterConfig(collection_channel_id="test-legacy-ear"),
-            )
-
-        assert isinstance(importer().run_once(capture_ids=["cap-1"]).outcomes[0], Ingested)
+        inputs = observations(distinct_people=False)
+        publish(rt.clients["adapter"], inputs)
         assert relay(rt).delivered > 0
         rt.clients[RECORDING].run_until_idle()
         attrs = rt.clients[RECORDING].query(Query("person_attribution")).items
@@ -207,7 +198,7 @@ def test_import_feedback_and_finish_through_broker(attribution_runtime, profile,
         assert rt.clients[LOCATION].get(attrs[0].id) is None
         assert rt.clients[RECORDING].count(Query("person")) == 1
         assert rt.clients[LOCATION].count(Query("place")) == 1
-        assert isinstance(importer().run_once(capture_ids=["cap-1"]).outcomes[0], AlreadyIngested)
+        publish(rt.clients["adapter"], inputs)
         current = next(a for a in attrs if a.payload["target_type"] == "person")
         source_voice = rt.clients[RECORDING].get(current.payload["subject_id"])
         assert isinstance(source_voice, SequentialRecord)

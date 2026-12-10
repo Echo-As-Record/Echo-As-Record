@@ -22,7 +22,7 @@ import pytest
             ["NATIVE_PROFILE", "NATIVE_ADAPTER_VERSION", "native_input_key"],
         ),
         ("ear_contracts.native_audio", "ear_contract_primitives.ids", ["deterministic_id"]),
-        ("ear_contracts.optional_sources", "ear_librechat_contracts.chat", ["CHAT_TYPES"]),
+        ("ear_contracts.optional_sources", "ear_contracts.chat", ["CHAT_TYPES"]),
     ],
 )
 def test_legacy_paths_reexport_the_owned_contract(

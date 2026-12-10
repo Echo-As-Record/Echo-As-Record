@@ -31,14 +31,14 @@ based-on: 负责人确认的模块职责、术语、逐渠道适配、设置入�
 
 ## 渠道与记录
 
-旧 Ear 已处理录音导入、录音上传、LibreChat 会话导入各自维护入口、凭据、设置、进度和失败恢复。多个渠道可以共用一个预处理模块，例如手机和电脑上传的录音都交给录音预处理。旧 Ear 导入直接转换已识别的结果；上传录音走原生识别，LibreChat 导入转换聊天记录。
+每个渠道分别维护入口、凭据、进度和失败恢复。手机和电脑采集的音频可以交给同一个录音预处理器；这不会合并两端的来源身份。
 
 聊天、音频和 GPS 各有载荷格式，共用来源、UTC 事件时间（点或区间）、入库时间、来源对象标识、修订与去重约定。`source_evidence` 中 `text` 可作为活动或产物的证据；`context` 仅补充上下文，活动时长按证据计算。保留原证据及修订，提取读取适用的最新修订并引用具体记录。时间相近或内容相似的跨渠道材料保留各自的来源身份。自动回填、重提取及跨渠道冲突选优留待后续设计。
 
 ## 源码归属
 
-- 采集：[`collection/librechat`](../../modules/collection/librechat/README.md) 与 [`collection/legacy_ear`](../../modules/collection/legacy_ear/README.md) 各自维护取材和源协议。
-- 预处理：[`recording`](../../modules/preprocessing/recording/README.md) 负责录音和人物归属，也转换旧 Ear 已识别的录音；[`location`](../../modules/preprocessing/location/README.md) 负责 GPS、地点归属和逆地理编码；[`librechat`](../../modules/preprocessing/librechat/README.md) 负责聊天记录转换。录音和位置的上传界面随各自模块维护。两个模块各自持有本域写入权限，提交自己的归属关系。演示版只支持新分域库，不从旧库接管归属关系。
+- 采集：手机和电脑由各自客户端取材；服务端统一接收材料。本版没有内置的 LibreChat 采集或旧 Ear 导入渠道。
+- 预处理：[录音](../../modules/preprocessing/recording/README.md)负责录音和人物归属；[位置](../../modules/preprocessing/location/README.md)负责 GPS、地点归属和逆地理编码。上传界面随各自模块维护；两个模块分别持有本域写入权限。演示版只支持新分域库，不从旧库接管归属关系。
 - 采集、预处理和应用可在模块内提供可选的 `web/` 视图。Web 宿主发现受信安装包的视图并负责挂载。
 
 ## 采集与收件的边界
@@ -53,14 +53,14 @@ based-on: 负责人确认的模块职责、术语、逐渠道适配、设置入�
 
 ## 当前交付范围
 
-- [核心源材料收件](../../modules/core/materials/README.md)：配对客户端可分别上传录音和 GPS。现有网页及旧手机入口保留；LibreChat 单轮导出与指定旧 Ear 录音可显式使用持久收件，既有默认路径继续可用。iOS 联调待安排。
+- [核心源材料收件](../../modules/core/materials/README.md)：配对客户端可分别上传录音和 GPS。现有网页及旧手机入口保留。iOS 联调待安排。
 - [录音预处理](../../modules/preprocessing/recording/README.md)与[位置预处理](../../modules/preprocessing/location/README.md)：分别处理材料、拥有对应的归属结果。
 - [通用渠道证据](../../ai-docs/channel-evidence.md)与[存储证据入口](../../modules/core/storage/ai-docs/interface.md)：部署管理员显式启用并逐身份授权，接收已标准化的业务证据。
 - [活动提取](../../modules/extraction/activity/README.md)：仅转写路径与手动通用提取并存，通用证据读取默认关闭。
 
 ## 模块中心
 
-本地进程及收件开关由显式配置的回环管理员入口管理，覆盖 LibreChat 预处理、旧 Ear 手动采集以及已配置的录音和位置收件。关掉收件后拒绝新上传，已有回执仍可查询。旧 Ear 采集卡片归入采集菜单，由录音预处理转换结果；LibreChat 采集与预处理分别登记。
+已配置的录音和位置收件受模块开关控制。关掉收件后拒绝新上传，已有回执仍可查询。
 
 ### 模块清单与安装目录
 

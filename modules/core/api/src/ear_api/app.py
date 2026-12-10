@@ -332,7 +332,11 @@ def create_app(
         return policy_enabled(module, policy) and (center is None or center.policy_enabled(module))
 
     def chat_enabled(policy: PolicySnapshot | None = None) -> bool:
-        return settings.chat_evidence_read and policy_enabled("librechat", policy)
+        # Removing the producer must not silently grant previously hidden history.
+        if not settings.chat_evidence_read or account_controls is None:
+            return settings.chat_evidence_read
+        saved = policy or account_controls.snapshot()
+        return saved.global_saved("librechat").enabled and saved.saved("librechat").enabled
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_request, _exc):
@@ -712,10 +716,11 @@ def create_app(
             dict(zip(("start", "end"), item.split("/"), strict=True)) for item in raw
         ]
         ranges = parse_days(days)
-        result = (
-            remote.week_coverage(binding, days)
-            if time_projection is None
-            else remote.week_coverage(binding, days, shift=time_projection.coverage_shift())
+        result = remote.week_coverage(
+            binding,
+            days,
+            include_chat=chat_enabled(),
+            shift=time_projection.coverage_shift() if time_projection is not None else None,
         )
         if (
             result.keys() != {"slot_seconds", "timeline", "activity"}

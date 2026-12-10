@@ -29,7 +29,7 @@ from ear_storage.schema import (
     writer,
 )
 
-BUILTIN_SOURCE_MODULES = ("legacy_ear", "uploaded_recording", "librechat")
+BUILTIN_SOURCE_MODULES = ("uploaded_recording",)
 # Fixed dedup namespace for this intake contract, not an adapter-supplied software version.
 _ADAPTER_VERSION = "source-evidence/1"
 

@@ -34,6 +34,7 @@ from ear_api.module_web_paths import (
     MODULE_ID,
     PACKAGED_INTERNAL,
     PACKAGED_WEB,
+    RETIRED_MODULES,
     SETTINGS_BASENAME,
     WebCategory,
     internal_directories,
@@ -82,6 +83,7 @@ class InstalledModule:
         if (
             m.api_version not in (1, 2)
             or m.metadata.id in _RESERVED_IDS
+            or m.metadata.id in RETIRED_MODULES
             or not _EXTERNAL_ID.fullmatch(m.metadata.id)
             or (m.frontend is not None and (m.frontend.home or m.frontend.path is not None))
         ):
@@ -173,6 +175,7 @@ def _manifest_paths(package_dir: Path) -> Iterator[tuple[Path, str, WebCategory 
         for directory in installed.iterdir():
             if (
                 re.fullmatch(MODULE_ID, directory.name)
+                and directory.name not in RETIRED_MODULES
                 and not directory.is_symlink()
                 and directory.is_dir()
             ):

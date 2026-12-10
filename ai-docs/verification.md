@@ -65,7 +65,7 @@ G1–G4 对应 MVP 八步业务流；G5–G7 各自取证。对固定证据用�
 ## 既有模块的多用户隔离
 
 - [配置生成器测试](../tests/test_account_runtime.py)验证同一镜像和入口复用、配置与挂载隔离及错误资源拒绝。
-- [渠道与业务集成](../modules/core/api/tests/test_account_existing_modules.py)用原 LibreChat 命令检验各户取材和时序阅读；另一条链路从配对手机协议出发，跑通通用材料收件、录音/GPS 分派、原生录音 worker、地理编码、归属与显式活动提取，再用 Web API 验证活动和笔记的来源与权限。该层使用内存 Storage/事件和识别、地图、生成替身。
+- [渠道与业务集成](../modules/core/api/tests/test_account_existing_modules.py)覆盖配对手机协议、通用材料收件、录音/GPS 分派、原生录音 worker、地理编码、归属与显式活动提取，并用 Web API 验证活动和笔记的来源与权限。该层使用内存 Storage/事件和识别、地图、生成替身。原 LibreChat 取材验收属于退役模块的历史记录。
 - [事件集成](../modules/core/storage/tests/test_account_event_isolation.py)用同一个 PostgreSQL daemon 的两个数据库及分别带凭据的两个 JetStream 实例，验证相同记录 ID、请求 ID 和订阅名各自独立，凭据双向拒绝；同时启用 `EAR_RUN_POSTGRES_TESTS=1` `EAR_RUN_NATS_TESTS=1`。此项不证明两户已共用同一 JetStream 的认证域。
 
 ### 双账号从录音到笔记

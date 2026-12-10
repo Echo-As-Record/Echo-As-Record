@@ -146,10 +146,10 @@ def test_distinct_scope_global_ceiling_and_revocation(lane):
     scope, user = rows(web, KEY_A)
     assert scope == "account"
     categories = {row["category"] for row in user.values()}
-    assert categories == {"collection", "preprocessing", "application"}
+    assert categories == {"preprocessing", "application"}
     assert all(not row["enabled"] and not row["effective_enabled"] for row in user.values())
     assert user["recording_upload"]["readiness"] == "runtime_not_ready"
-    assert user["librechat"]["readiness"] == "runtime_not_observed"
+    assert set(user).isdisjoint({"legacy_ear", "collect_librechat", "librechat"})
     assert user["location_upload"]["ready"] is True
     assert user["activity_notes"]["ready"] is True
     assert web.get("/v1/session", headers=auth(KEY_A)).json()["account_module_controls"]
@@ -221,7 +221,8 @@ def test_application_reads_follow_lane_policy_without_masking_core_records(lane,
     not_found = {"code": "not_found"}
     data = {}
 
-    def shared_coverage(upstream, binding, days):
+    def shared_coverage(upstream, binding, days, *, include_chat, shift):
+        assert not include_chat and shift is None
         assert days == [{"start": START, "end": END}]
         assert (binding.subject, upstream.settings.storage_url) in {
             ("preview-a", "http://storage-a.invalid"),
@@ -433,7 +434,7 @@ def test_disabled_recording_and_gps_reject_real_posts_but_keep_receipts(lane, tm
 
 
 def test_chat_gate_covers_both_read_paths_without_starting_runtime(lane):
-    web, owner, other, _, _ = lane
+    web, owner, other, root, _ = lane
     row = record("chat_message", "librechat", source_system="librechat", text="synthetic-message")
     evidence = source_evidence_record(
         source_id="synth",
@@ -454,8 +455,26 @@ def test_chat_gate_covers_both_read_paths_without_starting_runtime(lane):
     # generic source-evidence itself was enabled. Chat timeline never queries.
     assert owner.client.gets == [row.id, evidence.id] and not owner.client.queries
     assert sum(path == "v1/read" for _, path, _ in other.requests) == 2
-    result = control(web, KEY_A, "librechat", True).json()
-    assert result["effective_enabled"] and not result["ready"]
+    for module in ("librechat", "collect_librechat", "legacy_ear"):
+        assert control(web, KEY_A, module, True).status_code == 404
+        assert control(web, ADMIN, module, True).status_code == 404
+
+    # An upgraded account may retain its previously authorized historical reads.
+    def old_policy(filename, enabled):
+        saved = root / filename
+        saved.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "modules": {
+                        "librechat": {"enabled": enabled, "revision": 2},
+                    },
+                }
+            )
+        )
+        saved.chmod(0o600)
+
+    old_policy("account-preview-a.json", True)
     assert web.get("/v1/session", headers=auth(KEY_A)).json()["chat_evidence_read"]
     assert web.get(timeline, headers=auth(KEY_A)).status_code == 404
     assert not owner.client.queries
@@ -466,7 +485,7 @@ def test_chat_gate_covers_both_read_paths_without_starting_runtime(lane):
         assert web.get(path, headers=auth(KEY_B)).status_code == 404
     assert control(web, KEY_A, "sequential_records", True).status_code == 200
     assert web.get(timeline, headers=auth(KEY_A)).status_code == 200
-    assert control(web, ADMIN, "librechat", False).status_code == 200
+    old_policy("global.json", False)
     for path in (timeline, direct, generic):
         assert web.get(path, headers=auth(KEY_A)).status_code == 404
     assert web.get("/v1/records/chat_message", headers=auth(KEY_A)).status_code == 404

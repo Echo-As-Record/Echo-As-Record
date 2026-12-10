@@ -47,7 +47,7 @@ from ear_api.managed_extensions import load_managed_catalog
 from ear_api.models import load_json_object
 from ear_api.module_manifests import InstalledCatalog, discover_installed_modules
 from ear_api.module_tasks import ModuleTaskDispatch, ModuleTasks, ModuleTaskSettings
-from ear_api.module_web_paths import ASSET_BASENAME, MODULE_ID
+from ear_api.module_web_paths import ASSET_BASENAME, MODULE_ID, RETIRED_MODULES
 from ear_api.storage_socket import PrivateStorageRoot, StorageSocketRoot
 from ear_api.upstream import GatewayError, Upstream
 from ear_api.user_modules import UserModules
@@ -237,7 +237,8 @@ class MultiuserSettings(ModuleTaskSettings):
         elif grants or self.has_managed_callers or self.managed_materials_directory is not None:
             raise ValueError("managed extensions require a trusted modules directory")
         if len(set(grants)) != len(grants) or any(
-            not re.fullmatch(MODULE_ID, key) or key in STOCK_MODULES for key in grants
+            not re.fullmatch(MODULE_ID, key) or key in STOCK_MODULES or key in RETIRED_MODULES
+            for key in grants
         ):
             raise ValueError("invalid managed extension grants")
         ordinary_subjects: set[str] = set()

@@ -8,8 +8,6 @@ dependencies = []
 [dependency-groups]
 dev = [
     "ear-contracts",
-    "ear-collect-legacy",
-    "ear-collect-librechat",
     "ear-recording-interface",
     "ear-materials",
     "ear-storage-client",
@@ -17,7 +15,6 @@ dev = [
     "ear-storage",
     "ear-preprocess-recording",
     "ear-preprocess-location",
-    "ear-preprocess-librechat",
     "ear-habit",
     "ear-dependency",
     "ear-device-exchange",
@@ -42,8 +39,6 @@ package = false
 members = [
     "modules/applications/habit",
     "modules/applications/sequential_records",
-    "modules/collection/legacy_ear",
-    "modules/collection/librechat",
     "modules/core/api",
     "modules/core/dependency",
     "modules/core/device_exchange",
@@ -57,8 +52,6 @@ members = [
     "modules/core/storage",
     "modules/core/storage/client",
     "modules/extraction/activity",
-    "modules/preprocessing/librechat",
-    "modules/preprocessing/librechat/contracts",
     "modules/preprocessing/location",
     "modules/preprocessing/location/contracts",
     "modules/preprocessing/recording",
@@ -70,11 +63,8 @@ members = [
 ear-contract-primitives = { workspace = true }
 ear-location-contracts = { workspace = true }
 ear-recording-contracts = { workspace = true }
-ear-librechat-contracts = { workspace = true }
 
 ear-contracts = { workspace = true }
-ear-collect-legacy = { workspace = true }
-ear-collect-librechat = { workspace = true }
 ear-recording-interface = { workspace = true }
 ear-materials = { workspace = true }
 ear-storage-client = { workspace = true }
@@ -82,7 +72,6 @@ ear-module-sdk = { workspace = true }
 ear-storage = { workspace = true }
 ear-preprocess-recording = { workspace = true }
 ear-preprocess-location = { workspace = true }
-ear-preprocess-librechat = { workspace = true }
 ear-habit = { workspace = true }
 ear-dependency = { workspace = true }
 ear-device-exchange = { workspace = true }

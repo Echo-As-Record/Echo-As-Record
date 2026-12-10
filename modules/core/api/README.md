@@ -107,14 +107,13 @@ based-on: 重构基线 10f8d0d 的 modules/core/api、测试与部署接线；�
 ### 可信宿主与适配器接线
 
 宿主根据受保护的部署配置，使用同一路径创建 `ear_api.module_settings.ModuleSettingsStore(path)`。
-只把 `store.bind(module_id)` 得到的 `ModuleSettingsBinding` 交给对应适配器；标准内置 ID 是
-`legacy_ear`、`uploaded_recording`、`librechat`。宿主从固定部署接线选 ID；适配器仅持绑定对象。
+只把 `store.bind(module_id)` 得到的 `ModuleSettingsBinding` 交给对应适配器。宿主从固定部署接线选 ID；适配器仅持绑定对象。
 把 store、文件路径和管理员凭据留在宿主，加载的 Python 代码和同 UID 进程须属于同一信任边界。
 需要使用此接口时，由宿主配置文件并显式注册内置适配器。
 
 ```python
 # Host wiring: choose the fixed ID before invoking the adapter wrapper.
-binding = store.bind("legacy_ear")
+binding = store.bind("example_processor")
 
 # In the wrapper, using only its injected binding:
 snapshot = binding.register(
@@ -234,7 +233,7 @@ Ear Web 宿主管理导航、设置、明暗主题、侧栏和主区。位置信
 
 ### 模块目录与设置导航
 
-API 启动时读取可信安装包各自的 `manifest.json`；业务视图的源码和清单在 `modules/{applications,preprocessing,collection}/<module>/web/`，发布时按原目录层级装入 API 包的 `web_modules/`。录音与位置的目录分别是 `recording/web/` 和 `location/web/`，清单 ID 与资源 URL 仍使用 `recording_upload` 和 `location_upload`。仅提供登记信息的清单仍可位于 `ear_api/installed_modules/<module_id>/`。增删包后重新启动 API 即可刷新目录。 旧 Ear 采集使用原控制 ID `legacy_ear`；LibreChat 采集使用 `collect_librechat`，LibreChat 预处理使用 `librechat`。
+API 启动时读取可信安装包各自的 `manifest.json`；业务视图的源码和清单在 `modules/{applications,preprocessing,collection}/<module>/web/`，发布时按原目录层级装入 API 包的 `web_modules/`。录音与位置的目录分别是 `recording/web/` 和 `location/web/`，清单 ID 与资源 URL 仍使用 `recording_upload` 和 `location_upload`。仅提供登记信息的清单仍可位于 `ear_api/installed_modules/<module_id>/`。增删包后重新启动 API 即可刷新目录。退役的 `legacy_ear`、`collect_librechat`、`librechat` 不参与发现、运行或设置操作。旧保存设置可继续加载，不重置其他模块修订。
 
 `GET /v1/web-views` 仅提供已配置的业务视图元信息。业务入口可声明 `frontend.view_id` 和按加载顺序列出的同包 JS/CSS；唯一声明 `frontend.home: true` 的视图成为默认页，否则显示通用首页。宿主只通过 `/results/module-assets/{module_id}/{filename}` 取得已声明的同包资源。部署时按宿主代码的信任级别审核模块包及其脚本。托管视图可声明 `frontend.rail_icon`（`calendar`、`sequence`、`pin` 或 `microphone`）；宿主从固定图集中绘制，首次加载时无需执行各视图脚本，未声明则用通用图标。随服务端安装包提供的 `collection` 视图仅作为可选业务视图，可以作为模块中心里的页面入口。视图使用独立接口授权，加载范围为受信本地安装包。
 
@@ -242,9 +241,9 @@ API 启动时读取可信安装包各自的 `manifest.json`；业务视图的源
 
 配置 `external_modules_directory` 后，API 启动时将审核过的第三方清单并入同一个目录。`GET /v1/module-center`（管理员）显示安装、数据访问、运行和页面；外部模块的数据访问取自 Storage，运行取自独立心跳目录。配置 `module_center_directory` 可管理内置运行开关，要求回环免登录管理员模式、启用静态页和专用 Unix socket/状态目录（API 只读）。`PUT /v1/module-center/{module_id}` 以 `{enabled, expected_revision}` 提交变更，须同源，仅用于固定宿主接线。见[第三方开发指南](../../../docs/modules/third-party-module.md)。
 
-- 固定接线范围：LibreChat 预处理（`librechat`）、旧 Ear 手动采集（`legacy_ear`）和已配置的录音/位置收件（`recording_upload`、`location_upload`）。位置项还须宿主提供对应状态。分别查看已保存开关、待生效状态和实际运行状态。
-- 旧宿主返回的 `results` 状态仅为升级兼容而读取；界面只为有独立生命周期接线的安装项提供启停。两个应用各由其安装清单挂载，Ear Web 宿主提供常驻基础设施。
-- 旧 Ear 开关只控制受管手动入口，不启动识别或补历史。关闭录音或位置收件只拒绝新提交，不删除现有回执或重置归属订阅；已配置的 `/recording-upload/` 仍可用于看旧回执。模板见 [宿主代理模板](../../../deploy/systemd/ear-module-broker.service)；只有宿主代理可控制固定的 LibreChat 服务，不给 API 挂 Docker socket 或 systemd 总线。
+- 固定接线范围：已配置的录音/位置收件（`recording_upload`、`location_upload`）。位置项还须宿主提供对应状态。分别查看已保存开关、待生效状态和实际运行状态。
+- 旧宿主返回的 `results` 状态仅为升级兼容而读取；界面只为有独立生命周期接线的安装项提供启停。活动与笔记、时序记录、原材料各由其安装清单挂载，Ear Web 宿主提供常驻基础设施。
+- 关闭录音或位置收件只拒绝新提交，不删除现有回执或重置归属订阅；已配置的 `/recording-upload/` 仍可用于看旧回执。模板见 [宿主代理模板](../../../deploy/systemd/ear-module-broker.service)；不向 API 提供 Docker socket 或 systemd 总线。
 
 ### 时序记录应用
 
@@ -308,7 +307,7 @@ JSON 配置必须是当前用户拥有的单链接普通文件，路径指向实
 
 - `public_origin`：浏览器地址栏的来源必须与它完全一致，否则带 `Origin` 的请求得到 `cross_origin_denied`。
 - `static_dir`：默认使用随包的 `static/`；显式写 `null` 可关闭页面（与模块中心配置不兼容）。
-- `chat_evidence_read`（严格布尔，默认 `false`）：允许结果页通过现有类型授权读取已归档的 LibreChat 事件摘录，并计入周覆盖。类型登记和读授权由存储单独配置；仅在使用已启用的导入端时需要开启。
+- `chat_evidence_read`（严格布尔，默认 `false`）：允许结果页通过现有类型授权读取已归档的 LibreChat 事件摘录，并计入周覆盖。类型登记和读授权由存储单独配置；该配置不启用采集。在受管账号中还须该账号曾获准读取、全局未禁止；原先不可读的账号不因退役而新增读取权限。
 - `execution_journal`：外部动作的私有恢复日志路径；不设则外部动作状态显示 `disabled`。
 - `execution_action_v2`（严格布尔，默认 `false`）：同时设置 `execution_journal` 并由可信宿主调用 `create_app(settings, adapter=…)` 才启用 action-v2 的 HTTP；`ear-api serve` 的推进类路径返回 501。见第 3.6 节。
 - 可选：`timeout`（默认 10 秒，≤60）、`max_body_bytes`（默认 65536，上限 65536）、`body_timeout`（默认 10 秒，≤30）。

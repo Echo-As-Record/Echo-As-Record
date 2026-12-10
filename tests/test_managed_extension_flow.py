@@ -263,14 +263,12 @@ def worker(arena, inner, origin, subject, lane, worker_key, permit_key, catalog)
         "ear_contract_primitives",
         "ear_recording_contracts",
         "ear_location_contracts",
-        "ear_librechat_contracts",
         "ear_api",
         "ear_materials",
         "ear_storage_client",
         "ear_llm_gateway",
         "ear_extraction",
         "ear_adapter",
-        "ear_collect_legacy",
         "ear_recording_interface",
     ):
         spec = importlib.util.find_spec(pkg)

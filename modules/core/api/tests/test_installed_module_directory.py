@@ -120,7 +120,7 @@ def test_variable_directory_and_owned_assets_share_a_startup_snapshot(tmp_path, 
         )
         assert (
             client.put(
-                f"{DIRECTORY}/librechat",
+                f"{DIRECTORY}/recording_upload",
                 headers={"Origin": ORIGIN},
                 json={"enabled": True, "expected_revision": 1},
             ).status_code
@@ -210,23 +210,16 @@ def test_conflicting_runtime_category_and_duplicate_broker_entries_fail_closed(
     tmp_path, monkeypatch
 ):
     root, cfg, _, calls, statuses = _configure(tmp_path, monkeypatch)
-    _install(root, "librechat", "application")
-    statuses.append(_status("librechat", "preprocessing"))
+    _install(root, "recording_upload", "application")
+    statuses.append(_status("recording_upload", "preprocessing"))
     with TestClient(create_app(cfg), base_url=ORIGIN) as client:
         failed = client.get(DIRECTORY)
         assert failed.status_code == 503 and failed.json()["code"] == "module_center_unavailable"
-        fail_control = client.put(
-            f"{DIRECTORY}/librechat",
-            headers={"Origin": ORIGIN},
-            json={"enabled": False, "expected_revision": 7},
-        )
-        assert fail_control.status_code == 503 and calls == [{"op": "list"}]
-    # A valid broker subset projects only those with matching installed manifests.
-    # A validated older results row is ignored, never rendered as an application.
-    catalog = root / "installed_modules" / "librechat" / "manifest.json"
+        assert calls == [{"op": "list"}]
+    catalog = root / "installed_modules" / "recording_upload" / "manifest.json"
     catalog.write_text(catalog.read_text().replace("application", "preprocessing"))
     with TestClient(create_app(cfg), base_url=ORIGIN) as client:
-        assert [m["id"] for m in client.get(DIRECTORY).json()["modules"]] == ["librechat"]
+        assert not client.get(DIRECTORY).json()["modules"]  # Not configured.
         statuses.append(statuses[0])
         assert client.get(DIRECTORY).status_code == 503
         statuses.pop()
@@ -259,7 +252,7 @@ def test_packaged_collection_view_is_listed_but_does_not_add_settings_or_control
     with TestClient(create_app(cfg), base_url=ORIGIN) as client:
         directory_before = client.get(DIRECTORY).json()
         navigation_before = client.get("/v1/settings/navigation").json()
-        assert directory_before["modules"][0]["id"] == "librechat"
+        assert not directory_before["modules"]  # Stale package and broker rows are ignored.
 
     module_id = "device_monitor"
     frontend = {

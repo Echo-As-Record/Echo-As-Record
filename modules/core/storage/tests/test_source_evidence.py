@@ -149,7 +149,7 @@ def test_revision_atomicity_scope_and_outbox_over_loopback(pg_dsn):
     before_intake = utcnow()
     with live_server(StorageService(pg_dsn, source_evidence_policy=policy)) as address:
 
-        def post(body, module="legacy_ear"):
+        def post(body, module="uploaded_recording"):
             return httpx.post(address + PATH, json=body, headers=auth(sources[module]))
 
         # Concurrent conflicting first writes have exactly one winner.
@@ -180,16 +180,15 @@ def test_revision_atomicity_scope_and_outbox_over_loopback(pg_dsn):
         second = post(winner | {"revision": 2})
         assert second.status_code == 201
         assert second.json()["id"] != created["id"]
-        for module in ("uploaded_recording", "librechat", "custom_import"):
-            assert post(winner, module).status_code == 201
+        assert post(winner, "custom_import").status_code == 201
         with RemoteStorageClient(reader.token, address) as remote:
-            assert remote.type_revision(SOURCE_EVIDENCE) == 5
+            assert remote.type_revision(SOURCE_EVIDENCE) == 3
             rows = remote.query(Query(SOURCE_EVIDENCE)).items
-            assert len(rows) == 5 and {r.id for r in rows} == {
+            assert len(rows) == 3 and {r.id for r in rows} == {
                 r.id for r in store.query(Query(SOURCE_EVIDENCE)).items
             }
             assert {r.source.channel for r in rows if isinstance(r, RawRecord)} == sources.keys()
-            assert sorted(r.payload["revision"] for r in rows) == [1, 1, 1, 1, 2]
+            assert sorted(r.payload["revision"] for r in rows) == [1, 1, 2]
             for row in rows:
                 assert isinstance(row, RawRecord)
                 assert row.version == 1 and before_intake <= row.ingested_at <= utcnow()
@@ -203,7 +202,7 @@ def test_revision_atomicity_scope_and_outbox_over_loopback(pg_dsn):
             for _, events in store.outbox()
             for event in events
         )
-        assert len(store.outbox()) == 5
+        assert len(store.outbox()) == 3
 
 
 @pytest.mark.postgres

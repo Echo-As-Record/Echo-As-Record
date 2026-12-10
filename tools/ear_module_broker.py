@@ -1,23 +1,5 @@
 #!/usr/bin/env python3
-"""Host-only Module Center. Give only the authorized API a read-only bind of DIRECTORY.
-
-Run ``ear_module_broker.py --directory PATH serve``. The host creates PATH's parent
-(owner-only 0700); the broker creates PATH (0711) if absent. ``check-enabled`` takes
-that same option and returns 0 only for valid, enabled LibreChat desired state.
-
-Local read shape in PATH/module-center-state.json (0644; no confidential data):
-    {"version":3,"results_enabled":true,"results_revision":1,
-     "legacy_ear_enabled":true,"legacy_ear_revision":1,
-     "recording_upload_enabled":true,"recording_upload_revision":1,
-     "location_upload_enabled":false,"location_upload_revision":1,
-     "librechat":{"enabled":true,"revision":1,"trigger":"idle"}}
-The results fields are inert: keep them only for durable state compatibility.
-Versions 1 and 2 default location upload to disabled at revision 1. Legacy version 1 also lacks
-the legacy_ear and recording_upload fields; those policies default to enabled
-at revision 1. Reopen the file for each read; it is replaced atomically and
-must not be mounted by itself. Only LibreChat controls a host service. Socket
-access confers both list and set: never mount it for plugins.
-"""
+"""Host-only admission controls for recording and location. No services are launched."""
 
 from __future__ import annotations
 
@@ -29,96 +11,27 @@ import os
 import signal
 import socket
 import stat
-import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Literal
 
 SOCKET_NAME = "module-center.sock"
 STATE_NAME = "module-center-state.json"
 LOCK_NAME = ".module-center.lock"
 STAGING_NAME = f".{STATE_NAME}.tmp"
-UNIT = "ear-librechat-adapter.service"
 MAX_BYTES = 4096  # Includes the newline on the socket.
 MAX_REVISION = 2**53 - 1
 FRAME_TIMEOUT = 1.0
-POLL_INTERVAL = 1.0
-HOST_TIMEOUT = 1.5
-RETRY_INTERVAL = 10.0
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _FILE_FLAGS = os.O_NOFOLLOW | os.O_NONBLOCK
 
 RunState = Literal["running", "stopped", "starting", "stopping", "failed", "unknown", "manual"]
-Trigger = Literal["idle", "queued", "submitted"]
-PolicyId = Literal["legacy_ear", "recording_upload", "location_upload"]
-ModuleId = Literal["librechat", PolicyId]
-_POLICY_IDS: tuple[PolicyId, ...] = ("legacy_ear", "recording_upload", "location_upload")
-_MODULE_IDS: tuple[ModuleId, ...] = ("librechat", *_POLICY_IDS)
-
-
-@dataclass(frozen=True)
-class Observation:
-    state: RunState = "unknown"
-    has_job: bool = False
-
-
-class Host(Protocol):
-    def observe(self) -> Observation: ...
-    def request(self, enabled: bool) -> bool: ...
-
-
-class SystemdHost:
-    @staticmethod
-    def _run(*args: str, capture: bool = False) -> subprocess.CompletedProcess[bytes] | None:
-        try:
-            return subprocess.run(
-                ("/usr/bin/systemctl", "--user", *args, UNIT),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=HOST_TIMEOUT,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            return None
-
-    def observe(self) -> Observation:
-        proc = self._run(
-            "show", "--all", "--property=LoadState,ActiveState,SubState,Job", capture=True
-        )
-        if proc is None or proc.returncode or len(proc.stdout) > MAX_BYTES:
-            return Observation()
-        pairs = [line.partition(b"=") for line in proc.stdout.splitlines()]
-        fields = {key: value for key, sep, value in pairs if sep}
-        if len(pairs) != 4 or fields.keys() != {b"LoadState", b"ActiveState", b"SubState", b"Job"}:
-            return Observation()
-        job = fields[b"Job"]  # Empty with --all when there is no job (some versions show 0).
-        if fields[b"LoadState"] != b"loaded" or (job and not job.isdigit()):
-            return Observation()
-        states: dict[bytes, RunState] = {
-            b"inactive": "stopped",
-            b"activating": "starting",
-            b"deactivating": "stopping",
-            b"failed": "failed",
-        }
-        active = fields[b"ActiveState"]
-        state = states.get(active, "unknown")
-        if active in {b"active", b"reloading", b"refreshing"} and fields[b"SubState"] in {
-            b"running",
-            b"reload",
-            b"reload-signal",
-            b"reload-notify",
-        }:
-            state = "running"
-        return Observation(state, bool(job.strip(b"0")))
-
-    def request(self, enabled: bool) -> bool:
-        proc = self._run("start" if enabled else "stop", "--no-block")
-        return proc is not None and proc.returncode == 0
+PolicyId = Literal["recording_upload", "location_upload"]
+_POLICY_IDS: tuple[PolicyId, ...] = ("recording_upload", "location_upload")
 
 
 def _mode(info: os.stat_result) -> int:
@@ -238,19 +151,12 @@ class Config:
     # Serialized unchanged with the v1–v3 state shape, never used as a policy.
     results_enabled: bool = True
     results_revision: int = 1
-    enabled: bool = True
-    revision: int = 1
-    trigger: Trigger = "idle"
-    legacy_ear_enabled: bool = True
-    legacy_ear_revision: int = 1
     recording_upload_enabled: bool = True
     recording_upload_revision: int = 1
     location_upload_enabled: bool = False
     location_upload_revision: int = 1
 
     def policy(self, module: PolicyId) -> tuple[bool, int]:
-        if module == "legacy_ear":
-            return self.legacy_ear_enabled, self.legacy_ear_revision
         if module == "recording_upload":
             return self.recording_upload_enabled, self.recording_upload_revision
         if module == "location_upload":
@@ -258,8 +164,6 @@ class Config:
         raise ValueError("unknown module policy")
 
     def with_policy(self, module: PolicyId, enabled: bool, revision: int) -> Config:
-        if module == "legacy_ear":
-            return replace(self, legacy_ear_enabled=enabled, legacy_ear_revision=revision)
         if module == "recording_upload":
             return replace(
                 self, recording_upload_enabled=enabled, recording_upload_revision=revision
@@ -283,7 +187,7 @@ class Config:
         policies = {
             1: ("results",),
             2: ("results", "legacy_ear", "recording_upload"),
-            3: ("results", *_POLICY_IDS),
+            3: ("results", "legacy_ear", *_POLICY_IDS),
         }[version]
         policy_keys = {
             f"{module}_{field}" for module in policies for field in ("enabled", "revision")
@@ -307,11 +211,6 @@ class Config:
         return cls(
             results_enabled=data["results_enabled"],
             results_revision=data["results_revision"],
-            enabled=lc["enabled"],
-            revision=lc["revision"],
-            trigger=lc["trigger"],
-            legacy_ear_enabled=data.get("legacy_ear_enabled", True),
-            legacy_ear_revision=data.get("legacy_ear_revision", 1),
             recording_upload_enabled=data.get("recording_upload_enabled", True),
             recording_upload_revision=data.get("recording_upload_revision", 1),
             location_upload_enabled=data.get("location_upload_enabled", False),
@@ -333,17 +232,13 @@ class Config:
                             "version": 3,
                             "results_enabled": self.results_enabled,
                             "results_revision": self.results_revision,
-                            "legacy_ear_enabled": self.legacy_ear_enabled,
-                            "legacy_ear_revision": self.legacy_ear_revision,
+                            "legacy_ear_enabled": False,
+                            "legacy_ear_revision": 1,
                             "recording_upload_enabled": self.recording_upload_enabled,
                             "recording_upload_revision": self.recording_upload_revision,
                             "location_upload_enabled": self.location_upload_enabled,
                             "location_upload_revision": self.location_upload_revision,
-                            "librechat": {
-                                "enabled": self.enabled,
-                                "revision": self.revision,
-                                "trigger": self.trigger,
-                            },
+                            "librechat": {"enabled": False, "revision": 1, "trigger": "idle"},
                         }
                     )
                 )
@@ -368,10 +263,8 @@ def _error(code: str) -> dict[str, object]:
 class Broker:
     """Only the single socket loop can mutate state or dispatch a trigger."""
 
-    def __init__(self, fd: int, host: Host) -> None:
-        self.fd, self.host = fd, host
-        self.observation = Observation()
-        self.retry_at = 0.0
+    def __init__(self, fd: int) -> None:
+        self.fd = fd
         self.faulted = False
         # A crash before rename can leave only this one staging inode.
         staging = _stat_at(fd, STAGING_NAME)
@@ -392,56 +285,16 @@ class Broker:
             raise
         self.config = config
 
-    def poll(self) -> None:
-        self.observation = self.host.observe()
-        state, cfg = self.observation.state, self.config
-        if cfg.trigger == "idle" or self.observation.has_job or state in {"unknown", "stopping"}:
-            return
-        if state == "starting" and (cfg.enabled or cfg.trigger == "submitted"):
-            return
-        goal = "running" if cfg.enabled else "stopped"
-        if state == goal or (state == "failed" and not cfg.enabled) or cfg.trigger == "submitted":
-            # The submitted job settled. Keep desired and actual distinct rather
-            # than silently restarting on a failed or skipped start.
-            self._commit(replace(cfg, trigger="idle"))
-        elif time.monotonic() >= self.retry_at:
-            # Check the manager first, including its queued job: this avoids
-            # sending duplicate stops during a long drain or on crash recovery.
-            if self.host.request(cfg.enabled):
-                self._commit(replace(cfg, trigger="submitted"))
-            self.retry_at = time.monotonic() + RETRY_INTERVAL
-
-    def _module(self, module: ModuleId, *, just_queued: bool = False) -> dict[str, object]:
-        cfg = self.config
-        if module != "librechat":
-            enabled, revision = cfg.policy(module)
-            # The broker knows desired admission, not Storage readiness. No GPS
-            # process is managed or started here.
-            state: RunState = "stopped"
-            if enabled:
-                if module == "location_upload":
-                    state = "unknown"
-                else:
-                    state = "manual" if module == "legacy_ear" else "running"
-            return {
-                "id": module,
-                "category": "preprocessing",
-                "enabled": enabled,
-                "revision": revision,
-                "pending": False,
-                "state": state,
-            }
-        pending = cfg.trigger != "idle"
-        state = self.observation.state
-        if just_queued or (pending and state in {"running", "stopped"}):
-            state = "starting" if cfg.enabled else "stopping"
+    def _module(self, module: PolicyId) -> dict[str, object]:
+        enabled, revision = self.config.policy(module)
+        state = ("unknown" if module == "location_upload" else "running") if enabled else "stopped"
         return {
             "id": module,
             "category": "preprocessing",
-            "enabled": cfg.enabled,
-            "revision": cfg.revision,
+            "enabled": enabled,
+            "revision": revision,
             "state": state,
-            "pending": pending,
+            "pending": False,
         }
 
     def handle(self, request: object) -> dict[str, object]:
@@ -452,17 +305,15 @@ class Broker:
         if request == {"op": "list"}:
             return {
                 "ok": True,
-                "data": {"modules": [self._module(module) for module in _MODULE_IDS]},
+                "data": {"modules": [self._module(module) for module in _POLICY_IDS]},
             }
         if request.keys() != {"op", "id", "enabled", "expected_revision"} or request["op"] != "set":
             return _error("invalid_request")
         module, enabled, expected = request["id"], request["enabled"], request["expected_revision"]
-        if module not in _MODULE_IDS or type(enabled) is not bool or type(expected) is not int:
+        if module not in _POLICY_IDS or type(enabled) is not bool or type(expected) is not int:
             return _error("invalid_request")
         cfg = self.config
-        current, revision = (
-            (cfg.enabled, cfg.revision) if module == "librechat" else cfg.policy(module)
-        )
+        current, revision = cfg.policy(module)
         if expected != revision:
             return _error("conflict")
         changed = enabled != current
@@ -470,18 +321,12 @@ class Broker:
             if revision == MAX_REVISION:
                 return _error("unavailable")
             try:
-                if module == "librechat":
-                    self._commit(
-                        replace(cfg, enabled=enabled, revision=revision + 1, trigger="queued")
-                    )
-                    self.retry_at = 0.0
-                else:
-                    self._commit(cfg.with_policy(module, enabled, revision + 1))
+                self._commit(cfg.with_policy(module, enabled, revision + 1))
             except OSError:
                 return _error("unavailable")
         return {
             "ok": True,
-            "data": self._module(module, just_queued=changed and module == "librechat"),
+            "data": self._module(module),
         }
 
 
@@ -543,12 +388,12 @@ def _remove_stale_socket(fd: int, address: str) -> None:
     _unlink_same(fd, SOCKET_NAME, info)
 
 
-def serve(directory: Path, host: Host, stop: Callable[[], bool]) -> None:
+def serve(directory: Path, stop: Callable[[], bool]) -> None:
     with _directory(directory, create=True) as fd, _lock(fd):
         # Bind through the opened directory, not a path that could follow links.
         address = f"/proc/self/fd/{fd}/{SOCKET_NAME}"
         _remove_stale_socket(fd, address)
-        broker = Broker(fd, host)
+        broker = Broker(fd)
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
             listener.bind(address)
             owned = os.stat(SOCKET_NAME, dir_fd=fd, follow_symlinks=False)
@@ -565,11 +410,7 @@ def serve(directory: Path, host: Host, stop: Callable[[], bool]) -> None:
                     os.close(socket_fd)
                 listener.listen(16)
                 listener.settimeout(0.25)
-                next_poll = 0.0
                 while not stop():
-                    if time.monotonic() >= next_poll:
-                        broker.poll()
-                        next_poll = time.monotonic() + POLL_INTERVAL
                     try:
                         conn, _ = listener.accept()
                     except TimeoutError:
@@ -582,21 +423,11 @@ def serve(directory: Path, host: Host, stop: Callable[[], bool]) -> None:
                 _unlink_same(fd, SOCKET_NAME, owned)
 
 
-def check_enabled(directory: Path) -> bool:
-    try:
-        with _directory(directory) as fd:
-            return Config.load(fd).enabled
-    except (OSError, ValueError, RecursionError):
-        return False
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, required=True)
-    parser.add_argument("command", nargs="?", choices=("serve", "check-enabled"), default="serve")
+    parser.add_argument("command", nargs="?", choices=("serve",), default="serve")
     args = parser.parse_args(argv)
-    if args.command == "check-enabled":
-        return 0 if check_enabled(args.directory) else 1
 
     stopping = False
 
@@ -606,7 +437,7 @@ def main(argv: list[str] | None = None) -> int:
 
     signal.signal(signal.SIGTERM, terminate)
     try:
-        serve(args.directory, SystemdHost(), lambda: stopping)
+        serve(args.directory, lambda: stopping)
     except KeyboardInterrupt:
         pass
     except (OSError, ValueError, RecursionError) as exc:

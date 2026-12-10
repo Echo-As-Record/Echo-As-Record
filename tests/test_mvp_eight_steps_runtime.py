@@ -23,8 +23,6 @@ from pathlib import Path
 
 import httpx
 import pytest
-from ear_adapter import AdapterConfig, AlreadyIngested, Ingested, Runner
-from ear_adapter.testing import FakeLocator, evidence_json
 from ear_api.app import create_app
 from ear_api.config import Settings
 from ear_api.execution import ExternalResult
@@ -32,6 +30,8 @@ from ear_contracts import LLMCallRecord, SemanticRecord, TracedCause, new_id
 from ear_extraction.domain import Action
 from ear_extraction.orchestration import COMPLETION_CONSUMER
 from ear_storage_client import Query
+
+from tests.synthetic_observations import observations, publish
 
 ROOT = Path(__file__).resolve().parents[1]
 pytestmark = [pytest.mark.postgres, pytest.mark.nats]
@@ -207,7 +207,7 @@ def recent_evidence():
             return (datetime.fromisoformat(value) + delta).isoformat().replace("+00:00", "Z")
         return value
 
-    return shift(evidence_json()), start
+    return shift(observations()), start
 
 
 def feedback(rt, workers, module, value):
@@ -325,16 +325,9 @@ def test_eight_steps_real_workers_and_http_actions(eight_runtime, lost_reply):
     rt.external.lose_reply = lost_reply
     assert rt.scheduler is None and not hasattr(rt, "extraction") and not rt.attribution_workers
     with w.worker_processes(rt) as workers:
-        # 1–2: real adapter writes synthetic evidence; actual ③ CLI consumes it.
+        # Publish synthetic normalized inputs; real workers consume the resulting events.
         evidence, timer_start = recent_evidence()
-        source = core.SelectedSource({"cap-1": evidence})
-        importer = Runner(
-            source=source,
-            storage=rt.clients["adapter"],
-            locator=FakeLocator(),
-            config=AdapterConfig(collection_channel_id="synthetic:legacy"),
-        )
-        assert isinstance(importer.run_once(capture_ids=["cap-1"]).outcomes[0], Ingested)
+        publish(rt.clients["adapter"], evidence)
         core.append_synthetic_geocode(rt)
         w.wait_for(
             rt,
@@ -589,13 +582,7 @@ def test_eight_steps_real_workers_and_http_actions(eight_runtime, lost_reply):
         rt.reopen_api()
         assert rt.http.post("/v1/feedback", json=correction_body).json() == correction_reply
         assert rt.http.post("/v1/feedback", json=review_body).json() == review_reply
-        replay = Runner(
-            source=source,
-            storage=rt.clients["adapter"],
-            locator=FakeLocator(),
-            config=AdapterConfig(collection_channel_id="synthetic:legacy"),
-        )
-        assert isinstance(replay.run_once(capture_ids=["cap-1"]).outcomes[0], AlreadyIngested)
+        publish(rt.clients["adapter"], evidence)
         assert (
             rt.http.post(
                 rt.action_base + "/prepare", json={"expected_version": approved_version}

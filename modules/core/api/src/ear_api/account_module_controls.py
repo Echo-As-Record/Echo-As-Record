@@ -16,6 +16,7 @@ from ear_api.builtins import provider
 from ear_api.models import MAX_REVISION, decode_json_object, load_json_object
 from ear_api.module_manifests import ControlField, InstalledCatalog
 from ear_api.module_settings import SettingValue
+from ear_api.module_web_paths import RETIRED_MODULES
 from ear_api.private_settings import PrivateSettingsFile
 from ear_api.upstream import GatewayError
 
@@ -24,16 +25,14 @@ MODULE_CONTROLS = "/v1/settings/module-controls"
 STOCK_MODULES = frozenset(
     {
         "activity_notes",
-        "collect_librechat",
-        "legacy_ear",
-        "librechat",
         "location_upload",
         "raw_materials",
         "recording_upload",
         "sequential_records",
     }
 )
-# Eight modules per file, at most 16 bounded scalar fields per module.
+# Keep inactive revisions in the stock file across unrelated settings updates.
+_STORED_MODULES = STOCK_MODULES | RETIRED_MODULES
 # Allow even 512-character strings that each require six bytes per JSON escape.
 _LIMIT = 512 * 1024
 
@@ -61,11 +60,11 @@ class _State(_Strict):
 
 class _File(_State):
     version: Literal[1]
-    modules: dict[str, _Entry] = Field(max_length=len(STOCK_MODULES))
+    modules: dict[str, _Entry] = Field(max_length=len(_STORED_MODULES))
 
     @model_validator(mode="after")
     def known_modules(self) -> Self:
-        if self.modules.keys() - STOCK_MODULES:
+        if self.modules.keys() - _STORED_MODULES:
             raise ValueError("unknown production module")
         return self
 
@@ -167,7 +166,7 @@ class AccountModuleControls:
             key: item.manifest
             for key, item in catalog.items()
             if (key in STOCK_MODULES and not item.external)
-            or (key in managed_grants and item.external)
+            or (key in managed_grants and key not in RETIRED_MODULES and item.external)
         }
         self._allowed = frozenset(declarations)
         self._settings_readers = self._allowed.intersection(settings_readers)
@@ -330,7 +329,8 @@ class AccountModuleControls:
             declarations = self._fields["system" if operator else "account"]
             for module, entry in state.modules.items():
                 if external and (
-                    module in STOCK_MODULES or re.fullmatch(r"[a-z][a-z0-9_]{0,54}", module) is None
+                    module in _STORED_MODULES
+                    or re.fullmatch(r"[a-z][a-z0-9_]{0,54}", module) is None
                 ):
                     raise ValueError("invalid stored extension id")
                 if module not in declarations:
@@ -429,7 +429,7 @@ class AccountModuleControls:
             if external:
                 file = self._ext_global if operator else self._ext_account
             entries = {
-                k: v for k, v in state.modules.items() if (k not in STOCK_MODULES) == external
+                k: v for k, v in state.modules.items() if (k not in _STORED_MODULES) == external
             }
             stored = _State(version=1, modules=entries)
             assert file is not None

@@ -119,10 +119,6 @@
       {
         "kind": "recording_audio",
         "version": 1
-      },
-      {
-        "kind": "legacy_ear_evidence",
-        "version": 1
       }
     ],
     "produces_records": [
@@ -136,18 +132,6 @@
     "domain_records": [
       "person",
       "person_attribution"
-    ],
-    "compatibility_outputs": [
-      {
-        "material": {
-          "kind": "legacy_ear_evidence",
-          "version": 1
-        },
-        "records": [
-          "gps_point",
-          "phone_info"
-        ]
-      }
     ]
   }
 }

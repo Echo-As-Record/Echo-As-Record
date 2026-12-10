@@ -59,8 +59,8 @@ reviewed-at: 2026-11-01
 | 类别 | 例子与定位 |
 |---|---|
 | 基础设施 | `modules/core/`：存储 `storage`、依赖分析 `dependency`、模型网关 `llm_gateway`、API `api`，以及手机传输和材料收件。 |
-| 采集渠道 | `modules/collection/`：服务端外部来源拉取；客户端也可采集，EarRecorder 不在本仓库。采集、预处理及应用是扩展点。 |
-| 预处理 | `modules/preprocessing/`：录音、位置、LibreChat、旧 Ear 转换。预处理材料由 `adapter` 写入；人物与地点归属的专用写者分别为 `recording_attribution` 和 `location_attribution`。 |
+| 采集渠道 | 从外部来源或用户设备取得源材料的扩展点；手机采集端 EarRecorder 不在本仓库。 |
+| 预处理 | `modules/preprocessing/`：录音与位置。人物与地点归属的专用写者分别为 `recording_attribution` 和 `location_attribution`。 |
 | 活动提取 | `modules/extraction/`：Ear 内置处理；现有写入身份 `extraction`。 |
 | 应用 | `modules/applications/`：活动与笔记、时序记录、实验性人物记忆；检索索引是未来方向。 |
 

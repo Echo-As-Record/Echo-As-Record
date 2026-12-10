@@ -1,8 +1,7 @@
 """Trusted definitions of opt-in adapter sources (not in DEFAULT_REGISTRY)."""
 
-from ear_librechat_contracts.chat import CHAT_DESCRIPTIONS
-from ear_librechat_contracts.chat import CHAT_TYPES as CHAT_TYPES
-
+from ear_contracts.chat import CHAT_DESCRIPTIONS
+from ear_contracts.chat import CHAT_TYPES as CHAT_TYPES
 from ear_contracts.registry import DataTypeSpec, Registry
 from ear_contracts.source_evidence import SOURCE_EVIDENCE
 

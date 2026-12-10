@@ -19,7 +19,7 @@ def utc(value: datetime) -> datetime:
 
 
 def identity_key(config: AdapterConfig, key: str) -> str:
-    # Legacy Evidence and standalone native captures use their real source descriptor as input.
+    # Standalone native captures use their real source descriptor as input.
     # Bind the public channel before computing every local ID and forward reference. The spool
     # has its own verified identity scheme and prepares private rows with an unscoped config.
     if config.collection_channel_id is None:
@@ -138,7 +138,7 @@ def audio_records(
         {"file_ref": audio_file.to_json(), "media_type": media_type, "upstream": dict(upstream)},
     )
 
-    # 局部说话人：只在一个分离作用域（旧 Ear 的音频块）内有意义。
+    # 局部说话人：只在一个分离作用域（同一音频块）内有意义。
     by_speaker: dict[tuple[str, str], list[SpeechSegment]] = {}
     for s in segments:
         by_speaker.setdefault((s.diarization_scope_id, s.local_speaker_id), []).append(s)
@@ -205,7 +205,7 @@ def audio_records(
                 "upstream": {"resolution_id": r.resolution_id},
             },
         )
-        # 旧 Ear 每个局部说话人只有一个说话人结果；万一有多个，转写段链接第一个。
+        # 转写段链接对应局部说话人的声纹。
         voiceprint_by_speaker.setdefault(speaker, voiceprint_id)
 
     for s in segments:

@@ -219,7 +219,7 @@ def test_admin_grants_origin_and_closed_routes(production):
     operator = {**auth(ADMIN), "Origin": ORIGIN}
     for method, path, params in (
         ("GET", CENTER, {}),
-        ("PUT", CENTER + "/librechat", {"json": module_change}),
+        ("PUT", CENTER + "/recording_upload", {"json": module_change}),
         ("GET", model, {}),
         ("PUT", model, {"json": change}),
         ("GET", "/v1/plugins", {}),
@@ -254,11 +254,16 @@ def test_admin_grants_origin_and_closed_routes(production):
     ):
         h = {**auth(ADMIN), **wrong}
         assert web.put(model, headers=h, json=change).status_code == 403
-        assert web.put(CENTER + "/librechat", headers=h, json=module_change).status_code == 403
+        assert (
+            web.put(CENTER + "/recording_upload", headers=h, json=module_change).status_code == 403
+        )
     assert not owner.requests and not new.requests and not broker
     owner.upstream_admin = False  # Identity still succeeds; Storage directory denies authority.
     assert web.get(CENTER, headers=operator).status_code == 403
-    assert web.put(CENTER + "/librechat", headers=operator, json=module_change).status_code == 403
+    assert (
+        web.put(CENTER + "/recording_upload", headers=operator, json=module_change).status_code
+        == 403
+    )
     assert web.get(model, headers=operator).status_code == 403
     assert not broker
     owner.upstream_admin = True
@@ -268,7 +273,10 @@ def test_admin_grants_origin_and_closed_routes(production):
     listed = web.get(CENTER, headers=operator)
     assert listed.status_code == 200
     assert "recording_demo" not in {row["id"] for row in listed.json()["modules"]}
-    assert web.put(CENTER + "/librechat", headers=operator, json=module_change).status_code == 200
+    assert (
+        web.put(CENTER + "/recording_upload", headers=operator, json=module_change).status_code
+        == 200
+    )
     assert [op["op"] for op in broker] == ["list", "set"]
     assert not new.requests
 

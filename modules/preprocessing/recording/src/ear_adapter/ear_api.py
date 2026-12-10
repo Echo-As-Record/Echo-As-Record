@@ -1,39 +1,5 @@
-"""Compatibility imports for :mod:`ear_adapter.ear_api`."""
+"""Public audio model types shared with native recording providers."""
 
-from ear_collect_legacy.ear_api import (
-    Artifact,
-    AudioChunk,
-    AudioEvent,
-    Availability,
-    Capture,
-    CaptureEvidence,
-    CaptureSummary,
-    ContextEvent,
-    ContextSnapshot,
-    Embedding,
-    EvidenceItem,
-    EvidenceRef,
-    Location,
-    SensorObservation,
-    SpeakerResolution,
-    SpeechSegment,
-)
+from ear_recording_interface.audio_models import AudioChunk, Embedding, SpeechSegment
 
-__all__ = [
-    "Artifact",
-    "AudioChunk",
-    "AudioEvent",
-    "Availability",
-    "Capture",
-    "CaptureEvidence",
-    "CaptureSummary",
-    "ContextEvent",
-    "ContextSnapshot",
-    "Embedding",
-    "EvidenceItem",
-    "EvidenceRef",
-    "Location",
-    "SensorObservation",
-    "SpeakerResolution",
-    "SpeechSegment",
-]
+__all__ = ["AudioChunk", "Embedding", "SpeechSegment"]

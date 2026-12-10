@@ -5,16 +5,16 @@ const boot = require('../../src/ear_api/static/module-center.js');
 const settings = require('../../src/ear_api/static/results-settings.js');
 
 const endpoint = '/v1/module-center';
-const libre = {id: 'librechat', category: 'preprocessing', enabled: false, revision: 2, state: 'stopped', pending: false};
+const decoder = {id: 'fixture_decoder', category: 'preprocessing', enabled: false, revision: 2, state: 'stopped', pending: false};
 const results = {id: 'results', category: 'application', enabled: true, revision: 8, state: 'running', pending: false};
-const legacy_ear = {id: 'legacy_ear', category: 'collection', enabled: true, revision: 5, state: 'manual', pending: false};
-const collect = {id: 'collect_librechat', category: 'collection', manageable: false, enabled: null, revision: null, state: 'unknown', pending: false};
+const fixture_import = {id: 'fixture_import', category: 'collection', enabled: true, revision: 5, state: 'manual', pending: false};
+const collect = {id: 'fixture_capture', category: 'collection', manageable: false, enabled: null, revision: null, state: 'unknown', pending: false};
 const recording = {id: 'recording_upload', category: 'preprocessing', enabled: false, revision: 3, state: 'stopped', pending: false};
-for (const entry of [libre, results, legacy_ear, collect, recording]) {
+for (const entry of [decoder, results, fixture_import, collect, recording]) {
   Object.assign(entry, {name: `name:${entry.id}`, description: `description:${entry.id}`, version: null,
     frontend: entry === results ? {label: '打开', path: '/results/'} : null});
 }
-const list = (librechat = libre, app = results, upload) => ({modules: [app, librechat, legacy_ear, collect, ...(upload ? [upload] : [])]});
+const list = (fixture_decoder = decoder, app = results, upload) => ({modules: [app, fixture_decoder, fixture_import, collect, ...(upload ? [upload] : [])]});
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 function element() {
@@ -77,29 +77,29 @@ function fixture(category, navigate) {
 
 test('loads the required rows without upload and sends revisioned, same-origin writes', async () => {
   const f = fixture();
-  assert.equal(f.librechat, undefined);
+  assert.equal(f.fixture_decoder, undefined);
   assert.equal(f.calls[0].path, endpoint);
   assert.equal(f.calls[0].options.method, 'GET');
   await f.respond(0, 200, list());
-  assert.equal(f.librechat.state.textContent, '运行状态：已停止');
-  assert.equal(f.librechat.switchStatus.textContent, '启停设置：已停用');
+  assert.equal(f.fixture_decoder.state.textContent, '运行状态：已停止');
+  assert.equal(f.fixture_decoder.switchStatus.textContent, '启停设置：已停用');
   assert.equal(f.results.state.textContent, '运行状态：运行中');
   assert.equal(f.results.switchStatus.textContent, '启停设置：已启用');
-  assert.equal(f.legacy_ear.state.textContent, '运行状态：可手动运行');
-  assert.equal(f.legacy_ear.switchStatus.textContent, '启停设置：已启用');
-  assert.equal(f.legacy_ear.viewStatus.textContent, '网页视图：未提供');
-  assert.equal(f.legacy_ear.button.disabled, false);
+  assert.equal(f.fixture_import.state.textContent, '运行状态：可手动运行');
+  assert.equal(f.fixture_import.switchStatus.textContent, '启停设置：已启用');
+  assert.equal(f.fixture_import.viewStatus.textContent, '网页视图：未提供');
+  assert.equal(f.fixture_import.button.disabled, false);
   assert.equal(f.recording_upload, undefined);
   assert.equal(f.results.title.textContent, results.name);
   assert.equal(f.results.link.attrs.get("href"), "/results/");
-  assert.equal(f.librechat.link.hidden, true);
-  f.librechat.button.click();
-  assert.equal(f.librechat.button.disabled, true);
+  assert.equal(f.fixture_decoder.link.hidden, true);
+  f.fixture_decoder.button.click();
+  assert.equal(f.fixture_decoder.button.disabled, true);
   assert.equal(f.results.button.disabled, false);
-  f.librechat.button.click();
+  f.fixture_decoder.button.click();
   assert.equal(f.calls.length, 2);
   f.results.button.click();
-  for (const [i, row, next] of [[1, libre, true], [2, results, false]]) {
+  for (const [i, row, next] of [[1, decoder, true], [2, results, false]]) {
     const {path, options} = f.calls[i];
     assert.equal(path, `${endpoint}/${row.id}`);
     assert.equal(options.method, 'PUT');
@@ -108,61 +108,61 @@ test('loads the required rows without upload and sends revisioned, same-origin w
     assert.deepEqual(options.headers, {Accept: 'application/json', 'Content-Type': 'application/json'});
     assert.deepEqual(JSON.parse(options.body), {enabled: next, expected_revision: row.revision});
   }
-  const starting = {...libre, enabled: true, revision: 3, state: 'starting', pending: true};
+  const starting = {...decoder, enabled: true, revision: 3, state: 'starting', pending: true};
   await f.respond(1, 202, starting);
-  assert.equal(f.librechat.state.textContent, '运行状态：正在启动');
-  assert.equal(f.librechat.switchStatus.textContent, '启停设置：已启用 · 等待生效');
-  assert.equal(f.librechat.button.disabled, true);
+  assert.equal(f.fixture_decoder.state.textContent, '运行状态：正在启动');
+  assert.equal(f.fixture_decoder.switchStatus.textContent, '启停设置：已启用 · 等待生效');
+  assert.equal(f.fixture_decoder.button.disabled, true);
   f.tick();
   assert.equal(f.calls[3].options.method, 'GET');
   await f.respond(2, 200, {...results, enabled: false, revision: 9, state: 'stopped'});
   await f.respond(3, 200, list({...starting, pending: false, state: 'running'}));
-  assert.equal(f.librechat.state.textContent, '运行状态：运行中');
-  assert.equal(f.librechat.switchStatus.textContent, '启停设置：已启用');
+  assert.equal(f.fixture_decoder.state.textContent, '运行状态：运行中');
+  assert.equal(f.fixture_decoder.switchStatus.textContent, '启停设置：已启用');
   assert.equal(f.results.state.textContent, '运行状态：已停止');
   assert.equal(f.results.switchStatus.textContent, '启停设置：已停用');
   assert.equal(f.results.viewStatus.textContent, '网页视图：当前不可打开');
   assert.equal(f.results.link.hidden, true);
-  assert.equal(f.librechat.button.disabled, false);
+  assert.equal(f.fixture_decoder.button.disabled, false);
   assert.equal(f.timers.size, 0);
 });
 
-test('legacy_ear and configured upload have independent controls; absent upload loses its control and state', async () => {
+test('fixture_import and configured upload have independent controls; absent upload loses its control and state', async () => {
   const f = fixture();
-  await f.respond(0, 200, list(libre, results, recording));
+  await f.respond(0, 200, list(decoder, results, recording));
   const upload = f.recording_upload;
   assert.equal(upload.hidden, false);
   assert.equal(upload.state.textContent, '运行状态：已停止');
   assert.equal(upload.switchStatus.textContent, '启停设置：已停用');
   assert.equal(upload.button.textContent, '启用');
-  assert.equal(f.legacy_ear.button.textContent, '停用');
-  f.legacy_ear.button.click();
-  assert.equal(f.legacy_ear.button.disabled, true);
+  assert.equal(f.fixture_import.button.textContent, '停用');
+  f.fixture_import.button.click();
+  assert.equal(f.fixture_import.button.disabled, true);
   assert.equal(upload.button.disabled, false);
   upload.button.click();
-  for (const [i, item] of [[1, legacy_ear], [2, recording]]) {
+  for (const [i, item] of [[1, fixture_import], [2, recording]]) {
     assert.equal(f.calls[i].path, `${endpoint}/${item.id}`);
     assert.equal(f.calls[i].options.method, 'PUT');
     assert.deepEqual(JSON.parse(f.calls[i].options.body), {enabled: !item.enabled, expected_revision: item.revision});
   }
   await f.respond(2, 200, {...recording, enabled: true, revision: 4, state: 'running'});
-  assert.equal(f.legacy_ear.button.textContent, '正在提交…');
+  assert.equal(f.fixture_import.button.textContent, '正在提交…');
   assert.equal(upload.button.textContent, '停用');
-  await f.respond(1, 200, {...legacy_ear, enabled: false, revision: 6, state: 'stopped'});
-  assert.equal(f.legacy_ear.button.textContent, '启用');
+  await f.respond(1, 200, {...fixture_import, enabled: false, revision: 6, state: 'stopped'});
+  assert.equal(f.fixture_import.button.textContent, '启用');
   assert.equal(upload.button.textContent, '停用');
   assert.equal(f.results.button.textContent, '停用');
-  assert.equal(f.librechat.button.textContent, '启用');
+  assert.equal(f.fixture_decoder.button.textContent, '启用');
   f.refresh.click();
-  await f.respond(3, 200, {modules: [libre, results, {...legacy_ear, enabled: false, revision: 6, state: 'stopped'}]});
+  await f.respond(3, 200, {modules: [decoder, results, {...fixture_import, enabled: false, revision: 6, state: 'stopped'}]});
   assert.equal(upload.hidden, true);
   assert.equal(upload.state.textContent, '尚未读取');
   assert.equal(upload.message.textContent, '');
   assert.equal(upload.button.disabled, true);
   upload.button.click();
   assert.equal(f.calls.length, 4);
-  assert.equal(f.legacy_ear.button.textContent, '启用');
-  assert.equal(f.legacy_ear.button.disabled, false);
+  assert.equal(f.fixture_import.button.textContent, '启用');
+  assert.equal(f.fixture_import.button.disabled, false);
 });
 
 test('409 refreshes automatically, does not write again, and uses the refreshed revision only on another click', async () => {
@@ -172,9 +172,9 @@ test('409 refreshes automatically, does not write again, and uses the refreshed 
   await f.respond(1, 409, {});
   assert.match(f.results.message.textContent, /已变化.*正在刷新/);
   assert.equal(f.results.button.disabled, true);
-  assert.equal(f.librechat.button.disabled, false);
+  assert.equal(f.fixture_decoder.button.disabled, false);
   assert.equal(f.calls[2].options.method, 'GET');
-  await f.respond(2, 200, list(libre, {...results, enabled: false, revision: 9, state: 'stopped'}));
+  await f.respond(2, 200, list(decoder, {...results, enabled: false, revision: 9, state: 'stopped'}));
   assert.match(f.results.message.textContent, /已刷新状态/);
   assert.equal(f.results.button.textContent, '启用');
   assert.equal(f.calls.length, 3);
@@ -186,30 +186,30 @@ test('uncertain network or bad success response never replays the action; requir
   for (const malformedResponse of [false, true]) {
     const f = fixture();
     await f.respond(0, 200, list());
-    f.librechat.button.click();
-    if (malformedResponse) await f.respond(1, 200, {...libre, revision: 3});
+    f.fixture_decoder.button.click();
+    if (malformedResponse) await f.respond(1, 200, {...decoder, revision: 3});
     else { f.calls[1].reject(Error('synthetic network failure')); await settle(); }
-    assert.match(f.librechat.message.textContent, /无法确认.*不会自动重试.*先刷新/);
-    assert.equal(f.librechat.button.disabled, true);
+    assert.match(f.fixture_decoder.message.textContent, /无法确认.*不会自动重试.*先刷新/);
+    assert.equal(f.fixture_decoder.button.disabled, true);
     assert.equal(f.results.button.disabled, false);
     assert.equal(f.calls.length, 2);
     assert.equal(f.timers.size, 0);
     f.refresh.click();
     assert.equal(f.calls[2].options.method, 'GET');
-    await f.respond(2, 200, list({...libre, enabled: true, revision: 3, state: 'running'}));
-    assert.equal(f.librechat.button.textContent, '停用');
-    assert.equal(f.librechat.button.disabled, false);
+    await f.respond(2, 200, list({...decoder, enabled: true, revision: 3, state: 'running'}));
+    assert.equal(f.fixture_decoder.button.textContent, '停用');
+    assert.equal(f.fixture_decoder.button.disabled, false);
   }
 });
 
 test('rejects malformed or duplicate manifest rows without enabling writes', async () => {
-  for (const modules of [[libre, results, results], [libre, {...results, id: 'unsafe/path'}],
-    [libre, {...results, revision: 2 ** 53}], [libre, {...results, category: 'core'}],
-    [libre, {...results, manageable: false}], [libre, {...results, manageable: 'true'}]]) {
+  for (const modules of [[decoder, results, results], [decoder, {...results, id: 'unsafe/path'}],
+    [decoder, {...results, revision: 2 ** 53}], [decoder, {...results, category: 'core'}],
+    [decoder, {...results, manageable: false}], [decoder, {...results, manageable: 'true'}]]) {
     const f = fixture();
     await f.respond(0, 200, {modules});
     assert.match(f.status.textContent, /无法读取模块状态/);
-    assert.equal(f.librechat, undefined);
+    assert.equal(f.fixture_decoder, undefined);
     assert.equal(f.results, undefined);
     assert.equal(f.refresh.disabled, false);
   }
@@ -217,7 +217,7 @@ test('rejects malformed or duplicate manifest rows without enabling writes', asy
 
 test('a pending poll stops on a read failure; manual refresh can recover', async () => {
   const f = fixture();
-  await f.respond(0, 200, list(libre, {...results, pending: true, state: 'stopping'}));
+  await f.respond(0, 200, list(decoder, {...results, pending: true, state: 'stopping'}));
   assert.match(f.results.state.textContent, /正在停止/);
   assert.equal(f.results.button.disabled, true);
   f.tick();
@@ -228,34 +228,34 @@ test('a pending poll stops on a read failure; manual refresh can recover', async
   assert.equal(f.results.viewStatus.textContent, '网页视图：状态待刷新');
   assert.equal(f.timers.size, 0);
   f.refresh.click();
-  await f.respond(2, 200, list(libre, {...results, state: 'failed'}));
+  await f.respond(2, 200, list(decoder, {...results, state: 'failed'}));
   assert.match(f.results.state.textContent, /失败/);
   assert.equal(f.results.button.disabled, false);
 });
 
 test('separate management views filter by API category and can be empty independently', async () => {
-  const ingest = {...libre, id: 'audio_processor_v2', manageable: true};
+  const ingest = {...decoder, id: 'audio_processor_v2', manageable: true};
   // Neither a known ID nor a fixed manifest count is needed to manage a controlled entry.
   const app = {...results, id: 'audio_reports', manageable: true};
   const modules = [ingest, app, ...Array.from({length: 40}, (_, i) => ({...ingest, id: `processor_${i}`}))];
   const pre = fixture('preprocessing');
   const apps = fixture('application');
   const collection = fixture('collection');
-  modules.push(legacy_ear, collect);
+  modules.push(fixture_import, collect);
   await pre.respond(0, 200, {modules});
   await apps.respond(0, 200, {modules});
   await collection.respond(0, 200, {modules});
-  assert.equal(pre.legacy_ear, undefined);
-  assert.equal(apps.collect_librechat, undefined);
-  assert.equal(collection.librechat, undefined);
-  assert.equal(collection.legacy_ear.category.textContent, '采集渠道');
-  assert.equal(collection.legacy_ear.button.disabled, false);
-  assert.equal(collection.collect_librechat.querySelector('.toggle'), null);
-  assert.equal(collection.collect_librechat.viewStatus.textContent, '网页视图：未提供');
+  assert.equal(pre.fixture_import, undefined);
+  assert.equal(apps.fixture_capture, undefined);
+  assert.equal(collection.fixture_decoder, undefined);
+  assert.equal(collection.fixture_import.category.textContent, '采集渠道');
+  assert.equal(collection.fixture_import.button.disabled, false);
+  assert.equal(collection.fixture_capture.querySelector('.toggle'), null);
+  assert.equal(collection.fixture_capture.viewStatus.textContent, '网页视图：未提供');
   collection.refresh.click();
   await collection.respond(1, 200, {modules: [ingest, app]});
   assert.equal(collection.status.textContent, '此部署没有已安装的采集渠道。');
-  assert.equal(collection.legacy_ear.hidden, true);
+  assert.equal(collection.fixture_import.hidden, true);
   assert.ok(pre.audio_processor_v2 && pre.processor_39);
   assert.equal(apps.audio_processor_v2, undefined);
   assert.ok(apps.audio_reports);

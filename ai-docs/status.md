@@ -10,8 +10,8 @@ based-on: 源材料收件基线 10f8d0d、review/refactor-docs e211491 及账号
 
 | 范围 | 当前实现 | 待办或运行条件 |
 |---|---|---|
-| 采集与核心收件 | [LibreChat 采集](../modules/collection/librechat/README.md)、[旧 Ear 采集](../modules/collection/legacy_ear/README.md)和业务记录转换分别维护。[核心收件](../modules/core/materials/README.md)持久保存材料及去向后回执；默认关闭，可显式开启配对设备直连或加密中继。另有可选 [EarLink PC 收件端](../modules/core/ingest/README.md#earlink-传输可选)，经原生队列取得录音及 Context 持久回执；已用本机中继和合成手机验证，未部署。 | iOS 联调、客户端第三方采集插件的安装与运行机制待完成。旧手机、网页和拉取命令保留各自的默认路径。 |
-| 预处理 | 录音转写、环境音、声纹、位置转换与归属；LibreChat 单轮和指定旧 Ear Evidence 可选持久分派。见[录音](../modules/preprocessing/recording/README.md)、[位置](../modules/preprocessing/location/README.md)和 [LibreChat](../modules/preprocessing/librechat/README.md)。 | 收件、投递、业务入库各有状态；旧 Ear 路径转换既有识别结果。 |
+| 采集与核心收件 | [核心收件](../modules/core/materials/README.md)持久保存材料及去向后回执；可显式开启配对设备直连或加密中继。另有可选 [EarLink PC 收件端](../modules/core/ingest/README.md#earlink-传输可选)，经原生队列取得录音及 Context 持久回执。 | 本版不提供 LibreChat 采集或旧 Ear 导入。各端联调、客户端第三方采集插件安装与运行需独立验收。 |
+| 预处理 | [录音](../modules/preprocessing/recording/README.md)转写、环境音、声纹；[位置](../modules/preprocessing/location/README.md)转换与地点归属。 | 收件、投递、业务入库各有状态。历史来源记录不因移除运行模块而删除。 |
 | 存储与事件 | 内存与 PostgreSQL 后端、远程 SDK、Outbox/Relay、持久订阅、类型级权限、管理反馈、凭据及存储侧历史恢复。见[存储接口](../modules/core/storage/ai-docs/interface.md)。 | 新空库可显式初始化分域 core 轮廓；旧归属库不受支持，保持原样。备份回环在隔离环境验证。 |
 | 归属与调度 | 声纹和 GPS 的分域写者分别维护人物与地点关系。纠正与重判各自由所属写者处理；见[录音](../modules/preprocessing/recording/README.md)和[依赖分析](../modules/core/dependency/README.md)。 | `reevaluate_related` 消费与历史任务分配待接线。 |
 | 活动提取与模型网关 | 提取模块处理活动划分、选规则、纯 Markdown 和建议；模型经网关调用，有 Octopus 与兼容 New API 的入口。见[提取](../modules/extraction/activity/README.md)和[网关](../modules/core/llm_gateway/README.md)。 | 真实识别、模型效果和真实外部动作各自验收；未知结果走显式恢复流程。 |
@@ -21,6 +21,8 @@ based-on: 源材料收件基线 10f8d0d、review/refactor-docs e211491 及账号
 | MCP 与实验功能 | [MCP 入口](../modules/core/api/README.md#mcpcodex-与-claude-code)提供证据／人物查询和归属纠正；[人物记忆](../modules/applications/habit/README.md)为实验功能。 | [只读优先 MCP](../docs/proposals/mcp-interface.md)待评审。 |
 
 ## 多用户证据与限制
+
+以下为所述版本的历史验收及限制；其中的模块名单不代表当前发行。
 
 - **正式环境，只读核对（2026-12-02 UTC，API `9280e40`）。** `vm-octopus` 正式入口由 `e211491` 原位更新 API，未更换后台。两户认证及各自 Storage 就绪；匿名身份请求返回 401，原户既有业务可读、第二户业务视图为空并拒绝读取原户记录。上传仅做只读回查，未提交真实录音。正式配置有两套 Storage，录音 spool 和 GPS 入站凭据只绑定原账号；账号开关和个人模型配置两项 opt-in 均未打开。旧 `ear-formal-recording-watch.service` 已屏蔽，原账号的 `ear-native-recording.service` 仍运行；这只证明该旧单元的状态，不证明旧调度路径已全面替换，或两户已具备运行编排。合成预览曾部署 Recording Demo；此次预览入口未监听，不能当作在线正式能力。
 - **C31 账号配置，正式环境未启用。** 正式模式可独立开启两项配置。`account_module_settings_directory` 启用 `/v1/settings/module-controls`：仅限七个预装采集／预处理／应用模块；管理员读写全局允许上限（默认允许），普通账号读写本账号期望状态（默认关闭），按模块、按作用域做修订检查。`effective_enabled` 是两层策略的交集，不等于 `ready`，也不是进程状态。API 据此过滤应用入口，拒绝停用应用的专属列表请求（含游标翻页），并控制网页录音／GPS 新提交和 LibreChat 证据读取。通用记录与历史版本继续以 Storage 授权为准，原上传回执保留。录音就绪看 worker 租约，若准入已配置，worker 未就绪仍可能入队。GPS 仅显示准入已配置，应用仅显示视图可用；LibreChat／旧 Ear 等没有通用进程状态读回。开关不启停进程、不删除积压，也不接管手机／旧渠道或直连 Storage。录音采用单槽入口时，停用后不再放行新作业。

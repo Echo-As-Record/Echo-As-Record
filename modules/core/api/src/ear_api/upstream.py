@@ -220,10 +220,18 @@ class Upstream:
             raise GatewayError(503, unknown) from None
 
     def week_coverage(
-        self, binding: Binding, days: list[dict[str, str]], *, shift: dict[str, Any] | None = None
+        self,
+        binding: Binding,
+        days: list[dict[str, str]],
+        *,
+        include_chat: bool,
+        shift: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         self._verify(binding)
-        body: dict[str, Any] = {"days": days, "include_chat": self.settings.chat_evidence_read}
+        body: dict[str, Any] = {
+            "days": days,
+            "include_chat": include_chat and self.settings.chat_evidence_read,
+        }
         if shift is not None:
             body["shift"] = shift
         try:

@@ -24,7 +24,7 @@ from ear_storage_client import InvalidRequest, StorageClient
 from ear_storage_client.remote_errors import ServiceUnavailable
 
 from ear_adapter._audio import AmbientEvent, SpeakerResult, audio_records, identity_key
-from ear_adapter._audio_config import ADAPTER_VERSION, AdapterConfig
+from ear_adapter._audio_config import AdapterConfig
 from ear_adapter.native_channels import CaptureInput, ChannelInputError, verified_audio
 from ear_adapter.publication import (
     AlreadyIngested,
@@ -102,8 +102,6 @@ class _InvalidResult(ValueError):
 
 def _config(config: AdapterConfig) -> AdapterConfig:
     version = config.adapter_version
-    if version == ADAPTER_VERSION:
-        version = NATIVE_ADAPTER_VERSION
     if not isinstance(version, str) or _PROFILE.fullmatch(version) is None:
         raise ValueError("invalid native adapter profile")
     if not isinstance(config.channel, str) or _CHANNEL.fullmatch(config.channel) is None:
@@ -421,7 +419,7 @@ def prepare_native_records(
     """Prepare verified source data for publication without touching storage."""
     channel = require_channel(config.collection_channel_id)
     rows = _prepare_native_rows(capture, audio, provider=provider, config=config)
-    return recording_rows(rows, channel, producer="ear-native")
+    return recording_rows(rows, channel)
 
 
 def ingest_native(

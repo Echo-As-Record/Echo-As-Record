@@ -23,23 +23,17 @@ from ear_adapter.convert import FileRef, SpeakerResult
 from ear_adapter.ear_api import AudioChunk, SpeechSegment
 from ear_adapter.native_channels import CaptureInput
 from ear_adapter.native_pipeline import ASRResult, ingest_native
-from ear_adapter.runtime import Ingested, Runner
-from ear_adapter.testing import FakeLocator, FakeSource, evidence_json
+from ear_adapter.runtime import Ingested
 from ear_contracts import new_id
 from ear_contracts.sequential import NewSequentialRecord, SequentialRecord
 from ear_contracts.source_evidence import SOURCE_EVIDENCE, EvidenceSubmission
 from ear_storage_client import MemoryStorage, Query
 from ear_storage_client.protocol import Reader
-from librechat_adapter import Ingestor, PrivateVolume
-from librechat_adapter.sources import ExportRequest, FileSource
-from librechat_adapter.testing import conversation, end, header, memory_storage, message
 
 from tools.channel_evidence import (
     Channel,
     ChannelConfig,
     ChannelError,
-    legacy_ear,
-    librechat,
     manifest,
     run_file,
     run_records,
@@ -67,20 +61,6 @@ def _rows(client: Reader, *types: str) -> list[SequentialRecord]:
 def _dump(path: Path, rows: Iterable[SequentialRecord | NewSequentialRecord]) -> Path:
     path.write_text("".join(row.model_dump_json() + "\n" for row in rows), encoding="utf-8")
     return path
-
-
-@pytest.fixture
-def legacy() -> list[SequentialRecord]:
-    store = MemoryStorage().client("adapter")
-    runner = Runner(
-        source=FakeSource({"cap-1": evidence_json()}),
-        storage=store,
-        locator=FakeLocator(),
-        config=AdapterConfig(collection_channel_id="legacy-test"),
-    )
-    [outcome] = runner.run_once(capture_ids=["cap-1"]).outcomes
-    assert isinstance(outcome, Ingested)
-    return _rows(store, "transcript_segment", "ambient_sound", "audio_ref", "voiceprint")
 
 
 @pytest.fixture
@@ -126,45 +106,6 @@ def native(tmp_path: Path) -> list[SequentialRecord]:
     return _rows(store, "transcript_segment", "audio_ref")
 
 
-@pytest.fixture
-def chat(tmp_path: Path) -> list[SequentialRecord]:
-    root = tmp_path / "volume"
-    root.mkdir(mode=0o700)
-    _, store = memory_storage()
-    importer = Ingestor(store, PrivateVolume(root))
-    file = tmp_path / "export.ndjson"
-    source = FileSource(file, max_line_bytes=65536)
-    file.write_text(
-        "".join(
-            [
-                header(),
-                conversation(title="Synthetic title"),
-                message(text="合成发言一"),
-                message(
-                    "m2", text="Unverified claim", role="assistant", reasoning="private reasoning"
-                ),
-                end(),
-            ]
-        ),
-        encoding="utf-8",
-    )
-    with source.open(ExportRequest("full")) as lines:
-        assert importer.ingest(lines).complete
-    file.write_text(
-        "".join(
-            [
-                header(),
-                message(text="Edited user message", updated_at="2026-11-01T11:00:00Z"),
-                end(),
-            ]
-        ),
-        encoding="utf-8",
-    )
-    with source.open(ExportRequest("full")) as lines:
-        assert importer.ingest(lines).complete
-    return _rows(store, "chat_session", "chat_message")
-
-
 def _env(root: Path) -> dict[str, str]:
     return {
         prefix + key: value
@@ -178,15 +119,13 @@ def _env(root: Path) -> dict[str, str]:
     }
 
 
-def _config(root: Path, channel: Channel = "legacy_ear") -> ChannelConfig:
+def _config(root: Path, channel: Channel = "uploaded_recording") -> ChannelConfig:
     return ChannelConfig.from_env(channel, _env(root))
 
 
-def test_file_adapters_use_real_normalizers_and_distinct_identities(
+def test_file_adapter_uses_native_normalizer(
     tmp_path: Path,
-    legacy: list[SequentialRecord],
     native: list[SequentialRecord],
-    chat: list[SequentialRecord],
 ) -> None:
     posted: dict[str, list[EvidenceSubmission]] = {}
 
@@ -202,7 +141,7 @@ def test_file_adapters_use_real_normalizers_and_distinct_identities(
         )
         return _receipt(201)
 
-    for channel, rows in zip(PREFIX, (legacy, native, chat), strict=True):
+    for channel, rows in zip(PREFIX, (native,), strict=True):
         cfg = _config(tmp_path / "state", channel)
         file = _dump(tmp_path / f"{channel}.ndjson", rows)
         report = run_file(cfg, file, transport=httpx.MockTransport(intake))
@@ -211,37 +150,16 @@ def test_file_adapters_use_real_normalizers_and_distinct_identities(
         assert (report2.acknowledged, report2.already_acknowledged) == (0, report.acknowledged)
         assert (cfg.checkpoint_dir / f"{channel}.sqlite3").is_file()
 
-    old, upload, chats = (posted[f"Bearer test-{channel}"] for channel in PREFIX)
-    repeated_text = "合成发言一"
-    [a, b, c] = [
-        next(row for row in rows if row.text == repeated_text) for rows in (old, upload, chats)
-    ]
-    assert len({a.source_id, b.source_id, c.source_id}) == 3
-    assert (a.event_start, a.event_end) == (b.event_start, b.event_end) == (START, END)
-    assert a.revision == b.revision == c.revision == 1
-    assert len(upload) == 1
-    assert any(x.kind == "context" and x.text.startswith("Detected ambient sound:") for x in old)
-    [edited] = [row for row in chats if row.revision == 2]
-    assert edited.source_id == c.source_id
-    assert (
-        edited.event_start
-        == edited.event_end
-        == c.event_start
-        == datetime(2026, 11, 1, 10, 0, 1, tzinfo=UTC)
-    )
-    assert edited.kind == "text"
-    assert {row.text for row in chats if row.kind == "context"} == {
-        "Conversation title (metadata): Synthetic title",
-        "Assistant response (context only): Unverified claim",
-    }
+    [item] = posted["Bearer test-uploaded_recording"]
+    assert (item.event_start, item.event_end, item.revision) == (START, END, 1)
 
 
 def test_newraw_round_trip_and_same_revision_conflict(
-    tmp_path: Path, legacy: list[SequentialRecord]
+    tmp_path: Path, native: list[SequentialRecord]
 ) -> None:
-    row = legacy[0]
+    row = native[0]
     new = NewSequentialRecord.model_validate(row.model_dump(exclude={"version", "ingested_at"}))
-    a, b = legacy_ear(row), legacy_ear(new)
+    a, b = uploaded_recording(row), uploaded_recording(new)
     assert a and a == b
     cfg = _config(tmp_path / "state")
     saved = _dump(tmp_path / "new.ndjson", [new])
@@ -253,16 +171,15 @@ def test_newraw_round_trip_and_same_revision_conflict(
     assert sink.call_count == 1
 
 
-def test_partial_progress_retries_same_wire_and_does_not_block_other_lanes(
+def test_partial_progress_retries_same_wire(
     tmp_path: Path,
-    legacy: list[SequentialRecord],
     native: list[SequentialRecord],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("tools.channel_evidence.runner.time.sleep", lambda _: None)
     state = tmp_path / "state"
     cfg = replace(_config(state), attempts=3)
-    transcript_rows = [row for row in legacy if row.data_type == "transcript_segment"][:2]
+    transcript_rows = [native[0], native[0].model_copy(update={"dedup_key": "second"})]
     sent: list[bytes] = []
 
     def fail(request: httpx.Request) -> httpx.Response:
@@ -279,13 +196,6 @@ def test_partial_progress_retries_same_wire_and_does_not_block_other_lanes(
     assert len(attempts) == 3 and all(body == attempts[0] != first for body in attempts)
 
     ok = Mock(return_value=_receipt())
-    assert (
-        run_records(
-            _config(state, "uploaded_recording"), native, transport=httpx.MockTransport(ok)
-        ).acknowledged
-        == 1
-    )
-    assert ok.call_args.args[0].headers["authorization"] == "Bearer test-uploaded_recording"
     report = run_records(cfg, transcript_rows, transport=httpx.MockTransport(ok))
     assert (report.acknowledged, report.already_acknowledged) == (1, 1)
     assert ok.call_args.args[0].content == attempts[0]
@@ -293,21 +203,21 @@ def test_partial_progress_retries_same_wire_and_does_not_block_other_lanes(
 
 @pytest.mark.parametrize("status", [307, 401, 403, 409, 422])
 def test_permanent_failure_does_not_retry_or_checkpoint(
-    status: int, tmp_path: Path, legacy: list[SequentialRecord]
+    status: int, tmp_path: Path, native: list[SequentialRecord]
 ) -> None:
     cfg = replace(_config(tmp_path / "state"), attempts=3)
     sink = Mock(return_value=httpx.Response(status, headers={"Location": "https://bad.example"}))
     with pytest.raises(ChannelError, match=f"HTTP {status}"):
-        run_records(cfg, legacy[:1], transport=httpx.MockTransport(sink))
+        run_records(cfg, native[:1], transport=httpx.MockTransport(sink))
     assert sink.call_count == 1
     sink.return_value = _receipt(201)
-    assert run_records(cfg, legacy[:1], transport=httpx.MockTransport(sink)).acknowledged == 1
+    assert run_records(cfg, native[:1], transport=httpx.MockTransport(sink)).acknowledged == 1
 
 
 def test_config_and_checkpoint_are_bound_to_one_lane(tmp_path: Path) -> None:
     state = tmp_path / "state"
     env = _env(state)
-    cfg = ChannelConfig.from_env("legacy_ear", env)
+    cfg = ChannelConfig.from_env("uploaded_recording", env)
     assert cfg.token not in repr(cfg)
     assert set(manifest()["modules"]) == set(PREFIX)
     for channel, value in manifest()["modules"].items():
@@ -315,58 +225,54 @@ def test_config_and_checkpoint_are_bound_to_one_lane(tmp_path: Path) -> None:
         assert value["settings"]["intake_token"]["type"] == "credential_ref"
         assert value["settings"]["intake_token"]["default"] is None
     assert manifest()["data_type"] == SOURCE_EVIDENCE
-    env.pop(PREFIX["legacy_ear"] + "INTAKE_TOKEN")
+    env.pop(PREFIX["uploaded_recording"] + "INTAKE_TOKEN")
     with pytest.raises(ChannelError, match="missing or invalid"):
-        ChannelConfig.from_env("legacy_ear", env)
-    env[PREFIX["legacy_ear"] + "INTAKE_TOKEN"] = env[PREFIX["librechat"] + "INTAKE_TOKEN"]
-    with pytest.raises(ChannelError, match="more than one"):
-        ChannelConfig.from_env("legacy_ear", env)
+        ChannelConfig.from_env("uploaded_recording", env)
     run_records(cfg, [])
     with pytest.raises(ChannelError, match="different channel or intake origin"):
         run_records(replace(cfg, intake_url="https://other.example"), [])
-    (state / "legacy_ear.sqlite3").rename(state / "librechat.sqlite3")
-    with pytest.raises(ChannelError, match="different channel or intake origin"):
-        run_records(_config(state, "librechat"), [])
 
 
 def test_wrong_lane_and_bad_file_do_not_submit(
-    tmp_path: Path, legacy: list[SequentialRecord]
+    tmp_path: Path, native: list[SequentialRecord]
 ) -> None:
     cfg = _config(tmp_path / "state", "uploaded_recording")
     sink = Mock()
     with pytest.raises(ChannelError, match="not a native recognition output"):
-        run_records(cfg, legacy, transport=httpx.MockTransport(sink))
+        run_records(
+            cfg,
+            [native[0].model_copy(update={"preprocessor_id": "other"})],
+            transport=httpx.MockTransport(sink),
+        )
     file = tmp_path / "bad.ndjson"
     file.write_text("not JSON (private input)")
     with pytest.raises(ChannelError, match=r"^invalid normalized record at line 1$"):
         run_file(cfg, file, transport=httpx.MockTransport(sink))
     sink.assert_not_called()
-    with pytest.raises(ChannelError, match="not a LibreChat output"):
-        librechat(legacy[0])
-    with pytest.raises(ChannelError, match="not a native recognition output"):
-        uploaded_recording(legacy[0])
 
 
 def test_cli_is_explicit_and_manifest_does_not_echo_credentials(tmp_path: Path) -> None:
     cli = [sys.executable, str(ROOT / "tools/ear_channel.py")]
     env = {**os.environ, **_env(tmp_path / "unused")}
     result = subprocess.run([*cli, "manifest"], env=env, check=True, capture_output=True, text=True)
-    assert "test-legacy_ear" not in result.stdout
+    assert "test-uploaded_recording" not in result.stdout
     assert json.loads(result.stdout)["modules"].keys() == PREFIX.keys()
-    result = subprocess.run([*cli, "submit", "legacy_ear"], env=env, capture_output=True, text=True)
+    result = subprocess.run(
+        [*cli, "submit", "uploaded_recording"], env=env, capture_output=True, text=True
+    )
     assert result.returncode == 2 and "--from-file" in result.stderr
     assert not (tmp_path / "unused").exists()
 
 
 def test_unrecognized_success_does_not_mark_progress(
-    tmp_path: Path, legacy: list[SequentialRecord]
+    tmp_path: Path, native: list[SequentialRecord]
 ) -> None:
     cfg = _config(tmp_path / "state")
     sink = Mock(return_value=httpx.Response(200, json={"status": "ok"}))
     with pytest.raises(ChannelError, match="acknowledgement unknown"):
-        run_records(cfg, legacy[:1], transport=httpx.MockTransport(sink))
+        run_records(cfg, native[:1], transport=httpx.MockTransport(sink))
     sink.return_value = _receipt()
-    assert run_records(cfg, legacy[:1], transport=httpx.MockTransport(sink)).acknowledged == 1
+    assert run_records(cfg, native[:1], transport=httpx.MockTransport(sink)).acknowledged == 1
 
 
 def test_cli_posts_to_loopback_with_only_the_selected_bearer(

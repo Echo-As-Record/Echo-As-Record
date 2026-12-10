@@ -279,6 +279,9 @@ def test_module_owned_discovery_is_anchored_and_validated(
     asset.write_text("// report")
     (web / "hidden.js").write_text("// undeclared")
     catalog = discover_installed_modules()
+    if module_id in {"legacy_ear", "collect_librechat", "librechat"}:
+        assert not catalog  # Stale wheel assets must not resurrect a retired module.
+        return
     assert list(catalog) == [module_id]
     assert catalog[module_id].web_view() == {
         "id": module_id,
@@ -339,9 +342,6 @@ def test_builtin_directory_entries_in_their_own_source_layouts():
         "activity_notes": ("application", "applications", "activity_notes"),
         "raw_materials": ("application", "applications", "raw_materials"),
         "sequential_records": ("application", "applications", "sequential_records"),
-        "legacy_ear": ("collection", "collection", "legacy_ear"),
-        "collect_librechat": ("collection", "collection", "librechat"),
-        "librechat": ("preprocessing", "preprocessing", "librechat"),
         "location_upload": ("preprocessing", "preprocessing", "location"),
         "recording_upload": ("preprocessing", "preprocessing", "recording"),
     }
@@ -350,15 +350,6 @@ def test_builtin_directory_entries_in_their_own_source_layouts():
         module = catalog[module_id]
         assert module.manifest.metadata.category == category
         assert module.directory.parts[-3:] == (group, slug, "web")
-    for module_id in ("legacy_ear", "collect_librechat", "librechat"):
-        module = catalog[module_id]
-        assert module.manifest.frontend is None
-        assert module.web_view() is None
-        assert not module.declared_assets
-    assert (
-        catalog["collect_librechat"].manifest.metadata.name
-        != catalog["librechat"].manifest.metadata.name
-    )
 
 
 @pytest.mark.parametrize(

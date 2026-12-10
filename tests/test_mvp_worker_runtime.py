@@ -17,8 +17,6 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
-from ear_adapter import AdapterConfig, Ingested, Runner
-from ear_adapter.testing import FakeLocator, evidence_json
 from ear_contracts import (
     Cause,
     LLMCallRecord,
@@ -33,6 +31,8 @@ from ear_dependency.domain import SCHEMA, Step
 from ear_extraction.orchestration import COMPLETION_CONSUMER
 from ear_storage.core_deployment import init_core_identities
 from ear_storage_client import Query
+
+from tests.synthetic_observations import observations, publish
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "tools" / "mvp_worker.py"
@@ -58,7 +58,6 @@ nats_server = fixtures.nats_server
 core_http_runtime = core.core_http_runtime
 Harness = core.Harness
 INTERVAL, RAW_TYPES = core.INTERVAL, core.RAW_TYPES
-SelectedSource = core.SelectedSource
 api_status, events, relay = core.api_status, core.events, core.relay
 rows, submit = core.rows, core.submit
 CONSUMERS = {
@@ -318,14 +317,7 @@ def test_public_initialization_and_four_real_worker_processes(core_http_runtime)
             assert state["owners"][module]["online"] is None
         # Reverify the same bundle against the actual registered consumers.
         assert init_core_identities(rt.dsn, rt.identity_output) is False
-        source = SelectedSource({"cap-1": evidence_json()})
-        importer = Runner(
-            source=source,
-            storage=rt.clients["adapter"],
-            locator=FakeLocator(),
-            config=AdapterConfig(collection_channel_id="legacy-synthetic"),
-        )
-        assert isinstance(importer.run_once(capture_ids=["cap-1"]).outcomes[0], Ingested)
+        publish(rt.clients["adapter"], observations())
         core.append_synthetic_geocode(rt)
         wait_for(
             rt,
