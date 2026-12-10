@@ -341,3 +341,59 @@ test('leaving during the save must not initiate a late restart', async () => {
   finish({...exchange,revision:1,restart_required:true}); await flush();
   assert.equal(writes(ui).length,1); assert.equal(n('status').textContent,'');
 });
+
+
+test('trusted worker panel submits only the saved interval after explicit confirmation', async () => {
+  const interval={start:'2026-01-01T00:00:00Z',end:'2026-01-01T00:15:00Z'};
+  const row={...summary,id:'activity',category:'extraction',enabled:true,effective_enabled:true};
+  const task={...detail,...row,manual_task:{kind:'extract',global_revision:1,interval}};
+  const fid='0199f0a0-0009-7aaa-9bbb-000000000001', submit=modules+'/activity/actions/submit';
+  const writes=[];
+  const ui=harness('extraction-modules', ({url,init,body})=>{
+    if (url===modules) return json({scope:'account',modules:[row]});
+    if (url===modules+'/activity') return json(task);
+    if (url===submit) {
+      assert.equal(init.method,'POST'); writes.push(body);
+      return writes.length===1 ? json({},503) : json({status:'accepted',business_status:'pending',integration:'existing_command',feedback_id:fid,root_feedback_id:fid},202);
+    }
+    assert.equal(url,'/v1/feedback/'+fid+'/status');
+    return json({feedback_id:fid,integration:'existing_command',completion_source:null,status:'pending'});
+  });
+  let accepted=false;
+  ui.win.crypto=require('node:crypto').webcrypto;
+  ui.win.confirm=text=>{assert.ok(text.includes(interval.start)&&text.includes(interval.end));return accepted;};
+  ui.show(); await flush();
+  const submitButton=ui.panel.find(e=>e.textContent==='按已保存区间提取')[0];
+  assert.ok(submitButton); submitButton.fire('click'); await flush(); assert.equal(writes.length,0);
+  accepted=true; submitButton.fire('click'); await flush(); await flush(); assert.equal(writes.length,1);
+  assert.deepEqual(writes[0].interval,interval); assert.equal(writes[0].confirm,true);
+  assert.ok(!ui.calls.some(c=>c.url==='/v1/feedback'));
+  submitButton.fire('click'); await flush(); assert.deepEqual(writes[1],writes[0]);
+  ui.panel.find(e=>e.textContent==='刷新提取状态')[0].fire('click'); await flush();
+  assert.match(ui.panel.find(e=>e.textContent?.startsWith('提取状态：'))[0].textContent,/尚未确认完成/);
+});
+
+
+test('reloaded manual task restores the stored ticket; no background submit or new UUID', async () => {
+  const interval={start:'2026-01-01T00:00:00Z',end:'2026-01-01T00:15:00Z'};
+  const rid='0199f0a0-0009-7aaa-9bbb-000000000001', fid='0199f0a0-0009-7aaa-9bbb-000000000002';
+  const row={...summary,id:'activity',category:'extraction',enabled:true,effective_enabled:true};
+  const state={kind:'extract',interval,global_revision:1,request_id:rid};
+  for (const confirmed of [false,true]) {
+    const recovered={...state,...(confirmed?{feedback_id:fid}:{})};
+    const ui=harness('extraction-modules',({url,init,body})=>{
+      if(url===modules) return json({scope:'account',modules:[row]});
+      if(url===modules+'/activity') return json({...detail,...row,manual_task:recovered});
+      if(url===modules+'/activity/actions/submit') {
+        assert.equal(confirmed,false);assert.equal(init.method,'POST');assert.equal(body.request_id,rid);
+        return json({status:'accepted',business_status:'pending',integration:'existing_command',feedback_id:fid,root_feedback_id:fid},202);
+      }
+      assert.equal(url,'/v1/feedback/'+fid+'/status');return json({feedback_id:fid,integration:'existing_command',completion_source:null,status:'pending'});
+    });
+    // No cryptographic UUID generator provided: recovery must not mint a new ID.
+    ui.show();await flush();assert.equal(ui.calls.some(call=>call.init.method==='POST'),false);
+    if(!confirmed){ui.panel.find(e=>e.textContent==='手动核对并恢复原请求')[0].fire('click');await flush();}
+    ui.panel.find(e=>e.textContent==='刷新提取状态')[0].fire('click');await flush();
+    assert.equal(ui.calls.filter(call=>call.init.method==='POST').length,confirmed?0:1);
+  }
+});

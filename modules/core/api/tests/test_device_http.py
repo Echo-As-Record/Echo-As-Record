@@ -256,3 +256,35 @@ def test_raw_materials_personal_lane_and_application_gates(fresh_env, terminals)
             assert web.get(route, headers=auth(user)).status_code == 404
             assert web.get("/v1/web-views", headers=auth(user)).json()["modules"] == []
         assert len(calls) == 5
+
+
+def test_receipt_reader_without_device_exchange_or_model(fresh_env, terminals):
+    users = [fresh_env.enroll(key, ready=True) for key in (C, D)]
+    for key in (C, D):
+        fresh_env.publish(key, fresh_env.descriptor(key))
+    calls = []
+
+    async def history(subject, before):
+        calls.append((subject, before))
+        return {"items": [{"receipt_id": f"synthetic-{subject}"}], "next_before": None}
+
+    settings = multiuser.MultiuserSettings.model_validate(fresh_env.config)
+    app = multiuser.create_multiuser_app(settings, receipt_reader=history)
+    with TestClient(app, base_url=ORIGIN) as web:
+        route = "/v1/apps/raw_materials/raw-materials"
+        for user, subject in zip(users, (C, D), strict=True):
+            h = auth(user)
+            assert web.get(route, headers=h).status_code == 404
+            assert (
+                web.put(
+                    "/v1/settings/module-controls/raw_materials",
+                    headers=h | {"Origin": ORIGIN},
+                    json={"enabled": True, "expected_revision": 1},
+                ).status_code
+                == 200
+            )
+            assert web.get(route + "?account=other", headers=h).status_code == 422
+            assert web.get(route + "?before=5", headers=h).json()["items"] == [
+                {"receipt_id": f"synthetic-{subject}"}
+            ]
+        assert calls == [(C, 5), (D, 5)]

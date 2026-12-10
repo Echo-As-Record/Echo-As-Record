@@ -1,0 +1,1 @@
+"""Installed application HTTP adapter."""

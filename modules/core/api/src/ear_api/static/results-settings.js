@@ -11,7 +11,7 @@
     .map(panel => [panel.dataset.settingId, panel]));
   const categories = new Map([
     ['collection-modules', 'collection'], ['preprocessing-modules', 'preprocessing'],
-    ['application-modules', 'application']
+    ['application-modules', 'application'], ['extraction-modules', 'extraction']
   ]);
   const accountModelPanel = $('results-account-model');
   const mounts = new Map();
@@ -203,7 +203,7 @@
     !value.includes('://') && !/[^A-Za-z0-9_.:/@+-]/.test(value);
   const tokenFormat = /^[A-Za-z0-9_-]{43}$/;
   const revisionOK = n => Number.isSafeInteger(n) && n >= 1 && n <= 2147483647;
-  const categoryLabels = {collection:'采集渠道', preprocessing:'预处理', application:'应用'};
+  const categoryLabels = {collection:'采集渠道', preprocessing:'预处理', application:'应用', extraction:'提取', core:'基础服务'};
   const readiness = new Map([
     ['configuration_conflict', '已保存参数与当前模块声明不兼容，修复前不可用'], ['dependency_unavailable', '依赖未安装、未获准或未启用'], ['view_available', '页面已提供'], ['admission_configured', '已配置接收（非健康检查）'],
     ['module_ready', '模块已就绪'], ['runtime_not_ready', '运行未就绪'],
@@ -810,6 +810,62 @@
           }
           save(submit, values);
         });
+      }
+      // Only a personal trusted worker can project a saved action. The browser
+      // never receives a command, callback URL, Storage token or model credential.
+      const act = row.manual_task;
+      if (!admin && row.category === 'extraction' && row.effective_enabled && act?.kind === 'extract' &&
+          revisionOK(act.global_revision) && [act.interval?.start,act.interval?.end].every(t =>
+            typeof t === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/.test(t))) {
+        const selection = `${act.interval.start} — ${act.interval.end} (UTC)`;
+        const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+        const report = element('p'); report.setAttribute('role', 'status');
+        const savedTicket = requestId => ({request_id:requestId, confirm:true,
+          expected_revision:row.revision, global_revision:act.global_revision,
+          interval:{start:act.interval.start,end:act.interval.end}});
+        let ticket = uuid.test(act.request_id) ? savedTicket(act.request_id) : undefined;
+        let feedbackId = ticket && uuid.test(act.feedback_id) ? act.feedback_id : undefined;
+        const submitJob = button('按已保存区间提取', () => {
+          if (!writable || operation.busy() || !rows.contains(item) || feedbackId) return;
+          if (!win.confirm(`确认将此账号已保存区间 ${selection} 的转写发给批准的模型并生成活动与笔记？未保存的编辑不会生效。`)) return;
+          if (!ticket) {
+            const bytes = win.crypto.getRandomValues(new Uint8Array(16));
+            let now = Date.now(); for (let i=5; i>=0; i--, now=Math.floor(now/256)) bytes[i]=now%256;
+            bytes[6]=(bytes[6]&15)|0x70; bytes[8]=(bytes[8]&63)|0x80;
+            const hex=Array.from(bytes,x=>x.toString(16).padStart(2,'0')).join('');
+            ticket=savedTicket([hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-'));
+          }
+          submitJob.disabled=true; report.textContent='正在提交提取请求…';
+          void operation.run(signal=>request(`${endpoint}/${row.id}/actions/submit`, getToken(), signal, ticket, {method:'POST'}), receipt=>{
+            if (receipt?.status !== 'accepted' || receipt.business_status !== 'pending' || receipt.integration !== 'existing_command' ||
+                !uuid.test(receipt.feedback_id) || receipt.root_feedback_id !== receipt.feedback_id) throw Error();
+            feedbackId=receipt.feedback_id; inspect.hidden=false; submitJob.hidden=true;
+            report.textContent='提取请求已收件，尚未确认完成。';
+          }, err=>{
+            if (err?.status === 409) { report.textContent='此区间已有确认请求，或设置已变化。请重新读取后核对。'; return; }
+            if ([401,403,404,422].includes(err?.status)) { report.textContent='当前无法提交此任务，请重新读取并核对授权。'; return; }
+            report.textContent='未能确认收件。不会自动重试；如须重试，本页只提交同一请求。';
+            submitJob.textContent='手动重试同一请求'; submitJob.disabled=false;
+          });
+        });
+        const inspect = button('刷新提取状态',()=>{
+          if (!feedbackId || !writable || operation.busy() || !rows.contains(item)) return;
+          const labels={pending:'已收件，尚未确认完成', queued:'已排队', running:'正在提取', retry_wait:'等待服务重试',
+            waiting_attribution:'等待归属',blocked:'已受阻',failed:'失败',succeeded:'已完成，可到「活动与笔记」查看结果'};
+          void operation.run(signal=>request(`/v1/feedback/${feedbackId}/status`,getToken(),signal), data=>{
+            if (data?.feedback_id!==feedbackId || data.integration !== 'existing_command' || !Object.hasOwn(labels,data.status) ||
+              (data.status==='pending' ? data.completion_source!==null : data.completion_source!=='extraction_run' || !uuid.test(data.run_id))) throw Error();
+            report.textContent='提取状态：'+labels[data.status]+'。';
+          },()=>{report.textContent='未能确认最新提取状态。';});
+        });
+        inspect.hidden=!feedbackId;
+        submitJob.hidden=!!feedbackId;
+        if (feedbackId) report.textContent='此区间的提取已收件。可刷新运行状态。';
+        else if (ticket) {
+          submitJob.textContent='手动核对并恢复原请求';
+          report.textContent='此区间有已预留的请求，收件尚未确认。不会自动重试。';
+        }
+        item.append(element('p','已保存提取区间：'+selection), submitJob, inspect, report);
       }
       function save(trigger, values) {
         if (!writable || operation.busy() || !rows.contains(item)) return;

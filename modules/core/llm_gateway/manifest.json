@@ -7,6 +7,10 @@
     "name": "模型网关",
     "description": "向获准调用方提供模型访问。"
   },
+  "bindings": {
+    "version": 1,
+    "provides": [{"name": "model.generate", "version": 1}]
+  },
   "settings": {
     "version": 1,
     "fields": {}

@@ -118,11 +118,11 @@ def attribution_owner(client: RemoteStorageClient, command: dict[str, Any]) -> s
     return DOMAINS[domain][0]
 
 
-def submit_feedback(
+def feedback_record(
     client: RemoteStorageClient,
     binding: Binding,
     body: FeedbackInput,
-) -> dict[str, Any]:
+) -> NewRawRecord:
     command = body.normalized_command()
     fid, when = feedback_identity(binding.subject, body.request_id)
     owner = attribution_owner(client, command) if body.module == "attribution" else body.module
@@ -131,7 +131,7 @@ def submit_feedback(
     # that a consumer has run or that the command has completed.
     if body.module != "extraction":
         payload["integration"] = "pending_contract"
-    raw = NewRawRecord(
+    return NewRawRecord(
         id=fid,
         data_type="feedback",
         event_start=when,
@@ -141,9 +141,20 @@ def submit_feedback(
         dedup_key=binding.subject + ":" + body.request_id,
         payload=payload,
     )
+
+
+def submit_feedback(
+    client: RemoteStorageClient, binding: Binding, body: FeedbackInput
+) -> dict[str, Any]:
+    raw = feedback_record(client, binding, body)
+    fid = raw.id
     result = client.write([AppendRaw(raw)], Context.feedback(fid), request_id=fid).check()
     if len(result.results) != 1 or result[0].id != fid:
         raise GatewayError(503, "acceptance_unknown_replay_identical_request")
+    return feedback_acceptance(fid, body)
+
+
+def feedback_acceptance(fid: str, body: FeedbackInput) -> dict[str, Any]:
     # Projection support (including create_place) is not worker deployment or
     # liveness. Admission always stays pending and does not probe/expand grants.
     return {

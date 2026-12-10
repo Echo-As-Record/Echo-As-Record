@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "provides": [{"name": "sample.lookup", "version": 1}],
+  "requires": [{"name": "query.sequential", "version": 1, "optional": true}]
+}

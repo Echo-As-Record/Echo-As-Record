@@ -185,6 +185,40 @@ class RemoteStorageClient(RemoteReader):
                 self.close()
                 raise
 
+    def manual_feedback_event(self, fid: str):
+        from ear_contracts import DataChanged
+
+        if not is_id(fid):
+            raise InvalidRequest("invalid feedback id")
+        response = self._request(
+            "POST", "/v1/extraction/manual-feedback-event", canonical_json({"feedback_id": fid})
+        )
+        try:
+            data = load_json(response.text)
+            if (
+                set(data) != {"codec", "event"}
+                or type(data["codec"]) is not int
+                or data["codec"] != 1
+            ):
+                raise ValueError
+            if data["event"] is None:
+                return None
+            event = DataChanged.model_validate(data["event"])
+            if (
+                event.data_id != fid
+                or event.root_feedback_id != fid
+                or event.operation != "created"
+                or event.data_type != "feedback"
+                or event.writer != "api"
+                or event.depth != 0
+                or event.request_event_id is not None
+                or event.additional_causes
+            ):
+                raise ValueError
+            return event
+        except (ValueError, TypeError, KeyError):
+            raise ProtocolError("invalid feedback event proof") from None
+
     def scheduler_state(self) -> dict[str, Any]:
         """Trusted scheduler only; explicit grants, no cached proof or ACL fallback.
 

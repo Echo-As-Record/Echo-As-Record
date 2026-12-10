@@ -19,7 +19,7 @@ based-on: 负责人确认的双发行目标；C32 账号生命周期、多用户
 
 1. 按所选指南取出首次 `owner` 凭据，打开 `http://127.0.0.1:18186/`。管理员在「设置 → 账号管理」创建普通账号，将只显示一次的新令牌私下交给本人。
 2. 普通用户用本人令牌登录，在「设置 → 账号」点「初始化个人数据环境」。看到「正在初始化」说明已申请；可点「重新检查状态」，不需要管理员为每户运行命令。
-3. [开通服务](../../deploy/portable/runtime.py)按认证主体和持久计划创建独立的 PostgreSQL 库与角色、文件区、JetStream 服务和凭据。核对 Storage 身份、Gateway、消息流和订阅后才发布绑定。看到「个人数据环境已就绪」后，可以修改本人的模块设置。**这不表示录音任务、模型调用、GPU 或推理已启用。** 当前不批准上游模型地址。
+3. [开通服务](../../deploy/portable/runtime.py)按认证主体和持久计划创建独立的 PostgreSQL 库与角色、文件区、JetStream 服务和凭据。核对 Storage 身份、Gateway、消息流和订阅后才发布绑定。看到「个人数据环境已就绪」后，可以修改本人的模块设置。**这不表示录音任务、模型调用、GPU 或推理已启用。** 默认不批准任何上游模型地址。
 
 ## 可选设备交换
 
@@ -32,15 +32,16 @@ based-on: 负责人确认的双发行目标；C32 账号生命周期、多用户
 **先区分安装、授权和执行。** 非编辑安装 `ear-api` 只含核心、SDK 和共享数据契约；`ear-api[stock]` 另装[官方视图包](../../modules/core/stock_web/pyproject.toml)、录音、时序投影与设备收件适配器。设备私有 SDK 只在可选的网络隔离运行环境。开发检出仍直接读取源码资源，不能用它证明基础发行独立。原生 `--core-only` 和 Compose 构建参数 `EAR_MODULES=core` 才是最小发行验收对象。已部署账号需停机、备份后切换同一后端的发行包；升级期间保持原身份、目录、属主、扩展属性及卷。首次后装只在恢复阶段初始化授权过的空资源，不在网页请求中修复或补建旧库。
 
 1. **安装普通扩展。** 以下路径相对实例私有 `data` 目录（原生为 XDG 数据根下 `ear-portable/data`，Compose 为 `/state/data`）。停机后把已审阅的同源应用放在 `extensions/r1/<模块 ID>/`，包含 `manifest.json` 和声明的资产。目录为运行用户所有、`0700`，文件为 `0600`，不用链接。独立写 `module-installations.json`：`{"version":1,"release":"r1","grants":["sample_extension"]}`。启动时冻结版本和资产，不从清单执行 Python。管理员允许后，用户仍须在自己的应用管理中启用。升级使用另一个完整版本目录并切换 `release`；卸载用不含该模块的新目录，撤销对应授权。重启生效，保留旧结果和偏好，不再提供已卸载资产。不要把未经审核的 JavaScript 当作沙箱插件。
-2. **受信运行入口。** 仅发行者锁定的 Python 包可以提供 `ear.builtin.v1`，由[宿主](../../deploy/portable/modules.py)绑定[单次调用上下文](../../modules/core/framework/sdk/src/ear_module_sdk/lifecycle.py)。入口本身不授予发布权限。模块提供 `validate`、`activate`、可选 `receive` 和 `run`；任务内部实现、模型、计算设备和执行方式由模块管理。专用发布身份由部署策略绑定而非从清单或用户表单取得。主机在准入前复核账号、开关、两级修订和停止状态；在途操作受排空租约保护。不再提供旧 Worker SDK、旧私有路由或旧配置键。受管扩展和预览客户端使用模块任务接口 `/v1/module-tasks/`，必须与 API 同步升级；便携发行的内置模块不依赖该接口。
+2. **受信运行入口。** 仅发行者锁定的 Python 包可以提供 `ear.builtin.v1`，由[宿主](../../deploy/portable/modules.py)绑定[单次调用上下文](../../modules/core/framework/sdk/src/ear_module_sdk/lifecycle.py)。入口本身不授予发布权限。工作模块提供 `run`，按需提供 `validate`、`activate`、`receive`；同步服务也可只提供服务处理入口；任务内部实现、模型、计算设备和执行方式由模块管理。专用发布身份由部署策略绑定而非从清单或用户表单取得。主机在准入前复核账号、开关、两级修订和停止状态；在途操作受排空租约保护。不再提供旧 Worker SDK、旧私有路由或旧配置键。受管扩展和预览客户端使用模块任务接口 `/v1/module-tasks/`，必须与 API 同步升级；便携发行的内置模块不依赖该接口。
 3. **自足录音发行。** 原生 `--recording-runtime cpu` 或容器 `--build-arg EAR_RECORDING_RUNTIME=cpu` 将[完整运行环境](../../modules/preprocessing/recording/README.md#自足录音发行包)及新收件授权一并打入发行包，另有 `cuda` 选项。无需单独配置服务、下载模型或手写执行授权。无授权的精简包仍只收件；显式站点策略优先于发行默认值，包括拒绝全部的空名单。
 4. **独立提供的执行环境（非自足包）。** 仅在部署者已经提供可信、离线隔离的识别和解码环境时，停机写入 `module-runtime.json`，`0600`，由服务所有者独占。下例只说明格式，路径和版本应由模块交付者提供，不能复制到未验证的主机。Compose 需要单独只读挂载可信启动器及必要的 Unix 套接字，路径为容器内路径。不要挂载宿主根目录、账号目录或容器引擎。账号模型调用仍默认禁用。
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "modules": {
     "recording_upload": {
+      "services": {"storage.recording_publish": 1, "material.recording_audio": 1},
       "accept_new": true,
       "materials": true,
       "options": {
@@ -57,6 +58,18 @@ based-on: 负责人确认的双发行目标；C32 账号生命周期、多用户
 ```
 
 `accept_new` 为显式的新任务授权。`materials` 缺省关闭，仅处理网页入口；设为真要求设备交换已部署并配置 HTTPS 来源，找不到来源不会回落到其他账号。首次授权且账号启用后，模块分别记录录音队列、设备材料库当前接收序号；后接入设备时单独设置第二个切点。以切点完成后**新收到**的材料做验证，不按采集时钟回填。重复启动不移动切点，暂停不是清空队列。切点和库身份使用 Linux `user.*` 扩展属性和 inode；文件复制式恢复可能需要人工核验，不删除标记来绕过检查。见[运行与模型边界](../../modules/preprocessing/recording/ai-docs/recording-preprocess.md#managed-single-pass)。
+
+### 录音 → 提取 → 应用
+
+完整录音包冻结 `recording_upload` 的专用发布能力和 `activity` 的 `storage.transcript_extraction@1`、`model.generate@1`。两者分别由用户启用。录音照常发布五类原生记录；提取只读所选区间完整的、具有获准录音版本的转写，并记录证据和规则的版本。发行授权的 `recording_profile` 是获准的来源版本，不是要求录音在线。站点 v2 运行授权是**完整替换**，可用只含 `activity` 的配置对已存转写工作。v1 站点文件仍只授权原录音路径，不给 v1 中以往无效的条目赋予新权限，不自动回扫历史。
+
+1. 不用模型时无需配置。要开放模型，部署者在**基线配置所在目录**另建私有 `model-policy.json`，例如 `{"version":1,"approved_base_urls":["https://model.example.invalid/v1"]}`，`0600`，然后重启。示例域名不可用；这里放经实际批准的准确 HTTPS 地址，不放密钥。空列表表示禁止。用户再在网页配置**自己的**获批目标、模型和凭据；允许目的地本身不会发起请求。隔离账号进程仍无通用网络，通过本账号的模型专用 Unix 端口调用，处理未知结果时不自动重发。
+2. 启用活动提取，显式同意模型调用并保存匹配的 UTC 区间（至多 15 分钟），在该模块自己的设置中复核区间并确认「按已保存区间提取」，同一请求只提交一次。区间不是周期性计划，收件不代表成功；未经确认的超时任务不要换请求 ID 再发。转写不足或缺少授权不会回落读取原始音频、声纹或另一账号的数据。
+3. 在「活动与笔记」浏览已保存的活动与产物；「时序记录」读已授权记录；「原始材料」只读本账号已有的材料回执元数据。读取这些页面既不触发提取，也不需要用户再给大模型外发授权。
+
+只读投影默认采用经过审阅的三个应用的权限上限。需要替换时，在实例私有数据目录设置 `application-grants.json`，例如 `{"version":1,"applications":{"activity_notes":{"query.activity":1,"query.artifact":1,"query.coverage":1}}}`。这是完整替换，不是叠加；空 `applications` 禁止全部应用专属查询，但不撤销独立授权的核心 API。
+
+参见[模块接入契约](../modules/third-party-module.md#版本化服务绑定谁提供谁使用谁授权)及[活动提取](../../modules/extraction/activity/README.md)。
 
 ## 发行与站点配置分离
 

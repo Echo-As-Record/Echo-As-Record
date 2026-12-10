@@ -32,6 +32,12 @@ based-on: 设计 v1.2 §9、信号补充、插件 MVP；ear_llm_gateway、存储
 
 ## 3. 实际用法
 
+### Portable：默认无外发
+
+原生完整包与 Compose 的账号网关随宿主启动，**不需要另装模型服务**。默认不授予模型出口；无论机器上是否遗留账号配置，都不能因此发送。若需启用，部署维护者在安装实例自己的 `config/model-policy.json` 中配置版本 `1` 和 `approved_base_urls` 列表（精确 HTTPS 基址，最多 32 个；无文件或空列表均为关闭），保护配置目录 `0700`、文件 `0600`，重新启动宿主。只把公开格式纳入版本控制，不提交实例配置。再由用户在本账号的模型设置中选择获准基址、保存模型和私有密钥；这一步仍不等于授权发送全部转写。
+
+账号网关通过本账号的只读就绪接口 `GET /v1/availability`（提取身份认证）返回布尔值。就绪仅说明当前配置、权限和本地端口可用，不会向上游发探测请求，也不保证上游此刻能完成调用。只有经过[活动提取的区间授权](../../extraction/activity/README.md#portable手动授权区间)的任务才发送文本。隔离进程仍无 IP 网络，只有被明确绑定时才得到本账号独占的模型 Unix 套接字。套接字不接受 URL、代理或指定密钥；宿主端从该账号私有配置解析目的端，在真正发出请求前复核配置版本。原 journal 和 `llm_call` 单写者不变，未知结果不自动重放。
+
 ### 3.1 前置条件
 
 - 存储 在线，且带两个新入口：`POST /v1/llm/call-id-check`（仅 `llm_gateway` 可用）和 `POST /v1/llm/preflight`（见[存储接口说明](../storage/ai-docs/interface.md)）。 旧版存储缺其一时网关拒绝服务相应调用（503 `call_id_check_unavailable` / `request_preflight_unavailable`），不回退到普通读取。

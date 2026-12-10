@@ -36,6 +36,8 @@ def test_control_includes_runtime_modules_but_no_test_scripts(tmp_path):
         "account-runtime/account_model_policy.py",
         "portable/control.py",
         "portable/modules.py",
+        "portable/model_policy.py",
+        "portable/ports.py",
         "portable/devices.py",
         "portable/link.py",
         "portable/bridge.py",

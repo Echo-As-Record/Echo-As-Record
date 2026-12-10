@@ -73,10 +73,12 @@ _RESERVED_IDS = frozenset(
 
 @dataclass(frozen=True)
 class InstalledModule:
-    manifest: ModuleManifest
+    manifest: ModuleManifest | InternalManifest
     directory: Path
     external: bool = False
     frozen_assets: Mapping[str, bytes] | None = None
+    trusted_worker: bool = False
+    trusted_application: bool = False
 
     def validate_extension_identity(self) -> None:
         m = self.manifest
@@ -146,7 +148,7 @@ InstalledCatalog = Mapping[str, InstalledModule]
 
 
 def discover_internal_modules(package_dir: Path | None = None) -> Mapping[str, InternalManifest]:
-    """Trusted package inventory; never add these IDs to grants, Web or optional controls."""
+    """Trusted inventory; inclusion by itself never enables a service or account control."""
     root = (_PACKAGE_DIR if package_dir is None else package_dir).resolve(strict=True)
     result: dict[str, InternalManifest] = {}
     for directory in (root / PACKAGED_INTERNAL, source_modules_root(root)):

@@ -96,9 +96,7 @@ class AccountProfileProvider:
             log = logging.getLogger(name)
             log.setLevel(max(log.level, logging.WARNING))
 
-    def prepare_call(self, call: CallRequest, *, timeout: float) -> PreparedCall:
-        if call.model != "default":
-            raise GatewayError(422, "unknown_model_alias")
+    def _resolve(self) -> tuple[str, int, _OpenAIChatProvider]:
         try:
             profile = strict_json(_read_profile(self._profile_file))
             if not isinstance(profile, dict) or set(profile) != {
@@ -126,9 +124,23 @@ class AccountProfileProvider:
         except (OSError, ValueError, TypeError, RecursionError):
             pass
         else:
-            provider.admit(call, model=model, timeout=timeout)
-            return PreparedCall(
-                model, partial(provider.complete, call, model=model, timeout=timeout)
-            )
+            return model, revision, provider
         # No exception chain: parsers may retain the original credential or path.
         raise GatewayError(503, "account_model_unavailable")
+
+    def describe(self) -> tuple[str, int]:
+        """Validate the complete current profile locally; never probe a provider by sending text."""
+        model, revision, _ = self._resolve()
+        return model, revision
+
+    def prepare_version(self, call: CallRequest, *, timeout: float) -> tuple[int, PreparedCall]:
+        if call.model != "default":
+            raise GatewayError(422, "unknown_model_alias")
+        model, revision, provider = self._resolve()
+        provider.admit(call, model=model, timeout=timeout)
+        return revision, PreparedCall(
+            model, partial(provider.complete, call, model=model, timeout=timeout)
+        )
+
+    def prepare_call(self, call: CallRequest, *, timeout: float) -> PreparedCall:
+        return self.prepare_version(call, timeout=timeout)[1]

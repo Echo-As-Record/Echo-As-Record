@@ -126,5 +126,12 @@ class GatewayClient:
             raise ValueError("invalid_call_id")
         return self._request("POST", f"/v1/calls/{call_id}/reconcile")
 
+    def available(self) -> bool:
+        try:
+            reply = self._request("GET", "/v1/availability")
+            return set(reply) == {"available"} and reply["available"] is True
+        except GatewayError:
+            return False
+
     def stats(self):
         return self._request("GET", "/v1/stats")

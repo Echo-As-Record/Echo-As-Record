@@ -135,7 +135,7 @@ def _allocate(*, service: bool) -> int:
         os.close(fd)
 
 
-_GRANT_NAMES = {".s.PGSQL.5432", "broker.sock"}
+_GRANT_NAMES = {".s.PGSQL.5432", "broker.sock", "model.sock"}
 _SERVICE_NAMES = {"storage.sock", "gateway.sock", "control.sock"}
 
 

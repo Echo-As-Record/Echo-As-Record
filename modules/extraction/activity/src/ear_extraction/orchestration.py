@@ -842,6 +842,9 @@ class ExtractionService:
             )
         )
 
+    def _evidence_snapshot(self):
+        return self.storage.snapshot()
+
     def subscribe(self) -> None:
         self.storage.subscribe(CONSUMER, self.handle_event)
 
@@ -1390,7 +1393,7 @@ class ExtractionService:
                 reader = (
                     self.storage
                     if scoped_transcript_guard is not None
-                    else snapshots.enter_context(self.storage.snapshot())
+                    else snapshots.enter_context(self._evidence_snapshot())
                 )
                 if command.kind in {"extract", "reextract"}:
                     if (

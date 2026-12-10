@@ -125,6 +125,8 @@ def install_control(deploy: Path, release: Path) -> None:
         "portable/control.py",
         "portable/devices.py",
         "portable/modules.py",
+        "portable/model_policy.py",
+        "portable/ports.py",
         "portable/link.py",
         "portable/runtime.py",
         "portable/bridge.py",

@@ -1,0 +1,354 @@
+"""Explicitly confirmed extraction, from the producer's own account controls."""
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from threading import Barrier
+
+import pytest
+from ear_api.account_module_controls import AccountModuleControls
+from ear_api.app import create_app
+from ear_api.business import feedback_identity
+from ear_api.managed_extensions import load_managed_catalog
+from ear_api.upstream import GatewayError
+from ear_contracts import new_id
+from fastapi.testclient import TestClient
+
+from .conftest import headers
+
+
+def test_saved_interval_submission_requires_live_grants_and_is_not_execution(gateway, tmp_path):
+    _, storage, config = gateway
+    # An installed extraction package alone doesn't grant an action. No recording
+    # package or UI, LLM route, key, ready worker or background job is required here.
+    assert "activity" not in load_managed_catalog(None, ())
+    candidate = load_managed_catalog(None, (), workers=("activity",))["activity"]
+    catalog = {"activity": candidate}
+    directory = tmp_path / "controls"
+    directory.mkdir(mode=0o700)
+    controls = AccountModuleControls(directory, "owner", catalog)
+    app = create_app(
+        config, account_controls=controls, installed_catalog=catalog, production_multiuser=True
+    )
+    route = "/v1/settings/module-controls/activity"
+    interval = {"start": "2026-01-01T00:00:00Z", "end": "2026-01-01T00:15:00Z"}
+    with TestClient(app) as web:
+        assert "manual_task" not in web.get(route, headers=headers()).json()
+        enabled = web.put(
+            route,
+            headers=headers(),
+            json={
+                "enabled": True,
+                "expected_revision": 1,
+                "values": {
+                    "allow_model_calls": True,
+                    "window_start": interval["start"],
+                    "window_end": interval["end"],
+                },
+            },
+        )
+        assert enabled.status_code == 200, enabled.text
+        descriptor = enabled.json()["manual_task"]
+        assert descriptor == {"kind": "extract", "global_revision": 1, "interval": interval}
+        body = {
+            "request_id": new_id(),
+            "expected_revision": enabled.json()["revision"],
+            "global_revision": descriptor["global_revision"],
+            "confirm": True,
+            "interval": interval,
+        }
+        submit = route + "/actions/submit"
+        assert web.post(submit, json=body).status_code == 401
+        assert web.post(submit, json=body, headers=headers(admin=True)).status_code == 403
+        for patch, status in [
+            ({"confirm": False}, 422),
+            ({"confirm": "true"}, 422),
+            ({"expected_revision": 1}, 409),
+            ({"global_revision": 2}, 409),
+            ({"account": "other"}, 422),
+            ({"interval": {**interval, "end": "2026-01-01T00:14:00Z"}}, 409),
+        ]:
+            assert web.post(submit, json=body | patch, headers=headers()).status_code == status
+        assert not storage.receipts
+        reply = web.post(submit, json=body, headers=headers())
+        assert reply.status_code == 202 and reply.json()["business_status"] == "pending"
+        assert len(storage.receipts) == 1
+        assert web.post(submit, json=body, headers=headers()).json() == reply.json()
+        assert len(storage.receipts) == 1
+        assert (
+            web.get(f"/v1/feedback/{reply.json()['feedback_id']}/status", headers=headers()).json()[
+                "status"
+            ]
+            == "pending"
+        )
+        assert (
+            web.put(
+                route,
+                json={"enabled": False, "expected_revision": body["expected_revision"]},
+                headers=headers(),
+            ).status_code
+            == 200
+        )
+        assert web.post(submit, json=body, headers=headers()).status_code == 404
+        assert len(storage.receipts) == 1
+
+    # A manifest advertising the same service cannot manufacture release approval.
+    from ear_api.manual_task import saved_action
+
+    assert saved_action(replace(candidate, trusted_worker=False), controls.snapshot(), {}) is None
+
+
+@pytest.fixture
+def manual_lane(gateway, tmp_path):
+    _, storage, config = gateway
+    catalog = {"activity": load_managed_catalog(None, (), workers=("activity",))["activity"]}
+    root = tmp_path / "controls"
+    root.mkdir(mode=0o700)
+
+    # Web identity can differ from the physical storage slot name.
+    def reopen(owner="owner", subject="slot"):
+        controls = AccountModuleControls(root, subject, catalog, owner=owner)
+        return controls, TestClient(
+            create_app(
+                config,
+                installed_catalog=catalog,
+                account_controls=controls,
+                production_multiuser=True,
+            )
+        )
+
+    controls, web = reopen()
+    route = "/v1/settings/module-controls/activity"
+    interval = {"start": "2026-01-01T00:00:00Z", "end": "2026-01-01T00:15:00Z"}
+    with web:
+        values = {
+            "allow_model_calls": True,
+            "window_start": interval["start"],
+            "window_end": interval["end"],
+        }
+        assert (
+            web.put(
+                route,
+                headers=headers(),
+                json={"enabled": True, "expected_revision": 1, "values": values},
+            ).status_code
+            == 200
+        )
+        bound = controls.bind_for_task("activity")()
+        assert bound is not None
+        yield storage, config, controls, web, bound, reopen, route, interval
+
+
+def _post_body(rid, interval):
+    return {
+        "request_id": rid,
+        "module": "extraction",
+        "command": {"kind": "extract", "interval": interval},
+    }
+
+
+def test_preexisting_same_window_cannot_be_promoted_by_old_request_id(manual_lane):
+    storage, config, controls, web, bound, _, route, interval = manual_lane
+    old_id = new_id()
+    # A real older API write for precisely this account and interval, before the
+    # trusted worker is registered: a read proof by itself is NOT new consent.
+    with TestClient(create_app(config, installed_catalog={})) as older:
+        assert (
+            older.post(
+                "/v1/feedback", headers=headers(), json=_post_body(old_id, interval)
+            ).status_code
+            == 202
+        )
+    assert controls.confirmed_request("activity", bound) is None
+    body = {
+        "request_id": old_id,
+        "confirm": True,
+        "expected_revision": 2,
+        "global_revision": 1,
+        "interval": interval,
+    }
+    for path, payload in [
+        (route + "/actions/submit", body),
+        ("/v1/feedback", _post_body(old_id, interval)),
+    ]:
+        assert web.post(path, headers=headers(), json=payload).status_code == 409
+        assert controls.confirmed_request("activity", bound) is None
+    # A genuinely fresh explicit click selects its own event despite the duplicate window.
+    fresh_id = new_id()
+    response = web.post("/v1/feedback", headers=headers(), json=_post_body(fresh_id, interval))
+    assert response.status_code == 202
+    assert (
+        controls.confirmed_request("activity", bound)
+        == feedback_identity("owner", fresh_id)[0]
+        == response.json()["feedback_id"]
+    )
+    assert (
+        web.post(
+            route + "/actions/submit", json=body | {"request_id": new_id()}, headers=headers()
+        ).status_code
+        == 409
+    )
+    assert len(storage.receipts) == 2
+
+
+def test_ambiguous_ack_explicit_recovery_is_read_only_after_restart(manual_lane):
+    storage, _, controls, web, bound, reopen, route, interval = manual_lane
+    rid = new_id()
+    fid = feedback_identity("owner", rid)[0]
+    storage.fail_after_write = True
+    assert (
+        web.post("/v1/feedback", json=_post_body(rid, interval), headers=headers()).status_code
+        == 503
+    )
+    assert len(storage.receipts) == 1 and controls.confirmed_request("activity", bound) is None
+    commits = sum(path == "v1/batches" for _, path, _ in storage.requests)
+    assert commits == 1
+    other, other_web = reopen(owner="another-logical-owner")
+    with other_web, pytest.raises(GatewayError, match="manual_receipt_unavailable"):
+        other.confirmed_request("activity", bound)
+    restored, restored_web = reopen()
+    with restored_web as resume:
+        row = resume.get(route, headers=headers()).json()["manual_task"]
+        assert row["request_id"] == rid and "feedback_id" not in row
+        assert restored.confirmed_request("activity", bound) is None
+        assert (
+            resume.post(
+                "/v1/feedback", json=_post_body(new_id(), interval), headers=headers()
+            ).status_code
+            == 409
+        )
+        # Same explicit request recovers proof rather than a second wire send.
+        response = resume.post(
+            route + "/actions/submit",
+            json={
+                "request_id": rid,
+                "expected_revision": 2,
+                "global_revision": 1,
+                "interval": interval,
+                "confirm": True,
+            },
+            headers=headers(),
+        )
+        assert response.status_code == 202 and restored.confirmed_request("activity", bound) == fid
+        assert resume.get(route, headers=headers()).json()["manual_task"]["feedback_id"] == fid
+        assert sum(path == "v1/batches" for _, path, _ in storage.requests) == commits
+        assert (
+            resume.put(
+                route, headers=headers(), json={"enabled": False, "expected_revision": 2}
+            ).status_code
+            == 200
+        )
+        assert restored.confirmed_request("activity", bound) is None
+        assert (
+            resume.put(
+                route, headers=headers(), json={"enabled": True, "expected_revision": 3}
+            ).status_code
+            == 200
+        )
+        current = restored.bind_for_task("activity")()
+        assert current is not None
+        assert restored.confirmed_request("activity", current) is None
+        assert (
+            resume.post(
+                "/v1/feedback", json=_post_body(rid, interval), headers=headers()
+            ).status_code
+            == 409
+        )
+
+
+def test_parallel_reservations_choose_one_and_crash_before_send_is_recoverable(manual_lane):
+    storage, _, controls, _web, bound, reopen, route, interval = manual_lane
+    barrier = Barrier(2)
+
+    def reserve(rid):
+        barrier.wait(timeout=3)
+        try:
+            return controls.transition_request(
+                "activity",
+                bound,
+                owner="owner",
+                request_id=rid,
+                feedback_id=feedback_identity("owner", rid)[0],
+                exists=False,
+                confirm=False,
+            ).request_id
+        except GatewayError as exc:
+            assert exc.code == "manual_request_conflict"
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        winners = [r for r in pool.map(reserve, (new_id(), new_id())) if r]
+    assert len(winners) == 1 and not storage.receipts
+    restarted, resume = reopen()
+    with resume:
+        assert restarted.confirmed_request("activity", bound) is None
+        assert (
+            resume.get(route, headers=headers()).json()["manual_task"]["request_id"] == winners[0]
+        )
+        assert not storage.receipts
+        assert (
+            resume.post(
+                "/v1/feedback", json=_post_body(winners[0], interval), headers=headers()
+            ).status_code
+            == 202
+        )
+        assert len(storage.receipts) == 1
+
+
+def test_private_tickets_with_same_request_id_do_not_cross_accounts(manual_lane):
+    _, _, owner, _, bound, reopen, _, interval = manual_lane
+    other, _web = reopen(owner="another", subject="second-slot")
+    from ear_api.account_module_controls import ModulePreference
+
+    other.update(
+        "activity",
+        ModulePreference(
+            enabled=True,
+            expected_revision=1,
+            values={
+                "allow_model_calls": True,
+                "window_start": interval["start"],
+                "window_end": interval["end"],
+            },
+        ),
+        operator=False,
+    )
+    other_bound = other.bind_for_task("activity")()
+    assert other_bound is not None
+    rid = new_id()
+    left, right = (feedback_identity(who, rid)[0] for who in ("owner", "another"))
+    with pytest.raises(GatewayError, match="forbidden"):
+        other.transition_request(
+            "activity",
+            other_bound,
+            owner="owner",
+            request_id=rid,
+            feedback_id=left,
+            exists=False,
+            confirm=False,
+        )
+    for control, scope, subject, fid in [
+        (owner, bound, "owner", left),
+        (other, other_bound, "another", right),
+    ]:
+        control.transition_request(
+            "activity",
+            scope,
+            owner=subject,
+            request_id=rid,
+            feedback_id=fid,
+            exists=False,
+            confirm=False,
+        )
+    owner.transition_request(
+        "activity",
+        bound,
+        owner="owner",
+        request_id=rid,
+        feedback_id=left,
+        exists=True,
+        confirm=True,
+    )
+    assert left != right
+    assert owner.confirmed_request("activity", bound) == left
+    assert other.confirmed_request("activity", other_bound) is None
+    assert owner.confirmed_request("raw_materials", bound) is None

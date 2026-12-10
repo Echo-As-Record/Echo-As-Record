@@ -95,11 +95,14 @@ class Lease:
         if os.waitpid(self.pid, os.WNOHANG)[0] != self.pid:
             raise RuntimeError("service did not exit")
 
-    async def run(self, *, publication: tuple[str, str] | None = None):
+    async def run(self, *, publication: tuple[str, str] | None = None, model_port: bool = False):
         loop = asyncio.get_running_loop()
         with ExitStack() as stack:
             grants = {}
-            for name, kind in ((".s.PGSQL.5432", b"p"), ("broker.sock", b"b")):
+            endpoints = [(".s.PGSQL.5432", b"p"), ("broker.sock", b"b")]
+            if model_port:
+                endpoints.append(("model.sock", b"m"))
+            for name, kind in endpoints:
                 sock = stack.enter_context(backend.grant_listener(self.uid, name))
                 sock.setblocking(False)
                 grants[sock] = kind
@@ -168,6 +171,9 @@ class Server:
                     if claim in self.leases:
                         raise PermissionError("active claim")
                     publication = None
+                    model_port = "model_port" in data
+                    if model_port and data.pop("model_port") is not True:
+                        raise ValueError("invalid account model port")
                     fields = {"op", "claim", "grant", "resume"}
                     if set(data) == fields | {"publication"}:
                         policy = data["publication"]
@@ -188,7 +194,7 @@ class Server:
                     lease = self.leases[claim] = Lease(uid, conn)
                     started = True
                     try:
-                        await lease.run(publication=publication)
+                        await lease.run(publication=publication, model_port=model_port)
                     finally:
                         del self.leases[claim]
                 elif op in ("storage", "gateway") and set(data) == {"op", "claim"}:

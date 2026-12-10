@@ -137,6 +137,8 @@ assert seen == [record.id]
 
 `subscribe(consumer, handler, event_types=None, from_beginning=False)` 的 consumer 必须为本模块名或以“模块名.”开头。handler 抛异常触发重投，超过次数进入 dead_letters。以上是内存实现；远程订阅的规则见第 0 节。
 
+便携提取可用 `RemoteStorageClient.manual_feedback_event(feedback_id)`（`POST /v1/extraction/manual-feedback-event`，请求体只含 `feedback_id`）核对一次显式手动 `extract` 的原始事件。调用者须为该账号现有 `extraction.jobs` 消费者所属身份，具备当前读、订阅和起因权限。响应为 `{"codec":1,"event":…}`；查不到匹配的 API 回执及已投递事件则 `event:null`，不另造任务号。查询不发消息、不领取/确认队列、不改变处理标记；用户本次授权与原业务写入仍分别检查。
+
 handler 内写入的固定处理方式（见第 2 节示例）：`already_processed` 表示之前已提交，可正常 return；其余情况调用 `result.check()`，把冲突转成异常以触发重投。可重试冲突按当前快照重算；与本 consumer 无关的事件可以直接 return。总线把 handler 正常退出视为成功。
 
 内存测试工具有 `duplicate_delivery=True`、`max_attempts`、`run_until_idle()`、`dead_letters`、`storage.events` 和 from_beginning 重放。测试范围为进程内；跨进程持久化和外部动作幂等分别验证。`run_until_idle` 中同一 consumer 同时只处理一个事件：其他 runner 或 handler 内嵌套调用跳过该 consumer，由持有者继续投递。超过 `max_deliveries` 时抛出 RuntimeError，剩余事件保留在队列中；handler 抛出 `BaseException` 时释放在途标记，该次投递可能丢失。

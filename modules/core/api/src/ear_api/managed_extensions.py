@@ -9,15 +9,27 @@ from pathlib import Path
 from types import MappingProxyType
 
 from ear_api.account_module_controls import STOCK_MODULES
+from ear_api.builtins import provider
 from ear_api.interaction_paths import _directory
-from ear_api.module_manifests import InstalledCatalog, discover_installed_modules
+from ear_api.module_manifests import (
+    InstalledCatalog,
+    InstalledModule,
+    discover_installed_modules,
+    discover_internal_modules,
+)
 
 
 def _trusted(info: os.stat_result) -> bool:
     return info.st_uid in (0, os.geteuid()) and not info.st_mode & 0o022
 
 
-def load_managed_catalog(directory: Path | None, grants: Iterable[str]) -> InstalledCatalog:
+def load_managed_catalog(
+    directory: Path | None,
+    grants: Iterable[str],
+    *,
+    workers: Iterable[str] = (),
+    applications: Iterable[str] = (),
+) -> InstalledCatalog:
     """An absent package is unavailable, not permission to drop the remaining catalog."""
     authorized = frozenset(grants)
     if directory is not None:
@@ -32,9 +44,37 @@ def load_managed_catalog(directory: Path | None, grants: Iterable[str]) -> Insta
                     raise ValueError("untrusted managed manifest")
     catalog = discover_installed_modules(external_dir=directory)
     result = {k: v for k, v in catalog.items() if k in STOCK_MODULES and not v.external}
+    approved_workers = frozenset(workers)
+    if approved_workers:
+        internal = discover_internal_modules()
+        for key in sorted(approved_workers):
+            item = catalog.get(key)
+            manifest = internal.get(key)
+            if item is None and manifest is not None and manifest.metadata.category == "extraction":
+                # Internal registrations never serve assets or accept external replacements.
+                item = InstalledModule(manifest, Path(__file__).parent)
+            if (
+                item is not None
+                and not item.external
+                and item.manifest.bindings is not None
+                and any(
+                    callable(getattr(provider(key), hook, None)) for hook in ("run", "call_service")
+                )
+            ):
+                result[key] = replace(item, trusted_worker=True)
+    for key in applications:
+        item = catalog.get(key)
+        if (
+            item is not None
+            and not item.external
+            and item.manifest.metadata.category == "application"
+            and item.manifest.bindings
+            and callable(getattr(provider(key), "mount_queries", None))
+        ):
+            result[key] = replace(result.get(key, item), trusted_application=True)
     total = 0
     for key, module in catalog.items():
-        if key in STOCK_MODULES or key not in authorized:
+        if key in result or key not in authorized:
             continue
         # New bundled packages and externally installed packages use the same extension
         # lane. Only prewired stock modules inherit host policy grants.

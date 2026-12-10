@@ -20,6 +20,10 @@ based-on: 源材料收件基线 10f8d0d、review/refactor-docs e211491 及账号
 | 第三方模块 | [统一清单与 SDK](../docs/modules/third-party-module.md)、受信外部包目录、权限状态和运行心跳；模块中心按清单分类。 | 进程由部署方管理；客户端第三方插件运行与安装待设计。隔离验收使用仓库外的合成模块。 |
 | MCP 与实验功能 | [MCP 入口](../modules/core/api/README.md#mcpcodex-与-claude-code)提供证据／人物查询和归属纠正；[人物记忆](../modules/applications/habit/README.md)为实验功能。 | [只读优先 MCP](../docs/proposals/mcp-interface.md)待评审。 |
 
+## 便携发行：账号模块契约
+
+源码中已接入[版本化服务声明](../contracts/modules/service-bindings-v1.schema.json)、独立发行授权、账号私有状态及单次任务上下文。录音继续使用原发布身份和回执；活动提取通过本账号 Storage 和模型端口处理已确认的手动请求，默认无外发、无补扫。三个应用使用只读投影。受信发行包与外部静态扩展的信任边界不同，不动态载入站点目录中的 Python。见[接入说明](../docs/modules/third-party-module.md)和[分层验证](verification.md#便携发行的账号能力绑定)；不据此推断正式实例已经换版。
+
 ## 多用户证据与限制
 
 以下为所述版本的历史验收及限制；其中的模块名单不代表当前发行。

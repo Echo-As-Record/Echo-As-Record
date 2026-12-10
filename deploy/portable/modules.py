@@ -5,18 +5,38 @@ from __future__ import annotations
 import json
 import re
 import threading
-from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
+from collections.abc import Mapping
+from contextlib import ExitStack, contextmanager, nullcontext
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from types import ModuleType
+from types import MappingProxyType, ModuleType
+from typing import Protocol
 
 import provision_accounts as pa
 from ear_api.account_module_controls import AccountModuleControls
 from ear_api.builtins import provider
 from ear_api.managed_extensions import load_managed_catalog
+from ear_api.module_manifests import discover_internal_modules
 from ear_api.runtime_projection import RuntimeLane
 from ear_api.storage_socket import PrivateStorageRoot
-from ear_module_sdk.lifecycle import ModuleContext
+from ear_module_sdk.bindings import Bindings, MissingCapability, Service, resolve_bindings
+from ear_module_sdk.lifecycle import ModuleContext, ServiceContext
+from ear_module_sdk.module_contract import MaterialFormat, Preprocessing
+
+
+def query_grants(data: Path) -> dict:
+    """Optional full replacement of published application read ceilings. Empty means deny all."""
+    doc = pa.read_document(data / "application-grants.json")
+    if doc is None:
+        return {}
+    if (
+        set(doc) != {"version", "applications"}
+        or type(doc["version"]) is not int
+        or doc["version"] != 1
+        or not isinstance(doc["applications"], dict)
+    ):
+        raise ValueError("invalid application query policy")
+    return {"application_query_grants": doc["applications"]}
 
 
 def extension_snapshot(data: Path) -> dict:
@@ -43,45 +63,128 @@ def extension_snapshot(data: Path) -> dict:
     return {"managed_modules_directory": release, "managed_module_grants": grant["grants"]}
 
 
+class MaterialSource(Protocol):
+    def arm_inbox(self, subject: str): ...
+    def account_inbox(self, subject: str): ...
+
+
 @dataclass(frozen=True, repr=False)
 class Installation:
     identifier: str
     adapter: ModuleType
     options: dict
-    source: ModuleType | None
+    source: MaterialSource | None
+    declaration: Bindings
+    granted: Mapping[str, int]
+    exports: Mapping[str, int] = field(default_factory=dict)
 
 
-def installations(config: dict, catalog, *, source: ModuleType | None):
-    """Operator permission is separate from presence, account opt-in and runtime health."""
+def material_source(data: Path, *, enabled: bool):
+    """Trusted core source, explicitly installed by the device assembly. No external imports."""
+    if not enabled:
+        return None
+    offers = [
+        key
+        for key, m in discover_internal_modules().items()
+        if m.bindings and Service(name="material.recording_audio", version=1) in m.bindings.provides
+    ]
+    if len(offers) > 1:
+        raise ValueError("ambiguous recording material route")
+    impl = provider(offers[0]) if offers else None
+    return impl.bind_material_source(data) if impl else None
+
+
+def installations(config: dict, catalog, *, source):
+    """An independent operator/release grant; manifests cannot issue these rights."""
     if (
         set(config) != {"version", "modules"}
         or type(config["version"]) is not int
-        or config["version"] != 1
+        or config["version"] not in (1, 2)
     ):
         raise ValueError("invalid module runtime profile")
     grants = config["modules"]
     if not isinstance(grants, dict) or len(grants) > 32:
         raise ValueError("invalid module grants")
+    legacy = config["version"] == 1
     for name, grant in grants.items():
         if (
-            not isinstance(grant, dict)
-            or set(grant) - {"options", "accept_new", "materials"}
-            or (
-                grant.get("accept_new") is not True
-                or type(grant.get("materials", False)) is not bool
-                or not isinstance(grant.get("options"), dict)
+            not re.fullmatch(r"[a-z][a-z0-9_]{0,54}", name)
+            or not isinstance(grant, dict)
+            or set(grant)
+            - (
+                {"options", "accept_new", "materials"}
+                if legacy
+                else {"options", "accept_new", "materials", "services", "exports"}
             )
+            or grant.get("accept_new") is not True
+            or type(grant.get("materials", False)) is not bool
+            or not isinstance(grant.get("options"), dict)
         ):
-            raise ValueError("explicit new-material authorization required")
+            raise ValueError("explicit new-work authorization required")
+        if legacy:
+            # v1 authorized ONLY this historical publisher. Never reinterpret an inert
+            # old entry as a permission for a newly installed worker.
+            if name != "recording_upload":
+                continue
+            services = {"storage.recording_publish": 1}
+            if grant.get("materials"):
+                services["material.recording_audio"] = 1
+        else:
+            services = grant.get("services")
+            if not isinstance(services, dict) or len(services) > 32:
+                raise ValueError("explicit service grants required")
+            for key, version in services.items():
+                Service(name=key, version=version)
+            if bool(grant.get("materials")) != ("material.recording_audio" in services):
+                raise ValueError("material routing and service authorization disagree")
+        exports = grant.get("exports", {})
+        if not isinstance(exports, dict) or len(exports) > 32:
+            raise ValueError("invalid service exports")
+        for key, version in exports.items():
+            Service(name=key, version=version)
+            # Prevent an application from impersonating host services or another package.
+            if not key.startswith(name + ".") or name in {"storage", "model", "query", "material"}:
+                raise ValueError("service outside module namespace")
         if name not in catalog or catalog[name].external:
-            continue  # Dormant on uninstall. Never resolve Python from external packages.
-        adapter = provider(name)
-        if adapter is None:
             continue
+        adapter = provider(name)
+        declaration = catalog[name].manifest.bindings
+        if (
+            adapter is None
+            or declaration is None
+            or not (callable(getattr(adapter, "run", None)) or exports)
+        ):
+            continue
+        requested = {spec.name: spec.version for spec in declaration.requires}
+        if any(requested.get(k) != v for k, v in services.items()):
+            raise ValueError("grant not requested at the approved version")
+        offered = {spec.name: spec.version for spec in declaration.provides}
+        if any(offered.get(k) != v for k, v in exports.items()) or (
+            exports and not callable(getattr(adapter, "call_service", None))
+        ):
+            raise ValueError("unimplemented or undeclared service export")
+        if grant.get("materials"):
+            contract = catalog[name].manifest.contract
+            if (
+                not isinstance(contract, Preprocessing)
+                or MaterialFormat(kind="recording_audio", version=1)
+                not in contract.accepts_materials
+                or not all(
+                    callable(getattr(adapter, k, None))
+                    for k in ("receive", "activate", "needs_first_route")
+                )
+            ):
+                raise ValueError("source requires a compatible material worker")
         if grant.get("materials") and source is None:
-            continue  # Never substitute another source or silently activate Web-only.
+            continue  # Explicitly required route must not degrade to Web-only.
         yield Installation(
-            name, adapter, grant["options"], source if grant.get("materials") else None
+            name,
+            adapter,
+            grant["options"],
+            source if grant.get("materials") else None,
+            declaration,
+            MappingProxyType(dict(services)),
+            MappingProxyType(dict(exports)),
         )
 
 
@@ -104,21 +207,25 @@ class ModuleHost:
         lane = live[0]
         key = (subject, item.identifier)
         name = item.identifier
-        publish = self.backend.publishers[subject].get(name)
-        if (
-            not publish
-            or subject != lane.plan.subject
-            or self.backend.live.get(subject) is not live
-        ):
+        if subject != lane.plan.subject or self.backend.live.get(subject) is not live:
             return "unavailable"
         controls = AccountModuleControls(self.backend.inventory.policy_root, subject, self.catalog)
         bound = controls.bind_for_task(name)()
         if bound is None:
             return "disabled"
-        item.adapter.validate(item.options)
-        projection = RuntimeLane.load(lane.root / "runtime.json")
-        if projection.project(catalog=self.catalog) != "projected":
+        validate = getattr(item.adapter, "validate", None)
+        if validate is not None:
+            validate(item.options)
+        elif item.options:
             return "unavailable"
+        request_id = controls.confirmed_request(name, bound)
+        if getattr(item.adapter, "CONFIRMED_REQUEST_ONLY", False) and request_id is None:
+            return "idle"  # Do not open Storage or inspect history without an explicit task.
+        if getattr(item.adapter, "NEEDS_POLICY_PROJECTION", False):
+            projection = RuntimeLane.load(lane.root / "runtime.json")
+            if projection.project(catalog=self.catalog) != "projected":
+                return "unavailable"
+        required_suppliers = {}
         admitted = False
 
         def stopping():
@@ -136,6 +243,11 @@ class ModuleHost:
                     not allowed
                     or stopping()
                     or not policy.enabled(name)
+                    or any(
+                        not policy.enabled(k)
+                        or (policy.global_saved(k).revision, policy.saved(k).revision) != rev
+                        for k, rev in required_suppliers.items()
+                    )
                     or (
                         policy.global_saved(name).revision != bound.global_settings.revision
                         or policy.saved(name).revision != bound.account_settings.revision
@@ -144,40 +256,74 @@ class ModuleHost:
                     raise _Revoked
                 yield
 
-        def admit():
-            nonlocal admitted
-            if admitted or stopping():
-                return False
+        def authorized():
             try:
                 with fence():
-                    admitted = True
+                    return True
             except _Revoked:
                 return False
+
+        def admit():
+            nonlocal admitted
+            if admitted or not authorized():
+                return False
+            admitted = True
             return True
 
-        context = ModuleContext(
-            subject=subject,
-            root=lane.root,
-            storage_url=lane.plan.storage_url,
-            storage_token=publish,
-            transport=self.sockets.lane(subject, lane.plan.storage_url),
-            options=item.options,
-            global_settings=dict(bound.global_settings.values),
-            global_revision=bound.global_settings.revision,
-            account_revision=bound.account_settings.revision,
-            stopping=stopping,
-            admit=admit,
-        )
-        with self.directory.module_execution_lease(subject):
-            if key not in self.active:
+        with self.directory.module_execution_lease(subject), ExitStack() as resources:
+            if not authorized():
+                return "refused"
+            ports = self.backend.ports(item, lane, self.sockets, resources)
+            available = dict.fromkeys(ports, 1)
+            for supply in self.installed:
+                for service, version in supply.exports.items():
+                    if item.granted.get(service) != version:
+                        continue
+                    port = self._service(
+                        supply, service, version, subject, controls, authorized, resources, lane
+                    )
+                    if port is not None:
+                        fn, settings = port
+                        ports[service], available[service] = fn, version
+                        if any(
+                            r.name == service and not r.optional for r in item.declaration.requires
+                        ):
+                            required_suppliers[supply.identifier] = (
+                                settings.global_settings.revision,
+                                settings.account_settings.revision,
+                            )
+            if item.source is not None:
+                available["material.recording_audio"] = 1
+            try:
+                selected = resolve_bindings(
+                    item.declaration, granted=item.granted, available=available
+                )
+            except MissingCapability:
+                return "unavailable"
+            private = pa.child_directory(pa.child_directory(lane.root, "modules"), name)
+            context = ModuleContext(
+                subject=subject,
+                module_id=name,
+                root=private,
+                capabilities=MappingProxyType({k: ports[k] for k in selected if k in ports}),
+                options=item.options,
+                global_settings=dict(bound.global_settings.values),
+                account_settings=dict(bound.account_settings.values),
+                global_revision=bound.global_settings.revision,
+                account_revision=bound.account_settings.revision,
+                stopping=stopping,
+                admit=admit,
+                authorized=authorized,
+                request_id=request_id,
+            )
+            if key not in self.active and hasattr(item.adapter, "activate"):
                 with fence():
                     incoming = nullcontext(None)
                     if item.source is not None:
-                        path = self.data / "devices"
                         if item.adapter.needs_first_route(context):
-                            incoming = item.source.arm_inbox(path, subject)
+                            incoming = item.source.arm_inbox(subject)
                         else:
-                            prior = item.source.account_inbox(path, subject)
+                            prior = item.source.account_inbox(subject)
                             if prior is None:
                                 return "unavailable"
                             incoming = nullcontext(prior)
@@ -186,7 +332,7 @@ class ModuleHost:
                     self.active.add(key)
             if item.source is not None:
                 with fence():
-                    inbox = item.source.account_inbox(self.data / "devices", subject)
+                    inbox = item.source.account_inbox(subject)
                     if inbox is None:
                         return "unavailable"
                     item.adapter.receive(context, inbox)
@@ -194,10 +340,50 @@ class ModuleHost:
                 return "stopped"
             return item.adapter.run(context)
 
+    def _service(self, supplier, service, version, subject, controls, consumer_ok, resources, lane):
+        """Task-lifetime synchronous call, never an endpoint into a provider's queue or files."""
+        settings = controls.bind_for_task(supplier.identifier)()
+        # This in-process service ABI exposes only private state and settings. Do
+        # not advertise a callable when its own required ports cannot be supplied.
+        if settings is None or any(not r.optional for r in supplier.declaration.requires):
+            return None
+        active = True
+
+        def expire():
+            nonlocal active
+            active = False
+
+        resources.callback(expire)
+
+        def call(request):
+            if (
+                not active
+                or not consumer_ok()
+                or controls.bind_for_task(supplier.identifier)() != settings
+            ):
+                raise MissingCapability(service)
+            # The service executes under its own logical principal, not the consumer's
+            # publishing identity. This minimal service ABI carries no ambient Storage or network.
+            private = pa.child_directory(
+                pa.child_directory(lane.root, "modules"), supplier.identifier
+            )
+            scope = ServiceContext(
+                subject,
+                supplier.identifier,
+                private,
+                settings.global_settings.values,
+                settings.account_settings.values,
+            )
+            return supplier.adapter.call_service(scope, service, version, request)
+
+        return call, settings
+
     def supervise(self):
         while not self.stop.wait(1):
             for subject, live in self.backend.live.copy().items():
                 for item in self.installed:
+                    if not callable(getattr(item.adapter, "run", None)):
+                        continue  # A service-only registration is not a scheduled job.
                     if self.stop.is_set():
                         return
                     try:
@@ -210,16 +396,22 @@ class ModuleHost:
                     self.status[subject, item.identifier] = result
 
 
-def _release_plan(bundle: Path, catalog, source):
+def _release_plan(bundle: Path, catalog, source, profile=None):
     # An explicit complete release is an installation grant from its builder. Never
     # load code or executable paths from the mutable settings/extension directory.
-    profile = json.loads((bundle / "module-grants.json").read_bytes())
+    if profile is None:
+        profile = json.loads((bundle / "module-grants.json").read_bytes())
     for grant in profile["modules"].values():
         if grant.get("materials") == "if_installed":
             grant["materials"] = source is not None
+            if profile["version"] == 2 and source is None:
+                grant["services"].pop("material.recording_audio", None)
     for item in installations(profile, catalog, source=source):
-        options = item.adapter.bind_release(bundle / "runtimes" / item.identifier, item.options)
-        yield Installation(item.identifier, item.adapter, options, item.source)
+        bind = getattr(item.adapter, "bind_release", None)
+        options = (
+            bind(bundle / "runtimes" / item.identifier, item.options) if bind else item.options
+        )
+        yield replace(item, options=options)
 
 
 def configure(backend, data: Path, *, source=None, bundle: Path | None = None):
@@ -228,12 +420,18 @@ def configure(backend, data: Path, *, source=None, bundle: Path | None = None):
     # An explicit site policy (including an empty allowlist) always takes precedence.
     if profile is None and (bundle is None or not (bundle / "module-grants.json").is_file()):
         return {}, ()
-    catalog = load_managed_catalog(None, ())
+    snapshot = (
+        profile if profile is not None else json.loads((bundle / "module-grants.json").read_bytes())
+    )
+    workers = snapshot.get("modules", {})
+    catalog = load_managed_catalog(
+        None, (), workers=tuple(workers) if isinstance(workers, dict) else ()
+    )
     if profile is not None:
         candidates = installations(profile, catalog, source=source)
     else:
         assert bundle is not None
-        candidates = _release_plan(bundle, catalog, source)
+        candidates = _release_plan(bundle, catalog, source, snapshot)
     installed = tuple(item for item in candidates if backend.authorize(item))
     return catalog, installed
 

@@ -22,6 +22,8 @@ dev = [
     "ear-extraction",
     "ear-api",
     "ear-sequential-records",
+    "ear-raw-materials",
+    "ear-activity-notes",
     "ear-llm-gateway",
     "jsonschema[format-nongpl]>=4.23",
     "pre-commit>=4",
@@ -39,6 +41,8 @@ package = false
 members = [
     "modules/applications/habit",
     "modules/applications/sequential_records",
+    "modules/applications/raw_materials",
+    "modules/applications/activity_notes",
     "modules/core/api",
     "modules/core/dependency",
     "modules/core/device_exchange",
@@ -79,6 +83,8 @@ ear-ingest = { workspace = true }
 ear-extraction = { workspace = true }
 ear-api = { workspace = true }
 ear-sequential-records = { workspace = true }
+ear-raw-materials = { workspace = true }
+ear-activity-notes = { workspace = true }
 ear-llm-gateway = { workspace = true }
 
 [tool.ruff]

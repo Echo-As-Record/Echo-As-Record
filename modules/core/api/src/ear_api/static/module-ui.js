@@ -12,10 +12,17 @@
     const ms = Date.parse(stamp);
     return Number.isFinite(ms) && new Date(ms).toISOString().slice(0,19) === stamp.slice(0,19) ? ms : null;
   }
-  function scopedRequest(win, allows, getToken, authFailure = () => {}) {
+  function scopedRequest(win, allows, getToken, authFailure = () => {}, queryModule = null) {
     return async (path, signal, {body, headers, timeout = 15000} = {}) => {
       const method = body === undefined ? 'GET' : 'POST';
       if (!allows(method,path)) throw Error('Unexpected module request');
+      if (queryModule !== null) {
+        const localQuery = typeof path === 'string' && /^\/v1\/[a-z][a-z0-9-]*(?:\/[a-z0-9-]+)*(?:\?[^\s#]*)?$/.test(path);
+        if (method !== 'GET' || !/^[a-z][a-z0-9_]{0,54}$/.test(queryModule) || !localQuery) {
+          throw Error('Unexpected module query');
+        }
+        path = '/v1/apps/' + queryModule + path.slice(3);
+      }
       const token = getToken(); // Do not expose the token to the adapter.
       const requestHeaders = {Accept:'application/json', ...headers};
       if (token !== null) requestHeaders.Authorization = 'Bearer ' + token;

@@ -49,7 +49,8 @@
       if (ids.get(id) !== 1 || keys.get(key) !== 1 || row.installed === false ||
           !validLabel(label) || !validBundle(assets)) continue;
       views.set(key, {id, key, label, assets:[...assets], home:row.frontend.home === true,
-        ...(row.system_settings === true ? {systemSettings:true} : {}),
+        ...(row.query_namespace === true ? {queryNamespace:true} : {}),
+         ...(row.system_settings === true ? {systemSettings:true} : {}),
         ...(railIcons.has(railIcon) ? {railIcon} : {}),
         path:localPath(row.frontend.path) ? row.frontend.path : null});
     }
@@ -281,7 +282,7 @@
         const send = ui.scopedRequest(win,adapter.allows || (() => false),() => {
           if (signal.aborted) throw {status:401};
           return getToken();
-        },authFailure);
+        },authFailure,view.queryNamespace ? view.id : null);
         const request = async (path, requestedSignal = signal, options) => {
           const active = requestedSignal === signal ? signal : win.AbortSignal.any([signal,requestedSignal]);
           active.throwIfAborted();

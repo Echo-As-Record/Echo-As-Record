@@ -97,6 +97,7 @@
       } catch (error) {
         if (signal.aborted) return;
         status.textContent = [401,403].includes(error.status) ? errorText(error) :
+          error.status === 409 ? '当前区间或请求与已保存的确认不一致。请到提取模块设置查看原请求和状态，不要重复提交。' :
           '未能确认提取请求是否收件。可在此页手动重试同一请求；页面不会自动重试。';
         extract.textContent = '重试提交';
       }

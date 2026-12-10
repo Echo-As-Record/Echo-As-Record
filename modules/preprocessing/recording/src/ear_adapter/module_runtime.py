@@ -14,6 +14,7 @@ import select
 import stat
 import sys
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -25,6 +26,22 @@ if TYPE_CHECKING:
     from ear_adapter.native_worker_cli import Settings, _Shutdown
     from ear_adapter.recording_intake import RecordingIntake
 
+
+@dataclass(frozen=True, slots=True, repr=False)
+class RecordingPublication:
+    """Compatibility port for the existing single-writer spool and frozen receipts.
+
+    Only this explicitly granted port retains the original account layout; never
+    pass the root or publishing identity through to an inference child.
+    """
+
+    lane: Path
+    url: str
+    token: str = field(repr=False)
+    transport: Callable[[], httpx.BaseTransport]
+
+
+NEEDS_POLICY_PROJECTION = True
 APPLY_STATUS = "scheduled_placement"
 _TAG = "user.ear-recording-v1"
 _DB = "intake.sqlite3"
@@ -353,12 +370,21 @@ def publication_profile(options: dict) -> str:
     return label
 
 
+def _publication(context: ModuleContext) -> RecordingPublication:
+    port = context.capabilities["storage.recording_publish"]
+    if not isinstance(port, RecordingPublication):
+        raise ValueError("missing recording publication binding")
+    return port
+
+
 def needs_first_route(context: ModuleContext) -> bool:
     """An existing material pin cannot authorize recreation of a missing route."""
     from ear_adapter.native_channels import _parse_manifest
 
     try:
-        state = _parse_manifest(os.getxattr(context.root, _TAG, follow_symlinks=False))
+        state = _parse_manifest(
+            os.getxattr(_publication(context).lane, _TAG, follow_symlinks=False)
+        )
     except OSError as error:
         if error.errno != errno.ENODATA:
             raise
@@ -409,14 +435,14 @@ def activate(context: ModuleContext, inbox: Inbox | None = None) -> None:
     """Trusted host holds the account admission fence during activation."""
     if context.stopping():
         raise PermissionError
-    arm(context.root / "spool", subject=context.subject, inbox=inbox)
+    arm(_publication(context).lane / "spool", subject=context.subject, inbox=inbox)
 
 
 def receive(context: ModuleContext, inbox: Inbox) -> str:
     """Called under the same fence, without sharing the inbox with run()."""
     if context.stopping():
         return "stopped"
-    return dispatch(context.root / "spool", subject=context.subject, inbox=inbox)
+    return dispatch(_publication(context).lane / "spool", subject=context.subject, inbox=inbox)
 
 
 def run(context: ModuleContext) -> str:
@@ -428,9 +454,10 @@ def run(context: ModuleContext) -> str:
         if context.stopping():
             return "stopped"
         try:
+            publication = _publication(context)
             if (
                 sys.platform != "linux"
-                or not callable(context.transport)
+                or not callable(publication.transport)
                 or not callable(context.admit)
             ):
                 raise ValueError
@@ -445,12 +472,12 @@ def run(context: ModuleContext) -> str:
             if preferences.get("auto_process", True) is False:
                 # Activation and receive are independent. Do not preflight, recover,
                 # claim, or open a publishing transport while processing is paused.
-                report(context.root / "spool", "paused")
+                report(publication.lane / "spool", "paused")
                 return "disabled"
             if bundle is not None:
                 preferences = bundle.prepare(
-                    context.root / "spool",
-                    cli._private_directory(context.root / "scratch"),
+                    publication.lane / "spool",
+                    cli._private_directory(publication.lane / "scratch"),
                     preferences,
                 )
             frame = {
@@ -458,11 +485,11 @@ def run(context: ModuleContext) -> str:
                 "subject": context.subject,
                 "settings": options
                 | {
-                    "spool_root": str(context.root / "spool"),
-                    "scratch_dir": str(context.root / "scratch"),
-                    "module_state_dir": str(context.root / "worker-policy"),
-                    "storage_url": context.storage_url,
-                    "storage_token": context.storage_token,
+                    "spool_root": str(publication.lane / "spool"),
+                    "scratch_dir": str(publication.lane / "scratch"),
+                    "module_state_dir": str(publication.lane / "worker-policy"),
+                    "storage_url": publication.url,
+                    "storage_token": publication.token,
                 },
                 "global_settings": preferences,
                 "global_revision": context.global_revision,
@@ -486,7 +513,7 @@ def run(context: ModuleContext) -> str:
             settings,
             cli._Shutdown(context.stopping),
             admit,
-            context.transport,
+            publication.transport,
             bundled=bundle is not None,
         )
         if bundle is not None:

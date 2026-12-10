@@ -1,0 +1,4 @@
+{
+  "version": 1,
+  "requires": [{"name": "query.sequential", "version": 1, "subject": "other"}]
+}

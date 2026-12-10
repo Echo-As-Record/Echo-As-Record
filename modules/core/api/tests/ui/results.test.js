@@ -421,3 +421,18 @@ test('a configured standalone link is derived from the directory and no home dis
   assert.deepEqual(h.loaded,[]);
   assert.ok(!h.requests.some(([url]) => url === '/v1/module-center'));
 });
+
+
+test('installed HTTP query module uses its own namespace and only the current Web session', async () => {
+  const sent = [];
+  const win = {AbortSignal, fetch:async (path, options) => {sent.push([path, options]); return {ok:true, json:async () => ({items:[]})};}};
+  const approved = modules.installedViews({modules:[{...manifest('activity_notes','activity-notes'), query_namespace:true}]}).get('activity-notes');
+  assert.equal(approved.queryNamespace,true);
+  const send = scopedRequest(win, activity.allows, () => 'synthetic-web-session', undefined, approved.id);
+  const signal = new AbortController().signal;
+  await send('/v1/timeline?start=x&end=y&limit=1',signal);
+  assert.equal(sent[0][0],'/v1/apps/activity_notes/timeline?start=x&end=y&limit=1');
+  assert.deepEqual(sent[0][1].headers,{Accept:'application/json',Authorization:'Bearer synthetic-web-session'});
+  await assert.rejects(send('/v1/feedback',signal,{body:'{}'}));
+  assert.equal(sent.length,1);
+});

@@ -83,10 +83,10 @@ def test_publication_applies_only_to_current_start(supervisor, publication):
         assert envelope == START
     assert handle(envelope) == b""
     daemon.ledger.bind.assert_called_once_with(CLAIM, GRANT, True, "fixture")
-    daemon.Lease.run.assert_awaited_once_with(publication=publication)
+    daemon.Lease.run.assert_awaited_once_with(publication=publication, model_port=False)
     assert daemon.backend._service_argv(publication) == expected
     assert handle(START) == b""
-    daemon.Lease.run.assert_awaited_with(publication=None)
+    daemon.Lease.run.assert_awaited_with(publication=None, model_port=False)
     assert daemon.ledger.bind.call_args_list[0] == daemon.ledger.bind.call_args_list[1]
 
 
@@ -156,3 +156,13 @@ def test_grant_secrets_never_become_arguments(supervisor):
             client((PRINCIPAL, GRANT[field]))
         assert handle(START | {"publication": POLICY | {"profile": GRANT[field]}}) == b"no\n"
     daemon.ledger.bind.assert_not_called()
+
+
+def test_optional_model_port_never_persists_as_implicit_grant(supervisor):
+    daemon, handle, _ = supervisor
+    assert handle(START | {"model_port": "true"}) == b"no\n"
+    daemon.Lease.run.assert_not_awaited()
+    assert handle(START | {"model_port": True}) == b""
+    daemon.Lease.run.assert_awaited_once_with(publication=None, model_port=True)
+    assert handle(START) == b""
+    daemon.Lease.run.assert_awaited_with(publication=None, model_port=False)

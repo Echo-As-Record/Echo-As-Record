@@ -67,7 +67,7 @@ def mount_http(app, *, catalog, enabled, **bindings) -> dict[str, Capability]:
     capabilities = {}
     for name in sorted(_installed().keys() & STOCK_MODULES):
         item = catalog.get(name)
-        if item is not None and item.external:
+        if item is not None and (item.external or item.manifest.metadata.category == "application"):
             continue
         module = provider(name)
         mount = getattr(module, "mount_http", None)

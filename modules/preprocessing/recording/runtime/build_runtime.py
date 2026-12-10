@@ -57,11 +57,12 @@ def seal(bundle: Path, root: Path, *, cuda: bool) -> None:
     (root / "inventory.json").write_bytes(raw)
     grant = {
         "accept_new": True,
+        "services": {"storage.recording_publish": 1, "material.recording_audio": 1},
         "materials": "if_installed",
         "options": {"sha256": hashlib.sha256(raw).hexdigest(), "cuda": cuda},
     }
     with (bundle / "module-grants.json").open("x") as f:
-        json.dump({"version": 1, "modules": {"recording_upload": grant}}, f)
+        json.dump({"version": 2, "modules": {"recording_upload": grant}}, f)
 
 
 def build(bundle: Path, *, cuda: bool) -> None:
