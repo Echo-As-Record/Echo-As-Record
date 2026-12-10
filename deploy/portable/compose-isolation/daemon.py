@@ -106,7 +106,9 @@ class Lease:
                 sock = stack.enter_context(backend.grant_listener(self.uid, name))
                 sock.setblocking(False)
                 grants[sock] = kind
-            self.pid, channel = backend.spawn_service(self.uid, publication=publication)
+            self.pid, channel = backend.spawn_service(
+                self.uid, publication=publication, model_port=model_port
+            )
             stack.enter_context(channel)
             try:
                 pidfd = os.pidfd_open(self.pid)
