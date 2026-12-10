@@ -344,9 +344,9 @@ test('leaving during the save must not initiate a late restart', async () => {
 
 
 test('trusted worker panel submits only the saved interval after explicit confirmation', async () => {
-  const interval={start:'2026-01-01T00:00:00Z',end:'2026-01-01T00:15:00Z'};
+  const interval={start:'2026-01-01T00:00:00.000001Z',end:'2026-01-02T00:00:00.000001Z'};
   const row={...summary,id:'activity',category:'extraction',enabled:true,effective_enabled:true};
-  const task={...detail,...row,manual_task:{kind:'extract',global_revision:1,interval}};
+  const task={...detail,...row,manual_extract_max_seconds:86400,manual_task:{kind:'extract',global_revision:1,interval}};
   const fid='0199f0a0-0009-7aaa-9bbb-000000000001', submit=modules+'/activity/actions/submit';
   const writes=[];
   const ui=harness('extraction-modules', ({url,init,body})=>{
@@ -395,5 +395,26 @@ test('reloaded manual task restores the stored ticket; no background submit or n
     if(!confirmed){ui.panel.find(e=>e.textContent==='手动核对并恢复原请求')[0].fire('click');await flush();}
     ui.panel.find(e=>e.textContent==='刷新提取状态')[0].fire('click');await flush();
     assert.equal(ui.calls.filter(call=>call.init.method==='POST').length,confirmed?0:1);
+  }
+});
+
+
+test('saved settings refuse over-limit confirmation and edits, including a single microsecond', async () => {
+  for (const [seconds,end] of [[86400,'2026-01-02T00:00:00.000002Z'],[undefined,'2026-01-01T00:15:00.000002Z']]) {
+    const start='2026-01-01T00:00:00.000001Z';
+    const row={...summary,id:'activity',category:'extraction',enabled:true,effective_enabled:true};
+    const task={...detail,...row,restart_required:false,
+      fields:{window_start:spec('string',''),window_end:spec('string',''),allow_model_calls:spec('boolean',false)},
+      values:{allow_model_calls:true,window_start:start,window_end:end},
+      ...(seconds===undefined?{}:{manual_extract_max_seconds:seconds}),
+      manual_task:{kind:'extract',global_revision:1,interval:{start,end}}};
+    const ui=harness('extraction-modules',({url,init})=>{
+      assert.equal(init.method,'GET'); return json(url===modules?{scope:'account',modules:[row]}:task);
+    });
+    ui.show();await flush();
+    assert.equal(ui.panel.find(e=>e.textContent==='按已保存区间提取').length,0);
+    ui.panel.find(e=>e.tag==='form')[0].fire('submit');await flush();
+    assert.equal(ui.calls.some(({init})=>init.method!=='GET'),false);
+    assert.equal(ui.win.document.activeElement.dataset.policyField,'window_end');
   }
 });

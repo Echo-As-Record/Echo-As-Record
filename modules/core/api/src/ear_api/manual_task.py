@@ -39,28 +39,42 @@ class SavedAction(BaseModel):
     global_revision: int
 
 
-def saved_action(item, policy, values) -> SavedAction | None:
-    if item is None or item.external or not item.trusted_worker or policy.account is None:
+def _manual_provider(item):
+    # A service declaration is not a release grant, and an external module must
+    # never be imported to discover a presentation capability.
+    if item is None or item.external or not item.trusted_worker:
         return None
-    name = item.manifest.metadata.id
-    # Independent release ceiling for this side-effecting UI action. A different
-    # trusted worker cannot enqueue extraction by advertising the same service.
-    if name != "activity" or item.manifest.metadata.category != "extraction":
+    if item.manifest.metadata.id != "activity" or item.manifest.metadata.category != "extraction":
         return None
     declaration = item.manifest.bindings
-    if (
-        not policy.enabled(name)
-        or declaration is None
-        or not any((s.name, s.version) == ("ui.manual_extract", 1) for s in declaration.provides)
+    if declaration is None or not any(
+        (s.name, s.version) == ("ui.manual_extract", 1) for s in declaration.provides
     ):
         return None
-    projector = getattr(builtins.provider(name), "saved_extract", None)
+    return builtins.provider(item.manifest.metadata.id)
+
+
+def projected_window_seconds(item) -> int | None:
+    """A display limit, not permission to run; older workers omit it (15-minute UI)."""
+    provider = _manual_provider(item)
+    limit = getattr(provider, "MANUAL_EXTRACT_MAX_SECONDS", None)
+    if not callable(getattr(provider, "saved_extract", None)) or type(limit) is not int:
+        return None
+    return limit if 1 <= limit <= 24 * 60 * 60 else None
+
+
+def saved_action(item, policy, values) -> SavedAction | None:
+    if policy.account is None or item is None or not policy.enabled(item.manifest.metadata.id):
+        return None
+    projector = getattr(_manual_provider(item), "saved_extract", None)
     projected = projector(values) if callable(projector) else None
     if projected is None:
         return None
     interval = SavedWindow.model_validate(projected)
     Interval.model_validate(interval.model_dump())
-    return SavedAction(interval=interval, global_revision=policy.global_saved(name).revision)
+    return SavedAction(
+        interval=interval, global_revision=policy.global_saved(item.manifest.metadata.id).revision
+    )
 
 
 def confirmed_feedback(client, binding, feedback, controls, module: str, policy):

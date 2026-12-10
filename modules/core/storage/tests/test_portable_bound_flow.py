@@ -90,10 +90,11 @@ def test_portable_stored_transcripts_to_notes(tmp_path, monkeypatch):
         worker = next(item for item in installations if item.identifier == "activity")
         a = {"Authorization": "Bearer " + user.get_secret_value(), "Origin": origin}
         b = {"Authorization": "Bearer " + other.get_secret_value(), "Origin": origin}
-        # Seed two short, known recording packets ten minutes apart. Recording stays OFF.
+        # Three distinct activities across a full authorized UTC day. Recording stays OFF.
         from ear_storage_client.remote import RemoteStorageClient
 
-        for start in (packets.START, "2026-01-01T00:11:00Z"):
+        for clock in ("00:00", "00:10", "12:00", "12:10", "23:48", "23:58"):
+            start = f"2026-01-01T{clock}:00Z"
             monkeypatch.setattr(packets, "START", start)
             request_id, ops, ctx = packets.packet(version=packets.VERSION + ".g1.a1.cpu-cpu-cpu")
             lane = backend.live["alpha"][0]
@@ -106,7 +107,7 @@ def test_portable_stored_transcripts_to_notes(tmp_path, monkeypatch):
                 ) as publisher,
             ):
                 publisher.write(ops, ctx, request_id=request_id).check()
-        interval = {"start": "2026-01-01T00:00:00Z", "end": "2026-01-01T00:12:00Z"}
+        interval = {"start": "2026-01-01T00:00:00Z", "end": "2026-01-02T00:00:00Z"}
         endpoint = "/v1/settings/module-controls/"
         for mod in ("activity_notes", "sequential_records"):
             assert (
@@ -179,7 +180,7 @@ def test_portable_stored_transcripts_to_notes(tmp_path, monkeypatch):
         status = "/v1/feedback/" + receipt.json()["feedback_id"] + "/status"
         assert "succeeded" in api.get(status, headers=a).text
         assert api.get(status, headers=b).status_code == 404
-        assert len(upstream.requests) == 2
+        assert len(upstream.requests) == 6
         assert (
             api.put(
                 endpoint + "activity", headers=a, json={"enabled": False, "expected_revision": 2}
@@ -188,4 +189,5 @@ def test_portable_stored_transcripts_to_notes(tmp_path, monkeypatch):
         )
         notes = api.get("/v1/apps/activity_notes/records/artifact", headers=a)
         assert notes.status_code == 200 and "synthetic sentence" in notes.text
-        assert len(upstream.requests) == 2
+        assert len(notes.json()["items"]) == 3
+        assert len(upstream.requests) == 6

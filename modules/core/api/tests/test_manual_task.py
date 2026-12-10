@@ -30,7 +30,7 @@ def test_saved_interval_submission_requires_live_grants_and_is_not_execution(gat
         config, account_controls=controls, installed_catalog=catalog, production_multiuser=True
     )
     route = "/v1/settings/module-controls/activity"
-    interval = {"start": "2026-01-01T00:00:00Z", "end": "2026-01-01T00:15:00Z"}
+    interval = {"start": "2026-01-01T00:00:00Z", "end": "2026-01-02T00:00:00Z"}
     with TestClient(app) as web:
         assert "manual_task" not in web.get(route, headers=headers()).json()
         enabled = web.put(
@@ -47,6 +47,7 @@ def test_saved_interval_submission_requires_live_grants_and_is_not_execution(gat
             },
         )
         assert enabled.status_code == 200, enabled.text
+        assert enabled.json()["manual_extract_max_seconds"] == 24 * 60 * 60
         descriptor = enabled.json()["manual_task"]
         assert descriptor == {"kind": "extract", "global_revision": 1, "interval": interval}
         body = {
@@ -352,3 +353,80 @@ def test_private_tickets_with_same_request_id_do_not_cross_accounts(manual_lane)
     assert owner.confirmed_request("activity", bound) == left
     assert other.confirmed_request("activity", other_bound) is None
     assert owner.confirmed_request("raw_materials", bound) is None
+
+
+def test_manual_limit_is_installed_worker_metadata_not_a_grant(monkeypatch):
+    from types import SimpleNamespace
+
+    from ear_api import builtins
+    from ear_api.manual_task import projected_window_seconds
+
+    item = load_managed_catalog(None, (), workers=("activity",))["activity"]
+    assert projected_window_seconds(item) == 86400
+    assert projected_window_seconds(replace(item, trusted_worker=False)) is None
+    assert projected_window_seconds(replace(item, external=True)) is None
+    assert projected_window_seconds(None) is None
+    for published, expected in ((None, None), (900, 900), ("86400", None), (86401, None)):
+        provider = SimpleNamespace(saved_extract=lambda _: None)
+        if published is not None:
+            provider.MANUAL_EXTRACT_MAX_SECONDS = published
+        monkeypatch.setattr(builtins, "provider", lambda _key, adapter=provider: adapter)
+        assert projected_window_seconds(item) == expected
+
+
+def test_recording_view_advertises_only_installed_backend_window(gateway, tmp_path):
+    _, _, config = gateway
+    root = tmp_path / "controls"
+    root.mkdir(mode=0o700)
+    cfg = config.model_copy(
+        update={"recording_intake_root": tmp_path / "spool", "recording_intake_owner": "owner"}
+    )
+    for workers in ((), ("activity",)):
+        catalog = load_managed_catalog(None, (), workers=workers)
+        controls = AccountModuleControls(root, "owner", catalog)
+        with TestClient(
+            create_app(
+                cfg, account_controls=controls, installed_catalog=catalog, production_multiuser=True
+            )
+        ) as web:
+            if not workers:
+                reply = web.put(
+                    "/v1/settings/module-controls/recording_upload",
+                    headers=headers(),
+                    json={"enabled": True, "expected_revision": 1},
+                )
+                assert reply.status_code == 200
+            view = next(
+                m
+                for m in web.get("/v1/web-views", headers=headers()).json()["modules"]
+                if m["id"] == "recording_upload"
+            )
+            if workers:
+                assert view["manual_extract_max_seconds"] == 86400
+            else:
+                assert "manual_extract_max_seconds" not in view
+
+
+def test_manual_action_rejects_more_than_one_day_without_receipting(manual_lane):
+    storage, _, _, web, _, _, route, _ = manual_lane
+    interval = {"start": "2026-01-01T10:00:00.000001Z", "end": "2026-01-02T10:00:00.000002Z"}
+    response = web.put(
+        route,
+        headers=headers(),
+        json={
+            "enabled": True,
+            "expected_revision": 2,
+            "values": {
+                "allow_model_calls": True,
+                "window_start": interval["start"],
+                "window_end": interval["end"],
+            },
+        },
+    )
+    # Saving settings never executes; an out-of-range window does not create an action.
+    assert response.status_code == 200 and "manual_task" not in response.json()
+    assert (
+        web.post("/v1/feedback", headers=headers(), json=_post_body(new_id(), interval)).status_code
+        == 404
+    )
+    assert not storage.receipts

@@ -1,8 +1,8 @@
 'use strict';
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory;
-  else root.EarResultsSettings = factory;
-})(typeof window !== 'undefined' ? window : globalThis, function (win, navigate, navigateBundle, localControllers = {}, getAccountToken = () => null, managedAccess = {}) {
+  if (typeof module === 'object' && module.exports) module.exports = (...args) => factory(require('./module-ui.js'), ...args);
+  else root.EarResultsSettings = (...args) => factory(root.EarModuleUI, ...args);
+})(typeof window !== 'undefined' ? window : globalThis, function (ui, win, navigate, navigateBundle, localControllers = {}, getAccountToken = () => null, managedAccess = {}) {
   const doc = win.document;
   const $ = id => doc.getElementById(id);
   const nav = $('results-settings-nav');
@@ -808,6 +808,12 @@
             }
             values[key] = value;
           }
+          if (!admin && row.id === 'activity' && row.category === 'extraction' &&
+              values.allow_model_calls === true && values.window_start && values.window_end &&
+              !ui.fitsManualWindow({start:values.window_start,end:values.window_end},row.manual_extract_max_seconds)) {
+            status.textContent = `请填写先后有序的 UTC 起止时间；单次确认最长 ${ui.windowLabel(ui.manualWindowSeconds(row.manual_extract_max_seconds))}。`;
+            inputs.get('window_end').control.focus(); return;
+          }
           save(submit, values);
         });
       }
@@ -815,8 +821,7 @@
       // never receives a command, callback URL, Storage token or model credential.
       const act = row.manual_task;
       if (!admin && row.category === 'extraction' && row.effective_enabled && act?.kind === 'extract' &&
-          revisionOK(act.global_revision) && [act.interval?.start,act.interval?.end].every(t =>
-            typeof t === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/.test(t))) {
+          revisionOK(act.global_revision) && ui.fitsManualWindow(act.interval,row.manual_extract_max_seconds)) {
         const selection = `${act.interval.start} — ${act.interval.end} (UTC)`;
         const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
         const report = element('p'); report.setAttribute('role', 'status');

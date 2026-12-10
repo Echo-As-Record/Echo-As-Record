@@ -78,7 +78,12 @@ from ear_api.execution_http import (
 )
 from ear_api.execution_journal import ExecutionJournal, JournalUnavailable
 from ear_api.location_upload import CONFIRM, LOCATION_UPLOADS, LocationConnection
-from ear_api.manual_task import ManualSubmit, confirmed_feedback, saved_action
+from ear_api.manual_task import (
+    ManualSubmit,
+    confirmed_feedback,
+    projected_window_seconds,
+    saved_action,
+)
 from ear_api.model_settings import (
     ModelSelection,
     ModelSettings,
@@ -1249,6 +1254,8 @@ def create_app(
                     ready, reason = False, "runtime_not_observed"
             row = controls.row(module_id, policy, detail=detail, ready=ready, reason=reason)
             if detail and policy.account is not None:
+                if (seconds := projected_window_seconds(installed)) is not None:
+                    row["manual_extract_max_seconds"] = seconds
                 action = saved_action(installed, policy, row.get("values", {}))
                 if action is not None:
                     row["manual_task"] = action.model_dump(mode="json")
@@ -1461,6 +1468,14 @@ def create_app(
                 if policy is not None and not policy_enabled(module_id, policy):
                     continue
                 if (item := installed.web_view()) is not None:
+                    if (
+                        module_id == "recording_upload"
+                        and not installed.external
+                        and policy is not None
+                        and (seconds := projected_window_seconds(catalog.get("activity")))
+                        is not None
+                    ):
+                        item["manual_extract_max_seconds"] = seconds
                     if module_id in query_apps:
                         item["query_namespace"] = True
                     modules.append(item)

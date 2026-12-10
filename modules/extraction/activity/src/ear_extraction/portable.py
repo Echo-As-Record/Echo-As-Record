@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
+from math import ceil
 from pathlib import Path
 
 from ear_contracts import RawRecord, is_id
@@ -13,11 +14,25 @@ from ear_llm_gateway import GatewayClient
 from ear_storage_client.remote import RemoteStorageClient
 
 from ear_extraction.domain import Blocked, Command, Interval
-from ear_extraction.managed_notes import MAX_MANAGED_NOTES_WINDOW, PortableRecordingNotes
+from ear_extraction.managed_notes import MAX_PORTABLE_NOTES_WINDOW, PortableRecordingNotes
 from ear_extraction.model_io import SYSTEM as MODEL_SYSTEM
-from ear_extraction.orchestration import CONSUMER, ExtractionService
+from ear_extraction.orchestration import (
+    CONSUMER,
+    DEFAULT_TRANSCRIPT_MAX_CALLS,
+    TRANSCRIPT_LEASE_OVERHEAD_SECONDS,
+    ExtractionService,
+)
 
 CONFIRMED_REQUEST_ONLY = True
+MANUAL_EXTRACT_MAX_SECONDS = int(MAX_PORTABLE_NOTES_WINDOW.total_seconds())
+MAX_PORTABLE_CALLS = 120
+# Serial call allowance: 90s gateway + two 35s intent/receipt writes + margin.
+_PORTABLE_CALL_SECONDS = 180
+
+
+def _call_budget(interval: Interval) -> int:
+    windows = ceil((interval.end - interval.start) / timedelta(minutes=15))
+    return min(MAX_PORTABLE_CALLS, DEFAULT_TRANSCRIPT_MAX_CALLS * windows)
 
 
 def validate(options: dict) -> None:
@@ -49,7 +64,7 @@ def approved_window(settings: dict) -> Interval | None:
         interval = Interval.model_validate(dict(zip(("start", "end"), fields, strict=True)))
     except ValueError:
         return None
-    return interval if interval.end - interval.start <= MAX_MANAGED_NOTES_WINDOW else None
+    return interval if interval.end - interval.start <= MAX_PORTABLE_NOTES_WINDOW else None
 
 
 def saved_extract(values: dict) -> dict[str, str] | None:
@@ -105,15 +120,19 @@ class _Tasks:
     ) -> str:
         if not is_id(feedback_id):
             return "refused"
-        if interval.end - interval.start > MAX_MANAGED_NOTES_WINDOW or not model.available():
+        if interval.end - interval.start > MAX_PORTABLE_NOTES_WINDOW or not model.available():
             return "unavailable"
         if not admit():
             return "refused"
+        budget = _call_budget(interval)
         service = _Service(
             self.__client,
             _FencedModel(model, authorized),
             managed_recording_notes=self.__notes.model_copy(update={"approved_interval": interval}),
-            lease_seconds=1900,
+            transcript_max_calls=budget,
+            lease_seconds=max(
+                1900, budget * _PORTABLE_CALL_SECONDS + TRANSCRIPT_LEASE_OVERHEAD_SECONDS
+            ),
             max_attempts=1,
         )
         # Do not subscribe, fetch or acknowledge the shared extraction.jobs stream. Locate

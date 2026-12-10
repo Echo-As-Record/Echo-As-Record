@@ -1,8 +1,9 @@
 """Private profile for a provisioned, recording-only notes worker."""
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from datetime import timedelta
+from typing import ClassVar
 
 from ear_contracts import is_id
 from ear_contracts.base import Id
@@ -14,9 +15,12 @@ from ear_extraction.domain import Blocked, Interval, Model
 from ear_extraction.source_evidence import EvidenceRecord
 
 MAX_MANAGED_NOTES_WINDOW = timedelta(minutes=15)
+MAX_PORTABLE_NOTES_WINDOW = timedelta(hours=24)
 
 
 class ManagedRecordingNotes(Model):
+    max_window: ClassVar[timedelta] = MAX_MANAGED_NOTES_WINDOW
+
     rule_id: Id
     adapter_version: str
 
@@ -72,7 +76,34 @@ class ManagedRecordingNotes(Model):
 class PortableRecordingNotes(ManagedRecordingNotes):
     """Match exactly the historical Storage task-placement grammar, not current device settings."""
 
+    max_window: ClassVar[timedelta] = MAX_PORTABLE_NOTES_WINDOW
+    max_rows: ClassVar[int] = 12_000
+    # An admission cap, not permission to truncate rows or drop dependencies.
+    max_boundary_edges: ClassVar[int] = 20_000
+    # Keep enough room for the provider's JSON-message envelope/second escaping layer.
+    max_request_bytes: ClassVar[int] = 120 * 1024
     approved_interval: Interval | None = None
+
+    def blocks(
+        self, raw: list[EvidenceRecord], interval: Interval
+    ) -> Iterator[tuple[Interval, list[EvidenceRecord]]]:
+        """Split long windows at unobserved stretches, not at midnight or upload boundaries.
+
+        Each independently segmented block needs only its own boundary evidence as
+        dependencies. A dense *continuous* block can still be divided/merged by the
+        ordinary bounded long-input segmenter. Never synthesize activity during gaps.
+        """
+        if interval.end - interval.start <= MAX_MANAGED_NOTES_WINDOW:
+            yield interval, raw  # preserve short-window model input
+            return
+        start = 0
+        covered_until = raw[0].event_end
+        for index, row in enumerate(raw[1:], 1):
+            if row.event_start - covered_until > timedelta(minutes=10):
+                yield Interval(start=raw[start].event_start, end=covered_until), raw[start:index]
+                start = index
+            covered_until = max(covered_until, row.event_end)
+        yield Interval(start=raw[start].event_start, end=covered_until), raw[start:]
 
     def scoped_evidence(
         self, raw: Sequence[EvidenceRecord], interval: Interval

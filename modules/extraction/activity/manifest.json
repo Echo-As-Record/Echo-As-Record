@@ -20,7 +20,7 @@
     "fields": {
       "allow_model_calls": {"scope": "account", "type": "boolean", "default": false, "label": "允许发送所选区间的转写", "description": "仅向本账号配置并经部署批准的模型发送所选区间的转写，默认不发送。"},
       "window_start": {"scope": "account", "type": "string", "default": "", "max_length": 32, "label": "授权起点（UTC）", "description": "以 Z 结尾的 UTC 时间。需另行提交完全相同区间的手动提取请求。"},
-      "window_end": {"scope": "account", "type": "string", "default": "", "max_length": 32, "label": "授权终点（UTC）", "description": "以 Z 结尾的 UTC 时间；单次最多 15 分钟。留空即不处理。"}
+      "window_end": {"scope": "account", "type": "string", "default": "", "max_length": 32, "label": "授权终点（UTC）", "description": "以 Z 结尾的 UTC 时间；单次确认的完整区间最长 24 小时，无需逐段确认。留空即不处理。"}
     }
   }
 }

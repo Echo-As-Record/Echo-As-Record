@@ -20,7 +20,7 @@
       </fieldset>
     </form>`;
   const {endpoint, audioState, audioUpload, recordingLane, readLane, readReceipt, submit, uploadGuardError, showResult, resultError} = recording;
-  const {errorText, isId, utc} = ui;
+  const {errorText, isId} = ui;
   const feedback = '/v1/feedback';
   const runStatus = new Map([
     ['queued','提取任务已排队。'], ['running','正在提取。'], ['retry_wait','提取任务等待服务重试。'],
@@ -45,24 +45,28 @@
     const groups = [b.slice(0,4), b.slice(4,6), b.slice(6,8), b.slice(8,10), b.slice(10)];
     return groups.map(group => Array.from(group,n => n.toString(16).padStart(2,'0')).join('')).join('-');
   }
-  function extractionPanel({win, el, button, request, signal}, interval, access, setBusy) {
+  function extractionPanel({win, el, button, request, signal}, ranges, access, setBusy) {
     const panel = el('section','module-result-part');
     const summary = el('p','subtle','提取所选时段内已确认的转写。可从导航栏打开「活动与笔记」浏览结果。');
-    const cap = 15 * 60 * 1000;
-    const start = utc(interval.start), end = utc(interval.end);
-    const ranges = [];
-    for (let cursor = start; cursor < end; cursor += cap) {
-      const right = Math.min(cursor + cap, end);
-      ranges.push({start:cursor === start ? interval.start : new Date(cursor).toISOString(),
-        end:right === end ? interval.end : new Date(right).toISOString()});
+    const label = el('label',null,`提取时段（UTC，每次最多 ${ui.windowLabel(ranges.seconds)}）`);
+    // Avoid building an unbounded dropdown for exceptionally long recordings.
+    const numbered = ranges.count > 256;
+    const selection = el(numbered ? 'input' : 'select'); selection.id = 'recording-extraction-window';
+    const selectedRange = () => ranges.at(numbered ? selection.valueAsNumber - 1 : selection.selectedIndex);
+    if (numbered) {
+      selection.type = 'number'; selection.min = '1'; selection.max = String(ranges.count); selection.step = '1'; selection.value = '1';
+      const preview = el('span');
+      const update = () => { const r = selectedRange(); preview.textContent = r ? `${r.start} — ${r.end}` : '请选择有效时段。'; };
+      selection.addEventListener('input', update); update();
+      label.append(` 1–${ranges.count}：`,selection,preview);
+    } else {
+      for (let i=0; i<ranges.count; i++) {
+        const range = ranges.at(i), option = el('option',null,`${range.start} — ${range.end}`);
+        option.value = String(i); selection.append(option);
+      }
+      label.append(selection);
     }
-    const label = el('label',null,'提取时段（UTC，每次最多 15 分钟）');
-    const selection = el('select'); selection.id = 'recording-extraction-window';
-    for (const [i, range] of ranges.entries()) {
-      const option = el('option',null,`${range.start} — ${range.end}`);
-      option.value = String(i); selection.append(option);
-    }
-    label.append(selection); label.hidden = ranges.length < 2;
+    label.hidden = ranges.count < 2;
     const status = el('p','subtle'); status.id = 'recording-extraction-status'; status.setAttribute('role','status');
     let body, terminal = false;
     function paint() {
@@ -70,7 +74,7 @@
       extract.disabled = refresh.disabled = !!access.action;
       refresh.hidden = !access.id;
       selection.disabled = !!body;
-      changeWindow.hidden = ranges.length < 2 || !terminal;
+      changeWindow.hidden = ranges.count < 2 || !terminal;
       changeWindow.disabled = !!access.action;
     }
     async function act(action, operation) {
@@ -83,7 +87,7 @@
       if (access.id) return;
       try {
         // Preserve the exact body in view memory once a user attempts a submission.
-        const selected = ranges[selection.selectedIndex];
+        const selected = selectedRange();
         if (!selected) throw Error();
         body ??= JSON.stringify({request_id:newRequestId(win),module:'extraction',command:{kind:'extract',interval:selected}});
         paint();
@@ -187,10 +191,11 @@
           const interval = await showResult({el,button,request,signal:readSignal},row.id,output);
           if (readSignal.aborted) return;
           detail.append(...output.childNodes);
-          if (access && utc(interval.end) > utc(interval.start)) {
+          const ranges = access && recording.extractionWindows(interval,ctx.manualWindowSeconds);
+          if (ranges) {
             if (!extractPanel) {
               extractInterval = interval;
-              extractPanel = extractionPanel(ctx,interval,access,value => { busy = value; paint(); });
+              extractPanel = extractionPanel(ctx,ranges,access,value => { busy = value; paint(); });
             }
             if (extractInterval.start === interval.start && extractInterval.end === interval.end) {
               extractionAccess = access;
