@@ -4,24 +4,9 @@ doc-type: guide
 based-on: integration/channel-extension at 83f62e1 and the channel extension implementation request
 ---
 
-# Explicit generic source-evidence adapters
+# Explicit recording source evidence
 
-This intake runs only on explicit submission with a channel-specific credential. It accepts a
-selected file or iterable of **already normalized** `RawRecord`/`NewRawRecord` values from the
-producers below. Existing runners, recognition workers and LibreChat imports keep their own paths.
-
-| Trusted intake module | Reused normalized producer | Projected fields |
-| --- | --- | --- |
-| `legacy_ear` | Existing `ear_adapter.runtime.Runner` (`ear-audio/*`) | `transcript_segment.text` → text; `ambient_sound.label` → context |
-| `uploaded_recording` | Existing `ear_adapter.native_pipeline.ingest_native` (`ear-native/*`, including profiles) | Same projection, separate identity/state |
-| `librechat` | Existing `librechat_adapter` file/import path | User message → text; assistant response and session title → separately labeled context; incomplete/error user messages → context |
-
-The adapter uses the original normalized UTC event bounds; LibreChat point records retain their source
-creation timestamp on edits. The projection is limited to the fields in the table. It skips empty text
-and marks any existing LibreChat truncation flag in the submitted text; omission and empty input leave
-existing records intact. Prepare and select normalized NDJSON separately before running the CLI.
-The synthetic adapter tests exercise the existing producers against memory storage, then pass
-those outputs through the file intake path.
+This adapter accepts explicitly selected, normalized native recording rows (`SequentialRecord` or `NewSequentialRecord`). It does not start recognition. Under `uploaded_recording`, it submits nonempty `transcript_segment.text` as text and `ambient_sound.label` as context, retaining their UTC event bounds. Other record types are skipped. Existing evidence from retired channels is not rewritten or resubmitted.
 
 ## Run explicitly
 
@@ -30,9 +15,7 @@ python tools/ear_channel.py manifest
 python tools/ear_channel.py submit uploaded_recording --from-file /private/selected.ndjson
 ```
 
-Use one of `EAR_CHANNEL_LEGACY_EAR_`, `EAR_CHANNEL_UPLOADED_RECORDING_`, or
-`EAR_CHANNEL_LIBRECHAT_` with suffixes `INTAKE_URL`, `INTAKE_TOKEN`, `CHECKPOINT_DIR` (required),
-`ATTEMPTS` (default 3, range 1–5) and `TIMEOUT_SECONDS` (default 10, range 0.1–60 per HTTP operation).
+Use `EAR_CHANNEL_UPLOADED_RECORDING_` with suffixes `INTAKE_URL`, `INTAKE_TOKEN`, `CHECKPOINT_DIR` (required), `ATTEMPTS` (default 3, range 1–5) and `TIMEOUT_SECONDS` (default 10, range 0.1–60 per HTTP operation).
 Use a private absolute checkpoint directory (0700) and the **storage** service origin (HTTPS or
 loopback HTTP) with a Bearer for that exact module. Provision and allowlist each principal separately
 on the receiving side. The request body contains only the shared `EvidenceSubmission` fields.
@@ -42,8 +25,7 @@ duplicate environment token values are rejected. Keep Bearers out of CLI argumen
 checkpoint files.
 Use the same module identity when rotating its credential.
 
-For Python callers: `ear_adapter.channel_evidence.run_records(config, rows)`, `run_file(config,
-path)`, or the individual projectors `legacy_ear`, `uploaded_recording`, and `librechat`. Settings
+For Python callers, the `tools.channel_evidence` package exposes `run_records(config, rows)`, `run_file(config, path)` and the `uploaded_recording` projector. Settings
 integration can register `module_setting_declarations(channel)` with its module-bound settings store;
 `manifest` exposes the same declarations and env prefixes. The environment-only path remains available for isolated runs; the opt-in central path is below.
 
@@ -63,9 +45,7 @@ disable) acknowledges the applied revision; launch or restart workers explicitly
 - The exact upstream identity (module, source account/device/channel, input type, producer version,
   and upstream key) is hashed into `source_id`; revision is separate. Audio uses the producer's raw
   dedup key and defaults to revision 1; deliberate producer-version changes are new batches.
-  LibreChat uses conversation/message IDs and the importer-assigned revision. Deduplication uses
-  exact upstream identity and revision within a channel. Preserve the existing importer's revisions
-  and account/device across LibreChat exports.
+   Deduplication uses the exact upstream identity and revision within the channel.
 - Each module uses its own `<channel>.sqlite3` ledger, tied to its intake origin. The ledger contains
   only a source ID, revision, and wire digest per acknowledged row. After a restore or reset, verify
   current server contents independently and use a fresh checkpoint directory for any deliberate

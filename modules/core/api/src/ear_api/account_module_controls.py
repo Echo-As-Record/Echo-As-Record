@@ -13,9 +13,11 @@ from typing import Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ear_api.builtins import provider
+from ear_api.manual_receipts import ManualReceipts, Ticket, fingerprint
 from ear_api.models import MAX_REVISION, decode_json_object, load_json_object
 from ear_api.module_manifests import ControlField, InstalledCatalog
 from ear_api.module_settings import SettingValue
+from ear_api.module_web_paths import RETIRED_MODULES
 from ear_api.private_settings import PrivateSettingsFile
 from ear_api.upstream import GatewayError
 
@@ -24,16 +26,14 @@ MODULE_CONTROLS = "/v1/settings/module-controls"
 STOCK_MODULES = frozenset(
     {
         "activity_notes",
-        "collect_librechat",
-        "legacy_ear",
-        "librechat",
         "location_upload",
         "raw_materials",
         "recording_upload",
         "sequential_records",
     }
 )
-# Eight modules per file, at most 16 bounded scalar fields per module.
+# Keep inactive revisions in the stock file across unrelated settings updates.
+_STORED_MODULES = STOCK_MODULES | RETIRED_MODULES
 # Allow even 512-character strings that each require six bytes per JSON escape.
 _LIMIT = 512 * 1024
 
@@ -61,11 +61,11 @@ class _State(_Strict):
 
 class _File(_State):
     version: Literal[1]
-    modules: dict[str, _Entry] = Field(max_length=len(STOCK_MODULES))
+    modules: dict[str, _Entry] = Field(max_length=len(_STORED_MODULES))
 
     @model_validator(mode="after")
     def known_modules(self) -> Self:
-        if self.modules.keys() - STOCK_MODULES:
+        if self.modules.keys() - _STORED_MODULES:
             raise ValueError("unknown production module")
         return self
 
@@ -150,12 +150,19 @@ class AccountModuleControls:
         subject: str | None,
         catalog: InstalledCatalog,
         *,
+        owner: str | None = None,
         managed_grants: Collection[str] = (),
         claim_modules: Collection[str] = (),
         settings_readers: Collection[str] = (),
     ) -> None:
         if subject is not None and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", subject) is None:
             raise ValueError("invalid module controls lane")
+        if owner is not None and (
+            subject is None or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", owner)
+        ):
+            raise ValueError("invalid manual request owner")
+        self._subject, self._owner = subject, owner or subject
+        self._manual = self._file(root / f"manual.account-{subject}.json") if subject else None
         self._global = self._file(root / "global.json")
         self._account = self._file(root / f"account-{subject}.json") if subject else None
         self._ext_global = self._file(root / "extensions.global.json")
@@ -166,8 +173,11 @@ class AccountModuleControls:
         declarations = {
             key: item.manifest
             for key, item in catalog.items()
-            if (key in STOCK_MODULES and not item.external)
-            or (key in managed_grants and item.external)
+            if (
+                (key in STOCK_MODULES or item.trusted_worker or item.trusted_application)
+                and not item.external
+            )
+            or (key in managed_grants and key not in RETIRED_MODULES and item.external)
         }
         self._allowed = frozenset(declarations)
         self._settings_readers = self._allowed.intersection(settings_readers)
@@ -210,6 +220,12 @@ class AccountModuleControls:
             for scope, value in scopes.items()
         }
 
+    def bound_settings(self, module: str, policy: PolicySnapshot) -> TaskModuleSettings:
+        return TaskModuleSettings(
+            _resolved(self.fields(module, operator=True), policy.global_saved(module)),
+            _resolved(self.fields(module, operator=False), policy.saved(module)),
+        )
+
     def bind_for_task(self, module: str) -> Callable[[], TaskModuleSettings | None]:
         """Trusted assembly only: hand out a lane- and module-bound read function.
 
@@ -230,6 +246,113 @@ class AccountModuleControls:
             )
 
         return read
+
+    def _receipts(self, directory: int) -> ManualReceipts:
+        if self._manual is None or self._subject is None or self._owner is None:
+            raise GatewayError(403, "account_scope_unavailable")
+        raw = self._manual.read(directory)
+        if raw is None:
+            return ManualReceipts(subject=self._subject, owner=self._owner)
+        try:
+            ledger = ManualReceipts.model_validate(decode_json_object(raw, max_bytes=_LIMIT))
+            if (ledger.subject, ledger.owner) != (self._subject, self._owner):
+                raise ValueError("manual receipt owner mismatch")
+            return ledger
+        except ValueError:
+            raise GatewayError(503, "manual_receipt_unavailable") from None
+
+    def _current_ticket(self, module, bound, directory):
+        policy = self._snapshot(directory, operator=False)
+        if (
+            not policy.enabled(module)
+            or self._catalog[module].external
+            or not self._catalog[module].trusted_worker
+        ):
+            return None
+        current = TaskModuleSettings(
+            _resolved(self.fields(module, operator=True), policy.global_saved(module)),
+            _resolved(self.fields(module, operator=False), policy.saved(module)),
+        )
+        if current != bound:
+            return None
+        sig = fingerprint(module, bound.global_settings.values, bound.account_settings.values)
+        ledger = self._receipts(directory)
+        previous = ledger.modules.get(module)
+        generation = (bound.global_settings.revision, bound.account_settings.revision, sig)
+        current_ticket = (
+            previous
+            if previous
+            and (previous.global_revision, previous.account_revision, previous.fingerprint)
+            == generation
+            else None
+        )
+        return ledger, current_ticket, generation
+
+    def manual_ticket(self, module: str, bound: TaskModuleSettings) -> Ticket | None:
+        if self._manual is None:
+            return None
+        with self._manual.locked(write=False) as directory:
+            current = self._current_ticket(module, bound, directory)
+            return current[1] if current else None
+
+    def confirmed_request(self, module: str, bound: TaskModuleSettings) -> str | None:
+        # Do not inspect a ledger or contact Storage for unrelated modules.
+        item = self._catalog.get(module)
+        if not (
+            item
+            and item.trusted_worker
+            and item.manifest.bindings
+            and any(
+                (s.name, s.version) == ("ui.manual_extract", 1)
+                for s in item.manifest.bindings.provides
+            )
+        ):
+            return None
+        receipt = self.manual_ticket(module, bound)
+        return receipt.feedback_id if receipt and receipt.state == "confirmed" else None
+
+    def transition_request(
+        self,
+        module: str,
+        bound: TaskModuleSettings,
+        *,
+        owner: str,
+        request_id: str,
+        feedback_id: str,
+        exists: bool,
+        confirm: bool,
+    ) -> Ticket:
+        """No Storage I/O under lock. A pre-existing ID without our reservation is not adoptable."""
+        journal = self._manual
+        if journal is None or owner != self._owner:
+            raise GatewayError(403, "forbidden")
+        with journal.locked(write=True) as directory:
+            current = self._current_ticket(module, bound, directory)
+            if current is None:
+                raise GatewayError(409, "module_revision_conflict")
+            ledger, previous, (system, account, sig) = current
+            if previous is not None:
+                if (previous.request_id, previous.feedback_id) != (request_id, feedback_id):
+                    raise GatewayError(409, "manual_request_conflict")
+                if not confirm or previous.state == "confirmed":
+                    return previous
+                if not exists:
+                    raise GatewayError(503, "manual_receipt_unavailable")
+                ticket = previous.model_copy(update={"state": "confirmed"})
+            else:
+                if confirm or exists:
+                    raise GatewayError(409, "manual_request_conflict")
+                ticket = Ticket(
+                    state="reserved",
+                    request_id=request_id,
+                    feedback_id=feedback_id,
+                    global_revision=system,
+                    account_revision=account,
+                    fingerprint=sig,
+                )
+            next_ledger = ledger.model_copy(update={"modules": {**ledger.modules, module: ticket}})
+            journal.write(directory, next_ledger.model_dump_json().encode())
+            return ticket
 
     def global_rows(self) -> list[dict]:
         snapshot = self.snapshot(operator=True)
@@ -330,7 +453,8 @@ class AccountModuleControls:
             declarations = self._fields["system" if operator else "account"]
             for module, entry in state.modules.items():
                 if external and (
-                    module in STOCK_MODULES or re.fullmatch(r"[a-z][a-z0-9_]{0,54}", module) is None
+                    module in _STORED_MODULES
+                    or re.fullmatch(r"[a-z][a-z0-9_]{0,54}", module) is None
                 ):
                     raise ValueError("invalid stored extension id")
                 if module not in declarations:
@@ -429,7 +553,7 @@ class AccountModuleControls:
             if external:
                 file = self._ext_global if operator else self._ext_account
             entries = {
-                k: v for k, v in state.modules.items() if (k not in STOCK_MODULES) == external
+                k: v for k, v in state.modules.items() if (k not in _STORED_MODULES) == external
             }
             stored = _State(version=1, modules=entries)
             assert file is not None

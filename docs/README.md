@@ -30,12 +30,12 @@ doc-type: guide
 | 领域 | 模块入口 |
 |---|---|
 | 核心 `modules/core/` | [材料收件与分派](../modules/core/materials/README.md)、[手机上传与兼容传输](../modules/core/ingest/README.md)、[存储](../modules/core/storage/README.md)、[依赖分析](../modules/core/dependency/README.md)、[模型网关](../modules/core/llm_gateway/README.md)、[API 与 Web 宿主](../modules/core/api/README.md) |
-| 采集 `modules/collection/` | [LibreChat](../modules/collection/librechat/README.md)、[旧 Ear](../modules/collection/legacy_ear/README.md)；手机采集在 EarRecorder |
-| 预处理 `modules/preprocessing/` | [录音](../modules/preprocessing/recording/README.md)、[位置](../modules/preprocessing/location/README.md)、[LibreChat 转换](../modules/preprocessing/librechat/README.md) |
+| 采集 | 手机采集在 [EarRecorder](https://github.com/Echo-As-Record/EarRecorder)；服务端接收格式见[设备交换协议](modules/device-exchange.md) |
+| 预处理 `modules/preprocessing/` | [录音](../modules/preprocessing/recording/README.md)、[位置](../modules/preprocessing/location/README.md) |
 | 活动提取 `modules/extraction/` | [活动划分、规则、产物与建议](../modules/extraction/activity/README.md) |
 | 应用 `modules/applications/` | [原材料](../modules/applications/raw_materials/README.md)、[活动与笔记](../modules/applications/activity_notes/README.md)、[时序记录](../modules/applications/sequential_records/README.md)、[实验性人物记忆](../modules/applications/habit/README.md) |
 
-隔离运行见[存储部署与备份](../modules/core/storage/ai-docs/deployment.md)、[收件配置与验收](../modules/core/materials/ai-docs/operation.md)和[macOS 常驻模板](../deploy/launchagents/README.md)。
+隔离运行见[存储部署与备份](../modules/core/storage/ai-docs/deployment.md)和[收件配置与验收](../modules/core/materials/ai-docs/operation.md)。
 
 ## 2. 放在哪里
 

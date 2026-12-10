@@ -36,7 +36,7 @@ function harness(item, handle, {admin = true, managedWorker = false} = {}) {
   const ids = ['results-settings-nav','results-settings-nav-status','results-settings-empty','results-list-head','week-pages',
     'results-list-footer','results-feed','results-settings-menu','results-settings-content','reader','source-filters',
     'results-account-model', ...['form','base','name','key','replace','refresh','status','clear-saved','clear','save',
-      'replace-label','key-fields','summary','key-help'].map(key => 'account-model-' + key)];
+      'replace-label','key-fields','summary','key-help','public-base','base-options','approved-fields','public-fields'].map(key => 'account-model-' + key)];
   const nodes = Object.fromEntries(ids.map(id => [id,make('div')]));
   const panel = make('article'); panel.dataset.settingId = item;
   const account = make('article'); account.dataset.settingId = 'account';
@@ -138,6 +138,33 @@ test('confirmed clearing uses an exact PUT; a late clear response cannot affect 
   await flush();
   assert.equal(node('name').value,'second'); assert.equal(node('clear-saved').hidden,false);
   assert.equal(ui.calls.filter(call => call.init.method === 'PUT').length,1);
+});
+
+test('account model custom URL needs an explicit grant, and changing the destination clears the draft key', async () => {
+  const prior = 'https://one.example.com/v1', next = 'https://two.example.com/v1';
+  const profile = {revision:3, configured:true, base_url:prior, model:'mine', has_api_key:true,
+    approved_base_urls:[], allow_public_https:true};
+  const writes = [];
+  const ui = harness('model-gateway', ({url,init,body}) => {
+    assert.equal(url,modelPath);
+    if (init.method === 'GET') return json(profile);
+    writes.push(body); return json({...profile,revision:4,base_url:body.base_url});
+  });
+  const n = id => ui.nodes['account-model-'+id];
+  ui.show(); await flush();
+  assert.equal(n('public-fields').hidden,false); assert.equal(n('base').disabled,true);
+  assert.equal(n('public-base').value,prior); assert.equal(n('key').required,false);
+  n('replace').checked = true; n('replace').fire('change'); n('key').value = 'draft-for-first';
+  n('public-base').value = next; n('public-base').fire('input');
+  assert.equal(n('key').value,''); assert.equal(n('key').required,true);
+  n('form').fire('submit'); assert.deepEqual(writes,[]);
+  n('key').value = 'draft-for-second'; n('form').fire('submit'); await flush();
+  assert.deepEqual(writes,[{expected_revision:3,base_url:next,model:'mine',api_key:'draft-for-second'}]);
+  assert.equal(n('key').value,''); assert.equal(n('key').required,false);
+  Object.assign(profile,{allow_public_https:false,configured:false,base_url:null,model:null});
+  n('refresh').fire('click'); await flush(); assert.equal(n('public-fields').hidden,true);
+  assert.equal(n('save').disabled,true); assert.equal(n('clear-saved').disabled,false);
+  n('form').fire('submit'); assert.equal(writes.length,1); assert.match(n('summary').textContent,/关闭模型出口/);
 });
 
 test('device invitations are shown only in the logged-in panel and cleared when leaving', async () => {
@@ -340,4 +367,81 @@ test('leaving during the save must not initiate a late restart', async () => {
   n('form').fire('submit',n('save-apply')); await flush(); ui.controller.hide();
   finish({...exchange,revision:1,restart_required:true}); await flush();
   assert.equal(writes(ui).length,1); assert.equal(n('status').textContent,'');
+});
+
+
+test('trusted worker panel submits only the saved interval after explicit confirmation', async () => {
+  const interval={start:'2026-01-01T00:00:00.000001Z',end:'2026-01-02T00:00:00.000001Z'};
+  const row={...summary,id:'activity',category:'extraction',enabled:true,effective_enabled:true};
+  const task={...detail,...row,manual_extract_max_seconds:86400,manual_task:{kind:'extract',global_revision:1,interval}};
+  const fid='0199f0a0-0009-7aaa-9bbb-000000000001', submit=modules+'/activity/actions/submit';
+  const writes=[];
+  const ui=harness('extraction-modules', ({url,init,body})=>{
+    if (url===modules) return json({scope:'account',modules:[row]});
+    if (url===modules+'/activity') return json(task);
+    if (url===submit) {
+      assert.equal(init.method,'POST'); writes.push(body);
+      return writes.length===1 ? json({},503) : json({status:'accepted',business_status:'pending',integration:'existing_command',feedback_id:fid,root_feedback_id:fid},202);
+    }
+    assert.equal(url,'/v1/feedback/'+fid+'/status');
+    return json({feedback_id:fid,integration:'existing_command',completion_source:null,status:'pending'});
+  });
+  let accepted=false;
+  ui.win.crypto=require('node:crypto').webcrypto;
+  ui.win.confirm=text=>{assert.ok(text.includes(interval.start)&&text.includes(interval.end));return accepted;};
+  ui.show(); await flush();
+  const submitButton=ui.panel.find(e=>e.textContent==='按已保存区间提取')[0];
+  assert.ok(submitButton); submitButton.fire('click'); await flush(); assert.equal(writes.length,0);
+  accepted=true; submitButton.fire('click'); await flush(); await flush(); assert.equal(writes.length,1);
+  assert.deepEqual(writes[0].interval,interval); assert.equal(writes[0].confirm,true);
+  assert.ok(!ui.calls.some(c=>c.url==='/v1/feedback'));
+  submitButton.fire('click'); await flush(); assert.deepEqual(writes[1],writes[0]);
+  ui.panel.find(e=>e.textContent==='刷新提取状态')[0].fire('click'); await flush();
+  assert.match(ui.panel.find(e=>e.textContent?.startsWith('提取状态：'))[0].textContent,/尚未确认完成/);
+});
+
+
+test('reloaded manual task restores the stored ticket; no background submit or new UUID', async () => {
+  const interval={start:'2026-01-01T00:00:00Z',end:'2026-01-01T00:15:00Z'};
+  const rid='0199f0a0-0009-7aaa-9bbb-000000000001', fid='0199f0a0-0009-7aaa-9bbb-000000000002';
+  const row={...summary,id:'activity',category:'extraction',enabled:true,effective_enabled:true};
+  const state={kind:'extract',interval,global_revision:1,request_id:rid};
+  for (const confirmed of [false,true]) {
+    const recovered={...state,...(confirmed?{feedback_id:fid}:{})};
+    const ui=harness('extraction-modules',({url,init,body})=>{
+      if(url===modules) return json({scope:'account',modules:[row]});
+      if(url===modules+'/activity') return json({...detail,...row,manual_task:recovered});
+      if(url===modules+'/activity/actions/submit') {
+        assert.equal(confirmed,false);assert.equal(init.method,'POST');assert.equal(body.request_id,rid);
+        return json({status:'accepted',business_status:'pending',integration:'existing_command',feedback_id:fid,root_feedback_id:fid},202);
+      }
+      assert.equal(url,'/v1/feedback/'+fid+'/status');return json({feedback_id:fid,integration:'existing_command',completion_source:null,status:'pending'});
+    });
+    // No cryptographic UUID generator provided: recovery must not mint a new ID.
+    ui.show();await flush();assert.equal(ui.calls.some(call=>call.init.method==='POST'),false);
+    if(!confirmed){ui.panel.find(e=>e.textContent==='手动核对并恢复原请求')[0].fire('click');await flush();}
+    ui.panel.find(e=>e.textContent==='刷新提取状态')[0].fire('click');await flush();
+    assert.equal(ui.calls.filter(call=>call.init.method==='POST').length,confirmed?0:1);
+  }
+});
+
+
+test('saved settings refuse over-limit confirmation and edits, including a single microsecond', async () => {
+  for (const [seconds,end] of [[86400,'2026-01-02T00:00:00.000002Z'],[undefined,'2026-01-01T00:15:00.000002Z']]) {
+    const start='2026-01-01T00:00:00.000001Z';
+    const row={...summary,id:'activity',category:'extraction',enabled:true,effective_enabled:true};
+    const task={...detail,...row,restart_required:false,
+      fields:{window_start:spec('string',''),window_end:spec('string',''),allow_model_calls:spec('boolean',false)},
+      values:{allow_model_calls:true,window_start:start,window_end:end},
+      ...(seconds===undefined?{}:{manual_extract_max_seconds:seconds}),
+      manual_task:{kind:'extract',global_revision:1,interval:{start,end}}};
+    const ui=harness('extraction-modules',({url,init})=>{
+      assert.equal(init.method,'GET'); return json(url===modules?{scope:'account',modules:[row]}:task);
+    });
+    ui.show();await flush();
+    assert.equal(ui.panel.find(e=>e.textContent==='按已保存区间提取').length,0);
+    ui.panel.find(e=>e.tag==='form')[0].fire('submit');await flush();
+    assert.equal(ui.calls.some(({init})=>init.method!=='GET'),false);
+    assert.equal(ui.win.document.activeElement.dataset.policyField,'window_end');
+  }
 });

@@ -25,7 +25,7 @@ Ear 是面向个人部署的活动建模系统。它把录音、位置和聊天�
 
 如果 Ear 认错了说话人，你可以直接纠正人物归属，原始录音继续保留。依赖分析找出可能受影响的结果，再由各自的负责模块判断是否需要更新。
 
-**演示数据库边界。** 新演示库分别由录音模块写 `person_attribution`、位置模块写 `place_attribution`。请按[存储初始化说明](modules/core/storage/ai-docs/deployment.md#9-mvp-core-轮廓初始化opt-in仅新空库)使用独立新库。本版本不支持旧统一归属数据库，不迁移、接管或自动删除其中的数据。这里的“旧库”不是[旧 Ear 采集渠道](modules/collection/legacy_ear/README.md)：后者仍可读取明确选取的源材料，交给录音模块转换。
+**演示数据库边界。** 新演示库分别由录音模块写 `person_attribution`、位置模块写 `place_attribution`。请按[存储初始化说明](modules/core/storage/ai-docs/deployment.md#9-mvp-core-轮廓初始化opt-in仅新空库)使用独立新库。本版本不支持旧统一归属数据库，不迁移、接管或自动删除其中的数据。
 
 ### 服务部署位置
 
@@ -41,13 +41,13 @@ Ear 是面向个人部署的活动建模系统。它把录音、位置和聊天�
 
 ### 从模块分类看：谁负责什么
 
-**`modules/` 按模块类型设置五个子目录，每种类型对应一个目录。** 下表列出五类职责和它们在本仓库的源码位置。
+**模块分为五类职责。** 采集端可以在本仓库之外交付。
 
 | 模块类型 | 源码目录 | 职责 |
 |---|---|---|
 | **基础设施** | `modules/core/` | 服务端为各环节提供收件与分派、数据库、事件总线、权限、依赖分析、模型网关和 Web 宿主。 |
-| **采集渠道** | `modules/collection/` | 从设备或外部环境取材，只输出源材料。本目录下的 [`librechat`](modules/collection/librechat/README.md) 与 [`legacy_ear`](modules/collection/legacy_ear/README.md) 各自负责服务端取材；手机、电脑的本地采集代码归各自客户端。客户端负责采集，服务端基础设施统一收件。 |
-| **预处理模块** | `modules/preprocessing/` | 在服务端把源材料变成时序记录。分为[录音](modules/preprocessing/recording/README.md)（含人物归属和旧 Ear 已识别结果转换）、[位置](modules/preprocessing/location/README.md)（含地点归属）和 [LibreChat](modules/preprocessing/librechat/README.md)。 |
+| **采集渠道** | 客户端或独立扩展 | 从设备或外部环境取材，只输出源材料；服务端基础设施统一收件。本版不提供 LibreChat 采集、预处理或旧 Ear Evidence 导入。 |
+| **预处理模块** | `modules/preprocessing/` | 在服务端把源材料变成时序记录：[录音](modules/preprocessing/recording/README.md)（含人物归属）、[位置](modules/preprocessing/location/README.md)（含地点归属）。 |
 | **活动提取** | `modules/extraction/` | 在服务端从时序记录中划分活动、选择规则，生成产物和动作建议。这是 Ear 的内置处理模块。 |
 | **应用** | `modules/applications/` | 按权限使用时序记录、活动和产物等数据，为用户提供浏览和后续服务。 |
 
@@ -69,4 +69,4 @@ uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run 
 uv run python tools/check_docs.py --base origin/dev
 ```
 
-`contracts/` 保存公共 Schema、示例与类型登记。Python 接口包随能力提供方维护、可独立安装：框架提供[模块接入 SDK](modules/core/framework/sdk/README.md)，存储提供[客户端](modules/core/storage/ai-docs/interface.md)，录音、位置和 LibreChat 的业务数据契约分别放在对应预处理模块内。调用方依赖公开接口，不导入服务端内部实现。`tests/` 放跨模块测试，模块自身的测试随模块维护；`fixtures/` 为合成样本预留。`deploy/` 放镜像与 Compose 配置；`tools/` 既有检查工具，也有被镜像使用的 worker 和运维入口。CI 额外运行 Web、导出器和隔离集成测试，模型使用回放或替身。[隔离部署](modules/core/storage/ai-docs/deployment.md) · [验证与验收](ai-docs/verification.md)
+`contracts/` 保存公共 Schema、示例与类型登记。框架提供[模块接入 SDK](modules/core/framework/sdk/README.md)，存储提供[客户端](modules/core/storage/ai-docs/interface.md)。录音与位置契约分别随所属模块维护；已归档聊天记录的[载荷契约](modules/core/framework/contracts/src/ear_contracts/chat.py)保留在公共契约包，不提供采集器。`tests/` 放跨模块测试，模块自身的测试随模块维护。`deploy/` 放镜像与部署配置，`tools/` 放开发和运维工具。[隔离部署](modules/core/storage/ai-docs/deployment.md) · [验证与验收](ai-docs/verification.md)

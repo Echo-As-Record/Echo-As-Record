@@ -9,9 +9,6 @@ No external actions run. Includes independent v1.2 rule selection; no deployment
 from typing import Literal
 
 import pytest
-from ear_adapter import AdapterConfig, AlreadyIngested, Ingested, Runner
-from ear_adapter.ear_api import Embedding
-from ear_adapter.testing import FakeLocator, FakeSource, embedding_json, evidence_json
 from ear_api.models import FeedbackInput
 from ear_contracts import (
     ReevaluationRequested,
@@ -33,16 +30,7 @@ from ear_storage.core_deployment import core_mvp_registry
 from ear_storage_client import AppendRaw, Context, MemoryStorage, Query
 from ear_storage_client.testing import make_raw, make_sequential
 
-
-class SelectedSource(FakeSource):
-    def list_captures(self):
-        raise AssertionError("explicit sample must never enumerate captures")
-
-    def read_embedding(self, resolution_id: str) -> Embedding:
-        self.embedding_reads += 1
-        data = embedding_json(resolution_id)
-        data["values"] = [1.0, 0.0, 0.0] if resolution_id.endswith("-1") else [0.0, 1.0, 0.0]
-        return Embedding.model_validate(data)
+from tests.synthetic_observations import observations, publish
 
 
 class SyntheticModel(DemoGateway):
@@ -130,17 +118,8 @@ def test_import_correction_and_real_owners_finish_in_memory(rebuild_scheduler):
     LocationService.business(
         storage.client("location_attribution"), config=LocationConfig(100)
     ).subscribe()
-    source = SelectedSource({"cap-1": evidence_json()})
-
-    def importer():
-        return Runner(
-            source=source,
-            storage=storage.client("adapter"),
-            locator=FakeLocator(),
-            config=AdapterConfig(collection_channel_id="legacy-synthetic"),
-        )
-
-    assert isinstance(importer().run_once(capture_ids=["cap-1"]).outcomes[0], Ingested)
+    inputs = observations()
+    publish(storage.client("adapter"), inputs)
     [point] = storage.client("adapter").query(Query("gps_point")).items
     assert isinstance(point, SequentialRecord)
     # Offline synthetic map result, written by the actual adapter identity.
@@ -183,7 +162,7 @@ def test_import_correction_and_real_owners_finish_in_memory(rebuild_scheduler):
     assert len(rows(storage, "person_attribution")) == 2
     assert len(rows(storage, "place_attribution")) == 1
     event_count = len(storage.events)
-    assert isinstance(importer().run_once(capture_ids=["cap-1"]).outcomes[0], AlreadyIngested)
+    publish(storage.client("adapter"), inputs)
     assert len(storage.events) == event_count
 
     attrs = rows(storage, "person_attribution")

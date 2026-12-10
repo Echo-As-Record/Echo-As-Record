@@ -433,16 +433,21 @@ def portable(account, monkeypatch):
             listener.listen()
         context = ModuleContext(
             subject="alice",
-            root=root.parent,
-            storage_url=url,
-            storage_token=token,
+            root=root.parent / "modules" / "recording_upload",
+            module_id="recording_upload",
+            account_settings={},
+            capabilities={
+                "storage.recording_publish": module.RecordingPublication(
+                    root.parent, url, token, lambda: httpx.MockTransport(respond)
+                )
+            },
             options=options,
-            transport=lambda: httpx.MockTransport(respond),
             global_settings=frame["global_settings"],
             global_revision=5,
             account_revision=1,
             stopping=lambda: False,
             admit=grant,
+            authorized=lambda: True,
         )
         yield context, inbox, calls, listeners, storage
 
@@ -521,18 +526,24 @@ sys.argv[1:3] = ['temporary-log']
     for _ in range(2):
         assert module.run(paused) == "disabled"
     assert not calls
-    assert bundled.health(context.root / "spool") == {"state": "paused", "device": ""}
+    assert bundled.health(module._publication(context).lane / "spool") == {
+        "state": "paused",
+        "device": "",
+    }
     assert module.run(context) == "published"
     assert calls == ["identity", "grant", "publish"]
-    assert bundled.health(context.root / "spool") == {"state": "ready", "device": "cpu"}
+    assert bundled.health(module._publication(context).lane / "spool") == {
+        "state": "ready",
+        "device": "cpu",
+    }
     assert len(storage.query(Query("transcript_segment")).items) == (2 if resident else 1)
     (audio,) = storage.query(Query("audio_ref")).items
     assert ("仅部分识别" in audio.display_text) == resident
-    intake = module.open_intake(context.root / "spool")
+    intake = module.open_intake(module._publication(context).lane / "spool")
     assert intake.published_gaps(audio.payload["upstream"]["capture_id"]) == (
         [["2026-01-02T00:00:01Z", "2026-01-02T00:00:01.500000Z"]] if resident else []
     )
-    assert not list((context.root / "scratch").iterdir())
+    assert not list((module._publication(context).lane / "scratch").iterdir())
     (root / "recognize.py").write_text("raise SystemExit")
     bundled.verify.cache_clear()
     assert module.run(context) == "invalid_config"
@@ -550,9 +561,9 @@ def test_portable_thread_has_no_global_effects_or_network_fallback(portable):
     assert module.receive(context, inbox) == "dispatched"
     with ThreadPoolExecutor(max_workers=1) as pool:
         assert pool.submit(module.run, context).result(timeout=15) == "published"
-        assert not module.readiness(context.root / "spool")
+        assert not module.readiness(module._publication(context).lane / "spool")
         assert pool.submit(module.run, context).result(timeout=15) == "idle"
-    assert not module.readiness(context.root / "spool")
+    assert not module.readiness(module._publication(context).lane / "spool")
     assert calls == ["identity", "grant", "publish", "identity", "grant"]
     assert _phone(inbox, 1).state == "accepted"
     (item,) = storage.query(Query("audio_ref")).items
@@ -565,7 +576,9 @@ def test_portable_listener_failure_stops_before_grant(portable, role):
     module.activate(context)
     listeners[role].close()
     assert module.run(context) == "unavailable"
-    assert calls == ["identity"] and not module.readiness(context.root / "spool")
+    assert calls == ["identity"] and not module.readiness(
+        module._publication(context).lane / "spool"
+    )
 
 
 def test_portable_rejects_overrides_and_lost_grant(portable):
@@ -574,9 +587,9 @@ def test_portable_rejects_overrides_and_lost_grant(portable):
     for override in (
         {"storage_url": "http://127.0.0.1:9999"},
         {"storage_token": "x" * 43},
-        {"spool_root": str(context.root)},
-        {"scratch_dir": str(context.root)},
-        {"module_state_dir": str(context.root)},
+        {"spool_root": str(module._publication(context).lane)},
+        {"scratch_dir": str(module._publication(context).lane)},
+        {"module_state_dir": str(module._publication(context).lane)},
         {"unknown": True},
         {"offline_isolated": False},
         {"launcher_argv": [sys.executable, "-c", "pass"]},
@@ -590,7 +603,7 @@ def test_portable_rejects_overrides_and_lost_grant(portable):
     assert calls == []
     assert module.run(replace(context, admit=lambda: False)) == "refused"
     assert calls == ["identity"]
-    assert not module.readiness(context.root / "spool")
+    assert not module.readiness(module._publication(context).lane / "spool")
 
 
 def test_reprovision_never_bootstraps_a_missing_or_empty_spool(tmp_path):

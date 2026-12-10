@@ -441,8 +441,6 @@ def test_stock_profiles_bind_the_same_binary_arguments_and_different_state(tmp_p
     plan = read(tmp_path, example)
     modules = example["accounts"]["alpha"]["modules"]
     assert set(modules) == {
-        "librechat-file",
-        "legacy-ear-once",
         "recording-once",
         "geo-once",
         "recording-attribution",

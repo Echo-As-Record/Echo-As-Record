@@ -6,13 +6,13 @@ import hashlib
 import hmac
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from threading import Lock
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
@@ -47,7 +47,8 @@ from ear_api.managed_extensions import load_managed_catalog
 from ear_api.models import load_json_object
 from ear_api.module_manifests import InstalledCatalog, discover_installed_modules
 from ear_api.module_tasks import ModuleTaskDispatch, ModuleTasks, ModuleTaskSettings
-from ear_api.module_web_paths import ASSET_BASENAME, MODULE_ID
+from ear_api.module_web_paths import ASSET_BASENAME, MODULE_ID, RETIRED_MODULES
+from ear_api.query_paths import application_get, requires_receipts
 from ear_api.storage_socket import PrivateStorageRoot, StorageSocketRoot
 from ear_api.upstream import GatewayError, Upstream
 from ear_api.user_modules import UserModules
@@ -125,8 +126,15 @@ class MultiuserSettings(ModuleTaskSettings):
     account_model_profile_files: dict[str, Path] | None = Field(default=None, repr=False)
     approved_model_base_urls: tuple[str, ...] = Field(default=(), max_length=32, repr=False)
     account_models_disabled: bool = Field(default=False, strict=True)
+    allow_public_https: bool = Field(default=False, strict=True)
     managed_modules_directory: Path | None = None
     managed_module_grants: tuple[str, ...] = Field(default=(), max_length=32)
+    trusted_worker_grants: tuple[str, ...] = Field(default=(), max_length=32)
+    # None selects the reviewed stock ceilings. An explicit mapping replaces them,
+    # including an empty one (deny all). It is not populated from package metadata.
+    application_query_grants: (
+        dict[str, dict[str, Annotated[int, Field(strict=True, ge=1, le=2**31 - 1)]]] | None
+    ) = Field(default=None, max_length=32)
     managed_materials_directory: Path | None = None
     interaction_catalog_directory: Path | None = None
     interaction_roots: dict[str, Path] | None = Field(default=None, repr=False)
@@ -134,10 +142,25 @@ class MultiuserSettings(ModuleTaskSettings):
     @model_validator(mode="after")
     def isolated_accounts(self) -> Self:
         production = self.mode == "production"
+        if self.application_query_grants is not None and (
+            not production
+            or any(
+                not re.fullmatch(MODULE_ID, key)
+                or key in RETIRED_MODULES
+                or len(grants) > 32
+                or any(
+                    not re.fullmatch(r"query(?:\.[a-z][a-z0-9_]*)+", name) or len(name) > 96
+                    for name in grants
+                )
+                for key, grants in self.application_query_grants.items()
+            )
+        ):
+            raise ValueError("invalid application query grants")
         if self.account_models_disabled and (
             not self.managed_accounts_only
             or self.account_directory_only
             or self.approved_model_base_urls
+            or self.allow_public_https
             or "approved_model_base_urls" not in self.model_fields_set
         ):
             raise ValueError(
@@ -200,7 +223,9 @@ class MultiuserSettings(ModuleTaskSettings):
         private_sockets = self.portable_storage_socket_directory
         if private_sockets is not None and (
             storage_sockets is not None
-            or not self.account_models_disabled
+            or not self.managed_accounts_only
+            or self.account_directory_only
+            or not (self.account_models_disabled or approved or self.allow_public_https)
             or not production
             or runtime_root is None
         ):
@@ -209,6 +234,7 @@ class MultiuserSettings(ModuleTaskSettings):
             module_root is not None
             or profiles is not None
             or approved
+            or self.allow_public_https
             or directory_file is not None
             or runtime_root is not None
             or resources_root is not None
@@ -224,12 +250,21 @@ class MultiuserSettings(ModuleTaskSettings):
             raise ValueError("managed runtime requires account module controls")
         if storage_sockets is not None and (not production or runtime_root is None):
             raise ValueError("Storage sockets require a production managed runtime")
-        has_model_policy = bool(approved) or self.account_models_disabled
+        has_model_policy = bool(approved) or self.account_models_disabled or self.allow_public_https
         if (profiles is not None or runtime_root is not None) != has_model_policy or profiles == {}:
-            raise ValueError("account model profiles require approved base URLs")
+            raise ValueError("account model profiles require a destination policy")
         if approved and len({approved_base(url) for url in approved}) != len(approved):
             raise ValueError("duplicate approved model base URL")
 
+        workers = self.trusted_worker_grants
+        if workers and (
+            not production
+            or runtime_root is None
+            or len(set(workers)) != len(workers)
+            or any(not re.fullmatch(MODULE_ID, key) or key in RETIRED_MODULES for key in workers)
+            or set(workers).intersection(self.managed_module_grants)
+        ):
+            raise ValueError("invalid trusted worker grants")
         grants = self.managed_module_grants
         if self.managed_modules_directory is not None:
             if not production or module_root is None:
@@ -237,7 +272,8 @@ class MultiuserSettings(ModuleTaskSettings):
         elif grants or self.has_managed_callers or self.managed_materials_directory is not None:
             raise ValueError("managed extensions require a trusted modules directory")
         if len(set(grants)) != len(grants) or any(
-            not re.fullmatch(MODULE_ID, key) or key in STOCK_MODULES for key in grants
+            not re.fullmatch(MODULE_ID, key) or key in STOCK_MODULES or key in RETIRED_MODULES
+            for key in grants
         ):
             raise ValueError("invalid managed extension grants")
         ordinary_subjects: set[str] = set()
@@ -465,8 +501,13 @@ def _production_user_route(method: str, path: str, *, profiles: bool) -> bool:
 
 
 def _production_control_route(method: str, path: str) -> bool:
-    return (method == "GET" and path == MODULE_CONTROLS) or (
-        method in {"GET", "PUT"} and _ACCOUNT_MODULE.fullmatch(path) is not None
+    return (
+        (
+            method == "POST"
+            and re.fullmatch(rf"{MODULE_CONTROLS}/{MODULE_ID}/actions/submit", path) is not None
+        )
+        or (method == "GET" and path == MODULE_CONTROLS)
+        or (method in {"GET", "PUT"} and _ACCOUNT_MODULE.fullmatch(path) is not None)
     )
 
 
@@ -765,11 +806,13 @@ class _RuntimeApps:
                         settings,
                         upstream=upstream,
                         installed_catalog=self._packaged,
+                        application_query_grants=self._config.application_query_grants,
                         production_multiuser=True,
                         account_controls=AccountModuleControls(
                             self._module_root,
                             physical,
                             self._packaged,
+                            owner=subject,
                             managed_grants=self._config.managed_module_grants,
                             claim_modules=self._config.claim_modules(subject),
                             settings_readers=self._config.settings_readers(subject),
@@ -777,7 +820,9 @@ class _RuntimeApps:
                         managed_materials_root=self._config.managed_materials_directory,
                         managed_subject=subject,
                         account_model=AccountModelSettings(
-                            binding.document.model_profile_file, self._approved
+                            binding.document.model_profile_file,
+                            self._approved,
+                            allow_public_https=self._config.allow_public_https,
                         ),
                     )
                     cached = _CachedLane(binding, resources, _InternalRoute(app, token))
@@ -832,6 +877,7 @@ def create_multiuser_app(
     *,
     device_exchange: device_http.Exchange | None = None,
     portable_controller: device_module.DeviceModule | None = None,
+    receipt_reader: Callable[[str, int | None], Awaitable[dict]] | None = None,
 ) -> ASGIApp:
     # Some deployed hosts also validate the same JSON with a separately pinned
     # runtime. Allow the HTTP process to opt in without changing that shared file.
@@ -867,12 +913,22 @@ def create_multiuser_app(
         packaged = {module_id: item for module_id, item in catalog.items() if not item.external}
     if production:
         packaged = load_managed_catalog(
-            settings.managed_modules_directory, settings.managed_module_grants
+            settings.managed_modules_directory,
+            settings.managed_module_grants,
+            workers=settings.trusted_worker_grants,
+            applications=(settings.application_query_grants or {}).keys(),
         )
         if not any(
-            item is not None for item in (exchange_config, exchange_socket_config, device_exchange)
+            item is not None
+            for item in (exchange_config, exchange_socket_config, device_exchange, receipt_reader)
         ):
-            packaged = {k: v for k, v in packaged.items() if k != "raw_materials"}
+            packaged = {k: v for k, v in packaged.items() if not requires_receipts(v)}
+    if receipt_reader is not None and not (
+        production
+        and settings.account_directory_file is not None
+        and not settings.account_directory_only
+    ):
+        raise ValueError("receipt reader requires managed account routing")
     directory_file = settings.account_directory_file
     runtime_root = settings.managed_runtime_directory
     resource_root = settings.managed_runtime_resources_directory
@@ -899,12 +955,17 @@ def create_multiuser_app(
             account,
             user_modules=user_modules,
             installed_catalog=packaged,
+            application_query_grants=settings.application_query_grants,
             production_multiuser=production,
             account_controls=controls,
             managed_subject=subject,
             managed_materials_root=settings.managed_materials_directory,
             account_model=(
-                AccountModelSettings(profile, settings.approved_model_base_urls)
+                AccountModelSettings(
+                    profile,
+                    settings.approved_model_base_urls,
+                    allow_public_https=settings.allow_public_https,
+                )
                 if profile
                 else None
             ),
@@ -966,6 +1027,7 @@ def create_multiuser_app(
         installed_catalog={} if module_root is not None else packaged,
         # Assets contain no account data; keep serving the same reviewed bundles.
         asset_catalog=packaged,
+        application_query_grants=settings.application_query_grants,
     )
 
     async def anonymous_session(scope: Scope, receive: Receive, send: Send) -> None:
@@ -1112,6 +1174,11 @@ def create_multiuser_app(
             from ear_api.device_config import configured_socket_exchange
 
             device_exchange = configured_socket_exchange(exchange_socket_config)
+    # The independent metadata-only port is usable on the configured personal Web
+    # origin even on an installation with no external device ingress at all.
+    local_receipts = receipt_reader is not None and external_origin is None
+    if receipt_reader is None and device_exchange is not None:
+        receipt_reader = device_exchange.list_materials
     device_management_limits = neutral.model_copy(
         update={"max_body_bytes": min(neutral.max_body_bytes, device_admin.MAX_BYTES)}
     )
@@ -1171,15 +1238,19 @@ def create_multiuser_app(
         return None
 
     def is_user_business(method: str, path: str) -> bool:
-        return _production_user_route(
-            method, path, profiles=bool(profile_files) or registry is not None
-        ) or (
-            settings.managed_materials_directory is not None
-            and (
-                (method == "POST" and path == "/api/v1/source-materials")
-                or (
-                    method == "GET"
-                    and re.fullmatch(rf"/v1/module-results/{MODULE_ID}", path) is not None
+        return (
+            application_get(method, path)
+            or _production_user_route(
+                method, path, profiles=bool(profile_files) or registry is not None
+            )
+            or (
+                settings.managed_materials_directory is not None
+                and (
+                    (method == "POST" and path == "/api/v1/source-materials")
+                    or (
+                        method == "GET"
+                        and re.fullmatch(rf"/v1/module-results/{MODULE_ID}", path) is not None
+                    )
                 )
             )
         )
@@ -1474,17 +1545,42 @@ def create_multiuser_app(
                 if lane is None:
                     await reject(503, LANE_UNAVAILABLE)
                     return
-                if method == "GET" and path == "/v1/raw-materials":
+                # Compatibility URL plus independently approved, account-scoped receipt
+                # routes. Other applications receive no receipt accessor in ASGI scope.
+                candidate = path.split("/", 4)[3] if application_get(method, path) else None
+                if method == "GET" and (
+                    path == "/v1/raw-materials"
+                    or (
+                        candidate is not None
+                        and packaged is not None
+                        and candidate in packaged
+                        and not packaged[candidate].external
+                        and receipt_reader is not None
+                        and requires_receipts(packaged[candidate], include_optional=True)
+                        and (
+                            (
+                                candidate == "raw_materials"
+                                and settings.application_query_grants is None
+                            )
+                            or (settings.application_query_grants or {})
+                            .get(candidate, {})
+                            .get("query.receipts")
+                            == 1
+                        )
+                    )
+                ):
                     if (
-                        device_exchange is None
-                        or (request_external_origin is None and ingress_rewrites != "1")
+                        receipt_reader is None
+                        or (
+                            not local_receipts
+                            and request_external_origin is None
+                            and ingress_rewrites != "1"
+                        )
                         or scope.get("raw_path", path.encode()) != path.encode()
                     ):
                         await reject(404, "not_found")
                         return
-                    clean_scope["ear_api.raw_materials"] = partial(
-                        device_exchange.list_materials, identity.subject
-                    )
+                    clean_scope["ear_api.receipts"] = partial(receipt_reader, identity.subject)
                 if method == "POST" and path == "/api/v1/source-materials":
                     clean_scope["ear_api.managed_admission"] = partial(
                         personal_admission, identity, bearer, lane
@@ -1543,8 +1639,10 @@ def create_multiuser_app(
                 await reject(403, "origin_required")
                 return
             target = selected
-        elif _PRIVATE.fullmatch(path) or (
-            user_modules is not None and _INTERACTION.fullmatch(path)
+        elif (
+            application_get(method, path)
+            or _PRIVATE.fullmatch(path)
+            or (user_modules is not None and _INTERACTION.fullmatch(path))
         ):
             if selected is None:
                 await reject(401, "unauthenticated")

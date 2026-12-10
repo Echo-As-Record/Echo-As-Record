@@ -10,9 +10,8 @@ resolution-markers = [
 
 [manifest]
 members = [
+    "ear-activity-notes",
     "ear-api",
-    "ear-collect-legacy",
-    "ear-collect-librechat",
     "ear-contract-primitives",
     "ear-contracts",
     "ear-dependency",
@@ -20,14 +19,13 @@ members = [
     "ear-extraction",
     "ear-habit",
     "ear-ingest",
-    "ear-librechat-contracts",
     "ear-llm-gateway",
     "ear-location-contracts",
     "ear-materials",
     "ear-module-sdk",
-    "ear-preprocess-librechat",
     "ear-preprocess-location",
     "ear-preprocess-recording",
+    "ear-raw-materials",
     "ear-recording-contracts",
     "ear-recording-interface",
     "ear-sequential-records",
@@ -284,6 +282,11 @@ wheels = [
 ]
 
 [[package]]
+name = "ear-activity-notes"
+version = "0.1.0"
+source = { editable = "modules/applications/activity_notes" }
+
+[[package]]
 name = "ear-api"
 version = "0.1.0"
 source = { editable = "modules/core/api" }
@@ -308,21 +311,27 @@ recording = [
     { name = "ear-preprocess-recording" },
 ]
 stock = [
+    { name = "ear-activity-notes" },
     { name = "ear-device-exchange" },
+    { name = "ear-extraction" },
     { name = "ear-preprocess-recording" },
+    { name = "ear-raw-materials" },
     { name = "ear-sequential-records" },
     { name = "ear-stock-web" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "ear-activity-notes", marker = "extra == 'stock'", editable = "modules/applications/activity_notes" },
     { name = "ear-contracts", editable = "modules/core/framework/contracts" },
     { name = "ear-device-exchange", marker = "extra == 'stock'", editable = "modules/core/device_exchange" },
     { name = "ear-device-exchange", extras = ["earlink"], marker = "extra == 'device-exchange'", editable = "modules/core/device_exchange" },
+    { name = "ear-extraction", marker = "extra == 'stock'", editable = "modules/extraction/activity" },
     { name = "ear-materials", editable = "modules/core/materials" },
     { name = "ear-module-sdk", editable = "modules/core/framework/sdk" },
     { name = "ear-preprocess-recording", marker = "extra == 'recording'", editable = "modules/preprocessing/recording" },
     { name = "ear-preprocess-recording", marker = "extra == 'stock'", editable = "modules/preprocessing/recording" },
+    { name = "ear-raw-materials", marker = "extra == 'stock'", editable = "modules/applications/raw_materials" },
     { name = "ear-sequential-records", marker = "extra == 'stock'", editable = "modules/applications/sequential_records" },
     { name = "ear-stock-web", marker = "extra == 'stock'", editable = "modules/core/stock_web" },
     { name = "ear-storage", editable = "modules/core/storage" },
@@ -334,34 +343,6 @@ requires-dist = [
     { name = "uvicorn", specifier = ">=0.34" },
 ]
 provides-extras = ["stock", "recording", "device-exchange"]
-
-[[package]]
-name = "ear-collect-legacy"
-version = "0.1.0"
-source = { editable = "modules/collection/legacy_ear" }
-dependencies = [
-    { name = "ear-recording-interface" },
-    { name = "ear-storage-client" },
-    { name = "pydantic" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "ear-recording-interface", editable = "modules/preprocessing/recording/interface" },
-    { name = "ear-storage-client", editable = "modules/core/storage/client" },
-    { name = "pydantic", specifier = ">=2.9" },
-]
-
-[[package]]
-name = "ear-collect-librechat"
-version = "0.1.0"
-source = { editable = "modules/collection/librechat" }
-dependencies = [
-    { name = "pydantic" },
-]
-
-[package.metadata]
-requires-dist = [{ name = "pydantic", specifier = ">=2.9" }]
 
 [[package]]
 name = "ear-contract-primitives"
@@ -380,7 +361,6 @@ version = "0.1.0"
 source = { editable = "modules/core/framework/contracts" }
 dependencies = [
     { name = "ear-contract-primitives" },
-    { name = "ear-librechat-contracts" },
     { name = "ear-location-contracts" },
     { name = "ear-recording-contracts" },
     { name = "pydantic" },
@@ -389,7 +369,6 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "ear-contract-primitives", editable = "modules/core/framework/primitives" },
-    { name = "ear-librechat-contracts", editable = "modules/preprocessing/librechat/contracts" },
     { name = "ear-location-contracts", editable = "modules/preprocessing/location/contracts" },
     { name = "ear-recording-contracts", editable = "modules/preprocessing/recording/contracts" },
     { name = "pydantic", specifier = ">=2.9" },
@@ -518,21 +497,6 @@ requires-dist = [
 provides-extras = ["earlink"]
 
 [[package]]
-name = "ear-librechat-contracts"
-version = "0.1.0"
-source = { editable = "modules/preprocessing/librechat/contracts" }
-dependencies = [
-    { name = "ear-contract-primitives" },
-    { name = "pydantic" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "ear-contract-primitives" },
-    { name = "pydantic", specifier = ">=2.9" },
-]
-
-[[package]]
 name = "ear-llm-gateway"
 version = "0.1.0"
 source = { editable = "modules/core/llm_gateway" }
@@ -603,29 +567,6 @@ requires-dist = [
 ]
 
 [[package]]
-name = "ear-preprocess-librechat"
-version = "0.1.0"
-source = { editable = "modules/preprocessing/librechat" }
-dependencies = [
-    { name = "ear-collect-librechat" },
-    { name = "ear-contract-primitives" },
-    { name = "ear-contracts" },
-    { name = "ear-librechat-contracts" },
-    { name = "ear-materials" },
-    { name = "ear-storage-client" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "ear-collect-librechat", editable = "modules/collection/librechat" },
-    { name = "ear-contract-primitives", editable = "modules/core/framework/primitives" },
-    { name = "ear-contracts", editable = "modules/core/framework/contracts" },
-    { name = "ear-librechat-contracts", editable = "modules/preprocessing/librechat/contracts" },
-    { name = "ear-materials", editable = "modules/core/materials" },
-    { name = "ear-storage-client", editable = "modules/core/storage/client" },
-]
-
-[[package]]
 name = "ear-preprocess-location"
 version = "0.1.0"
 source = { editable = "modules/preprocessing/location" }
@@ -655,7 +596,6 @@ name = "ear-preprocess-recording"
 version = "0.1.0"
 source = { editable = "modules/preprocessing/recording" }
 dependencies = [
-    { name = "ear-collect-legacy" },
     { name = "ear-contract-primitives" },
     { name = "ear-contracts" },
     { name = "ear-materials" },
@@ -669,7 +609,6 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "ear-collect-legacy", editable = "modules/collection/legacy_ear" },
     { name = "ear-contract-primitives", editable = "modules/core/framework/primitives" },
     { name = "ear-contracts", editable = "modules/core/framework/contracts" },
     { name = "ear-materials", editable = "modules/core/materials" },
@@ -680,6 +619,11 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28" },
     { name = "pydantic", specifier = ">=2.9" },
 ]
+
+[[package]]
+name = "ear-raw-materials"
+version = "0.1.0"
+source = { editable = "modules/applications/raw_materials" }
 
 [[package]]
 name = "ear-recording-contracts"
@@ -778,9 +722,8 @@ source = { virtual = "." }
 
 [package.dev-dependencies]
 dev = [
+    { name = "ear-activity-notes" },
     { name = "ear-api" },
-    { name = "ear-collect-legacy" },
-    { name = "ear-collect-librechat" },
     { name = "ear-contracts" },
     { name = "ear-dependency" },
     { name = "ear-device-exchange" },
@@ -790,9 +733,9 @@ dev = [
     { name = "ear-llm-gateway" },
     { name = "ear-materials" },
     { name = "ear-module-sdk" },
-    { name = "ear-preprocess-librechat" },
     { name = "ear-preprocess-location" },
     { name = "ear-preprocess-recording" },
+    { name = "ear-raw-materials" },
     { name = "ear-recording-interface" },
     { name = "ear-sequential-records" },
     { name = "ear-storage" },
@@ -808,9 +751,8 @@ dev = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "ear-activity-notes", editable = "modules/applications/activity_notes" },
     { name = "ear-api", editable = "modules/core/api" },
-    { name = "ear-collect-legacy", editable = "modules/collection/legacy_ear" },
-    { name = "ear-collect-librechat", editable = "modules/collection/librechat" },
     { name = "ear-contracts", editable = "modules/core/framework/contracts" },
     { name = "ear-dependency", editable = "modules/core/dependency" },
     { name = "ear-device-exchange", editable = "modules/core/device_exchange" },
@@ -820,9 +762,9 @@ dev = [
     { name = "ear-llm-gateway", editable = "modules/core/llm_gateway" },
     { name = "ear-materials", editable = "modules/core/materials" },
     { name = "ear-module-sdk", editable = "modules/core/framework/sdk" },
-    { name = "ear-preprocess-librechat", editable = "modules/preprocessing/librechat" },
     { name = "ear-preprocess-location", editable = "modules/preprocessing/location" },
     { name = "ear-preprocess-recording", editable = "modules/preprocessing/recording" },
+    { name = "ear-raw-materials", editable = "modules/applications/raw_materials" },
     { name = "ear-recording-interface", editable = "modules/preprocessing/recording/interface" },
     { name = "ear-sequential-records", editable = "modules/applications/sequential_records" },
     { name = "ear-storage", editable = "modules/core/storage" },

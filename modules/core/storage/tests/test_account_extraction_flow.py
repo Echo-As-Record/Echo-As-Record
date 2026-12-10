@@ -43,7 +43,7 @@ from ear_storage.core_deployment import bootstrap_core, core_identity_policies
 from ear_storage.http import create_app as storage_app
 from ear_storage.recording_publish import RecordingPublishPolicy
 from ear_storage.relay import RelayStore, run_relay
-from ear_storage_client import Context, Create, Query
+from ear_storage_client import Context, Create, PermissionDenied, Query
 from ear_storage_client.remote import RemoteStorageClient
 
 from .conftest import TestDsn
@@ -443,12 +443,18 @@ def _extract(
     # The live CLI cannot admit unpublished feedback, even after its peer ran.
     assert worker.poll() is None, f"{lane.name}: extraction CLI exited"
     assert _get(http, lane, status_url)["status"] == "pending"
+    assert lane.extraction.manual_feedback_event(event.data_id) is None  # Not published yet.
     assert not lane.extraction.is_processed(CONSUMER, event.event_id)
     assert _get(http, lane, "/v1/timeline", **INTERVAL)["items"] == []
     assert _get(http, lane, "/v1/records/artifact", **INTERVAL)["items"] == []
     assert not lane.upstream.requests
 
     assert asyncio.run(run_relay(lane.relay, once=True)).delivered == 1
+    # Proof and ordinary subscriber name the identical run; this read never ACKs a delivery.
+    assert lane.extraction.manual_feedback_event(event.data_id) == event
+    assert lane.extraction.manual_feedback_event(event.event_id) is None
+    with pytest.raises(PermissionDenied):
+        lane.audit.manual_feedback_event(event.data_id)
     deadline = time.monotonic() + 40
     while True:
         assert worker.poll() is None, f"{lane.name}: extraction CLI exited"

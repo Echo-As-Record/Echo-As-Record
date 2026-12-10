@@ -27,7 +27,8 @@ def _extract(archive, destination, *, bare):
             "discover_installed_modules;import json;"
             "print(json.dumps([sorted(discover_installed_modules()),"
             "[m for m in ('ear_sequential_records','ear_adapter','ear_extraction',"
-            "'ear_collect_legacy','ear_device_exchange','earlink','iroh') if find_spec(m)]]))",
+            "'ear_collect_legacy','ear_collect_librechat','librechat_adapter',"
+            "'ear_device_exchange','earlink','iroh') if find_spec(m)]]))",
         ],
         cwd=destination,
         env={"PATH": ""},
@@ -35,6 +36,10 @@ def _extract(archive, destination, *, bare):
         check=True,
     )
     views, packages = json.loads(probe.stdout)
+    assert set(views).isdisjoint({"legacy_ear", "collect_librechat", "librechat"})
+    assert set(packages).isdisjoint(
+        {"ear_collect_legacy", "ear_collect_librechat", "librechat_adapter"}
+    )
     if bare:
         assert not views and not packages
         assert not (base / "device-packages").exists()

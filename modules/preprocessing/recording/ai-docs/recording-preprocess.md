@@ -86,8 +86,7 @@ The installed `ear.builtin.v1` adapter `recording_upload` is trusted bundled cod
 Both worker entry points verify the dedicated Storage publish identity before
 claiming work and reject startup with a generic `adapter` token. The server must
 pin the worker's exact logical version for the credential. The existing general
-Storage identity and permissions for legacy Evidence import and other adapters
-(such as GPS), the explicit single-capture `tools/ear_native_once.py` tool, and the
+Storage identity and permissions for other adapters (such as GPS), the explicit single-capture `tools/ear_native_once.py` tool, and the
 API's separately authorized result reads continue to use their own paths and
 permissions. Use only upgraded worker binaries with this spool.
 

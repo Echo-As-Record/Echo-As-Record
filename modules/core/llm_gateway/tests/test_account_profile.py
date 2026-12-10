@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import socket
+import ssl
 import sys
 from collections.abc import Iterator
 from contextlib import closing, contextmanager, nullcontext
@@ -15,9 +16,13 @@ import httpx
 import pytest
 from ear_contracts import new_id
 from ear_llm_gateway import CallRequest, Gateway, cli, create_app
-from ear_llm_gateway.account_profile import AccountProfileProvider, validate_model_base_url
+from ear_llm_gateway.account_profile import (
+    AccountProfileProvider,
+    validate_account_model_base_url,
+    validate_model_base_url,
+)
 from ear_llm_gateway.journal import Journal
-from ear_llm_gateway.models import GatewayError
+from ear_llm_gateway.models import GatewayError, ProviderFailure
 from ear_llm_gateway.output_json import encode
 from ear_storage_client import MemoryStorage
 from ear_storage_client.remote_errors import AuthenticationError
@@ -355,6 +360,181 @@ def test_account_transport_refuses_redirect_or_key_echo(tmp_path, monkeypatch, c
         assert all(
             value not in repr(record) + caplog.text for value in (KEY_A, BASE_A, SYNTHETIC_BODY)
         )
+
+
+PUBLIC_BASE = "https://synthetic.example.org:8443/v1"
+PUBLIC_NAME = "synthetic.example.org"
+
+
+def test_public_policy_opt_in_static_save_and_explicit_exceptions(tmp_path):
+    for base in [PUBLIC_BASE, BASE_A]:
+        with pytest.raises(ValueError):
+            validate_account_model_base_url(base, [])
+    # The synthetic resolver and transport guards forbid all I/O here.
+    assert validate_account_model_base_url(PUBLIC_BASE, [], allow_public_https=True) == PUBLIC_BASE
+    approved_private = "https://inference.internal/v1"
+    for flag in (False, True):
+        assert (
+            validate_account_model_base_url(
+                approved_private, [approved_private], allow_public_https=flag
+            )
+            == approved_private
+        )
+    for bad in (
+        approved_private,
+        "https://service.local",
+        "https://a.localhost",
+        "https://[::1]",
+        "https://127.0.0.1/v1",
+        "http://external.example.org/v1",
+        "https://x.home.arpa",
+    ):
+        with pytest.raises(ValueError):
+            validate_account_model_base_url(bad, [], allow_public_https=True)
+    with pytest.raises(ValueError):
+        AccountProfileProvider(profile_file=tmp_path / "profile", approved_base_urls=[])
+
+
+def _dns_answers(values, port):
+    return [
+        (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (ip, port, 0, 0))
+        if ":" in ip
+        else (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (ip, port))
+        for ip in values
+    ]
+
+
+def test_public_mode_success_and_explicit_private_exception(tmp_path, monkeypatch):
+    private = "https://synthetic.internal/v1"
+    path = tmp_path / "profile"
+    seen = []
+
+    def dns(name, port, *_args):
+        assert name == PUBLIC_NAME + "."
+        return _dns_answers(["8.8.8.8"], port)
+
+    def wire(req):
+        seen.append((str(req.url), req.headers["Host"], req.headers["Authorization"]))
+        return ok()
+
+    monkeypatch.setattr(socket, "getaddrinfo", dns)
+    provider = AccountProfileProvider(
+        profile_file=path,
+        approved_base_urls=[private],
+        allow_public_https=True,
+        transport=httpx.MockTransport(wire),
+    )
+    for base, key in ((PUBLIC_BASE, KEY_A), (private, KEY_B)):
+        set_profile(path, base_url=base, api_key=key)
+        assert provider.prepare_call(call(), timeout=3).invoke().output == {
+            "answer": "synthetic-output"
+        }
+    assert seen == [
+        ("https://8.8.8.8:8443/v1/chat/completions", PUBLIC_NAME + ":8443", "Bearer " + KEY_A),
+        (private + "/chat/completions", "synthetic.internal", "Bearer " + KEY_B),
+    ]
+
+
+@pytest.mark.parametrize("ip", ["8.8.8.8", "2606:4700:4700::1111"])
+def test_public_send_pins_tcp_and_checks_original_tls_authority(tmp_path, monkeypatch, ip):
+    # Use the real httpx/httpcore transport and its TLS options, replacing *only*
+    # DNS and the TCP stream. This also catches a dependency ignoring SNI overrides.
+    from httpcore._backends.auto import AutoBackend
+    from httpcore._backends.mock import AsyncMockStream
+
+    path = tmp_path / "profile"
+    set_profile(path, base_url=PUBLIC_BASE)
+    provider = AccountProfileProvider(
+        profile_file=path, approved_base_urls=[], allow_public_https=True
+    )
+    dns, dials, names, writes = [], [], [], []
+
+    def resolver(host, port, *args):
+        dns.append((host, port))
+        return _dns_answers([ip if len(dns) == 1 else "127.0.0.1"], port)
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolver)
+    monkeypatch.setenv("HTTPS_PROXY", "http://unused-proxy.internal:1234")
+    monkeypatch.setenv("SSL_CERT_FILE", "/synthetic/not-an-ssl-file")
+
+    class Stream(AsyncMockStream):
+        async def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+            assert ssl_context.verify_mode == ssl.CERT_REQUIRED and ssl_context.check_hostname
+            names.append(server_hostname)
+            return self
+
+        async def write(self, buffer, timeout=None):
+            assert names == [PUBLIC_NAME]
+            writes.append(buffer)
+
+    async def dial(_self, host, port, **_kwargs):
+        dials.append((host, port))
+        return Stream(
+            [
+                b"HTTP/1.1 307 Redirect\r\nLocation: https://unused.internal/\r\n"
+                b"Content-Length: 0\r\n\r\n"
+            ]
+        )
+
+    monkeypatch.setattr(AutoBackend, "connect_tcp", dial)
+    assert provider.describe() == (MODEL_A, 1)
+    prepared = provider.prepare_call(call(), timeout=3)
+    assert not dns and not dials
+    # The 307 never results in a second request or forwarded key, even in public mode.
+    with pytest.raises(ProviderFailure):
+        prepared.invoke()
+    assert dns == [(PUBLIC_NAME + ".", 8443)] and dials == [(ip, 8443)] and names == [PUBLIC_NAME]
+    wire = b"".join(writes)
+    assert b"Host: synthetic.example.org:8443\r\n" in wire
+    assert ("Authorization: Bearer " + KEY_A).encode() in wire
+    # Same profile, different invocation: the later non-public answer must stop
+    # before TCP, not reuse a cached address / previously authorized connection.
+    with pytest.raises(ProviderFailure):
+        provider.prepare_call(call(), timeout=3).invoke()
+    assert len(dns) == 2 and len(dials) == 1
+
+
+@pytest.mark.parametrize(
+    "addresses",
+    [
+        [],
+        ["8.8.8.8", "127.0.0.1"],
+        ["::1"],
+        ["10.0.0.1"],
+        ["169.254.169.254"],
+        ["100.64.0.1"],
+        ["224.0.0.1"],
+        ["fe80::1%2"],
+        ["fd00::1"],
+        ["ff02::1"],
+        ["::ffff:8.8.8.8"],
+        ["64:ff9b::7f00:1"],
+        ["2002:7f00:1::"],
+        ["192.88.99.1"],
+    ],
+)
+def test_public_dns_must_be_all_public_before_sending(tmp_path, monkeypatch, addresses):
+    calls = []
+
+    def resolve(host, port, *args):
+        calls.append(host)
+        return _dns_answers(addresses, port)
+
+    def no_request(*args):
+        pytest.fail("transport received private or mixed answer")
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    path = tmp_path / "profile"
+    set_profile(path, base_url=PUBLIC_BASE)
+    provider = AccountProfileProvider(
+        profile_file=path,
+        approved_base_urls=[],
+        allow_public_https=True,
+        transport=httpx.MockTransport(no_request),
+    )
+    with pytest.raises(ProviderFailure):
+        provider.prepare_call(call(), timeout=3).invoke()
+    assert calls == [PUBLIC_NAME + "."]
 
 
 def test_cli_passes_trusted_config_to_account_provider_without_legacy_factory(

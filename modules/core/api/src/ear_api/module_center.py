@@ -18,14 +18,10 @@ from ear_api.module_manifests import InstalledCatalog, discover_installed_module
 from ear_api.upstream import GatewayError
 
 # Only these prewired controls may be sent to the broker, regardless of the catalog.
-ModuleId = Literal["librechat", PolicyId]
-ControlCategory = Literal["collection", "preprocessing"]
+ModuleId = Literal["recording_upload", "location_upload"]
+ControlCategory = Literal["preprocessing"]
 LIMIT = 4096
 TIMEOUT = 5.0
-
-
-def _control_category(module_id: ModuleId) -> ControlCategory:
-    return "collection" if module_id == "legacy_ear" else "preprocessing"
 
 
 class _Closed(BaseModel):
@@ -42,21 +38,11 @@ class ModuleStatus(_Closed):
     category: ControlCategory
     enabled: bool
     revision: int = Field(ge=1, le=2**53 - 1)
-    state: Literal["running", "stopped", "starting", "stopping", "failed", "unknown", "manual"]
+    state: Literal["running", "stopped", "starting", "stopping", "failed", "unknown"]
     pending: bool
 
     @model_validator(mode="after")
     def valid_admission_state(self):
-        # Existing brokers still report legacy_ear under preprocessing. Only
-        # this fixed ID may differ from its current management category.
-        if self.id != "legacy_ear" and self.category != _control_category(self.id):
-            raise ValueError("wrong runtime category")
-        if self.id == "legacy_ear" and (
-            self.pending or self.state != ("manual" if self.enabled else "stopped")
-        ):
-            raise ValueError("wrong manual state")
-        if self.id != "legacy_ear" and self.state == "manual":
-            raise ValueError("wrong manual state")
         if self.id == "location_upload" and (
             self.pending or self.state != ("unknown" if self.enabled else "stopped")
         ):
@@ -81,8 +67,19 @@ class RetiredResultsStatus(_Closed):
         return self
 
 
+class _RetiredInputStatus(_Closed):
+    """Old broker rows never enter the catalog or a mutation response."""
+
+    id: Literal["legacy_ear", "librechat", "collect_librechat"]
+    category: Literal["collection", "preprocessing"]
+    enabled: bool
+    revision: int = Field(ge=1, le=2**53 - 1)
+    state: Literal["running", "stopped", "starting", "stopping", "failed", "unknown", "manual"]
+    pending: bool
+
+
 class ModuleList(_Closed):
-    modules: list[ModuleStatus | RetiredResultsStatus] = Field(max_length=32)
+    modules: list[ModuleStatus | RetiredResultsStatus | _RetiredInputStatus] = Field(max_length=32)
 
     @model_validator(mode="after")
     def unique_ids(self):
@@ -167,7 +164,7 @@ class ModuleCenter:
             manifest = installed.manifest
             category = manifest.metadata.category
             status = observed.get(module_id)
-            if status is not None and _control_category(status.id) != category:
+            if status is not None and status.category != category:
                 raise GatewayError(503, "module_center_unavailable")
             if module_id == "recording_upload" and not recording_configured:
                 continue
@@ -209,10 +206,10 @@ class ModuleCenter:
 
     def set(self, module_id: ModuleId, desired: ModuleControl) -> dict:
         installed = self.catalog.get(module_id)
-        if installed is None:
+        if module_id not in get_args(ModuleId) or installed is None:
             raise GatewayError(404, "not_found")
         category = installed.manifest.metadata.category
-        if category != _control_category(module_id):
+        if category != "preprocessing":
             raise GatewayError(503, "module_center_unavailable")
         try:
             reply = self._request({"op": "set", "id": module_id, **desired.model_dump()})
@@ -226,7 +223,7 @@ class ModuleCenter:
     def policy_enabled(self, module: str) -> bool:
         if self.directory is None:
             return True
-        if module not in get_args(PolicyId):
+        if module not in get_args(ModuleId):
             return False  # A legacy host directory cannot authorize a new interface.
         try:
             return policy_enabled(self.directory, cast(PolicyId, module))

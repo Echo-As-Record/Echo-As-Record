@@ -83,6 +83,18 @@
     if (error.status === 507) return '录音暂存空间不足。请联系部署者检查后再手动重试。';
     if (error.name === 'TimeoutError') return '等待收件回执超时。未能确认收件，请先刷新并核对已有记录；页面不会自动重试。';
   }
+  function extractionWindows(interval, advertised) {
+    const seconds = ui.manualWindowSeconds(advertised), span = ui.windowMicros(interval);
+    if (span === null) return null;
+    const step = BigInt(seconds) * 1000000n;
+    const count = Number((span + step - 1n) / step);
+    // A boundary is an integral number of seconds from the original start.
+    // Keep its full fractional UTC precision (including sub-millisecond text).
+    const boundary = i => i === 0 ? interval.start : i === count ? interval.end :
+      new Date(moduleUtc(interval.start) + i * seconds * 1000).toISOString().slice(0,19) + interval.start.slice(19);
+    return {count, seconds, at:i => Number.isSafeInteger(i) && i >= 0 && i < count
+      ? {start:boundary(i), end:boundary(i+1)} : null};
+  }
   function intervalOk(row) {
     if (!isId(row?.id)) return false;
     const start = moduleUtc(row.start), end = moduleUtc(row.end);
@@ -155,5 +167,5 @@
     return {start:data.recording.start, end:data.recording.end};
   }
   const resultError = error => error.status === 404 ? '没有可确认的已发布结果。' : errorText(error);
-  return {endpoint, standalone, allows, activeState, audioState, recordingLane, audioUpload, readLane, readReceipt, submit, uploadGuardError, showResult, resultError};
+  return {endpoint, standalone, extractionWindows, allows, activeState, audioState, recordingLane, audioUpload, readLane, readReceipt, submit, uploadGuardError, showResult, resultError};
 });

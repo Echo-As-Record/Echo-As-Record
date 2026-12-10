@@ -30,8 +30,6 @@ def receiver(tmp_path, monkeypatch):
     health = vector("health")
     monkeypatch.setenv("EAR_INGEST_TOKEN", health["secret"])
     monkeypatch.setenv("EAR_INGEST_INBOX_ROOT", str(tmp_path / "inbox"))
-    monkeypatch.delenv("EAR_INGEST_EVENT_URL", raising=False)
-    monkeypatch.delenv("EAR_INGEST_NOTIFY_URL", raising=False)
     monkeypatch.delenv("EAR_TRANSCRIPTION_URL", raising=False)
     old_tz = os.environ.get("TZ")
     monkeypatch.setenv("TZ", "UTC")

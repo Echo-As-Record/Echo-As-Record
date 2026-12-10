@@ -50,11 +50,13 @@ ENTRYPOINT ["/usr/local/bin/python3.12", "-IBS", "/opt/daemon.py"]
 FROM components AS recording-assets
 COPY --from=uv /uv /usr/local/bin/uv
 COPY modules/preprocessing/recording/runtime /build/recording
+COPY deploy/portable/stock_grants.py /build/stock_grants.py
 ARG EAR_MODULES=stock
 ARG EAR_RECORDING_RUNTIME=none
 RUN set -eu; mkdir /assets; case "$EAR_RECORDING_RUNTIME" in \
     none) exit 0 ;; cpu) set -- ;; cuda) set -- --cuda ;; *) exit 2 ;; esac; \
-    test "$EAR_MODULES" != core; python -IB /build/recording/build_runtime.py --bundle /assets "$@"
+    test "$EAR_MODULES" != core; python -IB /build/recording/build_runtime.py --bundle /assets "$@"; \
+    if [ "$EAR_MODULES" = stock ]; then python -IB /build/stock_grants.py /assets; fi
 
 FROM base AS core
 COPY --from=recording-assets /assets/ /bundle/

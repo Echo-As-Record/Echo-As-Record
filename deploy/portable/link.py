@@ -52,10 +52,23 @@ def _receive(link: socket.socket, allowed: tuple[bytes, ...]):
 
 @contextmanager
 def compose_worker(
-    pg, lane, grant, resume, broker, storage, gateway, *, publication: tuple[str, str] | None = None
+    pg,
+    lane,
+    grant,
+    resume,
+    broker,
+    storage,
+    gateway,
+    *,
+    publication: tuple[str, str] | None = None,
+    model_endpoint: Path | None = None,
 ):
     claim = lane.plan.claim
     start = {"op": "start", "claim": claim, "grant": grant, "resume": resume}
+    if model_endpoint is not None:
+        if model_endpoint != lane.root / "model-provider.sock":
+            raise ValueError("unexpected account model endpoint")
+        start["model_port"] = True  # The jail owner receives no path, URL or model key.
     if publication is not None:
         from ear_contracts import is_id
         from ear_contracts.native_audio import NATIVE_PROFILE
@@ -82,14 +95,18 @@ def compose_worker(
 
         def accept():
             try:
-                tag, stream = _receive(lease, (b"p", b"b"))
+                tag, stream = _receive(
+                    lease, (b"p", b"b", b"m") if model_endpoint else (b"p", b"b")
+                )
             except BlockingIOError:
                 return
             except (OSError, ValueError):
                 bridge.failed.set()
                 bridge.loop.remove_reader(lease.fileno())
                 return
-            if tag == b"p":
+            if tag == b"m" and model_endpoint is not None:
+                bridge.handle(stream, lambda: unix(model_endpoint, uid=os.getuid()))
+            elif tag == b"p":
                 bridge.handle(stream, lambda: unix(pg / ".s.PGSQL.5432", uid=os.getuid()))
             else:
                 bridge.handle(stream, lambda: broker_socket(broker, lane.plan.nats_port))

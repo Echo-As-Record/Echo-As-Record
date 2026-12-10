@@ -86,13 +86,19 @@ def test_exact_purge_and_resume_after_partial_removal(fresh_env, monkeypatch):
     policy = env.config["account_module_settings_directory"]
     keep = [
         _file(policy / name)
-        for name in ("global.json", "account-alice2.json", ".runtime-alice2-legacy_ear.lock")
+        for name in (
+            "global.json",
+            "account-alice2.json",
+            "manual.account-alice2.json",
+            ".runtime-alice2-legacy_ear.lock",
+        )
     ]
     owned = [
         _file(policy / name)
         for name in (
             "account-alice.json",
             "extensions.account-alice.json",
+            "manual.account-alice.json",
             ".runtime-alice-legacy_ear.lock",
         )
     ]

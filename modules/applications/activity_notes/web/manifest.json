@@ -17,6 +17,23 @@
     "home": true,
     "rail_icon": "calendar"
   },
+  "bindings": {
+    "version": 1,
+    "requires": [
+      {
+        "name": "query.activity",
+        "version": 1
+      },
+      {
+        "name": "query.artifact",
+        "version": 1
+      },
+      {
+        "name": "query.coverage",
+        "version": 1
+      }
+    ]
+  },
   "contract": {
     "reads_records": [
       "activity",

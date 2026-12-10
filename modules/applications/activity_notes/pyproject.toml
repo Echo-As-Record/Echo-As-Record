@@ -1,0 +1,11 @@
+[project]
+name = "ear-activity-notes"
+version = "0.1.0"
+requires-python = ">=3.12"
+
+[project.entry-points."ear.builtin.v1"]
+activity_notes = "ear_activity_notes.http_routes"
+
+[build-system]
+requires = ["uv_build>=0.8,<0.14"]
+build-backend = "uv_build"

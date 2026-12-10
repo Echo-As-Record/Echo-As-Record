@@ -137,6 +137,8 @@ assert seen == [record.id]
 
 `subscribe(consumer, handler, event_types=None, from_beginning=False)` 的 consumer 必须为本模块名或以“模块名.”开头。handler 抛异常触发重投，超过次数进入 dead_letters。以上是内存实现；远程订阅的规则见第 0 节。
 
+便携提取可用 `RemoteStorageClient.manual_feedback_event(feedback_id)`（`POST /v1/extraction/manual-feedback-event`，请求体只含 `feedback_id`）核对一次显式手动 `extract` 的原始事件。调用者须为该账号现有 `extraction.jobs` 消费者所属身份，具备当前读、订阅和起因权限。响应为 `{"codec":1,"event":…}`；查不到匹配的 API 回执及已投递事件则 `event:null`，不另造任务号。查询不发消息、不领取/确认队列、不改变处理标记；用户本次授权与原业务写入仍分别检查。
+
 handler 内写入的固定处理方式（见第 2 节示例）：`already_processed` 表示之前已提交，可正常 return；其余情况调用 `result.check()`，把冲突转成异常以触发重投。可重试冲突按当前快照重算；与本 consumer 无关的事件可以直接 return。总线把 handler 正常退出视为成功。
 
 内存测试工具有 `duplicate_delivery=True`、`max_attempts`、`run_until_idle()`、`dead_letters`、`storage.events` 和 from_beginning 重放。测试范围为进程内；跨进程持久化和外部动作幂等分别验证。`run_until_idle` 中同一 consumer 同时只处理一个事件：其他 runner 或 handler 内嵌套调用跳过该 consumer，由持有者继续投递。超过 `max_deliveries` 时抛出 RuntimeError，剩余事件保留在队列中；handler 抛出 `BaseException` 时释放在途标记，该次投递可能丢失。
@@ -212,8 +214,8 @@ SQL 写入事务持全局读写闸的独占锁；完全只读操作持共享锁�
 以下步骤由受信部署管理员执行；输入程序仅持其专用接口凭据：
 
 1. 完成普通部署初始化。若使用严格 MVP 核心部署，先完成 `bootstrap-core` 和 `init-core-identities`；基础轮廓的精确核验应在添加可选类型前完成。
-2. 执行 `ear-storage bootstrap-source-evidence`。它仅追加 `source_evidence` 的核心登记和三个输入模块命名空间：`legacy_ear`、`uploaded_recording`、`librechat`。自定义独立适配器可附加 `--source-module custom_adapter`（可重复）。命令可重复执行；schema 迁移、凭据签发和权限配置各走独立流程。部署前已按插件流程注册的同名模块仍遵守其当前生命周期与凭据状态。
-3. 部署方用 `AuthOperator(dsn).issue_principal("legacy_ear")` 等命令签发所需模块的专用凭据，将 bearer token 私下交给适配器。给 `serve` 设置 `EAR_SOURCE_EVIDENCE_PRINCIPALS=legacy_ear:<principal_id>,custom_adapter:<principal_id>`，或构造 `StorageService`/`create_app_from_dsn` 时传入 `SourceEvidencePolicy(((module, principal_id), ...))`。填写主体 UUID；仅明确列出的「模块名、主体 ID」组合可提交。配置由服务启动读取；紧急禁用用 `AuthOperator.revoke`，删除部署配置中的配对后重启服务。令牌轮换保留主体 ID，旧令牌随即失效。
+2. 执行 `ear-storage bootstrap-source-evidence` 登记 `source_evidence` 及来源模块命名空间。原生录音使用 `uploaded_recording`；自定义独立适配器可附加 `--source-module custom_adapter`（可重复）。命名空间登记不是采集器安装或授权。schema 迁移、凭据签发和权限配置各走独立流程。
+3. 部署方为实际来源签发专用凭据，例如 `AuthOperator(dsn).issue_principal("uploaded_recording")`。给 `serve` 设置 `EAR_SOURCE_EVIDENCE_PRINCIPALS=uploaded_recording:<principal_id>`，或向 `StorageService`/`create_app_from_dsn` 传入 `SourceEvidencePolicy(((module, principal_id), ...))`。填写主体 UUID；仅明确列出的「模块名、主体 ID」组合可提交。紧急禁用用 `AuthOperator.revoke`，删除启动配置中的配对后重启。令牌轮换保留主体 ID，旧令牌随即失效。
 4. 单条调用：`from ear_contracts.source_evidence import EvidenceSubmission, SOURCE_EVIDENCE`；将 `EvidenceSubmission(...).model_dump(mode="json")` 作为 bearer-authenticated `POST /v1/source-evidence` 的 JSON 请求体。时间在 wire 上是 UTC `...Z`（至多六位小数），允许点或半开区间；版本缺省 `revision=1`。不上传媒体、渠道或记录封装元数据，遵守服务已有请求大小限制。
 
 | HTTP | 含义 |

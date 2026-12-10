@@ -32,6 +32,20 @@ based-on: 设计 v1.2 §9、信号补充、插件 MVP；ear_llm_gateway、存储
 
 ## 3. 实际用法
 
+### Portable：默认无外发
+
+原生完整包与 Compose 的账号网关随宿主启动，**不需要另装模型服务**。管理员决定站点允许的网络范围，不替用户选择供应商、模型或密钥。修改实例私有的 `config/model-policy.json`（目录 `0700`、文件 `0600`）后重启宿主；不把实例配置提交到 Git。
+
+| 站点策略 | 配置示例 |
+|---|---|
+| 关闭（默认）；已有账号配置也不能外发 | 无文件，或 `{"version":1,"approved_base_urls":[]}` |
+| 仅批准的精确 HTTPS 基址（最多 32 个） | `{"version":1,"approved_base_urls":["https://model.example.invalid/v1"]}`（示例域名不可用） |
+| 用户自选公网 HTTPS 服务，无需逐个批准 | `{"version":2,"allow_public_https":true,"approved_base_urls":[]}` |
+
+用户登录后，从「设置 → 个人模型网关」填写自己的服务基址、模型 ID 和 API Key。账号只能修改自己的配置；更换基址必须重新输入 Key。保存不会发起测试请求或授权发送历史转写。对于不在精确清单内的自选基址，宿主在连接时检查实际公网目的地，不跟随重定向，不把用户凭据发送到本机或内网地址。需要受信内网模型时，由管理员另行批准其准确 HTTPS 基址。
+
+账号网关通过本账号的只读就绪接口 `GET /v1/availability`（提取身份认证）返回布尔值。就绪仅说明当前配置、权限和本地端口可用，不会向上游发探测请求，也不保证上游此刻能完成调用。只有经过[活动提取的区间授权](../../extraction/activity/README.md#portable手动授权区间)的任务才发送文本。隔离进程仍无 IP 网络，只有被明确绑定时才得到本账号独占的模型 Unix 套接字。套接字不接受 URL、代理或指定密钥；宿主端从该账号私有配置解析目的端，在真正发出请求前复核配置版本。原 journal 和 `llm_call` 单写者不变，未知结果不自动重放。
+
 ### 3.1 前置条件
 
 - 存储 在线，且带两个新入口：`POST /v1/llm/call-id-check`（仅 `llm_gateway` 可用）和 `POST /v1/llm/preflight`（见[存储接口说明](../storage/ai-docs/interface.md)）。 旧版存储缺其一时网关拒绝服务相应调用（503 `call_id_check_unavailable` / `request_preflight_unavailable`），不回退到普通读取。

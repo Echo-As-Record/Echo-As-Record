@@ -101,11 +101,26 @@ class _Tombstone(_StrictModel):
 
 
 class AccountModelSettings:
-    def __init__(self, path: Path, approved: tuple[str, ...]) -> None:
+    def __init__(
+        self, path: Path, approved: tuple[str, ...], *, allow_public_https: bool = False
+    ) -> None:
         self._file = PrivateSettingsFile(
             path, _LIMIT, "account_model_unavailable", trusted_parents=True
         )
         self._approved = approved
+        self._allow_public_https = allow_public_https
+
+    def _permitted(self, base: str) -> bool:
+        # Shared, offline grammar. Only the gateway may resolve/connect on an actual call.
+        from ear_llm_gateway.account_profile import validate_account_model_base_url
+
+        try:
+            validate_account_model_base_url(
+                base, self._approved, allow_public_https=self._allow_public_https
+            )
+        except ValueError:
+            return False
+        return True
 
     def _read(self, directory: int) -> _Profile | _Tombstone | None:
         raw = self._file.read(directory)
@@ -128,7 +143,14 @@ class AccountModelSettings:
 
     def _public(self, state: _Profile | _Tombstone | None) -> dict:
         visible = (
-            state if isinstance(state, _Profile) and state.base_url in self._approved else None
+            state
+            if isinstance(state, _Profile)
+            and self._permitted(state.base_url)
+            and (
+                state.base_url in self._approved
+                or state.api_key.get_secret_value() not in state.base_url
+            )
+            else None
         )
         return {
             "revision": state.revision if state is not None else 1,
@@ -137,6 +159,7 @@ class AccountModelSettings:
             "model": visible.model if visible else None,
             "has_api_key": isinstance(state, _Profile),
             "approved_base_urls": self._approved,
+            **({"allow_public_https": True} if self._allow_public_https else {}),
         }
 
     @staticmethod
@@ -150,7 +173,7 @@ class AccountModelSettings:
             return self._public(self._read(directory))
 
     def update(self, update: AccountModelChange | AccountModelClear) -> dict:
-        if isinstance(update, AccountModelChange) and update.base_url not in self._approved:
+        if isinstance(update, AccountModelChange) and not self._permitted(update.base_url):
             raise GatewayError(422, "account_model_base_not_approved")
         with self._file.locked(write=True) as directory:
             state = self._read(directory)
@@ -168,8 +191,15 @@ class AccountModelSettings:
                 if current is None or current.base_url != update.base_url:
                     raise GatewayError(422, "account_model_key_required")
                 key = current.api_key
-            if key.get_secret_value() in update.model or (
-                current is not None and current.api_key.get_secret_value() in update.model
+            # A custom base and model are both returned to the UI. Do not let a
+            # pasted credential become a public path component during a key rotation.
+            visible = [update.model]
+            if update.base_url not in self._approved:
+                visible.append(update.base_url)
+            if any(
+                key.get_secret_value() in value
+                or (current is not None and current.api_key.get_secret_value() in value)
+                for value in visible
             ):
                 raise GatewayError(422, "invalid_input")
             if current is not None and (

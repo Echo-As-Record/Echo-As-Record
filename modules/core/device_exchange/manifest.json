@@ -7,5 +7,6 @@
     "name": "设备交换",
     "description": "运行实例的 EarLink 端点，在已准入的账号内配对设备、接收源材料。"
   },
+  "bindings": {"version": 1, "provides": [{"name": "material.recording_audio", "version": 1}]},
   "settings": {"version": 1, "fields": {}}
 }

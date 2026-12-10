@@ -18,7 +18,7 @@ based-on: docs/design/design-v1.2.md 3.4、6、7.1 节；docs/decisions/mvp-conf
 ## 2. 决定
 
 1. **新增原始数据类型 `gps_geocode`**（`kind: raw_record`，`writer: adapter`）。一条记录对应一个 `gps_point`，时间与该点相同。查询结果单独追加为 `gps_geocode`，原 `gps_point` 保留。
-2. **由预处理下的新进程 `geo_adapter` 写入**，和 `ear_adapter` 并排、独立运行。它用 `Query("gps_point", unreferenced_by=("gps_geocode", "gps_point_id"))` 找出还没有地名的点，定时扫描并补齐历史点。`ear_adapter`、手机 app、旧 Ear 沿用现有流程。
+2. **由预处理下的新进程 `geo_adapter` 写入**，和 `ear_adapter` 并排、独立运行。它用 `Query("gps_point", unreferenced_by=("gps_geocode", "gps_point_id"))` 找出还没有地名的点，定时扫描并补齐历史点。这项决定不改变当时的上游采集流程；当前位置处理不依赖旧 Ear 导入器。
 3. **地图服务可替换**：国内坐标用高德逆地理编码（先把 WGS84 本地换算成 GCJ-02）；国外坐标用 Nominatim 兼容接口（可自建 Nominatim/Photon）。坐标取整后本地缓存、限速。凭据放 `deploy/.env`，用环境变量读取。
 4. **地名按原始数据处理**：它记录给定坐标的一次地图查询结果，按 C07“活动划分/名称描述只用原始数据”作为原始证据使用。活动提取不得把它当作归属的 `place`。
 5. **活动提取前置检查**：时间范围内仍有没有 `gps_geocode` 的 `gps_point` 时，活动提取等待（`Waiting("geocode_pending")`），与现有“归属未完成”检查同样处理；`gps_geocode` 并入活动提取交给模型的原始证据。

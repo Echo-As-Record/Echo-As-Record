@@ -30,8 +30,7 @@ from ear_adapter.native_pipeline import (
 )
 from ear_adapter.recording_intake import RecordingIntake, RecordingJob
 from ear_adapter.recording_worker import NativeRecordingPreparation, NativeRecordingPublication
-from ear_adapter.runtime import AlreadyIngested, Failed, Ingested, Pending, ingest_capture
-from ear_adapter.testing import FakeLocator, FakeSource, evidence_json
+from ear_adapter.runtime import AlreadyIngested, Failed, Ingested, Pending
 from ear_contracts import DataChanged, format_utc
 from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import MemoryStorage, Query
@@ -247,35 +246,16 @@ def test_channel_links_and_batch(tmp_path: Path, capture: CaptureInput) -> None:
     assert len(storage.events) == 10
 
 
-def test_distinct_from_legacy_and_profile_changes(tmp_path: Path, capture: CaptureInput) -> None:
-    raw = evidence_json()
-    old_capture = next(
-        item["payload"] for item in raw["evidence"] if item["ref"]["type"] == "capture"
-    )
-    old_capture["audio_ref"]["checksum"] = f"sha256:{SHA}"
-    old_capture["instance_id"], old_capture["record_id"] = capture.device_id, capture.record_id
-    old_capture["started_at"], old_capture["ended_at"] = START.isoformat(), END.isoformat()
+def test_native_id_binds_profile_channel_and_bytes(tmp_path: Path, capture: CaptureInput) -> None:
     storage = MemoryStorage()
     client = storage.client("adapter")
-    assert isinstance(
-        ingest_capture(
-            "cap-1",
-            source=FakeSource({"cap-1": raw}),
-            storage=client,
-            locator=FakeLocator(),
-            config=AdapterConfig(collection_channel_id="synthetic:legacy"),
-        ),
-        Ingested,
-    )
-    [old] = client.query(Query("audio_ref")).items
     config = AdapterConfig(collection_channel_id="synthetic:native")
     native_id = native_audio_ref_id(capture, config)
-    assert native_id != old.id
     assert isinstance(_run(tmp_path, capture, storage, _FakeProvider(), config=config), Ingested)
     profile = replace(config, adapter_version=f"{NATIVE_ADAPTER_VERSION}+new-settings")
     assert native_audio_ref_id(capture, profile) != native_id
     assert isinstance(_run(tmp_path, capture, storage, _FakeProvider(), config=profile), Ingested)
-    assert client.count(Query("audio_ref")) == 3 and client.get(old.id) == old
+    assert client.count(Query("audio_ref")) == 2 and client.get(native_id) is not None
     assert native_audio_ref_id(capture, replace(config, channel="fixture_channel")) != native_id
     different_bytes = WAV[:-2] + b"\x01\x00"
     (tmp_path / capture.file_ref.path).write_bytes(different_bytes)

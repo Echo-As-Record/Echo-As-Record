@@ -6,7 +6,6 @@ requires-python = ">=3.12"
 dependencies = [
     "pydantic>=2.9",
     "ear-contract-primitives",
-    "ear-librechat-contracts",
     "ear-location-contracts",
     "ear-recording-contracts",
 ]

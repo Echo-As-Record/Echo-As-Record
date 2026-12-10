@@ -264,7 +264,7 @@ path; do not replace the legacy flows merely because they still exist. The
    Storage identities, spool/cutover, profiles/journals, consumer progress and module paths;
    never reset, copy/reimport history, re-arm or silently turn them into fresh lanes.
    Include recording, extraction/Gateway, policy/device application and retained
-   GPS/LibreChat/old-Ear/application bindings as applicable, not just login access.
+   GPS/application bindings as applicable, not just login access. Preserve historical data without reactivating retired collectors.
 2. **Resolve static/dynamic dispatch ownership (code + regression).** The current
    existing/fresh resolution now has synthetic three-household coverage and does
    not require a fresh plan for a verified existing binding. Without an installed

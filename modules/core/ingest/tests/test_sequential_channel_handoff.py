@@ -83,8 +83,6 @@ def test_same_recording_through_two_paired_channels(
     monkeypatch.setenv("EAR_MATERIAL_POLICY", str(policy))
     monkeypatch.setenv("EAR_INGEST_TOKEN", "test-only-shared")
     for name in (
-        "EAR_INGEST_EVENT_URL",
-        "EAR_INGEST_NOTIFY_URL",
         "EAR_INGEST_NATIVE_ROOT",
         "EAR_TRANSCRIPTION_URL",
     ):

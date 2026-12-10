@@ -250,6 +250,7 @@ def run(settings, req: Request) -> str:
                 f"extensions.account-{owner}.json",
                 f".runtime-{owner}-collect_librechat.lock",
                 f".runtime-{owner}-legacy_ear.lock",
+                f"manual.account-{owner}.json",
             )
         ):
             scopes.append((f"policy{i}-{j}", policy, leaf, False))

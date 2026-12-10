@@ -12,9 +12,7 @@ import importlib.util
 import json
 import os
 import subprocess
-import threading
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -615,107 +613,6 @@ def test_unknown_project_resource_refused(monkeypatch):
     )
     with pytest.raises(runtime.Refused, match="unexpected_project_resource"):
         runtime.resources()
-
-
-@contextmanager
-def synthetic_source(*, deny_embeddings=False):
-    from ear_adapter.testing import embedding_json, evidence_json
-
-    calls = []
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            calls.append(self.path)
-            if self.headers.get("Authorization") != "Bearer synthetic-source-only":
-                code, body = 401, {}
-            elif self.path == "/api/captures/cap-1/evidence":
-                code, body = 200, evidence_json()
-            elif self.path.startswith("/api/evidence/speaker_resolution/") and self.path.endswith(
-                "/embedding"
-            ):
-                code, body = (
-                    (403, {})
-                    if deny_embeddings
-                    else (200, embedding_json(self.path.split("/")[-2]))
-                )
-            else:
-                code, body = 404, {}
-            self.send_response(code)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps(body).encode())
-
-        def log_message(self, format, *args):
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.01))
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{server.server_port}", calls
-    finally:
-        server.shutdown()
-        thread.join(timeout=2)
-        server.server_close()
-
-
-def synthetic_runner(tmp_path, url):
-    from ear_adapter import AdapterConfig, HttpEarSource, InboxAudioLocator, Runner
-    from ear_adapter.testing import AUDIO_BYTES
-    from ear_storage_client import MemoryStorage
-
-    audio = tmp_path / "inbox/brain/ios-test/2026-10-26/collection/105538__GROUP-1/sample.m4a"
-    audio.parent.mkdir(parents=True)
-    audio.write_bytes(AUDIO_BYTES)
-    storage = MemoryStorage().client("adapter")
-    return Runner(
-        source=HttpEarSource(url, "synthetic-source-only", timeout=2),
-        storage=storage,
-        locator=InboxAudioLocator(tmp_path),
-        config=AdapterConfig(data_root=tmp_path, collection_channel_id="legacy-synthetic"),
-    ), storage
-
-
-def test_explicit_bounded_evidence_embedding_locator_path_no_new_model(tmp_path):
-    from ear_adapter import AlreadyIngested, Ingested, Runner
-    from ear_storage_client import Query
-
-    with synthetic_source() as (url, calls):
-        runner, storage = synthetic_runner(tmp_path, url)
-        report = runner.run_once(capture_ids=["cap-1"])
-        assert len(report.outcomes) == 1 and isinstance(report.outcomes[0], Ingested)
-        counts = {
-            kind: storage.count(Query(kind))
-            for kind in ("audio_ref", "voiceprint", "transcript_segment")
-        }
-        assert all(counts.values())
-        restarted = Runner(
-            source=runner.source, storage=storage, locator=runner.locator, config=runner.config
-        )
-        again = restarted.run_once(capture_ids=["cap-1"])
-        assert isinstance(again.outcomes[0], AlreadyIngested)
-        assert counts == {kind: storage.count(Query(kind)) for kind in counts}
-        assert "/api/captures" not in calls
-        assert any(path.endswith("/embedding") for path in calls)
-        assert all(
-            path == "/api/captures/cap-1/evidence"
-            or path.startswith("/api/evidence/speaker_resolution/")
-            for path in calls
-        )
-
-
-def test_embedding_denial_never_falls_back_to_db_or_artifacts(tmp_path):
-    import urllib.error
-
-    from ear_storage_client import Query
-
-    with synthetic_source(deny_embeddings=True) as (url, calls):
-        runner, storage = synthetic_runner(tmp_path, url)
-        with pytest.raises(urllib.error.HTTPError) as exc:
-            runner.run_once(capture_ids=["cap-1"])
-        assert exc.value.code == 403
-        assert storage.count(Query("audio_ref")) == 0
-        assert "/api/captures" not in calls
 
 
 def test_freshness_checks_even_stopped_resources(monkeypatch):

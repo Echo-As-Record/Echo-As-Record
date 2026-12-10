@@ -60,7 +60,17 @@ def test_assets_are_unique_literal_css_js_basenames(assets):
 def test_manifest_sections_and_config_is_not_exposed():
     entry = discover_installed_modules()["activity_notes"].manifest
     data = entry.model_dump()
-    assert set(data) == {"api_version", "metadata", "config", "frontend", "settings", "contract"}
+    assert set(data) == {
+        "api_version",
+        "metadata",
+        "config",
+        "frontend",
+        "settings",
+        "contract",
+        "bindings",
+    }
+    assert "bindings" not in entry.presentation()
+    assert data["bindings"]["version"] == 1
     with pytest.raises(ValidationError):
         ModuleManifest.model_validate(data | {"runtime": "execute"})
     with pytest.raises(ValidationError):
@@ -279,6 +289,9 @@ def test_module_owned_discovery_is_anchored_and_validated(
     asset.write_text("// report")
     (web / "hidden.js").write_text("// undeclared")
     catalog = discover_installed_modules()
+    if module_id in {"legacy_ear", "collect_librechat", "librechat"}:
+        assert not catalog  # Stale wheel assets must not resurrect a retired module.
+        return
     assert list(catalog) == [module_id]
     assert catalog[module_id].web_view() == {
         "id": module_id,
@@ -339,9 +352,6 @@ def test_builtin_directory_entries_in_their_own_source_layouts():
         "activity_notes": ("application", "applications", "activity_notes"),
         "raw_materials": ("application", "applications", "raw_materials"),
         "sequential_records": ("application", "applications", "sequential_records"),
-        "legacy_ear": ("collection", "collection", "legacy_ear"),
-        "collect_librechat": ("collection", "collection", "librechat"),
-        "librechat": ("preprocessing", "preprocessing", "librechat"),
         "location_upload": ("preprocessing", "preprocessing", "location"),
         "recording_upload": ("preprocessing", "preprocessing", "recording"),
     }
@@ -350,15 +360,6 @@ def test_builtin_directory_entries_in_their_own_source_layouts():
         module = catalog[module_id]
         assert module.manifest.metadata.category == category
         assert module.directory.parts[-3:] == (group, slug, "web")
-    for module_id in ("legacy_ear", "collect_librechat", "librechat"):
-        module = catalog[module_id]
-        assert module.manifest.frontend is None
-        assert module.web_view() is None
-        assert not module.declared_assets
-    assert (
-        catalog["collect_librechat"].manifest.metadata.name
-        != catalog["librechat"].manifest.metadata.name
-    )
 
 
 @pytest.mark.parametrize(
@@ -455,3 +456,36 @@ def test_legacy_config_and_scoped_fields_validate_independently():
     assert manifest.config["api_key"].default == "env:EXAMPLE_KEY"
     assert "api_key" not in manifest.settings.fields
     assert "config" not in manifest.presentation()
+
+
+def test_published_service_binding_contract_matches_required_packages():
+    from ear_api.module_manifests import discover_internal_modules
+    from ear_module_sdk.bindings import Bindings
+    from jsonschema import Draft202012Validator
+
+    schema = (
+        Path(__file__).resolve().parents[4] / "contracts/modules/service-bindings-v1.schema.json"
+    )
+    validator = Draft202012Validator(json.loads(schema.read_bytes()))
+    catalog = {key: row.manifest for key, row in discover_installed_modules().items()}
+    catalog.update(discover_internal_modules())
+    for name in (
+        "activity",
+        "llm_gateway",
+        "recording_upload",
+        "activity_notes",
+        "raw_materials",
+        "sequential_records",
+    ):
+        bindings = catalog[name].bindings
+        assert bindings is not None
+        validator.validate(bindings.model_dump(mode="json"))
+    for spec in (
+        {"name": "a.lookup", "version": True},
+        {"name": "http://somewhere", "version": 1},
+        {"name": "a.lookup", "version": 1, "token": "must-not-accept"},
+    ):
+        raw = {"version": 1, "requires": [spec]}
+        assert not validator.is_valid(raw)
+        with pytest.raises(ValidationError):
+            Bindings.model_validate(raw)

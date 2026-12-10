@@ -180,8 +180,6 @@ def _require_legacy_admission(old: MultiuserSettings, policy: dict[str, tuple[st
     for lane in old.accounts:
         subject = next(binding.subject for binding in lane.bindings if binding.role == "user")
         required = {"activity_notes", "sequential_records"}
-        if lane.chat_evidence_read:
-            required.add("librechat")
         broker = lane.module_center_directory
         if lane.recording_intake_root is not None and (
             broker is None or policy_enabled(broker, "recording_upload")
@@ -195,7 +193,17 @@ def _require_legacy_admission(old: MultiuserSettings, policy: dict[str, tuple[st
             raise MigrationError("module policy would disable an existing application or intake")
 
 
-def _write_policy(stage_dir: Path, root: int, policy: dict[str, tuple[str, ...]]) -> None:
+def _write_policy(
+    stage_dir: Path, root: int, policy: dict[str, tuple[str, ...]], old: MultiuserSettings
+) -> None:
+    # Retired input cannot be newly enabled; carry only the already-authorized archive read.
+    archived_chat = {
+        b.subject
+        for lane in old.accounts
+        if lane.chat_evidence_read
+        for b in lane.bindings
+        if b.role == "user"
+    }
     os.mkdir(POLICY, 0o700, dir_fd=root)
     path = stage_dir / POLICY
     with _directory(path, trusted_parents=True) as fd:
@@ -207,7 +215,13 @@ def _write_policy(stage_dir: Path, root: int, policy: dict[str, tuple[str, ...]]
                 _json(
                     {
                         "version": 1,
-                        "modules": {module: {"enabled": True, "revision": 1} for module in modules},
+                        "modules": {
+                            module: {"enabled": True, "revision": 1}
+                            for module in (
+                                *modules,
+                                *(("librechat",) if subject in archived_chat else ()),
+                            )
+                        },
                     }
                 ),
             )
@@ -362,7 +376,7 @@ def migrate(
         with _directory(stage_dir, trusted_parents=True) as root:
             os.mkdir(IDENTITIES, 0o700, dir_fd=root)
             if policy is not None:
-                _write_policy(stage_dir, root, policy)
+                _write_policy(stage_dir, root, policy, old)
             MultiuserSettings.model_validate(load_json_object(encoded, authority=False))
             with _directory(identities, trusted_parents=True) as directory:
                 _new_file(directory, ACCOUNTS + ".initialized", _MARKER)

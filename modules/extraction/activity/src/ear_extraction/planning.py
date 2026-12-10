@@ -53,10 +53,11 @@ from ear_extraction.domain import (
     Generated,
     Interval,
     Rule,
+    Segmentation,
     SessionCoverageBlocked,
 )
-from ear_extraction.long_input import generate, segment
-from ear_extraction.managed_notes import ManagedRecordingNotes
+from ear_extraction.long_input import BoundarySources, generate, segment
+from ear_extraction.managed_notes import ManagedRecordingNotes, PortableRecordingNotes
 from ear_extraction.persistence import range_of, records, semantic
 from ear_extraction.reevaluation import ReevaluationPlan, terminate, unavailable
 from ear_extraction.rules import eligible
@@ -148,6 +149,11 @@ def extract_plan(
     validate_summary_rule_config(transcript_only, transcript_summary_rule_id)
     assert command.interval is not None
     interval = command.interval
+    portable = (
+        managed_recording_notes
+        if isinstance(managed_recording_notes, PortableRecordingNotes)
+        else None
+    )
     minimum = timedelta(minutes=activity_min_duration_minutes)
     if source_evidence and (transcript_only or session_windows):
         raise Blocked("source_evidence_requires_general_extraction")
@@ -235,7 +241,14 @@ def extract_plan(
             scoped_transcript_guard.raw_counts = tuple(counts)
     else:
         raw = raw_inputs(
-            reader, interval, transcript_only=transcript_only, source_evidence=source_evidence
+            reader,
+            interval,
+            transcript_only=transcript_only,
+            source_evidence=source_evidence,
+            max_transcript_records=portable.max_rows if portable else None,
+            transcript_row_limit_error="portable_transcript_row_budget_exceeded"
+            if portable
+            else None,
         )
     if managed_recording_notes is not None:
         raw = managed_recording_notes.scoped_evidence(raw, interval)
@@ -279,6 +292,7 @@ def extract_plan(
         )
     elif session_windows:
         session = segment_sessions(ask, session_windows, raw, minimum=minimum)
+    origins: BoundarySources = {}
     if session is not None:
         detail.update(duration_audit(list(session.below_min_duration)))
         result = session.segmentation
@@ -305,9 +319,24 @@ def extract_plan(
         by_id = {r.id: r for r in raw}  # The session compiler already checked duplicates.
         activity_deps = transcript_dependencies(list(by_id.values()))
     else:
-        result = segment(ask, interval, raw, transcript_only=transcript_only)
         by_id = {r.id: r for r in raw}
-        activity_deps = transcript_dependencies(raw) if transcript_only else []
+        if portable:
+            activities = []
+            boundary_edges = 0
+            reasons = []
+            for window, rows in portable.blocks(raw, interval):
+                part = segment(ask, window, rows, transcript_only=True, origins=origins)
+                boundary_edges += sum(len(origins[a.start, a.end]) for a in part.activities)
+                if boundary_edges > portable.max_boundary_edges:
+                    raise Blocked("portable_boundary_dependency_budget_exceeded")
+                activities.extend(part.activities)
+                if part.empty_reason:
+                    reasons.append(part.empty_reason)
+            result = Segmentation(activities=activities, empty_reason="; ".join(reasons))
+            activity_deps = []
+        else:
+            result = segment(ask, interval, raw, transcript_only=transcript_only)
+            activity_deps = transcript_dependencies(raw) if transcript_only else []
         kept: list[Activity] = []
         short: list[Activity] = []
         for activity in result.activities:
@@ -361,7 +390,11 @@ def extract_plan(
             )
             # Boundary placement and any merge used the entire segmentation input,
             # not just the records cited in this activity or consumed by its rules.
-            deps = activity_deps
+            deps = (
+                transcript_dependencies(origins[activity.start, activity.end])
+                if portable
+                else activity_deps
+            )
         else:
             current = inputs(reader, activity, source_evidence=source_evidence)
             deps = transcript_dependencies([r for r in raw if r.data_type == SOURCE_EVIDENCE])

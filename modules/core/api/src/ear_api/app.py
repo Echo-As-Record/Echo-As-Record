@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlencode
@@ -30,7 +32,7 @@ from starlette.routing import Route, Router
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
-from ear_api import builtins, evidence, transcript_search
+from ear_api import application_queries, builtins, evidence, transcript_search
 from ear_api.account_model_settings import (
     ACCOUNT_MODEL,
     ACCOUNT_MODEL_MAX_TEXT,
@@ -76,6 +78,12 @@ from ear_api.execution_http import (
 )
 from ear_api.execution_journal import ExecutionJournal, JournalUnavailable
 from ear_api.location_upload import CONFIRM, LOCATION_UPLOADS, LocationConnection
+from ear_api.manual_task import (
+    ManualSubmit,
+    confirmed_feedback,
+    projected_window_seconds,
+    saved_action,
+)
 from ear_api.model_settings import (
     ModelSelection,
     ModelSettings,
@@ -90,6 +98,7 @@ from ear_api.module_manifests import (
     discover_internal_modules,
 )
 from ear_api.module_settings import ModuleSettingsChange, ModuleSettingsStore
+from ear_api.query_paths import requires_receipts
 from ear_api.upstream import GatewayError, Upstream
 from ear_api.user_modules import UserModules
 
@@ -215,6 +224,7 @@ def create_app(
     asset_catalog: InstalledCatalog | None = None,
     managed_materials_root: Path | None = None,
     managed_subject: str | None = None,
+    application_query_grants: Mapping[str, Mapping[str, int]] | None = None,
 ) -> FastAPI:
     if (account_controls is not None or account_model is not None) and not production_multiuser:
         raise ValueError("account settings require production multiuser mode")
@@ -286,7 +296,7 @@ def create_app(
         )
     if not production_multiuser:
         # Only a managed personal lane can be bound to the device inbox reader.
-        catalog = {key: item for key, item in catalog.items() if key != "raw_materials"}
+        catalog = {key: item for key, item in catalog.items() if not requires_receipts(item)}
     assets = catalog if asset_catalog is None else asset_catalog
     center = (
         ModuleCenter(
@@ -332,7 +342,11 @@ def create_app(
         return policy_enabled(module, policy) and (center is None or center.policy_enabled(module))
 
     def chat_enabled(policy: PolicySnapshot | None = None) -> bool:
-        return settings.chat_evidence_read and policy_enabled("librechat", policy)
+        # Removing the producer must not silently grant previously hidden history.
+        if not settings.chat_evidence_read or account_controls is None:
+            return settings.chat_evidence_read
+        saved = policy or account_controls.snapshot()
+        return saved.global_saved("librechat").enabled and saved.saved("librechat").enabled
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_request, _exc):
@@ -712,10 +726,11 @@ def create_app(
             dict(zip(("start", "end"), item.split("/"), strict=True)) for item in raw
         ]
         ranges = parse_days(days)
-        result = (
-            remote.week_coverage(binding, days)
-            if time_projection is None
-            else remote.week_coverage(binding, days, shift=time_projection.coverage_shift())
+        result = remote.week_coverage(
+            binding,
+            days,
+            include_chat=chat_enabled(),
+            shift=time_projection.coverage_shift() if time_projection is not None else None,
         )
         if (
             result.keys() != {"slot_seconds", "timeline", "activity"}
@@ -745,38 +760,11 @@ def create_app(
                     raise GatewayError(503, "storage_unavailable")
         return response(result)
 
-    @app.get("/v1/raw-materials")
-    async def raw_materials(request: Request):
-        authenticated(request)
-        reader = request.scope.get("ear_api.raw_materials")
-        if reader is None or "raw_materials" not in catalog:
-            raise GatewayError(404, "not_found")
-        require_application("raw_materials")
-        cursor = params(request, {"before"}).get("before")
-        if request.scope["ear_api.body"] or (
-            cursor is not None and not re.fullmatch(r"[1-9][0-9]{0,15}", cursor)
-        ):
-            raise GatewayError(422, "invalid_input")
-        before = int(cursor) if cursor is not None else None
-        if before is not None and before >= 2**53:
-            raise GatewayError(422, "invalid_input")
-        try:
-            page = await reader(before)
-        except Exception as exc:
-            if getattr(exc, "code", None) == "forbidden":
-                raise GatewayError(403, "forbidden") from None
-            raise GatewayError(503, "device_exchange_unavailable") from None
-        return response(page)
-
-    @app.get("/v1/timeline")
-    def timeline(request: Request):
-        binding = authenticated(request)
-        require_application("activity_notes")
-        return read_record_list("activity", request, binding)
-
     @app.get("/v1/records/{data_type}/{record_id}")
     def get_record(data_type: str, record_id: str, request: Request):
-        binding = authenticated(request)
+        return read_record(data_type, record_id, request, authenticated(request))
+
+    def read_record(data_type: str, record_id: str, request: Request, binding: Binding):
         business_type(data_type)
         valid_id(record_id)
         values = params(request, {"version"})
@@ -790,6 +778,61 @@ def create_app(
             if record is None or record.id != record_id or record.data_type != data_type:
                 raise GatewayError(404, "not_found")
         return response(record.model_dump(mode="json"))
+
+    def record_projection(kind):
+        def bind(binding, policy, request):
+            return application_queries.Records(
+                lambda req: read_record_list(kind, req, binding),
+                lambda req: read_record(kind, req.path_params["record_id"], req, binding),
+            )
+
+        return bind
+
+    def sequence(binding, policy, request):
+        chat = chat_enabled(policy)
+        return (
+            partial(application_queries.sequential_reader, remote, binding, chat),
+            binding.subject,
+            chat,
+            time_projection,
+        )
+
+    def receipts(binding, policy, request):
+        reader = request.scope.get("ear_api.receipts")
+        if reader is None:
+            raise GatewayError(404, "not_found")
+        return reader
+
+    # These are projection factories, never producer readiness probes. Each request
+    # is authenticated before it receives access to a single server-bound service.
+    query_factories = {
+        "query.activity": record_projection("activity"),
+        "query.artifact": record_projection("artifact"),
+        "query.sequential": sequence,
+        "query.coverage": lambda binding, policy, request: week_coverage,
+    }
+    if production_multiuser:
+        query_factories["query.receipts"] = receipts
+    query_apps = application_queries.mount(
+        app,
+        catalog=catalog,
+        grants=(
+            application_queries.RELEASE_GRANTS
+            if application_query_grants is None
+            else application_query_grants
+        ),
+        factories=query_factories,
+        authenticated=authenticated,
+        require_application=require_application,
+    )
+    unbound_queries = {
+        key
+        for key, item in catalog.items()
+        if not item.external
+        and item.manifest.metadata.category == "application"
+        and item.manifest.bindings is not None
+        and key not in query_apps
+    }
 
     @app.get("/v1/records/{data_type}/{record_id}/history")
     def history(data_type: str, record_id: str, request: Request):
@@ -829,7 +872,29 @@ def create_app(
         # Validate before upstream I/O; public callers cannot assert execution success.
         parsed.normalized_command()
         with remote.client(binding) as client:
-            result = submit_feedback(client, binding, parsed)
+            # Preserve the existing recording panel and general feedback API. Only
+            # the portable, explicitly granted manual worker uses this binding.
+            worker = catalog.get("activity")
+            if (
+                account_controls is not None
+                and worker is not None
+                and worker.trusted_worker
+                and not worker.external
+                and parsed.module == "extraction"
+                and parsed.command.get("kind") == "extract"
+            ):
+                policy = account_controls.snapshot()
+                action = saved_action(worker, policy, policy.saved("activity").values)
+                if action is None:
+                    raise GatewayError(404, "not_found")
+                selected = Interval.model_validate(parsed.command.get("interval"))
+                if selected != Interval.model_validate(action.interval.model_dump()):
+                    raise GatewayError(409, "manual_window_conflict")
+                result = confirmed_feedback(
+                    client, binding, parsed, account_controls, "activity", policy
+                )
+            else:
+                result = submit_feedback(client, binding, parsed)
         return response(result, 202)
 
     @app.get("/v1/feedback/{feedback_id}/status")
@@ -1178,7 +1243,7 @@ def create_app(
             if policy.account is not None:
                 if policy.conflicted(module_id):
                     ready, reason = False, "configuration_conflict"
-                elif policy.blockers(module_id):
+                elif policy.blockers(module_id) or module_id in unbound_queries:
                     ready, reason = False, "dependency_unavailable"
                 elif not installed.external and module_id in capabilities_by_id:
                     ready, reason = capabilities_by_id[module_id].status()
@@ -1187,7 +1252,56 @@ def create_app(
                     reason = "view_available" if ready else "runtime_not_configured"
                 else:
                     ready, reason = False, "runtime_not_observed"
-            return controls.row(module_id, policy, detail=detail, ready=ready, reason=reason)
+            row = controls.row(module_id, policy, detail=detail, ready=ready, reason=reason)
+            if detail and policy.account is not None:
+                if (seconds := projected_window_seconds(installed)) is not None:
+                    row["manual_extract_max_seconds"] = seconds
+                action = saved_action(installed, policy, row.get("values", {}))
+                if action is not None:
+                    row["manual_task"] = action.model_dump(mode="json")
+                    ticket = controls.manual_ticket(
+                        module_id, controls.bound_settings(module_id, policy)
+                    )
+                    if ticket is not None:
+                        # Owner-only recovery after a lost reply or reload. Never
+                        # expose another generation or use a receipt as authority.
+                        row["manual_task"]["request_id"] = ticket.request_id
+                        if ticket.state == "confirmed":
+                            row["manual_task"]["feedback_id"] = ticket.feedback_id
+            return row
+
+        @app.post(MODULE_CONTROLS + "/{module_id}/actions/submit")
+        def submit_saved_task(module_id: str, request: Request):
+            # Personal business session only: an admin managing global controls is not a user.
+            binding = authenticated(request)
+            params(request, set())
+            desired = ManualSubmit.model_validate(body(request))
+            if desired.confirm is not True:
+                raise GatewayError(422, "confirmation_required")
+            with remote.client(binding) as client:
+                # Identity I/O is complete. Compare the exact displayed saved selection;
+                # do not hold the shared settings lock across Storage/model network I/O.
+                policy = controls.snapshot()
+                item = catalog.get(module_id)
+                action = saved_action(item, policy, policy.saved(module_id).values)
+                if action is None:
+                    raise GatewayError(404, "not_found")
+                if (
+                    desired.expected_revision != policy.saved(module_id).revision
+                    or desired.global_revision != action.global_revision
+                    or desired.interval != action.interval
+                ):
+                    raise GatewayError(409, "module_revision_conflict")
+                feedback = FeedbackInput.model_validate(
+                    {
+                        "request_id": desired.request_id,
+                        "module": "extraction",
+                        "command": {"kind": "extract", "interval": action.interval.model_dump()},
+                    }
+                )
+                return response(
+                    confirmed_feedback(client, binding, feedback, controls, module_id, policy), 202
+                )
 
         @app.get(MODULE_CONTROLS)
         def list_account_controls(request: Request):
@@ -1276,6 +1390,11 @@ def create_app(
                     {"id": "application-modules", "label": "应用管理"},
                 ]
             )
+        if account_controls is not None and any(
+            item.trusted_worker and item.manifest.metadata.category == "extraction"
+            for item in catalog.values()
+        ):
+            items.append({"id": "extraction-modules", "label": "提取模块管理"})
         groups: list[dict] = [{"id": "core", "label": "核心", "items": items}] if items else []
         if static_dir is not None:
             for category, label in (
@@ -1342,11 +1461,23 @@ def create_app(
             policy = account_controls.snapshot() if account_controls is not None else None
             for module_id, installed in catalog.items():
                 capability = capabilities_by_id.get(module_id)
-                if capability is not None and not capability.configured:
+                if module_id in unbound_queries or (
+                    capability is not None and not capability.configured
+                ):
                     continue
                 if policy is not None and not policy_enabled(module_id, policy):
                     continue
                 if (item := installed.web_view()) is not None:
+                    if (
+                        module_id == "recording_upload"
+                        and not installed.external
+                        and policy is not None
+                        and (seconds := projected_window_seconds(catalog.get("activity")))
+                        is not None
+                    ):
+                        item["manual_extract_max_seconds"] = seconds
+                    if module_id in query_apps:
+                        item["query_namespace"] = True
                     modules.append(item)
             return response({"modules": modules})
 

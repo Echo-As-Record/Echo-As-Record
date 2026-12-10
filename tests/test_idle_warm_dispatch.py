@@ -1,5 +1,6 @@
 """Cooperative resident scheduling tests (no wall-time or service-performance claim)."""
 
+import os
 import sys
 from pathlib import Path
 from threading import Event
@@ -109,6 +110,15 @@ def test_resident_prioritizes_new_pending_without_preempting_work(env, wiring, a
         assert events.index("end:" + C) < events.index("services:" + D)
 
 
+def _changed_child(path):
+    # The scheduler deliberately accepts a coarse hint. Drive distinct directory
+    # stamps in tests that specifically exercise the *changed* branch, even on
+    # filesystems where two creates in one clock tick have identical timestamps.
+    before = path.parent.stat()
+    path.touch()
+    os.utime(path.parent, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+
+
 def test_stamp_is_only_a_hint_and_does_not_lose_concurrent_change(tmp_path):
     calls = 0
 
@@ -117,13 +127,13 @@ def test_stamp_is_only_a_hint_and_does_not_lose_concurrent_change(tmp_path):
         calls += 1
         if calls == 1:
             # The API's final replacement can arrive while we are querying an older view.
-            (tmp_path / "queued").touch()
+            _changed_child(tmp_path / "queued")
             return False
         return True
 
     wake = runtime._InitializationWake(tmp_path, pending)
     assert not wake.due() and calls == 0
-    (tmp_path / "unrelated").touch()
+    _changed_child(tmp_path / "unrelated")
     assert not wake.due()
     assert wake.due() and calls == 2
     assert wake.due() and calls == 2
@@ -151,7 +161,7 @@ def test_resident_wait_checks_metadata_only_and_preserves_poll(mode, tmp_path, m
     monkeypatch.setattr(runtime, "monotonic", lambda: clock[0])
     before = None if mode == "missing" else runtime._directory_stamp(tmp_path)
     if mode == "during-pass":
-        (tmp_path / "update").touch()
+        _changed_child(tmp_path / "update")
 
     class Stop(Event):
         def wait(self, timeout: float | None = None) -> bool:
@@ -159,7 +169,7 @@ def test_resident_wait_checks_metadata_only_and_preserves_poll(mode, tmp_path, m
             waits.append(timeout)
             clock[0] += timeout
             if mode == "during-wait":
-                (tmp_path / "update").touch()
+                _changed_child(tmp_path / "update")
             if mode == "stop":
                 self.set()
             return self.is_set()

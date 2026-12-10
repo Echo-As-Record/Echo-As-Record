@@ -19,9 +19,6 @@ from typing import Any
 
 import httpx
 import pytest
-from ear_adapter import AdapterConfig, AlreadyIngested, Ingested, Runner
-from ear_adapter.ear_api import Embedding
-from ear_adapter.testing import FakeLocator, FakeSource, embedding_json, evidence_json
 from ear_api.app import create_app as api_app
 from ear_api.config import Settings
 from ear_contracts import (
@@ -54,6 +51,8 @@ from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.testing import make_sequential
 from nats.js.errors import NotFoundError
 
+from tests.synthetic_observations import observations, publish
+
 from .test_api_gateway_integration import Harness, loopback
 from .test_attribution_runtime import LOCATION, RECORDING, worker
 from .test_relay import reader
@@ -69,17 +68,6 @@ RAW_TYPES = {
     "phone_info",
 }
 INTERVAL = {"start": "2026-10-26T01:55:38Z", "end": "2026-10-26T02:25:38Z"}
-
-
-class SelectedSource(FakeSource):
-    def list_captures(self):
-        raise AssertionError("explicit synthetic capture must not enumerate source")
-
-    def read_embedding(self, resolution_id: str) -> Embedding:
-        self.embedding_reads += 1
-        data = embedding_json(resolution_id)
-        data["values"] = [1.0, 0.0, 0.0] if resolution_id.endswith("-1") else [0.0, 1.0, 0.0]
-        return Embedding.model_validate(data)
 
 
 class SyntheticProvider:
@@ -479,18 +467,11 @@ def append_synthetic_geocode(rt):
 @pytest.mark.parametrize("restart", [False, True], ids=["main", "restart-and-duplicate"])
 def test_d1_core_loop_real_http_gateway_and_finish(core_runtime, restart):
     rt = core_runtime
-    evidence = evidence_json()
-    for item in evidence["evidence"]:
-        if item["ref"]["type"] == "speech_segment":
-            item["payload"]["text"] = "Synthetic meeting task due 2026-11-06 09:00 UTC."
-    source = SelectedSource({"cap-1": evidence})
-    importer = Runner(
-        source=source,
-        storage=rt.clients["adapter"],
-        locator=FakeLocator(),
-        config=AdapterConfig(collection_channel_id="test-legacy-ear"),
-    )
-    assert isinstance(importer.run_once(capture_ids=["cap-1"]).outcomes[0], Ingested)
+    inputs = observations()
+    for row in inputs:
+        if row["data_type"] == "transcript_segment":
+            row["payload"]["text"] = "Synthetic meeting task due 2026-11-06 09:00 UTC."
+    publish(rt.clients["adapter"], inputs)
     append_synthetic_geocode(rt)
     # The two independent durable consumers do not reach the input watermark
     # together. Drive the real relay and both workers until all three relations
@@ -516,13 +497,7 @@ def test_d1_core_loop_real_http_gateway_and_finish(core_runtime, restart):
     attrs = rows(rt, "person_attribution") + rows(rt, "place_attribution")
     assert len(attrs) == 3
     count = len(events(rt))
-    replay_importer = Runner(
-        source=source,
-        storage=rt.clients["adapter"],
-        locator=FakeLocator(),
-        config=AdapterConfig(collection_channel_id="test-legacy-ear"),
-    )
-    assert isinstance(replay_importer.run_once(capture_ids=["cap-1"]).outcomes[0], AlreadyIngested)
+    publish(rt.clients["adapter"], inputs)
     assert len(events(rt)) == count
     persons = [a for a in attrs if a.payload["target_type"] == "person"]
     original, peer = persons

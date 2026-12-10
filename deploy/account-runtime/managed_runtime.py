@@ -1225,7 +1225,6 @@ class Runtime:
             fixed = inventory.recording
             if (
                 projection._policy_root != inventory.policy_root
-                or projection._commands
                 or native.storage_url != entry.lane.plan.storage_url
                 or native.storage_token != entry.tokens[1]
                 or native.version != fixed.adapter_version

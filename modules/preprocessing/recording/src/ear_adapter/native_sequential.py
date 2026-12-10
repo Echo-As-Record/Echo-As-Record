@@ -40,7 +40,7 @@ def prepare_spool_records(
             config, channel="recording_intake", user="default", collection_channel_id=None
         ),
     )
-    records = recording_rows(rows, collection_channel_id, producer="ear-native")
+    records = recording_rows(rows, collection_channel_id)
     if gaps:
         missing = sum((end - start).total_seconds() for start, end in gaps)
         seconds = (capture.ended_at - capture.started_at).total_seconds()

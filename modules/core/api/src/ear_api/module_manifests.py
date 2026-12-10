@@ -34,6 +34,7 @@ from ear_api.module_web_paths import (
     MODULE_ID,
     PACKAGED_INTERNAL,
     PACKAGED_WEB,
+    RETIRED_MODULES,
     SETTINGS_BASENAME,
     WebCategory,
     internal_directories,
@@ -72,16 +73,19 @@ _RESERVED_IDS = frozenset(
 
 @dataclass(frozen=True)
 class InstalledModule:
-    manifest: ModuleManifest
+    manifest: ModuleManifest | InternalManifest
     directory: Path
     external: bool = False
     frozen_assets: Mapping[str, bytes] | None = None
+    trusted_worker: bool = False
+    trusted_application: bool = False
 
     def validate_extension_identity(self) -> None:
         m = self.manifest
         if (
             m.api_version not in (1, 2)
             or m.metadata.id in _RESERVED_IDS
+            or m.metadata.id in RETIRED_MODULES
             or not _EXTERNAL_ID.fullmatch(m.metadata.id)
             or (m.frontend is not None and (m.frontend.home or m.frontend.path is not None))
         ):
@@ -144,7 +148,7 @@ InstalledCatalog = Mapping[str, InstalledModule]
 
 
 def discover_internal_modules(package_dir: Path | None = None) -> Mapping[str, InternalManifest]:
-    """Trusted package inventory; never add these IDs to grants, Web or optional controls."""
+    """Trusted inventory; inclusion by itself never enables a service or account control."""
     root = (_PACKAGE_DIR if package_dir is None else package_dir).resolve(strict=True)
     result: dict[str, InternalManifest] = {}
     for directory in (root / PACKAGED_INTERNAL, source_modules_root(root)):
@@ -173,6 +177,7 @@ def _manifest_paths(package_dir: Path) -> Iterator[tuple[Path, str, WebCategory 
         for directory in installed.iterdir():
             if (
                 re.fullmatch(MODULE_ID, directory.name)
+                and directory.name not in RETIRED_MODULES
                 and not directory.is_symlink()
                 and directory.is_dir()
             ):

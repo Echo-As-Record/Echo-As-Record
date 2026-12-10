@@ -744,16 +744,16 @@ $$\sum_{i=1}^{n} i$$
 
 test('module center browser: settings, optional upload and independent writes; installed apps do not control the shell',
   {skip: process.env.EAR_WORKSPACE_BROWSER !== '1', timeout: 30000}, async t => {
-  let libre = {id: 'librechat', category: 'preprocessing', enabled: false, revision: 1, state: 'stopped', pending: false};
-  let legacy = {id: 'legacy_ear', category: 'collection', enabled: true, revision: 6, state: 'manual', pending: false};
+  let libre = {id: 'fixture_decoder', category: 'preprocessing', enabled: false, revision: 1, state: 'stopped', pending: false};
+  let legacy = {id: 'fixture_import', category: 'collection', enabled: true, revision: 6, state: 'manual', pending: false};
   let upload = {id: 'recording_upload', category: 'preprocessing', enabled: false, revision: 9, state: 'stopped', pending: false};
-  Object.assign(libre, {name: 'LibreChat 预处理', description: '聊天输入', version: null, frontend: null});
+  Object.assign(libre, {name: '合成 预处理', description: '聊天输入', version: null, frontend: null});
   const applications = appViews.map(({id,category,frontend}) => ({id,category,frontend,
     name:frontend.label,description:'来自安装清单',version:null,manageable:false,
     enabled:null,revision:null,state:'unknown',pending:false}));
-  const collect = {id: 'collect_librechat', category: 'collection', name: 'LibreChat 采集', description: '只读取材',
+  const collect = {id: 'fixture_capture', category: 'collection', name: '合成 采集', description: '只读取材',
     enabled: null, revision: null, state: 'unknown', pending: false, manageable: false, version: null, frontend: null};
-  Object.assign(legacy, {name: '旧 Ear 导入', description: '手动导入', version: null, frontend: null});
+  Object.assign(legacy, {name: '合成导入', description: '手动导入', version: null, frontend: null});
   Object.assign(upload, {name: '网页录音上传', description: '仅接收网页上传的录音，不进行转写。', version: null,
     frontend: {label: '打开录音上传', path: '/recording-upload/', view_id: 'recording', assets:['recording-view.css','recording.js','recording-view.js']}});
   const externalPlugin = {...applications[0], id: 'external_reports', name: '外部报表', external: true,
@@ -805,11 +805,11 @@ test('module center browser: settings, optional upload and independent writes; i
       writes.push({pathname, body, origin: req.headers.origin, auth: req.headers.authorization});
       if (req.headers.origin !== origin || req.headers.authorization) return send(403, {});
       if (body.expected_revision !== target.revision) return send(409, {});
-      const next = {...target, enabled: body.enabled, revision: target.revision + 1, state: body.enabled ? (target.id === 'legacy_ear' ? 'manual' : 'running') : 'stopped'};
-      if (target.id === 'librechat') libre = {...next, state: 'starting', pending: true};
-      if (target.id === 'legacy_ear') legacy = next;
+      const next = {...target, enabled: body.enabled, revision: target.revision + 1, state: body.enabled ? (target.id === 'fixture_import' ? 'manual' : 'running') : 'stopped'};
+      if (target.id === 'fixture_decoder') libre = {...next, state: 'starting', pending: true};
+      if (target.id === 'fixture_import') legacy = next;
       if (target.id === 'recording_upload') upload = next;
-      return send(200, target.id === 'librechat' ? libre : next);
+      return send(200, target.id === 'fixture_decoder' ? libre : next);
     }
     send(404, {code: 'not_found'});
   });
@@ -890,7 +890,7 @@ test('module center browser: settings, optional upload and independent writes; i
   await until('location.pathname === "/results/" && new URLSearchParams(location.search).get("item") === "preprocessing-modules" && document.querySelectorAll(".toggle:enabled").length === 1', 'module controls render in the same document');
   assert.equal(await evaluate('window.sameDocument === document.getElementById("board")'), true);
   assert.equal(await evaluate('document.querySelector("#results-model-setting-model-gateway").hidden'), true);
-  assert.deepEqual(await evaluate('[...document.querySelectorAll(".module:not([hidden])")].map(row => row.dataset.moduleId)'), ['librechat']);
+  assert.deepEqual(await evaluate('[...document.querySelectorAll(".module:not([hidden])")].map(row => row.dataset.moduleId)'), ['fixture_decoder']);
   assert.ok(await evaluate('document.querySelector("#settings-module-preprocessing-recording_upload") === null'));
   uploadConfigured = true;
   await evaluate('document.querySelector("#results-preprocessing-modules .toolbar button").click()');
@@ -909,24 +909,24 @@ test('module center browser: settings, optional upload and independent writes; i
 
   await go('/modules/');
   await until('document.querySelectorAll(".toggle:enabled").length === 2', 'return to module center');
-  await evaluate('document.querySelector("#settings-module-preprocessing-librechat .toggle").click()');
-  await until('document.querySelector("#settings-module-preprocessing-librechat .module-switch-status").textContent.includes("等待生效")', 'pending switch status should be visible');
-  assert.match(await evaluate('document.querySelector("#settings-module-preprocessing-librechat .module-status").textContent'), /正在启动/);
-  assert.deepEqual(await evaluate('[...document.querySelectorAll(".module .toggle:disabled")].map(button => button.closest(".module").dataset.moduleId)'), ['librechat']);
+  await evaluate('document.querySelector("#settings-module-preprocessing-fixture_decoder .toggle").click()');
+  await until('document.querySelector("#settings-module-preprocessing-fixture_decoder .module-switch-status").textContent.includes("等待生效")', 'pending switch status should be visible');
+  assert.match(await evaluate('document.querySelector("#settings-module-preprocessing-fixture_decoder .module-status").textContent'), /正在启动/);
+  assert.deepEqual(await evaluate('[...document.querySelectorAll(".module .toggle:disabled")].map(button => button.closest(".module").dataset.moduleId)'), ['fixture_decoder']);
   await evaluate('document.querySelector("#settings-module-preprocessing-recording_upload .toggle").click()');
   await until('document.querySelector("#settings-module-preprocessing-recording_upload .module-switch-status").textContent.includes("已启用")', 'upload enables independently');
   assert.deepEqual(await controls(), ['停用', '停用']);
-  await until('document.querySelector("#settings-module-preprocessing-librechat .module-status").textContent.includes("运行中")', 'poll should show settled LibreChat state');
+  await until('document.querySelector("#settings-module-preprocessing-fixture_decoder .module-status").textContent.includes("运行中")', 'poll should show settled 合成 state');
 
   const goCollection = () => evaluate('[...document.querySelectorAll("#results-settings-nav a")].find(a => a.textContent === "采集渠道管理").click()');
   await goCollection();
-  await until('!document.querySelector("#results-collection-modules").hidden && document.querySelector("#settings-module-collection-legacy_ear .toggle:enabled")', 'collection is listed independently');
-  assert.deepEqual(await evaluate('[...document.querySelectorAll("#results-collection-modules .module:not([hidden])")].map(row => row.dataset.moduleId)'), ['legacy_ear', 'collect_librechat']);
-  assert.equal(await evaluate('document.querySelector("#settings-module-collection-collect_librechat .toggle")'), null);
-  assert.equal(await evaluate('document.querySelector("#settings-module-collection-legacy_ear .module-status").textContent'), '运行状态：可手动运行');
-  assert.equal(await evaluate('document.querySelector("#settings-module-collection-legacy_ear .module-view-status").textContent'), '网页视图：未提供');
-  await evaluate('document.querySelector("#settings-module-collection-legacy_ear .toggle").click()');
-  await until('document.querySelector("#settings-module-collection-legacy_ear .module-switch-status").textContent.includes("已停用")', 'manual import disables independently');
+  await until('!document.querySelector("#results-collection-modules").hidden && document.querySelector("#settings-module-collection-fixture_import .toggle:enabled")', 'collection is listed independently');
+  assert.deepEqual(await evaluate('[...document.querySelectorAll("#results-collection-modules .module:not([hidden])")].map(row => row.dataset.moduleId)'), ['fixture_import', 'fixture_capture']);
+  assert.equal(await evaluate('document.querySelector("#settings-module-collection-fixture_capture .toggle")'), null);
+  assert.equal(await evaluate('document.querySelector("#settings-module-collection-fixture_import .module-status").textContent'), '运行状态：可手动运行');
+  assert.equal(await evaluate('document.querySelector("#settings-module-collection-fixture_import .module-view-status").textContent'), '网页视图：未提供');
+  await evaluate('document.querySelector("#settings-module-collection-fixture_import .toggle").click()');
+  await until('document.querySelector("#settings-module-collection-fixture_import .module-switch-status").textContent.includes("已停用")', 'manual import disables independently');
   assert.deepEqual(await controls(), ['启用']);
   assert.equal(await evaluate('document.documentElement.scrollWidth === innerWidth'), true);
 
@@ -936,7 +936,7 @@ test('module center browser: settings, optional upload and independent writes; i
   await until('document.querySelectorAll(".toggle:enabled").length === 2', 'persisted preprocessing states reload');
   assert.deepEqual(await controls(), ['停用', '停用']);
   await goCollection();
-  await until('document.querySelector("#settings-module-collection-legacy_ear .toggle:enabled")', 'persisted collection states reload');
+  await until('document.querySelector("#settings-module-collection-fixture_import .toggle:enabled")', 'persisted collection states reload');
   assert.deepEqual(await controls(), ['启用']);
   await evaluate('[...document.querySelectorAll("#results-settings-nav a")].find(a => a.textContent === "应用管理").click()');
   await until('!document.querySelector("#results-application-modules").hidden && document.querySelector("#settings-module-application-activity_notes")', 'applications are listed independently');
@@ -944,9 +944,9 @@ test('module center browser: settings, optional upload and independent writes; i
   assert.deepEqual(await evaluate('[...document.querySelectorAll("#results-application-modules .module:not([hidden])")].map(row => row.dataset.moduleId)'), appIds);
   assert.equal(await evaluate('document.querySelectorAll("#results-application-modules .toggle:enabled").length'), 0);
   assert.deepEqual(writes, [
-    {pathname: '/v1/module-center/librechat', body: {enabled: true, expected_revision: 1}, origin, auth: undefined},
+    {pathname: '/v1/module-center/fixture_decoder', body: {enabled: true, expected_revision: 1}, origin, auth: undefined},
     {pathname: '/v1/module-center/recording_upload', body: {enabled: true, expected_revision: 9}, origin, auth: undefined},
-    {pathname: '/v1/module-center/legacy_ear', body: {enabled: false, expected_revision: 6}, origin, auth: undefined}
+    {pathname: '/v1/module-center/fixture_import', body: {enabled: false, expected_revision: 6}, origin, auth: undefined}
   ]);
   assert.deepEqual(bearerRequests, [], 'loopback mode never sends a bearer');
   requireBearer = true;
@@ -1706,7 +1706,7 @@ test('formal multiuser browser: verified login, lane-specific settings, and a cl
     }
     if (pathname === '/v1/settings/model' && operator) return reply(res,200,{model:'operator-model',revision:1});
     if (pathname === '/v1/module-center' && operator) return reply(res,200,{modules:[{
-      id:'legacy_ear',category:'collection',name:'Operator-only connector',description:'Operator lane connector',
+      id:'fixture_import',category:'collection',name:'Operator-only connector',description:'Operator lane connector',
       frontend:null,enabled:true,revision:1,state:'manual',pending:false
     }]});
     unexpected.push([account,pathname]); return reply(res,403,{code:'forbidden'});
@@ -1907,7 +1907,7 @@ test('production settings browser: scoped parameters, confirmed key clearing, an
   const lane = {A:{enabled:false,revision:1}, B:{enabled:false,revision:1}, admin:{enabled:true,revision:1}};
   const values = {A:defaults('A'), B:{...defaults('B'),note:'B only'}, admin:defaults('admin')};
   let dropClearResponse = false, dropModuleResponse = false;
-  let approved = [base,other], saved = {revision:1,base_url:null,model:null,has_api_key:false};
+  let allowPublic = false, approved = [base,other], saved = {revision:1,base_url:null,model:null,has_api_key:false};
   const calls = [], unexpected = [], browserErrors = [];
   let origin;
   const navItems = [
@@ -1921,8 +1921,8 @@ test('production settings browser: scoped parameters, confirmed key clearing, an
     ['/workspace/workspace.js','workspace.js'], ...MODULE_ASSETS
   ]);
   function projectModel() {
-    const {has_api_key,revision,base_url,model} = saved, configured = approved.includes(base_url);
-    return {configured,has_api_key,revision,base_url:configured?base_url:null,model:configured?model:null,approved_base_urls:approved};
+    const {has_api_key,revision,base_url,model} = saved, configured = approved.includes(base_url) || (allowPublic && base_url !== null);
+    return {configured,has_api_key,revision,base_url:configured?base_url:null,model:configured?model:null,approved_base_urls:approved,...(allowPublic ? {allow_public_https:true} : {})};
   }
   const server = http.createServer(async (req,res) => {
     const loseResponse = () => res.writeHead(200,{'Content-Type':'application/json','Content-Length':'99',Connection:'close',...HEADERS}).end('{');
@@ -1963,7 +1963,7 @@ test('production settings browser: scoped parameters, confirmed key clearing, an
           if (dropClearResponse) { dropClearResponse = false; return loseResponse(); }
           return reply(200,projectModel());
         }
-        if (!approved.includes(body.base_url)) return reply(422,{code:'account_model_base_not_approved'});
+        if (!allowPublic && !approved.includes(body.base_url)) return reply(422,{code:'account_model_base_not_approved'});
         if (body.model === 'fixture-rejected') return reply(422,{code:'invalid_input',detail:body.api_key});
         if ((saved.base_url !== body.base_url || !saved.has_api_key) && !body.api_key) return reply(422,{code:'account_model_key_required'});
         saved = {revision:saved.revision + 1,base_url:body.base_url,model:body.model,has_api_key:true};
@@ -2148,6 +2148,20 @@ test('production settings browser: scoped parameters, confirmed key clearing, an
   await run(`${clearSaved}.click()`);
   await until(`${modelStatus}.includes('已清除') && ${emptyProfile}`, 'confirmed clear removes the saved profile and requires a new key');
   assert.deepEqual(clearProfiles(),[5,6,8].map(expected_revision => ({clear:true,expected_revision})));
+  approved = []; allowPublic = true;
+  await run(`id('account-model-refresh').click()`);
+  await until(`id('account-model-public-base').checkVisibility() && id('account-model-base').disabled`, 'public mode shows an editable HTTPS base, even without a list');
+  const custom = 'https://custom.example.com/v1';
+  await run(`id('account-model-public-base').value = '${custom}'; id('account-model-public-base').dispatchEvent(new Event('input'));
+    id('account-model-name').value = 'public-fixture'; id('account-model-key').value = 'test-public-key'; id('account-model-form').requestSubmit()`);
+  await until(savedStatus, 'custom endpoint saved');
+  assert.equal(saved.base_url,custom);
+  assert.ok(await run(`!id('account-model-key').value && !id('account-model-key').checkVisibility()`));
+  const countBeforeChange = calls.filter(call => call.pathname === modelPath && call.method === 'PUT').length;
+  await run(`id('account-model-public-base').value = 'https://another.example.com/v1'; id('account-model-public-base').dispatchEvent(new Event('input'));
+    id('account-model-form').requestSubmit()`);
+  assert.ok(await run(`id('account-model-key').required && !id('account-model-key').value && !id('account-model-form').checkValidity()`));
+  assert.equal(calls.filter(call => call.pathname === modelPath && call.method === 'PUT').length,countBeforeChange);
 
   await run(`link('global-module-controls').click()`);
   const beforeAdmin = calls.length;
@@ -2223,7 +2237,7 @@ test('managed results browser: identity without a lane, account lifecycle, and s
     enabled:true,effective_enabled:null,ready:null,readiness:null,revision:2,has_fields:true};
   // Use actual module identities/categories; the HTTP responses remain synthetic.
   const moduleRoot = path.dirname(preprocessing);
-  const installed = ['collection/legacy_ear','collection/librechat','preprocessing/librechat',
+  const installed = ['applications/raw_materials',
     'preprocessing/location','preprocessing/recording','applications/activity_notes','applications/sequential_records']
     .map(dir => require(path.join(moduleRoot,dir,'web/manifest.json')).metadata);
   const extensions = ['survey_capture','survey_decoder','survey_view'].map(id =>

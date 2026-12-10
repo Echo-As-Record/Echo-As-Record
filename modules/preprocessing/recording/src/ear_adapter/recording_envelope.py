@@ -6,7 +6,7 @@ import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any
 
 from ear_contracts.sequential import NewSequentialRecord
 
@@ -65,29 +65,6 @@ def _display(row: PreparedObservation, labels: Mapping[str, str]) -> str:
             return f"说话人 {labels[payload['local_speaker_id']]} 的声纹记录。"
         case "ambient_sound":
             return f"检测到环境声：{_text(payload.get('label'))}。"
-        case "gps_point":
-            lat, lon = payload["latitude"], payload["longitude"]
-            accuracy = payload.get("accuracy_m")
-            suffix = "" if accuracy is None else f"，精度约 {accuracy:g} 米"
-            return f"定位：纬度 {lat}°，经度 {lon}°{suffix}。"
-        case "phone_info":
-            if payload.get("kind") == "event":
-                return f"手机状态变化：{_text(payload.get('event_type'))}。"
-            if payload.get("kind") == "snapshot" and isinstance(payload.get("state"), dict):
-                # Only render a small allowlist of scalar observations, not arbitrary raw metadata.
-                state = payload["state"]
-                fields: list[str] = []
-                battery = state.get("battery_percent")
-                if type(battery) in (int, float):
-                    fields.append(f"电量 {battery}%")
-                if isinstance(charging := state.get("is_charging"), bool):
-                    fields.append("正在充电" if charging else "未充电")
-                if isinstance(locked := state.get("is_locked"), bool):
-                    fields.append("已锁屏" if locked else "未锁屏")
-                if isinstance(app := state.get("foreground_app"), str) and app.strip():
-                    fields.append(f"前台应用：{app}")
-                return "手机状态：" + "，".join(fields) + "。" if fields else "手机状态快照。"
-            raise ValueError("unexpected phone observation kind")
         case _:
             raise ValueError("unexpected recording result type")
 
@@ -95,18 +72,15 @@ def _display(row: PreparedObservation, labels: Mapping[str, str]) -> str:
 def recording_rows(
     rows: Sequence[PreparedObservation],
     collection_channel_id: str | None,
-    *,
-    producer: Literal["ear-audio", "ear-native"],
 ) -> list[NewSequentialRecord]:
     channel_id = require_channel(collection_channel_id)
-    source_system = "ear" if producer == "ear-audio" else "ear-native"
     labels = {
         row.id: _text(row.payload.get("label")) for row in rows if row.data_type == "local_speaker"
     }
     records = []
     for row in rows:
         name, separator, version = row.profile.partition("/")
-        if name != producer or not separator or not version:
+        if name != "ear-native" or not separator or not version:
             raise ValueError("invalid recording preprocessor profile")
         records.append(
             NewSequentialRecord(
@@ -118,7 +92,7 @@ def recording_rows(
                 preprocessor_id=RECORDING_PREPROCESSOR,
                 preprocessor_version=version,
                 dedup_key=row.dedup_key,
-                payload={**row.payload, "source_system": source_system},
+                payload={**row.payload, "source_system": "ear-native"},
                 display_text=_display(row, labels),
             )
         )

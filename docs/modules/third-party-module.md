@@ -40,7 +40,7 @@ based-on: 已确认决定 C29、模块 SDK、API 安装目录和隔离集成测�
 
 新官方和第三方包都可以将 `manifest.json` 放在模块根目录（目录名就是模块 ID），不需要 `web/` 或页面。包内版本化清单可以附带同目录的设置文件与 JS/CSS。兼容既有官方 `web/manifest.json` 布局，但同包两处都存在会拒绝启动，不选其中一份。除显式批准的内置模块外，新打包模块仍须获部署方的受管授权，打进镜像不会得到任何账号准入。
 
-官方包与受信安装的扩展由同一 SDK `ModuleManifest` 和宿主加载器校验；在模块自己的测试中可用 `ear_module_sdk.module_contract.ModuleManifest.model_validate_json(...)` 检查展开后的清单。不依赖 API 宿主。`metadata.version` 是包版本，`api_version` 是清单协议版本，材料的 `version` 是另一个独立的格式版本。v2 必须明确注册 `settings`（或安装时展开 `settings_file`）；没有普通设置时显式给空 `fields`。`requires` 声明模块依赖，可选的 `requests` 列举所需能力名称，仅供审核，绝不增加权限或启动进程。内置基础设施和活动提取使用 `InternalManifest` 的相同基础字段，但不注册为三种可安装扩展，不生成账号开关；内置部署参数和凭据不写入清单。
+官方包与受信安装的扩展由同一 SDK `ModuleManifest` 和宿主加载器校验；在模块自己的测试中可用 `ear_module_sdk.module_contract.ModuleManifest.model_validate_json(...)` 检查展开后的清单。不依赖 API 宿主。`metadata.version` 是包版本，`api_version` 是清单协议版本，材料的 `version` 是另一个独立的格式版本。v2 必须明确注册 `settings`（或安装时展开 `settings_file`）；没有普通设置时显式给空 `fields`。`requires` 声明模块依赖，可选的 `requests` 列举所需能力名称，仅供审核，绝不增加权限或启动进程。内置基础设施和活动提取使用 `InternalManifest`，不冒充外部网页包。有可信发行入口且独立获准的提取 worker 可以拥有账号开关；仅出现在内部清单中不能取得该开关、数据或服务凭据。
 
 | `metadata.category` | 必须提供的 `contract` | 含义 |
 |---|---|---|
@@ -48,11 +48,20 @@ based-on: 已确认决定 C29、模块 SDK、API 安装目录和隔离集成测�
 | `preprocessing` | `{"accepts_materials":[{"kind":"survey_fix","version":1}],"produces_records":["survey_decoder_result"],"handler":"material_worker_v1"}` | 表明可处理的类型/版本与产出；由获准 worker 处理，`handler` 是协议标识，不是可执行命令。无需前端。 |
 | `application` | `{"reads_records":["survey_decoder_result"],"entry":"web"}` | 可选择 `web`、`service` 或 `worker`。`web` 须提供业务前端，非 Web 应用不强制提供页面；不读记录可声明空数组。 |
 
-处理器的 `produces_records` 描述材料处理的稳定产物；`domain_records` 单独描述模块依据已存观测、反馈或重判维护的公开结果，不表示每次上传都同步产出。录音侧维护 `person` 和 `person_attribution`；位置侧维护 `gps_geocode`、`place` 和 `place_attribution`。录音只在兼容导入 `legacy_ear_evidence` 时可能转换旧 GPS 和手机上下文：这些类型绑定到该输入的 `compatibility_outputs`，不是原生音频处理产物或地点写权限。私有系统回执不列为公开输出。
+处理器的 `produces_records` 描述材料处理的稳定产物；`domain_records` 单独描述模块依据已存观测、反馈或重判维护的公开结果，不表示每次上传都同步产出。录音侧维护 `person` 和 `person_attribution`；位置侧维护 `gps_geocode`、`place` 和 `place_attribution`。原生录音不产出 GPS 或手机上下文，也不持有地点写权限。私有系统回执不列为公开输出。
 
 应用可以显式声明 `reads_record_classes: ["sequential_record"]` 依赖时序记录投影，如 `sequential_records` 通过 `source_timeline` 读取登记为时序记录且当前账号获准的每个具体类型；这不是静态类型名单、`*` 或存储通配授权。普通受管结果接口仍要求 `reads_records` 中列出具体结果类型，并独立检查后端授权。
 
 正式多用户的小材料通路同时检查**部署路由、双方的类别契约和账号准入**：只有来源声明产出且预处理器声明接收的格式才会进入该账号的队列。结果投影同时检查生产者声明的输出、应用声明的输入及部署批准的读者身份。任一方没有声明该格式时拒绝，不自动扩大路由或存储权限。升级前应先排空队列或让新包保留旧格式。受管 worker 领取时还会检查队头是否符合当前处理器声明；不兼容返回 `409 module_material_contract_mismatch`，不读取正文、不产生领取记录、不跳过队头，恢复兼容包后可持新票据继续。已经领取的任务仍可按原凭据和领取令牌确认。既有大录音、设备上传和其他专用接线不因为发布清单而改走小材料通路。既有 `api_version: 1`（以及包内无版本的旧清单）继续由兼容模式解析，旧包没有声明的类别信息不会被伪造；升级时补齐版本、设置注册与类别契约。独立三件套示例见[采集清单](../../tests/managed_extension_fixtures/survey_capture/manifest.json)、[处理器清单](../../tests/managed_extension_fixtures/survey_decoder/manifest.json)和[应用清单](../../tests/managed_extension_fixtures/survey_view/manifest.json)。
+
+### 版本化服务绑定：谁提供、谁使用、谁授权
+
+v2 清单可增加 [`bindings` v1](../../contracts/modules/service-bindings-v1.schema.json)。`metadata.version`、服务接口版本、材料格式版本分别演进。例如一个模块读取已授权的时序记录，只需声明 `"bindings":{"version":1,"requires":[{"name":"query.sequential","version":1}]}`；不应该在 `requires`（顶层的**模块**依赖）中填写生产这些历史记录的模块。服务标识连同版本指向发布者文档中的输入、输出与错误契约。`optional:true` 允许省略，不能用另一个服务或不兼容版本替代。
+
+- **声明不是授权。** [解析器](../../modules/core/framework/sdk/src/ear_module_sdk/bindings.py)取清单需求、独立部署授权与本账号实际可用版本的交集。缺必需绑定时不领取任务。账号身份来自宿主，不接受由浏览器、材料正文或 URL 指定的主体；已到期的任务句柄不能延续服务调用。业务记录写者仍由 Storage 校验，配置里不能填任意 SQL 角色或令牌。
+- **私有状态与共享记录不同。** 便携宿主给受信 worker 的 `context.root` 是账号下按模块 ID 分开的私有目录；设置和凭据不随状态共享。录音的兼容发布端口保留原队列、写者及回执，不搬迁历史任务。后续模块只读取 Storage 中已授权的记录，不扫描别人的目录。逻辑命名空间不等于对同进程恶意 Python 的沙箱，普通外部包仍不能在 API 宿主中执行。
+- **同步服务与耐久交接不同。** 两个受信模块可通过 `provides` / `requires` 登记 `supplier.name`、匹配版本。部署方在相应模块的 v2 运行授权中分别批准 `exports` 和 `services`，两边的账号开关均须有效。提供方实现 `call_service(scope, name, version, request)`；消费方在一次任务的 `context.capabilities[name]` 中取得可调用端口。目前这个进程内同步入口只收到自己的私有目录与设置，不继承调用者的凭据；若提供方本身还要求未绑定的服务，不会将它标作可用。需要额外受控资源的服务采用独立的显式端口（如账号模型网关）。共享业务数据仍用 Storage，音频仍走有回执的材料交接，未知提交查原回执，不把 HTTP 返回当作任务完成。
+- **只读应用不运行 worker。** 受信应用的 `mount_queries` 在自己的命名空间 `/v1/apps/<id>/…` 注册 GET。账号会话、应用启用和独立查询授权都生效才绑定只读投影，浏览器没有后台凭据。FastAPI 是一种承载方式，不是独占的模块协议。录音、提取、网关停用不删除或重算已存记录。
 
 ## 2. 从同一 SDK 使用能力
 

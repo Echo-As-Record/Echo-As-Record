@@ -20,6 +20,12 @@ based-on: 已采纳 MVP 工作分解、README 提交前规范与服务端重构 
 
 [耗时权重](../tools/ci_pytest_weights.json)只影响分配，不决定覆盖。排查长尾时查看每片 `--durations` 日志和 JUnit 工件；优先用成功完整运行的持续时间调权重。比较优化前后时，同时报告 workflow 从创建到 `check` 完成的墙钟时间、pytest 各分片从最早开始到最晚结束的墙钟时间，以及最长分片和用例状态；不要把并行用例的耗时相加当作 PR 等待时间。
 
+## 便携发行的账号能力绑定
+
+先运行[陌生服务对与账号隔离](../tests/test_portable_optional_accounts.py)、[应用查询授权](../modules/core/api/tests/test_application_queries.py)、[显式手动请求](../modules/core/api/tests/test_manual_task.py)及[模型专用端口](../tests/test_portable_model_provider.py)。检查两个账号的独立私有目录、未授予/错误版本拒绝、撤权与任务结束后旧句柄失效，以及历史记录查询不触发生产者。
+
+原生端到端另给 `EAR_TEST_ACCOUNT_BUNDLE` 指定**与检出匹配**的只读原生测试包目录（含 PostgreSQL、NATS、Bubblewrap、账号服务 rootfs）。以非 root 在可丢弃的 Linux 环境执行 `uv run pytest -q modules/core/storage/tests/test_portable_bound_flow.py`。测试仅在新临时目录创建账号、数据库与模型配置；录音输入是合成发布批次，上游模型使用 MockTransport。实际检查经私有套接字、真实网关 journal 和 Storage 提交笔记，交叉账号读取拒绝、停用生产者后结果仍可见。不要换成已有实例的数据目录；未提供测试包时的跳过不算通过。Compose 监督边界、真实模型质量、正式数据迁移单独验收。
+
 ## 正式多用户陌生扩展包
 
 [独立安装验收](../tests/test_managed_extension_flow.py)使用三个合成模块包（[采集](../tests/managed_extension_fixtures/survey_capture/manifest.json)、[预处理](../tests/managed_extension_fixtures/survey_decoder/manifest.json)、[应用](../tests/managed_extension_fixtures/survey_view/manifest.json)）。不要用预览目录或手工 worker tick 代替：在隔离的 Linux 开发机用下列开关跑实际浏览器、PostgreSQL 和原 mapped 调度器的单次循环。需要 Docker、可用的 Chromium 和已配置的非特权用户命名空间及 subordinate UID，不使用生产账号或外部推理服务。
@@ -65,7 +71,7 @@ G1–G4 对应 MVP 八步业务流；G5–G7 各自取证。对固定证据用�
 ## 既有模块的多用户隔离
 
 - [配置生成器测试](../tests/test_account_runtime.py)验证同一镜像和入口复用、配置与挂载隔离及错误资源拒绝。
-- [渠道与业务集成](../modules/core/api/tests/test_account_existing_modules.py)用原 LibreChat 命令检验各户取材和时序阅读；另一条链路从配对手机协议出发，跑通通用材料收件、录音/GPS 分派、原生录音 worker、地理编码、归属与显式活动提取，再用 Web API 验证活动和笔记的来源与权限。该层使用内存 Storage/事件和识别、地图、生成替身。
+- [渠道与业务集成](../modules/core/api/tests/test_account_existing_modules.py)覆盖配对手机协议、通用材料收件、录音/GPS 分派、原生录音 worker、地理编码、归属与显式活动提取，并用 Web API 验证活动和笔记的来源与权限。该层使用内存 Storage/事件和识别、地图、生成替身。原 LibreChat 取材验收属于退役模块的历史记录。
 - [事件集成](../modules/core/storage/tests/test_account_event_isolation.py)用同一个 PostgreSQL daemon 的两个数据库及分别带凭据的两个 JetStream 实例，验证相同记录 ID、请求 ID 和订阅名各自独立，凭据双向拒绝；同时启用 `EAR_RUN_POSTGRES_TESTS=1` `EAR_RUN_NATS_TESTS=1`。此项不证明两户已共用同一 JetStream 的认证域。
 
 ### 双账号从录音到笔记

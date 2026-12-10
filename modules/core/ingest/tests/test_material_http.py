@@ -40,8 +40,6 @@ def pairing(tmp_path, monkeypatch):
         "EAR_MATERIAL_ROOT",
         "EAR_MATERIAL_POLICY",
         "EAR_INGEST_NATIVE_ROOT",
-        "EAR_INGEST_EVENT_URL",
-        "EAR_INGEST_NOTIFY_URL",
         "EAR_TRANSCRIPTION_URL",
     ):
         monkeypatch.delenv(key, raising=False)

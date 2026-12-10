@@ -55,7 +55,7 @@ SYSTEM_MODEL = "/v1/settings/system/model"
 GPS = "/v1/location-uploads"
 RECORDING = "/v1/recording-uploads"
 APPS = ("activity_notes", "sequential_records")
-OWNER_MODULES = [*APPS, "recording_upload", "location_upload", "librechat"]
+OWNER_MODULES = [*APPS, "recording_upload", "location_upload"]
 MEMBER_MODULES = [*APPS, "location_upload"]
 
 
@@ -349,9 +349,12 @@ def test_real_c32_keeps_both_logins_and_data_but_never_legacy_admin(
                 path = "/v1/settings/module-controls/recording_upload"
                 assert web.get(path, headers=auth(KEY_A)).json()["effective_enabled"] is True
                 assert web.get(path, headers=auth(KEY_B)).json()["effective_enabled"] is False
-                assert not web.get(
-                    "/v1/settings/module-controls/librechat", headers=auth(KEY_B)
-                ).json()["effective_enabled"]
+                assert (
+                    web.get(
+                        "/v1/settings/module-controls/librechat", headers=auth(KEY_B)
+                    ).status_code
+                    == 404
+                )
                 assert (
                     web.get("/v1/settings/system/module-controls", headers=auth(KEY_B)).status_code
                     == 200

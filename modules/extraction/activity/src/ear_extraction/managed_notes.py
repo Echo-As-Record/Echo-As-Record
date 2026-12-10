@@ -1,7 +1,9 @@
 """Private profile for a provisioned, recording-only notes worker."""
 
-from collections.abc import Sequence
+import re
+from collections.abc import Iterator, Sequence
 from datetime import timedelta
+from typing import ClassVar
 
 from ear_contracts import is_id
 from ear_contracts.base import Id
@@ -13,9 +15,12 @@ from ear_extraction.domain import Blocked, Interval, Model
 from ear_extraction.source_evidence import EvidenceRecord
 
 MAX_MANAGED_NOTES_WINDOW = timedelta(minutes=15)
+MAX_PORTABLE_NOTES_WINDOW = timedelta(hours=24)
 
 
 class ManagedRecordingNotes(Model):
+    max_window: ClassVar[timedelta] = MAX_MANAGED_NOTES_WINDOW
+
     rule_id: Id
     adapter_version: str
 
@@ -26,6 +31,9 @@ class ManagedRecordingNotes(Model):
         if version != NATIVE_ADAPTER_VERSION or not NATIVE_PROFILE.fullmatch(profile):
             raise ValueError("managed_notes_requires_pinned_recording_adapter_version")
         return value
+
+    def accepts_version(self, row: SequentialRecord) -> bool:
+        return row.preprocessor_version == self.adapter_version.split("/", 1)[1]
 
     def scoped_evidence(
         self, raw: Sequence[EvidenceRecord], interval: Interval
@@ -47,7 +55,7 @@ class ManagedRecordingNotes(Model):
                 not isinstance(row, SequentialRecord)
                 or row.data_type != "transcript_segment"
                 or row.preprocessor_id != "recording"
-                or row.preprocessor_version != self.adapter_version.split("/", 1)[1]
+                or not self.accepts_version(row)
                 or row.event_end <= row.event_start
                 or not is_id(row.payload.get("audio_ref_id"))
                 or not isinstance(text, str)
@@ -63,3 +71,57 @@ class ManagedRecordingNotes(Model):
         if not contained:
             raise Blocked("transcript_evidence_unavailable")
         return contained
+
+
+class PortableRecordingNotes(ManagedRecordingNotes):
+    """Match exactly the historical Storage task-placement grammar, not current device settings."""
+
+    max_window: ClassVar[timedelta] = MAX_PORTABLE_NOTES_WINDOW
+    max_rows: ClassVar[int] = 12_000
+    # An admission cap, not permission to truncate rows or drop dependencies.
+    max_boundary_edges: ClassVar[int] = 20_000
+    # Keep enough room for the provider's JSON-message envelope/second escaping layer.
+    max_request_bytes: ClassVar[int] = 120 * 1024
+    approved_interval: Interval | None = None
+
+    def blocks(
+        self, raw: list[EvidenceRecord], interval: Interval
+    ) -> Iterator[tuple[Interval, list[EvidenceRecord]]]:
+        """Split long windows at unobserved stretches, not at midnight or upload boundaries.
+
+        Each independently segmented block needs only its own boundary evidence as
+        dependencies. A dense *continuous* block can still be divided/merged by the
+        ordinary bounded long-input segmenter. Never synthesize activity during gaps.
+        """
+        if interval.end - interval.start <= MAX_MANAGED_NOTES_WINDOW:
+            yield interval, raw  # preserve short-window model input
+            return
+        start = 0
+        covered_until = raw[0].event_end
+        for index, row in enumerate(raw[1:], 1):
+            if row.event_start - covered_until > timedelta(minutes=10):
+                yield Interval(start=raw[start].event_start, end=covered_until), raw[start:index]
+                start = index
+            covered_until = max(covered_until, row.event_end)
+        yield Interval(start=raw[start].event_start, end=covered_until), raw[start:]
+
+    def scoped_evidence(
+        self, raw: Sequence[EvidenceRecord], interval: Interval
+    ) -> list[EvidenceRecord]:
+        # Check again at evidence selection, even if the run was reread after the outer CAS.
+        if self.approved_interval != interval:
+            raise Blocked("portable_notes_interval_not_approved")
+        return super().scoped_evidence(raw, interval)
+
+    def accepts_version(self, row: SequentialRecord) -> bool:
+        base = self.adapter_version.split("/", 1)[1]
+        match = re.fullmatch(
+            re.escape(base) + r"\.g([1-9][0-9]{0,9})\.a([1-9][0-9]{0,9})\.(?:cpu|cuda)-cpu-cpu",
+            row.preprocessor_version,
+        )
+        return bool(
+            match
+            and row.payload.get("source_system") == "ear-native"
+            and NATIVE_PROFILE.fullmatch(row.preprocessor_version.partition("+")[2])
+            and max(int(match[1]), int(match[2])) <= 2**31 - 1
+        )

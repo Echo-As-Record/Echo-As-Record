@@ -9,9 +9,8 @@ from typing import Any, Literal
 
 from ear_contracts.sequential import NewSequentialRecord, SequentialRecord
 from ear_contracts.source_evidence import SOURCE_EVIDENCE, EvidenceSubmission
-from librechat_adapter.convert import PREPROCESSOR_ID as CHAT_PROCESSOR
 
-Channel = Literal["legacy_ear", "uploaded_recording", "librechat"]
+Channel = Literal["uploaded_recording"]
 Record = SequentialRecord | NewSequentialRecord
 Project = Callable[[Record], EvidenceSubmission | None]
 
@@ -83,13 +82,6 @@ def _audio(row: Record, channel: Channel) -> EvidenceSubmission | None:
     )
 
 
-def legacy_ear(row: Record) -> EvidenceSubmission | None:
-    """Consume normalized raw records from the existing legacy Evidence Runner."""
-    if row.preprocessor_id != "recording" or row.payload.get("source_system") != "ear":
-        raise ChannelError("not a legacy Ear output")
-    return _audio(row, "legacy_ear")
-
-
 def uploaded_recording(row: Record) -> EvidenceSubmission | None:
     """Consume normalized raw records from the existing native recognition path."""
     if row.preprocessor_id != "recording" or row.payload.get("source_system") != "ear-native":
@@ -97,55 +89,6 @@ def uploaded_recording(row: Record) -> EvidenceSubmission | None:
     return _audio(row, "uploaded_recording")
 
 
-def librechat(row: Record) -> EvidenceSubmission | None:
-    """Consume normalized raw records from the existing LibreChat file importer."""
-    if row.preprocessor_id != CHAT_PROCESSOR or row.payload.get("source_system") != "librechat":
-        raise ChannelError("not a LibreChat output")
-    if row.data_type not in {"chat_session", "chat_message"}:
-        return None  # Attachment bytes, tool output and reasoning are not evidence.
-    payload = row.payload
-    conversation_id = _text(payload, "conversation_id")
-    revision = _revision(payload)
-    if not conversation_id.strip():
-        raise ChannelError("missing conversation identity")
-    if row.data_type == "chat_session":
-        title = _text(payload, "title")
-        if not title.strip():
-            return None
-        return _submission(
-            row,
-            "librechat",
-            (conversation_id,),
-            revision,
-            "context",
-            "Conversation title (metadata): " + title,
-        )
-
-    message_id = _text(payload, "message_id")
-    if not message_id.strip():
-        raise ChannelError("missing message identity")
-    role = payload.get("role")
-    if role not in ("user", "assistant"):
-        raise ChannelError("invalid chat role")
-    text = _text(payload, "text")
-    if not text.strip():
-        return None
-    if payload.get("text_truncated") is True:
-        text += "\n[Source text truncated]"
-    if role == "user" and not (payload.get("error") or payload.get("unfinished")):
-        return _submission(row, "librechat", (conversation_id, message_id), revision, "text", text)
-    prefix = (
-        "Assistant response (context only): "
-        if role == "assistant"
-        else "Incomplete user message: "
-    )
-    return _submission(
-        row, "librechat", (conversation_id, message_id), revision, "context", prefix + text
-    )
-
-
 PROJECTORS: dict[Channel, Project] = {
-    "legacy_ear": legacy_ear,
     "uploaded_recording": uploaded_recording,
-    "librechat": librechat,
 }

@@ -14,6 +14,7 @@ from ear_module_sdk.setting_contract import validate_fields as validate_fields
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ear_api.models import MAX_REVISION, load_json_object
+from ear_api.module_web_paths import RETIRED_MODULES
 from ear_api.private_settings import PrivateSettingsFile
 from ear_api.upstream import GatewayError
 
@@ -144,14 +145,16 @@ class ModuleSettingsStore:
 
     def bind(self, module_id: str) -> ModuleSettingsBinding:
         """Trusted host only: use a provisioned constant, not an input/claimed identity."""
-        if not _valid_name(module_id):
+        if not _valid_name(module_id) or module_id in RETIRED_MODULES:
             raise ValueError("invalid module ID")
         return ModuleSettingsBinding(self, module_id)
 
     def list_modules(self) -> list[ModuleSettingsSummary]:
         with self._locked(write=False) as directory:
             return [
-                _summary(key, item) for key, item in sorted(self._read(directory).modules.items())
+                _summary(key, item)
+                for key, item in sorted(self._read(directory).modules.items())
+                if key not in RETIRED_MODULES
             ]
 
     def get(self, module_id: str) -> ModuleSettingsSnapshot:
@@ -180,6 +183,8 @@ class ModuleSettingsStore:
     def _register(
         self, module_id: str, fields: Mapping[str, Mapping[str, Any]]
     ) -> ModuleSettingsSnapshot:
+        if module_id in RETIRED_MODULES:
+            raise ValueError("invalid module ID")
         if not 1 <= len(fields) <= _MAX_FIELDS:
             raise ValueError("invalid number of settings")
         specs = {key: SettingSpec.model_validate(spec) for key, spec in fields.items()}
@@ -228,7 +233,11 @@ class ModuleSettingsStore:
 
     @staticmethod
     def _entry(state: _File, module_id: str) -> _Entry:
-        if not _valid_name(module_id) or module_id not in state.modules:
+        if (
+            not _valid_name(module_id)
+            or module_id in RETIRED_MODULES
+            or module_id not in state.modules
+        ):
             raise GatewayError(404, "not_found")
         return state.modules[module_id]
 

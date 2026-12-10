@@ -12,14 +12,6 @@
       }
     },
     "volumes": {
-      "alpha-chat": {
-        "name": "ear-runtime-alpha-chat",
-        "account": "alpha"
-      },
-      "alpha-old-audio": {
-        "name": "ear-runtime-alpha-old-audio",
-        "account": "alpha"
-      },
       "alpha-recordings": {
         "name": "ear-runtime-alpha-recordings",
         "account": "alpha"
@@ -39,14 +31,6 @@
       "alpha-dependency": {
         "name": "ear-runtime-alpha-dependency",
         "account": "alpha"
-      },
-      "bravo-chat": {
-        "name": "ear-runtime-bravo-chat",
-        "account": "bravo"
-      },
-      "bravo-old-audio": {
-        "name": "ear-runtime-bravo-old-audio",
-        "account": "bravo"
       },
       "bravo-recordings": {
         "name": "ear-runtime-bravo-recordings",
@@ -88,66 +72,6 @@
     "assets": {}
   },
   "profiles": {
-    "librechat-file": {
-      "image": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
-      "argv": [
-        "once",
-        "--config",
-        {
-          "secret": "librechat.json"
-        },
-        "--from-file",
-        {
-          "secret": "export.ndjson"
-        },
-        "--full"
-      ],
-      "uid": 10001,
-      "gid": 10001,
-      "cpu_millis": 500,
-      "memory_mib": 256,
-      "entrypoint": [
-        "librechat-adapter"
-      ],
-      "mounts": {
-        "chat": {
-          "target": "/archive",
-          "read_only": false
-        }
-      },
-      "secrets": [
-        "librechat.json",
-        "export.ndjson"
-      ]
-    },
-    "legacy-ear-once": {
-      "image": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
-      "argv": [
-        "once",
-        "--capture-id",
-        "demo-capture"
-      ],
-      "uid": 10001,
-      "gid": 10001,
-      "cpu_millis": 500,
-      "memory_mib": 256,
-      "entrypoint": [
-        "ear-adapter"
-      ],
-      "mounts": {
-        "old-audio": {
-          "target": "/legacy-audio",
-          "read_only": true
-        }
-      },
-      "environment": [
-        "EAR_ADAPTER_STORAGE_URL",
-        "EAR_ADAPTER_STORAGE_TOKEN",
-        "EAR_ADAPTER_EAR_URL",
-        "EAR_ADAPTER_EAR_TOKEN",
-        "EAR_ADAPTER_DATA_ROOT"
-      ]
-    },
     "recording-once": {
       "image": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
       "argv": [
@@ -296,8 +220,6 @@
     "alpha": {
       "network": "alpha-net",
       "volumes": {
-        "chat": "alpha-chat",
-        "old-audio": "alpha-old-audio",
         "recordings": "alpha-recordings",
         "scratch": "alpha-scratch",
         "geo-cache": "alpha-geo-cache",
@@ -307,23 +229,6 @@
         "location-attribution": "alpha-location-attribution"
       },
       "modules": {
-        "librechat-file": {
-          "profile": "librechat-file",
-          "secrets": {
-            "librechat.json": "EAR_ACCOUNT_ALPHA__LIBRECHAT_FILE_LIBRECHAT_JSON",
-            "export.ndjson": "EAR_ACCOUNT_ALPHA__LIBRECHAT_FILE_EXPORT_NDJSON"
-          }
-        },
-        "legacy-ear-once": {
-          "profile": "legacy-ear-once",
-          "environment": {
-            "EAR_ADAPTER_STORAGE_URL": "EAR_ACCOUNT_ALPHA__EAR_ADAPTER_STORAGE_URL",
-            "EAR_ADAPTER_STORAGE_TOKEN": "EAR_ACCOUNT_ALPHA__EAR_ADAPTER_STORAGE_TOKEN",
-            "EAR_ADAPTER_EAR_URL": "EAR_ACCOUNT_ALPHA__EAR_ADAPTER_EAR_URL",
-            "EAR_ADAPTER_EAR_TOKEN": "EAR_ACCOUNT_ALPHA__EAR_ADAPTER_EAR_TOKEN",
-            "EAR_ADAPTER_DATA_ROOT": "EAR_ACCOUNT_ALPHA__EAR_ADAPTER_DATA_ROOT"
-          }
-        },
         "recording-once": {
           "profile": "recording-once",
           "secrets": {
@@ -368,8 +273,6 @@
     "bravo": {
       "network": "bravo-net",
       "volumes": {
-        "chat": "bravo-chat",
-        "old-audio": "bravo-old-audio",
         "recordings": "bravo-recordings",
         "scratch": "bravo-scratch",
         "geo-cache": "bravo-geo-cache",
@@ -379,23 +282,6 @@
         "location-attribution": "bravo-location-attribution"
       },
       "modules": {
-        "librechat-file": {
-          "profile": "librechat-file",
-          "secrets": {
-            "librechat.json": "EAR_ACCOUNT_BRAVO__LIBRECHAT_FILE_LIBRECHAT_JSON",
-            "export.ndjson": "EAR_ACCOUNT_BRAVO__LIBRECHAT_FILE_EXPORT_NDJSON"
-          }
-        },
-        "legacy-ear-once": {
-          "profile": "legacy-ear-once",
-          "environment": {
-            "EAR_ADAPTER_STORAGE_URL": "EAR_ACCOUNT_BRAVO__EAR_ADAPTER_STORAGE_URL",
-            "EAR_ADAPTER_STORAGE_TOKEN": "EAR_ACCOUNT_BRAVO__EAR_ADAPTER_STORAGE_TOKEN",
-            "EAR_ADAPTER_EAR_URL": "EAR_ACCOUNT_BRAVO__EAR_ADAPTER_EAR_URL",
-            "EAR_ADAPTER_EAR_TOKEN": "EAR_ACCOUNT_BRAVO__EAR_ADAPTER_EAR_TOKEN",
-            "EAR_ADAPTER_DATA_ROOT": "EAR_ACCOUNT_BRAVO__EAR_ADAPTER_DATA_ROOT"
-          }
-        },
         "recording-once": {
           "profile": "recording-once",
           "secrets": {

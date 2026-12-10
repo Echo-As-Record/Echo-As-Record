@@ -13,6 +13,7 @@ from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import psycopg
@@ -168,6 +169,41 @@ def test_run_defers_retry_and_blocks_unknown_only_if_still_pending(tmp_path, mon
     assert directory.runtime_status("alpha") == ("disabled", "pending")
     assert not list(inv.managed_runtime_directory.iterdir())
     tick.assert_not_called()
+
+
+def test_unmapped_dispatch_validates_current_projection_binding(tmp_path, monkeypatch):
+    cfg = config(tmp_path)
+    inv = cfg.inventory
+    assert inv is not None
+    root = provision.child_directory(inv.managed_runtime_resources_directory, "alpha")
+    projection = runtime.recording_slot.RuntimeLane(root, inv.policy_root, "alpha")
+    native = SimpleNamespace(
+        storage_url="http://127.0.0.1:19001",
+        storage_token="synthetic",
+        version=inv.recording.adapter_version,
+        command=inv.recording.launcher_argv,
+        ffmpeg=inv.recording.ffmpeg_path,
+        ffprobe=inv.recording.ffprobe_path,
+        offline_sockets=None,
+    )
+    entry = SimpleNamespace(
+        lane=SimpleNamespace(plan=SimpleNamespace(storage_url=native.storage_url)),
+        tokens=(None, native.storage_token),
+        config=None,
+    )
+
+    def dispatch(_, *, validate_lane, **_kw):
+        validate_lane("alpha", projection, native)
+        return runtime.recording_slot.Result("no_enabled_lane")
+
+    monkeypatch.setattr(runtime.recording_slot, "dispatch", dispatch)
+    monkeypatch.setattr(runtime.mvp_worker, "run_extraction_tick", lambda *_, **_kw: False)
+    runner = runtime.Runtime(cfg, tmp_path / "slot")
+    directory = SimpleNamespace(runtime_admission=Mock())
+    args = (inv, directory, {"alpha": entry}, Event())
+    assert runner._dispatch(*args)[0].status == "no_enabled_lane"
+    native.storage_token = "wrong"
+    assert runner._dispatch(*args)[0].status == "unavailable"
 
 
 def test_ready_lane_disabled_after_resume_is_not_dispatched(tmp_path, monkeypatch):

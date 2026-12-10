@@ -19,6 +19,7 @@ from account_model_policy import lane_provider
 from ear_llm_gateway import Gateway
 from ear_llm_gateway.http import create_app as gateway_app
 from ear_llm_gateway.journal import Journal
+from ear_llm_gateway.provider_port import SocketProvider, port_key
 from ear_storage import StorageService
 from ear_storage.health import HealthProbe
 from ear_storage.http import create_app as storage_app
@@ -174,13 +175,15 @@ async def serve(publication: RecordingPublishPolicy | None = None) -> None:
                 Gateway,
                 callers=client,
                 writer=remote,
-                provider=lane_provider(
-                    Path("/grants/disabled"),
-                    {
-                        "approved_base_urls": [],
-                        "account_models_disabled": True,
-                    },
+                provider=(
+                    SocketProvider(Path("/grants/model.sock"), port_key(grant["password"]))
+                    if Path("/grants/model.sock").is_socket()
+                    else lane_provider(
+                        Path("/grants/disabled"),
+                        {"approved_base_urls": [], "account_models_disabled": True},
+                    )
                 ),
+                attempts=1,
                 journal=journal,
                 aliases={"default": "default"},
             )

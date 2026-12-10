@@ -12,10 +12,35 @@
     const ms = Date.parse(stamp);
     return Number.isFinite(ms) && new Date(ms).toISOString().slice(0,19) === stamp.slice(0,19) ? ms : null;
   }
-  function scopedRequest(win, allows, getToken, authFailure = () => {}) {
+  // Older backends publish no manual-window limit. Never infer a day from
+  // a managed account, UI asset version, manifest prose, or a saved interval.
+  const manualWindowSeconds = value => Number.isInteger(value) && value >= 1 && value <= 86400 ? value : 900;
+  const windowLabel = seconds => seconds % 3600 === 0 ? `${seconds/3600} 小时` : seconds % 60 === 0 ? `${seconds/60} 分钟` : `${seconds} 秒`;
+  function utcMicros(stamp) {
+    const ms = utc(stamp);
+    if (ms === null) return null;
+    const fraction = stamp.slice(19,-1).slice(1).padEnd(6,'0');
+    return BigInt(ms) * 1000n + BigInt(fraction.slice(3));
+  }
+  function windowMicros(interval) {
+    const start = utcMicros(interval?.start), end = utcMicros(interval?.end);
+    return start === null || end === null || end <= start ? null : end - start;
+  }
+  function fitsManualWindow(interval, advertised) {
+    const duration = windowMicros(interval);
+    return duration !== null && duration <= BigInt(manualWindowSeconds(advertised)) * 1000000n;
+  }
+  function scopedRequest(win, allows, getToken, authFailure = () => {}, queryModule = null) {
     return async (path, signal, {body, headers, timeout = 15000} = {}) => {
       const method = body === undefined ? 'GET' : 'POST';
       if (!allows(method,path)) throw Error('Unexpected module request');
+      if (queryModule !== null) {
+        const localQuery = typeof path === 'string' && /^\/v1\/[a-z][a-z0-9-]*(?:\/[a-z0-9-]+)*(?:\?[^\s#]*)?$/.test(path);
+        if (method !== 'GET' || !/^[a-z][a-z0-9_]{0,54}$/.test(queryModule) || !localQuery) {
+          throw Error('Unexpected module query');
+        }
+        path = '/v1/apps/' + queryModule + path.slice(3);
+      }
       const token = getToken(); // Do not expose the token to the adapter.
       const requestHeaders = {Accept:'application/json', ...headers};
       if (token !== null) requestHeaders.Authorization = 'Bearer ' + token;
@@ -79,5 +104,5 @@
     }
     return {$, refresh, list, detail, upload, status, listStatus, active, receiptItem};
   }
-  return {isId, validCursor, utc, scopedRequest, errorText, uploadPanels};
+  return {isId, validCursor, utc, manualWindowSeconds, windowLabel, windowMicros, fitsManualWindow, scopedRequest, errorText, uploadPanels};
 });

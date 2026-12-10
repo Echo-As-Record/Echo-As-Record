@@ -27,7 +27,7 @@ based-on: docs/proposals/phone-recorder-extraction.md（accepted，"封装、不
 - 微信访问限于只读导入；人物归属由归属模块负责。
 - 微信数据仅保存在用户个人部署中；禁止向合作仓库或远端上传。
 
-**与 LibreChat 适配器的关系：** 两者形态一致（可选、只读、`chat_*` 类型、修订+去重），可以共用 `ear-storage bootstrap-chat-source` 登记的三类类型和读取投影。区别只在来源侧：LibreChat 读 MongoDB 导出，微信读 wechat-lens 的 HTTP/JSONL。
+**历史参照：** 本提案以当时的 LibreChat 适配器为例比较只读导入、`chat_*` 类型和修订去重。现行发行不再提供该采集器或转换器；下文比较的是历史契约，不是安装前置条件。
 
 ## 2. 数据流
 

@@ -254,8 +254,14 @@ class Inbox:
         # The ordinary constructor creates/seeds tables and so is not a read path.
         inbox = cls.__new__(cls)
         inbox.root, inbox._binding = root, None
+        return inbox.receipt_metadata(sources=sources, kinds=kinds, before=before)
+
+    def receipt_metadata(self, *, sources: set[str], kinds: set[str], before: int | None) -> dict:
+        """Read a metadata-only page using this already bound inbox's own pins."""
+        if before is not None and (type(before) is not int or not 1 <= before < 2**63):
+            raise ValueError("invalid material cursor")
         upper = 2**63 - 1 if before is None else before - 1
-        with inbox._connect(readonly=True) as db:
+        with self._connect(readonly=True) as db:
             rows = db.execute(
                 "SELECT seq,id,kind,metadata,size,state FROM materials_v1 "
                 "WHERE seq <= ? AND source IN (SELECT value FROM json_each(?)) "

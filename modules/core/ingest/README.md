@@ -5,7 +5,7 @@ doc-type: reference
 
 # 核心收件：手机上传与兼容传输
 
-接收手机 multipart 上传。默认保存到旧 Ear 的 Brain inbox，可按单条事件通知旧 Ear 转写和处理上下文；也可显式切换到预处理的原生录音队列。识别、业务入库和 Octopus 服务发现由各自的服务负责。
+接收手机 multipart 上传。该独立工具默认写历史 Brain inbox 布局；要把新录音交给本版处理，须显式配置原生队列。本地文件收件不会通知旧 Ear。识别、业务入库和 Octopus 服务发现由各自的服务负责。
 
 `ingest` 管配对、直连、中继和旧版上传协议。版本化上传的字节交给[源材料收件](../materials/README.md)，由它持久保存、发回执并按路由分派给预处理模块。
 
@@ -28,20 +28,18 @@ uv run ear-ingest serve --host 0.0.0.0 --port 8791
 |---|---|
 | `EAR_INGEST_TOKEN` | 必需的共享 bearer token；未配置或全空白时启动失败 |
 | `EAR_INGEST_INBOX_ROOT` | 仅旧模式使用，默认 `~/.local/share/ear/inbox/brain`；旧部署可显式设为 `~/.octopus/local/inbox/brain`；测试务必使用临时目录 |
-| `EAR_INGEST_EVENT_URL` | 推荐配置。旧 Ear 可直连的单条事件完整 URL，例如 `http://127.0.0.1:8794/internal/api/ingest/brain-event` |
-| `EAR_INGEST_NOTIFY_URL` | 兼容旧部署，可选的 `/api/ingest/reconcile` 完整 URL。与 EVENT_URL 互斥 |
-| `EAR_INGEST_NATIVE_ROOT` | 预处理原生队列的私有绝对路径。HTTP 进程还必须同时设置以下两个 PHONE 变量才会启动原生模式。与两种旧通知 URL 均互斥；不读写旧 inbox |
+| `EAR_INGEST_NATIVE_ROOT` | 预处理原生队列的私有绝对路径。HTTP 进程还必须同时设置以下两个 PHONE 变量才会启动原生模式。不读写旧 inbox |
 | `EAR_INGEST_NATIVE_PHONE_DEVICE_ID` | 原生 HTTP 唯一允许的设备 ID，大小写无关。必须是操作者拥有且已核验使用 EarRecorder 会话时钟的设备 |
 | `EAR_INGEST_NATIVE_PHONE_AFTER` | 原生 HTTP 的固定启用时刻，使用带已知偏移的时间（建议 UTC `Z`）。以**实际段起点**为准，从该时刻起接收，不补旧段 |
 | `EAR_INGEST_NATIVE_MAX_BYTES` | 原生上传的请求正文上限（含 multipart 开销），默认 134217728 字节，允许 1–536870912；预处理仍可按媒体类型施加更小的附件上限 |
 
-公开的 `GET /health` 返回 `{"ok": true}`，用于探测接收进程存活。旧 Ear、磁盘空间和通知连接需分别检查。CLI 默认绑定 `127.0.0.1:8791`，可用 `--host`、`--port` 修改。文件锁采用 POSIX `flock`，支持本机 macOS/Linux；部署文件系统须支持该锁与原子 rename。
+公开的 `GET /health` 返回 `{"ok": true}`，用于探测接收进程存活。磁盘空间和下游队列需分别检查。CLI 默认绑定 `127.0.0.1:8791`，可用 `--host`、`--port` 修改。文件锁采用 POSIX `flock`，支持本机 macOS/Linux；部署文件系统须支持该锁与原子 rename。
 
 ## 原生自动接入（可选）
 
 默认使用旧模式。启用原生 HTTP 前，用可信渠道确认操作者持有的设备及 EarRecorder 版本，核对非首段上传的 `timestamp` 与独立记录的会话起点一致，并确认加上段偏移后得到实际段起点。Bearer 凭据用于鉴权，设备头用于选择准入设备；持有同一凭据的程序可填写该头。为该已核验的客户端单独发放并隔离上传凭据，满足两项条件后才启用原生 HTTP。升级或更换采集端后重新核验。
 
-为同一接收地址处理上传的所有进程（普通、配对、加密中继）配置相同的 `EAR_INGEST_NATIVE_ROOT` 和两个 PHONE 变量，同时去掉两种旧通知 URL；缺失、无效或混用的配置拒绝启动。以首次启用时的固定时刻为准，跨重启与重试保持该时刻。缺省 ROOT 时使用旧模式，即使已设 PHONE 变量。路径及其父级需符合预处理原生队列的安全要求，现有父目录须为实际路径，队列为运行用户所有的私有目录（参见[预处理录音接收实现](../../preprocessing/recording/ai-docs/recording-intake.md)）。原生模式仅向共享 intake 交接新受理记录；`EAR_INGEST_INBOX_ROOT`、旧 Ear 和旧交付数据库仅用于兼容模式。
+为同一接收地址处理上传的所有进程（普通、配对、加密中继）配置相同的 `EAR_INGEST_NATIVE_ROOT` 和两个 PHONE 变量；启用原生模式但设备或时刻缺失、无效时拒绝启动。以首次启用时的固定时刻为准，跨重启与重试保持该时刻。缺省 ROOT 时使用旧模式，即使已设 PHONE 变量。路径及其父级需符合预处理原生队列的安全要求，现有父目录须为实际路径，队列为运行用户所有的私有目录（参见[预处理录音接收实现](../../preprocessing/recording/ai-docs/recording-intake.md)）。原生模式仅向共享 intake 交接新受理记录；`EAR_INGEST_INBOX_ROOT` 仅供文件收件使用。
 
 - 原生模式沿用接收地址、两条上传路由、Bearer 鉴权、配对、`/health` HMAC 和加密中继协议；HTTPS 回退仍需把同一请求转给该接收端。原生上传先鉴权，再比较当前请求唯一的 `X-Device-Id`，非配置设备在读取 multipart 正文前返回 403。中继在鉴权并解出录音请求的元数据后执行同一设备限制，再读取剩余正文并检查正文与帧开销；验证结束帧后才转入接收端。外层设备不符（403）或超限（413）只返回错误。这里的长度、设备范围限制专用于原生上传。
 - `timestamp` 必须是 `YYYY-MM-DDTHH:MM:SS[.小数]Z` 或带明确 `±HH:MM` 的会话起点。先规整到 UTC，再加相对毫秒。以计算出的段起点与固定启用时刻比较：早于启用即返回 400，不入队、不归档、无持久确认，即使段结束晚于启用；会话较早但段起点达到启用时刻的段可以接收。同一设备（统一小写）、组、段号和类型构成稳定键。不从客户端的 `source`、`X-User-Id`、文件名、设备名前缀、路由或中继 ticket 推断时间基准。
@@ -115,20 +113,11 @@ python3 modules/core/ingest/scripts/isolate_direct.py --seconds 600
 
 record 保留上传字段，增加 `id` 和 `files` 清单，JSON 使用 UTF-8、两空格缩进、不转义中文、无结尾换行。目录和文件名按会话起始时间加相对偏移转换为本机时间；record 的 timestamp 保留输入时区并规范化为 ISO8601。
 
-同一 `(device, group_id, type, segmentIndex)` 保留首次 record id，重传替换文件和 record；附件名、偏移甚至会话 timestamp 改变时，也删除旧版本文件。按 device 用隐藏 `.ingest.lock` 串行，旧 Ear 的 glob 跳过该文件。先原子替换各附件，再原子替换 record，最后清理旧文件；原子性以单文件为单位，中断可能留下混合版本。定向投递模式记录尚未完成的替换计划，重启时先修复；单纯落盘模式依靠同条重传清理中断的替换。断电持久性须另行保障；inbox 及路径由可信服务独占管理。
+同一 `(device, group_id, type, segmentIndex)` 保留首次 record id，重传替换文件和 record；附件名、偏移甚至会话 timestamp 改变时，也删除旧版本文件。按 device 用隐藏 `.ingest.lock` 串行。先原子替换各附件，再原子替换 record，最后清理旧文件；原子性以单文件为单位，中断可能留下混合版本。文件收件依靠同条重传清理中断的替换。断电持久性须另行保障；inbox 及路径由可信服务独占管理。
 
-## 旧 Ear 通知与兼容差异
+## 历史回执与兼容差异
 
-配置 `EAR_INGEST_EVENT_URL` 后，接收端独立保存每个附件，再异步 POST 一条 `brain.record.received` 到指定的旧 Ear。两端须看到相同绝对路径的 inbox，通常都在 Mac 上。上传响应只确认文件和投递状态已保存。旧 Ear 暂停、离线或重启期间，手机仍可持续上传。接收端重启后继续待办，不扫描其他来源的记录，也不追发启用前就存在的文件。
-
-| 类型 | 定向投递行为 |
-|---|---|
-| `richVoice` | 单独投递，受理后保存 capture ID 和可选 pipeline run ID。音频可先于任何附件受理 |
-| `phoneContext` | 单独投递。若对应音频尚未受理，保留待办。相同 device、group、segmentIndex 的音频受理后立即唤醒重试，旧 Ear 负责验证实际匹配 |
-| `phoneIMU` | 独立保存并标记 archived。旧 Ear 的音频扫描能识别部分同段 IMU sidecar，当前没有确认晚到 IMU 的单条补挂接口 |
-| `phoneNotes` | 独立保存并标记 archived。旧 Ear 没有已确认的消费接口 |
-
-状态保存在 `<inbox>/.ear-ingest/delivery.sqlite3`。查看队列和已受理事件可执行以下只读查询。每个消费者保存自己的 seq 游标；receipt 记录旧 Ear 受理，ASR 和适配器状态分别查询。
+上代 Ear 的全 inbox 通知和逐条事件投递均已移除。服务不会打开、恢复、重试或删除旧交付数据库；历史待办不会自动重放。升级前如需核查存量回执，请对已有的 `<inbox>/.ear-ingest/delivery.sqlite3` 以 `sqlite3 -readonly` 打开，再执行：
 
 ```sql
 SELECT kind, state, reason, count(*) FROM jobs GROUP BY kind, state, reason;
@@ -136,30 +125,28 @@ SELECT seq, instance, record_id, kind, capture_id, pipeline_run_id, accepted_at
 FROM receipts WHERE seq > 0 ORDER BY seq;
 ```
 
-网络错误、无效响应及旧 Ear 的 `retry` 会退避 1 秒至 5 分钟，再次投递同一条。旧 Ear 明确返回 `rejected` 才终止该版本。相同内容的重传保留受理状态，修改后的 record 或附件会重新投递。远端接受与本地写回之间发生崩溃可导致重复调用，依赖旧 Ear 的 capture / Context 幂等规则。上传 token 不发给旧 Ear。切换独立部署时要同时选用该部署的 inbox 和队列。
-
-历史部署可单独配置 `EAR_INGEST_NOTIFY_URL`。它在上传后后台 POST 一次全 inbox reconcile（5 秒超时），失败只记录日志。此旧接口可绕过自动摄取暂停开关；需要持久重试和暂停控制时使用 `EAR_INGEST_EVENT_URL`。两个变量均未设置时只写 inbox。
+`receipts` 仅证明旧服务受理，不能作为原生收件、识别或业务入库成功的依据。
 
 与 brain channel 的已知差异：
 
 - 实现范围为上述手机 multipart 接口。
-- 旧 Ear 通过 `files[].stored_name` 读取本地附件；`attachments` 默认是空列表。
+- 本地附件以 `files[].stored_name` 定位。
 - 首次 id 同样为 UUID4 hex；重传保留 id，且按四元组清理旧路径，比 brain 按文件名覆盖更严格。
 - 对路径、meta、时间和重复字段严格拒绝；brain 对部分非法输入会宽容转换或回退。
-- 四种类型都走 phone 布局。兼容基线的 Brain registry 对 `source=local` 的前三种走 phone；`phoneNotes` 由 ingest 额外接收并保存。旧 Ear 的 Notes 消费链待确认。
+- 四种类型都走 phone 布局。兼容基线的 Brain registry 对 `source=local` 的前三种走 phone；`phoneNotes` 由 ingest 额外接收并保存。
 - 同名附件若已归另一条 record，返回 400，避免不同类型覆盖彼此的内容。
 
 实现依据、边界及验证命令见[实现说明](ai-docs/implementation.md)。
 
 ## 临时 inbox 的 curl 验收
 
-在允许本地监听的独立终端执行；先确认回环端口 `18791` 空闲。示例使用合成 token 和临时 inbox，不连接旧 Ear、原生队列或实时转写：
+在允许本地监听的独立终端执行；先确认回环端口 `18791` 空闲。示例使用合成 token 和临时 inbox，不连接原生队列或实时转写：
 
 ```sh
 (
 set -eu
 INGEST_SMOKE_DIR=$(mktemp -d)
-unset EAR_INGEST_EVENT_URL EAR_INGEST_NOTIFY_URL EAR_INGEST_NATIVE_ROOT EAR_TRANSCRIPTION_URL
+unset EAR_INGEST_NATIVE_ROOT EAR_TRANSCRIPTION_URL
 export EAR_INGEST_TOKEN=synthetic-smoke-token
 export EAR_INGEST_INBOX_ROOT="$INGEST_SMOKE_DIR/inbox"
 printf 'synthetic-audio' > "$INGEST_SMOKE_DIR/segment_0002.m4a"
@@ -215,7 +202,7 @@ tailscale funnel status
 
 ### 设备配对与公网入口
 
-Mac 上保留兼容端口 8791，另一个终端用相同的接收目录启动配对服务。在同一个 macOS 用户下生成邀请。如果配置了异步投递或转写，两个服务使用相同的环境配置。
+Mac 上保留兼容端口 8791，另一个终端用相同的接收目录启动配对服务。在同一个 macOS 用户下生成邀请。如果配置了独立转写，两个服务使用相同的环境配置。
 
 ```sh
 uv run ear-ingest serve --paired --host 0.0.0.0 --port 8792
@@ -243,7 +230,7 @@ uv run ear-ingest pair --relay http://ear.example.org:8080
 
 这种 FRP 配置只连接专用加密入口。手机与 Mac 以邀请中的随机秘密完成加密配对，再用每台手机的独立凭据派生请求、响应和回执密钥。每个请求使用随机标识，录音和 GPS 分块用 AES-256-GCM 加密；Mac 验证完整结束帧后提交给本地接口。手机校验与该请求绑定的回执后才将附件标为已上传。中继能看到设备标识、传输时间和大小。如需常驻，可为加密入口和配对服务分别配置用户 LaunchAgent（例如 `com.prts.ear-ingest-relay` 和 `com.prts.ear-paired-relay`）。不同 Mac 使用各自分配的子域名。
 
-同一接收地址的直连（示例 8791）、配对（8792）与加密入口（18873）应使用相同接收配置。旧模式定向投递时，各进程使用同一个 `EAR_INGEST_EVENT_URL`，并让 `EAR_INGEST_INBOX_ROOT` 与旧 Ear 看到的绝对路径一致；原生模式改用同一私有队列和设备门控，旧通知 URL 留空。识别和预处理入库的结果见[适配器说明](../../preprocessing/recording/README.md)。
+同一接收地址的直连（示例 8791）、配对（8792）与加密入口（18873）应使用相同接收配置。使用原生录音时，各进程使用同一私有队列和设备门控。识别和预处理入库的结果见[适配器说明](../../preprocessing/recording/README.md)。
 
 中继地址通过 `EAR_INGEST_RELAY_URL` 或 `pair --relay` 配置。HTTP 加密中继还须设置 `EAR_INGEST_HTTP_RELAY` 为完全相同的根地址；默认不允许 HTTP 中继。手机仅使用配对得到的地址。
 

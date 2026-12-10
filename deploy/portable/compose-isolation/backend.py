@@ -135,7 +135,7 @@ def _allocate(*, service: bool) -> int:
         os.close(fd)
 
 
-_GRANT_NAMES = {".s.PGSQL.5432", "broker.sock"}
+_GRANT_NAMES = {".s.PGSQL.5432", "broker.sock", "model.sock"}
 _SERVICE_NAMES = {"storage.sock", "gateway.sock", "control.sock"}
 
 
@@ -422,13 +422,18 @@ def _service_argv(publication: tuple[str, str] | None) -> list[str]:
 
 
 def spawn_service(
-    uid: int, *, publication: tuple[str, str] | None = None
+    uid: int, *, publication: tuple[str, str] | None = None, model_port: bool = False
 ) -> tuple[int, socket.socket]:
-    """Launch a single app selected at image build. Its PID alone is not readiness."""
+    """Launch with exactly this lease's grants, not stale or merely supported ones."""
     root = _service_root(uid)
     _check(root / "grants/lane.json", 0, uid, stat.S_IFREG | 0o440)
     for name in _GRANT_NAMES:
-        _check(root / "grants" / name, 0, uid, stat.S_IFSOCK | 0o620)
+        path = root / "grants" / name
+        if name == "model.sock" and not model_port:
+            if os.path.lexists(path):
+                raise PermissionError("unexpected model endpoint without current grant")
+            continue
+        _check(path, 0, uid, stat.S_IFSOCK | 0o620)
     for name in _SERVICE_NAMES:
         if os.path.lexists(root / "state" / name):
             raise ValueError("existing service socket requires reconciliation")

@@ -7,7 +7,6 @@ from itertools import pairwise
 import httpx
 import jsonschema
 import pytest
-from ear_adapter.runtime import READ_TYPES as EAR_READ_TYPES
 from ear_contracts import new_id
 from ear_contracts.sequential import NewSequentialRecord, SequentialRecord
 from ear_storage_client import AppendRaw, Context, Create, MemoryStorage, Query
@@ -65,7 +64,6 @@ def test_coordinates_and_selection():
     assert select([a, n], 35, 139) is n
     assert select([a], 35, 139) is a
     assert select([n], 39, 116) is n
-    assert "gps_geocode" not in EAR_READ_TYPES
 
 
 def test_cache_restart_rescan_and_pagination(tmp_path):

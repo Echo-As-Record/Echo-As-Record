@@ -192,6 +192,16 @@ def create_app(
         proof = client.recording_receipt(data.get("request_id"), data.get("fingerprint"))
         return json_response({"codec": 1, "proof": proof})
 
+    @app.post("/v1/extraction/manual-feedback-event")
+    def manual_feedback_event(request: Request):
+        client = service.client(bearer_token(request))
+        body = load_json(request.scope["ear.body"])
+        check_keys(body, {"feedback_id"})
+        event = client.manual_feedback_event(body.get("feedback_id"))
+        return json_response(
+            {"codec": 1, "event": event.model_dump(mode="json") if event else None}
+        )
+
     @app.get("/v1/registry")
     def registry(request: Request):
         _token, client, _module = authenticated(request)

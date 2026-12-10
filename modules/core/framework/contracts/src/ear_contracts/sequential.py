@@ -6,11 +6,11 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Annotated, Any, Literal, Self
 
-from ear_librechat_contracts.chat import CHAT_TYPES, validate_chat_payload
 from ear_location_contracts.geocode import Geocode
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 from ear_contracts.base import DataType, Id, UtcDatetime
+from ear_contracts.chat import CHAT_TYPES, validate_chat_payload
 
 NonBlank = Annotated[str, Field(strict=True, pattern=r"\S")]
 

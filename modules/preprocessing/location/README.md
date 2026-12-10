@@ -43,6 +43,6 @@ uv run geo-adapter run --interval 60
 | `GEO_ADAPTER_ATTEMPTS` | 每点最大尝试次数，默认3，整数1–5 |
 | `GEO_ADAPTER_MAX_WAIT_SECONDS` | 从点入库起允许等待的秒数，默认21600（6小时），有限非负数；0表示首次耗尽且入库时间已过去就写 failed |
 
-`geo_adapter` 仍使用 `adapter` 身份，单独令牌至少授予 `read_types=["gps_point", "gps_geocode"]`，不需订阅；若两进程共享令牌，则在旧 Ear 的七类基础上增加 `gps_geocode`，共八类。旧 `ear-adapter` 仍只检查其七类输入。活动提取 extraction 身份须额外读取 `gps_geocode`。已有存储部署由运维核对 `gps_geocode` 的登记和读取授权，并按存储轮廓显式完成登记、身份签发和授权。
+`geo_adapter` 的 `adapter` 凭据至少需要 `read_types=["gps_point", "gps_geocode"]`，不需订阅。活动提取 `extraction` 身份须额外读取 `gps_geocode`。已有存储部署由运维核对该类型的登记和读取授权，并按存储轮廓显式签发身份。
 
 日志仅输出计数、状态和异常类，不输出凭据、坐标或地名。缓存包含地点数据，置于被忽略的数据目录，`geo-cache.sqlite3*` 也全局忽略。运行单个 geo-adapter 进程，按所用地图服务的限速要求配置间隔。

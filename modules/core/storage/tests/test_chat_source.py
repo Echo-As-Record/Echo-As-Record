@@ -42,14 +42,11 @@ def test_optional_registry_retains_default_health_and_requires_explicit_acl(pg_d
 
 
 @pytest.mark.nats
-def test_import_file_and_emit_private_metadata_only_over_real_http_and_jetstream(env, tmp_path):
+def test_archived_chat_emits_metadata_only_over_real_http_and_jetstream(env):
     import asyncio
-    import hashlib
 
     from ear_storage.relay import RelayStore, run_relay
     from ear_storage_client.remote import RemoteStorageClient
-    from librechat_adapter import Ingestor, PrivateVolume
-    from librechat_adapter.testing import attachment, blob, end, header, join, message
 
     from .test_http_postgres import live_server
     from .test_relay import reader
@@ -57,31 +54,26 @@ def test_import_file_and_emit_private_metadata_only_over_real_http_and_jetstream
     dsn, _, broker = env
     bootstrap(dsn, chat_source_registry())
     principal = AuthOperator(dsn).issue_principal("adapter", read_types=CHAT_TYPES)
-    data = b"synthetic raw attachment"
     stamp = "2026-11-22T14:00:00Z"
-    lines = join(
-        [
-            header(),
-            blob(1, data),
-            attachment(
-                "f", mid="m", cid="c", blob_id=1, filename="notes.txt", message_created_at=stamp
-            ),
-            message("m", "c", "test-private-body", created_at=stamp, updated_at=stamp),
-            end(),
-        ]
-    )
-    volume = PrivateVolume(tmp_path)
+    records = [
+        make_sequential(
+            kind,
+            {
+                "conversation_id": "c",
+                "message_id": "m",
+                "file_id": "f",
+                "role": "user",
+                "text": "test-private-body",
+            },
+            start=stamp,
+        )
+        for kind in ("chat_message", "chat_attachment")
+    ]
     with (
         live_server(StorageService(dsn)) as address,
         RemoteStorageClient(principal.token, address) as storage,
     ):
-        assert Ingestor(storage, volume).ingest(lines).complete
-        rows = storage.query(Query("chat_attachment")).items
-        assert len(rows) == 1
-        ref = rows[0].payload["file_ref"]
-        assert ref["sha256"] == hashlib.sha256(data).hexdigest()
-        assert (tmp_path / ref["path"]).read_bytes() == data
-        assert not Ingestor(storage, volume).ingest(lines).written
+        storage.write([AppendRaw(item) for item in records], Context.system()).check()
 
     async def published():
         assert (await run_relay(RelayStore(dsn, broker), once=True)).delivered == 2
