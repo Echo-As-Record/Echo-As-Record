@@ -24,7 +24,7 @@ from ear_contracts import (
     new_id,
 )
 
-from ear_storage_client import Context, InvalidRequest, Query, WriteOp, WriteResult
+from ear_storage_client import AppendRaw, Context, InvalidRequest, Query, WriteOp, WriteResult
 from ear_storage_client.consumer_wire import RegisterConsumer
 from ear_storage_client.engine import canonical_json
 from ear_storage_client.errors import ConflictError, PermissionDenied
@@ -50,7 +50,9 @@ from ear_storage_client.wire import (
     decode_result,
     encode_request,
     load_json,
+    recording_receipt_proof,
 )
+from ear_storage_client.wire import fingerprint as request_fingerprint
 
 
 class RemoteReader:
@@ -325,6 +327,33 @@ class RemoteStorageClient(RemoteReader):
             "scope": "recording_publish",
         }:
             raise ProtocolError("invalid recording publish identity")
+
+    def verify_recording_receipt(
+        self, request_id: str, fingerprint: str, ops: Sequence[WriteOp]
+    ) -> bool:
+        """Check a frozen batch without resubmitting it. False never authorizes a replay."""
+        if not is_id(request_id):
+            raise InvalidRequest("invalid request_id")
+        ops = tuple(ops)
+        acks = []
+        for i, op in enumerate(ops):
+            if not isinstance(op, AppendRaw):
+                return False
+            acks.append((i, op.record.id, op.record.data_type))
+        if not acks or request_fingerprint(ops, Context.system()) != fingerprint:
+            return False
+        expected = recording_receipt_proof(request_id, fingerprint, acks)
+        body = canonical_json({"request_id": request_id, "fingerprint": fingerprint})
+        response = self._request("POST", "/v1/recording-publish/receipt", body)
+        data = load_json(response.text)
+        if (
+            not isinstance(data, dict)
+            or set(data) != {"codec", "proof"}
+            or type(data["codec"]) is not int
+            or data["codec"] != 1
+        ):
+            raise ProtocolError("invalid recording receipt response")
+        return data["proof"] == expected
 
     @property
     def registry(self) -> Registry:

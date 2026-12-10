@@ -9,6 +9,7 @@ import signal
 import socket
 import sys
 import time
+from asyncio import selector_events
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
@@ -203,6 +204,17 @@ async def serve(publication: RecordingPublishPolicy | None = None) -> None:
             await asyncio.gather(*tasks, return_exceptions=True)
 
 
+def _run_worker(policy: RecordingPublishPolicy | None) -> None:
+    # Both jails deny sendmsg (descriptor passing). CPython 3.12 detects its
+    # presence, not whether seccomp permits it, and uses it even for an ordinary
+    # write() when backpressure leaves bytes to flush. Select asyncio's own
+    # plain-send fallback before creating any transports in this worker process.
+    if not hasattr(selector_events, "_HAS_SENDMSG"):
+        raise RuntimeError("unsupported asyncio selector transport")
+    selector_events._HAS_SENDMSG = False  # pyright: ignore[reportAttributeAccessIssue]
+    asyncio.run(serve(policy))
+
+
 if __name__ == "__main__":
     os.umask(0o077)
     policy = None
@@ -210,4 +222,4 @@ if __name__ == "__main__":
         if len(sys.argv) != 4 or sys.argv[1] != "--publication":
             raise SystemExit(2)
         policy = RecordingPublishPolicy(sys.argv[2], sys.argv[3], task_placement=True)
-    asyncio.run(serve(policy))
+    _run_worker(policy)

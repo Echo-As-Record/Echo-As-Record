@@ -184,6 +184,14 @@ def create_app(
         client.require_recording_publish_identity()
         return json_response({"codec": 1, "scope": "recording_publish"})
 
+    @app.post("/v1/recording-publish/receipt")
+    def recording_publish_receipt(request: Request):
+        client = service.client(bearer_token(request))
+        data = load_json(request.scope["ear.body"])
+        check_keys(data, {"request_id", "fingerprint"})
+        proof = client.recording_receipt(data.get("request_id"), data.get("fingerprint"))
+        return json_response({"codec": 1, "proof": proof})
+
     @app.get("/v1/registry")
     def registry(request: Request):
         _token, client, _module = authenticated(request)

@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from io import BytesIO
 from typing import Any, cast
 
+import httpx
 import pytest
 from ear_adapter.config import AdapterConfig
 from ear_adapter.convert import AmbientEvent, SpeakerResult
@@ -36,7 +37,7 @@ from ear_storage_client import (
 from ear_storage_client.consumer_wire import RegisterConsumer
 from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.testing import make_raw, make_sequential
-from ear_storage_client.wire import decode_request, encode_request
+from ear_storage_client.wire import decode_request, encode_request, encode_result, fingerprint
 from fastapi.testclient import TestClient
 from psycopg import sql
 
@@ -333,6 +334,82 @@ def envelope(capture, ops, ctx):
 
 def headers(issued):
     return {"Authorization": "Bearer " + issued.token, "Content-Type": "application/json"}
+
+
+RECEIPT = "/v1/recording-publish/receipt"
+
+
+def test_receipt_sdk_never_sends_the_batch_or_accepts_an_unrelated_proof():
+    capture, ops, ctx = packet()
+    digest = fingerprint(ops, ctx)
+    calls = []
+
+    def respond(request):
+        calls.append((request.method, request.url.path, json.loads(request.content)))
+        return httpx.Response(200, json={"codec": 1, "proof": "a" * 64})
+
+    with RemoteStorageClient(
+        "t" * 43, "http://localhost", transport=httpx.MockTransport(respond)
+    ) as remote:
+        assert not remote.verify_recording_receipt(capture, digest, ops[::-1])
+        assert not remote.verify_recording_receipt(capture, digest, ops)
+    assert calls == [("POST", RECEIPT, {"request_id": capture, "fingerprint": digest})]
+
+
+@pytest.mark.postgres
+def test_pg_recording_receipt_verifies_only_exact_publisher_and_ordered_writes(pg_dsn, deployment):
+    operator, publisher, legacy, policy = deployment
+    capture, ops, ctx = packet()
+    digest = fingerprint(ops, ctx)
+    body = {"request_id": capture, "fingerprint": digest}
+    app = create_app_from_dsn(pg_dsn, recording_publish_policy=policy)
+    with (
+        TestClient(app) as http,
+        RemoteStorageClient(
+            publisher.token, "http://localhost", transport=TestTransport(http)
+        ) as remote,
+    ):
+        assert not remote.verify_recording_receipt(capture, digest, ops)
+        result = remote.write(ops, ctx, request_id=capture).check()
+        assert remote.verify_recording_receipt(capture, digest, ops)
+        assert not remote.verify_recording_receipt(new_id(), digest, ops)
+        reply = http.post(RECEIPT, headers=headers(publisher), json=body)
+        assert set(reply.json()) == {"codec", "proof"} and len(reply.content) < 100
+        assert http.post(RECEIPT, headers=headers(legacy), json=body).status_code == 403
+        assert http.post(RECEIPT, json=body).status_code == 401
+        for bad in ({"fingerprint": "x"}, {"request_id": None}, {"scope": "foreign"}):
+            assert (
+                http.post(RECEIPT, headers=headers(publisher), json=body | bad).status_code == 422
+            )
+        changed = (*ops[:3], payload(ops[3], text="changed"), ops[4])
+        assert not remote.verify_recording_receipt(capture, fingerprint(changed, ctx), changed)
+        other = operator.issue_principal("adapter")
+        other_app = create_app_from_dsn(
+            pg_dsn, recording_publish_policy=RecordingPublishPolicy(other.principal_id, PROFILE)
+        )
+        with TestClient(other_app) as peer:
+            assert peer.post(RECEIPT, headers=headers(other), json=body).json()["proof"] is None
+        first, *rest = result.results
+        for bad_results in (
+            (),
+            (first,),
+            (replace(first, outcome="deduplicated"), *rest),
+            (replace(first, index=1), *rest),
+            (replace(first, id=new_id()), *rest),
+            (replace(first, data_type="other"), *rest),
+        ):
+            with connection(pg_dsn) as conn:
+                conn.execute(
+                    "UPDATE storage.idempotency SET result_text=%s WHERE request_id=%s",
+                    (encode_result(replace(result, results=bad_results)), capture),
+                )
+            assert not remote.verify_recording_receipt(capture, digest, ops)
+        operator.set_grants(publisher.principal_id, read_types={"audio_ref"})
+        with pytest.raises(PermissionDenied):
+            remote.verify_recording_receipt(capture, digest, ops)
+        with connection(pg_dsn) as conn:
+            assert conn.execute("SELECT count(*) FROM storage.idempotency").fetchone() == (1,)
+            assert conn.execute("SELECT count(*) FROM storage.outbox").fetchone() == (len(ops),)
 
 
 @pytest.mark.postgres

@@ -162,6 +162,13 @@ def fingerprint(ops: Sequence[WriteOp], context: Context) -> str:
     return hashlib.sha256(encode_request(ops, context).encode()).hexdigest()
 
 
+def recording_receipt_proof(
+    request_id: str, fingerprint: str, acks: Sequence[tuple[int, str, str]]
+) -> str:
+    """Bind the ordered (index, id, data_type) sequence to this exact recording request."""
+    return hashlib.sha256(canonical_json([request_id, fingerprint, acks]).encode()).hexdigest()
+
+
 def encode_result(result: WriteResult) -> str:
     return canonical_json({"codec": 1, "result": RESULT_ADAPTER.dump_python(result, mode="json")})
 

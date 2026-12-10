@@ -10,10 +10,17 @@ from typing import BinaryIO
 
 from ear_contracts import format_utc
 from ear_contracts.sequential import NewSequentialRecord
-from ear_storage_client import AppendRaw, Context, InvalidRequest, PermissionDenied, StorageClient
+from ear_storage_client import (
+    AppendRaw,
+    Context,
+    InvalidRequest,
+    PermissionDenied,
+    StorageClient,
+    WriteOp,
+)
 from ear_storage_client.remote import RemoteStorageClient
-from ear_storage_client.remote_errors import AuthenticationError, ResourceLimit
-from ear_storage_client.wire import decode_request, encode_request
+from ear_storage_client.remote_errors import AuthenticationError, CommitUnknown, ResourceLimit
+from ear_storage_client.wire import decode_request, encode_request, fingerprint
 
 from ear_adapter._audio import FileRef
 from ear_adapter._audio_config import AdapterConfig
@@ -105,7 +112,10 @@ class NativeRecordingPublication:
 
     storage: StorageClient
 
-    def __call__(self, job: RecordingJob, result: dict[str, object]) -> None:
+    @staticmethod
+    def _validated(
+        job: RecordingJob, result: dict[str, object]
+    ) -> tuple[tuple[WriteOp, ...], Context]:
         wire = result.get("native_batch")
         if not isinstance(wire, str):
             raise PublicationRejected("recording publication missing a prepared batch")
@@ -146,6 +156,17 @@ class NativeRecordingPublication:
             )
         ):
             raise PublicationRejected("recording publication has an invalid batch")
+        return ops, context
+
+    def confirm(self, job: RecordingJob, result: dict[str, object]) -> bool:
+        """Read the scoped proof only; never use write as a receipt query."""
+        if not isinstance(self.storage, RemoteStorageClient):
+            return False
+        ops, context = self._validated(job, result)
+        return self.storage.verify_recording_receipt(job.id, fingerprint(ops, context), ops) is True
+
+    def __call__(self, job: RecordingJob, result: dict[str, object]) -> None:
+        ops, context = self._validated(job, result)
         # Do not use ingest_native()/append_capture_batch() here. Those helpers may
         # retry a request in-process and return an ambiguous Pending. With no prior
         # attempt, a definite rejection is terminal; all unknowns must propagate.
@@ -157,14 +178,19 @@ class NativeRecordingPublication:
                 outcome = storage.write(ops, context)
         except (AuthenticationError, InvalidRequest, PermissionDenied, ResourceLimit):
             raise PublicationRejected("recording publication rejected") from None
+        except CommitUnknown:
+            if self.confirm(job, result):
+                return
+            raise
         if not outcome.ok:
             raise PublicationRejected("recording publication rejected")
-        if len(outcome.results) != len(ops) or any(
+        unverifiable = len(outcome.results) != len(ops) or any(
             not isinstance(op, AppendRaw)
             or ack.index != i
             or ack.outcome not in ("written", "deduplicated")
             or ack.id != op.record.id
             or ack.data_type != op.record.data_type
             for i, (ack, op) in enumerate(zip(outcome.results, ops, strict=True))
-        ):
+        )
+        if unverifiable and not self.confirm(job, result):
             raise RuntimeError("recording publication could not verify receipt")
