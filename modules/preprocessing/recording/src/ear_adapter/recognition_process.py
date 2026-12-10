@@ -29,6 +29,7 @@ import signal
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import weakref
 from abc import ABC, abstractmethod
@@ -74,12 +75,25 @@ def _require(ok: bool) -> None:
         raise ValueError
 
 
-class _PartialRecognition(RecognitionProcessError):
+class _WindowFailure(RecognitionProcessError):
+    """A valid response identifying a failed inference, not a transport fault."""
+
+
+class _WindowTimeout(_WindowFailure):
+    """The current inference exceeded its window budget."""
+
+
+class _PartialRecognition(_WindowFailure):
     """The pinned worker reported incomplete ASR (exit 3); not silence."""
 
 
 def _wav_extent(
-    audio: BinaryIO, size: int, max_pcm: int, *, max_chunks: int | None = None
+    audio: BinaryIO,
+    size: int,
+    max_pcm: int,
+    *,
+    max_chunks: int | None = None,
+    min_pcm: int = 2 * _RATE,
 ) -> tuple[int, int]:
     """Find the sole canonical PCM data extent, without reading any metadata bodies."""
     head = audio.read(12)
@@ -103,7 +117,7 @@ def _wav_extent(
             _require(len(fmt) == 16 and struct.unpack("<HHIIHH", fmt) == _PCM_FORMAT)
             formatted = True
         elif tag == b"data":
-            _require(formatted and not pcm_size and 2 * _RATE <= length <= max_pcm)
+            _require(formatted and not pcm_size and min_pcm <= length <= max_pcm)
             _require(length % 2 == 0)
             offset, pcm_size = left, length
         else:
@@ -112,13 +126,17 @@ def _wav_extent(
     return offset, pcm_size
 
 
-def _read_wav(audio: BinaryIO, capture: CaptureInput) -> tuple[bytes, datetime, bool]:
+def _read_wav(
+    audio: BinaryIO, capture: CaptureInput, *, subwindow: bool = False
+) -> tuple[bytes, datetime, bool]:
     size = capture.file_ref.size
     _require(capture.media_type in ("audio/wav", "audio/x-wav") and 44 <= size <= _MAX_WAV)
     _require(audio.tell() == 0)
     raw = audio.read(size + 1)
     _require(len(raw) == size)
-    offset, length = _wav_extent(io.BytesIO(raw), size, _MAX_PCM)
+    offset, length = _wav_extent(
+        io.BytesIO(raw), size, _MAX_PCM, min_pcm=_RATE if subwindow else 2 * _RATE
+    )
     pcm = raw[offset : offset + length]
     end = capture.started_at + timedelta(microseconds=round((len(pcm) // 2) * 1_000_000 / _RATE))
     _require(abs(capture.ended_at - end) <= timedelta(milliseconds=1))
@@ -164,16 +182,18 @@ def _exchange(child: subprocess.Popen[bytes], wav: bytes, deadline: float) -> by
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise RecognitionProcessError("recognition worker timed out")
+                raise _WindowTimeout("recognition worker timed out")
             # Peek without reaping. A dead leader with a descendant holding its
             # pipes is not allowed to hold up the caller until the deadline.
             exited = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
             if exited is not None:
                 if (
                     exited.si_code == os.CLD_EXITED
-                    and exited.si_status == 3
+                    and exited.si_status in (3, 4)
                     and offset == len(data)
                 ):
+                    if exited.si_status == 4:
+                        raise _WindowFailure("recognition window failed")
                     raise _PartialRecognition("recognition worker failed")
                 if exited.si_code != os.CLD_EXITED or exited.si_status or offset != len(data):
                     raise RecognitionProcessError("recognition worker failed")
@@ -202,20 +222,24 @@ def _exchange(child: subprocess.Popen[bytes], wav: bytes, deadline: float) -> by
                     continue
 
 
-def _run(command: tuple[str, ...], wav: bytes, timeout: float) -> bytearray:
-    deadline = time.monotonic() + timeout
-    child = subprocess.Popen(
+def _spawn(command: tuple[str, ...], cwd: str) -> subprocess.Popen[bytes]:
+    return subprocess.Popen(
         command,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         env={},
-        cwd="/",
+        cwd=cwd,
         shell=False,
         close_fds=True,
         start_new_session=True,
         bufsize=0,
     )
+
+
+def _run(command: tuple[str, ...], wav: bytes, timeout: float, *, cwd: str = "/") -> bytearray:
+    deadline = time.monotonic() + timeout
+    child = _spawn(command, cwd)
     try:
         return _exchange(child, wav, deadline)
     finally:
@@ -389,13 +413,105 @@ def _event(value: Any) -> AmbientEvent:
     return AmbientEvent(**row)
 
 
+@dataclass(frozen=True, slots=True)
+class GenerationAttempt:
+    """Private diagnostic, in reply order. No capture identity, text or token IDs."""
+
+    frames: int
+    depth: int
+    budget: int
+    tokens: int | None
+    elapsed_ms: int | None
+    reason: str
+    retry: bool
+
+
+class GenerationTrace:
+    """One recording; only the head of the ordered pipeline consumes a reply."""
+
+    def __init__(self, policy: tuple[bool, int, int]):
+        dynamic, rate, cap = policy
+        if not (
+            type(dynamic) is bool
+            and type(rate) is int
+            and 8 <= rate <= 128
+            and type(cap) is int
+            and 128 <= cap <= 2048
+        ):
+            raise ValueError("invalid generation policy")
+        self.argument = f"{int(dynamic)}:{rate}:{cap}"
+        self.rate = rate if dynamic else None
+        self.cap = cap
+        self.attempts: list[GenerationAttempt] = []
+
+    def begin(self, frames: int, depth: int, can_split: bool) -> None:
+        self.frames, self.depth, self.can_split = frames, depth, can_split
+        self.budget = self.cap
+        if self.rate is not None:
+            self.budget = min(self.cap, max(128, 64 + (frames * self.rate + _RATE - 1) // _RATE))
+
+    def timeout(self) -> None:
+        self.attempts.append(
+            GenerationAttempt(
+                self.frames, self.depth, self.budget, None, None, "timeout", self.can_split
+            )
+        )
+
+    def accept(self, reply: Any, silent: bool) -> None:
+        _require(type(reply) is dict and "generation" in reply)
+        row = _object(reply.pop("generation"), "budget tokens elapsed_ms reason")
+        reason, tokens, ms = row["reason"], row["tokens"], row["elapsed_ms"]
+        _require(type(row["budget"]) is int and row["budget"] == self.budget)
+        _require(type(ms) is int and 0 <= ms <= 7200000)
+        _require(tokens is None or (type(tokens) is int and 0 <= tokens <= self.budget))
+        status = reply.get("status")
+        if status == "complete":
+            _require(
+                (reason == "silence" and tokens == 0 and ms == 0)
+                if silent
+                else (reason == "eos" and bool(tokens))
+            )
+        elif status == "partial":
+            _require(
+                not silent
+                and (
+                    reason == "invalid_output"
+                    or (reason == "token_limit" and tokens == self.budget)
+                )
+            )
+        else:
+            _require(status == "failed" and reason == "inference_error")
+        self.attempts.append(
+            GenerationAttempt(
+                self.frames,
+                self.depth,
+                self.budget,
+                tokens,
+                ms,
+                reason,
+                status != "complete" and self.can_split,
+            )
+        )
+
+
 def _result(
     raw: bytearray,
     capture: CaptureInput,
     end: datetime,
     silent: bool,
+    trace: GenerationTrace | None = None,
+    *,
+    session: bool = False,
 ) -> tuple[ASRResult, tuple[SpeakerResult, ...], tuple[AmbientEvent, ...]]:
-    top = _object(_json(raw), "status asr speakers ambient")
+    reply = _json(raw)
+    if trace is not None:
+        trace.accept(reply, silent)
+    if trace is not None or session:
+        if reply == {"status": "partial"}:
+            raise _PartialRecognition("incomplete window")
+        if reply == {"status": "failed"}:
+            raise _WindowFailure("failed window")
+    top = _object(reply, "status asr speakers ambient")
     asr = _object(top["asr"], "status chunks segments")
     _require(top["status"] == asr["status"] == "complete")
     chunks = tuple(_chunk(row) for row in _rows(asr["chunks"], 0 if silent else 1))
@@ -479,7 +595,13 @@ class RecognitionProcess(_RecognitionStages):
     The timeout is in seconds (default 245, maximum 300), plus bounded reap.
     """
 
-    def __init__(self, command: tuple[str, ...], *, timeout: float = 245.0) -> None:
+    def __init__(
+        self,
+        command: tuple[str, ...],
+        *,
+        timeout: float = 245.0,
+        private_scratch: str | None = None,
+    ) -> None:
         if (
             sys.platform != "linux"
             or type(command) is not tuple
@@ -493,31 +615,42 @@ class RecognitionProcess(_RecognitionStages):
             raise ValueError("invalid recognition process configuration")
         self._command = command
         self._timeout = timeout
+        self._scratch = private_scratch
         super().__init__()
 
     def _recognize(
-        self, audio: BinaryIO, capture: CaptureInput, *, deadline: float | None = None
+        self,
+        audio: BinaryIO,
+        capture: CaptureInput,
+        *,
+        deadline: float | None = None,
+        trace: GenerationTrace | None = None,
     ) -> tuple[ASRResult, tuple[SpeakerResult, ...], tuple[AmbientEvent, ...], int]:
         """Run one window, returning validated results and the bounded reply byte count."""
         failed: Literal["input", "process", "result"] = "input"
         try:
-            wav, end, silent = _read_wav(audio, capture)
+            wav, end, silent = _read_wav(audio, capture, subwindow=self._scratch is not None)
             command = (
                 *self._command,
                 "--started-at",
                 format_utc(capture.started_at),
                 "--ended-at",
                 format_utc(capture.ended_at),
+                *((trace.argument,) if trace else ()),
             )
             failed = "process"
             timeout = self._timeout
             if deadline is not None:
                 timeout = min(timeout, deadline - time.monotonic())
                 if timeout <= 0:
-                    raise RecognitionProcessError("recognition worker timed out")
-            raw = _run(command, wav, timeout)
+                    raise _WindowTimeout("recognition worker timed out")
+            if self._scratch is None:
+                raw = _run(command, wav, timeout)
+            else:
+                with tempfile.TemporaryDirectory(dir=self._scratch) as cwd:
+                    raw = _run(command, wav, timeout, cwd=cwd)
             failed = "result"
-            return (*_result(raw, capture, end, silent), len(raw))
+            return (*_result(raw, capture, end, silent, trace), len(raw))
         except RecognitionProcessError:
             raise
         except (OSError, ValueError, TypeError, OverflowError, subprocess.SubprocessError):

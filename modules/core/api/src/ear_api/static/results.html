@@ -228,8 +228,10 @@
                         </div>
                       </details>
                     </div>
-                    <p class="subtle">保存不会自动重启服务或修改防火墙。停用中继会清除已保存的中继凭据。</p>
-                    <button type="submit">保存设置</button>
+                    <p class="subtle">保存后，配对策略立即生效，中继变更需重启模块。停用中继会清除已保存的中继凭据。</p>
+                    <button type="submit" id="exchange-save">保存</button>
+                    <button type="submit" id="exchange-save-apply" hidden>保存并应用</button>
+                    <p class="subtle" id="exchange-apply-help" hidden>保存并应用只在需要时重启设备交换模块，会短暂中断设备连接，不会重启网页服务。</p>
                   </fieldset>
                 </form>
                 <h3>当前生效的连接</h3>
@@ -257,7 +259,7 @@
             </article>
             <article id="results-global-modules" class="settings-panel production-settings" data-setting-id="global-module-controls" aria-labelledby="results-global-modules-heading" hidden>
               <h2 id="results-global-modules-heading">全局模块策略</h2>
-              <p>全局策略适用于所有账号。允许某个模块并不会替账号启用它，也不会启动工作进程。这里不展示任何账号的状态。</p>
+              <p>全局策略适用于所有账号。允许某个模块不会替用户启用它，也不表示模块已就绪。这里不展示任何账号的状态。</p>
               <form id="global-module-connect" method="post" autocomplete="off" hidden>
                 <label for="global-module-token">管理员 API 令牌</label>
                 <input id="global-module-token" type="password" required maxlength="43" autocomplete="off" spellcheck="false" autocapitalize="off">

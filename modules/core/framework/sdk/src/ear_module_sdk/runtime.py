@@ -1,4 +1,4 @@
-"""Publish a worker's ephemeral readiness marker to its provisioned directory."""
+"""Publish a module's ephemeral readiness marker to its provisioned directory."""
 
 from __future__ import annotations
 

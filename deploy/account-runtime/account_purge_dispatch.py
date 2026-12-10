@@ -32,7 +32,7 @@ from ear_api.multiuser import MultiuserSettings
 from ear_api.device_purge import request_from_api
 config=MultiuserSettings.model_validate(_load_config('/ear-c32/api-config/api.json'))
 if not (config.managed_accounts_only and not config.accounts
-        and config.managed_materials_directory is None and not config.managed_module_workers
+        and config.managed_materials_directory is None and not config.managed_module_callers
         and not config.managed_module_grants and not config.interaction_roots
         and not config.account_model_profile_files
         and config.managed_runtime_resources_directory==Path('/ear-c32/resources')

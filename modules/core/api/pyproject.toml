@@ -4,14 +4,11 @@ version = "0.1.0"
 description = "Authenticated feedback and read-only user gateway"
 requires-python = ">=3.12"
 dependencies = [
-    "ear-preprocess-recording",
     "ear-contracts",
     "ear-storage-client",
     "ear-module-sdk",
     "ear-materials",
     "ear-storage",
-    "ear-extraction",
-    "ear-sequential-records",
     "fastapi>=0.115",
     "httpx>=0.28",
     "qrcode>=8,<9",  # The private Web API renders invitations, not the networked worker.
@@ -20,6 +17,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+stock = ["ear-device-exchange", "ear-stock-web", "ear-preprocess-recording", "ear-sequential-records"]
+recording = ["ear-preprocess-recording"]
 device-exchange = ["ear-device-exchange[earlink]"]
 
 [project.scripts]
@@ -34,7 +33,7 @@ ear-module-sdk = { workspace = true }
 ear-materials = { workspace = true }
 ear-device-exchange = { workspace = true }
 ear-storage = { workspace = true }
-ear-extraction = { workspace = true }
+ear-stock-web = { workspace = true }
 ear-sequential-records = { workspace = true }
 
 [build-system]
@@ -51,9 +50,7 @@ packages = ["src/ear_api"]
 include = ["/src", "/hatch_build.py", "/pyproject.toml"]
 
 [tool.uv]
-# The wheel consumes assets from outside this workspace member. Invalidate a
-# cached build when these source bundles change, not just when pyproject changes.
-cache-keys = [{ file = "pyproject.toml" }, { file = "hatch_build.py" }, { file = "src/**/*.py" }, { file = "src/ear_api/static/*" }, { file = "../../applications/*/web/*" }, { file = "../../preprocessing/*/web/*" }, { file = "../../collection/*/web/*" }, { file = "../../applications/*/*.json" }, { file = "../../applications/*/*.js" }, { file = "../../applications/*/*.css" }, { file = "../../collection/*/*.json" }, { file = "../../collection/*/*.js" }, { file = "../../collection/*/*.css" }, { file = "../../preprocessing/*/*.json" }, { file = "../../preprocessing/*/*.js" }, { file = "../../preprocessing/*/*.css" }, { file = "../*/manifest.json" }, { file = "../../extraction/*/manifest.json" }]
+cache-keys = [{ file = "pyproject.toml" }, { file = "hatch_build.py" }, { file = "src/**/*" }, { file = "../*/manifest.json" }]
 
 [tool.pyright]
 venvPath = "../../.."

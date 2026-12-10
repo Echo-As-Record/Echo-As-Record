@@ -110,7 +110,7 @@ def permitted(origin: str, token: SecretStr, subject: str, module_id: str) -> bo
     try:
         conn.request(
             "GET",
-            "/v1/module-worker/permit",
+            "/v1/module-tasks/permit",
             headers={"Authorization": "Bearer " + token.get_secret_value()},
         )
         r = conn.getresponse()
@@ -304,10 +304,8 @@ def dispatch(
             ident = {"v": "1", "subject": b.subject, "module_id": b.module_id}
             expires = int(time.time()) + 60
             signed = (
-                f"ear-module-claim-v1\n{b.subject}\n{b.module_id}\n{operation}\n{expires}".encode(
-                    "ascii"
-                )
-            )
+                f"ear-module-task-claim-v2\n{b.subject}\n{b.module_id}\n{operation}\n{expires}"
+            ).encode("ascii")
             ticket = {
                 "operation": operation,
                 "expires": expires,

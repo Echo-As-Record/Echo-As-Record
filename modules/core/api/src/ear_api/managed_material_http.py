@@ -1,6 +1,6 @@
 """Account-user transport for small source materials; the inbox, not Web, owns delivery.
 
-Operator-owned bindings are deliberately separate from presentation manifests. Worker
+Operator-owned bindings are deliberately separate from presentation manifests. Task
 requests enter through a separate identity gate; no public request selects a tenant.
 """
 
@@ -133,7 +133,7 @@ def _account_inbox_path(root: Path, subject: str) -> Path:
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", subject):
         raise GatewayError(503, "module_binding_unavailable")
     try:
-        # API-owned/disjoint: workers do not mount these directories. Never create a
+        # API-owned/disjoint: callers do not mount these directories. Never create a
         # missing account lane or infer an account from request data.
         for directory in (root, root / subject, root / subject / "inbox"):
             require_private_settings_root(directory)
@@ -172,7 +172,7 @@ def _metadata(request: Request) -> Material:
     return Material.model_validate({**values, "version": int(values["version"])})
 
 
-def worker_operation(
+def task_operation(
     root: Path,
     subject: str,
     module_id: str,
@@ -181,11 +181,13 @@ def worker_operation(
     *,
     contract: Preprocessing | None = None,
 ) -> tuple[int, dict]:
-    """Trusted caller already checked exact worker capability and current effective admission."""
+    """Caller and admission are checked by the private module task interface."""
+    if action not in {"claim", "complete"}:
+        raise GatewayError(404, "not_found")
     inbox = _inbox(root, subject)
     try:
         if action == "claim" and set(body) == {"operation", "expires"}:
-            # The caller verified the scheduler signature for this worker; consume
+            # The task interface verified the scheduler signature; consume
             # that exact one-use operation in the same store as the claim.
             def admissible(delivery: Delivery) -> None:
                 material = delivery.material
@@ -276,7 +278,7 @@ def register_managed_materials(
             raise GatewayError(413 if payload else 422, "invalid_material_size")
         try:
             # Revalidate the original external identity after buffering, in the
-            # same lock order as worker admission (lifecycle, then policy).
+            # same lock order as task admission (lifecycle, then policy).
             with request.scope["ear_api.managed_admission"](), controls.admission() as policy:
                 allowed(route.source, "collection", policy)
                 allowed(route.target, "preprocessing", policy)

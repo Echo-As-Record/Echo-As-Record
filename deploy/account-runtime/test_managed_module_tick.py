@@ -233,7 +233,7 @@ def _kernel():
 
 class _Permit(BaseHTTPRequestHandler):
     def do_GET(self):
-        assert self.path == "/v1/module-worker/permit"
+        assert self.path == "/v1/module-tasks/permit"
         allowed = self.headers["Authorization"] == "Bearer " + "a" * 43
         self.send_response(200)
         self.end_headers()

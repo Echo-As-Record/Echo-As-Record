@@ -195,7 +195,11 @@
       }).finally(() => { if (policyRefresh === state) policyRefresh = null; });
       return state.promise;
     }
-    const online = () => win.navigator?.onLine !== false;
+    // A machine with only loopback can report navigator.onLine=false even
+    // while the authenticated local server is answering. Scope that evidence
+    // to this login. A subsequent connectivity change still invalidates it.
+    let offlineLoopbackLogin = false;
+    const online = () => win.navigator?.onLine !== false || offlineLoopbackLogin;
     const runtimeVisible = () => hasRuntime() && connected && !runtimePanel.hidden && !doc.hidden;
     function paintRuntime(message) {
       if (runtimeStatus.textContent !== message) runtimeStatus.textContent = message;
@@ -317,6 +321,7 @@
       personal.reset();
       bundles.reset();
       $('token').value = '';
+      offlineLoopbackLogin = false;
       account = role = null; personalLaneUnavailable = false; session = baseSession;
       if (laneStatus) laneStatus.hidden = true;
       $('multiuser-subject').textContent = '';
@@ -479,6 +484,8 @@
             (capabilities.multiuser !== true || capabilities.multiuser_preview === true)))) throw Error('Invalid session');
         if (controller !== connecting || controller.signal.aborted) return;
         session = noLane ? baseSession : Object.freeze(formal ? {...capabilities} : {...capabilities, multiuser_preview:true});
+        offlineLoopbackLogin = managed && win.navigator?.onLine === false &&
+          ['127.0.0.1', 'localhost', '[::1]'].includes(win.location.hostname);
         personalLaneUnavailable = noLane;
         token = value; account = subject; role = identity.role; connected = true;
         if (formal) {
@@ -509,12 +516,13 @@
       } else void checkRuntime();
     });
     win.addEventListener('offline', () => {
+      offlineLoopbackLogin = false;
       if (runtimePanel.hidden) return;
       cancelRuntimePoll(); cancelRuntimeRequest();
       runtimeState = null;
       paintRuntime('当前离线，无法检查初始化状态。');
     });
-    win.addEventListener('online', () => void checkRuntime());
+    win.addEventListener('online', () => { offlineLoopbackLogin = false; void checkRuntime(); });
     $('multiuser-switch').addEventListener('click', () => {
       if (!isMultiuser() || !connected) return;
       if (isFormal()) disconnect(loginPrompt());

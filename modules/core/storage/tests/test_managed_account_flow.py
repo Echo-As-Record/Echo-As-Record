@@ -136,8 +136,11 @@ def upstream(request):
     return httpx.Response(200, headers={'content-type': 'application/json'},
                           stream=httpx.ByteStream(json.dumps(reply).encode()))
 
-provision_lane.AccountProfileProvider = functools.partial(
-    provision_lane.AccountProfileProvider, transport=httpx.MockTransport(upstream))
+# The shared lane policy resolves the stock provider lazily. Keep the real policy,
+# profile and Gateway, and substitute only the external completion transport.
+from ear_llm_gateway import account_profile
+account_profile.AccountProfileProvider = functools.partial(
+    account_profile.AccountProfileProvider, transport=httpx.MockTransport(upstream))
 raise SystemExit(provision_lane.main())
 """
 

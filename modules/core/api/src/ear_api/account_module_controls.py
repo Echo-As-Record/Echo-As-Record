@@ -12,6 +12,7 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from ear_api.builtins import provider
 from ear_api.models import MAX_REVISION, decode_json_object, load_json_object
 from ear_api.module_manifests import ControlField, InstalledCatalog
 from ear_api.module_settings import SettingValue
@@ -27,11 +28,12 @@ STOCK_MODULES = frozenset(
         "legacy_ear",
         "librechat",
         "location_upload",
+        "raw_materials",
         "recording_upload",
         "sequential_records",
     }
 )
-# Seven modules per file, at most 16 bounded scalar fields per module.
+# Eight modules per file, at most 16 bounded scalar fields per module.
 # Allow even 512-character strings that each require six bytes per JSON escape.
 _LIMIT = 512 * 1024
 
@@ -150,7 +152,7 @@ class AccountModuleControls:
         *,
         managed_grants: Collection[str] = (),
         claim_modules: Collection[str] = (),
-        settings_workers: Collection[str] = (),
+        settings_readers: Collection[str] = (),
     ) -> None:
         if subject is not None and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", subject) is None:
             raise ValueError("invalid module controls lane")
@@ -168,7 +170,7 @@ class AccountModuleControls:
             or (key in managed_grants and item.external)
         }
         self._allowed = frozenset(declarations)
-        self._settings_workers = self._allowed.intersection(settings_workers)
+        self._settings_readers = self._allowed.intersection(settings_readers)
         self._claim_modules = frozenset(
             k
             for k in claim_modules
@@ -290,11 +292,12 @@ class AccountModuleControls:
             "apply_status": "not_applicable"
             if not fields
             else "scheduled_placement"
-            if module == "recording_upload"
+            if not self._catalog[module].external
+            and getattr(provider(module), "APPLY_STATUS", None) == "scheduled_placement"
             else "provided_on_claim"
             if module in self._claim_modules
-            else "bound_worker_read"
-            if module in self._settings_workers
+            else "bound_module_read"
+            if module in self._settings_readers
             else "host_not_wired",
             "restart_required": any(spec.apply == "restart" for spec in fields.values()),
         }
@@ -330,8 +333,10 @@ class AccountModuleControls:
                     module in STOCK_MODULES or re.fullmatch(r"[a-z][a-z0-9_]{0,54}", module) is None
                 ):
                     raise ValueError("invalid stored extension id")
-                if external and module not in declarations:
-                    continue  # Dormant preferences from an uninstalled package confer no grant.
+                if module not in declarations:
+                    # Uninstalled packages retain their CAS state but cannot grant anything.
+                    # Validate values against the installed schema on reinstallation.
+                    continue
                 fields = declarations.get(module, {})
                 try:
                     if entry.values.keys() - fields.keys():

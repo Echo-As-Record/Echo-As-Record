@@ -403,6 +403,8 @@ class Context:
                 task.global_settings.values,
                 (task.global_settings.revision, task.account_settings.revision),
             )
+        except mapped_recording.ProcessingPaused:
+            return "disabled"
         except mapped_recording.PlacementUnavailable:
             return "invalid_config"
         status = mapped_recording._worker(executable, frame, grant)

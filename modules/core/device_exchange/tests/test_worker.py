@@ -16,6 +16,7 @@ import tempfile
 import time
 from contextlib import asynccontextmanager, closing
 from importlib.metadata import distribution
+from io import BytesIO
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
@@ -25,8 +26,9 @@ from ear_api import device_never
 from ear_api.account_directory import AccountDirectory
 from ear_api.device_socket import SocketExchange, SocketExchangeError
 from ear_contracts.source_material import Material
-from ear_device_exchange.registry import ExchangeError
+from ear_device_exchange.registry import Device, ExchangeError, Registry
 from ear_device_exchange.worker import WorkerConfig, _listener, _managed_exchange, _ManagedRoutes
+from ear_materials import Policy
 
 
 def private(path: Path) -> Path:
@@ -101,6 +103,7 @@ def test_managed_routes_are_live_disjoint_and_subject_scoped(tmp_path):
             settings, routes.model_copy(update={"materials_root": state}), worker_json
         )
     exchange = _managed_exchange(settings, routes, worker_json)
+    exchange._registry = registry = Registry(state)
     d = AccountDirectory(directory)
     admin = d.bootstrap(subject="admin").credential
     m = Material.model_validate(
@@ -115,17 +118,60 @@ def test_managed_routes_are_live_disjoint_and_subject_scoped(tmp_path):
     for invalid in ("admin", "../escape", "absent"):
         with pytest.raises(ExchangeError, match="forbidden"):
             exchange.resolve_route(invalid, "phone:fixture", m)
+        with pytest.raises(ExchangeError, match="forbidden"):
+            asyncio.run(exchange.list_materials(invalid, None))
+    for cursor in json.loads('[true,false,0,-1,1.0,"1",9223372036854775808]'):
+        with pytest.raises(ExchangeError, match="invalid_request"):
+            asyncio.run(exchange.list_materials("alice", cursor))
     assert not list(materials.iterdir())
     for subject in ("alice", "bob"):
         a = d.create(admin, subject=subject)
         d.request_initialization(a.credential)
         assert d.finish_initialization(subject, ready=True)
-        inbox, _ = exchange.resolve_route(subject, "phone:fixture", m)
+        empty = {"items": [], "next_before": None}
+        assert asyncio.run(exchange.list_materials(subject, None)) == empty
+        assert not (materials / hashlib.sha256(subject.encode()).hexdigest()).exists()
+        device = Device(
+            uuid4().hex, hashlib.sha256(subject.encode()).hexdigest(), subject, "synthetic", 1
+        )
+        registry.activate(device)
+        source = "phone:" + device.device_id
+        inbox, route = exchange.resolve_route(subject, source, m)
+        assert route is not None and not isinstance(route, Policy)
+        receipt = inbox.accept(source, m, BytesIO(b"synthetic"), Policy([route]))
+        # A row not owned by a registered device must not leak from a shared/misrouted inbox.
+        _, stray = exchange.resolve_route(subject, "phone:other", m)
+        assert stray is not None and not isinstance(stray, Policy)
+        inbox.accept("phone:other", m, BytesIO(b"private"), Policy([stray]))
+        expected = {
+            "items": [
+                dict(
+                    id=receipt.id,
+                    kind=m.kind,
+                    media_type=m.media_type,
+                    captured_at=m.captured_at,
+                    ended_at=None,
+                    size=9,
+                    state="accepted",
+                )
+            ],
+            "next_before": None,
+        }
+        assert asyncio.run(exchange.list_materials(subject, None)) == expected
+        registry.revoke(subject, device.device_id, 2)
+        assert asyncio.run(exchange.list_materials(subject, None)) == expected
+        registry.activate(device)
+        # The cache is empty after a restart. Reading must not need a fresh upload.
+        reopened = _managed_exchange(settings, routes, worker_json)
+        reopened._registry = registry
+        assert asyncio.run(reopened.list_materials(subject, None)) == expected
         assert inbox.root == materials / hashlib.sha256(subject.encode()).hexdigest()
         assert stat.S_IMODE(inbox.root.stat().st_mode) == 0o700
         d.disable(admin, subject=subject, expected_revision=d.authenticate(a.credential).revision)
         with pytest.raises(ExchangeError, match="forbidden"):
             exchange.resolve_route(subject, "phone:fixture", m)
+        with pytest.raises(ExchangeError, match="forbidden"):
+            asyncio.run(reopened.list_materials(subject, None))
     assert len(list(materials.iterdir())) == 2
 
 
@@ -300,6 +346,9 @@ def test_process_pair_restart_reconnect_and_material_idempotence(
                 for account in (alice, bob):
                     assert directory.request_initialization(account.credential) == "pending"
                     assert directory.finish_initialization(account.account.subject, ready=True)
+                empty = {"items": [], "next_before": None}
+                assert await proxy.list_materials("alice", None) == empty
+                assert not list(root.iterdir())
                 invitation = await proxy.create_invitation("alice")
                 token = parse_qs(urlsplit(invitation["link"]).query)["token"][0]
                 redeemed = await proxy.redeem(token, str(phone.id()), "Synthetic phone")
@@ -327,12 +376,20 @@ def test_process_pair_restart_reconnect_and_material_idempotence(
                     assert receipt["state"] == ("dispatched" if path == context else "accepted")
                     receipts.append((args, receipt))
                 assert len({r["id"] for _, r in receipts}) == 2
+                page = await proxy.list_materials("alice", None)
+                assert [row["id"] for row in page["items"]] == [
+                    r["id"] for _, r in reversed(receipts)
+                ]
+                assert [row["state"] for row in page["items"]] == ["dispatched", "accepted"]
+                assert page["next_before"] is None
+                assert await proxy.list_materials("bob", None) == empty
                 assert not await proxy.revoke("bob", redeemed["device_id"])
                 assert await proxy.list_devices("bob") == []
                 conn.close(0, b"restart")
             assert first.returncode == 0 and not rpc.exists()
             async with running() as second:
                 assert second.pid != first.pid
+                assert await proxy.list_materials("alice", None) == page
                 assert [d["device_id"] for d in await proxy.list_devices("alice")] == [
                     redeemed["device_id"]
                 ]
@@ -357,6 +414,8 @@ def test_process_pair_restart_reconnect_and_material_idempotence(
                     expected_revision=directory.authenticate(alice.credential).revision,
                 )
                 assert await command("material.submit", staged) == {"error": "forbidden"}
+                with pytest.raises(SocketExchangeError, match="forbidden"):
+                    await proxy.list_materials("alice", None)
                 pending = directory.request_purge(
                     admin,
                     subject="alice",

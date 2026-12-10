@@ -6,8 +6,8 @@ import math
 from typing import Any, Literal, Self
 
 from ear_contracts import is_id
+from ear_contracts.action_commands import Command, Interval
 from ear_contracts.base import Id
-from ear_extraction.domain import Command, Interval
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ear_api.directory_primitives import MAX_REVISION as MAX_REVISION

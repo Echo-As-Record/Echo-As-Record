@@ -136,6 +136,41 @@ def principal():
     return Principal(new_id(), "adapter", frozenset(), frozenset())
 
 
+def test_scoped_publication_binds_one_task_placement_for_the_entire_packet(principal):
+    policy = RecordingPublishPolicy(principal.id, PROFILE, task_placement=True)
+    exact = RecordingPublishPolicy(principal.id, PROFILE)
+    with pytest.raises(ValueError):
+        RecordingPublishPolicy(principal.id, task_placement=True)
+    for suffix in (".g1.a1.cuda-cpu-cpu", ".g2147483647.a2.cpu-cpu-cpu"):
+        capture, ops, ctx = packet(version=VERSION + suffix)
+        policy.authorize_batch(principal, ops, ctx, capture)
+        with pytest.raises(PermissionDenied):
+            exact.authorize_batch(principal, ops, ctx, capture)
+        with pytest.raises(PermissionDenied):
+            policy.authorize_batch(replace(principal, id=new_id()), ops, ctx, capture)
+        with pytest.raises(PermissionDenied):
+            policy.authorize_batch(
+                principal,
+                (
+                    *ops[:-1],
+                    raw_change(ops[-1], preprocessor_version="0.1.0+synthetic-1.g7.a2.cpu-cpu-cpu"),
+                ),
+                ctx,
+                capture,
+            )
+    for suffix in (
+        "",
+        ".g0.a1.cpu-cpu-cpu",
+        ".g1.a1.cpu-cuda-cpu",
+        ".g2.a2147483648.cpu-cpu-cpu",
+        "x.g1.a1.cpu-cpu-cpu",
+        ".g1.a1.cpu-cpu-cpu.x",
+    ):
+        capture, ops, ctx = packet(version=VERSION + suffix)
+        with pytest.raises(PermissionDenied):
+            policy.authorize_batch(principal, ops, ctx, capture)
+
+
 def test_config_and_silent_or_full_native_packet(principal):
     policy = RecordingPublishPolicy.from_env({"EAR_RECORDING_PUBLISH_PRINCIPAL_ID": principal.id})
     assert not RecordingPublishPolicy.from_env({}).scoped(principal)

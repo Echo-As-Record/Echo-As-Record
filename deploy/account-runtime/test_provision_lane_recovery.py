@@ -16,7 +16,7 @@ import pytest
 from ear_contracts import LLMCallRecord, new_id
 from ear_llm_gateway import Gateway
 from ear_llm_gateway.journal import Journal
-from ear_llm_gateway.models import GatewayError
+from ear_llm_gateway.models import CallRequest, GatewayError
 from ear_storage_client import Context, MemoryStorage, PutSystemRecord
 
 
@@ -42,14 +42,13 @@ def lane_runtime(tmp_path, monkeypatch):
         signals={},
         hook=None,
         gateway=None,
-        provider=Mock(),
     )
-    state.provider.complete.side_effect = AssertionError("model calls forbidden")
     state.writer = state.store.client("llm_gateway")
     documents = {
         root / "services.json": {
             "dsn": "synthetic-unused",
             "recording_profile": "synthetic",
+            "account_models_disabled": True,
             "approved_base_urls": [],
         },
         root / "identities" / "recording.json": {"id": "synthetic"},
@@ -61,7 +60,6 @@ def lane_runtime(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "HealthProbe", lambda *a: object())
     monkeypatch.setattr(runtime, "RecordingPublishPolicy", lambda *a: object())
     monkeypatch.setattr(runtime, "RelayStore", lambda *a: object())
-    monkeypatch.setattr(runtime, "AccountProfileProvider", lambda **k: state.provider)
     monkeypatch.setattr(runtime, "storage_app", lambda *a, **k: "storage")
     monkeypatch.setattr(runtime, "gateway_app", lambda gateway: "gateway")
     monkeypatch.setattr(runtime, "_listen", lambda port: nullcontext(object()))
@@ -149,7 +147,6 @@ def lane_runtime(tmp_path, monkeypatch):
 
     state.run = run
     yield state
-    state.provider.complete.assert_not_called()
     assert all(server.should_exit for server in state.servers)
 
 
@@ -206,6 +203,33 @@ def test_drains_all_batches_before_gateway_listens(lane_runtime, count):
         for call_id, original in before.items():
             assert journal.get(call_id, "extraction") == {**original, "phase": "saved"}
             assert state.writer.get_system_record(call_id).data_type == "llm_call"
+
+
+def test_stock_lane_has_no_provider_fallback(lane_runtime, monkeypatch):
+    state = lane_runtime
+    untouched = Mock(side_effect=AssertionError("disabled models must not consult a profile"))
+    monkeypatch.setattr("ear_llm_gateway.account_profile._read_profile", untouched)
+    call = CallRequest(
+        call_id=new_id(),
+        module="extraction",
+        purpose="synthetic",
+        model="default",
+        root_feedback_id="system",
+        depth=0,
+        data={"text": "synthetic"},
+    )
+
+    def check():
+        state.gateway.callers = lambda token: nullcontext(state.store.client("extraction"))
+        with pytest.raises(GatewayError) as error:
+            state.gateway.complete("synthetic", call)
+        assert (error.value.status, error.value.code) == (503, "account_model_unavailable")
+        assert state.gateway.journal.get(call.call_id, "extraction") is None
+
+    state.hook = check
+    asyncio.run(asyncio.wait_for(state.run(), timeout=10))
+    assert "gateway_listen" in state.events
+    untouched.assert_not_called()
 
 
 def test_full_quarantine_batch_does_not_hide_following_audit(lane_runtime):

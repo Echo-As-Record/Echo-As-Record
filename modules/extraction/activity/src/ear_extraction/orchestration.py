@@ -24,6 +24,7 @@ from ear_contracts import (
     format_utc,
     is_id,
 )
+from ear_contracts.action_commands import CONSUMER as CONSUMER
 from ear_llm_gateway import GatewayClient
 from ear_storage_client import (
     AssertTypeRevision,
@@ -103,7 +104,6 @@ from ear_extraction.suggestions import suggestion_operations
 from ear_extraction.timeline_preview import HostedWindowReview
 
 logger = logging.getLogger(__name__)
-CONSUMER = "extraction.jobs"
 COMPLETION_CONSUMER = "extraction.completion"
 DEFAULT_TRANSCRIPT_MAX_CALLS = 5
 COURSE_MAX_CALLS_PER_WINDOW = 5  # At most 120 across the validated 24-window allowlist.

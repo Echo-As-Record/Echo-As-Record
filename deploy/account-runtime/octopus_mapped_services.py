@@ -439,11 +439,11 @@ async def serve(
 
 
 def _writer_config(directory: int, subject: str) -> dict:
-    from ear_llm_gateway.account_profile import validate_model_base_url
+    from account_model_policy import approved_lane_bases
 
     data = _read(directory, "writer.json")
     _require(
-        set(data)
+        set(data) - {"account_models_disabled"}
         == {
             "version",
             "subject",
@@ -462,11 +462,7 @@ def _writer_config(directory: int, subject: str) -> dict:
     _require(1024 <= storage_port <= 65535 and storage_port != port)
     _require(url == f"http://127.0.0.1:{storage_port}")
     _require(type(data["storage_token"]) is str and bool(_TOKEN.fullmatch(data["storage_token"])))
-    bases = data["approved_base_urls"]
-    _require(type(bases) is list and bool(bases) and all(type(b) is str for b in bases))
-    _require(len(set(bases)) == len(bases))
-    for base in bases:
-        validate_model_base_url(base)
+    approved_lane_bases(data)
     return data
 
 
@@ -598,8 +594,8 @@ async def serve_gateway(
 ) -> None:
     """Mapped-only, one worker, stock profile/Gateway/Journal and pre-listen recovery."""
     # Lazy: the host entrypoint never even needs to compose these objects.
+    from account_model_policy import lane_provider
     from ear_llm_gateway import Gateway
-    from ear_llm_gateway.account_profile import AccountProfileProvider
     from ear_llm_gateway.http import create_app
     from ear_storage_client.remote import RemoteStorageClient
 
@@ -620,10 +616,7 @@ async def serve_gateway(
             journal = stack.enter_context(
                 open_journal(journal_root, subject, initialize=initialize)
             )
-            provider = AccountProfileProvider(
-                profile_file=profile,
-                approved_base_urls=tuple(config["approved_base_urls"]),
-            )
+            provider = lane_provider(profile, config)
             # RemoteStorageClient authenticates during construction. Keep the
             # signal loop responsive, but shield/join that thread as well.
             writer = stack.enter_context(

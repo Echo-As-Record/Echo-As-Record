@@ -4,7 +4,7 @@
     "id": "recording_upload",
     "name": "录音预处理",
     "category": "preprocessing",
-    "description": "录音上传开关不启动处理服务。独立服务就绪后，只处理切换后接收的录音；实时状态见录音上传页。",
+    "description": "完整发行包启用后自动准备本地识别，仅处理首次激活后收到的新录音。精简版仅收件，状态见录音上传页。",
     "version": "0.1.0"
   },
   "config": {},
@@ -26,7 +26,7 @@
         "scope": "system",
         "type": "string",
         "label": "MOSS 计算设备",
-        "description": "语音转写使用 CPU 或 CUDA GPU。",
+        "description": "优先使用所选设备。CPU 发行包或无 GPU 时使用 CPU。",
         "default": "cuda",
         "choices": [
           "cpu",
@@ -57,6 +57,60 @@
           "cuda"
         ],
         "apply": "restart"
+      },
+      "auto_process": {
+        "scope": "system",
+        "type": "boolean",
+        "label": "自动处理上传的录音",
+        "description": "关闭后仍接收手机和网页上传，待处理录音保留在队列中，不再领取新任务。已开始的任务不受影响。重新开启后继续处理队列。",
+        "default": true,
+        "apply": "live"
+      },
+      "resident": {
+        "scope": "system",
+        "type": "boolean",
+        "label": "单条录音内常驻模型",
+        "description": "内置识别在同一条录音的多个窗口间复用模型，任务结束后释放。关闭后逐窗口加载。仅对新任务生效。",
+        "default": true,
+        "apply": "live"
+      },
+      "split_threshold": {
+        "scope": "system",
+        "type": "number",
+        "label": "识别失败时的切分阈值（秒）",
+        "description": "内置识别失败时，时长达到阈值的窗口会对半切分并分别重试。更短的窗口仍失败时标记缺口。可填 1～30 秒，仅对新任务生效。",
+        "default": 1.0,
+        "min": 1,
+        "max": 30,
+        "apply": "live"
+      },
+      "dynamic_tokens": {
+        "scope": "system",
+        "type": "boolean",
+        "label": "按窗口时长调整生成上限",
+        "description": "内置 MOSS 为每个窗口分配 64 个基础 token，再按音频时长增加预算，至少 128 个且不超过单窗口上限。关闭后使用固定上限。仅对新任务生效。",
+        "default": true,
+        "apply": "live"
+      },
+      "tokens_per_second": {
+        "scope": "system",
+        "type": "integer",
+        "label": "每秒音频增加的 token 数",
+        "description": "可填 8～128 的整数。仅在动态调整开启时使用，适用于新任务的首轮窗口和切分后的子窗口。",
+        "default": 32,
+        "min": 8,
+        "max": 128,
+        "apply": "live"
+      },
+      "max_new_tokens": {
+        "scope": "system",
+        "type": "integer",
+        "label": "单窗口生成上限（token）",
+        "description": "可填 128～2048 的整数。动态和固定模式均受此限制。上限过低可能导致更多切分或识别缺口。仅对新任务生效。",
+        "default": 2048,
+        "min": 128,
+        "max": 2048,
+        "apply": "live"
       }
     }
   },

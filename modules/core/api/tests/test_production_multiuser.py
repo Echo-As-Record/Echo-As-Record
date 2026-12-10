@@ -235,12 +235,12 @@ def test_admin_grants_origin_and_closed_routes(production):
         "/v1/user-modules",
         "/v1/settings/module-controls",
         "/v1/settings/account-model",
-        "/v1/module-worker/claim",
+        "/v1/module-tasks/claim",
         "/v1/actions/no/execution",
         "/results/module-assets/recording_demo/recording.js",
     ):
         assert web.get(path, headers=auth(KEY_A)).status_code == 404
-    assert web.post("/v1/module-worker/claim", headers=auth(KEY_A), json={}).status_code == 404
+    assert web.post("/v1/module-tasks/claim", headers=auth(KEY_A), json={}).status_code == 404
     assert web.get("/health/ready").status_code == 401
     assert web.get("/health/live", headers={"Host": "127.0.0.1:8086"}).status_code == 403
     assert web.get("/health/ready", headers={"Host": "127.0.0.1:8086"}).status_code == 403
@@ -358,7 +358,7 @@ def test_operator_and_new_lane_cannot_read_owner_spool(production, tmp_path):
         "gps-vs-gps",
         "interaction-catalog",
         "interaction-roots",
-        "interaction-worker",
+        "interaction-caller",
         "external-catalog",
         "external-runtime",
         "action-execution",
@@ -409,8 +409,8 @@ def test_production_config_rejects_unsafe_modes_grants_and_collisions(tmp_path, 
         cfg["interaction_catalog_directory"] = str(tmp_path)
     elif case == "interaction-roots":
         cfg["interaction_roots"] = {}
-    elif case == "interaction-worker":
-        cfg["interaction_workers"] = [
+    elif case == "interaction-caller":
+        cfg["interaction_callers"] = [
             {
                 "subject": a["bindings"][0]["subject"],
                 "token": "T" * 43,

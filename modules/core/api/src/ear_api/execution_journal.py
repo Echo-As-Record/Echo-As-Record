@@ -15,8 +15,8 @@ import threading
 from pathlib import Path
 from typing import Literal
 
+from ear_contracts.action_commands import Command
 from ear_contracts.base import Id
-from ear_extraction.domain import Command
 from pydantic import BaseModel, ConfigDict, Field
 
 

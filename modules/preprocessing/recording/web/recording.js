@@ -24,7 +24,15 @@
     }
     return JOB_STATES.get(state);
   }
-  function recordingLane(enabled, processing) {
+  function recordingLane(enabled, processing, runtime) {
+    if (enabled === true && runtime) {
+      if (runtime.state === 'paused') return '自动处理已暂停，仍可上传录音；重新开启后将继续处理队列。';
+      const device = runtime.device === 'cuda' ? 'GPU' : 'CPU';
+      if (runtime.state === 'starting') return `正在检查本地解码器和识别模型（${device}）。`;
+      if (runtime.state === 'unavailable') return '本地录音处理暂不可用，请检查模块发行包、隔离支持和计算资源。';
+      if (runtime.state === 'waiting' && !processing) return '已收件，等待本地处理服务。';
+      if (runtime.state === 'ready' && processing) return `本地录音处理已就绪（${device}），只自动处理首次激活后新收到的录音。`;
+    }
     if (enabled === false) return '录音上传已停用，处理已暂停；仍可查看已有记录。';
     if (enabled !== true || typeof processing !== 'boolean') return '暂时无法确认录音处理状态。';
     return processing ? '录音处理服务已就绪；结果须等待入库确认。' : '录音处理未就绪，当前仅收件。';
@@ -57,7 +65,7 @@
     if (typeof data?.enabled !== 'boolean' || !Array.isArray(data.items) || data.items.length > max ||
         !data.items.every(validReceipt) || new Set(data.items.map(row => row.id)).size !== data.items.length) throw Error();
     return {enabled:data.enabled, processing:data.enabled && typeof data.processing === 'boolean' ? data.processing : undefined,
-      items:data.items};
+      ...(data.runtime ? {runtime:data.runtime} : {}), items:data.items};
   }
   async function readReceipt(request, id, signal) {
     const row = await request(`${endpoint}/${id}`,signal,{timeout:20000});
@@ -88,6 +96,15 @@
     const output = el('section');
     output.append(el('h3',null,'已确认入库的录音结果'),
       el('p','subtle',`录音时间（UTC）：${data.recording.start} — ${data.recording.end}`));
+    if (data.recognition_gaps !== undefined) {
+      const gaps = data.recognition_gaps;
+      if (!Array.isArray(gaps) || !gaps.length || !gaps.every(pair => Array.isArray(pair) && pair.length === 2 &&
+          pair.every(t => moduleUtc(t) !== null) && moduleUtc(pair[0]) < moduleUtc(pair[1]))) throw Error();
+      const details = el('details');
+      details.append(el('summary',null,`仅部分识别：${gaps.length} 个片段未能识别，不代表静音。查看缺口（UTC）`));
+      for (const [start,end] of gaps) details.append(el('p','subtle',`${start} — ${end}`));
+      output.append(details);
+    }
     function resultPage(name, data, section, seen) {
       const part = data?.[name];
       if (!intervalOk(data?.recording) || data.recording.id !== recordingId || !Array.isArray(part?.items) ||

@@ -45,12 +45,12 @@ local inbox binding and has no Storage or model access. Optional
 clients indicate configuration, not service health. The context manager (or `close()`) closes the
 owned HTTP clients, not the independent module process or any durable queue.
 
-## Optional worker readiness heartbeat
+## Optional module readiness heartbeat
 
 Pass `runtime_directory=Path("/run/ear/modules/my_module")` to `ModuleContext.connect()`
-if the worker should report readiness. The operator must provision the directory: use an
+if the module should report readiness. The operator must provision the directory: use an
 existing absolute, canonical path whose final component matches the authenticated module ID.
-Symlinks are not allowed in the path. Give only that module's worker write access and give
+Symlinks are not allowed in the path. Give only that module write access and give
 the API enough access to read the marker through the deployment's directory permissions/ACLs.
 The SDK neither derives the path nor creates the directory.
 
@@ -85,12 +85,12 @@ uploads use the existing intake protocol, not this SDK. See the
 ## Durable module interactions
 
 For trusted co-located processes, use `ModuleInteractions(directory)` on the parent API side
-and pass `interaction_directory=directory` to the worker's `ModuleContext.connect()`.
-For an isolated worker, use the HTTP handoff below instead of mounting the interaction store.
+and pass `interaction_directory=directory` to the module's `ModuleContext.connect()`.
+For an isolated module, use the HTTP handoff below instead of mounting the interaction store.
 This local capability works without Storage or the model gateway. The operator provisions one
 existing, absolute, canonical `0700` directory per account and module. Bind it from trusted configuration, not
 from a request path or a claimed identity. The SDK does not receive an account ID or choose a
-binding. The parent and worker must both run with the directory owner's effective UID and
+binding. The parent and module must both run with the directory owner's effective UID and
 share a filesystem that honors POSIX `flock`, SQLite file locks and `fsync`. Do not replace,
 remount, or restore the directory while it is in use. Only these trusted processes should
 access it; this is not a sandbox or a substitute for API authorization.
@@ -116,7 +116,7 @@ def handle(request_id: str, payload: dict, settings: dict) -> dict:
 with ModuleContext.connect("my_module", interaction_directory=Path(configured_directory)) as ctx:
     assert ctx.interactions is not None
     ctx.interactions.initialize({"enabled": True})  # Same validated defaults as the API.
-    ctx.interactions.run_once(handle)  # Call repeatedly from your own worker loop.
+    ctx.interactions.run_once(handle)  # Call repeatedly from your own module loop.
 ```
 
 - `submit(request_id, payload)` accepts a lowercase canonical UUIDv4 or UUIDv7. Resubmitting
@@ -126,9 +126,9 @@ with ModuleContext.connect("my_module", interaction_directory=Path(configured_di
   or echo internal inputs. `jobs()` returns at most 100 summaries (newest submissions first)
   with only `request_id` and `state`; payloads and settings never appear in job responses.
 - `run_once(handler)` runs one queued job, oldest first, after durably changing its state to
-  `processing`. It returns the job or `None` if idle or another worker holds the binding's
-  worker lock. A handler exception or invalid result changes the job to `blocked` without
-  exposing internal details. If the worker dies, the next worker to acquire the lock changes
+  `processing`. It returns the job or `None` if idle or another process holds the binding's
+  execution lock. A handler exception or invalid result changes the job to `blocked` without
+  exposing internal details. If a process dies, the next process to acquire the lock changes
   the abandoned `processing` job to `blocked` before claiming another job. A blocked ID is
   never executed again: reconcile any uncertain external effects before submitting fresh work
   under a new ID. This mechanism does not grant permission to perform external actions.
@@ -146,11 +146,11 @@ with ModuleContext.connect("my_module", interaction_directory=Path(configured_di
 | `InteractionCapacity` | 409 | `queue_full`, `history_full`, `revision_exhausted`, `json_too_large` |
 | `ValueError` | 422 | Invalid UUID, revision or JSON input |
 
-## Remote worker tasks over HTTP
+## Remote module tasks over HTTP
 
-Configure all three values from trusted deployment configuration: `interaction_worker_url`
-(the isolated API origin, without a route), `interaction_worker_token` (the dedicated module
-worker bearer), and `interaction_worker_host` (the API's expected public `Host`, including its
+Configure all three values from trusted deployment configuration: `interaction_caller_url`
+(the isolated API origin, without a route), `interaction_caller_token` (the dedicated module
+caller bearer), and `interaction_caller_host` (the API's expected public `Host`, including its
 port if configured, without a scheme). The connection goes to the URL, not the `Host` header.
 Use plain HTTP only on an isolated network; HTTPS verifies the URL's host. The client sends the
 configured `Host` as-is, does not use proxy or credential settings from the environment, and
@@ -166,29 +166,38 @@ def handle(request_id: str, payload: dict, settings: dict) -> dict:
 
 with ModuleContext.connect(
     "my_module",
-    interaction_worker_url=worker_api_origin,
-    interaction_worker_token=worker_token,
-    interaction_worker_host=expected_public_host,
+    interaction_caller_url=task_api_origin,
+    interaction_caller_token=caller_token,
+    interaction_caller_host=expected_public_host,
 ) as ctx:
     assert ctx.tasks is not None
-    job = ctx.tasks.run_once(handle)  # Call from your worker loop; back off when idle.
+    job = ctx.tasks.run_once(handle)  # Call from your module loop; back off when idle.
 ```
 
-`ctx.tasks` has no settings, submission, or job-query API. It never opens the interaction
-store or sends an account or module selector: the API binds the bearer to one account and one
-module. You do not need `interaction_directory`, Storage credentials, or any shared files.
-`ctx.interactions` remains the separate, local-only capability.
+`ctx.tasks` is a `ModuleTaskClient` (also importable from `ear_module_sdk.tasks`).
+It uses `POST /v1/module-tasks/claim` and `POST /v1/module-tasks/complete`, never opens the
+interaction store, and sends no account or module selector. The API binds the bearer to one
+account and one module. The deployment grants access through `interaction_callers` or
+`managed_module_callers`; the SDK does not configure these grants. A managed caller can use
+`task_settings()` (`GET /v1/module-tasks/settings`) once at the start of a task to obtain a
+`TaskSettings` snapshot. Do not refresh a claim's settings during execution. There is no
+settings-write, submission or job-query API. You do not need `interaction_directory`, Storage
+credentials or shared files. `ctx.interactions` remains the separate, local-only capability.
+
+For a managed material delivery, use `ManagedMaterialConsumer(origin, caller_token, module_id)`
+from `ear_module_sdk.managed_materials` with the assigned one-use ticket. The material client
+uses the same claim and complete routes; pass the ticket through unchanged.
 
 `run_once` calls the handler only for a validated claim and passes the request ID, payload,
 and claim-time settings snapshot (`revision` and `values`). It returns `None` for idle or busy,
 or the confirmed `succeeded`/`blocked` job. Handler exceptions, invalid results, and results
-containing the current worker token or claim ID are sent as `result: null` to block the job.
+containing the current caller token or claim ID are sent as `result: null` to block the job.
 Return only caller-visible data. Payloads and results are limited to 16 KiB each, and settings
 values to 64 KiB, measured as compact UTF-8 JSON. Requests have explicit timeouts and bounded
 response bodies.
 
-A failed claim raises `WorkerError` without running the handler. If the handler ran but the
-completion was not confirmed, `run_once` raises `WorkerCompletionUnknown` with the
+A failed claim raises `ModuleTaskError` without running the handler. If the handler ran but the
+completion was not confirmed, `run_once` raises `ModuleTaskCompletionUnknown` with the
 `request_id` for reconciliation. Neither exception includes response bodies, credentials, or
 claim IDs. The SDK makes one attempt per HTTP call. Do not rerun the handler or submit a new
 job to retry an uncertain completion; the protocol only permits replaying the same claim and

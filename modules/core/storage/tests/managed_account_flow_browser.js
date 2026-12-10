@@ -14,8 +14,8 @@ const feedback = '/v1/feedback';
 const uuid7 = '[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
 const statusRoute = new RegExp(`^${feedback}/(${uuid7})/status$`);
 function requireThat(ok, label) { if (!ok) throw Error(label); }
-async function waitFor(label, check) {
-  const deadline = Date.now() + 12000;
+async function waitFor(label, check, timeout = 12000) {
+  const deadline = Date.now() + timeout;
   do { if (await check()) return; await sleep(60); } while (Date.now() < deadline);
   throw Error(`${label} was not observed`);
 }
@@ -110,7 +110,7 @@ async function main() {
       const previous = await page('performance.timeOrigin');
       await cdp('Page.navigate', {url:origin + '/results/' + target});
       await waitFor('account sign-in form', () => page(`location.origin === ${q(origin)} &&
-        performance.timeOrigin !== ${q(previous)} && location.search === '?view=settings&item=account' &&
+        performance.timeOrigin !== ${q(previous)} && document.readyState === 'complete' && location.search === '?view=settings&item=account' &&
         ${visible('#account-settings-panel #connect-form')}`));
       await fill('#token', token);
       await click('#connect-form button[type="submit"]');
@@ -135,11 +135,24 @@ async function main() {
         credential = await page(`document.querySelector('#managed-credential').value`);
         await click('#managed-dismiss');
         requireThat(await page(`!document.querySelector('#managed-credential').value && !localStorage.length && !sessionStorage.length && !document.cookie`), 'credential dismissal did not clear');
+      } else if (action === 'directory_only') {
+        await login(token, '?view=settings&item=account');
+        await waitFor('account directory-only UI', () => page(`${status('#multiuser-subject', subject)} &&
+          ${status('#managed-current-role', '普通账号')} && ${status('#managed-lane-status', '未配置个人数据环境')} &&
+          !(${visible('#account-runtime-initialize')}) && !(${visible('#managed-create')})`));
+        requireThat(sent(runtime).length === 0, 'browser submitted an unavailable initialization');
       } else if (action === 'uninitialized') {
         await login(token, '?view=settings&item=account');
-        await waitFor('uninitialized account UI', () => page(`${status('#multiuser-subject', subject)} &&
-          ${status('#account-runtime-status', '尚未初始化个人数据环境')} &&
-          ${visible('#account-runtime-initialize')} && !document.querySelector('#account-runtime-initialize').disabled`));
+        const conditions = [status('#multiuser-subject', subject),
+          status('#account-runtime-status', '尚未初始化个人数据环境'),
+          visible('#account-runtime-initialize'), `!document.querySelector('#account-runtime-initialize')?.disabled`];
+        try {
+          await waitFor('uninitialized account UI', () => page(conditions.join(' && ')));
+        } catch (error) {
+          const [identity, statusText, button, enabled, online] = await page(`[${conditions.join(',')},navigator.onLine]`);
+          console.error('browser checks', {identity, statusText, button, enabled, online});
+          throw error;
+        }
         requireThat(sent(runtime).length === 0, 'initialization POST before click');
         requireThat(!await page(visible('#recording-extract')), 'browser exposed extraction before READY');
       } else if (action === 'initialize_any') {
@@ -154,11 +167,38 @@ async function main() {
         await expectPost(runtime, 202);
         await waitFor('pending initialization UI', () => page(`${status('#account-runtime-status', '正在初始化个人数据环境')} &&
           !(${visible('#account-runtime-initialize')})`));
-      } else if (action === 'ready') {
-        await waitFor('ready initialization UI on the same login', () => page(`${status('#multiuser-subject', subject)} &&
-          ${status('#account-runtime-status', '个人数据环境已就绪')} && !(${visible('#managed-lane-status')}) &&
-          !(${visible('#account-runtime-initialize')})`));
-        requireThat(sent(runtime).length === 1, 'ready UI resubmitted initialization');
+      } else if (action === 'ready' || action === 'login_ready') {
+        if (action === 'login_ready') {
+          // The settings root opens the account panel even with no applications.
+          // Signing in from the explicit account route would redirect home.
+          await login(token, '?view=settings');
+        }
+        // A cold service needs to finish broker, database and process checks.
+        // Observe the real poll cycle; never resubmit a pending initialization.
+        try {
+          await waitFor('ready initialization UI on the same login', () => page(`${status('#multiuser-subject', subject)} &&
+            ${status('#account-runtime-status', '个人数据环境已就绪')} && !(${visible('#managed-lane-status')}) &&
+            !(${visible('#account-runtime-initialize')})`), 35000);
+        } catch (error) {
+          const checks = await page(`[${status('#account-runtime-status', '正在初始化')},
+            ${status('#account-runtime-status', '服务已报告就绪')}, ${visible('#managed-lane-status')}, navigator.onLine]`);
+          console.error('browser pending, session unavailable, lane locked, online', checks);
+          throw error;
+        }
+        requireThat(sent(runtime).length === (action === 'ready' ? 1 : 0), 'ready UI resubmitted initialization');
+      } else if (action === 'personal_module' || action === 'personal_recording') {
+        // Independent of a model provider: exercise the account's own durable switch.
+        const [pane, id] = action === 'personal_recording'
+          ? ['preprocessing-modules', 'recording_upload'] : ['application-modules', 'activity_notes'];
+        const link = `#results-settings-nav a[href$="item=${pane}"]`;
+        await waitFor('browser account module navigation', () => page(visible(link)));
+        await click(link);
+        const row = `[data-policy-module="${id}"]`;
+        const toggle = row + ' button';
+        await waitFor('browser private module switch', () => page(`${visible(toggle)} && !document.querySelector(${q(toggle)}).disabled`));
+        requireThat(await page(status(row + ' dd', '已停用')), 'account inherited another switch');
+        await click(toggle);
+        await waitFor('browser saved private module switch', () => page(status(row + ' dd', '已启用')));
       } else if (action === 'configure') {
         const settings = id => `#results-settings-nav a[href$="item=${id}"]`;
         await waitFor('browser personal model settings', () => page(visible(settings('model-gateway'))));
@@ -254,12 +294,22 @@ async function main() {
   } finally {
     commands?.close();
     process.stdin.pause();
-    socket?.close();
     if (browser.pid && browser.exitCode === null && browser.signalCode === null) {
-      const exited = once(browser, 'exit', {signal:AbortSignal.timeout(2500)});
-      browser.kill();
-      await exited;
+      // Ask Chrome to flush the profile before the caller removes its private directory.
+      // A TERM during its final writes can leave the profile racing with test cleanup.
+      const exited = once(browser, 'exit', {signal:AbortSignal.timeout(6000)});
+      if (socket?.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({id: 2147483647, method:'Browser.close'}));
+      } else browser.kill();
+      try { await exited; } catch {
+        if (browser.exitCode === null && browser.signalCode === null) {
+          const killed = once(browser, 'exit', {signal:AbortSignal.timeout(3000)});
+          browser.kill('SIGKILL');
+          await killed;
+        }
+      }
     }
+    socket?.close();
   }
 }
 main().catch(error => {

@@ -622,7 +622,7 @@ raise SystemExit(module.main(sys.argv[2:]))
     # Unit files really belong to the test process; the opt-in exec proof keeps
     # verify_manifest's strict host-1000 default and receives no identity patch.
     verify_manifest(out, manifest, owner=(os.geteuid(), os.getegid()))
-    for name in ("existing_accounts.py", "octopus_existing_runtime.py"):
+    for name in ("existing_accounts.py", "octopus_existing_runtime.py", "account_model_policy.py"):
         source = f"deploy/account-runtime/{name}"
         destination = f"opt/ear-c32/{name}"
         expected = builder.digest(HERE / name)

@@ -12,6 +12,9 @@ earlink = ["earlink-pc @ git+https://github.com/Echo-As-Record/EarLink.git@2ebfa
 # not an HTTP API process. The SDK is installed at build time, never at worker start.
 worker = ["ear-device-exchange[earlink]", "ear-api", "uvicorn>=0.34"]
 
+[project.entry-points."ear.builtin.v1"]
+device_exchange = "ear_device_exchange.materials"
+
 [project.scripts]
 ear-device-exchange-worker = "ear_device_exchange.worker:main"
 

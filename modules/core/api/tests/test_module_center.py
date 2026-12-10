@@ -412,7 +412,7 @@ def test_new_center_accepts_old_socket_list_without_projecting_retired_results(b
     monkeypatch.setattr(ModuleCenter, "_request", legacy_request)
     result = ModuleCenter(path).list_modules(recording_configured=True, location_configured=True)
     rows = {m["id"]: m for m in result["modules"]}
-    assert set(rows) == BASE_MODULES | {"recording_upload"}
+    assert set(rows) == BASE_MODULES | {"recording_upload", "raw_materials"}
     assert rows["legacy_ear"]["category"] == "collection"
     assert rows["legacy_ear"]["manageable"] is True
 

@@ -225,6 +225,8 @@ def test_stock_preexisting_writer_excludes_wrapper(journal_root):
         ("gateway_port", True),
         ("gateway_port", 18001),
         ("approved_base_urls", []),
+        ("account_models_disabled", True),  # Cannot keep approved providers in disabled mode.
+        ("account_models_disabled", "false"),
         ("approved_base_urls", ["http://synthetic.example"]),
         ("extra", "bad"),
     ],
@@ -366,7 +368,6 @@ def gateway_runtime(tmp_path, monkeypatch):
             state.constructor_hook()
         assert threading.get_ident() != state.loop_thread
         state.provider = kwargs["provider"]
-        assert isinstance(state.provider, AccountProfileProvider)
         state.gateway = value = Gateway(**kwargs)
         original = value.recover_batch
 
@@ -688,8 +689,15 @@ def test_host_storage_and_stock_relay_only(tmp_path, monkeypatch, loopback, canc
     assert all(s.should_exit for s in servers)
 
 
-def test_stock_provider_consumes_synthetic_private_profile(gateway_runtime):
+@pytest.mark.parametrize("disabled", [False, True])
+def test_stock_gateway_respects_lane_model_policy(gateway_runtime, disabled):
     state = gateway_runtime
+    if disabled:
+        # A valid existing private profile must not authorize a call under the new policy.
+        dump(
+            state.root / "writer" / "writer.json",
+            config() | {"account_models_disabled": True, "approved_base_urls": []},
+        )
     asyncio.run(state.run())
     # Resolve only; no provider completion or outbound request.
     call = CallRequest(
@@ -701,18 +709,37 @@ def test_stock_provider_consumes_synthetic_private_profile(gateway_runtime):
         depth=0,
         data={"text": "synthetic"},
     )
-    prepared = state.provider.prepare_call(call, timeout=1)
-    assert prepared.model == "synthetic-model"
+    if disabled:
+        with pytest.raises(GatewayError) as exc:
+            state.provider.prepare_call(call, timeout=1)
+        assert (exc.value.status, exc.value.code) == (503, "account_model_unavailable")
+    else:
+        assert isinstance(state.provider, AccountProfileProvider)
+        assert state.provider.prepare_call(call, timeout=1).model == "synthetic-model"
 
 
-def test_launcher_journal_proc_fd_contract_is_explicit():
+def test_launcher_journal_proc_fd_contract_is_explicit(journal_root, monkeypatch):
     source = (HERE / "octopus_mapped_launcher.py").read_text()
     assert '"--pid"' in source and '"--fork"' in source
     assert 'linux.mount("proc", target, "proc"' in source
     assert '"subset=pid"' in source
-    assert "/proc/self/fd" in Journal.__init__.__code__.co_consts or "/proc/self/fd" in (
-        importlib.import_module("inspect").getsource(Journal.__init__)
-    )
+    # Observe the actual mapped launcher's SQLite open, not a substring of
+    # Journal.__init__. The proc-less portable subclass must not affect this path.
+    sqlite = importlib.import_module("sqlite3")
+    connect = sqlite.connect
+    opened = []
+
+    def recording_connect(database, *args, **kwargs):
+        path = Path(database)
+        assert path.parent.parent == Path("/proc/self/fd")
+        assert path.parent.name.isdecimal() and path.name == m._DB
+        assert path.parent.samefile(journal_root) and path.samefile(journal_root / m._DB)
+        opened.append(path)
+        return connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite, "connect", recording_connect)
+    with m.open_journal(journal_root, "alice", initialize=True):
+        assert len(opened) == 1
     assert "private PID namespace" in (m.__doc__ or "")
 
 

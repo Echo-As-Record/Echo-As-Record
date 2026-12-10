@@ -32,8 +32,11 @@ _AUDIO_SUFFIXES = {"audio/wav": ".wav", "audio/mp4": ".m4a"}
 class RecordingPublishPolicy:
     principal_id: str | None = None
     profile: str | None = None
+    task_placement: bool = False
 
     def __post_init__(self) -> None:
+        if type(self.task_placement) is not bool or (self.task_placement and self.profile is None):
+            raise ValueError("task placement requires a pinned profile")
         if self.principal_id is not None and not is_id(self.principal_id):
             raise ValueError("invalid recording-publish principal id")
         if self.profile is not None and (
@@ -70,6 +73,29 @@ class RecordingPublishPolicy:
             if self.profile is None
             else (NATIVE_ADAPTER_VERSION + "+" + self.profile)
         )
+        # Default deployments still require byte-for-byte equality. Only an
+        # explicitly configured placement lane accepts the versioned suffix.
+        # Bind the *entire* packet to the first record's exact task version.
+        if self.task_placement:
+            if (
+                not ops
+                or not isinstance(ops[0], AppendRaw)
+                or not isinstance(ops[0].record, NewSequentialRecord)
+            ):
+                raise PermissionDenied("access denied")
+            actual = "ear-native/" + ops[0].record.preprocessor_version
+            match = re.fullmatch(
+                re.escape(version)
+                + r"\.g([1-9][0-9]{0,9})\.a([1-9][0-9]{0,9})\.(cpu|cuda)-cpu-cpu",
+                actual,
+            )
+            if (
+                not match
+                or max(int(match[1]), int(match[2])) > 2147483647
+                or not NATIVE_PROFILE.fullmatch(actual.split("+", 1)[1])
+            ):
+                raise PermissionDenied("access denied")
+            version = actual
         records: dict[str, NewSequentialRecord] = {}
         keys: set[tuple[str, str]] = set()
         audio: NewSequentialRecord | None = None

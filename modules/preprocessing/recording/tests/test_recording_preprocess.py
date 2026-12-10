@@ -6,15 +6,29 @@ import gzip
 import hashlib
 import io
 import json
+import logging
+import select
+import shutil
+import signal
+import socket
+import subprocess
 import sys
+import tempfile
 import wave
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
 import pytest
+from ear_adapter import module_runtime as module
 from ear_adapter import native_worker_cli as cli
-from ear_adapter.recording_intake import CutoverRequired, RecordingIntake
+from ear_adapter.recording_intake import CutoverRequired, IntakeStorageError, RecordingIntake
 from ear_contracts import DataChanged
+from ear_contracts.source_material import Material
+from ear_materials import Inbox, Policy, Route
+from ear_module_sdk.lifecycle import ModuleContext
 from ear_storage_client import MemoryStorage, Query
 from ear_storage_client.wire import decode_request, encode_result
 
@@ -211,3 +225,437 @@ def test_cli_audio_outputs_and_no_replay_after_write(
         "voiceprint",
         "ambient_sound",
     }
+
+
+# The host has only an admission pipe. The synthetic subprocess replaces the
+# transport, not the module's gates, native conversion, claim or publisher.
+_CHILD = """
+import httpx, json, sys
+from ear_adapter import module_runtime as module
+assert 'ear_adapter.native_worker_cli' not in sys.modules
+from ear_adapter import native_worker_cli as cli
+from ear_storage_client import MemoryStorage
+from ear_storage_client.wire import decode_request, encode_result
+storage = MemoryStorage().client('adapter')
+def respond(request):
+    if request.url.path == '/v1/recording-publish/identity':
+        return httpx.Response(200, json={'codec': 1, 'scope': 'recording_publish'})
+    assert request.url.path == '/v1/batches'
+    wire = json.loads(request.content)
+    wire.pop('request_id')
+    ops, context = decode_request(json.dumps(wire))
+    result = storage.write(ops, context)
+    assert result.ok
+    return httpx.Response(200, content=encode_result(result))
+cli._transport = lambda: httpx.MockTransport(respond)
+raise SystemExit(module.main(['--once']))
+"""
+
+
+def _policy(lane: Path, enabled: bool):
+    policy = lane / "worker-policy" / "module-center-state.json"
+    policy.touch(mode=0o600)
+    policy.write_text(json.dumps({"version": 3, "recording_upload_enabled": enabled}))
+
+
+@pytest.fixture
+def account(tmp_path: Path):
+    if sys.platform != "linux":
+        pytest.skip("Requires Linux activation and isolated recognition")
+    lane = tmp_path / "alice"
+    lane.mkdir(mode=0o700)
+    for folder in ("worker-policy", "scratch"):
+        (lane / folder).mkdir(mode=0o700)
+    _policy(lane, True)
+    root = lane / "spool"
+    assert not module.readiness(root) and not root.exists()
+    module.provision(root, fresh=True)
+    module.provision(root, fresh=False)
+    materials = tmp_path / hashlib.sha256(b"alice").hexdigest()
+    materials.mkdir(mode=0o700)
+    inbox = Inbox(materials)
+    model = lane / "synthetic"
+    model.write_text(
+        f"#!{sys.executable} -I\n"
+        "import sys\nassert sys.argv[1:3] == ['--ear-placement', 'cpu-cpu-cpu']\n"
+        f"sys.argv[1:3] = [{str(lane / 'calls')!r}]\n" + _MODEL
+    )
+    model.chmod(0o700)
+    frame = {
+        "version": 1,
+        "subject": "alice",
+        "global_revision": 5,
+        "account_revision": 1,
+        "global_settings": {k: "cpu" for k in ("moss_device", "ecapa_device", "panns_device")},
+        "settings": {
+            "spool_root": str(root),
+            "module_state_dir": str(lane / "worker-policy"),
+            "scratch_dir": str(lane / "scratch"),
+            "offline_isolated": True,
+            "adapter_version": "ear-native/0.1.0+synthetic",
+            "launcher_argv": [str(model), "--ear-task-settings"],
+            "ffmpeg_path": sys.executable,
+            "ffprobe_path": sys.executable,
+            "storage_url": "http://127.0.0.1:1",
+            "storage_token": "s" * 43,
+        },
+    }
+    return root, inbox, frame
+
+
+def _phone(inbox: Inbox, i: int):
+    metadata = Material.model_validate(
+        dict(
+            kind="recording_audio",
+            version=1,
+            material_id=f"clip-{i}",
+            captured_at=_START,
+            media_type="audio/wav",
+        )
+    )
+    route = Route(
+        source="phone:synthetic",
+        kind="recording_audio",
+        versions=(1,),
+        target="speech",
+        max_bytes=100000,
+    )
+    return inbox.accept(route.source, metadata, io.BytesIO(_wav(i)), Policy([route]))
+
+
+def _run_module(frame, expected, *, on_ready=None, grant: bytes | None = b"grant\n", code=0):
+    with subprocess.Popen(
+        [sys.executable, "-IBc", _CHILD],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env={},
+        cwd="/",
+    ) as child:
+        assert child.stdin and child.stdout
+        try:
+            child.stdin.write(json.dumps(frame).encode() + b"\n")
+            child.stdin.flush()
+            if on_ready is not None:
+                assert select.select([child.stdout], [], [], 15)[0]
+                assert child.stdout.readline() == b'{"status":"awaiting_admission"}\n'
+                on_ready(child)
+                if grant is None:
+                    child.terminate()
+                    child.wait(timeout=10)
+                else:
+                    child.stdin.write(grant)
+                    child.stdin.flush()
+            out, err = child.communicate(timeout=20)
+            assert err == b""
+            assert json.loads(out) == {"status": expected}
+            assert child.returncode == code
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
+def test_activated_module_historical_web_and_phone_cutoffs(account):
+    root, inbox, frame = account
+    intake = module.open_intake(root)
+    old = _upload(intake, 1)
+    _run_module(frame, "cutover_required", code=1)
+    module.arm(root, subject="alice")
+    web = _upload(intake, 2)
+    historical = _phone(inbox, 3)
+    with pytest.raises(CutoverRequired):
+        module.dispatch(root, subject="alice", inbox=inbox)
+    module.arm(root, subject="alice", inbox=inbox)
+    _phone(inbox, 4)
+    module.arm(root, subject="alice", inbox=inbox)
+
+    def dispatch(_):
+        assert module.dispatch(root, subject="alice", inbox=inbox) == "dispatched"
+        assert module.dispatch(root, subject="alice", inbox=inbox) == "idle"
+
+    _run_module(frame, "published", on_ready=dispatch)
+    assert intake.published_audio_ref_id(web.id)
+    assert (root.parent / "calls").read_text().splitlines() == ["synthetic"]
+    _run_module(frame, "published", on_ready=lambda _: None)
+    _run_module(frame, "idle", on_ready=lambda _: None)
+    assert (root.parent / "calls").read_text().splitlines() == ["synthetic"] * 2
+    assert intake.get(old.id) == dict(id=old.id, state="queued", error=None, attempts=0)
+    assert _phone(inbox, 3).id == historical.id and _phone(inbox, 3).state == "accepted"
+    assert _phone(inbox, 4).state == "dispatched"
+
+
+@pytest.fixture
+def portable(account, monkeypatch):
+    root, inbox, frame = account
+    options = frame["settings"].copy()
+    url, token = options.pop("storage_url"), options.pop("storage_token")
+    for name in ("module_state_dir", "spool_root", "scratch_dir"):
+        options.pop(name)
+    calls = []
+    storage = MemoryStorage().client("adapter")
+
+    def respond(request: httpx.Request):
+        assert request.headers["Authorization"] == f"Bearer {token}"
+        if request.url.path == "/v1/recording-publish/identity":
+            assert not module.readiness(root)
+            calls.append("identity")
+            return httpx.Response(200, json={"codec": 1, "scope": "recording_publish"})
+        assert request.url.path == "/v1/batches" and module.readiness(root)
+        wire = json.loads(request.content)
+        wire.pop("request_id")
+        ops, context = decode_request(json.dumps(wire))
+        result = storage.write(ops, context)
+        assert result.ok
+        calls.append("publish")
+        return httpx.Response(200, content=encode_result(result))
+
+    def grant():
+        assert not module.readiness(root)
+        calls.append("grant")
+        return True
+
+    monkeypatch.setattr(cli, "_transport", lambda: pytest.fail("unexpected TCP transport"))
+    monkeypatch.setattr(logging, "disable", lambda *_: pytest.fail("global logging changed"))
+    monkeypatch.setattr(signal, "signal", lambda *_: pytest.fail("global signals changed"))
+    with ExitStack() as stack:
+        parent = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        listeners = {}
+        options["offline_sockets"] = {}
+        for role in ("decode", "recognize"):
+            listener = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+            listeners[role] = listener
+            path = parent / role
+            options["offline_sockets"][role] = str(path)
+            listener.bind(str(path))
+            path.chmod(0o600)
+            listener.listen()
+        context = ModuleContext(
+            subject="alice",
+            root=root.parent,
+            storage_url=url,
+            storage_token=token,
+            options=options,
+            transport=lambda: httpx.MockTransport(respond),
+            global_settings=frame["global_settings"],
+            global_revision=5,
+            account_revision=1,
+            stopping=lambda: False,
+            admit=grant,
+        )
+        yield context, inbox, calls, listeners, storage
+
+
+@pytest.mark.skipif(
+    sys.version_info[:2] != (3, 12) or not shutil.which("gcc") or sys.platform != "linux",
+    reason="release builder",
+)
+@pytest.mark.parametrize("resident", [True, False])
+def test_relocated_local_runtime_without_external_services(portable, tmp_path, resident):
+    import ctypes
+    import platform
+    import runpy
+
+    from ear_adapter import bundled
+
+    if platform.machine() != "x86_64" or ctypes.CDLL(None).syscall(444, 0, 0, 1) < 3:
+        pytest.skip("Linux x86-64 with Landlock ABI 3 required")
+    context, inbox, calls, listeners, storage = portable
+    for listener in listeners.values():
+        listener.close()
+    builder = runpy.run_path(str(Path(__file__).parents[1] / "runtime/build_runtime.py"))
+    root = tmp_path / "runtimes/recording_upload"
+    (root / "bin").mkdir(parents=True)
+    # The WAV path doesn't call FFmpeg beyond startup checks.
+    subprocess.run(
+        ["gcc", "-static", "-xc", "-", "-o", root / "bin/ffmpeg"],
+        input=b"int main(){return 0;}",
+        check=True,
+    )
+    shutil.copy2(root / "bin/ffmpeg", root / "bin/ffprobe")
+    builder["interpreter"](root)
+    configured = _MODEL.replace("ambient=[ambient]", "ambient=[ambient], generation=stats")
+    (root / "recognize.py").write_text(
+        """
+import os, socket, sys
+assert sys.flags.isolated and sys.flags.no_site and sys.argv[2] == 'cpu-cpu-cpu'
+def uvm_socket():
+    return socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET | socket.SOCK_CLOEXEC)
+for forbidden in [socket.socket, uvm_socket, lambda:open('/etc/passwd'),
+                  lambda:open(__file__, 'ab'), os.fork]:
+    try: forbidden()
+    except PermissionError: pass
+    else: raise RuntimeError('missing isolation')
+if sys.argv[1] == '--check': sys.exit(0)
+assert sys.argv.pop() == '1:32:2048'
+stats = dict(reason='eos',budget=128,tokens=8,elapsed_ms=1)
+if sys.argv[1] == '--session':
+    import json
+    while header := sys.stdin.buffer.readline():
+        start,end,length = header.decode().split()
+        raw = sys.stdin.buffer.read(int(length))
+        if len(raw) == 64044 or start.endswith('01Z'):
+            limit = dict(reason='token_limit',budget=128,tokens=128,elapsed_ms=10)
+            print(json.dumps(dict(status='partial',generation=limit)),flush=True)
+        else:
+            assert len(raw) in (32044,16044)
+            exec(MODEL)
+            sys.stdout.flush()
+    sys.exit(0)
+sys.argv[1:3] = ['temporary-log']
+""".replace("exec(MODEL)", "exec(" + repr(configured[configured.index("chunk = dict") :]) + ")")
+        + configured
+    )
+    builder["seal"](tmp_path, root, cuda=False)
+    grant = json.loads((tmp_path / "module-grants.json").read_bytes())["modules"][
+        "recording_upload"
+    ]
+    options = module.bind_release(root, grant["options"])
+    preferences = {**context.global_settings, "moss_device": "cuda", "resident": resident}
+    context = replace(context, options=options, global_settings=preferences)
+    module.activate(context, inbox)
+    paused = replace(context, global_settings={**preferences, "auto_process": False})
+    _phone(inbox, 2)
+    assert module.receive(paused, inbox) == "dispatched"
+    for _ in range(2):
+        assert module.run(paused) == "disabled"
+    assert not calls
+    assert bundled.health(context.root / "spool") == {"state": "paused", "device": ""}
+    assert module.run(context) == "published"
+    assert calls == ["identity", "grant", "publish"]
+    assert bundled.health(context.root / "spool") == {"state": "ready", "device": "cpu"}
+    assert len(storage.query(Query("transcript_segment")).items) == (2 if resident else 1)
+    (audio,) = storage.query(Query("audio_ref")).items
+    assert ("仅部分识别" in audio.display_text) == resident
+    intake = module.open_intake(context.root / "spool")
+    assert intake.published_gaps(audio.payload["upstream"]["capture_id"]) == (
+        [["2026-01-02T00:00:01Z", "2026-01-02T00:00:01.500000Z"]] if resident else []
+    )
+    assert not list((context.root / "scratch").iterdir())
+    (root / "recognize.py").write_text("raise SystemExit")
+    bundled.verify.cache_clear()
+    assert module.run(context) == "invalid_config"
+    assert calls.count("grant") == 1
+
+
+def test_portable_thread_has_no_global_effects_or_network_fallback(portable):
+    context, inbox, calls, _, storage = portable
+    module.validate(context.options)
+    module.activate(context)
+    _phone(inbox, 1)
+    module.activate(context, inbox)
+    _phone(inbox, 2)
+    module.activate(context, inbox)
+    assert module.receive(context, inbox) == "dispatched"
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        assert pool.submit(module.run, context).result(timeout=15) == "published"
+        assert not module.readiness(context.root / "spool")
+        assert pool.submit(module.run, context).result(timeout=15) == "idle"
+    assert not module.readiness(context.root / "spool")
+    assert calls == ["identity", "grant", "publish", "identity", "grant"]
+    assert _phone(inbox, 1).state == "accepted"
+    (item,) = storage.query(Query("audio_ref")).items
+    assert item.preprocessor_version and item.preprocessor_version.endswith(".g5.a1.cpu-cpu-cpu")
+
+
+@pytest.mark.parametrize("role", ["recognize", "decode"])
+def test_portable_listener_failure_stops_before_grant(portable, role):
+    context, _, calls, listeners, _ = portable
+    module.activate(context)
+    listeners[role].close()
+    assert module.run(context) == "unavailable"
+    assert calls == ["identity"] and not module.readiness(context.root / "spool")
+
+
+def test_portable_rejects_overrides_and_lost_grant(portable):
+    context, _, calls, _, _ = portable
+    module.activate(context)
+    for override in (
+        {"storage_url": "http://127.0.0.1:9999"},
+        {"storage_token": "x" * 43},
+        {"spool_root": str(context.root)},
+        {"scratch_dir": str(context.root)},
+        {"module_state_dir": str(context.root)},
+        {"unknown": True},
+        {"offline_isolated": False},
+        {"launcher_argv": [sys.executable, "-c", "pass"]},
+        {"offline_sockets": {}},
+    ):
+        invalid = replace(context, options=context.options | override)
+        with pytest.raises(ValueError):
+            module.validate(invalid.options)
+        assert module.run(invalid) == "invalid_config"
+    assert module.run(replace(context, stopping=lambda: True)) == "stopped"
+    assert calls == []
+    assert module.run(replace(context, admit=lambda: False)) == "refused"
+    assert calls == ["identity"]
+    assert not module.readiness(context.root / "spool")
+
+
+def test_reprovision_never_bootstraps_a_missing_or_empty_spool(tmp_path):
+    root = tmp_path / "missing"
+    with pytest.raises(IntakeStorageError):
+        module.provision(root, fresh=False)
+    assert not root.exists()
+    module.provision(root, fresh=True)
+    path = root / "intake.sqlite3"
+    path.write_bytes(b"")
+    with pytest.raises(IntakeStorageError):
+        module.provision(root, fresh=False)
+    assert path.stat().st_size == 0
+
+
+def test_module_probe_never_recovers_before_authorization(account):
+    root, _, frame = account
+    module.arm(root, subject="alice")
+    intake = module.open_intake(root)
+    job = _upload(intake, 1)
+    with intake.worker() as worker:
+        assert worker.claim()
+    before = intake.get(job.id)
+    _run_module(frame, "refused", on_ready=lambda _: None, grant=b"")
+    assert intake.get(job.id) == before
+    _run_module(frame, "published", on_ready=lambda _: None)
+    assert intake.published_audio_ref_id(job.id)
+
+
+def test_stopping_denial_and_policy_recheck_never_claim(account):
+    root, inbox, frame = account
+    module.arm(root, subject="alice", inbox=inbox)
+    intake = module.open_intake(root)
+    job = _upload(intake, 1)
+    _phone(inbox, 2)
+    _run_module(frame, "stopped", on_ready=lambda _: None, grant=None)
+    _run_module(frame, "refused", on_ready=lambda _: None, grant=b"")
+    _run_module(frame, "refused", on_ready=lambda _: _policy(root.parent, False))
+    _run_module(frame, "disabled")
+    assert module.dispatch(root, subject="alice", inbox=inbox) == "disabled"
+    assert intake.get(job.id) == dict(id=job.id, state="queued", error=None, attempts=0)
+    assert _phone(inbox, 2).state == "accepted" and not (root.parent / "calls").exists()
+
+
+def test_module_rejects_other_account_and_unavailable_placement(account):
+    root, inbox, frame = account
+    with pytest.raises(ValueError):
+        module.arm(root, subject="mallory", inbox=inbox)
+    other = root.parent.parent / hashlib.sha256(b"mallory").hexdigest()
+    other.mkdir(mode=0o700)
+    with pytest.raises(ValueError):
+        module.arm(root, subject="alice", inbox=Inbox(other))
+    module.arm(root, subject="alice", inbox=inbox)
+    _run_module(frame | {"subject": "mallory"}, "invalid_config", code=2)
+    frame["global_settings"]["panns_device"] = "cuda"
+    _run_module(frame, "invalid_config", code=2)
+
+
+@pytest.mark.parametrize("device", [False, True])
+def test_module_does_not_adopt_copied_database(account, device):
+    root, inbox, _ = account
+    module.arm(root, subject="alice", inbox=inbox)
+    db = inbox.root / "materials.sqlite3" if device else root / "intake.sqlite3"
+    copy = db.with_suffix(".copy")
+    shutil.copy2(db, copy)
+    copy.replace(db)
+    with pytest.raises(ValueError):
+        module.arm(root, subject="alice", inbox=inbox)
+    with pytest.raises(ValueError):
+        module.dispatch(root, subject="alice", inbox=inbox)

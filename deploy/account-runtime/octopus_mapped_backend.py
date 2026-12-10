@@ -652,7 +652,7 @@ class OctopusMappedBackend(local.LocalLaneBackend):
                 "storage_url": lane.plan.storage_url,
                 "gateway_port": lane.plan.gateway_port,
                 "storage_token": entries["llm_gateway"]["token"],
-                "approved_base_urls": list(self.inventory.approved_model_base_urls),
+                **self.inventory.lane_model_policy(),
             },
         )
 
@@ -770,7 +770,7 @@ class OctopusMappedBackend(local.LocalLaneBackend):
     def _services_document(self, dsn: str) -> dict:
         return {
             "dsn": dsn,
-            "approved_base_urls": list(self.inventory.approved_model_base_urls),
+            **self.inventory.lane_model_policy(),
             "recording_profile": self.inventory.recording.adapter_version.split("+", 1)[1],
         }
 

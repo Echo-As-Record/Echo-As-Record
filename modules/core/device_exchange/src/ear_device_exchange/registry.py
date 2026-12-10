@@ -143,12 +143,13 @@ class Registry:
             return peers
 
     @contextmanager
-    def connect(self) -> Iterator[sqlite3.Connection]:
+    def connect(self, *, readonly: bool = False) -> Iterator[sqlite3.Connection]:
         try:
             private_directory(self.root)
             private_file(self.path)
+            mode = "ro" if readonly else "rw"
             with closing(
-                sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=1)
+                sqlite3.connect(self.path.as_uri() + "?mode=" + mode, uri=True, timeout=1)
             ) as db:
                 db.execute("PRAGMA trusted_schema=OFF")
                 db.execute("PRAGMA synchronous=FULL")
@@ -182,6 +183,16 @@ class Registry:
             )
             if cursor.rowcount != 1:
                 raise ExchangeError("forbidden")
+
+    def material_sources(self, account: str) -> set[str]:
+        # Revocation ends upload authority, not ownership of previously received materials.
+        with self.connect(readonly=True) as db:
+            return {
+                "phone:" + row[0]
+                for row in db.execute(
+                    "SELECT device_id FROM exchange_devices_v1 WHERE account=?", (account,)
+                )
+            }
 
     def devices(self, account: str) -> list[Device]:
         with self.connect() as db:

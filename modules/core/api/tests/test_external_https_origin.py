@@ -153,24 +153,24 @@ def test_each_origin_retains_its_own_host_and_csrf_checks(fresh_env):
             )
 
 
-def test_external_host_cannot_reach_configured_internal_workers(fresh_env, terminals, tmp_path):
+def test_external_host_cannot_reach_configured_internal_callers(fresh_env, terminals, tmp_path):
     enable_external(fresh_env)
     setup(fresh_env, tmp_path)
     fresh_env.enroll(C, ready=True)
     fresh_env.publish(C, fresh_env.descriptor(C))
-    worker = auth("Q" * 43)
+    caller = auth("Q" * 43)
     with TestClient(fresh_env.app(), base_url=ORIGIN) as web:
         # Ditto when genuinely configured, not merely absent from the environment.
-        assert web.get(ORIGIN + PERMIT, headers=worker).status_code == 200
-        fail(web.get(PUBLIC + PERMIT, headers=worker), 404, "not_found")
-        fail(web.get(PUBLIC + "/v1/module-worker/settings", headers=worker), 404, "not_found")
-        claim = "/v1/module-worker/claim"
+        assert web.get(ORIGIN + PERMIT, headers=caller).status_code == 200
+        fail(web.get(PUBLIC + PERMIT, headers=caller), 404, "not_found")
+        fail(web.get(PUBLIC + "/v1/module-tasks/settings", headers=caller), 404, "not_found")
+        claim = "/v1/module-tasks/claim"
         fail(
-            web.post(PUBLIC + claim, headers=worker | {"Origin": PUBLIC}, json={}),
+            web.post(PUBLIC + claim, headers=caller | {"Origin": PUBLIC}, json={}),
             404,
             "not_found",
         )
-        fail(web.post(PUBLIC + claim, headers=worker, json={}), 403, "origin_required")
+        fail(web.post(PUBLIC + claim, headers=caller, json={}), 403, "origin_required")
 
 
 def test_dynamic_lane_remains_isolated_through_either_origin(fresh_env, terminals):

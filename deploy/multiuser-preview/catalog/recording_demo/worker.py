@@ -19,7 +19,7 @@ from pathlib import Path
 from ear_adapter.recording_intake import RecordingIntake
 from ear_contracts import SemanticRecord, is_id
 from ear_module_sdk import ModuleContext
-from ear_module_sdk.worker import WorkerCompletionUnknown, WorkerError
+from ear_module_sdk.tasks import ModuleTaskCompletionUnknown, ModuleTaskError
 from ear_storage_client import Query, TimeRange
 from ear_storage_client.protocol import Reader
 from ear_storage_client.remote import RemoteStorageClient
@@ -30,7 +30,7 @@ MODULE_ID = "recording_demo"
 SCRIPT = Path(__file__).resolve()
 FLOW = SCRIPT.with_name("flow_worker.py")
 CONFIG_FILE = Path("/run/preview-flow/lane.json")
-TOKEN_FILE = Path("/run/secrets/interaction_worker_token")
+TOKEN_FILE = Path("/run/secrets/interaction_caller_token")
 TASKS_ORIGIN = "http://api:8086"
 TASKS_HOST = "127.0.0.1:18286"
 CLIPS = tuple(f"clip-{n}" for n in range(101, 109))
@@ -194,9 +194,9 @@ def main() -> None:
     with (
         ModuleContext.connect(
             MODULE_ID,
-            interaction_worker_url=origin,
-            interaction_worker_token=token,
-            interaction_worker_host=TASKS_HOST,
+            interaction_caller_url=origin,
+            interaction_caller_token=token,
+            interaction_caller_host=TASKS_HOST,
         ) as ctx,
         lane_runner(config) as lane,
     ):
@@ -208,11 +208,11 @@ def main() -> None:
             try:
                 if tasks.run_once(handler) is None:
                     time.sleep(0.5)
-            except WorkerCompletionUnknown:
+            except ModuleTaskCompletionUnknown:
                 # Do not retry the handler or replay a claim. The API owns expiry.
                 print("recording_demo: task completion unconfirmed", file=sys.stderr)
                 time.sleep(2)
-            except WorkerError:
+            except ModuleTaskError:
                 time.sleep(2)
         raise RuntimeError("recording demo lane stopped")
 

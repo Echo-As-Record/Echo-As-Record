@@ -432,6 +432,8 @@ def test_stock_layout_is_always_verified_before_runtime_changes(lane, defect, mo
         ("writer", "approved_base_urls", ["http://model.invalid"]),
         ("writer", "approved_base_urls", ["https://model.invalid", "https://model.invalid"]),
         ("writer", "approved_base_urls", []),
+        ("writer", "account_models_disabled", True),
+        ("writer", "account_models_disabled", 0),
         ("writer", "extra", "forbidden"),
     ],
 )
@@ -442,6 +444,15 @@ def test_config_expected_bindings_are_validated_before_creating_anything(
     before = snapshot(lane.root)
     assert lane.run(config=True) == {"status": "unknown"}
     assert snapshot(lane.root) == before
+
+
+def test_explicit_no_models_worker_binding_is_prepared_and_verified(lane):
+    lane.config["writer"].update(account_models_disabled=True, approved_base_urls=[])
+    assert lane.run(config=True)["status"] == "prepared"
+    assert lane.run("verify", config=True)["status"] == "verified"
+    assert (
+        json.loads((lane.path / "gateway-writer/writer.json").read_bytes()) == lane.config["writer"]
+    )
 
 
 def test_config_replay_requires_same_plan_bytes_and_profile(lane):

@@ -45,12 +45,12 @@ services:
     <<: *digest
     networks: [worker_a]
     secrets:
-      - {source: worker_token_a, target: interaction_worker_token}
+      - {source: worker_token_a, target: interaction_caller_token}
   digest-b:
     <<: *digest
     networks: [worker_b]
     secrets:
-      - {source: worker_token_b, target: interaction_worker_token}
+      - {source: worker_token_b, target: interaction_caller_token}
 
 secrets:
   worker_token_a: {file: "${PREVIEW_INTERACTION_SECRET_A:?set the private worker A secret file}"}

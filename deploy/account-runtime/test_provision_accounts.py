@@ -107,6 +107,28 @@ def test_legacy_inventory_fingerprint_unchanged(legacy, expected):
     assert inventory.fingerprint() == expected
 
 
+def test_disabled_model_policy_roundtrip_and_exact_projection(tmp_path):
+    default = config(tmp_path).inventory
+    assert default is not None
+    assert default.lane_model_policy() == {"approved_base_urls": [BASE]}
+    raw = default.model_dump()
+    assert "account_models_disabled" not in raw
+    off = provision.HostInventory.model_validate(
+        raw | {"account_models_disabled": True, "approved_model_base_urls": []}
+    )
+    assert off.lane_model_policy() == {"account_models_disabled": True, "approved_base_urls": []}
+    assert provision.HostInventory.model_validate_json(
+        off.model_dump_json()
+    ).account_models_disabled
+    for bad in (
+        {"approved_model_base_urls": []},
+        {"account_models_disabled": True},
+        {"account_models_disabled": 1, "approved_model_base_urls": []},
+    ):
+        with pytest.raises(ValueError):
+            provision.HostInventory.model_validate(raw | bad)
+
+
 def test_disabled_without_dependencies_or_access(tmp_path):
     config_path = tmp_path / "config.json"
     private = tmp_path / "private"

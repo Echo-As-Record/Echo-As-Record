@@ -23,10 +23,10 @@ from ear_adapter.native_sequential import prepare_spool_records
 from ear_adapter.recording_envelope import RECORDING_PREPROCESSOR, channel_token
 from ear_adapter.recording_intake import (
     DECODED_END_KEY,
-    MEDIA_END_TOLERANCE,
     PUBLISHED_AUDIO_REF_KEY,
     PublicationRejected,
     RecordingJob,
+    media_end_tolerance,
 )
 
 _DERIVED_AUDIO_TYPES = {"transcript_segment", "local_speaker", "voiceprint", "ambient_sound"}
@@ -64,7 +64,8 @@ class NativeRecordingPreparation:
                 raise ValueError("invalid recording duration")
             end = start + duration
             if job.ended_at is not None and (
-                abs(datetime.fromisoformat(job.ended_at) - end) > MEDIA_END_TOLERANCE
+                abs(datetime.fromisoformat(job.ended_at) - end)
+                > media_end_tolerance(job.collection_channel_id, job.media_type)
             ):
                 raise ValueError("recording end does not match decoded media")
             capture = CaptureInput(
@@ -77,15 +78,22 @@ class NativeRecordingPreparation:
                 media_type=job.media_type,
                 file_ref=FileRef(job.relative_path, job.sha256, job.size),
             )
+            gaps: list[tuple[datetime, datetime]] = []
             records = prepare_spool_records(
                 capture,
                 audio,
                 provider=self.provider,
+                gaps=gaps,
                 config=self.config,
                 collection_channel_id=job.collection_channel_id,
             )
         return {
             DECODED_END_KEY: format_utc(end),
+            **(
+                {"recognition_gaps": [[format_utc(a), format_utc(b)] for a, b in gaps]}
+                if gaps
+                else {}
+            ),
             PUBLISHED_AUDIO_REF_KEY: records[0].id,
             "native_batch": encode_request([AppendRaw(r) for r in records], Context.system()),
         }

@@ -7,7 +7,7 @@ COPY pyproject.toml uv.lock ./
 # All module-owned contracts and manifests are build inputs to the non-editable
 # API wheel (including core/extraction); only installed wheels enter the runtime.
 COPY modules modules
-RUN uv sync --locked --package ear-api --no-dev --no-editable --no-cache
+RUN uv sync --locked --package ear-api --extra stock --no-dev --no-editable --no-cache
 # Verify discovery against the built wheel, never editable imports from the checkout.
 RUN --network=none .venv/bin/python -I -B -c "from pathlib import Path; from ear_api.module_manifests import discover_internal_modules, discover_installed_modules; from ear_api.module_web_paths import internal_directories, web_directories; root = Path('/app/modules'); internal = {key for _, key, _ in internal_directories(root)}; web = {key for _, key, _ in web_directories(root)}; assert internal and internal == set(discover_internal_modules()); assert web and web == set(discover_installed_modules())"
 

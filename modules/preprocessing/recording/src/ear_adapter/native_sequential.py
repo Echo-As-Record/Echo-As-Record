@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import datetime
 from typing import BinaryIO
 
 from ear_contracts.sequential import NewSequentialRecord
@@ -20,6 +21,7 @@ def prepare_spool_records(
     collection_channel_id: str,
     provider: RecognitionProvider,
     config: AdapterConfig,
+    gaps: list[tuple[datetime, datetime]] | None = None,
 ) -> list[NewSequentialRecord]:
     """Only intake's verified channel may namespace IDs; never infer it from capture metadata.
 
@@ -33,8 +35,17 @@ def prepare_spool_records(
         capture,
         audio,
         provider=provider,
+        gaps=gaps,
         config=replace(
             config, channel="recording_intake", user="default", collection_channel_id=None
         ),
     )
-    return recording_rows(rows, collection_channel_id, producer="ear-native")
+    records = recording_rows(rows, collection_channel_id, producer="ear-native")
+    if gaps:
+        missing = sum((end - start).total_seconds() for start, end in gaps)
+        seconds = (capture.ended_at - capture.started_at).total_seconds()
+        summary = f"仅部分识别，{missing:.3f} 秒未能识别（共 {seconds:.3f} 秒），缺口不代表静音。"
+        records[0] = records[0].model_copy(
+            update={"display_text": records[0].display_text + summary}
+        )
+    return records

@@ -18,7 +18,7 @@ MARKER = "interactions-upgrade.json"
 SIDES = ("a", "b")
 WORKERS = ("digest-a", "digest-b")
 MODULE = "daily_digest"
-WORKER_SECRET = "/run/secrets/interaction_worker_token"
+WORKER_SECRET = "/run/secrets/interaction_caller_token"
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 LOCAL_VOLUME_LABEL = "ear.preview.interactions"
 
@@ -48,8 +48,8 @@ CHECK_FEATURES = """
 import inspect
 from ear_api.multiuser import MultiuserSettings
 from ear_module_sdk import ModuleContext, ModuleInteractions
-assert 'interaction_workers' in MultiuserSettings.model_fields
-assert {'interaction_worker_url', 'interaction_worker_token', 'interaction_worker_host'} <= set(
+assert 'interaction_callers' in MultiuserSettings.model_fields
+assert {'interaction_caller_url', 'interaction_caller_token', 'interaction_caller_host'} <= set(
     inspect.signature(ModuleContext.connect).parameters
 )
 assert hasattr(ModuleContext, 'tasks')
@@ -64,7 +64,7 @@ os.umask(0o077)
 s = MultiuserSettings.model_validate(json.load(sys.stdin))
 # Worker-aware startup validates the stores, so load the same manifest without
 # worker bindings first, then validate the complete configuration after initialize.
-catalog = s.model_copy(update={'interaction_workers': ()}).load_interaction_catalog()
+catalog = s.model_copy(update={'interaction_callers': ()}).load_interaction_catalog()
 assert {name for name, item in catalog.items() if item.external} == {'daily_digest'}
 interaction = catalog['daily_digest'].manifest.interaction
 assert interaction is not None and interaction.job_fields is not None
@@ -177,7 +177,7 @@ class Upgrade:
             "interaction_roots": {
                 self.subjects[side]: f"/state/interactions-{side}" for side in SIDES
             },
-            "interaction_workers": [
+            "interaction_callers": [
                 {"subject": self.subjects[side], "module_id": MODULE, "token": self.tokens[side]}
                 for side in SIDES
             ],
@@ -316,7 +316,7 @@ class Upgrade:
 
     def api(self, image, config):
         ctr = self.container("api")
-        active = "interaction_workers" in config
+        active = "interaction_callers" in config
         networks = {"account_a", "account_b", "edge"}
         if active:
             networks.update(f"worker_{side}" for side in SIDES)

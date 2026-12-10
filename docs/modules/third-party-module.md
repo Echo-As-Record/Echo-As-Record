@@ -38,7 +38,7 @@ based-on: 已确认决定 C29、模块 SDK、API 安装目录和隔离集成测�
 
 ### v2：共同注册 + 类别契约
 
-新官方和第三方包都可以将 `manifest.json` 放在模块根目录（目录名就是模块 ID），不需要 `web/` 或页面。包内版本化清单可以附带同目录的设置文件与 JS/CSS。兼容既有官方 `web/manifest.json` 布局，但同包两处都存在会拒绝启动，不选其中一份。除原有显式批准的七个内置模块外，新打包模块仍须获部署方的受管授权，打进镜像不会得到任何账号准入。
+新官方和第三方包都可以将 `manifest.json` 放在模块根目录（目录名就是模块 ID），不需要 `web/` 或页面。包内版本化清单可以附带同目录的设置文件与 JS/CSS。兼容既有官方 `web/manifest.json` 布局，但同包两处都存在会拒绝启动，不选其中一份。除显式批准的内置模块外，新打包模块仍须获部署方的受管授权，打进镜像不会得到任何账号准入。
 
 官方包与受信安装的扩展由同一 SDK `ModuleManifest` 和宿主加载器校验；在模块自己的测试中可用 `ear_module_sdk.module_contract.ModuleManifest.model_validate_json(...)` 检查展开后的清单。不依赖 API 宿主。`metadata.version` 是包版本，`api_version` 是清单协议版本，材料的 `version` 是另一个独立的格式版本。v2 必须明确注册 `settings`（或安装时展开 `settings_file`）；没有普通设置时显式给空 `fields`。`requires` 声明模块依赖，可选的 `requests` 列举所需能力名称，仅供审核，绝不增加权限或启动进程。内置基础设施和活动提取使用 `InternalManifest` 的相同基础字段，但不注册为三种可安装扩展，不生成账号开关；内置部署参数和凭据不写入清单。
 
@@ -108,7 +108,7 @@ with ModuleContext.connect(
 {"version":1,"fields":{"language":{"scope":"account","type":"string","label":"转写语言","description":"新任务使用的语言","default":"auto","choices":["auto","zh","en"],"apply":"live"}}}
 ```
 
-`system` 字段由管理员维护，`account` 字段由当前账号维护；不要声明凭据或账号选择器。同一键不可同时跨两个作用域。普通参数只接受上述版本化声明；仍使用顶层 `admin_fields` / `user_fields` 的模块包会被拒绝。迁移时保留字段名并分别标记 `system` / `account`；已有设置值和修订的存储格式不变。安装时框架冻结声明，生成设置页并校验写入。受管材料预处理任务领取时拿到 `job.settings`，其中 `admin`、`user` 分别携带修订号和已填默认值的参数；不需要给工作进程挂载配置根目录。保存不是应用回执，后续修改不改变已领取任务的数据。材料任务直接使用 `TaskSettings.from_claim(job["settings"])`，不要在领取后重新读取。其他获准的受管工作进程可以在任务开始时调用 `RemoteModuleWorker.task_settings()`；服务端从 worker 凭据确定模块和账号，不接受账号选择器，调度器的 permit 凭据不能用来读取参数。业务代码从 `snapshot.values` 读值；仅支持文件的同步子进程用 `with snapshot.as_json_file(directory=私有任务目录) as path:` 取得独立的只读 JSON 路径，退出时清理。
+`system` 字段由管理员维护，`account` 字段由当前账号维护；不要声明凭据或账号选择器。同一键不可同时跨两个作用域。普通参数只接受上述版本化声明；仍使用顶层 `admin_fields` / `user_fields` 的模块包会被拒绝。迁移时保留字段名并分别标记 `system` / `account`；已有设置值和修订的存储格式不变。安装时框架冻结声明，生成设置页并校验写入。受管材料预处理任务领取时拿到 `job.settings`，其中 `admin`、`user` 分别携带修订号和已填默认值的参数；不需要给工作进程挂载配置根目录。保存不是应用回执，后续修改不改变已领取任务的数据。材料任务直接使用 `TaskSettings.from_claim(job["settings"])`，不要在领取后重新读取。其他获准的受管工作进程可以在任务开始时调用 `ModuleTaskClient.task_settings()`；服务端从 worker 凭据确定模块和账号，不接受账号选择器，调度器的 permit 凭据不能用来读取参数。业务代码从 `snapshot.values` 读值；仅支持文件的同步子进程用 `with snapshot.as_json_file(directory=私有任务目录) as path:` 取得独立的只读 JSON 路径，退出时清理。
 
 ## 多用户的个人设置与任务
 

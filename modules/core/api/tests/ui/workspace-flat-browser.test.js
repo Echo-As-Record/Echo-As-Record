@@ -20,7 +20,7 @@ const appViews = appIds.map(id => {
 });
 const activityTab = '[data-module-view="activity-notes"]', streamTab = '[data-module-view="sequential-records"]';
 const recordingWeb = path.join(preprocessing, 'recording/web');
-const legacyRecording = path.resolve(STATIC, '../recording_page');
+const legacyRecording = path.join(preprocessing, 'recording/src/ear_adapter/recording_page');
 const MODULE_ASSETS = new Map([
   ['/results/web-reader.js','web-reader.js'],
   ['/results/results-user-modules.js','results-user-modules.js'],
@@ -1056,7 +1056,8 @@ test('bundled browser: explicit GPS preview and confirmation, owner lists, pinne
       if (exposedResult === 'unconfirmed') return send(404,{});
       const interval = {start:stamp,end:stamp};
       const next = searchParams.get('cursor') === 'next';
-      const metadata = {recording:{...interval,id:published}};
+      const metadata = {recording:{start:stamp,end:'1999-01-02T03:04:08Z',id:published},
+        recognition_gaps:[['1999-01-02T03:04:06Z','1999-01-02T03:04:06.500000Z']]};
       const transcript = {items:[{...interval,id:mock.id('transcript',next ? 2:1),text:next?'第二页':'<img src="//network.invalid/p">',
         speaker:{label:'未知说话人',local_id:mock.id('speaker',1),person_id:null}}],next_cursor:next?null:'next'};
       return send(200,next?{...metadata,transcript}:{...metadata,transcript,ambient:{items:[],next_cursor:null}});
@@ -1178,6 +1179,9 @@ test('bundled browser: explicit GPS preview and confirmation, owner lists, pinne
   exposedResult = true;
   await click('#module-refresh');
   await until(text('#module-detail','已确认入库的录音结果'),'display only confirmed results');
+  await until(text('#module-detail summary','仅部分识别'),'failed windows are not silence');
+  await click('#module-detail summary');
+  await until(text('#module-detail details','03:04:06.500000Z'),'show missing UTC ranges');
   assert.ok(await evalIn(`${$('#module-detail')}.textContent.includes('<img') && !${$('#module-detail img')}`));
   await click('#module-detail button');
   await until(text('#module-detail','第二页'),'load the next transcript page');
@@ -1636,13 +1640,23 @@ test('formal multiuser browser: verified login, lane-specific settings, and a cl
   const coreItems = [{id:'model-gateway',label:'大模型调用'}, {id:'collection-modules',label:'采集渠道管理'},
     {id:'preprocessing-modules',label:'预处理模块管理'}, {id:'application-modules',label:'应用管理'}];
   const seq = appViews.find(view => view.id === 'sequential_records');
+  const rawDir = path.join(applications,'raw_materials/web');
+  const rawApp = {id:'raw_materials',category:'application',frontend:require(path.join(rawDir,'manifest.json')).frontend};
+  const rawCalls = [];
+  const receipt = {id:'synthetic-receipt-'+ 'a'.repeat(80), kind:'recording_audio', media_type:'audio/mp4',
+    captured_at:'2026-01-01T00:00:00Z', ended_at:'2026-01-01T00:01:00Z', size:12345, state:'accepted',
+    payload:'private synthetic payload'};
+  const context = {...receipt, id:'synthetic-context', kind:'recording_context',media_type:'application/gzip',
+    captured_at:'2026-02-01T00:00:00Z',ended_at:null,state:'dispatched'};
+  let rawStatus = 200, rawEmpty = false;
   const recording = {id:'recording_upload',frontend:require(path.join(recordingWeb,'manifest.json')).frontend};
   const calls = [], unexpected = [], browserErrors = [];
   const files = new Map([
     ['/results/','results.html'],['/results/results.js','results.js'],['/results/results.css','results.css'],
     ['/results/katex.min.js','katex.min.js'],['/results/results-settings.js','results-settings.js'],
     ['/results/module-center.js','module-center.js'],['/model-settings/model-settings.js','model-settings.js'],
-    ['/workspace/workspace.js','workspace.js'],...MODULE_ASSETS
+    ['/workspace/workspace.js','workspace.js'],...MODULE_ASSETS,
+    ...rawApp.frontend.assets.map(name => ['/results/module-assets/raw_materials/'+name,path.join(rawDir,name)])
   ]);
   const reply = (res,code,value) => res.writeHead(code,{'Content-Type':'application/json',...HEADERS}).end(JSON.stringify(value));
   const server = http.createServer((req,res) => {
@@ -1668,7 +1682,13 @@ test('formal multiuser browser: verified login, lane-specific settings, and a cl
       return reply(res,200,{groups:account==='A' ? [{id:'core',label:'核心',items:coreItems}] : []});
     }
     if (pathname === '/v1/web-views' && ordinary && !searchParams.size) {
-      return reply(res,200,{modules:[{...seq,frontend:{...seq.frontend,home:true}},...(account==='A' ? [recording] : [])]});
+      return reply(res,200,{modules:[{...seq,frontend:{...seq.frontend,home:true}},...(account==='A' ? [recording,rawApp] : [])]});
+    }
+    if (pathname === '/v1/raw-materials' && account === 'A' && ['/v1/raw-materials','/v1/raw-materials?before=12'].includes(req.url)) {
+      rawCalls.push(req.url);
+      if (rawStatus !== 200) return reply(res,rawStatus,{message:'private synthetic error'});
+      if (rawEmpty) return reply(res,200,{items:[],next_before:null});
+      return reply(res,200,searchParams.size ? {items:[context],next_before:null} : {items:[receipt],next_before:12});
     }
     if (pathname === '/v1/source-timeline' && ordinary) {
       const start = new Date(Date.parse(searchParams.get('start')) + 3600000).toISOString();
@@ -1820,6 +1840,52 @@ test('formal multiuser browser: verified login, lane-specific settings, and a cl
   assert.ok(await run(`${setting('model-gateway')}.click(); byId('results-model-connect-form').checkVisibility() && !byId('results-model-token-input').value && byId('results-model-saved-model').textContent === '—'`));
   assert.deepEqual(calls.filter(([,url]) => ['/v1/settings/model','/v1/module-center'].includes(url)),
     [['operator','/v1/settings/model'],['operator','/v1/module-center'],['operator','/v1/module-center']]);
+  await t.test('raw materials application: private receipt order, pagination, mobile refresh and cleanup', async () => {
+    assert.deepEqual(rawCalls,[]);
+    const tab = `document.querySelector('[data-module-view="raw-materials"]')`;
+    assert.ok(await run(`${tab}.checkVisibility() && ${tab}.getAttribute('aria-label')==='原材料'`));
+    await c.send('Emulation.setDeviceMetricsOverride',{width:320,height:740,deviceScaleFactor:1,mobile:true});
+    await run(`${tab}.click()`);
+    await until(`document.querySelector('.raw-materials li')?.textContent.includes('synthetic-receipt')`, 'A received metadata');
+    assert.ok(await run(`location.search === '?view=module&item=raw-materials' &&
+      byId('results-module-heading').textContent === '原材料' && !byId('reader-pane').inert &&
+      document.querySelector('.raw-materials li').textContent.includes('非转写结果') &&
+      !document.body.textContent.includes('private synthetic payload') &&
+      byId('reader').scrollWidth === byId('reader').clientWidth && document.documentElement.scrollWidth === innerWidth`));
+    rawStatus = 503;
+    await run(`byId('raw-materials-older').click()`);
+    await until(`document.querySelector('.raw-materials [role=status]').textContent.includes('读取失败')`, 'older page error can be retried');
+    assert.ok(await run(`document.querySelectorAll('.raw-materials li').length === 1 && !document.body.textContent.includes('private synthetic error')`));
+    rawStatus = 200;
+    await run(`byId('raw-materials-older').click()`);
+    await until(`document.querySelector('.raw-materials li:nth-child(2)')?.textContent.includes('已归档')`, 'later capture received earlier is appended without resorting');
+    assert.ok(await run(`document.querySelector('.raw-materials li:first-child').textContent.includes('synthetic-receipt') &&
+      byId('raw-materials-older').hidden && !document.querySelector('.raw-materials a, .raw-materials audio')`));
+    assert.deepEqual(rawCalls,['/v1/raw-materials','/v1/raw-materials?before=12','/v1/raw-materials?before=12']);
+    rawEmpty = true;
+    await run(`byId('raw-materials-refresh').click()`);
+    await until(`document.querySelector('.raw-materials [role=status]').textContent.includes('尚未收到')`, 'empty list after refresh');
+    assert.ok(await run(`!document.querySelector('.raw-materials li') && byId('raw-materials-older').hidden`));
+    rawEmpty = false;
+    await run(`byId('raw-materials-refresh').click()`);
+    await until(`!!document.querySelector('.raw-materials li')`, 'list restored after refresh');
+    rawStatus = 403;
+    await run(`byId('raw-materials-older').click()`);
+    await until(`document.querySelector('.raw-materials [role=status]').textContent.includes('无权')`, 'withdrawn read permission');
+    assert.ok(await run(`!document.querySelector('.raw-materials li') && byId('raw-materials-older').hidden`));
+    rawStatus = 200;
+    await run(`byId('raw-materials-refresh').click()`);
+    await until(`!!document.querySelector('.raw-materials li')`, 'page one before switch');
+    await run(`holdNext('materials', url => url === '/v1/raw-materials?before=12'); byId('raw-materials-older').click()`);
+    await until(`typeof holds.materials.release === 'function'`, 'late response buffered');
+    await c.send('Emulation.clearDeviceMetricsOverride');
+    await run(`switchAccount(); enter(${JSON.stringify(tokens.B)})`);
+    await until(`!!document.querySelector('.sequential-feed')`, 'B signed in');
+    await run(`holds.materials.release()`);
+    assert.ok(await run(`holds.materials.signal.aborted && !${tab} && !document.querySelector('.raw-materials') &&
+      !document.body.textContent.includes('synthetic-receipt') && !document.body.textContent.includes('synthetic-context') &&
+      !sessionStorage.length && !localStorage.length && !document.cookie`));
+  });
   assert.deepEqual(unexpected,[]); assert.deepEqual(browserErrors,[]);
 });
 
@@ -1907,7 +1973,7 @@ test('production settings browser: scoped parameters, confirmed key clearing, an
     if (lane[who] && !search && (pathname === controls || pathname === controls+'/recording_upload')) {
       const global = who === 'admin', scope = global ? 'global' : 'account';
       const row = () => ({...recording,...lane[who],has_fields:true,effective_enabled:global?null:lane[who].enabled && lane.admin.enabled,
-        ready:global?null:true,readiness:global?null:'worker_ready'});
+        ready:global?null:true,readiness:global?null:'module_ready'});
       if (method === 'GET' && pathname === controls) return reply(200,{scope,modules:[row(),{...view,enabled:global,revision:1,
         has_fields:false, effective_enabled:global?null:false, ready:global?null:true,readiness:global?null:'view_available'}]});
       const detail = () => ({scope,...row(),fields:fieldsFor(who),values:values[who],
@@ -1988,7 +2054,7 @@ test('production settings browser: scoped parameters, confirmed key clearing, an
   await run(`signIn(${JSON.stringify(token.A)})`);
   const ordinary = 'results-preprocessing-modules', global = 'global-module-content';
   const recordingRow = `row('${ordinary}')`, globalRow = `row('${global}')`;
-  await until(`${recordingRow}?.textContent.includes('工作进程已就绪')`, 'readiness is shown even when the account toggle is off');
+  await until(`${recordingRow}?.textContent.includes('模块已就绪')`, 'readiness is shown even when the account toggle is off');
   assert.ok(await run(`${recordingRow}.textContent.includes('已停用') && ${recordingRow}.textContent.includes('未启用') && !row('${ordinary}','activity_notes')`));
   const panelStatus = `id('${ordinary}').querySelector('[role=status]').textContent`;
   const reread = `id('${ordinary}').querySelector('.production-settings > button').click()`;
@@ -2094,13 +2160,14 @@ test('production settings browser: scoped parameters, confirmed key clearing, an
   assert.ok(await run(`!${globalRow}.textContent.includes('运行状态') && !${globalRow}.textContent.includes('账号开关') && !id('global-module-token').value`));
   assert.ok(await run(`!param('${global}','count') && param('${global}','moss_device').tagName === 'SELECT' &&
     param('${global}','moss_device').value === 'cuda' && param('${global}','ecapa_device').value === 'cpu' &&
-    ${globalRow}.textContent.includes('仅重启现有工作进程不会应用')`));
+    ${globalRow}.textContent.includes('仅重启现有模块不会应用')`));
   await run(`param('${global}','moss_device').value = 'cpu'; saveParams('${global}')`);
   await until(`id('${global}').textContent.includes('已保存模块参数') && param('${global}','moss_device').value === 'cpu'`, 'global scoped values saved');
   await run(`${globalRow}.querySelector('button').click()`);
   await until(`${globalRow}?.querySelector('button').textContent === '全局允许'`, 'global ceiling saved');
   assert.deepEqual(calls.filter(call => call.method==='PUT' && call.who==='admin').map(call => call.body),[
-    {enabled:true,expected_revision:1,values:{moss_device:'cpu',ecapa_device:'cpu',panns_device:'cpu'}},
+    {enabled:true,expected_revision:1,values:{moss_device:'cpu',ecapa_device:'cpu',panns_device:'cpu',resident:true,split_threshold:1,
+      auto_process:true,dynamic_tokens:true,tokens_per_second:32,max_new_tokens:2048}},
     {enabled:false,expected_revision:2}]);
   await run(`held = {url:${JSON.stringify(controls+'/recording_upload')}}; id('${global}').querySelector('.production-settings > button').click()`);
   await until(`typeof held.release === 'function'`, 'admin response body buffered');
@@ -2119,7 +2186,7 @@ test('production settings browser: scoped parameters, confirmed key clearing, an
   await until(`!!link('model-gateway')`, 'profile visible only for mapped account');
   await run(`link('preprocessing-modules').click()`);
   await until(`${recordingRow}?.textContent.includes('被全局策略阻止')`, 'saved account toggle survives global deny and readiness stays independent');
-  assert.ok(await run(`${recordingRow}.textContent.includes('工作进程已就绪') && ${recordingRow}.textContent.includes('已启用')`));
+  assert.ok(await run(`${recordingRow}.textContent.includes('模块已就绪') && ${recordingRow}.textContent.includes('已启用')`));
   const refreshStart = calls.length;
   await run(`history.pushState({}, '', '/results/'); dispatchEvent(new PopStateEvent('popstate'));`);
   await until(`document.querySelector('.reader').textContent.includes('请从导航栏选择页面')`, 'leave settings and refresh policy-dependent business state');
@@ -2237,8 +2304,11 @@ test('managed results browser: identity without a lane, account lifecycle, and s
     if (actor !== 'owner') return reject();
     if (p === exchangeRoot+'module') {
       if (method === 'PUT') {
-        if (body.action !== 'enable' || body.revision !== 0 || moduleIntent.enabled) return reject();
-        moduleIntent = {revision:1,enabled:true};
+        if (body.action === 'enable' && body.revision === 0 && !moduleIntent.enabled) {
+          moduleIntent = {revision:1,enabled:true};
+        } else if (body.action === 'restart' && body.revision === 1 && moduleIntent.revision === 1) {
+          moduleIntent = {revision:2,enabled:true};
+        } else return reject();
       } else if (method !== 'GET') return reject();
       return reply(res,200,{...moduleIntent,observed:moduleReceipt});
     }
@@ -2374,13 +2444,23 @@ test('managed results browser: identity without a lane, account lifecycle, and s
   assert.ok(await run(`id('exchange-warning').checkVisibility() && !id('exchange-relay-fields').checkVisibility() && id('exchange-public').textContent === '${publicOrigin}'`));
   await run(`const select = (name,val) => { const el = id(name); el.value=val; el.dispatchEvent(new Event('change')); };
     select('exchange-mode','custom'); id('exchange-url').value='https://relay.example.test'; id('exchange-advanced').open=true;
-    select('exchange-action','replace'); id('exchange-key').value='synthetic-private'; id('exchange-form').requestSubmit();`);
+    select('exchange-action','replace'); id('exchange-key').value='synthetic-private'; id('exchange-save').click();`);
   await until(`id('exchange-apply').textContent.includes('待重启') && !id('exchange-fields').disabled`, 'saved relay distinct from current connection');
   assert.ok(await run(`id('exchange-effective').textContent.includes('不使用中继') && !id('exchange-key').value &&
     !document.body.innerHTML.includes('synthetic-private') && !location.href.includes('synthetic-private') && !sessionStorage.length && !localStorage.length`));
   await run(`id('exchange-check').click()`);
   await until(`id('exchange-report').textContent.includes('未测试')`, 'running route diagnostics are distinct from end-to-end checks');
   assert.ok(await run(`id('exchange-report').textContent.includes('未使用中继') && id('exchange-report').textContent.includes('地址配置不一致')`));
+  assert.equal(moduleIntent.revision,1);
+  await run(`window.allowRemove=true; id('exchange-save-apply').click()`);
+  await until(`id('exchange-status').textContent.includes('等待模块')`, 'save and apply waits for device worker');
+  for (let i=0; i<100 && moduleIntent.revision===1; i++) await sleep(20);
+  assert.equal(moduleIntent.revision,2);
+  moduleReceipt = {...moduleIntent};
+  exchange = {...exchange,effective_relay:exchange.relay,restart_required:false};
+  await until(`id('exchange-status').textContent.includes('已保存并应用') && id('exchange-effective').textContent.includes('relay.example.test')`, 'verified applied relay');
+  assert.equal(calls.filter(call=>call.p===exchangeRoot+'settings' && call.method==='PUT').length,1);
+  await run(`window.allowRemove=false; confirmations.length=0;`);
   unsafeRow = true; await run(`link('managed-accounts').click()`);
   await until(`id('managed-accounts-status').textContent.includes('暂时无法读取') && id('managed-create').hidden`, 'invalid CAS revision disables writes');
   unsafeRow = false; await run(`id('managed-refresh').click()`);
@@ -2472,9 +2552,17 @@ test('managed results browser: identity without a lane, account lifecycle, and s
     const editor = `document.querySelector('[data-setting-id="system-parameters-recording_upload"]')`;
     const controls = `${editor}.querySelectorAll('select')`;
     await until(`${editor}.checkVisibility() && ${controls}.length === 3`, 'all declared device fields mounted');
-    await run(`${editor}.querySelector('[data-policy-field="moss_device"]').value='cpu'; ${editor}.querySelector('form').requestSubmit()`);
+    await run(`${editor}.querySelector('[data-policy-field="moss_device"]').value='cpu';
+      ${editor}.querySelector('[data-policy-field="resident"]').checked=false;
+      ${editor}.querySelector('[data-policy-field="split_threshold"]').value='2.5';
+      ${editor}.querySelector('[data-policy-field="auto_process"]').checked=false;
+      ${editor}.querySelector('[data-policy-field="dynamic_tokens"]').checked=false;
+      ${editor}.querySelector('[data-policy-field="tokens_per_second"]').value='24';
+      ${editor}.querySelector('[data-policy-field="max_new_tokens"]').value='512';
+      ${editor}.querySelector('form').requestSubmit()`);
     await until(`${editor}.textContent.includes('已保存模块参数')`, 'confirmed admin save');
-    assert.deepEqual(values,{moss_device:'cpu',ecapa_device:'cpu',panns_device:'cpu'});
+    assert.deepEqual(values,{moss_device:'cpu',ecapa_device:'cpu',panns_device:'cpu',resident:false,split_threshold:2.5,
+      auto_process:false,dynamic_tokens:false,tokens_per_second:24,max_new_tokens:512});
     for (const [status,word] of [[503,'暂时无法读取'],[403,'权限不足'],[404,'未接通']]) {
       settingFailure = status;
       await run(`link('system-model').click(); link('system-parameters-recording_upload').click()`);
@@ -2512,8 +2600,12 @@ test('managed results browser: identity without a lane, account lifecycle, and s
     const initEnabled = `${init}.checkVisibility() && !${init}.disabled`;
     const modelLink = `document.querySelector('#results-settings-nav a[href$="item=model-gateway"]')`;
     const controlsLink = `document.querySelector('#results-settings-nav a[href$="item=preprocessing-modules"]')`;
+    // Successful authentication on a loopback-only computer is stronger
+    // evidence of local reachability than the browser's external-network hint.
+    await run(`Object.defineProperty(navigator,'onLine',{configurable:true,value:false})`);
     await login('pending');
-    await until(`${initEnabled} && ${lane} && ${noManagement}`, 'only the explicit init action is offered before provisioning');
+    await until(`${initEnabled} && ${lane} && ${noManagement}`, 'local initialization works without external connectivity');
+    await run(`delete navigator.onLine`);
     assert.equal(writes().length,0);
     const loginCount = logins().length, sessionCount = sessionReads().length;
     const eligible = calls.length;

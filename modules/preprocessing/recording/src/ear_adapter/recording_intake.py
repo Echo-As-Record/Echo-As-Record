@@ -27,6 +27,16 @@ from ear_adapter.native_channels import MAX_AUDIO_BYTES, ChannelInputError, _par
 MAX_CONTEXT_BYTES = 16 << 20
 # Only for comparing an assertion to decoded media, not for comparing two assertions.
 MEDIA_END_TOLERANCE = timedelta(milliseconds=1)
+
+
+def media_end_tolerance(channel: str, media: str) -> timedelta:
+    # Temporary allowance for phone capture clocks vs. encoded MP4 duration.
+    # Never adjust decoded samples or use this to reconcile two declarations.
+    if channel.startswith("phone:") and media == "audio/mp4":
+        return timedelta(milliseconds=200)
+    return MEDIA_END_TOLERANCE
+
+
 DECODED_END_KEY = "decoded_ended_at"
 PUBLISHED_AUDIO_REF_KEY = "audio_ref_id"
 _MAX_CONTEXT_LINE = 256 << 10
@@ -293,7 +303,9 @@ class RecordingIntake:
     Any HTTP authentication, source path validation, and rate limits are outside it.
     """
 
-    def __init__(self, root: Path, *, context_max_bytes: int = MAX_CONTEXT_BYTES) -> None:
+    def __init__(
+        self, root: Path, *, context_max_bytes: int = MAX_CONTEXT_BYTES, create: bool = True
+    ) -> None:
         # EarLink permits 32 MiB on the wire; retain the independent inflate bound.
         if type(context_max_bytes) is not int or not 0 < context_max_bytes <= 32 << 20:
             raise ValueError("invalid compressed Context limit")
@@ -301,6 +313,11 @@ class RecordingIntake:
         self.root = root.absolute()
         if not self.root.name or ".." in self.root.parts:
             raise IntakeStorageError("invalid recording spool location")
+        if not create:
+            with self._directories(), self._db() as db:
+                if db.execute("PRAGMA user_version").fetchone()[0] != 2:
+                    raise IntakeStorageError("uninitialized recording spool")
+            return
         with _safe_io(), _parent(self.root.parent, ()) as (parent, _):
             with suppress(FileExistsError):
                 os.mkdir(self.root.name, 0o700, dir_fd=parent)
@@ -532,7 +549,9 @@ class RecordingIntake:
                         raise ValueError
                 except ValueError:
                     raise IntakeStorageError("invalid saved recording end") from None
-                if abs(datetime.fromisoformat(end) - verified) > MEDIA_END_TOLERANCE:
+                if abs(datetime.fromisoformat(end) - verified) > media_end_tolerance(
+                    collection_channel_id, media
+                ):
                     raise IntakeConflict("recording end conflict")
                 # Record the first assertion, not a new publication time. The
                 # result and queue state remain untouched, even after publication.
@@ -586,8 +605,13 @@ class RecordingIntake:
 
     def processing_ready(self) -> bool:
         """Read-only snapshot of a live worker's readiness lease, not a health check."""
+        return self.ready_at(self.root)
+
+    @staticmethod
+    def ready_at(path: Path) -> bool:
+        """Probe without initializing a missing spool or opening its database."""
         try:
-            with _parent(self.root, ()) as (root, _):
+            with _parent(path, ()) as (root, _):
                 _private_directory(root)
                 with os.fdopen(_open_file(root, _READY, 0o600), "rb") as marker:
                     if os.fstat(marker.fileno()).st_size != 0:
@@ -651,9 +675,21 @@ class RecordingIntake:
             ).fetchone()
         return row[0] if row and isinstance(row[0], str) and is_id(row[0]) else None
 
+    def published_gaps(self, id: str) -> list[list[str]]:
+        """Private UTC ranges, only for a confirmed publication in this account."""
+        with self._db() as db:
+            row = db.execute(
+                "SELECT json_extract(result, '$.recognition_gaps') FROM jobs "
+                "WHERE id=? AND kind='audio' AND state='succeeded'",
+                (id,),
+            ).fetchone()
+        return json.loads(row[0]) if row and row[0] else []
+
     @contextmanager
-    def worker(self) -> Iterator[RecordingWorker]:
-        """Hold the single worker lock and consider only jobs after the armed boundary."""
+    def worker(self, *, after: int = 0, recover: bool = True) -> Iterator[RecordingWorker]:
+        """An authorized module activation may narrow, never widen, the armed range."""
+        if type(after) is not int or not 0 <= after < 2**63:
+            raise IntakeStorageError("invalid activation boundary")
         with self._directories() as (root, _):
             with suppress(FileExistsError):
                 os.close(_create_file(root, _LOCK))
@@ -663,8 +699,9 @@ class RecordingIntake:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
                     raise WorkerBusy("recording spool already has a worker") from None
-                worker = RecordingWorker(self, lock_root=root)
-                worker._recover()
+                worker = RecordingWorker(self, lock_root=root, after=after)
+                if recover:
+                    worker._recover()
                 try:
                     yield worker
                 finally:
@@ -709,9 +746,11 @@ type _Finish = Literal["succeeded", "failed", "retry", "blocked"]
 class RecordingWorker:
     """Create with RecordingIntake.worker(); serialize calls in one worker loop."""
 
-    def __init__(self, intake: RecordingIntake, *, lock_root: int | None = None) -> None:
+    def __init__(
+        self, intake: RecordingIntake, *, lock_root: int | None = None, after: int = 0
+    ) -> None:
         self._intake = intake
-        self._skip_through = intake._cutover()
+        self._skip_through = max(intake._cutover(), after)
         self._lease = object()
         self._active = True
         self._lock_root = lock_root

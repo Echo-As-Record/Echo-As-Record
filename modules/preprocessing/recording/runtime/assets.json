@@ -1,0 +1,122 @@
+[
+  {
+    "path": "moss/added_tokens.json",
+    "size": 707,
+    "sha256": "c0284b582e14987fbd3d5a2cb2bd139084371ed9acbae488829a1c900833c680",
+    "url": "https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize/raw/e8681d68e7042738ffca8ac8212bc8fcb1131ab8/added_tokens.json"
+  },
+  {
+    "path": "moss/chat_template.jinja",
+    "size": 4762,
+    "sha256": "8641466a16b184ebaf7c4903391e607cfd532ab937e81a64120628ab79d827f4",
+    "url": "https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize/raw/e8681d68e7042738ffca8ac8212bc8fcb1131ab8/chat_template.jinja"
+  },
+  {
+    "path": "moss/config.json",
+    "size": 2335,
+    "sha256": "2b2b7a6e61334152bdd7ecf8a4da3073b4940a097e193d1d2b22093e77535234",
+    "url": "https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize/raw/e8681d68e7042738ffca8ac8212bc8fcb1131ab8/config.json"
+  },
+  {
+    "path": "moss/configuration_moss_transcribe_diarize.py",
+    "size": 2663,
+    "sha256": "b4d12b0f4609af69b61c2fe3aa5fbaf476af22278369e4540745bc47d1d37892",
+    "url": "https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize/raw/e8681d68e7042738ffca8ac8212bc8fcb1131ab8/configuration_moss_transcribe_diarize.py"
+  },
+  {
+    "path": "moss/generation_config.json",
+    "size": 107,
+    "sha256": "e53a4b3ce4f944230cf1ca8fed0c42f4ff0d8c1443eaf98b5315d987334dd9e4",
+    "url": "https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize/raw/e8681d68e7042738ffca8ac8212bc8fcb1131ab8/generation_config.json"
+  },
+  {
+    "path": "moss/merges.txt",
+    "size": 1671853,
+    "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+    "url": "https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize/raw/e8681d68e7042738ffca8ac8212bc8fcb1131ab8/merges.txt"
+  },
+  {
+    "path": "moss/model-00000-of-00001.safetensors",
+    "size": 1817113576,
+    "sha256": "9a0ceb4ab7330357db3ff583dba8d83625d5b733b00e1d55d6970e11b07026c4",
+    "url": "https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize/resolve/e8681d68e7042738ffca8ac8212bc8fcb1131ab8/model-00000-of-00001.safetensors"
+  },
+  {
+    "path": "moss/model.safetensors.index.json",
+    "size": 65401,
+    "sha256": "0345ac5d8f360abe4e9adadb5fecd38e7730052b75f64bb58182818b1544cc36",
+    "url": "https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize/raw/e8681d68e7042738ffca8ac8212bc8fcb1131ab8/model.safetensors.index.json"
+  },
+  {
+    "path": "moss/modeling_moss_transcribe_diarize.py",
+    "size": 15069,
+    "sha256": "1a6f1ea11e187f04ab20d94f44c261dbfa65a17d670dcbb8b552e4a20c52877b",
+    "url": "https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize/raw/e8681d68e7042738ffca8ac8212bc8fcb1131ab8/modeling_moss_transcribe_diarize.py"
+  },
+  {
+    "path": "moss/preprocessor_config.json",
+    "size": 315,
+    "sha256": "ba2e601484abc80f4cded977f9a4fd4a53175b7d35c2f2511f0cfc3a32ad2499",
+    "url": "https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize/raw/e8681d68e7042738ffca8ac8212bc8fcb1131ab8/preprocessor_config.json"
+  },
+  {
+    "path": "moss/processing_moss_transcribe_diarize.py",
+    "size": 10975,
+    "sha256": "6f228d22d9379e2f6a6830b18ce7336b22da8267547e96e65545d871d7f48766",
+    "url": "https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize/raw/e8681d68e7042738ffca8ac8212bc8fcb1131ab8/processing_moss_transcribe_diarize.py"
+  },
+  {
+    "path": "moss/processor_config.json",
+    "size": 292,
+    "sha256": "a978c2dd54a65b576c3dae4b654fe9bcbac1184c6db2df0afb2c90fcdc872ae7",
+    "url": "https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize/raw/e8681d68e7042738ffca8ac8212bc8fcb1131ab8/processor_config.json"
+  },
+  {
+    "path": "moss/special_tokens_map.json",
+    "size": 613,
+    "sha256": "76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd",
+    "url": "https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize/raw/e8681d68e7042738ffca8ac8212bc8fcb1131ab8/special_tokens_map.json"
+  },
+  {
+    "path": "moss/tokenizer.json",
+    "size": 11423222,
+    "sha256": "bcf03774334462d6e34b5005cb11120a62275f146ee2953e68731ecdbce84fbb",
+    "url": "https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize/resolve/e8681d68e7042738ffca8ac8212bc8fcb1131ab8/tokenizer.json"
+  },
+  {
+    "path": "moss/tokenizer_config.json",
+    "size": 503,
+    "sha256": "61d04c96104177240688396655ae3f7cf38ce2ea036db867a1d2b6883e27c3d5",
+    "url": "https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize/raw/e8681d68e7042738ffca8ac8212bc8fcb1131ab8/tokenizer_config.json"
+  },
+  {
+    "path": "moss/vocab.json",
+    "size": 2776833,
+    "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+    "url": "https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize/raw/e8681d68e7042738ffca8ac8212bc8fcb1131ab8/vocab.json"
+  },
+  {
+    "path": "ecapa.ckpt",
+    "size": 83316686,
+    "sha256": "0575cb64845e6b9a10db9bcb74d5ac32b326b8dc90352671d345e2ee3d0126a2",
+    "url": "https://huggingface.co/speechbrain/spkrec-ecapa-voxceleb/resolve/0f99f2d0ebe89ac095bcc5903c4dd8f72b367286/embedding_model.ckpt"
+  },
+  {
+    "path": "panns.pth",
+    "size": 327428481,
+    "sha256": "dd3b4043a87d4ec13df8082c0fcfee3fb5084151808e47e060987a95eabdd142",
+    "url": "https://zenodo.org/records/3987831/files/Cnn14_DecisionLevelMax_mAP%3D0.385.pth"
+  },
+  {
+    "path": "class_labels_indices.csv",
+    "size": 14675,
+    "sha256": "cdd1049833c4b86127c2773ac0d14a2754b6a6d0d1798002ed5c66e699708429",
+    "url": "https://storage.googleapis.com/us_audioset/youtube_corpus/v1/csv/class_labels_indices.csv"
+  },
+  {
+    "path": "LICENSE-2.0.txt",
+    "size": 11358,
+    "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+  }
+]

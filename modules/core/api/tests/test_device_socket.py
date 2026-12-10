@@ -52,6 +52,21 @@ class FakeExchange(NoAdminCalls):
         self.calls.append(("redeem", token, endpoint_id, name))
         return {"invite": "earlink-pair:synthetic", "device_id": "test-device"}
 
+    async def list_materials(self, account, before):
+        self.calls.append(("materials", account, before))
+        row = {
+            "id": "12345678-1234-4234-8234-123456789abc",
+            "kind": "recording_audio",
+            "media_type": "audio/mp4",
+            "captured_at": "2025-01-01T00:00:00.000000Z",
+            "ended_at": None,
+            "size": 1234,
+            "state": "accepted",
+        }
+        if account == "broken":
+            row["payload"] = "must not leak"
+        return {"items": [row], "next_before": None}
+
     async def list_devices(self, account):
         self.calls.append(("list", account))
         row = {"device_id": "test-device", "endpoint_id": _ENDPOINT, "name": "手机", "paired_at": 3}
@@ -108,6 +123,11 @@ def test_real_uds_round_trip_and_owner_guard(tmp_path):
                 "device_id": "test-device",
             }
             assert (await proxy.list_devices("alice"))[0]["paired_at"] == 3
+            assert (await proxy.list_materials("alice", 75))["items"][0]["size"] == 1234
+            with pytest.raises(SocketExchangeError, match="unavailable"):
+                await proxy.list_materials("broken", None)
+            with pytest.raises(SocketExchangeError, match="invalid_request"):
+                await proxy.list_materials("alice", True)
             assert not await proxy.revoke("alice", "absent")
             assert await proxy.revoke("alice", "test-device")
             wrong_uid = SocketExchange(path, bearer=_BEARER, expected_uid=os.geteuid() + 1)
@@ -132,6 +152,8 @@ def test_real_uds_round_trip_and_owner_guard(tmp_path):
             ("invite", "alice"),
             ("redeem", _TOKEN, _ENDPOINT, "手机"),
             ("list", "alice"),
+            ("materials", "alice", 75),
+            ("materials", "broken", None),
             ("revoke", "alice", "absent"),
             ("revoke", "alice", "test-device"),
         ]

@@ -1,0 +1,18 @@
+# Disposable test only. No host paths, published ports or namespace-sharing overrides.
+services:
+  proof:
+    build:
+      context: .
+      network: none
+    user: '0:0'
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, CHOWN, SYS_CHROOT]
+    security_opt: ['no-new-privileges:true']
+    network_mode: none
+    ipc: private
+    restart: 'no'
+    volumes:
+      - pool:/pool
+volumes:
+  pool: {}

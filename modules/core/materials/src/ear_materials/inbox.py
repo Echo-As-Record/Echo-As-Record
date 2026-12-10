@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import json
 import os
 import re
 import secrets
@@ -17,7 +18,7 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from typing import BinaryIO, Literal, cast
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from ear_contracts.source_material import IDENTIFIER, KIND, MAX_MATERIAL_BYTES, Material
 
@@ -190,13 +191,19 @@ class Inbox:
             raise MaterialUnavailable("materials inbox must be a private directory") from None
 
     @contextmanager
-    def _connect(self, *, initialize: bool = False) -> Iterator[sqlite3.Connection]:
+    def _connect(
+        self, *, initialize: bool = False, readonly: bool = False
+    ) -> Iterator[sqlite3.Connection]:
         self._check_root()
         try:
             # Do not open/close a separate fd of an existing DB: doing so may release
             # POSIX locks held by SQLite on other connections in this process.
             flags = os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_RDWR
-            if initialize:
+            if readonly:
+                for ext in ("-wal", "-shm", "-journal"):
+                    with suppress(FileNotFoundError):
+                        _secure_file(Path(str(self._path) + ext).lstat())
+            elif initialize:
                 # Never replay stray journals into a newly created account database.
                 if any(
                     os.path.lexists(str(self._path) + ext) for ext in ("-wal", "-shm", "-journal")
@@ -208,9 +215,13 @@ class Inbox:
                     os.close(os.open(self._path, flags, 0o600))
             before = self._path.lstat()
             _secure_file(before)
-            # SQLite opens its own descriptor: mode=rw never recreates the DB.
+            # Both modes require the DB to exist. Do not use immutable=1: live WAL
+            # commits must be visible even when a delivery worker holds a connection.
+            mode = "ro" if readonly else "rw"
             with closing(
-                sqlite3.connect(self._path.as_uri() + "?mode=rw", uri=True, timeout=10)
+                sqlite3.connect(
+                    self._path.as_uri() + "?mode=" + mode, uri=True, timeout=1 if readonly else 10
+                )
             ) as db:
                 after = self._path.lstat()
                 _secure_file(after)
@@ -218,7 +229,7 @@ class Inbox:
                     raise MaterialUnavailable("material inbox changed while opening")
                 db.row_factory = sqlite3.Row
                 db.execute("PRAGMA trusted_schema=OFF")
-                db.execute("PRAGMA synchronous=FULL")
+                db.execute("PRAGMA query_only=ON" if readonly else "PRAGMA synchronous=FULL")
                 if self._binding is not None and not initialize:
                     self._verify_bound(db)
                 elif (
@@ -232,6 +243,53 @@ class Inbox:
                 yield db
         except (OSError, sqlite3.Error):
             raise MaterialUnavailable("material inbox unavailable") from None
+
+    @classmethod
+    def list_metadata(
+        cls, root: Path, *, sources: set[str], kinds: set[str], before: int | None
+    ) -> dict:
+        """Project only receipts in an existing unbound inbox, never opening a payload."""
+        if before is not None and (type(before) is not int or not 1 <= before < 2**63):
+            raise ValueError("invalid material cursor")
+        # The ordinary constructor creates/seeds tables and so is not a read path.
+        inbox = cls.__new__(cls)
+        inbox.root, inbox._binding = root, None
+        upper = 2**63 - 1 if before is None else before - 1
+        with inbox._connect(readonly=True) as db:
+            rows = db.execute(
+                "SELECT seq,id,kind,metadata,size,state FROM materials_v1 "
+                "WHERE seq <= ? AND source IN (SELECT value FROM json_each(?)) "
+                "AND kind IN (SELECT value FROM json_each(?)) ORDER BY seq DESC LIMIT 26",
+                (upper, json.dumps(sorted(sources)), json.dumps(sorted(kinds))),
+            ).fetchall()
+        items = []
+        try:
+            for row in rows[:25]:
+                material = Material.model_validate_json(row["metadata"])
+                if (
+                    row["seq"] < 1
+                    or row["kind"] != material.kind
+                    or not isinstance(row["id"], str)
+                    or str(UUID(row["id"])) != row["id"]
+                    or type(row["size"]) is not int
+                    or not 1 <= row["size"] <= MAX_MATERIAL_BYTES
+                    or row["state"] not in ("accepted", "dispatched", "rejected")
+                ):
+                    raise ValueError
+                items.append(
+                    dict(
+                        id=row["id"],
+                        kind=material.kind,
+                        media_type=material.media_type,
+                        captured_at=material.captured_at,
+                        ended_at=material.ended_at,
+                        size=row["size"],
+                        state=row["state"],
+                    )
+                )
+        except (TypeError, ValueError):
+            raise MaterialUnavailable("invalid receipt metadata") from None
+        return {"items": items, "next_before": rows[24]["seq"] if len(rows) > 25 else None}
 
     @staticmethod
     def _existing(db: sqlite3.Connection, source: str, material: Material) -> sqlite3.Row | None:
@@ -438,13 +496,21 @@ class Inbox:
         finally:
             os.close(fd)
 
+    def high_watermark(self) -> int:
+        """Last committed receipt, including terminal ones. Never consult capture clocks."""
+        with self._connect(readonly=True) as db:
+            return db.execute("SELECT coalesce(max(seq),0) FROM materials_v1").fetchone()[0]
+
     @staticmethod
-    def _head(db: sqlite3.Connection, target: str) -> sqlite3.Row | None:
+    def _head(
+        db: sqlite3.Connection, target: str, *, after: int = 0, kind: str | None = None
+    ) -> sqlite3.Row | None:
         return db.execute(
             "SELECT seq,id,source,metadata,digest,size,c.receipt_id IS NOT NULL AS claimed "
             "FROM materials_v1 LEFT JOIN material_remote_claims_v1 c ON c.receipt_id=id "
-            "WHERE target=? AND state='accepted' ORDER BY seq LIMIT 1",
-            (target,),
+            "WHERE target=? AND state='accepted' AND seq>? AND (? IS NULL OR kind=?) "
+            "ORDER BY seq LIMIT 1",
+            (target, after, kind, kind),
         ).fetchone()
 
     @staticmethod
@@ -454,14 +520,23 @@ class Inbox:
         )
 
     def deliver_once(
-        self, target: str, handle: Callable[[Delivery, BinaryIO], None]
+        self,
+        target: str,
+        handle: Callable[[Delivery, BinaryIO], None],
+        *,
+        after: int = 0,
+        kind: str | None = None,
     ) -> Literal["idle", "busy", "dispatched", "rejected"]:
-        """One job per target. Handler must acknowledge idempotent durable acceptance."""
+        """Select before opening the payload. Skipped receipts remain untouched."""
+        if type(after) is not int or not 0 <= after < 2**63:
+            raise ValueError("invalid material cutoff")
+        if kind is not None and (not isinstance(kind, str) or not re.fullmatch(KIND, kind)):
+            raise ValueError("invalid material kind")
         with self._worker_lock(target) as locked:
             if not locked:
                 return "busy"
             with self._connect() as db:
-                row = self._head(db, target)
+                row = self._head(db, target, after=after, kind=kind)
                 if row is None:
                     return "idle"
                 if row["claimed"]:

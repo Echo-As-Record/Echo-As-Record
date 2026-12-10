@@ -15,7 +15,7 @@ import hashlib
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol, TypedDict
 from urllib.parse import urlsplit
@@ -53,6 +53,8 @@ class RelayConfig:
     max_bytes: int = 256 * 1024 * 1024
     max_msgs: int = 1_000_000
     duplicate_window: float = 120
+    # Deployment transport only; never part of the logical event destination.
+    client_factory: Callable[[], Client] | None = field(default=None, repr=False, kw_only=True)
 
     @staticmethod
     def capacity_from_env(env: Mapping[str, str]) -> Capacity:
@@ -207,7 +209,7 @@ class JetStreamPublisher:
 
         try:
             if self._nc is None or self._nc.is_closed:
-                self._nc = Client()
+                self._nc = (self.config.client_factory or Client)()
                 await self._nc.connect(
                     servers=list(self.config.servers),
                     token=self.config.token,

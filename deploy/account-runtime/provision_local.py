@@ -17,13 +17,10 @@ from pathlib import Path
 
 import httpx
 import psycopg
-from ear_adapter.native_worker_cli import _settings
-from ear_adapter.recording_intake import RecordingIntake
 from ear_api.interaction_paths import _directory, require_private_settings_root
 from ear_api.upstream import GatewayError
 from ear_contracts import SemanticRecord, is_id, new_id
-from ear_extraction.domain import Rule
-from ear_extraction.orchestration import CONSUMER
+from ear_contracts.action_commands import CONSUMER, Rule
 from ear_storage import migrate
 from ear_storage.auth import AuthOperator, authenticate, token_digest
 from ear_storage.consumers import ConsumerPolicy, approved_filters
@@ -41,6 +38,7 @@ from provision_accounts import (
     HostInventory,
     Lane,
     NatsDockerMode,
+    PortableInventory,
     UnknownOutcome,
     VerifiedLane,
     _file,
@@ -205,12 +203,28 @@ def relay_config(lane: Lane) -> RelayConfig:
     )
 
 
-def admin_dsn(inventory: HostInventory) -> str:
+def admin_dsn(inventory: HostInventory | PortableInventory) -> str:
     opts = conninfo_to_dict(inventory.postgres_admin_dsn.get_secret_value())
     port = opts.get("port")
+    root = inventory.postgres_socket_root if isinstance(inventory, PortableInventory) else None
+    expected_host = "127.0.0.1"
+    if root is not None:
+        require_private_settings_root(root)
+        expected_host = str(root)
+        alias = opts.get("host")
+        if isinstance(alias, str) and re.fullmatch(r"/proc/self/fd/[0-9]+/run", alias):
+            if Path(alias).resolve(strict=True) != root:
+                raise ValueError("wrong pinned private database socket")
+            expected_host = alias
+        if (
+            "," in expected_host
+            or not str(root).isprintable()
+            or any(k.startswith("PG") for k in os.environ)
+        ):
+            raise ValueError("private database socket needs one trusted path and clean environment")
     if (
         set(opts) != {"host", "port", "dbname", "user", "password"}
-        or opts["host"] != "127.0.0.1"
+        or opts["host"] != expected_host
         or opts["dbname"] != "postgres"
         or not isinstance(port, str)
         or not re.fullmatch(r"[0-9]{1,5}", port)
@@ -221,7 +235,7 @@ def admin_dsn(inventory: HostInventory) -> str:
     return make_conninfo(
         "",
         **opts,
-        hostaddr="127.0.0.1",
+        **({"hostaddr": "127.0.0.1"} if root is None else {}),
         sslmode="disable",
         gssencmode="disable",
         connect_timeout=3,
@@ -229,7 +243,7 @@ def admin_dsn(inventory: HostInventory) -> str:
 
 
 def _database(
-    inventory: HostInventory,
+    inventory: HostInventory | PortableInventory,
     lane: Lane,
     check: Callable[[], None],
     *,
@@ -477,6 +491,56 @@ def _notes_rule(dsn: str, lane: Lane, token: str, check: Callable[[], None]) -> 
     ):
         raise UnknownOutcome("managed notes rule mismatch")
     return rule_id
+
+
+def verify_notes_rule(dsn: str, lane: Lane, entries: dict) -> None:
+    receipt = read_document(lane.root / "managed-notes-rule.json")
+    if receipt is None or set(receipt) != {"rule_id"} or not is_id(receipt["rule_id"]):
+        raise UnknownOutcome("managed notes rule receipt missing or changed")
+    rule = StorageService(dsn).client(entries["extraction"]["token"]).get(receipt["rule_id"])
+    if (
+        not isinstance(rule, SemanticRecord)
+        or rule.data_type != "rule"
+        or rule.writer != "extraction"
+        or rule.superseded
+        or rule.payload != _DEFAULT_NOTES_RULE.model_dump(mode="json")
+    ):
+        raise UnknownOutcome("managed notes rule mismatch")
+
+
+def registered_consumer(dsn: str, lane: Lane, entries: dict) -> tuple[str, int, list[str]]:
+    broker = relay_config(lane)
+    with connection(dsn) as conn:
+        principal = authenticate(conn, token_digest(entries["extraction"]["token"]))
+        row = conn.execute(
+            "SELECT principal_id,module,generation,config_text,destination,ready,enabled "
+            "FROM storage.consumers WHERE name=%s",
+            (CONSUMER,),
+        ).fetchone()
+        filters = approved_filters(
+            principal,
+            registry_from_db(conn),
+            ["data_changed", "reevaluation_requested"],
+            broker.prefix,
+        )
+    if (
+        row is None
+        or row[:2] != (principal.id, "extraction")
+        or row[4:] != (broker.destination, True, True)
+        or not re.fullmatch(r"c_[a-f0-9]{48}", row[2])
+    ):
+        raise UnknownOutcome("registered extraction consumer mismatch")
+    config = json.loads(row[3])
+    start = config.get("start_seq")
+    if (
+        type(start) is not int
+        or start < 1
+        or config.get("filters") != filters
+        or config.get("from_beginning") is not False
+        or config.get("event_types") != ["data_changed", "reevaluation_requested"]
+    ):
+        raise UnknownOutcome("registered extraction configuration mismatch")
+    return row[2], start, filters
 
 
 def _standby_resources(
@@ -1316,6 +1380,8 @@ class LocalLaneBackend:
                 raise UnknownOutcome("Storage socket does not belong to the lane service")
 
     def __call__(self, lane: Lane, check: Callable[[], None]) -> VerifiedLane:
+        from ear_adapter.native_worker_cli import _settings
+
         profile = self.inventory.recording
         check()
         self._socket_spec(lane, create=True)
@@ -1371,7 +1437,7 @@ class LocalLaneBackend:
             lane.root / "services.json",
             {
                 "dsn": dsn,
-                "approved_base_urls": list(self.inventory.approved_model_base_urls),
+                **self.inventory.lane_model_policy(),
                 "recording_profile": profile.adapter_version.split("+", 1)[1],
             },
         )
@@ -1398,7 +1464,7 @@ class LocalLaneBackend:
         entries = _identities(dsn, lane, check, resume=True)
         expected = {
             "dsn": dsn,
-            "approved_base_urls": list(self.inventory.approved_model_base_urls),
+            **self.inventory.lane_model_policy(),
             "recording_profile": self.inventory.recording.adapter_version.split("+", 1)[1],
         }
         if read_document(lane.root / "services.json") != expected:
@@ -1418,52 +1484,13 @@ class LocalLaneBackend:
             raise UnknownOutcome("existing gateway journal unavailable")
         if read_document(lane.root / "intake.json") != {"version": 1, "claim": lane.plan.claim}:
             raise UnknownOutcome("recording intake receipt mismatch")
+        from ear_adapter.recording_intake import RecordingIntake
+
         RecordingIntake(lane.root / "spool")._cutover()
         check()
-        receipt = read_document(lane.root / "managed-notes-rule.json")
-        if receipt is None or set(receipt) != {"rule_id"} or not is_id(receipt["rule_id"]):
-            raise UnknownOutcome("managed notes rule receipt missing or changed")
-        rule = StorageService(dsn).client(entries["extraction"]["token"]).get(receipt["rule_id"])
-        if (
-            not isinstance(rule, SemanticRecord)
-            or rule.data_type != "rule"
-            or rule.writer != "extraction"
-            or rule.superseded
-            or rule.payload != _DEFAULT_NOTES_RULE.model_dump(mode="json")
-        ):
-            raise UnknownOutcome("managed notes rule mismatch")
-        broker = relay_config(lane)
-        with connection(dsn) as conn:
-            principal = authenticate(conn, token_digest(entries["extraction"]["token"]))
-            row = conn.execute(
-                "SELECT principal_id,module,generation,config_text,destination,ready,enabled "
-                "FROM storage.consumers WHERE name=%s",
-                (CONSUMER,),
-            ).fetchone()
-            filters = approved_filters(
-                principal,
-                registry_from_db(conn),
-                ["data_changed", "reevaluation_requested"],
-                broker.prefix,
-            )
-        if (
-            row is None
-            or row[:2] != (principal.id, "extraction")
-            or row[4:] != (broker.destination, True, True)
-            or not re.fullmatch(r"c_[a-f0-9]{48}", row[2])
-        ):
-            raise UnknownOutcome("registered extraction consumer mismatch")
-        config = json.loads(row[3])
-        start = config.get("start_seq")
-        if (
-            type(start) is not int
-            or start < 1
-            or config.get("filters") != filters
-            or config.get("from_beginning") is not False
-            or config.get("event_types") != ["data_changed", "reevaluation_requested"]
-        ):
-            raise UnknownOutcome("registered extraction configuration mismatch")
-        _broker(self.inventory, lane, check, target=target, consumer=(row[2], start, filters))
+        verify_notes_rule(dsn, lane, entries)
+        consumer = registered_consumer(dsn, lane, entries)
+        _broker(self.inventory, lane, check, target=target, consumer=consumer)
         _check_attribution_consumers(dsn, lane, entries, check)
         check()
         self._socket_spec(lane)

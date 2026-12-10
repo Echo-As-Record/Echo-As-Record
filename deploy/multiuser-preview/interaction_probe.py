@@ -10,8 +10,8 @@ HOST = "127.0.0.1"
 PORT = 18286
 MODULES = "/v1/user-modules"
 MODULE = f"{MODULES}/daily_digest"
-CLAIM = "/v1/module-worker/claim"
-COMPLETE = "/v1/module-worker/complete"
+CLAIM = "/v1/module-tasks/claim"
+COMPLETE = "/v1/module-tasks/complete"
 
 
 class ProbeFailure(Exception):
@@ -52,7 +52,7 @@ def bindings_from_stdin():
     expect(len(accounts) == 2, "expected two accounts")
     bindings = [account["bindings"][0] for account in accounts]
     expect(len({item["token"] for item in bindings}) == 2, "duplicate browser credential")
-    return bindings, active.get("interaction_workers", [])
+    return bindings, active.get("interaction_callers", [])
 
 
 def readiness(accounts, enabled):

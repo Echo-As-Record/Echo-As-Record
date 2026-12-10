@@ -33,8 +33,8 @@ from typing import Any
 
 from ear_contracts import SemanticRecord, is_id
 from ear_contracts.sequential import SequentialRecord
-from ear_extraction.attribution_reads import relation_for
 from ear_storage_client import Query, TimeRange
+from ear_storage_client.attribution_reads import relation_for
 from ear_storage_client.protocol import Reader
 from ear_storage_client.queries import Page
 from ear_storage_client.remote_errors import ProtocolError

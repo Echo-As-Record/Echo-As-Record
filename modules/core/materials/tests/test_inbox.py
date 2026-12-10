@@ -85,6 +85,38 @@ def test_pins_destination_and_replays_after_restart_and_policy_removal(root):
     assert inbox.accept(SOURCE, material(), BytesIO(b"orig"), Policy([])).state == "dispatched"
 
 
+def test_delivery_window_preserves_old_and_unrelated_receipts(root):
+    inbox = Inbox(root)
+    assert inbox.high_watermark() == 0
+    prior = inbox.accept(SOURCE, material(), BytesIO(b"old"), policy())
+    cutoff = inbox.high_watermark()
+    other = Policy(
+        [Route(source=SOURCE, kind="other", versions=(1,), target="recording", max_bytes=32)]
+    )
+    inbox.accept(SOURCE, material(kind="other", material_id="two"), BytesIO(b"other"), other)
+    inbox.accept(SOURCE, material(material_id="three"), BytesIO(b"new"), policy())
+    queue = Inbox(root)
+    received = []
+
+    def receive(job, stream):
+        received.append(stream.read())
+
+    assert queue.deliver_once("recording", receive, after=cutoff, kind="audio") == "dispatched"
+    assert queue.deliver_once("recording", receive, after=cutoff, kind="audio") == "idle"
+    assert queue.high_watermark() == 3
+    assert queue.accept(SOURCE, material(), BytesIO(b"old"), policy()).id == prior.id
+    assert queue.deliver_once("recording", receive) == "dispatched"
+    assert queue.deliver_once("recording", receive) == "dispatched"
+    assert received == [b"new", b"old", b"other"]
+
+
+@pytest.mark.parametrize("invalid", [-1, True, 2**63, 1.0, "0"])
+def test_invalid_cutoff_never_delivers(root, invalid):
+    inbox = Inbox(root)
+    with pytest.raises(ValueError):
+        inbox.deliver_once("recording", lambda *_: pytest.fail(), after=invalid)
+
+
 def test_failure_leaves_job_and_corruption_does_not_run_handler(root):
     inbox = Inbox(root)
     first = inbox.accept(SOURCE, material(), BytesIO(b"orig"), policy())
@@ -161,3 +193,92 @@ def test_phone_metadata_vectors_match_wire_schema():
     for item in json.loads(vectors.read_text()).values():
         validate.validate(item)
         assert Material.model_validate(item).model_dump(exclude_none=True) == item
+
+
+def test_metadata_is_readonly_exclusive_and_does_not_fetch_payload(root, monkeypatch):
+    inbox = Inbox(root)
+    receipts = []
+
+    def add(n):
+        item = material(
+            material_id=f"clip-{n}", capture_id="private", ended_at="2026-01-02T03:04:06Z"
+        )
+        receipts.append(inbox.accept(SOURCE, item, BytesIO(b"synthetic"), policy()).id)
+
+    for i in range(50):
+        add(i)
+
+    def page(before=None):
+        return Inbox.list_metadata(root, sources={SOURCE}, kinds={"audio"}, before=before)
+
+    # Deny SQLite even permission to read the payload/digest columns.
+    connect = sqlite3.connect
+
+    def guarded(uri, /, **kwargs):
+        assert uri.endswith("?mode=ro") and kwargs["uri"]
+        db = connect(uri, **kwargs)
+
+        def authorize(action, table, column, *_):
+            if (
+                action == sqlite3.SQLITE_READ
+                and table == "materials_v1"
+                and column in ("payload", "digest", "target")
+            ):
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        db.set_authorizer(authorize)
+        return db
+
+    with monkeypatch.context() as guard:
+        guard.setattr(sqlite3, "connect", guarded)
+        first = page()
+    assert first["next_before"] == 26
+    assert [x["id"] for x in first["items"]] == receipts[25:][::-1]
+    assert first["items"][0] == dict(
+        id=receipts[-1],
+        kind="audio",
+        media_type="audio/wav",
+        captured_at=material().captured_at,
+        ended_at=material(ended_at="2026-01-02T03:04:06Z").ended_at,
+        size=9,
+        state="accepted",
+    )
+    add(50)
+    second = page(first["next_before"])
+    assert second["next_before"] is None
+    assert [x["id"] for x in second["items"]] == receipts[:25][::-1]
+    assert page(1) == {"items": [], "next_before": None}
+    assert page(2)["items"][0]["id"] == receipts[0]
+    assert Inbox.list_metadata(root, sources=set(), kinds={"audio"}, before=None)["items"] == []
+    assert Inbox.list_metadata(root, sources={SOURCE}, kinds={"other"}, before=None)["items"] == []
+
+
+def test_metadata_never_adopts_or_reinitializes_a_database(root):
+    def page():
+        return Inbox.list_metadata(root, sources={SOURCE}, kinds={"audio"}, before=None)
+
+    with pytest.raises(MaterialUnavailable):
+        page()
+    assert not list(root.iterdir())
+    Inbox.initialize_bound(root, "private-binding")
+    with pytest.raises(MaterialUnavailable):
+        page()
+
+
+def test_metadata_sees_live_wal_and_rejects_corrupt_metadata(root):
+    inbox = Inbox(root)
+    receipt = inbox.accept(SOURCE, material(), BytesIO(b"x"), policy())
+
+    def page():
+        return Inbox.list_metadata(root, sources={SOURCE}, kinds={"audio"}, before=None)
+
+    with inbox._connect() as db:
+        db.execute("PRAGMA wal_autocheckpoint=0")
+        assert inbox.deliver_once("recording", lambda *_: None) == "dispatched"
+        row = page()["items"][0]
+        assert row["id"] == receipt.id and row["state"] == "dispatched" and row["ended_at"] is None
+        db.execute("UPDATE materials_v1 SET metadata='sensitive-bad-json'")
+        db.commit()
+        with pytest.raises(MaterialUnavailable, match="invalid receipt metadata"):
+            page()

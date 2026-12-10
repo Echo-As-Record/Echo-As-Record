@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, Protocol, Self
 
-from ear_adapter.recording_intake import RecordingIntake
+from ear_api import builtins
 from ear_api.account_directory import AccountDirectory
 from ear_api.account_model_settings import approved_base
 from ear_api.config import Settings
@@ -70,15 +70,19 @@ class Recording(_Strict):
     ffprobe_path: str
 
 
-class HostInventory(_Strict):
+class _InventoryRoots(_Strict):
     account_directory_file: Path
     managed_runtime_directory: Path
     managed_runtime_resources_directory: Path
     policy_root: Path
     public_origin: str = Field(pattern=r"^http://127\.0\.0\.1:[1-9][0-9]{0,4}$")
     postgres_admin_dsn: SecretStr
+
+
+class HostInventory(_InventoryRoots):
     nats_image: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
-    approved_model_base_urls: tuple[str, ...] = Field(min_length=1, max_length=32)
+    approved_model_base_urls: tuple[str, ...] = Field(max_length=32)
+    account_models_disabled: bool = Field(default=False, strict=True)
     recording: Recording
     # Legacy fingerprint input only. Preserve field order, default and encoding for old plans.
     max_lanes: int = Field(default=8, ge=1, le=16, strict=True)
@@ -102,6 +106,8 @@ class HostInventory(_Strict):
     def serialize(self, serialize: SerializerFunctionWrapHandler) -> dict:
         # Preserve the old serialized inventory and fingerprints, including explicit system mode.
         payload = serialize(self)
+        if not self.account_models_disabled:
+            payload.pop("account_models_disabled", None)
         if self.nats_docker_mode == "system":
             payload.pop("nats_docker_mode", None)
         if self.storage_socket_root is None:
@@ -114,6 +120,8 @@ class HostInventory(_Strict):
         if int(self.public_origin.rsplit(":", 1)[1]) > 65535:
             raise ValueError("invalid public origin")
         urls = self.approved_model_base_urls
+        if self.account_models_disabled == bool(urls):
+            raise ValueError("disabled models require an explicit empty allowlist")
         if tuple(map(approved_base, urls)) != urls or len(set(urls)) != len(urls):
             raise ValueError("invalid model allowlist")
         if (self.storage_socket_root is None) != (self.api_host_uid is None):
@@ -121,6 +129,11 @@ class HostInventory(_Strict):
         if self.api_host_uid == os.geteuid():
             raise ValueError("API host UID must differ from the Storage owner")
         return self
+
+    def lane_model_policy(self) -> dict:
+        # Existing lane documents are verified byte-for-byte on resume.
+        policy = {"approved_base_urls": list(self.approved_model_base_urls)}
+        return policy | ({"account_models_disabled": True} if self.account_models_disabled else {})
 
     def require_managed_nats(self) -> None:
         if self.nats_docker_mode not in {"system", "octopus-rootless"}:
@@ -165,6 +178,67 @@ class HostInventory(_Strict):
         return hashlib.sha256(
             payload + b"\0" + self.postgres_admin_dsn.get_secret_value().encode()
         ).hexdigest()
+
+
+class PortableInventory(_InventoryRoots):
+    """Trusted cold-start input, never accepted by the host CLI or the HTTP API.
+
+    No Docker image, recording launcher or approved model endpoint is invented. The
+    caller must have verified the exact instance, cluster and process backend first.
+    """
+
+    public_origin: str = Field(pattern=r"^http://127\.0\.0\.1(?::[1-9][0-9]{0,4})?$")
+    instance_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    nats_server_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    postgres_socket_root: Path
+    boundary: Literal["native-namespace-v1", "compose-uid-v1"]
+    materials_policy_file: None = None
+
+    @model_validator(mode="after")
+    def validate_roots(self) -> Self:
+        if (
+            self.public_origin != "http://127.0.0.1"
+            and int(self.public_origin.rsplit(":", 1)[1]) > 65535
+        ):
+            raise ValueError("invalid public origin")
+        self.check_paths()
+        return self
+
+    def check_paths(self) -> None:
+        roots = (
+            self.account_directory_file.parent,
+            self.managed_runtime_directory,
+            self.managed_runtime_resources_directory,
+            self.policy_root,
+            self.postgres_socket_root,
+        )
+        for path in roots:
+            require_private_settings_root(path)
+        if self.account_directory_file.name != "accounts.json":
+            raise ValueError("expected the portable account directory")
+        require_disjoint_settings((), None, roots, ())
+
+    def fingerprint(self) -> str:
+        return hashlib.sha256(
+            b"portable-cold-v1\0"
+            + self.model_dump_json().encode()
+            + b"\0"
+            # File descriptor numbers are ephemeral. The canonical socket root
+            # is part of the inventory and checked against the live pin before use.
+            + re.sub(
+                r"^host=/proc/self/fd/[0-9]+/run ",
+                "host=<pinned> ",
+                self.postgres_admin_dsn.get_secret_value(),
+            ).encode()
+        ).hexdigest()
+
+
+@dataclass(frozen=True)
+class PortableConfig:
+    inventory: PortableInventory
+    enabled: Literal[True] = field(default=True, init=False)
+    standby_database: Literal[False] = field(default=False, init=False)
+    fresh_attribution: None = field(default=None, init=False)
 
 
 class FreshAttribution(_Strict):
@@ -325,7 +399,7 @@ class Directory(Protocol):
     def finish_initialization(self, subject: str, *, ready: bool) -> bool: ...
 
 
-def _mapped_fingerprint(inventory: HostInventory, resource_root: Path) -> str:
+def _mapped_fingerprint(inventory: HostInventory | PortableInventory, resource_root: Path) -> str:
     # A different mapping or a legacy run must not use an existing mapped plan
     # to provision a second physical lane. No files inside mapped roots are read.
     roots = (
@@ -352,12 +426,16 @@ def _standby_pool(control: Path) -> Path:
 def _plan(
     path: Path,
     subject: str,
-    inventory: HostInventory,
+    inventory: HostInventory | PortableInventory,
     *,
     layout: MappedLayoutBackend | None = None,
     standby_database: bool = False,
     fresh_attribution: FreshAttribution | None = None,
 ) -> Plan:
+    if isinstance(inventory, PortableInventory) and (
+        layout is not None or standby_database or fresh_attribution is not None
+    ):
+        raise ValueError("portable accounts require a dedicated cold plan")
     existing = read_document(path)
     fingerprint = (
         inventory.fingerprint()
@@ -383,7 +461,11 @@ def _plan(
             raise UnknownOutcome("binding exists without its lane plan")
     else:
         layout.require_unclaimed(subject)
-    reserved = {int(inventory.public_origin.rsplit(":", 1)[1])}
+    reserved = {
+        80
+        if inventory.public_origin == "http://127.0.0.1"
+        else int(inventory.public_origin.rsplit(":", 1)[1])
+    }
     for sibling in path.parent.parent.iterdir():
         if sibling == path.parent:
             continue
@@ -418,6 +500,7 @@ def _plan(
             nats_port=ports[2],
         )
         if standby_database:
+            assert isinstance(inventory, HostInventory)
             from standby_db import take
 
             acquired = take(inventory, path.parent, plan, layout=layout, reserved_ports=reserved)
@@ -427,9 +510,75 @@ def _plan(
     return plan
 
 
-def _layout(lane: Lane, inventory: HostInventory) -> None:
+def _intake_receipt(lane: Lane, *, optional: bool = False) -> dict | None:
+    receipt = read_document(lane.root / "intake.json")
+    if receipt is None and optional:
+        return None
+    if receipt is not None and receipt.get("claim") == lane.plan.claim:
+        version = receipt.get("version")
+        if type(version) is int and version == 1 and receipt.keys() == {"version", "claim"}:
+            return receipt
+        if (
+            type(version) is int
+            and version == 2
+            and receipt.keys() == {"version", "claim", "provisioned"}
+            and type(receipt["provisioned"]) is bool
+        ):
+            return receipt
+    raise UnknownOutcome("missing or changed module binding")
+
+
+def restore_modules(lane: Lane) -> None:
+    """Host-only portable restore, after verifying the immutable published descriptor."""
+    receipt = _intake_receipt(lane)
+    assert receipt is not None
+    adapter = builtins.provider("recording_upload")
+    spool = lane.root / "spool"
+    if receipt.get("provisioned", True):
+        # Neither uninstall nor a missing DB is permission to create a new queue.
+        require_private_settings_root(spool)
+        if not (spool / "intake.sqlite3").is_file():
+            raise UnknownOutcome("recording intake disappeared")
+        if adapter is not None:
+            adapter.provision(spool, fresh=False)
+        return
+
+    # Only an explicitly deferred lane may be extended. Never adopt a partial
+    # installation, alias or foreign queue. Hold the receipt lock across the
+    # one-way transition; no API request may provision account resources.
+    require_private_settings_root(lane.profile_file.parent)
+    marker = _file(lane.root / "intake.json")
+    with marker.locked(write=True) as fd:
+        if marker.read(fd) != _encode(receipt) or os.path.lexists(spool):
+            raise UnknownOutcome("unverified deferred resource")
+        if adapter is not None:
+            os.mkdir("spool", 0o700, dir_fd=fd)
+            os.fsync(fd)
+            require_private_settings_root(spool)
+            adapter.provision(spool, fresh=True)
+            marker.write(fd, _encode(receipt | {"provisioned": True}))
+
+
+def _provision_modules(lane: Lane, inventory: HostInventory | PortableInventory) -> None:
+    receipt = _intake_receipt(lane, optional=True)
+    if isinstance(inventory, PortableInventory) and receipt is not None:
+        restore_modules(lane)
+        return
+    adapter = builtins.provider("recording_upload")
+    if adapter is None:
+        if not isinstance(inventory, PortableInventory) or os.path.lexists(lane.root / "spool"):
+            raise UnknownOutcome("required recording provider unavailable")
+        write_document(
+            lane.root / "intake.json",
+            {"version": 2, "claim": lane.plan.claim, "provisioned": False},
+        )
+        return
+    adapter.provision(child_directory(lane.root, "spool"), fresh=receipt is None)
+    write_document(lane.root / "intake.json", {"version": 1, "claim": lane.plan.claim})
+
+
+def _layout(lane: Lane, inventory: HostInventory | PortableInventory) -> None:
     for name in (
-        "spool",
         "model-profile",
         "scratch",
         "worker-policy",
@@ -437,15 +586,7 @@ def _layout(lane: Lane, inventory: HostInventory) -> None:
         "gateway",
     ):
         child_directory(lane.root, name)
-    spool_path = lane.root / "spool"
-    spool = RecordingIntake(spool_path)
-    receipt = lane.root / "intake.json"
-    if read_document(receipt) is None:
-        spool.arm_new_uploads()
-        write_document(receipt, {"version": 1, "claim": lane.plan.claim})
-    if not (spool_path / "intake.sqlite3").is_file():
-        raise UnknownOutcome("recording intake disappeared")
-    spool._cutover()  # Read the stock persisted watermark, never move it on retry.
+    _provision_modules(lane, inventory)
     write_document(
         lane.root / "runtime.json",
         {
@@ -538,7 +679,7 @@ def _publish_mapped(
     raise UnknownOutcome("mapped publication did not attest readiness")
 
 
-def _dto(lane: Lane, inventory: HostInventory, verified: VerifiedLane) -> dict:
+def _dto(lane: Lane, inventory: HostInventory | PortableInventory, verified: VerifiedLane) -> dict:
     if not _TOKEN.fullmatch(verified.storage_token):
         raise ValueError("invalid Storage credential")
     # This never-issued token is solely the legacy Settings binding slot. The
@@ -558,7 +699,14 @@ def _dto(lane: Lane, inventory: HostInventory, verified: VerifiedLane) -> dict:
         ],
     }
     Settings.model_validate(account)
-    return {"version": 1, "account": account, "model_profile_file": str(lane.profile_file)}
+    descriptor = {"version": 1, "account": account, "model_profile_file": str(lane.profile_file)}
+    if isinstance(inventory, PortableInventory):
+        receipt = _intake_receipt(lane)
+        assert receipt is not None
+        if receipt["version"] == 2:
+            # Installation changes only a private receipt, never the published identity.
+            return descriptor | {"version": 2, "claim": lane.plan.claim}
+    return descriptor
 
 
 @contextmanager
@@ -569,7 +717,7 @@ def _locked(path: Path) -> Iterator[None]:
 
 
 def reconcile_once(
-    config: HostConfig,
+    config: HostConfig | PortableConfig,
     directory: Directory,
     backend: LaneBackend,
     *,
@@ -591,6 +739,8 @@ def reconcile_once(
     if layout is None:
         inventory.check_paths()
     else:
+        if isinstance(inventory, PortableInventory):
+            raise ValueError("portable accounts cannot use mapped host bindings")
         if inventory.materials_policy_file is not None:
             raise ValueError("mapped materials bindings are not supported")
         mapped_root = layout.resource_root
@@ -600,6 +750,7 @@ def reconcile_once(
     results: dict[str, PendingStatus] = {}
     with _locked(resources):
         if layout is not None:
+            assert isinstance(inventory, HostInventory)
             layout.check_view(inventory)
         for subject in directory.pending_initializations():
             if stopping():
@@ -629,7 +780,7 @@ def reconcile_once(
 
 
 def _reconcile_lane(
-    inventory: HostInventory,
+    inventory: HostInventory | PortableInventory,
     directory: Directory,
     backend: LaneBackend,
     subject: str,

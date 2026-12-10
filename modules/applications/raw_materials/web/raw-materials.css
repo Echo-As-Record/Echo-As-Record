@@ -1,0 +1,27 @@
+/* Scoped to the installed raw-materials view. Reuse the shell's light/dark palette. */
+.raw-summary p, .raw-materials p { margin:.3rem 0 .85rem; line-height:1.55; }
+.raw-summary button, .raw-materials button { min-height:44px; }
+.raw-materials header, .raw-materials .raw-head {
+  display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.45rem .8rem;
+}
+.raw-materials h2 { margin:0; font-size:1.35rem; }
+.raw-materials h3 { font-size:1.05rem; }
+.raw-materials ol { display:grid; gap:.8rem; list-style:none; margin:1rem 0; padding:0; }
+.raw-materials li {
+  min-width:0; padding:.8rem 1rem; background:var(--sidebar); border:1px solid var(--line);
+  border-radius:var(--radius); overflow-wrap:anywhere;
+}
+.raw-materials .raw-state { color:var(--accent); font-size:.93rem; font-weight:600; }
+.raw-materials dl {
+  display:grid; grid-template-columns:max-content minmax(0,1fr); gap:.4rem .9rem;
+  margin:.65rem 0 .2rem; font-variant-numeric:tabular-nums; line-height:1.5;
+}
+.raw-materials dt { color:var(--muted); }
+.raw-materials dd { margin:0; }
+.raw-materials dd:last-child { font-family:monospace; user-select:all; }
+@media (max-width:520px) {
+  .raw-materials li { padding:.6rem .8rem; }
+  .raw-materials dl { grid-template-columns:minmax(0,1fr); gap:.15rem; }
+  .raw-materials dt:not(:first-child) { margin-top:.45rem; }
+  .raw-materials #raw-materials-older { width:100%; }
+}

@@ -8,7 +8,7 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 from stat import S_ISREG
-from typing import Literal
+from typing import Literal, cast, get_args
 
 from ear_contracts.module_policy import PolicyId, policy_enabled
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -147,10 +147,14 @@ class ModuleCenter:
     def list_modules(
         self,
         *,
-        recording_configured: bool,
+        configured: set[str] | None = None,
+        recording_configured: bool = False,
         location_configured: bool = False,
         plugin_enabled: Mapping[str, bool] | None = None,
     ) -> dict:
+        if configured is not None:
+            recording_configured = "recording_upload" in configured
+            location_configured = "location_upload" in configured
         observed: dict[str, ModuleStatus] = {}
         if self.directory is not None:
             try:
@@ -219,10 +223,12 @@ class ModuleCenter:
             pass
         raise GatewayError(503, "module_center_unavailable")
 
-    def policy_enabled(self, module: PolicyId) -> bool:
+    def policy_enabled(self, module: str) -> bool:
         if self.directory is None:
             return True
+        if module not in get_args(PolicyId):
+            return False  # A legacy host directory cannot authorize a new interface.
         try:
-            return policy_enabled(self.directory, module)
+            return policy_enabled(self.directory, cast(PolicyId, module))
         except (OSError, ValueError, RecursionError):
             raise GatewayError(503, "module_center_unavailable") from None

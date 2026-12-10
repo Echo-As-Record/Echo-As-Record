@@ -29,7 +29,7 @@ function harness(item, handle, {admin = true, managedWorker = false} = {}) {
     setAttribute(key, value) { this.attrs.set(key, value); },
     removeAttribute(key) { this.attrs.delete(key); },
     addEventListener(event, fn) { this.listeners[event] = fn; },
-    fire(event) { this.listeners[event]?.({preventDefault() {}}); },
+    fire(event, submitter) { this.listeners[event]?.({preventDefault() {}, submitter}); },
     focus() { doc.activeElement = this; },
     get valueAsNumber() { return this.value === '' ? NaN : Number(this.value); }
   });
@@ -48,7 +48,7 @@ function harness(item, handle, {admin = true, managedWorker = false} = {}) {
   }
   if (item === 'device-exchange') {
     for (const id of ['account-settings-link','device-exchange-link', ...['form','mode','url','port','pairing','action','key','status',
-      'origin','public','warning','content','fields','token-status','key-field','relay-fields','effective','check','report','apply','refresh','advanced','lifecycle','lifecycle-status','enable','disable','restart'].map(key=>'exchange-'+key)]) nodes[id] = make('div');
+      'origin','public','warning','content','fields','token-status','key-field','relay-fields','effective','check','report','apply','save-apply','apply-help','refresh','advanced','lifecycle','lifecycle-status','enable','disable','restart'].map(key=>'exchange-'+key)]) nodes[id] = make('div');
     nodes['device-exchange-link'].parentElement = make('li');
   }
   Object.assign(doc,{getElementById:id => nodes[id], querySelectorAll:() => ['device-exchange','my-devices'].includes(item) ? [panel,account] : [panel], createElement:make});
@@ -194,6 +194,7 @@ test('exchange admin scopes CAS writes, validates new targets and never forwards
   const n = controls(ui), save = () => n('form').fire('submit'), writes = () => ui.calls.filter(c=>c.init.method === 'PUT').map(c=>c.body);
   ui.show(); await flush();
   assert.equal(n('key').value,''); assert.equal(n('warning').hidden,true);
+  assert.equal(n('save-apply').hidden,true); // legacy sidecar cannot be restarted by the Web host
   n('pairing').checked = false; save(); await flush();
   assert.deepEqual(writes(),[{revision:0,allow_new_pairing:false}]);
   for (const url of ['https://user:pass@relay.example.test','https://relay.example.test/path','http://relay.example.test','https://relay.example.test?key=bad']) {
@@ -260,4 +261,83 @@ test('module enable and restart are revisioned host requests, not premature runt
   n('disable').fire('click'); await flush(); assert.deepEqual(edits,['enable','restart','disable']);
   observed = {revision,enabled}; n('refresh').fire('click'); await flush(); assert.match(n('lifecycle-status').textContent,/确认模块停用/);
   ui.controller.hide(); assert.equal(n('enable').disabled,true); assert.equal(n('lifecycle').hidden,true);
+});
+
+
+const hostPath = '/v1/admin/device-exchange/module';
+const started = revision => ({revision,enabled:true,observed:{revision,enabled:true}});
+const writes = ui => ui.calls.filter(c => c.init.method === 'PUT').map(c => [c.url,c.body]);
+
+test('save and apply waits for a matching host receipt and live settings without replaying writes', async () => {
+  let state = started(4), current = exchange, reads = 0;
+  const ui = harness('device-exchange', ({url,body}) => {
+    if (url === hostPath) {
+      if (body) { state = {...state,revision:5}; return json(state); }
+      if (state.revision === 5) state = started(5);
+      return json(state);
+    }
+    assert.equal(url,exchangePath);
+    if (body) current = {...current,revision:1,restart_required:true,
+      relay:{...exchange.relay,quic_port:7812,token_configured:false}};
+    if (state.observed.revision === 5) {
+      if (++reads === 1) return json({},503);
+      current = {...current,restart_required:false,effective_relay:current.relay};
+    }
+    return json(current);
+  }, {managedWorker:true});
+  const n = controls(ui), apply = () => n('form').fire('submit', n('save-apply'));
+  ui.show(); await flush(); assert.equal(n('save-apply').hidden,false);
+  n('port').value='7812'; n('action').value='clear';
+  ui.win.confirm=()=>false; apply(); assert.deepEqual(writes(ui),[]);
+  ui.win.confirm=()=>true; apply(); apply(); await flush();
+  assert.match(n('status').textContent,/等待模块/); assert.equal(n('refresh').disabled,true);
+  for (let i=0;i<60 && n('refresh').disabled;i++) await new Promise(resolve=>setTimeout(resolve,50));
+  assert.match(n('status').textContent,/已保存并应用/); assert.match(n('effective').textContent,/7812/);
+  assert.deepEqual(writes(ui),[
+    [exchangePath,{revision:0,relay:{url:exchange.relay.url,quic_port:7812,token_action:'clear'}}],
+    [hostPath,{revision:4,action:'restart'}]
+  ]);
+  assert.equal(reads,2); assert.equal(n('restart').disabled,false);
+});
+
+test('live pairing policy applies without interrupting connections', async () => {
+  const ui = harness('device-exchange', ({url,body}) => url === hostPath ? json(started(1))
+    : json(body ? {...exchange,revision:1,allow_new_pairing:false} : exchange),{managedWorker:true});
+  const n=controls(ui); ui.show(); await flush(); ui.win.confirm=assert.fail;
+  n('pairing').checked=false; n('form').fire('submit',n('save-apply')); await flush();
+  assert.match(n('status').textContent,/无需重启/);
+  assert.deepEqual(writes(ui),[[exchangePath,{revision:0,allow_new_pairing:false}]]);
+});
+
+for (const scenario of ['host conflict','restart unknown','changed settings','stale settings','different runtime']) {
+  test('apply already saved changes without rewriting them: '+scenario, async () => {
+    let requested = false;
+    const ui = harness('device-exchange', ({url,body}) => {
+      if (url === exchangePath) return json({...exchange,revision:requested && scenario==='changed settings'?2:1,
+        restart_required:!requested || scenario==='stale settings',
+        effective_relay:scenario==='different runtime'?{...exchange.relay,quic_port:1234}:exchange.relay});
+      if (!body) return json(started(3));
+      requested=true;
+      if (scenario==='restart unknown') return json({},503);
+      return json(started(scenario==='host conflict'?5:4));
+    }, {managedWorker:true});
+    const n=controls(ui); ui.show(); await flush();
+    n('form').fire('submit',n('save-apply')); await flush();
+    assert.deepEqual(writes(ui),[[hostPath,{revision:3,action:'restart'}]]);
+    assert.match(n('status').textContent,/设置已保存.*重新读取/);
+    assert.equal(n('refresh').disabled,false); assert.equal(n('content').hidden,true);
+  });
+}
+
+test('leaving during the save must not initiate a late restart', async () => {
+  let finish;
+  const ui = harness('device-exchange', ({url,body}) => {
+    if (url === hostPath) return json(started(0));
+    if (!body) return json(exchange);
+    return {ok:true,json:()=>new Promise(resolve=>{finish=resolve;})};
+  }, {managedWorker:true});
+  const n=controls(ui); ui.show(); await flush(); n('mode').value='off';
+  n('form').fire('submit',n('save-apply')); await flush(); ui.controller.hide();
+  finish({...exchange,revision:1,restart_required:true}); await flush();
+  assert.equal(writes(ui).length,1); assert.equal(n('status').textContent,'');
 });

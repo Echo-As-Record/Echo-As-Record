@@ -1,0 +1,55 @@
+# Explicit overlay only: docker compose -f compose.yaml -f compose.devices.yaml …
+# See deploy/portable/compose-devices.md for the separate, authorized worker build.
+services:
+  bootstrap:
+    environment:
+      EAR_PORTABLE_EXTERNAL_HTTPS_ORIGIN: "${EAR_PORTABLE_EXTERNAL_HTTPS_ORIGIN:?device exchange requires an external HTTPS origin}"
+    entrypoint: ["/app/.venv/bin/python", "-IB", "/bundle/compose_server.py"]
+    command: ["bootstrap-devices"]
+
+  core:
+    environment:
+      EAR_PORTABLE_DEVICE_COMPOSE: "1"
+
+  devices:
+    image: "${EAR_PORTABLE_DEVICE_IMAGE:?load and verify the matching portable device image first}"
+    pull_policy: never
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [device_egress]
+    restart: unless-stopped
+    stop_grace_period: 60s
+    depends_on:
+      core:
+        condition: service_healthy
+    entrypoint: ["/app/.venv/bin/python", "-IB", "-m", "ear_device_exchange.runtime"]
+    command: ["/state/data"]
+    volumes:
+      - type: volume
+        source: state
+        target: /state/data/identity
+        read_only: true
+        volume: {subpath: data/identity, nocopy: true}
+      - type: volume
+        source: state
+        target: /state/data/devices/control
+        read_only: true
+        volume: {subpath: data/devices/control, nocopy: true}
+      - type: volume
+        source: state
+        target: /state/data/devices/rpc
+        volume: {subpath: data/devices/rpc, nocopy: true}
+      - type: volume
+        source: state
+        target: /state/data/devices/state
+        volume: {subpath: data/devices/state, nocopy: true}
+      - type: volume
+        source: state
+        target: /state/data/devices/materials
+        volume: {subpath: data/devices/materials, nocopy: true}
+
+networks:
+  device_egress:
+    driver: bridge

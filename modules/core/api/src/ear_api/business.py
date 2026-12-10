@@ -15,10 +15,10 @@ from ear_contracts import (
     Source,
     SystemRecord,
 )
+from ear_contracts.action_commands import Interval
 from ear_contracts.optional_sources import CHAT_TYPES
-from ear_extraction.attribution_reads import DOMAINS, relation_for
-from ear_extraction.domain import Interval
 from ear_storage_client import AppendRaw, Context, Query, TimeRange
+from ear_storage_client.attribution_reads import DOMAINS, relation_for
 from ear_storage_client.protocol import Reader
 from ear_storage_client.remote import RemoteStorageClient
 

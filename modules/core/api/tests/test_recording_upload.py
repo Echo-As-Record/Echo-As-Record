@@ -19,8 +19,8 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from ear_adapter import http_upload as recording_upload
 from ear_adapter.recording_intake import IntakeStorageError, RecordingIntake
-from ear_api import recording_upload
 from ear_api.app import create_app
 from ear_api.module_center import ModuleCenter
 from ear_api.upstream import Upstream

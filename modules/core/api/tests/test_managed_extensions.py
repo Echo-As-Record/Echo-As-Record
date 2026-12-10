@@ -1,4 +1,4 @@
-"""Production package snapshot, per-account grants, dependency status and worker realm."""
+"""Production package snapshot, per-account grants, dependency status and caller realm."""
 
 import hmac
 import json
@@ -19,7 +19,7 @@ from .test_multiuser import ORIGIN, auth
 APP = "trial_map"
 PROC = "trial_preprocess"
 CHANNEL = "trial_fix"
-PERMIT = "/v1/module-worker/permit"
+PERMIT = "/v1/module-tasks/permit"
 
 
 def package(root, module, category, *, requires=(), view=False):
@@ -56,7 +56,7 @@ def setup(env, tmp_path):
     env.config.update(
         managed_modules_directory=root,
         managed_module_grants=[APP, PROC, CHANNEL],
-        managed_module_workers=[
+        managed_module_callers=[
             dict(module_id=PROC, subject=C, token="Q" * 43, permit_only=True),
             dict(module_id=PROC, subject=C, token="Z" * 43, permit_only=False),
         ],
@@ -94,7 +94,7 @@ def test_production_extension_lifecycle(env, terminals, tmp_path):
             module_id=PROC, subject=C, enabled=True
         )
         assert (
-            web.post("/v1/module-worker/claim", headers=auth("Q" * 43), json={}).status_code == 403
+            web.post("/v1/module-tasks/claim", headers=auth("Q" * 43), json={}).status_code == 403
         )
         assert web.get(PERMIT, headers=auth(c)).status_code == 401
         assert web.get("/v1/me", headers=auth("Q" * 43)).status_code == 401
@@ -169,31 +169,31 @@ def test_declared_settings_reach_only_the_bound_application_task(env, terminals,
         },
     }
     path.write_text(json.dumps(manifest))
-    endpoint = "/v1/module-worker/settings"
+    endpoint = "/v1/module-tasks/settings"
     actors = []
-    for subject, permit, worker, language in ((C, "X", "Y", "zh"), (D, "J", "K", "en")):
+    for subject, permit, caller, language in ((C, "X", "Y", "zh"), (D, "J", "K", "en")):
         user = env.enroll(subject, ready=True)
         env.publish(subject, env.descriptor(subject))
-        for key, only in ((permit, True), (worker, False)):
-            env.config["managed_module_workers"].append(
+        for key, only in ((permit, True), (caller, False)):
+            env.config["managed_module_callers"].append(
                 dict(module_id=CHANNEL, subject=subject, token=key * 43, permit_only=only)
             )
-        actors.append((user, permit * 43, worker * 43, language))
+        actors.append((user, permit * 43, caller * 43, language))
     with TestClient(env.app(), base_url=ORIGIN) as web:
         snapshots = []
-        for user, permit, worker, language in actors:
-            assert web.get(endpoint, headers=auth(worker)).status_code == 403
+        for user, permit, caller, language in actors:
+            assert web.get(endpoint, headers=auth(caller)).status_code == 403
             detail = control(web, user, CHANNEL, True, values={"language": language}).json()
-            assert detail["apply_status"] == "bound_worker_read"
+            assert detail["apply_status"] == "bound_module_read"
             assert web.get(endpoint, headers=auth(permit)).status_code == 403
             assert web.get(endpoint, headers=auth(user)).status_code == 401
-            assert web.get(endpoint + "?subject=" + D, headers=auth(worker)).status_code == 422
-            result = web.get(endpoint, headers=auth(worker))
+            assert web.get(endpoint + "?subject=" + D, headers=auth(caller)).status_code == 422
+            result = web.get(endpoint, headers=auth(caller))
             assert result.status_code == 200, result.text
             snapshots.append(TaskSettings.from_claim(result.json()))
-        user, _, worker, _ = actors[0]
+        user, _, caller, _ = actors[0]
         assert control(web, user, CHANNEL, True, 2, values={"language": "auto"}).status_code == 200
-        next_task = TaskSettings.from_claim(web.get(endpoint, headers=auth(worker)).json())
+        next_task = TaskSettings.from_claim(web.get(endpoint, headers=auth(caller)).json())
         assert (next_task.values["language"], next_task.account_revision) == ("auto", 3)
         with (
             snapshots[0].as_json_file(directory=tmp_path) as first,
@@ -203,12 +203,13 @@ def test_declared_settings_reach_only_the_bound_application_task(env, terminals,
             assert json.loads(second.read_bytes()) == {"language": "en"}
 
 
-def test_production_worker_rejects_revoked_and_aliased_credentials(env, terminals, tmp_path):
+def test_production_caller_rejects_revoked_and_aliased_credentials(env, terminals, tmp_path):
     setup(env, tmp_path)
     c = env.enroll(C)
     env.publish(C, env.descriptor(C))
     with TestClient(env.app(), base_url=ORIGIN) as web:
-        assert web.get(PERMIT, headers=auth("Q" * 43)).status_code == 403
+        denial = web.get(PERMIT, headers=auth("Q" * 43))
+        assert denial.status_code == 403 and denial.json() == {"code": "module_caller_inactive"}
         assert env.directory.finish_initialization(C, ready=True)
         for m in (CHANNEL, PROC):
             assert control(web, c, m, True).status_code == 200
@@ -223,17 +224,18 @@ def test_production_worker_rejects_revoked_and_aliased_credentials(env, terminal
         env.directory.disable(
             env.admin, subject=C, expected_revision=env.directory.authenticate(c).revision
         )
-        assert web.get(PERMIT, headers=auth("Q" * 43)).status_code == 403
+        denial = web.get(PERMIT, headers=auth("Q" * 43))
+        assert denial.status_code == 403 and denial.json() == {"code": "module_caller_inactive"}
 
 
-def test_worker_rejects_either_credential_collision_before_dispatch(env, terminals, tmp_path):
+def test_caller_rejects_either_credential_collision_before_dispatch(env, terminals, tmp_path):
     setup(env, tmp_path)
     env.enroll(C, ready=True)
     env.publish(C, env.descriptor(C))
     for collision in (env.static_user, FRONT_C):
-        env.config["managed_module_workers"][0]["token"] = collision
+        env.config["managed_module_callers"][0]["token"] = collision
         with TestClient(env.app(), base_url=ORIGIN) as web:
-            # Active login and observed private credential must never become worker permits.
+            # Active login and observed private credential must never become caller permits.
             assert web.get(PERMIT, headers=auth(collision)).status_code == 401
             assert web.get(PERMIT, headers=auth("Z" * 43)).status_code == 401
 
@@ -300,14 +302,14 @@ def test_claim_uses_bound_ticket_and_single_parameters_snapshot(
         seen.append(body)
         return 200, {"job": {"id": "synthetic"}}
 
-    monkeypatch.setattr("ear_api.managed_material_http.worker_operation", serve)
+    monkeypatch.setattr("ear_api.managed_material_http.task_operation", serve)
     now = int(time.time())
     op = "1" * 32
 
-    def ticket(exp, subject=C, module=PROC, key="Q" * 43):
+    def ticket(exp, subject=C, module=PROC, key="Q" * 43, domain="ear-module-task-claim-v2"):
         proof = hmac.digest(
             key.encode(),
-            f"ear-module-claim-v1\n{subject}\n{module}\n{op}\n{exp}".encode(),
+            f"{domain}\n{subject}\n{module}\n{op}\n{exp}".encode(),
             "sha256",
         ).hex()
         return {"ticket": {"proof": proof, "expires": exp, "operation": op}}
@@ -325,6 +327,7 @@ def test_claim_uses_bound_ticket_and_single_parameters_snapshot(
             )
         for body in (
             {},
+            ticket(now + 35, domain="ear-module-claim-v1"),
             ticket(now - 10),
             ticket(now + 120),
             ticket(now + 35, D),
@@ -332,13 +335,13 @@ def test_claim_uses_bound_ticket_and_single_parameters_snapshot(
             ticket(now + 35, key="Z" * 43),
             {"subject": C, **ticket(now + 35)},
         ):
-            assert (
-                web.post("/v1/module-worker/claim", headers=auth("Z" * 43), json=body).status_code
-                == 403
-            )
+            denied = web.post("/v1/module-tasks/claim", headers=auth("Z" * 43), json=body)
+            assert denied.status_code == 403 and denied.json() == {
+                "code": "module_dispatch_required"
+            }
         assert not seen
         for token, expect in [(env.admin, 401), (c, 401), ("Q" * 43, 403), ("Z" * 43, 200)]:
-            r = web.post("/v1/module-worker/claim", headers=auth(token), json=ticket(now + 35))
+            r = web.post("/v1/module-tasks/claim", headers=auth(token), json=ticket(now + 35))
             assert r.status_code == expect, r.text
             if expect == 200:
                 assert r.json()["job"]["settings"] == {
@@ -510,17 +513,17 @@ def test_late_ack_is_not_new_admission(env, terminals, tmp_path):
             op = uuid4().hex
             exp = int(time.time()) + 45
             proof = hmac.digest(
-                b"Q" * 43, f"ear-module-claim-v1\n{C}\n{PROC}\n{op}\n{exp}".encode(), "sha256"
+                b"Q" * 43, f"ear-module-task-claim-v2\n{C}\n{PROC}\n{op}\n{exp}".encode(), "sha256"
             ).hex()
             return client.post(
-                "/v1/module-worker/claim",
+                "/v1/module-tasks/claim",
                 headers=auth("Z" * 43),
                 json={"ticket": {"operation": op, "expires": exp, "proof": proof}},
             )
 
         def complete(job, token="Z" * 43, **changes):
             return web.post(
-                "/v1/module-worker/complete",
+                "/v1/module-tasks/complete",
                 headers=auth(token),
                 json={"id": job["id"], "claim_token": job["claim_token"], **changes},
             )
@@ -545,7 +548,7 @@ def test_late_ack_is_not_new_admission(env, terminals, tmp_path):
             )
             assert r.status_code == 200, r.text
         # A replacement package no longer accepts the admitted v1 payload. A fresh
-        # worker ticket must not expose it, mark it claimed or skip the FIFO head.
+        # caller ticket must not expose it, mark it claimed or skip the FIFO head.
         processor_file = root / PROC / "manifest.json"
         old = processor_file.read_text()
         changed = json.loads(old)

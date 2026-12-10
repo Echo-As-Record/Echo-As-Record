@@ -18,6 +18,7 @@ doc-type: guide
 
 | 主题 | 入口 |
 |---|---|
+| 部署与发行 | [纯 Compose 与自包含 Linux 包](portable-distributions.md) |
 | 长录音转写 | [同一录音内的窗口并行](asr-window-parallelism.md) |
 | 采集和输入 | [ASR 用户词表](asr-user-glossary.md)、[转写纠错](transcript-correction.md)、[微信来源](wechat-source-adapter.md) |
 | 归属和记忆 | [归属与活动提取 设计纲领](attribution-extraction-outline.md)、[本人声音与按需识别](attribution-self-model-and-lazy-identity.md)、[人物合并](person-merge-mvp.md)、[人物记忆](person-memory.md)、[地点命名](place-names-editable.md) |

@@ -42,7 +42,15 @@ from .test_source_timeline import legacy_record as record
 
 CONTROLS = "/v1/settings/module-controls"
 RECORDING = "recording_upload"
-DEVICES = {"moss_device": "cuda", "ecapa_device": "cpu", "panns_device": "cpu"}
+LEGACY_DEVICES = {"moss_device": "cuda", "ecapa_device": "cpu", "panns_device": "cpu"}
+DEVICES = LEGACY_DEVICES | {
+    "resident": True,
+    "split_threshold": 1.0,
+    "auto_process": True,
+    "dynamic_tokens": True,
+    "tokens_per_second": 32,
+    "max_new_tokens": 2048,
+}
 MODEL = "/v1/settings/account-model"
 VIEWS = "/v1/web-views"
 UPLOAD = "/v1/recording-uploads"
@@ -397,7 +405,7 @@ def test_disabled_recording_and_gps_reject_real_posts_but_keep_receipts(lane, tm
     intake.arm_new_uploads()
     with intake.worker() as worker, worker.advertise_ready():
         item = web.get(CONTROLS + "/recording_upload", headers=auth(KEY_A)).json()
-        assert item["ready"] is True and item["readiness"] == "worker_ready"
+        assert item["ready"] is True and item["readiness"] == "module_ready"
         assert item["enabled"] is False and item["effective_enabled"] is False
         assert upload(KEY_A).status_code == 503
     toggle = control(web, KEY_A, "recording_upload", True).json()
@@ -681,8 +689,16 @@ def test_recording_stock_fields_are_admin_only_and_not_reported_applied(lane):
     assert detail["values"] == DEVICES
     assert all(
         field["choices"] == ["cpu", "cuda"] and field["apply"] == "restart"
-        for field in detail["fields"].values()
+        for key, field in detail["fields"].items()
+        if key in LEGACY_DEVICES
     )
+    assert detail["fields"]["resident"]["type"] == "boolean"
+    assert detail["fields"]["dynamic_tokens"]["type"] == "boolean"
+    for name, low, high in (("tokens_per_second", 8, 128), ("max_new_tokens", 128, 2048)):
+        field = detail["fields"][name]
+        assert (field["type"], field["min"], field["max"]) == ("integer", low, high)
+    threshold = detail["fields"]["split_threshold"]
+    assert (threshold["type"], threshold["min"], threshold["max"]) == ("number", 1, 30)
     assert control(web, ADMIN, RECORDING, True, values=DEVICES).json() == detail
     assert not list(controls.iterdir())  # Defaults are not materialized by a no-op.
     values = DEVICES | {"moss_device": "cpu"}
@@ -697,6 +713,45 @@ def test_recording_stock_fields_are_admin_only_and_not_reported_applied(lane):
         assert personal["fields"] == personal["values"] == {}
         assert personal["apply_status"] == "not_applicable"
         assert personal["restart_required"] is False and not personal["effective_enabled"]
+
+
+def test_recording_old_device_preferences_pick_up_processing_defaults(lane):
+    web, _, _, controls, _ = lane
+    old = LEGACY_DEVICES | {"moss_device": "cpu"}
+    entry = {"enabled": True, "revision": 7, "values": old}
+    path = controls / "global.json"
+    path.touch(mode=0o600)
+    path.write_text(json.dumps({"version": 1, "modules": {RECORDING: entry}}))
+    detail = web.get(f"{CONTROLS}/{RECORDING}", headers=auth(ADMIN)).json()
+    assert detail["values"] == DEVICES | old and detail["revision"] == 7
+    assert json.loads(path.read_text())["modules"][RECORDING] == entry
+    for invalid in (
+        {"resident": 1},
+        {"split_threshold": True},
+        {"split_threshold": 30.01},
+        {"auto_process": 0},
+        {"dynamic_tokens": 0},
+        {"tokens_per_second": 7},
+        {"tokens_per_second": 129},
+        {"tokens_per_second": 32.5},
+        {"max_new_tokens": 127},
+        {"max_new_tokens": 2049},
+        {"max_new_tokens": True},
+    ):
+        reply = control(web, ADMIN, RECORDING, True, 7, values=detail["values"] | invalid)
+        assert reply.status_code == 422
+    values = detail["values"] | {
+        "resident": False,
+        "split_threshold": 1.5,
+        "dynamic_tokens": False,
+        "tokens_per_second": 128,
+        "max_new_tokens": 128,
+    }
+    assert control(web, ADMIN, RECORDING, True, 7, values=values).json()["revision"] == 8
+    assert control(web, KEY_A, RECORDING, True).status_code == 200
+    binding = AccountModuleControls(controls, "preview-a", discover_installed_modules())
+    task = binding.bind_for_task(RECORDING)()
+    assert task is not None and task.global_settings.values == values
 
 
 def test_typed_controls_preserve_scope_and_share_toggle_cas(typed_lane, monkeypatch):

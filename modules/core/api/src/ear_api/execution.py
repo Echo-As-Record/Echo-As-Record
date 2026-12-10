@@ -24,8 +24,7 @@ from ear_contracts import (
     is_id,
     new_id,
 )
-from ear_extraction.domain import Action, ActionExecution, Command
-from ear_extraction.suggestions import execution_key
+from ear_contracts.action_commands import Action, ActionExecution, Command, execution_key
 from ear_storage_client import AppendRaw, Context, WriteOp, WriteResult
 from pydantic import BaseModel, ConfigDict, Field
 
