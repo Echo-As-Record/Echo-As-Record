@@ -29,6 +29,8 @@ from ear_adapter.native_channels import CaptureInput
 from ear_adapter.native_pipeline import AmbientEvent, ASRResult, SpeakerResult, _asr, _speakers
 from ear_adapter.recognition_decode import FFmpegDecoder, RecognitionDecodeError, _duration
 from ear_adapter.recognition_process import (
+    GenerationAttempt,
+    GenerationTrace,
     RecognitionProcess,
     RecognitionProcessError,
     _PartialRecognition,
@@ -62,6 +64,7 @@ class ChunkReport:
     # not a coverage gap; native keeps those speakers and their transcripts.
     segments: int | None = None
     missing_voiceprints: int | None = None
+    depth: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +76,7 @@ class LongRecognitionReport:
     normalized_frames: int | None
     chunks: tuple[ChunkReport, ...]
     failure: Failure | None
+    attempts: tuple[GenerationAttempt, ...] = ()
 
     @property
     def gaps(self) -> tuple[tuple[datetime, datetime], ...]:
@@ -144,6 +148,7 @@ def _window_wav(pcm: BinaryIO, frames: int) -> bytes:
 
 
 def _split(window: ChunkReport, start: datetime) -> tuple[ChunkReport, ChunkReport]:
+    window = replace(window, depth=window.depth + 1)
     mid = (window.first_frame + window.end_frame) // 2
     at = start + _duration(mid)
     prefix = window.chunk_id.rsplit("_", 1)[0]
@@ -246,6 +251,7 @@ class ChunkedRecognitionProvider(_RecognitionStages):
         scratch_dir: str | None = None,
         resident: bool = False,
         split_threshold: float | None = None,
+        generation: tuple[bool, int, int] | None = None,
     ) -> None:
         if type(timeout) not in (int, float) or not 0 < timeout <= 14_400:
             raise ValueError("invalid long recognition timeout")
@@ -256,6 +262,7 @@ class ChunkedRecognitionProvider(_RecognitionStages):
             and (type(split_threshold) not in (int, float) or not 1 <= split_threshold <= 30)
         ):
             raise ValueError("invalid recording window policy")
+        self._generation = generation
         self._resident = resident
         self._split_frames = None if split_threshold is None else split_threshold * _RATE
         super().__init__()
@@ -310,6 +317,7 @@ class ChunkedRecognitionProvider(_RecognitionStages):
         ambient: list[AmbientEvent] = []
         frames = codec = None
         failure: Failure | None = "normalization"
+        trace = GenerationTrace(self._generation) if self._generation is not None else None
         nbytes, nrecords = 0, 1
         try:
             span = capture.ended_at - capture.started_at
@@ -353,10 +361,16 @@ class ChunkedRecognitionProvider(_RecognitionStages):
                         break
                     window = queue[0]
                     first = window.first_frame
+                    length = window.end_frame - first
+                    can_split = self._split_frames is not None and length >= self._split_frames
+                    if trace:
+                        trace.begin(length, window.depth, can_split)
                     try:
                         if self._resident:
                             if session is None:
-                                session = RecordingSession(self._process, session_stack, deadline)
+                                session = RecordingSession(
+                                    self._process, session_stack, deadline, trace
+                                )
                             while len(session.pending) < min(2, len(queue)):
                                 session.submit(*_input(pcm, queue[len(session.pending)], capture))
                             a, s, e, size = session.receive()
@@ -364,7 +378,7 @@ class ChunkedRecognitionProvider(_RecognitionStages):
                             part, descriptor = _input(pcm, window, capture)
                             with io.BytesIO(part) as wav:
                                 a, s, e, size = self._process._recognize(
-                                    wav, descriptor, deadline=deadline
+                                    wav, descriptor, deadline=deadline, trace=trace
                                 )
                     except _WindowFailure as exc:
                         queue.popleft()
@@ -373,15 +387,14 @@ class ChunkedRecognitionProvider(_RecognitionStages):
                             # pipes so a late reply cannot be applied to another span.
                             session_stack.close()
                             session = None
+                            if trace:
+                                trace.timeout()
                             if time.monotonic() >= deadline:
                                 leaves[first] = replace(window, status="failed")
                                 failure = "deadline"
                                 break
                         partial = isinstance(exc, _PartialRecognition)
-                        if (
-                            self._split_frames is not None
-                            and window.end_frame - first >= self._split_frames
-                        ):
+                        if can_split:
                             left, right = _split(window, capture.started_at)
                             leaves[first], leaves[right.first_frame] = left, right
                             # Leave the lookahead in place. Finish the original pass
@@ -451,10 +464,10 @@ class ChunkedRecognitionProvider(_RecognitionStages):
                         checked,
                         tuple(ambient),
                     )
-                    self.last_report = self._report(capture, frames, codec, windows, None)
+                    self.last_report = self._report(capture, frames, codec, windows, None, trace)
                     return result
                 failure = "deadline"
-        self.last_report = self._report(capture, frames, codec, windows, failure)
+        self.last_report = self._report(capture, frames, codec, windows, failure, trace)
         raise LongRecognitionError(self.last_report)
 
     @staticmethod
@@ -464,6 +477,7 @@ class ChunkedRecognitionProvider(_RecognitionStages):
         codec: str | None,
         windows: list[ChunkReport],
         failure: Failure | None,
+        trace: GenerationTrace | None,
     ) -> LongRecognitionReport:
         return LongRecognitionReport(
             capture.media_type,
@@ -473,4 +487,5 @@ class ChunkedRecognitionProvider(_RecognitionStages):
             frames,
             tuple(windows),
             failure,
+            tuple(trace.attempts) if trace else (),
         )

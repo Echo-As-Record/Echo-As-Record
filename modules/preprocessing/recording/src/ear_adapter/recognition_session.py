@@ -18,15 +18,13 @@ from ear_adapter.native_pipeline import AmbientEvent, ASRResult, SpeakerResult
 from ear_adapter.recognition_process import (
     _BLOCK,
     _MAX_JSON,
+    GenerationTrace,
     RecognitionProcess,
     RecognitionProcessError,
     _cleanup,
-    _json,
-    _PartialRecognition,
     _read_wav,
     _result,
     _spawn,
-    _WindowFailure,
     _WindowTimeout,
 )
 
@@ -34,7 +32,14 @@ from ear_adapter.recognition_process import (
 class RecordingSession:
     """Queue one lookahead. Never block writing it while the first reply fills stdout."""
 
-    def __init__(self, process: RecognitionProcess, stack: ExitStack, deadline: float):
+    def __init__(
+        self,
+        process: RecognitionProcess,
+        stack: ExitStack,
+        deadline: float,
+        trace: GenerationTrace | None = None,
+    ):
+        self.trace = trace
         command = process._command
         if (
             process._scratch is None
@@ -46,7 +51,9 @@ class RecordingSession:
         self.deadline = deadline
         self.timeout = process._timeout
         cwd = stack.enter_context(tempfile.TemporaryDirectory(dir=process._scratch))
-        self.child = child = _spawn((*command[:-2], "--session", command[-1]), cwd)
+        self.child = child = _spawn(
+            (*command[:-2], "--session", command[-1], *((trace.argument,) if trace else ())), cwd
+        )
         stack.callback(_cleanup, child)
         assert child.stdout and child.stdin
         self.reader = child.stdout.fileno()
@@ -109,13 +116,7 @@ class RecordingSession:
         try:
             raw = self._line()
             capture, end, silent = self.pending.popleft()
-            if len(raw) < 64:
-                status = _json(raw)
-                if status == {"status": "partial"}:
-                    raise _PartialRecognition("incomplete window")
-                if status == {"status": "failed"}:
-                    raise _WindowFailure("failed window")
-            return (*_result(raw, capture, end, silent), len(raw))
+            return (*_result(raw, capture, end, silent, self.trace, session=True), len(raw))
         except (ValueError, TypeError, OverflowError, OSError):
             pass
         raise RecognitionProcessError("recording session reply rejected")

@@ -473,6 +473,7 @@ def test_relocated_local_runtime_without_external_services(portable, tmp_path, r
     )
     shutil.copy2(root / "bin/ffmpeg", root / "bin/ffprobe")
     builder["interpreter"](root)
+    configured = _MODEL.replace("ambient=[ambient]", "ambient=[ambient], generation=stats")
     (root / "recognize.py").write_text(
         """
 import os, socket, sys
@@ -485,21 +486,24 @@ for forbidden in [socket.socket, uvm_socket, lambda:open('/etc/passwd'),
     except PermissionError: pass
     else: raise RuntimeError('missing isolation')
 if sys.argv[1] == '--check': sys.exit(0)
+assert sys.argv.pop() == '1:32:2048'
+stats = dict(reason='eos',budget=128,tokens=8,elapsed_ms=1)
 if sys.argv[1] == '--session':
     import json
     while header := sys.stdin.buffer.readline():
         start,end,length = header.decode().split()
         raw = sys.stdin.buffer.read(int(length))
         if len(raw) == 64044 or start.endswith('01Z'):
-            print(json.dumps(dict(status='partial')),flush=True)
+            limit = dict(reason='token_limit',budget=128,tokens=128,elapsed_ms=10)
+            print(json.dumps(dict(status='partial',generation=limit)),flush=True)
         else:
             assert len(raw) in (32044,16044)
             exec(MODEL)
             sys.stdout.flush()
     sys.exit(0)
 sys.argv[1:3] = ['temporary-log']
-""".replace("exec(MODEL)", "exec(" + repr(_MODEL[_MODEL.index("chunk = dict") :]) + ")")
-        + _MODEL
+""".replace("exec(MODEL)", "exec(" + repr(configured[configured.index("chunk = dict") :]) + ")")
+        + configured
     )
     builder["seal"](tmp_path, root, cuda=False)
     grant = json.loads((tmp_path / "module-grants.json").read_bytes())["modules"][

@@ -16,10 +16,12 @@ import struct
 import sys
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from contextvars import ContextVar
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from pathlib import Path
+from time import monotonic_ns
 from typing import Any, BinaryIO
 
 ROOT = Path(__file__).resolve().parent
@@ -41,6 +43,41 @@ class InferenceFailure(Exception):
 
 class Incomplete(Exception):
     """A partial transcript must not be published as silence or a complete result."""
+
+
+@dataclass(frozen=True)
+class TokenPolicy:
+    dynamic: bool = True
+    per_second: int = 32
+    maximum: int = 2048
+
+    @classmethod
+    def parse(cls, value: str) -> TokenPolicy:
+        fields = re.fullmatch(r"([01]):([1-9][0-9]{0,2}):([1-9][0-9]{2,3})", value)
+        if not fields:
+            raise ValueError
+        dynamic, rate, maximum = map(int, fields.groups())
+        if not 8 <= rate <= 128 or not 128 <= maximum <= 2048:
+            raise ValueError
+        return cls(bool(dynamic), rate, maximum)
+
+    def budget(self, frames: int) -> int:
+        if not self.dynamic:
+            return self.maximum
+        return min(self.maximum, max(128, 64 + (self.per_second * frames + RATE - 1) // RATE))
+
+
+@dataclass
+class Generation:
+    budget: int
+    tokens: int | None = None
+    elapsed_ms: int = 0
+    reason: str = "inference_error"
+
+
+# Preserve the speech(pcm) provider interface. Only the synchronous MOSS call
+# sees this context; each queued feature job receives its own window explicitly.
+_ACTIVE: ContextVar[Generation | None] = ContextVar("window_generation", default=None)
 
 
 @dataclass(frozen=True)
@@ -276,10 +313,17 @@ class Models:
         )
         inputs = self.processor(text=prompt, audio=[self.samples(pcm)], return_tensors="pt")
         inputs = inputs.to(self.device)
-        ids = self.model.generate(**inputs, max_new_tokens=2048, do_sample=False)
-        new = ids[0, inputs["input_ids"].shape[1] :]
-        if not new.numel() or new[-1].item() != self.model.generation_config.eos_token_id:
-            raise Incomplete
+        stats = _ACTIVE.get() or Generation(TokenPolicy().budget(len(pcm) // 2))
+        start = monotonic_ns()
+        try:
+            ids = self.model.generate(**inputs, max_new_tokens=stats.budget, do_sample=False)
+            new = ids[0, inputs["input_ids"].shape[1] :]
+            stats.tokens = int(new.numel())
+            if not stats.tokens or new[-1].item() != self.model.generation_config.eos_token_id:
+                stats.reason = "token_limit" if stats.tokens == stats.budget else "invalid_output"
+                raise Incomplete
+        finally:
+            stats.elapsed_ms = (monotonic_ns() - start) // 1_000_000
         return self.processor.tokenizer.decode(new, skip_special_tokens=True)
 
     def embedding(self, pcm: bytes) -> list[float]:
@@ -306,27 +350,62 @@ class Models:
         return result
 
 
-def _speech(audio: Audio, models: Models) -> list[Turn]:
-    return turns(models.speech(audio.pcm), (audio.end - audio.start).total_seconds())
+def _speech(audio: Audio, models: Models, stats: Generation) -> list[Turn]:
+    token = _ACTIVE.set(stats)
+    try:
+        rows = turns(models.speech(audio.pcm), (audio.end - audio.start).total_seconds())
+        stats.reason = "eos"
+        return rows
+    finally:
+        _ACTIVE.reset(token)
 
 
-def recognize(audio: Audio, placement: str, factory=Models) -> dict[str, Any]:
+def _failure(stats: Generation, exc: Exception) -> dict[str, Any]:
+    if isinstance(exc, Incomplete):
+        if stats.reason != "token_limit":
+            stats.reason = "invalid_output"
+        return {"status": "partial"}
+    stats.reason = "inference_error"
+    return {"status": "failed"}
+
+
+def _generation(audio: Audio, policy: TokenPolicy | None) -> Generation:
+    return Generation((policy or TokenPolicy()).budget(len(audio.pcm) // 2))
+
+
+def _one(audio: Audio, placement: str, factory, stats: Generation) -> dict[str, Any]:
     if not audio.pcm.strip(b"\0"):
+        stats.reason, stats.tokens = "silence", 0
         return _features(audio, placement, None, [])
     models = factory(placement)
     try:
-        rows = _speech(audio, models)
+        rows = _speech(audio, models, stats)
     except Incomplete:
         raise
     except Exception as exc:
         raise InferenceFailure from exc
-    models.prepare_features()
+    models.prepare_features()  # Startup errors remain fatal for both protocol versions.
     try:
         return _features(audio, placement, models, rows)
     except Incomplete:
         raise
     except Exception as exc:
         raise InferenceFailure from exc
+
+
+def recognize(
+    audio: Audio, placement: str, factory=Models, *, policy: TokenPolicy | None = None
+) -> dict[str, Any]:
+    stats = _generation(audio, policy)
+    try:
+        result = _one(audio, placement, factory, stats)
+    except (Incomplete, InferenceFailure) as exc:
+        if policy is None:
+            raise
+        result = _failure(stats, exc)
+    if policy is not None:
+        result["generation"] = asdict(stats)
+    return result
 
 
 def _features(
@@ -438,48 +517,61 @@ def _request(stream: BinaryIO) -> Audio | None:
     return Audio.parse(raw, frame[1].decode("ascii"), frame[2].decode("ascii"))
 
 
-def session(stream: BinaryIO, output: BinaryIO, placement: str, factory=Models) -> None:
+def session(
+    stream: BinaryIO,
+    output: BinaryIO,
+    placement: str,
+    factory=Models,
+    *,
+    policy: TokenPolicy | None = None,
+) -> None:
     """The reader runs MOSS; a single ordered feature writer flushes even if input stalls."""
     models = factory(placement)
     models.prepare_features(resident=True)
 
-    def reply(audio: Audio, rows: list[Turn] | None, status: str | None) -> None:
+    def encode(result: dict[str, Any], stats: Generation) -> bytes:
+        if policy is not None:
+            result["generation"] = asdict(stats)
+        return json.dumps(
+            result, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+        ).encode()
+
+    def reply(
+        audio: Audio, rows: list[Turn] | None, failure: dict[str, Any] | None, stats: Generation
+    ) -> None:
         try:
-            if status:
-                result = {"status": status}
+            if failure is not None:
+                result = failure
             else:
                 # Autograd state is thread-local, not inherited from the MOSS thread.
                 with models.torch.no_grad():
                     result = _features(
                         audio, placement, None if rows is None else models, rows or []
                     )
-            wire = json.dumps(
-                result, ensure_ascii=False, allow_nan=False, separators=(",", ":")
-            ).encode()
+            wire = encode(result, stats)
             if len(wire) > REPLY_LIMIT:
                 raise ValueError
-        except Incomplete:
-            wire = b'{"status":"partial"}'
-        except Exception:
-            wire = b'{"status":"failed"}'
+        except Exception as exc:
+            wire = encode(_failure(stats, exc), stats)
         output.write(wire + b"\n")
         output.flush()
 
     with ThreadPoolExecutor(max_workers=1) as features:
         pending = None
         while (audio := _request(stream)) is not None:
-            rows = status = None
+            stats = _generation(audio, policy)
+            rows = failure = None
             try:
                 if audio.pcm.strip(b"\0"):
-                    rows = _speech(audio, models)
-            except Incomplete:
-                status = "partial"
-            except Exception:
-                status = "failed"
+                    rows = _speech(audio, models, stats)
+                else:
+                    stats.reason, stats.tokens = "silence", 0
+            except Exception as exc:
+                failure = _failure(stats, exc)
             # Hold at most one previous window and this one, including failed replies.
             if pending is not None:
                 pending.result()
-            pending = features.submit(reply, audio, rows, status)
+            pending = features.submit(reply, audio, rows, failure, stats)
         if pending is not None:
             pending.result()
 
@@ -497,14 +589,20 @@ def main() -> int:
     group.add_argument("--session", choices=PLACEMENTS)
     parser.add_argument("--started-at")
     parser.add_argument("--ended-at")
+    parser.add_argument("generation_policy", nargs="?")
     args = parser.parse_args()
     try:
+        policy = None
+        if args.generation_policy is not None:
+            if args.check or args.generation_policy != sys.argv[-1]:
+                return 2
+            policy = TokenPolicy.parse(args.generation_policy)
         configure()
         if args.session:
-            if sys.argv[1:] != ["--session", args.session]:
+            if sys.argv[1 : -1 if policy else None] != ["--session", args.session]:
                 return 2
             with os.fdopen(output, "wb") as stream:
-                session(sys.stdin.buffer, stream, args.session)
+                session(sys.stdin.buffer, stream, args.session, policy=policy)
             return 0
         if args.check:
             if args.started_at or args.ended_at:
@@ -512,7 +610,7 @@ def main() -> int:
             Models(args.check).prepare_features()
             return 0
         audio = Audio.parse(sys.stdin.buffer.read(LIMIT + 1), args.started_at, args.ended_at)
-        result = recognize(audio, args.ear_placement)
+        result = recognize(audio, args.ear_placement, policy=policy)
         wire = json.dumps(result, ensure_ascii=False, allow_nan=False).encode()
         if len(wire) > REPLY_LIMIT:
             return 2

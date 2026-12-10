@@ -13,8 +13,9 @@ import subprocess
 import sys
 import threading
 import wave
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from ear_adapter.convert import FileRef
@@ -212,6 +213,142 @@ def test_session_overlaps_stages_once_and_keeps_order():
     assert out.getvalue().endswith(b"\n")
 
 
+def test_token_policy_is_strict_and_uses_actual_pcm_frames():
+    for invalid in (
+        "",
+        " 1:32:2048",
+        "1:32:2048\n",
+        "2:32:2048",
+        "1:032:2048",
+        "1:٣٢:2048",
+        "1:8:127",
+        "0:129:128",
+        "0:7:128",
+        "0:32:2049",
+        "1:8:0128",
+        "1:8:128:0",
+    ):
+        with pytest.raises(ValueError):
+            runtime.TokenPolicy.parse(invalid)
+    policy = runtime.TokenPolicy.parse("1:32:2048")
+    assert policy == runtime.TokenPolicy()
+    for frames, expected in [(8000, 128), (32000, 128), (32001, 129), (480000, 1024)]:
+        assert policy.budget(frames) == expected
+    assert runtime.TokenPolicy.parse("0:8:2048").budget(8000) == 2048
+    assert runtime.TokenPolicy.parse("1:128:2048").budget(480000) == 2048
+    assert runtime.TokenPolicy.parse("1:8:128").budget(480000) == 128
+
+
+def test_real_generation_boundary_and_per_window_statistics():
+    # Exercise the real generate() call and EOS check without importing torch or loading weights.
+    caps = []
+
+    class Inputs(dict):
+        def to(self, device):
+            return self
+
+    class Processor:
+        def __init__(self, decode):
+            self.tokenizer = SimpleNamespace(decode=decode)
+
+        def apply_chat_template(self, *args, **kwargs):
+            return "prompt"
+
+        def __call__(self, *args, **kwargs):
+            return Inputs(input_ids=SimpleNamespace(shape=(1, 10)))
+
+    class Tokens(list):
+        def numel(self):
+            return len(self)
+
+    class Ids:
+        def __init__(self, tokens):
+            self.tokens = tokens
+
+        def __getitem__(self, key):
+            assert key == (0, slice(10, None))  # Do not count prompt tokens.
+            return Tokens(SimpleNamespace(item=lambda n=n: n) for n in self.tokens)
+
+    class Fake(runtime.Models):
+        def __init__(self, placement):
+            self.model = self
+            self.device = "cpu"
+            self.processor = Processor(self.decode)
+            self.generation_config = SimpleNamespace(eos_token_id=99)
+            self.torch = SimpleNamespace(no_grad=nullcontext)
+
+        def samples(self, pcm):
+            self.case = pcm[0]
+            return ()
+
+        def generate(self, *, input_ids, max_new_tokens, do_sample):
+            caps.append(max_new_tokens)
+            assert do_sample is False
+            if self.case == 4:
+                raise RuntimeError("must not appear in protocol")
+            if self.case == 5:
+                return Ids([0])  # Short generation without EOS is NOT a token-limit stop.
+            return Ids(([0] * max_new_tokens) if self.case == 2 else [0, 99])
+
+        def decode(self, new, *, skip_special_tokens):
+            return "malformed" if self.case == 3 else "[0][S01]test[0.2]"
+
+        def prepare_features(self, *, resident=False):
+            pass
+
+        def ambient(self, pcm):
+            if pcm[0] == 6:
+                raise ValueError("feature failure")
+            return []
+
+    def chunk(n):
+        return wav()[:44] + bytes((n, 0)) * 48000
+
+    data = b"".join(frame(chunk(n)) for n in (1, 2, 3, 4, 5, 6)) + frame(
+        wav(silent=True, frames=8000), SHORT_END
+    )
+    policy = runtime.TokenPolicy.parse("1:40:2048")
+    out = io.BytesIO()
+    runtime.session(io.BytesIO(data), out, "cpu-cpu-cpu", Fake, policy=policy)
+    rows = list(map(json.loads, out.getvalue().splitlines()))
+    assert caps == [184] * 6
+    assert [r["status"] for r in rows] == [
+        "complete",
+        "partial",
+        "partial",
+        "failed",
+        "partial",
+        "failed",
+        "complete",
+    ]
+    for row, (budget, count, reason) in zip(
+        rows,
+        [
+            (184, 2, "eos"),
+            (184, 184, "token_limit"),
+            (184, 2, "invalid_output"),
+            (184, None, "inference_error"),
+            (184, 1, "invalid_output"),
+            (184, 2, "inference_error"),
+            (128, 0, "silence"),
+        ],
+        strict=True,
+    ):
+        stats = row["generation"].copy()
+        elapsed = stats.pop("elapsed_ms")
+        assert type(elapsed) is int and elapsed >= 0
+        assert stats == {"budget": budget, "tokens": count, "reason": reason}
+        if row["status"] != "complete":
+            assert set(row) == {"status", "generation"}
+    audio = runtime.Audio.parse(chunk(1), START, END)
+    assert "generation" not in runtime.recognize(audio, "cpu-cpu-cpu", Fake)
+    assert caps[-1] == 160  # Default dynamic budget, legacy envelope.
+    fixed = runtime.recognize(
+        audio, "cpu-cpu-cpu", Fake, policy=runtime.TokenPolicy.parse("0:8:1536")
+    )
+    assert fixed["generation"]["budget"] == caps[-1] == 1536
+
+
 def test_session_framing_is_bounded_and_exact():
     half = wav(frames=8000)
     audio = runtime._request(io.BytesIO(frame(half, SHORT_END)))
@@ -256,6 +393,7 @@ class Models:
     def prepare_features(self, *, resident=False):
         assert resident == ("--session" in sys.argv)
     def speech(self, pcm):
+        assert monotonic_ns() > 0
         if pcm[0] == 2: raise RuntimeError
         if pcm[0] == 3: raise Incomplete
         return "[0][S01]test[0.5]"
@@ -310,6 +448,29 @@ class Models:
             assert not check.stdout
         else:
             assert json.loads(check.stdout) == first
+
+    for i, (args, data, status, reason) in enumerate(
+        [
+            (one, half, "complete", "eos"),
+            (one, half[:44] + b"\x02" * 16000, "failed", "inference_error"),
+            (one, half[:44] + b"\x03" * 16000, "partial", "invalid_output"),
+            (["--session", "cpu-cpu-cpu"], frame(half, SHORT_END), "complete", "eos"),
+        ]
+    ):
+        cwd = tmp_path / f"configured{i}"
+        cwd.mkdir(mode=0o700)
+        check = subprocess.run(
+            [*command, *args, "0:32:512"], input=data, cwd=cwd, capture_output=True, timeout=5
+        )
+        assert not check.returncode and not check.stderr
+        result = json.loads(check.stdout)
+        assert result["status"] == status
+        assert result["generation"] == {
+            "budget": 512,
+            "reason": reason,
+            "tokens": None,
+            "elapsed_ms": 0,
+        }
 
 
 def test_cpu_build_widens_verified_weights_without_rounding(tmp_path):

@@ -23,7 +23,7 @@ from ear_adapter.native_channels import CaptureInput
 from ear_adapter.native_pipeline import ingest_native, native_audio_ref_id
 from ear_adapter.recognition_decode import FFmpegDecoder
 from ear_adapter.recognition_long import ChunkedRecognitionProvider, LongRecognitionError
-from ear_adapter.recognition_process import RecognitionProcess
+from ear_adapter.recognition_process import GenerationTrace, RecognitionProcess
 from ear_adapter.runtime import AlreadyIngested, Failed, Ingested
 from ear_contracts import DataChanged
 from ear_contracts.sequential import SequentialRecord
@@ -483,3 +483,88 @@ def test_resident_no_valid_windows_or_broken_protocol_never_publishes(tmp_path, 
         provider.asr(f, capture)
     assert exc.value.report.failure == "worker"
     assert len(exc.value.report.chunks) == (2 if mode == "all" else 1)
+
+
+_BUDGET_WORKER = r"""
+import json, sys
+assert sys.argv[-1] == '1:32:2048'
+stream = sys.stdin.buffer
+while True:
+    if sys.argv[1] == '--session':
+        header = stream.readline()
+        if not header: break
+        start, end, size = header.decode().split()
+        raw = stream.read(int(size))
+    else:
+        assert sys.argv[1] == '--ear-placement'
+        start, end = sys.argv[4], sys.argv[6]
+        raw = stream.read()
+    if len(raw) == 44+32000*3:
+        stats = dict(budget=160,tokens=160,reason='token_limit',elapsed_ms=50)
+        reply = dict(status='partial',generation=stats)
+    else:
+        assert len(raw) == 44+32000*1.5
+        ch = dict(audio_chunk_id='a',started_at=start,ended_at=end,model_version='moss@fixture')
+        reply = dict(status='complete',asr=dict(status='complete',chunks=[ch],segments=[]),
+                     speakers=[],ambient=[],generation=dict(budget=128,tokens=10,reason='eos',elapsed_ms=4))
+    print(json.dumps(reply),flush=True)
+    if sys.argv[1] != '--session':break
+"""
+
+
+@pytest.mark.parametrize("resident", [True, False])
+def test_bundled_generation_reports_include_replaced_parent(tmp_path, resident):
+    path = tmp_path / "sample.wav"
+    _wav(path, RATE * 3, silent=False)
+    process = RecognitionProcess(
+        (sys.executable, "-I", "-B", "-c", _BUDGET_WORKER, "--ear-placement", "cpu-cpu-cpu"),
+        private_scratch=str(tmp_path),
+    )
+    provider = ChunkedRecognitionProvider(
+        process,
+        FFmpegDecoder("/unused", "/unused"),
+        resident=resident,
+        split_threshold=1,
+        generation=(True, 32, 2048),
+    )
+    with path.open("rb") as f:
+        assert provider.asr(f, _capture(path, START + timedelta(seconds=3))).status == "complete"
+    report = provider.last_report
+    assert report and not report.gaps
+    assert [
+        (v.frames, v.depth, v.reason, v.tokens, v.budget, v.retry) for v in report.attempts
+    ] == [
+        (48000, 0, "token_limit", 160, 160, True),
+        (24000, 1, "eos", 10, 128, False),
+        (24000, 1, "eos", 10, 128, False),
+    ]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"reason": "private"},
+        {"tokens": True},
+        {"elapsed_ms": -1},
+        {"extra": "text"},
+        {"budget": 1025},
+        {"tokens": 1025},
+        {"reason": "token_limit"},
+    ],
+)
+def test_reject_inconsistent_generation_diagnostics(bad):
+    trace = GenerationTrace((True, 32, 2048))
+    trace.begin(480000, 0, True)
+    row = dict(reason="eos", tokens=20, elapsed_ms=12, budget=1024)
+    with pytest.raises(ValueError):
+        trace.accept({"status": "complete", "generation": row | bad}, False)
+    assert not trace.attempts
+
+
+def test_fixed_generation_timeout_does_not_invent_counts():
+    trace = GenerationTrace((False, 32, 2048))
+    trace.begin(8000, 1, False)
+    trace.timeout()
+    (attempt,) = trace.attempts
+    assert attempt.reason == "timeout" and not attempt.retry and attempt.budget == 2048
+    assert attempt.tokens is attempt.elapsed_ms is None

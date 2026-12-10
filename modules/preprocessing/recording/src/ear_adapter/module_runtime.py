@@ -246,6 +246,11 @@ def _settings(raw: bytes, *, bundled: bool = False) -> tuple[str, Settings]:
             settings,
             resident=values.get("resident", True),
             split_threshold=float(values.get("split_threshold", 1.0)),
+            generation=(
+                values.get("dynamic_tokens", True),
+                values.get("tokens_per_second", 32),
+                values.get("max_new_tokens", 2048),
+            ),
         )
     lane = _lane(settings.spool_root, frame["subject"])
     if (

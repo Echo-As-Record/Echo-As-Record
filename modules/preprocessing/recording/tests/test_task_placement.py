@@ -31,6 +31,16 @@ def test_task_frame_is_frozen_and_only_carries_declared_placement(moss):
         {"split_threshold": 30.1},
         {"split_threshold": float("nan")},
         {"split_threshold": float("inf")},
+        {"dynamic_tokens": 1},
+        {"dynamic_tokens": "false"},
+        {"tokens_per_second": 7},
+        {"tokens_per_second": 129},
+        {"tokens_per_second": 32.0},
+        {"tokens_per_second": True},
+        {"max_new_tokens": 127},
+        {"max_new_tokens": 2049},
+        {"max_new_tokens": 128.0},
+        {"max_new_tokens": "512"},
         {"unknown": False},
     ],
 )
@@ -41,14 +51,21 @@ def test_invalid_processing_preferences_are_rejected_before_admission(patch):
 
 
 @pytest.mark.parametrize(
-    ("patch", "expected"),
+    ("patch", "expected", "generation"),
     [
-        ({}, (True, 1.0)),
-        ({"resident": False, "split_threshold": 1.5}, (False, 1.5)),
-        ({"split_threshold": 30}, (True, 30.0)),
+        ({}, (True, 1.0), (True, 32, 2048)),
+        ({"resident": False, "split_threshold": 1.5}, (False, 1.5), (True, 32, 2048)),
+        ({"split_threshold": 30, "tokens_per_second": 128}, (True, 30.0), (True, 128, 2048)),
+        (
+            {"dynamic_tokens": False, "tokens_per_second": 8, "max_new_tokens": 128},
+            (True, 1.0),
+            (False, 8, 128),
+        ),
     ],
 )
-def test_bundled_settings_do_not_reconfigure_external_services(tmp_path, patch, expected):
+def test_bundled_settings_do_not_reconfigure_external_services(
+    tmp_path, patch, expected, generation
+):
     from ear_adapter.module_runtime import _settings
 
     lane = tmp_path / "synthetic"
@@ -97,6 +114,7 @@ def test_bundled_settings_do_not_reconfigure_external_services(tmp_path, patch, 
     ) as init:
         assert cli._run(local, stop, watch=False, bundled=True) == "stopped"
         assert cli._run(external, stop, watch=False) == "stopped"
+        assert [c.kwargs["generation"] for c in init.call_args_list] == [generation, None]
         assert [
             (c.kwargs["resident"], c.kwargs["split_threshold"]) for c in init.call_args_list
         ] == [

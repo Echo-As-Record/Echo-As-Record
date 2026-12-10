@@ -413,13 +413,105 @@ def _event(value: Any) -> AmbientEvent:
     return AmbientEvent(**row)
 
 
+@dataclass(frozen=True, slots=True)
+class GenerationAttempt:
+    """Private diagnostic, in reply order. No capture identity, text or token IDs."""
+
+    frames: int
+    depth: int
+    budget: int
+    tokens: int | None
+    elapsed_ms: int | None
+    reason: str
+    retry: bool
+
+
+class GenerationTrace:
+    """One recording; only the head of the ordered pipeline consumes a reply."""
+
+    def __init__(self, policy: tuple[bool, int, int]):
+        dynamic, rate, cap = policy
+        if not (
+            type(dynamic) is bool
+            and type(rate) is int
+            and 8 <= rate <= 128
+            and type(cap) is int
+            and 128 <= cap <= 2048
+        ):
+            raise ValueError("invalid generation policy")
+        self.argument = f"{int(dynamic)}:{rate}:{cap}"
+        self.rate = rate if dynamic else None
+        self.cap = cap
+        self.attempts: list[GenerationAttempt] = []
+
+    def begin(self, frames: int, depth: int, can_split: bool) -> None:
+        self.frames, self.depth, self.can_split = frames, depth, can_split
+        self.budget = self.cap
+        if self.rate is not None:
+            self.budget = min(self.cap, max(128, 64 + (frames * self.rate + _RATE - 1) // _RATE))
+
+    def timeout(self) -> None:
+        self.attempts.append(
+            GenerationAttempt(
+                self.frames, self.depth, self.budget, None, None, "timeout", self.can_split
+            )
+        )
+
+    def accept(self, reply: Any, silent: bool) -> None:
+        _require(type(reply) is dict and "generation" in reply)
+        row = _object(reply.pop("generation"), "budget tokens elapsed_ms reason")
+        reason, tokens, ms = row["reason"], row["tokens"], row["elapsed_ms"]
+        _require(type(row["budget"]) is int and row["budget"] == self.budget)
+        _require(type(ms) is int and 0 <= ms <= 7200000)
+        _require(tokens is None or (type(tokens) is int and 0 <= tokens <= self.budget))
+        status = reply.get("status")
+        if status == "complete":
+            _require(
+                (reason == "silence" and tokens == 0 and ms == 0)
+                if silent
+                else (reason == "eos" and bool(tokens))
+            )
+        elif status == "partial":
+            _require(
+                not silent
+                and (
+                    reason == "invalid_output"
+                    or (reason == "token_limit" and tokens == self.budget)
+                )
+            )
+        else:
+            _require(status == "failed" and reason == "inference_error")
+        self.attempts.append(
+            GenerationAttempt(
+                self.frames,
+                self.depth,
+                self.budget,
+                tokens,
+                ms,
+                reason,
+                status != "complete" and self.can_split,
+            )
+        )
+
+
 def _result(
     raw: bytearray,
     capture: CaptureInput,
     end: datetime,
     silent: bool,
+    trace: GenerationTrace | None = None,
+    *,
+    session: bool = False,
 ) -> tuple[ASRResult, tuple[SpeakerResult, ...], tuple[AmbientEvent, ...]]:
-    top = _object(_json(raw), "status asr speakers ambient")
+    reply = _json(raw)
+    if trace is not None:
+        trace.accept(reply, silent)
+    if trace is not None or session:
+        if reply == {"status": "partial"}:
+            raise _PartialRecognition("incomplete window")
+        if reply == {"status": "failed"}:
+            raise _WindowFailure("failed window")
+    top = _object(reply, "status asr speakers ambient")
     asr = _object(top["asr"], "status chunks segments")
     _require(top["status"] == asr["status"] == "complete")
     chunks = tuple(_chunk(row) for row in _rows(asr["chunks"], 0 if silent else 1))
@@ -527,7 +619,12 @@ class RecognitionProcess(_RecognitionStages):
         super().__init__()
 
     def _recognize(
-        self, audio: BinaryIO, capture: CaptureInput, *, deadline: float | None = None
+        self,
+        audio: BinaryIO,
+        capture: CaptureInput,
+        *,
+        deadline: float | None = None,
+        trace: GenerationTrace | None = None,
     ) -> tuple[ASRResult, tuple[SpeakerResult, ...], tuple[AmbientEvent, ...], int]:
         """Run one window, returning validated results and the bounded reply byte count."""
         failed: Literal["input", "process", "result"] = "input"
@@ -539,6 +636,7 @@ class RecognitionProcess(_RecognitionStages):
                 format_utc(capture.started_at),
                 "--ended-at",
                 format_utc(capture.ended_at),
+                *((trace.argument,) if trace else ()),
             )
             failed = "process"
             timeout = self._timeout
@@ -552,7 +650,7 @@ class RecognitionProcess(_RecognitionStages):
                 with tempfile.TemporaryDirectory(dir=self._scratch) as cwd:
                     raw = _run(command, wav, timeout, cwd=cwd)
             failed = "result"
-            return (*_result(raw, capture, end, silent), len(raw))
+            return (*_result(raw, capture, end, silent, trace), len(raw))
         except RecognitionProcessError:
             raise
         except (OSError, ValueError, TypeError, OverflowError, subprocess.SubprocessError):

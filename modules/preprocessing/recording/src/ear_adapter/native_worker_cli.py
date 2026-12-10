@@ -86,6 +86,7 @@ class Settings:
     # Bound only by the trusted bundled adapter; never accepted from CLI JSON.
     resident: bool = False
     split_threshold: float | None = None
+    generation: tuple[bool, int, int] | None = None
 
 
 def _text(value: object, limit: int) -> str:
@@ -337,6 +338,7 @@ def _run(
         scratch_dir=str(settings.scratch_dir),
         resident=settings.resident if bundled else False,
         split_threshold=settings.split_threshold if bundled else None,
+        generation=settings.generation if bundled else None,
     )
     prepare = NativeRecordingPreparation(
         provider,

@@ -14,15 +14,27 @@ class PlacementUnavailable(ValueError):
 def bind_placement(frame: bytes, values: Mapping[str, object], revisions: tuple[int, int]) -> bytes:
     config = json.loads(frame)
     keys = ("moss_device", "ecapa_device", "panns_device")
-    # Old snapshots contain only the three device keys. Internal processing
-    # options never alter the argv or serialized configuration of external shims.
-    if values.keys() - {*keys, "resident", "split_threshold"} or not all(
-        values.get(k) in ("cpu", "cuda") for k in keys
-    ):
+    # Only devices are mandatory in old snapshots. Internal processing options
+    # never alter the argv or serialized configuration of external shims.
+    options = {
+        "resident",
+        "split_threshold",
+        "dynamic_tokens",
+        "tokens_per_second",
+        "max_new_tokens",
+    }
+    if values.keys() - {*keys, *options} or not all(values.get(k) in ("cpu", "cuda") for k in keys):
         raise PlacementUnavailable("invalid recording device settings")
     threshold = values.get("split_threshold", 1.0)
+    rate = values.get("tokens_per_second", 32)
+    limit = values.get("max_new_tokens", 2048)
     if (
         type(values.get("resident", True)) is not bool
+        or type(values.get("dynamic_tokens", True)) is not bool
+        or type(rate) is not int
+        or not 8 <= rate <= 128
+        or type(limit) is not int
+        or not 128 <= limit <= 2048
         or not (type(threshold) is int or type(threshold) is float)
         or not 1 <= threshold <= 30
     ):

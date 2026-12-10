@@ -75,6 +75,34 @@
         "min": 1,
         "max": 30,
         "apply": "live"
+      },
+      "dynamic_tokens": {
+        "scope": "system",
+        "type": "boolean",
+        "label": "按窗口时长调整生成上限",
+        "description": "内置 MOSS 为每个窗口分配 64 个基础 token，再按音频时长增加预算，至少 128 个且不超过单窗口上限。关闭后使用固定上限。仅对新任务生效。",
+        "default": true,
+        "apply": "live"
+      },
+      "tokens_per_second": {
+        "scope": "system",
+        "type": "integer",
+        "label": "每秒音频增加的 token 数",
+        "description": "可填 8～128 的整数。仅在动态调整开启时使用，适用于新任务的首轮窗口和切分后的子窗口。",
+        "default": 32,
+        "min": 8,
+        "max": 128,
+        "apply": "live"
+      },
+      "max_new_tokens": {
+        "scope": "system",
+        "type": "integer",
+        "label": "单窗口生成上限（token）",
+        "description": "可填 128～2048 的整数。动态和固定模式均受此限制。上限过低可能导致更多切分或识别缺口。仅对新任务生效。",
+        "default": 2048,
+        "min": 128,
+        "max": 2048,
+        "apply": "live"
       }
     }
   },

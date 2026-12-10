@@ -315,6 +315,9 @@ def test_scheduled_placement_is_frozen_through_real_native_publication(host: Hos
         "panns_device": "cpu",
         "resident": True,
         "split_threshold": 1.0,
+        "dynamic_tokens": False,
+        "tokens_per_second": 24,
+        "max_new_tokens": 512,
     }
     first = a.job(101)
 
