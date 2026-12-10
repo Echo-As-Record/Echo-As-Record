@@ -834,21 +834,56 @@ class RecordingWorker:
                 "UPDATE jobs SET state='processing', attempts=?, error=NULL WHERE id=?",
                 (attempt, job["id"]),
             )
-            media = job["media"]
-            if media not in _AUDIO or job["kind"] != "audio":
-                raise IntakeStorageError("invalid stored recording media")
-            return RecordingJob(
-                job["id"],
-                job["started_at"],
-                job["ended_at"],
-                media,
-                f"{_BLOBS}/{_blob_name(job['digest'], media)}",
-                job["digest"],
-                job["size"],
-                attempt,
-                self._lease,
-                collection_channel_id=job["collection_channel_id"],
+            return self._descriptor(job, attempt)
+
+    def _descriptor(self, job: sqlite3.Row, attempt: int) -> RecordingJob:
+        media = job["media"]
+        if media not in _AUDIO or job["kind"] != "audio":
+            raise IntakeStorageError("invalid stored recording media")
+        return RecordingJob(
+            job["id"],
+            job["started_at"],
+            job["ended_at"],
+            media,
+            f"{_BLOBS}/{_blob_name(job['digest'], media)}",
+            job["digest"],
+            job["size"],
+            attempt,
+            self._lease,
+            collection_channel_id=job["collection_channel_id"],
+        )
+
+    def reconcile_publication(
+        self, job_id: str, verify: Callable[[RecordingJob, _Result], bool]
+    ) -> bool:
+        """Operator-selected job only. The trusted verifier must be read-only.
+
+        Use worker(recover=False) to avoid touching unrelated interrupted work.
+        Hold the worker lease, not a SQLite transaction, across the Storage lookup.
+        """
+        self._require_active()
+        predicate = (
+            "id=? AND seq>? AND kind='audio' AND state='blocked' "
+            "AND error='commit_unknown' AND result IS NOT NULL"
+        )
+        with self._intake._db() as db:
+            row = db.execute(
+                "SELECT * FROM jobs WHERE " + predicate, (job_id, self._skip_through)
+            ).fetchone()
+        if row is None:
+            return False
+        job = self._descriptor(row, row["attempts"])
+        if verify(job, json.loads(row["result"])) is not True:
+            return False
+        self._require_job(job)
+        with self._intake._db(write=True) as db:
+            changed = db.execute(
+                "UPDATE jobs SET state='succeeded', error=NULL WHERE "
+                + predicate
+                + " AND attempts=? AND result=?",
+                (job.id, self._skip_through, job.attempt, row["result"]),
             )
+            return changed.rowcount == 1
 
     @contextmanager
     def open_audio(self, job: RecordingJob) -> Iterator[BinaryIO]:

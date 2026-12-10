@@ -37,7 +37,12 @@ from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import MemoryStorage, Query
 from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.remote_errors import CommitUnknown, ResourceLimit
-from ear_storage_client.wire import decode_request, encode_result
+from ear_storage_client.wire import (
+    decode_request,
+    encode_result,
+    fingerprint,
+    recording_receipt_proof,
+)
 
 
 def _wav() -> bytes:
@@ -537,7 +542,8 @@ def test_batch_limit_never_splits(tmp_path: Path, capture: CaptureInput) -> None
 
 
 @pytest.mark.parametrize(
-    "response", ["success", "definite_rejection", "lost_commit", "bad_receipt"]
+    "response",
+    ["success", "definite_rejection", "lost_commit", "bad_receipt", "confirmed", "proof_error"],
 )
 def test_recording_worker_native_publication(tmp_path: Path, response: str) -> None:
     intake = RecordingIntake(tmp_path / "spool")
@@ -552,6 +558,8 @@ def test_recording_worker_native_publication(tmp_path: Path, response: str) -> N
     )
     authority = MemoryStorage().client("adapter")
     sent = 0
+    checks = []
+    expected = []
 
     def duration(_job: RecordingJob, audio: BinaryIO) -> timedelta:
         assert audio.read() == WAV
@@ -559,6 +567,19 @@ def test_recording_worker_native_publication(tmp_path: Path, response: str) -> N
 
     def endpoint(request: httpx.Request) -> httpx.Response:
         nonlocal sent
+        if request.url.path == "/v1/recording-publish/receipt":
+            request_id, digest, ops = expected[0]
+            checks.append(json.loads(request.content))
+            if response == "proof_error":
+                return httpx.Response(413)
+            proof = recording_receipt_proof(
+                request_id,
+                digest,
+                [(i, op.record.id, op.record.data_type) for i, op in enumerate(ops)],
+            )
+            return httpx.Response(
+                200, json={"codec": 1, "proof": proof if response == "confirmed" else None}
+            )
         sent += 1
         assert request.method == "POST" and request.url.path == "/v1/batches"
         message = json.loads(request.content)
@@ -567,7 +588,8 @@ def test_recording_worker_native_publication(tmp_path: Path, response: str) -> N
         if response == "definite_rejection":
             return httpx.Response(413)
         result = authority.write(ops, context)
-        if response == "lost_commit":
+        expected.append((receipt.id, fingerprint(ops, context), ops))
+        if response in {"lost_commit", "confirmed", "proof_error"}:
             raise httpx.ReadTimeout("private response body")
         if response == "bad_receipt":
             result = replace(result, results=result.results[:-1])
@@ -584,7 +606,12 @@ def test_recording_worker_native_publication(tmp_path: Path, response: str) -> N
         with RecordingIntake(intake.root).worker() as worker:
             assert not worker.run_one(prepare, NativeRecordingPublication(remote))
     assert provider.calls == ["asr", "speaker", "ambient"]
+    if response in {"success", "definite_rejection"}:
+        assert not checks
+    else:
+        assert checks == [{"request_id": receipt.id, "fingerprint": expected[0][1]}]
     assert sent == 1
+    confirmed = response in {"success", "confirmed"}
     status = intake.get(receipt.id)
     assert status is not None
     if response == "definite_rejection":
@@ -592,16 +619,36 @@ def test_recording_worker_native_publication(tmp_path: Path, response: str) -> N
         assert authority.count(Query(data_type="audio_ref")) == 0
         assert intake.published_audio_ref_id(receipt.id) is None
     else:
-        assert status["state"] == ("succeeded" if response == "success" else "blocked")
+        assert status["state"] == ("succeeded" if confirmed else "blocked")
         records = authority.query(Query(data_type="audio_ref")).items
         assert len(records) == 1
         audio_ref = records[0]
         assert isinstance(audio_ref, SequentialRecord)
         assert audio_ref.collection_channel_id == "demo:web-audio"
         assert audio_ref.preprocessor_id == "recording"
-        assert intake.published_audio_ref_id(receipt.id) == (
-            audio_ref.id if response == "success" else None
-        )
+        assert intake.published_audio_ref_id(receipt.id) == (audio_ref.id if confirmed else None)
         assert audio_ref.event_start == START and audio_ref.event_end == END
         assert (intake.root / audio_ref.payload["file_ref"]["path"]).read_bytes() == WAV
         assert authority.count(Query(data_type="transcript_segment")) == 1
+
+    # Operator reconciliation cannot claim work or retry a write, even across restart.
+    with intake.worker(recover=False) as worker:
+        frozen = worker.get_result(receipt.id)
+        assert not worker.reconcile_publication(receipt.id, lambda *_: False)
+        remote = Mock(spec=RemoteStorageClient)
+        remote.verify_recording_receipt.return_value = True
+        lookup = NativeRecordingPublication(remote).confirm
+        eligible = status["state"] == "blocked"
+        assert worker.reconcile_publication(receipt.id, lookup) is eligible
+        assert not worker.reconcile_publication(receipt.id, lookup)
+        if eligible:
+            remote.verify_recording_receipt.assert_called_once_with(*expected[0])
+            assert intake.get(receipt.id) == dict(
+                id=receipt.id, state="succeeded", attempts=1, error=None
+            )
+            assert intake.published_audio_ref_id(receipt.id) is not None
+        else:
+            remote.verify_recording_receipt.assert_not_called()
+        assert worker.get_result(receipt.id) == frozen
+        remote.write.assert_not_called()
+    assert provider.calls == ["asr", "speaker", "ambient"]

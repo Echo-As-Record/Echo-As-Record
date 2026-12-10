@@ -260,8 +260,8 @@ is `ear-native/0.1.0` or `ear-native/0.1.0+<profile>`. Embedded servers must pas
    Rotate with the same ID for routine replacement. Intake and worker activation
    are separate deployment operations.
 
-The only authorized calls are `GET /v1/recording-publish/identity` and
-`POST /v1/batches` with `Context.system()`, one `audio_ref` (alone for silence),
+The publisher can check its identity with `GET /v1/recording-publish/identity`
+and submit `POST /v1/batches` with `Context.system()`, one `audio_ref` (alone for silence),
 and any related `transcript_segment`, `local_speaker`, `voiceprint`, or
 `ambient_sound`. All records use `recording_intake` for channel and device and
 `default` for user. The capture/record/group upstream IDs must equal the request
@@ -270,6 +270,16 @@ metadata only. Derived intervals and references stay within the same batch and
 capture, and keys/IDs must match native derivation. Any existing row that would
 cause generic row-level dedup aborts a new publication atomically. Exact receipt
 replay uses the same ID and batch and rechecks live authorization and scope.
-Calls outside those two endpoints, including generic `/v1/identity`, are denied
+
+For a lost reply, use the read-only `POST /v1/recording-publish/receipt`, not a
+second batch submission. Send only `request_id` and `fingerprint` (lowercase SHA-256
+of the canonical encoded batch including context). The service rechecks the live
+publisher and looks up the exact request in that principal's recording scope.
+A successful all-written receipt returns `{"codec":1,"proof":...}`: the SHA-256
+hex digest of canonical JSON `[request_id,fingerprint,[[index,id,data_type],...]]`
+in operation order. Missing or mismatched requests return a null proof. Only a
+match against the locally frozen operations confirms publication; errors never
+authorize replay. No rows, events or generic read access are exposed.
+Calls outside these three endpoints, including generic `/v1/identity`, are denied
 for this identity. See
 [producer and payload notes](../../../preprocessing/recording/ai-docs/recording-preprocess.md).

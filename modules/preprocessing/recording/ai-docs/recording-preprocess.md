@@ -108,15 +108,25 @@ permissions. Use only upgraded worker binaries with this spool.
   and the UTC event interval for any independently defined GPS matching. A
   physical-device join requires an independently obtained device identity.
 - The worker freezes one audio-only `AppendRaw` batch before the durable
-  `committing` fence. The Storage request ID is `job_id`. A lost/unverifiable
-  receipt becomes `blocked/commit_unknown`, remains available for trusted
-  reconciliation and requires manual review. For blocked jobs with no join ID,
-  verify the rows in authoritative Storage. A claimed job before the `committing`
-  fence can recover and reuse its saved batch without rerunning recognition.
+  `committing` fence. The Storage request ID is `job_id`. On an ambiguous remote
+  write or incomplete acknowledgement, check the [scoped receipt proof](../../../core/storage/ai-docs/interface.md)
+  once without sending the batch again. Only a matching proof confirms success.
+  If not confirmed (including an unavailable or older server), preserve
+  `blocked/commit_unknown`. A crash at the fence still requires manual review.
+- For an explicitly selected blocked job, the trusted operator must hold the
+  active account execution lease, verify the lane, policy and cutover, and use
+  that account's dedicated publisher and private Storage transport. Inside
+  `intake.worker(after=after, recover=False)`, call
+  `worker.reconcile_publication(job_id, NativeRecordingPublication(storage).confirm)`.
+  This checks the saved batch against the job and authoritative receipt, then
+  conditionally changes only that same blocked attempt to `succeeded`. No claim,
+  model invocation, blob rewrite, batch submission or slot release is involved.
+  False or an exception is not permission to retry. A claimed job before the
+  `committing` fence can recover and reuse its saved batch without rerunning recognition.
 
 When the worker's protected config includes `module_state_dir`, it reads the existing
 `recording_upload` policy before opening the worker/transport and before every claim.
 Missing or unsafe policy fails closed. A paused lane takes no new work; an already
-claimed unit can settle without starting another. The current vm-octopus deployment
-remains receive-only. Arming the spool and starting recognition are separate
+claimed unit can settle without starting another. Arming the spool and starting
+recognition are separate
 operator actions.

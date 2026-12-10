@@ -52,7 +52,12 @@ from ear_storage_client import (
 from ear_storage_client.preflight import LLMCallPreflight, validate_preflight
 from ear_storage_client.queries import DependencySet, Page, StaleDependency
 from ear_storage_client.results import Conflict
-from ear_storage_client.wire import SnapshotProfile
+from ear_storage_client.wire import (
+    SnapshotProfile,
+    decode_result,
+    encode_result,
+    recording_receipt_proof,
+)
 
 from ear_storage import attribution_profile, location_upload
 from ear_storage.auth import (
@@ -417,6 +422,40 @@ class AuthenticatedClient(AuthorizedReaderMethods):
         ):
             if not self._recording_publish_policy.scoped(principal):
                 raise PermissionDenied("access denied")
+
+    def recording_receipt(self, request_id: str, fingerprint: str) -> str | None:
+        """Read only this publisher's successful receipt, never event or record bodies."""
+        with self._session(shared=True, allow_recording_publish=True) as (conn, principal, _):
+            if not self._recording_publish_policy.scoped(principal):
+                raise PermissionDenied("access denied")
+            if (
+                not is_id(request_id)
+                or not isinstance(fingerprint, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", fingerprint)
+            ):
+                raise InvalidRequest("invalid recording receipt request")
+            row = conn.execute(
+                "SELECT result_text FROM storage.idempotency WHERE scope=%s AND request_id=%s "
+                "AND fingerprint=%s AND module=%s",
+                ("recording_publish:" + principal.id, request_id, fingerprint, principal.module),
+            ).fetchone()
+            if row is None:
+                return None
+            result = decode_result(row[0])
+            # Reject type coercions (e.g. false -> index 0) in a damaged receipt.
+            if (
+                not result.ok
+                or not is_id(result.batch_id)
+                or not result.results
+                or encode_result(result) != row[0]
+            ):
+                return None
+            acks = []
+            for i, ack in enumerate(result.results):
+                if ack.outcome != "written" or ack.index != i or not ack.id or not ack.data_type:
+                    return None
+                acks.append((i, ack.id, ack.data_type))
+            return recording_receipt_proof(request_id, fingerprint, acks)
 
     @property
     def registry(self) -> Registry:
