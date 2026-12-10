@@ -513,8 +513,13 @@ sys.argv[1:3] = ['temporary-log']
     preferences = {**context.global_settings, "moss_device": "cuda", "resident": resident}
     context = replace(context, options=options, global_settings=preferences)
     module.activate(context, inbox)
+    paused = replace(context, global_settings={**preferences, "auto_process": False})
     _phone(inbox, 2)
-    assert module.receive(context, inbox) == "dispatched"
+    assert module.receive(paused, inbox) == "dispatched"
+    for _ in range(2):
+        assert module.run(paused) == "disabled"
+    assert not calls
+    assert bundled.health(context.root / "spool") == {"state": "paused", "device": ""}
     assert module.run(context) == "published"
     assert calls == ["identity", "grant", "publish"]
     assert bundled.health(context.root / "spool") == {"state": "ready", "device": "cpu"}

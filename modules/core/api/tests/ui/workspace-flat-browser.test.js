@@ -2167,7 +2167,7 @@ test('production settings browser: scoped parameters, confirmed key clearing, an
   await until(`${globalRow}?.querySelector('button').textContent === '全局允许'`, 'global ceiling saved');
   assert.deepEqual(calls.filter(call => call.method==='PUT' && call.who==='admin').map(call => call.body),[
     {enabled:true,expected_revision:1,values:{moss_device:'cpu',ecapa_device:'cpu',panns_device:'cpu',resident:true,split_threshold:1,
-      dynamic_tokens:true,tokens_per_second:32,max_new_tokens:2048}},
+      auto_process:true,dynamic_tokens:true,tokens_per_second:32,max_new_tokens:2048}},
     {enabled:false,expected_revision:2}]);
   await run(`held = {url:${JSON.stringify(controls+'/recording_upload')}}; id('${global}').querySelector('.production-settings > button').click()`);
   await until(`typeof held.release === 'function'`, 'admin response body buffered');
@@ -2555,13 +2555,14 @@ test('managed results browser: identity without a lane, account lifecycle, and s
     await run(`${editor}.querySelector('[data-policy-field="moss_device"]').value='cpu';
       ${editor}.querySelector('[data-policy-field="resident"]').checked=false;
       ${editor}.querySelector('[data-policy-field="split_threshold"]').value='2.5';
+      ${editor}.querySelector('[data-policy-field="auto_process"]').checked=false;
       ${editor}.querySelector('[data-policy-field="dynamic_tokens"]').checked=false;
       ${editor}.querySelector('[data-policy-field="tokens_per_second"]').value='24';
       ${editor}.querySelector('[data-policy-field="max_new_tokens"]').value='512';
       ${editor}.querySelector('form').requestSubmit()`);
     await until(`${editor}.textContent.includes('已保存模块参数')`, 'confirmed admin save');
     assert.deepEqual(values,{moss_device:'cpu',ecapa_device:'cpu',panns_device:'cpu',resident:false,split_threshold:2.5,
-      dynamic_tokens:false,tokens_per_second:24,max_new_tokens:512});
+      auto_process:false,dynamic_tokens:false,tokens_per_second:24,max_new_tokens:512});
     for (const [status,word] of [[503,'暂时无法读取'],[403,'权限不足'],[404,'未接通']]) {
       settingFailure = status;
       await run(`link('system-model').click(); link('system-parameters-recording_upload').click()`);

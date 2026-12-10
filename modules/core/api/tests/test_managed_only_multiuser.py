@@ -230,6 +230,7 @@ def test_managed_only_system_controls_are_global_and_durable(fresh_env, terminal
             "panns_device": "cpu",
             "resident": True,
             "split_threshold": 1.0,
+            "auto_process": True,
             "dynamic_tokens": True,
             "tokens_per_second": 32,
             "max_new_tokens": 2048,

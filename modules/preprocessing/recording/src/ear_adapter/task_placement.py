@@ -11,12 +11,17 @@ class PlacementUnavailable(ValueError):
     pass
 
 
+class ProcessingPaused(PlacementUnavailable):
+    """The system accepts uploads but has suspended new worker claims."""
+
+
 def bind_placement(frame: bytes, values: Mapping[str, object], revisions: tuple[int, int]) -> bytes:
     config = json.loads(frame)
     keys = ("moss_device", "ecapa_device", "panns_device")
     # Only devices are mandatory in old snapshots. Internal processing options
     # never alter the argv or serialized configuration of external shims.
     options = {
+        "auto_process",
         "resident",
         "split_threshold",
         "dynamic_tokens",
@@ -29,7 +34,8 @@ def bind_placement(frame: bytes, values: Mapping[str, object], revisions: tuple[
     rate = values.get("tokens_per_second", 32)
     limit = values.get("max_new_tokens", 2048)
     if (
-        type(values.get("resident", True)) is not bool
+        type(values.get("auto_process", True)) is not bool
+        or type(values.get("resident", True)) is not bool
         or type(values.get("dynamic_tokens", True)) is not bool
         or type(rate) is not int
         or not 8 <= rate <= 128
@@ -39,6 +45,8 @@ def bind_placement(frame: bytes, values: Mapping[str, object], revisions: tuple[
         or not 1 <= threshold <= 30
     ):
         raise PlacementUnavailable("invalid recording processing settings")
+    if values.get("auto_process", True) is False:
+        raise ProcessingPaused("automatic recording processing paused")
     selection = "-".join(str(values[k]) for k in keys)
     argv = config["launcher_argv"]
     if selection not in {"cpu-cpu-cpu", "cuda-cpu-cpu"}:

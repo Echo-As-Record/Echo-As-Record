@@ -26,6 +26,7 @@
   }
   function recordingLane(enabled, processing, runtime) {
     if (enabled === true && runtime) {
+      if (runtime.state === 'paused') return '自动处理已暂停，仍可上传录音；重新开启后将继续处理队列。';
       const device = runtime.device === 'cuda' ? 'GPU' : 'CPU';
       if (runtime.state === 'starting') return `正在检查本地解码器和识别模型（${device}）。`;
       if (runtime.state === 'unavailable') return '本地录音处理暂不可用，请检查模块发行包、隔离支持和计算资源。';

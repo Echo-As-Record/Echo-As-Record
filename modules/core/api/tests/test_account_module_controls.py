@@ -46,6 +46,7 @@ LEGACY_DEVICES = {"moss_device": "cuda", "ecapa_device": "cpu", "panns_device": 
 DEVICES = LEGACY_DEVICES | {
     "resident": True,
     "split_threshold": 1.0,
+    "auto_process": True,
     "dynamic_tokens": True,
     "tokens_per_second": 32,
     "max_new_tokens": 2048,
@@ -728,6 +729,7 @@ def test_recording_old_device_preferences_pick_up_processing_defaults(lane):
         {"resident": 1},
         {"split_threshold": True},
         {"split_threshold": 30.01},
+        {"auto_process": 0},
         {"dynamic_tokens": 0},
         {"tokens_per_second": 7},
         {"tokens_per_second": 129},

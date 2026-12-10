@@ -281,12 +281,15 @@ def _receive(stop: _Shutdown, limit: int) -> bytes:
 
 def _once(stop: _Shutdown) -> str:
     from ear_adapter import native_worker_cli as cli
+    from ear_adapter.task_placement import ProcessingPaused
 
     try:
         raw = _receive(stop, cli._MAX_CONFIG_BYTES)
         if stop.requested:
             return "stopped"
         subject, settings = _settings(raw)
+    except ProcessingPaused:
+        return "disabled"
     except (OSError, ValueError, TypeError, RecursionError, KeyError):
         return "invalid_config"
 
@@ -439,6 +442,11 @@ def run(context: ModuleContext) -> str:
             options = json.loads(json.dumps(context.options, allow_nan=False))
             validate(bundle if bundle is not None else options)
             preferences = context.global_settings
+            if preferences.get("auto_process", True) is False:
+                # Activation and receive are independent. Do not preflight, recover,
+                # claim, or open a publishing transport while processing is paused.
+                report(context.root / "spool", "paused")
+                return "disabled"
             if bundle is not None:
                 preferences = bundle.prepare(
                     context.root / "spool",

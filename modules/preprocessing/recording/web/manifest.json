@@ -58,6 +58,14 @@
         ],
         "apply": "restart"
       },
+      "auto_process": {
+        "scope": "system",
+        "type": "boolean",
+        "label": "自动处理上传的录音",
+        "description": "关闭后仍接收手机和网页上传，待处理录音保留在队列中，不再领取新任务。已开始的任务不受影响。重新开启后继续处理队列。",
+        "default": true,
+        "apply": "live"
+      },
       "resident": {
         "scope": "system",
         "type": "boolean",

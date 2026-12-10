@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from ear_adapter.native_worker_cli import _MAX_CONFIG_BYTES, _enabled, _executable, _settings_bytes
-from ear_adapter.task_placement import PlacementUnavailable, bind_placement
+from ear_adapter.task_placement import PlacementUnavailable, ProcessingPaused, bind_placement
 from ear_api.account_directory import AccountDirectory
 from ear_api.account_module_controls import AccountModuleControls
 from ear_api.interaction_paths import require_disjoint_settings, require_private_settings_root
@@ -104,6 +104,8 @@ def run_lane(
             task.global_settings.values,
             (task.global_settings.revision, task.account_settings.revision),
         )
+    except ProcessingPaused:
+        return "disabled"
     except PlacementUnavailable:
         return "invalid_config"
     return _worker(executable, frame, grant)
