@@ -251,6 +251,10 @@ class PostgresReader:
             raise InvalidRequest("collection_channel_id only applies to sequential records")
         params: list[Any] = [query.data_type]
         predicates: list[sql.SQL | sql.Composed] = [sql.SQL("r.data_type=%s")]
+        if spec.indexed_fields:
+            # A generic prepared plan must prove the partial-index type predicate too.
+            predicates = [sql.SQL("r.data_type={}").format(sql.Literal(query.data_type))]
+            params = []
         if spec.is_sequential_record:
             # Retained pre-channel records are still resolvable by ID, but cannot
             # represent a current observation. Filter before counting or paging.
@@ -279,17 +283,27 @@ class PostgresReader:
                 )
                 params.extend([query.time.start, query.time.end, query.time.end, query.time.start])
         for key, value in query.where.items():
-            predicates.append(sql.SQL("(r.payload_text::json -> %s::text)::text = %s"))
-            params.extend([key, canonical_json(value)])
+            if key in spec.indexed_fields:
+                predicates.append(
+                    sql.SQL("(r.payload_text::json -> {})::text = %s").format(sql.Literal(key))
+                )
+                params.append(canonical_json(value))
+            else:
+                predicates.append(sql.SQL("(r.payload_text::json -> %s::text)::text = %s"))
+                params.extend([key, canonical_json(value)])
         for key, value in query.contains.items():
+            declared = key in spec.indexed_fields
+            field = sql.Literal(key) if declared else sql.SQL("%s::text")
             predicates.append(
                 sql.SQL(
                     "EXISTS (SELECT 1 FROM json_array_elements(CASE WHEN "
-                    "json_typeof(r.payload_text::json -> %s::text)='array' THEN "
-                    "r.payload_text::json -> %s::text ELSE '[]'::json END) v WHERE v::text=%s)"
-                )
+                    "json_typeof(r.payload_text::json -> {})='array' THEN "
+                    "r.payload_text::json -> {} ELSE '[]'::json END) v WHERE v::text=%s)"
+                ).format(field, field)
             )
-            params.extend([key, key, canonical_json(value)])
+            params.extend(
+                [canonical_json(value)] if declared else [key, key, canonical_json(value)]
+            )
         if query.unreferenced_by is not None:
             dtype, key = query.unreferenced_by
             try:

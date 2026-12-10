@@ -283,3 +283,31 @@ authorize replay. No rows, events or generic read access are exposed.
 Calls outside these three endpoints, including generic `/v1/identity`, are denied
 for this identity. See
 [producer and payload notes](../../../preprocessing/recording/ai-docs/recording-preprocess.md).
+
+## 字段索引声明
+
+现有 `DataTypeSpec` / `Registry` 是类型规格接口，`storage.registry` 是运行时权威。
+核心配置为 `contracts/registry/data-types.json` 与一致性测试约束的 `DEFAULT_REGISTRY`；
+模块 manifest 不新增平行登记。插件 `register_plugin.types[]` 可带 `indexed_fields`，
+走同一 `validate_indexed_fields`：JSON 数组、最多 4 个、无重复、每项匹配
+`^[a-z][a-z0-9_]*$`，只能是顶层字段，不能是 JSON 路径。省略等于空声明。
+
+例如 `{"name":"sample_record","kind":"system_record","indexed_fields":["status"]}`。
+登记不含同步 DDL，原有管理结果只表示登记完成。`where` 的未声明键保留参数化行为；
+已声明键用安全 SQL 字面量，值仍参数化。`contains` 仍展开数组，不能据此宣称获得 字段等值索引加速。
+null 与缺失继续分别对应 JSON null 和 SQL NULL，数组/对象继续比较 canonical JSON 文本。
+
+已有类型的声明由部署方显式修改（不改变 writer、kind、授权、核心来源或数据版本）：
+
+```sh
+ear-storage index-fields --data-type propagation_record --field status
+ear-storage index-maintain
+# 撤销全部字段声明；后台会删除相应索引
+ear-storage index-fields --data-type propagation_record
+```
+
+这些是受信本机运维命令，读取显式 `EAR_STORAGE_DSN`；不是普通模块 HTTP CRUD。
+新库 bootstrap 默认声明 status；已有库仍拒绝不一致 bootstrap，不能用它覆盖登记。
+`index-fields` 返回 accepted、indexes_ready=false；`index-maintain` 单次返回
+created/dropped/failed 计数，有失败退出 1。索引就绪应核对 `pg_index.indisvalid`。
+服务后台的失败只记安全错误码并重试；详见[维护实现](persistent-service-plan.md#声明式字段索引)。

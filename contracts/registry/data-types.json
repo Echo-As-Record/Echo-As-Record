@@ -29,7 +29,7 @@
     "rule": { "kind": "rule", "writer": "extraction", "description": "提取规则（含只改这一次的提取）" },
     "extraction_completion": { "kind": "system_record", "writer": "extraction", "reevaluation_result": true },
     "extraction_run": { "kind": "system_record", "writer": "extraction", "description": "提取记录" },
-    "propagation_record": { "kind": "system_record", "writer": "dependency", "description": "传播记录" }
+    "propagation_record": { "kind": "system_record", "writer": "dependency", "description": "传播记录", "indexed_fields": ["status"] }
   },
   "event_publishers": {
     "data_changed": ["storage"],

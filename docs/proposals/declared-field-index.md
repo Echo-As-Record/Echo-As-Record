@@ -1,17 +1,17 @@
 ---
 audience: human
 doc-type: proposal
-status: proposed
+status: accepted
 generated-by: Claude (AI)，应 YijieYing 要求起草，用于征求存储与依赖分析负责人意见
 generated-at: 2026-12-04
 based-on: origin/dev a383a37 的 ear_storage reader.py（Query.where/contains 的 SQL）、schema.py create_module（模块三张通用表与唯一的 (data_type,event_start,id) 索引）、location_upload.py 与 source_evidence.py（已有的手写表达式索引）、contracts/registry/data-types.json；PR #52 分支 fix/dependency-active-set 的 ear_dependency records.py；2026-12-03 vps-hw ear_core 实测（EXPLAIN ANALYZE、pg_stat_user_tables）
 ---
 
-# 提案：让按 payload 字段的查询走索引（声明式字段索引 / 已忽略记录换类型）
+# 按 payload 字段查询的声明式索引（方案 A）
 
-> **状态：proposed，未采纳。** 本文给出两个方案供存储负责人和依赖分析负责人评审，起草人倾向方案 A。现行行为以[存储接口说明](../../modules/core/storage/ai-docs/interface.md)和[依赖分析实现设计](../../modules/core/dependency/ai-docs/design.md)为准。
+> **状态：accepted，采用方案 A。** 依据：① 负责人 ay-tony 在 [#53 review](https://github.com/Echo-As-Record/Echo-As-Record/pull/53) 回复「同意按 A 修改」，用户于 2026-12-10 批准实施。第 6 节记录授权决定；方案 B 仅保留为未采用的比较。工程实现见[存储指南](../../modules/core/storage/ai-docs/persistent-service-plan.md#声明式字段索引)。
 
-## 1. 问题
+## 1. 问题（提案前基线）
 
 ### 数据怎么存
 
@@ -48,24 +48,25 @@ based-on: origin/dev a383a37 的 ear_storage reader.py（Query.where/contains �
   - `source_evidence.py`：在 `storage.raw_records` 上按来源字段建索引
 - 也就是说，「为某类型的某字段建索引」已经在零散地做，只是没有统一机制，通用 `Query.where` 也用不上它们。
 
-## 2. 方案 A：在类型登记里声明可查询字段，由 ① 建索引（倾向）
+## 2. 方案 A：在类型登记里声明可查询字段，由 ① 建索引（已采纳）
 
 ### 做法
 
-1. **登记格式**：类型登记增加可选字段，例如 `indexed_fields: ["status", "schema_tag"]`，只允许 payload 顶层字段。准确字段名随契约审核确定。
+1. **登记格式**：类型登记增加可选字段，例如 `indexed_fields: ["status", "schema_tag"]`，只允许 payload 顶层字段。最多 4 个，重复或非法字段名拒绝。
    - 核心类型写在 `contracts/registry/data-types.json`。
    - 插件类型经管理反馈动态登记。
 2. **建索引**：① 为每个声明的字段建部分表达式索引。
    - 表达式与 `reader.py` 生成的谓词逐字一致：`((payload_text::json -> 'status')::text)`。
    - 条件为 `WHERE data_type = '<类型>'`，建在该类型 kind 对应的表上。
-   - 索引名由类型名和字段名确定性生成，重复执行幂等。
+   - 本次实现选择 HASH 等值索引方法，避免 B-tree 单项大小上限影响合法的大字段写入；表达式和部分条件不变。
+   - 索引名由模块、类型名和字段名确定性生成，重复执行幂等。
 3. **查询生成**：对已声明的字段，`reader.py` 把字段名作为校验过的 SQL 字面量写进语句，不用 `%s` 参数传入。这样规划器在任何执行计划下都能匹配索引。值仍然参数化。未声明的字段保持现有写法。
 4. **建索引的时机**：
    - 登记生效时建；已有数据的表用 `CREATE INDEX CONCURRENTLY`，避免长时间持锁。
    - `CONCURRENTLY` 不能在事务里执行，所以「受理登记」和「建索引」要分两步，索引就绪前查询照常走顺序扫描，结果不变。
    - 失败或中断后留下的无效索引，由 ① 检测并重建。
 5. **撤销声明**：删除对应索引，不影响数据和查询结果。
-6. **收编现有手写索引**（可选）：`attribution.subject_id` 改由声明产生。`source_evidence` 的索引包含 `record_text` 字段，不在本方案范围内，保留。
+6. **手写索引不收编**：`location_upload.py` 的 `attribution.subject_id` 使用 jsonb `->>` 和 `NOT superseded`，与通用查询不同；它及 `source_evidence` 索引均保留原样。
 
 ### 对 ⑤
 
@@ -112,19 +113,21 @@ based-on: origin/dev a383a37 的 ear_storage reader.py（Query.where/contains �
 | 工作量 | 中，需要处理大表建索引和恢复 | 小 |
 | 是否需要 ① 负责人批准 | 是 | 只涉及登记表新增类型 |
 
-**起草人倾向 A**：需求已经出现在多个模块，① 里也已经有零散的手写索引，统一成声明式机制，比每遇到一个模块就绕开一次更省事。B 可以作为 A 落地前的临时缓解，但会留下一个以后要合并回来的类型，不建议两个都做。
+**选择 A 的理由**：需求已经出现在多个模块，① 里也已经有零散的手写索引，统一成声明式机制，比每遇到一个模块就绕开一次更省事。B 可以作为 A 落地前的临时缓解，但会留下一个以后要合并回来的类型，不建议两个都做。
 
-## 6. 需要评审确认
+## 6. 已定决定（2026-12-10）
 
-1. 采用 A、B，还是先 B 后 A？
-2. （若 A）声明字段放在登记表的什么位置、叫什么；插件动态登记是否允许声明；每个类型最多声明几个字段。
-3. （若 A）建索引由登记管理流程同步完成，还是由独立的维护任务异步完成。
-4. （若 A）是否同时收编 `attribution.subject_id` 的手写索引。
-5. （若 B）新类型的名字、读授权范围，以及 ⑤ 统计接口如何合并两个类型。
+1. 采用 A，不实施 B。可选 `indexed_fields: [字段名…]` 属于现有类型登记，核心 JSON 与 `DEFAULT_REGISTRY` 保持同步；插件管理反馈走相同校验。只允许 payload 顶层 `^[a-z][a-z0-9_]*$` 字段，最多 4 个，重复拒绝。
+2. 部分表达式索引使用 `((payload_text::json -> '字段')::text)`，条件只有 `data_type = '类型'`；按 kind 建在 reader 实际扫描的 raw_records、versions 或 system_records 上。模块、类型、字段共同决定索引名；截断并附短哈希，重复执行幂等。
+3. 已声明字段名作为经校验的 SQL 字面量；值始终参数化。类型也写为安全字面量，使 generic prepared plan 能证明部分索引条件。未声明字段保留原 SQL 参数形式；contains 保持数组展开语义，本索引不承诺加速 contains。
+4. 登记受理只记录声明。存储服务启动和登记变化后的后台维护以独立 autocommit 连接 `CREATE INDEX CONCURRENTLY`，不进入登记事务或业务写闸。就绪前结果不变；检测 `pg_index.indisvalid=false` 后并发删除重建。撤销声明以 `DROP INDEX CONCURRENTLY` 删除。
+5. 不收编上述两处手写索引。首个使用者只为 `propagation_record` 声明 `status`，⑤ 代码不改。
+6. 现状差异：`Query.where` 原本没有字段名正则校验，因此仅收紧声明，保留未声明字段的兼容查询。已有 bootstrap 不允许覆盖规格，提供只改索引声明的受信运维入口；不隐式改写旧库。⑤ 的 Step 查询用 `state`，不在本次 status 索引的加速范围内。
 
 ## 7. 验收
 
-- **索引生效**：合成数据下，`propagation_record` 达到 20 万行、在途记录少于 100 行时，⑤ 的在途查询 `EXPLAIN` 显示使用索引（方案 A）或只扫描在途类型（方案 B），单次耗时不随已忽略行数增长。
-- **结果一致**：查询结果与改动前逐条一致，包括 `where` 对 null、缺失字段、数组和对象值的处理。
-- **方案 A 的建索引过程**：建索引期间查询结果不变；中断后能检测并重建；撤销声明后索引被删除、查询仍正确。
+- **索引生效**：合成数据下，`propagation_record` 达到 20 万行、在途记录少于 100 行时，⑤ 的 status 在途查询 `EXPLAIN` 显示使用新索引，单次耗时不随已忽略行数增长。
+- **结果一致**：查询结果与改动前逐条一致，包括 `where` 对 null、缺失字段、数组和对象值的处理，以及 `contains`。
+- **方案 A 的建索引过程**：建索引期间查询结果不变；中断后能检测并重建；撤销声明后索引被删除、查询仍正确；重复维护幂等。
+- **登记校验**：非法字段名、超过 4 个和重复字段均被拒绝，不建任何索引。
 - **原有测试**：存储、依赖分析和 API 的现有测试全部通过。

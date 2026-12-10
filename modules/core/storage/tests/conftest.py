@@ -34,6 +34,11 @@ def docker(*args: str, env: dict[str, str] | None = None) -> str:
 
 @pytest.fixture(scope="session")
 def postgres_server() -> Iterator[TestDsn]:
+    yield from isolated_server()
+
+
+def isolated_server(*, memory: str = "512m", data_size: str = "384m") -> Iterator[TestDsn]:
+    """Same local-only fixture, with explicit capacity for synthetic benchmarks."""
     if os.environ.get("EAR_RUN_POSTGRES_TESTS") != "1":
         pytest.skip("real PostgreSQL disabled; set EAR_RUN_POSTGRES_TESTS=1 (Docker required)")
     if os.environ.get("EAR_POSTGRES_TEST_DSN"):
@@ -53,11 +58,11 @@ def postgres_server() -> Iterator[TestDsn]:
             "--label",
             "ear-storage-it=" + token,
             "--memory",
-            "512m",
+            memory,
             "--cpus",
             "1",
             "--tmpfs",
-            "/var/lib/postgresql/data:rw,noexec,nosuid,size=384m",
+            f"/var/lib/postgresql/data:rw,noexec,nosuid,size={data_size}",
             "-e",
             "PGDATA=/var/lib/postgresql/data/pgdata",
             "-e",
