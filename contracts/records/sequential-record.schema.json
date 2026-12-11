@@ -21,8 +21,181 @@
     "source": false,
     "adapter_version": false
   },
-  "$defs": {"nonblank": {"type": "string", "pattern": "\\S"}},
+  "$defs": {
+    "nonblank": {"type": "string", "pattern": "\\S"},
+    "audio_ref": {
+      "type": "object",
+      "required": ["source_system", "file_ref", "media_type", "upstream"],
+      "properties": {
+        "source_system": {"$ref": "#/$defs/nonblank"},
+        "file_ref": {"$ref": "urn:ear:contracts:records:raw-record#/$defs/file_ref"},
+        "media_type": {"type": "string", "pattern": "^audio/[a-zA-Z0-9.+_-]+$"},
+        "upstream": {
+          "type": "object",
+          "required": ["service", "capture_id", "record_id", "group_id"],
+          "properties": {
+            "service": {"$ref": "#/$defs/nonblank"},
+            "capture_id": {"$ref": "#/$defs/nonblank"},
+            "record_id": {"$ref": "#/$defs/nonblank"},
+            "group_id": {"$ref": "#/$defs/nonblank"}
+          }
+        }
+      }
+    },
+    "local_speaker": {
+      "type": "object",
+      "required": ["source_system", "audio_ref_id", "label", "upstream"],
+      "properties": {
+        "source_system": {"$ref": "#/$defs/nonblank"},
+        "audio_ref_id": {"$ref": "urn:ear:contracts:records:raw-record#/$defs/id"},
+        "label": {"$ref": "#/$defs/nonblank"},
+        "upstream": {
+          "type": "object",
+          "required": ["diarization_scope_id"],
+          "properties": {"diarization_scope_id": {"$ref": "#/$defs/nonblank"}}
+        }
+      }
+    },
+    "transcript_segment": {
+      "type": "object",
+      "required": ["source_system", "audio_ref_id", "text", "language", "local_speaker_id", "voiceprint_id", "overlap", "model_version", "upstream"],
+      "properties": {
+        "source_system": {"$ref": "#/$defs/nonblank"},
+        "audio_ref_id": {"$ref": "urn:ear:contracts:records:raw-record#/$defs/id"},
+        "text": {"$ref": "#/$defs/nonblank"},
+        "language": {"anyOf": [{"$ref": "#/$defs/nonblank"},{"type": "null"}]},
+        "local_speaker_id": {"$ref": "urn:ear:contracts:records:raw-record#/$defs/id"},
+        "voiceprint_id": {"anyOf": [{"$ref": "urn:ear:contracts:records:raw-record#/$defs/id"},{"type": "null"}]},
+        "overlap": {"type": "boolean"},
+        "model_version": {"$ref": "#/$defs/nonblank"},
+        "upstream": {
+          "type": "object",
+          "required": ["speech_segment_id", "audio_chunk_id"],
+          "properties": {"speech_segment_id": {"$ref": "#/$defs/nonblank"}, "audio_chunk_id": {"$ref": "#/$defs/nonblank"}}
+        }
+      }
+    },
+    "voiceprint": {
+      "type": "object",
+      "required": ["source_system", "audio_ref_id", "local_speaker_id", "embedding", "sample_quality", "transcript_segment_ids", "model_version", "upstream"],
+      "properties": {
+        "source_system": {"$ref": "#/$defs/nonblank"},
+        "audio_ref_id": {"$ref": "urn:ear:contracts:records:raw-record#/$defs/id"},
+        "local_speaker_id": {"$ref": "urn:ear:contracts:records:raw-record#/$defs/id"},
+        "embedding": {"$ref": "#/$defs/embedding"},
+        "sample_quality": {"type": ["number", "null"]},
+        "transcript_segment_ids": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"$ref": "urn:ear:contracts:records:raw-record#/$defs/id"}
+        },
+        "model_version": {"$ref": "#/$defs/nonblank"},
+        "upstream": {
+          "type": "object",
+          "required": ["resolution_id"],
+          "properties": {"resolution_id": {"$ref": "#/$defs/nonblank"}}
+        }
+      }
+    },
+    "ambient_sound": {
+      "type": "object",
+      "required": ["source_system", "audio_ref_id", "label", "taxonomy", "model_version", "upstream"],
+      "properties": {
+        "source_system": {"$ref": "#/$defs/nonblank"},
+        "audio_ref_id": {"$ref": "urn:ear:contracts:records:raw-record#/$defs/id"},
+        "label": {"$ref": "#/$defs/nonblank"},
+        "taxonomy": {"$ref": "#/$defs/nonblank"},
+        "model_version": {"$ref": "#/$defs/nonblank"},
+        "upstream": {
+          "type": "object",
+          "required": ["audio_event_id"],
+          "properties": {"audio_event_id": {"$ref": "#/$defs/nonblank"}}
+        }
+      }
+    },
+    "gps_point": {
+      "type": "object",
+      "required": ["latitude", "longitude", "accuracy_m"],
+      "properties": {
+        "sampled_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.][0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})$",
+          "not": {"pattern": "-00:00$"}
+        },
+        "latitude": {"type": "number", "minimum": -90,"maximum": 90},
+        "longitude": {"type": "number", "minimum": -180,"maximum": 180},
+        "accuracy_m": {"type": ["number", "null"],"minimum": 0}
+      }
+    },
+    "phone_info": {"oneOf": [{"$ref": "#/$defs/phone_snapshot"},{"$ref": "#/$defs/phone_event"}]},
+    "embedding": {
+      "type": "object",
+      "required": ["values", "shape", "dtype", "provenance"],
+      "properties": {
+        "values": {"type": "array", "minItems": 1,"items": {"type": "number"}, "contains": {"not": {"const": 0}}},
+        "shape": {"type": "array", "minItems": 1,"maxItems": 1,"items": {"type": "integer", "minimum": 1}},
+        "dtype": {"enum": ["float16", "float32", "float64"]},
+        "provenance": {"type": ["object", "null"]}
+      }
+    },
+    "phone_snapshot": {
+      "type": "object",
+      "required": ["kind", "source_system", "state", "upstream"],
+      "properties": {
+        "kind": {"const": "snapshot"},
+        "source_system": {"$ref": "#/$defs/nonblank"},
+        "state": {
+          "type": "object",
+          "minProperties": 1,
+          "properties": {
+            "battery_percent": {"type": "number", "minimum": 0,"maximum": 100},
+            "is_charging": {"type": "boolean"},
+            "is_locked": {"type": "boolean"}
+          }
+        },
+        "upstream": {
+          "type": "object",
+          "required": ["context_snapshot_id"],
+          "properties": {"context_snapshot_id": {"$ref": "#/$defs/nonblank"}}
+        }
+      }
+    },
+    "phone_event": {
+      "type": "object",
+      "required": ["kind", "source_system", "event_type", "details", "upstream"],
+      "properties": {
+        "kind": {"const": "event"},
+        "source_system": {"$ref": "#/$defs/nonblank"},
+        "event_type": {"$ref": "#/$defs/nonblank"},
+        "details": {
+          "type": "object",
+          "required": ["field", "kind", "before", "after"],
+          "properties": {"field": {"$ref": "#/$defs/nonblank"}, "kind": {"$ref": "#/$defs/nonblank"}, "before": {}, "after": {}},
+          "if": {"properties": {"kind": {"const": "boolean"}}},
+          "then": {"properties": {"before": {"type": "boolean"}, "after": {"type": "boolean"}}}
+        },
+        "upstream": {
+          "type": "object",
+          "required": ["context_event_id"],
+          "properties": {"context_event_id": {"$ref": "#/$defs/nonblank"}}
+        }
+      }
+    }
+  },
   "allOf": [
+    {"if": {"properties": {"data_type": {"const": "audio_ref"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/audio_ref"}}}},
+    {"if": {"properties": {"data_type": {"const": "local_speaker"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/local_speaker"}}}},
+    {"if": {"properties": {"data_type": {"const": "transcript_segment"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/transcript_segment"}}}},
+    {"if": {"properties": {"data_type": {"const": "voiceprint"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/voiceprint"}}}},
+    {"if": {"properties": {"data_type": {"const": "ambient_sound"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/ambient_sound"}}}},
+    {"if": {"properties": {"data_type": {"const": "gps_point"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/gps_point"}}}},
+    {"if": {"properties": {"data_type": {"const": "phone_info"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/phone_info"}}}},
+    {
+      "if": {"properties": {"data_type": {"const": "gps_point"}, "preprocessor_id": {"enum": ["material-gps", "location-upload"]}}},
+      "then": {"properties": {"payload": {"required": ["sampled_at"]}}}
+    },
     {"if": {"properties": {"data_type": {"const": "gps_geocode"}}}, "then": {"properties": {"payload": {"$ref": "urn:ear:contracts:records:raw-record#/$defs/gps_geocode"}}}},
     {"if": {"properties": {"data_type": {"const": "chat_session"}}}, "then": {"properties": {"payload": {"$ref": "urn:ear:contracts:records:raw-record#/$defs/chat_session"}}}},
     {"if": {"properties": {"data_type": {"const": "chat_message"}}}, "then": {"properties": {"payload": {"$ref": "urn:ear:contracts:records:raw-record#/$defs/chat_message"}}}},

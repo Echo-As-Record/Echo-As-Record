@@ -1,0 +1,27 @@
+{
+  "collection_channel_id": "synthetic:recording",
+  "data_type": "transcript_segment",
+  "dedup_key": "ios-test:rec-1:cd7fe8e36e788ecaee2f5c06331af4aeb5d84a2da3c4326532df1dfb171ae339:transcript:run-1-seg-1",
+  "display_text": "【说话人 S1】合成发言一",
+  "event_end": "2026-10-26T01:56:05Z",
+  "event_start": "2026-10-26T01:56:00Z",
+  "id": "01a175eb-f380-7c19-9c9f-b0cff68c3c60",
+  "payload": {
+    "audio_ref_id": "01a175eb-9d90-7ff3-9d8c-879d07f19e8b",
+    "language": "zh",
+    "local_speaker_id": "01a175eb-f380-7bb1-9a0d-77321010e452",
+    "model_version": "moss/test",
+    "overlap": false,
+    "source_system": "ear-native",
+    "text": "合成发言一",
+    "upstream": {
+      "audio_chunk_id": "chk-1",
+      "speech_segment_id": "run-1-seg-1"
+    },
+    "voiceprint_id": "01a175eb-f380-7d7b-9e29-2b0cd5cb8643"
+  },
+  "preprocessor_id": "recording",
+  "preprocessor_version": "0.1.0",
+  "version": 1,
+  "ingested_at": "2026-10-26T02:30:00Z"
+}

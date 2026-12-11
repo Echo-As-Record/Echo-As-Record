@@ -6,9 +6,9 @@
   "event_end": "2026-10-29T06:06:00Z",
   "ingested_at": "2026-10-29T06:20:03Z",
   "collection_channel_id": "synthetic-phone-a-gps",
-  "preprocessor_id": "gps",
-  "preprocessor_version": "0.1.0",
+  "preprocessor_id": "material-gps",
+  "preprocessor_version": "1",
   "dedup_key": "sample-00042",
-  "payload": {"latitude": 39.999, "longitude": 116.326, "accuracy_m": 12.5},
-  "display_text": "定位：北纬 39.999°，东经 116.326°，精度约 12.5 米。"
+  "payload": {"sampled_at": "2026-10-29T06:06:00Z", "latitude": 39.999, "longitude": 116.326, "accuracy_m": null},
+  "display_text": "定位：纬度 39.999°，经度 116.326°。"
 }

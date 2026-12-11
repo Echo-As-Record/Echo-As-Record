@@ -1,0 +1,25 @@
+{
+  "collection_channel_id": "synthetic:recording",
+  "data_type": "phone_info",
+  "dedup_key": "ios-test:phone_info:snapshot:2026-10-26T01:55:38Z:dbc3e4b484e22121",
+  "display_text": "手机状态：电量 80%，未充电，已锁屏。",
+  "event_end": "2026-10-26T01:55:38Z",
+  "event_start": "2026-10-26T01:55:38Z",
+  "id": "01a175eb-9d90-7d76-8f4e-8558efa31ee4",
+  "payload": {
+    "kind": "snapshot",
+    "source_system": "ear",
+    "state": {
+      "battery_percent": 80,
+      "is_charging": false,
+      "is_locked": true
+    },
+    "upstream": {
+      "context_snapshot_id": "ctx-1"
+    }
+  },
+  "preprocessor_id": "recording",
+  "preprocessor_version": "0.1.0",
+  "version": 1,
+  "ingested_at": "2026-10-26T02:30:00Z"
+}

@@ -4,14 +4,23 @@ doc-type: reference
 based-on: 原生录音音频转换、时序记录契约与 GPS 逆地理编码契约
 ---
 
-# 预处理 写入的原始数据：payload 字段
+# 时序记录的 payload 字段：录音、位置与历史手机状态
 
-公共字段（ID、时间、采集渠道、预处理器及版本、去重键和缺省显示文本）见[时序记录契约](../../../../contracts/records/sequential-record.schema.json)。本文只列 payload。gps_geocode 按已采纳提案和共享契约实现。
+本文描述预处理后入库的记录。[源材料协议](../../../../contracts/source-material/source-material-v1.schema.json)描述上传元数据，文件内容另传。应用按 [时序记录契约](../../../../contracts/records/sequential-record.schema.json) 的 `data_type` 选择 payload；通用视图可直接展示 `display_text`。存储补齐 `version=1` 和 `ingested_at`。以下示例均为合成数据。
+
+| 数据 | 完整 JSON 示例 |
+|---|---|
+| 录音 | [原文件引用](../../../../contracts/records/examples/sequential-record.audio-ref.valid.json)、[环境声](../../../../contracts/records/examples/sequential-record.ambient-sound.valid.json) |
+| 语音 | [转写](../../../../contracts/records/examples/sequential-record.transcript-segment.valid.json)、[局部说话人](../../../../contracts/records/examples/sequential-record.local-speaker.valid.json)、[声纹](../../../../contracts/records/examples/sequential-record.voiceprint.valid.json) |
+| 位置 | [GPS 点](../../../../contracts/records/examples/sequential-record.gps-point.valid.json)、[地图解析](../../../../contracts/records/examples/sequential-record.gps-geocode.valid.json) |
+| 历史手机状态 | [快照](../../../../contracts/records/examples/sequential-record.phone-snapshot.valid.json)、[变化事件](../../../../contracts/records/examples/sequential-record.phone-event.valid.json) |
+
+字段可扩展。声明为可空的必填字段仍须提供键，未知时填 `null`。Schema 校验单条记录的结构；引用是否存在、是否属于同一录音、时间范围和向量维度一致性需结合生产代码或关联数据检查。
 
 ## 原生录音共同约定（ear_adapter）
 
-- 时间一律 UTC。一段录音的数据在**同一批**写入：收到任何一条的事件时，它引用的其他数据都已经能读到。
-- `*_id` 字段都是 Ear 原始数据的 id，可以直接 `get`。
+- 外层事件时间一律 UTC。按 `audio_ref_id` 关联同一录音，按事件区间定位片段，不从记录到达顺序推断其他阶段已完成。
+- `audio_ref_id`、`local_speaker_id`、非空的 `voiceprint_id` 和 `transcript_segment_ids` 内的值是记录 UUIDv7。未识别出真实人物不影响显示局部标签。
 - `upstream` 只用于排查，记录源材料及关联片段标识；不要依赖它做业务判断。
 - `collection_channel_id` 来自可信收件或进程配置。每条输出的 `payload.source_system` 由预处理器写定：原生识别是 `ear-native`。它区分材料系统，不是渠道实例，也不参与账号鉴权。
 - 不写置信度：原生录音不输出转写和环境声置信度（设计：不使用置信度；原始数据只来自确定计算）。
@@ -48,6 +57,9 @@ based-on: 原生录音音频转换、时序记录契约与 GPS 逆地理编码�
 | `sample_quality` | 样本质量，可能为 null |
 | `transcript_segment_ids` | 生成向量所用的转写段（不一定是这个说话人的全部发言） |
 | `model_version` | 声纹模型版本 |
+| `upstream.resolution_id` | 上游说话人处理标识 |
+
+`embedding.values` 是非空、非全零的一维有限数值数组；`shape` 为单项数组，其值等于向量长度。`dtype` 为 float16、float32 或 float64。证据段 ID 非空、不重复，均引用该局部说话人的转写。不同模型可以有不同维数，合成示例使用短向量。
 
 ## transcript_segment：一段转写
 
@@ -58,7 +70,8 @@ based-on: 原生录音音频转换、时序记录契约与 GPS 逆地理编码�
 | `local_speaker_id` | 说话人 |
 | `voiceprint_id` | 该说话人的声纹；没有声纹时为 null。活动提取 通过它查归属关系得到人物（与 活动提取 的草案一致） |
 | `overlap` | 是否与他人重叠 |
-| `audio_ref_id`、`model_version` | |
+| `audio_ref_id`、`model_version` | 原录音引用、识别模型版本 |
+| `upstream` | `speech_segment_id`、`audio_chunk_id`；外层时间为这段讲话的实际区间 |
 
 ## ambient_sound：一个环境声事件
 
@@ -66,9 +79,23 @@ based-on: 原生录音音频转换、时序记录契约与 GPS 逆地理编码�
 |---|---|
 | `label` | 模型原始类别 |
 | `taxonomy` | 分类体系，例如 `audioset` |
-| `audio_ref_id`、`model_version` | |
+| `audio_ref_id`、`model_version` | 原录音引用、声音分类模型版本 |
+| `upstream.audio_event_id` | 上游事件标识；事件时间可与讲话重叠，无需转写引用 |
 
 GPS 和手机状态不是录音模块的输出。位置转换与归属见[位置预处理](../../location/README.md)。
+
+## phone_info：历史手机状态
+
+仅约定[已有合成样例](../../../../tests/fixtures/observations.json)的读取格式。旧 `phoneContext` [只归档](recording-intake.md)，当前没有自动提取这些记录的写入器。两类均含 `source_system`，外层起止时间为同一采样或变化时刻。
+
+- `kind=snapshot`：`state` 是非空对象，已知字段有电量 `battery_percent`（0–100）、是否充电 `is_charging`、是否锁屏 `is_locked`（布尔）。缺字段不表示 false。追溯用 `upstream.context_snapshot_id`。
+- `kind=event`：`event_type` 标识事件，如 lock。`details` 提供 `field`、`kind`、`before`、`after`；当值类型为 boolean，前后值均为布尔。追溯用 `upstream.context_event_id`。
+
+## gps_point：一次定位
+
+每条记录表示一个 WGS84 点，`latitude` 范围为 [-90, 90]，`longitude` 为 [-180, 180]，单位为度。`accuracy_m` 是非负米数或 null，未知精度不填 0。
+
+当前 `material-gps` 与 `location-upload` 均写入 `sampled_at`，分别使用 UTC 和保留输入时区的时间。时间须含明确偏移（拒绝 -00:00），与外层 UTC 起止时间代表同一瞬间。旧记录可无此字段，按 `event_start` 读取。
 
 ## gps_geocode：一个 GPS 点的地图结果
 
