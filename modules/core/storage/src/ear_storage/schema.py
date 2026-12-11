@@ -1,4 +1,7 @@
-"""Explicit, atomic migrations and trusted registry bootstrap. No implicit DDL on startup."""
+"""Explicit, atomic migrations and trusted registry bootstrap.
+
+No implicit table migration on startup; declared indexes reconcile separately.
+"""
 
 from __future__ import annotations
 

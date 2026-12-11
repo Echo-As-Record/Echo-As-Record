@@ -5,37 +5,24 @@ from __future__ import annotations
 import re
 
 from ear_api.boundary import response
-from ear_api.upstream import GatewayError, Upstream
-from fastapi import FastAPI, Request
+from ear_api.upstream import GatewayError
+from fastapi import Request
 
 from ear_sequential_records import source_timeline
 
 
-def mount_http(
-    app: FastAPI,
-    *,
-    authenticated,
-    require_application,
-    chat_enabled,
-    remote: Upstream,
-    time_projection,
-    **_bindings,
-) -> None:
+def mount_queries(routes):
     from ear_api.app import pagination, params
 
-    @app.get("/v1/source-timeline")
-    def source_events(request: Request):
-        binding = authenticated(request)
-        policy = require_application("sequential_records")
+    def source_events(request: Request, query):
+        reader, subject, chat, time_projection = query
         values = params(
             request,
             {"start", "end", "kind", "collection_channel_id", "source", "limit", "cursor", "view"},
         )
         if not values:
-            with remote.client(binding) as client:
-                kinds = source_timeline.readable_types(
-                    client, client.registry, chat=chat_enabled(policy)
-                )
+            with reader() as client:
+                kinds = source_timeline.readable_types(client, client.registry, chat=chat)
             return response({"kinds": kinds})
         kind = values.get("kind", "")
         source = values.get("collection_channel_id")
@@ -53,13 +40,13 @@ def mount_http(
             source is not None and not source.strip()
         ):
             raise GatewayError(422, "invalid_input")
-        if kind in source_timeline.CHAT and not chat_enabled(policy):
+        if kind in source_timeline.CHAT and not chat:
             raise GatewayError(404, "not_found")
         time = source_timeline.window(values.get("start", ""), values.get("end", ""))
         limit, cursor = pagination({"limit": str(source_timeline.MAX_PAGE), **values})
         if limit > source_timeline.MAX_PAGE:
             raise GatewayError(422, "invalid_input")
-        with remote.client(binding) as client:
+        with reader() as client:
             registry = client.registry
             # Storage omits unreadable types from this principal's registry. Never
             # distinguish an undisclosed registration from a nonexistent name.
@@ -82,7 +69,10 @@ def mount_http(
                     limit,
                     cursor,
                     projection=time_projection,
-                    subject=binding.subject,
+                    subject=subject,
                     legacy_source=legacy_source,
                 )
             )
+
+    routes.get("source-timeline", "query.sequential", source_events, legacy=True)
+    routes.get("week-coverage", "query.coverage", lambda req, query: query(req))

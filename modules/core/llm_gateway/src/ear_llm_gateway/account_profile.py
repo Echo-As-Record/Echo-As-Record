@@ -6,7 +6,7 @@ import logging
 import os
 import re
 import stat
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from functools import partial
 
 import httpx
@@ -17,6 +17,7 @@ from ear_llm_gateway.openai_compatible import (
     valid_model_id,
 )
 from ear_llm_gateway.output_json import strict_json
+from ear_llm_gateway.public_https import public_name
 
 _MAX_PROFILE_BYTES = 16 * 1024
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
@@ -40,6 +41,20 @@ def validate_model_base_url(value: object) -> str:
     ):
         raise ValueError("invalid_model_base_url")
     return value
+
+
+def validate_account_model_base_url(
+    value: object, approved_base_urls: Collection[str], *, allow_public_https: bool = False
+) -> str:
+    """Static admission only. DNS and public IP checks run on the actual send, not on save."""
+    base = validate_model_base_url(value)
+    if type(allow_public_https) is not bool or isinstance(approved_base_urls, (str, bytes)):
+        raise ValueError("invalid_account_model_configuration")
+    if base not in approved_base_urls and (
+        not allow_public_https or not public_name(httpx.URL(base).raw_host.decode("ascii"))
+    ):
+        raise ValueError("account_model_base_not_approved")
+    return base
 
 
 def _read_profile(path: str) -> bytes:
@@ -76,6 +91,7 @@ class AccountProfileProvider:
         *,
         profile_file: str | os.PathLike[str],
         approved_base_urls: Sequence[str],
+        allow_public_https: bool = False,
         transport: httpx.AsyncBaseTransport | None = None,
     ):
         path = os.fspath(profile_file)
@@ -84,10 +100,12 @@ class AccountProfileProvider:
             or not os.path.isabs(path)
             or "\x00" in path
             or isinstance(approved_base_urls, (str, bytes))
-            or not approved_base_urls
+            or type(allow_public_https) is not bool
+            or (not approved_base_urls and not allow_public_https)
         ):
             raise ValueError("invalid_account_model_configuration")
         self._profile_file = path
+        self._allow_public_https = allow_public_https
         self._approved_bases = frozenset(validate_model_base_url(url) for url in approved_base_urls)
         self._transport = transport  # Trusted offline injection only.
         # HTTPX INFO includes URLs; httpcore DEBUG can contain raw response
@@ -96,9 +114,7 @@ class AccountProfileProvider:
             log = logging.getLogger(name)
             log.setLevel(max(log.level, logging.WARNING))
 
-    def prepare_call(self, call: CallRequest, *, timeout: float) -> PreparedCall:
-        if call.model != "default":
-            raise GatewayError(422, "unknown_model_alias")
+    def _resolve(self) -> tuple[str, int, _OpenAIChatProvider]:
         try:
             profile = strict_json(_read_profile(self._profile_file))
             if not isinstance(profile, dict) or set(profile) != {
@@ -108,11 +124,14 @@ class AccountProfileProvider:
                 "revision",
             }:
                 raise ValueError
-            base = validate_model_base_url(profile["base_url"])
+            base = validate_account_model_base_url(
+                profile["base_url"],
+                self._approved_bases,
+                allow_public_https=self._allow_public_https,
+            )
             model, credential, revision = profile["model"], profile["api_key"], profile["revision"]
             if (
-                base not in self._approved_bases
-                or not isinstance(model, str)
+                not isinstance(model, str)
                 or not valid_model_id(model)
                 or not isinstance(credential, str)
                 or credential in model  # A model ID is durable audit metadata, never a key.
@@ -121,14 +140,31 @@ class AccountProfileProvider:
             ):
                 raise ValueError
             provider = _OpenAIChatProvider(
-                credential, chat_url=base + "/chat/completions", transport=self._transport
+                credential,
+                chat_url=base + "/chat/completions",
+                public_only=base not in self._approved_bases,
+                transport=self._transport,
             )
         except (OSError, ValueError, TypeError, RecursionError):
             pass
         else:
-            provider.admit(call, model=model, timeout=timeout)
-            return PreparedCall(
-                model, partial(provider.complete, call, model=model, timeout=timeout)
-            )
+            return model, revision, provider
         # No exception chain: parsers may retain the original credential or path.
         raise GatewayError(503, "account_model_unavailable")
+
+    def describe(self) -> tuple[str, int]:
+        """Validate the complete current profile locally; never probe a provider by sending text."""
+        model, revision, _ = self._resolve()
+        return model, revision
+
+    def prepare_version(self, call: CallRequest, *, timeout: float) -> tuple[int, PreparedCall]:
+        if call.model != "default":
+            raise GatewayError(422, "unknown_model_alias")
+        model, revision, provider = self._resolve()
+        provider.admit(call, model=model, timeout=timeout)
+        return revision, PreparedCall(
+            model, partial(provider.complete, call, model=model, timeout=timeout)
+        )
+
+    def prepare_call(self, call: CallRequest, *, timeout: float) -> PreparedCall:
+        return self.prepare_version(call, timeout=timeout)[1]

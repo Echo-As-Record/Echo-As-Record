@@ -20,6 +20,12 @@ based-on: 已采纳 MVP 工作分解、README 提交前规范与服务端重构 
 
 [耗时权重](../tools/ci_pytest_weights.json)只影响分配，不决定覆盖。排查长尾时查看每片 `--durations` 日志和 JUnit 工件；优先用成功完整运行的持续时间调权重。比较优化前后时，同时报告 workflow 从创建到 `check` 完成的墙钟时间、pytest 各分片从最早开始到最晚结束的墙钟时间，以及最长分片和用例状态；不要把并行用例的耗时相加当作 PR 等待时间。
 
+## 便携发行的账号能力绑定
+
+先运行[陌生服务对与账号隔离](../tests/test_portable_optional_accounts.py)、[应用查询授权](../modules/core/api/tests/test_application_queries.py)、[显式手动请求](../modules/core/api/tests/test_manual_task.py)及[模型专用端口](../tests/test_portable_model_provider.py)。检查两个账号的独立私有目录、未授予/错误版本拒绝、撤权与任务结束后旧句柄失效，以及历史记录查询不触发生产者。
+
+原生端到端另给 `EAR_TEST_ACCOUNT_BUNDLE` 指定**与检出匹配**的只读原生测试包目录（含 PostgreSQL、NATS、Bubblewrap、账号服务 rootfs）。以非 root 在可丢弃的 Linux 环境执行 `uv run pytest -q modules/core/storage/tests/test_portable_bound_flow.py`。测试仅在新临时目录创建账号、数据库与模型配置；录音输入是合成发布批次，上游模型使用 MockTransport。实际检查经私有套接字、真实网关 journal 和 Storage 提交笔记，交叉账号读取拒绝、停用生产者后结果仍可见。不要换成已有实例的数据目录；未提供测试包时的跳过不算通过。Compose 监督边界、真实模型质量、正式数据迁移单独验收。
+
 ## 正式多用户陌生扩展包
 
 [独立安装验收](../tests/test_managed_extension_flow.py)使用三个合成模块包（[采集](../tests/managed_extension_fixtures/survey_capture/manifest.json)、[预处理](../tests/managed_extension_fixtures/survey_decoder/manifest.json)、[应用](../tests/managed_extension_fixtures/survey_view/manifest.json)）。不要用预览目录或手工 worker tick 代替：在隔离的 Linux 开发机用下列开关跑实际浏览器、PostgreSQL 和原 mapped 调度器的单次循环。需要 Docker、可用的 Chromium 和已配置的非特权用户命名空间及 subordinate UID，不使用生产账号或外部推理服务。

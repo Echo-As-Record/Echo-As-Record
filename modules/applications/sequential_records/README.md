@@ -9,7 +9,7 @@ doc-type: reference
 
 ## 列表读取
 
-两种请求均经过当前用户认证、应用启用检查和 Storage 的类型读取授权。
+页面使用应用自己的 `GET /v1/apps/sequential_records/source-timeline`。下列兼容入口有相同的响应和限制：当前用户认证、应用启用、部署查询授权与 Storage 的类型读取授权缺一不可。已有数据不要求预处理器或模型在线。
 
 - `GET /v1/source-timeline` 返回 `{"kinds":[...]}`。只列出已登记为时序记录且获准读取的类型；聊天记录另需启用聊天读取。未登记为时序记录的原始数据（例如反馈）不会列入。
 - `GET /v1/source-timeline?view=records&kind=...&start=...&end=...` 按时间窗口读取一种类型的记录。`start`、`end` 均为 UTC `Z` 时间戳，跨度不超过 26 小时。可选 `collection_channel_id` 精确匹配具体渠道实例；省略表示不按渠道过滤。每页至多 16 项，游标不能替代授权。默认按渠道筛选后再分页；显式启用有效时间投影时先取投影页再按渠道筛选，可能返回空的 `items` 和非空的 `next_cursor`，应继续读取直到游标为空。

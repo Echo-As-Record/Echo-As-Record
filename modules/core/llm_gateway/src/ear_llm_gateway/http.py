@@ -122,6 +122,10 @@ def create_app(gateway: Gateway, *, max_body_bytes: int = 256 * 1024, body_timeo
     def reconcile(call_id: Id, request: Request):
         return run(gateway.reconcile, token(request), call_id)
 
+    @app.get("/v1/availability")
+    def availability(request: Request):
+        return run(gateway.availability, token(request))
+
     @app.get("/v1/stats")
     def stats(request: Request, root_feedback_id: RootFeedbackId | None = None):
         return run(gateway.stats, token(request), root_feedback_id)

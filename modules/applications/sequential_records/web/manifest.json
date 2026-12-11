@@ -19,6 +19,19 @@
   "requests": [
     "source_timeline"
   ],
+  "bindings": {
+    "version": 1,
+    "requires": [
+      {
+        "name": "query.sequential",
+        "version": 1
+      },
+      {
+        "name": "query.coverage",
+        "version": 1
+      }
+    ]
+  },
   "contract": {
     "reads_records": [],
     "entry": "web",

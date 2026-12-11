@@ -87,6 +87,7 @@ def raw_inputs(
     allow_empty_transcript: bool = False,
     source_evidence: bool = False,
     max_transcript_records: int | None = None,
+    transcript_row_limit_error: str | None = None,
 ) -> list[EvidenceRecord]:
     time = TimeRange(interval.start, interval.end)
     if transcript_only:
@@ -95,7 +96,9 @@ def raw_inputs(
             if not isinstance(r, SequentialRecord) or r.data_type != "transcript_segment":
                 raise Blocked("transcript_evidence_invalid")
             if max_transcript_records is not None and len(transcripts) >= max_transcript_records:
-                raise Blocked("automatic_timeline_raw_row_budget_exceeded")
+                raise Blocked(
+                    transcript_row_limit_error or "automatic_timeline_raw_row_budget_exceeded"
+                )
             transcripts.append(r)
         if not transcripts and not allow_empty_transcript:
             # No capture/readiness record is consulted. Absence is not proof of silence.

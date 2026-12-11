@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import re
 import threading
+from contextlib import asynccontextmanager, suppress
 from typing import Any, cast
 
 import psycopg
@@ -191,6 +192,16 @@ def create_app(
         check_keys(data, {"request_id", "fingerprint"})
         proof = client.recording_receipt(data.get("request_id"), data.get("fingerprint"))
         return json_response({"codec": 1, "proof": proof})
+
+    @app.post("/v1/extraction/manual-feedback-event")
+    def manual_feedback_event(request: Request):
+        client = service.client(bearer_token(request))
+        body = load_json(request.scope["ear.body"])
+        check_keys(body, {"feedback_id"})
+        event = client.manual_feedback_event(body.get("feedback_id"))
+        return json_response(
+            {"codec": 1, "event": event.model_dump(mode="json") if event else None}
+        )
 
     @app.get("/v1/registry")
     def registry(request: Request):
@@ -479,8 +490,22 @@ def create_app_from_dsn(
                     )
             return getattr(self.instance, name)
 
-    return create_app(
+    from ear_storage.indexes import maintain
+
+    @asynccontextmanager
+    async def lifespan(app):
+        task = asyncio.create_task(maintain(dsn))
+        try:
+            yield
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+    app = create_app(
         cast(StorageService, DeferredService()),
         health_probe=HealthProbe(dsn, relay_config),
         **kwargs,
     )
+    app.router.lifespan_context = lifespan
+    return app

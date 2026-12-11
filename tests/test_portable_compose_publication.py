@@ -5,6 +5,7 @@ import importlib
 import json
 import runpy
 import socket
+import stat
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -83,10 +84,10 @@ def test_publication_applies_only_to_current_start(supervisor, publication):
         assert envelope == START
     assert handle(envelope) == b""
     daemon.ledger.bind.assert_called_once_with(CLAIM, GRANT, True, "fixture")
-    daemon.Lease.run.assert_awaited_once_with(publication=publication)
+    daemon.Lease.run.assert_awaited_once_with(publication=publication, model_port=False)
     assert daemon.backend._service_argv(publication) == expected
     assert handle(START) == b""
-    daemon.Lease.run.assert_awaited_with(publication=None)
+    daemon.Lease.run.assert_awaited_with(publication=None, model_port=False)
     assert daemon.ledger.bind.call_args_list[0] == daemon.ledger.bind.call_args_list[1]
 
 
@@ -156,3 +157,45 @@ def test_grant_secrets_never_become_arguments(supervisor):
             client((PRINCIPAL, GRANT[field]))
         assert handle(START | {"publication": POLICY | {"profile": GRANT[field]}}) == b"no\n"
     daemon.ledger.bind.assert_not_called()
+
+
+def test_optional_model_port_never_persists_as_implicit_grant(supervisor):
+    daemon, handle, _ = supervisor
+    assert handle(START | {"model_port": "true"}) == b"no\n"
+    daemon.Lease.run.assert_not_awaited()
+    assert handle(START | {"model_port": True}) == b""
+    daemon.Lease.run.assert_awaited_once_with(publication=None, model_port=True)
+    assert handle(START) == b""
+    daemon.Lease.run.assert_awaited_with(publication=None, model_port=False)
+
+
+@pytest.mark.parametrize("granted", [False, True])
+@pytest.mark.parametrize("present", [False, True])
+def test_spawn_verifies_current_model_grant(supervisor, monkeypatch, tmp_path, granted, present):
+    daemon, _, _ = supervisor
+    spawn = daemon.backend.spawn_service
+    grants = tmp_path / "grants"
+    grants.mkdir()
+    (grants / "lane.json").write_text("{}")
+    checked = set()
+
+    def check(path, owner, group, mode):
+        assert owner == 0 and group == 20001
+        assert path.parent == grants and stat.S_IFMT(path.lstat().st_mode) == stat.S_IFMT(mode)
+        checked.add(path.name)
+
+    fork = Mock(return_value=("synthetic", None))
+    monkeypatch.setitem(spawn.__globals__, "_service_root", lambda _: tmp_path)
+    monkeypatch.setitem(spawn.__globals__, "_check", check)
+    monkeypatch.setitem(spawn.__globals__, "_spawn", fork)
+    monkeypatch.chdir(grants)  # Keep AF_UNIX addresses short under long pytest temp roots.
+    for name in ("broker.sock", ".s.PGSQL.5432", *(("model.sock",) if present else ())):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.bind(name)
+    if granted != present:
+        with pytest.raises((FileNotFoundError, PermissionError)):
+            spawn(20001, model_port=granted)
+        fork.assert_not_called()
+    else:
+        assert spawn(20001, model_port=granted) == ("synthetic", None)
+        assert checked == {path.name for path in grants.iterdir()}

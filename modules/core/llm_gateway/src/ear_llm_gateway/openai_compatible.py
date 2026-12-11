@@ -21,6 +21,7 @@ from ear_llm_gateway.models import (
     ProviderResult,
 )
 from ear_llm_gateway.output_json import OutputSchema, encode, strict_json
+from ear_llm_gateway.public_https import resolve_public_ip
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +60,7 @@ class _OpenAIChatProvider:
         credential: str,
         *,
         chat_url: str,
+        public_only: bool = False,
         transport: httpx.AsyncBaseTransport | None = None,
     ):
         if not isinstance(credential, str) or not re.fullmatch(
@@ -67,6 +69,7 @@ class _OpenAIChatProvider:
             raise ValueError("invalid_direct_configuration")
         self._credential = credential
         self._chat_url = chat_url
+        self._public_only = public_only
         self._transport = transport  # Trusted injection for offline tests only.
 
     def __repr__(self) -> str:
@@ -160,6 +163,18 @@ class _OpenAIChatProvider:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         async with asyncio.timeout_at(deadline):
+            url = httpx.URL(self._chat_url)
+            authority: dict[str, str] = {}
+            extensions: dict[str, Any] = {}
+            if self._public_only:
+                host = url.raw_host.decode("ascii")
+                ip = await resolve_public_ip(host, url.port or 443)
+                # httpcore dials this numeric origin, never the re-resolvable name.
+                # Carry the original authority for HTTP Host and TLS SNI/hostname
+                # verification. The client/connection pool is private to this send.
+                authority["Host"] = url.netloc.decode("ascii")
+                extensions["sni_hostname"] = host
+                url = url.copy_with(host=ip)
             async with (
                 httpx.AsyncClient(
                     trust_env=False,
@@ -175,7 +190,9 @@ class _OpenAIChatProvider:
                         "Accept-Encoding": "identity",
                     },
                 ) as client,
-                client.stream("POST", self._chat_url, content=body) as response,
+                client.stream(
+                    "POST", url, content=body, headers=authority, extensions=extensions
+                ) as response,
             ):
                 if response.status_code != 200:
                     raise ValueError("direct_http_status")

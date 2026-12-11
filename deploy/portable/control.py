@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import signal
 import threading
 from contextlib import closing, contextmanager, nullcontext
@@ -11,7 +12,6 @@ from pathlib import Path
 import provision_accounts as pa
 import uvicorn
 from ear_api.account_directory import AccountDirectory
-from ear_api.builtins import provider
 from ear_api.interaction_paths import require_private_settings_root
 from ear_api.multiuser import ManagedServerSettings, MultiuserSettings, create_multiuser_app
 from ear_api.portable_bootstrap import _read
@@ -121,6 +121,9 @@ def activate(
         if not (root / "pg/cluster.json").is_file():
             raise pa.UnknownOutcome("missing private cluster")
     origin = base.server.public_origin
+    from .model_policy import policy
+
+    access = policy(config.parent / "model-policy.json")
     settings = MultiuserSettings.model_validate(
         dict(
             mode="production",
@@ -131,10 +134,12 @@ def activate(
             managed_runtime_resources_directory=root / "resources",
             managed_runtime_directory=root / "registry",
             account_module_settings_directory=root / "policy",
-            account_models_disabled=True,
-            approved_model_base_urls=[],
+            account_models_disabled=not access.enabled,
+            approved_model_base_urls=access.bases,
+            allow_public_https=access.allow_public_https,
             portable_storage_socket_directory=root / "sockets",
             **modules.extension_snapshot(data),
+            **modules.query_grants(data),
         )
     )
     pg = root / "pg/run"
@@ -172,10 +177,20 @@ def activate(
             )
         )
         with closing(
-            Backend(inv, bundle / "nats/nats-server", root / "brokers", root / "sockets", worker)
+            Backend(
+                inv,
+                bundle / "nats/nats-server",
+                root / "brokers",
+                root / "sockets",
+                worker,
+                model_policy=access,
+            )
         ) as backend:
             installed = device_compose if compose else (bundle / "device-packages").is_dir()
-            source = provider("device_exchange") if installed and external_origin else None
+            reader_source = modules.material_source(
+                data, enabled=bool(installed and external_origin) or (data / "devices").is_dir()
+            )
+            source = reader_source if installed and external_origin else None
             plan = modules.configure(backend, data, source=source, bundle=bundle)
             for subject, state, status in rows:
                 if state == "active" and status == "ready":
@@ -194,7 +209,22 @@ def activate(
                 else nullcontext({})
             )
             with context as devices:
-                app = create_multiuser_app(settings, **devices)
+                if reader_source is not None:
+
+                    def read_receipts(subject: str, before: int | None):
+                        with directory.device_admission(subject, prebound=False) as allowed:
+                            if not allowed:
+                                raise PermissionError("inactive account material route")
+                            return reader_source.receipts(subject, before)
+
+                    async def receipt_reader(subject: str, before: int | None):
+                        return await asyncio.to_thread(read_receipts, subject, before)
+
+                    devices = {**devices, "receipt_reader": receipt_reader}
+                configured = settings.model_dump() | {
+                    "trusted_worker_grants": tuple(i.identifier for i in plan[1])
+                }
+                app = create_multiuser_app(MultiuserSettings.model_validate(configured), **devices)
                 pa.write_document(active, expected)
                 yield app, partial(_watch, backend, directory, data=data, plan=plan)
 

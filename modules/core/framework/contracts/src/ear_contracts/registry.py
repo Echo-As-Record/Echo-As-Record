@@ -14,6 +14,7 @@ DEFAULT_REGISTRY 与 contracts/registry/data-types.json 保持一致，由仓库
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -43,6 +44,17 @@ def _json_bool(data: Mapping[str, Any], key: str) -> bool:
     return value
 
 
+def validate_indexed_fields(value: object) -> tuple[str, ...]:
+    """Closed top-level payload names; reject duplicates rather than silently normalize."""
+    if not isinstance(value, (tuple, list)) or len(value) > 4:
+        raise ValueError("indexed_fields must be a list of at most 4 fields")
+    if any(not isinstance(key, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", key) for key in value):
+        raise ValueError("indexed_fields requires top-level snake_case fields")
+    if len(set(value)) != len(value):
+        raise ValueError("indexed_fields must be unique")
+    return tuple(value)
+
+
 @dataclass(frozen=True, slots=True)
 class DataTypeSpec:
     """一种数据类型的登记。
@@ -66,8 +78,10 @@ class DataTypeSpec:
     reevaluation_result: bool = False
     llm_call_metadata: bool = False
     is_sequential_record: bool = False
+    indexed_fields: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "indexed_fields", validate_indexed_fields(self.indexed_fields))
         if not isinstance(self.is_sequential_record, bool):
             raise ValueError("is_sequential_record must be bool")
         if self.is_sequential_record and (
@@ -117,6 +131,7 @@ class DataTypeSpec:
             name=name,
             kind=data["kind"],
             writer=data["writer"],
+            indexed_fields=validate_indexed_fields(data.get("indexed_fields", ())),
             unique_fields=tuple(data.get("unique_fields", ())),
             exclusive_members=tuple(data.get("exclusive_members", ())),
             time_from=data.get("time_from"),
@@ -131,6 +146,8 @@ class DataTypeSpec:
     def to_json(self) -> dict[str, Any]:
         """缺省值不输出：未开启能力项的登记与旧登记表的 JSON 完全相同。"""
         data: dict[str, Any] = {"kind": self.kind, "writer": self.writer}
+        if self.indexed_fields:
+            data["indexed_fields"] = list(self.indexed_fields)
         if self.unique_fields:
             data["unique_fields"] = list(self.unique_fields)
         if self.exclusive_members:
@@ -331,7 +348,11 @@ _BUILTIN = Registry(
                     "extraction_run", "system_record", "extraction", description="提取记录"
                 ),
                 DataTypeSpec(
-                    "propagation_record", "system_record", "dependency", description="传播记录"
+                    "propagation_record",
+                    "system_record",
+                    "dependency",
+                    description="传播记录",
+                    indexed_fields=("status",),
                 ),
             )
         }

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from datetime import datetime
+from itertools import groupby
 from typing import Any
 
 from ear_storage_client import TimeRange
@@ -24,6 +26,7 @@ from ear_extraction.segmentation import (
 from ear_extraction.source_evidence import EvidenceRecord
 
 Ask = Callable[[str, dict[str, Any], type], Any]
+BoundarySources = dict[tuple[datetime, datetime], Sequence[EvidenceRecord]]
 
 
 def segment(
@@ -32,6 +35,7 @@ def segment(
     evidence: Sequence[EvidenceRecord],
     *,
     transcript_only: bool = False,
+    origins: BoundarySources | None = None,
 ) -> Segmentation:
     data = {
         "interval": interval.model_dump(mode="json"),
@@ -43,21 +47,27 @@ def segment(
         if transcript_only:
             for activity in result.activities:
                 validate_anonymous_activity(activity)
+        if origins is not None:
+            for activity in result.activities:
+                origins[activity.start, activity.end] = evidence
         return result
     except InputBudgetExceeded:
         # Do not cut through speech. Single oversized records require upstream chunking.
-        boundaries = sorted(
-            {
-                r.event_start
-                for r in evidence
-                if interval.start < r.event_start < interval.end
-                and not any(
-                    s.event_start < r.event_start < s.event_end
-                    for s in evidence
-                    if s.data_type == "transcript_segment"
-                )
-            }
-        )
+        boundaries = []
+        # One sweep of start times, rather than testing each cut against every
+        # utterance in a day's transcript. Equal starts are one indivisible group.
+        ordered = sorted(evidence, key=lambda r: r.event_start)
+        speech_end = None
+        for stamp, group in groupby(ordered, key=lambda r: r.event_start):
+            if interval.start < stamp < interval.end and (
+                speech_end is None or speech_end <= stamp
+            ):
+                boundaries.append(stamp)
+            for row in group:
+                if row.data_type == "transcript_segment":
+                    speech_end = (
+                        max(speech_end, row.event_end) if speech_end is not None else row.event_end
+                    )
         if transcript_only and evidence:
             # A boundary at the first row only peels off an empty window and
             # doesn't reduce the oversized input.
@@ -77,7 +87,9 @@ def segment(
                 for r in evidence
                 if TimeRange(window.start, window.end).overlaps(r.event_start, r.event_end)
             ]
-            parts.append(segment(ask, window, subset, transcript_only=transcript_only))
+            parts.append(
+                segment(ask, window, subset, transcript_only=transcript_only, origins=origins)
+            )
         left, right = parts[0].activities, parts[1].activities
         if left and right and left[-1].end == right[0].start:
             a, b = left[-1], right[0]
@@ -87,6 +99,21 @@ def segment(
                 for item in merge_input.values():
                     del item["evidence_ids"]
             decision: MergeDecision = ask("merge_activities", merge_input, MergeDecision)
+            if origins is not None:
+                # Whether joined or retained, this boundary decision consulted both
+                # partials. Unrelated activities retain all rows of their own leaf.
+                joined = list(
+                    {
+                        r.id: r
+                        for rs in (origins[a.start, a.end], origins[b.start, b.end])
+                        for r in rs
+                    }.values()
+                )
+                if decision.merge:
+                    del origins[a.start, a.end], origins[b.start, b.end]
+                    origins[a.start, b.end] = joined
+                else:
+                    origins[a.start, a.end] = origins[b.start, b.end] = joined
             if decision.merge:
                 merged = Activity(
                     start=a.start,

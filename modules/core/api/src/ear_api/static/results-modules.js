@@ -49,7 +49,10 @@
       if (ids.get(id) !== 1 || keys.get(key) !== 1 || row.installed === false ||
           !validLabel(label) || !validBundle(assets)) continue;
       views.set(key, {id, key, label, assets:[...assets], home:row.frontend.home === true,
-        ...(row.system_settings === true ? {systemSettings:true} : {}),
+        ...(id === 'recording_upload' && row.manual_extract_max_seconds !== undefined
+          ? {manualWindowSeconds:ui.manualWindowSeconds(row.manual_extract_max_seconds)} : {}),
+        ...(row.query_namespace === true ? {queryNamespace:true} : {}),
+         ...(row.system_settings === true ? {systemSettings:true} : {}),
         ...(railIcons.has(railIcon) ? {railIcon} : {}),
         path:localPath(row.frontend.path) ? row.frontend.path : null});
     }
@@ -281,7 +284,7 @@
         const send = ui.scopedRequest(win,adapter.allows || (() => false),() => {
           if (signal.aborted) throw {status:401};
           return getToken();
-        },authFailure);
+        },authFailure,view.queryNamespace ? view.id : null);
         const request = async (path, requestedSignal = signal, options) => {
           const active = requestedSignal === signal ? signal : win.AbortSignal.any([signal,requestedSignal]);
           active.throwIfAborted();
@@ -296,7 +299,7 @@
         const route = {query:new URLSearchParams(query), receipt, invalidReceipt:receipts.length > 0 && receipt === null};
         const settingsLink = moduleSettingsLink?.(view);
         await adapter.mount(Object.freeze({win, sidebar, reader, viewport, session, route, signal, el, link, button,
-          settingsLink, hrefQuery, navigateQuery, collapseSidebar:() => { if (!signal.aborted) collapseSidebar(); }, request,
+          manualWindowSeconds:view.manualWindowSeconds, settingsLink, hrefQuery, navigateQuery, collapseSidebar:() => { if (!signal.aborted) collapseSidebar(); }, request,
           notice, href:receipt => hrefQuery(receiptParams(receipt)),
           navigate:(receipt,msg) => navigateQuery(receiptParams(receipt),{notice:msg})}));
         if (!signal.aborted && settingsLink && !settingsLink.isConnected) reader.append(settingsLink);

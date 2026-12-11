@@ -90,7 +90,18 @@ def provisioned(tmp_path, monkeypatch):
             target,
         )
 
-    return create
+    def add_account(new_subject):
+        credential = directory.create(owner, subject=new_subject).credential
+        assert directory.request_initialization(credential) == "pending"
+        assert pa.reconcile_once(pa.PortableConfig(inv), directory, backend)[new_subject] == "ready"
+        return inv.managed_runtime_resources_directory / new_subject
+
+    # Preserve the callable fixture used by legacy tests and add a second-account helper.
+    class Accounts:
+        __call__ = staticmethod(create)
+        provision = staticmethod(add_account)
+
+    return Accounts()
 
 
 def _pins(registry):
@@ -191,13 +202,15 @@ def test_trusted_pass_is_account_bound_and_rechecks_revision_before_admission(
         sockets=tmp_path / "sockets",
         inventory=SimpleNamespace(policy_root=tmp_path / "policy"),
         live={subject: live},
-        publishers={subject: {key: secrets.token_urlsafe(32)}},
+        ports=lambda *_: {"storage.recording_publish": "test-publication-port"},
     )
     seen = []
 
     def run(context):
         assert context.subject == subject
-        assert context.storage_token not in repr(context)
+        assert context.root == root / "modules" / key
+        assert context.module_id == key and context.authorized()
+        assert context.capabilities == {"storage.recording_publish": "test-publication-port"}
         if len(seen) == 1:
             # An administrator changed policy during preparation. A stale
             # activation must not become a valid claim, even on the same lane.
@@ -213,7 +226,9 @@ def test_trusted_pass_is_account_bound_and_rechecks_revision_before_admission(
     adapter = SimpleNamespace(
         validate=lambda _: None, activate=lambda *_: seen.append("activated"), run=run
     )
-    item = modules.Installation(key, adapter, {}, None)
+    item = modules.Installation(
+        key, adapter, {}, None, catalog[key].manifest.bindings, {"storage.recording_publish": 1}
+    )
     service = modules.ModuleHost(backend, directory, tmp_path, catalog, (item,))
     assert service.invoke(item, subject, live) == "disabled" and not seen
     controls.update(key, ModulePreference(enabled=True, expected_revision=1), operator=False)
@@ -283,3 +298,158 @@ def test_package_presence_is_not_a_grant(provisioned, tmp_path):
     ):
         with pytest.raises(ValueError):
             installed(entry | invalid)
+
+
+def test_unseen_service_pair_is_release_and_account_bound(provisioned, tmp_path, monkeypatch):
+    """Two unknown package names, no new host code, no shared writer credentials."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from ear_api.account_module_controls import AccountModuleControls, ModulePreference
+    from ear_api.managed_extensions import load_managed_catalog
+    from ear_api.module_manifests import InstalledModule
+    from ear_module_sdk.bindings import MissingCapability
+    from ear_module_sdk.module_contract import ModuleManifest
+
+    _, _, _, first, _ = provisioned(True)
+    second = provisioned.provision("another")
+    modules = importlib.import_module("portable.modules")
+    catalog = dict(load_managed_catalog(None, ()))
+    directory = AccountDirectory(tmp_path / "identity/accounts.json")
+    for subject in (first.name, second.name):
+        directory.verify_personal_lease(subject)
+    cap = "synthetic_service.lookup"
+    service = "synthetic_service"
+    consumer = "synthetic_consumer"
+    spec = {"name": cap, "version": 2}
+    config = {"version": 2, "modules": {}}
+    for key, use in ((service, "provides"), (consumer, "requires")):
+        manifest = ModuleManifest.model_validate(
+            {
+                "api_version": 2,
+                "metadata": {
+                    "id": key,
+                    "name": key,
+                    "description": "fixture",
+                    "version": "1",
+                    "category": "application",
+                },
+                "settings": {"version": 1, "fields": {}},
+                "contract": {"entry": "service", "reads_records": []},
+                "bindings": {"version": 1, use: [spec]},
+            }
+        )
+        catalog[key] = InstalledModule(manifest, tmp_path, trusted_worker=True)
+        config["modules"][key] = {"options": {}, "accept_new": True, "services": {}}
+    config["modules"][service]["exports"] = {cap: 2}
+    config["modules"][consumer]["services"] = {cap: 2}
+    controls = AccountModuleControls(tmp_path / "policy", first.name, catalog)
+    handle = []
+
+    def serve(scope, name, version, request):
+        assert scope.root == first.parent / scope.subject / "modules" / service and not hasattr(
+            scope, "capabilities"
+        )
+        (scope.root / "stamp").write_text(scope.subject)
+        assert name == cap and version == 2 and request == "synthetic"
+        return scope.subject
+
+    def run(ctx):
+        assert ctx.root == first.parent / ctx.subject / "modules" / consumer and ctx.admit()
+        port = ctx.capabilities[cap]
+        assert port("synthetic") == ctx.subject
+        handle.append(port)
+        if ctx.subject == first.name:
+            controls.update(
+                service, ModulePreference(enabled=False, expected_revision=2), operator=False
+            )
+            with pytest.raises(MissingCapability):
+                port("synthetic")
+        return "completed"
+
+    adapters = {service: SimpleNamespace(call_service=serve), consumer: SimpleNamespace(run=run)}
+    monkeypatch.setattr(modules, "provider", adapters.get)
+    supplier, worker = modules.installations(config, catalog, source=None)
+    lane = SimpleNamespace(root=first, plan=SimpleNamespace(subject=first.name))
+    live = (lane,)
+    backend = SimpleNamespace(
+        inventory=SimpleNamespace(policy_root=tmp_path / "policy"),
+        sockets=tmp_path / "sockets",
+        live={first.name: live},
+        ports=lambda *_: {},
+    )
+    host = modules.ModuleHost(backend, directory, tmp_path, catalog, [supplier, worker])
+    controls.update(consumer, ModulePreference(enabled=True, expected_revision=1), operator=False)
+    assert host.invoke(worker, first.name, live) == "unavailable" and not handle
+    controls.update(service, ModulePreference(enabled=True, expected_revision=1), operator=False)
+    assert host.invoke(replace(worker, granted={}), first.name, live) == "unavailable"
+    assert host.invoke(worker, "another", live) == "unavailable"
+    assert host.invoke(worker, first.name, live) == "completed"
+    with pytest.raises(MissingCapability):
+        handle[0]("synthetic")  # no escape from task lifetime
+    assert host.invoke(worker, first.name, live) == "unavailable"
+    other_live = (SimpleNamespace(root=second, plan=SimpleNamespace(subject=second.name)),)
+    backend.live[second.name] = other_live
+    assert host.invoke(worker, second.name, other_live) == "disabled"
+    other = AccountModuleControls(tmp_path / "policy", second.name, catalog)
+    for key in (service, consumer):
+        other.update(key, ModulePreference(enabled=True, expected_revision=1), operator=False)
+    assert host.invoke(worker, second.name, other_live) == "completed"
+    for root in (first, second):
+        assert (root / "modules" / service / "stamp").read_text() == root.name
+    with pytest.raises(MissingCapability):
+        handle[1]("synthetic")  # provider is still enabled, but task is over
+    legacy = {"version": 1, "modules": {consumer: {"options": {}, "accept_new": True}}}
+    assert not list(modules.installations(legacy, catalog, source=None))
+
+
+def test_exact_capability_versions_and_historical_writer_boundary(provisioned):
+    from ear_module_sdk.bindings import Bindings, MissingCapability, resolve_bindings
+
+    ports = importlib.import_module("portable.ports")
+    assert ports.authorized_writer("recording_upload", {ports.PUBLISH: 1}) == "recording"
+    with pytest.raises(ValueError):
+        ports.authorized_writer("another", {ports.PUBLISH: 1})
+    with pytest.raises(ValueError):
+        ports.authorized_writer("recording_upload", {ports.PUBLISH: 2})
+    assert ports.authorized_writer("another", {}) is None
+    declaration = Bindings.model_validate(
+        {
+            "version": 1,
+            "requires": [
+                {"name": "query.timeline", "version": 1},
+                {"name": "query.audio", "version": 2, "optional": True},
+            ],
+        }
+    )
+    assert resolve_bindings(
+        declaration,
+        granted={"query.timeline": 1},
+        available={"query.timeline": 1, "query.audio": 2},
+    ) == {"query.timeline"}
+    for version in (2, True):
+        with pytest.raises(MissingCapability):
+            resolve_bindings(
+                declaration, granted={"query.timeline": version}, available={"query.timeline": 1}
+            )
+
+
+def test_stock_build_composes_but_module_does_not_authorize_its_consumer(tmp_path):
+    import hashlib
+    import json
+    import runpy
+
+    inventory = tmp_path / "runtimes/recording_upload/inventory.json"
+    inventory.parent.mkdir(parents=True)
+    inventory.write_bytes(b"{}")
+    path = tmp_path / "module-grants.json"
+    digest = hashlib.sha256(b"{}").hexdigest()
+    path.write_text(
+        json.dumps({"version": 2, "modules": {"recording_upload": {"options": {"sha256": digest}}}})
+    )
+    compose = runpy.run_path(str(DEPLOY / "portable/stock_grants.py"))["compose"]
+    compose(tmp_path)
+    grants = json.loads(path.read_bytes())["modules"]
+    assert grants["activity"]["options"] == {"recording_profile": "local-" + digest}
+    with pytest.raises(ValueError):
+        compose(tmp_path)  # never silently rewrite an extended profile

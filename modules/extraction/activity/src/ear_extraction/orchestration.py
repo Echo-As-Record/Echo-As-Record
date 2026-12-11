@@ -86,7 +86,7 @@ from ear_extraction.domain import (
     Waiting,
     now_utc,
 )
-from ear_extraction.managed_notes import MAX_MANAGED_NOTES_WINDOW, ManagedRecordingNotes
+from ear_extraction.managed_notes import ManagedRecordingNotes, PortableRecordingNotes
 from ear_extraction.model_io import ModelGateway, build_call
 from ear_extraction.planning import (
     apply_plan,
@@ -842,6 +842,9 @@ class ExtractionService:
             )
         )
 
+    def _evidence_snapshot(self):
+        return self.storage.snapshot()
+
     def subscribe(self) -> None:
         self.storage.subscribe(CONSUMER, self.handle_event)
 
@@ -1270,9 +1273,13 @@ class ExtractionService:
         if not claim.ok:
             return
 
+        portable_notes = isinstance(self.managed_recording_notes, PortableRecordingNotes)
+
         def check_lease() -> None:
             if self.clock() >= lease_until:
-                raise Blocked("session_run_lease_expired")
+                raise Blocked(
+                    "portable_run_lease_expired" if portable_notes else "session_run_lease_expired"
+                )
 
         # The claim revision is the fencing token; another recovery cannot commit our results.
         tracker = DurableCalls(
@@ -1282,9 +1289,15 @@ class ExtractionService:
             payload,
             run.revision + 1,
             context,
-            max_calls=course_max_calls,
-            max_request_bytes=COURSE_MAX_REQUEST_BYTES if session_windows else None,
-            check_lease=check_lease if session_windows else None,
+            max_calls=self.transcript_max_calls if portable_notes else course_max_calls,
+            max_request_bytes=(
+                PortableRecordingNotes.max_request_bytes
+                if portable_notes
+                else COURSE_MAX_REQUEST_BYTES
+                if session_windows
+                else None
+            ),
+            check_lease=check_lease if session_windows or portable_notes else None,
         )
         calls = []
 
@@ -1373,8 +1386,16 @@ class ExtractionService:
             command = Command.model_validate(payload["command"])
             if self.managed_recording_notes is not None:
                 assert command.interval is not None
-                if command.interval.end - command.interval.start > MAX_MANAGED_NOTES_WINDOW:
+                if (
+                    command.interval.end - command.interval.start
+                    > self.managed_recording_notes.max_window
+                ):
                     raise Blocked("managed_notes_interval_too_long")
+                if (
+                    isinstance(self.managed_recording_notes, PortableRecordingNotes)
+                    and command.interval != self.managed_recording_notes.approved_interval
+                ):
+                    raise Blocked("portable_notes_interval_not_approved")
             if automatic_timeline is not None:
                 self._refuse_automatic_timeline_replay(automatic_timeline, run)
                 automatic_timeline.empty_success_history_guard(self.storage, scan=True)
@@ -1390,7 +1411,7 @@ class ExtractionService:
                 reader = (
                     self.storage
                     if scoped_transcript_guard is not None
-                    else snapshots.enter_context(self.storage.snapshot())
+                    else snapshots.enter_context(self._evidence_snapshot())
                 )
                 if command.kind in {"extract", "reextract"}:
                     if (
@@ -1573,6 +1594,7 @@ class ExtractionService:
                     if self.course_blocks:
                         coverage += self._bridged_course_gaps(session_windows, ops)
                     self._refuse_course_overlaps(self.storage, coverage)
+            if session_windows or portable_notes:
                 check_lease()
             final = {
                 **tracker.payload,

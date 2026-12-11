@@ -248,6 +248,10 @@ def build(
             },
             check=True,
         )
+        if not recording_only:
+            subprocess.run(
+                [python, "-IB", REPO / "deploy/portable/stock_grants.py", release], check=True
+            )
     return release
 
 

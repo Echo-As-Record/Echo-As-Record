@@ -60,7 +60,7 @@ def put(web, payload, key=KEY_A, *, path=ACCOUNT_MODEL):
 
 
 @pytest.fixture
-def model_api(tmp_path, monkeypatch):
+def model_api(tmp_path, monkeypatch, request):
     def no_network(*_args, **_kwargs):
         pytest.fail("real network must not be used")
 
@@ -78,6 +78,7 @@ def model_api(tmp_path, monkeypatch):
         profiles[f"preview-{suffix}"] = directory / "model.json"
     config = production_config(url_a, url_b)
     config.update(account_model_profile_files=profiles, approved_model_base_urls=[BASE])
+    config.update(getattr(request, "param", {}))
 
     with TestClient(owner.app, base_url=url_a) as a, TestClient(other.app, base_url=url_b) as b:
         storages = {"storage-a.invalid": a, "storage-b.invalid": b}
@@ -96,6 +97,45 @@ def model_api(tmp_path, monkeypatch):
             create_multiuser_app(MultiuserSettings.model_validate(config)), base_url=ORIGIN
         ) as web:
             yield web, profiles, owner
+
+
+@pytest.mark.parametrize(
+    "model_api", [{"approved_model_base_urls": [], "allow_public_https": True}], indirect=True
+)
+def test_public_profiles_are_account_private_offline_and_require_key_for_a_new_base(model_api):
+    web, profiles, _ = model_api  # DNS and network sockets fail the test on any access.
+    first, second = "https://model-a.example.com/v1", "https://model-b.example.com/v1"
+    initial = empty(1) | {"allow_public_https": True, "approved_base_urls": []}
+    assert web.get(ACCOUNT_MODEL, headers=auth(KEY_A)).json() == initial
+    assert web.get(ACCOUNT_MODEL, headers=auth(KEY_B)).json() == initial
+    request = SETUP | {"base_url": first, "expected_revision": 1}
+    reply = put(web, request)
+    assert reply.status_code == 200 and OLD_KEY not in reply.text
+    assert reply.json() == initial | {
+        "configured": True,
+        "base_url": first,
+        "model": SETUP["model"],
+        "has_api_key": True,
+        "revision": 2,
+    }
+    assert put(web, request | {"base_url": second, "api_key": NEW_KEY}, KEY_B).status_code == 200
+    before = profiles["preview-a"].read_bytes(), profiles["preview-b"].read_bytes()
+    change = {"model": "updated", "base_url": second, "expected_revision": 2}
+    assert put(web, change).json() == {"code": "account_model_key_required"}
+    for bad in (
+        "https://127.0.0.1/v1",
+        "https://provider.local/v1",
+        first + "?token=oops",
+        first + "/" + OLD_KEY,
+    ):
+        reply = put(web, change | {"base_url": bad, "api_key": NEW_KEY})
+        assert reply.status_code == 422 and OLD_KEY not in reply.text and NEW_KEY not in reply.text
+    assert before == (profiles["preview-a"].read_bytes(), profiles["preview-b"].read_bytes())
+    assert put(web, change | {"base_url": first}).status_code == 200  # Same origin and path.
+    assert json.loads(profiles["preview-a"].read_bytes())["api_key"] == OLD_KEY
+    assert put(web, change | {"api_key": NEW_KEY, "expected_revision": 3}).status_code == 200
+    assert json.loads(profiles["preview-a"].read_bytes())["api_key"] == NEW_KEY
+    assert profiles["preview-b"].read_bytes() == before[1]
 
 
 def test_clear_keeps_cas_history_and_requires_new_key(model_api):

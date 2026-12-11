@@ -466,6 +466,20 @@ class Gateway:
                 "response_recoverable": False,
             }
 
+    def availability(self, token: str) -> dict[str, bool]:
+        # No prompts, model calls, URLs, key hints or journal reservations in a probe.
+        with self.callers(token) as caller:
+            if caller.module != "extraction":
+                raise GatewayError(403, "access_denied")
+        describe = getattr(self.provider, "describe", None)
+        if not callable(describe):
+            return {"available": False}
+        try:
+            describe()
+        except GatewayError:
+            return {"available": False}
+        return {"available": True}
+
     def stats(self, token: str, root: str | None = None):
         with self.callers(token) as caller:
             module = caller.module

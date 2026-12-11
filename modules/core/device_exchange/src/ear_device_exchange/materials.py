@@ -13,6 +13,7 @@ import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager, suppress
+from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
@@ -220,3 +221,32 @@ def arm_inbox(root: Path, subject: str) -> Iterator[Inbox]:
         with inbox._connect(readonly=True):
             pass
         yield inbox
+
+
+@dataclass(frozen=True)
+class MaterialSource:
+    root: Path
+
+    def account_inbox(self, subject: str):
+        return account_inbox(self.root, subject)
+
+    def arm_inbox(self, subject: str):
+        return arm_inbox(self.root, subject)
+
+    def receipts(self, subject: str, before: int | None) -> dict:
+        # This is independent of the live radio, network socket or recording worker.
+        # Recheck the account source set and inbox pins in the read transaction.
+        pins = _portable(self.root)
+        path = _route(self.root / "materials", subject)
+        if not os.path.lexists(path):
+            return {"items": [], "next_before": None}
+        inbox = _AccountInbox(self.root, subject, pins)
+        return inbox.receipt_metadata(
+            sources=_sources(inbox._registry, subject, inbox._registry_pin),
+            kinds={"recording_audio", "recording_context"},
+            before=before,
+        )
+
+
+def bind_material_source(data: Path) -> MaterialSource:
+    return MaterialSource(data / "devices")

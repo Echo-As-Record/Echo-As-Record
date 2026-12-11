@@ -137,6 +137,8 @@ assert seen == [record.id]
 
 `subscribe(consumer, handler, event_types=None, from_beginning=False)` 的 consumer 必须为本模块名或以“模块名.”开头。handler 抛异常触发重投，超过次数进入 dead_letters。以上是内存实现；远程订阅的规则见第 0 节。
 
+便携提取可用 `RemoteStorageClient.manual_feedback_event(feedback_id)`（`POST /v1/extraction/manual-feedback-event`，请求体只含 `feedback_id`）核对一次显式手动 `extract` 的原始事件。调用者须为该账号现有 `extraction.jobs` 消费者所属身份，具备当前读、订阅和起因权限。响应为 `{"codec":1,"event":…}`；查不到匹配的 API 回执及已投递事件则 `event:null`，不另造任务号。查询不发消息、不领取/确认队列、不改变处理标记；用户本次授权与原业务写入仍分别检查。
+
 handler 内写入的固定处理方式（见第 2 节示例）：`already_processed` 表示之前已提交，可正常 return；其余情况调用 `result.check()`，把冲突转成异常以触发重投。可重试冲突按当前快照重算；与本 consumer 无关的事件可以直接 return。总线把 handler 正常退出视为成功。
 
 内存测试工具有 `duplicate_delivery=True`、`max_attempts`、`run_until_idle()`、`dead_letters`、`storage.events` 和 from_beginning 重放。测试范围为进程内；跨进程持久化和外部动作幂等分别验证。`run_until_idle` 中同一 consumer 同时只处理一个事件：其他 runner 或 handler 内嵌套调用跳过该 consumer，由持有者继续投递。超过 `max_deliveries` 时抛出 RuntimeError，剩余事件保留在队列中；handler 抛出 `BaseException` 时释放在途标记，该次投递可能丢失。
@@ -283,3 +285,31 @@ authorize replay. No rows, events or generic read access are exposed.
 Calls outside these three endpoints, including generic `/v1/identity`, are denied
 for this identity. See
 [producer and payload notes](../../../preprocessing/recording/ai-docs/recording-preprocess.md).
+
+## 字段索引声明
+
+现有 `DataTypeSpec` / `Registry` 是类型规格接口，`storage.registry` 是运行时权威。
+核心配置为 `contracts/registry/data-types.json` 与一致性测试约束的 `DEFAULT_REGISTRY`；
+模块 manifest 不新增平行登记。插件 `register_plugin.types[]` 可带 `indexed_fields`，
+走同一 `validate_indexed_fields`：JSON 数组、最多 4 个、无重复、每项匹配
+`^[a-z][a-z0-9_]*$`，只能是顶层字段，不能是 JSON 路径。省略等于空声明。
+
+例如 `{"name":"sample_record","kind":"system_record","indexed_fields":["status"]}`。
+登记不含同步 DDL，原有管理结果只表示登记完成。`where` 的未声明键保留参数化行为；
+已声明键用安全 SQL 字面量，值仍参数化。`contains` 仍展开数组，不能据此宣称获得 字段等值索引加速。
+null 与缺失继续分别对应 JSON null 和 SQL NULL，数组/对象继续比较 canonical JSON 文本。
+
+已有类型的声明由部署方显式修改（不改变 writer、kind、授权、核心来源或数据版本）：
+
+```sh
+ear-storage index-fields --data-type propagation_record --field status
+ear-storage index-maintain
+# 撤销全部字段声明；后台会删除相应索引
+ear-storage index-fields --data-type propagation_record
+```
+
+这些是受信本机运维命令，读取显式 `EAR_STORAGE_DSN`；不是普通模块 HTTP CRUD。
+新库 bootstrap 默认声明 status；已有库仍拒绝不一致 bootstrap，不能用它覆盖登记。
+`index-fields` 返回 accepted、indexes_ready=false；`index-maintain` 单次返回
+created/dropped/failed 计数，有失败退出 1。索引就绪应核对 `pg_index.indisvalid`。
+服务后台的失败只记安全错误码并重试；详见[维护实现](persistent-service-plan.md#声明式字段索引)。

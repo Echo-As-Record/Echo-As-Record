@@ -17,7 +17,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-stock = ["ear-device-exchange", "ear-stock-web", "ear-preprocess-recording", "ear-sequential-records"]
+stock = [
+    "ear-activity-notes",
+    "ear-device-exchange",
+    "ear-extraction",
+    "ear-preprocess-recording",
+    "ear-raw-materials",
+    "ear-sequential-records",
+    "ear-stock-web",
+]
 recording = ["ear-preprocess-recording"]
 device-exchange = ["ear-device-exchange[earlink]"]
 
@@ -26,6 +34,9 @@ ear-mcp = "ear_api.mcp:main"
 ear-api = "ear_api.cli:main"
 
 [tool.uv.sources]
+ear-extraction = { workspace = true }
+ear-raw-materials = { workspace = true }
+ear-activity-notes = { workspace = true }
 ear-preprocess-recording = { workspace = true }
 ear-contracts = { workspace = true }
 ear-storage-client = { workspace = true }

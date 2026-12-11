@@ -286,6 +286,20 @@ def test_application_reads_follow_lane_policy_without_masking_core_records(lane,
     assert a_page.status_code == b_page.status_code == 200
     assert a_page.json()["items"][0]["id"] in data[KEY_A][0]
     assert b_page.json()["items"][0]["id"] in data[KEY_B][2]
+    # Stock query surfaces don't start recording or extraction. These fixtures have
+    # only the current reader enabled and no model route/provider to contact.
+    assert not rows(web, KEY_A)[1]["recording_upload"]["effective_enabled"]
+    assert not rows(web, KEY_B)[1]["recording_upload"]["effective_enabled"]
+    note_page = web.get("/v1/apps/activity_notes/records/artifact", headers=auth(KEY_A))
+    assert note_page.status_code == 200
+    assert [r["payload"]["body_md"] for r in note_page.json()["items"]] == ["note-alpha"]
+    path = f"/v1/apps/activity_notes/records/activity/{data[KEY_A][0][0]}?version=1"
+    assert web.get(path, headers=auth(KEY_A)).json()["payload"]["title_md"] == "alpha-0"
+    assert web.get(path, headers=auth(KEY_B)).status_code == 404
+    canonical_stream = sources.replace("/v1/", "/v1/apps/sequential_records/", 1)
+    observed = web.get(canonical_stream, headers=auth(KEY_B)).json()
+    assert observed["items"] == b_page.json()["items"]
+    assert web.get(canonical_stream, headers=auth(KEY_A)).status_code == 404
     cursors = a_page.json()["next_cursor"], b_page.json()["next_cursor"]
     assert all(cursors)
     continuations = {

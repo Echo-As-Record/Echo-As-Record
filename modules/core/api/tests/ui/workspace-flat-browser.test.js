@@ -1907,7 +1907,7 @@ test('production settings browser: scoped parameters, confirmed key clearing, an
   const lane = {A:{enabled:false,revision:1}, B:{enabled:false,revision:1}, admin:{enabled:true,revision:1}};
   const values = {A:defaults('A'), B:{...defaults('B'),note:'B only'}, admin:defaults('admin')};
   let dropClearResponse = false, dropModuleResponse = false;
-  let approved = [base,other], saved = {revision:1,base_url:null,model:null,has_api_key:false};
+  let allowPublic = false, approved = [base,other], saved = {revision:1,base_url:null,model:null,has_api_key:false};
   const calls = [], unexpected = [], browserErrors = [];
   let origin;
   const navItems = [
@@ -1921,8 +1921,8 @@ test('production settings browser: scoped parameters, confirmed key clearing, an
     ['/workspace/workspace.js','workspace.js'], ...MODULE_ASSETS
   ]);
   function projectModel() {
-    const {has_api_key,revision,base_url,model} = saved, configured = approved.includes(base_url);
-    return {configured,has_api_key,revision,base_url:configured?base_url:null,model:configured?model:null,approved_base_urls:approved};
+    const {has_api_key,revision,base_url,model} = saved, configured = approved.includes(base_url) || (allowPublic && base_url !== null);
+    return {configured,has_api_key,revision,base_url:configured?base_url:null,model:configured?model:null,approved_base_urls:approved,...(allowPublic ? {allow_public_https:true} : {})};
   }
   const server = http.createServer(async (req,res) => {
     const loseResponse = () => res.writeHead(200,{'Content-Type':'application/json','Content-Length':'99',Connection:'close',...HEADERS}).end('{');
@@ -1963,7 +1963,7 @@ test('production settings browser: scoped parameters, confirmed key clearing, an
           if (dropClearResponse) { dropClearResponse = false; return loseResponse(); }
           return reply(200,projectModel());
         }
-        if (!approved.includes(body.base_url)) return reply(422,{code:'account_model_base_not_approved'});
+        if (!allowPublic && !approved.includes(body.base_url)) return reply(422,{code:'account_model_base_not_approved'});
         if (body.model === 'fixture-rejected') return reply(422,{code:'invalid_input',detail:body.api_key});
         if ((saved.base_url !== body.base_url || !saved.has_api_key) && !body.api_key) return reply(422,{code:'account_model_key_required'});
         saved = {revision:saved.revision + 1,base_url:body.base_url,model:body.model,has_api_key:true};
@@ -2148,6 +2148,20 @@ test('production settings browser: scoped parameters, confirmed key clearing, an
   await run(`${clearSaved}.click()`);
   await until(`${modelStatus}.includes('已清除') && ${emptyProfile}`, 'confirmed clear removes the saved profile and requires a new key');
   assert.deepEqual(clearProfiles(),[5,6,8].map(expected_revision => ({clear:true,expected_revision})));
+  approved = []; allowPublic = true;
+  await run(`id('account-model-refresh').click()`);
+  await until(`id('account-model-public-base').checkVisibility() && id('account-model-base').disabled`, 'public mode shows an editable HTTPS base, even without a list');
+  const custom = 'https://custom.example.com/v1';
+  await run(`id('account-model-public-base').value = '${custom}'; id('account-model-public-base').dispatchEvent(new Event('input'));
+    id('account-model-name').value = 'public-fixture'; id('account-model-key').value = 'test-public-key'; id('account-model-form').requestSubmit()`);
+  await until(savedStatus, 'custom endpoint saved');
+  assert.equal(saved.base_url,custom);
+  assert.ok(await run(`!id('account-model-key').value && !id('account-model-key').checkVisibility()`));
+  const countBeforeChange = calls.filter(call => call.pathname === modelPath && call.method === 'PUT').length;
+  await run(`id('account-model-public-base').value = 'https://another.example.com/v1'; id('account-model-public-base').dispatchEvent(new Event('input'));
+    id('account-model-form').requestSubmit()`);
+  assert.ok(await run(`id('account-model-key').required && !id('account-model-key').value && !id('account-model-form').checkValidity()`));
+  assert.equal(calls.filter(call => call.pathname === modelPath && call.method === 'PUT').length,countBeforeChange);
 
   await run(`link('global-module-controls').click()`);
   const beforeAdmin = calls.length;

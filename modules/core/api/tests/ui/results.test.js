@@ -421,3 +421,76 @@ test('a configured standalone link is derived from the directory and no home dis
   assert.deepEqual(h.loaded,[]);
   assert.ok(!h.requests.some(([url]) => url === '/v1/module-center'));
 });
+
+
+test('installed HTTP query module uses its own namespace and only the current Web session', async () => {
+  const sent = [];
+  const win = {AbortSignal, fetch:async (path, options) => {sent.push([path, options]); return {ok:true, json:async () => ({items:[]})};}};
+  const approved = modules.installedViews({modules:[{...manifest('activity_notes','activity-notes'), query_namespace:true}]}).get('activity-notes');
+  assert.equal(approved.queryNamespace,true);
+  const send = scopedRequest(win, activity.allows, () => 'synthetic-web-session', undefined, approved.id);
+  const signal = new AbortController().signal;
+  await send('/v1/timeline?start=x&end=y&limit=1',signal);
+  assert.equal(sent[0][0],'/v1/apps/activity_notes/timeline?start=x&end=y&limit=1');
+  assert.deepEqual(sent[0][1].headers,{Accept:'application/json',Authorization:'Bearer synthetic-web-session'});
+  await assert.rejects(send('/v1/feedback',signal,{body:'{}'}));
+  assert.equal(sent.length,1);
+});
+
+
+test('recording offers one whole day, contiguous days and the exact remainder; absent capability keeps 15 minutes', () => {
+  const row = manifest('recording_upload','recording');
+  const plan = (end, projected) => {
+    const views = modules.installedViews({modules:[{...row,...projected}]});
+    return recording.extractionWindows({start:'2026-01-01T12:34:56.123456Z',end}, views.get('recording').manualWindowSeconds);
+  };
+  const day = {manual_extract_max_seconds:86400};
+  const one = plan('2026-01-02T12:34:56.123456Z',day);
+  assert.equal(one.count,1); assert.deepEqual(one.at(0),{start:'2026-01-01T12:34:56.123456Z',end:'2026-01-02T12:34:56.123456Z'});
+  assert.equal(one.at(1),null);
+  const multi = plan('2026-01-03T12:34:56.123457Z',day);
+  assert.equal(multi.count,3);
+  assert.deepEqual(multi.at(0),one.at(0));
+  assert.deepEqual(multi.at(1),{start:one.at(0).end,end:'2026-01-03T12:34:56.123456Z'});
+  assert.deepEqual(multi.at(2),{start:multi.at(1).end,end:'2026-01-03T12:34:56.123457Z'});
+  for(const legacy of [{},{manual_extract_max_seconds:900},{manual_extract_max_seconds:'86400'}]) {
+    const intervals = plan('2026-01-02T12:34:56.123456Z',legacy);
+    assert.equal(intervals.count,96); assert.equal(intervals.at(0).end,'2026-01-01T12:49:56.123456Z');
+  }
+  assert.equal(plan('2026-01-01T12:34:56.123456Z',day),null);
+});
+
+
+test('recording receipt page submits only the user-selected day, never automatic chunk confirmations', async () => {
+  const code=fs.readFileSync(path.join(__dirname,'../../../../preprocessing/recording/web/recording-view.js'),'utf8');
+  for (const [end,index,choices,selected] of [
+    ['2026-01-02T06:00:00Z',0,1,{start:'2026-01-01T06:00:00Z',end:'2026-01-02T06:00:00Z'}],
+    ['2026-01-03T07:00:00Z',2,3,{start:'2026-01-03T06:00:00Z',end:'2026-01-03T07:00:00Z'}]
+  ]) {
+    const elements=[], writes=[];
+    const el=(tag,_cls,textContent)=>{
+      const node={tag,textContent,isConnected:true,selectedIndex:0,childNodes:[],addEventListener(){},setAttribute(){},
+        append(...nodes){this.childNodes.push(...nodes);},replaceChildren(...nodes){this.childNodes=nodes;}};
+      elements.push(node); return node;
+    };
+    const button=(title,click)=>Object.assign(el('button',null,title),{click});
+    const panels=Object.fromEntries(['status','listStatus','detail','upload','refresh','list'].map(k=>[k,el('div')]));
+    const byId=new Map(); let adapter;
+    const win={AbortController,crypto:require('node:crypto').webcrypto,
+      EarWebModules:{register(_key,implementation){adapter=implementation;}},
+      EarModuleUI:{...require('../../src/ear_api/static/module-ui.js'),uploadPanels:()=>({...panels,active:()=>true,
+        $:key=>{if(!byId.has(key))byId.set(key,el('div'));return byId.get(key);}})},
+      EarRecording:{...recording,readReceipt:async()=>({state:'succeeded',id}),showResult:async()=>({start:'2026-01-01T06:00:00Z',end})}};
+    require('node:vm').runInNewContext(code,{window:win,Uint8Array,Date});
+    await adapter.mount({win,el,button,session:{managed_account_runtime:true},route:{receipt:id},
+      signal:new AbortController().signal,manualWindowSeconds:86400,request:async(path,_signal,opts)=>{
+        if(path===recording.endpoint) return {enabled:true,items:[]};
+        assert.equal(path,'/v1/feedback'); assert.equal(adapter.allows('POST',path),true);
+        writes.push(JSON.parse(opts.body));return {status:'accepted',business_status:'pending',integration:'existing_command',feedback_id:ref,root_feedback_id:ref};
+      }});
+    const select=elements.find(node=>node.id==='recording-extraction-window');assert.equal(select.childNodes.length,choices);
+    select.selectedIndex=index;assert.equal(writes.length,0);
+    await elements.find(node=>node.id==='recording-extract').click();
+    assert.equal(writes.length,1);assert.deepEqual(writes[0].command,{kind:'extract',interval:selected});
+  }
+});

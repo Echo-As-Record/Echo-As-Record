@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal, Self
+from typing import Annotated, ClassVar, Literal, Self
 
 from ear_contracts.source_material import KIND as MATERIAL_KIND
 from pydantic import (
@@ -14,6 +14,7 @@ from pydantic import (
     model_validator,
 )
 
+from ear_module_sdk.bindings import Bindings
 from ear_module_sdk.setting_contract import SettingSpec, SettingValue, validate_fields
 
 MODULE_ID = r"[a-z][a-z0-9_]{0,54}"
@@ -245,6 +246,7 @@ class Application(_ManifestModel):
 
 class BaseManifest[M: BaseMetadata](_ManifestModel):
     api_version: Annotated[int, Field(strict=True, ge=1, le=2)] | None = None
+    bindings: Bindings | None = None
     requests: Identifiers = ()  # Capability names are requests, never grants.
     metadata: M
     requires: tuple[Annotated[str, Field(pattern=rf"^{MODULE_ID}$")], ...] = Field(
@@ -262,7 +264,7 @@ class BaseManifest[M: BaseMetadata](_ManifestModel):
                 raise ValueError("v2 requires metadata.version and explicit settings registration")
             if len(self.requests) != len(set(self.requests)):
                 raise ValueError("duplicate capability requests")
-        elif "requests" in self.model_fields_set:
+        elif self.model_fields_set & {"bindings", "requests"}:
             raise ValueError("capability requests require api_version 2")
         if self.metadata.id in self.requires or len(set(self.requires)) != len(self.requires):
             raise ValueError("invalid module dependencies")
@@ -273,7 +275,20 @@ class BaseManifest[M: BaseMetadata](_ManifestModel):
 
 
 class InternalManifest(BaseManifest[InternalMetadata]):
-    """Core/extraction packages share registration; they are not installable extensions."""
+    """Trusted inventory. No public assets, external commands or implicit account grant."""
+
+    # Read-only catalog interface, not legal JSON fields on an internal manifest.
+    frontend: ClassVar[None] = None
+    interaction: ClassVar[None] = None
+    contract: ClassVar[None] = None
+
+    def presentation(self) -> dict:
+        return {
+            "name": self.metadata.name,
+            "description": self.metadata.description,
+            "version": self.metadata.version,
+            "frontend": None,
+        }
 
     @model_validator(mode="after")
     def require_v2(self) -> Self:
@@ -320,6 +335,8 @@ class ModuleManifest(BaseManifest[ModuleMetadata]):
     @model_serializer(mode="wrap")
     def omit_optional_sections(self, serialize: SerializerFunctionWrapHandler) -> dict:
         data = serialize(self)
+        if self.bindings is None:
+            data.pop("bindings", None)
         if self.contract is None:
             data.pop("contract", None)
         if not self.requests:

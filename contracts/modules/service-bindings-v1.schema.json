@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Ear module service declarations v1",
+  "description": "Non-authoritative bindings section of a v2 manifest. Versions must match exactly. Within each array the runtime also rejects repeated names, even with different versions. No URL, credential or account selector is accepted.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version"],
+  "properties": {
+    "version": {"type": "integer", "const": 1},
+    "requires": {"type": "array", "maxItems": 32, "uniqueItems": true, "items": {"$ref": "#/$defs/requirement"}},
+    "provides": {"type": "array", "maxItems": 32, "uniqueItems": true, "items": {"$ref": "#/$defs/service"}}
+  },
+  "$defs": {
+    "name": {"type": "string", "maxLength": 96, "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$"},
+    "version": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+    "service": {
+      "type": "object", "additionalProperties": false, "required": ["name", "version"],
+      "properties": {"name": {"$ref": "#/$defs/name"}, "version": {"$ref": "#/$defs/version"}}
+    },
+    "requirement": {
+      "type": "object", "additionalProperties": false, "required": ["name", "version"],
+      "properties": {"name": {"$ref": "#/$defs/name"}, "version": {"$ref": "#/$defs/version"}, "optional": {"type": "boolean", "default": false}}
+    }
+  }
+}

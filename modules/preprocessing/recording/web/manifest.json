@@ -8,6 +8,13 @@
     "version": "0.1.0"
   },
   "config": {},
+  "bindings": {
+    "version": 1,
+    "requires": [
+      {"name": "storage.recording_publish", "version": 1},
+      {"name": "material.recording_audio", "version": 1, "optional": true}
+    ]
+  },
   "frontend": {
     "label": "打开录音上传",
     "path": "/recording-upload/",

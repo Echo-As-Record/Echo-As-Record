@@ -603,6 +603,77 @@ class AuthenticatedClient(AuthorizedReaderMethods):
                 raise ProjectionLimit("plugin directory response limit; request a smaller page")
             return result
 
+    def manual_feedback_event(self, fid: str):
+        """Look up ONLY a published personal API extract submission without fetching a delivery.
+
+        Use its original principal-scoped API receipt and commit sequence, not an arbitrary
+        event ID or an outbox scan. Marker and task CAS remain under the ordinary write checks.
+        """
+        from ear_contracts import DataChanged, RawRecord
+
+        if not is_id(fid):
+            raise InvalidRequest("invalid feedback ID")
+        with self._session(shared=True) as (conn, principal, reader):
+            if (
+                principal.module != "extraction"
+                or principal.admin
+                or "feedback" not in principal.subscribe_types
+            ):
+                raise PermissionDenied("access denied")
+            principal.require_read(["feedback"])
+            guard_graph(conn, principal)
+            if conn.execute(
+                "SELECT 1 FROM storage.module_lifecycle WHERE module=%s AND recovery_pending",
+                (principal.module,),
+            ).fetchone():
+                raise PermissionDenied("need_recovery_decision")
+            owner = conn.execute(
+                "SELECT config_text FROM storage.consumers WHERE name='extraction.jobs' "
+                "AND enabled AND principal_id=%s",
+                (principal.id,),
+            ).fetchone()
+            if not owner:
+                raise PermissionDenied("access denied")
+            if reader.record_types([fid]).get(fid) != "feedback":
+                return None
+            feedback = reader.get(fid)
+            if (
+                not isinstance(feedback, RawRecord)
+                or feedback.adapter_version != "api-v1"
+                or feedback.source.channel != "api"
+                or feedback.payload.get("module") != "extraction"
+                or not isinstance(feedback.payload.get("command"), dict)
+                or feedback.payload["command"].get("kind") != "extract"
+            ):
+                return None
+            rows = conn.execute(
+                "SELECT o.event_text FROM storage.principals p JOIN storage.idempotency i "
+                "ON i.scope=('principal:' || p.id) AND i.module='api' AND i.request_id=%s "
+                "JOIN storage.outbox o ON o.commit_seq=i.commit_seq AND o.ordinal=0 "
+                "WHERE p.module='api' AND NOT p.admin AND o.delivered_at IS NOT NULL LIMIT 2",
+                (fid,),
+            ).fetchall()
+            if len(rows) != 1:
+                return None
+            event = EVENT_ADAPTER.validate_json(rows[0][0])
+            if (
+                not isinstance(event, DataChanged)
+                or event.writer != "api"
+                or event.data_type != "feedback"
+                or event.data_id != fid
+                or event.root_feedback_id != fid
+                or event.operation != "created"
+                or event.depth != 0
+                or event.additional_causes
+                or event.request_event_id is not None
+            ):
+                return None
+            cfg = json.loads(owner[0])
+            authorize_event(
+                principal, registry_from_db(conn), cfg, event, cfg["filters"][0].rsplit(".", 3)[0]
+            )
+            return event
+
     def call_id_occupied(self, call_id: str) -> bool:
         """Only the audit writer may check global IDs, without reading object payloads.
 

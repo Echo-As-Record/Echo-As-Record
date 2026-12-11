@@ -32,6 +32,7 @@ from ear_contracts import (
 from ear_contracts.sequential import SequentialRecord
 from ear_contracts.source_evidence import EvidenceSubmission
 from ear_contracts.source_material import Material
+from ear_module_sdk.bindings import Bindings
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ValidationError
 from referencing import Registry as SchemaRegistry
@@ -44,6 +45,7 @@ MODELS: dict[str, type[BaseModel]] = {
     "sequential-record": SequentialRecord,
     "source-evidence-submission": EvidenceSubmission,
     "source-material-v1": Material,
+    "service-bindings-v1": Bindings,
     "semantic-record": SemanticRecord,
     "system-record": SystemRecord,
     "dependency-record": DependencyRecord,
