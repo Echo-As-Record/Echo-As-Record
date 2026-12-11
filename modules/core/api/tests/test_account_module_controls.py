@@ -188,7 +188,8 @@ def test_distinct_scope_global_ceiling_and_revocation(lane):
     scope, user = rows(web, KEY_A)
     assert scope == "account"
     categories = {row["category"] for row in user.values()}
-    assert categories == {"preprocessing", "application", "client_support"}
+    assert categories == {"preprocessing", "application"}
+    assert "raw_materials" not in user  # This lane has no device receipt service.
     assert all(not row["enabled"] and not row["effective_enabled"] for row in user.values())
     assert user["recording_upload"]["readiness"] == "runtime_not_ready"
     assert set(user).isdisjoint({"legacy_ear", "collect_librechat", "librechat"})

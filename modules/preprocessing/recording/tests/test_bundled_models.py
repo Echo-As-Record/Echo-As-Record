@@ -407,6 +407,8 @@ class Models:
             assert resource.getrlimit(resource.RLIMIT_CPU)[0] > 1200
     def prepare_features(self, *, resident=False):
         assert resident == ("--session" in sys.argv)
+    def prepare_speaker_features(self, *, resident=False):
+        assert resident and "--ear-stage" in sys.argv
     def speech(self, pcm):
         assert monotonic_ns() > 0
         if pcm[0] == 2: raise RuntimeError
@@ -446,6 +448,7 @@ class Models:
             if proc.poll() is None:
                 proc.kill()
     one = ["--ear-placement", "cpu-cpu-cpu", "--started-at", START, "--ended-at", SHORT_END]
+    speech_session = ["--session", "cpu-cpu-cpu", "--ear-stage", "speech"]
     for i, (args, data, expected) in enumerate(
         [
             (one, half, 0),
@@ -453,6 +456,8 @@ class Models:
             (one, half[:44] + b"\x03" * 16000, 3),
             (["--session", "cpu-cpu-cpu"], frame(half, SHORT_END)[:-2], 2),
             (["--session", "cpu-cpu-cpu", "--started-at", START], b"", 125),
+            ([*speech_session[:-1], "ambient"], b"", 125),
+            (speech_session, frame(half, SHORT_END), 0),
         ]
     ):
         cwd = tmp_path / f"probe{i}"
@@ -470,6 +475,7 @@ class Models:
             (one, half[:44] + b"\x02" * 16000, "failed", "inference_error"),
             (one, half[:44] + b"\x03" * 16000, "partial", "invalid_output"),
             (["--session", "cpu-cpu-cpu"], frame(half, SHORT_END), "complete", "eos"),
+            (speech_session, frame(half, SHORT_END), "complete", "eos"),
         ]
     ):
         cwd = tmp_path / f"configured{i}"
