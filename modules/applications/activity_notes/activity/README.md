@@ -6,16 +6,16 @@ based-on: 设计 v1.2 §7、信号补充 §3.3 与 §4；重构基线 10f8d0d �
 
 # 活动提取
 
-负责活动划分、选规则、生成 Markdown 产物和外部动作建议。通过存储读取证据、规则及相关归属，所有模型调用经模型网关；人物、地点和归属由归属模块写入；外部动作交给经授权的执行路径。
+「活动提取与生成」归[活动与笔记](../README.md)应用。本目录维护应用内部的后台运行入口。它负责活动划分、选规则、生成 Markdown 产物和外部动作建议。通过存储读取证据、规则及相关归属，所有模型调用经模型网关；人物、地点和归属由归属模块写入；外部动作交给经授权的执行路径。
 
-采集观测按[时序记录契约](../../../contracts/records/sequential-record.schema.json)读取：提取使用结构化 `payload`，不从面向界面的 `display_text` 反解析证据。定位与逆地理编码通过具体定位记录 ID 关联，且两者渠道须相同。托管录音笔记核对转写的预处理器和固定处理版本，不把局部说话人标记当作身份。反馈命令和显式接入的 `source_evidence` 属于直接写入记录，不按采集观测解析。
+采集观测按[时序记录契约](../../../../contracts/records/sequential-record.schema.json)读取：提取使用结构化 `payload`，不从面向界面的 `display_text` 反解析证据。定位与逆地理编码通过具体定位记录 ID 关联，且两者渠道须相同。托管录音笔记核对转写的预处理器和固定处理版本，不把局部说话人标记当作身份。反馈命令和显式接入的 `source_evidence` 属于直接写入记录，不按采集观测解析。
 
-- [目标设计](../../../docs/design/design-v1.2.md)第 7 节与[模块间信号](../../../docs/design/signals-supplement.md)第 3.3 节：产品语义与跨模块职责。
+- [目标设计](../../../../docs/design/design-v1.2.md)第 7 节与[模块间信号](../../../../docs/design/signals-supplement.md)第 3.3 节：产品语义与跨模块职责。
 - [使用与接入](ai-docs/implementation.md)：演示、宿主注入、注册与权限、故障处理和定向测试；另见[网页演示](ai-docs/web-demo.md)（合成数据和固定模型回复）。
-- [工程状态](../../../ai-docs/status.md)与[验证边界](../../../ai-docs/verification.md)：代码基线与验收口径。浏览已有记录是只读操作；API 的[只读 MCP 设计](../../../docs/proposals/mcp-interface.md)仍为 `proposed`，范围为只读查询。
-- 待议（`proposed`）：[归属与活动提取 设计纲领](../../../docs/proposals/attribution-extraction-outline.md)、[转写纠错](../../../docs/proposals/transcript-correction.md)（含 C07 修订建议，参见[用户词表](../../../docs/proposals/asr-user-glossary.md)）、[结果审核与独立复核](../../../docs/proposals/extraction-result-audit.md)、[Codex 本地 fallback](../../../docs/proposals/llm-gateway-codex-provider.md)、[活动重要性评估](../../../docs/proposals/activity-assessment.md)（依赖归属匹配校准与 `person.is_self`）。
+- [工程状态](../../../../ai-docs/status.md)与[验证边界](../../../../ai-docs/verification.md)：代码基线与验收口径。浏览已有记录是只读操作；API 的[只读 MCP 设计](../../../../docs/proposals/mcp-interface.md)仍为 `proposed`，范围为只读查询。
+- 待议（`proposed`）：[归属与活动提取 设计纲领](../../../../docs/proposals/attribution-extraction-outline.md)、[转写纠错](../../../../docs/proposals/transcript-correction.md)（含 C07 修订建议，参见[用户词表](../../../../docs/proposals/asr-user-glossary.md)）、[结果审核与独立复核](../../../../docs/proposals/extraction-result-audit.md)、[Codex 本地 fallback](../../../../docs/proposals/llm-gateway-codex-provider.md)、[活动重要性评估](../../../../docs/proposals/activity-assessment.md)（依赖归属匹配校准与 `person.is_self`）。
 
-模型端口为 `ModelGateway`；HTTP 接入使用模型网关的 `GatewayClient`，构造时传活动提取的 `SYSTEM`（见[模型网关入口](../../core/llm_gateway/README.md)）；远程进程接线见[统一 worker](../../../tools/mvp_worker.py)。
+模型端口为 `ModelGateway`；HTTP 接入使用模型网关的 `GatewayClient`，构造时传活动提取的 `SYSTEM`（见[模型网关入口](../../../core/llm_gateway/README.md)）；远程进程接线见[统一 worker](../../../../tools/mvp_worker.py)。
 
 ## 离线时间线边界预览（实验）
 
@@ -33,7 +33,7 @@ based-on: 设计 v1.2 §7、信号补充 §3.3 与 §4；重构基线 10f8d0d �
 
 ## Portable：手动授权区间
 
-安装含活动提取的 stock 发行包后，仍需部署授予 `storage.transcript_extraction@1` 和 `model.generate@1`，并在[本账号模型设置](../../core/llm_gateway/README.md#portable默认无外发)配置可用目的端。只有历史转写是输入，录音生产者无需在线。账号在活动提取设置中启用模块，勾选允许发送所选转写，填写以 `Z` 结尾的完整 UTC 起止时间，然后手动提交相同区间的 `extract`。单次授权最长 **24 小时**，不要求从午夜开始。例如从 `2026-01-01T00:00:00Z` 到 `2026-01-02T00:00:00Z`，一次确认即可按当天的证据划分多项活动并生成相应笔记；超过 24 小时须另选区间。这个上限不是单项活动的最短或最长时长。空区间、缺少授权、不可用模型均不领取任务；没有反馈命令不扫描历史音频。个人设置仅授权该时间窗，不提供任何系统级模型密钥。撤销授权或修改区间会阻止尚未发出的后续调用，已经抵达上游的请求不能撤回。
+安装含活动提取的 stock 发行包后，仍需部署授予 `storage.transcript_extraction@1` 和 `model.generate@1`，并在[本账号模型设置](../../../core/llm_gateway/README.md#portable默认无外发)配置可用目的端。只有历史转写是输入，录音生产者无需在线。账号在「设置 → 应用管理 → 活动与笔记 · 活动提取与生成」启用后台工具，勾选允许发送所选转写，填写以 `Z` 结尾的完整 UTC 起止时间，然后手动提交相同区间的 `extract`。单次授权最长 **24 小时**，不要求从午夜开始。例如从 `2026-01-01T00:00:00Z` 到 `2026-01-02T00:00:00Z`，一次确认即可按当天的证据划分多项活动并生成相应笔记；超过 24 小时须另选区间。这个上限不是单项活动的最短或最长时长。空区间、缺少授权、不可用模型均不领取任务；没有反馈命令不扫描历史音频。个人设置仅授权该时间窗，不提供任何系统级模型密钥。撤销授权或修改区间会阻止尚未发出的后续调用，已经抵达上游的请求不能撤回。
 
 一次确认不等于一次模型调用。长窗口按转写证据分块：超过 10 分钟没有证据的两段分别划分，不会用空白时间拼凑活动。每开始 15 分钟最多预算 5 次模型调用，整次最多 120 次；单次请求按 UTF-8 大小预检。每次最多读取 12,000 条转写、记录 20,000 条活动边界依赖。超过预算、租约到期或模型结果不确定时，不会把部分活动或笔记当作整日结果提交，也不会自动重放。
 
@@ -55,7 +55,7 @@ based-on: 设计 v1.2 §7、信号补充 §3.3 与 §4；重构基线 10f8d0d �
 
 ## 宿主可选：跨窗课堂提取（`transcript_course_sessions`）
 
-遵循[设计 §7.1](../../../docs/design/design-v1.2.md#71-触发与划分mvp)。只接受精确匹配按时间排序的允许窗连续子序列外边界的手动 `extract`；不自动处理历史或启用定时，默认不支持重提取（见下方精确范围例外）。旧活动重叠或重叠运行的结果未核清时阻止新模型调用。
+遵循[设计 §7.1](../../../../docs/design/design-v1.2.md#71-触发与划分mvp)。只接受精确匹配按时间排序的允许窗连续子序列外边界的手动 `extract`；不自动处理历史或启用定时，默认不支持重提取（见下方精确范围例外）。旧活动重叠或重叠运行的结果未核清时阻止新模型调用。
 
 | 私有 JSON 键 | 启用课堂模式的设置 |
 |---|---|
@@ -129,7 +129,7 @@ based-on: 设计 v1.2 §7、信号补充 §3.3 与 §4；重构基线 10f8d0d �
 - **划分与生成分离**：活动划分、标题和描述只用原始证据。归属先查就绪，人物、地点只供后续选规则和生成；投影 `payload.name` 并登记字段依赖（缺失与 `null` 不同）。产物和选规则结果还登记范围内归属等所用依赖。新产物和动作文本是纯 Markdown；拒绝 `[[person:…]]`、`[[place:…]]` 旧式标记，不改写旧正文，也不从正文倒推依赖。
 - **选规则与产物分别重判**：每活动一份版本化 `rule_selection`（包括空候选、空选择），提交时校验规则集合修订，产物不依赖选择记录。用当前规则全集重选时，新选中才生成，退出只替代对应自动产物和待审核建议，仍选中不额外重算；手动产物不因自动选择退出而被撤销。产物收到自己的重判时用同一规则 ID 的当前版本，失效时替代产物和仅待审核建议并记 `not_applicable`；不改已审核建议。规则编辑本身不扫历史，不自动回填旧活动。接入前须核对存储的类型登记和权限。
 - **完成与调用保护**：依赖分析发出重判请求，活动提取保留请求、根源、深度及额外起因，经模型网关调用；重判业务结果、依赖、完成记录和成功状态原子提交，无变化也记完成。模型发送前持久化调用意图和指纹。结果未知或已有回复但业务没有确认提交时，保持阻塞并保留原调用 ID；对账仅补充审计元数据，重试仍受原门槛约束。专用重提取路径的前序证明和保护见上文。
-- **外部动作**：活动提取校验状态、动作哈希与精确批准版本；action-v2 支持 `approved → executing → executed | failed | unknown`。查证或用户确认可登记已执行；`unknown` 或 `failed` 的风险确认重试沿用同一 `action_key`、增加尝试号，不自动重试。执行与核对由[API的可选接线](../../core/api/README.md#36-外部动作旧离线切片与可选的-action-v2协议加-http)负责，默认关闭；外部执行结果未知时，按上述流程查证、确认或经风险确认后重试；外部执行次数以实际查证为准。
+- **外部动作**：活动提取校验状态、动作哈希与精确批准版本；action-v2 支持 `approved → executing → executed | failed | unknown`。查证或用户确认可登记已执行；`unknown` 或 `failed` 的风险确认重试沿用同一 `action_key`、增加尝试号，不自动重试。执行与核对由[API的可选接线](../../../core/api/README.md#36-外部动作旧离线切片与可选的-action-v2协议加-http)负责，默认关闭；外部执行结果未知时，按上述流程查证、确认或经风险确认后重试；外部执行次数以实际查证为准。
 - **GPS 等待**：普通提取等待预处理为区间内的 `gps_point` 写入 `gps_geocode`。地名／楼宇作为 `gps_geocode` 原始证据读取，地点归属由独立的归属记录提供。仓库 core profile 已包含此类型的 extraction 读授权；定制或既有部署仍须核对实际登记和读权限，缺权会阻止普通提取读取所需证据，参见[接入说明](ai-docs/implementation.md#gps-地名等待)。
 
 ## 可选：统一时间戳证据

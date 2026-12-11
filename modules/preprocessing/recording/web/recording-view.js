@@ -19,7 +19,7 @@
         <button type="submit">上传录音</button>
       </fieldset>
     </form>`;
-  const {endpoint, audioState, audioUpload, recordingLane, readLane, readReceipt, submit, uploadGuardError, showResult, resultError} = recording;
+  const {receipts, processorSummary, audioState, audioUpload, recordingLane, readLane, readReceipt, submit, uploadGuardError, showResult, resultError} = recording;
   const {errorText, isId} = ui;
   const feedback = '/v1/feedback';
   const runStatus = new Map([
@@ -101,7 +101,7 @@
       } catch (error) {
         if (signal.aborted) return;
         status.textContent = [401,403].includes(error.status) ? errorText(error) :
-          error.status === 409 ? '当前区间或请求与已保存的确认不一致。请到提取模块设置查看原请求和状态，不要重复提交。' :
+          error.status === 409 ? '当前区间或请求与已保存的确认不一致。请到应用管理查看原请求和状态，不要重复提交。' :
           '未能确认提取请求是否收件。可在此页手动重试同一请求；页面不会自动重试。';
         extract.textContent = '重试提交';
       }
@@ -170,13 +170,13 @@
       list.replaceChildren(); detail.replaceChildren();
       status.textContent = invalidReceipt ? '记录编号无效。' : '正在读取…';
       try {
-        const lane = readLane(await request(endpoint,readSignal,{timeout:5000}));
+        const lane = readLane(await request(receipts,readSignal,{timeout:5000}));
         if (readSignal.aborted) return;
         ({enabled,processing,runtime} = lane);
         const count = lane.items.length ? `近期记录：${lane.items.length} 项。` : '暂无上传记录。';
         listStatus.textContent = recordingLane(enabled,processing,runtime) + ' ' + count;
         list.replaceChildren(...lane.items.map(row => receiptItem(row.id,`任务 · ${row.id.slice(-8)}`,
-          audioState(row.state,processing,enabled),row.received_at ?? row.created_at)));
+          processorSummary(row) || audioState(row.state,processing,enabled),row.received_at ?? row.created_at)));
       } catch (error) {
         if (!readSignal.aborted) listStatus.textContent = recordingLane() + ' ' + errorText(error);
       }
@@ -185,13 +185,15 @@
         if (!receipt) { status.textContent = recordingLane(enabled,processing,runtime); return; }
         const row = await readReceipt(request,receipt,readSignal);
         if (readSignal.aborted) return;
-        detail.replaceChildren(el('p',null,audioState(row.state,processing,enabled)),el('p','subtle',`任务编号：${row.id}`));
+        detail.replaceChildren(el('p',null,processorSummary(row) || audioState(row.state,processing,enabled)),el('p','subtle',`任务编号：${row.id}`));
         if (row.state === 'succeeded') {
           const output = el('div');
           const interval = await showResult({el,button,request,signal:readSignal},row.id,output);
           if (readSignal.aborted) return;
           detail.append(...output.childNodes);
-          const ranges = access && recording.extractionWindows(interval,ctx.manualWindowSeconds);
+          const speechReady = !Array.isArray(row.processors) ||
+            row.processors.some(item => item?.phase === 'speech' && item.state === 'succeeded');
+          const ranges = access && speechReady && recording.extractionWindows(interval,ctx.manualWindowSeconds);
           if (ranges) {
             if (!extractPanel) {
               extractInterval = interval;

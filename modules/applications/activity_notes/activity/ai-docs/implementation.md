@@ -8,7 +8,7 @@ based-on: 设计 v1.2 §7–9、信号补充 §3.3 与 §4；重构基线 10f8d0
 
 # 活动提取 MVP 使用与接入
 
-产品语义见[设计 v1.2](../../../../docs/design/design-v1.2.md)第 7 节；[模块入口](../README.md)说明模式与限制。跨模块参见[工程状态](../../../../ai-docs/status.md)与[验证边界](../../../../ai-docs/verification.md)。
+产品语义见[设计 v1.2](../../../../../docs/design/design-v1.2.md)第 7 节；[模块入口](../README.md)说明模式与限制。跨模块参见[工程状态](../../../../../ai-docs/status.md)与[验证边界](../../../../../ai-docs/verification.md)。
 
 ## 运行演示
 
@@ -35,9 +35,9 @@ with GatewayClient(gateway_url, extraction_token, system=SYSTEM) as gateway:
     serve(service, stop_event, schedule=Schedule(start=start_utc))
 ```
 
-- 日常远程接线见[统一 worker](../../../../tools/mvp_worker.py)与[可选 Compose 覆盖](../../../../deploy/compose.mvp-workers.yaml)。宿主显式注入使用活动提取专用凭据的存储客户端；存储负责投递。`serve` 负责订阅；独立接入时 `service.subscribe()` 只调用一次。内存宿主显式驱动 `storage.run_until_idle()`；远程 `tick()` 在客户端支持 `poll_once` 时从 `extraction.jobs` 拉取一条投递。`extraction.completion` 仅用作保留的完成标记身份。
-- HTTP 使用模型网关维护的 `GatewayClient`，不直连模型供应商；模型网关若使用 Octopus，通过 Manager 接入，详见[模型网关入口](../../../core/llm_gateway/README.md)。`gateway_url` 为网关根地址，`extraction_token` 为活动提取自己的存储令牌（43 个字符，由宿主注入），`system=SYSTEM` 不能省略。客户端 POST `/v1/complete`，在收到同一 call ID 的已保存成功回执后才返回 `output`；不跟随重定向、不自动重试。关闭连接由宿主负责。仍可通过 `ModelGateway` 注入测试替身。
-- `extract`、`reextract` 在模型调用前检查 `rule_selection` 登记：活动提取单写、按 `activity_id` 唯一、强制依赖且支持重判。`artifact` 也须按可信登记启用重判和强制依赖。缺少选择结果登记时以 `rule_selection_registration_required` 阻塞，不回落到旧逻辑。存储的 `core_mvp_registry()` 在新空库的 core profile 提供这些能力（见[存储部署指南](../../../core/storage/ai-docs/deployment.md)第 9 节）；旧库须显式核对和迁移，默认登记表 `DEFAULT_REGISTRY` 保持原样。演示用 `demo.fixture_registry()` 显式模拟登记。
+- 日常远程接线见[统一 worker](../../../../../tools/mvp_worker.py)与[可选 Compose 覆盖](../../../../../deploy/compose.mvp-workers.yaml)。宿主显式注入使用活动提取专用凭据的存储客户端；存储负责投递。`serve` 负责订阅；独立接入时 `service.subscribe()` 只调用一次。内存宿主显式驱动 `storage.run_until_idle()`；远程 `tick()` 在客户端支持 `poll_once` 时从 `extraction.jobs` 拉取一条投递。`extraction.completion` 仅用作保留的完成标记身份。
+- HTTP 使用模型网关维护的 `GatewayClient`，不直连模型供应商；模型网关若使用 Octopus，通过 Manager 接入，详见[模型网关入口](../../../../core/llm_gateway/README.md)。`gateway_url` 为网关根地址，`extraction_token` 为活动提取自己的存储令牌（43 个字符，由宿主注入），`system=SYSTEM` 不能省略。客户端 POST `/v1/complete`，在收到同一 call ID 的已保存成功回执后才返回 `output`；不跟随重定向、不自动重试。关闭连接由宿主负责。仍可通过 `ModelGateway` 注入测试替身。
+- `extract`、`reextract` 在模型调用前检查 `rule_selection` 登记：活动提取单写、按 `activity_id` 唯一、强制依赖且支持重判。`artifact` 也须按可信登记启用重判和强制依赖。缺少选择结果登记时以 `rule_selection_registration_required` 阻塞，不回落到旧逻辑。存储的 `core_mvp_registry()` 在新空库的 core profile 提供这些能力（见[存储部署指南](../../../../core/storage/ai-docs/deployment.md)第 9 节）；旧库须显式核对和迁移，默认登记表 `DEFAULT_REGISTRY` 保持原样。演示用 `demo.fixture_registry()` 显式模拟登记。
 - `service.runs()` 查询状态；`service.retry(run_id)` 只重排无恢复阻塞、无终态重判结果的失败或阻塞任务；调用仍受下文的发送围栏保护。用户 HTTP 入口由 API 模块提供。
 - 仅转写、课堂与自动时间线须按[模块入口](../README.md)区分普通宿主、统一 worker 与专用重提取的范围、策略和权限。配置方法和调用边界另见[自动时间线](automatic-timeline.md)、[离线边界预览](timeline-preview.md)与[重提取元数据预检](reextract-preflight.md)。
 
@@ -100,13 +100,13 @@ API用其存储客户端写 `feedback` 原始记录，根源采用该反馈自�
 | `review_suggestion` | `target_id`、`expected_version`、`decision`（`approved` / `rejected`） |
 | `action_result` | `target_id`、`expected_version`、`outcome`、`receipt`（去重标识）；旧终态的 `outcome` 为 `executed` / `failed`，已交接 action-v2 的还必须带配套的 `execution` |
 
-半区间重提取遇到跨界旧活动会拒绝；重新取得覆盖完整活动的范围及其版本预览，不自动扩大替代范围。action-v2 的 `execution.operation` 取 `start` / `result` / `confirm_executed` / `retry`，必须携带严格整数 `expected_version`、动作哈希与批准版本。`executing` 或 `unknown` 没有 `execution` 会以 `execution_protocol_required` 拒绝；API如何启用、查证和处理未知见[外部动作接线](../../../core/api/README.md#36-外部动作旧离线切片与可选的-action-v2协议加-http)。
+半区间重提取遇到跨界旧活动会拒绝；重新取得覆盖完整活动的范围及其版本预览，不自动扩大替代范围。action-v2 的 `execution.operation` 取 `start` / `result` / `confirm_executed` / `retry`，必须携带严格整数 `expected_version`、动作哈希与批准版本。`executing` 或 `unknown` 没有 `execution` 会以 `execution_protocol_required` 拒绝；API如何启用、查证和处理未知见[外部动作接线](../../../../core/api/README.md#36-外部动作旧离线切片与可选的-action-v2协议加-http)。
 
 ## 验证范围
 
-按[验证边界](../../../../ai-docs/verification.md)区分测试用证据、模型替身、外部系统和运行平台。定向验证入口：
+按[验证边界](../../../../../ai-docs/verification.md)区分测试用证据、模型替身、外部系统和运行平台。定向验证入口：
 
-- `uv run pytest modules/extraction/activity/tests -q`：内存及测试替身，覆盖调用不重发、真实请求关联、Finish、规则选择与重判、定时、action-v2、仅转写及各自动划分门槛。全天真实录音准确性须另用真实样本验证。
+- `uv run pytest modules/applications/activity_notes/activity/tests -q`：内存及测试替身，覆盖调用不重发、真实请求关联、Finish、规则选择与重判、定时、action-v2、仅转写及各自动划分门槛。全天真实录音准确性须另用真实样本验证。
 - `modules/core/storage/tests/test_extraction_completion_runtime.py`、`test_extraction_v12_runtime.py`、`test_action_protocol_runtime.py`：隔离 PostgreSQL／回环 HTTP，按用例启用 NATS。使用临时测试环境及合成模型或外部适配器，不连生产 DSN。完成记录的 Docker 测试可定向运行：
 
   ```bash
@@ -118,6 +118,6 @@ API用其存储客户端写 `feedback` 原始记录，根源采用该反馈自�
 
 ## GPS 地名等待
 
-按[已采纳提案](../../../../docs/proposals/gps-reverse-geocoding.md)，`segmentation.raw_inputs()` 在常规归属就绪检查之后，用同一半开范围查 `gps_point` 的 `unreferenced_by=("gps_geocode", "gps_point_id")`；尚无编码记录则抛 `Waiting("geocode_pending")`，沿用既有前置等待／超时通道（run 状态可见 `waiting_attribution`、错误 `attributions_pending`）。`ok`、`no_result`、`failed` 均为编码终态，结果连同坐标进入原始证据；`building_name`、`building_type`、`building_distance_m` 是预处理提供的地理原始证据；地点归属由独立的归属记录及其目标 `place` 提供。该就绪门槛适用于读取 GPS 的普通提取。
+按[已采纳提案](../../../../../docs/proposals/gps-reverse-geocoding.md)，`segmentation.raw_inputs()` 在常规归属就绪检查之后，用同一半开范围查 `gps_point` 的 `unreferenced_by=("gps_geocode", "gps_point_id")`；尚无编码记录则抛 `Waiting("geocode_pending")`，沿用既有前置等待／超时通道（run 状态可见 `waiting_attribution`、错误 `attributions_pending`）。`ok`、`no_result`、`failed` 均为编码终态，结果连同坐标进入原始证据；`building_name`、`building_type`、`building_distance_m` 是预处理提供的地理原始证据；地点归属由独立的归属记录及其目标 `place` 提供。该就绪门槛适用于读取 GPS 的普通提取。
 
 仓库 `core_deployment.RAW_TYPES` 已含 `gps_geocode`，`core_identity_policies()` 的 extraction 读范围包含该集合。自定义身份须通过存储核实实际登记与读权限（如 `gps_point`、`place_attribution` 和 `person_attribution`）；缺权时读取失败，须由获授权的运维补足权限后再运行。沿用现有订阅与依赖要求。回归入口为 `modules/preprocessing/recording/tests/test_geo.py::test_extraction_wait_and_evidence`（半开范围、等待及三种终态）。

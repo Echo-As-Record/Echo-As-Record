@@ -3,6 +3,16 @@
  * Enable with EAR_WORKSPACE_BROWSER=1; optional EAR_CHROME points to headless-shell.
  */
 'use strict';
+function fixtureUrl(req) {
+  const url = new URL(req.url, 'http://fixture.invalid');
+  if (req.method === 'GET') {
+    url.pathname = url.pathname
+      .replace(/^\/v1\/client-support\/recording-receipts(?=\/|$)/, '/v1/recording-uploads')
+      .replace(/^\/v1\/client-support\/location-receipts(?=\/|$)/, '/v1/location-uploads');
+  }
+  return url;
+}
+
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -133,7 +143,7 @@ function createHandler(world, opts) {
     const q = url.searchParams;
     const bad = (status, code) => ({ status: status, body: { code: code } });
     if (o.fail[p] !== undefined) return o.fail[p];
-    if (p === '/health/ready') return { body: { status: 'ready', scope: 'api_storage_connectivity' } };
+    if (p === '/health/ready' || p === '/v1/client-support/diagnostics') return { body: { status: 'ready', scope: 'api_storage_connectivity' } };
     if (p === '/v1/me') return { body: { subject: 'tester', role: o.role } };
     let m;
     if ((m = /^\/v1\/records\/([a-z_]+)\/?$/.exec(p))) {
@@ -228,7 +238,7 @@ test('flat browser: actual DOM/CSP/mobile/session/history/evidence/get-only flow
   const requests=[], assets=[], errors=[], offOrigin=[];
   let denyPeople=false, unauthorized=false;
   const server=http.createServer((req,res)=>{
-    const url=new URL(req.url,'http://fixture.invalid');
+    const url=fixtureUrl(req);
     const send=(status,body,type='application/json')=>{res.writeHead(status,{'Content-Type':type,...HEADERS});res.end(body);};
     const files={'/workspace/':'workspace.html','/workspace/workspace.js':'workspace.js','/workspace/workspace.css':'workspace.css'};
     if(files[url.pathname]){assets.push(url.pathname);const file=files[url.pathname];return send(200,fs.readFileSync(path.join(STATIC,file)),file.endsWith('.html')?'text/html; charset=utf-8':file.endsWith('.js')?'text/javascript; charset=utf-8':'text/css; charset=utf-8');}
@@ -354,7 +364,7 @@ $$\sum_{i=1}^{n} i$$
   });
   let pauseNext = true;
   const server = http.createServer((req, res) => {
-    const {pathname, search} = new URL(req.url, 'http://fixture.invalid');
+    const {pathname, search} = fixtureUrl(req);
     const send = (code, body, kind = 'application/json') => { res.writeHead(code, {'Content-Type': kind, ...HEADERS}); res.end(body); };
     const files = {'/results/': 'results.html', '/results/results.js': 'results.js', '/model-settings/model-settings.js': 'model-settings.js', '/results/results-settings.js': 'results-settings.js', '/results/module-center.js': 'module-center.js', '/results/results.css': 'results.css', '/results/katex.min.js': 'katex.min.js', '/workspace/workspace.js': 'workspace.js'};
     const file = files[pathname] || MODULE_ASSETS.get(pathname);
@@ -767,7 +777,7 @@ test('module center browser: settings, optional upload and independent writes; i
     '/modules/module-center.js': 'module-center.js', '/results/results.js': 'results.js', '/model-settings/model-settings.js': 'model-settings.js', '/results/results-settings.js': 'results-settings.js', '/results/module-center.js': 'module-center.js', '/results/results.css': 'results.css',
     '/results/katex.min.js': 'katex.min.js', '/workspace/workspace.js': 'workspace.js'};
   const server = http.createServer(async (req, res) => {
-    const {pathname} = new URL(req.url, 'http://fixture.invalid');
+    const {pathname} = fixtureUrl(req);
     if (req.headers.authorization) bearerRequests.push([req.method, req.url, req.headers.authorization]);
     const send = (status, value, type) => {
       res.writeHead(status, {'Content-Type': type || 'application/json', ...HEADERS});
@@ -1000,7 +1010,7 @@ test('bundled browser: explicit GPS preview and confirmation, owner lists, pinne
     ['/workspace/workspace.js','workspace.js']
   ]);
   const server = http.createServer(async (req,res) => {
-    const {pathname,searchParams} = new URL(req.url,'http://fixture.invalid');
+    const {pathname,searchParams} = fixtureUrl(req);
     if (pathname === '/results/module-assets/report_example/report.js') {
       res.writeHead(200,{'Content-Type':'text/javascript',...HEADERS});
       return res.end(`window.EarWebModules.register('report-example', {mount({reader,sidebar}) {
@@ -1434,7 +1444,7 @@ test('preview settings browser: account view, module forms, CAS, idempotent jobs
   ]);
   const reply = (res,code,value) => res.writeHead(code,{'Content-Type':'application/json',...HEADERS}).end(JSON.stringify(value));
   const server = http.createServer(async (req,res) => {
-    const file = files.get(new URL(req.url,'http://fixture.invalid').pathname);
+    const file = files.get(fixtureUrl(req).pathname);
     const auth = req.headers.authorization;
     if (file) {
       if (auth) unexpected.push('static bearer');
@@ -1640,8 +1650,8 @@ test('formal multiuser browser: verified login, lane-specific settings, and a cl
   const coreItems = [{id:'model-gateway',label:'大模型调用'}, {id:'collection-modules',label:'采集渠道管理'},
     {id:'preprocessing-modules',label:'预处理模块管理'}, {id:'application-modules',label:'应用管理'}];
   const seq = appViews.find(view => view.id === 'sequential_records');
-  const rawDir = path.join(applications,'raw_materials/web');
-  const rawApp = {id:'raw_materials',category:'application',frontend:require(path.join(rawDir,'manifest.json')).frontend};
+  const rawDir = path.join(applications,'../client_support/raw_materials/web');
+  const rawApp = {id:'raw_materials',category:'client_support',frontend:require(path.join(rawDir,'manifest.json')).frontend};
   const rawCalls = [];
   const receipt = {id:'synthetic-receipt-'+ 'a'.repeat(80), kind:'recording_audio', media_type:'audio/mp4',
     captured_at:'2026-01-01T00:00:00Z', ended_at:'2026-01-01T00:01:00Z', size:12345, state:'accepted',
@@ -1660,7 +1670,7 @@ test('formal multiuser browser: verified login, lane-specific settings, and a cl
   ]);
   const reply = (res,code,value) => res.writeHead(code,{'Content-Type':'application/json',...HEADERS}).end(JSON.stringify(value));
   const server = http.createServer((req,res) => {
-    const {pathname,searchParams} = new URL(req.url,'http://fixture.invalid');
+    const {pathname,searchParams} = fixtureUrl(req);
     const {authorization,cookie,referer} = req.headers;
     const file = files.get(pathname);
     if (file) {
@@ -1843,12 +1853,12 @@ test('formal multiuser browser: verified login, lane-specific settings, and a cl
   await t.test('raw materials application: private receipt order, pagination, mobile refresh and cleanup', async () => {
     assert.deepEqual(rawCalls,[]);
     const tab = `document.querySelector('[data-module-view="raw-materials"]')`;
-    assert.ok(await run(`${tab}.checkVisibility() && ${tab}.getAttribute('aria-label')==='原材料'`));
+    assert.ok(await run(`${tab}.checkVisibility() && ${tab}.getAttribute('aria-label')==='收件记录'`));
     await c.send('Emulation.setDeviceMetricsOverride',{width:320,height:740,deviceScaleFactor:1,mobile:true});
     await run(`${tab}.click()`);
     await until(`document.querySelector('.raw-materials li')?.textContent.includes('synthetic-receipt')`, 'A received metadata');
     assert.ok(await run(`location.search === '?view=module&item=raw-materials' &&
-      byId('results-module-heading').textContent === '原材料' && !byId('reader-pane').inert &&
+      byId('results-module-heading').textContent === '收件记录' && !byId('reader-pane').inert &&
       document.querySelector('.raw-materials li').textContent.includes('非转写结果') &&
       !document.body.textContent.includes('private synthetic payload') &&
       byId('reader').scrollWidth === byId('reader').clientWidth && document.documentElement.scrollWidth === innerWidth`));
@@ -1927,7 +1937,7 @@ test('production settings browser: scoped parameters, confirmed key clearing, an
   const server = http.createServer(async (req,res) => {
     const loseResponse = () => res.writeHead(200,{'Content-Type':'application/json','Content-Length':'99',Connection:'close',...HEADERS}).end('{');
     const reply = (status,value) => res.writeHead(status,{'Content-Type':'application/json',...HEADERS}).end(JSON.stringify(value));
-    const {pathname,search} = new URL(req.url,'http://fixture.invalid');
+    const {pathname,search} = fixtureUrl(req);
     const {authorization,cookie,referer} = req.headers;
     if (assets.has(pathname)) {
       if (authorization) unexpected.push('static bearer');
@@ -2237,7 +2247,7 @@ test('managed results browser: identity without a lane, account lifecycle, and s
     enabled:true,effective_enabled:null,ready:null,readiness:null,revision:2,has_fields:true};
   // Use actual module identities/categories; the HTTP responses remain synthetic.
   const moduleRoot = path.dirname(preprocessing);
-  const installed = ['applications/raw_materials',
+  const installed = ['client_support/raw_materials',
     'preprocessing/location','preprocessing/recording','applications/activity_notes','applications/sequential_records']
     .map(dir => require(path.join(moduleRoot,dir,'web/manifest.json')).metadata);
   const extensions = ['survey_capture','survey_decoder','survey_view'].map(id =>
@@ -2258,7 +2268,7 @@ test('managed results browser: identity without a lane, account lifecycle, and s
   let model = 'fixture-model', revision = 9007199254740993n;
   const reply = (res, code, data) => res.writeHead(code,{'Content-Type':'application/json',...HEADERS}).end(JSON.stringify(data));
   const server = http.createServer(async (req, res) => {
-    const url = new URL(req.url, 'http://fixture.invalid'), p = url.pathname, method = req.method;
+    const url = fixtureUrl(req), p = url.pathname, method = req.method;
     const file = files.get(p);
     const {authorization, cookie, referer, origin:requestOrigin} = req.headers;
     if (file) {

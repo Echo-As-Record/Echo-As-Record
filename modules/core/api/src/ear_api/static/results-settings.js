@@ -11,7 +11,7 @@
     .map(panel => [panel.dataset.settingId, panel]));
   const categories = new Map([
     ['collection-modules', 'collection'], ['preprocessing-modules', 'preprocessing'],
-    ['application-modules', 'application'], ['extraction-modules', 'extraction']
+    ['application-modules', 'application'], ['client-support', 'client_support']
   ]);
   const accountModelPanel = $('results-account-model');
   const mounts = new Map();
@@ -203,7 +203,7 @@
     !value.includes('://') && !/[^A-Za-z0-9_.:/@+-]/.test(value);
   const tokenFormat = /^[A-Za-z0-9_-]{43}$/;
   const revisionOK = n => Number.isSafeInteger(n) && n >= 1 && n <= 2147483647;
-  const categoryLabels = {collection:'采集渠道', preprocessing:'预处理', application:'应用', extraction:'提取', core:'基础服务'};
+  const categoryLabels = {collection:'采集渠道', preprocessing:'预处理', application:'应用', client_support:'客户端辅助服务', extraction:'提取', core:'基础服务'};
   const readiness = new Map([
     ['configuration_conflict', '已保存参数与当前模块声明不兼容，修复前不可用'], ['dependency_unavailable', '依赖未安装、未获准或未启用'], ['view_available', '页面已提供'], ['admission_configured', '已配置接收（非健康检查）'],
     ['module_ready', '模块已就绪'], ['runtime_not_ready', '运行未就绪'],
@@ -736,11 +736,17 @@
       refresh.hidden = [401, 403, 404].includes(error?.status); refresh.disabled = false;
       status.textContent = message + (keep ? ' 当前显示上次确认的设置。' : '');
     }
+    function panelCategory(row) {
+      if (row.id === 'activity' && row.category === 'extraction' && category !== 'extraction') {
+        return 'application';
+      }
+      return row.category;
+    }
     function draw(modules, editable = true) {
       rows.replaceChildren();
       for (const key of category ? [category] : Object.keys(categoryLabels)) {
         const list = element('ul', undefined, 'policy-list');
-        for (const row of modules.filter(row => row.category === key)) list.append(renderRow(row));
+        for (const row of modules.filter(row => panelCategory(row) === key)) list.append(renderRow(row));
         if (list.childElementCount) {
           if (!category) rows.append(element('h3', categoryLabels[key]));
           rows.append(list);
@@ -765,7 +771,13 @@
       const action = admin ? (row.enabled ? '全局禁止' : '全局允许') : (row.enabled ? '停用' : '启用');
       const toggle = button(action, () => save(toggle));
       toggle.setAttribute('aria-label', `${action}：${row.name}`);
-      item.append(element(category ? 'h3' : 'h4', row.name), element('p', row.description, 'subtle'), state, toggle);
+      const title = row.id === 'activity' && row.category === 'extraction'
+        ? '活动与笔记 · 活动提取与生成' : row.name;
+      item.append(element(category ? 'h3' : 'h4', title), element('p', row.description, 'subtle'), state, toggle);
+      if (row.switch_owner === 'activity_notes') {
+        toggle.remove();
+        item.append(element('p', '启停跟随「活动与笔记」应用。', 'subtle'));
+      }
       if (moduleId) {
         toggle.remove();
         if (!row.has_fields) item.append(element('p', '当前模块没有可编辑的系统参数。'));
@@ -933,7 +945,7 @@
         if (signal.aborted || data?.scope !== scope || !Array.isArray(data.modules) || data.modules.length > 32 ||
             !data.modules.every(row => validRow(row, scope) && typeof row.has_fields === 'boolean') ||
             new Set(data.modules.map(row => row.id)).size !== data.modules.length) throw Error();
-        const visible = data.modules.filter(row => !category || row.category === category);
+        const visible = data.modules.filter(row => !category || panelCategory(row) === category);
         return Promise.all(visible.map(async row => {
           if (!row.has_fields) return row;
           const detail = await request(`${endpoint}/${row.id}`, token, signal);
@@ -1373,6 +1385,7 @@
       } else operatorNav?.remove();
       // An old bookmark remains valid; new links always use the generic module ID.
       if (id === 'recording-system-settings') id = systemItem('recording_upload');
+      if (id === 'extraction-modules') id = 'application-modules';
       active = true; selected = id === 'module-center' ? 'preprocessing-modules' : id; search = query;
       if (managedMode && managedAdmin && systemNav) {
         for (const key of systemLinks.keys()) localVisible.add(key);

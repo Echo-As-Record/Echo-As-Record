@@ -133,14 +133,16 @@ def mount(app, *, catalog, grants, factories, authenticated, require_application
         return factory(binding, policy, request)
 
     for name, item in catalog.items():
-        if item.external or name not in grants or item.manifest.metadata.category != "application":
+        category = item.manifest.metadata.category
+        receipts = name == "raw_materials" and category == "client_support"
+        if item.external or name not in grants or (category != "application" and not receipts):
             continue
         provider = builtins.provider(name)
         register = getattr(provider, "mount_queries", None)
         if register is None:
             continue
         contract = item.manifest.contract
-        if contract is None:
+        if contract is None and not receipts:
             continue
         # Requiring a service does not silently widen the application's declared
         # record scope. Coverage and receipt metadata are projections, not raw rows.

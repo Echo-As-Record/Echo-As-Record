@@ -19,7 +19,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from itertools import pairwise
-from typing import BinaryIO, Literal
+from typing import BinaryIO, Literal, TypedDict
 
 from ear_contracts import format_utc
 from ear_recording_interface.audio_models import AudioChunk, SpeechSegment
@@ -170,6 +170,10 @@ def _input(pcm: BinaryIO, window: ChunkReport, capture: CaptureInput) -> tuple[b
     )
 
 
+class _StageArgs(TypedDict, total=False):
+    stage: Literal["speech", "ambient"]
+
+
 def _scoped_id(scope: str, raw: str) -> str:
     return hashlib.sha256(f"{scope}:{raw}".encode("ascii")).hexdigest()
 
@@ -252,6 +256,7 @@ class ChunkedRecognitionProvider(_RecognitionStages):
         resident: bool = False,
         split_threshold: float | None = None,
         generation: tuple[bool, int, int] | None = None,
+        stage: Literal["speech", "ambient"] | None = None,
     ) -> None:
         if type(timeout) not in (int, float) or not 0 < timeout <= 14_400:
             raise ValueError("invalid long recognition timeout")
@@ -263,6 +268,7 @@ class ChunkedRecognitionProvider(_RecognitionStages):
         ):
             raise ValueError("invalid recording window policy")
         self._generation = generation
+        self._stage_name: Literal["speech", "ambient"] | None = stage
         self._resident = resident
         self._split_frames = None if split_threshold is None else split_threshold * _RATE
         super().__init__()
@@ -354,6 +360,7 @@ class ChunkedRecognitionProvider(_RecognitionStages):
                 ] = {}
                 session_stack = stack.enter_context(ExitStack())
                 session = None
+                stage_args: _StageArgs = {"stage": self._stage_name} if self._stage_name else {}
                 failure = None
                 while queue:
                     if time.monotonic() >= deadline:
@@ -369,7 +376,11 @@ class ChunkedRecognitionProvider(_RecognitionStages):
                         if self._resident:
                             if session is None:
                                 session = RecordingSession(
-                                    self._process, session_stack, deadline, trace
+                                    self._process,
+                                    session_stack,
+                                    deadline,
+                                    trace,
+                                    stage=self._stage_name,
                                 )
                             while len(session.pending) < min(2, len(queue)):
                                 session.submit(*_input(pcm, queue[len(session.pending)], capture))
@@ -378,7 +389,11 @@ class ChunkedRecognitionProvider(_RecognitionStages):
                             part, descriptor = _input(pcm, window, capture)
                             with io.BytesIO(part) as wav:
                                 a, s, e, size = self._process._recognize(
-                                    wav, descriptor, deadline=deadline, trace=trace
+                                    wav,
+                                    descriptor,
+                                    deadline=deadline,
+                                    trace=trace,
+                                    **stage_args,
                                 )
                     except _WindowFailure as exc:
                         queue.popleft()

@@ -113,7 +113,7 @@ async function main() {
   }
   async function login(token, admin, openDevices = true) {
     const previous = await page('performance.timeOrigin');
-    const item = admin ? 'managed-accounts' : 'application-modules';
+    const item = admin ? 'managed-accounts' : openDevices ? 'application-modules' : 'client-support';
     await cdp('Page.navigate', {url:site + '/results/?view=settings&item=' + item});
     await wait('login', () => page(`location.origin === ${q(site)} && document.readyState === 'complete' &&
       performance.timeOrigin !== ${previous} && ${visible('#account-settings-panel #connect-form')}`));
@@ -162,7 +162,7 @@ async function main() {
         await lifecycle(action);
       } else if (action === 'materials') {
         await login(token, false, false);
-        await click('[data-policy-module="raw_materials"] button[aria-label="启用：原材料"]');
+        await click('[data-policy-module="raw_materials"] button[aria-label="启用：收件记录"]');
         await click('[data-module-view="raw-materials"]');
         await wait('original SDK receipts in application', () => page(`(() => {
           const rows = Array.from(document.querySelectorAll('.raw-materials ol li'), e => e.textContent);

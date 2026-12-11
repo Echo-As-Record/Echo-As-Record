@@ -32,7 +32,7 @@ based-on: 已确认决定 C29、模块 SDK、API 安装目录和隔离集成测�
 }
 ```
 
-- 目录名、清单 ID、存储身份和运行目录的末级名称使用同一 ID。ID 由小写英文字母开头，可用数字和下划线分隔，总长至多 55。类别用 `collection`、`preprocessing` 或 `application`。后台模块可省略 `frontend`。
+- 目录名、清单 ID、存储身份和运行目录的末级名称使用同一 ID。ID 由小写英文字母开头，可用数字和下划线分隔，总长至多 55。清单中的 `collection`、`preprocessing`、`application` 对应业务术语中的采集、数据处理和应用。后台模块可省略 `frontend`。
 - 清单可声明配置字段。预处理和应用可提供设置视图；实际配置值由部署注入，接入 Ear 的配置编辑须使用授权接口。权限、凭据和进程命令由部署方管理。
 - 业务视图 JS 用 `window.EarWebModules.register('weekly-digest', {mount})` 注册，`mount` 接收宿主的界面容器。它和 Ear 同源，安装前按 Ear Web 代码的标准审核。宿主只提供已声明的 JS/CSS；业务 API 照常检查用户权限，新增记录类型不会自动进入内置浏览页或活动提取。第三方视图在宿主中挂载，自定义 HTTP 路由须另行提供。
 

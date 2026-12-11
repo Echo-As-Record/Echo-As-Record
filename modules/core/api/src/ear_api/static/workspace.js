@@ -89,6 +89,7 @@ define('./ws-core.js', function (module, require) {
 
   var VIEWS = [
     { id: 'overview', label: '概览' },
+    { id: 'diagnostics', label: '连接诊断' },
     { id: 'timeline', label: '证据时间线' },
     { id: 'activities', label: '活动' },
     { id: 'artifacts', label: '产物' },
@@ -1682,7 +1683,7 @@ define('./ws-client.js', function (module, require) {
     var records = new RegExp('^/v1/records/([a-z_]+)(?:/' + uuid + '(?:/history)?)?$').exec(pathname);
     if (records) return Object.prototype.hasOwnProperty.call(core.TYPES, records[1]);
     if (resultsPaths === true && ['/v1/week-coverage', '/v1/source-timeline', '/v1/timeline'].includes(pathname)) return true;
-    return pathname === '/v1/session' || pathname === '/v1/me' || pathname === core.EVIDENCE_PATH || pathname === '/health/ready' ||
+    return pathname === '/v1/session' || pathname === '/v1/me' || pathname === core.EVIDENCE_PATH || pathname === '/health/ready' || pathname === '/v1/client-support/diagnostics' ||
       new RegExp('^/v1/(?:previews/person/' + uuid + '|actions/' + uuid + '/execution|feedback/' + uuid + '/status)$').test(pathname);
   }
 
@@ -1714,7 +1715,8 @@ define('./ws-client.js', function (module, require) {
       inflight++;
       var headers = { Accept: 'application/json' };
       if (token !== null && path !== '/v1/session' &&
-          (path.indexOf('/health/') !== 0 || (accountHealth && path === '/health/ready'))) {
+          ((path.indexOf('/health/') !== 0 && path !== '/v1/client-support/diagnostics') ||
+            (accountHealth && ['/health/ready', '/v1/client-support/diagnostics'].includes(path)))) {
         headers.Authorization = 'Bearer ' + token;
       }
       var ctrl = Abort ? new Abort() : null;
@@ -1792,7 +1794,7 @@ define('./ws-client.js', function (module, require) {
 
     function get(path) {
       if (!pathOk(path, opts.resultsPaths)) return Promise.resolve(fail({ failure: 'bad_path' }));
-      var publicHealth = path.indexOf('/health/') === 0 && !accountHealth;
+      var publicHealth = (path.indexOf('/health/') === 0 || path === '/v1/client-support/diagnostics') && !accountHealth;
       if (!publicHealth && path !== '/v1/session' && token === null && !noAuth) return Promise.resolve(fail({ failure: 'not_connected' }));
       return new Promise(function (resolve) {
         queue.push({ path: path, gen: generation, resolve: resolve });
@@ -2260,7 +2262,7 @@ define('./ws-pages.js', function (module, require) {
     return {
       list: list, record: record, history: history, json: json, resolveAny: resolveAny,
       health: async function () {
-        const r = await client.get('/health/ready');
+        const r = await client.get('/v1/client-support/diagnostics');
         if (r.stale) return { stale: true };
         if (r.ok && core.isObj(r.data)) return { ok: true, status: String(r.data.status || ''), scope: r.data.scope || null };
         if (r.status === 503) return { ok: true, status: 'unavailable', scope: null };
@@ -2342,26 +2344,7 @@ define('./ws-pages.js', function (module, require) {
       root.appendChild(titleEl('概览'));
       root.appendChild(h('p', { class: 'lead-text', text: '这是 Ear 的只读工作台：用当前身份读取①里的真实数据，不写入、不审核、不执行。下面逐类显示“你是否能读到数据”，不显示总数（接口不提供计数）。' }));
 
-      const conn = ui.section('连接与服务');
-      root.appendChild(conn.node);
-      const me = ctx.session();
-      const facts = [
-        { label: '当前主体', kind: 'text', value: me ? me.subject : null },
-        { label: '角色（来自网关配置，授权由①逐次复核）', kind: 'text', value: me ? (me.role === 'admin' ? '管理员 admin' : '普通用户 user') : null },
-        { label: '读取方式', kind: 'text', value: '实时读取（live），不是快照；翻页期间有新写入时可能出现重复或遗漏。' }
-      ];
-      conn.set(ui.facts(facts));
-      const healthLine = h('p', { class: 'meta', role: 'status', text: '正在检查服务就绪状态…' });
-      conn.body.appendChild(healthLine);
-      ctx.data.health().then(function (r) {
-        if (r.stale || !ctx.alive()) return;
-        healthLine.textContent = !r.ok ? '服务就绪检查失败：' + r.error.message
-          : r.status === 'ready' ? '服务就绪：⑥ 到 ① 的连通正常（仅表示连通，不代表各模块都在运行）。'
-          : '服务未就绪：存储暂时不可用，下面的读取可能失败。';
-      });
-      if (me && me.role === 'admin') {
-        conn.body.appendChild(h('p', { class: 'meta' }, ['你是管理员：插件登记、授权与凭据请到 ', h('strong', { text: '插件管理页' }), '（侧边栏链接）；本工作台不提供这些操作。']));
-      }
+      root.appendChild(ui.a('#/diagnostics', '查看连接诊断'));
 
       const probe = ui.section('各类数据的可读性', {
         intro: '每类数据只读取 1 条用于判断：有数据 / 没有数据 / 没有读取授权 / 读取失败。“最早”是按时间升序的第一条，不是总范围。',
@@ -2423,6 +2406,33 @@ define('./ws-pages.js', function (module, require) {
       }
       run();
       return { update: function () {}, dispose: function () { runId++; } };
+    }
+
+    function diagnosticsPage(ctx) {
+      const root = ctx.root;
+      root.appendChild(titleEl('连接诊断'));
+      const conn = ui.section('连接与服务');
+      root.appendChild(conn.node);
+      const me = ctx.session();
+      const facts = [
+        { label: '当前主体', kind: 'text', value: me ? me.subject : null },
+        { label: '角色（来自网关配置，授权由①逐次复核）', kind: 'text', value: me ? (me.role === 'admin' ? '管理员 admin' : '普通用户 user') : null },
+        { label: '读取方式', kind: 'text', value: '实时读取（live），不是快照；翻页期间有新写入时可能出现重复或遗漏。' }
+      ];
+      conn.set(ui.facts(facts));
+      const healthLine = h('p', { class: 'meta', role: 'status', text: '正在检查服务就绪状态…' });
+      conn.body.appendChild(healthLine);
+      ctx.data.health().then(function (r) {
+        if (r.stale || !ctx.alive()) return;
+        healthLine.textContent = !r.ok ? '服务就绪检查失败：' + r.error.message
+          : r.status === 'ready' ? '服务就绪：⑥ 到 ① 的连通正常（仅表示连通，不代表各模块都在运行）。'
+          : '服务未就绪：存储暂时不可用，下面的读取可能失败。';
+      });
+      if (me && me.role === 'admin') {
+        conn.body.appendChild(h('p', { class: 'meta' }, ['你是管理员：插件登记、授权与凭据请到 ', h('strong', { text: '插件管理页' }), '（侧边栏链接）；本工作台不提供这些操作。']));
+      }
+
+      return { update: function () {}, dispose: function () {} };
     }
 
     // ------------------------------------------------------------ 证据解析（时间线与活动详情共用）
@@ -3341,6 +3351,7 @@ define('./ws-pages.js', function (module, require) {
 
     return {
       overview: overviewPage,
+      diagnostics: diagnosticsPage,
       timeline: timelinePage,
       people: function (ctx, route) { return entityPage(ctx, route, ENTITY.people); },
       places: function (ctx, route) { return entityPage(ctx, route, ENTITY.places); },

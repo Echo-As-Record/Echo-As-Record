@@ -7,6 +7,8 @@ from pathlib import Path
 
 from ear_api.boundary import RECORDING_UPLOADS, response
 from ear_api.builtins import Capability
+from ear_api.client_support.paths import RECORDING_RECEIPTS
+from ear_api.client_support.upload_status import recording_list, recording_status
 from ear_api.config import Binding, Settings
 from ear_api.upstream import GatewayError, Upstream
 from fastapi import FastAPI, Request
@@ -14,7 +16,7 @@ from starlette.exceptions import HTTPException
 from starlette.staticfiles import StaticFiles
 
 from ear_adapter.http_result import recording_result
-from ear_adapter.http_upload import accept_recording, recording_list, recording_status
+from ear_adapter.http_upload import accept_recording
 from ear_adapter.module_runtime import open_intake, readiness
 from ear_adapter.recording_intake import IntakeStorageError, RecordingIntake
 
@@ -108,7 +110,8 @@ def _routes(
             200 if receipt.duplicate else 202,
         )
 
-    @app.get(RECORDING_UPLOADS)
+    @app.get(RECORDING_RECEIPTS)
+    @app.get(RECORDING_UPLOADS, include_in_schema=False)
     def list_recordings(request: Request):
         binding = recording_binding(request)
         params(request, set())
@@ -117,7 +120,8 @@ def _routes(
         with remote.client(binding):
             return response(recording_list(intake, enabled=recording_enabled()))
 
-    @app.get(RECORDING_UPLOADS + "/{job_id}")
+    @app.get(RECORDING_RECEIPTS + "/{job_id}")
+    @app.get(RECORDING_UPLOADS + "/{job_id}", include_in_schema=False)
     def get_recording_status(job_id: str, request: Request):
         binding = recording_binding(request)
         if request.scope["query_string"] or request.scope["ear_api.body"]:

@@ -9,7 +9,7 @@ const tokenA = 'A'.repeat(43), tokenB = 'B'.repeat(43);
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const json = (body, status = 200) => ({ok:status >= 200 && status < 300, status, json:async () => body});
 
-function harness(item, handle, {admin = true, managedWorker = false} = {}) {
+function harness(item, handle, {admin = true, managedWorker = false, fallback = false} = {}) {
   let token = tokenA;
   const calls = [];
   const doc = {};
@@ -39,6 +39,7 @@ function harness(item, handle, {admin = true, managedWorker = false} = {}) {
       'replace-label','key-fields','summary','key-help','public-base','base-options','approved-fields','public-fields'].map(key => 'account-model-' + key)];
   const nodes = Object.fromEntries(ids.map(id => [id,make('div')]));
   const panel = make('article'); panel.dataset.settingId = item;
+  const alternative = make('article'); alternative.dataset.settingId = 'preprocessing-modules';
   const account = make('article'); account.dataset.settingId = 'account';
   if (item === 'my-devices') {
     for (const id of ['account-settings-link','my-devices-link','my-devices-add','my-devices-refresh',
@@ -51,20 +52,20 @@ function harness(item, handle, {admin = true, managedWorker = false} = {}) {
       'origin','public','warning','content','fields','token-status','key-field','relay-fields','effective','check','report','apply','save-apply','apply-help','refresh','advanced','lifecycle','lifecycle-status','enable','disable','restart'].map(key=>'exchange-'+key)]) nodes[id] = make('div');
     nodes['device-exchange-link'].parentElement = make('li');
   }
-  Object.assign(doc,{getElementById:id => nodes[id], querySelectorAll:() => ['device-exchange','my-devices'].includes(item) ? [panel,account] : [panel], createElement:make});
+  Object.assign(doc,{getElementById:id => nodes[id], querySelectorAll:() => ['device-exchange','my-devices'].includes(item) ? [panel,account] : fallback ? [alternative,panel] : [panel], createElement:make});
   const win = {document:doc, confirm:() => true, setTimeout, clearTimeout, fetch:async (url, init) => {
     calls.push({url,init,body:init.body === undefined ? undefined : JSON.parse(init.body)});
     assert.equal(init.mode, 'same-origin'); assert.equal(init.redirect, 'error');
     assert.equal(init.credentials, 'omit'); assert.equal(init.cache, 'no-store'); assert.equal(init.referrerPolicy, 'no-referrer');
     assert.equal(init.headers.Authorization, 'Bearer ' + token);
-    if (url === '/v1/settings/navigation') return json({groups:[{id:'core',label:'Core',items:[{id:item,label:'Setting'}]}]});
+    if (url === '/v1/settings/navigation') return json({groups:[{id:'core',label:'Core',items:[...(fallback ? [{id:'preprocessing-modules',label:'Fallback'}] : []),{id:item,label:'Setting'}]}]});
     if (url === '/v1/admin/device-exchange/module' && !managedWorker) return json({},404);
     return handle(calls.at(-1), token);
   }};
   const controller = settings(win, assert.fail, undefined, {account:{show() {}}}, () => item === 'device-exchange' ? null : token,
     {getToken:() => admin && item === 'device-exchange' ? token : null});
   const managed = ['my-devices','device-exchange'].includes(item);
-  const show = () => controller.show(item, '', {formal:true,token,accountModuleControls:true,accountModelSettings:true,
+  const show = (selection = item) => controller.show(selection, '', {formal:true,token,accountModuleControls:true,accountModelSettings:true,
     account:managed, managed, managedAdmin:item === 'device-exchange' && admin});
   return {panel,nodes,win,calls,show,controller,changeToken(next) { controller.reset(); token = next; show(); }};
 }
@@ -370,13 +371,23 @@ test('leaving during the save must not initiate a late restart', async () => {
 });
 
 
-test('trusted worker panel submits only the saved interval after explicit confirmation', async () => {
+test('the old extraction bookmark selects application management', async () => {
+  const ui = harness('application-modules', ({url}) => {
+    assert.equal(url,modules);
+    return json({scope:'account',modules:[]});
+  }, {fallback:true});
+  ui.show('extraction-modules');
+  await flush();
+  assert.equal(ui.panel.hidden,false);
+});
+
+test('Activities & Notes settings submit only the saved interval after explicit confirmation', async () => {
   const interval={start:'2026-01-01T00:00:00.000001Z',end:'2026-01-02T00:00:00.000001Z'};
   const row={...summary,id:'activity',category:'extraction',enabled:true,effective_enabled:true};
   const task={...detail,...row,manual_extract_max_seconds:86400,manual_task:{kind:'extract',global_revision:1,interval}};
   const fid='0199f0a0-0009-7aaa-9bbb-000000000001', submit=modules+'/activity/actions/submit';
   const writes=[];
-  const ui=harness('extraction-modules', ({url,init,body})=>{
+  const ui=harness('application-modules', ({url,init,body})=>{
     if (url===modules) return json({scope:'account',modules:[row]});
     if (url===modules+'/activity') return json(task);
     if (url===submit) {
@@ -408,7 +419,7 @@ test('reloaded manual task restores the stored ticket; no background submit or n
   const state={kind:'extract',interval,global_revision:1,request_id:rid};
   for (const confirmed of [false,true]) {
     const recovered={...state,...(confirmed?{feedback_id:fid}:{})};
-    const ui=harness('extraction-modules',({url,init,body})=>{
+    const ui=harness('application-modules',({url,init,body})=>{
       if(url===modules) return json({scope:'account',modules:[row]});
       if(url===modules+'/activity') return json({...detail,...row,manual_task:recovered});
       if(url===modules+'/activity/actions/submit') {
@@ -435,7 +446,7 @@ test('saved settings refuse over-limit confirmation and edits, including a singl
       values:{allow_model_calls:true,window_start:start,window_end:end},
       ...(seconds===undefined?{}:{manual_extract_max_seconds:seconds}),
       manual_task:{kind:'extract',global_revision:1,interval:{start,end}}};
-    const ui=harness('extraction-modules',({url,init})=>{
+    const ui=harness('application-modules',({url,init})=>{
       assert.equal(init.method,'GET'); return json(url===modules?{scope:'account',modules:[row]}:task);
     });
     ui.show();await flush();

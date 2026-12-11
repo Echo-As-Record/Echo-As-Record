@@ -19,7 +19,7 @@ from ear_module_sdk.setting_contract import SettingSpec, SettingValue, validate_
 
 MODULE_ID = r"[a-z][a-z0-9_]{0,54}"
 ASSET_BASENAME = r"[a-z][a-z0-9_-]{0,54}\.(js|css)"
-WebCategory = Literal["application", "collection", "preprocessing"]
+WebCategory = Literal["application", "collection", "preprocessing", "client_support"]
 
 AssetName = Annotated[str, Field(pattern=rf"^{ASSET_BASENAME}$")]
 # JSON arrays become immutable tuples; their entries are still strict strings.
@@ -304,7 +304,17 @@ class ModuleManifest(BaseManifest[ModuleMetadata]):
 
     @model_validator(mode="after")
     def check_declarations(self) -> Self:
-        if self.api_version == 2:
+        if self.metadata.category == "client_support":
+            if (
+                self.api_version != 2
+                or self.contract is not None
+                or self.interaction is not None
+                or not self.frontend
+                or not self.frontend.view_id
+                or self.frontend.home
+            ):
+                raise ValueError("client support requires a dedicated non-home frontend")
+        elif self.api_version == 2:
             expected = {
                 "collection": Collection,
                 "preprocessing": Preprocessing,

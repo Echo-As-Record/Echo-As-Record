@@ -502,15 +502,21 @@ def _result(
     trace: GenerationTrace | None = None,
     *,
     session: bool = False,
+    stage: Literal["speech", "ambient"] | None = None,
 ) -> tuple[ASRResult, tuple[SpeakerResult, ...], tuple[AmbientEvent, ...]]:
     reply = _json(raw)
     if trace is not None:
         trace.accept(reply, silent)
-    if trace is not None or session:
+    if trace is not None or session or stage is not None:
         if reply == {"status": "partial"}:
             raise _PartialRecognition("incomplete window")
         if reply == {"status": "failed"}:
             raise _WindowFailure("failed window")
+    if stage == "ambient":
+        top = _object(reply, "status ambient")
+        _require(top["status"] == "complete")
+        events = tuple(_event(row) for row in _rows(top["ambient"], 0 if silent else _MAX_ROWS))
+        return ASRResult("complete"), (), _ambient(events, replace(capture, ended_at=end))
     top = _object(reply, "status asr speakers ambient")
     asr = _object(top["asr"], "status chunks segments")
     _require(top["status"] == asr["status"] == "complete")
@@ -532,7 +538,10 @@ def _result(
     speakers = _speakers(
         tuple(_speaker(row, groups) for row in _rows(top["speakers"], len(groups))), checked
     )
-    events = tuple(_event(row) for row in _rows(top["ambient"], 0 if silent else _MAX_ROWS))
+    events = tuple(
+        _event(row)
+        for row in _rows(top["ambient"], 0 if silent or stage == "speech" else _MAX_ROWS)
+    )
     return checked, speakers, _ambient(events, bounded_capture)
 
 
@@ -625,13 +634,22 @@ class RecognitionProcess(_RecognitionStages):
         *,
         deadline: float | None = None,
         trace: GenerationTrace | None = None,
+        stage: Literal["speech", "ambient"] | None = None,
     ) -> tuple[ASRResult, tuple[SpeakerResult, ...], tuple[AmbientEvent, ...], int]:
         """Run one window, returning validated results and the bounded reply byte count."""
         failed: Literal["input", "process", "result"] = "input"
         try:
             wav, end, silent = _read_wav(audio, capture, subwindow=self._scratch is not None)
+            base = self._command
+            if stage is not None and (
+                self._scratch is None or len(base) != 3 or base[-2] != "--ear-placement"
+            ):
+                raise ValueError("unsupported recognition stage")
+            if stage == "ambient":
+                base = (*base[:-1], "cpu-cpu-cpu")
             command = (
-                *self._command,
+                *base,
+                *(("--ear-stage", stage) if stage else ()),
                 "--started-at",
                 format_utc(capture.started_at),
                 "--ended-at",
@@ -650,7 +668,7 @@ class RecognitionProcess(_RecognitionStages):
                 with tempfile.TemporaryDirectory(dir=self._scratch) as cwd:
                     raw = _run(command, wav, timeout, cwd=cwd)
             failed = "result"
-            return (*_result(raw, capture, end, silent, trace), len(raw))
+            return (*_result(raw, capture, end, silent, trace, stage=stage), len(raw))
         except RecognitionProcessError:
             raise
         except (OSError, ValueError, TypeError, OverflowError, subprocess.SubprocessError):

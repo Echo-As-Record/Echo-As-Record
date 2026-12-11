@@ -25,7 +25,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from ear_api import device_admin
-from ear_api.device_http import Exchange
+from ear_api.client_support.devices import Exchange
 from ear_api.models import load_json_object
 
 _HOST = "ear-device-exchange.local"

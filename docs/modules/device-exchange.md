@@ -37,7 +37,7 @@ App 用同源 HTTPS 打开已配对实例的 Ear Web，网页仍按账号登录�
 
 ## 独立材料交接
 
-普通用户可在「设置 → 应用管理」启用[原材料](../../modules/applications/raw_materials/README.md)，从应用栏核对本账号的收件历史。查看不需要重新配对、再次提交或启用录音预处理。
+普通用户可在「设置 → 客户端辅助服务」启用[收件记录](../../modules/client_support/raw_materials/README.md)，从侧栏核对本账号的收件历史。查看不需要重新配对、再次提交或启用录音预处理。
 
 每个材料分别执行 `material.prepare`，按需要发附件，再执行 `material.submit`。两条命令的业务参数一致：
 

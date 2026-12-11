@@ -326,7 +326,7 @@ function createHandler(world, opts) {
     const q = url.searchParams;
     const bad = (status, code) => ({ status: status, body: { code: code } });
     if (o.fail[p] !== undefined) return o.fail[p];
-    if (p === '/health/ready') return { body: { status: 'ready', scope: 'api_storage_connectivity' } };
+    if (p === '/health/ready' || p === '/v1/client-support/diagnostics') return { body: { status: 'ready', scope: 'api_storage_connectivity' } };
     if (p === '/v1/me') return { body: { subject: 'tester', role: o.role } };
     let m;
     if ((m = /^\/v1\/records\/([a-z_]+)\/?$/.exec(p))) {
@@ -1126,14 +1126,14 @@ const { bootWorkspace, settle, TOKEN, core, fake, mock } = flatEnv;
 
 const { id } = mock;
 
-test('session: 未连接时仅发现公开模式，不发业务请求；侧边栏导航含全部 9 个视图与插件管理链接', async () => {
+test('session: 未连接时仅发现公开模式，不发业务请求；侧边栏导航含全部 10 个视图与插件管理链接', async () => {
   const env = bootWorkspace();
   await env.page.discovery;
   assert.ok(env.text().includes('请先连接'));
   assert.deepEqual(env.gets(), ['/v1/session']);
   const navLinks = fake.links(env.n('nav-list'));
-  assert.deepEqual(navLinks.map((a) => a.textContent), ['概览', '证据时间线', '活动', '产物', '人物', '地点', '规则', '动作建议', '追溯']);
-  assert.deepEqual(navLinks.map((a) => a.attrs.href), ['#/overview', '#/timeline', '#/activities', '#/artifacts', '#/people', '#/places', '#/rules', '#/actions', '#/trace']);
+  assert.deepEqual(navLinks.map((a) => a.textContent), ['概览', '连接诊断', '证据时间线', '活动', '产物', '人物', '地点', '规则', '动作建议', '追溯']);
+  assert.deepEqual(navLinks.map((a) => a.attrs.href), ['#/overview', '#/diagnostics', '#/timeline', '#/activities', '#/artifacts', '#/people', '#/places', '#/rules', '#/actions', '#/trace']);
   assert.equal(env.n('plugins-link').attrs.href, '../plugins/', '链接到现有插件管理页，不替换它');
   assert.equal(env.n('session-badge').textContent, '未连接');
   assert.equal(env.n('disconnect-btn').hidden, true);
@@ -1254,7 +1254,7 @@ test('a11y: 路由切换后焦点移到视图标题；跳转链接；菜单按�
   await env.go('#/overview');
   await settle(60);
   const sections = fake.byTag(env.root(), 'section');
-  assert.ok(sections.length >= 2);
+  assert.ok(sections.length >= 1);
   for (const s of sections) {
     const labelled = s.attrs['aria-labelledby'];
     assert.ok(labelled, '区块必须有可访问名称');
@@ -1294,19 +1294,22 @@ test('overview: 逐类给出 有数据/无数据/无授权/读取失败，不显
   assert.equal(new Set(probes).size, 18);
 });
 
-test('overview: 管理员看到插件管理页提示，普通用户没有；服务未就绪会说明', async () => {
+test('diagnostics: 管理员看到插件管理页提示，普通用户没有；服务未就绪会说明', async () => {
   const admin = bootWorkspace({ api: { role: 'admin' } });
   await admin.connect();
+  await admin.go('#/diagnostics');
   await settle(60);
   assert.ok(admin.text().includes('你是管理员'));
   assert.ok(admin.n('session-badge').textContent.includes('管理员'));
   const user = bootWorkspace();
   await user.connect();
+  await user.go('#/diagnostics');
   await settle(60);
   assert.ok(!user.text().includes('你是管理员'));
   assert.ok(user.text().includes('服务就绪'));
-  const down = bootWorkspace({ api: { fail: { '/health/ready': { status: 503, body: { status: 'unavailable' } } } } });
+  const down = bootWorkspace({ api: { fail: { '/v1/client-support/diagnostics': { status: 503, body: { status: 'unavailable' } } } } });
   await down.connect();
+  await down.go('#/diagnostics');
   await settle(60);
   assert.ok(down.text().includes('服务未就绪'));
 });
@@ -2363,7 +2366,7 @@ test('test mode: auto-connects fixed user without bearer or login UI; failed int
   const env = flatEnv.bootWorkspace({ handler(c) {
     if (c.url === '/v1/session') return {body:{test_no_auth:true}};
     if (c.url === '/v1/me') return {body:{subject:'local-test',role:'user'}};
-    if (c.url === '/health/ready') return {body:{status:'ready'}};
+    if (c.url === '/health/ready' || c.url === '/v1/client-support/diagnostics') return {body:{status:'ready'}};
     return {body:{items:[],next_cursor:null,consistency:'live'}};
   }});
   await env.page.discovery; await flatEnv.settle();
@@ -2400,7 +2403,7 @@ test('test mode: admin workspace uses verified me role and has no false ordinary
   const env = flatEnv.bootWorkspace({handler:c=> {
     if (c.url === '/v1/session') return {body:{test_no_auth:true}};
     if (c.url === '/v1/me') return {body:{subject:'fixed-admin',role:'admin'}};
-    if (c.url === '/health/ready') return {body:{status:'ready'}};
+    if (c.url === '/health/ready' || c.url === '/v1/client-support/diagnostics') return {body:{status:'ready'}};
     return {body:{items:[],next_cursor:null,consistency:'live'}};
   }});
   await env.page.discovery; await flatEnv.settle();
@@ -2422,7 +2425,7 @@ test('formal workspace: health uses only the signed-in account and operator cann
   const env = flatEnv.bootWorkspace({handler(c) {
     if (c.url === '/v1/session') return {body:{test_no_auth:false,multiuser:true}};
     if (c.url === '/v1/me') return {body:{subject:'scoped',role}};
-    if (c.url === '/health/ready') {
+    if (c.url === '/v1/client-support/diagnostics') {
       return c.headers.Authorization === 'Bearer ' + token ? {body:{status:'ready'}} : {status:401};
     }
     return {body:{items:[],next_cursor:null,consistency:'live'}};
@@ -2432,7 +2435,9 @@ test('formal workspace: health uses only the signed-in account and operator cann
   env.n('token-input').value = token;
   await env.page.connect(); await flatEnv.settle();
   assert.equal(env.page.state().session.role,'user');
-  assert.equal(env.f.calls.find(c => c.url === '/health/ready').headers.Authorization,'Bearer ' + token);
+  await env.go('#/diagnostics');
+  await flatEnv.settle();
+  assert.equal(env.f.calls.find(c => c.url === '/v1/client-support/diagnostics').headers.Authorization,'Bearer ' + token);
   assert.equal(env.f.calls.find(c => c.url === '/v1/session').headers.Authorization,undefined);
   env.page.disconnect();
   role = 'admin'; env.n('token-input').value = token;

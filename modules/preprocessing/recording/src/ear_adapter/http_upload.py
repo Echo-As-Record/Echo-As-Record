@@ -15,7 +15,6 @@ from typing import BinaryIO
 
 from ear_api.config import RecordingTrialCapacity, Settings
 from ear_api.upstream import GatewayError
-from ear_contracts import is_id
 from fastapi import Request
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
@@ -196,34 +195,3 @@ def _accept(intake: RecordingIntake, staged: BinaryIO, start: str, media: str) -
         started_at=start,
         media_type=media,
     )
-
-
-def recording_list(intake: RecordingIntake, *, enabled: bool) -> dict[str, object]:
-    try:
-        items = intake.recent_receipts()
-    except IntakeStorageError:
-        raise GatewayError(503, "recording_intake_unavailable") from None
-    from ear_adapter.bundled import health
-
-    runtime = health(intake.root) if enabled else None
-    running = enabled and (
-        intake.processing_ready() or bool(runtime and runtime["state"] == "ready")
-    )
-    return {
-        "items": items,
-        "enabled": enabled,
-        "processing": running,
-        **({"runtime": runtime} if runtime else {}),
-    }
-
-
-def recording_status(intake: RecordingIntake, job_id: str) -> dict[str, object]:
-    if not is_id(job_id):
-        raise GatewayError(422, "invalid_input")
-    try:
-        job = intake.get(job_id)
-    except IntakeStorageError:
-        raise GatewayError(503, "recording_intake_unavailable") from None
-    if job is None or job["state"] == "archived":  # phone Context isn't an audio job
-        raise GatewayError(404, "not_found")
-    return {key: job[key] for key in ("id", "state", "attempts", "error")}

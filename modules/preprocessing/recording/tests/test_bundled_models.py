@@ -56,6 +56,21 @@ class Synthetic(runtime.Models):
         return [("Rain", 1.0, 3.01)]
 
 
+def test_ambient_processor_consumes_pcm_without_speech_results():
+    audio = runtime.Audio.parse(wav(), START, END)
+    model = Synthetic("cpu-cpu-cpu")
+
+    assert runtime.ambient_records(audio, model.ambient) == [
+        {
+            **audio.span(1.0, 3.01),
+            "audio_event_id": "a0",
+            "original_label": "Rain",
+            "taxonomy": "audioset-527",
+            "model_version": "panns-decisionmax-dd3b4043-v1",
+        }
+    ]
+
+
 def test_provider_output_accepted_by_native_parser():
     data = wav()
     audio = runtime.Audio.parse(data, START, END)

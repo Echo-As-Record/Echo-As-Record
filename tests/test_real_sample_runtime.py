@@ -706,7 +706,9 @@ def test_directory_lock_blocks_concurrent_initialization(state, monkeypatch):
 
 def test_latest_gps_extraction_gate_remains_in_source():
     # This runtime must not weaken or fake geocoding to make extraction pass.
-    text = (ROOT / "modules/extraction/activity/src/ear_extraction/segmentation.py").read_text()
+    text = (
+        ROOT / "modules/applications/activity_notes/activity/src/ear_extraction/segmentation.py"
+    ).read_text()
     assert 'unreferenced_by=("gps_geocode", "gps_point_id")' in text
     assert 'Waiting("geocode_pending")' in text
     assert "mvp-extraction" not in runtime.SERVICES

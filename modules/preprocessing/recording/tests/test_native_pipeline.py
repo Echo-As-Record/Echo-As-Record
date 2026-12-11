@@ -7,7 +7,7 @@ import wave
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, cast
 from unittest.mock import Mock
 
 import httpx
@@ -28,11 +28,12 @@ from ear_adapter.native_pipeline import (
     ingest_native,
     native_audio_ref_id,
 )
-from ear_adapter.recording_intake import RecordingIntake, RecordingJob
+from ear_adapter.recording_intake import SPLIT_SETTINGS_KEY, RecordingIntake, RecordingJob
 from ear_adapter.recording_worker import NativeRecordingPreparation, NativeRecordingPublication
 from ear_adapter.runtime import AlreadyIngested, Failed, Ingested, Pending
 from ear_contracts import DataChanged, format_utc
 from ear_contracts.sequential import SequentialRecord
+from ear_recording_contracts.native_audio import RecordingPhase
 from ear_storage_client import MemoryStorage, Query
 from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.remote_errors import CommitUnknown, ResourceLimit
@@ -519,6 +520,113 @@ def test_batch_limit_never_splits(tmp_path: Path, capture: CaptureInput) -> None
     )
     assert isinstance(outcome, Failed)
     assert remote.write.call_count == 1 and len(remote.write.call_args.args[0]) == 5
+
+
+def test_split_processors_publish_independently_retry_and_survive_reopen(tmp_path, monkeypatch):
+    intake = RecordingIntake(tmp_path / "spool")
+    intake.arm_new_uploads()
+    with intake.worker() as worker:
+        assert worker.enable_split_processors(recover=True) == 0
+    options = {
+        "collection_channel_id": "demo:split",
+        "source": "web",
+        "source_id": None,
+        "started_at": format_utc(START),
+        "media_type": "audio/wav",
+    }
+    receipt = intake.accept(io.BytesIO(WAV), **options)
+    assert intake.accept(io.BytesIO(WAV), **options).id == receipt.id
+    store = MemoryStorage().client("adapter")
+    publisher = NativeRecordingPublication(store)
+    config = AdapterConfig(adapter_version=NATIVE_ADAPTER_VERSION)
+    speech = NativeRecordingPreparation(_FakeProvider(), config, lambda _j, _f: END - START)
+    ambient = NativeRecordingPreparation(
+        _FakeProvider(asr_result=ASRResult("complete")),
+        config,
+        lambda _j, _f: END - START,
+    )
+
+    def anchor(job, audio):
+        return speech(job, audio, phase="anchor") | {SPLIT_SETTINGS_KEY: {}}
+
+    attempts = []
+
+    def prepare(job, audio, phase: RecordingPhase, frozen):
+        attempts.append(phase)
+        assert frozen[SPLIT_SETTINGS_KEY] == {}
+        if phase == "ambient" and attempts.count(phase) == 1:
+            raise RuntimeError("synthetic transient ambient failure")
+        return (speech if phase == "speech" else ambient)(job, audio, phase=phase)
+
+    with intake.worker() as worker:
+        assert worker.run_one(anchor, publisher)
+        assert intake.published_audio_ref_id(receipt.id)
+        assert worker.run_processor(prepare, publisher.publish_stage)
+        assert store.query(Query("transcript_segment")).items
+        assert worker.run_processor(prepare, publisher.publish_stage)
+        assert not store.query(Query("ambient_sound")).items
+        assert not worker.run_processor(prepare, publisher.publish_stage)
+
+    import time
+
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now + 60)
+    intake = RecordingIntake(intake.root, create=False)
+    with intake.worker() as worker:
+        worker.enable_split_processors(recover=True)
+        assert worker.run_processor(prepare, publisher.publish_stage)
+        assert not worker.run_processor(prepare, publisher.publish_stage)
+    assert attempts == ["speech", "ambient", "ambient"]
+    assert len(store.query(Query("transcript_segment")).items) == 1
+    assert len(store.query(Query("ambient_sound")).items) == 1
+    assert len(intake.recent_receipts()) == 1
+    assert {
+        (entry["phase"], entry["state"])
+        for entry in cast(list[dict], intake.recent_receipts()[0]["processors"])
+    } == {("speech", "succeeded"), ("ambient", "succeeded")}
+
+
+def test_split_anchor_unknown_commit_never_replays_and_enqueues_only_after_proof(tmp_path):
+    intake = RecordingIntake(tmp_path / "spool")
+    intake.arm_new_uploads()
+    with intake.worker() as worker:
+        worker.enable_split_processors(recover=True)
+    receipt = intake.accept(
+        io.BytesIO(WAV),
+        collection_channel_id="demo:split",
+        source="web",
+        source_id=None,
+        started_at=format_utc(START),
+        media_type="audio/wav",
+    )
+    authority = MemoryStorage().client("adapter")
+    native = NativeRecordingPreparation(
+        _FakeProvider(),
+        AdapterConfig(adapter_version=NATIVE_ADAPTER_VERSION),
+        lambda _job, _audio: END - START,
+    )
+    with intake.worker() as worker:
+        job = worker.claim()
+        assert job is not None
+        with worker.open_audio(job) as audio:
+            result = native(job, audio, phase="anchor") | {SPLIT_SETTINGS_KEY: {}}
+        worker.save_result(job, result)
+        worker.begin_commit(job)
+        NativeRecordingPublication(authority)(job, result)
+        # Exit with the durable fence in committing state, as with a lost response.
+
+    def verify(job, result):
+        return authority.get(cast(str, result["audio_ref_id"])) is not None
+
+    with intake.worker() as worker:
+        worker.enable_split_processors(recover=True)
+        assert intake.published_audio_ref_id(receipt.id) is None
+        assert worker.reconcile_split_anchor(verify)
+        assert intake.published_audio_ref_id(receipt.id)
+        assert not worker.reconcile_split_anchor(verify)
+    latest = intake.recent_receipts()[0]
+    assert [row["state"] for row in cast(list[dict], latest["processors"])] == ["queued", "queued"]
+    assert len(authority.query(Query("audio_ref")).items) == 1
 
 
 @pytest.mark.parametrize(

@@ -9,7 +9,7 @@ based-on: origin/dev 8c1b29a；YijieYing 本地设计草稿（2026-11-22 起，�
 
 # 归属与活动提取：设计纲领与交接
 
-归属和活动提取2026-11-22 至 11-26 由 YijieYing 代理负责，之后转交他人。本文把这期间的判断、已做的事和没做完的事集中起来，供接手的人查看当时的取舍。现行归属与提取能力分别见[录音归属](../../modules/preprocessing/recording/README.md)、[地点归属](../../modules/preprocessing/location/README.md)和[活动提取](../../modules/extraction/activity/README.md)。
+归属和活动提取2026-11-22 至 11-26 由 YijieYing 代理负责，之后转交他人。本文把这期间的判断、已做的事和没做完的事集中起来，供接手的人查看当时的取舍。现行归属与提取能力分别见[录音归属](../../modules/preprocessing/recording/README.md)、[地点归属](../../modules/preprocessing/location/README.md)和[活动提取](../../modules/applications/activity_notes/activity/README.md)。
 
 **状态：proposed。** 标 ★ 的条目涉及变更已采纳设计或契约，须各自走提案。第 2 节记录代理负责人在交接前的取舍，接任负责人可重新决定。
 

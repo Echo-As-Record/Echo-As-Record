@@ -10,6 +10,7 @@ import time
 from collections import deque
 from contextlib import ExitStack
 from datetime import datetime
+from typing import Literal
 
 from ear_contracts import format_utc
 
@@ -38,13 +39,17 @@ class RecordingSession:
         stack: ExitStack,
         deadline: float,
         trace: GenerationTrace | None = None,
+        *,
+        stage: Literal["speech", "ambient"] | None = None,
     ):
         self.trace = trace
+        self.stage: Literal["speech", "ambient"] | None = stage
         command = process._command
         if (
             process._scratch is None
             or len(command) < 3
             or command[-2] != "--ear-placement"
+            or stage == "ambient"
             or command[-1] not in ("cpu-cpu-cpu", "cuda-cpu-cpu")
         ):
             raise RecognitionProcessError("invalid recording session")
@@ -52,7 +57,14 @@ class RecordingSession:
         self.timeout = process._timeout
         cwd = stack.enter_context(tempfile.TemporaryDirectory(dir=process._scratch))
         self.child = child = _spawn(
-            (*command[:-2], "--session", command[-1], *((trace.argument,) if trace else ())), cwd
+            (
+                *command[:-2],
+                "--session",
+                command[-1],
+                *(("--ear-stage", stage) if stage else ()),
+                *((trace.argument,) if trace else ()),
+            ),
+            cwd,
         )
         stack.callback(_cleanup, child)
         assert child.stdout and child.stdin
@@ -116,7 +128,10 @@ class RecordingSession:
         try:
             raw = self._line()
             capture, end, silent = self.pending.popleft()
-            return (*_result(raw, capture, end, silent, self.trace, session=True), len(raw))
+            return (
+                *_result(raw, capture, end, silent, self.trace, session=True, stage=self.stage),
+                len(raw),
+            )
         except (ValueError, TypeError, OverflowError, OSError):
             pass
         raise RecognitionProcessError("recording session reply rejected")

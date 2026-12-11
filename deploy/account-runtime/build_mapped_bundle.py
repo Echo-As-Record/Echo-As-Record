@@ -116,7 +116,7 @@ def extension_assets(modules: Path):
     Do not execute Python from the source being inspected or copy arbitrary
     module-local JSON (configs, credentials) into the public packaged catalog.
     """
-    for category in ("collection", "preprocessing", "applications"):
+    for category in ("collection", "preprocessing", "applications", "client_support"):
         for module in sorted((modules / category).glob("*")):
             if not module.is_dir() or not re.fullmatch(r"[a-z][a-z0-9_]{0,54}", module.name):
                 continue
@@ -180,11 +180,16 @@ def source_plan(repo: Path, site: Path) -> dict[str, Path]:
     for asset in extension_assets(repo / "modules"):
         add(asset, site / "ear_api/web_modules" / asset.relative_to(repo / "modules"))
     # Match API wheel destinations without executing code from the reviewed checkout.
-    for category in ("core", "extraction"):
-        for manifest in sorted((repo / "modules" / category).glob("*/manifest.json")):
-            add(
-                manifest, site / "ear_api/internal_modules" / manifest.relative_to(repo / "modules")
-            )
+    modules = repo / "modules"
+    activity = modules / "applications/activity_notes/activity/manifest.json"
+    manifests = [
+        *sorted((modules / "core").glob("*/manifest.json")),
+        *sorted((modules / "extraction").glob("*/manifest.json")),
+    ]
+    if activity.exists() or activity.is_symlink():
+        manifests.append(activity)
+    for manifest in manifests:
+        add(manifest, site / "ear_api/internal_modules" / manifest.relative_to(modules))
     if not any(key.endswith("ear_api/account_directory.py") for key in plan):
         raise ValueError("missing API sources")
     return plan

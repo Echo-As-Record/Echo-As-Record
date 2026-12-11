@@ -21,7 +21,7 @@ from starlette.responses import RedirectResponse
 from starlette.routing import Router
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from ear_api import device_admin, device_http, device_module
+from ear_api import device_admin, device_module
 from ear_api.account_directory import AccountDirectory, AccountRecord
 from ear_api.account_model_settings import ACCOUNT_MODEL, AccountModelSettings, approved_base
 from ear_api.account_module_controls import MODULE_CONTROLS, STOCK_MODULES, AccountModuleControls
@@ -32,6 +32,8 @@ from ear_api.boundary import (
     failure,
     response,
 )
+from ear_api.client_support import devices as device_http
+from ear_api.client_support.paths import admission_path
 from ear_api.config import LOOPBACK_HOSTS, Settings
 from ear_api.dynamic_accounts import UNAVAILABLE as LANE_UNAVAILABLE
 from ear_api.dynamic_accounts import BindingView, DynamicAccounts, DynamicBinding, endpoint
@@ -1241,7 +1243,9 @@ def create_multiuser_app(
         return (
             application_get(method, path)
             or _production_user_route(
-                method, path, profiles=bool(profile_files) or registry is not None
+                method,
+                admission_path(method, path),
+                profiles=bool(profile_files) or registry is not None,
             )
             or (
                 settings.managed_materials_directory is not None
@@ -1641,7 +1645,7 @@ def create_multiuser_app(
             target = selected
         elif (
             application_get(method, path)
-            or _PRIVATE.fullmatch(path)
+            or _PRIVATE.fullmatch(admission_path(method, path))
             or (user_modules is not None and _INTERACTION.fullmatch(path))
         ):
             if selected is None:

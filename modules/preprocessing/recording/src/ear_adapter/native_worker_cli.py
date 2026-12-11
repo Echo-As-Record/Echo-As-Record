@@ -16,12 +16,14 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import BinaryIO
 from urllib.parse import urlsplit
 
 import httpx
 from ear_contracts.module_policy import policy_enabled
+from ear_recording_contracts.native_audio import RecordingPhase
 from ear_storage_client.remote import RemoteStorageClient
 
 from ear_adapter._audio_config import AdapterConfig
@@ -31,6 +33,8 @@ from ear_adapter.recognition_decode import FFmpegDecoder
 from ear_adapter.recognition_long import ChunkedRecognitionProvider
 from ear_adapter.recognition_process import RecognitionProcess
 from ear_adapter.recording_intake import (
+    PUBLISHED_AUDIO_REF_KEY,
+    SPLIT_SETTINGS_KEY,
     CutoverRequired,
     PublicationRejected,
     RecordingIntake,
@@ -311,6 +315,31 @@ def _offline_preflight(paths: tuple[Path, Path]) -> None:
                 raise ValueError
 
 
+def _preparation(
+    settings: Settings, *, bundled: bool, stage: RecordingPhase | None = None
+) -> NativeRecordingPreparation:
+    provider = ChunkedRecognitionProvider(
+        RecognitionProcess(
+            settings.command, private_scratch=str(settings.scratch_dir) if bundled else None
+        ),
+        FFmpegDecoder(settings.ffmpeg, settings.ffprobe, timeout=60),
+        scratch_dir=str(settings.scratch_dir),
+        resident=bundled and stage != "ambient" and settings.resident,
+        split_threshold=settings.split_threshold if bundled and stage != "ambient" else None,
+        generation=settings.generation if bundled and stage != "ambient" else None,
+        stage=stage,
+    )
+    return NativeRecordingPreparation(
+        provider,
+        AdapterConfig(
+            adapter_version=settings.version, channel=_CHANNEL, data_root=settings.spool_root
+        ),
+        normalized_duration=lambda job, audio: provider.decoded_duration(
+            audio, media_type=job.media_type, size=job.size
+        ),
+    )
+
+
 def _run(
     settings: Settings,
     stop: _Shutdown,
@@ -330,25 +359,53 @@ def _run(
     # Configured policy must be readable; no claim or transport after a denial.
     if not _enabled(settings):
         return "disabled"
-    provider = ChunkedRecognitionProvider(
-        RecognitionProcess(
-            settings.command, private_scratch=str(settings.scratch_dir) if bundled else None
-        ),
-        FFmpegDecoder(settings.ffmpeg, settings.ffprobe, timeout=60),
-        scratch_dir=str(settings.scratch_dir),
-        resident=settings.resident if bundled else False,
-        split_threshold=settings.split_threshold if bundled else None,
-        generation=settings.generation if bundled else None,
-    )
-    prepare = NativeRecordingPreparation(
-        provider,
-        AdapterConfig(
-            adapter_version=settings.version, channel=_CHANNEL, data_root=settings.spool_root
-        ),
-        normalized_duration=lambda job, audio: provider.decoded_duration(
-            audio, media_type=job.media_type, size=job.size
-        ),
-    )
+    prepare = _preparation(settings, bundled=bundled)
+
+    def prepare_anchor(job: RecordingJob, audio: BinaryIO) -> dict[str, object]:
+        if not bundled or job.sequence <= split_through:
+            return prepare(job, audio)
+        result = prepare(job, audio, phase="anchor")
+        result[SPLIT_SETTINGS_KEY] = {
+            "version": settings.version,
+            "placement": settings.command[-1],
+            "resident": settings.resident,
+            "split_threshold": settings.split_threshold,
+            "generation": settings.generation,
+        }
+        return result
+
+    def prepare_stage(
+        job: RecordingJob, audio: BinaryIO, phase: RecordingPhase, anchor: dict[str, object]
+    ) -> dict[str, object]:
+        pinned = anchor[SPLIT_SETTINGS_KEY]
+        if not isinstance(pinned, dict):
+            raise PublicationRejected("invalid recording processor configuration")
+        version = pinned["version"]
+        # Existing tasks may survive settings changes, but never run a new
+        # release's model under a different release's old version.
+        placement_suffix = r"\.g[0-9]+\.a[0-9]+\.(?:cpu|cuda)-cpu-cpu$"
+        if (
+            not isinstance(version, str)
+            or re.sub(placement_suffix, "", version)
+            != re.sub(placement_suffix, "", settings.version)
+            or pinned["placement"] not in ("cpu-cpu-cpu", "cuda-cpu-cpu")
+        ):
+            raise PublicationRejected("incompatible recording processor configuration")
+        generation = pinned["generation"]
+        staged = replace(
+            settings,
+            version=version,
+            command=(*settings.command[:-1], pinned["placement"]),
+            resident=pinned["resident"],
+            split_threshold=pinned["split_threshold"],
+            generation=tuple(generation) if generation is not None else None,
+        )
+        result = _preparation(staged, bundled=True, stage=phase)(job, audio, phase=phase)
+        if result[PUBLISHED_AUDIO_REF_KEY] != anchor[PUBLISHED_AUDIO_REF_KEY]:
+            raise PublicationRejected("recording processor anchor mismatch")
+        return result
+
+    split_through = 2**63 - 1
     if stop.requested:
         return "stopped"
     with (
@@ -418,7 +475,15 @@ def _run(
                         readiness.enter_context(worker.advertise_ready())
                         if stop.requested:
                             return "stopped"
-                    if not worker.run_one(prepare, observed_publish):
+                    if bundled:
+                        split_through = worker.enable_split_processors(recover=True)
+                        if (
+                            worker.run_processor(prepare_stage, publish.publish_stage)
+                            or worker.reconcile_processor(publish.confirm_stage)
+                            or worker.reconcile_split_anchor(publish.confirm)
+                        ):
+                            return "processed"
+                    if not worker.run_one(prepare_anchor, observed_publish):
                         return "idle"
                     return publication
                 claimed = worker.run_one(prepare, publish)

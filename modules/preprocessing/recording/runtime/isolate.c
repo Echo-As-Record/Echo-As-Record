@@ -136,7 +136,7 @@ int main(int argc, char **argv) {
     char *dir = strrchr(root, '/');
     REQUIRE(dir && !strcmp(dir, "/isolated")); *dir = 0;
     int model = !strcmp(leaf, "recognize");
-    int session = model && (argc == 3 || argc == 4) && !strcmp(argv[1], "--session");
+    int session = model && argc >= 3 && argc <= 6 && !strcmp(argv[1], "--session");
     int cuda = model && argc >= 3 && !strcmp(argv[2], "cuda-cpu-cpu");
     REQUIRE(model || !strcmp(leaf, "ffprobe") || !strcmp(leaf, "ffmpeg"));
     REQUIRE(argc > 1 && argc < 128);

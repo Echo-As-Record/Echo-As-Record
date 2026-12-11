@@ -23,6 +23,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from ear_api.account_model_settings import ACCOUNT_MODEL, ACCOUNT_MODEL_MAX_TEXT
+from ear_api.client_support.paths import admission_path
 from ear_api.config import Settings
 from ear_api.execution_journal import JournalUnavailable
 from ear_api.location_upload import LOCATION_UPLOADS
@@ -145,6 +146,7 @@ class Boundary:
         # Use the same route-relative path for the upload exemption and guards.
         root_path = scope.get("root_path", "")
         route_path = path[len(root_path) :] if path.startswith(root_path + "/") else path
+        route_path = admission_path(method, route_path)
         upload = intake_enabled and method == "POST" and route_path == RECORDING_UPLOADS
         job_status = (
             intake_enabled
