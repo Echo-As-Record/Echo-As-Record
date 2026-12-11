@@ -294,6 +294,7 @@ def test_retry_operation_is_closed_and_old_payload_compatible():
     for item in old["types"]:
         item.pop("reevaluation_result")
         item.pop("is_sequential_record")
+        item.pop("indexed_fields")
     assert original.payload() == old
     assert ManagementInput.model_validate(old).payload() == old
     assert old["types"][0]["time_from"] is None
@@ -309,3 +310,35 @@ def test_retry_operation_is_closed_and_old_payload_compatible():
     ]:
         with pytest.raises(ValidationError):
             ManagementInput.model_validate(body)
+
+
+@pytest.mark.postgres
+def test_plugin_declared_indexes_are_accepted_before_ddl(mgmt):
+    import asyncio
+
+    from ear_storage.indexes import index_name, reconcile
+
+    dsn, backend, service, _, admin, processor = mgmt
+    body = declaration().model_dump(mode="json")
+    body["types"][0]["indexed_fields"] = ["status"]
+    with TestClient(create_app(service)) as http:
+        headers = {"Authorization": "Bearer " + admin.token}
+        for fields in (["status", "status"], ["a.b"], ["a", "b", "c", "d", "e"]):
+            invalid = {**body, "types": [{**body["types"][0], "indexed_fields": fields}]}
+            assert (
+                http.post("/v1/management/requests", headers=headers, json=invalid).status_code
+                == 422
+            )
+        assert "sample_item" not in backend.registry
+        with connection(dsn) as conn:
+            assert conn.execute("SELECT count(*) FROM storage.management_tasks").fetchone() == (0,)
+        accepted = http.post("/v1/management/requests", headers=headers, json=body).json()
+    assert processor.process(accepted["feedback_id"])["status"] == "succeeded"
+    spec = backend.registry.get("sample_item")
+    assert spec.indexed_fields == ("status",) and not backend.registry.is_core("sample_item")
+    index = "ear_m_sample." + index_name("sample", "sample_item", "status")
+    with connection(dsn) as conn:
+        assert conn.execute("SELECT to_regclass(%s)", (index,)).fetchone() == (None,)
+    assert asyncio.run(reconcile(dsn))["failed"] == 0
+    with connection(dsn) as conn:
+        assert conn.execute("SELECT to_regclass(%s)", (index,)).fetchone() != (None,)

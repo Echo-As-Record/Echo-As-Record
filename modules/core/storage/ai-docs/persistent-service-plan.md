@@ -105,7 +105,7 @@ PostgreSQL 17 的 [`lock.c`](https://github.com/postgres/postgres/blob/REL_17_ST
 
 ## 8. 迁移、Outbox Relay 与能力启用
 
-- 迁移：`ear-storage migrate` 显式逐级执行 [`schema.py`](../src/ear_storage/schema.py) 中的 DDL，当前 `SCHEMA_VERSION = 15`。v15 仅为时序记录增加实例来源、预处理器与版本列及[五元去重索引](../src/ear_storage/sequential_identity.py)，不把旧数据或旧登记猜测转换为时序记录；测试实例以新空库和新登记启动。已发布 revision 不原地改写；启动不自动迁移或重建，`check_schema` 不匹配即拒绝。旧版升级保留记录、依赖和 Outbox 的回归见 `test_relay_schema.py`；生产升级不在本文范围内。
+- 迁移：`ear-storage migrate` 显式逐级执行 [`schema.py`](../src/ear_storage/schema.py) 中的 DDL，当前 `SCHEMA_VERSION = 15`。v15 仅为时序记录增加实例来源、预处理器与版本列及[五元去重索引](../src/ear_storage/sequential_identity.py)，不把旧数据或旧登记猜测转换为时序记录；测试实例以新空库和新登记启动。已发布 revision 不原地改写；启动不自动迁移表；仅声明式字段索引由独立后台维护，`check_schema` 不匹配即拒绝。旧版升级保留记录、依赖和 Outbox 的回归见 `test_relay_schema.py`；生产升级不在本文范围内。
 - CLI：`ear-storage {migrate,bootstrap,serve} [--host 127.0.0.1] [--port 8000]`，只读显式 `EAR_STORAGE_DSN`，不读 `.env`、无默认库，`serve` 不自动迁移。`relay [--once]`（持续运行，或只跑一批并输出 JSON 摘要）、`relay-health`、`relay-pause`、`relay-resume`；这些命令另读部署环境的 `EAR_NATS_SERVERS`（逗号分隔，`nats://`/`tls://`，须带端口，URL 不得含用户名/密码）及可选 `EAR_NATS_TOKEN`、`EAR_NATS_STREAM`（默认 `EAR_EVENTS`）、`EAR_NATS_PREFIX`（默认 `ear.events`），以及 `EAR_NATS_STREAM_MAX_BYTES` / `EAR_NATS_STREAM_MAX_MSGS`（严格正十进制，不接受空值、符号、空格、前导零或指数；默认 268435456 / 1000000）。relay、manage-worker、serve 和预览流入口使用同一解析函数；其余参数取 `RelayConfig` 默认值。NATS 凭据只来自部署环境，不写入数据库或普通记录，不出现在健康输出。
 - Outbox：写事务内原子写入 Outbox 行。Relay（`relay.py`）：
   - 顺序与 fence：数据库全局唯一租约（默认 30 s）加单调 fence。认领在短事务内 `FOR UPDATE` 锁 `relay_state`，只取按 `(commit_seq, ordinal)` 的**队首**并递增 fence，提交后才做网络 I/O；broker 调用不在任何数据库事务内。标记须 fence 一致、租约未过期、未暂停，否则不推进。租约过期的慢发布者仍可能把同一事件再发到 broker，但不能标记或推进其他事件。
@@ -189,3 +189,150 @@ EAR_RUN_POSTGRES_TESTS=1 uv run python modules/core/storage/scripts/benchmark_ga
   - NATS JetStream：https://docs.nats.io/concepts/jetstream
   - NATS JetStream 流配置与去重窗口：https://docs.nats.io/nats-concepts/jetstream/streams
   - FastAPI 并发与 `def` 路由：https://fastapi.tiangolo.com/async/
+
+## 声明式字段索引
+
+依据 [#53 方案 A](../../../../docs/proposals/declared-field-index.md)，canonical 名词沿用
+`Registry`、`DataTypeSpec`、`Query`，新增存储内部 `indexes`；没有第二套类型登记或兼容层，
+也未重命名／删除已有概念。核心 JSON 与 `_BUILTIN` 均声明 `propagation_record.status`。
+`PluginTypeInput` 经同一 validator 登记，不从 manifest 推断，`storage.registry` 保存运行时规格。
+
+- 登记最多四个互异 snake_case 顶层字段；非法／重复／超额输入整体拒绝，不启动 DDL。
+- `indexes.index_name` 使用 `ear_idx_模块_类型_字段` 的前 50 个 ASCII 字符，加下划线和
+  三元组 canonical JSON 的 SHA-256 前 12 位，总长不超过 63 字节；即使短名也带哈希，避免下划线拼接歧义。
+  已登记模块 schema 中的 `ear_idx_` 前缀专属本维护器；手写索引不得使用它。
+- 按 kind 对应 reader 扫描的单张表：raw_record→raw_records、semantic/rule→versions、
+  system_record→system_records。表达式 `(payload_text::json -> '字段')::text`，部分条件只有
+  `data_type='类型'`，覆盖所有版本；当前版本和授权仍由原 reader 处理。
+- `where` 的声明键和类型使用 psycopg `Literal`，值始终绑定参数。类型字面量使
+  generic prepared plan 能证明部分条件；仅字段字面量不足以保证这一点。`contains` 声明键也
+  用字面量但保留数组展开，不使用字段等值索引 查数组元素。未声明键保持旧参数形式。
+- `create_app_from_dsn` 的 lifespan 启动 `maintain`，不等待构建即可服务；启动立即跑一轮，
+  每轮完成后 5 秒重新读取已提交登记，触发新增／撤销／恢复。退出取消任务和数据库连接。
+  登记变更在一次长构建期间提交时，下轮收敛，不宣称瞬时就绪。
+- `reconcile` 独立 autocommit 连接；用会话 advisory lock 137037 串行化维护器，
+  不拿 `WRITER_GATE`。只执行 `CREATE/DROP INDEX CONCURRENTLY`；5 秒锁等待超时后重试。
+  每个索引失败独立记录安全错误码，其余索引继续。下轮查询 `pg_index.indisvalid`，无效索引先删再建。
+  网络断开／取消后会话锁自动释放。声明与实际索引可暂时不同，不改变查询结果。
+- 新库 bootstrap 只存声明；现存登记不自动覆盖。受信运维 `index-fields` 只改声明，
+  可显式撤销；`index-maintain` 单轮恢复。命令和返回值见[接口说明](interface.md#字段索引声明)。
+  `location_upload` 和 `source_evidence` 手写索引不改。
+
+首个登记为 `propagation_record` 的 `indexed_fields: ["status"]`，最终 DDL 为：
+
+```sql
+CREATE INDEX CONCURRENTLY "ear_idx_dependency_propagation_record_status_a00c751e67ee"
+ON "ear_m_dependency"."system_records" USING hash
+(((payload_text::json -> 'status')::text))
+WHERE data_type = 'propagation_record';
+```
+
+本次修改文件（仓库根相对；不改⑤及手写索引）：
+
+| 范围 | 文件 |
+|---|---|
+| 登记 | `contracts/registry/data-types.json`、`data-types.schema.json`；`modules/core/framework/contracts/src/ear_contracts/registry.py` |
+| 存储 | `modules/core/storage/src/ear_storage/` 下 `indexes.py`、`reader.py`、`management_input.py`、`http.py`、`cli.py`、`schema.py`（仅模块说明） |
+| 验证 | `modules/core/storage/tests/` 下 `test_indexes.py`、`test_management.py`、`conftest.py`；`modules/core/storage/scripts/benchmark_indexes.py` |
+| 文档 | `docs/proposals/declared-field-index.md`、`docs/proposals/README.md`；`modules/core/storage/README.md`；存储 `ai-docs/` 下 `interface.md`、`deployment.md`、本文 |
+
+### 合成性能验收（2026-12-10）
+
+[复现脚本](../scripts/benchmark_indexes.py)只用既有本机隔离 PostgreSQL 17 Docker 夹具，
+显式扩大本次夹具为 1 CPU／2 GiB 内存／1536 MiB tmpfs；未使用外部 DSN。
+原 512 MiB／384 MiB 夹具在 20 万行导入时连接中断（server closed the connection unexpectedly），
+没有产生有效大样本结果；未保留足以确定根因的退出诊断，容量不足未独立证实。容量调整后重跑通过。样本为合成传播记录，在途固定 50 行，
+其余 ignored；每个规模先无声明、后建立 status 索引，ANALYZE 两张表。
+拦截实际 `PostgresReader._query` 生成的 Trigger status 查询，含 schema_tag、record_kind、
+identity 当前版 join、排序和 LIMIT；强制 `plan_cache_mode=force_generic_plan`，每组 7 次。
+执行 Reader 的 prepared SELECT 后断言 `pg_prepared_statements.generic_plans>0`，
+用 `EXPLAIN ANALYZE EXECUTE` 捕获实际 generic plan（不是另行规划的 EXPLAIN SELECT）。
+报告 `EXPLAIN ANALYZE` 的数据库执行时间，不包含 HTTP／连接／权限开销。
+
+```sh
+EAR_RUN_POSTGRES_TESTS=1 uv run python modules/core/storage/scripts/benchmark_indexes.py
+EAR_RUN_POSTGRES_TESTS=1 uv run pytest -q modules/core/storage/tests/test_indexes.py
+```
+
+| 总行数／在途 | 无声明中位耗时 | status 索引中位耗时 |
+|---|---:|---:|
+| 20,000／50 | 27.811 ms | 0.170 ms |
+| 200,000／50 | 315.630 ms | 0.184 ms |
+
+20 万行计划摘录（省略排序／LIMIT 和相同的 identity 主键 join）：
+
+```text
+无声明：Parallel Seq Scan on system_records r
+        Rows Removed by Filter: 66650（每 worker；三次循环）
+声明后：Bitmap Heap Scan on system_records r（50 rows）
+          Bitmap Index Scan on ear_idx_dependency_propagation_record_status_a00c751e67ee
+          Index Cond: ((((payload_text)::json -> 'status'::text))::text = $5)
+```
+
+数据增长 10 倍后索引查询保持同一亚毫秒量级；仅为本机合成测量，不是生产 SLA。
+原先直接 `EXPLAIN SELECT` 的测量未充分证明 generic plan，最终采用上述 EXECUTE 结果。
+该索引只保证本次 status 查询获益，
+⑤ Step 的 state、contains 和全历史查询仍可能扫描大量行；未改⑤或扩大声明范围。
+实现采用 `USING hash`，保留原表达式和部分条件；只服务等值比较，避免 B-tree 单项大小限制
+使原本合法的大数组／对象／字符串写入失败。PostgreSQL 对 hash 碰撞执行原值复核，
+不会将碰撞视为相等；不将 payload 改存摘要。建索引前后均有 16 KiB 合成值写入回归。
+
+### 本轮检查结果与未通过项
+
+**功能验收通过，全仓回归未全绿。** 未修改⑤、手写索引、写入／授权／事件语义，
+也未修改无关业务测试的断言、超时或跳过条件来取得通过。
+
+- 索引与管理定向：`EAR_RUN_POSTGRES_TESTS=1 uv run pytest -q
+  modules/core/storage/tests/test_indexes.py modules/core/storage/tests/test_management.py`
+  → **44 passed**（15.43 秒）。覆盖真实并发 DDL 期间读取、`pg_cancel_backend` 中断后的
+  indisvalid=false 检测与重建、撤销、幂等、四种 kind、后台启动／变更／停止、动态登记、
+  非法声明、null／缺失／数组／对象／contains 一致性和大字段写入。
+- Ruff check、format check（939 个 Python 文件）通过；Linux 隔离副本的全仓 Pyright
+  **0 errors**；`tools/check_docs.py --base origin/dev` 通过（113 个 Markdown）。
+  人工核对新增相对链接和标题锚点，未改任何 reviewed-by / reviewed-at。
+- 全仓：本机临时 Debian 13 / ARM64 容器，Python 3.12，启用
+  `EAR_RUN_POSTGRES_TESTS=1 EAR_RUN_NATS_TESTS=1`，使用仓库 `tools.ci_pytest_shard`，
+  4 分片完整覆盖 **9,586** 个收集节点，分配无重复／遗漏。
+  pytest 合计 **9,387 passed、27 failed、180 skipped，29 subtests passed**。
+  180 中有 8 个是两个 EarLink 模块在四次 collection 中重复报告的模块级跳过；
+  可执行节点的去重统计是 9,387 passed、27 failed、172 skipped。
+- 27 个失败项在补齐 systemctl、改为普通测试用户并赋予临时容器内既有 Docker socket
+  所属组后原样复核：**18 passed、9 failed**（61.49 秒）。没有改宿主 socket 权限。
+  余下 9 项也在未修改基线 **a336cd2** 的同环境复现，不能归为本次索引回归。
+  随后 x86_64 构建项在本机 QEMU 临时容器实际 **1 passed**（1.49 秒），因此原 27 项中
+  共 19 项在复核环境通过，剩余 8 项仍未通过。不同环境的复核不能改写原全仓统计。
+
+基线复现的九项及后续状态：
+
+| 测试 | 观测与边界 |
+|---|---|
+| `tests/test_idle_warm_dispatch.py` 的 `test_stamp_is_only_a_hint_and_does_not_lose_concurrent_change`，以及 `test_resident_wait_checks_metadata_only_and_preserves_poll[during-pass/during-wait]` | due／等待次数断言失败；普通用户和 tmpfs 也复现。原因未定位，本次不修改宿主唤醒逻辑。 |
+| `modules/preprocessing/recording/tests/test_bundled_models.py::test_builder_stages_only_verified_files` | ARM64 下实际 builder 拒绝：`Python 3.12 Linux x86_64 required`；本机 `python:3.12-slim` x86_64 临时容器中使用同一源码、locked 依赖和原测试补测，1 passed。 |
+| `tests/test_standby_slot_host.py::test_stock_full_physical_slot_preexists_account`，`deploy/account-runtime/test_managed_runtime.py::test_cli_repairs_stopped_ready_lane_without_recreating_credentials_or_state`，`test_provision_accounts.py::test_real_lane_isolation_repeat_and_uncertain_issue` | JetStream 宿主创建失败／retry；测试容器内部路径不能直接作为外部 Docker daemon 的 bind source。临时路径探针确认 `bind source path does not exist: /tmp/ear-index-recheck`。 |
+| `deploy/account-runtime/test_fresh_purge_broker_live.py::test_remove_one_real_jetstream_id_and_dedicated_network[broker/postgres-and-brokers]` | 普通用户下 network unavailable；该临时环境的 Docker CLI 26 明确返回 `unknown flag: --ipv4`。尝试下载 CLI 29 超时：`curl: (28) Operation timed out after 180002 milliseconds with 11831412 out of 72352743 bytes received`，未安装不完整下载。 |
+
+另保留一次未分片失败：`test_real_http_commit_unknown_and_process_restart[True-returned]`
+未到故障注入点（`rt.fault.fired == False`，其合成网关 journal 为空），当轮中断统计为
+1 failed、4,328 passed、25 skipped；不能计为全量通过。原样单项复跑 1 passed，所在文件
+17 passed，最终分片中该项也通过；未定位该次失败原因，不声称修复。
+
+Mac 原生 `uv run pytest -q` 因三个 Linux 平台相关收集错误停止（2 skipped）；
+原生 Pyright 首轮有 64 项平台 API 错误，不能宣称 Mac 全仓通过。Linux 副本用于对应 Linux 检查，
+不是替代上述失败记录。额外备份／镜像部署／浏览器／真实模型／目标宿主门控未全部启用；
+跳过不算通过，未访问生产或 vps-hw。
+
+沙箱记录：初次 `uv sync --locked` 无法打开
+`/Users/prts/.cache/uv/sdists-v9/.git`，原文为 `Operation not permitted (os error 1)`；
+设置 `UV_CACHE_DIR=/tmp/ear-index-uv-cache` 后同一 locked 安装成功，因此没有遗留的安装检查阻塞。
+完整临时日志和 JUnit 保存在 `/tmp/ear-index-evidence-*`，不随 Git 发布；性能 JSON 为
+`/tmp/ear-index-benchmark-hash.json`。仅有合成输入和本机临时组件，没有真实模型或外部业务写入。
+
+分片复现（在支持相应宿主能力的 Linux 环境；每个 i 取 0、1、2、3，各执行一次）：
+
+```sh
+EAR_RUN_POSTGRES_TESTS=1 EAR_RUN_NATS_TESTS=1 uv run python -m pytest \
+  -p tools.ci_pytest_shard --collect-only -q --ear-write-plan=/tmp/ear-index-plan.json \
+  --ear-shards=4 --ear-weights=tools/ci_pytest_weights.json
+EAR_RUN_POSTGRES_TESTS=1 EAR_RUN_NATS_TESTS=1 uv run python -m pytest \
+  -p tools.ci_pytest_shard -q --ear-plan=/tmp/ear-index-plan.json --ear-shard=0
+```

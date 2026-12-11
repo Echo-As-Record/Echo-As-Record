@@ -49,6 +49,8 @@ def main() -> None:
             "bootstrap-location-upload",
             "init-core-identities",
             "snapshot-sweep",
+            "index-fields",
+            "index-maintain",
             "migrate",
             "bootstrap",
             "serve",
@@ -66,14 +68,32 @@ def main() -> None:
     parser.add_argument("--output", type=str)
     parser.add_argument("--batch-size", type=int, default=100)
     parser.add_argument("--source-module", action="append", default=[])
+    parser.add_argument("--data-type")
+    parser.add_argument("--field", action="append", default=[])
     args = parser.parse_args()
+    if args.command == "index-fields" and not args.data_type:
+        parser.error("index-fields requires --data-type")
+    if (args.data_type or args.field) and args.command != "index-fields":
+        parser.error("--data-type/--field require index-fields")
     if args.source_module and args.command != "bootstrap-source-evidence":
         parser.error("--source-module requires bootstrap-source-evidence")
     dsn = os.environ.get("EAR_STORAGE_DSN")
     if not dsn:
         parser.error("EAR_STORAGE_DSN is required (no .env or default database is read)")
     try:
-        if args.command == "bootstrap-core":
+        if args.command == "index-fields":
+            from ear_storage.indexes import set_indexed_fields
+
+            set_indexed_fields(dsn, args.data_type, tuple(args.field))
+            print(json.dumps({"status": "accepted", "indexes_ready": False}))
+        elif args.command == "index-maintain":
+            from ear_storage.indexes import reconcile
+
+            result = asyncio.run(reconcile(dsn))
+            print(json.dumps(result))
+            if result["failed"]:
+                raise SystemExit(1)
+        elif args.command == "bootstrap-core":
             from ear_storage.core_deployment import bootstrap_core
 
             created = bootstrap_core(dsn)

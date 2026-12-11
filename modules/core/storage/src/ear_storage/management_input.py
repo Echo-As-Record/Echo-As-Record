@@ -7,7 +7,8 @@ from typing import Annotated, Literal, Self
 from ear_contracts import DataTypeSpec
 from ear_contracts.base import Id, UtcDatetime
 from ear_contracts.records import DataKind
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
+from ear_contracts.registry import validate_indexed_fields
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 Name = Annotated[str, Field(pattern=r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$", max_length=128)]
 Module = Annotated[str, Field(pattern=r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$", max_length=55)]
@@ -21,15 +22,23 @@ class PluginTypeInput(BaseModel):
     supports_reevaluation: StrictBool = False
     reevaluation_result: StrictBool = False
     is_sequential_record: StrictBool = False
+    indexed_fields: tuple[str, ...] = ()
+
     unique_fields: tuple[Name, ...] = ()
     exclusive_members: tuple[Name, ...] = ()
     time_from: Name | None = None
+
+    @field_validator("indexed_fields", mode="before")
+    @classmethod
+    def check_indexed_fields(cls, value: object) -> tuple[str, ...]:
+        return validate_indexed_fields(value)
 
     def spec(self, module: str, *, reevaluable: bool = False) -> DataTypeSpec:
         return DataTypeSpec(
             self.name,
             self.kind,
             module,
+            indexed_fields=self.indexed_fields,
             unique_fields=self.unique_fields,
             exclusive_members=self.exclusive_members,
             time_from=self.time_from,
@@ -99,7 +108,7 @@ class ManagementInput(BaseModel):
 
         # Preserve old feedback fingerprints when the additive capability is absent/false.
         for item in data["types"]:
-            for key in ("reevaluation_result", "is_sequential_record"):
+            for key in ("reevaluation_result", "is_sequential_record", "indexed_fields"):
                 if not item[key]:
                     item.pop(key)
         return data

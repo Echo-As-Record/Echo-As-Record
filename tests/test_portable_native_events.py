@@ -99,8 +99,9 @@ def test_unsafe_active_or_archive_refused_before_rotation(directory, name, kind,
     with pytest.raises(ValueError, match="unsafe"):
         events.show(directory, 10, False)
     assert capsys.readouterr().out == ""
-    assert target.read_bytes() == b"not log data\n"
+    # Reading target can update the hard-linked entry's atime; compare stats first.
     assert baseline == {p.name: p.lstat() for p in directory.iterdir()}
+    assert target.read_bytes() == b"not log data\n"
 
 
 def test_unsafe_directory_and_mount_alias(directory, monkeypatch):

@@ -41,6 +41,13 @@
           "default": false,
           "description": "预处理生成的可按事件时间展示的输入记录。登记此能力不授予读写权限。"
         },
+        "indexed_fields": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/snake_case" },
+          "uniqueItems": true,
+          "maxItems": 4,
+          "description": "可选的 payload 顶层等值索引；异步建立，不改变查询语义。"
+        },
         "unique_fields": {
           "type": "array",
           "items": { "$ref": "#/$defs/snake_case" },
