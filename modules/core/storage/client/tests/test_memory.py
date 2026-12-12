@@ -100,7 +100,9 @@ def dependency(storage: MemoryStorage) -> StorageClient:
 
 
 def voiceprint(adapter: StorageClient, start: str = "2026-10-29T06:05:12Z", **kw: Any) -> str:
-    rec = make_sequential("voiceprint", {"local_speaker": "C"}, start=start, **kw)
+    example = CONTRACTS / "records/examples/sequential-record.voiceprint.valid.json"
+    payload = json.loads(example.read_bytes())["payload"]
+    rec = make_sequential("voiceprint", payload, start=start, **kw)
     return adapter.write([AppendRaw(rec)], SYS).check()[0].id or ""
 
 

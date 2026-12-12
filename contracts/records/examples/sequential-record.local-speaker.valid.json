@@ -1,0 +1,21 @@
+{
+  "collection_channel_id": "synthetic:recording",
+  "data_type": "local_speaker",
+  "dedup_key": "ios-test:rec-1:cd7fe8e36e788ecaee2f5c06331af4aeb5d84a2da3c4326532df1dfb171ae339:speaker:chk-1:S1",
+  "display_text": "录音中的局部说话人：S1。",
+  "event_end": "2026-10-26T01:56:05Z",
+  "event_start": "2026-10-26T01:56:00Z",
+  "id": "01a175eb-f380-7bb1-9a0d-77321010e452",
+  "payload": {
+    "audio_ref_id": "01a175eb-9d90-7ff3-9d8c-879d07f19e8b",
+    "label": "S1",
+    "source_system": "ear-native",
+    "upstream": {
+      "diarization_scope_id": "chk-1"
+    }
+  },
+  "preprocessor_id": "recording",
+  "preprocessor_version": "0.1.0",
+  "version": 1,
+  "ingested_at": "2026-10-26T02:30:00Z"
+}

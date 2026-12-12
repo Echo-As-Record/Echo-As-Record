@@ -1,0 +1,27 @@
+{
+  "collection_channel_id": "synthetic:recording",
+  "data_type": "phone_info",
+  "dedup_key": "ios-test:phone_info:event:2026-10-26T02:00:00Z:lock:eb75a1ebf76e9d57",
+  "display_text": "手机状态变化：lock。",
+  "event_end": "2026-10-26T02:00:00Z",
+  "event_start": "2026-10-26T02:00:00Z",
+  "id": "01a175ef-9d00-74a2-9076-1da341d2846b",
+  "payload": {
+    "details": {
+      "after": false,
+      "before": true,
+      "field": "lock",
+      "kind": "boolean"
+    },
+    "event_type": "lock",
+    "kind": "event",
+    "source_system": "ear",
+    "upstream": {
+      "context_event_id": "cev-1"
+    }
+  },
+  "preprocessor_id": "recording",
+  "preprocessor_version": "0.1.0",
+  "version": 1,
+  "ingested_at": "2026-10-26T02:30:00Z"
+}

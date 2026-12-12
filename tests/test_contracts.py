@@ -81,6 +81,7 @@ def completion_versions(data: dict) -> list[str]:
 SEMANTIC_CHECKS: dict[str, Callable[[dict], list[str]]] = {
     "reevaluation-result": completion_versions,
     "raw-record": raw_record_time_order,
+    "sequential-record": raw_record_time_order,
     "semantic-record": optional_time_range,
     "system-record": optional_time_range,
 }
