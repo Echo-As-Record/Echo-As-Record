@@ -88,6 +88,7 @@ assert seen == [record.id]
 - `Context.system()`：系统行为；`Context.feedback(id)`：反馈执行；`Context.of(event)`：沿用触发上下文；仅依赖分析构造请求时用 `.deeper()`。
 - `skip_history` 在每个 Create/Update/Supersede 上设置，不放 Context。
 - 新对象 ID 由 `ear_contracts.new_id()` 生成。重试计划不要无意改变本应稳定的 ID 或去重键。
+- `client.write([EditTranscriptText(id, expected_version, text)], Context.system())` 仅供有 `transcript_segment` 读授权的 `api` 主体；服务端在重放前也复核权限，不授予普通写权。文字必须非空白、最多 8192 个字符、无 NUL；旧记录缺少字符串 `payload.text` 或 `text_truncated=true` 时拒绝修改。先校验版本，再比较原文；相同返回 `unchanged`，否则原 ID 下追加版本并推进集合修订。`display_text` 若以非空原文结尾则仅替换该后缀，否则直接用新文字。返回 `written`，不产生事件。错误类型或不存在为 `not_found`，版本不符为 `version_mismatch`（`details.current_version`），不要盲目重试覆盖其他人的修改。首次 `AppendRaw` 去重回执仍指版本 1。
 - `Update` 传完整 payload 和必填 expected_version；`PutSystemRecord` 用 expected_revision。遇到可重试版本冲突时须按当前状态重算。
 - `WriteResult.results` 按操作对应；outcome 为 written/unchanged/deduplicated。`conflict` 表示整批拒绝；`.check()` 才会把冲突转成异常。
 - 常见冲突：version_mismatch、object_superseded、not_found、dedup_key_exists、unique_field_taken、member_taken、stale_dependency、revision_mismatch、id_exists、already_processed、dependency_cycle（不可重试：需改变依赖关系本身）。以 `results.py` 的 retryable 定义为准；不认识的原因按不可重试处理。
@@ -96,7 +97,7 @@ assert seen == [record.id]
 
 ## 4. 读取与查询
 
-`get`、`get_version`、`history` 读取对象；`get_many` 批量读取，缺失项不在字典中；系统记录用 `get_system_record`。`history` 对原始数据返回空列表，原始数据用 `get_version(id, 1)`。
+`get`、`get_version`、`history` 读取对象；`get_many` 批量读取，缺失项不在字典中；系统记录用 `get_system_record`。`history` 对原始数据返回空列表，用 `get_version(id, 1)` 读取原始版本，已纠正的转写可用 `get_version(id, n)` 逐版读取。
 
 `Query` 支持 time、where、contains、unreferenced_by、source_user、collection_channel_id、include_superseded、order、limit、cursor。`source_user` 仅适用于非时序的直接原始记录；对时序记录可用 `collection_channel_id` 按具体渠道过滤，先过滤再分页。批量分页使用 offset，每次实时查询可看到不同状态；需要稳定的跨页读取时使用 snapshot。
 

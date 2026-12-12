@@ -14,6 +14,10 @@ doc-type: reference
 - [持久化与 Relay 工程指南](ai-docs/persistent-service-plan.md)（事务、授权、回执、快照、总线）
 - [隔离部署指南](ai-docs/deployment.md)（隔离 Compose、显式初始化、健康检查和备份交接）
 
+## 转写文字纠错
+
+已授权读取 `transcript_segment` 的 `api` 身份可以通过 [EditTranscriptText](client/src/ear_storage_client/ops.py) 按预期版本纠正文字。新版本沿用原 ID、采集时间、说话人、音频引用和去重键；不改原始录音，不投递变更或重判事件。预处理器重传仍命中首次追加，不覆盖纠正。原文和历史按 [SDK 说明](ai-docs/interface.md#3-写入调用)读取，不需要新增数据库表。
+
 ## 结果页周覆盖
 
 只读的 `POST /v1/coverage/week` 供 API 批量取得最多七个日期区间的 5 分钟占用格。存储按当前读授权聚合录音、转写、可选聊天事件和未整体替代的活动，响应仅含聚合覆盖信息。活动覆盖复用普通查询的因果来源可见性。现有 schema 即可使用；API 的调用及占用格语义见[结果页](../api/README.md#只读活动与笔记)。

@@ -2,6 +2,7 @@
 
 所有操作放进一个列表交给 StorageClient.write：要么全部生效，要么全部不生效；
 生效后，每条有变化的原始数据、语义信息、归属关系、规则各发一条「数据库被修改」。
+专用转写纠错只更新版本与集合修订，不发事件。
 """
 
 from __future__ import annotations
@@ -38,6 +39,28 @@ class AppendRaw:
     """按登记类型追加直接记录或时序记录。重试返回原 ID，不再发事件。"""
 
     record: NewRawRecord | NewSequentialRecord
+
+
+@dataclass(frozen=True, slots=True)
+class EditTranscriptText:
+    """仅可信 API 纠正转写文字；保留同一 ID 的旧版本，不发布事件。"""
+
+    id: str
+    expected_version: int
+    text: str
+
+    def __post_init__(self) -> None:
+        _check_id(self.id)
+        if type(self.expected_version) is not int or not 1 <= self.expected_version <= 2147483647:
+            raise InvalidRequest("invalid transcript version")
+        if (
+            not isinstance(self.text, str)
+            or not self.text.strip()
+            or len(self.text) > 8192
+            or "\x00" in self.text
+            or re.search(r"[\ud800-\udfff]", self.text)
+        ):
+            raise InvalidRequest("invalid transcript text")
 
 
 @dataclass(frozen=True, slots=True)
@@ -329,6 +352,7 @@ WriteOp = (
     FinishReevaluation
     | AssertTypeRevision
     | AppendRaw
+    | EditTranscriptText
     | Create
     | Update
     | Supersede

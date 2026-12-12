@@ -169,7 +169,7 @@ class SystemRecord(BaseModel):
 
 
 class VersionRef(BaseModel):
-    """「对象 + 版本」。原始数据的版本固定为 1。"""
+    """「对象 + 版本」。原始数据除转写文字修订外，版本固定为 1。"""
 
     model_config = ConfigDict(frozen=True, extra="allow")
     data_type: DataType

@@ -423,6 +423,25 @@ test('a configured standalone link is derived from the directory and no home dis
 });
 
 
+test('only the sequential editor may reach the shared transcript paths', async () => {
+  const sent = [];
+  const win = {AbortSignal, fetch:async (path, options) => {
+    sent.push([path, options.method]); return {ok:true, json:async () => ({})};
+  }};
+  const request = id => scopedRequest(win, () => true, () => 'session', undefined, id);
+  const send = request('sequential_records'), signal = new AbortController().signal;
+  const path = '/v1/records/transcript_segment/01a175eb-f380-7c19-9c9f-b0cff68c3c60';
+  const history = path + '/history?after_version=0&limit=10';
+  const edit = {method:'PATCH', body:'{}'};
+  await send(path,signal); await send(history,signal); await send(path+'/text',signal,edit);
+  await assert.rejects(request('activity_notes')(path+'/text',signal,edit));
+  await assert.rejects(send(path+'/text',signal,{body:'{}'}));
+  await assert.rejects(send(path+'/text/../other',signal,edit));
+  await assert.rejects(send(path.replace('transcript_segment','audio_ref')+'/text',signal,edit));
+  await assert.rejects(send(path+'/text',signal,{method:'DELETE',body:'{}'}));
+  assert.deepEqual(sent,[[path,'GET'],[history,'GET'],[path+'/text','PATCH']]);
+});
+
 test('installed HTTP query module uses its own namespace and only the current Web session', async () => {
   const sent = [];
   const win = {AbortSignal, fetch:async (path, options) => {sent.push([path, options]); return {ok:true, json:async () => ({items:[]})};}};

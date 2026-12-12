@@ -8,7 +8,7 @@
   "properties": {
     "id": {"$ref": "urn:ear:contracts:records:raw-record#/$defs/id"},
     "data_type": {"$ref": "urn:ear:contracts:records:raw-record#/$defs/snake_case"},
-    "version": {"const": 1},
+    "version": {"type": "integer", "minimum": 1, "description": "初始版本为 1；仅转写段允许用户修改文字后追加版本。"},
     "event_start": {"$ref": "urn:ear:contracts:records:raw-record#/$defs/timestamp"},
     "event_end": {"$ref": "urn:ear:contracts:records:raw-record#/$defs/timestamp"},
     "ingested_at": {"$ref": "urn:ear:contracts:records:raw-record#/$defs/timestamp"},
@@ -187,7 +187,7 @@
   "allOf": [
     {"if": {"properties": {"data_type": {"const": "audio_ref"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/audio_ref"}}}},
     {"if": {"properties": {"data_type": {"const": "local_speaker"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/local_speaker"}}}},
-    {"if": {"properties": {"data_type": {"const": "transcript_segment"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/transcript_segment"}}}},
+    {"if": {"properties": {"data_type": {"const": "transcript_segment"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/transcript_segment"}}}, "else": {"properties": {"version": {"const": 1}}}},
     {"if": {"properties": {"data_type": {"const": "voiceprint"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/voiceprint"}}}},
     {"if": {"properties": {"data_type": {"const": "ambient_sound"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/ambient_sound"}}}},
     {"if": {"properties": {"data_type": {"const": "gps_point"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/gps_point"}}}},

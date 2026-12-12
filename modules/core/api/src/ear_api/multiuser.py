@@ -494,10 +494,18 @@ _REQUEST_HEADERS = {
 }
 
 
+def _transcript_edit(method: str, path: str) -> bool:
+    return (
+        method == "PATCH"
+        and re.fullmatch(r"/v1/records/transcript_segment/[^/]+/text", path) is not None
+    )
+
+
 def _production_user_route(method: str, path: str, *, profiles: bool) -> bool:
     return (
         (method == "GET" and _PRODUCTION_USER_GET.fullmatch(path) is not None)
         or (method == "POST" and path in _PRODUCTION_USER_POST)
+        or _transcript_edit(method, path)
         or (profiles and path == ACCOUNT_MODEL and method in {"GET", "PUT"})
     )
 
@@ -1483,7 +1491,7 @@ def create_multiuser_app(
                 ):
                     await reject(403, "admin_required")
                     return
-                if method in {"POST", "PUT"} and not origin_supplied:
+                if method in {"POST", "PUT", "PATCH"} and not origin_supplied:
                     await reject(403, "origin_required")
                     return
                 if system_route is not None:
@@ -1515,7 +1523,7 @@ def create_multiuser_app(
             if identity is None:
                 await reject(401, "unauthenticated")
                 return
-            if method in {"POST", "PUT"} and not origin_supplied:
+            if method in {"POST", "PUT", "PATCH"} and not origin_supplied:
                 await reject(403, "origin_required")
                 return
             if (
@@ -1639,12 +1647,13 @@ def create_multiuser_app(
             if user_route and role != "user":
                 await reject(403, "user_required")
                 return
-            if method in {"POST", "PUT"} and not origin_supplied:
+            if method in {"POST", "PUT", "PATCH"} and not origin_supplied:
                 await reject(403, "origin_required")
                 return
             target = selected
         elif (
             application_get(method, path)
+            or _transcript_edit(method, path)
             or _PRIVATE.fullmatch(admission_path(method, path))
             or (user_modules is not None and _INTERACTION.fullmatch(path))
         ):

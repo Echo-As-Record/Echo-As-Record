@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal, Self
 
 from ear_location_contracts.geocode import Geocode
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from ear_contracts.base import DataType, Id, UtcDatetime
 from ear_contracts.chat import CHAT_TYPES, validate_chat_payload
@@ -64,15 +64,14 @@ class SequentialRecord(NewSequentialRecord):
     """Persisted record. Ignore unknown future fields but reject the retired envelope."""
 
     model_config = ConfigDict(frozen=True, extra="allow")
-    version: Literal[1]
+    version: int = Field(strict=True, ge=1)
     ingested_at: Timestamp
 
-    @field_validator("version", mode="before")
-    @classmethod
-    def _version_one(cls, value: Any) -> Any:
-        if type(value) is not int or value != 1:
-            raise ValueError("sequential record version must be the integer 1")
-        return value
+    @model_validator(mode="after")
+    def _check_version(self) -> Self:
+        if self.version != 1 and self.data_type != "transcript_segment":
+            raise ValueError("only transcript segments can have text revisions")
+        return self
 
     @model_validator(mode="before")
     @classmethod

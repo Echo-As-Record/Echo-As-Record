@@ -49,7 +49,7 @@ class Reader(Protocol):
         ...
 
     def get_version(self, id: str, version: int) -> Record | None:
-        """按 id 和版本号读任意历史版本。原始数据只有版本 1。"""
+        """按 id 和版本号读任意历史版本。原始数据除转写纠错外只有版本 1。"""
         ...
 
     def history(self, id: str) -> list[SemanticRecord]:

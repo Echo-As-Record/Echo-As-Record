@@ -29,6 +29,7 @@ from ear_contracts import (
     VersionRef,
     new_id,
 )
+from ear_contracts.sequential import SequentialRecord
 from pydantic import BaseModel, ValidationError
 
 from ear_storage_client.context import Context
@@ -39,6 +40,7 @@ from ear_storage_client.ops import (
     AssertTypeRevision,
     Create,
     DependencyInput,
+    EditTranscriptText,
     FinishReevaluation,
     MarkProcessed,
     PublishReevaluation,
@@ -130,7 +132,9 @@ class State:
 
     def version(self, id: str, version: int) -> Record | None:
         if id in self.raw:
-            return self.raw[id] if version == 1 else None
+            return (
+                self.raw[id] if version == self.raw[id].version else self.prior.get((id, version))
+            )
         prior = self.prior.get((id, version))
         if prior is not None:
             return prior
@@ -194,6 +198,7 @@ class Transaction:
         self.authorize_inputs = authorize_inputs
         self.used_input_types: frozenset[str] = frozenset()
         self.system_writes: list[SystemRecord] = []
+        self.transcript_edits: list[SequentialRecord] = []
         self.results: list[OpResult] = []
         self.events: list[Event] = []
         self.touched: dict[str, int] = {}  # 本批写过的有版本对象 → 最后一条相关操作的序号
@@ -366,7 +371,11 @@ class Transaction:
             inputs.update((source.target_type, source.cause.data_type))
             inputs.update(t.cause.data_type for t in source.additional_causes)
         for op in ops:
-            if isinstance(op, FinishReevaluation):
+            if isinstance(op, EditTranscriptText):
+                if self.module != "api" or not self.spec("transcript_segment").is_sequential_record:
+                    raise PermissionDenied("access denied")
+                inputs.add("transcript_segment")
+            elif isinstance(op, FinishReevaluation):
                 result = op.result
                 inputs.add(result.target_type)
                 inputs.update(c.data_type for c in result.extra_causes)
@@ -413,6 +422,7 @@ class Transaction:
             AssertTypeRevision: self.assert_type_revision,
             FinishReevaluation: self.finish,
             AppendRaw: self.append_raw,
+            EditTranscriptText: self.edit_transcript,
             Create: self.create,
             Update: self.update,
             Supersede: self.supersede,
@@ -426,7 +436,9 @@ class Transaction:
             if handler is None:
                 self.invalid(f"未知的操作：{type(op).__name__}")
             handler(op)
-            if isinstance(op, AppendRaw | Create | Update | Supersede | PutSystemRecord):
+            if isinstance(
+                op, AppendRaw | EditTranscriptText | Create | Update | Supersede | PutSystemRecord
+            ):
                 result = self.results[-1]
                 if result.outcome == "written":
                     dtype = result.data_type
@@ -455,7 +467,13 @@ class Transaction:
         business = any(
             isinstance(
                 op,
-                AppendRaw | Create | Update | Supersede | RegisterDependencies | FinishReevaluation,
+                AppendRaw
+                | EditTranscriptText
+                | Create
+                | Update
+                | Supersede
+                | RegisterDependencies
+                | FinishReevaluation,
             )
             for op in ops
         )
@@ -508,6 +526,45 @@ class Transaction:
         self.s.raw_keys[key] = rec.id
         event = self.changed(rec.data_type, rec.id, "created", 1, None, False)
         self.result("written", rec.data_type, rec.id, 1, None, event)
+
+    def edit_transcript(self, op: EditTranscriptText) -> None:
+        dtype = "transcript_segment"
+        current = self.s.raw.get(op.id)
+        if not isinstance(current, SequentialRecord) or current.data_type != dtype:
+            self.conflict("not_found", "transcript not found", data_type=dtype, id=op.id)
+        if current.version != op.expected_version:
+            self.conflict(
+                "version_mismatch",
+                "transcript version changed",
+                data_type=dtype,
+                id=op.id,
+                current_version=current.version,
+            )
+        if current.payload.get("text_truncated") is True:
+            self.invalid("cannot edit truncated transcript")
+        old_text = current.payload.get("text")
+        if not isinstance(old_text, str):
+            self.invalid("missing transcript text")
+        if old_text == op.text:
+            self.result("unchanged", dtype, op.id, current.version, current.version)
+            return
+        if current.version >= 2147483647:
+            self.invalid("transcript version exhausted")
+        # Keep a rendered speaker prefix only when the exact old suffix is known.
+        prefix = ""
+        if old_text and current.display_text.endswith(old_text):
+            prefix = current.display_text.removesuffix(old_text)
+        fields = current.model_dump()
+        fields.update(
+            version=current.version + 1,
+            display_text=prefix + op.text,
+            payload={**current.payload, "text": op.text},
+        )
+        updated = _build(SequentialRecord, **fields)
+        self.s.prior[(op.id, current.version)] = current
+        self.s.raw[op.id] = updated
+        self.transcript_edits.append(updated)
+        self.result("written", dtype, op.id, updated.version, current.version)
 
     def create(self, op: Create) -> None:
         spec = self.spec(op.data_type)
@@ -999,7 +1056,15 @@ class Transaction:
             # exception to failure or drives model retries. Failed batches have no
             # business output (even unrelated output cannot masquerade as failure).
             if result.outcome == "failed" and any(
-                isinstance(op, AppendRaw | Create | Update | Supersede | RegisterDependencies)
+                isinstance(
+                    op,
+                    AppendRaw
+                    | EditTranscriptText
+                    | Create
+                    | Update
+                    | Supersede
+                    | RegisterDependencies,
+                )
                 for op in ops
             ):
                 self.invalid("failed completion must not include business output")
