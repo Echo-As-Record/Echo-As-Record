@@ -204,7 +204,7 @@ def test_fields_metadata_snapshots_and_copy_isolation() -> None:
 
 
 @pytest.mark.parametrize("action", ["create", "changed", "unchanged"])
-def test_requires_dependencies_missing_rolls_back_everything(action: str) -> None:
+def test_legacy_requires_dependencies_flag_allows_omission(action: str) -> None:
     storage, client, _, _ = seeded(required=True)
     down, system_id, event_id = new_id(), new_id(), new_id()
     if action != "create":
@@ -218,20 +218,22 @@ def test_requires_dependencies_missing_rolls_back_everything(action: str) -> Non
         if action == "create"
         else Update("derived", down, 1, {"v": 1 if action == "unchanged" else 2})
     )
-    with pytest.raises(InvalidRequest, match="依赖"):
-        client.write(
-            [
-                PutSystemRecord("extraction_run", system_id, {}),
-                MarkProcessed("extraction", event_id),
-                op,
-            ],
-            SYS,
-        )
-    assert storage.events == before and storage.bus.pending() == 0
-    assert client.get_system_record(system_id) is None
-    assert not client.is_processed("extraction", event_id)
+    client.write(
+        [
+            PutSystemRecord("extraction_run", system_id, {}),
+            MarkProcessed("extraction", event_id),
+            op,
+        ],
+        SYS,
+    ).check()
+    assert len(storage.events) == len(before) + (action != "unchanged")
+    assert client.get_system_record(system_id) is not None
+    assert client.is_processed("extraction", event_id)
     current = client.get(down)
-    assert current is None if action == "create" else current is not None and current.version == 1
+    assert current is not None and current.version == (2 if action == "changed" else 1)
+    assert (client.dependency_set(down) is not None) == (action == "unchanged")
+    if action != "create":
+        assert client.dependency_set(down, 1) is not None
 
 
 def test_required_unchanged_refresh_and_supersede_exemption() -> None:
@@ -252,21 +254,17 @@ def test_required_unchanged_refresh_and_supersede_exemption() -> None:
     assert storage.events[-1].new_version == 2  # type: ignore[union-attr]
 
 
-def test_register_old_dependent_then_update_requires_final_registration() -> None:
-    _, client, _, _ = seeded(required=True)
+def test_explicit_registration_before_update_stays_on_previous_version() -> None:
+    _, client, up, _ = seeded(required=True)
     down = new_id()
+    client.write([Create("derived", down, {})], SYS).check()
     client.write(
-        [Create("derived", down, {}), RegisterDependencies("derived", down, [])], SYS
+        [RegisterDependencies("derived", down, [ref(up)]), Update("derived", down, 1, {"v": 2})],
+        SYS,
     ).check()
-    with pytest.raises(InvalidRequest, match="依赖"):
-        client.write(
-            [RegisterDependencies("derived", down, []), Update("derived", down, 1, {"v": 2})], SYS
-        )
-    result = client.write(
-        [Update("derived", down, 1, {"v": 2}), RegisterDependencies("derived", down, [])], SYS
-    ).check()
-    assert result[1].version == 2
-    assert client.dependency_set(down, 1) is not None
+    previous = client.dependency_set(down, 1)
+    assert previous is not None and previous.dependencies[0].depends_on == ref(up)
+    assert client.dependency_set(down) is None
 
 
 @pytest.mark.parametrize(
@@ -496,31 +494,19 @@ def test_cycle_default_no_retry() -> None:
     assert len(calls) == 1
 
 
-def test_requires_each_result_version_even_before_termination() -> None:
+def test_optional_registration_before_termination() -> None:
     _, client, _, _ = seeded(required=True)
     down = new_id()
-    with pytest.raises(InvalidRequest, match="版本 1"):
-        client.write(
-            [
-                Create("derived", down, {}),
-                Update("derived", down, 1, {"v": 2}),
-                RegisterDependencies("derived", down, []),
-                Supersede("derived", down, 2),
-            ],
-            SYS,
-        )
-    assert client.get(down) is None
     client.write(
         [
             Create("derived", down, {}),
-            RegisterDependencies("derived", down, []),
             Update("derived", down, 1, {"v": 2}),
             RegisterDependencies("derived", down, []),
             Supersede("derived", down, 2),
         ],
         SYS,
     ).check()
-    assert client.dependency_set(down, 1) is not None
+    assert client.dependency_set(down, 1) is None
     assert client.dependency_set(down, 2) is not None
     assert client.dependency_set(down) is None
 

@@ -9,13 +9,21 @@ from typing import Any, cast
 import httpx
 import psycopg
 import pytest
-from ear_contracts import new_id
+from ear_contracts import DEFAULT_REGISTRY, DataTypeSpec, new_id
 from ear_storage.auth import AuthenticationError as ServerAuthError
 from ear_storage.http import BoundaryMiddleware, create_app
 from ear_storage.schema import ProjectionLimit
 from ear_storage.service import StorageService
 from ear_storage.snapshots import SnapshotUnavailable as ServerSnapshotError
-from ear_storage_client import Context, Create, InvalidRequest, MemoryStorage, Query
+from ear_storage_client import (
+    Context,
+    Create,
+    InvalidRequest,
+    MemoryStorage,
+    Query,
+    RegisterDependencies,
+    Update,
+)
 from ear_storage_client.errors import PermissionDenied
 from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.remote_errors import (
@@ -338,6 +346,29 @@ def test_injected_sync_transport_metadata_and_reads(http):
         assert sdk.count(Query("activity")) == 0
         assert sdk.query(Query("activity")).items == ()
         assert sdk.get(new_id()) is None
+
+
+def test_optional_registration_http_round_trip(dummy, http):
+    registry = DEFAULT_REGISTRY.extend_core(
+        DataTypeSpec("derived", "semantic", "extraction", requires_dependencies=True)
+    )
+    dummy.memory = MemoryStorage(registry).client("extraction")
+
+    def write(ops, context, *, request_id):
+        # The HTTP boundary validates the request id; memory has no receipt store.
+        assert request_id
+        return dummy.memory.write(ops, context)
+
+    dummy.write = write
+    target = new_id()
+    with RemoteStorageClient(TOKEN, "http://test", transport=TestTransport(http)) as sdk:
+        sdk.write([Create("derived", target, {})], Context.system()).check()
+        assert sdk.dependency_set(target) is None
+        sdk.write([RegisterDependencies("derived", target, [])], Context.system()).check()
+        sdk.write([Update("derived", target, 1, {"text": "updated"})], Context.system()).check()
+        assert sdk.dependency_set(target) is None
+        previous = sdk.dependency_set(target, 1)
+        assert previous is not None and previous.empty
 
 
 def test_invalid_metadata_response():

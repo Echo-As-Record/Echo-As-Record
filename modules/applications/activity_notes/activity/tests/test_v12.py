@@ -632,15 +632,14 @@ def test_legacy_artifact_and_old_command_remain_readable_without_migration(env):
     assert env.client.get(artifact.id) == current
 
 
-def test_selection_uniqueness_and_missing_dependencies_are_enforced(env):
+def test_selection_uniqueness_and_optional_source_registration(env):
     env.extract()
     selection = records(env.client, "rule_selection")[0]
-    from ear_storage_client import InvalidRequest
-
-    with pytest.raises(InvalidRequest):
-        env.client.write(
-            [Update("rule_selection", selection.id, 1, selection.payload)], Context.system()
-        )
+    before = env.client.dependencies_of(selection.id)
+    env.client.write(
+        [Update("rule_selection", selection.id, 1, selection.payload)], Context.system()
+    ).check()
+    assert env.client.dependencies_of(selection.id) == before
     result = env.client.write(
         [
             Create("rule_selection", new_id(), selection.payload),

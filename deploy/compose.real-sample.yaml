@@ -65,7 +65,6 @@ services:
       - real_api_config:/config/api
       - real_recording_attribution_config:/config/recording_attribution
       - real_location_attribution_config:/config/location_attribution
-      - real_dependency_config:/config/dependency
     secrets:
       - source: real_options
         target: real-options.json
@@ -122,18 +121,6 @@ services:
       timeout: 5s
       start_period: 30s
       retries: 3
-  mvp-dependency:
-    <<: *real-worker
-    command: [--config, /private/runtime/config.json]
-    volumes:
-      - real_dependency_config:/private:ro
-      - mvp_dependency_state:/state
-    healthcheck:
-      test: [CMD, python, /app/mvp_worker.py, --config, /private/runtime/config.json, --healthcheck]
-      interval: 15s
-      timeout: 5s
-      start_period: 30s
-      retries: 3
 
 secrets:
   real_options:
@@ -142,11 +129,9 @@ volumes:
   real_api_config:
   real_recording_attribution_config:
   real_location_attribution_config:
-  real_dependency_config:
   api_execution:
   mvp_recording_attribution_state:
   mvp_location_attribution_state:
-  mvp_dependency_state:
 networks:
   frontend:
     internal: true

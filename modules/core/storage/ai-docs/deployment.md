@@ -16,7 +16,7 @@ based-on: deploy/compose.yaml、deploy/compose.mvp-workers.yaml、deploy/.env.ex
 |---|---|
 | [部署](../tests/test_deployment.py)与[加固](../tests/test_deployment_hardening.py) | 显式初始化、身份不重签、健康检查失败关闭、隔离网络与持久卷 |
 | [备份恢复](../../../../tests/test_storage_backup_real.py) | 临时 Compose 项目内验证三卷往返与同名冲突；生产恢复须在目标环境另验 |
-| [插件链](../tests/test_plugin_chain_e2e.py)与[实时调度](../tests/test_dependency_runtime.py) | 前者使用固定依赖分析测试驱动；后者经真实回环存储及临时 PostgreSQL/NATS 覆盖实时严格调度 |
+| [插件链](../tests/test_plugin_chain_e2e.py)与[核心回路](../tests/test_mvp_core_runtime.py) | 前者使用固定测试驱动验证兼容协议；后者经真实回环存储及临时 PostgreSQL/NATS 验证更正不自动重判、显式请求仍可完成 |
 
 ## 1. 不变量
 
@@ -197,7 +197,7 @@ dc down                                          # 停止并移除容器，保�
 | recording_attribution | recording_attribution | 声纹、人物、人物归属、反馈及本域状态、回执和完成类型 | 声纹、反馈、人物归属 | `recording_attribution` |
 | location_attribution | location_attribution | GPS 点、地点、地点归属、反馈及本域状态、回执和完成类型 | GPS 点、反馈、地点归属 | `location_attribution` |
 | extraction | extraction | `RAW_TYPES` 的八类原始数据（含 `gps_geocode`）、人物、地点、归属、反馈、活动、规则、`rule_selection`、产物、建议、`extraction_run`、`extraction_completion` | 反馈、产物、`rule_selection` | `extraction.jobs`、`extraction.completion` |
-| dependency | dependency | 全部会发事件的业务类型、全部重判结果类型、`propagation_record`、两个分域归属反馈回执 | 全部会发事件的业务类型 | `dependency.changes` |
+| dependency（兼容身份，不启动自动调度） | dependency | 全部会发事件的业务类型、全部重判结果类型、`propagation_record`、两个分域归属反馈回执 | 全部会发事件的业务类型 | `dependency.changes` |
 | api_user | api（存储身份，非管理员） | 业务类型、`extraction_run`、两个分域归属反馈回执 | 无 | 无 |
 | llm_gateway | llm_gateway | 业务类型与 `llm_call` | 无 | 无 |
 
@@ -207,7 +207,7 @@ dc down                                          # 停止并移除容器，保�
 
 **9.4 测试与边界**
 
-[`test_core_deployment.py`](../tests/test_core_deployment.py) 使用临时 PostgreSQL，覆盖初始化与重复核验、旧库拒绝、严格调度权限、consumer 预留、文件安全和失败恢复材料。Compose、断电、OS 强杀、NFS 与分布式锁另行核验。API 公开绑定、模型网关 provider 与 worker 均需单独配置；worker 入口见[宿主](../../../../tools/mvp_worker.py)、[分域归属覆盖文件](../../../../deploy/compose.split-attribution.yaml)和[提取/依赖覆盖文件](../../../../deploy/compose.mvp-workers.yaml)。
+[`test_core_deployment.py`](../tests/test_core_deployment.py) 使用临时 PostgreSQL，覆盖初始化与重复核验、旧库拒绝、严格调度权限、consumer 预留、文件安全和失败恢复材料。Compose、断电、OS 强杀、NFS 与分布式锁另行核验。API 公开绑定、模型网关 provider 与 worker 均需单独配置；worker 入口见[宿主](../../../../tools/mvp_worker.py)、[分域归属覆盖文件](../../../../deploy/compose.split-attribution.yaml)和[提取覆盖文件](../../../../deploy/compose.mvp-workers.yaml)。
 
 相关：[SDK 与接口](interface.md)、[模块入口](../README.md)、[Compose](../../../../deploy/compose.yaml)、[环境模板](../../../../deploy/.env.example)、[健康探针](../src/ear_storage/health.py)、[身份初始化](../src/ear_storage/deployment.py)、[core 轮廓初始化](../src/ear_storage/core_deployment.py)、[调度读授权](../src/ear_storage/scheduler_access.py)、[CLI](../src/ear_storage/cli.py)。
 

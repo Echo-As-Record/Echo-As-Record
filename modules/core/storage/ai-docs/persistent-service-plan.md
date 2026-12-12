@@ -116,7 +116,7 @@ PostgreSQL 17 的 [`lock.c`](https://github.com/postgres/postgres/blob/REL_17_ST
   - 目标：servers/stream/prefix 的 SHA-256 摘要记入 `relay_state.destination`；部署改指其他目标时认领失败关闭，不静默换流。
   - 健康：`relay-health` 仅读数据库（`scope: database_relay_state`、`broker_probed: false`），给出 `paused`、`leased`、`pending`、`delivered`、队首（`commit_seq`、`ordinal`、`attempts`、安全错误码、`next_attempt_at`）、`ready` 与 `status`（idle / pending / retry / in_flight / paused）。Broker 连通性须另行探测，输出仅含上述数据库状态。
   - 持久消费者经存储按类型过滤；隔离切片不配置按模块隔离的 NATS 账户/主题权限。
-- 能力项：通用 `bootstrap` 不默认开启强制依赖与重判。新空库要选严格核心轮廓，见[部署指南第 9 节](deployment.md)；已有库不能靠重跑 bootstrap 改规格。
+- 能力项：普通写入可省略来源登记；旧轮廓的登记标志和重判协议保留，不启动自动调度。新空库要选严格核心轮廓，见[部署指南第 9 节](deployment.md)；已有库不能靠重跑 bootstrap 改规格。
 
 已有流只允许运维调大容量，应用不会自动更新；步骤及 NATS 管理命令见[流容量调整](deployment.md#流容量调整)。
 

@@ -1,9 +1,9 @@
-"""Accepted §12.2 eight-step SYNTHETIC loop, including the actual CLI timer.
+"""Updated eight-step SYNTHETIC loop, including the actual CLI timer.
 
-Real ③/④/⑤ child processes, loopback ①/⑥/⑦ HTTP, disposable PostgreSQL/NATS,
-real request/Finish/llm_call and action-v2 HTTP. Only Evidence/embeddings/locator,
+Real ③/④ child processes, loopback ①/⑥/⑦ HTTP, disposable PostgreSQL/NATS,
+real correction/llm_call and action-v2 HTTP. Only Evidence/embeddings/locator,
 provider and explicitly trusted idempotent external adapter are fake. No owner
-handler calls, fabricated Finish, real audio/model/calendar, ear-dev or deployment.
+handler calls, real audio/model/calendar, ear-dev or deployment.
 Two bounded cases: success, and lost external reply + lookup recovery after API
 reopen. Graceful child restarts are NOT OS crash/power-loss/exactly-once claims.
 """
@@ -26,9 +26,8 @@ import pytest
 from ear_api.app import create_app
 from ear_api.config import Settings
 from ear_api.execution import ExternalResult
-from ear_contracts import LLMCallRecord, SemanticRecord, TracedCause, new_id
+from ear_contracts import LLMCallRecord, SemanticRecord, new_id
 from ear_extraction.domain import Action
-from ear_extraction.orchestration import COMPLETION_CONSUMER
 from ear_storage_client import Query
 
 from tests.synthetic_observations import observations, publish
@@ -88,7 +87,7 @@ class IdempotentExternal:
         assert persisted["owner_execution"] == current.payload["execution"]
         assert persisted["action_key"] == action_key and persisted["action_hash"] == action_hash
         assert action == Action.model_validate(current.payload["action"])
-        assert action.title == "Synthetic owner: Synthetic B"
+        assert action.title == "Synthetic owner: Synthetic A"
         self.calls.append(action_key)
         result = self.effects.setdefault(
             action_key,
@@ -253,77 +252,11 @@ def all_rows(rt, kind):
     return list(page.items)
 
 
-def wait_for_propagation(rt, workers, label):
-    initial_events = {e.event_id for e in core.events(rt) if e.event_type == "data_changed"}
-
-    def baseline_settled():
-        page = rt.clients["dependency"].query(
-            Query("propagation_record", where={"schema_tag": w.SCHEMA}, limit=100)
-        )
-        assert page.next_cursor is None
-        handled = {
-            r.payload["event"]["event_id"]
-            for r in page.items
-            if r.payload["record_kind"] == "trigger"
-            and r.payload["status"] in {"closed", "ignored"}
-        }
-        return initial_events <= handled and all(
-            r.payload["state"] in {"done", "unaffected"}
-            for r in page.items
-            if r.payload["record_kind"] == "step"
-        )
-
-    w.wait_for(rt, workers, baseline_settled, label)
-
-
-def verify_trace(rt, root, expected):
-    requests = core.requests_for(rt, root)
-    assert {r.target_id for r in requests} == set(expected) and len(requests) == 3
-    calls = [c for c in rt.provider.calls if c.root_feedback_id == root]
-    assert len(calls) == 3 and {c.request_event_id for c in calls} == {r.event_id for r in requests}
-    finishes = []
-    for request in requests:
-        finish = rt.clients["dependency"].get_reevaluation_result(request.event_id)
-        assert finish is not None
-        assert finish.outcome == expected[request.target_id]
-        assert finish.root_feedback_id == root and finish.depth == request.depth
-        assert finish.request_event_id == request.event_id
-        assert rt.clients["extraction"].is_processed(COMPLETION_CONSUMER, request.event_id)
-        call = next(c for c in calls if c.request_event_id == request.event_id)
-        record = rt.clients["llm_gateway"].get_system_record(call.call_id)
-        assert record is not None and record.writer == "llm_gateway"
-        audit = LLMCallRecord.model_validate(record.payload)
-        assert audit.status == "success" and audit.request_event_id == request.event_id
-        assert audit.caller_module == "extraction" and audit.root_feedback_id == root
-        assert audit.depth == request.depth and audit.model == "synthetic/core-d1"
-        primary = TracedCause(cause=request.cause, root_feedback_id=root, depth=request.depth)
-        assert primary in audit.additional_causes
-        assert all(c in audit.additional_causes for c in request.additional_causes)
-        assert audit.usage is None
-        assert "request_text" not in record.payload and "response_text" not in record.payload
-        run = rt.clients["extraction"].get_system_record(call.run_id)
-        assert run is not None and run.payload["status"] == "succeeded"
-        assert any(
-            i["call_id"] == call.call_id and i["state"] == "returned"
-            for i in run.payload["gateway_calls"]
-        )
-        deps = rt.clients["dependency"].dependencies_of(request.target_id)
-        assert deps
-        assert not any(
-            d.dependent.id == request.target_id
-            for d in rt.clients["dependency"].stale_dependencies([d.depends_on.id for d in deps])
-        )
-        finishes.append(finish.model_dump(mode="json"))
-    steps = [s for s in w.steps(rt) if s.request_event_id in {r.event_id for r in requests}]
-    assert len(steps) == 3 and all(s.state == "done" for s in steps)
-    return requests, finishes
-
-
 @pytest.mark.parametrize("lost_reply", [False, True], ids=["normal", "lookup-recovery"])
 def test_eight_steps_real_workers_and_http_actions(eight_runtime, lost_reply):
     rt = eight_runtime
     rt.external.lose_reply = lost_reply
-    assert rt.scheduler is None and not hasattr(rt, "extraction") and not rt.attribution_workers
+    assert not hasattr(rt, "extraction") and not rt.attribution_workers
     with w.worker_processes(rt) as workers:
         # Publish synthetic normalized inputs; real workers consume the resulting events.
         evidence, timer_start = recent_evidence()
@@ -380,8 +313,6 @@ def test_eight_steps_real_workers_and_http_actions(eight_runtime, lost_reply):
                 },
             )
         # 3: opt in ONLY now, after rules/attribution are ready. No direct schedule call.
-        # Earlier rename triggers must not discover artifacts created by the timer.
-        wait_for_propagation(rt, workers, "setup settled before starting extraction timer")
         restart_worker(
             rt,
             workers,
@@ -422,12 +353,7 @@ def test_eight_steps_real_workers_and_http_actions(eight_runtime, lost_reply):
             reply = rt.http.get(path)
             assert reply.status_code == 200
             assert {r["id"] for r in reply.json()["items"]} == ids
-        # Establish the normal-flow precondition, rather than measuring the raw
-        # import/rename backlog as correction latency. Read-only barrier; no owner
-        # pumping, history skipping, scheduler writes or larger timeout. This is
-        # deliberately NOT a sustained-load/backlog performance acceptance test.
-        wait_for_propagation(rt, workers, "initial events settled before correction")
-        # 5–6: correction via API -> real ③ -> real ⑤ requests -> real ④ Finish.
+        # Only the attribution changes. Existing notes and action drafts stay as reviewed.
         correction_started = time.monotonic()
         root, correction_body, correction_reply = feedback(
             rt,
@@ -441,26 +367,10 @@ def test_eight_steps_real_workers_and_http_actions(eight_runtime, lost_reply):
                 "expected_version": original.version,
             },
         )
-        expected = {owner.id: "changed", fixed.id: "unchanged", selection.id: "unchanged"}
-
-        def completed():
-            requests = core.requests_for(rt, root)
-            assert len(requests) <= 3
-            if len(requests) != 3:
-                return False
-            ids = {r.event_id for r in requests}
-            steps = [s for s in w.steps(rt) if s.request_event_id in ids]
-            assert not any(s.state == "blocked" for s in steps), steps
-            return len(steps) == 3 and all(s.state == "done" for s in steps)
-
-        w.wait_for(rt, workers, completed, "correction requests and authoritative Finish")
         correction_seconds = time.monotonic() - correction_started
-        assert correction_seconds < 90, "correction submission through Finish exceeded 90s"
-        requests, finishes = verify_trace(rt, root, expected)
-        current = rt.clients["extraction"].get(owner.id)
-        assert isinstance(current, SemanticRecord) and current.version == owner.version + 1
-        assert current.payload["body_md"] == "Synthetic owner: Synthetic B"
-        assert rt.clients["extraction"].get_version(owner.id, owner.version) == owner
+        assert correction_seconds < 90, "correction acknowledgement exceeded 90s"
+        assert not core.requests_for(rt, root)
+        assert rt.clients["extraction"].get(owner.id) == owner
         assert rt.clients["extraction"].get(fixed.id) == fixed
         assert core.rows(rt, "activity") == [activity] and core.rows(rt, "rule_selection") == [
             selection
@@ -469,11 +379,9 @@ def test_eight_steps_real_workers_and_http_actions(eight_runtime, lost_reply):
         assert isinstance(corrected, SemanticRecord) and corrected.writer == "recording_attribution"
         assert corrected.payload["user_protected"] is True
         assert corrected.payload["target_id"] == peer.payload["target_id"]
-        retired = rt.clients["extraction"].get(old_suggestion.id)
-        assert isinstance(retired, SemanticRecord) and retired.superseded
         [suggestion] = core.rows(rt, "action_suggestion")
-        assert suggestion.id != old_suggestion.id and suggestion.payload["state"] == "pending"
-        assert suggestion.payload["artifact_version"] == current.version
+        assert suggestion == old_suggestion and suggestion.payload["state"] == "pending"
+        assert suggestion.payload["artifact_version"] == owner.version
         rt.action_base = f"/v1/actions/{suggestion.id}"
         # 7: review -> owner approved -> HTTP prepare -> owner executing -> one effect.
         review_root, review_body, review_reply = feedback(
@@ -553,16 +461,19 @@ def test_eight_steps_real_workers_and_http_actions(eight_runtime, lost_reply):
         assert reply.status_code == 200 and reply.json()["payload"]["state"] == "executed"
         assert core.api_status(rt, review_root)["status"] == "succeeded"
         # 8: complete provenance via authoritative ① SDK, not unsupported ⑥ system-record routes.
-        verify_trace(rt, root, expected)
+        assert not core.requests_for(rt, root)
         audits = rt.clients["llm_gateway"].query(Query("llm_call", limit=100))
         assert audits.next_cursor is None
-        assert len(audits.items) == len(rt.provider.calls) == 7  # Actions never invoke the model.
+        assert len(audits.items) == len(rt.provider.calls) == 4  # Actions never invoke the model.
         assert {r.id for r in audits.items} == {c.call_id for c in rt.provider.calls}
         assert sum(c.purpose == "segmentation" for c in rt.provider.calls) == 1
-        assert all(
-            c.root_feedback_id == "system" for c in rt.provider.calls if c.request_event_id is None
-        )
-        # All four real processes + API reopen; durable requests/versions/effects must stay fixed.
+        for record in audits.items:
+            audit = LLMCallRecord.model_validate(record.payload)
+            assert audit.status == "success" and audit.request_event_id is None
+            assert audit.caller_module == "extraction" and audit.root_feedback_id == "system"
+            assert audit.model == "synthetic/core-d1"
+            assert "request_text" not in record.payload and "response_text" not in record.payload
+        # All three real processes + API reopen; durable requests/versions/effects must stay fixed.
         kinds = (
             "person_attribution",
             "place_attribution",
@@ -612,8 +523,8 @@ def test_eight_steps_real_workers_and_http_actions(eight_runtime, lost_reply):
         assert [e.event_id for e in new_events[: len(event_ids)]] == event_ids
         assert len(new_events) == len(event_ids) + 1  # Only the fresh no-op feedback raw event.
         assert len(rt.external.calls) == len(rt.external.effects) == 1
-        assert len(rt.provider.calls) == 7
-        assert verify_trace(rt, root, expected)[1] == finishes
+        assert len(rt.provider.calls) == 4
+        assert not core.requests_for(rt, root)
         for module, consumer in w.CONSUMERS.items():
             assert rt.clients[module].deadletters(consumer) == []
         assert datetime.now(UTC) < timer_start + timedelta(hours=1), (
@@ -634,11 +545,9 @@ def test_eight_steps_real_workers_and_http_actions(eight_runtime, lost_reply):
                 "api_lifespans": rt.api_reopens,
                 "raw_counts": raw_counts,
                 "correction_root": root,
-                "correction_submission_to_finish_seconds": round(correction_seconds, 3),
-                "initial_backlog_settled_before_correction": True,
+                "correction_submission_to_ack_seconds": round(correction_seconds, 3),
                 "deadline_seconds": 90,
-                "request_ids": [r.event_id for r in requests],
-                "finish_outcomes": expected,
+                "automatic_reevaluations": 0,
                 "authoritative_llm_calls": len(audits.items),
                 "suggestion_history": states,
                 "external_execute_calls": len(rt.external.calls),

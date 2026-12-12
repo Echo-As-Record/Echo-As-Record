@@ -72,7 +72,7 @@ with GatewayClient(gateway_url, extraction_token, system=SYSTEM) as gateway:
 
 ## 重判与完成
 
-1. 依赖分析发出 `ReevaluationRequested`，活动提取处理 `artifact` 或 `rule_selection`。先查存储是否已有权威结果，用派生的 run ID 记录任务，保留原 `request_event_id`；接纳和 `MarkProcessed(extraction.jobs, event_id)` 同批。
+1. 当前不再自动发布 `ReevaluationRequested`。对已发出的历史请求，活动提取处理 `artifact` 或 `rule_selection`。先查存储是否已有权威结果，用派生的 run ID 记录任务，保留原 `request_event_id`；接纳和 `MarkProcessed(extraction.jobs, event_id)` 同批。
 2. 保留原请求的 root、depth 与额外起因。发现规则已改版或失效时，另记 `execution_additional_causes`，连同原始上下文用于模型网关、业务写入与 Finish；不改原请求。规则类型修订和依赖版本围住提交，评估期间发生候选变更时可能阻塞，不能重发已返回的模型调用来自动重算。
 3. `changed`、`unchanged`、`not_applicable` 向存储写 `FinishReevaluation`，与适用的业务写入和依赖刷新、`MarkProcessed(extraction.completion, request_id)`、run 成功同批。内容不变时不新增业务版本；若规则版本已变，即使正文相同也可能需要新版本。明确的非法输出或模型前重试耗尽可写 `failed`；终态请求不可重排，再处理需要新请求。模型或提交结果未知时不伪造完成。普通归属变化不由活动提取直接消费为模型任务。
 

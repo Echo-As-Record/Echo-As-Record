@@ -27,7 +27,6 @@ MODULES = {
     "location_attribution": "location_attribution",
     "recording_attribution": "recording_attribution",
     "extraction": "extraction.jobs",
-    "dependency": "dependency.changes",
 }
 TOKEN = "z" * 43
 ERROR = {
@@ -277,27 +276,26 @@ def test_missing_worker_image_is_explicit_skip_without_docker(monkeypatch):
 
 def test_overlay_opt_in_policy_without_runtime_claim():
     overlay = yaml.safe_load((ROOT / "deploy/compose.mvp-workers.yaml").read_text())
-    assert set(overlay["services"]) == {"mvp-extraction", "mvp-dependency"}
-    for module in ("extraction", "dependency"):
-        service = overlay["services"]["mvp-" + module]
-        assert service["profiles"] == ["mvp-workers"]
-        assert service["user"] == "10001:10001"
-        assert service["read_only"] is True
-        assert service["cap_drop"] == ["ALL"]
-        assert service["security_opt"] == ["no-new-privileges:true"]
-        assert service["mem_limit"] == "512m" and service["cpus"] == 1.0
-        assert service["pids_limit"] == 128 and service["deploy"]["replicas"] == 1
-        assert service["restart"] == "no" and service["stop_grace_period"] == "5m"
-        assert service["depends_on"] == {"storage": {"condition": "service_healthy"}}
-        assert service["networks"] == ["frontend"]
-        assert service["volumes"] == ["mvp_" + module + "_state:/state"]
-        assert service["secrets"] == [
-            {
-                "source": "mvp_" + module + "_config",
-                "target": "worker-config.json",
-            }
-        ]
-        assert not {"environment", "ports", "command", "entrypoint"} & service.keys()
+    assert set(overlay["services"]) == {"mvp-extraction"}
+    service = overlay["services"]["mvp-extraction"]
+    assert service["profiles"] == ["mvp-workers"]
+    assert service["user"] == "10001:10001"
+    assert service["read_only"] is True
+    assert service["cap_drop"] == ["ALL"]
+    assert service["security_opt"] == ["no-new-privileges:true"]
+    assert service["mem_limit"] == "512m" and service["cpus"] == 1.0
+    assert service["pids_limit"] == 128 and service["deploy"]["replicas"] == 1
+    assert service["restart"] == "no" and service["stop_grace_period"] == "5m"
+    assert service["depends_on"] == {"storage": {"condition": "service_healthy"}}
+    assert service["networks"] == ["frontend"]
+    assert service["volumes"] == ["mvp_extraction_state:/state"]
+    assert service["secrets"] == [
+        {
+            "source": "mvp_extraction_config",
+            "target": "worker-config.json",
+        }
+    ]
+    assert not {"environment", "ports", "command", "entrypoint"} & service.keys()
 
 
 def test_compose_real_parser_with_only_synthetic_inputs(task, tmp_path):
@@ -362,11 +360,10 @@ def test_compose_real_parser_with_only_synthetic_inputs(task, tmp_path):
 def test_image_imports_help_and_effective_runtime_hardening(task):
     program = r"""
 import errno, json, os, pathlib, stat
-import ear_recording_attribution, ear_location_attribution, ear_extraction, ear_dependency
+import ear_recording_attribution, ear_location_attribution, ear_extraction
 from ear_recording_attribution.service import AttributionService as VoiceService
 from ear_location_attribution.service import AttributionService as PlaceService
 from ear_extraction.orchestration import ExtractionService
-from ear_dependency.remote import RemoteDependencyService
 assert os.geteuid() == os.getegid() == 10001
 p = pathlib.Path('/app/mvp_worker.py')
 assert p.stat().st_uid == 0 and stat.S_IMODE(p.stat().st_mode) == 0o444
@@ -388,7 +385,7 @@ quota, period = pathlib.Path('/sys/fs/cgroup/cpu.max').read_text().split()
 assert int(quota) == int(period)
 assert {p.name for p in pathlib.Path('/sys/class/net').iterdir()} == {'lo'}
 print(json.dumps({'uid': os.geteuid(), 'modules': [m.__file__ for m in
-    (ear_recording_attribution, ear_location_attribution, ear_extraction, ear_dependency)],
+    (ear_recording_attribution, ear_location_attribution, ear_extraction)],
     'caps': 0, 'no_new_privs': True}))
 """
     name, _ = task.python(program)
@@ -515,8 +512,7 @@ assert init_core_identities(DSN, output)
 credentials = json.loads(output.read_text())['credentials']
 for module, consumer in [('recording_attribution', 'recording_attribution'),
                          ('location_attribution', 'location_attribution'),
-                         ('extraction', 'extraction.jobs'),
-                         ('dependency', 'dependency.changes')]:
+                         ('extraction', 'extraction.jobs')]:
     config = dict(module=module, consumer=consumer, storage_url='http://storage:8000',
                   storage_token=credentials[module]['token'],
                   journal_namespace='isolated-image-' + module, state_dir='/state',
@@ -550,19 +546,15 @@ from ear_storage_client.remote import RemoteStorageClient
 credentials = json.loads(Path('/run/secrets/ear/core/identities.json').read_text())['credentials']
 clients = {m: RemoteStorageClient(credentials[m]['token'], 'http://127.0.0.1:8000')
            for m in ('adapter', 'recording_attribution', 'location_attribution',
-                     'extraction', 'dependency')}
+                     'extraction')}
 try:
-    state = clients['dependency'].scheduler_state()
-    assert state['coverage_complete'] is True
-    assert all(state['owners'][m]['can_receive']
-               for m in ('recording_attribution','location_attribution', 'extraction'))
     assert clients['extraction'].count(Query('extraction_run')) == 0
     now = datetime.now(UTC)
     raw = NewSequentialRecord(id=new_id(), data_type='gps_point', event_start=now, event_end=now,
                        collection_channel_id='synthetic-image', preprocessor_id='gps',
                        preprocessor_version='image-smoke', display_text='Synthetic GPS point',
                        dedup_key='image-smoke',
-                       payload={'latitude': 0.0, 'longitude': 0.0})
+                       payload={'latitude': 0.0, 'longitude': 0.0, 'accuracy_m': None})
     event = clients['adapter'].write([AppendRaw(raw)], Context.system()).check().events[0]
     cfg = RelayConfig(servers=('nats://nats:4222',), token='synthetic-only',
                       stream='EAR_IMAGE_SMOKE', prefix='ear_image_smoke', timeout=2,
@@ -571,11 +563,12 @@ try:
         asyncio.run(run_relay(RelayStore('postgresql://postgres:synthetic-only@postgres:5432/ear',
                                         cfg), once=True))
         attrs = clients['location_attribution'].query(Query('place_attribution')).items
-        if attrs and clients['dependency'].is_processed('dependency.changes', event.event_id):
+        if attrs and clients['location_attribution'].is_processed(
+                'location_attribution', event.event_id):
             assert len(attrs) == 1 and attrs[0].payload['subject_id'] == raw.id
             assert clients['extraction'].count(Query('extraction_run')) == 0
             print(json.dumps({'gps_id': raw.id, 'attribution_id': attrs[0].id,
-                              'coverage_complete': True, 'scheduled_runs': 0}))
+                              'scheduled_runs': 0}))
             break
         time.sleep(.15)
     else:

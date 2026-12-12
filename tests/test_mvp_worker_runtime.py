@@ -1,4 +1,4 @@
-"""Real ③/④/⑤ CLI children + loopback HTTP and disposable PG/NATS, fake model.
+"""Real ③/④ CLI children + loopback HTTP and disposable PG/NATS, fake model.
 
 No in-process owner handlers, fake Finish, external provider/calendar, ear-dev,
 image build or production data. HTTP/gateway/provider and explicit relay ticks
@@ -18,17 +18,9 @@ from pathlib import Path
 
 import pytest
 from ear_contracts import (
-    Cause,
     LLMCallRecord,
     ReevaluationRequested,
-    SemanticRecord,
-    TracedCause,
-    new_id,
-    utcnow,
 )
-from ear_contracts.events import unique_traces
-from ear_dependency.domain import SCHEMA, Step
-from ear_extraction.orchestration import COMPLETION_CONSUMER
 from ear_storage.core_deployment import init_core_identities
 from ear_storage_client import Query
 
@@ -64,7 +56,6 @@ CONSUMERS = {
     "recording_attribution": "recording_attribution",
     "location_attribution": "location_attribution",
     "extraction": "extraction.jobs",
-    "dependency": "dependency.changes",
 }
 
 
@@ -102,8 +93,6 @@ def wait_for(rt, workers, condition, label, *, timeout=90):
             return
         time.sleep(0.15)
     # Capture synthetic metadata BEFORE fixture teardown removes the database.
-    # A deadline/blocked graph remains a failure, never a skip or fake completion.
-    propagation = rt.clients["dependency"].query(Query("propagation_record", limit=100))
     runs = rt.clients["extraction"].query(Query("extraction_run", limit=100))
     print(
         "WORKER_PROCESS_BLOCKER "
@@ -113,8 +102,6 @@ def wait_for(rt, workers, condition, label, *, timeout=90):
                 "workers": {
                     w.module: {"pid": w.process.pid, "exit": w.process.poll()} for w in workers
                 },
-                "propagation": [r.payload for r in propagation.items],
-                "propagation_has_more": propagation.next_cursor is not None,
                 "runs": [
                     {
                         "id": r.id,
@@ -164,7 +151,6 @@ def worker_processes(rt):
     workers = []
     failures = []
     try:
-        # Owners register first; dependency then proves actual scheduler authority.
         for module, consumer in CONSUMERS.items():
             state = directory / module
             state.mkdir(mode=0o700)
@@ -259,62 +245,13 @@ def command(rt, workers, module, value):
     return fid
 
 
-def steps(rt):
-    page = rt.clients["dependency"].query(
-        Query("propagation_record", where={"schema_tag": SCHEMA, "record_kind": "step"})
-    )
-    assert page.next_cursor is None, "smoke must not silently truncate scheduler evidence"
-    return [Step.model_validate(item.payload) for item in page.items]
-
-
-def requests_with_root(stream, root):
-    # Setup renames can coalesce with the correction before dispatch.
-    return [
-        e
-        for e in stream
-        if isinstance(e, ReevaluationRequested)
-        and (
-            e.root_feedback_id == root
-            or any(t.root_feedback_id == root for t in e.additional_causes)
-        )
-    ]
-
-
-def test_requests_with_root_includes_primary_and_additional_causes():
-    primary, additional = new_id(), new_id()
-    cause = Cause(data_type="person", data_id=new_id(), old_version=1, new_version=2)
-    correction = Cause(
-        data_type="person_attribution", data_id=new_id(), old_version=1, new_version=2
-    )
-    request = ReevaluationRequested(
-        event_id=new_id(),
-        occurred_at=utcnow(),
-        target_type="artifact",
-        target_id=new_id(),
-        cause=cause,
-        change_description="Synthetic merged changes",
-        root_feedback_id=primary,
-        depth=1,
-        additional_causes=(TracedCause(cause=correction, root_feedback_id=additional, depth=1),),
-    )
-    assert requests_with_root([request], primary) == [request]
-    assert requests_with_root([request], additional) == [request]
-    assert requests_with_root([request], new_id()) == []
-
-
 @pytest.mark.postgres
 @pytest.mark.nats
-def test_public_initialization_and_four_real_worker_processes(core_http_runtime):
+def test_public_initialization_and_three_real_worker_processes(core_http_runtime):
     rt = core_http_runtime
-    assert rt.scheduler is None and not hasattr(rt, "attribution")
+    assert not hasattr(rt, "attribution")
     assert not hasattr(rt, "extraction")
     with worker_processes(rt) as workers:
-        state = rt.clients["dependency"].scheduler_state()
-        assert state["coverage_complete"] is True
-        for module in ("recording_attribution", "location_attribution", "extraction"):
-            assert state["owners"][module]["enabled"] is True
-            assert state["owners"][module]["can_receive"] is True
-            assert state["owners"][module]["online"] is None
         # Reverify the same bundle against the actual registered consumers.
         assert init_core_identities(rt.dsn, rt.identity_output) is False
         publish(rt.clients["adapter"], observations())
@@ -338,9 +275,8 @@ def test_public_initialization_and_four_real_worker_processes(core_http_runtime)
         original, peer = [a for a in attrs if a.payload["target_type"] == "person"]
         assert len(rows(rt, "person")) == 2 and len(rows(rt, "place")) == 1
         rt.provider.subject = original.payload["subject_id"]
-        rename_roots = set()
         for attr, name in ((original, "Synthetic A"), (peer, "Synthetic B")):
-            rename_root = command(
+            command(
                 rt,
                 workers,
                 "attribution",
@@ -350,30 +286,6 @@ def test_public_initialization_and_four_real_worker_processes(core_http_runtime)
                     "name": name,
                 },
             )
-            rename_roots.add(rename_root)
-
-        def renames_settled():
-            # Feedback acceptance is NOT completion of its derived dependency work.
-            # Let the actual scheduler settle setup before later artifacts exist;
-            # otherwise delayed setup triggers coalesce into the correction round.
-            page = rt.clients["dependency"].query(
-                Query("propagation_record", where={"record_kind": "trigger"}, limit=100)
-            )
-            assert page.next_cursor is None
-            triggers = [
-                r.payload
-                for r in page.items
-                if r.payload["event"]["data_type"] == "person"
-                and r.payload["event"]["root_feedback_id"] in rename_roots
-            ]
-            assert not any(t["status"] == "blocked" for t in triggers)
-            return {t["event"]["root_feedback_id"] for t in triggers} == rename_roots and all(
-                t["status"] == "closed" for t in triggers
-            )
-
-        wait_for(
-            rt, workers, renames_settled, "both setup renames closed by scheduler", timeout=180
-        )
         for instruction in ("owner", "fixed"):
             command(
                 rt,
@@ -427,88 +339,28 @@ def test_public_initialization_and_four_real_worker_processes(core_http_runtime)
                 "expected_version": original.version,
             },
         )
-        expected = {owner.id: "artifact", fixed.id: "artifact", selection.id: "rule_selection"}
-
-        def completed():
-            requests = requests_with_root(events(rt), root)
-            assert len(requests) <= 3
-            if len(requests) != 3:
-                return False
-            assert {r.target_id: r.target_type for r in requests} == expected
-            if any(
-                rt.clients["dependency"].get_reevaluation_result(r.event_id) is None
-                for r in requests
-            ):
-                return False
-            finished = [
-                s for s in steps(rt) if s.request_event_id in {r.event_id for r in requests}
-            ]
-            assert not any(s.state == "blocked" for s in finished), finished
-            return len(finished) == 3 and all(s.state == "done" for s in finished)
-
-        # This phase includes draining the setup backlog, then three serial
-        # extraction runs and the scheduler's authoritative Finish polls. Slow
-        # runners can exhaust 90 s while all workers are still making progress.
-        reevaluation_started = time.monotonic()
-        wait_for(
-            rt,
-            workers,
-            completed,
-            "dependency requests and authoritative extraction Finish",
-            timeout=180,
-        )
-        reevaluation_seconds = time.monotonic() - reevaluation_started
-        requests = requests_with_root(events(rt), root)
-        outcomes = {}
-        for request in requests:
-            finish = rt.clients["dependency"].get_reevaluation_result(request.event_id)
-            assert finish is not None
-            assert (
-                finish.root_feedback_id == request.root_feedback_id
-                and finish.depth == request.depth
-            )
-            assert finish.additional_causes == request.additional_causes
-            assert finish.request_event_id == request.event_id
-            assert rt.clients["extraction"].is_processed(COMPLETION_CONSUMER, request.event_id)
-            outcomes[request.target_id] = finish.outcome
-        assert outcomes == {owner.id: "changed", fixed.id: "unchanged", selection.id: "unchanged"}
-        current = rt.clients["extraction"].get(owner.id)
-        assert isinstance(current, SemanticRecord) and current.version == owner.version + 1
-        assert current.payload["body_md"] == "Synthetic owner: Synthetic B"
-        assert rt.clients["extraction"].get_version(owner.id, owner.version) == owner
+        relay(rt)
+        assert not any(isinstance(e, ReevaluationRequested) for e in events(rt))
+        assert rt.clients["extraction"].get(owner.id) == owner
         assert rt.clients["extraction"].get(fixed.id) == fixed
         assert rows(rt, "activity") == [activity] and rows(rt, "rule_selection") == [selection]
         corrected = rt.clients["recording_attribution"].get(original.id)
         assert corrected is not None and corrected.payload["user_protected"] is True
         assert corrected.payload["target_id"] == peer.payload["target_id"]
-        retired = rt.clients["extraction"].get(suggestion.id)
-        assert isinstance(retired, SemanticRecord) and retired.superseded
-        [replacement] = rows(rt, "action_suggestion")
-        assert replacement.id != suggestion.id and replacement.payload["state"] == "pending"
-        assert replacement.payload["artifact_version"] == current.version
-
-        for target in expected:
-            deps = rt.clients["dependency"].dependencies_of(target)
-            assert deps
-            stale = rt.clients["dependency"].stale_dependencies([d.depends_on.id for d in deps])
-            assert not any(d.dependent.id == target for d in stale)
+        assert rows(rt, "action_suggestion") == [suggestion]
         timeline = rt.http.get("/v1/timeline")
         assert timeline.status_code == 200
         assert [r["id"] for r in timeline.json()["items"]] == [activity.id]
         visible = rt.http.get("/v1/records/artifact")
         assert visible.status_code == 200
         assert {r["payload"]["body_md"] for r in visible.json()["items"]} == {
-            "Synthetic owner: Synthetic B",
+            "Synthetic owner: Synthetic A",
             "Synthetic unchanged note.",
         }
-        by_request = {r.event_id: r for r in requests}
-        calls = [c for c in rt.provider.calls if c.request_event_id in by_request]
-        assert len(calls) == 3
-        assert {c.request_event_id for c in calls} == set(by_request)
         audits = rt.clients["llm_gateway"].query(Query("llm_call"))
         assert audits.next_cursor is None
         assert {r.id for r in audits.items} == {c.call_id for c in rt.provider.calls}
-        assert len(audits.items) == len(rt.provider.calls) == 7
+        assert len(audits.items) == len(rt.provider.calls) == 4
         assert sum(c.purpose == "segmentation" for c in rt.provider.calls) == 1
         for call in rt.provider.calls:
             record = next(r for r in audits.items if r.id == call.call_id)
@@ -527,33 +379,13 @@ def test_public_initialization_and_four_real_worker_processes(core_http_runtime)
             assert audit.request_event_id == call.request_event_id
             assert audit.usage is None
             assert "request_text" not in record.payload and "response_text" not in record.payload
-            if call.request_event_id in by_request:
-                request = by_request[call.request_event_id]
-                assert (
-                    call.root_feedback_id == request.root_feedback_id
-                    and call.depth == request.depth
-                )
-                assert call.additional_causes == request.additional_causes
-                assert call.purpose == (
-                    "selection" if request.target_type == "rule_selection" else "reevaluation"
-                )
-                primary = TracedCause(
-                    cause=request.cause,
-                    root_feedback_id=request.root_feedback_id,
-                    depth=request.depth,
-                )
-                # The audit canonicalizes its traces; the primary need not sort last.
-                assert audit.additional_causes == unique_traces(
-                    (primary, *request.additional_causes)
-                )
-            else:
-                assert call.root_feedback_id == extract_root and call.request_event_id is None
+            assert call.root_feedback_id == extract_root and call.request_event_id is None
         assert api_status(rt, extract_root)["status"] == "succeeded"
         assert api_status(rt, root)["status"] == "succeeded"
         for module, consumer in CONSUMERS.items():
             assert rt.clients[module].deadletters(consumer) == []
         assert_alive(workers)
-        assert not hasattr(rt, "extraction") and rt.scheduler is None
+        assert not hasattr(rt, "extraction")
     assert all(w.process.returncode == 0 for w in workers)
     print(
         "WORKER_PROCESS_OBSERVATION "
@@ -566,9 +398,6 @@ def test_public_initialization_and_four_real_worker_processes(core_http_runtime)
                 "postgres_nats_temporary_containers": True,
                 "model": "synthetic_provider_only",
                 "authoritative_llm_calls": len(audits.items),
-                "completed_requests": len(requests),
-                "reevaluation_seconds": round(reevaluation_seconds, 2),
-                "outcomes": outcomes,
                 "external_actions_executed": False,
                 "outbox_events": len(events(rt)),
             },

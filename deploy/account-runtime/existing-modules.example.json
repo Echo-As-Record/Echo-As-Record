@@ -28,10 +28,6 @@
         "name": "ear-runtime-alpha-extraction",
         "account": "alpha"
       },
-      "alpha-dependency": {
-        "name": "ear-runtime-alpha-dependency",
-        "account": "alpha"
-      },
       "bravo-recordings": {
         "name": "ear-runtime-bravo-recordings",
         "account": "bravo"
@@ -46,10 +42,6 @@
       },
       "bravo-extraction": {
         "name": "ear-runtime-bravo-extraction",
-        "account": "bravo"
-      },
-      "bravo-dependency": {
-        "name": "ear-runtime-bravo-dependency",
         "account": "bravo"
       },
       "alpha-recording-attribution": {
@@ -149,28 +141,6 @@
         "worker-config.json"
       ]
     },
-    "dependency": {
-      "image": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
-      "argv": [
-        "--config",
-        {
-          "secret": "worker-config.json"
-        }
-      ],
-      "uid": 10001,
-      "gid": 10001,
-      "cpu_millis": 500,
-      "memory_mib": 256,
-      "mounts": {
-        "dependency": {
-          "target": "/state",
-          "read_only": false
-        }
-      },
-      "secrets": [
-        "worker-config.json"
-      ]
-    },
     "recording-attribution": {
       "image": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
       "argv": [
@@ -224,7 +194,6 @@
         "scratch": "alpha-scratch",
         "geo-cache": "alpha-geo-cache",
         "extraction": "alpha-extraction",
-        "dependency": "alpha-dependency",
         "recording-attribution": "alpha-recording-attribution",
         "location-attribution": "alpha-location-attribution"
       },
@@ -250,12 +219,6 @@
             "worker-config.json": "EAR_ACCOUNT_ALPHA__EXTRACTION_WORKER_CONFIG_JSON"
           }
         },
-        "dependency": {
-          "profile": "dependency",
-          "secrets": {
-            "worker-config.json": "EAR_ACCOUNT_ALPHA__DEPENDENCY_WORKER_CONFIG_JSON"
-          }
-        },
         "recording-attribution": {
           "profile": "recording-attribution",
           "secrets": {
@@ -277,7 +240,6 @@
         "scratch": "bravo-scratch",
         "geo-cache": "bravo-geo-cache",
         "extraction": "bravo-extraction",
-        "dependency": "bravo-dependency",
         "recording-attribution": "bravo-recording-attribution",
         "location-attribution": "bravo-location-attribution"
       },
@@ -301,12 +263,6 @@
           "profile": "extraction",
           "secrets": {
             "worker-config.json": "EAR_ACCOUNT_BRAVO__EXTRACTION_WORKER_CONFIG_JSON"
-          }
-        },
-        "dependency": {
-          "profile": "dependency",
-          "secrets": {
-            "worker-config.json": "EAR_ACCOUNT_BRAVO__DEPENDENCY_WORKER_CONFIG_JSON"
           }
         },
         "recording-attribution": {

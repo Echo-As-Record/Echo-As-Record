@@ -6,7 +6,6 @@ The service admission gate, not caller fields, must authorize scheduling writes.
 
 from __future__ import annotations
 
-from contextlib import closing
 from dataclasses import replace
 
 import pytest
@@ -19,9 +18,6 @@ from ear_contracts import (
     VersionRef,
     new_id,
 )
-from ear_dependency import CommitJournal, RemoteDependencyService
-from ear_dependency.authority import SchedulerBlocked
-from ear_dependency.domain import Step, Trigger
 from ear_storage import AuthOperator, PostgresStorage, StorageService, bootstrap, migrate
 from ear_storage.core_deployment import core_identity_policies, core_mvp_registry
 from ear_storage.http import create_app
@@ -72,12 +68,18 @@ def seed(dsn, registry):
 
 
 def step_for(target, cause):
-    return Step(
-        target_id=target,
-        target_type="artifact",
-        target_version=1,
-        causes=[TracedCause(cause=cause, root_feedback_id="system", depth=1)],
-    )
+    return {
+        "schema_tag": "dependency_core_v1",
+        "record_kind": "step",
+        "id": new_id(),
+        "state": "pending",
+        "target_id": target,
+        "target_type": "artifact",
+        "target_version": 1,
+        "causes": [
+            TracedCause(cause=cause, root_feedback_id="system", depth=1).model_dump(mode="json")
+        ],
+    }
 
 
 def outbox_count(dsn):
@@ -116,7 +118,7 @@ def security(pg_dsn):
     )
 
 
-def test_original_peer_probe_cannot_inject_pending_step(security, tmp_path):
+def test_original_peer_probe_cannot_inject_pending_step(security):
     a = security
     peer = a["operator"].issue_principal("dependency", read_types=["propagation_record"])
     step = step_for(a["target"], a["cause"])
@@ -130,15 +132,9 @@ def test_original_peer_probe_cannot_inject_pending_step(security, tmp_path):
             )
         assert limited.get(a["source"]) is None and limited.get(a["target"]) is None
         with pytest.raises(PermissionDenied, match="access denied"):
-            limited.write(
-                [PutSystemRecord("propagation_record", step.id, step.model_dump(mode="json"))], SYS
-            )
-        with (
-            sdk(http, a["full"]) as full,
-            closing(CommitJournal(tmp_path / "journal", namespace="probe")) as journal,
-        ):
-            RemoteDependencyService(full, journal=journal).tick()
-            assert full.get_system_record(step.id) is None
+            limited.write([PutSystemRecord("propagation_record", step["id"], step)], SYS)
+        with sdk(http, a["full"]) as full:
+            assert full.get_system_record(step["id"]) is None
     assert outbox_count(a["dsn"]) == 0
 
 
@@ -167,19 +163,22 @@ def test_every_partial_identity_denied_queue_control_and_overwrite(security, mis
     peer = a["operator"].issue_principal("dependency", read_types=reads, subscribe_types=subs)
     full = a["service"].client(a["full"].token)
     step = step_for(a["target"], a["cause"])
-    original = PutSystemRecord("propagation_record", step.id, step.model_dump(mode="json"))
+    original = PutSystemRecord("propagation_record", step["id"], step)
     full.write([original], SYS).check()
-    before = full.get_system_record(step.id)
+    before = full.get_system_record(step["id"])
     payloads = [
-        step.model_dump(mode="json"),
-        step.model_copy(
-            update={
-                "state": "intent",
-                "owner": "extraction",
-                "authority_revision": full.scheduler_state()["coverage_revision"],
-            }
-        ).model_dump(mode="json"),
-        Trigger(event=a["event"]).model_dump(mode="json"),
+        step,
+        {
+            **step,
+            "state": "intent",
+            "owner": "extraction",
+            "authority_revision": full.scheduler_state()["coverage_revision"],
+        },
+        {
+            "schema_tag": "dependency_core_v1",
+            "record_kind": "trigger",
+            "event": a["event"].model_dump(mode="json"),
+        },
         {
             "schema_tag": "dependency_runtime_v1",
             "consumer": "dependency.changes",
@@ -198,7 +197,7 @@ def test_every_partial_identity_denied_queue_control_and_overwrite(security, mis
     ]
     with TestClient(create_app(a["service"])) as http, sdk(http, peer) as limited:
         for payload in payloads:
-            for rid, revision in ((new_id(), None), (step.id, before.revision)):
+            for rid, revision in ((new_id(), None), (step["id"], before.revision)):
                 with pytest.raises(PermissionDenied, match="access denied"):
                     limited.write(
                         [
@@ -208,53 +207,45 @@ def test_every_partial_identity_denied_queue_control_and_overwrite(security, mis
                         ],
                         SYS,
                     )
-    assert full.get_system_record(step.id) == before
-    assert len(full.system_history(step.id)) == 1
+    assert full.get_system_record(step["id"]) == before
+    assert len(full.system_history(step["id"])) == 1
     assert outbox_count(a["dsn"]) == 0
 
 
-def test_full_writer_replay_restore_and_revoked_diagnostic_fail_closed(security, tmp_path):
+def test_full_writer_replay_restore_and_revoked_diagnostic_fail_closed(security):
     a = security
     step = step_for(a["target"], a["cause"])
-    op = PutSystemRecord("propagation_record", step.id, step.model_dump(mode="json"))
+    op = PutSystemRecord("propagation_record", step["id"], step)
     request_id = new_id()
     with TestClient(create_app(a["service"])) as http, sdk(http, a["full"]) as full:
         receipt = full.write([op], SYS, request_id=request_id).check()
         assert full.write([op], SYS, request_id=request_id).check() == receipt
         sid = full.create_snapshot()["snapshot_id"]
-        assert full.read_snapshot(sid).get_system_record(step.id) is not None
+        assert full.read_snapshot(sid).get_system_record(step["id"]) is not None
         a["operator"].set_grants(a["full"].principal_id, read_types=["propagation_record"])
         with pytest.raises(PermissionDenied):
             full.write([op], SYS, request_id=request_id)
         with pytest.raises(PermissionDenied):
-            full.read_snapshot(sid).get_system_record(step.id)
-        with closing(CommitJournal(tmp_path / "denied", namespace="diagnostic")) as journal:
-            worker = RemoteDependencyService(full, journal=journal)
-            # Explicit local failure: blocked diagnostics cannot be persisted either.
-            with pytest.raises(SchedulerBlocked, match="write_denied"):
-                worker.tick()
-            assert journal.pending("runtime") is not None
-            assert full.get_system_record(worker.status_id) is None
+            full.read_snapshot(sid).get_system_record(step["id"])
+        diagnostic = PutSystemRecord("propagation_record", new_id(), {"status": "blocked"})
+        with pytest.raises(PermissionDenied):
+            full.write([diagnostic], SYS)
+        assert full.get_system_record(diagnostic.id) is None
         assert outbox_count(a["dsn"]) == 0
         a["operator"].set_grants(
             a["full"].principal_id,
             read_types=a["policy"].reads,
             subscribe_types=a["policy"].subscriptions,
         )
-        # Restore a legitimate persisted step with a new service/worker, not a new admission.
+        # Reopening storage must not advance the persisted step or publish a request.
         with (
             TestClient(create_app(StorageService(a["dsn"]))) as restarted_http,
             sdk(restarted_http, a["full"]) as restarted,
-            closing(CommitJournal(tmp_path / "restored", namespace="restore")) as journal,
         ):
-            RemoteDependencyService(restarted, journal=journal).tick()
-            saved = restarted.get_system_record(step.id)
-            assert saved is not None
-            assert saved.payload["state"] == "requested"
-            assert saved.payload["authority_revision"]
-            captured = restarted.read_snapshot(sid).get_system_record(step.id)
-            assert captured is not None and captured.payload["state"] == "pending"
-        assert outbox_count(a["dsn"]) == 1
+            saved = restarted.get_system_record(step["id"])
+            assert saved is not None and saved.payload["state"] == "pending"
+            assert restarted.read_snapshot(sid).get_system_record(step["id"]) == saved
+        assert outbox_count(a["dsn"]) == 0
 
 
 def test_plugin_with_complete_reads_cannot_write_propagation(security):
@@ -306,7 +297,7 @@ def test_original_mixed_provenance_probe_fails_closed(pg_dsn, missing):
                         PutSystemRecord(
                             "propagation_record",
                             new_id(),
-                            step_for(target, cause).model_dump(mode="json"),
+                            step_for(target, cause),
                         )
                     ],
                     SYS,

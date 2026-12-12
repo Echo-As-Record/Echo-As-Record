@@ -202,7 +202,7 @@ def project_receipt(record: SystemRecord, feedback: RawRecord, kind: str) -> dic
 def attribution_status(client: RemoteStorageClient, feedback: RawRecord) -> dict[str, Any]:
     command = feedback.payload.get("command")
     kind = command.get("kind") if isinstance(command, dict) else None
-    if not isinstance(kind, str) or kind not in PENDING_FIELDS or kind == "reevaluate_related":
+    if not isinstance(kind, str) or kind not in PENDING_FIELDS:
         raise invalid_result()
     # Query FIRST: registry is ACL-filtered. An absent entry may mean revoked read
     # access, not an absent consumer. Let actual PermissionDenied propagate as 403.

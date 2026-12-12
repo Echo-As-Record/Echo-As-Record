@@ -5,7 +5,7 @@ from threading import Barrier
 
 import pytest
 from ear_api.models import FeedbackInput
-from ear_contracts import DataChanged, SemanticRecord, new_id
+from ear_contracts import DataChanged, SemanticRecord, VersionRef, new_id
 from ear_location_attribution.feedback import feedback_result_id
 from ear_location_attribution.planning import BusinessPlanner
 from ear_location_attribution.service import AttributionService
@@ -337,7 +337,7 @@ def test_unknown_with_refs_rejected_not_repaired_or_moved():
     assert client.count(Query("place")) == 1 and client.get_system_record(STATE_ID) == before
 
 
-@pytest.mark.parametrize("late_fault", ["collision", "missing_dependencies"])
+@pytest.mark.parametrize("late_fault", ["collision", "conflicting_source_versions"])
 def test_late_failure_no_half_write_including_fence_receipt_and_marker(late_fault):
     storage, client, service = setup()
     e = append(storage, "gps_point")
@@ -356,7 +356,14 @@ def test_late_failure_no_half_write_including_fence_receipt_and_marker(late_faul
         )
         assert present(result.conflict).reason == "id_exists"
     else:
-        ops = [op for op in ops if not isinstance(op, RegisterDependencies)]
+        # Omission is valid; explicitly contradictory sources must still abort the batch.
+        ops.append(
+            RegisterDependencies(
+                "place_attribution",
+                original.id,
+                [VersionRef(data_type="place", id=target, version=v) for v in (1, 2)],
+            )
+        )
         with pytest.raises(InvalidRequest):
             client.write(
                 [*ops, MarkProcessed("location_attribution", event.event_id)],

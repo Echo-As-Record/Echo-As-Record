@@ -31,7 +31,6 @@ PENDING_FIELDS = {
     "rename": {"target_id", "name"},
     "create_place": {"name", "gps_ids"},
     "reattribute_range": {"interval"},
-    "reevaluate_related": {"previous_target_id", "new_target_id"},
 }
 
 
@@ -74,7 +73,6 @@ class PendingCommand(BaseModel):
         "rename",
         "create_place",
         "reattribute_range",
-        "reevaluate_related",
     ]
     target_id: Id | None = None
     subject_id: Id | None = None
@@ -114,17 +112,13 @@ class PendingCommand(BaseModel):
             raise ValueError("duplicate points")
         if self.kind == "reattribute_range":
             Interval.model_validate(self.interval)
-        if self.kind == "reevaluate_related" and not (
-            self.previous_target_id and self.new_target_id
-        ):
-            raise ValueError("both related targets required")
         return self
 
 
 class FeedbackInput(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
     request_id: Id
-    module: Literal["extraction", "attribution", "dependency"]
+    module: Literal["extraction", "attribution"]
     command: dict[str, Any]
 
     @model_validator(mode="before")
@@ -153,8 +147,6 @@ class FeedbackInput(BaseModel):
             # Validation/serialization semantics remain the existing ④ Command's.
             return Command.model_validate(value).model_dump(mode="json")
         pending = PendingCommand.model_validate(self.command)
-        if (self.module == "dependency") != (pending.kind == "reevaluate_related"):
-            raise ValueError("command owner mismatch")
         return pending.model_dump(mode="json")
 
 

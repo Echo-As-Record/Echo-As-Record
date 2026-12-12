@@ -301,7 +301,7 @@ def test_current_history_timeline_and_permission_passthrough(gateway):
     assert client.get("/v1/timeline?start=2026-01-01", headers=headers()).status_code == 422
 
 
-def test_pending_contract_and_real_business_status(gateway):
+def test_retired_scheduler_rejected_and_real_business_status(gateway):
     client, fake, _ = gateway
     pending = command(
         module="dependency",
@@ -311,9 +311,11 @@ def test_pending_contract_and_real_business_status(gateway):
             "new_target_id": new_id(),
         },
     )
-    result = client.post("/v1/feedback", headers=headers(), json=pending)
-    assert result.status_code == 202
-    assert result.json()["integration"] == "pending_contract"
+    before = len(fake.storage.events)
+    for module in ("dependency", "attribution"):
+        result = client.post("/v1/feedback", headers=headers(), json={**pending, "module": module})
+        assert result.status_code == 422
+    assert len(fake.storage.events) == before
     feedback = client.post("/v1/feedback", headers=headers(), json=command()).json()
     fid = feedback["feedback_id"]
     url = "/v1/feedback/" + fid + "/status"

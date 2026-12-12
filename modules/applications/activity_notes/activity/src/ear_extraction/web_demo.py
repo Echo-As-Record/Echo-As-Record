@@ -14,12 +14,11 @@ from pathlib import Path
 from typing import cast
 from urllib.parse import urlsplit
 
-from ear_contracts import Cause, new_id
+from ear_contracts import new_id
 from ear_storage_client import (
     AppendRaw,
     Context,
     Create,
-    PublishReevaluation,
     Query,
     Update,
     iter_query,
@@ -218,39 +217,11 @@ class DemoSession:
             ],
             context,
         ).check()
-        # Simulated ⑤ uses shared dependency lookup, never directly edits an artifact.
-        dependency = self.storage.client("dependency")
-        targets = {
-            d.dependent.id
-            for d in dependency.stale_dependencies([attr.id])
-            if d.dependent.data_type == "artifact"
-        }
-        dependency.write(
-            [
-                PublishReevaluation(
-                    "artifact",
-                    target,
-                    Cause(
-                        data_type="person_attribution",
-                        data_id=attr.id,
-                        old_version=attr.version,
-                        new_version=attr.version + 1,
-                    ),
-                    "说话人 A 从合成人物甲纠正为合成人物乙",
-                )
-                for target in targets
-            ],
-            context.deeper(),
-        ).check()
         self.storage.run_until_idle()
-        self.service.drain()
-        self.storage.run_until_idle()
-        if any(r.payload["status"] != "succeeded" for r in self.service.runs()):
-            raise ValueError("重判未完成，请查看任务状态或重置演示。")
         self.steps.append(
             {
-                "title": "归属纠正并完成重判",
-                "detail": "活动保持不变，待办负责人变为乙；未审核提醒重新生成。",
+                "title": "归属已纠正",
+                "detail": "仅更新说话人归属，已有活动、待办和提醒建议保持不变。",
             }
         )
 
