@@ -14,7 +14,6 @@ members = [
     "ear-api",
     "ear-contract-primitives",
     "ear-contracts",
-    "ear-dependency",
     "ear-device-exchange",
     "ear-extraction",
     "ear-habit",
@@ -375,21 +374,6 @@ requires-dist = [
 ]
 
 [[package]]
-name = "ear-dependency"
-version = "0.1.0"
-source = { editable = "modules/core/dependency" }
-dependencies = [
-    { name = "ear-contracts" },
-    { name = "ear-storage-client" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "ear-contracts", editable = "modules/core/framework/contracts" },
-    { name = "ear-storage-client", editable = "modules/core/storage/client" },
-]
-
-[[package]]
 name = "ear-device-exchange"
 version = "0.1.0"
 source = { editable = "modules/core/device_exchange" }
@@ -725,7 +709,6 @@ dev = [
     { name = "ear-activity-notes" },
     { name = "ear-api" },
     { name = "ear-contracts" },
-    { name = "ear-dependency" },
     { name = "ear-device-exchange" },
     { name = "ear-extraction" },
     { name = "ear-habit" },
@@ -754,7 +737,6 @@ dev = [
     { name = "ear-activity-notes", editable = "modules/applications/activity_notes" },
     { name = "ear-api", editable = "modules/core/api" },
     { name = "ear-contracts", editable = "modules/core/framework/contracts" },
-    { name = "ear-dependency", editable = "modules/core/dependency" },
     { name = "ear-device-exchange", editable = "modules/core/device_exchange" },
     { name = "ear-extraction", editable = "modules/applications/activity_notes/activity" },
     { name = "ear-habit", editable = "modules/applications/habit" },

@@ -1,8 +1,8 @@
-"""Linux single-process ③/④/⑤ host; only --config accepts runtime configuration.
+"""Linux single-process ③/④ host; only --config accepts runtime configuration.
 
 Private JSON keys: module, storage_url, storage_token, consumer, journal_namespace,
 state_dir (existing owned 0700).
-Attribution consumers match their module; others use extraction.jobs/dependency.changes.
+Attribution consumers match their module; extraction uses extraction.jobs.
 Each attribution lane requires its own explicit threshold; all six additional
 voice options are required to opt into grouped scoring. ④ requires gateway_url
 and model; its storage identity authenticates at ⑦ too. Optional
@@ -14,7 +14,7 @@ fallback or provider factory.
 Keep the state directory/namespace with the same deployment and identity across
 restarts. State identity also binds the storage origin (token rotation is allowed).
 Do not share a consumer across hosts: flock is local, not a distributed lease.
-Health describes the pump, NOT business completion, graph freshness or model
+Health describes the pump, NOT business completion, or model
 availability. A long in-flight operation may conservatively fail the age check.
 SIGTERM/SIGINT stop admission between bounded cycles/jobs; in-flight synchronous
 calls finish normally. Forced kills retain journal/extraction recovery evidence.
@@ -99,7 +99,6 @@ CONSUMERS = {
     "recording_attribution": "recording_attribution",
     "location_attribution": "location_attribution",
     "extraction": "extraction.jobs",
-    "dependency": "dependency.changes",
 }
 ATTRIBUTION_FETCH_BACKOFF = (1, 2, 4, 8, 16, 30, 30, 30)
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -141,7 +140,7 @@ class Timer(SafeModel):
 
 
 class Settings(SafeModel):
-    module: Literal["recording_attribution", "location_attribution", "extraction", "dependency"]
+    module: Literal["recording_attribution", "location_attribution", "extraction"]
     storage_url: str = Field(strict=True, repr=False)
     storage_token: SecretStr = Field(repr=False)
     consumer: str = Field(strict=True)
@@ -151,14 +150,8 @@ class Settings(SafeModel):
     timeout: float = Field(default=35, strict=True, gt=0, le=120, allow_inf_nan=False)
     health_max_age_seconds: int = Field(default=300, strict=True, ge=5, le=3600)
     max_jobs_per_tick: int = Field(default=1, strict=True, ge=1, le=100)
-    # Dependency admission amortizes raw-only ticks; explicit smaller batches
-    # trade throughput for earlier decisions and authoritative Finish polling.
-    max_events_per_tick: int = Field(
-        default_factory=lambda data: 100 if data.get("module") == "dependency" else 1,
-        strict=True,
-        ge=1,
-        le=100,
-    )
+    # Managed runtimes pin this field to one for single-event admission.
+    max_events_per_tick: int = Field(default=1, strict=True, ge=1, le=100)
     max_records: int = Field(default=5000, strict=True, ge=1, le=10000)
     cosine_threshold: float | None = Field(default=None, strict=True, allow_inf_nan=False)
     gps_threshold_m: float | None = Field(default=None, strict=True, allow_inf_nan=False)
@@ -781,23 +774,6 @@ class PumpStorage(RemoteStorageClient):
             raise RuntimeError("worker_handler_failed")
         return count
 
-    def poll_batch(self, consumer: str, *, max_deliveries: int) -> int:
-        """Bound admission before a scheduler tick; never drain a live stream forever.
-
-        Use the guarded poll path, not SDK run_until_idle (which bypasses this
-        host's failure/stop checks). Idle or filtered progress yields to tick;
-        an active stream still gets a tick after at most max_deliveries polls.
-        """
-        count = 0
-        for _ in range(max_deliveries):
-            if self.stop.is_set():
-                break
-            delivered = self.poll_once(consumer)
-            count += delivered
-            if not delivered:
-                break
-        return count
-
 
 class BoundedExtraction(ExtractionService):
     """Host-only limits; existing process/schedule semantics are not reimplemented."""
@@ -1049,83 +1025,52 @@ def _run(
                     service.subscribe()
                     tick(service)
             else:
-                if config.module in {
-                    "recording_attribution",
-                    "location_attribution",
-                }:
-                    from ear_storage_client.worker_transactions import (
-                        CommitJournal as DomainJournal,
+                from ear_storage_client.worker_transactions import (
+                    CommitJournal as DomainJournal,
+                )
+
+                if config.module == "recording_attribution":
+                    from ear_recording_attribution.service import (
+                        AttributionService as VoiceService,
                     )
 
-                    if config.module == "recording_attribution":
-                        from ear_recording_attribution.service import (
-                            AttributionService as VoiceService,
-                        )
-
-                        voice_journal = DomainJournal(state.path / "journal", namespace=namespace)
-                        stack.callback(voice_journal.close)
-                        worker = VoiceService.business(
-                            client, config=config.recording_match_config(), journal=voice_journal
-                        )
-                    else:
-                        from ear_location_attribution.service import (
-                            AttributionService as PlaceService,
-                        )
-
-                        place_journal = DomainJournal(state.path / "journal", namespace=namespace)
-                        stack.callback(place_journal.close)
-                        worker = PlaceService.business(
-                            client, config=config.location_match_config(), journal=place_journal
-                        )
-                    if admit is not None and not admit():
-                        state.health("stopped")
-                        return
-                    worker.subscribe(from_beginning=False)  # recovery MUST precede registration
-
-                    def advance():
-                        return None
+                    voice_journal = DomainJournal(state.path / "journal", namespace=namespace)
+                    stack.callback(voice_journal.close)
+                    worker = VoiceService.business(
+                        client, config=config.recording_match_config(), journal=voice_journal
+                    )
                 else:
-                    from ear_dependency.journal import CommitJournal as DependencyJournal
-                    from ear_dependency.remote import RemoteDependencyService
+                    from ear_location_attribution.service import (
+                        AttributionService as PlaceService,
+                    )
 
-                    dependency_journal = DependencyJournal(
-                        state.path / "journal", namespace=namespace
+                    place_journal = DomainJournal(state.path / "journal", namespace=namespace)
+                    stack.callback(place_journal.close)
+                    worker = PlaceService.business(
+                        client, config=config.location_match_config(), journal=place_journal
                     )
-                    stack.callback(dependency_journal.close)
-                    scheduler = RemoteDependencyService(
-                        client,
-                        journal=dependency_journal,
-                        consumer=config.consumer,
-                        max_records=config.max_records,
-                    )
-                    scheduler.subscribe()  # authority + recovery, never a visibility override
-                    advance = scheduler.tick
+                if admit is not None and not admit():
+                    state.health("stopped")
+                    return
+                worker.subscribe(from_beginning=False)  # recovery MUST precede registration
                 if admit is not None:
-                    if config.module not in {"recording_attribution", "location_attribution"}:
-                        raise ValueError("unsupported_managed_worker")
                     if admit():
                         client.poll_once(config.consumer)
                     state.health("stopped")
                     return
                 fetch_failures = 0
                 while not stop.is_set():
-                    if config.module == "dependency":
-                        client.poll_batch(
-                            config.consumer, max_deliveries=config.max_events_per_tick
-                        )
-                    else:
-                        try:
-                            client.poll_once(config.consumer)
-                        except AttributionFetchUnavailable:
-                            if fetch_failures >= len(ATTRIBUTION_FETCH_BACKOFF):
-                                raise
-                            state.health("backoff")
-                            stop.wait(ATTRIBUTION_FETCH_BACKOFF[fetch_failures])
-                            fetch_failures += 1
-                            continue
-                        fetch_failures = 0
+                    try:
+                        client.poll_once(config.consumer)
+                    except AttributionFetchUnavailable:
+                        if fetch_failures >= len(ATTRIBUTION_FETCH_BACKOFF):
+                            raise
+                        state.health("backoff")
+                        stop.wait(ATTRIBUTION_FETCH_BACKOFF[fetch_failures])
+                        fetch_failures += 1
+                        continue
+                    fetch_failures = 0
                     if not stop.is_set():
-                        advance()
                         state.health("ready")
                     stop.wait(config.poll_seconds)
             state.health("stopped")

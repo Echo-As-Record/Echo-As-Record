@@ -1,7 +1,7 @@
 ---
 audience: ai
 doc-type: status
-based-on: 源材料收件基线 10f8d0d、review/refactor-docs e211491 及账号控制和网关工作区源码、正式发布只读回执与服务状态（2026-12-02 UTC）；C33–C34 架构对照基于 dev ba0f798
+based-on: 源材料收件基线 10f8d0d、review/refactor-docs e211491 及账号控制和网关工作区源码、正式发布只读回执与服务状态（2026-12-02 UTC）；C33–C34 架构对照基于 dev ba0f798；撤除依赖调度依据 dev 1c6df78 及本次 MVP 范围确认
 ---
 
 # 当前实现与设计差距
@@ -13,7 +13,7 @@ based-on: 源材料收件基线 10f8d0d、review/refactor-docs e211491 及账号
 | 采集与核心收件 | [核心收件](../modules/core/materials/README.md)持久保存材料及去向后回执；可显式开启配对设备直连或加密中继。另有可选 [EarLink PC 收件端](../modules/core/ingest/README.md#earlink-传输可选)，经原生队列取得录音及 Context 持久回执。 | 本版不提供 LibreChat 采集或旧 Ear 导入。各端联调、客户端第三方采集插件安装与运行需独立验收。 |
 | 预处理 | [录音](../modules/preprocessing/recording/README.md)转写、环境音、声纹；[位置](../modules/preprocessing/location/README.md)转换与地点归属。 | 收件、投递、业务入库各有状态。历史来源记录不因移除运行模块而删除。 |
 | 存储与事件 | 内存与 PostgreSQL 后端、远程 SDK、Outbox/Relay、持久订阅、类型级权限、管理反馈、凭据及存储侧历史恢复。见[存储接口](../modules/core/storage/ai-docs/interface.md)。 | 新空库可显式初始化分域 core 轮廓；旧归属库不受支持，保持原样。备份回环在隔离环境验证。 |
-| 归属与调度 | 声纹和 GPS 的分域写者分别维护人物与地点关系。纠正与重判各自由所属写者处理；见[录音](../modules/preprocessing/recording/README.md)和[依赖分析](../modules/core/dependency/README.md)。 | `reevaluate_related` 消费与历史任务分配待接线。 |
+| 归属与调度 | 声纹和 GPS 的分域写者分别维护人物与地点关系。纠正由所属写者处理，不再运行依赖分析或自动派发重判。显式登记仍校验来源，原有历史不清除。 | 旧实例升级前须先停用旧调度进程并核对未决请求，不能靠删除新版服务定义终止旧容器；不重放或清空历史队列。 |
 | 活动提取与模型网关 | 提取模块处理活动划分、选规则、纯 Markdown 和建议；模型经网关调用，有 Octopus 与兼容 New API 的入口。见[提取](../modules/applications/activity_notes/activity/README.md)和[网关](../modules/core/llm_gateway/README.md)。 | 真实识别、模型效果和真实外部动作各自验收；未知结果走显式恢复流程。 |
 | API、Web 与外部动作 | Web 宿主挂载「活动与笔记」和「时序记录」，API 提供收件、业务反馈和管理入口。见[API](../modules/core/api/README.md)。 | action-v2 由宿主显式接入可信适配器；运维分别检查管理状态和进程就绪状态。 |
 | 多用户 | [正式双账号入口](../deploy/account-runtime/production-cutover.md)已认证切换；双账号合成验证和审阅工作区的账号设置见下节。 | 真实双账号录音与提取、运行编排和新版设置正式接线未验。 |

@@ -15,17 +15,12 @@ def test_demo_correction_and_execution_preserve_activity():
     old_suggestion = extracted["action_suggestion"][0]["id"]
     corrected = session.act("correct", extracted["revision"])
     assert corrected["activity"][0]["id"] == activity_id
-    assert corrected["artifact"][0]["version"] == 2
+    assert corrected["corrected"]
+    assert corrected["artifact"] == extracted["artifact"]
     assert "[[person:" not in corrected["artifact"][0]["payload"]["body_md"]
-    assert (
-        corrected["artifact"][0]["payload"]["body_md"]
-        != extracted["artifact"][0]["payload"]["body_md"]
-    )
-    assert (
-        next(s for s in corrected["suggestion_history"] if s["id"] == old_suggestion)["status"]
-        == "superseded"
-    )
-    target = corrected["action_suggestion"][0]["id"]
+    assert corrected["suggestion_history"] == extracted["suggestion_history"]
+    assert corrected["action_suggestion"] == extracted["action_suggestion"]
+    target = old_suggestion
     approved = session.act("approve", corrected["revision"], target)
     executed = session.act("execute", approved["revision"], target)
     assert len(executed["executed"]) == 1

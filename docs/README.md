@@ -20,6 +20,8 @@ doc-type: guide
 
 ### 理解架构与规则
 
+> 当前 MVP 不再随上游变更自动重判下游结果。旧设计中的依赖分析、自动重判及相应验收步骤不适用于当前版本；来源登记仍可用于追溯。见[实施边界](../ai-docs/status.md)。
+
 - [数据流与模块边界](design/channel-extensions.md)：采集渠道、源材料、数据处理、记录和应用如何衔接；[术语表](glossary.md)给出词义和代码标识。
 - [系统设计 v1.2](design/design-v1.2.md)：产品和业务规则；[模块间信号](design/signals-supplement.md)解释谁发事件、谁处理和如何确认完成。
 - [动态插件 MVP](design/plugins-mvp.md)规范授权、生命周期和补处理；[架构决策](adr/0001-storage-and-runtime-modules.md)解释持久化与总线选型。
@@ -29,7 +31,7 @@ doc-type: guide
 
 | 领域 | 模块入口 |
 |---|---|
-| 核心 `modules/core/` | [材料收件与分派](../modules/core/materials/README.md)、[手机上传与兼容传输](../modules/core/ingest/README.md)、[存储](../modules/core/storage/README.md)、[依赖分析](../modules/core/dependency/README.md)、[模型网关](../modules/core/llm_gateway/README.md)、[API 与 Web 宿主](../modules/core/api/README.md) |
+| 核心 `modules/core/` | [材料收件与分派](../modules/core/materials/README.md)、[手机上传与兼容传输](../modules/core/ingest/README.md)、[存储](../modules/core/storage/README.md)、[模型网关](../modules/core/llm_gateway/README.md)、[API 与 Web 宿主](../modules/core/api/README.md) |
 | 采集 | 手机采集在 [EarRecorder](https://github.com/Echo-As-Record/EarRecorder)；服务端接收格式见[设备交换协议](modules/device-exchange.md) |
 | 数据处理 `modules/preprocessing/` | [录音](../modules/preprocessing/recording/README.md)、[位置](../modules/preprocessing/location/README.md) |
 | 活动与笔记的内部工具 | [活动提取与生成](../modules/applications/activity_notes/activity/README.md) |

@@ -240,9 +240,7 @@ def test_config_fail_closed(tmp_path, changes):
         worker.Settings.model_validate({**settings(tmp_path), **changes})
 
 
-@pytest.mark.parametrize(
-    "module", ["recording_attribution", "location_attribution", "extraction", "dependency"]
-)
+@pytest.mark.parametrize("module", ["recording_attribution", "location_attribution", "extraction"])
 def test_valid_configs_no_default_timer_or_history(tmp_path, module):
     cfg = worker.load_config(str(write_config(tmp_path, settings(tmp_path, module))))
     assert cfg.schedule is None and "from_beginning" not in cfg.model_fields_set
@@ -323,9 +321,8 @@ def test_attribution_top_k_matches_aggregation(tmp_path):
     assert cfg.top_k == 2
 
 
-@pytest.mark.parametrize("module", ["extraction", "dependency"])
-def test_non_attribution_round_trips_null_defaults_but_rejects_voice_options(tmp_path, module):
-    data = settings(tmp_path, module)
+def test_extraction_round_trips_null_defaults_but_rejects_voice_options(tmp_path):
+    data = settings(tmp_path, "extraction")
     cfg = worker.Settings.model_validate(data)
     assert worker.Settings.model_validate(cfg.model_dump()) == cfg
     for changes in ({"cosine_threshold": 0.9}, {"aggregation": "max"}):
@@ -339,7 +336,7 @@ def test_extraction_rejects_invalid_gateway_timeout(tmp_path, value):
         worker.Settings.model_validate(settings(tmp_path, "extraction", gateway_timeout=value))
 
 
-@pytest.mark.parametrize("module", ["recording_attribution", "dependency"])
+@pytest.mark.parametrize("module", ["recording_attribution", "location_attribution"])
 def test_gateway_timeout_is_extraction_only(tmp_path, module):
     with pytest.raises(ValueError, match="unexpected_gateway_or_timer"):
         worker.Settings.model_validate(settings(tmp_path, module, gateway_timeout=330))
@@ -435,7 +432,6 @@ def test_transcript_window_list_is_bounded_and_keeps_existing_guards(tmp_path):
     [
         ("recording_attribution", {}, "recording_attribution"),
         ("location_attribution", {}, "location_attribution"),
-        ("dependency", {}, None),
         ("extraction", {}, None),
         ("extraction", transcript_only_settings(), "transcript_extraction"),
         ("extraction", managed_notes_settings(), "transcript_extraction"),
@@ -794,16 +790,16 @@ class SyntheticStorage:
     """In-process fake HTTP peer; actual worker stays RemoteStorageClient-only.
 
     No auth/storage reliability claims: this fixture tests process wiring/lifecycle,
-    actual journal replay and strict authority refusal, not PostgreSQL/JetStream.
+    actual journal replay, not PostgreSQL/JetStream.
     """
 
-    def __init__(self, module, *, authority=True, registry=None):
+    def __init__(self, module, *, registry=None):
         from ear_storage.core_deployment import core_mvp_registry
 
         self.registry = registry or core_mvp_registry()
         self.memory = MemoryStorage(registry=self.registry)
         self.client = self.memory.client(module)
-        self.module, self.authority = module, authority
+        self.module = module
         self.calls, self.receipts, self.batches = [], {}, []
         self.fail_after_commit = False
 
@@ -816,15 +812,6 @@ class SyntheticStorage:
                 "codec": 1,
                 "registry": self.registry.to_json(),
                 "core_types": sorted(self.registry.core_types),
-            }
-        if path == "/v1/scheduler/state":
-            if not self.authority:
-                return 403, {"code": CANARY}
-            return 200, {
-                "codec": 1,
-                "coverage_complete": True,
-                "coverage_revision": "synthetic-grants",
-                "owners": {},
             }
         if path == "/v1/consumers/register":
             assert body["from_beginning"] is False
@@ -926,9 +913,7 @@ def stop_process(process):
             process.communicate(timeout=3)
 
 
-@pytest.mark.parametrize(
-    "module", ["recording_attribution", "location_attribution", "extraction", "dependency"]
-)
+@pytest.mark.parametrize("module", ["recording_attribution", "location_attribution", "extraction"])
 def test_real_cli_fake_http_pump_signal_health_no_history(tmp_path, module):
     fixture = SyntheticStorage(module)
     with fixture.listening() as url:
@@ -954,19 +939,15 @@ def test_real_cli_fake_http_pump_signal_health_no_history(tmp_path, module):
     assert json.loads((Path(value["state_dir"]) / "health.json").read_text())["status"] == "stopped"
 
 
-def test_dependency_remote_authority_denied_no_memory_fallback(tmp_path):
-    fixture = SyntheticStorage("dependency", authority=False)
-    with fixture.listening() as url:
-        path = write_config(tmp_path, settings(tmp_path, "dependency", storage_url=url))
-        process = launch(path)
-        try:
-            out, err = process.communicate(timeout=8)
-        finally:
-            stop_process(process)
-    assert process.returncode == 1 and out == b""
-    assert err == (worker.ERROR_METADATA + "\n").encode()
-    assert not any(path == "/v1/consumers/register" for _, path, _ in fixture.calls)
-    assert not any("PublishReevaluation" in body for _, body in fixture.batches)
+def test_retired_worker_rejected_before_connecting(tmp_path, monkeypatch, capsys):
+    config = settings(tmp_path) | {"module": "dependency", "consumer": "dependency.changes"}
+    config.pop("cosine_threshold")
+    path = write_config(tmp_path, config)
+    storage = Mock(side_effect=AssertionError("must not connect"))
+    monkeypatch.setattr(worker, "PumpStorage", storage)
+    assert worker.main(["--config", str(path)]) == 1
+    assert capsys.readouterr().err == worker.ERROR_METADATA + "\n"
+    storage.assert_not_called()
     source = SCRIPT.read_text()
     assert "MemoryStorage" not in source and "MemoryClient" not in source
 
@@ -1021,7 +1002,7 @@ def test_worker_image_and_opt_in_overlay_static():
     assert "--locked" in dockerfile and "--no-dev" in dockerfile
     assert "USER 10001:10001" in dockerfile and "COPY --chmod=0444" in dockerfile
     overlay = yaml.safe_load((ROOT / "deploy/compose.mvp-workers.yaml").read_text())
-    assert set(overlay["services"]) == {"mvp-extraction", "mvp-dependency"}
+    assert set(overlay["services"]) == {"mvp-extraction"}
     for service in overlay["services"].values():
         assert service["profiles"] == ["mvp-workers"]
         assert service["user"] == "10001:10001" and service["read_only"] is True
@@ -1030,7 +1011,8 @@ def test_worker_image_and_opt_in_overlay_static():
         assert service["deploy"]["replicas"] == 1 and service["restart"] == "no"
         assert service["volumes"][0].endswith(":/state")
         assert "environment" not in service and "ports" not in service
-    assert len(overlay["volumes"]) == 2
+    assert set(overlay["volumes"]) == {"mvp_extraction_state"}
+    assert set(overlay["secrets"]) == {"mvp_extraction_config"}
 
 
 def test_health_is_readonly_rejects_stale_namespace_and_unlocked_state(tmp_path):
@@ -1105,126 +1087,6 @@ def test_pre_stopped_worker_does_not_connect_or_recover(tmp_path, monkeypatch):
     worker.run(cfg, stop)
     storage.assert_not_called()
     assert list(Path(cfg.state_dir).iterdir()) == []
-
-
-@pytest.mark.parametrize("deliveries,expected", [([1] * 10, 4), ([1, 1, 0, 1], 2)])
-def test_dependency_poll_batch_is_finite_and_stops_on_idle(
-    tmp_path, monkeypatch, deliveries, expected
-):
-    cfg = worker.Settings.model_validate(settings(tmp_path, "dependency"))
-    state = worker.State(cfg)
-    stop = threading.Event()
-    client = worker.PumpStorage(SECRET, cfg.storage_url, stop=stop, state=state)
-    calls = []
-    values = iter(deliveries)
-
-    def poll(consumer):
-        calls.append(consumer)
-        return next(values)
-
-    monkeypatch.setattr(client, "poll_once", poll)
-    try:
-        assert client.poll_batch(cfg.consumer, max_deliveries=4) == expected
-        assert calls == [cfg.consumer] * (4 if expected == 4 else 3)
-        stop.set()
-        before = len(calls)
-        assert client.poll_batch(cfg.consumer, max_deliveries=4) == 0
-        assert len(calls) == before
-    finally:
-        client.close()
-        state.close()
-
-
-def test_dependency_poll_batch_does_not_hide_nack_or_admit_after_stop(tmp_path, monkeypatch):
-    cfg = worker.Settings.model_validate(settings(tmp_path, "dependency"))
-    state = worker.State(cfg)
-    stop = threading.Event()
-    client = worker.PumpStorage(SECRET, cfg.storage_url, stop=stop, state=state)
-    try:
-        poll = Mock(side_effect=RuntimeError("worker_handler_failed"))
-        monkeypatch.setattr(client, "poll_once", poll)
-        with pytest.raises(RuntimeError, match="worker_handler_failed"):
-            client.poll_batch(cfg.consumer, max_deliveries=4)
-        assert poll.call_count == 1
-
-        def stop_during_handler(consumer):
-            stop.set()
-            return 1
-
-        poll = Mock(side_effect=stop_during_handler)
-        monkeypatch.setattr(client, "poll_once", poll)
-        assert client.poll_batch(cfg.consumer, max_deliveries=4) == 1
-        assert poll.call_count == 1
-    finally:
-        client.close()
-        state.close()
-
-
-def test_dependency_host_batches_admission_before_each_tick(tmp_path, monkeypatch):
-    import ear_dependency.remote
-
-    cfg = worker.Settings.model_validate(settings(tmp_path, "dependency", max_events_per_tick=4))
-    stop = threading.Event()
-    order = []
-    client = Mock()
-    client.poll_batch.side_effect = lambda *a, **kw: order.append("admit") or 4
-    scheduler = Mock()
-    scheduler.subscribe.side_effect = lambda: order.append("subscribe")
-
-    def tick():
-        order.append("tick")
-        stop.set()
-
-    scheduler.tick.side_effect = tick
-    monkeypatch.setattr(worker, "PumpStorage", Mock(return_value=client))
-    monkeypatch.setattr(
-        ear_dependency.remote, "RemoteDependencyService", Mock(return_value=scheduler)
-    )
-    worker.run(cfg, stop)
-    assert order == ["subscribe", "admit", "tick"]
-    client.poll_batch.assert_called_once_with(cfg.consumer, max_deliveries=4)
-    client.poll_once.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    "module, expected", [("dependency", 100), ("extraction", 1), ("recording_attribution", 1)]
-)
-def test_admission_default_is_scoped_to_dependency(tmp_path, module, expected):
-    cfg = worker.Settings.model_validate(settings(tmp_path, module))
-    assert cfg.max_events_per_tick == expected
-
-
-def test_dependency_default_yields_to_scheduler_after_bounded_batch(tmp_path, monkeypatch):
-    """Bulk raw imports amortize ticks, with a decision after at most 100 deliveries."""
-    import ear_dependency.remote
-
-    cfg = worker.Settings.model_validate(settings(tmp_path, "dependency"))
-    stop = threading.Event()
-    order = []
-    client = Mock()
-
-    def batch(consumer, *, max_deliveries):
-        assert consumer == cfg.consumer
-        assert max_deliveries == 100
-        order.append("delivery")
-        return 1
-
-    client.poll_batch.side_effect = batch
-    scheduler = Mock()
-
-    def tick():
-        order.append("tick")
-        if len(order) == 6:
-            stop.set()
-
-    scheduler.tick.side_effect = tick
-    monkeypatch.setattr(worker, "PumpStorage", Mock(return_value=client))
-    monkeypatch.setattr(
-        ear_dependency.remote, "RemoteDependencyService", Mock(return_value=scheduler)
-    )
-    worker.run(cfg, stop)
-    assert order == ["delivery", "tick"] * 3
-    assert client.poll_batch.call_count == scheduler.tick.call_count == 3
 
 
 def test_attribution_storage_failure_records_only_safe_first_phase(tmp_path):

@@ -125,7 +125,7 @@ assert seen == [record.id]
 - `depends_on` 接受 `VersionRef` 与 `DependencyInput(ref, fields)` 的混合序列。`VersionRef` 等同 `DependencyInput(ref)`，依赖整个对象。带 `fields` 额外字段的 `VersionRef` 以 `InvalidRequest` 拒绝（以前被静默丢弃），字段依赖必须用 `DependencyInput`。
 - `fields` 是被依赖方 payload 的顶层键集合，任意字符串（含空串），自动去重排序；空集合、单个字符串、非字符串元素拒绝。同一对象同版本多次出现时合并（任一项为整个对象则按整个对象，否则取并集）；版本或类型不同拒绝。
 - 默认 dependent_version 为同批前面操作执行后的当前版本。可显式传入预期依赖方版本。
-- 推荐把 Update/Create 与登记放在一批。Update 不自动继承依赖。登记表中 `requires_dependencies=true` 的类型，Create/Update（含 unchanged）必须同批登记结果版本（可为显式空集），否则整批 `InvalidRequest`；Supersede 免登记。新空库的 core 轮廓对两类归属关系、`artifact` 和 `rule_selection` 启用。
+- 普通 Create/Update 可省略来源登记；`requires_dependencies` 作为兼容元数据保留，即使为 true 也不强制普通写入登记。新版本不继承旧登记，历史版本仍可按权限读取；unchanged 沿用当前版本，已登记来源仍需读授权和新鲜度检查。为确保原子性，建议写入与显式登记同批提交。兼容协议 `FinishReevaluation` 成功完成有效目标时仍要求同批登记。
 - 批末检查：本批登记或重算、且最终仍为当前有效版本的依赖按最终状态复查新鲜度（`stale_dependency`）；当前有效对象图成环返回 `dependency_cycle`（`details.path` 给出环路径）；核心类型依赖插件类型为 `InvalidRequest`。其他对象已有的过时依赖不影响提交。内存实现的核心/插件来源由构造时的登记表决定（`extend` 为插件、`extend_core` 为受信核心）；持久化服务按数据库里的可信核心来源和运行时插件登记区分。
 - 内容无变化时也可刷新依赖登记，不产生新的业务版本或 data_changed。
 - 整个对象模式只允许登记未整体替代的当前输入版本；字段模式允许登记较旧版本，只要所选字段的值（`canonical_json` 比较，`1`≠`1.0`、缺失≠null）与当前版本相同且未终止。规则选择与失效的业务语义见[设计 §7.4](../../../../docs/design/design-v1.2.md#74-规则与重判mvp)，不由存储执行。
@@ -177,17 +177,17 @@ handler 内写入的固定处理方式（见第 2 节示例）：`already_proces
 
 - 插件所属方用 `history_job(job_id)`（`GET /v1/history/jobs/{job_id}`）查状态；`claim_history_job(job_id)`（`POST /v1/history/jobs/{job_id}/claim`，无参数）领取一个候选，带 snapshot、租约与 claim token/fence（数据库只存 claim token 的摘要）；`commit_history_job(job_id, claim_token, fence, ops, context, *, request_id, outcome="completed", error_code=None)`（`POST /v1/history/jobs/{job_id}/commit`）使业务写入与进度原子提交，租约或 fence 失效即拒绝，须重新领取。
 - 候选来自对象当前状态。选择 skip 时保留旧结果和依赖，仅记录恢复选择。切换后按模块/类型保留 watermark 之后的交接，即使此前没有 consumer；同模块未完成的恢复决定阻止重叠恢复。
-- 供依赖分析：`list_history_reevaluations(job_id=None, *, limit=50, cursor=None)`（`POST /v1/history/reevaluations/list`）、`attach_history_request(job_id, item_id, request_event_id)`（`POST /v1/history/jobs/{job_id}/requests`，须为真实已提交请求，复核权限与起因覆盖）；所属方再用 `claim_history_assignment(job_id, *, consumer)`（`POST /v1/history/jobs/{job_id}/assignments/claim`；consumer 须已登记或预留给本 principal）领取分配并自行 Finish，至少一次交接，以完成索引与同批 `MarkProcessed` 判重。完成索引与历史依赖按 `commit_seq` 验新鲜；作业终态后冻结（`history_job_final`）。依赖分析的实时调度目前不调用这些历史分配接口；测试见 `test_history*.py`。
+- 供依赖分析：`list_history_reevaluations(job_id=None, *, limit=50, cursor=None)`（`POST /v1/history/reevaluations/list`）、`attach_history_request(job_id, item_id, request_event_id)`（`POST /v1/history/jobs/{job_id}/requests`，须为真实已提交请求，复核权限与起因覆盖）；所属方再用 `claim_history_assignment(job_id, *, consumer)`（`POST /v1/history/jobs/{job_id}/assignments/claim`；consumer 须已登记或预留给本 principal）领取分配并自行 Finish，至少一次交接，以完成索引与同批 `MarkProcessed` 判重。完成索引与历史依赖按 `commit_seq` 验新鲜；作业终态后冻结（`history_job_final`）。这些历史分配接口仅为兼容保留，不再配套自动调度进程；测试见 `test_history*.py`。
 
 ### 调度读取 `scheduler_state()` 与 strict 轮廓
 
-此接口提供依赖分析的服务端调度权威；业务读取继续走按 ACL 过滤的普通接口。签名以 `remote.py`、`http.py`、`scheduler_access.py` 为准。
+此接口保留旧调度协议的授权校验，不会自动启动调度；业务读取继续走按 ACL 过滤的普通接口。签名以 `remote.py`、`http.py`、`scheduler_access.py` 为准。
 
 - **SDK**：`RemoteStorageClient.scheduler_state()` 对应 `GET /v1/scheduler/state`，无参数、无请求体；只有认证出的 `dependency` 模块能调用，其他模块 `PermissionDenied`。SDK 严格校验响应为 `{codec: 1, coverage_complete: true, coverage_revision, owners}`。`owners` 里每个模块只有 `enabled`、`can_receive`、`revision`、`online`；`online` 恒为 `None`。`can_receive` 表示该所属方的全部重判目标类型被某个活跃身份同时获准读与订阅；发布时再复核每个实际起因的授权。`coverage_revision` 标识登记与有效显式授权，数据新鲜度另查对象及依赖。
 - **strict 如何选择**：演示版 `bootstrap-core` 在新空库登记完整、可信的分域轮廓后，严格调度适用于该库全部 `dependency` 身份。不能用调用方自报的模块名或权限不足的登记表推断旧轮廓，不能用部分授权冒充完整的依赖覆盖。
 - **覆盖要求**：`dependency` 身份须对每个会发事件的业务类型（排除 `plugin_management_feedback`、`plugin_management_result`、`llm_call`、`source_evidence`）、它们所属方的完成类型、`propagation_record`、两侧的归属反馈回执有读授权，并对业务类型有订阅授权，且每个可重判的所属方有受保护的 `<writer>_completion` 类型。任一缺失，状态、图读取（`dependency_set`、`dependents_of`、`stale_dependencies`）、快照、消费者注册与 `PublishReevaluation` 一律 `PermissionDenied`，不给部分图，也不回显缺哪个类型。已有消费者的过滤不可变，新增授权不会自动扩展它。
 - **快照**：strict 的快照带覆盖指纹。登记、授权或轮廓变化时，旧 strict 租约报 `SnapshotUnavailable`；须在有效轮廓下重新创建快照。
-- **写入与发布闸门**：`StorageService.write` 在变更与回执重放之前，对每一个写 `propagation_record` 的批次调用 `authorize_propagation_write`，strict 路径要求完整实时覆盖，被撤权的 worker 得到 `write_denied`，证据留在本地。`PublishReevaluation` 另经 `authorize_publication` 核对声明的起因类型与实际对象类型一致，要求同一个活跃的所属方身份对主起因和全部额外起因逐一通过事件授权。
+- **写入与发布闸门**：`StorageService.write` 在变更与回执重放之前，对每一个写 `propagation_record` 的批次调用 `authorize_propagation_write`，strict 路径要求完整实时覆盖，撤权后拒绝写入和回执重放。`PublishReevaluation` 另经 `authorize_publication` 核对声明的起因类型与实际对象类型一致，要求同一个活跃的所属方身份对主起因和全部额外起因逐一通过事件授权。
 - **验证与信任范围**：回归见 `test_scheduler_access.py`、`test_scheduler_compat.py`、`test_scheduler_security.py`。历史追赶、consumer 就绪、模型正确性与数据新鲜度须分别验证。插件类型继续使用显式授权（提案 A2 未决）。闸门覆盖 Storage 服务调用；直接访问后端仅限可信部署管理员，既有记录的完整性须单独审计。
 - **初始化**：通过 CLI 运行 `bootstrap-core`、`init-core-identities`；顺序与恢复材料见[存储部署指南第 9 节](deployment.md)。默认登记、公共契约与 schema 分别以 `DEFAULT_REGISTRY`、`contracts/`、`schema.py` 为准。
 

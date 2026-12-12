@@ -169,6 +169,28 @@ def sdk(http, issued):
     return RemoteStorageClient(issued.token, "http://test", transport=TestTransport(http))
 
 
+def test_optional_sources_over_http_preserve_history_and_read_grants(access):
+    a = access
+    issued = a["operator"].issue_principal("extraction", read_types=["artifact"])
+    target = new_id()
+    source = VersionRef(data_type="person", id=a["source"], version=2)
+    register = RegisterDependencies("artifact", target, [source])
+    with TestClient(create_app(a["service"])) as http, sdk(http, issued) as client:
+        assert client.registry.get("artifact").requires_dependencies
+        client.write([Create("artifact", target, {"text": "first"})], SYS).check()
+        assert client.dependency_set(target) is None
+        with pytest.raises(PermissionDenied):
+            client.write([register], SYS)
+        a["operator"].set_grants(issued.principal_id, read_types=["artifact", "person"])
+        client.write([register], SYS).check()
+        client.write([Update("artifact", target, 1, {"text": "second"})], SYS).check()
+        assert client.dependency_set(target) is None
+        assert [d.depends_on for d in client.dependencies_of(target, 1)] == [source]
+        a["operator"].set_grants(issued.principal_id, read_types=["artifact"])
+        with pytest.raises(PermissionDenied):
+            client.dependencies_of(target, 1)
+
+
 def test_complete_live_sdk_shape_metadata_and_no_implicit_sensitive_grants(access):
     a = access
     with live_server(a["service"]) as url, RemoteStorageClient(a["dep"].token, url) as client:

@@ -195,7 +195,8 @@ def feedback_status(client: RemoteStorageClient, fid: str) -> dict[str, Any]:
         result.update(attribution_status(client, record))
         return result
     if record.payload.get("module") == "dependency":
-        return result
+        # Historical receipts remain readable; no worker will finish them.
+        return {**result, "status": "blocked"}
     if record.payload.get("module") != "extraction":
         raise GatewayError(503, "feedback_owner_invalid")
     runs = client.query(Query("extraction_run", where={"root_feedback_id": fid}, limit=2))

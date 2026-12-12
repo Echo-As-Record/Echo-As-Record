@@ -446,7 +446,6 @@ def test_stock_profiles_bind_the_same_binary_arguments_and_different_state(tmp_p
         "recording-attribution",
         "location-attribution",
         "extraction",
-        "dependency",
     }
     for module in modules:
         a = plan["services"]["alpha--" + module]

@@ -14,12 +14,13 @@ from typing import cast
 
 import psycopg
 from ear_contracts import SystemRecord
-from ear_dependency.domain import SCHEMA
 from ear_storage import bootstrap, migrate
 from ear_storage.indexes import index_name, reconcile, set_indexed_fields
 from ear_storage.reader import PostgresReader
 from ear_storage_client import Query
 from ear_storage_client.engine import canonical_json
+
+SCHEMA = "dependency_core_v1"  # Historic propagation payload used for index benchmarks.
 
 
 class Explain:

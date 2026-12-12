@@ -1,7 +1,7 @@
 """D1 core loop over real authenticated storage/API/gateway HTTP + isolated PG/NATS.
 
 Only Evidence/embeddings/audio locator and the model provider are synthetic.
-Actual business owners, GatewayClient, scheduler, relay, grants, journals and
+Actual business owners, GatewayClient, relay, grants, journals and
 Finish authority are exercised. No external model/calendar, ear-dev, default
 registry mutation, production data, OS crash or full-day acceptance.
 """
@@ -23,19 +23,14 @@ from ear_api.app import create_app as api_app
 from ear_api.config import Settings
 from ear_contracts import (
     Cause,
-    LLMCallRecord,
     ReevaluationRequested,
     SemanticRecord,
-    TracedCause,
     new_id,
 )
 from ear_contracts.sequential import SequentialRecord
-from ear_dependency import CommitJournal as DependencyJournal
-from ear_dependency import RemoteDependencyService
-from ear_dependency.domain import Step
 from ear_extraction.domain import Generated, Segmentation, Selection
 from ear_extraction.model_io import SYSTEM
-from ear_extraction.orchestration import COMPLETION_CONSUMER, CONSUMER, ExtractionService
+from ear_extraction.orchestration import CONSUMER, ExtractionService
 from ear_llm_gateway import Gateway, GatewayClient, ProviderResult
 from ear_llm_gateway.http import create_app as gateway_app
 from ear_llm_gateway.journal import Journal
@@ -252,10 +247,8 @@ def core_http_runtime(pg_dsn, nats_server, tmp_path):
                 provider=provider,
                 http=http,
                 directory=tmp_path,
-                scheduler=None,
                 attribution_workers={},
                 attribution_journals={},
-                dep_journal=None,
             )
             yield rt
     finally:
@@ -286,20 +279,6 @@ def start_attribution(rt):
         service.subscribe()
 
 
-def start_scheduler(rt):
-    journal = DependencyJournal(rt.directory / "dependency", namespace="synthetic-core-dependency")
-    rt.stack.callback(journal.close)
-    rt.dep_journal = journal
-    rt.scheduler = RemoteDependencyService(rt.clients["dependency"], journal=journal)
-    rt.scheduler.subscribe()
-    state = rt.clients["dependency"].scheduler_state()
-    assert state["coverage_complete"] is True
-    for module in (RECORDING, LOCATION, "extraction"):
-        assert state["owners"][module]["enabled"] is True
-        assert state["owners"][module]["can_receive"] is True
-        assert state["owners"][module]["online"] is None
-
-
 def relay(rt):
     return asyncio.run(run_relay(RelayStore(rt.dsn, rt.cfg), once=True))
 
@@ -311,9 +290,6 @@ def pump(rt, rounds=2):
             rt.clients[owner].run_until_idle()
         rt.clients["extraction"].run_until_idle()
         rt.extraction.drain()
-        if rt.scheduler is not None:
-            rt.clients["dependency"].run_until_idle()
-            rt.scheduler.tick()
 
 
 def rows(rt, kind):
@@ -360,60 +336,6 @@ def requests_for(rt, root):
     return [
         e for e in events(rt) if isinstance(e, ReevaluationRequested) and e.root_feedback_id == root
     ]
-
-
-def verify_round(rt, root, expected, *, requests=None):
-    if requests is None:
-        requests = requests_for(rt, root)
-    assert {e.target_id: e.target_type for e in requests} == expected
-    assert len(requests) == len(expected)  # one request per target, not legacy fixed 2
-    outcomes = {}
-    for request in requests:
-        finish = rt.clients["dependency"].get_reevaluation_result(request.event_id)
-        assert finish is not None, [
-            s for s in rt.scheduler.records(history=True) if isinstance(s, Step)
-        ]
-        outcomes[request.target_id] = finish.outcome
-        assert finish.root_feedback_id == root and finish.depth == request.depth
-        assert finish.request_event_id == request.event_id
-        assert rt.clients["extraction"].is_processed(COMPLETION_CONSUMER, request.event_id)
-    steps = [
-        s
-        for s in rt.scheduler.records(history=True)
-        if isinstance(s, Step) and s.request_event_id in {r.event_id for r in requests}
-    ]
-    assert len(steps) == len(expected) and all(s.state == "done" for s in steps)
-    calls = [c for c in rt.provider.calls if c.root_feedback_id == root]
-    assert {c.request_event_id for c in calls} == {e.event_id for e in requests}
-    assert len(calls) == len(expected) and len({c.call_id for c in calls}) == len(calls)
-    call_by_request = {c.request_event_id: c for c in calls}
-    for request in requests:
-        call = call_by_request[request.event_id]
-        assert call.purpose == (
-            "selection" if request.target_type == "rule_selection" else "reevaluation"
-        )
-        assert call.depth == request.depth
-        record = rt.clients["llm_gateway"].get_system_record(call.call_id)
-        assert (
-            record is not None and record.data_type == "llm_call" and record.writer == "llm_gateway"
-        )
-        audit = LLMCallRecord.model_validate(record.payload)
-        assert audit.status == "success" and audit.request_event_id == request.event_id
-        assert audit.root_feedback_id == root and audit.depth == request.depth
-        traces = list(call.additional_causes)
-        primary = TracedCause(cause=request.cause, root_feedback_id=root, depth=request.depth)
-        if primary not in traces:
-            traces.append(primary)
-        assert audit.additional_causes == tuple(traces)
-        assert all(trace in audit.additional_causes for trace in request.additional_causes)
-        assert audit.usage is None
-        assert "request_text" not in record.payload and "response_text" not in record.payload
-    for target in expected:
-        deps = rt.clients["dependency"].dependencies_of(target)
-        assert deps
-        stale = rt.clients["dependency"].stale_dependencies([d.depends_on.id for d in deps])
-        assert not any(d.dependent.id == target for d in stale)
-    return outcomes, requests
 
 
 def append_synthetic_geocode(rt):
@@ -526,10 +448,8 @@ def test_d1_core_loop_real_http_gateway_and_finish(core_runtime, restart):
     [selection] = rows(rt, "rule_selection")
     before = {a.id: a for a in rows(rt, "artifact")}
     assert len(before) == 2
-    owner = next(
-        a for a in before.values() if a.payload["body_md"] == "Synthetic owner: Synthetic A"
-    )
-    fixed = next(a for a in before.values() if a.payload["body_md"] == "Synthetic unchanged note.")
+    assert any(a.payload["body_md"] == "Synthetic owner: Synthetic A" for a in before.values())
+    assert any(a.payload["body_md"] == "Synthetic unchanged note." for a in before.values())
     assert set(selection.payload["rule_ids"]) == {a.payload["rule_id"] for a in before.values()}
     [old_suggestion] = rows(rt, "action_suggestion")
     for path, ids in (
@@ -552,7 +472,6 @@ def test_d1_core_loop_real_http_gateway_and_finish(core_runtime, restart):
             d.fields == ("name",) for d in deps if d.depends_on.data_type in {"person", "place"}
         )
     assert rt.clients["extraction"].dependencies_of(activity.id) == []
-    start_scheduler(rt)
     root = submit(
         rt,
         "attribution",
@@ -564,7 +483,7 @@ def test_d1_core_loop_real_http_gateway_and_finish(core_runtime, restart):
             "expected_version": original.version,
         },
     )
-    # Pause with real requests in the persistent outbox, before extraction consumes them.
+    # Process the correction without a scheduler.
     relay(rt)
     rt.clients[RECORDING].run_until_idle()
     status = api_status(rt, root)
@@ -572,16 +491,10 @@ def test_d1_core_loop_real_http_gateway_and_finish(core_runtime, restart):
         status["status"] == "succeeded"
         and status["completion_source"] == "recording_attribution_feedback_result"
     )
-    relay(rt)
-    rt.clients["dependency"].run_until_idle()
-    rt.scheduler.tick()
-    expected = {**{ident: "artifact" for ident in before}, selection.id: "rule_selection"}
-    assert {e.target_id for e in requests_for(rt, root)} == set(expected)
-    assert not any(c.root_feedback_id == root for c in rt.provider.calls)
+    assert requests_for(rt, root) == []
     if restart:
         for journal in rt.attribution_journals.values():
             journal.close()
-        rt.dep_journal.close()
         for module in (RECORDING, LOCATION, "dependency", "extraction"):
             rt.clients[module].close()
             rt.clients[module] = rt.stack.enter_context(
@@ -589,39 +502,30 @@ def test_d1_core_loop_real_http_gateway_and_finish(core_runtime, restart):
             )
         rt.provider.client = rt.clients["extraction"]
         start_attribution(rt)
-        start_scheduler(rt)
         rt.extraction = ExtractionService(rt.clients["extraction"], rt.model)
         rt.extraction.subscribe()
     pump(rt, rounds=4)
-    outcomes, requests = verify_round(rt, root, expected)
-    assert outcomes == {owner.id: "changed", fixed.id: "unchanged", selection.id: "unchanged"}
-    after = {a.id: a for a in rows(rt, "artifact")}
-    assert after[fixed.id] == fixed
-    assert after[owner.id].version == owner.version + 1
-    assert after[owner.id].payload["body_md"] == "Synthetic owner: Synthetic B"
-    assert rt.clients["extraction"].get_version(owner.id, 1) == owner
+    assert requests_for(rt, root) == []
+    assert not any(c.root_feedback_id == root for c in rt.provider.calls)
+    assert {a.id: a for a in rows(rt, "artifact")} == before
     assert rows(rt, "activity") == [activity] and rows(rt, "rule_selection") == [selection]
-    retired = rt.clients["extraction"].get(old_suggestion.id)
-    assert isinstance(retired, SemanticRecord) and retired.superseded
-    [replacement] = rows(rt, "action_suggestion")
-    assert replacement.id != old_suggestion.id and replacement.payload["state"] == "pending"
-    assert replacement.payload["artifact_version"] == after[owner.id].version
+    assert rows(rt, "action_suggestion") == [old_suggestion]
     corrected = rt.clients[RECORDING].get(original.id)
     assert corrected is not None and corrected.payload["user_protected"] is True
     assert corrected.payload["target_id"] == peer.payload["target_id"]
 
-    # Reviewed suggestions survive a later changed artifact; no external action runs.
+    # Reviewed suggestions survive a later rename; no external action runs.
     command(
         rt,
         "extraction",
         {
             "kind": "review_suggestion",
-            "target_id": replacement.id,
-            "expected_version": replacement.version,
+            "target_id": old_suggestion.id,
+            "expected_version": old_suggestion.version,
             "decision": "approved",
         },
     )
-    approved = rt.clients["extraction"].get(replacement.id)
+    approved = rt.clients["extraction"].get(old_suggestion.id)
     assert approved is not None and approved.payload["state"] == "approved"
     renamed = command(
         rt,
@@ -629,18 +533,9 @@ def test_d1_core_loop_real_http_gateway_and_finish(core_runtime, restart):
         {"kind": "rename", "target_id": peer.payload["target_id"], "name": "Synthetic B renamed"},
     )
     pump(rt)
-    rename_requests = requests_for(rt, renamed)
-    unexpected_rename = [e for e in rename_requests if e.target_id not in expected]
-    # Keep the strict name-only gate below. Defer it only so this real run also
-    # verifies reviewed/protected state, journal reopening and duplicate safety.
-    next_outcomes, next_requests = verify_round(
-        rt,
-        renamed,
-        expected,
-        requests=[e for e in rename_requests if e.target_id in expected],
-    )
-    assert next_outcomes == outcomes
-    assert rt.clients["extraction"].get(replacement.id) == approved
+    assert requests_for(rt, renamed) == []
+    assert {a.id: a for a in rows(rt, "artifact")} == before
+    assert rt.clients["extraction"].get(old_suggestion.id) == approved
     assert rt.clients["extraction"].get(original.id) == corrected
     assert rows(rt, "activity") == [activity]
 
@@ -690,18 +585,12 @@ def test_d1_core_loop_real_http_gateway_and_finish(core_runtime, restart):
     assert rt.clients[RECORDING].get(original.id) == corrected
     assert rt.clients[RECORDING].is_processed(RECORDING, protected_request.event_id)
     calls_before, events_before = len(rt.provider.calls), len(events(rt))
-    for request in [*requests, *next_requests]:
-        rt.extraction.handle_event(
-            request
-        )  # actual duplicate committed event, not fabricated request
     rt.attribution_workers[RECORDING].handle(protected_request)
     rt.extraction.drain()
-    rt.scheduler.tick()
     pump(rt)
     assert len(rt.provider.calls) == calls_before and len(events(rt)) == events_before
     assert all(r.payload["status"] == "succeeded" for r in rt.extraction.runs())
     assert all(not j.pending_ids() for j in rt.attribution_journals.values())
-    assert not rt.dep_journal.pending_ids()
     all_audit = rt.clients["llm_gateway"].query(Query("llm_call")).items
     assert {r.id for r in all_audit} == {c.call_id for c in rt.provider.calls}
     assert sum(c.purpose == "segmentation" for c in rt.provider.calls) == 1
@@ -709,40 +598,8 @@ def test_d1_core_loop_real_http_gateway_and_finish(core_runtime, restart):
         (RECORDING, RECORDING),
         (LOCATION, LOCATION),
         ("extraction", CONSUMER),
-        ("dependency", "dependency.changes"),
     ):
         assert rt.clients[module].deadletters(consumer) == []
-    assert all(
-        s.state in {"done", "unaffected"}
-        for s in rt.scheduler.records(history=True)
-        if isinstance(s, Step)
-    )
-
-    print(
-        "CORE_OBSERVATION "
-        + json.dumps(
-            {
-                "restart": restart,
-                "raw_counts": raw_counts,
-                "gateway_http": True,
-                "synthetic_provider_calls": len(rt.provider.calls),
-                "authoritative_llm_calls": len(all_audit),
-                "first_round_outcomes": outcomes,
-                "second_round_outcomes": next_outcomes,
-                "pending_replaced": True,
-                "approved_preserved": True,
-                "protected_attribution_after_reference_removal": finish.outcome,
-                "duplicates_no_extra_calls_or_events": True,
-                "unexpected_name_only_requests": [
-                    e.model_dump(mode="json") for e in unexpected_rename
-                ],
-            },
-            sort_keys=True,
-        )
-    )
-    # Accepted v1.2: a name-only change MUST NOT resurrect a references-only
-    # historical rejudge which an earlier skip_history reference edit suppressed.
-    assert unexpected_rename == [], "name-only event retriggered gated reference dependencies"
 
 
 def test_loopback_accepted_socket_disables_nagle(monkeypatch):

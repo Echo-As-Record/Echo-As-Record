@@ -433,10 +433,9 @@ def test_pending_inputs_are_closed_owner_checked_and_duplicate_points_rejected()
     for command in cases:
         with pytest.raises(ValidationError):
             PendingCommand.model_validate(command)
-    with pytest.raises(ValueError, match="owner mismatch"):
-        feedback(
-            {"kind": "rename", "target_id": point, "name": "x"}, "dependency"
-        ).normalized_command()
+    with pytest.raises(ValidationError) as rejected:
+        feedback({"kind": "rename", "target_id": point, "name": "x"}, "dependency")
+    assert rejected.value.errors()[0]["loc"] == ("module",)
 
 
 @pytest.mark.parametrize(

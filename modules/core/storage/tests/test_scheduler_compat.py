@@ -10,14 +10,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from contextlib import closing
 from dataclasses import replace
 
 import pytest
 from ear_contracts import DEFAULT_REGISTRY, Cause, DataTypeSpec, Registry, VersionRef, new_id
-from ear_dependency.authority import SchedulerBlocked
-from ear_dependency.journal import CommitJournal
-from ear_dependency.remote import RemoteDependencyService
 from ear_storage import AuthOperator, PostgresStorage, StorageService, bootstrap, migrate
 from ear_storage.http import create_app
 from ear_storage.management import ManagementProcessor, submit
@@ -156,7 +152,7 @@ def test_legacy_publish_and_identical_replay_do_not_require_owner_readiness(lega
             ).fetchone() == (1,)
 
 
-def test_legacy_full_grants_and_request_flags_cannot_mint_strict_proof(legacy, tmp_path):
+def test_legacy_full_grants_and_request_flags_cannot_mint_strict_proof(legacy):
     a = legacy
     reads, subs = set(a["registry"].data_types), set(a["registry"].data_types)
     a["operator"].set_grants(a["dep"].principal_id, read_types=reads, subscribe_types=subs)
@@ -171,10 +167,6 @@ def test_legacy_full_grants_and_request_flags_cannot_mint_strict_proof(legacy, t
         assert response.status_code == 422  # Request flags are rejected, not honored.
         with pytest.raises(PermissionDenied):
             client.scheduler_state()
-        with closing(CommitJournal(tmp_path / "journal", namespace="compat")) as journal:
-            worker = RemoteDependencyService(client, journal=journal)
-            with pytest.raises(SchedulerBlocked, match="coverage_denied"):
-                worker.subscribe()
         with connection(a["dsn"]) as conn:
             assert conn.execute("SELECT count(*) FROM storage.consumers").fetchone() == (0,)
 

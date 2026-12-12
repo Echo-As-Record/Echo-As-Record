@@ -324,7 +324,7 @@ def test_cross_module_raw_never_reads_attribution_receipt(module):
     raw = raw_feedback(module=module)
     reader = ProjectionReader(raw, [receipt(raw)])
     if module == "dependency":
-        assert projected(reader)["status"] == "pending"
+        assert projected(reader)["status"] == "blocked"
         assert reader.queries == []
     else:
         # Existing extraction projection may query only extraction_run, never our receipt.
@@ -576,12 +576,19 @@ def test_real_unsupported_rejected_and_dependency_marker_is_not_completion(api_a
             {"kind": "rename", "target_id": attr.payload["target_id"], "name": PRIVATE},
         ),
     ]:
-        fid = post(rt, command, module=module)
+        if module == "dependency":
+            # Only historical requests exist; no new scheduler feedback is accepted.
+            raw_input = make_raw("feedback", {"module": module, "command": command}, start=WHEN)
+            fid = raw_input.id
+            rt.clients["api"].write([AppendRaw(raw_input)], Context.feedback(fid)).check()
+        else:
+            fid = post(rt, command, module=module)
         event = event_for(rt, fid)
         rt.clients[VOICE].write(
             [MarkProcessed(VOICE, event.event_id)], Context.feedback(fid)
         ).check()
-        assert status(rt, fid).json()["status"] == "pending"
+        expected = "blocked" if module == "dependency" else "pending"
+        assert status(rt, fid).json()["status"] == expected
         if module == "dependency":
             raw = rt.clients["api"].get(fid)
             with pytest.raises(PermissionDenied):

@@ -53,7 +53,6 @@ SERVICES = (
     "api",
     "mvp-recording-attribution",
     "mvp-location-attribution",
-    "mvp-dependency",
 )
 INIT = ("migrate", "bootstrap", "init-identities", "init-core-identities", "real-sample-config")
 VOLUMES = (
@@ -63,11 +62,9 @@ VOLUMES = (
     "real_api_config",
     "real_recording_attribution_config",
     "real_location_attribution_config",
-    "real_dependency_config",
     "api_execution",
     "mvp_recording_attribution_state",
     "mvp_location_attribution_state",
-    "mvp_dependency_state",
 )
 IMAGES = {
     "EAR_STORAGE_IMAGE": "ear-storage",
@@ -449,7 +446,7 @@ def validate_compose(state: Path, compose: str) -> None:
     image_for.update(
         {
             name: f"{IMAGES['EAR_MVP_WORKER_IMAGE']}:{PROJECT}"
-            for name in ("mvp-recording-attribution", "mvp-location-attribution", "mvp-dependency")
+            for name in ("mvp-recording-attribution", "mvp-location-attribution")
         }
     )
     allowed_binds = {
@@ -524,7 +521,6 @@ def validate_compose(state: Path, compose: str) -> None:
             "api",
             "mvp-recording-attribution",
             "mvp-location-attribution",
-            "mvp-dependency",
         } and not service.get("read_only"):
             raise Refused("readonly_runtime_required")
     secrets_spec = config.get("secrets", {})
@@ -734,7 +730,6 @@ def make_configs(bundle: dict, options: dict) -> dict[str, dict]:
             "api_user",
             "recording_attribution",
             "location_attribution",
-            "dependency",
         )
     ]
     if any(
@@ -742,16 +737,12 @@ def make_configs(bundle: dict, options: dict) -> dict[str, dict]:
     ) or len(set(tokens)) != len(tokens):
         raise Refused("invalid_issued_credentials")
     configs = {}
-    for module, consumer in (
-        ("recording_attribution", "recording_attribution"),
-        ("location_attribution", "location_attribution"),
-        ("dependency", "dependency.changes"),
-    ):
+    for module in ("recording_attribution", "location_attribution"):
         configs[module] = {
             "module": module,
             "storage_url": "http://storage:8000",
             "storage_token": credentials[module]["token"],
-            "consumer": consumer,
+            "consumer": module,
             "journal_namespace": PROJECT,
             "state_dir": "/state",
         }
@@ -829,7 +820,7 @@ def plan(state: Path, compose: str) -> dict:
             "transport": "HttpEarSource and InboxAudioLocator, never DB/artifact bypass",
             "selection": "explicit bounded capture_ids; never list/scan all captures",
             "logging": "private only; Runner includes capture identifiers",
-            "consumer_gate": "both attribution workers and dependency healthy before any import",
+            "consumer_gate": "both attribution workers healthy before any import",
             "gps_gate": "unchanged; GPS extraction waits for gps_geocode",
             "result_kind": "deterministic evidence view, not LLM activities/artifacts",
         },

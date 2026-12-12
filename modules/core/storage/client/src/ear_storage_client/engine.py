@@ -1085,16 +1085,8 @@ class Transaction:
     # -- 批末检查 --
 
     def check_dependencies(self) -> None:
-        for key, index in self.recomputed.items():
-            record = self.s.version(*key)
-            assert record is not None
-            if (
-                self.registry.get(record.data_type).requires_dependencies
-                and key not in self.registered
-            ):
-                self.index = index
-                self.invalid(f"{record.data_type} {record.id} 版本 {key[1]} 缺少同批完整依赖登记")
-
+        # requires_dependencies 保留为旧轮廓元数据；普通写入可省略来源登记。
+        # 显式登记和未变更结果复用的来源仍需鉴权、验新鲜和检查环。
         # 只检查本批登记/重算且最终仍 current active 的结果。其他已有 stale 边是正常状态。
         freshness_groups: list[tuple[int, DependencySet]] = []
         for key, index in (self.recomputed | self.registered).items():

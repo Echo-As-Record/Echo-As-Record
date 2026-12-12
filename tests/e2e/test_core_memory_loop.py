@@ -1,6 +1,6 @@
 """First cross-module loop, NOT the eight-step MVP acceptance.
 
-Synthetic Evidence -> actual adapter/attribution/extraction/dependency -> Finish.
+Synthetic input -> attribution/extraction -> correction without downstream changes.
 Platform: MemoryStorage. Model: deterministic fake, NOT gateway HTTP or real LLM.
 Feedback uses the API input model, NOT the HTTP authentication/status endpoints.
 No external actions run. Includes independent v1.2 rule selection; no deployment.
@@ -8,7 +8,6 @@ No external actions run. Includes independent v1.2 rule selection; no deployment
 
 from typing import Literal
 
-import pytest
 from ear_api.models import FeedbackInput
 from ear_contracts import (
     ReevaluationRequested,
@@ -16,8 +15,6 @@ from ear_contracts import (
     new_id,
 )
 from ear_contracts.sequential import SequentialRecord
-from ear_dependency import DependencyService
-from ear_dependency.domain import Step
 from ear_extraction.demo import DemoGateway
 from ear_extraction.domain import Call
 from ear_extraction.orchestration import ExtractionService
@@ -74,7 +71,7 @@ class SyntheticModel(DemoGateway):
 
 def feedback(
     storage: MemoryStorage,
-    module: Literal["extraction", "attribution", "dependency"],
+    module: Literal["extraction", "attribution"],
     command: dict,
 ) -> str:
     normalized = FeedbackInput(
@@ -99,8 +96,7 @@ def rows(storage: MemoryStorage, kind: str) -> list[SemanticRecord]:
     return [r for r in result if isinstance(r, SemanticRecord)]
 
 
-@pytest.mark.parametrize("rebuild_scheduler", [False, True])
-def test_import_correction_and_real_owners_finish_in_memory(rebuild_scheduler):
+def test_correction_preserves_existing_extraction_without_automatic_reevaluation():
     storage = MemoryStorage(core_mvp_registry(), duplicate_delivery=True)
     attribution = AttributionService.business(
         storage.client("recording_attribution"),
@@ -210,14 +206,7 @@ def test_import_correction_and_real_owners_finish_in_memory(rebuild_scheduler):
     assert set(selection.payload["rule_ids"]) == {r.payload["rule_id"] for r in before.values()}
     [old_suggestion] = rows(storage, "action_suggestion")
 
-    scheduler = DependencyService(storage.client("dependency"), full_visibility=True)
-    handled_by: list[DependencyService] = []
-
-    def dispatch(event):
-        handled_by.append(scheduler)
-        scheduler.handle(event)
-
-    storage.client("dependency").subscribe("dependency.changes", dispatch)
+    calls_before = list(model.calls)
     root = feedback(
         storage,
         "attribution",
@@ -235,72 +224,14 @@ def test_import_correction_and_real_owners_finish_in_memory(rebuild_scheduler):
     corrected = storage.client("api").get(original.id)
     assert corrected is not None and corrected.payload["user_protected"] is True
     assert corrected.payload["target_id"] == target
-    scheduler.tick()
-    previous_scheduler = scheduler
-    before_rebuild = len(handled_by)
-    if rebuild_scheduler:
-        # Only the scheduler object is reconstructed; the memory store survives.
-        scheduler = DependencyService(storage.client("dependency"), full_visibility=True)
-    for _ in range(10):
-        storage.run_until_idle()
-        extraction.drain()
-        storage.run_until_idle()
-        scheduler.tick()
-    assert not storage.dead_letters
-    if rebuild_scheduler:
-        assert scheduler is not previous_scheduler
-        assert handled_by[before_rebuild:]
-        assert all(instance is scheduler for instance in handled_by[before_rebuild:])
-    assert rows(storage, "activity") == [activity]
-    after = {r.id: r for r in rows(storage, "artifact")}
-    for ident, old in before.items():
-        if old.payload["body_md"] == "Synthetic unchanged note.":
-            assert after[ident].version == old.version
-            assert after[ident].payload["body_md"] == old.payload["body_md"]
-        else:
-            assert after[ident].version == old.version + 1
-            assert after[ident].payload["body_md"] == "Synthetic owner: " + target
-        inspector = storage.client("dependency")
-        deps = inspector.dependencies_of(ident)
-        assert deps
-        stale = inspector.stale_dependencies([d.depends_on.id for d in deps])
-        assert not any(d.dependent.id == ident for d in stale)
-    retired = storage.client("api").get(old_suggestion.id)
-    assert isinstance(retired, SemanticRecord) and retired.superseded
-    [new_suggestion] = rows(storage, "action_suggestion")
-    assert new_suggestion.id != old_suggestion.id
-    assert new_suggestion.payload["state"] == "pending"  # Never executed.
-    requests = [e for e in storage.events if isinstance(e, ReevaluationRequested)]
-    expected_targets = {**{ident: "artifact" for ident in before}, selection.id: "rule_selection"}
-    assert {r.target_id: r.target_type for r in requests} == expected_targets
-    assert len(requests) == len(expected_targets)
-    outcomes = set()
-    for request in requests:
-        result = storage.client("dependency").get_reevaluation_result(request.event_id)
-        assert result is not None
-        outcomes.add(result.outcome)
-        assert result.root_feedback_id == root
-        assert result.request_event_id == request.event_id
-    assert outcomes == {"changed", "unchanged"}
-    calls = [c for c in model.calls if c.request_event_id is not None]
-    assert len(calls) == len(expected_targets)
-    assert len({c.call_id for c in calls}) == len(calls)
-    purposes = {c.request_event_id: c.purpose for c in calls}
-    assert all(
-        purposes[r.event_id]
-        == ("selection" if r.target_type == "rule_selection" else "reevaluation")
-        for r in requests
-    )
-    assert {c.request_event_id for c in calls} == {e.event_id for e in requests}
-    assert all(c.root_feedback_id == root and c.depth > 0 for c in calls)
-    steps = [r for r in scheduler.records(history=True) if isinstance(r, Step)]
-    assert len(steps) == len(expected_targets)
-    assert {r.request_event_id for r in steps} == {e.event_id for e in requests}
-    assert {r.target_id for r in steps} == set(expected_targets)
-    assert all(r.state == "done" for r in steps)
-    count = len(model.calls)
-    for request in requests:
-        extraction.handle_event(request)
     extraction.drain()
-    scheduler.tick()
-    assert len(model.calls) == count
+    storage.run_until_idle()
+    assert not storage.dead_letters
+    assert not any(isinstance(e, ReevaluationRequested) for e in storage.events)
+    assert model.calls == calls_before
+    assert rows(storage, "activity") == [activity]
+    assert rows(storage, "rule_selection") == [selection]
+    assert {r.id: r for r in rows(storage, "artifact")} == before
+    assert rows(storage, "action_suggestion") == [old_suggestion]
+    for ident in before:
+        assert storage.client("extraction").dependencies_of(ident)

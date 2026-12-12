@@ -145,20 +145,17 @@ def test_atomic_conflicts_final_freshness_and_replay(pg_dsn: str) -> None:
     c.write([Update("activity", a, 1, {"name": "X"})], SYS).check()
     assert c.write(ops, SYS, request_id=request).conflict.reason == "stale_dependency"  # type: ignore[union-attr]
     required = new_id()
-    seq = store.commit_seq
-    with pytest.raises(InvalidRequest, match="依赖"):
-        c.write(
-            [
-                PutSystemRecord("extraction_run", sysid, {}),
-                MarkProcessed("extraction", event),
-                Create("derived", required, {}),
-            ],
-            SYS,
-        )
-    assert store.commit_seq == seq and c.get(required) is None
     c.write(
-        [Create("derived", required, {}), RegisterDependencies("derived", required, [])], SYS
+        [
+            PutSystemRecord("extraction_run", sysid, {}),
+            MarkProcessed("extraction", event),
+            Create("derived", required, {}),
+        ],
+        SYS,
     ).check()
+    assert c.get(required) is not None and c.dependency_set(required) is None
+    assert c.get_system_record(sysid) is not None and c.is_processed("extraction", event)
+    c.write([RegisterDependencies("derived", required, [])], SYS).check()
     empty = c.dependency_set(required)
     res = c.write(
         [Update("derived", required, 1, {}), RegisterDependencies("derived", required, [])], SYS

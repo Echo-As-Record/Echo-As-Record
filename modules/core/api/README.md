@@ -282,7 +282,7 @@ API 启动时读取可信安装包各自的 `manifest.json`；业务视图的源
 
 ## 2. 已知边界
 
-- **反馈**：活动提取的命令和归属的六类回执查询已接线；按范围重新归属待接入。依赖分析的 `reevaluate_related` 在 API 记录为 `pending_contract`，返回受理状态。
+- **反馈**：活动提取的命令和归属的六类回执查询已接线；按范围重新归属待接入。不再受理 `reevaluate_related`。
 - **外部动作**：action-v2 由可信宿主选择性接线，默认和命令行都不执行；仓库不带真实日历/提醒事项适配器或自动执行 worker。见[外部动作](#36-外部动作旧离线切片与可选的-action-v2协议加-http)。
 - **管理**：管理反馈由存储异步处理。安装目录列出已安装项，模块中心经宿主代理管理本地启停，动态插件授权由存储负责。
 
@@ -394,14 +394,14 @@ JSON 配置必须是当前用户拥有的单链接普通文件，路径指向实
 ```
 
 - `module` 为 `extraction` 时，`command` 沿用 活动提取 既有的 `Command`，返回 `integration: "existing_command"`，状态来自对应的 `extraction_run`。
-- `module` 为 `attribution` 或 `dependency` 时，只接受 `correct_attribution`、`confirm_attribution`、`add_reference`、`remove_reference`、`rename`、`create_place`、`reattribute_range`（属 attribution）和 `reevaluate_related`（属 dependency）。
+- `module` 为 `attribution` 时，只接受 `correct_attribution`、`confirm_attribution`、`add_reference`、`remove_reference`、`rename`、`create_place`、`reattribute_range`。
   - **`attribution` 命令**：这是客户端传递的业务名，不是存储写者。API 使用当前账号的存储凭据核对声纹/GPS 和目标实体，选择 `recording_attribution` 或 `location_attribution`。跨域、无权、未知或不完整的输入不会转发；客户端不能自行指定写者。
   - 受理返回 `integration: "attribution_result_query"` 和 `pending`。只有可信的 `recording_attribution_feedback_result` 或 `location_attribution_feedback_result` 才能证明对应操作完成，不能把“已受理”当成“已生效”。
   - 记录、列表、版本与历史按实际类型分别查询：`/v1/records/person_attribution` 或 `/v1/records/place_attribution`，遵循普通记录接口的授权和分页规则。不提供旧统一关系的查询别名。
   - **`create_place`**：请求体为 `name`（1–256 字符）与 `gps_ids`（非空、至多 100 个、无重复、UUIDv7）；归属 在一个受围栏的批次里新建地点，并把这些 GPS 点归属到它（沿用已有归属对象的 ID，移除旧参考，新版本带完整依赖字段），`expected_version` 须为空，受保护的归属拒绝。成功回执的元数据只含 `new_target_id`、`subject_ids`、`attribution_ids`；`new_target_id` 是单个 UUIDv7，两个数组各有 1–100 个唯一 UUIDv7、等长，且 `subject_ids` 与存储的 `gps_ids` 顺序一致；不透传名字、提示词或令牌。
   - **`reattribute_range`**：无法唯一选择所属域，返回 422，不广播、不排队。
   - 归属反馈信封中的 `integration` 保持 `pending_contract`；响应与状态投影使用 `attribution_result_query`。
-  - **`dependency` 命令**：写入后返回 `integration: "pending_contract"`，状态保持 `pending`，消费处理待接入。
+- `dependency` 命令返回 422，不写入反馈；旧回执仍可查询，状态为 `blocked`。
 - `status_scope` 固定为 `feedback_processing_not_external_execution`；外部执行状态走动作建议端点。
 
 ### 托管账号目录（可选）

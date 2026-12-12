@@ -67,9 +67,8 @@ def bundle():
                     "api_user",
                     "recording_attribution",
                     "location_attribution",
-                    "dependency",
                 ),
-                "abcde",
+                "abcd",
                 strict=True,
             )
         }
@@ -449,7 +448,7 @@ def test_overlay_static_no_source_provider_and_bounded_runtime():
     assert config["networks"]["frontend"]["internal"] is True
     for name in runtime.SERVICES:
         assert config["services"][name]["logging"]["driver"] == "none"
-    for name in ("mvp-recording-attribution", "mvp-location-attribution", "mvp-dependency", "api"):
+    for name in ("mvp-recording-attribution", "mvp-location-attribution", "api"):
         svc = config["services"][name]
         split = name.endswith("-attribution")
         assert svc["read_only"] and svc["pids_limit"] == (64 if split else 128)
@@ -501,13 +500,13 @@ def test_real_compose_resolves_cross_file_extends(state, monkeypatch):
 
 def test_configs_only_new_normal_user_and_worker_identities():
     configs = runtime.make_configs(bundle(), options())
-    assert set(configs) == {"api", "recording_attribution", "location_attribution", "dependency"}
+    assert set(configs) == {"api", "recording_attribution", "location_attribution"}
     assert len(configs["api"]["bindings"]) == 1
     binding = configs["api"]["bindings"][0]
     assert binding["role"] == "user"
     assert binding["token"] != binding["storage_token"]
     assert configs["api"]["execution_action_v2"] is False
-    for role in ("recording_attribution", "location_attribution", "dependency"):
+    for role in ("recording_attribution", "location_attribution"):
         assert configs[role]["storage_token"] == bundle()["credentials"][role]["token"]
         assert not set(configs[role]) & {"gateway_url", "model", "schedule"}
 
