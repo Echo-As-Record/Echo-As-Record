@@ -211,16 +211,27 @@ def activate(
             with context as devices:
                 if reader_source is not None:
 
-                    def read_receipts(subject: str, before: int | None):
+                    def admitted(operation, subject: str, argument):
                         with directory.device_admission(subject, prebound=False) as allowed:
                             if not allowed:
                                 raise PermissionError("inactive account material route")
-                            return reader_source.receipts(subject, before)
+                            return operation(subject, argument)
 
                     async def receipt_reader(subject: str, before: int | None):
-                        return await asyncio.to_thread(read_receipts, subject, before)
+                        return await asyncio.to_thread(
+                            admitted, reader_source.receipts, subject, before
+                        )
 
-                    devices = {**devices, "receipt_reader": receipt_reader}
+                    async def original_port(subject: str, request):
+                        return await asyncio.to_thread(
+                            admitted, reader_source.originals, subject, request
+                        )
+
+                    devices = {
+                        **devices,
+                        "receipt_reader": receipt_reader,
+                        "original_port": original_port,
+                    }
                 configured = settings.model_dump() | {
                     "trusted_worker_grants": tuple(i.identifier for i in plan[1])
                 }

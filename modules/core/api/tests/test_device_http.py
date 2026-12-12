@@ -42,6 +42,9 @@ class Exchange(NoAdminCalls):
     async def list_materials(self, account, before):
         return {"items": [], "next_before": None}
 
+    async def originals(self, account, request) -> dict:
+        raise AssertionError("unexpected original access")
+
     async def list_devices(self, account):
         return [{"device_id": account + "-device", "name": account}]
 

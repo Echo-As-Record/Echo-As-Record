@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import fcntl
 import hashlib
 import json
@@ -23,12 +24,14 @@ from uuid import UUID, uuid4
 from ear_contracts.source_material import IDENTIFIER, KIND, MAX_MATERIAL_BYTES, Material
 
 from ear_materials.context_archive import MAX_CONTEXT_BYTES, validate_context
+from ear_materials.originals import DEVICE_ORIGINALS, OriginalRequest, OriginalScope
 from ear_materials.policy import (
     InvalidPayload,
     MaterialConflict,
     MaterialRejected,
     MaterialUnavailable,
     Policy,
+    Route,
 )
 
 _CHUNK = 256 << 10
@@ -108,16 +111,20 @@ def _schema_signature(db: sqlite3.Connection) -> tuple[tuple, ...]:
 
 
 @cache
-def _expected_schema() -> tuple[tuple, ...]:
+def _expected_schema(*, bound: bool = True) -> tuple[tuple, ...]:
     with closing(sqlite3.connect(":memory:")) as db:
-        db.executescript(_SCHEMA + _BOUND_SCHEMA)
+        db.executescript(_SCHEMA + (_BOUND_SCHEMA if bound else ""))
         return _schema_signature(db)
 
 
 class Inbox:
+    _sources_verified = False
+    _original_scope = DEVICE_ORIGINALS
     _binding: str | None
+    _existing_files: tuple[os.stat_result, os.stat_result] | None = None
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, original_scope: OriginalScope = DEVICE_ORIGINALS) -> None:
+        self._original_scope = original_scope
         self.root = root
         self._binding = None
         self._check_root()
@@ -162,12 +169,36 @@ class Inbox:
             pass
         return inbox
 
+    @classmethod
+    def open_existing(
+        cls, root: Path, *, original_scope: OriginalScope = DEVICE_ORIGINALS
+    ) -> Inbox:
+        """Open an existing unbound inbox, without initialization or migration."""
+        inbox = cls.__new__(cls)
+        inbox.root, inbox._binding = root, None
+        inbox._original_scope = original_scope
+        inbox._check_root()
+        try:
+            inbox._existing_files = root.lstat(), inbox._path.lstat()
+        except OSError:
+            raise MaterialUnavailable("material inbox unavailable") from None
+        with inbox._connect(readonly=True):
+            pass
+        return inbox
+
     def _verify_bound(self, db: sqlite3.Connection) -> None:
-        if _schema_signature(db) != _expected_schema():
-            raise MaterialUnavailable("invalid bound material inbox schema")
-        rows = db.execute("SELECT singleton,binding FROM material_binding_v1").fetchall()
-        if len(rows) != 1 or tuple(rows[0]) != (1, self._binding):
-            raise MaterialUnavailable("material inbox binding mismatch")
+        # Offline mapped-account purge passes its own immutable read-only connection.
+        if self._binding is None:
+            raise MaterialUnavailable("missing material inbox binding")
+        self._verify_existing(db)
+
+    def _verify_existing(self, db: sqlite3.Connection) -> None:
+        if _schema_signature(db) != _expected_schema(bound=self._binding is not None):
+            raise MaterialUnavailable("invalid material inbox schema")
+        if self._binding is not None:
+            rows = db.execute("SELECT singleton,binding FROM material_binding_v1").fetchall()
+            if len(rows) != 1 or tuple(rows[0]) != (1, self._binding):
+                raise MaterialUnavailable("material inbox binding mismatch")
         clock = db.execute("SELECT singleton,observed FROM material_tick_clock_v1").fetchall()
         if len(clock) != 1 or clock[0][0] != 1 or type(clock[0][1]) is not int or clock[0][1] < 0:
             raise MaterialUnavailable("invalid material inbox clock")
@@ -199,7 +230,8 @@ class Inbox:
             # Do not open/close a separate fd of an existing DB: doing so may release
             # POSIX locks held by SQLite on other connections in this process.
             flags = os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_RDWR
-            if readonly:
+            pins = self._existing_files
+            if readonly or pins is not None or (self._binding is not None and not initialize):
                 for ext in ("-wal", "-shm", "-journal"):
                     with suppress(FileNotFoundError):
                         _secure_file(Path(str(self._path) + ext).lstat())
@@ -215,6 +247,10 @@ class Inbox:
                     os.close(os.open(self._path, flags, 0o600))
             before = self._path.lstat()
             _secure_file(before)
+            if pins is not None and not (
+                os.path.samestat(pins[0], self.root.lstat()) and os.path.samestat(pins[1], before)
+            ):
+                raise MaterialUnavailable("material inbox replaced")
             # Both modes require the DB to exist. Do not use immutable=1: live WAL
             # commits must be visible even when a delivery worker holds a connection.
             mode = "ro" if readonly else "rw"
@@ -230,8 +266,8 @@ class Inbox:
                 db.row_factory = sqlite3.Row
                 db.execute("PRAGMA trusted_schema=OFF")
                 db.execute("PRAGMA query_only=ON" if readonly else "PRAGMA synchronous=FULL")
-                if self._binding is not None and not initialize:
-                    self._verify_bound(db)
+                if (self._binding is not None or pins is not None) and not initialize:
+                    self._verify_existing(db)
                 elif (
                     self._binding is None
                     and db.execute(
@@ -298,6 +334,113 @@ class Inbox:
         return {"items": items, "next_before": rows[24]["seq"] if len(rows) > 25 else None}
 
     @staticmethod
+    def _original_item(row: sqlite3.Row) -> dict:
+        try:
+            material = Material.model_validate_json(row["metadata"])
+            if (
+                row["seq"] < 1
+                or not isinstance(row["id"], str)
+                or str(UUID(row["id"])) != row["id"]
+                or not re.fullmatch(IDENTIFIER, row["source"])
+                or material.kind != row["kind"]
+                or material.material_id != row["material_id"]
+                or material.captured_at != row["captured_at"]
+                or type(row["size"]) is not int
+                or not 1 <= row["size"] <= MAX_MATERIAL_BYTES
+                or (
+                    row["payload_type"] != "null"
+                    and (row["payload_type"] != "blob" or row["payload_size"] != row["size"])
+                )
+            ):
+                raise ValueError
+        except (TypeError, ValueError):
+            raise MaterialUnavailable("invalid original metadata") from None
+        return dict(
+            id=row["id"],
+            source=row["source"],
+            kind=material.kind,
+            version=material.version,
+            media_type=material.media_type,
+            captured_at=material.captured_at,
+            ended_at=material.ended_at,
+            size=row["size"],
+            state=row["state"],
+        )
+
+    def originals(self, request: OriginalRequest, *, sources: set[str] | None) -> dict:
+        """Operate on one account's retained materials. None requires a prevalidated transaction."""
+        if sources is not None and request.source is not None and request.source not in sources:
+            raise MaterialRejected("unknown material source")
+        params = {
+            "sources": json.dumps(sorted(sources)) if sources is not None else None,
+            "source": request.source,
+            "kind": request.kind,
+            "kinds": json.dumps(self._original_scope.kinds),
+            "prefix": self._original_scope.prefix,
+            "id": request.before if request.op == "list" else request.id,
+        }
+        # Only metadata and BLOB lengths enter the projection, never the entire payload.
+        query = (
+            "SELECT seq,id,source,kind,metadata,material_id,size,state,"
+            "typeof(payload) AS payload_type,"
+            "length(payload) AS payload_size,json_extract(metadata,'$.captured_at') AS captured_at "
+            "FROM materials_v1 WHERE kind IN (SELECT value FROM json_each(:kinds)) "
+            "AND instr(source,:prefix)=1 AND (:kind IS NULL OR kind=:kind) "
+            "AND state IN ('accepted','dispatched') "
+            "AND (:sources IS NULL OR source IN (SELECT value FROM json_each(:sources))) "
+            "AND (:source IS NULL OR source=:source) "
+        )
+        write = request.op == "delete"
+        with self._connect(readonly=not write) as db, db:
+            if sources is None and not (self._sources_verified and db.in_transaction):
+                raise MaterialRejected("missing material source authorization")
+            if not db.in_transaction:
+                db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            row = None
+            if params["id"] is not None:
+                # A deleted receipt is still an authorized pagination anchor and delete retry.
+                row = db.execute(query + "AND id=:id", params).fetchone()
+                if row is None:
+                    raise MaterialRejected("original not found")
+                item = self._original_item(row)
+                if write:
+                    if row["state"] == "accepted":
+                        raise MaterialConflict("delivery outstanding")
+                    if row["payload_type"] != "null":
+                        db.execute(
+                            "UPDATE materials_v1 SET payload=NULL WHERE seq=?", (row["seq"],)
+                        )
+                    return {}
+                if request.op != "list":
+                    if row["payload_type"] == "null":
+                        raise MaterialRejected("original not found")
+                    if request.op == "detail":
+                        return item
+                    if request.op != "chunk" or request.offset + request.length > row["size"]:
+                        raise MaterialRejected("invalid original range")
+                    with db.blobopen("materials_v1", "payload", row["seq"], readonly=True) as blob:
+                        blob.seek(request.offset)
+                        data = blob.read(request.length)
+                        if len(data) != request.length:
+                            raise MaterialUnavailable("short original read")
+                    return {"data": base64.b64encode(data).decode("ascii")}
+
+            # Canonical UTC has either zero or six fractional digits. Strip the final Z
+            # so an exact second sorts before its fractions, without losing microseconds.
+            rows = db.execute(
+                query + "AND payload IS NOT NULL "
+                "AND (:id IS NULL OR (rtrim(captured_at,'Z'),id) < (:stamp,:id)) "
+                "ORDER BY rtrim(captured_at,'Z') DESC,id DESC LIMIT :count",
+                params
+                | {"stamp": row["captured_at"][:-1] if row else None, "count": request.limit + 1},
+            ).fetchall()
+            items = [self._original_item(r) for r in rows[: request.limit]]
+            return {
+                "items": items,
+                "next_before": items[-1]["id"] if len(rows) > request.limit else None,
+            }
+
+    @staticmethod
     def _existing(db: sqlite3.Connection, source: str, material: Material) -> sqlite3.Row | None:
         return db.execute(
             "SELECT id,metadata,size,limit_bytes,digest,state,payload IS NOT NULL AS retained "
@@ -358,6 +501,40 @@ class Inbox:
         """Compare the transport manifest to the same bytes that are durably saved."""
         return self._accept(source, material, stream, policy, expected=(size, sha256))
 
+    def store_original(
+        self,
+        source: str,
+        material: Material,
+        stream: BinaryIO,
+        *,
+        size: int,
+        sha256: str,
+        max_bytes: int,
+    ) -> Receipt:
+        """Trusted archive-only intake. No consumer, worker claim or synthetic job.
+
+        The admitted transport supplies its own size cap, never one from a client.
+        As for Context, dispatched means a durable handoff to the archive itself.
+        """
+        scope = self._original_scope
+        if not source.startswith(scope.prefix) or material.kind not in scope.kinds:
+            raise MaterialRejected("original outside configured scope")
+        route = Route(
+            source=source,
+            kind=material.kind,
+            versions=(material.version,),
+            target="originals",
+            max_bytes=max_bytes,
+        )
+        return self._accept(
+            source,
+            material,
+            stream,
+            Policy([route]),
+            expected=(size, sha256),
+            destination="original",
+        )
+
     def archive_context(
         self,
         source: str,
@@ -379,7 +556,9 @@ class Inbox:
             or not 1 <= size <= MAX_CONTEXT_BYTES
         ):
             raise MaterialRejected("invalid recording context format or size")
-        return self._accept(source, material, stream, policy, expected=(size, sha256), archive=True)
+        return self._accept(
+            source, material, stream, policy, expected=(size, sha256), destination="context"
+        )
 
     def _accept(
         self,
@@ -389,7 +568,7 @@ class Inbox:
         policy: Policy,
         *,
         expected: tuple[int, str] | None = None,
-        archive: bool = False,
+        destination: Literal["queue", "context", "original"] = "queue",
     ) -> Receipt:
         limit = self.limit(source, material, policy)
         if expected is not None:
@@ -423,11 +602,17 @@ class Inbox:
                 if expected is not None and (size, fingerprint) != expected:
                     raise MaterialRejected("material attachment mismatch")
                 staged.seek(0)
-                if archive:
+                if destination == "context":
                     validate_context(staged)
                     staged.seek(0)
                 return self._save(
-                    source, material, staged, policy, size, fingerprint, archive=archive
+                    source,
+                    material,
+                    staged,
+                    policy,
+                    size,
+                    fingerprint,
+                    destination=destination,
                 )
         except OSError:
             raise MaterialUnavailable("cannot stage material") from None
@@ -441,15 +626,17 @@ class Inbox:
         size: int,
         digest: str,
         *,
-        archive: bool = False,
+        destination: Literal["queue", "context", "original"] = "queue",
     ) -> Receipt:
         meta = material.model_dump_json()
-        state = "dispatched" if archive else "accepted"
+        state = "accepted" if destination == "queue" else "dispatched"
         with self._connect() as db, db:
             db.execute("BEGIN IMMEDIATE")
             row = self._existing(db, source, material)
             if row is not None:
-                return self._matching_receipt(row, meta, size, digest, archive=archive)
+                return self._matching_receipt(
+                    row, meta, size, digest, archive=destination == "context"
+                )
             route = policy.route(source, material.kind, material.version)
             if size > route.max_bytes:
                 raise MaterialRejected("material exceeds size limit")
@@ -561,10 +748,7 @@ class Inbox:
                     except InvalidPayload:
                         state = "rejected"
                 with db:
-                    db.execute(
-                        "UPDATE materials_v1 SET state=?, payload=NULL WHERE seq=?",
-                        (state, row["seq"]),
-                    )
+                    self._finish(db, delivery.id, state)
                 return state
 
     def _consume_ticket(self, operation: str | None, expires: int | None) -> None:
@@ -673,6 +857,16 @@ class Inbox:
                 return
             if row["state"] != "accepted":
                 raise MaterialUnavailable("inconsistent material claim state")
-            db.execute(
-                "UPDATE materials_v1 SET state='dispatched',payload=NULL WHERE id=?", (receipt_id,)
-            )
+            self._finish(db, receipt_id, "dispatched")
+
+    def _finish(self, db: sqlite3.Connection, receipt_id: str, state: str) -> None:
+        if (
+            state == "dispatched"
+            and db.execute(
+                "UPDATE materials_v1 SET state='dispatched' WHERE id=? "
+                "AND kind IN (SELECT value FROM json_each(?)) AND instr(source,?)=1",
+                (receipt_id, json.dumps(self._original_scope.kinds), self._original_scope.prefix),
+            ).rowcount
+        ):
+            return
+        db.execute("UPDATE materials_v1 SET state=?,payload=NULL WHERE id=?", (state, receipt_id))

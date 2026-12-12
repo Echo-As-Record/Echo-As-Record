@@ -1,5 +1,6 @@
 """Ordinary portable device store, no SDK/network/real data."""
 
+import base64
 import hashlib
 import json
 import os
@@ -10,9 +11,10 @@ from uuid import uuid4
 
 import pytest
 from ear_contracts.source_material import Material
-from ear_device_exchange.materials import account_inbox, arm_inbox, device_inbox
+from ear_device_exchange.materials import MaterialSource, account_inbox, arm_inbox, device_inbox
 from ear_device_exchange.registry import Device, ExchangeError, Registry
-from ear_materials import Policy, Route
+from ear_materials import MaterialConflict, MaterialRejected, Policy, Route
+from ear_materials.originals import OriginalRequest
 
 
 @pytest.fixture
@@ -176,3 +178,28 @@ def test_old_schema_not_repaired(root):
         assert not db.execute(
             "SELECT name FROM sqlite_schema WHERE name='material_remote_claims_v1'"
         ).fetchall()
+
+
+def test_portable_originals_without_radio_or_module(root):
+    source = MaterialSource(root)
+    listing = OriginalRequest(op="list")
+    assert source.originals("alpha", listing) == {"items": [], "next_before": None}
+    assert not list((root / "materials").iterdir())
+    registry, device = _pair(root)
+    writer = device_inbox(root / "materials", "alpha")
+    receipt = _put(writer, device)
+    registry.revoke("alpha", device.device_id, 2)
+    assert source.originals("alpha", listing)["items"][0]["id"] == receipt.id
+    delete = OriginalRequest(op="delete", id=receipt.id)
+    with pytest.raises(MaterialConflict):
+        source.originals("alpha", delete)
+    assert writer.deliver_once("speech", lambda *_: None) == "dispatched"
+    chunk = OriginalRequest(op="chunk", id=receipt.id, offset=1, length=3)
+    for operation in (chunk, delete):
+        with pytest.raises(MaterialRejected):
+            source.originals("beta", operation)
+    assert base64.b64decode(source.originals("alpha", chunk)["data"]) == b"ynt"
+    assert source.originals("alpha", delete) == {}
+    with pytest.raises(MaterialRejected):
+        source.originals("alpha", chunk)
+    assert source.receipts("alpha", None)["items"][0]["state"] == "dispatched"

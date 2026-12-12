@@ -30,6 +30,7 @@ from ear_materials import (
     Receipt,
     Route,
 )
+from ear_materials.originals import OriginalRequest, validate_response
 
 from ear_device_exchange.admin import Relay, Settings, check_relay
 from ear_device_exchange.registry import (
@@ -393,6 +394,52 @@ class DeviceExchange:
         if self._running() is not registry:
             raise ExchangeError("unavailable")
         return page
+
+    async def originals(self, account: str, request: OriginalRequest) -> dict:
+        """Account-only original access; never register this operation with the device SDK."""
+        registry = self._running()
+        resolve = self._material_root
+        if resolve is None:
+            raise ExchangeError("unavailable")
+        if not isinstance(request, OriginalRequest):
+            raise ExchangeError("invalid_request")
+        try:
+            request = OriginalRequest.model_validate(request.model_dump(), strict=True)
+        except ValueError:
+            raise ExchangeError("invalid_request") from None
+
+        def access() -> dict:
+            # Keep admission through the transaction, including deletes. Never allocate a
+            # route here, or let the caller's optional filter confer source ownership.
+            with self.admit_account(account):
+                path = resolve(account)
+                if path is None:
+                    if request.op == "list":
+                        return {"items": [], "next_before": None}
+                    raise ExchangeError("not_found")
+                private_directory(path)
+                inbox = Inbox.open_existing(path)
+                sources = registry.material_sources(account)
+                if resolve(account) != path or self._running() is not registry:
+                    raise ExchangeError("unavailable")
+                result = inbox.originals(request, sources=sources)
+                if resolve(account) != path:
+                    raise ExchangeError("unavailable")
+                return validate_response(request, result)
+
+        try:
+            result = await asyncio.to_thread(access)
+        except ExchangeError:
+            raise
+        except MaterialConflict:
+            raise ExchangeError("conflict") from None
+        except MaterialRejected:
+            raise ExchangeError("not_found") from None
+        except Exception:
+            raise ExchangeError("unavailable") from None
+        if self._running() is not registry:
+            raise ExchangeError("unavailable")
+        return result
 
     async def revoke(self, account: str, device_id: str) -> bool:
         peer = self._running().revoke(account, device_id, int(time.time()))

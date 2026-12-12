@@ -17,8 +17,9 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
-from ear_materials import Inbox
+from ear_materials import Inbox, MaterialRejected
 from ear_materials.inbox import _SCHEMA, _schema_signature, _secure_file
+from ear_materials.originals import OriginalRequest
 
 from ear_device_exchange.managed_layout import _TAG, identity, need
 from ear_device_exchange.registry import ExchangeError, Registry, private_directory
@@ -143,6 +144,9 @@ class _Existing(Inbox):
 
 
 class _AccountInbox(_Existing):
+    # _connect validates every source against this subject in the same transaction.
+    _sources_verified = True
+
     def __init__(self, root: Path, subject: str, pins: tuple) -> None:
         self._host, self._subject, self._host_pins = root, subject, pins
         self._registry = root / "state/devices.sqlite3"
@@ -232,6 +236,16 @@ class MaterialSource:
 
     def arm_inbox(self, subject: str):
         return arm_inbox(self.root, subject)
+
+    def originals(self, subject: str, request: OriginalRequest) -> dict:
+        # As with receipts, read from disk even when the device radio is off. Do not
+        # open a second transaction: _AccountInbox validates sources in _connect.
+        pins = _portable(self.root)
+        if not os.path.lexists(_route(self.root / "materials", subject)):
+            if request.op == "list":
+                return {"items": [], "next_before": None}
+            raise MaterialRejected("original not found")
+        return _AccountInbox(self.root, subject, pins).originals(request, sources=None)
 
     def receipts(self, subject: str, before: int | None) -> dict:
         # This is independent of the live radio, network socket or recording worker.
