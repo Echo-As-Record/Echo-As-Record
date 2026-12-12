@@ -12,7 +12,8 @@ from urllib.parse import urlencode
 import httpx
 import pytest
 from ear_adapter.recording_intake import RecordingIntake
-from ear_api.account_module_controls import AccountModuleControls
+from ear_api.account_module_controls import AccountModuleControls, ModulePreference
+from ear_api.managed_extensions import load_managed_catalog
 from ear_api.module_manifests import ModuleManifest, discover_installed_modules
 from ear_api.multiuser import MultiuserSettings, create_multiuser_app
 from ear_api.upstream import GatewayError, Upstream
@@ -137,6 +138,47 @@ def views(web, key=None):
     return {row["id"] for row in response.json()["modules"]}
 
 
+def test_activity_tool_inherits_app_switch_and_invalidates_old_generations(tmp_path):
+    root = tmp_path / "controls"
+    root.mkdir(mode=0o700)
+    catalog = load_managed_catalog(None, (), workers=("activity",))
+    controls = AccountModuleControls(
+        root, "owner", {key: catalog[key] for key in ("activity", "activity_notes")}
+    )
+
+    def update(module, enabled):
+        current = controls.snapshot().saved(module)
+        return controls.update(
+            module,
+            ModulePreference(enabled=enabled, expected_revision=current.revision),
+            operator=False,
+        )
+
+    assert not controls.snapshot().enabled("activity")
+    with pytest.raises(GatewayError, match="module_switch_inherited"):
+        update("activity", True)
+
+    enabled = update("activity_notes", True)
+    saved = enabled.saved("activity")
+    assert enabled.enabled("activity") and saved.enabled
+    assert controls.row("activity", enabled)["switch_owner"] == "activity_notes"
+    assert not update("activity_notes", False).enabled("activity")
+    reenabled = update("activity_notes", True)
+    assert reenabled.enabled("activity")
+    assert reenabled.saved("activity").revision > saved.revision
+
+    system = controls.snapshot(operator=True)
+    controls.update(
+        "activity_notes",
+        ModulePreference(enabled=False, expected_revision=system.saved("activity_notes").revision),
+        operator=True,
+    )
+    blocked = controls.snapshot()
+    assert blocked.saved("activity").enabled
+    assert not blocked.enabled("activity_notes")
+    assert not blocked.enabled("activity")
+
+
 def test_distinct_scope_global_ceiling_and_revocation(lane):
     web, owner, other, controls, _ = lane
     assert web.get(CONTROLS).status_code == 401
@@ -147,6 +189,7 @@ def test_distinct_scope_global_ceiling_and_revocation(lane):
     assert scope == "account"
     categories = {row["category"] for row in user.values()}
     assert categories == {"preprocessing", "application"}
+    assert "raw_materials" not in user  # This lane has no device receipt service.
     assert all(not row["enabled"] and not row["effective_enabled"] for row in user.values())
     assert user["recording_upload"]["readiness"] == "runtime_not_ready"
     assert set(user).isdisjoint({"legacy_ear", "collect_librechat", "librechat"})

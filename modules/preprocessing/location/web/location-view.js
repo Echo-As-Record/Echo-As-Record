@@ -5,12 +5,16 @@
 })(typeof window !== 'undefined' ? window : globalThis, function (ui) {
   'use strict';
   const endpoint = '/v1/location-uploads';
+  const receipts = '/v1/client-support/location-receipts';
   const label = '位置上传';
   const GPS_LIMIT = 128;
   const {isId, utc:moduleUtc, errorText} = ui;
   function allows(method, path) {
     if (path === endpoint) return method === 'GET' || method === 'POST';
     if (method === 'POST') return path === endpoint + '/preview';
+    if (path === receipts || path.startsWith(receipts + '/')) {
+      return method === 'GET' && (path === receipts || isId(path.slice(receipts.length + 1)));
+    }
     return method === 'GET' && path.startsWith(endpoint + '/') && isId(path.slice(endpoint.length + 1));
   }
   function locationState(state) { return state === 'processed' ? '地点归属已有结果' : '已接收；地点归属结果尚未齐备'; }
@@ -83,7 +87,7 @@
       list.replaceChildren(); detail.replaceChildren();
       status.textContent = invalidReceipt ? '记录编号无效。' : '正在读取…';
       try {
-        const data = await request(endpoint,signal);
+        const data = await request(receipts,signal);
         if (!active()) return;
         if (!Array.isArray(data?.items) || data.items.length > 250 || !data.items.every(validReceipt) ||
             new Set(data.items.map(row => row.id)).size !== data.items.length || typeof data.enabled !== 'boolean') throw Error();
@@ -100,7 +104,7 @@
           status.textContent = enabled ? '选择文件并预览，核对后再确认上传。' : '当前不可上传。已有记录仍可在左栏查看。';
           return;
         }
-        const row = await request(`${endpoint}/${receipt}`,signal);
+        const row = await request(`${receipts}/${receipt}`,signal);
         if (!active()) return;
         if (!validReceipt(row) || row.id !== receipt || !validPoints(row,true)) throw Error();
         const box = el('div'); points(box,row,true);

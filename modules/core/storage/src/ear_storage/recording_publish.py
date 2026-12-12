@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -18,6 +18,7 @@ from ear_contracts.native_audio import (
     native_input_key,
 )
 from ear_contracts.sequential import NewSequentialRecord
+from ear_recording_contracts.native_audio import stage_request_id
 from ear_storage_client import AppendRaw, Context, PermissionDenied, WriteOp, WriteResult
 
 from ear_storage.auth import Principal
@@ -64,7 +65,13 @@ class RecordingPublishPolicy:
         )
 
     def authorize_batch(
-        self, principal: Principal, ops: Sequence[WriteOp], context: Context, request_id: str
+        self,
+        principal: Principal,
+        ops: Sequence[WriteOp],
+        context: Context,
+        request_id: str,
+        *,
+        read_anchor: Callable[[str], NewSequentialRecord | None] | None = None,
     ) -> None:
         self.authorize_identity(principal)
         _require(context == Context.system() and is_id(request_id))
@@ -120,9 +127,38 @@ class RecordingPublishPolicy:
             if record.data_type == "audio_ref":
                 _require(audio is None)
                 audio = record
+        capture_id = request_id
         if audio is None:
-            raise PermissionDenied("access denied")
-        root_key = _audio_key(audio, request_id)
+            if not self.task_placement or read_anchor is None or not records:
+                raise PermissionDenied("access denied")
+            first = next(iter(records.values()))
+            audio_id = first.payload.get("audio_ref_id")
+            kinds = {row.data_type for row in records.values()}
+            phase = "ambient" if first.data_type == "ambient_sound" else "speech"
+            if not isinstance(audio_id, str) or not is_id(audio_id):
+                raise PermissionDenied("access denied")
+            _require(
+                kinds == {"ambient_sound"}
+                if phase == "ambient"
+                else kinds <= {"local_speaker", "transcript_segment", "voiceprint"}
+                and "transcript_segment" in kinds
+            )
+            audio = read_anchor(audio_id)
+            if audio is None:
+                raise PermissionDenied("access denied")
+            upstream = _object(
+                audio.payload.get("upstream"), "service capture_id record_id group_id"
+            )
+            capture_id = upstream["capture_id"]
+            _require(
+                audio.id == audio_id
+                and audio.data_type == "audio_ref"
+                and audio.preprocessor_id == first.preprocessor_id
+                and audio.preprocessor_version == first.preprocessor_version
+                and is_id(capture_id)
+                and stage_request_id(audio.event_start, audio.id, phase) == request_id
+            )
+        root_key = _audio_key(audio, capture_id)
         _identity(audio, root_key)
         _require(audio.event_start < audio.event_end)
 

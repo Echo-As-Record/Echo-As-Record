@@ -58,7 +58,7 @@
   const tokenInput = $('token');
   const disconnectButton = $('disconnect');
   const endpoint = '/v1/module-center';
-  const categories = new Map([['collection', '采集渠道'], ['preprocessing', '预处理'], ['application', '应用']]);
+  const categories = new Map([['collection', '采集渠道'], ['preprocessing', '预处理'], ['application', '应用'], ['client_support', '客户端辅助服务']]);
   const listElement = $('modules');
   const template = $('module-template');
   if (standalone) {

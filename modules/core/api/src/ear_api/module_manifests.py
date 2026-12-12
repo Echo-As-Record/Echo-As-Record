@@ -84,6 +84,7 @@ class InstalledModule:
         m = self.manifest
         if (
             m.api_version not in (1, 2)
+            or m.metadata.category == "client_support"
             or m.metadata.id in _RESERVED_IDS
             or m.metadata.id in RETIRED_MODULES
             or not _EXTERNAL_ID.fullmatch(m.metadata.id)

@@ -7,6 +7,7 @@ import json
 import httpx
 import pytest
 from ear_api.app import create_app
+from ear_api.client_support.paths import LOCATION_RECEIPTS
 from ear_api.module_center import ModuleCenter
 from ear_api.upstream import Upstream
 from ear_contracts.location_upload import LocationUpload
@@ -89,6 +90,14 @@ def test_preview_confirmation_owner_and_projection():
         assert detail.status_code == 200, detail.text
         assert detail.json()["points"][0]["place_label"] is None
         assert detail.headers["cache-control"] == "no-store"
+        assert http.get(LOCATION_RECEIPTS, headers=headers()).json() == listing
+        assert http.get(LOCATION_RECEIPTS + "/" + GPS_ID, headers=headers()).json() == detail.json()
+        assert http.get(LOCATION_RECEIPTS, headers=headers(admin=True)).status_code == 403
+        assert (
+            http.get(LOCATION_RECEIPTS, headers=headers() | {"Host": "foreign.invalid"}).status_code
+            == 403
+        )
+        assert http.post(LOCATION_RECEIPTS, headers=POST, json=BODY).status_code == 405
         assert sum(method == "POST" for method, _ in calls) == 1
 
 

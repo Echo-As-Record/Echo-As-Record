@@ -350,7 +350,7 @@ def test_builtin_directory_entries_in_their_own_source_layouts():
     catalog = discover_installed_modules()
     layout = {
         "activity_notes": ("application", "applications", "activity_notes"),
-        "raw_materials": ("application", "applications", "raw_materials"),
+        "raw_materials": ("client_support", "client_support", "raw_materials"),
         "sequential_records": ("application", "applications", "sequential_records"),
         "location_upload": ("preprocessing", "preprocessing", "location"),
         "recording_upload": ("preprocessing", "preprocessing", "recording"),

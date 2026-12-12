@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime
-from typing import BinaryIO
+from typing import BinaryIO, Literal
 
 from ear_contracts.sequential import NewSequentialRecord
 
@@ -22,6 +22,7 @@ def prepare_spool_records(
     provider: RecognitionProvider,
     config: AdapterConfig,
     gaps: list[tuple[datetime, datetime]] | None = None,
+    phase: Literal["anchor", "speech", "ambient"] | None = None,
 ) -> list[NewSequentialRecord]:
     """Only intake's verified channel may namespace IDs; never infer it from capture metadata.
 
@@ -35,6 +36,7 @@ def prepare_spool_records(
         capture,
         audio,
         provider=provider,
+        phase=phase,
         gaps=gaps,
         config=replace(
             config, channel="recording_intake", user="default", collection_channel_id=None

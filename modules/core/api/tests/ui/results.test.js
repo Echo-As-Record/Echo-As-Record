@@ -201,7 +201,7 @@ test('recording guard separates server rejection from an uncertain browser timeo
   await recording.readReceipt(request,id,signal);
   assert.deepEqual(calls, [
     [recording.endpoint,signal,{body,timeout:2000000}],
-    [`${recording.endpoint}/${id}`,signal,{timeout:20000}]
+    [`${recording.receipts}/${id}`,signal,{timeout:20000}]
   ]);
 });
 

@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {allows, checkedPage, stateText} = require('../../../../applications/raw_materials/web/raw-materials.js');
+const {allows, checkedPage, stateText} = require('../../../../client_support/raw_materials/web/raw-materials.js');
 
 const receipt = {id:'d2bece17-f3c1-475b-a3a3-c8420c549a41', kind:'recording_audio', media_type:'audio/wav',
   captured_at:'2026-01-01T00:00:00.123456Z', ended_at:null, size:1024, state:'accepted'};

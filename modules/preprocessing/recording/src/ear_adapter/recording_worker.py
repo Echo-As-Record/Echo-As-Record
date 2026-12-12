@@ -6,10 +6,11 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import BinaryIO
+from typing import BinaryIO, Literal
 
 from ear_contracts import format_utc
 from ear_contracts.sequential import NewSequentialRecord
+from ear_recording_contracts.native_audio import RecordingPhase, stage_request_id
 from ear_storage_client import (
     AppendRaw,
     Context,
@@ -57,7 +58,13 @@ class NativeRecordingPreparation:
         Callable[[RecordingJob, BinaryIO], AbstractContextManager[timedelta]] | None
     ) = field(default=None, kw_only=True)
 
-    def __call__(self, job: RecordingJob, audio: BinaryIO) -> dict[str, object]:
+    def __call__(
+        self,
+        job: RecordingJob,
+        audio: BinaryIO,
+        *,
+        phase: Literal["anchor", "speech", "ambient"] | None = None,
+    ) -> dict[str, object]:
         start = datetime.fromisoformat(job.started_at)
         span: AbstractContextManager[timedelta]
         if self.normalized_duration is not None:
@@ -90,7 +97,8 @@ class NativeRecordingPreparation:
                 capture,
                 audio,
                 provider=self.provider,
-                gaps=gaps,
+                gaps=gaps if phase != "ambient" else None,
+                phase=phase,
                 config=self.config,
                 collection_channel_id=job.collection_channel_id,
             )
@@ -165,21 +173,67 @@ class NativeRecordingPublication:
         ops, context = self._validated(job, result)
         return self.storage.verify_recording_receipt(job.id, fingerprint(ops, context), ops) is True
 
+    def _stage_request(
+        self, job: RecordingJob, result: dict[str, object], phase: RecordingPhase
+    ) -> tuple[tuple[WriteOp, ...], Context, str]:
+        ops, context = self._validated(job, result)
+        marker = ops[0]
+        assert isinstance(marker, AppendRaw)
+        if not isinstance(marker.record, NewSequentialRecord):
+            raise PublicationRejected("invalid recording stage")
+        derived = ops[1:]
+        if any(
+            not isinstance(op, AppendRaw)
+            or (op.record.data_type == "ambient_sound") != (phase == "ambient")
+            for op in derived
+        ):
+            raise PublicationRejected("invalid recording stage")
+        request_id = stage_request_id(marker.record.event_start, marker.record.id, phase)
+        return derived, context, request_id
+
+    def publish_stage(
+        self, job: RecordingJob, result: dict[str, object], phase: RecordingPhase
+    ) -> None:
+        derived, context, request_id = self._stage_request(job, result, phase)
+        if derived:
+            self._publish(derived, context, request_id)
+
+    def confirm_stage(
+        self, job: RecordingJob, result: dict[str, object], phase: RecordingPhase
+    ) -> bool:
+        ops, context, request_id = self._stage_request(job, result, phase)
+        return not ops or (
+            isinstance(self.storage, RemoteStorageClient)
+            and self.storage.verify_recording_receipt(request_id, fingerprint(ops, context), ops)
+            is True
+        )
+
     def __call__(self, job: RecordingJob, result: dict[str, object]) -> None:
         ops, context = self._validated(job, result)
+        self._publish(ops, context, job.id)
+
+    def _publish(self, ops: tuple[WriteOp, ...], context: Context, request_id: str) -> None:
         # Do not use ingest_native()/append_capture_batch() here. Those helpers may
         # retry a request in-process and return an ambiguous Pending. With no prior
         # attempt, a definite rejection is terminal; all unknowns must propagate.
         storage = self.storage
+
+        def confirmed() -> bool:
+            return (
+                isinstance(storage, RemoteStorageClient)
+                and storage.verify_recording_receipt(request_id, fingerprint(ops, context), ops)
+                is True
+            )
+
         try:
             if isinstance(storage, RemoteStorageClient):
-                outcome = storage.write(ops, context, request_id=job.id)
+                outcome = storage.write(ops, context, request_id=request_id)
             else:
                 outcome = storage.write(ops, context)
         except (AuthenticationError, InvalidRequest, PermissionDenied, ResourceLimit):
             raise PublicationRejected("recording publication rejected") from None
         except CommitUnknown:
-            if self.confirm(job, result):
+            if confirmed():
                 return
             raise
         if not outcome.ok:
@@ -192,5 +246,5 @@ class NativeRecordingPublication:
             or ack.data_type != op.record.data_type
             for i, (ack, op) in enumerate(zip(outcome.results, ops, strict=True))
         )
-        if unverifiable and not self.confirm(job, result):
+        if unverifiable and not confirmed():
             raise RuntimeError("recording publication could not verify receipt")

@@ -59,6 +59,7 @@ from ear_api.business import (
     preview_reextract,
     submit_feedback,
 )
+from ear_api.client_support.paths import DIAGNOSTICS, LOCATION_RECEIPTS
 from ear_api.config import Binding, Settings
 from ear_api.effective_time import TimeProjection
 from ear_api.execution import (
@@ -387,7 +388,8 @@ def create_app(
         params(request, set())
         return response({"status": "alive"})
 
-    @app.get("/health/ready")
+    @app.get(DIAGNOSTICS)
+    @app.get("/health/ready", include_in_schema=False)
     def ready(request: Request):
         params(request, set())
         if production_multiuser:
@@ -475,7 +477,8 @@ def create_app(
             receipt, status = location.submit(upload)
         return response(receipt, status)
 
-    @app.get(LOCATION_UPLOADS)
+    @app.get(LOCATION_RECEIPTS)
+    @app.get(LOCATION_UPLOADS, include_in_schema=False)
     def list_locations(request: Request):
         binding = location_binding(request)
         if request.scope["ear_api.body"]:
@@ -486,7 +489,8 @@ def create_app(
             enabled = location_enabled()
             return response({**location.list(), "enabled": enabled})
 
-    @app.get(LOCATION_UPLOADS + "/{upload_id}")
+    @app.get(LOCATION_RECEIPTS + "/{upload_id}")
+    @app.get(LOCATION_UPLOADS + "/{upload_id}", include_in_schema=False)
     def location_detail(upload_id: str, request: Request):
         binding = location_binding(request)
         if request.scope["ear_api.body"]:
@@ -829,7 +833,7 @@ def create_app(
         key
         for key, item in catalog.items()
         if not item.external
-        and item.manifest.metadata.category == "application"
+        and item.manifest.metadata.category in {"application", "client_support"}
         and item.manifest.bindings is not None
         and key not in query_apps
     }
@@ -1247,7 +1251,7 @@ def create_app(
                     ready, reason = False, "dependency_unavailable"
                 elif not installed.external and module_id in capabilities_by_id:
                     ready, reason = capabilities_by_id[module_id].status()
-                elif installed.manifest.metadata.category == "application":
+                elif installed.manifest.metadata.category in {"application", "client_support"}:
                     ready = installed.web_view() is not None
                     reason = "view_available" if ready else "runtime_not_configured"
                 else:
@@ -1391,10 +1395,9 @@ def create_app(
                 ]
             )
         if account_controls is not None and any(
-            item.trusted_worker and item.manifest.metadata.category == "extraction"
-            for item in catalog.values()
+            item.manifest.metadata.category == "client_support" for item in catalog.values()
         ):
-            items.append({"id": "extraction-modules", "label": "提取模块管理"})
+            items.append({"id": "client-support", "label": "客户端辅助服务"})
         groups: list[dict] = [{"id": "core", "label": "核心", "items": items}] if items else []
         if static_dir is not None:
             for category, label in (

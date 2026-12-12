@@ -1,7 +1,7 @@
 ---
 audience: ai
 doc-type: status
-based-on: 源材料收件基线 10f8d0d、review/refactor-docs e211491 及账号控制和网关工作区源码、正式发布只读回执与服务状态（2026-12-02 UTC）
+based-on: 源材料收件基线 10f8d0d、review/refactor-docs e211491 及账号控制和网关工作区源码、正式发布只读回执与服务状态（2026-12-02 UTC）；C33–C34 架构对照基于 dev ba0f798
 ---
 
 # 当前实现与设计差距
@@ -14,11 +14,45 @@ based-on: 源材料收件基线 10f8d0d、review/refactor-docs e211491 及账号
 | 预处理 | [录音](../modules/preprocessing/recording/README.md)转写、环境音、声纹；[位置](../modules/preprocessing/location/README.md)转换与地点归属。 | 收件、投递、业务入库各有状态。历史来源记录不因移除运行模块而删除。 |
 | 存储与事件 | 内存与 PostgreSQL 后端、远程 SDK、Outbox/Relay、持久订阅、类型级权限、管理反馈、凭据及存储侧历史恢复。见[存储接口](../modules/core/storage/ai-docs/interface.md)。 | 新空库可显式初始化分域 core 轮廓；旧归属库不受支持，保持原样。备份回环在隔离环境验证。 |
 | 归属与调度 | 声纹和 GPS 的分域写者分别维护人物与地点关系。纠正与重判各自由所属写者处理；见[录音](../modules/preprocessing/recording/README.md)和[依赖分析](../modules/core/dependency/README.md)。 | `reevaluate_related` 消费与历史任务分配待接线。 |
-| 活动提取与模型网关 | 提取模块处理活动划分、选规则、纯 Markdown 和建议；模型经网关调用，有 Octopus 与兼容 New API 的入口。见[提取](../modules/extraction/activity/README.md)和[网关](../modules/core/llm_gateway/README.md)。 | 真实识别、模型效果和真实外部动作各自验收；未知结果走显式恢复流程。 |
+| 活动提取与模型网关 | 提取模块处理活动划分、选规则、纯 Markdown 和建议；模型经网关调用，有 Octopus 与兼容 New API 的入口。见[提取](../modules/applications/activity_notes/activity/README.md)和[网关](../modules/core/llm_gateway/README.md)。 | 真实识别、模型效果和真实外部动作各自验收；未知结果走显式恢复流程。 |
 | API、Web 与外部动作 | Web 宿主挂载「活动与笔记」和「时序记录」，API 提供收件、业务反馈和管理入口。见[API](../modules/core/api/README.md)。 | action-v2 由宿主显式接入可信适配器；运维分别检查管理状态和进程就绪状态。 |
 | 多用户 | [正式双账号入口](../deploy/account-runtime/production-cutover.md)已认证切换；双账号合成验证和审阅工作区的账号设置见下节。 | 真实双账号录音与提取、运行编排和新版设置正式接线未验。 |
 | 第三方模块 | [统一清单与 SDK](../docs/modules/third-party-module.md)、受信外部包目录、权限状态和运行心跳；模块中心按清单分类。 | 进程由部署方管理；客户端第三方插件运行与安装待设计。隔离验收使用仓库外的合成模块。 |
 | MCP 与实验功能 | [MCP 入口](../modules/core/api/README.md#mcpcodex-与-claude-code)提供证据／人物查询和归属纠正；[人物记忆](../modules/applications/habit/README.md)为实验功能。 | [只读优先 MCP](../docs/proposals/mcp-interface.md)待评审。 |
+
+## C33–C34 架构对照
+
+源码基线为远端 `dev` 的 `ba0f798`。目标见[数据流与模块边界](../docs/design/channel-extensions.md)和[决策 C33–C34](../docs/decisions/mvp-confirmed-decisions.md#后续确认)。本节核对基线源码和清单，并区分本工作区的改动。部署状态需按实例查证。
+
+| 差距 | 源码依据与影响 |
+|---|---|
+| 「活动与笔记」的开关 | 工作区已将[后台提取](../modules/applications/activity_notes/activity/README.md)归入应用。在安装应用的实例上，提取工具继承应用的账号开关与全局策略，应用开关变更后旧确认票据失效。历史共享读取继续由 Storage 授权决定。旧提取设置链接跳转到应用管理。 |
+| 「收件记录」与「我的设备」 | 工作区已将[收件记录](../modules/client_support/raw_materials/README.md)登记为 `client_support`，用户设备 HTTP 接口位于 [API 的客户端辅助服务](../modules/core/api/src/ear_api/client_support/devices.py)。兼容既有回执与配对 URL，回执与设备绑定仍由核心服务维护。 |
+| 录音处理器 | 工作区的内置录音运行时已将转写与说话人、环境音接为独立任务。录音只收件一次，先发布共享 `audio_ref`，两项处理分别发布和重试。旧批次和既有外置识别器沿用旧协议。见下节的启用边界。 |
+| 待办：第三方应用自定义查询接入 | [第三方指南](../docs/modules/third-party-module.md)已有外部清单、SDK、数据授权、受管小材料与结果读取，以及 Web 视图挂载。[应用独立查询挂载](../modules/core/api/src/ear_api/application_queries.py)跳过外部包，并使用审核过的内置查询投影。外部应用自定义 HTTP 路由由自身提供。平台目标与租户数据授权已有基础，此项仅记录，扩展授权和挂载契约另行设计。 |
+
+[时序记录契约](../docs/modules/sequential-records.md)已包含记录类型、来源渠道、处理器与版本、事件时间、`payload` 和 `display_text`。[时序记录应用清单](../modules/applications/sequential_records/web/manifest.json)声明读取 `sequential_record`，实际通过[只读投影](../modules/core/api/src/ear_api/application_queries.py)查询登记类型，Storage 继续核对当前权限。这条路径符合应用按授权消费记录的定义。代码里的 `preprocessing`、`sequential_record` 等公共标识保留兼容含义。
+
+### 录音独立处理的实现边界
+
+内置录音运行时在首次执行时固定存量水位，既有任务沿原路径排空。水位后的录音先验证文件及时界并发布一份 `audio_ref`。确认发布时，[收件队列](../modules/preprocessing/recording/src/ear_adapter/recording_intake.py)在同一事务登记转写和环境音两项任务。说话人和声纹使用转写分段。环境音进程只消费同一音频的 PCM，运行不依赖转写。
+
+每项任务保存独立的状态、尝试次数和发布结果。阶段提交使用绑定录音与阶段的请求 ID，[Storage](../modules/core/storage/src/ear_storage/recording_publish.py)要求同一写入凭据已成功发布所引用的录音，并校验阶段可写入的记录类型、渠道、时界和版本。未知提交只查原请求的回执。外置旧识别器仍使用既有批次契约。
+
+测试覆盖转写先可读、环境音独立重试、重启恢复、一份收件回执和单阶段授权范围。完整 Linux 发行及实际多用户部署验收继续待办。
+
+### 客户端辅助入口归属
+
+复查范围包括内置模块清单、核心 API 路由、Ear Web 导航、模块自带的上传入口和 MCP。按[客户端辅助服务](../docs/design/channel-extensions.md#客户端辅助服务)检查接口用途与数据所有权。
+
+| 实现 | 归属审计 |
+|---|---|
+| 我的设备、设备邀请和解绑 | [用户路由](../modules/core/api/src/ear_api/client_support/devices.py)已归入客户端辅助服务。邀请兑换、设备身份绑定和材料接收由设备交换实现。 |
+| 录音与位置上传页 | 提交继续走原上传入口，状态查询改走 [`client_support` 路径](../modules/core/api/src/ear_api/client_support/paths.py)，录音结果仍走授权的记录投影。旧查询 URL 保留。 |
+| 高级查看工作台 `/workspace/` | [连接诊断](../modules/core/api/src/ear_api/static/workspace.js)单独展示，并通过客户端辅助接口查询状态。其余只读标签页使用通用记录接口查证据、历史、活动和笔记。活动生成、手动提取与规则执行由「活动与笔记」负责。 |
+| 模块中心、账号管理、多端同步管理员设置 | [模块中心](../modules/core/api/README.md#模块目录与设置导航)、[账号开通](../docs/design/multiuser.md#账号生命周期与自主初始化)和[设备交换管理员 API](../modules/core/api/src/ear_api/device_admin.py)属于平台管理。它们已有宿主控制、账号生命周期或设备端点配置的所有者。 |
+| MCP | [现有 MCP 入口](../modules/core/api/README.md#mcpcodex-与-claude-code)是 Agent 的协议适配，复用获准的证据、人物查询和归属反馈。查询数据和归属写入各走原边界。当前单独的[只读优先提案](../docs/proposals/mcp-interface.md)仍待评审。 |
+| 人物记忆 | [实验性插件](../modules/applications/habit/README.md)消费转写、活动与归属记录，产出可重新计算的统计与索引，符合基于记录的应用边界。当前交付为 Python 服务和消费者。 |
 
 ## 便携发行：账号模块契约
 

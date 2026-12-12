@@ -19,6 +19,7 @@ from ear_adapter.recording_worker import NativeRecordingPreparation
 from ear_contracts import new_id
 from ear_contracts.native_audio import NATIVE_ADAPTER_VERSION, deterministic_id
 from ear_contracts.sequential import NewSequentialRecord
+from ear_recording_contracts.native_audio import RecordingPhase, stage_request_id
 from ear_storage import AuthOperator, PostgresStorage, StorageService, bootstrap, migrate
 from ear_storage.auth import Principal
 from ear_storage.core_deployment import core_mvp_registry
@@ -237,6 +238,31 @@ def test_channel_namespaces_all_ids_and_links_and_yields_default_text(principal)
         packet(channel="recording_intake")
 
 
+def test_split_stage_admission_requires_the_exact_confirmed_anchor(principal):
+    version = f"{VERSION}.g1.a1.cpu-cpu-cpu"
+    capture, ops, ctx = packet(version=version)
+    marker, *derived = ops
+    audio = marker.record
+    assert isinstance(audio, NewSequentialRecord)
+    policy = RecordingPublishPolicy(principal.id, PROFILE, task_placement=True)
+    policy.authorize_batch(principal, [marker], ctx, capture)
+
+    def anchor(audio_id):
+        assert audio_id == audio.id
+        return audio
+
+    phases: tuple[RecordingPhase, ...] = ("speech", "ambient")
+    for phase, records in zip(phases, (derived[:-1], derived[-1:]), strict=True):
+        key = stage_request_id(audio.event_start, audio.id, phase)
+        policy.authorize_batch(principal, records, ctx, key, read_anchor=anchor)
+        with pytest.raises(PermissionDenied):
+            policy.authorize_batch(principal, records, ctx, new_id(), read_anchor=anchor)
+        with pytest.raises(PermissionDenied):
+            policy.authorize_batch(principal, records, ctx, key, read_anchor=lambda _: None)
+        with pytest.raises(PermissionDenied):
+            policy.authorize_batch(principal, derived, ctx, key, read_anchor=anchor)
+
+
 def test_scope_rejects_every_foreign_operation_source_and_relationship(principal):
     capture, ops, ctx = packet()
     other, other_ops, _ = packet()
@@ -354,6 +380,46 @@ def test_receipt_sdk_never_sends_the_batch_or_accepts_an_unrelated_proof():
         assert not remote.verify_recording_receipt(capture, digest, ops[::-1])
         assert not remote.verify_recording_receipt(capture, digest, ops)
     assert calls == [("POST", RECEIPT, {"request_id": capture, "fingerprint": digest})]
+
+
+@pytest.mark.postgres
+def test_pg_recording_stages_publish_separately_and_require_own_receipt(pg_dsn, deployment):
+    operator, publisher, _, _ = deployment
+    capture, ops, ctx = packet(version=f"{VERSION}.g1.a1.cpu-cpu-cpu")
+    marker, *derived = ops
+    audio = marker.record
+    policy = RecordingPublishPolicy(publisher.principal_id, PROFILE, task_placement=True)
+    service = StorageService(pg_dsn, recording_publish_policy=policy)
+    client = service.client(publisher.token)
+    reader = service.client(
+        operator.issue_principal("api", read_types={"ambient_sound", "transcript_segment"}).token
+    )
+    speech = derived[:-1]
+    ambient = derived[-1:]
+    speech_id = stage_request_id(audio.event_start, audio.id, "speech")
+    ambient_id = stage_request_id(audio.event_start, audio.id, "ambient")
+    with pytest.raises(PermissionDenied):
+        client.write(speech, ctx, request_id=speech_id)
+    client.write([marker], ctx, request_id=capture).check()
+    client.write(speech, ctx, request_id=speech_id).check()
+    assert len(reader.query(Query("transcript_segment")).items) == 1
+    assert not reader.query(Query("ambient_sound")).items
+
+    # Scope the proof to a different write-only credential over the same DB.
+    new_publisher = operator.issue_principal("adapter")
+    another_service = StorageService(
+        pg_dsn,
+        recording_publish_policy=RecordingPublishPolicy(
+            new_publisher.principal_id, PROFILE, task_placement=True
+        ),
+    )
+    with pytest.raises(PermissionDenied):
+        another_service.client(new_publisher.token).write(ambient, ctx, request_id=ambient_id)
+    first = client.write(ambient, ctx, request_id=ambient_id).check()
+    replay = client.write(ambient, ctx, request_id=ambient_id).check()
+    assert first == replay
+    assert len(reader.query(Query("ambient_sound")).items) == 1
+    assert client.recording_receipt(ambient_id, fingerprint(ambient, ctx))
 
 
 @pytest.mark.postgres

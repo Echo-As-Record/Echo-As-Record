@@ -519,7 +519,7 @@ def run(context: ModuleContext) -> str:
         if bundle is not None:
             report(
                 settings.spool_root,
-                "ready" if result in {"idle", "published"} else "unavailable",
+                "ready" if result in {"idle", "published", "processed"} else "unavailable",
                 preferences["moss_device"],
             )
         return result

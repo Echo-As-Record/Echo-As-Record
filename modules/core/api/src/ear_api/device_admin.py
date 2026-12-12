@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 from starlette.types import Receive, Scope, Send
 
 from ear_api.boundary import response
-from ear_api.device_http import Exchange
+from ear_api.client_support.devices import Exchange
 from ear_api.models import load_json_object
 from ear_api.upstream import GatewayError
 

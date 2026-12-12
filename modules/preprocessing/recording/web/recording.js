@@ -5,6 +5,7 @@
 })(typeof window !== 'undefined' ? window : globalThis, function (ui) {
   'use strict';
   const endpoint = '/v1/recording-uploads';
+  const receipts = '/v1/client-support/recording-receipts';
   // Allow the server's maximum body budget (1800 s) plus admission/verification.
   const uploadTimeout = 2000000;
   const {isId, validCursor, utc:moduleUtc, errorText} = ui;
@@ -49,6 +50,9 @@
   const activeState = state => ['queued','processing','committing'].includes(state);
   function allows(method, path) {
     if (path === endpoint) return method === 'GET' || method === 'POST';
+    if (path === receipts || path.startsWith(receipts + '/')) {
+      return method === 'GET' && (path === receipts || isId(path.slice(receipts.length + 1)));
+    }
     if (method !== 'GET' || !path.startsWith(endpoint + '/')) return false;
     const [target,query] = path.slice(endpoint.length + 1).split('?');
     const [id,child,...rest] = target.split('/');
@@ -67,8 +71,19 @@
     return {enabled:data.enabled, processing:data.enabled && typeof data.processing === 'boolean' ? data.processing : undefined,
       ...(data.runtime ? {runtime:data.runtime} : {}), items:data.items};
   }
+  function processorSummary(row) {
+    if (!Array.isArray(row?.processors)) return '';
+    return row.processors.flatMap(item => {
+      const label = {speech:'转写与说话人',ambient:'环境音'}[item?.phase];
+      const state = item.state === 'succeeded' ? '已完成' : item.error === 'processing_retry'
+        ? '等待重试' : JOB_STATES.get(item.state);
+      return label && state ? [`${label}：${state}`] : [];
+    }).join('；');
+  }
+  const hasPendingWork = row => activeState(row.state) ||
+    (Array.isArray(row.processors) && row.processors.some(item => activeState(item?.state)));
   async function readReceipt(request, id, signal) {
-    const row = await request(`${endpoint}/${id}`,signal,{timeout:20000});
+    const row = await request(`${receipts}/${id}`,signal,{timeout:20000});
     if (!validReceipt(row) || row.id !== id) throw Error();
     return row;
   }
@@ -167,5 +182,5 @@
     return {start:data.recording.start, end:data.recording.end};
   }
   const resultError = error => error.status === 404 ? '没有可确认的已发布结果。' : errorText(error);
-  return {endpoint, standalone, extractionWindows, allows, activeState, audioState, recordingLane, audioUpload, readLane, readReceipt, submit, uploadGuardError, showResult, resultError};
+  return {endpoint, receipts, processorSummary, hasPendingWork, standalone, extractionWindows, allows, activeState, audioState, recordingLane, audioUpload, readLane, readReceipt, submit, uploadGuardError, showResult, resultError};
 });

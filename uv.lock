@@ -326,12 +326,12 @@ requires-dist = [
     { name = "ear-contracts", editable = "modules/core/framework/contracts" },
     { name = "ear-device-exchange", marker = "extra == 'stock'", editable = "modules/core/device_exchange" },
     { name = "ear-device-exchange", extras = ["earlink"], marker = "extra == 'device-exchange'", editable = "modules/core/device_exchange" },
-    { name = "ear-extraction", marker = "extra == 'stock'", editable = "modules/extraction/activity" },
+    { name = "ear-extraction", marker = "extra == 'stock'", editable = "modules/applications/activity_notes/activity" },
     { name = "ear-materials", editable = "modules/core/materials" },
     { name = "ear-module-sdk", editable = "modules/core/framework/sdk" },
     { name = "ear-preprocess-recording", marker = "extra == 'recording'", editable = "modules/preprocessing/recording" },
     { name = "ear-preprocess-recording", marker = "extra == 'stock'", editable = "modules/preprocessing/recording" },
-    { name = "ear-raw-materials", marker = "extra == 'stock'", editable = "modules/applications/raw_materials" },
+    { name = "ear-raw-materials", marker = "extra == 'stock'", editable = "modules/client_support/raw_materials" },
     { name = "ear-sequential-records", marker = "extra == 'stock'", editable = "modules/applications/sequential_records" },
     { name = "ear-stock-web", marker = "extra == 'stock'", editable = "modules/core/stock_web" },
     { name = "ear-storage", editable = "modules/core/storage" },
@@ -425,7 +425,7 @@ provides-extras = ["earlink", "worker"]
 [[package]]
 name = "ear-extraction"
 version = "0.1.0"
-source = { editable = "modules/extraction/activity" }
+source = { editable = "modules/applications/activity_notes/activity" }
 dependencies = [
     { name = "ear-contracts" },
     { name = "ear-llm-gateway" },
@@ -435,9 +435,9 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "ear-contracts", editable = "modules/core/framework/contracts" },
-    { name = "ear-llm-gateway", editable = "modules/core/llm_gateway" },
-    { name = "ear-storage-client", editable = "modules/core/storage/client" },
+    { name = "ear-contracts" },
+    { name = "ear-llm-gateway" },
+    { name = "ear-storage-client" },
     { name = "httpx", specifier = ">=0.28" },
 ]
 
@@ -623,7 +623,7 @@ requires-dist = [
 [[package]]
 name = "ear-raw-materials"
 version = "0.1.0"
-source = { editable = "modules/applications/raw_materials" }
+source = { editable = "modules/client_support/raw_materials" }
 
 [[package]]
 name = "ear-recording-contracts"
@@ -756,7 +756,7 @@ dev = [
     { name = "ear-contracts", editable = "modules/core/framework/contracts" },
     { name = "ear-dependency", editable = "modules/core/dependency" },
     { name = "ear-device-exchange", editable = "modules/core/device_exchange" },
-    { name = "ear-extraction", editable = "modules/extraction/activity" },
+    { name = "ear-extraction", editable = "modules/applications/activity_notes/activity" },
     { name = "ear-habit", editable = "modules/applications/habit" },
     { name = "ear-ingest", editable = "modules/core/ingest" },
     { name = "ear-llm-gateway", editable = "modules/core/llm_gateway" },
@@ -764,7 +764,7 @@ dev = [
     { name = "ear-module-sdk", editable = "modules/core/framework/sdk" },
     { name = "ear-preprocess-location", editable = "modules/preprocessing/location" },
     { name = "ear-preprocess-recording", editable = "modules/preprocessing/recording" },
-    { name = "ear-raw-materials", editable = "modules/applications/raw_materials" },
+    { name = "ear-raw-materials", editable = "modules/client_support/raw_materials" },
     { name = "ear-recording-interface", editable = "modules/preprocessing/recording/interface" },
     { name = "ear-sequential-records", editable = "modules/applications/sequential_records" },
     { name = "ear-storage", editable = "modules/core/storage" },

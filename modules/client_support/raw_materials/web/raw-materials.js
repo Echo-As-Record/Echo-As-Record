@@ -47,15 +47,15 @@
     const bytes = new Intl.NumberFormat('zh-CN');
     const summary = el('div', 'list-head module-list-head raw-summary');
     const count = el('p', 'subtle');
-    summary.append(el('h2', null, '原材料'), count,
+    summary.append(el('h2', null, '收件记录'), count,
       button('回到列表顶部', () => { collapseSidebar(); viewport.scrollTop = 0; viewport.focus(); }),
       el('p', 'subtle', '这里只显示本账号的收件信息，不展示文件内容。收到录音不代表已完成转写。'));
     sidebar.replaceChildren(summary);
     const panel = el('div','raw-materials'), header = el('header');
-    const title = el('h2', null, '原材料'); title.id = 'results-module-heading';
+    const title = el('h2', null, '收件记录'); title.id = 'results-module-heading';
     const refresh = button('刷新', () => load(false)); refresh.id = 'raw-materials-refresh';
     const older = button('加载更早', () => load(true)); older.id = 'raw-materials-older';
-    const list = el('ol'); list.setAttribute('aria-label','原材料收件列表');
+    const list = el('ol'); list.setAttribute('aria-label','收件记录列表');
     const status = el('p','subtle'); status.setAttribute('role','status');
     header.append(title,refresh);
     panel.append(header, el('p','subtle', '多端同步收到的材料，按接收顺序从新到旧排列。采集时间按本地时区显示。'), list, status, older);
@@ -80,7 +80,7 @@
       if (busy || signal.aborted || (append && next === null)) return;
       busy = refresh.disabled = older.disabled = true;
       if (!append) { clear(); viewport.scrollTop = 0; }
-      status.textContent = append ? '正在读取更早的收件记录…' : '正在读取原材料…';
+      status.textContent = append ? '正在读取更早的收件记录…' : '正在读取收件记录…';
       try {
         const page = await request(next === null ? endpoint : `${endpoint}?before=${next}`);
         if (signal.aborted) return;
@@ -94,7 +94,7 @@
       } catch (error) {
         if (signal.aborted) return;
         if ([401,403,404].includes(error?.status)) { clear(); status.textContent = ui.errorText(error); }
-        else status.textContent = append ? '读取失败，请再次点击「加载更早」。' : '暂时无法读取原材料，请确认多端同步正在运行后刷新重试。';
+        else status.textContent = append ? '读取失败，请再次点击「加载更早」。' : '暂时无法读取收件记录，请确认多端同步正在运行后刷新重试。';
       } finally {
         if (!signal.aborted) {
           older.hidden = next === null;

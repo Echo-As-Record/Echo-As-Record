@@ -15,7 +15,7 @@
 # /modules/preprocessing/recording/     @<录音负责人>
 /modules/preprocessing/recording/src/ear_recording_attribution/  @yixiang-fan
 /modules/preprocessing/location/src/ear_location_attribution/  @yixiang-fan
-# /modules/extraction/activity/   @<④负责人>
+# /modules/applications/activity_notes/activity/   @<④负责人>
 # /modules/core/dependency/   @<⑤负责人>
 # /modules/core/api/          @<⑥负责人>
 # /modules/core/llm_gateway/  @<⑦负责人>

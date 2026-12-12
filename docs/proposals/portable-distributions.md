@@ -69,7 +69,7 @@ based-on: 负责人确认的双发行目标；C32 账号生命周期、多用户
 
 只读投影默认采用经过审阅的三个应用的权限上限。需要替换时，在实例私有数据目录设置 `application-grants.json`，例如 `{"version":1,"applications":{"activity_notes":{"query.activity":1,"query.artifact":1,"query.coverage":1}}}`。这是完整替换，不是叠加；空 `applications` 禁止全部应用专属查询，但不撤销独立授权的核心 API。
 
-参见[模块接入契约](../modules/third-party-module.md#版本化服务绑定谁提供谁使用谁授权)及[活动提取](../../modules/extraction/activity/README.md)。
+参见[模块接入契约](../modules/third-party-module.md#版本化服务绑定谁提供谁使用谁授权)及[活动提取](../../modules/applications/activity_notes/activity/README.md)。
 
 ## 发行与站点配置分离
 

@@ -15,9 +15,10 @@ RETIRED_MODULES = frozenset({"legacy_ear", "librechat", "collect_librechat"})
 PACKAGED_WEB = "web_modules"
 PACKAGED_INTERNAL = "internal_modules"
 InternalCategory = Literal["core", "extraction"]
-WebCategory = Literal["application", "collection", "preprocessing"]
+WebCategory = Literal["application", "collection", "preprocessing", "client_support"]
 _WEB_CATEGORIES: tuple[tuple[str, WebCategory], ...] = (
     ("applications", "application"),
+    ("client_support", "client_support"),
     ("collection", "collection"),
     ("preprocessing", "preprocessing"),
 )
@@ -50,6 +51,15 @@ def source_modules_root(package_dir: Path) -> Path | None:
 
 def internal_directories(root: Path) -> Iterator[tuple[Path, str, InternalCategory]]:
     """Internal registrations are inventory, never extension packages or account controls."""
+    # The worker is an internal component of Activities & Notes. Its
+    # registration ID and category remain stable for existing deployments.
+    activity = root / "applications/activity_notes/activity"
+    manifest = activity / "manifest.json"
+    if manifest.is_symlink() or (manifest.exists() and not regular_file(manifest)):
+        raise ValueError("unsafe activity worker manifest")
+    if manifest.is_file():
+        yield activity, "activity", "extraction"
+
     categories: tuple[InternalCategory, ...] = ("core", "extraction")
     for category in categories:
         base = root / category

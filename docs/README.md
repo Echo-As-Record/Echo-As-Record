@@ -20,7 +20,7 @@ doc-type: guide
 
 ### 理解架构与规则
 
-- [数据流与模块边界](design/channel-extensions.md)：源材料、时序记录、提取、应用和 Web 宿主如何衔接；[术语表](glossary.md)给出词义和代码标识。
+- [数据流与模块边界](design/channel-extensions.md)：采集渠道、源材料、数据处理、记录和应用如何衔接；[术语表](glossary.md)给出词义和代码标识。
 - [系统设计 v1.2](design/design-v1.2.md)：产品和业务规则；[模块间信号](design/signals-supplement.md)解释谁发事件、谁处理和如何确认完成。
 - [动态插件 MVP](design/plugins-mvp.md)规范授权、生命周期和补处理；[架构决策](adr/0001-storage-and-runtime-modules.md)解释持久化与总线选型。
 - [工作分解](design/work-breakdown-v1.2.md)规定模块职责、交付与验收；不据此判断分支或实例状态。
@@ -31,9 +31,10 @@ doc-type: guide
 |---|---|
 | 核心 `modules/core/` | [材料收件与分派](../modules/core/materials/README.md)、[手机上传与兼容传输](../modules/core/ingest/README.md)、[存储](../modules/core/storage/README.md)、[依赖分析](../modules/core/dependency/README.md)、[模型网关](../modules/core/llm_gateway/README.md)、[API 与 Web 宿主](../modules/core/api/README.md) |
 | 采集 | 手机采集在 [EarRecorder](https://github.com/Echo-As-Record/EarRecorder)；服务端接收格式见[设备交换协议](modules/device-exchange.md) |
-| 预处理 `modules/preprocessing/` | [录音](../modules/preprocessing/recording/README.md)、[位置](../modules/preprocessing/location/README.md) |
-| 活动提取 `modules/extraction/` | [活动划分、规则、产物与建议](../modules/extraction/activity/README.md) |
-| 应用 `modules/applications/` | [原材料](../modules/applications/raw_materials/README.md)、[活动与笔记](../modules/applications/activity_notes/README.md)、[时序记录](../modules/applications/sequential_records/README.md)、[实验性人物记忆](../modules/applications/habit/README.md) |
+| 数据处理 `modules/preprocessing/` | [录音](../modules/preprocessing/recording/README.md)、[位置](../modules/preprocessing/location/README.md) |
+| 活动与笔记的内部工具 | [活动提取与生成](../modules/applications/activity_notes/activity/README.md) |
+| [客户端辅助服务](design/channel-extensions.md#客户端辅助服务) | [收件记录](../modules/client_support/raw_materials/README.md)查询收件回执。[我的设备](modules/device-exchange.md)由设备交换接线。 |
+| 应用 `modules/applications/` | [活动与笔记](../modules/applications/activity_notes/README.md)、[时序记录](../modules/applications/sequential_records/README.md)、[实验性人物记忆](../modules/applications/habit/README.md) |
 
 隔离运行见[存储部署与备份](../modules/core/storage/ai-docs/deployment.md)和[收件配置与验收](../modules/core/materials/ai-docs/operation.md)。
 

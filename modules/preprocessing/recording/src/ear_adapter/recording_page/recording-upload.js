@@ -4,7 +4,7 @@
   const ui = window.EarModuleUI, recording = window.EarRecording;
   const $ = (id) => document.getElementById(id);
   if (!ui || !recording) { $('status').textContent = '无法加载录音页面，请刷新后重试。'; return; }
-  const {endpoint, allows, activeState, audioState, audioUpload, recordingLane, readLane:parseLane,
+  const {receipts, allows, hasPendingWork, processorSummary, audioState, audioUpload, recordingLane, readLane:parseLane,
     readReceipt, submit, uploadGuardError, showResult, resultError} = recording;
   const {isId:validJob} = ui;
   const el = (tag, cls, text) => {
@@ -76,7 +76,7 @@
   async function readLane(controller) {
     let runtime;
     try {
-      const lane = parseLane(await request(endpoint,controller.signal,{timeout:5000}),25);
+      const lane = parseLane(await request(receipts,controller.signal,{timeout:5000}),25);
       if (pending !== controller) return;
       ({enabled,processing,runtime,items:recent} = lane);
     } catch (error) {
@@ -96,7 +96,7 @@
       // Keep earlier receipts on a transient failure, without stale running claims.
       li.append(button(row.id,() => {
         if (!pending) lookup(row.id,100);
-      }), ' · ' + jobMessage(row.state, processing));
+      }), ' · ' + processorSummary(row) || jobMessage(row.state, processing));
       list.append(li);
     }
   }
@@ -130,7 +130,7 @@
         await readReceipt(request,id,controller.signal);
       if (pending !== controller) return;
       // Terminal lookups do not need a readiness probe and never restart polling.
-      if (upload || activeState(reply.state)) await readLane(controller);
+      if (upload || hasPendingWork(reply)) await readLane(controller);
       else if (recent.some(row => row.id === reply.id && row.state !== reply.state)) {
         recent = recent.map(row => row.id === reply.id ? {...row,state:reply.state} : row);
         paintRecent();
@@ -158,8 +158,8 @@
 
   function showJob(job, remaining, processing, duplicate = false) {
     jobInput.value = job.id;
-    const again = activeState(job.state) && enabled === true && processing === true;
-    status((duplicate ? '此录音此前已接收。' : '') + jobMessage(job.state, processing) +
+    const again = hasPendingWork(job) && enabled === true && processing === true;
+    status((duplicate ? '此录音此前已接收。' : '') + (processorSummary(job) || jobMessage(job.state, processing)) +
       (again && remaining === 0 ? ' 自动查询已暂停，可手动查询。' : ''));
     if (again && remaining > 0) timer = setTimeout(() => lookup(job.id, remaining - 1), 3000);
     if (job.state === 'succeeded') {

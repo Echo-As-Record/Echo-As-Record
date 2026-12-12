@@ -356,6 +356,7 @@ def _prepare_native_rows(
     provider: RecognitionProvider,
     config: AdapterConfig,
     gaps: list[tuple[datetime, datetime]] | None = None,
+    phase: Literal["anchor", "speech", "ambient"] | None = None,
 ) -> list[PreparedObservation]:
     """Build a native batch from a verified private stream; never touch storage.
 
@@ -366,7 +367,7 @@ def _prepare_native_rows(
         cfg = _config(config)
         key = _input_key(capture, cfg)
         audio.seek(0)
-        asr = provider.asr(audio, capture)
+        asr = ASRResult("complete") if phase == "anchor" else provider.asr(audio, capture)
         asr, chunks = _asr(asr, capture, allow_gaps=gaps is not None)
         stage = "speaker"
         speakers = ()
@@ -375,7 +376,11 @@ def _prepare_native_rows(
             speakers = _speakers(provider.speakers(audio, capture, asr), asr)
         stage = "ambient"
         audio.seek(0)
-        events = _ambient(provider.ambient(audio, capture), capture)
+        events = (
+            _ambient(provider.ambient(audio, capture), capture)
+            if phase not in {"anchor", "speech"}
+            else ()
+        )
         if gaps is not None:
             if any(
                 e.started_at < end and start < e.ended_at for e in events for start, end in asr.gaps

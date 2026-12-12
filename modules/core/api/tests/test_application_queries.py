@@ -4,10 +4,11 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-from ear_api import builtins
+from ear_api import application_queries, builtins
 from ear_api.app import create_app
 from ear_api.module_manifests import discover_installed_modules
 from ear_module_sdk.bindings import Bindings
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from .conftest import STORAGE_ADMIN, STORAGE_USER, headers, settings
@@ -78,6 +79,47 @@ def test_unseen_readonly_app_needs_grant_and_compatible_service(gateway, monkeyp
                 assert web.get("/v1/timeline", headers=headers()).status_code == 404
                 assert web.get("/v1/source-timeline", headers=headers()).status_code == 404
                 assert STORAGE_USER not in reply.text and STORAGE_ADMIN not in reply.text
+
+
+def test_client_support_receipts_keep_grants_and_both_compatibility_paths():
+    raw_materials = discover_installed_modules()["raw_materials"]
+    assert raw_materials.manifest.metadata.category == "client_support"
+    app = FastAPI()
+    calls = []
+
+    def authenticated(request):
+        calls.append("authenticated")
+        return "owner"
+
+    def require_feature(feature):
+        calls.append(feature)
+        return None
+
+    async def history(before):
+        calls.append(before)
+        return {"items": [], "next_before": None}
+
+    mounted = application_queries.mount(
+        app,
+        catalog={"raw_materials": raw_materials},
+        grants=application_queries.RELEASE_GRANTS,
+        factories={"query.receipts": lambda binding, policy, request: history},
+        authenticated=authenticated,
+        require_application=require_feature,
+    )
+    assert mounted == {"raw_materials"}
+
+    @app.middleware("http")
+    async def bounded_body(request, call_next):
+        request.scope["ear_api.body"] = b""
+        return await call_next(request)
+
+    with TestClient(app) as client:
+        for path in ("/v1/raw-materials", "/v1/apps/raw_materials/raw-materials"):
+            response = client.get(path, params={"before": 3})
+            assert response.status_code == 200
+            assert response.json() == {"items": [], "next_before": None}
+    assert calls == ["authenticated", "raw_materials", 3] * 2
 
 
 def test_web_projection_scope_is_bound_to_app_and_account(lane):

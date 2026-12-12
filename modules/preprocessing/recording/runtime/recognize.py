@@ -198,6 +198,55 @@ def configure() -> None:
     shutil.copyfile(ROOT / "models/class_labels_indices.csv", labels / "class_labels_indices.csv")
 
 
+class AmbientModel:
+    """PaNNs inference for a verified PCM window, independent of speech and ECAPA."""
+
+    def __init__(self, torch):
+        self.torch = torch
+        models = ROOT / "models"
+        self.labels = import_module("panns_inference.config").labels
+        if len(self.labels) != 527:
+            raise ValueError
+        self.detector = (
+            import_module("panns_inference.models")
+            .Cnn14_DecisionLevelMax(
+                sample_rate=32000,
+                window_size=1024,
+                hop_size=320,
+                mel_bins=64,
+                fmin=50,
+                fmax=14000,
+                classes_num=527,
+            )
+            .eval()
+        )
+        self.detector.load_state_dict(
+            torch.load(models / "panns.pth", map_location="cpu", weights_only=True)["model"]
+        )
+        self.resample = import_module("torchaudio.functional").resample
+
+    def __call__(self, pcm: bytes) -> list[tuple[str, float, float]]:
+        samples = self.resample(
+            self.torch.frombuffer(bytearray(pcm), dtype=self.torch.int16).float() / 32768,
+            RATE,
+            32000,
+        )
+        frames = self.detector(samples[None, :])["framewise_output"][0]
+        if frames.shape != (len(pcm) // 320 + 1, 527) or not frames.isfinite().all():
+            raise ValueError
+        # 10 ms frames, threshold 0.5. Record contiguous runs >= 200 ms, not
+        # every local peak. Never invent an event for an unclassified window.
+        active = frames >= 0.5
+        edges = self.torch.diff(self.torch.nn.functional.pad(active, (0, 0, 1, 1)), dim=0)
+        result = []
+        for index in active.any(dim=0).nonzero().flatten().tolist():
+            boundaries = edges[:, index].nonzero().flatten().tolist()
+            for left, right in zip(boundaries[::2], boundaries[1::2], strict=True):
+                if right - left >= 20:
+                    result.append((self.labels[index], left / 100, right / 100))
+        return result
+
+
 class Models:
     def __init__(self, placement: str):
         torch = self.torch = import_module("torch")
@@ -246,6 +295,10 @@ class Models:
             )
 
     def prepare_features(self, *, resident: bool = False) -> None:
+        self.prepare_speaker_features(resident=resident)
+        self.ambient_model = AmbientModel(self.torch)
+
+    def prepare_speaker_features(self, *, resident: bool = False) -> None:
         torch = self.torch
         if not resident:
             # Retain the smaller one-shot memory footprint outside a session.
@@ -274,26 +327,6 @@ class Models:
         self.encoder.load_state_dict(
             torch.load(models / "ecapa.ckpt", map_location="cpu", weights_only=True)
         )
-        self.labels = import_module("panns_inference.config").labels
-        if len(self.labels) != 527:
-            raise ValueError
-        self.detector = (
-            import_module("panns_inference.models")
-            .Cnn14_DecisionLevelMax(
-                sample_rate=32000,
-                window_size=1024,
-                hop_size=320,
-                mel_bins=64,
-                fmin=50,
-                fmax=14000,
-                classes_num=527,
-            )
-            .eval()
-        )
-        self.detector.load_state_dict(
-            torch.load(models / "panns.pth", map_location="cpu", weights_only=True)["model"]
-        )
-        self.resample = import_module("torchaudio.functional").resample
 
     def samples(self, pcm: bytes) -> Any:
         return self.torch.frombuffer(bytearray(pcm), dtype=self.torch.int16).float() / 32768
@@ -333,21 +366,7 @@ class Models:
         return (vector / vector.norm()).tolist()
 
     def ambient(self, pcm: bytes) -> list[tuple[str, float, float]]:
-        samples = self.resample(self.samples(pcm), RATE, 32000)
-        frames = self.detector(samples[None, :])["framewise_output"][0]
-        if frames.shape != (len(pcm) // 320 + 1, 527) or not frames.isfinite().all():
-            raise ValueError
-        # 10 ms frames, threshold 0.5. Record contiguous runs >= 200 ms, not
-        # every local peak. Never invent an event for an unclassified window.
-        active = frames >= 0.5
-        edges = self.torch.diff(self.torch.nn.functional.pad(active, (0, 0, 1, 1)), dim=0)
-        result = []
-        for index in active.any(dim=0).nonzero().flatten().tolist():
-            boundaries = edges[:, index].nonzero().flatten().tolist()
-            for left, right in zip(boundaries[::2], boundaries[1::2], strict=True):
-                if right - left >= 20:
-                    result.append((self.labels[index], left / 100, right / 100))
-        return result
+        return self.ambient_model(pcm)
 
 
 def _speech(audio: Audio, models: Models, stats: Generation) -> list[Turn]:
@@ -373,7 +392,9 @@ def _generation(audio: Audio, policy: TokenPolicy | None) -> Generation:
     return Generation((policy or TokenPolicy()).budget(len(audio.pcm) // 2))
 
 
-def _one(audio: Audio, placement: str, factory, stats: Generation) -> dict[str, Any]:
+def _one(
+    audio: Audio, placement: str, factory, stats: Generation, *, speech_only: bool = False
+) -> dict[str, Any]:
     if not audio.pcm.strip(b"\0"):
         stats.reason, stats.tokens = "silence", 0
         return _features(audio, placement, None, [])
@@ -384,9 +405,12 @@ def _one(audio: Audio, placement: str, factory, stats: Generation) -> dict[str, 
         raise
     except Exception as exc:
         raise InferenceFailure from exc
-    models.prepare_features()  # Startup errors remain fatal for both protocol versions.
+    if speech_only:
+        models.prepare_speaker_features()
+    else:
+        models.prepare_features()
     try:
-        return _features(audio, placement, models, rows)
+        return _features(audio, placement, models, rows, include_ambient=not speech_only)
     except Incomplete:
         raise
     except Exception as exc:
@@ -394,11 +418,16 @@ def _one(audio: Audio, placement: str, factory, stats: Generation) -> dict[str, 
 
 
 def recognize(
-    audio: Audio, placement: str, factory=Models, *, policy: TokenPolicy | None = None
+    audio: Audio,
+    placement: str,
+    factory=Models,
+    *,
+    policy: TokenPolicy | None = None,
+    speech_only: bool = False,
 ) -> dict[str, Any]:
     stats = _generation(audio, policy)
     try:
-        result = _one(audio, placement, factory, stats)
+        result = _one(audio, placement, factory, stats, speech_only=speech_only)
     except (Incomplete, InferenceFailure) as exc:
         if policy is None:
             raise
@@ -409,7 +438,12 @@ def recognize(
 
 
 def _features(
-    audio: Audio, placement: str, models: Models | None, rows: list[Turn]
+    audio: Audio,
+    placement: str,
+    models: Models | None,
+    rows: list[Turn],
+    *,
+    include_ambient: bool = True,
 ) -> dict[str, Any]:
     segments, speakers, ambient = [], [], []
     chunks = []
@@ -486,7 +520,15 @@ def _features(
                 "sample_quality": quality,
             }
         )
-    for i, (label, begin, end) in enumerate(models.ambient(audio.pcm)):
+    if include_ambient:
+        ambient.extend(ambient_records(audio, models.ambient))
+    return result
+
+
+def ambient_records(audio: Audio, infer) -> list[dict[str, Any]]:
+    """Convert independent environment inference to the existing event wire format."""
+    ambient = []
+    for i, (label, begin, end) in enumerate(infer(audio.pcm)):
         if i >= 1024:
             raise ValueError
         ambient.append(
@@ -498,7 +540,7 @@ def _features(
                 "model_version": "panns-decisionmax-dd3b4043-v1",
             }
         )
-    return result
+    return ambient
 
 
 def _request(stream: BinaryIO) -> Audio | None:
@@ -524,10 +566,14 @@ def session(
     factory=Models,
     *,
     policy: TokenPolicy | None = None,
+    speech_only: bool = False,
 ) -> None:
     """The reader runs MOSS; a single ordered feature writer flushes even if input stalls."""
     models = factory(placement)
-    models.prepare_features(resident=True)
+    if speech_only:
+        models.prepare_speaker_features(resident=True)
+    else:
+        models.prepare_features(resident=True)
 
     def encode(result: dict[str, Any], stats: Generation) -> bytes:
         if policy is not None:
@@ -546,7 +592,11 @@ def session(
                 # Autograd state is thread-local, not inherited from the MOSS thread.
                 with models.torch.no_grad():
                     result = _features(
-                        audio, placement, None if rows is None else models, rows or []
+                        audio,
+                        placement,
+                        None if rows is None else models,
+                        rows or [],
+                        include_ambient=not speech_only,
                     )
             wire = encode(result, stats)
             if len(wire) > REPLY_LIMIT:
@@ -587,6 +637,7 @@ def main() -> int:
     group.add_argument("--check", choices=PLACEMENTS)
     group.add_argument("--ear-placement", choices=PLACEMENTS)
     group.add_argument("--session", choices=PLACEMENTS)
+    parser.add_argument("--ear-stage", choices=("speech", "ambient"))
     parser.add_argument("--started-at")
     parser.add_argument("--ended-at")
     parser.add_argument("generation_policy", nargs="?")
@@ -597,12 +648,25 @@ def main() -> int:
             if args.check or args.generation_policy != sys.argv[-1]:
                 return 2
             policy = TokenPolicy.parse(args.generation_policy)
+        if args.ear_stage is not None and not (args.ear_placement or args.session):
+            return 2
+        if args.ear_stage == "ambient" and (args.ear_placement != "cpu-cpu-cpu" or policy):
+            return 2
         configure()
         if args.session:
-            if sys.argv[1 : -1 if policy else None] != ["--session", args.session]:
+            expected = ["--session", args.session]
+            if args.ear_stage:
+                expected.extend(["--ear-stage", args.ear_stage])
+            if sys.argv[1 : -1 if policy else None] != expected:
                 return 2
             with os.fdopen(output, "wb") as stream:
-                session(sys.stdin.buffer, stream, args.session, policy=policy)
+                session(
+                    sys.stdin.buffer,
+                    stream,
+                    args.session,
+                    policy=policy,
+                    speech_only=args.ear_stage == "speech",
+                )
             return 0
         if args.check:
             if args.started_at or args.ended_at:
@@ -610,7 +674,21 @@ def main() -> int:
             Models(args.check).prepare_features()
             return 0
         audio = Audio.parse(sys.stdin.buffer.read(LIMIT + 1), args.started_at, args.ended_at)
-        result = recognize(audio, args.ear_placement, policy=policy)
+        if args.ear_stage == "ambient":
+            events = []
+            if audio.pcm.strip(b"\0"):
+                torch = import_module("torch")
+                torch.set_num_threads(2)
+                torch.set_grad_enabled(False)
+                events = ambient_records(audio, AmbientModel(torch))
+            result = {"status": "complete", "ambient": events}
+        else:
+            result = recognize(
+                audio,
+                args.ear_placement,
+                policy=policy,
+                speech_only=args.ear_stage == "speech",
+            )
         wire = json.dumps(result, ensure_ascii=False, allow_nan=False).encode()
         if len(wire) > REPLY_LIMIT:
             return 2

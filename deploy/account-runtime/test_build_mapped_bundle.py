@@ -67,7 +67,7 @@ def test_current_sources_include_tools_and_catalog_not_tests():
     assert any(key.startswith("site/ear_api/static/") for key in plan)
     for source in (
         *repo.glob("modules/core/*/manifest.json"),
-        *repo.glob("modules/extraction/*/manifest.json"),
+        repo / "modules/applications/activity_notes/activity/manifest.json",
     ):
         assert (
             plan[f"site/ear_api/internal_modules/{source.relative_to(repo / 'modules')}"] == source

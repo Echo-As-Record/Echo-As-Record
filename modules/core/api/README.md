@@ -218,6 +218,10 @@ binding.acknowledge(snapshot["revision"], restarted=True)
 
 「活动与笔记」阅读视图仅发送同源 GET，并以本地安全渲染呈现笔记。普通认证模式令牌只在当前页内存中保留；显式本地免登录沿用原有绑定。各视图及管理端点分别授权，免登录部署保持回环隔离。
 
+### 客户端辅助查询
+
+`GET /v1/client-support/recording-receipts` 和 `GET /v1/client-support/location-receipts` 提供列表或按 ID 查回执。既有上传提交和结果 URL 沿用原行为，旧 GET 回执 URL 兼容。录音使用独立处理器时，回执可附带各阶段的状态。工作台的「连接诊断」使用 `GET /v1/client-support/diagnostics`，按当前会话查询 API 与存储的连通性。
+
 ### 内置预处理视图
 
 Ear Web 宿主管理导航、设置、明暗主题、侧栏和主区。位置信息预处理和录音预处理各自维护已安装的 Web 视图，提供侧栏和主区内容（近期收件、上传和详情）。旧录音入口仍独立可用，并共用录音模块的上传校验、状态和结果渲染。未来客户端可按需提供自己的适配；界面仅显示已有适配的模块。
@@ -460,7 +464,7 @@ env_vars = ["EAR_API_URL", "EAR_API_TOKEN"]
 - `ear-api serve` 的 `verify` 返回 501；真实日历适配器及其执行宿主须单独接入。
 - 离线切片内部：先写本地日志意图再调用适配器；结果未知或崩溃后只查证、不重发；日志必须保留，不可为恢复而清空。细节见[实现说明](ai-docs/implementation.md)。
 
-**action-v2 协议（已集成，默认关闭）**：`ear_api.execution.ExecutionPump` 与活动提取侧的状态流转（[活动提取 README](../../extraction/activity/README.md)）配套，两者之间使用局部 payload。HTTP 接线见下一段。
+**action-v2 协议（已集成，默认关闭）**：`ear_api.execution.ExecutionPump` 与活动提取侧的状态流转（[活动提取 README](../../applications/activity_notes/activity/README.md)）配套，两者之间使用局部 payload。HTTP 接线见下一段。
 
 - 流程：通过 `POST /v1/feedback` 提交审核，等建议状态变为 `approved`；`prepare(suggestion_id, expected_version)` 冻结动作并暂存意图与 start 反馈；活动提取 的 consumer 把建议改为 `executing`；`pump` 观察到这个确切的版本、状态与回执后，先把意图持久化进私有 journal，再查证、至多执行一次适配器；适配器结果经反馈回 活动提取，`pump` 在确切的所有方状态下才把投递标为已应用。`unknown` 不自动重试、不换标识；`reconcile` 只查证，查不到也保持 `unknown`；`confirm_executed` 需 `acknowledge_executed=True`，来源记为用户、不接受外部标识；`retry` 需 `acknowledge_duplicate_risk=True` 并带两个版本号，沿用同一 `action_key`、attempt 加一，并重做一次所有方握手。
 - 适配器必须由宿主显式注入，`client.module == "api"`，声明可靠的幂等，稳定命名，返回绑定同一 `action_key` 与哈希的类型化结果。由部署方提供真实适配器。返回值逐字段严格校验（对实例字段做 `ExternalResult.model_validate(…, strict=True)`）：非 `ExternalResult`、带额外字段、枚举或字段类型非法、键或哈希不符、`succeeded` 缺真实外部标识、借 `model_construct` 或 `model_copy(update=…)` 绕过校验得到的实例，以及任何异常，均归 `unknown`。执行仅限两种情况：明确的 `not_executed`；或带 `retry_acknowledged` 的规范化 `unknown`，且已通过新一轮确切的所有方握手。

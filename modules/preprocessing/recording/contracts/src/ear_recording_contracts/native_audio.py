@@ -6,8 +6,10 @@ import hashlib
 import json
 import re
 from datetime import datetime
+from typing import Literal
 
 from ear_contract_primitives.base import format_utc
+from ear_contract_primitives.ids import deterministic_id
 
 NATIVE_ADAPTER_VERSION = "ear-native/0.1.0"
 NATIVE_PROFILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
@@ -44,3 +46,10 @@ def native_input_key(
     )
     encoded = json.dumps(fields, ensure_ascii=True, separators=(",", ":")).encode()
     return "ear-native:input-v1:" + hashlib.sha256(encoded).hexdigest()
+
+
+RecordingPhase = Literal["speech", "ambient"]
+
+
+def stage_request_id(event_start: datetime, audio_id: str, phase: RecordingPhase) -> str:
+    return deterministic_id(event_start, "recording_stage", "v1", f"{audio_id}:{phase}")

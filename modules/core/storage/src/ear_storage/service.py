@@ -32,6 +32,7 @@ from ear_contracts import (
     is_id,
     new_id,
 )
+from ear_contracts.sequential import SequentialRecord
 from ear_contracts.source_evidence import SOURCE_EVIDENCE
 from ear_storage_client import (
     AppendRaw,
@@ -826,7 +827,38 @@ class AuthenticatedClient(AuthorizedReaderMethods):
         with self._session(shared=False, allow_recording_publish=True) as (conn, principal, reader):
             scoped_recording = self._recording_publish_policy.scoped(principal)
             if scoped_recording:
-                self._recording_publish_policy.authorize_batch(principal, ops, context, request_id)
+
+                def read_recording_anchor(audio_id: str) -> SequentialRecord | None:
+                    row = reader.get(audio_id)
+                    if not isinstance(row, SequentialRecord) or row.data_type != "audio_ref":
+                        return None
+                    upstream = row.payload.get("upstream")
+                    capture_id = upstream.get("capture_id") if isinstance(upstream, dict) else None
+                    if not is_id(capture_id):
+                        return None
+                    proof = conn.execute(
+                        "SELECT result_text FROM storage.idempotency "
+                        "WHERE scope=%s AND request_id=%s AND module=%s",
+                        ("recording_publish:" + principal.id, capture_id, principal.module),
+                    ).fetchone()
+                    if proof is None:
+                        return None
+                    result = decode_result(proof[0])
+                    if not result.ok or len(result.results) != 1:
+                        return None
+                    ack = result.results[0]
+                    if (ack.outcome, ack.index, ack.id, ack.data_type) != (
+                        "written",
+                        0,
+                        audio_id,
+                        "audio_ref",
+                    ):
+                        return None
+                    return row
+
+                self._recording_publish_policy.authorize_batch(
+                    principal, ops, context, request_id, read_anchor=read_recording_anchor
+                )
             from ear_storage.management import attach_feedback, prepare_feedback
 
             # Scheduler state is executable input to a more privileged worker.

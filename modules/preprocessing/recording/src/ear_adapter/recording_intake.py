@@ -13,7 +13,7 @@ import stat
 import time
 import uuid
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import BinaryIO, Literal, NoReturn
 
 from ear_contracts import is_id, new_id
+from ear_recording_contracts.native_audio import RecordingPhase
 
 from ear_adapter.native_channels import MAX_AUDIO_BYTES, ChannelInputError, _parent
 
@@ -39,6 +40,7 @@ def media_end_tolerance(channel: str, media: str) -> timedelta:
 
 DECODED_END_KEY = "decoded_ended_at"
 PUBLISHED_AUDIO_REF_KEY = "audio_ref_id"
+SPLIT_SETTINGS_KEY = "split_processor_settings"
 _MAX_CONTEXT_LINE = 256 << 10
 _MAX_RESULT_BYTES = 16 << 20
 _BLOCK = 128 << 10
@@ -592,7 +594,32 @@ class RecordingIntake:
         with self._db() as db:
             row = db.execute("SELECT id, state, attempts, error FROM jobs WHERE id=?", (id,))
             match = row.fetchone()
-            return None if match is None else dict(match)
+            return None if match is None else self._public_status(db, (match,))[0]
+
+    def _public_status(
+        self, db: sqlite3.Connection, rows: Sequence[sqlite3.Row]
+    ) -> list[dict[str, object]]:
+        public = [dict(row) for row in rows]
+        if (
+            not public
+            or not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='processor_jobs'"
+            ).fetchone()
+        ):
+            return public
+        by_id: dict[str, list[dict[str, object]]] = {}
+        placeholders = ",".join("?" for _ in public)
+        for item in db.execute(
+            "SELECT job_id, phase, state, attempts, error FROM processor_jobs "
+            f"WHERE job_id IN ({placeholders}) ORDER BY phase DESC",
+            tuple(row["id"] for row in public),
+        ):
+            projection = dict(item)
+            by_id.setdefault(projection.pop("job_id"), []).append(projection)
+        for row in public:
+            if row["id"] in by_id:
+                row["processors"] = by_id[row["id"]]
+        return public
 
     def recent_receipts(self) -> list[dict[str, object]]:
         """Exactly the public audio status fields, newest acceptance first."""
@@ -601,7 +628,7 @@ class RecordingIntake:
                 "SELECT id, state, attempts, error FROM jobs WHERE kind='audio' "
                 "ORDER BY seq DESC LIMIT 25"
             )
-            return [dict(row) for row in rows]
+            return self._public_status(db, rows.fetchall())
 
     def processing_ready(self) -> bool:
         """Read-only snapshot of a live worker's readiness lease, not a health check."""
@@ -678,6 +705,16 @@ class RecordingIntake:
     def published_gaps(self, id: str) -> list[list[str]]:
         """Private UTC ranges, only for a confirmed publication in this account."""
         with self._db() as db:
+            if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='processor_jobs'"
+            ).fetchone():
+                processed = db.execute(
+                    "SELECT json_extract(result, '$.recognition_gaps') FROM processor_jobs "
+                    "WHERE job_id=? AND phase='speech' AND state='succeeded'",
+                    (id,),
+                ).fetchone()
+                if processed:
+                    return json.loads(processed[0]) if processed[0] else []
             row = db.execute(
                 "SELECT json_extract(result, '$.recognition_gaps') FROM jobs "
                 "WHERE id=? AND kind='audio' AND state='succeeded'",
@@ -735,12 +772,27 @@ class RecordingJob:
     size: int
     attempt: int
     _owner: object = field(repr=False, compare=False)
+    sequence: int = field(default=0, kw_only=True, compare=False)
+
+
+def _result_wire(result: dict[str, object]) -> str:
+    try:
+        if type(result) is not dict:
+            raise ValueError
+        wire = json.dumps(result, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+        if len(wire) > _MAX_RESULT_BYTES:
+            raise ValueError
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        raise IntakeInvalid("invalid recording result") from None
+    return wire
 
 
 type _Result = dict[str, object]
 type _Prepare = Callable[[RecordingJob, BinaryIO], _Result]
 type _Publish = Callable[[RecordingJob, _Result], None]
 type _Finish = Literal["succeeded", "failed", "retry", "blocked"]
+type _StagePrepare = Callable[[RecordingJob, BinaryIO, RecordingPhase, _Result], _Result]
+type _StagePublish = Callable[[RecordingJob, _Result, RecordingPhase], None]
 
 
 class RecordingWorker:
@@ -818,6 +870,178 @@ class RecordingWorker:
                 (self._skip_through,),
             )
 
+    def enable_split_processors(self, *, recover: bool) -> int:
+        """Install additive state under the worker lease. Existing receipts keep their pipeline."""
+        self._require_active()
+        with self._intake._db(write=True) as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS processor_cutover (
+                singleton INTEGER PRIMARY KEY CHECK (singleton=1), through_seq INTEGER NOT NULL
+            )""")
+            db.execute(
+                "INSERT OR IGNORE INTO processor_cutover SELECT 1, COALESCE(MAX(seq), 0) FROM jobs"
+            )
+            db.execute("""CREATE TABLE IF NOT EXISTS processor_jobs (
+                job_id TEXT NOT NULL REFERENCES jobs(id),
+                phase TEXT NOT NULL CHECK (phase IN ('speech', 'ambient')),
+                state TEXT NOT NULL DEFAULT 'queued',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                ready_at REAL NOT NULL DEFAULT 0,
+                error TEXT, result TEXT,
+                PRIMARY KEY(job_id, phase)
+            )""")
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS processor_ready "
+                "ON processor_jobs(ready_at) WHERE state='queued'"
+            )
+            if recover:
+                self._recover_processors(db)
+            return db.execute("SELECT through_seq FROM processor_cutover").fetchone()[0]
+
+    def _recover_processors(self, db: sqlite3.Connection) -> None:
+        db.execute(
+            "UPDATE processor_jobs SET state='blocked', error='commit_unknown' "
+            "WHERE state='committing'"
+        )
+        db.execute(
+            "UPDATE processor_jobs SET state='failed', error='retry_exhausted' "
+            "WHERE state='processing' AND attempts>=?",
+            (_MAX_ATTEMPTS,),
+        )
+        db.execute(
+            "UPDATE processor_jobs SET state='queued', ready_at=0, error='interrupted' "
+            "WHERE state='processing'"
+        )
+
+    @staticmethod
+    def _enqueue_processors(db: sqlite3.Connection, job_id: str, result: _Result) -> None:
+        if SPLIT_SETTINGS_KEY in result:
+            db.executemany(
+                "INSERT OR IGNORE INTO processor_jobs(job_id, phase) VALUES (?, ?)",
+                ((job_id, "speech"), (job_id, "ambient")),
+            )
+
+    def run_processor(self, prepare: _StagePrepare, publish: _StagePublish) -> bool:
+        """Claim and publish one derived task with its own durable fence."""
+        self._require_active()
+        with self._intake._db(write=True) as db:
+            row = db.execute(
+                "SELECT jobs.*, p.phase, p.attempts AS stage_attempt, p.result AS stage_result "
+                "FROM processor_jobs AS p JOIN jobs ON jobs.id=p.job_id "
+                "WHERE jobs.state='succeeded' AND jobs.seq>? "
+                "AND p.state='queued' AND p.ready_at<=? "
+                "ORDER BY jobs.seq, p.phase DESC LIMIT 1",
+                (self._skip_through, time.time()),
+            ).fetchone()
+            if row is None:
+                return False
+            phase: RecordingPhase = row["phase"]
+            attempt = row["stage_attempt"] + 1
+            job = self._descriptor(row, attempt)
+            db.execute(
+                "UPDATE processor_jobs SET state='processing', attempts=?, error=NULL "
+                "WHERE job_id=? AND phase=?",
+                (attempt, job.id, phase),
+            )
+        ready_at = 0.0
+        result = row["stage_result"]
+        error = None
+        if result is None:
+            try:
+                with self.open_audio(job) as audio:
+                    prepared = prepare(job, audio, phase, json.loads(row["result"]))
+                result = _result_wire(prepared)
+            except IntakeStorageError:
+                raise
+            except PublicationRejected:
+                error = "processing_failed"
+            except Exception:
+                error = "processing_retry" if attempt < _MAX_ATTEMPTS else "retry_exhausted"
+                ready_at = time.time() + 2**attempt if attempt < _MAX_ATTEMPTS else 0.0
+        else:
+            with self.open_audio(job):
+                pass
+        if error is None:
+            assert result is not None
+            with self._intake._db(write=True) as db:
+                db.execute(
+                    "UPDATE processor_jobs SET state='committing', result=? "
+                    "WHERE job_id=? AND phase=? AND attempts=? AND state='processing'",
+                    (result, job.id, phase, attempt),
+                )
+            try:
+                publish(job, json.loads(result), phase)
+            except PublicationRejected:
+                error = "publication_rejected"
+            except Exception:
+                error = "commit_unknown"
+        state = {
+            None: "succeeded",
+            "processing_retry": "queued",
+            "commit_unknown": "blocked",
+        }.get(error, "failed")
+        with self._intake._db(write=True) as db:
+            db.execute(
+                "UPDATE processor_jobs SET state=?, error=?, ready_at=? "
+                "WHERE job_id=? AND phase=? AND attempts=?",
+                (state, error, ready_at, job.id, phase, attempt),
+            )
+        return True
+
+    def reconcile_split_anchor(self, verify: Callable[[RecordingJob, _Result], bool]) -> bool:
+        """Recover the prerequisite publication without retrying an ambiguous write."""
+        self._require_active()
+        with self._intake._db(write=True) as db:
+            row = db.execute(
+                "SELECT id FROM jobs WHERE seq>? AND kind='audio' AND state='blocked' "
+                "AND error='commit_unknown' AND ready_at<=? AND json_type(result, ?)='object' "
+                "ORDER BY ready_at, seq LIMIT 1",
+                (self._skip_through, time.time(), f"$.{SPLIT_SETTINGS_KEY}"),
+            ).fetchone()
+            if row is None:
+                return False
+            db.execute("UPDATE jobs SET ready_at=? WHERE id=?", (time.time() + 60, row["id"]))
+        try:
+            return self.reconcile_publication(row["id"], verify)
+        except IntakeStorageError:
+            raise
+        except Exception:
+            return False
+
+    def reconcile_processor(
+        self, verify: Callable[[RecordingJob, _Result, RecordingPhase], bool]
+    ) -> bool:
+        """Resolve one unknown commit by proof only. An absent proof never authorizes replay."""
+        self._require_active()
+        with self._intake._db(write=True) as db:
+            row = db.execute(
+                "SELECT jobs.*, p.phase, p.attempts AS stage_attempt, p.result AS stage_result "
+                "FROM processor_jobs AS p JOIN jobs ON jobs.id=p.job_id "
+                "WHERE jobs.seq>? AND p.state='blocked' AND p.ready_at<=? "
+                "ORDER BY p.ready_at, jobs.seq LIMIT 1",
+                (self._skip_through, time.time()),
+            ).fetchone()
+            if row is None:
+                return False
+            job = self._descriptor(row, row["stage_attempt"])
+            phase: RecordingPhase = row["phase"]
+            db.execute(
+                "UPDATE processor_jobs SET ready_at=? WHERE job_id=? AND phase=?",
+                (time.time() + 60, job.id, phase),
+            )
+        try:
+            confirmed = verify(job, json.loads(row["stage_result"]), phase)
+        except Exception:
+            return False
+        if not confirmed:
+            return False
+        with self._intake._db(write=True) as db:
+            db.execute(
+                "UPDATE processor_jobs SET state='succeeded', error=NULL, ready_at=0 "
+                "WHERE job_id=? AND phase=? AND state='blocked'",
+                (job.id, phase),
+            )
+        return True
+
     def claim(self) -> RecordingJob | None:
         """Atomically claim one ready, post-cutover audio job; never an archived Context."""
         self._require_active()
@@ -851,6 +1075,7 @@ class RecordingWorker:
             attempt,
             self._lease,
             collection_channel_id=job["collection_channel_id"],
+            sequence=job["seq"],
         )
 
     def reconcile_publication(
@@ -883,7 +1108,10 @@ class RecordingWorker:
                 + " AND attempts=? AND result=?",
                 (job.id, self._skip_through, job.attempt, row["result"]),
             )
-            return changed.rowcount == 1
+            if changed.rowcount == 1:
+                self._enqueue_processors(db, job.id, json.loads(row["result"]))
+                return True
+            return False
 
     @contextmanager
     def open_audio(self, job: RecordingJob) -> Iterator[BinaryIO]:
@@ -909,14 +1137,7 @@ class RecordingWorker:
     def save_result(self, job: RecordingJob, result: _Result) -> None:
         """Freeze the bounded JSON result; it survives retries and commit uncertainty."""
         self._require_job(job)
-        try:
-            if type(result) is not dict:
-                raise ValueError
-            wire = json.dumps(result, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
-            if len(wire) > _MAX_RESULT_BYTES:
-                raise ValueError
-        except (TypeError, ValueError, OverflowError, RecursionError):
-            raise IntakeInvalid("invalid recording result") from None
+        wire = _result_wire(result)
         with self._intake._db(write=True) as db:
             changed = db.execute(
                 "UPDATE jobs SET result=? WHERE id=? AND attempts=? "
@@ -948,7 +1169,8 @@ class RecordingWorker:
             raise IntakeInvalid("invalid recording finish state")
         with self._intake._db(write=True) as db:
             claimed = db.execute(
-                "SELECT state, result IS NOT NULL AS saved FROM jobs WHERE id=? AND attempts=?",
+                "SELECT state, result, result IS NOT NULL AS saved FROM jobs "
+                "WHERE id=? AND attempts=?",
                 (job.id, job.attempt),
             ).fetchone()
             if claimed is None or claimed["state"] not in ("processing", "committing"):
@@ -977,6 +1199,8 @@ class RecordingWorker:
                 "UPDATE jobs SET state=?, error=?, ready_at=? WHERE id=?",
                 (next_state, error, time.time() + delay if delay else 0, job.id),
             )
+            if state == "succeeded":
+                self._enqueue_processors(db, job.id, json.loads(claimed["result"]))
 
     def run_one(self, prepare: _Prepare, publish: _Publish | None = None) -> bool:
         """Process one claim; callbacks are trusted and must not log their inputs.

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 490" width="1120" height="490" role="img" aria-labelledby="title desc">
   <title id="title">服务部署位置</title>
-  <desc id="desc">三种分工。第一种，采集到应用都在服务端。第二种，客户端采集，源材料跨端交接，分界线穿过源材料框。第三种，客户端采集并预处理，分界线穿过时序记录框；这是设计方向，结果的接入方式待定。双色框代表两端各有一份。</desc>
+  <desc id="desc">三种分工。第一种，采集到应用都在服务端。第二种，客户端采集，源材料跨端交接，分界线穿过源材料框。第三种，客户端采集并处理，分界线穿过记录框；这是设计方向，结果的接入方式待定。双色框代表两端各有一份。</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
       <path d="M0 0 8 4 0 8Z" fill="#586b85"/>
@@ -31,8 +31,8 @@
     <g id="labels" fill="#172747" text-anchor="middle" font-size="19" font-weight="650">
       <text x="304" y="54">采集渠道</text>
       <text x="476" y="54">源材料</text>
-      <text x="648" y="54">预处理模块</text>
-      <text x="820" y="54">时序记录</text>
+      <text x="648" y="54">数据处理</text>
+      <text x="820" y="54">记录</text>
       <text x="992" y="54">应用</text>
     </g>
     <path id="divider" d="M0 12v22m0 25v21" fill="none" stroke="#48697c" stroke-width="1.6" stroke-dasharray="3 3"/>
@@ -75,7 +75,7 @@
     <g transform="translate(0 338)">
       <use href="#row"/>
       <text x="35" y="37" fill="#172747" font-size="20" font-weight="700">③ 客户端采集</text>
-      <text x="61" y="62" fill="#172747" font-size="20" font-weight="700">并预处理</text>
+      <text x="61" y="62" fill="#172747" font-size="20" font-weight="700">并处理</text>
       <text x="61" y="87" fill="#52637c" font-size="14">设计方向</text>
       <path d="M224 12H820V80H224Q215 80 215 71V21Q215 12 224 12Z" fill="#e1f5ed"/>
       <use href="#boxes"/>
@@ -86,7 +86,7 @@
       <rect x="745" y="25" width="150" height="44" rx="17" fill="none" stroke="#7896ae" stroke-width="1.2"/>
       <use href="#divider" x="820"/>
       <use href="#labels"/>
-      <text x="820" y="99" text-anchor="middle" fill="#245b52" font-size="15" font-weight="650">交接端侧预处理结果（接入方式待定）</text>
+      <text x="820" y="99" text-anchor="middle" fill="#245b52" font-size="15" font-weight="650">交接端侧处理结果（接入方式待定）</text>
     </g>
 
     <text x="35" y="473" fill="#52637c" font-size="15">双色框代表两端各有一份</text>

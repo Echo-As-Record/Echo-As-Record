@@ -22,4 +22,4 @@ based-on: 设计 v1.2 §7.1、§7.3；本分支 reextract_preflight.py 与合成
 - 旧活动及其关联对象作为一组复核。任何对象跨组件、触及有效隔离区间、未完整落在单一组件、时间与所链接活动不匹配或受保护，全组保留并注明原因。该组碰到的组件仍可复核，但不生成替代范围；即使同组件有其他可用旧对象，也不会输出绕过它的部分清单。独立组件不受影响。没有旧目标时替代范围为空；新建须走独立授权与校验流程。
 - `replacement_scopes` 各自覆盖一个完整组件，`pins` 记录旧活动、产物和选规则结果的 `data_type`、`id`、`expected_version`，供复核使用。`retained_targets` 单列保留对象及原因。结果含私有时间与对象 ID，不进日志、Git 或模型请求。预检使用输入快照。重新投影可对比旧清单，差异须重新人工确认；另行核实业务依赖、上游完整性和当前版本。若后续另行批准写入，也必须由所属方重新核查范围、全量版本和证据、动作与依赖，再走正常授权流程。现有课堂路径仍要求完整逐行划分；不要把本结果提交给任何旧重提取命令。
 
-回归：`UV_OFFLINE=1 uv run --no-sync pytest -q modules/extraction/activity/tests/test_reextract_preflight.py`（仅合成元数据）。
+回归：`UV_OFFLINE=1 uv run --no-sync pytest -q modules/applications/activity_notes/activity/tests/test_reextract_preflight.py`（仅合成元数据）。

@@ -22,6 +22,8 @@ from ear_api.private_settings import PrivateSettingsFile
 from ear_api.upstream import GatewayError
 
 MODULE_CONTROLS = "/v1/settings/module-controls"
+ACTIVITY_APP = "activity_notes"
+ACTIVITY_TOOL = "activity"
 # Fixed production allowlist: a manifest alone never grants control or admission.
 STOCK_MODULES = frozenset(
     {
@@ -86,18 +88,39 @@ class PolicySnapshot:
     def conflicted(self, module: str) -> bool:
         return module in self.global_conflicts or module in self.account_conflicts
 
+    def switch_owner(self, module: str) -> str:
+        if module == ACTIVITY_TOOL and ACTIVITY_APP in self.allowed:
+            return ACTIVITY_APP
+        return module
+
+    def stored(self, module: str, *, operator: bool) -> _Entry:
+        state = self.global_policy if operator else self.account
+        assert state is not None
+        return state.modules.get(module, _Entry(enabled=operator, revision=1))
+
+    def _effective_entry(self, module: str, *, operator: bool) -> _Entry:
+        entry = self.stored(module, operator=operator)
+        owner = self.switch_owner(module)
+        if owner == module:
+            return entry
+        parent = self.stored(owner, operator=operator)
+        # Either change invalidates a previously selected or confirmed interval.
+        revision = entry.revision + parent.revision - 1
+        if revision > MAX_REVISION:
+            raise GatewayError(409, "module_revision_exhausted")
+        return _Entry(enabled=parent.enabled, revision=revision, values=entry.values)
+
     def saved(self, module: str) -> _Entry:
-        if self.account is None:
-            return self.global_saved(module)
-        return self.account.modules.get(module, _Entry(enabled=False, revision=1))
+        return self._effective_entry(module, operator=self.account is None)
 
     def global_saved(self, module: str) -> _Entry:
-        return self.global_policy.modules.get(module, _Entry(enabled=True, revision=1))
+        return self._effective_entry(module, operator=True)
 
     def own_enabled(self, module: str) -> bool:
         return (
             module in self.allowed
             and not self.conflicted(module)
+            and not self.conflicted(self.switch_owner(module))
             and self.global_saved(module).enabled
             and self.saved(module).enabled
         )
@@ -377,6 +400,11 @@ class AccountModuleControls:
             "id": module_id,
             "category": installed.manifest.metadata.category,
             "enabled": entry.enabled,
+            **(
+                {"switch_owner": policy.switch_owner(module_id)}
+                if policy.switch_owner(module_id) != module_id
+                else {}
+            ),
             "revision": entry.revision,
             "effective_enabled": effective,
             "ready": ready,
@@ -527,7 +555,11 @@ class AccountModuleControls:
             current = snapshot.saved(module)
             if current.revision != desired.expected_revision:
                 raise GatewayError(409, "module_revision_conflict")
-            values = current.values
+            inherited = snapshot.switch_owner(module) != module
+            if inherited and current.enabled != desired.enabled:
+                raise GatewayError(409, "module_switch_inherited")
+            stored = snapshot.stored(module, operator=operator)
+            values = stored.values
             values_changed = False
             if "values" in desired.model_fields_set:
                 if desired.values.keys() != fields.keys():
@@ -545,8 +577,16 @@ class AccountModuleControls:
             if current.revision == MAX_REVISION:
                 raise GatewayError(409, "module_revision_exhausted")
             state = snapshot.global_policy if snapshot.account is None else snapshot.account
+            if (
+                module == ACTIVITY_APP
+                and ACTIVITY_TOOL in self._allowed
+                and snapshot.saved(ACTIVITY_TOOL).revision == MAX_REVISION
+            ):
+                raise GatewayError(409, "module_revision_exhausted")
             state.modules[module] = _Entry(
-                enabled=desired.enabled, revision=current.revision + 1, values=values
+                enabled=stored.enabled if inherited else desired.enabled,
+                revision=stored.revision + 1,
+                values=values,
             )
             file = self._global if operator else self._account
             external = module not in STOCK_MODULES
