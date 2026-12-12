@@ -21,7 +21,7 @@ from starlette.responses import RedirectResponse
 from starlette.routing import Router
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from ear_api import device_admin, device_module
+from ear_api import device_admin, device_module, material_http
 from ear_api.account_directory import AccountDirectory, AccountRecord
 from ear_api.account_model_settings import ACCOUNT_MODEL, AccountModelSettings, approved_base
 from ear_api.account_module_controls import MODULE_CONTROLS, STOCK_MODULES, AccountModuleControls
@@ -888,6 +888,7 @@ def create_multiuser_app(
     device_exchange: device_http.Exchange | None = None,
     portable_controller: device_module.DeviceModule | None = None,
     receipt_reader: Callable[[str, int | None], Awaitable[dict]] | None = None,
+    original_port: material_http.OriginalPort | None = None,
 ) -> ASGIApp:
     # Some deployed hosts also validate the same JSON with a separately pinned
     # runtime. Allow the HTTP process to opt in without changing that shared file.
@@ -933,7 +934,7 @@ def create_multiuser_app(
             for item in (exchange_config, exchange_socket_config, device_exchange, receipt_reader)
         ):
             packaged = {k: v for k, v in packaged.items() if not requires_receipts(v)}
-    if receipt_reader is not None and not (
+    if (receipt_reader is not None or original_port is not None) and not (
         production
         and settings.account_directory_file is not None
         and not settings.account_directory_only
@@ -1189,6 +1190,8 @@ def create_multiuser_app(
     local_receipts = receipt_reader is not None and external_origin is None
     if receipt_reader is None and device_exchange is not None:
         receipt_reader = device_exchange.list_materials
+    if original_port is None and device_exchange is not None:
+        original_port = device_exchange.originals
     device_management_limits = neutral.model_copy(
         update={"max_body_bytes": min(neutral.max_body_bytes, device_admin.MAX_BYTES)}
     )
@@ -1506,6 +1509,17 @@ def create_multiuser_app(
                         system_alias=system_alias,
                     )
                 return
+            original_route = original_port is not None and material_http.handles(method, path)
+            if original_route and (
+                scope.get("raw_path", path.encode()) != path.encode()
+                or (
+                    external_origin is not None
+                    and request_external_origin is None
+                    and ingress_rewrites != "1"
+                )
+            ):
+                await reject(404, "not_found")
+                return
             personal_presentation = (
                 method == "GET" and path in _PERSONAL_PRESENTATION and identity is not None
             )
@@ -1515,7 +1529,8 @@ def create_multiuser_app(
                     await target(clean_scope, receive, no_cookies)
                     return
                 if not (
-                    is_user_business(method, path)
+                    original_route
+                    or is_user_business(method, path)
                     or (module_root is not None and _production_control_route(method, path))
                 ):
                     await reject(404, "not_found")
@@ -1523,7 +1538,9 @@ def create_multiuser_app(
             if identity is None:
                 await reject(401, "unauthenticated")
                 return
-            if method in {"POST", "PUT", "PATCH"} and not origin_supplied:
+            if (
+                method in {"POST", "PUT", "PATCH"} or (original_route and method == "DELETE")
+            ) and not origin_supplied:
                 await reject(403, "origin_required")
                 return
             if (
@@ -1556,6 +1573,19 @@ def create_multiuser_app(
                         return
                 if lane is None:
                     await reject(503, LANE_UNAVAILABLE)
+                    return
+                if original_route:
+                    assert original_port is not None
+                    range_headers = [
+                        (k.lower(), v) for k, v in raw if k.lower() in {b"range", b"if-range"}
+                    ]
+                    await material_http.dispatch(
+                        original_port,
+                        identity.subject,
+                        {**clean_scope, "headers": headers + range_headers},
+                        receive,
+                        no_cookies,
+                    )
                     return
                 # Compatibility URL plus independently approved, account-scoped receipt
                 # routes. Other applications receive no receipt accessor in ASGI scope.
