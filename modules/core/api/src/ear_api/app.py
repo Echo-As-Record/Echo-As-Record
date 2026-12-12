@@ -20,7 +20,7 @@ from ear_contracts.sequential import SequentialRecord
 from ear_contracts.source_evidence import SOURCE_EVIDENCE
 from ear_storage.management_input import ManagementInput
 from ear_storage.week_coverage import SLOT_SECONDS, parse_days
-from ear_storage_client import Query, TimeRange
+from ear_storage_client import Context, EditTranscriptText, Query, TimeRange
 from ear_storage_client.attribution_reads import DOMAINS, relation_for
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -149,6 +149,12 @@ class _FlatPageFiles(StaticFiles):
         if path not in allowed:
             raise HTTPException(status_code=404)
         return await super().get_response(path, scope)
+
+
+class TranscriptTextInput(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
+    expected_version: int = Field(ge=1, le=MAX_REVISION)
+    text: str  # EditTranscriptText validates the text before any Storage I/O.
 
 
 def valid_id(value: str) -> str:
@@ -867,6 +873,35 @@ def create_app(
         return response(
             {"items": items, "next_after_version": last if last < current.version else None}
         )
+
+    @app.patch("/v1/records/transcript_segment/{record_id}/text")
+    def edit_transcript_text(record_id: str, request: Request):
+        binding = authenticated(request)
+        if binding.role != "user":
+            raise GatewayError(403, "user_required")
+        valid_id(record_id)
+        params(request, set())
+        change = TranscriptTextInput.model_validate(body(request))
+        op = EditTranscriptText(record_id, change.expected_version, change.text)
+        with remote.client(binding) as client:
+            result = client.write([op], Context.system())
+        if result.conflict is not None:
+            if result.conflict.reason == "not_found":
+                raise GatewayError(404, "not_found")
+            if result.conflict.reason == "version_mismatch":
+                raise GatewayError(409, "version_mismatch")
+            raise GatewayError(409, "edit_conflict")
+        if len(result) != 1:
+            raise GatewayError(503, "storage_unavailable")
+        receipt = result[0]
+        if (
+            receipt.id != record_id
+            or receipt.data_type != "transcript_segment"
+            or receipt.outcome not in {"written", "unchanged"}
+            or receipt.version != change.expected_version + (receipt.outcome == "written")
+        ):
+            raise GatewayError(503, "storage_unavailable")
+        return response({"id": record_id, "version": receipt.version, "text": change.text})
 
     @app.post("/v1/feedback")
     def feedback(request: Request):

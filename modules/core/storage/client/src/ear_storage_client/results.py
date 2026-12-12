@@ -66,7 +66,7 @@ class OpResult:
     data_type: str | None
     id: str | None
     version: int | None
-    """有版本的数据：操作后的当前版本；原始数据：1；系统记录：revision；其余为 None。"""
+    """原始追加回执为 1；转写编辑和语义写入取操作后版本；系统记录取 revision。"""
     previous_version: int | None
     """有版本的数据：操作前的版本（新增时为 None）；系统记录：操作前的 revision。"""
     event_id: str | None

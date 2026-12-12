@@ -249,6 +249,12 @@ API 启动时读取可信安装包各自的 `manifest.json`；业务视图的源
 - 旧宿主返回的 `results` 状态仅为升级兼容而读取；界面只为有独立生命周期接线的安装项提供启停。活动与笔记、时序记录、原材料各由其安装清单挂载，Ear Web 宿主提供常驻基础设施。
 - 关闭录音或位置收件只拒绝新提交，不删除现有回执或重置归属订阅；已配置的 `/recording-upload/` 仍可用于看旧回执。模板见 [宿主代理模板](../../../deploy/systemd/ear-module-broker.service)；不向 API 提供 Docker socket 或 systemd 总线。
 
+### 转写文字编辑
+
+使用个人业务身份 `GET /v1/records/transcript_segment/{id}` 读取完整 `payload.text` 与 `version`。向同一路径的 `/text` 发送 `PATCH`，仅接收 JSON `{"expected_version":1,"text":"修订后的文字"}`。生产多用户入口要求同源 Origin，不接受运维身份。Storage 只允许有转写读取权的可信 API 模块使用专用编辑操作；不授予普通记录更新权。此接口和普通记录读取一样，独立于应用列表投影及预处理器开关。
+
+成功返回 `{id,version,text}`；文字未变不新增版本。旧版本返回 `409`，请核对最新记录后再提交；无此转写返回 `404`。拒绝额外字段、空白、NUL、超过 8192 字符的正文和已标记截断的原记录（`422`）。用 `?version=1` 查看原文，或用 `/history?after_version=0&limit=10` 逐页读取，后续使用 `next_after_version`，为 `null` 时结束。见[转写文字修订](../../../docs/modules/sequential-records.md#转写文字修订)。
+
 ### 时序记录应用
 
 「时序记录」不等待活动提取。以浏览器本地时间合并录音、转写及已启用的 LibreChat 会话、消息、附件。旧 Ear 筛选以登记来源和明确的录音引用为准；来源不明的条目只在「全部来源」出现。LibreChat 只读已归档记录，不在线查询或下载附件。

@@ -110,7 +110,7 @@ reviewed-at: 2026-11-01
 |---|---|
 | id | `id` |
 | 类型 | `data_type` |
-| 版本号 | `version`（原始数据固定为 1） |
+| 版本号 | `version`（除[转写文字修订](modules/sequential-records.md#转写文字修订)外，原始数据固定为 1） |
 | 事件时间区间 | `event_start`、`event_end`（半开区间；单点时相等） |
 | 入库时间 | `ingested_at` |
 | 采集时序记录的来源与处理器 | `collection_channel_id`、`preprocessor_id`、`preprocessor_version` |
@@ -124,7 +124,7 @@ reviewed-at: 2026-11-01
 
 | 中文 | 标识或含义 |
 |---|---|
-| 版本号 | `version`（整数，从 1 开始；原始数据固定为 1，不使用版本 null） |
+| 版本号 | `version`（整数，从 1 开始；除[转写文字修订](modules/sequential-records.md#转写文字修订)外，原始数据固定为 1，不使用版本 null） |
 | 当前版本 | 同一对象的最大版本；“current”仅为说明性称呼，不新增状态枚举 |
 | 历史版本 | 比最大版本旧的记录，内容和写入时 `status` 均不可变 |
 | 活跃状态 | `active` 是版本写入时记录的状态；当前版本按最大版本号确定 |

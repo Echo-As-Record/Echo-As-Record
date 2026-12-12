@@ -28,7 +28,9 @@ from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import (
     AppendRaw,
     AssertTypeRevision,
+    Context,
     Create,
+    EditTranscriptText,
     FinishReevaluation,
     MarkProcessed,
     PublishReevaluation,
@@ -176,6 +178,8 @@ class Projection:
                 op, AppendRaw | AssertTypeRevision | Create | Update | Supersede | PutSystemRecord
             )
         }
+        if any(isinstance(op, EditTranscriptText) for op in ops):
+            needed.add("transcript_segment")
         needed.update(
             registry.data_types[op.result.target_type].writer + "_completion"
             for op in ops
@@ -188,6 +192,24 @@ class Projection:
                     (sorted(needed),),
                 )
             )
+        # Corrections need only their own transcript rows, not the account's entire
+        # semantic graph. A different type must look exactly like a missing ID.
+        if (
+            ops
+            and all(isinstance(op, EditTranscriptText) for op in ops)
+            and (context is None or context == Context.system())
+        ):
+            requested = [op.id for op in ops if isinstance(op, EditTranscriptText)]
+            spec = registry.get("transcript_segment")
+            query = sql.SQL(
+                "SELECT r.record_text FROM {} r JOIN storage.identity i "
+                "ON i.id=r.id AND i.current_seq=r.seq WHERE i.data_type='transcript_segment' "
+                "AND r.id=ANY(%s)"
+            ).format(table(spec.writer, "raw_records"))
+            for text in self.texts(query, (requested,), cap=len(requested)):
+                raw = decode_stored_json(text)
+                s.raw[raw.id] = raw
+            return s
         modules = [r[0] for r in self.conn.execute("SELECT module FROM storage.modules")]
         for module in modules:
             query = sql.SQL(
@@ -410,6 +432,23 @@ class Projection:
                     else:
                         system = SystemRecord.model_validate_json(text)
                         s.system[system.id] = system
+            raw_ids = {
+                rid
+                for rid, owner, kind, _ in identities
+                if owner == module and kind == "raw_record"
+            }
+            raw_refs = [
+                (rid, ver) for rid, ver in refs if rid in raw_ids and s.raw[rid].version != ver
+            ]
+            if raw_refs:
+                query = sql.SQL(
+                    "SELECT v.record_text FROM {} v "
+                    "JOIN unnest(%s::text[],%s::int[]) k(id,seq) ON v.id=k.id AND v.seq=k.seq"
+                ).format(table(module, "raw_records"))
+                params = [[pair[i] for pair in raw_refs] for i in range(2)]
+                for text in self.texts(query, params, cap=len(raw_refs)):
+                    raw = decode_stored_json(text)
+                    s.prior[(raw.id, raw.version)] = raw
             wanted_refs = [
                 (id, ver)
                 for id, ver in refs
@@ -450,13 +489,23 @@ def persist(conn: psycopg.Connection, before: State, txn: Transaction, seq: int)
         for r in vs
         if not before.versions.get(id) or r.version > before.versions[id][-1].version
     )
+    records.extend(txn.transcript_edits)
     records.extend(txn.system_writes)
     for record in records:
         spec = txn.registry.get(record.data_type)
         revision = record.revision if isinstance(record, SystemRecord) else record.version
         identity = (record.id, spec.writer, record.data_type, spec.kind, revision)
-        if isinstance(record, SequentialRecord):
-            # Append-only: the engine validated both the object ID and provenance key.
+        if isinstance(record, SequentialRecord) and revision > 1:
+            # The writer gate serializes the CAS; never rewrite original provenance/dedup.
+            changed = conn.execute(
+                "UPDATE storage.identity SET current_seq=%s WHERE id=%s AND current_seq=%s "
+                "AND data_type='transcript_segment' AND kind='raw_record'",
+                (revision, record.id, revision - 1),
+            )
+            if changed.rowcount != 1:
+                raise SchemaMismatch("missing transcript predecessor")
+        elif isinstance(record, SequentialRecord):
+            # The engine validated both the object ID and provenance key.
             conn.execute(
                 "INSERT INTO storage.identity (id,module,data_type,kind,current_seq,"
                 "collection_channel_id,preprocessor_id,preprocessor_version,dedup_key) "

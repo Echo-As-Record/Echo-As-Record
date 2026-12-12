@@ -28,6 +28,7 @@ from ear_storage_client import (
     Context,
     Create,
     DependencyInput,
+    EditTranscriptText,
     FinishReevaluation,
     InvalidRequest,
     MarkProcessed,
@@ -50,6 +51,7 @@ OP_ADAPTERS = {
     cls.__name__: TypeAdapter(cls)
     for cls in (
         AppendRaw,
+        EditTranscriptText,
         AssertTypeRevision,
         FinishReevaluation,
         Create,
@@ -92,6 +94,7 @@ def encode_request(ops: Sequence[WriteOp], context: Context) -> str:
             name = type(op).__name__
             if name not in OP_ADAPTERS or type(op) not in (
                 AppendRaw,
+                EditTranscriptText,
                 AssertTypeRevision,
                 FinishReevaluation,
                 Create,
@@ -247,6 +250,7 @@ def validate_traces(values: Any) -> None:
 def validate_operation(name: str, body: dict[str, Any]) -> None:
     classes = (
         AppendRaw,
+        EditTranscriptText,
         AssertTypeRevision,
         FinishReevaluation,
         Create,

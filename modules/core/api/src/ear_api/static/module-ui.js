@@ -1,4 +1,4 @@
-/* Browser-only mounting helpers; no module routes or data contracts. */
+/* Browser-only mounting helpers and the shared transcript editor route guard. */
 (function (root, factory) {
   'use strict';
   if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -30,11 +30,21 @@
     const duration = windowMicros(interval);
     return duration !== null && duration <= BigInt(manualWindowSeconds(advertised)) * 1000000n;
   }
+  // The text editor uses shared record endpoints, never arbitrary non-namespaced queries.
+  function transcriptRequest(method, path) {
+    const match = typeof path === 'string' && /^\/v1\/records\/transcript_segment\/([^/]+)(.*)$/.exec(path);
+    if (!match || !isId(match[1])) return false;
+    if (method === 'PATCH') return match[2] === '/text';
+    return method === 'GET' && (!match[2] || /^\/history\?after_version=\d{1,10}&limit=10$/.test(match[2]));
+  }
   function scopedRequest(win, allows, getToken, authFailure = () => {}, queryModule = null) {
-    return async (path, signal, {body, headers, timeout = 15000} = {}) => {
-      const method = body === undefined ? 'GET' : 'POST';
+    return async (path, signal, {method: requested, body, headers, timeout = 15000} = {}) => {
+      const method = requested ?? (body === undefined ? 'GET' : 'POST');
       if (!allows(method,path)) throw Error('Unexpected module request');
-      if (queryModule !== null) {
+      const shared = queryModule === 'sequential_records' && transcriptRequest(method,path);
+      if (method !== (body === undefined ? 'GET' : 'POST') &&
+          !(shared && method === 'PATCH' && typeof body === 'string')) throw Error('Unexpected module method');
+      if (queryModule !== null && !shared) {
         const localQuery = typeof path === 'string' && /^\/v1\/[a-z][a-z0-9-]*(?:\/[a-z0-9-]+)*(?:\?[^\s#]*)?$/.test(path);
         if (method !== 'GET' || !/^[a-z][a-z0-9_]{0,54}$/.test(queryModule) || !localQuery) {
           throw Error('Unexpected module query');

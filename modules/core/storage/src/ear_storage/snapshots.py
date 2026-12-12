@@ -569,7 +569,14 @@ def load_reader(
             state.type_revisions[dtype] = revision
         elif kind == "raw":
             raw = decode_stored_json(text)
-            state.raw[raw.id] = raw
+            # Snapshot keys sort lexically (e.g. /10 before /2), not by numeric version.
+            latest = state.raw.get(raw.id)
+            if latest is None or raw.version > latest.version:
+                if latest is not None:
+                    state.prior[(raw.id, latest.version)] = latest
+                state.raw[raw.id] = raw
+            else:
+                state.prior[(raw.id, raw.version)] = raw
         elif kind == "version":
             record = SemanticRecord.model_validate_json(text)
             if any(t.cause.data_type not in principal.read_types for t in record.additional_causes):

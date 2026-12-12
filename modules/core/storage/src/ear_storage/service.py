@@ -38,6 +38,7 @@ from ear_storage_client import (
     AppendRaw,
     AssertTypeRevision,
     Context,
+    EditTranscriptText,
     FinishReevaluation,
     InvalidRequest,
     MarkProcessed,
@@ -186,6 +187,12 @@ def _write_permissions(
                 owner = registry.data_types.get(event.target_type)
                 if owner is None or owner.writer != principal.module:
                     raise PermissionDenied("access denied")
+            continue
+        if isinstance(op, EditTranscriptText):
+            if principal.module != "api":
+                raise PermissionDenied("access denied")
+            principal.require_read(["transcript_segment"])
+            reads.add("transcript_segment")
             continue
         if isinstance(op, AssertTypeRevision):
             principal.require_read([op.data_type])
@@ -975,8 +982,17 @@ class AuthenticatedClient(AuthorizedReaderMethods):
                 raise InvalidRequest("invalid write request") from None
             if result.conflict is not None:
                 conflict = result.conflict
+                # Only this read-authorized CAS may expose the current revision, never the text.
+                details = {}
+                if conflict.reason == "version_mismatch" and isinstance(
+                    ops[conflict.index], EditTranscriptText
+                ):
+                    details["current_version"] = conflict.details["current_version"]
                 result = replace(
-                    result, conflict=Conflict(conflict.index, conflict.reason, "write conflict")
+                    result,
+                    conflict=Conflict(
+                        conflict.index, conflict.reason, "write conflict", details=details
+                    ),
                 )
             return result
 

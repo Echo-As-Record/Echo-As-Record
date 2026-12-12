@@ -95,6 +95,20 @@ def test_model_agrees_with_example(example: Path) -> None:
             model.model_validate(data)
 
 
+@pytest.mark.parametrize("kind", ["transcript-segment", "audio-ref"])
+@pytest.mark.parametrize("version", [2, 0, -1, True, "2"])
+def test_only_transcripts_allow_text_revisions(kind, version) -> None:
+    data = load(CONTRACTS / "records" / "examples" / f"sequential-record.{kind}.valid.json")
+    data["version"] = version
+    valid = kind == "transcript-segment" and version == 2
+    assert schema_for("sequential-record").is_valid(data) == valid
+    if valid:
+        assert SequentialRecord.model_validate(data).version == 2
+    else:
+        with pytest.raises(ValidationError):
+            SequentialRecord.model_validate(data)
+
+
 def test_default_registry_matches_contract() -> None:
     data = load(CONTRACTS / "registry" / "data-types.json")
     data.pop("$comment", None)
