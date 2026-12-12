@@ -85,8 +85,11 @@ def test_live_register_graph_field_dependency_disable_preserves_data(setup):
     a, b = new_id(), new_id()
     backend.client("extraction").write([Create("activity", a, {"name": "first"})], SYS).check()
     ref = VersionRef(data_type="activity", id=a, version=1)
-    with pytest.raises(InvalidRequest):
-        client.write([Create("sample_item", b, {})], SYS)
+    # A plugin with legacy metadata can omit sources or explicitly register them.
+    standalone = new_id()
+    client.write([Create("sample_item", standalone, {})], SYS).check()
+    assert client.get(standalone) is not None
+    assert client.dependencies_of(standalone) == []
     client.write(
         [
             Create("sample_item", b, {}),
