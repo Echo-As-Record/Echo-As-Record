@@ -24,7 +24,7 @@ permissions:
 
 jobs:
   distribution:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.kind == 'native-arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 30
     env:
       # Long pytest tracebacks print function arguments, including disposable credentials.
@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [compose, native]
+        kind: [compose, native, native-arm64]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -46,6 +46,7 @@ jobs:
       - name: Check portable device admission and isolation without private SDK
         run: uv run --no-sync pytest -q tests/test_portable_devices.py tests/test_portable_compose_devices.py
       - name: Install pinned Chromium headless shell for the test driver only
+        if: matrix.kind != 'native-arm64'
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/portable-browsers
         run: |
@@ -60,11 +61,16 @@ jobs:
         if: matrix.kind == 'compose'
         run: EAR_RUN_COMPOSE_ISOLATION=1 EAR_RUN_COMPOSE_SERVICE_ISOLATION=1 uv run --no-sync pytest -q tests/test_portable_compose_isolation.py
       - name: Build relocatable native archive
-        if: matrix.kind == 'native'
+        if: startsWith(matrix.kind, 'native')
         run: |
-          curl --fail --location --retry 2 -o "$RUNNER_TEMP/python.tar.gz" 'https://github.com/astral-sh/python-build-standalone/releases/download/20260901/cpython-3.12.14%2B20260901-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz'
+          case "$(uname -m)" in
+            x86_64) broker=amd64 ;;
+            aarch64) broker=arm64 ;;
+            *) exit 1 ;;
+          esac
+          curl --fail --location --retry 2 -o "$RUNNER_TEMP/python.tar.gz" "https://github.com/astral-sh/python-build-standalone/releases/download/20260901/cpython-3.12.14%2B20260901-$(uname -m)-unknown-linux-gnu-install_only_stripped.tar.gz"
           curl --fail --location --retry 2 -o "$RUNNER_TEMP/pg.tar.bz2" https://ftp.postgresql.org/pub/source/v17.12/postgresql-17.12.tar.bz2
-          curl --fail --location --retry 2 -o "$RUNNER_TEMP/nats.tar.gz" https://github.com/nats-io/nats-server/releases/download/v2.11.15/nats-server-v2.11.15-linux-amd64.tar.gz
+          curl --fail --location --retry 2 -o "$RUNNER_TEMP/nats.tar.gz" "https://github.com/nats-io/nats-server/releases/download/v2.11.15/nats-server-v2.11.15-linux-$broker.tar.gz"
           sha=$(git rev-parse HEAD)
           uv run --no-sync python deploy/portable/native/release.py --revision "$sha" --python-archive "$RUNNER_TEMP/python.tar.gz" --postgres-source "$RUNNER_TEMP/pg.tar.bz2" --nats-archive "$RUNNER_TEMP/nats.tar.gz" --scratch "$RUNNER_TEMP" --output "$RUNNER_TEMP/ear.tar.gz"
           echo "EAR_PORTABLE_NATIVE_ARCHIVE=$RUNNER_TEMP/ear.tar.gz" >> "$GITHUB_ENV"
@@ -72,11 +78,25 @@ jobs:
           echo "EAR_PORTABLE_DATABASE_ARCHIVE=$RUNNER_TEMP/ear.tar.gz" >> "$GITHUB_ENV"
           echo "EAR_PORTABLE_SOURCE_COMMIT=$sha" >> "$GITHUB_ENV"
       - name: Native archive components and private database
-        if: matrix.kind == 'native'
+        if: startsWith(matrix.kind, 'native')
         run: |
           tar -xzf "$EAR_PORTABLE_NATIVE_ARCHIVE" -C "$RUNNER_TEMP"
+          test "$(cat "$RUNNER_TEMP/ear-portable/ARCHITECTURE")" = "$(uname -m)"
           EAR_PORTABLE_TEST_NATS_SERVER="$RUNNER_TEMP/ear-portable/nats/nats-server" \
-            uv run --no-sync pytest -q tests/test_portable_native{,_config,_events,_lifecycle,_postgres,_bwrap}.py tests/test_portable_jetstream.py
+            uv run --no-sync pytest -q tests/test_portable_native{,_arch,_config,_events,_lifecycle,_postgres,_bwrap}.py tests/test_portable_jetstream.py
+      - name: ARM64 recording isolation and static decoder (synthetic input only)
+        if: matrix.kind == 'native-arm64'
+        run: |
+          test "$(uname -m)" = aarch64
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          uv run --no-sync python modules/preprocessing/recording/runtime/build_decoder.py --output "$RUNNER_TEMP/decoder"
+          EAR_TEST_DECODER_BUNDLE="$RUNNER_TEMP/decoder" uv run --no-sync pytest -q -rs \
+            modules/preprocessing/recording/tests/{test_bundled_decoder,test_recording_preprocess}.py \
+            tests/test_portable_isolation_native.py
+      - name: Exercise locked CPU wheels inside ARM64 recording sandbox without model weights
+        if: matrix.kind == 'native-arm64'
+        run: EAR_TEST_NATIVE_CPU_RELEASE="$RUNNER_TEMP/ear-portable" uv run --no-sync pytest -q tests/test_portable_native_audio.py
       - name: Native WebUI, isolation, restart and offline startup in a stock Debian guest
         if: matrix.kind == 'native'
         run: sh deploy/portable/native/accept_guest.sh

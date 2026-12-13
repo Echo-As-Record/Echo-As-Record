@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -13,6 +14,14 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+
+
+def check_host(cuda: bool) -> None:
+    machine = platform.machine()
+    if sys.platform != "linux" or machine not in ("x86_64", "aarch64") or sys.byteorder != "little":
+        raise RuntimeError("Linux x86_64 or aarch64 required")
+    if cuda and machine != "x86_64":
+        raise RuntimeError("ARM64 recording releases are CPU only")
 
 
 def interpreter(root: Path) -> None:
@@ -33,6 +42,7 @@ def interpreter(root: Path) -> None:
 
 
 def seal(bundle: Path, root: Path, *, cuda: bool) -> None:
+    check_host(cuda)
     isolated = root / "isolated"
     isolated.mkdir()
     subprocess.run(
@@ -66,6 +76,7 @@ def seal(bundle: Path, root: Path, *, cuda: bool) -> None:
 
 
 def build(bundle: Path, *, cuda: bool) -> None:
+    check_host(cuda)
     root = bundle.resolve() / "runtimes/recording_upload"
     root.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=root.parent) as temp:

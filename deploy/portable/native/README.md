@@ -4,17 +4,24 @@ doc-type: guide
 based-on: Linux x86-64 完整候选包、私有数据库、账号进程隔离与双账号验收
 ---
 
-# Linux 原生离线包（x86-64 / glibc）
+# Linux 原生离线包（x86-64、ARM64 / glibc）
 
 使用**完整候选包**，不是源码中的单个启动脚本。包中包含 CPython、Web/API、PostgreSQL、NATS 和非 setuid 的 Bubblewrap。目标机无需 Docker、systemd、系统 Python、pip 或首次联网安装。当前用于本地试用，未完成生产发布验收。
 
 ## 安装与登录
 
-要求 Linux x86-64、兼容的 glibc（构建基线 Debian 12）、`libgcc_s.so.1`、`libz.so.1`、`/bin/sh`，本地文件锁、Unix 套接字、seccomp 和**允许非特权用户命名空间**的内核及站点策略。以普通用户在可信私有目录中操作，先与独立取得的 SHA-256 核对，再解压：
+要求 Linux x86-64 或小端 ARM64（`aarch64`）、兼容的 glibc（构建基线 Debian 12）、`libgcc_s.so.1`、`libz.so.1`、`/bin/sh`，本地文件锁、Unix 套接字、seccomp 和**允许非特权用户命名空间**的内核及站点策略。录音运行时还要求 Landlock ABI ≥ 3。请用实际服务账号检查 `unshare -Ur true`；若返回权限错误，须先核对宿主或容器的命名空间策略，不能用 root 或关闭隔离代替。以下命令仅用于上述两种架构、装有 Python 的 Linux 预检机，返回值低于 3（包括负数）时不部署录音运行时：
 
 ```sh
-sha256sum ear-portable-linux-x86_64.tar.gz
-tar -xzf ear-portable-linux-x86_64.tar.gz
+python3 -c 'import ctypes; print(ctypes.CDLL(None).syscall(444, 0, 0, 1))'
+```
+
+以普通用户在可信私有目录中操作，先与独立取得的 SHA-256 核对，再解压：
+
+```sh
+archive="ear-portable-linux-$(uname -m).tar.gz"
+sha256sum "$archive"
+tar -xzf "$archive"
 cd ear-portable
 ./ear start
 ```
@@ -99,7 +106,9 @@ bind = "127.0.0.1:0"
 
 ## 从 Git 提交构建完整候选包
 
-以下仅供制包者和测试人员。Linux x86-64 上需 Python 3.12+、Git、Docker、可用的构建缓存或网络，以及已建好的私有临时目录和输出目录。[构建器](release.py)从指定提交导出干净快照，核对 [CPython 3.12.14](https://github.com/astral-sh/python-build-standalone/releases/download/20260901/cpython-3.12.14%2B20260901-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz)、[PostgreSQL 17.12](https://ftp.postgresql.org/pub/source/v17.12/postgresql-17.12.tar.bz2)、[NATS 2.11.15](https://github.com/nats-io/nats-server/releases/tag/v2.11.15) 和 [Bubblewrap 0.13.1](https://github.com/containers/bubblewrap/releases/download/v0.13.1/bubblewrap-0.13.1.tar.xz) 的固定摘要。未传 `--bwrap-source` 时由构建机用 curl 下载。正式再分发还须核对 `notices`、许可证和对应源码提供义务。
+以下仅供制包者和测试人员。与目标同架构的 Linux 上需 Python 3.12+、Git、Docker、可用的构建缓存或网络，以及已建好的私有临时目录和输出目录。[构建器](release.py)从指定提交导出干净快照，核对 [CPython 3.12.14](https://github.com/astral-sh/python-build-standalone/releases/download/20260901/cpython-3.12.14%2B20260901-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz)、[PostgreSQL 17.12](https://ftp.postgresql.org/pub/source/v17.12/postgresql-17.12.tar.bz2)、[NATS 2.11.15](https://github.com/nats-io/nats-server/releases/tag/v2.11.15) 和 [Bubblewrap 0.13.1](https://github.com/containers/bubblewrap/releases/download/v0.13.1/bubblewrap-0.13.1.tar.xz) 的固定摘要。未传 `--bwrap-source` 时由构建机用 curl 下载。正式再分发还须核对 `notices`、许可证和对应源码提供义务。
+
+以下示例为 x86-64。ARM64 构建机使用 [CPython aarch64](https://github.com/astral-sh/python-build-standalone/releases/download/20260901/cpython-3.12.14%2B20260901-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz) 和 `nats-server-v2.11.15-linux-arm64.tar.gz`，输出名改为 `ear-portable-linux-aarch64.tar.gz`。不交叉编译。两种包的 `ARCHITECTURE` 应与 `uname -m` 一致。要随包交付录音处理，另加 `--recording-runtime cpu`；ARM64 不支持 CUDA。公开 ARM64 CI 检查基础包、数据库、消息服务、系统调用策略和解码器，不含私有 SDK、模型权重或 x86-64 专用 KVM 验收；部署前另验账号隔离、双端收件和真实模型的合成音频处理。
 
 ```sh
 sha=$(git rev-parse HEAD)

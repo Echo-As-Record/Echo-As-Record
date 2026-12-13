@@ -470,8 +470,11 @@ def test_relocated_local_runtime_without_external_services(portable, tmp_path, r
 
     from ear_adapter import bundled
 
-    if platform.machine() != "x86_64" or ctypes.CDLL(None).syscall(444, 0, 0, 1) < 3:
-        pytest.skip("Linux x86-64 with Landlock ABI 3 required")
+    if (
+        platform.machine() not in {"x86_64", "aarch64"}
+        or ctypes.CDLL(None).syscall(444, 0, 0, 1) < 3
+    ):
+        pytest.skip("Native Linux with Landlock ABI 3 required")
     context, inbox, calls, listeners, storage = portable
     for listener in listeners.values():
         listener.close()

@@ -21,8 +21,43 @@ from ear_adapter.recognition_decode import FFmpegDecoder
 from modules.preprocessing.recording.runtime import build_decoder as builder
 
 pytestmark = pytest.mark.skipif(
-    platform.system() != "Linux" or platform.machine() != "x86_64", reason="Linux x86-64 release"
+    platform.system() != "Linux" or platform.machine() not in {"x86_64", "aarch64"},
+    reason="Linux native recording release",
 )
+
+
+@pytest.mark.parametrize(
+    "arch,machine", [("x86_64", "Advanced Micro Devices X86-64"), ("aarch64", "AArch64")]
+)
+def test_target_flags_and_elf_guards(monkeypatch, tmp_path, arch, machine):
+    monkeypatch.setattr(platform, "machine", lambda: arch)
+    label, flags = builder.native_target()
+    assert label == machine and f"--arch={arch}" in flags
+    assert ("--cpu=generic" if arch == "aarch64" else "--cpu=x86-64") in flags
+    assert "--disable-network" in builder.FLAGS
+    assert "--enable-protocol=fd,pipe" in builder.FLAGS
+    elf = f"ELF64 little endian {machine}"
+    headers = "LOAD"
+
+    def output(cmd, **kwargs):
+        if cmd[1] == "-hW":
+            return elf
+        if cmd[1] == "-lW":
+            return headers
+        return "Supported file protocols: Input: fd pipe Output: fd pipe"
+
+    monkeypatch.setattr(subprocess, "check_output", output)
+    binary = tmp_path / "ffmpeg"
+    builder.verify(binary)
+    for invalid in (
+        (elf, "LOAD INTERP"),
+        (elf, "LOAD DYNAMIC"),
+        ("ELF64 little endian wrong", "LOAD"),
+        (f"ELF64 big endian {machine}", "LOAD"),
+    ):
+        elf, headers = invalid
+        with pytest.raises(ValueError, match="not a static"):
+            builder.verify(binary)
 
 
 def test_mismatching_archive_never_compiled_or_published(tmp_path):

@@ -1,4 +1,4 @@
-"""Maintainer-side Linux/glibc x86-64 release builder. Never called on application startup."""
+"""Maintainer-side Linux/glibc release builder. Never called on application startup."""
 
 from __future__ import annotations
 
@@ -14,14 +14,26 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
-PBS = "72748da13197c1fb161e3afeef20a6a385ff24f2165e6e2758e47008e7faba4c"
+PBS = {
+    "x86_64": "72748da13197c1fb161e3afeef20a6a385ff24f2165e6e2758e47008e7faba4c",
+    "aarch64": "577b4bec0793ad1ff0cbff9adbd0df078eddde38a4c41bf5d83ad381a85ee39d",
+}
 PYTHON = "python/bin/python3.12"
 LIB = Path("lib/python3.12/site-packages")
 
 
+def native_target(recording_runtime=None):
+    machine = platform.machine()
+    if platform.system() != "Linux" or machine not in PBS:
+        raise ValueError("requires a native Linux x86_64 or aarch64 build host")
+    if machine == "aarch64" and recording_runtime == "cuda":
+        raise ValueError("ARM64 recording requires the CPU runtime")
+    return machine
+
+
 def unpack_python(archive, destination):
     with archive.open("rb") as f:
-        if hashlib.file_digest(f, "sha256").hexdigest() != PBS:
+        if hashlib.file_digest(f, "sha256").hexdigest() != PBS[native_target()]:
             raise ValueError("wrong standalone Python artifact (see native README)")
         f.seek(0)
         with tarfile.open(fileobj=f, mode="r:gz") as tar:
@@ -269,8 +281,7 @@ def publish(
     recording_only=False,
     recording_runtime=None,
 ):
-    if platform.system() != "Linux" or platform.machine() != "x86_64":
-        raise ValueError("this release target requires a Linux x86_64 build host")
+    machine = native_target(recording_runtime)
     if output.exists():
         raise FileExistsError("refusing to replace release")
     # Pack beside the destination, then no-replace link: a failed build is never published.
@@ -289,6 +300,7 @@ def publish(
             recording_only=recording_only,
             recording_runtime=recording_runtime,
         )
+        (release / "ARCHITECTURE").write_text(machine + "\n")
         if source_revision is not None:
             if len(source_revision) != 40 or any(
                 c not in "0123456789abcdef" for c in source_revision
