@@ -1,7 +1,7 @@
 """Build-time only: assemble a credential-free service root for start_worker.
 
 The release builder supplies its verified, noneditable Python tree and an immutable
-x86-64 glibc toolchain image. This is not a generic virtualenv or host Python copier.
+native glibc toolchain image. This is not a generic virtualenv or host Python copier.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ import os
 import platform
 import shutil
 import stat
+import sys
 from pathlib import Path
 
 # Fixed ABI closure for the pinned standalone CPython and locked EAR wheels. Other
@@ -25,8 +26,30 @@ _SYSTEM = (
     "libutil.so.1",
     "libz.so.1",
 )
-_LOADER = Path("/lib64/ld-linux-x86-64.so.2")
+_LOADERS = {
+    "x86_64": Path("/lib64/ld-linux-x86-64.so.2"),
+    "aarch64": Path("/lib/ld-linux-aarch64.so.1"),
+}
 _STDLIB = Path("lib/python3.12")
+
+
+def _layout() -> tuple[Path, tuple[Path, ...]]:
+    machine = platform.machine()
+    if (
+        platform.system() != "Linux"
+        or machine not in _LOADERS
+        or sys.byteorder != "little"
+        or sys.maxsize != 2**63 - 1
+    ):
+        raise ValueError("Python service root requires native Linux x86-64 or AArch64")
+    loader = _LOADERS[machine]
+    multiarch = f"{machine}-linux-gnu"
+    return loader, (
+        Path("/lib") / multiarch,
+        Path("/usr/lib") / multiarch,
+        Path("/usr/lib"),
+        loader.parent,
+    )
 
 
 def _copy(src: Path, dest: Path, *, system: bool = False) -> None:
@@ -51,8 +74,7 @@ def build_rootfs(python: Path, destination: Path) -> None:
     Input must already have been verified by the release builder. Never call on a
     live host installation, a user data directory, or an editable environment.
     """
-    if platform.system() != "Linux" or platform.machine() != "x86_64":
-        raise ValueError("Python service root requires Linux x86-64")
+    loader, directories = _layout()
     if (
         not python.is_absolute()
         or python.resolve(strict=True) != python
@@ -90,14 +112,9 @@ def build_rootfs(python: Path, destination: Path) -> None:
         _copy(src, destination / "python" / name)
     # Resolve only named ABI files from the trusted build image. Avoid ldd on package
     # content, LD_LIBRARY_PATH, /etc/ld.so.cache, host bind mounts and host /proc.
-    _copy(_LOADER.resolve(strict=True), destination / _LOADER.relative_to("/"), system=True)
+    _copy(loader.resolve(strict=True), destination / loader.relative_to("/"), system=True)
     for lib in _SYSTEM:
-        for directory in (
-            Path("/lib/x86_64-linux-gnu"),
-            Path("/usr/lib/x86_64-linux-gnu"),
-            Path("/usr/lib"),
-            Path("/lib64"),
-        ):
+        for directory in directories:
             source = directory / lib
             if source.is_file():
                 _copy(

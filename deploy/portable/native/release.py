@@ -28,6 +28,10 @@ def release(
     recording_only: bool = False,
     recording_runtime: str | None = None,
 ) -> None:
+    from build import PBS, native_target
+
+    machine = native_target(recording_runtime)
+    target = "linux/arm64" if machine == "aarch64" else "linux/amd64"
     if os.path.lexists(output):
         raise FileExistsError("refusing to overwrite release")
     if earlink_checkout is not None:
@@ -80,9 +84,7 @@ def release(
             )
         verify_source(bwrap_source)
         with python.open("rb") as f:
-            from build import PBS
-
-            if hashlib.file_digest(f, "sha256").hexdigest() != PBS:
+            if hashlib.file_digest(f, "sha256").hexdigest() != PBS[machine]:
                 raise ValueError("wrong Python bootstrap archive")
             f.seek(0)
             with tarfile.open(fileobj=f, mode="r:gz") as tar:
@@ -94,6 +96,8 @@ def release(
             [
                 "docker",
                 "build",
+                "--platform",
+                target,
                 "--iidfile",
                 iid,
                 "-f",
@@ -108,6 +112,8 @@ def release(
         args = [
             "docker",
             "run",
+            "--platform",
+            target,
             "--rm",
             "--user",
             f"{os.getuid()}:{os.getgid()}",

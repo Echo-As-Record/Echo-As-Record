@@ -1,4 +1,4 @@
-"""Private x86-64 kernel syscall profile for a namespace-confined portable worker."""
+"""Private native Linux syscall profile for a namespace-confined portable worker."""
 
 from __future__ import annotations
 
@@ -10,20 +10,36 @@ from contextlib import contextmanager
 
 # One native ABI only. libseccomp enforces architecture checks (including x32).
 # Filesystem calls below are safe ONLY inside the private mount namespace.
-_BASIC = """
-read write readv writev pread64 pwrite64 lseek open openat close close_range fstat stat lstat
-newfstatat statx statfs fstatfs access faccessat faccessat2 getcwd chdir fchdir readlink readlinkat
-getdents64 mkdir mkdirat rmdir unlink unlinkat rename renameat renameat2 symlink symlinkat
-link linkat chmod fchmod fchmodat truncate ftruncate fsync fdatasync fallocate umask flock fcntl
-dup dup2 dup3 pipe pipe2 poll ppoll select pselect6 epoll_create epoll_create1 epoll_ctl
-epoll_wait epoll_pwait eventfd2 mmap mprotect munmap mremap madvise brk getrandom arch_prctl
+_X86_64 = 0xC000003E
+_AARCH64 = 0xC00000B7
+_COMMON = """
+read write readv writev pread64 pwrite64 lseek openat close close_range fstat
+newfstatat statx statfs fstatfs faccessat faccessat2 getcwd chdir fchdir readlinkat
+getdents64 mkdirat unlinkat renameat renameat2 symlinkat linkat fchmod fchmodat
+truncate ftruncate fsync fdatasync fallocate umask flock fcntl dup dup3 pipe2 ppoll
+pselect6 epoll_create1 epoll_ctl epoll_pwait eventfd2 mmap mprotect munmap mremap madvise
+brk getrandom
 set_tid_address set_robust_list rseq futex rt_sigaction rt_sigprocmask rt_sigreturn sigaltstack
 rt_sigsuspend restart_syscall nanosleep clock_nanosleep clock_gettime clock_getres gettimeofday
-time times getrusage getrlimit sched_yield sched_getaffinity uname sysinfo getpid getppid gettid
-getuid geteuid getgid getegid getgroups getresuid getresgid getpgrp getpgid getcpu
+times getrusage getrlimit sched_yield sched_getaffinity uname sysinfo getpid getppid gettid
+getuid geteuid getgid getegid getgroups getresuid getresgid getpgid getcpu
 execve exit exit_group wait4 waitid bind connect listen accept accept4 getsockname getpeername
 shutdown recvfrom sendto getsockopt setsockopt
 """.split()  # noqa: SIM905 - keep this ABI allowlist compact for review.
+# Linux arm64 has only the newer *at, dup3, pipe2, ppoll etc. entry points.
+# Never skip arbitrary unresolved names: missing required calls are a build error.
+_X86_ONLY = """
+open stat lstat access readlink mkdir rmdir unlink rename symlink link chmod dup2 pipe
+poll select epoll_create epoll_wait arch_prctl time getpgrp
+""".split()  # noqa: SIM905
+
+
+def _basic(arch: int) -> tuple[str, ...]:
+    if arch == _X86_64:
+        return (*_COMMON, *_X86_ONLY)
+    if arch == _AARCH64:
+        return tuple(_COMMON)
+    raise RuntimeError("worker policy requires native Linux x86-64 or AArch64")
 
 
 class _Match(c.Structure):
@@ -50,8 +66,7 @@ def _library():
 def filter_fd():
     """Yield a seekable BPF program. Unknown architectures or policies never fall back."""
     lib = _library()
-    if lib.seccomp_arch_native() != 0xC000003E:
-        raise RuntimeError("worker policy requires native Linux x86-64")
+    basic = _basic(lib.seccomp_arch_native())
     allow = 0x7FFF0000
     ctx = lib.seccomp_init(0x00050000 | errno.EPERM)
     if not ctx:
@@ -64,7 +79,7 @@ def filter_fd():
             raise RuntimeError(f"cannot compile worker policy for {name}")
 
     try:
-        for name in _BASIC:
+        for name in basic:
             rule(name)
         for name in ("socket", "socketpair"):
             rule(name, allow, _Match(0, 4, socket.AF_UNIX, 0))  # SCMP_CMP_EQ
@@ -73,7 +88,7 @@ def filter_fd():
         for request in (0x5451, 0x541B, 0x5421):
             rule("ioctl", allow, _Match(1, 4, request, 0))
         rule("prlimit64", allow, _Match(0, 4, 0, 0), _Match(2, 4, 0, 0))
-        # pthread_create (glibc x86-64); no process fork or namespace flags.
+        # glibc pthread_create: clone flags in arg0 on both ABIs; no fork or namespaces.
         rule("clone3", 0x00050000 | errno.ENOSYS)
         rule("clone", allow, _Match(0, 4, 0x3D0F00, 0))
         fd = os.memfd_create("ear-worker-seccomp", os.MFD_CLOEXEC)

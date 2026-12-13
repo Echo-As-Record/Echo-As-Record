@@ -4,7 +4,7 @@ doc-type: reference
 based-on: build_decoder.py, recording decoder FD transport
 ---
 
-# Recording release: private Linux x86-64 decoder
+# Recording release: private Linux decoder
 
 Run on the **release builder**, not on account activation or on the end user's machine:
 
@@ -14,7 +14,7 @@ python3 modules/preprocessing/recording/runtime/build_decoder.py --output /var/t
 
 Python 3.12+, GNU make, GCC, binutils (including `readelf`), standard shell/build utilities in the system path and writable `/var/tmp` are build requirements. Provide a new or empty output directory. The build uses at most two make jobs. No root, system package installation, preinstalled FFmpeg, NASM, CUDA, network service, or separately provisioned musl toolchain is needed. Only the build downloads anything. For a disconnected rebuild add `--sources /path/to/share/source`.
 
-Distribute the **entire** output directory with the module. Bind the private `bin/ffmpeg` and `bin/ffprobe` to [FFmpegDecoder](../src/ear_adapter/recognition_decode.py); never search the end user's `PATH`. Both are static, CPU-only x86-64 Linux executables: seekable `fd:` and `pipe:` are their only protocols. They accept MOV/M4A AAC-LC or ALAC and PCM16 WAV for EAR's use and can produce normalized PCM. EAR still owns input validation, codec restrictions, execution isolation, duration and resource limits. Disabling network protocols is not an OS sandbox. No model or recognizer is part of this decoder component.
+Distribute the **entire** output directory with the module. Bind the private `bin/ffmpeg` and `bin/ffprobe` to [FFmpegDecoder](../src/ear_adapter/recognition_decode.py); never search the end user's `PATH`. Build natively on Linux x86-64 or little-endian ARM64 (`aarch64`); both tools are static, CPU-only ELF64 executables for the builder’s architecture. The ARM64 build targets the generic CPU rather than tuning for the build host. The builder rejects foreign or dynamically linked binaries before executing them: seekable `fd:` and `pipe:` are their only protocols. They accept MOV/M4A AAC-LC or ALAC and PCM16 WAV for EAR's use and can produce normalized PCM. EAR still owns input validation, codec restrictions, execution isolation, duration and resource limits. Disabling network protocols is not an OS sandbox. No model or recognizer is part of this decoder component.
 
 The builder verifies unmodified release archives from [FFmpeg](https://ffmpeg.org/releases/) and [musl](https://musl.libc.org/releases/), before unpacking. The FFmpeg 7.1.6 pin was obtained after verifying its [upstream release signature](https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz.asc) with release key `FCF986EA15E6E293A5644F10B4322F04D67658D8`. The musl 1.2.6 pin matches [Buildroot's published hash](https://github.com/buildroot/buildroot/blob/9b76ed99652caefc9ec97503772a2a99908a3f80/package/musl/musl.hash). Do not blindly change the FFmpeg major version: 9.1 emits final AAC packet discard-padding metadata rejected by EAR's current strict timeline validator. `share/source` contains both archives, their digests and the exact rebuild script; `share/licenses` contains upstream notices. Neither GPL/nonfree optional FFmpeg components nor the fixture encoder are part of the delivered bundle. Review upstream security fixes and rebuild both tools when updating pins.
 

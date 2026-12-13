@@ -1,4 +1,4 @@
-/* Linux x86-64. Static entry point; never load a provider or parse untrusted
+/* Linux x86-64 or little-endian AArch64. Static entry point; never load a provider or parse untrusted
  * media before confinement. No host listeners, inherited environment or ambient FDs.
  * Each child handles at most one recording and cannot create other processes. */
 #define _GNU_SOURCE
@@ -22,6 +22,20 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+
+/* Only admit the native 64-bit syscall ABI. Unsupported, compat and big-endian
+ * ABIs must not inherit another architecture's syscall numbers or loader. */
+#if defined(__aarch64__) && defined(__AARCH64EL__) && defined(__LP64__)
+#define NATIVE_ARCH AUDIT_ARCH_AARCH64
+#define LOADER "/lib/ld-linux-aarch64.so.1"
+#define MULTIARCH_LIB "/lib/aarch64-linux-gnu"
+#elif defined(__x86_64__) && defined(__LP64__)
+#define NATIVE_ARCH AUDIT_ARCH_X86_64
+#define LOADER "/lib64/ld-linux-x86-64.so.2"
+#define MULTIARCH_LIB "/lib/x86_64-linux-gnu"
+#else
+#error "Unsupported recording sandbox target"
+#endif
 
 #define REQUIRE(x) do { if (!(x)) { fprintf(stderr, "isolation:%d:%d\n", __LINE__, errno); _exit(125); } } while (0)
 #define READ (LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR)
@@ -69,7 +83,7 @@ static void private_net(void) {
 
 static void restrict_calls(int cuda) {
     struct sock_filter code[] = {
-        LOAD(arch), BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, AUDIT_ARCH_X86_64, 1, 0),
+        LOAD(arch), BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, NATIVE_ARCH, 1, 0),
         BPF_STMT(BPF_RET|BPF_K, SECCOMP_RET_KILL_PROCESS), LOAD(nr),
         /* libc falls back to clone for pthreads. No processes or new namespaces. */
         BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, SYS_clone3, 0, 1),
@@ -79,28 +93,34 @@ static void restrict_calls(int cuda) {
         BPF_STMT(BPF_RET|BPF_K, SECCOMP_RET_ERRNO|EPERM),
         BPF_STMT(BPF_RET|BPF_K, SECCOMP_RET_ALLOW),
         OK(read), OK(write), OK(readv), OK(writev), OK(pread64), OK(pwrite64),
-        OK(close), OK(close_range), OK(lseek), OK(openat), OK(open), OK(fstat),
-        OK(newfstatat), OK(stat), OK(lstat), OK(statx), OK(access), OK(faccessat),
-        OK(faccessat2), OK(getdents64), OK(readlink), OK(readlinkat), OK(fcntl),
-        OK(dup), OK(dup2), OK(dup3), OK(ioctl), OK(flock), OK(unlink), OK(unlinkat),
-        OK(mkdir), OK(mkdirat), OK(rmdir), OK(rename), OK(renameat), OK(renameat2),
+        OK(close), OK(close_range), OK(lseek), OK(openat), OK(fstat), OK(newfstatat),
+        OK(statx), OK(faccessat), OK(faccessat2), OK(getdents64), OK(readlinkat), OK(fcntl),
+        OK(dup), OK(dup3), OK(ioctl), OK(flock), OK(unlinkat), OK(mkdirat), OK(renameat), OK(renameat2),
+#if defined(__x86_64__)
+        /* AArch64 uses the *at, dup3, pipe2 and p* variants above/below. */
+        OK(open), OK(stat), OK(lstat), OK(access), OK(readlink), OK(dup2), OK(unlink),
+        OK(mkdir), OK(rmdir), OK(rename), OK(arch_prctl), OK(time), OK(poll),
+        OK(select), OK(epoll_wait), OK(pipe),
+#elif defined(__aarch64__)
+        OK(epoll_pwait),
+#endif
         OK(ftruncate), OK(fsync), OK(fdatasync), OK(getcwd), OK(chdir), OK(umask),
         OK(mmap), OK(mprotect), OK(munmap), OK(mremap), OK(madvise), OK(brk),
         OK(mlock), OK(munlock), OK(mincore), OK(memfd_create), OK(msync),
-        OK(exit), OK(exit_group), OK(execve), OK(arch_prctl), OK(rseq),
+        OK(exit), OK(exit_group), OK(execve), OK(rseq),
         OK(set_tid_address), OK(set_robust_list), OK(futex), OK(sched_yield),
         OK(sched_getaffinity), OK(sched_getparam), OK(sched_getscheduler), OK(getcpu),
         OK(rt_sigaction), OK(rt_sigprocmask), OK(rt_sigreturn), OK(sigaltstack),
         OK(getpid), OK(getppid), OK(gettid), OK(getgid), OK(getuid), OK(geteuid),
         OK(getegid), OK(getgroups), OK(uname), OK(sysinfo), OK(getrandom),
-        OK(clock_gettime), OK(clock_getres), OK(gettimeofday), OK(time), OK(times),
+        OK(clock_gettime), OK(clock_getres), OK(gettimeofday), OK(times),
         OK(clock_nanosleep), OK(nanosleep), OK(getrlimit), OK(getrusage),
         BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, SYS_prlimit64, 0, 4), LOAD(args[0]),
         BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, 0, 1, 0),
         BPF_STMT(BPF_RET|BPF_K, SECCOMP_RET_ERRNO|EPERM),
         BPF_STMT(BPF_RET|BPF_K, SECCOMP_RET_ALLOW),
-        OK(statfs), OK(fstatfs), OK(poll), OK(ppoll), OK(select), OK(pselect6),
-        OK(epoll_create1), OK(epoll_wait), OK(epoll_ctl), OK(eventfd2), OK(pipe2), OK(pipe),
+        OK(statfs), OK(fstatfs), OK(ppoll), OK(pselect6),
+        OK(epoll_create1), OK(epoll_ctl), OK(eventfd2), OK(pipe2),
         /* Only in the new empty netns. No connect, accept, sendto, sendmsg or socketpair. */
         BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, SYS_bind, 6, 0),
         BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, SYS_listen, 5, 0),
@@ -141,6 +161,9 @@ int main(int argc, char **argv) {
          ((argc == 5 || argc == 6) && !strcmp(argv[3], "--ear-stage") &&
           !strcmp(argv[4], "speech"))) && !strcmp(argv[1], "--session");
     int cuda = model && argc >= 3 && !strcmp(argv[2], "cuda-cpu-cpu");
+#if defined(__aarch64__)
+    REQUIRE(!cuda); /* No NVIDIA exceptions in an ARM64 CPU release. */
+#endif
     REQUIRE(model || !strcmp(leaf, "ffprobe") || !strcmp(leaf, "ffmpeg"));
     REQUIRE(argc > 1 && argc < 128);
     limit(RLIMIT_CORE, 0); limit(RLIMIT_FSIZE, 256UL << 20); limit(RLIMIT_NOFILE, 512);
@@ -168,10 +191,13 @@ int main(int argc, char **argv) {
         allow(rules, root, READ, 0);
         *next++ = join(root, "python/bin/python3.12");
         allow(rules, args[0], EXEC, 0);
-        allow(rules, "/lib64/ld-linux-x86-64.so.2", READ|EXEC, 0);
+        allow(rules, LOADER, READ|EXEC, 0);
         *next++ = "-IBS"; *next++ = join(root, "recognize.py");
-        const char *libs[] = {"/lib64/ld-linux-x86-64.so.2", "/lib/x86_64-linux-gnu",
-            "/usr/lib64/ld-linux-x86-64.so.2", "/etc/ld.so.cache", "/proc/cpuinfo",
+        const char *libs[] = {MULTIARCH_LIB,
+#if defined(__x86_64__)
+            "/usr/lib64/ld-linux-x86-64.so.2",
+#endif
+            "/etc/ld.so.cache", "/proc/cpuinfo",
             "/proc/meminfo", "/proc/self/maps", "/proc/self/status", "/sys/devices/system/cpu",
             "/sys/devices/system/node", "/dev/urandom", "/dev/random", NULL};
         for (int i = 0; libs[i]; i++) allow(rules, libs[i], READ, 1);

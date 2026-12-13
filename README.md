@@ -31,9 +31,9 @@ Ear 是面向个人部署的数据采集与应用平台。录音、位置和聊�
 
 ![服务部署位置：全流程位于服务端；或由客户端采集并上传源材料；或在客户端采集并处理后交接记录（设计方向，接入方式待定）。双色框代表两端各有一份。](docs/assets/ear-deployment-boundaries.svg)
 
-**试用个人空间（候选版，非生产发布）。** 选一种方式：[Docker Compose](deploy/portable/compose/README.md) 在仓库根执行 `docker compose up`，要求 Linux x86-64、Landlock ABI ≥ 6；[原生 Linux 包](deploy/portable/native/README.md) 解压后进入发行目录，执行 `./ear start`（前台用 `./ear run`），要求 x86-64/glibc 和非特权用户命名空间，无需 Docker。按指南领取首次管理员凭据，打开 `http://127.0.0.1:18186/`。管理员在「设置 → 账号管理」创建普通账号；用户用自己的令牌登录，在「设置 → 账号」点「初始化个人数据环境」，等到显示「个人数据环境已就绪」。
+**试用个人空间（候选版，非生产发布）。** 选一种方式：[Docker Compose](deploy/portable/compose/README.md) 在仓库根执行 `docker compose up`，要求 Linux x86-64、Landlock ABI ≥ 6；[原生 Linux 包](deploy/portable/native/README.md) 解压后进入发行目录，执行 `./ear start`（前台用 `./ear run`），要求 x86-64 或 ARM64（CPU）、glibc 和非特权用户命名空间，无需 Docker。按指南领取首次管理员凭据，打开 `http://127.0.0.1:18186/`。管理员在「设置 → 账号管理」创建普通账号；用户用自己的令牌登录，在「设置 → 账号」点「初始化个人数据环境」，等到显示「个人数据环境已就绪」。
 
-两种候选版已在本地验证双账号开通、私有写入与重启隔离，不代表目标主机或跨版本升级通过。个人空间就绪不包含录音派工、模型调用、推理或 GPU。详见[双发行提案与验收范围](docs/proposals/portable-distributions.md)。
+两种候选版已在 x86-64 本地验证双账号开通、私有写入与重启隔离，不代表目标主机或跨版本升级通过。个人空间就绪不包含录音派工、模型调用、推理或 GPU。详见[双发行提案与验收范围](docs/proposals/portable-distributions.md)。
 
 **可选多端同步。** 使用[带设备交换的原生包](deploy/portable/native/README.md#可选多端同步)或 [Compose 设备覆盖](deploy/portable/compose-devices.md)，配置合法的外部 HTTPS 来源。管理员从「设置 → 多端同步」启用；已初始化的用户从「我的设备」配对。支持录音和 Context 分别持久收件，不包含转写。基础包无需私有 SDK，不能只靠填域名开启此功能。
 

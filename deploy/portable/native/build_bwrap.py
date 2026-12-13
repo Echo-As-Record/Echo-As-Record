@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import platform
 import runpy
 import shutil
 import stat
@@ -16,7 +17,6 @@ NAME = f"bubblewrap-{VERSION}.tar.xz"
 URL = f"https://github.com/containers/bubblewrap/releases/download/v{VERSION}/{NAME}"
 SHA256 = "0e85c8702248b8dd64144f594147553650cdd0e4c951690345faace79c217c4d"
 SITE = Path("python/lib/python3.12/site-packages")
-DEBIAN_LIB = Path("/usr/lib/x86_64-linux-gnu")
 
 
 def verify_source(path: Path) -> None:
@@ -91,8 +91,12 @@ def build_bwrap(archive: Path, work: Path, release: Path) -> None:
     subprocess.run(["meson", "compile", "-C", build, "bwrap"], env=env, check=True)
     # Both this executable and standalone CPython resolve ORIGIN-relative libraries;
     # the jailed process never gets the host's libcap or libseccomp search path.
+    machine = platform.machine()
+    if machine not in {"aarch64", "x86_64"}:
+        raise ValueError("unsupported Bubblewrap architecture")
+    debian_lib = Path(f"/usr/lib/{machine}-linux-gnu")
     for soname in ("libcap.so.2", "libseccomp.so.2"):
-        _install((DEBIAN_LIB / soname).resolve(strict=True), release / "python/lib" / soname)
+        _install((debian_lib / soname).resolve(strict=True), release / "python/lib" / soname)
     helper = release / "bwrap"
     _install(build / "bwrap", helper, executable=True)
     if (

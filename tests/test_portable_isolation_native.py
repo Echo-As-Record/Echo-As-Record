@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import inspect
 import json
@@ -22,18 +23,113 @@ from pathlib import Path
 import httpx
 import pytest
 
+from deploy.portable.isolation import policy, rootfs
 from deploy.portable.isolation.jail import Lane, start_worker
 from deploy.portable.isolation.policy import filter_fd
 from deploy.portable.isolation.rootfs import build_rootfs
 
 pytestmark = pytest.mark.skipif(
-    sys.platform != "linux" or platform.machine() != "x86_64", reason="Linux x86-64 profile"
+    sys.platform != "linux" or platform.machine() not in ("x86_64", "aarch64"),
+    reason="Linux x86-64 or AArch64 profile",
 )
 
 
 def test_kernel_profile_compiles():
     with filter_fd() as fd:
         assert os.fstat(fd).st_size >= 8 and os.lseek(fd, 0, os.SEEK_CUR) == 0
+
+
+@pytest.mark.parametrize(
+    ("machine", "arch", "loader"),
+    [
+        ("x86_64", 0xC000003E, "/lib64/ld-linux-x86-64.so.2"),
+        ("aarch64", 0xC00000B7, "/lib/ld-linux-aarch64.so.1"),
+    ],
+)
+def test_native_abi_layout_and_resolvable_allowlist(monkeypatch, machine, arch, loader):
+    monkeypatch.setattr(platform, "machine", lambda: machine)
+    path, dirs = rootfs._layout()
+    assert path == Path(loader)
+    assert dirs == (
+        Path(f"/lib/{machine}-linux-gnu"),
+        Path(f"/usr/lib/{machine}-linux-gnu"),
+        Path("/usr/lib"),
+        path.parent,
+    )
+    resolve = policy._library().seccomp_syscall_resolve_name_arch
+    resolve.argtypes, resolve.restype = [ctypes.c_uint32, ctypes.c_char_p], ctypes.c_int
+    basic = policy._basic(arch)
+    assert not set(basic).intersection({"fork", "unshare", "mount", "ptrace", "sendmsg", "recvmsg"})
+    conditional = ("socket", "socketpair", "ioctl", "prlimit64", "clone", "clone3")
+    numbers = [resolve(arch, name.encode("ascii")) for name in (*basic, *conditional)]
+    assert min(numbers) >= 0 and len(numbers) == len(set(numbers))
+    if machine == "aarch64":
+        assert all(resolve(arch, name.encode("ascii")) < 0 for name in policy._X86_ONLY)
+
+
+def test_unsupported_abi_never_falls_back(monkeypatch):
+    monkeypatch.setattr(platform, "machine", lambda: "armv7l")
+    with pytest.raises(ValueError, match="native Linux"):
+        rootfs._layout()
+    for arch in (0x40000028, 0x4000003E, 0x800000B7, 0):
+        with pytest.raises(RuntimeError, match="native Linux"):
+            policy._basic(arch)
+
+
+def _kernel_probe():
+    # Apply the actual exported program in a disposable native subprocess only.
+    import ctypes as c
+    import os
+    import socket
+    import sys
+    import threading
+
+    class Program(c.Structure):
+        _fields_ = [("length", c.c_ushort), ("instructions", c.c_void_p)]
+
+    fd = int(sys.argv[1])
+    data = os.read(fd, 4096 * 8)
+    os.close(fd)
+    assert data and len(data) % 8 == 0
+    instructions = c.create_string_buffer(data)
+    program = Program(len(data) // 8, c.addressof(instructions))
+    libc = c.CDLL(None, use_errno=True)
+    assert libc.prctl(38, 1, 0, 0, 0) == 0  # PR_SET_NO_NEW_PRIVS
+    assert libc.prctl(22, 2, c.byref(program), 0, 0) == 0  # PR_SET_SECCOMP, FILTER
+    left, right = socket.socketpair()
+    with left, right, socket.socket(socket.AF_UNIX):
+        thread = threading.Thread(target=left.sendall, args=(b"ok",))
+        thread.start()
+        thread.join()
+        assert right.recv(2) == b"ok"
+        for attempt in (
+            lambda: socket.socket(socket.AF_INET),
+            lambda: socket.socket(socket.AF_INET6),
+            lambda: left.sendmsg([b"denied"]),
+            lambda: os.kill(os.getpid(), 0),
+        ):
+            try:
+                attempt()
+            except PermissionError:
+                continue
+            raise AssertionError("forbidden operation allowed")
+
+
+def test_native_filter_enforced():
+    with filter_fd() as fd:
+        subprocess.run(
+            [
+                sys.executable,
+                "-IS",
+                "-c",
+                inspect.getsource(_kernel_probe) + "\n_kernel_probe()",
+                str(fd),
+            ],
+            env={},
+            pass_fds=(fd,),
+            check=True,
+            timeout=10,
+        )
 
 
 def test_ambiguous_resource_ownership_is_rejected(tmp_path):
@@ -79,7 +175,7 @@ def _fixture_rootfs(root: Path) -> str:
     # ldd's resolved absolute path may use non-default directories (e.g. relocatable
     # CPython). Place those dependencies beside the loader in standard rootfs lib dirs.
     for lib in list(root.rglob("*.so.*")):
-        dest = root / "lib" / "x86_64-linux-gnu" / lib.name
+        dest = root / "lib" / f"{platform.machine()}-linux-gnu" / lib.name
         dest.parent.mkdir(parents=True, exist_ok=True)
         if not dest.exists():
             os.link(lib, dest)

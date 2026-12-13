@@ -509,6 +509,32 @@ def test_cpu_build_widens_verified_weights_without_rounding(tmp_path):
     assert struct.unpack("<3f", raw[offset:]) == (0.0, 1.0, -2.5)
 
 
+def test_arm64_uses_qnnpack_even_with_sve(monkeypatch):
+    monkeypatch.setattr(runtime.os, "uname", lambda: SimpleNamespace(machine="aarch64"))
+    quantized = SimpleNamespace(supported_engines=["qnnpack"], engine="none")
+    torch = SimpleNamespace(
+        backends=SimpleNamespace(
+            quantized=quantized, cpu=SimpleNamespace(get_cpu_capability=lambda: "SVE256")
+        )
+    )
+    assert runtime.portable_quantization(torch) and quantized.engine == "qnnpack"
+    quantized.supported_engines = []
+    with pytest.raises(RuntimeError, match="QNNPACK"):
+        runtime.portable_quantization(torch)
+
+
+def test_unsupported_target_rejected_before_download(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(builder, "fetch", lambda *_args, **_kwargs: pytest.fail("network"))
+    for arch, cuda in (("aarch64", True), ("riscv64", False)):
+        monkeypatch.setattr(builder.platform, "machine", lambda arch=arch: arch)
+        with pytest.raises(RuntimeError):
+            builder.build(tmp_path / "models", cuda)
+        with pytest.raises(RuntimeError):
+            build_runtime.build(tmp_path / "release", cuda=cuda)
+    assert not list(tmp_path.iterdir())
+
+
 def test_pins_and_installer(monkeypatch, tmp_path):
     entries = json.loads((builder.HERE / "assets.json").read_bytes())
     assert len(set(e["path"] for e in entries)) == len(entries)
@@ -519,16 +545,29 @@ def test_pins_and_installer(monkeypatch, tmp_path):
             assert re.search(r"/(raw|resolve)/[0-9a-f]{40}/", entry["url"])
     calls = []
     monkeypatch.setattr(builder.subprocess, "run", lambda cmd, **kwargs: calls.append(cmd))
-    for cuda in (True, False):
+    monkeypatch.setattr(sys, "platform", "linux")
+    for arch, cuda, lock in (
+        ("x86_64", True, "cu126.txt"),
+        ("x86_64", False, "cpu.txt"),
+        ("aarch64", False, "cpu-aarch64.txt"),
+    ):
+        monkeypatch.setattr(builder.platform, "machine", lambda arch=arch: arch)
         builder.install(tmp_path, cuda)
         cmd = calls[-1]
         assert cmd[cmd.index("--target") + 1] == str(tmp_path)
         assert "--require-hashes" in cmd and cmd[cmd.index("--only-binary") + 1] == ":all:"
-        assert Path(cmd[-1]).name == ("cu126.txt" if cuda else "cpu.txt")
+        assert Path(cmd[-1]).name == lock
+        if not cuda:
+            wheels = Path(cmd[-1]).read_text().splitlines()[1:]
+            assert len(wheels) == 2 and all(
+                f"cp312-cp312-manylinux_2_28_{arch}.whl" in line for line in wheels
+            )
         for file in (Path(cmd[-1]), builder.HERE / "common.txt"):
             for line in file.read_text().splitlines():
                 if line != "-r common.txt":
-                    assert re.fullmatch(r".+ --hash=sha256:[0-9a-f]{64}", line)
+                    assert re.fullmatch(
+                        r"[^ ]+(?: @ https://[^ ]+)?(?: --hash=sha256:[0-9a-f]{64}){1,2}", line
+                    )
 
 
 def test_mirror_only_on_transport_failure(monkeypatch, tmp_path):

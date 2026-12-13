@@ -1,4 +1,4 @@
-"""Build the recording release's private Linux x86-64 decoder (build host only)."""
+"""Build the recording release's private native Linux decoder (build host only)."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import subprocess
 import tarfile
 import tempfile
 import urllib.request
+from contextlib import ExitStack
 from pathlib import Path
 
 # FFmpeg's signed 7.1 maintenance line preserves EAR's strict packet timeline contract.
@@ -33,15 +34,12 @@ FLAGS = (
     "--host-cc=gcc",  # Build-time helper bin2c must run before the private toolchain is installed.
     "--disable-iconv",
     "--prefix=/ear-decoder",
-    "--arch=x86_64",
-    "--cpu=x86-64",
     "--disable-autodetect",
     "--disable-everything",
     "--disable-shared",
     "--enable-static",
     "--extra-ldflags=-static",
     "--disable-network",
-    "--disable-x86asm",
     "--disable-doc",
     "--disable-debug",
     "--disable-avdevice",
@@ -56,6 +54,20 @@ FLAGS = (
     "--enable-muxer=pcm_s16le,wav",
     "--enable-filter=aresample,aformat,anull",
 )
+
+
+def native_target() -> tuple[str, tuple[str, ...]]:
+    if platform.system() == "Linux":
+        if platform.machine() == "x86_64":
+            return "Advanced Micro Devices X86-64", (
+                "--arch=x86_64",
+                "--cpu=x86-64",
+                "--disable-x86asm",
+            )
+        if platform.machine() == "aarch64":
+            # Avoid build-host CPU tuning; the release must also run on baseline ARMv8-A.
+            return "AArch64", ("--arch=aarch64", "--cpu=generic")
+    raise ValueError("requires a Linux x86_64 or aarch64 release builder")
 
 
 def source(name: str, archives: Path, cache: Path | None) -> Path:
@@ -82,15 +94,18 @@ def verify(binary: Path) -> None:
     def get(*cmd: str | Path) -> str:
         return subprocess.check_output(cmd, text=True, env={"PATH": os.defpath, "LC_ALL": "C"})
 
+    machine, _ = native_target()
     elf = get("readelf", "-hW", binary)
     headers = get("readelf", "-lW", binary)
     if (
-        "Advanced Micro Devices X86-64" not in elf
+        machine not in elf
+        or "ELF64" not in elf
+        or "little endian" not in elf
         or "INTERP" in headers
         or "DYNAMIC" in headers
         or "LOAD" not in headers
     ):
-        raise ValueError(f"not a static x86-64 ELF: {binary.name}")
+        raise ValueError(f"not a static {machine} ELF: {binary.name}")
     protocols = get(binary, "-hide_banner", "-protocols").split()
     if protocols != [
         "Supported",
@@ -107,21 +122,27 @@ def verify(binary: Path) -> None:
 
 
 def build(output: Path, cache: Path | None) -> None:
-    if platform.system() != "Linux" or platform.machine() != "x86_64":
-        raise ValueError("requires a Linux x86_64 release builder")
+    _, target_flags = native_target()
     output = output.absolute()
     if output.is_symlink() or (output.exists() and (not output.is_dir() or any(output.iterdir()))):
         raise ValueError("output must be new or an empty directory")
     output.parent.mkdir(parents=True, exist_ok=True)
-    with (
-        tempfile.TemporaryDirectory(prefix="ear-decoder-src-", dir="/var/tmp") as working,
-        tempfile.TemporaryDirectory(prefix=".ear-decoder-stage-", dir=output.parent) as staging,
-    ):
-        work, stage = Path(working), Path(staging) / "decoder"
+    with ExitStack() as stack:
+        staging = stack.enter_context(
+            tempfile.TemporaryDirectory(prefix=".ear-decoder-stage-", dir=output.parent)
+        )
+        stage = Path(staging) / "decoder"
         archives = stage / "share" / "source"
         archives.mkdir(parents=True)
-        for name in SOURCES:
-            with tarfile.open(source(name, archives, cache)) as src:
+        # Authenticate every archive before allocating the executable build tree
+        # or extracting any source, including a disconnected rebuild.
+        sources = [source(name, archives, cache) for name in SOURCES]
+        working = stack.enter_context(
+            tempfile.TemporaryDirectory(prefix="ear-decoder-src-", dir="/var/tmp")
+        )
+        work = Path(working)
+        for archive in sources:
+            with tarfile.open(archive) as src:
                 src.extractall(work, filter="data")
         musl = work / MUSL.removesuffix(".tar.gz")
         ffmpeg = work / FFMPEG.removesuffix(".tar.xz")
@@ -136,7 +157,7 @@ def build(output: Path, cache: Path | None) -> None:
         run(musl, "make", "-j2")
         run(musl, "make", "install")
         env["PATH"] = f"{toolchain}/bin:{os.defpath}"
-        run(ffmpeg, "./configure", *FLAGS)
+        run(ffmpeg, "./configure", *FLAGS, *target_flags)
         run(ffmpeg, "make", "-j2", *TOOLS)
         bindir = stage / "bin"
         bindir.mkdir()

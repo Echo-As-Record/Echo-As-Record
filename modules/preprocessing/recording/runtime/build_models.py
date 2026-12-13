@@ -75,8 +75,19 @@ def expand_weights(source: Path, destination: Path) -> None:
             dst.write(wide)
 
 
+def model_lock(cuda: bool) -> Path:
+    machine = platform.machine()
+    if sys.platform != "linux" or machine not in ("x86_64", "aarch64"):
+        raise RuntimeError("Linux x86_64 or aarch64 required")
+    if machine == "aarch64":
+        if cuda:
+            raise RuntimeError("ARM64 recording releases are CPU only")
+        return HERE / "cpu-aarch64.txt"
+    return HERE / ("cu126.txt" if cuda else "cpu.txt")
+
+
 def install(target: Path, cuda: bool) -> None:
-    lock = HERE / ("cu126.txt" if cuda else "cpu.txt")
+    lock = model_lock(cuda)
     subprocess.run(
         [
             "uv",
@@ -103,8 +114,9 @@ def install(target: Path, cuda: bool) -> None:
 
 
 def build(output: Path, cuda: bool, *, mirror: bool = False) -> None:
-    if sys.platform != "linux" or platform.machine() != "x86_64" or sys.version_info[:2] != (3, 12):
-        raise RuntimeError("Python 3.12 Linux x86_64 required")
+    model_lock(cuda)  # Reject unsupported placements before fetching any assets.
+    if sys.version_info[:2] != (3, 12) or sys.byteorder != "little":
+        raise RuntimeError("little-endian Python 3.12 required")
     output.mkdir(mode=0o700, parents=True, exist_ok=True)
     targets = ("models", "packages", "recognize.py")
     if output.is_symlink() or any(os.path.lexists(output / name) for name in targets):

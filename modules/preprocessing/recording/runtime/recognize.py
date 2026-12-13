@@ -247,6 +247,18 @@ class AmbientModel:
         return result
 
 
+def portable_quantization(torch: Any) -> bool:
+    # ARM capability strings (including SVE) are not an x86 instruction-set
+    # guarantee. Use the pinned CPU wheel's baseline backend or fail preflight.
+    if os.uname().machine != "aarch64" and torch.backends.cpu.get_cpu_capability() != "DEFAULT":
+        return False
+    quantized = torch.backends.quantized
+    if "qnnpack" not in quantized.supported_engines:
+        raise RuntimeError("QNNPACK required for portable CPU inference")
+    quantized.engine = "qnnpack"
+    return True
+
+
 class Models:
     def __init__(self, placement: str):
         torch = self.torch = import_module("torch")
@@ -254,12 +266,7 @@ class Models:
         torch.set_num_interop_threads(1)
         torch.set_grad_enabled(False)
         self.device = placement.split("-")[0]
-        self.portable_int8 = False
-        if self.device == "cpu" and torch.backends.cpu.get_cpu_capability() == "DEFAULT":
-            # Baseline x86 guests may expose SSE but not AVX. oneDNN can load
-            # successfully and still trap on the first dynamic linear operation.
-            torch.backends.quantized.engine = "qnnpack"
-            self.portable_int8 = True
+        self.portable_int8 = self.device == "cpu" and portable_quantization(torch)
         if self.device == "cuda" and not torch.cuda.is_available():
             raise RuntimeError
         models = ROOT / "models"
