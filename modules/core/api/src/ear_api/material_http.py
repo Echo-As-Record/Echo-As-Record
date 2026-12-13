@@ -8,20 +8,29 @@ from ear_materials import MaterialConflict, MaterialRejected
 from ear_materials.originals import CHUNK_SIZE, OriginalRequest, validate_response
 from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
-from starlette.types import Receive, Scope, Send
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from ear_api.boundary import HEADERS, failure, response
 
 OriginalPort = Callable[[str, OriginalRequest], Awaitable[dict]]
 _ROOT = "/v1/materials"
-_ITEM = re.compile(r"/v1/materials/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(/content)?")
+_ITEM = re.compile(
+    r"/v1/materials/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(/content|/processing|/records)?"
+)
 
 
 def handles(method: str, path: str) -> bool:
     if path == _ROOT:
         return method == "GET"
     match = _ITEM.fullmatch(path)
-    return bool(match and (method == "GET" or method == ("HEAD" if match[2] else "DELETE")))
+    return bool(
+        match
+        and (
+            method == "GET"
+            or (method == "HEAD" and match[2] == "/content")
+            or (method == "DELETE" and not match[2])
+        )
+    )
 
 
 def _range(value: str, size: int) -> tuple[int, int]:
@@ -41,6 +50,8 @@ async def _result(port: OriginalPort, subject: str, request: Request) -> Respons
     if path == _ROOT:
         if len(query.multi_items()) != len(query) or query.keys() - {
             "before",
+            "since",
+            "until",
             "source",
             "limit",
             "kind",
@@ -54,6 +65,8 @@ async def _result(port: OriginalPort, subject: str, request: Request) -> Respons
                 op="list",
                 kind=query.get("kind"),
                 before=query.get("before"),
+                since=query.get("since"),
+                until=query.get("until"),
                 source=query.get("source"),
                 limit=int(limit),
             )
@@ -124,10 +137,21 @@ async def _result(port: OriginalPort, subject: str, request: Request) -> Respons
 
 
 async def dispatch(
-    port: OriginalPort, subject: str, scope: Scope, receive: Receive, send: Send
+    port: OriginalPort, subject: str, scope: Scope, receive: Receive, send: Send, *, lane: ASGIApp
 ) -> None:
     try:
-        result = await _result(port, subject, Request(scope))
+        match = _ITEM.fullmatch(scope["path"])
+        if match and match[2] in ("/processing", "/records"):
+            operation = OriginalRequest(op="detail", id=match[1])
+            item = validate_response(operation, await port(subject, operation))
+            if item["kind"] != "recording_audio" or item["version"] != 1:
+                raise MaterialRejected("unsupported material")
+            # The per-account adapter rechecks ownership and reads Storage through
+            # its normal ACL. Neither a path parameter nor a header can supply this.
+            scope = {**scope, "ear_api.original": item}
+            result = None
+        else:
+            result = await _result(port, subject, Request(scope))
     except MaterialConflict:
         result = failure(409, "material_busy")
     except MaterialRejected:
@@ -140,4 +164,7 @@ async def dispatch(
             result = failure(409, "material_busy")
         else:
             result = failure(503, "materials_unavailable")
-    await result(scope, receive, send)
+    if result is None:
+        await lane(scope, receive, send)
+    else:
+        await result(scope, receive, send)

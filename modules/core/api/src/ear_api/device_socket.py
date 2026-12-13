@@ -117,6 +117,12 @@ def _input_ok(op: str, args: dict[str, Any]) -> bool:
             and 0 < args["revision"] <= 2147483647
             and (op == "capture" or _matches(_ENDPOINT, args["proof"]))
         )
+    if op == "invite":
+        return (
+            args.keys() in ({"account"}, {"account", "device_type"})
+            and _matches(_ACCOUNT, args["account"])
+            and args.get("device_type", "phone") in ("phone", "desktop")
+        )
     if op == "redeem":
         return (
             args.keys() == {"token", "endpoint_id", "name"}
@@ -233,7 +239,8 @@ def _output_ok(op: str, result: object) -> bool:
         and len(rows) <= _MAX_DEVICES
         and all(
             isinstance(row, dict)
-            and row.keys() == {"device_id", "endpoint_id", "name", "paired_at"}
+            and row.keys() - {"device_type"} == {"device_id", "endpoint_id", "name", "paired_at"}
+            and row.get("device_type", "phone") in ("phone", "desktop")
             and _matches(_DEVICE, row["device_id"])
             and _matches(_ENDPOINT, row["endpoint_id"])
             and _name(row["name"])
@@ -279,8 +286,11 @@ class SocketExchange(Exchange):
     async def close(self) -> None:
         self._started = False
 
-    async def create_invitation(self, account: str) -> dict:
-        return await self._request("invite", {"account": account})
+    async def create_invitation(self, account: str, *, device_type: str = "phone") -> dict:
+        args = {"account": account}
+        if device_type != "phone":
+            args["device_type"] = device_type
+        return await self._request("invite", args)
 
     async def redeem(self, token: str, endpoint_id: str, name: str) -> dict:
         return await self._request(
@@ -298,7 +308,8 @@ class SocketExchange(Exchange):
         if not isinstance(request, OriginalRequest):
             raise SocketExchangeError("invalid_request")
         return await self._request(
-            "originals", {"account": account, "request": request.model_dump(mode="json")}
+            "originals",
+            {"account": account, "request": request.model_dump(mode="json", exclude_none=True)},
         )
 
     async def revoke(self, account: str, device_id: str) -> bool:
@@ -412,7 +423,9 @@ async def _invoke(exchange: Exchange, op: str, args: dict[str, Any]) -> dict:
     if op in device_admin.OPERATIONS.values():
         return await device_admin.invoke(exchange, op, args)
     if op == "invite":
-        return await exchange.create_invitation(args["account"])
+        return await exchange.create_invitation(
+            args["account"], device_type=args.get("device_type", "phone")
+        )
     if op == "redeem":
         return await exchange.redeem(args["token"], args["endpoint_id"], args["name"])
     if op == "revoke":

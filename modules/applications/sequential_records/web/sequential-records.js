@@ -2,12 +2,12 @@
 (function (root, factory) {
   'use strict';
   if (typeof module === 'object' && module.exports) {
-    module.exports = factory(require('../../../core/api/src/ear_api/static/workspace.js'), require('../../../core/api/src/ear_api/static/web-reader.js'));
+    module.exports = factory(require('../../../core/api/src/ear_api/static/workspace.js'), require('../../../core/api/src/ear_api/static/web-reader.js'), require('../../../core/api/src/ear_api/static/module-ui.js'));
   } else {
-    const {icon, allows, mount} = factory(root.EarWorkspace, root.EarWebReader);
+    const {icon, allows, mount} = factory(root.EarWorkspace, root.EarWebReader, root.EarModuleUI);
     root.EarWebModules.register('sequential-records', {icon, allows, mount});
   }
-})(typeof window !== 'undefined' ? window : globalThis, function (workspace, shared) {
+})(typeof window !== 'undefined' ? window : globalThis, function (workspace, shared, host) {
   'use strict';
   const {core} = workspace;
   const {one, dateQuery, dateParams, selectedDate, validSpan, chronological, pageCursor, invalid,
@@ -34,6 +34,7 @@
   const HISTORY_LIMIT = 10;
   function allows(method, path) {
     if (typeof path !== 'string') return false;
+    if (path.startsWith('/v1/materials')) return host?.materialRequest?.(method, path) === true;
     if (path.startsWith(TRANSCRIPT)) {
       const id = path.slice(TRANSCRIPT.length, TRANSCRIPT.length + 36);
       if (!core.isId(id)) return false;
@@ -194,11 +195,220 @@
     return panel;
   }
 
+  const MATERIALS = '/v1/materials';
+  function recordingQuery(day, zone, source, before) {
+    const query = new URLSearchParams({kind:'recording_audio'});
+    if (day) {
+      const range = core.dayBounds(day, zone);
+      if (!range) return null;
+      query.set('since', range.start); query.set('until', range.end);
+    }
+    if (source) query.set('source', source);
+    if (before) query.set('before', before);
+    const path = MATERIALS + '?' + query;
+    return allows('GET', path) ? path : null;
+  }
+  function deviceName(source) {
+    return (source.startsWith('desktop:') ? '电脑 · ' : '手机 · ') + source.split(':')[1];
+  }
+  function recordingPage(data, source, day, zone, seen) {
+    const items = data?.items, next = data?.next_before;
+    if (!Array.isArray(items) || items.length > 25 || items.some(row =>
+      !host.receiptId(row?.id) || seen.has(row.id) || row.kind !== 'recording_audio' || row.version !== 1 ||
+      !host.deviceSource(row.source) || (source && row.source !== source) || !['accepted','dispatched'].includes(row.state) ||
+      !Number.isSafeInteger(row.size) || row.size < 1 || typeof row.media_type !== 'string' ||
+      core.parseUtc(row.captured_at) === null || (day && core.dateOf(row.captured_at, zone) !== day) ||
+      (row.ended_at !== null && !(validSpan({start:row.captured_at, end:row.ended_at}))))) return false;
+    return new Set(items.map(r => r.id)).size === items.length &&
+      (next === null || (host.receiptId(next) && next === items.at(-1)?.id));
+  }
+  function processingText(data, id) {
+    if (data?.id !== id || !['accepted','dispatched'].includes(data.state)) return null;
+    if (data.job === null) return data.state === 'accepted' ? '等待交接' : '已保存，暂无处理任务';
+    const states = new Map(Object.entries({queued:'排队中', processing:'处理中', committing:'正在保存',
+      succeeded:'已完成', failed:'失败', blocked:'待核验'}));
+    const job = data.job;
+    if (!states.has(job?.state)) return null;
+    if (!job.processors?.length) return '录音任务：' + states.get(job.state);
+    if (!Array.isArray(job.processors) || job.processors.length > 2) return null;
+    const phases = new Map();
+    for (const task of job.processors) {
+      if (!['speech','ambient'].includes(task?.phase) || phases.has(task.phase) || !states.has(task.state)) return null;
+      phases.set(task.phase, states.get(task.state));
+    }
+    return `转写：${phases.get('speech') || '未安排'} · 环境音：${phases.get('ambient') || '未安排'}`;
+  }
+  function recordingPlayer(ctx) {
+    const {win, signal, request, el} = ctx;
+    let current = null;
+    function close(id) {
+      if (!current || (id && current.id !== id)) return;
+      const previous = current; current = null;
+      previous.controller.abort();
+      if (previous.url) {
+        previous.audio.pause(); previous.audio.removeAttribute('src'); previous.audio.load();
+        win.URL.revokeObjectURL(previous.url);
+      }
+      previous.slot.replaceChildren();
+    }
+    signal.addEventListener('abort', () => close(), {once:true});
+    async function open(row, slot) {
+      if (signal.aborted || row.size > host.MAX_AUDIO) return;
+      close();
+      const player = {id:row.id, slot, controller:new win.AbortController()}; current = player;
+      slot.replaceChildren(el('p','subtle','正在读取录音…'));
+      try {
+        const blob = await request(`${MATERIALS}/${row.id}/content`, player.controller.signal, {timeout:120000});
+        if (current !== player || signal.aborted) return;
+        if (blob.size !== row.size || blob.type !== row.media_type) throw Error('Recording mismatch');
+        const audio = player.audio = el('audio'); audio.controls = true;
+        audio.setAttribute('aria-label', '设备录音播放');
+        audio.src = player.url = win.URL.createObjectURL(blob);
+        slot.replaceChildren(audio, ctx.button('关闭播放器', () => close(row.id), 'inline-retry'));
+        // Some browsers require a second gesture after an asynchronous download.
+        await audio.play().catch(() => {});
+      } catch (_) {
+        if (current !== player || signal.aborted) return;
+        close(); slot.replaceChildren(el('p', 'warning', '无法播放，请确认原件仍可用后重试。'));
+      }
+    }
+    return {open, close};
+  }
+  function recordingDetails(ctx, ui, gateway, row, box) {
+    const {el, button, signal} = ctx, base = `${MATERIALS}/${row.id}`;
+    const phase = ui.status('正在读取处理状态…'), results = el('div');
+    box.replaceChildren(phase, results);
+    const active = () => !signal.aborted && box.contains(phase);
+    async function load() {
+      const {data} = await gateway.get(base + '/processing');
+      if (!active()) return;
+      phase.textContent = processingText(data, row.id) || '暂时无法读取处理状态。';
+      if (data?.id !== row.id || data.job?.state !== 'succeeded') return;
+      const page = await gateway.get(base + '/records');
+      if (!active()) return;
+      const recording = page.data?.recording;
+      if (!page.ok || !core.isId(recording?.id) || !validSpan(recording)) {
+        results.append(ui.status('暂无可读取的关联记录。')); return;
+      }
+      for (const [part, label] of [['transcript','语音转写'], ['ambient','环境音']]) {
+        const list = el('div'), progress = ui.status(''), seen = new Set();
+        let cursor = null;
+        const more = button('更多' + label, async () => {
+          if (!active() || more.disabled || !cursor) return;
+          more.disabled = true;
+          const reply = await gateway.get(base + '/records?' + new URLSearchParams({part,cursor}));
+          if (!active()) return;
+          if (!reply.ok || reply.data?.recording?.id !== recording.id) {
+            progress.textContent = '读取失败，可重试。'; more.disabled = false; return;
+          }
+          append(reply.data[part]);
+        }, 'inline-retry');
+        function append(section) {
+          const items = section?.items, next = section?.next_cursor;
+          if (!Array.isArray(items) || items.length > 100 || items.some(item => !core.isId(item?.id) ||
+              !validSpan(item) || typeof (part === 'ambient' ? item.label : item.text) !== 'string') ||
+              (next !== null && !host.validCursor(next)) || !pageCursor(seen, next)) {
+            progress.textContent = '关联记录不完整，请重新查看。'; more.hidden = true; return;
+          }
+          for (const item of items) {
+            const text = part === 'ambient' ? item.label : item.text;
+            list.append(ui.p(ui.clockSpan(item), 'event-meta'), ui.p(text, 'event-text'));
+          }
+          cursor = next; more.hidden = !cursor; more.disabled = false;
+          progress.textContent = !list.firstChild && !cursor ? '暂无结果' : '';
+        }
+        results.append(el('h4','',label), list, more, progress); append(page.data[part]);
+      }
+    }
+    return load();
+  }
+  function mountRecordings(ctx, ui, gateway) {
+    const {el, button, sidebar, signal, navigateQuery, collapseSidebar, request, win} = ctx;
+    const day = dateQuery(ctx.route.query).date, candidate = one(ctx.route.query, 'device');
+    const source = host.deviceSource(candidate) ? candidate : null;
+    const player = recordingPlayer(ctx), seen = new Set(), devices = new Set();
+    const filters = el('div','source-filters'), date = el('input'), device = el('select');
+    date.type = 'date'; date.value = day || ''; date.min = '1900-01-01'; date.max = '9999-12-26';
+    date.id = 'recordings-day'; device.id = 'recordings-device';
+    const dayLabel = el('label','','录音日期（当地时间）'), deviceLabel = el('label','','设备（已加载）');
+    dayLabel.htmlFor = date.id; deviceLabel.htmlFor = device.id;
+    function addDevice(value) {
+      if (devices.has(value)) return;
+      devices.add(value);
+      const option = el('option','',value ? deviceName(value) : '所有设备');
+      option.value = value; device.append(option);
+    }
+    addDevice(''); if (source) addDevice(source); device.value = source || '';
+    function go(params) { collapseSidebar(); navigateQuery(params, {focus:true}); }
+    function apply() {
+      const params = dateParams({date:date.value}); params.set('panel','recordings');
+      if (device.value) params.set('device', device.value);
+      go(params);
+    }
+    filters.append(dayLabel,date,deviceLabel,device,button('应用筛选', apply),
+      button('清除筛选', () => go(new URLSearchParams({panel:'recordings'}))),
+      button('返回时间线', () => go(dateParams({date:day}))));
+    const title = el('h2','','设备录音'); title.id = 'results-module-list-heading';
+    const head = el('div','list-head'); head.append(title); sidebar.replaceChildren(head, filters);
+    ui.heading.textContent = day ? ui.dayName(day) : '设备录音';
+    const list = el('div','event-list'), message = ui.status(''), more = button('加载更多录音', load);
+    ui.content.replaceChildren(list, message, more); ctx.viewport.scrollTop = 0;
+    let before = null, busy = false;
+    function card(row) {
+      const pane = el('article','feed-activity source-event'), controls = el('div','policy-field');
+      const slot = el('div'), details = el('div'), notice = ui.status('');
+      const stamp = core.formatClock(row.captured_at, ui.zone, false);
+      const seconds = row.ended_at ? Math.round((Date.parse(row.ended_at) - Date.parse(row.captured_at)) / 1000) : null;
+      const duration = seconds === null ? '时长未知' : `${Math.floor(seconds/60)} 分 ${seconds%60} 秒`;
+      pane.append(el('h3','',stamp), ui.p(`${deviceName(row.source)} · ${duration} · ${(row.size / 1048576).toFixed(2)} MiB`, 'event-text'));
+      const play = button('播放', () => player.open(row, slot), 'inline-retry');
+      if (row.size > host.MAX_AUDIO || !['audio/mp4','audio/wav'].includes(row.media_type)) {
+        play.disabled = true; play.textContent = '暂不支持播放';
+      }
+      const info = button('处理状态与记录', () => recordingDetails(ctx, ui, gateway, row, details), 'inline-retry');
+      const remove = button('删除原件', async () => {
+        if (signal.aborted || remove.disabled || !win.confirm(`删除 ${stamp} 的服务器录音原件？此操作不可撤销。设备文件和已有记录将保留。`)) return;
+        remove.disabled = true;
+        try {
+          await request(`${MATERIALS}/${row.id}`, signal, {method:'DELETE'});
+          if (signal.aborted) return;
+          player.close(row.id); details.replaceChildren(); pane.remove(); message.textContent = '已删除服务器原件。';
+        } catch (error) {
+          if (signal.aborted) return;
+          remove.disabled = false;
+          notice.textContent = error?.status === 409 ? '录音正在交接或处理，请稍后再删除。' : '无法确认删除结果，请刷新录音。';
+        }
+      }, 'inline-retry');
+      controls.append(play, ' ', info, ' ', button('当天时间线', () => go(dateParams({date:core.dateOf(row.captured_at, ui.zone)})), 'inline-retry'), ' ', remove);
+      pane.append(controls, notice, slot, details); return pane;
+    }
+    async function load() {
+      if (busy || signal.aborted) return;
+      busy = true; more.hidden = true; message.textContent = '正在读取设备录音…';
+      const path = recordingQuery(day, ui.zone, source, before);
+      const result = path ? await gateway.get(path) : {};
+      if (signal.aborted) return;
+      busy = false;
+      if (!result.ok || !recordingPage(result.data, source, day, ui.zone, seen)) {
+        message.textContent = result.error?.kind === 'notfound' ? '当前实例未开放设备录音，仍可浏览时间线。' : '无法读取录音列表，请重试。';
+        more.hidden = false; more.textContent = '重试读取'; return;
+      }
+      for (const row of result.data.items) {
+        seen.add(row.id); addDevice(row.source); list.append(card(row));
+      }
+      before = result.data.next_before;
+      message.textContent = list.firstChild ? '' : '没有符合筛选条件的录音。';
+      more.textContent = '加载更多录音'; more.hidden = !before;
+    }
+    return load();
+  }
+
   function mount(ctx) {
     const {signal, viewport, el, navigateQuery, collapseSidebar} = ctx;
     const route = streamQuery(ctx.route.query), chatEnabled = ctx.session?.chat_evidence_read === true;
     const gateway = createGateway(ctx);
     const ui = createReader(ctx, 'feed web-reader-feed sequential-feed');
+    if (host?.materialRequest && one(ctx.route.query, 'panel') === 'recordings') return mountRecordings(ctx, ui, gateway);
     const {doc, zone, p, status, retry, errText, clockSpan, markdown} = ui;
     const day = selectedDate(route, ui.today()), source = route.source;
     const filters = el('div', 'source-filters'), label = el('label', '', '渠道来源'), select = el('select');
@@ -210,6 +420,9 @@
     }
     select.value = source;
     filters.append(label, select);
+    if (host?.materialRequest) filters.append(ctx.button('设备录音', () => {
+      collapseSidebar(); navigateQuery(new URLSearchParams({panel:'recordings'}), {focus:true});
+    }));
     ui.on(select, 'change', () => {
       const value = select.value;
       if (!EVENT_FILTERS.includes(value) || (value === 'librechat' && !chatEnabled) || value === source) return;
@@ -315,5 +528,5 @@
     }
   }
 
-  return {icon, allows, mount, streamQuery, streamParams, streamKinds, validEvent, transcriptPanel};
+  return {icon, allows, mount, streamQuery, streamParams, streamKinds, validEvent, transcriptPanel, mountRecordings, recordingPlayer, recordingQuery, processingText};
 });

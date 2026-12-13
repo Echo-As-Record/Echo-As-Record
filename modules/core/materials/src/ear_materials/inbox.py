@@ -14,7 +14,7 @@ import stat
 import tempfile
 import time
 from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager, suppress
+from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -367,28 +367,39 @@ class Inbox:
             state=row["state"],
         )
 
-    def originals(self, request: OriginalRequest, *, sources: set[str] | None) -> dict:
+    def originals(
+        self,
+        request: OriginalRequest,
+        *,
+        sources: set[str] | None,
+        finished: Callable[[str, str], bool] | None = None,
+    ) -> dict:
         """Operate on one account's retained materials. None requires a prevalidated transaction."""
         if sources is not None and request.source is not None and request.source not in sources:
             raise MaterialRejected("unknown material source")
         params = {
             "sources": json.dumps(sorted(sources)) if sources is not None else None,
             "source": request.source,
+            "since": request.since,
+            "until": request.until,
             "kind": request.kind,
             "kinds": json.dumps(self._original_scope.kinds),
-            "prefix": self._original_scope.prefix,
+            "prefix": json.dumps(self._original_scope.prefix),
             "id": request.before if request.op == "list" else request.id,
         }
         # Only metadata and BLOB lengths enter the projection, never the entire payload.
         query = (
-            "SELECT seq,id,source,kind,metadata,material_id,size,state,"
+            "SELECT seq,id,source,kind,metadata,material_id,size,state,target,"
             "typeof(payload) AS payload_type,"
             "length(payload) AS payload_size,json_extract(metadata,'$.captured_at') AS captured_at "
             "FROM materials_v1 WHERE kind IN (SELECT value FROM json_each(:kinds)) "
-            "AND instr(source,:prefix)=1 AND (:kind IS NULL OR kind=:kind) "
+            "AND EXISTS (SELECT 1 FROM json_each(:prefix) WHERE instr(source,value)=1) "
+            "AND (:kind IS NULL OR kind=:kind) "
             "AND state IN ('accepted','dispatched') "
             "AND (:sources IS NULL OR source IN (SELECT value FROM json_each(:sources))) "
             "AND (:source IS NULL OR source=:source) "
+            "AND (:since IS NULL OR rtrim(captured_at,'Z') >= rtrim(:since,'Z')) "
+            "AND (:until IS NULL OR rtrim(captured_at,'Z') < rtrim(:until,'Z')) "
         )
         write = request.op == "delete"
         with self._connect(readonly=not write) as db, db:
@@ -407,6 +418,12 @@ class Inbox:
                     if row["state"] == "accepted":
                         raise MaterialConflict("delivery outstanding")
                     if row["payload_type"] != "null":
+                        # A retained reference is not an independent worker copy. Only
+                        # its trusted owner may prove terminal state, never the caller.
+                        if row["target"].startswith("@held:") and (
+                            finished is None or finished(row["source"], row["id"]) is not True
+                        ):
+                            raise MaterialConflict("original still in use")
                         db.execute(
                             "UPDATE materials_v1 SET payload=NULL WHERE seq=?", (row["seq"],)
                         )
@@ -712,29 +729,62 @@ class Inbox:
             row["id"], row["source"], target, Material.model_validate_json(row["metadata"])
         )
 
+    def copy_reference(
+        self, target: str, source: str, receipt_id: str, sha256: str, size: int, output: BinaryIO
+    ) -> None:
+        """Trusted local consumer only. Never hold a read transaction during inference."""
+        with self._connect(readonly=True) as db:
+            if not db.in_transaction:
+                db.execute("BEGIN")
+            row = db.execute(
+                "SELECT seq FROM materials_v1 WHERE target=? AND source=? AND id=? "
+                "AND state='dispatched' AND digest=? AND size=? AND length(payload)=size",
+                ("@held:" + target, source, receipt_id, sha256, size),
+            ).fetchone()
+            if row is None:
+                raise MaterialUnavailable("missing material reference")
+            digest = hashlib.sha256()
+            with db.blobopen("materials_v1", "payload", row[0], readonly=True) as blob:
+                while block := blob.read(_CHUNK):
+                    digest.update(block)
+                    if output.write(block) != len(block):
+                        raise MaterialUnavailable("short material write")
+            if digest.hexdigest() != sha256:
+                raise MaterialUnavailable("material reference integrity check failed")
+
     def deliver_once(
         self,
         target: str,
-        handle: Callable[[Delivery, BinaryIO], None],
+        handle: Callable[[Delivery, BinaryIO], Literal["hold"] | None],
         *,
         after: int = 0,
         kind: str | None = None,
+        variants: tuple[str, ...] = (),
     ) -> Literal["idle", "busy", "dispatched", "rejected"]:
         """Select before opening the payload. Skipped receipts remain untouched."""
         if type(after) is not int or not 0 <= after < 2**63:
             raise ValueError("invalid material cutoff")
         if kind is not None and (not isinstance(kind, str) or not re.fullmatch(KIND, kind)):
             raise ValueError("invalid material kind")
-        with self._worker_lock(target) as locked:
-            if not locked:
+        # Local variants carry an immutable processing selection. Share the
+        # primary lease and respect FIFO even when a later policy differs.
+        targets = sorted({target, *variants})
+        with ExitStack() as leases:
+            if not all(leases.enter_context(self._worker_lock(t)) for t in targets):
                 return "busy"
             with self._connect() as db:
-                row = self._head(db, target, after=after, kind=kind)
-                if row is None:
+                heads = [
+                    (row, t)
+                    for t in targets
+                    if (row := self._head(db, t, after=after, kind=kind)) is not None
+                ]
+                if not heads:
                     return "idle"
+                row, selected = min(heads, key=lambda pair: pair[0]["seq"])
                 if row["claimed"]:
                     return "busy"
-                delivery = self._delivery(row, target)
+                delivery = self._delivery(row, selected)
+                hold = False
                 state: Literal["dispatched", "rejected"] = "dispatched"
                 with db.blobopen("materials_v1", "payload", row["seq"], readonly=True) as blob:
                     digest = hashlib.sha256()
@@ -744,11 +794,22 @@ class Inbox:
                         raise MaterialUnavailable("stored material integrity check failed")
                     blob.seek(0)
                     try:
-                        handle(delivery, cast(BinaryIO, blob))
+                        hold = handle(delivery, cast(BinaryIO, blob)) == "hold"
                     except InvalidPayload:
                         state = "rejected"
                 with db:
                     self._finish(db, delivery.id, state)
+                    # @ cannot occur in a routed KIND. Mark the terminal destination
+                    # atomically with handoff; old readers need no schema migration.
+                    if (
+                        hold
+                        and db.execute(
+                            "UPDATE materials_v1 SET target=? WHERE id=? AND payload IS NOT NULL",
+                            ("@held:" + target, delivery.id),
+                        ).rowcount
+                        != 1
+                    ):
+                        raise MaterialUnavailable("reference requires retained original")
                 return state
 
     def _consume_ticket(self, operation: str | None, expires: int | None) -> None:
@@ -864,8 +925,13 @@ class Inbox:
             state == "dispatched"
             and db.execute(
                 "UPDATE materials_v1 SET state='dispatched' WHERE id=? "
-                "AND kind IN (SELECT value FROM json_each(?)) AND instr(source,?)=1",
-                (receipt_id, json.dumps(self._original_scope.kinds), self._original_scope.prefix),
+                "AND kind IN (SELECT value FROM json_each(?)) "
+                "AND EXISTS (SELECT 1 FROM json_each(?) WHERE instr(source,value)=1)",
+                (
+                    receipt_id,
+                    json.dumps(self._original_scope.kinds),
+                    json.dumps(self._original_scope.prefix),
+                ),
             ).rowcount
         ):
             return

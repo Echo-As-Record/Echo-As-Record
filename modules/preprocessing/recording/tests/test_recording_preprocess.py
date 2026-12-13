@@ -24,7 +24,13 @@ import httpx
 import pytest
 from ear_adapter import module_runtime as module
 from ear_adapter import native_worker_cli as cli
-from ear_adapter.recording_intake import CutoverRequired, IntakeStorageError, RecordingIntake
+from ear_adapter.recording_intake import (
+    SPLIT_SETTINGS_KEY,
+    CutoverRequired,
+    IntakeStorageError,
+    PublicationRejected,
+    RecordingIntake,
+)
 from ear_contracts import DataChanged
 from ear_contracts.source_material import Material
 from ear_materials import Inbox, Policy, Route
@@ -305,7 +311,7 @@ def account(tmp_path: Path):
     return root, inbox, frame
 
 
-def _phone(inbox: Inbox, i: int):
+def _phone(inbox: Inbox, i: int, *, target="speech"):
     metadata = Material.model_validate(
         dict(
             kind="recording_audio",
@@ -319,7 +325,7 @@ def _phone(inbox: Inbox, i: int):
         source="phone:synthetic",
         kind="recording_audio",
         versions=(1,),
-        target="speech",
+        target=target,
         max_bytes=100000,
     )
     return inbox.accept(route.source, metadata, io.BytesIO(_wav(i)), Policy([route]))
@@ -480,7 +486,7 @@ def test_relocated_local_runtime_without_external_services(portable, tmp_path, r
     )
     shutil.copy2(root / "bin/ffmpeg", root / "bin/ffprobe")
     builder["interpreter"](root)
-    configured = _MODEL.replace("ambient=[ambient]", "ambient=[ambient], generation=stats")
+    configured = _MODEL.replace("ambient=[ambient]", "ambient=[], generation=stats")
     (root / "recognize.py").write_text(
         """
 import os, socket, sys
@@ -492,7 +498,16 @@ for forbidden in [socket.socket, uvm_socket, lambda:open('/etc/passwd'),
     try: forbidden()
     except PermissionError: pass
     else: raise RuntimeError('missing isolation')
+assert sys.argv[3] == '--ear-stage' and sys.argv[4] in ('speech', 'ambient')
 if sys.argv[1] == '--check': sys.exit(0)
+if sys.argv[4] == 'ambient':
+    import json
+    assert len(sys.stdin.buffer.read()) == 64044
+    ambient = dict(audio_event_id='a', started_at=sys.argv[6], ended_at=sys.argv[8],
+                   model_version='fixture', taxonomy='audioset-527', original_label='synthetic')
+    print(json.dumps(dict(status='complete', ambient=[ambient])))
+    sys.exit(0)
+del sys.argv[3:5]
 assert sys.argv.pop() == '1:32:2048'
 stats = dict(reason='eos',budget=128,tokens=8,elapsed_ms=1)
 if sys.argv[1] == '--session':
@@ -518,11 +533,38 @@ sys.argv[1:3] = ['temporary-log']
     ]
     options = module.bind_release(root, grant["options"])
     preferences = {**context.global_settings, "moss_device": "cuda", "resident": resident}
-    context = replace(context, options=options, global_settings=preferences)
+    from ear_materials import MaterialConflict
+    from ear_materials.originals import OriginalRequest
+
+    context = replace(
+        context,
+        options=options,
+        global_settings=preferences,
+        capabilities={
+            **context.capabilities,
+            "material.recording_audio": lambda *args: inbox.copy_reference("speech", *args),
+        },
+    )
+    spool = module._publication(context).lane / "spool"
+    assert module.audio_route(spool, "alice", options, preferences) == "originals"
     module.activate(context, inbox)
     paused = replace(context, global_settings={**preferences, "auto_process": False})
-    _phone(inbox, 2)
+    target = module.audio_route(spool, "alice", options, paused.global_settings)
+    assert target == "audio_both"
+    receipt = _phone(inbox, 2, target=target)
     assert module.receive(paused, inbox) == "dispatched"
+    intake = module.material_intake(spool, "alice", inbox)
+    assert not list((spool / "blobs").iterdir())
+
+    def remove():
+        return inbox.originals(
+            OriginalRequest(op="delete", id=receipt.id),
+            sources={"phone:synthetic"},
+            finished=intake.material_finished,
+        )
+
+    with pytest.raises(MaterialConflict):
+        remove()
     for _ in range(2):
         assert module.run(paused) == "disabled"
     assert not calls
@@ -536,9 +578,18 @@ sys.argv[1:3] = ['temporary-log']
         "state": "ready",
         "device": "cpu",
     }
+    assert not storage.query(Query("transcript_segment")).items
+    assert not storage.query(Query("ambient_sound")).items
+    ambient_only = replace(context, global_settings={**preferences, "speech_auto_process": False})
+    assert module.run(ambient_only) == "processed"
+    assert len(storage.query(Query("ambient_sound")).items) == 1
+    assert not storage.query(Query("transcript_segment")).items
+    assert module.run(ambient_only) == "idle"
+    assert module.run(context) == "processed"
     assert len(storage.query(Query("transcript_segment")).items) == (2 if resident else 1)
     (audio,) = storage.query(Query("audio_ref")).items
-    assert ("仅部分识别" in audio.display_text) == resident
+    # The immutable anchor predates recognition. Partial results live on the speech task.
+    assert "仅部分识别" not in audio.display_text
     intake = module.open_intake(module._publication(context).lane / "spool")
     assert intake.published_gaps(audio.payload["upstream"]["capture_id"]) == (
         [["2026-01-02T00:00:01Z", "2026-01-02T00:00:01.500000Z"]] if resident else []
@@ -547,7 +598,8 @@ sys.argv[1:3] = ['temporary-log']
     (root / "recognize.py").write_text("raise SystemExit")
     bundled.verify.cache_clear()
     assert module.run(context) == "invalid_config"
-    assert calls.count("grant") == 1
+    assert calls.count("grant") == 4
+    assert remove() == {}
 
 
 def test_portable_thread_has_no_global_effects_or_network_fallback(portable):
@@ -674,3 +726,137 @@ def test_module_does_not_adopt_copied_database(account, device):
         module.arm(root, subject="alice", inbox=inbox)
     with pytest.raises(ValueError):
         module.dispatch(root, subject="alice", inbox=inbox)
+
+
+def test_split_selection_is_frozen_on_first_handoff(portable, tmp_path):
+    context, inbox, calls, _, _ = portable
+    bundle = module.bind_release(tmp_path, {"sha256": "a" * 64, "cuda": False})
+    context = replace(context, options=bundle)
+    root = module._publication(context).lane / "spool"
+    intake = module.open_intake(root)
+    module.activate(context, inbox)
+    both_off = replace(
+        context,
+        global_settings={
+            **context.global_settings,
+            "speech_enabled": False,
+            "ambient_enabled": False,
+        },
+    )
+    bypass = _phone(inbox, 1)
+    assert module.receive(both_off, inbox) == "dispatched"
+    assert intake.material_status("phone:synthetic", bypass.id) is None
+    assert intake.recent_receipts() == []
+    speech = replace(
+        context,
+        global_settings={
+            **context.global_settings,
+            "ambient_enabled": False,
+            "speech_auto_process": False,
+        },
+    )
+    saved = _phone(inbox, 2)
+    assert module.receive(speech, inbox) == "dispatched"
+    assert intake.material_status("phone:foreign", saved.id) is None
+    accepted = intake.material_status("phone:synthetic", saved.id)
+    assert accepted and accepted["state"] == "queued"
+    module.activate(context, inbox)
+    assert _phone(inbox, 2).duplicate
+    assert module.receive(context, inbox) == "idle"
+    with intake.worker() as worker:
+        assert worker.enable_split_processors(recover=True) == 0
+        assert worker.run_one(lambda *_: {SPLIT_SETTINGS_KEY: {}})
+        assert not worker.run_one(lambda *_: pytest.fail("old input replayed"))
+    status = intake.material_status("phone:synthetic", saved.id)
+    assert status and status["processors"] == [
+        {"phase": "speech", "state": "queued", "attempts": 0, "error": None}
+    ]
+    assert not calls
+
+
+def test_split_live_controls_preserve_prior_jobs_and_commit_fences(tmp_path):
+    intake = RecordingIntake(tmp_path / "spool")
+    intake.arm_new_uploads()
+    old = _upload(intake, 1)
+    with intake.worker() as worker:
+        assert worker.enable_split_processors(recover=True) == 1
+
+    def accept(ambient: bool):
+        return intake.accept(
+            io.BytesIO(_wav(2)),
+            collection_channel_id="demo:web",
+            source="web",
+            source_id=None,
+            started_at=_START,
+            media_type="audio/wav",
+            processor_settings={"ambient_enabled": ambient, "speech_auto_process": False},
+        )
+
+    new = accept(True)
+    assert accept(False).duplicate
+    attempts = []
+
+    def prepare(job, audio, phase, anchor) -> dict[str, object]:
+        attempts.append(phase)
+        if phase == "speech":
+            raise PublicationRejected()
+        return {"prepared": True}
+
+    def publish(*_):
+        raise RuntimeError("lost reply")
+
+    with intake.worker() as worker:
+        worker.enable_split_processors(recover=True, runnable=("ambient",))
+        assert worker.run_one(lambda *_: {SPLIT_SETTINGS_KEY: {}})
+        assert worker.run_processor(prepare, publish)
+        assert not worker.run_processor(prepare, publish)
+        assert not worker.claim()  # combined legacy batch can't run either phase alone
+    with intake.worker() as worker:
+        worker.enable_split_processors(recover=True, runnable=("speech",))
+        assert not worker.reconcile_processor(lambda *_: pytest.fail("paused phase reconciled"))
+        assert worker.run_processor(prepare, publish)
+        assert not worker.run_processor(prepare, publish)
+    reopened = RecordingIntake(intake.root, create=False)
+    status = reopened.get(new.id)
+    assert status and status["processors"] == [
+        {"phase": "speech", "state": "failed", "attempts": 1, "error": "processing_failed"},
+        {"phase": "ambient", "state": "blocked", "attempts": 1, "error": "commit_unknown"},
+    ]
+    with reopened.worker() as worker:
+        assert worker.enable_split_processors(recover=True) == 1
+        assert not worker.run_processor(prepare, publish)
+        assert worker.reconcile_processor(
+            lambda job, result, phase: phase == "ambient" and result == {"prepared": True}
+        )
+        assert not worker.run_processor(prepare, publish)
+        legacy = worker.claim()
+        assert legacy and legacy.id == old.id
+    assert attempts == ["ambient", "speech"]
+
+
+def test_preflight_probes_only_running_models_and_isolates_failure(tmp_path, monkeypatch):
+    from ear_adapter import bundled
+    from ear_adapter.task_placement import processor_phases
+
+    bundle = bundled.Bundle(tmp_path, {"sha256": "b" * 64, "cuda": False})
+    settings = {"moss_device": "cpu", "ecapa_device": "cpu", "panns_device": "cpu"}
+    seen = []
+
+    def check(root, digest, placement, scratch, phase):
+        seen.append(phase)
+        if phase == "speech":
+            raise RuntimeError
+
+    monkeypatch.setattr(bundled, "verify", lambda *_: None)
+    monkeypatch.setattr(bundled, "check", check)
+    partial = settings | {"speech_auto_process": False}
+    assert bundle.prepare(tmp_path, tmp_path, partial) == partial
+    assert seen == ["ambient"]
+    assert processor_phases(bundle.prepare(tmp_path, tmp_path, settings), automatic=True) == (
+        "ambient",
+    )
+    assert seen == ["ambient", "speech", "ambient"]
+    assert processor_phases(settings, automatic=True) == ("speech", "ambient")
+    with pytest.raises(RuntimeError):
+        bundle.prepare(tmp_path, tmp_path, settings | {"ambient_enabled": False})
+    assert seen == ["ambient", "speech", "ambient"]

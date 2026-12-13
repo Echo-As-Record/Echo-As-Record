@@ -292,3 +292,41 @@ def test_generic_originals_without_a_processor(tmp_path):
     queued = add(inbox, "queued", kind="snapshot", source=source)
     assert inbox.deliver_once("test", lambda *_: None) == "dispatched"
     assert run(inbox, sources=sources, kind="snapshot")["items"][0]["id"] == queued.id
+
+
+def test_reference_survives_restart_and_protects_original(tmp_path):
+    inbox = Inbox(tmp_path)
+    rid = add(inbox).id
+    assert inbox.deliver_once("test", lambda *_: "hold") == "dispatched"
+    inbox = Inbox.open_existing(tmp_path)
+    digest = hashlib.sha256(DATA).hexdigest()
+    for source, sha in [(B, digest), (A, "0" * 64)]:
+        with pytest.raises(MaterialUnavailable):
+            inbox.copy_reference("test", source, rid, sha, len(DATA), BytesIO())
+    for _ in range(2):
+        out = BytesIO()
+        inbox.copy_reference("test", A, rid, digest, len(DATA), out)
+        assert out.getvalue() == DATA
+    request = OriginalRequest(op="delete", id=rid)
+    for finished in (None, lambda *_: False):
+        with pytest.raises(MaterialConflict):
+            inbox.originals(request, sources={A}, finished=finished)
+    assert (
+        inbox.originals(request, sources={A}, finished=lambda src, ident: (src, ident) == (A, rid))
+        == {}
+    )
+    assert run(inbox, "delete", id=rid) == {}
+    with pytest.raises(MaterialUnavailable):
+        inbox.copy_reference("test", A, rid, digest, len(DATA), BytesIO())
+
+
+def test_equal_device_suffix_does_not_merge_authorities(tmp_path):
+    inbox = Inbox(tmp_path)
+    desktop = "desktop:synthetic-a"
+    ids = {src: add(inbox, source=src).id for src in (A, desktop, "external:synthetic-a")}
+    for _ in ids:
+        assert inbox.deliver_once("test", lambda *_: None) == "dispatched"
+    assert {r["id"] for r in run(inbox, sources=set(ids))["items"]} == {ids[A], ids[desktop]}
+    with pytest.raises(MaterialRejected):
+        run(inbox, "delete", id=ids[desktop])
+    assert run(inbox, "detail", id=ids[desktop], sources={desktop})["source"] == desktop

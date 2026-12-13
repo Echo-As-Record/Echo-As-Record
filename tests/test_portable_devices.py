@@ -105,3 +105,55 @@ def test_native_configuration_and_worker_boundary(tmp_path, devices, monkeypatch
         ]
         for name in names
     }
+
+
+def test_audio_routing_is_scoped_to_a_private_activation(tmp_path, devices):
+    from ear_device_exchange.registry import ExchangeError
+    from ear_device_exchange.worker import WorkerConfig, _audio_route
+    from pydantic import SecretStr
+
+    calls = []
+    targets = {"alice": "audio_both", "bob": "originals"}
+
+    def lookup(subject):
+        calls.append(subject)
+        return targets[subject]
+
+    data = tmp_path / ("d" * 105)
+    data.mkdir(mode=0o700)
+    root = data / "devices"
+
+    def attach():
+        return devices.attach(
+            tmp_path,
+            data,
+            "https://ear.example.test",
+            compose=True,
+            bind="0.0.0.0:0",
+            audio_route=lookup,
+        )
+
+    with attach():
+        activation = WorkerConfig.model_validate_json((root / "control/worker.json").read_bytes())
+        assert activation.audio_socket is not None
+        assert activation.socket_path == devices.SOCKET
+        cfg = activation.model_copy(update={"socket_path": root / "rpc/device.sock"})
+        endpoint = root / "rpc" / activation.audio_socket
+        assert endpoint.is_socket() and stat.S_IMODE(endpoint.stat().st_mode) == 0o600
+        with pytest.raises(ExchangeError, match="unavailable"):
+            _audio_route(cfg.model_copy(update={"bearer": SecretStr("x" * 43)}), "alice")
+        with pytest.raises(ExchangeError, match="unavailable"):
+            _audio_route(cfg, "../other")
+        assert not calls
+        for target in ("audio_both", "audio_speech", "speech", "audio_ambient"):
+            targets["alice"] = target
+            assert _audio_route(cfg, "alice") == target
+        assert _audio_route(cfg, "bob") == "originals"
+        targets["alice"] = "unregistered"
+        for subject in ("alice", "absent"):
+            with pytest.raises(ExchangeError, match="unavailable"):
+                _audio_route(cfg, subject)
+        assert _audio_route(cfg, "bob") == "originals"
+    assert not endpoint.exists()
+    with attach(), pytest.raises(ExchangeError, match="unavailable"):
+        _audio_route(cfg, "bob")

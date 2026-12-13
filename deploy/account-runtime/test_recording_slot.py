@@ -23,6 +23,7 @@ from ear_adapter.recording_intake import RecordingIntake
 from ear_api.account_module_controls import AccountModuleControls, ModulePreference
 from ear_api.module_manifests import discover_installed_modules
 from ear_api.private_settings import PrivateSettingsFile
+from ear_contracts.sequential import SequentialRecord
 from ear_storage_client import MemoryStorage, Query
 from ear_storage_client.wire import decode_request, encode_result
 
@@ -316,6 +317,10 @@ def test_scheduled_placement_is_frozen_through_real_native_publication(host: Hos
         "resident": True,
         "split_threshold": 1.0,
         "auto_process": True,
+        "speech_enabled": True,
+        "ambient_enabled": True,
+        "speech_auto_process": True,
+        "ambient_auto_process": True,
         "dynamic_tokens": False,
         "tokens_per_second": 24,
         "max_new_tokens": 512,
@@ -336,9 +341,11 @@ def test_scheduled_placement_is_frozen_through_real_native_publication(host: Hos
     assert host.call("--once") == {"status": "published", "lane": "A"}
     assert (a.state(first), a.state(second)) == ("succeeded", "succeeded")
     segments = a.publisher.store.query(Query("transcript_segment")).items
-    assert {
-        (row.payload["text"], row.preprocessor_id, row.preprocessor_version) for row in segments
-    } == {
+    published = set()
+    for row in segments:
+        assert isinstance(row, SequentialRecord)
+        published.add((row.payload["text"], row.preprocessor_id, row.preprocessor_version))
+    assert published == {
         ("cuda-cpu-cpu 101", "recording", "0.1.0+slot-fixture.g1.a2.cuda-cpu-cpu"),
         ("cpu-cpu-cpu 102", "recording", "0.1.0+slot-fixture.g2.a2.cpu-cpu-cpu"),
     }

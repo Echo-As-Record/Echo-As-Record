@@ -56,7 +56,7 @@ class Capability:
         return False, "runtime_not_ready"
 
 
-def mount_http(app, *, catalog, enabled, **bindings) -> dict[str, Capability]:
+def mount_http(app, *, catalog, enabled, bind_settings=None, **bindings) -> dict[str, Capability]:
     """Use the release's trusted entry points, never paths supplied by manifests.
 
     No imports from the external catalog. The routing surface is immutable until
@@ -73,7 +73,12 @@ def mount_http(app, *, catalog, enabled, **bindings) -> dict[str, Capability]:
         mount = getattr(module, "mount_http", None)
         if mount is None:
             continue
-        capability = mount(app, item=item, enabled=partial(enabled, name), **bindings)
+        # Only the trusted recording ingress needs settings to freeze its stage
+        # selection at handoff. Never give adapters the multi-module binder.
+        specific = {}
+        if bind_settings is not None and item is not None and name == "recording_upload":
+            specific["task_settings"] = bind_settings(name)
+        capability = mount(app, item=item, enabled=partial(enabled, name), **specific, **bindings)
         if capability is not None:
             if not isinstance(capability, Capability):
                 raise ValueError("invalid HTTP capability")

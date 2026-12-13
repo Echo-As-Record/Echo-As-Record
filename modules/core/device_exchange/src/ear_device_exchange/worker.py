@@ -6,10 +6,14 @@ import argparse
 import errno
 import fcntl
 import hashlib
+import hmac
 import os
+import re
 import signal
 import socket
 import stat
+import struct
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -41,6 +45,7 @@ class WorkerConfig(BaseModel):
     origin: str
     directory_file: Path
     exchange_config: Path
+    audio_socket: Annotated[str, Field(pattern=r"^route-[0-9a-f]{32}\.sock$")] | None = None
 
 
 class _ManagedRoutes(BaseModel):
@@ -62,9 +67,63 @@ class _ManagedRoutes(BaseModel):
         return self
 
 
+def _audio_route(settings: WorkerConfig, subject: str) -> str:
+    """One bounded request to the host holding this activation, without fallback."""
+    if settings.audio_socket is None or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", subject):
+        raise ExchangeError("unavailable")
+    path = settings.socket_path.with_name(settings.audio_socket)
+    key = settings.bearer.get_secret_value().encode("ascii")
+    query = os.urandom(16) + subject.encode("ascii").ljust(32, b"\x00")
+    try:
+        private_directory(path.parent)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            deadline = time.monotonic() + 2
+            conn.settimeout(2)
+            fd = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                info = os.fstat(fd)
+                if (
+                    not stat.S_ISSOCK(info.st_mode)
+                    or stat.S_IMODE(info.st_mode) != 0o600
+                    or info.st_uid != os.geteuid()
+                    or info.st_nlink != 1
+                ):
+                    raise ExchangeError("unavailable")
+                conn.connect(f"/proc/self/fd/{fd}")
+            finally:
+                os.close(fd)
+            if (
+                struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+                != os.geteuid()
+            ):
+                raise ExchangeError("unavailable")
+            conn.sendall(query + hmac.digest(key, b"query:" + query, "sha256"))
+            reply = b""
+            while len(reply) < 48:
+                conn.settimeout(max(0, deadline - time.monotonic()))
+                block = conn.recv(48 - len(reply))
+                if not block:
+                    raise ExchangeError("unavailable")
+                reply += block
+            if not hmac.compare_digest(
+                reply[16:], hmac.digest(key, b"route:" + query + reply[:16], "sha256")
+            ):
+                raise ExchangeError("unavailable")
+            return reply[:16].rstrip(b"\x00").decode("ascii")
+    except (OSError, ValueError):
+        raise ExchangeError("unavailable") from None
+
+
 def _managed_exchange(
     settings: WorkerConfig, cfg: _ManagedRoutes, config_path: Path
 ) -> DeviceExchange:
+    if settings.audio_socket is not None and (
+        cfg.purge_generation is not None
+        or cfg.audio_target != "speech"
+        or config_path != Path("/state/data/devices/control/worker.json")
+        or settings.socket_path != Path("/state/data/devices/rpc/device.sock")
+    ):
+        raise ValueError("audio route requires a portable activation")
     # Also reject physical bind aliases (not just identical strings) and nested mounts.
     roots = [
         cfg.state_dir,
@@ -148,6 +207,9 @@ def _managed_exchange(
         admit_account=admit,
         material_root=material_root,
         resolve_route=route,
+        audio_route=(lambda subject: _audio_route(settings, subject))
+        if settings.audio_socket
+        else None,
         bind=cfg.bind,
         relay_url=cfg.relay_url,
         relay_quic_port=cfg.relay_quic_port,
@@ -237,6 +299,8 @@ def run(path: str) -> None:
     raw = _load_config(str(exchange_path))
     retention = None
     if "accounts" in raw:
+        if settings.audio_socket is not None:
+            raise ValueError("legacy activation cannot select audio routes")
         # A statically attested legacy profile keeps its scoped purge handler.
         exchange, retention = configured_sidecar(
             str(exchange_path),

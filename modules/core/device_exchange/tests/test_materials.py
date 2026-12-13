@@ -36,16 +36,16 @@ def root(tmp_path):
     return tmp_path
 
 
-def _pair(root, subject="alpha"):
+def _pair(root, subject="alpha", *, prefix=""):
     registry = Registry(root / "state")
     device = Device(
-        uuid4().hex, hashlib.sha256(subject.encode()).hexdigest(), subject, "fixture", 1
+        prefix + uuid4().hex, hashlib.sha256(subject.encode()).hexdigest(), subject, "fixture", 1
     )
     registry.activate(device)
     return registry, device
 
 
-def _put(inbox, device):
+def _put(inbox, device, *, device_type="phone"):
     material = Material.model_validate(
         dict(
             kind="recording_audio",
@@ -55,7 +55,7 @@ def _put(inbox, device):
             captured_at="2026-01-01T00:00:00Z",
         )
     )
-    source = "phone:" + device.device_id
+    source = device_type + ":" + device.device_id
     route = Route(source=source, kind=material.kind, versions=(1,), target="speech", max_bytes=256)
     return inbox.accept(source, material, BytesIO(b"synthetic"), Policy([route]))
 
@@ -180,14 +180,15 @@ def test_old_schema_not_repaired(root):
         ).fetchall()
 
 
-def test_portable_originals_without_radio_or_module(root):
+@pytest.mark.parametrize("prefix,device_type", [("", "phone"), ("desktop_", "desktop")])
+def test_portable_originals_without_radio_or_module(root, prefix, device_type):
     source = MaterialSource(root)
     listing = OriginalRequest(op="list")
     assert source.originals("alpha", listing) == {"items": [], "next_before": None}
     assert not list((root / "materials").iterdir())
-    registry, device = _pair(root)
+    registry, device = _pair(root, prefix=prefix)
     writer = device_inbox(root / "materials", "alpha")
-    receipt = _put(writer, device)
+    receipt = _put(writer, device, device_type=device_type)
     registry.revoke("alpha", device.device_id, 2)
     assert source.originals("alpha", listing)["items"][0]["id"] == receipt.id
     delete = OriginalRequest(op="delete", id=receipt.id)

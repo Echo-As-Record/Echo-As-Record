@@ -227,6 +227,7 @@
 
   function mountMyDevices() {
     const add = $('my-devices-add'), refresh = $('my-devices-refresh');
+    const type = $('my-devices-type');
     const status = $('my-devices-status'), list = $('my-devices-list');
     const invitation = $('my-devices-invitation'), code = $('my-devices-code');
     const qr = $('my-devices-qr'), lifetime = new AbortController(), operation = task();
@@ -238,14 +239,14 @@
     }
     function run(work, success, writing = false) {
       if (operation.busy()) return;
-      add.disabled = true; refresh.disabled = true;
+      type.disabled = add.disabled = true; refresh.disabled = true;
       void operation.run(work, result => {
-        success(result); refresh.disabled = false; add.disabled = false;
+        success(result); refresh.disabled = false; type.disabled = add.disabled = false;
       }, error => {
         status.textContent = error?.status === 404 && !writing
           ? '当前实例未启用设备配对。' : error?.code === 'busy'
           ? '还有配对进行中，请稍后重试。' : errorMessage(error, writing);
-        refresh.disabled = false; add.disabled = error?.status === 404 || error?.status === 401;
+        refresh.disabled = false; type.disabled = add.disabled = error?.status === 404 || error?.status === 401;
       });
     }
     function show() {
@@ -255,7 +256,7 @@
         list.replaceChildren();
         for (const row of data.devices) {
           if (typeof row?.device_id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(row.device_id)) continue;
-          const item = element('li', `${row.name || '设备'} `);
+          const item = element('li', `${row.name || '设备'} · ${row.device_type === 'desktop' ? '电脑' : '手机'} `);
           item.append(button('撤销', () => {
             if (!win.confirm('撤销后，这台设备不能继续上传。确认撤销？')) return;
             run(signal => request('/v1/devices/' + row.device_id, getAccountToken(), signal, undefined,
@@ -266,9 +267,11 @@
         status.textContent = list.childElementCount ? '已读取配对设备。' : '尚未配对设备。';
       });
     }
+    type.addEventListener('change', () => { clearInvitation(); status.textContent = ''; }, {signal:lifetime.signal});
     add.addEventListener('click', () => {
       clearInvitation();
-      run(signal => request('/v1/devices/invitations', getAccountToken(), signal, {}, {method:'POST'}), data => {
+      const desktop = type.value === 'desktop';
+      run(signal => request('/v1/devices/invitations', getAccountToken(), signal, desktop ? {device_type:'desktop'} : {}, {method:'POST'}), data => {
         if (typeof data?.link !== 'string' || !data.link.startsWith('ear-device-pair:?')) throw Error();
         code.value = data.link;
         const matrix = data.qr;
@@ -286,7 +289,7 @@
           }
         }
         invitation.hidden = false;
-        status.textContent = '在 EarRecorder 扫码或粘贴配对码，完成后刷新设备列表。';
+        status.textContent = desktop ? '在支持 EarLink 材料提交的电脑端粘贴配对码，完成后刷新设备列表。' : '在 EarRecorder 扫码或粘贴配对码，完成后刷新设备列表。';
         const expires = typeof data.expires_at === 'number' ? data.expires_at * 1000 : Date.parse(data.expires_at);
         expiry = win.setTimeout(() => {
           clearInvitation(); status.textContent = '邀请已过期，请重新生成。';

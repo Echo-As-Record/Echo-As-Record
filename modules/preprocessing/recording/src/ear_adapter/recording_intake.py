@@ -13,8 +13,9 @@ import stat
 import time
 import uuid
 import zlib
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -24,6 +25,21 @@ from ear_contracts import is_id, new_id
 from ear_recording_contracts.native_audio import RecordingPhase
 
 from ear_adapter.native_channels import MAX_AUDIO_BYTES, ChannelInputError, _parent
+from ear_adapter.task_placement import PHASES, processor_phases
+
+ReferenceReader = Callable[[str, str, str, int, BinaryIO], None]
+_reader: ContextVar[ReferenceReader | None] = ContextVar("recording_reference", default=None)
+
+
+@contextmanager
+def reference_reader(reader: ReferenceReader | None) -> Iterator[None]:
+    """Bind the host's narrow account capability only for this worker pass."""
+    token = _reader.set(reader)
+    try:
+        yield
+    finally:
+        _reader.reset(token)
+
 
 MAX_CONTEXT_BYTES = 16 << 20
 # Only for comparing an assertion to decoded media, not for comparing two assertions.
@@ -31,9 +47,9 @@ MEDIA_END_TOLERANCE = timedelta(milliseconds=1)
 
 
 def media_end_tolerance(channel: str, media: str) -> timedelta:
-    # Temporary allowance for phone capture clocks vs. encoded MP4 duration.
+    # Temporary allowance for device capture clocks vs. encoded MP4 duration.
     # Never adjust decoded samples or use this to reconcile two declarations.
-    if channel.startswith("phone:") and media == "audio/mp4":
+    if channel.startswith(("phone:", "desktop:")) and media == "audio/mp4":
         return timedelta(milliseconds=200)
     return MEDIA_END_TOLERANCE
 
@@ -200,7 +216,7 @@ def _validate_payload(file: BinaryIO, media: str, size: int) -> None:
         raise IntakeInvalid("invalid audio container header")
 
 
-def _copy(stream: BinaryIO, dest: BinaryIO, limit: int) -> tuple[str, int]:
+def _copy(stream: BinaryIO, dest: BinaryIO | None, limit: int) -> tuple[str, int]:
     digest = hashlib.sha256()
     size = 0
     while True:
@@ -216,7 +232,8 @@ def _copy(stream: BinaryIO, dest: BinaryIO, limit: int) -> tuple[str, int]:
         size += len(chunk)
         if size > limit:
             raise IntakeInvalid("recording exceeds size limit")
-        dest.write(chunk)
+        if dest is not None:
+            dest.write(chunk)
         digest.update(chunk)
     if not size:
         raise IntakeInvalid("empty recording")
@@ -416,6 +433,20 @@ class RecordingIntake:
             finally:
                 os.close(fd)
 
+    @contextmanager
+    def _reference_stream(self) -> Iterator[tuple[BinaryIO, BinaryIO]]:
+        with self._directories() as (root, _):
+            name = ".reference-" + uuid.uuid4().hex
+            with os.fdopen(_create_file(root, name), "w+b") as writer:
+                try:
+                    reader = _open_file(root, name, 0o600)
+                finally:
+                    os.unlink(name, dir_fd=root)
+                with os.fdopen(reader, "rb") as audio:
+                    if not os.path.samestat(os.fstat(writer.fileno()), os.fstat(reader)):
+                        raise IntakeStorageError("reference stream changed")
+                    yield writer, audio
+
     def accept(
         self,
         stream: BinaryIO,
@@ -427,6 +458,8 @@ class RecordingIntake:
         media_type: str,
         ended_at: str | None = None,
         kind: str = "audio",
+        processor_settings: Mapping[str, object] | None = None,
+        original_id: str | None = None,
     ) -> Receipt:
         """Copy from the current stream position. Return only after file and queue commit."""
         if not isinstance(collection_channel_id, str) or not _SOURCE_ID.fullmatch(
@@ -447,6 +480,11 @@ class RecordingIntake:
         media, suffix, limit = _media(media_type, kind)
         if kind == "context":
             limit = self.context_max_bytes
+        phases = (
+            processor_phases(processor_settings)
+            if processor_settings is not None and kind == "audio"
+            else None
+        )
         if source_id is not None:
             # Known identity metadata can be rejected before reading any bytes.
             # The final binding is still checked in the serialized write transaction.
@@ -462,6 +500,44 @@ class RecordingIntake:
                         raise IntakeConflict("recording source metadata conflict")
                     if end is not None and prior["ended_at"] not in (None, end):
                         raise IntakeConflict("recording end conflict")
+        if original_id is not None:
+            if (
+                kind != "audio"
+                or source != "source_material"
+                or source_id != f"source-material-v1:{original_id}"
+                or str(uuid.UUID(original_id)) != original_id
+                or not phases
+            ):
+                raise IntakeInvalid("invalid original reference")
+            digest, size = _copy(stream, None, limit)
+            _validate_payload(stream, media, size)
+            with self._db(write=True) as db:
+                receipt = self._accept(
+                    db,
+                    None,
+                    "",
+                    digest,
+                    suffix,
+                    size,
+                    collection_channel_id,
+                    source,
+                    source_id,
+                    start,
+                    end,
+                    kind,
+                    media,
+                )
+                if not receipt.duplicate:
+                    self._freeze_processors(db, receipt.id, phases)
+                    db.execute(
+                        "CREATE TABLE IF NOT EXISTS material_references ("
+                        "job_id TEXT PRIMARY KEY REFERENCES jobs(id), "
+                        "receipt_id TEXT NOT NULL UNIQUE)"
+                    )
+                    db.execute(
+                        "INSERT INTO material_references VALUES (?,?)", (receipt.id, original_id)
+                    )
+            return receipt
         with self._directories() as (_, blobs):
             stage = ".upload-" + uuid.uuid4().hex
             fd = _create_file(blobs, stage)
@@ -488,6 +564,8 @@ class RecordingIntake:
                         kind,
                         media,
                     )
+                    if phases is not None and not receipt.duplicate:
+                        self._freeze_processors(db, receipt.id, phases)
                 return receipt
             finally:
                 # A crash can leave an unreferenced stage or blob, never a job without
@@ -498,7 +576,7 @@ class RecordingIntake:
     @staticmethod
     def _accept(
         db: sqlite3.Connection,
-        blobs: int,
+        blobs: int | None,
         stage: str,
         digest: str,
         suffix: str,
@@ -560,17 +638,18 @@ class RecordingIntake:
                 db.execute("UPDATE jobs SET ended_at=? WHERE id=?", (end, row["id"]))
             elif asserted != end:
                 raise IntakeConflict("recording end conflict")
-        name = digest + suffix
-        try:
-            with _verified_blob(blobs, name, digest, size):
-                pass
-        except FileNotFoundError:
-            if row is not None:
-                raise IntakeStorageError("accepted recording spool file is missing") from None
-            # All code paths creating this destination are serialized by SQLite.
-            os.rename(stage, name, src_dir_fd=blobs, dst_dir_fd=blobs)
-        # Also required for a reused orphan from an interrupted earlier accept.
-        os.fsync(blobs)
+        if blobs is not None:
+            name = digest + suffix
+            try:
+                with _verified_blob(blobs, name, digest, size):
+                    pass
+            except FileNotFoundError:
+                if row is not None:
+                    raise IntakeStorageError("accepted recording spool file is missing") from None
+                # All code paths creating this destination are serialized by SQLite.
+                os.rename(stage, name, src_dir_fd=blobs, dst_dir_fd=blobs)
+            # Also required for a reused orphan from an interrupted earlier accept.
+            os.fsync(blobs)
         if row is None:
             job_id, state = new_id(), "queued" if kind == "audio" else "archived"
             db.execute(
@@ -586,6 +665,86 @@ class RecordingIntake:
                 (collection_channel_id, source, source_id, job_id),
             )
         return Receipt(job_id, row is not None, state)
+
+    @staticmethod
+    def _install_split(db: sqlite3.Connection) -> int:
+        # Arm before the first delivery, even when automatic processing is paused.
+        # Existing combined jobs and a previously established split boundary survive.
+        db.execute("""CREATE TABLE IF NOT EXISTS processor_cutover (
+            singleton INTEGER PRIMARY KEY CHECK (singleton=1), through_seq INTEGER NOT NULL
+        )""")
+        db.execute(
+            "INSERT OR IGNORE INTO processor_cutover SELECT 1, COALESCE(MAX(seq), 0) FROM jobs"
+        )
+        db.execute("""CREATE TABLE IF NOT EXISTS processor_selection (
+            job_id TEXT PRIMARY KEY REFERENCES jobs(id),
+            speech INTEGER NOT NULL CHECK(speech IN (0,1)),
+            ambient INTEGER NOT NULL CHECK(ambient IN (0,1))
+        )""")
+        return db.execute("SELECT through_seq FROM processor_cutover").fetchone()[0]
+
+    @staticmethod
+    def _freeze_processors(
+        db: sqlite3.Connection, job_id: str, phases: tuple[RecordingPhase, ...]
+    ) -> None:
+        # Only an activated split spool has this table. Legacy installations keep
+        # their combined jobs, and previously accepted duplicates are never changed.
+        if not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='processor_selection'"
+        ).fetchone():
+            return
+        db.execute(
+            "INSERT INTO processor_selection VALUES (?,?,?)",
+            (job_id, "speech" in phases, "ambient" in phases),
+        )
+
+    def original_id(self, job_id: str) -> str | None:
+        with self._db() as db:
+            if not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='material_references'"
+            ).fetchone():
+                return None
+            row = db.execute(
+                "SELECT receipt_id FROM material_references WHERE job_id=?", (job_id,)
+            ).fetchone()
+            if row and str(uuid.UUID(row[0])) != row[0]:
+                raise IntakeStorageError("invalid stored original reference")
+            return row[0] if row else None
+
+    def material_finished(self, source: str, receipt_id: str) -> bool:
+        # A failed anchor is final. An unknown commit, paused stage or a missing
+        # stage row must never allow the sole input to disappear.
+        with self._db() as db:
+            if not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='processor_jobs'"
+            ).fetchone():
+                return False
+            row = db.execute(
+                """SELECT j.state, s.speech, s.ambient,
+                (SELECT count(*) FROM processor_jobs p WHERE p.job_id=j.id
+                 AND p.state IN ('succeeded','failed')
+                 AND ((p.phase='speech' AND s.speech) OR (p.phase='ambient' AND s.ambient)))
+                FROM material_references r JOIN jobs j ON j.id=r.job_id
+                JOIN processor_selection s ON s.job_id=j.id
+                WHERE r.receipt_id=? AND j.collection_channel_id=?""",
+                (receipt_id, source),
+            ).fetchone()
+            return bool(
+                row
+                and (
+                    row[0] == "failed" or (row[0] == "succeeded" and row[1] + row[2] == row[3] > 0)
+                )
+            )
+
+    def material_status(self, source: str, receipt_id: str) -> dict[str, object] | None:
+        """Resolve an already authorized account material, not an arbitrary spool ID."""
+        with self._db() as db:
+            row = db.execute(
+                "SELECT job_id FROM source_bindings WHERE collection_channel_id=? "
+                "AND source='source_material' AND source_id=?",
+                (source, f"source-material-v1:{receipt_id}"),
+            ).fetchone()
+        return self.get(row[0]) if row else None
 
     def get(self, id: str) -> dict[str, object] | None:
         """Public status projection. No source metadata, file refs, or recognition results."""
@@ -804,6 +963,8 @@ class RecordingWorker:
         self._intake = intake
         self._skip_through = max(intake._cutover(), after)
         self._lease = object()
+        self._runnable = PHASES
+        self._claim_after = self._skip_through
         self._active = True
         self._lock_root = lock_root
         self._withdraw_ready: Callable[[], None] | None = None
@@ -870,15 +1031,20 @@ class RecordingWorker:
                 (self._skip_through,),
             )
 
-    def enable_split_processors(self, *, recover: bool) -> int:
+    def enable_split_processors(
+        self, *, recover: bool, runnable: tuple[RecordingPhase, ...] = PHASES
+    ) -> int:
         """Install additive state under the worker lease. Existing receipts keep their pipeline."""
         self._require_active()
         with self._intake._db(write=True) as db:
-            db.execute("""CREATE TABLE IF NOT EXISTS processor_cutover (
-                singleton INTEGER PRIMARY KEY CHECK (singleton=1), through_seq INTEGER NOT NULL
-            )""")
-            db.execute(
-                "INSERT OR IGNORE INTO processor_cutover SELECT 1, COALESCE(MAX(seq), 0) FROM jobs"
+            through = self._intake._install_split(db)
+            self._runnable = runnable
+            # A legacy combined batch cannot safely run just one phase. Hold it
+            # intact until both are permitted, without head-of-line blocking.
+            self._claim_after = (
+                self._skip_through
+                if set(runnable) == set(PHASES)
+                else max(self._skip_through, through)
             )
             db.execute("""CREATE TABLE IF NOT EXISTS processor_jobs (
                 job_id TEXT NOT NULL REFERENCES jobs(id),
@@ -895,29 +1061,41 @@ class RecordingWorker:
             )
             if recover:
                 self._recover_processors(db)
-            return db.execute("SELECT through_seq FROM processor_cutover").fetchone()[0]
+            return through
 
     def _recover_processors(self, db: sqlite3.Connection) -> None:
-        db.execute(
-            "UPDATE processor_jobs SET state='blocked', error='commit_unknown' "
-            "WHERE state='committing'"
-        )
-        db.execute(
-            "UPDATE processor_jobs SET state='failed', error='retry_exhausted' "
-            "WHERE state='processing' AND attempts>=?",
-            (_MAX_ATTEMPTS,),
-        )
-        db.execute(
-            "UPDATE processor_jobs SET state='queued', ready_at=0, error='interrupted' "
-            "WHERE state='processing'"
-        )
+        for phase in self._runnable:
+            db.execute(
+                "UPDATE processor_jobs SET state='blocked', error='commit_unknown' "
+                "WHERE state='committing' AND phase=?",
+                (phase,),
+            )
+            db.execute(
+                "UPDATE processor_jobs SET state='failed', error='retry_exhausted' "
+                "WHERE state='processing' AND attempts>=? AND phase=?",
+                (_MAX_ATTEMPTS, phase),
+            )
+            db.execute(
+                "UPDATE processor_jobs SET state='queued', ready_at=0, error='interrupted' "
+                "WHERE state='processing' AND phase=?",
+                (phase,),
+            )
 
     @staticmethod
     def _enqueue_processors(db: sqlite3.Connection, job_id: str, result: _Result) -> None:
         if SPLIT_SETTINGS_KEY in result:
+            # Pre-upgrade anchors had both stages implicitly enabled. Selection
+            # lives beside the job, so retries and commit-proof recovery see it too.
+            selection = None
+            if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='processor_selection'"
+            ).fetchone():
+                selection = db.execute(
+                    "SELECT speech,ambient FROM processor_selection WHERE job_id=?", (job_id,)
+                ).fetchone()
             db.executemany(
                 "INSERT OR IGNORE INTO processor_jobs(job_id, phase) VALUES (?, ?)",
-                ((job_id, "speech"), (job_id, "ambient")),
+                ((job_id, phase) for phase in PHASES if selection is None or selection[phase]),
             )
 
     def run_processor(self, prepare: _StagePrepare, publish: _StagePublish) -> bool:
@@ -929,8 +1107,9 @@ class RecordingWorker:
                 "FROM processor_jobs AS p JOIN jobs ON jobs.id=p.job_id "
                 "WHERE jobs.state='succeeded' AND jobs.seq>? "
                 "AND p.state='queued' AND p.ready_at<=? "
+                "AND p.phase IN (SELECT value FROM json_each(?)) "
                 "ORDER BY jobs.seq, p.phase DESC LIMIT 1",
-                (self._skip_through, time.time()),
+                (self._skip_through, time.time(), json.dumps(self._runnable)),
             ).fetchone()
             if row is None:
                 return False
@@ -947,7 +1126,7 @@ class RecordingWorker:
         error = None
         if result is None:
             try:
-                with self.open_audio(job) as audio:
+                with self.open_audio(job, phase=phase) as audio:
                     prepared = prepare(job, audio, phase, json.loads(row["result"]))
                 result = _result_wire(prepared)
             except IntakeStorageError:
@@ -958,7 +1137,7 @@ class RecordingWorker:
                 error = "processing_retry" if attempt < _MAX_ATTEMPTS else "retry_exhausted"
                 ready_at = time.time() + 2**attempt if attempt < _MAX_ATTEMPTS else 0.0
         else:
-            with self.open_audio(job):
+            with self.open_audio(job, phase=phase):
                 pass
         if error is None:
             assert result is not None
@@ -1017,8 +1196,9 @@ class RecordingWorker:
                 "SELECT jobs.*, p.phase, p.attempts AS stage_attempt, p.result AS stage_result "
                 "FROM processor_jobs AS p JOIN jobs ON jobs.id=p.job_id "
                 "WHERE jobs.seq>? AND p.state='blocked' AND p.ready_at<=? "
+                "AND p.phase IN (SELECT value FROM json_each(?)) "
                 "ORDER BY p.ready_at, jobs.seq LIMIT 1",
-                (self._skip_through, time.time()),
+                (self._skip_through, time.time(), json.dumps(self._runnable)),
             ).fetchone()
             if row is None:
                 return False
@@ -1049,7 +1229,7 @@ class RecordingWorker:
             job = db.execute(
                 "SELECT * FROM jobs WHERE state='queued' AND seq>? AND kind='audio' "
                 "AND ready_at<=? ORDER BY seq LIMIT 1",
-                (self._skip_through, time.time()),
+                (self._claim_after, time.time()),
             ).fetchone()
             if job is None:
                 return None
@@ -1064,12 +1244,15 @@ class RecordingWorker:
         media = job["media"]
         if media not in _AUDIO or job["kind"] != "audio":
             raise IntakeStorageError("invalid stored recording media")
+        reference = self._intake.original_id(job["id"])
         return RecordingJob(
             job["id"],
             job["started_at"],
             job["ended_at"],
             media,
-            f"{_BLOBS}/{_blob_name(job['digest'], media)}",
+            f"materials/{reference}/content{_AUDIO[media]}"
+            if reference
+            else f"{_BLOBS}/{_blob_name(job['digest'], media)}",
             job["digest"],
             job["size"],
             attempt,
@@ -1114,9 +1297,43 @@ class RecordingWorker:
             return False
 
     @contextmanager
-    def open_audio(self, job: RecordingJob) -> Iterator[BinaryIO]:
+    def open_audio(
+        self, job: RecordingJob, *, phase: RecordingPhase | None = None
+    ) -> Iterator[BinaryIO]:
         """A verified readonly stream, kept open for one pre-publication callback."""
         self._require_job(job)
+        reference = self._intake.original_id(job.id)
+        if reference is not None:
+            with self._intake._reference_stream() as (stage, audio):
+                try:
+                    reader = _reader.get()
+                    if reader is None:
+                        raise IntakeStorageError("original reader unavailable")
+                    reader(job.collection_channel_id, reference, job.sha256, job.size, stage)
+                    stage.seek(0)
+                    if _copy(stage, None, job.size) != (job.sha256, job.size):
+                        raise IntakeStorageError("invalid original bytes")
+                except Exception:
+                    # Failure before any model call or publication is not a failed
+                    # recognition attempt. Back off, keeping the original pinned.
+                    with self._intake._db(write=True) as db:
+                        query = (
+                            "UPDATE jobs SET attempts=attempts-1,state='queued',ready_at=? "
+                            "WHERE id=? AND state='processing' AND attempts=?"
+                        )
+                        args = (time.time() + 30, job.id, job.attempt)
+                        if phase is None:
+                            db.execute(query, args)
+                        else:
+                            db.execute(
+                                "UPDATE processor_jobs SET attempts=attempts-1,"
+                                "state='queued',ready_at=? WHERE job_id=? AND state='processing' "
+                                "AND attempts=? AND phase=?",
+                                (*args, phase),
+                            )
+                    raise IntakeStorageError("original reader unavailable") from None
+                yield audio
+            return
         with (
             self._intake._directories() as (_, blobs),
             _verified_blob(

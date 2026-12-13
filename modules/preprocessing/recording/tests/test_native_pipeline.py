@@ -740,3 +740,108 @@ def test_recording_worker_native_publication(tmp_path: Path, response: str) -> N
         assert worker.get_result(receipt.id) == frozen
         remote.write.assert_not_called()
     assert provider.calls == ["asr", "speaker", "ambient"]
+
+
+def test_material_reference_single_original_across_split_processors(tmp_path, monkeypatch):
+    import time
+
+    from ear_adapter.material_processing import enqueue_audio, reference_reader
+    from ear_adapter.recording_intake import IntakeStorageError
+    from ear_contracts.source_material import Material
+    from ear_materials import Inbox, MaterialConflict, Policy, Route
+    from ear_materials.originals import OriginalRequest
+
+    intake = RecordingIntake(tmp_path / "spool")
+    intake.arm_new_uploads()
+    with intake.worker() as worker:
+        worker.enable_split_processors(recover=True)
+    root = tmp_path / "materials"
+    root.mkdir(mode=0o700)
+    inbox = Inbox(root)
+    source = "phone:synthetic"
+    material = Material(
+        kind="recording_audio",
+        version=1,
+        material_id="test",
+        captured_at=format_utc(START),
+        media_type="audio/wav",
+    )
+    policy = Policy(
+        [
+            Route(
+                source=source,
+                kind=material.kind,
+                versions=(1,),
+                target="speech",
+                max_bytes=len(WAV),
+            )
+        ]
+    )
+    rid = inbox.accept(source, material, io.BytesIO(WAV), policy).id
+
+    def crash(job, stream):
+        assert enqueue_audio(intake, job, stream, processor_settings={}, reference=True) == "hold"
+        raise RuntimeError("handoff interrupted")
+
+    with pytest.raises(RuntimeError, match="handoff interrupted"):
+        inbox.deliver_once("speech", crash)
+
+    def enqueue(job, stream):
+        return enqueue_audio(
+            intake,
+            job,
+            stream,
+            processor_settings={"speech_enabled": False, "ambient_enabled": False},
+            reference=True,
+        )
+
+    assert inbox.deliver_once("speech", enqueue) == "dispatched"
+    status = intake.material_status(source, rid)
+    assert status and not intake.material_status("phone:other", rid)
+    assert not list((intake.root / "blobs").iterdir())
+    delete = OriginalRequest(op="delete", id=rid)
+
+    def remove():
+        return inbox.originals(delete, sources={source}, finished=intake.material_finished)
+
+    with pytest.raises(MaterialConflict):
+        remove()
+
+    def reader(*args):
+        inbox.copy_reference("speech", *args)
+
+    store = MemoryStorage().client("adapter")
+    publisher = NativeRecordingPublication(store)
+    config = AdapterConfig(adapter_version=NATIVE_ADAPTER_VERSION)
+    speech = NativeRecordingPreparation(_FakeProvider(), config, lambda _j, _f: END - START)
+    ambient = NativeRecordingPreparation(
+        _FakeProvider(asr_result=ASRResult("complete")), config, lambda _j, _f: END - START
+    )
+
+    def anchor(job, audio):
+        assert job.relative_path == f"materials/{rid}/content.wav"
+        return speech(job, audio, phase="anchor") | {SPLIT_SETTINGS_KEY: {}}
+
+    def prepare(job, audio, phase, frozen):
+        return (speech if phase == "speech" else ambient)(job, audio, phase=phase)
+
+    with intake.worker() as worker, pytest.raises(IntakeStorageError):
+        worker.run_one(anchor, publisher)
+    pending = intake.material_status(source, rid)
+    assert pending and pending["state"] == "queued" and pending["attempts"] == 0
+    with pytest.raises(MaterialConflict):
+        remove()
+    later = time.time() + 60
+    monkeypatch.setattr(time, "time", lambda: later)
+    with reference_reader(reader), intake.worker() as worker:
+        assert worker.run_one(anchor, publisher)
+        assert worker.run_processor(prepare, publisher.publish_stage)
+        with pytest.raises(MaterialConflict):
+            remove()
+    intake = RecordingIntake(intake.root, create=False)
+    with reference_reader(reader), intake.worker() as worker:
+        assert worker.run_processor(prepare, publisher.publish_stage)
+    assert remove() == {}
+    assert not list((intake.root / "blobs").iterdir())
+    for kind in ("audio_ref", "transcript_segment", "ambient_sound"):
+        assert len(store.query(Query(kind)).items) == 1

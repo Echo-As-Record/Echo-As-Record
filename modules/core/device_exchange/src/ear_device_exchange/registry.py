@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import stat
 from collections.abc import Iterator
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
+from uuid import uuid4
 
 
 class ExchangeError(Exception):
@@ -17,6 +19,30 @@ class ExchangeError(Exception):
     def __init__(self, code: str) -> None:
         self.code = code
         super().__init__(code)
+
+
+def issue_device_id(device_type: str) -> str:
+    # Every previous service issued uuid4().hex. Keep those IDs opaque and
+    # unchanged; the desktop namespace cannot overlap any legacy issuance.
+    if device_type == "phone":
+        return uuid4().hex
+    if device_type == "desktop":
+        return "desktop_" + uuid4().hex
+    raise ExchangeError("invalid_request")
+
+
+def device_type_for(device_id: str) -> str:
+    if not isinstance(device_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", device_id):
+        raise ExchangeError("unavailable")
+    if device_id.startswith("desktop_"):
+        if not re.fullmatch(r"desktop_[0-9a-f]{32}", device_id):
+            raise ExchangeError("unavailable")
+        return "desktop"
+    return "phone"
+
+
+def material_source(device_id: str) -> str:
+    return f"{device_type_for(device_id)}:{device_id}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +56,7 @@ class Device:
     def view(self) -> dict[str, str | int]:
         return {
             "device_id": self.device_id,
+            "device_type": device_type_for(self.device_id),
             "endpoint_id": self.endpoint_id,
             "name": self.name,
             "paired_at": self.paired_at,
@@ -188,7 +215,7 @@ class Registry:
         # Revocation ends upload authority, not ownership of previously received materials.
         with self.connect(readonly=True) as db:
             return {
-                "phone:" + row[0]
+                material_source(row[0])
                 for row in db.execute(
                     "SELECT device_id FROM exchange_devices_v1 WHERE account=?", (account,)
                 )

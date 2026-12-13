@@ -188,6 +188,27 @@ def installations(config: dict, catalog, *, source):
         )
 
 
+def audio_route(backend, plan, subject: str) -> str:
+    """Resolve the account's activation and switches, never its model or tokens."""
+    catalog, installed = plan
+    matches = [i for i in installed if i.source is not None]
+    if not matches:
+        return "originals"
+    if len(matches) != 1:
+        raise ValueError("ambiguous material receiver")
+    item = matches[0]
+    live = backend.live.get(subject)
+    if live is None or live[0].plan.subject != subject:
+        raise _Revoked
+    controls = AccountModuleControls(backend.inventory.policy_root, subject, catalog)
+    bound = controls.bind_for_task(item.identifier)()
+    if bound is None:
+        return "originals"
+    return item.adapter.audio_route(
+        live[0].root / "spool", subject, item.options, bound.global_settings.values
+    )
+
+
 class _Revoked(Exception):
     """Not an OSError: settings I/O failures are a separate failure mode."""
 
@@ -294,6 +315,19 @@ class ModuleHost:
                             )
             if item.source is not None:
                 available["material.recording_audio"] = 1
+
+                def read_original(source, receipt_id, digest, size, output):
+                    # Bind the subject and target on the host. No database handle,
+                    # arbitrary source path or write capability goes to the model.
+                    with self.directory.device_admission(subject, prebound=False) as allowed:
+                        if not allowed or stopping():
+                            raise _Revoked
+                        origin = item.source.account_inbox(subject)
+                        if origin is None:
+                            raise _Revoked
+                        origin.copy_reference("speech", source, receipt_id, digest, size, output)
+
+                ports["material.recording_audio"] = read_original
             try:
                 selected = resolve_bindings(
                     item.declaration, granted=item.granted, available=available

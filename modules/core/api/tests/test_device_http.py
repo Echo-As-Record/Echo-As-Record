@@ -48,7 +48,8 @@ class Exchange(NoAdminCalls):
     async def list_devices(self, account):
         return [{"device_id": account + "-device", "name": account}]
 
-    async def create_invitation(self, account):
+    async def create_invitation(self, account, *, device_type="phone"):
+        self.invited = (account, device_type)
         return {
             "link": f"ear-device-pair:?origin={PUBLIC}&token={account}-{TICKET}",
             "expires_at": 1,
@@ -106,7 +107,8 @@ def test_invitation_returns_scannable_matrix(fresh_env):
     pytest.importorskip("qrcode")
     enable_external(fresh_env)
     config = multiuser.MultiuserSettings.model_validate(fresh_env.config)
-    app = multiuser.create_multiuser_app(config, device_exchange=Exchange())
+    exchange = Exchange()
+    app = multiuser.create_multiuser_app(config, device_exchange=exchange)
     with TestClient(app, base_url=PUBLIC) as web:
         response = web.post(
             "/v1/devices/invitations", headers=auth(fresh_env.admin) | {"Origin": PUBLIC}
@@ -116,6 +118,50 @@ def test_invitation_returns_scannable_matrix(fresh_env):
         result = response.json()
         assert result["link"].endswith("operator-" + TICKET)
         assert result["qr"] and len(set(map(len, result["qr"]))) == 1
+        assert exchange.invited == ("operator", "phone")
+        url = "/v1/devices/invitations"
+        h = auth(fresh_env.admin) | {"Origin": PUBLIC}
+        for payload in ({}, {"device_type": "phone"}, {"device_type": "desktop"}):
+            assert web.post(url, headers=h, json=payload).status_code == 201
+            assert exchange.invited == ("operator", payload.get("device_type", "phone"))
+        for payload in (
+            {"account": "foreign"},
+            {"device_type": True},
+            {"device_type": "tablet"},
+            {"device_type": None},
+            {"source": "desktop:forged"},
+        ):
+            assert web.post(url, headers=h, json=payload).status_code == 422
+        assert web.post(url + "?device_type=desktop", headers=h).status_code == 422
+        assert web.post(url, headers=h, content=b"{}").status_code == 422
+        assert (
+            web.post(
+                url,
+                headers=h | {"Content-Type": "application/json"},
+                content=b'{"device_type":"desktop","device_type":"phone"}',
+            ).status_code
+            == 422
+        )
+        assert (
+            web.post(url, headers={"Origin": PUBLIC}, json={"device_type": "desktop"}).status_code
+            == 401
+        )
+        assert (
+            web.post(
+                url, headers=auth(fresh_env.admin), json={"device_type": "desktop"}
+            ).status_code
+            == 403
+        )
+        redeem = {
+            "token": TICKET,
+            "endpoint_id": ENDPOINT,
+            "name": "phone",
+            "device_type": "desktop",
+        }
+        assert (
+            web.post("/v1/devices/redeem", headers={"Origin": PUBLIC}, json=redeem).status_code
+            == 422
+        )
         assert any("1" in row for row in result["qr"])
 
 

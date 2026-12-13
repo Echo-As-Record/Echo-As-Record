@@ -5,11 +5,13 @@ doc-type: reference
 
 # 设备交换：EarLink 材料提交
 
-设备交换是可选核心能力。手机主动连接新版 Ear，使用现有 EarLink SDK 的双向控制流和附件流。业务层不区分 PC 与服务器角色。收件、分派和结果浏览继续由各自模块负责。此入口不使用旧 `recording.import`，不复用旧配对，不代替现有 HTTPS 上传。
+设备交换是可选核心能力。手机或电脑主动连接新版 Ear，使用现有 EarLink SDK 的双向控制流和附件流。业务层不区分 PC 与服务器角色。收件、分派和结果浏览继续由各自模块负责。此入口不使用旧 `recording.import`，不复用旧配对，不代替现有 HTTPS 上传。
 
 ## 网页配对与权限
 
 在已登录的 Ear HTTPS 页面打开「设置 → 我的设备」。`POST /v1/devices/invitations` 创建短时一次性邀请，返回可扫描的二维码矩阵及可粘贴文本 `ear-device-pair:?origin=…&token=…`。邀请码不是账号令牌；只能在该实例兑换，且不应复制到日志或第三方网页。
+
+邀请由个人账号以 Bearer 和同源 `Origin` 创建。手机用空请求体或 `{}`，电脑用 `Content-Type: application/json` 和 `{"device_type":"desktop"}`。桌面应用为自己配对时使用电脑邀请；给手机展示的二维码另建手机邀请。使用自定义实例时先确认 HTTPS origin，不把账号令牌放入二维码。`GET /v1/devices` 返回的 `device_type` 为 `phone` 或 `desktop`，来源为 `<device_type>:<device_id>`。设备 ID 视为不透明字符串。旧设备保持手机身份；撤销后同一端点也不能换类型或账号重配。不得在兑换或上传时自选类型、来源或账号。
 
 设备在本机保存自己的 EarLink 密钥。它通过已确认的同源 HTTPS 向 `POST /v1/devices/redeem` 提交 `token`、`endpoint_id`、`name`，请求带同源 `Origin` 而不带账号令牌。服务端返回 SDK 邀请 `invite`、设备 ID `device_id`。仅在 Iroh 认证的端点符合预登记身份时允许配对；网页展示的邀请不直接授予业务或管理员令牌。普通用户只能列出、撤销自己登记的设备。撤销不删除已收材料。
 
@@ -48,10 +50,17 @@ attachment: {name, size, sha256}
 
 元数据遵循[现有材料契约](../../contracts/source-material/source-material-v1.schema.json)。`material_id` 在同一来源内固定，`capture_id` 用于关联同一采集段，不合并收件。首轮格式：
 
-- `recording_audio` v1：手机发送 `audio/mp4` 原始 M4A；服务端也接受 `audio/wav`。材料送已有录音分派。
+- `recording_audio` v1：手机和电脑发送 `audio/mp4` 原始 `.m4a`（AAC、16 kHz 单声道、32 kbps、连续录音每 30 分钟封段，单附件最多 256 MiB），`sha256` 为小写十六进制。服务端也接受 `audio/wav`。无须同时发送 GPS 或 Context。
 - `recording_context` v1：`application/gzip`，保存原始 gzip JSONL；独立归档，不自动生成 GPS 或手机状态记录。没有 Context 授权时不产生该材料。
 
 `prepare` 返回 `{upload_required:true}`，或在持久材料已存在时返回 `{upload_required:false,receipt:{id,state,duplicate}}`。附件流 ACK 不等于收件。`submit` 的 `{id,state,duplicate}` 才是材料持久回执；`accepted`/`dispatched` 不代表转写或笔记已生成，`rejected` 不允许清理本地原始材料。业务错误返回 `{error:…}`。重试沿用原材料 ID、元数据和附件；不要用变更的内容覆盖同一材料 ID。两个附件可以分别完成，不用为了 Context 再次入队已确认的音频。
+
+## 三端联调顺序
+
+1. 桌面主进程保管账号凭据，手机和桌面各自持久保存端点密钥。断网补传使用原 `material_id` 和原文件；同一账号两台设备即使发相同 ID 也有独立回执。现有手机到桌面直连保留；仅替换旧 multipart 上传的 URL 不能适配 EarLink。
+2. 个人账号调用[原件接口](../../modules/core/api/README.md#设备收件原件)核对来源、分段播放、独立处理状态与关联记录。设备凭据不得用于查询。服务端接入并不代表两个独立客户端仓库的发布版本已实现该流程。
+3. 以个人身份读取 `GET /v1/web-views`，只打开该实例实际发布的同源应用。时序记录 `sequential_records` 对应 `/results/?view=module&item=sequential-records`（加 `&panel=recordings` 进入设备录音）；活动与笔记 `activity_notes` 对应 `/results/?view=module&item=activity-notes`，可手动提取。复用已认证的同源页面会话，不能把 Bearer 拼进链接、传给模块脚本或用发现响应替代授权。
+4. 验收使用两账号和合成音频，验证跨账号查询与删除均不可见、断线重传不重复建任务、暂停转写时环境音仍可完成、恢复后只补待办。终态删除后复查记录保留，设备原件不变。处理开关见[内置录音运行时](../../modules/preprocessing/recording/README.md#自足录音发行包)。
 
 ## 本地或隔离验收配置
 

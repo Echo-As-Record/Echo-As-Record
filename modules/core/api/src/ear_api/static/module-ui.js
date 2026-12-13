@@ -1,4 +1,4 @@
-/* Browser-only mounting helpers and the shared transcript editor route guard. */
+/* Browser-only mounting helpers and narrow shared routes for the sequential reader. */
 (function (root, factory) {
   'use strict';
   if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -37,13 +37,62 @@
     if (method === 'PATCH') return match[2] === '/text';
     return method === 'GET' && (!match[2] || /^\/history\?after_version=\d{1,10}&limit=10$/.test(match[2]));
   }
+  const receiptId = id => typeof id === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id);
+  const deviceSource = value => typeof value === 'string' && value.length <= 128 && /^(phone|desktop):[A-Za-z0-9_-]+$/.test(value);
+  const MAX_AUDIO = 256 * 1024 * 1024;
+  function materialRequest(method, path) {
+    if (typeof path !== 'string' || path.length > 4096 || /[\s#]/.test(path)) return false;
+    const [base, raw] = path.split('?'), params = new URLSearchParams(raw);
+    if (raw !== undefined && (!raw || path !== base + '?' + params)) return false;
+    const keys = [...params.keys()];
+    if (new Set(keys).size !== keys.length) return false;
+    if (base === '/v1/materials') {
+      if (method !== 'GET' || params.get('kind') !== 'recording_audio' ||
+          keys.some(k => !['kind','source','since','until','before'].includes(k)) ||
+          (params.has('source') && !deviceSource(params.get('source'))) ||
+          (params.has('before') && !receiptId(params.get('before')))) return false;
+      if (!params.has('since') && !params.has('until')) return true;
+      const start = utc(params.get('since')), end = utc(params.get('until'));
+      return start !== null && end !== null && start < end && end - start <= 26 * 3600000;
+    }
+    const match = /^\/v1\/materials\/([^/]+)(?:\/(content|processing|records))?$/.exec(base);
+    if (!match || !receiptId(match[1])) return false;
+    if (method === 'DELETE') return !match[2] && !keys.length;
+    if (method !== 'GET' || !match[2]) return false;
+    if (!keys.length) return true;
+    return match[2] === 'records' && keys.length === 2 && ['transcript','ambient'].includes(params.get('part')) && validCursor(params.get('cursor'));
+  }
+  async function recordingBlob(win, res) {
+    const bytes = Number(res.headers.get('content-length')), type = res.headers.get('content-type');
+    if (res.status !== 200 || !Number.isSafeInteger(bytes) || bytes <= 0 || bytes > MAX_AUDIO ||
+        !['audio/mp4','audio/wav'].includes(type) || !res.body) {
+      await res.body?.cancel(); throw Error('Unexpected recording');
+    }
+    const reader = res.body.getReader(), parts = [];
+    let read = 0;
+    try {
+      while (true) {
+        const {done, value} = await reader.read();
+        if (done) break;
+        read += value.byteLength;
+        if (read > bytes) { await reader.cancel(); throw Error('Recording exceeds announced size'); }
+        parts.push(value);
+      }
+      if (read !== bytes) throw Error('Incomplete recording');
+      return new win.Blob(parts, {type});
+    } finally { reader.releaseLock(); }
+  }
   function scopedRequest(win, allows, getToken, authFailure = () => {}, queryModule = null) {
     return async (path, signal, {method: requested, body, headers, timeout = 15000} = {}) => {
       const method = requested ?? (body === undefined ? 'GET' : 'POST');
       if (!allows(method,path)) throw Error('Unexpected module request');
-      const shared = queryModule === 'sequential_records' && transcriptRequest(method,path);
+      const material = typeof path === 'string' && path.startsWith('/v1/materials');
+      if (material && (queryModule !== 'sequential_records' || !materialRequest(method,path) ||
+          body !== undefined || headers !== undefined)) throw Error('Unexpected recording request');
+      const binary = material && path.endsWith('/content');
+      const shared = material || (queryModule === 'sequential_records' && transcriptRequest(method,path));
       if (method !== (body === undefined ? 'GET' : 'POST') &&
-          !(shared && method === 'PATCH' && typeof body === 'string')) throw Error('Unexpected module method');
+          !(material && method === 'DELETE') && !(shared && method === 'PATCH' && typeof body === 'string')) throw Error('Unexpected module method');
       if (queryModule !== null && !shared) {
         const localQuery = typeof path === 'string' && /^\/v1\/[a-z][a-z0-9-]*(?:\/[a-z0-9-]+)*(?:\?[^\s#]*)?$/.test(path);
         if (method !== 'GET' || !/^[a-z][a-z0-9_]{0,54}$/.test(queryModule) || !localQuery) {
@@ -52,7 +101,7 @@
         path = '/v1/apps/' + queryModule + path.slice(3);
       }
       const token = getToken(); // Do not expose the token to the adapter.
-      const requestHeaders = {Accept:'application/json', ...headers};
+      const requestHeaders = {Accept:binary ? 'audio/mp4, audio/wav' : 'application/json', ...headers};
       if (token !== null) requestHeaders.Authorization = 'Bearer ' + token;
       const res = await win.fetch(path, {method, body, headers:requestHeaders,
         mode:'same-origin', redirect:'error', credentials:'omit', cache:'no-store', referrerPolicy:'no-referrer',
@@ -67,6 +116,11 @@
           }
         }
         throw {status:res.status};
+      }
+      if (binary) return recordingBlob(win, res);
+      if (material && method === 'DELETE') {
+        if (res.status !== 204) throw Error('Deletion not confirmed');
+        return null;
       }
       return res.json();
     };
@@ -114,5 +168,5 @@
     }
     return {$, refresh, list, detail, upload, status, listStatus, active, receiptItem};
   }
-  return {isId, validCursor, utc, manualWindowSeconds, windowLabel, windowMicros, fitsManualWindow, scopedRequest, errorText, uploadPanels};
+  return {isId, validCursor, utc, receiptId, deviceSource, materialRequest, MAX_AUDIO, manualWindowSeconds, windowLabel, windowMicros, fitsManualWindow, scopedRequest, errorText, uploadPanels};
 });

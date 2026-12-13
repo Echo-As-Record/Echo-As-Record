@@ -42,3 +42,29 @@ def test_runtime_report_does_not_treat_availability_as_a_grant():
         raise OSError
 
     assert builtins.Capability(True, interrupted).status() == (False, "runtime_not_ready")
+
+
+def test_only_recording_hook_receives_its_own_setting_reader(monkeypatch):
+    catalog = {
+        name: SimpleNamespace(
+            external=False,
+            manifest=SimpleNamespace(metadata=SimpleNamespace(category="preprocessing")),
+        )
+        for name in ("location_upload", "recording_upload")
+    }
+    seen = {}
+
+    def adapter(name):
+        def mount(app, **kwargs):
+            seen[name] = kwargs
+
+        return SimpleNamespace(mount_http=mount)
+
+    monkeypatch.setattr(builtins, "_installed", lambda: catalog)
+    monkeypatch.setattr(builtins, "provider", adapter)
+    builtins.mount_http(
+        None, catalog=catalog, enabled=lambda _: True, bind_settings=lambda module: lambda: module
+    )
+    assert "task_settings" not in seen["location_upload"]
+    assert seen["recording_upload"]["task_settings"]() == "recording_upload"
+    assert all("bind_settings" not in props for props in seen.values())

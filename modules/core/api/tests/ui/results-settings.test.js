@@ -42,7 +42,7 @@ function harness(item, handle, {admin = true, managedWorker = false, fallback = 
   const alternative = make('article'); alternative.dataset.settingId = 'preprocessing-modules';
   const account = make('article'); account.dataset.settingId = 'account';
   if (item === 'my-devices') {
-    for (const id of ['account-settings-link','my-devices-link','my-devices-add','my-devices-refresh',
+    for (const id of ['account-settings-link','my-devices-link','my-devices-add','my-devices-type','my-devices-refresh',
       'my-devices-status','my-devices-list','my-devices-invitation','my-devices-code','my-devices-qr']) nodes[id] = make('div');
     nodes['my-devices-link'].parentElement = make('li');
     nodes['my-devices-qr'].getContext = () => ({fillRect() {}});
@@ -186,6 +186,10 @@ test('device invitations are shown only in the logged-in panel and cleared when 
   node('add').fire('click'); await flush();
   assert.equal(node('code').value,invite);
   assert.equal(node('qr').hidden,false);
+  node('type').value = 'desktop'; node('type').fire('change');
+  assert.equal(node('code').value,'');
+  node('add').fire('click'); await flush();
+  assert.deepEqual(ui.calls.filter(c => c.url === '/v1/devices/invitations').map(c => c.body), [{},{device_type:'desktop'}]);
   node('list').find(e => e.tag === 'button')[0].fire('click'); await flush();
   assert.equal(node('list').childElementCount,0);
   ui.controller.hide();

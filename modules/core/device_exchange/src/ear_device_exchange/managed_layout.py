@@ -21,7 +21,13 @@ from typing import TYPE_CHECKING, Annotated, cast
 from ear_materials import Inbox
 from pydantic import BaseModel, ConfigDict, Field
 
-from ear_device_exchange.registry import ExchangeError, Registry, private_directory, private_file
+from ear_device_exchange.registry import (
+    ExchangeError,
+    Registry,
+    material_source,
+    private_directory,
+    private_file,
+)
 from ear_device_exchange.retention import _check_staging, inspect_peers
 
 if TYPE_CHECKING:
@@ -375,7 +381,7 @@ class ManagedLayout:
             ) as db:
                 db.execute("PRAGMA trusted_schema=OFF")
                 sources = {
-                    "phone:" + row[0]
+                    material_source(row[0])
                     for row in db.execute(
                         "SELECT device_id FROM exchange_devices_v1 WHERE account=?", (subject,)
                     )

@@ -38,8 +38,8 @@ class FakeExchange(NoAdminCalls):
     async def close(self):
         self.closed = True
 
-    async def create_invitation(self, account):
-        self.calls.append(("invite", account))
+    async def create_invitation(self, account, *, device_type="phone"):
+        self.calls.append(("invite", account, device_type))
         if account == "slow":
             try:
                 await asyncio.Future()
@@ -83,7 +83,7 @@ class FakeExchange(NoAdminCalls):
             return {"data": base64.b64encode(b"s" * n).decode("ascii")}
         item = {
             "id": _ORIGINAL,
-            "source": "phone:synthetic",
+            "source": "desktop:desktop_" + "f" * 32,
             "kind": "recording_audio",
             "version": 1,
             "media_type": "audio/mp4",
@@ -99,6 +99,10 @@ class FakeExchange(NoAdminCalls):
     async def list_devices(self, account):
         self.calls.append(("list", account))
         row = {"device_id": "test-device", "endpoint_id": _ENDPOINT, "name": "手机", "paired_at": 3}
+        if account == "desktop":
+            return [row | {"device_id": "desktop_" + "f" * 32, "device_type": "desktop"}]
+        if account == "invalid_type":
+            return [row | {"device_type": "tablet"}]
         if account == "oversize":
             # Individually valid fields, but serialized aggregate exceeds the byte limit.
             return [row | {"device_id": str(i), "name": "耳" * 64} for i in range(512)]
@@ -147,11 +151,19 @@ def test_real_uds_round_trip_and_owner_guard(tmp_path):
         async with run_uds(path, fake):
             assert fake.started
             assert (await proxy.create_invitation("alice"))["expires_at"] == 123
+            assert (await proxy.create_invitation("alice", device_type="desktop"))[
+                "expires_at"
+            ] == 123
+            with pytest.raises(SocketExchangeError, match="invalid_request"):
+                await proxy.create_invitation("alice", device_type="laptop")
             assert await proxy.redeem(_TOKEN, _ENDPOINT, "手机") == {
                 "invite": "earlink-pair:synthetic",
                 "device_id": "test-device",
             }
             assert (await proxy.list_devices("alice"))[0]["paired_at"] == 3
+            assert (await proxy.list_devices("desktop"))[0]["device_type"] == "desktop"
+            with pytest.raises(SocketExchangeError, match="unavailable"):
+                await proxy.list_devices("invalid_type")
             assert (await proxy.list_materials("alice", 75))["items"][0]["size"] == 1234
             with pytest.raises(SocketExchangeError, match="unavailable"):
                 await proxy.list_materials("broken", None)
@@ -178,9 +190,12 @@ def test_real_uds_round_trip_and_owner_guard(tmp_path):
                 await proxy.list_devices("alice")
         assert fake.closed
         assert fake.calls == [
-            ("invite", "alice"),
+            ("invite", "alice", "phone"),
+            ("invite", "alice", "desktop"),
             ("redeem", _TOKEN, _ENDPOINT, "手机"),
             ("list", "alice"),
+            ("list", "desktop"),
+            ("list", "invalid_type"),
             ("materials", "alice", 75),
             ("materials", "broken", None),
             ("revoke", "alice", "absent"),
@@ -216,6 +231,11 @@ def test_real_uds_rejects_wrong_auth_body_route_and_cleans_errors(tmp_path):
                 assert (
                     await client.post(p, headers=_AUTH, json={"account": "alice", "role": "admin"})
                 ).status_code == 422
+                for invalid in (None, "tablet", True, ["desktop"]):
+                    result = await client.post(
+                        p, headers=_AUTH, json={"account": "alice", "device_type": invalid}
+                    )
+                    assert result.status_code == 422
                 json_headers = _AUTH | {"content-type": "application/json"}
                 assert (
                     await client.post(
@@ -293,7 +313,13 @@ def test_originals_account_rpc_and_bounded_chunk(tmp_path):
         fake = FakeExchange()
         proxy = SocketExchange(path, bearer=_BEARER)
         await proxy.start()
-        page = OriginalRequest(op="list", source="phone:synthetic", limit=1)
+        page = OriginalRequest(
+            op="list",
+            source="desktop:desktop_" + "f" * 32,
+            limit=1,
+            since="2026-01-01T08:00:00+08:00",
+            until="2026-01-01T00:00:01Z",
+        )
         detail = OriginalRequest(op="detail", id=_ORIGINAL)
         chunk = OriginalRequest(op="chunk", id=_ORIGINAL, offset=1, length=CHUNK_SIZE)
         delete = OriginalRequest(op="delete", id=_ORIGINAL)
@@ -314,6 +340,8 @@ def test_originals_account_rpc_and_bounded_chunk(tmp_path):
                 ("broken", page),
                 ("alice", detail.model_copy(update={"id": "0" + _ORIGINAL[1:]})),
                 ("alice", page.model_copy(update={"source": "phone:other"})),
+                ("alice", OriginalRequest(op="list", since="2026-01-01T00:00:00.000001Z")),
+                ("alice", OriginalRequest(op="list", until="2026-01-01T00:00:00Z")),
             ]:
                 with pytest.raises(SocketExchangeError, match=r"^unavailable$"):
                     await proxy.originals(account, req)

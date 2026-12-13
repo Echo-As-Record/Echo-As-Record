@@ -5,9 +5,10 @@ import base64
 import gzip
 import hashlib
 import json
+import re
 import sqlite3
 import time
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -57,7 +58,7 @@ def make_exchange(tmp_path: Path, **kwargs):
 
     def route(subject: str, source: str, material: Material) -> tuple[Inbox, Route]:
         assert subject == "alice"
-        assert source.startswith("phone:")
+        assert source.startswith(("phone:", "desktop:"))
         return inbox, Route(
             source=source,
             kind=material.kind,
@@ -86,8 +87,12 @@ def args(name: str, body: bytes, *, context: bool = False, identifier: str | Non
     }
 
 
-async def token_for(exchange: DeviceExchange, account: str = "alice") -> str:
-    parsed = urlsplit(str((await exchange.create_invitation(account))["link"]))
+async def token_for(
+    exchange: DeviceExchange, account: str = "alice", *, device_type: str = "phone"
+) -> str:
+    parsed = urlsplit(
+        str((await exchange.create_invitation(account, device_type=device_type))["link"])
+    )
     assert parsed.scheme == "ear-device-pair"
     query = parse_qs(parsed.query)
     assert query["origin"] == ["https://ear.example.invalid"]
@@ -167,6 +172,8 @@ def test_context_commit_replay_conflict_and_revoke_after_restart(tmp_path, monke
         await exchange.start()
         try:
             device_id = await enroll(exchange, fake)
+            assert re.fullmatch(r"[0-9a-f]{32}", device_id)
+            assert (await exchange.list_devices("alice"))[0]["device_type"] == "phone"
             assert await exchange.list_devices("bob") == []
             assert not await exchange.revoke("bob", device_id)
             with pytest.raises(ExchangeError, match="forbidden"):
@@ -396,6 +403,174 @@ def test_account_disable_and_changed_staged_bytes(tmp_path, monkeypatch):
             assert await exchange.submit(_PEER, invalid_context) == {"error": "invalid_request"}
             active = False
             assert await exchange.prepare(_PEER, audio) == {"error": "forbidden"}
+        finally:
+            await exchange.close()
+
+    asyncio.run(run())
+
+
+def test_no_consumer_archives_only_authorized_audio(tmp_path, monkeypatch):
+    from ear_device_exchange import sdk
+    from ear_materials.originals import OriginalRequest
+
+    fake = FakeSDK()
+    monkeypatch.setattr(sdk, "build_sdk", lambda *_: fake)
+    exchange, inbox = make_exchange(
+        tmp_path, audio_route=lambda _: "originals", admit_account=lambda _: nullcontext()
+    )
+    body = b"synthetic archive"
+    payload = args("audio.m4a", body)
+
+    async def run():
+        await exchange.start()
+        try:
+            source = "phone:" + await enroll(exchange, fake)
+            assert await exchange.prepare(_PEER, args("audio.m4a", b"a" * 4097)) == {
+                "error": "forbidden"
+            }
+            assert await exchange.prepare(_PEER, payload) == {"upload_required": True}
+            stage(exchange, payload, body)
+            receipt = await exchange.submit(_PEER, payload)
+            assert receipt["state"] == "dispatched"
+            assert inbox.deliver_once("audio", lambda *_: pytest.fail()) == "idle"
+            assert (
+                inbox.originals(OriginalRequest(op="list"), sources={source})["items"][0]["id"]
+                == receipt["id"]
+            )
+            assert await exchange.prepare(_PEER, payload) == {
+                "upload_required": False,
+                "receipt": receipt | {"duplicate": True},
+            }
+        finally:
+            await exchange.close()
+
+    asyncio.run(run())
+
+
+def test_desktop_invitation_pins_type_across_restart_revoke_and_repair(tmp_path, monkeypatch):
+    from ear_device_exchange import sdk
+    from ear_materials.originals import OriginalRequest
+
+    fake = FakeSDK()
+    monkeypatch.setattr(sdk, "build_sdk", lambda *_: fake)
+    exchange, _ = make_exchange(
+        tmp_path,
+        audio_route=lambda _: "originals",
+        admit_account=lambda _: nullcontext(),
+        material_root=lambda _: tmp_path / "materials",
+    )
+    body = b"synthetic desktop recording"
+    payload = args("desktop.m4a", body)
+
+    async def run():
+        await exchange.start()
+        try:
+            with pytest.raises(ExchangeError, match="invalid_request"):
+                await exchange.create_invitation("alice", device_type="unknown")
+            desktop = await token_for(exchange, device_type="desktop")
+            phone = await token_for(exchange)
+            device_id = (await exchange.redeem(desktop, _PEER, "Phone"))["device_id"]
+            assert re.fullmatch(r"desktop_[0-9a-f]{32}", device_id)
+            assert await exchange.approve(SimpleNamespace(endpoint_id=_PEER))
+            fake.trust.add(_PEER)
+            source = "desktop:" + device_id
+            with pytest.raises(ExchangeError, match="forbidden"):
+                await exchange.redeem(phone, _PEER, "New name")
+            for key, spoof in (
+                ("source", "phone:other"),
+                ("device_type", "phone"),
+                ("device_id", "forged"),
+            ):
+                for invalid in (
+                    payload | {key: spoof},
+                    payload | {"material": payload["material"] | {key: spoof}},
+                ):
+                    assert await exchange.prepare(_PEER, invalid) == {"error": "invalid_request"}
+            assert await exchange.prepare(_PEER, payload) == {"upload_required": True}
+            stage(exchange, payload, body)
+            receipt = await exchange.submit(_PEER, payload)
+            assert receipt["state"] == "dispatched"
+            await exchange.close()
+            await exchange.start()
+            assert (await exchange.list_devices("alice"))[0]["device_type"] == "desktop"
+            assert not await exchange.revoke("bob", device_id)
+            assert await exchange.revoke("alice", device_id)
+            assert await exchange.prepare(_PEER, payload) == {"error": "forbidden"}
+            assert exchange._running().material_sources("alice") == {source}
+            assert (await exchange.list_materials("alice", None))["items"][0]["id"] == receipt["id"]
+            detail = OriginalRequest(op="detail", id=receipt["id"])
+            assert (await exchange.originals("alice", detail))["source"] == source
+            with pytest.raises(ExchangeError, match="not_found"):
+                await exchange.originals("bob", detail)
+            with pytest.raises(ExchangeError, match="forbidden"):
+                await exchange.redeem(await token_for(exchange), _PEER, "Phone")
+            again = await exchange.redeem(
+                await token_for(exchange, device_type="desktop"), _PEER, "Renamed"
+            )
+            assert again["device_id"] == device_id
+            assert await exchange.approve(SimpleNamespace(endpoint_id=_PEER))
+            fake.trust.add(_PEER)
+            assert await exchange.prepare(_PEER, payload) == {
+                "upload_required": False,
+                "receipt": receipt | {"duplicate": True},
+            }
+        finally:
+            await exchange.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("target", ["speech", "audio_both", "audio_speech", "audio_ambient"])
+def test_route_selected_at_final_admission_and_never_on_replay(tmp_path, monkeypatch, target):
+    from ear_device_exchange import sdk
+
+    fake = FakeSDK()
+    monkeypatch.setattr(sdk, "build_sdk", lambda *_: fake)
+    admitted = False
+    calls = []
+    selected = "originals"
+
+    @contextmanager
+    def admit(subject):
+        nonlocal admitted
+        assert subject == "alice"
+        admitted = True
+        try:
+            yield
+        finally:
+            admitted = False
+
+    def lookup(subject):
+        assert admitted and subject == "alice"
+        calls.append(selected)
+        if selected == "broken":
+            raise RuntimeError("private details")
+        return selected
+
+    exchange, inbox = make_exchange(tmp_path, audio_route=lookup, admit_account=admit)
+    body = b"synthetic recording"
+    payload = args("audio.m4a", body)
+
+    async def run():
+        nonlocal selected
+        await exchange.start()
+        try:
+            await enroll(exchange, fake)
+            assert await exchange.prepare(_PEER, payload) == {"upload_required": True}
+            stage(exchange, payload, body)
+            assert calls == []
+            for invalid in ("broken", "foreign_target"):
+                selected = invalid
+                assert await exchange.submit(_PEER, payload) == {"error": "unavailable"}
+                assert inbox.high_watermark() == 0
+            selected = target
+            result = await exchange.submit(_PEER, payload)
+            assert result["state"] == "accepted"
+            selected = "originals"
+            assert await exchange.submit(_PEER, payload) == result | {"duplicate": True}
+            assert calls == ["broken", "foreign_target", target]
+            assert inbox.deliver_once("audio", lambda *_: pytest.fail()) == "idle"
+            assert inbox.deliver_once(target, lambda *_: None) == "dispatched"
         finally:
             await exchange.close()
 

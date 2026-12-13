@@ -42,6 +42,7 @@ from ear_adapter.recording_intake import (
     WorkerBusy,
 )
 from ear_adapter.recording_worker import NativeRecordingPreparation, NativeRecordingPublication
+from ear_adapter.task_placement import PHASES
 
 _HELP = """Usage: ear-native-worker --arm-new-uploads /absolute/spool
        ear-native-worker --config /absolute/private.json [--once | --watch]
@@ -88,6 +89,7 @@ class Settings:
     module_state_dir: Path | None = None
     offline_sockets: tuple[Path, Path] | None = None
     # Bound only by the trusted bundled adapter; never accepted from CLI JSON.
+    runnable: tuple[RecordingPhase, ...] = PHASES
     resident: bool = False
     split_threshold: float | None = None
     generation: tuple[bool, int, int] | None = None
@@ -476,7 +478,9 @@ def _run(
                         if stop.requested:
                             return "stopped"
                     if bundled:
-                        split_through = worker.enable_split_processors(recover=True)
+                        split_through = worker.enable_split_processors(
+                            recover=True, runnable=settings.runnable
+                        )
                         if (
                             worker.run_processor(prepare_stage, publish.publish_stage)
                             or worker.reconcile_processor(publish.confirm_stage)

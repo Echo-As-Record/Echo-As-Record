@@ -44,7 +44,7 @@ from .test_source_timeline import legacy_record as record
 CONTROLS = "/v1/settings/module-controls"
 RECORDING = "recording_upload"
 LEGACY_DEVICES = {"moss_device": "cuda", "ecapa_device": "cpu", "panns_device": "cpu"}
-DEVICES = LEGACY_DEVICES | {
+LEGACY_SETTINGS = LEGACY_DEVICES | {
     "resident": True,
     "split_threshold": 1.0,
     "auto_process": True,
@@ -52,6 +52,13 @@ DEVICES = LEGACY_DEVICES | {
     "tokens_per_second": 32,
     "max_new_tokens": 2048,
 }
+STAGE_SWITCHES = {
+    "speech_enabled": True,
+    "ambient_enabled": True,
+    "speech_auto_process": True,
+    "ambient_auto_process": True,
+}
+DEVICES = LEGACY_SETTINGS | STAGE_SWITCHES
 MODEL = "/v1/settings/account-model"
 VIEWS = "/v1/web-views"
 UPLOAD = "/v1/recording-uploads"
@@ -768,6 +775,10 @@ def test_recording_stock_fields_are_admin_only_and_not_reported_applied(lane):
         for key, field in detail["fields"].items()
         if key in LEGACY_DEVICES
     )
+    for key in STAGE_SWITCHES:
+        switch = detail["fields"][key]
+        assert (switch["type"], switch["apply"]) == ("boolean", "live")
+        assert switch["default"] is True
     assert detail["fields"]["resident"]["type"] == "boolean"
     assert detail["fields"]["dynamic_tokens"]["type"] == "boolean"
     for name, low, high in (("tokens_per_second", 8, 128), ("max_new_tokens", 128, 2048)):
@@ -806,6 +817,7 @@ def test_recording_old_device_preferences_pick_up_processing_defaults(lane):
         {"split_threshold": True},
         {"split_threshold": 30.01},
         {"auto_process": 0},
+        *({key: 0} for key in STAGE_SWITCHES),
         {"dynamic_tokens": 0},
         {"tokens_per_second": 7},
         {"tokens_per_second": 129},
@@ -828,6 +840,32 @@ def test_recording_old_device_preferences_pick_up_processing_defaults(lane):
     binding = AccountModuleControls(controls, "preview-a", discover_installed_modules())
     task = binding.bind_for_task(RECORDING)()
     assert task is not None and task.global_settings.values == values
+
+
+def test_recording_stage_defaults_preserve_old_global_pause_and_revision(lane):
+    web, _, _, controls, _ = lane
+    old = LEGACY_SETTINGS | {"auto_process": False, "tokens_per_second": 48}
+    entry = {"enabled": True, "revision": 7, "values": old}
+    path = controls / "global.json"
+    path.touch(mode=0o600)
+    raw = json.dumps({"version": 1, "modules": {RECORDING: entry}})
+    path.write_text(raw)
+    assert control(web, KEY_A, RECORDING, True).status_code == 200
+    binding = AccountModuleControls(controls, "preview-a", discover_installed_modules())
+    task = binding.bind_for_task(RECORDING)()
+    assert task is not None and task.global_settings.revision == 7
+    assert task.global_settings.values == old | STAGE_SWITCHES
+    detail = web.get(f"{CONTROLS}/{RECORDING}", headers=auth(ADMIN)).json()
+    assert detail["values"] == task.global_settings.values and detail["revision"] == 7
+    # Defaults are resolved, not written during a read or an unchanged settings save.
+    assert control(web, ADMIN, RECORDING, True, 7, values=detail["values"]).json() == detail
+    assert path.read_text() == raw
+    changed = detail["values"] | {"speech_auto_process": False, "ambient_enabled": False}
+    assert control(web, ADMIN, RECORDING, True, 7, values=changed).json()["revision"] == 8
+    updated = binding.bind_for_task(RECORDING)()
+    assert updated is not None and updated.global_settings.values == changed
+    assert task.global_settings.values == old | STAGE_SWITCHES
+    assert json.loads(path.read_text())["modules"][RECORDING]["values"] == changed
 
 
 def test_typed_controls_preserve_scope_and_share_toggle_cas(typed_lane, monkeypatch):

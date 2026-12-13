@@ -13,10 +13,10 @@ import secrets
 import select
 import stat
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     import httpx
@@ -135,7 +135,9 @@ def _pin_store(path: Path, *, create: bool) -> list[int | str]:
     return [info.st_dev, info.st_ino, generation.hex()]
 
 
-def _boundary(root: Path, subject: str, inbox: Inbox | None, *, create: bool = False) -> int:
+def _boundary(
+    root: Path, subject: str, inbox: Inbox | None, *, create: bool = False, split: bool = False
+) -> int:
     """The trusted host fences account deletion and supplies only its verified route.
 
     Serialize activation per lane. A partial initialization (DB marked without
@@ -199,6 +201,8 @@ def _boundary(root: Path, subject: str, inbox: Inbox | None, *, create: bool = F
                 after = material["after"]
                 if material["store"] != pin or type(after) is not int or not 0 <= after <= maximum:
                     raise ValueError
+            if create and split:
+                intake._install_split(db)
             if changed:
                 flags = os.XATTR_CREATE if fresh else os.XATTR_REPLACE
                 os.setxattr(fd, _TAG, json.dumps(state).encode(), flags)
@@ -206,14 +210,55 @@ def _boundary(root: Path, subject: str, inbox: Inbox | None, *, create: bool = F
             return after
 
 
-def arm(root: Path, *, subject: str, inbox: Inbox | None = None) -> None:
+def arm(root: Path, *, subject: str, inbox: Inbox | None = None, split: bool = False) -> None:
     """Explicit authorization only; initial device attachment can follow Web activation."""
-    _boundary(root, subject, inbox, create=True)
+    _boundary(root, subject, inbox, create=True, split=split)
 
 
-def dispatch(root: Path, *, subject: str, inbox: Inbox) -> str:
+def audio_route(root: Path, subject: str, options: dict, values: Mapping[str, object]) -> str:
+    """Called at admission, before a potentially long wait for the next worker pass."""
+    from ear_adapter.bundled import Bundle
+    from ear_adapter.material_processing import SELECTIONS
+    from ear_adapter.native_channels import _parse_manifest
+    from ear_adapter.task_placement import processor_phases
+
+    lane = _lane(root, subject)
+    try:
+        state = _parse_manifest(os.getxattr(lane, _TAG, follow_symlinks=False))
+    except OSError as exc:
+        if exc.errno != errno.ENODATA:
+            raise
+        return "originals"
+    if state["subject"] != subject:
+        raise ValueError("invalid recording admission")
+    if state["materials"] is None:
+        return "originals"
+    if not isinstance(options, Bundle):
+        return "speech"
+    phases = processor_phases(values)
+    if not phases:
+        return "originals"
+    return next(k for k, v in SELECTIONS.items() if processor_phases(v) == phases)
+
+
+def material_intake(root: Path, subject: str, inbox: Inbox) -> RecordingIntake:
+    """Verify the existing activation pins before resolving a material receipt."""
+    from ear_adapter.recording_intake import RecordingIntake
+
+    _boundary(root, subject, inbox)
+    return RecordingIntake(root, create=False)
+
+
+def dispatch(
+    root: Path,
+    *,
+    subject: str,
+    inbox: Inbox,
+    processor_settings: Mapping[str, object] | None = None,
+    reference: bool = False,
+) -> str:
     """Trusted, fenced adapter only; no caller-supplied target or unbound material path."""
-    from ear_adapter.material_processing import AUDIO, enqueue_audio
+    from ear_adapter.material_processing import AUDIO, SELECTIONS, enqueue_audio
     from ear_adapter.recording_intake import RecordingIntake
 
     after = _boundary(root, subject, inbox)
@@ -221,7 +266,13 @@ def dispatch(root: Path, *, subject: str, inbox: Inbox) -> str:
     if not _allowed(root.parent):
         return "disabled"
     return inbox.deliver_once(
-        "speech", lambda job, stream: enqueue_audio(intake, job, stream), after=after, kind=AUDIO
+        "speech",
+        lambda job, stream: enqueue_audio(
+            intake, job, stream, processor_settings=processor_settings, reference=reference
+        ),
+        after=after,
+        kind=AUDIO,
+        variants=tuple(SELECTIONS) if reference else (),
     )
 
 
@@ -230,7 +281,7 @@ def _settings(raw: bytes, *, bundled: bool = False) -> tuple[str, Settings]:
 
     from ear_adapter.native_channels import _parse_manifest
     from ear_adapter.native_worker_cli import _MAX_CONFIG_BYTES, _settings_bytes
-    from ear_adapter.task_placement import bind_placement
+    from ear_adapter.task_placement import bind_placement, processor_phases
 
     frame = _parse_manifest(raw)
     if set(frame) != {
@@ -261,6 +312,7 @@ def _settings(raw: bytes, *, bundled: bool = False) -> tuple[str, Settings]:
         values = frame["global_settings"]
         settings = replace(
             settings,
+            runnable=processor_phases(values, automatic=True),
             resident=values.get("resident", True),
             split_threshold=float(values.get("split_threshold", 1.0)),
             generation=(
@@ -435,20 +487,39 @@ def activate(context: ModuleContext, inbox: Inbox | None = None) -> None:
     """Trusted host holds the account admission fence during activation."""
     if context.stopping():
         raise PermissionError
-    arm(_publication(context).lane / "spool", subject=context.subject, inbox=inbox)
+    from ear_adapter.bundled import Bundle
+
+    arm(
+        _publication(context).lane / "spool",
+        subject=context.subject,
+        inbox=inbox,
+        split=isinstance(context.options, Bundle),
+    )
 
 
 def receive(context: ModuleContext, inbox: Inbox) -> str:
     """Called under the same fence, without sharing the inbox with run()."""
     if context.stopping():
         return "stopped"
-    return dispatch(_publication(context).lane / "spool", subject=context.subject, inbox=inbox)
+    from ear_adapter.bundled import Bundle
+
+    processor_settings = context.global_settings if isinstance(context.options, Bundle) else None
+    return dispatch(
+        _publication(context).lane / "spool",
+        subject=context.subject,
+        inbox=inbox,
+        processor_settings=processor_settings,
+        reference=processor_settings is not None
+        and "material.recording_audio" in context.capabilities,
+    )
 
 
 def run(context: ModuleContext) -> str:
     """One in-process portable pass. No signal handlers, CLI, TCP fallback or logging changes."""
     from ear_adapter import native_worker_cli as cli
-    from ear_adapter.recording_intake import CutoverRequired, WorkerBusy
+    from ear_adapter.material_processing import reference_reader
+    from ear_adapter.recording_intake import CutoverRequired, ReferenceReader, WorkerBusy
+    from ear_adapter.task_placement import processor_phases
 
     try:
         if context.stopping():
@@ -469,7 +540,9 @@ def run(context: ModuleContext) -> str:
             options = json.loads(json.dumps(context.options, allow_nan=False))
             validate(bundle if bundle is not None else options)
             preferences = context.global_settings
-            if preferences.get("auto_process", True) is False:
+            if preferences.get("auto_process", True) is False or (
+                bundle is not None and not processor_phases(preferences, automatic=True)
+            ):
                 # Activation and receive are independent. Do not preflight, recover,
                 # claim, or open a publishing transport while processing is paused.
                 report(publication.lane / "spool", "paused")
@@ -508,14 +581,18 @@ def run(context: ModuleContext) -> str:
                 report(settings.spool_root, "ready", preferences["moss_device"])
             return allowed
 
-        result = _execute(
-            subject,
-            settings,
-            cli._Shutdown(context.stopping),
-            admit,
-            publication.transport,
-            bundled=bundle is not None,
-        )
+        reader = context.capabilities.get("material.recording_audio")
+        if reader is not None and not callable(reader):
+            return "invalid_config"
+        with reference_reader(cast(ReferenceReader | None, reader)):
+            result = _execute(
+                subject,
+                settings,
+                cli._Shutdown(context.stopping),
+                admit,
+                publication.transport,
+                bundled=bundle is not None,
+            )
         if bundle is not None:
             report(
                 settings.spool_root,

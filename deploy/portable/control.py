@@ -203,6 +203,7 @@ def activate(
                     data,
                     external_origin,
                     compose=compose,
+                    audio_route=partial(modules.audio_route, backend, plan),
                     bind="0.0.0.0:0" if compose else device_bind,
                 )
                 if installed and external_origin
@@ -222,10 +223,29 @@ def activate(
                             admitted, reader_source.receipts, subject, before
                         )
 
-                    async def original_port(subject: str, request):
-                        return await asyncio.to_thread(
-                            admitted, reader_source.originals, subject, request
+                    def material_intake(subject: str):
+                        live = backend.live.get(subject)
+                        matches = [i for i in plan[1] if i.source is reader_source]
+                        if live is None or len(matches) != 1:
+                            return None
+                        inbox = reader_source.account_inbox(subject)
+                        if inbox is None:
+                            return None
+                        return matches[0].adapter.material_intake(
+                            live[0].root / "spool", subject, inbox
                         )
+
+                    def original(subject: str, request):
+                        def finished(source, receipt_id):
+                            intake = material_intake(subject)
+                            return intake is not None and intake.material_finished(
+                                source, receipt_id
+                            )
+
+                        return reader_source.originals(subject, request, finished=finished)
+
+                    async def original_port(subject: str, request):
+                        return await asyncio.to_thread(admitted, original, subject, request)
 
                     devices = {
                         **devices,

@@ -261,6 +261,10 @@ def test_managed_only_system_controls_are_global_and_durable(fresh_env, terminal
             "resident": True,
             "split_threshold": 1.0,
             "auto_process": True,
+            "speech_enabled": True,
+            "ambient_enabled": True,
+            "speech_auto_process": True,
+            "ambient_auto_process": True,
             "dynamic_tokens": True,
             "tokens_per_second": 32,
             "max_new_tokens": 2048,
@@ -272,7 +276,8 @@ def test_managed_only_system_controls_are_global_and_durable(fresh_env, terminal
         change = {
             "enabled": False,
             "expected_revision": config["revision"],
-            "values": config["values"] | {"moss_device": "cpu"},
+            "values": config["values"]
+            | {"moss_device": "cpu", "speech_enabled": False, "ambient_auto_process": False},
         }
         fail(web.get(base), 401, "unauthenticated")
         fail(web.get(path, headers=auth(user)), 403, "admin_required")
@@ -281,7 +286,7 @@ def test_managed_only_system_controls_are_global_and_durable(fresh_env, terminal
         fail(web.put(path, headers=write, json=change | {"subject": C}), 422, "invalid_input")
         changed = web.put(path, headers=write, json=change).json()
         assert changed["revision"] == config["revision"] + 1
-        assert changed["values"]["moss_device"] == "cpu"
+        assert changed["values"] == change["values"]
         fail(web.put(path, headers=write, json=change), 409, "module_revision_conflict")
     # A new server instance observes the same global ceiling; the account's own
     # preference, revision and settings are untouched, not recopied from global.

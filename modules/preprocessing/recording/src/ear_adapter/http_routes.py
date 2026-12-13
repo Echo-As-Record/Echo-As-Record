@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from asyncio import Lock
+from collections.abc import Mapping
 from pathlib import Path
 
 from ear_api.boundary import RECORDING_UPLOADS, response
@@ -47,7 +48,15 @@ class _UploadPage(StaticFiles):
 
 
 def mount(
-    app: FastAPI, *, item, settings: Settings, remote: Upstream, authenticated, enabled, **_bindings
+    app: FastAPI,
+    *,
+    item,
+    settings: Settings,
+    remote: Upstream,
+    authenticated,
+    enabled,
+    task_settings=None,
+    **_bindings,
 ) -> Capability:
     root = settings.recording_intake_root
     if root is None:
@@ -59,6 +68,7 @@ def mount(
         remote=remote,
         authenticated=authenticated,
         recording_enabled=enabled,
+        task_settings=task_settings,
     )
     if settings.static_dir is not None:
         app.mount("/recording-upload", _UploadPage(item), name="recording-upload")
@@ -73,6 +83,7 @@ def _routes(
     remote: Upstream,
     authenticated,
     recording_enabled,
+    task_settings,
 ) -> None:
     from ear_api.app import pagination, params, valid_id
 
@@ -94,11 +105,17 @@ def _routes(
         binding = recording_binding(request)
         require_recording_admission()
 
-        def verify_owner() -> None:
+        def verify_owner() -> Mapping[str, object] | None:
             with remote.client(binding):
                 pass
             # Admission can change while verifying identity or staging the body.
             require_recording_admission()
+            if task_settings is None:
+                return None
+            bound = task_settings()
+            if bound is None:
+                raise GatewayError(503, "recording_upload_disabled")
+            return bound.global_settings.values
 
         # Admit only one active upload before its body is read or staged.
         if upload_slot.locked():
@@ -129,6 +146,36 @@ def _routes(
         valid_id(job_id)
         with remote.client(binding):
             return response(recording_status(intake, job_id))
+
+    def material_job(receipt_id: str, request: Request):
+        item = request.scope.get("ear_api.original")
+        if not item or item["id"] != receipt_id:
+            raise GatewayError(404, "not_found")
+        if item["state"] == "accepted":
+            return None
+        try:
+            return intake.material_status(item["source"], receipt_id)
+        except IntakeStorageError:
+            raise GatewayError(503, "recording_intake_unavailable") from None
+
+    @app.get("/v1/materials/{receipt_id}/processing")
+    def processing(receipt_id: str, request: Request):
+        binding = recording_binding(request)
+        if request.scope["query_string"] or request.scope["ear_api.body"]:
+            raise GatewayError(422, "invalid_input")
+        with remote.client(binding):
+            job = material_job(receipt_id, request)
+            return response(
+                {"id": receipt_id, "state": request.scope["ear_api.original"]["state"], "job": job}
+            )
+
+    @app.get("/v1/materials/{receipt_id}/records")
+    def records(receipt_id: str, request: Request):
+        recording_binding(request)
+        job = material_job(receipt_id, request)
+        if job is None:
+            raise GatewayError(404, "not_found")
+        return get_recording_result(str(job["id"]), request)
 
     @app.get(RECORDING_UPLOADS + "/{job_id}/result")
     def get_recording_result(job_id: str, request: Request):
