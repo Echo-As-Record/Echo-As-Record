@@ -78,6 +78,8 @@ def run(paths, settings, control):
     from portable.control import WebServer, activate
 
     data, config, handoff = paths
+    restricted = Path("/var/lib/ear") if (BUNDLE / "restricted.py").is_file() else None
+    intake = data if restricted is None else restricted / "device/state/data"
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as web:
         web.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         web.bind(("127.0.0.1", settings.port))
@@ -89,7 +91,7 @@ def run(paths, settings, control):
                 "-IBm",
                 "ear_api.portable_bootstrap",
                 "--data",
-                str(data),
+                str(intake),
                 "--config",
                 str(cfg),
                 "--handoff",
@@ -107,6 +109,7 @@ def run(paths, settings, control):
             cfg,
             open_cluster,
             compose=False,
+            restricted=restricted,
             external_origin=settings.origin,
             device_bind=settings.device_bind,
         ) as (app, watch):
@@ -169,6 +172,14 @@ def manage(args, settings):
     else:
         paths = layout(env, create=action != "restart")
         data = paths[0]
+    if (BUNDLE / "restricted.py").is_file():
+        # Only the container parent owns lifetime. Do not expose an abstract
+        # owner socket to a networked device runtime sharing the application UID.
+        assert paths is not None and action == "run"
+        logs = private_root(state, "logs", create=True)
+        log = events.EventLog(logs, settings.max_size_mb, settings.keep_files, settings.level)
+        run(paths, settings, lc.Control(settings.port, log, None))
+        return 0
     address = lc.control_address(data)
     if action == "status":
         return report(lc.status(address), args.json)
@@ -239,6 +250,8 @@ def main():
     args = parser.parse_args()
     if sys.platform != "linux" or os.getuid() == 0:
         parser.error("requires non-root Linux user")
+    if (BUNDLE / "restricted.py").is_file() and (args.action != "run" or os.getuid() != 10001):
+        parser.error("restricted releases require the dedicated foreground launcher")
     if args.action != "logs" and (args.follow or args.tail is not None):
         parser.error("--tail and --follow require logs")
     if args.json and args.action != "status":

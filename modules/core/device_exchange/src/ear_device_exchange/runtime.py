@@ -83,10 +83,21 @@ async def _ready() -> bool:
     return True
 
 
-def _start(admin: DeviceModule, intent: dict, lease: tuple[int, int, int]) -> subprocess.Popen:
+def _start(
+    admin: DeviceModule, intent: dict, lease: tuple[int, int, int], *, jailed: bool = False
+) -> subprocess.Popen:
     with admin.intent.locked(write=False) as fd:
         if _intent(admin, fd) != intent or _activation(CONFIG) != lease:
             raise ValueError("device activation changed")
+        if jailed:
+            # No /dev or procfs in the private root. stdin is the inherited null FD.
+            return subprocess.Popen(
+                [sys.executable, "-IB", "/device_guard.py", "worker"],
+                stdin=0,
+                stdout=0,
+                stderr=0,
+                umask=0o077,
+            )
         return subprocess.Popen(
             [sys.executable, "-IBm", "ear_device_exchange.worker", str(CONFIG)],
             stdin=subprocess.DEVNULL,
@@ -106,7 +117,7 @@ def _stop(child: subprocess.Popen | None) -> None:
             child.wait()
 
 
-def supervise(stop: threading.Event, *, native: bool):
+def supervise(stop: threading.Event, *, native: bool, jail_probe=None):
     admin = DeviceModule(str(ROOT / "control"), receipt_directory=ROOT / "rpc")
     child = active = acknowledged = None
     retry = 0.0
@@ -132,10 +143,18 @@ def supervise(stop: threading.Event, *, native: bool):
                 if stop.is_set():
                     return
                 if intent["enabled"] and child is None and time.monotonic() >= retry:
-                    child = _start(admin, intent, lease)
+                    child = (
+                        _start(admin, intent, lease, jailed=True)
+                        if jail_probe
+                        else _start(admin, intent, lease)
+                    )
                 if acknowledged != key and (
                     not intent["enabled"]
-                    or (child is not None and asyncio.run(_ready()) and child.poll() is None)
+                    or (
+                        child is not None
+                        and (jail_probe(child.pid) if jail_probe else asyncio.run(_ready()))
+                        and child.poll() is None
+                    )
                 ):
                     _acknowledge(admin, intent, lease)
                     acknowledged = key

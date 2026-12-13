@@ -153,7 +153,12 @@ def build(
     core_only=False,
     recording_only=False,
     recording_runtime=None,
+    restricted=False,
 ):
+    if restricted and (
+        not bwrap_source or not postgres_source or not nats_archive or recording_runtime == "cuda"
+    ):
+        raise ValueError("restricted profile requires full CPU-capable distribution")
     release = work / "ear-portable"
     release.mkdir()
     unpack_python(python_archive, release)
@@ -241,6 +246,10 @@ def build(
 
         build_bwrap(bwrap_source, work, release)
         install_worker(REPO / "deploy", release)
+    if restricted:
+        from build_restricted import install_restricted
+
+        install_restricted(HERE, release, devices=device_sdk is not None)
     if recording_runtime:
         if core_only or not bwrap_source or recording_runtime not in {"cpu", "cuda"}:
             raise ValueError("recording runtime requires a full recording-capable release")
@@ -251,6 +260,7 @@ def build(
                 REPO / "modules/preprocessing/recording/runtime/build_runtime.py",
                 "--bundle",
                 release,
+                *(["--restricted"] if restricted else []),
                 *(["--cuda"] if recording_runtime == "cuda" else []),
             ],
             env={
@@ -280,6 +290,7 @@ def publish(
     core_only=False,
     recording_only=False,
     recording_runtime=None,
+    restricted=False,
 ):
     machine = native_target(recording_runtime)
     if output.exists():
@@ -299,6 +310,7 @@ def publish(
             core_only=core_only,
             recording_only=recording_only,
             recording_runtime=recording_runtime,
+            restricted=restricted,
         )
         (release / "ARCHITECTURE").write_text(machine + "\n")
         if source_revision is not None:
@@ -333,6 +345,7 @@ def main():
     profiles.add_argument(
         "--core-only", action="store_true", help="omit stock business packages and views"
     )
+    p.add_argument("--restricted", action="store_true")
     p.add_argument("--recording-runtime", choices=("cpu", "cuda"))
     args = p.parse_args()
     publish(
@@ -347,6 +360,7 @@ def main():
         core_only=args.core_only,
         recording_only=args.recording_only,
         recording_runtime=args.recording_runtime,
+        restricted=args.restricted,
     )
 
 

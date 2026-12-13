@@ -8,6 +8,24 @@ based-on: Linux x86-64 完整候选包、私有数据库、账号进程隔离与
 
 使用**完整候选包**，不是源码中的单个启动脚本。包中包含 CPython、Web/API、PostgreSQL、NATS 和非 setuid 的 Bubblewrap。目标机无需 Docker、systemd、系统 Python、pip 或首次联网安装。当前用于本地试用，未完成生产发布验收。
 
+## 已有 Docker 容器内运行（独立构建选项）
+
+**仅适合新建实例、独占的可信 Linux 容器。** 不是在容器里启动 Docker，也不是把普通包改为 root 运行。使用下文同架构制包流程，给 [release.py](release.py) 额外传 `--restricted`；要同时支持本地识别和设备配对，再传 `--recording-runtime cpu --earlink-checkout /private/authorized/EarLink`。没有私有 SDK 或模型的公共包不能凭配置获得对应功能。原生和 Compose 默认校验不变，失败不自动切换。本模式不接受 CUDA。
+
+- 运行环境：小端 ARM64 或 x86-64、符合制包基线的 glibc、Linux seccomp、pidfd、close_range、可用的本地文件锁和 Unix socket；设备或录音要求 Landlock ABI ≥ 1。无需创建用户命名空间、特权容器、Docker socket 或宿主机挂载。不能同不受信的服务共用容器、PID 或网络命名空间。启用 Docker 默认 seccomp；需容器内 root 有 CHOWN、DAC_OVERRIDE、SETUID、SETGID、SETPCAP、KILL、SYS_CHROOT，不能以放宽默认策略代替预检。
+- 管理员先为应用保留专用无登录用户和组 `10001:10001`（PostgreSQL 需能解析），另留设备组 10002、账号 UID/GID 200000–399999、录音 UID/GID 400000–499999，确认映射有效且没有既有进程或文件与这些保留身份冲突。启动器不修改系统账号。程序包、上级目录必须归 root 且无组或其他用户写权限；以 root 核对完整包摘要后，在新的私有容器中用 `tar --no-same-owner --same-permissions -xzf "$archive" -C /opt` 解压，确保应用用户能遍历程序树。严禁从业务可写路径执行。录音包的 `recording-jail/work` 必须为空、root:root 0711，运行时仅该目录下的本次任务可写。
+- [前台启动器](restricted.py) 使用固定目录 `/var/lib/ear`，首次须为空或不存在，须独立持久化并整体备份。应用配置 `/var/lib/ear/home/ear-portable/config.toml`、初始管理员交接 `/var/lib/ear/home/ear-portable/handoff/owner.json`，配置和凭据只归应用用户，文件 0600、私有目录 0700。首次仅监听 `127.0.0.1:18186`。设备仍需合法 HTTPS 来源与可达网络。不得把此模式接管成旧原生或 Compose 实例；恢复时程序、设备树、账号池与私有库必须匹配，设备镜像版本不同拒绝启动。
+
+```sh
+/opt/ear-portable/python/bin/python3.12 -IBS /opt/ear-portable/restricted.py
+```
+
+用外层进程管理器向该前台进程发送 SIGTERM 并等待退出；不要用下节的 `ear start`、`restart` 或 `stop`。先停止应用再释放私有服务。异常退出后不得直接清除数据库锁、录音目录或重建账号；先核实进程与回执、恢复一致备份。故障时不回退到普通子进程。
+
+[账号隔离](../compose-isolation/README.md#显式受限容器模式原生发行)用预绑定和固定连接通道替代账号进程自行连接。录音进程独立切根、只收受限命令和字节流。与原生设备版相同，[设备进程](device_guard.py)是跨账号的受信收件端，能联网并管理全部设备绑定和原件，不是按账号隔离的第三方插件；不可用未审核的 SDK 替换。它与应用共享文件 UID，但使用不同 GID；不能取得账号租约或请求录音执行。独立根中只暴露设备运行库、账号准入、控制文件及设备数据，不暴露宿主 `/proc`。Landlock 限制写入到收件区、设备状态及 RPC，系统调用过滤另禁路径截断、只读截断打开和权限变更。
+
+[容器验收](accept_restricted.py)和[合成隔离测试](accept_guards.py)仅可在一次性断网测试镜像中执行。真实账号启动、私有数据库与重启测试不等于设备配对或模型效果验收；完整私有发行还须单独验证 SDK、移动端和桌面端传输、双阶段真实模型、目标资源与容器重启后的数据持久化。
+
 ## 安装与登录
 
 要求 Linux x86-64 或小端 ARM64（`aarch64`）、兼容的 glibc（构建基线 Debian 12）、`libgcc_s.so.1`、`libz.so.1`、`/bin/sh`，本地文件锁、Unix 套接字、seccomp 和**允许非特权用户命名空间**的内核及站点策略。录音运行时还要求 Landlock ABI ≥ 3。请用实际服务账号检查 `unshare -Ur true`；若返回权限错误，须先核对宿主或容器的命名空间策略，不能用 root 或关闭隔离代替。以下命令仅用于上述两种架构、装有 Python 的 Linux 预检机，返回值低于 3（包括负数）时不部署录音运行时：

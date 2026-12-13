@@ -34,11 +34,18 @@ based-on: 录音、位置与 LibreChat 预处理源码、ingest 兼容接线、�
 
 ## 自足录音发行包
 
-**使用者**：选择带本地识别的 CPU 或 CUDA 发行包，在应用管理中启用「录音预处理」。首次检查在后台进行，录音上传页显示准备、可用设备或不可用；检查完成后用一条新录音验证。无需另装模型、FFmpeg、Python、推理服务或填写内部路径。普通精简包没有模型时仍仅收件。CPU 包或没有 NVIDIA 设备时使用 CPU；CUDA 包用 GPU 执行 MOSS 仍要求系统驱动兼容、设备可访问，并允许非特权进程创建用户和网络命名空间（容器默认安全策略可能禁止）。每次 GPU 推理都在独占的空网络命名空间内启动，允许驱动绑定内部抽象 Unix 地址，不允许连接、接受连接或使用 IP 网络；隔离失败不会改在宿主网络上启动。无法加载时不提交假结果。CPU 构建目标为 Linux x86-64 和小端 ARM64（`aarch64`），CUDA 构建仅限 Linux x86-64。两者均要求 glibc（推理轮子要求至少 2.28，实际下限还取决于构建机与发行包 ABI）和支持 Landlock ABI ≥ 3、seccomp 的内核；模型文件和临时目录应位于本地文件系统。
+**使用者**：选择带本地识别的 CPU 或 CUDA 发行包，在应用管理中启用「录音预处理」。首次检查在后台进行，录音上传页显示准备、可用设备或不可用；检查完成后用一条新录音验证。无需另装模型、FFmpeg、Python、推理服务或填写内部路径。普通精简包没有模型时仍仅收件。CPU 包或没有 NVIDIA 设备时使用 CPU；CUDA 包用 GPU 执行 MOSS 仍要求系统驱动兼容、设备可访问，并允许非特权进程创建用户和网络命名空间（容器默认安全策略可能禁止）。每次 GPU 推理都在独占的空网络命名空间内启动，允许驱动绑定内部抽象 Unix 地址，不允许连接、接受连接或使用 IP 网络；隔离失败不会改在宿主网络上启动。无法加载时不提交假结果。CPU 构建目标为 Linux x86-64 和小端 ARM64（`aarch64`），CUDA 构建仅限 Linux x86-64。上述常规发行均要求 glibc（推理轮子要求至少 2.28，实际下限还取决于构建机与发行包 ABI）和支持 Landlock ABI ≥ 3、seccomp 的内核；模型文件和临时目录应位于本地文件系统。
 
 **发行者**：在[原生构建](../../../deploy/portable/native/release.py)现有参数上添加 `--recording-runtime cpu` 或 `--recording-runtime cuda`；容器使用 `docker compose build --build-arg EAR_RECORDING_RUNTIME=cpu`（或 `cuda`，另需容器运行时提供 GPU）。不与 `--core-only` / `EAR_MODULES=core` 组合。只在联网构建阶段运行[装配器](runtime/build_runtime.py)，离线部署只需完整发行包或镜像。包含独立解释器、[静态解码器及对应源码](runtime/decoder.md)、[锁定权重和代码](runtime/assets.json)、按哈希锁定的私有 wheels、[授权说明](runtime/NOTICE.txt)和 Linux 隔离入口。分发前复核第三方许可，尤其是 CUDA 组件。构建时将 MOSS BF16 精确展开为 FP32，减少推理时的匿名内存分配；CPU 推理对语言解码器和输出层做 INT8 动态量化（ARM64 和 PyTorch 判定为基础指令集的 x86-64 使用 QNNPACK），声学编码器保留 FP32，CUDA 路径保持 FP32。关闭常驻时，转写完成后释放转写模型，再加载 ECAPA 和 PaNNs。不同数值路径在结果版本中区分；为权重、依赖和构建临时文件预留数 GB 磁盘。
 
 ARM64 必须使用同架构的 Linux 构建机、CPython 3.12 和 GCC。录音装配器按构建机架构选择 [ARM64 CPU 依赖锁](runtime/cpu-aarch64.txt)或 [x86-64 CPU 依赖锁](runtime/cpu.txt)，共用[固定版本和轮子哈希](runtime/common.txt)与相同模型快照，不使用跨架构仿真。ARM64 仅接受 CPU，缺 QNNPACK 时转写预检失败，不能以无隔离进程代替。ARM64 沙箱仅接受原生 64 位系统调用，使用 `/lib/ld-linux-aarch64.so.1` 和对应的系统库路径。发布前须在目标架构运行[真实解码器验收](runtime/decoder.md#offline-acceptance)、`test_bundled_models.py` 和 `test_recording_preprocess.py`，再用完整发行包分别检查转写、环境音的离线加载和合成录音结果。依赖元数据、模拟模型和另一架构的测试不能代替 ARM64 实机验收。
+
+**受限容器 CPU 发行（独立选择，非自动回退）**：Linux 5.15+ x86-64 或小端 ARM64、Landlock ABI ≥ 1、seccomp；仅在可信、一次性制包环境的原生命令中给[装配器](runtime/build_runtime.py)添加 `--restricted`，不得加 `--cuda`。要求已有同架构 `BUNDLE/rootfs`（加载器、系统运行库）、`BUNDLE/python` 及 Debian 工具链。普通发行继续要求 ABI ≥ 3，不探测降级。受限版另带构建机的 C++、OpenMP 和可用的数学向量库，发行时须检查许可及对应源码提供义务。
+
+- 验签后将包安装到 root 控制的规范路径，祖先不可被其他用户写入，不能放在 `/tmp`。独立的 `BUNDLE/recording-jail` 仅含只读运行时、[固定入口](runtime/isolate.c)和空 `work` 目录；前者由 `BUNDLE/runtimes/recording_upload/jail.json` 校验，拒绝符号链接、特殊文件、多硬链接和组/其他可写内容。私有工作区父目录 `work` 必须为 root:root 0711，只有 root 可在其中创建任务目录。运行前保留专属 400000–499999 UID/GID，不与任何其他服务或账号共用。预建 `/run/ear-recording` 为 root:root 0755。服务身份 10001:10001 需能执行 `/bin/sh`、包内 Python 及 `isolated/` 代理。
+- 由受信管理进程以 root 使用干净环境、正常标准流运行 `BUNDLE/python/bin/python3.12 -IBS BUNDLE/runtimes/recording_upload/broker.py`，需 CHOWN、DAC_OVERRIDE、SETUID、SETGID、SYS_CHROOT、KILL。只运行一个实例，等待固定 `/run/ear-recording/broker.sock` 成为 root:10001 0660 后再启用录音。SIGTERM 停止并回收，强制终止残留的端点或工作目录使重启失败；管理员必须先确认没有在途任务，再核实清理，不能在运行中替换程序树。
+- [代理](runtime/proxy.py)通过 Unix `SOCK_SEQPACKET` 传输有限参数和字节。[broker](runtime/broker.py)只接收 `SO_PEERCRED` 身份 10001；不接受路径、FD 或通用命令。每个会话独占一套身份和 0700 临时目录；同一录音可流式提交多个窗口。最多四个并发请求，解码 65 秒、单次识别 300 秒、会话 7200 秒，超时、代理断开或终止时回收。解码器读取的是服务端重新创建的已封印、可寻址匿名输入。执行时先 chroot、清组、永久降权、禁止获取新权限，只保留标准流；ABI 1 限制执行路径，文件树和身份权限隔离写入，seccomp 仅允许线程而非进程，禁止网络。无宿主 `/proc`、设备目录或其他服务挂载。该隔离不提供容器级磁盘或内存总量配额。
+- [合成测试](tests/test_restricted_broker.py)默认只跑非特权部分；在一次性、无网络的 root 测试容器内设置 `EAR_TEST_RESTRICTED_BROKER=1` 可验证真实隔离（需可执行的 `/opt`、静态 GCC）。合成测试不等于真实模型验收，仍须在目标包分别验证两个阶段。
 
 安装完整发行包即部署者允许使用包内运行时；显式站点授权文件优先（空名单也能禁用）。仍须全局允许、账号启用并验证独立发布身份。设备来源可用时才接入同账号收件箱。切点之前的录音不自动重放。首次执行前校验发行清单并离线试加载；不同账号共用只读模型文件，不共享音频、声纹、可写缓存或发布凭据。停用后不再领取新任务。无需常驻推理服务。
 

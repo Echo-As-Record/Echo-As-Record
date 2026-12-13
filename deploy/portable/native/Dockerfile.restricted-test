@@ -1,0 +1,9 @@
+# Disposable CI only. No secret, site volume, user recording or private SDK.
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev libseccomp2 libgomp1 zlib1g passwd \
+    && groupadd -g 10001 ear && useradd -M -u 10001 -g 10001 ear
+COPY ear.tar.gz /input/ear.tar.gz
+COPY tests/ /tests/
+RUN mkdir /opt/ear && tar --no-same-owner --same-permissions --strip-components=1 -xzf /input/ear.tar.gz -C /opt/ear
+ENV EAR_DISPOSABLE_CONTAINER=yes
+ENTRYPOINT ["/bin/sh", "-ec", "/opt/ear/python/bin/python3.12 -IBS /tests/accept_guards.py; exec /opt/ear/python/bin/python3.12 -IBS /tests/accept_restricted.py"]

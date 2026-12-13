@@ -67,7 +67,7 @@ class _ManagedRoutes(BaseModel):
         return self
 
 
-def _audio_route(settings: WorkerConfig, subject: str) -> str:
+def _audio_route(settings: WorkerConfig, subject: str, *, jailed: bool = False) -> str:
     """One bounded request to the host holding this activation, without fallback."""
     if settings.audio_socket is None or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", subject):
         raise ExchangeError("unavailable")
@@ -89,7 +89,14 @@ def _audio_route(settings: WorkerConfig, subject: str) -> str:
                     or info.st_nlink != 1
                 ):
                     raise ExchangeError("unavailable")
-                conn.connect(f"/proc/self/fd/{fd}")
+                if jailed:
+                    # No procfs in the fixed chroot. Pin before/after connect; no
+                    # payload leaves until peer verification, and replies require HMAC.
+                    conn.connect(str(path))
+                    if not os.path.samestat(info, path.lstat()):
+                        raise ExchangeError("unavailable")
+                else:
+                    conn.connect(f"/proc/self/fd/{fd}")
             finally:
                 os.close(fd)
             if (
@@ -115,7 +122,7 @@ def _audio_route(settings: WorkerConfig, subject: str) -> str:
 
 
 def _managed_exchange(
-    settings: WorkerConfig, cfg: _ManagedRoutes, config_path: Path
+    settings: WorkerConfig, cfg: _ManagedRoutes, config_path: Path, *, jailed: bool = False
 ) -> DeviceExchange:
     if settings.audio_socket is not None and (
         cfg.purge_generation is not None
@@ -131,9 +138,28 @@ def _managed_exchange(
         settings.socket_path.parent,
         settings.directory_file.parent,
     ]
-    for root in roots:
-        require_private_settings_root(root)
-    require_disjoint_settings((), None, roots, [config_path, settings.exchange_config])
+    if jailed:
+        # Only the root-owned device entry chooses this profile. Its supervisor
+        # already excluded nested mounts before chroot; no procfs is exposed.
+        base = Path("/state/data/devices")
+        if (
+            cfg.purge_generation is not None
+            or cfg.audio_target != "speech"
+            or roots != [base / "state", base / "materials", base / "rpc", base.parent / "identity"]
+            or settings.directory_file.name != "accounts.json"
+            or config_path != base / "control/worker.json"
+            or settings.exchange_config != base / "control/exchange.json"
+            or settings.socket_path.name != "device.sock"
+            or Path("/proc").exists()
+            or os.geteuid() != 10001
+        ):
+            raise ValueError("invalid jailed device layout")
+        for root in (*roots, base, base / "control"):
+            private_directory(root)
+    else:
+        for root in roots:
+            require_private_settings_root(root)
+        require_disjoint_settings((), None, roots, [config_path, settings.exchange_config])
     layout = None
     if cfg.purge_generation is not None and cfg.purge_roots is not None:
         generation = cfg.purge_generation
@@ -207,7 +233,7 @@ def _managed_exchange(
         admit_account=admit,
         material_root=material_root,
         resolve_route=route,
-        audio_route=(lambda subject: _audio_route(settings, subject))
+        audio_route=(lambda subject: _audio_route(settings, subject, jailed=jailed))
         if settings.audio_socket
         else None,
         bind=cfg.bind,
@@ -288,7 +314,7 @@ def _listener(endpoint: Path) -> Iterator[socket.socket]:
         os.close(fd)
 
 
-def run(path: str) -> None:
+def run(path: str, *, jailed: bool = False) -> None:
     config_path = Path(path)
     if not config_path.is_absolute() or config_path.resolve(strict=True) != config_path:
         raise ValueError("physical absolute worker config required")
@@ -299,6 +325,8 @@ def run(path: str) -> None:
     raw = _load_config(str(exchange_path))
     retention = None
     if "accounts" in raw:
+        if jailed:
+            raise ValueError("legacy device config not supported in chroot")
         if settings.audio_socket is not None:
             raise ValueError("legacy activation cannot select audio routes")
         # A statically attested legacy profile keeps its scoped purge handler.
@@ -309,7 +337,7 @@ def run(path: str) -> None:
         )
     else:
         cfg = _ManagedRoutes.model_validate(raw)
-        exchange = _managed_exchange(settings, cfg, config_path)
+        exchange = _managed_exchange(settings, cfg, config_path, jailed=jailed)
         if exchange.managed_layout is not None:
             # The pinned SDK creates its SQLite DBs via SQLite's default creation mode.
             os.umask(0o077)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import platform
 import signal
 import threading
 from contextlib import closing, contextmanager, nullcontext
@@ -21,7 +22,10 @@ from .isolation import jail
 from .link import compose_worker, ping
 from .runtime import Backend, native_worker
 
-NATS_SHA256 = "d3b195ee2263456a0b1e9fa4b5b36780ce89d88b7e4d167686237a557b59d4eb"
+NATS_SHA256 = {
+    "x86_64": "d3b195ee2263456a0b1e9fa4b5b36780ce89d88b7e4d167686237a557b59d4eb",
+    "aarch64": "30dec2d598e18bcd0df4665c0ad1212dafae1440c911a4d47c3bb9397f0d4a1a",
+}
 
 
 class WebServer(uvicorn.Server):
@@ -64,6 +68,7 @@ def activate(
     open_cluster,
     *,
     compose: bool,
+    restricted: Path | None = None,
     external_origin: str | None = None,
     device_compose: bool = False,
     device_bind: str = "127.0.0.1:0",
@@ -71,7 +76,10 @@ def activate(
     # The old immutable bootstrap file is still the exact identity and origin
     # binding. Add a versioned runtime alongside it; never edit or reset a login.
     base = MultiuserSettings.model_validate_json(_read(config) or b"")
-    identity = data / "identity/accounts.json"
+    if restricted is not None and compose:
+        raise ValueError("conflicting isolation profiles")
+    intake = data if restricted is None else restricted / "device/state/data"
+    identity = intake / "identity/accounts.json"
     if (
         not base.account_directory_only
         or base.account_directory_file != identity
@@ -84,7 +92,7 @@ def activate(
     server = ManagedServerSettings.model_validate(
         {**base.server.model_dump(), "external_https_origin": external_origin}
     )
-    marker = _read(data / ".ear-portable-instance-v1")
+    marker = _read(intake / ".ear-portable-instance-v1")
     if marker is None or marker != _read(config.parent / ".ear-portable-instance-v1"):
         raise ValueError("installation markers disagree")
     instance = marker.decode("ascii").strip()
@@ -95,7 +103,9 @@ def activate(
     expected = {
         "version": 1,
         "instance": instance,
-        "boundary": "compose-uid-v1" if compose else "native-namespace-v1",
+        "boundary": "restricted-uid-v1"
+        if restricted
+        else ("compose-uid-v1" if compose else "native-namespace-v1"),
     }
     prior = pa.read_document(receipt)
     if prior is None:
@@ -143,9 +153,10 @@ def activate(
         )
     )
     pg = root / "pg/run"
-    if compose:
-        ping()
-        worker = partial(compose_worker, pg)
+    if compose or restricted is not None:
+        endpoint = restricted / "link/control.sock" if restricted else Path("/link/control.sock")
+        ping(endpoint)
+        worker = partial(compose_worker, pg, endpoint=endpoint)
     else:
         helper, rootfs = bundle / "bwrap", bundle / "rootfs"
         probe = pa.child_directory(root, "probe")
@@ -173,7 +184,7 @@ def activate(
                 public_origin=origin,
                 postgres_socket_root=pg,
                 postgres_admin_dsn=admin,
-                nats_server_sha256=NATS_SHA256,
+                nats_server_sha256=NATS_SHA256[platform.machine()],
             )
         )
         with closing(
@@ -188,7 +199,7 @@ def activate(
         ) as backend:
             installed = device_compose if compose else (bundle / "device-packages").is_dir()
             reader_source = modules.material_source(
-                data, enabled=bool(installed and external_origin) or (data / "devices").is_dir()
+                intake, enabled=bool(installed and external_origin) or (intake / "devices").is_dir()
             )
             source = reader_source if installed and external_origin else None
             plan = modules.configure(backend, data, source=source, bundle=bundle)
@@ -200,9 +211,9 @@ def activate(
             context = (
                 attach(
                     bundle,
-                    data,
+                    intake,
                     external_origin,
-                    compose=compose,
+                    compose=compose or restricted is not None,
                     audio_route=partial(modules.audio_route, backend, plan),
                     bind="0.0.0.0:0" if compose else device_bind,
                 )

@@ -191,7 +191,7 @@ class PortableInventory(_InventoryRoots):
     instance_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     nats_server_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     postgres_socket_root: Path
-    boundary: Literal["native-namespace-v1", "compose-uid-v1"]
+    boundary: Literal["native-namespace-v1", "compose-uid-v1", "restricted-uid-v1"]
     materials_policy_file: None = None
 
     @model_validator(mode="after")

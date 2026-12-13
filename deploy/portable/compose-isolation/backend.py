@@ -17,6 +17,8 @@ from pathlib import Path
 POOL = Path("/pool")
 TEMPLATE = Path("/opt/ear-python-root")
 FIRST_UID = 20000
+RESTRICTED = False
+LISTENERS = ("control.sock", "storage.sock", "gateway.sock")
 # CHOWN, SETGID, SETUID, SYS_CHROOT; in a rootful daemon these are NOT userns-remapped.
 CAPS = sum(1 << bit for bit in (0, 6, 7, 18))
 # fmt: off
@@ -37,10 +39,40 @@ def _status() -> dict[str, str]:
     return dict(line.split(":", 1) for line in Path("/proc/self/status").read_text().splitlines())
 
 
+def configure_restricted(base: Path, bundle: Path) -> None:
+    """Only the local launcher chooses this profile; never negotiate over the wire."""
+    global RESTRICTED, POOL, TEMPLATE, FIRST_UID
+    if RESTRICTED or not base.is_absolute() or not bundle.is_absolute():
+        raise ValueError("expected absolute restricted paths")
+    template = bundle / "rootfs"
+    for path in (*reversed(base.parents), base, *reversed(bundle.parents), bundle, template):
+        info = path.lstat()
+        if (
+            path.resolve(strict=True) != path
+            or not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != 0
+            or info.st_mode & 0o6022
+        ):
+            raise PermissionError("untrusted restricted directory")
+    _check(base, 0, 0, stat.S_IFDIR | 0o755)
+    if base.is_relative_to(bundle) or bundle.is_relative_to(base):
+        raise ValueError("overlapping root and account pool")
+    for name in ("state", "grants", "tmp"):
+        folder = template / name
+        if not stat.S_ISDIR(folder.lstat().st_mode) or any(folder.iterdir()):
+            raise PermissionError("nonempty or missing service mountpoint")
+    for name in ("lane-connect.so", "python/bin/python3.12", "service.py"):
+        path = template / name
+        if path.resolve(strict=True) != path or not path.is_file():
+            raise PermissionError("missing restricted runtime")
+    FIRST_UID = 200000
+    POOL, TEMPLATE, RESTRICTED = base / "pool", template, True
+
+
 def check_supervisor() -> None:
     status = _status()
     if not (
-        os.uname().machine == "x86_64"
+        os.uname().machine in (("x86_64", "aarch64") if RESTRICTED else ("x86_64",))
         and os.getresuid() == (0, 0, 0)
         and os.getresgid() == (0, 0, 0)
         and all(int(status[k], 16) == CAPS for k in ("CapPrm", "CapEff", "CapBnd"))
@@ -48,7 +80,7 @@ def check_supervisor() -> None:
         and int(status["NoNewPrivs"]) == 1
         and int(status["Seccomp"]) == 2
         and int(status["Threads"]) == 1
-        and os.statvfs("/").f_flag & os.ST_RDONLY
+        and (RESTRICTED or os.statvfs("/").f_flag & os.ST_RDONLY)
         and not Path("/var/run/docker.sock").exists()
     ):
         raise ValueError("unexpected supervisor execution profile")
@@ -80,8 +112,13 @@ def check_service_profile() -> None:
         os.setgroups([])
         os.setresgid(FIRST_UID, FIRST_UID, FIRST_UID)
         os.setresuid(FIRST_UID, FIRST_UID, FIRST_UID)
-        _landlock_service(libc)
+        if not RESTRICTED:
+            _landlock_service(libc)
         _filter(lib, service=True)
+        if RESTRICTED:
+            for call in (libc.bind, libc.connect, libc.sendmsg, libc.recvmsg):
+                if call(-1, None, 0) != -1 or C.get_errno() != errno.EPERM:
+                    os._exit(125)
         one, two = socket.socketpair()
         one.close()
         two.close()
@@ -114,17 +151,22 @@ def _allocate(*, service: bool) -> int:
                 raise ValueError("unknown allocation in pool")
             ids.append(n)
         uid = max(ids, default=FIRST_UID - 1) + 1
+        if RESTRICTED and uid > 399999:
+            raise ValueError("restricted lane ID space exhausted")
         # OS uid_map, inode and byte budgets are real limits. No configured slot count.
         root = POOL / str(uid)
         root.mkdir(mode=0o755)
         # Any interruption leaves the ID reserved. No adoption, repair or recursive delete.
         shutil.copytree(TEMPLATE, root, dirs_exist_ok=True)
         if service:
+            if RESTRICTED:
+                # Native template is 0700. The parent pool stays root-only.
+                root.chmod(0o755)
             # A supervisor without DAC_OVERRIDE needs search (not list) access to
             # connect to tenant sockets. Only root can traverse /pool itself.
             for name, owner, mode in (("state", uid, 0o711), ("grants", 0, 0o710)):
                 folder = root / name
-                folder.mkdir(mode=0o700)
+                folder.mkdir(mode=0o700, exist_ok=RESTRICTED)
                 folder.chmod(mode)
                 os.chown(folder, owner, uid)
         else:
@@ -136,12 +178,12 @@ def _allocate(*, service: bool) -> int:
 
 
 _GRANT_NAMES = {".s.PGSQL.5432", "broker.sock", "model.sock"}
-_SERVICE_NAMES = {"storage.sock", "gateway.sock", "control.sock"}
+_SERVICE_NAMES = set(LISTENERS)
 
 
 def _root(uid: int) -> Path:
     check_supervisor()
-    if type(uid) is not int or uid < FIRST_UID or uid >= 2**32 - 1:
+    if type(uid) is not int or uid < FIRST_UID or uid >= (400000 if RESTRICTED else 2**32 - 1):
         raise ValueError("invalid lane ID")
     root = POOL / str(uid)
     info = root.lstat()
@@ -342,7 +384,11 @@ def _service_rules(lib, ctx) -> None:
                 _Compare(1, eq, socket.SOCK_STREAM | flags, 0),
                 _Compare(2, eq, 0, 0),
             )
-    # glibc NPTL on x86-64; no pointer-based clone3, process creation or namespace flags.
+    if RESTRICTED:
+        # Only daemon-to-worker rights on the dedicated lease channel. No sendmsg.
+        rule("recvmsg", allow, _Compare(0, eq, 3, 0))
+        rule("sendto", allow, _Compare(4, eq, 0, 0), _Compare(5, eq, 0, 0))
+    # glibc NPTL on x86-64 and arm64; no pointer-based clone3, process creation or namespace flags.
     rule("clone3", 0x00050000 | errno.ENOSYS)
     rule("clone", allow, _Compare(0, eq, 0x3D0F00, 0))
     rule("prlimit64", allow, _Compare(0, eq, 0, 0), _Compare(2, eq, 0, 0))
@@ -359,16 +405,47 @@ def _service_rules(lib, ctx) -> None:
         rule("fcntl", allow, _Compare(1, eq, cmd, 0))
 
 
+def _allowed(service: bool) -> tuple[str, ...]:
+    calls = ALLOW + (_SERVICE_ALLOW if service else ())
+    if not RESTRICTED:
+        return calls
+    if not service:
+        raise ValueError("restricted mode requires service leases")
+    denied = {"connect", "bind", "sendto"}
+    if os.uname().machine == "aarch64":
+        denied.update(
+            (
+                "readlink",
+                "access",
+                "mkdir",
+                "arch_prctl",
+                "unlink",
+                "rmdir",
+                "rename",
+                "chmod",
+                "dup2",
+                "pipe",
+                "epoll_wait",
+                "poll",
+                "select",
+                "getpgrp",
+            )
+        )
+    else:
+        calls += ("stat", "lstat")
+    return tuple(call for call in calls if call not in denied)
+
+
 def _filter(lib, *, service: bool) -> None:
     # Native ABI only; libseccomp rejects other architectures. Never permit process
-    # creation, recvmsg/SCM_RIGHTS, io_uring, capset, ptrace, prctl or set*id.
+    # creation, sendmsg/SCM_RIGHTS, io_uring, capset, ptrace, prctl or set*id.
     ctx = lib.seccomp_init(0x00050000 | errno.EPERM)  # SCMP_ACT_ERRNO
     if not ctx:
         raise RuntimeError("seccomp_init")
     try:
         if service:
             _service_rules(lib, ctx)
-        for name in ALLOW + (_SERVICE_ALLOW if service else ()):
+        for name in _allowed(service):
             nr = lib.seccomp_syscall_resolve_name(name.encode())
             if nr < 0 or lib.seccomp_rule_add(ctx, 0x7FFF0000, nr, 0) != 0:
                 raise RuntimeError("unsupported seccomp allowlist")
@@ -413,7 +490,8 @@ def check_publication(principal: object, profile: object) -> tuple[str, str]:
 
 
 def _service_argv(publication: tuple[str, str] | None) -> list[str]:
-    argv = ["/usr/local/bin/python3.12", "-IB", "/service.py"]
+    binary = "/python/bin/python3.12" if RESTRICTED else "/usr/local/bin/python3.12"
+    argv = [binary, "-IB", "/service.py"]
     if publication is not None:
         if type(publication) is not tuple or len(publication) != 2:
             raise ValueError("invalid publication policy")
@@ -429,19 +507,37 @@ def spawn_service(
     _check(root / "grants/lane.json", 0, uid, stat.S_IFREG | 0o440)
     for name in _GRANT_NAMES:
         path = root / "grants" / name
-        if name == "model.sock" and not model_port:
+        if RESTRICTED or (name == "model.sock" and not model_port):
             if os.path.lexists(path):
-                raise PermissionError("unexpected model endpoint without current grant")
+                raise PermissionError("unexpected grant endpoint")
             continue
         _check(path, 0, uid, stat.S_IFSOCK | 0o620)
     for name in _SERVICE_NAMES:
         if os.path.lexists(root / "state" / name):
             raise ValueError("existing service socket requires reconciliation")
-    return _spawn(uid, root, service=True, publication=publication)
+    return _spawn(uid, root, service=True, publication=publication, model_port=model_port)
+
+
+def _prebind() -> None:
+    # One fixed inode per server. Do not listen until the actual service is ready.
+    for fd, name in enumerate(LISTENERS, 4):
+        path = Path("/state") / name
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+            if listener.fileno() != fd:
+                raise RuntimeError("unexpected inherited service descriptor")
+            listener.bind(str(path))
+            path.chmod(0o606)
+            os.set_inheritable(fd, True)
+            listener.detach()
 
 
 def _spawn(
-    uid: int, root: Path, *, service: bool, publication: tuple[str, str] | None = None
+    uid: int,
+    root: Path,
+    *,
+    service: bool,
+    publication: tuple[str, str] | None = None,
+    model_port: bool = False,
 ) -> tuple[int, socket.socket]:
     if not service and publication is not None:
         raise ValueError("publication requires a service")
@@ -485,15 +581,18 @@ def _spawn(
             # clear this setting later because the final policy denies prctl.
             if libc.prctl(1, signal.SIGKILL, 0, 0, 0) or os.getppid() != supervisor_pid:
                 os._exit(124)
-            _landlock_service(libc)
+            if RESTRICTED:
+                _prebind()
+            else:
+                _landlock_service(libc)
         _filter(lib, service=service)
         binary = "/usr/local/bin/python3.12"
         if service:
-            os.execve(
-                binary,
-                argv,
-                {"LANG": "C.UTF-8", "HOME": "/state", "TMPDIR": "/state"},
-            )
+            env = {"LANG": "C.UTF-8", "HOME": "/state", "TMPDIR": "/state"}
+            if RESTRICTED:
+                env["LD_PRELOAD"] = "/lane-connect.so"
+                env["EAR_PREBOUND"] = "model" if model_port else "plain"
+            os.execve(argv[0], argv, env)
         os.execve(binary, [binary, "-ISB", "/worker.py"], {"LANG": "C.UTF-8"})
     except BaseException:
         os._exit(123)
