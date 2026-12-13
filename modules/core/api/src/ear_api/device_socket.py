@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import httpx
+from ear_materials.originals import CHUNK_SIZE, OriginalRequest, validate_response
 from pydantic import SecretStr
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse
@@ -37,6 +38,7 @@ _PATHS = {
         "redeem",
         "list",
         "materials",
+        "originals",
         "revoke",
         "ready",
         *_RETENTION,
@@ -122,6 +124,18 @@ def _input_ok(op: str, args: dict[str, Any]) -> bool:
             and _matches(_ENDPOINT, args["endpoint_id"])
             and _name(args["name"])
         )
+    if op == "originals":
+        if (
+            args.keys() != {"account", "request"}
+            or not _matches(_ACCOUNT, args["account"])
+            or not isinstance(args["request"], dict)
+        ):
+            return False
+        try:
+            OriginalRequest.model_validate(args["request"], strict=True)
+        except ValueError:
+            return False
+        return True
     if op == "materials":
         return (
             args.keys() == {"account", "before"}
@@ -229,6 +243,15 @@ def _output_ok(op: str, result: object) -> bool:
     )
 
 
+def _checked_result(op: str, args: dict[str, Any], result: dict) -> dict:
+    if op == "originals":
+        request = OriginalRequest.model_validate(args["request"], strict=True)
+        return validate_response(request, result)
+    if not _output_ok(op, result):
+        raise SocketExchangeError("unavailable")
+    return result
+
+
 class SocketExchange(Exchange):
     """Linux UDS proxy. Each request pins the verified inode, with no fallback or retry."""
 
@@ -270,6 +293,13 @@ class SocketExchange(Exchange):
 
     async def list_materials(self, account: str, before: int | None) -> dict:
         return await self._request("materials", {"account": account, "before": before})
+
+    async def originals(self, account: str, request: OriginalRequest) -> dict:
+        if not isinstance(request, OriginalRequest):
+            raise SocketExchangeError("invalid_request")
+        return await self._request(
+            "originals", {"account": account, "request": request.model_dump(mode="json")}
+        )
 
     async def revoke(self, account: str, device_id: str) -> bool:
         result = await self._request("revoke", {"account": account, "device_id": device_id})
@@ -344,7 +374,19 @@ class SocketExchange(Exchange):
                     data.extend(chunk)
                 if len(data) != count:
                     raise SocketExchangeError("unavailable")
-                result = load_json_object(data, max_bytes=_MAX_RESPONSE, authority=True)
+                # A 64 KiB chunk is larger than the ordinary JSON string limit after
+                # base64 encoding. No other operation or error gets a wider bound.
+                chunk_reply = (
+                    op == "originals"
+                    and args["request"]["op"] == "chunk"
+                    and response.status_code == 200
+                )
+                result = load_json_object(
+                    data,
+                    max_bytes=_MAX_RESPONSE,
+                    authority=True,
+                    max_text_length=4 * ((CHUNK_SIZE + 2) // 3) if chunk_reply else 8192,
+                )
                 if response.status_code != 200:
                     code = result.get("code")
                     if (
@@ -354,9 +396,7 @@ class SocketExchange(Exchange):
                     ):
                         raise SocketExchangeError(code)
                     raise SocketExchangeError("unavailable")
-                if not _output_ok(op, result):
-                    raise SocketExchangeError("unavailable")
-                return result
+                return _checked_result(op, args, result)
         finally:
             os.close(fd)
 
@@ -377,6 +417,10 @@ async def _invoke(exchange: Exchange, op: str, args: dict[str, Any]) -> dict:
         return await exchange.redeem(args["token"], args["endpoint_id"], args["name"])
     if op == "revoke":
         return {"revoked": await exchange.revoke(args["account"], args["device_id"])}
+    if op == "originals":
+        return await exchange.originals(
+            args["account"], OriginalRequest.model_validate(args["request"], strict=True)
+        )
     if op == "materials":
         return await exchange.list_materials(args["account"], args["before"])
     return {"devices": await exchange.list_devices(args["account"])}
@@ -467,8 +511,7 @@ def socket_app(
                 result = await retention(action=op, **args)
             else:
                 result = await _invoke(exchange, op, args)
-            if not _output_ok(op, result):
-                return _response(503, {"code": "unavailable"})
+            result = _checked_result(op, args, result)
             result_response = _response(200, result)
             if len(result_response.body) > _MAX_RESPONSE:
                 return _response(503, {"code": "unavailable"})

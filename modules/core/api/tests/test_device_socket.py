@@ -1,6 +1,7 @@
 """No deployed service: exercise synthetic device RPC over a temporary AF_UNIX socket."""
 
 import asyncio
+import base64
 import os
 import socket
 from contextlib import asynccontextmanager
@@ -11,6 +12,7 @@ import pytest
 import uvicorn
 from ear_api.device_http import Exchange
 from ear_api.device_socket import SocketExchange, SocketExchangeError, socket_app
+from ear_materials.originals import CHUNK_SIZE, OriginalRequest
 from pydantic import SecretStr
 
 from .test_device_http import NoAdminCalls
@@ -20,6 +22,7 @@ _AUTH = {"authorization": "Bearer " + _BEARER.get_secret_value()}
 _ORIGIN = "http://ear-device-exchange.local"
 _ENDPOINT = "a" * 64
 _TOKEN = "t" * 43
+_ORIGINAL = "12345678-1234-4234-8234-123456789abc"
 
 
 class FakeExchange(NoAdminCalls):
@@ -66,6 +69,32 @@ class FakeExchange(NoAdminCalls):
         if account == "broken":
             row["payload"] = "must not leak"
         return {"items": [row], "next_before": None}
+
+    async def originals(self, account, request):
+        self.calls.append(("originals", account, request))
+        if account in {"not_found", "conflict"}:
+            raise SocketExchangeError(account)
+        if account == "broken":
+            return {"payload": "private"}
+        if request.op == "delete":
+            return {}
+        if request.op == "chunk":
+            n = request.length - (account == "short")
+            return {"data": base64.b64encode(b"s" * n).decode("ascii")}
+        item = {
+            "id": _ORIGINAL,
+            "source": "phone:synthetic",
+            "kind": "recording_audio",
+            "version": 1,
+            "media_type": "audio/mp4",
+            "captured_at": "2026-01-01T00:00:00Z",
+            "ended_at": None,
+            "size": CHUNK_SIZE + 1,
+            "state": "accepted",
+        }
+        if request.op == "list":
+            return {"items": [item], "next_before": None}
+        return item
 
     async def list_devices(self, account):
         self.calls.append(("list", account))
@@ -256,3 +285,77 @@ def test_private_ready_checks_only_local_listener(tmp_path):
         await proxy.close()
 
     asyncio.run(run())
+
+
+def test_originals_account_rpc_and_bounded_chunk(tmp_path):
+    async def test():
+        path = tmp_path / "dx.sock"
+        fake = FakeExchange()
+        proxy = SocketExchange(path, bearer=_BEARER)
+        await proxy.start()
+        page = OriginalRequest(op="list", source="phone:synthetic", limit=1)
+        detail = OriginalRequest(op="detail", id=_ORIGINAL)
+        chunk = OriginalRequest(op="chunk", id=_ORIGINAL, offset=1, length=CHUNK_SIZE)
+        delete = OriginalRequest(op="delete", id=_ORIGINAL)
+        async with run_uds(path, fake):
+            item = await proxy.originals("alice", detail)
+            assert item["id"] == _ORIGINAL
+            assert await proxy.originals("alice", page) == {"items": [item], "next_before": None}
+            data = await proxy.originals("alice", chunk)
+            assert base64.b64decode(data["data"], validate=True) == b"s" * CHUNK_SIZE
+            assert await proxy.originals("alice", delete) == {}
+            assert fake.calls == [("originals", "alice", r) for r in [detail, page, chunk, delete]]
+            for code in ("not_found", "conflict"):
+                with pytest.raises(SocketExchangeError, match=f"^{code}$"):
+                    await proxy.originals(code, delete)
+            for account, req in [
+                ("short", chunk),
+                ("broken", delete),
+                ("broken", page),
+                ("alice", detail.model_copy(update={"id": "0" + _ORIGINAL[1:]})),
+                ("alice", page.model_copy(update={"source": "phone:other"})),
+            ]:
+                with pytest.raises(SocketExchangeError, match=r"^unavailable$"):
+                    await proxy.originals(account, req)
+            with pytest.raises(SocketExchangeError, match=r"^invalid_request$"):
+                await proxy.originals("../other", delete)
+            with pytest.raises(SocketExchangeError, match=r"^invalid_request$"):
+                await proxy.originals("alice", chunk.model_copy(update={"length": CHUNK_SIZE + 1}))
+        await proxy.close()
+
+    asyncio.run(test())
+
+
+def test_originals_private_rpc_rejects_invalid_envelopes_before_dispatch(tmp_path):
+    async def test():
+        path = tmp_path / "dx.sock"
+        fake = FakeExchange()
+        async with (
+            run_uds(path, fake),
+            httpx.AsyncClient(
+                transport=httpx.AsyncHTTPTransport(uds=str(path)), base_url=_ORIGIN
+            ) as client,
+        ):
+            route = "/device-rpc/v1/originals"
+            delete = {"op": "delete", "id": _ORIGINAL}
+            body = {"account": "alice", "request": delete}
+            assert (await client.post(route, json=body)).status_code == 401
+            for invalid in [
+                body | {"account": "../alice"},
+                body | {"sources": ["phone:other"]},
+                body | {"request": [delete]},
+                body | {"request": delete | {"account": "bob"}},
+                body | {"request": delete | {"op": "remove"}},
+                body | {"request": delete | {"path": "/private"}},
+                body | {"request": delete | {"op": "chunk", "length": True}},
+                body | {"request": delete | {"op": "chunk", "length": CHUNK_SIZE + 1}},
+            ]:
+                response = await client.post(route, headers=_AUTH, json=invalid)
+                assert response.status_code == 422 and response.json() == {
+                    "code": "invalid_request"
+                }
+            assert not fake.calls
+            response = await client.post(route, headers=_AUTH, json=body | {"account": "broken"})
+            assert response.status_code == 503 and response.json() == {"code": "unavailable"}
+
+    asyncio.run(test())

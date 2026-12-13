@@ -249,6 +249,17 @@ API 启动时读取可信安装包各自的 `manifest.json`；业务视图的源
 - 旧宿主返回的 `results` 状态仅为升级兼容而读取；界面只为有独立生命周期接线的安装项提供启停。活动与笔记、时序记录、原材料各由其安装清单挂载，Ear Web 宿主提供常驻基础设施。
 - 关闭录音或位置收件只拒绝新提交，不删除现有回执或重置归属订阅；已配置的 `/recording-upload/` 仍可用于看旧回执。模板见 [宿主代理模板](../../../deploy/systemd/ear-module-broker.service)；不向 API 提供 Docker socket 或 systemd 总线。
 
+### 设备收件原件
+
+多用户生产入口使用个人账号 Bearer，账号及合法设备来源由服务端确定。需要已就绪的个人环境和设备材料端口（设备服务、私有 socket 或便携版已有账号收件目录），不要求开启「收件记录」、时序记录或识别。设备配对凭据不能用来读取原件。原有 `/v1/raw-materials` 是收件回执查询，不代表文件仍在。
+
+- `GET /v1/materials?kind=recording_audio&limit=25` 返回 `{items,next_before}`；参数均可省略，`limit` 为 1–100，可用 `source` 精确过滤设备来源。按采集时间、回执 ID 倒序，下一页保持筛选条件并传 `before=<next_before>`，值为 `null` 时结束。
+- `GET /v1/materials/{id}` 与列表项均返回 `{id,source,kind,version,media_type,captured_at,ended_at,size,state}`。`id` 是服务端收件 UUID，不是客户端 `material_id`、记录 ID 或 `audio_ref`；`version` 是材料格式版本，`size` 为字节数。`ended_at` 可能为空。`accepted` 和 `dispatched` 只表示交接进度，不代表识别成功。
+- `GET /v1/materials/{id}/content` 流式读取。支持单段 `Range: bytes=0-65535`、开放末尾与后缀范围（206，非法或多段返回 416）；`HEAD` 返回全长。响应禁止缓存。读取中删除或服务失联会中断传输，客户端须核对长度。
+- `DELETE /v1/materials/{id}` 要求同源 `Origin`。尚未完成交接返回 409；已交接则清除收件原件并返回 204，重复删除仍为 204。保留去重回执，同一份材料重传不恢复原件。删除后列表不再显示，详情和内容与无权访问的 ID 一样返回 404。
+
+当前仅管理设备收件中的 `recording_audio`，不读取 Context、GPS、旧上传入口、已拒收或旧版已释放的文件。不回填历史。分派后保留原件会增加磁盘用量；删除**不是全服务器音频擦除**，不会清除处理器副本、已有记录、备份或客户端文件，也不承诺 SQLite 文件立即缩小。升级时同步更新 API、设备服务与分派进程，旧版分派仍会释放字节。见[源材料收件](../materials/README.md)。
+
 ### 转写文字编辑
 
 使用个人业务身份 `GET /v1/records/transcript_segment/{id}` 读取完整 `payload.text` 与 `version`。向同一路径的 `/text` 发送 `PATCH`，仅接收 JSON `{"expected_version":1,"text":"修订后的文字"}`。生产多用户入口要求同源 Origin，不接受运维身份。Storage 只允许有转写读取权的可信 API 模块使用专用编辑操作；不授予普通记录更新权。此接口和普通记录读取一样，独立于应用列表投影及预处理器开关。
