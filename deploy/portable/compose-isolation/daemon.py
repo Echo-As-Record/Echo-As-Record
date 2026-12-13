@@ -77,6 +77,36 @@ class Lease:
                 accepted.setblocking(True)
                 _send_fd(self.conn, kind, accepted)
 
+    async def _restricted(self, channel: socket.socket, model_port: bool):
+        """Translate one authenticated tag into a private stream; never accept a path."""
+        channel.setblocking(False)
+        loop = asyncio.get_running_loop()
+        ready = asyncio.Event()
+        loop.add_reader(channel.fileno(), ready.set)
+        try:
+            while True:
+                await ready.wait()
+                ready.clear()
+                try:
+                    tag = backend.authenticated_read(channel, self.pid, self.uid)
+                except BlockingIOError:
+                    continue  # A queued readiness notification may already be consumed.
+                if tag == b"s":
+                    with backend.connect_service(
+                        self.uid, self.pid, "storage.sock", timeout=0.3
+                    ) as client:
+                        client.setblocking(True)
+                        _send_fd(channel, tag, client)
+                elif tag in (b"p", b"b") or (model_port and tag == b"m"):
+                    left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+                    with left, right:
+                        _send_fd(self.conn, tag, left)
+                        _send_fd(channel, tag, right)
+                else:
+                    raise PermissionError("invalid service port")
+        finally:
+            loop.remove_reader(channel.fileno())
+
     async def _stop(self, pidfd: int):
         self.alive = False
         if not self.exited.is_set():
@@ -102,7 +132,7 @@ class Lease:
             endpoints = [(".s.PGSQL.5432", b"p"), ("broker.sock", b"b")]
             if model_port:
                 endpoints.append(("model.sock", b"m"))
-            for name, kind in endpoints:
+            for name, kind in [] if backend.RESTRICTED else endpoints:
                 sock = stack.enter_context(backend.grant_listener(self.uid, name))
                 sock.setblocking(False)
                 grants[sock] = kind
@@ -128,6 +158,8 @@ class Lease:
                 jobs = [
                     asyncio.create_task(self._forward(sock, kind)) for sock, kind in grants.items()
                 ]
+                if backend.RESTRICTED:
+                    jobs.append(asyncio.create_task(self._restricted(channel, model_port)))
                 jobs.append(asyncio.create_task(loop.sock_recv(self.conn, 1)))
                 jobs.append(asyncio.create_task(self.exited.wait()))
                 await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
@@ -243,7 +275,16 @@ class Server:
 
 
 def main():
+    global LINK, CONTROL
     os.umask(0o077)
+    if len(sys.argv) != 1:
+        if len(sys.argv) != 4 or sys.argv[1] != "--restricted":
+            raise ValueError("invalid supervisor arguments")
+        base = Path(sys.argv[2])
+        backend.configure_restricted(base, Path(sys.argv[3]))
+        LINK = base / "link"
+        CONTROL = LINK / "control.sock"
+        ledger.CLAIMS = backend.POOL / ".claims"
     backend.check_service_profile()
     # Lock both volume roots, not the socket inode. An interrupted release must not
     # coexist with a second writer even if its caller provides a different link volume.
@@ -259,7 +300,8 @@ def main():
                 if (
                     not os.listdir(fd)
                     and info.st_uid == info.st_gid == 0
-                    and stat.S_IMODE(info.st_mode) in (0o700, 0o755)
+                    and stat.S_IMODE(info.st_mode)
+                    in ((0o700,) if backend.RESTRICTED else (0o700, 0o755))
                 ):
                     os.fchown(fd, 0, SUPERVISOR)
                     os.fchmod(fd, 0o710)

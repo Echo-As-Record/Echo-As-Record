@@ -53,6 +53,7 @@ static void allow(int rules, const char *path, uint64_t mask, int optional) {
     close(fd);
 }
 
+
 static void limit(int key, rlim_t value) {
     struct rlimit r;
     REQUIRE(!getrlimit(key, &r));
@@ -63,6 +64,7 @@ static void limit(int key, rlim_t value) {
 #define OK(name) BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, SYS_##name, 0, 1), \
                  BPF_STMT(BPF_RET|BPF_K, SECCOMP_RET_ALLOW)
 #define LOAD(field) BPF_STMT(BPF_LD|BPF_W|BPF_ABS, offsetof(struct seccomp_data, field))
+#ifndef EAR_CHROOT_CPU
 static void write_map(const char *path, const char *value) {
     int fd = open(path, O_WRONLY|O_CLOEXEC);
     REQUIRE(fd >= 0 && write(fd, value, strlen(value)) == (ssize_t)strlen(value));
@@ -81,6 +83,8 @@ static void private_net(void) {
     write_map("/proc/self/gid_map", gid);
 }
 
+#endif
+
 static void restrict_calls(int cuda) {
     struct sock_filter code[] = {
         LOAD(arch), BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, NATIVE_ARCH, 1, 0),
@@ -89,7 +93,12 @@ static void restrict_calls(int cuda) {
         BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, SYS_clone3, 0, 1),
         BPF_STMT(BPF_RET|BPF_K, SECCOMP_RET_ERRNO|ENOSYS),
         BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, SYS_clone, 0, 4), LOAD(args[0]),
+#ifdef EAR_CHROOT_CPU
+        /* Exactly glibc NPTL flags; no namespace, ptrace or process creation. */
+        BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, 0x3d0f00, 1, 0),
+#else
         BPF_JUMP(BPF_JMP|BPF_JSET|BPF_K, CLONE_THREAD, 1, 0),
+#endif
         BPF_STMT(BPF_RET|BPF_K, SECCOMP_RET_ERRNO|EPERM),
         BPF_STMT(BPF_RET|BPF_K, SECCOMP_RET_ALLOW),
         OK(read), OK(write), OK(readv), OK(writev), OK(pread64), OK(pwrite64),
@@ -134,6 +143,47 @@ static void restrict_calls(int cuda) {
     REQUIRE(!prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &p));
 }
 
+#ifdef EAR_CHROOT_CPU
+/* Invoked only after the broker has installed the jail and irreversibly dropped IDs.
+ * Not a setuid binary. No access to proc, devices, host paths or broker sockets. */
+int main(int argc, char **argv) {
+    REQUIRE(argc > 2 && argc < 128 && getuid() >= 400000 && getuid() < 500000);
+    REQUIRE(getuid() == geteuid() && getuid() == getgid() && getgid() == getegid());
+    REQUIRE(!getgroups(0, NULL) && prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0) == 1);
+    REQUIRE(!close_range(3, ~0U, 0));
+    int model = !strcmp(argv[1], "recognize");
+    int session = model && !strcmp(argv[2], "--session");
+    char *args[135], **next = args;
+    if (model) {
+        REQUIRE(argc > 3 && !strcmp(argv[3], "cpu-cpu-cpu"));
+        *next++ = "/python/bin/python3.12";
+        *next++ = "-IBS";
+        *next++ = "/recognize.py";
+    } else if (!strcmp(argv[1], "ffmpeg")) *next++ = "/bin/ffmpeg";
+    else if (!strcmp(argv[1], "ffprobe")) *next++ = "/bin/ffprobe";
+    else return 125;
+    for (int i = 2; i < argc; ++i) *next++ = argv[i];
+    *next = NULL;
+    limit(RLIMIT_CORE, 0); limit(RLIMIT_FSIZE, 256UL << 20); limit(RLIMIT_NOFILE, 512);
+    limit(RLIMIT_NPROC, 64);
+    limit(RLIMIT_CPU, session ? 28800 : model ? 1200 : 120);
+    limit(RLIMIT_AS, model ? 16UL << 30 : 1UL << 30);
+    alarm(session ? 7200 : model ? 300 : 65);
+    /* ABI 1 suffices for executable provenance. DAC + chroot protect immutable
+     * objects against truncation (which Landlock alone cannot do until ABI 3). */
+    struct landlock_ruleset_attr policy = {.handled_access_fs = EXEC};
+    int rules = syscall(SYS_landlock_create_ruleset, &policy, sizeof(policy), 0);
+    REQUIRE(rules >= 0);
+    allow(rules, args[0], EXEC, 0);
+    if (model) allow(rules, LOADER, EXEC, 1); /* Static test interpreters have no loader. */
+    REQUIRE(!syscall(SYS_landlock_restrict_self, rules, 0));
+    close(rules);
+    char *env[] = {"HOME=.", "TMPDIR=.", "LANG=C.UTF-8", "EAR_CHROOT_CPU=1", NULL};
+    restrict_calls(0);
+    execve(args[0], args, env);
+    return 125;
+}
+#else
 static char *join(const char *root, const char *name) {
     char *s;
     REQUIRE(asprintf(&s, "%s/%s", root, name) > 0);
@@ -231,3 +281,4 @@ int main(int argc, char **argv) {
     execve(args[0], args, env);
     return 125;
 }
+#endif

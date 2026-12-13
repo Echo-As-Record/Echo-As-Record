@@ -11,8 +11,8 @@ from pathlib import Path
 from .bridge import Bridge, broker_socket, peer, unix
 
 
-def _request(document: dict) -> socket.socket:
-    link = unix(Path("/link/control.sock"), uid=0)
+def _request(document: dict, endpoint: Path = Path("/link/control.sock")) -> socket.socket:
+    link = unix(endpoint, uid=0)
     try:
         if peer(link)[2] != 0:
             raise ValueError("untrusted jail supervisor")
@@ -29,8 +29,8 @@ def _check(sock: socket.socket):
         raise RuntimeError("jail request rejected")
 
 
-def ping():
-    with _request({"op": "ping"}) as sock:
+def ping(endpoint: Path = Path("/link/control.sock")):
+    with _request({"op": "ping"}, endpoint) as sock:
         _check(sock)
 
 
@@ -60,6 +60,7 @@ def compose_worker(
     storage,
     gateway,
     *,
+    endpoint: Path = Path("/link/control.sock"),
     publication: tuple[str, str] | None = None,
     model_endpoint: Path | None = None,
 ):
@@ -85,11 +86,11 @@ def compose_worker(
         start["publication"] = {"principal": publication[0], "profile": publication[1]}
 
     def connect(op):
-        with _request({"op": op, "claim": claim}) as sock:
+        with _request({"op": op, "claim": claim}, endpoint) as sock:
             sock.settimeout(2)
             return _receive(sock, (b"s",))[1]
 
-    with _request(start) as lease, Bridge() as bridge:
+    with _request(start, endpoint) as lease, Bridge() as bridge:
         _check(lease)
         lease.setblocking(False)
 

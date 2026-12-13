@@ -90,11 +90,19 @@ def _server(app) -> _Server:
     )
 
 
+_PREBOUND = os.environ.get("EAR_PREBOUND")
+_LISTENERS = {"control.sock": 4, "storage.sock": 5, "gateway.sock": 6}
+
+
 @contextmanager
 def _listener(name: str):
     path = Path("/state") / name
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-        sock.bind(str(path))
+    descriptor = _LISTENERS[name] if _PREBOUND is not None else None
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM, fileno=descriptor) as sock:
+        if descriptor is None:
+            sock.bind(str(path))
+        elif _PREBOUND not in ("plain", "model") or sock.getsockname() != str(path):
+            raise RuntimeError("invalid prebound service socket")
         identity = path.lstat()
         try:
             # The enclosing volume is visible only to this worker and its
@@ -177,7 +185,10 @@ async def serve(publication: RecordingPublishPolicy | None = None) -> None:
                 writer=remote,
                 provider=(
                     SocketProvider(Path("/grants/model.sock"), port_key(grant["password"]))
-                    if Path("/grants/model.sock").is_socket()
+                    if (
+                        _PREBOUND == "model"
+                        or (_PREBOUND is None and Path("/grants/model.sock").is_socket())
+                    )
                     else lane_provider(
                         Path("/grants/disabled"),
                         {"approved_base_urls": [], "account_models_disabled": True},

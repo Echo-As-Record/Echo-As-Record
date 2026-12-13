@@ -1,0 +1,268 @@
+"""Synthetic protocol tests; privileged jail test only on a disposable Linux runner."""
+
+from __future__ import annotations
+
+import array
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import pytest
+from ear_adapter.recognition_decode import FFmpegDecoder
+
+from modules.preprocessing.recording.runtime import broker, build_runtime, proxy
+
+HERE = Path(__file__).resolve().parents[1] / "runtime"
+
+
+def header(*args: str) -> bytes:
+    return "\0".join(args).encode("ascii")
+
+
+def test_exact_recognition_and_decoder_commands(tmp_path):
+    with pytest.raises(ValueError, match="CPU only"):
+        build_runtime.build(tmp_path, cuda=True, restricted=True)
+    d = FFmpegDecoder("/bin/ffmpeg", "/bin/ffprobe")
+    for args in (d._probe_command(), d._pcm_command("aac"), d._pcm_command("alac")):
+        cmd = (Path(args[0]).name, *args[1:])
+        assert broker.command(header(*cmd)) == cmd
+        for invalid in ((*cmd, "-y", "/tmp/output"), (*cmd[:-1], "file:foo")):
+            with pytest.raises(ValueError):
+                broker.command(header(*invalid))
+    for args in (
+        ("--check", "cpu-cpu-cpu", "--ear-stage", "ambient"),
+        ("--session", "cpu-cpu-cpu", "--ear-stage", "speech", "1:32:2048"),
+        (
+            "--ear-placement",
+            "cpu-cpu-cpu",
+            "--ear-stage",
+            "speech",
+            "--started-at",
+            "2000-01-01T00:00:00.000000Z",
+            "--ended-at",
+            "2000-01-01T00:00:01Z",
+        ),
+    ):
+        assert broker.command(header("recognize", *args))[1:] == args
+    for args in (
+        ("ffmpeg", "-i", "fd:"),
+        ("ffprobe", "-version", ""),
+        ("recognize", "--check", "cuda-cpu-cpu"),
+        ("recognize", "--session", "cpu-cpu-cpu", "--ear-stage", "ambient"),
+        ("recognize", "--session", "cpu-cpu-cpu", "1:32:5000"),
+        ("recognize", "--session", "cpu-cpu-cpu", "/tmp/a"),
+        ("x" * 2049,),
+        ("",),
+    ):
+        with pytest.raises(ValueError):
+            broker.command(header(*args))
+
+
+def test_reject_fd_passing_and_truncation():
+    a, b = socket.socketpair(type=socket.SOCK_SEQPACKET)
+    with a, b:
+        assert broker.authorized(a) == (os.getuid() == os.getgid() == 10001)
+        b.sendmsg([b"E"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [b.fileno()]))])
+        with pytest.raises(ValueError):
+            broker.packet(a, 1)
+        b.send(b"xx")
+        with pytest.raises(ValueError):
+            broker.packet(a, 1)
+        b.close()
+        with pytest.raises(ValueError):
+            broker.packet(a, 1)
+
+
+def test_decoder_bytes_are_sealed_and_seekable():
+    a, b = socket.socketpair(type=socket.SOCK_SEQPACKET)
+    with a, b, os.fdopen(os.memfd_create("test", os.MFD_ALLOW_SEALING), "w+b", buffering=0) as f:
+        b.send(b"Dsynthetic")
+        b.send(b"E")
+        broker.stage(a, f.fileno(), time.monotonic() + 2, False)
+        assert f.read() == b"synthetic"
+        f.seek(2)
+        assert f.read() == b"nthetic"
+        with pytest.raises(PermissionError):
+            f.write(b"stop")
+        with pytest.raises(TimeoutError):
+            broker.stage(a, f.fileno(), 0, False)
+
+
+def fake_execute(jail, scratch, uid, argv, source, output, parent):
+    os.dup2(source, 0)
+    os.dup2(output, 1)
+    os.closerange(3, 1 << 20)
+    os.execv(
+        sys.executable,
+        [
+            sys.executable,
+            "-IBS",
+            "-c",
+            "import sys\nfor line in sys.stdin.buffer:\n"
+            " sys.stdout.buffer.write(line);sys.stdout.buffer.flush()",
+        ],
+    )
+
+
+def test_duplex_pipelined_client(tmp_path, monkeypatch):
+    monkeypatch.setattr(broker, "execute", fake_execute)
+    monkeypatch.setattr(os, "chown", lambda *args: None)
+    (tmp_path / "work").mkdir()
+    a, b = socket.socketpair(type=socket.SOCK_SEQPACKET)
+    with a, b, tempfile.TemporaryFile() as source, tempfile.TemporaryFile() as out:
+        data = b"a" * 800000 + b"\n" + b"b" * 800000 + b"\n"
+        source.write(data)
+        source.seek(0)
+        client = subprocess.Popen(
+            [
+                sys.executable,
+                "-IBS",
+                "-c",
+                'import socket,runpy,sys;sys.exit(runpy.run_path(sys.argv[1])["relay"]('
+                'socket.socket(fileno=int(sys.argv[2])),["recognize","--session","cpu-cpu-cpu"]))',
+                proxy.__file__,
+                str(b.fileno()),
+            ],
+            stdin=source,
+            stdout=out,
+            pass_fds=(b.fileno(),),
+        )
+        b.close()
+        try:
+            broker.run(a, tmp_path, 400000)
+            assert client.wait(5) == 0
+            out.seek(0)
+            assert out.read() == data
+        finally:
+            client.kill()
+            client.wait()
+    assert not any((tmp_path / "work").iterdir())
+
+
+_FIXTURE = r"""
+#define _GNU_SOURCE
+#include <unistd.h>
+#include <stdio.h>
+#include <sys/socket.h>
+#include <sys/prctl.h>
+#include <fcntl.h>
+#include <string.h>
+#include <errno.h>
+#include <signal.h>
+#include <pthread.h>
+#include <sys/stat.h>
+#include <stdint.h>
+#include <stdlib.h>
+static void *ok(void *value) { return value; }
+int main(int argc, char **argv) {
+  uid_t id=getuid();
+  if(id<400000 || id>=500000 || id!=getgid() || getgroups(0,NULL)!=0) return 1;
+  struct stat st;
+  if(!stat("/proc",&st) || !stat("/etc/passwd",&st) || !stat("/run",&st)) return 2;
+  if(open("/entry",O_WRONLY)>=0 || open("/.write",O_CREAT|O_WRONLY,0600)>=0) return 3;
+  if(setuid(0)!=-1 || socket(AF_UNIX,SOCK_STREAM,0)!=-1 || socket(AF_INET,SOCK_STREAM,0)!=-1 ||
+     socket(AF_INET6,SOCK_STREAM,0)!=-1 || fork()!=-1 || kill(getpid(),0)!=-1) return 4;
+  if(open("scratch",O_CREAT|O_WRONLY,0600)<0) return 5;
+  pthread_t t; if(pthread_create(&t,NULL,ok,NULL)||pthread_join(t,NULL)) return 6;
+  if(!strcmp(argv[0],"/bin/ffprobe")) {
+    if(lseek(0,-1,SEEK_END)!=2 || getchar()!='c' || write(0,"x",1)!=-1) return 7;
+    puts("seekable");return 0;
+  }
+  if(argc>3&&!strcmp(argv[3],"--session")) {
+    printf("%u\n",id);fflush(stdout);
+    char line[32];while(fgets(line,sizeof(line),stdin)){fputs(line,stdout);fflush(stdout);}
+  }
+  return 0;
+}
+"""
+
+
+@pytest.mark.skipif(
+    os.getenv("EAR_TEST_RESTRICTED_BROKER") != "1", reason="requires disposable root runner"
+)
+def test_root_broker(tmp_path):
+    assert os.getuid() == 0
+    with tempfile.TemporaryDirectory(prefix="ear-test-", dir="/opt") as name:
+        base = Path(name)
+        base.chmod(0o755)
+        jail = base / "recording-jail"
+        (jail / "work").mkdir(parents=True)
+        (jail / "bin").mkdir()
+        (jail / "python/bin").mkdir(parents=True)
+        subprocess.run(
+            ["gcc", "-static", "-O2", "-DEAR_CHROOT_CPU", HERE / "isolate.c", "-o", jail / "entry"],
+            check=True,
+        )
+        subprocess.run(
+            ["gcc", "-static", "-pthread", "-xc", "-", "-o", jail / "python/bin/python3.12"],
+            input=_FIXTURE.encode(),
+            check=True,
+        )
+        shutil.copy2(jail / "python/bin/python3.12", jail / "bin/ffprobe")
+        (jail / "recognize.py").write_text("# synthetic")
+        root = base / "runtimes/recording_upload"
+        root.mkdir(parents=True)
+        (root / "jail.json").write_bytes(build_runtime.inventory(jail))
+        (jail / "work").chmod(0o711)
+        shutil.copy2(HERE / "broker.py", root / "broker.py")
+        endpoint = base / "socket"
+        script = (
+            'import sys,runpy,pathlib; main=runpy.run_path(sys.argv.pop())["main"];'
+            'main.__globals__["ENDPOINT"]=pathlib.Path(sys.argv.pop());main()'
+        )
+        server = subprocess.Popen(
+            [sys.executable, "-IBS", "-c", script, endpoint, root / "broker.py"]
+        )
+        try:
+            deadline = time.monotonic() + 10
+            while not endpoint.exists() or endpoint.stat().st_mode & 0o777 != 0o660:
+                assert time.monotonic() < deadline and server.poll() is None
+                time.sleep(0.01)
+            # The root test driver must itself be refused. Clients use the real numeric UID.
+            with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as peer:
+                peer.settimeout(2)
+                peer.connect(str(endpoint))
+                assert not peer.recv(16)
+
+            def connect():
+                # Establish credentials at connect time, then restore only the trusted test driver.
+                peer = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+                peer.settimeout(5)
+                os.setegid(10001)
+                os.seteuid(10001)
+                try:
+                    peer.connect(str(endpoint))
+                finally:
+                    os.seteuid(0)
+                    os.setegid(0)
+                return peer
+
+            with connect() as a, connect() as b:
+                for peer in (a, b):
+                    peer.send(header("recognize", "--session", "cpu-cpu-cpu"))
+                uid_a = int(a.recv(32)[1:])
+                uid_b = int(b.recv(32)[1:])
+                assert uid_a != uid_b
+                a.send(b"Dhello\n")
+                assert a.recv(32) == b"Dhello\n"
+                a.send(b"E")
+                assert a.recv(32) == b"X\x00"
+                b.close()
+            with connect() as peer:
+                peer.send(header(*broker._PROBE.split()))
+                peer.send(b"Dabc")
+                peer.send(b"E")
+                assert peer.recv(64) == b"Dseekable\n" and peer.recv(64) == b"X\x00"
+            deadline = time.monotonic() + 3
+            while any((jail / "work").iterdir()):
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+        finally:
+            server.terminate()
+            assert server.wait(10) == 0
+        assert not endpoint.exists()

@@ -43,3 +43,19 @@ EAR_RUN_COMPOSE_ISOLATION=1 EAR_RUN_COMPOSE_SERVICE_ISOLATION=1 \
 - 租约 EOF 后通过该户控制连接发 `stop` 加 LF，等待协作退出；超时只用已持有的 pidfd，由降权到对应 UID 的短时受信助手停止确切的子进程，无法证明退出时关闭整个侧车，不扩大容器权限。恢复要求完全匹配的回执、授权、程序树和私有 `0700` 日志目录内非空的 `0600`、单链接普通文件 `/state/journal/journal.sqlite3`。这只是文件身份检查，业务服务另须验证日志内容及恢复结果。无回执时 `resume=true` 一律拒绝；`resume=false` 不会覆盖已有回执。部分初始化、归属不确定、缺少日志时不重新发放身份，不清除数据。
 
 [并发服务验证](prove_service.py)运行两个真实 [asyncio 进程](service.py)，检查线程、SQLite WAL、协作停止和重启，并在双方都存在抽象套接字的情况下验证自己能连、另一户不能连。[跨容器验证](client.py)在独立 PID 和网络空间向真实侧车申请两户，检查身份、描述符转交、中断、强制退出和重启恢复，使用[合成服务](roundtrip.py)而非业务程序。没有证明真实 PostgreSQL、NATS、Uvicorn、Storage、Gateway 或其全部依赖已在此环境中集成，没有证明其他内核、AppArmor、Rootless、按户配额、迁移或数据清除。严格模式独立验收；未启用第二个测试开关时，不可宣称验证了服务模式。
+
+## 显式受限容器模式（原生发行）
+
+仅当受信启动器传入 `python3.12 -IBS /可信路径/daemon.py --restricted BASE BUNDLE` 时启用。无参数的 Compose 仍需原有只读根、x86-64、Landlock ABI ≥ 6，任何检查失败都不切换模式。本模式面向 Linux 小端 ARM64 / x86-64、glibc、pidfd、libseccomp；容器须独占、启用 seccomp、无 Docker socket。启动器负责确保 UID/GID 组合 10001:10001 仅给受信宿主，设备进程使用 10001:10002，200000–399999 专供账号，不能与其他进程、持久文件身份重叠。daemon 仍是单线程、`0:0`、四项能力上限及有效能力、`NoNewPrivs=1`，允许根文件系统可写；不把这些权限交给业务进程。
+
+`BASE` 和 `BUNDLE` 是受信的绝对规范路径。`BASE` 为 `root:root 0755`，内有分别空置的 `pool`、`link`（初始 `root:root 0700`，重启沿用原目录）。控制端点 `BASE/link/control.sock`、租约协议、回执和退出语义同上。`BUNDLE/rootfs` 为 root 所有、不可由其他用户修改、无符号链接的原生服务树；内有 `/python/bin/python3.12`、`/service.py`、`/lane-connect.so` 和空的 `state`、`grants`、`tmp`。程序目录需可遍历，文件可读、程序可执行。构建时在仓库根执行（`BUNDLE` 指向可信的构建暂存目录）：
+
+```sh
+gcc -std=c11 -O2 -fPIC -shared -pthread -Wl,-z,relro,-z,now \
+  -o "$BUNDLE/rootfs/lane-connect.so" deploy/portable/compose-isolation/lane-connect.c
+chmod 0555 "$BUNDLE/rootfs/lane-connect.so"
+```
+
+- 切根、永久降权、绑定父进程死亡信号后，受信入口按顺序预绑定 `/state/{control,storage,gateway}.sock` 至 fd 4、5、6。只在对应服务启动时监听。安装 seccomp 后禁止工作进程调用 `bind`、`connect`、向指定地址 `sendto`、`sendmsg`、发送信号或创建子进程，不依赖抽象套接字的 Landlock 作用域。
+- [连接适配器](lane-connect.c) 仅用于兼容 libpq 和 Python，并非安全边界。独占的 fd 3 使用 `SOCK_SEQPACKET`；工作进程只能经 `recvmsg(3, …)` 接收描述符。监督器按每条消息实际 `SCM_CREDENTIALS` 校验 PID/UID/GID，只接受单字节 `p`、`b`、获准时的 `m`，或 `s`；前三者在两端分别交付同一对流描述符，后者只连经 inode、权限和对端身份复核的本户 Storage。未传递任何工作进程提供的路径或网络地址。不另启代理进程。工作进程发起协议错误、异常退出或监督连接断开时结束该租约。
+- `uv run --locked pytest -q tests/test_restricted_lanes.py` 在无特权子进程内编译适配器、安装过滤器并验证合成连接和实际 libpq 启动报文。不代替特权启动器、真实账号切根、数据库、消息、模型或整包验收。

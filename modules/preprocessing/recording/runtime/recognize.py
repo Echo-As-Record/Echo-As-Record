@@ -636,9 +636,13 @@ def session(
 def main() -> int:
     # Reserve stdout for the protocol even for native libraries writing directly to fd 1.
     output = os.dup(1)
-    with open(os.devnull, "wb") as sink:
-        os.dup2(sink.fileno(), 1)
-        os.dup2(sink.fileno(), 2)
+    if os.environ.get("EAR_CHROOT_CPU") == "1":
+        # The broker already supplied a write-only sink. No devices in the jail.
+        os.dup2(2, 1)
+    else:
+        with open(os.devnull, "wb") as sink:
+            os.dup2(sink.fileno(), 1)
+            os.dup2(sink.fileno(), 2)
     parser = argparse.ArgumentParser(allow_abbrev=False)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--check", choices=PLACEMENTS)

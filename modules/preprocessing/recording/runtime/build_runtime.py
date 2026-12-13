@@ -41,8 +41,80 @@ def interpreter(root: Path) -> None:
         shutil.copytree(base / "share/licenses", root / "python/share/licenses")
 
 
-def seal(bundle: Path, root: Path, *, cuda: bool) -> None:
+def jail_libraries(bundle: Path, jail: Path) -> None:
+    # Same trusted glibc closure as the account runtime; never its service or credentials.
+    source = bundle / "rootfs"
+    for name in ("lib", "lib64", "usr/lib"):
+        directory = source / name
+        if directory.is_dir():
+            shutil.copytree(directory, jail / name, symlinks=True)
+    loader = (
+        "lib64/ld-linux-x86-64.so.2"
+        if platform.machine() == "x86_64"
+        else "lib/ld-linux-aarch64.so.1"
+    )
+    if not (jail / loader).is_file():
+        raise ValueError("missing restricted runtime loader")
+    # The C++ inference wheels additionally link the builder's standard C++ and OpenMP runtimes.
+    for soname in ("libstdc++.so.6", "libgomp.so.1", "libmvec.so.1"):
+        directory = Path("/usr/lib") / f"{platform.machine()}-linux-gnu"
+        path = directory / soname
+        if not path.is_file():
+            if soname == "libmvec.so.1":
+                continue
+            raise ValueError(f"missing {soname}")
+        dest = jail / "lib" / directory.name / soname
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, dest)
+
+
+def restricted_clients(bundle: Path, root: Path) -> None:
+    jail = bundle / "recording-jail"
+    jail_libraries(bundle, jail)
+    subprocess.run(
+        ["gcc", "-static", "-O2", "-DEAR_CHROOT_CPU", HERE / "isolate.c", "-o", jail / "entry"],
+        check=True,
+    )
+    jail.chmod(0o755)
+    (jail / "work").mkdir(mode=0o711)
+    raw = inventory(jail)
+    (jail / "work").chmod(0o711)
+    root.mkdir()
+    (root / "jail.json").write_bytes(raw)
+    for name in ("broker.py", "proxy.py"):
+        shutil.copy2(HERE / name, root / name)
+    isolated = root / "isolated"
+    isolated.mkdir()
+    for name in ("recognize", "ffmpeg", "ffprobe"):
+        proxy = isolated / name
+        proxy.write_text(
+            "#!/bin/sh\nset -eu\nroot=${0%/*}/..\n"
+            'exec "$root/../../python/bin/python3.12" -IBS "$root/proxy.py" ' + name + ' "$@"\n'
+        )
+        proxy.chmod(0o755)
+
+
+def seal(bundle: Path, root: Path, *, cuda: bool, restricted: bool = False) -> None:
+    if restricted and cuda:
+        raise ValueError("restricted mode is CPU only")
     check_host(cuda)
+    if restricted:
+        restricted_clients(bundle, root)
+    else:
+        native_clients(root)
+    raw = inventory(root)
+    (root / "inventory.json").write_bytes(raw)
+    grant = {
+        "accept_new": True,
+        "services": {"storage.recording_publish": 1, "material.recording_audio": 1},
+        "materials": "if_installed",
+        "options": {"sha256": hashlib.sha256(raw).hexdigest(), "cuda": cuda},
+    }
+    with (bundle / "module-grants.json").open("x") as f:
+        json.dump({"version": 2, "modules": {"recording_upload": grant}}, f)
+
+
+def native_clients(root: Path) -> None:
     isolated = root / "isolated"
     isolated.mkdir()
     subprocess.run(
@@ -50,6 +122,9 @@ def seal(bundle: Path, root: Path, *, cuda: bool) -> None:
     )
     for name in ("ffmpeg", "ffprobe"):
         shutil.copy2(isolated / "recognize", isolated / name)
+
+
+def inventory(root: Path) -> bytes:
     manifest = {}
     # Builders run as root in Docker but the shipped service must not. Only public
     # release assets live here, never credentials, account state or runtime caches.
@@ -63,41 +138,38 @@ def seal(bundle: Path, root: Path, *, cuda: bool) -> None:
                 manifest[path.relative_to(root).as_posix()] = hashlib.file_digest(
                     f, "sha256"
                 ).hexdigest()
-    raw = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
-    (root / "inventory.json").write_bytes(raw)
-    grant = {
-        "accept_new": True,
-        "services": {"storage.recording_publish": 1, "material.recording_audio": 1},
-        "materials": "if_installed",
-        "options": {"sha256": hashlib.sha256(raw).hexdigest(), "cuda": cuda},
-    }
-    with (bundle / "module-grants.json").open("x") as f:
-        json.dump({"version": 2, "modules": {"recording_upload": grant}}, f)
+    return json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
 
 
-def build(bundle: Path, *, cuda: bool) -> None:
+def build(bundle: Path, *, cuda: bool, restricted: bool = False) -> None:
+    if restricted and cuda:
+        raise ValueError("restricted mode is CPU only")
     check_host(cuda)
     root = bundle.resolve() / "runtimes/recording_upload"
     root.parent.mkdir(parents=True, exist_ok=True)
+    assets = bundle.resolve() / "recording-jail" if restricted else root
+    if restricted and (os.path.lexists(root) or os.path.lexists(assets)):
+        raise ValueError("refusing to replace existing runtime")
     with tempfile.TemporaryDirectory(dir=root.parent) as temp:
         decoder = Path(temp) / "decoder"
         for tool, dest, flags in (
             ("build_decoder.py", decoder, []),
-            ("build_models.py", root, ["--cuda"] if cuda else []),
+            ("build_models.py", assets, ["--cuda"] if cuda else []),
         ):
             subprocess.run(
                 [sys.executable, "-B", HERE / tool, "--output", dest, *flags], check=True
             )
         for name in ("bin", "share"):
-            shutil.copytree(decoder / name, root / name, dirs_exist_ok=True)
-    interpreter(root)
-    seal(bundle, root, cuda=cuda)
+            shutil.copytree(decoder / name, assets / name, dirs_exist_ok=True)
+    interpreter(assets)
+    seal(bundle, root, cuda=cuda, restricted=restricted)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bundle", type=Path, required=True)
     parser.add_argument("--cuda", action="store_true")
+    parser.add_argument("--restricted", action="store_true")
     args = parser.parse_args()
     os.umask(0o022)
-    build(args.bundle, cuda=args.cuda)
+    build(args.bundle, cuda=args.cuda, restricted=args.restricted)
