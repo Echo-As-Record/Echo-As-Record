@@ -22,7 +22,7 @@ from ear_materials.inbox import _SCHEMA, _schema_signature, _secure_file
 from ear_materials.originals import OriginalRequest
 
 from ear_device_exchange.managed_layout import _TAG, identity, need
-from ear_device_exchange.registry import ExchangeError, Registry, private_directory
+from ear_device_exchange.registry import ExchangeError, Registry, material_source, private_directory
 
 
 @cache
@@ -96,10 +96,7 @@ def _sources(path: Path, subject: str, expected: tuple[int, int] | None) -> set[
         need(_schema_signature(db) == _schema(Registry.SCHEMA + Registry.ADMIN_SCHEMA))
         # Revocation ends upload authority, not ownership of earlier receipts.
         rows = db.execute("SELECT device_id FROM exchange_devices_v1 WHERE account=?", (subject,))
-        result = set()
-        for (device_id,) in rows:
-            need(isinstance(device_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", device_id))
-            result.add("phone:" + device_id)
+        result = {material_source(device_id) for (device_id,) in rows}
         need(_database(path) == expected)
         return result
 
@@ -237,7 +234,7 @@ class MaterialSource:
     def arm_inbox(self, subject: str):
         return arm_inbox(self.root, subject)
 
-    def originals(self, subject: str, request: OriginalRequest) -> dict:
+    def originals(self, subject: str, request: OriginalRequest, *, finished=None) -> dict:
         # As with receipts, read from disk even when the device radio is off. Do not
         # open a second transaction: _AccountInbox validates sources in _connect.
         pins = _portable(self.root)
@@ -245,7 +242,9 @@ class MaterialSource:
             if request.op == "list":
                 return {"items": [], "next_before": None}
             raise MaterialRejected("original not found")
-        return _AccountInbox(self.root, subject, pins).originals(request, sources=None)
+        return _AccountInbox(self.root, subject, pins).originals(
+            request, sources=None, finished=finished
+        )
 
     def receipts(self, subject: str, before: int | None) -> dict:
         # This is independent of the live radio, network socket or recording worker.

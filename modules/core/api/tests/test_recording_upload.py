@@ -20,7 +20,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from ear_adapter import http_upload as recording_upload
-from ear_adapter.recording_intake import IntakeStorageError, RecordingIntake
+from ear_adapter.recording_intake import SPLIT_SETTINGS_KEY, IntakeStorageError, RecordingIntake
 from ear_api.app import create_app
 from ear_api.module_center import ModuleCenter
 from ear_api.upstream import Upstream
@@ -31,6 +31,9 @@ from pydantic import ValidationError
 from starlette.types import Message, Scope
 
 from .conftest import ADMIN, STORAGE_USER, USER, headers, settings
+from .test_account_module_controls import DEVICES, RECORDING, control, mutator
+from .test_account_module_controls import lane as lane
+from .test_multiuser import KEY_A
 
 ROUTE = "/v1/recording-uploads"
 PAGE = "/recording-upload/"
@@ -781,3 +784,36 @@ with RecordingIntake(Path(sys.argv[1])).worker() as worker, worker.advertise_rea
     marker.symlink_to(root / "worker.lock")
     with intake.worker():
         assert snapshot() == before
+
+
+def test_stage_settings_frozen_after_web_staging_not_before(lane, tmp_path, monkeypatch):
+    web, *_ = lane
+    intake = RecordingIntake(tmp_path / "spool-a", create=False)
+    intake.arm_new_uploads()
+    with intake.worker() as worker:
+        worker.enable_split_processors(recover=True)
+    assert control(web, KEY_A, RECORDING, True).status_code == 200
+    original = recording_upload.stage_body
+
+    async def stage(*args):
+        await original(*args)
+        # Simulate an operator disabling one stage while bytes were in flight.
+        values = DEVICES | {"ambient_enabled": False, "speech_auto_process": False}
+        change = await asyncio.to_thread(control, web, ADMIN, RECORDING, True, values=values)
+        assert change.status_code == 200
+
+    monkeypatch.setattr(recording_upload, "stage_body", stage)
+    upload = mutator(KEY_A) | {"Content-Type": "audio/wav", "X-Recording-Started-At": TIME}
+    accepted = web.post(ROUTE, headers=upload, content=wav())
+    assert accepted.status_code == 202
+    job_id = accepted.json()["id"]
+    monkeypatch.setattr(recording_upload, "stage_body", original)
+    assert control(web, ADMIN, RECORDING, True, 2, values=DEVICES).status_code == 200
+    assert web.post(ROUTE, headers=upload, content=wav()).json()["duplicate"]
+    with intake.worker() as worker:
+        worker.enable_split_processors(recover=True)
+        assert worker.run_one(lambda *_: {SPLIT_SETTINGS_KEY: {}})
+    status = intake.get(job_id)
+    assert status and status["processors"] == [
+        {"phase": "speech", "state": "queued", "attempts": 0, "error": None}
+    ]

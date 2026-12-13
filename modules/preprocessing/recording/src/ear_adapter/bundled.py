@@ -14,6 +14,9 @@ from functools import lru_cache
 from pathlib import Path
 
 from ear_contracts.native_audio import NATIVE_ADAPTER_VERSION
+from ear_recording_contracts.native_audio import RecordingPhase
+
+from ear_adapter.task_placement import processor_phases
 
 # Process-local and keyed by the trusted spool, never by a caller-supplied account.
 _health: dict[Path, tuple[float, str, str]] = {}
@@ -54,7 +57,7 @@ class Bundle(dict):
             ffmpeg_path=str(tools / "ffmpeg"),
             ffprobe_path=str(tools / "ffprobe"),
         )
-        self.retry: dict[str, float] = {}
+        self.retry: dict[tuple[str, RecordingPhase], float] = {}
 
     def prepare(self, spool: Path, scratch: Path, preferences: dict) -> dict:
         device = preferences["moss_device"]
@@ -62,18 +65,29 @@ class Bundle(dict):
             device = "cpu"
         if device not in ("cpu", "cuda"):
             raise ValueError("invalid device")
-        if self.retry.get(device, 0) > time.monotonic():
-            report(spool, "unavailable", device)
-            raise RuntimeError("recording provider unavailable")
         report(spool, "starting", device)
         try:
             verify(self.root, self.digest)
-            check(self.root, self.digest, device, scratch)
         except Exception:
-            self.retry[device] = time.monotonic() + 60
             report(spool, "unavailable", device)
             raise
-        return {**preferences, "moss_device": device}
+        # Check only authorized phases. An unavailable model must not prevent
+        # its sibling from running or turn its own queued tasks into failures.
+        effective = {**preferences, "moss_device": device}
+        for phase in processor_phases(preferences, automatic=True):
+            placement = "cpu" if phase == "ambient" else device
+            key = (placement, phase)
+            if self.retry.get(key, 0) <= time.monotonic():
+                try:
+                    check(self.root, self.digest, placement, scratch, phase)
+                    continue
+                except Exception:
+                    self.retry[key] = time.monotonic() + 60
+            effective[f"{phase}_auto_process"] = False
+        if not processor_phases(effective, automatic=True):
+            report(spool, "unavailable", device)
+            raise RuntimeError("recording provider unavailable")
+        return effective
 
 
 @lru_cache(maxsize=2)
@@ -102,13 +116,13 @@ def verify(root: Path, digest: str) -> None:
 
 
 @lru_cache(maxsize=32)
-def check(root: Path, digest: str, device: str, scratch: Path) -> None:
+def check(root: Path, digest: str, device: str, scratch: Path, phase: RecordingPhase) -> None:
     """Probe once per installed version/device/lane. Only the successful result is cached."""
     with tempfile.TemporaryDirectory(dir=scratch) as cwd:
         for command in (
             [root / "isolated/ffmpeg", "-version"],
             [root / "isolated/ffprobe", "-version"],
-            [root / "isolated/recognize", "--check", device + "-cpu-cpu"],
+            [root / "isolated/recognize", "--check", device + "-cpu-cpu", "--ear-stage", phase],
         ):
             subprocess.run(
                 command,

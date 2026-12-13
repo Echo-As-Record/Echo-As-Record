@@ -1585,6 +1585,7 @@ def create_multiuser_app(
                         {**clean_scope, "headers": headers + range_headers},
                         receive,
                         no_cookies,
+                        lane=lane.dispatch,
                     )
                     return
                 # Compatibility URL plus independently approved, account-scoped receipt

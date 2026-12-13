@@ -648,9 +648,9 @@ def main() -> int:
             if args.check or args.generation_policy != sys.argv[-1]:
                 return 2
             policy = TokenPolicy.parse(args.generation_policy)
-        if args.ear_stage is not None and not (args.ear_placement or args.session):
-            return 2
-        if args.ear_stage == "ambient" and (args.ear_placement != "cpu-cpu-cpu" or policy):
+        if args.ear_stage == "ambient" and (
+            (args.ear_placement or args.check) != "cpu-cpu-cpu" or policy
+        ):
             return 2
         configure()
         if args.session:
@@ -671,7 +671,15 @@ def main() -> int:
         if args.check:
             if args.started_at or args.ended_at:
                 return 2
-            Models(args.check).prepare_features()
+            if args.ear_stage == "ambient":
+                torch = import_module("torch")
+                torch.set_num_threads(2)
+                torch.set_grad_enabled(False)
+                AmbientModel(torch)
+            elif args.ear_stage == "speech":
+                Models(args.check).prepare_speaker_features()
+            else:
+                Models(args.check).prepare_features()
             return 0
         audio = Audio.parse(sys.stdin.buffer.read(LIMIT + 1), args.started_at, args.ended_at)
         if args.ear_stage == "ambient":

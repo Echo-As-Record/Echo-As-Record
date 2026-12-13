@@ -18,7 +18,6 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode, urlsplit
-from uuid import uuid4
 
 from ear_contracts.source_material import Material
 from ear_materials import (
@@ -37,6 +36,9 @@ from ear_device_exchange.registry import (
     Device,
     ExchangeError,
     Registry,
+    device_type_for,
+    issue_device_id,
+    material_source,
     private_directory,
     private_file,
 )
@@ -56,6 +58,13 @@ _MAX_WEB_INVITES = 512
 _MAX_PREPARED = 32
 _MAX_PREPARED_PER_PEER = 4
 _MAX_STAGED_BYTES = 1 << 30
+
+
+@dataclass(frozen=True, slots=True)
+class Invitation:
+    account: str
+    deadline: float
+    device_type: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +90,7 @@ class DeviceExchange:
         *,
         origin: str,
         resolve_route: RouteResolver,
+        audio_route: Callable[[str], str] | None = None,
         relay_url: str | None = None,
         bind: str | None = None,
         name: str = "Ear",
@@ -108,6 +118,9 @@ class DeviceExchange:
         self.state_dir = state_dir
         self.origin = origin.rstrip("/")
         self.resolve_route = resolve_route
+        if audio_route is not None and (managed_layout is not None or admit_account is None):
+            raise ValueError("audio routing requires an admitted non-purge account")
+        self._audio_route = audio_route
         self._material_root = material_root if admit_account is not None else None
         self.admit_account = admit_account or (lambda _account: nullcontext())
         self.relay_url, self.bind, self.name = relay_url, bind, name
@@ -117,7 +130,7 @@ class DeviceExchange:
         self._settings = Settings()
         self._server: Any = None  # Lazy dependency: no SDK import unless opted in.
         self._registry: Registry | None = None
-        self._invites: dict[bytes, tuple[str, float]] = {}
+        self._invites: dict[bytes, Invitation] = {}
         self._pairing: Enrollment | None = None  # The pinned SDK has one invite slot.
         self._prepared: dict[tuple[str, str, str], Preparation] = {}
         self._jobs: dict[asyncio.Task[dict[str, Any]], str] = {}
@@ -266,11 +279,13 @@ class DeviceExchange:
         }
 
     def _expire_invites(self, now: float) -> None:
-        self._invites = {key: value for key, value in self._invites.items() if value[1] > now}
+        self._invites = {key: value for key, value in self._invites.items() if value.deadline > now}
         if self._pairing is not None and self._pairing.deadline <= now:
             self._pairing = None
 
-    async def create_invitation(self, account: str) -> dict[str, str | int]:
+    async def create_invitation(
+        self, account: str, *, device_type: str = "phone"
+    ) -> dict[str, str | int]:
         self._running()
         if not self._settings.allow_new_pairing:
             raise ExchangeError("forbidden")
@@ -278,6 +293,7 @@ class DeviceExchange:
             not isinstance(account, str)
             or not 1 <= len(account) <= 256
             or not account.isprintable()
+            or device_type not in ("phone", "desktop")
         ):
             raise ExchangeError("invalid_request")
         with self.admit_account(account):
@@ -287,7 +303,9 @@ class DeviceExchange:
         if len(self._invites) >= _MAX_WEB_INVITES:
             raise ExchangeError("busy")
         token = secrets.token_urlsafe(32)
-        self._invites[hashlib.sha256(token.encode("ascii")).digest()] = (account, now + _INVITE_TTL)
+        self._invites[hashlib.sha256(token.encode("ascii")).digest()] = Invitation(
+            account, now + _INVITE_TTL, device_type
+        )
         link = "ear-device-pair:?" + urlencode({"origin": self.origin, "token": token})
         return {"link": link, "expires_at": int(time.time()) + _INVITE_TTL}
 
@@ -316,13 +334,20 @@ class DeviceExchange:
             raise ExchangeError("invalid_invitation")
         if self._pairing is not None or endpoint_id in self._revoking:
             raise ExchangeError("busy")
-        account, deadline = invitation
+        account, deadline = invitation.account, invitation.deadline
         with self.admit_account(account):
             pass
         enrolled = registry.endpoint(endpoint_id, include_revoked=True)
-        if enrolled is not None and enrolled.account != account:
-            raise ExchangeError("forbidden")
-        device_id = enrolled.device_id if enrolled is not None else uuid4().hex
+        if enrolled is not None:
+            # A revoked endpoint keeps its original identity and source for replay.
+            if (
+                enrolled.account != account
+                or device_type_for(enrolled.device_id) != invitation.device_type
+            ):
+                raise ExchangeError("forbidden")
+            device_id = enrolled.device_id
+        else:
+            device_id = issue_device_id(invitation.device_type)
         ttl = min(float(_PAIR_TTL), deadline - time.monotonic())
         if ttl <= 0:
             raise ExchangeError("invalid_invitation")
@@ -476,7 +501,7 @@ class DeviceExchange:
 
     @staticmethod
     def _source(device: Device) -> str:
-        return f"phone:{device.device_id}"
+        return material_source(device.device_id)
 
     def _resolve(self, device: Device, item: Submission) -> tuple[Inbox, Policy]:
         inbox, route = self.resolve_route(device.account, self._source(device), item.material)
@@ -658,6 +683,30 @@ class DeviceExchange:
             with self.admit_account(device.account):
                 if self._registry is None or self._registry.endpoint(grant.peer) != device:
                     raise ExchangeError("forbidden")
+                if self._audio_route is not None and item.material.kind == "recording_audio":
+                    # Only the original, admitted policy authorizes format and size.
+                    # Resolve current stages here (never at prepare, replay or delivery).
+                    source = self._source(device)
+                    limit = policy.limit(source, item.material.kind, item.material.version)
+                    if attach.size > limit:
+                        raise ExchangeError("forbidden")
+                    try:
+                        target = self._audio_route(device.account)
+                    except Exception:
+                        raise ExchangeError("unavailable") from None
+                    if target == "originals":
+                        return inbox.store_original(
+                            source,
+                            item.material,
+                            stream,
+                            size=attach.size,
+                            sha256=attach.sha256,
+                            max_bytes=limit,
+                        )
+                    if target not in ("speech", "audio_speech", "audio_ambient", "audio_both"):
+                        raise ExchangeError("unavailable")
+                    route = policy.route(source, item.material.kind, item.material.version)
+                    policy = Policy([route.model_copy(update={"target": target})])
                 return receive(
                     self._source(device),
                     item.material,

@@ -68,7 +68,7 @@ def inspect_peers(exchange: DeviceExchange, account: str) -> tuple[str, ...]:
 
 def device_state_empty(exchange: DeviceExchange, account: str, *, remove: bool) -> bool:
     peers = inspect_peers(exchange, account)
-    invites = [k for k, (subject, _) in exchange._invites.items() if subject == account]
+    invites = [k for k, invite in exchange._invites.items() if invite.account == account]
     pairing = exchange._pairing
     pending = pairing is not None and pairing.device.account == account
     if not remove:

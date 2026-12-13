@@ -4,7 +4,7 @@ import base64
 from typing import Annotated, Literal, Self
 
 from ear_contracts.source_material import IDENTIFIER, KIND, MAX_MATERIAL_BYTES, Material
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 CHUNK_SIZE = 64 * 1024
 ReceiptId = Annotated[str, Field(pattern=r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")]
@@ -19,13 +19,13 @@ class _Strict(BaseModel):
 class OriginalScope(_Strict):
     """Trusted retention policy, independent of account/source authorization."""
 
-    prefix: Source
+    prefix: Source | Annotated[tuple[Source, ...], Field(min_length=1, max_length=32)]
     kinds: tuple[Kind, ...] = Field(min_length=1, max_length=128)
 
 
 # Existing device delivery is the first opt-in. Do not implicitly retain other
 # queues, or expose separately archived Context through the originals port.
-DEVICE_ORIGINALS = OriginalScope(prefix="phone:", kinds=("recording_audio",))
+DEVICE_ORIGINALS = OriginalScope(prefix=("phone:", "desktop:"), kinds=("recording_audio",))
 
 
 class OriginalRequest(_Strict):
@@ -34,15 +34,26 @@ class OriginalRequest(_Strict):
     before: ReceiptId | None = None
     source: Source | None = None
     kind: Kind | None = None
+    since: str | None = None
+    until: str | None = None
     limit: int = Field(default=25, ge=1, le=100)
     offset: int = Field(default=0, ge=0, lt=MAX_MATERIAL_BYTES)
     length: int = Field(default=0, ge=0, le=CHUNK_SIZE)
+
+    @field_validator("since", "until")
+    @classmethod
+    def timestamp(cls, value: str | None) -> str | None:
+        return Material.known_utc(value)
 
     @model_validator(mode="after")
     def operation(self) -> Self:
         if (self.op == "list") != (self.id is None):
             raise ValueError("invalid original id")
-        if self.op != "list" and (self.before or self.source or self.kind or self.limit != 25):
+        if self.since and self.until and self.since[:-1] >= self.until[:-1]:
+            raise ValueError("invalid time interval")
+        if self.op != "list" and (
+            self.before or self.source or self.kind or self.limit != 25 or self.since or self.until
+        ):
             raise ValueError("unexpected list parameters")
         if self.op == "chunk":
             if not self.length or self.offset + self.length > MAX_MATERIAL_BYTES:
@@ -86,6 +97,12 @@ def validate_response(request: OriginalRequest, response: dict) -> dict:
             )
             or any(request.kind and item.kind != request.kind for item in page.items)
             or any(request.source and item.source != request.source for item in page.items)
+            or any(
+                request.since and item.captured_at[:-1] < request.since[:-1] for item in page.items
+            )
+            or any(
+                request.until and item.captured_at[:-1] >= request.until[:-1] for item in page.items
+            )
         ):
             raise ValueError("invalid original page")
     elif request.op == "detail":

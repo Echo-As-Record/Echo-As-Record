@@ -446,6 +446,7 @@ def create_app(
         remote=remote,
         authenticated=authenticated,
         enabled=admitted,
+        bind_settings=account_controls.bind_for_task if account_controls is not None else None,
         require_application=require_application,
         chat_enabled=chat_enabled,
         time_projection=time_projection,

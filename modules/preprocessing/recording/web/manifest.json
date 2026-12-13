@@ -73,6 +73,38 @@
         "default": true,
         "apply": "live"
       },
+      "speech_enabled": {
+        "scope": "system",
+        "type": "boolean",
+        "label": "启用转写",
+        "description": "仅适用于内置分阶段识别。关闭后不为新接手的录音创建此任务，已有任务保留。重新启用不补建停用期间的任务。",
+        "default": true,
+        "apply": "live"
+      },
+      "speech_auto_process": {
+        "scope": "system",
+        "type": "boolean",
+        "label": "自动处理转写",
+        "description": "仅适用于内置分阶段识别。关闭后新任务仍排队，已开始的任务继续执行。重新开启后继续处理待办，不重放失败任务。",
+        "default": true,
+        "apply": "live"
+      },
+      "ambient_enabled": {
+        "scope": "system",
+        "type": "boolean",
+        "label": "启用环境音",
+        "description": "仅适用于内置分阶段识别。关闭后不为新接手的录音创建此任务，已有任务保留。重新启用不补建停用期间的任务。",
+        "default": true,
+        "apply": "live"
+      },
+      "ambient_auto_process": {
+        "scope": "system",
+        "type": "boolean",
+        "label": "自动处理环境音",
+        "description": "仅适用于内置分阶段识别。关闭后新任务仍排队，已开始的任务继续执行。重新开启后继续处理待办，不重放失败任务。",
+        "default": true,
+        "apply": "live"
+      },
       "resident": {
         "scope": "system",
         "type": "boolean",

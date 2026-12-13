@@ -120,8 +120,9 @@ def fixture(tmp_path, monkeypatch):
     )
 
 
-def enroll(x, layout, subject, key):
-    device = Device(key * 32, key * 64, subject, "Synthetic", 1)
+def enroll(x, layout, subject, key, *, desktop=False):
+    device_id = ("desktop_" if desktop else "") + key * 32
+    device = Device(device_id, key * 64, subject, "Synthetic", 1)
     x._running().activate(device)
     with x._server.db:
         x._server.db.execute("INSERT INTO trusted VALUES (?,?)", (device.endpoint_id, device.name))
@@ -135,7 +136,7 @@ def enroll(x, layout, subject, key):
             "media_type": "audio/mp4",
         }
     )
-    source = "phone:" + device.device_id
+    source = ("desktop:" if desktop else "phone:") + device.device_id
     route = Route(source=source, kind=audio.kind, versions=(1,), target="speech", max_bytes=64)
     inbox.accept(source, audio, io.BytesIO(subject.encode()), Policy([route]))
     return inbox.root / "materials.sqlite3"
@@ -146,10 +147,13 @@ def payload(db):
         return connection.execute("SELECT source,payload FROM materials_v1").fetchall()
 
 
-def test_two_users_proofs_busy_and_idempotency(fixture):
+@pytest.mark.parametrize("desktop", [False, True])
+def test_two_users_proofs_busy_and_idempotency(fixture, desktop):
     async def run():
         async with fixture.running() as (x, h):
-            a, b = enroll(x, h.layout, "alice", "a"), enroll(x, h.layout, "bob", "b")
+            a = enroll(x, h.layout, "alice", "a", desktop=desktop)
+            b = enroll(x, h.layout, "bob", "b")
+            await x.create_invitation("alice", device_type="desktop")
             sibling = payload(b)
             at, bt, ut = (fixture.pending(s) for s in ("alice", "bob", "unused"))
             ap, bp, up = (

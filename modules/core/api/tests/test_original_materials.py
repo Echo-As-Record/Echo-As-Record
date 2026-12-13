@@ -85,11 +85,13 @@ def test_original_lifecycle(fresh_env, terminals, tmp_path, external):
             "limit=101",
             "limit=0",
             "kind=bad/type",
+            "since=not-time",
+            "since=2026-01-02T00:00:00Z&until=2026-01-01T00:00:00Z",
         ):
             assert web.get(ROOT + "?" + query, headers=h).status_code == 422
         assert calls == []
         assert web.get(ROOT, headers=auth(two)).json() == {"items": [], "next_before": None}
-        for path in (item, content):
+        for path in (item, content, item + "/processing", item + "/records"):
             assert web.get(path, headers=auth(two)).status_code == 404
         assert web.delete(item, headers=auth(two) | {"Origin": origin}).status_code == 404
         page = web.get(
@@ -99,6 +101,16 @@ def test_original_lifecycle(fresh_env, terminals, tmp_path, external):
         assert page == {"items": [detail], "next_before": None}
         assert detail["id"] == receipt.id and detail["state"] == "accepted"
         assert "material_id" not in detail and "payload" not in detail
+        assert (
+            web.get(ROOT, params={"until": material.captured_at}, headers=h).json()["items"] == []
+        )
+        assert web.get(ROOT, params={"since": material.captured_at}, headers=h).json() == page
+        assert web.get(item + "/processing", headers=h).json() == {
+            "id": receipt.id,
+            "state": "accepted",
+            "job": None,
+        }
+        assert web.get(item + "/records", headers=h).status_code == 404
         assert web.delete(item, headers=write).status_code == 409
         assert inbox.deliver_once("speech", lambda *_: None) == "dispatched"
         assert web.get(item, headers=h).json()["state"] == "dispatched"
@@ -181,3 +193,99 @@ def test_generic_port_is_opt_in_and_does_not_serve_active_documents(fresh_env, t
         assert response.headers["x-content-type-options"] == "nosniff"
         failure = web.get(ROOT + "?kind=invalid", headers=h)
         assert failure.status_code == 503 and "private" not in failure.text
+
+
+def test_desktop_receipt_to_storage_and_terminal_delete(fresh_env, terminals, tmp_path):
+    from datetime import timedelta
+    from pathlib import Path
+    from unittest.mock import Mock
+
+    from ear_adapter.config import AdapterConfig
+    from ear_adapter.material_processing import enqueue_audio, reference_reader
+    from ear_adapter.native_pipeline import NATIVE_ADAPTER_VERSION, ASRResult
+    from ear_adapter.recording_intake import SPLIT_SETTINGS_KEY, RecordingIntake
+    from ear_adapter.recording_worker import NativeRecordingPreparation, NativeRecordingPublication
+
+    from .test_recording_upload import wav
+
+    source = "desktop:desktop_" + "f" * 32
+    owner, other = (fresh_env.enroll(key, ready=True) for key in (C, D))
+    dto = fresh_env.descriptor(C)
+    fresh_env.publish(C, dto)
+    fresh_env.publish(D, fresh_env.descriptor(D))
+    inbox = Inbox(tmp_path)
+    data = wav()
+    meta = Material(
+        kind="recording_audio",
+        version=1,
+        material_id="clip",
+        captured_at="2026-01-01T00:00:00Z",
+        media_type="audio/wav",
+    )
+    route = Route(
+        source=source, kind=meta.kind, versions=(1,), target="audio_both", max_bytes=len(data)
+    )
+    rid = inbox.accept(source, meta, BytesIO(data), Policy([route])).id
+    intake = RecordingIntake(Path(dto["account"]["recording_intake_root"]))
+    intake.arm_new_uploads()
+    with intake.worker() as worker:
+        worker.enable_split_processors(recover=True)
+
+    def receive(job, stream):
+        return enqueue_audio(
+            intake, job, stream, processor_settings={"ambient_enabled": False}, reference=True
+        )
+
+    assert inbox.deliver_once("speech", receive, variants=("audio_both",)) == "dispatched"
+
+    async def port(account, request):
+        return inbox.originals(
+            request, sources={source} if account == C else set(), finished=intake.material_finished
+        )
+
+    app = multiuser.create_multiuser_app(
+        multiuser.MultiuserSettings.model_validate(fresh_env.config), original_port=port
+    )
+    path = ROOT + "/" + rid
+    headers = auth(owner) | {"Origin": ORIGIN}
+    with TestClient(app, base_url=ORIGIN) as web:
+        assert web.get(path + "/processing", headers=auth(other)).status_code == 404
+        assert web.get(path + "/processing", headers=headers).json()["job"]["state"] == "queued"
+        assert web.delete(path, headers=headers).status_code == 409
+        provider = Mock()
+        provider.asr.return_value = ASRResult("complete")
+        provider.ambient.return_value = ()
+        native = NativeRecordingPreparation(
+            provider,
+            AdapterConfig(adapter_version=NATIVE_ADAPTER_VERSION),
+            lambda *_: timedelta(seconds=1),
+        )
+        publisher = NativeRecordingPublication(terminals[2].storage.client("adapter"))
+
+        def anchor(job, audio):
+            return native(job, audio, phase="anchor") | {SPLIT_SETTINGS_KEY: {}}
+
+        def phase_job(job, audio, phase, frozen):
+            return native(job, audio, phase=phase)
+
+        with (
+            reference_reader(lambda *args: inbox.copy_reference("speech", *args)),
+            intake.worker() as worker,
+        ):
+            assert worker.run_one(anchor, publisher)
+            for _ in range(2):
+                assert worker.run_processor(phase_job, publisher.publish_stage)
+        status = web.get(path + "/processing", headers=headers).json()["job"]
+        assert [(r["phase"], r["state"]) for r in status["processors"]] == [
+            ("speech", "succeeded"),
+            ("ambient", "succeeded"),
+        ]
+        result = web.get(path + "/records", headers=headers)
+        assert result.status_code == 200, result.text
+        assert web.get(path + "/records", headers=auth(other)).status_code == 404
+        assert web.delete(path, headers=headers).status_code == 204
+        assert web.get(path + "/records", headers=headers).status_code == 404
+        assert (
+            web.get("/v1/recording-uploads/" + status["id"] + "/result", headers=headers).json()
+            == result.json()
+        )

@@ -143,3 +143,107 @@ test('an unmounted page ignores late detail responses', async () => {
   const pending = ui.edit.click(); ui.controller.abort(); await pending;
   assert.equal(ui.editor.children.length, 0);
 });
+
+
+// The same trusted adapter hosts the account-only device recordings panel.
+const {mountRecordings, recordingPlayer, recordingQuery, processingText} = require('../web/sequential-records.js');
+const {scopedRequest, MAX_AUDIO} = require('../../../core/api/src/ear_api/static/module-ui.js');
+const {core} = require('../../../core/api/src/ear_api/static/workspace.js');
+const receipt = '12345678-abcd-4321-8234-123456789abc';
+const materials = '/v1/materials?kind=recording_audio', item = '/v1/materials/' + receipt;
+const row = {kind:'recording_audio', version:1, id:receipt, source:'desktop:fixture', media_type:'audio/mp4',
+  state:'dispatched', size:3, captured_at:'2026-12-01T00:00:00Z', ended_at:'2026-12-01T00:02:00Z'};
+
+test('device originals bypass namespacing only for the exact approved module and verbs', async () => {
+  const calls = [], signal = new AbortController().signal;
+  const win = {AbortSignal, Blob, fetch:async (url, options) => {
+    assert.equal(options.headers.Authorization, 'Bearer synthetic');
+    assert.equal(options.credentials, 'omit'); assert.equal(options.redirect, 'error');
+    calls.push([url, options.method]);
+    if (options.method === 'DELETE') return new Response(null, {status:204});
+    if (url.endsWith('/content')) return new Response('abc', {headers:{'Content-Length':'3', 'Content-Type':'audio/mp4'}});
+    return new Response('{}');
+  }};
+  const send = scopedRequest(win, allows, () => 'synthetic', undefined, 'sequential_records');
+  assert.equal(await (await send(item + '/content', signal)).text(), 'abc');
+  await send(materials, signal); await send(item + '/processing', signal);
+  await send(item + '/records?part=transcript&cursor=xyz', signal);
+  assert.equal(await send(item, signal, {method:'DELETE'}), null);
+  assert.deepEqual(calls, [[item+'/content','GET'], [materials,'GET'], [item+'/processing','GET'],
+    [item+'/records?part=transcript&cursor=xyz','GET'], [item,'DELETE']]);
+  for (const [method, route] of [['DELETE',item+'/content'], ['DELETE',item+'?x'], ['GET',item],
+    ['GET',materials+'&account=other'], ['GET',materials+'&kind=recording_audio'], ['GET',item+'/content#x'],
+    ['GET',item+'/records?part=all&cursor=x'], ['GET',item+'/records?cursor=x&part=ambient&x=1'],
+    ['GET',item.replace(receipt,id)+'/content'], ['GET',materials+'&before=..'], ['GET',materials+'&source=foreign'],
+    ['GET',item+'/processing?account=b'], ['POST',item], ['GET',materials+'&since=2026']]) {
+    assert.equal(allows(method, route), false, route);
+    await assert.rejects(send(route,signal,{method}));
+  }
+  for (const moduleId of ['activity_notes', null]) {
+    const other = scopedRequest(win, () => true, () => assert.fail('unexpected token'), undefined, moduleId);
+    await assert.rejects(other(item + '/content', signal));
+    await assert.rejects(other(item, signal, {method:'DELETE'}));
+  }
+  await assert.rejects(send(item,signal,{method:'DELETE',body:'{}'}));
+  await assert.rejects(send(item+'/content',signal,{headers:{Range:'bytes=0-1'}}));
+  assert.equal(calls.length, 5);
+});
+
+test('media reader rejects oversized, short, mismatched and non-audio payloads', async () => {
+  for (const [bytes, type] of [[MAX_AUDIO+1,'audio/mp4'], [4,'audio/wav'], [1,'audio/mp4'], [3,'text/html'], [0,'audio/wav']]) {
+    const win = {AbortSignal, Blob, fetch:async () => new Response('abc', {headers:{'Content-Type':type,'Content-Length':String(bytes)}})};
+    const send = scopedRequest(win, allows, () => null, undefined, 'sequential_records');
+    await assert.rejects(send(item+'/content', new AbortController().signal));
+  }
+});
+
+test('one player per mount; replacement and unmount release object URLs and ignore late reads', async () => {
+  const controller = new AbortController(), released = [], slot = el('div');
+  const blob = new Blob(['abc'], {type:row.media_type});
+  let created = 0, resolve, request = async () => blob;
+  const player = recordingPlayer({win:{AbortController, URL:{createObjectURL:() => ++created, revokeObjectURL:url => released.push(url)}},
+    signal:controller.signal, request:(...args) => request(...args), button:el,
+    el:tag => Object.assign(el(tag), {pause(){}, removeAttribute(){}, load(){}, play:async () => {}})});
+  await player.open(row, slot); await player.open(row,slot);
+  assert.deepEqual(released,[1]);
+  request = () => new Promise(done => resolve=done);
+  const pending = player.open(row,slot); controller.abort(); resolve(blob); await pending;
+  assert.deepEqual(released,[1,2]); assert.equal(created,2); assert.equal(slot.children.length,0);
+});
+
+test('device page filters, pages, reads linked records and confirms deletion without unsafe rendering', async () => {
+  const zone = core.makeZone('utc'), controller = new AbortController();
+  const query = recordingQuery('2026-12-01', zone, row.source, receipt);
+  assert.ok(query && allows('GET', query));
+  const params = new URLSearchParams(query.split('?')[1]);
+  assert.equal(Date.parse(params.get('until')) - Date.parse(params.get('since')), 86400000);
+  assert.equal(params.get('source'), row.source); assert.equal(params.get('before'), receipt);
+  const clicked = [], paths = [], sidebar = el('aside'), content = el('div');
+  const win = {confirm:() => false}; let busy = true;
+  const ctx = {win, el, sidebar, viewport:{}, signal:controller.signal, route:{query:new URLSearchParams()},
+    button:(text,click) => Object.assign(el('button','',text), {click}),
+    request:async (url, signal, options) => { clicked.push([url,options.method]); if (busy) throw {status:409}; }};
+  const ui = {heading:el('h2'), content, zone, p:text=>el('p','',text),status:text=>el('p','',text),clockSpan:()=>''};
+  const line = {id,start:row.captured_at,end:row.ended_at};
+  const state = {id:receipt, state:'dispatched', job:{state:'succeeded', processors:[{phase:'speech',state:'failed'},{phase:'ambient',state:'succeeded'}]}};
+  const replies = [{items:[row],next_before:receipt}, {items:[],next_before:null}, state, {recording:line,
+    transcript:{items:[{...line,text:html}], next_cursor:'abc'}, ambient:{items:[{...line,label:'合成提示音'}], next_cursor:null}},
+    {recording:line, transcript:{items:[{...line,text:'下一段'}],next_cursor:null}}];
+  await mountRecordings(ctx,ui,{get:async url=>{ paths.push(url); return {ok:true,data:replies.shift()}; }});
+  const [list,message,more] = content.children;
+  assert.equal(list.children.length,1); await more.click(); assert.ok(more.hidden);
+  const card = list.children[0], [, , tools, notice, , details] = card.children;
+  await tools.children[1].click();
+  assert.equal(details.children[0].textContent,'转写：失败 · 环境音：已完成');
+  const results = details.children[1];
+  assert.equal(results.children[1].children[1].textContent,html);
+  assert.equal(results.children[5].children[1].textContent,'合成提示音');
+  await results.children[2].click(); assert.equal(results.children[1].children[3].textContent,'下一段');
+  assert.deepEqual(paths,[materials,materials+'&before='+receipt,item+'/processing',item+'/records',item+'/records?part=transcript&cursor=abc']);
+  const remove = tools.children[3]; await remove.click(); assert.deepEqual(clicked,[]);
+  win.confirm = () => true; await remove.click(); assert.match(notice.textContent,/稍后/); assert.ok(!card.removed);
+  busy = false; await remove.click(); assert.ok(card.removed); assert.match(message.textContent,/已删除/);
+  assert.deepEqual(clicked,[[item,'DELETE'],[item,'DELETE']]);
+  assert.equal(processingText({...state,id:'mismatch'},receipt),null);
+  assert.match(processingText({...state,job:null},receipt),/暂无/);
+});

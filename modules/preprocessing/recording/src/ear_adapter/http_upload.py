@@ -7,7 +7,7 @@ import errno
 import os
 import re
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import aclosing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -103,7 +103,10 @@ async def stage_body(
 
 
 async def accept_recording(
-    intake: RecordingIntake, request: Request, settings: Settings, verify_owner: Callable[[], None]
+    intake: RecordingIntake,
+    request: Request,
+    settings: Settings,
+    verify_owner: Callable[[], Mapping[str, object] | None],
 ) -> Receipt:
     start, media, length = upload_metadata(request)
     if length is not None and length > settings.recording_upload_max_bytes:
@@ -126,8 +129,10 @@ async def accept_recording(
                 await run_in_threadpool(_check_spool_space, staged, length)
             await stage_body(request, staged, length, settings)
             # Revocation or disabling admission during upload prevents publication.
-            await run_in_threadpool(verify_owner)
-            return await run_in_threadpool(_accept, intake, staged, start, media)
+            processor_settings = await run_in_threadpool(verify_owner)
+            return await run_in_threadpool(
+                _accept, intake, staged, start, media, processor_settings
+            )
     except IntakeConflict:
         raise GatewayError(409, "recording_conflict") from None
     except IntakeInvalid:
@@ -184,7 +189,13 @@ def _check_trial_capacity(
         os.close(root_fd)
 
 
-def _accept(intake: RecordingIntake, staged: BinaryIO, start: str, media: str) -> Receipt:
+def _accept(
+    intake: RecordingIntake,
+    staged: BinaryIO,
+    start: str,
+    media: str,
+    processor_settings: Mapping[str, object] | None,
+) -> Receipt:
     staged.seek(0)
     # This handler is mounted on one authenticated owner's private spool.
     return intake.accept(
@@ -194,4 +205,5 @@ def _accept(intake: RecordingIntake, staged: BinaryIO, start: str, media: str) -
         source_id=None,
         started_at=start,
         media_type=media,
+        processor_settings=processor_settings,
     )

@@ -6,6 +6,11 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 
+from ear_recording_contracts.native_audio import RecordingPhase
+
+PHASES: tuple[RecordingPhase, ...] = ("speech", "ambient")
+_STAGE_OPTIONS = {f"{phase}_{option}" for phase in PHASES for option in ("enabled", "auto_process")}
+
 
 class PlacementUnavailable(ValueError):
     pass
@@ -15,12 +20,28 @@ class ProcessingPaused(PlacementUnavailable):
     """The system accepts uploads but has suspended new worker claims."""
 
 
+def processor_phases(
+    values: Mapping[str, object], *, automatic: bool = False
+) -> tuple[RecordingPhase, ...]:
+    """Freeze enabled at intake; additionally apply live claim switches at execution."""
+    if any(type(values.get(key, True)) is not bool for key in _STAGE_OPTIONS):
+        raise PlacementUnavailable("invalid recording processor settings")
+    return tuple(
+        phase
+        for phase in PHASES
+        if values.get(f"{phase}_enabled", True)
+        and (not automatic or values.get(f"{phase}_auto_process", True))
+    )
+
+
 def bind_placement(frame: bytes, values: Mapping[str, object], revisions: tuple[int, int]) -> bytes:
     config = json.loads(frame)
     keys = ("moss_device", "ecapa_device", "panns_device")
     # Only devices are mandatory in old snapshots. Internal processing options
     # never alter the argv or serialized configuration of external shims.
+    processor_phases(values)
     options = {
+        *_STAGE_OPTIONS,
         "auto_process",
         "resident",
         "split_threshold",

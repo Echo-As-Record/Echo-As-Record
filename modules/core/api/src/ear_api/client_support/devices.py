@@ -22,7 +22,7 @@ _DEVICE_PATH = re.compile(rf"{DEVICES}/([A-Za-z0-9_-]{{1,128}})")
 class Exchange(Protocol):
     async def start(self) -> None: ...
     async def close(self) -> None: ...
-    async def create_invitation(self, account: str) -> dict: ...
+    async def create_invitation(self, account: str, *, device_type: str = "phone") -> dict: ...
     async def redeem(self, token: str, endpoint_id: str, name: str) -> dict: ...
     async def list_devices(self, account: str) -> list[dict]: ...
     async def list_materials(self, account: str, before: int | None) -> dict: ...
@@ -45,19 +45,26 @@ class BadBody(ValueError):
     pass
 
 
-async def _redeem_body(request: Request) -> tuple[str, str, str]:
-    if request.headers.get("content-type", "").split(";", 1)[0].strip() != "application/json":
-        raise BadBody
+async def _body(request: Request, *, optional: bool = False) -> dict:
     raw = bytearray()
     async for chunk in request.stream():
         if len(raw) + len(chunk) > 4096:
             raise BadBody
         raw.extend(chunk)
+    if optional and not raw:
+        return {}
+    types = request.headers.getlist("content-type")
+    if len(types) != 1 or types[0].split(";", 1)[0].strip() != "application/json":
+        raise BadBody
     try:
-        value = load_json_object(raw, max_bytes=4096, authority=False)
+        return load_json_object(raw, max_bytes=4096, authority=False)
     except (ValueError, RecursionError) as exc:
         raise BadBody from exc
-    if not isinstance(value, dict) or value.keys() != {"token", "endpoint_id", "name"}:
+
+
+async def _redeem_body(request: Request) -> tuple[str, str, str]:
+    value = await _body(request)
+    if value.keys() != {"token", "endpoint_id", "name"}:
         raise BadBody
     token, endpoint, name = (value[key] for key in ("token", "endpoint_id", "name"))
     if (
@@ -86,8 +93,14 @@ async def dispatch(
         elif method == "GET" and path == DEVICES:
             result = {"devices": await exchange.list_devices(account)}
         elif method == "POST" and path == INVITATIONS:
+            if scope.get("query_string"):
+                raise BadBody
+            value = await _body(Request(scope, receive), optional=True)
+            device_type = value.get("device_type", "phone")
+            if value.keys() - {"device_type"} or device_type not in ("phone", "desktop"):
+                raise BadBody
             qr = import_module("qrcode").QRCode(border=4)
-            result = await exchange.create_invitation(account)
+            result = await exchange.create_invitation(account, device_type=device_type)
             qr.add_data(result["link"])
             result = {
                 **result,

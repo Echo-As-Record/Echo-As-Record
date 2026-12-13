@@ -253,10 +253,12 @@ API 启动时读取可信安装包各自的 `manifest.json`；业务视图的源
 
 多用户生产入口使用个人账号 Bearer，账号及合法设备来源由服务端确定。需要已就绪的个人环境和设备材料端口（设备服务、私有 socket 或便携版已有账号收件目录），不要求开启「收件记录」、时序记录或识别。设备配对凭据不能用来读取原件。原有 `/v1/raw-materials` 是收件回执查询，不代表文件仍在。
 
-- `GET /v1/materials?kind=recording_audio&limit=25` 返回 `{items,next_before}`；参数均可省略，`limit` 为 1–100，可用 `source` 精确过滤设备来源。按采集时间、回执 ID 倒序，下一页保持筛选条件并传 `before=<next_before>`，值为 `null` 时结束。
+- `GET /v1/materials?kind=recording_audio&limit=25` 返回 `{items,next_before}`；参数均可省略，`limit` 为 1–100，可用 `source` 精确过滤设备来源，`since`（含）和 `until`（不含）按采集开始时刻筛选，使用带已知时区的 ISO 时间。按当地日查询时传当地零点和次日零点。按采集时间、回执 ID 倒序，下一页保持筛选条件并传 `before=<next_before>`，值为 `null` 时结束。
 - `GET /v1/materials/{id}` 与列表项均返回 `{id,source,kind,version,media_type,captured_at,ended_at,size,state}`。`id` 是服务端收件 UUID，不是客户端 `material_id`、记录 ID 或 `audio_ref`；`version` 是材料格式版本，`size` 为字节数。`ended_at` 可能为空。`accepted` 和 `dispatched` 只表示交接进度，不代表识别成功。
 - `GET /v1/materials/{id}/content` 流式读取。支持单段 `Range: bytes=0-65535`、开放末尾与后缀范围（206，非法或多段返回 416）；`HEAD` 返回全长。响应禁止缓存。读取中删除或服务失联会中断传输，客户端须核对长度。
-- `DELETE /v1/materials/{id}` 要求同源 `Origin`。尚未完成交接返回 409；已交接则清除收件原件并返回 204，重复删除仍为 204。保留去重回执，同一份材料重传不恢复原件。删除后列表不再显示，详情和内容与无权访问的 ID 一样返回 404。
+- `GET /v1/materials/{id}/processing` 返回 `{id,state,job}`。仅在该账号挂载录音适配器时提供；待交接或没有关联任务时 `job` 为 `null`。`job.id` 是任务 ID，`job.state` 是录音引用发布进度；拆分后分别读取 `job.processors[]` 的 `phase`（`speech`、`ambient`）、`state`、`attempts` 和 `error`。引用发布成功不代表两个阶段都已完成。
+- `GET /v1/materials/{id}/records` 复用同账号 `/v1/recording-uploads/{job_id}/result` 的授权、投影和分页。默认同时读两类；用 `part=transcript` 或 `part=ambient` 及各自的 `cursor` 翻页。未发布引用时返回 404。删除后请通过时序记录本身访问已发布结果。
+- `DELETE /v1/materials/{id}` 要求同源 `Origin`。尚未完成交接或共享原件仍被任务占用（包括暂停或提交结果未知）返回 409；允许删除时清除收件原件并返回 204，重复删除仍为 204。保留去重回执，同一份材料重传不恢复原件。删除后列表不再显示，详情和内容与无权访问的 ID 一样返回 404。
 
 当前仅管理设备收件中的 `recording_audio`，不读取 Context、GPS、旧上传入口、已拒收或旧版已释放的文件。不回填历史。分派后保留原件会增加磁盘用量；删除**不是全服务器音频擦除**，不会清除处理器副本、已有记录、备份或客户端文件，也不承诺 SQLite 文件立即缩小。升级时同步更新 API、设备服务与分派进程，旧版分派仍会释放字节。见[源材料收件](../materials/README.md)。
 
