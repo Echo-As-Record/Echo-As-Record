@@ -713,6 +713,9 @@ def test_module_rejects_other_account_and_unavailable_placement(account):
         module.arm(root, subject="alice", inbox=Inbox(other))
     module.arm(root, subject="alice", inbox=inbox)
     _run_module(frame | {"subject": "mallory"}, "invalid_config", code=2)
+    frame["global_settings"]["moss_device"] = "npu"
+    _run_module(frame, "invalid_config", code=2)
+    frame["global_settings"]["moss_device"] = "cpu"
     frame["global_settings"]["panns_device"] = "cuda"
     _run_module(frame, "invalid_config", code=2)
 
@@ -863,3 +866,109 @@ def test_preflight_probes_only_running_models_and_isolates_failure(tmp_path, mon
     with pytest.raises(RuntimeError):
         bundle.prepare(tmp_path, tmp_path, settings | {"ambient_enabled": False})
     assert seen == ["ambient", "speech", "ambient"]
+
+
+@pytest.mark.parametrize("resident", [False, True])
+def test_npu_bundle_pins_speech_across_device_change_and_keeps_ambient_cpu(
+    portable, tmp_path, resident
+):
+    from ear_adapter import bundled
+    from ear_recording_contracts.native_audio import NPU_MODEL_VERSION
+
+    context, _, _, _, storage = portable
+    root = tmp_path / "release"
+    tools = root / "isolated"
+    tools.mkdir(parents=True)
+    for tool in ("ffmpeg", "ffprobe"):
+        path = tools / tool
+        path.write_text('#!/bin/sh\n[ "$1" = -version ]\n')
+        path.chmod(0o755)
+    # Exercise the actual launcher protocol and frozen SQLite anchor, without a card.
+    stub = tools / "recognize"
+    stub.write_text(
+        f"#!{sys.executable} -I\n"
+        + """
+import sys, json
+op,placement,stage,phase,*rest=sys.argv[1:]
+assert stage=='--ear-stage'
+if op=='--check':
+    assert phase=='speech' or placement=='cpu-cpu-cpu'
+    sys.exit(0)
+if phase=='ambient':
+    assert placement=='cpu-cpu-cpu' and op=='--ear-placement'
+    assert len(sys.stdin.buffer.read())==64044
+    event=dict(audio_event_id='a',started_at=rest[1],ended_at=rest[3],
+               model_version='fixture',taxonomy='audioset-527',original_label='synthetic')
+    print(json.dumps(dict(status='complete',ambient=[event])))
+    sys.exit(0)
+assert placement=='npu-cpu-cpu' and phase=='speech' and rest.pop()=='1:32:2048'
+assert op==EXPECTED_OP
+if op=='--session':
+    start,end,size=sys.stdin.buffer.readline().decode().split()
+    assert len(sys.stdin.buffer.read(int(size)))==64044
+else:
+    start,end=rest[1],rest[3]
+    assert len(sys.stdin.buffer.read())==64044
+stats=dict(reason='eos',budget=128,tokens=8,elapsed_ms=1)
+""".replace("EXPECTED_OP", repr("--session" if resident else "--ear-placement"))
+        + _MODEL[_MODEL.index("chunk = dict") :]
+        .replace("model_version='fixture'", f"model_version='{NPU_MODEL_VERSION}'", 1)
+        .replace("ambient=[ambient]", "ambient=[], generation=stats")
+    )
+    stub.chmod(0o755)
+    manifest = {
+        str(x.relative_to(root)): hashlib.sha256(x.read_bytes()).hexdigest()
+        for x in tools.iterdir()
+    }
+    raw = json.dumps(manifest).encode()
+    (root / "inventory.json").write_bytes(raw)
+    digest = hashlib.sha256(raw).hexdigest()
+    options = module.bind_release(root, {"sha256": digest, "cuda": False, "npu": True})
+    preferences = context.global_settings | {"moss_device": "cuda", "resident": resident}
+    context = replace(context, options=options, global_settings=preferences)
+    module.activate(context)
+    spool = module._publication(context).lane / "spool"
+    intake = module.open_intake(spool)
+    job = _upload(intake, 1)
+    assert module.run(context) == "published"
+    assert bundled.health(spool) == {"state": "ready", "device": "npu"}
+    changed = replace(
+        context,
+        global_settings={**preferences, "moss_device": "cpu", "resident": not resident},
+        global_revision=6,
+    )
+    assert module.run(changed) == "processed"
+    assert module.run(changed) == "processed"
+    status = intake.get(job.id)
+    assert status and status["processors"] == [
+        {"phase": phase, "state": "succeeded", "attempts": 1, "error": None}
+        for phase in ("speech", "ambient")
+    ]
+    for kind in ("audio_ref", "transcript_segment", "ambient_sound"):
+        (row,) = storage.query(Query(kind)).items
+        assert row.preprocessor_version == f"0.1.0+local-{digest}.g5.a1.npu-cpu-cpu"
+        if kind == "transcript_segment":
+            assert row.payload["model_version"] == NPU_MODEL_VERSION
+    assert bundled.health(spool) == {"state": "ready", "device": "cpu"}
+
+    # A corrupted snapshot cannot select the accelerator even if both copied
+    # placement fields agree with each other but not the immutable anchor.
+    for j, change_version in enumerate((False, True), start=2):
+        job = _upload(intake, j)
+        assert module.run(changed) == "published"
+        with intake._db(write=True) as db:
+            result = json.loads(
+                db.execute("SELECT result FROM jobs WHERE id=?", (job.id,)).fetchone()[0]
+            )
+            pin = result[SPLIT_SETTINGS_KEY]
+            pin["placement"] = "npu-cpu-cpu"
+            if change_version:
+                pin["version"] = pin["version"].replace(".cpu-cpu-cpu", ".npu-cpu-cpu")
+            db.execute("UPDATE jobs SET result=? WHERE id=?", (json.dumps(result), job.id))
+        assert module.run(changed) == "processed"
+        assert module.run(changed) == "processed"
+        status = intake.get(job.id)
+        assert status and status["processors"] == [
+            {"phase": phase, "state": "failed", "attempts": 1, "error": "processing_failed"}
+            for phase in ("speech", "ambient")
+        ]

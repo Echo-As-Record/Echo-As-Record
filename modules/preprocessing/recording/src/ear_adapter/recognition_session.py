@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Literal
 
 from ear_contracts import format_utc
+from ear_recording_contracts.native_audio import NPU_PLACEMENT
 
 from ear_adapter.native_channels import CaptureInput
 from ear_adapter.native_pipeline import AmbientEvent, ASRResult, SpeakerResult
@@ -50,9 +51,10 @@ class RecordingSession:
             or len(command) < 3
             or command[-2] != "--ear-placement"
             or stage == "ambient"
-            or command[-1] not in ("cpu-cpu-cpu", "cuda-cpu-cpu")
+            or command[-1] not in ("cpu-cpu-cpu", "cuda-cpu-cpu", NPU_PLACEMENT)
         ):
             raise RecognitionProcessError("invalid recording session")
+        self.npu = command[-1] == NPU_PLACEMENT
         self.deadline = deadline
         self.timeout = process._timeout
         cwd = stack.enter_context(tempfile.TemporaryDirectory(dir=process._scratch))
@@ -129,7 +131,16 @@ class RecordingSession:
             raw = self._line()
             capture, end, silent = self.pending.popleft()
             return (
-                *_result(raw, capture, end, silent, self.trace, session=True, stage=self.stage),
+                *_result(
+                    raw,
+                    capture,
+                    end,
+                    silent,
+                    self.trace,
+                    session=True,
+                    stage=self.stage,
+                    npu=self.npu,
+                ),
                 len(raw),
             )
         except (ValueError, TypeError, OverflowError, OSError):

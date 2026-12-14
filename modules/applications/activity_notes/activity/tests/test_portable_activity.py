@@ -392,3 +392,35 @@ def test_exact_day_multiple_activities_pages_and_atomic_commit(monkeypatch, outc
         )
     count = len(purposes)
     assert run_one(interval) == "idle" and len(purposes) == count
+
+
+def test_only_matching_npu_release_and_model_can_feed_portable_notes():
+    from ear_contracts.native_audio import NPU_MODEL_VERSION
+    from ear_contracts.sequential import SequentialRecord
+
+    store, _, _, written = account_fixture("npu")
+    evidence = store.client("extraction").get(written.id)
+    assert isinstance(evidence, SequentialRecord)
+    base = "0.1.0+local-" + "c" * 64
+    notes = PortableRecordingNotes(rule_id=new_id(), adapter_version="ear-native/" + base)
+    row = evidence.model_copy(
+        update={
+            "preprocessor_version": base + ".g1.a2147483647.npu-cpu-cpu",
+            "payload": evidence.payload | {"model_version": NPU_MODEL_VERSION},
+        }
+    )
+    assert notes.accepts_version(row)
+    assert not notes.accepts_version(row.model_copy(update={"payload": evidence.payload}))
+    for suffix in [
+        ".g1.a2147483648.npu-cpu-cpu",
+        ".g01.a1.npu-cpu-cpu",
+        ".g1.a1.cpu-npu-cpu",
+        ".g1.a1.npu-cpu-npu",
+        ".g2.a4.cuda-cpu-cpu",
+        ".g2.a4.cpu-cpu-cpu",
+    ]:
+        assert not notes.accepts_version(
+            row.model_copy(update={"preprocessor_version": base + suffix})
+        )
+    other = notes.model_copy(update={"adapter_version": "ear-native/" + base[:-1] + "a"})
+    assert not other.accepts_version(row)

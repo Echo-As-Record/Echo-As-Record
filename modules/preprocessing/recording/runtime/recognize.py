@@ -15,6 +15,7 @@ import shutil
 import struct
 import sys
 from collections import defaultdict
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
@@ -43,6 +44,10 @@ class InferenceFailure(Exception):
 
 class Incomplete(Exception):
     """A partial transcript must not be published as silence or a complete result."""
+
+
+class ChannelError(Exception):
+    """A lost feature peer is not a splittable recognition failure."""
 
 
 @dataclass(frozen=True)
@@ -275,23 +280,7 @@ class Models:
         self.portable_int8 = self.device == "cpu" and portable_quantization(torch)
         if self.device == "cuda" and not torch.cuda.is_available():
             raise RuntimeError
-        models = ROOT / "models"
-        # The local snapshot includes three hash-locked Apache-2.0 Python modules.
-        hf = import_module("transformers")
-        self.processor = hf.AutoProcessor.from_pretrained(
-            str(models / "moss"), local_files_only=True, trust_remote_code=True
-        )
-        self.model = (
-            hf.AutoModelForCausalLM.from_pretrained(
-                str(models / "moss"),
-                local_files_only=True,
-                trust_remote_code=True,
-                use_safetensors=True,
-                dtype=torch.float32,
-            )
-            .to(self.device)
-            .eval()
-        )
+        self._load_moss(import_module("transformers"), dtype=torch.float32)
         if self.device == "cpu":
             # Keep the acoustic encoder in FP32. Re-reading a float32 decoder and
             # its tied 152k output vocabulary for every token thrashes small hosts.
@@ -306,6 +295,20 @@ class Models:
             q.quantize_dynamic(
                 self.model.model.language_model, {torch.nn.Linear}, dtype=torch.qint8, inplace=True
             )
+
+    def _load_moss(self, hf: Any, **options: Any) -> None:
+        # The local snapshot includes three hash-locked Apache-2.0 Python modules.
+        path = str(ROOT / "models/moss")
+        self.processor = hf.AutoProcessor.from_pretrained(
+            path, local_files_only=True, trust_remote_code=True
+        )
+        self.model = (
+            hf.AutoModelForCausalLM.from_pretrained(
+                path, local_files_only=True, trust_remote_code=True, use_safetensors=True, **options
+            )
+            .to(self.device)
+            .eval()
+        )
 
     def prepare_features(self, *, resident: bool = False) -> None:
         self.prepare_speaker_features(resident=resident)
@@ -424,7 +427,7 @@ def _one(
         models.prepare_features()
     try:
         return _features(audio, placement, models, rows, include_ambient=not speech_only)
-    except Incomplete:
+    except (Incomplete, ChannelError):
         raise
     except Exception as exc:
         raise InferenceFailure from exc
@@ -433,7 +436,7 @@ def _one(
 def recognize(
     audio: Audio,
     placement: str,
-    factory=Models,
+    factory: Callable[[str], Models] = Models,
     *,
     policy: TokenPolicy | None = None,
     speech_only: bool = False,
@@ -469,7 +472,9 @@ def _features(
     if models is None:
         return result
     precision = "int8-decoder" if placement.startswith("cpu-") else "fp32"
-    if getattr(models, "portable_int8", False):
+    if placement == "npu-cpu-cpu":
+        precision = "bf16"
+    elif getattr(models, "portable_int8", False):
         precision = "int8-qnnpack"
     version = f"moss-e8681d68-{precision}-v1-{placement}"
     chunks.append(
@@ -576,7 +581,7 @@ def session(
     stream: BinaryIO,
     output: BinaryIO,
     placement: str,
-    factory=Models,
+    factory: Callable[[str], Models] = Models,
     *,
     policy: TokenPolicy | None = None,
     speech_only: bool = False,
@@ -614,6 +619,8 @@ def session(
             wire = encode(result, stats)
             if len(wire) > REPLY_LIMIT:
                 raise ValueError
+        except ChannelError:
+            raise
         except Exception as exc:
             wire = encode(_failure(stats, exc), stats)
         output.write(wire + b"\n")

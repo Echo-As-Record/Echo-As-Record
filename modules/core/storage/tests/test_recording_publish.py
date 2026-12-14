@@ -691,3 +691,37 @@ def test_pg_all_other_capability_routes_deny_publisher(pg_dsn, deployment):
             assert conn.execute(
                 sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier("storage", table))
             ).fetchone() == (0,)
+
+
+def test_npu_placement_requires_release_profile_and_exact_bf16_transcript(principal):
+    from ear_recording_contracts.native_audio import NPU_MODEL_VERSION
+
+    profile = "local-" + "3" * 64
+    version = f"{BASE}+{profile}.g2.a3.npu-cpu-cpu"
+    policy = RecordingPublishPolicy(principal.id, profile, task_placement=True)
+    capture, ops, ctx = packet(version=version)
+    marker, speaker, voice, transcript, ambient = ops
+    with pytest.raises(PermissionDenied):
+        policy.authorize_batch(principal, ops, ctx, capture)
+    valid = payload(transcript, model_version=NPU_MODEL_VERSION)
+    policy.authorize_batch(principal, [marker, speaker, voice, valid, ambient], ctx, capture)
+    policy.authorize_batch(principal, [marker], ctx, capture)
+    audio = marker.record
+    assert isinstance(audio, NewSequentialRecord)
+    phases: tuple[RecordingPhase, ...] = ("speech", "ambient")
+    for phase, records in zip(phases, ([speaker, voice, valid], [ambient]), strict=True):
+        key = stage_request_id(audio.event_start, audio.id, phase)
+        policy.authorize_batch(principal, records, ctx, key, read_anchor=lambda _: audio)
+    for bad in ["synthetic-1", "local-" + "f" * 63, "local-" + "X" * 64]:
+        rejected = RecordingPublishPolicy(principal.id, bad, task_placement=True)
+        cid, packet_ops, context = packet(version=f"{BASE}+{bad}.g2.a3.npu-cpu-cpu", silence=True)
+        with pytest.raises(PermissionDenied):
+            rejected.authorize_batch(principal, packet_ops, context, cid)
+    cid, cpu, context = packet(version=version.replace("npu", "cpu"))
+    with pytest.raises(PermissionDenied):
+        policy.authorize_batch(
+            principal,
+            [*cpu[:3], payload(cpu[3], model_version=NPU_MODEL_VERSION), cpu[4]],
+            context,
+            cid,
+        )

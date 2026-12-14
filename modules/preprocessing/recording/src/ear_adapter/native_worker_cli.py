@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from ear_contracts.module_policy import policy_enabled
-from ear_recording_contracts.native_audio import RecordingPhase
+from ear_recording_contracts.native_audio import NPU_PLACEMENT, RecordingPhase, parse_task_placement
 from ear_storage_client.remote import RemoteStorageClient
 
 from ear_adapter._audio_config import AdapterConfig
@@ -93,6 +93,7 @@ class Settings:
     resident: bool = False
     split_threshold: float | None = None
     generation: tuple[bool, int, int] | None = None
+    npu: bool = False
 
 
 def _text(value: object, limit: int) -> str:
@@ -199,7 +200,7 @@ def _socket_paths(names: object) -> tuple[Path, Path]:
     return (decode, recognize)
 
 
-def _settings_bytes(raw: bytes) -> Settings:
+def _settings_bytes(raw: bytes, *, npu: bool = False) -> Settings:
     value = _parse_manifest(raw)
     if (
         value.keys() - {"module_state_dir", "offline_sockets"} != _KEYS
@@ -218,6 +219,11 @@ def _settings_bytes(raw: bytes) -> Settings:
         arg.split("=", 1)[0] in {"--started-at", "--ended-at"} or token in arg for arg in command
     ):
         raise ValueError
+    if not npu and (
+        any(arg.split("=", 1)[-1] == NPU_PLACEMENT for arg in command)
+        or version.endswith("." + NPU_PLACEMENT)
+    ):
+        raise ValueError("NPU requires the bundled release")
     sockets = _socket_paths(value["offline_sockets"]) if "offline_sockets" in value else None
     return Settings(
         spool_root=_private_directory(_absolute(value["spool_root"])),
@@ -232,6 +238,7 @@ def _settings_bytes(raw: bytes) -> Settings:
         if "module_state_dir" in value
         else None,
         offline_sockets=sockets,
+        npu=npu,
     )
 
 
@@ -379,25 +386,30 @@ def _run(
     def prepare_stage(
         job: RecordingJob, audio: BinaryIO, phase: RecordingPhase, anchor: dict[str, object]
     ) -> dict[str, object]:
-        pinned = anchor[SPLIT_SETTINGS_KEY]
+        pinned = anchor.get(SPLIT_SETTINGS_KEY)
         if not isinstance(pinned, dict):
             raise PublicationRejected("invalid recording processor configuration")
-        version = pinned["version"]
+        version = pinned.get("version")
         # Existing tasks may survive settings changes, but never run a new
         # release's model under a different release's old version.
-        placement_suffix = r"\.g[0-9]+\.a[0-9]+\.(?:cpu|cuda)-cpu-cpu$"
+        saved = parse_task_placement(version) if isinstance(version, str) else None
+        current = parse_task_placement(settings.version)
         if (
             not isinstance(version, str)
-            or re.sub(placement_suffix, "", version)
-            != re.sub(placement_suffix, "", settings.version)
-            or pinned["placement"] not in ("cpu-cpu-cpu", "cuda-cpu-cpu")
+            or not saved
+            or not current
+            or saved[0] != current[0]
+            or pinned.get("placement") != saved[1]
+            or (saved[1] == NPU_PLACEMENT and not settings.npu)
+            or (settings.npu and saved[1] == "cuda-cpu-cpu")
         ):
             raise PublicationRejected("incompatible recording processor configuration")
+        NativeRecordingPublication.validate_anchor(job, anchor, version)
         generation = pinned["generation"]
         staged = replace(
             settings,
             version=version,
-            command=(*settings.command[:-1], pinned["placement"]),
+            command=(*settings.command[:-1], saved[1]),
             resident=pinned["resident"],
             split_threshold=pinned["split_threshold"],
             generation=tuple(generation) if generation is not None else None,

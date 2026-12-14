@@ -39,6 +39,7 @@ from datetime import datetime, timedelta
 from typing import Any, BinaryIO, Literal, NoReturn
 
 from ear_contracts import format_utc
+from ear_recording_contracts.native_audio import NPU_MODEL_VERSION, NPU_PLACEMENT
 from ear_recording_interface.audio_models import AudioChunk, Embedding, SpeechSegment
 
 from ear_adapter.native_channels import CaptureInput
@@ -502,6 +503,7 @@ def _result(
     trace: GenerationTrace | None = None,
     *,
     session: bool = False,
+    npu: bool = False,
     stage: Literal["speech", "ambient"] | None = None,
 ) -> tuple[ASRResult, tuple[SpeakerResult, ...], tuple[AmbientEvent, ...]]:
     reply = _json(raw)
@@ -527,6 +529,8 @@ def _result(
             and (chunks[0].started_at, chunks[0].ended_at) == (capture.started_at, end)
         )
     segments = tuple(_segment(row) for row in _rows(asr["segments"], 0 if silent else _MAX_ROWS))
+    # A fallback or mislabelled reply must not become an NPU transcript (or vice versa).
+    _require(all((row.model_version == NPU_MODEL_VERSION) == npu for row in (*chunks, *segments)))
     # Reuse native validation (IDs, spans, uniqueness, cross-row relationships).
     bounded_capture = replace(capture, ended_at=end)
     checked, _ = _asr(ASRResult("complete", chunks, segments), bounded_capture)
@@ -618,6 +622,10 @@ class RecognitionProcess(_RecognitionStages):
             or not all(type(arg) is str and arg and "\0" not in arg for arg in command)
             or not os.path.isabs(command[0])
             or any(arg.split("=", 1)[0] in ("--started-at", "--ended-at") for arg in command)
+            or (
+                private_scratch is None
+                and any(arg.split("=", 1)[-1] == NPU_PLACEMENT for arg in command)
+            )
             or type(timeout) not in (int, float)
             or not 0 < timeout <= 300
         ):
@@ -668,7 +676,12 @@ class RecognitionProcess(_RecognitionStages):
                 with tempfile.TemporaryDirectory(dir=self._scratch) as cwd:
                     raw = _run(command, wav, timeout, cwd=cwd)
             failed = "result"
-            return (*_result(raw, capture, end, silent, trace, stage=stage), len(raw))
+            return (
+                *_result(
+                    raw, capture, end, silent, trace, stage=stage, npu=base[-1] == NPU_PLACEMENT
+                ),
+                len(raw),
+            )
         except RecognitionProcessError:
             raise
         except (OSError, ValueError, TypeError, OverflowError, subprocess.SubprocessError):

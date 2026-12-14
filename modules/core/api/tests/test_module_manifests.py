@@ -413,7 +413,7 @@ def test_scoped_manifest_roundtrips_without_exposing_schemas_in_presentation():
     assert not recording.config and {f.scope for f in recording.settings.fields.values()} == {
         "system"
     }
-    assert data["settings"]["fields"]["moss_device"]["choices"] == ["cpu", "cuda"]
+    assert data["settings"]["fields"]["moss_device"]["choices"] == ["cpu", "cuda", "npu"]
     assert ModuleManifest.model_validate(data) == recording
     assert {"config", "settings"}.isdisjoint(recording.presentation())
 

@@ -676,8 +676,9 @@
     const control = element(choices ? 'select' : spec.type === 'string' ? 'textarea' : 'input');
     control.dataset.policyField = key;
     if (choices) {
+      const accelerator = key === 'moss_device' && choices.includes('npu');
+      const captions = {cpu:'CPU', cuda:accelerator ? '优先使用发行包加速器（CUDA / 昇腾）' : 'GPU (CUDA)', npu:'昇腾 NPU'};
       for (const choice of choices) {
-        const captions = {cpu:'CPU', cuda:'GPU (CUDA)'};
         const option = element('option', Object.hasOwn(captions, choice) ? captions[choice] : choice);
         option.value = choice; control.append(option);
       }

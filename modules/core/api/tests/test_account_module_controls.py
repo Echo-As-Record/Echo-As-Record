@@ -771,7 +771,8 @@ def test_recording_stock_fields_are_admin_only_and_not_reported_applied(lane):
     detail = web.get(url, headers=auth(ADMIN)).json()
     assert detail["values"] == DEVICES
     assert all(
-        field["choices"] == ["cpu", "cuda"] and field["apply"] == "restart"
+        field["choices"] == (["cpu", "cuda", "npu"] if key == "moss_device" else ["cpu", "cuda"])
+        and field["apply"] == "restart"
         for key, field in detail["fields"].items()
         if key in LEGACY_DEVICES
     )
@@ -800,6 +801,20 @@ def test_recording_stock_fields_are_admin_only_and_not_reported_applied(lane):
         assert personal["fields"] == personal["values"] == {}
         assert personal["apply_status"] == "not_applicable"
         assert personal["restart_required"] is False and not personal["effective_enabled"]
+
+
+def test_only_admin_can_select_npu_for_moss(lane):
+    web, _, _, _, _ = lane
+    for key in ("ecapa_device", "panns_device"):
+        assert (
+            control(web, ADMIN, RECORDING, True, values=DEVICES | {key: "npu"}).status_code == 422
+        )
+    selected = DEVICES | {"moss_device": "npu"}
+    result = control(web, ADMIN, RECORDING, True, values=selected)
+    assert result.status_code == 200 and result.json()["values"] == selected
+    for token in (KEY_A, KEY_B):
+        row = web.get(f"{CONTROLS}/{RECORDING}", headers=auth(token)).json()
+        assert row["fields"] == row["values"] == {}
 
 
 def test_recording_old_device_preferences_pick_up_processing_defaults(lane):

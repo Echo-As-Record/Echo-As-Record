@@ -6,7 +6,7 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 
-from ear_recording_contracts.native_audio import RecordingPhase
+from ear_recording_contracts.native_audio import NPU_PLACEMENT, RecordingPhase, parse_task_placement
 
 PHASES: tuple[RecordingPhase, ...] = ("speech", "ambient")
 _STAGE_OPTIONS = {f"{phase}_{option}" for phase in PHASES for option in ("enabled", "auto_process")}
@@ -34,7 +34,9 @@ def processor_phases(
     )
 
 
-def bind_placement(frame: bytes, values: Mapping[str, object], revisions: tuple[int, int]) -> bytes:
+def bind_placement(
+    frame: bytes, values: Mapping[str, object], revisions: tuple[int, int], *, npu: bool = False
+) -> bytes:
     config = json.loads(frame)
     keys = ("moss_device", "ecapa_device", "panns_device")
     # Only devices are mandatory in old snapshots. Internal processing options
@@ -49,7 +51,10 @@ def bind_placement(frame: bytes, values: Mapping[str, object], revisions: tuple[
         "tokens_per_second",
         "max_new_tokens",
     }
-    if values.keys() - {*keys, *options} or not all(values.get(k) in ("cpu", "cuda") for k in keys):
+    if values.keys() - {*keys, *options} or not (
+        values.get("moss_device") in ("cpu", "cuda", "npu")
+        and all(values.get(k) in ("cpu", "cuda") for k in keys[1:])
+    ):
         raise PlacementUnavailable("invalid recording device settings")
     threshold = values.get("split_threshold", 1.0)
     rate = values.get("tokens_per_second", 32)
@@ -70,9 +75,10 @@ def bind_placement(frame: bytes, values: Mapping[str, object], revisions: tuple[
         raise ProcessingPaused("automatic recording processing paused")
     selection = "-".join(str(values[k]) for k in keys)
     argv = config["launcher_argv"]
-    if selection not in {"cpu-cpu-cpu", "cuda-cpu-cpu"}:
+    permitted = ("cpu-cpu-cpu", NPU_PLACEMENT if npu else "cuda-cpu-cpu")
+    if selection not in permitted:
         raise PlacementUnavailable("recording device combination is not provisioned")
-    if argv == ["/opt/ear-c32/offline/recognize"]:
+    if argv == ["/opt/ear-c32/offline/recognize"] and selection != NPU_PLACEMENT:
         shim = argv[0]
     elif len(argv) == 2 and Path(argv[0]).is_absolute() and argv[1] == "--ear-task-settings":
         # Explicit opt-in for other host-installed shims; filename alone grants nothing.
@@ -87,4 +93,6 @@ def bind_placement(frame: bytes, values: Mapping[str, object], revisions: tuple[
     # Persist provenance through the existing published adapter version. Never
     # report an effective revision simply because we prepared this frame.
     config["adapter_version"] += f".g{revisions[0]}.a{revisions[1]}.{selection}"
+    if selection == NPU_PLACEMENT and not parse_task_placement(config["adapter_version"]):
+        raise PlacementUnavailable("invalid NPU task version")
     return json.dumps(config, separators=(",", ":")).encode() + b"\n"
