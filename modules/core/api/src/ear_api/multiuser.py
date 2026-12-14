@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import os
 import re
 from collections.abc import Awaitable, Callable, Iterator
@@ -28,6 +29,7 @@ from ear_api.account_module_controls import MODULE_CONTROLS, STOCK_MODULES, Acco
 from ear_api.boundary import (
     USER_MODULES,
     VERIFIED_EXTERNAL_ORIGIN,
+    VERIFIED_LOCAL_ORIGIN,
     Boundary,
     failure,
     response,
@@ -69,7 +71,7 @@ class ManagedServerSettings(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
     public_origin: str = Field(strict=True)
-    external_https_origin: str | None = Field(default=None, strict=True, max_length=261)
+    external_https_origin: str | None = Field(default=None, strict=True, max_length=267)
     static_dir: Path | None = Path(__file__).with_name("static")
 
     @model_validator(mode="after")
@@ -87,16 +89,18 @@ class ManagedServerSettings(BaseModel):
                 raise ValueError
         except (httpx.InvalidURL, ValueError):
             raise ValueError("invalid configured server origin") from None
-        if (
-            self.external_https_origin is not None
-            and re.fullmatch(
-                r"https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
-                r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?",
+        if self.external_https_origin is not None:
+            match = re.fullmatch(
+                r"https://((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
+                r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?)(?::([1-9][0-9]{0,4}))?",
                 self.external_https_origin,
             )
-            is None
-        ):
-            raise ValueError("external origin must be a canonical HTTPS DNS name")
+            if (
+                not match
+                or len(match[1]) > 253
+                or (match[2] and (int(match[2]) > 65535 or match[2] == "443"))
+            ):
+                raise ValueError("external origin must be a canonical HTTPS DNS name and port")
         return self
 
     def presentation(self) -> Settings:
@@ -889,6 +893,7 @@ def create_multiuser_app(
     portable_controller: device_module.DeviceModule | None = None,
     receipt_reader: Callable[[str, int | None], Awaitable[dict]] | None = None,
     original_port: material_http.OriginalPort | None = None,
+    listener_origin: str | None = None,
 ) -> ASGIApp:
     # Some deployed hosts also validate the same JSON with a separately pinned
     # runtime. Allow the HTTP process to opt in without changing that shared file.
@@ -1102,10 +1107,23 @@ def create_multiuser_app(
         managed = None
     origin = neutral.public_origin
     assert origin is not None  # Validated by MultiuserSettings.
-    expected_host = httpx.URL(origin).netloc
-    canonical_origin = origin.rstrip("/").encode("ascii")
     external_origin = settings.server.external_https_origin if settings.server is not None else None
     external_host = httpx.URL(external_origin).netloc if external_origin is not None else None
+    # Native binding is presentation only. Never accept the persisted loopback
+    # Host on a direct HTTPS socket, even when supplied by a non-browser client.
+    direct_tls = listener_origin is not None and listener_origin == external_origin
+    local = origin.rstrip("/")
+    if listener_origin is not None and not direct_tls:
+        url = httpx.URL(listener_origin)
+        if (
+            listener_origin != "http://" + url.netloc.decode("ascii")
+            or not ipaddress.ip_address(url.host).is_loopback
+            or url.port == 0
+        ):
+            raise ValueError("expected a canonical local listener origin")
+        local = listener_origin
+    expected_host = httpx.URL(local).netloc
+    canonical_origin = local.encode("ascii")
     module_directory = os.environ.get("EAR_API_DEVICE_MODULE_DIR")
     from ear_api import device_never
 
@@ -1349,9 +1367,13 @@ def create_multiuser_app(
         headers = [(k.lower(), v) for k, v in raw if k.lower() in allowed_headers]
         hosts = [v for k, v in headers if k == b"host"]
         request_external_origin = None
-        if hosts == [expected_host]:
+        if not direct_tls and hosts == [expected_host]:
             expected_origin = canonical_origin
-        elif external_origin is not None and hosts == [external_host]:
+        elif (
+            external_origin is not None
+            and hosts == [external_host]
+            and (not direct_tls or scope.get("scheme") == "https")
+        ):
             request_external_origin = external_origin
             expected_origin = external_origin.encode("ascii")
         else:
@@ -1370,7 +1392,11 @@ def create_multiuser_app(
         ):
             await reject(403, "origin_required")
             return
-        scope = {**scope, VERIFIED_EXTERNAL_ORIGIN: request_external_origin}
+        scope = {
+            **scope,
+            VERIFIED_EXTERNAL_ORIGIN: request_external_origin,
+            VERIFIED_LOCAL_ORIGIN: local if listener_origin and not direct_tls else None,
+        }
         supplied = [v for k, v in headers if k == b"authorization"]
         external = (
             supplied[0][7:]

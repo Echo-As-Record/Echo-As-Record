@@ -58,7 +58,15 @@ def test_external_host_remains_opt_in(fresh_env):
     [
         "http://ear.example.test",
         PUBLIC + ":443",
-        PUBLIC + ":8443",
+        PUBLIC + ":",
+        PUBLIC + ":0",
+        PUBLIC + ":00080",
+        PUBLIC + ":65536",
+        PUBLIC + ":８４４３",
+        PUBLIC + ":8443:22",
+        PUBLIC + ":8443/",
+        PUBLIC + ":8443@other.test",
+        "https://" + ("a" * 63 + ".") * 3 + "a" * 62 + ":1",
         PUBLIC + "/",
         PUBLIC + "/results/",
         PUBLIC + "?x=1",
@@ -209,3 +217,43 @@ def test_dynamic_lane_remains_isolated_through_either_origin(fresh_env, terminal
             403,
             "cross_origin_denied",
         )
+
+
+@pytest.mark.parametrize("port", [1, 80, 20001, 65535])
+def test_direct_tls_never_selects_internal_host(fresh_env, port):
+    site = f"{PUBLIC}:{port}"
+    fresh_env.config["server"]["external_https_origin"] = site
+    settings = multiuser.MultiuserSettings.model_validate(fresh_env.config)
+    app = multiuser.create_multiuser_app(settings, listener_origin=site)
+    with TestClient(app, base_url=site) as web:
+        assert web.get("/results/").status_code == 200
+        fail(web.get(ADMIN), 401, "unauthenticated")
+        for wrong in (ORIGIN, PUBLIC, PUBLIC + ":8443", site.replace("https:", "http:")):
+            fail(web.get(wrong + "/results/"), 403, "host_denied")
+        fail(web.get("/results/", headers={"Origin": PUBLIC}), 403, "cross_origin_denied")
+        fail(web.post(ADMIN, headers=auth(fresh_env.admin)), 403, "origin_required")
+        reply = web.post(
+            ADMIN, headers=auth(fresh_env.admin) | {"Origin": site}, json={"subject": C}
+        )
+        assert reply.status_code == 201
+
+
+@pytest.mark.parametrize("local", ["http://127.0.0.1:20001", "http://[::1]:20001"])
+def test_changed_listener_preserves_dynamic_account_bindings(fresh_env, terminals, local):
+    site = PUBLIC + ":20001"
+    fresh_env.config["server"]["external_https_origin"] = site
+    user = fresh_env.enroll(C, ready=True)
+    descriptor = fresh_env.descriptor(C)
+    fresh_env.publish(C, descriptor)
+    settings = multiuser.MultiuserSettings.model_validate(fresh_env.config)
+    with TestClient(
+        multiuser.create_multiuser_app(settings, listener_origin=local), base_url=local
+    ) as web:
+        for origin in (local, site):
+            reply = web.get(
+                origin + "/v1/recording-uploads", headers=auth(user) | {"Origin": origin}
+            )
+            assert reply.status_code == 200
+        fail(web.get(ORIGIN + "/results/"), 403, "host_denied")
+        fail(web.get("/results/", headers={"Origin": ORIGIN}), 403, "cross_origin_denied")
+    assert descriptor["account"]["public_origin"] == ORIGIN

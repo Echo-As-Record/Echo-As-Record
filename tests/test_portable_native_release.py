@@ -143,7 +143,11 @@ def test_real_relocated_archive_is_private_offline_and_restartable(tmp_path):
             os.close(terminal)
         assert request(port, "/health/live")[0] == 200
         assert cli("start", check=False).returncode != 0
-        assert cli("restart", "--port", str(1 if port != 1 else 2), check=False).returncode != 0
+        with socket.socket() as conflict:
+            conflict.bind(("127.0.0.1", 0))
+            conflict.listen()
+            new_port = conflict.getsockname()[1]
+            assert cli("restart", "--port", str(new_port), check=False).returncode != 0
         assert cli("restart", "--external-origin", "http://bad", check=False).returncode != 0
         assert request(port, "/v1/me")[0] == 401
         assert request(port, "/results/")[0] == 200
@@ -175,6 +179,7 @@ def test_real_relocated_archive_is_private_offline_and_restartable(tmp_path):
         assert all(snapshot[k] for k in ("web", "postgresql", "provisioner"))
         assert snapshot["accounts"]["ready"] == 2
         assert cli("run", check=False).returncode != 0
+        port = new_port
         settings.write_text(f'[server]\nport = {port}\nexternal_origin = "{browser["SITE"]}"\n')
         cli("restart")
         assert subjects() == before

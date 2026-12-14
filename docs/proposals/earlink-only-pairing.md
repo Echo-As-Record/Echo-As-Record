@@ -20,11 +20,11 @@ generated-at: 2026-12-14
 1. 手机扫码拿到 `ear-device-pair:?origin=…&token=…`，用同源 HTTPS 调 `POST /v1/devices/redeem`，交出 `token` 和自己的 `endpoint_id`。服务端预登记该端点，再调用 `create_invite` 返回 SDK 邀请。
 2. 手机用 SDK 邀请经 EarLink 配对，`approve()` 核对来访端点与预登记的一致。
 
-配对之后的上传只走 EarLink，但第 1 段要求手机能访问实例的 HTTPS origin。`ManagedServerSettings.valid_origin` 又只接受不带端口的 `https://<DNS 名>`。
+配对之后的上传只走 EarLink，但第 1 段要求手机能访问实例的 HTTPS origin。[原生 Web 入口](../../deploy/portable/native/README.md#自定义-web-入口)已允许非标准 HTTPS 端口，但仍需要受信域名证书。
 
 2026-12-14 在华为服务器 vps-hw 部署时，这一条成了真机测试的唯一外部依赖：
 
-- 容器只映射了 20000–20009 端口，没有 80/443。带端口的 origin 被校验拒绝。
+- 容器只映射了 20000–20009 端口，没有 80/443。当时带端口的 origin 被校验拒绝。
 - 拿不到公认证书：HTTP-01 / TLS-ALPN 验证都需要 80 或 443，DNS 验证需要域名管理员参与。
 - 改用其它公网入口（别人的网关、域名、隧道）都要第三方批准。
 

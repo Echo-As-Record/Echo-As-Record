@@ -31,15 +31,15 @@ based-on: 重构基线 10f8d0d 的 modules/core/api、测试与部署接线；�
 
 使用 `production` 和 `managed_accounts_only` 的部署可在私有配置中保留
 `server.public_origin` 为原回环来源，并可选设置 `server.external_https_origin`，
-例如 `https://ear.example.org`。外部来源须为小写 DNS 域名、标准 HTTPS 端口，不写
-端口、路径或尾随斜杠。它只适用于浏览器入口，不改变内部回环探针、按户绑定、
+例如 `https://ear.example.org` 或 `https://ear.example.org:20001`。外部来源须为小写 DNS 域名，
+非标准端口须精确写出，不写默认端口 443、路径或尾随斜杠。它不改变按户绑定、
 任务调用方绑定或账号权限，不开放私有任务请求路径。若旧版宿主工具必须继续读取同份
 配置，也可只在 API 进程的受信部署环境中设置 `EAR_API_EXTERNAL_HTTPS_ORIGIN`，
 保持共享 JSON 不变；这两种设置方式只能选择一种。
 
 反代必须终止 HTTPS，保留真正的浏览器 Host 和 Origin，且只允许受信的入口访问
 后端。应用会独立核对 Host 与 Origin 是同一对，外部非只读请求需要匹配的 Origin；
-伪造的转发头不能添加来源，也不能代替登录。配置本身不启用外部监听。
+伪造的转发头不能添加来源，也不能代替登录。仅设置来源不会启用外部监听。[原生包直接终止 TLS](../../../deploy/portable/native/README.md#自定义-web-入口)时只允许外部 Host，不同时接受内部回环 Host。
 
 在已装配设备交换模块的受管实例上，管理员从「设置 → 多端同步」启停独立工作进程、管理配对和中继；普通账号仍在「我的设备」操作。`GET/PUT /v1/admin/device-exchange/module` 即使工作进程未启动也能读取或提交启停请求；只接受固定动作和修订号，不接受命令、镜像、路径、端口授权或账号身份。宿主确认与实时连接检查分开展示。Web API 不持有 Docker 控制权，不加载网络 SDK，仍可保持 `network=none`。公共 HTTPS 地址沿用本节的部署设置。旧的进程内和自备侧车仍可用；差异和迁移步骤见[设备交换设置](../../../docs/modules/device-exchange.md#实例管理员多端同步)。
 

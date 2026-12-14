@@ -45,6 +45,19 @@ def _read(path: Path) -> bytes | None:
         return file.read(fd)
 
 
+def installation_port(config: Path, first_port: int) -> int:
+    """Recover only the original native identity port; initialize still checks every byte."""
+    raw = _read(config)
+    if raw is None:
+        return first_port
+    settings = MultiuserSettings.model_validate_json(raw)
+    origin = settings.server.public_origin if settings.server else ""
+    match = re.fullmatch(r"http://127\.0\.0\.1(?::([1-9][0-9]{0,4}))?", origin)
+    if not match:
+        raise ValueError("invalid portable baseline")
+    return int(match[1] or 80)
+
+
 def initialize(data: Path, config: Path, handoff: Path, port: int) -> None:
     if not 1 <= port <= 65535 or config.name != "api.json" or handoff.name != "owner.json":
         raise ValueError("invalid portable layout or port")

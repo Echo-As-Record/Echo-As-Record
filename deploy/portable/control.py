@@ -70,6 +70,7 @@ def activate(
     compose: bool,
     restricted: Path | None = None,
     external_origin: str | None = None,
+    listener_origin: str | None = None,
     device_compose: bool = False,
     device_bind: str = "127.0.0.1:0",
 ):
@@ -87,7 +88,7 @@ def activate(
         or base.server.external_https_origin is not None
     ):
         raise ValueError("unexpected installation profile")
-    # Site presentation is restart-scoped. Keep the loopback origin in all
+    # Site presentation is Web-scoped. Keep the loopback origin in all
     # persisted provisioning plans and receipts, even behind a TLS proxy.
     server = ManagedServerSettings.model_validate(
         {**base.server.model_dump(), "external_https_origin": external_origin}
@@ -266,9 +267,22 @@ def activate(
                 configured = settings.model_dump() | {
                     "trusted_worker_grants": tuple(i.identifier for i in plan[1])
                 }
-                app = create_multiuser_app(MultiuserSettings.model_validate(configured), **devices)
+
+                def make_app(*, listener_origin=None, https_origin=external_origin):
+                    # Only Web changes. The device worker pins its own enrollment
+                    # URL for the full activation, including while disabled.
+                    if installed and https_origin != external_origin:
+                        raise ValueError("device origin change requires full restart")
+                    presentation = server.model_dump() | {"external_https_origin": https_origin}
+                    return create_multiuser_app(
+                        MultiuserSettings.model_validate(configured | {"server": presentation}),
+                        listener_origin=listener_origin,
+                        **devices,
+                    )
+
+                app = make_app(listener_origin=listener_origin)
                 pa.write_document(active, expected)
-                yield app, partial(_watch, backend, directory, data=data, plan=plan)
+                yield app, partial(_watch, backend, directory, data=data, plan=plan), make_app
 
 
 @contextmanager

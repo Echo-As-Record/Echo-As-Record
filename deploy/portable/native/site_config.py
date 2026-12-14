@@ -1,17 +1,20 @@
 """Read an optional private TOML file before the native launcher creates any state."""
 
+import ipaddress
 import os
 import re
+import ssl
 import stat
 import tomllib
 from collections.abc import Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 _LIMIT = 64 * 1024
 _XDG = {"config": ".config", "data": ".local/share", "state": ".local/state"}
 _FIELDS = {
-    "server": {"port", "external_origin"},
+    "server": {"bind", "port", "external_origin", "tls"},
     "paths": set(_XDG),
     "devices": {"bind"},
     "logging": {"max_size_mb", "keep_files", "level"},
@@ -31,6 +34,31 @@ class Settings:
     keep_files: int
     level: str
     device_bind: str = "127.0.0.1:0"
+    bind: str = "127.0.0.1"
+    tls: tuple[Path, Path] | None = None
+
+    @property
+    def url(self) -> str:
+        if self.tls:
+            assert self.origin
+            return self.origin
+        host = f"[{self.bind}]" if ":" in self.bind else self.bind
+        return f"http://{host}" + (f":{self.port}" if self.port != 80 else "")
+
+    def contexts(self) -> tuple[ssl.SSLContext, ssl.SSLContext] | None:
+        if not self.tls:
+            return None
+        server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        probe = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        # Trust only the configured chain for the local health check, not system DNS/CAs.
+        probe.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+        try:
+            with _pinned(self.tls[0], public=True) as cert, _pinned(self.tls[1]) as key:
+                server.load_cert_chain(cert, key, password=lambda: b"")
+                probe.load_verify_locations(cafile=cert)
+        except (OSError, ValueError):
+            raise ConfigError("cannot load TLS certificate and private key") from None
+        return server, probe
 
 
 def _absolute(value: str) -> Path:
@@ -70,39 +98,42 @@ def _check_root(path: Path) -> None:
     os.close(fd)
 
 
-def _read(path: Path, *, optional: bool) -> dict:
+@contextmanager
+def _pinned(path: Path, *, public: bool = False):
+    parent = _directory(path.parent)
     try:
-        parent = _directory(path.parent)
-        try:
-            # O_PATH pins the inode without opening a FIFO, terminal or device for I/O.
-            fd = os.open(path.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
-        finally:
-            os.close(parent)
-    except FileNotFoundError:
-        if optional:
-            return {}
-        raise ConfigError("explicit configuration file missing") from None
+        # Pin the inode without opening a FIFO, terminal or device for I/O.
+        fd = os.open(path.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+    finally:
+        os.close(parent)
     try:
         info = os.fstat(fd)
         if (
             not stat.S_ISREG(info.st_mode)
-            or info.st_uid != os.getuid()
+            or info.st_uid not in ((0, os.getuid()) if public else (os.getuid(),))
             or info.st_nlink != 1
-            or stat.S_IMODE(info.st_mode) not in (0o400, 0o600)
+            or stat.S_IMODE(info.st_mode)
+            not in ((0o400, 0o600, 0o444, 0o644) if public else (0o400, 0o600))
             or info.st_size > _LIMIT
         ):
-            raise ConfigError("expected a private regular configuration file of at most 64 KiB")
-        with open(f"/proc/self/fd/{fd}", "rb") as stream:
-            raw = stream.read(_LIMIT + 1)
-            after = os.fstat(stream.fileno())
-        if (
-            not os.path.samestat(info, after)
-            or len(raw) != info.st_size
-            or after.st_ctime_ns != info.st_ctime_ns
-        ):
+            raise ConfigError("expected a trusted regular file of at most 64 KiB")
+        yield f"/proc/self/fd/{fd}"
+        if os.fstat(fd).st_ctime_ns != info.st_ctime_ns:
             raise ConfigError("configuration changed while reading")
     finally:
         os.close(fd)
+
+
+def _read(path: Path, *, optional: bool) -> dict:
+    try:
+        with _pinned(path) as pinned, open(pinned, "rb") as stream:
+            raw = stream.read(_LIMIT + 1)
+            if len(raw) != os.fstat(stream.fileno()).st_size or len(raw) > _LIMIT:
+                raise ConfigError("configuration changed while reading")
+    except FileNotFoundError:
+        if optional:
+            return {}
+        raise ConfigError("explicit configuration file missing") from None
     data = tomllib.loads(raw.decode("utf-8"))
     for section, table in data.items():
         if section not in _FIELDS or not isinstance(table, dict) or table.keys() - _FIELDS[section]:
@@ -123,6 +154,7 @@ def _load(
     origin: str | None,
     *,
     default_port: int = 18186,
+    bind: str | None = None,
 ) -> Settings:
     home = _absolute(env["HOME"])
     _check_root(home)
@@ -162,18 +194,35 @@ def _load(
         origin = env.get("EAR_PORTABLE_EXTERNAL_HTTPS_ORIGIN", file_origin)
     if not isinstance(origin, str):
         raise ConfigError("external origin must be a string")
+    if bind is None:
+        bind = env.get("EAR_BIND", server.get("bind", "127.0.0.1"))
+    if not isinstance(bind, str) or "%" in bind:
+        raise ConfigError("expected a Web IP address")
+    address = ipaddress.ip_address(bind)
+    if address.is_multicast or (address.version == 6 and address.ipv4_mapped):
+        raise ConfigError("invalid Web IP address")
+    tls = None
+    if "tls" in server:
+        pair = server["tls"]
+        if not isinstance(pair, dict) or pair.keys() != {"cert_file", "key_file"} or not origin:
+            raise ConfigError("TLS requires external origin, certificate and key")
+        tls = _absolute(pair["cert_file"]), _absolute(pair["key_file"])
+    elif not address.is_loopback:
+        raise ConfigError("non-loopback Web binding requires direct TLS")
     # The supervisor applies the canonical managed HTTPS-origin validator.
     logging = data.get("logging", {})
     level = logging.get("level", "info")
     if level not in ("info", "warning", "error"):
         raise ConfigError("invalid logging level")
-    bind = data.get("devices", {}).get("bind", "127.0.0.1:0")
+    device_bind = data.get("devices", {}).get("bind", "127.0.0.1:0")
     if "devices" in data:
         from portable.devices import validate_bind
 
-        validate_bind(bind)
+        validate_bind(device_bind)
     return Settings(
-        device_bind=bind,
+        device_bind=device_bind,
+        bind=str(address),
+        tls=tls,
         env=clean,
         port=_number(port, 65535),
         origin=origin or None,
@@ -190,10 +239,11 @@ def load(
     origin: str | None,
     *,
     default_port: int = 18186,
+    bind: str | None = None,
 ) -> Settings:
     """CLI > environment > TOML > defaults. Return only the launcher's XDG allowlist."""
     try:
-        return _load(env, config, port, origin, default_port=default_port)
+        return _load(env, config, port, origin, default_port=default_port, bind=bind)
     except ConfigError:
         raise
     except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError):

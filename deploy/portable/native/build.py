@@ -214,6 +214,7 @@ def build(
         "ear",
         "supervisor.py",
         "site_config.py",
+        "web_listener.py",
         "events.py",
         "lifecycle.py",
         "README.md",
