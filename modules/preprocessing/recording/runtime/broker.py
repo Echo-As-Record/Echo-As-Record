@@ -6,6 +6,7 @@ import ctypes
 import errno
 import fcntl
 import hashlib
+import importlib
 import json
 import os
 import re
@@ -24,6 +25,7 @@ from pathlib import Path
 
 ENDPOINT = Path("/run/ear-recording/broker.sock")
 CLIENT = 10001
+TASKS = range(400000, 500000)
 BLOCK = 32768
 MAX_TASKS = 4
 LIBC = ctypes.CDLL(None, use_errno=True)
@@ -322,7 +324,7 @@ def stop(*_args: object) -> None:
 
 def serve(listener: socket.socket, jail: Path) -> None:
     children: dict[int, int] = {}
-    uid = 400000 + secrets.randbelow(100000)
+    uid = TASKS.start + secrets.randbelow(len(TASKS))
     parent = os.getpid()
     listener.settimeout(0.25)
     try:
@@ -338,7 +340,7 @@ def serve(listener: socket.socket, jail: Path) -> None:
                 if not authorized(peer) or len(children) >= MAX_TASKS:
                     continue
                 while uid in children.values():
-                    uid = 400000 + (uid - 399999) % 100000
+                    uid = TASKS.start + (uid + 1 - TASKS.start) % len(TASKS)
                 pid = os.fork()
                 if not pid:
                     try:
@@ -348,7 +350,7 @@ def serve(listener: socket.socket, jail: Path) -> None:
                     finally:
                         os._exit(0)
                 children[pid] = uid
-                uid = 400000 + (uid - 399999) % 100000
+                uid = TASKS.start + (uid + 1 - TASKS.start) % len(TASKS)
     finally:
         for pid in children:
             os.kill(pid, signal.SIGTERM)
@@ -389,4 +391,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    profile = importlib.import_module("ear_instance").installed()
+    ENDPOINT = profile.media / "broker.sock"
+    CLIENT, TASKS = profile.user, profile.tasks
     main()

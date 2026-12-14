@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import importlib
 import os
 import select
 import socket
 import struct
 import sys
 
-ENDPOINT = "/run/ear-recording/broker.sock"
 BLOCK = 32768
 
 
@@ -50,7 +50,8 @@ def relay(peer: socket.socket, command: list[str]) -> int:
 def main() -> int:
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as peer:
         peer.settimeout(5)
-        peer.connect(ENDPOINT)
+        profile = importlib.import_module("ear_instance").installed()
+        peer.connect(str(profile.media / "broker.sock"))
         _, uid, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
         if uid != 0:
             return 125

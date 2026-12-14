@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib
 import json
 import os
 import platform
@@ -71,8 +72,21 @@ def jail_libraries(bundle: Path, jail: Path) -> None:
 def restricted_clients(bundle: Path, root: Path) -> None:
     jail = bundle / "recording-jail"
     jail_libraries(bundle, jail)
+    # The builder runs as a non-root release operator. Pin the same interval into
+    # the C entry before inventorying it; runtime clients cannot select a slot.
+    spec = (bundle / "python/lib/python3.12/ear-instance.txt").read_text(encoding="ascii")
+    profile = importlib.import_module("ear_instance").Instance.parse(spec.removesuffix("\n"))
     subprocess.run(
-        ["gcc", "-static", "-O2", "-DEAR_CHROOT_CPU", HERE / "isolate.c", "-o", jail / "entry"],
+        [
+            "gcc",
+            "-static",
+            "-O2",
+            "-DEAR_CHROOT_CPU",
+            f"-DEAR_MEDIA_FIRST={profile.tasks.start}",
+            HERE / "isolate.c",
+            "-o",
+            jail / "entry",
+        ],
         check=True,
     )
     jail.chmod(0o755)

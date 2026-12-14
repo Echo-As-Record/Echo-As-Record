@@ -7,7 +7,10 @@ import shutil
 import subprocess
 from pathlib import Path
 
-BUNDLE = Path("/opt/ear")
+from ear_instance import installed
+
+PROFILE = installed()
+BUNDLE = Path("/opt/ear-next" if PROFILE.slot else "/opt/ear")
 PYTHON = BUNDLE / "python/bin/python3.12"
 
 DEVICE_TEST = """
@@ -45,7 +48,7 @@ assert secret.read_bytes()==b'synthetic'
 MODEL = """
 import os, socket, sys, threading
 from pathlib import Path
-assert 400000<=os.getuid()<500000 and sys.argv[2]=='cpu-cpu-cpu'
+assert FIRST<=os.getuid()<LAST and sys.argv[2]=='cpu-cpu-cpu'
 assert not Path('/proc').exists() and not Path('/state').exists()
 for call in (socket.socket, os.fork, lambda: Path('/recognize.py').write_text('changed')):
     try: call()
@@ -60,21 +63,24 @@ print(sys.argv[4])
 
 def main():
     assert os.environ.get("EAR_DISPOSABLE_CONTAINER") == "yes" and not Path("/var/lib/ear").exists()
-    device = Path("/opt/test-device")
+    device = Path(f"/opt/test-device-{PROFILE.slot}")
     shutil.copytree(BUNDLE / "rootfs", device)
+    for name in ("ear-instance.txt", "ear_instance.py"):
+        rel = Path("python/lib/python3.12") / name
+        shutil.copyfile(BUNDLE / rel, device / rel)
     shutil.copyfile("/tests/device_guard.py", device / "device_guard.py")
     (device / "device_guard.py").chmod(0o444)
     shutil.copy2(BUNDLE / "python/lib/libseccomp.so.2", device / "python/lib/libseccomp.so.2")
     (device / "state").chmod(0o755)
     (device / "state/data").mkdir(mode=0o700)
-    os.chown(device / "state/data", 10001, 10001)
+    os.chown(device / "state/data", PROFILE.user, PROFILE.user)
 
     def jail():
         os.chroot(device)
         os.chdir("/")
         os.setgroups([])
-        os.setgid(10002)
-        os.setuid(10001)
+        os.setgid(PROFILE.device_group)
+        os.setuid(PROFILE.user)
 
     subprocess.run(
         ["/python/bin/python3.12", "-IB", "-c", DEVICE_TEST], preexec_fn=jail, check=True
@@ -85,7 +91,9 @@ def main():
     root.parent.mkdir()
     jail_root = BUNDLE / "recording-jail"
     runtime["interpreter"](jail_root)
-    (jail_root / "recognize.py").write_text(MODEL)
+    (jail_root / "recognize.py").write_text(
+        f"FIRST={PROFILE.tasks.start}\nLAST={PROFILE.tasks.stop}\n" + MODEL
+    )
     (jail_root / "bin").mkdir()
     for tool in ("ffmpeg", "ffprobe"):
         subprocess.run(

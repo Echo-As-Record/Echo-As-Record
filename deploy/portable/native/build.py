@@ -154,7 +154,13 @@ def build(
     recording_only=False,
     recording_runtime=None,
     restricted=False,
+    instance=None,
 ):
+    if instance is not None:
+        from ear_instance import Instance
+
+        if not restricted or not Instance.parse(instance).slot:
+            raise ValueError("--instance NAME:SLOT requires --restricted")
     if restricted and (
         not bwrap_source or not postgres_source or not nats_archive or recording_runtime == "cuda"
     ):
@@ -249,7 +255,7 @@ def build(
     if restricted:
         from build_restricted import install_restricted
 
-        install_restricted(HERE, release, devices=device_sdk is not None)
+        install_restricted(HERE, release, devices=device_sdk is not None, instance=instance)
     if recording_runtime:
         if core_only or not bwrap_source or recording_runtime not in {"cpu", "cuda"}:
             raise ValueError("recording runtime requires a full recording-capable release")
@@ -291,6 +297,7 @@ def publish(
     recording_only=False,
     recording_runtime=None,
     restricted=False,
+    instance=None,
 ):
     machine = native_target(recording_runtime)
     if output.exists():
@@ -311,6 +318,7 @@ def publish(
             recording_only=recording_only,
             recording_runtime=recording_runtime,
             restricted=restricted,
+            instance=instance,
         )
         (release / "ARCHITECTURE").write_text(machine + "\n")
         if source_revision is not None:
@@ -346,6 +354,7 @@ def main():
         "--core-only", action="store_true", help="omit stock business packages and views"
     )
     p.add_argument("--restricted", action="store_true")
+    p.add_argument("--instance")
     p.add_argument("--recording-runtime", choices=("cpu", "cuda"))
     args = p.parse_args()
     publish(
@@ -361,6 +370,7 @@ def main():
         recording_only=args.recording_only,
         recording_runtime=args.recording_runtime,
         restricted=args.restricted,
+        instance=args.instance,
     )
 
 

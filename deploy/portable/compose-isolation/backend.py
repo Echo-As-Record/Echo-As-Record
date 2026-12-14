@@ -17,6 +17,7 @@ from pathlib import Path
 POOL = Path("/pool")
 TEMPLATE = Path("/opt/ear-python-root")
 FIRST_UID = 20000
+LIMIT_UID = 400000
 RESTRICTED = False
 LISTENERS = ("control.sock", "storage.sock", "gateway.sock")
 # CHOWN, SETGID, SETUID, SYS_CHROOT; in a rootful daemon these are NOT userns-remapped.
@@ -39,9 +40,11 @@ def _status() -> dict[str, str]:
     return dict(line.split(":", 1) for line in Path("/proc/self/status").read_text().splitlines())
 
 
-def configure_restricted(base: Path, bundle: Path) -> None:
+def configure_restricted(
+    base: Path, bundle: Path, *, accounts: range = range(200000, 400000)
+) -> None:
     """Only the local launcher chooses this profile; never negotiate over the wire."""
-    global RESTRICTED, POOL, TEMPLATE, FIRST_UID
+    global RESTRICTED, POOL, TEMPLATE, FIRST_UID, LIMIT_UID
     if RESTRICTED or not base.is_absolute() or not bundle.is_absolute():
         raise ValueError("expected absolute restricted paths")
     template = bundle / "rootfs"
@@ -65,7 +68,7 @@ def configure_restricted(base: Path, bundle: Path) -> None:
         path = template / name
         if path.resolve(strict=True) != path or not path.is_file():
             raise PermissionError("missing restricted runtime")
-    FIRST_UID = 200000
+    FIRST_UID, LIMIT_UID = accounts.start, accounts.stop
     POOL, TEMPLATE, RESTRICTED = base / "pool", template, True
 
 
@@ -151,7 +154,7 @@ def _allocate(*, service: bool) -> int:
                 raise ValueError("unknown allocation in pool")
             ids.append(n)
         uid = max(ids, default=FIRST_UID - 1) + 1
-        if RESTRICTED and uid > 399999:
+        if RESTRICTED and uid >= LIMIT_UID:
             raise ValueError("restricted lane ID space exhausted")
         # OS uid_map, inode and byte budgets are real limits. No configured slot count.
         root = POOL / str(uid)
@@ -183,7 +186,7 @@ _SERVICE_NAMES = set(LISTENERS)
 
 def _root(uid: int) -> Path:
     check_supervisor()
-    if type(uid) is not int or uid < FIRST_UID or uid >= (400000 if RESTRICTED else 2**32 - 1):
+    if type(uid) is not int or uid < FIRST_UID or uid >= (LIMIT_UID if RESTRICTED else 2**32 - 1):
         raise ValueError("invalid lane ID")
     root = POOL / str(uid)
     info = root.lstat()

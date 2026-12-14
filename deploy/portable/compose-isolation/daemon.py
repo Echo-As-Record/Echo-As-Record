@@ -275,13 +275,19 @@ class Server:
 
 
 def main():
-    global LINK, CONTROL
+    global LINK, CONTROL, SUPERVISOR
     os.umask(0o077)
     if len(sys.argv) != 1:
         if len(sys.argv) != 4 or sys.argv[1] != "--restricted":
             raise ValueError("invalid supervisor arguments")
         base = Path(sys.argv[2])
-        backend.configure_restricted(base, Path(sys.argv[3]))
+        from ear_instance import installed
+
+        profile = installed()
+        if base != profile.base:
+            raise ValueError("wrong instance state")
+        SUPERVISOR = profile.user
+        backend.configure_restricted(base, Path(sys.argv[3]), accounts=profile.accounts)
         LINK = base / "link"
         CONTROL = LINK / "control.sock"
         ledger.CLAIMS = backend.POOL / ".claims"

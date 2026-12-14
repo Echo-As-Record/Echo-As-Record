@@ -23,13 +23,16 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
+from ear_instance import installed
+
+PROFILE = installed()
 BUNDLE = Path(__file__).absolute().parent
-BASE = Path("/var/lib/ear")
+BASE = PROFILE.base
 HOME = BASE / "home"
 DEVICE = BASE / "device"
-MEDIA = Path("/run/ear-recording")
-USER = 10001
-DEVICE_GROUP = 10002
+MEDIA = PROFILE.media
+USER = PROFILE.user
+DEVICE_GROUP = PROFILE.device_group
 PYTHON = BUNDLE / "python/bin/python3.12"
 LIBC = c.CDLL(None, use_errno=True)
 STOP = False
@@ -78,6 +81,10 @@ def check_host() -> None:
     )
     trusted(BUNDLE)
     trusted(BASE.parent)
+    if PROFILE.slot:
+        require(Path("/opt") / BASE.name == BUNDLE, "wrong named bundle path")
+        for kind in ("uid", "gid"):
+            PROFILE.check_mapping(Path(f"/proc/self/{kind}_map").read_text())
     require(not Path("/var/run/docker.sock").exists(), "Docker socket must not be mounted")
     status = dict(line.split(":", 1) for line in Path("/proc/self/status").read_text().splitlines())
     require(
@@ -87,10 +94,7 @@ def check_host() -> None:
         pwd.getpwuid(USER).pw_gid == USER and grp.getgrgid(USER).gr_gid == USER,
         "service UID/GID required",
     )
-    for entries in (pwd.getpwall(), grp.getgrall()):
-        require(
-            not any(200000 <= entry[2] < 500000 for entry in entries), "reserved identities in use"
-        )
+    PROFILE.check_service(pwd.getpwall(), grp.getgrall())
     for entry in Path("/proc").glob("[0-9]*/status"):
         try:
             lines = entry.read_text().splitlines()
@@ -99,7 +103,7 @@ def check_host() -> None:
         for line in lines:
             if line.startswith(("Uid:", "Gid:", "Groups:")):
                 require(
-                    not any(int(v) == USER or 200000 <= int(v) < 500000 for v in line.split()[1:]),
+                    not any(PROFILE.reserved(int(v)) for v in line.split()[1:]),
                     "reserved process identity in use",
                 )
     for line in Path("/proc/self/mountinfo").read_text().splitlines():
@@ -245,6 +249,7 @@ def main() -> None:
         lock = os.open(BASE, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
         stack.callback(os.close, lock)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        PROFILE.bind_state(BASE)
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, shutdown)
         directory(HOME, 0o700, USER)

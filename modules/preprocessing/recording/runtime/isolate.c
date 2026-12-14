@@ -144,10 +144,13 @@ static void restrict_calls(int cuda) {
 }
 
 #ifdef EAR_CHROOT_CPU
+#ifndef EAR_MEDIA_FIRST
+#define EAR_MEDIA_FIRST 400000
+#endif
 /* Invoked only after the broker has installed the jail and irreversibly dropped IDs.
  * Not a setuid binary. No access to proc, devices, host paths or broker sockets. */
 int main(int argc, char **argv) {
-    REQUIRE(argc > 2 && argc < 128 && getuid() >= 400000 && getuid() < 500000);
+    REQUIRE(argc > 2 && argc < 128 && getuid() >= EAR_MEDIA_FIRST && getuid() < EAR_MEDIA_FIRST + 100000);
     REQUIRE(getuid() == geteuid() && getuid() == getgid() && getgid() == getegid());
     REQUIRE(!getgroups(0, NULL) && prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0) == 1);
     REQUIRE(!close_range(3, ~0U, 0));

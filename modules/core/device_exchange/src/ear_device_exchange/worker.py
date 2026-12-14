@@ -122,7 +122,12 @@ def _audio_route(settings: WorkerConfig, subject: str, *, jailed: bool = False) 
 
 
 def _managed_exchange(
-    settings: WorkerConfig, cfg: _ManagedRoutes, config_path: Path, *, jailed: bool = False
+    settings: WorkerConfig,
+    cfg: _ManagedRoutes,
+    config_path: Path,
+    *,
+    jailed: bool = False,
+    jail_uid: int = 10001,
 ) -> DeviceExchange:
     if settings.audio_socket is not None and (
         cfg.purge_generation is not None
@@ -151,7 +156,7 @@ def _managed_exchange(
             or settings.exchange_config != base / "control/exchange.json"
             or settings.socket_path.name != "device.sock"
             or Path("/proc").exists()
-            or os.geteuid() != 10001
+            or os.geteuid() != jail_uid
         ):
             raise ValueError("invalid jailed device layout")
         for root in (*roots, base, base / "control"):
@@ -314,7 +319,7 @@ def _listener(endpoint: Path) -> Iterator[socket.socket]:
         os.close(fd)
 
 
-def run(path: str, *, jailed: bool = False) -> None:
+def run(path: str, *, jailed: bool = False, jail_uid: int = 10001) -> None:
     config_path = Path(path)
     if not config_path.is_absolute() or config_path.resolve(strict=True) != config_path:
         raise ValueError("physical absolute worker config required")
@@ -337,7 +342,7 @@ def run(path: str, *, jailed: bool = False) -> None:
         )
     else:
         cfg = _ManagedRoutes.model_validate(raw)
-        exchange = _managed_exchange(settings, cfg, config_path, jailed=jailed)
+        exchange = _managed_exchange(settings, cfg, config_path, jailed=jailed, jail_uid=jail_uid)
         if exchange.managed_layout is not None:
             # The pinned SDK creates its SQLite DBs via SQLite's default creation mode.
             os.umask(0o077)
