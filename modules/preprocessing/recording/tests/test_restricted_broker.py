@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import array
+import json
 import os
 import shutil
 import socket
@@ -22,6 +23,39 @@ HERE = Path(__file__).resolve().parents[1] / "runtime"
 
 def header(*args: str) -> bytes:
     return "\0".join(args).encode("ascii")
+
+
+@pytest.mark.skipif(not shutil.which("g++"), reason="requires the restricted release toolchain")
+@pytest.mark.parametrize("machine", ["aarch64", "x86_64"])
+def test_sealed_cpu_support(tmp_path, monkeypatch, machine):
+    # Compile on the current host; only the file layout is parameterized here.
+    monkeypatch.setattr(build_runtime.platform, "machine", lambda: machine)
+    build_runtime.restricted_cpu_support(tmp_path)
+    files = set(json.loads(build_runtime.inventory(tmp_path)))
+    expected = {"torch_entropy.so"}
+    if machine == "aarch64":
+        expected.add("proc/cpuinfo")
+        info = (tmp_path / "proc/cpuinfo").read_text()
+        assert info.count("processor") == 2 and "Features" not in info
+        for name in ("possible", "present"):
+            path = f"sys/devices/system/cpu/{name}"
+            assert (tmp_path / path).read_bytes() == b"0-1\n"
+            expected.add(path)
+    assert files == expected
+    # Exercise the pinned c10 ABI outside the test process: failure terminates
+    # the caller rather than returning a constant or a partially filled seed.
+    code = """
+import ctypes, sys
+seed = ctypes.CDLL(sys.argv[1])._ZN3c106detail25getNonDeterministicRandomEb
+seed.argtypes = [ctypes.c_bool]
+seed.restype = ctypes.c_uint64
+assert len({seed(False) for _ in range(8)}) == 8
+if len(sys.argv) > 2:
+    seed(True)
+"""
+    command = [sys.executable, "-IBS", "-c", code, tmp_path / "torch_entropy.so"]
+    subprocess.run(command, check=True)
+    assert subprocess.run([*command, "cuda"]).returncode == 125
 
 
 def test_exact_recognition_and_decoder_commands(tmp_path):

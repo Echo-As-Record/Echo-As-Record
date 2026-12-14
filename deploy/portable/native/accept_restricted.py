@@ -63,7 +63,7 @@ def running(root, base, port, uid, first, users):
                 extra_groups=(),
                 stdin=subprocess.DEVNULL,
                 env={},
-                timeout=15,
+                timeout=120 if root != ROOT and phase == "speech" else 15,
             )
             assert output.strip() == phase.encode()
         owner = json.loads((base / "home/ear-portable/handoff/owner.json").read_bytes())[

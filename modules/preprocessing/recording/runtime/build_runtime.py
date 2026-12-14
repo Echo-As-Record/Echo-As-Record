@@ -69,9 +69,42 @@ def jail_libraries(bundle: Path, jail: Path) -> None:
         shutil.copy2(path, dest)
 
 
+def restricted_cpu_support(jail: Path) -> None:
+    # No device nodes or procfs/sysfs mounts. cpuinfo requires a parsable CPU
+    # list for ARM QNNPACK. Describe only the two inference threads, never
+    # copy the builder's CPU flags, topology or optional ISA capabilities.
+    if platform.machine() == "aarch64":
+        (jail / "proc").mkdir()
+        (jail / "proc/cpuinfo").write_text(
+            "".join(f"processor\t: {i}\nCPU architecture: 8\n\n" for i in range(2)),
+            encoding="ascii",
+        )
+        cpus = jail / "sys/devices/system/cpu"
+        cpus.mkdir(parents=True)
+        for name in ("possible", "present"):
+            (cpus / name).write_text("0-1\n", encoding="ascii")
+    subprocess.run(
+        [
+            "g++",
+            "-std=c++17",
+            "-O2",
+            "-fPIC",
+            "-shared",
+            "-fno-exceptions",
+            "-fno-rtti",
+            "-Wl,-z,relro,-z,now,-z,defs",
+            HERE / "torch_entropy.cpp",
+            "-o",
+            jail / "torch_entropy.so",
+        ],
+        check=True,
+    )
+
+
 def restricted_clients(bundle: Path, root: Path) -> None:
     jail = bundle / "recording-jail"
     jail_libraries(bundle, jail)
+    restricted_cpu_support(jail)
     # The builder runs as a non-root release operator. Pin the same interval into
     # the C entry before inventorying it; runtime clients cannot select a slot.
     spec = (bundle / "python/lib/python3.12/ear-instance.txt").read_text(encoding="ascii")

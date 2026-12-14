@@ -144,7 +144,7 @@ bind = "127.0.0.1:0"
 
 以下仅供制包者和测试人员。与目标同架构的 Linux 上需 Python 3.12+、Git、Docker、可用的构建缓存或网络，以及已建好的私有临时目录和输出目录。[构建器](release.py)从指定提交导出干净快照，核对 [CPython 3.12.14](https://github.com/astral-sh/python-build-standalone/releases/download/20260901/cpython-3.12.14%2B20260901-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz)、[PostgreSQL 17.12](https://ftp.postgresql.org/pub/source/v17.12/postgresql-17.12.tar.bz2)、[NATS 2.11.15](https://github.com/nats-io/nats-server/releases/tag/v2.11.15) 和 [Bubblewrap 0.13.1](https://github.com/containers/bubblewrap/releases/download/v0.13.1/bubblewrap-0.13.1.tar.xz) 的固定摘要。未传 `--bwrap-source` 时由构建机用 curl 下载。正式再分发还须核对 `notices`、许可证和对应源码提供义务。
 
-以下示例为 x86-64。ARM64 构建机使用 [CPython aarch64](https://github.com/astral-sh/python-build-standalone/releases/download/20260901/cpython-3.12.14%2B20260901-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz) 和 `nats-server-v2.11.15-linux-arm64.tar.gz`，输出名改为 `ear-portable-linux-aarch64.tar.gz`。不交叉编译。两种包的 `ARCHITECTURE` 应与 `uname -m` 一致。要随包交付录音处理，另加 `--recording-runtime cpu`；ARM64 不支持 CUDA。公开 ARM64 CI 检查基础包、数据库、消息服务、系统调用策略和解码器，不含私有 SDK、模型权重或 x86-64 专用 KVM 验收；部署前另验账号隔离、双端收件和真实模型的合成音频处理。
+以下示例为 x86-64。ARM64 构建机使用 [CPython aarch64](https://github.com/astral-sh/python-build-standalone/releases/download/20260901/cpython-3.12.14%2B20260901-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz) 和 `nats-server-v2.11.15-linux-arm64.tar.gz`，输出名改为 `ear-portable-linux-aarch64.tar.gz`。不交叉编译。两种包的 `ARCHITECTURE` 应与 `uname -m` 一致。要随包交付录音处理，另加 `--recording-runtime cpu`；ARM64 不支持 CUDA。公开 ARM64 CI 检查基础包、数据库、消息服务、系统调用策略和解码器，并在断网命名实例的录音隔离环境中用锁定的 CPU 轮子验证 PyTorch 取种和 QNNPACK 动态量化前向计算。CI 不含私有 SDK、模型权重或 x86-64 专用 KVM 验收；部署前另验账号隔离、双端收件和真实模型的合成音频处理。
 
 ```sh
 sha=$(git rev-parse HEAD)

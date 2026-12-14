@@ -168,6 +168,12 @@ def turns(text: str, duration: float) -> list[Turn]:
 def configure() -> None:
     if not sys.flags.isolated or not sys.flags.no_site or sys.version_info[:2] != (3, 12):
         raise RuntimeError
+    if os.environ.get("EAR_CHROOT_CPU") == "1":
+        # The pinned c10 CPU generator otherwise opens /dev/urandom. Resolve
+        # only its seed function from the sealed jail before the first import.
+        import ctypes
+
+        ctypes.CDLL(str(ROOT / "torch_entropy.so"), mode=ctypes.RTLD_GLOBAL)
     scratch = str(Path.cwd())
     os.environ.clear()
     for key in (

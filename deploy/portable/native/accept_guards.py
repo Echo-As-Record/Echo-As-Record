@@ -49,7 +49,17 @@ MODEL = """
 import os, socket, sys, threading
 from pathlib import Path
 assert FIRST<=os.getuid()<LAST and sys.argv[2]=='cpu-cpu-cpu'
-assert not Path('/proc').exists() and not Path('/state').exists()
+assert not Path('/dev').exists() and not Path('/state').exists()
+if os.uname().machine == 'aarch64':
+    assert list(Path('/proc').iterdir()) == [Path('/proc/cpuinfo')]
+    assert {str(p) for p in Path('/sys').rglob('*') if p.is_file()} == {
+        '/sys/devices/system/cpu/possible', '/sys/devices/system/cpu/present'}
+    for p in ('/proc/cpuinfo','/sys/devices/system/cpu/possible'):
+        try: Path(p).write_text('changed')
+        except PermissionError: pass
+        else: raise AssertionError('mutable CPU metadata')
+else:
+    assert not Path('/proc').exists() and not Path('/sys').exists()
 for call in (socket.socket, os.fork, lambda: Path('/recognize.py').write_text('changed')):
     try: call()
     except PermissionError: pass
@@ -57,6 +67,18 @@ for call in (socket.socket, os.fork, lambda: Path('/recognize.py').write_text('c
 t=threading.Thread(target=lambda:Path('ok').write_bytes(b'ok'))
 t.start();t.join();assert Path('ok').read_bytes()==b'ok'
 assert sys.argv[3]=='--ear-stage'
+if REAL_CPU and sys.argv[4]=='speech':
+    import runpy
+    runtime = runpy.run_path('/runtime.py')
+    runtime['configure']()
+    import torch
+    assert torch.version.cuda is None
+    torch.set_num_threads(2)
+    assert torch.seed() != torch.seed()
+    assert runtime['portable_quantization'](torch)
+    net = torch.nn.Sequential(torch.nn.Linear(16, 4)).eval()
+    model = torch.ao.quantization.quantize_dynamic(net, {torch.nn.Linear}, dtype=torch.qint8)
+    assert torch.isfinite(model(torch.ones(1, 16))).all()
 print(sys.argv[4])
 """
 
@@ -91,8 +113,14 @@ def main():
     root.parent.mkdir()
     jail_root = BUNDLE / "recording-jail"
     runtime["interpreter"](jail_root)
+    real_cpu = bool(PROFILE.slot) and os.uname().machine == "aarch64"
+    if real_cpu:
+        shutil.copytree("/tests/packages", jail_root / "packages")
+        shutil.copyfile("/tests/runtime/recognize.py", jail_root / "runtime.py")
+        (jail_root / "models").mkdir()
+        (jail_root / "models/class_labels_indices.csv").touch()
     (jail_root / "recognize.py").write_text(
-        f"FIRST={PROFILE.tasks.start}\nLAST={PROFILE.tasks.stop}\n" + MODEL
+        f"FIRST={PROFILE.tasks.start}\nLAST={PROFILE.tasks.stop}\nREAL_CPU={real_cpu}\n" + MODEL
     )
     (jail_root / "bin").mkdir()
     for tool in ("ffmpeg", "ffprobe"):
