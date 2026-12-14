@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import re
+from contextlib import nullcontext
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 
@@ -11,6 +13,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, SecretStr, m
 
 from ear_api.models import MAX_REVISION, decode_json_object
 from ear_api.private_settings import PrivateSettingsFile
+from ear_api.site_model_policy import LiveModelPolicy
 from ear_api.upstream import GatewayError
 
 ACCOUNT_MODEL = "/v1/settings/account-model"
@@ -100,27 +103,51 @@ class _Tombstone(_StrictModel):
     revision: int = Field(ge=2, le=MAX_REVISION)
 
 
-class AccountModelSettings:
-    def __init__(
-        self, path: Path, approved: tuple[str, ...], *, allow_public_https: bool = False
-    ) -> None:
-        self._file = PrivateSettingsFile(
-            path, _LIMIT, "account_model_unavailable", trusted_parents=True
-        )
-        self._approved = approved
-        self._allow_public_https = allow_public_https
+@dataclass(frozen=True)
+class _Destinations:
+    approved: tuple[str, ...]
+    allow_public_https: bool
 
-    def _permitted(self, base: str) -> bool:
+    def permitted(self, base: str) -> bool:
         # Shared, offline grammar. Only the gateway may resolve/connect on an actual call.
         from ear_llm_gateway.account_profile import validate_account_model_base_url
 
         try:
             validate_account_model_base_url(
-                base, self._approved, allow_public_https=self._allow_public_https
+                base, self.approved, allow_public_https=self.allow_public_https
             )
         except ValueError:
             return False
         return True
+
+
+class AccountModelSettings:
+    def __init__(
+        self,
+        path: Path,
+        approved: tuple[str, ...],
+        *,
+        allow_public_https: bool = False,
+        site_model_policy: LiveModelPolicy | None = None,
+    ) -> None:
+        self._file = PrivateSettingsFile(
+            path, _LIMIT, "account_model_unavailable", trusted_parents=True
+        )
+        self._static = _Destinations(approved, allow_public_https)
+        self._site = site_model_policy
+
+    def _destinations(self, *, configuring: bool = False) -> _Destinations:
+        if self._site is None:
+            return self._static
+        try:
+            policy = self._site.read()
+        except GatewayError:
+            if configuring:
+                raise
+            # Preserve visibility of the CAS revision and ability to clear even
+            # when the site policy is unreadable. Never use the startup grant.
+            return _Destinations((), False)
+        return _Destinations(policy.approved_base_urls, policy.allow_public_https)
 
     def _read(self, directory: int) -> _Profile | _Tombstone | None:
         raw = self._file.read(directory)
@@ -134,20 +161,21 @@ class AccountModelSettings:
         except ValueError:
             raise GatewayError(503, "account_model_unavailable") from None
 
-    def _write(self, directory: int, state: _Profile | _Tombstone) -> dict:
+    def _write(self, directory: int, state: _Profile | _Tombstone, access: _Destinations) -> dict:
         data = state.model_dump(exclude={"api_key"})
         if isinstance(state, _Profile):
             data["api_key"] = state.api_key.get_secret_value()
         self._file.write(directory, (json.dumps(data, separators=(",", ":")) + "\n").encode())
-        return self._public(state)
+        return self._public(state, access)
 
-    def _public(self, state: _Profile | _Tombstone | None) -> dict:
+    @staticmethod
+    def _public(state: _Profile | _Tombstone | None, access: _Destinations) -> dict:
         visible = (
             state
             if isinstance(state, _Profile)
-            and self._permitted(state.base_url)
+            and access.permitted(state.base_url)
             and (
-                state.base_url in self._approved
+                state.base_url in access.approved
                 or state.api_key.get_secret_value() not in state.base_url
             )
             else None
@@ -158,8 +186,8 @@ class AccountModelSettings:
             "base_url": visible.base_url if visible else None,
             "model": visible.model if visible else None,
             "has_api_key": isinstance(state, _Profile),
-            "approved_base_urls": self._approved,
-            **({"allow_public_https": True} if self._allow_public_https else {}),
+            "approved_base_urls": access.approved,
+            **({"allow_public_https": True} if access.allow_public_https else {}),
         }
 
     @staticmethod
@@ -170,19 +198,25 @@ class AccountModelSettings:
 
     def read(self) -> dict:
         with self._file.locked(write=False) as directory:
-            return self._public(self._read(directory))
+            return self._public(self._read(directory), self._destinations())
 
     def update(self, update: AccountModelChange | AccountModelClear) -> dict:
-        if isinstance(update, AccountModelChange) and not self._permitted(update.base_url):
-            raise GatewayError(422, "account_model_base_not_approved")
-        with self._file.locked(write=True) as directory:
+        with (
+            self._file.locked(write=True) as directory,
+            self._site.lock if self._site is not None else nullcontext(),
+        ):
+            access = self._destinations(configuring=isinstance(update, AccountModelChange))
+            if isinstance(update, AccountModelChange) and not access.permitted(update.base_url):
+                raise GatewayError(422, "account_model_base_not_approved")
             state = self._read(directory)
             revision = state.revision if state is not None else 1
             if revision != update.expected_revision:
                 raise GatewayError(409, "account_model_conflict")
             if isinstance(update, AccountModelClear):
                 return self._write(
-                    directory, _Tombstone(cleared=True, revision=self._next_revision(revision))
+                    directory,
+                    _Tombstone(cleared=True, revision=self._next_revision(revision)),
+                    access,
                 )
 
             current = state if isinstance(state, _Profile) else None
@@ -194,7 +228,7 @@ class AccountModelSettings:
             # A custom base and model are both returned to the UI. Do not let a
             # pasted credential become a public path component during a key rotation.
             visible = [update.model]
-            if update.base_url not in self._approved:
+            if update.base_url not in access.approved:
                 visible.append(update.base_url)
             if any(
                 key.get_secret_value() in value
@@ -207,7 +241,7 @@ class AccountModelSettings:
                 and current.base_url == update.base_url
                 and current.api_key == key
             ):
-                return self._public(current)
+                return self._public(current, access)
             return self._write(
                 directory,
                 _Profile(
@@ -216,4 +250,5 @@ class AccountModelSettings:
                     api_key=key,
                     revision=self._next_revision(revision),
                 ),
+                access,
             )

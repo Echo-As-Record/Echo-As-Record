@@ -52,7 +52,14 @@ function harness(item, handle, {admin = true, managedWorker = false, fallback = 
       'origin','public','warning','content','fields','token-status','key-field','relay-fields','effective','check','report','apply','save-apply','apply-help','refresh','advanced','lifecycle','lifecycle-status','enable','disable','restart'].map(key=>'exchange-'+key)]) nodes[id] = make('div');
     nodes['device-exchange-link'].parentElement = make('li');
   }
-  Object.assign(doc,{getElementById:id => nodes[id], querySelectorAll:() => ['device-exchange','my-devices'].includes(item) ? [panel,account] : fallback ? [alternative,panel] : [panel], createElement:make});
+  if (item === 'model-policy') {
+    nodes['account-settings-link'] = make('a');
+    for (const key of ['link','form','mode','bases','addresses','help','status','refresh']) nodes['model-policy-'+key] = make('div');
+    nodes['model-policy-link'].parentElement = make('li');
+  }
+  const adminSetting = ['device-exchange','model-policy'].includes(item);
+  const managed = adminSetting || item === 'my-devices';
+  Object.assign(doc,{getElementById:id => nodes[id], querySelectorAll:() => managed ? [panel,account] : fallback ? [alternative,panel] : [panel], createElement:make});
   const win = {document:doc, confirm:() => true, setTimeout, clearTimeout, fetch:async (url, init) => {
     calls.push({url,init,body:init.body === undefined ? undefined : JSON.parse(init.body)});
     assert.equal(init.mode, 'same-origin'); assert.equal(init.redirect, 'error');
@@ -62,11 +69,10 @@ function harness(item, handle, {admin = true, managedWorker = false, fallback = 
     if (url === '/v1/admin/device-exchange/module' && !managedWorker) return json({},404);
     return handle(calls.at(-1), token);
   }};
-  const controller = settings(win, assert.fail, undefined, {account:{show() {}}}, () => item === 'device-exchange' ? null : token,
-    {getToken:() => admin && item === 'device-exchange' ? token : null});
-  const managed = ['my-devices','device-exchange'].includes(item);
+  const controller = settings(win, assert.fail, undefined, {account:{show() {}}}, () => adminSetting ? null : token,
+    {getToken:() => admin && adminSetting ? token : null});
   const show = (selection = item) => controller.show(selection, '', {formal:true,token,accountModuleControls:true,accountModelSettings:true,
-    account:managed, managed, managedAdmin:item === 'device-exchange' && admin});
+    account:managed, managed, managedAdmin:adminSetting && admin});
   return {panel,nodes,win,calls,show,controller,changeToken(next) { controller.reset(); token = next; show(); }};
 }
 
@@ -166,6 +172,103 @@ test('account model custom URL needs an explicit grant, and changing the destina
   n('refresh').fire('click'); await flush(); assert.equal(n('public-fields').hidden,true);
   assert.equal(n('save').disabled,true); assert.equal(n('clear-saved').disabled,false);
   n('form').fire('submit'); assert.equal(writes.length,1); assert.match(n('summary').textContent,/关闭模型出口/);
+});
+
+const policyPath = '/v1/settings/model-policy';
+const offline = {revision:'a'.repeat(64), approved_base_urls:[], allow_public_https:false};
+const policyNodes = ui => key => ui.nodes['model-policy-'+key];
+
+test('site model policy ignores advertised personal links, missing support and malformed replies', async () => {
+  const ordinary = harness('model-policy', assert.fail, {admin:false});
+  ordinary.show(); await flush();
+  assert.ok(ordinary.panel.hidden && policyNodes(ordinary)('link').parentElement.hidden);
+  assert.ok(!ordinary.calls.some(call => call.url === policyPath));
+  for (const [data,code] of [[{},404],[{...offline,revision:'A'.repeat(64)},200],[{...offline,revision:'a'.repeat(63)},200],
+    [{...offline,allow_public_https:1},200],[{...offline,approved_base_urls:[base,base]},200],
+    [{...offline,approved_base_urls:['http://provider.example']},200],[{...offline,extra:'unexpected'},200]]) {
+    const ui = harness('model-policy', () => json(data,code)), n = policyNodes(ui);
+    ui.show(); await flush();
+    assert.equal(n('form').hidden,true);
+    assert.match(n('status').textContent,code === 404 ? /不支持/ : /无法读取/);
+    n('form').fire('submit'); assert.ok(!ui.calls.some(call => call.init.method === 'PUT'));
+  }
+});
+
+test('site policy validates exact URLs and list limits, preserves public exceptions, confirms clearing', async () => {
+  let policy = offline, confirmed = false, sequence = 0;
+  const ui = harness('model-policy', ({url,init,body}) => {
+    assert.equal(url,policyPath);
+    if (init.method === 'PUT') {
+      assert.equal(body.expected_revision,policy.revision);
+      policy = {revision:String(++sequence).repeat(64),approved_base_urls:body.approved_base_urls,allow_public_https:body.allow_public_https};
+    }
+    return json(policy);
+  });
+  const n = policyNodes(ui), save = () => n('form').fire('submit');
+  const writes = () => ui.calls.filter(call => call.init.method === 'PUT').map(call => call.body);
+  const change = mode => { n('mode').value = mode; n('mode').fire('change'); };
+  ui.show(); await flush(); assert.equal(n('mode').value,'off'); assert.ok(n('bases').disabled);
+  const list = Array.from({length:32},(_,i) => `https://service-${i}.example:8443/v1`);
+  change('list');
+  for (const bad of ['', base+'\n'+base, [...list,base].join('\n'), 'http://a.example','https://A.example',
+    'https://user@a.example',base+'/',base+'?x=1',base+'#x',base+'/../x','https://a.example:443','https://a.example:65536']) {
+    n('bases').value = bad; save(); assert.equal(ui.win.document.activeElement,n('bases')); assert.deepEqual(writes(),[]);
+  }
+  n('bases').value = list.join('\n'); save(); await flush();
+  assert.deepEqual(writes(),[{expected_revision:offline.revision,approved_base_urls:list,allow_public_https:false}]);
+  change('public'); save(); await flush();
+  assert.deepEqual(writes()[1],{expected_revision:'1'.repeat(64),approved_base_urls:list,allow_public_https:true});
+  assert.equal(n('mode').value,'public'); assert.equal(n('bases').value,list.join('\n'));
+  ui.win.confirm = text => { assert.match(text,/清空/); return confirmed; };
+  change('off'); save(); assert.equal(writes().length,2); assert.equal(n('bases').value,list.join('\n'));
+  confirmed = true; save(); await flush();
+  assert.deepEqual(writes()[2],{expected_revision:'2'.repeat(64),approved_base_urls:[],allow_public_https:false});
+  assert.equal(n('bases').value,''); assert.match(n('status').textContent,/立即生效/);
+});
+
+test('public access with no explicit destinations requires opt-in and refresh reflects revocation', async () => {
+  const ui = harness('model-policy', ({init}) => init.method === 'GET' ? json(offline)
+    : json({...offline,revision:'b'.repeat(64),allow_public_https:true}));
+  const n = policyNodes(ui);
+  ui.show(); await flush();
+  n('mode').value = 'public'; n('mode').fire('change');
+  assert.match(n('status').textContent,/尚未保存/);
+  n('form').fire('submit'); await flush();
+  assert.deepEqual(ui.calls.filter(c => c.init.method === 'PUT').map(c => c.body),[
+    {expected_revision:offline.revision,approved_base_urls:[],allow_public_https:true}
+  ]);
+  assert.equal(n('mode').value,'public'); assert.equal(n('bases').disabled,false);
+  n('refresh').fire('click'); await flush();
+  assert.equal(n('mode').value,'off'); assert.equal(n('bases').disabled,true);
+});
+
+test('policy conflict, uncertain write or mismatched receipt reloads once and never replays the write', async () => {
+  for (const code of [409,503,200]) {
+    let reads = 0;
+    const ui = harness('model-policy', ({init}) => init.method === 'GET'
+      ? json(++reads === 1 ? offline : {...offline,revision:'f'.repeat(64),approved_base_urls:[base]})
+      : json(offline,code));
+    const n = policyNodes(ui);
+    ui.show(); await flush(); n('mode').value = 'public'; n('mode').fire('change'); n('form').fire('submit'); n('form').fire('submit'); await flush();
+    assert.deepEqual(ui.calls.filter(call => call.url === policyPath).map(call => call.init.method),['GET','PUT','GET']);
+    assert.equal(n('mode').value,'list'); assert.equal(n('bases').value,base);
+    assert.match(n('status').textContent,code === 409 ? /未保存.*重新读取/ : /无法确认.*重新读取/);
+  }
+});
+
+test('a late policy response cannot backfill a different session or cause an old-token refresh', async () => {
+  let release, signal;
+  const ui = harness('model-policy', ({init},token) => {
+    if (init.method === 'GET') return json(token === tokenA ? offline : {...offline,approved_base_urls:[base]});
+    signal = init.signal; return {ok:true,json:() => new Promise(resolve => { release = resolve; })};
+  });
+  const n = policyNodes(ui);
+  ui.show(); await flush(); n('mode').value = 'public'; n('mode').fire('change'); n('form').fire('submit'); await flush();
+  ui.changeToken(tokenB); await flush(); assert.ok(signal.aborted);
+  release({...offline,allow_public_https:true}); await flush();
+  assert.equal(n('mode').value,'list'); assert.equal(n('bases').value,base); assert.doesNotMatch(n('status').textContent,/已保存/);
+  assert.equal(ui.calls.filter(c => c.url === policyPath).length,3);
+  ui.controller.hide(); assert.equal(n('bases').value,''); assert.equal(n('form').hidden,true);
 });
 
 test('device invitations are shown only in the logged-in panel and cleared when leaving', async () => {
