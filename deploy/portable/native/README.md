@@ -10,11 +10,11 @@ based-on: Linux x86-64 完整候选包、私有数据库、账号进程隔离与
 
 ## 已有 Docker 容器内运行（独立构建选项）
 
-**仅适合新建实例、独占的可信 Linux 容器。** 不是在容器里启动 Docker，也不是把普通包改为 root 运行。使用下文同架构制包流程，给 [release.py](release.py) 额外传 `--restricted`；要同时支持本地识别和设备配对，再传 `--recording-runtime cpu --earlink-checkout /private/authorized/EarLink`。没有私有 SDK 或模型的公共包不能凭配置获得对应功能。原生和 Compose 默认校验不变，失败不自动切换。本模式不接受 CUDA。
+**仅适合新建实例、由同一管理员独占的可信 Linux 容器。** 同一容器内可运行默认实例与[命名实例](#同一容器中的命名实例)，各用独立发行目录。此模式不在容器里启动 Docker，也不是把普通包改为 root 运行。使用下文同架构制包流程，给 [release.py](release.py) 额外传 `--restricted`；要同时支持本地识别和设备配对，再传 `--recording-runtime cpu --earlink-checkout /private/authorized/EarLink`。没有私有 SDK 或模型的公共包不能凭配置获得对应功能。原生和 Compose 默认校验不变，失败不自动切换。本模式不接受 CUDA。
 
 - 运行环境：小端 ARM64 或 x86-64、符合制包基线的 glibc、Linux seccomp、pidfd、close_range、可用的本地文件锁和 Unix socket；设备或录音要求 Landlock ABI ≥ 1。无需创建用户命名空间、特权容器、Docker socket 或宿主机挂载。不能同不受信的服务共用容器、PID 或网络命名空间。启用 Docker 默认 seccomp；需容器内 root 有 CHOWN、DAC_OVERRIDE、SETUID、SETGID、SETPCAP、KILL、SYS_CHROOT，不能以放宽默认策略代替预检。
-- 管理员先为应用保留专用无登录用户和组 `10001:10001`（PostgreSQL 需能解析），另留设备组 10002、账号 UID/GID 200000–399999、录音 UID/GID 400000–499999，确认映射有效且没有既有进程或文件与这些保留身份冲突。启动器不修改系统账号。程序包、上级目录必须归 root 且无组或其他用户写权限；以 root 核对完整包摘要后，在新的私有容器中用 `tar --no-same-owner --same-permissions -xzf "$archive" -C /opt` 解压，确保应用用户能遍历程序树。严禁从业务可写路径执行。录音包的 `recording-jail/work` 必须为空、root:root 0711，运行时仅该目录下的本次任务可写。
-- [前台启动器](restricted.py) 使用固定目录 `/var/lib/ear`，首次须为空或不存在，须独立持久化并整体备份。应用配置 `/var/lib/ear/home/ear-portable/config.toml`、初始管理员交接 `/var/lib/ear/home/ear-portable/handoff/owner.json`，配置和凭据只归应用用户，文件 0600、私有目录 0700。首次仅监听 `127.0.0.1:18186`。设备仍需合法 HTTPS 来源与可达网络。不得把此模式接管成旧原生或 Compose 实例；恢复时程序、设备树、账号池与私有库必须匹配，设备镜像版本不同拒绝启动。
+- 默认实例：管理员先为应用保留专用无登录用户和组 `10001:10001`（PostgreSQL 需能解析），另留设备组 10002、账号 UID/GID 200000–399999、录音 UID/GID 400000–499999，确认映射有效且没有既有进程或文件与这些保留身份冲突。启动器不修改系统账号。程序包、上级目录必须归 root 且无组或其他用户写权限；以 root 核对完整包摘要后，在新的私有容器中用 `tar --no-same-owner --same-permissions -xzf "$archive" -C /opt` 解压，确保应用用户能遍历程序树。严禁从业务可写路径执行。录音包的 `recording-jail/work` 必须为空、root:root 0711，运行时仅该目录下的本次任务可写。
+- [前台启动器](restricted.py) 默认实例使用固定目录 `/var/lib/ear`，首次须为空或不存在，须独立持久化并整体备份。应用配置 `/var/lib/ear/home/ear-portable/config.toml`、初始管理员交接 `/var/lib/ear/home/ear-portable/handoff/owner.json`，配置和凭据只归应用用户，文件 0600、私有目录 0700。首次仅监听 `127.0.0.1:18186`。设备仍需合法 HTTPS 来源与可达网络。不得把此模式接管成旧原生或 Compose 实例；恢复时程序、设备树、账号池与私有库必须匹配，设备镜像版本不同拒绝启动。
 
 ```sh
 /opt/ear-portable/python/bin/python3.12 -IBS /opt/ear-portable/restricted.py
@@ -25,6 +25,24 @@ based-on: Linux x86-64 完整候选包、私有数据库、账号进程隔离与
 [账号隔离](../compose-isolation/README.md#显式受限容器模式原生发行)用预绑定和固定连接通道替代账号进程自行连接。录音进程独立切根、只收受限命令和字节流。与原生设备版相同，[设备进程](device_guard.py)是跨账号的受信收件端，能联网并管理全部设备绑定和原件，不是按账号隔离的第三方插件；不可用未审核的 SDK 替换。它与应用共享文件 UID，但使用不同 GID；不能取得账号租约或请求录音执行。独立根中只暴露设备运行库、账号准入、控制文件及设备数据，不暴露宿主 `/proc`。Landlock 限制写入到收件区、设备状态及 RPC，系统调用过滤另禁路径截断、只读截断打开和权限变更。
 
 [容器验收](accept_restricted.py)和[合成隔离测试](accept_guards.py)仅可在一次性断网测试镜像中执行。真实账号启动、私有数据库与重启测试不等于设备配对或模型效果验收；完整私有发行还须单独验证 SDK、移动端和桌面端传输、双阶段真实模型、目标资源与容器重启后的数据持久化。
+
+### 同一容器中的命名实例
+
+在下方制包命令中追加 `--restricted --instance next:1`，另选新的输出文件。名称和编号在制包时固定到该包的私有解释器、设备环境及录音执行边界，**不是**网页或环境变量选项。仅 `--restricted` 仍生成默认包。每个实例独立制包；要录音加 `--recording-runtime cpu`，设备交换仍须私有 SDK。不要把两个包解压到同一个位置，也不要修改包内标记。
+
+| 资源 | 默认实例 | `next:1` |
+|---|---|---|
+| 程序 | `/opt/ear-portable` | `/opt/ear-next` |
+| 整体持久化根 | `/var/lib/ear` | `/var/lib/ear-next` |
+| 录音端点目录（仅录音包） | `/run/ear-recording` | `/run/ear-next` |
+| 应用 UID:GID、设备 GID | `10001:10001`、`10002` | `10011:10011`、`10012` |
+| 账号、录音 UID/GID | 200000–399999、400000–499999 | 500000–699999、700000–799999 |
+| 默认回环 Web 端口 | 18186 | 18187 |
+
+- `名称:编号`：名称以小写英文字母开头，只含小写英文字母和数字，最长 16 位，保留 `default`、`portable`、`recording`。编号 `n` 为 1–999 的十进制正整数，不加前导零；它标识系统身份区间，不是账号名额。程序、数据、录音目录分别为 `/opt/ear-名称`、`/var/lib/ear-名称`、`/run/ear-名称`。站点文件仍相对各自数据根取 `home/ear-portable/config.toml`。默认 Web 端口为 `18186+n`；站点端口覆盖仍生效，冲突时绑定失败，不自动改端口。外部域名、设备 UDP 端口及中继身份也须独立。
+- 管理员预留无登录账号 `ear-名称`，UID 与主 GID 均为 `10001+10n`，设备组 GID 比主 GID 大 1；两组不得有额外成员。账号和任务分别将默认区间平移 `300000n`。预先确认整段 UID/GID 已映射且没有旧文件、用户或进程占用；**即使停机也不重命名或复用这些系统身份**。启动器核验账号、组和当前进程，不自动创建用户或遍历整机文件。共用容器管理员、内核和资源预算，不为相互不信任的管理员提供隔离。
+- 核对完整包摘要后，在新的、归 root 所有的空目录 `/opt/ear-next` 解包（去掉归档首层 `ear-portable/`）。前台入口为 `/opt/ear-next/python/bin/python3.12 -IBS /opt/ear-next/restricted.py`。不要对已有目录重复解包。首次数据根必须为空或不存在，启动器在持锁后写入专属 `.ear-instance`；重启须匹配，缺失、错误或未标记的非空目录均拒绝接管。备份须包含该标记、扩展属性和原始数字属主；不能用更换编号迁移旧实例，不能复用其他实例的配对、数据库或录音工作区。
+- [断网双实例测试](accept_restricted.py)在一次性测试容器中检查同名账号、跨实例凭据与本地端点拒绝、录音替身和独立重启。测试分别构建默认、命名两个公共发行包并封装合成录音环境，不代表私有设备、真实推理、生产迁移或目标机已验证。
 
 ## 安装与登录
 

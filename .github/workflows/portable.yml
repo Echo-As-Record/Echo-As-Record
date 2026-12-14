@@ -14,6 +14,7 @@ on:
       - 'deploy/Dockerfile.api'
       - 'modules/**'
       - 'tests/test_portable_*.py'
+      - 'tests/test_restricted_*.py'
       - 'tests/portable_browser_acceptance.py'
       - 'pyproject.toml'
       - 'uv.lock'
@@ -86,13 +87,17 @@ jobs:
           test "$(cat "$RUNNER_TEMP/ear-portable/ARCHITECTURE")" = "$(uname -m)"
           EAR_PORTABLE_TEST_NATS_SERVER="$RUNNER_TEMP/ear-portable/nats/nats-server" \
             uv run --no-sync pytest -q tests/test_portable_native{,_arch,_config,_events,_lifecycle,_postgres,_bwrap}.py tests/test_portable_jetstream.py
-      - name: Restricted container with two accounts, offline media guards and restart
+      - name: Restricted container with parallel instances, offline media guards and restart
         if: matrix.kind == 'native-arm64'
         run: |
           test "$(uname -m)" = aarch64
           ctx=$(mktemp -d "$RUNNER_TEMP/restricted.XXXXXXXX")
           mkdir -p "$ctx/tests/runtime"
           cp "$EAR_PORTABLE_NATIVE_ARCHIVE" "$ctx/ear.tar.gz"
+          uv run --no-sync python deploy/portable/native/release.py --restricted --instance next:1 \
+            --revision "$EAR_PORTABLE_SOURCE_COMMIT" --python-archive "$RUNNER_TEMP/python.tar.gz" \
+            --postgres-source "$RUNNER_TEMP/pg.tar.bz2" --nats-archive "$RUNNER_TEMP/nats.tar.gz" \
+            --scratch "$RUNNER_TEMP" --output "$ctx/next.tar.gz"
           cp deploy/portable/native/{accept_restricted,accept_guards,device_guard}.py "$ctx/tests/"
           cp modules/preprocessing/recording/runtime/{broker.py,proxy.py,build_runtime.py,isolate.c} "$ctx/tests/runtime/"
           docker build --iidfile "$RUNNER_TEMP/restricted.id" -f deploy/portable/native/Dockerfile.restricted-test "$ctx"

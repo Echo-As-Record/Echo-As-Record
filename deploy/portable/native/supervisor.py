@@ -78,7 +78,11 @@ def run(paths, settings, control):
     from portable.control import WebServer, activate
 
     data, config, handoff = paths
-    restricted = Path("/var/lib/ear") if (BUNDLE / "restricted.py").is_file() else None
+    restricted = None
+    if (BUNDLE / "restricted.py").is_file():
+        from ear_instance import installed
+
+        restricted = installed().base
     intake = data if restricted is None else restricted / "device/state/data"
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as web:
         web.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -250,8 +254,14 @@ def main():
     args = parser.parse_args()
     if sys.platform != "linux" or os.getuid() == 0:
         parser.error("requires non-root Linux user")
-    if (BUNDLE / "restricted.py").is_file() and (args.action != "run" or os.getuid() != 10001):
-        parser.error("restricted releases require the dedicated foreground launcher")
+    default_port = 18186
+    if (BUNDLE / "restricted.py").is_file():
+        from ear_instance import installed
+
+        profile = installed()
+        default_port += profile.slot
+        if args.action != "run" or (os.getuid(), os.getgid()) != (profile.user, profile.user):
+            parser.error("restricted releases require the dedicated foreground launcher")
     if args.action != "logs" and (args.follow or args.tail is not None):
         parser.error("--tail and --follow require logs")
     if args.json and args.action != "status":
@@ -262,7 +272,9 @@ def main():
         parser.error("--tail must be 0..10000")
     os.umask(0o077)
     try:
-        settings = site_config.load(os.environ, args.config, args.port, args.external_origin)
+        settings = site_config.load(
+            os.environ, args.config, args.port, args.external_origin, default_port=default_port
+        )
         os.environ.clear()
         os.environ.update(settings.env)
         if settings.origin and args.action in ("run", "start", "restart"):

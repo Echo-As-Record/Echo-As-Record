@@ -117,7 +117,12 @@ def _number(value: int, maximum: int) -> int:
 
 
 def _load(
-    env: Mapping[str, str], config: Path | None, port: int | None, origin: str | None
+    env: Mapping[str, str],
+    config: Path | None,
+    port: int | None,
+    origin: str | None,
+    *,
+    default_port: int = 18186,
 ) -> Settings:
     home = _absolute(env["HOME"])
     _check_root(home)
@@ -142,7 +147,7 @@ def _load(
         clean[key] = str(root)
 
     server = data.get("server", {})
-    file_port = _number(server.get("port", 18186), 65535)
+    file_port = _number(server.get("port", default_port), 65535)
     if port is None:
         if "EAR_PORT" in env:
             if not re.fullmatch(r"[0-9]{1,5}", env["EAR_PORT"]):
@@ -179,11 +184,16 @@ def _load(
 
 
 def load(
-    env: Mapping[str, str], config: Path | None, port: int | None, origin: str | None
+    env: Mapping[str, str],
+    config: Path | None,
+    port: int | None,
+    origin: str | None,
+    *,
+    default_port: int = 18186,
 ) -> Settings:
     """CLI > environment > TOML > defaults. Return only the launcher's XDG allowlist."""
     try:
-        return _load(env, config, port, origin)
+        return _load(env, config, port, origin, default_port=default_port)
     except ConfigError:
         raise
     except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError):

@@ -25,12 +25,18 @@ def release(
     bwrap_source: Path | None = None,
     earlink_checkout: Path | None = None,
     restricted: bool = False,
+    instance: str | None = None,
     core_only: bool = False,
     recording_only: bool = False,
     recording_runtime: str | None = None,
 ) -> None:
     from build import PBS, native_target
 
+    if instance is not None:
+        from ear_instance import Instance
+
+        if not restricted or not Instance.parse(instance).slot:
+            raise ValueError("--instance NAME:SLOT requires --restricted")
     machine = native_target(recording_runtime)
     target = "linux/arm64" if machine == "aarch64" else "linux/amd64"
     if restricted and recording_runtime == "cuda":
@@ -142,6 +148,8 @@ def release(
         extra = ["--core-only"] if core_only else []
         if restricted:
             extra.append("--restricted")
+            if instance is not None:
+                extra.extend(["--instance", instance])
         if recording_runtime:
             extra.extend(["--recording-runtime", recording_runtime])
         if recording_only:
@@ -213,6 +221,7 @@ if __name__ == "__main__":
     p.add_argument(
         "--restricted", action="store_true", help="dedicated single-container UID profile"
     )
+    p.add_argument("--instance", help="restricted release identity NAME:SLOT (example next:1)")
     p.add_argument("--recording-runtime", choices=("cpu", "cuda"))
     args = p.parse_args()
     release(
@@ -226,6 +235,7 @@ if __name__ == "__main__":
         earlink_checkout=args.earlink_checkout,
         core_only=args.core_only,
         restricted=args.restricted,
+        instance=args.instance,
         recording_only=args.recording_only,
         recording_runtime=args.recording_runtime,
     )

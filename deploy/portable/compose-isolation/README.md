@@ -46,7 +46,7 @@ EAR_RUN_COMPOSE_ISOLATION=1 EAR_RUN_COMPOSE_SERVICE_ISOLATION=1 \
 
 ## 显式受限容器模式（原生发行）
 
-仅当受信启动器传入 `python3.12 -IBS /可信路径/daemon.py --restricted BASE BUNDLE` 时启用。无参数的 Compose 仍需原有只读根、x86-64、Landlock ABI ≥ 6，任何检查失败都不切换模式。本模式面向 Linux 小端 ARM64 / x86-64、glibc、pidfd、libseccomp；容器须独占、启用 seccomp、无 Docker socket。启动器负责确保 UID/GID 组合 10001:10001 仅给受信宿主，设备进程使用 10001:10002，200000–399999 专供账号，不能与其他进程、持久文件身份重叠。daemon 仍是单线程、`0:0`、四项能力上限及有效能力、`NoNewPrivs=1`，允许根文件系统可写；不把这些权限交给业务进程。
+仅当受信启动器传入 `python3.12 -IBS /可信路径/daemon.py --restricted BASE BUNDLE` 时启用。无参数的 Compose 仍需原有只读根、x86-64、Landlock ABI ≥ 6，任何检查失败都不切换模式。本模式面向 Linux 小端 ARM64 / x86-64、glibc、pidfd、libseccomp；容器须独占、启用 seccomp、无 Docker socket。以下身份值为默认实例；[命名实例](../native/README.md#同一容器中的命名实例)由受信发行包指定独立的账号区间、监督身份与 BASE，RPC 不能指定实例。启动器负责确保 UID/GID 组合 10001:10001 仅给受信宿主，设备进程使用 10001:10002，200000–399999 专供账号，不能与其他进程、持久文件身份重叠。daemon 仍是单线程、`0:0`、四项能力上限及有效能力、`NoNewPrivs=1`，允许根文件系统可写；不把这些权限交给业务进程。
 
 `BASE` 和 `BUNDLE` 是受信的绝对规范路径。`BASE` 为 `root:root 0755`，内有分别空置的 `pool`、`link`（初始 `root:root 0700`，重启沿用原目录）。控制端点 `BASE/link/control.sock`、租约协议、回执和退出语义同上。`BUNDLE/rootfs` 为 root 所有、不可由其他用户修改、无符号链接的原生服务树；内有 `/python/bin/python3.12`、`/service.py`、`/lane-connect.so` 和空的 `state`、`grants`、`tmp`。程序目录需可遍历，文件可读、程序可执行。构建时在仓库根执行（`BUNDLE` 指向可信的构建暂存目录）：
 

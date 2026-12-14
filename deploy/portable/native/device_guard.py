@@ -15,6 +15,9 @@ import sys
 import threading
 from pathlib import Path
 
+from ear_instance import installed
+
+PROFILE = installed()
 ROOT = Path("/state/data/devices")
 CONFIG = ROOT / "control/worker.json"
 LIBC = c.CDLL(None, use_errno=True)
@@ -36,7 +39,7 @@ def probe(pid: int) -> bool:
         sock.connect(str(ROOT / "rpc/device.sock"))
         check(
             struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-            == (pid, 10001, 10002)
+            == (pid, PROFILE.user, PROFILE.device_group)
         )
         sock.sendall(
             (
@@ -154,8 +157,8 @@ def network_worker_filter():
 
 def main():
     check(
-        os.getresuid() == (10001,) * 3
-        and os.getresgid() == (10002,) * 3
+        os.getresuid() == (PROFILE.user,) * 3
+        and os.getresgid() == (PROFILE.device_group,) * 3
         and not os.getgroups()
         and not Path("/proc").exists()
     )
@@ -166,7 +169,7 @@ def main():
         network_worker_filter()
         from ear_device_exchange.worker import run
 
-        run(str(CONFIG), jailed=True)
+        run(str(CONFIG), jailed=True, jail_uid=PROFILE.user)
         return
     check(len(sys.argv) == 1)
     from ear_device_exchange.runtime import supervise
