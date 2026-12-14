@@ -39,8 +39,10 @@ def release(
             raise ValueError("--instance NAME:SLOT requires --restricted")
     machine = native_target(recording_runtime)
     target = "linux/arm64" if machine == "aarch64" else "linux/amd64"
+    if recording_runtime == "npu" and not restricted:
+        raise ValueError("Ascend requires --restricted")
     if restricted and recording_runtime == "cuda":
-        raise ValueError("restricted releases support CPU only")
+        raise ValueError("restricted releases do not support CUDA")
     if os.path.lexists(output):
         raise FileExistsError("refusing to overwrite release")
     if earlink_checkout is not None:
@@ -222,7 +224,7 @@ if __name__ == "__main__":
         "--restricted", action="store_true", help="dedicated single-container UID profile"
     )
     p.add_argument("--instance", help="restricted release identity NAME:SLOT (example next:1)")
-    p.add_argument("--recording-runtime", choices=("cpu", "cuda"))
+    p.add_argument("--recording-runtime", choices=("cpu", "cuda", "npu"))
     args = p.parse_args()
     release(
         args.revision,

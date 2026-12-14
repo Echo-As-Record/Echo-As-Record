@@ -101,6 +101,10 @@ jobs:
           cp deploy/portable/native/{accept_restricted,accept_guards,device_guard}.py "$ctx/tests/"
           runtime=modules/preprocessing/recording/runtime
           cp "$runtime"/{broker.py,proxy.py,build_runtime.py,isolate.c,torch_entropy.cpp,recognize.py} "$ctx/tests/runtime/"
+          # Compile both halves of the optional Ascend boundary without vendor SDKs or devices.
+          gcc -static -O2 -Wall -Wextra -Werror "$runtime/ascend.c" -o "$RUNNER_TEMP/ascend"
+          gcc -static -O2 -DEAR_CHROOT_CPU -DEAR_ASCEND "$runtime/isolate.c" -o "$RUNNER_TEMP/features"
+          uv run --no-sync pytest -q modules/preprocessing/recording/tests/test_ascend_{broker,engine}.py
           # Resolve the locked public CPU wheels before disconnecting the disposable container.
           "$RUNNER_TEMP/ear-portable/python/bin/python3.12" -IBc '
           import runpy, sys

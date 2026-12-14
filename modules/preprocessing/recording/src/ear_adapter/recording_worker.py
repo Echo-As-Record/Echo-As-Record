@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from typing import BinaryIO, Literal
 
 from ear_contracts import format_utc
+from ear_contracts.native_audio import deterministic_id
 from ear_contracts.sequential import NewSequentialRecord
 from ear_recording_contracts.native_audio import RecordingPhase, stage_request_id
 from ear_storage_client import (
@@ -165,6 +166,23 @@ class NativeRecordingPublication:
         ):
             raise PublicationRejected("recording publication has an invalid batch")
         return ops, context
+
+    @classmethod
+    def validate_anchor(cls, job: RecordingJob, result: dict[str, object], version: str) -> None:
+        """Check the saved task against its published marker before launching a processor."""
+        ops, _ = cls._validated(job, result)
+        marker = ops[0]
+        if (
+            len(ops) != 1
+            or not isinstance(marker, AppendRaw)
+            or not isinstance(marker.record, NewSequentialRecord)
+            or "ear-native/" + marker.record.preprocessor_version != version
+            or marker.record.id
+            != deterministic_id(
+                marker.record.event_start, "audio_ref", version, marker.record.dedup_key
+            )
+        ):
+            raise PublicationRejected("inconsistent recording processor anchor")
 
     def confirm(self, job: RecordingJob, result: dict[str, object]) -> bool:
         """Read the scoped proof only; never use write as a receipt query."""

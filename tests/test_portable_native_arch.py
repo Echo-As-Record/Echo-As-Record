@@ -45,6 +45,12 @@ def test_reject_unsupported_build_before_creating_artifacts(monkeypatch, tmp_pat
     monkeypatch.setattr(platform, "machine", lambda: "aarch64")
     with pytest.raises(ValueError, match="CPU runtime"):
         build.publish(None, tmp_path / "out", tmp_path, recording_runtime="cuda")
+    assert build.native_target("npu") == "aarch64"
+    with pytest.raises(ValueError, match="--restricted"):
+        build.build(None, tmp_path, recording_runtime="npu")
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    with pytest.raises(ValueError, match="Ascend requires native ARM64"):
+        build.publish(None, tmp_path / "out", tmp_path, recording_runtime="npu", restricted=True)
     monkeypatch.setattr(platform, "machine", lambda: "armv7l")
     with pytest.raises(ValueError, match="native Linux"):
         build.publish(None, tmp_path / "out", tmp_path)

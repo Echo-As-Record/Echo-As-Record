@@ -41,14 +41,17 @@ class Bundle(dict):
 
     def __init__(self, root: Path, options: dict):
         if (
-            set(options) != {"sha256", "cuda"}
+            set(options) - {"npu"} != {"sha256", "cuda"}
             or type(options["cuda"]) is not bool
+            or ("npu" in options and (options["npu"] is not True or options["cuda"]))
+            or not isinstance(options["sha256"], str)
             or not re.fullmatch("[0-9a-f]{64}", options["sha256"])
         ):
             raise ValueError("invalid bundled recording profile")
         self.root = root
         self.digest = options["sha256"]
         self.cuda = options["cuda"]
+        self.npu = options.get("npu", False)
         tools = root / "isolated"
         super().__init__(
             offline_isolated=True,
@@ -61,11 +64,19 @@ class Bundle(dict):
 
     def prepare(self, spool: Path, scratch: Path, preferences: dict) -> dict:
         device = preferences["moss_device"]
-        if device == "cuda" and not (self.cuda and Path("/dev/nvidia0").exists()):
-            device = "cpu"
-        if device not in ("cpu", "cuda"):
+        # The existing default is a preference for the release accelerator.
+        # Only the sealed Ascend release can select NPU; never probe its device
+        # from the web process or silently substitute CPU after a failed check.
+        if device == "cuda":
+            if self.npu:
+                device = "npu"
+            elif not (self.cuda and Path("/dev/nvidia0").exists()):
+                device = "cpu"
+        if device not in ("cpu", "cuda") and not (device == "npu" and self.npu):
+            report(spool, "unavailable")
             raise ValueError("invalid device")
-        report(spool, "starting", device)
+        phases = processor_phases(preferences, automatic=True)
+        report(spool, "starting", device if "speech" in phases else "cpu")
         try:
             verify(self.root, self.digest)
         except Exception:
@@ -74,7 +85,7 @@ class Bundle(dict):
         # Check only authorized phases. An unavailable model must not prevent
         # its sibling from running or turn its own queued tasks into failures.
         effective = {**preferences, "moss_device": device}
-        for phase in processor_phases(preferences, automatic=True):
+        for phase in phases:
             placement = "cpu" if phase == "ambient" else device
             key = (placement, phase)
             if self.retry.get(key, 0) <= time.monotonic():

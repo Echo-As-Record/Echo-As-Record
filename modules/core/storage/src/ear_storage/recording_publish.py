@@ -18,7 +18,12 @@ from ear_contracts.native_audio import (
     native_input_key,
 )
 from ear_contracts.sequential import NewSequentialRecord
-from ear_recording_contracts.native_audio import stage_request_id
+from ear_recording_contracts.native_audio import (
+    NPU_MODEL_VERSION,
+    NPU_PLACEMENT,
+    parse_task_placement,
+    stage_request_id,
+)
 from ear_storage_client import AppendRaw, Context, PermissionDenied, WriteOp, WriteResult
 
 from ear_storage.auth import Principal
@@ -83,6 +88,7 @@ class RecordingPublishPolicy:
         # Default deployments still require byte-for-byte equality. Only an
         # explicitly configured placement lane accepts the versioned suffix.
         # Bind the *entire* packet to the first record's exact task version.
+        npu = False
         if self.task_placement:
             if (
                 not ops
@@ -91,17 +97,10 @@ class RecordingPublishPolicy:
             ):
                 raise PermissionDenied("access denied")
             actual = "ear-native/" + ops[0].record.preprocessor_version
-            match = re.fullmatch(
-                re.escape(version)
-                + r"\.g([1-9][0-9]{0,9})\.a([1-9][0-9]{0,9})\.(cpu|cuda)-cpu-cpu",
-                actual,
-            )
-            if (
-                not match
-                or max(int(match[1]), int(match[2])) > 2147483647
-                or not NATIVE_PROFILE.fullmatch(actual.split("+", 1)[1])
-            ):
+            task = parse_task_placement(actual)
+            if not task or task[0] != version:
                 raise PermissionDenied("access denied")
+            npu = task[1] == NPU_PLACEMENT
             version = actual
         records: dict[str, NewSequentialRecord] = {}
         keys: set[tuple[str, str]] = set()
@@ -176,6 +175,7 @@ class RecordingPublishPolicy:
             suffix = _derived_suffix(record)
             _identity(record, f"{root_key}:{suffix}")
             if record.data_type == "transcript_segment":
+                _require((p["model_version"] == NPU_MODEL_VERSION) == npu)
                 speaker = _ref(records, p["local_speaker_id"], "local_speaker")
                 lo, hi = speaker_spans.get(speaker.id, (record.event_start, record.event_end))
                 speaker_spans[speaker.id] = min(lo, record.event_start), max(hi, record.event_end)

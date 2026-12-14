@@ -27,7 +27,9 @@ def native_target(recording_runtime=None):
     if platform.system() != "Linux" or machine not in PBS:
         raise ValueError("requires a native Linux x86_64 or aarch64 build host")
     if machine == "aarch64" and recording_runtime == "cuda":
-        raise ValueError("ARM64 recording requires the CPU runtime")
+        raise ValueError("ARM64 recording requires the CPU runtime or restricted Ascend")
+    if recording_runtime == "npu" and machine != "aarch64":
+        raise ValueError("Ascend requires native ARM64")
     return machine
 
 
@@ -161,6 +163,10 @@ def build(
 
         if not restricted or not Instance.parse(instance).slot:
             raise ValueError("--instance NAME:SLOT requires --restricted")
+    if recording_runtime == "npu":
+        native_target(recording_runtime)
+        if not restricted:
+            raise ValueError("Ascend requires --restricted on ARM64")
     if restricted and (
         not bwrap_source or not postgres_source or not nats_archive or recording_runtime == "cuda"
     ):
@@ -257,7 +263,7 @@ def build(
 
         install_restricted(HERE, release, devices=device_sdk is not None, instance=instance)
     if recording_runtime:
-        if core_only or not bwrap_source or recording_runtime not in {"cpu", "cuda"}:
+        if core_only or not bwrap_source or recording_runtime not in {"cpu", "cuda", "npu"}:
             raise ValueError("recording runtime requires a full recording-capable release")
         subprocess.run(
             [
@@ -268,6 +274,7 @@ def build(
                 release,
                 *(["--restricted"] if restricted else []),
                 *(["--cuda"] if recording_runtime == "cuda" else []),
+                *(["--npu"] if recording_runtime == "npu" else []),
             ],
             env={
                 **os.environ,
@@ -355,7 +362,7 @@ def main():
     )
     p.add_argument("--restricted", action="store_true")
     p.add_argument("--instance")
-    p.add_argument("--recording-runtime", choices=("cpu", "cuda"))
+    p.add_argument("--recording-runtime", choices=("cpu", "cuda", "npu"))
     args = p.parse_args()
     publish(
         args.python_archive,

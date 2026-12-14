@@ -1,13 +1,18 @@
 """Private profile for a provisioned, recording-only notes worker."""
 
-import re
 from collections.abc import Iterator, Sequence
 from datetime import timedelta
 from typing import ClassVar
 
 from ear_contracts import is_id
 from ear_contracts.base import Id
-from ear_contracts.native_audio import NATIVE_ADAPTER_VERSION, NATIVE_PROFILE
+from ear_contracts.native_audio import (
+    NATIVE_ADAPTER_VERSION,
+    NATIVE_PROFILE,
+    NPU_MODEL_VERSION,
+    NPU_PLACEMENT,
+    parse_task_placement,
+)
 from ear_contracts.sequential import SequentialRecord
 from pydantic import field_validator
 
@@ -114,14 +119,11 @@ class PortableRecordingNotes(ManagedRecordingNotes):
         return super().scoped_evidence(raw, interval)
 
     def accepts_version(self, row: SequentialRecord) -> bool:
-        base = self.adapter_version.split("/", 1)[1]
-        match = re.fullmatch(
-            re.escape(base) + r"\.g([1-9][0-9]{0,9})\.a([1-9][0-9]{0,9})\.(?:cpu|cuda)-cpu-cpu",
-            row.preprocessor_version,
-        )
+        task = parse_task_placement("ear-native/" + row.preprocessor_version)
         return bool(
-            match
+            task
+            and task[0] == self.adapter_version
             and row.payload.get("source_system") == "ear-native"
-            and NATIVE_PROFILE.fullmatch(row.preprocessor_version.partition("+")[2])
-            and max(int(match[1]), int(match[2])) <= 2**31 - 1
+            and (row.payload.get("model_version") == NPU_MODEL_VERSION)
+            == (task[1] == NPU_PLACEMENT)
         )

@@ -131,3 +131,58 @@ def test_unprovisioned_placement_cannot_be_reported_as_applied():
         )
         with pytest.raises(PlacementUnavailable):
             bind_placement(frame, fields, (2, 3))
+
+
+def test_npu_is_a_sealed_release_capability_not_an_external_preference(tmp_path, monkeypatch):
+    from ear_adapter import bundled
+
+    grant = {"sha256": "a" * 64, "cuda": False}
+    for override in (
+        {"npu": False},
+        {"npu": 1},
+        {"npu": True, "cuda": True},
+        {"npu": True, "other": False},
+    ):
+        with pytest.raises(ValueError):
+            bundled.Bundle(tmp_path, grant | override)
+    bundle = bundled.Bundle(tmp_path, grant | {"npu": True})
+    seen = []
+    monkeypatch.setattr(bundled, "verify", lambda *_: None)
+    monkeypatch.setattr(
+        bundled, "check", lambda root, digest, device, scratch, phase: seen.append((device, phase))
+    )
+    fields = {"moss_device": "cuda", "ecapa_device": "cpu", "panns_device": "cpu"}
+    for pref, device in (("cuda", "npu"), ("npu", "npu"), ("cpu", "cpu")):
+        settings = fields | {"moss_device": pref}
+        frozen = bundle.prepare(tmp_path, tmp_path, settings)
+        assert seen[-2:] == [(device, "speech"), ("cpu", "ambient")]
+        assert settings["moss_device"] == pref and frozen["moss_device"] == device
+    fields["moss_device"] = "npu"
+    for cuda in (False, True):
+        with pytest.raises(ValueError):
+            bundled.Bundle(tmp_path, grant | {"cuda": cuda}).prepare(tmp_path, tmp_path, fields)
+    raw = json.dumps(dict(bundle)).encode()
+    with pytest.raises(PlacementUnavailable):
+        bind_placement(raw, fields, (1, 2))
+    for revisions in [(0, 1), (1, 2**31)]:
+        with pytest.raises(PlacementUnavailable):
+            bind_placement(raw, fields, revisions, npu=True)
+    for key in ("ecapa_device", "panns_device"):
+        with pytest.raises(PlacementUnavailable):
+            bind_placement(raw, fields | {key: "npu"}, (1, 2), npu=True)
+    assert (
+        json.loads(bind_placement(raw, fields, (1, 2), npu=True))["launcher_argv"][-1]
+        == "npu-cpu-cpu"
+    )
+
+    def unavailable(root, digest, placement, scratch, phase):
+        if phase == "speech":
+            assert placement == "npu"
+            raise RuntimeError
+        assert placement == "cpu"
+
+    monkeypatch.setattr(bundled, "check", unavailable)
+    prepared = bundle.prepare(tmp_path, tmp_path, fields)
+    assert prepared["moss_device"] == "npu" and prepared["speech_auto_process"] is False
+    with pytest.raises(RuntimeError):
+        bundle.prepare(tmp_path, tmp_path, fields | {"ambient_enabled": False})

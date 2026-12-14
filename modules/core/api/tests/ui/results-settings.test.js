@@ -460,3 +460,22 @@ test('saved settings refuse over-limit confirmation and edits, including a singl
     assert.equal(ui.win.document.activeElement.dataset.policyField,'window_end');
   }
 });
+
+test('MOSS device picker distinguishes bundle preference, explicit Ascend, and CPU', async () => {
+  const choices = ['cpu','cuda','npu'];
+  const row = {...detail,fields:{moss_device:spec('string','cuda',{choices,apply:'restart'})},values:{moss_device:'cuda'}};
+  const ui = harness('preprocessing-modules', ({url,init,body}) => {
+    if (url === modules) return json({scope:'account',modules:[summary]});
+    if (init.method === 'GET') return json(row);
+    assert.equal(body.values.moss_device,'npu');
+    return json({...row,revision:5,values:body.values});
+  });
+  ui.show(); await flush();
+  const picker = () => ui.panel.find(e => e.dataset.policyField === 'moss_device')[0];
+  assert.equal(picker().value,'cuda');
+  assert.deepEqual(picker().children.map(x=>x.value),choices);
+  assert.match(picker().children[1].textContent,/加速器/);
+  assert.match(picker().children[2].textContent,/昇腾 NPU/);
+  picker().value='npu'; ui.panel.find(e => e.tag === 'form')[0].fire('submit'); await flush();
+  assert.equal(picker().value,'npu');
+});

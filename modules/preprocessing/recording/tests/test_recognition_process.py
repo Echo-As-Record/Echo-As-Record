@@ -430,6 +430,8 @@ def _wire() -> dict[str, Any]:
         ("status", "partial"),
         ("asr.extra", DIAGNOSTIC),
         ("asr.chunks.0.started_at", 42),
+        ("asr.chunks.0.model_version", "moss-e8681d68-bf16-v1-npu-cpu-cpu"),
+        ("asr.segments.0.model_version", "moss-e8681d68-bf16-v1-npu-cpu-cpu"),
         ("asr.chunks.0.ended_at", "2000-01-01T00:00:01.123456+00:00"),
         ("asr.segments.0.overlap", 0),
         ("asr.segments.0.language", False),
@@ -502,3 +504,17 @@ def test_launch_failure_is_sanitized(tmp_path: Path) -> None:
 def test_invalid_argv(command: tuple[str, ...]) -> None:
     with pytest.raises(ValueError, match=r"^invalid recognition process configuration$"):
         RecognitionProcess(command)
+
+
+@pytest.mark.parametrize("mismatch", ["chunks", "segments"])
+def test_npu_rejects_a_fallback_in_either_model_version(tmp_path: Path, mismatch: str) -> None:
+    from ear_adapter.recognition_process import _result
+    from ear_recording_contracts.native_audio import NPU_MODEL_VERSION
+
+    data = _wire()
+    capture = _capture(tmp_path, _wav())
+    for key in ("chunks", "segments"):
+        data["asr"][key][0]["model_version"] = NPU_MODEL_VERSION
+    data["asr"][mismatch][0]["model_version"] = "moss-e8681d68-fp32-v1-cuda-cpu-cpu"
+    with pytest.raises(ValueError):
+        _result(bytearray(json.dumps(data), "utf-8"), capture, END, False, npu=True)

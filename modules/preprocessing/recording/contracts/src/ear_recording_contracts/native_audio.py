@@ -14,6 +14,25 @@ from ear_contract_primitives.ids import deterministic_id
 NATIVE_ADAPTER_VERSION = "ear-native/0.1.0"
 NATIVE_PROFILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
+NPU_PLACEMENT = "npu-cpu-cpu"
+NPU_MODEL_VERSION = "moss-e8681d68-bf16-v1-npu-cpu-cpu"
+_TASK_SUFFIX = re.compile(r"\.g([1-9][0-9]{0,9})\.a([1-9][0-9]{0,9})\.((?:cpu|cuda|npu)-cpu-cpu)\Z")
+
+
+def parse_task_placement(version: str) -> tuple[str, str] | None:
+    """Return the exact base adapter version and placement of a published task."""
+    prefix = NATIVE_ADAPTER_VERSION + "+"
+    if not version.startswith(prefix) or not NATIVE_PROFILE.fullmatch(version[len(prefix) :]):
+        return None
+    match = _TASK_SUFFIX.search(version)
+    if not match or max(int(match[1]), int(match[2])) > 2**31 - 1:
+        return None
+    base = version[: match.start()]
+    # External shims cannot acquire an NPU identity by supplying a placement.
+    if match[3] == NPU_PLACEMENT and not re.fullmatch("local-[0-9a-f]{64}", base[len(prefix) :]):
+        return None
+    return base, match[3]
+
 
 def native_input_key(
     channel: str,

@@ -1,4 +1,4 @@
-"""Root-only restricted CPU launcher. No plugin imports, media parsing or caller paths."""
+"""Root-only restricted recording launcher. No plugin imports, media parsing or caller paths."""
 
 from __future__ import annotations
 
@@ -67,12 +67,16 @@ def require(ok: object) -> None:
         raise ValueError("rejected restricted recording request")
 
 
-def command(header: bytes) -> tuple[str, ...]:
+def command(header: bytes, *, npu: bool = False) -> tuple[str, ...]:
     require(0 < len(header) <= 2048)
     argv = tuple(header.decode("ascii").split("\0"))
     if argv in DECODER:
         return argv
-    if len(argv) < 3 or argv[0] != "recognize" or argv[2] != "cpu-cpu-cpu":
+    if (
+        len(argv) < 3
+        or argv[0] != "recognize"
+        or (argv[2] != "cpu-cpu-cpu" and not (npu and argv[2] == "npu-cpu-cpu"))
+    ):
         raise ValueError("unexpected command")
     op = argv[1]
     rest = argv[3:]
@@ -80,6 +84,7 @@ def command(header: bytes) -> tuple[str, ...]:
     if len(rest) >= 2 and rest[0] == "--ear-stage":
         stage = rest[1]
         require(stage in ("speech", "ambient"))
+        require(stage != "ambient" or argv[2] == "cpu-cpu-cpu")
         rest = rest[2:]
     if op == "--check":
         require(not rest)
@@ -166,13 +171,21 @@ def execute(
     os.dup2(os.open("/dev/null", os.O_WRONLY), 2)
     require(LIBC.close_range(3, ctypes.c_uint(-1), 0) == 0)
     require(LIBC.prctl(38, 1, 0, 0, 0) == 0)
-    os.chroot(jail)
-    os.chdir("/work/" + scratch.name)
+    host = argv == ("ascend",)
+    if host:
+        os.chdir(scratch)
+        os.nice(12)
+        os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:4])
+    else:
+        os.chroot(jail)
+        os.chdir("/work/" + scratch.name)
     os.setgroups([])
     os.setresgid(uid, uid, uid)
     os.setresuid(uid, uid, uid)
     # Credential changes clear PDEATHSIG, so rearm after the permanent drop.
     alive(parent)
+    if host:
+        os.execve(jail / "ascend", ["ascend"], ascend_env(scratch))
     os.execve("/entry", ("/entry", *argv), {})
 
 
@@ -253,9 +266,157 @@ def close(fd: int) -> None:
             raise
 
 
-def run(peer: socket.socket, jail: Path, uid: int) -> None:
+def ascend_env(scratch: Path) -> dict[str, str]:
+    cann = "/usr/local/Ascend/cann-9.0.0"
+    driver = "/usr/local/Ascend/driver/lib64"
+    return {
+        "LANG": "C.UTF-8",
+        "USER": "ear-npu",
+        "LOGNAME": "ear-npu",
+        "HOME": str(scratch),
+        "TMPDIR": str(scratch),
+        "HF_HOME": str(scratch / "hf"),
+        "XDG_CACHE_HOME": str(scratch / "cache"),
+        "TORCHINDUCTOR_CACHE_DIR": str(scratch / "inductor"),
+        "ASCEND_CACHE_PATH": str(scratch / "cann"),
+        "ASCEND_WORK_PATH": str(scratch / "ascend"),
+        "ASCEND_PROCESS_LOG_PATH": str(scratch / "logs"),
+        "ASCEND_GLOBAL_LOG_LEVEL": "3",
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+        "HF_HUB_DISABLE_TELEMETRY": "1",
+        "TOKENIZERS_PARALLELISM": "false",
+        "OPENBLAS_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "2",
+        "MKL_NUM_THREADS": "1",
+        "RAYON_NUM_THREADS": "2",
+        "ASCEND_HOME_PATH": cann,
+        "ASCEND_AICPU_PATH": cann,
+        "ASCEND_TOOLKIT_HOME": cann,
+        "ASCEND_OPP_PATH": cann + "/opp",
+        "LD_LIBRARY_PATH": ":".join(
+            [
+                "/usr/local/dcmi",
+                cann + "/lib64",
+                cann + "/lib64/plugin/opskernel",
+                cann + "/lib64/plugin/nnengine",
+                cann + "/opp/built-in/op_impl/ai_core/tbe/op_tiling",
+                driver,
+                driver + "/common",
+                driver + "/driver",
+                "/usr/local/python3.12.13/lib",
+            ]
+        ),
+    }
+
+
+def terminate(pid: int) -> None:
+    # Always unreaped direct children: their numbers cannot have been reused.
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+
+
+def resident(stack: ExitStack, jail: Path) -> socket.socket:
+    # No model code in this process. Two distinct reserved identities, a private
+    # control channel, and a point-to-point feature stream inaccessible to clients.
+    control, worker = socket.socketpair(type=socket.SOCK_SEQPACKET)
+    stack.enter_context(control)
+    parent = os.getpid()
+    with worker, ExitStack() as links:
+        left, right = socket.socketpair()
+        links.enter_context(left)
+        links.enter_context(right)
+        for uid, args, source, output in (
+            (TASKS[-2], ("features", "--cpu"), right, right),
+            (TASKS[-1], ("ascend",), worker, left),
+        ):
+            scratch = jail / "work" / str(uid)
+            scratch.mkdir(mode=0o700)
+            stack.callback(shutil.rmtree, scratch)
+            os.chown(scratch, uid, uid)
+            pid = os.fork()
+            if not pid:
+                try:
+                    execute(jail, scratch, uid, args, source.fileno(), output.fileno(), parent)
+                finally:
+                    os._exit(125)
+            stack.callback(terminate, pid)
+    return control
+
+
+def dispatch(queue: socket.socket, jail: Path) -> None:
+    # FIFO, at most MAX_TASKS outstanding (each retains its broker relay until
+    # completion). Do not share an inference stream or result buffer across jobs.
+    queue.settimeout(0.2)
+    with ExitStack() as workers:
+        control = None
+        while not STOP:
+            try:
+                header, fds, flags, _ = socket.recv_fds(queue, 2048, 3)
+            except TimeoutError:
+                continue
+            if not header:
+                return
+            require(len(fds) == 3 and not flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC))
+            with socket.socket(fileno=fds[2]) as status:
+                try:
+                    with os.fdopen(fds[0], "rb") as source, os.fdopen(fds[1], "wb") as output:
+                        watch = select.poll()
+                        watch.register(status, select.POLLIN)
+                        if watch.poll(0):
+                            continue  # disconnected before admission
+                        if control is None:
+                            control = resident(workers, jail)
+                        require(
+                            socket.send_fds(control, [header], [source.fileno(), output.fileno()])
+                            == len(header)
+                        )
+                    watch.register(control, select.POLLIN)
+                    while not STOP:
+                        events = watch.poll(200)
+                        if not events:
+                            continue
+                        # The relay closes status on disconnect, timeout or excess
+                        # bytes. Retire both models before admitting another task.
+                        require(events == [(control.fileno(), select.POLLIN)])
+                        code = packet(control, 1)
+                        require(code in (b"\0", b"\x02", b"\x03", b"\x04"))
+                        status.sendall(code)
+                        break
+                except (OSError, ValueError):
+                    workers.close()
+                    control = None
+
+
+def forward(
+    queue: socket.socket,
+    header: bytes,
+    source: int,
+    output: int,
+    peer: socket.socket,
+    writer: int,
+    reader: int,
+    deadline: float,
+    max_in: int,
+    max_out: int,
+) -> None:
+    status, notify = socket.socketpair(type=socket.SOCK_SEQPACKET)
+    with status:
+        with notify:
+            require(
+                socket.send_fds(queue, [header], [source, output, notify.fileno()]) == len(header)
+            )
+        os.close(source)
+        os.close(output)
+        pump(peer, writer, reader, deadline, max_in, max_out)
+        status.settimeout(2)
+        peer.sendall(b"X" + packet(status, 1))
+
+
+def run(peer: socket.socket, jail: Path, uid: int, queue: socket.socket | None = None) -> None:
     peer.settimeout(5)
-    argv = command(packet(peer, 2048))
+    header = packet(peer, 2048)
+    argv = command(header, npu=queue is not None)
     model = argv[0] == "recognize"
     session = argv[1] == "--session"
     deadline = time.monotonic() + (7200 if session else 300 if model else 65)
@@ -272,6 +433,24 @@ def run(peer: socket.socket, jail: Path, uid: int) -> None:
         reader, output = os.pipe()
         stack.callback(close, reader)
         stack.callback(close, output)
+        max_in = 128 << 20 if session else 0 if argv[1] == "--check" else 960044
+        max_out = (
+            128 << 20
+            if session
+            else 4 << 20
+            if model
+            else 16 << 20
+            if argv[0] == "ffprobe"
+            else 64 << 20
+        )
+        if (
+            queue is not None
+            and model
+            and (argv[2] == "npu-cpu-cpu" or argv[3:5] == ("--ear-stage", "ambient"))
+        ):
+            assert writer is not None
+            forward(queue, header, source, output, peer, writer, reader, deadline, max_in, max_out)
+            return
         scratch = jail / "work" / str(uid)
         scratch.mkdir(mode=0o700)
         stack.callback(shutil.rmtree, scratch)
@@ -286,16 +465,6 @@ def run(peer: socket.socket, jail: Path, uid: int) -> None:
         try:
             os.close(source)
             os.close(output)
-            max_in = 128 << 20 if session else 0 if argv[1] == "--check" else 960044
-            max_out = (
-                128 << 20
-                if session
-                else 4 << 20
-                if model
-                else 16 << 20
-                if argv[0] == "ffprobe"
-                else 64 << 20
-            )
             pump(peer, writer, reader, deadline, max_in, max_out)
             # A child closing stdout before exit cannot outlive the deadline or client.
             watch = select.poll()
@@ -324,11 +493,29 @@ def stop(*_args: object) -> None:
 
 def serve(listener: socket.socket, jail: Path) -> None:
     children: dict[int, int] = {}
-    uid = TASKS.start + secrets.randbelow(len(TASKS))
+    tasks = TASKS
     parent = os.getpid()
+    queue = manager = None
+    if (jail / "ascend").is_file():
+        tasks = TASKS[:-2]
+        queue, inbox = socket.socketpair(type=socket.SOCK_SEQPACKET)
+        manager = os.fork()
+        if not manager:
+            try:
+                listener.close()
+                queue.close()
+                alive(parent)
+                dispatch(inbox, jail)
+            finally:
+                os._exit(0)
+        inbox.close()
+        queue.settimeout(2)
+    uid = tasks.start + secrets.randbelow(len(tasks))
     listener.settimeout(0.25)
     try:
         while not STOP:
+            if manager:
+                require(not os.waitid(os.P_PID, manager, os.WEXITED | os.WNOWAIT | os.WNOHANG))
             for pid in list(children):
                 if os.waitpid(pid, os.WNOHANG)[0]:
                     del children[pid]
@@ -340,18 +527,22 @@ def serve(listener: socket.socket, jail: Path) -> None:
                 if not authorized(peer) or len(children) >= MAX_TASKS:
                     continue
                 while uid in children.values():
-                    uid = TASKS.start + (uid + 1 - TASKS.start) % len(TASKS)
+                    uid = tasks.start + (uid + 1 - tasks.start) % len(tasks)
                 pid = os.fork()
                 if not pid:
                     try:
                         listener.close()
                         alive(parent)
-                        run(peer, jail, uid)
+                        run(peer, jail, uid, queue)
                     finally:
                         os._exit(0)
                 children[pid] = uid
-                uid = TASKS.start + (uid + 1 - TASKS.start) % len(TASKS)
+                uid = tasks.start + (uid + 1 - tasks.start) % len(tasks)
     finally:
+        if manager and queue is not None:
+            queue.close()
+            os.kill(manager, signal.SIGTERM)
+            os.waitpid(manager, 0)
         for pid in children:
             os.kill(pid, signal.SIGTERM)
         for pid in children:

@@ -154,14 +154,20 @@ int main(int argc, char **argv) {
     REQUIRE(getuid() == geteuid() && getuid() == getgid() && getgid() == getegid());
     REQUIRE(!getgroups(0, NULL) && prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0) == 1);
     REQUIRE(!close_range(3, ~0U, 0));
-    int model = !strcmp(argv[1], "recognize");
+#ifdef EAR_ASCEND
+    /* Private broker-only CPU lane; no proxy command reaches this entry. */
+    int features = argc == 3 && !strcmp(argv[1], "features") && !strcmp(argv[2], "--cpu");
+#else
+    int features = 0;
+#endif
+    int model = features || !strcmp(argv[1], "recognize");
     int session = model && !strcmp(argv[2], "--session");
     char *args[135], **next = args;
     if (model) {
-        REQUIRE(argc > 3 && !strcmp(argv[3], "cpu-cpu-cpu"));
+        REQUIRE(features || (argc > 3 && !strcmp(argv[3], "cpu-cpu-cpu")));
         *next++ = "/python/bin/python3.12";
         *next++ = "-IBS";
-        *next++ = "/recognize.py";
+        *next++ = features ? "/ascend_worker.py" : "/recognize.py";
     } else if (!strcmp(argv[1], "ffmpeg")) *next++ = "/bin/ffmpeg";
     else if (!strcmp(argv[1], "ffprobe")) *next++ = "/bin/ffprobe";
     else return 125;
@@ -169,9 +175,9 @@ int main(int argc, char **argv) {
     *next = NULL;
     limit(RLIMIT_CORE, 0); limit(RLIMIT_FSIZE, 256UL << 20); limit(RLIMIT_NOFILE, 512);
     limit(RLIMIT_NPROC, 64);
-    limit(RLIMIT_CPU, session ? 28800 : model ? 1200 : 120);
+    if (!features) limit(RLIMIT_CPU, session ? 28800 : model ? 1200 : 120);
     limit(RLIMIT_AS, model ? 16UL << 30 : 1UL << 30);
-    alarm(session ? 7200 : model ? 300 : 65);
+    if (!features) alarm(session ? 7200 : model ? 300 : 65);
     /* ABI 1 suffices for executable provenance. DAC + chroot protect immutable
      * objects against truncation (which Landlock alone cannot do until ABI 3). */
     struct landlock_ruleset_attr policy = {.handled_access_fs = EXEC};

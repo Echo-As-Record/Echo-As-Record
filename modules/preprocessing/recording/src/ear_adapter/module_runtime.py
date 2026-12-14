@@ -276,7 +276,7 @@ def dispatch(
     )
 
 
-def _settings(raw: bytes, *, bundled: bool = False) -> tuple[str, Settings]:
+def _settings(raw: bytes, *, bundled: bool = False, npu: bool = False) -> tuple[str, Settings]:
     from dataclasses import replace
 
     from ear_adapter.native_channels import _parse_manifest
@@ -303,10 +303,10 @@ def _settings(raw: bytes, *, bundled: bool = False) -> tuple[str, Settings]:
         raise ValueError
     config = json.dumps(frame["settings"]).encode()
     _settings_bytes(config)
-    bound = bind_placement(config, frame["global_settings"], revisions)
+    bound = bind_placement(config, frame["global_settings"], revisions, npu=bundled and npu)
     if len(bound) > _MAX_CONFIG_BYTES:
         raise ValueError
-    settings = _settings_bytes(bound)
+    settings = _settings_bytes(bound, npu=bundled and npu)
     if bundled:
         # Placement validation above covers this immutable per-task snapshot.
         values = frame["global_settings"]
@@ -571,14 +571,20 @@ def run(context: ModuleContext) -> str:
             raw = json.dumps(frame, allow_nan=False).encode()
             if len(raw) > cli._MAX_CONFIG_BYTES:
                 raise ValueError
-            subject, settings = _settings(raw, bundled=bundle is not None)
+            subject, settings = _settings(
+                raw, bundled=bundle is not None, npu=bundle is not None and bundle.npu
+            )
         except (OSError, ValueError, TypeError, RecursionError, KeyError):
             return "invalid_config"
+
+        # A failed or paused speech preflight may still leave CPU ambient processing
+        # runnable. Do not advertise the accelerator as ready in that case.
+        device = preferences["moss_device"] if "speech" in settings.runnable else "cpu"
 
         def admit() -> bool:
             allowed = context.admit()
             if allowed and bundle is not None:
-                report(settings.spool_root, "ready", preferences["moss_device"])
+                report(settings.spool_root, "ready", device)
             return allowed
 
         reader = context.capabilities.get("material.recording_audio")
@@ -597,7 +603,7 @@ def run(context: ModuleContext) -> str:
             report(
                 settings.spool_root,
                 "ready" if result in {"idle", "published", "processed"} else "unavailable",
-                preferences["moss_device"],
+                device,
             )
         return result
     except CutoverRequired:

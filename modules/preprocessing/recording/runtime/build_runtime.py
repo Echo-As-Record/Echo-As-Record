@@ -22,7 +22,15 @@ def check_host(cuda: bool) -> None:
     if sys.platform != "linux" or machine not in ("x86_64", "aarch64") or sys.byteorder != "little":
         raise RuntimeError("Linux x86_64 or aarch64 required")
     if cuda and machine != "x86_64":
-        raise RuntimeError("ARM64 recording releases are CPU only")
+        raise RuntimeError("ARM64 does not support CUDA")
+
+
+def check_profile(cuda: bool, restricted: bool, npu: bool) -> None:
+    if npu and (cuda or not restricted or platform.machine() != "aarch64"):
+        raise ValueError("Ascend requires --restricted on ARM64 without CUDA")
+    if restricted and cuda:
+        raise ValueError("restricted mode rejects CUDA (use CPU only or ARM64 Ascend)")
+    check_host(cuda)
 
 
 def interpreter(root: Path) -> None:
@@ -101,7 +109,7 @@ def restricted_cpu_support(jail: Path) -> None:
     )
 
 
-def restricted_clients(bundle: Path, root: Path) -> None:
+def restricted_clients(bundle: Path, root: Path, *, npu: bool = False) -> None:
     jail = bundle / "recording-jail"
     jail_libraries(bundle, jail)
     restricted_cpu_support(jail)
@@ -109,9 +117,16 @@ def restricted_clients(bundle: Path, root: Path) -> None:
     # the C entry before inventorying it; runtime clients cannot select a slot.
     spec = (bundle / "python/lib/python3.12/ear-instance.txt").read_text(encoding="ascii")
     profile = importlib.import_module("ear_instance").Instance.parse(spec.removesuffix("\n"))
+    if npu:
+        for name in ("ascend_engine.py", "ascend_worker.py"):
+            shutil.copy2(HERE / name, jail / name)
+        subprocess.run(
+            ["gcc", "-static", "-O2", HERE / "ascend.c", "-o", jail / "ascend"], check=True
+        )
     subprocess.run(
         [
             "gcc",
+            *(["-DEAR_ASCEND"] if npu else []),
             "-static",
             "-O2",
             "-DEAR_CHROOT_CPU",
@@ -141,12 +156,12 @@ def restricted_clients(bundle: Path, root: Path) -> None:
         proxy.chmod(0o755)
 
 
-def seal(bundle: Path, root: Path, *, cuda: bool, restricted: bool = False) -> None:
-    if restricted and cuda:
-        raise ValueError("restricted mode is CPU only")
-    check_host(cuda)
+def seal(
+    bundle: Path, root: Path, *, cuda: bool, restricted: bool = False, npu: bool = False
+) -> None:
+    check_profile(cuda, restricted, npu)
     if restricted:
-        restricted_clients(bundle, root)
+        restricted_clients(bundle, root, npu=npu)
     else:
         native_clients(root)
     raw = inventory(root)
@@ -157,6 +172,8 @@ def seal(bundle: Path, root: Path, *, cuda: bool, restricted: bool = False) -> N
         "materials": "if_installed",
         "options": {"sha256": hashlib.sha256(raw).hexdigest(), "cuda": cuda},
     }
+    if npu:
+        grant["options"]["npu"] = True
     with (bundle / "module-grants.json").open("x") as f:
         json.dump({"version": 2, "modules": {"recording_upload": grant}}, f)
 
@@ -188,10 +205,8 @@ def inventory(root: Path) -> bytes:
     return json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
 
 
-def build(bundle: Path, *, cuda: bool, restricted: bool = False) -> None:
-    if restricted and cuda:
-        raise ValueError("restricted mode is CPU only")
-    check_host(cuda)
+def build(bundle: Path, *, cuda: bool, restricted: bool = False, npu: bool = False) -> None:
+    check_profile(cuda, restricted, npu)
     root = bundle.resolve() / "runtimes/recording_upload"
     root.parent.mkdir(parents=True, exist_ok=True)
     assets = bundle.resolve() / "recording-jail" if restricted else root
@@ -209,14 +224,15 @@ def build(bundle: Path, *, cuda: bool, restricted: bool = False) -> None:
         for name in ("bin", "share"):
             shutil.copytree(decoder / name, assets / name, dirs_exist_ok=True)
     interpreter(assets)
-    seal(bundle, root, cuda=cuda, restricted=restricted)
+    seal(bundle, root, cuda=cuda, restricted=restricted, npu=npu)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bundle", type=Path, required=True)
     parser.add_argument("--cuda", action="store_true")
+    parser.add_argument("--npu", action="store_true")
     parser.add_argument("--restricted", action="store_true")
     args = parser.parse_args()
     os.umask(0o022)
-    build(args.bundle, cuda=args.cuda, restricted=args.restricted)
+    build(args.bundle, cuda=args.cuda, restricted=args.restricted, npu=args.npu)
