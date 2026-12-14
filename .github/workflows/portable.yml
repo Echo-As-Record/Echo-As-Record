@@ -99,7 +99,14 @@ jobs:
             --postgres-source "$RUNNER_TEMP/pg.tar.bz2" --nats-archive "$RUNNER_TEMP/nats.tar.gz" \
             --scratch "$RUNNER_TEMP" --output "$ctx/next.tar.gz"
           cp deploy/portable/native/{accept_restricted,accept_guards,device_guard}.py "$ctx/tests/"
-          cp modules/preprocessing/recording/runtime/{broker.py,proxy.py,build_runtime.py,isolate.c} "$ctx/tests/runtime/"
+          runtime=modules/preprocessing/recording/runtime
+          cp "$runtime"/{broker.py,proxy.py,build_runtime.py,isolate.c,torch_entropy.cpp,recognize.py} "$ctx/tests/runtime/"
+          # Resolve the locked public CPU wheels before disconnecting the disposable container.
+          "$RUNNER_TEMP/ear-portable/python/bin/python3.12" -IBc '
+          import runpy, sys
+          from pathlib import Path
+          runpy.run_path(sys.argv[1])["install"](Path(sys.argv[2]), False)
+          ' "$runtime/build_models.py" "$ctx/tests/packages"
           docker build --iidfile "$RUNNER_TEMP/restricted.id" -f deploy/portable/native/Dockerfile.restricted-test "$ctx"
           timeout 420 docker run --rm --init --security-opt=no-new-privileges --network none "$(cat "$RUNNER_TEMP/restricted.id")"
       - name: ARM64 recording isolation and static decoder (synthetic input only)

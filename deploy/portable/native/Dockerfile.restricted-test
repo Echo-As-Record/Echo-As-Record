@@ -1,6 +1,6 @@
 # Disposable CI only. No secret, site volume, user recording or private SDK.
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
-RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev libseccomp2 libgomp1 zlib1g passwd \
+RUN apt-get update && apt-get install -y --no-install-recommends g++ libc6-dev libseccomp2 libgomp1 zlib1g passwd \
     && groupadd -g 10001 ear && useradd -M -u 10001 -g 10001 ear \
     && groupadd -g 10011 ear-next && groupadd -g 10012 ear-next-device \
     && useradd -M -u 10011 -g 10011 -s /usr/sbin/nologin ear-next
