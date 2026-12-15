@@ -12,6 +12,7 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from ear_api.application_policy import OFFICIAL_APPLICATIONS
 from ear_api.builtins import provider
 from ear_api.manual_receipts import ManualReceipts, Ticket, fingerprint
 from ear_api.models import MAX_REVISION, decode_json_object, load_json_object
@@ -25,14 +26,16 @@ MODULE_CONTROLS = "/v1/settings/module-controls"
 ACTIVITY_APP = "activity_notes"
 ACTIVITY_TOOL = "activity"
 # Fixed production allowlist: a manifest alone never grants control or admission.
-STOCK_MODULES = frozenset(
-    {
-        "activity_notes",
-        "location_upload",
-        "raw_materials",
-        "recording_upload",
-        "sequential_records",
-    }
+STOCK_MODULES = (
+    frozenset(
+        {
+            "activity_notes",
+            "location_upload",
+            "raw_materials",
+            "recording_upload",
+        }
+    )
+    | OFFICIAL_APPLICATIONS
 )
 # Keep inactive revisions in the stock file across unrelated settings updates.
 _STORED_MODULES = STOCK_MODULES | RETIRED_MODULES
@@ -81,6 +84,7 @@ class PolicySnapshot:
 
     global_conflicts: frozenset[str] = frozenset()
     account_conflicts: frozenset[str] = frozenset()
+    site_disabled: frozenset[str] = frozenset()
 
     def repair_needed(self, module: str) -> bool:
         return module in (self.global_conflicts if self.account is None else self.account_conflicts)
@@ -119,6 +123,7 @@ class PolicySnapshot:
     def own_enabled(self, module: str) -> bool:
         return (
             module in self.allowed
+            and module not in self.site_disabled
             and not self.conflicted(module)
             and not self.conflicted(self.switch_owner(module))
             and self.global_saved(module).enabled
@@ -203,6 +208,7 @@ class AccountModuleControls:
             or (key in managed_grants and key not in RETIRED_MODULES and item.external)
         }
         self._allowed = frozenset(declarations)
+        self._site_disabled = frozenset(k for k in declarations if catalog[k].site_disabled)
         self._settings_readers = self._allowed.intersection(settings_readers)
         self._claim_modules = frozenset(
             k
@@ -407,6 +413,7 @@ class AccountModuleControls:
             ),
             "revision": entry.revision,
             "effective_enabled": effective,
+            **({"site_disabled": True} if installed.site_disabled else {}),
             "ready": ready,
             "readiness": reason,
             **(
@@ -535,6 +542,7 @@ class AccountModuleControls:
             self._deps,
             frozenset(global_conflicts),
             frozenset(account_conflicts),
+            self._site_disabled,
         )
 
     @contextmanager

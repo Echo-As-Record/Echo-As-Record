@@ -20,6 +20,10 @@ based-on: 源材料收件基线 10f8d0d、review/refactor-docs e211491 及账号
 | 第三方模块 | [统一清单与 SDK](../docs/modules/third-party-module.md)、受信外部包目录、权限状态和运行心跳；模块中心按清单分类。 | 进程由部署方管理；客户端第三方插件运行与安装待设计。隔离验收使用仓库外的合成模块。 |
 | MCP 与实验功能 | [MCP 入口](../modules/core/api/README.md#mcpcodex-与-claude-code)提供证据／人物查询和归属纠正；[人物记忆](../modules/applications/habit/README.md)为实验功能。 | [只读优先 MCP](../docs/proposals/mcp-interface.md)待评审。 |
 
+## 官方独立应用
+
+普通原生精简发行将[经审核的发行策略](../modules/core/api/src/ear_api/release-applications.json)与独立制品分开。首轮仅时序记录，保留既有捆绑发行及受管第三方扩展。见[架构目标](../docs/design/module-lifecycle.md)、[安装](../deploy/portable/native/README.md#最小发行与模块安装)和[验收](verification.md#官方应用独立安装)。
+
 ## C33–C34 架构对照
 
 源码基线为远端 `dev` 的 `ba0f798`。目标见[数据流与模块边界](../docs/design/channel-extensions.md)和[决策 C33–C34](../docs/decisions/mvp-confirmed-decisions.md#后续确认)。本节核对基线源码和清单，并区分本工作区的改动。部署状态需按实例查证。

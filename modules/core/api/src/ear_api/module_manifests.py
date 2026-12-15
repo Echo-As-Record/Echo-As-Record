@@ -79,6 +79,7 @@ class InstalledModule:
     frozen_assets: Mapping[str, bytes] | None = None
     trusted_worker: bool = False
     trusted_application: bool = False
+    site_disabled: bool = False
 
     def validate_extension_identity(self) -> None:
         m = self.manifest
@@ -285,4 +286,21 @@ def discover_installed_modules(
         if any(installed.asset_file(name) is None for name in installed.declared_assets):
             raise ValueError(f"unsafe or missing asset in module: {module_id}")
         modules[module_id] = installed
+    if package_dir is None:
+        # Only the native supervisor sets this verified, process-lifetime snapshot.
+        from ear_api.official_apps import active_catalog
+
+        for key, item in active_catalog().items():
+            frontend = item.manifest.frontend
+            if (
+                key in modules
+                or key in internal_ids
+                or len(modules) >= _MAX_MODULES
+                or not frontend
+                or not frontend.view_id
+                or frontend.view_id in views
+            ):
+                raise ValueError("conflicting application installation")
+            views.add(frontend.view_id)
+            modules[key] = item
     return MappingProxyType(dict(sorted(modules.items())))

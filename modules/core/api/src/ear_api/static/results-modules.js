@@ -51,7 +51,8 @@
       views.set(key, {id, key, label, assets:[...assets], home:row.frontend.home === true,
         ...(id === 'recording_upload' && row.manual_extract_max_seconds !== undefined
           ? {manualWindowSeconds:ui.manualWindowSeconds(row.manual_extract_max_seconds)} : {}),
-        ...(row.query_namespace === true ? {queryNamespace:true} : {}),
+        ...(row.query_namespace === true ? {queryNamespace:true,
+          ...(Array.isArray(row.ui_capabilities) ? {uiCapabilities:[...row.ui_capabilities]} : {})} : {}),
          ...(row.system_settings === true ? {systemSettings:true} : {}),
         ...(railIcons.has(railIcon) ? {railIcon} : {}),
         path:localPath(row.frontend.path) ? row.frontend.path : null});
@@ -284,7 +285,7 @@
         const send = ui.scopedRequest(win,adapter.allows || (() => false),() => {
           if (signal.aborted) throw {status:401};
           return getToken();
-        },authFailure,view.queryNamespace ? view.id : null);
+        },authFailure,view.queryNamespace ? view.id : null,view.uiCapabilities);
         const request = async (path, requestedSignal = signal, options) => {
           const active = requestedSignal === signal ? signal : win.AbortSignal.any([signal,requestedSignal]);
           active.throwIfAborted();

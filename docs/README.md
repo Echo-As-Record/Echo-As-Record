@@ -22,6 +22,7 @@ doc-type: guide
 
 > 当前 MVP 不再随上游变更自动重判下游结果。旧设计中的依赖分析、自动重判及相应验收步骤不适用于当前版本；来源登记仍可用于追溯。见[实施边界](../ai-docs/status.md)。
 
+- [主框架与模块的运行边界](design/module-lifecycle.md)：两种最小集合、四类模块、兼容与卸载。
 - [数据流与模块边界](design/channel-extensions.md)：采集渠道、源材料、数据处理、记录和应用如何衔接；[术语表](glossary.md)给出词义和代码标识。
 - [系统设计 v1.2](design/design-v1.2.md)：产品和业务规则；[模块间信号](design/signals-supplement.md)解释谁发事件、谁处理和如何确认完成。
 - [动态插件 MVP](design/plugins-mvp.md)规范授权、生命周期和补处理；[架构决策](adr/0001-storage-and-runtime-modules.md)解释持久化与总线选型。

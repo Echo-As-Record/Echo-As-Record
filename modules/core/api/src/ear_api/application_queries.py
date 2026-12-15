@@ -8,7 +8,7 @@ In-process adapters are reviewed release code, not a sandbox for external packag
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
@@ -21,27 +21,11 @@ from ear_module_sdk.bindings import MissingCapability, resolve_bindings
 from ear_storage_client import PermissionDenied, Query
 from fastapi import Request
 
-from ear_api import builtins
+from ear_api import builtins, query_http
+from ear_api.application_policy import LEGACY_ALIASES
+from ear_api.application_policy import RELEASE_GRANTS as RELEASE_GRANTS
 from ear_api.query_paths import NAMESPACE
 
-# Reviewed release policy (independent of each package). Removing a grant may
-# disable that app's projection but never a shared, independently authorized API.
-RELEASE_GRANTS: Mapping[str, Mapping[str, int]] = MappingProxyType(
-    {
-        "activity_notes": MappingProxyType(
-            {"query.activity": 1, "query.artifact": 1, "query.coverage": 1}
-        ),
-        "sequential_records": MappingProxyType({"query.sequential": 1, "query.coverage": 1}),
-        "raw_materials": MappingProxyType({"query.receipts": 1}),
-    }
-)
-# Only compatibility URLs need permanent prior host review; new routes never
-# escape their module's namespace. Producers and workers are not on this list.
-_LEGACY = {
-    ("activity_notes", "timeline"),
-    ("sequential_records", "source-timeline"),
-    ("raw_materials", "raw-materials"),
-}
 _TAIL = r"[a-z][a-z0-9-]*(?:/(?:[a-z][a-z0-9-]*|\{record_id\}))*"
 
 
@@ -94,6 +78,8 @@ def sequential_reader(remote, binding, chat):
 
 
 class QueryRoutes:
+    http = query_http
+
     def __init__(self, app, module, access):
         self._app, self._module, self._access = app, module, access
         self._paths = set()
@@ -102,7 +88,7 @@ class QueryRoutes:
     def get(self, tail, capability, handle, *, legacy=False):
         if not re.fullmatch(_TAIL, tail) or tail in self._paths:
             raise ValueError("invalid or duplicate application GET route")
-        if legacy and (self._module, tail) not in _LEGACY:
+        if legacy and (self._module, tail) not in LEGACY_ALIASES:
             raise ValueError("unapproved application compatibility route")
         self._paths.add(tail)
         access = self._access.get(capability)
@@ -135,7 +121,12 @@ def mount(app, *, catalog, grants, factories, authenticated, require_application
     for name, item in catalog.items():
         category = item.manifest.metadata.category
         receipts = name == "raw_materials" and category == "client_support"
-        if item.external or name not in grants or (category != "application" and not receipts):
+        if (
+            item.external
+            or item.site_disabled
+            or name not in grants
+            or (category != "application" and not receipts)
+        ):
             continue
         provider = builtins.provider(name)
         register = getattr(provider, "mount_queries", None)

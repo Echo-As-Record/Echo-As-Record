@@ -184,6 +184,21 @@ def build(
         recording_only=recording_only,
         material_source=device_sdk is not None,
     )
+    if (core_only or recording_only) and not restricted:
+        # Trust is anchored in the reviewed release, never a digest supplied by
+        # the archive, the operator's data directory or the install command.
+        subprocess.run(
+            [
+                python,
+                "-IB",
+                REPO / "tools/build_earmod.py",
+                "--release-pins",
+                release / "official-apps.json",
+            ],
+            cwd=work,
+            env={"PATH": ""},
+            check=True,
+        )
     if recording_only:
         subprocess.run(
             [python, "-IB", REPO / "modules/core/stock_web/install.py", "recording_upload"],

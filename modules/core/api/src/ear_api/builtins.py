@@ -27,6 +27,10 @@ def _installed() -> Mapping[str, EntryPoint]:
 @cache
 def provider(identifier: str) -> ModuleType | None:
     """Resolve a trusted adapter once per release; broken installs are not absence."""
+    from ear_api.official_apps import active_provider
+
+    if (standalone := active_provider(identifier)) is not None:
+        return standalone
     entry = _installed().get(identifier)
     if entry is None:
         return None

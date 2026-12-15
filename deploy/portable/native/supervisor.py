@@ -83,6 +83,11 @@ def run(paths, settings, control, contexts, read_site):
         from ear_instance import installed
 
         restricted = installed().base
+    elif os.path.lexists(data.with_name("official")):
+        from ear_api.official_apps import activate as activate_apps
+
+        apps = private_root(data.parent.parent, "official", create=False)
+        activate_apps(apps, BUNDLE)
     intake = data if restricted is None else restricted / "device/state/data"
     with bind_web(settings) as web:
         cfg = config / "api.json"
@@ -186,6 +191,24 @@ def manage(args, settings, contexts, read_site):
             operation.bind(address + "-operation")
         except OSError as exc:
             raise lc.LifecycleError("another lifecycle command is in progress") from exc
+        if action == "module":
+            from ear_api.official_apps import InstallationError
+            from ear_api.official_apps import manage as manage_apps
+
+            with lc.channel() as stopped:
+                if args.operation not in {"list", "info"}:
+                    try:
+                        stopped.bind(address)
+                    except OSError as exc:
+                        raise lc.LifecycleError(
+                            "stop this instance before changing applications"
+                        ) from exc
+                root = private_root(data.parent.parent, "official", create=True)
+                try:
+                    print(manage_apps(root, BUNDLE, args.operation, args.target))
+                except InstallationError as exc:
+                    raise lc.LifecycleError(str(exc)) from exc
+            return 0
         if action == "reload":
             if lc.request(address, b"reload") != b"requested":
                 raise lc.LifecycleError("Web reload not requested; check status")
@@ -243,10 +266,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument(
         "action",
-        choices=("run", "start", "restart", "reload", "stop", "status", "logs"),
+        choices=("run", "start", "restart", "reload", "stop", "status", "logs", "module"),
         default="run",
         nargs="?",
     )
+    if sys.argv[1:2] == ["module"]:
+        parser.add_argument(
+            "operation", choices=("list", "info", "install", "enable", "disable", "uninstall")
+        )
+        parser.add_argument("target", nargs="?", help="archive to install, otherwise module ID")
     parser.add_argument("--config", type=Path, help="absolute path to private site TOML")
     parser.add_argument("--bind", help="Web IPv4 or IPv6 address (non-loopback requires TLS)")
     parser.add_argument("--port", type=int, help="Web TCP port")
@@ -255,6 +283,10 @@ def main():
     parser.add_argument("--tail", type=int, help="last N events (default 50)")
     parser.add_argument("-f", "--follow", action="store_true", help="follow logs")
     args = parser.parse_args()
+    if args.action == "module" and (
+        not hasattr(args, "operation") or (args.operation == "list") != (args.target is None)
+    ):
+        parser.error("use ear module list, ear module install ARCHIVE, or ear module OPERATION ID")
     if sys.platform != "linux" or os.getuid() == 0:
         parser.error("requires non-root Linux user")
     default_port = 18186

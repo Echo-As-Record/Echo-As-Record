@@ -20,6 +20,18 @@ based-on: 已采纳 MVP 工作分解、README 提交前规范与服务端重构 
 
 [耗时权重](../tools/ci_pytest_weights.json)只影响分配，不决定覆盖。排查长尾时查看每片 `--durations` 日志和 JUnit 工件；优先用成功完整运行的持续时间调权重。比较优化前后时，同时报告 workflow 从创建到 `check` 完成的墙钟时间、pytest 各分片从最早开始到最晚结束的墙钟时间，以及最长分片和用例状态；不要把并行用例的耗时相加当作 PR 等待时间。
 
+## 官方应用独立安装
+
+[设计](../docs/design/module-lifecycle.md)与[安装流程](../deploy/portable/native/README.md#最小发行与模块安装)。按[客户端兼容基线](earmod-client-compatibility.md)分别核对协议和设备持久状态。默认测试使用合成数据，[隔离 API 历史测试](../tests/test_earmod_history.py)验证从独立 wheel 加载、旧网址和转写修订。真实发布包另验：
+
+```sh
+EAR_PORTABLE_CORE_ARCHIVE=/absolute/path/to/core.tar.gz \
+EAR_PORTABLE_CHROME=/absolute/path/to/chrome-headless-shell \
+uv run pytest -q tests/test_earmod_release.py tests/test_portable_module_releases.py
+```
+
+选取同一源码快照构建的普通 `--core-only --without-earlink` 包，在可创建用户命名空间的非 root Linux 上运行。[独立制品测试](../tests/test_earmod_release.py)检查无内置实现、浏览器双账号、反馈记录隔离、在运行时拒绝变更、停机安装与重装、实例及账号独立启停、视图及两条查询路径和程序树摘要。未提供归档时跳过，不能据此报告已验证发行。真机网络、生产升级和其他发行路径分别验收。
+
 ## 便携发行的账号能力绑定
 
 先运行[陌生服务对与账号隔离](../tests/test_portable_optional_accounts.py)、[应用查询授权](../modules/core/api/tests/test_application_queries.py)、[显式手动请求](../modules/core/api/tests/test_manual_task.py)及[模型专用端口](../tests/test_portable_model_provider.py)。检查两个账号的独立私有目录、未授予/错误版本拒绝、撤权与任务结束后旧句柄失效，以及历史记录查询不触发生产者。
