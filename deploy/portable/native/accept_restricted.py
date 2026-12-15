@@ -3,6 +3,7 @@
 import http.client
 import json
 import os
+import signal
 import subprocess
 import time
 from contextlib import contextmanager
@@ -88,7 +89,7 @@ def running(root, base, port, uid, first, users):
         assert (base / "link/control.sock").stat().st_gid == uid
         assert subprocess.run(command, stderr=subprocess.DEVNULL, timeout=10).returncode != 0
         print("two accounts and both confined synthetic CPU phases ready", port, flush=True)
-        yield
+        yield child
     finally:
         if child.poll() is None:
             child.terminate()
@@ -125,8 +126,25 @@ def main():
                         check=True,
                     )
             assert request(18186, "/v1/me", a[0][1])["subject"] == "samplea"
-    with running(*other), running(*default):
+    with running(*other) as child, running(*default):
         assert request(18187, "/v1/me", b[0][1])["subject"] == "samplea"
+        # Only the named instance should move; its original UID lanes, account
+        # bindings and direct children (including the recording broker) survive.
+        processes = Path(f"/proc/{child.pid}/task/{child.pid}/children")
+        before = set(processes.read_text().split())
+        site = named / "home/ear-portable/config.toml"
+        with site.open("x") as stream:
+            stream.write("[server]\nport = 20001\n")
+            os.fchmod(stream.fileno(), 0o600)
+            os.fchown(stream.fileno(), 10011, 10011)
+        child.send_signal(signal.SIGHUP)
+        wait(child, lambda: request(20001, "/health/live") is not None)
+        assert before and set(processes.read_text().split()) == before
+        for name, token in b:
+            assert request(20001, "/v1/me", token)["subject"] == name
+            assert request(20001, RUNTIME, token)["state"] == "ready"
+        request(20001, "/v1/me", a[0][1], reject=True)
+        assert request(18186, "/v1/me", a[0][1])["subject"] == "samplea"
     print("parallel restart and cross-instance denials passed", flush=True)
 
 

@@ -161,6 +161,9 @@ def prepare_device() -> None:
 
 
 def drop(role: str, parent: int) -> None:
+    if role == "app":
+        # Ignore early HUP through exec until the Web loop owns reloads.
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
     os.setgroups([])
     keep = {"lanes": {0, 6, 7, 18}, "media": {0, 1, 5, 6, 7, 18}}.get(role, set())
     for bit in range(int(Path("/proc/sys/kernel/cap_last_cap").read_text()) + 1):
@@ -250,6 +253,15 @@ def main() -> None:
         stack.callback(os.close, lock)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         PROFILE.bind_state(BASE)
+        # Forward only a reload request to the already supervised app child.
+        # Do not add a network-reachable or shared-UID management socket.
+        reload_web = False
+
+        def request_reload(*_):
+            nonlocal reload_web
+            reload_web = True
+
+        signal.signal(signal.SIGHUP, request_reload)
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, shutdown)
         directory(HOME, 0o700, USER)
@@ -284,6 +296,9 @@ def main() -> None:
             if app.poll() is not None:
                 require(app.returncode == 0, "application stopped unexpectedly")
                 return
+            if reload_web:
+                reload_web = False
+                app.send_signal(signal.SIGHUP)
             time.sleep(0.25)
 
 

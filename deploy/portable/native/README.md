@@ -14,7 +14,7 @@ based-on: Linux x86-64 完整候选包、私有数据库、账号进程隔离与
 
 - 运行环境：小端 ARM64 或 x86-64、符合制包基线的 glibc、Linux seccomp、pidfd、close_range、可用的本地文件锁和 Unix socket；设备或录音要求 Landlock ABI ≥ 1。无需创建用户命名空间、特权容器、Docker socket 或宿主机挂载。不能同不受信的服务共用容器、PID 或网络命名空间。启用 Docker 默认 seccomp；需容器内 root 有 CHOWN、DAC_OVERRIDE、SETUID、SETGID、SETPCAP、KILL、SYS_CHROOT，不能以放宽默认策略代替预检。
 - 默认实例：管理员先为应用保留专用无登录用户和组 `10001:10001`（PostgreSQL 需能解析），另留设备组 10002、账号 UID/GID 200000–399999、录音 UID/GID 400000–499999，确认映射有效且没有既有进程或文件与这些保留身份冲突。启动器不修改系统账号。程序包、上级目录必须归 root 且无组或其他用户写权限；以 root 核对完整包摘要后，在新的私有容器中用 `tar --no-same-owner --same-permissions -xzf "$archive" -C /opt` 解压，确保应用用户能遍历程序树。严禁从业务可写路径执行。录音包的 `recording-jail/work` 必须为空、root:root 0711，运行时仅该目录下的本次任务可写。
-- [前台启动器](restricted.py) 默认实例使用固定目录 `/var/lib/ear`，首次须为空或不存在，须独立持久化并整体备份。应用配置 `/var/lib/ear/home/ear-portable/config.toml`、初始管理员交接 `/var/lib/ear/home/ear-portable/handoff/owner.json`，配置和凭据只归应用用户，文件 0600、私有目录 0700。首次仅监听 `127.0.0.1:18186`。设备仍需合法 HTTPS 来源与可达网络。不得把此模式接管成旧原生或 Compose 实例；恢复时程序、设备树、账号池与私有库必须匹配，设备镜像版本不同拒绝启动。
+- [前台启动器](restricted.py) 默认实例使用固定目录 `/var/lib/ear`，首次须为空或不存在，须独立持久化并整体备份。应用配置 `/var/lib/ear/home/ear-portable/config.toml`、初始管理员交接 `/var/lib/ear/home/ear-portable/handoff/owner.json`，配置和凭据只归应用用户，文件 0600、私有目录 0700。默认仅监听 `127.0.0.1:18186`，可[配置 Web 入口](#自定义-web-入口)。设备仍需合法 HTTPS 来源与可达网络。不得把此模式接管成旧原生或 Compose 实例；恢复时程序、设备树、账号池与私有库必须匹配，设备镜像版本不同拒绝启动。
 
 ```sh
 /opt/ear-portable/python/bin/python3.12 -IBS /opt/ear-portable/restricted.py
@@ -71,7 +71,7 @@ cd ear-portable
 ./ear start
 ```
 
-`start` 等待本次启动的后台进程完成检查后返回，只监听 `http://127.0.0.1:18186/`。首次可改用 `./ear start --port 18286`，此后每次启动和重启保持相同端口。远程访问请转发同一回环端口，浏览器使用 `127.0.0.1`，不要改用 `localhost` 或公开监听。
+`start` 等待本次启动的后台进程完成检查后返回，默认只监听 `http://127.0.0.1:18186/`。可用 `./ear start --port 18286` 指定端口。远程访问可转发同一回环端口，浏览器使用 `127.0.0.1`，不要改用 `localhost`。对外服务见[自定义 Web 入口](#自定义-web-入口)。
 
 1. 启动时只打印 `owner` 交接文件路径。在可信本机私下读取 `credential`，用它登录网页；不要把文件或令牌放进聊天、日志、URL 或仓库。
 2. 管理员在「设置 → 账号管理」创建普通账号，立即保存只显示一次的新令牌，私下交给本人。
@@ -87,6 +87,7 @@ cd ear-portable
 
 ```toml
 [server]
+bind = "127.0.0.1"
 port = 18186
 external_origin = ""
 
@@ -101,9 +102,31 @@ max_size_mb = 20
 keep_files = 5
 ```
 
-- 以上均为可省略的默认值。命令行 `--port`、`--external-origin` 优先于 `EAR_PORT`、`EAR_PORTABLE_EXTERNAL_HTTPS_ORIGIN`，其次是文件和内置值。若已有 TLS 代理，可设置 `external_origin = "https://ear.example.test"`，空字符串撤销。参见[入口约束](../../../docs/proposals/portable-distributions.md#发行与站点配置分离)。
-- `paths` 为 **XDG 根目录**，不是下表中的最终子目录，接受绝对路径或 `~/`。`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_STATE_HOME` 优先于对应字段。文件只查找一次，`paths.config` 不会触发第二次查找。沿用旧部署时先核对三个根和原端口；不能通过改路径迁移数据。
-- 配置不热加载。所有命令用同一用户、同一配置和环境；目标实例由实际数据目录确定。原有外部启动器仍可传参数和环境，不会自动加载 shell 或宿主服务环境文件。
+- 以上均为可省略的默认值。命令行 `--bind`、`--port`、`--external-origin` 优先于 `EAR_BIND`、`EAR_PORT`、`EAR_PORTABLE_EXTERNAL_HTTPS_ORIGIN`，其次是文件和内置值。若已有 TLS 代理，可设置 `external_origin = "https://ear.example.test"`，空字符串撤销。参见[入口约束](../../../docs/proposals/portable-distributions.md#发行与站点配置分离)。
+- `paths` 为 **XDG 根目录**，不是下表中的最终子目录，接受绝对路径或 `~/`。`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_STATE_HOME` 优先于对应字段。文件只查找一次，`paths.config` 不会触发第二次查找。沿用旧部署时先核对三个根；不能通过改路径迁移数据。
+- 配置不自动加载变更。所有命令用同一用户、同一配置和环境；目标实例由实际数据目录确定。原有外部启动器仍可传参数和环境，不会自动加载 shell 或宿主服务环境文件。
+
+### 自定义 Web 入口
+
+`server.bind` 是单个 IPv4 或 IPv6 字面量，不加方括号、接口名或端口。`server.port` 是本地 TCP 端口（1–65535）。默认回环 HTTP，支持 `::1`；IPv6 套接字只接收 IPv6。已有实例可改端口，**不要编辑基线 `api.json`、账号描述或回执**。浏览器按新地址重新登录，原令牌不变。
+
+**直接提供 HTTPS**：以下示例会监听所有 IPv4 接口，仅在已批准开放、已限制访问范围并备好域名证书时使用。可改成指定本机地址；IPv6 全接口用 `::`。每个实例只开一个 Web 监听，不另外保留 HTTP 回环入口。
+
+```toml
+[server]
+bind = "0.0.0.0"
+port = 20001
+external_origin = "https://ear.example.test:20001"
+
+[server.tls]
+cert_file = "/private/ear/fullchain.pem"
+key_file = "/private/ear/key.pem"
+```
+
+- `external_origin` 填浏览器访问的精确 HTTPS 来源（小写 DNS 域名，非 443 端口必须写出，443 必须省略，无尾斜线）。端口映射不一致时填外部端口。直连只接受这个 Host，外部写请求仍要同源 Origin。非回环地址必须同时配置来源与 TLS，缺失或无效时拒绝启动，不降级到明文。已有 HTTPS 反代则保持回环 HTTP，不填 `[server.tls]`，按[代理约束](../../../docs/proposals/portable-distributions.md#发行与站点配置分离)转发。
+- 证书链和对应的未加密私钥均为 PEM、绝对路径、单链接普通文件，各不超过 64 KiB。私钥归应用用户、权限 `0600` 或 `0400`；证书也可归 root 或使用 `0644`、`0444`。目录和文件不得经过符号链接。不要放进程序、账号、设备或网页目录。启动前用本地握手检查密钥、域名和有效期，不代表公网客户信任此链；DNS、证书签发续期、端口映射和防火墙由站点管理。
+- **仅重载 Web**：原子替换私有配置或证书后，普通包用 `./ear reload`（自选配置继续传 `--config`）；受限包由外层管理器向已就绪的 `restricted.py` 前台启动器发送 `SIGHUP`，不要发给整个进程组。读取的是启动时的配置路径和原命令行、环境覆盖值。请求受理不代表切换成功；核对 `status --json`、事件日志和实际登录，受限包用日志及实际请求。切换会短暂中断 Web，先等上传结束；不会重启私有库、账号监督、推理服务或容器。
+- 配置、证书或新端口预检失败会保留旧监听。相同地址和端口可重载证书；同端口从回环改到全接口等有绑定冲突的变更，请先换空闲端口或安排完整停启。带设备包变更 `external_origin` 需要完整重启 Ear，以同步邀请兑换地址。路径、日志及设备配置也不在 Web 重载范围内。重载后端启动失败不保证自动回滚；恢复原配置再启动，切勿清空数据。
 
 ## 可选多端同步
 
@@ -141,13 +164,13 @@ bind = "127.0.0.1:0"
 ```
 
 - `start` 脱离终端，不注册系统服务；保留 `./ear` 和 `./ear run` 前台运行，适合交给外部进程管理器或用 Ctrl+C 退出。不要并用两套管理方式。关闭终端与主机注销时清理用户进程、开机自启、崩溃重拉是不同问题，后三者取决于宿主策略。
-- `running`（退出码 0）表示回环 Web 探针、数据库查询和开通监督线程检查通过。状态还显示运行秒数、端口及活跃账号初始化计数，不含账号名；不保证每户实时健康或任务完成。`stopped` 返回 3；`starting`、`stopping`、`degraded` 或检查失败返回 1。旧进程可能只报告 `listening`，不等于上述检查通过。
+- `running`（退出码 0）表示本机 Web 探针（直连 HTTPS 时使用配置域名和证书链）、数据库查询和开通监督线程检查通过。状态还显示运行秒数、端口及活跃账号初始化计数，不含账号名；不保证每户实时健康或任务完成。`stopped` 返回 3；`starting`、`stopping`、`degraded` 或检查失败返回 1。旧进程可能只报告 `listening`，不等于上述检查通过。
 - `stop` 等待正常收尾，已停止时可重复执行。`restart` 仅重启运行中的实例，先核对原基线和路径，再等待停止确认，最后后台启动。并发操作可能被拒绝；启动失败、超时或停止未确认时先查状态及日志，不强杀、不自动回滚。升级前正常停机，备份上表三处 XDG 应用目录和外部配置及权限，再用新包 `start`。不会重新签发凭据。
 - `logs` 默认最近 50 行，`--tail` 接受 0–10000；`-f` 跨轮转跟踪，Ctrl+C 结束。仅记录生命周期阶段及脱敏故障位置，不收集请求、凭据或子进程原始输出。日志级别为 `info`、`warning` 或 `error`，单文件限制 1–1024 MiB，保留 1–100 份（计入当前文件）。
 
 - **启动失败**：记录错误类型、文件和行号。先查端口、磁盘、XDG 目录和[隔离要求](../isolation/README.md)。应用目录须属于当前用户、权限 `0700`，路径不能经符号链接，父目录不能允许组或其他人写入。首次安装可为不合规的 XDG 根指定独立私有绝对路径。如果 XDG 路径使 PostgreSQL 套接字地址达到 108 字节，[数据库启动器](cluster.py)会通过固定的目录描述符访问原私有套接字，不用迁移数据或改用共享临时目录。
 - **初始化未完成**：点「重新检查状态」。若持续等待或提示联系管理员，保留原实例、错误阶段和版本。不要删进程文件、回执或目录，不要用 root、setuid 或关闭宿主保护绕过失败。
-- **旧版状态**：启动时核对原账号目录和实例标记，自动添加个人运行资源，不改写基线配置。可用[旧版升级验收](../../../tests/test_portable_directory_upgrade.py)检查原凭据和网页开通；两个版本要使用同一 XDG 路径和端口，不要手动关闭 `account_directory_only`、换数据路径或接管其他部署。
+- **旧版状态**：启动时核对原账号目录和实例标记，自动添加个人运行资源，不改写基线配置。可用[旧版升级验收](../../../tests/test_portable_directory_upgrade.py)检查原凭据和网页开通；两个版本要使用同一 XDG 路径，回退旧版须使用首次安装端口，不要手动关闭 `account_directory_only`、换数据路径或接管其他部署。
 
 ## 从 Git 提交构建完整候选包
 

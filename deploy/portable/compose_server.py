@@ -57,7 +57,7 @@ def main():
         compose=True,
         external_origin=external_origin,
         device_compose=device_flag == "1",
-    ) as (app, watch):
+    ) as (app, watch, _):
         server = WebServer(
             uvicorn.Config(
                 app,
