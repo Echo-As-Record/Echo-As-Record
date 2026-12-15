@@ -71,7 +71,11 @@ def trusted(path: Path) -> None:
 def check_host() -> None:
     require(sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode, "use -IBS")
     require(
-        os.getresuid() == os.getresgid() == (0, 0, 0) and len(sys.argv) == 1,
+        os.getresuid() == os.getresgid() == (0, 0, 0)
+        and (
+            len(sys.argv) == 1
+            or (sys.argv[1:2] == ["module"] and (BUNDLE / "official-apps.json").is_file())
+        ),
         "dedicated launcher only",
     )
     require(
@@ -253,6 +257,17 @@ def main() -> None:
         stack.callback(os.close, lock)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         PROFILE.bind_state(BASE)
+        if sys.argv[1:2] == ["module"]:
+            from ear_restricted_apps import manage
+
+            parent = os.getpid()
+            try:
+                manage(BUNDLE, BASE / "official", USER, sys.argv[2:], lambda: drop("app", parent))
+            except (OSError, ValueError, subprocess.SubprocessError):
+                raise SystemExit(
+                    "offline module command rejected; check release, archive and state"
+                ) from None
+            return
         # Forward only a reload request to the already supervised app child.
         # Do not add a network-reachable or shared-UID management socket.
         reload_web = False

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 from runpy import run_path
@@ -39,7 +40,10 @@ class WebAssetsBuildHook(BuildHookInterface):
             build_data["force_include"][str(manifest)] = (
                 internal_prefix / manifest.relative_to(source)
             ).as_posix()
-        for web, _, _ in layout["web_directories"](source):
+        separate_reader = os.environ.get("EAR_STOCK_WEB_SEPARATE_READER") == "1"
+        for web, module_id, _ in layout["web_directories"](source):
+            if separate_reader and module_id == "sequential_records":
+                continue
             manifest = web / "manifest.json"
             if not layout["regular_file"](manifest) or manifest.stat().st_size > 16 * 1024:
                 raise ValueError("unsafe module manifest")

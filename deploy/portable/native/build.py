@@ -58,13 +58,24 @@ def unpack_python(archive, destination):
 
 
 def install_packages(
-    python, venv, target, *, sdk=None, core_only=False, recording_only=False, material_source=False
+    python,
+    venv,
+    target,
+    *,
+    sdk=None,
+    core_only=False,
+    recording_only=False,
+    material_source=False,
+    separate_reader=False,
 ):
     package = ["--package", "ear-api"]
     if core_only and recording_only:
         raise ValueError("choose one module set")
     if not core_only:
         package.extend(["--extra", "recording" if recording_only else "stock"])
+    if separate_reader:
+        # Keep the stock dependency closure, but never install the reader wheel.
+        package.extend(["--no-install-package", "ear-sequential-records"])
     if recording_only and material_source:
         package.extend(["--package", "ear-device-exchange"])
     if sdk is not None:
@@ -92,6 +103,7 @@ def install_packages(
         cwd=REPO,
         env={
             **os.environ,
+            "EAR_STOCK_WEB_SEPARATE_READER": "1" if separate_reader else "0",
             "UV_PROJECT_ENVIRONMENT": str(venv),
             "UV_PYTHON_DOWNLOADS": "never",
             "UV_COMPILE_BYTECODE": "0",
@@ -144,6 +156,29 @@ def install_packages(
     )
 
 
+def validate_reader_profile(*, separate_reader, restricted, core_only, recording_only):
+    if separate_reader and (not restricted or core_only or recording_only):
+        raise ValueError("--separate-reader requires --restricted stock")
+
+
+def finish_separate_reader(release):
+    site = release / "python" / LIB
+    # Install last: account, device and recording runtimes copy the host stdlib.
+    for tree in (
+        site,
+        release / "rootfs/python" / LIB,
+        release / "device-packages",
+        release / "device-template/python" / LIB,
+    ):
+        if any(tree.glob("ear_sequential_records*")) or any(
+            (tree / "ear_api").rglob("sequential_records")
+        ):
+            raise ValueError("unexpected bundled reader in separate-reader release")
+    manager = site.parent / "ear_restricted_apps.py"
+    shutil.copyfile(HERE / manager.name, manager)
+    manager.chmod(0o444)
+
+
 def build(
     python_archive,
     work,
@@ -156,8 +191,15 @@ def build(
     recording_only=False,
     recording_runtime=None,
     restricted=False,
+    separate_reader=False,
     instance=None,
 ):
+    validate_reader_profile(
+        separate_reader=separate_reader,
+        restricted=restricted,
+        core_only=core_only,
+        recording_only=recording_only,
+    )
     if instance is not None:
         from ear_instance import Instance
 
@@ -183,8 +225,9 @@ def build(
         core_only=core_only,
         recording_only=recording_only,
         material_source=device_sdk is not None,
+        separate_reader=separate_reader,
     )
-    if (core_only or recording_only) and not restricted:
+    if separate_reader or ((core_only or recording_only) and not restricted):
         # Trust is anchored in the reviewed release, never a digest supplied by
         # the archive, the operator's data directory or the install command.
         subprocess.run(
@@ -236,6 +279,7 @@ def build(
     ):
         shutil.copyfile(HERE / name, release / name)
     (release / "ear").chmod(0o755)
+    stock_profile = "split" if separate_reader else "stock"
     # No editable checkout, external interpreter, pip or executable search path in probe.
     subprocess.run(
         [
@@ -253,8 +297,10 @@ def build(
             "assert bool(installed) == (sys.argv[1] != 'core');"
             "assert sys.argv[1] != 'recording' or installed == {'recording_upload'};"
             "assert (find_spec('ear_adapter') is not None) == (sys.argv[1] != 'core');"
+            "assert ('sequential_records' in installed) == (sys.argv[1] == 'stock');"
+            "assert (find_spec('ear_sequential_records') is not None) == (sys.argv[1] == 'stock');"
             "assert find_spec('pip') is None",
-            "core" if core_only else "recording" if recording_only else "stock",
+            "core" if core_only else "recording" if recording_only else stock_profile,
         ],
         cwd=work,
         env={"PATH": "", "HOME": str(work)},
@@ -303,6 +349,8 @@ def build(
             subprocess.run(
                 [python, "-IB", REPO / "deploy/portable/stock_grants.py", release], check=True
             )
+    if separate_reader:
+        finish_separate_reader(release)
     return release
 
 
@@ -320,6 +368,7 @@ def publish(
     recording_only=False,
     recording_runtime=None,
     restricted=False,
+    separate_reader=False,
     instance=None,
 ):
     machine = native_target(recording_runtime)
@@ -341,6 +390,7 @@ def publish(
             recording_only=recording_only,
             recording_runtime=recording_runtime,
             restricted=restricted,
+            separate_reader=separate_reader,
             instance=instance,
         )
         (release / "ARCHITECTURE").write_text(machine + "\n")
@@ -380,6 +430,11 @@ def main():
     profiles.add_argument(
         "--core-only", action="store_true", help="omit stock business packages and views"
     )
+    profiles.add_argument(
+        "--separate-reader",
+        action="store_true",
+        help="deliver the reader separately from restricted stock releases",
+    )
     p.add_argument("--restricted", action="store_true")
     p.add_argument("--instance")
     p.add_argument("--recording-runtime", choices=("cpu", "cuda", "npu"))
@@ -397,6 +452,7 @@ def main():
         recording_only=args.recording_only,
         recording_runtime=args.recording_runtime,
         restricted=args.restricted,
+        separate_reader=args.separate_reader,
         instance=args.instance,
     )
 

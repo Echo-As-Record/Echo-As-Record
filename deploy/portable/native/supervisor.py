@@ -83,6 +83,10 @@ def run(paths, settings, control, contexts, read_site):
         from ear_instance import installed
 
         restricted = installed().base
+        if os.path.lexists(restricted / "official"):
+            from ear_api.official_apps import activate as activate_restricted_apps
+
+            activate_restricted_apps(restricted / "official", BUNDLE, restricted=True)
     elif os.path.lexists(data.with_name("official")):
         from ear_api.official_apps import activate as activate_apps
 

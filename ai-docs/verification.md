@@ -32,6 +32,14 @@ uv run pytest -q tests/test_earmod_release.py tests/test_portable_module_release
 
 选取同一源码快照构建的普通 `--core-only --without-earlink` 包，在可创建用户命名空间的非 root Linux 上运行。[独立制品测试](../tests/test_earmod_release.py)检查无内置实现、浏览器双账号、反馈记录隔离、在运行时拒绝变更、停机安装与重装、实例及账号独立启停、视图及两条查询路径和程序树摘要。未提供归档时跳过，不能据此报告已验证发行。真机网络、生产升级和其他发行路径分别验收。
 
+受限发行另运行[制包选择测试](../tests/test_restricted_reader_build.py)，本地已有完整 uv 缓存时设 `EAR_TEST_OFFLINE_WHEELS=1` 复核同一缓存中的捆绑、分离和再捆绑。使用同一源码构建 `--restricted --instance next:1 --without-earlink --separate-reader` 的完整发行和 `reader.earmod`。只在**全新、无网络、无既有实例数据的一次性 Docker 容器**内，按[命名实例要求](../deploy/portable/native/README.md#同一容器中的命名实例)保留身份和权限，将发行解包至 `/opt/ear-next`、制品复制为 root 所有的 `/reader.earmod`（0400）。把[受限应用验收](../deploy/portable/native/accept_restricted_reader.py)与[通用容器验收](../deploy/portable/native/accept_restricted.py)同放在容器根目录，只执行前者：
+
+```sh
+EAR_DISPOSABLE_CONTAINER=yes /opt/ear-next/python/bin/python3.12 -BSu /accept_restricted_reader.py
+```
+
+检查五账号恢复、运行中和非管理员命令拒绝、篡改拒绝、实例和账号两级开关、卸载重装、旧查询与应用查询、程序树摘要。监管线程失败须停止服务，只保留首个故障位置，不记录异常正文，见[脱敏回归](../tests/test_restricted_supervision.py)。私有设备 SDK、实际上传、ARM64 设备与 NPU 负载必须分开验证。
+
 ## 便携发行的账号能力绑定
 
 先运行[陌生服务对与账号隔离](../tests/test_portable_optional_accounts.py)、[应用查询授权](../modules/core/api/tests/test_application_queries.py)、[显式手动请求](../modules/core/api/tests/test_manual_task.py)及[模型专用端口](../tests/test_portable_model_provider.py)。检查两个账号的独立私有目录、未授予/错误版本拒绝、撤权与任务结束后旧句柄失效，以及历史记录查询不触发生产者。
