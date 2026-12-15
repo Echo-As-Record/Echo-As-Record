@@ -769,7 +769,9 @@
       const state = element('dl', undefined, 'policy-state');
       const field = (name, value) => state.append(element('dt', name), element('dd', value));
       field(admin ? '全局策略' : '账号开关', row.enabled ? (admin ? '允许' : '已启用') : (admin ? '禁止' : '已停用'));
-      if (!admin) {
+      if (row.site_disabled === true) {
+        field('实例状态', '已安装，等待管理员在服务器启用。账号偏好会保留。');
+      } else if (!admin) {
         field('实际策略', row.effective_enabled ? '已启用' : row.readiness === 'configuration_conflict' ? '等待修复不兼容参数' : row.readiness === 'dependency_unavailable' ? '依赖不可用' : row.enabled ? '被全局策略阻止' : '未启用');
         field('运行状态', readiness.get(row.readiness));
         if (row.readiness === 'dependency_unavailable' && Array.isArray(row.unavailable_dependencies)) field('不可用的依赖', row.unavailable_dependencies.join('、'));

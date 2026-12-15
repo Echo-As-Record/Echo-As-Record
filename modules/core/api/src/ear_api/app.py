@@ -45,6 +45,7 @@ from ear_api.account_module_controls import (
     ModulePreference,
     PolicySnapshot,
 )
+from ear_api.application_policy import UI_CAPABILITIES
 from ear_api.boundary import (
     USER_MODULE_REVISION_MAX,
     USER_MODULES,
@@ -99,6 +100,7 @@ from ear_api.module_manifests import (
     discover_internal_modules,
 )
 from ear_api.module_settings import ModuleSettingsChange, ModuleSettingsStore
+from ear_api.query_http import integer, pagination, params
 from ear_api.query_paths import requires_receipts
 from ear_api.upstream import GatewayError, Upstream
 from ear_api.user_modules import UserModules
@@ -186,27 +188,6 @@ def body(
     if empty and data:
         raise ValueError("empty body required")
     return data
-
-
-def params(request: Request, allowed: set[str]) -> dict[str, str]:
-    items = list(request.query_params.multi_items())
-    result = dict(items)
-    if len(result) != len(items) or not set(result) <= allowed:
-        raise GatewayError(422, "invalid_input")
-    return result
-
-
-def integer(value: str, minimum: int = 1, maximum: int = 100) -> int:
-    if not re.fullmatch(r"[0-9]{1,10}", value) or not minimum <= int(value) <= maximum:
-        raise GatewayError(422, "invalid_input")
-    return int(value)
-
-
-def pagination(values: dict[str, str], *, max_cursor: int = 512) -> tuple[int, str | None]:
-    cursor = values.get("cursor")
-    if cursor is not None and (not cursor or len(cursor) > max_cursor):
-        raise GatewayError(422, "invalid_input")
-    return integer(values.get("limit", "50")), cursor
 
 
 class RecoveryInput(BaseModel):
@@ -1517,6 +1498,8 @@ def create_app(
                         item["manual_extract_max_seconds"] = seconds
                     if module_id in query_apps:
                         item["query_namespace"] = True
+                        if helpers := UI_CAPABILITIES.get(module_id):
+                            item["ui_capabilities"] = list(helpers)
                     modules.append(item)
             return response({"modules": modules})
 

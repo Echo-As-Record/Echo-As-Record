@@ -81,6 +81,34 @@ cd ear-portable
 
 最小包传 `--core-only --without-earlink`。默认构建带官方业务包，包括原材料浏览应用。`--recording-only` 只选录音业务，和 `--core-only` 二选一；这两个选项都不改变 EarLink 的安装选择。最小发行可以独立建号、登录、开通个人空间和管理空清单。按[模块安装与运行授权](../../../docs/proposals/portable-distributions.md#模块安装与运行授权)安装额外应用或配置离线识别。只替换程序，不删除账号目录；启停模块不等于卸载数据。
 
+### 单独安装时序记录
+
+普通 Linux 原生包使用 `--core-only` 或 `--recording-only` 构建时，从同一次审核的源码生成 `official-apps.json`，只收录可选应用的 SHA-256。管理员先核验原生发行包来源和摘要，再取配套的 `.earmod`。标准包已捆绑时序记录，不能再叠加同名应用。受限容器、Compose 和既有受管扩展维持原安装方式。
+
+维护者在与发行包相同提交的干净仓库中执行 `uv run python tools/build_earmod.py --output /absolute/path/reader.earmod`，将制品独立交付。目标机无需 pip、源码或联网。此版本仅接受发行方审核的完整制品，不能通过命令行指定新摘要或自行给模块授权。
+
+在解压的程序目录中用同一个普通用户操作。使用自定义站点时，在每条命令末尾传入相同的 `--config` 绝对路径。所有写操作须先停机；`list` 和 `info` 查看独立安装的模块和实例启用状态。
+
+```sh
+./ear stop
+./ear module list
+./ear module install /absolute/path/reader.earmod
+./ear module info sequential_records
+./ear module enable sequential_records
+./ear start
+```
+
+安装初始状态为停用。实例启用后，仍需满足站点查询授权和管理员全局开关。普通用户在个人设置里开启「时序记录」。`info` 的 `enabled` 只描述本地安装开关；账号生效状态以各自设置为准。安装目录是数据目录的同级私有 `official/`，每个应用只有一个完整制品，文件后缀标识停用或启用。程序树保持只读。运行时要求 Linux `memfd`、文件密封和可访问的 `/proc/self/fd`。
+
+```sh
+./ear stop
+./ear module disable sequential_records
+./ear module uninstall sequential_records
+./ear start
+```
+
+只需暂时关闭时跳过卸载。卸载不删除账号偏好、共享记录或历史版本；重装后须再次执行实例启用。摘要不符时停止加载，不自动替换或降级。跨版本更换宿主前保留原发行和制品，用原版停机卸载独立包，再换宿主、安装配套制品。启动失败时先恢复匹配的发行和安装目录备份，或用匹配版本停机停用、卸载后重新启动。不要在运行时修改目录、重建账号或删除数据库。
+
 ## 仓库外的站点配置
 
 无需配置即可启动。所有命令默认查找 `${XDG_CONFIG_HOME:-$HOME/.config}/ear-portable/config.toml`，也可每次用同一个绝对路径，如 `./ear start --config "$HOME/private/ear.toml"`。指定文件必须存在。文件属于当前用户、权限 `0600` 或 `0400`、单链接、最大 64 KiB。新建目录使用 `0700`，不经过符号链接。不要覆盖内部基线或在程序目录内保存站点参数。

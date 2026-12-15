@@ -84,6 +84,18 @@ const fields = {flag:spec('boolean',false), count:spec('integer',2,{min:0,max:8}
 const values = Object.fromEntries(Object.entries(fields).map(([key, field]) => [key,field.default]));
 const detail = {scope:'account',...summary,revision:4,fields,values,apply_status:'host_not_wired',effective_revision:null,restart_required:true};
 
+test('instance suspension is distinct from an account switch or a missing dependency', async () => {
+  const row = {...summary, site_disabled:true, enabled:true, has_fields:false, readiness:'dependency_unavailable'};
+  const ui = harness('preprocessing-modules', ({url}) => {
+    assert.equal(url, modules);
+    return json({scope:'account', modules:[row]});
+  });
+  ui.show(); await flush();
+  const state = ui.panel.find(e => e.tag === 'dd').map(e => e.textContent).join(' ');
+  assert.match(state, /等待管理员在服务器启用/);
+  assert.doesNotMatch(state, /依赖不可用/);
+});
+
 test('scoped parameters use detail CAS and reject invalid values without sending a write', async () => {
   let written;
   const ui = harness('preprocessing-modules', ({url,init,body}) => {

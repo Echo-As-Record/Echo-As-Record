@@ -1,4 +1,4 @@
-/* Browser-only mounting helpers and narrow shared routes for the sequential reader. */
+/* Browser-only helpers and narrowly scoped shared routes for trusted views. */
 (function (root, factory) {
   'use strict';
   if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -82,15 +82,21 @@
       return new win.Blob(parts, {type});
     } finally { reader.releaseLock(); }
   }
-  function scopedRequest(win, allows, getToken, authFailure = () => {}, queryModule = null) {
+  function scopedRequest(win, allows, getToken, authFailure = () => {}, queryModule = null, capabilities = []) {
+    // Only the server's mounted view selects shared routes. A module's own allows()
+    // can narrow those routes but never grant one, even for a known module ID.
+    const helpers = new Set(queryModule !== null && Array.isArray(capabilities) ? capabilities : []);
     return async (path, signal, {method: requested, body, headers, timeout = 15000} = {}) => {
       const method = requested ?? (body === undefined ? 'GET' : 'POST');
       if (!allows(method,path)) throw Error('Unexpected module request');
       const material = typeof path === 'string' && path.startsWith('/v1/materials');
-      if (material && (queryModule !== 'sequential_records' || !materialRequest(method,path) ||
-          body !== undefined || headers !== undefined)) throw Error('Unexpected recording request');
+      if (material && (!helpers.has(method === 'DELETE' ? 'material.delete' : 'material.read') ||
+          !materialRequest(method,path) || body !== undefined || headers !== undefined)) throw Error('Unexpected recording request');
       const binary = material && path.endsWith('/content');
-      const shared = material || (queryModule === 'sequential_records' && transcriptRequest(method,path));
+      const transcript = typeof path === 'string' && path.startsWith('/v1/records/transcript_segment/');
+      if (transcript && (!helpers.has(method === 'PATCH' ? 'transcript.edit' : 'transcript.read') ||
+          !transcriptRequest(method,path))) throw Error('Unexpected transcript request');
+      const shared = material || transcript;
       if (method !== (body === undefined ? 'GET' : 'POST') &&
           !(material && method === 'DELETE') && !(shared && method === 'PATCH' && typeof body === 'string')) throw Error('Unexpected module method');
       if (queryModule !== null && !shared) {
