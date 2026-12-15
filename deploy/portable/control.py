@@ -292,12 +292,14 @@ def activate(
 def _watch(backend: Backend, directory: AccountDirectory, server, *, data: Path, plan):
     stop = threading.Event()
     failed = threading.Event()
+    failures = []
 
     def monitor():
         try:
             with modules.running(backend, directory, data, plan):
                 reconcile()
-        except Exception:
+        except Exception as exc:
+            failures.append(exc.__traceback__)
             failed.set()
             server.should_exit = True
         finally:
@@ -305,7 +307,8 @@ def _watch(backend: Backend, directory: AccountDirectory, server, *, data: Path,
             # Drain its children cooperatively while that thread is still alive.
             try:
                 backend.close()
-            except Exception:
+            except Exception as exc:
+                failures.append(exc.__traceback__)
                 failed.set()
 
     def reconcile():
@@ -357,4 +360,7 @@ def _watch(backend: Backend, directory: AccountDirectory, server, *, data: Path,
         stop.set()
         thread.join()
         if failed.is_set():
-            raise RuntimeError("account supervision stopped")
+            # Preserve the first failing location for the launcher's redacted diagnostic,
+            # never the worker's exception message (which may contain account data).
+            error = RuntimeError("account supervision stopped")
+            raise error.with_traceback(failures[0]) from None

@@ -22,7 +22,7 @@ based-on: 源材料收件基线 10f8d0d、review/refactor-docs e211491 及账号
 
 ## 官方独立应用
 
-普通原生精简发行将[经审核的发行策略](../modules/core/api/src/ear_api/release-applications.json)与独立制品分开。首轮仅时序记录，保留既有捆绑发行及受管第三方扩展。见[架构目标](../docs/design/module-lifecycle.md)、[安装](../deploy/portable/native/README.md#最小发行与模块安装)和[验收](verification.md#官方应用独立安装)。
+普通原生精简发行与[可选的受限分离发行](../deploy/portable/native/README.md#受限实例独立安装时序记录)将[经审核的发行策略](../modules/core/api/src/ear_api/release-applications.json)与独立制品分开。当前仅时序记录，保留既有捆绑发行及受管第三方扩展。受限实例通过停机管理员入口管理，应用降权加载；不等于已在 ARM64、私有 SDK 或昇腾环境验收。见[架构目标](../docs/design/module-lifecycle.md)、[安装](../deploy/portable/native/README.md#最小发行与模块安装)和[验收](verification.md#官方应用独立安装)。
 
 ## C33–C34 架构对照
 

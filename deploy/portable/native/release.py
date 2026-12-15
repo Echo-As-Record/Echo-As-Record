@@ -44,12 +44,20 @@ def release(
     earlink_checkout: Path | None = None,
     without_earlink: bool = False,
     restricted: bool = False,
+    separate_reader: bool = False,
     instance: str | None = None,
     core_only: bool = False,
     recording_only: bool = False,
     recording_runtime: str | None = None,
 ) -> None:
-    from build import PBS, native_target
+    from build import PBS, native_target, validate_reader_profile
+
+    validate_reader_profile(
+        separate_reader=separate_reader,
+        restricted=restricted,
+        core_only=core_only,
+        recording_only=recording_only,
+    )
 
     if instance is not None:
         from ear_instance import Instance
@@ -181,6 +189,8 @@ def release(
                 extra.extend(["--instance", instance])
         if recording_runtime:
             extra.extend(["--recording-runtime", recording_runtime])
+        if separate_reader:
+            extra.append("--separate-reader")
         if recording_only:
             extra.append("--recording-only")
         if without_earlink:
@@ -249,6 +259,11 @@ if __name__ == "__main__":
     profiles.add_argument(
         "--core-only", action="store_true", help="omit stock business packages and views"
     )
+    profiles.add_argument(
+        "--separate-reader",
+        action="store_true",
+        help="deliver the reader separately from restricted stock releases",
+    )
     p.add_argument(
         "--restricted", action="store_true", help="dedicated single-container UID profile"
     )
@@ -267,6 +282,7 @@ if __name__ == "__main__":
         without_earlink=args.without_earlink,
         core_only=args.core_only,
         restricted=args.restricted,
+        separate_reader=args.separate_reader,
         instance=args.instance,
         recording_only=args.recording_only,
         recording_runtime=args.recording_runtime,

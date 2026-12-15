@@ -64,13 +64,21 @@ class Installation:
         )
 
 
-def _read(path: Path, limit: int, *, private: bool = False) -> bytes:
+def _read(path: Path, limit: int, *, private: bool = False, restricted: bool = False) -> bytes:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
             raise InstallationError("expected a bounded regular file")
-        if private and (info.st_mode & 0o077 or info.st_uid != os.getuid() or info.st_nlink != 1):
+        if restricted:
+            if (info.st_uid, info.st_gid, info.st_mode, info.st_nlink) != (
+                0,
+                os.getgid(),
+                stat.S_IFREG | 0o440,
+                1,
+            ):
+                raise InstallationError("unsafe restricted application file")
+        elif private and (info.st_mode & 0o077 or info.st_uid != os.getuid() or info.st_nlink != 1):
             raise InstallationError("unsafe private application file")
         data = stream.read(limit + 1)
         if len(data) != info.st_size:
@@ -109,7 +117,17 @@ def _verified(blob: bytes, pins: dict[str, str]) -> earmod.Package:
     return package
 
 
-def _snapshot(root: Path, pins: dict[str, str]) -> dict[str, Installation]:
+def _snapshot(
+    root: Path, pins: dict[str, str], *, restricted: bool = False
+) -> dict[str, Installation]:
+    if restricted:
+        info = root.lstat()
+        if (
+            not os.getuid()
+            or os.getuid() != os.getgid()
+            or (info.st_uid, info.st_gid, info.st_mode) != (0, os.getgid(), stat.S_IFDIR | 0o750)
+        ):
+            raise InstallationError("unsafe restricted registry or service identity")
     installed: dict[str, Installation] = {}
     for path in root.iterdir():
         if path.name.startswith(".stage-"):
@@ -117,7 +135,7 @@ def _snapshot(root: Path, pins: dict[str, str]) -> dict[str, Installation]:
         key, _, suffix = path.name.partition(".")
         if key in installed or key not in pins or suffix not in ("enabled", "disabled"):
             raise InstallationError("conflicting or unsupported application; check release version")
-        blob = _read(path, earmod.MAX_ARCHIVE_BYTES, private=True)
+        blob = _read(path, earmod.MAX_ARCHIVE_BYTES, private=True, restricted=restricted)
         pkg = _verified(blob, pins)
         if key != pkg.identifier:
             raise InstallationError("application slot mismatch")
@@ -190,12 +208,34 @@ def active_provider(key: str) -> ModuleType | None:
     return _providers.get(key)
 
 
-def activate(root: Path, bundle: Path) -> None:
+def restricted_preflight(root: Path, bundle: Path, action: str, key: str) -> None:
+    """Unprivileged, short-lived verifier. Never writes the operator's registry."""
+    pins = release_pins(bundle)
+    items = _snapshot(root, pins, restricted=True)
+    if action == "install":
+        package = _verified(sys.stdin.buffer.read(earmod.MAX_ARCHIVE_BYTES + 1), pins)
+        if package.identifier != key or key in items:
+            raise InstallationError("invalid or duplicate application")
+        _check({**items, key: Installation(package, root / f"{key}.disabled", False)})
+    elif action == "list":
+        print(json.dumps([items[name].info() for name in sorted(items)]))
+    elif key not in items:
+        raise InstallationError("application not installed")
+    elif action == "info":
+        print(json.dumps(items[key].info()))
+    elif action == "enable":
+        _check(items)
+        _import(items[key].package)
+    elif action not in {"disable", "uninstall"}:
+        raise InstallationError("unknown module operation")
+
+
+def activate(root: Path, bundle: Path, *, restricted: bool = False) -> None:
     """Native startup only, after acquiring exclusive instance ownership."""
     global _catalog
     if _catalog:
         raise InstallationError("application snapshot already selected")
-    items = _snapshot(root, release_pins(bundle))
+    items = _snapshot(root, release_pins(bundle), restricted=restricted)
     _check(items)
     providers = {k: _import(it.package) for k, it in items.items() if it.enabled}
     _catalog = MappingProxyType({k: it.module() for k, it in items.items()})

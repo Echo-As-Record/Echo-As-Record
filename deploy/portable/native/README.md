@@ -44,6 +44,24 @@ based-on: Linux x86-64 完整候选包、私有数据库、账号进程隔离与
 - 核对完整包摘要后，在新的、归 root 所有的空目录 `/opt/ear-next` 解包（去掉归档首层 `ear-portable/`）。前台入口为 `/opt/ear-next/python/bin/python3.12 -IBS /opt/ear-next/restricted.py`。不要对已有目录重复解包。首次数据根必须为空或不存在，启动器在持锁后写入专属 `.ear-instance`；重启须匹配，缺失、错误或未标记的非空目录均拒绝接管。备份须包含该标记、扩展属性和原始数字属主；不能用更换编号迁移旧实例，不能复用其他实例的配对、数据库或录音工作区。
 - [断网双实例测试](accept_restricted.py)在一次性测试容器中检查同名账号、跨实例凭据与本地端点拒绝、录音替身和独立重启。测试分别构建默认、命名两个公共发行包并封装合成录音环境，不代表私有设备、真实推理、生产迁移或目标机已验证。
 
+### 受限实例独立安装时序记录
+
+制包时在 `--restricted` 完整发行上追加 `--separate-reader`。它只移出「时序记录」的实现与视图，保留其他所选服务；不与 `--core-only` 或 `--recording-only` 合用。未传时仍为原捆绑发行。使用[同一审核快照构建应用](#单独安装时序记录)，不得把其他版本的摘要写进运行目录。独立应用只由降权后的 Web 宿主加载，要求 Linux `memfd` 密封和 `/proc/self/fd`。
+
+先确认无上传、待执行或在途任务，完整备份，再由外层管理器停止对应前台启动器并等待退出。下例仅用于已安装分离版的 `next:1`，容器管理员将制品置于 root 持有、无组或其他用户写权限的常规文件，使用绝对路径；不要用应用用户运行。默认实例改用对应程序目录。
+
+```sh
+module() { /opt/ear-next/python/bin/python3.12 -IBS /opt/ear-next/restricted.py module "$@"; }
+module list
+module install /root/reader.earmod
+module info sequential_records
+module enable sequential_records
+```
+
+用原前台入口启动，核对账号运行环境、模块设置、两条时间线查询和设备实际就绪状态，不能只看 Web 首页。实例启用不代替账号授权。下次停机后可执行 `module disable sequential_records` 或 `module uninstall sequential_records`，不会删除历史记录、修订或账号偏好。所有命令（包括查询）均需停机，使用与前台启动器相同的身份检查和实例锁，不开管理端口。
+
+实例数据根的 `official/` 由 root 控制，目录 `0750`、槽文件 `0440`，专用应用组只读。管理员进程核对发行摘要，制品解析和启用预检在独立的降权子进程内执行。损坏、冲突或与新版本不匹配的槽会阻止加载；用配套的程序和完整备份恢复，不修改摘要或放宽权限。发行摘要将变化时先用旧版停机卸载，再按新发行授权安装和启用。设备镜像必须按[制包说明](#同一容器中的命名实例)和下方升级规则与发行匹配，装卸同一发行的应用不更换镜像。
+
 ### 昇腾单卡录音（可选）
 
 仅在可信管理员独占的 ARM64 容器内，给同架构制包命令传 `--restricted --recording-runtime npu`，可同时指定 `--instance next:1`。此选项不适用于常规原生、Compose、CUDA、精简包或外置识别器。制包仍用同一份模型快照、CPU 依赖锁和解码器，不复制厂商库，不运行设备安装程序。不要把 CPU 包的配置改成 NPU 代替重新制包。
@@ -83,7 +101,7 @@ cd ear-portable
 
 ### 单独安装时序记录
 
-普通 Linux 原生包使用 `--core-only` 或 `--recording-only` 构建时，从同一次审核的源码生成 `official-apps.json`，只收录可选应用的 SHA-256。管理员先核验原生发行包来源和摘要，再取配套的 `.earmod`。标准包已捆绑时序记录，不能再叠加同名应用。受限容器、Compose 和既有受管扩展维持原安装方式。
+普通 Linux 原生包使用 `--core-only` 或 `--recording-only` 构建时，从同一次审核的源码生成 `official-apps.json`，只收录可选应用的 SHA-256。管理员先核验原生发行包来源和摘要，再取配套的 `.earmod`。标准包已捆绑时序记录，不能再叠加同名应用。受限发行另见[受限实例独立安装时序记录](#受限实例独立安装时序记录)。Compose 和既有受管扩展维持原安装方式。
 
 维护者在与发行包相同提交的干净仓库中执行 `uv run python tools/build_earmod.py --output /absolute/path/reader.earmod`，将制品独立交付。目标机无需 pip、源码或联网。此版本仅接受发行方审核的完整制品，不能通过命令行指定新摘要或自行给模块授权。
 
