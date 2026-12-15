@@ -917,6 +917,21 @@ class PublicationRejected(RuntimeError):
     """A trusted publisher has positive evidence that its batch was rejected atomically."""
 
 
+class RecordingDurationMismatch(ValueError):
+    """The source's asserted end falls outside the decoded duration tolerance."""
+
+
+def _preparation_error(kind: type[Exception] | None, fallback: str) -> str:
+    # Only fixed categories, never exception messages, paths or decoder output.
+    from ear_adapter.recognition_decode import RecognitionDecodeError
+
+    if kind is RecognitionDecodeError:
+        return "audio_decode_failed"
+    if kind is RecordingDurationMismatch:
+        return "audio_duration_mismatch"
+    return fallback
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class RecordingJob:
     """Private worker descriptor; content path is relative to the intake root."""
@@ -965,6 +980,7 @@ class RecordingWorker:
         self._lease = object()
         self._runnable = PHASES
         self._claim_after = self._skip_through
+        self._split_through: int | None = None
         self._active = True
         self._lock_root = lock_root
         self._withdraw_ready: Callable[[], None] | None = None
@@ -1061,6 +1077,7 @@ class RecordingWorker:
             )
             if recover:
                 self._recover_processors(db)
+            self._split_through = through
             return through
 
     def _recover_processors(self, db: sqlite3.Connection) -> None:
@@ -1133,9 +1150,12 @@ class RecordingWorker:
                 raise
             except PublicationRejected:
                 error = "processing_failed"
-            except Exception:
-                error = "processing_retry" if attempt < _MAX_ATTEMPTS else "retry_exhausted"
-                ready_at = time.time() + 2**attempt if attempt < _MAX_ATTEMPTS else 0.0
+            except Exception as exc:
+                if attempt < _MAX_ATTEMPTS:
+                    error = "processing_retry"
+                    ready_at = time.time() + 2**attempt
+                else:
+                    error = _preparation_error(type(exc), "retry_exhausted")
         else:
             with self.open_audio(job, phase=phase):
                 pass
@@ -1381,6 +1401,11 @@ class RecordingWorker:
 
         In `committing`, success/rejection must be known; otherwise use `blocked`.
         """
+        self._finish(job, state=state)
+
+    def _finish(
+        self, job: RecordingJob, *, state: _Finish, failure: type[Exception] | None = None
+    ) -> None:
         self._require_job(job)
         if state not in ("succeeded", "failed", "retry", "blocked"):
             raise IntakeInvalid("invalid recording finish state")
@@ -1410,6 +1435,13 @@ class RecordingWorker:
                     delay = 2**job.attempt
             elif state == "failed":
                 error = "publication_rejected" if committing else "processing_failed"
+                # Keep the established error code for legacy combined jobs.
+                if (
+                    not committing
+                    and self._split_through is not None
+                    and job.sequence > self._split_through
+                ):
+                    error = _preparation_error(failure, error)
             elif state == "blocked":
                 error = "commit_unknown"
             db.execute(
@@ -1442,8 +1474,8 @@ class RecordingWorker:
             except IntakeStorageError:
                 # Leave an interrupted pre-commit claim recoverable on worker restart.
                 raise
-            except Exception:
-                self.finish(job, state="failed")
+            except Exception as exc:
+                self._finish(job, state="failed", failure=type(exc))
                 return True
             # Use the committed serialization even in the uninterrupted case.
             result = self.get_result(job.id)

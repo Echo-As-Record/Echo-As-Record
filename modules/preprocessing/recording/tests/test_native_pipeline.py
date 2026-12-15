@@ -28,6 +28,7 @@ from ear_adapter.native_pipeline import (
     ingest_native,
     native_audio_ref_id,
 )
+from ear_adapter.recognition_decode import RecognitionDecodeError
 from ear_adapter.recording_intake import SPLIT_SETTINGS_KEY, RecordingIntake, RecordingJob
 from ear_adapter.recording_worker import NativeRecordingPreparation, NativeRecordingPublication
 from ear_adapter.runtime import AlreadyIngested, Failed, Ingested, Pending
@@ -520,6 +521,90 @@ def test_batch_limit_never_splits(tmp_path: Path, capture: CaptureInput) -> None
     )
     assert isinstance(outcome, Failed)
     assert remote.write.call_count == 1 and len(remote.write.call_args.args[0]) == 5
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (RecognitionDecodeError, "audio_decode_failed"),
+        (None, "audio_duration_mismatch"),
+        (ValueError, "processing_failed"),
+    ],
+)
+def test_split_anchor_failure_keeps_only_fixed_diagnostics(tmp_path, failure, expected):
+    intake = RecordingIntake(tmp_path / "spool")
+    intake.arm_new_uploads()
+
+    def accept(channel):
+        return intake.accept(
+            io.BytesIO(WAV),
+            collection_channel_id=channel,
+            source="phone",
+            source_id=None,
+            started_at=format_utc(START),
+            ended_at=format_utc(END),
+            media_type="audio/wav",
+        )
+
+    def duration(job, audio):
+        if failure:
+            raise failure("audio_decode_failed /private/synthetic-secret")
+        return END - START + timedelta(milliseconds=2)
+
+    prepare = NativeRecordingPreparation(_FakeProvider(), FIXTURE_CONFIG, duration)
+    legacy = accept("phone:old")
+    with intake.worker() as worker:
+        assert worker.enable_split_processors(recover=True) == 1
+        current = accept("phone:new")
+        assert worker.run_one(prepare)
+        assert worker.run_one(lambda job, stream: prepare(job, stream, phase="anchor"))
+        assert worker.get_result(current.id) is None
+        assert not worker.claim()
+    reopened = RecordingIntake(intake.root, create=False)
+    assert reopened.recent_receipts() == [
+        dict(id=current.id, state="failed", attempts=1, error=expected),
+        dict(id=legacy.id, state="failed", attempts=1, error="processing_failed"),
+    ]
+    assert reopened.get(current.id) == reopened.recent_receipts()[0]
+    assert b"synthetic-secret" not in (intake.root / "intake.sqlite3").read_bytes()
+
+
+def test_split_decode_failure_retries_before_reporting_final_category(tmp_path, monkeypatch):
+    import time
+
+    intake = RecordingIntake(tmp_path / "spool")
+    intake.arm_new_uploads()
+
+    def fail(*args):
+        raise RecognitionDecodeError("/private/synthetic-secret")
+
+    with intake.worker() as worker:
+        worker.enable_split_processors(recover=True, runnable=("speech",))
+        receipt = intake.accept(
+            io.BytesIO(WAV),
+            collection_channel_id="demo:split",
+            source="web",
+            source_id=None,
+            started_at=format_utc(START),
+            media_type="audio/wav",
+            processor_settings={"ambient_enabled": False},
+        )
+        assert worker.run_one(lambda *_: {SPLIT_SETTINGS_KEY: {}})
+        now = time.time()
+        monkeypatch.setattr(time, "time", lambda: now)
+        for attempt in (1, 2, 3):
+            assert worker.run_processor(fail, lambda *_: pytest.fail("unexpected publication"))
+            assert not worker.run_processor(fail, lambda *_: pytest.fail("unexpected retry"))
+            status = intake.get(receipt.id)
+            assert status and status["processors"] == [
+                dict(
+                    phase="speech",
+                    state="queued" if attempt < 3 else "failed",
+                    attempts=attempt,
+                    error="processing_retry" if attempt < 3 else "audio_decode_failed",
+                )
+            ]
+            now += 10
 
 
 def test_split_processors_publish_independently_retry_and_survive_reopen(tmp_path, monkeypatch):

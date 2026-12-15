@@ -27,3 +27,5 @@ python -m pytest -q modules/preprocessing/recording/tests/test_bundled_decoder.p
 ```
 
 The optional encoder is solely for generating a synthetic one-second tone during release acceptance; it is not needed for the normal test suite, bundle build, or runtime. These tests use EAR's actual descriptor-based decoder with AAC/ALAC M4A, and also exercise both binaries directly with PCM WAV. They check static linkage, the restricted protocol list, source digests and notices; they do not establish that a recognizer or deployment is ready.
+
+For a restricted release, also run `test_restricted_aac_through_live_broker` in the same test file as the service UID/GID against a disposable running broker. Set `EAR_TEST_RESTRICTED_DECODER` to the absolute `runtimes/recording_upload/isolated` directory and `EAR_TEST_AUDIO_ENCODER` to the absolute test encoder. This exercises the actual confined musl tools on synthetic short and 30-minute AAC, including PCM length checks. Version probes alone do not start FFmpeg's output threads. The restricted filter permits musl's additional `CLONE_DETACHED` flag only for decoder tools, not for the glibc model workers.

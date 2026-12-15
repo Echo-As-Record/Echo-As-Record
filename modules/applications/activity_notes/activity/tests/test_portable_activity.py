@@ -424,3 +424,44 @@ def test_only_matching_npu_release_and_model_can_feed_portable_notes():
         )
     other = notes.model_copy(update={"adapter_version": "ear-native/" + base[:-1] + "a"})
     assert not other.accepts_version(row)
+    compatible = PortableRecordingNotes(
+        rule_id=other.rule_id,
+        adapter_version=other.adapter_version,
+        previous_recording_sha256="c" * 64,
+        approved_interval=Interval.model_validate({"start": START, "end": END}),
+    )
+    current = row.model_copy(
+        update={"id": new_id(), "preprocessor_version": base[:-1] + "a.g2.a1.npu-cpu-cpu"}
+    )
+    assert compatible.accepts_version(current) and compatible.accepts_version(row)
+    assert not compatible.accepts_version(row.model_copy(update={"payload": evidence.payload}))
+    assert not compatible.accepts_version(
+        row.model_copy(update={"payload": row.payload | {"source_system": "other"}})
+    )
+    from ear_extraction.domain import Blocked
+
+    interval = compatible.approved_interval
+    assert interval is not None
+    assert compatible.scoped_evidence([current, row], interval) == [current, row]
+    unrelated = row.model_copy(update={"preprocessor_version": base[:-1] + "b.g1.a1.npu-cpu-cpu"})
+    with pytest.raises(Blocked, match="evidence_unverified"):
+        compatible.scoped_evidence([row, unrelated], interval)
+    with pytest.raises(Blocked, match="interval_not_approved"):
+        compatible.scoped_evidence(
+            [row], Interval(start=interval.start, end=interval.end + timedelta(seconds=1))
+        )
+
+
+def test_only_operator_pinned_previous_local_digest_is_accepted(tmp_path):
+    from ear_extraction.portable import bind_release
+
+    base = {"recording_profile": "local-" + "d" * 64}
+    valid = base | {"previous_recording_sha256": "a" * 64}
+    assert bind_release(tmp_path, base) == base
+    assert bind_release(tmp_path, valid) == valid
+    for invalid in (None, True, "*", ["a" * 64], "a" * 63, "A" * 64, "d" * 64, "a" * 64 + "\n"):
+        with pytest.raises(ValueError):
+            bind_release(tmp_path, base | {"previous_recording_sha256": invalid})
+    for extra in ({"recording_profile": "release"}, {"allow_any": True}):
+        with pytest.raises(ValueError):
+            bind_release(tmp_path, valid | extra)
