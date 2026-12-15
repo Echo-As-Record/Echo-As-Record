@@ -72,6 +72,7 @@
                   <li><a class="day" id="global-module-controls-link" href="/results/?view=settings&amp;item=global-module-controls">全局模块策略</a></li>
                   <li hidden><a class="day" id="device-exchange-link" href="/results/?view=settings&amp;item=device-exchange">多端同步</a></li>
                   <li hidden><a class="day" id="system-model-link" href="/results/?view=settings&amp;item=system-model">系统模型</a></li>
+                  <li hidden><a class="day" id="model-policy-link" href="/results/?view=settings&amp;item=model-policy">模型访问策略</a></li>
                 </ul>
                 <ul id="system-parameters-nav" aria-label="模块系统参数"></ul>
                 <p id="system-parameters-status" role="status" class="subtle" hidden></p>
@@ -266,6 +267,29 @@
                 <button type="submit">保存系统模型</button>
               </form>
               <button id="system-model-refresh" type="button">重新读取</button>
+            </article>
+            <article id="results-model-policy" class="settings-panel production-settings" data-setting-id="model-policy" aria-labelledby="model-policy-heading" hidden>
+              <h2 id="model-policy-heading">模型访问策略</h2>
+              <p>此策略决定本站所有账号可连接的模型服务。模型和密钥由用户在「个人模型网关」中配置。批准地址不代表授权发送转写或其他数据。</p>
+              <p id="model-policy-status" role="status" aria-atomic="true"></p>
+              <form id="model-policy-form" method="post" autocomplete="off" hidden>
+                <label for="model-policy-mode">站点访问范围</label>
+                <select id="model-policy-mode" aria-describedby="model-policy-help">
+                  <option value="off">关闭外部模型访问</option>
+                  <option value="list">仅限明确批准的地址</option>
+                  <option value="public">允许用户自选公网 HTTPS 服务</option>
+                </select>
+                <p id="model-policy-help" class="subtle"></p>
+                <div id="model-policy-addresses" class="policy-field">
+                  <label for="model-policy-bases">明确批准的 HTTPS 基址</label>
+                  <textarea id="model-policy-bases" rows="4" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="https://provider.example/v1" aria-describedby="model-policy-format model-policy-warning model-policy-status"></textarea>
+                  <p id="model-policy-format" class="subtle">每行一个，最多 32 个。使用小写域名，不要包含末尾斜杠、查询参数、片段或凭据。</p>
+                  <p id="model-policy-warning"><strong>明确批准的地址可以访问内网。</strong>请只填写可信的服务基址；此列表在公网模式下仍然有效。</p>
+                </div>
+                <p class="subtle">保存后立即生效，不会发起模型调用。已经发出的请求无法撤回。</p>
+                <button id="model-policy-save" type="submit">保存并立即生效</button>
+              </form>
+              <button id="model-policy-refresh" type="button">重新读取</button>
             </article>
             <article id="results-global-modules" class="settings-panel production-settings" data-setting-id="global-module-controls" aria-labelledby="results-global-modules-heading" hidden>
               <h2 id="results-global-modules-heading">全局模块策略</h2>

@@ -2262,6 +2262,8 @@ test('managed results browser: identity without a lane, account lifecycle, and s
   let values = Object.fromEntries(Object.entries(fields).map(([key,spec]) => [key,spec.default]));
   const detail = () => ({scope:'global',...policy,fields,values,effective_revision:null,restart_required:true,apply_status:'scheduled_placement'});
   let accountGateway = false, ownerLane = false, settingFailure = 0;
+  const policyPath = '/v1/settings/model-policy', approved = 'https://provider.example.test/v1';
+  let sitePolicy = {revision:'a'.repeat(64),approved_base_urls:[approved],allow_public_https:false};
   const calls = [], unexpected = [], browserErrors = [];
   let aliases = true, conflict = true, unavailable = false, unsafeRow = false, purgeCap = false;
   let optIn = false, runtimeState = 'uninitialized', sessionReady = false, loseInitResponse = false, initError = null;
@@ -2309,7 +2311,8 @@ test('managed results browser: identity without a lane, account lifecycle, and s
       if (p === '/v1/web-views') return reply(res,200,{modules:[{id:policy.id,system_settings:true,frontend:require(path.join(recordingWeb,'manifest.json')).frontend}]});
       if (p === '/v1/recording-uploads') return reply(res,200,{enabled:true,processing:false,items:[]});
       if (p === '/v1/settings/navigation') return reply(res,200,{groups:[{id:'core',label:'核心',items:[{id:'model-gateway',label:'模型网关'}]}]});
-      if (p === '/v1/settings/account-model') return reply(res,200,{revision:1,configured:false,has_api_key:false,model:null,base_url:null,approved_base_urls:['https://provider.example.test/v1']});
+      if (p === '/v1/settings/account-model') return reply(res,200,{revision:1,configured:false,has_api_key:false,model:null,base_url:null,
+        approved_base_urls:sitePolicy.approved_base_urls,allow_public_https:sitePolicy.allow_public_https});
     }
     if (actor === 'pending' && method === 'GET' && sessionReady) {
       if (p === '/v1/web-views') return reply(res,200,{modules:[]});
@@ -2326,6 +2329,15 @@ test('managed results browser: identity without a lane, account lifecycle, and s
       if (p === '/v1/settings/navigation') return reply(res,200,{groups:[]});
     }
     if (actor !== 'owner') return reject();
+    if (p === policyPath) {
+      if (!accountGateway) return fail(404,'not_found');
+      if (method === 'PUT') {
+        if (body.expected_revision !== sitePolicy.revision) return fail(409,'model_policy_conflict');
+        const {approved_base_urls,allow_public_https} = body;
+        sitePolicy = {revision:String.fromCharCode(sitePolicy.revision.charCodeAt(0)+1).repeat(64),approved_base_urls,allow_public_https};
+      } else if (method !== 'GET') return reject();
+      return reply(res,200,sitePolicy);
+    }
     if (p === exchangeRoot+'module') {
       if (method === 'PUT') {
         if (body.action === 'enable' && body.revision === 0 && !moduleIntent.enabled) {
@@ -2443,7 +2455,7 @@ test('managed results browser: identity without a lane, account lifecycle, and s
     window.confirmations = []; window.confirm = message => { confirmations.push(message); return window.allowRemove === true; };`);
   await installHelpers();
   const login = who => run(`enter(${JSON.stringify(tokens[who])})`);
-  const noManagement = `!link('device-exchange') && !link('managed-accounts') && !link('system-model') && !link('global-module-controls') && !link('system-parameters-recording_upload') && !link('system-parameters-fixture_headless')`;
+  const noManagement = `!link('device-exchange') && !link('managed-accounts') && !link('system-model') && !link('model-policy') && !link('global-module-controls') && !link('system-parameters-recording_upload') && !link('system-parameters-fixture_headless')`;
   unavailable = true; await login('pending');
   await until(`id('connection-status').textContent.includes('暂时无法连接账号')`, 'other 503 is not a valid lane-less login');
   unavailable = false; await login('pending');
@@ -2546,6 +2558,8 @@ test('managed results browser: identity without a lane, account lifecycle, and s
   await until(`id('global-module-content').textContent.includes('未接通') && id('global-module-connect').hidden`, 'missing controls alias without second login');
   await run(`link('system-model').click()`);
   await until(`id('system-model-status').textContent.includes('未接通') && id('system-model-form').hidden`, 'missing model alias');
+  await run(`link('model-policy').click()`);
+  await until(`id('model-policy-status').textContent.includes('不支持') && id('model-policy-form').hidden`, 'unsupported host has no editor');
   await run(`link('managed-accounts').click()`);
   await until(`!id('managed-create').hidden`, 'account management independent of aliases');
   await run(`const nativeFetch = fetch;
@@ -2605,6 +2619,71 @@ test('managed results browser: identity without a lane, account lifecycle, and s
     await until(`id('system-model-status').textContent.includes('按账号独立') && id('system-model-form').hidden && id('system-model-personal').checkVisibility()`, 'real account mode, no shared editor');
     await run(`id('system-model-personal').click()`);
     await until(`id('account-model-form').checkVisibility()`, 'own model settings via current login');
+    assert.deepEqual(unexpected,[]); assert.deepEqual(browserErrors,[]);
+    ownerLane = false;
+  });
+
+  await t.test('site model policy applies without re-login and the personal gateway rereads its allowed destinations', async () => {
+    accountGateway = true; ownerLane = true;
+    await c.send('Page.navigate',{url:origin+'/results/?view=settings&item=model-policy'});
+    await until('document.getElementById("connect-form")?.checkVisibility()', 'policy deep link login');
+    await installHelpers();
+    const before = calls.filter(call => call.p === policyPath).length;
+    await login('mapped');
+    await until(`id('multiuser-subject').textContent === 'mapped' && ${noManagement}`, 'ordinary deep link falls back to account');
+    assert.ok(await run(`id('results-model-policy').hidden && id('model-policy-form').hidden`));
+    assert.equal(calls.filter(call => call.p === policyPath).length,before);
+    await run(`id('multiuser-switch').click()`); await login('owner');
+    await until(`document.querySelector('[data-module-view="recording"]')`, 'owner authenticated');
+    await run(`id('settings-link').click()`);
+    await until(`link('model-policy')?.checkVisibility()`, 'site policy visible only to managed administrator');
+    const custom = 'https://approved.example.test/v1';
+    const writes = () => calls.filter(call => call.p === policyPath && call.method === 'PUT').map(call => call.body);
+    const openPolicy = async expected => {
+      await run(`link('model-policy').click()`);
+      await until(`id('model-policy-form').checkVisibility() && id('model-policy-mode').value === '${expected}'`, 'site editor '+expected);
+    };
+    const openPersonal = async () => {
+      await run(`document.querySelector('#results-settings-nav a[href$="item=model-gateway"]').click()`);
+      await until(`id('account-model-form').checkVisibility()`, 'fresh personal settings');
+    };
+    const status = `id('model-policy-status').textContent`;
+    await openPolicy('list');
+    assert.ok(await run(`location.search.includes('item=model-policy') && link('model-policy').getAttribute('aria-current') === 'page' &&
+      id('model-policy-bases').value === '${approved}' && id('results-account-model').hidden &&
+      !id('model-policy-form').querySelector('input') && id('model-policy-warning').innerText.includes('内网')`));
+    await run(`window.choosePolicy = value => { id('model-policy-mode').value = value; id('model-policy-mode').dispatchEvent(new Event('change')); };
+      window.allowRemove = true; id('model-policy-bases').value = 'https://user@host.example'; id('model-policy-save').click()`);
+    assert.ok(await run(`document.activeElement === id('model-policy-bases') && id('model-policy-bases').getAttribute('aria-invalid') === 'true'`));
+    assert.deepEqual(writes(),[]);
+    await run(`id('model-policy-bases').value = '${custom}'; id('model-policy-save').click()`);
+    await until(`${status}.includes('立即生效')`, 'allowlist saved');
+    await openPersonal();
+    assert.ok(await run(`id('account-model-base').options[1].value === '${custom}' && id('account-model-public-fields').hidden`));
+    await openPolicy('list');
+    await run(`choosePolicy('public'); id('model-policy-save').click()`);
+    await until(`${status}.includes('立即生效')`, 'public mode with explicit exceptions');
+    await openPersonal();
+    assert.ok(await run(`id('account-model-public-base').checkVisibility() && id('account-model-base-options').options[0].value === '${custom}'`));
+    await openPolicy('public');
+    await run(`window.allowRemove = false; choosePolicy('off'); id('model-policy-save').click()`);
+    assert.equal(writes().length,2);
+    assert.ok(await run(`confirmations.at(-1).includes('清空') && id('model-policy-bases').value === '${custom}'`));
+    sitePolicy = {revision:'d'.repeat(64),approved_base_urls:[approved],allow_public_https:false};
+    await run(`window.allowRemove = true; id('model-policy-save').click()`);
+    await until(`${status}.includes('重新读取') && id('model-policy-bases').value === '${approved}' && id('model-policy-mode').value === 'list'`, 'conflict reload');
+    assert.equal(writes().length,3);
+    await run(`choosePolicy('off'); id('model-policy-save').click()`);
+    await until(`${status}.includes('立即生效') && id('model-policy-addresses').hidden`, 'site disabled');
+    await openPersonal();
+    assert.ok(await run(`id('account-model-save').disabled && id('account-model-summary').textContent.includes('关闭模型出口')`));
+    assert.deepEqual(writes(),[
+      {expected_revision:'a'.repeat(64),approved_base_urls:[custom],allow_public_https:false},
+      {expected_revision:'b'.repeat(64),approved_base_urls:[custom],allow_public_https:true},
+      {expected_revision:'c'.repeat(64),approved_base_urls:[],allow_public_https:false},
+      {expected_revision:'d'.repeat(64),approved_base_urls:[],allow_public_https:false}
+    ]);
+    assert.ok(calls.filter(call => call.p === policyPath).every(call => call.actor === 'owner'));
     assert.deepEqual(unexpected,[]); assert.deepEqual(browserErrors,[]);
     ownerLane = false;
   });

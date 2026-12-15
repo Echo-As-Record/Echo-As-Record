@@ -41,6 +41,8 @@ docker compose cp bootstrap:/state/handoff/owner.json "$handoff/owner.json"
 
 在检出目录之外的私有环境文件中保存 `COMPOSE_PROJECT_NAME`、`EAR_PORT`，需要已有 TLS 代理时另加 `EAR_PORTABLE_EXTERNAL_HTTPS_ORIGIN=https://ear.example.test`。用 `docker compose --env-file /private/ear/site.env up -d --wait`；所有后续操作使用同一环境文件，避免 shell 中同名变量覆盖。保留原项目名和端口。只有 core 接收站点来源；映射仍仅绑定回环。参见[入口约束](../../../docs/proposals/portable-distributions.md#发行与站点配置分离)。
 
+管理员可在「设置 → [模型访问策略](../../../modules/core/llm_gateway/README.md#portable默认无外发)」在线更新允许的模型服务，不需要重启容器。`core` 对 `config` 的挂载仍为只读。首次启动新版时，若 `state` 卷中尚无 `data/personal/model-access/`，会建立该私有目录，用旧 `config/model-policy.json` 初始化访问范围（缺省关闭）。之后只读写新目录中的 `model-policy.json`，不再读取旧配置；新文件缺失即关闭。备份保留整个目录，不要删除目录重新导入。降级前另核对旧清单，避免恢复已撤销的授权。
+
 ## 停止、重启与排查
 
 - 运行 `docker compose stop` 停止服务，或 `docker compose down` 移除容器。用原项目名、端口和镜像执行 `docker compose up -d --no-build --wait` 重启。不要用 `down -v` 或 `volume prune`。停写后一起保护 `state`（身份、配置、交接、数据库和消息数据）、`pool`（逐户文件树与绑定）、`link`（私有通信）及原镜像。

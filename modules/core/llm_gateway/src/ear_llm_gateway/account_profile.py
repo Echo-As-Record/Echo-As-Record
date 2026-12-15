@@ -6,7 +6,7 @@ import logging
 import os
 import re
 import stat
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from functools import partial
 
 import httpx
@@ -93,6 +93,7 @@ class AccountProfileProvider:
         approved_base_urls: Sequence[str],
         allow_public_https: bool = False,
         transport: httpx.AsyncBaseTransport | None = None,
+        send_guard: Callable[[], None] | None = None,
     ):
         path = os.fspath(profile_file)
         if (
@@ -105,6 +106,7 @@ class AccountProfileProvider:
         ):
             raise ValueError("invalid_account_model_configuration")
         self._profile_file = path
+        self._send_guard = send_guard
         self._allow_public_https = allow_public_https
         self._approved_bases = frozenset(validate_model_base_url(url) for url in approved_base_urls)
         self._transport = transport  # Trusted offline injection only.
@@ -144,6 +146,7 @@ class AccountProfileProvider:
                 chat_url=base + "/chat/completions",
                 public_only=base not in self._approved_bases,
                 transport=self._transport,
+                send_guard=self._send_guard,
             )
         except (OSError, ValueError, TypeError, RecursionError):
             pass

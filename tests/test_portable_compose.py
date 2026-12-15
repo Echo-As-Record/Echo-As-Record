@@ -263,6 +263,26 @@ def test_real_compose_recreate_preserves_accounts(tmp_path):
             browser["verify_ingress"](port, users[0], enabled=False)
             before = _http_probe(origin, handoff)
             assert "owner" in before and len(before) == 3
+            # The bootstrap config mount is read-only. Exercise a real site write
+            # on the running core and confirm that no restart is involved.
+            policy = "/v1/settings/model-policy"
+            admin = json.loads(handoff.read_bytes())["credential"]
+            headers = {"Authorization": "Bearer " + admin, "Origin": origin}
+            started = [*cli, "inspect", "--format", "{{.State.StartedAt}}", first]
+            stamp = run(*started)
+            with httpx.Client(base_url=origin, headers=headers, trust_env=False, timeout=5) as web:
+                saved = web.get(policy).raise_for_status().json()
+                assert not saved["approved_base_urls"] and not saved["allow_public_https"]
+                for bases in (["https://synthetic.invalid/v1"], []):
+                    change = {
+                        "expected_revision": saved["revision"],
+                        "approved_base_urls": bases,
+                        "allow_public_https": False,
+                    }
+                    saved = web.put(policy, json=change).raise_for_status().json()
+                    assert saved["approved_base_urls"] == bases and not saved["allow_public_https"]
+                    assert web.get(policy).json() == saved
+            assert run(*started) == stamp
             assert any(a.startswith("accept-") for a in before)
             run(*compose, "down")  # no -v: recreate services against the same persistent volume
             env["EAR_PORTABLE_EXTERNAL_HTTPS_ORIGIN"] = browser["SITE"]

@@ -31,7 +31,7 @@ from provision_accounts import (
 from .bridge import Bridge, broker_socket, listener, peer, unix
 from .isolation import jail
 from .jetstream import managed_broker
-from .model_policy import ModelPolicy, serve_account_provider
+from .model_policy import ModelPolicyFile, serve_account_provider
 from .ports import MODEL, PUBLISH, LanePorts, authorized_writer
 
 
@@ -185,9 +185,6 @@ def _verify(
             remote.subscribe(local.CONSUMER, lambda _: None)
 
 
-_OFFLINE = ModelPolicy()
-
-
 class Backend:
     def __init__(
         self,
@@ -197,7 +194,7 @@ class Backend:
         sockets: Path,
         worker: Callable,
         *,
-        model_policy: ModelPolicy = _OFFLINE,
+        model_policy: ModelPolicyFile | None = None,
     ):
         self.inventory, self.binary, self.pool = inventory, binary, pool
         self.sockets, self.worker = sockets, worker
@@ -298,7 +295,7 @@ class Backend:
             storage = self.sockets / (plan.subject + ".sock")
             gateway = lane.root / "gateway.sock"
             model_args = {}
-            if self.model_policy.enabled and self.model_approved:
+            if self.model_policy is not None and self.model_approved:
                 model_args["model_endpoint"] = stack.enter_context(
                     serve_account_provider(lane, self.model_policy)
                 )
