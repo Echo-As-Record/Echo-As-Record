@@ -104,7 +104,7 @@ def _cutover(spool: Path) -> tuple[tuple[int, int], int]:
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
-        if db.execute("PRAGMA user_version").fetchone() != (2,) or db.execute(
+        if db.execute("PRAGMA user_version").fetchone() not in {(2,), (3,)} or db.execute(
             "PRAGMA journal_mode"
         ).fetchone() != ("delete",):
             raise _fail()
@@ -187,7 +187,7 @@ def verify_blank_files(root: Path, *, mapped: bool) -> None:
             db.execute("BEGIN")
             if file == spool / _DB:
                 # Empty tables alone do not make an old spool usable by a new owner.
-                if db.execute("PRAGMA user_version").fetchone() != (2,):
+                if db.execute("PRAGMA user_version").fetchone() not in {(2,), (3,)}:
                     raise _fail()
                 for table in tables:
                     if "collection_channel_id" not in {
