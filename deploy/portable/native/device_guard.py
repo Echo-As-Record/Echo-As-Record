@@ -36,7 +36,13 @@ def probe(pid: int) -> bool:
     token = json.loads(value or b"{}")["bearer"]
     with socket.socket(socket.AF_UNIX) as sock:
         sock.settimeout(1)
-        sock.connect(str(ROOT / "rpc/device.sock"))
+        try:
+            sock.connect(str(ROOT / "rpc/device.sock"))
+        except (FileNotFoundError, ConnectionRefusedError):
+            # The first probe runs immediately after spawn. A missing or not-yet-
+            # listening socket is pending, not an invalid activation: raising here
+            # would cause the supervisor to terminate the child before it binds.
+            return False
         check(
             struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
             == (pid, PROFILE.user, PROFILE.device_group)
