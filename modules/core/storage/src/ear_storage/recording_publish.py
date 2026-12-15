@@ -32,6 +32,10 @@ _CHANNEL = "recording_intake"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _LABEL = re.compile(r"[A-Za-z0-9._-]{1,128}")
 _AUDIO_SUFFIXES = {"audio/wav": ".wav", "audio/mp4": ".m4a"}
+_DEVICE_SOURCE = re.compile(r"(?:phone:|desktop:desktop_)[0-9a-f]{32}")
+_MATERIAL_AUDIO = re.compile(
+    r"materials/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/content(\.wav|\.m4a)"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +131,7 @@ class RecordingPublishPolicy:
                 _require(audio is None)
                 audio = record
         capture_id = request_id
+        standalone = audio is None or len(records) == 1
         if audio is None:
             if not self.task_placement or read_anchor is None or not records:
                 raise PermissionDenied("access denied")
@@ -157,7 +162,14 @@ class RecordingPublishPolicy:
                 and is_id(capture_id)
                 and stage_request_id(audio.event_start, audio.id, phase) == request_id
             )
-        root_key = _audio_key(audio, capture_id)
+        # Only the bundled split pipeline hands off account-local inbox references.
+        # Require a standalone anchor or a stage reading its own confirmed anchor.
+        allow_material = (
+            self.task_placement
+            and re.fullmatch(r"local-[0-9a-f]{64}", self.profile or "") is not None
+            and standalone
+        )
+        root_key = _audio_key(audio, capture_id, allow_material=allow_material)
         _identity(audio, root_key)
         _require(audio.event_start < audio.event_end)
 
@@ -265,7 +277,7 @@ def _identity(record: NewSequentialRecord, key: str) -> None:
     )
 
 
-def _audio_key(record: NewSequentialRecord, request_id: str) -> str:
+def _audio_key(record: NewSequentialRecord, request_id: str, *, allow_material: bool) -> str:
     p = _object(record.payload, "file_ref media_type upstream source_system")
     _require(
         p["upstream"]
@@ -283,8 +295,14 @@ def _audio_key(record: NewSequentialRecord, request_id: str) -> str:
     sha, size = file["sha256"], file["size"]
     _require(isinstance(sha, str) and _SHA256.fullmatch(sha) is not None)
     _require(type(size) is int and 0 < size <= 512 << 20)
-    path = f"blobs/{sha}{_AUDIO_SUFFIXES[media]}"
-    _require(file["path"] == path)
+    path = file["path"]
+    if path != f"blobs/{sha}{_AUDIO_SUFFIXES[media]}":
+        # Metadata only. The account-bound intake verifies the receipt and bytes;
+        # Storage never opens a file or infers a different path for the key.
+        if not allow_material or not _DEVICE_SOURCE.fullmatch(record.collection_channel_id):
+            raise PermissionDenied("access denied")
+        match = _MATERIAL_AUDIO.fullmatch(path) if isinstance(path, str) else None
+        _require(match is not None and match[1] == _AUDIO_SUFFIXES[media])
     return native_input_key(
         _CHANNEL,
         "default",
