@@ -31,11 +31,12 @@
   const systemPrefix = 'system-parameters-';
   const systemLinks = new Map(), systemNav = $('system-parameters-nav'), systemStatus = $('system-parameters-status');
   const directoryTask = task(); let directoryLoaded = false;
-  const accountsId = 'managed-accounts', systemModelId = 'system-model';
+  const accountsId = 'managed-accounts', systemModelId = 'system-model', modelPolicyId = 'model-policy';
   const localLinks = new Map([
     ['account', $('account-settings-link')], ['user-modules', $('user-modules-link')],
     [globalId, $('global-module-controls-link')], [accountsId, $('managed-accounts-link')],
-    [systemModelId, $('system-model-link')], ['device-exchange', $('device-exchange-link')], ['my-devices', $('my-devices-link')]
+    [systemModelId, $('system-model-link')], [modelPolicyId, $('model-policy-link')],
+    ['device-exchange', $('device-exchange-link')], ['my-devices', $('my-devices-link')]
   ].filter(([, anchor]) => anchor));
   const localVisible = new Set();
   personalNav?.remove(); operatorNav?.remove();
@@ -49,6 +50,7 @@
   mounts.set('my-devices', mountMyDevices);
   mounts.set('device-exchange', mountDeviceExchange);
   mounts.set(systemModelId, mountSystemModel);
+  mounts.set(modelPolicyId, mountModelPolicy);
   mounts.set(globalId, () => mountModuleControls($('global-module-content'), managedMode
     ? {system:true, getToken:managedAccess.getToken}
     : {adminForm:$('global-module-connect'), disconnect:$('global-module-disconnect'), adminInput:$('global-module-token')}));
@@ -1213,6 +1215,106 @@
     return {show, hide, destroy() { hide(); lifetime.abort(); }};
   }
 
+  function approvedURL(value) {
+    if (typeof value !== 'string' || value.length > 2048 || !/^https:\/\/[a-z0-9.-]+(?::[1-9][0-9]{0,4})?(?:\/[A-Za-z0-9._~-]+)*$/.test(value) || /\s/.test(value)) return false;
+    try {
+      const url = new URL(value);
+      const labels = url.hostname.split('.');
+      return labels.length >= 2 && url.hostname.length <= 253 && /^[a-z]/.test(labels.at(-1)) &&
+        labels.every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) &&
+        (url.href === value || url.href === value + '/');
+    } catch (_) { return false; }
+  }
+
+  function mountModelPolicy() {
+    const endpoint = '/v1/settings/model-policy';
+    const form = $('model-policy-form'), mode = $('model-policy-mode'), bases = $('model-policy-bases');
+    const refresh = $('model-policy-refresh'), status = $('model-policy-status');
+    const lifetime = new AbortController(), events = {signal:lifetime.signal}, operation = task();
+    let saved = null, visible = false;
+    function validBases(list) {
+      return Array.isArray(list) && list.length <= 32 && list.every(approvedURL) && new Set(list).size === list.length;
+    }
+    function checked(data, body) {
+      if (!isRecord(data) || Object.keys(data).length !== 3 || typeof data.revision !== 'string' ||
+          !/^[a-f0-9]{64}$/.test(data.revision) || typeof data.allow_public_https !== 'boolean' ||
+          !validBases(data.approved_base_urls)) throw Error();
+      if (body && (data.allow_public_https !== body.allow_public_https ||
+          data.approved_base_urls.length !== body.approved_base_urls.length ||
+          !body.approved_base_urls.every(url => data.approved_base_urls.includes(url)))) throw Error();
+      return data;
+    }
+    function describe() {
+      const off = mode.value === 'off';
+      bases.disabled = off;
+      $('model-policy-addresses').hidden = off && !bases.value;
+      $('model-policy-help').textContent = off
+        ? (bases.value ? '保存关闭策略会清空下列批准列表。切换回其他模式可继续编辑。' : '所有账号都不能通过个人网关访问外部模型。')
+        : mode.value === 'list' ? '用户只能从下列地址中选择。请至少填写一个基址。'
+        : '除下列可选的批准地址外，用户还可以自行填写公网 HTTPS 基址。';
+    }
+    function clear() {
+      saved = null; form.hidden = true; bases.value = ''; mode.value = 'off'; bases.removeAttribute('aria-invalid');
+      $('model-policy-help').textContent = '';
+    }
+    function load(body) {
+      if (!visible || operation.busy()) return;
+      const token = managedAccess.getToken(), writing = !!body;
+      clear(); refresh.hidden = false; refresh.disabled = true;
+      status.textContent = writing ? '正在保存站点策略…' : '正在读取站点策略…';
+      let notice = '';
+      void operation.run(async signal => {
+        try {
+          return checked(await request(endpoint, token, signal, body), body);
+        } catch (error) {
+          // Never replay a write. A lost response may mean it already took effect.
+          if (!writing || signal.aborted || [401,403,404].includes(error?.status)) throw error;
+          notice = error?.status === 409 ? '策略已被其他管理员修改，本次未保存。'
+            : error?.status === 422 ? '策略不符合要求，本次未保存。' : '无法确认本次保存结果。';
+          return checked(await request(endpoint, token, signal));
+        }
+      }, data => {
+        saved = data;
+        mode.value = data.allow_public_https ? 'public' : data.approved_base_urls.length ? 'list' : 'off';
+        bases.value = data.approved_base_urls.join('\n'); describe();
+        form.hidden = false; refresh.disabled = false;
+        status.textContent = notice ? notice + '已重新读取当前策略，请核对后再修改。'
+          : writing ? '站点策略已保存并立即生效。' : '已读取当前站点策略。';
+      }, error => {
+        status.textContent = error?.status === 404 ? '当前部署不支持在线管理模型访问策略。'
+          : notice + errorMessage(error, writing && !notice, true);
+        refresh.hidden = [401,403,404].includes(error?.status); refresh.disabled = false;
+        managedAccess.onFailure?.(error);
+      });
+    }
+    function edited() {
+      if (!saved) return;
+      bases.removeAttribute('aria-invalid'); status.textContent = '正在编辑，尚未保存。';
+    }
+    mode.addEventListener('change', () => { describe(); edited(); }, events);
+    bases.addEventListener('input', edited, events);
+    refresh.addEventListener('click', () => load(), events);
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      if (!visible || !saved || operation.busy() || !['off','list','public'].includes(mode.value)) return;
+      const off = mode.value === 'off', allow = mode.value === 'public';
+      const list = off ? [] : bases.value.split(/\r?\n/).filter(Boolean);
+      if ((!allow && !off && !list.length) || !validBases(list)) {
+        status.textContent = '请检查批准列表：仅限列表模式至少填写一个地址，每行一个规范的 HTTPS 基址，最多 32 个，不能重复。';
+        bases.setAttribute('aria-invalid','true'); bases.focus(); return;
+      }
+      const scope = off ? '关闭所有账号的外部模型访问并清空批准列表' : allow
+        ? `允许所有账号自选公网 HTTPS 服务，另明确批准 ${list.length} 个地址` : `仅允许访问 ${list.length} 个明确批准的地址`;
+      const risk = list.length ? '明确批准的地址可以访问内网。' : '';
+      if (!win.confirm(`确认${scope}？${risk}保存后立即生效。`)) return;
+      load({expected_revision:saved.revision, approved_base_urls:list, allow_public_https:allow});
+    }, events);
+    function show() { visible = true; load(); }
+    function hide() { visible = false; operation.abort(); clear(); refresh.hidden = true; status.textContent = ''; }
+    show();
+    return {show, hide, destroy() { hide(); lifetime.abort(); }};
+  }
+
   function mountAccountModel(getToken) {
     const $ = key => doc.getElementById('account-model-' + key);
     const form = $('form'), base = $('base'), model = $('name'), key = $('key'), replace = $('replace');
@@ -1221,16 +1323,6 @@
     const lifetime = new AbortController(), events = {signal:lifetime.signal}, operation = task();
     let profile = null, needsRefresh = false;
     const validKey = value => /^[A-Za-z0-9._~+/-]{1,8192}={0,2}$/.test(value) && !/[^A-Za-z0-9._~+/=-]/.test(value);
-    function approvedURL(value) {
-      if (typeof value !== 'string' || value.length > 2048 || !/^https:\/\/[a-z0-9.-]+(?::[1-9][0-9]{0,4})?(?:\/[A-Za-z0-9._~-]+)*$/.test(value) || /\s/.test(value)) return false;
-      try {
-        const url = new URL(value);
-        const labels = url.hostname.split('.');
-        return labels.length >= 2 && url.hostname.length <= 253 && /^[a-z]/.test(labels.at(-1)) &&
-          labels.every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) &&
-          (url.href === value || url.href === value + '/');
-      } catch (_) { return false; }
-    }
     const addressField = () => profile?.allow_public_https ? publicBase : base;
     const canConfigure = data => data.allow_public_https || data.approved_base_urls.length > 0;
     function allowedURL(data, value) {
@@ -1375,7 +1467,7 @@
         deviceLink.parentElement.hidden = !visible;
         if (visible && panels.has('my-devices')) localVisible.add('my-devices');
       }
-      for (const id of [accountsId, systemModelId, 'device-exchange']) {
+      for (const id of [accountsId, systemModelId, modelPolicyId, 'device-exchange']) {
         const anchor = localLinks.get(id);
         if (anchor) anchor.parentElement.hidden = !managedAdmin;
         if (managedMode && managedAdmin && anchor && panels.has(id)) localVisible.add(id);

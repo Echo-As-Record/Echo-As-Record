@@ -2,6 +2,7 @@
 
 import json
 import socket
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -29,16 +30,16 @@ from ear_llm_gateway.provider_port import REQUEST_BYTES, SocketProvider, port_ke
 )
 def test_site_policy_is_explicit(tmp_path, monkeypatch, doc, enabled):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "deploy/account-runtime"))
-    from deploy.portable.model_policy import policy
+    from deploy.portable.model_policy import ModelPolicyFile
 
     config = tmp_path / "policy.json"
     config.write_text(json.dumps(doc))
     config.chmod(0o600)
     if enabled is None:
-        with pytest.raises(ValueError):
-            policy(config)
+        with pytest.raises(OSError):
+            ModelPolicyFile(config).read()
     else:
-        assert policy(config).enabled is enabled
+        assert ModelPolicyFile(config).read().enabled is enabled
 
 
 class Body(httpx.AsyncByteStream):
@@ -90,17 +91,14 @@ def test_private_model_port_no_fallback_no_replay(monkeypatch, public):
     with TemporaryDirectory(prefix="ear-model-") as temp:
         root = Path(temp)
         config = root / "model-policy.json"
-        assert not model_policy.policy(config).enabled
+        access = model_policy.ModelPolicyFile(config)
+        assert not access.read().enabled
         base = "https://fixture.example.org/v1"
         doc = (
             {"version": 2, "approved_base_urls": [], "allow_public_https": True}
             if public
             else {"version": 1, "approved_base_urls": [base]}
         )
-        config.write_text(json.dumps(doc))
-        config.chmod(0o600)
-        access = model_policy.policy(config)
-        assert access.enabled and access.allow_public_https is public
         model_dir = root / "model-profile"
         model_dir.mkdir(mode=0o700)
         profile = model_dir / "profile.json"
@@ -125,6 +123,12 @@ def test_private_model_port_no_fallback_no_replay(monkeypatch, public):
                 profile.chmod(0o600)
 
             set_profile(1)
+            with pytest.raises(GatewayError):
+                bound.describe()  # offline despite an existing personal profile
+            config.write_text(json.dumps(doc))
+            config.chmod(0o600)
+            active = access.read()
+            assert active.enabled and active.allow_public_https is public
             assert bound.describe() == ("test-model", 1) and not sends
             with pytest.raises(GatewayError):
                 SocketProvider(endpoint, port_key("other-account")).describe()
@@ -160,6 +164,21 @@ def test_private_model_port_no_fallback_no_replay(monkeypatch, public):
             with pytest.raises(ProviderFailure):
                 frozen.invoke()
             assert not sends
+            queued = bound.prepare_call(call, timeout=2)
+            disabled = access.update(active.revision, (), False)
+            with pytest.raises(GatewayError):
+                bound.describe()
+            # A stale request may not cross a revoke/re-enable cycle, even if
+            # the profile and the effective destination list are unchanged.
+            restored = access.update(disabled.revision, active.approved_base_urls, public)
+            assert restored.revision != active.revision
+            with pytest.raises(ProviderFailure):
+                queued.invoke()
+            assert not sends
+            config.chmod(0o644)
+            with pytest.raises(GatewayError):
+                bound.describe()
+            config.chmod(0o600)
             prepared = bound.prepare_call(call, timeout=2)
             assert prepared.invoke().output == {"answer": "ok"} and len(sends) == 1
             assert sends[0].url.path == "/v1/chat/completions"
@@ -177,3 +196,112 @@ def test_private_model_port_no_fallback_no_replay(monkeypatch, public):
             with pytest.raises(GatewayError):
                 bound.describe()
             assert len(sends) == 2
+
+
+def test_site_policy_competing_writers_and_corruption(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "deploy/account-runtime"))
+    from ear_api.site_model_policy import PolicyConflict
+
+    from deploy.portable.model_policy import ModelPolicyFile
+
+    path = tmp_path / "model-policy.json"
+    store = ModelPolicyFile(path)
+    original = store.read()
+    assert not original.enabled and not path.exists()
+    base = "https://model.example.org/v1"
+    for invalid in [(base, base), ("*",), ("http://model.example.org",), (base,) * 33]:
+        with pytest.raises(ValueError):
+            store.update(original.revision, invalid, False)
+    assert store.read() == original
+
+    def change(public):
+        try:
+            return ModelPolicyFile(path).update(original.revision, (base,), public)
+        except PolicyConflict:
+            return None
+
+    with ThreadPoolExecutor(2) as pool:
+        accepted = [result for result in pool.map(change, (False, True)) if result]
+    assert accepted == [store.read()]
+    assert path.stat().st_mode & 0o777 == 0o600
+    saved = accepted[0]
+    assert store.update(saved.revision, (base,), saved.allow_public_https) == saved
+    off = store.update(saved.revision, (), False)
+    restored = store.update(off.revision, (base,), saved.allow_public_https)
+    assert restored.revision != saved.revision
+    with pytest.raises(PolicyConflict):
+        store.update(saved.revision, (), False)
+    path.write_bytes(b'{"version":1,"approved_base_urls":[],"approved_base_urls":[]}')
+    with pytest.raises(OSError):
+        store.read()
+    with pytest.raises(OSError):
+        store.update(restored.revision, (), True)
+    alias = tmp_path / "alias"
+    alias.symlink_to(path)
+    with pytest.raises(OSError):
+        ModelPolicyFile(alias).read()
+
+
+def test_revoke_while_resolving_or_connecting(monkeypatch):
+    from ear_llm_gateway import openai_compatible as wire
+
+    events = []
+
+    async def resolve(*_):
+        events.append("dns")
+        return "93.184.215.14"
+
+    def verify():
+        if len(events) >= revoke_at:
+            raise PermissionError
+
+    # Run the locked httpx/httpcore stack (including its actual trace events),
+    # substituting only the network stream. No DNS or real TCP is permitted.
+    from httpcore import AsyncMockStream
+
+    class Stream(AsyncMockStream):
+        async def start_tls(self, *args, **kwargs):
+            events.append("tls")
+            return self
+
+        async def write(self, buffer, timeout=None):
+            pytest.fail("must not send after revocation")
+
+    async def connect(*args, **kwargs):
+        return Stream([])
+
+    monkeypatch.setattr("httpcore._backends.auto.AutoBackend.connect_tcp", connect)
+    monkeypatch.setattr(wire, "resolve_public_ip", resolve)
+    provider = wire._OpenAIChatProvider(
+        "synthetic",
+        chat_url="https://model.example.org/v1/chat/completions",
+        public_only=True,
+        send_guard=verify,
+    )
+    import asyncio
+
+    for revoke_at in (1, 2):
+        events.clear()
+        with pytest.raises(PermissionError):
+            asyncio.run(provider._request(b"{}", 2))
+        assert events == ["dns", "tls"][:revoke_at]
+
+
+def test_compose_read_only_seed_is_never_a_fallback(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "deploy/account-runtime"))
+    from deploy.portable.model_policy import ModelPolicyFile
+
+    personal = tmp_path / "personal"
+    personal.mkdir(mode=0o700)
+    seed = tmp_path / "model-policy.json"
+    legacy = b'{"version":1,"approved_base_urls":["https://model.example.org/v1"]}'
+    seed.write_bytes(legacy)
+    seed.chmod(0o600)
+    store = ModelPolicyFile.compose(personal, seed)
+    assert store.read().approved_base_urls == ("https://model.example.org/v1",)
+    off = store.update(store.read().revision, (), False)
+    assert ModelPolicyFile.compose(personal, seed).read() == off
+    store.update(off.revision, (), True)
+    (personal / "model-access/model-policy.json").unlink()
+    assert not ModelPolicyFile.compose(personal, seed).read().enabled
+    assert seed.read_bytes() == legacy

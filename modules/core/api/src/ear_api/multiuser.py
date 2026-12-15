@@ -51,6 +51,7 @@ from ear_api.module_manifests import InstalledCatalog, discover_installed_module
 from ear_api.module_tasks import ModuleTaskDispatch, ModuleTasks, ModuleTaskSettings
 from ear_api.module_web_paths import ASSET_BASENAME, MODULE_ID, RETIRED_MODULES
 from ear_api.query_paths import application_get, requires_receipts
+from ear_api.site_model_policy import SITE_MODEL_POLICY, LiveModelPolicy, SiteModelPolicyStore
 from ear_api.storage_socket import PrivateStorageRoot, StorageSocketRoot
 from ear_api.upstream import GatewayError, Upstream
 from ear_api.user_modules import UserModules
@@ -523,6 +524,8 @@ def _production_control_route(method: str, path: str) -> bool:
 
 def _system_alias(method: str, path: str) -> str | None:
     if method in {"GET", "PUT"}:
+        if path == SITE_MODEL_POLICY:
+            return SITE_MODEL_POLICY
         if path == _SYSTEM_MODEL:
             return _GLOBAL_MODEL
         if method == "GET" and path == _SYSTEM_CONTROLS:
@@ -606,7 +609,7 @@ class _RuntimeApps:
         directory: AccountDirectory,
         packaged: InstalledCatalog,
         module_root: Path,
-        approved: tuple[str, ...],
+        site_model_policy: LiveModelPolicy | None,
         config: MultiuserSettings,
         storage_sockets: StorageSocketRoot | None,
     ) -> None:
@@ -615,7 +618,7 @@ class _RuntimeApps:
         self._directory = directory
         self._packaged = packaged
         self._module_root = module_root
-        self._approved = approved
+        self._site_model_policy = site_model_policy
         self._storage_sockets = storage_sockets
         self._lock = Lock()
         self._cache: dict[str, _CachedLane] = {}
@@ -831,7 +834,8 @@ class _RuntimeApps:
                         managed_subject=subject,
                         account_model=AccountModelSettings(
                             binding.document.model_profile_file,
-                            self._approved,
+                            self._config.approved_model_base_urls,
+                            site_model_policy=self._site_model_policy,
                             allow_public_https=self._config.allow_public_https,
                         ),
                     )
@@ -889,6 +893,7 @@ def create_multiuser_app(
     portable_controller: device_module.DeviceModule | None = None,
     receipt_reader: Callable[[str, int | None], Awaitable[dict]] | None = None,
     original_port: material_http.OriginalPort | None = None,
+    site_model_policy: SiteModelPolicyStore | None = None,
 ) -> ASGIApp:
     # Some deployed hosts also validate the same JSON with a separately pinned
     # runtime. Allow the HTTP process to opt in without changing that shared file.
@@ -941,6 +946,11 @@ def create_multiuser_app(
     ):
         raise ValueError("receipt reader requires managed account routing")
     directory_file = settings.account_directory_file
+    if site_model_policy is not None and (
+        directory_file is None or settings.account_directory_only
+    ):
+        raise ValueError("site model policy requires managed account routing")
+    live_policy = LiveModelPolicy(site_model_policy) if site_model_policy is not None else None
     runtime_root = settings.managed_runtime_directory
     resource_root = settings.managed_runtime_resources_directory
     accounts = []
@@ -976,6 +986,7 @@ def create_multiuser_app(
                     profile,
                     settings.approved_model_base_urls,
                     allow_public_https=settings.allow_public_https,
+                    site_model_policy=live_policy,
                 )
                 if profile
                 else None
@@ -1077,7 +1088,7 @@ def create_multiuser_app(
             managed.directory,
             packaged,
             module_root,
-            settings.approved_model_base_urls,
+            live_policy,
             settings,
             StorageSocketRoot(settings.managed_storage_socket_directory)
             if settings.managed_storage_socket_directory is not None
@@ -1100,6 +1111,8 @@ def create_multiuser_app(
         )
     else:
         managed = None
+    if managed is not None:
+        managed.site_model_policy = live_policy
     origin = neutral.public_origin
     assert origin is not None  # Validated by MultiuserSettings.
     expected_host = httpx.URL(origin).netloc
@@ -1418,13 +1431,20 @@ def create_multiuser_app(
                 )
                 return
         if managed is not None:
-            if path == ACCOUNT_RUNTIME and scope.get("raw_path", path.encode()) != path.encode():
+            if (
+                path in {ACCOUNT_RUNTIME, SITE_MODEL_POLICY}
+                and scope.get("raw_path", path.encode()) != path.encode()
+            ):
                 await reject(404, "not_found")
                 return
             system_alias = _system_alias(method, path)
             system_route = None
             if system_alias is not None:
-                key = _GLOBAL_MODEL if system_alias == _GLOBAL_MODEL else MODULE_CONTROLS
+                key = (
+                    MODULE_CONTROLS
+                    if system_alias.startswith(MODULE_CONTROLS + "/")
+                    else system_alias
+                )
                 system_route = system.get(key)
                 if system_route is None and not managed.handles_system(method, system_alias):
                     await reject(404, "not_found")

@@ -131,9 +131,10 @@ def activate(
         if not (root / "pg/cluster.json").is_file():
             raise pa.UnknownOutcome("missing private cluster")
     origin = base.server.public_origin
-    from .model_policy import policy
+    from .model_policy import ModelPolicyFile
 
-    access = policy(config.parent / "model-policy.json")
+    policy_path = config.parent / "model-policy.json"
+    access = ModelPolicyFile.compose(root, policy_path) if compose else ModelPolicyFile(policy_path)
     settings = MultiuserSettings.model_validate(
         dict(
             mode="production",
@@ -144,9 +145,10 @@ def activate(
             managed_runtime_resources_directory=root / "resources",
             managed_runtime_directory=root / "registry",
             account_module_settings_directory=root / "policy",
-            account_models_disabled=not access.enabled,
-            approved_model_base_urls=access.bases,
-            allow_public_https=access.allow_public_https,
+            # Static settings are never a fallback permission. The API and
+            # provider ports consult the same host-only live store.
+            account_models_disabled=True,
+            approved_model_base_urls=(),
             portable_storage_socket_directory=root / "sockets",
             **modules.extension_snapshot(data),
             **modules.query_grants(data),
@@ -266,7 +268,11 @@ def activate(
                 configured = settings.model_dump() | {
                     "trusted_worker_grants": tuple(i.identifier for i in plan[1])
                 }
-                app = create_multiuser_app(MultiuserSettings.model_validate(configured), **devices)
+                app = create_multiuser_app(
+                    MultiuserSettings.model_validate(configured),
+                    site_model_policy=access,
+                    **devices,
+                )
                 pa.write_document(active, expected)
                 yield app, partial(_watch, backend, directory, data=data, plan=plan)
 

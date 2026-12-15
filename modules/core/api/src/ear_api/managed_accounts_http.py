@@ -25,6 +25,7 @@ from ear_api.account_module_controls import MODULE_CONTROLS, AccountModuleContro
 from ear_api.boundary import Boundary, response
 from ear_api.config import Settings
 from ear_api.models import MAX_REVISION
+from ear_api.site_model_policy import POLICY_BODY_BYTES, SITE_MODEL_POLICY, LiveModelPolicy
 from ear_api.upstream import GatewayError
 
 ME = "/v1/me"
@@ -65,6 +66,7 @@ class ManagedAccountsHTTP:
         runtime_enabled: bool = False,
     ) -> None:
         self.system_controls: AccountModuleControls | None = None
+        self.site_model_policy: LiveModelPolicy | None = None
         self.directory = AccountDirectory(file)
         self._purge_requested = os.environ.get("EAR_API_ACCOUNT_PURGE") == "1"
         self._lifecycle_profile = os.environ.get("EAR_API_LIFECYCLE_PROFILE")
@@ -100,6 +102,8 @@ class ManagedAccountsHTTP:
         return await run_in_threadpool(self.directory.authenticate, bearer)
 
     def handles_system(self, method: str, alias: str) -> bool:
+        if alias == SITE_MODEL_POLICY:
+            return method in {"GET", "PUT"} and self.site_model_policy is not None
         if alias == "/v1/settings/model":
             return method == "GET" and self.system_controls is not None
         return self.system_controls is not None and (
@@ -109,6 +113,9 @@ class ManagedAccountsHTTP:
     def _system(self, request: Request, alias: str) -> dict:
         from ear_api.app import body
 
+        if alias == SITE_MODEL_POLICY:
+            assert self.site_model_policy is not None
+            return self.site_model_policy.handle(request)
         if alias == "/v1/settings/model":
             # Managed-only runtimes use account-scoped gateway profiles. No shared
             # model is selected or synthesized, including on first read.
@@ -186,7 +193,12 @@ class ManagedAccountsHTTP:
             await result(scope, receive, send)
 
         settings = self._runtime_settings if scope["path"] == ACCOUNT_RUNTIME else self.settings
-        await Boundary(endpoint, settings)(scope, receive, send)
+        # Only this exact administrator endpoint has digest revisions and a
+        # larger bounded envelope. Its closed schema replaces integer preflight.
+        policy_put = system_alias == SITE_MODEL_POLICY and scope["method"] == "PUT"
+        if policy_put:
+            settings = settings.model_copy(update={"max_body_bytes": POLICY_BODY_BYTES})
+        await Boundary(endpoint, settings, preflight_json=not policy_put)(scope, receive, send)
 
     def start_initialization(self, bearer: SecretStr) -> str:
         """Legacy cold path. A slot-capable override may raise 503 without enqueuing."""
