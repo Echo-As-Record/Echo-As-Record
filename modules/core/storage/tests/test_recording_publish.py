@@ -99,7 +99,13 @@ class Provider:
 
 
 def packet(
-    *, version=VERSION, silence=False, media_type="audio/wav", channel="demo:A", capture=None
+    *,
+    version=VERSION,
+    silence=False,
+    media_type="audio/wav",
+    channel="demo:A",
+    capture=None,
+    path=None,
 ):
     capture = new_id() if capture is None else capture
     sha = "a" * 64
@@ -109,7 +115,7 @@ def packet(
         START,
         None,
         media_type,
-        f"blobs/{sha}{suffix}",
+        path if path is not None else f"blobs/{sha}{suffix}",
         sha,
         32044,
         1,
@@ -263,6 +269,145 @@ def test_split_stage_admission_requires_the_exact_confirmed_anchor(principal):
             policy.authorize_batch(principal, derived, ctx, key, read_anchor=anchor)
 
 
+LOCAL = "local-" + "7" * 64
+PHONE = "phone:" + "1" * 32
+DESKTOP = "desktop:desktop_" + "2" * 32
+MATERIAL_ID = "01234567-89ab-4cde-8012-3456789abcde"
+MATERIAL = f"materials/{MATERIAL_ID}/content.m4a"
+
+
+@pytest.mark.parametrize("source,media", [(PHONE, "audio/mp4"), (DESKTOP, "audio/wav")])
+def test_material_anchor_from_intake_and_separate_stages(tmp_path, principal, source, media):
+    from ear_adapter.material_processing import enqueue_audio, reference_reader
+    from ear_adapter.recording_intake import SPLIT_SETTINGS_KEY, RecordingIntake
+    from ear_contracts.source_material import Material
+    from ear_materials import Inbox, Policy, Route
+
+    root = tmp_path / "materials"
+    root.mkdir(mode=0o700)
+    inbox = Inbox(root)
+    intake = RecordingIntake(tmp_path / "spool")
+    intake.arm_new_uploads()
+    with intake.worker() as worker:
+        worker.enable_split_processors(recover=True)
+    audio = b"RIFFxxxxWAVE" if media == "audio/wav" else b"\x00\x00\x00\x10ftypM4A xxxxsynthetic"
+    material = Material(
+        kind="recording_audio", version=1, material_id="demo", captured_at=START, media_type=media
+    )
+    route = Route(
+        source=source, kind=material.kind, versions=(1,), target="speech", max_bytes=len(audio)
+    )
+    rid = inbox.accept(source, material, BytesIO(audio), Policy([route])).id
+    assert (
+        inbox.deliver_once(
+            "speech",
+            lambda job, stream: enqueue_audio(
+                intake, job, stream, processor_settings={}, reference=True
+            ),
+        )
+        == "dispatched"
+    )
+    policy = RecordingPublishPolicy(principal.id, LOCAL, task_placement=True)
+    version = f"{BASE}+{LOCAL}.g1.a1.cpu-cpu-cpu"
+    prepare = NativeRecordingPreparation(
+        Provider(), AdapterConfig(adapter_version=version), lambda *_: timedelta(seconds=3)
+    )
+
+    class AmbientProvider(Provider):
+        def asr(self, audio, capture):
+            return ASRResult("complete")
+
+    ambient = replace(prepare, provider=AmbientProvider())
+    anchors: dict[str, NewSequentialRecord] = {}
+
+    def publish(job, result):
+        ops, ctx = decode_request(result["native_batch"])
+        policy.authorize_batch(principal, ops, ctx, job.id)
+        assert len(ops) == 1 and isinstance(ops[0], AppendRaw)
+        marker = ops[0].record
+        assert isinstance(marker, NewSequentialRecord)
+        expected = f"materials/{rid}/content" + (".m4a" if media == "audio/mp4" else ".wav")
+        assert marker.payload["file_ref"]["path"] == expected
+        anchors[marker.id] = marker
+
+    def stage(job, result, phase):
+        ops, ctx = decode_request(result["native_batch"])
+        assert isinstance(ops[0], AppendRaw) and len(ops) > 1
+        marker = ops[0].record
+        request_id = stage_request_id(marker.event_start, marker.id, phase)
+        policy.authorize_batch(principal, ops[1:], ctx, request_id, read_anchor=anchors.get)
+
+    with (
+        reference_reader(lambda *args: inbox.copy_reference("speech", *args)),
+        intake.worker() as worker,
+    ):
+        worker.enable_split_processors(recover=True)
+        assert worker.run_one(
+            lambda job, stream: prepare(job, stream, phase="anchor") | {SPLIT_SETTINGS_KEY: {}},
+            publish,
+        )
+        for _ in range(2):
+            assert worker.run_processor(
+                lambda job, stream, phase, frozen: (ambient if phase == "ambient" else prepare)(
+                    job, stream, phase=phase
+                ),
+                stage,
+            )
+    status = intake.material_status(source, rid)
+    assert status and status["state"] == "succeeded"
+    processors = status["processors"]
+    assert isinstance(processors, list)
+    assert [p["state"] for p in processors] == ["succeeded", "succeeded"]
+
+
+def test_material_path_requires_exact_scope_and_identity(principal):
+    version = f"{BASE}+{LOCAL}.g1.a2.npu-cpu-cpu"
+    policy = RecordingPublishPolicy(principal.id, LOCAL, task_placement=True)
+
+    def build(path=MATERIAL, source=PHONE, v=version):
+        return packet(version=v, channel=source, path=path, media_type="audio/mp4")
+
+    capture, ops, ctx = build()
+    policy.authorize_batch(principal, ops[:1], ctx, capture)
+    combined_id, combined, _ = build(v=version.replace("npu", "cpu"))
+    with pytest.raises(PermissionDenied):
+        policy.authorize_batch(principal, combined, ctx, combined_id)
+    for source in ("web:upload", "phone:short", "desktop:" + "1" * 32, "phone:desktop_" + "1" * 32):
+        rid, bad, _ = build(source=source)
+        with pytest.raises(PermissionDenied):
+            policy.authorize_batch(principal, bad[:1], ctx, rid)
+    for path in (
+        MATERIAL.upper(),
+        MATERIAL.replace("4cde", "1cde"),
+        MATERIAL.replace("8012", "7012"),
+        MATERIAL.replace("content", "other"),
+        MATERIAL.replace(MATERIAL_ID, "invalid"),
+    ):
+        rid, bad, _ = build(path=path)
+        with pytest.raises(PermissionDenied):
+            policy.authorize_batch(principal, bad[:1], ctx, rid)
+    for profile, split in [(LOCAL, False), (PROFILE, True)]:
+        suffix = ".g1.a2.cpu-cpu-cpu" if split else ""
+        rid, bad, _ = build(v=f"{BASE}+{profile}{suffix}")
+        with pytest.raises(PermissionDenied):
+            RecordingPublishPolicy(principal.id, profile, split).authorize_batch(
+                principal, bad[:1], ctx, rid
+            )
+    ref = ops[0].record.payload["file_ref"]
+    for change in (
+        {"path": "../" + MATERIAL},
+        {"path": MATERIAL + ".bak"},
+        {"path": MATERIAL[:-3] + "wav"},
+        {"path": MATERIAL.replace("4cde", "4abc")},
+        {"size": 12},
+        {"sha256": "b" * 64},
+    ):
+        with pytest.raises(PermissionDenied):
+            policy.authorize_batch(
+                principal, [payload(ops[0], file_ref=ref | change)], ctx, capture
+            )
+
+
 def test_scope_rejects_every_foreign_operation_source_and_relationship(principal):
     capture, ops, ctx = packet()
     other, other_ops, _ = packet()
@@ -383,12 +528,19 @@ def test_receipt_sdk_never_sends_the_batch_or_accepts_an_unrelated_proof():
 
 
 @pytest.mark.postgres
-def test_pg_recording_stages_publish_separately_and_require_own_receipt(pg_dsn, deployment):
+@pytest.mark.parametrize("device", [False, True])
+def test_pg_recording_stages_publish_separately_and_require_own_receipt(pg_dsn, deployment, device):
     operator, publisher, _, _ = deployment
-    capture, ops, ctx = packet(version=f"{VERSION}.g1.a1.cpu-cpu-cpu")
+    profile = LOCAL if device else PROFILE
+    capture, ops, ctx = packet(
+        version=f"{BASE}+{profile}.g1.a1.cpu-cpu-cpu",
+        channel=PHONE if device else "demo:A",
+        media_type="audio/mp4" if device else "audio/wav",
+        path=MATERIAL if device else None,
+    )
     marker, *derived = ops
     audio = marker.record
-    policy = RecordingPublishPolicy(publisher.principal_id, PROFILE, task_placement=True)
+    policy = RecordingPublishPolicy(publisher.principal_id, profile, task_placement=True)
     service = StorageService(pg_dsn, recording_publish_policy=policy)
     client = service.client(publisher.token)
     reader = service.client(
@@ -410,7 +562,7 @@ def test_pg_recording_stages_publish_separately_and_require_own_receipt(pg_dsn, 
     another_service = StorageService(
         pg_dsn,
         recording_publish_policy=RecordingPublishPolicy(
-            new_publisher.principal_id, PROFILE, task_placement=True
+            new_publisher.principal_id, profile, task_placement=True
         ),
     )
     with pytest.raises(PermissionDenied):
