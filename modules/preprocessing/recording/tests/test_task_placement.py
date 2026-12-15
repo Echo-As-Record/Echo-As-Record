@@ -186,3 +186,47 @@ def test_npu_is_a_sealed_release_capability_not_an_external_preference(tmp_path,
     assert prepared["moss_device"] == "npu" and prepared["speech_auto_process"] is False
     with pytest.raises(RuntimeError):
         bundle.prepare(tmp_path, tmp_path, fields | {"ambient_enabled": False})
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux recognition process")
+def test_npu_bundled_preparation_selects_parallel_pools_by_effective_stage(tmp_path):
+    from dataclasses import replace
+
+    from ear_adapter import native_worker_cli as cli
+
+    base = cli.Settings(
+        spool_root=tmp_path,
+        scratch_dir=tmp_path,
+        version="ear-native/0.1.0+local.g1.a1.npu-cpu-cpu",
+        command=(sys.executable, "--ear-placement", "npu-cpu-cpu"),
+        ffmpeg=sys.executable,
+        ffprobe=sys.executable,
+        storage_url="http://127.0.0.1:1",
+        storage_token="s" * 43,
+        resident=True,
+        split_threshold=1.0,
+        generation=(True, 32, 2048),
+        npu=True,
+    )
+    speech_npu = cli._preparation(base, bundled=True, stage="speech").provider
+    assert isinstance(speech_npu, cli.ChunkedRecognitionProvider)
+    assert speech_npu._resident is True and speech_npu._parallel_windows == 6
+
+    speech_npu_oneshot = cli._preparation(
+        replace(base, resident=False), bundled=True, stage="speech"
+    ).provider
+    assert isinstance(speech_npu_oneshot, cli.ChunkedRecognitionProvider)
+    assert speech_npu_oneshot._resident is False and speech_npu_oneshot._parallel_windows == 6
+
+    ambient_npu = cli._preparation(base, bundled=True, stage="ambient").provider
+    assert isinstance(ambient_npu, cli.ChunkedRecognitionProvider)
+    assert ambient_npu._resident is False and ambient_npu._parallel_windows == 4
+
+    cpu_fallback = replace(
+        base,
+        version="ear-native/0.1.0+local.g1.a1.cpu-cpu-cpu",
+        command=(sys.executable, "--ear-placement", "cpu-cpu-cpu"),
+    )
+    speech_cpu = cli._preparation(cpu_fallback, bundled=True, stage="speech").provider
+    assert isinstance(speech_cpu, cli.ChunkedRecognitionProvider)
+    assert speech_cpu._resident is True and speech_cpu._parallel_windows == 1

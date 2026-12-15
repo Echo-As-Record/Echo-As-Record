@@ -36,6 +36,7 @@ from abc import ABC, abstractmethod
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from threading import Event
 from typing import Any, BinaryIO, Literal, NoReturn
 
 from ear_contracts import format_utc
@@ -168,7 +169,9 @@ def _cleanup(child: subprocess.Popen[bytes]) -> None:
         child.wait(timeout=1)
 
 
-def _exchange(child: subprocess.Popen[bytes], wav: bytes, deadline: float) -> bytearray:
+def _exchange(
+    child: subprocess.Popen[bytes], wav: bytes, deadline: float, *, cancel: Event | None = None
+) -> bytearray:
     assert child.stdin is not None and child.stdout is not None
     incoming, outgoing = child.stdout.fileno(), child.stdin.fileno()
     os.set_blocking(incoming, False)
@@ -181,6 +184,8 @@ def _exchange(child: subprocess.Popen[bytes], wav: bytes, deadline: float) -> by
         selector.register(incoming, selectors.EVENT_READ)
         selector.register(outgoing, selectors.EVENT_WRITE)
         while True:
+            if cancel is not None and cancel.is_set():
+                raise _WindowTimeout("recognition worker timed out")
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise _WindowTimeout("recognition worker timed out")
@@ -238,11 +243,20 @@ def _spawn(command: tuple[str, ...], cwd: str) -> subprocess.Popen[bytes]:
     )
 
 
-def _run(command: tuple[str, ...], wav: bytes, timeout: float, *, cwd: str = "/") -> bytearray:
+def _run(
+    command: tuple[str, ...],
+    wav: bytes,
+    timeout: float,
+    *,
+    cwd: str = "/",
+    cancel: Event | None = None,
+) -> bytearray:
+    if cancel is not None and cancel.is_set():
+        raise _WindowTimeout("recognition worker timed out")
     deadline = time.monotonic() + timeout
     child = _spawn(command, cwd)
     try:
-        return _exchange(child, wav, deadline)
+        return _exchange(child, wav, deadline, cancel=cancel)
     finally:
         _cleanup(child)
 
@@ -643,6 +657,7 @@ class RecognitionProcess(_RecognitionStages):
         deadline: float | None = None,
         trace: GenerationTrace | None = None,
         stage: Literal["speech", "ambient"] | None = None,
+        cancel: Event | None = None,
     ) -> tuple[ASRResult, tuple[SpeakerResult, ...], tuple[AmbientEvent, ...], int]:
         """Run one window, returning validated results and the bounded reply byte count."""
         failed: Literal["input", "process", "result"] = "input"
@@ -665,16 +680,26 @@ class RecognitionProcess(_RecognitionStages):
                 *((trace.argument,) if trace else ()),
             )
             failed = "process"
+            if cancel is not None and cancel.is_set():
+                raise _WindowTimeout("recognition worker timed out")
             timeout = self._timeout
             if deadline is not None:
                 timeout = min(timeout, deadline - time.monotonic())
                 if timeout <= 0:
                     raise _WindowTimeout("recognition worker timed out")
             if self._scratch is None:
-                raw = _run(command, wav, timeout)
+                raw = (
+                    _run(command, wav, timeout)
+                    if cancel is None
+                    else _run(command, wav, timeout, cancel=cancel)
+                )
             else:
                 with tempfile.TemporaryDirectory(dir=self._scratch) as cwd:
-                    raw = _run(command, wav, timeout, cwd=cwd)
+                    raw = (
+                        _run(command, wav, timeout, cwd=cwd)
+                        if cancel is None
+                        else _run(command, wav, timeout, cwd=cwd, cancel=cancel)
+                    )
             failed = "result"
             return (
                 *_result(
