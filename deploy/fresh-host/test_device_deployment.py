@@ -60,6 +60,10 @@ def test_site_image_selects_composition_without_enabling_it(tmp_path, monkeypatc
         dict(device_worker_image=IID, lifecycle_profile="account-purge-v1"),
         dict(earlink_checkout=Path("/fixture"), lifecycle_profile="account-purge-v1"),
         dict(device_exchange=False, device_worker_image=IID),
+        dict(device_exchange=False, earlink_checkout=Path("/fixture")),
+        dict(device_exchange=False, lifecycle_profile="account-purge-earlink-v1"),
+        dict(device_worker_image=IID, earlink_checkout=Path("/fixture")),
+        dict(device_worker_image=IID, external_origin=None),
         dict(device_worker_image="ghcr.io/ear:latest"),
         dict(device_worker_image="--privileged"),
         dict(device_worker_image="ghcr.io/ear@sha256:" + "1" * 63),
@@ -74,20 +78,187 @@ def test_rejects_unsafe_profile(tmp_path, monkeypatch, opts):
     assert not a.state.exists()
 
 
-def test_new_core_only_is_backward_compatible(tmp_path, monkeypatch):
+@pytest.mark.parametrize("profile", [None, "account-purge-v1"])
+def test_core_only_requires_explicit_opt_out(tmp_path, monkeypatch, profile):
     monkeypatch.setenv("HOME", str(tmp_path))
-    a = site(tmp_path)
-    s = core.site_inputs(a)
-    assert "device_exchange" not in s and "device_worker_image" not in s
-    assert not core.main(a)["device_module_packaged"]
+    a = site(tmp_path, lifecycle_profile=profile, external_origin=None)
+    with pytest.raises(ValueError, match="device_exchange=false"):
+        core.main(a)
+    a.site = tmp_path / "site.json"
+    a.site.write_text(json.dumps({"device_exchange": False}))
+    result = core.main(core.load_site(a))
+    assert not {"device_exchange", "device_worker_image"}.intersection(result["site"])
+    assert not result["device_module_packaged"] and not a.state.exists()
 
 
-def test_absent_artifact_before_state_or_daemon(tmp_path, monkeypatch):
+@pytest.mark.parametrize("action", ["bootstrap", "install", "plan"])
+@pytest.mark.parametrize("profile", [None, "account-purge-earlink-v1"])
+@pytest.mark.parametrize("device", [None, True])
+def test_absent_artifact_before_state_or_daemon(tmp_path, monkeypatch, action, profile, device):
     monkeypatch.setenv("HOME", str(tmp_path))
-    a = site(tmp_path, action="bootstrap", device_exchange=True)
+    monkeypatch.setattr(core, "check_operator_socket", lambda *_: pytest.fail("touched daemon"))
+    a = site(tmp_path, action=action, device_exchange=device, lifecycle_profile=profile)
     with pytest.raises(ValueError, match="device_worker_image"):
         core.main(a)
     assert not a.state.exists()
+
+
+@pytest.mark.parametrize("action", ["bootstrap", "install", "plan"])
+@pytest.mark.parametrize("kind", ["file", "missing"])
+def test_missing_checkout_directory_never_creates_state(tmp_path, monkeypatch, action, kind):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    source = tmp_path / "sdk"
+    if kind == "file":
+        source.write_bytes(b"not a checkout")
+    a = site(tmp_path, action=action, earlink_checkout=source)
+    monkeypatch.setattr(core, "check_operator_socket", lambda *_: pytest.fail("touched daemon"))
+    with pytest.raises(ValueError, match="existing directory"):
+        core.main(a)
+    assert not a.state.exists()
+
+
+def test_wrong_checkout_pin_rejected_before_creation_or_docker(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setattr(core, "check_operator_socket", lambda *_: pytest.fail("touched daemon"))
+    a = site(tmp_path, action="bootstrap", earlink_checkout=tmp_path)
+    with pytest.raises(ValueError, match="reviewed EarLink revision"):
+        core.main(a)
+    assert not a.state.exists()
+
+
+@pytest.mark.parametrize("profile", [None, "account-purge-earlink-v1"])
+def test_checkout_is_only_a_build_input(tmp_path, monkeypatch, profile):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    a = site(tmp_path, earlink_checkout=tmp_path, lifecycle_profile=profile)
+    result = core.main(a)
+    assert result["site"]["device_exchange"] and "earlink_checkout" not in result["site"]
+    assert result["device_module_packaged"] and not result["device_module_enabled"]
+    assert "EarLink device module" in result["creates"] and not a.state.exists()
+
+
+@pytest.mark.parametrize(
+    ("device", "profile", "origin"),
+    [
+        (False, None, None),
+        (False, None, "https://ear.example"),
+        (False, "account-purge-v1", None),
+        (True, None, "https://ear.example"),
+        (True, "account-purge-earlink-v1", "https://ear.example"),
+    ],
+)
+def test_omitted_device_uses_original_receipt_before_genesis_checks(
+    tmp_path, monkeypatch, device, profile, origin
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    a = site(tmp_path, external_origin=origin, lifecycle_profile=profile, docker="unused")
+    a.state.mkdir(mode=0o700)
+    installed = core.site_inputs(
+        site(
+            tmp_path,
+            device_exchange=device,
+            lifecycle_profile=profile,
+            external_origin=origin,
+            earlink_checkout=tmp_path if device else None,
+        )
+    )
+    receipt = a.state / "installed.json"
+    core.write_new(receipt, {"site": installed, "lock": {"synthetic": True}})
+    original = receipt.read_bytes()
+    assert not hasattr(a, "device_exchange") and not hasattr(a, "earlink_checkout")
+    plan = core.main(a)
+    assert plan["site"] == installed and plan["creates"] == []
+    assert plan["device_module_packaged"] is device
+    assert plan["device_module_enabled"] is (None if device else False)
+
+    class ReachedLockCheck(Exception):
+        pass
+
+    def check(host, lock):
+        assert host == a.state / "host" and lock == {"synthetic": True}
+        raise ReachedLockCheck
+
+    locks = importlib.import_module("offline_execution_lock")
+    monkeypatch.setattr(locks, "fresh_lock_fields", check)
+    monkeypatch.setattr(core, "check_operator_socket", lambda *_: None)
+    monkeypatch.setattr(core.os, "umask", lambda *_: None)
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    for action in ("bootstrap", "install", "verify", "prepare-runtime", "enable-accounts"):
+        a.action = action
+        with pytest.raises(ReachedLockCheck):
+            core.main(a)
+    a.device_exchange = not device
+    with pytest.raises(ValueError):
+        core.main(a)
+    assert receipt.read_bytes() == original and list(a.state.iterdir()) == [receipt]
+
+
+@pytest.mark.parametrize("source", ["checkout", "image", "opt-out"])
+def test_first_install_and_replay_keep_the_same_device_boundary(tmp_path, monkeypatch, source):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setattr(core, "check_operator_socket", lambda *_: None)
+    monkeypatch.setattr(core.os, "umask", lambda *_: None)
+    locks = importlib.import_module("offline_execution_lock")
+    monkeypatch.setattr(locks, "initialize_fresh_lock", lambda *_: {})
+    monkeypatch.setattr(locks, "fresh_lock_fields", lambda *_: None)
+    target = {"daemon_name": "synthetic"}
+    monkeypatch.setattr(
+        importlib.import_module("client"), "target", lambda *_: ("docker", {"target": target})
+    )
+    monkeypatch.setattr(
+        importlib.import_module("fresh_docker_target"), "capture_fresh_docker", lambda *_: target
+    )
+
+    def fake_docker(argv, **kwargs):
+        if "ps" in argv:
+            return ""
+        assert "info" in argv
+        return "synthetic" if argv[-1] == "{{.Name}}" else '["name=rootless"]'
+
+    monkeypatch.setattr(core, "run", fake_docker)
+    monkeypatch.setattr(core, "core", lambda *_: {"api": [CID, IID], "pg": [CID, IID]})
+    monkeypatch.setattr(core, "check_live", lambda *_: None)
+    builds = []
+    monkeypatch.setattr(inst, "image", lambda *a: builds.append(a[-2:]) or IID)
+    installed = []
+    monkeypatch.setattr(inst, "install", lambda *a: installed.append(a[-1]))
+    monkeypatch.setattr(inst, "verify", lambda *_: {"composed": True})
+    a = site(tmp_path, action="install", docker="unused")
+    if source == "checkout":
+        monkeypatch.setattr(core, "check_checkout", lambda path: None)
+        a.earlink_checkout = tmp_path
+    elif source == "image":
+        a.device_worker_image = IID
+    else:
+        a.device_exchange = False
+    first = core.main(a)
+    assert bool(first["device_exchange"]) is (source != "opt-out")
+    assert installed == ([] if source == "opt-out" else [IID])
+    assert builds == {"checkout": [(None, tmp_path)], "image": [(IID, None)], "opt-out": []}[source]
+    original = (a.state / "installed.json").read_bytes()
+    a.earlink_checkout = None
+    a.device_exchange = None
+    assert core.main(a) == first
+    a.action = "verify"
+    assert core.main(a) == first
+    assert len(builds) == len(installed) == int(source != "opt-out")
+    assert (a.state / "installed.json").read_bytes() == original
+
+
+def test_offline_plan_rejects_missing_or_untrusted_receipt(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    a = site(tmp_path)
+    a.state.mkdir(mode=0o700)
+    with pytest.raises(ValueError, match="unmanaged"):
+        core.main(a)
+    receipt = a.state / "installed.json"
+    core.write_new(receipt, {"site": {"device_exchange": 1}})
+    with pytest.raises(ValueError, match="invalid installed site"):
+        core.main(a)
+    receipt.chmod(0o644)
+    with pytest.raises(ValueError, match="untrusted receipt"):
+        core.main(a)
 
 
 def test_networkless_pin_and_import_probe_including_oci_pull(tmp_path):

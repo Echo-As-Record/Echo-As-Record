@@ -8,6 +8,10 @@ based-on: 基于 dev 6eebdf2e 的 fresh binding v2、私有空目录实机试装
 
 操作步骤见[管理员指南](../README.md)，测试入口见[空目录验收脚本](../accept_empty.py)和[实户验收指南](../accept_accounts.md)。本页区分仓库逻辑、实机试装与未验收部分，不授予执行权限。
 
+## 新旧代装配判定（本地）
+
+[设备部署测试](../test_device_deployment.py)用合成站点和临时受保护回执检查首装来源、显式退出、销户 profile 兼容性，以及未声明设备组合的既有代（含无 HTTPS 旧代）能否进入原代锁校验。安装设备模块不代表启动收件；下列历史七挂载实机记录不能视为新默认设备代的实机验收。
+
 ## 实机复现
 
 在 `vm-octopus` 的独立空目录运行 `bootstrap`，不使用现有站点数据。使用该机已安装的专用 Docker 29 rootless、固定 PG/NATS 和同基线的预构建 API，不是裸 OS 安装实验。运行中验证了：

@@ -14,7 +14,7 @@ based-on: C30–C32、独立 fresh 安装器与 mapped 运行器；生产开通�
 
 空 Debian 主机先按 [rootless 前置环境指引](debian-rootless.md)运行仓库的检查或显式安装命令。已有合规专用引擎时不必重装。默认在目标机从源码编译还需要系统安装的 Docker Buildx 插件；离线主机可使用独立构建机从同版仓库生成的 `api_image`。
 
-在干净的、已审阅的版本 checkout 中，以服务用户运行；复制[站点示例](site.example.json)到仓库外，并改成自己的 HTTPS 域名和允许的模型基址。`reserved_ports` 填本地管理端口和已有的回源端口；不要在站点文件中填写 API Key、账号口令或 DSN。`state` 必须是该用户家目录的直接子目录，首装时**不能已存在**。
+在干净的、已审阅的版本 checkout 中，以服务用户运行；复制[站点示例](site.example.json)到仓库外，并改成自己的 HTTPS 域名和允许的模型基址。`reserved_ports` 填本地管理端口和已有的回源端口；不要在站点文件中填写 API Key、账号口令或 DSN。`state` 必须是该用户家目录的直接子目录，首装时**不能已存在**。**先按下节选择一种获准的 EarLink 来源，或明确退出。** 示例不内置镜像地址、摘要或凭据；下面的命令假定站点已填写 `device_worker_image`。
 
 ```sh
 python3 -IB deploy/fresh-host/install.py plan      --site ~/ear-site.json
@@ -22,16 +22,20 @@ python3 -IB deploy/fresh-host/install.py bootstrap --site ~/ear-site.json
 python3 -IB deploy/fresh-host/install.py verify    --site ~/ear-site.json
 ```
 
-- `plan` 不联网、不创建目录。`bootstrap` 包含 `install` 和 `prepare-runtime`：创建独立库、私有 Web、首个管理员；检查真实登录；构建冻结 rootfs、生成六项运行配置、固定客户端/daemon/挂载/锁身份；验证 PostgreSQL 回环代理的 SCRAM 正反例；最后输出给 root 审阅的包。API/PG 均 `network=none`、不向 Docker 发布 TCP 端口；新建的 PG 转发只监听 `127.0.0.1`。业务服务不挂载 Docker socket。
+- `plan` 不联网、不创建目录；它检查来源选择和本地克隆目录是否存在，不能证明镜像可拉取或私有源码符合锁定版本。对已有代只核对站点回执，不探测运行状态（已有设备代的 `device_module_enabled` 返回 `null`）。`bootstrap` 包含 `install` 和 `prepare-runtime`：创建独立库、私有 Web、首个管理员；检查真实登录；构建冻结 rootfs、生成六项运行配置、固定客户端/daemon/挂载/锁身份；验证 PostgreSQL 回环代理的 SCRAM 正反例；最后输出给 root 审阅的包。API/PG 均 `network=none`、不向 Docker 发布 TCP 端口；新建的 PG 转发只监听 `127.0.0.1`。业务服务不挂载 Docker socket。
 - 自定义 Docker 路径用 `--docker /绝对路径/docker` 和站点字段 `docker_socket`；`api_image` 可指定独立核对的本地同版 API 镜像 ID（`sha256:…`），否则从 checkout 构建。PG/NATS 用固定 digest。构建和下载需要满足各自的供应链与网络前提。
 - **重跑不是重置。** 在未开账号的完整代上，第二次 `bootstrap` 核对原容器、原锁、原集群、运行制品及同一份宿主交付包；不会重发管理员口令。已启用且有开通回执的代再次 `bootstrap` 时转为核对原开通服务，不会重装备品。只查私有服务可用 `verify`。`verify` 是私有核心检查，不表示所有用户可用。
 - owner 凭据只在此代的 `private/mapped/bootstrap/owner.json`，由管理员本地安全交接；目录不挂入业务 API，不打印凭据。恢复请使用完整受保护的备份；不要仅复制这个文件或删除锁。
 
-### 可选：随发行包交付设备交换模块
+### 新代默认包含 EarLink
 
-如果发行方已批准提供 EarLink 工作镜像，在站点配置加入 `"device_worker_image": "<registry>/<repo>@sha256:<64位摘要>"`（或已导入这台 rootless daemon 的 `sha256:<本地镜像ID>`）。需要上述 `external_origin`。这会在**新代**自动装配模块，但不启用；操作员仍然只执行上面的 `bootstrap`。安装器核验镜像身份、非 root 用户与离线导入，再配置 API、RPC 和宿主管理器。实际启用、停用和重启由实例管理员在网页「设置 → 多端同步」操作，不需要用户安装 SDK、创建 systemd 单元或自行启动侧车。旧站点既未声明这个模块、也没有设备制品时保持原先核心安装，不因设置了 HTTPS 而改变；复验不会把既有核心实例升级成带设备的实例。
+新代默认安装设备交换模块，但**不启动收件进程**。需配置 `external_origin` 和以下一种来源。缺少来源时 `plan`、`install` 和 `bootstrap` 都会在创建状态或联系 Docker 之前失败。没有匿名公共镜像兜底，也不会降级成无设备代。
 
-EarLink SDK 是锁定的私有依赖。**本仓库不假定存在可匿名拉取的公开工作镜像。** 站点交付方需提供经批准的不可变镜像和相应分发权限；若注册表需认证，先用受信发布流程将该镜像导入专用 daemon，再交付本地镜像 ID。维护者也可将 `"device_exchange": true` 写入站点文件，在新代 `bootstrap` 时额外给出 `--earlink-checkout <有权访问的源码克隆>`；构建过程只把已锁定的 SDK 子树作为 BuildKit secret，不在工作进程挂载源码或 Git 凭据。亦可用[独立镜像构建工具](build_device_image.py)提前构建。显式请求该模块却没有可用软件来源时，不将其伪装成已安装、也不静默下载未验证的软件。
+- **发行镜像**：在站点 JSON 加入 `"device_worker_image": "<registry>/<repo>@sha256:<64位摘要>"`，或使用已导入专用 rootless daemon 的 `sha256:<本地镜像ID>`。镜像须经批准并有分发权限；若注册表需认证，先通过受信流程导入，再交付本地 ID。
+- **维护者构建**：不填镜像字段，给新代的 `plan` 和 `bootstrap`（或单独的 `install`）各追加 `--earlink-checkout <有权访问的源码克隆>`。首装在创建状态目录前离线核对固定提交的子树 ID，构建时仅导出并复核[锁定的 SDK 子树](build_device_image.py)，作为 BuildKit secret 交给构建器。工作进程不挂载源码或 Git 凭据。复验不用再次提供克隆。
+- **明确退出**：新代不安装设备模块时，在站点 JSON 指定 `"device_exchange": false` 或使用 `--no-device-exchange`；不要同时指定镜像或源码。站点文件中的字段优先。无设备代可以不设 `external_origin`。
+
+首装核验镜像身份、非 root 用户与离线导入，再配置 API、RPC 和宿主管理器。管理员在网页「设置 → 多端同步」启用、停用和重启；无需用户另装 SDK 或自行启动侧车。**重跑或恢复已有代**时，未指定 `device_exchange` 就按原受保护回执判断是否带设备，旧无设备代不补装，也不额外要求 HTTPS。其他站点字段（包括原有的镜像选择和销户 profile）仍须一致，不能通过新默认值、切换开关或传入克隆改变已有代的组合。
 
 **如还需要在线销户**，新建时显式选 `"lifecycle_profile": "account-purge-earlink-v1"`，并提供上述设备制品。这不是让原 `account-purge-v1` 在启用了设备后继续声称“从未存过”。两种 profile 的初生、目录及最终开通证明都绑定不同的身份。受管代只通过正在运行且经宿主核验的模块执行单户清理；模块停用或离线不能证明“没有数据”。销户失败时保持撤权，管理员排除故障后按原账号显式重试，不会为完成清理而自动打开网络。普通设备代与原设备无关的销户代行为不变。
 
@@ -39,7 +43,7 @@ EarLink SDK 是锁定的私有依赖。**本仓库不假定存在可匿名拉取
 
 **边界与接线。** API/PG 仍 `network=none`。API 在原七个挂载之外只读挂载专用 UDS 目录（第八个挂载）；账号及布局工作者不继承该目录。设备工作容器以 UID/GID 10001、只读根、全能力丢弃、no-new-privileges 运行，专用目录持久保存身份与各账号材料。它只读账号目录与模块配置，可写身份、材料和 RPC 目录，不挂 API 的监听目录、宿主控制目录或 Docker socket。宿主管理器只接受固定 `enabled` 和 `revision`，不接受网页指定命令、路径或镜像；仅在实际启动并通过 API→UDS→SDK 监听验证、或确认已停进程后确认对应修订。
 
-工作容器使用每代独立的、可出站的 rootless bridge，不使用 host 网络，不发布主机端口；隔离的 bridge **不是**目的地出站白名单。站点选择此联网模块须批准其出站策略，不改其他业务网络、防火墙、HTTPS 网关或自动开放 LAN/公网入口。网关应安全传递受准入的外部 HTTPS Host/Origin。常规 fresh 安装不启用“已重写入口”例外。未配置可达的直连路径或合适的中继，不等于外网手机可传输；实际诊断与配对按[设备交换](../../docs/modules/device-exchange.md)单独验收。模块接收材料不代表录音已分派或转写完成。
+工作容器使用每代独立的、可出站的 rootless bridge，不使用 host 网络，不发布主机端口；隔离的 bridge **不是**目的地出站白名单。启用此联网模块前须批准其出站策略，不改其他业务网络、防火墙、HTTPS 网关或自动开放 LAN/公网入口。网关应安全传递受准入的外部 HTTPS Host/Origin。常规 fresh 安装不启用“已重写入口”例外。未配置可达的直连路径或合适的中继，不等于外网手机可传输；实际诊断与配对按[设备交换](../../docs/modules/device-exchange.md)单独验收。模块接收材料不代表录音已分派或转写完成。
 
 **仅更新此模块。** 在网页停用并等宿主确认，保留受保护的整套身份、材料及发布回执备份。用原代的安装器/站点文件执行下列命令；同一状态卷只有一个写者，不重做 `bootstrap`，不重启 API、PG 或账号服务。
 
@@ -79,7 +83,7 @@ python3 -IB deploy/fresh-host/install.py enable-accounts --site ~/ear-site.json 
 
 ### 可选：从空目录建立支持销户的专用代
 
-仅在**从未存在的 state** 的站点 JSON 里显式设置 `"lifecycle_profile": "account-purge-v1"`。不设置仍走原账号开通路径；对已有站点添加或移除该字段会因原始安装回执不符而拒绝。此 profile 禁止设备收件、设备 socket、已有 EarLink 数据接管或从备份拼装 genesis；不要为旧站点手工补证明。
+仅在**从未存在的 state** 的站点 JSON 里同时显式设置 `"lifecycle_profile": "account-purge-v1"` 和 `"device_exchange": false`。需要设备交换时应改用[带设备的销户组合](#新代默认包含-earlink)。不设置仍走原账号开通路径；对已有站点添加或移除该字段会因原始安装回执不符而拒绝。此 profile 禁止设备收件、设备 socket、已有 EarLink 数据接管或从备份拼装 genesis；不要为旧站点手工补证明。
 
 - 私有首装创建独立配置和空账号目录的两份只读 genesis 证明后才引导 owner。仍是七个 API 挂载；API 不获得 Docker，任何 layout 助手都不获得 `api-run`，只有固定 `layout purge` 助手可写该代的 `registry`、`resources` 和 `policy`。安装未完成时仍可使用管理员登录，不能确认删除。
 - 运行原 `bootstrap`、独立宿主准入和 `enable-accounts`。原 account-only 开户进程保持独立；额外的本代 `ear-…-purge.timer` 只启动对应的 `Type=oneshot` 服务，一次检查至多一个已确认请求。它与开户共享原代的执行锁和单写者约束，不取得录音/GPU 能力。显式忙返回 `75`，定时器稍后再查，首次忙不会当成已启用。
@@ -95,7 +99,7 @@ python3 -IB deploy/fresh-host/install.py enable-accounts --site ~/ear-site.json 
 
 ## 5. 复验与故障处置
 
-在专用测试机使用另一份指向**从未存在的状态目录**的站点配置，运行[可复用验收](accept_empty.py)。它连续运行两次安装，检查原容器/锁回执、执行文件、配置和数据库集群是否保持一致；默认不执行特权包，也不把测试机指向现有实例。
+在专用测试机使用另一份指向**从未存在的状态目录**的站点配置，运行[可复用验收](accept_empty.py)。若选源码构建，给验收脚本追加 `--earlink-checkout <有权访问的源码克隆>`，仅首次安装使用。它连续运行两次安装，检查原容器/锁回执、执行文件、配置和数据库集群是否保持一致；默认不执行特权包，也不把测试机指向现有实例。
 
 ```sh
 python3 -IB deploy/fresh-host/accept_empty.py --site ~/ear-acceptance-site.json

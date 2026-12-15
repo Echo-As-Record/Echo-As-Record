@@ -15,11 +15,13 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-COMPOSE = ROOT / "compose.yaml"
+# Supplying only the base file explicitly excludes the private default override,
+# including for the public upgrade/recreate tests and their cleanup commands.
+PUBLIC_COMPOSE = ROOT / "compose.yaml"
 
 
 def test_compose_separates_bootstrap_from_web():
-    spec = yaml.safe_load(COMPOSE.read_text())
+    spec = yaml.safe_load(PUBLIC_COMPOSE.read_text())
     assert set(spec["services"]) == {"bootstrap", "core", "jail"}
     assert spec["volumes"] == {"state": {}, "pool": {}, "link": {}}
     init, core = (spec["services"][key] for key in ("bootstrap", "core"))
@@ -105,7 +107,7 @@ def test_real_compose_recreate_preserves_accounts(tmp_path):
     if not host.startswith("unix:///"):
         pytest.fail("a dedicated test project on a local Unix Docker endpoint is required")
     cli = ["docker", "--host", host]
-    compose = [*cli, "compose", "--env-file", os.devnull, "-p", project, "-f", str(COMPOSE)]
+    compose = [*cli, "compose", "--env-file", os.devnull, "-p", project, "-f", str(PUBLIC_COMPOSE)]
     spec = json.loads(run(*compose, "config", "--format", "json"))
     # Check the effective model, not just our random -p: an external volume,
     # fixed image name, host bind or extra service would defeat project isolation.

@@ -14,6 +14,24 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 
 
+def device_checkout(checkout: Path | None, without_earlink: bool) -> Path | None:
+    if without_earlink:
+        if checkout is not None:
+            raise ValueError("--without-earlink conflicts with --earlink-checkout")
+        return None
+    if checkout is None:
+        source = os.environ.get("EARLINK_CHECKOUT")
+        if not source:
+            raise ValueError(
+                "EarLink is included by default: supply --earlink-checkout or EARLINK_CHECKOUT "
+                "(authorized Git clone), or explicitly select --without-earlink for a public build"
+            )
+        checkout = Path(source)
+    if not checkout.is_dir():
+        raise ValueError("EarLink requires an authorized local Git checkout directory")
+    return checkout
+
+
 def release(
     revision: str,
     python: Path,
@@ -24,6 +42,7 @@ def release(
     *,
     bwrap_source: Path | None = None,
     earlink_checkout: Path | None = None,
+    without_earlink: bool = False,
     restricted: bool = False,
     instance: str | None = None,
     core_only: bool = False,
@@ -45,6 +64,7 @@ def release(
         raise ValueError("restricted releases do not support CUDA")
     if os.path.lexists(output):
         raise FileExistsError("refusing to overwrite release")
+    earlink_checkout = device_checkout(earlink_checkout, without_earlink)
     if earlink_checkout is not None:
         # Never hand a private SDK mount to a remote Docker context.
         endpoint = os.environ.get("DOCKER_HOST")
@@ -72,6 +92,13 @@ def release(
             if tar.pax_headers.get("comment") != commit:
                 raise ValueError("exported Git archive revision mismatch")
             tar.extractall(src, filter="data")
+        sdk = work / "sdk.tar"
+        if earlink_checkout is not None:
+            import runpy
+
+            spec = runpy.run_path(str(src / "deploy/fresh-host/build_device_image.py"))
+            if spec["sdk_archive"](earlink_checkout, sdk) != spec["ARCHIVE_SHA256"]:
+                raise ValueError("wrong device SDK export")
         from build_bwrap import NAME, URL, verify_source
 
         if bwrap_source is None:
@@ -156,13 +183,9 @@ def release(
             extra.extend(["--recording-runtime", recording_runtime])
         if recording_only:
             extra.append("--recording-only")
-        if earlink_checkout is not None:
-            import runpy
-
-            spec = runpy.run_path(str(src / "deploy/fresh-host/build_device_image.py"))
-            sdk = work / "sdk.tar"
-            if spec["sdk_archive"](earlink_checkout, sdk) != spec["ARCHIVE_SHA256"]:
-                raise ValueError("wrong device SDK export")
+        if without_earlink:
+            extra.append("--without-earlink")
+        else:
             args.extend(["--mount", f"type=bind,src={sdk},dst=/inputs/sdk.tar,readonly"])
             extra.extend(["--device-sdk", "/inputs/sdk.tar"])
         subprocess.run(
@@ -206,10 +229,16 @@ if __name__ == "__main__":
     p.add_argument(
         "--bwrap-source", type=Path, help="verified archive (default: download on the build host)"
     )
-    p.add_argument(
+    devices = p.add_mutually_exclusive_group()
+    devices.add_argument(
         "--earlink-checkout",
         type=Path,
-        help="include the private device worker from an authorized SDK Git checkout",
+        help="authorized Git checkout for the default device worker (env: EARLINK_CHECKOUT)",
+    )
+    devices.add_argument(
+        "--without-earlink",
+        action="store_true",
+        help="build a public archive without the private SDK",
     )
     profiles = p.add_mutually_exclusive_group()
     profiles.add_argument(
@@ -235,6 +264,7 @@ if __name__ == "__main__":
         args.scratch,
         bwrap_source=args.bwrap_source,
         earlink_checkout=args.earlink_checkout,
+        without_earlink=args.without_earlink,
         core_only=args.core_only,
         restricted=args.restricted,
         instance=args.instance,

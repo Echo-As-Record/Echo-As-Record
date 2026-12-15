@@ -6,11 +6,11 @@ based-on: Linux x86-64 完整候选包、私有数据库、账号进程隔离与
 
 # Linux 原生离线包（x86-64、ARM64 / glibc）
 
-使用**完整候选包**，不是源码中的单个启动脚本。包中包含 CPython、Web/API、PostgreSQL、NATS 和非 setuid 的 Bubblewrap。普通包目标机无需 Docker、systemd、系统 Python、pip 或首次联网安装；显式选择昇腾包时另需下述受信运行环境。当前用于本地试用，未完成生产发布验收。
+使用**完整候选包**，不是源码中的单个启动脚本。标准包包含 CPython、Web/API、PostgreSQL、NATS、非 setuid 的 Bubblewrap 和独立的 EarLink 运行环境。设备交换默认安装、默认停用；公开基础包不含私有 SDK。普通包目标机无需 Docker、systemd、系统 Python、pip 或首次联网安装；显式选择昇腾包时另需下述受信运行环境。当前用于本地试用，未完成生产发布验收。
 
 ## 已有 Docker 容器内运行（独立构建选项）
 
-**仅适合新建实例、由同一管理员独占的可信 Linux 容器。** 同一容器内可运行默认实例与[命名实例](#同一容器中的命名实例)，各用独立发行目录。此模式不在容器里启动 Docker，也不是把普通包改为 root 运行。使用下文同架构制包流程，给 [release.py](release.py) 额外传 `--restricted`；要同时支持本地识别和设备配对，再传 `--recording-runtime cpu --earlink-checkout /private/authorized/EarLink`。没有私有 SDK 或模型的公共包不能凭配置获得对应功能。原生和 Compose 默认校验不变，失败不自动切换。本模式不接受 CUDA。
+**仅适合新建实例、由同一管理员独占的可信 Linux 容器。** 同一容器内可运行默认实例与[命名实例](#同一容器中的命名实例)，各用独立发行目录。此模式不在容器里启动 Docker，也不是把普通包改为 root 运行。使用下文同架构制包流程，给 [release.py](release.py) 额外传 `--restricted`；默认包含设备交换，要同时支持本地识别再传 `--recording-runtime cpu`。没有私有 SDK 或模型的公共包不能凭配置获得对应功能。原生和 Compose 默认校验不变，失败不自动切换。本模式不接受 CUDA。
 
 - 运行环境：小端 ARM64 或 x86-64、符合制包基线的 glibc、Linux seccomp、pidfd、close_range、可用的本地文件锁和 Unix socket；设备或录音要求 Landlock ABI ≥ 1。无需创建用户命名空间、特权容器、Docker socket 或宿主机挂载。不能同不受信的服务共用容器、PID 或网络命名空间。启用 Docker 默认 seccomp；需容器内 root 有 CHOWN、DAC_OVERRIDE、SETUID、SETGID、SETPCAP、KILL、SYS_CHROOT，不能以放宽默认策略代替预检。
 - 默认实例：管理员先为应用保留专用无登录用户和组 `10001:10001`（PostgreSQL 需能解析），另留设备组 10002、账号 UID/GID 200000–399999、录音 UID/GID 400000–499999，确认映射有效且没有既有进程或文件与这些保留身份冲突。启动器不修改系统账号。程序包、上级目录必须归 root 且无组或其他用户写权限；以 root 核对完整包摘要后，在新的私有容器中用 `tar --no-same-owner --same-permissions -xzf "$archive" -C /opt` 解压，确保应用用户能遍历程序树。严禁从业务可写路径执行。录音包的 `recording-jail/work` 必须为空、root:root 0711，运行时仅该目录下的本次任务可写。
@@ -79,7 +79,7 @@ cd ear-portable
 
 ## 最小发行与模块安装
 
-构建时给 `release.py` 传 `--core-only`，不要传 `--earlink-checkout`。默认构建仍带官方业务包。`--recording-only` 只装录音功能，和 `--core-only` 二选一；两者都可以另传 `--earlink-checkout` 添加设备交换。原材料浏览应用在官方组合中。 最小发行可以独立建号、登录、开通个人空间和管理空清单。按[模块安装与运行授权](../../../docs/proposals/portable-distributions.md#模块安装与运行授权)安装额外应用或配置离线识别。只替换程序，不删除账号目录；启停模块不等于卸载数据。
+最小包传 `--core-only --without-earlink`。默认构建带官方业务包，包括原材料浏览应用。`--recording-only` 只选录音业务，和 `--core-only` 二选一；这两个选项都不改变 EarLink 的安装选择。最小发行可以独立建号、登录、开通个人空间和管理空清单。按[模块安装与运行授权](../../../docs/proposals/portable-distributions.md#模块安装与运行授权)安装额外应用或配置离线识别。只替换程序，不删除账号目录；启停模块不等于卸载数据。
 
 ## 仓库外的站点配置
 
@@ -130,7 +130,7 @@ key_file = "/private/ear/key.pem"
 
 ## 可选多端同步
 
-使用发行方提供的**带设备交换的私有包**（有独立 `device-packages/`），不需要另装 SDK、系统服务或配置逐户映射。无此目录的基础包，或者未配置外部 HTTPS 来源时，不装配设备服务。已有便携实例先正常停机、完整备份三个根目录，再换包并沿用原配置。站点在上面的私有 TOML 中设置 `server.external_origin`，按需另加：
+使用发行方提供的**默认私有包**（有独立 `device-packages/`），不需要另装 SDK、系统服务或配置逐户映射。无此目录的基础包，或者未配置外部 HTTPS 来源时，不装配设备服务。已有便携实例先正常停机、完整备份三个根目录，再换包并沿用原配置。站点在上面的私有 TOML 中设置 `server.external_origin`，按需另加：
 
 ```toml
 [devices]
@@ -179,6 +179,7 @@ bind = "127.0.0.1:0"
 以下示例为 x86-64。ARM64 构建机使用 [CPython aarch64](https://github.com/astral-sh/python-build-standalone/releases/download/20260901/cpython-3.12.14%2B20260901-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz) 和 `nats-server-v2.11.15-linux-arm64.tar.gz`，输出名改为 `ear-portable-linux-aarch64.tar.gz`。不交叉编译。两种包的 `ARCHITECTURE` 应与 `uname -m` 一致。要随包交付录音处理，另加 `--recording-runtime cpu`；ARM64 不支持 CUDA。公开 ARM64 CI 检查基础包、数据库、消息服务、系统调用策略和解码器，并在断网命名实例的录音隔离环境中用锁定的 CPU 轮子验证 PyTorch 取种和 QNNPACK 动态量化前向计算。CI 不含私有 SDK、模型权重或 x86-64 专用 KVM 验收；部署前另验账号隔离、双端收件和真实模型的合成音频处理。
 
 ```sh
+export EARLINK_CHECKOUT=/private/authorized/EarLink
 sha=$(git rev-parse HEAD)
 archive=/private/out/ear-portable-linux-x86_64.tar.gz
 python3 deploy/portable/native/release.py --revision "$sha" --python-archive /path/to/python.tar.gz \
@@ -190,7 +191,9 @@ EAR_PORTABLE_SOURCE_COMMIT="$sha" EAR_PORTABLE_DATABASE_ARCHIVE="$archive" \
   uv run --locked pytest -q tests/test_portable_native*.py
 ```
 
-构建设备版时在上面的 `release.py` 命令另加 `--earlink-checkout /private/authorized/EarLink`。仅限受权本机构建机和可信提交。[固定子树导出器](../../fresh-host/build_device_image.py)核对对象与摘要；只读挂入构建容器的是导出归档而非 Git 仓库或凭据。成品含私有 SDK，须限制交付范围，不可上传到公开 CI。未提供该选项时仍构建不含 SDK 的基础包。
+原生及受限发行默认包含 EarLink。制包者设置 `EARLINK_CHECKOUT` 或传 `--earlink-checkout /private/authorized/EarLink`（命令行优先）；没有授权检出时构建失败，不自动下载。仅限受权本机构建机和可信提交。[固定子树导出器](../../fresh-host/build_device_image.py)核对对象与摘要；只读挂入构建容器的是导出归档而非 Git 仓库或凭据。成品含私有 SDK，须限制交付范围，不可上传到公开 CI。公开 CI 和无需设备交换的站点须显式传 `--without-earlink`，该选项忽略环境中的检出路径，不能与 `--earlink-checkout` 并用。
+
+跟随 `dev` 发布的站点：制包前执行 `git fetch origin dev`，将 `sha` 设为 `git rev-parse origin/dev` 的完整结果，不用未合入的功能分支。切换前重新核对远端分支，若有推进，重新评估差异并制包。受限版先排空任务，完整备份并保留回退程序；升级设备运行环境时保留原 `device/state`，由启动器从新包重建只读运行文件，不单独改写版本标记。切换后核对包内 `SOURCE_COMMIT`、设备镜像 `.release`、外层管理器的版本约束与远端提交一致，再验证账号、设备和已授权的录音服务。
 
 **设备验收**仅在全新可丢弃实例运行。用独立 HOME 和 XDG 根，默认配置位置设 `server.external_origin = "https://ear.example.test"`，端口与下例一致，`devices.bind` 选空闲固定回环端口；不配置中继。用相同环境启动和测试，另备 Node、Chromium 和装有锁定 `ear-device-exchange[worker]` 的测试 Python。驱动在本机模拟受信 HTTPS 入口，不连接实际域名；会创建账号并重启该实例，绝不能对个人站点运行。
 

@@ -1,4 +1,6 @@
-# Portable self-service accounts. Not the worker/development stack under deploy/.
+# Portable self-service accounts. Docker Compose auto-loads compose.override.yaml
+# (EarLink). Select -f compose.yaml explicitly for public CI or a device-free site.
+# This is not the worker/development stack under deploy/.
 x-api: &api
   build:
     context: .

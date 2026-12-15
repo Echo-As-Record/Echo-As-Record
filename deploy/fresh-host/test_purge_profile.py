@@ -56,6 +56,7 @@ def test_profile_rejects_unknown_and_preserves_previous_site_receipt(tmp_path, m
         state=tmp_path / "fresh",
         api_image=None,
         external_origin=None,
+        device_exchange=False,
         model_base=[],
         docker_socket="/fixture",
     )

@@ -1,9 +1,10 @@
-"""Device overlay: no access to the handoff, personal runtime or mutable controller files."""
+"""Default device overlay: no handoff, personal runtime or mutable controller access."""
 
 import json
 import os
 import runpy
 import secrets
+import shutil
 import socket
 import stat
 import subprocess
@@ -16,7 +17,8 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-OVERLAY = ROOT / "compose.devices.yaml"
+OVERLAY = ROOT / "compose.override.yaml"
+LEGACY_OVERLAY = ROOT / "compose.devices.yaml"
 SITE = "https://ear.example.test"
 MODULE = "/v1/admin/device-exchange/module"
 SETTINGS = "/v1/admin/device-exchange/settings"
@@ -37,7 +39,8 @@ def _check_mounts(worker):
     }
 
 
-def test_device_overlay_is_explicit_and_least_privilege():
+def test_default_device_overlay_is_compatible_and_least_privilege():
+    assert OVERLAY.resolve(strict=True) == LEGACY_OVERLAY
     spec = yaml.safe_load(OVERLAY.read_text())
     assert spec["networks"] == {"device_egress": {"driver": "bridge"}}
     services = spec["services"]
@@ -79,6 +82,85 @@ def test_device_overlay_is_explicit_and_least_privilege():
     _check_mounts(worker)
 
 
+def test_compose_default_legacy_and_public_config(tmp_path):
+    """Only render a synthetic checkout, never inspect images or start services."""
+    binary = os.environ.get("EAR_COMPOSE_BIN") or shutil.which("docker-compose")
+    if binary:
+        cli = [binary]
+    elif docker := shutil.which("docker"):
+        cli = [docker, "compose"]
+        if subprocess.run([*cli, "version"], capture_output=True, timeout=10).returncode:
+            pytest.skip("Compose plugin unavailable; set EAR_COMPOSE_BIN")
+    else:
+        pytest.skip("Compose CLI unavailable; set EAR_COMPOSE_BIN")
+
+    # Default discovery includes .env and compose.override.yaml. Do not inherit
+    # shell COMPOSE_FILE, profiles, site settings or an operator's real .env.
+    for source in (ROOT / "compose.yaml", LEGACY_OVERLAY, OVERLAY):
+        shutil.copyfile(source, tmp_path / source.name, follow_symlinks=False)
+    env = {key: os.environ[key] for key in ("PATH", "HOME", "DOCKER_CONFIG") if key in os.environ}
+    origin = "EAR_PORTABLE_EXTERNAL_HTTPS_ORIGIN"
+    image = "EAR_PORTABLE_DEVICE_IMAGE"
+    site = {origin: SITE + ":20001", image: "sha256:" + "a" * 64, "EAR_PORT": "18286"}
+
+    def render(*flags, variables=None, missing=None):
+        result = subprocess.run(
+            [*cli, "-p", "earconfigtest", *flags, "config", "--format", "json"],
+            cwd=tmp_path,
+            env=env | (variables or {}),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if missing:
+            assert result.returncode != 0 and missing in result.stderr
+            return None
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    base = ("-f", "compose.yaml")
+    legacy = (*base, "-f", LEGACY_OVERLAY.name)
+    for key in (origin, image):
+        incomplete = {k: v for k, v in site.items() if k != key}
+        render(variables=incomplete, missing=key)
+        render(*legacy, variables=site | {key: ""}, missing=key)
+
+    public = render(*base, "--env-file", os.devnull)
+    assert isinstance(public, dict)
+    assert set(public["services"]) == {"core", "bootstrap", "jail"}
+    assert set(public["networks"]) == {"default"}
+    assert "EAR_PORTABLE_DEVICE_COMPOSE" not in public["services"]["core"]["environment"]
+    assert origin not in public["services"]["bootstrap"]["environment"]
+    default = render(variables=site)
+    assert isinstance(default, dict)
+    assert default == render(*legacy, variables=site)
+    assert default["volumes"] == public["volumes"]
+    assert set(default["networks"]) == {"default", "device_egress"}
+    services = default["services"]
+    assert set(services) == {*public["services"], "devices"}
+    assert services["jail"] == public["services"]["jail"]
+    init = services["bootstrap"]
+    assert init["network_mode"] == "none" and init["command"] == ["bootstrap-devices"]
+    assert init["environment"] == {origin: site[origin], "EAR_PORT": site["EAR_PORT"]}
+    core = services["core"]
+    assert core["environment"] == {**init["environment"], "EAR_PORTABLE_DEVICE_COMPOSE": "1"}
+    assert core["volumes"] == public["services"]["core"]["volumes"]
+    assert core["ports"][0]["host_ip"] == "127.0.0.1"
+    worker = services["devices"]
+    assert worker["image"] == site[image] and worker["pull_policy"] == "never"
+    assert set(worker["networks"]) == {"device_egress"} and not worker.get("ports")
+    _check_mounts(worker)
+
+    dotenv = tmp_path / ".env"
+    dotenv.write_text("".join(f"{k}={v}\n" for k, v in site.items()))
+    assert render() == default
+    assert render(variables={"COMPOSE_FILE": "compose.yaml"}) == render(*base)
+    assert render(*base, "--env-file", os.devnull) == public
+    dotenv.write_text("COMPOSE_FILE=compose.yaml\n")
+    assert render() == public
+    assert render("--env-file", os.devnull, variables=site) == default
+
+
 def test_overlay_bootstrap_is_restart_safe_and_refuses_unsafe_roots(tmp_path):
     install = runpy.run_path(str(ROOT / "deploy/portable/compose_server.py"))["bootstrap_devices"]
     for origin in (None, "http://ear.example.test", SITE + "/", "https://EXAMPLE.test"):
@@ -104,6 +186,35 @@ def test_overlay_bootstrap_is_restart_safe_and_refuses_unsafe_roots(tmp_path):
     (data / "devices/state").symlink_to(data / "devices/saved")
     with pytest.raises(ValueError):
         install(tmp_path, 18186, SITE)
+
+
+def test_device_bootstrap_preserves_public_installation_and_transferred_handoff(tmp_path):
+    from ear_api.portable_bootstrap import initialize
+
+    for name in ("data", "config", "handoff"):
+        (tmp_path / name).mkdir(mode=0o700)
+    data = tmp_path / "data"
+    config = tmp_path / "config/api.json"
+    handoff = tmp_path / "handoff/owner.json"
+    initialize(data, config, handoff, 18286)
+    assert handoff.resolve(strict=True) == tmp_path / "handoff/owner.json"
+    handoff.unlink()  # The original owner already transferred their credential.
+    accounts = data / "identity/accounts.json"
+
+    def identity():
+        # Reads may update atime; the original descriptors must not be reissued.
+        return [(s.st_ino, s.st_mtime_ns) for s in (config.stat(), accounts.stat())]
+
+    original = identity()
+    install = runpy.run_path(str(ROOT / "deploy/portable/compose_server.py"))["bootstrap_devices"]
+    with pytest.raises(ValueError):
+        install(tmp_path, 18286, None)
+    assert not (data / "devices").exists()
+    install(tmp_path, 18286, SITE + ":20001")
+    initialize(data, config, handoff, 18286)  # Switching back does not reset the site.
+    assert (data / "devices/control").is_dir()
+    assert not handoff.exists()
+    assert identity() == original
 
 
 def test_build_uses_locked_archive_only_on_local_default_builder(tmp_path, monkeypatch):
@@ -177,6 +288,8 @@ def test_real_isolated_device_lifecycle(tmp_path):
     )
     isolate = tmp_path / "isolate.yaml"
     isolate.write_text("networks:\n  device_egress:\n    internal: true\n")
+    # Explicit -f turns off auto-discovery. Include the default device overlay
+    # exactly once before the isolated network override.
     compose = [
         *cli,
         "compose",

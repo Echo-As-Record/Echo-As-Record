@@ -351,7 +351,11 @@ def main():
     p.add_argument("--nats-archive", type=Path, help="bundle the pinned NATS server and license")
     p.add_argument("--bwrap-source", type=Path, help="build the pinned unprivileged worker helper")
     p.add_argument("--source-revision", help="commit exported by release.py")
-    p.add_argument("--device-sdk", type=Path, help="private pinned SDK archive from release.py")
+    devices = p.add_mutually_exclusive_group(required=True)
+    devices.add_argument(
+        "--device-sdk", type=Path, help="private pinned SDK archive from release.py"
+    )
+    devices.add_argument("--without-earlink", action="store_true", help="public build without SDK")
     profiles = p.add_mutually_exclusive_group()
     profiles.add_argument(
         "--recording-only",

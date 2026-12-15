@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 
-def probe(site, docker):
+def probe(site, docker, *, earlink_checkout=None):
     here = Path(__file__).resolve().parent
     state = Path(json.loads(site.read_text())["state"]).expanduser()
     if os.path.lexists(state):
@@ -25,8 +25,11 @@ def probe(site, docker):
         docker,
     ]
 
-    def once():
-        p = subprocess.run(argv, capture_output=True, text=True)
+    def once(*, initial=False):
+        source = (
+            ["--earlink-checkout", str(earlink_checkout)] if initial and earlink_checkout else []
+        )
+        p = subprocess.run([*argv, *source], capture_output=True, text=True)
         if p.returncode:
             raise ValueError("bootstrap failed: " + p.stderr.strip())
         return json.loads(p.stdout)
@@ -44,7 +47,7 @@ def probe(site, docker):
             )
         }
 
-    first = once()
+    first = once(initial=True)
     previous = evidence()
     second = once()
     if first != second or previous != evidence():
@@ -64,5 +67,9 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--site", required=True, type=Path)
     p.add_argument("--docker", default="docker")
+    p.add_argument(
+        "--earlink-checkout", type=Path, help="authorized SDK checkout for first boot only"
+    )
     args = p.parse_args()
-    print(json.dumps(probe(args.site, args.docker), indent=2))
+    result = probe(args.site, args.docker, earlink_checkout=args.earlink_checkout)
+    print(json.dumps(result, indent=2))
