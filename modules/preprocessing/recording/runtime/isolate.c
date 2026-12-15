@@ -85,18 +85,30 @@ static void private_net(void) {
 
 #endif
 
-static void restrict_calls(int cuda) {
+static void restrict_calls(int cuda, int decoder) {
+#ifdef EAR_CHROOT_CPU
+    /* glibc NPTL and the pinned static musl decoder differ only by the
+     * obsolete CLONE_DETACHED bit. Never extend the model's thread ABI. */
+    const unsigned nptl = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD |
+                          CLONE_SYSVSEM | CLONE_SETTLS | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID;
+#else
+    (void)decoder;
+#endif
     struct sock_filter code[] = {
         LOAD(arch), BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, NATIVE_ARCH, 1, 0),
         BPF_STMT(BPF_RET|BPF_K, SECCOMP_RET_KILL_PROCESS), LOAD(nr),
         /* libc falls back to clone for pthreads. No processes or new namespaces. */
         BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, SYS_clone3, 0, 1),
         BPF_STMT(BPF_RET|BPF_K, SECCOMP_RET_ERRNO|ENOSYS),
-        BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, SYS_clone, 0, 4), LOAD(args[0]),
 #ifdef EAR_CHROOT_CPU
-        /* Exactly glibc NPTL flags; no namespace, ptrace or process creation. */
-        BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, 0x3d0f00, 1, 0),
+        BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, SYS_clone, 0, 7), LOAD(args[0]),
+        BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, nptl, 1, 0),
+        BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, decoder ? nptl | CLONE_DETACHED : nptl, 0, 2),
+        /* Both supported ABIs are little-endian; reject nonzero upper flags. */
+        BPF_STMT(BPF_LD|BPF_W|BPF_ABS, offsetof(struct seccomp_data, args[0]) + 4),
+        BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, 0, 1, 0),
 #else
+        BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, SYS_clone, 0, 4), LOAD(args[0]),
         BPF_JUMP(BPF_JMP|BPF_JSET|BPF_K, CLONE_THREAD, 1, 0),
 #endif
         BPF_STMT(BPF_RET|BPF_K, SECCOMP_RET_ERRNO|EPERM),
@@ -188,7 +200,7 @@ int main(int argc, char **argv) {
     REQUIRE(!syscall(SYS_landlock_restrict_self, rules, 0));
     close(rules);
     char *env[] = {"HOME=.", "TMPDIR=.", "LANG=C.UTF-8", "EAR_CHROOT_CPU=1", NULL};
-    restrict_calls(0);
+    restrict_calls(0, !model);
     execve(args[0], args, env);
     return 125;
 }
@@ -286,7 +298,7 @@ int main(int argc, char **argv) {
     REQUIRE(!syscall(SYS_landlock_restrict_self, rules, 0)); close(rules);
     char *env[] = {"HOME=.", "TMPDIR=.", "HF_HUB_OFFLINE=1", "TRANSFORMERS_OFFLINE=1",
         "OMP_NUM_THREADS=2", "OPENBLAS_NUM_THREADS=2", "MKL_NUM_THREADS=2", "LANG=C.UTF-8", NULL};
-    restrict_calls(cuda);
+    restrict_calls(cuda, !model);
     execve(args[0], args, env);
     return 125;
 }

@@ -38,11 +38,20 @@ def _call_budget(interval: Interval) -> int:
 def validate(options: dict) -> None:
     profile = options.get("recording_profile")
     if (
-        set(options) != {"recording_profile"}
+        set(options) - {"recording_profile", "previous_recording_sha256"}
         or not isinstance(profile, str)
         or not NATIVE_PROFILE.fullmatch(profile)
     ):
         raise ValueError("approved recording profile required")
+    if "previous_recording_sha256" in options:
+        previous = options["previous_recording_sha256"]
+        if (
+            not isinstance(previous, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", previous)
+            or not re.fullmatch(r"local-[0-9a-f]{64}", profile)
+            or profile == "local-" + previous
+        ):
+            raise ValueError("distinct previous local recording digest required")
 
 
 def bind_release(_directory: Path, options: dict) -> dict:
@@ -190,10 +199,21 @@ class _Tasks:
         return "processed"
 
 
-def transcript_tasks(client: RemoteStorageClient, *, rule_id: str, adapter_version: str) -> _Tasks:
+def transcript_tasks(
+    client: RemoteStorageClient,
+    *,
+    rule_id: str,
+    adapter_version: str,
+    previous_recording_sha256: str | None = None,
+) -> _Tasks:
     if client.module != "extraction":
         raise ValueError("extraction account binding required")
-    return _Tasks(client, PortableRecordingNotes(rule_id=rule_id, adapter_version=adapter_version))
+    notes = PortableRecordingNotes(
+        rule_id=rule_id,
+        adapter_version=adapter_version,
+        previous_recording_sha256=previous_recording_sha256,
+    )
+    return _Tasks(client, notes)
 
 
 def run(context) -> str:

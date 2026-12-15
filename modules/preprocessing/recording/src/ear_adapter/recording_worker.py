@@ -34,6 +34,7 @@ from ear_adapter.recording_intake import (
     DECODED_END_KEY,
     PUBLISHED_AUDIO_REF_KEY,
     PublicationRejected,
+    RecordingDurationMismatch,
     RecordingJob,
     media_end_tolerance,
 )
@@ -82,7 +83,7 @@ class NativeRecordingPreparation:
                 abs(datetime.fromisoformat(job.ended_at) - end)
                 > media_end_tolerance(job.collection_channel_id, job.media_type)
             ):
-                raise ValueError("recording end does not match decoded media")
+                raise RecordingDurationMismatch("recording end does not match decoded media")
             capture = CaptureInput(
                 capture_id=job.id,
                 group_id=job.id,

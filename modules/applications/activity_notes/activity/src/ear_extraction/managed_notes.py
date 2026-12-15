@@ -14,7 +14,7 @@ from ear_contracts.native_audio import (
     parse_task_placement,
 )
 from ear_contracts.sequential import SequentialRecord
-from pydantic import field_validator
+from pydantic import Field, field_validator
 
 from ear_extraction.domain import Blocked, Interval, Model
 from ear_extraction.source_evidence import EvidenceRecord
@@ -88,6 +88,8 @@ class PortableRecordingNotes(ManagedRecordingNotes):
     # Keep enough room for the provider's JSON-message envelope/second escaping layer.
     max_request_bytes: ClassVar[int] = 120 * 1024
     approved_interval: Interval | None = None
+    # Only an operator-pinned predecessor, never discovered from stored evidence.
+    previous_recording_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
     def blocks(
         self, raw: list[EvidenceRecord], interval: Interval
@@ -122,7 +124,14 @@ class PortableRecordingNotes(ManagedRecordingNotes):
         task = parse_task_placement("ear-native/" + row.preprocessor_version)
         return bool(
             task
-            and task[0] == self.adapter_version
+            and (
+                task[0] == self.adapter_version
+                or (
+                    self.previous_recording_sha256 is not None
+                    and task[0]
+                    == f"{NATIVE_ADAPTER_VERSION}+local-{self.previous_recording_sha256}"
+                )
+            )
             and row.payload.get("source_system") == "ear-native"
             and (row.payload.get("model_version") == NPU_MODEL_VERSION)
             == (task[1] == NPU_PLACEMENT)

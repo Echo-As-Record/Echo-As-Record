@@ -178,6 +178,49 @@ def test_duplex_pipelined_client(tmp_path, monkeypatch):
     assert not any((tmp_path / "work").iterdir())
 
 
+@pytest.mark.skipif(not shutil.which("gcc"), reason="requires a native C compiler")
+def test_exact_restricted_thread_flags(tmp_path):
+    # An older filter makes every clone harmless. The newer production filter's
+    # EPERM takes precedence over EAGAIN only for a denied combination.
+    source = r"""
+#define EAR_CHROOT_CPU
+#define main jail_entry
+#include "isolate.c"
+#undef main
+static int check(unsigned long flags, int error) {
+    return syscall(SYS_clone, flags, 0, 0, 0, 0) == -1 && errno == error;
+}
+int main(int argc, char **argv) {
+    struct sock_filter guard[] = {
+        LOAD(nr), BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, SYS_clone, 0, 1),
+        BPF_STMT(BPF_RET|BPF_K, SECCOMP_RET_ERRNO|EAGAIN),
+        BPF_STMT(BPF_RET|BPF_K, SECCOMP_RET_ALLOW)
+    };
+    struct sock_fprog p = {.len = 4, .filter = guard};
+    REQUIRE(!prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0));
+    REQUIRE(!prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &p));
+    int decoder = argc > 1;
+    restrict_calls(0, decoder);
+    REQUIRE(check(0x3d0f00, EAGAIN));
+    REQUIRE(check(0x7d0f00, decoder ? EAGAIN : EPERM));
+    for (int bit = 0; bit < 64; bit++) {
+        if ((1UL << bit) == CLONE_DETACHED) continue;
+        REQUIRE(check(0x3d0f00 ^ (1UL << bit), EPERM));
+        REQUIRE(check(0x7d0f00 ^ (1UL << bit), EPERM));
+    }
+    REQUIRE(check(SIGCHLD, EPERM));
+    REQUIRE(syscall(SYS_clone3, NULL, 0) == -1 && errno == ENOSYS);
+    return 0;
+}
+"""
+    test = tmp_path / "threads"
+    subprocess.run(
+        ["gcc", "-O2", "-I", HERE, "-xc", "-", "-o", test], input=source.encode(), check=True
+    )
+    for args in ([], ["decoder"]):
+        subprocess.run([test, *args], timeout=5, check=True)
+
+
 _FIXTURE = r"""
 #define _GNU_SOURCE
 #include <unistd.h>
