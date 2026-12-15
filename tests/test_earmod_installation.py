@@ -129,3 +129,69 @@ def test_revalidation_and_failed_enable_leave_operator_state_intact(tmp_path, mo
     with pytest.raises((OSError, ValueError)):
         manage("info")
     assert Path(slot).read_bytes() == blob
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "missing",
+        "extra",
+        "wrong-app",
+        "worker-id",
+        "grant",
+        "optional",
+        "provider",
+        "record",
+        "version",
+    ],
+)
+def test_worker_is_bound_to_reviewed_application_and_abi(change):
+    blob = build("activity_notes")
+    assert build("activity_notes") == blob
+    worker = earmod.load(blob, _digest(blob)).worker
+    assert worker is not None and worker.provider == "ear_extraction.portable"
+    parts = _contents(blob)
+    key = next(k for k in parts if k.startswith("worker/") and k.endswith(".whl"))
+    manifest = json.loads(parts["worker/manifest.json"])
+    if change == "missing":
+        del parts[key]
+    elif change == "extra":
+        parts["worker/start.py"] = b"pass"
+    elif change == "wrong-app":
+        parts = _contents(build(APP)) | {k: v for k, v in parts.items() if k.startswith("worker/")}
+    elif change in ("provider", "record"):
+        wheel = _contents(parts[key])
+        entry = next(k for k in wheel if k.endswith("/entry_points.txt"))
+        wheel[entry] = wheel[entry].replace(b".portable", b".domain")
+        record = next(k for k in wheel if k.endswith("/RECORD"))
+        if change == "provider":
+            del wheel[record]
+            wheel[record] = earmod.wheel_record(wheel, record)
+        parts[key] = earmod.archive(wheel)
+    else:
+        if change == "worker-id":
+            manifest["metadata"]["id"] = "other"
+        elif change == "version":
+            manifest["metadata"]["version"] = "0.2.0"
+        elif change == "optional":
+            manifest["bindings"]["requires"][0]["optional"] = True
+        else:
+            manifest["bindings"]["requires"][0]["name"] = "storage.recording_publish"
+        parts["worker/manifest.json"] = json.dumps(manifest).encode()
+    modified = _pack(parts)
+    with pytest.raises(ValueError):
+        earmod.load(modified, _digest(modified))
+
+
+def test_activity_slot_needs_unambiguous_activation_id(tmp_path):
+    name = "activity_notes"
+    blob = build(name)
+    pins = {name: _digest(blob)}
+    for suffix in ["enabled", "enabled.a", "enabled." + "f" * 32 + ".more", "disabled." + "e" * 32]:
+        root = tmp_path / suffix
+        root.mkdir()
+        slot = root / f"{name}.{suffix}"
+        slot.write_bytes(blob)
+        slot.chmod(0o600)
+        with pytest.raises(official_apps.InstallationError):
+            official_apps._snapshot(root, pins)

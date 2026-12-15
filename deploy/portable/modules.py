@@ -14,9 +14,11 @@ from typing import Protocol
 
 import provision_accounts as pa
 from ear_api.account_module_controls import AccountModuleControls
+from ear_api.application_policy import ACTIVITY_SERVICES, ACTIVITY_TOOL
 from ear_api.builtins import provider
 from ear_api.managed_extensions import load_managed_catalog
 from ear_api.module_manifests import discover_internal_modules
+from ear_api.official_apps import separate_activity
 from ear_api.runtime_projection import RuntimeLane
 from ear_api.storage_socket import PrivateStorageRoot
 from ear_module_sdk.bindings import Bindings, MissingCapability, Service, resolve_bindings
@@ -177,6 +179,13 @@ def installations(config: dict, catalog, *, source):
                 raise ValueError("source requires a compatible material worker")
         if grant.get("materials") and source is None:
             continue  # Explicitly required route must not degrade to Web-only.
+        if catalog[name].activation_id is not None:
+            # Site grants bypass bind_release. Do not advertise a manual action
+            # with an unusable evidence profile or strand a new confirmation.
+            try:
+                adapter.validate(grant["options"])
+            except ValueError:
+                continue
         yield Installation(
             name,
             adapter,
@@ -458,9 +467,19 @@ def configure(backend, data: Path, *, source=None, bundle: Path | None = None):
         profile if profile is not None else json.loads((bundle / "module-grants.json").read_bytes())
     )
     workers = snapshot.get("modules", {})
-    catalog = load_managed_catalog(
-        None, (), workers=tuple(workers) if isinstance(workers, dict) else ()
-    )
+    approved = set(workers) if isinstance(workers, dict) else set()
+    if separate_activity() and ACTIVITY_TOOL in approved:
+        # A partial or legacy grant is not permission to import the optional
+        # worker or publish a manual submit action. Validate grants below as usual.
+        grant = workers[ACTIVITY_TOOL]
+        if not (
+            snapshot.get("version") == 2
+            and isinstance(grant, dict)
+            and grant.get("accept_new") is True
+            and grant.get("services") == ACTIVITY_SERVICES
+        ):
+            approved.remove(ACTIVITY_TOOL)
+    catalog = load_managed_catalog(None, (), workers=approved)
     if profile is not None:
         candidates = installations(profile, catalog, source=source)
     else:

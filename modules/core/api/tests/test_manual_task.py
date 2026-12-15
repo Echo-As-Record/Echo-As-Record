@@ -430,3 +430,58 @@ def test_manual_action_rejects_more_than_one_day_without_receipting(manual_lane)
         == 404
     )
     assert not storage.receipts
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("rotate", [False, True])
+def test_retry_after_reservation_before_storage_is_bound_to_activation(
+    manual_lane, tmp_path, monkeypatch, legacy, rotate
+):
+    storage, config, _, _, _, _, route, interval = manual_lane
+    worker = load_managed_catalog(None, (), workers=("activity",))["activity"]
+
+    def reopen(nonce):
+        catalog = {"activity": replace(worker, activation_id=nonce)}
+        controls = AccountModuleControls(tmp_path / "controls", "slot", catalog, owner="owner")
+        return controls, TestClient(
+            create_app(
+                config,
+                installed_catalog=catalog,
+                account_controls=controls,
+                production_multiuser=True,
+            )
+        )
+
+    def send(web, rid):
+        if legacy:
+            return web.post("/v1/feedback", json=_post_body(rid, interval), headers=headers())
+        body = {
+            "request_id": rid,
+            "expected_revision": 2,
+            "global_revision": 1,
+            "confirm": True,
+            "interval": interval,
+        }
+        return web.post(route + "/actions/submit", json=body, headers=headers())
+
+    def offline(*args):
+        raise GatewayError(503, "storage_unavailable")
+
+    retry = new_id()
+    controls, first = reopen("a" * 32)
+    bound = controls.bind_for_task("activity")()
+    assert bound is not None
+    with first, monkeypatch.context() as patch:
+        patch.setattr("ear_api.manual_task.submit_feedback", offline)
+        assert send(first, retry).status_code == 503
+        ticket = controls.manual_ticket("activity", bound)
+        assert ticket and ticket.state == "reserved" and not storage.receipts
+    controls, restarted = reopen(("b" if rotate else "a") * 32)
+    with restarted:
+        if rotate:
+            assert send(restarted, retry).status_code == 409
+            assert not storage.receipts and controls.manual_ticket("activity", bound) is None
+            retry = new_id()
+        response = send(restarted, retry)
+        assert response.status_code == 202 and len(storage.receipts) == 1
+        assert controls.confirmed_request("activity", bound) == response.json()["feedback_id"]

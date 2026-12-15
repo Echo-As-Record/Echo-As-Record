@@ -9,7 +9,6 @@ from typing import Any, cast
 import httpx
 import pytest
 from ear_contracts import DataChanged, new_id
-from ear_extraction.demo import fixture_registry
 from ear_extraction.domain import Command, Interval, Rule
 from ear_extraction.managed_notes import PortableRecordingNotes
 from ear_extraction.model_io import SYSTEM
@@ -82,8 +81,12 @@ class Provider:
         return ProviderResult({"body_md": "synthetic note", "evidence_ids": ids})
 
 
-def account_fixture(subject, *, end=END):
-    store = MemoryStorage(fixture_registry())
+def account_fixture(subject, *, end=END, registry=None):
+    if registry is None:
+        from ear_extraction.demo import fixture_registry
+
+        registry = fixture_registry()
+    store = MemoryStorage(registry)
     rule = new_id()
     value = Rule(scope="synthetic recording", instruction="Write notes").model_dump(mode="json")
     store.client("extraction").write([Create("rule", rule, value)], Context.system()).check()
@@ -137,8 +140,12 @@ def test_missing_invalid_or_excessive_scope_stays_off(changes):
 
 
 def test_authorized_manual_interval_with_account_gateway(tmp_path):
-    store, remote, tasks, evidence = account_fixture("one")
-    other_store, _, other_tasks, other_evidence = account_fixture("two")
+    exercise_account_gateway(tmp_path)
+
+
+def exercise_account_gateway(tmp_path, *, registry=None):
+    store, remote, tasks, evidence = account_fixture("one", registry=registry)
+    other_store, _, other_tasks, other_evidence = account_fixture("two", registry=registry)
     provider = Provider()
     routes = []
 

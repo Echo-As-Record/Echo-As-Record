@@ -31,10 +31,19 @@ class ManualReceipts(BaseModel):
 
 
 def fingerprint(
-    module: str, system: Mapping[str, SettingValue], account: Mapping[str, SettingValue]
+    module: str,
+    system: Mapping[str, SettingValue],
+    account: Mapping[str, SettingValue],
+    *,
+    activation_id: str | None = None,
 ) -> str:
+    # Keep existing bundled receipts byte-compatible. A new activation cannot
+    # admit work confirmed under either the bundled worker or an older slot.
+    inputs: list[object] = [module, dict(system), dict(account)]
+    if activation_id is not None:
+        inputs.append(activation_id)
     data = json.dumps(
-        [module, dict(system), dict(account)],
+        inputs,
         separators=(",", ":"),
         sort_keys=True,
         allow_nan=False,

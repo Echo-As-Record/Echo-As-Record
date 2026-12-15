@@ -81,6 +81,7 @@ def test_portable_stored_transcripts_to_notes(tmp_path, monkeypatch):
         control.activate(bundle, data, conf / "api.json", open_cluster, compose=False) as (
             app,
             watch,
+            _make_app,
         ),
         TestClient(app, base_url=origin) as api,
     ):
@@ -128,7 +129,7 @@ def test_portable_stored_transcripts_to_notes(tmp_path, monkeypatch):
                 headers=a,
                 json={
                     "enabled": True,
-                    "expected_revision": 1,
+                    "expected_revision": 2,  # inherited application revision
                     "values": {
                         "allow_model_calls": True,
                         "window_start": interval["start"],
@@ -208,12 +209,20 @@ def test_portable_stored_transcripts_to_notes(tmp_path, monkeypatch):
         assert "succeeded" in api.get(status, headers=a).text
         assert api.get(status, headers=b).status_code == 404
         assert len(upstream.requests) == 6
+        # The tool inherits the app switch. Revoke model consent, not browsing.
         assert (
             api.put(
-                endpoint + "activity", headers=a, json={"enabled": False, "expected_revision": 2}
+                endpoint + "activity",
+                headers=a,
+                json={
+                    "enabled": True,
+                    "expected_revision": detail["revision"],
+                    "values": {**detail["values"], "allow_model_calls": False},
+                },
             ).status_code
             == 200
         )
+        assert runner.invoke(worker, "alpha", backend.live["alpha"]) == "idle"
         notes = api.get("/v1/apps/activity_notes/records/artifact", headers=a)
         assert notes.status_code == 200 and "synthetic sentence" in notes.text
         assert len(notes.json()["items"]) == 3

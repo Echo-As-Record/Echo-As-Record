@@ -40,6 +40,13 @@ EAR_DISPOSABLE_CONTAINER=yes /opt/ear-next/python/bin/python3.12 -BSu /accept_re
 
 检查五账号恢复、运行中和非管理员命令拒绝、篡改拒绝、实例和账号两级开关、卸载重装、旧查询与应用查询、程序树摘要。监管线程失败须停止服务，只保留首个故障位置，不记录异常正文，见[脱敏回归](../tests/test_restricted_supervision.py)。私有设备 SDK、实际上传、ARM64 设备与 NPU 负载必须分开验证。
 
+### 活动与笔记：读写分离
+
+[独立活动回归](../tests/test_earmod_activity.py)每次用新解释器从同一个临时安装目录启动。对照未安装、停用、只读、部分和完整运行授权，核对有内容的旧/新查询、活动历史版本、笔记、普通重启时同请求幂等、重新启用与重装时旧确认失效。使用密封包中的 worker、合成模型与内存 Storage 验证同窗旧请求不被认领、两账号隔离和笔记写入。[制品测试](../tests/test_earmod_installation.py)另核对工作清单、入口、授权、版本和 wheel 完整性。
+
+- 普通精简包：上面的 `EAR_PORTABLE_CORE_ARCHIVE` 验收对两个应用分别运行。带写入端时另构建普通 `--separate-activity --without-earlink` 完整包，用 `EAR_PORTABLE_ACTIVITY_ARCHIVE=/absolute/path/to/host.tar.gz uv run pytest -q tests/test_earmod_release.py::test_standalone_activity_in_real_account_lanes` 验证。子进程隔离可编辑依赖，加载发行内 API 与已安装的两个 wheel，复用下节真实账号隔离场景和合成模型。只用可信的本地测试归档，不得传入已有实例。
+- 受限双分离：在上述受限命名实例构建参数上加 `--separate-activity`，不加录音运行时。除时序记录外，按[制包说明](../deploy/portable/native/README.md#单独安装活动与笔记)生成 `activity_notes.earmod`，同样复制为容器内 root 所有的 0400 常规文件。验收命令末尾追加 `--activity /activity_notes.earmod`，核对空目录、分别与联合启用、不同账号偏好、停用重装、查询与资源、未授权时两个提取入口拒绝及槽代际。随后在同一测试容器写入仅含合成录音版本和两个执行端口的站点授权，提交一次手动请求。核对重启保留同一确认，卸载仍能查询原状态，重装不认领旧请求，回执文件不变。不配置模型、无转写，不验证实际生成。
+
 ## 便携发行的账号能力绑定
 
 先运行[陌生服务对与账号隔离](../tests/test_portable_optional_accounts.py)、[应用查询授权](../modules/core/api/tests/test_application_queries.py)、[显式手动请求](../modules/core/api/tests/test_manual_task.py)及[模型专用端口](../tests/test_portable_model_provider.py)。检查两个账号的独立私有目录、未授予/错误版本拒绝、撤权与任务结束后旧句柄失效，以及历史记录查询不触发生产者。
