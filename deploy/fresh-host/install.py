@@ -126,8 +126,7 @@ def worker_selector(value):
     )
 
 
-def site_inputs(args) -> dict:
-    root = args.state
+def check_state_path(root):
     require(
         root.is_absolute()
         and root == root.resolve()
@@ -141,6 +140,11 @@ def site_inputs(args) -> dict:
         managed.st_uid == os.getuid() and not managed.st_mode & 0o022,
         "operator home ownership/mode invalid",
     )
+
+
+def site_inputs(args, *, installed=None) -> dict:
+    root = args.state
+    check_state_path(root)
     name = "ear-" + hashlib.sha256(os.fsencode(root)).hexdigest()[:12]
     require(
         not args.api_image or re.fullmatch("sha256:[0-9a-f]{64}", args.api_image),
@@ -152,17 +156,14 @@ def site_inputs(args) -> dict:
         "invalid reserved_ports",
     )
     device = getattr(args, "device_exchange", None)
-    if device is None:
-        # No source artifact means the existing default stays core-only. A publisher
-        # can preselect a worker by immutable digest in the site's release profile.
-        device = bool(
-            getattr(args, "device_worker_image", None) or getattr(args, "earlink_checkout", None)
-        )
-    require(
-        type(device) is bool and (not device or args.external_origin),
-        "device exchange requires an external HTTPS origin",
-    )
     worker = getattr(args, "device_worker_image", None)
+    checkout = getattr(args, "earlink_checkout", None)
+    if device is None:
+        # Only a new generation gets the new default. A protected legacy receipt
+        # without the field is a core-only generation, even without HTTPS.
+        device = installed is None or installed.get("device_exchange") is True
+    require(type(device) is bool, "device_exchange must be a boolean")
+    require(device or checkout is None, "device_exchange=false conflicts with --earlink-checkout")
     require(
         worker is None or (device and worker_selector(worker)),
         "invalid immutable device worker image",
@@ -174,8 +175,15 @@ def site_inputs(args) -> dict:
     )
     require(
         not profile or device == (profile == "account-purge-earlink-v1"),
-        "lifecycle profile and explicit device composition disagree",
+        "lifecycle profile and device composition disagree: account-purge-v1 requires "
+        "device_exchange=false; use account-purge-earlink-v1 with devices",
     )
+    if device and installed is None:
+        require(worker or checkout, DEVICE_IMAGE_REQUIRED)
+        require(not (worker and checkout), "select one device module source")
+        if checkout is not None:
+            require(Path(checkout).is_dir(), "--earlink-checkout requires an existing directory")
+    require(not device or args.external_origin, "device exchange requires an external HTTPS origin")
     return dict(
         **({"lifecycle_profile": profile} if profile else {}),
         **(
@@ -556,6 +564,62 @@ with httpx.Client(transport=httpx.HTTPTransport(uds='/api/api.sock'),
     return containers
 
 
+def check_checkout(checkout):
+    # Reject an unrelated/incomplete clone before creating an interrupted generation.
+    # Do not fetch missing objects, invoke credential helpers or echo Git diagnostics.
+    # The build still validates the full exported package against its pinned SHA-256.
+    import build_device_image as builder
+
+    result = subprocess.run(
+        [
+            "git",
+            "--no-replace-objects",
+            "-C",
+            checkout,
+            "rev-parse",
+            "--verify",
+            f"{builder.PIN}:examples/pc",
+        ],
+        env={"PATH": "/usr/bin:/bin", "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1"},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    require(
+        result.returncode == 0 and result.stdout.strip() == builder.TREE.encode("ascii"),
+        "--earlink-checkout must contain the reviewed EarLink revision",
+    )
+
+
+def check_operator_socket(sock):
+    require(
+        os.getuid() == os.getgid() == 1000,
+        "current mapped backend requires operator uid/gid 1000",
+    )
+    require(
+        sock.is_absolute()
+        and sock == sock.resolve()
+        and stat.S_ISSOCK(sock.lstat().st_mode)
+        and sock.stat().st_uid == os.getuid(),
+        "expected an operator-owned rootless Unix socket",
+    )
+
+
+def plan(site, *, existing):
+    creates = ["private PostgreSQL", "managed Web/API", "owner credential", "host execution lock"]
+    if site.get("device_exchange"):
+        creates.append("EarLink device module")
+    return {
+        "stage": "plan",
+        "site": site,
+        "creates": [] if existing else creates,
+        "device_module_packaged": bool(site.get("device_exchange")),
+        "device_module_enabled": None if existing and site.get("device_exchange") else False,
+        "starts_account_workers": False,
+        "publishes_ports": False,
+    }
+
+
 def main(args):
     if args.action == "bootstrap":
         # Each persisted stage owns its own lock. Restart uses the very same checks.
@@ -566,8 +630,6 @@ def main(args):
         if os.path.lexists(args.state / "host/account-service.json"):
             return {"install": installed, "accounts": stage("enable-accounts")}
         return {"install": installed, "prepare-runtime": stage("prepare-runtime")}
-    site = site_inputs(args)
-    cfg = config(site)
     root = args.state
     checkout = getattr(args, "earlink_checkout", None)
     selected = getattr(args, "worker_image", None)
@@ -579,45 +641,27 @@ def main(args):
         )
     else:
         require(selected is None, "--worker-image requires update-device-worker")
-    if args.action == "install" and site.get("device_exchange") and not os.path.lexists(root):
-        require(site.get("device_worker_image") or checkout, DEVICE_IMAGE_REQUIRED)
-        require(
-            not (site.get("device_worker_image") and checkout), "select one device module source"
-        )
-    if args.action == "plan":
-        return {
-            "stage": "plan",
-            "site": site,
-            "creates": [
-                "private PostgreSQL",
-                "managed Web/API",
-                "owner credential",
-                "host execution lock",
-            ],
-            "device_module_packaged": bool(site.get("device_exchange")),
-            "device_module_enabled": False,
-            "starts_account_workers": False,
-            "publishes_ports": False,
-        }
-    require(
-        os.getuid() == os.getgid() == 1000, "current mapped backend requires operator uid/gid 1000"
-    )
+    # Validate the source choice before creating state or consulting Docker. Never
+    # switch from verification to creation if an existing state disappears.
+    new_inputs = None
+    if os.path.lexists(root):
+        check_state_path(root)
+    else:
+        require(args.action in ("plan", "install"), "no existing installation to verify or update")
+        new_site = site_inputs(args)
+        new_inputs = new_site, config(new_site)
+        if args.action == "plan":
+            return plan(new_site, existing=False)
+    sys.path.insert(0, str(HERE))
+    if new_inputs is not None and checkout is not None:
+        check_checkout(checkout)
     sock = args.docker_socket
-    require(
-        sock.is_absolute()
-        and sock == sock.resolve()
-        and stat.S_ISSOCK(sock.lstat().st_mode)
-        and sock.stat().st_uid == os.getuid(),
-        "expected an operator-owned rootless Unix socket",
-    )
-    os.umask(0o077)
-    created = False
-    if args.action == "install":
-        try:
-            root.mkdir(mode=0o700)
-            created = True
-        except FileExistsError:
-            pass
+    if args.action != "plan":
+        check_operator_socket(sock)
+        os.umask(0o077)
+    created = new_inputs is not None
+    if created:
+        root.mkdir(mode=0o700)
     s = root.lstat()
     require(
         stat.S_ISDIR(s.st_mode) and s.st_uid == os.getuid() and stat.S_IMODE(s.st_mode) == 0o700,
@@ -626,7 +670,29 @@ def main(args):
     fd = os.open(root, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        sys.path.insert(0, str(HERE))
+        if new_inputs is not None:
+            site, cfg = new_inputs
+            receipt = {}
+        else:
+            require(
+                (root / "installed.json").exists(),
+                "unmanaged or interrupted installation: no state will be adopted or reset",
+            )
+            receipt = read_private(root / "installed.json")
+            require(
+                isinstance(receipt, dict)
+                and isinstance(receipt.get("site"), dict)
+                and (
+                    "device_exchange" not in receipt["site"]
+                    or receipt["site"]["device_exchange"] is True
+                ),
+                "invalid installed site receipt",
+            )
+            site = site_inputs(args, installed=receipt["site"])
+            require(receipt["site"] == site, "site settings changed; refusing in-place replacement")
+            cfg = config(site)
+            if args.action == "plan":
+                return plan(site, existing=True)
         from client import target
         from fresh_docker_target import capture_fresh_docker
         from offline_execution_lock import fresh_lock_fields, initialize_fresh_lock
@@ -638,21 +704,6 @@ def main(args):
             lock = initialize_fresh_lock(host)
             cli, pinned = target(host, args.docker, sock, None)
         else:
-            require(
-                (root / "installed.json").exists(),
-                "unmanaged or interrupted installation: no state will be adopted or reset",
-            )
-            receipt = read_private(root / "installed.json")
-            if getattr(args, "device_exchange", None) is None and not getattr(
-                args, "device_worker_image", None
-            ):
-                # Initial maintainer build may have selected composition implicitly;
-                # on re-entry the existing protected receipt decides, never a checkout flag.
-                if receipt["site"].get("device_exchange"):
-                    site["device_exchange"] = True
-                else:
-                    site.pop("device_exchange", None)
-            require(receipt["site"] == site, "site settings changed; refusing in-place replacement")
             if args.action == "update-device-worker":
                 require(site.get("device_exchange"), "generation has no device module composition")
             fresh_lock_fields(host, receipt["lock"])
@@ -704,7 +755,6 @@ def main(args):
             if site.get("lifecycle_profile") == "account-purge-earlink-v1":
                 device_install.require_managed_image(docker, sys.modules[__name__], worker_image)
         if not created:
-            receipt = read_private(root / "installed.json")
             require(set(receipt["containers"]) == {"api", "pg"}, "invalid set of pinned services")
             for role, (ident, image) in receipt["containers"].items():
                 check_live(
@@ -872,6 +922,13 @@ if __name__ == "__main__":
         "--earlink-checkout",
         type=Path,
         help="maintainer build only: authorized clone containing pinned SDK; not a runtime mount",
+    )
+    parser.add_argument(
+        "--no-device-exchange",
+        dest="device_exchange",
+        action="store_false",
+        default=None,
+        help="explicit core-only opt-out (equivalent to device_exchange=false in --site)",
     )
     parser.add_argument("--external-origin")
     parser.add_argument("--model-base", action="append", default=[])

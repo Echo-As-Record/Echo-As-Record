@@ -24,6 +24,7 @@ def args(root):
     return argparse.Namespace(
         state=root,
         api_image=None,
+        device_exchange=False,
         model_base=["https://models.example/v1"],
         external_origin="https://ear.example",
         docker_socket=Path("/does-not-exist/docker.sock"),
@@ -114,6 +115,37 @@ def test_site_file_no_host_commands(tmp_path):
         )
     )
     assert installer.load_site(a).external_origin == "https://site.example"
+
+
+def test_accept_empty_replays_without_sdk_checkout(tmp_path, monkeypatch):
+    acceptance = module("accept_empty")
+    state = tmp_path / "new-site"
+    site = tmp_path / "site.json"
+    site.write_text(json.dumps({"state": str(state)}))
+    calls = []
+
+    def bootstrap(argv, **options):
+        calls.append(argv)
+        if len(calls) == 1:
+            for name in (
+                "installed.json",
+                "host/assembly.json",
+                "host/binding.json",
+                "host/offline-execution/lock",
+                "host/enrollment.tar",
+                "mapped-release/rootfs.manifest.json",
+            ):
+                path = state / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"synthetic")
+        result = {"prepare-runtime": {"private_postgres": {}}}
+        return acceptance.subprocess.CompletedProcess(argv, 0, json.dumps(result))
+
+    monkeypatch.setattr(acceptance.subprocess, "run", bootstrap)
+    acceptance.probe(site, "unused", earlink_checkout=tmp_path)
+    assert len(calls) == 2
+    assert calls[0] == [*calls[1], "--earlink-checkout", str(tmp_path)]
+    assert "--earlink-checkout" not in calls[1]
 
 
 def test_modified_release_refused(tmp_path):

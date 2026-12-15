@@ -81,6 +81,7 @@ class Preparation:
     deadline: float
     receiving: bool = False
     committing: bool = False
+    verified_partial: bool = False
 
 
 class DeviceExchange:
@@ -578,6 +579,7 @@ class DeviceExchange:
             )
             if attachment.size > limit:
                 raise ExchangeError("forbidden")
+            grant.verified_partial = False
             grant.receiving = True
             return grant
         raise ExchangeError("not_prepared")
@@ -664,7 +666,8 @@ class DeviceExchange:
     def _accept(self, grant: Preparation, inbox: Inbox, device: Device, policy: Policy) -> Receipt:
         item = grant.submission
         attach = item.attachment
-        path = self._incoming / grant.peer / attach.id / "files" / attach.name
+        staging = self._incoming / grant.peer / attach.id
+        path = staging / "data.part" if grant.verified_partial else staging / "files" / attach.name
         if path.resolve() != path:
             raise ExchangeError("invalid_request")
         try:
