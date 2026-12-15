@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from ear_adapter.recognition_decode import FFmpegDecoder
 
-from modules.preprocessing.recording.runtime import broker, build_runtime, proxy
+from modules.preprocessing.recording.runtime import ascend_engine, broker, build_runtime, proxy
 
 HERE = Path(__file__).resolve().parents[1] / "runtime"
 
@@ -343,3 +343,190 @@ def test_root_broker(tmp_path):
             server.terminate()
             assert server.wait(10) == 0
         assert not endpoint.exists()
+
+
+def test_cpulist_parsing_and_slot_pinning(monkeypatch):
+    assert ascend_engine._parse_cpulist("96-99, 104, 108-109") == {96, 97, 98, 99, 104, 108, 109}
+    assert ascend_engine._parse_cpulist("") == set()
+    pinned: list[set[int]] = []
+    monkeypatch.setattr(ascend_engine, "_dcmi_local_cpus", lambda: set(range(96, 120)))
+    monkeypatch.setattr(ascend_engine.os, "sched_getaffinity", lambda _: set(range(0, 192)))
+    monkeypatch.setattr(ascend_engine.os, "sched_setaffinity", lambda _, cpus: pinned.append(cpus))
+    for slot in range(6):
+        monkeypatch.setenv("EAR_WORKER_SLOT", str(slot))
+        ascend_engine._pin_npu_worker_cpus(4)
+    assert pinned == [set(range(96 + 4 * i, 96 + 4 * (i + 1))) for i in range(6)]
+    assert len(set().union(*pinned)) == 24
+
+
+def test_decoder_slot_gate_bounds_concurrency():
+    gate = os.memfd_create("test-gate", os.MFD_CLOEXEC)
+    try:
+        os.ftruncate(gate, broker.MAX_DECODERS)
+        holders: list[subprocess.Popen[bytes]] = []
+        code = (
+            "import fcntl,os,sys,time;"
+            "fd=int(sys.argv[1]);idx=int(sys.argv[2]);"
+            "fcntl.lockf(fd,fcntl.LOCK_EX|fcntl.LOCK_NB,1,idx,os.SEEK_SET);"
+            "sys.stdout.write('ok\\n');sys.stdout.flush();time.sleep(5)"
+        )
+        for idx in range(broker.MAX_DECODERS):
+            proc = subprocess.Popen(
+                [sys.executable, "-IBS", "-c", code, str(gate), str(idx)],
+                stdout=subprocess.PIPE,
+                pass_fds=(gate,),
+            )
+            assert proc.stdout is not None and proc.stdout.readline() == b"ok\n"
+            holders.append(proc)
+        try:
+            with pytest.raises(TimeoutError):
+                broker._acquire_decoder_slot(gate, time.monotonic() + 0.08)
+            holders[0].kill()
+            holders[0].wait(2)
+            slot = broker._acquire_decoder_slot(gate, time.monotonic() + 1.0)
+            assert slot == 0
+            broker._release_decoder_slot(gate, slot)
+        finally:
+            for proc in holders:
+                proc.kill()
+                proc.wait(2)
+    finally:
+        os.close(gate)
+
+
+_FAKE_POOL_WORKER = r"""
+import os, socket, sys, time
+role = sys.argv[1]
+if role == "cpu":
+    while os.read(0, 4096):
+        pass
+    sys.exit(0)
+ctrl = socket.socket(fileno=0)
+cpu_peer = os.dup(1)
+while True:
+    hdr, fds, _, _ = socket.recv_fds(ctrl, 2048, 2)
+    if not hdr:
+        break
+    argv = hdr.decode("ascii").split("\0")
+    r_fd, w_fd = fds
+    payload = b""
+    while chunk := os.read(r_fd, 4096):
+        payload += chunk
+    os.close(r_fd)
+    if argv[1] != "--check":
+        if payload == b"slow":
+            time.sleep(0.35)
+        elif payload == b"hang":
+            time.sleep(5.0)
+        os.write(w_fd, f"{os.getpid()}:{argv[2]}:{payload.decode()}".encode())
+    os.close(w_fd)
+    ctrl.sendall(b"\x00")
+os.close(cpu_peer)
+"""
+
+
+def _fake_pool_execute(jail, scratch, uid, argv, source, output, parent, **_kwargs):
+    os.dup2(source, 0)
+    os.dup2(output, 1)
+    os.closerange(3, 1 << 16)
+    role = "ascend" if argv == ("ascend",) else "cpu"
+    os.execv(sys.executable, [sys.executable, "-IBS", "-c", _FAKE_POOL_WORKER, role])
+
+
+def test_dispatch_multiplexes_npu_and_ambient_pools_and_isolates_disconnects(tmp_path, monkeypatch):
+    import threading
+
+    monkeypatch.setattr(broker, "execute", _fake_pool_execute)
+    monkeypatch.setattr(os, "chown", lambda *args: None)
+    monkeypatch.setattr(broker, "NPU_WORKERS", 2)
+    monkeypatch.setattr(broker, "AMBIENT_WORKERS", 2)
+    monkeypatch.setattr(broker, "RESERVED_SLOTS", 4)
+    (tmp_path / "work").mkdir()
+    queue_client, queue_server = socket.socketpair(type=socket.SOCK_SEQPACKET)
+    manager_pid = os.fork()
+    if not manager_pid:
+        try:
+            queue_client.close()
+            broker.dispatch(queue_server, tmp_path)
+        finally:
+            os._exit(0)
+    queue_server.close()
+    send_lock = threading.Lock()
+
+    def submit(hdr: bytes, data: bytes, *, drop_early: bool = False) -> str:
+        r_in, w_in = os.pipe()
+        r_out, w_out = os.pipe()
+        status, notify = socket.socketpair(type=socket.SOCK_SEQPACKET)
+        with status:
+            with notify, send_lock:
+                socket.send_fds(queue_client, [hdr], [r_in, w_out, notify.fileno()])
+            os.close(r_in)
+            os.close(w_out)
+            os.write(w_in, data)
+            os.close(w_in)
+            if drop_early:
+                os.close(r_out)
+                return ""
+            out = b""
+            while part := os.read(r_out, 4096):
+                out += part
+            os.close(r_out)
+            status.settimeout(5)
+            assert broker.packet(status, 1) == b"\0"
+            return out.decode()
+
+    npu_hdr = header(
+        "recognize",
+        "--ear-placement",
+        "npu-cpu-cpu",
+        "--ear-stage",
+        "speech",
+        "--started-at",
+        "2026-01-01T00:00:00Z",
+        "--ended-at",
+        "2026-01-01T00:00:01Z",
+    )
+    amb_hdr = header(
+        "recognize",
+        "--ear-placement",
+        "cpu-cpu-cpu",
+        "--ear-stage",
+        "ambient",
+        "--started-at",
+        "2026-01-01T00:00:00Z",
+        "--ended-at",
+        "2026-01-01T00:00:01Z",
+    )
+    try:
+        # Warm slot 0 first so subsequent timing measures steady-state pool concurrency.
+        assert submit(npu_hdr, b"w1").endswith(":npu-cpu-cpu:w1")
+        results: list[str] = []
+        t0 = time.monotonic()
+        threads = [
+            threading.Thread(target=lambda i=i: results.append(submit(npu_hdr, b"slow")))
+            for i in range(2)
+        ]
+        for t in threads:
+            t.start()
+        time.sleep(0.05)
+        # Ambient runs on its own pool without waiting for the two 0.35s NPU tasks!
+        t_amb = time.monotonic()
+        amb_out = submit(amb_hdr, b"fast_amb")
+        amb_elapsed = time.monotonic() - t_amb
+        for t in threads:
+            t.join(5)
+        npu_elapsed = time.monotonic() - t0
+        assert amb_out.endswith(":cpu-cpu-cpu:fast_amb")
+        assert amb_elapsed < 0.25
+        assert len(results) == 2 and len({r.split(":")[0] for r in results}) == 2
+        assert npu_elapsed < 0.65
+
+        # Active disconnect retires only the hung slot; sibling slot and respawn continue working.
+        submit(npu_hdr, b"hang", drop_early=True)
+        assert submit(npu_hdr, b"survivor").endswith(":npu-cpu-cpu:survivor")
+        assert submit(npu_hdr, b"recovered").endswith(":npu-cpu-cpu:recovered")
+    finally:
+        queue_client.close()
+        _, wait_status = os.waitpid(manager_pid, 0)
+    assert os.waitstatus_to_exitcode(wait_status) == 0
+    assert not any((tmp_path / "work").iterdir())

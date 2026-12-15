@@ -74,6 +74,8 @@ _CHANNEL = "recording_intake"
 _MAX_CONFIG_BYTES = 32 << 10
 _POLL_SECONDS = 1.0
 _MAX_BURST = 16
+_NPU_SPEECH_WINDOWS = 6
+_BUNDLED_AMBIENT_WINDOWS = 4
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -327,16 +329,25 @@ def _offline_preflight(paths: tuple[Path, Path]) -> None:
 def _preparation(
     settings: Settings, *, bundled: bool, stage: RecordingPhase | None = None
 ) -> NativeRecordingPreparation:
+    effective_npu = bundled and settings.npu and settings.command[-1] == NPU_PLACEMENT
+    resident = bundled and stage != "ambient" and settings.resident
+    if bundled and settings.npu and stage == "ambient":
+        parallel_windows = _BUNDLED_AMBIENT_WINDOWS
+    elif effective_npu and stage == "speech":
+        parallel_windows = _NPU_SPEECH_WINDOWS
+    else:
+        parallel_windows = 1
     provider = ChunkedRecognitionProvider(
         RecognitionProcess(
             settings.command, private_scratch=str(settings.scratch_dir) if bundled else None
         ),
         FFmpegDecoder(settings.ffmpeg, settings.ffprobe, timeout=60),
         scratch_dir=str(settings.scratch_dir),
-        resident=bundled and stage != "ambient" and settings.resident,
+        resident=resident,
         split_threshold=settings.split_threshold if bundled and stage != "ambient" else None,
         generation=settings.generation if bundled and stage != "ambient" else None,
         stage=stage,
+        parallel_windows=parallel_windows,
     )
     return NativeRecordingPreparation(
         provider,
