@@ -11,9 +11,11 @@ import hashlib
 import hmac
 import math
 import os
+import re
 import socket
 import struct
 import time
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
@@ -90,7 +92,9 @@ def _allowed(call: CallRequest) -> bool:
     )
 
 
-def handle(stream: socket.socket, account: AccountProfileProvider, key: bytes) -> None:
+def handle(
+    stream: socket.socket, resolve: Callable[[], tuple[str, AccountProfileProvider]], key: bytes
+) -> None:
     """Serve exactly one bounded operation; never reflect errors, credentials or private URLs."""
     _, uid, _ = struct.unpack("3i", stream.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
     if uid != os.geteuid():
@@ -100,10 +104,11 @@ def handle(stream: socket.socket, account: AccountProfileProvider, key: bytes) -
         return
     request = _read(stream, REQUEST_BYTES, deadline)
     if request == {"op": "describe"}:
+        policy, account = resolve()
         model, revision = account.describe()
-        reply = {"model": model, "revision": revision}
+        reply = {"model": model, "revision": revision, "policy": policy}
     elif (
-        set(request) == {"op", "call", "model", "revision", "timeout"}
+        set(request) == {"op", "call", "model", "revision", "timeout", "policy"}
         and request["op"] == "generate"
     ):
         call = CallRequest.model_validate(request["call"])
@@ -118,6 +123,9 @@ def handle(stream: socket.socket, account: AccountProfileProvider, key: bytes) -
             raise ValueError("invalid_provider_operation")
         # Re-read the private profile on every actual dispatch. A changed model, key or
         # destination revision between admission and execution must not receive this request.
+        policy, account = resolve()
+        if request["policy"] != policy:
+            raise ValueError("provider_policy_changed")
         revision, prepared = account.prepare_version(call, timeout=timeout)
         if (prepared.model, revision) != (request["model"], request["revision"]):
             raise ValueError("provider_profile_changed")
@@ -145,29 +153,35 @@ class SocketProvider:
             sock.sendall(self._key + packet)
             return _read(sock, RESPONSE_BYTES, time.monotonic() + timeout)
 
-    def describe(self) -> tuple[str, int]:
+    def _snapshot(self) -> tuple[str, int, str]:
         try:
             value = self._exchange({"op": "describe"}, 3)
             if (
-                set(value) != {"model", "revision"}
+                set(value) != {"model", "revision", "policy"}
+                or not isinstance(value["policy"], str)
+                or not re.fullmatch(r"[0-9a-f]{64}", value["policy"])
                 or not valid_model_id(value["model"])
                 or type(value["revision"]) is not int
                 or not 1 <= value["revision"] < 2**63
             ):
                 raise ValueError
-            return value["model"], value["revision"]
+            return value["model"], value["revision"], value["policy"]
         except Exception:
             pass
         raise GatewayError(503, "account_model_unavailable")
 
+    def describe(self) -> tuple[str, int]:
+        model, revision, _ = self._snapshot()
+        return model, revision
+
     def prepare_call(self, call: CallRequest, *, timeout: float) -> PreparedCall:
         if not _allowed(call):
             raise GatewayError(403, "model_operation_denied")
-        model, revision = self.describe()
-        return PreparedCall(model, partial(self._generate, call, model, revision, timeout))
+        model, revision, policy = self._snapshot()
+        return PreparedCall(model, partial(self._generate, call, model, revision, policy, timeout))
 
     def _generate(
-        self, call: CallRequest, model: str, revision: int, timeout: float
+        self, call: CallRequest, model: str, revision: int, policy: str, timeout: float
     ) -> ProviderResult:
         try:
             reply = self._exchange(
@@ -176,6 +190,7 @@ class SocketProvider:
                     "call": call.model_dump(mode="json"),
                     "model": model,
                     "revision": revision,
+                    "policy": policy,
                     "timeout": timeout,
                 },
                 timeout + 5,

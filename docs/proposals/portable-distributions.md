@@ -11,7 +11,7 @@ based-on: 负责人确认的双发行目标；C32 账号生命周期、多用户
 
 | | [Docker Compose](../../deploy/portable/compose/README.md) | [Linux 原生包](../../deploy/portable/native/README.md) |
 |---|---|---|
-| 首次启动 | 在干净检出中运行 `docker compose up`，构建需要网络或缓存 | 解压完整候选包，非 root 运行 `./ear start`（后台）或 `./ear run`（前台），启动时不下载依赖 |
+| 首次启动 | 备好授权设备镜像和 HTTPS 来源后运行 `docker compose up`，无设备版用 `docker compose -f compose.yaml up` | 解压完整候选包，非 root 运行 `./ear start`（后台）或 `./ear run`（前台），启动时不下载依赖 |
 | 账号进程隔离 | 单独的无网络监督容器，独立 UID/GID 和文件树；要求 Landlock ABI ≥ 6 | 包内 Bubblewrap、非特权用户命名空间、独立挂载和网络命名空间 |
 | 持久化 | 保留同一项目的 `state`、`pool` 和 `link` 卷 | 保留同一用户的 XDG 配置、数据和交接目录 |
 
@@ -21,15 +21,15 @@ based-on: 负责人确认的双发行目标；C32 账号生命周期、多用户
 2. 普通用户用本人令牌登录，在「设置 → 账号」点「初始化个人数据环境」。看到「正在初始化」说明已申请；可点「重新检查状态」，不需要管理员为每户运行命令。
 3. [开通服务](../../deploy/portable/runtime.py)按认证主体和持久计划创建独立的 PostgreSQL 库与角色、文件区、JetStream 服务和凭据。核对 Storage 身份、Gateway、消息流和订阅后才发布绑定。看到「个人数据环境已就绪」后，可以修改本人的模块设置。**这不表示录音任务、模型调用、GPU 或推理已启用。** 默认不批准任何上游模型地址。
 
-## 可选设备交换
+## 设备交换的安装与启用
 
-[原生设备包](../../deploy/portable/native/README.md#可选多端同步)和 [Compose 覆盖](../../deploy/portable/compose-devices.md)共用[宿主租约](../../deploy/portable/devices.py)和[模块运行入口](../../modules/core/device_exchange/src/ear_device_exchange/runtime.py)。安装与允许网络、管理员启用、当前进程就绪、账号设备配对、材料持久回执是五项独立检查。每次核心启动更换 RPC 凭据，单独加锁的配置文件代表本次核心运行；监督进程失去租约便停止设备工作进程。设备进程只读账号目录和控制指令，回执分目录保存；停用不清除配对或历史。账号隔离工作进程保持无网络。
+新装默认包含 EarLink，默认不启用。[原生设备包](../../deploy/portable/native/README.md#可选多端同步)和 [Compose 默认覆盖](../../deploy/portable/compose-devices.md)共用[宿主租约](../../deploy/portable/devices.py)和[模块运行入口](../../modules/core/device_exchange/src/ear_device_exchange/runtime.py)。安装与允许网络、管理员启用、当前进程就绪、账号设备配对、材料持久回执是五项独立检查。每次核心启动更换 RPC 凭据，单独加锁的配置文件代表本次核心运行；监督进程失去租约便停止设备工作进程。设备进程只读账号目录和控制指令，回执分目录保存；停用不清除配对或历史。账号隔离工作进程保持无网络。
 
 使用[设备交换协议](../modules/device-exchange.md)，不接管旧配对或销户。设备收件本身不会启动录音处理。公开 CI 不需要私有 SDK；[真实设备链路驱动](../../deploy/portable/accept_devices.py)需要另行在受权环境用合成客户端运行，不能以接口测试代替真机和公网验收。
 
 ## 模块安装与运行授权
 
-**先区分安装、授权和执行。** 非编辑安装 `ear-api` 只含核心、SDK 和共享数据契约；`ear-api[stock]` 另装[官方视图包](../../modules/core/stock_web/pyproject.toml)、录音、时序投影与设备收件适配器。设备私有 SDK 只在可选的网络隔离运行环境。开发检出仍直接读取源码资源，不能用它证明基础发行独立。原生 `--core-only` 和 Compose 构建参数 `EAR_MODULES=core` 才是最小发行验收对象。已部署账号需停机、备份后切换同一后端的发行包；升级期间保持原身份、目录、属主、扩展属性及卷。首次后装只在恢复阶段初始化授权过的空资源，不在网页请求中修复或补建旧库。
+**先区分安装、授权和执行。** 非编辑安装 `ear-api` 只含核心、SDK 和共享数据契约；`ear-api[stock]` 另装[官方视图包](../../modules/core/stock_web/pyproject.toml)、录音、时序投影与设备收件适配器。设备私有 SDK 只在独立设备运行环境。开发检出仍直接读取源码资源，不能用它证明基础发行独立。原生 `--core-only --without-earlink` 和 Compose 单独选择基础文件并指定构建参数 `EAR_MODULES=core` 才是最小发行验收对象。已部署账号需停机、备份后切换同一后端的发行包；升级期间保持原身份、目录、属主、扩展属性及卷。首次后装只在恢复阶段初始化授权过的空资源，不在网页请求中修复或补建旧库。
 
 1. **安装普通扩展。** 以下路径相对实例私有 `data` 目录（原生为 XDG 数据根下 `ear-portable/data`，Compose 为 `/state/data`）。停机后把已审阅的同源应用放在 `extensions/r1/<模块 ID>/`，包含 `manifest.json` 和声明的资产。目录为运行用户所有、`0700`，文件为 `0600`，不用链接。独立写 `module-installations.json`：`{"version":1,"release":"r1","grants":["sample_extension"]}`。启动时冻结版本和资产，不从清单执行 Python。管理员允许后，用户仍须在自己的应用管理中启用。升级使用另一个完整版本目录并切换 `release`；卸载用不含该模块的新目录，撤销对应授权。重启生效，保留旧结果和偏好，不再提供已卸载资产。不要把未经审核的 JavaScript 当作沙箱插件。
 2. **受信运行入口。** 仅发行者锁定的 Python 包可以提供 `ear.builtin.v1`，由[宿主](../../deploy/portable/modules.py)绑定[单次调用上下文](../../modules/core/framework/sdk/src/ear_module_sdk/lifecycle.py)。入口本身不授予发布权限。工作模块提供 `run`，按需提供 `validate`、`activate`、`receive`；同步服务也可只提供服务处理入口；任务内部实现、模型、计算设备和执行方式由模块管理。专用发布身份由部署策略绑定而非从清单或用户表单取得。主机在准入前复核账号、开关、两级修订和停止状态；在途操作受排空租约保护。不再提供旧 Worker SDK、旧私有路由或旧配置键。受管扩展和预览客户端使用模块任务接口 `/v1/module-tasks/`，必须与 API 同步升级；便携发行的内置模块不依赖该接口。
@@ -63,7 +63,7 @@ based-on: 负责人确认的双发行目标；C32 账号生命周期、多用户
 
 完整录音包冻结 `recording_upload` 的专用发布能力和 `activity` 的 `storage.transcript_extraction@1`、`model.generate@1`。两者分别由用户启用。录音照常发布五类原生记录；提取只读所选区间完整的、具有获准录音版本的转写，并记录证据和规则的版本。发行授权的 `recording_profile` 是获准的来源版本，不是要求录音在线。站点 v2 运行授权是**完整替换**，可用只含 `activity` 的配置对已存转写工作。v1 站点文件仍只授权原录音路径，不给 v1 中以往无效的条目赋予新权限，不自动回扫历史。
 
-1. 不用模型时无需配置。要让用户自行选择公网 HTTPS 模型服务，部署者在**基线配置所在目录**另建私有 `model-policy.json`（`0600`），写入 `{"version":2,"allow_public_https":true,"approved_base_urls":[]}` 并重启。原有精确清单仍然支持；旧空清单不会因升级而开放。每个用户在网页「个人模型网关」配置**自己的**目的地、模型和凭据，保存不会发起模型调用。策略选项与网络边界见[模型网关配置](../../modules/core/llm_gateway/README.md#portable默认无外发)。
+1. 不用模型时无需配置。管理员在「设置 → 模型访问策略」保存站点允许的精确 HTTPS 基址，或显式允许用户自选公网 HTTPS 服务。策略在运行中生效，无需重启；旧空清单不会因升级而开放。每个用户在网页「个人模型网关」配置**自己的**目的地、模型和凭据，保存不会发起模型调用。策略选项与网络边界见[模型网关配置](../../modules/core/llm_gateway/README.md#portable默认无外发)。
 2. 启用活动提取，显式同意模型调用并保存匹配的 UTC 区间（最长连续 24 小时，整天可一次提交），在该模块自己的设置中复核区间并确认「按已保存区间提取」，同一请求只提交一次。区间不是周期性计划，收件不代表成功；未经确认的超时任务不要换请求 ID 再发。转写不足或缺少授权不会回落读取原始音频、声纹或另一账号的数据。
 3. 在「活动与笔记」浏览已保存的活动与产物；「时序记录」读已授权记录；「原始材料」只读本账号已有的材料回执元数据。读取这些页面既不触发提取，也不需要用户再给大模型外发授权。
 
@@ -73,13 +73,13 @@ based-on: 负责人确认的双发行目标；C32 账号生命周期、多用户
 
 ## 发行与站点配置分离
 
-发行提供回环 HTTP 接口、认证和来源校验，不管理站点域名、DNS、证书、反向代理、宿主机服务或备份计划。将实际值和启动配置放在检出及发行目录之外；升级只替换程序，保留私有配置及原实例数据。不要把站点配置、凭据或代理路由放进构建上下文。
+发行默认提供回环 HTTP 接口、认证和来源校验，不管理站点域名、DNS、证书签发续期、反向代理、宿主机服务或备份计划。将实际值和启动配置放在检出及发行目录之外；升级只替换程序，保留私有配置及原实例数据。不要把站点配置、凭据或代理路由放进构建上下文。
 
-[原生管理命令](../../deploy/portable/native/README.md#状态重启与诊断)共用一份可选的[私有 TOML](../../deploy/portable/native/README.md#仓库外的站点配置)，不依赖宿主服务管理器。后台启动以回环 HTTP、数据库与开通监督线程检查为准，不替代个人环境就绪判定。
+[原生管理命令](../../deploy/portable/native/README.md#状态重启与诊断)共用一份可选的[私有 TOML](../../deploy/portable/native/README.md#仓库外的站点配置)，不依赖宿主服务管理器。后台启动以本机 Web 探针、数据库与开通监督线程检查为准，不替代个人环境就绪判定。
 
-两种发行均可通过 `EAR_PORTABLE_EXTERNAL_HTTPS_ORIGIN` 额外允许**一个** HTTPS 来源。最终值为空时只允许原回环入口。填写规范小写域名，例如 `https://ear.example.test`，不带路径、尾斜线、通配符、用户信息或显式端口。无效值拒绝服务启动。变更后重启原生进程或重建 Compose 服务；该值不写入账号绑定，移除后原回环登录仍可用。
+两种发行均可通过 `EAR_PORTABLE_EXTERNAL_HTTPS_ORIGIN` 允许**一个** HTTPS 来源。填写规范小写域名，例如 `https://ear.example.test` 或 `https://ear.example.test:20001`，不带路径、尾斜线、通配符或用户信息。非标准端口为不带前导零的 1–65535，默认端口 443 必须省略。无效值拒绝启动。来源不写入账号绑定。Compose 变更后重建服务，映射仍仅回环；原生包还可[直接监听 HTTPS 或重载 Web](../../deploy/portable/native/README.md#自定义-web-入口)，直连时不接受内部回环 Host。
 
-由站点代理终止 TLS，仅接受指定域名，其他 Host 拒绝；向回环上游传递匹配的原始 Host、浏览器 Origin 和认证头，不要替客户端补写 Origin。服务不从 `Forwarded` 或 `X-Forwarded-*` 推断信任。外部写请求必须有同源 Origin，访问仍需原凭据。保护上游端口，避免在代理日志中记录凭据或正文。设置来源并不创建 DNS、签发证书或开放监听。分开验收回环登录和实际 HTTPS 登录，不把模拟代理头测试当作真实域名验收。
+使用反代时，由站点代理终止 TLS，仅接受指定域名，其他 Host 拒绝；向回环上游传递匹配的原始 Host、浏览器 Origin 和认证头，不要替客户端补写 Origin。服务不从 `Forwarded` 或 `X-Forwarded-*` 推断信任。外部写请求必须有同源 Origin，访问仍需原凭据。保护上游端口，避免在代理日志中记录凭据或正文。设置来源并不创建 DNS、签发证书或开放监听。分开验收回环登录和实际 HTTPS 登录，不把模拟代理头测试当作真实域名验收。
 
 ## 状态兼容与限制
 

@@ -59,10 +59,6 @@ def test_portable_stored_transcripts_to_notes(tmp_path, monkeypatch):
     user = account.create(owner, subject="alpha").credential
     other = account.create(owner, subject="beta").credential
     pa.write_document(
-        conf / "model-policy.json",
-        {"version": 2, "approved_base_urls": [], "allow_public_https": True},
-    )
-    pa.write_document(
         data / "module-runtime.json",
         {
             "version": 2,
@@ -85,6 +81,7 @@ def test_portable_stored_transcripts_to_notes(tmp_path, monkeypatch):
         control.activate(bundle, data, conf / "api.json", open_cluster, compose=False) as (
             app,
             watch,
+            _make_app,
         ),
         TestClient(app, base_url=origin) as api,
     ):
@@ -132,7 +129,7 @@ def test_portable_stored_transcripts_to_notes(tmp_path, monkeypatch):
                 headers=a,
                 json={
                     "enabled": True,
-                    "expected_revision": 1,
+                    "expected_revision": 2,  # inherited application revision
                     "values": {
                         "allow_model_calls": True,
                         "window_start": interval["start"],
@@ -166,6 +163,21 @@ def test_portable_stored_transcripts_to_notes(tmp_path, monkeypatch):
             "model": ALPHA[1],
             "api_key": ALPHA[2],
         }
+        admin = {"Authorization": "Bearer " + owner.get_secret_value(), "Origin": origin}
+        policy_path = "/v1/settings/model-policy"
+
+        def switch(enabled):
+            policy = api.get(policy_path, headers=admin).json()
+            assert policy["allow_public_https"] is not enabled
+            change = {
+                "expected_revision": policy["revision"],
+                "approved_base_urls": [],
+                "allow_public_https": enabled,
+            }
+            assert api.put(policy_path, headers=admin, json=change).status_code == 200
+
+        assert api.put(MODEL, headers=a, json=profile).status_code == 422
+        switch(True)
         assert api.put(MODEL, headers=a, json=profile).status_code == 200
         from contextlib import ExitStack
         from time import monotonic, sleep
@@ -175,6 +187,12 @@ def test_portable_stored_transcripts_to_notes(tmp_path, monkeypatch):
         with ExitStack() as probes:
             ports = backend.ports(worker, lane, runner.sockets, probes)
             assert ports["model.generate"].available(), "configured account gateway unavailable"
+            switch(False)
+            assert not ports["model.generate"].available()
+            assert not api.get(MODEL, headers=a).json()["configured"]
+            switch(True)
+            assert ports["model.generate"].available()
+            assert not upstream.requests
             reader = probes.enter_context(
                 RemoteStorageClient(
                     backend.lane_ports["alpha"].tokens["activity"],
@@ -191,12 +209,20 @@ def test_portable_stored_transcripts_to_notes(tmp_path, monkeypatch):
         assert "succeeded" in api.get(status, headers=a).text
         assert api.get(status, headers=b).status_code == 404
         assert len(upstream.requests) == 6
+        # The tool inherits the app switch. Revoke model consent, not browsing.
         assert (
             api.put(
-                endpoint + "activity", headers=a, json={"enabled": False, "expected_revision": 2}
+                endpoint + "activity",
+                headers=a,
+                json={
+                    "enabled": True,
+                    "expected_revision": detail["revision"],
+                    "values": {**detail["values"], "allow_model_calls": False},
+                },
             ).status_code
             == 200
         )
+        assert runner.invoke(worker, "alpha", backend.live["alpha"]) == "idle"
         notes = api.get("/v1/apps/activity_notes/records/artifact", headers=a)
         assert notes.status_code == 200 and "synthetic sentence" in notes.text
         assert len(notes.json()["items"]) == 3

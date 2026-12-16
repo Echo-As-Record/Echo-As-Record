@@ -71,7 +71,12 @@ def trusted(path: Path) -> None:
 def check_host() -> None:
     require(sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode, "use -IBS")
     require(
-        os.getresuid() == os.getresgid() == (0, 0, 0) and len(sys.argv) == 1,
+        os.getresuid() == os.getresgid() == (0, 0, 0)
+        and (
+            len(sys.argv) == 1
+            or (sys.argv[1:2] == ["module"] and (BUNDLE / "official-apps.json").is_file())
+            or (sys.argv[1:2] == ["processor"] and (BUNDLE / "native-processor.json").is_file())
+        ),
         "dedicated launcher only",
     )
     require(
@@ -109,7 +114,9 @@ def check_host() -> None:
     for line in Path("/proc/self/mountinfo").read_text().splitlines():
         point = Path(line.split()[4])
         require(
-            not point.is_relative_to(DEVICE) and not point.is_relative_to(BASE / "pool"),
+            not point.is_relative_to(DEVICE)
+            and not point.is_relative_to(BASE / "pool")
+            and not point.is_relative_to(BASE / "processors"),
             "unexpected nested mount",
         )
     require(LIBC.prctl(38, 1, 0, 0, 0) == 0, "no_new_privs unavailable")
@@ -161,6 +168,9 @@ def prepare_device() -> None:
 
 
 def drop(role: str, parent: int) -> None:
+    if role == "app":
+        # Ignore early HUP through exec until the Web loop owns reloads.
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
     os.setgroups([])
     keep = {"lanes": {0, 6, 7, 18}, "media": {0, 1, 5, 6, 7, 18}}.get(role, set())
     for bit in range(int(Path("/proc/sys/kernel/cap_last_cap").read_text()) + 1):
@@ -250,6 +260,44 @@ def main() -> None:
         stack.callback(os.close, lock)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         PROFILE.bind_state(BASE)
+        if sys.argv[1:2] == ["module"]:
+            from ear_restricted_apps import manage
+
+            parent = os.getpid()
+            try:
+                manage(BUNDLE, BASE / "official", USER, sys.argv[2:], lambda: drop("app", parent))
+            except (OSError, ValueError, subprocess.SubprocessError):
+                raise SystemExit(
+                    "offline module command rejected; check release, archive and state"
+                ) from None
+            return
+        broker = BUNDLE / "runtimes/recording_upload/broker.py"
+        if (BUNDLE / "native-processor.json").is_file():
+            from ear_native_pack import Slot
+
+            require(not os.path.lexists(broker), "duplicate media service")
+            slot = Slot(BUNDLE, BASE)
+            if sys.argv[1:2] == ["processor"]:
+                parent = os.getpid()
+                try:
+                    print(slot.manage(sys.argv[2:], drop=lambda: drop("app", parent)))
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    raise SystemExit("offline processor command rejected") from None
+                return
+            if slot.current() == slot.on:
+                slot.verify(slot.on)
+                if slot.media:
+                    broker = slot.on / "runtimes" / slot.key / "broker.py"
+                    require(broker.is_file(), "missing media service")
+        # Forward only a reload request to the already supervised app child.
+        # Do not add a network-reachable or shared-UID management socket.
+        reload_web = False
+
+        def request_reload(*_):
+            nonlocal reload_web
+            reload_web = True
+
+        signal.signal(signal.SIGHUP, request_reload)
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, shutdown)
         directory(HOME, 0o700, USER)
@@ -265,7 +313,6 @@ def main() -> None:
         )
         ready(lanes, BASE / "link/control.sock", 0o620)
         services = [lanes]
-        broker = BUNDLE / "runtimes/recording_upload/broker.py"
         if broker.is_file():
             trusted(MEDIA.parent)
             directory(MEDIA, 0o755)
@@ -284,6 +331,9 @@ def main() -> None:
             if app.poll() is not None:
                 require(app.returncode == 0, "application stopped unexpectedly")
                 return
+            if reload_web:
+                reload_web = False
+                app.send_signal(signal.SIGHUP)
             time.sleep(0.25)
 
 

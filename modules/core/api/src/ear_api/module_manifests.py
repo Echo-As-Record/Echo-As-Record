@@ -79,6 +79,8 @@ class InstalledModule:
     frozen_assets: Mapping[str, bytes] | None = None
     trusted_worker: bool = False
     trusted_application: bool = False
+    site_disabled: bool = False
+    activation_id: str | None = None  # trusted standalone worker generation, never manifest data
 
     def validate_extension_identity(self) -> None:
         m = self.manifest
@@ -215,6 +217,12 @@ def discover_installed_modules(
     def manifests() -> Iterator[tuple[Path, str, WebCategory | None, bool]]:
         for path, module_id, category in _manifest_paths(root):
             yield path, module_id, category, False
+        if package_dir is None:
+            from ear_api.builtins import native_roots
+
+            for native in native_roots().values():
+                for path, module_id, category in _manifest_paths(native):
+                    yield path, module_id, category, False
         if external_dir is not None:
             for path, module_id in _external_manifests(external_dir):
                 yield path, module_id, None, True
@@ -285,4 +293,21 @@ def discover_installed_modules(
         if any(installed.asset_file(name) is None for name in installed.declared_assets):
             raise ValueError(f"unsafe or missing asset in module: {module_id}")
         modules[module_id] = installed
+    if package_dir is None:
+        # Only the native supervisor sets this verified, process-lifetime snapshot.
+        from ear_api.official_apps import active_catalog
+
+        for key, item in active_catalog().items():
+            frontend = item.manifest.frontend
+            if (
+                key in modules
+                or key in internal_ids
+                or len(modules) >= _MAX_MODULES
+                or not frontend
+                or not frontend.view_id
+                or frontend.view_id in views
+            ):
+                raise ValueError("conflicting application installation")
+            views.add(frontend.view_id)
+            modules[key] = item
     return MappingProxyType(dict(sorted(modules.items())))

@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import errno
 import gzip
 import hashlib
 import json
@@ -229,7 +230,80 @@ def test_context_commit_replay_conflict_and_revoke_after_restart(tmp_path, monke
     asyncio.run(run())
 
 
-def test_real_iroh_loopback_pair_and_upload(tmp_path):
+def test_only_verified_final_rename_can_use_partial(tmp_path):
+    from ear_device_exchange.sdk import _verified_partial
+
+    partial = tmp_path / "data.part"
+    partial.write_bytes(b"abc")
+    final = private(tmp_path / "files") / "audio.m4a"
+    error = OSError(errno.EXDEV, "rename", str(partial), None, str(final))
+    assert _verified_partial(error, tmp_path, final.name, 3) == partial
+    for failure in (
+        OSError(errno.EACCES, "denied", str(partial), None, str(final)),
+        OSError(errno.EXDEV, "rename", str(tmp_path / "metadata.tmp"), None, str(final)),
+        OSError(errno.EXDEV, "rename", str(partial), None, str(final) + "x"),
+    ):
+        with pytest.raises(OSError) as caught:
+            _verified_partial(failure, tmp_path, final.name, 3)
+        assert caught.value is failure
+    with pytest.raises(OSError):
+        _verified_partial(error, tmp_path, final.name, 4)
+    final.write_bytes(b"abc")
+    with pytest.raises(OSError):
+        _verified_partial(error, tmp_path, final.name, 3)
+    final.unlink()
+    (tmp_path / "alias").hardlink_to(partial)
+    with pytest.raises(OSError):
+        _verified_partial(error, tmp_path, final.name, 3)
+
+
+def test_partial_requires_current_transfer_and_digest(tmp_path, monkeypatch):
+    from ear_device_exchange import sdk
+
+    fake = FakeSDK()
+    monkeypatch.setattr(sdk, "build_sdk", lambda *_: fake)
+    exchange, inbox = make_exchange(tmp_path)
+    payload = args("audio.m4a", b"abc")
+    item = parse_submission(payload).attachment
+    info = SimpleNamespace(**payload["attachment"], id=item.id)
+
+    async def run():
+        await exchange.start()
+        try:
+            await enroll(exchange, fake)
+            assert await exchange.prepare(_PEER, payload) == {"upload_required": True}
+            folder = exchange.state_dir / "incoming" / _PEER / item.id
+            folder.mkdir(parents=True)
+            (folder / "data.part").write_bytes(b"abc")
+            assert await exchange.submit(_PEER, payload) == {"error": "missing_attachment"}
+            grant = exchange.file_started(_PEER, info)
+            grant.verified_partial = True
+            exchange.file_finished(grant)
+            grant = exchange.file_started(_PEER, info)
+            assert not grant.verified_partial
+            grant.verified_partial = True
+            exchange.file_finished(grant)
+            (folder / "data.part").write_bytes(b"xyz")
+            assert await exchange.submit(_PEER, payload) == {"error": "invalid_request"}
+            assert inbox.high_watermark() == 0
+        finally:
+            await exchange.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("restricted", [False, True])
+def test_real_iroh_loopback_pair_and_upload(tmp_path, monkeypatch, restricted):
+    if restricted:
+        replace = Path.replace
+
+        def confined(path, target):
+            if path.parent != target.parent:
+                raise OSError(errno.EXDEV, "cross-directory rename", str(path), None, str(target))
+            return replace(path, target)
+
+        monkeypatch.setattr(Path, "replace", confined)
+
     iroh = pytest.importorskip("iroh")
     pytest.importorskip("earlink")
     from earlink.transfer import send_file  # pyright: ignore[reportMissingImports]

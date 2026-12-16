@@ -60,6 +60,7 @@ class LanePorts:
                 storage,
                 rule_id=self.rule_id,
                 adapter_version=NATIVE_ADAPTER_VERSION + "+" + item.options["recording_profile"],
+                previous_recording_sha256=item.options.get("previous_recording_sha256"),
             )
         if MODEL in item.granted and self.model_enabled:
             from ear_llm_gateway.client import GatewayClient

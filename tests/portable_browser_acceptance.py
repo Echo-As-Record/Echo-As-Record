@@ -36,7 +36,7 @@ def verify(port, users):
                     raise ValueError("crossed feedback ID not rejected")
 
 
-def exercise(chrome, port, owner_file):
+def exercise(chrome, port, owner_file, *, with_stock_switch=True):
     driver = runpy.run_path(
         str(Path(__file__).resolve().parents[1] / "deploy/portable/accept_browser.py")
     )
@@ -57,7 +57,8 @@ def exercise(chrome, port, owner_file):
             step(session, "uninitialized", subject=subject, token=token)
             step(session, "initialize_any")
             step(session, "ready", subject=subject)
-            step(session, "personal_module")
+            if with_stock_switch:
+                step(session, "personal_module")
         # Independent authenticated data-plane test, not a provisioning API.
         # No provider/worker execution: we check durable acceptance, not completion.
         with httpx.Client(base_url=origin, timeout=8, trust_env=False) as http:
@@ -79,7 +80,7 @@ def exercise(chrome, port, owner_file):
                 raise ValueError("private replay mismatch")
             users.append(Personal(subject, token, record))
     verify(port, users)
-    print("PASS: two WebUI initializations, independent switches, feedback replay and crossed IDs")
+    print("PASS: two WebUI initializations, feedback replay and crossed IDs")
     return users
 
 

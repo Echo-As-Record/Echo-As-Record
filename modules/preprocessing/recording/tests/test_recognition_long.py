@@ -568,3 +568,140 @@ def test_fixed_generation_timeout_does_not_invent_counts():
     (attempt,) = trace.attempts
     assert attempt.reason == "timeout" and not attempt.retry and attempt.budget == 2048
     assert attempt.tokens is attempt.elapsed_ms is None
+
+
+_PARALLEL_WORKER = r"""
+import io, json, sys, time, wave
+mode = sys.argv[1]
+origin = '2030-01-01T23:59:45.123456Z'
+
+def reply(start, end, raw):
+    with wave.open(io.BytesIO(raw), 'rb') as wav:
+        n = wav.getnframes()
+    if mode == 'stagger':
+        time.sleep(0.32 if start == origin else 0.05)
+    elif mode == 'split-second' and start != origin and n >= 480000:
+        gen = dict(budget=1024, tokens=1024, reason='token_limit', elapsed_ms=9)
+        return json.dumps(dict(status='partial', generation=gen))
+    elif mode == 'cancel-tail':
+        if start != origin:
+            time.sleep(10)
+    budget = min(2048, max(128, 64 + (n * 32 + 15999) // 16000))
+    ch = dict(audio_chunk_id='w', started_at=start, ended_at=end, model_version='moss@fixture')
+    seg = dict(ch, speech_segment_id='s0', local_speaker_id='S01', diarization_scope_id='w',
+               original_text=f'text@{start}', language=None, overlap=False)
+    return json.dumps(dict(
+        status='complete',
+        asr=dict(status='complete', chunks=[ch], segments=[seg]),
+        speakers=[dict(resolution_id='r0', local_speaker_id='S01', diarization_scope_id='w',
+                       evidence_segment_ids=['s0'], embedding=None, sample_quality=None)],
+        ambient=[],
+        generation=dict(budget=budget, tokens=12, reason='eos', elapsed_ms=5),
+    ))
+
+if '--session' in sys.argv:
+    while line := sys.stdin.buffer.readline():
+        start, end, size_s = line.decode('ascii').split()
+        raw = sys.stdin.buffer.read(int(size_s))
+        sys.stdout.write(reply(start, end, raw) + '\n')
+        sys.stdout.flush()
+    sys.exit(0)
+
+start = sys.argv[sys.argv.index('--started-at') + 1]
+end = sys.argv[sys.argv.index('--ended-at') + 1]
+raw = sys.stdin.buffer.read()
+print(reply(start, end, raw))
+"""
+
+
+def test_parallel_windows_match_serial_order_splits_trace_and_fast_cancel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proc = RecognitionProcess(
+        (
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            _PARALLEL_WORKER,
+            "stagger",
+            "--ear-placement",
+            "cpu-cpu-cpu",
+        ),
+        private_scratch=str(tmp_path),
+    )
+    for bad in (0, 17, True, False):
+        with pytest.raises(ValueError, match="window policy"):
+            ChunkedRecognitionProvider(proc, FFmpegDecoder("/u", "/u"), parallel_windows=bad)  # type: ignore[arg-type]
+
+    path = tmp_path / "four.wav"
+    _wav(path, 120 * RATE)
+    capture = _capture(path, START + timedelta(seconds=120))
+
+    def make(mode: str, parallel: int, *, resident: bool = False) -> ChunkedRecognitionProvider:
+        shim = tmp_path / f"shim-{mode}-{parallel}-{int(resident)}.sh"
+        worker_file = tmp_path / "parallel_worker.py"
+        worker_file.write_text(_PARALLEL_WORKER, encoding="utf-8")
+        shim.write_text(
+            f'#!/bin/sh\nexec "{sys.executable}" -I -B "{worker_file}" "{mode}" "$@"\n',
+            encoding="utf-8",
+        )
+        shim.chmod(0o700)
+        p = RecognitionProcess(
+            (str(shim), "--ear-placement", "cpu-cpu-cpu"),
+            private_scratch=str(tmp_path),
+        )
+        return ChunkedRecognitionProvider(
+            p,
+            FFmpegDecoder("/u", "/u"),
+            scratch_dir=str(tmp_path),
+            resident=resident,
+            split_threshold=1.0,
+            generation=(True, 32, 2048),
+            stage="speech",
+            parallel_windows=parallel,
+        )
+
+    t0 = time.monotonic()
+    par_provider = make("stagger", 4)
+    with path.open("rb") as f:
+        par_asr = par_provider.asr(f, capture)
+    par_elapsed = time.monotonic() - t0
+    assert par_elapsed < 0.85
+
+    ser_provider = make("stagger", 1)
+    with path.open("rb") as f:
+        ser_asr = ser_provider.asr(f, capture)
+    assert par_asr == ser_asr
+    assert par_provider.last_report == ser_provider.last_report
+
+    # Resident parallel sessions release after each window and produce identical results.
+    res_par = make("stagger", 2, resident=True)
+    with path.open("rb") as f:
+        res_asr = res_par.asr(f, capture)
+    assert res_asr == ser_asr
+    assert res_par.last_report == ser_provider.last_report
+
+    # Split retries preserve exact leaf order and GenerationTrace attempts.
+    split_par = make("split-second", 4)
+    split_ser = make("split-second", 1)
+    short = tmp_path / "two.wav"
+    _wav(short, 60 * RATE)
+    short_cap = _capture(short, START + timedelta(seconds=60))
+    with short.open("rb") as f:
+        r_par = split_par.asr(f, short_cap)
+    with short.open("rb") as f:
+        r_ser = split_ser.asr(f, short_cap)
+    assert r_par == r_ser
+    assert split_par.last_report == split_ser.last_report
+    assert split_par.last_report is not None and len(split_par.last_report.attempts) == 4
+
+    # Early stop on result_limit cancels speculative in-flight children promptly (< 1.5s vs 10s).
+    monkeypatch.setattr(long, "_MAX_RECORDS", 2)
+    cancel_provider = make("cancel-tail", 4)
+    t_cancel = time.monotonic()
+    with short.open("rb") as f, pytest.raises(LongRecognitionError) as exc:
+        cancel_provider.asr(f, short_cap)
+    assert time.monotonic() - t_cancel < 1.5
+    assert exc.value.report.failure == "result_limit"
+    assert [c.status for c in exc.value.report.chunks] == ["complete", "unprocessed"]

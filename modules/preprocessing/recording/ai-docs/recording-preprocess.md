@@ -1,7 +1,7 @@
 ---
 audience: ai
 doc-type: guide
-based-on: recording_intake.py, recording_worker.py, native_pipeline.py, native_worker_cli.py, and the approved audio/GPS separation
+based-on: recognition_decode.py, recording_intake.py, recording_worker.py, native_pipeline.py, native_worker_cli.py, and the approved audio/GPS separation
 ---
 
 # RecordingIntake audio preprocessing
@@ -57,6 +57,14 @@ single-track AAC-LC/ALAC M4A/MP4 up to 31 minutes. The worker rejects the entire
 job if the input is unsupported or decoding is incomplete. The decoded sample count sets UTC
 `event_end`; a supplied end time must be within 1 ms, temporarily 200 ms for
 `audio/mp4` on a `phone:` channel. Two supplied ends must still match exactly.
+
+For iPhone 16 kHz mono AAC-LC, both decoder paths accept a 2112-sample
+start only when the first packet signals that exact skip and a single Apple
+`iTunSMPB` item agrees with the complete packet timeline. FFmpeg removes
+the priming samples. Trim only the declared final padding (less than one
+AAC frame), leaving the original M4A untouched. Missing or contradictory
+timing fails closed. See [synthetic cases](../tests/test_apple_m4a.py).
+Deploy with a new recognition profile. Previously failed jobs are not replayed.
 
 ## Managed single pass
 

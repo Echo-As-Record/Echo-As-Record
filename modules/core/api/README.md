@@ -31,15 +31,15 @@ based-on: 重构基线 10f8d0d 的 modules/core/api、测试与部署接线；�
 
 使用 `production` 和 `managed_accounts_only` 的部署可在私有配置中保留
 `server.public_origin` 为原回环来源，并可选设置 `server.external_https_origin`，
-例如 `https://ear.example.org`。外部来源须为小写 DNS 域名、标准 HTTPS 端口，不写
-端口、路径或尾随斜杠。它只适用于浏览器入口，不改变内部回环探针、按户绑定、
+例如 `https://ear.example.org` 或 `https://ear.example.org:20001`。外部来源须为小写 DNS 域名，
+非标准端口须精确写出，不写默认端口 443、路径或尾随斜杠。它不改变按户绑定、
 任务调用方绑定或账号权限，不开放私有任务请求路径。若旧版宿主工具必须继续读取同份
 配置，也可只在 API 进程的受信部署环境中设置 `EAR_API_EXTERNAL_HTTPS_ORIGIN`，
 保持共享 JSON 不变；这两种设置方式只能选择一种。
 
 反代必须终止 HTTPS，保留真正的浏览器 Host 和 Origin，且只允许受信的入口访问
 后端。应用会独立核对 Host 与 Origin 是同一对，外部非只读请求需要匹配的 Origin；
-伪造的转发头不能添加来源，也不能代替登录。配置本身不启用外部监听。
+伪造的转发头不能添加来源，也不能代替登录。仅设置来源不会启用外部监听。[原生包直接终止 TLS](../../../deploy/portable/native/README.md#自定义-web-入口)时只允许外部 Host，不同时接受内部回环 Host。
 
 在已装配设备交换模块的受管实例上，管理员从「设置 → 多端同步」启停独立工作进程、管理配对和中继；普通账号仍在「我的设备」操作。`GET/PUT /v1/admin/device-exchange/module` 即使工作进程未启动也能读取或提交启停请求；只接受固定动作和修订号，不接受命令、镜像、路径、端口授权或账号身份。宿主确认与实时连接检查分开展示。Web API 不持有 Docker 控制权，不加载网络 SDK，仍可保持 `network=none`。公共 HTTPS 地址沿用本节的部署设置。旧的进程内和自备侧车仍可用；差异和迁移步骤见[设备交换设置](../../../docs/modules/device-exchange.md#实例管理员多端同步)。
 
@@ -366,13 +366,13 @@ JSON 配置必须是当前用户拥有的单链接普通文件，路径指向实
 | `GET /v1/records/{type}` | 任一绑定 | 分页列出（`limit`、`cursor`、`start`、`end`、`include_superseded`）；类型按下述核心登记表规则推导，集合外返回 404 `not_found` |
 | `GET /v1/evidence/search` | 任一绑定 | 有界字面证据查询：`start`、`end`（UTC Z，非空、至多 24 小时）、`q`（1–256 字符）、`limit`（默认 10，范围 1–10）、`cursor`；按当前授权执行 `live_best_effort` 搜索，在同步调用之间检查时限，达到搜索预算时标记截断 |
 | `GET /v1/evidence`、`GET /v1/persons` | 任一绑定 | 转写证据与人物精确查名，供 [MCP](#mcpcodex-与-claude-code) 使用，与 `/v1/evidence/search` 分开 |
-| `GET /v1/timeline` | 任一绑定；启用账号模块控制时须开启 `activity_notes`，否则返回 404 | 活动与笔记列表；底层 `activity` 读权限独立 |
+| `GET /v1/timeline`、`GET /v1/apps/activity_notes/timeline` | 应用可用且当前账号获准，存储复核；应用不可用时 404 | 同一活动列表；不依赖后台提取。共享 `activity`、`artifact` 记录与版本读权限独立 |
 | `GET /v1/week-coverage` | 任一绑定，存储逐类型复核 | `days` 为 1–7 个逗号分隔的 `start/end`（UTC Z 整秒），每段最长 26 小时、总范围最长 8 天；仅返回覆盖格和授权可用性 |
 | `GET /v1/source-timeline` | 任一绑定，存储逐类型复核；启用账号模块控制时须开启 `sequential_records`，否则返回 404 | 空查询发现可读类型；通用列表用 `view=records`，可带 `collection_channel_id`；原 Web 视图使用 `source` 分类。两者均按 `start`、`end`、`kind`、`limit`、`cursor` 逐类型分页 |
 | `GET /v1/recording-intervals` | 任一绑定，须有 `audio_ref` 读权限 | `start`、`end`（最长 48 小时）、`limit`、`cursor`；只返回录音区间 |
 | `GET /v1/records/{type}/{id}`（可加 `?version=`） | 任一绑定 | 单条 |
 | `GET /v1/records/{type}/{id}/history` | 任一绑定 | 版本历史（`after_version`、`limit`） |
-| `POST /v1/feedback` | 任一绑定 | 提交反馈，见下 |
+| `POST /v1/feedback` | 任一绑定 | 提交反馈，见下。[活动独立发行](../../../deploy/portable/native/README.md#单独安装活动与笔记)的 `extraction` / `extract` 仍须有获准的手动工具和确切授权区间；未接入或停用返回 404，不能借重装重新认领旧请求 |
 | `GET /v1/feedback/{id}/status` | 任一绑定 | 反馈处理状态 |
 | `POST /v1/previews/reextract`、`GET /v1/previews/person/{id}` | 任一绑定 | 只读预览，不写任何数据 |
 | `GET /v1/actions/{suggestion_id}/execution`、`POST .../recovery` | 任一绑定（读权限由存储判定） | 外部动作状态与恢复操作；默认走旧切片，启用 action-v2 后的行为见第 3.6 节 |

@@ -71,12 +71,18 @@
     return {enabled:data.enabled, processing:data.enabled && typeof data.processing === 'boolean' ? data.processing : undefined,
       ...(data.runtime ? {runtime:data.runtime} : {}), items:data.items};
   }
+  function failureSummary(item) {
+    if (item?.state !== 'failed') return '';
+    if (item.error === 'audio_decode_failed') return '音频解码失败';
+    if (item.error === 'audio_duration_mismatch') return '录音声明时长与解码时长不符';
+    return '';
+  }
   function processorSummary(row) {
-    if (!Array.isArray(row?.processors)) return '';
+    if (row?.state === 'failed' || !Array.isArray(row?.processors)) return failureSummary(row);
     return row.processors.flatMap(item => {
       const label = {speech:'转写与说话人',ambient:'环境音'}[item?.phase];
       const state = item.state === 'succeeded' ? '已完成' : item.error === 'processing_retry'
-        ? '等待重试' : JOB_STATES.get(item.state);
+        ? '等待重试' : failureSummary(item) || JOB_STATES.get(item.state);
       return label && state ? [`${label}：${state}`] : [];
     }).join('；');
   }

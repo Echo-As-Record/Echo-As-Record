@@ -6,7 +6,7 @@ import asyncio
 import logging
 import math
 import re
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from contextlib import aclosing
 from typing import Any, cast
 
@@ -61,6 +61,7 @@ class _OpenAIChatProvider:
         *,
         chat_url: str,
         public_only: bool = False,
+        send_guard: Callable[[], None] | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ):
         if not isinstance(credential, str) or not re.fullmatch(
@@ -70,6 +71,7 @@ class _OpenAIChatProvider:
         self._credential = credential
         self._chat_url = chat_url
         self._public_only = public_only
+        self._send_guard = send_guard
         self._transport = transport  # Trusted injection for offline tests only.
 
     def __repr__(self) -> str:
@@ -175,6 +177,18 @@ class _OpenAIChatProvider:
                 authority["Host"] = url.netloc.decode("ascii")
                 extensions["sni_hostname"] = host
                 url = url.copy_with(host=ip)
+            guard = self._send_guard
+            if guard is not None:
+                # Check after public DNS, and again after TCP/TLS immediately
+                # before httpcore writes credentials. Do not hold a site lock
+                # during network waits. Already dispatched requests are in flight.
+                guard()
+
+                async def trace(event: str, _info: dict) -> None:
+                    if event.endswith(".send_request_headers.started"):
+                        guard()
+
+                extensions["trace"] = trace
             async with (
                 httpx.AsyncClient(
                     trust_env=False,

@@ -20,6 +20,64 @@ based-on: 已采纳 MVP 工作分解、README 提交前规范与服务端重构 
 
 [耗时权重](../tools/ci_pytest_weights.json)只影响分配，不决定覆盖。排查长尾时查看每片 `--durations` 日志和 JUnit 工件；优先用成功完整运行的持续时间调权重。比较优化前后时，同时报告 workflow 从创建到 `check` 完成的墙钟时间、pytest 各分片从最早开始到最晚结束的墙钟时间，以及最长分片和用例状态；不要把并行用例的耗时相加当作 PR 等待时间。
 
+### M0-02：模块边界与制品归属
+
+在根目录的完整开发环境运行。以下检查随默认 pytest 分片执行，不需要安装私有 SDK、模型或启动服务：
+
+```sh
+uv run pytest -q tests/test_architecture_boundaries.py tests/test_portable_split_architecture.py \
+  tests/test_portable_optional_accounts.py modules/core/api/tests/test_application_queries.py
+```
+
+- [依赖边界](../tests/test_architecture_boundaries.py)：按 uv 工作区成员的 `src` 目录识别导入根，检查框架、公共契约与其他业务单元指向业务实现的静态绝对导入（含局部导入和类型检查）。同一个业务目录下的子工具归同一单元；录音、位置的独立契约和录音接口不是处理器实现。另查 Portable 中非验收、非测试 Python 文件的同类导入。静态检查不覆盖动态加载、脚本字符串、未登记目录、前端及进程间通信。
+- 对照的是「源文件 → 目标模块」和「声明包、必装或具体 extra → 目标发行包」，不是总数。现有例外限于上传状态投影、运维分派、兼容收件与 API 发行组合。删除或迁出旧边时同步删除对应例外；新边先核对能否改用已有契约或宿主注入，确需保留时在 PR 写明所属方、适用范围与退出条件，不重生成整份基线。测试例外不是运行授权。
+- 对照本仓库清单、`ear.builtin.v1` 入口、官方查询上限和实际 `.earmod`。这些集合职责不同：位置页面无该入口；设备、活动内部工具不是独立应用。工作区入口与安装元数据不一致时先核对 `uv sync --locked`。另测[旧执行授权](../tests/test_portable_optional_accounts.py)不能触发新 worker 的提供者查找，[回执入口](../modules/core/api/tests/test_application_queries.py)拒绝外部冒名或其他辅助模块借用。
+- [分离组合](../tests/test_portable_split_architecture.py)：时序记录、活动与笔记、录音三项开关共八种，检查源码与暂存 sdist 的打包结果、保留与移出资源不重叠且按字节还原完整集合。模拟依赖安装与录音 wheel 文件树，实际调用构建钩子、应用制包和处理器分离函数。另向宿主、账号及两棵设备树注入活动子工具残留，验证拒绝而非静默清理。
+- [Portable CI](../.github/workflows/portable.yml) 的普通原生任务先在独立环境预热公开依赖，再用同一 uv 缓存[往返安装真实应用 wheel](../tests/test_restricted_reader_build.py)。修改制品输入或构建入口时同步检查工作流路径过滤。此项不替代下文的真实发行、受限实例、设备及推理验收；缺归档跳过不能算通过。
+
+## 官方应用独立安装
+
+[设计](../docs/design/module-lifecycle.md)与[安装流程](../deploy/portable/native/README.md#最小发行与模块安装)。按[客户端兼容基线](earmod-client-compatibility.md)分别核对协议和设备持久状态。默认测试使用合成数据，[隔离 API 历史测试](../tests/test_earmod_history.py)验证从独立 wheel 加载、旧网址和转写修订。真实发布包另验：
+
+```sh
+EAR_PORTABLE_CORE_ARCHIVE=/absolute/path/to/core.tar.gz \
+EAR_PORTABLE_CHROME=/absolute/path/to/chrome-headless-shell \
+uv run pytest -q tests/test_earmod_release.py tests/test_portable_module_releases.py
+```
+
+选取同一源码快照构建的普通 `--core-only --without-earlink` 包，在可创建用户命名空间的非 root Linux 上运行。[独立制品测试](../tests/test_earmod_release.py)检查无内置实现、浏览器双账号、反馈记录隔离、在运行时拒绝变更、停机安装与重装、实例及账号独立启停、视图及两条查询路径和程序树摘要。未提供归档时跳过，不能据此报告已验证发行。真机网络、生产升级和其他发行路径分别验收。
+
+受限发行另运行[制包选择测试](../tests/test_restricted_reader_build.py)，本地已有完整 uv 缓存时设 `EAR_TEST_OFFLINE_WHEELS=1` 复核同一缓存中的捆绑、分离和再捆绑。使用同一源码构建 `--restricted --instance next:1 --without-earlink --separate-reader` 的完整发行和 `reader.earmod`。只在**全新、无网络、无既有实例数据的一次性 Docker 容器**内，按[命名实例要求](../deploy/portable/native/README.md#同一容器中的命名实例)保留身份和权限，将发行解包至 `/opt/ear-next`、制品复制为 root 所有的 `/reader.earmod`（0400）。把[受限应用验收](../deploy/portable/native/accept_restricted_reader.py)与[通用容器验收](../deploy/portable/native/accept_restricted.py)同放在容器根目录，只执行前者：
+
+```sh
+EAR_DISPOSABLE_CONTAINER=yes /opt/ear-next/python/bin/python3.12 -BSu /accept_restricted_reader.py
+```
+
+检查五账号恢复、运行中和非管理员命令拒绝、篡改拒绝、实例和账号两级开关、卸载重装、旧查询与应用查询、程序树摘要。监管线程失败须停止服务，只保留首个故障位置，不记录异常正文，见[脱敏回归](../tests/test_restricted_supervision.py)。私有设备 SDK、实际上传、ARM64 设备与 NPU 负载必须分开验证。
+
+### 活动与笔记：读写分离
+
+[独立活动回归](../tests/test_earmod_activity.py)每次用新解释器从同一个临时安装目录启动。对照未安装、停用、只读、部分和完整运行授权，核对有内容的旧/新查询、活动历史版本、笔记、普通重启时同请求幂等、重新启用与重装时旧确认失效。使用密封包中的 worker、合成模型与内存 Storage 验证同窗旧请求不被认领、两账号隔离和笔记写入。[制品测试](../tests/test_earmod_installation.py)另核对工作清单、入口、授权、版本和 wheel 完整性。
+
+- 普通精简包：上面的 `EAR_PORTABLE_CORE_ARCHIVE` 验收对两个应用分别运行。带写入端时另构建普通 `--separate-activity --without-earlink` 完整包，用 `EAR_PORTABLE_ACTIVITY_ARCHIVE=/absolute/path/to/host.tar.gz uv run pytest -q tests/test_earmod_release.py::test_standalone_activity_in_real_account_lanes` 验证。子进程隔离可编辑依赖，加载发行内 API 与已安装的两个 wheel，复用下节真实账号隔离场景和合成模型。只用可信的本地测试归档，不得传入已有实例。
+- 受限双分离：在上述受限命名实例构建参数上加 `--separate-activity`，不加录音运行时。除时序记录外，按[制包说明](../deploy/portable/native/README.md#单独安装活动与笔记)生成 `activity_notes.earmod`，同样复制为容器内 root 所有的 0400 常规文件。验收命令末尾追加 `--activity /activity_notes.earmod`，核对空目录、分别与联合启用、不同账号偏好、停用重装、查询与资源、未授权时两个提取入口拒绝及槽代际。随后在同一测试容器写入仅含合成录音版本和两个执行端口的站点授权，提交一次手动请求。核对重启保留同一确认，卸载仍能查询原状态，重装不认领旧请求，回执文件不变。不配置模型、无转写，不验证实际生成。
+
+## 录音预处理独立安装
+
+先运行 `uv run pytest -q tests/test_native_processor*.py modules/preprocessing/recording/tests/test_runtime_detach.py modules/preprocessing/recording/tests/test_recording_receive_only.py`。核对制品字节、模式、完整目录、站点授权优先、历史版本和合成录音暂停恢复。另用干净的普通原生分离包及私有 XDG 目录验证[停机命令](../deploy/portable/native/README.md#单独安装录音预处理)。
+
+受限实物验收沿用[受限应用的隔离前提](#官方应用独立安装)，构建 `--without-earlink --restricted --instance next:1 --separate-reader --separate-activity --separate-recording`，不选模型。容器内另备 root 所有的 `/recording.earpack`（0400）和[处理器验收程序](../deploy/portable/native/accept_restricted_processor.py)，保留 `/reader.earmod` 和两个验收辅助程序。只执行：
+
+```sh
+EAR_DISPOSABLE_CONTAINER=yes /opt/ear-next/python/bin/python3.12 -BSu /accept_restricted_processor.py
+```
+
+无模型验收会在临时程序模板中添加 1 MiB 惰性文件，停机时改动一个字节，触发五个已有账号的真实镜像切换，再做同版重启。可在上述一次性容器中设 `EAR_UPGRADE_IMAGE_MIB=144` 增大负载（范围 1–256，按户预留新旧两份空间）。核对逐户程序版本、状态和授权目录身份、原有凭据、排队录音、新旧回执、跨账号拒绝、重复上传、时序读取及移除临时文件后的程序树摘要。运行中拒绝变更、安装默认停用、首次启用和移除重装也必须通过。
+
+[绑定调度回归](../tests/test_portable_binding.py)用同步点阻止绑定完成，同时验证已有租约仍可完成数据库、消息及模型流转发，检查排他、取消回收和停机；[账号退出回归](../tests/test_portable_service_exit.py)检查分类及脱敏。两者不依赖慢机器或真实超时。切换中断后的续跑另见[双账号跨容器演练](../deploy/portable/compose-isolation/README.md#服务模式与接入协议)。
+
+独立制包另以已验证的同架构分离包为只读输入，核对原宿主不变、安装器不接受未审核的新摘要。仅在另一全新离线测试容器，使用[既有合成识别器](../deploy/portable/native/accept_guards.py)、实际隔离入口与配套测试策略构建处理器，设置 `EAR_SYNTHETIC_CPU=yes` 再运行上面的命令，检查代理篡改拒绝、两阶段调用及停用后的服务退出。不得在真实实例上运行或将合成策略用于正式包。真实模型、设备 SDK、昇腾与 CUDA 分别验证。
+
 ## 便携发行的账号能力绑定
 
 先运行[陌生服务对与账号隔离](../tests/test_portable_optional_accounts.py)、[应用查询授权](../modules/core/api/tests/test_application_queries.py)、[显式手动请求](../modules/core/api/tests/test_manual_task.py)及[模型专用端口](../tests/test_portable_model_provider.py)。检查两个账号的独立私有目录、未授予/错误版本拒绝、撤权与任务结束后旧句柄失效，以及历史记录查询不触发生产者。

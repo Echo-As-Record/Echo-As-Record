@@ -81,6 +81,44 @@ def test_unseen_readonly_app_needs_grant_and_compatible_service(gateway, monkeyp
                 assert STORAGE_USER not in reply.text and STORAGE_ADMIN not in reply.text
 
 
+@pytest.mark.parametrize("external,grants", [(False, {}), (True, None)])
+def test_shared_ui_helpers_require_a_bound_trusted_query_provider(external, grants):
+    # Neither a matching name nor an asset snapshot confers a host request helper.
+    module = "sequential_records"
+    item = discover_installed_modules()[module]
+    asset = "sequential-records.js"
+    frozen = replace(item, external=external, frozen_assets={asset: b"/* frozen */"})
+    app = create_app(
+        settings("http://query-storage.invalid"),
+        installed_catalog={module: frozen},
+        application_query_grants=grants,
+    )
+    with TestClient(app) as web:
+        views = web.get("/v1/web-views").json()["modules"]
+        assert all("ui_capabilities" not in row and "query_namespace" not in row for row in views)
+        for path in ("/v1/source-timeline", f"/v1/apps/{module}/source-timeline"):
+            assert web.get(path, headers=headers()).status_code == 404
+        assert web.get(f"/results/module-assets/{module}/{asset}").content == b"/* frozen */"
+
+
+def test_frozen_view_helpers_are_available_only_to_the_enabled_account(monkeypatch, request):
+    module = "sequential_records"
+    asset = "sequential-records.js"
+    item = discover_installed_modules()[module]
+    frozen = replace(item, frozen_assets={asset: b"/* released */"})
+    monkeypatch.setattr(
+        "ear_api.multiuser.load_managed_catalog", lambda *args, **kwargs: {module: frozen}
+    )
+    web, *_ = request.getfixturevalue("lane")
+    assert control(web, KEY_A, module, True).status_code == 200
+    assert web.get(f"/results/module-assets/{module}/{asset}").content == b"/* released */"
+    (row,) = web.get("/v1/web-views", headers=auth(KEY_A)).json()["modules"]
+    assert row["id"] == module and "transcript.edit" in row["ui_capabilities"]
+    assert not web.get("/v1/web-views", headers=auth(KEY_B)).json()["modules"]
+    assert control(web, KEY_A, module, False, 2).status_code == 200
+    assert not web.get("/v1/web-views", headers=auth(KEY_A)).json()["modules"]
+
+
 def test_client_support_receipts_keep_grants_and_both_compatibility_paths():
     raw_materials = discover_installed_modules()["raw_materials"]
     assert raw_materials.manifest.metadata.category == "client_support"
@@ -120,6 +158,27 @@ def test_client_support_receipts_keep_grants_and_both_compatibility_paths():
             assert response.status_code == 200
             assert response.json() == {"items": [], "next_before": None}
     assert calls == ["authenticated", "raw_materials", 3] * 2
+
+
+@pytest.mark.parametrize("external", [False, True])
+def test_receipt_projection_rejects_impersonation_before_loading_provider(monkeypatch, external):
+    item = discover_installed_modules()["raw_materials"]
+    # Neither an external copy of the official identity nor another client-support
+    # module can acquire the private reader by requesting the same service.
+    key = "raw_materials" if external else "other_receipts"
+    metadata = item.manifest.metadata.model_copy(update={"id": key})
+    candidate = replace(
+        item, external=external, manifest=item.manifest.model_copy(update={"metadata": metadata})
+    )
+    monkeypatch.setattr(builtins, "provider", lambda _: pytest.fail("untrusted provider lookup"))
+    assert not application_queries.mount(
+        FastAPI(),
+        catalog={key: candidate},
+        grants={key: {"query.receipts": 1}},
+        factories={"query.receipts": lambda *_: pytest.fail("private reader acquired")},
+        authenticated=lambda _: None,
+        require_application=lambda _: None,
+    )
 
 
 def test_web_projection_scope_is_bound_to_app_and_account(lane):

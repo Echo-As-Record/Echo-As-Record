@@ -70,6 +70,7 @@ def activate(
     compose: bool,
     restricted: Path | None = None,
     external_origin: str | None = None,
+    listener_origin: str | None = None,
     device_compose: bool = False,
     device_bind: str = "127.0.0.1:0",
 ):
@@ -87,7 +88,7 @@ def activate(
         or base.server.external_https_origin is not None
     ):
         raise ValueError("unexpected installation profile")
-    # Site presentation is restart-scoped. Keep the loopback origin in all
+    # Site presentation is Web-scoped. Keep the loopback origin in all
     # persisted provisioning plans and receipts, even behind a TLS proxy.
     server = ManagedServerSettings.model_validate(
         {**base.server.model_dump(), "external_https_origin": external_origin}
@@ -131,9 +132,10 @@ def activate(
         if not (root / "pg/cluster.json").is_file():
             raise pa.UnknownOutcome("missing private cluster")
     origin = base.server.public_origin
-    from .model_policy import policy
+    from .model_policy import ModelPolicyFile
 
-    access = policy(config.parent / "model-policy.json")
+    policy_path = config.parent / "model-policy.json"
+    access = ModelPolicyFile.compose(root, policy_path) if compose else ModelPolicyFile(policy_path)
     settings = MultiuserSettings.model_validate(
         dict(
             mode="production",
@@ -144,9 +146,10 @@ def activate(
             managed_runtime_resources_directory=root / "resources",
             managed_runtime_directory=root / "registry",
             account_module_settings_directory=root / "policy",
-            account_models_disabled=not access.enabled,
-            approved_model_base_urls=access.bases,
-            allow_public_https=access.allow_public_https,
+            # Static settings are never a fallback permission. The API and
+            # provider ports consult the same host-only live store.
+            account_models_disabled=True,
+            approved_model_base_urls=(),
             portable_storage_socket_directory=root / "sockets",
             **modules.extension_snapshot(data),
             **modules.query_grants(data),
@@ -266,21 +269,37 @@ def activate(
                 configured = settings.model_dump() | {
                     "trusted_worker_grants": tuple(i.identifier for i in plan[1])
                 }
-                app = create_multiuser_app(MultiuserSettings.model_validate(configured), **devices)
+
+                def make_app(*, listener_origin=None, https_origin=external_origin):
+                    # Only Web changes. The device worker pins its own enrollment
+                    # URL for the full activation, including while disabled.
+                    if installed and https_origin != external_origin:
+                        raise ValueError("device origin change requires full restart")
+                    presentation = server.model_dump() | {"external_https_origin": https_origin}
+                    return create_multiuser_app(
+                        MultiuserSettings.model_validate(configured | {"server": presentation}),
+                        site_model_policy=access,
+                        listener_origin=listener_origin,
+                        **devices,
+                    )
+
+                app = make_app(listener_origin=listener_origin)
                 pa.write_document(active, expected)
-                yield app, partial(_watch, backend, directory, data=data, plan=plan)
+                yield app, partial(_watch, backend, directory, data=data, plan=plan), make_app
 
 
 @contextmanager
 def _watch(backend: Backend, directory: AccountDirectory, server, *, data: Path, plan):
     stop = threading.Event()
     failed = threading.Event()
+    failures = []
 
     def monitor():
         try:
             with modules.running(backend, directory, data, plan):
                 reconcile()
-        except Exception:
+        except Exception as exc:
+            failures.append(exc.__traceback__)
             failed.set()
             server.should_exit = True
         finally:
@@ -288,7 +307,8 @@ def _watch(backend: Backend, directory: AccountDirectory, server, *, data: Path,
             # Drain its children cooperatively while that thread is still alive.
             try:
                 backend.close()
-            except Exception:
+            except Exception as exc:
+                failures.append(exc.__traceback__)
                 failed.set()
 
     def reconcile():
@@ -340,4 +360,7 @@ def _watch(backend: Backend, directory: AccountDirectory, server, *, data: Path,
         stop.set()
         thread.join()
         if failed.is_set():
-            raise RuntimeError("account supervision stopped")
+            # Preserve the first failing location for the launcher's redacted diagnostic,
+            # never the worker's exception message (which may contain account data).
+            error = RuntimeError("account supervision stopped")
+            raise error.with_traceback(failures[0]) from None

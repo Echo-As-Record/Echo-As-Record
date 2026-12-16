@@ -6,6 +6,7 @@ on:
     branches: [dev, main]
     paths:
       - 'compose.devices.yaml'
+      - 'compose.override.yaml'
       - 'deploy/Dockerfile.device-exchange'
       - 'deploy/fresh-host/build_device_image.py'
       - 'compose.yaml'
@@ -13,6 +14,11 @@ on:
       - 'deploy/account-runtime/**'
       - 'deploy/Dockerfile.api'
       - 'modules/**'
+      - 'contracts/modules/**'
+      - 'tools/build_earmod.py'
+      - 'tests/test_architecture_*.py'
+      - 'tests/test_earmod_*.py'
+      - 'tests/test_native_processor_*.py'
       - 'tests/test_portable_*.py'
       - 'tests/test_restricted_*.py'
       - 'tests/portable_browser_acceptance.py'
@@ -44,6 +50,15 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - run: uv sync --locked
+      - name: Verify stock and split application wheels with one warm cache
+        if: matrix.kind == 'native'
+        run: |
+          # The native release builder uses a separate Docker cache. Warm the runner's
+          # public stock build dependencies without replacing the editable test venv.
+          UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/stock-build" \
+            uv sync --locked --no-dev --no-editable --package ear-api --extra stock --python "$PWD/.venv/bin/python"
+          EAR_TEST_OFFLINE_WHEELS=1 uv run --no-sync pytest -q \
+            tests/test_restricted_reader_build.py::test_same_cache_stock_reader_roundtrip
       - name: Check portable device admission and isolation without private SDK
         run: uv run --no-sync pytest -q tests/test_portable_devices.py tests/test_portable_compose_devices.py
       - name: Install pinned Chromium headless shell for the test driver only
@@ -55,6 +70,9 @@ jobs:
           shell=$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell)
           test -x "$shell"
           echo "EAR_PORTABLE_CHROME=$shell" >> "$GITHUB_ENV"
+      - name: Public Compose explicitly excludes the private device overlay
+        if: matrix.kind == 'compose'
+        run: docker compose --env-file /dev/null -f compose.yaml config --quiet
       - name: Compose from empty project, UI and persisted identities
         if: matrix.kind == 'compose'
         run: EAR_RUN_PORTABLE_COMPOSE=1 uv run --no-sync pytest -q tests/test_portable_compose.py
@@ -75,7 +93,7 @@ jobs:
           sha=$(git rev-parse HEAD)
           flags=()
           if [ "$(uname -m)" = aarch64 ]; then flags+=(--restricted); fi
-          uv run --no-sync python deploy/portable/native/release.py "${flags[@]}" --revision "$sha" --python-archive "$RUNNER_TEMP/python.tar.gz" --postgres-source "$RUNNER_TEMP/pg.tar.bz2" --nats-archive "$RUNNER_TEMP/nats.tar.gz" --scratch "$RUNNER_TEMP" --output "$RUNNER_TEMP/ear.tar.gz"
+          uv run --no-sync python deploy/portable/native/release.py --without-earlink "${flags[@]}" --revision "$sha" --python-archive "$RUNNER_TEMP/python.tar.gz" --postgres-source "$RUNNER_TEMP/pg.tar.bz2" --nats-archive "$RUNNER_TEMP/nats.tar.gz" --scratch "$RUNNER_TEMP" --output "$RUNNER_TEMP/ear.tar.gz"
           echo "EAR_PORTABLE_NATIVE_ARCHIVE=$RUNNER_TEMP/ear.tar.gz" >> "$GITHUB_ENV"
           echo "EAR_PORTABLE_BWRAP_ARCHIVE=$RUNNER_TEMP/ear.tar.gz" >> "$GITHUB_ENV"
           echo "EAR_PORTABLE_DATABASE_ARCHIVE=$RUNNER_TEMP/ear.tar.gz" >> "$GITHUB_ENV"
@@ -94,7 +112,7 @@ jobs:
           ctx=$(mktemp -d "$RUNNER_TEMP/restricted.XXXXXXXX")
           mkdir -p "$ctx/tests/runtime"
           cp "$EAR_PORTABLE_NATIVE_ARCHIVE" "$ctx/ear.tar.gz"
-          uv run --no-sync python deploy/portable/native/release.py --restricted --instance next:1 \
+          uv run --no-sync python deploy/portable/native/release.py --without-earlink --restricted --instance next:1 \
             --revision "$EAR_PORTABLE_SOURCE_COMMIT" --python-archive "$RUNNER_TEMP/python.tar.gz" \
             --postgres-source "$RUNNER_TEMP/pg.tar.bz2" --nats-archive "$RUNNER_TEMP/nats.tar.gz" \
             --scratch "$RUNNER_TEMP" --output "$ctx/next.tar.gz"

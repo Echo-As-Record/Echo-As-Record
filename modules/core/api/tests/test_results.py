@@ -140,6 +140,12 @@ def test_web_views_are_public_presentation_only_without_module_center(evidence_h
             {
                 "id": "sequential_records",
                 "query_namespace": True,
+                "ui_capabilities": [
+                    "transcript.read",
+                    "transcript.edit",
+                    "material.read",
+                    "material.delete",
+                ],
                 "category": "application",
                 "frontend": {
                     "label": "时序记录",
@@ -184,8 +190,11 @@ def test_web_views_for_configured_uploads_keep_existing_owner_auth(tmp_path):
                 assert set(row) == {"id", "category", "frontend", "system_settings"}
                 assert row["system_settings"] is True  # existence, never values or settings access
             elif row["category"] == "application":
-                # Presentation flag only, not permission details, credentials or endpoints.
-                assert set(row) == {"id", "category", "frontend", "query_namespace"}
+                # Presentation helpers only, not account ACLs, credentials or endpoints.
+                keys = {"id", "category", "frontend", "query_namespace"}
+                if row["id"] == "sequential_records":
+                    keys.add("ui_capabilities")
+                assert set(row) == keys
                 assert row["query_namespace"] is True
             else:
                 assert set(row) == {"id", "category", "frontend"}

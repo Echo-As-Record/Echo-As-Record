@@ -224,7 +224,7 @@ class Context:
                     try:
                         db.execute("PRAGMA query_only=ON")
                         db.execute("BEGIN")
-                        _require(db.execute("PRAGMA user_version").fetchone() == (2,))
+                        _require(db.execute("PRAGMA user_version").fetchone() in {(2,), (3,)})
                         _require(db.execute("PRAGMA journal_mode").fetchone() == ("delete",))
                         _require(
                             db.execute(

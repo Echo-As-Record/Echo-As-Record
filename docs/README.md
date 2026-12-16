@@ -10,6 +10,7 @@ doc-type: guide
 | 想了解什么 | 入口 |
 |---|---|
 | 系统如何分工，数据如何流动？ | [架构与规则](#理解架构与规则)：先看数据流，再看主设计。 |
+| 为什么要渐进重构，下一步做什么？ | [重构路线图与交接点](proposals/incremental-refactor.md)：里程碑、验收目标与尚待评审的边界。 |
 | 我负责的模块怎么用？ | [按模块阅读](#按模块阅读)：先读模块 README，往下找工程说明。 |
 | 已做到哪里，怎么验证？ | [当前实现与设计差距](../ai-docs/status.md)、[验证与验收指南](../ai-docs/verification.md)。 |
 | 多个用户怎样共用一套服务？ | [多用户与共享推理](design/multiuser.md)：私有空间、框架绑定与双账号预览。 |
@@ -22,6 +23,7 @@ doc-type: guide
 
 > 当前 MVP 不再随上游变更自动重判下游结果。旧设计中的依赖分析、自动重判及相应验收步骤不适用于当前版本；来源登记仍可用于追溯。见[实施边界](../ai-docs/status.md)。
 
+- [主框架与模块的运行边界](design/module-lifecycle.md)：两种最小集合、四类模块、兼容与卸载。
 - [数据流与模块边界](design/channel-extensions.md)：采集渠道、源材料、数据处理、记录和应用如何衔接；[术语表](glossary.md)给出词义和代码标识。
 - [系统设计 v1.2](design/design-v1.2.md)：产品和业务规则；[模块间信号](design/signals-supplement.md)解释谁发事件、谁处理和如何确认完成。
 - [动态插件 MVP](design/plugins-mvp.md)规范授权、生命周期和补处理；[架构决策](adr/0001-storage-and-runtime-modules.md)解释持久化与总线选型。

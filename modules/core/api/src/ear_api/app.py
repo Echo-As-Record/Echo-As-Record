@@ -45,6 +45,7 @@ from ear_api.account_module_controls import (
     ModulePreference,
     PolicySnapshot,
 )
+from ear_api.application_policy import UI_CAPABILITIES
 from ear_api.boundary import (
     USER_MODULE_REVISION_MAX,
     USER_MODULES,
@@ -81,6 +82,7 @@ from ear_api.execution_journal import ExecutionJournal, JournalUnavailable
 from ear_api.location_upload import CONFIRM, LOCATION_UPLOADS, LocationConnection
 from ear_api.manual_task import (
     ManualSubmit,
+    authorize_extract_interval,
     confirmed_feedback,
     projected_window_seconds,
     saved_action,
@@ -99,6 +101,8 @@ from ear_api.module_manifests import (
     discover_internal_modules,
 )
 from ear_api.module_settings import ModuleSettingsChange, ModuleSettingsStore
+from ear_api.official_apps import separate_activity
+from ear_api.query_http import integer, pagination, params
 from ear_api.query_paths import requires_receipts
 from ear_api.upstream import GatewayError, Upstream
 from ear_api.user_modules import UserModules
@@ -186,27 +190,6 @@ def body(
     if empty and data:
         raise ValueError("empty body required")
     return data
-
-
-def params(request: Request, allowed: set[str]) -> dict[str, str]:
-    items = list(request.query_params.multi_items())
-    result = dict(items)
-    if len(result) != len(items) or not set(result) <= allowed:
-        raise GatewayError(422, "invalid_input")
-    return result
-
-
-def integer(value: str, minimum: int = 1, maximum: int = 100) -> int:
-    if not re.fullmatch(r"[0-9]{1,10}", value) or not minimum <= int(value) <= maximum:
-        raise GatewayError(422, "invalid_input")
-    return int(value)
-
-
-def pagination(values: dict[str, str], *, max_cursor: int = 512) -> tuple[int, str | None]:
-    cursor = values.get("cursor")
-    if cursor is not None and (not cursor or len(cursor) > max_cursor):
-        raise GatewayError(422, "invalid_input")
-    return integer(values.get("limit", "50")), cursor
 
 
 class RecoveryInput(BaseModel):
@@ -940,6 +923,20 @@ def create_app(
             # Preserve the existing recording panel and general feedback API. Only
             # the portable, explicitly granted manual worker uses this binding.
             worker = catalog.get("activity")
+            # Without an authorized portable consumer, never fall back to
+            # creating an orphan extraction command on the shared feedback path.
+            if (
+                separate_activity()
+                and parsed.module == "extraction"
+                and parsed.command.get("kind") == "extract"
+                and (
+                    account_controls is None
+                    or worker is None
+                    or worker.external
+                    or not worker.trusted_worker
+                )
+            ):
+                raise GatewayError(404, "not_found")
             if (
                 account_controls is not None
                 and worker is not None
@@ -953,10 +950,17 @@ def create_app(
                 if action is None:
                     raise GatewayError(404, "not_found")
                 selected = Interval.model_validate(parsed.command.get("interval"))
-                if selected != Interval.model_validate(action.interval.model_dump()):
-                    raise GatewayError(409, "manual_window_conflict")
+                chosen = authorize_extract_interval(
+                    worker, action, selected, conflict_code="manual_window_conflict"
+                )
                 result = confirmed_feedback(
-                    client, binding, parsed, account_controls, "activity", policy
+                    client,
+                    binding,
+                    parsed,
+                    account_controls,
+                    "activity",
+                    policy,
+                    interval=chosen,
                 )
             else:
                 result = submit_feedback(client, binding, parsed)
@@ -1331,6 +1335,14 @@ def create_app(
                         # Owner-only recovery after a lost reply or reload. Never
                         # expose another generation or use a receipt as authority.
                         row["manual_task"]["request_id"] = ticket.request_id
+                        if (
+                            ticket.interval is not None
+                            and ticket.interval.model_dump(mode="json")
+                            != row["manual_task"]["interval"]
+                        ):
+                            row["manual_task"]["requested_interval"] = ticket.interval.model_dump(
+                                mode="json"
+                            )
                         if ticket.state == "confirmed":
                             row["manual_task"]["feedback_id"] = ticket.feedback_id
             return row
@@ -1344,7 +1356,7 @@ def create_app(
             if desired.confirm is not True:
                 raise GatewayError(422, "confirmation_required")
             with remote.client(binding) as client:
-                # Identity I/O is complete. Compare the exact displayed saved selection;
+                # Identity I/O is complete. Compare the saved authorization ceiling;
                 # do not hold the shared settings lock across Storage/model network I/O.
                 policy = controls.snapshot()
                 item = catalog.get(module_id)
@@ -1354,18 +1366,29 @@ def create_app(
                 if (
                     desired.expected_revision != policy.saved(module_id).revision
                     or desired.global_revision != action.global_revision
-                    or desired.interval != action.interval
                 ):
                     raise GatewayError(409, "module_revision_conflict")
+                chosen = authorize_extract_interval(
+                    item, action, desired.interval, conflict_code="module_revision_conflict"
+                )
                 feedback = FeedbackInput.model_validate(
                     {
                         "request_id": desired.request_id,
                         "module": "extraction",
-                        "command": {"kind": "extract", "interval": action.interval.model_dump()},
+                        "command": {"kind": "extract", "interval": chosen.model_dump()},
                     }
                 )
                 return response(
-                    confirmed_feedback(client, binding, feedback, controls, module_id, policy), 202
+                    confirmed_feedback(
+                        client,
+                        binding,
+                        feedback,
+                        controls,
+                        module_id,
+                        policy,
+                        interval=chosen,
+                    ),
+                    202,
                 )
 
         @app.get(MODULE_CONTROLS)
@@ -1536,12 +1559,18 @@ def create_app(
                         module_id == "recording_upload"
                         and not installed.external
                         and policy is not None
-                        and (seconds := projected_window_seconds(catalog.get("activity")))
-                        is not None
                     ):
-                        item["manual_extract_max_seconds"] = seconds
+                        seconds = projected_window_seconds(catalog.get("activity"))
+                        if separate_activity() and (
+                            seconds is None or not policy.enabled("activity")
+                        ):
+                            item["manual_extract_available"] = False
+                        elif seconds is not None:
+                            item["manual_extract_max_seconds"] = seconds
                     if module_id in query_apps:
                         item["query_namespace"] = True
+                        if helpers := UI_CAPABILITIES.get(module_id):
+                            item["ui_capabilities"] = list(helpers)
                     modules.append(item)
             return response({"modules": modules})
 

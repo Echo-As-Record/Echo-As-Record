@@ -424,18 +424,30 @@ test('a configured standalone link is derived from the directory and no home dis
 });
 
 
-test('only the sequential editor may reach the shared transcript paths', async () => {
+test('shared helpers require explicit, independent operations, never a module ID', async () => {
   const sent = [];
   const win = {AbortSignal, fetch:async (path, options) => {
     sent.push([path, options.method]); return {ok:true, json:async () => ({})};
   }};
-  const request = id => scopedRequest(win, () => true, () => 'session', undefined, id);
-  const send = request('sequential_records'), signal = new AbortController().signal;
+  const request = (id, caps) => scopedRequest(win, () => true, () => 'session', undefined, id, caps);
+  const row = {...manifest('trusted_reader','trusted-reader'), ui_capabilities:['transcript.read','transcript.edit']};
+  const discover = item => modules.installedViews({modules:[item]}).get('trusted-reader');
+  assert.equal(discover(row).uiCapabilities, undefined);
+  const view = discover({...row, query_namespace:true});
+  const send = request(view.id, view.uiCapabilities), signal = new AbortController().signal;
   const path = '/v1/records/transcript_segment/01a175eb-f380-7c19-9c9f-b0cff68c3c60';
   const history = path + '/history?after_version=0&limit=10';
   const edit = {method:'PATCH', body:'{}'};
   await send(path,signal); await send(history,signal); await send(path+'/text',signal,edit);
   await assert.rejects(request('activity_notes')(path+'/text',signal,edit));
+  await assert.rejects(request('sequential_records')(path,signal));
+  await assert.rejects(request(null, view.uiCapabilities)(path,signal));
+  await assert.rejects(request(view.id, ['transcript.read'])(path+'/text',signal,edit));
+  await assert.rejects(request(view.id, ['transcript.edit'])(history,signal));
+  const item = '/v1/materials/12345678-abcd-4321-8234-123456789abc';
+  await assert.rejects(request(view.id, ['material.read'])(item,signal,{method:'DELETE'}));
+  await assert.rejects(request(view.id, ['material.delete'])(item+'/content',signal));
+  await assert.rejects(send(item+'/content',signal));
   await assert.rejects(send(path+'/text',signal,{body:'{}'}));
   await assert.rejects(send(path+'/text/../other',signal,edit));
   await assert.rejects(send(path.replace('transcript_segment','audio_ref')+'/text',signal,edit));
@@ -484,6 +496,7 @@ test('recording offers one whole day, contiguous days and the exact remainder; a
 test('recording receipt page submits only the user-selected day, never automatic chunk confirmations', async () => {
   const code=fs.readFileSync(path.join(__dirname,'../../../../preprocessing/recording/web/recording-view.js'),'utf8');
   for (const [end,index,choices,selected] of [
+    ['2026-01-02T06:00:00Z',0,0,null],
     ['2026-01-02T06:00:00Z',0,1,{start:'2026-01-01T06:00:00Z',end:'2026-01-02T06:00:00Z'}],
     ['2026-01-03T07:00:00Z',2,3,{start:'2026-01-03T06:00:00Z',end:'2026-01-03T07:00:00Z'}]
   ]) {
@@ -502,13 +515,24 @@ test('recording receipt page submits only the user-selected day, never automatic
         $:key=>{if(!byId.has(key))byId.set(key,el('div'));return byId.get(key);}})},
       EarRecording:{...recording,readReceipt:async()=>({state:'succeeded',id}),showResult:async()=>({start:'2026-01-01T06:00:00Z',end})}};
     require('node:vm').runInNewContext(code,{window:win,Uint8Array,Date});
+    const row = manifest('recording_upload','recording');
+    if (!choices) row.manual_extract_available = false;
+    const view = modules.installedViews({modules:[row]}).get('recording');
     await adapter.mount({win,el,button,session:{managed_account_runtime:true},route:{receipt:id},
+      manualExtractAvailable:view.manualExtractAvailable,
       signal:new AbortController().signal,manualWindowSeconds:86400,request:async(path,_signal,opts)=>{
         if(path===recording.endpoint) return {enabled:true,items:[]};
         assert.equal(path,'/v1/feedback'); assert.equal(adapter.allows('POST',path),true);
         writes.push(JSON.parse(opts.body));return {status:'accepted',business_status:'pending',integration:'existing_command',feedback_id:ref,root_feedback_id:ref};
       }});
-    const select=elements.find(node=>node.id==='recording-extraction-window');assert.equal(select.childNodes.length,choices);
+    const select=elements.find(node=>node.id==='recording-extraction-window');
+    if (!choices) {
+      assert.equal(select,undefined);
+      assert.equal(elements.some(node=>node.id==='recording-extract'),false);
+      assert.equal(writes.length,0);
+      continue;
+    }
+    assert.equal(select.childNodes.length,choices);
     select.selectedIndex=index;assert.equal(writes.length,0);
     await elements.find(node=>node.id==='recording-extract').click();
     assert.equal(writes.length,1);assert.deepEqual(writes[0].command,{kind:'extract',interval:selected});

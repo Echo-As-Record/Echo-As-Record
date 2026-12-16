@@ -31,11 +31,11 @@ Ear 是面向个人部署的数据采集与应用平台。录音、位置和聊�
 
 ![服务部署位置：全流程位于服务端；或由客户端采集并上传源材料；或在客户端采集并处理后交接记录（设计方向，接入方式待定）。双色框代表两端各有一份。](docs/assets/ear-deployment-boundaries.svg)
 
-**试用个人空间（候选版，非生产发布）。** 选一种方式：[Docker Compose](deploy/portable/compose/README.md) 在仓库根执行 `docker compose up`，要求 Linux x86-64、Landlock ABI ≥ 6；[原生 Linux 包](deploy/portable/native/README.md) 解压后进入发行目录，执行 `./ear start`（前台用 `./ear run`），要求 x86-64 或 ARM64（CPU）、glibc 和非特权用户命名空间，无需 Docker。按指南领取首次管理员凭据，打开 `http://127.0.0.1:18186/`。管理员在「设置 → 账号管理」创建普通账号；用户用自己的令牌登录，在「设置 → 账号」点「初始化个人数据环境」，等到显示「个人数据环境已就绪」。
+**试用个人空间（候选版，非生产发布）。** 选一种方式：[Docker Compose](deploy/portable/compose/README.md) 先准备授权设备镜像和外部 HTTPS 来源，再在仓库根执行 `docker compose up`（不装 EarLink 时用 `docker compose -f compose.yaml up`），要求 Linux x86-64、Landlock ABI ≥ 6；[原生 Linux 包](deploy/portable/native/README.md) 解压后进入发行目录，执行 `./ear start`（前台用 `./ear run`），要求 x86-64 或 ARM64（CPU）、glibc 和非特权用户命名空间，无需 Docker。按指南领取首次管理员凭据，打开 `http://127.0.0.1:18186/`。管理员在「设置 → 账号管理」创建普通账号；用户用自己的令牌登录，在「设置 → 账号」点「初始化个人数据环境」，等到显示「个人数据环境已就绪」。
 
 两种候选版已在 x86-64 本地验证双账号开通、私有写入与重启隔离，不代表目标主机或跨版本升级通过。个人空间就绪不包含录音派工、模型调用、推理或 GPU。详见[双发行提案与验收范围](docs/proposals/portable-distributions.md)。
 
-**可选多端同步。** 使用[带设备交换的原生包](deploy/portable/native/README.md#可选多端同步)或 [Compose 设备覆盖](deploy/portable/compose-devices.md)，配置合法的外部 HTTPS 来源。管理员从「设置 → 多端同步」启用；已初始化的用户从「我的设备」配对。支持录音和 Context 分别持久收件，不包含转写。基础包无需私有 SDK，不能只靠填域名开启此功能。
+**多端同步默认安装、默认停用。** [原生包](deploy/portable/native/README.md#可选多端同步)、[Compose](deploy/portable/compose-devices.md) 和[受管宿主](deploy/fresh-host/README.md)新装都需要授权的 EarLink 制品，缺少来源不会自动降级。无需设备交换时，分别在制包时传 `--without-earlink`、显式选择单个基础文件或在新站点设置 `device_exchange=false`。使用时须配置合法的外部 HTTPS 来源。管理员从「设置 → 多端同步」启用；已初始化的用户从「我的设备」配对。支持录音和 Context 分别持久收件，不包含转写。基础包无需私有 SDK，不能只靠填域名开启此功能。
 
 **既有受管宿主部署。** [新服务器部署指南](deploy/fresh-host/README.md)使用独立的宿主准入流程，由受信进程调用 Docker，要求可用的守护进程、用户映射和网络隔离。业务 API 和账号工作进程不应获得宿主 Docker socket。此模式不开录音派工，便携版不接管它的安装或数据。账号边界见[多用户与共享推理](docs/design/multiuser.md#运行边界)。
 

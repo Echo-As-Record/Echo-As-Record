@@ -95,6 +95,53 @@ def test_real_bundle_has_static_tools_and_corresponding_source(bundle):
     assert (bundle / "share/source/build_decoder.py").is_file()
 
 
+@pytest.mark.parametrize("packets", [50, 28125])
+def test_restricted_aac_through_live_broker(tmp_path, packets):
+    tools = os.environ.get("EAR_TEST_RESTRICTED_DECODER")
+    if not tools:
+        pytest.skip("requires a disposable restricted release and its running broker")
+    root = Path(tools).resolve(strict=True)
+    encoder = os.environ["EAR_TEST_AUDIO_ENCODER"]
+    fixture = tmp_path / "synthetic.m4a"
+    # One AAC priming packet, no edit list. Exercise both a short clip and 30 minutes.
+    seconds = (packets - 1) * 1024 / 16000
+    subprocess.run(
+        [
+            encoder,
+            "-v",
+            "error",
+            "-nostdin",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=16000:cl=mono",
+            "-t",
+            str(seconds),
+            "-c:a",
+            "aac",
+            "-threads",
+            "1",
+            "-use_editlist",
+            "0",
+            str(fixture),
+        ],
+        check=True,
+        timeout=120,
+    )
+    decoder = FFmpegDecoder(str(root / "ffmpeg"), str(root / "ffprobe"), timeout=60)
+    with fixture.open("rb") as audio, (tmp_path / "normalized.pcm").open("w+b") as pcm:
+        assert decoder._long_pcm(
+            audio,
+            pcm,
+            media_type="audio/mp4",
+            size=fixture.stat().st_size,
+            span=None,
+            deadline=time.monotonic() + 60,
+            scratch_dir=str(tmp_path),
+        ) == (packets * 1024, "aac")
+        assert pcm.seek(0, os.SEEK_END) == packets * 1024 * 2
+
+
 @pytest.mark.parametrize("codec", ["aac", "alac", "pcm_s16le"])
 def test_real_fd_decoder_with_synthetic_tone(bundle, tmp_path, codec):
     # This full encoder is used ONLY to generate the fixture, not by the tested module.

@@ -14,9 +14,11 @@ from typing import Protocol
 
 import provision_accounts as pa
 from ear_api.account_module_controls import AccountModuleControls
+from ear_api.application_policy import ACTIVITY_SERVICES, ACTIVITY_TOOL
 from ear_api.builtins import provider
 from ear_api.managed_extensions import load_managed_catalog
 from ear_api.module_manifests import discover_internal_modules
+from ear_api.official_apps import separate_activity
 from ear_api.runtime_projection import RuntimeLane
 from ear_api.storage_socket import PrivateStorageRoot
 from ear_module_sdk.bindings import Bindings, MissingCapability, Service, resolve_bindings
@@ -177,6 +179,13 @@ def installations(config: dict, catalog, *, source):
                 raise ValueError("source requires a compatible material worker")
         if grant.get("materials") and source is None:
             continue  # Explicitly required route must not degrade to Web-only.
+        if catalog[name].activation_id is not None:
+            # Site grants bypass bind_release. Do not advertise a manual action
+            # with an unusable evidence profile or strand a new confirmation.
+            try:
+                adapter.validate(grant["options"])
+            except ValueError:
+                continue
         yield Installation(
             name,
             adapter,
@@ -239,8 +248,10 @@ class ModuleHost:
             validate(item.options)
         elif item.options:
             return "unavailable"
-        request_id = controls.confirmed_request(name, bound)
-        if getattr(item.adapter, "CONFIRMED_REQUEST_ONLY", False) and request_id is None:
+        confirmed_only = bool(getattr(item.adapter, "CONFIRMED_REQUEST_ONLY", False))
+        request_ids = controls.confirmed_requests(name, bound)
+        request_id = request_ids[-1] if request_ids else None
+        if confirmed_only and not request_ids:
             return "idle"  # Do not open Storage or inspect history without an explicit task.
         if getattr(item.adapter, "NEEDS_POLICY_PROJECTION", False):
             projection = RuntimeLane.load(lane.root / "runtime.json")
@@ -372,7 +383,30 @@ class ModuleHost:
                     item.adapter.receive(context, inbox)
             if stopping():
                 return "stopped"
-            return item.adapter.run(context)
+            if not confirmed_only:
+                return item.adapter.run(context)
+            outcome = "idle"
+            last_non_idle: str | None = None
+            for fid in request_ids:
+                if stopping():
+                    return "stopped"
+                job_admitted = False
+
+                def job_admit() -> bool:
+                    nonlocal job_admitted
+                    if job_admitted or not authorized():
+                        return False
+                    job_admitted = True
+                    return True
+
+                outcome = item.adapter.run(replace(context, request_id=fid, admit=job_admit))
+                if outcome in {"processed", "stopped", "disabled"}:
+                    return outcome
+                if outcome != "idle":
+                    if not authorized():
+                        return outcome
+                    last_non_idle = outcome
+            return last_non_idle or outcome
 
     def _service(self, supplier, service, version, subject, controls, consumer_ok, resources, lane):
         """Task-lifetime synchronous call, never an endpoint into a provider's queue or files."""
@@ -440,11 +474,12 @@ def _release_plan(bundle: Path, catalog, source, profile=None):
             grant["materials"] = source is not None
             if profile["version"] == 2 and source is None:
                 grant["services"].pop("material.recording_audio", None)
+    from ear_api.builtins import native_roots
+
     for item in installations(profile, catalog, source=source):
         bind = getattr(item.adapter, "bind_release", None)
-        options = (
-            bind(bundle / "runtimes" / item.identifier, item.options) if bind else item.options
-        )
+        root = native_roots().get(item.identifier, bundle)
+        options = bind(root / "runtimes" / item.identifier, item.options) if bind else item.options
         yield replace(item, options=options)
 
 
@@ -458,9 +493,19 @@ def configure(backend, data: Path, *, source=None, bundle: Path | None = None):
         profile if profile is not None else json.loads((bundle / "module-grants.json").read_bytes())
     )
     workers = snapshot.get("modules", {})
-    catalog = load_managed_catalog(
-        None, (), workers=tuple(workers) if isinstance(workers, dict) else ()
-    )
+    approved = set(workers) if isinstance(workers, dict) else set()
+    if separate_activity() and ACTIVITY_TOOL in approved:
+        # A partial or legacy grant is not permission to import the optional
+        # worker or publish a manual submit action. Validate grants below as usual.
+        grant = workers[ACTIVITY_TOOL]
+        if not (
+            snapshot.get("version") == 2
+            and isinstance(grant, dict)
+            and grant.get("accept_new") is True
+            and grant.get("services") == ACTIVITY_SERVICES
+        ):
+            approved.remove(ACTIVITY_TOOL)
+    catalog = load_managed_catalog(None, (), workers=approved)
     if profile is not None:
         candidates = installations(profile, catalog, source=source)
     else:

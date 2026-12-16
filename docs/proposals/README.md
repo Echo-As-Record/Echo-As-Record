@@ -20,8 +20,10 @@ doc-type: guide
 
 | 主题 | 入口 |
 |---|---|
+| 架构演进 | [Ear 渐进式重构路线图](incremental-refactor.md) |
 | 部署与发行 | [纯 Compose 与自包含 Linux 包](portable-distributions.md) |
 | 设备上传 | [手机录音只走两条上传通道](phone-upload-channels.md) |
+| 手机音频 | [内录与麦克风分轨收件、外放串音处理](phone-audio.md) |
 | 设备配对 | [设备配对只依赖 EarLink](earlink-only-pairing.md) |
 | 长录音转写 | [同一录音内的窗口并行](asr-window-parallelism.md) |
 | 采集和输入 | [ASR 用户词表](asr-user-glossary.md)、[转写纠错](transcript-correction.md)、[微信来源](wechat-source-adapter.md) |

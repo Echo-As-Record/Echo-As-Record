@@ -7,11 +7,48 @@ no access: callers still bind a capability and a single authorized account.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import cache, partial
 from importlib.metadata import EntryPoint, entry_points
+from pathlib import Path
 from types import MappingProxyType, ModuleType
+
+# Selected once by the unprivileged native supervisor, before API discovery.
+# Never populated from account settings or third-party extension manifests.
+_native: dict[str, Path] = {}
+
+
+def native_roots() -> Mapping[str, Path]:
+    return MappingProxyType(_native)
+
+
+def activate_native(identifier: str, root: Path) -> None:
+    """Bind a release-verified processor and its assets in the same interpreter."""
+    from ear_api.module_manifests import discover_installed_modules
+
+    if _native or _installed.cache_info().currsize or provider.cache_info().currsize:
+        raise ValueError("native providers must be selected before discovery")
+    site = root / "site"
+    # append, not addsitedir: no .pth execution or overriding host packages.
+    sys.path.append(str(site))
+    adapter = provider(identifier)
+    if (
+        adapter is None
+        or not adapter.__file__
+        or not Path(adapter.__file__).is_relative_to(site)
+        or not callable(getattr(adapter, "run", None))
+        or not callable(getattr(adapter, "mount_http", None))
+    ):
+        raise ValueError("native processor entry point mismatch")
+    (key,) = discover_installed_modules(root)
+    if key != identifier:
+        raise ValueError("native processor manifest mismatch")
+    _native[key] = root
+    item = discover_installed_modules()[key]
+    if item.manifest.metadata.category != "preprocessing" or not item.manifest.bindings:
+        raise ValueError("invalid native processor")
 
 
 @cache
@@ -27,6 +64,10 @@ def _installed() -> Mapping[str, EntryPoint]:
 @cache
 def provider(identifier: str) -> ModuleType | None:
     """Resolve a trusted adapter once per release; broken installs are not absence."""
+    from ear_api.official_apps import active_provider
+
+    if (standalone := active_provider(identifier)) is not None:
+        return standalone
     entry = _installed().get(identifier)
     if entry is None:
         return None

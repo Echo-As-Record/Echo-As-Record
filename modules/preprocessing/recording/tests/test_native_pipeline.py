@@ -28,6 +28,7 @@ from ear_adapter.native_pipeline import (
     ingest_native,
     native_audio_ref_id,
 )
+from ear_adapter.recognition_decode import RecognitionDecodeError
 from ear_adapter.recording_intake import SPLIT_SETTINGS_KEY, RecordingIntake, RecordingJob
 from ear_adapter.recording_worker import NativeRecordingPreparation, NativeRecordingPublication
 from ear_adapter.runtime import AlreadyIngested, Failed, Ingested, Pending
@@ -522,6 +523,90 @@ def test_batch_limit_never_splits(tmp_path: Path, capture: CaptureInput) -> None
     assert remote.write.call_count == 1 and len(remote.write.call_args.args[0]) == 5
 
 
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (RecognitionDecodeError, "audio_decode_failed"),
+        (None, "audio_duration_mismatch"),
+        (ValueError, "processing_failed"),
+    ],
+)
+def test_split_anchor_failure_keeps_only_fixed_diagnostics(tmp_path, failure, expected):
+    intake = RecordingIntake(tmp_path / "spool")
+    intake.arm_new_uploads()
+
+    def accept(channel):
+        return intake.accept(
+            io.BytesIO(WAV),
+            collection_channel_id=channel,
+            source="phone",
+            source_id=None,
+            started_at=format_utc(START),
+            ended_at=format_utc(END),
+            media_type="audio/wav",
+        )
+
+    def duration(job, audio):
+        if failure:
+            raise failure("audio_decode_failed /private/synthetic-secret")
+        return END - START + timedelta(milliseconds=2)
+
+    prepare = NativeRecordingPreparation(_FakeProvider(), FIXTURE_CONFIG, duration)
+    legacy = accept("phone:old")
+    with intake.worker() as worker:
+        assert worker.enable_split_processors(recover=True) == 1
+        current = accept("phone:new")
+        assert worker.run_one(prepare)
+        assert worker.run_one(lambda job, stream: prepare(job, stream, phase="anchor"))
+        assert worker.get_result(current.id) is None
+        assert not worker.claim()
+    reopened = RecordingIntake(intake.root, create=False)
+    assert reopened.recent_receipts() == [
+        dict(id=current.id, state="failed", attempts=1, error=expected),
+        dict(id=legacy.id, state="failed", attempts=1, error="processing_failed"),
+    ]
+    assert reopened.get(current.id) == reopened.recent_receipts()[0]
+    assert b"synthetic-secret" not in (intake.root / "intake.sqlite3").read_bytes()
+
+
+def test_split_decode_failure_retries_before_reporting_final_category(tmp_path, monkeypatch):
+    import time
+
+    intake = RecordingIntake(tmp_path / "spool")
+    intake.arm_new_uploads()
+
+    def fail(*args):
+        raise RecognitionDecodeError("/private/synthetic-secret")
+
+    with intake.worker() as worker:
+        worker.enable_split_processors(recover=True, runnable=("speech",))
+        receipt = intake.accept(
+            io.BytesIO(WAV),
+            collection_channel_id="demo:split",
+            source="web",
+            source_id=None,
+            started_at=format_utc(START),
+            media_type="audio/wav",
+            processor_settings={"ambient_enabled": False},
+        )
+        assert worker.run_one(lambda *_: {SPLIT_SETTINGS_KEY: {}})
+        now = time.time()
+        monkeypatch.setattr(time, "time", lambda: now)
+        for attempt in (1, 2, 3):
+            assert worker.run_processor(fail, lambda *_: pytest.fail("unexpected publication"))
+            assert not worker.run_processor(fail, lambda *_: pytest.fail("unexpected retry"))
+            status = intake.get(receipt.id)
+            assert status and status["processors"] == [
+                dict(
+                    phase="speech",
+                    state="queued" if attempt < 3 else "failed",
+                    attempts=attempt,
+                    error="processing_retry" if attempt < 3 else "audio_decode_failed",
+                )
+            ]
+            now += 10
+
+
 def test_split_processors_publish_independently_retry_and_survive_reopen(tmp_path, monkeypatch):
     intake = RecordingIntake(tmp_path / "spool")
     intake.arm_new_uploads()
@@ -842,6 +927,122 @@ def test_material_reference_single_original_across_split_processors(tmp_path, mo
     with reference_reader(reader), intake.worker() as worker:
         assert worker.run_processor(prepare, publisher.publish_stage)
     assert remove() == {}
+    assert not list((intake.root / "blobs").iterdir())
+    for kind in ("audio_ref", "transcript_segment", "ambient_sound"):
+        assert len(store.query(Query(kind)).items) == 1
+
+
+def test_referenced_material_resubmission_after_publication_rejected(tmp_path):
+    from ear_adapter.material_processing import enqueue_audio, reference_reader
+    from ear_adapter.recording_intake import PublicationRejected
+    from ear_contracts.source_material import Material
+    from ear_materials import Inbox, Policy, Route
+    from ear_materials.originals import OriginalRequest
+
+    intake = RecordingIntake(tmp_path / "spool")
+    intake.arm_new_uploads()
+    with intake.worker() as worker:
+        worker.enable_split_processors(recover=True)
+    root = tmp_path / "materials"
+    root.mkdir(mode=0o700)
+    inbox = Inbox(root)
+    source = "desktop:desktop_" + "a" * 32
+    policy = Policy(
+        [
+            Route(
+                source=source,
+                kind="recording_audio",
+                versions=(1,),
+                target="speech",
+                max_bytes=len(WAV),
+            )
+        ]
+    )
+
+    def receive(material_id: str) -> str:
+        material = Material(
+            kind="recording_audio",
+            version=1,
+            material_id=material_id,
+            captured_at=format_utc(START),
+            ended_at=format_utc(END),
+            media_type="audio/wav",
+        )
+        return inbox.accept(source, material, io.BytesIO(WAV), policy).id
+
+    def enqueue(job, audio):
+        disposition = enqueue_audio(intake, job, audio, processor_settings={}, reference=True)
+        assert disposition == "hold"
+        return disposition
+
+    def reader(*args):
+        inbox.copy_reference("speech", *args)
+
+    store = MemoryStorage().client("adapter")
+    publish = NativeRecordingPublication(store)
+    config = AdapterConfig(adapter_version=NATIVE_ADAPTER_VERSION)
+    speech = NativeRecordingPreparation(_FakeProvider(), config, lambda _job, _audio: END - START)
+    ambient = NativeRecordingPreparation(
+        _FakeProvider(asr_result=ASRResult("complete")), config, lambda _job, _audio: END - START
+    )
+
+    rid_a = receive("first")
+    assert inbox.deliver_once("speech", enqueue) == "dispatched"
+    status_a = intake.material_status(source, rid_a)
+    assert status_a is not None
+
+    def anchor_a(job, audio):
+        assert job.id == status_a["id"]
+        assert job.relative_path == f"materials/{rid_a}/content.wav"
+        assert audio.read() == WAV
+        audio.seek(0)
+        return speech(job, audio, phase="anchor") | {SPLIT_SETTINGS_KEY: {}}
+
+    def reject(_job, _result):
+        raise PublicationRejected("synthetic publication rejection")
+
+    with reference_reader(reader), intake.worker() as worker:
+        assert worker.run_one(anchor_a, reject)
+
+    failed = intake.material_status(source, rid_a)
+    assert failed is not None
+    assert failed["state"] == "failed" and failed["error"] == "publication_rejected"
+    assert (
+        inbox.originals(
+            OriginalRequest(op="delete", id=rid_a),
+            sources={source},
+            finished=intake.material_finished,
+        )
+        == {}
+    )
+
+    rid_b = receive("retry")
+    assert rid_b != rid_a
+    assert inbox.deliver_once("speech", enqueue) == "dispatched"
+    status_b = intake.material_status(source, rid_b)
+    assert status_b is not None
+    assert status_b["id"] != failed["id"]
+    assert status_b["state"] == "queued"
+    assert intake.material_status(source, rid_a) == failed
+    assert not list((intake.root / "blobs").iterdir())
+
+    def anchor_b(job, audio):
+        assert job.id == status_b["id"]
+        assert job.relative_path == f"materials/{rid_b}/content.wav"
+        return speech(job, audio, phase="anchor") | {SPLIT_SETTINGS_KEY: {}}
+
+    def stage_b(job, audio, phase, _frozen):
+        assert job.relative_path == f"materials/{rid_b}/content.wav"
+        return (speech if phase == "speech" else ambient)(job, audio, phase=phase)
+
+    with reference_reader(reader), intake.worker() as worker:
+        assert worker.run_one(anchor_b, publish)
+        assert worker.run_processor(stage_b, publish.publish_stage)
+        assert worker.run_processor(stage_b, publish.publish_stage)
+
+    succeeded = intake.material_status(source, rid_b)
+    assert succeeded is not None and succeeded["state"] == "succeeded"
+    assert intake.material_status(source, rid_a) == failed
     assert not list((intake.root / "blobs").iterdir())
     for kind in ("audio_ref", "transcript_segment", "ambient_sound"):
         assert len(store.query(Query(kind)).items) == 1

@@ -15,11 +15,13 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-COMPOSE = ROOT / "compose.yaml"
+# Supplying only the base file explicitly excludes the private default override,
+# including for the public upgrade/recreate tests and their cleanup commands.
+PUBLIC_COMPOSE = ROOT / "compose.yaml"
 
 
 def test_compose_separates_bootstrap_from_web():
-    spec = yaml.safe_load(COMPOSE.read_text())
+    spec = yaml.safe_load(PUBLIC_COMPOSE.read_text())
     assert set(spec["services"]) == {"bootstrap", "core", "jail"}
     assert spec["volumes"] == {"state": {}, "pool": {}, "link": {}}
     init, core = (spec["services"][key] for key in ("bootstrap", "core"))
@@ -105,7 +107,7 @@ def test_real_compose_recreate_preserves_accounts(tmp_path):
     if not host.startswith("unix:///"):
         pytest.fail("a dedicated test project on a local Unix Docker endpoint is required")
     cli = ["docker", "--host", host]
-    compose = [*cli, "compose", "--env-file", os.devnull, "-p", project, "-f", str(COMPOSE)]
+    compose = [*cli, "compose", "--env-file", os.devnull, "-p", project, "-f", str(PUBLIC_COMPOSE)]
     spec = json.loads(run(*compose, "config", "--format", "json"))
     # Check the effective model, not just our random -p: an external volume,
     # fixed image name, host bind or extra service would defeat project isolation.
@@ -263,6 +265,26 @@ def test_real_compose_recreate_preserves_accounts(tmp_path):
             browser["verify_ingress"](port, users[0], enabled=False)
             before = _http_probe(origin, handoff)
             assert "owner" in before and len(before) == 3
+            # The bootstrap config mount is read-only. Exercise a real site write
+            # on the running core and confirm that no restart is involved.
+            policy = "/v1/settings/model-policy"
+            admin = json.loads(handoff.read_bytes())["credential"]
+            headers = {"Authorization": "Bearer " + admin, "Origin": origin}
+            started = [*cli, "inspect", "--format", "{{.State.StartedAt}}", first]
+            stamp = run(*started)
+            with httpx.Client(base_url=origin, headers=headers, trust_env=False, timeout=5) as web:
+                saved = web.get(policy).raise_for_status().json()
+                assert not saved["approved_base_urls"] and not saved["allow_public_https"]
+                for bases in (["https://synthetic.invalid/v1"], []):
+                    change = {
+                        "expected_revision": saved["revision"],
+                        "approved_base_urls": bases,
+                        "allow_public_https": False,
+                    }
+                    saved = web.put(policy, json=change).raise_for_status().json()
+                    assert saved["approved_base_urls"] == bases and not saved["allow_public_https"]
+                    assert web.get(policy).json() == saved
+            assert run(*started) == stamp
             assert any(a.startswith("accept-") for a in before)
             run(*compose, "down")  # no -v: recreate services against the same persistent volume
             env["EAR_PORTABLE_EXTERNAL_HTTPS_ORIGIN"] = browser["SITE"]

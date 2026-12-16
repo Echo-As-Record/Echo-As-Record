@@ -101,14 +101,20 @@ def test_blank_file_audit_rejects_spool_journal_and_profile(tmp_path):
     with sqlite3.connect(journal_db) as c:
         c.execute("create table calls(i int)")
     journal_db.chmod(0o600)
+    with sqlite3.connect(spool_db) as c:
+        assert c.execute("PRAGMA user_version").fetchone() == (3,)
     verify_blank_files(tmp_path, mapped=False)
-    with sqlite3.connect(spool_db) as c:
-        c.execute("PRAGMA user_version=1")
-    with pytest.raises(LayoutError):
+    for bad_version in (1, 4):
+        with sqlite3.connect(spool_db) as c:
+            c.execute(f"PRAGMA user_version={bad_version}")
+        with pytest.raises(LayoutError):
+            verify_blank_files(tmp_path, mapped=False)
+        with sqlite3.connect(spool_db) as c:
+            assert c.execute("PRAGMA user_version").fetchone() == (bad_version,)
+    for valid_version in (2, 3):
+        with sqlite3.connect(spool_db) as c:
+            c.execute(f"PRAGMA user_version={valid_version}")
         verify_blank_files(tmp_path, mapped=False)
-    with sqlite3.connect(spool_db) as c:
-        assert c.execute("PRAGMA user_version").fetchone() == (1,)  # Never migrate at offer.
-        c.execute("PRAGMA user_version=2")
     for filename, table, insert in [
         (
             spool_db,

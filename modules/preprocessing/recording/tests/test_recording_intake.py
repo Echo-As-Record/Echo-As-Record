@@ -650,3 +650,276 @@ def test_fsync_file_failure_leaves_no_job_or_blob(
     with intake.worker() as worker:
         assert worker.claim() is None
     assert not submit(intake, source_id="retry").duplicate
+
+
+def test_v2_spool_reads_without_mutation_and_upgrades_preserving_inode(
+    tmp_path: Path,
+) -> None:
+    import json
+    import re
+    import uuid
+    from contextlib import closing
+
+    root = tmp_path / "spool"
+    intake = RecordingIntake(root)
+    intake.arm_new_uploads()
+    first = submit(intake, source_id="legacy", ended_at=END)
+    ref_oid = str(uuid.uuid4())
+    ref_job = intake.accept(
+        io.BytesIO(wav(b"\x02")),
+        collection_channel_id="synthetic:1",
+        source="source_material",
+        source_id=f"source-material-v1:{ref_oid}",
+        started_at=START,
+        ended_at=END,
+        media_type="audio/wav",
+        processor_settings={"speech_enabled": True, "ambient_enabled": False},
+        original_id=ref_oid,
+    )
+
+    def reject(_job: RecordingJob, _result: dict[str, object]) -> None:
+        raise PublicationRejected("legacy rejection")
+
+    def copy_ref(_c: str, _r: str, _h: str, _s: int, out: BinaryIO) -> None:
+        out.write(wav(b"\x02"))
+
+    with ri.reference_reader(copy_ref), intake.worker() as worker:
+        worker.enable_split_processors(recover=True)
+        assert worker.run_one(_prepare, reject)
+        assert worker.run_one(lambda _j, _a: {ri.SPLIT_SETTINGS_KEY: {}})
+
+    database = root / "intake.sqlite3"
+    tables = (
+        "jobs",
+        "source_bindings",
+        "material_references",
+        "processor_selection",
+        "processor_jobs",
+        "audio_cutover",
+        "processor_cutover",
+    )
+    with closing(sqlite3.connect(database)) as conn:
+        dump = list(conn.iterdump())
+    legacy = tmp_path / "legacy.sqlite"
+    with closing(sqlite3.connect(legacy)) as conn:
+        for statement in dump:
+            if re.match(r'CREATE TABLE\s+"?jobs"?\s*\(', statement, re.IGNORECASE):
+                statement = statement.rstrip().removesuffix(";")
+                assert statement.endswith(")")
+                statement = statement[:-1] + ", UNIQUE(collection_channel_id, digest));"
+            elif re.match(r"CREATE\s+(?:UNIQUE\s+)?INDEX\b", statement, re.IGNORECASE):
+                if re.search(r'\bON\s+"?jobs"?\s*\(', statement, re.IGNORECASE) and re.search(
+                    r"\bdigest\b", statement, re.IGNORECASE
+                ):
+                    continue
+            conn.execute(statement)
+        conn.execute("PRAGMA user_version = 2")
+        conn.commit()
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        before = {table: conn.execute(f"SELECT * FROM {table}").fetchall() for table in tables}
+        old_seq, saved = conn.execute(
+            "SELECT seq, result FROM jobs WHERE id = ?", (first.id,)
+        ).fetchone()
+        assert json.loads(saved) == {"private": "model output"}
+
+    legacy.chmod(0o600)
+    legacy.replace(database)
+    inode = database.stat().st_ino
+    original_bytes = database.read_bytes()
+    xattr = "user.ear-recording-v1"
+    has_xattr = False
+    if sys.platform.startswith("linux"):
+        try:
+            os.setxattr(database, xattr, b"x" * 32)
+            has_xattr = True
+        except OSError:
+            pass
+
+    reopened = RecordingIntake(root, create=False)
+    failed = dict(id=first.id, state="failed", attempts=1, error="publication_rejected")
+    assert reopened.get(first.id) == failed
+    assert reopened.recent_receipts()
+    assert reopened.material_status("synthetic:1", ref_oid) is not None
+    with closing(sqlite3.connect(database)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone() == (2,)
+    assert database.stat().st_ino == inode
+    assert database.read_bytes() == original_bytes
+
+    retry = submit(reopened, source_id="new-generation")
+    assert retry == ri.Receipt(retry.id, False, "queued")
+    assert retry.id not in (first.id, ref_job.id)
+    assert database.stat().st_ino == inode
+    assert stat.S_IMODE(database.stat().st_mode) == 0o600
+    if has_xattr:
+        assert os.getxattr(database, xattr) == b"x" * 32
+    assert reopened.get(first.id) == failed
+    with closing(sqlite3.connect(database)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone() == (3,)
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        for table, rows in before.items():
+            after = conn.execute(f"SELECT * FROM {table}").fetchall()
+            assert all(row in after for row in rows), table
+        seq, ended_at = conn.execute(
+            "SELECT seq, ended_at FROM jobs WHERE id = ?", (retry.id,)
+        ).fetchone()
+        assert seq > old_seq
+        assert ended_at == END
+
+
+def test_failed_audio_resubmission_generations_states_and_backends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import uuid
+
+    now = 100.0
+    monkeypatch.setattr(ri.time, "time", lambda: now)
+
+    def fail_processing(_job: RecordingJob, _audio: BinaryIO) -> dict[str, object]:
+        raise RuntimeError("private preparation failure")
+
+    def retry_processing(_job: RecordingJob, _audio: BinaryIO) -> dict[str, object]:
+        raise ProcessingRetry("private transient failure")
+
+    def reject(_job: RecordingJob, _result: dict[str, object]) -> None:
+        raise PublicationRejected("private rejection")
+
+    def uncertain(_job: RecordingJob, _result: dict[str, object]) -> None:
+        raise CommitUnknown("private commit status")
+
+    for error in ("processing_failed", "retry_exhausted", "publication_rejected"):
+        for new_source in (None, "unbound"):
+            intake = RecordingIntake(tmp_path / f"{error}-{new_source}")
+            intake.arm_new_uploads()
+            old = submit(intake, source_id="bound", ended_at=END)
+            with intake.worker() as worker:
+                if error == "processing_failed":
+                    assert worker.run_one(fail_processing)
+                elif error == "retry_exhausted":
+                    for delay in (0, 2, 4):
+                        now += delay
+                        assert worker.run_one(retry_processing)
+                else:
+                    assert worker.run_one(_prepare, reject)
+
+            failed = intake.get(old.id)
+            assert failed is not None
+            assert failed["state"] == "failed" and failed["error"] == error
+            assert submit(intake, source_id="bound") == ri.Receipt(old.id, True, "failed")
+            with pytest.raises(IntakeConflict):
+                submit(intake, wav(b"\x02"), source_id="bound")
+            with pytest.raises(IntakeConflict):
+                submit(intake, ended_at="2026-01-02T03:04:08Z")
+
+            new = submit(intake, source_id=new_source)
+            assert new.id != old.id
+            assert new == ri.Receipt(new.id, False, "queued")
+            assert submit(intake) == ri.Receipt(new.id, True, "queued")
+            assert submit(intake, source_id="bound") == ri.Receipt(old.id, True, "failed")
+            assert intake.get(old.id) == failed
+            with intake.worker(after=1) as worker:
+                job = worker.claim()
+                assert job is not None and job.id == new.id and job.ended_at == END
+                assert submit(intake) == ri.Receipt(new.id, True, "processing")
+                worker.save_result(job, {})
+                worker.begin_commit(job)
+                assert submit(intake) == ri.Receipt(new.id, True, "committing")
+
+    for state, publisher in (("blocked", uncertain), ("succeeded", None)):
+        intake = RecordingIntake(tmp_path / state)
+        intake.arm_new_uploads()
+        receipt = submit(intake)
+        with intake.worker() as worker:
+            assert worker.run_one(_prepare, publisher)
+        assert submit(intake, source_id="unbound") == ri.Receipt(receipt.id, True, state)
+
+    def copy_wav(_c: str, _r: str, _h: str, _s: int, out: BinaryIO) -> None:
+        out.write(wav())
+
+    # Succeeded anchor with a failed split processor phase must NOT revive the anchor.
+    split_intake = RecordingIntake(tmp_path / "split-phase-failed")
+    split_intake.arm_new_uploads()
+    oid_a = str(uuid.uuid4())
+    split_rec = split_intake.accept(
+        io.BytesIO(wav()),
+        collection_channel_id="synthetic:1",
+        source="source_material",
+        source_id=f"source-material-v1:{oid_a}",
+        started_at=START,
+        ended_at=END,
+        media_type="audio/wav",
+        processor_settings={"speech_enabled": True, "ambient_enabled": False},
+        original_id=oid_a,
+    )
+    with ri.reference_reader(copy_wav), split_intake.worker() as worker:
+        worker.enable_split_processors(recover=True)
+        assert worker.run_one(lambda _j, _a: {ri.SPLIT_SETTINGS_KEY: {}})
+        assert worker.run_processor(
+            lambda _j, _a, _p, _f: {},
+            lambda _j, _r, _p: (_ for _ in ()).throw(PublicationRejected("stage reject")),
+        )
+    # Also verifies a blob-mode duplicate on a reference-backed job requires no spool blob.
+    assert submit(split_intake, source_id="blob-alias", ended_at=END) == ri.Receipt(
+        split_rec.id, True, "succeeded"
+    )
+    assert not list((split_intake.root / "blobs").iterdir())
+
+    # Reference -> blob and blob -> reference transitions across failed generations.
+    trans_intake = RecordingIntake(tmp_path / "backend-transitions")
+    trans_intake.arm_new_uploads()
+    oid_1 = str(uuid.uuid4())
+    gen1 = trans_intake.accept(
+        io.BytesIO(wav()),
+        collection_channel_id="synthetic:1",
+        source="source_material",
+        source_id=f"source-material-v1:{oid_1}",
+        started_at=START,
+        media_type="audio/wav",
+        processor_settings={"speech_enabled": True},
+        original_id=oid_1,
+    )
+    with ri.reference_reader(copy_wav), trans_intake.worker() as worker:
+        assert worker.run_one(fail_processing)
+    with pytest.raises(IntakeConflict, match="cannot be verified"):
+        submit(trans_intake, source_id="late-end", ended_at=END)
+    gen2 = submit(trans_intake, source_id="blob-gen2")
+    assert gen2 == ri.Receipt(gen2.id, False, "queued") and gen2.id != gen1.id
+    assert trans_intake.original_id(gen2.id) is None
+    assert len(list((trans_intake.root / "blobs").iterdir())) == 1
+    with trans_intake.worker() as worker:
+        assert worker.run_one(fail_processing)
+    oid_2 = str(uuid.uuid4())
+    gen3 = trans_intake.accept(
+        io.BytesIO(wav()),
+        collection_channel_id="synthetic:1",
+        source="source_material",
+        source_id=f"source-material-v1:{oid_2}",
+        started_at=START,
+        media_type="audio/wav",
+        processor_settings={"speech_enabled": True},
+        original_id=oid_2,
+    )
+    assert gen3 == ri.Receipt(gen3.id, False, "queued") and gen3.id != gen2.id
+    assert trans_intake.original_id(gen3.id) == oid_2
+    assert trans_intake.original_id(gen1.id) == oid_1
+
+    # Context jobs remain archived duplicates.
+    ctx_payload = gzip.compress(b'{"k":1}\n')
+    ctx1 = trans_intake.accept(
+        io.BytesIO(ctx_payload),
+        collection_channel_id="synthetic:1",
+        source="phone",
+        source_id="ctx-1",
+        started_at=START,
+        media_type="application/gzip",
+        kind="context",
+    )
+    ctx2 = trans_intake.accept(
+        io.BytesIO(ctx_payload),
+        collection_channel_id="synthetic:1",
+        source="phone",
+        source_id="ctx-2",
+        started_at=START,
+        media_type="application/gzip",
+        kind="context",
+    )
+    assert ctx2 == ri.Receipt(ctx1.id, True, "archived")

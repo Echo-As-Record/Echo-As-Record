@@ -1,4 +1,4 @@
-"""One opt-in portable pass: manual API feedback, one exact authorized interval, no timer."""
+"""One opt-in portable pass: manual feedback bounded by standing account authorization."""
 
 from __future__ import annotations
 
@@ -38,11 +38,20 @@ def _call_budget(interval: Interval) -> int:
 def validate(options: dict) -> None:
     profile = options.get("recording_profile")
     if (
-        set(options) != {"recording_profile"}
+        set(options) - {"recording_profile", "previous_recording_sha256"}
         or not isinstance(profile, str)
         or not NATIVE_PROFILE.fullmatch(profile)
     ):
         raise ValueError("approved recording profile required")
+    if "previous_recording_sha256" in options:
+        previous = options["previous_recording_sha256"]
+        if (
+            not isinstance(previous, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", previous)
+            or not re.fullmatch(r"local-[0-9a-f]{64}", profile)
+            or profile == "local-" + previous
+        ):
+            raise ValueError("distinct previous local recording digest required")
 
 
 def bind_release(_directory: Path, options: dict) -> dict:
@@ -64,11 +73,11 @@ def approved_window(settings: dict) -> Interval | None:
         interval = Interval.model_validate(dict(zip(("start", "end"), fields, strict=True)))
     except ValueError:
         return None
-    return interval if interval.end - interval.start <= MAX_PORTABLE_NOTES_WINDOW else None
+    return interval
 
 
 def saved_extract(values: dict) -> dict[str, str] | None:
-    """Settings UI projects only a complete, explicitly authorized UTC interval."""
+    """Settings UI projects only a complete, explicitly authorized UTC scope."""
     return (
         {"start": values["window_start"], "end": values["window_end"]}
         if approved_window(values) is not None
@@ -111,7 +120,7 @@ class _Tasks:
     def run_one(
         self,
         model: GatewayClient,
-        interval: Interval,
+        scope: Interval,
         *,
         feedback_id: str,
         subject: str,
@@ -120,10 +129,43 @@ class _Tasks:
     ) -> str:
         if not is_id(feedback_id):
             return "refused"
-        if interval.end - interval.start > MAX_PORTABLE_NOTES_WINDOW or not model.available():
+        if not model.available():
             return "unavailable"
         if not admit():
             return "refused"
+        # Do not subscribe, fetch or acknowledge the shared extraction.jobs stream. Locate
+        # only the selected manual command, then use Storage's proof of its *original*
+        # published event. Both workers use that same event ID and the ordinary admitted
+        # PutSystemRecord + MarkProcessed transaction/CAS; no second run or synthetic ack.
+        # The trusted action receipt contains the API's canonical feedback ID for these
+        # account/settings revisions. Never discover jobs by matching interval or command.
+        feedback = self.__client.get(feedback_id)
+        if (
+            not isinstance(feedback, RawRecord)
+            or feedback.id != feedback_id
+            or feedback.data_type != "feedback"
+            or feedback.adapter_version != "api-v1"
+            or feedback.source.channel != "api"
+            or feedback.source.device != "api_" + subject
+            or not isinstance(feedback.payload, dict)
+            or set(feedback.payload) != {"module", "command"}
+            or feedback.payload.get("module") != "extraction"
+        ):
+            return "refused"
+        try:
+            cmd = Command.model_validate(feedback.payload["command"])
+        except ValueError:
+            return "refused"
+        if cmd.kind != "extract" or cmd.interval is None:
+            return "refused"
+        interval = cmd.interval
+        expected = Command(kind="extract", interval=interval).model_dump(mode="json")
+        if feedback.payload["command"] != expected:
+            return "refused"
+        if interval.start < scope.start or interval.end > scope.end:
+            return "refused"
+        if interval.end - interval.start > MAX_PORTABLE_NOTES_WINDOW:
+            return "unavailable"
         budget = _call_budget(interval)
         service = _Service(
             self.__client,
@@ -135,24 +177,6 @@ class _Tasks:
             ),
             max_attempts=1,
         )
-        # Do not subscribe, fetch or acknowledge the shared extraction.jobs stream. Locate
-        # only the selected manual command, then use Storage's proof of its *original*
-        # published event. Both workers use that same event ID and the ordinary admitted
-        # PutSystemRecord + MarkProcessed transaction/CAS; no second run or synthetic ack.
-        expected = Command(kind="extract", interval=interval).model_dump(mode="json")
-        # The trusted action receipt contains the API's canonical feedback ID for these
-        # account/settings revisions. Never discover jobs by matching interval or command.
-        feedback = self.__client.get(feedback_id)
-        if (
-            not isinstance(feedback, RawRecord)
-            or feedback.id != feedback_id
-            or feedback.data_type != "feedback"
-            or feedback.adapter_version != "api-v1"
-            or feedback.source.channel != "api"
-            or feedback.source.device != "api_" + subject
-            or feedback.payload != {"module": "extraction", "command": expected}
-        ):
-            return "refused"
         event = self.__client.manual_feedback_event(feedback.id)
         if event is None:
             return "unavailable"
@@ -190,10 +214,21 @@ class _Tasks:
         return "processed"
 
 
-def transcript_tasks(client: RemoteStorageClient, *, rule_id: str, adapter_version: str) -> _Tasks:
+def transcript_tasks(
+    client: RemoteStorageClient,
+    *,
+    rule_id: str,
+    adapter_version: str,
+    previous_recording_sha256: str | None = None,
+) -> _Tasks:
     if client.module != "extraction":
         raise ValueError("extraction account binding required")
-    return _Tasks(client, PortableRecordingNotes(rule_id=rule_id, adapter_version=adapter_version))
+    notes = PortableRecordingNotes(
+        rule_id=rule_id,
+        adapter_version=adapter_version,
+        previous_recording_sha256=previous_recording_sha256,
+    )
+    return _Tasks(client, notes)
 
 
 def run(context) -> str:

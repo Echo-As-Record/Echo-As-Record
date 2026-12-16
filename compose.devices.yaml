@@ -1,9 +1,9 @@
-# Explicit overlay only: docker compose -f compose.yaml -f compose.devices.yaml …
-# See deploy/portable/compose-devices.md for the separate, authorized worker build.
+# Auto-loaded via compose.override.yaml. The existing explicit two-file invocation
+# remains equivalent. See deploy/portable/compose-devices.md for the authorized image.
 services:
   bootstrap:
     environment:
-      EAR_PORTABLE_EXTERNAL_HTTPS_ORIGIN: "${EAR_PORTABLE_EXTERNAL_HTTPS_ORIGIN:?device exchange requires an external HTTPS origin}"
+      EAR_PORTABLE_EXTERNAL_HTTPS_ORIGIN: "${EAR_PORTABLE_EXTERNAL_HTTPS_ORIGIN:?EarLink requires an external HTTPS origin; for a device-free project use -f compose.yaml}"
     entrypoint: ["/app/.venv/bin/python", "-IB", "/bundle/compose_server.py"]
     command: ["bootstrap-devices"]
 
@@ -12,7 +12,7 @@ services:
       EAR_PORTABLE_DEVICE_COMPOSE: "1"
 
   devices:
-    image: "${EAR_PORTABLE_DEVICE_IMAGE:?load and verify the matching portable device image first}"
+    image: "${EAR_PORTABLE_DEVICE_IMAGE:?load and verify the authorized local EarLink image; for a device-free project use -f compose.yaml}"
     pull_policy: never
     user: "10001:10001"
     read_only: true

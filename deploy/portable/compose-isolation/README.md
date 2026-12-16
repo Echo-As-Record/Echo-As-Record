@@ -35,6 +35,16 @@ EAR_RUN_COMPOSE_ISOLATION=1 EAR_RUN_COMPOSE_SERVICE_ISOLATION=1 \
 
 发布镜像由受信构建器将 [backend.py](backend.py)、[ledger.py](ledger.py)、[daemon.py](daemon.py) 放入 `/opt`，以 `0:0` 运行 `/usr/local/bin/python3.12 -IBS /opt/daemon.py`。`/opt/ear-python-root` 是单独准备的只读程序模板，含 `usr/local/bin/python3.12`、所需标准库、已安装依赖及加载器、根目录的 `service.py`；程序文件和目录必须归 root 所有、无组／其他写权限、无符号链接、特殊节点或 set-id 位，租户 UID 可以读取程序并遍历目录。不要在模板中预建 `state` 或 `grants`，也不要放入凭据。工作进程运行 `/usr/local/bin/python3.12 -IB /service.py`，工作目录 `/state`，不接受外部命令、路径或环境。模板摘要变化时，只有已开通账号在旧程序、授权与私有日志均通过校验后才可切换。监督器在 `.claims` 内暂存新旧程序并持久化切换意图；不搬动 `state` 或 `grants`，不自动删除旧程序，中断后须用相同目标镜像续跑。程序树以外的存储格式变更不在此机制内。
 
+Compose 与受限原生模式共用同一绑定流程。监督器串行授权短时受信子进程执行[账号绑定](ledger.py)，包括分配、复制、完整校验、切换及落盘。子进程保留两把卷锁，不持有其他账号的连接；通过私有管道只返回 UID。单线程监督器使用 pidfd 等待并回收子进程，期间继续为已有租约转发连接。相同 claim 在排队、绑定和租约存续期内都不能重复启动。停止时不再发放租约；请求方断开后不启动孤立服务。绑定可能已经落盘，不能以未收到 `ok` 判断未写入。
+
+排障时对照宿主和监督器的 `account` 日志。各段独立计时，可能重叠，不要将耗时相加，也不要凭相邻行认定属于同一账号。
+
+1. **绑定与确认**：监督器的 `bound` 是单次绑定耗时（不含排队），`image-verification-failed` 与 `bind-rejected` 区分镜像校验和其他绑定拒绝。宿主 `lease-ack` 计量等待启动回复的时间；`accepted` 只表示收到确认，`timeout`、`transport`、`invalid-ack` 均不能证明绑定未落盘。
+2. **服务就绪**：宿主每次检查结束输出一条 `ready` 或 `readiness-failed`。`attempts` 是进入的轮数，`stage` 是结束阶段，`last_ok` 是最近通过的检查，`last_retry` 是最后一次触发重试的阶段与原因，即使后来成功也保留。`reason=deadline stage=gateway-stats` 表示最后一轮已通过 Storage 健康与身份检查，但网关统计探针未通过；不能据此断言网关恢复卡住。`ready` 不代表后续消息流复核或整个实例启动成功。
+3. **监督与退出**：`stage=supervision` 表示监督检查未通过，不能按上次重试推断退出原因。另查监督器的租约存续耗时及固定类别，例如 `database-connect-timeout`、`relay-stopped`、`gateway-start-failed`、`forwarding-stopped`；`lease-closed` 也可能是宿主结束检查后主动收尾。退出分类仅供诊断，不作为授权或自动重试依据。不记录账号、凭据或异常正文，租约流内不插入日志。
+
+服务模式的持久卷和控制协议：
+
 - `/pool`：监督器独占的 `root:root 0700` 持久卷；受信单写者在 `.claims` 下排他登记 claim 和 UID、授权内容摘要、程序树摘要。`/pool/<uid>/grants` 为 `root:<uid> 0710`，`lane.json` 为 `root:<uid> 0440`，无法由工作进程修改。`/state` 为 `<uid>:<uid> 0711`，只允许监督器经受保护的 `/pool` 穿过并访问指定套接字，不授予通用读写权限。
 - `/link`：只在受信侧车和开通监督器之间共享的专用本地卷，开通监督器可只读挂载；`root:10001 0710`，首次允许初始化空的 `root:root 0755/0700` 目录。`control.sock` 为 `root:10001 0620`。跨 PID 命名空间只验证 `SO_PEERCRED` 的 UID/GID 同为 10001，不信任请求里的身份，也不能让不受信的同 UID 进程访问这个卷。客户端也必须核验服务端身份。两端均不使用宿主路径或 Docker socket。
 - 控制端点接受单个不超过 4096 字节、以 LF 结束的 ASCII JSON 对象，拒绝重复键、多余字段及非预期来源。`{"op":"ping"}` 在监督器启动检查通过后回复 `ok` 加 LF。`start` 精确字段是 `op, claim, grant, resume`：claim 为 24 位小写十六进制，resume 为布尔值，grant 为 `database, password, broker, writer, port`；库名必须是 `ear_c32_` 加 claim，三个凭据是各自不同的 43 位 URL 安全标记，port 是受信计划的消息端口。授权仅放入上述私有文件，不传参数、环境或日志。

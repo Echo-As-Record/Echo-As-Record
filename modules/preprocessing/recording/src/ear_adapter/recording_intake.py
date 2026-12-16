@@ -334,7 +334,7 @@ class RecordingIntake:
             raise IntakeStorageError("invalid recording spool location")
         if not create:
             with self._directories(), self._db() as db:
-                if db.execute("PRAGMA user_version").fetchone()[0] != 2:
+                if db.execute("PRAGMA user_version").fetchone()[0] not in (2, 3):
                     raise IntakeStorageError("uninitialized recording spool")
             return
         with _safe_io(), _parent(self.root.parent, ()) as (parent, _):
@@ -355,26 +355,71 @@ class RecordingIntake:
                 if version == 0:
                     if os.listdir(blobs):
                         raise IntakeStorageError("recording spool database is uninitialized")
-                    db.execute("""CREATE TABLE jobs (
-                        seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE,
-                        collection_channel_id TEXT NOT NULL,
-                        digest TEXT NOT NULL, size INTEGER NOT NULL,
-                        kind TEXT NOT NULL, media TEXT NOT NULL,
-                        started_at TEXT NOT NULL, ended_at TEXT,
-                        state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
-                        ready_at REAL NOT NULL DEFAULT 0, error TEXT, result TEXT,
-                        UNIQUE(collection_channel_id, digest)
-                    )""")
-                    db.execute("CREATE INDEX ready_jobs ON jobs(state, seq) WHERE state='queued'")
+                    self._create_jobs_v3(db, rebuild=False)
+                    self._index_jobs_v3(db)
                     db.execute("""CREATE TABLE source_bindings (
                         collection_channel_id TEXT NOT NULL,
                         source TEXT NOT NULL, source_id TEXT NOT NULL,
                         job_id TEXT NOT NULL REFERENCES jobs(id),
                         PRIMARY KEY(collection_channel_id, source, source_id)
                     )""")
-                    db.execute("PRAGMA user_version=2")
-                elif version != 2:
+                    db.execute("PRAGMA user_version=3")
+                elif version not in (2, 3):
                     raise IntakeStorageError("unsupported recording spool version")
+            if version == 2:
+                self._upgrade_v2_to_v3()
+            os.fsync(db_dir)
+
+    @staticmethod
+    def _create_jobs_v3(db: sqlite3.Connection, *, rebuild: bool) -> None:
+        table = "jobs_v3" if rebuild else "jobs"
+        db.execute(f"""CREATE TABLE {table} (
+            seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE,
+            collection_channel_id TEXT NOT NULL,
+            digest TEXT NOT NULL, size INTEGER NOT NULL,
+            kind TEXT NOT NULL, media TEXT NOT NULL,
+            started_at TEXT NOT NULL, ended_at TEXT,
+            state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+            ready_at REAL NOT NULL DEFAULT 0, error TEXT, result TEXT
+        )""")
+
+    @staticmethod
+    def _index_jobs_v3(db: sqlite3.Connection) -> None:
+        db.execute("CREATE INDEX ready_jobs ON jobs(state, seq) WHERE state='queued'")
+        db.execute(
+            "CREATE INDEX jobs_content_latest ON jobs(collection_channel_id, digest, seq DESC)"
+        )
+        db.execute(
+            "CREATE UNIQUE INDEX jobs_one_nonfailed_content ON jobs(collection_channel_id, digest) "
+            "WHERE state <> 'failed'"
+        )
+
+    def _upgrade_v2_to_v3(self) -> None:
+        with self._directories() as (db_dir, _):
+            with self._db() as db:
+                if db.execute("PRAGMA user_version").fetchone()[0] == 3:
+                    return
+                db.execute("PRAGMA foreign_keys=OFF")
+                db.execute("BEGIN IMMEDIATE")
+                version = db.execute("PRAGMA user_version").fetchone()[0]
+                if version == 3:
+                    return
+                if version != 2:
+                    raise IntakeStorageError("unsupported recording spool version")
+                self._create_jobs_v3(db, rebuild=True)
+                columns = (
+                    "seq, id, collection_channel_id, digest, size, kind, media, started_at, "
+                    "ended_at, state, attempts, ready_at, error, result"
+                )
+                db.execute(
+                    f"INSERT INTO jobs_v3 ({columns}) SELECT {columns} FROM jobs ORDER BY seq"
+                )
+                db.execute("DROP TABLE jobs")
+                db.execute("ALTER TABLE jobs_v3 RENAME TO jobs")
+                self._index_jobs_v3(db)
+                if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise IntakeStorageError("invalid recording spool foreign keys")
+                db.execute("PRAGMA user_version=3")
             os.fsync(db_dir)
 
     @contextmanager
@@ -485,10 +530,13 @@ class RecordingIntake:
             if processor_settings is not None and kind == "audio"
             else None
         )
-        if source_id is not None:
-            # Known identity metadata can be rejected before reading any bytes.
-            # The final binding is still checked in the serialized write transaction.
-            with self._db() as db:
+        with self._db() as db:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version not in (2, 3):
+                raise IntakeStorageError("unsupported recording spool version")
+            if source_id is not None:
+                # Known identity metadata can be rejected before reading any bytes.
+                # The final binding is still checked in the serialized write transaction.
                 prior = db.execute(
                     "SELECT j.started_at, j.kind, j.media, j.ended_at FROM source_bindings s "
                     "JOIN jobs j ON s.job_id=j.id WHERE s.collection_channel_id=? "
@@ -511,6 +559,8 @@ class RecordingIntake:
                 raise IntakeInvalid("invalid original reference")
             digest, size = _copy(stream, None, limit)
             _validate_payload(stream, media, size)
+            if version == 2:
+                self._upgrade_v2_to_v3()
             with self._db(write=True) as db:
                 receipt = self._accept(
                     db,
@@ -548,6 +598,8 @@ class RecordingIntake:
                     file.flush()
                     os.fchmod(file.fileno(), 0o400)
                     os.fsync(file.fileno())
+                if version == 2:
+                    self._upgrade_v2_to_v3()
                 with self._db(write=True) as db:
                     receipt = self._accept(
                         db,
@@ -574,7 +626,19 @@ class RecordingIntake:
                     os.unlink(stage, dir_fd=blobs)
 
     @staticmethod
+    def _has_material_reference(db: sqlite3.Connection, job_id: str) -> bool:
+        if not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='material_references'"
+        ).fetchone():
+            return False
+        return (
+            db.execute("SELECT 1 FROM material_references WHERE job_id=?", (job_id,)).fetchone()
+            is not None
+        )
+
+    @classmethod
     def _accept(
+        cls,
         db: sqlite3.Connection,
         blobs: int | None,
         stage: str,
@@ -589,82 +653,105 @@ class RecordingIntake:
         kind: str,
         media: str,
     ) -> Receipt:
-        row = db.execute(
-            "SELECT id, started_at, ended_at, kind, media, size, state FROM jobs "
-            "WHERE collection_channel_id=? AND digest=?",
-            (collection_channel_id, digest),
-        ).fetchone()
-        binding = None
+        if db.execute("PRAGMA user_version").fetchone()[0] != 3:
+            raise IntakeStorageError("unsupported recording spool version")
+        bound = None
         if source_id is not None:
-            binding = db.execute(
-                "SELECT job_id FROM source_bindings "
-                "WHERE collection_channel_id=? AND source=? AND source_id=?",
+            bound = db.execute(
+                "SELECT j.id, j.seq, j.digest, j.started_at, j.ended_at, j.kind, j.media, "
+                "j.size, j.state FROM source_bindings s JOIN jobs j ON j.id=s.job_id "
+                "WHERE s.collection_channel_id=? AND s.source=? AND s.source_id=?",
                 (collection_channel_id, source, source_id),
             ).fetchone()
-        if binding is not None and (row is None or binding["job_id"] != row["id"]):
-            raise IntakeConflict("recording source identity conflict")
-        if row is not None and (row["started_at"], row["kind"], row["media"], row["size"]) != (
-            start,
-            kind,
-            media,
-            size,
-        ):
-            raise IntakeConflict("recording content metadata conflict")
-        if row is not None and end is not None:
+            if bound is not None and bound["digest"] != digest:
+                raise IntakeConflict("recording source identity conflict")
+
+        latest = db.execute(
+            "SELECT id, seq, started_at, ended_at, kind, media, size, state FROM jobs "
+            "WHERE collection_channel_id=? AND digest=? ORDER BY seq DESC LIMIT 1",
+            (collection_channel_id, digest),
+        ).fetchone()
+        row = bound if bound is not None else latest
+        retry = (
+            bound is None
+            and latest is not None
+            and latest["kind"] == "audio"
+            and latest["state"] == "failed"
+        )
+        if row is not None:
+            if (row["started_at"], row["kind"], row["media"], row["size"]) != (
+                start,
+                kind,
+                media,
+                size,
+            ):
+                raise IntakeConflict("recording content metadata conflict")
             asserted = row["ended_at"]
-            if asserted is None:
-                # Web-first: no end was asserted. Don't bind this claim until the
-                # worker has saved a decoded end for these same immutable bytes.
-                decoded = db.execute(
-                    "SELECT json_extract(result, ?) FROM jobs WHERE id=?",
-                    (f"$.{DECODED_END_KEY}", row["id"]),
-                ).fetchone()[0]
-                if not isinstance(decoded, str):
-                    raise IntakeConflict("recording end cannot be verified")
-                try:
-                    verified = datetime.fromisoformat(decoded)
-                    if verified.utcoffset() != timedelta(0) or verified <= datetime.fromisoformat(
-                        start
+            if end is not None:
+                if asserted is not None:
+                    if asserted != end:
+                        raise IntakeConflict("recording end conflict")
+                else:
+                    if latest is not None and row["seq"] != latest["seq"]:
+                        raise IntakeConflict("recording end cannot be verified")
+                    # Web-first: no end was asserted. Don't bind this claim until the
+                    # worker has saved a decoded end for these same immutable bytes.
+                    decoded = db.execute(
+                        "SELECT json_extract(result, ?) FROM jobs WHERE id=?",
+                        (f"$.{DECODED_END_KEY}", row["id"]),
+                    ).fetchone()[0]
+                    if not isinstance(decoded, str):
+                        raise IntakeConflict("recording end cannot be verified")
+                    try:
+                        verified = datetime.fromisoformat(decoded)
+                        if verified.utcoffset() != timedelta(
+                            0
+                        ) or verified <= datetime.fromisoformat(start):
+                            raise ValueError
+                    except ValueError:
+                        raise IntakeStorageError("invalid saved recording end") from None
+                    if abs(datetime.fromisoformat(end) - verified) > media_end_tolerance(
+                        collection_channel_id, media
                     ):
-                        raise ValueError
-                except ValueError:
-                    raise IntakeStorageError("invalid saved recording end") from None
-                if abs(datetime.fromisoformat(end) - verified) > media_end_tolerance(
-                    collection_channel_id, media
-                ):
-                    raise IntakeConflict("recording end conflict")
-                # Record the first assertion, not a new publication time. The
-                # result and queue state remain untouched, even after publication.
-                db.execute("UPDATE jobs SET ended_at=? WHERE id=?", (end, row["id"]))
-            elif asserted != end:
-                raise IntakeConflict("recording end conflict")
-        if blobs is not None:
+                        raise IntakeConflict("recording end conflict")
+                    # Record the first assertion on an active/reused job, never on a
+                    # superseded failed generation.
+                    if not retry:
+                        db.execute("UPDATE jobs SET ended_at=? WHERE id=?", (end, row["id"]))
+            elif retry:
+                end = asserted
+
+        duplicate = row is not None and not retry
+        if blobs is not None and not (
+            duplicate and row is not None and cls._has_material_reference(db, row["id"])
+        ):
             name = digest + suffix
             try:
                 with _verified_blob(blobs, name, digest, size):
                     pass
             except FileNotFoundError:
-                if row is not None:
+                if duplicate:
                     raise IntakeStorageError("accepted recording spool file is missing") from None
                 # All code paths creating this destination are serialized by SQLite.
                 os.rename(stage, name, src_dir_fd=blobs, dst_dir_fd=blobs)
             # Also required for a reused orphan from an interrupted earlier accept.
             os.fsync(blobs)
-        if row is None:
+        if duplicate:
+            assert row is not None
+            job_id, state = row["id"], row["state"]
+        else:
             job_id, state = new_id(), "queued" if kind == "audio" else "archived"
             db.execute(
                 "INSERT INTO jobs (id, collection_channel_id, digest, size, kind, media, "
                 "started_at, ended_at, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (job_id, collection_channel_id, digest, size, kind, media, start, end, state),
             )
-        else:
-            job_id, state = row["id"], row["state"]
-        if source_id is not None and binding is None:
+        if source_id is not None and bound is None:
             db.execute(
                 "INSERT INTO source_bindings VALUES (?, ?, ?, ?)",
                 (collection_channel_id, source, source_id, job_id),
             )
-        return Receipt(job_id, row is not None, state)
+        return Receipt(job_id, duplicate, state)
 
     @staticmethod
     def _install_split(db: sqlite3.Connection) -> int:
@@ -917,6 +1004,21 @@ class PublicationRejected(RuntimeError):
     """A trusted publisher has positive evidence that its batch was rejected atomically."""
 
 
+class RecordingDurationMismatch(ValueError):
+    """The source's asserted end falls outside the decoded duration tolerance."""
+
+
+def _preparation_error(kind: type[Exception] | None, fallback: str) -> str:
+    # Only fixed categories, never exception messages, paths or decoder output.
+    from ear_adapter.recognition_decode import RecognitionDecodeError
+
+    if kind is RecognitionDecodeError:
+        return "audio_decode_failed"
+    if kind is RecordingDurationMismatch:
+        return "audio_duration_mismatch"
+    return fallback
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class RecordingJob:
     """Private worker descriptor; content path is relative to the intake root."""
@@ -965,6 +1067,7 @@ class RecordingWorker:
         self._lease = object()
         self._runnable = PHASES
         self._claim_after = self._skip_through
+        self._split_through: int | None = None
         self._active = True
         self._lock_root = lock_root
         self._withdraw_ready: Callable[[], None] | None = None
@@ -1061,6 +1164,7 @@ class RecordingWorker:
             )
             if recover:
                 self._recover_processors(db)
+            self._split_through = through
             return through
 
     def _recover_processors(self, db: sqlite3.Connection) -> None:
@@ -1133,9 +1237,12 @@ class RecordingWorker:
                 raise
             except PublicationRejected:
                 error = "processing_failed"
-            except Exception:
-                error = "processing_retry" if attempt < _MAX_ATTEMPTS else "retry_exhausted"
-                ready_at = time.time() + 2**attempt if attempt < _MAX_ATTEMPTS else 0.0
+            except Exception as exc:
+                if attempt < _MAX_ATTEMPTS:
+                    error = "processing_retry"
+                    ready_at = time.time() + 2**attempt
+                else:
+                    error = _preparation_error(type(exc), "retry_exhausted")
         else:
             with self.open_audio(job, phase=phase):
                 pass
@@ -1381,6 +1488,11 @@ class RecordingWorker:
 
         In `committing`, success/rejection must be known; otherwise use `blocked`.
         """
+        self._finish(job, state=state)
+
+    def _finish(
+        self, job: RecordingJob, *, state: _Finish, failure: type[Exception] | None = None
+    ) -> None:
         self._require_job(job)
         if state not in ("succeeded", "failed", "retry", "blocked"):
             raise IntakeInvalid("invalid recording finish state")
@@ -1410,6 +1522,13 @@ class RecordingWorker:
                     delay = 2**job.attempt
             elif state == "failed":
                 error = "publication_rejected" if committing else "processing_failed"
+                # Keep the established error code for legacy combined jobs.
+                if (
+                    not committing
+                    and self._split_through is not None
+                    and job.sequence > self._split_through
+                ):
+                    error = _preparation_error(failure, error)
             elif state == "blocked":
                 error = "commit_unknown"
             db.execute(
@@ -1442,8 +1561,8 @@ class RecordingWorker:
             except IntakeStorageError:
                 # Leave an interrupted pre-commit claim recoverable on worker restart.
                 raise
-            except Exception:
-                self.finish(job, state="failed")
+            except Exception as exc:
+                self._finish(job, state="failed", failure=type(exc))
                 return True
             # Use the committed serialization even in the uninterrupted case.
             result = self.get_result(job.id)

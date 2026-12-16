@@ -62,6 +62,7 @@ def test_build_requires_explicit_restricted_profile(tmp_path):
             [
                 sys.executable,
                 str(NATIVE / "build.py"),
+                "--without-earlink",
                 "--python-archive",
                 "missing",
                 "--output",

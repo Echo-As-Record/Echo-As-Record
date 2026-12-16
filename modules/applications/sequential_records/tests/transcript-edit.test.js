@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {allows, transcriptPanel} = require('../web/sequential-records.js');
+const helpers = ['transcript.read', 'transcript.edit', 'material.read', 'material.delete'];
 const id = '01a175eb-f380-7c19-9c9f-b0cff68c3c60';
 const path = `/v1/records/transcript_segment/${id}`;
 const record = (version, text) => ({id, data_type:'transcript_segment', version, payload:{text}});
@@ -116,7 +117,7 @@ test('host sends exact URLs without rewriting into the application namespace', a
     calls.push([url, options.method]);
     return {ok:true, json:async () => ({})};
   }};
-  const send = scopedRequest(win, allows, () => null, undefined, 'sequential_records');
+  const send = scopedRequest(win, allows, () => null, undefined, 'sequential_records', helpers);
   const {signal} = new AbortController();
   await send(path, signal);
   await send(path + '/history?after_version=1&limit=10', signal);
@@ -164,7 +165,7 @@ test('device originals bypass namespacing only for the exact approved module and
     if (url.endsWith('/content')) return new Response('abc', {headers:{'Content-Length':'3', 'Content-Type':'audio/mp4'}});
     return new Response('{}');
   }};
-  const send = scopedRequest(win, allows, () => 'synthetic', undefined, 'sequential_records');
+  const send = scopedRequest(win, allows, () => 'synthetic', undefined, 'sequential_records', helpers);
   assert.equal(await (await send(item + '/content', signal)).text(), 'abc');
   await send(materials, signal); await send(item + '/processing', signal);
   await send(item + '/records?part=transcript&cursor=xyz', signal);
@@ -192,7 +193,7 @@ test('device originals bypass namespacing only for the exact approved module and
 test('media reader rejects oversized, short, mismatched and non-audio payloads', async () => {
   for (const [bytes, type] of [[MAX_AUDIO+1,'audio/mp4'], [4,'audio/wav'], [1,'audio/mp4'], [3,'text/html'], [0,'audio/wav']]) {
     const win = {AbortSignal, Blob, fetch:async () => new Response('abc', {headers:{'Content-Type':type,'Content-Length':String(bytes)}})};
-    const send = scopedRequest(win, allows, () => null, undefined, 'sequential_records');
+    const send = scopedRequest(win, allows, () => null, undefined, 'sequential_records', helpers);
     await assert.rejects(send(item+'/content', new AbortController().signal));
   }
 });

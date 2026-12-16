@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "applications": {
+    "sequential_records": {
+      "standalone": true,
+      "queries": {"query.sequential": 1, "query.coverage": 1},
+      "legacy": ["source-timeline"],
+      "web": ["transcript.read", "transcript.edit", "material.read", "material.delete"]
+    },
+    "activity_notes": {
+      "standalone": true,
+      "queries": {"query.activity": 1, "query.artifact": 1, "query.coverage": 1},
+      "legacy": ["timeline"]
+    },
+    "raw_materials": {
+      "queries": {"query.receipts": 1},
+      "legacy": ["raw-materials"]
+    }
+  }
+}

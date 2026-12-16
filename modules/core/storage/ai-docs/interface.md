@@ -266,11 +266,17 @@ is `ear-native/0.1.0` or `ear-native/0.1.0+<profile>`. Embedded servers must pas
 The publisher can check its identity with `GET /v1/recording-publish/identity`
 and submit `POST /v1/batches` with `Context.system()`, one `audio_ref` (alone for silence),
 and any related `transcript_segment`, `local_speaker`, `voiceprint`, or
-`ambient_sound`. All records use `recording_intake` for channel and device and
-`default` for user. The capture/record/group upstream IDs must equal the request
-ID. The audio file reference is the canonical intake blob path, stored as
-metadata only. Derived intervals and references stay within the same batch and
-capture, and keys/IDs must match native derivation. Any existing row that would
+`ambient_sound`. Native identity derivation uses the `recording_intake` namespace,
+`default` user and a digest of the verified collection channel. The anchor's
+capture/record/group upstream IDs must equal its request ID. File references
+are metadata only. Ordinary uploads require `blobs/<sha256>.<ext>`. Only a
+placement-enabled `local-<sha256>` release may also publish a standalone anchor
+for an issued phone or desktop channel with `materials/<receipt>/content.<ext>`
+(canonical lowercase UUIDv4; `wav` or `m4a` matching the media type). Account
+intake verifies the receipt, source, size and digest against the original; Storage
+never resolves a path. The exact reference participates in native key/ID validation.
+Separate stages must prove the same publisher's committed anchor and stay within
+its channel, version and time bounds. Any existing row that would
 cause generic row-level dedup aborts a new publication atomically. Exact receipt
 replay uses the same ID and batch and rechecks live authorization and scope.
 

@@ -38,6 +38,7 @@ _USER_MODULE_SETTINGS = re.compile(rf"{USER_MODULES}/{MODULE_ID}/settings")
 # Private ASGI metadata set only after the outer multiuser dispatcher validates
 # the exact configured Host/Origin pair. It is not an HTTP or forwarding header.
 VERIFIED_EXTERNAL_ORIGIN = "ear_api.verified_external_origin"
+VERIFIED_LOCAL_ORIGIN = "ear_api.verified_local_origin"
 
 HEADERS = {
     "Cache-Control": "no-store",
@@ -170,7 +171,9 @@ class Boundary:
             self.settings.test_no_auth or not isinstance(external_origin, str)
         ):
             raise GatewayError(403, "cross_origin_denied")
-        public_origin = external_origin or self.settings.public_origin
+        public_origin = (
+            external_origin or scope.get(VERIFIED_LOCAL_ORIGIN) or self.settings.public_origin
+        )
         if (
             external_origin is not None
             or self.settings.test_no_auth

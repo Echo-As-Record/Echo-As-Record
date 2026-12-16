@@ -8,11 +8,16 @@ import http.client
 import json
 import os
 import socket
+import ssl
 import struct
 import threading
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
+
+if TYPE_CHECKING:
+    from .site_config import Settings
 
 
 class LifecycleError(RuntimeError):
@@ -69,10 +74,18 @@ def stop(address):
     return True
 
 
-def web_live(port):
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+def web_live(port, bind="127.0.0.1", url=None, tls=None):
+    address = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(bind, bind)
+    conn = http.client.HTTPConnection(address, port, timeout=2)
     try:
-        conn.request("GET", "/health/live")
+        headers = {}
+        if url:
+            target = urlsplit(url)
+            headers["Host"] = target.netloc
+            if tls:
+                conn.connect()
+                conn.sock = tls.wrap_socket(conn.sock, server_hostname=target.hostname)
+        conn.request("GET", "/health/live", headers=headers)
         return conn.getresponse().status == 200
     except (OSError, http.client.HTTPException):
         return False
@@ -83,6 +96,7 @@ def web_live(port):
 class Control:
     def __init__(self, port, log, notify):
         self.port = port
+        self.endpoint: tuple[Settings, ssl.SSLContext | None] | None = None
         self.log = log
         self.notify = notify
         self.since = time.monotonic()
@@ -94,7 +108,10 @@ class Control:
         self.stopping = False
 
     def snapshot(self):
+        site, probe = self.endpoint or (None, None)
         result = {"port": self.port, "uptime_seconds": int(time.monotonic() - self.since)}
+        if site is not None:
+            result.update(port=site.port, bind=site.bind, url=site.url)
         if self.stopping:
             return dict(result, status="stopping")
         if not self.runtime or not self.runtime[0].started:
@@ -104,7 +121,11 @@ class Control:
             return dict(result, status="stopping")
         try:
             accounts, database, provisioner = inspect_runtime()
-            web = web_live(self.port)
+            web = (
+                web_live(site.port, site.bind, site.url, probe)
+                if site is not None
+                else web_live(self.port)
+            )
         except Exception:
             return dict(result, status="degraded")
         return dict(
@@ -140,6 +161,9 @@ class Control:
                         conn.sendall(json.dumps(self.snapshot()).encode())
                     elif action == b"status":
                         conn.sendall(b"listening" if self.ready else b"starting")
+                    elif action == b"reload" and self.ready and self.runtime and not self.stopping:
+                        self.runtime[0].reload_requested = True
+                        conn.sendall(b"requested")
                     elif action == b"stop" and self.ready and self.runtime and not self.stopping:
                         self.stop_reply = conn.dup()
                         self.stopping = True

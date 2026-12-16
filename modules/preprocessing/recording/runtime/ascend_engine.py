@@ -6,10 +6,14 @@ never text, filenames, account identifiers, Python objects or device instruction
 
 from __future__ import annotations
 
+import ctypes
 import json
 import math
+import os
 import socket
 import struct
+from collections.abc import Callable
+from contextlib import suppress
 from importlib import import_module
 from threading import Lock
 from typing import TYPE_CHECKING, Any, BinaryIO, cast
@@ -165,9 +169,57 @@ class _Cpu:
             raise ChannelError from None
 
 
+def _parse_cpulist(spec: str) -> set[int]:
+    cpus: set[int] = set()
+    for part in spec.strip().split(","):
+        if not part:
+            continue
+        if "-" in part:
+            lo_s, hi_s = part.split("-", 1)
+            lo, hi = int(lo_s), int(hi_s)
+            if 0 <= lo <= hi <= 4096:
+                cpus.update(range(lo, hi + 1))
+        else:
+            val = int(part)
+            if 0 <= val <= 4096:
+                cpus.add(val)
+    return cpus
+
+
+def _dcmi_local_cpus() -> set[int]:
+    try:
+        dcmi = ctypes.CDLL("/usr/local/dcmi/libdcmi.so")
+        if dcmi.dcmi_init() != 0:
+            return set()
+        count = ctypes.c_int()
+        cards = (ctypes.c_int * 16)()
+        if dcmi.dcmi_get_card_list(ctypes.byref(count), cards, 16) != 0 or count.value != 1:
+            return set()
+        buf = ctypes.create_string_buffer(256)
+        size = ctypes.c_int(256)
+        if dcmi.dcmi_get_affinity_cpu_info_by_device_id(cards[0], 0, buf, ctypes.byref(size)) != 0:
+            return set()
+        return _parse_cpulist(buf.value.decode("ascii", errors="ignore"))
+    except Exception:
+        return set()
+
+
+def _pin_npu_worker_cpus(width: int = 4) -> None:
+    with suppress(Exception):
+        slot = max(0, int(os.environ.get("EAR_WORKER_SLOT", "0")))
+        allowed = os.sched_getaffinity(0)
+        local = sorted(allowed & _dcmi_local_cpus())
+        pool = local if len(local) >= width else sorted(allowed)
+        if len(pool) >= width:
+            groups = len(pool) // width
+            base = (slot % groups) * width
+            os.sched_setaffinity(0, set(pool[base : base + width]))
+
+
 class _Moss(rr.Models):
     def __init__(self, cpu: _Cpu):
         self.cpu = cpu
+        _pin_npu_worker_cpus(4)
         self.torch = torch = import_module("torch")
         extension = import_module("torch_npu")
         hf = import_module("transformers")
@@ -179,10 +231,12 @@ class _Moss(rr.Models):
             or torch.npu.get_device_name(0) != "Ascend910B3"
         ):
             raise RuntimeError("unsupported Ascend stack")
-        torch.set_num_threads(2)
+        torch.set_num_threads(4)
         torch.set_num_interop_threads(1)
         torch.set_grad_enabled(False)
         torch.npu.set_device(0)
+        if hasattr(torch.npu, "set_compile_mode"):
+            torch.npu.set_compile_mode(jit_compile=False)
         torch.npu.set_per_process_memory_fraction(0.14, 0)
         free, total = torch.npu.mem_get_info(0)
         if not 16 * 2**30 < free <= total:
@@ -218,10 +272,17 @@ class _Moss(rr.Models):
 class Engine:
     """One resident model pair. The broker must discard the pair on ChannelError or timeout."""
 
-    def __init__(self, cpu: socket.socket):
+    def __init__(
+        self,
+        cpu: socket.socket,
+        *,
+        on_warm: Callable[[], None] | None = None,
+    ):
         self._lock = Lock()
         self.cpu = _Cpu(cpu)
         self._model: _Moss | None = None
+        self._on_warm = on_warm
+        self._warm_notified = False
 
     def models(self, placement: str) -> _Moss:
         if placement != NPU:
@@ -231,6 +292,9 @@ class Engine:
         if self._model is None:
             try:
                 self._model = _Moss(self.cpu)
+                if self._on_warm is not None and not self._warm_notified:
+                    self._on_warm()
+                    self._warm_notified = True
             except Exception:
                 # Interop threads can only be set once per process. Never retry a
                 # half-initialized NPU runtime; the broker will rebuild the pair.

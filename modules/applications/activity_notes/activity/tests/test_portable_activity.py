@@ -9,7 +9,6 @@ from typing import Any, cast
 import httpx
 import pytest
 from ear_contracts import DataChanged, new_id
-from ear_extraction.demo import fixture_registry
 from ear_extraction.domain import Command, Interval, Rule
 from ear_extraction.managed_notes import PortableRecordingNotes
 from ear_extraction.model_io import SYSTEM
@@ -82,8 +81,12 @@ class Provider:
         return ProviderResult({"body_md": "synthetic note", "evidence_ids": ids})
 
 
-def account_fixture(subject, *, end=END):
-    store = MemoryStorage(fixture_registry())
+def account_fixture(subject, *, end=END, registry=None):
+    if registry is None:
+        from ear_extraction.demo import fixture_registry
+
+        registry = fixture_registry()
+    store = MemoryStorage(registry)
     rule = new_id()
     value = Rule(scope="synthetic recording", instruction="Write notes").model_dump(mode="json")
     store.client("extraction").write([Create("rule", rule, value)], Context.system()).check()
@@ -123,7 +126,6 @@ def account_fixture(subject, *, end=END):
 @pytest.mark.parametrize(
     "changes",
     [
-        {"window_end": "2026-01-02T01:00:00.000001Z"},
         {"window_end": "2026-01-02T02:00:00+01:00"},
         {"window_end": "2026-01-02T01:00:00"},
         {"window_start": END},
@@ -132,13 +134,29 @@ def account_fixture(subject, *, end=END):
         {"allow_model_calls": False},
     ],
 )
-def test_missing_invalid_or_excessive_scope_stays_off(changes):
+def test_missing_or_invalid_scope_stays_off(changes):
     assert approved_window(SETTINGS | changes) is None
 
 
+def test_wide_standing_authorization_scope_is_accepted():
+    wide = approved_window(
+        {
+            "allow_model_calls": True,
+            "window_start": "1970-01-01T00:00:00Z",
+            "window_end": "2099-12-31T23:59:59Z",
+        }
+    )
+    assert wide is not None
+    assert wide.end - wide.start > timedelta(days=365 * 100)
+
+
 def test_authorized_manual_interval_with_account_gateway(tmp_path):
-    store, remote, tasks, evidence = account_fixture("one")
-    other_store, _, other_tasks, other_evidence = account_fixture("two")
+    exercise_account_gateway(tmp_path)
+
+
+def exercise_account_gateway(tmp_path, *, registry=None):
+    store, remote, tasks, evidence = account_fixture("one", registry=registry)
+    other_store, _, other_tasks, other_evidence = account_fixture("two", registry=registry)
     provider = Provider()
     routes = []
 
@@ -354,16 +372,33 @@ def test_exact_day_multiple_activities_pages_and_atomic_commit(monkeypatch, outc
             authorized=lambda: True,
         )
 
+    wide_scope = Interval.model_validate(
+        {"start": "1970-01-01T00:00:00Z", "end": "2099-12-31T23:59:59Z"}
+    )
+    _, overlong_remote, overlong_tasks, _ = account_fixture(
+        "day", end="2026-01-02T01:00:00.000001Z"
+    )
+    assert (
+        overlong_tasks.run_one(
+            cast(Any, model),
+            wide_scope,
+            feedback_id=overlong_remote.event.data_id,
+            subject="day",
+            admit=lambda: True,
+            authorized=lambda: True,
+        )
+        == "unavailable"
+    )
     assert (
         run_one(Interval(start=interval.start + timedelta(microseconds=1), end=interval.end))
         == "refused"
     )
     assert (
-        run_one(Interval(start=interval.start, end=interval.end + timedelta(microseconds=1)))
-        == "unavailable"
+        run_one(Interval(start=interval.start, end=interval.end - timedelta(microseconds=1)))
+        == "refused"
     )
     assert not purposes
-    assert run_one(interval) == "processed"
+    assert run_one(wide_scope) == "processed"
     state = remote.client.get_system_record(remote.event.event_id)
     assert state is not None
     if outcome == "success":
@@ -424,3 +459,44 @@ def test_only_matching_npu_release_and_model_can_feed_portable_notes():
         )
     other = notes.model_copy(update={"adapter_version": "ear-native/" + base[:-1] + "a"})
     assert not other.accepts_version(row)
+    compatible = PortableRecordingNotes(
+        rule_id=other.rule_id,
+        adapter_version=other.adapter_version,
+        previous_recording_sha256="c" * 64,
+        approved_interval=Interval.model_validate({"start": START, "end": END}),
+    )
+    current = row.model_copy(
+        update={"id": new_id(), "preprocessor_version": base[:-1] + "a.g2.a1.npu-cpu-cpu"}
+    )
+    assert compatible.accepts_version(current) and compatible.accepts_version(row)
+    assert not compatible.accepts_version(row.model_copy(update={"payload": evidence.payload}))
+    assert not compatible.accepts_version(
+        row.model_copy(update={"payload": row.payload | {"source_system": "other"}})
+    )
+    from ear_extraction.domain import Blocked
+
+    interval = compatible.approved_interval
+    assert interval is not None
+    assert compatible.scoped_evidence([current, row], interval) == [current, row]
+    unrelated = row.model_copy(update={"preprocessor_version": base[:-1] + "b.g1.a1.npu-cpu-cpu"})
+    with pytest.raises(Blocked, match="evidence_unverified"):
+        compatible.scoped_evidence([row, unrelated], interval)
+    with pytest.raises(Blocked, match="interval_not_approved"):
+        compatible.scoped_evidence(
+            [row], Interval(start=interval.start, end=interval.end + timedelta(seconds=1))
+        )
+
+
+def test_only_operator_pinned_previous_local_digest_is_accepted(tmp_path):
+    from ear_extraction.portable import bind_release
+
+    base = {"recording_profile": "local-" + "d" * 64}
+    valid = base | {"previous_recording_sha256": "a" * 64}
+    assert bind_release(tmp_path, base) == base
+    assert bind_release(tmp_path, valid) == valid
+    for invalid in (None, True, "*", ["a" * 64], "a" * 63, "A" * 64, "d" * 64, "a" * 64 + "\n"):
+        with pytest.raises(ValueError):
+            bind_release(tmp_path, base | {"previous_recording_sha256": invalid})
+    for extra in ({"recording_profile": "release"}, {"allow_any": True}):
+        with pytest.raises(ValueError):
+            bind_release(tmp_path, valid | extra)
