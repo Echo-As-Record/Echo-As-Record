@@ -20,7 +20,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from itertools import pairwise
-from threading import Event, Lock, local
+from threading import Event
 from typing import BinaryIO, Literal, TypedDict
 
 from ear_contracts import format_utc
@@ -522,9 +522,6 @@ class ChunkedRecognitionProvider(_RecognitionStages):
         nrecords: int,
     ) -> tuple[Failure | None, int, int]:
         cancel = Event()
-        tls = local()
-        sessions_lock = Lock()
-        worker_sessions: list[tuple[ExitStack, list[RecordingSession | None]]] = []
         inflight: deque[
             tuple[
                 ChunkReport,
@@ -535,167 +532,132 @@ class ChunkedRecognitionProvider(_RecognitionStages):
             ]
         ] = deque()
         failure: Failure | None = None
-        try:
-            with ThreadPoolExecutor(max_workers=self._parallel_windows) as executor:
-                try:
-                    while queue or inflight:
-                        if time.monotonic() >= deadline:
-                            failure = "deadline"
-                            break
-                        while (
-                            queue
-                            and len(inflight) < self._parallel_windows
-                            and time.monotonic() < deadline
-                        ):
-                            win = queue.popleft()
-                            length = win.end_frame - win.first_frame
-                            can_split = (
-                                self._split_frames is not None and length >= self._split_frames
-                            )
-                            win_trace = (
-                                GenerationTrace(self._generation)
-                                if self._generation is not None
-                                else None
-                            )
-                            if win_trace is not None:
-                                win_trace.begin(length, win.depth, can_split)
-                            try:
-                                part, descriptor = _input(pcm, win, capture)
-                            except (RecognitionDecodeError, OSError) as prep_exc:
-                                inflight.append((win, can_split, win_trace, prep_exc))
-                                break
-
-                            def _call(
-                                raw_wav: bytes = part,
-                                desc: CaptureInput = descriptor,
-                                local_trace: GenerationTrace | None = win_trace,
-                            ) -> tuple[
-                                ASRResult,
-                                tuple[SpeakerResult, ...],
-                                tuple[AmbientEvent, ...],
-                                int,
-                            ]:
-                                if not self._resident:
-                                    with io.BytesIO(raw_wav) as wav:
-                                        return self._process._recognize(
-                                            wav,
-                                            desc,
-                                            deadline=deadline,
-                                            trace=local_trace,
-                                            cancel=cancel,
-                                            **stage_args,
-                                        )
-                                if cancel.is_set():
-                                    raise _WindowTimeout("recognition worker timed out")
-                                state = getattr(tls, "entry", None)
-                                if state is None:
-                                    w_stack = ExitStack()
-                                    holder: list[RecordingSession | None] = [None]
-                                    state = (w_stack, holder)
-                                    tls.entry = state
-                                    with sessions_lock:
-                                        worker_sessions.append(state)
-                                w_stack, holder = state
-                                sess = holder[0]
-                                if sess is None:
-                                    sess = RecordingSession(
-                                        self._process,
-                                        w_stack,
-                                        deadline,
-                                        local_trace,
-                                        stage=self._stage_name,
-                                    )
-                                    holder[0] = sess
-                                else:
-                                    sess.trace = local_trace
-                                try:
-                                    sess.submit(raw_wav, desc)
-                                    return sess.receive()
-                                except _WindowTimeout:
-                                    w_stack.close()
-                                    holder[0] = None
-                                    raise
-                                except RecognitionProcessError as sess_err:
-                                    if isinstance(sess_err, _WindowFailure):
-                                        raise
-                                    w_stack.close()
-                                    holder[0] = None
-                                    raise
-
-                            inflight.append((win, can_split, win_trace, executor.submit(_call)))
-
-                        if not inflight:
-                            failure = "deadline"
-                            break
-
-                        window, can_split, win_trace, entry = inflight.popleft()
-                        if isinstance(entry, Exception):
-                            raise entry
-                        first = window.first_frame
-                        try:
-                            a, s, e, size = entry.result()
-                        except _WindowFailure as exc:
-                            if isinstance(exc, _WindowTimeout):
-                                if win_trace is not None:
-                                    win_trace.timeout()
-                                if trace is not None and win_trace is not None:
-                                    trace.attempts.extend(win_trace.attempts)
-                                if time.monotonic() >= deadline:
-                                    leaves[first] = replace(window, status="failed")
-                                    failure = "deadline"
-                                    break
-                            elif trace is not None and win_trace is not None:
-                                trace.attempts.extend(win_trace.attempts)
-                            partial = isinstance(exc, _PartialRecognition)
-                            if can_split:
-                                left, right = _split(window, capture.started_at)
-                                leaves[first], leaves[right.first_frame] = left, right
-                                queue.extend((left, right))
-                                continue
-                            leaves[first] = replace(
-                                window, status="partial" if partial else "failed"
-                            )
-                            if self._split_frames is not None:
-                                continue
-                            failure = "partial_chunk" if partial else "worker"
-                            break
-                        except RecognitionProcessError:
-                            leaves[first] = replace(window, status="failed")
-                            failure = "deadline" if time.monotonic() >= deadline else "worker"
-                            break
-
-                        if trace is not None and win_trace is not None:
-                            trace.attempts.extend(win_trace.attempts)
-                        missing = sum(r.embedding is None for r in s)
-                        leaves[first] = replace(
-                            window,
-                            status="complete",
-                            segments=len(a.segments),
-                            missing_voiceprints=missing,
+        worker_count = min(self._parallel_windows, max(1, len(queue)))
+        with ThreadPoolExecutor(max_workers=worker_count) as executor:
+            try:
+                while queue or inflight:
+                    if time.monotonic() >= deadline:
+                        failure = "deadline"
+                        break
+                    while (
+                        queue
+                        and len(inflight) < self._parallel_windows
+                        and time.monotonic() < deadline
+                    ):
+                        win = queue.popleft()
+                        length = win.end_frame - win.first_frame
+                        can_split = self._split_frames is not None and length >= self._split_frames
+                        win_trace = (
+                            GenerationTrace(self._generation)
+                            if self._generation is not None
+                            else None
                         )
-                        nbytes += size
-                        nrecords += len(a.segments) + 2 * len(s) - missing + len(e)
-                        if nbytes > _MAX_REPLY_BYTES or nrecords > _MAX_RECORDS:
-                            failure = "result_limit"
+                        if win_trace is not None:
+                            win_trace.begin(length, win.depth, can_split)
+                        try:
+                            part, descriptor = _input(pcm, win, capture)
+                        except (RecognitionDecodeError, OSError) as prep_exc:
+                            inflight.append((win, can_split, win_trace, prep_exc))
                             break
-                        verified[first] = _scoped(window.chunk_id, a, s, e)
-                finally:
-                    cancel.set()
-                    while inflight:
-                        _, _, _, pending_entry = inflight.pop()
-                        if not isinstance(pending_entry, Exception):
-                            pending_entry.cancel()
-                    if failure is not None:
-                        for w_stack, holder in worker_sessions:
-                            w_stack.close()
-                            holder[0] = None
-            if failure is None:
-                for _, holder in worker_sessions:
-                    if holder[0] is not None:
-                        holder[0].finish()
-        finally:
-            for w_stack, _ in worker_sessions:
-                w_stack.close()
+
+                        def _call(
+                            raw_wav: bytes = part,
+                            desc: CaptureInput = descriptor,
+                            local_trace: GenerationTrace | None = win_trace,
+                        ) -> tuple[
+                            ASRResult,
+                            tuple[SpeakerResult, ...],
+                            tuple[AmbientEvent, ...],
+                            int,
+                        ]:
+                            if not self._resident:
+                                with io.BytesIO(raw_wav) as wav:
+                                    return self._process._recognize(
+                                        wav,
+                                        desc,
+                                        deadline=deadline,
+                                        trace=local_trace,
+                                        cancel=cancel,
+                                        **stage_args,
+                                    )
+                            if cancel.is_set():
+                                raise _WindowTimeout("recognition worker timed out")
+                            # Release the pooled broker slot after each window so concurrent
+                            # recordings never deadlock holding partial slots.
+                            with ExitStack() as w_stack:
+                                sess = RecordingSession(
+                                    self._process,
+                                    w_stack,
+                                    deadline,
+                                    local_trace,
+                                    stage=self._stage_name,
+                                )
+                                sess.submit(raw_wav, desc)
+                                out = sess.receive()
+                                sess.finish()
+                                return out
+
+                        inflight.append((win, can_split, win_trace, executor.submit(_call)))
+
+                    if not inflight:
+                        failure = "deadline"
+                        break
+
+                    window, can_split, win_trace, entry = inflight.popleft()
+                    if isinstance(entry, Exception):
+                        raise entry
+                    first = window.first_frame
+                    try:
+                        a, s, e, size = entry.result()
+                    except _WindowFailure as exc:
+                        if isinstance(exc, _WindowTimeout):
+                            if win_trace is not None:
+                                win_trace.timeout()
+                            if trace is not None and win_trace is not None:
+                                trace.attempts.extend(win_trace.attempts)
+                            if time.monotonic() >= deadline:
+                                leaves[first] = replace(window, status="failed")
+                                failure = "deadline"
+                                break
+                        elif trace is not None and win_trace is not None:
+                            trace.attempts.extend(win_trace.attempts)
+                        partial = isinstance(exc, _PartialRecognition)
+                        if can_split:
+                            left, right = _split(window, capture.started_at)
+                            leaves[first], leaves[right.first_frame] = left, right
+                            queue.extend((left, right))
+                            continue
+                        leaves[first] = replace(window, status="partial" if partial else "failed")
+                        if self._split_frames is not None:
+                            continue
+                        failure = "partial_chunk" if partial else "worker"
+                        break
+                    except RecognitionProcessError:
+                        leaves[first] = replace(window, status="failed")
+                        failure = "deadline" if time.monotonic() >= deadline else "worker"
+                        break
+
+                    if trace is not None and win_trace is not None:
+                        trace.attempts.extend(win_trace.attempts)
+                    missing = sum(r.embedding is None for r in s)
+                    leaves[first] = replace(
+                        window,
+                        status="complete",
+                        segments=len(a.segments),
+                        missing_voiceprints=missing,
+                    )
+                    nbytes += size
+                    nrecords += len(a.segments) + 2 * len(s) - missing + len(e)
+                    if nbytes > _MAX_REPLY_BYTES or nrecords > _MAX_RECORDS:
+                        failure = "result_limit"
+                        break
+                    verified[first] = _scoped(window.chunk_id, a, s, e)
+            finally:
+                cancel.set()
+                while inflight:
+                    _, _, _, pending_entry = inflight.pop()
+                    if not isinstance(pending_entry, Exception):
+                        pending_entry.cancel()
         return failure, nbytes, nrecords
 
     @staticmethod

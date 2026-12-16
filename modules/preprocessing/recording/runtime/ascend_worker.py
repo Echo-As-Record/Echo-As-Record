@@ -47,7 +47,7 @@ def run(control: socket.socket, cpu: socket.socket) -> None:
     packages()
     runtime = importlib.import_module("ascend_engine")
     recognize = importlib.import_module("recognize")
-    engine = runtime.Engine(cpu)
+    engine = runtime.Engine(cpu, on_warm=lambda: control.sendall(b"W"))
     while True:
         # Only the broker owns the other endpoint; a fresh pipe pair for each
         # request means there can be no buffered bytes from another recording.
