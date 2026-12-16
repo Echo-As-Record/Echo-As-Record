@@ -30,7 +30,7 @@ CLIENT = 10001
 TASKS = range(400000, 500000)
 BLOCK = 32768
 MAX_TASKS = 4
-MAX_ASCEND_RELAYS = 20
+MAX_ASCEND_RELAYS = 48
 MAX_DECODERS = 4
 NPU_WORKERS = 6
 AMBIENT_WORKERS = 4
@@ -632,7 +632,14 @@ class _Pool:
             if watch.poll(0):
                 self.queue.popleft().close()
                 continue
-            idle = next((s for s in self.slots if s.state == "idle"), None)
+            idle = next(
+                (
+                    s
+                    for s in self.slots
+                    if s.state == "idle" and (s.warmed or not self.serialize_warming)
+                ),
+                None,
+            )
             if idle is not None:
                 job = self.queue.popleft()
                 idle.assign(job)
@@ -640,6 +647,12 @@ class _Pool:
             unwarmed_busy = any(s.state == "busy" and not s.warmed for s in self.slots)
             if self.serialize_warming and unwarmed_busy:
                 break
+            cold_idle = next((s for s in self.slots if s.state == "idle"), None)
+            if cold_idle is not None:
+                job = self.queue.popleft()
+                if cold_idle.assign(job) and self.serialize_warming and not cold_idle.warmed:
+                    break
+                continue
             any_live = any(s.state in ("idle", "busy") for s in self.slots)
             if any_live and now < self.expand_after:
                 break
@@ -789,7 +802,7 @@ def dispatch(queue: socket.socket, jail: Path) -> None:
                     job.close()
 
             handled_slots: set[_Slot] = set()
-            for sfd, (_, slot) in slot_by_status.items():
+            for sfd, (pool, slot) in slot_by_status.items():
                 if sfd not in raw_events:
                     continue
                 raw_events.pop(sfd)
@@ -799,8 +812,16 @@ def dispatch(queue: socket.socket, jail: Path) -> None:
                 # Client disconnected or timed out; retire only this slot so no
                 # unread or late bytes can spill into a future task.
                 if c_ev & select.POLLIN and slot.control is not None and slot.status is not None:
+                    warmed = slot.warmed
                     with suppress(OSError, ValueError):
                         code = packet(slot.control, 1)
+                        if code == b"W":
+                            require(pool.serialize_warming and not warmed)
+                            if slot.control is not None:
+                                peek = select.poll()
+                                peek.register(slot.control, select.POLLIN)
+                                if peek.poll(0):
+                                    code = packet(slot.control, 1)
                         if code in (b"\0", b"\x02", b"\x03", b"\x04"):
                             slot.status.sendall(code)
                 slot.begin_retire()
@@ -829,6 +850,10 @@ def dispatch(queue: socket.socket, jail: Path) -> None:
                     was_unwarmed = not slot.warmed
                     try:
                         code = packet(slot.control, 1)
+                        if code == b"W":
+                            require(pool.serialize_warming and not slot.warmed)
+                            slot.warmed = True
+                            continue
                         require(code in (b"\0", b"\x02", b"\x03", b"\x04"))
                     except (OSError, ValueError):
                         if was_unwarmed:
@@ -838,7 +863,7 @@ def dispatch(queue: socket.socket, jail: Path) -> None:
                         if was_unwarmed and not pool.has_viable_capacity(now):
                             pool.fail_waiting()
                     else:
-                        if code == b"\0":
+                        if not pool.serialize_warming and code == b"\0":
                             slot.warmed = True
                         slot.status = None
                         try:
@@ -1078,7 +1103,7 @@ def main() -> None:
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     validate(jail, root / "jail.json")
-    backlog = 32 if (jail / "ascend").is_file() else MAX_TASKS
+    backlog = 64 if (jail / "ascend").is_file() else MAX_TASKS
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
         listener.bind(str(ENDPOINT))
         try:

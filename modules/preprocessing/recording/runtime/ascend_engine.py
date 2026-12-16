@@ -12,6 +12,7 @@ import math
 import os
 import socket
 import struct
+from collections.abc import Callable
 from contextlib import suppress
 from importlib import import_module
 from threading import Lock
@@ -271,10 +272,17 @@ class _Moss(rr.Models):
 class Engine:
     """One resident model pair. The broker must discard the pair on ChannelError or timeout."""
 
-    def __init__(self, cpu: socket.socket):
+    def __init__(
+        self,
+        cpu: socket.socket,
+        *,
+        on_warm: Callable[[], None] | None = None,
+    ):
         self._lock = Lock()
         self.cpu = _Cpu(cpu)
         self._model: _Moss | None = None
+        self._on_warm = on_warm
+        self._warm_notified = False
 
     def models(self, placement: str) -> _Moss:
         if placement != NPU:
@@ -284,6 +292,9 @@ class Engine:
         if self._model is None:
             try:
                 self._model = _Moss(self.cpu)
+                if self._on_warm is not None and not self._warm_notified:
+                    self._on_warm()
+                    self._warm_notified = True
             except Exception:
                 # Interop threads can only be set once per process. Never retry a
                 # half-initialized NPU runtime; the broker will rebuild the pair.
