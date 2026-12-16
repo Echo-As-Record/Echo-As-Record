@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 import socket
 import stat
@@ -109,7 +110,14 @@ def native_worker(
         )
 
         def check():
-            if worker.poll() is not None or bridge.failed.is_set():
+            exited = worker.poll() is not None
+            if exited or bridge.failed.is_set():
+                # Unlike Compose/restricted, there is no separate lease owner to report exit.
+                with suppress(OSError, ValueError):
+                    print(
+                        "account worker-exited" if exited else "account bridge-stopped",
+                        file=sys.stderr,
+                    )
                 raise RuntimeError("isolated account service stopped")
 
         try:
@@ -151,39 +159,91 @@ def _verify(
     def auth(role: str):
         return {"Authorization": "Bearer " + entries[role]["token"]}
 
-    with (
-        http(storage) as st,
-        http(gateway) as gw,
-        httpx.Client(transport=st, base_url=lane.plan.storage_url, timeout=3) as client,
-        httpx.Client(transport=gw, base_url=lane.plan.gateway_url, timeout=3) as model,
-    ):
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline:
-            check()
-            try:
-                if (
-                    client.get("/health/ready").status_code == 200
-                    and client.get("/v1/identity", headers=auth("api_user"))
-                    .raise_for_status()
-                    .json()
-                    == {"codec": 1, "module": "api"}
-                    and model.get("/v1/stats", headers=auth("llm_gateway")).status_code == 200
-                ):
-                    break
-            except httpx.TransportError:
-                pass
-            time.sleep(0.1)
-        else:
-            raise RuntimeError("account service verification failed")
-    check()
-    if not resume:
+    started = time.monotonic()
+    attempts = 0
+    stage, last_ok = "setup", "none"
+    result, reason, last_retry = "readiness-failed", "error", "none"
+
+    def supervise():
+        nonlocal stage, last_ok
+        stage = "supervision"
+        check()
+        last_ok = stage
+
+    def probe(client: httpx.Client, model: httpx.Client) -> str | None:
+        # Return only retryable failures. Identity HTTP/decoding errors still escape.
+        nonlocal stage, last_ok
+        stage = "storage-health"
+        if client.get("/health/ready").status_code != 200:
+            return "http-status"
+        last_ok, stage = stage, "storage-identity"
+        identity = client.get("/v1/identity", headers=auth("api_user")).raise_for_status().json()
+        if identity != {"codec": 1, "module": "api"}:
+            return "mismatch"
+        last_ok, stage = stage, "gateway-stats"
+        if model.get("/v1/stats", headers=auth("llm_gateway")).status_code != 200:
+            return "http-status"
+        last_ok, stage = stage, "close-probes"
+        return None
+
+    try:
         with (
-            http(storage) as tr,
-            RemoteStorageClient(
-                entries["extraction"]["token"], lane.plan.storage_url, timeout=5, transport=tr
-            ) as remote,
+            http(storage) as st,
+            http(gateway) as gw,
+            httpx.Client(transport=st, base_url=lane.plan.storage_url, timeout=3) as client,
+            httpx.Client(transport=gw, base_url=lane.plan.gateway_url, timeout=3) as model,
         ):
-            remote.subscribe(local.CONSUMER, lambda _: None)
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                attempts += 1
+                supervise()
+                try:
+                    retry = probe(client, model)
+                except httpx.TransportError as exc:
+                    retry = _http_failure(exc)
+                if retry is None:
+                    break
+                last_retry = f"{stage}:{retry}"
+                time.sleep(0.1)
+            else:
+                reason = "deadline"
+                raise RuntimeError("account service verification failed")
+        supervise()
+        if not resume:
+            stage = "subscribe"
+            with (
+                http(storage) as tr,
+                RemoteStorageClient(
+                    entries["extraction"]["token"], lane.plan.storage_url, timeout=5, transport=tr
+                ) as remote,
+            ):
+                remote.subscribe(local.CONSUMER, lambda _: None)
+            last_ok = stage
+        result, stage, reason = "ready", "complete", "ok"
+    except (httpx.HTTPError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        reason = _http_failure(exc)
+        raise
+    finally:
+        # Emit once, never per poll. No exception strings, peer data or identifiers.
+        elapsed = int((time.monotonic() - started) * 1000)
+        with suppress(OSError, ValueError):
+            print(
+                f"account {result} elapsed_ms={elapsed} attempts={attempts} stage={stage} "
+                f"last_ok={last_ok} reason={reason} last_retry={last_retry}",
+                file=sys.stderr,
+            )
+
+
+def _http_failure(exc: Exception) -> str:
+    if isinstance(exc, httpx.TimeoutException):
+        return "timeout"
+    if isinstance(exc, httpx.TransportError):
+        return "transport"
+    if isinstance(exc, httpx.HTTPStatusError):
+        return "http-status"
+    if isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError)):
+        return "invalid-json"
+    return "error"
 
 
 class Backend:
@@ -326,15 +386,7 @@ class Backend:
                 check()
                 healthy()
 
-            started = time.monotonic()
-            result = "readiness-failed"
-            try:
-                _verify(lane, entries, storage, gateway, fence, resume=resume)
-                result = "ready"
-            finally:
-                elapsed = int((time.monotonic() - started) * 1000)
-                with suppress(OSError):
-                    print(f"account {result} elapsed_ms={elapsed}", file=sys.stderr)
+            _verify(lane, entries, storage, gateway, fence, resume=resume)
             fence()
             asyncio.run(
                 local._stream(
