@@ -12,7 +12,7 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from ear_api.application_policy import OFFICIAL_APPLICATIONS
+from ear_api.application_policy import ACTIVITY_APP, ACTIVITY_TOOL, OFFICIAL_APPLICATIONS
 from ear_api.builtins import provider
 from ear_api.manual_receipts import ManualReceipts, Ticket, fingerprint
 from ear_api.models import MAX_REVISION, decode_json_object, load_json_object
@@ -23,13 +23,10 @@ from ear_api.private_settings import PrivateSettingsFile
 from ear_api.upstream import GatewayError
 
 MODULE_CONTROLS = "/v1/settings/module-controls"
-ACTIVITY_APP = "activity_notes"
-ACTIVITY_TOOL = "activity"
 # Fixed production allowlist: a manifest alone never grants control or admission.
 STOCK_MODULES = (
     frozenset(
         {
-            "activity_notes",
             "location_upload",
             "raw_materials",
             "recording_upload",
@@ -124,6 +121,7 @@ class PolicySnapshot:
         return (
             module in self.allowed
             and module not in self.site_disabled
+            and self.switch_owner(module) not in self.site_disabled
             and not self.conflicted(module)
             and not self.conflicted(self.switch_owner(module))
             and self.global_saved(module).enabled
@@ -304,7 +302,12 @@ class AccountModuleControls:
         )
         if current != bound:
             return None
-        sig = fingerprint(module, bound.global_settings.values, bound.account_settings.values)
+        sig = fingerprint(
+            module,
+            bound.global_settings.values,
+            bound.account_settings.values,
+            activation_id=self._catalog[module].activation_id,
+        )
         ledger = self._receipts(directory)
         previous = ledger.modules.get(module)
         generation = (bound.global_settings.revision, bound.account_settings.revision, sig)
@@ -369,7 +372,15 @@ class AccountModuleControls:
                     raise GatewayError(503, "manual_receipt_unavailable")
                 ticket = previous.model_copy(update={"state": "confirmed"})
             else:
-                if confirm or exists:
+                # A lost reply can leave a reservation before Storage receives
+                # anything. Do not let the same retry bridge a retired activation.
+                retired = ledger.modules.get(module)
+                stale_retry = (
+                    self._catalog[module].activation_id is not None
+                    and retired is not None
+                    and (retired.request_id == request_id or retired.feedback_id == feedback_id)
+                )
+                if confirm or exists or stale_retry:
                     raise GatewayError(409, "manual_request_conflict")
                 ticket = Ticket(
                     state="reserved",

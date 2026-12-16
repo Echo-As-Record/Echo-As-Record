@@ -8,6 +8,7 @@
       "web": ["transcript.read", "transcript.edit", "material.read", "material.delete"]
     },
     "activity_notes": {
+      "standalone": true,
       "queries": {"query.activity": 1, "query.artifact": 1, "query.coverage": 1},
       "legacy": ["timeline"]
     },

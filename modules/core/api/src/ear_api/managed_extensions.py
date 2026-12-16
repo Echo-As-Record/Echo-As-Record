@@ -17,6 +17,7 @@ from ear_api.module_manifests import (
     discover_installed_modules,
     discover_internal_modules,
 )
+from ear_api.official_apps import active_worker
 
 
 def _trusted(info: os.stat_result) -> bool:
@@ -48,7 +49,7 @@ def load_managed_catalog(
     if approved_workers:
         internal = discover_internal_modules()
         for key in sorted(approved_workers):
-            item = catalog.get(key)
+            item = catalog.get(key) or active_worker(key)
             manifest = internal.get(key)
             if item is None and manifest is not None and manifest.metadata.category == "extraction":
                 # Internal registrations never serve assets or accept external replacements.

@@ -496,6 +496,7 @@ test('recording offers one whole day, contiguous days and the exact remainder; a
 test('recording receipt page submits only the user-selected day, never automatic chunk confirmations', async () => {
   const code=fs.readFileSync(path.join(__dirname,'../../../../preprocessing/recording/web/recording-view.js'),'utf8');
   for (const [end,index,choices,selected] of [
+    ['2026-01-02T06:00:00Z',0,0,null],
     ['2026-01-02T06:00:00Z',0,1,{start:'2026-01-01T06:00:00Z',end:'2026-01-02T06:00:00Z'}],
     ['2026-01-03T07:00:00Z',2,3,{start:'2026-01-03T06:00:00Z',end:'2026-01-03T07:00:00Z'}]
   ]) {
@@ -514,13 +515,24 @@ test('recording receipt page submits only the user-selected day, never automatic
         $:key=>{if(!byId.has(key))byId.set(key,el('div'));return byId.get(key);}})},
       EarRecording:{...recording,readReceipt:async()=>({state:'succeeded',id}),showResult:async()=>({start:'2026-01-01T06:00:00Z',end})}};
     require('node:vm').runInNewContext(code,{window:win,Uint8Array,Date});
+    const row = manifest('recording_upload','recording');
+    if (!choices) row.manual_extract_available = false;
+    const view = modules.installedViews({modules:[row]}).get('recording');
     await adapter.mount({win,el,button,session:{managed_account_runtime:true},route:{receipt:id},
+      manualExtractAvailable:view.manualExtractAvailable,
       signal:new AbortController().signal,manualWindowSeconds:86400,request:async(path,_signal,opts)=>{
         if(path===recording.endpoint) return {enabled:true,items:[]};
         assert.equal(path,'/v1/feedback'); assert.equal(adapter.allows('POST',path),true);
         writes.push(JSON.parse(opts.body));return {status:'accepted',business_status:'pending',integration:'existing_command',feedback_id:ref,root_feedback_id:ref};
       }});
-    const select=elements.find(node=>node.id==='recording-extraction-window');assert.equal(select.childNodes.length,choices);
+    const select=elements.find(node=>node.id==='recording-extraction-window');
+    if (!choices) {
+      assert.equal(select,undefined);
+      assert.equal(elements.some(node=>node.id==='recording-extract'),false);
+      assert.equal(writes.length,0);
+      continue;
+    }
+    assert.equal(select.childNodes.length,choices);
     select.selectedIndex=index;assert.equal(writes.length,0);
     await elements.find(node=>node.id==='recording-extract').click();
     assert.equal(writes.length,1);assert.deepEqual(writes[0].command,{kind:'extract',interval:selected});

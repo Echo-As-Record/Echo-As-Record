@@ -38,6 +38,12 @@ _entries = _Policy.model_validate(
     )
 ).applications
 OFFICIAL_APPLICATIONS = frozenset(k for k, v in _entries.items() if v.standalone)
+# The only approved in-process worker ABI. A package cannot select an import
+# namespace, parent application, Storage writer or service route of its own.
+ACTIVITY_APP = "activity_notes"
+ACTIVITY_TOOL = "activity"
+ACTIVITY_NAMESPACE = "ear_extraction"
+ACTIVITY_SERVICES = MappingProxyType({"storage.transcript_extraction": 1, "model.generate": 1})
 RELEASE_GRANTS = MappingProxyType({k: MappingProxyType(v.queries) for k, v in _entries.items()})
 LEGACY_ALIASES = frozenset((k, alias) for k, v in _entries.items() for alias in v.legacy)
 if len({alias for _, alias in LEGACY_ALIASES}) != sum(len(v.legacy) for v in _entries.values()):

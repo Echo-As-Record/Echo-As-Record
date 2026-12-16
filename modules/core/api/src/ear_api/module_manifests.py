@@ -80,6 +80,7 @@ class InstalledModule:
     trusted_worker: bool = False
     trusted_application: bool = False
     site_disabled: bool = False
+    activation_id: str | None = None  # trusted standalone worker generation, never manifest data
 
     def validate_extension_identity(self) -> None:
         m = self.manifest

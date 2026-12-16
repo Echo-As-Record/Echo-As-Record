@@ -14,6 +14,7 @@ import importlib.util
 import json
 import os
 import re
+import secrets
 import stat
 import sys
 import tempfile
@@ -23,7 +24,13 @@ from pathlib import Path
 from types import MappingProxyType, ModuleType
 
 from ear_api import earmod
-from ear_api.application_policy import OFFICIAL_APPLICATIONS, RELEASE_GRANTS
+from ear_api.application_policy import (
+    ACTIVITY_APP,
+    ACTIVITY_NAMESPACE,
+    ACTIVITY_TOOL,
+    OFFICIAL_APPLICATIONS,
+    RELEASE_GRANTS,
+)
 from ear_api.models import load_json_object
 from ear_api.module_manifests import (
     InstalledCatalog,
@@ -117,6 +124,15 @@ def _verified(blob: bytes, pins: dict[str, str]) -> earmod.Package:
     return package
 
 
+def _slot(root: Path, key: str, enabled: bool) -> Path:
+    # The activation nonce and enabled state are published by the same rename.
+    # A restart retains it; disable/uninstall retires it with no account writes.
+    suffix = "enabled" if enabled else "disabled"
+    if enabled and key == ACTIVITY_APP:
+        suffix += "." + secrets.token_hex(16)
+    return root / f"{key}.{suffix}"
+
+
 def _snapshot(
     root: Path, pins: dict[str, str], *, restricted: bool = False
 ) -> dict[str, Installation]:
@@ -133,13 +149,18 @@ def _snapshot(
         if path.name.startswith(".stage-"):
             continue  # interrupted unpublished write; never an installation
         key, _, suffix = path.name.partition(".")
-        if key in installed or key not in pins or suffix not in ("enabled", "disabled"):
+        enabled = (
+            bool(re.fullmatch(r"enabled\.[0-9a-f]{32}", suffix))
+            if key == ACTIVITY_APP
+            else suffix == "enabled"
+        )
+        if key in installed or key not in pins or (not enabled and suffix != "disabled"):
             raise InstallationError("conflicting or unsupported application; check release version")
         blob = _read(path, earmod.MAX_ARCHIVE_BYTES, private=True, restricted=restricted)
         pkg = _verified(blob, pins)
         if key != pkg.identifier:
             raise InstallationError("application slot mismatch")
-        installed[key] = Installation(pkg, path, suffix == "enabled")
+        installed[key] = Installation(pkg, path, enabled)
     return installed
 
 
@@ -154,6 +175,10 @@ def _check(items: dict[str, Installation]) -> None:
     for key, item in items.items():
         if key in reserved or importlib.util.find_spec(f"ear_{key}") is not None:
             raise InstallationError("application already supplied by host")
+        if item.package.worker and (
+            ACTIVITY_TOOL in reserved or importlib.util.find_spec(ACTIVITY_NAMESPACE) is not None
+        ):
+            raise InstallationError("application worker already supplied by host")
         manifest = item.module().manifest
         front = manifest.frontend
         if not front or not front.view_id or front.view_id in views:
@@ -166,11 +191,11 @@ def _check(items: dict[str, Installation]) -> None:
             raise InstallationError("application requires unsupported release capabilities")
 
 
-def _import(package: earmod.Package) -> ModuleType:
+def _load_provider(package: earmod.Package | earmod.Worker) -> ModuleType:
     # zipimport reads the very bytes checked above, not a user-writable installation
     # path. The sealed FD lives with the interpreter for possible lazy imports. Only
     # the package's own __path__ changes; no site hooks, sys.path or pip involved.
-    name = f"ear_{package.identifier}"
+    name = package.provider.partition(".")[0]
     fd = os.memfd_create("ear-application", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
     try:
         with os.fdopen(fd, "wb", closefd=False) as stream:
@@ -188,7 +213,22 @@ def _import(package: earmod.Package) -> ModuleType:
         sys.modules[name] = module
         loader.exec_module(module)
         provider = importlib.import_module(package.provider)
-        if not callable(getattr(provider, "mount_queries", None)):
+        if isinstance(package, earmod.Worker):
+            if (
+                not all(
+                    callable(getattr(provider, hook, None))
+                    for hook in (
+                        "run",
+                        "transcript_tasks",
+                        "saved_extract",
+                        "bind_release",
+                        "validate",
+                    )
+                )
+                or getattr(provider, "CONFIRMED_REQUEST_ONLY", None) is not True
+            ):
+                raise InstallationError("invalid application worker")
+        elif not callable(getattr(provider, "mount_queries", None)):
             raise InstallationError("invalid application provider")
         return provider
     except BaseException:
@@ -196,7 +236,16 @@ def _import(package: earmod.Package) -> ModuleType:
         raise
 
 
+def _import(package: earmod.Package) -> None:
+    """Offline preflight only. Missing optional gateway must not prevent reading."""
+    _load_provider(package)
+    if package.worker and importlib.util.find_spec("ear_llm_gateway") is not None:
+        _load_provider(package.worker)
+
+
 _catalog: InstalledCatalog = MappingProxyType({})
+_standalone: frozenset[str] = frozenset()
+_worker: earmod.Worker | None = None
 _providers: dict[str, ModuleType] = {}
 
 
@@ -205,7 +254,26 @@ def active_catalog() -> InstalledCatalog:
 
 
 def active_provider(key: str) -> ModuleType | None:
+    if key == ACTIVITY_TOOL and _worker is not None and key not in _providers:
+        _providers[key] = _load_provider(_worker)
     return _providers.get(key)
+
+
+def separate_activity() -> bool:
+    """Also true before first install and after removal, for legacy admission."""
+    return ACTIVITY_APP in _standalone
+
+
+def active_worker(key: str) -> InstalledModule | None:
+    """Look up only for an independently authorized runtime; never a Web module."""
+    if (
+        key != ACTIVITY_TOOL
+        or _worker is None
+        or importlib.util.find_spec("ear_llm_gateway") is None
+    ):
+        return None
+    slot = _catalog[ACTIVITY_APP].directory
+    return InstalledModule(_worker.manifest, slot, activation_id=slot.suffix[1:])
 
 
 def restricted_preflight(root: Path, bundle: Path, action: str, key: str) -> None:
@@ -230,16 +298,20 @@ def restricted_preflight(root: Path, bundle: Path, action: str, key: str) -> Non
         raise InstallationError("unknown module operation")
 
 
-def activate(root: Path, bundle: Path, *, restricted: bool = False) -> None:
+def activate(root: Path | None, bundle: Path, *, restricted: bool = False) -> None:
     """Native startup only, after acquiring exclusive instance ownership."""
-    global _catalog
-    if _catalog:
+    global _catalog, _standalone, _worker
+    if _catalog or _standalone:
         raise InstallationError("application snapshot already selected")
-    items = _snapshot(root, release_pins(bundle), restricted=restricted)
+    pins = release_pins(bundle)
+    items = _snapshot(root, pins, restricted=restricted) if root is not None else {}
     _check(items)
-    providers = {k: _import(it.package) for k, it in items.items() if it.enabled}
+    providers = {k: _load_provider(it.package) for k, it in items.items() if it.enabled}
     _catalog = MappingProxyType({k: it.module() for k, it in items.items()})
     _providers.update(providers)
+    _standalone = frozenset(pins)
+    if ACTIVITY_APP in providers:
+        _worker = items[ACTIVITY_APP].package.worker
 
 
 def manage(root: Path, bundle: Path, action: str, target: str | None) -> str:
@@ -279,7 +351,8 @@ def manage(root: Path, bundle: Path, action: str, target: str | None) -> str:
             if action == "enable":
                 _check(items)
                 _import(item.package)  # fail before publishing an incompatible provider
-            item.path.replace(root / f"{target}.{action}d")
+            if item.enabled != (action == "enable"):
+                item.path.replace(_slot(root, target, action == "enable"))
         else:
             raise InstallationError("unknown module operation")
     fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)

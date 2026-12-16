@@ -78,20 +78,19 @@ def run(paths, settings, control, contexts, read_site):
     from web_listener import WebLoop, bind_web
 
     data, config, handoff = paths
+    from ear_api.official_apps import activate as activate_apps
+
     restricted = None
+    apps = None
     if (BUNDLE / "restricted.py").is_file():
         from ear_instance import installed
 
         restricted = installed().base
         if os.path.lexists(restricted / "official"):
-            from ear_api.official_apps import activate as activate_restricted_apps
-
-            activate_restricted_apps(restricted / "official", BUNDLE, restricted=True)
+            apps = restricted / "official"
     elif os.path.lexists(data.with_name("official")):
-        from ear_api.official_apps import activate as activate_apps
-
         apps = private_root(data.parent.parent, "official", create=False)
-        activate_apps(apps, BUNDLE)
+    activate_apps(apps, BUNDLE, restricted=restricted is not None)
     intake = data if restricted is None else restricted / "device/state/data"
     with bind_web(settings) as web:
         cfg = config / "api.json"

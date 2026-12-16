@@ -1,7 +1,8 @@
-"""Format 1: a release-pinned, data-only ZIP envelope around a pure Python wheel.
+"""Official applications: a release-pinned, data-only ZIP envelope around a pure Python wheel.
 
 Installation never runs a build backend or dependency resolver. This deliberately
-small format supports a single Python namespace and flat declared Web assets.
+small format supports flat Web assets and one namespace per wheel. Only the
+reviewed activity application can carry a second, internal worker wheel.
 """
 
 from __future__ import annotations
@@ -14,12 +15,25 @@ import re
 import zipfile
 from dataclasses import dataclass
 
-from ear_module_sdk.module_contract import ModuleManifest
+from ear_module_sdk.module_contract import InternalManifest, ModuleManifest
 
+from ear_api.application_policy import (
+    ACTIVITY_APP,
+    ACTIVITY_NAMESPACE,
+    ACTIVITY_SERVICES,
+    ACTIVITY_TOOL,
+)
 from ear_api.models import load_json_object
 from ear_api.module_web_paths import ASSET_BASENAME, MODULE_ID
 
 MAX_ARCHIVE_BYTES = 8 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class Worker:
+    manifest: InternalManifest
+    wheel: bytes
+    provider: str
 
 
 @dataclass(frozen=True)
@@ -29,6 +43,7 @@ class Package:
     assets: dict[str, bytes]
     wheel: bytes
     provider: str
+    worker: Worker | None = None
 
 
 def archive(files: dict[str, bytes]) -> bytes:
@@ -73,7 +88,8 @@ def _files(blob: bytes) -> dict[str, bytes]:
 
 def integrity(files: dict[str, bytes]) -> bytes:
     digests = {k: hashlib.sha256(v).hexdigest() for k, v in files.items()}
-    return json.dumps({"format": 1, "files": digests}, sort_keys=True).encode()
+    version = 2 if "worker/manifest.json" in files else 1
+    return json.dumps({"format": version, "files": digests}, sort_keys=True).encode()
 
 
 def wheel_record(files: dict[str, bytes], record: str) -> bytes:
@@ -84,9 +100,8 @@ def wheel_record(files: dict[str, bytes], record: str) -> bytes:
     return ("".join(lines) + f"{record},,\n").encode()
 
 
-def _provider(wheel: bytes, identifier: str, version: str) -> str:
+def _provider(wheel: bytes, identifier: str, version: str, ns: str) -> str:
     files = _files(wheel)
-    ns = f"ear_{identifier}"
     meta = f"{ns}-{version}.dist-info"
     record = f"{meta}/RECORD"
     inventory = files.pop(record, None)
@@ -110,6 +125,30 @@ def _provider(wheel: bytes, identifier: str, version: str) -> str:
     ):
         raise ValueError("invalid official application wheel")
     return match[1]
+
+
+def _worker(files: dict[str, bytes], version: str) -> Worker:
+    raw = files.pop("worker/manifest.json", b"")
+    m = InternalManifest.model_validate(load_json_object(raw, max_bytes=16384, authority=False))
+    bindings = m.bindings
+    if (
+        m.metadata.id != ACTIVITY_TOOL
+        or m.metadata.version != version
+        or m.metadata.category != "extraction"
+        or m.requests
+        or m.requires
+        or m.config
+        or not bindings
+        or [(s.name, s.version) for s in bindings.provides] != [("ui.manual_extract", 1)]
+        or any(s.optional for s in bindings.requires)
+        or {s.name: s.version for s in bindings.requires} != ACTIVITY_SERVICES
+    ):
+        raise ValueError("unsupported application worker contract")
+    wheel = files.pop(f"worker/{ACTIVITY_NAMESPACE}-{version}-py3-none-any.whl", b"")
+    provider = _provider(wheel, ACTIVITY_TOOL, version, ACTIVITY_NAMESPACE)
+    if provider != f"{ACTIVITY_NAMESPACE}.portable":
+        raise ValueError("unexpected application worker adapter")
+    return Worker(m, wheel, provider)
 
 
 def load(blob: bytes, expected_sha256: str) -> Package:
@@ -141,6 +180,7 @@ def load(blob: bytes, expected_sha256: str) -> Package:
     ):
         raise ValueError("unsupported official application contract")
     wheel = files.pop(f"backend/ear_{name}-{version}-py3-none-any.whl", b"")
+    worker = _worker(files, version) if name == ACTIVITY_APP else None
     if set(files) != {f"web/{leaf}" for leaf in front.assets} or any(
         not re.fullmatch(ASSET_BASENAME, leaf) or len(files["web/" + leaf]) > 1024 * 1024
         for leaf in front.assets
@@ -148,5 +188,10 @@ def load(blob: bytes, expected_sha256: str) -> Package:
         raise ValueError("invalid application resources")
     assets = {leaf: files["web/" + leaf] for leaf in front.assets}
     return Package(
-        name, version, {"manifest.json": raw, **assets}, wheel, _provider(wheel, name, version)
+        name,
+        version,
+        {"manifest.json": raw, **assets},
+        wheel,
+        _provider(wheel, name, version, f"ear_{name}"),
+        worker,
     )

@@ -16,6 +16,11 @@ class WebAssetsBuildHook(BuildHookInterface):
         if version == "editable":
             # The editable API reads directly from the checkout at runtime.
             return
+        excluded = set()
+        if os.environ.get("EAR_STOCK_WEB_SEPARATE_READER") == "1":
+            excluded.add("sequential_records")
+        if os.environ.get("EAR_STOCK_WEB_SEPARATE_ACTIVITY") == "1":
+            excluded.update(("activity_notes", "activity"))
         root = Path(self.root).resolve()
         source = root.parent.parent
         layout_file = source / "core/api/src/ear_api/module_web_paths.py"
@@ -24,15 +29,22 @@ class WebAssetsBuildHook(BuildHookInterface):
             resources = root / "src/ear_api"
             if not (resources / "web_modules").is_dir():
                 raise ValueError("missing stock module resources")
-            build_data["force_include"][str(resources)] = "ear_api"
+            for asset in resources.rglob("*"):
+                relative = asset.relative_to(resources)
+                if not excluded.isdisjoint(relative.parts):
+                    continue
+                if asset.is_file():
+                    build_data["force_include"][str(asset)] = (
+                        Path("ear_api") / relative
+                    ).as_posix()
             return
         layout = run_path(str(layout_file))
         prefix = Path("ear_api") / layout["PACKAGED_WEB"]
         if self.target_name != "wheel":
             prefix = Path("src") / prefix
         internal_prefix = prefix.parent / layout["PACKAGED_INTERNAL"]
-        for directory, _, category in layout["internal_directories"](source):
-            if category == "core":
+        for directory, module_id, category in layout["internal_directories"](source):
+            if category == "core" or module_id in excluded:
                 continue
             manifest = directory / "manifest.json"
             if not layout["regular_file"](manifest) or manifest.stat().st_size > 16 * 1024:
@@ -40,9 +52,8 @@ class WebAssetsBuildHook(BuildHookInterface):
             build_data["force_include"][str(manifest)] = (
                 internal_prefix / manifest.relative_to(source)
             ).as_posix()
-        separate_reader = os.environ.get("EAR_STOCK_WEB_SEPARATE_READER") == "1"
         for web, module_id, _ in layout["web_directories"](source):
-            if separate_reader and module_id == "sequential_records":
+            if module_id in excluded:
                 continue
             manifest = web / "manifest.json"
             if not layout["regular_file"](manifest) or manifest.stat().st_size > 16 * 1024:

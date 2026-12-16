@@ -149,7 +149,7 @@
     const {receipt, invalidReceipt} = route;
     let enabled, processing, busy = false, loading = false, readController;
     let extractPanel, extractInterval;
-    const access = receipt && session?.managed_account_runtime === true ? {signal} : null;
+    const access = receipt && session?.managed_account_runtime === true && ctx.manualExtractAvailable !== false ? {signal} : null;
     signal.addEventListener('abort',() => {
       readController?.abort();
       if (extractionAccess === access) extractionAccess = null;

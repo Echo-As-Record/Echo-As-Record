@@ -45,15 +45,17 @@ def release(
     without_earlink: bool = False,
     restricted: bool = False,
     separate_reader: bool = False,
+    separate_activity: bool = False,
     instance: str | None = None,
     core_only: bool = False,
     recording_only: bool = False,
     recording_runtime: str | None = None,
 ) -> None:
-    from build import PBS, native_target, validate_reader_profile
+    from build import PBS, native_target, split_applications
 
-    validate_reader_profile(
+    split_applications(
         separate_reader=separate_reader,
+        separate_activity=separate_activity,
         restricted=restricted,
         core_only=core_only,
         recording_only=recording_only,
@@ -191,6 +193,8 @@ def release(
             extra.extend(["--recording-runtime", recording_runtime])
         if separate_reader:
             extra.append("--separate-reader")
+        if separate_activity:
+            extra.append("--separate-activity")
         if recording_only:
             extra.append("--recording-only")
         if without_earlink:
@@ -265,6 +269,11 @@ if __name__ == "__main__":
         help="deliver the reader separately from restricted stock releases",
     )
     p.add_argument(
+        "--separate-activity",
+        action="store_true",
+        help="deliver Activities & Notes and its extraction worker separately from stock releases",
+    )
+    p.add_argument(
         "--restricted", action="store_true", help="dedicated single-container UID profile"
     )
     p.add_argument("--instance", help="restricted release identity NAME:SLOT (example next:1)")
@@ -283,6 +292,7 @@ if __name__ == "__main__":
         core_only=args.core_only,
         restricted=args.restricted,
         separate_reader=args.separate_reader,
+        separate_activity=args.separate_activity,
         instance=args.instance,
         recording_only=args.recording_only,
         recording_runtime=args.recording_runtime,

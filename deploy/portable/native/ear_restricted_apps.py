@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import stat
 import subprocess
 import sys
@@ -90,7 +91,17 @@ def manage(bundle: Path, root: Path, user: int, args: list[str], drop: Callable[
         return
     off = root / f"{key}.disabled"
     on = root / f"{key}.enabled"
-    slots = [path for path in (off, on) if os.path.lexists(path)]
+    # No unprivileged output is used for slot selection. The nonce is part of
+    # the atomic enable rename, not a second state file or writable counter.
+    if key == "activity_notes":
+        slots = [
+            p
+            for p in root.iterdir()
+            if re.fullmatch(r"activity_notes\.(disabled|enabled\.[a-f0-9]{32})", p.name)
+        ]
+        on = root / f"{key}.enabled.{secrets.token_hex(16)}"
+    else:
+        slots = [path for path in (off, on) if os.path.lexists(path)]
     if action == "install":
         if slots:
             raise ValueError("duplicate application")
@@ -107,7 +118,7 @@ def manage(bundle: Path, root: Path, user: int, args: list[str], drop: Callable[
         (slot,) = slots
         if action == "uninstall":
             slot.unlink()
-        else:
+        elif (slot == off) == (action == "enable"):
             slot.replace(on if action == "enable" else off)
     fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:

@@ -12,6 +12,7 @@ from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
+import pytest
 from ear_api import multiuser
 from ear_device_exchange import DeviceExchange, sdk
 from ear_materials import Inbox, Route
@@ -24,7 +25,6 @@ from modules.core.api.tests.test_managed_only_multiuser import fresh_env as fres
 from modules.core.api.tests.test_multiuser import auth
 from modules.core.device_exchange.tests.test_exchange import FakeSDK, args, private
 
-APP = "sequential_records"
 DEVICES = "/v1/devices"
 PEERS = {"phone": "a" * 64, "desktop": "b" * 64}
 
@@ -62,8 +62,9 @@ def _stage(exchange, peer, payload, data):
     exchange.file_finished(grant)
 
 
-def test_phone_and_desktop_reconnect_when_reader_is_added_then_removed(
-    tmp_path, monkeypatch, fresh_env, terminals
+@pytest.mark.parametrize("application", ["sequential_records", "activity_notes"])
+def test_phone_and_desktop_reconnect_when_application_is_added_then_removed(
+    tmp_path, monkeypatch, fresh_env, terminals, application
 ):
     enable_external(fresh_env)
     owner, other = [auth(fresh_env.enroll(key, ready=True)) | {"Origin": PUBLIC} for key in (C, D)]
@@ -80,7 +81,7 @@ def test_phone_and_desktop_reconnect_when_reader_is_added_then_removed(
         def catalog(*a, **kw):
             items = dict(discover(*a, **kw))
             if not installed:
-                items.pop(APP)
+                items.pop(application)
             return items
 
         monkeypatch.setattr(multiuser, "load_managed_catalog", catalog)
@@ -104,7 +105,7 @@ def test_phone_and_desktop_reconnect_when_reader_is_added_then_removed(
         with TestClient(app, base_url=PUBLIC) as web:
             assert web.portal is not None
             controls = web.get("/v1/settings/module-controls", headers=owner).json()["modules"]
-            assert (APP in {row["id"] for row in controls}) is installed
+            assert (application in {row["id"] for row in controls}) is installed
             yield web, exchange, web.portal.call
 
     # Reuse the exact same IDs and bytes on two devices. Interrupt once after
@@ -130,7 +131,7 @@ def test_phone_and_desktop_reconnect_when_reader_is_added_then_removed(
         devices = web.get(DEVICES, headers=owner).json()["devices"]
         assert {d["device_type"]: d["device_id"] for d in devices} == ids
         assert web.get(DEVICES, headers=other).json() == {"devices": []}
-        for key in (APP, "raw_materials"):
+        for key in (application, "raw_materials"):
             result = web.put(
                 "/v1/settings/module-controls/" + key,
                 headers=owner,
@@ -138,7 +139,7 @@ def test_phone_and_desktop_reconnect_when_reader_is_added_then_removed(
             )
             assert result.status_code == 200
         views = web.get("/v1/web-views", headers=owner).json()["modules"]
-        assert {v["id"] for v in views} == {APP, "raw_materials"}
+        assert {v["id"] for v in views} == {application, "raw_materials"}
         for peer in PEERS.values():
             assert call(exchange.prepare, peer, segment) == {
                 "upload_required": False,

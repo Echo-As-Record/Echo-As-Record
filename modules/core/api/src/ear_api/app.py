@@ -100,6 +100,7 @@ from ear_api.module_manifests import (
     discover_internal_modules,
 )
 from ear_api.module_settings import ModuleSettingsChange, ModuleSettingsStore
+from ear_api.official_apps import separate_activity
 from ear_api.query_http import integer, pagination, params
 from ear_api.query_paths import requires_receipts
 from ear_api.upstream import GatewayError, Upstream
@@ -896,6 +897,20 @@ def create_app(
             # Preserve the existing recording panel and general feedback API. Only
             # the portable, explicitly granted manual worker uses this binding.
             worker = catalog.get("activity")
+            # Without an authorized portable consumer, never fall back to
+            # creating an orphan extraction command on the shared feedback path.
+            if (
+                separate_activity()
+                and parsed.module == "extraction"
+                and parsed.command.get("kind") == "extract"
+                and (
+                    account_controls is None
+                    or worker is None
+                    or worker.external
+                    or not worker.trusted_worker
+                )
+            ):
+                raise GatewayError(404, "not_found")
             if (
                 account_controls is not None
                 and worker is not None
@@ -1492,10 +1507,14 @@ def create_app(
                         module_id == "recording_upload"
                         and not installed.external
                         and policy is not None
-                        and (seconds := projected_window_seconds(catalog.get("activity")))
-                        is not None
                     ):
-                        item["manual_extract_max_seconds"] = seconds
+                        seconds = projected_window_seconds(catalog.get("activity"))
+                        if separate_activity() and (
+                            seconds is None or not policy.enabled("activity")
+                        ):
+                            item["manual_extract_available"] = False
+                        elif seconds is not None:
+                            item["manual_extract_max_seconds"] = seconds
                     if module_id in query_apps:
                         item["query_namespace"] = True
                         if helpers := UI_CAPABILITIES.get(module_id):
