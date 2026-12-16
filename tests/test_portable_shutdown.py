@@ -282,8 +282,8 @@ def test_restricted_grace_expiry_is_not_clean_shutdown(monkeypatch):
     child = Mock()
     child.poll.return_value = None
     child.wait.side_effect = [subprocess.TimeoutExpired(PRIVATE, 120), -9]
-    with pytest.raises(RuntimeError, match=r"^child did not drain$"):
-        stop(child, 120)
+    with pytest.raises(RuntimeError, match=r"^app did not drain: timeout$"):
+        stop(child, 120, role="app")
     assert child.method_calls == [
         call.poll(),
         call.terminate(),

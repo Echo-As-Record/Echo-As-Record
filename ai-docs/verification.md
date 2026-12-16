@@ -38,13 +38,16 @@ uv run pytest -q tests/test_architecture_boundaries.py tests/test_portable_split
 ### M1-04：停机交接与回收
 
 ```sh
-uv run pytest -q tests/test_portable_shutdown.py tests/test_restricted_supervision.py \
-  tests/test_portable_native_network.py tests/test_portable_optional_accounts.py
+uv run pytest -q tests/test_portable_shutdown.py tests/test_restricted_shutdown.py \
+  tests/test_restricted_supervision.py tests/test_portable_native_network.py \
+  tests/test_portable_optional_accounts.py
 ```
 
 - [受控停机测试](../tests/test_portable_shutdown.py)使用两个合成账号、真实监督和调度线程、临时 Unix 监听端点。策略和外部服务用替身。分别在策略读取、账号枚举、任务执行和关闭中暂停，检查整机停机不再准入、仅重载 Web 不误停、任务返回前资源未释放、结果不明不重放，以及关闭一户出错仍尝试关闭另一户。替换后的文件不属于原监听者。
 - [账号监督](../deploy/portable/control.py)在 Web 运行循环退出、开始等待监督线程后，每 5 秒采样，仍在等待时每个阶段最多报告一次 `shutdown waiting`。`account-monitor` 是账号检查或开通尚未返回，`module-drain` 是等待模块线程，`account-close` 是关闭账号后端。`elapsed_ms` 从开始等待监督线程算起，不是单阶段时长。短阶段可能不出现；无日志不等于成功。此处不涵盖 Web 自身等待、后续数据库退出或外层进程回收。
-- [受限入口](../deploy/portable/native/restricted.py)的宽限期测试使用进程替身，不等待 120 秒。不能由此推断真实服务、超长推理或跨镜像升级已实测；不得按日志自动清理端点或重放任务。运行真实制品测试另见下文。
+- [受限入口](../deploy/portable/native/restricted.py)对每个已启动的直接子进程输出一条 `restricted shutdown`。`role` 依次为 `app`、`device`、`media`、`lanes`（可选项可能缺席），`elapsed_ms` 是该角色本次回收耗时。`stage=poll` 表示检查时已经退出或检查失败，`drain` 表示请求退出并等待，`force` 表示宽限期耗尽。`code` 为子进程返回码、负信号编号或 `unknown`，不是前台启动器的退出码。
+- `reason=clean` 表示本项正常。`early-exit` 是私有服务在轮到它之前已返回 0；`nonzero`、`signal`、`timeout`、`unconfirmed` 分别表示非零退出、信号终止、超时、无法确认。即使超时后取到 0 也不算成功。某项失败后仍看后续各项；不能以最后一条 `clean` 或没有日志代替[启动器退出结果](../deploy/portable/native/README.md#已有-docker-容器内运行独立构建选项)。
+- [外层回归](../tests/test_restricted_shutdown.py)向真实回收栈注入四个非特权 Python 子进程，握手后分别验证应用正常返回、非零、信号和忽略停止请求。仅在超时用例缩短等待；另用替身验证原有 120 秒参数、提前退出、多项失败和日志不可写。不执行特权启动，不证明孙进程、真实服务、超长推理或跨镜像升级已验收；不得按日志自动清理端点或重放任务。运行真实制品测试另见下文。
 
 ## 官方应用独立安装
 
