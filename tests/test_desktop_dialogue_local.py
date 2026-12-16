@@ -79,7 +79,9 @@ def test_model_projection_and_wrong_citations():
 def test_render_scoped_plan():
     from tools.desktop_dialogue_local import render_analysis
 
-    fields = dict(title="邮件翻译", goal="理解来信", answer="用户尚未回复邮件", next_quote="我会回信")
+    fields = dict(
+        title="邮件翻译", goal="理解来信", answer="用户尚未回复邮件", next_quote="我会回信"
+    )
     body = render_analysis(fields, ["请翻译"])
     assert body == "### 邮件翻译\n\n**用户需求**\n\n理解来信"
     fields["answer"] = "整理了三个问题。"
