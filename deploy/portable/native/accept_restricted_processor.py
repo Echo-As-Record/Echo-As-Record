@@ -5,6 +5,7 @@ import io
 import json
 import os
 import subprocess
+import tempfile
 import wave
 from pathlib import Path
 
@@ -136,12 +137,45 @@ def main():
         check_synthetic_media()
         assert fingerprint({READER: PACKAGE}) == before
         return
+    # Keep normal CI small. EAR_UPGRADE_IMAGE_MIB=144 exercises slow image copies
+    # and hashes; each account gets a private copy, including the previous image.
+    mib = int(os.getenv("EAR_UPGRADE_IMAGE_MIB", "1"))
+    if not 1 <= mib <= 256:
+        raise ValueError("expected 1..256 MiB per account image")
+    template = ROOT / "rootfs"
+    assert template.resolve(strict=True) == template
+    with tempfile.NamedTemporaryFile(dir=template, suffix=".dat", delete_on_close=False) as f:
+        marker = Path(f.name)
+        assert marker.resolve(strict=True).parent == template
+        f.write(b"A")
+        f.truncate(mib << 20)
+        f.close()
+        check_upgrade(marker)
+    assert fingerprint({READER: PACKAGE}) == before
+    print("independent recording processor: PASS")
+
+
+def account_images(marker, version):
+    """Prove the real supervisor switched each existing image, not just the template."""
+    lanes = {}
+    for root in (BASE / "pool").iterdir():
+        if root.name.isdecimal():
+            copy = root / marker.name
+            assert copy.stat().st_size == marker.stat().st_size
+            with copy.open("rb") as stream:
+                assert stream.read(1) == version
+            lanes[root.name] = ((root / "state").stat().st_ino, (root / "grants").stat().st_ino)
+    return lanes
+
+
+def check_upgrade(marker):
     users = {}
     cli("install", PACKAGE)
     cli("enable", READER)
     with running(users):
         processor("install", PACK, reject=True)
-        enable(users["alpha"], READER)
+        for account in users.values():
+            enable(account, READER)
         check(users, present=False)
     processor("install", PACK, reject=True, uid=10011)
     processor("install", PACK)
@@ -167,13 +201,25 @@ def main():
         check(users, present=False)
     processor("install", PACK)
     processor("enable")
-    with running(users):
-        check(users, present=True)
-        assert document(f"{CURRENT}/{receipt}", token) == first
-        assert upload(token, duplicate=True) == receipt
-        assert not document(f"{CONTROLS}/{KEY}", users["bravo"])["enabled"]
-    assert fingerprint({READER: PACKAGE}) == before
-    print("independent recording processor: PASS")
+    lanes = account_images(marker, b"A")
+    assert len(lanes) == len(users) == 5
+    # Only the inert image data changes, while stopped. The processor and the
+    # queued recording stay on their original profile across both launches.
+    with marker.open("r+b") as stream:
+        stream.write(b"B")
+    for phase in ("account image upgrade", "same-image restart"):
+        with running(users):
+            check(users, present=True)
+            for name, account in users.items():
+                if name != "alpha":
+                    check_queries(account, READER, True)
+            assert document(f"{CURRENT}/{receipt}", token) == first
+            assert document(f"{OLD}/{receipt}", token) == first
+            api(users["bravo"], f"{CURRENT}/{receipt}", status=404)
+            assert upload(token, duplicate=True) == receipt
+            assert not document(f"{CONTROLS}/{KEY}", users["bravo"])["enabled"]
+        assert account_images(marker, b"B") == lanes
+        print(f"{phase}: PASS")
 
 
 if __name__ == "__main__":

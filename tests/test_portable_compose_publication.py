@@ -45,7 +45,9 @@ def supervisor(monkeypatch):
     monkeypatch.setattr(daemon.Lease, "run", AsyncMock())
     request = AsyncMock()
     monkeypatch.setitem(daemon.Server.handle.__globals__, "_read", request)
-    server = daemon.Server()
+    server = daemon.Server(())
+    # Observe in this process what the isolated ledger helper would receive.
+    server._bind = AsyncMock(side_effect=daemon.ledger.bind)
 
     def handle(document):
         request.return_value = document

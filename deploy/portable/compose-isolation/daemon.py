@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import array
 import asyncio
+import ctypes
 import fcntl
 import json
 import os
@@ -12,6 +13,7 @@ import socket
 import stat
 import struct
 import sys
+import time
 from contextlib import ExitStack, suppress
 from pathlib import Path
 
@@ -58,6 +60,81 @@ def _send_fd(conn: socket.socket, kind: bytes, endpoint: socket.socket) -> None:
     rights = array.array("i", [endpoint.fileno()])
     if conn.sendmsg([kind], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, rights)]) != 1:
         raise ConnectionError("service descriptor undelivered")
+
+
+# Only fixed categories cross the jail boundary (see portable/service.py). Treat
+# the status as an untrusted diagnostic, never as a reason to relax supervision.
+_WORKER_FAILURE = {
+    70: "database-connect-timeout",
+    71: "relay-stopped",
+    72: "storage-stopped",
+    73: "gateway-stopped",
+    74: "storage-start-failed",
+    75: "gateway-start-failed",
+    76: "service-failed",
+}
+
+
+def _report(event: str, since: float) -> None:
+    # No identifiers, exception text or grant data. A broken log sink must not
+    # change the result of a bind or prevent reaping a child.
+    with suppress(OSError):
+        print(
+            f"account {event} elapsed_ms={int((time.monotonic() - since) * 1000)}", file=sys.stderr
+        )
+
+
+def _bind_child(parent, locks, output, claim, grant, resume, image):
+    """One trusted writer, not a service. Never return to the inherited event loop."""
+    try:
+        signal.set_wakeup_fd(-1)
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, signal.SIG_DFL)
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(1, signal.SIGKILL, 0, 0, 0) or os.getppid() != parent:
+            os._exit(121)
+        # Keep both flock descriptions until exit, even if the daemon dies.
+        # No listener, lease, selector or worker channel may survive in the helper.
+        first = 3
+        for fd in sorted((*locks, output)):
+            if first < fd and libc.close_range(first, fd - 1, 0):
+                os._exit(121)
+            first = fd + 1
+        if libc.close_range(first, ctypes.c_uint(-1), 0):
+            os._exit(121)
+        uid = ledger.bind(claim, grant, resume, image)
+        if os.write(output, struct.pack("=I", uid)) != 4:
+            os._exit(121)
+        os._exit(0)
+    except ledger.ImageError:
+        os._exit(122)
+    except (PermissionError, ValueError):
+        os._exit(123)
+    except BaseException:
+        os._exit(124)
+
+
+async def _reap_writer(pid: int) -> int:
+    loop = asyncio.get_running_loop()
+    exited = asyncio.Event()
+    try:
+        with ExitStack() as stack:
+            fd = os.pidfd_open(pid)
+            stack.callback(os.close, fd)
+            loop.add_reader(fd, exited.set)
+            stack.callback(loop.remove_reader, fd)
+            await exited.wait()
+    except BaseException:
+        # Shutdown normally drains the writer. On cancellation or pidfd setup
+        # failure the unreaped, same-UID child still pins its PID. Never unlock
+        # a second bind until this one is dead.
+        try:
+            with suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        finally:
+            os.waitpid(pid, 0)
+        raise
+    return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
 
 
 class Lease:
@@ -122,11 +199,14 @@ class Lease:
                 # No KILL capability. A trusted same-UID helper can target ONLY this pidfd.
                 ledger.terminate_owned(self.uid, pidfd)
                 await asyncio.wait_for(self.exited.wait(), timeout=2)
-        if os.waitpid(self.pid, os.WNOHANG)[0] != self.pid:
+        pid, status = os.waitpid(self.pid, os.WNOHANG)
+        if pid != self.pid:
             raise RuntimeError("service did not exit")
+        return os.waitstatus_to_exitcode(status)
 
     async def run(self, *, publication: tuple[str, str] | None = None, model_port: bool = False):
         loop = asyncio.get_running_loop()
+        since = time.monotonic()
         with ExitStack() as stack:
             grants = {}
             endpoints = [(".s.PGSQL.5432", b"p"), ("broker.sock", b"b")]
@@ -149,6 +229,7 @@ class Lease:
                 # Cannot safely track lifetime. Do not orphan children or keep serving.
                 os._exit(125)
             jobs: list[asyncio.Task[object]] = []
+            reason = "lease-ack-failed"
             try:
                 # Ack means the lease is accepted, NOT that Storage is ready. Forward no
                 # PG or broker streams until the entire ack has entered the socket.
@@ -160,20 +241,30 @@ class Lease:
                 ]
                 if backend.RESTRICTED:
                     jobs.append(asyncio.create_task(self._restricted(channel, model_port)))
-                jobs.append(asyncio.create_task(loop.sock_recv(self.conn, 1)))
-                jobs.append(asyncio.create_task(self.exited.wait()))
-                await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
+                peer = asyncio.create_task(loop.sock_recv(self.conn, 1))
+                worker = asyncio.create_task(self.exited.wait())
+                jobs.extend([peer, worker])
+                done, _ = await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
+                if worker in done:
+                    reason = "worker-exited"
+                elif peer in done:
+                    reason = "lease-closed"
+                else:
+                    reason = "forwarding-stopped"
             finally:
                 self.alive = False
                 for job in jobs:
                     job.cancel()
                 await asyncio.gather(*jobs, return_exceptions=True)
                 try:
-                    await self._stop(pidfd)
+                    code = await self._stop(pidfd)
                 except BaseException:
                     # Unexpected lifecycle uncertainty: terminate this container rather
                     # than run a replacement alongside a potentially live instance.
                     os._exit(126)
+                if code:
+                    reason = _WORKER_FAILURE.get(code, "worker-failed")
+                _report(reason, since)
 
     def send_service(self, conn: socket.socket, name: str):
         if not self.alive or self.exited.is_set():
@@ -184,10 +275,52 @@ class Lease:
 
 
 class Server:
-    def __init__(self):
+    def __init__(self, locks: tuple[int, ...]):
+        self.locks = locks
+        self.writer = asyncio.Lock()
+        self.pending: set[str] = set()
         self.leases: dict[str, Lease] = {}
         self.image = ledger.runtime_digest(backend.TEMPLATE)
         self.closing = False
+
+    async def _bind(self, claim, grant, resume, image) -> int:
+        # The supervisor must remain single-threaded (fork/chroot). The whole
+        # operation, including copytree and fsync, runs outside the forwarding loop.
+        since = time.monotonic()
+        result = "bind-failed"
+        try:
+            read, write = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
+            with os.fdopen(read, "rb", buffering=0) as stream:
+                parent = os.getpid()
+                try:
+                    pid = os.fork()
+                    if not pid:
+                        _bind_child(parent, self.locks, write, claim, grant, resume, image)
+                        os._exit(125)
+                finally:
+                    os.close(write)
+                code = await _reap_writer(pid)
+                if code == 122:
+                    result = "image-verification-failed"
+                elif code == 123:
+                    result = "bind-rejected"
+                reply = stream.read(5)
+                if code or not reply or len(reply) != 4:
+                    raise RuntimeError("account binding failed")
+                (uid,) = struct.unpack("=I", reply)
+                result = "bound"
+                return uid
+        finally:
+            _report(result, since)
+
+    def _check_start(self, conn):
+        if self.closing:
+            raise ConnectionAbortedError("supervisor stopping")
+        try:
+            conn.recv(1, socket.MSG_DONTWAIT)
+        except BlockingIOError:
+            return  # A live start connection must remain silent until the ack.
+        raise ConnectionAbortedError("abandoned or invalid lease")
 
     async def handle(self, conn: socket.socket):
         started = False
@@ -202,7 +335,7 @@ class Server:
                 claim = ledger.check_claim(data["claim"])
                 op = data["op"]
                 if op == "start":
-                    if claim in self.leases:
+                    if claim in self.leases or claim in self.pending:
                         raise PermissionError("active claim")
                     publication = None
                     model_port = "model_port" in data
@@ -224,8 +357,15 @@ class Server:
                     elif set(data) != fields:
                         raise ValueError("invalid start fields")
                     # Only the original grant enters the persistent ownership ledger.
-                    uid = ledger.bind(claim, data["grant"], data["resume"], self.image)
-                    lease = self.leases[claim] = Lease(uid, conn)
+                    self.pending.add(claim)
+                    try:
+                        async with self.writer:
+                            self._check_start(conn)
+                            uid = await self._bind(claim, data["grant"], data["resume"], self.image)
+                            self._check_start(conn)
+                            lease = self.leases[claim] = Lease(uid, conn)
+                    finally:
+                        self.pending.remove(claim)
                     started = True
                     try:
                         await lease.run(publication=publication, model_port=model_port)
@@ -295,12 +435,14 @@ def main():
     # Lock both volume roots, not the socket inode. An interrupted release must not
     # coexist with a second writer even if its caller provides a different link volume.
     with ExitStack() as stack:
+        locks = []
         for path in (LINK, ledger.CLAIMS):
             if path == ledger.CLAIMS:
                 path.mkdir(mode=0o700, exist_ok=True)
             fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
             stack.callback(os.close, fd)
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            locks.append(fd)
             if path == LINK:
                 info = os.fstat(fd)
                 if (
@@ -317,7 +459,7 @@ def main():
                     raise PermissionError("unexpected control volume contents")
             else:
                 backend._check(ledger.CLAIMS, 0, 0, stat.S_IFDIR | 0o700)
-        server = Server()
+        server = Server(tuple(locks))
         if os.path.lexists(CONTROL):
             backend._check(CONTROL, 0, SUPERVISOR, stat.S_IFSOCK | 0o620)
             ledger.remove_stale(CONTROL)

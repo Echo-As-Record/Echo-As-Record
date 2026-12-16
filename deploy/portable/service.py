@@ -11,6 +11,7 @@ import sys
 import time
 from asyncio import selector_events
 from contextlib import ExitStack, closing, contextmanager
+from enum import IntEnum
 from pathlib import Path
 
 import httpx
@@ -29,6 +30,22 @@ from ear_storage_client.remote import RemoteStorageClient
 from nats.aio.client import DEFAULT_BUFFER_SIZE, Client, Srv
 from nats.aio.transport import TcpTransport
 from psycopg.conninfo import make_conninfo
+from psycopg.errors import ConnectionTimeout
+
+
+class _Exit(IntEnum):
+    # Only the process exit status crosses the jail boundary. Never encode exception text.
+    DATABASE_TIMEOUT = 70
+    RELAY_STOPPED = 71
+    STORAGE_STOPPED = 72
+    GATEWAY_STOPPED = 73
+    STORAGE_START = 74
+    GATEWAY_START = 75
+    WORKER_ERROR = 76
+
+
+def _database_timeout(task: asyncio.Task) -> bool:
+    return not task.cancelled() and isinstance(task.exception(), ConnectionTimeout)
 
 
 class _Stream(TcpTransport):
@@ -114,7 +131,15 @@ def _listener(name: str):
                 path.unlink()
 
 
-async def serve(publication: RecordingPublishPolicy | None = None) -> None:
+async def _serve_http(server: _Server, sock: socket.socket) -> None:
+    try:
+        await server.serve(sockets=[sock])
+    except SystemExit:
+        # Uvicorn can call sys.exit during startup. Don't let it abort the event loop.
+        raise RuntimeError("HTTP server exited") from None
+
+
+async def serve(publication: RecordingPublishPolicy | None = None) -> _Exit | None:
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -137,8 +162,13 @@ async def serve(publication: RecordingPublishPolicy | None = None) -> None:
         max_msgs=100_000,
         client_factory=_Broker,
     )
-    service = StorageService(dsn, relay_config=broker, recording_publish_policy=publication)
-    store = RelayStore(dsn, broker)
+    try:
+        service = StorageService(dsn, relay_config=broker, recording_publish_policy=publication)
+        store = RelayStore(dsn, broker)
+    except ConnectionTimeout:
+        return _Exit.DATABASE_TIMEOUT
+    except Exception:
+        return _Exit.STORAGE_START
 
     def client(token: str, *, timeout: float = 35) -> RemoteStorageClient:
         return RemoteStorageClient(
@@ -161,24 +191,36 @@ async def serve(publication: RecordingPublishPolicy | None = None) -> None:
         control_socket = stack.enter_context(_listener("control.sock"))
         controller = await asyncio.start_unix_server(control, sock=control_socket, limit=32)
         stack.callback(controller.close)
-        journal = stack.enter_context(closing(_PrivateJournal("/state/journal/journal.sqlite3")))
-        remote = stack.enter_context(client(grant["writer"], timeout=4))
         servers: list[_Server] = []
         tasks: list[asyncio.Task] = []
 
-        def start(server: _Server, name: str):
+        def start(server: _Server, name: str) -> asyncio.Task:
             sock = stack.enter_context(_listener(name))
             servers.append(server)
-            tasks.append(asyncio.create_task(server.serve(sockets=[sock])))
+            task = asyncio.create_task(_serve_http(server, sock))
+            tasks.append(task)
+            return task
 
+        failure = _Exit.GATEWAY_START
         try:
+            journal = stack.enter_context(
+                closing(_PrivateJournal("/state/journal/journal.sqlite3"))
+            )
+            remote = stack.enter_context(client(grant["writer"], timeout=4))
+            failure = _Exit.STORAGE_START
             storage = _server(storage_app(service, health_probe=HealthProbe(dsn, broker)))
-            start(storage, "storage.sock")
+            storage_task = start(storage, "storage.sock")
             async with asyncio.timeout(5):
-                while not storage.started:
-                    if tasks[0].done() or stop.is_set():
-                        raise RuntimeError("storage not running")
+                while not storage.started and not storage_task.done() and not stop.is_set():
                     await asyncio.sleep(0.02)
+            if stop.is_set():
+                return None
+            if storage_task.done():
+                # A server can finish between setting started and the readiness poll.
+                if _database_timeout(storage_task):
+                    return _Exit.DATABASE_TIMEOUT
+                return _Exit.STORAGE_STOPPED if storage.started else _Exit.STORAGE_START
+            failure = _Exit.GATEWAY_START
             gateway = await asyncio.to_thread(
                 Gateway,
                 callers=client,
@@ -202,14 +244,29 @@ async def serve(publication: RecordingPublishPolicy | None = None) -> None:
                 if not (await asyncio.to_thread(gateway.recover_batch, limit=100)).processed:
                     break
             if stop.is_set():
-                return
-            start(_server(gateway_app(gateway)), "gateway.sock")
+                return None
+            gateway_server = _server(gateway_app(gateway))
+            start(gateway_server, "gateway.sock")
+            failure = _Exit.RELAY_STOPPED
             relay = asyncio.create_task(run_relay(store))
+            tasks.append(relay)
+            failure = _Exit.WORKER_ERROR
             shutdown = asyncio.create_task(stop.wait())
-            tasks.extend([relay, shutdown])
+            tasks.append(shutdown)
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            if shutdown not in done:
-                raise RuntimeError("service stopped")
+            if shutdown in done:
+                return None
+            if any(_database_timeout(task) for task in done):
+                return _Exit.DATABASE_TIMEOUT
+            if relay in done:
+                return _Exit.RELAY_STOPPED
+            if storage_task in done:
+                return _Exit.STORAGE_STOPPED
+            return _Exit.GATEWAY_STOPPED if gateway_server.started else _Exit.GATEWAY_START
+        except ConnectionTimeout:
+            return _Exit.DATABASE_TIMEOUT
+        except Exception:
+            return failure
         finally:
             for server in servers:
                 server.should_exit = True
@@ -218,7 +275,7 @@ async def serve(publication: RecordingPublishPolicy | None = None) -> None:
             await asyncio.gather(*tasks, return_exceptions=True)
 
 
-def _run_worker(policy: RecordingPublishPolicy | None) -> None:
+def _run_worker(policy: RecordingPublishPolicy | None) -> _Exit | None:
     # Both jails deny sendmsg (descriptor passing). CPython 3.12 detects its
     # presence, not whether seccomp permits it, and uses it even for an ordinary
     # write() when backpressure leaves bytes to flush. Select asyncio's own
@@ -226,14 +283,23 @@ def _run_worker(policy: RecordingPublishPolicy | None) -> None:
     if not hasattr(selector_events, "_HAS_SENDMSG"):
         raise RuntimeError("unsupported asyncio selector transport")
     selector_events._HAS_SENDMSG = False  # pyright: ignore[reportAttributeAccessIssue]
-    asyncio.run(serve(policy))
+    return asyncio.run(serve(policy))
+
+
+def _main() -> int:
+    if len(sys.argv) != 1 and (len(sys.argv) != 4 or sys.argv[1] != "--publication"):
+        return 2
+    try:
+        policy = None
+        if len(sys.argv) == 4:
+            policy = RecordingPublishPolicy(sys.argv[2], sys.argv[3], task_placement=True)
+        return int(_run_worker(policy) or 0)
+    except ConnectionTimeout:
+        return _Exit.DATABASE_TIMEOUT
+    except (Exception, SystemExit):
+        return _Exit.WORKER_ERROR
 
 
 if __name__ == "__main__":
     os.umask(0o077)
-    policy = None
-    if len(sys.argv) != 1:
-        if len(sys.argv) != 4 or sys.argv[1] != "--publication":
-            raise SystemExit(2)
-        policy = RecordingPublishPolicy(sys.argv[2], sys.argv[3], task_placement=True)
-    _run_worker(policy)
+    raise SystemExit(_main())
