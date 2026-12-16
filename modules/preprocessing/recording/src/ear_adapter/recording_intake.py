@@ -61,6 +61,12 @@ _MAX_CONTEXT_LINE = 256 << 10
 _MAX_RESULT_BYTES = 16 << 20
 _BLOCK = 128 << 10
 _MAX_ATTEMPTS = 3
+_RETRYABLE_PROCESSOR_ERRORS = (
+    "processing_failed",
+    "retry_exhausted",
+    "audio_decode_failed",
+    "audio_duration_mismatch",
+)
 _DB = "intake.sqlite3"
 _LOCK = "worker.lock"
 _READY = "worker.ready"
@@ -576,6 +582,8 @@ class RecordingIntake:
                     end,
                     kind,
                     media,
+                    original_id=original_id,
+                    phases=phases,
                 )
                 if not receipt.duplicate:
                     self._freeze_processors(db, receipt.id, phases)
@@ -615,6 +623,7 @@ class RecordingIntake:
                         end,
                         kind,
                         media,
+                        phases=phases,
                     )
                     if phases is not None and not receipt.duplicate:
                         self._freeze_processors(db, receipt.id, phases)
@@ -652,6 +661,9 @@ class RecordingIntake:
         end: str | None,
         kind: str,
         media: str,
+        *,
+        original_id: str | None = None,
+        phases: tuple[RecordingPhase, ...] | None = None,
     ) -> Receipt:
         if db.execute("PRAGMA user_version").fetchone()[0] != 3:
             raise IntakeStorageError("unsupported recording spool version")
@@ -739,6 +751,42 @@ class RecordingIntake:
         if duplicate:
             assert row is not None
             job_id, state = row["id"], row["state"]
+            eligible_phases = PHASES if phases is None else phases
+            if (
+                source_id is not None
+                and bound is None
+                and kind == "audio"
+                and state == "succeeded"
+                and eligible_phases
+                and (original_id is not None or not cls._has_material_reference(db, job_id))
+                and db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='processor_jobs'"
+                ).fetchone()
+            ):
+                err_marks = ",".join("?" for _ in _RETRYABLE_PROCESSOR_ERRORS)
+                phase_marks = ",".join("?" for _ in eligible_phases)
+                revived = db.execute(
+                    "UPDATE processor_jobs SET state='queued', attempts=0, ready_at=0, error=NULL "
+                    f"WHERE job_id=? AND phase IN ({phase_marks}) "
+                    "AND state='failed' AND result IS NULL "
+                    f"AND error IN ({err_marks})",
+                    (job_id, *eligible_phases, *_RETRYABLE_PROCESSOR_ERRORS),
+                )
+                if (
+                    revived.rowcount > 0
+                    and original_id is not None
+                    and cls._has_material_reference(db, job_id)
+                ):
+                    db.execute(
+                        "CREATE TABLE IF NOT EXISTS material_processing_inputs ("
+                        "job_id TEXT PRIMARY KEY REFERENCES jobs(id), "
+                        "receipt_id TEXT NOT NULL UNIQUE)"
+                    )
+                    db.execute(
+                        "INSERT INTO material_processing_inputs VALUES (?, ?) "
+                        "ON CONFLICT(job_id) DO UPDATE SET receipt_id=excluded.receipt_id",
+                        (job_id, original_id),
+                    )
         else:
             job_id, state = new_id(), "queued" if kind == "audio" else "archived"
             db.execute(
@@ -798,6 +846,22 @@ class RecordingIntake:
                 raise IntakeStorageError("invalid stored original reference")
             return row[0] if row else None
 
+    def processing_original_id(self, job_id: str) -> str | None:
+        """Current retained input receipt for reading audio bytes without altering anchor paths."""
+        with self._db() as db:
+            if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' "
+                "AND name='material_processing_inputs'"
+            ).fetchone():
+                row = db.execute(
+                    "SELECT receipt_id FROM material_processing_inputs WHERE job_id=?", (job_id,)
+                ).fetchone()
+                if row is not None:
+                    if str(uuid.UUID(row[0])) != row[0]:
+                        raise IntakeStorageError("invalid stored original reference")
+                    return row[0]
+        return self.original_id(job_id)
+
     def material_finished(self, source: str, receipt_id: str) -> bool:
         # A failed anchor is final. An unknown commit, paused stage or a missing
         # stage row must never allow the sole input to disappear.
@@ -806,15 +870,33 @@ class RecordingIntake:
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='processor_jobs'"
             ).fetchone():
                 return False
+            has_inputs = (
+                db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' "
+                    "AND name='material_processing_inputs'"
+                ).fetchone()
+                is not None
+            )
+            where_ref = (
+                "EXISTS (SELECT 1 FROM material_references r "
+                "WHERE r.job_id=j.id AND r.receipt_id=?)"
+                if not has_inputs
+                else "(EXISTS (SELECT 1 FROM material_references r "
+                "WHERE r.job_id=j.id AND r.receipt_id=?) "
+                "OR EXISTS (SELECT 1 FROM material_processing_inputs m "
+                "WHERE m.job_id=j.id AND m.receipt_id=?))"
+            )
+            params = (source, receipt_id) if not has_inputs else (source, receipt_id, receipt_id)
             row = db.execute(
                 """SELECT j.state, s.speech, s.ambient,
                 (SELECT count(*) FROM processor_jobs p WHERE p.job_id=j.id
                  AND p.state IN ('succeeded','failed')
                  AND ((p.phase='speech' AND s.speech) OR (p.phase='ambient' AND s.ambient)))
-                FROM material_references r JOIN jobs j ON j.id=r.job_id
+                FROM jobs j
                 JOIN processor_selection s ON s.job_id=j.id
-                WHERE r.receipt_id=? AND j.collection_channel_id=?""",
-                (receipt_id, source),
+                WHERE j.collection_channel_id=? AND """
+                + where_ref,
+                params,
             ).fetchone()
             return bool(
                 row
@@ -998,6 +1080,10 @@ class RecordingIntake:
 
 class ProcessingRetry(RuntimeError):
     """A trusted prepare callback can explicitly request a bounded, safe retry."""
+
+
+class ProcessingInterrupted(RuntimeError):
+    """Cooperative stop before commit; return claim to queued without burning an attempt."""
 
 
 class PublicationRejected(RuntimeError):
@@ -1235,6 +1321,15 @@ class RecordingWorker:
                 result = _result_wire(prepared)
             except IntakeStorageError:
                 raise
+            except ProcessingInterrupted:
+                with self._intake._db(write=True) as db:
+                    db.execute(
+                        "UPDATE processor_jobs SET attempts=attempts-1, state='queued', "
+                        "ready_at=0, error='interrupted' "
+                        "WHERE job_id=? AND phase=? AND state='processing' AND attempts=?",
+                        (job.id, phase, attempt),
+                    )
+                return False
             except PublicationRejected:
                 error = "processing_failed"
             except Exception as exc:
@@ -1409,7 +1504,7 @@ class RecordingWorker:
     ) -> Iterator[BinaryIO]:
         """A verified readonly stream, kept open for one pre-publication callback."""
         self._require_job(job)
-        reference = self._intake.original_id(job.id)
+        reference = self._intake.processing_original_id(job.id)
         if reference is not None:
             with self._intake._reference_stream() as (stage, audio):
                 try:
@@ -1558,6 +1653,15 @@ class RecordingWorker:
             except ProcessingRetry:
                 self.finish(job, state="retry")
                 return True
+            except ProcessingInterrupted:
+                with self._intake._db(write=True) as db:
+                    db.execute(
+                        "UPDATE jobs SET attempts=attempts-1, state='queued', "
+                        "ready_at=0, error='interrupted' "
+                        "WHERE id=? AND state='processing' AND attempts=?",
+                        (job.id, job.attempt),
+                    )
+                return False
             except IntakeStorageError:
                 # Leave an interrupted pre-commit claim recoverable on worker restart.
                 raise

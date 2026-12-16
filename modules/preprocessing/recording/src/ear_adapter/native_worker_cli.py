@@ -31,11 +31,12 @@ from ear_adapter.native_channels import _DirectoryChain, _parent, _parse_manifes
 from ear_adapter.native_pipeline import NATIVE_ADAPTER_VERSION
 from ear_adapter.recognition_decode import FFmpegDecoder
 from ear_adapter.recognition_long import ChunkedRecognitionProvider
-from ear_adapter.recognition_process import RecognitionProcess
+from ear_adapter.recognition_process import RecognitionInterruptedError, RecognitionProcess
 from ear_adapter.recording_intake import (
     PUBLISHED_AUDIO_REF_KEY,
     SPLIT_SETTINGS_KEY,
     CutoverRequired,
+    ProcessingInterrupted,
     PublicationRejected,
     RecordingIntake,
     RecordingJob,
@@ -327,7 +328,11 @@ def _offline_preflight(paths: tuple[Path, Path]) -> None:
 
 
 def _preparation(
-    settings: Settings, *, bundled: bool, stage: RecordingPhase | None = None
+    settings: Settings,
+    *,
+    bundled: bool,
+    stage: RecordingPhase | None = None,
+    stopping: Callable[[], bool] | None = None,
 ) -> NativeRecordingPreparation:
     effective_npu = bundled and settings.npu and settings.command[-1] == NPU_PLACEMENT
     resident = bundled and stage != "ambient" and settings.resident
@@ -348,6 +353,7 @@ def _preparation(
         generation=settings.generation if bundled and stage != "ambient" else None,
         stage=stage,
         parallel_windows=parallel_windows,
+        stopping=stopping,
     )
     return NativeRecordingPreparation(
         provider,
@@ -379,12 +385,23 @@ def _run(
     # Configured policy must be readable; no claim or transport after a denial.
     if not _enabled(settings):
         return "disabled"
-    prepare = _preparation(settings, bundled=bundled)
+
+    interrupted = False
+
+    def is_stopping() -> bool:
+        return stop.requested
+
+    prepare = _preparation(settings, bundled=bundled, stopping=is_stopping)
 
     def prepare_anchor(job: RecordingJob, audio: BinaryIO) -> dict[str, object]:
-        if not bundled or job.sequence <= split_through:
-            return prepare(job, audio)
-        result = prepare(job, audio, phase="anchor")
+        nonlocal interrupted
+        try:
+            if not bundled or job.sequence <= split_through:
+                return prepare(job, audio)
+            result = prepare(job, audio, phase="anchor")
+        except RecognitionInterruptedError:
+            interrupted = True
+            raise ProcessingInterrupted("recording worker stopping") from None
         result[SPLIT_SETTINGS_KEY] = {
             "version": settings.version,
             "placement": settings.command[-1],
@@ -425,7 +442,14 @@ def _run(
             split_threshold=pinned["split_threshold"],
             generation=tuple(generation) if generation is not None else None,
         )
-        result = _preparation(staged, bundled=True, stage=phase)(job, audio, phase=phase)
+        nonlocal interrupted
+        try:
+            result = _preparation(staged, bundled=True, stage=phase, stopping=is_stopping)(
+                job, audio, phase=phase
+            )
+        except RecognitionInterruptedError:
+            interrupted = True
+            raise ProcessingInterrupted("recording worker stopping") from None
         if result[PUBLISHED_AUDIO_REF_KEY] != anchor[PUBLISHED_AUDIO_REF_KEY]:
             raise PublicationRejected("recording processor anchor mismatch")
         return result
@@ -504,17 +528,25 @@ def _run(
                         split_through = worker.enable_split_processors(
                             recover=True, runnable=settings.runnable
                         )
-                        if (
-                            worker.run_processor(prepare_stage, publish.publish_stage)
-                            or worker.reconcile_processor(publish.confirm_stage)
-                            or worker.reconcile_split_anchor(publish.confirm)
-                        ):
+                        if worker.run_processor(prepare_stage, publish.publish_stage):
                             return "processed"
+                        if interrupted or stop.requested:
+                            return "stopped"
+                        if worker.reconcile_processor(publish.confirm_stage):
+                            return "processed"
+                        if stop.requested:
+                            return "stopped"
+                        if worker.reconcile_split_anchor(publish.confirm):
+                            return "processed"
+                        if stop.requested:
+                            return "stopped"
                     if not worker.run_one(prepare_anchor, observed_publish):
-                        return "idle"
+                        return "stopped" if interrupted else "idle"
                     return publication
-                claimed = worker.run_one(prepare, publish)
+                claimed = worker.run_one(prepare_anchor if bundled else prepare, publish)
                 if not watch:
+                    if not claimed and interrupted:
+                        return "stopped"
                     return "processed" if claimed else "idle"
                 if not claimed:
                     break
