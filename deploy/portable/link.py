@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import os
 import socket
-from contextlib import contextmanager
+import sys
+import time
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from .bridge import Bridge, broker_socket, peer, unix
@@ -24,9 +26,23 @@ def _request(document: dict, endpoint: Path = Path("/link/control.sock")) -> soc
         raise
 
 
-def _check(sock: socket.socket):
-    if sock.recv(3, socket.MSG_WAITALL) != b"ok\n":
-        raise RuntimeError("jail request rejected")
+def _check(sock: socket.socket, *, start: bool = False):
+    since = time.monotonic()
+    result = "transport"
+    try:
+        reply = sock.recv(3, socket.MSG_WAITALL)
+        if reply != b"ok\n":
+            result = "rejected" if reply == b"no\n" else "invalid-ack"
+            raise RuntimeError("jail request rejected")
+        result = "accepted"
+    except TimeoutError:
+        result = "timeout"
+        raise
+    finally:
+        if start:
+            elapsed = int((time.monotonic() - since) * 1000)
+            with suppress(OSError, ValueError):
+                print(f"account lease-ack elapsed_ms={elapsed} result={result}", file=sys.stderr)
 
 
 def ping(endpoint: Path = Path("/link/control.sock")):
@@ -91,7 +107,7 @@ def compose_worker(
             return _receive(sock, (b"s",))[1]
 
     with _request(start, endpoint) as lease, Bridge() as bridge:
-        _check(lease)
+        _check(lease, start=True)
         lease.setblocking(False)
 
         def accept():
@@ -106,7 +122,7 @@ def compose_worker(
                 bridge.loop.remove_reader(lease.fileno())
                 return
             if tag == b"m" and model_endpoint is not None:
-                bridge.handle(stream, lambda: unix(model_endpoint, uid=os.getuid()))
+                bridge.handle(stream, lambda path=model_endpoint: unix(path, uid=os.getuid()))
             elif tag == b"p":
                 bridge.handle(stream, lambda: unix(pg / ".s.PGSQL.5432", uid=os.getuid()))
             else:
