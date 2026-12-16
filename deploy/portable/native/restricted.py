@@ -20,7 +20,7 @@ import struct
 import subprocess
 import sys
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from pathlib import Path
 
 from ear_instance import installed
@@ -187,15 +187,50 @@ def drop(role: str, parent: int) -> None:
         os._exit(123)
 
 
-def stop(child: subprocess.Popen, grace: int) -> None:
-    if child.poll() is None:
-        child.terminate()
-        try:
-            child.wait(timeout=grace)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.wait()
-            raise RuntimeError("child did not drain") from None
+class ShutdownError(RuntimeError):
+    """A directly supervised child did not confirm a clean exit."""
+
+
+def stop(child: subprocess.Popen, grace: int, *, role: str) -> None:
+    started = time.monotonic()
+    stage = "poll"
+    code = None
+    try:
+        code = child.poll()
+        if code is None:
+            stage = "drain"
+            child.terminate()
+            try:
+                code = child.wait(timeout=grace)
+            except subprocess.TimeoutExpired:
+                stage = "force"
+                child.kill()
+                code = child.wait()
+    except (OSError, subprocess.SubprocessError):
+        reason = "unconfirmed"
+    else:
+        # All four direct children handle TERM and return zero after cleanup.
+        # Only the application may finish on its own (as in the supervision loop).
+        if stage == "force":
+            reason = "timeout"  # Even if the process raced kill() and returned zero.
+        elif code < 0:
+            reason = "signal"
+        elif code != 0:
+            reason = "nonzero"
+        elif stage == "poll" and role != "app":
+            reason = "early-exit"
+        else:
+            reason = "clean"
+
+    elapsed = int((time.monotonic() - started) * 1000)
+    with suppress(OSError, ValueError):
+        print(
+            f"restricted shutdown role={role} stage={stage} reason={reason} "
+            f"code={code if code is not None else 'unknown'} elapsed_ms={elapsed}",
+            file=sys.stderr,
+        )
+    if reason != "clean":
+        raise ShutdownError(f"{role} did not drain: {reason}")
 
 
 def launch(stack: ExitStack, role: str, args: list, grace: int) -> subprocess.Popen:
@@ -221,7 +256,17 @@ def launch(stack: ExitStack, role: str, args: list, grace: int) -> subprocess.Po
         preexec_fn=lambda: drop(role, parent),
         start_new_session=True,
     )
-    stack.callback(stop, child, grace)
+
+    def finish(_type, error, _tb):
+        try:
+            stop(child, grace, role=role)
+        except ShutdownError as failure:
+            if error is None:
+                raise
+            # Keep the first failure while ExitStack releases the remaining owners.
+            error.add_note(str(failure))
+
+    stack.push(finish)
     return child
 
 
@@ -338,4 +383,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except ShutdownError:
+        # stop() already reported each outcome without exposing launcher paths.
+        raise SystemExit(1) from None
