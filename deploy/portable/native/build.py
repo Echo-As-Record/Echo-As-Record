@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
+import json
 import os
 import platform
 import shutil
@@ -68,6 +70,7 @@ def install_packages(
     material_source=False,
     separate_reader=False,
     separate_activity=False,
+    separate_recording=False,
 ):
     package = ["--package", "ear-api"]
     if core_only and recording_only:
@@ -108,6 +111,7 @@ def install_packages(
         env={
             **os.environ,
             "EAR_STOCK_WEB_SEPARATE_READER": "1" if separate_reader else "0",
+            "EAR_STOCK_WEB_SEPARATE_RECORDING": "1" if separate_recording else "0",
             "EAR_STOCK_WEB_SEPARATE_ACTIVITY": "1" if separate_activity else "0",
             "UV_PROJECT_ENVIRONMENT": str(venv),
             "UV_PYTHON_DOWNLOADS": "never",
@@ -198,6 +202,93 @@ def finish_split(release, apps, *, restricted):
         manager.chmod(0o444)
 
 
+def detach_provider(site: Path, target: Path) -> None:
+    """Split the locked installed distribution before deriving any service roots."""
+    (metadata,) = site.glob("ear_preprocess_recording-*.dist-info")
+    packages = target / "site"
+    packages.mkdir(parents=True)
+    for path in (site / "ear_adapter", site / "ear_recording_attribution", metadata):
+        if path.is_symlink() or not path.is_dir() or path.resolve(strict=True).parent != site:
+            raise ValueError("invalid installed processor")
+        path.rename(packages / path.name)
+    # uv records its build-venv launchers (including random shebangs) and cache
+    # markers. None is shipped; retain only the locked files actually present.
+    record = packages / metadata.name / "RECORD"
+    shipped = {p.relative_to(packages).as_posix() for p in packages.rglob("*") if p.is_file()}
+    with record.open(newline="") as stream:
+        rows = [row for row in csv.reader(stream) if row[0] in shipped]
+    if {row[0] for row in rows} != shipped or len(rows) != len(shipped):
+        raise ValueError("incomplete recording distribution metadata")
+    with record.open("w", newline="") as stream:
+        csv.writer(stream, lineterminator="\n").writerows(sorted(rows))
+    # Ship only declared Web assets, not tests, build tools or runtime sources.
+    web = REPO / "modules/preprocessing/recording/web"
+    dest = target / "installed_modules/recording_upload"
+    dest.mkdir(parents=True)
+    manifest = json.loads((web / "manifest.json").read_bytes())
+    frontend = manifest["frontend"]
+    names = ["manifest.json", *frontend["assets"], *frontend.get("settings", {}).get("assets", [])]
+    if "settings_file" in manifest:
+        names.append(manifest["settings_file"])
+    for name in names:
+        source = web / name
+        if source.name != name or not source.is_file() or source.is_symlink():
+            raise ValueError("unexpected processor Web asset")
+        shutil.copyfile(source, dest / name)
+
+
+def build_engine(python, release, recording_runtime, *, restricted):
+    subprocess.run(
+        [
+            python,
+            "-IB",
+            REPO / "modules/preprocessing/recording/runtime/build_runtime.py",
+            "--bundle",
+            release,
+            *(["--restricted"] if restricted else []),
+            *(["--cuda"] if recording_runtime == "cuda" else []),
+            *(["--npu"] if recording_runtime == "npu" else []),
+        ],
+        env={
+            **os.environ,
+            "PATH": f"{python.parent}:{os.environ['PATH']}",
+            "UV_PYTHON": str(python),
+        },
+        check=True,
+    )
+
+
+def finish_processor(python, release, target, *, recording_runtime, restricted):
+    if recording_runtime:
+        subprocess.run(
+            [
+                python,
+                "-IBc",
+                "import runpy, sys; from pathlib import Path; "
+                "runpy.run_path(sys.argv[1])['detach'](Path(sys.argv[2]), "
+                "Path(sys.argv[3]), restricted=sys.argv[4]=='1')",
+                REPO / "modules/preprocessing/recording/runtime/build_runtime.py",
+                release,
+                target,
+                "1" if restricted else "0",
+            ],
+            check=True,
+        )
+    subprocess.run(
+        [
+            python,
+            "-IBc",
+            "import sys; from pathlib import Path; "
+            "from ear_api.builtins import activate_native; "
+            "activate_native('recording_upload', Path(sys.argv[1]))",
+            target,
+        ],
+        cwd=target.parent,
+        env={"PATH": ""},
+        check=True,
+    )
+
+
 def build(
     python_archive,
     work,
@@ -212,8 +303,11 @@ def build(
     restricted=False,
     separate_reader=False,
     separate_activity=False,
+    separate_recording=False,
     instance=None,
 ):
+    if separate_recording and (core_only or recording_only):
+        raise ValueError("--separate-recording requires stock")
     split = split_applications(
         separate_reader=separate_reader,
         separate_activity=separate_activity,
@@ -248,7 +342,10 @@ def build(
         material_source=device_sdk is not None,
         separate_reader=separate_reader,
         separate_activity=separate_activity,
+        separate_recording=separate_recording,
     )
+    if separate_recording:
+        detach_provider(site, work / "processor")
     if split or ((core_only or recording_only) and not restricted):
         # Trust is anchored in the reviewed release, never a digest supplied by
         # the archive, the operator's data directory or the install command.
@@ -319,7 +416,10 @@ def build(
             "installed=set(discover_installed_modules());"
             "assert bool(installed) == (sys.argv[1] != 'core');"
             "assert sys.argv[1] != 'recording' or installed == {'recording_upload'};"
-            "assert (find_spec('ear_adapter') is not None) == (sys.argv[1] != 'core');"
+            "recording=sys.argv[1] != 'core' and 'recording_upload' not in sys.argv[2:];"
+            "assert (find_spec('ear_adapter') is not None) == recording;"
+            "assert (find_spec('ear_recording_attribution') is not None) == recording;"
+            "assert ('recording_upload' in installed) == recording;"
             "bundled=lambda app: sys.argv[1]=='stock' and app not in sys.argv[2:];"
             "reader=bundled('sequential_records');activity=bundled('activity_notes');"
             "assert ('sequential_records' in installed) == reader;"
@@ -331,6 +431,7 @@ def build(
             "assert find_spec('pip') is None",
             "core" if core_only else "recording" if recording_only else "stock",
             *split,
+            *(["recording_upload"] if separate_recording else []),
         ],
         cwd=work,
         env={"PATH": "", "HOME": str(work)},
@@ -357,28 +458,22 @@ def build(
     if recording_runtime:
         if core_only or not bwrap_source or recording_runtime not in {"cpu", "cuda", "npu"}:
             raise ValueError("recording runtime requires a full recording-capable release")
-        subprocess.run(
-            [
-                python,
-                "-IB",
-                REPO / "modules/preprocessing/recording/runtime/build_runtime.py",
-                "--bundle",
-                release,
-                *(["--restricted"] if restricted else []),
-                *(["--cuda"] if recording_runtime == "cuda" else []),
-                *(["--npu"] if recording_runtime == "npu" else []),
-            ],
-            env={
-                **os.environ,
-                "PATH": f"{python.parent}:{os.environ['PATH']}",
-                "UV_PYTHON": str(python),
-            },
-            check=True,
-        )
+        build_engine(python, release, recording_runtime, restricted=restricted)
         if not recording_only:
             subprocess.run(
                 [python, "-IB", REPO / "deploy/portable/stock_grants.py", release], check=True
             )
+    if separate_recording:
+        finish_processor(
+            python,
+            release,
+            work / "processor",
+            recording_runtime=recording_runtime,
+            restricted=restricted,
+        )
+        manager = site.parent / "ear_native_pack.py"
+        shutil.copyfile(HERE / manager.name, manager)
+        manager.chmod(0o444)
     if split:
         finish_split(release, split, restricted=restricted)
     return release
@@ -400,10 +495,12 @@ def publish(
     restricted=False,
     separate_reader=False,
     separate_activity=False,
+    separate_recording=False,
     instance=None,
 ):
     machine = native_target(recording_runtime)
-    if output.exists():
+    companion = output.with_name(output.name + ".recording.earpack")
+    if os.path.lexists(output) or (separate_recording and os.path.lexists(companion)):
         raise FileExistsError("refusing to replace release")
     # Pack beside the destination, then no-replace link: a failed build is never published.
     with (
@@ -423,6 +520,7 @@ def publish(
             restricted=restricted,
             separate_reader=separate_reader,
             separate_activity=separate_activity,
+            separate_recording=separate_recording,
             instance=instance,
         )
         (release / "ARCHITECTURE").write_text(machine + "\n")
@@ -432,6 +530,20 @@ def publish(
             ):
                 raise ValueError("invalid Git commit identity")
             (release / "SOURCE_COMMIT").write_text(source_revision + "\n")
+        if separate_recording:
+            from ear_native_pack import pack
+
+            with tempfile.NamedTemporaryFile(prefix=".ear-", dir=output.parent) as extra:
+                pack(
+                    release.parent / "processor",
+                    release,
+                    extra,
+                    identifier="recording_upload",
+                    media=bool(restricted and recording_runtime),
+                )
+                extra.flush()
+                os.fsync(extra.fileno())
+                os.link(extra.name, companion)
         with tarfile.open(fileobj=artifact, mode="w:gz", compresslevel=5) as tar:
             tar.add(release, arcname="ear-portable")
         artifact.flush()
@@ -472,6 +584,7 @@ def main():
         action="store_true",
         help="deliver Activities & Notes and its extraction worker separately from stock releases",
     )
+    p.add_argument("--separate-recording", action="store_true")
     p.add_argument("--restricted", action="store_true")
     p.add_argument("--instance")
     p.add_argument("--recording-runtime", choices=("cpu", "cuda", "npu"))
@@ -491,6 +604,7 @@ def main():
         restricted=args.restricted,
         separate_reader=args.separate_reader,
         separate_activity=args.separate_activity,
+        separate_recording=args.separate_recording,
         instance=args.instance,
     )
 

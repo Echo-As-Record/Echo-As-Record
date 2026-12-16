@@ -474,11 +474,12 @@ def _release_plan(bundle: Path, catalog, source, profile=None):
             grant["materials"] = source is not None
             if profile["version"] == 2 and source is None:
                 grant["services"].pop("material.recording_audio", None)
+    from ear_api.builtins import native_roots
+
     for item in installations(profile, catalog, source=source):
         bind = getattr(item.adapter, "bind_release", None)
-        options = (
-            bind(bundle / "runtimes" / item.identifier, item.options) if bind else item.options
-        )
+        root = native_roots().get(item.identifier, bundle)
+        options = bind(root / "runtimes" / item.identifier, item.options) if bind else item.options
         yield replace(item, options=options)
 
 

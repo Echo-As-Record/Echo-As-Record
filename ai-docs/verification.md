@@ -47,6 +47,18 @@ EAR_DISPOSABLE_CONTAINER=yes /opt/ear-next/python/bin/python3.12 -BSu /accept_re
 - 普通精简包：上面的 `EAR_PORTABLE_CORE_ARCHIVE` 验收对两个应用分别运行。带写入端时另构建普通 `--separate-activity --without-earlink` 完整包，用 `EAR_PORTABLE_ACTIVITY_ARCHIVE=/absolute/path/to/host.tar.gz uv run pytest -q tests/test_earmod_release.py::test_standalone_activity_in_real_account_lanes` 验证。子进程隔离可编辑依赖，加载发行内 API 与已安装的两个 wheel，复用下节真实账号隔离场景和合成模型。只用可信的本地测试归档，不得传入已有实例。
 - 受限双分离：在上述受限命名实例构建参数上加 `--separate-activity`，不加录音运行时。除时序记录外，按[制包说明](../deploy/portable/native/README.md#单独安装活动与笔记)生成 `activity_notes.earmod`，同样复制为容器内 root 所有的 0400 常规文件。验收命令末尾追加 `--activity /activity_notes.earmod`，核对空目录、分别与联合启用、不同账号偏好、停用重装、查询与资源、未授权时两个提取入口拒绝及槽代际。随后在同一测试容器写入仅含合成录音版本和两个执行端口的站点授权，提交一次手动请求。核对重启保留同一确认，卸载仍能查询原状态，重装不认领旧请求，回执文件不变。不配置模型、无转写，不验证实际生成。
 
+## 录音预处理独立安装
+
+先运行 `uv run pytest -q tests/test_native_processor*.py modules/preprocessing/recording/tests/test_runtime_detach.py modules/preprocessing/recording/tests/test_recording_receive_only.py`。核对制品字节、模式、完整目录、站点授权优先、历史版本和合成录音暂停恢复。另用干净的普通原生分离包及私有 XDG 目录验证[停机命令](../deploy/portable/native/README.md#单独安装录音预处理)。
+
+受限实物验收沿用[受限应用的隔离前提](#官方应用独立安装)，构建 `--without-earlink --restricted --instance next:1 --separate-reader --separate-activity --separate-recording`，不选模型。容器内另备 root 所有的 `/recording.earpack`（0400）和[处理器验收程序](../deploy/portable/native/accept_restricted_processor.py)，保留 `/reader.earmod` 和两个验收辅助程序。只执行：
+
+```sh
+EAR_DISPOSABLE_CONTAINER=yes /opt/ear-next/python/bin/python3.12 -BSu /accept_restricted_processor.py
+```
+
+核对五个账号、运行中拒绝变更、安装默认停用、首次启用、移除重装、旧上传和两条回执路径、跨账号拒绝、重复上传、时序读取和程序树摘要。独立制包另以已验证的同架构分离包为只读输入，核对原宿主不变、安装器不接受未审核的新摘要。仅在另一全新离线测试容器，使用[既有合成识别器](../deploy/portable/native/accept_guards.py)、实际隔离入口与配套测试策略构建处理器，设置 `EAR_SYNTHETIC_CPU=yes` 再运行上面的命令，检查代理篡改拒绝、两阶段调用及停用后的服务退出。不得在真实实例上运行或将合成策略用于正式包。真实模型、设备 SDK、昇腾与 CUDA 分别验证。
+
 ## 便携发行的账号能力绑定
 
 先运行[陌生服务对与账号隔离](../tests/test_portable_optional_accounts.py)、[应用查询授权](../modules/core/api/tests/test_application_queries.py)、[显式手动请求](../modules/core/api/tests/test_manual_task.py)及[模型专用端口](../tests/test_portable_model_provider.py)。检查两个账号的独立私有目录、未授予/错误版本拒绝、撤权与任务结束后旧句柄失效，以及历史记录查询不触发生产者。

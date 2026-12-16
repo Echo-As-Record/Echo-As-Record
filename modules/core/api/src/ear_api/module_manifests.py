@@ -217,6 +217,12 @@ def discover_installed_modules(
     def manifests() -> Iterator[tuple[Path, str, WebCategory | None, bool]]:
         for path, module_id, category in _manifest_paths(root):
             yield path, module_id, category, False
+        if package_dir is None:
+            from ear_api.builtins import native_roots
+
+            for native in native_roots().values():
+                for path, module_id, category in _manifest_paths(native):
+                    yield path, module_id, category, False
         if external_dir is not None:
             for path, module_id in _external_manifests(external_dir):
                 yield path, module_id, None, True

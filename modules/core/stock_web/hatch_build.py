@@ -21,6 +21,8 @@ class WebAssetsBuildHook(BuildHookInterface):
             excluded.add("sequential_records")
         if os.environ.get("EAR_STOCK_WEB_SEPARATE_ACTIVITY") == "1":
             excluded.update(("activity_notes", "activity"))
+        if os.environ.get("EAR_STOCK_WEB_SEPARATE_RECORDING") == "1":
+            excluded.add("recording_upload")
         root = Path(self.root).resolve()
         source = root.parent.parent
         layout_file = source / "core/api/src/ear_api/module_web_paths.py"
@@ -31,7 +33,9 @@ class WebAssetsBuildHook(BuildHookInterface):
                 raise ValueError("missing stock module resources")
             for asset in resources.rglob("*"):
                 relative = asset.relative_to(resources)
-                if not excluded.isdisjoint(relative.parts):
+                if not excluded.isdisjoint(relative.parts) or (
+                    "recording_upload" in excluded and "recording" in relative.parts
+                ):
                     continue
                 if asset.is_file():
                     build_data["force_include"][str(asset)] = (
