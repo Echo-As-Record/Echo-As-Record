@@ -8,6 +8,7 @@ import signal
 import sys
 import threading
 import time
+from collections.abc import Callable
 from contextlib import closing, contextmanager, nullcontext, suppress
 from functools import partial
 from pathlib import Path
@@ -75,6 +76,7 @@ def activate(
     listener_origin: str | None = None,
     device_compose: bool = False,
     device_bind: str = "127.0.0.1:0",
+    check_starting: Callable[[], None] = lambda: None,
 ):
     # The old immutable bootstrap file is still the exact identity and origin
     # binding. Add a versioned runtime alongside it; never edit or reset a login.
@@ -101,6 +103,7 @@ def activate(
     instance = marker.decode("ascii").strip()
     directory = AccountDirectory(identity)
     rows = directory.runtime_snapshot()
+    check_starting()
     root = data / "personal"
     receipt = data / "personal.json"
     expected = {
@@ -177,7 +180,9 @@ def activate(
                 if child.poll() is None:
                     child.kill()
         worker = partial(native_worker, helper, rootfs, pg)
+    check_starting()
     with open_cluster(bundle / "postgresql", root / "pg", instance) as admin:
+        check_starting()
         inv = pa.PortableInventory.model_validate(
             dict(
                 instance_id=instance,
@@ -208,9 +213,13 @@ def activate(
             )
             source = reader_source if installed and external_origin else None
             plan = modules.configure(backend, data, source=source, bundle=bundle)
+            # Let one admitted restore finish or fail. Do not interrupt a claim or
+            # image transition; unwind its owners before attempting any further work.
             for subject, state, status in rows:
                 if state == "active" and status == "ready":
+                    check_starting()
                     _restore(backend, subject)
+            check_starting()
             from .devices import attach
 
             context = (
@@ -226,6 +235,7 @@ def activate(
                 else nullcontext({})
             )
             with context as devices:
+                check_starting()
                 if reader_source is not None:
 
                     def admitted(operation, subject: str, argument):

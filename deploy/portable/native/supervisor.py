@@ -95,6 +95,7 @@ def run(paths, settings, control, contexts, read_site):
 
         activate_processor(BUNDLE, restricted or data.parent)
     activate_apps(apps, BUNDLE, restricted=restricted is not None)
+    control.check_starting()
     intake = data if restricted is None else restricted / "device/state/data"
     with bind_web(settings) as web:
         cfg = config / "api.json"
@@ -116,6 +117,7 @@ def run(paths, settings, control, contexts, read_site):
             check=True,
             stdin=subprocess.DEVNULL,
         )
+        control.check_starting()
         control.log.write("activating isolation, database and account runtimes")
         with activate(
             BUNDLE,
@@ -127,10 +129,13 @@ def run(paths, settings, control, contexts, read_site):
             external_origin=settings.origin,
             listener_origin=settings.url,
             device_bind=settings.device_bind,
+            check_starting=control.check_starting,
         ) as (app, watch, make_app):
+            control.check_starting()
             loop = WebLoop(control, read_site, make_app)
             with watch(loop) as inspect_runtime:
                 control.runtime = loop, inspect_runtime
+                control.check_starting()
                 if control.notify is None:
                     announce(settings, handoff)
                 loop.run(settings, contexts, web, app)
@@ -186,7 +191,9 @@ def manage(args, settings, contexts, read_site):
         assert paths is not None and action == "run"
         logs = private_root(state, "logs", create=True)
         log = events.EventLog(logs, settings.max_size_mb, settings.keep_files, settings.level)
-        run(paths, settings, lc.Control(settings.port, log, None), contexts, read_site)
+        control = lc.Control(settings.port, log, None)
+        with control.signals():
+            run(paths, settings, control, contexts, read_site)
         return 0
     address = lc.control_address(data)
     if action == "status":
@@ -259,7 +266,7 @@ def manage(args, settings, contexts, read_site):
         def launch(notify):
             control = lc.Control(settings.port, log, notify)
             try:
-                with control.listen(address, operation):
+                with control.signals(), control.listen(address, operation):
                     log.write(f"starting Web on port {settings.port}")
                     run(paths, settings, control, contexts, read_site)
             except (Exception, SystemExit) as exc:
