@@ -248,8 +248,10 @@ class ModuleHost:
             validate(item.options)
         elif item.options:
             return "unavailable"
-        request_id = controls.confirmed_request(name, bound)
-        if getattr(item.adapter, "CONFIRMED_REQUEST_ONLY", False) and request_id is None:
+        confirmed_only = bool(getattr(item.adapter, "CONFIRMED_REQUEST_ONLY", False))
+        request_ids = controls.confirmed_requests(name, bound)
+        request_id = request_ids[-1] if request_ids else None
+        if confirmed_only and not request_ids:
             return "idle"  # Do not open Storage or inspect history without an explicit task.
         if getattr(item.adapter, "NEEDS_POLICY_PROJECTION", False):
             projection = RuntimeLane.load(lane.root / "runtime.json")
@@ -381,7 +383,30 @@ class ModuleHost:
                     item.adapter.receive(context, inbox)
             if stopping():
                 return "stopped"
-            return item.adapter.run(context)
+            if not confirmed_only:
+                return item.adapter.run(context)
+            outcome = "idle"
+            last_non_idle: str | None = None
+            for fid in request_ids:
+                if stopping():
+                    return "stopped"
+                job_admitted = False
+
+                def job_admit() -> bool:
+                    nonlocal job_admitted
+                    if job_admitted or not authorized():
+                        return False
+                    job_admitted = True
+                    return True
+
+                outcome = item.adapter.run(replace(context, request_id=fid, admit=job_admit))
+                if outcome in {"processed", "stopped", "disabled"}:
+                    return outcome
+                if outcome != "idle":
+                    if not authorized():
+                        return outcome
+                    last_non_idle = outcome
+            return last_non_idle or outcome
 
     def _service(self, supplier, service, version, subject, controls, consumer_ok, resources, lane):
         """Task-lifetime synchronous call, never an endpoint into a provider's queue or files."""

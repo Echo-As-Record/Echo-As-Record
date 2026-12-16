@@ -126,7 +126,6 @@ def account_fixture(subject, *, end=END, registry=None):
 @pytest.mark.parametrize(
     "changes",
     [
-        {"window_end": "2026-01-02T01:00:00.000001Z"},
         {"window_end": "2026-01-02T02:00:00+01:00"},
         {"window_end": "2026-01-02T01:00:00"},
         {"window_start": END},
@@ -135,8 +134,20 @@ def account_fixture(subject, *, end=END, registry=None):
         {"allow_model_calls": False},
     ],
 )
-def test_missing_invalid_or_excessive_scope_stays_off(changes):
+def test_missing_or_invalid_scope_stays_off(changes):
     assert approved_window(SETTINGS | changes) is None
+
+
+def test_wide_standing_authorization_scope_is_accepted():
+    wide = approved_window(
+        {
+            "allow_model_calls": True,
+            "window_start": "1970-01-01T00:00:00Z",
+            "window_end": "2099-12-31T23:59:59Z",
+        }
+    )
+    assert wide is not None
+    assert wide.end - wide.start > timedelta(days=365 * 100)
 
 
 def test_authorized_manual_interval_with_account_gateway(tmp_path):
@@ -361,16 +372,33 @@ def test_exact_day_multiple_activities_pages_and_atomic_commit(monkeypatch, outc
             authorized=lambda: True,
         )
 
+    wide_scope = Interval.model_validate(
+        {"start": "1970-01-01T00:00:00Z", "end": "2099-12-31T23:59:59Z"}
+    )
+    _, overlong_remote, overlong_tasks, _ = account_fixture(
+        "day", end="2026-01-02T01:00:00.000001Z"
+    )
+    assert (
+        overlong_tasks.run_one(
+            cast(Any, model),
+            wide_scope,
+            feedback_id=overlong_remote.event.data_id,
+            subject="day",
+            admit=lambda: True,
+            authorized=lambda: True,
+        )
+        == "unavailable"
+    )
     assert (
         run_one(Interval(start=interval.start + timedelta(microseconds=1), end=interval.end))
         == "refused"
     )
     assert (
-        run_one(Interval(start=interval.start, end=interval.end + timedelta(microseconds=1)))
-        == "unavailable"
+        run_one(Interval(start=interval.start, end=interval.end - timedelta(microseconds=1)))
+        == "refused"
     )
     assert not purposes
-    assert run_one(interval) == "processed"
+    assert run_one(wide_scope) == "processed"
     state = remote.client.get_system_record(remote.event.event_id)
     assert state is not None
     if outcome == "success":

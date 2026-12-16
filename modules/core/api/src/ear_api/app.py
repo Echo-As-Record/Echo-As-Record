@@ -82,6 +82,7 @@ from ear_api.execution_journal import ExecutionJournal, JournalUnavailable
 from ear_api.location_upload import CONFIRM, LOCATION_UPLOADS, LocationConnection
 from ear_api.manual_task import (
     ManualSubmit,
+    authorize_extract_interval,
     confirmed_feedback,
     projected_window_seconds,
     saved_action,
@@ -924,10 +925,17 @@ def create_app(
                 if action is None:
                     raise GatewayError(404, "not_found")
                 selected = Interval.model_validate(parsed.command.get("interval"))
-                if selected != Interval.model_validate(action.interval.model_dump()):
-                    raise GatewayError(409, "manual_window_conflict")
+                chosen = authorize_extract_interval(
+                    worker, action, selected, conflict_code="manual_window_conflict"
+                )
                 result = confirmed_feedback(
-                    client, binding, parsed, account_controls, "activity", policy
+                    client,
+                    binding,
+                    parsed,
+                    account_controls,
+                    "activity",
+                    policy,
+                    interval=chosen,
                 )
             else:
                 result = submit_feedback(client, binding, parsed)
@@ -1302,6 +1310,14 @@ def create_app(
                         # Owner-only recovery after a lost reply or reload. Never
                         # expose another generation or use a receipt as authority.
                         row["manual_task"]["request_id"] = ticket.request_id
+                        if (
+                            ticket.interval is not None
+                            and ticket.interval.model_dump(mode="json")
+                            != row["manual_task"]["interval"]
+                        ):
+                            row["manual_task"]["requested_interval"] = ticket.interval.model_dump(
+                                mode="json"
+                            )
                         if ticket.state == "confirmed":
                             row["manual_task"]["feedback_id"] = ticket.feedback_id
             return row
@@ -1315,7 +1331,7 @@ def create_app(
             if desired.confirm is not True:
                 raise GatewayError(422, "confirmation_required")
             with remote.client(binding) as client:
-                # Identity I/O is complete. Compare the exact displayed saved selection;
+                # Identity I/O is complete. Compare the saved authorization ceiling;
                 # do not hold the shared settings lock across Storage/model network I/O.
                 policy = controls.snapshot()
                 item = catalog.get(module_id)
@@ -1325,18 +1341,29 @@ def create_app(
                 if (
                     desired.expected_revision != policy.saved(module_id).revision
                     or desired.global_revision != action.global_revision
-                    or desired.interval != action.interval
                 ):
                     raise GatewayError(409, "module_revision_conflict")
+                chosen = authorize_extract_interval(
+                    item, action, desired.interval, conflict_code="module_revision_conflict"
+                )
                 feedback = FeedbackInput.model_validate(
                     {
                         "request_id": desired.request_id,
                         "module": "extraction",
-                        "command": {"kind": "extract", "interval": action.interval.model_dump()},
+                        "command": {"kind": "extract", "interval": chosen.model_dump()},
                     }
                 )
                 return response(
-                    confirmed_feedback(client, binding, feedback, controls, module_id, policy), 202
+                    confirmed_feedback(
+                        client,
+                        binding,
+                        feedback,
+                        controls,
+                        module_id,
+                        policy,
+                        interval=chosen,
+                    ),
+                    202,
                 )
 
         @app.get(MODULE_CONTROLS)
