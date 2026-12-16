@@ -711,6 +711,30 @@ class Inbox:
         with self._connect(readonly=True) as db:
             return db.execute("SELECT coalesce(max(seq),0) FROM materials_v1").fetchone()[0]
 
+    def archived_context(
+        self, *, after: int, through: int, prefix: str
+    ) -> tuple[int, bytes] | None:
+        """Trusted local reader under account admission. Only content-addressed archives."""
+        if not getattr(self, "_sources_verified", False) or not prefix:
+            raise MaterialRejected("verified account inbox required")
+        with self._connect(readonly=True) as db:
+            row = db.execute(
+                "SELECT seq,size,digest,length(payload) AS stored FROM materials_v1 "
+                "WHERE kind='recording_context' AND target='recording_context_archive' "
+                "AND state='dispatched' AND material_id=? || digest AND seq>? AND seq<=? "
+                "ORDER BY seq LIMIT 1",
+                (prefix, after, through),
+            ).fetchone()
+            if row is None:
+                return None
+            if not 0 < row["size"] <= MAX_CONTEXT_BYTES or row["stored"] != row["size"]:
+                raise MaterialUnavailable("archive size mismatch")
+            with db.blobopen("materials_v1", "payload", row["seq"], readonly=True) as blob:
+                data = blob.read()
+            if hashlib.sha256(data).hexdigest() != row["digest"]:
+                raise MaterialUnavailable("archive integrity check failed")
+            return row["seq"], data
+
     @staticmethod
     def _head(
         db: sqlite3.Connection, target: str, *, after: int = 0, kind: str | None = None

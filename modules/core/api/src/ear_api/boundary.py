@@ -156,6 +156,12 @@ class Boundary:
         location_request = self.settings.location_upload_storage_token is not None and (
             route_path == LOCATION_UPLOADS or route_path.startswith(LOCATION_UPLOADS + "/")
         )
+        dialogue_request = (
+            self.settings.dialogue_upload_storage_token is not None
+            and method == "POST"
+            and route_path == "/v1/desktop-dialogues"
+        )
+        body_limit = 400_000 if dialogue_request else self.settings.max_body_bytes
         broker_request = self.settings.authenticated_module_center and (
             route_path == "/v1/module-center" or route_path.startswith("/v1/module-center/")
         )
@@ -171,6 +177,7 @@ class Boundary:
             or upload
             or job_status
             or location_request
+            or dialogue_request
             or broker_request
         ):
             hosts = [v.decode("latin1") for k, v in headers if k.lower() == b"host"]
@@ -190,7 +197,7 @@ class Boundary:
         lengths = [v for k, v in headers if k.lower() == b"content-length"]
         if lengths and (not lengths[0].isdigit() or len(lengths[0]) > 10):
             raise GatewayError(422, "invalid_input")
-        if not upload and lengths and int(lengths[0]) > self.settings.max_body_bytes:
+        if not upload and lengths and int(lengths[0]) > body_limit:
             raise GatewayError(413, "body_too_large")
         if lengths and any(k.lower() == b"transfer-encoding" for k, _v in headers):
             raise GatewayError(422, "invalid_input")
@@ -217,7 +224,7 @@ class Boundary:
                 if message["type"] != "http.request":
                     raise ValueError("invalid request message")
                 chunk = message.get("body", b"")
-                if len(chunks) + len(chunk) > self.settings.max_body_bytes:
+                if len(chunks) + len(chunk) > body_limit:
                     raise GatewayError(413, "body_too_large")
                 chunks.extend(chunk)
                 if not message.get("more_body", False):
@@ -240,10 +247,12 @@ class Boundary:
             # performs its existing parsing. It also protects preview/admin bodies.
             load_json_object(
                 chunks,
-                max_bytes=self.settings.max_body_bytes,
+                max_bytes=body_limit,
                 authority=False,
                 max_text_length=(
-                    ACCOUNT_MODEL_MAX_TEXT
+                    64_000
+                    if dialogue_request
+                    else ACCOUNT_MODEL_MAX_TEXT
                     if self.account_model_enabled
                     and method == "PUT"
                     and route_path == ACCOUNT_MODEL

@@ -305,8 +305,11 @@ class MultiuserSettings(ModuleTaskSettings):
                 if p is not None
             ]
             broker = account.module_center_directory
-            gps = account.location_upload_storage_token
-            if not production and (files or broker is not None or gps is not None):
+            intake_tokens = (
+                account.location_upload_storage_token,
+                account.dialogue_upload_storage_token,
+            )
+            if not production and (files or broker is not None or any(intake_tokens)):
                 raise ValueError("unsupported multiuser account configuration")
             if production and files and not lane_admins:
                 raise ValueError("private settings require an operator in the same lane")
@@ -322,8 +325,10 @@ class MultiuserSettings(ModuleTaskSettings):
                     if credential in credentials:
                         raise ValueError("aliased multiuser credentials")
                     credentials.add(credential)
-            if gps is not None:
-                credential = gps.get_secret_value()
+            for intake_token in intake_tokens:
+                if intake_token is None:
+                    continue
+                credential = intake_token.get_secret_value()
                 if credential in credentials:
                     raise ValueError("aliased multiuser credentials")
                 credentials.add(credential)
@@ -469,6 +474,7 @@ _PRODUCTION_USER_POST = frozenset(
         "/v1/recording-uploads",
         LOCATION_UPLOADS,
         LOCATION_UPLOADS + "/preview",
+        "/v1/desktop-dialogues",
     }
 )
 _PRODUCTION_PLUGINS_PAGE = re.compile(r"/plugins/(?:[A-Za-z0-9_.-]+)?")
@@ -1002,11 +1008,15 @@ def create_multiuser_app(
                     system[MODULE_CONTROLS] = internal
                 if account.model_settings_file is not None:
                     system[_GLOBAL_MODEL] = internal
-        if (
-            directory_file is not None
-            and (gps := account.location_upload_storage_token) is not None
-        ):
-            internal_digests.append(hashlib.sha256(gps.get_secret_value().encode("ascii")).digest())
+        if directory_file is not None:
+            for scoped in (
+                account.location_upload_storage_token,
+                account.dialogue_upload_storage_token,
+            ):
+                if scoped is not None:
+                    internal_digests.append(
+                        hashlib.sha256(scoped.get_secret_value().encode("ascii")).digest()
+                    )
 
     # Reuse trusted packaged presentation only. The public routes below cannot
     # reach an account or its Storage, even when account capabilities differ.
@@ -1021,6 +1031,8 @@ def create_multiuser_app(
                 {
                     "bindings": (),
                     "storage_url": "http://127.0.0.1:1",
+                    "dialogue_upload_owner": None,
+                    "dialogue_upload_storage_token": None,
                     "location_upload_owner": None,
                     "location_upload_storage_token": None,
                     "model_settings_file": None,

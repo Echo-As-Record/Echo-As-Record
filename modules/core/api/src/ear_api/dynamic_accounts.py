@@ -196,9 +196,10 @@ class DynamicAccounts:
                             value = item.get(key)
                             if isinstance(value, str) and _TOKEN.fullmatch(value):
                                 deny.add(_digest(value))
-            gps = account.get("location_upload_storage_token")
-            if isinstance(gps, str) and _TOKEN.fullmatch(gps):
-                deny.add(_digest(gps))
+            for key in ("location_upload_storage_token", "dialogue_upload_storage_token"):
+                scoped = account.get(key)
+                if isinstance(scoped, str) and _TOKEN.fullmatch(scoped):
+                    deny.add(_digest(scoped))
             if subject in self._subjects or account.keys() - _ACCOUNT_FIELDS:
                 return None
             document = _Document.model_validate(

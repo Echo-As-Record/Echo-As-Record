@@ -64,6 +64,8 @@ class Settings(BaseModel):
     recording_upload_trial_capacity: RecordingTrialCapacity | None = None
     location_upload_owner: str | None = Field(default=None, strict=True)
     location_upload_storage_token: Token | None = None
+    dialogue_upload_owner: str | None = Field(default=None, strict=True)
+    dialogue_upload_storage_token: Token | None = None
     module_settings_file: Path | None = None
     module_center_directory: Path | None = None
     authenticated_module_center: bool = Field(default=False, strict=True)
@@ -118,6 +120,22 @@ class Settings(BaseModel):
                 raise ValueError("location intake requires explicit origin and ordinary owner")
         elif self.location_upload_owner is not None:
             raise ValueError("location intake owner requires a scoped Storage credential")
+        if self.dialogue_upload_storage_token is not None:
+            secret = self.dialogue_upload_storage_token.get_secret_value()
+            if not re.fullmatch(r"[A-Za-z0-9_-]{43}", secret):
+                raise ValueError("invalid dialogue intake credential")
+            credentials.append(secret)
+            if (
+                self.test_no_auth
+                or not self.public_origin
+                or not any(
+                    b.subject == self.dialogue_upload_owner and b.role == "user"
+                    for b in self.bindings
+                )
+            ):
+                raise ValueError("dialogue intake requires an authenticated user and origin")
+        elif self.dialogue_upload_owner is not None:
+            raise ValueError("dialogue intake requires a scoped Storage credential")
         if len(set(credentials)) != len(credentials):
             raise ValueError("identity bindings must be distinct")
         if not self.test_no_auth and self.test_no_auth_role != "user":

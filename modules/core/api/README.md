@@ -519,3 +519,16 @@ ssh -N -L 127.0.0.1:18186:127.0.0.1:8086 "${EAR_API_SSH_HOST:?设置目标 SSH �
 ## 4. 验证
 
 测试入口、门控命令和覆盖范围见[实现与测试](ai-docs/implementation.md#验证)。在目标实例核对绑定、授权、回环隔离和上传路径。
+
+## 桌面 AI 对话接收
+
+`POST /v1/desktop-dialogues` 每次写入一条消息。默认关闭。单账号实例或生产多账号的静态账号配置可以开启。动态账号描述文件不接受额外上传凭据。
+
+1. 在账号独立的 Storage 注册 `desktop_dialogue` 来源，签发专用非管理员身份，按 `EAR_SOURCE_EVIDENCE_PRINCIPALS` 的现有格式登记渠道和 principal UUID。不要复用 API 或其他账号的令牌。
+2. 在受保护的 API 配置中设置 `public_origin`、`dialogue_upload_owner`（普通用户的 subject）和 `dialogue_upload_storage_token`（上述渠道的 Storage 令牌）。有该配置的账号可在 `GET /v1/session` 返回中看到 `desktop_dialogues`。公共多账号会话不展示此能力。
+3. 桌面主进程通过 HTTPS 携带登录 Bearer 和同源 Origin，发送 `application/json`。请求体遵守 `EvidenceSubmission`。`source_id` 为 `codex:`、`claude:` 或 `json:` 加 64 位小写十六进制摘要，修订号为 1，起止时间为同一个 UTC 时间点。`kind` 使用 `text` 表示提问、`context` 表示回复。每条最多 64,000 个字符，整个请求体最多 400,000 字节。
+4. API 核对账号后使用固定渠道向 Storage 写入。201 `written` 和 200 `deduplicated` 均返回记录 ID。409 表示同一修订发生冲突。回执只表示原始证据已入库。
+
+若要生成笔记和待办，需要通用提取任务启用 `source_evidence` 并具备读取权限和适用规则。助手上下文无法单独支撑活动。默认活动时长门槛为 10 分钟，按被引用的有效证据跨度计算。短对话即使写入成功也可能没有对应活动。
+
+使用 `python -m pytest modules/core/api/tests/test_desktop_dialogues.py` 验证权限、来源、长度限制、多账号隔离、冲突和回执。
