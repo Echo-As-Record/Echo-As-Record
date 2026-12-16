@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -225,13 +225,27 @@ class _Revoked(Exception):
 class ModuleHost:
     """One pass per enabled account/module in rotation. No model work under policy locks."""
 
-    def __init__(self, backend, directory, data: Path, catalog, installed):
+    def __init__(
+        self,
+        backend,
+        directory,
+        data: Path,
+        catalog,
+        installed,
+        *,
+        stopping: Callable[[], bool] = lambda: False,
+    ):
         self.backend, self.directory, self.data = backend, directory, data
         self.catalog, self.installed = catalog, tuple(installed)
         self.sockets = PrivateStorageRoot(backend.sockets)
         self.stop = threading.Event()
+        self._owner_stopping = stopping
         self.active: set[tuple[str, str]] = set()
         self.status: dict[tuple[str, str], str] = {}
+
+    def _stopping(self) -> bool:
+        # Admission closes at stop intent, even while Web or account checks drain.
+        return self.stop.is_set() or self._owner_stopping()
 
     def invoke(self, item: Installation, subject: str, live) -> str:
         lane = live[0]
@@ -261,7 +275,7 @@ class ModuleHost:
         admitted = False
 
         def stopping():
-            return self.stop.is_set() or self.backend.live.get(subject) is not live
+            return self._stopping() or self.backend.live.get(subject) is not live
 
         @contextmanager
         def fence():
@@ -285,6 +299,9 @@ class ModuleHost:
                         or policy.saved(name).revision != bound.account_settings.revision
                     )
                 ):
+                    raise _Revoked
+                # Policy reads can block; stop intent is independent of these locks.
+                if stopping():
                     raise _Revoked
                 yield
 
@@ -452,7 +469,7 @@ class ModuleHost:
                 for item in self.installed:
                     if not callable(getattr(item.adapter, "run", None)):
                         continue  # A service-only registration is not a scheduled job.
-                    if self.stop.is_set():
+                    if self._stopping():
                         return
                     try:
                         result = self.invoke(item, subject, live)
@@ -516,12 +533,12 @@ def configure(backend, data: Path, *, source=None, bundle: Path | None = None):
 
 
 @contextmanager
-def running(backend, directory, data: Path, plan):
+def running(backend, directory, data: Path, plan, stopping: Callable[[], bool]):
     catalog, installed = plan
     if not installed:
         yield None
         return
-    host = ModuleHost(backend, directory, data, catalog, installed)
+    host = ModuleHost(backend, directory, data, catalog, installed, stopping=stopping)
     thread = threading.Thread(target=host.supervise, name="portable-modules")
     thread.start()
     try:

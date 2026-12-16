@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import platform
 import signal
+import sys
 import threading
-from contextlib import closing, contextmanager, nullcontext
+import time
+from contextlib import closing, contextmanager, nullcontext, suppress
 from functools import partial
 from pathlib import Path
 
@@ -288,28 +290,47 @@ def activate(
                 yield app, partial(_watch, backend, directory, data=data, plan=plan), make_app
 
 
+_DRAIN_REPORT_SECONDS = 5
+
+
 @contextmanager
 def _watch(backend: Backend, directory: AccountDirectory, server, *, data: Path, plan):
     stop = threading.Event()
     failed = threading.Event()
     failures = []
+    stage = "account-monitor"
+
+    def stopping() -> bool:
+        # Native passes the stable WebLoop, not the replaceable listener. A reload
+        # must not withdraw admission. Keep the lanes alive until Web has drained.
+        return stop.is_set() or server.should_exit
+
+    def fail(exc: Exception):
+        failures.append(exc.__traceback__)
+        failed.set()
+        server.should_exit = True
 
     def monitor():
+        nonlocal stage
         try:
-            with modules.running(backend, directory, data, plan):
-                reconcile()
+            with modules.running(backend, directory, data, plan, stopping):
+                try:
+                    reconcile()
+                except Exception as exc:
+                    # Notify Web before __exit__ waits for an admitted module.
+                    fail(exc)
+                finally:
+                    stage = "module-drain"
         except Exception as exc:
-            failures.append(exc.__traceback__)
-            failed.set()
-            server.should_exit = True
+            fail(exc)
         finally:
             # Linux PDEATHSIG follows the *thread* that launched Bubblewrap.
             # Drain its children cooperatively while that thread is still alive.
+            stage = "account-close"
             try:
                 backend.close()
             except Exception as exc:
-                failures.append(exc.__traceback__)
-                failed.set()
+                fail(exc)
 
     def reconcile():
         while not stop.wait(0.5):
@@ -320,15 +341,22 @@ def _watch(backend: Backend, directory: AccountDirectory, server, *, data: Path,
                     owned.close()
                 else:
                     healthy()
+            if stopping():
+                continue  # Keep checking existing lanes during Web drain, but start no new ones.
             for subject, state, status in directory.runtime_snapshot():
+                if stopping():
+                    break
                 if state == "active" and status == "ready" and subject not in backend.live:
                     _restore(backend, subject)
-            if directory.pending_initializations():
+            if stopping():
+                continue
+            # Directory reads may have waited on a writer. Recheck before provisioning.
+            if directory.pending_initializations() and not stopping():
                 pa.reconcile_once(
                     pa.PortableConfig(backend.inventory),
                     directory,
                     backend,
-                    stopping=stop.is_set,
+                    stopping=stopping,
                 )
 
     def inspect_runtime():
@@ -358,7 +386,17 @@ def _watch(backend: Backend, directory: AccountDirectory, server, *, data: Path,
         yield inspect_runtime
     finally:
         stop.set()
-        thread.join()
+        # Observe slow handoffs without imposing a new deadline or abandoning live owners.
+        started = time.monotonic()
+        reported = None
+        while thread.is_alive():
+            thread.join(timeout=_DRAIN_REPORT_SECONDS)
+            current = stage
+            if thread.is_alive() and current != reported:
+                elapsed = int((time.monotonic() - started) * 1000)
+                with suppress(OSError, ValueError):
+                    print(f"shutdown waiting stage={current} elapsed_ms={elapsed}", file=sys.stderr)
+                reported = current
         if failed.is_set():
             # Preserve the first failing location for the launcher's redacted diagnostic,
             # never the worker's exception message (which may contain account data).

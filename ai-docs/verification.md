@@ -35,6 +35,17 @@ uv run pytest -q tests/test_architecture_boundaries.py tests/test_portable_split
 - [分离组合](../tests/test_portable_split_architecture.py)：时序记录、活动与笔记、录音三项开关共八种，检查源码与暂存 sdist 的打包结果、保留与移出资源不重叠且按字节还原完整集合。模拟依赖安装与录音 wheel 文件树，实际调用构建钩子、应用制包和处理器分离函数。另向宿主、账号及两棵设备树注入活动子工具残留，验证拒绝而非静默清理。
 - [Portable CI](../.github/workflows/portable.yml) 的普通原生任务先在独立环境预热公开依赖，再用同一 uv 缓存[往返安装真实应用 wheel](../tests/test_restricted_reader_build.py)。修改制品输入或构建入口时同步检查工作流路径过滤。此项不替代下文的真实发行、受限实例、设备及推理验收；缺归档跳过不能算通过。
 
+### M1-04：停机交接与回收
+
+```sh
+uv run pytest -q tests/test_portable_shutdown.py tests/test_restricted_supervision.py \
+  tests/test_portable_native_network.py tests/test_portable_optional_accounts.py
+```
+
+- [受控停机测试](../tests/test_portable_shutdown.py)使用两个合成账号、真实监督和调度线程、临时 Unix 监听端点。策略和外部服务用替身。分别在策略读取、账号枚举、任务执行和关闭中暂停，检查整机停机不再准入、仅重载 Web 不误停、任务返回前资源未释放、结果不明不重放，以及关闭一户出错仍尝试关闭另一户。替换后的文件不属于原监听者。
+- [账号监督](../deploy/portable/control.py)在 Web 运行循环退出、开始等待监督线程后，每 5 秒采样，仍在等待时每个阶段最多报告一次 `shutdown waiting`。`account-monitor` 是账号检查或开通尚未返回，`module-drain` 是等待模块线程，`account-close` 是关闭账号后端。`elapsed_ms` 从开始等待监督线程算起，不是单阶段时长。短阶段可能不出现；无日志不等于成功。此处不涵盖 Web 自身等待、后续数据库退出或外层进程回收。
+- [受限入口](../deploy/portable/native/restricted.py)的宽限期测试使用进程替身，不等待 120 秒。不能由此推断真实服务、超长推理或跨镜像升级已实测；不得按日志自动清理端点或重放任务。运行真实制品测试另见下文。
+
 ## 官方应用独立安装
 
 [设计](../docs/design/module-lifecycle.md)与[安装流程](../deploy/portable/native/README.md#最小发行与模块安装)。按[客户端兼容基线](earmod-client-compatibility.md)分别核对协议和设备持久状态。默认测试使用合成数据，[隔离 API 历史测试](../tests/test_earmod_history.py)验证从独立 wheel 加载、旧网址和转写修订。真实发布包另验：
