@@ -300,6 +300,32 @@ def test_package_presence_is_not_a_grant(provisioned, tmp_path):
             installed(entry | invalid)
 
 
+def test_legacy_grant_never_even_loads_a_new_worker(monkeypatch):
+    from ear_api.managed_extensions import load_managed_catalog
+
+    monkeypatch.syspath_prepend(str(DEPLOY / "account-runtime"))
+    monkeypatch.syspath_prepend(str(DEPLOY))
+    modules = importlib.import_module("portable.modules")
+    catalog = load_managed_catalog(None, (), workers={"activity"})
+    assert "activity" in catalog
+    loaded = []
+    resolve = modules.provider
+
+    def track(key):
+        loaded.append(key)
+        return resolve(key)
+
+    monkeypatch.setattr(modules, "provider", track)
+    legacy = {
+        "version": 1,
+        "modules": {key: {"accept_new": True, "options": {}} for key in catalog},
+    }
+    (recording,) = modules.installations(legacy, catalog, source=None)
+    assert loaded == ["recording_upload"]
+    assert recording.identifier == "recording_upload"
+    assert recording.granted == {"storage.recording_publish": 1}
+
+
 def test_unseen_service_pair_is_release_and_account_bound(provisioned, tmp_path, monkeypatch):
     """Two unknown package names, no new host code, no shared writer credentials."""
     from dataclasses import replace

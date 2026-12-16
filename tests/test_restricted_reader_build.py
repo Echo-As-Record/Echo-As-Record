@@ -9,7 +9,6 @@ import runpy
 import stat
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -22,7 +21,6 @@ from tools.build_earmod import build as build_app
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = ROOT / "deploy/portable/native"
 BUILD = runpy.run_path(str(NATIVE / "build.py"))
-WEB = ROOT / "modules/core/stock_web"
 ACTIVITY = "activity_notes"
 READER = "sequential_records"
 
@@ -180,42 +178,6 @@ def test_never_publish_or_trim_a_contaminated_tree(tmp_path, tree, app, artifact
         BUILD["finish_split"](tmp_path, [app], restricted=True)
     assert leak.is_dir()
     assert not list(tmp_path.rglob("ear_restricted_apps.py"))
-
-
-@pytest.mark.parametrize("apps", [[], [READER], [ACTIVITY], [ACTIVITY, READER]])
-def test_stock_web_hook_filters_checkout_and_staged_assets(tmp_path, monkeypatch, apps):
-    monkeypatch.setitem(
-        sys.modules,
-        "hatchling.builders.hooks.plugin.interface",
-        SimpleNamespace(BuildHookInterface=object),
-    )
-    hook = runpy.run_path(str(WEB / "hatch_build.py"))["WebAssetsBuildHook"]
-    keys = tomllib.loads((WEB / "pyproject.toml").read_text())["tool"]["uv"]["cache-keys"]
-
-    def resources(root, target="wheel"):
-        included = {}
-        hook.initialize(
-            SimpleNamespace(root=root, target_name=target), "standard", {"force_include": included}
-        )
-        return included
-
-    for key in ("EAR_STOCK_WEB_SEPARATE_READER", "EAR_STOCK_WEB_SEPARATE_ACTIVITY"):
-        assert {"env": key} in keys
-        monkeypatch.delenv(key, raising=False)
-    for source, name in resources(WEB, "sdist").items():
-        dest = tmp_path / name
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(Path(source).read_bytes())
-    monkeypatch.setenv("EAR_STOCK_WEB_SEPARATE_READER", str(int(READER in apps)))
-    monkeypatch.setenv("EAR_STOCK_WEB_SEPARATE_ACTIVITY", str(int(ACTIVITY in apps)))
-    included = set(resources(WEB).values())
-    assert set(resources(tmp_path).values()) == included
-    assert any("sequential_records/" in path for path in included) == (READER not in apps)
-    assert any("activity_notes/web/" in path for path in included) == (ACTIVITY not in apps)
-    assert any(path.endswith("/activity/manifest.json") for path in included) == (
-        ACTIVITY not in apps
-    )
-    assert any("preprocessing/recording/" in path for path in included)
 
 
 @pytest.mark.skipif(

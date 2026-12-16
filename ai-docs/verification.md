@@ -20,6 +20,21 @@ based-on: 已采纳 MVP 工作分解、README 提交前规范与服务端重构 
 
 [耗时权重](../tools/ci_pytest_weights.json)只影响分配，不决定覆盖。排查长尾时查看每片 `--durations` 日志和 JUnit 工件；优先用成功完整运行的持续时间调权重。比较优化前后时，同时报告 workflow 从创建到 `check` 完成的墙钟时间、pytest 各分片从最早开始到最晚结束的墙钟时间，以及最长分片和用例状态；不要把并行用例的耗时相加当作 PR 等待时间。
 
+### M0-02：模块边界与制品归属
+
+在根目录的完整开发环境运行。以下检查随默认 pytest 分片执行，不需要安装私有 SDK、模型或启动服务：
+
+```sh
+uv run pytest -q tests/test_architecture_boundaries.py tests/test_portable_split_architecture.py \
+  tests/test_portable_optional_accounts.py modules/core/api/tests/test_application_queries.py
+```
+
+- [依赖边界](../tests/test_architecture_boundaries.py)：按 uv 工作区成员的 `src` 目录识别导入根，检查框架、公共契约与其他业务单元指向业务实现的静态绝对导入（含局部导入和类型检查）。同一个业务目录下的子工具归同一单元；录音、位置的独立契约和录音接口不是处理器实现。另查 Portable 中非验收、非测试 Python 文件的同类导入。静态检查不覆盖动态加载、脚本字符串、未登记目录、前端及进程间通信。
+- 对照的是「源文件 → 目标模块」和「声明包、必装或具体 extra → 目标发行包」，不是总数。现有例外限于上传状态投影、运维分派、兼容收件与 API 发行组合。删除或迁出旧边时同步删除对应例外；新边先核对能否改用已有契约或宿主注入，确需保留时在 PR 写明所属方、适用范围与退出条件，不重生成整份基线。测试例外不是运行授权。
+- 对照本仓库清单、`ear.builtin.v1` 入口、官方查询上限和实际 `.earmod`。这些集合职责不同：位置页面无该入口；设备、活动内部工具不是独立应用。工作区入口与安装元数据不一致时先核对 `uv sync --locked`。另测[旧执行授权](../tests/test_portable_optional_accounts.py)不能触发新 worker 的提供者查找，[回执入口](../modules/core/api/tests/test_application_queries.py)拒绝外部冒名或其他辅助模块借用。
+- [分离组合](../tests/test_portable_split_architecture.py)：时序记录、活动与笔记、录音三项开关共八种，检查源码与暂存 sdist 的打包结果、保留与移出资源不重叠且按字节还原完整集合。模拟依赖安装与录音 wheel 文件树，实际调用构建钩子、应用制包和处理器分离函数。另向宿主、账号及两棵设备树注入活动子工具残留，验证拒绝而非静默清理。
+- [Portable CI](../.github/workflows/portable.yml) 的普通原生任务先在独立环境预热公开依赖，再用同一 uv 缓存[往返安装真实应用 wheel](../tests/test_restricted_reader_build.py)。修改制品输入或构建入口时同步检查工作流路径过滤。此项不替代下文的真实发行、受限实例、设备及推理验收；缺归档跳过不能算通过。
+
 ## 官方应用独立安装
 
 [设计](../docs/design/module-lifecycle.md)与[安装流程](../deploy/portable/native/README.md#最小发行与模块安装)。按[客户端兼容基线](earmod-client-compatibility.md)分别核对协议和设备持久状态。默认测试使用合成数据，[隔离 API 历史测试](../tests/test_earmod_history.py)验证从独立 wheel 加载、旧网址和转写修订。真实发布包另验：
