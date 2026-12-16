@@ -7,6 +7,7 @@ import hashlib
 import http.client
 import json
 import os
+import signal
 import socket
 import ssl
 import struct
@@ -93,6 +94,10 @@ def web_live(port, bind="127.0.0.1", url=None, tls=None):
         conn.close()
 
 
+class _StartupCancelled(Exception):
+    """Raised only at explicit activation boundaries, never by a signal handler."""
+
+
 class Control:
     def __init__(self, port, log, notify):
         self.port = port
@@ -106,6 +111,36 @@ class Control:
         self.runtime: tuple[Any, Callable] | None = None
         self.failed = False
         self.stopping = False
+
+    def request_stop(self, *_):
+        self.stopping = True
+        if self.runtime:
+            self.runtime[0].should_exit = True
+
+    def check_starting(self):
+        if self.failed:
+            raise LifecycleError("service checks failed; check logs")
+        if self.stopping:
+            raise _StartupCancelled
+
+    @contextlib.contextmanager
+    def signals(self):
+        # Cover acquisition and teardown as well as every Web generation. Signals
+        # only set flags: never unwind a database write or a partially acquired lane.
+        def reload_web(*_):
+            if self.runtime and not self.stopping:
+                self.runtime[0].reload_requested = True
+
+        with contextlib.ExitStack() as stack:
+            for sig, handler in (
+                (signal.SIGTERM, self.request_stop),
+                (signal.SIGINT, self.request_stop),
+                (signal.SIGHUP, reload_web),
+            ):
+                previous = signal.signal(sig, handler)
+                stack.callback(signal.signal, sig, previous)
+            with contextlib.suppress(_StartupCancelled):
+                yield
 
     def snapshot(self):
         site, probe = self.endpoint or (None, None)
@@ -128,6 +163,8 @@ class Control:
             )
         except Exception:
             return dict(result, status="degraded")
+        if self.stopping:
+            return dict(result, status="stopping")
         return dict(
             result,
             status="running" if web and database and provisioner else "degraded",
@@ -144,6 +181,8 @@ class Control:
                     if self.snapshot()["status"] != "running" or self.runtime[0].should_exit:
                         raise LifecycleError("startup probe failed")
                     self.log.write("Web, PostgreSQL and provisioner ready")
+                    if self.stopping:
+                        return  # Never acknowledge a start cancelled during the readiness check.
                     if self.notify is not None:
                         self.notify.sendall(b"ready")
                         self.notify.close()
@@ -166,14 +205,11 @@ class Control:
                         conn.sendall(b"requested")
                     elif action == b"stop" and self.ready and self.runtime and not self.stopping:
                         self.stop_reply = conn.dup()
-                        self.stopping = True
-                        self.runtime[0].should_exit = True
+                        self.request_stop()
         except Exception:
             if not self.done.is_set():
                 self.failed = True
-                self.stopping = True
-                if self.runtime:
-                    self.runtime[0].should_exit = True
+                self.request_stop()
 
     @contextlib.contextmanager
     def listen(self, address, operation):

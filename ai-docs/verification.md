@@ -49,6 +49,30 @@ uv run pytest -q tests/test_portable_shutdown.py tests/test_restricted_shutdown.
 - `reason=clean` 表示本项正常。`early-exit` 是私有服务在轮到它之前已返回 0；`nonzero`、`signal`、`timeout`、`unconfirmed` 分别表示非零退出、信号终止、超时、无法确认。即使超时后取到 0 也不算成功。某项失败后仍看后续各项；不能以最后一条 `clean` 或没有日志代替[启动器退出结果](../deploy/portable/native/README.md#已有-docker-容器内运行独立构建选项)。
 - [外层回归](../tests/test_restricted_shutdown.py)向真实回收栈注入四个非特权 Python 子进程，握手后分别验证应用正常返回、非零、信号和忽略停止请求。仅在超时用例缩短等待；另用替身验证原有 120 秒参数、提前退出、多项失败和日志不可写。不执行特权启动，不证明孙进程、真实服务、超长推理或跨镜像升级已验收；不得按日志自动清理端点或重放任务。运行真实制品测试另见下文。
 
+### M1-05：受限实例跨版本演练
+
+先运行 `uv run pytest -q tests/test_portable_native_startup.py tests/test_portable_native_lifecycle.py tests/test_portable_native_network.py tests/test_portable_shutdown.py tests/test_restricted_shutdown.py`。[启动期信号回归](../tests/test_portable_native_startup.py)用真实信号、临时账号目录和服务替身，在数据库进入、首户与末户恢复、Web 交接和清理期间请求停止；验证不继续开下一户、不确认就绪、真实失败仍传播、处理器恢复以及停止优先于重载。
+
+[跨版本验收程序](../deploy/portable/native/accept_restricted_upgrade.py)只在一次性、断网、无既有状态的 Linux 测试容器中运行。按[命名实例](../deploy/portable/native/README.md#同一容器中的命名实例)分别从两个可信提交构建公开捆绑包：`--restricted --instance next:1 --without-earlink`，不选模型、独立制品或私有 SDK。首组基线为 #98 `d599451` → #108 `31bfd2b`，两版账号镜像必须不同。核对两个包的 SHA-256 与完整源码提交；不要使用生产备份、凭据或真实材料。
+
+每个场景使用全新容器，沿用[受限测试镜像](../deploy/portable/native/Dockerfile.restricted-test)的 Debian 基线和 `ear-next` 身份。使用 `--rm --init --network=none --security-opt=no-new-privileges`，仅保留该发行要求的容器能力。不得挂载宿主状态、Docker 套接字或可写源码。把两份归档各去掉顶层目录，保留权限，按旧、新依次解压到容器内 `/opt/ear-next`、`/opt/candidate`。在根用户控制的 `/driver` 下放置已审核的验收程序，另复制候选包的 `python` 目录到该目录，确保验收进程不依赖待切换的程序目录。在容器内执行一次：
+
+```sh
+# OLD_SHA、NEW_SHA 是各自完整的 Git 提交 ID；每次选择一个 MODE。
+EAR_DISPOSABLE_CONTAINER=yes timeout 700 /driver/python/bin/python3.12 -IBSu \
+  /driver/accept_restricted_upgrade.py "$OLD_SHA" "$NEW_SHA" "$MODE"
+```
+
+| MODE | 检查和判定 |
+|---|---|
+| `upgrade` | 五个合成账号各写一条反馈。旧版开始接收 WAV 后请求停机，等监听关闭再传完请求体，要求返回 202。核对旧进程退出、私有端点、保留身份下的进程和 `pg_controldata` 后才换包。先占用 Web 端口验证拒绝，再启动候选版并同版重启。 |
+| `partial` | 在上述场景中另占用第二户的 NATS 端口。要求启动失败、仅一户切换镜像、资源正常释放。解除冲突后重试**同一候选版**，不回写旧快照。 |
+| `interrupt-old` / `interrupt-new` | 分别在旧版重启或新版首次恢复时，等首个 Storage 端点出现、Web 尚未监听，只向本次启动器发 SIGTERM。最多再观察 3 秒；若仍有进程或端点则验收返回 2，不切换、不重试、不按 UID 清理，直接销毁测试容器。启动器自身的退出码与验收码分开记录；非零不是通过。 |
+
+用 #98 → #108 对照时，两种中断场景均应复现残留。复测修复时保持同一个 #98 包和验收程序，仅替换候选包及其对应提交：`interrupt-old` 仍应暴露旧版缺陷，不能算作通过；`interrupt-new` 必须正常退出、没有残留且数据库控制状态为 `shut down`。中断场景不在原容器里试图恢复。
+
+成功切换及重启须保留集群身份、管理员交接、原账号凭据、偏好、授权和状态目录，五户镜像一致且不同于旧版。逐户验证反馈读取及 20 种跨户拒绝，核对新旧查询入口、排队录音与重复上传的同一回执。这里验证的是**在途收件**，不是在途推理；也不验证旧程序读取新版写入或自动回滚。故障复现与下一步见[路线图](../docs/proposals/incremental-refactor.md#m1-05)。
+
 ## 官方应用独立安装
 
 [设计](../docs/design/module-lifecycle.md)与[安装流程](../deploy/portable/native/README.md#最小发行与模块安装)。按[客户端兼容基线](earmod-client-compatibility.md)分别核对协议和设备持久状态。默认测试使用合成数据，[隔离 API 历史测试](../tests/test_earmod_history.py)验证从独立 wheel 加载、旧网址和转写修订。真实发布包另验：

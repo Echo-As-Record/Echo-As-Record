@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import signal
 import socket
 import ssl
 from dataclasses import replace
@@ -61,9 +60,19 @@ class WebLoop:
         self.read_site = read_site
         self.make_app = make_app
         self.reload_requested = False
-        self.should_exit = False
         self.server = None
         self.pending: tuple[Settings, Contexts | None, socket.socket, ASGIApp] | None = None
+
+    @property
+    def should_exit(self):
+        # The monitor can see a stop even before this loop is published in control.runtime.
+        return self.control.stopping
+
+    @should_exit.setter
+    def should_exit(self, value):
+        self.control.stopping = value
+        if value and self.server is not None:
+            self.server.should_exit = True
 
     @property
     def started(self):
@@ -98,56 +107,40 @@ class WebLoop:
                 else:
                     self.server.should_exit = True
 
-        def stop(*_):
-            self.should_exit = True
-            if self.server:
-                self.server.should_exit = True
-
-        def reload_web(*_):
-            self.reload_requested = True
-
-        # Signal handling spans the drain/start gap. A stop always wins over a reload.
+        # Instance control owns the signal handlers, including between listeners.
         class Server(uvicorn.Server):
             @contextlib.contextmanager
             def capture_signals(self):
                 yield
 
-        with contextlib.ExitStack() as stack:
-            for sig, handler in (
-                (signal.SIGTERM, stop),
-                (signal.SIGINT, stop),
-                (signal.SIGHUP, reload_web),
-            ):
-                previous = signal.signal(sig, handler)
-                stack.callback(signal.signal, sig, previous)
-            try:
-                while not self.should_exit:
-                    with web:
-                        config = uvicorn.Config(
-                            app,
-                            access_log=False,
-                            log_level="warning",
-                            proxy_headers=False,
-                            ws="none",
-                            timeout_graceful_shutdown=35,
-                            callback_notify=tick,
-                            timeout_notify=1,
-                            ssl_context_factory=(lambda *_, ctx=contexts[0]: ctx)
-                            if contexts
-                            else None,
-                        )
-                        self.control.endpoint = site, contexts[1] if contexts else None
-                        self.server = Server(config)
-                        self.server.run(sockets=[web])
-                        if not self.server.started:
-                            raise RuntimeError("Web startup failed")
-                    if self.pending is None or self.should_exit:
+        try:
+            while not self.should_exit:
+                with web:
+                    config = uvicorn.Config(
+                        app,
+                        access_log=False,
+                        log_level="warning",
+                        proxy_headers=False,
+                        ws="none",
+                        timeout_graceful_shutdown=35,
+                        callback_notify=tick,
+                        timeout_notify=1,
+                        ssl_context_factory=(lambda *_, ctx=contexts[0]: ctx) if contexts else None,
+                    )
+                    self.control.endpoint = site, contexts[1] if contexts else None
+                    self.server = Server(config)
+                    if self.should_exit:
                         break
-                    site, contexts, web, app = self.pending
-                    self.pending = None
-                    self.control.log.write(f"restarting Web only on port {site.port}")
-            finally:
-                web.close()
-                if self.pending is not None:
-                    self.pending[2].close()
-                self.control.stopping = True
+                    self.server.run(sockets=[web])
+                    if not self.server.started:
+                        raise RuntimeError("Web startup failed")
+                if self.pending is None or self.should_exit:
+                    break
+                site, contexts, web, app = self.pending
+                self.pending = None
+                self.control.log.write(f"restarting Web only on port {site.port}")
+        finally:
+            web.close()
+            if self.pending is not None:
+                self.pending[2].close()
+            self.control.stopping = True
