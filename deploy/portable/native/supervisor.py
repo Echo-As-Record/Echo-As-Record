@@ -90,6 +90,10 @@ def run(paths, settings, control, contexts, read_site):
             apps = restricted / "official"
     elif os.path.lexists(data.with_name("official")):
         apps = private_root(data.parent.parent, "official", create=False)
+    if (BUNDLE / "native-processor.json").is_file():
+        from ear_native_pack import activate as activate_processor
+
+        activate_processor(BUNDLE, restricted or data.parent)
     activate_apps(apps, BUNDLE, restricted=restricted is not None)
     intake = data if restricted is None else restricted / "device/state/data"
     with bind_web(settings) as web:
@@ -194,7 +198,7 @@ def manage(args, settings, contexts, read_site):
             operation.bind(address + "-operation")
         except OSError as exc:
             raise lc.LifecycleError("another lifecycle command is in progress") from exc
-        if action == "module":
+        if action in ("module", "processor"):
             from ear_api.official_apps import InstallationError
             from ear_api.official_apps import manage as manage_apps
 
@@ -206,6 +210,16 @@ def manage(args, settings, contexts, read_site):
                         raise lc.LifecycleError(
                             "stop this instance before changing applications"
                         ) from exc
+                if action == "processor":
+                    if not (BUNDLE / "native-processor.json").is_file():
+                        raise lc.LifecycleError("not a split processor release")
+                    from ear_native_pack import Slot
+
+                    try:
+                        print(Slot(BUNDLE, data.parent).manage([args.operation, args.target]))
+                    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                        raise lc.LifecycleError("offline processor command rejected") from exc
+                    return 0
                 root = private_root(data.parent.parent, "official", create=True)
                 try:
                     print(manage_apps(root, BUNDLE, args.operation, args.target))
@@ -269,10 +283,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument(
         "action",
-        choices=("run", "start", "restart", "reload", "stop", "status", "logs", "module"),
+        choices=(
+            "run",
+            "start",
+            "restart",
+            "reload",
+            "stop",
+            "status",
+            "logs",
+            "module",
+            "processor",
+        ),
         default="run",
         nargs="?",
     )
+    if sys.argv[1:2] == ["processor"]:
+        parser.add_argument(
+            "operation", choices=("info", "install", "enable", "disable", "uninstall")
+        )
+        parser.add_argument("target", help="absolute .earpack for install, otherwise processor ID")
     if sys.argv[1:2] == ["module"]:
         parser.add_argument(
             "operation", choices=("list", "info", "install", "enable", "disable", "uninstall")
@@ -286,6 +315,8 @@ def main():
     parser.add_argument("--tail", type=int, help="last N events (default 50)")
     parser.add_argument("-f", "--follow", action="store_true", help="follow logs")
     args = parser.parse_args()
+    if args.action == "processor" and not hasattr(args, "operation"):
+        parser.error("use ear processor OPERATION TARGET")
     if args.action == "module" and (
         not hasattr(args, "operation") or (args.operation == "list") != (args.target is None)
     ):

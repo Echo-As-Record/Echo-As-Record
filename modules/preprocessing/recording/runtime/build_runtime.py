@@ -9,6 +9,7 @@ import json
 import os
 import platform
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -33,17 +34,22 @@ def check_profile(cuda: bool, restricted: bool, npu: bool) -> None:
     check_host(cuda)
 
 
-def interpreter(root: Path) -> None:
+def interpreter(root: Path, *, proxy_source: Path | None = None) -> None:
     if sys.version_info[:2] != (3, 12):
         raise RuntimeError("build with the release Python 3.12")
-    base = Path(sys.base_prefix)
+    base = proxy_source if proxy_source is not None else Path(sys.base_prefix)
     (root / "python/bin").mkdir(parents=True)
     shutil.copy2(base / "bin/python3.12", root / "python/bin/python3.12")
-    shutil.copytree(
-        base / "lib/python3.12",
-        root / "python/lib/python3.12",
-        ignore=shutil.ignore_patterns("site-packages", "ensurepip", "__pycache__", "*.pyc", "test"),
-    )
+    ignore = ["site-packages", "ensurepip", "__pycache__", "*.pyc", "test"]
+    ignore.extend(("ear_native_pack.py", "ear_restricted_apps.py"))
+    if proxy_source is not None:
+        # Keep the host's administrative helpers out of the relay interpreter.
+        ignore.extend(("ear_*", "ear-*"))
+    stdlib = Path("lib/python3.12")
+    shutil.copytree(base / stdlib, root / "python" / stdlib, ignore=shutil.ignore_patterns(*ignore))
+    if proxy_source is not None:
+        for name in ("ear_instance.py", "ear-instance.txt"):
+            shutil.copy2(base / stdlib / name, root / "python" / stdlib / name)
     for lib in (base / "lib").glob("libpython3.12.so*"):
         shutil.copy2(lib, root / "python/lib" / lib.name)
     if (base / "share/licenses").is_dir():
@@ -203,6 +209,44 @@ def inventory(root: Path) -> bytes:
                     f, "sha256"
                 ).hexdigest()
     return json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+
+
+def detach(bundle: Path, target: Path, *, restricted: bool) -> None:
+    """Split freshly sealed assets in a private build tree, never a live installation.
+
+    Keep both inventories byte-identical. The enclosing release must pin the
+    complete detached tree (including the extra relay Python) before shipping.
+    """
+    if bundle.is_symlink() or target.is_symlink() or not target.is_dir():
+        raise ValueError("invalid recording build directories")
+    bundle, target = bundle.resolve(strict=True), target.resolve(strict=True)
+    if bundle.is_relative_to(target) or target.is_relative_to(bundle):
+        raise ValueError("overlapping recording build directories")
+    for name in ("runtimes", "recording-jail", "python"):
+        if os.path.lexists(target / name):
+            raise ValueError("refusing to replace recording assets")
+    root = bundle / "runtimes/recording_upload"
+    jail = bundle / "recording-jail"
+    if (
+        root.parent.is_symlink()
+        or root.is_symlink()
+        or not (root / "inventory.json").is_file()
+        or os.path.lexists(jail) != restricted
+        or os.path.lexists(root / "jail.json") != restricted
+    ):
+        raise ValueError("inconsistent recording build profile")
+    if restricted:
+        work = jail / "work"
+        if jail.is_symlink() or work.lstat().st_mode != stat.S_IFDIR | 0o711 or any(work.iterdir()):
+            raise ValueError("invalid recording work directory")
+        # The sealed clients exec ../../python, not the model interpreter in
+        # the jail. Preserve the instance descriptor used to compile entry.
+        interpreter(target, proxy_source=bundle / "python")
+        inventory(target / "python")  # Normalize modes without touching jail/work.
+        jail.rename(target / "recording-jail")
+    (target / "runtimes").mkdir()
+    (target / "runtimes").chmod(0o755)
+    root.rename(target / "runtimes/recording_upload")
 
 
 def build(bundle: Path, *, cuda: bool, restricted: bool = False, npu: bool = False) -> None:

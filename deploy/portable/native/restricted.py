@@ -75,6 +75,7 @@ def check_host() -> None:
         and (
             len(sys.argv) == 1
             or (sys.argv[1:2] == ["module"] and (BUNDLE / "official-apps.json").is_file())
+            or (sys.argv[1:2] == ["processor"] and (BUNDLE / "native-processor.json").is_file())
         ),
         "dedicated launcher only",
     )
@@ -113,7 +114,9 @@ def check_host() -> None:
     for line in Path("/proc/self/mountinfo").read_text().splitlines():
         point = Path(line.split()[4])
         require(
-            not point.is_relative_to(DEVICE) and not point.is_relative_to(BASE / "pool"),
+            not point.is_relative_to(DEVICE)
+            and not point.is_relative_to(BASE / "pool")
+            and not point.is_relative_to(BASE / "processors"),
             "unexpected nested mount",
         )
     require(LIBC.prctl(38, 1, 0, 0, 0) == 0, "no_new_privs unavailable")
@@ -268,6 +271,24 @@ def main() -> None:
                     "offline module command rejected; check release, archive and state"
                 ) from None
             return
+        broker = BUNDLE / "runtimes/recording_upload/broker.py"
+        if (BUNDLE / "native-processor.json").is_file():
+            from ear_native_pack import Slot
+
+            require(not os.path.lexists(broker), "duplicate media service")
+            slot = Slot(BUNDLE, BASE)
+            if sys.argv[1:2] == ["processor"]:
+                parent = os.getpid()
+                try:
+                    print(slot.manage(sys.argv[2:], drop=lambda: drop("app", parent)))
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    raise SystemExit("offline processor command rejected") from None
+                return
+            if slot.current() == slot.on:
+                slot.verify(slot.on)
+                if slot.media:
+                    broker = slot.on / "runtimes" / slot.key / "broker.py"
+                    require(broker.is_file(), "missing media service")
         # Forward only a reload request to the already supervised app child.
         # Do not add a network-reachable or shared-UID management socket.
         reload_web = False
@@ -292,7 +313,6 @@ def main() -> None:
         )
         ready(lanes, BASE / "link/control.sock", 0o620)
         services = [lanes]
-        broker = BUNDLE / "runtimes/recording_upload/broker.py"
         if broker.is_file():
             trusted(MEDIA.parent)
             directory(MEDIA, 0o755)

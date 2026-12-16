@@ -24,6 +24,10 @@ based-on: 源材料收件基线 10f8d0d、review/refactor-docs e211491 及账号
 
 普通原生精简发行与[可选的受限分离发行](../deploy/portable/native/README.md#受限实例独立安装时序记录)将[经审核的发行策略](../modules/core/api/src/ear_api/release-applications.json)与独立制品分开。除时序记录外，普通及受限完整发行可选择[独立活动与笔记](../deploy/portable/native/README.md#单独安装活动与笔记)，保留既有捆绑发行及受管第三方扩展。`activity_notes` 用格式 2 封装查询、Web 和可选 `activity` 工作程序；时序记录保留格式 1。启用槽的随机标识参与手动回执指纹，同一实例重启不轮换，停用或移除后失效。受限实例通过停机管理员入口管理，应用降权加载；不等于已在 ARM64、私有 SDK 或昇腾环境验收。见[架构目标](../docs/design/module-lifecycle.md)、[安装](../deploy/portable/native/README.md#最小发行与模块安装)和[验收](verification.md#官方应用独立安装)。
 
+## 录音预处理独立交付
+
+普通及受限原生完整发行可[独立交付录音](../deploy/portable/native/README.md#单独安装录音预处理)。`--separate-recording` 移出录音适配器、页面和可选本地运行时，保留轻量契约、收件与策略。当前是一个审核绑定的处理器槽，不是任意第三方程序加载器。更新版本需另审发行策略，受限模式仍由宿主管理隔离媒体服务。默认捆绑版、其他部署路径和客户端协议不变。[实物验收](verification.md#录音预处理独立安装)分别检查不带模型的装卸和合成代理，不能代替目标硬件实测。
+
 ## C33–C34 架构对照
 
 源码基线为远端 `dev` 的 `ba0f798`。目标见[数据流与模块边界](../docs/design/channel-extensions.md)和[决策 C33–C34](../docs/decisions/mvp-confirmed-decisions.md#后续确认)。本节核对基线源码和清单，并区分本工作区的改动。部署状态需按实例查证。

@@ -46,6 +46,7 @@ def release(
     restricted: bool = False,
     separate_reader: bool = False,
     separate_activity: bool = False,
+    separate_recording: bool = False,
     instance: str | None = None,
     core_only: bool = False,
     recording_only: bool = False,
@@ -72,7 +73,10 @@ def release(
         raise ValueError("Ascend requires --restricted")
     if restricted and recording_runtime == "cuda":
         raise ValueError("restricted releases do not support CUDA")
-    if os.path.lexists(output):
+    if separate_recording and (core_only or recording_only):
+        raise ValueError("--separate-recording requires stock")
+    companion = output.with_name(output.name + ".recording.earpack")
+    if os.path.lexists(output) or (separate_recording and os.path.lexists(companion)):
         raise FileExistsError("refusing to overwrite release")
     earlink_checkout = device_checkout(earlink_checkout, without_earlink)
     if earlink_checkout is not None:
@@ -193,6 +197,8 @@ def release(
             extra.extend(["--recording-runtime", recording_runtime])
         if separate_reader:
             extra.append("--separate-reader")
+        if separate_recording:
+            extra.append("--separate-recording")
         if separate_activity:
             extra.append("--separate-activity")
         if recording_only:
@@ -224,14 +230,18 @@ def release(
             ],
             check=True,
         )
-        with (
-            tempfile.NamedTemporaryFile(dir=output.parent, prefix=".ear-release-") as staged,
-            (build / "native.tar.gz").open("rb") as built,
-        ):
-            shutil.copyfileobj(built, staged)
-            staged.flush()
-            os.fsync(staged.fileno())
-            os.link(staged.name, output)
+        artifacts = [(build / "native.tar.gz", output)]
+        if separate_recording:
+            artifacts.insert(0, (build / "native.tar.gz.recording.earpack", companion))
+        for source, destination in artifacts:
+            with (
+                tempfile.NamedTemporaryFile(dir=output.parent, prefix=".ear-release-") as staged,
+                source.open("rb") as built,
+            ):
+                shutil.copyfileobj(built, staged)
+                staged.flush()
+                os.fsync(staged.fileno())
+                os.link(staged.name, destination)
     print(f"Built Git commit {commit}")
 
 
@@ -277,6 +287,7 @@ if __name__ == "__main__":
         "--restricted", action="store_true", help="dedicated single-container UID profile"
     )
     p.add_argument("--instance", help="restricted release identity NAME:SLOT (example next:1)")
+    p.add_argument("--separate-recording", action="store_true")
     p.add_argument("--recording-runtime", choices=("cpu", "cuda", "npu"))
     args = p.parse_args()
     release(
@@ -293,6 +304,7 @@ if __name__ == "__main__":
         restricted=args.restricted,
         separate_reader=args.separate_reader,
         separate_activity=args.separate_activity,
+        separate_recording=args.separate_recording,
         instance=args.instance,
         recording_only=args.recording_only,
         recording_runtime=args.recording_runtime,
