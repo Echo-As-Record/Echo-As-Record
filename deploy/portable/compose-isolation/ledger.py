@@ -53,6 +53,10 @@ def grant_payload(claim: str, grant: object) -> bytes:
     return encode(grant)
 
 
+class ImageError(PermissionError):
+    """Image verification failed; never include a path in supervisor diagnostics."""
+
+
 def runtime_digest(root: Path) -> str:
     """Hash the root-owned service image, excluding only the two reserved mount points."""
     result = hashlib.sha256()
@@ -63,7 +67,7 @@ def runtime_digest(root: Path) -> str:
                 continue
             info = path.lstat()
             if info.st_uid != 0 or info.st_mode & 0o6022:
-                raise PermissionError("untrusted runtime image")
+                raise ImageError("untrusted runtime image")
             result.update(
                 os.fsencode(path.relative_to(root)) + b"\0" + str(info.st_mode).encode() + b"\0"
             )
@@ -73,7 +77,7 @@ def runtime_digest(root: Path) -> str:
                 with path.open("rb") as stream:
                     result.update(hashlib.file_digest(stream, "sha256").digest())
             else:
-                raise PermissionError("non-regular runtime image entry")
+                raise ImageError("non-regular runtime image entry")
 
     visit(root)
     return result.hexdigest()
@@ -166,7 +170,7 @@ def _transfer(source: Path, destination: Path) -> None:
             continue
         dest = destination / item.name
         if item.is_symlink() or item.lstat().st_uid != 0 or os.path.lexists(dest):
-            raise PermissionError("unsafe program transition")
+            raise ImageError("unsafe program transition")
         item.rename(dest)
         _sync(source)
         _sync(destination)
@@ -177,14 +181,14 @@ def _upgrade(root: Path, receipt: Path, old: dict, new: dict, transition: str | 
     # rename is same-volume and retries move only the remaining top-level entries.
     if transition is None:
         if runtime_digest(root) != old["image_sha256"]:
-            raise PermissionError("changed installed service")
+            raise ImageError("changed installed service")
         transition = secrets.token_hex(16)
         stage = CLAIMS / (".program-" + transition)
         stage.mkdir(mode=0o700)
         (stage / "previous").mkdir(mode=0o700)
         shutil.copytree(backend.TEMPLATE, stage / "incoming")
         if runtime_digest(stage / "incoming") != new["image_sha256"]:
-            raise PermissionError("incomplete incoming service")
+            raise ImageError("incomplete incoming service")
         _sync(stage)
         _publish(receipt, old | {"transition": transition, "target": new["image_sha256"]})
     else:
@@ -200,17 +204,17 @@ def _upgrade(root: Path, receipt: Path, old: dict, new: dict, transition: str | 
             or os.path.lexists(installing)
             or runtime_digest(incoming) != new["image_sha256"]
         ):
-            raise PermissionError("unsafe staging area")
+            raise ImageError("unsafe staging area")
         _transfer(root, previous)
         if runtime_digest(previous) != old["image_sha256"]:
-            raise PermissionError("unverified previous image")
+            raise ImageError("unverified previous image")
         incoming.rename(installing)
         _sync(stage)
     if installing.is_symlink() or runtime_digest(previous) != old["image_sha256"]:
-        raise PermissionError("invalid program transition")
+        raise ImageError("invalid program transition")
     _transfer(installing, root)
     if runtime_digest(root) != new["image_sha256"]:
-        raise PermissionError("incomplete program transition")
+        raise ImageError("incomplete program transition")
     _publish(receipt, new)
 
 
@@ -262,7 +266,7 @@ def bind(claim: str, grant: object, resume: bool, image: str) -> int:
                 raise PermissionError("only verified existing accounts may upgrade")
             _upgrade(root, receipt, old, new, transition)
         if runtime_digest(root) != image:
-            raise PermissionError("service release mismatch")
+            raise ImageError("service release mismatch")
         for name in backend._GRANT_NAMES:
             path = root / "grants" / name
             if os.path.lexists(path):
@@ -280,7 +284,7 @@ def bind(claim: str, grant: object, resume: bool, image: str) -> int:
         backend.install_lane(uid, payload)
         root = backend._service_root(uid)
         if runtime_digest(root) != image:
-            raise PermissionError("incomplete service image")
+            raise ImageError("incomplete service image")
         _sync(root)
         stream.write(encode(common | {"uid": uid}))
         stream.flush()

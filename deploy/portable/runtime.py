@@ -8,9 +8,10 @@ import os
 import socket
 import stat
 import subprocess
+import sys
 import time
 from collections.abc import Callable
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
 import httpx
@@ -325,7 +326,15 @@ class Backend:
                 check()
                 healthy()
 
-            _verify(lane, entries, storage, gateway, fence, resume=resume)
+            started = time.monotonic()
+            result = "readiness-failed"
+            try:
+                _verify(lane, entries, storage, gateway, fence, resume=resume)
+                result = "ready"
+            finally:
+                elapsed = int((time.monotonic() - started) * 1000)
+                with suppress(OSError):
+                    print(f"account {result} elapsed_ms={elapsed}", file=sys.stderr)
             fence()
             asyncio.run(
                 local._stream(

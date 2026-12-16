@@ -57,7 +57,11 @@ EAR_DISPOSABLE_CONTAINER=yes /opt/ear-next/python/bin/python3.12 -BSu /accept_re
 EAR_DISPOSABLE_CONTAINER=yes /opt/ear-next/python/bin/python3.12 -BSu /accept_restricted_processor.py
 ```
 
-核对五个账号、运行中拒绝变更、安装默认停用、首次启用、移除重装、旧上传和两条回执路径、跨账号拒绝、重复上传、时序读取和程序树摘要。独立制包另以已验证的同架构分离包为只读输入，核对原宿主不变、安装器不接受未审核的新摘要。仅在另一全新离线测试容器，使用[既有合成识别器](../deploy/portable/native/accept_guards.py)、实际隔离入口与配套测试策略构建处理器，设置 `EAR_SYNTHETIC_CPU=yes` 再运行上面的命令，检查代理篡改拒绝、两阶段调用及停用后的服务退出。不得在真实实例上运行或将合成策略用于正式包。真实模型、设备 SDK、昇腾与 CUDA 分别验证。
+无模型验收会在临时程序模板中添加 1 MiB 惰性文件，停机时改动一个字节，触发五个已有账号的真实镜像切换，再做同版重启。可在上述一次性容器中设 `EAR_UPGRADE_IMAGE_MIB=144` 增大负载（范围 1–256，按户预留新旧两份空间）。核对逐户程序版本、状态和授权目录身份、原有凭据、排队录音、新旧回执、跨账号拒绝、重复上传、时序读取及移除临时文件后的程序树摘要。运行中拒绝变更、安装默认停用、首次启用和移除重装也必须通过。
+
+[绑定调度回归](../tests/test_portable_binding.py)用同步点阻止绑定完成，同时验证已有租约仍可完成数据库、消息及模型流转发，检查排他、取消回收和停机；[账号退出回归](../tests/test_portable_service_exit.py)检查分类及脱敏。两者不依赖慢机器或真实超时。切换中断后的续跑另见[双账号跨容器演练](../deploy/portable/compose-isolation/README.md#服务模式与接入协议)。
+
+独立制包另以已验证的同架构分离包为只读输入，核对原宿主不变、安装器不接受未审核的新摘要。仅在另一全新离线测试容器，使用[既有合成识别器](../deploy/portable/native/accept_guards.py)、实际隔离入口与配套测试策略构建处理器，设置 `EAR_SYNTHETIC_CPU=yes` 再运行上面的命令，检查代理篡改拒绝、两阶段调用及停用后的服务退出。不得在真实实例上运行或将合成策略用于正式包。真实模型、设备 SDK、昇腾与 CUDA 分别验证。
 
 ## 便携发行的账号能力绑定
 
