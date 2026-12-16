@@ -24,6 +24,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import selectors
 import signal
 import struct
@@ -53,6 +54,7 @@ _LONG_PROBE_CAP = 16 << 20
 _LONG_PACKET_CAP = 90_000
 _COPY_BLOCK = 65_536
 _AAC_FRAME = 1024
+_APPLE_DELAY = 2112
 _CLOCK_SLOP = timedelta(milliseconds=1)  # Same timestamp tolerance as RecognitionProcess.
 _WAV_TYPES = ("audio/wav", "audio/x-wav")
 # Linux UAPI <linux/fcntl.h>; some Python builds omit these constants.
@@ -76,12 +78,12 @@ def _input(audio: BinaryIO, size: int) -> bytes:
     return raw
 
 
-def _mdat(source: BinaryIO, file_size: int) -> tuple[int, int]:
+def _mp4(source: BinaryIO, file_size: int) -> tuple[tuple[int, int], tuple[int, int]]:
     # Every byte of the single mdat must be accounted for by visible packets,
     # even when a MOV edit list would otherwise hide packets.
     left = 0
     seen: set[bytes] = set()
-    extent = (0, 0)
+    extent = moov = (0, 0)
     for _ in range(32):
         if left == file_size:
             break
@@ -105,11 +107,69 @@ def _mdat(source: BinaryIO, file_size: int) -> tuple[int, int]:
         if tag in (b"ftyp", b"moov", b"mdat"):
             _require(tag not in seen and size >= head + (8 if tag == b"ftyp" else 1))
             seen.add(tag)
+        if tag == b"moov":
+            moov = (left + head, left + size)
         if tag == b"mdat":
             extent = (left + head, left + size)
         left += size
     _require(left == file_size and len(seen) == 3)
-    return extent
+    return extent, moov
+
+
+def _child(source: BinaryIO, bounds: tuple[int, int], name: bytes) -> tuple[int, int]:
+    """Find one direct child in the ordinary (32-bit size) Apple metadata layout."""
+    pos, end = bounds
+    found = None
+    for _ in range(64):
+        if pos == end:
+            break
+        _require(end - pos >= 8)
+        source.seek(pos)
+        header = source.read(8)
+        _require(len(header) == 8)
+        size, tag = struct.unpack(">I4s", header)
+        _require(8 <= size <= end - pos)
+        if tag == name:
+            _require(found is None)
+            found = pos + 8, pos + size
+        pos += size
+    if pos != end or found is None:
+        raise ValueError
+    return found
+
+
+def _apple_frames(source: BinaryIO, moov: tuple[int, int], declared: int) -> int:
+    """Verify the iPhone gapless tag against the full encoded sample count."""
+    udta = _child(source, moov, b"udta")
+    start, end = _child(source, udta, b"meta")
+    source.seek(start)
+    _require(end - start >= 4 and source.read(4) == bytes(4))
+    items = _child(source, (start + 4, end), b"ilst")
+    start, end = _child(source, items, b"----")
+    # Only the standard iTunes freeform item, including its type and locale.
+    _require(end - start == 180)
+    source.seek(start)
+    item = source.read(180)
+    prefix = (
+        struct.pack(">I4sI", 28, b"mean", 0)
+        + b"com.apple.iTunes"
+        + struct.pack(">I4sI", 20, b"name", 0)
+        + b"iTunSMPB"
+        + struct.pack(">I4sII", 132, b"data", 1, 0)
+    )
+    _require(len(item) == 180 and item.startswith(prefix))
+    fields = item[len(prefix) :]
+    _require(
+        re.fullmatch(
+            rb" 00000000 [0-9A-Fa-f]{8} [0-9A-Fa-f]{8} [0-9A-Fa-f]{16}( 00000000){8}", fields
+        )
+        is not None
+    )
+    delay, padding, frames = (int(field, 16) for field in fields.split()[1:4])
+    _require(
+        delay == _APPLE_DELAY and padding < _AAC_FRAME and delay + frames + padding == declared
+    )
+    return frames
 
 
 def _number(text: object) -> int:
@@ -140,12 +200,14 @@ class _Track:
 
 def _track(
     reply: bytearray,
-    extent: tuple[int, int],
+    source: BinaryIO,
+    boxes: tuple[tuple[int, int], tuple[int, int]],
     span: timedelta | None,
     *,
     max_seconds: int = 30,
     packet_cap: int = _PACKET_CAP,
 ) -> _Track:
+    extent, moov = boxes
     info = json.loads(reply)
     streams, packets = info["streams"], info["packets"]
     _require(len(streams) == 1 and isinstance(packets, list) and 0 < len(packets) <= packet_cap)
@@ -157,13 +219,20 @@ def _track(
         and type(s["channels"]) is int
         and s["channels"] in (1, 2)
         and type(s["start_pts"]) is int
-        and s["start_pts"] == 0
+        and s["start_pts"] in (0, _APPLE_DELAY)
     )
     rate = _number(s["sample_rate"])
     _require(16_000 <= rate <= 48_000 and s["time_base"] == f"1/{rate}")
     declared = s["duration_ts"]
-    _require(type(declared) is int and rate <= declared <= max_seconds * rate)
-    frames = _ceil_frames(declared, rate)
+    apple = s["start_pts"] == _APPLE_DELAY
+    if apple:
+        _require(codec == "aac" and rate == _RATE and s["channels"] == 1)
+        _require(type(declared) is int and declared % _AAC_FRAME == 0)
+        frames = _apple_frames(source, moov, declared)
+        _require(rate <= frames <= max_seconds * rate)
+    else:
+        _require(type(declared) is int and rate <= declared <= max_seconds * rate)
+        frames = _ceil_frames(declared, rate)
     _require(span is None or abs(_duration(frames) - span) <= _CLOCK_SLOP)
 
     cursor, limit = extent
@@ -175,7 +244,18 @@ def _track(
         pts, n = packet["pts"], packet["duration"]
         _require(type(pts) is int and type(n) is int and n > 0)
         side_data = packet.get("side_data_list")
-        if i == 0 and codec == "aac" and pts == -_AAC_FRAME:
+        if i == 0 and apple:
+            # FFmpeg already skips the encoder delay. Count this packet in
+            # the encoded timeline and trim only the verified tail below.
+            _require(
+                side_data
+                == [
+                    dict(
+                        side_data_type="Skip Samples", skip_samples=_APPLE_DELAY, discard_padding=0
+                    )
+                ]
+            )
+        elif i == 0 and codec == "aac" and pts == -_AAC_FRAME:
             # Permit only one explicitly signalled priming frame, skipped by FFmpeg.
             _require(
                 n == _AAC_FRAME
@@ -189,13 +269,17 @@ def _track(
                 ]
             )
             continue
-        _require(pts == clock and not side_data)
+        elif side_data:
+            raise ValueError
+        _require(pts == clock)
         if codec == "aac":
             _require(n == _AAC_FRAME or (i == len(packets) - 1 and n < _AAC_FRAME))
             tail = _AAC_FRAME - n
         clock += n
         _require(clock <= declared)
     _require(cursor == limit and clock == declared)
+    if apple:
+        return _Track(codec, frames, declared - _APPLE_DELAY)
     # Only a short final AAC-LC packet can justify trim. Its duration, not the
     # manifest clock, identifies at most 1023 padding samples at source rate.
     # Never synthesize samples or trim an unexplained discrepancy.
@@ -451,10 +535,10 @@ class FFmpegDecoder:
         ) as source:
             _require(source.write(raw) == len(raw))
             fcntl.fcntl(source, _ADD_SEALS, _SEALS)
-            extent = _mdat(source, len(raw))
+            boxes = _mp4(source, len(raw))
             deadline = time.monotonic() + self._timeout
             reply = _run(self._probe_command(), source, _PROBE_CAP, deadline)
-            track = _track(reply, extent, span)
+            track = _track(reply, source, boxes, span)
             pcm = _run(self._pcm_command(track.codec), source, 2 * track.full_frames, deadline)
         _require(len(pcm) in (2 * track.frames, 2 * track.full_frames))
         del pcm[2 * track.frames :]
@@ -497,11 +581,12 @@ class FFmpegDecoder:
                 _copy(audio, spool, size, deadline)
                 _require(not audio.read(1))
                 with open(f"/proc/self/fd/{spool.fileno()}", "rb", buffering=0) as source:
-                    extent = _mdat(source, size)
+                    boxes = _mp4(source, size)
                     reply = _run(self._probe_command(), source, _LONG_PROBE_CAP, deadline)
                     track = _track(
                         reply,
-                        extent,
+                        source,
+                        boxes,
                         span,
                         max_seconds=LONG_MAX_SECONDS,
                         packet_cap=_LONG_PACKET_CAP,
