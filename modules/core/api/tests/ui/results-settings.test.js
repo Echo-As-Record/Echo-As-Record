@@ -556,23 +556,57 @@ test('reloaded manual task restores the stored ticket; no background submit or n
 });
 
 
-test('saved settings refuse over-limit confirmation and edits, including a single microsecond', async () => {
-  for (const [seconds,end] of [[86400,'2026-01-02T00:00:00.000002Z'],[undefined,'2026-01-01T00:15:00.000002Z']]) {
-    const start='2026-01-01T00:00:00.000001Z';
+test('wide authorization scope allows saving and enforces per-job sub-window limits', async () => {
+  for (const [seconds,badEnd,goodEnd] of [
+    [86400,'2026-01-02T00:00:00.000002Z','2026-01-02T00:00:00.000001Z'],
+    [undefined,'2026-01-01T00:15:00.000002Z','2026-01-01T00:15:00.000001Z'],
+  ]) {
+    const scopeStart='1970-01-01T00:00:00Z', scopeEnd='2099-12-31T23:59:59Z';
+    const subStart='2026-01-01T00:00:00.000001Z';
+    const fid='0199f0a0-0009-7aaa-9bbb-000000000009';
     const row={...summary,id:'activity',category:'extraction',enabled:true,effective_enabled:true};
     const task={...detail,...row,restart_required:false,
-      fields:{window_start:spec('string',''),window_end:spec('string',''),allow_model_calls:spec('boolean',false)},
-      values:{allow_model_calls:true,window_start:start,window_end:end},
+      fields:{window_start:spec('string',scopeStart),window_end:spec('string',scopeEnd),allow_model_calls:spec('boolean',false)},
+      values:{allow_model_calls:true,window_start:scopeStart,window_end:scopeEnd},
       ...(seconds===undefined?{}:{manual_extract_max_seconds:seconds}),
-      manual_task:{kind:'extract',global_revision:1,interval:{start,end}}};
-    const ui=harness('application-modules',({url,init})=>{
-      assert.equal(init.method,'GET'); return json(url===modules?{scope:'account',modules:[row]}:task);
+      manual_task:{kind:'extract',global_revision:1,interval:{start:scopeStart,end:scopeEnd}}};
+    const writes=[];
+    const ui=harness('application-modules',({url,init,body})=>{
+      if(url===modules) return json({scope:'account',modules:[row]});
+      if(url===modules+'/activity' && init.method==='GET') return json(task);
+      if(url===modules+'/activity' && init.method==='PUT') {
+        writes.push({kind:'put',body});
+        return json({...task,revision:task.revision+1,values:body.values});
+      }
+      assert.equal(url,modules+'/activity/actions/submit');
+      writes.push({kind:'submit',body});
+      return json({status:'accepted',business_status:'pending',integration:'existing_command',feedback_id:fid,root_feedback_id:fid},202);
     });
+    ui.win.crypto=require('node:crypto').webcrypto;
+    ui.win.confirm=()=>true;
     ui.show();await flush();
     assert.equal(ui.panel.find(e=>e.textContent==='按已保存区间提取').length,0);
+    const subSubmit=ui.panel.find(e=>e.textContent==='按所选子区间提取')[0];
+    assert.ok(subSubmit);
+    // Reversed authorization bounds in settings form are rejected without a PUT.
+    const endField=ui.panel.find(e=>e.dataset.policyField==='window_end')[0];
+    endField.value='1969-12-31T23:59:59Z';
     ui.panel.find(e=>e.tag==='form')[0].fire('submit');await flush();
-    assert.equal(ui.calls.some(({init})=>init.method!=='GET'),false);
+    assert.equal(writes.length,0);
     assert.equal(ui.win.document.activeElement.dataset.policyField,'window_end');
+    // Over-limit sub-window (even by 1 microsecond) is rejected without POSTing.
+    const startSub=ui.panel.find(e=>e.dataset.extractField==='start')[0];
+    const endSub=ui.panel.find(e=>e.dataset.extractField==='end')[0];
+    startSub.value=subStart; endSub.value=badEnd;
+    subSubmit.fire('click');await flush();
+    assert.equal(writes.length,0);
+    assert.equal(ui.win.document.activeElement.dataset.extractField,'end');
+    // Valid <=limit sub-window inside wide scope submits cleanly.
+    endSub.value=goodEnd;
+    subSubmit.fire('click');await flush();await flush();
+    assert.equal(writes.length,1);
+    assert.equal(writes[0].kind,'submit');
+    assert.deepEqual(writes[0].body.interval,{start:subStart,end:goodEnd});
   }
 });
 

@@ -829,9 +829,9 @@
             values[key] = value;
           }
           if (!admin && row.id === 'activity' && row.category === 'extraction' &&
-              values.allow_model_calls === true && values.window_start && values.window_end &&
-              !ui.fitsManualWindow({start:values.window_start,end:values.window_end},row.manual_extract_max_seconds)) {
-            status.textContent = `请填写先后有序的 UTC 起止时间；单次确认最长 ${ui.windowLabel(ui.manualWindowSeconds(row.manual_extract_max_seconds))}。`;
+              values.allow_model_calls === true && (values.window_start || values.window_end) &&
+              ui.windowMicros({start:values.window_start,end:values.window_end}) === null) {
+            status.textContent = '请填写先后有序的 UTC 授权起止时间（以 Z 结尾）。';
             inputs.get('window_end').control.focus(); return;
           }
           save(submit, values);
@@ -841,30 +841,62 @@
       // never receives a command, callback URL, Storage token or model credential.
       const act = row.manual_task;
       if (!admin && row.category === 'extraction' && row.effective_enabled && act?.kind === 'extract' &&
-          revisionOK(act.global_revision) && ui.fitsManualWindow(act.interval,row.manual_extract_max_seconds)) {
-        const selection = `${act.interval.start} — ${act.interval.end} (UTC)`;
+          revisionOK(act.global_revision) && ui.windowMicros(act.interval) !== null) {
+        const directSavedWindow = ui.fitsManualWindow(act.interval,row.manual_extract_max_seconds);
+        const maxLabel = ui.windowLabel(ui.manualWindowSeconds(row.manual_extract_max_seconds));
         const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
         const report = element('p'); report.setAttribute('role', 'status');
-        const savedTicket = requestId => ({request_id:requestId, confirm:true,
+        const buildTicket = (requestId, interval) => ({request_id:requestId, confirm:true,
           expected_revision:row.revision, global_revision:act.global_revision,
-          interval:{start:act.interval.start,end:act.interval.end}});
-        let ticket = uuid.test(act.request_id) ? savedTicket(act.request_id) : undefined;
+          interval:{start:interval.start,end:interval.end}});
+        const storedInterval = act.requested_interval && ui.windowMicros(act.requested_interval) !== null
+          ? act.requested_interval : act.interval;
+        let ticket = uuid.test(act.request_id) && ui.fitsManualWindow(storedInterval,row.manual_extract_max_seconds)
+          ? buildTicket(act.request_id, storedInterval) : undefined;
         let feedbackId = ticket && uuid.test(act.feedback_id) ? act.feedback_id : undefined;
-        const submitJob = button('按已保存区间提取', () => {
+        let startInput, endInput;
+        if (!directSavedWindow) {
+          const now = new Date();
+          const dayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+          const dayEnd = new Date(dayStart.getTime() + 86400000);
+          const initInterval = ticket ? ticket.interval : {start:dayStart.toISOString().replace('.000Z','Z'), end:dayEnd.toISOString().replace('.000Z','Z')};
+          startInput = doc.createElement('input'); startInput.type = 'text'; startInput.maxLength = 32;
+          startInput.value = initInterval.start; startInput.dataset.extractField = 'start';
+          endInput = doc.createElement('input'); endInput.type = 'text'; endInput.maxLength = 32;
+          endInput.value = initInterval.end; endInput.dataset.extractField = 'end';
+          startInput.disabled = endInput.disabled = !!ticket;
+        }
+        const withinScope = candidate => {
+          const span = ui.windowMicros(candidate);
+          if (span === null || !ui.fitsManualWindow(candidate,row.manual_extract_max_seconds)) return false;
+          // Both act.interval and candidate are valid positive UTC intervals; a <= c iff !(c < a).
+          return ui.windowMicros({start:candidate.start,end:act.interval.start}) === null &&
+            ui.windowMicros({start:act.interval.end,end:candidate.end}) === null;
+        };
+        const defaultSubmitText = directSavedWindow ? '按已保存区间提取' : '按所选子区间提取';
+        const submitJob = button(defaultSubmitText, () => {
           if (!writable || operation.busy() || !rows.contains(item) || feedbackId) return;
-          if (!win.confirm(`确认将此账号已保存区间 ${selection} 的转写发给批准的模型并生成活动与笔记？未保存的编辑不会生效。`)) return;
+          const chosen = ticket ? ticket.interval : directSavedWindow ? act.interval : {start:startInput.value.trim(), end:endInput.value.trim()};
+          if (!withinScope(chosen)) {
+            report.textContent = `请填写授权范围内先后有序的 UTC 提取区间；单次最长 ${maxLabel}。`;
+            endInput?.focus(); return;
+          }
+          const chosenLabel = `${chosen.start} — ${chosen.end} (UTC)`;
+          if (!win.confirm(`确认将此账号区间 ${chosenLabel} 的转写发给批准的模型并生成活动与笔记？未保存的编辑不会生效。`)) return;
           if (!ticket) {
             const bytes = win.crypto.getRandomValues(new Uint8Array(16));
             let now = Date.now(); for (let i=5; i>=0; i--, now=Math.floor(now/256)) bytes[i]=now%256;
             bytes[6]=(bytes[6]&15)|0x70; bytes[8]=(bytes[8]&63)|0x80;
             const hex=Array.from(bytes,x=>x.toString(16).padStart(2,'0')).join('');
-            ticket=savedTicket([hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-'));
+            ticket=buildTicket([hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-'), chosen);
+            if (startInput && endInput) startInput.disabled = endInput.disabled = true;
           }
           submitJob.disabled=true; report.textContent='正在提交提取请求…';
           void operation.run(signal=>request(`${endpoint}/${row.id}/actions/submit`, getToken(), signal, ticket, {method:'POST'}), receipt=>{
             if (receipt?.status !== 'accepted' || receipt.business_status !== 'pending' || receipt.integration !== 'existing_command' ||
                 !uuid.test(receipt.feedback_id) || receipt.root_feedback_id !== receipt.feedback_id) throw Error();
             feedbackId=receipt.feedback_id; inspect.hidden=false; submitJob.hidden=true;
+            if (nextWindow) nextWindow.hidden = false;
             report.textContent='提取请求已收件，尚未确认完成。';
           }, err=>{
             if (err?.status === 409) { report.textContent='此区间已有确认请求，或设置已变化。请重新读取后核对。'; return; }
@@ -883,14 +915,31 @@
             report.textContent='提取状态：'+labels[data.status]+'。';
           },()=>{report.textContent='未能确认最新提取状态。';});
         });
+        const nextWindow = !directSavedWindow ? button('选择另一子区间', () => {
+          if (!feedbackId || !writable || operation.busy() || !rows.contains(item)) return;
+          ticket = undefined; feedbackId = undefined;
+          startInput.disabled = endInput.disabled = false;
+          inspect.hidden = true; nextWindow.hidden = true;
+          submitJob.textContent = defaultSubmitText; submitJob.disabled = false; submitJob.hidden = false;
+          report.textContent = ''; startInput.focus();
+        }) : undefined;
         inspect.hidden=!feedbackId;
         submitJob.hidden=!!feedbackId;
+        if (nextWindow) nextWindow.hidden = !feedbackId;
         if (feedbackId) report.textContent='此区间的提取已收件。可刷新运行状态。';
         else if (ticket) {
           submitJob.textContent='手动核对并恢复原请求';
           report.textContent='此区间有已预留的请求，收件尚未确认。不会自动重试。';
         }
-        item.append(element('p','已保存提取区间：'+selection), submitJob, inspect, report);
+        const scopeLabel = `${act.interval.start} — ${act.interval.end} (UTC)`;
+        const activeLabel = ticket ? `${ticket.interval.start} — ${ticket.interval.end} (UTC)` : scopeLabel;
+        if (directSavedWindow) {
+          item.append(element('p','已保存提取区间：'+activeLabel), submitJob, inspect, report);
+        } else {
+          const startWrap = element('label','单次提取起点（UTC） '); startWrap.append(startInput);
+          const endWrap = element('label',`单次提取终点（UTC，最长 ${maxLabel}） `); endWrap.append(endInput);
+          item.append(element('p','已保存授权范围：'+scopeLabel), startWrap, endWrap, submitJob, inspect, nextWindow, report);
+        }
       }
       function save(trigger, values) {
         if (!writable || operation.busy() || !rows.contains(item)) return;

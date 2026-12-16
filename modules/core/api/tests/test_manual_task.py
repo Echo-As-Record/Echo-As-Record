@@ -66,7 +66,8 @@ def test_saved_interval_submission_requires_live_grants_and_is_not_execution(gat
             ({"expected_revision": 1}, 409),
             ({"global_revision": 2}, 409),
             ({"account": "other"}, 422),
-            ({"interval": {**interval, "end": "2026-01-01T00:14:00Z"}}, 409),
+            ({"interval": {"start": "2026-01-01T12:00:00Z", "end": "2026-01-02T00:01:00Z"}}, 409),
+            ({"interval": {"start": "2025-12-31T23:59:59Z", "end": "2026-01-01T12:00:00Z"}}, 409),
         ]:
             assert web.post(submit, json=body | patch, headers=headers()).status_code == status
         assert not storage.receipts
@@ -409,7 +410,7 @@ def test_recording_view_advertises_only_installed_backend_window(gateway, tmp_pa
 
 def test_manual_action_rejects_more_than_one_day_without_receipting(manual_lane):
     storage, _, _, web, _, _, route, _ = manual_lane
-    interval = {"start": "2026-01-01T10:00:00.000001Z", "end": "2026-01-02T10:00:00.000002Z"}
+    overlong = {"start": "2026-01-01T10:00:00.000001Z", "end": "2026-01-02T10:00:00.000002Z"}
     response = web.put(
         route,
         headers=headers(),
@@ -418,18 +419,174 @@ def test_manual_action_rejects_more_than_one_day_without_receipting(manual_lane)
             "expected_revision": 2,
             "values": {
                 "allow_model_calls": True,
-                "window_start": interval["start"],
-                "window_end": interval["end"],
+                "window_start": overlong["start"],
+                "window_end": overlong["end"],
             },
         },
     )
-    # Saving settings never executes; an out-of-range window does not create an action.
-    assert response.status_code == 200 and "manual_task" not in response.json()
+    # Saving a wide standing authorization scope never executes, and submitting an
+    # extraction job exceeding 24h is rejected without creating any receipt.
+    assert response.status_code == 200 and response.json()["manual_task"]["interval"] == overlong
     assert (
-        web.post("/v1/feedback", headers=headers(), json=_post_body(new_id(), interval)).status_code
-        == 404
+        web.post("/v1/feedback", headers=headers(), json=_post_body(new_id(), overlong)).status_code
+        == 422
+    )
+    assert (
+        web.post(
+            route + "/actions/submit",
+            headers=headers(),
+            json={
+                "request_id": new_id(),
+                "expected_revision": response.json()["revision"],
+                "global_revision": 1,
+                "confirm": True,
+                "interval": overlong,
+            },
+        ).status_code
+        == 422
     )
     assert not storage.receipts
+
+
+def test_default_wide_scope_admits_multiple_distinct_daily_jobs(gateway, tmp_path):
+    _, storage, config = gateway
+    catalog = {"activity": load_managed_catalog(None, (), workers=("activity",))["activity"]}
+    root = tmp_path / "controls"
+    root.mkdir(mode=0o700)
+    controls = AccountModuleControls(root, "owner", catalog)
+    route = "/v1/settings/module-controls/activity"
+    day1 = {"start": "2026-10-23T00:00:00Z", "end": "2026-10-24T00:00:00Z"}
+    day2 = {"start": "2026-10-24T00:00:00Z", "end": "2026-10-25T00:00:00Z"}
+    with TestClient(
+        create_app(
+            config, account_controls=controls, installed_catalog=catalog, production_multiuser=True
+        )
+    ) as web:
+        initial = web.get(route, headers=headers()).json()
+        assert initial["values"] == {
+            "allow_model_calls": False,
+            "window_start": "1970-01-01T00:00:00Z",
+            "window_end": "2099-12-31T23:59:59Z",
+        }
+        enabled = web.put(
+            route,
+            headers=headers(),
+            json={
+                "enabled": True,
+                "expected_revision": 1,
+                "values": {**initial["values"], "allow_model_calls": True},
+            },
+        )
+        assert enabled.status_code == 200
+        rev = enabled.json()["revision"]
+        assert enabled.json()["manual_task"]["interval"] == {
+            "start": "1970-01-01T00:00:00Z",
+            "end": "2099-12-31T23:59:59Z",
+        }
+        submit = route + "/actions/submit"
+        rid1 = new_id()
+        r1 = web.post(
+            submit,
+            headers=headers(),
+            json={
+                "request_id": rid1,
+                "expected_revision": rev,
+                "global_revision": 1,
+                "confirm": True,
+                "interval": day1,
+            },
+        )
+        assert r1.status_code == 202
+        fid1 = r1.json()["feedback_id"]
+        # Microsecond-equivalent duplicate interval or mutated interval on same request_id fails.
+        dup_day1 = {
+            "start": "2026-10-23T00:00:00.000000Z",
+            "end": "2026-10-24T00:00:00.000000Z",
+        }
+        assert (
+            web.post(
+                submit,
+                headers=headers(),
+                json={
+                    "request_id": new_id(),
+                    "expected_revision": rev,
+                    "global_revision": 1,
+                    "confirm": True,
+                    "interval": dup_day1,
+                },
+            ).status_code
+            == 409
+        )
+        assert (
+            web.post(
+                submit,
+                headers=headers(),
+                json={
+                    "request_id": rid1,
+                    "expected_revision": rev,
+                    "global_revision": 1,
+                    "confirm": True,
+                    "interval": day2,
+                },
+            ).status_code
+            == 409
+        )
+        # Distinct <=24h Day 2 succeeds under the same account_revision!
+        rid2 = new_id()
+        r2 = web.post("/v1/feedback", headers=headers(), json=_post_body(rid2, day2))
+        assert r2.status_code == 202
+        fid2 = r2.json()["feedback_id"]
+        bound = controls.bind_for_task("activity")()
+        assert bound is not None
+        assert controls.confirmed_requests("activity", bound) == (fid1, fid2)
+        assert controls.confirmed_request("activity", bound) == fid2
+        # Historical Day 1 retry remains idempotent without demoting Day 2.
+        retry1 = web.post(
+            submit,
+            headers=headers(),
+            json={
+                "request_id": rid1,
+                "expected_revision": rev,
+                "global_revision": 1,
+                "confirm": True,
+                "interval": day1,
+            },
+        )
+        assert retry1.status_code == 202 and retry1.json()["feedback_id"] == fid1
+        detail = web.get(route, headers=headers()).json()["manual_task"]
+        assert detail["feedback_id"] == fid2 and detail["requested_interval"] == day2
+        assert len(storage.receipts) == 2
+
+    # Retired activation IDs stay blocked across multiple subsequent activation rotations.
+    worker = catalog["activity"]
+    for idx, nonce in enumerate(("1" * 32, "2" * 32), start=1):
+        rot_cat = {"activity": replace(worker, activation_id=nonce)}
+        rot_ctrl = AccountModuleControls(root, "owner", rot_cat)
+        with TestClient(
+            create_app(
+                config,
+                account_controls=rot_ctrl,
+                installed_catalog=rot_cat,
+                production_multiuser=True,
+            )
+        ) as rot_web:
+            day_n = {
+                "start": f"2026-11-0{idx}T00:00:00Z",
+                "end": f"2026-11-0{idx + 1}T00:00:00Z",
+            }
+            assert (
+                rot_web.post(
+                    "/v1/feedback", headers=headers(), json=_post_body(new_id(), day_n)
+                ).status_code
+                == 202
+            )
+            # rid1 from two activations ago must still be rejected.
+            assert (
+                rot_web.post(
+                    "/v1/feedback", headers=headers(), json=_post_body(rid1, day1)
+                ).status_code
+                == 409
+            )
 
 
 @pytest.mark.parametrize("legacy", [False, True])

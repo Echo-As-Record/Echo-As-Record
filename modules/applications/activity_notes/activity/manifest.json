@@ -18,9 +18,9 @@
   "settings": {
     "version": 1,
     "fields": {
-      "allow_model_calls": {"scope": "account", "type": "boolean", "default": false, "label": "允许发送所选区间的转写", "description": "仅向本账号配置并经部署批准的模型发送所选区间的转写，默认不发送。"},
-      "window_start": {"scope": "account", "type": "string", "default": "", "max_length": 32, "label": "授权起点（UTC）", "description": "以 Z 结尾的 UTC 时间。需另行提交完全相同区间的手动提取请求。"},
-      "window_end": {"scope": "account", "type": "string", "default": "", "max_length": 32, "label": "授权终点（UTC）", "description": "以 Z 结尾的 UTC 时间；单次确认的完整区间最长 24 小时，无需逐段确认。留空即不处理。"}
+      "allow_model_calls": {"scope": "account", "type": "boolean", "default": false, "label": "允许发送授权范围内的转写", "description": "仅向本账号配置并经部署批准的模型发送授权时间范围内、经显式提交的提取区间转写，默认不发送。"},
+      "window_start": {"scope": "account", "type": "string", "default": "1970-01-01T00:00:00Z", "max_length": 32, "label": "授权起点（UTC）", "description": "以 Z 结尾的 UTC 时间，界定允许模型读取转写的最早边界；需另行提交落在此范围内且单次不超过 24 小时的手动提取请求。"},
+      "window_end": {"scope": "account", "type": "string", "default": "2099-12-31T23:59:59Z", "max_length": 32, "label": "授权终点（UTC）", "description": "以 Z 结尾的 UTC 时间，界定允许模型读取转写的最晚边界；单次提交的提取区间最长 24 小时。留空即不处理。"}
     }
   }
 }
