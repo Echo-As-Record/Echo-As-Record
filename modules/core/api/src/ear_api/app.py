@@ -17,7 +17,7 @@ from ear_contracts.base import UtcDatetime
 from ear_contracts.location_upload import LocationUpload
 from ear_contracts.optional_sources import CHAT_TYPES
 from ear_contracts.sequential import SequentialRecord
-from ear_contracts.source_evidence import SOURCE_EVIDENCE
+from ear_contracts.source_evidence import SOURCE_EVIDENCE, EvidenceSubmission
 from ear_storage.management_input import ManagementInput
 from ear_storage.week_coverage import SLOT_SECONDS, parse_days
 from ear_storage_client import Context, EditTranscriptText, Query, TimeRange
@@ -411,6 +411,8 @@ def create_app(
             capabilities["test_no_auth_model_settings"] = True
         if chat_enabled(policy):
             capabilities["chat_evidence_read"] = True
+        if settings.dialogue_upload_storage_token is not None:
+            capabilities["desktop_dialogues"] = True
         if settings.source_evidence_read:
             capabilities["source_evidence_read"] = True
         for identifier, capability in capabilities_by_id.items():
@@ -435,6 +437,29 @@ def create_app(
         time_projection=time_projection,
     )
     capabilities_by_id["location_upload"] = builtins.Capability(location is not None)
+
+    @app.post("/v1/desktop-dialogues")
+    def submit_dialogue(request: Request):
+        binding = authenticated(request)
+        params(request, set())
+        if settings.dialogue_upload_storage_token is None:
+            raise GatewayError(404, "not_found")
+        if binding.role != "user" or binding.subject != settings.dialogue_upload_owner:
+            raise GatewayError(403, "dialogue_owner_required")
+        if request.headers.get("content-type", "").split(";", 1)[0] != "application/json":
+            raise GatewayError(415, "json_required")
+        data = load_json_object(
+            request.scope["ear_api.body"], max_bytes=400_000, max_text_length=64_000
+        )
+        item = EvidenceSubmission.model_validate(data)
+        if (
+            not re.fullmatch(r"(codex|claude|json):[a-f0-9]{64}", item.source_id)
+            or item.revision != 1
+            or item.event_start != item.event_end
+        ):
+            raise GatewayError(422, "invalid_input")
+        receipt, status = remote.submit_dialogue(binding, item)
+        return response(receipt, status)
 
     def location_binding(request: Request) -> Binding:
         binding = authenticated(request)

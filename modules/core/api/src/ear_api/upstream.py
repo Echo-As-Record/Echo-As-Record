@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 from ear_contracts import is_id
+from ear_contracts.source_evidence import EvidenceSubmission
 from ear_storage_client import InvalidRequest, PermissionDenied
 from ear_storage_client.remote import RemoteStorageClient
 from ear_storage_client.remote_errors import (
@@ -98,6 +99,42 @@ class Upstream:
     def _configured(self, binding: Binding) -> None:
         if binding not in self.settings.bindings:
             raise PermissionDenied("unconfigured binding")
+
+    def submit_dialogue(
+        self, binding: Binding, item: EvidenceSubmission
+    ) -> tuple[dict[str, str], int]:
+        token = self.settings.dialogue_upload_storage_token
+        if (
+            not token
+            or binding.subject != self.settings.dialogue_upload_owner
+            or binding.role != "user"
+        ):
+            raise GatewayError(403, "dialogue_owner_required")
+        self._verify(binding)
+        try:
+            with (
+                self._http(binding) as client,
+                client.stream(
+                    "POST",
+                    "/v1/source-evidence",
+                    headers={
+                        "Authorization": "Bearer " + token.get_secret_value(),
+                        "X-Ear-Source-Channel": "desktop_dialogue",
+                    },
+                    json=item.model_dump(mode="json"),
+                ) as reply,
+            ):
+                if reply.status_code == 409:
+                    raise GatewayError(409, "evidence_conflict")
+                expected = {200: "deduplicated", 201: "written"}.get(reply.status_code)
+                if expected is None:
+                    raise GatewayError(502, "dialogue_storage_error")
+                receipt = self._object(reply)
+                if not is_id(receipt.get("id")) or receipt.get("outcome") != expected:
+                    raise ValueError("invalid receipt")
+                return {"id": receipt["id"], "outcome": expected}, reply.status_code
+        except (httpx.HTTPError, ValueError):
+            raise GatewayError(502, "dialogue_storage_error") from None
 
     def _verify(self, binding: Binding) -> None:
         self._configured(binding)
