@@ -6,7 +6,7 @@ import json
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -91,7 +91,7 @@ def collect(
     return counts
 
 
-def windows(waiting: dict, zone: ZoneInfo) -> Iterable[list]:
+def windows(waiting: dict, zone: tzinfo) -> Iterable[list]:
     """Bound the input range to actual conversations, split at local midnight and idle gaps."""
     group = []
     for at, key, kind in sorted(
@@ -108,7 +108,7 @@ def windows(waiting: dict, zone: ZoneInfo) -> Iterable[list]:
         yield group
 
 
-def plan(state: dict, zone: ZoneInfo, until: datetime) -> None:
+def plan(state: dict, zone: tzinfo, until: datetime) -> None:
     for group in windows(state["waiting"], zone):
         if group[-1][0] > until:
             continue
@@ -219,7 +219,7 @@ def initial(subject: str) -> dict:
     return dict(subject=subject, after=0, seen={}, waiting={}, jobs={}, rejected=[])
 
 
-def process(inbox: Inbox, cfg: Settings, checkpoint: Path, zone: ZoneInfo) -> Counter:
+def process(inbox: Inbox, cfg: Settings, checkpoint: Path, zone: tzinfo) -> Counter:
     subject = cfg.dialogue_upload_owner
     if not subject or len(cfg.bindings) != 1 or not cfg.public_origin:
         raise ValueError("one authenticated owner required")

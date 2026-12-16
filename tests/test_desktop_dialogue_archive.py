@@ -18,6 +18,8 @@ from ear_materials import MaterialRejected, Policy, Route
 
 from tools.desktop_dialogues import collect, dispatch, initial, parse_archive, plan, preflight
 
+USER_START = "2026-01-05T15:42:00.031Z"
+USER_TEXT = "周末一起去看房。"
 USER = dict(
     type="ai_dialogue",
     version=1,
@@ -26,9 +28,9 @@ USER = dict(
     source_id="codex:" + "a" * 64,
     revision=1,
     kind="text",
-    text="周末一起去看房。",
-    event_start="2026-01-05T15:42:00.031Z",
-    event_end="2026-01-05T15:42:00.031Z",
+    text=USER_TEXT,
+    event_start=USER_START,
+    event_end=USER_START,
 )
 REPLY = USER | dict(
     source="claude",
@@ -78,7 +80,7 @@ def account(root, subject="alpha"):
             version=1,
             media_type="application/gzip",
             material_id=prefix + digest,
-            captured_at=USER["event_start"],
+            captured_at=USER_START,
         )
         route = Route(
             source=source,
@@ -131,14 +133,14 @@ def test_archive_and_incremental(tmp_path):
     assert result["collected"] == 2 and result["duplicates"] == 1
     assert result["invalid_archives"] == 1
     assert not collect(inbox, state, lambda: None, submit)
-    plan(state, ZONE, datetime.fromisoformat(USER["event_start"]))
+    plan(state, ZONE, datetime.fromisoformat(USER_START))
     assert not state["jobs"]
     plan(state, ZONE, UNTIL)
     assert len(state["jobs"]) == 1 and not state["waiting"]
     assert next(iter(state["jobs"].values()))["interval"] == dict(
         start="2026-01-05T15:42:00Z", end="2026-01-05T15:54:01Z"
     )
-    assert USER["text"] not in json.dumps(state, ensure_ascii=False)
+    assert USER_TEXT not in json.dumps(state, ensure_ascii=False)
     put(pack(USER))
     assert collect(inbox, state, lambda: None, submit)["duplicates"] == 1
     assert not state["waiting"]

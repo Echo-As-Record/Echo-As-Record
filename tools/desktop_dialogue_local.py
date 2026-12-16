@@ -19,7 +19,7 @@ from ear_api.business import feedback_identity, feedback_record
 from ear_api.config import Binding
 from ear_api.models import FeedbackInput
 from ear_api.private_settings import PrivateSettingsFile
-from ear_contracts import format_utc, new_id, utcnow
+from ear_contracts import RawRecord, SemanticRecord, format_utc, new_id, utcnow
 from ear_contracts.source_evidence import SOURCE_EVIDENCE
 from ear_extraction.orchestration import ExtractionService
 from ear_storage import AuthOperator, StorageService
@@ -248,7 +248,11 @@ def analyze(state, save, api, binding, client, original, gateway, limit, counts)
     fid, _ = feedback_identity(binding.subject, key)
 
     def find():
-        return [r for r in iter_query(client, Query("rule")) if r.root_feedback_id == fid]
+        return [
+            r
+            for r in iter_query(client, Query("rule"))
+            if isinstance(r, SemanticRecord) and r.root_feedback_id == fid
+        ]
 
     if not find():
         extract(
@@ -263,7 +267,11 @@ def analyze(state, save, api, binding, client, original, gateway, limit, counts)
         raise PermissionError("analysis rule changed")
 
     def notes(rule_id):
-        return list(iter_query(api, Query("artifact", where={"rule_id": rule_id})))
+        return [
+            row
+            for row in iter_query(api, Query("artifact", where={"rule_id": rule_id}))
+            if isinstance(row, SemanticRecord)
+        ]
 
     done = {n.payload["activity_id"] for n in notes(rule.id)}
     requests = state.setdefault("analysis_requests_v2", {})
@@ -272,7 +280,14 @@ def analyze(state, save, api, binding, client, original, gateway, limit, counts)
         for n in notes(original.id)
         if n.payload["activity_id"] not in done
     }
-    ordered = sorted(candidates.items(), key=lambda pair: pair[1].event_start, reverse=True)
+
+    def started(pair: tuple[str, SemanticRecord]):
+        stamp = pair[1].event_start
+        if stamp is None:
+            raise ValueError("dialogue note has no start time")
+        return stamp
+
+    ordered = sorted(candidates.items(), key=started, reverse=True)
     for target, n in ordered[:limit]:
         ids = n.payload.get("source_evidence_ids")
         if not ids or not set(ids) <= state["seen"].keys():
@@ -467,7 +482,9 @@ def run(
                 return [
                     r
                     for r in client.query(Query("rule", limit=100)).items
-                    if r.root_feedback_id == rule_fid and r.payload.get("scope") == SCOPE
+                    if isinstance(r, SemanticRecord)
+                    and r.root_feedback_id == rule_fid
+                    and r.payload.get("scope") == SCOPE
                 ]
 
             if not rules():
@@ -488,7 +505,8 @@ def run(
                 rows = client.get_many(job["evidence"])
                 evidence = [rows[k] for k in job["evidence"]]
                 if not all(
-                    r.data_type == SOURCE_EVIDENCE
+                    isinstance(r, RawRecord)
+                    and r.data_type == SOURCE_EVIDENCE
                     and r.source.channel == "desktop_dialogue"
                     and r.payload["kind"] == "text"
                     for r in evidence
@@ -518,7 +536,8 @@ def run(
                         for r in api.query(
                             Query("artifact", where={"rule_id": rule.id}, limit=100)
                         ).items
-                        if r.root_feedback_id == fid
+                        if isinstance(r, SemanticRecord)
+                        and r.root_feedback_id == fid
                         and r.payload.get("body_md", "").strip()
                         and set(r.payload["source_evidence_ids"]) <= sources.keys()
                         and r.payload["source_evidence_ids"]
