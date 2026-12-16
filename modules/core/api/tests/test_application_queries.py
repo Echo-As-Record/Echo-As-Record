@@ -160,6 +160,27 @@ def test_client_support_receipts_keep_grants_and_both_compatibility_paths():
     assert calls == ["authenticated", "raw_materials", 3] * 2
 
 
+@pytest.mark.parametrize("external", [False, True])
+def test_receipt_projection_rejects_impersonation_before_loading_provider(monkeypatch, external):
+    item = discover_installed_modules()["raw_materials"]
+    # Neither an external copy of the official identity nor another client-support
+    # module can acquire the private reader by requesting the same service.
+    key = "raw_materials" if external else "other_receipts"
+    metadata = item.manifest.metadata.model_copy(update={"id": key})
+    candidate = replace(
+        item, external=external, manifest=item.manifest.model_copy(update={"metadata": metadata})
+    )
+    monkeypatch.setattr(builtins, "provider", lambda _: pytest.fail("untrusted provider lookup"))
+    assert not application_queries.mount(
+        FastAPI(),
+        catalog={key: candidate},
+        grants={key: {"query.receipts": 1}},
+        factories={"query.receipts": lambda *_: pytest.fail("private reader acquired")},
+        authenticated=lambda _: None,
+        require_application=lambda _: None,
+    )
+
+
 def test_web_projection_scope_is_bound_to_app_and_account(lane):
     web, owner, other, _, _ = lane
     route = "/v1/apps/activity_notes/records/artifact"

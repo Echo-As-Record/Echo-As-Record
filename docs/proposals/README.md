@@ -20,6 +20,7 @@ doc-type: guide
 
 | 主题 | 入口 |
 |---|---|
+| 架构演进 | [Ear 渐进式重构路线图](incremental-refactor.md) |
 | 部署与发行 | [纯 Compose 与自包含 Linux 包](portable-distributions.md) |
 | 设备上传 | [手机录音只走两条上传通道](phone-upload-channels.md) |
 | 手机音频 | [内录与麦克风分轨收件、外放串音处理](phone-audio.md) |
