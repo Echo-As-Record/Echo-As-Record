@@ -6,7 +6,7 @@ Ear 用于采集、保存和查看录音等个人原始数据。本仓库提供�
 
 ## 本地运行
 
-准备好 [uv](https://docs.astral.sh/uv/getting-started/installation/) 和 Python 3.12 或更高版本。在仓库根目录首次启动前，复制[示例配置](config.example.toml)：
+准备好 [uv](https://docs.astral.sh/uv/getting-started/installation/) 和 Python 3.14 或更高版本。在仓库根目录首次启动前，复制[示例配置](config.example.toml)：
 
 ```sh
 cp -n config.example.toml config.toml
