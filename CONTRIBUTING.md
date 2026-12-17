@@ -6,14 +6,14 @@
 
 ## 开发环境
 
-使用 uv 安装项目和开发依赖，再启动开发服务：
+按 [README](README.md#本地运行) 准备实例配置，使用 uv 安装项目和开发依赖，再启动开发服务：
 
 ```sh
 uv sync --locked
-uv run --locked uvicorn main:app --port 8001 --reload
+uv run --locked python main.py
 ```
 
-保存 Python 源码后，Uvicorn 会自动重载。若已按 README 启动服务，请先按 `Ctrl+C` 停止，避免端口冲突。
+Ear 默认读取并校验当前工作目录下的 `config.toml`，也可用 `--config 路径` 指定其他文件。Ear 将监听地址和端口传给 Uvicorn。直接运行 `uvicorn main:app` 会绕过配置加载。修改源码或配置后，按 `Ctrl+C` 停止并重新启动。
 
 新增运行依赖用 `uv add 包名`，仅开发或测试需要的依赖用 `uv add --dev 包名`。依赖变更时一并提交 [pyproject.toml](pyproject.toml) 和 [uv.lock](uv.lock)。
 

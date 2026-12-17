@@ -6,13 +6,21 @@ Ear 用于采集、保存和查看录音等个人原始数据。本仓库提供�
 
 ## 本地运行
 
-准备好 [uv](https://docs.astral.sh/uv/getting-started/installation/) 和 Python 3.12 或更高版本，在仓库根目录运行：
+准备好 [uv](https://docs.astral.sh/uv/getting-started/installation/) 和 Python 3.12 或更高版本。在仓库根目录首次启动前，复制[示例配置](config.example.toml)：
 
 ```sh
-uv run --locked --no-dev uvicorn main:app --port 8001
+cp -n config.example.toml config.toml
 ```
 
-首次运行时，uv 会自动创建虚拟环境并按锁文件安装运行依赖。服务仅监听本机 `127.0.0.1:8001`。按 `Ctrl+C` 停止。
+如有需要，修改复制后的 `config.toml`，然后启动服务：
+
+```sh
+uv run --locked --no-dev python main.py
+```
+
+首次运行时，uv 会自动创建虚拟环境并按锁文件安装运行依赖。默认仅监听本机 `127.0.0.1:8001`。按 `Ctrl+C` 停止。
+
+下文的访问地址均以默认配置为例。
 
 ## 验证服务
 
