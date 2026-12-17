@@ -40,15 +40,23 @@ VALIDATION_ERROR = ErrorDefinition("validation-error", "请求参数校验失败
 NOT_FOUND = ErrorDefinition("not-found", "资源不存在", 404)
 INTERNAL_SERVER_ERROR = ErrorDefinition("internal-server-error", "服务器内部错误", 500)
 
+UNAUTHORIZED = ErrorDefinition("unauthorized", "未提供有效的身份凭据", 401)
+RATE_LIMIT_EXCEEDED = ErrorDefinition("rate-limit-exceeded", "请求过于频繁", 429)
+BAD_REQUEST = ErrorDefinition("bad-request", "请求格式错误", 400)
+CONTENT_TOO_LARGE = ErrorDefinition("content-too-large", "请求体过大", 413)
+UNSUPPORTED_MEDIA_TYPE = ErrorDefinition(
+    "unsupported-media-type", "不支持此媒体类型", 415
+)
+
 _HTTP_ERRORS = {
-    400: ErrorDefinition("bad-request", "请求格式错误", 400),
-    401: ErrorDefinition("unauthorized", "未提供有效的身份凭据", 401),
+    400: BAD_REQUEST,
+    401: UNAUTHORIZED,
     403: ErrorDefinition("forbidden", "无权执行此操作", 403),
     404: NOT_FOUND,
     405: ErrorDefinition("method-not-allowed", "不支持此请求方法", 405),
-    413: ErrorDefinition("content-too-large", "请求体过大", 413),
-    415: ErrorDefinition("unsupported-media-type", "不支持此媒体类型", 415),
-    429: ErrorDefinition("rate-limit-exceeded", "请求过于频繁", 429),
+    413: CONTENT_TOO_LARGE,
+    415: UNSUPPORTED_MEDIA_TYPE,
+    429: RATE_LIMIT_EXCEEDED,
     500: INTERNAL_SERVER_ERROR,
 }
 
@@ -76,6 +84,53 @@ class Problem(BaseModel):
     errors: list[BodyError | ParameterError] | None = Field(
         default=None, description="请求参数校验失败时的错误列表"
     )
+
+
+def problem_responses(*definitions: ErrorDefinition) -> dict[int | str, dict[str, Any]]:
+    """按状态码合并多个错误示例，保留 FastAPI 的模型注册和引用。"""
+    responses: dict[int | str, dict[str, Any]] = {}
+    for error in (*definitions, INTERNAL_SERVER_ERROR):
+        response = responses.setdefault(
+            error.status,
+            {
+                "model": Problem,
+                "description": "",
+                "content": {"application/problem+json": {"examples": {}}},
+            },
+        )
+        examples = response["content"]["application/problem+json"]["examples"]
+        example = Problem(
+            type=error.type_uri,
+            title=error.title,
+            status=error.status,
+            errors=[] if error == VALIDATION_ERROR else None,
+        )
+        examples[error.name] = {
+            "summary": error.title,
+            "value": example.model_dump(exclude_none=True),
+        }
+        response["description"] = "；".join(
+            item["summary"] for item in examples.values()
+        )
+    return responses
+
+
+class EarAPI(FastAPI):
+    def openapi(self) -> dict[str, Any]:
+        """FastAPI 默认将附加模型放入 application/json，错误响应只使用 problem+json。"""
+        schema = super().openapi()
+        for path in schema["paths"].values():
+            for operation in path.values():
+                for response in operation.get("responses", {}).values():
+                    content = response.get("content", {})
+                    if (
+                        "application/problem+json" in content
+                        and "application/json" in content
+                    ):
+                        content["application/problem+json"].update(
+                            content.pop("application/json")
+                        )
+        return schema
 
 
 def _problem_response(
@@ -165,7 +220,10 @@ def register_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(ApiError)
     async def handle_api_error(_request: Request, exc: ApiError) -> JSONResponse:
-        return _problem_response(exc.definition, detail=exc.detail)
+        response = _problem_response(exc.definition, detail=exc.detail)
+        if exc.definition.status == 401:
+            response.headers["WWW-Authenticate"] = "Bearer"
+        return response
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(

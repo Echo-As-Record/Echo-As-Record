@@ -26,6 +26,26 @@ def is_json(media: str | None) -> bool:
 
 
 class ApiContractTest(unittest.TestCase):
+    def test_error_documentation(self) -> None:
+        schema = app.openapi()
+        models = schema["components"]["schemas"]
+        self.assertIn("in", models["ParameterError"]["required"])
+        self.assertNotIn("HTTPValidationError", models)
+        for path in schema["paths"].values():
+            for operation in path.values():
+                self.assertIn("500", operation["responses"])
+                for code, response in operation["responses"].items():
+                    if int(code) < 400:
+                        continue
+                    content = response["content"]
+                    self.assertEqual(set(content), {"application/problem+json"})
+                    problem = content["application/problem+json"]
+                    self.assertEqual(
+                        problem["schema"]["$ref"], "#/components/schemas/Problem"
+                    )
+                    for example in problem["examples"].values():
+                        self.assertEqual(example["value"]["status"], int(code))
+
     def test_public_routes(self) -> None:
         for route in iter_route_contexts(app.routes):
             if (

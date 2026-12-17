@@ -4,15 +4,15 @@ from typing import Literal
 from uuid import UUID
 
 import uvicorn
-from fastapi import FastAPI
 from pydantic import UUID7, BaseModel, Field
 
 from config import load_config
-from errors import register_error_handlers
+from errors import EarAPI, problem_responses, register_error_handlers
 
 MOCK_INSTANCE_ID = UUID("019f24f4-3000-7c9d-8cfe-0c28ea8fbc24")
 
-app = FastAPI(
+app = EarAPI(
+    responses=problem_responses(),
     title="Ear 服务端 API",
     description="Ear 服务端接口",
     version="0.1.0",
