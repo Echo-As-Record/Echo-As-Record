@@ -1,8 +1,14 @@
 from dataclasses import dataclass
+from json import JSONDecodeError
+from typing import Any, Literal
+from urllib.parse import quote
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.exception_handlers import http_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException
 
 PROBLEM_TYPE_PREFIX = "https://example.com/problems/"
 
@@ -29,6 +35,37 @@ class ApiError(Exception):
         self.detail = detail
 
 
+INVALID_JSON = ErrorDefinition("invalid-json", "请求体不是有效的 JSON", 400)
+VALIDATION_ERROR = ErrorDefinition("validation-error", "请求参数校验失败", 422)
+NOT_FOUND = ErrorDefinition("not-found", "资源不存在", 404)
+INTERNAL_SERVER_ERROR = ErrorDefinition("internal-server-error", "服务器内部错误", 500)
+
+_HTTP_ERRORS = {
+    400: ErrorDefinition("bad-request", "请求格式错误", 400),
+    401: ErrorDefinition("unauthorized", "未提供有效的身份凭据", 401),
+    403: ErrorDefinition("forbidden", "无权执行此操作", 403),
+    404: NOT_FOUND,
+    405: ErrorDefinition("method-not-allowed", "不支持此请求方法", 405),
+    413: ErrorDefinition("content-too-large", "请求体过大", 413),
+    415: ErrorDefinition("unsupported-media-type", "不支持此媒体类型", 415),
+    429: ErrorDefinition("rate-limit-exceeded", "请求过于频繁", 429),
+    500: INTERNAL_SERVER_ERROR,
+}
+
+
+class BodyError(BaseModel):
+    pointer: str = Field(description="请求体中的 JSON Pointer URI 片段")
+    detail: str = Field(description="字段错误说明")
+
+
+class ParameterError(BaseModel):
+    location: Literal["query", "path", "header", "cookie"] = Field(
+        serialization_alias="in", description="参数所在位置"
+    )
+    name: str = Field(description="参数名")
+    detail: str = Field(description="参数错误说明")
+
+
 class Problem(BaseModel):
     """按 RFC 9457 返回给客户端的错误信息。"""
 
@@ -36,6 +73,91 @@ class Problem(BaseModel):
     title: str = Field(description="错误类型的中文短标题")
     status: int = Field(description="HTTP 状态码")
     detail: str | None = Field(default=None, description="本次错误的具体说明")
+    errors: list[BodyError | ParameterError] | None = Field(
+        default=None, description="请求参数校验失败时的错误列表"
+    )
+
+
+def _problem_response(
+    definition: ErrorDefinition,
+    *,
+    detail: str | None = None,
+    errors: list[BodyError | ParameterError] | None = None,
+) -> JSONResponse:
+    problem = Problem(
+        type=definition.type_uri,
+        title=definition.title,
+        status=definition.status,
+        detail=detail,
+        errors=errors,
+    )
+    return JSONResponse(
+        status_code=problem.status,
+        content=problem.model_dump(by_alias=True, exclude_none=True),
+        media_type="application/problem+json",
+    )
+
+
+_MESSAGES = {
+    "missing": "缺少必填参数",
+    "string_type": "必须是字符串",
+    "string_pattern_mismatch": "字符串格式不正确",
+    "int_type": "必须是整数",
+    "int_parsing": "必须是整数",
+    "bool_type": "必须是布尔值",
+    "bool_parsing": "必须是布尔值",
+    "uuid_parsing": "必须是有效的 UUID",
+    "uuid_type": "必须是有效的 UUID",
+    "uuid_version": "UUID 版本不正确",
+    "extra_forbidden": "不允许提供此字段",
+}
+
+_LIMIT_MESSAGES = {
+    "string_too_short": ("min_length", "长度不能少于 {} 个字符"),
+    "string_too_long": ("max_length", "长度不能超过 {} 个字符"),
+    "greater_than": ("gt", "必须大于 {}"),
+    "greater_than_equal": ("ge", "必须大于或等于 {}"),
+    "less_than": ("lt", "必须小于 {}"),
+    "less_than_equal": ("le", "必须小于或等于 {}"),
+}
+
+
+def _validation_detail(error: dict[str, Any]) -> str:
+    """只取已知的数值约束，不透传原始输入、异常文案或其他上下文。"""
+    kind = error["type"]
+    if kind in _LIMIT_MESSAGES:
+        key, template = _LIMIT_MESSAGES[kind]
+        limit = error.get("ctx", {}).get(key)
+        if type(limit) in (int, float):
+            return template.format(limit)
+    return _MESSAGES.get(kind, "参数值不符合要求")
+
+
+def _validation_item(error: dict[str, Any]) -> BodyError | ParameterError | None:
+    loc = error.get("loc")
+    if not loc:
+        return None
+
+    location, *path = loc
+    detail = _validation_detail(error)
+    if location == "body":
+        # 未声明的键是用户输入，只定位到所属对象。
+        if error["type"] == "extra_forbidden":
+            path = path[:-1]
+        elif path[-1:] == ["[key]"]:
+            path = path[:-2]
+        pointer = "#"
+        for part in path:
+            token = str(part).replace("~", "~0").replace("/", "~1")
+            pointer += "/" + quote(token, safe="")
+        return BodyError(pointer=pointer, detail=detail)
+
+    # 整组参数校验失败时可能没有具体参数名，不能凭空构造一个。
+    if location not in ("query", "path", "header", "cookie") or not path:
+        return None
+    if error["type"] == "extra_forbidden" or not isinstance(path[0], str):
+        return None
+    return ParameterError(location=location, name=path[0], detail=detail)
 
 
 def register_error_handlers(app: FastAPI) -> None:
@@ -43,15 +165,43 @@ def register_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(ApiError)
     async def handle_api_error(_request: Request, exc: ApiError) -> JSONResponse:
-        definition = exc.definition
-        problem = Problem(
-            type=definition.type_uri,
-            title=definition.title,
-            status=definition.status,
-            detail=exc.detail,
-        )
-        return JSONResponse(
-            status_code=problem.status,
-            content=problem.model_dump(exclude_none=True),
-            media_type="application/problem+json",
-        )
+        return _problem_response(exc.definition, detail=exc.detail)
+
+    @app.exception_handler(RequestValidationError)
+    async def handle_validation_error(
+        _request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        # JSON 字段本身也可能报 json_invalid，只有整个请求体解析失败才是 400。
+        if isinstance(exc.__cause__, JSONDecodeError):
+            return _problem_response(INVALID_JSON)
+        items: list[BodyError | ParameterError] = []
+        for error in exc.errors():
+            item = _validation_item(error)
+            if item is not None:
+                items.append(item)
+        return _problem_response(VALIDATION_ERROR, errors=items)
+
+    @app.exception_handler(HTTPException)
+    async def handle_http_error(request: Request, exc: HTTPException) -> Response:
+        status = exc.status_code
+        if not 400 <= status < 600:
+            return await http_exception_handler(request, exc)
+
+        definition = _HTTP_ERRORS.get(status)
+        if definition is None:
+            definition = ErrorDefinition(f"http-{status}", "HTTP 请求失败", status)
+        response = _problem_response(definition)
+        # 只保留协议需要的响应头，不能用旧的内容类型或长度覆盖新响应。
+        for name, value in (exc.headers or {}).items():
+            if name.lower() in (
+                "allow",
+                "www-authenticate",
+                "retry-after",
+                "content-range",
+            ):
+                response.headers[name] = value
+        return response
+
+    @app.exception_handler(Exception)
+    async def handle_internal_error(_request: Request, _exc: Exception) -> JSONResponse:
+        return _problem_response(INTERNAL_SERVER_ERROR)

@@ -48,7 +48,8 @@
   "title": "请求参数校验失败",
   "status": 422,
   "errors": [
-    {"pointer": "#/username", "detail": "用户名长度不足"}
+    {"pointer": "#/username", "detail": "长度不能少于 3 个字符"},
+    {"pointer": "#/password", "detail": "长度不能少于 8 个字符"}
   ]
 }
 ```
@@ -59,11 +60,36 @@
 | `title` | 必填。同一类错误使用稳定的中文短标题。 |
 | `status` | 必填。整数，与服务端发送的 HTTP 状态码一致。 |
 | `detail`、`instance` | 可选。分别说明本次错误的具体原因、标识本次错误的 URI。 |
-| `errors` | 参数校验错误使用的扩展数组。JSON 请求体中的位置可用 [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901.html) 的 URI 片段形式表示。 |
+| `errors` | `validation-error` 使用的数组，一次列出能安全描述的参数错误。每项均有中文 `detail` 和下述定位信息。若所有错误都无法安全定位到具体字段（如整组查询条件冲突），返回 `[]`。 |
+
+- **整个请求体的 JSON 语法错误**：返回 `400`，`type` 为 `https://example.com/problems/invalid-json`，`title` 为「请求体不是有效的 JSON」，省略 `errors`。合法 JSON 中的某个字段不符合格式要求，仍按字段校验失败处理。
+- **参数校验失败**：返回 `422`，`type` 为 `https://example.com/problems/validation-error`。只返回安全的中文说明和必要的约束值；未知错误使用「参数值不符合要求」。不回显提交值、框架原始错误或内部上下文。
+- **JSON 请求体**：`pointer` 使用 [JSON Pointer 的 URI 片段形式](https://www.rfc-editor.org/rfc/rfc6901.html#section-6)，如 `#/items/0/name`。缺少整个必需请求体时返回 `422`，定位到根 `#`。多余字段定位到所属对象，避免回显用户提供的未知键。
+- **其他参数**：`in` 为 `query`、`path`、`header` 或 `cookie`，`name` 为对外参数名。例如 `{"in":"query","name":"limit","detail":"必须大于或等于 1"}`。同一错误项不同时使用 `pointer` 和 `in`/`name`。
 
 **临时命名空间**：开发期统一使用 `https://example.com/problems/`，仅作标识，不提供文档访问。三端各自集中定义前缀，不随实例地址变化。正式发布前协调替换为长期 URI，按不兼容变更处理。
 
 客户端依据 HTTP 状态码和完整 `type` 判断，不解析提示文案、不自动访问 URI。未知错误按 HTTP 状态码兜底，忽略未知扩展。服务端为每类错误记录 URI、标题和状态码，不向客户端暴露异常栈、内部路径、凭据或私人数据。
+
+### 通用 HTTP 错误
+
+下表只列出 `type` 末段。业务错误和参数校验错误优先使用各自的类型，例如 JSON 语法错误是 `invalid-json`，不是 `bad-request`。
+
+| HTTP | `type` 末段 | 标题 |
+|---|---|---|
+| 400 | `bad-request` | 请求格式错误 |
+| 401 | `unauthorized` | 未提供有效的身份凭据 |
+| 403 | `forbidden` | 无权执行此操作 |
+| 404 | `not-found` | 资源不存在 |
+| 405 | `method-not-allowed` | 不支持此请求方法 |
+| 413 | `content-too-large` | 请求体过大 |
+| 415 | `unsupported-media-type` | 不支持此媒体类型 |
+| 429 | `rate-limit-exceeded` | 请求过于频繁 |
+| 500 | `internal-server-error` | 服务器内部错误 |
+
+其他未单独定义的框架 `4xx`、`5xx` 错误保留状态码，使用 `http-{状态码}` 和「HTTP 请求失败」。保留框架提供的 `Allow`、`WWW-Authenticate`、`Retry-After` 和 `Content-Range`，不透传原始异常说明。
+
+应用在响应开始前发生未预期异常时返回上述 `500`。代理生成的错误、网络中断或文件下载开始后的故障不保证有此格式的响应体。
 
 ## 4. 通用数据类型
 
@@ -235,6 +261,7 @@
 | 注册 | `409` | `username-taken` | 开放注册时，规范化后的用户名已被占用。 |
 | 登录 | `401` | `invalid-credentials` | 用户名或密码错误。账号不存在和密码错误的响应一致。 |
 | 所有受保护接口 | `401` | `unauthorized` | 本次请求未提供有效的 Bearer 令牌。 |
+| 注册、登录 | `400` | `invalid-json` | 请求体不是有效的 JSON。 |
 | 注册、登录 | `422` | `validation-error` | 请求字段校验失败。 |
 | 注册、登录 | `429` | `rate-limit-exceeded` | 请求过于频繁。 |
 
