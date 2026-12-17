@@ -1,0 +1,29 @@
+# Ear Server
+
+Ear 用于采集、保存和查看录音等个人原始数据。本仓库提供手机端和桌面端共用的服务端 API。
+
+服务端正在重写。当前版本仅提供健康检查和 API 文档，尚未开放注册、登录、上传和查询功能。
+
+## 本地运行
+
+准备好 [uv](https://docs.astral.sh/uv/getting-started/installation/) 和 Python 3.12 或更高版本，在仓库根目录运行：
+
+```sh
+uv run --locked --no-dev uvicorn main:app --port 8001
+```
+
+首次运行时，uv 会自动创建虚拟环境并按锁文件安装运行依赖。服务仅监听本机 `127.0.0.1:8001`。按 `Ctrl+C` 停止。
+
+## 验证服务
+
+`GET /health/live` 无需认证或参数。在浏览器打开[健康检查](http://127.0.0.1:8001/health/live)，或在另一个终端执行：
+
+```sh
+curl -i http://127.0.0.1:8001/health/live
+```
+
+收到 HTTP `200` 和 `{"status":"ok"}`，表示服务可以响应 HTTP 请求。此检查不访问数据库或其他外部依赖。
+
+## 参与开发
+
+查阅 API 文档、配置开发环境或提交代码，请看[贡献指南](CONTRIBUTING.md)。

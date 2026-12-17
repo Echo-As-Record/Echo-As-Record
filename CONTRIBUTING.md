@@ -1,0 +1,51 @@
+# Ear Server 贡献指南
+
+运行环境要求和健康检查见 [README](README.md)。以下命令均在仓库根目录执行。
+
+## 开发环境
+
+使用 uv 安装项目和开发依赖，再启动开发服务：
+
+```sh
+uv sync --locked
+uv run --locked uvicorn main:app --port 8001 --reload
+```
+
+保存 Python 源码后，Uvicorn 会自动重载。若已按 README 启动服务，请先按 `Ctrl+C` 停止，避免端口冲突。
+
+新增运行依赖用 `uv add 包名`，仅开发或测试需要的依赖用 `uv add --dev 包名`。依赖变更时一并提交 [pyproject.toml](pyproject.toml) 和 [uv.lock](uv.lock)。
+
+## 查阅 API
+
+手机端和桌面端开发者共用同一份接口定义。启动服务后，可按用途选择入口：
+
+- [Swagger UI](http://127.0.0.1:8001/docs)：填写参数并发送实际请求。
+- [ReDoc](http://127.0.0.1:8001/redoc)：查阅接口说明、字段和响应示例。
+- [OpenAPI JSON](http://127.0.0.1:8001/openapi.json)：供客户端工具读取或导入。
+
+FastAPI 根据路由声明和数据模型生成 OpenAPI 定义。两个文档页面读取同一份定义，修改接口时直接更新源码中的声明和说明。
+
+## 编写接口
+
+- 用 `tags` 分组、`summary` 命名，用 `description` 或函数文档字符串说明接口用途。
+- 分组、标题、参数、响应和错误说明用中文；路径、字段名等程序标识符用英文。
+- 用 Pydantic 模型声明 JSON 请求体和响应，例如 `HealthResponse` 或 `list[HealthResponse]`。仅写 `dict[str, str]` 无法说明具体字段。
+- 通过返回类型或 `response_model` 声明正常响应；额外的 JSON 响应在 `responses` 中指定 `model`。文件、纯文本和无响应体的情况无需声明 JSON 模型。
+
+[契约测试](test_api_contract.py) 检查纳入 OpenAPI 的 FastAPI 路由声明。实际状态码和响应内容由[接口测试](test_health.py)验证。
+
+## 提交前验收
+
+1. 运行以下命令，确认 Ruff 代码检查、格式检查、Pyright 严格类型检查和自动化测试全部通过：
+
+   ```sh
+   uv run --locked ruff check .
+   uv run --locked ruff format --check .
+   uv run --locked pyright
+   uv run --locked python -m unittest -v
+   ```
+
+   如需自动修复，依次执行 `uv run --locked ruff check --fix .` 和 `uv run --locked ruff format .`，复核改动后重新验收。
+
+2. 如果修改了接口，在自动生成的文档中核对请求参数、响应结构和错误说明，确认与实际行为一致。
+3. 每次提 PR 前确认文档与代码同步，更新受影响的说明和示例，删除已弃用或失效的内容。

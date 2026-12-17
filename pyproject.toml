@@ -1,0 +1,22 @@
+[project]
+name = "ear-server"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi",
+    "pydantic>=2.14.4",
+    "uvicorn",
+]
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.0.0",
+    "pyright>=1.1.414",
+    "ruff>=0.17.7",
+]
+
+[tool.ruff.lint]
+extend-select = ["I"]
+
+[tool.pyright]
+typeCheckingMode = "strict"
