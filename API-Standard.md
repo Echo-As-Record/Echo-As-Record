@@ -2,7 +2,7 @@
 
 适用于 Ear 服务端、EarRecorder 和 EAR Desktop。当前开发协议为 `dev0-1`，尚未发布正式版。
 
-**实现范围：重写版目前仅提供 `GET /health/live` 和 API 文档。** 下文的 `GET /info` 和业务接口均为设计约定，尚未开放。已开放的接口、字段和示例见[目标实例的 OpenAPI](CONTRIBUTING.md#查阅-api)。各端按[跨端接口契约](EAR-Engineering-Standard.md#跨端接口契约)引用本文和对应版本的接口定义；设计取舍见[决策记录](DECISIONS.md)。
+**实现范围：重写版已提供 `GET /health/live`、`GET /info` 和 API 文档。** 当前 `/info` 仅模拟 `dev0-1` 版本协商，所有部署共用示例中的 `instance_id`，不能据此验证跨实例账号隔离。业务接口尚未开放。已开放的接口、字段和示例见[目标实例的 OpenAPI](CONTRIBUTING.md#查阅-api)。各端按[跨端接口契约](EAR-Engineering-Standard.md#跨端接口契约)引用本文和对应版本的接口定义；设计取舍见[决策记录](DECISIONS.md)。
 
 [路径](#1-路径与命名) · [请求与响应](#2-请求与响应) · [错误](#3-错误处理) · [数据类型](#4-通用数据类型) · [列表查询](#5-列表查询) · [认证与权限](#6-身份认证与权限) · [可靠性](#7-可靠性与数据安全) · [兼容性](#8-接口演进与兼容性)
 
