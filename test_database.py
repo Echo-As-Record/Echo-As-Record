@@ -1,0 +1,57 @@
+import os
+from pathlib import Path
+from unittest import TestCase
+
+import psycopg
+from pydantic import SecretStr, TypeAdapter, ValidationError
+
+from common import Timestamp
+from config import AuthConfig, StorageConfig
+from database import open_database
+from test_support import DatabaseTest, new_test_database
+
+
+class DatabaseIdentityTest(DatabaseTest):
+    def test_persistent_identity_and_directory_binding(self) -> None:
+        self.assertEqual(self.db.instance_id.version, 7)
+        self.assertEqual(open_database(self.storage, self.base), self.db)
+        with self.assertRaises(psycopg.errors.DuplicateTable):
+            open_database(self.storage, self.base, initialize=True)
+        self.assertEqual(open_database(self.storage, self.base), self.db)
+        other = StorageConfig(
+            dsn=SecretStr(new_test_database(Path(os.environ["EAR_TEST_SOCKET"]))),
+            directory="other",
+        )
+        second = open_database(other, self.base, initialize=True)
+        self.assertNotEqual(second.instance_id, self.db.instance_id)
+        self.assertNotEqual(second.cursor_key, self.db.cursor_key)
+        other.directory = self.storage.directory
+        with self.assertRaises(ValueError):
+            open_database(other, self.base)
+
+
+class SettingsTest(TestCase):
+    def test_safe_defaults(self) -> None:
+        self.assertFalse(AuthConfig().registration_enabled)
+        self.assertEqual(AuthConfig().session_days, 90)
+        self.assertNotIn(
+            "private-value",
+            repr(StorageConfig(dsn=SecretStr("private-value"), directory="data")),
+        )
+        with self.assertRaises(ValidationError):
+            AuthConfig.model_validate({"registration_enabled": "false"})
+
+    def test_absolute_time(self) -> None:
+        adapter = TypeAdapter(Timestamp)
+        stamp = adapter.validate_python("2026-12-18T00:00:00+08:00")
+        self.assertEqual(
+            adapter.dump_python(stamp, mode="json"), "2026-12-17T16:00:00.000000Z"
+        )
+        for value in (
+            0,
+            "2026-12-18",
+            "2026-12-18T00:00:00+00:60",
+            "0001-01-01T00:00:00+01:00",
+        ):
+            with self.assertRaises(ValidationError):
+                adapter.validate_python(value)
