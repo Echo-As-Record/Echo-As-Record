@@ -18,13 +18,17 @@ class ConfigTest(unittest.TestCase):
         with chdir(self.directory):
             Path("config.toml").write_text("[server]\n", encoding="utf-8")
             main([])
-        self.run_server.assert_called_once_with(app, host="127.0.0.1", port=8001)
+        self.run_server.assert_called_once_with(
+            app, host="127.0.0.1", port=8001, access_log=False, proxy_headers=False
+        )
 
     def test_explicit_path(self) -> None:
         path = self.directory / "instance.toml"
         path.write_text('[server]\nhost = "::1"\nport = 9000\n', encoding="utf-8")
         main(["--config", str(path)])
-        self.run_server.assert_called_once_with(app, host="::1", port=9000)
+        self.run_server.assert_called_once_with(
+            app, host="::1", port=9000, access_log=False, proxy_headers=False
+        )
 
     def test_missing_file(self) -> None:
         with chdir(self.directory), redirect_stderr(io.StringIO()) as stderr:

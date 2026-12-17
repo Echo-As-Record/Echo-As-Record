@@ -133,7 +133,7 @@ class EarAPI(FastAPI):
         return schema
 
 
-def _problem_response(
+def problem_response(
     definition: ErrorDefinition,
     *,
     detail: str | None = None,
@@ -220,7 +220,7 @@ def register_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(ApiError)
     async def handle_api_error(_request: Request, exc: ApiError) -> JSONResponse:
-        response = _problem_response(exc.definition, detail=exc.detail)
+        response = problem_response(exc.definition, detail=exc.detail)
         if exc.definition.status == 401:
             response.headers["WWW-Authenticate"] = "Bearer"
         return response
@@ -231,13 +231,13 @@ def register_error_handlers(app: FastAPI) -> None:
     ) -> JSONResponse:
         # JSON 字段本身也可能报 json_invalid，只有整个请求体解析失败才是 400。
         if isinstance(exc.__cause__, JSONDecodeError):
-            return _problem_response(INVALID_JSON)
+            return problem_response(INVALID_JSON)
         items: list[BodyError | ParameterError] = []
         for error in exc.errors():
             item = _validation_item(error)
             if item is not None:
                 items.append(item)
-        return _problem_response(VALIDATION_ERROR, errors=items)
+        return problem_response(VALIDATION_ERROR, errors=items)
 
     @app.exception_handler(HTTPException)
     async def handle_http_error(request: Request, exc: HTTPException) -> Response:
@@ -248,7 +248,7 @@ def register_error_handlers(app: FastAPI) -> None:
         definition = _HTTP_ERRORS.get(status)
         if definition is None:
             definition = ErrorDefinition(f"http-{status}", "HTTP 请求失败", status)
-        response = _problem_response(definition)
+        response = problem_response(definition)
         # 只保留协议需要的响应头，不能用旧的内容类型或长度覆盖新响应。
         for name, value in (exc.headers or {}).items():
             if name.lower() in (
@@ -262,4 +262,4 @@ def register_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(Exception)
     async def handle_internal_error(_request: Request, _exc: Exception) -> JSONResponse:
-        return _problem_response(INTERNAL_SERVER_ERROR)
+        return problem_response(INTERNAL_SERVER_ERROR)
