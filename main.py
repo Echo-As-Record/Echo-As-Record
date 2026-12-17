@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from pydantic import UUID7, BaseModel, Field
 
 from config import load_config
+from errors import register_error_handlers
 
 MOCK_INSTANCE_ID = UUID("019f24f4-3000-7c9d-8cfe-0c28ea8fbc24")
 
@@ -16,6 +17,7 @@ app = FastAPI(
     description="Ear 服务端接口",
     version="0.1.0",
 )
+register_error_handlers(app)
 
 
 class InfoResponse(BaseModel):
