@@ -90,7 +90,12 @@ class RawApiTest(DatabaseTest):
             result = self.client.get(path, headers=self.headers)
             self.assertIn("no-store", result.headers["Cache-Control"])
         self.assertEqual(downloaded.content, SAMPLE)
-        self.assertEqual(downloaded.headers["content-type"], "application/octet-stream")
+        self.assertEqual(downloaded.headers["content-type"], "text/csv")
+        self.assertIn("sandbox", downloaded.headers["content-security-policy"])
+        self.assertEqual(downloaded.headers["x-content-type-options"], "nosniff")
+        self.assertTrue(
+            downloaded.headers["content-disposition"].startswith("attachment;")
+        )
         self.assertEqual(int(downloaded.headers["content-length"]), len(SAMPLE))
         self.assertNotIn("not-used", downloaded.headers["content-disposition"])
 
@@ -213,7 +218,7 @@ class RawApiTest(DatabaseTest):
 
     def test_limit_and_spooled_file(self) -> None:
         payload = b"x" * (1024 * 1024 + 1)
-        data = capture(payload)
+        data = capture(payload) | {"media_type": None}
         with TestClient(
             create_app(
                 replace(self.db, max_upload_bytes=len(payload) - 1), AuthConfig()
@@ -227,10 +232,9 @@ class RawApiTest(DatabaseTest):
             )
             self.assertEqual(result.status_code, 413)
         self.assertEqual(self.put(data, payload).status_code, 201)
-        self.assertEqual(
-            self.client.get(f"{ROOT}/{data['id']}/file", headers=self.headers).content,
-            payload,
-        )
+        response = self.client.get(f"{ROOT}/{data['id']}/file", headers=self.headers)
+        self.assertEqual(response.content, payload)
+        self.assertEqual(response.headers["content-type"], "application/octet-stream")
 
     def test_wrong_directory_never_acknowledges(self) -> None:
         marker = self.db.directory / ".ear-instance"

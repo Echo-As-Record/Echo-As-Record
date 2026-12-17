@@ -60,9 +60,7 @@ class ApiContractTest(unittest.TestCase):
             success = upload["responses"][code]["content"]["application/json"]
             self.assertEqual(success["schema"]["$ref"], "#/components/schemas/Receipt")
         download = schema["paths"][item + "/file"]["get"]
-        self.assertEqual(
-            set(download["responses"]["200"]["content"]), {"application/octet-stream"}
-        )
+        self.assertEqual(set(download["responses"]["200"]["content"]), {"*/*"})
         fields = schema["components"]["schemas"]["RawData"]["properties"]
         self.assertEqual(fields["uploaded_at"]["format"], "date-time")
         self.assertNotIn(

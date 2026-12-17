@@ -239,12 +239,8 @@ def _chunks(stream: IO[bytes]) -> Iterator[bytes]:
     responses={
         **problem_responses(*_COMMON, NOT_FOUND, UNAVAILABLE),
         200: {
-            "description": "原始文件，不进行转码",
-            "content": {
-                "application/octet-stream": {
-                    "schema": {"type": "string", "format": "binary"}
-                }
-            },
+            "description": "原始文件，按采集声明的媒体类型下载，未知时 application/octet-stream",
+            "content": {"*/*": {"schema": {"type": "string", "format": "binary"}}},
         },
     },
 )
@@ -257,8 +253,9 @@ def download(
     record, stream = file
     return StreamingResponse(
         _chunks(stream),
-        media_type="application/octet-stream",
         headers={
+            "Content-Type": record.media_type or "application/octet-stream",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
             "Content-Disposition": f'attachment; filename="{record.id}"',
             "Content-Length": str(record.file_size_bytes),
             "Cache-Control": "private, no-store",
