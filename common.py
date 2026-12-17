@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
 
-from pydantic import UUID7, BeforeValidator, PlainSerializer
+from pydantic import UUID7, BeforeValidator, PlainSerializer, WithJsonSchema
 
 
 def _identifier(value: object) -> object:
@@ -18,12 +18,14 @@ def _identifier(value: object) -> object:
     return value
 
 
+_RFC3339 = (
+    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}"
+    r"(?:\.[0-9]{1,6})?(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$"
+)
+
+
 def _timestamp(value: object) -> datetime:
-    if isinstance(value, str) and re.fullmatch(
-        r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}"
-        r"(?:\.[0-9]{1,6})?(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])",
-        value,
-    ):
+    if isinstance(value, str) and re.fullmatch(_RFC3339, value):
         value = datetime.fromisoformat(value.replace("z", "Z"))
     if not isinstance(value, datetime) or value.tzinfo is None:
         raise ValueError("需要带时区的 RFC 3339 时间")
@@ -39,9 +41,32 @@ def _utc_string(value: datetime) -> str:
     )
 
 
-Identifier = Annotated[UUID7, BeforeValidator(_identifier)]
+Identifier = Annotated[
+    UUID7,
+    BeforeValidator(_identifier),
+    WithJsonSchema(
+        {
+            "type": "string",
+            "format": "uuid7",
+            "pattern": r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        }
+    ),
+]
 Timestamp = Annotated[
     datetime,
     BeforeValidator(_timestamp),
     PlainSerializer(_utc_string, when_used="json"),
+    WithJsonSchema(
+        {"type": "string", "format": "date-time", "pattern": _RFC3339},
+        mode="validation",
+    ),
+    WithJsonSchema(
+        {
+            "type": "string",
+            "format": "date-time",
+            "pattern": r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$",
+            "examples": ["2026-12-17T10:00:00.000000Z"],
+        },
+        mode="serialization",
+    ),
 ]

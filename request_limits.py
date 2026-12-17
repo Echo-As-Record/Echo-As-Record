@@ -1,6 +1,6 @@
 """读请求体前关闭未配置的业务入口；读流时也计数，不依赖 Content-Length。"""
 
-from starlette.datastructures import Headers
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -42,4 +42,9 @@ class RequestLimits:
                 raise HTTPException(413)
             return message
 
-        await self.app(scope, limited_receive, send)
+        async def private_send(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["Cache-Control"] = "private, no-store"
+            await send(message)
+
+        await self.app(scope, limited_receive, private_send)

@@ -3,6 +3,7 @@ from typing import Annotated, Self
 from zoneinfo import available_timezones
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
 from common import Identifier, Timestamp
 
@@ -63,8 +64,9 @@ class Capture(BaseModel):
     @field_validator("timezone")
     @classmethod
     def check_timezone(cls, value: str | None) -> str | None:
-        if value is not None and value not in _TIMEZONES:
-            raise ValueError("必须是 IANA 时区名")
+        # 只校验新输入。时区库升级后仍须能读出此前接受的名称。
+        if cls is Capture and value is not None and value not in _TIMEZONES:
+            raise PydanticCustomError("timezone_invalid", "必须是 IANA 时区名")
         return value
 
     @field_validator("file_name")
@@ -73,15 +75,17 @@ class Capture(BaseModel):
         if value is not None and (
             not value.strip() or value in (".", "..") or PureWindowsPath(value).drive
         ):
-            raise ValueError("必须是单个文件名")
+            raise PydanticCustomError("file_name_invalid", "必须是单个文件名")
         return value
 
     @model_validator(mode="after")
     def check_capture(self) -> Self:
         if self.source_id is not None and self.source_type is None:
-            raise ValueError("有来源 ID 时必须提供来源类别")
+            raise PydanticCustomError(
+                "source_type_required", "有来源 ID 时必须提供来源类别"
+            )
         if self.ended_at is not None and self.ended_at <= self.started_at:
-            raise ValueError("结束时间必须晚于开始时间")
+            raise PydanticCustomError("event_end_invalid", "结束时间必须晚于开始时间")
         return self
 
 

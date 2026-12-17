@@ -1,8 +1,8 @@
 import os
+from dataclasses import replace
 from pathlib import Path
 from unittest import TestCase
 
-import psycopg
 from pydantic import SecretStr, TypeAdapter, ValidationError
 
 from common import Timestamp
@@ -15,7 +15,7 @@ class DatabaseIdentityTest(DatabaseTest):
     def test_persistent_identity_and_directory_binding(self) -> None:
         self.assertEqual(self.db.instance_id.version, 7)
         self.assertEqual(open_database(self.storage, self.base), self.db)
-        with self.assertRaises(psycopg.errors.DuplicateTable):
+        with self.assertRaisesRegex(ValueError, "空数据库"):
             open_database(self.storage, self.base, initialize=True)
         self.assertEqual(open_database(self.storage, self.base), self.db)
         other = StorageConfig(
@@ -25,6 +25,9 @@ class DatabaseIdentityTest(DatabaseTest):
         second = open_database(other, self.base, initialize=True)
         self.assertNotEqual(second.instance_id, self.db.instance_id)
         self.assertNotEqual(second.cursor_key, self.db.cursor_key)
+        switched = replace(self.db, dsn=second.dsn)
+        with self.assertRaises(RuntimeError), switched.connect():
+            self.fail("错配实例不得获得业务连接")
         other.directory = self.storage.directory
         with self.assertRaises(ValueError):
             open_database(other, self.base)

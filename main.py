@@ -7,13 +7,14 @@ from uuid import UUID
 
 import psycopg
 import uvicorn
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 from pydantic import UUID7, BaseModel, Field
 
 from auth import STORAGE_NOT_CONFIGURED, build_auth_router, create_admin
 from config import AuthConfig, load_config
 from database import Database, open_database
 from errors import EarAPI, problem_responses, register_error_handlers
+from raw_api import router as raw_router
 from request_limits import RequestLimits
 
 MOCK_INSTANCE_ID = UUID("019f24f4-3000-7c9d-8cfe-0c28ea8fbc24")
@@ -44,8 +45,9 @@ class InfoResponse(BaseModel):
     summary="获取服务信息",
     response_description="当前实例、软件版本、协议版本和运行模式",
 )
-def info(request: Request) -> InfoResponse:
+def info(request: Request, response: Response) -> InfoResponse:
     """无需认证，可安全重试。无共同版本或实例不匹配时暂停业务请求，保留本地数据和待上传任务。"""
+    response.headers["Cache-Control"] = "no-store"
     db: Database | None = request.app.state.database
     return InfoResponse(
         instance_id=db.instance_id if db else MOCK_INSTANCE_ID,
@@ -88,6 +90,7 @@ def create_app(db: Database | None, auth: AuthConfig) -> EarAPI:
         responses=problem_responses(STORAGE_NOT_CONFIGURED) if not db else {},
     )
     business.include_router(build_auth_router(auth))
+    business.include_router(raw_router)
     service.include_router(business)
     return service
 

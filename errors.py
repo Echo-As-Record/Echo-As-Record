@@ -150,6 +150,7 @@ def problem_response(
         status_code=problem.status,
         content=problem.model_dump(by_alias=True, exclude_none=True),
         media_type="application/problem+json",
+        headers={"Cache-Control": "no-store"},
     )
 
 
@@ -165,6 +166,10 @@ _MESSAGES = {
     "uuid_type": "必须是有效的 UUID",
     "uuid_version": "UUID 版本不正确",
     "extra_forbidden": "不允许提供此字段",
+    "source_type_required": "提供来源 ID 时必须同时提供来源类别",
+    "event_end_invalid": "结束时间必须晚于开始时间",
+    "timezone_invalid": "必须是 IANA 时区名",
+    "file_name_invalid": "必须是单个文件名",
 }
 
 _LIMIT_MESSAGES = {

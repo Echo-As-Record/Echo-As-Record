@@ -2,12 +2,15 @@
 
 import os
 import secrets
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import LiteralString, cast
 from uuid import UUID, uuid7
 
 import psycopg
+from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import DictRow, dict_row
 from pydantic import SecretStr
 
@@ -39,13 +42,33 @@ class Database:
     cursor_key: bytes = field(repr=False)
     max_upload_bytes: int
 
-    def connect(self) -> psycopg.Connection[DictRow]:
-        return _connect(self.dsn)
+    @contextmanager
+    def connect(self) -> Generator[psycopg.Connection[DictRow]]:
+        # 鉴权和数据操作可能使用不同连接，不能把旧实例的账号编号带到新实例。
+        with _connect(self.dsn) as conn:
+            conn.isolation_level = psycopg.IsolationLevel.READ_COMMITTED
+            row = conn.execute(
+                "SELECT instance_id, schema_version FROM ear_instance WHERE singleton"
+            ).fetchone()
+            if (
+                not row
+                or row["instance_id"] != self.instance_id
+                or row["schema_version"] != 1
+            ):
+                raise RuntimeError("数据库实例或版本发生变化，请停服核对")
+            yield conn
+
+    def check_directory(self) -> None:
+        marker = self.directory / ".ear-instance"
+        if marker.read_text(encoding="ascii") != str(self.instance_id):
+            raise ValueError("原件目录与数据库不属于同一实例")
 
 
 def open_database(
     storage: StorageConfig, base: Path, *, initialize: bool = False
 ) -> Database:
+    if not conninfo_to_dict(storage.dsn.get_secret_value()).get("dbname"):
+        raise ValueError("必须显式指定独立的数据库名")
     directory = (base / storage.directory).resolve()
     marker = directory / ".ear-instance"
     with _connect(storage.dsn) as conn:
@@ -59,6 +82,14 @@ def open_database(
         ):
             raise ValueError("PostgreSQL 必须启用 fsync 和 full_page_writes")
         if initialize:
+            occupied = conn.execute(
+                """SELECT 1 FROM pg_catalog.pg_class c
+                   JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid
+                   WHERE NOT starts_with(n.nspname, 'pg_') AND n.nspname <> 'information_schema'
+                   LIMIT 1"""
+            ).fetchone()
+            if occupied:
+                raise ValueError("初始化需要独立的空数据库")
             # 静态项目 SQL，不拼接配置或请求中的字符串。
             schema = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
             conn.execute(cast(LiteralString, schema))
@@ -80,12 +111,12 @@ def open_database(
         row = conn.execute("SELECT * FROM ear_instance WHERE singleton").fetchone()
         if row is None or row["schema_version"] != 1:
             raise ValueError("实例未初始化或数据库版本不匹配")
-        if marker.read_text(encoding="ascii") != str(row["instance_id"]):
-            raise ValueError("原件目录与数据库不属于同一实例")
-        return Database(
+        db = Database(
             storage.dsn,
             directory,
             row["instance_id"],
             row["cursor_key"],
             storage.max_upload_bytes,
         )
+        db.check_directory()
+        return db

@@ -46,6 +46,30 @@ class ApiContractTest(unittest.TestCase):
                     for example in problem["examples"].values():
                         self.assertEqual(example["value"]["status"], int(code))
 
+    def test_upload_and_download_contract(self) -> None:
+        schema = app.openapi()
+        item = "/api/dev0-1/raw-data/{raw_data_id}"
+        upload = schema["paths"][item]["put"]
+        self.assertTrue(upload["security"])
+        body = upload["requestBody"]["content"]["multipart/form-data"]["schema"]
+        self.assertEqual(set(body["required"]), {"metadata", "file"})
+        capture = body["properties"]["metadata"]["contentSchema"]
+        self.assertEqual(len(capture["required"]), 14)
+        self.assertEqual(set(capture["properties"]), set(capture["required"]))
+        for code in ("200", "201"):
+            success = upload["responses"][code]["content"]["application/json"]
+            self.assertEqual(success["schema"]["$ref"], "#/components/schemas/Receipt")
+        download = schema["paths"][item + "/file"]["get"]
+        self.assertEqual(
+            set(download["responses"]["200"]["content"]), {"application/octet-stream"}
+        )
+        fields = schema["components"]["schemas"]["RawData"]["properties"]
+        self.assertEqual(fields["uploaded_at"]["format"], "date-time")
+        self.assertNotIn(
+            "content",
+            schema["paths"]["/api/dev0-1/auth/logout"]["post"]["responses"]["204"],
+        )
+
     def test_public_routes(self) -> None:
         for route in iter_route_contexts(app.routes):
             if (
