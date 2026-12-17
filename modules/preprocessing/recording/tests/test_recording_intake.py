@@ -923,3 +923,191 @@ def test_failed_audio_resubmission_generations_states_and_backends(
         kind="context",
     )
     assert ctx2 == ri.Receipt(ctx1.id, True, "archived")
+
+
+def test_split_processor_precommit_failure_recovers_on_new_reupload_and_interrupt(
+    tmp_path: Path,
+) -> None:
+    import hashlib
+
+    from ear_adapter.material_processing import enqueue_audio
+    from ear_contracts.source_material import Material
+    from ear_materials import Inbox, Policy, Route
+    from ear_materials.originals import OriginalRequest
+
+    inbox_dir = tmp_path / "materials"
+    inbox_dir.mkdir(mode=0o700)
+    inbox = Inbox(inbox_dir)
+    policy = Policy(
+        [
+            Route(
+                source="desktop:desktop_" + "a" * 32,
+                kind="recording_audio",
+                versions=(1,),
+                target="audio_both",
+                max_bytes=10 << 20,
+            )
+        ]
+    )
+    channel = "desktop:desktop_" + "a" * 32
+    payload = wav()
+    digest = hashlib.sha256(payload).hexdigest()
+
+    intake = RecordingIntake(tmp_path / "spool")
+    intake.arm_new_uploads()
+    with intake._db(write=True) as db:
+        intake._install_split(db)
+
+    mat1 = Material(
+        kind="recording_audio",
+        version=1,
+        material_id="cap-1.audio",
+        media_type="audio/wav",
+        captured_at=START,
+        ended_at=END,
+    )
+    rec1 = inbox.accept(channel, mat1, io.BytesIO(payload), policy)
+    assert (
+        inbox.deliver_once(
+            "speech",
+            lambda job, stream: enqueue_audio(intake, job, stream, reference=True),
+            kind="recording_audio",
+            variants=("audio_both",),
+        )
+        == "dispatched"
+    )
+    status1 = intake.material_status(channel, rec1.id)
+    assert status1 is not None
+    job_id = str(status1["id"])
+    assert intake.original_id(job_id) == rec1.id
+
+    def read_from_inbox(src: str, rid: str, sha: str, sz: int, out: BinaryIO) -> None:
+        inbox.copy_reference("speech", src, rid, sha, sz, out)
+
+    with ri.reference_reader(read_from_inbox), intake.worker() as worker:
+        worker.enable_split_processors(recover=True)
+        assert worker.run_one(lambda _j, _a: {ri.SPLIT_SETTINGS_KEY: {}})
+        # Ambient succeeds; speech fails 3 times and once via cooperative interrupt.
+        assert (
+            worker.run_processor(
+                lambda _j, _a, phase, _f: (
+                    (_ for _ in ()).throw(ri.ProcessingInterrupted())
+                    if phase == "speech"
+                    else {"ok": True}
+                ),
+                lambda _j, _r, _p: None,
+            )
+            is False
+        )
+        # Interrupted claim returns to queued with attempts=0!
+        st_mid = intake.get(job_id)
+        assert st_mid is not None
+        speech_mid = next(p for p in st_mid["processors"] if p["phase"] == "speech")  # type: ignore[index]
+        assert speech_mid["state"] == "queued" and speech_mid["attempts"] == 0
+
+        # Speech runs first (phase DESC): 3 failing attempts -> retry_exhausted, then ambient.
+        for _ in range(4):
+            with intake._db(write=True) as db:
+                db.execute("UPDATE processor_jobs SET ready_at=0 WHERE job_id=?", (job_id,))
+            assert worker.run_processor(
+                lambda _j, _a, phase, _f: (
+                    (_ for _ in ()).throw(RuntimeError("boom"))
+                    if phase == "speech"
+                    else {"ok": True}
+                ),
+                lambda _j, _r, _p: None,
+            )
+
+    st_failed = intake.material_status(channel, rec1.id)
+    assert st_failed is not None
+    assert st_failed["processors"] == [
+        {"phase": "speech", "state": "failed", "attempts": 3, "error": "retry_exhausted"},
+        {"phase": "ambient", "state": "succeeded", "attempts": 1, "error": None},
+    ]
+    assert intake.material_finished(channel, rec1.id) is True
+
+    # Delete rec1, then verify an ambient-only re-upload does NOT revive speech.
+    inbox.originals(
+        OriginalRequest(op="delete", id=rec1.id),
+        sources={channel},
+        finished=intake.material_finished,
+    )
+    ambient_only_policy = Policy(
+        [
+            Route(
+                source=channel,
+                kind="recording_audio",
+                versions=(1,),
+                target="audio_ambient",
+                max_bytes=10 << 20,
+            )
+        ]
+    )
+    mat_amb = Material(
+        kind="recording_audio",
+        version=1,
+        material_id="cap-amb.audio",
+        media_type="audio/wav",
+        captured_at=START,
+        ended_at=END,
+    )
+    rec_amb = inbox.accept(channel, mat_amb, io.BytesIO(payload), ambient_only_policy)
+    assert (
+        inbox.deliver_once(
+            "speech",
+            lambda job, stream: enqueue_audio(intake, job, stream, reference=True),
+            kind="recording_audio",
+            variants=("audio_ambient", "audio_both"),
+        )
+        == "dispatched"
+    )
+    st_still_failed = intake.material_status(channel, rec_amb.id)
+    assert st_still_failed is not None and st_still_failed["processors"] == st_failed["processors"]
+    assert intake.processing_original_id(job_id) == rec1.id
+
+    # Re-uploading with speech authorized revives speech and pins rec2 as input.
+    mat2 = Material(
+        kind="recording_audio",
+        version=1,
+        material_id="cap-2.audio",
+        media_type="audio/wav",
+        captured_at=START,
+        ended_at=END,
+    )
+    rec2 = inbox.accept(channel, mat2, io.BytesIO(payload), policy)
+    assert (
+        inbox.deliver_once(
+            "speech",
+            lambda job, stream: enqueue_audio(intake, job, stream, reference=True),
+            kind="recording_audio",
+            variants=("audio_both",),
+        )
+        == "dispatched"
+    )
+    # Anchor job_id and original_id stay intact while processing_original_id points to rec2.
+    assert intake.original_id(job_id) == rec1.id
+    assert intake.processing_original_id(job_id) == rec2.id
+    assert intake.material_finished(channel, rec2.id) is False
+
+    seen_paths: list[str] = []
+    with ri.reference_reader(read_from_inbox), intake.worker() as worker:
+        worker.enable_split_processors(recover=True)
+        assert worker.run_processor(
+            lambda job, audio, phase, _f: (
+                seen_paths.append(job.relative_path)
+                or {"phase": phase, "sha": hashlib.sha256(audio.read()).hexdigest()}
+            ),
+            lambda _j, res, _p: (
+                (_ for _ in ()).throw(AssertionError(res)) if res["sha"] != digest else None
+            ),
+        )
+
+    # Anchor relative_path stays bound to rec1.id while audio bytes were read cleanly from rec2.id!
+    assert seen_paths == [f"materials/{rec1.id}/content.wav"]
+    st_recovered = intake.material_status(channel, rec2.id)
+    assert st_recovered is not None and st_recovered["id"] == job_id
+    assert st_recovered["processors"] == [
+        {"phase": "speech", "state": "succeeded", "attempts": 1, "error": None},
+        {"phase": "ambient", "state": "succeeded", "attempts": 1, "error": None},
+    ]
+    assert intake.material_finished(channel, rec2.id) is True

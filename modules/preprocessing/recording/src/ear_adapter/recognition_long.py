@@ -14,7 +14,7 @@ import time
 import wave
 import weakref
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
@@ -33,6 +33,7 @@ from ear_adapter.recognition_decode import FFmpegDecoder, RecognitionDecodeError
 from ear_adapter.recognition_process import (
     GenerationAttempt,
     GenerationTrace,
+    RecognitionInterruptedError,
     RecognitionProcess,
     RecognitionProcessError,
     _PartialRecognition,
@@ -260,6 +261,7 @@ class ChunkedRecognitionProvider(_RecognitionStages):
         generation: tuple[bool, int, int] | None = None,
         stage: Literal["speech", "ambient"] | None = None,
         parallel_windows: int = 1,
+        stopping: Callable[[], bool] | None = None,
     ) -> None:
         if type(timeout) not in (int, float) or not 0 < timeout <= 14_400:
             raise ValueError("invalid long recognition timeout")
@@ -269,6 +271,7 @@ class ChunkedRecognitionProvider(_RecognitionStages):
             type(resident) is not bool
             or type(parallel_windows) is not int
             or not 1 <= parallel_windows <= 16
+            or (stopping is not None and not callable(stopping))
             or (
                 split_threshold is not None
                 and (type(split_threshold) not in (int, float) or not 1 <= split_threshold <= 30)
@@ -279,6 +282,7 @@ class ChunkedRecognitionProvider(_RecognitionStages):
         self._stage_name: Literal["speech", "ambient"] | None = stage
         self._resident = resident
         self._parallel_windows = parallel_windows
+        self._stopping = stopping
         self._split_frames = None if split_threshold is None else split_threshold * _RATE
         super().__init__()
         self._process = process
@@ -385,6 +389,8 @@ class ChunkedRecognitionProvider(_RecognitionStages):
                         nrecords=nrecords,
                     )
                 while self._parallel_windows == 1 and queue:
+                    if self._stopping is not None and self._stopping():
+                        raise RecognitionInterruptedError("recognition worker stopped")
                     if time.monotonic() >= deadline:
                         failure = "deadline"
                         break
@@ -403,6 +409,7 @@ class ChunkedRecognitionProvider(_RecognitionStages):
                                     deadline,
                                     trace,
                                     stage=self._stage_name,
+                                    stopping=self._stopping,
                                 )
                             while len(session.pending) < min(2, len(queue)):
                                 session.submit(*_input(pcm, queue[len(session.pending)], capture))
@@ -443,7 +450,13 @@ class ChunkedRecognitionProvider(_RecognitionStages):
                             continue
                         failure = "partial_chunk" if partial else "worker"
                         break
+                    except RecognitionInterruptedError:
+                        raise
                     except RecognitionProcessError:
+                        if self._stopping is not None and self._stopping():
+                            raise RecognitionInterruptedError(
+                                "recognition worker stopped"
+                            ) from None
                         leaves[first] = replace(window, status="failed")
                         failure = "deadline" if time.monotonic() >= deadline else "worker"
                         break
@@ -474,6 +487,8 @@ class ChunkedRecognitionProvider(_RecognitionStages):
                     segments.extend(a.segments)
                     speakers.extend(s)
                     ambient.extend(e)
+        except RecognitionInterruptedError:
+            raise
         except RecognitionProcessError:
             failure = "deadline" if time.monotonic() >= deadline else "worker"
         except (RecognitionDecodeError, OSError):
@@ -536,6 +551,8 @@ class ChunkedRecognitionProvider(_RecognitionStages):
         with ThreadPoolExecutor(max_workers=worker_count) as executor:
             try:
                 while queue or inflight:
+                    if self._stopping is not None and self._stopping():
+                        raise RecognitionInterruptedError("recognition worker stopped")
                     if time.monotonic() >= deadline:
                         failure = "deadline"
                         break
@@ -543,6 +560,7 @@ class ChunkedRecognitionProvider(_RecognitionStages):
                         queue
                         and len(inflight) < self._parallel_windows
                         and time.monotonic() < deadline
+                        and not (self._stopping is not None and self._stopping())
                     ):
                         win = queue.popleft()
                         length = win.end_frame - win.first_frame
@@ -570,6 +588,8 @@ class ChunkedRecognitionProvider(_RecognitionStages):
                             tuple[AmbientEvent, ...],
                             int,
                         ]:
+                            if self._stopping is not None and self._stopping():
+                                raise RecognitionInterruptedError("recognition worker stopped")
                             if not self._resident:
                                 with io.BytesIO(raw_wav) as wav:
                                     return self._process._recognize(
@@ -583,7 +603,10 @@ class ChunkedRecognitionProvider(_RecognitionStages):
                             if cancel.is_set():
                                 raise _WindowTimeout("recognition worker timed out")
                             # Release the pooled broker slot after each window so concurrent
-                            # recordings never deadlock holding partial slots.
+                            # recordings never deadlock holding partial slots. Gracefully close
+                            # stdin on complete semantic failures (e.g. partial/invalid_output)
+                            # so the broker returns the warmed resident worker to idle instead
+                            # of retiring it on unexpected client disconnect.
                             with ExitStack() as w_stack:
                                 sess = RecordingSession(
                                     self._process,
@@ -591,15 +614,33 @@ class ChunkedRecognitionProvider(_RecognitionStages):
                                     deadline,
                                     local_trace,
                                     stage=self._stage_name,
+                                    cancel=cancel,
+                                    stopping=self._stopping,
                                 )
                                 sess.submit(raw_wav, desc)
-                                out = sess.receive()
+                                try:
+                                    out = sess.receive()
+                                except _WindowFailure as exc:
+                                    if (
+                                        not isinstance(exc, _WindowTimeout)
+                                        and not sess.pending
+                                        and not sess.buffer
+                                    ):
+                                        try:
+                                            sess.finish()
+                                        except RecognitionInterruptedError:
+                                            raise
+                                        except (RecognitionProcessError, OSError):
+                                            pass
+                                    raise
                                 sess.finish()
                                 return out
 
                         inflight.append((win, can_split, win_trace, executor.submit(_call)))
 
                     if not inflight:
+                        if self._stopping is not None and self._stopping():
+                            raise RecognitionInterruptedError("recognition worker stopped")
                         failure = "deadline"
                         break
 
@@ -632,7 +673,13 @@ class ChunkedRecognitionProvider(_RecognitionStages):
                             continue
                         failure = "partial_chunk" if partial else "worker"
                         break
+                    except RecognitionInterruptedError:
+                        raise
                     except RecognitionProcessError:
+                        if self._stopping is not None and self._stopping():
+                            raise RecognitionInterruptedError(
+                                "recognition worker stopped"
+                            ) from None
                         leaves[first] = replace(window, status="failed")
                         failure = "deadline" if time.monotonic() >= deadline else "worker"
                         break

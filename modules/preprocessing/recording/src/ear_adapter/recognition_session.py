@@ -8,8 +8,10 @@ import selectors
 import tempfile
 import time
 from collections import deque
+from collections.abc import Callable
 from contextlib import ExitStack
 from datetime import datetime
+from threading import Event
 from typing import Literal
 
 from ear_contracts import format_utc
@@ -21,6 +23,7 @@ from ear_adapter.recognition_process import (
     _BLOCK,
     _MAX_JSON,
     GenerationTrace,
+    RecognitionInterruptedError,
     RecognitionProcess,
     RecognitionProcessError,
     _cleanup,
@@ -42,9 +45,13 @@ class RecordingSession:
         trace: GenerationTrace | None = None,
         *,
         stage: Literal["speech", "ambient"] | None = None,
+        cancel: Event | None = None,
+        stopping: Callable[[], bool] | None = None,
     ):
         self.trace = trace
         self.stage: Literal["speech", "ambient"] | None = stage
+        self.cancel = cancel
+        self.stopping = stopping
         command = process._command
         if (
             process._scratch is None
@@ -104,10 +111,19 @@ class RecordingSession:
                 scan = len(self.buffer)
                 if scan > _MAX_JSON:
                     raise RecognitionProcessError("recognition worker output limit")
+                if self.stopping is not None and self.stopping():
+                    raise RecognitionInterruptedError("recognition worker stopped")
+                if self.cancel is not None and self.cancel.is_set():
+                    raise _WindowTimeout("recognition worker timed out")
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise _WindowTimeout("recognition worker timed out")
-                for key, _ in selector.select(remaining):
+                wait = (
+                    min(remaining, 0.05)
+                    if (self.cancel is not None or self.stopping is not None)
+                    else remaining
+                )
+                for key, _ in selector.select(wait):
                     try:
                         if key.fd == self.reader:
                             data = os.read(self.reader, min(_BLOCK, _MAX_JSON + 1 - scan))
@@ -160,7 +176,16 @@ class RecordingSession:
                 selector.register(pidfd, selectors.EVENT_READ)
                 selector.register(self.reader, selectors.EVENT_READ)
                 while (remaining := deadline - time.monotonic()) > 0:
-                    for key, _ in selector.select(remaining):
+                    if self.stopping is not None and self.stopping():
+                        raise RecognitionInterruptedError("recognition worker stopped")
+                    if self.cancel is not None and self.cancel.is_set():
+                        raise _WindowTimeout("recognition worker timed out")
+                    wait = (
+                        min(remaining, 0.05)
+                        if (self.cancel is not None or self.stopping is not None)
+                        else remaining
+                    )
+                    for key, _ in selector.select(wait):
                         if key.fd == pidfd:
                             status = os.waitid(os.P_PID, self.child.pid, os.WEXITED | os.WNOWAIT)
                             if (

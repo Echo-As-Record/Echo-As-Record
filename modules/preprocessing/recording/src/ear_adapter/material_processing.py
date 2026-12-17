@@ -36,8 +36,13 @@ def enqueue_audio(
         raise MaterialUnavailable("recording worker cannot consume this route")
     if reference:
         prior = intake.material_status(job.source, job.id)
-        if prior is not None and intake.original_id(str(prior["id"])) == job.id:
-            return "hold"  # Recover a crash between spool commit and inbox handoff.
+        if prior is not None:
+            prior_id = str(prior["id"])
+            if job.id in (
+                intake.original_id(prior_id),
+                intake.processing_original_id(prior_id),
+            ):
+                return "hold"  # Recover a crash between spool commit and inbox handoff.
         if job.target in SELECTIONS:
             processor_settings = SELECTIONS[job.target]
     if processor_settings is not None and not processor_phases(processor_settings):
@@ -56,7 +61,10 @@ def enqueue_audio(
             processor_settings=processor_settings,
             original_id=job.id if reference else None,
         )
-        if reference and intake.original_id(receipt.id) == job.id:
+        if reference and job.id in (
+            intake.original_id(receipt.id),
+            intake.processing_original_id(receipt.id),
+        ):
             return "hold"
         return None
     except IntakeInvalid:

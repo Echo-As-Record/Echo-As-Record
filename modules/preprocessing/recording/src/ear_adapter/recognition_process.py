@@ -89,6 +89,10 @@ class _PartialRecognition(_WindowFailure):
     """The pinned worker reported incomplete ASR (exit 3); not silence."""
 
 
+class RecognitionInterruptedError(RecognitionProcessError):
+    """Cooperative stop requested before recognition completed."""
+
+
 def _wav_extent(
     audio: BinaryIO,
     size: int,

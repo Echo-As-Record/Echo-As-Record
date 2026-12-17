@@ -605,6 +605,8 @@ if '--session' in sys.argv:
         raw = sys.stdin.buffer.read(int(size_s))
         sys.stdout.write(reply(start, end, raw) + '\n')
         sys.stdout.flush()
+    with open('clean_session_eof', 'w', encoding='utf-8') as marker:
+        marker.write('ok')
     sys.exit(0)
 
 start = sys.argv[sys.argv.index('--started-at') + 1]
@@ -705,3 +707,78 @@ def test_parallel_windows_match_serial_order_splits_trace_and_fast_cancel(
     assert time.monotonic() - t_cancel < 1.5
     assert exc.value.report.failure == "result_limit"
     assert [c.status for c in exc.value.report.chunks] == ["complete", "unprocessed"]
+
+
+def test_parallel_resident_sessions_finish_cleanly_on_partial_splits_and_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from threading import Event, Thread
+
+    from ear_adapter.recognition_process import RecognitionInterruptedError
+
+    eof_log = tmp_path / "clean_eofs.log"
+    spawn_log = tmp_path / "spawns.log"
+    worker_src = (
+        f"with open({str(spawn_log)!r}, 'a', encoding='utf-8') as _s: _s.write('1\\n')\n"
+        + _PARALLEL_WORKER.replace(
+            "with open('clean_session_eof', 'w', encoding='utf-8') as marker:\n"
+            "        marker.write('ok')",
+            f"with open({str(eof_log)!r}, 'a', encoding='utf-8') as _m: _m.write('1\\n')",
+        )
+    )
+    worker_file = tmp_path / "resident_split_worker.py"
+    worker_file.write_text(worker_src, encoding="utf-8")
+
+    def make_resident(mode: str, *, stopping=None) -> ChunkedRecognitionProvider:
+        shim = tmp_path / f"res-shim-{mode}.sh"
+        shim.write_text(
+            f'#!/bin/sh\nexec "{sys.executable}" -I -B "{worker_file}" "{mode}" "$@"\n',
+            encoding="utf-8",
+        )
+        shim.chmod(0o700)
+        proc = RecognitionProcess(
+            (str(shim), "--ear-placement", "cpu-cpu-cpu"),
+            private_scratch=str(tmp_path),
+        )
+        return ChunkedRecognitionProvider(
+            proc,
+            FFmpegDecoder("/u", "/u"),
+            scratch_dir=str(tmp_path),
+            resident=True,
+            split_threshold=8.0,
+            generation=(True, 32, 2048),
+            stage="speech",
+            parallel_windows=4,
+            stopping=stopping,
+        )
+
+    short = tmp_path / "two_res.wav"
+    _wav(short, 60 * RATE)
+    short_cap = _capture(short, START + timedelta(seconds=60))
+    provider = make_resident("split-second")
+    with short.open("rb") as f:
+        result = provider.asr(f, short_cap)
+    assert len(result.segments) == 3
+    spawns = len(spawn_log.read_text(encoding="utf-8").splitlines())
+    clean_eofs = len(eof_log.read_text(encoding="utf-8").splitlines())
+    # All 4 resident session invocations (including the partial window before splitting)
+    # must close stdin cleanly via finish() rather than killing the session mid-flight.
+    assert spawns == 4 and clean_eofs == 4
+
+    # Cooperative stop interrupts an in-flight parallel resident session promptly.
+    stop_flag = Event()
+
+    def trigger_stop() -> None:
+        time.sleep(0.2)
+        stop_flag.set()
+
+    stopper = Thread(target=trigger_stop)
+    stopper.start()
+    t0 = time.monotonic()
+    interrupted_provider = make_resident("cancel-tail", stopping=stop_flag.is_set)
+    try:
+        with short.open("rb") as f, pytest.raises(RecognitionInterruptedError):
+            interrupted_provider.asr(f, short_cap)
+    finally:
+        stopper.join(timeout=2)
+    assert time.monotonic() - t0 < 1.5
