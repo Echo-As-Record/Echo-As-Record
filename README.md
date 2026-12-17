@@ -1,64 +1,61 @@
----
-audience: human
-doc-type: guide
-reviewed-by: aytony
-reviewed-at: 2026-10-30
----
+# Ear Server
 
-# Ear（Echo As Record）
+Ear 用于采集、保存和查看录音等个人原始数据。本仓库提供手机端和桌面端共用的服务端 API。
 
-Ear 是面向个人部署的数据采集与应用平台。录音、位置和聊天等来源可以转成时序记录，供获得授权的应用使用。例如「活动与笔记」可从记录识别活动，按你的规则生成笔记和动作建议。
+重写分支已实现 `dev0-1` 的注册、登录、查询当前用户、退出、上传、列表、详情和原件下载。**这是开发版，不要连接旧版数据库、旧版原件目录或直接替换旧版服务。** 不含旧数据迁移、删除接口、音频处理、AI 或客户端界面。
 
-## Ear 的模型
+## 先跑一次完整验收
 
-### Ear 的数据流
+在 Linux 仓库根目录准备 [uv](https://docs.astral.sh/uv/getting-started/installation/)、Python 3.14 和本机 Docker，引擎需能提供 `postgres:17-alpine` 镜像。执行：
 
-![Ear 的数据流：采集渠道获得源材料，数据处理生成记录，应用按授权使用记录。](docs/assets/ear-data-flow.svg)
-
-直角框表示功能环节，圆角框表示数据对象。底部的基础设施为整条流程提供公共能力。
-
-#### 例子：一场会议怎样变成笔记
-
-1. **采集得到源材料。** 手机录下一场项目讨论，得到音频文件。同一个采集渠道也可以交付一批 GPS 点，服务端分别确认收件。
-2. **数据处理生成记录。** 转写、声纹和环境音处理器可处理同一份音频。GPS 由位置处理器处理。记录保留事件时间、来源和各自的结构化内容。
-3. **应用使用记录。** 「活动与笔记」通过内部工具从记录中划分出「项目讨论」，按会议规则生成 Markdown 笔记，也可以根据「周五前发草稿」的约定生成待你审核的提醒建议。
-
-如果 Ear 认错了说话人，你可以直接纠正人物归属，原始录音继续保留。纠正不会自动重写已有的活动、笔记或提醒建议。
-
-**演示数据库边界。** 新演示库分别由录音模块写 `person_attribution`、位置模块写 `place_attribution`。请按[存储初始化说明](modules/core/storage/ai-docs/deployment.md#9-mvp-core-轮廓初始化opt-in仅新空库)使用独立新库。本版本不支持旧统一归属数据库，不迁移、接管或自动删除其中的数据。
-
-### 服务部署位置
-
-![服务部署位置：全流程位于服务端；或由客户端采集并上传源材料；或在客户端采集并处理后交接记录（设计方向，接入方式待定）。双色框代表两端各有一份。](docs/assets/ear-deployment-boundaries.svg)
-
-**试用个人空间（候选版，非生产发布）。** 选一种方式：[Docker Compose](deploy/portable/compose/README.md) 先准备授权设备镜像和外部 HTTPS 来源，再在仓库根执行 `docker compose up`（不装 EarLink 时用 `docker compose -f compose.yaml up`），要求 Linux x86-64、Landlock ABI ≥ 6；[原生 Linux 包](deploy/portable/native/README.md) 解压后进入发行目录，执行 `./ear start`（前台用 `./ear run`），要求 x86-64 或 ARM64（CPU）、glibc 和非特权用户命名空间，无需 Docker。按指南领取首次管理员凭据，打开 `http://127.0.0.1:18186/`。管理员在「设置 → 账号管理」创建普通账号；用户用自己的令牌登录，在「设置 → 账号」点「初始化个人数据环境」，等到显示「个人数据环境已就绪」。
-
-两种候选版已在 x86-64 本地验证双账号开通、私有写入与重启隔离，不代表目标主机或跨版本升级通过。个人空间就绪不包含录音派工、模型调用、推理或 GPU。详见[双发行提案与验收范围](docs/proposals/portable-distributions.md)。
-
-**多端同步默认安装、默认停用。** [原生包](deploy/portable/native/README.md#可选多端同步)、[Compose](deploy/portable/compose-devices.md) 和[受管宿主](deploy/fresh-host/README.md)新装都需要授权的 EarLink 制品，缺少来源不会自动降级。无需设备交换时，分别在制包时传 `--without-earlink`、显式选择单个基础文件或在新站点设置 `device_exchange=false`。使用时须配置合法的外部 HTTPS 来源。管理员从「设置 → 多端同步」启用；已初始化的用户从「我的设备」配对。支持录音和 Context 分别持久收件，不包含转写。基础包无需私有 SDK，不能只靠填域名开启此功能。
-
-**既有受管宿主部署。** [新服务器部署指南](deploy/fresh-host/README.md)使用独立的宿主准入流程，由受信进程调用 Docker，要求可用的守护进程、用户映射和网络隔离。业务 API 和账号工作进程不应获得宿主 Docker socket。此模式不开录音派工，便携版不接管它的安装或数据。账号边界见[多用户与共享推理](docs/design/multiuser.md#运行边界)。
-
-### 模块与数据的职责
-
-采集、数据处理和应用是三类功能模块。源材料与记录是它们交接的数据对象。基础设施提供收件与分派、存储、权限、事件、模型网关和 Web 宿主。[客户端辅助服务](docs/design/channel-extensions.md#客户端辅助服务)提供收件查询和设备管理等配套接口。
-
-采集模块可以在仓库之外交付，例如 [EarRecorder](https://github.com/Echo-As-Record/EarRecorder)。处理器接收相容的源材料，生成应用可按授权使用的记录。平台提供预装应用，第三方可用[统一清单与 SDK](docs/modules/third-party-module.md)开发自己的处理器或应用。设计与代码入口见[架构设计](docs/design/channel-extensions.md)和[文档导航](docs/README.md#按模块阅读)。手机接入格式见[手机客户端协议](docs/modules/phone-client-protocol.md)。
-
-## 本地开发与验证
-
-后端使用 Python 3.12 和 `uv` workspace。安装依赖与提交前钩子：
-
-```bash
-uv sync --locked
-uv run pre-commit install
+```sh
+uv run --locked python integration.py
 ```
 
-提交前运行：
+[验收程序](integration.py)只使用新建的无网络 PostgreSQL 容器、临时目录、回环地址和合成数据。它先运行全套测试，再从空库初始化，启动真实 HTTP 进程，注册、登录、上传一秒合成 WAV。停止 Ear 并重启 PostgreSQL 后，启动新的 Ear 进程，核对原实例、原令牌、列表、详情、逐字节下载、幂等重试和退出。**验收结束会销毁临时环境，不用于留存文件。**
 
-```bash
-uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run pytest
-uv run python tools/check_docs.py --base origin/dev
+## 本地运行
+
+先复制[示例配置](config.example.toml)，只允许当前用户读取。默认监听 `127.0.0.1:8001`。
+
+```sh
+umask 077
+cp -n config.example.toml config.toml
 ```
 
-`contracts/` 保存公共 Schema、示例与类型登记。框架提供[模块接入 SDK](modules/core/framework/sdk/README.md)，存储提供[客户端](modules/core/storage/ai-docs/interface.md)。录音与位置契约分别随所属模块维护；已归档聊天记录的[载荷契约](modules/core/framework/contracts/src/ear_contracts/chat.py)保留在公共契约包，不提供采集器。`tests/` 放跨模块测试，模块自身的测试随模块维护。`deploy/` 放镜像与部署配置，`tools/` 放开发和运维工具。[隔离部署](modules/core/storage/ai-docs/deployment.md) · [验证与验收](ai-docs/verification.md)
+仅看接口文档时，不配置 `[storage]`，直接运行下方启动命令。此时 `/info` 返回 `mock`、共享占位 ID 和协议版本；保留完整 OpenAPI，业务请求在读取请求体前返回 `503 storage-not-configured`，不模拟成功。
+
+### 启用真实账号和存储
+
+1. 准备**独立、空的 PostgreSQL 数据库**和只用于该库的非超级用户，须能在当前 schema 建表。已用 PostgreSQL 17 验证。使用 UTF-8，启用 `fsync` 和 `full_page_writes`，不要使用临时盘。举例：在新建的开发集群中由数据库管理员执行 `createuser --pwprompt ear`、`createdb --owner=ear ear`，再为运行 Ear 的系统用户配置权限为 `0600` 的 [libpq 密码文件](https://www.postgresql.org/docs/current/libpq-pgpass.html)。
+2. 编辑 `config.toml`，取消示例中 `[storage]` 及其字段的注释。`dsn` 必须明确指定数据库名，例如 `dbname=ear user=ear host=127.0.0.1`。`directory` 是独占的空目录或尚不存在的目录，相对**配置文件所在目录**解析。父目录须存在，磁盘须支持普通文件、硬链接和目录 `fsync`。长期运行请使用仓库外的持久化目录，限制为运行用户可访问。不要把配置、数据库密码或原件提交到 Git。
+3. 初始化一次。首位管理员通过交互式命令创建，普通注册不会自动授予管理员权限。公开注册默认关闭。若要验证客户端注册，将现有 `[auth]` 下的 `registration_enabled` 设为 `true`，用完后改回 `false` 并重启。
+
+```sh
+uv run --locked --no-dev python main.py --init
+uv run --locked --no-dev python main.py --init-admin
+```
+
+### 启动或重启
+
+```sh
+uv run --locked --no-dev python main.py
+```
+
+上述三个命令均可加 `--config /绝对路径/config.toml`。按 `Ctrl+C` 停止。重启只执行启动命令，不重新初始化。连接失败、实例版本错误、数据库与原件目录的标记不匹配时拒绝启动，不降级为 Mock。直接运行 `uvicorn main:app` 不读取实例配置，只会得到文档模式。
+
+## 验证服务
+
+- [健康检查](http://127.0.0.1:8001/health/live) 应返回 `200 {"status":"ok"}`。它只证明 HTTP 进程存活，不检查数据库、剩余空间或原件完整性。
+- [服务信息](http://127.0.0.1:8001/info) 应显示预期的 `instance_id` 和 `mode`。真实业务仅在 `normal` 模式可用。通过 [Swagger UI](http://127.0.0.1:8001/docs) 或 [OpenAPI](http://127.0.0.1:8001/openapi.json) 查看完整契约。跨端映射见 [API 规范](API-Standard.md#原始数据上传)。
+- 跨设备访问必须使用受信 HTTPS 入口；不要在公共明文 HTTP 上传凭据、令牌或个人文件。正式使用前还需评审访问控制、备份、容量和恢复。当前不信任代理转发头；使用反向代理时，其后的客户端会共享来源限额。
+
+## 持久化和故障处理
+
+- PostgreSQL 保存实例身份、用户、会话摘要和采集字段。原件目录下的 `.ear-instance` 将目录绑定到实例。不要在线切换挂载、重置用户编号、单独替换数据库或改动原件。迁移或恢复时应停写并成套备份、恢复两者，先在隔离环境核验，再恢复访问。
+- [上传实现](raw_storage.py)先独立计算大小和 SHA-256，同步临时文件，再在数据库事务中按账号和 ID 争取唯一记录。以硬链接发布原件且不覆盖，目录同步后才提交事务、返回回执。失败后可能留下未关联文件，但不会因为已有同名文件而直接承认成功。已有记录重试时重新校验原件。持久化不等于独立备份。
+- 文件默认上限 512 MiB；大文件会先暂存到系统临时目录，再复制到原件盘。为并发请求在两处预留空间。数据库不可用、磁盘满或校验失败时，客户端保留本地副本。若原件缺失、损坏或目录错配，应先停写、保全现场并核对备份，不自动覆盖或批量清理。异常中断可能留下 `.incoming-` 前缀临时文件或未提交的原件，当前无自动回收任务。
+
+## 参与开发
+
+参阅[贡献指南](CONTRIBUTING.md)、[设计决策](DECISIONS.md)和[待办事项](TODO.md)。
