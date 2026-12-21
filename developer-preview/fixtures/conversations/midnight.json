@@ -1,0 +1,21 @@
+{
+  "session_id": "synthetic-midnight",
+  "agent": "demo",
+  "started_at": "2026-12-21T15:59:55.000000Z",
+  "ended_at": "2026-12-21T16:00:16.000000Z",
+  "timezone": "Asia/Shanghai",
+  "messages": [
+    {
+      "id": "midnight-0",
+      "role": "user",
+      "timestamp": "2026-12-21T15:59:55.000000Z",
+      "content": "明天先做什么？"
+    },
+    {
+      "id": "midnight-1",
+      "role": "assistant",
+      "timestamp": "2026-12-21T16:00:05.000000Z",
+      "content": "先检查跨日样例。"
+    }
+  ]
+}

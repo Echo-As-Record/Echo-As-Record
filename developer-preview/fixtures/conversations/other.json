@@ -1,0 +1,15 @@
+{
+  "session_id": "synthetic-other",
+  "agent": "demo",
+  "started_at": "2026-12-21T01:00:00.000000Z",
+  "ended_at": "2026-12-21T01:00:11.000000Z",
+  "timezone": "Asia/Shanghai",
+  "messages": [
+    {
+      "id": "other-0",
+      "role": "user",
+      "timestamp": "2026-12-21T01:00:00.000000Z",
+      "content": "另一账号的独立练习：雨天路线。"
+    }
+  ]
+}

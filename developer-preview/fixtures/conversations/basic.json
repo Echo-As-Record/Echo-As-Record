@@ -1,0 +1,33 @@
+{
+  "session_id": "synthetic-basic",
+  "agent": "demo",
+  "started_at": "2026-12-21T01:00:00.000000Z",
+  "ended_at": "2026-12-21T01:00:41.000000Z",
+  "timezone": "Asia/Shanghai",
+  "messages": [
+    {
+      "id": "basic-0",
+      "role": "user",
+      "timestamp": "2026-12-21T01:00:00.000000Z",
+      "content": "如何把书单按阅读日期排序？"
+    },
+    {
+      "id": "basic-1",
+      "role": "assistant",
+      "timestamp": "2026-12-21T01:00:10.000000Z",
+      "content": "可以先按日期排序，再按书名处理相同日期。"
+    },
+    {
+      "id": "basic-2",
+      "role": "user",
+      "timestamp": "2026-12-21T01:00:20.000000Z",
+      "content": "缺少日期的书呢？"
+    },
+    {
+      "id": "basic-3",
+      "role": "assistant",
+      "timestamp": "2026-12-21T01:00:30.000000Z",
+      "content": "放在列表末尾，保留原标题。"
+    }
+  ]
+}
