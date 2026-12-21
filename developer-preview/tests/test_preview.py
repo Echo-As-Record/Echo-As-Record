@@ -144,3 +144,21 @@ class CommandTests(unittest.TestCase):
             )
             self.assertNotEqual(failure.returncode, 0)
             self.assertEqual(failure.stdout, b"")
+
+    def test_portable_vectors(self):
+        from preview import ROOT
+
+        def fixture(name):
+            return json.loads((ROOT / "fixtures" / name).read_text("utf-8"))
+
+        self.assertEqual(source("basic")[0], fixture("basic.metadata.json"))
+        lab = Lab()
+        key = lab.ingest("alpha", "basic")
+        lab.process("alpha", key, "fixture")
+        expected = fixture("basic.records.json")
+        for actual, example in zip(lab.rows["alpha"], expected, strict=True):
+            self.assertEqual(actual["batch_id"] is None, example["batch_id"] is None)
+            for field in ("id", "updated_at", "batch_id"):
+                actual.pop(field)
+                example.pop(field)
+            self.assertEqual(actual, example)
