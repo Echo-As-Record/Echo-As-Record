@@ -1,0 +1,113 @@
+[
+  {
+    "request": {
+      "method": "PUT",
+      "path": "/modules/019b4210-7d32-7000-8000-000000000001/access",
+      "body": {
+        "enabled": true,
+        "base_policy_revision": "p1",
+        "granted_permissions": [
+          "records.read",
+          "model.invoke",
+          "data.egress"
+        ],
+        "granted_scope_ids": [
+          "model-demo-r1"
+        ]
+      }
+    },
+    "status": 200,
+    "response": {
+      "id": "ear.daily_report.main",
+      "installation_id": "019b4210-7d32-7000-8000-000000000001",
+      "name": "个人日报",
+      "role": "app",
+      "version": "0.1.0",
+      "app_revision": "delivery-r1",
+      "enabled": true,
+      "availability": "available",
+      "icon": false,
+      "ui": {
+        "default": {
+          "schema_version": 1,
+          "requires": [
+            "dated_list",
+            "editable_list",
+            "protected_draft",
+            "markdown",
+            "async_generation"
+          ]
+        }
+      },
+      "exports": [
+        {
+          "service": "ear.reports",
+          "version": "1.0",
+          "methods": [
+            "list",
+            "get",
+            "save",
+            "delete",
+            "generate"
+          ],
+          "slots": {
+            "list": "index",
+            "get": "load",
+            "save": "save",
+            "delete": "delete",
+            "generate": "generate"
+          }
+        }
+      ],
+      "requested_permissions": [
+        "records.read",
+        "model.invoke",
+        "data.egress",
+        "background.run"
+      ],
+      "granted_permissions": [
+        "records.read",
+        "model.invoke",
+        "data.egress"
+      ],
+      "policy_revision": "p2",
+      "egress_scopes": [
+        {
+          "id": "model-demo-r1",
+          "target": "model.example.invalid",
+          "purpose": "生成个人日报",
+          "categories": [
+            "records"
+          ]
+        }
+      ],
+      "granted_scope_ids": [
+        "model-demo-r1"
+      ]
+    }
+  },
+  {
+    "request": {
+      "method": "PUT",
+      "path": "/modules/019b4210-7d32-7000-8000-000000000001/access",
+      "body": {
+        "enabled": false,
+        "base_policy_revision": "p1",
+        "granted_permissions": [
+          "records.read",
+          "model.invoke",
+          "data.egress"
+        ],
+        "granted_scope_ids": [
+          "model-demo-r1"
+        ]
+      }
+    },
+    "status": 409,
+    "response": {
+      "status": 409,
+      "type": "https://example.com/problems/policy-conflict",
+      "title": "设置已变化，请重新读取"
+    }
+  }
+]

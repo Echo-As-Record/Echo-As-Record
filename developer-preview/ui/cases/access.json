@@ -1,0 +1,321 @@
+[
+  {
+    "id": "private-only",
+    "operation": "save",
+    "grants": [],
+    "context": {},
+    "expect": "allow"
+  },
+  {
+    "id": "all-types",
+    "operation": "read_records",
+    "grants": [
+      "records.read"
+    ],
+    "context": {
+      "type": "future_type"
+    },
+    "expect": "allow"
+  },
+  {
+    "id": "no-source",
+    "operation": "download",
+    "grants": [
+      "records.read"
+    ],
+    "context": {},
+    "expect": "deny"
+  },
+  {
+    "id": "cannot-enumerate",
+    "operation": "list_metadata",
+    "grants": [
+      "raw_data.read_content"
+    ],
+    "context": {},
+    "expect": "deny"
+  },
+  {
+    "id": "known-id",
+    "operation": "download",
+    "grants": [
+      "raw_data.read_content"
+    ],
+    "context": {
+      "raw_user": "alpha"
+    },
+    "expect": "allow"
+  },
+  {
+    "id": "wrong-user",
+    "operation": "download",
+    "grants": [
+      "raw_data.read_content"
+    ],
+    "context": {
+      "raw_user": "beta"
+    },
+    "expect": "deny"
+  },
+  {
+    "id": "metadata-only",
+    "operation": "download",
+    "grants": [
+      "raw_data.read_metadata"
+    ],
+    "context": {},
+    "expect": "deny"
+  },
+  {
+    "id": "no-records",
+    "operation": "read_records",
+    "grants": [
+      "raw_data.read_metadata",
+      "raw_data.read_content"
+    ],
+    "context": {},
+    "expect": "deny"
+  },
+  {
+    "id": "model-only",
+    "operation": "online_generate",
+    "grants": [
+      "model.invoke"
+    ],
+    "context": {},
+    "expect": "deny"
+  },
+  {
+    "id": "no-egress",
+    "operation": "online_generate",
+    "grants": [
+      "records.read",
+      "model.invoke"
+    ],
+    "context": {},
+    "expect": "deny"
+  },
+  {
+    "id": "bad-target",
+    "operation": "online_generate",
+    "grants": [
+      "records.read",
+      "model.invoke",
+      "data.egress"
+    ],
+    "context": {
+      "target_approved": false
+    },
+    "expect": "deny"
+  },
+  {
+    "id": "manual",
+    "operation": "online_generate",
+    "grants": [
+      "records.read",
+      "model.invoke",
+      "data.egress"
+    ],
+    "context": {
+      "target_approved": true
+    },
+    "expect": "allow"
+  },
+  {
+    "id": "no-background",
+    "operation": "scheduled_generate",
+    "grants": [
+      "records.read",
+      "model.invoke",
+      "data.egress"
+    ],
+    "context": {
+      "target_approved": true
+    },
+    "expect": "deny"
+  },
+  {
+    "id": "logout-scheduled",
+    "operation": "scheduled_generate",
+    "grants": [
+      "records.read",
+      "model.invoke",
+      "data.egress",
+      "background.run"
+    ],
+    "context": {
+      "target_approved": true,
+      "session": false
+    },
+    "expect": "allow"
+  },
+  {
+    "id": "no-reuse",
+    "operation": "read_records",
+    "grants": [
+      "records.read"
+    ],
+    "context": {
+      "instance_matches": false
+    },
+    "expect": "deny"
+  },
+  {
+    "id": "disabled",
+    "operation": "read_records",
+    "grants": [
+      "records.read"
+    ],
+    "context": {
+      "enabled": false
+    },
+    "expect": "deny"
+  },
+  {
+    "id": "revoked",
+    "operation": "next_read",
+    "grants": [],
+    "context": {
+      "previously_admitted": true
+    },
+    "expect": "deny"
+  },
+  {
+    "id": "other-provider",
+    "operation": "load",
+    "grants": [],
+    "context": {
+      "target_ready": false,
+      "other_provider_ready": true
+    },
+    "expect": "unavailable"
+  },
+  {
+    "id": "no-delegation",
+    "operation": "forward_context",
+    "grants": [
+      "records.read"
+    ],
+    "context": {},
+    "expect": "deny"
+  },
+  {
+    "id": "wrong-task",
+    "operation": "task_input",
+    "grants": [],
+    "context": {
+      "target_matches": false
+    },
+    "expect": "deny"
+  },
+  {
+    "id": "right-task",
+    "operation": "task_input",
+    "grants": [],
+    "context": {
+      "target_matches": true
+    },
+    "expect": "allow"
+  },
+  {
+    "id": "stale-ui",
+    "operation": "save",
+    "grants": [],
+    "context": {
+      "delivery_matches": false
+    },
+    "expect": "app-revision-mismatch"
+  },
+  {
+    "id": "reinstall",
+    "operation": "save",
+    "grants": [],
+    "context": {
+      "installation_matches": false
+    },
+    "expect": "installation-not-found"
+  },
+  {
+    "id": "retry-after-success",
+    "operation": "save",
+    "grants": [],
+    "context": {
+      "dedup_hit": true,
+      "stale_revision": true
+    },
+    "expect": "replay"
+  },
+  {
+    "id": "id-reuse",
+    "operation": "save",
+    "grants": [],
+    "context": {
+      "dedup_hit": true,
+      "arguments_changed": true
+    },
+    "expect": "request-id-conflict"
+  },
+  {
+    "id": "aba",
+    "operation": "generation_commit",
+    "grants": [
+      "records.read",
+      "model.invoke",
+      "data.egress"
+    ],
+    "context": {
+      "initial": "absent",
+      "history": [
+        "accept",
+        "create",
+        "delete",
+        "complete"
+      ],
+      "write_token_valid": false
+    },
+    "expect": "discard"
+  },
+  {
+    "id": "replaced-job",
+    "operation": "generation_commit",
+    "grants": [
+      "records.read",
+      "model.invoke",
+      "data.egress"
+    ],
+    "context": {
+      "history": [
+        "accept A",
+        "manual save",
+        "accept B",
+        "complete A"
+      ],
+      "write_token_valid": false
+    },
+    "expect": "discard"
+  },
+  {
+    "id": "offline-mobile",
+    "operation": "next_read",
+    "grants": [
+      "records.read"
+    ],
+    "context": {
+      "client_connected": false,
+      "manual_task_valid": true
+    },
+    "expect": "allow"
+  },
+  {
+    "id": "logout-interactive",
+    "operation": "next_read",
+    "grants": [
+      "records.read"
+    ],
+    "context": {
+      "session": false,
+      "manual_task_valid": false
+    },
+    "expect": "deny"
+  }
+]

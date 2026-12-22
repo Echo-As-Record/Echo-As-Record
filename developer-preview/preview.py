@@ -1,4 +1,4 @@
-"""One-shot synthetic lab. Run `python preview.py demo`. No network or persistent state."""
+"""Synthetic preview: demo, process, ui-check, ui-demo, check and loopback-only serve."""
 
 import argparse
 import json
@@ -213,7 +213,30 @@ def main():
     demo = sub.add_parser("demo", help="processor → minimal app with selected grants")
     demo.add_argument("--user", choices=("alpha", "beta"), default="alpha")
     demo.add_argument("--profile", choices=PROFILES, default="records")
+    validate = sub.add_parser("ui-check", help="check both static pages and export mappings")
+    validate.add_argument("--root", type=Path, default=ROOT / "ui")
+    sub.add_parser("ui-demo", help="exercise two apps with one offline editing client")
+    http = sub.add_parser("serve", help="loopback-only UI mock, no real credentials")
+    http.add_argument("--port", type=int, default=8092)
     args = cli.parse_args()
+    if args.command == "ui-check":
+        from ui.validate import validate_bundle
+
+        validate_bundle(args.root)
+        print("UI structure and export mappings OK (preview subset)")
+        return 0
+    if args.command == "ui-demo":
+        from ui.bindings import demo
+        from ui.gateway import Gateway
+
+        output = demo(Gateway(), "alpha")
+        sys.stdout.buffer.write(json.dumps(output, ensure_ascii=False, indent=2).encode() + b"\n")
+        return 0
+    if args.command == "serve":
+        from ui.server import serve
+
+        serve(args.port)
+        return 0
     if args.command == "check":
         tests = unittest.defaultTestLoader.discover(str(ROOT / "tests"))
         if not tests.countTestCases():

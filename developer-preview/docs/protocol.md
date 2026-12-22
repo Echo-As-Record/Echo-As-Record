@@ -102,3 +102,22 @@ stdin 接收、stdout 发送，每帧是一个 UTF-8 JSON-RPC 2.0 对象加 LF�
 `timeout` 默认为 5 秒，是整轮共享预算，包括阻塞写、读取、回调等待、关闭和等待退出。超时会终止并回收直接子进程；不管理孙进程，也不能中断已执行的 Python 回调。超时或断连不表示业务未执行，宿主不重试。这里没有独立的下游超时调度、并发调用、动态发现、取消、部署或持久化。协议异常可直接结束进程，不保证收到关闭请求。
 
 在预览目录运行 `python -m unittest discover -s tests`。其中[协议测试](../tests/test_runtime.py)会自建临时包，不依赖示例包或外部服务。
+
+## 双向通信示例：空片段不是错误
+
+各行均为独立帧，顺序为 **宿主→模块、模块→宿主、模块→宿主、宿主→模块、宿主→模块、模块→宿主、宿主→模块、模块→宿主、宿主→模块、模块→宿主**。实例、目录、剩余预算和编号为合成示意。两个方向分别使用 1、2，因此第 6 行并不是第 5 行的答复。`b1` 必须取自本次初始化的 `demo.input` 快照，不能写死。
+
+```jsonl
+{"jsonrpc":"2.0","id":1,"method":"tenon.initialize","params":{"protocol":"1.0","module":{"id":"demo.conversation.main","version":"0.1.0"},"instance":"demo-r1","config":{},"resources":{"package":"/example"},"dependencies":[{"service":"demo.input","version":"1.0","revision":1,"bindings":[{"id":"b1","provider":"preview.host.services","version":"1.0"}]}]}}
+{"jsonrpc":"2.0","id":1,"result":{}}
+{"jsonrpc":"2.0","id":1,"method":"tenon.ready","params":{}}
+{"jsonrpc":"2.0","id":1,"result":{}}
+{"jsonrpc":"2.0","id":2,"method":"tenon.invoke","params":{"service":"demo.processor","version":"1.0","method":"process","arguments":{"task_id":"t1"},"caller":{"module":"preview.host.driver","instance":"driver"},"timeout_ms":4000}}
+{"jsonrpc":"2.0","id":2,"method":"tenon.call","params":{"binding":"b1","method":"read","arguments":{"task_id":"t1"},"timeout_ms":3900}}
+{"jsonrpc":"2.0","id":2,"result":{"agent":"demo","session_id":"empty","started_at":"2026-12-21T01:00:00Z","ended_at":"2026-12-21T01:00:01Z","timezone":"UTC","messages":[]}}
+{"jsonrpc":"2.0","id":2,"result":{"items":[]}}
+{"jsonrpc":"2.0","id":3,"method":"tenon.shutdown","params":{"reason":"disabled","timeout_ms":3000}}
+{"jsonrpc":"2.0","id":3,"result":{}}
+```
+
+第 8 行的空结果对应 `no_results`。业务失败时改为同编号的 `error`，例如 `{"jsonrpc":"2.0","id":2,"error":{"code":-32020,"message":"invalid input","data":{"type":"preview.rejected"}}}`；不同时返回 `result`。这些帧只对应 0.1 模拟宿主，不承诺与后续 Tenon Draft 的派生调用预算字段完全一致。
