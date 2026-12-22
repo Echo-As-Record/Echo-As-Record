@@ -1,0 +1,325 @@
+[
+  {
+    "id": "report.index",
+    "precondition": {
+      "user": "alpha",
+      "baseline": null
+    },
+    "request": {
+      "app_id": "ear.daily_report.main",
+      "installation_id": "019b4210-7d32-7000-8000-000000000001",
+      "app_revision": "delivery-r1",
+      "service": "ear.reports",
+      "version": "1.0",
+      "method": "list",
+      "arguments": {
+        "start_date": "2026-12-01",
+        "end_date": "2027-01-01"
+      }
+    },
+    "status": 200,
+    "response": {
+      "dates": [
+        "2026-12-21"
+      ]
+    }
+  },
+  {
+    "id": "report.load",
+    "precondition": {
+      "user": "alpha",
+      "baseline": null
+    },
+    "request": {
+      "app_id": "ear.daily_report.main",
+      "installation_id": "019b4210-7d32-7000-8000-000000000001",
+      "app_revision": "delivery-r1",
+      "service": "ear.reports",
+      "version": "1.0",
+      "method": "get",
+      "arguments": {
+        "date": "2026-12-21"
+      }
+    },
+    "status": 200,
+    "response": {
+      "report": {
+        "id": "019b4210-7d32-7000-8000-000000000101",
+        "date": "2026-12-21",
+        "revision": "r1",
+        "created_at": "2026-12-21T09:00:00.000000Z",
+        "updated_at": "2026-12-21T09:00:00.000000Z",
+        "items": [
+          {
+            "id": "019b4210-7d32-7000-8000-000000000102",
+            "title": "讨论方案",
+            "content": "选用 **方案 A**。"
+          },
+          {
+            "id": "019b4210-7d32-7000-8000-000000000103",
+            "title": "散步",
+            "content": "傍晚沿河散步。"
+          }
+        ]
+      },
+      "generation": {
+        "status": "idle"
+      }
+    }
+  },
+  {
+    "id": "report.save",
+    "precondition": {
+      "user": "alpha",
+      "baseline": "r1"
+    },
+    "request": {
+      "app_id": "ear.daily_report.main",
+      "installation_id": "019b4210-7d32-7000-8000-000000000001",
+      "app_revision": "delivery-r1",
+      "service": "ear.reports",
+      "version": "1.0",
+      "method": "save",
+      "arguments": {
+        "date": "2026-12-21",
+        "id": "019b4210-7d32-7000-8000-000000000101",
+        "items": [
+          {
+            "id": "019b4210-7d32-7000-8000-000000000103",
+            "title": "散步",
+            "content": "修订后的文字"
+          },
+          {
+            "id": "019b4210-7d32-7000-8000-000000000102",
+            "title": "讨论方案",
+            "content": "选用 **方案 A**。"
+          }
+        ],
+        "base_revision": "r1",
+        "request_id": "019b4210-7d32-7000-8000-000000000122"
+      }
+    },
+    "status": 200,
+    "response": {
+      "id": "019b4210-7d32-7000-8000-000000000101",
+      "date": "2026-12-21",
+      "revision": "r2",
+      "created_at": "2026-12-21T09:00:00.000000Z",
+      "updated_at": "2026-12-21T09:02:00.000000Z",
+      "items": [
+        {
+          "id": "019b4210-7d32-7000-8000-000000000103",
+          "title": "散步",
+          "content": "修订后的文字"
+        },
+        {
+          "id": "019b4210-7d32-7000-8000-000000000102",
+          "title": "讨论方案",
+          "content": "选用 **方案 A**。"
+        }
+      ]
+    }
+  },
+  {
+    "id": "report.delete",
+    "precondition": {
+      "user": "alpha",
+      "baseline": "r1"
+    },
+    "request": {
+      "app_id": "ear.daily_report.main",
+      "installation_id": "019b4210-7d32-7000-8000-000000000001",
+      "app_revision": "delivery-r1",
+      "service": "ear.reports",
+      "version": "1.0",
+      "method": "delete",
+      "arguments": {
+        "date": "2026-12-21",
+        "id": "019b4210-7d32-7000-8000-000000000101",
+        "base_revision": "r1",
+        "request_id": "019b4210-7d32-7000-8000-000000000123"
+      }
+    },
+    "status": 200,
+    "response": {
+      "deleted": true
+    }
+  },
+  {
+    "id": "report.generate",
+    "precondition": {
+      "user": "alpha",
+      "baseline": "r1",
+      "granted_permissions": [
+        "records.read",
+        "model.invoke",
+        "data.egress"
+      ],
+      "granted_scope_ids": [
+        "model-demo-r1"
+      ]
+    },
+    "request": {
+      "app_id": "ear.daily_report.main",
+      "installation_id": "019b4210-7d32-7000-8000-000000000001",
+      "app_revision": "delivery-r1",
+      "service": "ear.reports",
+      "version": "1.0",
+      "method": "generate",
+      "arguments": {
+        "date": "2026-12-21",
+        "timezone": "Asia/Shanghai",
+        "id": "019b4210-7d32-7000-8000-000000000101",
+        "base_revision": "r1",
+        "request_id": "019b4210-7d32-7000-8000-000000000124"
+      }
+    },
+    "status": 202,
+    "response": {
+      "status": "running"
+    }
+  },
+  {
+    "id": "rehearsal.index",
+    "precondition": {
+      "user": "alpha",
+      "baseline": null
+    },
+    "request": {
+      "app_id": "demo.rehearsal.main",
+      "installation_id": "019b4210-7d32-7000-8000-000000000002",
+      "app_revision": "delivery-p1",
+      "service": "demo.setlists",
+      "version": "1.0",
+      "method": "calendar",
+      "arguments": {
+        "since": "2026-12-01",
+        "until": "2027-01-01"
+      }
+    },
+    "status": 200,
+    "response": {
+      "days": [
+        "2026-12-21"
+      ]
+    }
+  },
+  {
+    "id": "rehearsal.load",
+    "precondition": {
+      "user": "alpha",
+      "baseline": null
+    },
+    "request": {
+      "app_id": "demo.rehearsal.main",
+      "installation_id": "019b4210-7d32-7000-8000-000000000002",
+      "app_revision": "delivery-p1",
+      "service": "demo.setlists",
+      "version": "1.0",
+      "method": "open",
+      "arguments": {
+        "day": "2026-12-21"
+      }
+    },
+    "status": 200,
+    "response": {
+      "plan": {
+        "id": "019b4210-7d32-7000-8000-000000000201",
+        "day": "2026-12-21",
+        "revision": "r1",
+        "created_at": "2026-12-21T09:00:00.000000Z",
+        "updated_at": "2026-12-21T09:00:00.000000Z",
+        "tracks": [
+          {
+            "id": "019b4210-7d32-7000-8000-000000000202",
+            "work": "练习曲",
+            "notes": "从第 8 小节开始。"
+          },
+          {
+            "id": "019b4210-7d32-7000-8000-000000000203",
+            "work": "合奏",
+            "notes": "先练慢速。"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "rehearsal.save",
+    "precondition": {
+      "user": "alpha",
+      "baseline": "r1"
+    },
+    "request": {
+      "app_id": "demo.rehearsal.main",
+      "installation_id": "019b4210-7d32-7000-8000-000000000002",
+      "app_revision": "delivery-p1",
+      "service": "demo.setlists",
+      "version": "1.0",
+      "method": "replace",
+      "arguments": {
+        "day": "2026-12-21",
+        "id": "019b4210-7d32-7000-8000-000000000201",
+        "tracks": [
+          {
+            "id": "019b4210-7d32-7000-8000-000000000203",
+            "work": "合奏",
+            "notes": "修订后的文字"
+          },
+          {
+            "id": "019b4210-7d32-7000-8000-000000000202",
+            "work": "练习曲",
+            "notes": "从第 8 小节开始。"
+          }
+        ],
+        "base_revision": "r1",
+        "request_id": "019b4210-7d32-7000-8000-000000000222"
+      }
+    },
+    "status": 200,
+    "response": {
+      "id": "019b4210-7d32-7000-8000-000000000201",
+      "day": "2026-12-21",
+      "revision": "r2",
+      "created_at": "2026-12-21T09:00:00.000000Z",
+      "updated_at": "2026-12-21T09:02:00.000000Z",
+      "tracks": [
+        {
+          "id": "019b4210-7d32-7000-8000-000000000203",
+          "work": "合奏",
+          "notes": "修订后的文字"
+        },
+        {
+          "id": "019b4210-7d32-7000-8000-000000000202",
+          "work": "练习曲",
+          "notes": "从第 8 小节开始。"
+        }
+      ]
+    }
+  },
+  {
+    "id": "rehearsal.delete",
+    "precondition": {
+      "user": "alpha",
+      "baseline": "r1"
+    },
+    "request": {
+      "app_id": "demo.rehearsal.main",
+      "installation_id": "019b4210-7d32-7000-8000-000000000002",
+      "app_revision": "delivery-p1",
+      "service": "demo.setlists",
+      "version": "1.0",
+      "method": "erase",
+      "arguments": {
+        "day": "2026-12-21",
+        "id": "019b4210-7d32-7000-8000-000000000201",
+        "base_revision": "r1",
+        "request_id": "019b4210-7d32-7000-8000-000000000223"
+      }
+    },
+    "status": 200,
+    "response": {
+      "deleted": true
+    }
+  }
+]

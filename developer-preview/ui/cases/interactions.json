@@ -1,0 +1,988 @@
+[
+  {
+    "id": "report-edit",
+    "page": "report",
+    "initial": {
+      "date": "2026-12-21",
+      "loaded": "report.load"
+    },
+    "steps": [
+      {
+        "do": "edit"
+      },
+      {
+        "do": "move",
+        "id": "019b4210-7d32-7000-8000-000000000103",
+        "before": "019b4210-7d32-7000-8000-000000000102"
+      },
+      {
+        "do": "input",
+        "id": "019b4210-7d32-7000-8000-000000000103",
+        "field": "content",
+        "value": "修订后的文字"
+      },
+      {
+        "do": "save",
+        "expect_call": "report.save"
+      },
+      {
+        "reply": "report.save"
+      }
+    ],
+    "expect": {
+      "revision": "r2",
+      "draft": null,
+      "order": [
+        "019b4210-7d32-7000-8000-000000000103",
+        "019b4210-7d32-7000-8000-000000000102"
+      ],
+      "writes": 1
+    }
+  },
+  {
+    "id": "report-conflict",
+    "page": "report",
+    "initial": {
+      "date": "2026-12-21",
+      "loaded": "report.load"
+    },
+    "steps": [
+      {
+        "do": "edit"
+      },
+      {
+        "do": "move",
+        "id": "019b4210-7d32-7000-8000-000000000103",
+        "before": "019b4210-7d32-7000-8000-000000000102"
+      },
+      {
+        "do": "input",
+        "id": "019b4210-7d32-7000-8000-000000000103",
+        "field": "content",
+        "value": "修订后的文字"
+      },
+      {
+        "do": "save",
+        "expect_call": "report.save"
+      },
+      {
+        "problem": {
+          "status": 409,
+          "type": "https://example.com/problems/revision-conflict",
+          "title": "模拟错误：revision-conflict"
+        }
+      }
+    ],
+    "expect": {
+      "conflict": true,
+      "draft_base": "r1",
+      "draft_text": "修订后的文字",
+      "automatic_resubmits": 0
+    }
+  },
+  {
+    "id": "report-retry",
+    "page": "report",
+    "initial": {
+      "date": "2026-12-21",
+      "loaded": "report.load"
+    },
+    "steps": [
+      {
+        "do": "edit"
+      },
+      {
+        "do": "move",
+        "id": "019b4210-7d32-7000-8000-000000000103",
+        "before": "019b4210-7d32-7000-8000-000000000102"
+      },
+      {
+        "do": "input",
+        "id": "019b4210-7d32-7000-8000-000000000103",
+        "field": "content",
+        "value": "修订后的文字"
+      },
+      {
+        "do": "save",
+        "expect_call": "report.save"
+      },
+      {
+        "do": "response_lost_after_commit"
+      },
+      {
+        "do": "retry",
+        "within_window": true,
+        "expect_call": "report.save"
+      },
+      {
+        "reply": "report.save"
+      }
+    ],
+    "expect": {
+      "same_request": true,
+      "commits": 1,
+      "revision": "r2",
+      "draft": null
+    }
+  },
+  {
+    "id": "report-new",
+    "page": "report",
+    "initial": {
+      "date": "2026-12-21",
+      "loaded_value": {
+        "report": null,
+        "generation": {
+          "status": "idle"
+        }
+      }
+    },
+    "steps": [
+      {
+        "do": "edit",
+        "allocate_id": "019b4210-7d32-7000-8000-000000000106"
+      },
+      {
+        "do": "add",
+        "allocate_id": "019b4210-7d32-7000-8000-000000000107"
+      },
+      {
+        "do": "input",
+        "id": "019b4210-7d32-7000-8000-000000000107",
+        "field": "title",
+        "value": "新条目"
+      },
+      {
+        "do": "save",
+        "expect_arguments": {
+          "date": "2026-12-21",
+          "id": "019b4210-7d32-7000-8000-000000000106",
+          "items": [
+            {
+              "id": "019b4210-7d32-7000-8000-000000000107",
+              "title": "新条目",
+              "content": ""
+            }
+          ],
+          "base_revision": null,
+          "request_id": "019b4210-7d32-7000-8000-000000000108"
+        }
+      },
+      {
+        "status": 200,
+        "body": {
+          "id": "019b4210-7d32-7000-8000-000000000106",
+          "items": [
+            {
+              "id": "019b4210-7d32-7000-8000-000000000107",
+              "title": "新条目",
+              "content": ""
+            }
+          ],
+          "date": "2026-12-21",
+          "revision": "r3",
+          "created_at": "2026-12-21T09:00:00.000000Z",
+          "updated_at": "2026-12-21T09:00:00.000000Z"
+        }
+      }
+    ],
+    "expect": {
+      "revision": "r3",
+      "draft": null,
+      "order": [
+        "019b4210-7d32-7000-8000-000000000107"
+      ]
+    }
+  },
+  {
+    "id": "report-delete-cancel",
+    "page": "report",
+    "initial": {
+      "date": "2026-12-21",
+      "loaded": "report.load"
+    },
+    "steps": [
+      {
+        "do": "delete"
+      },
+      {
+        "do": "decline_confirmation"
+      }
+    ],
+    "expect": {
+      "confirmation": true,
+      "writes": 0,
+      "revision": "r1"
+    }
+  },
+  {
+    "id": "report-accessibility",
+    "page": "report",
+    "initial": {
+      "date": "2026-12-21",
+      "loaded": "report.load",
+      "viewport_pt": 320,
+      "text_scale": 2
+    },
+    "steps": [
+      {
+        "do": "edit"
+      },
+      {
+        "do": "move_up",
+        "id": "019b4210-7d32-7000-8000-000000000103"
+      }
+    ],
+    "expect": {
+      "order": [
+        "019b4210-7d32-7000-8000-000000000103",
+        "019b4210-7d32-7000-8000-000000000102"
+      ],
+      "keyboard_or_menu_reachable": true,
+      "writes": 0
+    }
+  },
+  {
+    "id": "late-load",
+    "page": "report",
+    "initial": {
+      "date": "2026-12-21"
+    },
+    "steps": [
+      {
+        "do": "load",
+        "tag": "A",
+        "expect_call": "report.load"
+      },
+      {
+        "do": "switch_date",
+        "date": "2026-12-22",
+        "tag": "B",
+        "expect_arguments": {
+          "date": "2026-12-22"
+        }
+      },
+      {
+        "tag": "B",
+        "status": 200,
+        "body": {
+          "report": null,
+          "generation": {
+            "status": "idle"
+          }
+        }
+      },
+      {
+        "tag": "A",
+        "reply": "report.load"
+      }
+    ],
+    "expect": {
+      "date": "2026-12-22",
+      "exists": false,
+      "ignored": [
+        "A"
+      ]
+    }
+  },
+  {
+    "id": "offline-restore",
+    "page": "report",
+    "initial": {
+      "date": "2026-12-21",
+      "loaded": "report.load",
+      "draft_from": "report.save",
+      "dirty": true
+    },
+    "steps": [
+      {
+        "do": "save_offline"
+      },
+      {
+        "do": "persist_ok"
+      },
+      {
+        "do": "os_kill"
+      },
+      {
+        "do": "reopen_same_identity"
+      },
+      {
+        "reply": "report.load"
+      }
+    ],
+    "expect": {
+      "writes": 0,
+      "draft_base": "r1",
+      "draft_text": "修订后的文字",
+      "dirty": true
+    }
+  },
+  {
+    "id": "restore-conflict",
+    "page": "report",
+    "initial": {
+      "date": "2026-12-21",
+      "loaded": "report.load",
+      "draft_from": "report.save",
+      "dirty": true
+    },
+    "steps": [
+      {
+        "do": "persist_ok"
+      },
+      {
+        "do": "os_kill"
+      },
+      {
+        "do": "reopen_same_identity"
+      },
+      {
+        "status": 200,
+        "body": {
+          "report": {
+            "id": "019b4210-7d32-7000-8000-000000000101",
+            "date": "2026-12-21",
+            "revision": "r2",
+            "created_at": "2026-12-21T09:00:00.000000Z",
+            "updated_at": "2026-12-21T09:02:00.000000Z",
+            "items": [
+              {
+                "id": "019b4210-7d32-7000-8000-000000000102",
+                "title": "讨论方案",
+                "content": "选用 **方案 A**。"
+              },
+              {
+                "id": "019b4210-7d32-7000-8000-000000000103",
+                "title": "散步",
+                "content": "傍晚沿河散步。"
+              }
+            ]
+          },
+          "generation": {
+            "status": "idle"
+          }
+        }
+      }
+    ],
+    "expect": {
+      "conflict": true,
+      "draft_base": "r1",
+      "revision": "r2",
+      "draft_text": "修订后的文字",
+      "writes": 0
+    }
+  },
+  {
+    "id": "upgrade",
+    "page": "report",
+    "initial": {
+      "date": "2026-12-21",
+      "loaded": "report.load",
+      "draft_from": "report.save",
+      "dirty": true
+    },
+    "steps": [
+      {
+        "do": "new_delivery",
+        "app_revision": "delivery-r2"
+      }
+    ],
+    "expect": {
+      "freeze_old": true,
+      "allow_copy_if_authorized": true,
+      "automatic_resubmits": 0
+    }
+  },
+  {
+    "id": "switch-user",
+    "page": "report",
+    "initial": {
+      "date": "2026-12-21",
+      "loaded": "report.load",
+      "draft_from": "report.save",
+      "dirty": true
+    },
+    "steps": [
+      {
+        "do": "change_user",
+        "user": "beta"
+      },
+      {
+        "reply": "report.load",
+        "from_user": "alpha"
+      }
+    ],
+    "expect": {
+      "show_old_data": false,
+      "restore_old_draft": false,
+      "writes": 0
+    }
+  },
+  {
+    "id": "missing-feature",
+    "page": "report",
+    "initial": {
+      "capabilities": [
+        "editable_list",
+        "dated_list",
+        "protected_draft",
+        "markdown"
+      ]
+    },
+    "steps": [
+      {
+        "do": "open"
+      }
+    ],
+    "expect": {
+      "error": "unsupported_capability",
+      "calls": 0
+    }
+  },
+  {
+    "id": "invalid-mark",
+    "page": "report",
+    "initial": {
+      "date": "2026-12-21",
+      "loaded": "report.load"
+    },
+    "steps": [
+      {
+        "do": "refresh_index",
+        "expect_call": "report.index"
+      },
+      {
+        "problem": {
+          "status": 503,
+          "type": "https://example.com/problems/service-unavailable",
+          "title": "模拟错误：service-unavailable"
+        }
+      }
+    ],
+    "expect": {
+      "revision": "r1",
+      "clear_document": false,
+      "marks_unknown": true
+    }
+  },
+  {
+    "id": "generation-open",
+    "page": "report",
+    "initial": {
+      "date": "2026-12-21"
+    },
+    "steps": [
+      {
+        "do": "load",
+        "expect_call": "report.load"
+      },
+      {
+        "status": 200,
+        "body": {
+          "report": {
+            "id": "019b4210-7d32-7000-8000-000000000101",
+            "date": "2026-12-21",
+            "revision": "r1",
+            "created_at": "2026-12-21T09:00:00.000000Z",
+            "updated_at": "2026-12-21T09:00:00.000000Z",
+            "items": [
+              {
+                "id": "019b4210-7d32-7000-8000-000000000102",
+                "title": "讨论方案",
+                "content": "选用 **方案 A**。"
+              },
+              {
+                "id": "019b4210-7d32-7000-8000-000000000103",
+                "title": "散步",
+                "content": "傍晚沿河散步。"
+              }
+            ]
+          },
+          "generation": {
+            "status": "running"
+          }
+        }
+      }
+    ],
+    "expect": {
+      "running": true,
+      "show_report": true,
+      "allow_edit": true,
+      "allow_delete": true,
+      "allow_generate": false,
+      "foreground_refresh": true
+    }
+  },
+  {
+    "id": "generation-fail",
+    "page": "report",
+    "initial": {
+      "date": "2026-12-21",
+      "loaded": "report.load",
+      "grants_from": "report.generate"
+    },
+    "steps": [
+      {
+        "do": "generate"
+      },
+      {
+        "do": "confirm",
+        "expect_call": "report.generate"
+      },
+      {
+        "reply": "report.generate"
+      },
+      {
+        "do": "load",
+        "expect_call": "report.load"
+      },
+      {
+        "status": 200,
+        "body": {
+          "report": {
+            "id": "019b4210-7d32-7000-8000-000000000101",
+            "date": "2026-12-21",
+            "revision": "r1",
+            "created_at": "2026-12-21T09:00:00.000000Z",
+            "updated_at": "2026-12-21T09:00:00.000000Z",
+            "items": [
+              {
+                "id": "019b4210-7d32-7000-8000-000000000102",
+                "title": "讨论方案",
+                "content": "选用 **方案 A**。"
+              },
+              {
+                "id": "019b4210-7d32-7000-8000-000000000103",
+                "title": "散步",
+                "content": "傍晚沿河散步。"
+              }
+            ]
+          },
+          "generation": {
+            "status": "failed",
+            "reason": "model_unavailable"
+          }
+        }
+      }
+    ],
+    "expect": {
+      "revision": "r1",
+      "show_report": true,
+      "show_failure": true,
+      "auto_regenerate": false
+    }
+  },
+  {
+    "id": "generation-during-draft",
+    "page": "report",
+    "initial": {
+      "date": "2026-12-21",
+      "loaded": "report.load",
+      "draft_from": "report.save",
+      "dirty": true,
+      "running": true
+    },
+    "steps": [
+      {
+        "do": "load",
+        "expect_call": "report.load"
+      },
+      {
+        "status": 200,
+        "body": {
+          "report": {
+            "id": "019b4210-7d32-7000-8000-000000000101",
+            "date": "2026-12-21",
+            "revision": "r2",
+            "created_at": "2026-12-21T09:00:00.000000Z",
+            "updated_at": "2026-12-21T09:02:00.000000Z",
+            "items": [
+              {
+                "id": "019b4210-7d32-7000-8000-000000000199",
+                "title": "新生成",
+                "content": "新内容"
+              }
+            ]
+          },
+          "generation": {
+            "status": "idle"
+          }
+        }
+      }
+    ],
+    "expect": {
+      "revision": "r2",
+      "draft_base": "r1",
+      "conflict": true,
+      "draft_text": "修订后的文字"
+    }
+  },
+  {
+    "id": "remove-undo",
+    "page": "report",
+    "initial": {
+      "date": "2026-12-21",
+      "loaded": "report.load"
+    },
+    "steps": [
+      {
+        "do": "edit"
+      },
+      {
+        "do": "remove",
+        "id": "019b4210-7d32-7000-8000-000000000102"
+      },
+      {
+        "do": "undo"
+      }
+    ],
+    "expect": {
+      "order": [
+        "019b4210-7d32-7000-8000-000000000102",
+        "019b4210-7d32-7000-8000-000000000103"
+      ],
+      "dirty": false,
+      "writes": 0
+    }
+  },
+  {
+    "id": "uncertain-expired",
+    "page": "report",
+    "initial": {
+      "date": "2026-12-21",
+      "loaded": "report.load",
+      "draft_from": "report.save",
+      "dirty": true
+    },
+    "steps": [
+      {
+        "do": "save",
+        "expect_call": "report.save"
+      },
+      {
+        "do": "timeout"
+      },
+      {
+        "do": "reopen_after_window"
+      }
+    ],
+    "expect": {
+      "automatic_resubmits": 0,
+      "requery": true,
+      "keep_snapshot": true
+    }
+  },
+  {
+    "id": "double-submit",
+    "page": "report",
+    "initial": {
+      "date": "2026-12-21",
+      "loaded": "report.load",
+      "draft_from": "report.save",
+      "dirty": true
+    },
+    "steps": [
+      {
+        "do": "save",
+        "expect_call": "report.save"
+      },
+      {
+        "do": "save_again_while_pending"
+      }
+    ],
+    "expect": {
+      "writes": 1,
+      "saving": true
+    }
+  },
+  {
+    "id": "no-access",
+    "page": "report",
+    "initial": {
+      "date": "2026-12-21",
+      "loaded": "report.load"
+    },
+    "steps": [
+      {
+        "do": "refresh"
+      },
+      {
+        "problem": {
+          "status": 403,
+          "type": "https://example.com/problems/module-disabled",
+          "title": "模拟错误：module-disabled"
+        }
+      }
+    ],
+    "expect": {
+      "show_old_data": false,
+      "stop_calls": true,
+      "empty_state": false
+    }
+  },
+  {
+    "id": "delete-yes",
+    "page": "report",
+    "initial": {
+      "date": "2026-12-21",
+      "loaded": "report.load"
+    },
+    "steps": [
+      {
+        "do": "delete"
+      },
+      {
+        "do": "confirm",
+        "expect_call": "report.delete"
+      },
+      {
+        "reply": "report.delete"
+      }
+    ],
+    "expect": {
+      "writes": 1,
+      "requery": true
+    }
+  },
+  {
+    "id": "rehearsal-edit",
+    "page": "rehearsal",
+    "initial": {
+      "date": "2026-12-21",
+      "loaded": "rehearsal.load"
+    },
+    "steps": [
+      {
+        "do": "edit"
+      },
+      {
+        "do": "move",
+        "id": "019b4210-7d32-7000-8000-000000000203",
+        "before": "019b4210-7d32-7000-8000-000000000202"
+      },
+      {
+        "do": "input",
+        "id": "019b4210-7d32-7000-8000-000000000203",
+        "field": "notes",
+        "value": "修订后的文字"
+      },
+      {
+        "do": "save",
+        "expect_call": "rehearsal.save"
+      },
+      {
+        "reply": "rehearsal.save"
+      }
+    ],
+    "expect": {
+      "revision": "r2",
+      "draft": null,
+      "order": [
+        "019b4210-7d32-7000-8000-000000000203",
+        "019b4210-7d32-7000-8000-000000000202"
+      ],
+      "writes": 1
+    }
+  },
+  {
+    "id": "rehearsal-conflict",
+    "page": "rehearsal",
+    "initial": {
+      "date": "2026-12-21",
+      "loaded": "rehearsal.load"
+    },
+    "steps": [
+      {
+        "do": "edit"
+      },
+      {
+        "do": "move",
+        "id": "019b4210-7d32-7000-8000-000000000203",
+        "before": "019b4210-7d32-7000-8000-000000000202"
+      },
+      {
+        "do": "input",
+        "id": "019b4210-7d32-7000-8000-000000000203",
+        "field": "notes",
+        "value": "修订后的文字"
+      },
+      {
+        "do": "save",
+        "expect_call": "rehearsal.save"
+      },
+      {
+        "problem": {
+          "status": 409,
+          "type": "https://example.com/problems/revision-conflict",
+          "title": "模拟错误：revision-conflict"
+        }
+      }
+    ],
+    "expect": {
+      "conflict": true,
+      "draft_base": "r1",
+      "draft_text": "修订后的文字",
+      "automatic_resubmits": 0
+    }
+  },
+  {
+    "id": "rehearsal-retry",
+    "page": "rehearsal",
+    "initial": {
+      "date": "2026-12-21",
+      "loaded": "rehearsal.load"
+    },
+    "steps": [
+      {
+        "do": "edit"
+      },
+      {
+        "do": "move",
+        "id": "019b4210-7d32-7000-8000-000000000203",
+        "before": "019b4210-7d32-7000-8000-000000000202"
+      },
+      {
+        "do": "input",
+        "id": "019b4210-7d32-7000-8000-000000000203",
+        "field": "notes",
+        "value": "修订后的文字"
+      },
+      {
+        "do": "save",
+        "expect_call": "rehearsal.save"
+      },
+      {
+        "do": "response_lost_after_commit"
+      },
+      {
+        "do": "retry",
+        "within_window": true,
+        "expect_call": "rehearsal.save"
+      },
+      {
+        "reply": "rehearsal.save"
+      }
+    ],
+    "expect": {
+      "same_request": true,
+      "commits": 1,
+      "revision": "r2",
+      "draft": null
+    }
+  },
+  {
+    "id": "rehearsal-new",
+    "page": "rehearsal",
+    "initial": {
+      "date": "2026-12-21",
+      "loaded_value": {
+        "plan": null
+      }
+    },
+    "steps": [
+      {
+        "do": "edit",
+        "allocate_id": "019b4210-7d32-7000-8000-000000000206"
+      },
+      {
+        "do": "add",
+        "allocate_id": "019b4210-7d32-7000-8000-000000000207"
+      },
+      {
+        "do": "input",
+        "id": "019b4210-7d32-7000-8000-000000000207",
+        "field": "work",
+        "value": "新条目"
+      },
+      {
+        "do": "save",
+        "expect_arguments": {
+          "day": "2026-12-21",
+          "id": "019b4210-7d32-7000-8000-000000000206",
+          "tracks": [
+            {
+              "id": "019b4210-7d32-7000-8000-000000000207",
+              "work": "新条目",
+              "notes": ""
+            }
+          ],
+          "base_revision": null,
+          "request_id": "019b4210-7d32-7000-8000-000000000208"
+        }
+      },
+      {
+        "status": 200,
+        "body": {
+          "id": "019b4210-7d32-7000-8000-000000000206",
+          "tracks": [
+            {
+              "id": "019b4210-7d32-7000-8000-000000000207",
+              "work": "新条目",
+              "notes": ""
+            }
+          ],
+          "day": "2026-12-21",
+          "revision": "r3",
+          "created_at": "2026-12-21T09:00:00.000000Z",
+          "updated_at": "2026-12-21T09:00:00.000000Z"
+        }
+      }
+    ],
+    "expect": {
+      "revision": "r3",
+      "draft": null,
+      "order": [
+        "019b4210-7d32-7000-8000-000000000207"
+      ]
+    }
+  },
+  {
+    "id": "rehearsal-delete-cancel",
+    "page": "rehearsal",
+    "initial": {
+      "date": "2026-12-21",
+      "loaded": "rehearsal.load"
+    },
+    "steps": [
+      {
+        "do": "delete"
+      },
+      {
+        "do": "decline_confirmation"
+      }
+    ],
+    "expect": {
+      "confirmation": true,
+      "writes": 0,
+      "revision": "r1"
+    }
+  },
+  {
+    "id": "rehearsal-accessibility",
+    "page": "rehearsal",
+    "initial": {
+      "date": "2026-12-21",
+      "loaded": "rehearsal.load",
+      "viewport_pt": 320,
+      "text_scale": 2
+    },
+    "steps": [
+      {
+        "do": "edit"
+      },
+      {
+        "do": "move_up",
+        "id": "019b4210-7d32-7000-8000-000000000203"
+      }
+    ],
+    "expect": {
+      "order": [
+        "019b4210-7d32-7000-8000-000000000203",
+        "019b4210-7d32-7000-8000-000000000202"
+      ],
+      "keyboard_or_menu_reachable": true,
+      "writes": 0
+    }
+  }
+]
