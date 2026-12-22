@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Synthetic agent fragment — demo.conversation.v1 (preview only)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["session_id", "agent", "started_at", "ended_at", "timezone", "messages"],
+  "$defs": {
+    "text": {"type": "string", "minLength": 1, "pattern": "\\S"},
+    "instant": {"type": "string", "format": "date-time", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?Z$"}
+  },
+  "properties": {
+    "session_id": {"$ref": "#/$defs/text"},
+    "agent": {"$ref": "#/$defs/text"},
+    "started_at": {"$ref": "#/$defs/instant"},
+    "ended_at": {"$ref": "#/$defs/instant"},
+    "timezone": {"enum": ["UTC", "Asia/Shanghai", null]},
+    "messages": {
+      "type": "array", "maxItems": 100,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "role", "timestamp", "content"],
+        "properties": {
+          "id": {"$ref": "#/$defs/text"},
+          "role": {"enum": ["user", "assistant", "tool"]},
+          "timestamp": {"$ref": "#/$defs/instant"},
+          "content": {"$ref": "#/$defs/text"}
+        }
+      }
+    }
+  }
+}

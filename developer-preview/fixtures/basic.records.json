@@ -1,0 +1,67 @@
+[
+  {
+    "id": "00000000-0000-4000-8000-000000000001",
+    "type": "base",
+    "raw_data_id": "019b0000-0000-7a41-a9fc-74d128026141",
+    "content": "导入了一段合成 Agent 对话。",
+    "evidence": "observed",
+    "started_at": "2026-12-21T01:00:00.000000Z",
+    "ended_at": "2026-12-21T01:00:41.000000Z",
+    "producer": "demo.core.main",
+    "producer_version": "0.1.0",
+    "batch_id": null,
+    "updated_at": "2026-12-21T01:01:00.000000Z"
+  },
+  {
+    "type": "conversation_message",
+    "started_at": "2026-12-21T01:00:00.000000Z",
+    "ended_at": null,
+    "content": "用户发言：如何把书单按阅读日期排序？",
+    "evidence": "observed",
+    "id": "00000000-0000-4000-8000-000000000002",
+    "producer": "demo.conversation.main",
+    "producer_version": "0.1.0",
+    "updated_at": "2026-12-21T01:01:00.000000Z",
+    "raw_data_id": "019b0000-0000-7a41-a9fc-74d128026141",
+    "batch_id": "00000000-0000-4000-8001-000000000001"
+  },
+  {
+    "type": "conversation_message",
+    "started_at": "2026-12-21T01:00:10.000000Z",
+    "ended_at": null,
+    "content": "助手发言：可以先按日期排序，再按书名处理相同日期。",
+    "evidence": "observed",
+    "id": "00000000-0000-4000-8000-000000000003",
+    "producer": "demo.conversation.main",
+    "producer_version": "0.1.0",
+    "updated_at": "2026-12-21T01:01:00.000000Z",
+    "raw_data_id": "019b0000-0000-7a41-a9fc-74d128026141",
+    "batch_id": "00000000-0000-4000-8001-000000000001"
+  },
+  {
+    "type": "conversation_message",
+    "started_at": "2026-12-21T01:00:20.000000Z",
+    "ended_at": null,
+    "content": "用户发言：缺少日期的书呢？",
+    "evidence": "observed",
+    "id": "00000000-0000-4000-8000-000000000004",
+    "producer": "demo.conversation.main",
+    "producer_version": "0.1.0",
+    "updated_at": "2026-12-21T01:01:00.000000Z",
+    "raw_data_id": "019b0000-0000-7a41-a9fc-74d128026141",
+    "batch_id": "00000000-0000-4000-8001-000000000001"
+  },
+  {
+    "type": "conversation_message",
+    "started_at": "2026-12-21T01:00:30.000000Z",
+    "ended_at": null,
+    "content": "助手发言：放在列表末尾，保留原标题。",
+    "evidence": "observed",
+    "id": "00000000-0000-4000-8000-000000000005",
+    "producer": "demo.conversation.main",
+    "producer_version": "0.1.0",
+    "updated_at": "2026-12-21T01:01:00.000000Z",
+    "raw_data_id": "019b0000-0000-7a41-a9fc-74d128026141",
+    "batch_id": "00000000-0000-4000-8001-000000000001"
+  }
+]

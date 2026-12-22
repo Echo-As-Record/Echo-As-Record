@@ -1,0 +1,27 @@
+{
+  "session_id": "synthetic-tool",
+  "agent": "demo",
+  "started_at": "2026-12-21T01:00:00.000000Z",
+  "ended_at": "2026-12-21T01:00:31.000000Z",
+  "timezone": "Asia/Shanghai",
+  "messages": [
+    {
+      "id": "tool-0",
+      "role": "user",
+      "timestamp": "2026-12-21T01:00:00.000000Z",
+      "content": "计算 2 + 3"
+    },
+    {
+      "id": "tool-1",
+      "role": "tool",
+      "timestamp": "2026-12-21T01:00:10.000000Z",
+      "content": "5"
+    },
+    {
+      "id": "tool-2",
+      "role": "assistant",
+      "timestamp": "2026-12-21T01:00:20.000000Z",
+      "content": "结果是 5。"
+    }
+  ]
+}

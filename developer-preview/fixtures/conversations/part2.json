@@ -1,0 +1,15 @@
+{
+  "session_id": "synthetic-split",
+  "agent": "demo",
+  "started_at": "2026-12-21T01:01:00.000000Z",
+  "ended_at": "2026-12-21T01:01:11.000000Z",
+  "timezone": "Asia/Shanghai",
+  "messages": [
+    {
+      "id": "part2-0",
+      "role": "assistant",
+      "timestamp": "2026-12-21T01:01:00.000000Z",
+      "content": "蓝色、绿色。"
+    }
+  ]
+}

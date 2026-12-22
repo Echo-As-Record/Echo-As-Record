@@ -1,0 +1,16 @@
+{
+  "id": "019b0000-0000-7a41-a9fc-74d128026141",
+  "type": "agent_conversation",
+  "source_type": null,
+  "source_id": null,
+  "capture_device_id": "019b0000-0000-72f2-b900-0c92061ac183",
+  "started_at": "2026-12-21T01:00:00.000000Z",
+  "ended_at": "2026-12-21T01:00:41.000000Z",
+  "timezone": "Asia/Shanghai",
+  "file_name": "basic.json",
+  "media_type": "application/json",
+  "format": "demo.conversation.v1",
+  "file_size_bytes": 884,
+  "sha256": "3b61add1862096d53e8f13f3b6666791d1f46b8abb1bc54f1f7f9541af9576c0",
+  "capture_note": null
+}
