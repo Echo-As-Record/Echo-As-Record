@@ -4,11 +4,29 @@ doc-type: guide
 status: proposed
 ---
 
-# Ear Developer Preview 0.1 · 从 Agent 对话到记录
+# Ear Developer Preview 0.2 · 从合成数据到跨端编辑
+
+**Python 3.11+，只用标准库。** 先进入 `developer-preview/`，执行 `python3 --version`（Windows 可用 `py -3.11`）。以下以 `python3` 为例。无需构建客户端、运行真实 Tenon、登录或提供个人材料。
+
+## 0.2 · Desktop、Phone 与应用开发者
+
+```sh
+python3 preview.py ui-check
+python3 preview.py ui-demo
+python3 preview.py check
+python3 preview.py serve --port 8092
+```
+
+前两条分别校验页面/清单/调用映射、用同一个参考客户端对两种不同业务执行新建、保存、重读和重排。第三条包括 0.1 与 0.2 的测试，短暂使用本机随机回环端口。最后一条仅按需启动 **127.0.0.1** 内存模拟服务，Ctrl+C 停止。全程只用合成数据；不要输入真实账号、草稿或令牌。
+
+- 先看[两端联调指南](ui/local.md)，再对比[日报](ui/examples/report.page.json)与[排练曲单](ui/examples/rehearsal.page.json)。这里没有内置 React/Flutter 渲染器，输出是可比对的 JSON。
+- [契约导读](ui/README.md) · [共享验收向量](ui/cases/README.md) · [未定假设与边界](ASSUMPTIONS.md)。它们不是线上接口，也不改变 `dev0-1`。
+
+## 0.1 · 从 Agent 对话到记录
 
 **这是开发预览，不是线上 API 或 Tenon SDK。** 不需要先确定最终 App 形态。先选一段已经结束的合成对话，写出独立的转换函数，再把结果交给模拟处理任务。这里不读取任何工具的本机会话目录。
 
-## 先在本机跑一遍
+### 先在本机跑一遍
 
 下载后只需保留 `developer-preview/` 目录。使用 Python 3.11+ 标准库，不用 `pip`、Docker、Rust、账号或模型。进入该目录执行（Windows 可用 `py -3.11`，macOS/Linux 可用 `python3`）：
 
@@ -34,7 +52,7 @@ python preview.py demo
 | 用 Rust、TypeScript 等写独立进程 | [单次调用协议](docs/protocol.md) · [清单示例](examples/conversation-processor/package.toml) |
 | 判断哪些可以复用，哪些不能固化 | [重要假设及已知限制](ASSUMPTIONS.md) |
 
-仅运行你信任的包。`--package` 会按当前用户权限执行指定的本地程序，不是沙箱。只有上传示例的显式 `--upload` 分支会发起真实网络写入；需要单独取得测试授权。预览处理不会访问服务器，正式上传也不会触发本机处理器。
+仅运行你信任的包。`--package` 会按当前用户权限执行指定的本地程序，不是沙箱。只有上传示例的显式 `--upload` 分支会向外部服务器写入；需要单独取得测试授权。预览处理不会访问服务器，正式上传也不会触发本机处理器。
 
 ## 今天可以开始的工作
 
