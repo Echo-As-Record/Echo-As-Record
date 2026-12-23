@@ -19,7 +19,11 @@ based-on: Ear D3/D4 集中评审稿 R1 与三端讨论 #116
 4. `save_offline` 是已知离线的本地保存尝试，`persist_ok` 表示设备安全存储已确认写入；`os_kill` 清空所有内存状态。`response_lost_after_commit` 在应用已提交后丢弃响应；`timeout` 不假设已提交；`reopen_after_window` 时去重保证已过期。`switch_date` 使旧读失效。`change_user`、`new_delivery` 由宿主模拟，绝不是页面可调用的业务动作。
 5. `expect` 为部分断言，未列字段不要求相同。`order` 比较当前可见有序 ID，`revision` 一律指只读服务器对象修订，`draft_text` 为被改行的正文值。`writes` 数发出的写请求，`commits` 数真正生效的写入，`automatic_resubmits` 不包含用户明确重试；`calls` 只计应用业务请求，不计发现和资源读取。`allow_copy_if_authorized` 不允许跨账号、跨安装、失去资格后复制。其余布尔值检查 UI 语义或可用操作，键盘、窄屏与放大字号需真实端侧验证。
 
+`report-unknown-field` 和 `rehearsal-unknown-field` 的 `loaded_value` 仅为已有条目增加扩展字段。必须显示已知内容并提示只读；保留完整原响应和未确认请求，但不发出写入。参考客户端从 `read_only` 取状态；`pending` 仅作核对，发起重试用 `retry_save()`，仍需宿主复核当前身份和权限。
+
 ## 权限、并发和反例
+
+`bad-target-policy` 测试申请外发但未选范围，策略写入返回 422；`bad-target-expired` 先获准，再移除当前有效目标，旧授予不能批准新的生成调用，返回 403。第二种是测试适配器改变模拟部署目录，不给页面开放控制权。
 
 - [access.json](access.json) 使用 `operation/grants/context/expect`。这是规则表而不是 API 方法。默认 `alpha`、当前安装、启用、会话有效、目标就绪、正确实例与交付修订；未给出外发目标批准时一律不准外发。`session:false` 表示无有效登录。`previously_admitted` 不使后续调用自动获准。`task_input` 是任务限定输入，不是用户的全库读取。`generation_commit` 只检验末次写入资格。`allow` 是前置条件满足，不能被视为业务已成功。`replay` 表示回放原回执，`discard` 表示迟到任务不能提交结果。
 - [rejections.json](rejections.json) 每例复制目标再做一次 JSON Pointer 指定的属性设置或数组项替换，例间不共享修改。`*.page` 指对应页面，其他目标指方法向量的 `request`。`reject_at` 区分 `schema`（结构）、`semantic`（描述与清单）、`gateway`（路由及修订）、`business`（业务对象和并发）。后两层样例应该通过通用结构校验，这能发现把通用检查误当鉴权的错误。`reason` 仅供审阅，不是稳定错误标识。

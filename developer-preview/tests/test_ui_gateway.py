@@ -18,6 +18,75 @@ ACCESS = read_json(ROOT / "examples/access.json")
 DAY = "2026-12-21"
 
 
+class CompatibilityTests(unittest.TestCase):
+    def test_extra_item_fields_read_only_for_both_domains(self):
+        gateway = Gateway()
+        fixtures = read_json(ROOT / "cases/interactions.json")
+        for page in ("report", "rehearsal"):
+            case = next(c for c in fixtures if c["id"] == page + "-unknown-field")
+            call = CALLS[page + ".load"]
+            module = gateway.accounts["alpha"][call["request"]["installation_id"]]
+            editor = Editor(module, read_json(ROOT / f"examples/{page}.page.json"), DAY)
+            current = call["response"]
+            extended = case["initial"]["loaded_value"]
+            editor.receive(editor.seq, extended)
+            self.assertEqual(editor.loaded, extended)
+            self.assertEqual(editor.read_only, case["expect"]["read_only"])
+            with self.assertRaises(ValueError):
+                editor.edit()
+            for slot in editor.page["calls"].keys() - {"load", "index"}:
+                with self.assertRaises(ValueError):
+                    editor.request(slot, confirmed=True)
+            editor.receive(editor.seq, current)
+            self.assertFalse(editor.read_only)
+            rows = editor.edit()
+            rows.reverse()
+            sent = editor.request("save")
+            editor.receive(editor.seq, extended)
+            self.assertEqual(editor.pending, sent)
+            assert editor.draft is not None
+            self.assertEqual(editor.draft["list"], rows)
+            with self.assertRaises(ValueError):
+                editor.retry_save()
+            for corrupt in (None, 1):
+                invalid = deepcopy(extended)
+                row = invalid[editor.doc][editor.field][0]
+                field = editor.layout["edit"][0]["bind"].split(".")[1]
+                if corrupt is None:
+                    del row[field]
+                else:
+                    row[field] = corrupt
+                with self.assertRaises(ValueError):
+                    editor.receive(editor.seq, invalid)
+            self.assertTrue(editor.read_only)
+            editor.receive(editor.seq, current)
+            self.assertEqual(editor.retry_save(), sent)
+
+    def test_policy_and_runtime_target_are_distinct(self):
+        g = Gateway()
+        req = CALLS["report.generate"]["request"]
+        ident = req["installation_id"]
+        path = f"/modules/{ident}/access"
+        entry = g.accounts["alpha"][ident]
+        cases = {v["id"]: v for v in read_json(ROOT / "cases/access.json")}
+        policy = cases["bad-target-policy"]
+        update = {
+            "base_policy_revision": entry["policy_revision"],
+            "enabled": True,
+            "granted_permissions": policy["grants"],
+            "granted_scope_ids": [],
+        }
+        with self.assertRaises(Problem) as rejected:
+            g.dispatch("alpha", "PUT", path, update)
+        self.assertEqual(rejected.exception.status, policy["context"]["status"])
+        update["granted_scope_ids"] = ["model-demo-r1"]
+        g.dispatch("alpha", "PUT", path, update)
+        entry["egress_scopes"] = []
+        with self.assertRaises(Problem) as denied:
+            g.dispatch("alpha", "POST", "/app-calls", req)
+        self.assertEqual(denied.exception.status, cases["bad-target-expired"]["context"]["status"])
+
+
 class LoopbackTests(unittest.TestCase):
     def setUp(self):
         server = PreviewServer()

@@ -108,9 +108,11 @@ class Gateway:
 
     @staticmethod
     def _allow_generation(entry):
-        if not MODEL_GRANTS.issubset(
-            entry["granted_permissions"]
-        ) or "model-demo-r1" not in entry.get("granted_scope_ids", []):
+        if (
+            not MODEL_GRANTS.issubset(entry["granted_permissions"])
+            or "model-demo-r1" not in entry.get("granted_scope_ids", [])
+            or not any(scope["id"] == "model-demo-r1" for scope in entry.get("egress_scopes", []))
+        ):
             raise Problem(403, "permission-denied")
 
     def _update(self, user, entry, body):
