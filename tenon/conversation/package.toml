@@ -1,0 +1,20 @@
+manifest_version = 1
+
+[package]
+namespace = "demo"
+id = "conversation"
+version = "0.1.0"
+
+[[modules]]
+id = "main"
+version = "0.1.0"
+protocol = "1.0"
+command = ["./run"]
+
+[modules.provides]
+"demo.processor" = ["1.0"]
+
+[[modules.requires]]
+service = "ear.processing"
+version = "1.0"
+optional = false
