@@ -17,6 +17,7 @@ CORE_FILES = (
     "app_gateway.py",
     "auth.py",
     "audio_layout.py",
+    "speech_contract.py",
     "common.py",
     "config.py",
     "database.py",
@@ -79,7 +80,18 @@ def build_segments(target: Path, bin_dir: Path) -> None:
     _build_stream(target, bin_dir)
 
 
-def _build_stream(target: Path, bin_dir: Path | None) -> None:
+def build_speech(
+    target: Path, bin_dir: Path, peer: Path, *, fixture: bool = False
+) -> None:
+    from speech_contract import FIXTURE, MODEL
+    from speech_peer import pin
+
+    _build_stream(target, bin_dir, pin(peer, FIXTURE if fixture else MODEL))
+
+
+def _build_stream(
+    target: Path, bin_dir: Path | None, peer: dict[str, str] | None = None
+) -> None:
     from app_deploy import STAMP, fingerprint
 
     name = "segments" if bin_dir is not None else "audio"
@@ -101,6 +113,10 @@ def _build_stream(target: Path, bin_dir: Path | None) -> None:
                 "tenon_segments.py",
             ]
         )
+    if peer is not None:
+        name = "speech"
+        files.extend(["tenon_speech.py", "speech_peer.py", "speech_contract.py"])
+        (target / "peer.json").write_text(json.dumps(peer), encoding="utf-8")
     for file in files:
         shutil.copyfile(ROOT / file, target / file)
     shutil.copyfile(ROOT / "tenon" / name / "package.toml", target / "package.toml")
@@ -175,10 +191,19 @@ if __name__ == "__main__":
         metavar="BIN",
         help="使用受信的受限 FFmpeg 绝对目录装配独立分段模块",
     )
+    parser.add_argument(
+        "--speech",
+        nargs=2,
+        type=Path,
+        metavar=("BIN", "PEER"),
+        help="装配独立语音转写；使用可信受限解码目录和单次本机识别入口",
+    )
     args = parser.parse_args()
     if args.daily_only:
-        if args.examples or args.audio or args.segments:
-            parser.error("--daily-only 与 --examples、--audio、--segments 互斥")
+        if args.examples or args.audio or args.segments or args.speech:
+            parser.error(
+                "--daily-only 与 --examples、--audio、--segments、--speech 互斥"
+            )
         build_daily(args.output)
     else:
         build(args.output)
@@ -188,3 +213,5 @@ if __name__ == "__main__":
         build_audio(args.output / "audio")
     if args.segments:
         build_segments(args.output / "segments", args.segments)
+    if args.speech:
+        build_speech(args.output / "speech", args.speech[0], args.speech[1])

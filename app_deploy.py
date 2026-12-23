@@ -20,11 +20,12 @@ from psycopg.rows import DictRow
 from psycopg.types.json import Json
 
 import audio_layout
+import speech_contract
 from app_models import Definition, Object
 from app_ui import read_json, validate_pages
 from config import load_config
 from database import Database, open_database
-from processing import AUDIO, PROCESSORS, SEGMENTS, Processor, audio_delivery
+from processing import AUDIO, PROCESSORS, SEGMENTS, SPEECH, Processor, audio_delivery
 from record_storage import register_format
 
 STAMP = "ear-delivery.json"
@@ -160,6 +161,8 @@ def inspect_package(root: Path) -> Delivery:
                 AUDIO.service,
                 SEGMENTS.service,
                 SEGMENTS.stream_service,
+                SPEECH.service,
+                SPEECH.stream_service,
             )
             or export.version not in module["provides"][export.service]
         ):
@@ -318,12 +321,20 @@ def register_segments(db: Database, root: Path) -> tuple[UUID, UUID]:
     return _register(db, root, SEGMENTS)
 
 
+def register_speech(db: Database, root: Path) -> tuple[UUID, UUID]:
+    return _register(db, root, SPEECH)
+
+
 def _register(db: Database, root: Path, processor: Processor) -> tuple[UUID, UUID]:
-    """两个固定处理器各自首次登记，不把校验授权扩大为解码授权。"""
+    """校验、解码和转写各自首次登记，不扩大已有授权。"""
     segment = processor == SEGMENTS
-    name = "segments" if segment else "audio"
+    name = processor.id.split(".")[1]
     expected = {STAMP, "tenon_audio.py", "tenon_rpc.py", "package.toml", "run"}
-    if segment:
+    if processor == SPEECH:
+        expected.update(
+            {"tenon_speech.py", "speech_peer.py", "speech_contract.py", "peer.json"}
+        )
+    if processor in (SEGMENTS, SPEECH):
         expected.update(
             {
                 "tenon_segments.py",
@@ -356,8 +367,22 @@ def _register(db: Database, root: Path, processor: Processor) -> tuple[UUID, UUI
         "version": processor.version,
         "name": "本机音频解码与分段（不转写）" if segment else "音频原件校验（不转写）",
     }
+    if processor == SPEECH:
+        model = read_json(resource(root, "peer.json"))["model"]
+        if model not in (speech_contract.MODEL, speech_contract.FIXTURE):
+            raise ValueError("unexpected model")
+        definition["name"] = (
+            "语音转写（短录音）"
+            if model == speech_contract.MODEL
+            else "测试替身（非识别）"
+        )
+        proof += ":" + model
     with db.connect() as conn:
         conn.execute("LOCK TABLE module_installations IN SHARE ROW EXCLUSIVE MODE")
+        if processor == SPEECH:
+            register_format(
+                conn, speech_contract.FORMAT, speech_contract.schema(), "{text}"
+            )
         if segment:
             register_format(
                 conn, audio_layout.FORMAT, audio_layout.schema(), audio_layout.TEMPLATE
@@ -409,10 +434,11 @@ def main() -> None:
         "withdraw",
         "register-audio",
         "register-segments",
+        "register-speech",
     ):
         parser = sub.add_parser(cmd)
         parser.add_argument("--config", type=Path, required=True)
-        if cmd in ("register-audio", "register-segments"):
+        if cmd in ("register-audio", "register-segments", "register-speech"):
             parser.add_argument("package", type=Path)
             parser.add_argument("--approve", action="store_true", required=True)
         elif cmd == "publish":
@@ -436,7 +462,9 @@ def main() -> None:
     if not config.storage:
         raise ValueError("missing storage")
     db = open_database(config.storage, args.config.resolve().parent)
-    if args.cmd == "register-segments":
+    if args.cmd == "register-speech":
+        print(*register_speech(db, args.package))
+    elif args.cmd == "register-segments":
         print(*register_segments(db, args.package))
     elif args.cmd == "register-audio":
         print(*register_audio(db, args.package))

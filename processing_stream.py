@@ -16,9 +16,10 @@ from datetime import timedelta
 from typing import IO, cast
 
 import audio_layout
+import speech_contract as speech
 from database import Database
 from errors import ApiError
-from processing import AUDIO, SEGMENTS, Processor
+from processing import AUDIO, SEGMENTS, SPEECH, Processor
 from processing_worker import (
     Claim,
     Result,
@@ -73,6 +74,9 @@ class Attempt:
         self.processor = processor
         self.target = (processor.service, processor.id, "1.0")
         self.decoding = False
+        self.model: str | None = None
+        self.frames = 0
+        self.voiced: list[bool] = []
         self.ticket = secrets.token_urlsafe(32)
         self.handle = secrets.token_urlsafe(32)
         self.instance: str | None = None
@@ -96,7 +100,7 @@ class Attempt:
             and not self.link.stopping.is_set()
             and self.link.select(*self.target) == self.binding
             and now < self.deadline
-            and now - self.last_progress < STALLED
+            and now - self.last_progress < (75.0 if self.frames else STALLED)
             and (self.window is None or now < self.window.deadline)
         )
 
@@ -134,20 +138,30 @@ class Attempt:
         args = cast(Frame, args)
         if method == "accept":
             async with self.lock:
+                fields_required = {"ticket", "proof"}
+                if self.processor == SPEECH:
+                    fields_required.add("model")
                 if (
                     self.instance is not None
-                    or set(args) != {"ticket", "proof"}
+                    or set(args) != fields_required
                     or args["ticket"] != self.ticket
                     or not isinstance(args["proof"], str)
                     or not re.fullmatch("[a-f0-9]{64}", args["proof"])
                 ):
                     raise Rejected()
-                await self.check(args["proof"])
+                proof = args["proof"]
+                if self.processor == SPEECH:
+                    if args["model"] not in (speech.MODEL, speech.FIXTURE):
+                        raise Rejected()
+                    proof += ":" + args["model"]
+                await self.check(proof)
+                if self.processor == SPEECH:
+                    self.model = args["model"]
                 self.instance = instance
                 fields = self.raw.model_dump(
                     mode="json", include={"started_at", "ended_at", "file_size_bytes"}
                 )
-                if self.processor == SEGMENTS:
+                if self.processor in (SEGMENTS, SPEECH):
                     fields["media_type"] = self.raw.media_type
                     fields["tolerance_us"] = self.tolerance_us()
                 return {"handle": self.handle, **fields}
@@ -190,7 +204,7 @@ class Attempt:
                     "key": self.window.key.hex(),
                     "size": size,
                 }
-            if self.processor == SEGMENTS:
+            if self.processor in (SEGMENTS, SPEECH):
                 if (
                     method == "decode"
                     and set(args) == {"handle", "size", "sha256"}
@@ -202,6 +216,44 @@ class Attempt:
                     self.decoding = True
                     self.last_progress = time.monotonic()
                     return {"admitted": True}
+                if self.processor == SPEECH and self.decoding:
+                    if (
+                        method == "recognize"
+                        and not self.frames
+                        and set(args) == {"handle", "frames"}
+                    ):
+                        n = args["frames"]
+                        if (
+                            type(n) is not int
+                            or not audio_layout.RATE <= n <= speech.MAX_FRAMES
+                            or self.raw.ended_at is None
+                            or abs(
+                                self.raw.ended_at
+                                - self.raw.started_at
+                                - audio_layout.duration(n)
+                            )
+                            > timedelta(microseconds=self.tolerance_us())
+                        ):
+                            raise Rejected("invalid-input")
+                        self.frames = n
+                        self.last_progress = time.monotonic()
+                        return {"admitted": True}
+                    if (
+                        method == "window"
+                        and self.frames
+                        and set(args) == {"handle", "index", "voiced"}
+                    ):
+                        index = args["index"]
+                        if (
+                            type(index) is not int
+                            or type(args["voiced"]) is not bool
+                            or index != len(self.voiced)
+                            or index >= len(audio_layout.ranges(self.frames))
+                        ):
+                            raise Rejected("invalid-input")
+                        self.voiced.append(args["voiced"])
+                        self.last_progress = time.monotonic()
+                        return {"admitted": True}
                 if method == "check" and self.decoding and set(args) == {"handle"}:
                     return {}
                 if (
@@ -218,7 +270,14 @@ class Attempt:
             if method == "complete":
                 try:
                     self.rows = self.validate(args)
-                except TypeError, ValueError, KeyError, OverflowError:
+                except (
+                    TypeError,
+                    ValueError,
+                    KeyError,
+                    OverflowError,
+                    AttributeError,
+                    RecursionError,
+                ):
                     self.abort("invalid-result")
                     raise Rejected("invalid-result") from None
                 self.done.set()
@@ -279,6 +338,14 @@ class Attempt:
         if not isinstance(rows, list):
             raise TypeError
         rows = cast(list[object], rows)
+        if self.processor == SPEECH:
+            if not self.model or not self.decoding or not self.frames:
+                raise ValueError
+            typed = cast(list[Frame], rows)
+            speech.validate(
+                typed, self.raw.started_at, self.model, self.frames, self.voiced
+            )
+            return typed
         if self.processor == SEGMENTS:
             self._validate_layout(rows)
             return cast(list[dict[str, object]], args["records"])
@@ -399,12 +466,18 @@ class StreamLane:
             if not raw or not self.processor.matches(raw):
                 raise Rejected("source-unavailable")
             if raw.file_size_bytes == 0 or (
-                self.processor == SEGMENTS and raw.ended_at is None
+                self.processor in (SEGMENTS, SPEECH) and raw.ended_at is None
             ):
                 raise Rejected("invalid-input")
+            if (
+                self.processor == SPEECH
+                and raw.ended_at
+                and (raw.ended_at - raw.started_at) > timedelta(seconds=60.2)
+            ):
+                raise Rejected("input-too-large")
             cap = (
                 audio_layout.MAX_INPUT
-                if self.processor == SEGMENTS
+                if self.processor in (SEGMENTS, SPEECH)
                 else 512 * 1024 * 1024
             )
             if raw.file_size_bytes > min(self.db.max_upload_bytes, cap):
