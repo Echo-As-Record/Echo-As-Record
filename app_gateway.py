@@ -5,12 +5,22 @@ import hashlib
 import hmac
 import secrets
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as midnight
 from typing import cast
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import TypeAdapter
 
-from app_catalog import DENIED, STALE_POLICY, UNAVAILABLE, Installation, lookup
+from app_catalog import (
+    DENIED,
+    STALE_POLICY,
+    UNAVAILABLE,
+    Installation,
+    lookup,
+    resource,
+)
 from app_models import AppCall, Missing, Needs, Object, Permission
 from app_ui import validate_output
 from common import Identifier
@@ -21,12 +31,14 @@ from record_storage import list_records
 from tenon_rpc import Link, Rejected, encode
 
 NOT_EXPORTED = ErrorDefinition("method-not-exported", "目标应用未导出该服务方法", 404)
+RUNNING = ErrorDefinition("generation-running", "该日期已有生成任务，请查询进度", 409)
 CONFLICT = ErrorDefinition("revision-conflict", "应用内容已改变，请重新加载", 409)
 REUSE = ErrorDefinition("request-conflict", "应用请求标识已用于其他参数", 409)
 TIMEOUT = ErrorDefinition("deadline-exceeded", "应用请求超时，结果未确认", 504)
 BUSY = ErrorDefinition("overloaded", "应用调用繁忙", 429)
 BAD_RESULT = ErrorDefinition("invalid-app-result", "应用未返回可确认的结果", 502)
 _ERRORS = {
+    "generation-running": RUNNING,
     "revision-conflict": CONFLICT,
     "request-conflict": REUSE,
     "not-found": NOT_FOUND,
@@ -49,6 +61,7 @@ class Context:
     need: Needs
     deadline: float
     instance: str | None = None
+    delegated: bool = False
 
     @property
     def target(self) -> tuple[str, str, str]:
@@ -99,15 +112,47 @@ def _admit(
     raise ApiError(NOT_EXPORTED)
 
 
+@dataclass(frozen=True)
+class Permit:
+    # 只在原模块实例与会话有效时延续这一项任务，既不是登录凭据也不是任务队列。
+    context: Context
+    task_id: str
+    start: str
+    end: str
+
+
+def _check_window(db: Database, ctx: Context, query: RecordQuery) -> None:
+    # 只解释 dated_list 已校验的语义路径，不假设应用把日期参数命名为 date。
+    page = resource(
+        db, ctx.user, ctx.call.installation_id, ctx.call.app_revision, "default"
+    )
+    if isinstance(page, bytes):
+        raise TypeError
+    mapping = page["calls"]["generate"]["arguments"]
+    values = {origin: ctx.call.arguments[key] for key, origin in mapping.items()}
+    stamp = date.fromisoformat(values["view.date"])
+    zone = ZoneInfo(values["view.timezone"])
+    start = datetime.combine(stamp, midnight.min, zone).astimezone(UTC)
+    end = datetime.combine(stamp + timedelta(days=1), midnight.min, zone).astimezone(
+        UTC
+    )
+    if query.start != start or query.end != end or start >= end:
+        raise ValueError
+
+
 class Gateway:
     def __init__(self, db: Database, link: Link | None):
         self.db = db
         self.link = link
         self.contexts: dict[str, Context] = {}
+        self.permits: dict[str, Permit] = {}
 
     def _live(self, handle: str, ctx: Context) -> bool:
         return (
-            self.contexts.get(handle) is ctx
+            (
+                self.contexts.get(handle) is ctx
+                or (handle in self.permits and self.permits[handle].context is ctx)
+            )
             and time.monotonic() < ctx.deadline
             and self.link is not None
             and self.link.select(*ctx.target) == ctx.binding
@@ -173,7 +218,14 @@ class Gateway:
             raise Rejected("permission-denied")
         args = params["arguments"]
         handle = args.get("user_context")
-        ctx = self.contexts.get(handle) if isinstance(handle, str) else None
+        permit = self.permits.get(handle) if isinstance(handle, str) else None
+        ctx = (
+            permit.context
+            if permit
+            else self.contexts.get(handle)
+            if isinstance(handle, str)
+            else None
+        )
         caller = params["caller"]
         if (
             not ctx
@@ -182,6 +234,15 @@ class Gateway:
             or not self._live(handle, ctx)
         ):
             raise Rejected("permission-denied")
+        if (
+            permit
+            and params["method"] == "release_task"
+            and ctx.instance == caller["instance"]
+            and set(args) == {"user_context", "task_id"}
+            and args["task_id"] == permit.task_id
+        ):
+            self.permits.pop(handle)
+            return {}
         try:
             entry = await asyncio.to_thread(
                 lookup, self.db, ctx.user, ctx.call.installation_id, ctx.session
@@ -195,6 +256,65 @@ class Gateway:
             or not self._live(handle, ctx)
         ):
             raise Rejected("permission-denied")
+        if permit:
+            if (
+                ctx.instance != caller["instance"]
+                or args.get("task_id") != permit.task_id
+            ):
+                raise Rejected("permission-denied")
+            if params["method"] == "end_task" and set(args) == {
+                "user_context",
+                "task_id",
+            }:
+                # 一次性最终准入，业务结果及修订由 App 自己原子提交。
+                self.permits.pop(handle)
+                return {"accepted": True}
+            if params["method"] != "read_records":
+                raise Rejected("permission-denied")
+        if params["method"] == "begin_task":
+            if (
+                ctx.delegated
+                or ctx.instance != caller["instance"]
+                or set(args) != {"user_context", "task_id", "start", "end"}
+                or "records.read" not in ctx.need.permissions
+                or "records.read" not in entry.permissions
+                or not any(
+                    e.service == ctx.call.service
+                    and e.version == ctx.call.version
+                    and e.slots.get(ctx.call.method) == "generate"
+                    for e in entry.definition.exports or []
+                )
+            ):
+                raise Rejected("permission-denied")
+            window = RecordQuery.model_validate(
+                {"start": args["start"], "end": args["end"]}
+            )
+            try:
+                await asyncio.to_thread(_check_window, self.db, ctx, window)
+            except (
+                ValueError,
+                TypeError,
+                KeyError,
+                OverflowError,
+                ZoneInfoNotFoundError,
+                ApiError,
+            ):
+                raise Rejected("invalid-input") from None
+            if ctx.delegated or not self._live(handle, ctx):
+                raise Rejected("permission-denied")
+            task_id = str(_REQUEST.validate_python(args["task_id"]))
+            if len(self.permits) >= 64:
+                raise Rejected("overloaded")
+            ctx.delegated = True
+            token = secrets.token_urlsafe(32)
+            lease = replace(
+                ctx,
+                deadline=time.monotonic() + 120,
+                call=ctx.call.model_copy(update={"arguments": {}}),
+            )
+            self.permits[token] = Permit(lease, task_id, args["start"], args["end"])
+            asyncio.get_running_loop().call_later(120, self.permits.pop, token, None)
+            return {"task_context": token}
         if params["method"] == "resolve":
             if (
                 ctx.instance is not None
@@ -215,9 +335,22 @@ class Gateway:
         if (
             params["method"] != "read_records"
             or ctx.instance != caller["instance"]
-            or set(args) != {"user_context", "filter"}
+            or set(args)
+            != (
+                {"user_context", "task_id", "filter"}
+                if permit
+                else {"user_context", "filter"}
+            )
             or "records.read" not in ctx.need.permissions
             or "records.read" not in entry.permissions
+        ):
+            raise Rejected("permission-denied")
+        if type(args["filter"]) is not dict:
+            raise Rejected("invalid-input")
+        if permit and (
+            args["filter"].get("start") != permit.start
+            or args["filter"].get("end") != permit.end
+            or set(args["filter"]) - {"start", "end", "limit", "cursor", "order"}
         ):
             raise Rejected("permission-denied")
         query = RecordQuery.model_validate(args["filter"])
@@ -232,6 +365,10 @@ class Gateway:
         result = records.model_dump(
             mode="json", exclude={"items": {"__all__": {"user_id"}}}
         )
-        if len(encode(result)) > 768 * 1024:
+        try:
+            size = len(encode(result))
+        except ValueError:
+            raise Rejected("input-too-large") from None
+        if size > 768 * 1024:
             raise Rejected("input-too-large")
         return result

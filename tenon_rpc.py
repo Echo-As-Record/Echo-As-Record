@@ -163,6 +163,7 @@ class Link:
                 "source-unavailable",
                 "invalid-result",
                 "interrupted",
+                "generation-running",
                 "revision-conflict",
                 "request-conflict",
                 "not-found",

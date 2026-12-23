@@ -66,25 +66,46 @@ def build(output: Path) -> None:
         runner.chmod(0o700)
 
 
+def build_daily(target: Path) -> None:
+    """只装配日报应用；保留 E 版的模块身份、服务和私有文档目录。"""
+    from tempfile import TemporaryDirectory
+
+    with TemporaryDirectory() as tmp:
+        src = Path(tmp)
+        package = ROOT / "apps" / "daily_report"
+        for asset in ("package.toml", "report.page.json"):
+            shutil.copyfile(package / asset, src / asset)
+        code = src / "apps" / "daily_report"
+        code.mkdir(parents=True)
+        for filename in ("service.py", "selection.py", "store.py"):
+            shutil.copyfile(package / filename, code / filename)
+        _stage_app(src, target, "-m apps.daily_report.service")
+
+
+def _stage_app(src: Path, target: Path, entry: str) -> None:
+    from app_deploy import stage
+
+    for common in ("tenon_rpc.py", "dated_documents.py"):
+        shutil.copyfile(ROOT / common, src / common)
+    runner = src / "run"
+    runner.write_text(
+        f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -B -E -S -u {entry}\n",
+        encoding="utf-8",
+    )
+    runner.chmod(0o700)
+    stage(src, target)
+
+
 def build_examples(output: Path) -> None:
     from tempfile import TemporaryDirectory
 
-    from app_deploy import stage
-
-    for name in ("report", "rehearsal"):
-        with TemporaryDirectory() as tmp:
-            src = Path(tmp)
-            for f in ("package.toml", f"{name}.page.json"):
-                shutil.copyfile(ROOT / "examples" / name / f, src / f)
-            shutil.copyfile(ROOT / "examples" / "dated_app.py", src / "dated_app.py")
-            shutil.copyfile(ROOT / "tenon_rpc.py", src / "tenon_rpc.py")
-            runner = src / "run"
-            runner.write_text(
-                f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -B -E -S -u ./dated_app.py\n",
-                encoding="utf-8",
-            )
-            runner.chmod(0o700)
-            stage(src, output / name)
+    build_daily(output / "report")
+    with TemporaryDirectory() as tmp:
+        src = Path(tmp)
+        for filename in ("package.toml", "rehearsal.page.json"):
+            shutil.copyfile(ROOT / "examples" / "rehearsal" / filename, src / filename)
+        shutil.copyfile(ROOT / "examples" / "dated_app.py", src / "dated_app.py")
+        _stage_app(src, output / "rehearsal", "./dated_app.py")
 
 
 if __name__ == "__main__":
@@ -93,7 +114,15 @@ if __name__ == "__main__":
     parser.add_argument(
         "--examples", action="store_true", help="同时装配两个演示应用，仅供合成数据联调"
     )
+    parser.add_argument(
+        "--daily-only", action="store_true", help="只输出一份日报交付包"
+    )
     args = parser.parse_args()
-    build(args.output)
+    if args.daily_only:
+        if args.examples:
+            parser.error("--daily-only 与 --examples 互斥")
+        build_daily(args.output)
+    else:
+        build(args.output)
     if args.examples:
         build_examples(args.output)

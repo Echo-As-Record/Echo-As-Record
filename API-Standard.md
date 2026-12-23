@@ -374,7 +374,31 @@ Content-Type: application/json
 | `422` / `413` / `415` | 检查参数、保留字段、内容长度和媒体类型。 |
 | `429 overloaded` / `502 invalid-app-result` / `503 service-unavailable` / `504 deadline-exceeded` / 断线 | 请求可能已执行，保留原快照核对；不得假设没有写入，不能换新 ID 自动重发。 |
 
-[页面与请求描述](tenon/apps.md)沿用 Preview 的受限 `dated_list` 子集。示例应用将相同用户分区同一写请求的回执保留 24 小时，重放前仍检查当前授权。日报示例的生成是本地同步摘录，返回 `200`，不是预览模拟任务或正式模型生成。幂等窗口和生成方式由实际业务契约确定，网关不替所有 App 提供统一的去重保证。
+[页面与请求描述](tenon/apps.md)沿用 Preview 的受限 `dated_list` 子集。示例应用将相同用户分区同一写请求的回执保留 24 小时，重放前仍检查当前授权。[阶段 F 的独立日报](#个人日报)对新生成请求返回 `202`。读取 `app_revision` 对应的页面与契约，不应沿用 E 版同步示例的完成判据。幂等窗口和生成方式由实际业务契约确定，网关不替所有 App 提供统一的去重保证。
+
+#### 个人日报
+
+本地候选版本 `ear.daily_report.main` 0.2.0，通过上面的 `POST /app-calls` 调用 `ear.reports` 1.0，无跨账号共享。业务字段从当前 [页面](apps/daily_report/report.page.json) / [导出表](apps/daily_report/package.toml) 获取。无需额外数据许可即可读取自己的日报并手工编辑；只有生成需要 `records.read`（**全部记录**），不包含模型、外发或长期后台授权。
+
+| 方法 | `arguments` 必填字段 | 结果 |
+|---|---|---|
+| `list` | `start_date`、`end_date` | `200`，`dates` 仅包含已经有文档的 ISO 自然日期，升序、左闭右开、最多 366 天。 |
+| `get` | `date` | `200`，返回 `report` 和独立的 `generation`；没有日报时前者为 `null`，不隐式创建。 |
+| `save` | `date`、`id`、`base_revision`、`items`、`request_id` | `200`，原子保存整份有序文档。首次由创建端给出新 ID，基准为 `null`，修改必须带原 ID 和最新修订。 |
+| `delete` | `date`、`id`、`base_revision`、`request_id` | `200 {"deleted":true}`。须显式确认并匹配当前对象，空数组不是删除。 |
+| `generate` | `date`、`timezone`、`id`、`base_revision`、`request_id` | 新请求 `202`，不代表成功。首次 `id`、`base_revision` 均为 `null`；重新生成须匹配原 ID 及修订并确认会覆盖手改。 |
+
+`report` 包含 `id`、`date`、`items`、`revision`、`created_at`、`updated_at`；日期按账号和自然日唯一。每项 `{id,title,content}`，ID 为独立 UUIDv7，不能复用其他对象的条目或删除过的 ID。标题非空单行纯文本，最多 120 个码点；正文为受限 Markdown 源码，最多 8192 个码点。列表上限 100 项，仍受整个请求体 256 KiB 限制。修改保留已有条目 ID；重生成成功时整篇 ID 与创建时间不变，分配新条目 ID 和新修订。不会因 Record 更新而自动覆盖日报。
+
+```json
+{"status":"running","task_id":"019b0000-0000-7000-8000-000000000045"}
+```
+
+这是接受回执。通过 `get` 主动重读，不向 Core 的处理器任务接口查询。生成中可显示原文并允许用户保存或删除；用户新写入会使旧任务失效。`generation` 可以是 `{"status":"idle"}`、上述运行对象或 `{"status":"failed","reason":"interrupted"}`。失败、没有可用记录或处理中断不清空旧日报。可展示原因包括 `no-records`、`interrupted`、`access-unavailable`、`timeout`、`input-too-large`、`generation-failed`。禁止凭错误文案推断已执行与否。
+
+- 同日同账号同一时刻只接受一个生成任务；另一新请求返回 `409 generation-running`。`409 revision-conflict` 应保留本地输入并重新读取，不能盲目换修订提交。`429` 表示当前并发名额不足。
+- `request_id` 由发起端生成。相同分区的同一写请求可在 24 小时内用原参数和原 ID 重发，异参复用返回 `409 request-conflict`。原回执先于新修订检查，但不绕过最新授权。重放 `202` 不会重跑任务，也不代表当前仍在运行；兼容升级前尚有效的旧 `200` 回执。无论回执为何，都应使用 `get` 确认当前内容。失败后确需重试由用户发起新意图。
+- 请求时区使用 IANA 名称，取所选日期当地零点至下一自然日零点；切换时区不改变日期键。关闭客户端不取消已受理任务；主动退出或撤权后不能继续取得新的受保护访问。此版本仅支持[本地规则摘录](apps/daily_report/README.md)，没有自动日终生成或外部模型调用。
 
 ## 5. 列表查询
 
