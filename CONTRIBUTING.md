@@ -87,7 +87,7 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/ear-openapi-$(date +%Y%m%
 
 1. [收件](raw_storage.py)在同一数据库事务依次写原始数据、基础记录和匹配的任务。[策略与排队](processing.py)只枚举静态受信适配器，账号、来源和策略来自 Core。无权限或不匹配时只保存原始数据和基础记录。
 2. [执行器](processing_worker.py)分为领取、校验读取、事务外计算、整批落库。`FOR UPDATE SKIP LOCKED` 避免竞争领取；60 秒租期只适用于当前短任务。确认写入前检查策略修订、账号、来源、版本和此次领取标识。所有记录和成功状态同事务；若提交结果未知，先核对状态，不能直接重跑。
-3. [对话处理器](conversation_processor.py)的输入仅为一份经摘要核对的字节串。参考实现是受信任的进程内函数，不是沙箱。外部模块接入前必须由 Tenon 绑定实际调用者，不能把这个函数入口或领取凭据公开为 HTTP。
+3. [对话处理器](conversation_processor.py)的输入仅为一份经摘要核对的字节串。参考实现是受信任的进程内函数，不是沙箱。[Tenon 模式](tenon/README.md)改为通过实际服务绑定调用独立处理器；两种模式都不能把函数入口或领取凭据公开为 HTTP。
 4. [处理入口](processing_api.py)、[任务表](processing.sql)、[并发和失败测试](test_processing.py)与[联调契约](API-Standard.md#处理任务)一起审阅。`--process-once` 不需要联网或调用模型。开发者只用独立合成实例。
 
 ## 提交前验收
@@ -104,5 +104,6 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/ear-openapi-$(date +%Y%m%
    如需自动修复，依次执行 `uv run --locked ruff check --fix .` 和 `uv run --locked ruff format .`，复核改动后重新验收。
 
 2. 涉及存储、会话或上传时，在 Linux 本机运行 `uv run --locked python integration.py`。前面的 `unittest` 在没有测试数据库时会跳过集成用例，不算数据库验收。不要把 `EAR_TEST_SOCKET` 指向现有实例。[完整验收](integration.py)自行创建和清理无网络 PostgreSQL 容器和临时原件目录；[账号测试](test_auth.py)、[原件测试](test_raw_api.py)覆盖并发、冲突、故障和隔离。进程重启不等于断电或备份恢复演练。
-3. 如果修改了接口，按[跨端接口契约](EAR-Engineering-Standard.md#跨端接口契约)核对自动生成的文档和实际行为。字段类型无法表达的规则（如超时后能否重试）写在接口说明中。
-4. 按[提交与审核](EAR-Engineering-Standard.md#提交与审核)整理 PR，附上本次验收结果。
+3. 若涉及 Tenon，另按[双模块验收说明](tenon/README.md)复核独立进程、反向 RPC、停用及重启。基础 `integration.py` 不运行这个验收。
+4. 如果修改了接口，按[跨端接口契约](EAR-Engineering-Standard.md#跨端接口契约)核对自动生成的文档和实际行为。字段类型无法表达的规则（如超时后能否重试）写在接口说明中。
+5. 按[提交与审核](EAR-Engineering-Standard.md#提交与审核)整理 PR，附上本次验收结果。

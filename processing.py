@@ -10,7 +10,6 @@ from psycopg.rows import DictRow
 from pydantic import BaseModel, ConfigDict, Field
 
 from common import Identifier, Timestamp
-from conversation_processor import extract
 from database import Database
 from errors import NOT_FOUND, ApiError, ErrorDefinition
 from raw_models import RawData
@@ -35,12 +34,19 @@ class Processor:
         return raw.type == self.raw_type and raw.format == self.raw_format
 
 
+def _local_extract(source: bytes) -> list[dict[str, object]]:
+    # 仅供阶段 C 单次命令。Tenon Core 包不携带处理器业务代码。
+    from conversation_processor import extract
+
+    return extract(source)
+
+
 CONVERSATION = Processor(
     "demo.conversation.main",
     "0.1.0",
     "agent_conversation",
     "demo.conversation.v1",
-    extract,
+    _local_extract,
 )
 PROCESSORS = {CONVERSATION.id: CONVERSATION}
 

@@ -60,7 +60,7 @@ class Result(BaseModel):
         return self
 
 
-def claim_next(db: Database) -> Claim | None:
+def claim_next(db: Database, processor: str | None = None) -> Claim | None:
     with db.connect() as conn:
         # 中断不重放：后续领取时回收过期任务，显式重试仍沿用同一批次。
         conn.execute("""UPDATE processing_tasks SET status='failed', failure='interrupted',
@@ -69,10 +69,10 @@ def claim_next(db: Database) -> Claim | None:
         row = conn.execute(
             """UPDATE processing_tasks t SET status='running', claim_id=%s,
             lease_until=clock_timestamp()+interval '60 seconds',updated_at=clock_timestamp(),attempts=attempts+1
-            FROM (SELECT user_id,id FROM processing_tasks WHERE status='queued'
+            FROM (SELECT user_id,id FROM processing_tasks WHERE status='queued' AND (%s::text IS NULL OR processor=%s)
                 ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED) q
             WHERE t.user_id=q.user_id AND t.id=q.id RETURNING t.*""",
-            (uuid7(),),
+            (uuid7(), processor, processor),
         ).fetchone()
         if row is None:
             return None
@@ -112,7 +112,7 @@ def _authorized(conn: Connection[DictRow], claim: Claim) -> bool:
     )
 
 
-def _source(db: Database, claim: Claim) -> RawData | None:
+def authorized_source(db: Database, claim: Claim) -> RawData | None:
     with db.connect() as conn:
         if not _authorized(conn, claim):
             return None
@@ -182,7 +182,7 @@ def finish(db: Database, claim: Claim, rows: list[dict[str, object]]) -> bool:
         return True
 
 
-def _fail(db: Database, claim: Claim, reason: str) -> None:
+def fail_claim(db: Database, claim: Claim, reason: str) -> None:
     with db.connect() as conn:
         if _authorized(conn, claim):
             conn.execute(
@@ -199,31 +199,31 @@ def run_once(db: Database) -> bool:
         return False
     processor = PROCESSORS.get(claim.task.processor)
     if processor is None or processor.version != claim.task.processor_version:
-        _fail(db, claim, "processor-unavailable")
+        fail_claim(db, claim, "processor-unavailable")
         return True
     try:
-        raw = _source(db, claim)
+        raw = authorized_source(db, claim)
         if raw is None or not processor.matches(raw):
-            _fail(db, claim, "source-unavailable")
+            fail_claim(db, claim, "source-unavailable")
             return True
         if raw.file_size_bytes > 1024 * 1024:
-            _fail(db, claim, "input-too-large")
+            fail_claim(db, claim, "input-too-large")
             return True
         with verified_file(db, raw) as stream:
             source = stream.read(1024 * 1024 + 1)
     except ApiError, OSError, ValueError:
-        _fail(db, claim, "source-unavailable")
+        fail_claim(db, claim, "source-unavailable")
         return True
     try:
         rows = processor.run(source)
     except ValueError:
-        _fail(db, claim, "invalid-input")
+        fail_claim(db, claim, "invalid-input")
         return True
     except RuntimeError, TypeError, ArithmeticError, OSError:
-        _fail(db, claim, "processor-failed")
+        fail_claim(db, claim, "processor-failed")
         return True
     try:
         finish(db, claim, rows)
     except ValueError, TypeError, RecursionError, LookupError:
-        _fail(db, claim, "invalid-result")
+        fail_claim(db, claim, "invalid-result")
     return True

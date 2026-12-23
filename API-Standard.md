@@ -270,7 +270,7 @@ Content-Type: application/json
 
 ### 处理任务
 
-**阶段 C 本地开发契约，未部署。** 以下路径均以 `/api/dev0-1` 为前缀，使用当前用户 Bearer。`{processor_id}` 目前仅 `demo.conversation.main`。只提供账号级处理开关与任务管理，不允许客户端指定任务所属用户、领取任务、提交记录或选择任意可执行程序。第三方模块不得使用用户令牌。此开关不是应用授权或通用安装协议。
+**阶段 C/D 本地开发契约，未部署。** 以下路径均以 `/api/dev0-1` 为前缀，使用当前用户 Bearer。`{processor_id}` 目前仅 `demo.conversation.main`。只提供账号级处理开关与任务管理，不允许客户端指定任务所属用户、领取任务、提交记录或选择任意可执行程序。第三方模块不得使用用户令牌。此开关不是应用授权或通用安装协议。
 
 | 方法与相对路径 | `200` 响应和作用 |
 |---|---|
@@ -282,7 +282,7 @@ Content-Type: application/json
 
 首次启用的 JSON 为 `{"enabled":true,"policy_revision":null}`。启用仅授权处理此后新收件中 `type=agent_conversation` 且 `format=demo.conversation.v1` 的原件，含失败可能；不是全库读取授权。用户主动重新处理可选历史来源。停用取消排队及尚未提交的执行资格，不删除记录；重新启用不会续跑旧任务。升级或启用不会自动补扫。
 
-对照片段是仅供开发的 UTF-8 JSON，最多 1 MiB、100 条消息。严格匹配[预览合成格式](https://github.com/Echo-As-Record/Echo-As-Record/blob/810269f5550f90edd7644f9d2fc62fc3f8c40a08/developer-preview/schemas/example-conversation.schema.json)，拒绝重复键和消息 ID，消息时间在片段 `[started_at,ended_at)` 内。仅输出用户、助手发言，忽略工具消息；不读取本机聊天目录。请只上传合成数据。
+对照片段是仅供开发的 UTF-8 JSON，最多 100 条消息。单次本地执行器支持最多 1 MiB；[Tenon 开发适配器](tenon/README.md)仅传递不超过 128 KiB 的小型文本片段。超出执行器上限的匹配任务返回 `input-too-large`，不改变上传回执。Tenon 服务暂无有效绑定时任务保持排队。严格匹配[预览合成格式](https://github.com/Echo-As-Record/Echo-As-Record/blob/810269f5550f90edd7644f9d2fc62fc3f8c40a08/developer-preview/schemas/example-conversation.schema.json)，拒绝重复键和消息 ID，消息时间在片段 `[started_at,ended_at)` 内。仅输出用户、助手发言，忽略工具消息；不读取本机聊天目录。请只上传合成数据。
 
 ```json
 {"session_id":"synthetic","agent":"demo","timezone":"UTC","started_at":"2026-12-21T01:00:00Z","ended_at":"2026-12-21T01:01:00Z","messages":[{"id":"m1","role":"user","timestamp":"2026-12-21T01:00:01Z","content":"合成示例"}]}
