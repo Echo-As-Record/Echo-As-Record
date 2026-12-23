@@ -18,7 +18,7 @@ from config import StorageConfig
 from raw_models import RawData
 from record_base import insert_base
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 class InstanceChanged(RuntimeError):
@@ -77,6 +77,11 @@ def _install_records(conn: psycopg.Connection[DictRow]) -> None:
     conn.execute(cast(LiteralString, sql))
 
 
+def _install_processing(conn: psycopg.Connection[DictRow]) -> None:
+    sql = Path(__file__).with_name("processing.sql").read_text(encoding="utf-8")
+    conn.execute(cast(LiteralString, sql))
+
+
 def _upgrade_v1(conn: psycopg.Connection[DictRow], db: Database) -> None:
     # DDL、分批读取的回填和版本切换只提交一次。
     _install_records(conn)
@@ -124,6 +129,7 @@ def open_database(
             schema = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
             conn.execute(cast(LiteralString, schema))
             _install_records(conn)
+            _install_processing(conn)
             instance_id = uuid7()
             conn.execute(
                 "INSERT INTO ear_instance (schema_version, instance_id, cursor_key) VALUES (%s, %s, %s)",
@@ -146,7 +152,7 @@ def open_database(
             )
         row = conn.execute("SELECT * FROM ear_instance WHERE singleton").fetchone()
         if row is None or row["schema_version"] not in (
-            (1, SCHEMA_VERSION) if upgrade else (SCHEMA_VERSION,)
+            (1, 2, SCHEMA_VERSION) if upgrade else (SCHEMA_VERSION,)
         ):
             raise ValueError("实例未初始化或数据库版本不匹配")
         db = Database(
@@ -157,6 +163,13 @@ def open_database(
             storage.max_upload_bytes,
         )
         db.check_directory()
-        if upgrade and row["schema_version"] == 1:
-            _upgrade_v1(conn, db)
+        if upgrade and row["schema_version"] < SCHEMA_VERSION:
+            if row["schema_version"] == 1:
+                _upgrade_v1(conn, db)
+            _install_processing(conn)
+            db.check_directory()
+            conn.execute(
+                "UPDATE ear_instance SET schema_version = %s WHERE singleton",
+                (SCHEMA_VERSION,),
+            )
         return db

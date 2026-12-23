@@ -126,7 +126,7 @@ class RecordUpgradeTest(TestCase):
                 [conn.execute(query).fetchall() for query in queries], before
             )
             self.assertEqual(
-                conn.execute("SELECT schema_version FROM ear_instance").fetchone(), (2,)
+                conn.execute("SELECT schema_version FROM ear_instance").fetchone(), (3,)
             )
             rows = conn.execute(
                 """SELECT user_id, raw_data_id, type, producer, evidence, processing_id,
@@ -169,6 +169,30 @@ class RecordUpgradeTest(TestCase):
         with db.connect() as conn:
             self.assertEqual(
                 conn.execute("SELECT count(*) AS n FROM records").fetchone(), {"n": 2}
+            )
+
+    def test_v2_upgrade_preserves_edits_without_creating_tasks(self) -> None:
+        sql = Path(__file__).with_name("records.sql").read_text(encoding="utf-8")
+        with psycopg.connect(self.dsn) as conn:
+            conn.execute(cast(LiteralString, sql))
+            conn.execute("UPDATE ear_instance SET schema_version=2")
+            conn.execute(
+                """INSERT INTO records(user_id,id,raw_data_id,producer,producer_version,revision,
+                started_at,type,evidence,content) VALUES (1,%s,%s,'ear.core.main','0.1.0',%s,now(),'base','user_stated','手动修订')""",
+                (uuid7(), self.raw_id, uuid7()),
+            )
+            before = conn.execute("SELECT * FROM records").fetchall()
+        with self.assertRaises(ValueError):
+            open_database(self.storage, self.base)
+        db = open_database(self.storage, self.base, upgrade=True)
+        with psycopg.connect(self.dsn) as conn:
+            self.assertEqual(conn.execute("SELECT * FROM records").fetchall(), before)
+        with db.connect() as current:
+            self.assertEqual(
+                current.execute("SELECT * FROM processor_access").fetchall(), []
+            )
+            self.assertEqual(
+                current.execute("SELECT * FROM processing_tasks").fetchall(), []
             )
 
     def test_live_reader_blocks_upgrade(self) -> None:

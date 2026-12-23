@@ -31,7 +31,7 @@ def register_format(
            ON CONFLICT (format) DO NOTHING""",
         (name, Json(schema), template),
     )
-    definition, saved_template = _format(conn, name)
+    definition, saved_template = read_format(conn, name)
     # Python 中 True == 1；按 JSON 比较，键顺序不影响定义。
     if saved_template != template or json.dumps(
         definition, sort_keys=True
@@ -39,12 +39,12 @@ def register_format(
         raise ValueError("记录格式已存在，请使用新的格式名")
 
 
-def _format(conn: Connection[DictRow], name: str) -> tuple[Data, str]:
+def read_format(conn: Connection[DictRow], name: str) -> tuple[Data, str]:
     row = conn.execute(
         "SELECT definition, template FROM record_formats WHERE format = %s", (name,)
     ).fetchone()
     if row is None:
-        raise RuntimeError("记录格式缺失")
+        raise LookupError("记录格式缺失")
     return row["definition"], row["template"]
 
 
@@ -117,7 +117,7 @@ def update_record(
         if edit.data is not MISSING:
             if current.format is None:
                 raise ApiError(INVALID_DATA)
-            definition, template = _format(conn, current.format)
+            definition, template = read_format(conn, current.format)
             data = edit.data
             try:
                 content = render_content(definition, template, data)

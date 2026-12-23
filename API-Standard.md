@@ -2,7 +2,7 @@
 
 适用于 Ear 服务端、EarRecorder 和 EAR Desktop。当前开发协议为 `dev0-1`，尚未发布正式版。
 
-**本分支实现范围：** `normal` 已提供注册、登录、当前用户、退出、原始数据上传、列表、详情和下载，以及[记录查询、修改和删除](#记录)。原始数据删除、个人数据迁移和处理任务尚未开放。未配置存储的 `mock` 实例只提供健康检查、服务信息及同版契约，业务请求返回 `503 storage-not-configured`，不能用于实测业务。示例中的共享 `instance_id` 仅用于 `mock`。具体接口、字段和示例见[目标实例的 OpenAPI](CONTRIBUTING.md#查阅-api)。各端按[跨端接口契约](EAR-Engineering-Standard.md#跨端接口契约)引用本文和对应版本的接口定义；设计取舍见[决策记录](DECISIONS.md)。
+**本分支实现范围：** `normal` 已提供注册、登录、当前用户、退出、原始数据上传、列表、详情和下载，以及[记录查询、修改和删除](#记录)。另有[处理任务开发入口](#处理任务)，原始数据删除和个人数据迁移尚未开放。未配置存储的 `mock` 实例只提供健康检查、服务信息及同版契约，业务请求返回 `503 storage-not-configured`，不能用于实测业务。示例中的共享 `instance_id` 仅用于 `mock`。具体接口、字段和示例见[目标实例的 OpenAPI](CONTRIBUTING.md#查阅-api)。各端按[跨端接口契约](EAR-Engineering-Standard.md#跨端接口契约)引用本文和对应版本的接口定义；设计取舍见[决策记录](DECISIONS.md)。
 
 [路径](#1-路径与命名) · [请求与响应](#2-请求与响应) · [错误](#3-错误处理) · [数据类型](#4-通用数据类型) · [原始数据](#原始数据公共模型) · [列表查询](#5-列表查询) · [认证与权限](#6-身份认证与权限) · [可靠性](#7-可靠性与数据安全) · [兼容性](#8-接口演进与兼容性)
 
@@ -202,7 +202,7 @@
 | `PATCH /api/dev0-1/records/{record_id}?base_revision=…` | `200`，返回修改后的完整记录及新修订。 |
 | `DELETE /api/dev0-1/records/{record_id}?base_revision=…` | `204`，只删除当前记录，无响应体，不可撤销。 |
 
-不开放直接创建。首次保存一份原始数据时，Core 在同一事务中创建一条 `base` 记录，沿用事件时间和时区，不解析文件、不复制文件名或采集说明。**重试原始数据上传只复核原件**，不覆盖已改记录，也不恢复用户删掉的记录。上传回执不是处理完成或记录仍存在的证明。后续处理器产生的零到多条记录属于独立批次，显式重处理不替换旧批次；本阶段没有处理任务入口。
+不开放直接创建。首次保存一份原始数据时，Core 在同一事务中创建一条 `base` 记录，沿用事件时间和时区，不解析文件、不复制文件名或采集说明。**重试原始数据上传只复核原件**，不覆盖已改记录，也不恢复用户删掉的记录。上传回执不是处理完成或记录仍存在的证明。后续处理器产生的零到多条记录属于独立批次，显式重处理不替换旧批次。
 
 #### 记录字段
 
@@ -267,6 +267,50 @@ Content-Type: application/json
 | `422 validation-error` / `invalid-time-range` / `invalid-record-data` | 检查必填修订、字段、合并后时间、正文与结构化数据的格式限制。修正后再提交。 |
 | 请求体超限或媒体类型错误 | `413 content-too-large` 或 `415 unsupported-media-type`。 |
 | 超时、断线、服务错误 | 结果未知。修改时保留草稿并重读核对，不自动重发；删除可用**原修订**重试。重新读取前先确认实例和账号。 |
+
+### 处理任务
+
+**阶段 C 本地开发契约，未部署。** 以下路径均以 `/api/dev0-1` 为前缀，使用当前用户 Bearer。`{processor_id}` 目前仅 `demo.conversation.main`。只提供账号级处理开关与任务管理，不允许客户端指定任务所属用户、领取任务、提交记录或选择任意可执行程序。第三方模块不得使用用户令牌。此开关不是应用授权或通用安装协议。
+
+| 方法与相对路径 | `200` 响应和作用 |
+|---|---|
+| `GET /processors/{processor_id}/access` | 读取开关，初始 `{"enabled":false,"policy_revision":null}`。 |
+| `PUT /processors/{processor_id}/access` | 提交上述两字段，返回当前开关和策略修订。修订为服务端 UUIDv7，未设置时为 `null`。修改必须基于所见修订。 |
+| `GET /raw-data/{raw_data_id}/processing/{processor_id}` | `{"latest":null}` 表示尚无任务，否则 `latest` 是最近**创建**的批次，不是最后结束的批次。 |
+| `POST /raw-data/{raw_data_id}/processing/{processor_id}` | 用户要求新批次或显式重试，返回批次当前状态；不等待解析，不等于处理成功。 |
+| `GET /processing/{processing_id}` | 读取指定批次状态。可在停用后核对历史任务。 |
+
+首次启用的 JSON 为 `{"enabled":true,"policy_revision":null}`。启用仅授权处理此后新收件中 `type=agent_conversation` 且 `format=demo.conversation.v1` 的原件，含失败可能；不是全库读取授权。用户主动重新处理可选历史来源。停用取消排队及尚未提交的执行资格，不删除记录；重新启用不会续跑旧任务。升级或启用不会自动补扫。
+
+对照片段是仅供开发的 UTF-8 JSON，最多 1 MiB、100 条消息。严格匹配[预览合成格式](https://github.com/Echo-As-Record/Echo-As-Record/blob/810269f5550f90edd7644f9d2fc62fc3f8c40a08/developer-preview/schemas/example-conversation.schema.json)，拒绝重复键和消息 ID，消息时间在片段 `[started_at,ended_at)` 内。仅输出用户、助手发言，忽略工具消息；不读取本机聊天目录。请只上传合成数据。
+
+```json
+{"session_id":"synthetic","agent":"demo","timezone":"UTC","started_at":"2026-12-21T01:00:00Z","ended_at":"2026-12-21T01:01:00Z","messages":[{"id":"m1","role":"user","timestamp":"2026-12-21T01:00:01Z","content":"合成示例"}]}
+```
+
+手工 `POST` 的三个字段均必填，例：
+
+```json
+{"request_id":"019b0000-0000-7000-8000-000000000011","policy_revision":"019b0000-0000-7000-8000-000000000012","retry_processing_id":null}
+```
+
+- `request_id`：客户端为一次操作生成的新 UUIDv7；超时仅按**同账号、同路径、相同字段**原样重发。在当前授权下返回同一批次的当前状态，不重放执行。`policy_revision` 使用已启用时实际返回的值。`retry_processing_id=null` 新建批次；非空 UUIDv7 仅重试该来源、该处理器版本及同一策略修订下失败的批次，不改变批次 ID。新的显式尝试要用新的请求 ID。每个账号、来源、处理器同时最多一项排队或执行中任务。
+- GET 可重试。设置开关超时先重读。`403 processor-disabled` 未启用；`404 not-found` 未知处理器、指定本人资源不存在或不属于当前账号；`409 processor-policy-conflict` 需重新确认策略；`409 processing-conflict` 在途冲突、重试条件不符或请求 ID 复用冲突；`422 processor-mismatch` 类型或格式不匹配。参数、认证与通用错误同其他接口。不得以换 ID 自动重发来规避冲突。
+
+批次示例（所有字段均返回）：
+
+```json
+{
+  "id":"019b0000-0000-7000-8000-000000000013", "raw_data_id":"019b0000-0000-7000-8000-000000000003",
+  "processor":"demo.conversation.main", "processor_version":"0.1.0", "status":"succeeded",
+  "attempts":1, "result_count":1, "failure":null,
+  "created_at":"2026-12-21T01:02:00.000000Z", "updated_at":"2026-12-21T01:02:01.000000Z"
+}
+```
+
+`id` 对应记录的 `processing_id`，`raw_data_id` 是唯一来源；两个名称字段锁定最初模块与版本。`status` 为 `queued`、`running`、`succeeded`、`failed` 或 `cancelled`；`attempts` 为累计领取次数。`created_at` 是首次排队时间，`updated_at` 是最近状态变更时间。仅成功时 `result_count` 为提交时的非负记录数，**零条也是成功**，不含基础记录，不随后续手改和删除变化。用 `GET /records?processing_id=…` 查看当前剩余记录。
+
+只有失败时 `failure` 为安全分类：`source-unavailable`、`input-too-large`、`invalid-input`、`processor-unavailable`、`processor-failed`、`invalid-result`、`interrupted`。中断超过租期后的下一次执行器启动才会回收，不是实时状态。失败、取消或过期尝试不会残留部分记录；不自动重试，原件和之前成功批次不受影响。
 
 ## 5. 列表查询
 

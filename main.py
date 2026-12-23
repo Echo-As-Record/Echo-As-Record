@@ -16,6 +16,7 @@ from common import API_PREFIX, API_VERSION, SERVER_VERSION
 from config import AuthConfig, describe_config_errors, load_config
 from database import Database, InstanceChanged, open_database
 from errors import EarAPI, problem_responses, register_error_handlers
+from processing_api import router as processing_router
 from raw_api import router as raw_router
 from record_api import router as record_router
 from request_limits import RequestLimits
@@ -94,6 +95,7 @@ def create_app(db: Database | None, auth: AuthConfig) -> EarAPI:
     business.include_router(build_auth_router(auth))
     business.include_router(raw_router)
     business.include_router(record_router)
+    business.include_router(processing_router)
     service.include_router(business)
     return service
 
@@ -130,9 +132,16 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--upgrade-storage",
         action="store_true",
-        help="停服后将重写库从版本 1 升至 2，不启动服务",
+        help="停服后将重写库从版本 1 或 2 升至 3，不启动服务",
+    )
+    parser.add_argument(
+        "--process-once",
+        action="store_true",
+        help="回收超时任务并最多执行一个待处理任务，不启动 HTTP 服务",
     )
     args = parser.parse_args(argv)
+    if args.process_once and (args.init or args.init_admin or args.upgrade_storage):
+        parser.error("--process-once 不与初始化或升级同时执行")
     if args.upgrade_storage and (args.init or args.init_admin):
         parser.error("--upgrade-storage 不能与初始化选项合用")
     try:
@@ -164,6 +173,7 @@ def main(argv: list[str] | None = None) -> None:
             args.init
             or args.init_admin
             or args.upgrade_storage
+            or args.process_once
             or config.auth.registration_enabled
         ):
             parser.error("启用业务需要配置 [storage]")
@@ -182,6 +192,17 @@ def main(argv: list[str] | None = None) -> None:
             parser.error(
                 f"存储操作失败（{type(exc).__name__}），请检查独立数据库、初始化状态和目录绑定"
             )
+        if args.process_once:
+            from processing_worker import run_once
+
+            try:
+                claimed = run_once(db)
+            except (psycopg.Error, OSError, InstanceChanged) as exc:
+                parser.error(
+                    f"未确认处理结果（{type(exc).__name__}），请核对实例和批次状态"
+                )
+            print("已领取一件任务，请查询批次状态" if claimed else "没有排队任务")
+            return
         if args.upgrade_storage:
             print(f"重写库存储版本已就绪：{db.instance_id}")
             return

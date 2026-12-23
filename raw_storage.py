@@ -12,6 +12,7 @@ from uuid import UUID
 
 from database import Database, sync_directory
 from errors import CONTENT_TOO_LARGE, NOT_FOUND, ApiError, ErrorDefinition
+from processing import enqueue_upload
 from raw_models import Capture, RawData, Receipt
 from record_base import insert_base
 
@@ -101,6 +102,7 @@ def save(
                 record = RawData.model_validate(row)
                 # 仅创建者写入基础记录。重试不修改记录，也不复活已删除的记录。
                 insert_base(conn, record)
+                enqueue_upload(conn, record)
                 # 硬链接原子发布且不覆盖。异常退出若留下无记录的文件，只接受完整相同的内容。
                 try:
                     os.link(temp.name, _path(db, record))

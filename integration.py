@@ -181,7 +181,11 @@ def restart_check(root: Path, dsn: str, container: str) -> None:
             "uploaded_at": receipt["uploaded_at"],
         }
         records = f"{prefix}/records"
-        (base,) = client.get(records).raise_for_status().json()["items"]
+        (base,) = (
+            client.get(records, params={"raw_data_id": recording_id})
+            .raise_for_status()
+            .json()["items"]
+        )
         assert base["raw_data_id"] == recording_id and base["type"] == "base"
         record_path = f"{records}/{base['id']}"
         edited = (
@@ -199,8 +203,64 @@ def restart_check(root: Path, dsn: str, container: str) -> None:
         )
         print(f"已保存合成 WAV：{len(audio)} bytes，SHA-256 {sha}", flush=True)
 
+        # 用户明确选择本地参考处理器。上传进程只入队，在另一个进程、数据库重启后执行。
+        processor = "demo.conversation.main"
+        policy = f"{prefix}/processors/{processor}/access"
+        assert client.get(policy).raise_for_status().json() == {
+            "enabled": False,
+            "policy_revision": None,
+        }
+        client.put(
+            policy, json={"enabled": True, "policy_revision": None}
+        ).raise_for_status()
+        fragment = json.dumps(
+            {
+                "session_id": "synthetic-session",
+                "agent": "demo",
+                "timezone": "UTC",
+                "started_at": "2026-12-18T01:00:00Z",
+                "ended_at": "2026-12-18T01:00:01Z",
+                "messages": [
+                    {
+                        "id": str(i),
+                        "role": role,
+                        "timestamp": "2026-12-18T01:00:00Z",
+                        "content": "合成文字",
+                    }
+                    for i, role in enumerate(("user", "tool", "assistant"))
+                ],
+            },
+            ensure_ascii=False,
+        ).encode()
+        source = metadata | {
+            "id": str(uuid7()),
+            "type": "agent_conversation",
+            "format": "demo.conversation.v1",
+            "file_size_bytes": len(fragment),
+            "sha256": hashlib.sha256(fragment).hexdigest(),
+            "timezone": "UTC",
+            "file_name": "synthetic.json",
+            "capture_note": None,
+            "media_type": "application/json",
+        }
+        conversation_path = f"{raw}/{source['id']}"
+        client.put(
+            conversation_path,
+            data={"metadata": json.dumps(source)},
+            files={"file": ("synthetic.json", fragment)},
+        ).raise_for_status()
+        status = conversation_path + "/processing/" + processor
+        queued = client.get(status).raise_for_status().json()["latest"]
+        assert queued["status"] == "queued" and queued["attempts"] == 0
+
     docker("restart", container)
     wait_postgres(container)
+    for _ in range(2):
+        subprocess.run(
+            [sys.executable, "main.py", "--config", str(config), "--process-once"],
+            check=True,
+            timeout=20,
+        )
     with service(config, port, instance) as client:
         client.headers["Authorization"] = "Bearer " + login["access_token"]
         assert (
@@ -221,8 +281,29 @@ def restart_check(root: Path, dsn: str, container: str) -> None:
         assert downloaded.content == audio
         retry = client.put(path, data=data, files=files)
         assert retry.status_code == 200 and retry.json() == receipt
+        completed = client.get(status).raise_for_status().json()["latest"]
+        assert completed["id"] == queued["id"] and completed["status"] == "succeeded"
+        assert completed["attempts"] == 1 and completed["result_count"] == 2
+        generated = (
+            client.get(records, params={"raw_data_id": source["id"]})
+            .raise_for_status()
+            .json()["items"]
+        )
+        assert (
+            len(generated) == 3
+            and sum(r["processing_id"] == queued["id"] for r in generated) == 2
+        )
+        assert {r["content"] for r in generated if r["processing_id"]} == {
+            "用户发言：合成文字",
+            "助手发言：合成文字",
+        }
+        print(
+            "重启后独立进程领取一次：合成对话 → 1 条基础记录 + 2 条发言，工具消息未写入。"
+        )
         assert client.get(record_path).raise_for_status().json() == edited
-        assert client.get(records).raise_for_status().json() == {
+        assert client.get(
+            records, params={"raw_data_id": recording_id}
+        ).raise_for_status().json() == {
             "items": [edited],
             "next_cursor": None,
         }
@@ -239,7 +320,12 @@ def restart_check(root: Path, dsn: str, container: str) -> None:
             == 204
         )
         assert client.put(path, data=data, files=files).status_code == 200
-        assert client.get(records).raise_for_status().json()["items"] == []
+        assert (
+            client.get(records, params={"raw_data_id": recording_id})
+            .raise_for_status()
+            .json()["items"]
+            == []
+        )
         assert client.get(path + "/file").raise_for_status().content == audio
         assert client.post(f"{prefix}/auth/logout").status_code == 204
         assert client.get(path + "/file").status_code == 401
