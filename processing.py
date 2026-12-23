@@ -77,7 +77,17 @@ SEGMENTS = Processor(
     AUDIO.media_types,
     "ear.decode_input",
 )
-PROCESSORS = {item.id: item for item in (CONVERSATION, AUDIO, SEGMENTS)}
+SPEECH = Processor(
+    "demo.speech.main",
+    "0.1.0",
+    "audio",
+    None,
+    None,
+    "demo.speech",
+    AUDIO.media_types,
+    "ear.speech_input",
+)
+PROCESSORS = {item.id: item for item in (CONVERSATION, AUDIO, SEGMENTS, SPEECH)}
 
 
 def audio_delivery(installation: UUID, revision: UUID, proof: str) -> bytes:

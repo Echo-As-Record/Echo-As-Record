@@ -14,6 +14,34 @@ from tenon_rpc import Frame, Link, Rejected, connect
 
 
 class SegmentWorker:
+    service = "demo.audio_segments"
+
+    def acceptance(self) -> Frame:
+        return {"proof": self.proof}
+
+    def retain(self, parts: list[Segment], part: Segment) -> None:
+        # G2 不把 PCM 留在内存里；G3 子类仅暂存前两窗。
+        return None
+
+    async def candidates(
+        self,
+        binding: str,
+        auth: Frame,
+        start: datetime,
+        frames: int,
+        parts: list[Segment],
+    ) -> list[Frame]:
+        return [
+            {
+                "type": "audio_layout",
+                "format": FORMAT,
+                "evidence": "computed",
+                "started_at": instant(start),
+                "ended_at": instant(start + duration(frames)),
+                "data": layout(start, frames),
+            }
+        ]
+
     def __init__(self, link: Link, tools: Tools, proof: str):
         self.link = link
         self.tools = tools
@@ -25,7 +53,7 @@ class SegmentWorker:
         binding = self.link.binding
         if (
             not binding
-            or params["service"] != "demo.audio_segments"
+            or params["service"] != self.service
             or params["version"] != "1.0"
             or params["method"] != "start"
             or params["caller"]["module"] != "ear.core.main"
@@ -37,7 +65,7 @@ class SegmentWorker:
             ctx = await self.link.call(
                 binding,
                 "accept",
-                {"ticket": params["arguments"]["ticket"], "proof": self.proof},
+                {"ticket": params["arguments"]["ticket"], **self.acceptance()},
                 parent=i,
             )
             await self.close()
@@ -84,6 +112,7 @@ class SegmentWorker:
                     raise Rejected()
                 decoding.set()
                 spans: list[tuple[int, int]] = []
+                parts: list[Segment] = []
 
                 def collect(segment: Segment) -> None:
                     # 后续识别适配器在此处接收单窗 PCM；G2 仅记录已核对过的帧区间。
@@ -92,6 +121,7 @@ class SegmentWorker:
                     ):
                         raise InvalidAudio
                     spans.append((segment.first_frame, segment.after_frame))
+                    self.retain(parts, segment)
 
                 start = datetime.fromisoformat(ctx["started_at"])
                 span = datetime.fromisoformat(ctx["ended_at"]) - start
@@ -107,16 +137,8 @@ class SegmentWorker:
                 )
             if spans != ranges(frames):
                 raise InvalidAudio
-            end = start + duration(frames)
-            row = {
-                "type": "audio_layout",
-                "format": FORMAT,
-                "evidence": "computed",
-                "started_at": instant(start),
-                "ended_at": instant(end),
-                "data": layout(start, frames),
-            }
-            await self.link.call(binding, "complete", receipt | {"records": [row]})
+            rows = await self.candidates(binding, auth, start, frames, parts)
+            await self.link.call(binding, "complete", receipt | {"records": rows})
 
         reason = None
         tasks = (asyncio.create_task(monitor()), asyncio.create_task(consume()))

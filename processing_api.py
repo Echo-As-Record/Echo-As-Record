@@ -43,7 +43,7 @@ _PROCESS = "/raw-data/{raw_data_id}/processing/{processor_id}"
     responses=problem_responses(*_READ),
 )
 def policy(processor_id: str, db: ActiveDatabase, user: CurrentUser) -> Access:
-    """仅限已登记的处理器。demo.audio.main 仅校验原件，demo.segments.main 独立授权解码分段，两者均不转写。首次使用默认停用，修订为 null。"""
+    """仅限已登记的处理器。demo.audio.main 仅校验原件，demo.segments.main 独立授权解码分段，两者均不转写。demo.speech.main 需另行登记和授权。首次使用默认停用，修订为 null。"""
     return access(db, user.id, resolve(processor_id))
 
 

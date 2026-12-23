@@ -94,6 +94,8 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/ear-openapi-$(date +%Y%m%
 
 6. [G2 解码与分段](tenon/segments.md) 将真实解码器放在 [独立处理模块](tenon_segments.py) 内，Core 只检查 [结构化布局与采样时钟](audio_layout.py)。必须同时运行 [边界测试](test_segments.py) 及 [含完整合成录音的实进程验收](segments_integration.py)；前者不能代替 FFmpeg/FFprobe 验证。
 
+7. [G3 识别链路](tenon/speech/README.md) 先读 [短录音适配](tenon_speech.py)、[标准流协议](speech_peer.py) 和 [候选核验](speech_contract.py)。[聚焦测试](test_speech.py) 与 [独立子进程联调](speech_integration.py) 不依赖模型，不能代替硬件推理报告。
+
 ## 应用目录与路由
 
 从 [App 声明校验](app_deploy.py)和[目录及授权投影](app_catalog.py)进入，随后看 [HTTP 路由](app_api.py)、[实际实例与短期上下文](app_gateway.py)及[独立示例](examples/dated_app.py)。[接口、升级和权限反例](test_apps.py)随完整数据库套件运行，另按[应用联调](tenon/apps.md)启动真实子进程，不用 Mock 账号头。
