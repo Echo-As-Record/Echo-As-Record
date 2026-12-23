@@ -180,6 +180,23 @@ def restart_check(root: Path, dsn: str, container: str) -> None:
             "sha256": sha,
             "uploaded_at": receipt["uploaded_at"],
         }
+        records = f"{prefix}/records"
+        (base,) = client.get(records).raise_for_status().json()["items"]
+        assert base["raw_data_id"] == recording_id and base["type"] == "base"
+        record_path = f"{records}/{base['id']}"
+        edited = (
+            client.patch(
+                record_path,
+                params={"base_revision": base["revision"]},
+                json={"content": "一秒合成波形。"},
+            )
+            .raise_for_status()
+            .json()
+        )
+        assert (
+            edited["evidence"] == "user_stated"
+            and edited["revision"] != base["revision"]
+        )
         print(f"已保存合成 WAV：{len(audio)} bytes，SHA-256 {sha}", flush=True)
 
     docker("restart", container)
@@ -204,10 +221,30 @@ def restart_check(root: Path, dsn: str, container: str) -> None:
         assert downloaded.content == audio
         retry = client.put(path, data=data, files=files)
         assert retry.status_code == 200 and retry.json() == receipt
+        assert client.get(record_path).raise_for_status().json() == edited
+        assert client.get(records).raise_for_status().json() == {
+            "items": [edited],
+            "next_cursor": None,
+        }
+        assert (
+            client.delete(
+                record_path, params={"base_revision": base["revision"]}
+            ).status_code
+            == 409
+        )
+        assert (
+            client.delete(
+                record_path, params={"base_revision": edited["revision"]}
+            ).status_code
+            == 204
+        )
+        assert client.put(path, data=data, files=files).status_code == 200
+        assert client.get(records).raise_for_status().json()["items"] == []
+        assert client.get(path + "/file").raise_for_status().content == audio
         assert client.post(f"{prefix}/auth/logout").status_code == 204
         assert client.get(path + "/file").status_code == 401
         print(
-            "重启 PostgreSQL 和 Ear 后：实例、会话、元数据、原件逐字节和重试回执一致；退出后拒绝下载。"
+            "重启 PostgreSQL 和 Ear 后：实例、会话、元数据、原件逐字节、记录编辑和重试回执一致；拒绝旧修订，删除后不复活，退出后拒绝下载。"
         )
 
 

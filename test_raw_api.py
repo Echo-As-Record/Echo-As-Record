@@ -38,7 +38,7 @@ def capture(content: bytes) -> dict[str, object]:
     }
 
 
-class RawApiTest(DatabaseTest):
+class UploadCase(DatabaseTest):
     def setUp(self) -> None:
         super().setUp()
         self.service = create_app(self.db, AuthConfig(registration_enabled=True))
@@ -64,6 +64,8 @@ class RawApiTest(DatabaseTest):
             files={"file": ("../not-used.bin", content, "application/octet-stream")},
         )
 
+
+class RawApiTest(UploadCase):
     def test_round_trip_and_semantic_retry(self) -> None:
         created = self.put(self.data)
         self.assertEqual(created.status_code, 201)
@@ -285,6 +287,11 @@ class RawApiTest(DatabaseTest):
             len(self.client.get(ROOT, headers=self.headers).json()["items"]), 1
         )
 
+        records = self.client.get("/api/dev0-1/records", headers=self.headers).json()[
+            "items"
+        ]
+        self.assertEqual([r["raw_data_id"] for r in records], [self.data["id"]])
+
     def test_failed_publish_and_damaged_copy_cannot_acknowledge(self) -> None:
         with (
             TestClient(self.service, raise_server_exceptions=False) as client,
@@ -299,6 +306,12 @@ class RawApiTest(DatabaseTest):
             self.assertEqual(result.status_code, 500)
         self.assertEqual(
             self.client.get(self.path, headers=self.headers).status_code, 404
+        )
+        self.assertEqual(
+            self.client.get("/api/dev0-1/records", headers=self.headers).json()[
+                "items"
+            ],
+            [],
         )
         self.assertEqual(self.put(self.data).status_code, 201)
         original = self.db.directory / f"1-{self.data['id']}"

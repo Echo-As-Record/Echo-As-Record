@@ -15,6 +15,14 @@ from psycopg.rows import DictRow, dict_row
 from pydantic import SecretStr
 
 from config import StorageConfig
+from raw_models import RawData
+from record_base import insert_base
+
+SCHEMA_VERSION = 2
+
+
+class InstanceChanged(RuntimeError):
+    """已打开的实例不再指向原来的数据库或版本。"""
 
 
 def sync_directory(path: Path) -> None:
@@ -53,9 +61,9 @@ class Database:
             if (
                 not row
                 or row["instance_id"] != self.instance_id
-                or row["schema_version"] != 1
+                or row["schema_version"] != SCHEMA_VERSION
             ):
-                raise RuntimeError("数据库实例或版本发生变化，请停服核对")
+                raise InstanceChanged("数据库实例或版本发生变化，请停服核对")
             yield conn
 
     def check_directory(self) -> None:
@@ -64,9 +72,31 @@ class Database:
             raise ValueError("原件目录与数据库不属于同一实例")
 
 
+def _install_records(conn: psycopg.Connection[DictRow]) -> None:
+    sql = Path(__file__).with_name("records.sql").read_text(encoding="utf-8")
+    conn.execute(cast(LiteralString, sql))
+
+
+def _upgrade_v1(conn: psycopg.Connection[DictRow], db: Database) -> None:
+    # DDL、分批读取的回填和版本切换只提交一次。
+    _install_records(conn)
+    with conn.cursor(name="ear_backfill") as cursor:
+        cursor.execute("SELECT * FROM raw_data")
+        for raw in cursor:
+            insert_base(conn, RawData.model_validate(raw))
+    db.check_directory()
+    conn.execute("UPDATE ear_instance SET schema_version = 2 WHERE singleton")
+
+
 def open_database(
-    storage: StorageConfig, base: Path, *, initialize: bool = False
+    storage: StorageConfig,
+    base: Path,
+    *,
+    initialize: bool = False,
+    upgrade: bool = False,
 ) -> Database:
+    if initialize and upgrade:
+        raise ValueError("不能同时初始化和升级")
     if not conninfo_to_dict(storage.dsn.get_secret_value()).get("dbname"):
         raise ValueError("必须显式指定独立的数据库名")
     directory = (base / storage.directory).resolve()
@@ -93,10 +123,11 @@ def open_database(
             # 静态项目 SQL，不拼接配置或请求中的字符串。
             schema = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
             conn.execute(cast(LiteralString, schema))
+            _install_records(conn)
             instance_id = uuid7()
             conn.execute(
-                "INSERT INTO ear_instance (schema_version, instance_id, cursor_key) VALUES (1, %s, %s)",
-                (instance_id, secrets.token_bytes(32)),
+                "INSERT INTO ear_instance (schema_version, instance_id, cursor_key) VALUES (%s, %s, %s)",
+                (SCHEMA_VERSION, instance_id, secrets.token_bytes(32)),
             )
             directory.mkdir(mode=0o700, exist_ok=True)
             if any(directory.iterdir()):
@@ -108,8 +139,15 @@ def open_database(
             sync_directory(directory)
             sync_directory(directory.parent)
 
+        if upgrade:
+            # 旧版业务事务也先读实例表。停服后再显式升级，若库仍在使用则直接拒绝。
+            conn.execute(
+                "LOCK TABLE ear_instance, raw_data IN ACCESS EXCLUSIVE MODE NOWAIT"
+            )
         row = conn.execute("SELECT * FROM ear_instance WHERE singleton").fetchone()
-        if row is None or row["schema_version"] != 1:
+        if row is None or row["schema_version"] not in (
+            (1, SCHEMA_VERSION) if upgrade else (SCHEMA_VERSION,)
+        ):
             raise ValueError("实例未初始化或数据库版本不匹配")
         db = Database(
             storage.dsn,
@@ -119,4 +157,6 @@ def open_database(
             storage.max_upload_bytes,
         )
         db.check_directory()
+        if upgrade and row["schema_version"] == 1:
+            _upgrade_v1(conn, db)
         return db
