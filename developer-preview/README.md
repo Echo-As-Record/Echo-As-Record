@@ -66,3 +66,15 @@ python preview.py demo
 - [服务端重写分支的上传契约](https://github.com/Echo-As-Record/Echo-As-Record/blob/67e7841f3cfd9ed5a6c96b4894a6e8e5b0860f5d/API-Standard.md)是 `dev0-1` 参考，不是当前 `dev` 上旧系统的手机采集协议。上传回执不证明已生成记录。
 - [记录创建路径](https://github.com/Echo-As-Record/Echo-As-Record/issues/114#issuecomment-7906376316)和[记录查询说明](https://github.com/Echo-As-Record/Echo-As-Record/issues/116#issuecomment-7921644453)为新版设计；[Tenon 协议](https://github.com/Echo-As-Record/tenon-host/blob/27ae1d718047539e8373c4947db04ebae56e07b9/docs/protocol/README.md)也是草案。
 - **当前阶段**：独立开发预览，未纳入仓库默认 pytest 收集范围。请单独运行 `python preview.py check`。预览中的 `demo.*` 不是实际服务名，示例命令不提供后台常驻、真实会话采集或生产存储。
+
+## 可选联调 · 在真实 Tenon 上运行只读应用
+
+此项 Linux 实验独立于默认预览。先在 [Tenon M9 分支对应版本](https://github.com/Absolute-2ero/tenon-host/tree/a24de41688db8d3b978e3d5bbc461e16f68643d7) 执行 `cargo build --release --locked`。再进入本仓库的 `developer-preview/`，用 Python 3.11+ 指定刚构建的可执行文件。
+
+```sh
+python3 tenon/check.py /absolute/path/to/target/release/tenon
+```
+
+[联调脚本](tenon/check.py)为每组用例新建临时目录和独立宿主。它打包现有[只读应用](examples/minimal-app/main.py)与运行助手，另装[测试对端](tenon/package.toml)。驱动通过宿主调用应用的 inspect，应用再通过宿主查询合成服务。派生请求用 parent_id 关联原调用。等提供者就绪后才启用单次调用的应用，避免把可选依赖尚未就绪误判为未授权。
+
+依次输出 PASS none、PASS records、PASS records,metadata,content。脚本逐项比对预置合成夹具。只授予 records 时可见一条基础记录与四条消息，元数据和原件都应返回 unavailable。三个测试均不上传、不连接生产服务。这里只验证可信本机模块的服务可见性与结果，不验证系统级文件隔离、真实业务账号权限、处理流水线或客户端展示。

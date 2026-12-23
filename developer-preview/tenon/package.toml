@@ -1,0 +1,27 @@
+manifest_version = 1
+
+[package]
+namespace = "demo"
+id = "trial"
+version = "0.1.0"
+
+[[modules]]
+id = "source"
+version = "0.1.0"
+protocol = "1.0"
+command = ["./peer.py", "source"]
+
+[modules.provides]
+"demo.records" = ["1.0"]
+"demo.metadata" = ["1.0"]
+"demo.content" = ["1.0"]
+
+[[modules]]
+id = "driver"
+version = "0.1.0"
+protocol = "1.0"
+command = ["./peer.py", "driver"]
+
+[[modules.requires]]
+service = "demo.reader"
+version = "1.0"

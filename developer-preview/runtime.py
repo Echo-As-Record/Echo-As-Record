@@ -384,6 +384,7 @@ def serve(handler: Callable[[str, dict, _Call], dict]) -> None:
                 number,
                 "call",
                 binding=bindings[service_id],
+                parent_id=invoke["id"],
                 method=method,
                 arguments=args,
                 timeout_ms=_remaining_ms(deadline),
