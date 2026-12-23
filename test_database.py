@@ -6,7 +6,7 @@ from unittest import TestCase
 from pydantic import SecretStr, TypeAdapter, ValidationError
 
 from common import Timestamp
-from config import AuthConfig, StorageConfig
+from config import AuthConfig, Config, StorageConfig
 from database import open_database
 from test_support import DatabaseTest, new_test_database
 
@@ -28,9 +28,9 @@ class DatabaseIdentityTest(DatabaseTest):
         switched = replace(self.db, dsn=second.dsn)
         with self.assertRaises(RuntimeError), switched.connect():
             self.fail("错配实例不得获得业务连接")
-        other.directory = self.storage.directory
+        mismatched = StorageConfig(dsn=other.dsn, directory=self.storage.directory)
         with self.assertRaises(ValueError):
-            open_database(other, self.base)
+            open_database(mismatched, self.base)
 
 
 class SettingsTest(TestCase):
@@ -43,6 +43,20 @@ class SettingsTest(TestCase):
         )
         with self.assertRaises(ValidationError):
             AuthConfig.model_validate({"registration_enabled": "false"})
+
+    def test_config_and_nested_models_are_frozen(self) -> None:
+        storage = StorageConfig(dsn=SecretStr("dbname=test"), directory="files")
+        config = Config(storage=storage)
+        for model, field, value in (
+            (config, "storage", None),
+            (config.server, "port", 9000),
+            (config.auth, "registration_enabled", True),
+            (config.storage, "directory", "other"),
+        ):
+            with self.subTest(field=field):
+                with self.assertRaises(ValidationError) as error:
+                    setattr(model, field, value)
+                self.assertEqual(error.exception.errors()[0]["type"], "frozen_instance")
 
     def test_absolute_time(self) -> None:
         adapter = TypeAdapter(Timestamp)

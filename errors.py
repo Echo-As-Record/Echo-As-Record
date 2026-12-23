@@ -10,6 +10,8 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException
 
+from app_models import Missing
+
 PROBLEM_TYPE_PREFIX = "https://example.com/problems/"
 
 
@@ -29,8 +31,15 @@ class ErrorDefinition:
 class ApiError(Exception):
     """一次预期的业务错误。detail 只填写可公开的说明。"""
 
-    def __init__(self, definition: ErrorDefinition, detail: str | None = None) -> None:
+    def __init__(
+        self,
+        definition: ErrorDefinition,
+        detail: str | None = None,
+        *,
+        permission_request: Missing | None = None,
+    ) -> None:
         super().__init__(definition.title)
+        self.permission_request = permission_request
         self.definition = definition
         self.detail = detail
 
@@ -81,6 +90,10 @@ class Problem(BaseModel):
     title: str = Field(description="错误类型的中文短标题")
     status: int = Field(description="HTTP 状态码")
     detail: str | None = Field(default=None, description="本次错误的具体说明")
+    permission_request: Missing | None = Field(
+        default=None,
+        description="仅用于应用方法缺少权限；应从当前目录核对说明和外发范围",
+    )
     errors: list[BodyError | ParameterError] | None = Field(
         default=None, description="请求参数校验失败时的错误列表"
     )
@@ -119,6 +132,13 @@ class EarAPI(FastAPI):
     def openapi(self) -> dict[str, Any]:
         """FastAPI 默认将附加模型放入 application/json，错误响应只使用 problem+json。"""
         schema = super().openapi()
+        # FastAPI 生成组件时把 maximum 转为 float，bigint 上界会被舍入为 2**63。
+        for model in schema.get("components", {}).get("schemas", {}).values():
+            for field in model.get("properties", {}).values():
+                if field.get("type") == "integer" and field.get("maximum") == float(
+                    2**63 - 1
+                ):
+                    field["maximum"] = 2**63 - 1
         for path in schema["paths"].values():
             for operation in path.values():
                 for response in operation.get("responses", {}).values():
@@ -137,6 +157,7 @@ def problem_response(
     definition: ErrorDefinition,
     *,
     detail: str | None = None,
+    permission_request: Missing | None = None,
     errors: list[BodyError | ParameterError] | None = None,
 ) -> JSONResponse:
     problem = Problem(
@@ -144,11 +165,12 @@ def problem_response(
         title=definition.title,
         status=definition.status,
         detail=detail,
+        permission_request=permission_request,
         errors=errors,
     )
     return JSONResponse(
         status_code=problem.status,
-        content=problem.model_dump(by_alias=True, exclude_none=True),
+        content=problem.model_dump(mode="json", by_alias=True, exclude_none=True),
         media_type="application/problem+json",
         headers={"Cache-Control": "no-store"},
     )
@@ -168,6 +190,8 @@ _MESSAGES = {
     "extra_forbidden": "不允许提供此字段",
     "source_type_required": "提供来源 ID 时必须同时提供来源类别",
     "event_end_invalid": "结束时间必须晚于开始时间",
+    "invalid_content": "正文不能为空或超过 64 KiB",
+    "invalid_edit": "至少修改一个字段，且不能同时提交正文和结构化数据",
     "timezone_invalid": "必须是 IANA 时区名",
     "file_name_invalid": "必须是单个文件名",
 }
@@ -225,7 +249,9 @@ def register_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(ApiError)
     async def handle_api_error(_request: Request, exc: ApiError) -> JSONResponse:
-        response = problem_response(exc.definition, detail=exc.detail)
+        response = problem_response(
+            exc.definition, detail=exc.detail, permission_request=exc.permission_request
+        )
         if exc.definition.status == 401:
             response.headers["WWW-Authenticate"] = "Bearer"
         return response

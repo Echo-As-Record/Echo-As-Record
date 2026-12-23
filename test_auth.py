@@ -2,7 +2,7 @@ import hashlib
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
-from threading import Barrier
+from threading import Barrier, Event
 from unittest.mock import Mock, patch
 from uuid import uuid4, uuid7
 
@@ -10,7 +10,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from httpx2 import Response
 
-from auth import INVALID_CREDENTIALS, USERNAME_TAKEN, build_auth_router, create_admin
+from auth import INVALID_CREDENTIALS, build_auth_router, create_admin
 from config import AuthConfig
 from database import Database
 from errors import PROBLEM_TYPE_PREFIX, ApiError, register_error_handlers
@@ -108,32 +108,48 @@ class AuthRequestTest(unittest.TestCase):
                 )
                 self.assertNotIn("secret", response.text)
 
-    def test_rate_limit_before_password_work_and_reset(self) -> None:
+    def test_sequential_attempts_have_no_source_quota(self) -> None:
         with (
-            patch("auth.monotonic", return_value=0) as clock,
-            patch(
-                "auth._authenticate", side_effect=ApiError(INVALID_CREDENTIALS)
-            ) as verify,
-            patch("auth._create_user", return_value=None) as create,
+            patch("auth._authenticate", side_effect=ApiError(INVALID_CREDENTIALS)),
+            patch("auth._create_user", return_value=None),
             client_for(self.db, AuthConfig(registration_enabled=True)) as client,
         ):
-            for path, data, action, error in (
-                (LOGIN, CREDENTIALS, verify, INVALID_CREDENTIALS),
-                (REGISTER, ACCOUNT, create, USERNAME_TAKEN),
-            ):
-                for _ in range(10):
-                    self.assertEqual(
-                        client.post(path, json=data).status_code, error.status
-                    )
-                response = client.post(path, json=data)
+            for _ in range(11):
+                self.assertEqual(client.post(LOGIN, json=CREDENTIALS).status_code, 401)
+                self.assertEqual(client.post(REGISTER, json=ACCOUNT).status_code, 409)
+
+    def test_password_slots_are_shared_and_released_on_error(self) -> None:
+        busy = Barrier(3, timeout=10)
+        release = Event()
+
+        def verify(db: Database, data: object) -> None:
+            busy.wait()
+            self.assertTrue(release.wait(timeout=10))
+            raise ApiError(INVALID_CREDENTIALS)
+
+        with (
+            patch("auth._authenticate", side_effect=verify),
+            patch("auth._create_user", return_value=None) as create,
+            client_for(self.db, AuthConfig(registration_enabled=True)) as client,
+            ThreadPoolExecutor(2) as pool,
+        ):
+            logins = [
+                pool.submit(client.post, LOGIN, json=CREDENTIALS) for _ in range(2)
+            ]
+            try:
+                busy.wait()  # 两个登录都进入密码校验后，再尝试注册。
+                response = client.post(REGISTER, json=ACCOUNT)
                 self.assertEqual(response.status_code, 429)
-                self.assertEqual(response.headers["Retry-After"], "60")
+                self.assertEqual(response.headers["Retry-After"], "1")
                 self.assertEqual(
                     response.json()["type"], PROBLEM_TYPE_PREFIX + "rate-limit-exceeded"
                 )
-                self.assertEqual(action.call_count, 10)
-            clock.return_value = 60
-            self.assertEqual(client.post(LOGIN, json=CREDENTIALS).status_code, 401)
+                create.assert_not_called()
+            finally:
+                release.set()
+            for login in logins:
+                self.assertEqual(login.result().status_code, 401)
+            self.assertEqual(client.post(REGISTER, json=ACCOUNT).status_code, 409)
 
 
 class AuthTest(DatabaseTest):

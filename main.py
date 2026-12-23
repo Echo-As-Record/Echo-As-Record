@@ -1,5 +1,6 @@
 import argparse
 import sys
+import tomllib
 from getpass import getpass
 from pathlib import Path
 from typing import Literal
@@ -8,17 +9,21 @@ from uuid import UUID
 import psycopg
 import uvicorn
 from fastapi import APIRouter, Request, Response
-from pydantic import UUID7, BaseModel, Field
+from pydantic import UUID7, BaseModel, Field, ValidationError
 
+from app_api import build_app_router
+from app_gateway import Gateway
 from auth import STORAGE_NOT_CONFIGURED, build_auth_router, create_admin
-from config import AuthConfig, load_config
-from database import Database, open_database
+from common import API_PREFIX, API_VERSION, SERVER_VERSION
+from config import AuthConfig, describe_config_errors, load_config
+from database import Database, InstanceChanged, open_database
 from errors import EarAPI, problem_responses, register_error_handlers
+from processing_api import router as processing_router
 from raw_api import router as raw_router
+from record_api import router as record_router
 from request_limits import RequestLimits
 
 MOCK_INSTANCE_ID = UUID("019f24f4-3000-7c9d-8cfe-0c28ea8fbc24")
-API_PREFIX = "/api/dev0-1"
 core = APIRouter(tags=["核心"])
 
 
@@ -33,7 +38,7 @@ class InfoResponse(BaseModel):
     )
     api_versions: list[str] = Field(
         description="支持的协议版本，顺序无关。客户端按自身偏好精确匹配。",
-        examples=[["dev0-1"]],
+        examples=[[API_VERSION]],
     )
     mode: Literal["mock", "normal"] = Field(
         description="mock 仅提供文档，normal 提供真实账号和持久存储。"
@@ -52,7 +57,7 @@ def info(request: Request, response: Response) -> InfoResponse:
     return InfoResponse(
         instance_id=db.instance_id if db else MOCK_INSTANCE_ID,
         server_version=request.app.version,
-        api_versions=["dev0-1"],
+        api_versions=[API_VERSION],
         mode="normal" if db else "mock",
     )
 
@@ -67,7 +72,9 @@ def live() -> HealthResponse:
     return HealthResponse(status="ok")
 
 
-def create_app(db: Database | None, auth: AuthConfig) -> EarAPI:
+def create_app(
+    db: Database | None, auth: AuthConfig, gateway: Gateway | None = None
+) -> EarAPI:
     service = EarAPI(
         responses=problem_responses(),
         title="Ear 服务端 API",
@@ -77,7 +84,7 @@ def create_app(db: Database | None, auth: AuthConfig) -> EarAPI:
             if db
             else " 当前为 Mock 文档实例，业务请求返回 503，请勿发送凭据或个人数据。"
         ),
-        version="0.1.0",
+        version=SERVER_VERSION,
     )
     service.state.database = db
     service.add_middleware(
@@ -91,6 +98,11 @@ def create_app(db: Database | None, auth: AuthConfig) -> EarAPI:
     )
     business.include_router(build_auth_router(auth))
     business.include_router(raw_router)
+    business.include_router(record_router)
+    business.include_router(processing_router)
+    business.include_router(
+        build_app_router(gateway or (Gateway(db, None) if db else None))
+    )
     service.include_router(business)
     return service
 
@@ -100,8 +112,6 @@ app = create_app(None, AuthConfig())
 
 
 def _init_admin(db: Database) -> None:
-    if not sys.stdin.isatty():
-        raise ValueError("请在交互式终端中初始化管理员")
     username = input("管理员用户名：")
     password = getpass("密码：")
     if password != getpass("确认密码："):
@@ -111,53 +121,121 @@ def _init_admin(db: Database) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="启动 Ear 服务端")
+    parser = argparse.ArgumentParser(description="启动 Ear 服务端", allow_abbrev=False)
     parser.add_argument(
         "--config",
         type=Path,
         default=Path("config.toml"),
         help="配置文件路径（默认：当前目录下的 config.toml）",
     )
-    actions = parser.add_mutually_exclusive_group()
-    actions.add_argument(
+    parser.add_argument(
         "--init", action="store_true", help="一次性初始化独立空库和原件目录"
     )
-    actions.add_argument(
-        "--init-admin", action="store_true", help="交互式创建首位管理员"
+    parser.add_argument(
+        "--init-admin",
+        action="store_true",
+        help="交互式创建首位管理员；与 --init 合用时先初始化存储",
+    )
+    parser.add_argument(
+        "--upgrade-storage",
+        action="store_true",
+        help="停服后将重写库从版本 1、2 或 3 升至 4，不启动服务",
+    )
+    parser.add_argument(
+        "--process-once",
+        action="store_true",
+        help="回收超时任务并最多执行一个待处理任务，不启动 HTTP 服务",
     )
     args = parser.parse_args(argv)
+    if args.process_once and (args.init or args.init_admin or args.upgrade_storage):
+        parser.error("--process-once 不与初始化或升级同时执行")
+    if args.upgrade_storage and (args.init or args.init_admin):
+        parser.error("--upgrade-storage 不能与初始化选项合用")
     try:
         config = load_config(args.config)
     except FileNotFoundError:
         parser.error(
             f"找不到配置文件 {args.config}，请复制 config.example.toml 或用 --config 指定路径"
         )
-    except OSError, ValueError:
+    except PermissionError:
+        parser.error(f"无法读取配置文件 {args.config}：权限不足")
+    except IsADirectoryError:
+        parser.error(f"配置文件路径 {args.config} 指向目录，请指定文件")
+    except UnicodeDecodeError:
+        parser.error(f"配置文件 {args.config} 不是有效的 UTF-8 文本")
+    except tomllib.TOMLDecodeError as exc:
         parser.error(
-            f"无法加载配置文件 {args.config}，请检查文件权限、TOML 语法和配置项"
+            f"配置文件 {args.config} 存在 TOML 语法错误：第 {exc.lineno} 行，第 {exc.colno} 列"
         )
+    except ValidationError as exc:
+        parser.error(
+            f"配置文件 {args.config} 校验失败：\n{describe_config_errors(exc)}"
+        )
+    except OSError, ValueError:
+        parser.error(f"无法加载配置文件 {args.config}，请检查文件和配置内容")
 
     service = app
     if config.storage is None:
-        if args.init or args.init_admin or config.auth.registration_enabled:
+        if (
+            args.init
+            or args.init_admin
+            or args.upgrade_storage
+            or args.process_once
+            or config.auth.registration_enabled
+        ):
             parser.error("启用业务需要配置 [storage]")
     else:
+        if args.init_admin and not sys.stdin.isatty():
+            parser.error("请在交互式终端中初始化管理员；未执行存储操作")
         try:
             db = open_database(
-                config.storage, args.config.resolve().parent, initialize=args.init
+                config.storage,
+                args.config.resolve().parent,
+                initialize=args.init,
+                upgrade=args.upgrade_storage,
             )
-            if args.init:
-                print(f"实例已初始化：{db.instance_id}")
-                return
-            if args.init_admin:
-                _init_admin(db)
-                return
-            service = create_app(db, config.auth)
-        except (psycopg.Error, OSError, ValueError, EOFError) as exc:
+        except (psycopg.Error, OSError, ValueError) as exc:
             # 连接错误可能包含凭据或内部路径，不打印原始异常。
             parser.error(
-                f"操作失败（{type(exc).__name__}），请检查独立数据库、初始化状态、目录绑定和账号输入"
+                f"存储操作失败（{type(exc).__name__}），请检查独立数据库、初始化状态和目录绑定"
             )
+        if args.process_once:
+            from processing_worker import run_once
+
+            try:
+                claimed = run_once(db)
+            except (psycopg.Error, OSError, InstanceChanged) as exc:
+                parser.error(
+                    f"未确认处理结果（{type(exc).__name__}），请核对实例和批次状态"
+                )
+            print("已领取一件任务，请查询批次状态" if claimed else "没有排队任务")
+            return
+        if args.upgrade_storage:
+            print(f"重写库存储版本已就绪：{db.instance_id}")
+            return
+        if args.init:
+            print(f"实例已初始化：{db.instance_id}", flush=True)
+        if args.init_admin:
+            try:
+                _init_admin(db)
+            except InstanceChanged:
+                parser.error(
+                    "数据库实例或版本已变化；停止操作，核对数据库与原件目录绑定后再继续"
+                )
+            except (
+                psycopg.Error,
+                OSError,
+                ValueError,
+                EOFError,
+                KeyboardInterrupt,
+            ) as exc:
+                parser.error(
+                    f"未确认管理员创建成功（{type(exc).__name__}）。存储已初始化，"
+                    "请检查终端、账号输入及管理员是否已存在。如需重试，使用相同配置，仅执行 --init-admin。"
+                )
+        if args.init or args.init_admin:
+            return
+        service = create_app(db, config.auth)
     uvicorn.run(
         service,
         host=config.server.host,
