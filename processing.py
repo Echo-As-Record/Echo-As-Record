@@ -32,6 +32,7 @@ class Processor:
     run: Callable[[bytes], list[dict[str, object]]] | None
     service: str
     media_types: tuple[str, ...] = ()
+    stream_service: str | None = None
 
     def matches(self, raw: RawData) -> bool:
         return (
@@ -64,8 +65,19 @@ AUDIO = Processor(
     None,
     "demo.audio_probe",
     ("audio/mp4", "audio/wav"),
+    "ear.streams",
 )
-PROCESSORS = {item.id: item for item in (CONVERSATION, AUDIO)}
+SEGMENTS = Processor(
+    "demo.segments.main",
+    "0.1.0",
+    "audio",
+    None,
+    None,
+    "demo.audio_segments",
+    AUDIO.media_types,
+    "ear.decode_input",
+)
+PROCESSORS = {item.id: item for item in (CONVERSATION, AUDIO, SEGMENTS)}
 
 
 def audio_delivery(installation: UUID, revision: UUID, proof: str) -> bytes:

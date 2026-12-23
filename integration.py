@@ -340,13 +340,17 @@ def main() -> None:
     with TemporaryDirectory(prefix="ear-it-", dir="/tmp") as tmp:
         root = Path(tmp)
         directory = root / "socket"
-        with postgres(directory) as container:
+        with postgres(directory):
             subprocess.run(
                 [sys.executable, "-m", "unittest", "-v"],
                 env={**os.environ, "EAR_TEST_SOCKET": str(directory)},
                 check=True,
             )
-            restart_check(root, new_test_database(directory), container)
+        # 每条存储测试会创建独立库。重启验收只应受本用例的写入影响，
+        # 不要把前面几十个库的检查点、恢复和 IO 负载一起计入就绪时限。
+        restart_socket = root / "restart-socket"
+        with postgres(restart_socket) as container:
+            restart_check(root, new_test_database(restart_socket), container)
 
 
 if __name__ == "__main__":

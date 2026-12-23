@@ -18,6 +18,7 @@ from processing import (
     AUDIO,
     CONVERSATION,
     PROCESSORS,
+    SEGMENTS,
     Task,
     audio_delivery,
     installation,
@@ -138,7 +139,9 @@ def _authorized(conn: Connection[DictRow], claim: Claim) -> bool:
 
 def stream_authorized(db: Database, claim: Claim, proof: str | None = None) -> bool:
     with db.connect() as conn:
-        if claim.task.processor != AUDIO.id or not _authorized(conn, claim):
+        if claim.task.processor not in (AUDIO.id, SEGMENTS.id) or not _authorized(
+            conn, claim
+        ):
             return False
         if proof is None:
             return True

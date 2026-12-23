@@ -16,6 +16,7 @@ CORE_FILES = (
     "app_ui.py",
     "app_gateway.py",
     "auth.py",
+    "audio_layout.py",
     "common.py",
     "config.py",
     "database.py",
@@ -71,15 +72,41 @@ def build(output: Path) -> None:
 
 def build_audio(target: Path) -> None:
     """装配一次交付；包含私有证明，不能公开。"""
+    _build_stream(target, None)
+
+
+def build_segments(target: Path, bin_dir: Path) -> None:
+    _build_stream(target, bin_dir)
+
+
+def _build_stream(target: Path, bin_dir: Path | None) -> None:
     from app_deploy import STAMP, fingerprint
 
+    name = "segments" if bin_dir is not None else "audio"
+    files = ["tenon_audio.py", "tenon_rpc.py"]
     target.mkdir(mode=0o700)
-    for file in ("tenon_audio.py", "tenon_rpc.py"):
+    if bin_dir is not None:
+        from audio_decoder import Tools
+
+        tools = Tools(bin_dir / "ffmpeg", bin_dir / "ffprobe")
+        pins = tools.pin()
+        tools.verify(pins)
+        (target / "decoder.json").write_text(json.dumps(pins), encoding="utf-8")
+        files.extend(
+            [
+                "audio_child.py",
+                "audio_decoder.py",
+                "audio_layout.py",
+                "audio_container.py",
+                "tenon_segments.py",
+            ]
+        )
+    for file in files:
         shutil.copyfile(ROOT / file, target / file)
-    shutil.copyfile(ROOT / "tenon/audio/package.toml", target / "package.toml")
+    shutil.copyfile(ROOT / "tenon" / name / "package.toml", target / "package.toml")
     runner = target / "run"
     runner.write_text(
-        f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -B -E -S -u ./tenon_audio.py\n",
+        f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -B -E -S -u ./tenon_{name}.py\n",
         encoding="utf-8",
     )
     runner.chmod(0o700)
@@ -142,10 +169,16 @@ if __name__ == "__main__":
     parser.add_argument(
         "--audio", action="store_true", help="额外装配独立音频校验模块，不做语音识别"
     )
+    parser.add_argument(
+        "--segments",
+        type=Path,
+        metavar="BIN",
+        help="使用受信的受限 FFmpeg 绝对目录装配独立分段模块",
+    )
     args = parser.parse_args()
     if args.daily_only:
-        if args.examples or args.audio:
-            parser.error("--daily-only 与 --examples、--audio 互斥")
+        if args.examples or args.audio or args.segments:
+            parser.error("--daily-only 与 --examples、--audio、--segments 互斥")
         build_daily(args.output)
     else:
         build(args.output)
@@ -153,3 +186,5 @@ if __name__ == "__main__":
         build_examples(args.output)
     if args.audio:
         build_audio(args.output / "audio")
+    if args.segments:
+        build_segments(args.output / "segments", args.segments)
