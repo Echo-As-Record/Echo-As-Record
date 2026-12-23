@@ -67,6 +67,7 @@ class Editor:
         )
         self.seq = 0
         self.loaded = None
+        self.read_only = False
         self.draft = None
         self.pending = None
         self.conflict = False
@@ -127,6 +128,7 @@ class Editor:
         self.seq += 1
         self.day = day
         self.loaded = self.index = None
+        self.read_only = False
 
     def rejected(self, request, reason):
         if self.pending is None or self.pending != request:
@@ -150,10 +152,11 @@ class Editor:
         if self.frozen or seq != self.seq:
             return False
         value = result[self.doc]
+        read_only = False
         if value is not None:
             if value[self.date_key] != self.day or not value["id"] or not value["revision"]:
                 raise ValueError("wrong read target")
-            self._check_items(value[self.field])
+            read_only = self._check_items(value[self.field], allow_extensions=True)
         if self.draft is not None:
             base = self.draft["base_revision"]
             self.conflict = (
@@ -162,17 +165,26 @@ class Editor:
                 else value is None or (value["id"], value["revision"]) != (self.draft["id"], base)
             )
         self.loaded = deepcopy(result)
+        self.read_only = read_only
         return True
 
-    def _check_items(self, items):
+    def _check_items(self, items, *, allow_extensions=False):
         fields = {f["bind"].split(".")[1] for f in self.layout["edit"]}
+        known = fields | {self.key}
         if not isinstance(items, list) or any(
-            not isinstance(row, dict) or set(row) != fields | {self.key} for row in items
+            not isinstance(row, dict)
+            or not known.issubset(row)
+            or any(not isinstance(row[k], str) for k in known)
+            for row in items
         ):
+            raise ValueError("unexpected editable data")
+        extended = any(set(row) != known for row in items)
+        if extended and not allow_extensions:
             raise ValueError("unexpected editable data")
         ids = [row[self.key] for row in items]
         if any(not isinstance(i, str) or not i for i in ids) or len(set(ids)) != len(ids):
             raise ValueError("missing or duplicate item identity")
+        return extended
 
     def _valid_draft(self):
         if self.draft is None:
@@ -192,7 +204,7 @@ class Editor:
 
     def allowed(self, intent):
         """A condition may narrow a built-in guard, never enable a forbidden write."""
-        if self.frozen or self.loaded is None or self.pending is not None:
+        if self.frozen or self.read_only or self.loaded is None or self.pending is not None:
             return False
         action = next((a for a in self.page["actions"] if a["intent"] == intent), None)
         if not action:
@@ -280,7 +292,14 @@ class Editor:
             self.pending = deepcopy(result)
         return result
 
+    def retry_save(self):
+        if self.frozen or self.read_only or self.loaded is None or self.pending is None:
+            raise ValueError("retry unavailable")
+        return deepcopy(self.pending)
+
     def ack(self, request, value):
+        if self.read_only:
+            raise ValueError("read-only: reconcile before clearing draft")
         if self.pending is None or self.pending != request or self.draft is None:
             raise ValueError("unexpected acknowledgement")
         if (

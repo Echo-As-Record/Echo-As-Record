@@ -96,7 +96,21 @@
     "expect": "deny"
   },
   {
-    "id": "bad-target",
+    "id": "bad-target-policy",
+    "operation": "set_access",
+    "grants": [
+      "records.read",
+      "model.invoke",
+      "data.egress"
+    ],
+    "context": {
+      "granted_scope_ids": [],
+      "status": 422
+    },
+    "expect": "deny"
+  },
+  {
+    "id": "bad-target-expired",
     "operation": "online_generate",
     "grants": [
       "records.read",
@@ -104,7 +118,9 @@
       "data.egress"
     ],
     "context": {
-      "target_approved": false
+      "previously_admitted": true,
+      "target_approved": false,
+      "status": 403
     },
     "expect": "deny"
   },
