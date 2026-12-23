@@ -20,7 +20,7 @@
 ```json
 {
   "instance_id": "019f24f4-3000-7c9d-8cfe-0c28ea8fbc24",
-  "server_version": "0.1.0",
+  "server_version": "0.2.0",
   "api_versions": ["dev0-1"],
   "mode": "mock"
 }
@@ -270,7 +270,7 @@ Content-Type: application/json
 
 ### 处理任务
 
-**阶段 C/D 本地开发契约，未部署。** 以下路径均以 `/api/dev0-1` 为前缀，使用当前用户 Bearer。`{processor_id}` 目前仅 `demo.conversation.main`。只提供账号级处理开关与任务管理，不允许客户端指定任务所属用户、领取任务、提交记录或选择任意可执行程序。第三方模块不得使用用户令牌。此开关不是应用授权或通用安装协议。
+以下路径均以 `/api/dev0-1` 为前缀，使用当前用户 Bearer。请从模块目录发现已登记的处理器；`demo.conversation.main` 处理合成对话，G1 可选的 `demo.audio.main` 校验音频原件的字节一致性。只提供账号级处理开关与任务管理，不允许客户端指定任务所属用户、领取任务、提交记录或选择任意可执行程序。第三方模块不得使用用户令牌。此开关不是应用授权或通用安装协议。
 
 | 方法与相对路径 | `200` 响应和作用 |
 |---|---|
@@ -280,9 +280,10 @@ Content-Type: application/json
 | `POST /raw-data/{raw_data_id}/processing/{processor_id}` | 用户要求新批次或显式重试，返回批次当前状态；不等待解析，不等于处理成功。 |
 | `GET /processing/{processing_id}` | 读取指定批次状态。可在停用后核对历史任务。 |
 
-首次启用的 JSON 为 `{"enabled":true,"policy_revision":null}`。启用仅授权处理此后新收件中 `type=agent_conversation` 且 `format=demo.conversation.v1` 的原件，含失败可能；不是全库读取授权。用户主动重新处理可选历史来源。停用取消排队及尚未提交的执行资格，不删除记录；重新启用不会续跑旧任务。升级或启用不会自动补扫。
+首次启用的 JSON 为 `{"enabled":true,"policy_revision":null}`。每个处理器独立启用，只授权处理此后首次收到的匹配原件，不是全库读取授权。用户主动重新处理可选历史来源。停用取消排队及尚未提交的执行资格，不删除记录；重新启用不会续跑旧任务。升级或启用不会自动补扫。
 
-对照片段是仅供开发的 UTF-8 JSON，最多 100 条消息。单次本地执行器支持最多 1 MiB；[Tenon 开发适配器](tenon/README.md)仅传递不超过 128 KiB 的小型文本片段。超出执行器上限的匹配任务返回 `input-too-large`，不改变上传回执。Tenon 服务暂无有效绑定时任务保持排队。严格匹配[预览合成格式](https://github.com/Echo-As-Record/Echo-As-Record/blob/810269f5550f90edd7644f9d2fc62fc3f8c40a08/developer-preview/schemas/example-conversation.schema.json)，拒绝重复键和消息 ID，消息时间在片段 `[started_at,ended_at)` 内。仅输出用户、助手发言，忽略工具消息；不读取本机聊天目录。请只上传合成数据。
+- `demo.audio.main`：仅当 `type=audio`、`format=null`、`media_type` 为 `audio/mp4` 或 `audio/wav` 时匹配，`null` 不是通配符。处理上限为实例上传上限与 512 MiB 中的较小值。空原件处理失败，不改变上传回执。当前[校验模块](tenon/streams.md)核对长度和摘要，正常产生一条 `audio_integrity`、`evidence=computed` 的记录，沿用原始数据的起止时间和可空时区。**不表示音轨有效，不是转写文本**，不调用模型。未登记的处理器返回 404，无合格绑定时新任务排队。
+- `demo.conversation.main`：仅当 `type=agent_conversation` 且 `format=demo.conversation.v1` 时匹配。对照片段是仅供开发的 UTF-8 JSON，最多 100 条消息。单次本地执行器支持最多 1 MiB；[Tenon 开发适配器](tenon/README.md)仅传递不超过 128 KiB 的小型文本片段。超出执行器上限的匹配任务返回 `input-too-large`，不改变上传回执。Tenon 服务暂无有效绑定时任务保持排队。严格匹配[预览合成格式](https://github.com/Echo-As-Record/Echo-As-Record/blob/810269f5550f90edd7644f9d2fc62fc3f8c40a08/developer-preview/schemas/example-conversation.schema.json)，拒绝重复键和消息 ID，消息时间在片段 `[started_at,ended_at)` 内。仅输出用户、助手发言，忽略工具消息；不读取本机聊天目录。请只上传合成数据。
 
 ```json
 {"session_id":"synthetic","agent":"demo","timezone":"UTC","started_at":"2026-12-21T01:00:00Z","ended_at":"2026-12-21T01:01:00Z","messages":[{"id":"m1","role":"user","timestamp":"2026-12-21T01:00:01Z","content":"合成示例"}]}
@@ -310,11 +311,11 @@ Content-Type: application/json
 
 `id` 对应记录的 `processing_id`，`raw_data_id` 是唯一来源；两个名称字段锁定最初模块与版本。`status` 为 `queued`、`running`、`succeeded`、`failed` 或 `cancelled`；`attempts` 为累计领取次数。`created_at` 是首次排队时间，`updated_at` 是最近状态变更时间。仅成功时 `result_count` 为提交时的非负记录数，**零条也是成功**，不含基础记录，不随后续手改和删除变化。用 `GET /records?processing_id=…` 查看当前剩余记录。
 
-只有失败时 `failure` 为安全分类：`source-unavailable`、`input-too-large`、`invalid-input`、`processor-unavailable`、`processor-failed`、`invalid-result`、`interrupted`。中断超过租期后的下一次执行器启动才会回收，不是实时状态。失败、取消或过期尝试不会残留部分记录；不自动重试，原件和之前成功批次不受影响。
+只有失败时 `failure` 为安全分类：`source-unavailable`、`input-too-large`、`invalid-input`、`processor-unavailable`、`processor-failed`、`invalid-result`、`interrupted`。Tenon 模式的 Core 周期性回收过期运行任务，不要求新任务或处理器在线；单次命令只处理对话队列。状态并非实时进度。失败、取消或过期尝试不会残留部分记录；不自动重试，原件和之前成功批次不受影响。
 
 ### 功能模块与应用
 
-**阶段 E 候选，未部署到共享实例。** 以下路径均省略 `/api/dev0-1`，使用当前用户 Bearer，不接受 `X-Preview-Account` 代替认证。先核对 `/info` 身份和 `normal` 模式；旧实例也可能支持同一版本但没有这些操作。目录、权限、页面和私有业务缓存全部按实例及账号隔离。
+以下路径均省略 `/api/dev0-1`，使用当前用户 Bearer，不接受 `X-Preview-Account` 代替认证。先核对 `/info` 身份和 `normal` 模式；旧实例也可能支持同一版本但没有这些操作。目录、权限、页面和私有业务缓存全部按实例及账号隔离。
 
 | 方法与相对路径 | 成功和重试 |
 |---|---|
@@ -328,7 +329,7 @@ Content-Type: application/json
 
 - `id` 为完整模块名，`role` 为 `app`、`processor` 或保留的 `collector`；`name` 和 `version` 为显示名及模块版本。此版登记已有参考处理器和显式发布的单 App 包；未实现通用采集器安装。`installation_id` 是安装 UUIDv7，重启和连续升级保留、重装更换。`app_revision` 是交付 UUIDv7，重交付更换，不能与业务文档修订混用。预览中的 `delivery-r1` 等并非这里的真实 ID。
 - `enabled` 是该用户的开关。`availability` 取 `available`、`partial`、`unavailable`，表示导出服务在该目标模块的绑定覆盖；它不是业务健康检查或数据许可。未连接 Tenon 时目录仍可读，业务不可用。`icon` 是是否有图标。仅应用返回 `ui`（变体到 `schema_version`、`requires`）和 `exports`（服务、版本、方法、`slots` 和 `needs`）。先按平台选择对应变体，无该变体时用 `default`，不要为绕过能力或授权错误改选其他页面。
-- `requested_permissions` 为可申请权限，`granted_permissions` 为本人已批准集合。`egress_scopes` 逐项列出 ID、目标、用途和数据类别，`granted_scope_ids` 是实际批准的范围。未知能力不授权。`policy_revision` 是不透明字符串，绑定账号和交付，只比较相等；参考处理器仍与原处理器入口共用一个开关，两个入口的修订表示不可互换。
+- `requested_permissions` 为可申请权限，`granted_permissions` 为本人已批准集合。`egress_scopes` 逐项列出 ID、目标、用途和数据类别，`granted_scope_ids` 是实际批准的范围。未知能力不授权。`policy_revision` 是不透明字符串，绑定账号和交付，只比较相等；每个已登记的处理器与其处理器入口共用一个开关，两个入口的修订表示不可互换。
 - `records.read` 是本账号**全部记录，含未来新增类型**，不是原件下载、修改或外发许可。`raw_data.read_metadata`、`raw_data.read_content`、`model.invoke`、`data.egress`、`background.run` 分别代表元信息、已知 ID 文件、模型、指定外发范围和主动后台工作，不互相推导。本阶段仅实际提供 App 的受控记录读取；其余为策略声明和存储，不表示已开放对应服务。
 
 添加时可不授予任何能力；下例中修订须换成刚读取的实际值。`enabled`、`base_policy_revision` 和 `granted_permissions` 必填，`granted_scope_ids` 省略表示空集合。两个集合均不可重复、不可超出当前声明。只有授予 `data.egress` 时才必须且可以提交非空范围。

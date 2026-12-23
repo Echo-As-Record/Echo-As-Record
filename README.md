@@ -2,7 +2,7 @@
 
 Ear 用于采集、保存和查看录音等个人原始数据。本仓库提供手机端和桌面端共用的服务端 API。
 
-重写分支已实现 `dev0-1` 的注册、登录、查询当前用户、退出、上传、列表、详情和原件下载，以及[记录的查询、修改和删除](API-Standard.md#记录)。Core 随首次上传创建一条基础记录，记录可独立编辑或删除。**这是开发版，不要连接旧版数据库、旧版原件目录或直接替换旧版服务。** 提供一个默认停用的本地参考处理器。可通过独立的 Tenon Host 运行普通 Core 和对话处理模块，不内置宿主。不含重写前的数据迁移、原始数据删除、AI 或客户端界面。
+重写分支已实现 `dev0-1` 的注册、登录、查询当前用户、退出、上传、列表、详情和原件下载，以及[记录的查询、修改和删除](API-Standard.md#记录)。Core 随首次上传创建一条基础记录，记录可独立编辑或删除。**这是开发版，不要连接旧版数据库、旧版原件目录或直接替换旧版服务。** Core 0.2.0 支持默认停用的对话处理器和需另行登记的音频原件校验模块。可通过独立的 Tenon Host 运行，不内置宿主。不含重写前的数据迁移、原始数据删除、AI 或客户端界面。
 
 ## 先跑一次完整验收
 
@@ -44,6 +44,16 @@ uv run --locked python report_integration.py --tenon /path/to/tenon-host/target/
 
 [日报独立装配与展示](apps/daily_report/README.md) · [客户端调用](API-Standard.md#个人日报)。
 
+### 阶段 G1：音频原件校验与独立长任务
+
+[完整说明](tenon/streams.md) · [端到端验收](stream_integration.py)。在 Linux 本机使用 Tenon M9、临时 PostgreSQL 和合成数据，验证真实分窗、续租、独立调度与故障。完整命令有一项实际运行超过 60 秒；加 `--quick` 会跳过该项。
+
+```sh
+uv run --locked python stream_integration.py --tenon /path/to/tenon-host/target/release/tenon
+```
+
+这是**字节一致性校验，不是音频转写**。HTTP 仍为 `dev0-1`，数据库仍为 v4。新服务、处理器登记与授权需人工操作；既有安装不会自动启用，不自动补扫旧录音。
+
 ## 本地运行
 
 先复制[示例配置](config.example.toml)，只允许当前用户读取。默认监听 `127.0.0.1:8001`。
@@ -83,7 +93,7 @@ uv run --locked --no-dev python main.py --init-admin
 uv run --locked --no-dev python main.py --config /绝对路径/config.toml --process-once
 ```
 
-**该命令是实例级执行器**，会回收过期租约，并领取整个实例队列中的至多一个任务，不指定账号。命令完成不表示业务成功，需从对应账号查询批次状态。独立运行 `main.py` 时 HTTP 进程不常驻消费；[Tenon 模式](tenon/README.md)则由 Core 在服务可用时消费；本轮未安装守护进程或定时任务。不要对共享部署直接执行。
+**该命令是实例级执行器**，只回收对话任务的过期租约，并领取整个实例的至多一个对话任务，不指定账号，不接管音频任务。命令完成不表示业务成功，需从对应账号查询批次状态。独立运行 `main.py` 时 HTTP 进程不常驻消费；[Tenon 模式](tenon/README.md)则由 Core 在服务可用时消费；本轮未安装守护进程或定时任务。不要对共享部署直接执行。
 
 ### 已有重写库的显式升级
 

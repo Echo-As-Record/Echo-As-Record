@@ -1,5 +1,6 @@
 """处理任务：由 Core 选定来源、账号、生产者和批次。只允许受信的本地适配器。"""
 
+import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
@@ -27,11 +28,17 @@ class Processor:
     id: str
     version: str
     raw_type: str
-    raw_format: str
-    run: Callable[[bytes], list[dict[str, object]]]
+    raw_format: str | None
+    run: Callable[[bytes], list[dict[str, object]]] | None
+    service: str
+    media_types: tuple[str, ...] = ()
 
     def matches(self, raw: RawData) -> bool:
-        return raw.type == self.raw_type and raw.format == self.raw_format
+        return (
+            raw.type == self.raw_type
+            and raw.format == self.raw_format
+            and (not self.media_types or raw.media_type in self.media_types)
+        )
 
 
 def _local_extract(source: bytes) -> list[dict[str, object]]:
@@ -47,8 +54,40 @@ CONVERSATION = Processor(
     "agent_conversation",
     "demo.conversation.v1",
     _local_extract,
+    "demo.processor",
 )
-PROCESSORS = {CONVERSATION.id: CONVERSATION}
+AUDIO = Processor(
+    "demo.audio.main",
+    "0.1.0",
+    "audio",
+    None,
+    None,
+    "demo.audio_probe",
+    ("audio/mp4", "audio/wav"),
+)
+PROCESSORS = {item.id: item for item in (CONVERSATION, AUDIO)}
+
+
+def audio_delivery(installation: UUID, revision: UUID, proof: str) -> bytes:
+    return hashlib.sha256(
+        b"ear.audio.v1\0" + installation.bytes + revision.bytes + proof.encode()
+    ).digest()
+
+
+def installation(
+    conn: Connection[DictRow], processor: Processor
+) -> tuple[UUID, UUID] | None:
+    row = conn.execute(
+        """SELECT installation_id,app_revision FROM module_installations
+        WHERE id=%s AND definition->>'role'='processor' AND definition->>'version'=%s FOR SHARE""",
+        (processor.id, processor.version),
+    ).fetchone()
+    return (row["installation_id"], row["app_revision"]) if row else None
+
+
+def _installed(conn: Connection[DictRow], processor: Processor) -> None:
+    if installation(conn, processor) is None:
+        raise ApiError(NOT_FOUND)
 
 
 def resolve(name: str) -> Processor:
@@ -109,6 +148,7 @@ def access(
 def access_in_transaction(
     conn: Connection[DictRow], user_id: int, processor: Processor, change: Access | None
 ) -> Access:
+    _installed(conn, processor)
     key = (user_id, processor.id)
     if change is None:
         row = conn.execute(
@@ -167,7 +207,7 @@ def _enqueue(
 def enqueue_upload(conn: Connection[DictRow], raw: RawData) -> None:
     # 仅首次收件；不在重传、启用或重启时扫描旧数据。
     for processor in PROCESSORS.values():
-        if processor.matches(raw):
+        if processor.matches(raw) and installation(conn, processor) is not None:
             row = conn.execute(
                 """SELECT policy_revision FROM processor_access
                 WHERE user_id=%s AND processor=%s AND enabled FOR SHARE""",
@@ -192,6 +232,7 @@ def latest_task(
     db: Database, user_id: int, raw_id: UUID, processor: Processor
 ) -> Latest:
     with db.connect() as conn:
+        _installed(conn, processor)
         if not conn.execute(
             "SELECT 1 FROM raw_data WHERE user_id=%s AND id=%s", (user_id, raw_id)
         ).fetchone():
@@ -208,6 +249,7 @@ def request_run(
     db: Database, user_id: int, raw_id: UUID, processor: Processor, request: RunRequest
 ) -> Task:
     with db.connect() as conn:
+        _installed(conn, processor)
         # 同账号、同模块的手工请求在策略行串行；先检查当前授权，再查去重回执。
         policy = conn.execute(
             "SELECT * FROM processor_access WHERE user_id=%s AND processor=%s FOR UPDATE",

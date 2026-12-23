@@ -23,6 +23,7 @@ from app_models import Definition, Object
 from app_ui import read_json, validate_pages
 from config import load_config
 from database import Database, open_database
+from processing import AUDIO, PROCESSORS, audio_delivery
 
 STAMP = "ear-delivery.json"
 
@@ -138,7 +139,8 @@ def inspect_package(root: Path) -> Delivery:
     if (
         not definition.name.strip()
         or any(len(x) > 64 for x in definition.id.split("."))
-        or definition.id in ("ear.core.main", "demo.conversation.main")
+        or definition.id == "ear.core.main"
+        or definition.id in PROCESSORS
         or len(permissions) != len(definition.requested_permissions)
         or len(scopes) != len(definition.egress_scopes)
         or len(scopes) > 32
@@ -147,7 +149,14 @@ def inspect_package(root: Path) -> Delivery:
         raise ValueError("invalid permissions or identity")
     for export in definition.exports or []:
         if (
-            export.service in ("ear.context", "ear.processing", "demo.processor")
+            export.service
+            in (
+                "ear.context",
+                "ear.processing",
+                "ear.streams",
+                "demo.processor",
+                AUDIO.service,
+            )
             or export.version not in module["provides"][export.service]
         ):
             raise ValueError("only explicitly provided versions may be exported")
@@ -297,6 +306,65 @@ def withdraw(db: Database, installation: UUID, revision: UUID) -> None:
             raise ValueError("installation or revision changed")
 
 
+def register_audio(db: Database, root: Path) -> tuple[UUID, UUID]:
+    """只登记本版校验包，不提供通用处理器替换或隐式授权继承。"""
+    if (
+        root.is_symlink()
+        or not root.is_dir()
+        or {p.name for p in root.iterdir()}
+        != {STAMP, "tenon_audio.py", "tenon_rpc.py", "package.toml", "run"}
+    ):
+        raise ValueError("unexpected audio package layout")
+    stamp = read_json(resource(root, STAMP))
+    proof = stamp["proof"]
+    manifest = Path(__file__).parent / "tenon/audio/package.toml"
+    if (
+        not isinstance(proof, str)
+        or not re.fullmatch("[0-9a-f]{64}", proof)
+        or resource(root, "package.toml").read_bytes() != manifest.read_bytes()
+        or stamp["fingerprint"] != fingerprint(root)
+    ):
+        raise ValueError("invalid audio delivery")
+    definition = {
+        "id": AUDIO.id,
+        "role": "processor",
+        "version": AUDIO.version,
+        "name": "音频原件校验（不转写）",
+    }
+    with db.connect() as conn:
+        conn.execute("LOCK TABLE module_installations IN SHARE ROW EXCLUSIVE MODE")
+        existing = conn.execute(
+            "SELECT installation_id,app_revision,definition FROM module_installations WHERE id=%s",
+            (AUDIO.id,),
+        ).fetchone()
+        if existing:
+            pair_id = (existing["installation_id"], existing["app_revision"])
+            if (
+                existing["definition"] == definition
+                and conn.execute(
+                    "SELECT 1 FROM used_deliveries WHERE digest=%s",
+                    (audio_delivery(*pair_id, proof),),
+                ).fetchone()
+            ):
+                return pair_id
+            raise ValueError("audio delivery changed; manual review required")
+        if conn.execute(
+            "SELECT 1 FROM processor_access WHERE processor=%s LIMIT 1", (AUDIO.id,)
+        ).fetchone():
+            raise ValueError("refusing to inherit processor access")
+        identity, revision = uuid7(), uuid7()
+        conn.execute(
+            "INSERT INTO used_deliveries VALUES (%s)",
+            (audio_delivery(identity, revision, proof),),
+        )
+        conn.execute(
+            """INSERT INTO module_installations(id,installation_id,app_revision,definition,pages)
+                        VALUES (%s,%s,%s,%s,'{}')""",
+            (AUDIO.id, identity, revision, Json(definition)),
+        )
+        return identity, revision
+
+
 def main() -> None:
     cli = argparse.ArgumentParser(
         description="离线管理 Ear 应用交付；不修改 Tenon 或运行中的实例",
@@ -306,10 +374,13 @@ def main() -> None:
     prepare = sub.add_parser("stage")
     prepare.add_argument("source", type=Path)
     prepare.add_argument("output", type=Path)
-    for cmd in ("publish", "requirements", "withdraw"):
+    for cmd in ("publish", "requirements", "withdraw", "register-audio"):
         parser = sub.add_parser(cmd)
         parser.add_argument("--config", type=Path, required=True)
-        if cmd == "publish":
+        if cmd == "register-audio":
+            parser.add_argument("package", type=Path)
+            parser.add_argument("--approve", action="store_true", required=True)
+        elif cmd == "publish":
             parser.add_argument("package", type=Path)
             parser.add_argument("--previous", type=UUID)
             parser.add_argument("--approve", action="store_true", required=True)
@@ -330,7 +401,9 @@ def main() -> None:
     if not config.storage:
         raise ValueError("missing storage")
     db = open_database(config.storage, args.config.resolve().parent)
-    if args.cmd == "publish":
+    if args.cmd == "register-audio":
+        print(*register_audio(db, args.package))
+    elif args.cmd == "publish":
         print(*publish(db, args.package, args.previous))
     elif args.cmd == "withdraw":
         withdraw(db, args.installation, args.revision)

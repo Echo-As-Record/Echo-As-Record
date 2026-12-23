@@ -93,7 +93,7 @@ def running(cli: list[str]) -> Generator[Console]:
                 raise RuntimeError("Tenon 未正常退出")
 
 
-def _task(client: httpx2.Client, url: str, state: str) -> dict[str, object]:
+def wait_task(client: httpx2.Client, url: str, state: str) -> dict[str, object]:
     deadline = time.monotonic() + 12
     while True:
         task = client.get(url).raise_for_status().json()["latest"]
@@ -155,9 +155,9 @@ def exercise(cli: list[str], port: int, instance: str) -> None:
                 .json()
             )
             queued = upload(client, payload)
-            _task(client, queued, "queued")
+            wait_task(client, queued, "queued")
             host.command(f"grant {PROCESSOR} provide demo.processor")
-            completed = _task(client, queued, "succeeded")
+            completed = wait_task(client, queued, "succeeded")
             assert completed["result_count"] == 2 and completed["attempts"] == 1
             query = {"processing_id": str(completed["id"])}
             rows = (
@@ -200,14 +200,16 @@ def exercise(cli: list[str], port: int, instance: str) -> None:
                 "两模块 Ready → 未授权时排队 → 动态授权 → 反向读取输入 → 两条记录入库。",
                 flush=True,
             )
-            zero = _task(client, upload(client, conversation("tool")), "succeeded")
+            zero = wait_task(client, upload(client, conversation("tool")), "succeeded")
             assert zero["result_count"] == 0
-            invalid = _task(client, upload(client, b"not-json"), "failed")
+            invalid = wait_task(client, upload(client, b"not-json"), "failed")
             assert (
                 invalid["failure"] == "invalid-input"
                 and invalid["result_count"] is None
             )
-            too_large = _task(client, upload(client, b"x" * (128 * 1024 + 1)), "failed")
+            too_large = wait_task(
+                client, upload(client, b"x" * (128 * 1024 + 1)), "failed"
+            )
             assert (
                 too_large["failure"] == "input-too-large"
                 and too_large["result_count"] is None
@@ -218,24 +220,24 @@ def exercise(cli: list[str], port: int, instance: str) -> None:
             host.wait(PROCESSOR, "Ready")
             revoked = upload(client, payload)
             time.sleep(0.75)
-            assert _task(client, revoked, "queued")["attempts"] == 0
+            assert wait_task(client, revoked, "queued")["attempts"] == 0
             host.command(f"grant {CORE} consume demo.processor")
-            assert _task(client, revoked, "succeeded")["attempts"] == 1
+            assert wait_task(client, revoked, "succeeded")["attempts"] == 1
             host.command(f"revoke {CORE} consume demo.processor")
             host.command(f"disable {PROCESSOR}")
             assert "Graceful" in host.wait(PROCESSOR, "Stopped")
             assert client.get("/info").json() == info
             pending = upload(client, payload)
-            _task(client, pending, "queued")
+            wait_task(client, pending, "queued")
             client.put(POLICY, json={**access, "enabled": False}).raise_for_status()
-            assert _task(client, pending, "cancelled")["attempts"] == 0
+            assert wait_task(client, pending, "cancelled")["attempts"] == 0
             host.command(f"enable {PROCESSOR}")
             host.wait(PROCESSOR, "Ready")
             host.command(f"grant {CORE} consume demo.processor")
             assert client.get(disabled).json() == {"latest": None}
             current = client.get(POLICY).json()
             client.put(POLICY, json={**current, "enabled": True}).raise_for_status()
-            after = _task(client, upload(client, payload), "succeeded")
+            after = wait_task(client, upload(client, payload), "succeeded")
             assert after["result_count"] == 2 and after["id"] != completed["id"]
             print(
                 "空结果与错误区分；停用处理器不影响 HTTP，撤权期间取消的任务没有复活。",
@@ -246,8 +248,8 @@ def exercise(cli: list[str], port: int, instance: str) -> None:
             host.wait(PROCESSOR, "Ready")
             assert client.get("/info").json() == info
             assert client.get(f"{API}/records", params=query).json()["items"] == rows
-            assert _task(client, queued, "succeeded") == completed
-            assert _task(client, pending, "cancelled")["attempts"] == 0
+            assert wait_task(client, queued, "succeeded") == completed
+            assert wait_task(client, pending, "cancelled")["attempts"] == 0
             host.command(f"disable {PROCESSOR}")
             assert "Graceful" in host.wait(PROCESSOR, "Stopped")
             host.command(f"disable {CORE}")
@@ -281,10 +283,10 @@ def exercise_failure(cli: list[str], port: int, instance: str, gate: Path) -> No
         ).raise_for_status()
         payload = conversation("user", "assistant")
         url = upload(client, payload)
-        failed = _task(client, url, "failed")
+        failed = wait_task(client, url, "failed")
         assert failed["failure"] == "processor-unavailable" and failed["attempts"] == 1
         host.wait(PROCESSOR, "Ready")
-        assert _task(client, url, "failed") == failed
+        assert wait_task(client, url, "failed") == failed
         policy = client.get(POLICY).raise_for_status().json()
         retry = {
             "request_id": str(uuid7()),
@@ -299,14 +301,14 @@ def exercise_failure(cli: list[str], port: int, instance: str, gate: Path) -> No
             time.sleep(0.03)
         client.put(POLICY, json={**policy, "enabled": False}).raise_for_status()
         (gate / "release").touch()
-        cancelled = _task(client, url, "cancelled")
+        cancelled = wait_task(client, url, "cancelled")
         assert cancelled["id"] == failed["id"] and cancelled["attempts"] == 2
         current = client.get(POLICY).raise_for_status().json()
         client.put(POLICY, json={**current, "enabled": True}).raise_for_status()
         # 后一个任务成功返回意味着串行的上一个结果已经完成处理，不能只在释放前断言。
-        fresh = _task(client, upload(client, payload), "succeeded")
+        fresh = wait_task(client, upload(client, payload), "succeeded")
         assert fresh["result_count"] == 2
-        assert _task(client, url, "cancelled") == cancelled
+        assert wait_task(client, url, "cancelled") == cancelled
         assert (
             client.get(f"{API}/records", params={"processing_id": str(failed["id"])})
             .raise_for_status()
