@@ -106,6 +106,21 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/ear-openapi-$(date +%Y%m%
 
 ## 提交前验收
 
+首次开发用 `uv sync --locked`，再在自己的克隆中执行 `uv run --locked pre-commit install`。多个工作树共用 Git 钩子，已有团队钩子时不要覆盖。可用 `uv run --locked pre-commit run --all-files` 独立验收。[钩子](.pre-commit-config.yaml)检查大文件、冲突标记、JSON/TOML/YAML、文件结尾、空白、锁定的 Ruff、[本地文档链接和 JSON 示例](tools/check_docs.py)及暂存区凭据。文档检查以 Git 已跟踪的文件为准，覆盖行内相对链接和 Markdown ATX 标题，不请求外网。首次初始化钩子需要网络及 Go 工具链。
+
+[CI](.github/workflows/ci.yml) 在面向 `dev`、`main`、重写审阅分支的 PR 及 `dev`、`main` 的推送上运行，不按路径跳过。`static` 跑钩子、整份检出的 Gitleaks、静态检查；`database` 跑全套隔离数据库测试和独立重启；`tenon` 构建固定修订的公开宿主、受限解码器，并执行完整 D–G3 回归（含跨租期和 30 分钟解码，转写使用明确标注的协议替身）。任何上游失败、取消或跳过都不能使 `check` 通过。不包含模型权重、真实音频、SSH 或发布步骤。分支规则和人工审核独立生效。
+
+独立的 Developer Preview 源码随 `dev` 合入，使用各自的 [Ruff](developer-preview/ruff.toml) 和 [Pyright](developer-preview/pyrightconfig.json) 配置，不能用 Server 的 Python 3.14 语法取代它的 Python 3.11 兼容要求。仅在重写审阅分支确实没有预览入口时暂不运行预览；对 `dev`、`main` 的合并候选必须同时具备两套源码。预览位于工作树时还要执行：
+
+```sh
+uv run --locked pyright --project developer-preview
+# TENON 为已构建的 Tenon M9 可执行文件的绝对路径
+(cd developer-preview && uv run --no-project --python 3.11 python preview.py check)
+(cd developer-preview && uv run --no-project --python 3.11 python tenon/check.py "$TENON")
+```
+
+[CODEOWNERS](.github/CODEOWNERS) 是建议的交叉审阅范围，不等同于本人批准；PR 使用目标分支现有的责任人规则。不得用本地测试结论替代远端 `check` 或独立审核。分支合并和服务部署分开审批，合并不等于升级实例或迁移存储。
+
 1. 运行以下命令，确认 Ruff 代码检查、格式检查、Pyright 严格类型检查和自动化测试全部通过：
 
    ```sh

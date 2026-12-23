@@ -6,7 +6,7 @@
 
 需要 Linux、非 root 账号、可执行的私有临时目录、Python 3.14、uv、Docker `postgres:17-alpine`、[Tenon M9](https://github.com/Echo-As-Record/tenon-host/commit/73e655823b8fc178b4cf33254bab43d500bbdc90) Release。G2 使用两套不同职责的工具：
 
-1. **运行时**：复用 [Ear 既有受限构建脚本](https://github.com/Echo-As-Record/Echo-As-Record/blob/26563fb584af16a3d98e507a71804cced6a80e8c/modules/preprocessing/recording/runtime/build_decoder.py)。对照该固定提交取脚本和[构建说明](https://github.com/Echo-As-Record/Echo-As-Record/blob/26563fb584af16a3d98e507a71804cced6a80e8c/modules/preprocessing/recording/runtime/decoder.md)；在构建机上指定新的绝对输出目录运行 `python3 build_decoder.py --output /path/to/new-bundle`。脚本校验上游 FFmpeg 7.1.6 和 musl 1.2.6 源码、静态链接和协议清单；已备好对应归档时可加 `--sources /path/to/archives`。保留整套源码和许可证。模块仅依赖其中的 `bin/ffmpeg` 和 `bin/ffprobe`；不能直接换成开放文件、HTTP 等协议的系统版本。
+1. **运行时**：在构建机的 Server 根目录，使用仓库内的[受限构建脚本](../tools/build_decoder.py)和新输出目录运行 `python3 -IB tools/build_decoder.py --output /path/to/new-bundle`。需要 Linux x86-64 或 ARM64、Python 3.12+、GCC、Make、binutils；[原构建说明](https://github.com/Echo-As-Record/Echo-As-Record/blob/26563fb584af16a3d98e507a71804cced6a80e8c/modules/preprocessing/recording/runtime/decoder.md)仅供溯源。脚本校验上游 FFmpeg 7.1.6 和 musl 1.2.6 源码、静态链接和协议清单；已备好对应归档时可加 `--sources /path/to/archives`。保留整套源码和许可证。模块仅依赖其中的 `bin/ffmpeg` 和 `bin/ffprobe`；不能直接换成开放文件、HTTP 等协议的系统版本。
 2. **仅测试**：另备可信的、能编码 AAC-LC 的完整 FFmpeg（验收使用 7.1.6）。只用于把本程序合成的 PCM WAV 编为 M4A，不随处理模块装配。编码器和受限解码器不要混用。
 
 在 Server 根目录运行：
