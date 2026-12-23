@@ -1,5 +1,6 @@
 """Exercise the preview with disposable packages and real subprocess pipes."""
 
+import json
 import os
 import subprocess
 import sys
@@ -118,6 +119,42 @@ class PreviewTest(unittest.TestCase):
         self.assertEqual(self.invoke({"demo.input": first, "demo.other": second}), {"saved": True})
         first.assert_called_once_with("read", {"text": "示例🎶"})
         second.assert_called_once_with("save", {"value": 5})
+
+    def test_helper_attaches_invoke_id_to_each_nested_call(self) -> None:
+        # Stand in for the host: success alone cannot distinguish an unmarked root call.
+        self.helper(
+            """
+            def handler(method, args, call):
+                call('demo.input', 'read', {})
+                return call('demo.input', 'read', {})
+            """,
+            _PACKAGE + _INPUT,
+        )
+        dep = {"service": "demo.input", "bindings": [{"id": "b1"}]}
+        init = {"protocol": "1.0", "dependencies": [dep]}
+        invoke = {"method": "run", "arguments": {}, "timeout_ms": 5000}
+        frames = [
+            {"id": 1, "method": "tenon.initialize", "params": init},
+            {"id": 1, "result": {}},
+            {"id": 47, "method": "tenon.invoke", "params": invoke},
+            {"id": 2, "result": {}},
+            {"id": 3, "result": {"ok": True}},
+            {"id": 48, "method": "tenon.shutdown", "params": {}},
+        ]
+        wire = "".join(json.dumps({"jsonrpc": "2.0", **f}) + "\n" for f in frames)
+        child = subprocess.run(
+            [sys.executable, "main.py"],
+            cwd=self.root,
+            input=wire.encode(),
+            capture_output=True,
+            timeout=5,
+            check=True,
+        )
+        _, _, first, second, reply, _ = map(json.loads, child.stdout.splitlines())
+        for number, call in enumerate((first, second), 2):
+            self.assertEqual((call["method"], call["id"]), ("tenon.call", number))
+            self.assertEqual(call["params"].get("parent_id"), 47)
+        self.assertEqual((reply["id"], reply["result"]), (47, {"ok": True}))
 
     def test_reverse_call_before_ready_and_invalid_binding(self) -> None:
         self.package(
