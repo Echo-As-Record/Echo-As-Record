@@ -32,6 +32,8 @@ class RequestLimits:
             f"{API_PREFIX}/records/"
         ):
             limit = 512 * 1024
+        elif scope["method"] == "POST" and scope["path"] == f"{API_PREFIX}/app-calls":
+            limit = 256 * 1024
         length = Headers(scope=scope).get("content-length")
         if length is not None:
             if not length.isdecimal() or len(length) > 20:

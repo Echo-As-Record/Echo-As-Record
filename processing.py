@@ -103,46 +103,52 @@ def access(
     db: Database, user_id: int, processor: Processor, change: Access | None = None
 ) -> Access:
     with db.connect() as conn:
-        key = (user_id, processor.id)
-        if change is None:
-            row = conn.execute(
-                "SELECT enabled, policy_revision FROM processor_access WHERE user_id=%s AND processor=%s",
-                key,
-            ).fetchone()
-            return (
-                Access.model_validate(row)
-                if row
-                else Access(enabled=False, policy_revision=None)
-            )
-        revision = uuid7()
-        if change.policy_revision is None:
-            row = conn.execute(
-                """INSERT INTO processor_access(user_id,processor,enabled,policy_revision)
-                VALUES (%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING enabled, policy_revision""",
-                (*key, change.enabled, revision),
-            ).fetchone()
-        else:
-            row = conn.execute(
-                """UPDATE processor_access SET enabled=%s,
-                policy_revision=CASE WHEN enabled=%s THEN policy_revision ELSE %s END
-                WHERE user_id=%s AND processor=%s AND policy_revision=%s RETURNING enabled,policy_revision""",
-                (
-                    change.enabled,
-                    change.enabled,
-                    revision,
-                    *key,
-                    change.policy_revision,
-                ),
-            ).fetchone()
-        if row is None:
-            raise ApiError(STALE)
-        if not change.enabled:
-            conn.execute(
-                """UPDATE processing_tasks SET status='cancelled', claim_id=NULL, lease_until=NULL, updated_at=clock_timestamp()
-                WHERE user_id=%s AND processor=%s AND status IN ('queued','running')""",
-                key,
-            )
-        return Access.model_validate(row)
+        return access_in_transaction(conn, user_id, processor, change)
+
+
+def access_in_transaction(
+    conn: Connection[DictRow], user_id: int, processor: Processor, change: Access | None
+) -> Access:
+    key = (user_id, processor.id)
+    if change is None:
+        row = conn.execute(
+            "SELECT enabled, policy_revision FROM processor_access WHERE user_id=%s AND processor=%s",
+            key,
+        ).fetchone()
+        return (
+            Access.model_validate(row)
+            if row
+            else Access(enabled=False, policy_revision=None)
+        )
+    revision = uuid7()
+    if change.policy_revision is None:
+        row = conn.execute(
+            """INSERT INTO processor_access(user_id,processor,enabled,policy_revision)
+            VALUES (%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING enabled, policy_revision""",
+            (*key, change.enabled, revision),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            """UPDATE processor_access SET enabled=%s,
+            policy_revision=CASE WHEN enabled=%s THEN policy_revision ELSE %s END
+            WHERE user_id=%s AND processor=%s AND policy_revision=%s RETURNING enabled,policy_revision""",
+            (
+                change.enabled,
+                change.enabled,
+                revision,
+                *key,
+                change.policy_revision,
+            ),
+        ).fetchone()
+    if row is None:
+        raise ApiError(STALE)
+    if not change.enabled:
+        conn.execute(
+            """UPDATE processing_tasks SET status='cancelled', claim_id=NULL, lease_until=NULL, updated_at=clock_timestamp()
+            WHERE user_id=%s AND processor=%s AND status IN ('queued','running')""",
+            key,
+        )
+    return Access.model_validate(row)
 
 
 def _enqueue(

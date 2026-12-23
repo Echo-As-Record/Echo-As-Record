@@ -1,0 +1,669 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Ear D3 review · dated-list profile 1 (proposal)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "type",
+    "id",
+    "title",
+    "requires",
+    "filters",
+    "content",
+    "actions",
+    "document",
+    "calls"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "type": {
+      "const": "Page"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
+      "maxLength": 64
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80
+    },
+    "requires": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
+        "maxLength": 64
+      },
+      "minItems": 1,
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "filters": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/date"
+      },
+      "minItems": 1,
+      "maxItems": 1
+    },
+    "content": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/section"
+      },
+      "minItems": 1,
+      "maxItems": 1
+    },
+    "actions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/action"
+      },
+      "minItems": 3,
+      "maxItems": 5
+    },
+    "document": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "list_field"
+      ],
+      "properties": {
+        "source": {
+          "type": "string",
+          "pattern": "^data\\.load\\.[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
+          "maxLength": 74
+        },
+        "list_field": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
+          "maxLength": 64
+        },
+        "generation": {
+          "type": "string",
+          "pattern": "^data\\.load\\.[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
+          "maxLength": 74
+        }
+      }
+    },
+    "calls": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "index",
+        "load",
+        "save"
+      ],
+      "properties": {
+        "index": {
+          "$ref": "#/$defs/index"
+        },
+        "load": {
+          "$ref": "#/$defs/load"
+        },
+        "save": {
+          "$ref": "#/$defs/save"
+        },
+        "delete": {
+          "$ref": "#/$defs/delete"
+        },
+        "generate": {
+          "$ref": "#/$defs/generate"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "text": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "bind",
+        "format",
+        "role"
+      ],
+      "properties": {
+        "type": {
+          "const": "Text"
+        },
+        "bind": {
+          "type": "string",
+          "pattern": "^item\\.[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
+          "maxLength": 69
+        },
+        "format": {
+          "enum": [
+            "plain",
+            "markdown"
+          ]
+        },
+        "role": {
+          "enum": [
+            "title",
+            "body"
+          ]
+        }
+      }
+    },
+    "field": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "bind",
+        "label",
+        "multiline",
+        "required",
+        "max_chars"
+      ],
+      "properties": {
+        "type": {
+          "const": "TextField"
+        },
+        "bind": {
+          "type": "string",
+          "pattern": "^item\\.[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
+          "maxLength": 69
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "multiline": {
+          "type": "boolean"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "max_chars": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65536
+        }
+      }
+    },
+    "list": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "bind",
+        "read",
+        "edit",
+        "operations"
+      ],
+      "properties": {
+        "type": {
+          "const": "List"
+        },
+        "bind": {
+          "type": "string",
+          "pattern": "^draft\\.[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
+          "maxLength": 70
+        },
+        "key": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
+          "maxLength": 64
+        },
+        "read": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/text"
+          },
+          "minItems": 1,
+          "maxItems": 8
+        },
+        "edit": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/field"
+          },
+          "minItems": 1,
+          "maxItems": 8
+        },
+        "operations": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "add",
+              "remove",
+              "move"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 3,
+          "uniqueItems": true
+        }
+      }
+    },
+    "section": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "title",
+        "content"
+      ],
+      "properties": {
+        "type": {
+          "const": "Section"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "content": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/list"
+          },
+          "minItems": 1,
+          "maxItems": 1
+        }
+      }
+    },
+    "date": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "label",
+        "bind",
+        "marks"
+      ],
+      "properties": {
+        "type": {
+          "const": "DatePicker"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "bind": {
+          "const": "view.date"
+        },
+        "marks": {
+          "type": "string",
+          "pattern": "^data\\.index\\.[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
+          "maxLength": 75
+        }
+      }
+    },
+    "condition": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "flag",
+            "is"
+          ],
+          "properties": {
+            "flag": {
+              "enum": [
+                "exists",
+                "editing",
+                "dirty",
+                "running",
+                "saving",
+                "conflict",
+                "valid"
+              ]
+            },
+            "is": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "op"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "pattern": "^(?:view\\.date|data\\.(?:load|index)(?:\\.[a-z][a-z0-9]*(?:_[a-z0-9]+)*){1,3})$",
+              "maxLength": 210
+            },
+            "op": {
+              "const": "empty"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "op",
+            "value"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "pattern": "^(?:view\\.date|data\\.(?:load|index)(?:\\.[a-z][a-z0-9]*(?:_[a-z0-9]+)*){1,3})$",
+              "maxLength": 210
+            },
+            "op": {
+              "const": "eq"
+            },
+            "value": {
+              "type": [
+                "boolean",
+                "string",
+                "null"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "id",
+        "label",
+        "intent",
+        "priority",
+        "destructive"
+      ],
+      "properties": {
+        "type": {
+          "const": "Action"
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
+          "maxLength": 64
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "intent": {
+          "enum": [
+            "edit",
+            "discard",
+            "save",
+            "delete",
+            "generate"
+          ]
+        },
+        "priority": {
+          "enum": [
+            "primary",
+            "secondary"
+          ]
+        },
+        "destructive": {
+          "type": "boolean"
+        },
+        "when": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/condition"
+          },
+          "minItems": 1,
+          "maxItems": 4
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "intent": {
+                "enum": [
+                  "delete",
+                  "generate"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "destructive": {
+                "const": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "index": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "service",
+        "version",
+        "method",
+        "arguments"
+      ],
+      "properties": {
+        "service": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*\\.[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
+          "maxLength": 129
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)$",
+          "maxLength": 21
+        },
+        "method": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
+          "maxLength": 64
+        },
+        "arguments": {
+          "type": "object",
+          "minProperties": 2,
+          "maxProperties": 2,
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
+            "maxLength": 64
+          },
+          "additionalProperties": {
+            "enum": [
+              "view.start_date",
+              "view.end_date"
+            ]
+          }
+        }
+      }
+    },
+    "load": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "service",
+        "version",
+        "method",
+        "arguments"
+      ],
+      "properties": {
+        "service": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*\\.[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
+          "maxLength": 129
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)$",
+          "maxLength": 21
+        },
+        "method": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
+          "maxLength": 64
+        },
+        "arguments": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 1,
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
+            "maxLength": 64
+          },
+          "additionalProperties": {
+            "enum": [
+              "view.date"
+            ]
+          }
+        }
+      }
+    },
+    "save": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "service",
+        "version",
+        "method",
+        "arguments"
+      ],
+      "properties": {
+        "service": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*\\.[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
+          "maxLength": 129
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)$",
+          "maxLength": 21
+        },
+        "method": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
+          "maxLength": 64
+        },
+        "arguments": {
+          "type": "object",
+          "minProperties": 4,
+          "maxProperties": 4,
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
+            "maxLength": 64
+          },
+          "additionalProperties": {
+            "enum": [
+              "view.date",
+              "draft.id",
+              "draft.list",
+              "draft.base_revision"
+            ]
+          }
+        }
+      }
+    },
+    "delete": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "service",
+        "version",
+        "method",
+        "arguments"
+      ],
+      "properties": {
+        "service": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*\\.[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
+          "maxLength": 129
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)$",
+          "maxLength": 21
+        },
+        "method": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
+          "maxLength": 64
+        },
+        "arguments": {
+          "type": "object",
+          "minProperties": 3,
+          "maxProperties": 3,
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
+            "maxLength": 64
+          },
+          "additionalProperties": {
+            "enum": [
+              "view.date",
+              "data.id",
+              "data.revision"
+            ]
+          }
+        }
+      }
+    },
+    "generate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "service",
+        "version",
+        "method",
+        "arguments"
+      ],
+      "properties": {
+        "service": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*\\.[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
+          "maxLength": 129
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)$",
+          "maxLength": 21
+        },
+        "method": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
+          "maxLength": 64
+        },
+        "arguments": {
+          "type": "object",
+          "minProperties": 4,
+          "maxProperties": 4,
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
+            "maxLength": 64
+          },
+          "additionalProperties": {
+            "enum": [
+              "view.date",
+              "view.timezone",
+              "data.id",
+              "data.revision"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

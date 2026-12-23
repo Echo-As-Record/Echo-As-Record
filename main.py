@@ -11,6 +11,8 @@ import uvicorn
 from fastapi import APIRouter, Request, Response
 from pydantic import UUID7, BaseModel, Field, ValidationError
 
+from app_api import build_app_router
+from app_gateway import Gateway
 from auth import STORAGE_NOT_CONFIGURED, build_auth_router, create_admin
 from common import API_PREFIX, API_VERSION, SERVER_VERSION
 from config import AuthConfig, describe_config_errors, load_config
@@ -70,7 +72,9 @@ def live() -> HealthResponse:
     return HealthResponse(status="ok")
 
 
-def create_app(db: Database | None, auth: AuthConfig) -> EarAPI:
+def create_app(
+    db: Database | None, auth: AuthConfig, gateway: Gateway | None = None
+) -> EarAPI:
     service = EarAPI(
         responses=problem_responses(),
         title="Ear 服务端 API",
@@ -96,6 +100,9 @@ def create_app(db: Database | None, auth: AuthConfig) -> EarAPI:
     business.include_router(raw_router)
     business.include_router(record_router)
     business.include_router(processing_router)
+    business.include_router(
+        build_app_router(gateway or (Gateway(db, None) if db else None))
+    )
     service.include_router(business)
     return service
 
@@ -132,7 +139,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--upgrade-storage",
         action="store_true",
-        help="停服后将重写库从版本 1 或 2 升至 3，不启动服务",
+        help="停服后将重写库从版本 1、2 或 3 升至 4，不启动服务",
     )
     parser.add_argument(
         "--process-once",

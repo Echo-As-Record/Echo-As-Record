@@ -203,6 +203,7 @@ def _database(request: Request) -> Database:
 
 
 ActiveDatabase = Annotated[Database, Depends(_database)]
+SessionDigest = Annotated[bytes, Depends(_token_hash)]
 
 
 def current_user(

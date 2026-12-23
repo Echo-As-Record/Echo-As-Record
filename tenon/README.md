@@ -1,10 +1,10 @@
 # Ear 处理器接入 Tenon：本机验证
 
-**阶段 D 开发候选，不是共享实例部署说明。** 基于 [Ear #120](https://github.com/Echo-As-Record/Echo-As-Record/pull/120)，HTTP 仍是 `dev0-1`，存储仍为版本 3。本次使用 [Tenon #9](https://github.com/Echo-As-Record/tenon-host/pull/9) 的 `5df4cfd47b83031acfb92dee71f4d6e00ada0370` 加本地 M3–M8 修订补丁（SHA-256 `9377390fe058287c4586d5a948a547dd1c489a1c41a898f5aece4753a757ff2e`）。未修订的 M8 不提供本验收依赖的关闭诊断。Tenon `dev` 的 M2 不具备运行能力。
+**阶段 D 的处理器路径，现与阶段 E 共用 Core。** 基于 [Ear #121](https://github.com/Echo-As-Record/Echo-As-Record/pull/121)，HTTP 仍为 `dev0-1`，当前分支存储版本 4。请用 [Tenon #11](https://github.com/Echo-As-Record/tenon-host/pull/11) 已包含部署补充依赖的 `6443c1c8ba81f34c342a54c38241267248acc1f8`，旧版 M8 不识别新增的模块字段。应用验收另见[应用网关](apps.md)。
 
 ## 复现
 
-使用 Linux、Rust 1.91.1、Python 3.14、uv 和本机 Docker 的 `postgres:17-alpine`。在**新建、独立的 Tenon 工作树**取上述 PR 提交，先核对补丁摘要，执行一次 `git apply --check /path/to/Tenon-M3-M8-review.patch` 和 `git apply /path/to/Tenon-M3-M8-review.patch`（若使用已打补丁的 Tenon 源码则跳过），再构建：
+使用 Linux、Rust 1.91.1、Python 3.14、uv 和本机 Docker 的 `postgres:17-alpine`。在独立 Tenon 工作树取上述提交，再构建：
 
 ```sh
 CARGO_BUILD_JOBS=1 cargo build --locked
@@ -28,10 +28,10 @@ uv run --locked python tenon_integration.py --tenon /path/to/tenon-host/target/d
 
 | 模块 | 提供服务 | 消费依赖 | 负责的数据 |
 |---|---|---|---|
-| [ear.core.main](core/package.toml) | `ear.processing` 1.0 | `demo.processor` 1.0，Optional | 账号、HTTP、原件、任务、记录、策略 |
+| [ear.core.main](core/package.toml) | `ear.processing` 与 `ear.context` 1.0 | `demo.processor` 1.0，Optional | 账号、HTTP、原件、任务、记录、策略 |
 | [demo.conversation.main](conversation/package.toml) | `demo.processor` 1.0 | `ear.processing` 1.0，Required | 仅本次片段和计算中的候选结果 |
 
-Core 不依赖处理器 Ready 才能启动，反向读取不会造成必要依赖环。两端服务均为静态已知的开发契约，不需要 [补充依赖提案 #10](https://github.com/Echo-As-Record/tenon-host/issues/10)。模块选择绑定时按本次任务锁定的目标，而非取第一个提供者；服务目录中的同名提供者不代替原模块。
+Core 不依赖处理器 Ready 才能启动，反向读取不会造成必要依赖环。处理器路径两端服务均为静态已知的开发契约，只有应用路径依赖 [补充依赖提案 #10](https://github.com/Echo-As-Record/tenon-host/issues/10)。模块选择绑定时按本次任务锁定的目标，而非取第一个提供者；服务目录中的同名提供者不代替原模块。
 
 [装配器](../tenon_packages.py)只复制白名单内的源文件并生成本机 Python 入口，既不复制虚拟环境，也不复制配置。用 `uv run --locked python tenon_packages.py /path/to/new-directory` 可生成两个待审查的开发包。生成路径必须不存在；入口依赖这台机器上的构建解释器，移动或删除虚拟环境后要重新装配。Core 的宿主配置只接收 `config_path`，指向该模块独享的绝对 Ear 配置路径；只打开已初始化的回环实例，不初始化、不升级。处理器包只依赖 Python 标准库，不含 Core 的数据库代码、配置或凭据。Tenon 以同一系统用户运行受信任程序，**这是传参和业务权限边界，不是抵御恶意模块的文件系统沙箱**。
 
@@ -55,4 +55,4 @@ Core → PostgreSQL        : 校验授权及领取资格，整批提交记录与
 
 此路径仅支持 `demo.conversation.v1`，Tenon 单帧含换行最多 1 MiB，暂将原件限定为 **128 KiB UTF-8**，为 JSON 转义和信封留出空间。超过限制的匹配输入仍可完成原始数据上传，但该任务会失败，不截断、不拆成无限流。不要传真实聊天、凭据或音频。大文件需要单独的受控数据通道。
 
-这是受信的单处理器开发装配，尚无安装身份与账号授权的完整联动、第三方安装器、凭据托管、外发许可、生产故障监管或正式 App 网关。不能在复用原账号和队列的情况下自行替换安装包并假定授权会自动失效。处理器更新、卸载再安装和多提供者并发调度必须另行设计验证。
+本节是受信的单处理器开发装配。阶段 E 增加了 App 网关，但没有完成通用处理器安装与账号授权的完整联动、凭据托管、外发许可或生产故障监管。不能在复用原账号和队列的情况下自行替换安装包并假定授权会自动失效。处理器更新、卸载再安装和多提供者并发调度必须另行设计验证。

@@ -2,7 +2,7 @@
 
 适用于 Ear 服务端、EarRecorder 和 EAR Desktop。当前开发协议为 `dev0-1`，尚未发布正式版。
 
-**本分支实现范围：** `normal` 已提供注册、登录、当前用户、退出、原始数据上传、列表、详情和下载，以及[记录查询、修改和删除](#记录)。另有[处理任务开发入口](#处理任务)，原始数据删除和个人数据迁移尚未开放。未配置存储的 `mock` 实例只提供健康检查、服务信息及同版契约，业务请求返回 `503 storage-not-configured`，不能用于实测业务。示例中的共享 `instance_id` 仅用于 `mock`。具体接口、字段和示例见[目标实例的 OpenAPI](CONTRIBUTING.md#查阅-api)。各端按[跨端接口契约](EAR-Engineering-Standard.md#跨端接口契约)引用本文和对应版本的接口定义；设计取舍见[决策记录](DECISIONS.md)。
+**本分支实现范围：** `normal` 已提供注册、登录、当前用户、退出、原始数据上传、列表、详情和下载，以及[记录查询、修改和删除](#记录)。另有[处理任务](#处理任务)和[功能模块与应用](#功能模块与应用)开发入口，原始数据删除和个人数据迁移尚未开放。未配置存储的 `mock` 实例只提供健康检查、服务信息及同版契约，业务请求返回 `503 storage-not-configured`，不能用于实测业务。示例中的共享 `instance_id` 仅用于 `mock`。具体接口、字段和示例见[目标实例的 OpenAPI](CONTRIBUTING.md#查阅-api)。各端按[跨端接口契约](EAR-Engineering-Standard.md#跨端接口契约)引用本文和对应版本的接口定义；设计取舍见[决策记录](DECISIONS.md)。
 
 [路径](#1-路径与命名) · [请求与响应](#2-请求与响应) · [错误](#3-错误处理) · [数据类型](#4-通用数据类型) · [原始数据](#原始数据公共模型) · [列表查询](#5-列表查询) · [认证与权限](#6-身份认证与权限) · [可靠性](#7-可靠性与数据安全) · [兼容性](#8-接口演进与兼容性)
 
@@ -311,6 +311,70 @@ Content-Type: application/json
 `id` 对应记录的 `processing_id`，`raw_data_id` 是唯一来源；两个名称字段锁定最初模块与版本。`status` 为 `queued`、`running`、`succeeded`、`failed` 或 `cancelled`；`attempts` 为累计领取次数。`created_at` 是首次排队时间，`updated_at` 是最近状态变更时间。仅成功时 `result_count` 为提交时的非负记录数，**零条也是成功**，不含基础记录，不随后续手改和删除变化。用 `GET /records?processing_id=…` 查看当前剩余记录。
 
 只有失败时 `failure` 为安全分类：`source-unavailable`、`input-too-large`、`invalid-input`、`processor-unavailable`、`processor-failed`、`invalid-result`、`interrupted`。中断超过租期后的下一次执行器启动才会回收，不是实时状态。失败、取消或过期尝试不会残留部分记录；不自动重试，原件和之前成功批次不受影响。
+
+### 功能模块与应用
+
+**阶段 E 候选，未部署到共享实例。** 以下路径均省略 `/api/dev0-1`，使用当前用户 Bearer，不接受 `X-Preview-Account` 代替认证。先核对 `/info` 身份和 `normal` 模式；旧实例也可能支持同一版本但没有这些操作。目录、权限、页面和私有业务缓存全部按实例及账号隔离。
+
+| 方法与相对路径 | 成功和重试 |
+|---|---|
+| `GET /modules` | `200 {"modules":[…]}`，完整列表按模块 ID 升序，含未启用项。正常入口筛选已启用的 App；不可用不等于已移除。 |
+| `GET /modules/{installation_id}` | `200` 当前账号的单个目录项。`GET` 可重试。 |
+| `PUT /modules/{installation_id}/access` | `200` 新目录项。完整替换当前账号的启用与授权设置；超时或冲突先重读。 |
+| `GET /modules/{installation_id}/resources/{app_revision}/{key}` | `200` 当前交付中的静态资源。仅支持 `icon`（PNG）及 `default`、`desktop`、`phone`（JSON），没有该变体返回 404。图标在未启用时也可见，页面须启用。 |
+| `POST /app-calls` | `200` 直接返回应用业务对象；`202` 仅表示应用接受任务。读取和写入都走此路由。结果未知时按具体应用的幂等保证处理。 |
+
+#### 目录与授权
+
+- `id` 为完整模块名，`role` 为 `app`、`processor` 或保留的 `collector`；`name` 和 `version` 为显示名及模块版本。此版登记已有参考处理器和显式发布的单 App 包；未实现通用采集器安装。`installation_id` 是安装 UUIDv7，重启和连续升级保留、重装更换。`app_revision` 是交付 UUIDv7，重交付更换，不能与业务文档修订混用。预览中的 `delivery-r1` 等并非这里的真实 ID。
+- `enabled` 是该用户的开关。`availability` 取 `available`、`partial`、`unavailable`，表示导出服务在该目标模块的绑定覆盖；它不是业务健康检查或数据许可。未连接 Tenon 时目录仍可读，业务不可用。`icon` 是是否有图标。仅应用返回 `ui`（变体到 `schema_version`、`requires`）和 `exports`（服务、版本、方法、`slots` 和 `needs`）。先按平台选择对应变体，无该变体时用 `default`，不要为绕过能力或授权错误改选其他页面。
+- `requested_permissions` 为可申请权限，`granted_permissions` 为本人已批准集合。`egress_scopes` 逐项列出 ID、目标、用途和数据类别，`granted_scope_ids` 是实际批准的范围。未知能力不授权。`policy_revision` 是不透明字符串，绑定账号和交付，只比较相等；参考处理器仍与原处理器入口共用一个开关，两个入口的修订表示不可互换。
+- `records.read` 是本账号**全部记录，含未来新增类型**，不是原件下载、修改或外发许可。`raw_data.read_metadata`、`raw_data.read_content`、`model.invoke`、`data.egress`、`background.run` 分别代表元信息、已知 ID 文件、模型、指定外发范围和主动后台工作，不互相推导。本阶段仅实际提供 App 的受控记录读取；其余为策略声明和存储，不表示已开放对应服务。
+
+添加时可不授予任何能力；下例中修订须换成刚读取的实际值。`enabled`、`base_policy_revision` 和 `granted_permissions` 必填，`granted_scope_ids` 省略表示空集合。两个集合均不可重复、不可超出当前声明。只有授予 `data.egress` 时才必须且可以提交非空范围。
+
+```json
+{"enabled":true,"base_policy_revision":"example-policy-revision","granted_permissions":[],"granted_scope_ids":[]}
+```
+
+暂时停用应发送 `enabled=false` 和原授予；移除时应告知影响并同时清空两项集合。停用时只可减少权限，均不删除个人文档。系统级撤下是单独的管理操作。`409 policy-conflict` 后不能用最新修订静默重交旧授权。
+
+#### 应用调用及按需询问
+
+请求体为 UTF-8 JSON，最多 256 KiB。下例的 UUID 和方法以当前目录与页面为准。`arguments` 只放业务字段，禁止账号、令牌、绑定、上下文或交付身份等保留字段，包括嵌套对象。写入槽 `save/delete/generate` 需 UUIDv7 `request_id`，读取槽 `index/load` 不接受该字段。仅向同一安装、当前交付和通过校验的导出组合转发，不因存在同名服务而替换目标。
+
+```json
+{
+  "app_id":"ear.daily_report.main",
+  "installation_id":"019b0000-0000-7000-8000-000000000031",
+  "app_revision":"019b0000-0000-7000-8000-000000000032",
+  "service":"ear.reports","version":"1.0","method":"generate",
+  "arguments":{"date":"2026-12-21","timezone":"Asia/Shanghai","id":null,"base_revision":null,"request_id":"019b0000-0000-7000-8000-000000000033"}
+}
+```
+
+方法所需能力未授予时，Core 在转发前返回 `403 permission-denied`，可带以下 `permission_request` 扩展。**仅在用户明确操作时**，客户端重新核对当前账号、安装、交付和策略修订，按目录的 `exports[].needs[method]` 和范围详情显示申请原因。不能根据应用自报错误、显示文字或收到 403 就自动授权。用户确认后合并现有授予并提交完整策略，成功后由用户决定是否继续；取消则不改策略、不调用。未携带该扩展的 403 不作为自动弹窗依据。
+
+```json
+{
+  "type":"https://example.com/problems/permission-denied","title":"当前账号未授予所需权限","status":403,
+  "permission_request":{
+    "app_id":"ear.daily_report.main","installation_id":"019b0000-0000-7000-8000-000000000031",
+    "app_revision":"019b0000-0000-7000-8000-000000000032","policy_revision":"example-policy-revision",
+    "service":"ear.reports","method":"generate","missing_permissions":["records.read"],"missing_scope_ids":[]
+  }
+}
+```
+
+| 情况 | 客户端处理 |
+|---|---|
+| `401` / `403 module-disabled` | 暂停受保护访问，锁定旧账号或停用安装的视图及草稿。 |
+| `404 not-found` / `method-not-exported` / `409 app-revision-mismatch` | 核对目录，不复用旧页面或改投另一个模块；重装不是原安装。 |
+| `409 revision-conflict` / `request-conflict` | 业务基准过期或同一请求标识被用于不同参数，保留草稿并重新读取；不要自动改写新基准。 |
+| `422` / `413` / `415` | 检查参数、保留字段、内容长度和媒体类型。 |
+| `429 overloaded` / `502 invalid-app-result` / `503 service-unavailable` / `504 deadline-exceeded` / 断线 | 请求可能已执行，保留原快照核对；不得假设没有写入，不能换新 ID 自动重发。 |
+
+[页面与请求描述](tenon/apps.md)沿用 Preview 的受限 `dated_list` 子集。示例应用将相同用户分区同一写请求的回执保留 24 小时，重放前仍检查当前授权。日报示例的生成是本地同步摘录，返回 `200`，不是预览模拟任务或正式模型生成。幂等窗口和生成方式由实际业务契约确定，网关不替所有 App 提供统一的去重保证。
 
 ## 5. 列表查询
 

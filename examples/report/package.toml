@@ -1,0 +1,43 @@
+manifest_version = 1
+[package]
+namespace = "ear"
+id = "daily_report"
+version = "0.1.0"
+
+[[modules]]
+id = "main"
+name = "个人日报"
+version = "0.1.0"
+protocol = "1.0"
+command = ["./run"]
+
+[[modules.requires]]
+service = "ear.context"
+version = "1.0"
+optional = false
+
+[modules.provides]
+"ear.reports" = ["1.0"]
+
+[modules.extensions.ear]
+version = 1
+role = "app"
+permissions = ["records.read"]
+
+[modules.extensions.ear.app.ui]
+default = "report.page.json"
+
+[[modules.extensions.ear.app.exports]]
+service = "ear.reports"
+version = "1.0"
+methods = ["list", "get", "save", "delete", "generate"]
+
+[modules.extensions.ear.app.exports.slots]
+list = "index"
+get = "load"
+save = "save"
+delete = "delete"
+generate = "generate"
+
+[modules.extensions.ear.app.exports.needs.generate]
+permissions = ["records.read"]
