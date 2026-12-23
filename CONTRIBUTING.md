@@ -50,10 +50,38 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/ear-openapi-$(date +%Y%m%
 
 ## 按一次请求阅读代码
 
-1. [服务入口](main.py)从 TOML 选择文档模式或真实实例。[数据库](database.py)在初始化时执行[建表 SQL](schema.sql)，每个业务连接都要核对实例身份。
+1. [服务入口](main.py)从 TOML 选择文档模式或真实实例。[数据库](database.py)在初始化时执行[基础建表 SQL](schema.sql)和[记录建表 SQL](records.sql)，每个业务连接都要核对实例身份。
 2. [认证](auth.py)先看 `register` 和 `login`，再看 `_authenticate`、`_issue_session`、`current_user`。密码使用 Argon2id；服务端只保存随机令牌的 SHA-256 摘要。退出时按摘要删除，避免撤销同一设备后来签发的新令牌。
 3. [请求入口](request_limits.py)限制流量，[原始数据路由](raw_api.py)先鉴权，再解析 multipart 和[采集字段](raw_models.py)。[持久化](raw_storage.py)的 `save` 负责校验、同 ID 竞争、落盘和事务提交；[查询](raw_query.py)限定账号、比较事件区间并校验游标。下载先校验原件，再用同一文件句柄发送。
-4. 遇到异常，沿[统一处理器](errors.py)的 `register_error_handlers` 回看公开响应。`problem_responses` 从同一份定义生成 OpenAPI 示例，`EarAPI` 修正 FastAPI 附加模型默认的 JSON 媒体类型。修改框架依赖后须重新核查错误来源、multipart 临时文件释放以及流式下载依赖的关闭时机。
+4. [基础记录](record_base.py)只由新收件和显式升级创建。[记录路由](record_api.py)接收当前账号，[读写层](record_storage.py)锁定指定记录后比较修订、更新或删除。原始数据和记录复用[事件时间查询](event_query.py)；游标作用域包含资源名，不能串用。
+5. 遇到异常，沿[统一处理器](errors.py)的 `register_error_handlers` 回看公开响应。`problem_responses` 从同一份定义生成 OpenAPI 示例，`EarAPI` 修正 FastAPI 附加模型默认的 JSON 媒体类型。修改框架依赖后须重新核查错误来源、multipart 临时文件释放以及流式下载依赖的关闭时机。
+
+## 记录格式
+
+[记录模型](record_models.py)中的 `type` 是开放的业务分类，不运行时注册。`format` 是独立的、带版本的结构化记录格式，不根据原始数据同名字段推断。记录内容的编辑语义见[客户端契约](API-Standard.md#记录)。
+
+受信任安装事务可调用 `register_format`：同名同定义可重试，不同定义须换新名称。格式由 Core 永久保存，模块卸载不得删除它。没有面向客户端的注册、修改、删除或生产记录接口。以下是格式 `example.reading.v1` 的合成定义与数据：
+
+```json
+{
+  "schema": {
+    "type": "object",
+    "properties": {"count": {"type": "integer", "minimum": 0}},
+    "required": ["count"],
+    "additionalProperties": false
+  },
+  "template": "共 {count} 次。",
+  "data": {"count": 2},
+  "content": "共 2 次。"
+}
+```
+
+[格式校验和渲染](record_format.py)使用 JSON Schema 2020-12 的受限子集，不执行代码或访问外部资源：
+
+- 根为 `object`，可声明对应的 `$schema`。每个节点必须有单个 `type`，允许 `title` 和 `description`；对象允许 `properties`、由已声明字段构成的 `required`、布尔 `additionalProperties`（默认 `true`）。数组必须声明 `items`，可用 `minItems` 和 `maxItems`。
+- 标量支持 `string`、`boolean`、`integer`、`number` 和同类型非空 `enum`；字符串可限制 `minLength`、`maxLength`，数字可限制 `minimum`、`maximum`。拒绝未知关键字、引用、组合、正则和递归定义。
+- 模板以 `{字段名}` 引用顶层必填标量，不能使用属性、下标、格式表达式或括号转义。替换文本不二次解析；输出必须有非空白字符。定义的紧凑 UTF-8 JSON 与模板文本合计最多 64 KiB。定义和数据最多 16 层容器。限额按非 ASCII 字符不转义的紧凑编码计算，不受请求中缩进影响。
+- [格式测试](test_record_format.py)验证子集边界；[接口测试](test_record_api.py)中的合成处理批次来自数据库夹具，不表示处理器运行时已接入。[升级测试](test_record_upgrade.py)验证旧重写库的显式回填、冲突和回滚。
 
 ## 提交前验收
 
