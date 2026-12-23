@@ -5,6 +5,7 @@ from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from auth import STORAGE_NOT_CONFIGURED
+from common import API_PREFIX
 from errors import BAD_REQUEST, CONTENT_TOO_LARGE, problem_response
 
 
@@ -14,7 +15,7 @@ class RequestLimits:
         self.upload_limit = upload_limit
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or not scope["path"].startswith("/api/dev0-1/"):
+        if scope["type"] != "http" or not scope["path"].startswith(f"{API_PREFIX}/"):
             await self.app(scope, receive, send)
             return
         if self.upload_limit is None:
@@ -22,9 +23,15 @@ class RequestLimits:
             return
 
         # multipart 除原始文件外还需要容纳采集字段和分隔符。
-        limit = (
-            self.upload_limit + 128 * 1024 if scope["method"] == "PUT" else 16 * 1024
-        )
+        limit = 16 * 1024
+        if scope["method"] == "PUT" and scope["path"].startswith(
+            f"{API_PREFIX}/raw-data/"
+        ):
+            limit = self.upload_limit + 128 * 1024
+        elif scope["method"] == "PATCH" and scope["path"].startswith(
+            f"{API_PREFIX}/records/"
+        ):
+            limit = 512 * 1024
         length = Headers(scope=scope).get("content-length")
         if length is not None:
             if not length.isdecimal() or len(length) > 20:

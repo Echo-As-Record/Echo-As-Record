@@ -1,11 +1,17 @@
-"""HTTP 与数据库共用的标识符和绝对时间。"""
+"""API 版本及 HTTP 与数据库共用的标识符和绝对时间。"""
 
 import re
 from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
 
-from pydantic import UUID7, BeforeValidator, PlainSerializer, WithJsonSchema
+from pydantic import UUID7, BeforeValidator, Field, PlainSerializer, WithJsonSchema
+
+SERVER_VERSION = "0.1.0"
+API_VERSION = "dev0-1"
+API_PREFIX = f"/api/{API_VERSION}"
+
+UserID = Annotated[int, Field(strict=True, ge=1, le=2**63 - 1)]
 
 
 def _identifier(value: object) -> object:

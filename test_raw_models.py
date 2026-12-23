@@ -3,9 +3,11 @@ from unittest.mock import MagicMock
 
 from pydantic import ValidationError
 
+from auth import User
 from errors import ApiError
+from event_query import INVALID_CURSOR, INVALID_TIME_RANGE
 from raw_models import Capture, RawData, Receipt
-from raw_query import INVALID_CURSOR, INVALID_TIME_RANGE, RawQuery, list_raw_data
+from raw_query import RawQuery, list_raw_data
 
 _CAPTURE: dict[str, object] = {
     "id": "01941f29-7c00-7a31-8d92-34a6d38c1e71",
@@ -27,6 +29,19 @@ _ROW = {**_CAPTURE, "user_id": 1, "uploaded_at": "2026-12-17T12:00:00.001Z"}
 
 
 class CaptureTest(unittest.TestCase):
+    def test_user_id_is_a_strict_positive_bigint(self) -> None:
+        account = {"username": "alice", "display_name": "Alice", "is_admin": False}
+        for model, data, field in ((User, account, "id"), (RawData, _ROW, "user_id")):
+            for value in (1, 2**63 - 1):
+                with self.subTest(model=model, value=value):
+                    model.model_validate({**data, field: value})
+            for invalid in (True, "1", 1.0, 0, -1, 2**63):
+                with (
+                    self.subTest(model=model, value=invalid),
+                    self.assertRaises(ValidationError),
+                ):
+                    model.model_validate({**data, field: invalid})
+
     def test_capture_and_server_fields(self) -> None:
         data = RawData.model_validate(_ROW)
         self.assertEqual(RawData.model_validate(data.model_dump()), data)

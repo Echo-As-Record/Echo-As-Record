@@ -119,6 +119,13 @@ class EarAPI(FastAPI):
     def openapi(self) -> dict[str, Any]:
         """FastAPI 默认将附加模型放入 application/json，错误响应只使用 problem+json。"""
         schema = super().openapi()
+        # FastAPI 生成组件时把 maximum 转为 float，bigint 上界会被舍入为 2**63。
+        for model in schema.get("components", {}).get("schemas", {}).values():
+            for field in model.get("properties", {}).values():
+                if field.get("type") == "integer" and field.get("maximum") == float(
+                    2**63 - 1
+                ):
+                    field["maximum"] = 2**63 - 1
         for path in schema["paths"].values():
             for operation in path.values():
                 for response in operation.get("responses", {}).values():
@@ -168,6 +175,8 @@ _MESSAGES = {
     "extra_forbidden": "不允许提供此字段",
     "source_type_required": "提供来源 ID 时必须同时提供来源类别",
     "event_end_invalid": "结束时间必须晚于开始时间",
+    "invalid_content": "正文不能为空或超过 64 KiB",
+    "invalid_edit": "至少修改一个字段，且不能同时提交正文和结构化数据",
     "timezone_invalid": "必须是 IANA 时区名",
     "file_name_invalid": "必须是单个文件名",
 }

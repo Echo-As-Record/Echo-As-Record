@@ -46,6 +46,20 @@ class ApiContractTest(unittest.TestCase):
                     for example in problem["examples"].values():
                         self.assertEqual(example["value"]["status"], int(code))
 
+    def test_user_id_bounds_match(self) -> None:
+        models = app.openapi()["components"]["schemas"]
+        user_id = models["User"]["properties"]["id"]
+        owner_id = models["RawData"]["properties"]["user_id"]
+        for key in ("type", "minimum", "maximum"):
+            self.assertEqual(user_id.get(key), owner_id[key])
+
+        for field in (
+            user_id,
+            owner_id,
+            models["Receipt"]["properties"]["file_size_bytes"],
+        ):
+            self.assertEqual(field["maximum"], 2**63 - 1)
+
     def test_upload_and_download_contract(self) -> None:
         schema = app.openapi()
         item = "/api/dev0-1/raw-data/{raw_data_id}"

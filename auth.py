@@ -1,11 +1,9 @@
 import hashlib
-import math
 import re
 import secrets
 from collections.abc import Generator
 from contextlib import contextmanager
-from threading import BoundedSemaphore, Lock
-from time import monotonic
+from threading import BoundedSemaphore
 from typing import Annotated
 from uuid import UUID
 
@@ -22,7 +20,7 @@ from pydantic import (
     field_validator,
 )
 
-from common import Identifier, Timestamp
+from common import Identifier, Timestamp, UserID
 from config import AuthConfig
 from database import Database
 from errors import (
@@ -48,7 +46,7 @@ _bearer = HTTPBearer(auto_error=False, description="登录时获取的不透明�
 
 
 class User(BaseModel):
-    id: int = Field(gt=0, description="实例内永久用户编号", examples=[3])
+    id: UserID = Field(description="实例内永久用户编号", examples=[3])
     username: str = Field(description="小写登录名", examples=["alice"])
     display_name: str = Field(description="展示名，可重复", examples=["Alice"])
     is_admin: bool = Field(description="是否为实例管理员", examples=[False])
@@ -111,36 +109,6 @@ class LoginResponse(BaseModel):
         examples=["2027-03-18T00:00:00.000000Z"],
     )
     user: User = Field(description="签发时的用户快照")
-
-
-class _AttemptLimit:
-    """每个进程按来源和接口计数，另限制同时执行的 Argon2 操作占用的内存。"""
-
-    def __init__(self) -> None:
-        self.lock = Lock()
-        self.reset_at = monotonic() + 60
-        self.counts: dict[tuple[str, str], int] = {}
-        self.slots = BoundedSemaphore(2)
-
-    @contextmanager
-    def attempt(self, request: Request) -> Generator[None]:
-        key = (request.client.host if request.client else "", request.url.path)
-        with self.lock:
-            now = monotonic()
-            if now >= self.reset_at:
-                self.counts.clear()
-                self.reset_at = now + 60
-            count = self.counts.get(key, 0)
-            if count >= 10 or (not count and len(self.counts) >= 1024):
-                retry = math.ceil(self.reset_at - now)
-                raise HTTPException(429, headers={"Retry-After": str(retry)})
-            self.counts[key] = count + 1
-        if not self.slots.acquire(blocking=False):
-            raise HTTPException(429, headers={"Retry-After": "1"})
-        try:
-            yield
-        finally:
-            self.slots.release()
 
 
 def _create_user(db: Database, data: RegisterRequest, *, admin: bool) -> User | None:
@@ -258,7 +226,18 @@ CurrentUser = Annotated[User, Depends(current_user)]
 
 def build_auth_router(config: AuthConfig) -> APIRouter:
     router = APIRouter(tags=["账号与会话"])
-    limit = _AttemptLimit()
+    # 注册与登录共用两个名额，限制 Argon2 的并发内存开销。
+    slots = BoundedSemaphore(2)
+
+    @contextmanager
+    def password_slot() -> Generator[None]:
+        if not slots.acquire(blocking=False):
+            raise HTTPException(429, headers={"Retry-After": "1"})
+        try:
+            yield
+        finally:
+            slots.release()
+
     body_errors = (
         INVALID_JSON,
         BAD_REQUEST,
@@ -276,11 +255,14 @@ def build_auth_router(config: AuthConfig) -> APIRouter:
             *body_errors, REGISTRATION_DISABLED, USERNAME_TAKEN
         ),
     )
-    def register(request: Request, data: RegisterRequest, db: ActiveDatabase) -> User:
-        """默认关闭。无需认证，不绑定设备。超时后不要自动重试，重名不代表上次注册成功。"""
+    def register(data: RegisterRequest, db: ActiveDatabase) -> User:
+        """默认关闭。无需认证，不绑定设备。超时后不要自动重试，重名不代表上次注册成功。
+
+        注册与登录共享两个密码处理名额。并发已满时返回 429，遵守 Retry-After。
+        """
         if not config.registration_enabled:
             raise ApiError(REGISTRATION_DISABLED)
-        with limit.attempt(request):
+        with password_slot():
             user = _create_user(db, data, admin=False)
         if user is None:
             raise ApiError(USERNAME_TAKEN)
@@ -293,10 +275,13 @@ def build_auth_router(config: AuthConfig) -> APIRouter:
         responses=problem_responses(*body_errors, INVALID_CREDENTIALS),
     )
     def login(
-        request: Request, response: Response, data: LoginRequest, db: ActiveDatabase
+        response: Response, data: LoginRequest, db: ActiveDatabase
     ) -> LoginResponse:
-        """无需已有令牌。成功后替换同账号同设备的旧会话，失败时保留。超时可能已替换，不自动重试。"""
-        with limit.attempt(request):
+        """无需已有令牌。成功后替换同账号同设备的旧会话，失败时保留。超时可能已替换，不自动重试。
+
+        注册与登录共享两个密码处理名额。并发已满时返回 429，遵守 Retry-After。
+        """
+        with password_slot():
             user = _authenticate(db, data)
         response.headers["Cache-Control"] = "no-store"
         return _issue_session(db, user, data.device_id, config.session_days)

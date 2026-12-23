@@ -25,8 +25,9 @@ from errors import (
     ErrorDefinition,
     problem_responses,
 )
+from event_query import INVALID_CURSOR, INVALID_TIME_RANGE
 from raw_models import Capture, RawData, RawPage, Receipt
-from raw_query import INVALID_CURSOR, INVALID_TIME_RANGE, RawQuery, list_raw_data
+from raw_query import RawQuery, list_raw_data
 from raw_storage import (
     CONFLICT,
     HASH_MISMATCH,
