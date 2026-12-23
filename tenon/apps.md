@@ -17,7 +17,7 @@ uv run --locked python app_integration.py --tenon /path/to/tenon-host/target/deb
 
 ## 应用作者与部署者
 
-1. [日报清单](../examples/report/package.toml)和[曲单清单](../examples/rehearsal/package.toml)各声明一个普通 Tenon 模块。`modules.extensions.ear` 的 `version` 为整数 1，`role` 为 `app`，`permissions` 列出可能申请的能力而非默认授予。`ear.context` 1.0 是本阶段 App 必要的反向依赖。App 提供自己的业务服务，没有强制 `ear.app` 或通用业务 `invoke` 服务。
+1. [日报清单](../apps/daily_report/package.toml)和[曲单清单](../examples/rehearsal/package.toml)各声明一个普通 Tenon 模块。`modules.extensions.ear` 的 `version` 为整数 1，`role` 为 `app`，`permissions` 列出可能申请的能力而非默认授予。`ear.context` 1.0 是本阶段 App 必要的反向依赖。App 提供自己的业务服务，没有强制 `ear.app` 或通用业务 `invoke` 服务。
 2. `app.ui` 给出必选 `default` 和可选 `desktop`、`phone` 的 JSON 文件名；可选 `app.icon` 为静态 PNG。文件必须在包根、非链接，页面与图标各最多 128 KiB；图标只接受有限的 PNG 块、CRC 及不超过 512×512 的尺寸，客户端仍须安全解码。限制和能力见[页面 Schema](../app_schemas/page.schema.json)和[校验实现](../app_ui.py)。禁止外部 Schema、执行脚本和跨变体改变动作语义。
 3. `app.exports` 的 `service`、`version` 必须由本模块实际声明提供，`methods` 与 `slots` 的键相同，所用路由必须与页面一一对应。`needs.<方法>` 是本次操作的权限及外发范围子集，省略表示不要求额外授权。方法输入仍由业务所有者校验。外发范围由管理员审阅的 `egress_scopes` 提供，每项含 `id`、`target`、`purpose` 和 `categories`；本轮不执行任何模型或外发请求。
 4. [发布工具](../app_deploy.py)在稳定、受信任的专用目录工作。`stage` 复制完整包，拒绝链接和特殊文件，计算文件指纹并生成本次交付的随机证明。只交付经过检查的源目录，不能含开发机配置、凭据、个人资料或其他无关文件。输出目录必须不存在。**暂存成品含交付证明，不能公开或提交**。Tenon 和 Ear 必须使用同一份未改动的暂存成品；Core 运行时不扫描程序目录。
@@ -61,4 +61,4 @@ App  ── {status, body} ──► Core ── 对应 HTTP 状态及直接业�
 
 [网关](../app_gateway.py)只通过 Tenon 当前绑定发送随机句柄，不先发送业务输入。每次请求只有一个短期句柄，限 10 秒、最多 32 个在途；解析核对当前安装证明、实际调用模块、未过期会话、启用和策略修订，再锁定实际运行实例。`resolve` 只成功一次，不授予跨 App 委托。内部受保护读取仅支持 `records.read`，同时检查方法确实申请此能力及用户已授予。记录读取按当前账号重新查询，每页最多 20 条，结果过大需减小查询范围。请求结束、会话失效或策略/绑定变化后拒绝继续使用句柄。已经准入的操作可能完成，网络失败不代表事务回滚。
 
-[示例 App](../examples/dated_app.py)按 `subject` 将文档和 24 小时请求回执保存在自己的 SQLite 中；同一服务的不同模块没有共享该数据库。日报 `generate` 只是**同步的本地记录摘录实验**，按时区计算自然日边界，最多取五条内容，无模型、外发、定时任务或后台工作。不是正式日报生成器。已安装包均须可信；同一 OS 用户进程并非文件系统沙箱，交付证明用于检查错配，不保证能隔离恶意程序。真实部署审签、外发代理、后台权限执行、账号私有数据清除和在线安装协调仍未实现。
+[示例 App](../examples/dated_app.py)按 `subject` 将文档和 24 小时请求回执保存在自己的 SQLite 中；同一服务的不同模块没有共享该数据库。[独立日报](../apps/daily_report/README.md)现采用用户发起的异步任务和短期受限资格，按时区取自然日、回读任务结果，无模型、外发或定时任务。已安装包均须可信；同一 OS 用户进程并非文件系统沙箱，交付证明用于检查错配，不保证能隔离恶意程序。真实部署审签、外发代理、后台权限执行、账号私有数据清除和在线安装协调仍未实现。

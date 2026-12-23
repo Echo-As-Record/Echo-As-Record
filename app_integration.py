@@ -179,8 +179,24 @@ def exercise(
             denied["method"] == request["method"] and post(client, load)[doc] == updated
         )
         entry = access(client, entry, True, denied["missing_permissions"])
-        updated = post(client, request)
-        assert len(updated[column]) == 1 and post(client, request) == updated
+        receipt = post(client, request, 202)
+        assert receipt["status"] == "running" and receipt["task_id"]
+        generation = page["document"]["generation"].split(".")[-1]
+        deadline = time.monotonic() + 12
+        while True:
+            result = post(client, load)
+            state = result[generation]
+            if state["status"] != "running":
+                assert state["status"] == "idle", state
+                break
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        assert (
+            result[doc]["id"] == updated["id"]
+            and result[doc]["revision"] != updated["revision"]
+        )
+        updated = result[doc]
+        assert len(updated[column]) == 1 and post(client, request, 202) == receipt
         entry = access(client, entry, True, [])
         post(client, request, 403)
         assert post(client, load)[doc] == updated

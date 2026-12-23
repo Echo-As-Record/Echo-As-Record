@@ -94,6 +94,10 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/ear-openapi-$(date +%Y%m%
 
 从 [App 声明校验](app_deploy.py)和[目录及授权投影](app_catalog.py)进入，随后看 [HTTP 路由](app_api.py)、[实际实例与短期上下文](app_gateway.py)及[独立示例](examples/dated_app.py)。[接口、升级和权限反例](test_apps.py)随完整数据库套件运行，另按[应用联调](tenon/apps.md)启动真实子进程，不用 Mock 账号头。
 
+## 日报应用
+
+[独立日报入口](apps/daily_report/service.py)负责接受请求和异步执行，[私有任务表](apps/daily_report/store.py)与[共用文档操作](dated_documents.py)共同保证修订保护；[选择策略](apps/daily_report/selection.py)不访问外部服务。先运行 [单元和权限回归](test_daily_report.py)，然后按[完整演示](apps/daily_report/README.md)运行 [report_integration.py](report_integration.py)。HTML 是独立的[演示排版](report_demo.py)，不替代客户端验收。
+
 ## 提交前验收
 
 1. 运行以下命令，确认 Ruff 代码检查、格式检查、Pyright 严格类型检查和自动化测试全部通过：

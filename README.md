@@ -34,6 +34,16 @@ uv run --locked python app_integration.py --tenon /path/to/tenon-host/target/deb
 
 两份应用在独立子进程中运行，使用同一套页面映射和 HTTP 调用入口。验收还在不重新装配 Core 的情况下增加了随机服务名和同名提供者。只验证合成场景；正式客户端、外部模型与后台任务不在本阶段。独立 `main.py` 仍可管理目录和策略，但没有 Tenon 时不能转发应用业务。见[应用接口](API-Standard.md#功能模块与应用)。
 
+### 阶段 F：合成对话到个人日报
+
+使用与阶段 E 相同的宿主，在同一运行根启动三个独立模块，走实际上传、异步处理、授权、生成和重启回读。另建运行根验证手动修改、撤权与崩溃。可选导出离线 HTML；不是正式客户端截图。无需外部模型或已有实例。
+
+```sh
+uv run --locked python report_integration.py --tenon /path/to/tenon-host/target/debug/tenon
+```
+
+[日报独立装配与展示](apps/daily_report/README.md) · [客户端调用](API-Standard.md#个人日报)。
+
 ## 本地运行
 
 先复制[示例配置](config.example.toml)，只允许当前用户读取。默认监听 `127.0.0.1:8001`。

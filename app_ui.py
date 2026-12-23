@@ -13,6 +13,7 @@ _UNSAFE = {"__proto__", "prototype", "constructor"}
 _RESERVED = {
     "user_id",
     "user_context",
+    "task_context",
     "subject",
     "proof",
     "session",

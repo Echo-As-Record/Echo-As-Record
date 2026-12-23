@@ -24,6 +24,7 @@ from app_gateway import (
     CONFLICT,
     NOT_EXPORTED,
     REUSE,
+    RUNNING,
     TIMEOUT,
     Gateway,
 )
@@ -167,6 +168,7 @@ def build_app_router(gateway: Gateway | None) -> APIRouter:
                 NOT_EXPORTED,
                 CONFLICT,
                 REUSE,
+                RUNNING,
                 UNAVAILABLE,
                 BAD_RESULT,
                 TIMEOUT,

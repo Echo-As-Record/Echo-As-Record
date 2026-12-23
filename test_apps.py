@@ -28,13 +28,18 @@ from test_auth import CREDENTIALS, LOGIN, PASSWORD, bearer
 from test_raw_api import UploadCase
 
 EXAMPLES = Path(__file__).parent / "examples"
+REPORT = Path(__file__).parent / "apps/daily_report"
 MODULES = "/api/dev0-1/modules"
 CALL = "/api/dev0-1/app-calls"
 
 
 def prepare(folder: Path, name: str = "report", extra: str = "") -> Path:
     src = folder / "src"
-    shutil.copytree(EXAMPLES / name, src)
+    shutil.copytree(
+        REPORT if name == "report" else EXAMPLES / name,
+        src,
+        ignore=shutil.ignore_patterns("*.py", "__pycache__"),
+    )
     if extra:
         p = src / "package.toml"
         p.write_text(p.read_text().replace('permissions = ["records.read"]', extra, 1))
@@ -74,7 +79,7 @@ class AppContractTest(TestCase):
         self.assertNotIn("proof", str(schema["components"]["schemas"]["Module"]))
 
     def test_variant_and_hidden_identity(self) -> None:
-        delivery = inspect_package(EXAMPLES / "report")
+        delivery = inspect_package(REPORT)
         exports = [e.model_dump() for e in delivery.definition.exports or []]
         page = delivery.pages["default"]
         validate_pages({"default": page, "phone": page}, exports)
@@ -110,7 +115,9 @@ class AppContractTest(TestCase):
     def test_reject_unsafe_manifest_and_resources(self) -> None:
         with TemporaryDirectory() as d:
             src = Path(d) / "src"
-            shutil.copytree(EXAMPLES / "report", src)
+            shutil.copytree(
+                REPORT, src, ignore=shutil.ignore_patterns("*.py", "__pycache__")
+            )
             path = src / "package.toml"
             manifest = path.read_text()
             for change in (
@@ -256,7 +263,9 @@ class ModuleTest(UploadCase):
             + chunk(b"IEND", b"")
         )
         source = self.base / "icon-source"
-        shutil.copytree(EXAMPLES / "report", source)
+        shutil.copytree(
+            REPORT, source, ignore=shutil.ignore_patterns("*.py", "__pycache__")
+        )
         path = source / "package.toml"
         path.write_text(
             path.read_text().replace(
@@ -383,7 +392,9 @@ class ModuleTest(UploadCase):
         with self.assertRaises(ValueError):
             publish(self.db, folder, self.revision)
         src = self.base / "conflict"
-        shutil.copytree(EXAMPLES / "report", src)
+        shutil.copytree(
+            REPORT, src, ignore=shutil.ignore_patterns("*.py", "__pycache__")
+        )
         for file in src.iterdir():
             file.write_text(
                 file.read_text()
