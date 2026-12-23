@@ -10,9 +10,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid7
 
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from app_catalog import lookup
@@ -20,9 +21,11 @@ from app_deploy import inspect_package, publish, requirements, stage, withdraw
 from app_gateway import Context, Gateway
 from app_models import AppCall, Needs, Object
 from app_ui import validate_output, validate_pages
+from apps.daily_report.store import Reports, signature
 from auth import create_admin
+from config import AuthConfig
 from errors import ApiError
-from main import app
+from main import app, create_app
 from tenon_rpc import Link, Rejected
 from test_auth import CREDENTIALS, LOGIN, PASSWORD, bearer
 from test_raw_api import UploadCase
@@ -425,6 +428,80 @@ class ModuleTest(UploadCase):
         ).raise_for_status()
         self.assertFalse(self.entry()["enabled"])
         self.change(current, True, [], code=409)
+
+    def test_policy_conflict_after_committed_save_requires_readback(self) -> None:
+        # 只替换 Tenon 传输。让另一个客户端在日报落库之后、网关复核之前撤回读取记录权限。
+        entry = self.change(self.entry(), True, ["records.read"])
+        read = request(entry)
+        args: Object = {
+            "date": read["arguments"]["date"],
+            "id": str(uuid7()),
+            "base_revision": None,
+            "request_id": str(uuid7()),
+            "items": [{"id": str(uuid7()), "title": "合成样例", "content": "已保存"}],
+        }
+        save = read | {"method": "save", "arguments": args}
+        proof = json.loads((self.package / "ear-delivery.json").read_bytes())["proof"]
+        page = json.loads((self.package / "report.page.json").read_bytes())
+        link = MagicMock(spec=Link)
+        link.select.return_value = "bound"
+        gateway = Gateway(self.db, link)
+        committed: list[Object] = []
+
+        async def invoke(
+            binding: str, method: str, params: Object, *, target: tuple[str, str, str]
+        ) -> Object:
+            resolved = await gateway.resolve(
+                {
+                    "service": "ear.context",
+                    "version": "1.0",
+                    "method": "resolve",
+                    "arguments": params | {"proof": proof},
+                    "caller": {"module": entry["id"], "instance": "test-instance"},
+                }
+            )
+            subject, data = resolved["subject"], resolved["input"]
+            store = Reports(self.base / "report.sqlite3", page)
+            try:
+                if method == "get":
+                    return {"status": 200, "body": store.get(subject, data["date"])}
+                self.assertEqual(method, "save")
+                body = store.save(
+                    subject, method, data, signature(method, data), data["items"]
+                )
+                if not committed:
+                    self.change(entry, True, [])
+                committed.append(body)
+                return {"status": 200, "body": body}
+            finally:
+                store.db.close()
+
+        link.call = AsyncMock(side_effect=invoke)
+        with TestClient(create_app(self.db, AuthConfig(), gateway)) as client:
+            conflict = client.post(CALL, headers=self.headers, json=save)
+            self.assertEqual(conflict.status_code, 409)
+            self.assertTrue(conflict.json()["type"].endswith("/policy-conflict"))
+            self.assertNotIn("permission_request", conflict.json())
+            self.assertNotIn("已保存", conflict.text)
+            self.assertEqual(len(committed), 1)
+            current = self.entry()
+            self.assertTrue(current["enabled"])
+            self.assertEqual(current["granted_permissions"], [])
+            state = (
+                client.post(CALL, headers=self.headers, json=request(current))
+                .raise_for_status()
+                .json()
+            )
+            self.assertEqual(state["report"], committed[0])
+            self.assertEqual(state["report"]["items"], args["items"])
+            # 按日报自身的回执约定显式重放，不能创建新修订。
+            replay = (
+                client.post(CALL, headers=self.headers, json=save)
+                .raise_for_status()
+                .json()
+            )
+            self.assertEqual(replay, state["report"])
+            self.assertEqual(self.entry()["granted_permissions"], [])
 
     def test_cannot_resolve_wrong_module_proof_or_expired_context(self) -> None:
         entry = self.change(self.entry(), True, [])

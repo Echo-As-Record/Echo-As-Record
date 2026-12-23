@@ -371,6 +371,7 @@ Content-Type: application/json
 |---|---|
 | `401` / `403 module-disabled` | 暂停受保护访问，锁定旧账号或停用安装的视图及草稿。 |
 | `404 not-found` / `method-not-exported` / `409 app-revision-mismatch` | 核对目录，不复用旧页面或改投另一个模块；重装不是原安装。 |
+| `409 policy-conflict` | 应用可能已完成写入，网关在返回前复核策略或调用上下文时发现变化。按**结果未知**处理：保留原请求（含原 `request_id` 和参数）及草稿，重新核对实例、账号、目录中的安装、交付与授权。仍可访问时重读业务状态（日报用 `get` 核对 `report` 和 `generation`），否则锁定受保护内容。不要自动重新授权、换 ID 重发或覆盖。 |
 | `409 revision-conflict` / `request-conflict` | 业务基准过期或同一请求标识被用于不同参数，保留草稿并重新读取；不要自动改写新基准。 |
 | `422` / `413` / `415` | 检查参数、保留字段、内容长度和媒体类型。 |
 | `429 overloaded` / `502 invalid-app-result` / `503 service-unavailable` / `504 deadline-exceeded` / 断线 | 请求可能已执行，保留原快照核对；不得假设没有写入，不能换新 ID 自动重发。 |
