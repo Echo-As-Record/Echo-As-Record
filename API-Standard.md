@@ -20,7 +20,7 @@
 ```json
 {
   "instance_id": "019f24f4-3000-7c9d-8cfe-0c28ea8fbc24",
-  "server_version": "0.3.0",
+  "server_version": "0.4.0",
   "api_versions": ["dev0-1"],
   "mode": "mock"
 }
@@ -270,7 +270,7 @@ Content-Type: application/json
 
 ### 处理任务
 
-以下路径均以 `/api/dev0-1` 为前缀，使用当前用户 Bearer。请从模块目录发现已登记的处理器；`demo.conversation.main` 处理合成对话，`demo.audio.main` 校验音频原件的字节一致性，另行登记及授权的 `demo.segments.main` 解码和分段。只提供账号级处理开关与任务管理，不允许客户端指定任务所属用户、领取任务、提交记录或选择任意可执行程序。第三方模块不得使用用户令牌。此开关不是应用授权或通用安装协议。
+以下路径均以 `/api/dev0-1` 为前缀，使用当前用户 Bearer。请从模块目录发现已登记的处理器；`demo.conversation.main` 处理合成对话，`demo.audio.main` 校验音频原件的字节一致性，`demo.segments.main` 解码分段，`demo.speech.main` 为独立的短录音转写适配。只提供账号级处理开关与任务管理，不允许客户端指定任务所属用户、领取任务、提交记录或选择任意可执行程序。第三方模块不得使用用户令牌。此开关不是应用授权或通用安装协议。
 
 | 方法与相对路径 | `200` 响应和作用 |
 |---|---|
@@ -284,6 +284,7 @@ Content-Type: application/json
 
 - `demo.audio.main`：仅当 `type=audio`、`format=null`、`media_type` 为 `audio/mp4` 或 `audio/wav` 时匹配，`null` 不是通配符。处理上限为实例上传上限与 512 MiB 中的较小值。空原件处理失败，不改变上传回执。当前[校验模块](tenon/streams.md)核对长度和摘要，正常产生一条 `audio_integrity`、`evidence=computed` 的记录，沿用原始数据的起止时间和可空时区。**不表示音轨有效，不是转写文本**，不调用模型。未登记的处理器返回 404，无合格绑定时新任务排队。
 - `demo.segments.main`：与校验模块相同的类型、格式和媒体匹配，独立开关和批次。仅支持单音轨 AAC-LC M4A/MP4 或 PCM16 WAV、16–48 kHz、单/双声道，要求 `ended_at` 非空。上限取实例上传上限与 128 MiB 的较小值，时长 1 秒到 31 分钟。成功只产生一条 `audio_layout` / `computed` / `demo.audio_layout.v1` 结构化记录，**不是转写**。`data.segments` 的 `first_frame` 含、`after_frame` 不含，按 16 kHz 归一化帧计数，含绝对 `started_at`、`ended_at`。结束时间由实际呈现帧数决定，允许与原件采集时间有小幅偏差；[完整结构与容差](tenon/segments.md)。客户端不支持该格式时只显示正文，不用正文覆盖结构化数据。
+- `demo.speech.main`：独立安装和授权，匹配 G2 的输入类型，实际解码时长限 1–60 秒，超限不截断。读取 `GET /records?processing_id=…` 的全部页面。每条 `speech` 记录为 `demo.speech.v1` 结构化结果，`content` 来自 `data.text`，初始 `evidence=inferred`。`data.first_frame` 含、`data.after_frame` 不含，按原件归一化 16 kHz 帧计数，`data.model` 为模型标记；`data.speaker` 只在同批次的同一个 `data.window` 内有效，不能当成用户或声纹身份。全零窗允许零条，非全零窗的部分或空回复整批失败。支持编辑时请提交完整 `data` 和原修订，用户修改后为 `user_stated`。详见[授权与限制](tenon/speech/README.md)。
 - `demo.conversation.main`：仅当 `type=agent_conversation` 且 `format=demo.conversation.v1` 时匹配。对照片段是仅供开发的 UTF-8 JSON，最多 100 条消息。单次本地执行器支持最多 1 MiB；[Tenon 开发适配器](tenon/README.md)仅传递不超过 128 KiB 的小型文本片段。超出执行器上限的匹配任务返回 `input-too-large`，不改变上传回执。Tenon 服务暂无有效绑定时任务保持排队。严格匹配[预览合成格式](https://github.com/Echo-As-Record/Echo-As-Record/blob/810269f5550f90edd7644f9d2fc62fc3f8c40a08/developer-preview/schemas/example-conversation.schema.json)，拒绝重复键和消息 ID，消息时间在片段 `[started_at,ended_at)` 内。仅输出用户、助手发言，忽略工具消息；不读取本机聊天目录。请只上传合成数据。
 
 ```json
