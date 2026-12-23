@@ -126,7 +126,7 @@ class RecordUpgradeTest(TestCase):
                 [conn.execute(query).fetchall() for query in queries], before
             )
             self.assertEqual(
-                conn.execute("SELECT schema_version FROM ear_instance").fetchone(), (3,)
+                conn.execute("SELECT schema_version FROM ear_instance").fetchone(), (4,)
             )
             rows = conn.execute(
                 """SELECT user_id, raw_data_id, type, producer, evidence, processing_id,
@@ -193,6 +193,54 @@ class RecordUpgradeTest(TestCase):
             )
             self.assertEqual(
                 current.execute("SELECT * FROM processing_tasks").fetchall(), []
+            )
+
+    def test_v3_upgrade_keeps_processor_policy_and_queue(self) -> None:
+        with psycopg.connect(self.dsn) as conn:
+            for name in ("records.sql", "processing.sql"):
+                conn.execute(
+                    cast(
+                        LiteralString,
+                        Path(__file__).with_name(name).read_text(encoding="utf-8"),
+                    )
+                )
+            conn.execute("UPDATE ear_instance SET schema_version=3")
+            rev = uuid7()
+            conn.execute(
+                "INSERT INTO processor_access VALUES (1,'demo.conversation.main',true,%s)",
+                (rev,),
+            )
+            conn.execute(
+                """INSERT INTO processing_tasks(user_id,id,raw_data_id,processor,processor_version,policy_revision)
+                VALUES (1,%s,%s,'demo.conversation.main','0.1.0',%s)""",
+                (uuid7(), self.raw_id, rev),
+            )
+            before = conn.execute("SELECT * FROM processing_tasks").fetchall()
+        with self.assertRaises(ValueError):
+            open_database(self.storage, self.base)
+        db = open_database(self.storage, self.base, upgrade=True)
+        with db.connect() as conn:
+            installation = conn.execute(
+                "SELECT installation_id FROM module_installations"
+            ).fetchone()
+            self.assertIsNotNone(installation)
+            self.assertEqual(
+                conn.execute(
+                    "SELECT enabled, policy_revision FROM processor_access"
+                ).fetchall(),
+                [{"enabled": True, "policy_revision": rev}],
+            )
+        open_database(self.storage, self.base, upgrade=True)
+        with db.connect() as conn:
+            self.assertEqual(
+                conn.execute(
+                    "SELECT installation_id FROM module_installations"
+                ).fetchone(),
+                installation,
+            )
+        with psycopg.connect(self.dsn) as conn:
+            self.assertEqual(
+                conn.execute("SELECT * FROM processing_tasks").fetchall(), before
             )
 
     def test_live_reader_blocks_upgrade(self) -> None:

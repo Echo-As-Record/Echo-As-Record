@@ -1,4 +1,4 @@
-"""Tenon 1.0 开发适配器。只消费一个已声明的服务；不是宿主或通用 SDK。"""
+"""Tenon 1.0 开发适配器。按服务快照和明确目标选择绑定；不是宿主或通用 SDK。"""
 
 import asyncio
 import json
@@ -49,8 +49,10 @@ def _invalid_number(_: str) -> None:
 class Link:
     def __init__(self, reader: asyncio.StreamReader, dependency: str, provider: str):
         self.reader = reader
+        self.resources: Frame = {}
         self.dependency = dependency
         self.provider = provider
+        self.snapshots: dict[str, Frame] = {}
         self.revision = 0
         self.binding: str | None = None
         self.changed = asyncio.Event()
@@ -62,25 +64,42 @@ class Link:
         self.last_host_id = 0
         self.lock = asyncio.Lock()
 
+    def select(self, service: str, provider: str, version: str) -> str | None:
+        snapshot = self.snapshots.get(service)
+        if self.stopping.is_set() or snapshot is None:
+            return None
+        major, minor = map(int, version.split("."))
+        for binding in snapshot["bindings"]:
+            if binding["provider"] == provider:
+                provided, level = map(int, binding["version"].split("."))
+                if provided == major and level >= minor:
+                    return binding["id"]
+        return None
+
     def refresh(self, snapshot: Frame) -> None:
+        service = snapshot["service"]
+        revision = snapshot["revision"]
+        if type(revision) is not int or revision < 1 or not service:
+            raise ValueError("invalid dependency")
         if (
-            snapshot["service"] != self.dependency
-            or type(snapshot["revision"]) is not int
+            service in self.snapshots
+            and revision <= self.snapshots[service]["revision"]
         ):
-            raise ValueError("unexpected dependency")
-        if snapshot["revision"] <= self.revision:
             return
-        # 不按顺序选择同名服务，不把旧实例的工作转交给另一个提供者。
-        choices = [
-            b["id"]
-            for b in snapshot["bindings"]
-            if b["provider"] == self.provider and b["version"] == "1.0"
-        ]
-        if len(choices) > 1 or any(not isinstance(k, str) or not k for k in choices):
-            raise ValueError("ambiguous binding")
-        self.binding = choices[0] if choices else None
-        self.revision = snapshot["revision"]
-        self.changed.set()
+        providers: set[str] = set()
+        for b in snapshot["bindings"]:
+            if (
+                b["provider"] in providers
+                or not b["id"]
+                or not isinstance(b["id"], str)
+            ):
+                raise ValueError("ambiguous binding")
+            providers.add(b["provider"])
+        self.snapshots[service] = snapshot
+        if service == self.dependency:
+            self.binding = self.select(service, self.provider, "1.0")
+            self.revision = revision
+            self.changed.set()
 
     async def read(self) -> Frame:
         line = await self.reader.readuntil(b"\n")
@@ -135,6 +154,8 @@ class Link:
             self.pending.pop(i, None)
         if "error" in response:
             error = response["error"]
+            if error.get("code") == -32004:
+                raise Rejected("interrupted")
             kind = error.get("data", {}).get("type")
             if error.get("code") == -32020 and kind in (
                 "invalid-input",
@@ -142,6 +163,12 @@ class Link:
                 "source-unavailable",
                 "invalid-result",
                 "interrupted",
+                "revision-conflict",
+                "request-conflict",
+                "not-found",
+                "permission-denied",
+                "overloaded",
+                "service-unavailable",
             ):
                 raise Rejected(kind)
             raise Rejected()
@@ -150,9 +177,15 @@ class Link:
         return response["result"]
 
     async def call(
-        self, binding: str, method: str, arguments: Frame, *, parent: int | None = None
+        self,
+        binding: str,
+        method: str,
+        arguments: Frame,
+        *,
+        parent: int | None = None,
+        target: tuple[str, str, str] | None = None,
     ) -> Frame:
-        if binding != self.binding:
+        if binding != (self.binding if target is None else self.select(*target)):
             raise Rejected()
         params: Frame = {
             "binding": binding,
@@ -197,7 +230,7 @@ class Link:
                         job.cancel()
                 elif method == "tenon.invoke":
                     i = v["id"]
-                    if self.active:
+                    if len(self.active) >= 16:
                         await self.send(_error(i, "overloaded"))
                         continue
                     job = asyncio.create_task(self.respond(i, v["params"], handler))
@@ -234,8 +267,13 @@ class Link:
             or params["module"] != {"id": module, "version": version}
         ):
             raise ValueError("unexpected initialization")
-        (snapshot,) = params["dependencies"]
-        self.refresh(snapshot)
+        self.resources = params["resources"]
+        for snapshot in params["dependencies"]:
+            if snapshot["service"] in self.snapshots:
+                raise ValueError("duplicate dependency")
+            self.refresh(snapshot)
+        if self.dependency not in self.snapshots:
+            raise ValueError("missing declared dependency")
         await self.send({"id": init["id"], "result": {}})
         reader = asyncio.create_task(self.pump(handler))
         jobs: list[asyncio.Task[object]] = [reader]

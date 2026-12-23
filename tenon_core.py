@@ -8,6 +8,7 @@ from typing import cast
 
 import uvicorn
 
+from app_gateway import Gateway
 from common import SERVER_VERSION
 from config import load_config
 from database import Database, open_database
@@ -66,9 +67,10 @@ class Core:
         self.db = await asyncio.to_thread(
             open_database, config.storage, path.resolve().parent
         )
+        self.gateway = Gateway(self.db, self.link)
         self.server = uvicorn.Server(
             uvicorn.Config(
-                create_app(self.db, config.auth),
+                create_app(self.db, config.auth, self.gateway),
                 host=config.server.host,
                 port=config.server.port,
                 access_log=False,
@@ -85,6 +87,8 @@ class Core:
                 await asyncio.sleep(0.01)
 
     async def read(self, _i: int, params: Frame) -> Frame:
+        if params.get("service") == "ear.context":
+            return await self.gateway.resolve(params)
         ticket = self.ticket
         args = params["arguments"]
         if (

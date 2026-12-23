@@ -10,6 +10,8 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException
 
+from app_models import Missing
+
 PROBLEM_TYPE_PREFIX = "https://example.com/problems/"
 
 
@@ -29,8 +31,15 @@ class ErrorDefinition:
 class ApiError(Exception):
     """一次预期的业务错误。detail 只填写可公开的说明。"""
 
-    def __init__(self, definition: ErrorDefinition, detail: str | None = None) -> None:
+    def __init__(
+        self,
+        definition: ErrorDefinition,
+        detail: str | None = None,
+        *,
+        permission_request: Missing | None = None,
+    ) -> None:
         super().__init__(definition.title)
+        self.permission_request = permission_request
         self.definition = definition
         self.detail = detail
 
@@ -81,6 +90,10 @@ class Problem(BaseModel):
     title: str = Field(description="错误类型的中文短标题")
     status: int = Field(description="HTTP 状态码")
     detail: str | None = Field(default=None, description="本次错误的具体说明")
+    permission_request: Missing | None = Field(
+        default=None,
+        description="仅用于应用方法缺少权限；应从当前目录核对说明和外发范围",
+    )
     errors: list[BodyError | ParameterError] | None = Field(
         default=None, description="请求参数校验失败时的错误列表"
     )
@@ -144,6 +157,7 @@ def problem_response(
     definition: ErrorDefinition,
     *,
     detail: str | None = None,
+    permission_request: Missing | None = None,
     errors: list[BodyError | ParameterError] | None = None,
 ) -> JSONResponse:
     problem = Problem(
@@ -151,11 +165,12 @@ def problem_response(
         title=definition.title,
         status=definition.status,
         detail=detail,
+        permission_request=permission_request,
         errors=errors,
     )
     return JSONResponse(
         status_code=problem.status,
-        content=problem.model_dump(by_alias=True, exclude_none=True),
+        content=problem.model_dump(mode="json", by_alias=True, exclude_none=True),
         media_type="application/problem+json",
         headers={"Cache-Control": "no-store"},
     )
@@ -234,7 +249,9 @@ def register_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(ApiError)
     async def handle_api_error(_request: Request, exc: ApiError) -> JSONResponse:
-        response = problem_response(exc.definition, detail=exc.detail)
+        response = problem_response(
+            exc.definition, detail=exc.detail, permission_request=exc.permission_request
+        )
         if exc.definition.status == 401:
             response.headers["WWW-Authenticate"] = "Bearer"
         return response

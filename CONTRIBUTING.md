@@ -90,6 +90,10 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/ear-openapi-$(date +%Y%m%
 3. [对话处理器](conversation_processor.py)的输入仅为一份经摘要核对的字节串。参考实现是受信任的进程内函数，不是沙箱。[Tenon 模式](tenon/README.md)改为通过实际服务绑定调用独立处理器；两种模式都不能把函数入口或领取凭据公开为 HTTP。
 4. [处理入口](processing_api.py)、[任务表](processing.sql)、[并发和失败测试](test_processing.py)与[联调契约](API-Standard.md#处理任务)一起审阅。`--process-once` 不需要联网或调用模型。开发者只用独立合成实例。
 
+## 应用目录与路由
+
+从 [App 声明校验](app_deploy.py)和[目录及授权投影](app_catalog.py)进入，随后看 [HTTP 路由](app_api.py)、[实际实例与短期上下文](app_gateway.py)及[独立示例](examples/dated_app.py)。[接口、升级和权限反例](test_apps.py)随完整数据库套件运行，另按[应用联调](tenon/apps.md)启动真实子进程，不用 Mock 账号头。
+
 ## 提交前验收
 
 1. 运行以下命令，确认 Ruff 代码检查、格式检查、Pyright 严格类型检查和自动化测试全部通过：

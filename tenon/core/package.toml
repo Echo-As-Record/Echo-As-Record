@@ -10,9 +10,11 @@ id = "main"
 version = "0.1.0"
 protocol = "1.0"
 command = ["./run"]
+allow_additional_requires = true
 
 [modules.provides]
 "ear.processing" = ["1.0"]
+"ear.context" = ["1.0"]
 
 [[modules.requires]]
 service = "demo.processor"
