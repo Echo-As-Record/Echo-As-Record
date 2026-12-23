@@ -1,6 +1,7 @@
 """一次领取一件任务。解析在事务外完成；这里不启动进程、不向模块交付用户令牌。"""
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, Self
 from uuid import UUID, uuid7
@@ -13,7 +14,14 @@ from pydantic import BaseModel, ConfigDict, model_validator
 from common import Timestamp
 from database import Database
 from errors import ApiError
-from processing import PROCESSORS, Task
+from processing import (
+    AUDIO,
+    CONVERSATION,
+    PROCESSORS,
+    Task,
+    audio_delivery,
+    installation,
+)
 from raw_models import DataType, FormatName, RawData
 from raw_storage import verified_file
 from record_format import render_content
@@ -27,6 +35,7 @@ class Claim:
     task: Task
     claim_id: UUID
     policy_revision: UUID
+    delivery: tuple[UUID, UUID]
 
 
 class Result(BaseModel):
@@ -60,19 +69,30 @@ class Result(BaseModel):
         return self
 
 
-def claim_next(db: Database, processor: str | None = None) -> Claim | None:
+def recover_expired(db: Database, processor: str | None = None) -> int:
+    """独立清扫，不领取、不重新排队。单次执行器只清理自己能处理的类型。"""
     with db.connect() as conn:
-        # 中断不重放：后续领取时回收过期任务，显式重试仍沿用同一批次。
-        conn.execute("""UPDATE processing_tasks SET status='failed', failure='interrupted',
+        return conn.execute(
+            """UPDATE processing_tasks SET status='failed', failure='interrupted',
             claim_id=NULL, lease_until=NULL, updated_at=clock_timestamp()
-            WHERE status='running' AND lease_until <= clock_timestamp()""")
+            WHERE status='running' AND lease_until <= clock_timestamp()
+            AND (%s::text IS NULL OR processor=%s)""",
+            (processor, processor),
+        ).rowcount
+
+
+def claim_next(db: Database, processor: str = CONVERSATION.id) -> Claim | None:
+    with db.connect() as conn:
+        delivery = installation(conn, PROCESSORS[processor])
+        if delivery is None:
+            return None
         row = conn.execute(
             """UPDATE processing_tasks t SET status='running', claim_id=%s,
             lease_until=clock_timestamp()+interval '60 seconds',updated_at=clock_timestamp(),attempts=attempts+1
-            FROM (SELECT user_id,id FROM processing_tasks WHERE status='queued' AND (%s::text IS NULL OR processor=%s)
+            FROM (SELECT user_id,id FROM processing_tasks WHERE status='queued' AND processor=%s
                 ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED) q
             WHERE t.user_id=q.user_id AND t.id=q.id RETURNING t.*""",
-            (uuid7(), processor, processor),
+            (uuid7(), processor),
         ).fetchone()
         if row is None:
             return None
@@ -81,11 +101,15 @@ def claim_next(db: Database, processor: str | None = None) -> Claim | None:
             Task.model_validate(row),
             row["claim_id"],
             row["policy_revision"],
+            delivery,
         )
 
 
 def _authorized(conn: Connection[DictRow], claim: Claim) -> bool:
     # 与停用、手工请求统一锁序；旧租约在重试后也不能再提交。
+    processor = PROCESSORS.get(claim.task.processor)
+    if not processor or installation(conn, processor) != claim.delivery:
+        return False
     policy = conn.execute(
         """SELECT 1 FROM processor_access WHERE user_id=%s AND processor=%s
         AND enabled AND policy_revision=%s FOR SHARE""",
@@ -110,6 +134,37 @@ def _authorized(conn: Connection[DictRow], claim: Claim) -> bool:
         ).fetchone()
         is not None
     )
+
+
+def stream_authorized(db: Database, claim: Claim, proof: str | None = None) -> bool:
+    with db.connect() as conn:
+        if claim.task.processor != AUDIO.id or not _authorized(conn, claim):
+            return False
+        if proof is None:
+            return True
+        return (
+            conn.execute(
+                "SELECT 1 FROM used_deliveries WHERE digest=%s",
+                (audio_delivery(*claim.delivery, proof),),
+            ).fetchone()
+            is not None
+        )
+
+
+def renew(db: Database, claim: Claim, current: Callable[[], bool]) -> bool:
+    """不能续已过期/失效的尝试。进度和总时限由 Core 另外控制。"""
+    with db.connect() as conn:
+        if not _authorized(conn, claim) or not current():
+            return False
+        return (
+            conn.execute(
+                """UPDATE processing_tasks SET lease_until=clock_timestamp()+interval '60 seconds'
+            WHERE user_id=%s AND id=%s AND claim_id=%s AND status='running'
+            AND lease_until > clock_timestamp()""",
+                (claim.user_id, claim.task.id, claim.claim_id),
+            ).rowcount
+            == 1
+        )
 
 
 def authorized_source(db: Database, claim: Claim) -> RawData | None:
@@ -154,7 +209,12 @@ def _insert(
     )
 
 
-def finish(db: Database, claim: Claim, rows: list[dict[str, object]]) -> bool:
+def finish(
+    db: Database,
+    claim: Claim,
+    rows: list[dict[str, object]],
+    current: Callable[[], bool] | None = None,
+) -> bool:
     """一次提交所有记录与结果计数，返回 False 表示执行资格已失效。"""
     if (
         len(rows) > 100
@@ -174,11 +234,15 @@ def finish(db: Database, claim: Claim, rows: list[dict[str, object]]) -> bool:
             raise ValueError
         for item in items:
             _insert(conn, claim, item, raw["timezone"])
-        conn.execute(
+        changed = conn.execute(
             """UPDATE processing_tasks SET status='succeeded', result_count=%s,
-            claim_id=NULL, lease_until=NULL,updated_at=clock_timestamp() WHERE user_id=%s AND id=%s""",
-            (len(items), claim.user_id, claim.task.id),
+            claim_id=NULL, lease_until=NULL,updated_at=clock_timestamp() WHERE user_id=%s AND id=%s
+            AND claim_id=%s AND lease_until>clock_timestamp()""",
+            (len(items), claim.user_id, claim.task.id, claim.claim_id),
         )
+        if changed.rowcount != 1 or (current is not None and not current()):
+            conn.rollback()
+            return False
         return True
 
 
@@ -194,11 +258,16 @@ def fail_claim(db: Database, claim: Claim, reason: str) -> None:
 
 def run_once(db: Database) -> bool:
     """是否领到任务；单次业务成败由任务状态表述，不打印输入、输出或异常文本。"""
-    claim = claim_next(db)
+    recover_expired(db, CONVERSATION.id)
+    claim = claim_next(db, CONVERSATION.id)
     if claim is None:
         return False
     processor = PROCESSORS.get(claim.task.processor)
-    if processor is None or processor.version != claim.task.processor_version:
+    if (
+        processor is None
+        or processor.run is None
+        or processor.version != claim.task.processor_version
+    ):
         fail_claim(db, claim, "processor-unavailable")
         return True
     try:

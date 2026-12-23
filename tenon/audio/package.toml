@@ -1,0 +1,25 @@
+manifest_version = 1
+
+[package]
+namespace = "demo"
+id = "audio"
+version = "0.1.0"
+
+[[modules]]
+id = "main"
+name = "音频原件校验（不转写）"
+version = "0.1.0"
+protocol = "1.0"
+command = ["./run"]
+
+[modules.provides]
+"demo.audio_probe" = ["1.0"]
+
+[[modules.requires]]
+service = "ear.streams"
+version = "1.0"
+optional = false
+
+[modules.extensions.ear]
+version = 1
+role = "processor"

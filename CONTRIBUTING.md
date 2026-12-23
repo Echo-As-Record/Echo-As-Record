@@ -86,9 +86,11 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/ear-openapi-$(date +%Y%m%
 ## 处理器的调用边界
 
 1. [收件](raw_storage.py)在同一数据库事务依次写原始数据、基础记录和匹配的任务。[策略与排队](processing.py)只枚举静态受信适配器，账号、来源和策略来自 Core。无权限或不匹配时只保存原始数据和基础记录。
-2. [执行器](processing_worker.py)分为领取、校验读取、事务外计算、整批落库。`FOR UPDATE SKIP LOCKED` 避免竞争领取；60 秒租期只适用于当前短任务。确认写入前检查策略修订、账号、来源、版本和此次领取标识。所有记录和成功状态同事务；若提交结果未知，先核对状态，不能直接重跑。
+2. [执行器](processing_worker.py)分为领取、校验读取、事务外计算、整批落库。`FOR UPDATE SKIP LOCKED` 避免竞争领取；领取租期 60 秒，长任务以当前授权、领取身份与有限进度为条件续租。确认写入前检查策略修订、账号、来源、版本和此次领取标识。所有记录和成功状态同事务；若提交结果未知，先核对状态，不能直接重跑。
 3. [对话处理器](conversation_processor.py)的输入仅为一份经摘要核对的字节串。参考实现是受信任的进程内函数，不是沙箱。[Tenon 模式](tenon/README.md)改为通过实际服务绑定调用独立处理器；两种模式都不能把函数入口或领取凭据公开为 HTTP。
 4. [处理入口](processing_api.py)、[任务表](processing.sql)、[并发和失败测试](test_processing.py)与[联调契约](API-Standard.md#处理任务)一起审阅。`--process-once` 不需要联网或调用模型。开发者只用独立合成实例。
+
+5. [G1 长任务](tenon/streams.md)先读 [Core 分槽](tenon_core.py) 与 [会话和窗口](processing_stream.py)，再看 [独立处理器](tenon_audio.py)。用 [回归用例](test_streams.py) 核对拒绝条件，并运行完整 [真实宿主故障验收](stream_integration.py)，不能用 `--quick` 代替跨租期验证。
 
 ## 应用目录与路由
 

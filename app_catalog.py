@@ -9,7 +9,7 @@ from psycopg.rows import DictRow
 from app_models import AccessChange, Definition, Module, Object
 from database import Database
 from errors import NOT_FOUND, UNAUTHORIZED, VALIDATION_ERROR, ApiError, ErrorDefinition
-from processing import CONVERSATION, STALE, Access, access_in_transaction
+from processing import PROCESSORS, STALE, Access, access_in_transaction
 from tenon_rpc import Link
 
 DISABLED = ErrorDefinition("module-disabled", "此账号尚未启用该模块", 403)
@@ -40,8 +40,14 @@ class Installation:
             for e in exports
             if link and link.select(e.service, self.definition.id, e.version)
         )
-        if self.definition.id == CONVERSATION.id and link and link.binding:
-            count = 1
+        processor = PROCESSORS.get(self.definition.id)
+        if (
+            self.definition.role == "processor"
+            and processor
+            and link
+            and self.definition.version == processor.version
+        ):
+            count = int(link.select(processor.service, processor.id, "1.0") is not None)
         status = (
             "unavailable"
             if not count
@@ -153,12 +159,14 @@ def change_access(
             permissions - set(old.permissions) or scopes - set(old.scopes)
         ):
             raise ApiError(DENIED)
-        if old.definition.id == CONVERSATION.id:
+        if old.definition.role == "processor":
+            if old.definition.id not in PROCESSORS:
+                raise ApiError(NOT_FOUND)
             try:
                 access_in_transaction(
                     conn,
                     user,
-                    CONVERSATION,
+                    PROCESSORS[old.definition.id],
                     Access(
                         enabled=change.enabled, policy_revision=old.processor_revision
                     ),

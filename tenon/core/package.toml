@@ -3,11 +3,11 @@ manifest_version = 1
 [package]
 namespace = "ear"
 id = "core"
-version = "0.1.0"
+version = "0.2.0"
 
 [[modules]]
 id = "main"
-version = "0.1.0"
+version = "0.2.0"
 protocol = "1.0"
 command = ["./run"]
 allow_additional_requires = true
@@ -15,8 +15,14 @@ allow_additional_requires = true
 [modules.provides]
 "ear.processing" = ["1.0"]
 "ear.context" = ["1.0"]
+"ear.streams" = ["1.0"]
 
 [[modules.requires]]
 service = "demo.processor"
+version = "1.0"
+optional = true
+
+[[modules.requires]]
+service = "demo.audio_probe"
 version = "1.0"
 optional = true

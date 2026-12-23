@@ -34,7 +34,7 @@ class InfoResponse(BaseModel):
         description="正常模式为持久实例标识；Mock 仅为共享占位值。"
     )
     server_version: str = Field(
-        description="服务端软件版本，不用于协议协商。", examples=["0.1.0"]
+        description="服务端软件版本，不用于协议协商。", examples=[SERVER_VERSION]
     )
     api_versions: list[str] = Field(
         description="支持的协议版本，顺序无关。客户端按自身偏好精确匹配。",

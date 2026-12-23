@@ -14,8 +14,16 @@ from config import load_config
 from database import Database, open_database
 from errors import ApiError
 from main import create_app
-from processing import CONVERSATION
-from processing_worker import Claim, authorized_source, claim_next, fail_claim, finish
+from processing import AUDIO, CONVERSATION, Processor
+from processing_stream import StreamLane
+from processing_worker import (
+    Claim,
+    authorized_source,
+    claim_next,
+    fail_claim,
+    finish,
+    recover_expired,
+)
 from raw_storage import verified_file
 from tenon_rpc import Frame, Link, Rejected, connect
 
@@ -68,6 +76,7 @@ class Core:
             open_database, config.storage, path.resolve().parent
         )
         self.gateway = Gateway(self.db, self.link)
+        self.streams = StreamLane(self.db, self.link)
         self.server = uvicorn.Server(
             uvicorn.Config(
                 create_app(self.db, config.auth, self.gateway),
@@ -89,6 +98,8 @@ class Core:
     async def read(self, _i: int, params: Frame) -> Frame:
         if params.get("service") == "ear.context":
             return await self.gateway.resolve(params)
+        if params.get("service") == "ear.streams":
+            return await self.streams.invoke(params)
         ticket = self.ticket
         args = params["arguments"]
         if (
@@ -133,7 +144,16 @@ class Core:
             ):
                 raise Rejected("invalid-result")
             rows = cast(list[dict[str, object]], result["records"])
-            await asyncio.to_thread(finish, self.db, claim, rows)
+
+            def current() -> bool:
+                return (
+                    self.ticket is ticket
+                    and self.link.binding == binding
+                    and not self.link.stopping.is_set()
+                )
+
+            if not await asyncio.to_thread(finish, self.db, claim, rows, current):
+                raise Rejected("interrupted")
         except Rejected as exc:
             await asyncio.to_thread(fail_claim, self.db, claim, exc.kind)
         except ValueError, TypeError, RecursionError, LookupError:
@@ -141,20 +161,41 @@ class Core:
         finally:
             self.ticket = None
 
+    async def _lane(self, processor: Processor) -> None:
+        # 一个受信适配器一个槽；只在其准确目标有授权绑定时领取。
+        while not self.link.stopping.is_set():
+            binding = self.link.select(processor.service, processor.id, "1.0")
+            if binding is not None:
+                claim = await asyncio.to_thread(claim_next, self.db, processor.id)
+                if claim is not None:
+                    if processor == CONVERSATION:
+                        await self.dispatch(claim, binding)
+                    else:
+                        await self.streams.dispatch(claim, binding)
+                    continue
+            await asyncio.sleep(0.5)
+
+    async def _recover(self) -> None:
+        while not self.link.stopping.is_set():
+            await asyncio.to_thread(recover_expired, self.db)
+            await asyncio.sleep(5)
+
     async def work(self) -> None:
         assert self.http is not None
-        while not self.http.done() and not self.link.stopping.is_set():
-            self.link.changed.clear()
-            binding = self.link.binding
-            if binding is not None:
-                claim = await asyncio.to_thread(claim_next, self.db, CONVERSATION.id)
-                if claim is not None:
-                    await self.dispatch(claim, binding)
-                    continue
-            try:
-                await asyncio.wait_for(self.link.changed.wait(), timeout=0.5)
-            except TimeoutError:
-                pass
+        tasks = [
+            asyncio.create_task(self._lane(item)) for item in (CONVERSATION, AUDIO)
+        ]
+        tasks.append(asyncio.create_task(self._recover()))
+        try:
+            done, _ = await asyncio.wait(
+                [*tasks, self.http], return_when=asyncio.FIRST_COMPLETED
+            )
+            for task in done:
+                task.result()
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def close(self) -> None:
         if self.http is not None:

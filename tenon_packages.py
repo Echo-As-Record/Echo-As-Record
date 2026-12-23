@@ -1,6 +1,8 @@
-"""在新的输出目录装配两份本地源码包；不读取实例配置，也不安装或启动服务。"""
+"""在新的输出目录装配本地源码包；不读取实例配置，也不安装或启动服务。"""
 
 import argparse
+import json
+import secrets
 import shlex
 import shutil
 import sys
@@ -22,6 +24,7 @@ CORE_FILES = (
     "main.py",
     "processing.py",
     "processing_api.py",
+    "processing_stream.py",
     "processing_worker.py",
     "raw_api.py",
     "raw_models.py",
@@ -64,6 +67,25 @@ def build(output: Path) -> None:
             f"#!/bin/sh\nexec {python} {flags} ./{entry}\n", encoding="utf-8"
         )
         runner.chmod(0o700)
+
+
+def build_audio(target: Path) -> None:
+    """装配一次交付；包含私有证明，不能公开。"""
+    from app_deploy import STAMP, fingerprint
+
+    target.mkdir(mode=0o700)
+    for file in ("tenon_audio.py", "tenon_rpc.py"):
+        shutil.copyfile(ROOT / file, target / file)
+    shutil.copyfile(ROOT / "tenon/audio/package.toml", target / "package.toml")
+    runner = target / "run"
+    runner.write_text(
+        f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -B -E -S -u ./tenon_audio.py\n",
+        encoding="utf-8",
+    )
+    runner.chmod(0o700)
+    stamp = {"proof": secrets.token_hex(32), "fingerprint": fingerprint(target)}
+    (target / STAMP).write_text(json.dumps(stamp), encoding="utf-8")
+    (target / STAMP).chmod(0o600)
 
 
 def build_daily(target: Path) -> None:
@@ -117,12 +139,17 @@ if __name__ == "__main__":
     parser.add_argument(
         "--daily-only", action="store_true", help="只输出一份日报交付包"
     )
+    parser.add_argument(
+        "--audio", action="store_true", help="额外装配独立音频校验模块，不做语音识别"
+    )
     args = parser.parse_args()
     if args.daily_only:
-        if args.examples:
-            parser.error("--daily-only 与 --examples 互斥")
+        if args.examples or args.audio:
+            parser.error("--daily-only 与 --examples、--audio 互斥")
         build_daily(args.output)
     else:
         build(args.output)
     if args.examples:
         build_examples(args.output)
+    if args.audio:
+        build_audio(args.output / "audio")
