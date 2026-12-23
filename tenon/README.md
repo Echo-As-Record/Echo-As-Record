@@ -1,6 +1,6 @@
 # Ear 处理器接入 Tenon：本机验证
 
-**阶段 D 的对话处理路径，与应用和 [G1 音频校验](streams.md) 共用 Core 0.2.0。** 基于 [Ear #121](https://github.com/Echo-As-Record/Echo-As-Record/pull/121)，HTTP 仍为 `dev0-1`，当前分支存储版本 4。请用 [Tenon M9](https://github.com/Echo-As-Record/tenon-host/pull/13) 已合并修订 `73e655823b8fc178b4cf33254bab43d500bbdc90`，旧版 M8 不识别新增的模块字段。应用验收另见[应用网关](apps.md)。
+**阶段 D 的对话处理路径，与应用、[G1 音频校验](streams.md) 和 [G2 解码分段](segments.md) 共用 Core 0.3.0。** 基于 [Ear #121](https://github.com/Echo-As-Record/Echo-As-Record/pull/121)，HTTP 仍为 `dev0-1`，当前分支存储版本 4。请用 [Tenon M9](https://github.com/Echo-As-Record/tenon-host/pull/13) 已合并修订 `73e655823b8fc178b4cf33254bab43d500bbdc90`，旧版 M8 不识别新增的模块字段。应用验收另见[应用网关](apps.md)。
 
 ## 复现
 
@@ -28,13 +28,14 @@ uv run --locked python tenon_integration.py --tenon /path/to/tenon-host/target/d
 
 | 模块 | 提供服务 | 消费依赖 | 负责的数据 |
 |---|---|---|---|
-| [ear.core.main](core/package.toml) | `ear.processing`、`ear.context` 和 `ear.streams` 1.0 | `demo.processor`、`demo.audio_probe` 1.0，均 Optional | 账号、HTTP、原件、任务、记录、策略 |
+| [ear.core.main](core/package.toml) | `ear.processing`、`ear.context`、`ear.streams` 和 `ear.decode_input` 1.0 | `demo.processor`、`demo.audio_probe`、`demo.audio_segments` 1.0，均 Optional | 账号、HTTP、原件、任务、记录、策略 |
 | [demo.conversation.main](conversation/package.toml) | `demo.processor` 1.0 | `ear.processing` 1.0，Required | 仅本次片段和计算中的候选结果 |
 | [demo.audio.main](audio/package.toml)（可选） | `demo.audio_probe` 1.0 | `ear.streams` 1.0，Required | 逐窗核验字节与临时候选，不转写 |
+| [demo.segments.main](segments/package.toml)（可选） | `demo.audio_segments` 1.0 | `ear.decode_input` 1.0，Required | 受限 FFmpeg 本机解码、PCM 分段和时间索引，不转写 |
 
 Core 不依赖处理器 Ready 才能启动，反向读取不会造成必要依赖环。处理器路径两端服务均为静态已知的开发契约，只有应用路径依赖 [补充依赖提案 #10](https://github.com/Echo-As-Record/tenon-host/issues/10)。模块选择绑定时按本次任务锁定的目标，而非取第一个提供者；服务目录中的同名提供者不代替原模块。
 
-[装配器](../tenon_packages.py)只复制白名单内的源文件并生成本机 Python 入口，既不复制虚拟环境，也不复制配置。用 `uv run --locked python tenon_packages.py /path/to/new-directory` 可生成两个待审查的开发包。生成路径必须不存在；入口依赖这台机器上的构建解释器，移动或删除虚拟环境后要重新装配。Core 的宿主配置只接收 `config_path`，指向该模块独享的绝对 Ear 配置路径；只打开已初始化的回环实例，不初始化、不升级。处理器包只依赖 Python 标准库，不含 Core 的数据库代码、配置或凭据。Tenon 以同一系统用户运行受信任程序，**这是传参和业务权限边界，不是抵御恶意模块的文件系统沙箱**。
+[装配器](../tenon_packages.py)只复制白名单内的源文件并生成本机 Python 入口，既不复制虚拟环境，也不复制配置。用 `uv run --locked python tenon_packages.py /path/to/new-directory` 可生成两个待审查的开发包。生成路径必须不存在；入口依赖这台机器上的构建解释器，移动或删除虚拟环境后要重新装配。Core 的宿主配置只接收 `config_path`，指向该模块独享的绝对 Ear 配置路径；只打开已初始化的回环实例，不初始化、不升级。对话和校验处理器包只依赖 Python 标准库，不含 Core 的数据库代码、配置或凭据。Tenon 以同一系统用户运行受信任程序，**这是传参和业务权限边界，不是抵御恶意模块的文件系统沙箱**。
 
 ## 一次对话处理的时序
 

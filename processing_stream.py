@@ -2,6 +2,7 @@
 
 import asyncio
 import hmac
+import json
 import os
 import re
 import secrets
@@ -11,11 +12,13 @@ import time
 from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import IO, cast
 
+import audio_layout
 from database import Database
 from errors import ApiError
-from processing import AUDIO
+from processing import AUDIO, SEGMENTS, Processor
 from processing_worker import (
     Claim,
     Result,
@@ -29,7 +32,6 @@ from raw_models import RawData
 from raw_storage import verified_file
 from tenon_rpc import Frame, Link, Rejected
 
-TARGET = (AUDIO.service, AUDIO.id, "1.0")
 WINDOW = 1024 * 1024
 WINDOW_TTL = 5.0
 STALLED = 45.0
@@ -55,13 +57,22 @@ class Window:
 
 class Attempt:
     def __init__(
-        self, db: Database, link: Link, claim: Claim, binding: str, raw: RawData
+        self,
+        db: Database,
+        link: Link,
+        claim: Claim,
+        binding: str,
+        raw: RawData,
+        processor: Processor = AUDIO,
     ):
         self.db = db
         self.link = link
         self.claim = claim
         self.binding = binding
         self.raw = raw
+        self.processor = processor
+        self.target = (processor.service, processor.id, "1.0")
+        self.decoding = False
         self.ticket = secrets.token_urlsafe(32)
         self.handle = secrets.token_urlsafe(32)
         self.instance: str | None = None
@@ -83,7 +94,7 @@ class Attempt:
         return (
             not self.closed
             and not self.link.stopping.is_set()
-            and self.link.select(*TARGET) == self.binding
+            and self.link.select(*self.target) == self.binding
             and now < self.deadline
             and now - self.last_progress < STALLED
             and (self.window is None or now < self.window.deadline)
@@ -110,9 +121,9 @@ class Attempt:
         args = params["arguments"]
         method = params["method"]
         if (
-            params["service"] != "ear.streams"
+            params["service"] != self.processor.stream_service
             or params["version"] != "1.0"
-            or caller["module"] != AUDIO.id
+            or caller["module"] != self.processor.id
             or not isinstance(instance, str)
             or not instance
             or not isinstance(args, dict)
@@ -136,6 +147,9 @@ class Attempt:
                 fields = self.raw.model_dump(
                     mode="json", include={"started_at", "ended_at", "file_size_bytes"}
                 )
+                if self.processor == SEGMENTS:
+                    fields["media_type"] = self.raw.media_type
+                    fields["tolerance_us"] = self.tolerance_us()
                 return {"handle": self.handle, **fields}
         if instance != self.instance or args.get("handle") != self.handle:
             raise Rejected()
@@ -176,13 +190,35 @@ class Attempt:
                     "key": self.window.key.hex(),
                     "size": size,
                 }
+            if self.processor == SEGMENTS:
+                if (
+                    method == "decode"
+                    and set(args) == {"handle", "size", "sha256"}
+                    and not self.decoding
+                ):
+                    if not self.received(args):
+                        self.abort("invalid-result")
+                        raise Rejected("invalid-result")
+                    self.decoding = True
+                    self.last_progress = time.monotonic()
+                    return {"admitted": True}
+                if method == "check" and self.decoding and set(args) == {"handle"}:
+                    return {}
+                if (
+                    method == "fail"
+                    and set(args) == {"handle", "reason"}
+                    and args["reason"]
+                    in ("invalid-input", "interrupted", "processor-failed")
+                ):
+                    self.abort(args["reason"])
+                    return {}
             if method == "fail" and set(args) == {"handle"}:
                 self.abort("processor-failed")
                 return {}
             if method == "complete":
                 try:
                     self.rows = self.validate(args)
-                except TypeError, ValueError, KeyError:
+                except TypeError, ValueError, KeyError, OverflowError:
                     self.abort("invalid-result")
                     raise Rejected("invalid-result") from None
                 self.done.set()
@@ -190,14 +226,52 @@ class Attempt:
                 return {"received": True}
             raise Rejected()
 
-    def validate(self, args: Frame) -> list[dict[str, object]]:
+    def tolerance_us(self) -> int:
+        return (
+            200_000
+            if self.raw.source_type in ("phone", "desktop")
+            and self.raw.media_type == "audio/mp4"
+            else 1_000
+        )
+
+    def received(self, args: Frame) -> bool:
+        return (
+            self.position == self.raw.file_size_bytes
+            and self.window is None
+            and type(args["size"]) is int
+            and args["size"] == self.position
+            and args["sha256"] == self.raw.sha256
+        )
+
+    def _validate_layout(self, rows: list[object]) -> None:
+        if not self.decoding or len(rows) != 1 or self.raw.ended_at is None:
+            raise ValueError
+        item = Result.model_validate(rows[0])
         if (
-            set(args) != {"handle", "size", "sha256", "records"}
-            or self.position != self.raw.file_size_bytes
-            or self.window is not None
-            or type(args["size"]) is not int
-            or args["size"] != self.position
-            or args["sha256"] != self.raw.sha256
+            item.type != "audio_layout"
+            or item.format != audio_layout.FORMAT
+            or item.evidence != "computed"
+            or not item.data
+        ):
+            raise ValueError
+        frames = item.data.get("frames")
+        if type(frames) is not int:
+            raise ValueError
+        expected = audio_layout.layout(self.raw.started_at, frames)
+        end = self.raw.started_at + audio_layout.duration(frames)
+        if (
+            item.started_at != self.raw.started_at
+            or item.ended_at != end
+            or abs(self.raw.ended_at - end)
+            > timedelta(microseconds=self.tolerance_us())
+            or json.dumps(item.data, sort_keys=True, allow_nan=False)
+            != json.dumps(expected, sort_keys=True)
+        ):
+            raise ValueError
+
+    def validate(self, args: Frame) -> list[dict[str, object]]:
+        if set(args) != {"handle", "size", "sha256", "records"} or not self.received(
+            args
         ):
             raise ValueError
         # 0 或 1 条小结果；只约束类型、时间范围与证据，不把处理器的显示文案写进 Core。
@@ -205,6 +279,9 @@ class Attempt:
         if not isinstance(rows, list):
             raise TypeError
         rows = cast(list[object], rows)
+        if self.processor == SEGMENTS:
+            self._validate_layout(rows)
+            return cast(list[dict[str, object]], args["records"])
         if len(rows) > 1:
             raise ValueError
         if rows:
@@ -273,7 +350,7 @@ class Attempt:
             listener.bind("\0" + self.endpoint)
             listener.listen(4)
             result = await self.link.call(
-                self.binding, "start", {"ticket": self.ticket}, target=TARGET
+                self.binding, "start", {"ticket": self.ticket}, target=self.target
             )
             if (
                 set(result) != {"accepted"}
@@ -299,7 +376,8 @@ class Attempt:
 class StreamLane:
     """恰好一个长任务槽。短任务有自己的独立派发循环。"""
 
-    def __init__(self, db: Database, link: Link):
+    def __init__(self, db: Database, link: Link, processor: Processor = AUDIO):
+        self.processor = processor
         self.db = db
         self.link = link
         self.active: Attempt | None = None
@@ -313,18 +391,25 @@ class StreamLane:
         try:
             if (
                 self.active
-                or claim.task.processor != AUDIO.id
-                or claim.task.processor_version != AUDIO.version
+                or claim.task.processor != self.processor.id
+                or claim.task.processor_version != self.processor.version
             ):
                 raise Rejected("processor-unavailable")
             raw = await asyncio.to_thread(authorized_source, self.db, claim)
-            if not raw or not AUDIO.matches(raw):
+            if not raw or not self.processor.matches(raw):
                 raise Rejected("source-unavailable")
-            if raw.file_size_bytes == 0:
+            if raw.file_size_bytes == 0 or (
+                self.processor == SEGMENTS and raw.ended_at is None
+            ):
                 raise Rejected("invalid-input")
-            if raw.file_size_bytes > min(self.db.max_upload_bytes, 512 * 1024 * 1024):
+            cap = (
+                audio_layout.MAX_INPUT
+                if self.processor == SEGMENTS
+                else 512 * 1024 * 1024
+            )
+            if raw.file_size_bytes > min(self.db.max_upload_bytes, cap):
                 raise Rejected("input-too-large")
-            attempt = Attempt(self.db, self.link, claim, binding, raw)
+            attempt = Attempt(self.db, self.link, claim, binding, raw, self.processor)
             self.active = attempt
             try:
                 with ExitStack() as stack:

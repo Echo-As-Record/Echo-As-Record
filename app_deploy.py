@@ -19,11 +19,13 @@ from psycopg import Connection
 from psycopg.rows import DictRow
 from psycopg.types.json import Json
 
+import audio_layout
 from app_models import Definition, Object
 from app_ui import read_json, validate_pages
 from config import load_config
 from database import Database, open_database
-from processing import AUDIO, PROCESSORS, audio_delivery
+from processing import AUDIO, PROCESSORS, SEGMENTS, Processor, audio_delivery
+from record_storage import register_format
 
 STAMP = "ear-delivery.json"
 
@@ -156,6 +158,8 @@ def inspect_package(root: Path) -> Delivery:
                 "ear.streams",
                 "demo.processor",
                 AUDIO.service,
+                SEGMENTS.service,
+                SEGMENTS.stream_service,
             )
             or export.version not in module["provides"][export.service]
         ):
@@ -307,17 +311,38 @@ def withdraw(db: Database, installation: UUID, revision: UUID) -> None:
 
 
 def register_audio(db: Database, root: Path) -> tuple[UUID, UUID]:
-    """只登记本版校验包，不提供通用处理器替换或隐式授权继承。"""
+    return _register(db, root, AUDIO)
+
+
+def register_segments(db: Database, root: Path) -> tuple[UUID, UUID]:
+    return _register(db, root, SEGMENTS)
+
+
+def _register(db: Database, root: Path, processor: Processor) -> tuple[UUID, UUID]:
+    """两个固定处理器各自首次登记，不把校验授权扩大为解码授权。"""
+    segment = processor == SEGMENTS
+    name = "segments" if segment else "audio"
+    expected = {STAMP, "tenon_audio.py", "tenon_rpc.py", "package.toml", "run"}
+    if segment:
+        expected.update(
+            {
+                "tenon_segments.py",
+                "audio_layout.py",
+                "audio_container.py",
+                "audio_decoder.py",
+                "audio_child.py",
+                "decoder.json",
+            }
+        )
     if (
         root.is_symlink()
         or not root.is_dir()
-        or {p.name for p in root.iterdir()}
-        != {STAMP, "tenon_audio.py", "tenon_rpc.py", "package.toml", "run"}
+        or {p.name for p in root.iterdir()} != expected
     ):
         raise ValueError("unexpected audio package layout")
     stamp = read_json(resource(root, STAMP))
     proof = stamp["proof"]
-    manifest = Path(__file__).parent / "tenon/audio/package.toml"
+    manifest = Path(__file__).parent / "tenon" / name / "package.toml"
     if (
         not isinstance(proof, str)
         or not re.fullmatch("[0-9a-f]{64}", proof)
@@ -326,16 +351,20 @@ def register_audio(db: Database, root: Path) -> tuple[UUID, UUID]:
     ):
         raise ValueError("invalid audio delivery")
     definition = {
-        "id": AUDIO.id,
+        "id": processor.id,
         "role": "processor",
-        "version": AUDIO.version,
-        "name": "音频原件校验（不转写）",
+        "version": processor.version,
+        "name": "本机音频解码与分段（不转写）" if segment else "音频原件校验（不转写）",
     }
     with db.connect() as conn:
         conn.execute("LOCK TABLE module_installations IN SHARE ROW EXCLUSIVE MODE")
+        if segment:
+            register_format(
+                conn, audio_layout.FORMAT, audio_layout.schema(), audio_layout.TEMPLATE
+            )
         existing = conn.execute(
             "SELECT installation_id,app_revision,definition FROM module_installations WHERE id=%s",
-            (AUDIO.id,),
+            (processor.id,),
         ).fetchone()
         if existing:
             pair_id = (existing["installation_id"], existing["app_revision"])
@@ -349,7 +378,7 @@ def register_audio(db: Database, root: Path) -> tuple[UUID, UUID]:
                 return pair_id
             raise ValueError("audio delivery changed; manual review required")
         if conn.execute(
-            "SELECT 1 FROM processor_access WHERE processor=%s LIMIT 1", (AUDIO.id,)
+            "SELECT 1 FROM processor_access WHERE processor=%s LIMIT 1", (processor.id,)
         ).fetchone():
             raise ValueError("refusing to inherit processor access")
         identity, revision = uuid7(), uuid7()
@@ -360,7 +389,7 @@ def register_audio(db: Database, root: Path) -> tuple[UUID, UUID]:
         conn.execute(
             """INSERT INTO module_installations(id,installation_id,app_revision,definition,pages)
                         VALUES (%s,%s,%s,%s,'{}')""",
-            (AUDIO.id, identity, revision, Json(definition)),
+            (processor.id, identity, revision, Json(definition)),
         )
         return identity, revision
 
@@ -374,10 +403,16 @@ def main() -> None:
     prepare = sub.add_parser("stage")
     prepare.add_argument("source", type=Path)
     prepare.add_argument("output", type=Path)
-    for cmd in ("publish", "requirements", "withdraw", "register-audio"):
+    for cmd in (
+        "publish",
+        "requirements",
+        "withdraw",
+        "register-audio",
+        "register-segments",
+    ):
         parser = sub.add_parser(cmd)
         parser.add_argument("--config", type=Path, required=True)
-        if cmd == "register-audio":
+        if cmd in ("register-audio", "register-segments"):
             parser.add_argument("package", type=Path)
             parser.add_argument("--approve", action="store_true", required=True)
         elif cmd == "publish":
@@ -401,7 +436,9 @@ def main() -> None:
     if not config.storage:
         raise ValueError("missing storage")
     db = open_database(config.storage, args.config.resolve().parent)
-    if args.cmd == "register-audio":
+    if args.cmd == "register-segments":
+        print(*register_segments(db, args.package))
+    elif args.cmd == "register-audio":
         print(*register_audio(db, args.package))
     elif args.cmd == "publish":
         print(*publish(db, args.package, args.previous))
