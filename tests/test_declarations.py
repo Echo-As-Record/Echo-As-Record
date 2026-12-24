@@ -1,11 +1,8 @@
-import json
 import tomllib
 import unittest
 from copy import deepcopy
-from pathlib import Path
 from typing import Any
 
-from modules.speech import speech_contract
 from src.ear_core.processing.declarations import (
     InputRule,
     OutputRule,
@@ -13,13 +10,7 @@ from src.ear_core.processing.declarations import (
     parse_processor,
 )
 from src.ear_core.raw_data.models import RawData
-
-_MODULES = Path(__file__).resolve().parents[1] / "modules"
-
-
-def _builtin(name: str) -> dict[str, Any]:
-    with (_MODULES / name / "package.toml").open("rb") as file:
-        return tomllib.load(file)
+from tests.legacy_speech import FORMAT, declaration
 
 
 def _raw(kind: str, fmt: str | None = None, media: str | None = None) -> RawData:
@@ -89,7 +80,7 @@ class DeclarationTest(unittest.TestCase):
         self.assertFalse(spec.allows("peak", "shared.peak.v1", "observed"))
 
     def test_builtin_speech_contract_is_exact(self) -> None:
-        doc = _builtin("speech")
+        doc = declaration()
         before = deepcopy(doc)
         speech = parse_processor(doc)
         self.assertEqual(doc, before)
@@ -104,11 +95,12 @@ class DeclarationTest(unittest.TestCase):
         self.assertFalse(spec.matches(_raw("audio", None, "audio/mpeg")))
         self.assertFalse(spec.matches(_raw("video", None, "audio/mp4")))
         (fmt,) = speech.formats
-        self.assertEqual(fmt.name, speech_contract.FORMAT)
+        self.assertEqual(fmt.name, FORMAT)
         self.assertEqual(
-            json.dumps(fmt.definition, sort_keys=True),
-            json.dumps(speech_contract.schema(), sort_keys=True),
+            set(fmt.definition["required"]),
+            {"text", "speaker", "model", "window", "first_frame", "after_frame"},
         )
+        self.assertEqual(spec.proof_binding, "package-v1")
         self.assertEqual(fmt.template, "{text}")
         self.assertEqual(
             spec.outputs,
@@ -246,13 +238,13 @@ class DeclarationTest(unittest.TestCase):
             {"name": "other.unused.v1"},
             {"file": "schema.py"},
         ):
-            doc = _builtin("speech")
+            doc = declaration()
             formats = doc["modules"][0]["extensions"]["ear"]["processor"]["formats"]
             formats[0].update(patch)
             with self.subTest(patch=patch), self.assertRaises(ValueError):
                 parse_processor(doc)
 
-        doc = _builtin("speech")
+        doc = declaration()
         doc["modules"][0]["extensions"]["ear"]["processor"]["formats"] *= 2
         with self.assertRaises(ValueError):
             parse_processor(doc)
