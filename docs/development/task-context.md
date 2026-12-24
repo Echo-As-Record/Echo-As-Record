@@ -1,6 +1,6 @@
 # 单原件任务执行（P2 / P3 开发协议）
 
-在 [P1 静态登记](processor-registration.md)基础上，新增通用异步执行通道。它不改变客户端 HTTP 路径，不处理跨原件计算。Core 0.6.0 提供 `ear.task_context` 1.1，兼容 1.0 单次提交，并对明确声明 1.1 的处理器支持[分块暂存与发布](#分块暂存与发布)。对话、短录音转写及独立处理器共用分配、交付与提交入口。算法校验属于处理器。本文是首个实现的互操作说明，不是正式版本兼容承诺。
+在 [P1 静态登记](processor-registration.md)基础上，新增通用异步执行通道。它不改变客户端 HTTP 路径，不处理跨原件计算。Core 从 0.6.0 起提供 `ear.task_context` 1.1，兼容 1.0 单次提交，并对明确声明 1.1 的处理器支持[分块暂存与发布](#分块暂存与发布)。短录音转写及独立处理器共用分配、交付与提交入口。算法校验属于处理器。本文是首个实现的互操作说明，不是正式版本兼容承诺。
 
 ## 接入与授权
 
@@ -21,20 +21,20 @@ uv run --locked python app_deploy.py requirements --config ./test.toml > ./candi
 
 ## 内置处理器切换
 
-从 Core 0.5.0 起仅提供 `ear.task_context` 和 App 的 `ear.context`。原 `ear.processing`、`ear.speech_input` 路由已移除。升级 Core 不会替任何账号确认新程序；未切换的旧安装在目录中可查、不可执行。**先在旧环境停止新收件，等对应处理器全部账号的 `queued` / `running` 结束，再停写并成套备份数据库、原件、宿主运行根和交付包。** 如有无法完成的任务，需对应用户明确停用取消；停用状态不会在升级后自动恢复。先在隔离副本演练，不可混跑新旧写入者。
+从 Core 0.5.0 起仅提供 `ear.task_context` 和 App 的 `ear.context`。原 `ear.processing`、`ear.speech_input` 路由已移除。升级 Core 不会替任何账号确认新程序；未切换的旧转写安装在目录中可查、不可执行。**先在旧环境停止新收件，等对应处理器全部账号的 `queued` / `running` 结束，再停写并成套备份数据库、原件、宿主运行根和交付包。** 如有无法完成的任务，需对应用户明确停用取消；停用状态不会在升级后自动恢复。先在隔离副本演练，不可混跑新旧写入者。
 
-1. 通过目录确认旧安装 ID、显示名、模块版本和交付 `app_revision`。初始 v4 对话登记也需要此步骤。它不是用户的 `policy_revision`。核对旧任务状态、转写模式、输入/输出及受信程序和私有依赖。使用[装配器](../../tools/tenon_packages.py)生成新目录；已有成品含私有证明，**无需再 stage**。
-2. 只在同身份、原 `0.1.0` 登记与受审 `0.2.0` 成品间执行以下切换，每个旧安装单独批准一次。示例以对话为例，已有转写改用其自己的旧修订及同模式的转写包。**没有过转写安装**时才用 `register-speech`，不会复制其他安装的授权。
+1. 通过目录确认旧安装 ID、显示名、模块版本和交付 `app_revision`。它不是用户的 `policy_revision`。核对旧任务状态、转写模式、输入/输出及受信程序和私有依赖。使用[装配器](../../tools/tenon_packages.py)生成新目录；已有成品含私有证明，**无需再 stage**。
+2. 只在同身份、原 `0.1.0` 登记与受审 `0.2.0` 成品间执行以下切换，每个旧安装单独批准一次。此入口仅用于仍受支持的转写模块，使用其旧修订及同模式的转写包。**没有过转写安装**时才用 `register-speech`，不会复制其他安装的授权。
 
 ```sh
-uv run --locked python app_deploy.py upgrade-builtin ./packages/conversation --previous "$APP_REVISION" --config ./test.toml --approve
+uv run --locked python app_deploy.py upgrade-builtin ./packages/speech --previous "$APP_REVISION" --config ./test.toml --approve
 uv run --locked python app_deploy.py requirements --config ./test.toml > ./candidate.toml
 ```
 
 3. 命令保留安装 ID，返回新交付修订。事务锁定安装并核对原身份、配置类别、受审清单、成品指纹、旧授权范围与声明。旧安装的输入范围没有保存为通用规则，只允许迁入不超过冻结上限的声明；不继承其他身份。逐账号保留开关，给已启用者写入新范围并轮换策略修订。旧请求、失败重试、领取和交付证明不能跨切换；旧批次及用户编辑保持不变。不扫历史。旧修订不匹配、存在在途任务、动态服务主版本冲突或格式冲突则整次回滚。结果未知先查目录与成品，不盲目重试。
 4. 通过 Tenon 的安装管理流程核对并切换为同一批受审成品。依照上节审阅 `set-requires` 与四项双向许可；处理服务均为 2.0，旧提供者不是兼容候选。重启后验证实例、用户开关、历史记录和合成新任务。各安装、Tenon 变更及数据库不是全局事务。失败时暂停收件并对账；须回退时仅在没有后续写入且已核对备份时成套恢复，不手改修订或把旧程序连到新登记库。
 
-参见[切换事务测试](../../tests/test_builtin_upgrade.py)及[真实对话联调](../../tests/integration/tenon.py)。
+参见[切换事务测试](../../tests/test_builtin_upgrade.py)及[转写联调](../../tests/integration/speech.py)。
 
 ## 每次执行的顺序
 
@@ -60,7 +60,7 @@ uv run --locked python app_deploy.py requirements --config ./test.toml > ./candi
 
 ## 分块暂存与发布
 
-同一份原件有大量输出时，先分块提交**候选**，最后用一次 `complete` 封存。无需变更 Tenon 传输协议或新增 HTTP 接口。内置对话和短录音转写仍使用 1.0 单次提交。需要分块的处理器应同时声明 `task_protocol = "1.1"` 和非可选 `ear.task_context` 1.1 依赖，按 1.1 选择 Core；Tenon 模块的 `protocol` 仍是 `"1.0"`。旧 Core 无法提供 1.1；先更新 Core。已有执行包可按原审批流程在 1.0 与 1.1 间切换，不允许以此绕过静态包与执行包的隔离。
+同一份原件有大量输出时，先分块提交**候选**，最后用一次 `complete` 封存。无需变更 Tenon 传输协议或新增 HTTP 接口。短录音转写仍使用 1.0 单次提交。需要分块的处理器应同时声明 `task_protocol = "1.1"` 和非可选 `ear.task_context` 1.1 依赖，按 1.1 选择 Core；Tenon 模块的 `protocol` 仍是 `"1.0"`。旧 Core 无法提供 1.1；先更新 Core。已有执行包可按原审批流程在 1.0 与 1.1 间切换，不允许以此绕过静态包与执行包的隔离。
 
 ### 两块示例
 

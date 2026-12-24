@@ -1,0 +1,203 @@
+#!/usr/bin/env -S python3 -ISB
+"""直连 Tenon 的单槽测试进程。仅处理小型合成样本，不是通用 RPC 库。"""
+
+import hashlib
+import json
+import re
+import socket
+import sys
+from itertools import count
+from pathlib import Path
+from typing import Any, cast
+
+Frame = dict[str, Any]
+CORE = "ear.core.main"
+SERVICE = "ear.task_context"
+INVALID_SAMPLE = (TypeError, ValueError, RecursionError)
+
+
+def measure(data: bytes) -> list[str]:
+    samples = json.loads(data.decode("utf-8"))
+    if not isinstance(samples, list):
+        raise TypeError
+    values = cast(list[object], samples)
+    if any(type(v) is not int for v in values):
+        raise ValueError
+    numbers = cast(list[int], values)
+    return [f"count={len(numbers)}", f"sum={sum(numbers)}"] if numbers else []
+
+
+def send(**body: Any) -> None:
+    message = json.dumps({"jsonrpc": "2.0", **body}, allow_nan=False)
+    sys.stdout.buffer.write(message.encode() + b"\n")
+    sys.stdout.buffer.flush()
+
+
+def receive() -> Frame:
+    data = sys.stdin.buffer.readline(1024 * 1024 + 1)
+    if not data or not data.endswith(b"\n") or len(data) > 1024 * 1024:
+        raise SystemExit(1)
+    message: Frame = json.loads(data)
+    if message.get("jsonrpc") != "2.0":
+        raise ValueError
+    if message.get("method") == "tenon.shutdown":
+        send(id=message["id"], result={})
+        raise SystemExit(0)
+    return message
+
+
+def select(view: Frame) -> str | None:
+    if view["service"] != SERVICE:
+        raise ValueError
+    for entry in view["bindings"]:
+        if entry["provider"] == CORE and entry["version"].startswith("1."):
+            return entry["id"]
+    return None
+
+
+class Interrupted(Exception):
+    pass
+
+
+class Peer:
+    def __init__(self, view: Frame):
+        self.binding = select(view)
+        self.revision = view["revision"]
+        self.ids = count(1)
+
+    def read(self) -> Frame:
+        while True:
+            msg = receive()
+            if msg.get("method") == "tenon.services_changed":
+                view = msg["params"]
+                if view["revision"] > self.revision:
+                    self.revision = view["revision"]
+                    self.binding = select(view)
+            elif msg.get("method") == "tenon.cancel":
+                raise Interrupted
+            else:
+                return msg
+
+    def request(self, method: str, params: Frame) -> Frame:
+        key = next(self.ids)
+        send(id=key, method=method, params=params)
+        while True:
+            reply = self.read()
+            if "method" in reply:
+                send(id=reply["id"], error={"code": -32006, "message": "busy"})
+            elif reply["id"] == key:
+                if "error" in reply:
+                    raise Interrupted
+                return reply["result"]
+
+    def start(self, key: int, params: Frame, proof: str) -> None:
+        binding = self.binding
+        if (
+            not binding
+            or params["caller"]["module"] != CORE
+            or not params["caller"]["instance"]
+            or params["service"] != "lab.measure"
+            or params["method"] != "start"
+            or params["version"] != "1.0"
+            or set(params["arguments"]) != {"ticket"}
+        ):
+            send(id=key, error={"code": -32602, "message": "invalid request"})
+            return
+
+        def call(method: str, args: Frame, **fields: int) -> Frame:
+            if binding != self.binding:
+                raise Interrupted
+            result = self.request(
+                "tenon.call",
+                {
+                    "binding": binding,
+                    "method": method,
+                    "arguments": args,
+                    "timeout_ms": 5000,
+                    **fields,
+                },
+            )
+            if binding != self.binding:
+                raise Interrupted
+            return result
+
+        ctx = call(
+            "accept",
+            {"ticket": params["arguments"]["ticket"], "proof": proof},
+            parent_id=key,
+        )
+        send(id=key, result={"accepted": True})
+        auth = {"handle": ctx["handle"]}
+        size = ctx["file_size_bytes"]
+        if size > 128 * 1024:
+            call("fail", auth | {"reason": "input-too-large"})
+            return
+        data = b""
+        if size:
+            window = call("next", auth | {"offset": 0})
+            if window["size"] != size or not re.fullmatch(
+                "ear-task-[a-f0-9]{32}", window["endpoint"]
+            ):
+                raise Interrupted
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+                stream.settimeout(5)
+                stream.connect("\0" + window["endpoint"])
+                stream.sendall(bytes.fromhex(window["key"]))
+                with stream.makefile("rb") as reader:
+                    data = reader.read(size + 1)
+            if len(data) != size:
+                raise Interrupted
+        try:
+            values = measure(data)
+        except INVALID_SAMPLE:
+            call("fail", auth | {"reason": "invalid-input"})
+            return
+        rows = [
+            {
+                "type": "measurement",
+                "evidence": "computed",
+                "started_at": ctx["started_at"],
+                "ended_at": None,
+                "content": text,
+            }
+            for text in values
+        ]
+        call(
+            "complete",
+            auth
+            | {
+                "size": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "records": rows,
+            },
+        )
+
+
+def main() -> None:
+    init = receive()
+    params = init["params"]
+    if (
+        init["method"] != "tenon.initialize"
+        or params["protocol"] != "1.0"
+        or params["module"] != {"id": "lab.sample.main", "version": "1.0.0"}
+    ):
+        raise ValueError
+    (view,) = params["dependencies"]
+    peer = Peer(view)
+    proof = json.loads(Path(__file__).with_name("ear-delivery.json").read_bytes())[
+        "proof"
+    ]
+    send(id=init["id"], result={})
+    peer.request("tenon.ready", {})
+    while True:
+        try:
+            message = peer.read()
+            if message.get("method") == "tenon.invoke":
+                peer.start(message["id"], message["params"], proof)
+        except Interrupted:
+            # 不将旧任务转交给重启后的实例，不重放已经发出的调用。
+            continue
+
+
+if __name__ == "__main__":
+    main()

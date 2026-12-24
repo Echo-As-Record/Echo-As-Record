@@ -30,7 +30,6 @@ from ..processing.declarations import (
     parse_processor,
 )
 from ..processing.registry import (
-    CONVERSATION,
     LEGACY,
     RETIRED,
     SPEECH,
@@ -155,6 +154,7 @@ def inspect_package(root: Path) -> Delivery:
         or any(len(x) > 64 for x in definition.id.split("."))
         or definition.id == "ear.core.main"
         or definition.id in LEGACY
+        or definition.id in RETIRED
         or len(permissions) != len(definition.requested_permissions)
         or len(scopes) != len(definition.egress_scopes)
         or len(scopes) > 32
@@ -262,8 +262,10 @@ def _requirements(conn: Connection[DictRow]) -> str:
         versions[service] = min(old, version)
 
     for row in conn.execute(
-        """SELECT definition FROM module_installations WHERE definition->>'role'='app'
-        OR (definition->>'role'='processor' AND definition->'processor'->>'task_protocol' IS NOT NULL)"""
+        """SELECT definition FROM module_installations WHERE id <> ALL(%s) AND
+           (definition->>'role'='app' OR
+            (definition->>'role'='processor' AND definition->'processor'->>'task_protocol' IS NOT NULL))""",
+        (list(RETIRED),),
     ):
         definition = Definition.model_validate(row["definition"])
         if definition.role == "app":
@@ -433,20 +435,6 @@ def _register(
     display = declared.name
     execution = None
     spec = declared.spec
-    if name == CONVERSATION.id:
-        expected = {
-            STAMP,
-            "run",
-            "tenon_sdk.py",
-            "TENON-LICENSE",
-            "package.toml",
-            "conversation_processor.py",
-            "tenon_conversation.py",
-        }
-        if {file.name for file in root.iterdir()} != expected or not os.access(
-            root / "run", os.X_OK
-        ):
-            raise ValueError("unexpected conversation package layout")
     if name == SPEECH.id:
         from modules.speech.delivery import inspect_speech
         from modules.speech.speech_contract import execution_proof
@@ -578,12 +566,13 @@ def withdraw(db: Database, installation: UUID, revision: UUID) -> None:
         if not row:
             raise ValueError("installation or revision changed")
         name = row["id"]
+        if name in RETIRED:
+            raise ValueError("retired installation")
         if row["definition"]["role"] != "app":
             if (
                 row["definition"]["role"] != "processor"
                 or not row["definition"].get("processor")
                 or name in LEGACY
-                or name in RETIRED
             ):
                 raise ValueError("not a generic processor")
             _idle(conn, name)
@@ -605,8 +594,7 @@ def _check_builtin(root: Path, declared: DeclaredProcessor) -> None:
         or declared.spec.outputs != legacy.spec.outputs
     ):
         raise ValueError("builtin contract changed or input range expanded")
-    folder = "conversation" if declared.id == CONVERSATION.id else "speech"
-    reference = Path(__file__).resolve().parents[3] / "modules" / folder
+    reference = Path(__file__).resolve().parents[3] / "modules" / "speech"
     if (
         resource(root, "package.toml").read_bytes()
         != (reference / "package.toml").read_bytes()

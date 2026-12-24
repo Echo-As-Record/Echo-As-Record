@@ -119,13 +119,13 @@ class ProcessorStageTest(TestCase):
         self.assertIn("ear.task_context", reserved)
         app = prepare(self.base / "app")
         originals = {
-            p: p.read_text() for p in (app / "package.toml", app / "report.page.json")
+            p: p.read_text() for p in (app / "package.toml", app / "probe.page.json")
         }
         for service in reserved:
             with self.subTest(service=service), self.assertRaises(ValueError):
                 parse_processor(tomllib.loads(MANIFEST.replace("lab.measure", service)))
             for path, text in originals.items():
-                path.write_text(text.replace("ear.reports", service))
+                path.write_text(text.replace("lab.probe", service))
             with (
                 self.subTest(export=service),
                 self.assertRaisesRegex(ValueError, "only explicitly provided"),
@@ -251,17 +251,17 @@ class ProcessorDeliveryTest(DatabaseTest):
         self,
     ) -> None:
         app = prepare(self.base / "app")
-        shared = MANIFEST.replace("lab.measure", "ear.reports")
+        shared = MANIFEST.replace("lab.measure", "lab.probe")
         root = staged(self.base, shared)
         first = register_processor(self.db, root)
         self.assertEqual(
             tomllib.loads(requirements(self.db))["additional_requires"],
-            [{"service": "ear.reports", "version": "1.2"}],
+            [{"service": "lab.probe", "version": "1.2"}],
         )
         app_id = publish(self.db, app)
         self.assertEqual(
             tomllib.loads(requirements(self.db))["additional_requires"],
-            [{"service": "ear.reports", "version": "1.0"}],
+            [{"service": "lab.probe", "version": "1.0"}],
         )
         upgrade = staged(self.base, shared.replace('"1.2"', '"2.0"'))
         with self.assertRaisesRegex(ValueError, "conflicting service majors"):
@@ -273,7 +273,7 @@ class ProcessorDeliveryTest(DatabaseTest):
             publish(self.db, prepare(self.base / "new"))
         self.assertEqual(
             tomllib.loads(requirements(self.db))["additional_requires"],
-            [{"service": "ear.reports", "version": "2.0"}],
+            [{"service": "lab.probe", "version": "2.0"}],
         )
         withdraw(self.db, *second)
         self.assertEqual(

@@ -1,10 +1,12 @@
-"""真实 Tenon、回环 HTTP、日报与临时服务变体。所有数据和运行目录均为临时合成。"""
+"""真实 Tenon、回环 HTTP、受控合成应用与临时服务变体。所有数据和运行目录均为临时合成。"""
 
 import argparse
 import json
+import shlex
 import shutil
 import socket
 import subprocess
+import sys
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,13 +20,13 @@ from src.ear_core.database import open_database
 from src.ear_core.modules.installation import publish, requirements, stage
 from src.ear_core.modules.models import Object
 from tests.integration.server import postgres
-from tests.integration.tenon import API, CORE, Console, running, upload
+from tests.integration.tenon import API, CORE, Console, running
 from tests.support import new_test_database
 from tests.test_auth import ACCOUNT, CREDENTIALS, LOGIN, REGISTER, bearer
-from tests.test_processing import conversation
-from tools.tenon_packages import build, build_daily
+from tests.test_raw_api import SAMPLE, capture
+from tools import tenon_packages
 
-DAY = "2026-12-21"
+PROBE = Path(__file__).resolve().parents[1] / "fixtures/app"
 MODULES = API + "/modules"
 CALLS = API + "/app-calls"
 
@@ -96,7 +98,6 @@ def post(client: httpx2.Client, request: Object, expected: int = 200) -> Object:
 def exercise(
     client: httpx2.Client, other: httpx2.Client, entry: Object, host: Console
 ) -> tuple[Object, Object]:
-    # 根据页面映射构造业务输入，不按模块名、字段名或方法名选择逻辑。
     path = module_path(entry)
     assert not entry["enabled"] and entry["availability"] == "available"
     assert (
@@ -117,104 +118,125 @@ def exercise(
         == 409
     )
     page = page_for(client, entry)
-    doc = page["document"]["source"].split(".")[-1]
-    column = page["document"]["list_field"]
-    layout = page["content"][0]["content"][0]
-    view = {"view.date": DAY, "view.timezone": "UTC"}
+    view = {"view.date": "2026-12-17", "view.timezone": "UTC"}
     load = envelope(entry, page, "load", view)
-    assert post(client, load)[doc] is None
+    empty = {"provider": entry["id"], "marker": None, "pending": False}
+    assert post(client, load) == empty
     assert post(other, load, 403)["type"].endswith("/module-disabled")
     second = other.get(path).raise_for_status().json()
-    access(other, second, True, [])
-    items = [
-        {
-            layout.get("key", "id"): str(uuid7()),
-            **{f["bind"].split(".")[1]: f"合成条目 {i}" for f in layout["edit"]},
-        }
-        for i in (1, 2)
-    ]
-    values = view | {
-        "draft.id": str(uuid7()),
-        "draft.base_revision": None,
-        "draft.list": items,
-    }
-    first = envelope(entry, page, "save", values)
-    saved = post(client, first)
-    assert saved[column] == items and post(client, first) == saved
-    assert post(other, load)[doc] is None
+    access(other, second, True, ["records.read"])
+    write = envelope(
+        entry,
+        page,
+        "save",
+        view
+        | {
+            "draft.id": str(uuid7()),
+            "draft.base_revision": None,
+            "draft.list": [{"id": str(uuid7()), "value": "合成"}],
+        },
+    )
+    post(client, write | {"arguments": {}}, 422)
+    post(client, write | {"arguments": {"request_id": "bad"}}, 422)
+    post(client, load | {"arguments": {"request_id": str(uuid7())}}, 422)
+    assert post(client, write) == {"echo": write["arguments"]}
+    expected = empty | {"marker": write["arguments"]["request_id"]}
+    assert post(client, load) == expected and post(other, load) == empty
     assert post(client, load | {"method": "internal_only"}, 404)["type"].endswith(
         "/method-not-exported"
     )
     post(client, load | {"app_revision": str(uuid7())}, 409)
     post(client, load | {"arguments": {"user_id": 1}}, 422)
-    moved = envelope(
+
+    def command(name: str) -> Object:
+        return load | {"arguments": {"command": name}}
+
+    assert post(client, command("conflict"), 409)["type"].endswith("/revision-conflict")
+    assert post(client, command("leak"), 502)["type"].endswith("/invalid-app-result")
+    scan = envelope(
         entry,
         page,
-        "save",
-        values | {"draft.base_revision": saved["revision"], "draft.list": items[::-1]},
+        "index",
+        {"view.start_date": view["view.date"], "view.end_date": "2026-12-18"},
     )
-    updated = post(client, moved)
-    assert post(client, load)[doc] == updated and updated[column] == items[::-1]
-    assert post(client, envelope(entry, page, "save", values), 409)["type"].endswith(
-        "/revision-conflict"
+    denied = post(client, scan, 403)["permission_request"]
+    assert denied["missing_permissions"] == ["records.read"]
+    assert (
+        denied["installation_id"] == entry["installation_id"]
+        and denied["method"] == scan["method"]
     )
-    assert post(client, first) == saved and post(client, load)[doc] == updated
-    index = envelope(
-        entry, page, "index", {"view.start_date": DAY, "view.end_date": "2026-12-22"}
-    )
-    assert list(post(client, index).values()) == [[DAY]]
-    if "generate" in page["calls"]:
+    entry = access(client, entry, True, denied["missing_permissions"])
+    (row,) = client.get(API + "/records").raise_for_status().json()["items"]
+    assert post(client, scan) == {"ids": [row["id"]]}
+    assert post(other, scan) == {"ids": []}
+
+    def begin() -> None:
         request = envelope(
-            entry,
-            page,
-            "generate",
-            view | {"data.id": updated["id"], "data.revision": updated["revision"]},
+            entry, page, "generate", view | {"data.id": None, "data.revision": None}
         )
-        denied = post(client, request, 403)["permission_request"]
-        assert (
-            denied["missing_permissions"] == ["records.read"]
-            and denied["installation_id"] == entry["installation_id"]
-        )
-        assert (
-            denied["method"] == request["method"] and post(client, load)[doc] == updated
-        )
-        entry = access(client, entry, True, denied["missing_permissions"])
-        receipt = post(client, request, 202)
-        assert receipt["status"] == "running" and receipt["task_id"]
-        generation = page["document"]["generation"].split(".")[-1]
-        deadline = time.monotonic() + 12
-        while True:
-            result = post(client, load)
-            state = result[generation]
-            if state["status"] != "running":
-                assert state["status"] == "idle", state
-                break
-            assert time.monotonic() < deadline
-            time.sleep(0.05)
-        assert (
-            result[doc]["id"] == updated["id"]
-            and result[doc]["revision"] != updated["revision"]
-        )
-        updated = result[doc]
-        assert len(updated[column]) == 1 and post(client, request, 202) == receipt
-        entry = access(client, entry, True, [])
-        post(client, request, 403)
-        assert post(client, load)[doc] == updated
+        assert post(client, request, 202) == {
+            "task_id": request["arguments"]["request_id"]
+        }
+        assert post(client, load) == expected | {"pending": True}
+        assert post(other, load) == empty
+
+    # 第二次 HTTP 调用只触发探针继续，读取必须使用首次调用委派的临时资格。
+    begin()
+    assert post(client, command("finish")) == {"ids": [row["id"]]}
+    begin()
+    entry = access(client, entry, True, [])
+    revoked = post(client, command("finish"), 403)
+    assert (
+        revoked["type"].endswith("/permission-denied")
+        and "permission_request" not in revoked
+    )
+    post(client, scan, 403)
+    assert post(client, load) == expected
+    if entry["id"] == "lab.probe.main":
+        entry = access(client, entry, True, ["records.read"])
+        begin()
+        result = client.post(CALLS, json=command("crash"))
+        assert result.status_code in (503, 504), result.status_code
+        host.wait(entry["id"], "Ready")
+        wait_apps(client)
+        assert post(client, load) == expected
+        begin()
+        assert post(client, command("finish")) == {"ids": [row["id"]]}
     off = access(client, entry, False, [])
     post(client, load, 403)
     access(client, off, True, [])
-    assert post(client, load)[doc] == updated
+    assert post(client, load) == expected
     host.command(f"disable {entry['id']}")
     assert "Graceful" in host.wait(entry["id"], "Stopped")
     assert client.get(path).raise_for_status().json()["availability"] == "unavailable"
     post(client, load, 503)
     host.command(f"enable {entry['id']}")
     host.wait(entry["id"], "Ready")
-    assert post(client, load)[doc] == updated
+    assert post(client, load) == expected
     print(
-        f"{entry['id']}：双账号隔离、编辑排序、冲突与重放、停启重读通过。", flush=True
+        f"{entry['id']}：双账号隔离、临时授权、撤权、错误映射、停启重读通过。",
+        flush=True,
     )
-    return load, updated
+    return load, expected
+
+
+def assemble(root: Path, name: str, service: str) -> None:
+    source = root / name
+    shutil.copytree(PROBE, source, ignore=shutil.ignore_patterns("__pycache__"))
+    for file in (source / "package.toml", source / "probe.page.json"):
+        file.write_text(
+            file.read_text()
+            .replace('id = "probe"', f'id = "{name}"')
+            .replace("lab.probe", service)
+        )
+    for name_in_core in ("tenon_sdk.py", "TENON-LICENSE"):
+        shutil.copyfile(root / "packages/core" / name_in_core, source / name_in_core)
+    runner = source / "run"
+    runner.write_text(
+        f'#!/bin/sh\ncd -- "${{0%/*}}" || exit 1\nexec {shlex.quote(sys.executable)} -B -E -S -u ./probe.py\n'
+    )
+    runner.chmod(0o700)
+    stage(source, root / "packages" / name)
 
 
 def wait_apps(client: httpx2.Client, count: int = 1) -> list[Object]:
@@ -233,8 +255,8 @@ def wait_apps(client: httpx2.Client, count: int = 1) -> list[Object]:
 def scenario(binary: Path, root: Path, dsn: str) -> None:
     packages = root / "packages"
     runtime = root / "runtime"
-    build(packages)
-    build_daily(packages / "report")
+    tenon_packages.build(packages)
+    assemble(root, "probe", "lab.probe")
     cli = [str(binary), "--root", str(runtime)]
 
     def manage(*args: str) -> None:
@@ -255,7 +277,7 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
     try:
         for folder, package in (
             ("core", "ear.core"),
-            ("report", "ear.daily_report"),
+            ("probe", "lab.probe"),
         ):
             manage("install", str(packages / folder), "--approve")
             installed.append(package)
@@ -269,10 +291,10 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
         manage("set-requires", CORE, str(supplement))
         manage("grant", CORE, "provide", "ear.context")
         manage("enable", CORE)
-        manage("grant", "ear.daily_report.main", "consume", "ear.context")
-        manage("grant", "ear.daily_report.main", "provide", "ear.reports")
-        manage("grant", CORE, "consume", "ear.reports")
-        manage("enable", "ear.daily_report.main")
+        manage("grant", "lab.probe.main", "consume", "ear.context")
+        manage("grant", "lab.probe.main", "provide", "lab.probe")
+        manage("grant", CORE, "consume", "lab.probe")
+        manage("enable", "lab.probe.main")
         url = f"http://127.0.0.1:{port}"
         with (
             httpx2.Client(base_url=url, trust_env=False, timeout=10) as client,
@@ -284,80 +306,48 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
                 assert client.get(MODULES).status_code == 401
                 account(client, "alpha")
                 account(other, "beta")
-                upload(client, conversation("user"))
-                (report,) = wait_apps(client)
-                load, expected = exercise(client, other, report, host)
+                meta = capture(SAMPLE)
+                client.put(
+                    f"{API}/raw-data/{meta['id']}",
+                    data={"metadata": json.dumps(meta)},
+                    files={"file": ("sample.csv", SAMPLE)},
+                ).raise_for_status()
+                (probe,) = wait_apps(client)
+                load, expected = exercise(client, other, probe, host)
             with running(cli) as host:
                 host.wait(CORE, "Ready")
-                (m,) = wait_apps(client)
-                page = page_for(client, m)
-                doc = page["document"]["source"].split(".")[-1]
+                (restarted,) = wait_apps(client)
+                assert restarted["installation_id"] == load["installation_id"]
                 assert (
-                    post(client, load)[doc] == expected
-                    and post(other, load)[doc] is None
+                    post(client, load) == expected
+                    and post(other, load)["marker"] is None
                 )
-                delete = envelope(
-                    m,
-                    page,
-                    "delete",
-                    {
-                        "view.date": DAY,
-                        "data.id": expected["id"],
-                        "data.revision": expected["revision"],
-                    },
-                )
-                assert post(client, delete) == post(client, delete) == {"deleted": True}
-                assert post(client, load)[doc] is None
                 assert len(client.get(API + "/records").json()["items"]) == 1
-                print(
-                    "宿主重启后日报私有文档保留；删除不影响 Core 记录。",
-                    flush=True,
-                )
+                print("宿主重启后主体标记保持隔离，Core 记录可读。", flush=True)
             # Core 已安装并重启过。再装一个发布时未知的服务和一个同名但不同身份的提供者。
-            novel = "demo.new_" + uuid7().hex
-            for name, svc in (("late", novel), ("parallel", "ear.reports")):
-                source = root / name
-                shutil.copytree(
-                    packages / "report",
-                    source,
-                    ignore=shutil.ignore_patterns("ear-delivery.json"),
-                )
-                manifest = source / "package.toml"
-                manifest.write_text(
-                    manifest.read_text()
-                    .replace('id = "daily_report"', f'id = "{name}"')
-                    .replace("ear.reports", svc)
-                )
-                # 只改临时副本的模块名和服务名，不在生产入口加入测试参数。
-                service = source / "modules/daily_report/service.py"
-                service.write_text(
-                    service.read_text()
-                    .replace("ear.daily_report.main", f"ear.{name}.main")
-                    .replace("ear.reports", svc)
-                )
-                page_path = source / "report.page.json"
-                page_path.write_text(page_path.read_text().replace("ear.reports", svc))
-                stage(source, packages / name)
+            novel = "lab.new_" + uuid7().hex
+            for name, svc in (("late", novel), ("parallel", "lab.probe")):
+                assemble(root, name, svc)
                 manage("install", str(packages / name), "--approve")
-                installed.append("ear." + name)
+                installed.append("lab." + name)
                 publish(db, packages / name)
-                module = f"ear.{name}.main"
+                module = f"lab.{name}.main"
                 manage("grant", module, "consume", "ear.context")
                 manage("grant", module, "provide", svc)
                 manage("enable", module)
             deps = requirements(db)
-            assert deps.count("ear.reports") == 1 and novel in deps
+            assert deps.count("lab.probe") == 1 and novel in deps
             supplement.write_text(deps, encoding="utf-8")
             manage("set-requires", CORE, str(supplement))
             manage("grant", CORE, "consume", novel)
             with running(cli) as host:
                 host.wait(CORE, "Ready")
                 current = {m["id"]: m for m in wait_apps(client, 3)}
-                exercise(client, other, current["ear.late.main"], host)
-                exercise(client, other, current["ear.parallel.main"], host)
-                assert post(client, load)[doc] is None
+                exercise(client, other, current["lab.late.main"], host)
+                exercise(client, other, current["lab.parallel.main"], host)
+                assert post(client, load) == expected
                 print(
-                    "未重装 Core：新增随机服务可调用；同服务的另一模块没有接管原安装或文档。",
+                    "未重装 Core：新增随机服务可调用；同服务的另一模块没有接管原安装或标记。",
                     flush=True,
                 )
     finally:

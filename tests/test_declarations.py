@@ -88,24 +88,6 @@ class DeclarationTest(unittest.TestCase):
         self.assertFalse(spec.allows("note", "shared.peak.v1", "observed"))
         self.assertFalse(spec.allows("peak", "shared.peak.v1", "observed"))
 
-    def test_builtin_conversation(self) -> None:
-        conversation = parse_processor(_builtin("conversation"))
-        self.assertEqual(conversation.id, "demo.conversation.main")
-        self.assertEqual(conversation.name, "对话处理器")
-        spec = conversation.spec
-        self.assertEqual(spec.task_protocol, "1.0")
-        self.assertEqual((spec.service, spec.version), ("demo.processor", "2.0"))
-        self.assertTrue(
-            spec.matches(_raw("agent_conversation", "demo.conversation.v1"))
-        )
-        self.assertFalse(spec.matches(_raw("agent_conversation")))
-        self.assertFalse(
-            spec.matches(_raw("agent_conversation", "demo.conversation.v2"))
-        )
-        self.assertEqual(
-            spec.outputs, [OutputRule(type="conversation_message", evidence="observed")]
-        )
-
     def test_builtin_speech_contract_is_exact(self) -> None:
         doc = _builtin("speech")
         before = deepcopy(doc)

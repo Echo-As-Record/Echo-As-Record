@@ -1,0 +1,32 @@
+manifest_version = 1
+
+[package]
+namespace = "lab"
+id = "sample"
+version = "1.0.0"
+
+[[modules]]
+id = "main"
+name = "合成整数序列测试"
+version = "1.0.0"
+protocol = "1.0"
+command = ["./main.py"]
+
+[modules.provides]
+"lab.measure" = ["1.0"]
+
+[[modules.requires]]
+service = "ear.task_context"
+version = "1.0"
+optional = false
+
+[modules.extensions.ear]
+version = 1
+role = "processor"
+
+[modules.extensions.ear.processor]
+service = "lab.measure"
+version = "1.0"
+task_protocol = "1.0"
+inputs = [{ type = "sample", unformatted = true, media_types = ["application/json"] }]
+outputs = [{ type = "measurement", evidence = "computed" }]

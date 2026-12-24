@@ -28,7 +28,7 @@ from modules.speech.speech_contract import (
 from modules.speech.speech_peer import Admit, SpeechSlot, pin, receive, transcribe
 from src.ear_core.modules.installation import STAMP, fingerprint, register_speech
 from src.ear_core.processing.registry import executable_registrations
-from src.ear_core.processing.tasks import CONVERSATION, SPEECH, Access, access
+from src.ear_core.processing.tasks import SPEECH, Access, access
 from src.ear_core.processing.worker import claim_next, task_authorized
 from src.ear_core.records.formats import render_content
 from src.ear_core.records.storage import register_format
@@ -466,7 +466,22 @@ class SpeechRegistrationTests(UploadCase):
             )
 
     def test_distinct_processor_access_and_model_proof(self) -> None:
-        access(self.db, 1, CONVERSATION, Access(enabled=True, policy_revision=None))
+        from src.ear_core.modules.catalog import change_access, lookup
+        from src.ear_core.modules.installation import register_processor
+        from src.ear_core.modules.models import AccessChange
+        from tests.test_processor_delivery import staged
+
+        other, _ = register_processor(self.db, staged(self.base))
+        change_access(
+            self.db,
+            1,
+            other,
+            AccessChange(
+                enabled=True,
+                base_policy_revision=lookup(self.db, 1, other).policy_revision,
+                granted_permissions=[],
+            ),
+        )
         pkg = speech_package(self.base)
         self.assertEqual(register_speech(self.db, pkg), register_speech(self.db, pkg))
         (processor,) = (
@@ -499,4 +514,4 @@ class SpeechRegistrationTests(UploadCase):
             )
         )
         self.assertFalse(task_authorized(self.db, claim, proof))
-        self.assertTrue(access(self.db, 1, CONVERSATION).enabled)
+        self.assertTrue(lookup(self.db, 1, other).enabled)

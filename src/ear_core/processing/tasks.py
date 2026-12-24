@@ -14,7 +14,6 @@ from ..http.errors import NOT_FOUND, ApiError, ErrorDefinition
 from ..raw_data.models import RawData
 from . import grants
 from .registry import (
-    CONVERSATION,
     LEGACY,
     SPEECH,
     Processor,
@@ -23,7 +22,7 @@ from .registry import (
     registration,
 )
 
-__all__ = ["CONVERSATION", "SPEECH"]
+__all__ = ["SPEECH"]
 
 INPUT_DENIED = ErrorDefinition(
     "processor-input-denied", "当前输入不在已确认范围内", 403
@@ -60,7 +59,7 @@ def _installed(conn: Connection[DictRow], processor: Processor | str) -> Registr
 
 
 def resolve(name: str) -> Processor:
-    # 已弃用的授权路由无法表达范围确认，只兼容两个保留身份。
+    # 已弃用的授权路由无法表达范围确认，只兼容仍受支持的旧身份。
     if name not in LEGACY:
         raise ApiError(NOT_FOUND)
     return LEGACY[name]

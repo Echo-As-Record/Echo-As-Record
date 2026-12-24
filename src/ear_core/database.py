@@ -12,11 +12,9 @@ from uuid import UUID, uuid7
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import DictRow, dict_row
-from psycopg.types.json import Json
 from pydantic import SecretStr
 
 from .config import StorageConfig
-from .processing.registry import CONVERSATION
 from .raw_data.models import RawData
 from .records.base import insert_base
 
@@ -88,18 +86,6 @@ def _install_processing(conn: psycopg.Connection[DictRow]) -> None:
 def _install_modules(conn: psycopg.Connection[DictRow]) -> None:
     sql = (SQL_DIR / "apps.sql").read_text(encoding="utf-8")
     conn.execute(cast(LiteralString, sql))
-    # 保持 v4 对话登记兼容，只有显式绑定受审交付后才会调度。
-    definition = {
-        "id": CONVERSATION.id,
-        "name": "对话处理器",
-        "role": "processor",
-        "version": CONVERSATION.version,
-    }
-    conn.execute(
-        """INSERT INTO module_installations(id,installation_id,app_revision,definition,pages)
-        VALUES (%s,%s,%s,%s,'{}')""",
-        (CONVERSATION.id, uuid7(), uuid7(), Json(definition)),
-    )
 
 
 def _upgrade_v1(conn: psycopg.Connection[DictRow], db: Database) -> None:

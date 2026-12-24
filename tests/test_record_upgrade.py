@@ -226,7 +226,8 @@ class RecordUpgradeTest(TestCase):
             installation = conn.execute(
                 "SELECT installation_id FROM module_installations"
             ).fetchone()
-            self.assertIsNotNone(installation)
+            # 保留旧队列与授权，不因升级重新安装退役模块。
+            self.assertIsNone(installation)
             self.assertEqual(
                 conn.execute(
                     "SELECT enabled, policy_revision FROM processor_access"

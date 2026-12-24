@@ -1,13 +1,13 @@
 manifest_version = 1
 [package]
-namespace = "ear"
-id = "daily_report"
-version = "0.2.0"
+namespace = "lab"
+id = "probe"
+version = "1.0.0"
 
 [[modules]]
 id = "main"
-name = "个人日报"
-version = "0.2.0"
+name = "网关探针"
+version = "1.0.0"
 protocol = "1.0"
 command = ["./run"]
 
@@ -17,7 +17,7 @@ version = "1.0"
 optional = false
 
 [modules.provides]
-"ear.reports" = ["1.0"]
+"lab.probe" = ["1.0"]
 
 [modules.extensions.ear]
 version = 1
@@ -25,19 +25,21 @@ role = "app"
 permissions = ["records.read"]
 
 [modules.extensions.ear.app.ui]
-default = "report.page.json"
+default = "probe.page.json"
 
 [[modules.extensions.ear.app.exports]]
-service = "ear.reports"
+service = "lab.probe"
 version = "1.0"
-methods = ["list", "get", "save", "delete", "generate"]
+methods = ["scan", "get", "mark", "defer"]
 
 [modules.extensions.ear.app.exports.slots]
-list = "index"
+scan = "index"
 get = "load"
-save = "save"
-delete = "delete"
-generate = "generate"
+mark = "save"
+defer = "generate"
 
-[modules.extensions.ear.app.exports.needs.generate]
+[modules.extensions.ear.app.exports.needs.scan]
+permissions = ["records.read"]
+
+[modules.extensions.ear.app.exports.needs.defer]
 permissions = ["records.read"]

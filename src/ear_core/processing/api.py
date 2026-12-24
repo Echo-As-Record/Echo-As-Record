@@ -45,7 +45,7 @@ _PROCESS = "/raw-data/{raw_data_id}/processing/{processor_id}"
     responses=problem_responses(*_READ),
 )
 def policy(processor_id: str, db: ActiveDatabase, user: CurrentUser) -> Access:
-    """请改用 GET /modules 或 GET /modules/{installation_id}。仅兼容原有两个处理器，首次使用默认停用，修订为 null。"""
+    """请改用 GET /modules 或 GET /modules/{installation_id}。仅兼容旧转写处理器，首次使用默认停用，修订为 null。"""
     return access(db, user.id, resolve(processor_id))
 
 

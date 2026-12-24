@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "type": "Page",
+  "id": "probe",
+  "title": "网关探针",
+  "requires": ["dated_list", "editable_list", "protected_draft", "async_generation"],
+  "filters": [
+    {"type": "DatePicker", "label": "窗口", "bind": "view.date", "marks": "data.index.marks"}
+  ],
+  "content": [{
+    "type": "Section", "title": "测试输入",
+    "content": [{
+      "type": "List", "bind": "draft.samples", "operations": ["add"],
+      "read": [{"type": "Text", "bind": "item.value", "format": "plain", "role": "body"}],
+      "edit": [{"type": "TextField", "bind": "item.value", "label": "值", "multiline": false, "required": true, "max_chars": 32}]
+    }]
+  }],
+  "actions": [
+    {"type": "Action", "id": "edit", "label": "编辑", "intent": "edit", "priority": "secondary", "destructive": false},
+    {"type": "Action", "id": "discard", "label": "取消", "intent": "discard", "priority": "secondary", "destructive": false},
+    {"type": "Action", "id": "mark", "label": "标记", "intent": "save", "priority": "primary", "destructive": false},
+    {"type": "Action", "id": "defer", "label": "申请临时授权", "intent": "generate", "priority": "secondary", "destructive": true}
+  ],
+  "document": {"source": "data.load.sample", "list_field": "samples", "generation": "data.load.pending"},
+  "calls": {
+    "index": {"service": "lab.probe", "version": "1.0", "method": "scan", "arguments": {"left": "view.start_date", "right": "view.end_date"}},
+    "load": {"service": "lab.probe", "version": "1.0", "method": "get", "arguments": {"stamp": "view.date"}},
+    "save": {"service": "lab.probe", "version": "1.0", "method": "mark", "arguments": {"stamp": "view.date", "id": "draft.id", "base_revision": "draft.base_revision", "samples": "draft.list"}},
+    "generate": {"service": "lab.probe", "version": "1.0", "method": "defer", "arguments": {"stamp": "view.date", "zone": "view.timezone", "id": "data.id", "base_revision": "data.revision"}}
+  }
+}

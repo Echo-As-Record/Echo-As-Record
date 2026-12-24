@@ -1,93 +1,79 @@
-"""真实收件 → 账号策略 → 持久任务 → 原子记录；所有对话与账号均为合成。"""
+"""用合成测量包验收真实收件、账号策略、持久任务和原子发布。"""
 
 import asyncio
 import hashlib
-import json
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
-from unittest import TestCase
 from unittest.mock import patch
 from uuid import UUID, uuid7
 
 from httpx2 import Response
 from psycopg.types.json import Json
 
-from modules.conversation.conversation_processor import extract
-from modules.conversation.tenon_conversation import read_window
 from src.ear_core.auth import create_admin
-from src.ear_core.modules.installation import upgrade_builtin
+from src.ear_core.database import Database
+from src.ear_core.modules.installation import register_processor
 from src.ear_core.processing.context import TaskLane
-from src.ear_core.processing.registry import TASK_SERVICE, executable_registrations
-from src.ear_core.processing.tasks import CONVERSATION, SPEECH, Task
+from src.ear_core.processing.registry import (
+    SPEECH,
+    TASK_SERVICE,
+    executable_registrations,
+)
+from src.ear_core.processing.tasks import Task
 from src.ear_core.processing.worker import Claim, claim_next, finish, recover_expired
-from src.ear_core.records.storage import register_format
 from src.ear_core.tenon import Core
 from src.tenon_rpc import Frame, Link
 from tests.test_auth import CREDENTIALS, LOGIN, PASSWORD, bearer
-from tests.test_processor_delivery import proof
-from tests.test_raw_api import ROOT, UploadCase, capture
-from tools.tenon_packages import build
+from tests.test_processor_delivery import proof, staged
+from tests.test_raw_api import ROOT, SAMPLE, UploadCase, capture
 
 MODULES = "/api/dev0-1/modules"
-LEGACY = f"/api/dev0-1/processors/{CONVERSATION.id}/access"
+LEGACY = f"/api/dev0-1/processors/{SPEECH.id}/access"
 TASKS = "/api/dev0-1/processing"
 RECORDS = "/api/dev0-1/records"
-START = "2026-12-21T01:00:00Z"
-END = "2026-12-21T01:00:10Z"
+PROCESSOR = "lab.measure.main"
 
 
-def conversation(*roles: str) -> bytes:
-    return json.dumps(
+def install_v4_processor(db: Database, processor: str) -> tuple[UUID, UUID]:
+    installation, revision = uuid7(), uuid7()
+    definition = {
+        "id": processor,
+        "role": "processor",
+        "name": "测试替身（非识别）" if processor == SPEECH.id else processor,
+        "version": "0.1.0",
+    }
+    with db.connect() as conn:
+        conn.execute(
+            """INSERT INTO module_installations(id,installation_id,app_revision,definition,pages)
+            VALUES(%s,%s,%s,%s,'{}')""",
+            (processor, installation, revision, Json(definition)),
+        )
+    return installation, revision
+
+
+def peaks() -> list[dict[str, object]]:
+    return [
         {
-            "session_id": "synthetic",
-            "agent": "demo",
-            "started_at": START,
-            "ended_at": END,
-            "timezone": "UTC",
-            "messages": [
-                {"id": str(i), "role": role, "timestamp": START, "content": "合成样例"}
-                for i, role in enumerate(roles)
-            ],
+            "type": "peak",
+            "started_at": f"2026-12-17T10:00:00.{offset}Z",
+            "ended_at": None,
+            "evidence": "computed",
+            "content": f"峰值 {offset} ms",
         }
-    ).encode()
-
-
-class ConversationTest(TestCase):
-    def test_reject_invalid_fragments(self) -> None:
-        valid = conversation("user", "assistant")
-        for invalid in (
-            b"\xff",
-            b"[]",
-            b"x" * 1048577,
-            conversation("unknown"),
-            valid.replace(b'"id": "1"', b'"id": "0"'),
-            valid.replace(b'"agent":', b'"agent": "a", "agent":'),
-            valid.replace(
-                b'"timestamp": "' + START.encode(), b'"timestamp": "' + END.encode()
-            ),
-            valid.replace(b'"messages": [', b'"messages": [false,'),
-        ):
-            with self.assertRaises(ValueError):
-                extract(invalid)
-        self.assertEqual(extract(conversation("tool")), [])
+        for offset in (100, 500)
+    ]
 
 
 class ProcessingTest(UploadCase):
     def setUp(self) -> None:
         super().setUp()
-        self.payload = conversation("user", "tool", "assistant")
-        self.source = capture(self.payload) | {
-            "type": CONVERSATION.spec.inputs[0].type,
-            "format": "demo.conversation.v1",
-            "file_name": "test.json",
-            "media_type": "application/json",
-            "started_at": START,
-            "ended_at": END,
-            "timezone": "UTC",
-        }
-        self.url = f"{ROOT}/{self.source['id']}/processing/{CONVERSATION.id}"
+        self.package = staged(self.base)
+        register_processor(self.db, self.package)
+        self.select(PROCESSOR, self.data)
 
-        self.entry = self.module(CONVERSATION.id)
+    def select(self, processor: str, source: dict[str, object]) -> None:
+        self.url = f"{ROOT}/{source['id']}/processing/{processor}"
+        self.entry = self.module(processor)
         self.path_to_module = f"{MODULES}/{self.entry['installation_id']}"
 
     def module(self, module_id: str) -> Frame:
@@ -117,17 +103,13 @@ class ProcessingTest(UploadCase):
         )
 
     def claim(self) -> Claim:
-        claimed = claim_next(self.db, CONVERSATION.id)
+        claimed = claim_next(self.db, PROCESSOR)
         assert claimed is not None
         return claimed
 
-    def migrate(self) -> None:
-        build(self.base / "packages")
-        self.package = self.base / "packages" / "conversation"
-        upgrade_builtin(self.db, self.package, UUID(self.entry["app_revision"]))
-        self.entry = self.module(CONVERSATION.id)
-
-    async def dispatch(self, claim: Claim, rows: list[dict[str, object]]) -> None:
+    async def dispatch(
+        self, claim: Claim, rows: list[dict[str, object]] | None
+    ) -> None:
         # 只替换 Tenon 路由，实际验收交付、读取、提交和事务边界。
         (entry,) = executable_registrations(self.db)
         p = entry.processor
@@ -160,10 +142,19 @@ class ProcessingTest(UploadCase):
         async def process(ctx: Frame) -> None:
             auth = {"handle": ctx["handle"]}
             chunk = await call("next", auth | {"offset": 0})
-            data = await read_window(chunk, ctx["file_size_bytes"])
+            self.assertEqual(chunk["size"], ctx["file_size_bytes"])
+            reader, writer = await asyncio.open_unix_connection(
+                "\0" + chunk["endpoint"]
+            )
             try:
-                extract(data)
-            except ValueError:
+                writer.write(bytes.fromhex(chunk["key"]))
+                await writer.drain()
+                data = await reader.readexactly(chunk["size"])
+            finally:
+                writer.close()
+                await writer.wait_closed()
+            self.assertEqual(data, SAMPLE)
+            if rows is None:
                 await call("fail", auth | {"reason": "invalid-input"})
                 return
             await call(
@@ -215,21 +206,21 @@ class ProcessingTest(UploadCase):
     def test_opt_in_matching_and_manual_reprocessing(self) -> None:
         self.assertFalse(self.entry["enabled"])
         self.assertEqual(self.client.get(MODULES).status_code, 401)
-        self.assertEqual(self.put(self.source, self.payload).status_code, 201)
+        self.assertEqual(self.put(self.data).status_code, 201)
         self.assertEqual(self.submit(str(uuid7()), str(uuid7())).status_code, 403)
         revision = self.configure(True)
         self.assertEqual(self.configure(True, revision), revision)
-        self.assertEqual(self.put(self.source, self.payload).status_code, 200)
+        self.assertEqual(self.put(self.data).status_code, 200)
         self.assertEqual(
             self.client.get(self.url, headers=self.headers).json(), {"latest": None}
         )
-        self.put(self.data).raise_for_status()
-        self.assertIsNone(claim_next(self.db, CONVERSATION.id))
+        self.put(capture(SAMPLE) | {"type": "gps"}).raise_for_status()
+        self.assertIsNone(claim_next(self.db, PROCESSOR))
         key = str(uuid7())
         first = self.submit(revision, key).raise_for_status().json()
         self.assertEqual(self.submit(revision, key).json(), first)
         self.assertEqual(self.submit(revision, str(uuid7())).status_code, 409)
-        self.assertTrue(finish(self.db, self.claim(), extract(self.payload)))
+        asyncio.run(self.dispatch(self.claim(), peaks()))
         done = self.latest()
         self.assertEqual(
             (done.status, done.result_count, done.attempts), ("succeeded", 2, 1)
@@ -243,12 +234,12 @@ class ProcessingTest(UploadCase):
         ).json()["items"]
         self.assertEqual(
             {row["content"] for row in rows},
-            {"用户发言：合成样例", "助手发言：合成样例"},
+            {"峰值 100 ms", "峰值 500 ms"},
         )
         for row in rows:
             self.assertEqual(
                 (row["producer"], row["raw_data_id"], row["user_id"]),
-                (CONVERSATION.id, self.source["id"], 1),
+                (PROCESSOR, self.data["id"], 1),
             )
         edited = (
             self.client.patch(
@@ -262,28 +253,17 @@ class ProcessingTest(UploadCase):
         )
         second = self.submit(revision, str(uuid7())).raise_for_status().json()
         self.assertNotEqual(first["id"], second["id"])
-        self.assertTrue(finish(self.db, self.claim(), extract(self.payload)))
+        self.assertTrue(finish(self.db, self.claim(), peaks()))
         results = self.client.get(
-            RECORDS, headers=self.headers, params={"type": "conversation_message"}
+            RECORDS, headers=self.headers, params={"type": "peak"}
         ).json()["items"]
         self.assertEqual(len(results), 4)
         self.assertIn(edited, results)
-        self.assertIsNone(claim_next(self.db, CONVERSATION.id))
-
-    def install_processor(self, name: str, version: str = "0.1.0") -> UUID:
-        installation = uuid7()
-        definition = {"id": name, "role": "processor", "name": name, "version": version}
-        with self.db.connect() as conn:
-            conn.execute(
-                """INSERT INTO module_installations(id,installation_id,app_revision,definition,pages)
-                VALUES(%s,%s,%s,%s,'{}')""",
-                (name, installation, uuid7(), Json(definition)),
-            )
-        return installation
+        self.assertIsNone(claim_next(self.db, PROCESSOR))
 
     def test_retired_installations_are_hidden_not_erased(self) -> None:
         for processor in ("demo.audio.main", "demo.segments.main"):
-            installation = self.install_processor(processor)
+            installation, _ = install_v4_processor(self.db, processor)
             revision = uuid7()
             with self.db.connect() as conn:
                 conn.execute(
@@ -357,22 +337,24 @@ class ProcessingTest(UploadCase):
     def test_manual_revision_is_scoped_and_legacy_replay_uses_same_receipt(
         self,
     ) -> None:
+        foreign = self.entry["policy_revision"]
+        install_v4_processor(self.db, SPEECH.id)
+        audio = self.data | {"type": "audio", "media_type": "audio/wav"}
+        self.select(SPEECH.id, audio)
         self.assertEqual(self.client.get(LEGACY).status_code, 401)
         self.assertEqual(
             self.client.get(LEGACY, headers=self.headers).json(),
             {"enabled": False, "policy_revision": None},
         )
-        self.put(self.source, self.payload).raise_for_status()
+        self.put(audio).raise_for_status()
         revision = self.configure(True)
-        self.assertEqual(revision, self.module(CONVERSATION.id)["policy_revision"])
+        self.assertEqual(revision, self.module(SPEECH.id)["policy_revision"])
         legacy = self.client.get(LEGACY, headers=self.headers).raise_for_status().json()
         self.assertTrue(legacy["enabled"])
         old = legacy["policy_revision"]
         self.assertEqual(UUID(old).version, 7)
         key = str(uuid7())
         self.assertEqual(self.submit("invalid", key).status_code, 422)
-        self.install_processor(SPEECH.id, SPEECH.version)
-        foreign = self.module(SPEECH.id)["policy_revision"]
         for stale in (foreign, self.entry["policy_revision"], str(uuid7())):
             self.assertEqual(self.submit(stale, key).status_code, 409)
         queued = self.submit(old, key).raise_for_status().json()
@@ -385,14 +367,14 @@ class ProcessingTest(UploadCase):
         self.assertEqual(
             self.client.put(LEGACY, headers=self.headers, json=legacy).status_code, 409
         )
-        current = self.configure(True, self.module(CONVERSATION.id)["policy_revision"])
+        current = self.configure(True, self.module(SPEECH.id)["policy_revision"])
         for stale in (revision, old):
             self.assertEqual(self.submit(stale, key).status_code, 409)
         self.assertEqual(self.submit(current, key).status_code, 409)
-        self.assertIsNone(claim_next(self.db, CONVERSATION.id))
+        self.assertIsNone(claim_next(self.db, SPEECH.id))
 
     def test_concurrent_manual_submission_and_queued_disable(self) -> None:
-        self.put(self.source, self.payload).raise_for_status()
+        self.put(self.data).raise_for_status()
         revision = self.configure(True)
         key = str(uuid7())
         ready = Barrier(2, timeout=10)
@@ -410,7 +392,7 @@ class ProcessingTest(UploadCase):
         self.configure(False, revision)
         self.assertEqual(self.latest().status, "cancelled")
         self.assertEqual(self.submit(revision, key).status_code, 403)
-        self.assertIsNone(claim_next(self.db, CONVERSATION.id))
+        self.assertIsNone(claim_next(self.db, PROCESSOR))
 
     def test_upload_failure_leaves_no_queued_or_partial_state(self) -> None:
         self.configure(True)
@@ -418,16 +400,16 @@ class ProcessingTest(UploadCase):
             patch("src.ear_core.raw_data.storage.sync_directory", side_effect=OSError),
             self.assertRaises(OSError),
         ):
-            self.put(self.source, self.payload)
-        self.assertIsNone(claim_next(self.db, CONVERSATION.id))
+            self.put(self.data)
+        self.assertIsNone(claim_next(self.db, PROCESSOR))
         self.assertEqual(
             self.client.get(self.url, headers=self.headers).status_code, 404
         )
         self.assertEqual(
             self.client.get(RECORDS, headers=self.headers).json()["items"], []
         )
-        self.put(self.source, self.payload).raise_for_status()
-        self.assertTrue(finish(self.db, self.claim(), extract(self.payload)))
+        self.put(self.data).raise_for_status()
+        self.assertTrue(finish(self.db, self.claim(), peaks()))
         self.assertEqual(self.latest().result_count, 2)
 
     def test_mismatch_invalid_policy_and_hidden_claim(self) -> None:
@@ -444,8 +426,9 @@ class ProcessingTest(UploadCase):
             422,
         )
         revision = self.configure(True)
-        self.put(self.data).raise_for_status()
-        wrong = f"{ROOT}/{self.data['id']}/processing/{CONVERSATION.id}"
+        mismatch = capture(SAMPLE) | {"type": "gps"}
+        self.put(mismatch).raise_for_status()
+        wrong = f"{ROOT}/{mismatch['id']}/processing/{PROCESSOR}"
         self.assertEqual(
             self.client.post(
                 wrong,
@@ -458,7 +441,7 @@ class ProcessingTest(UploadCase):
             ).status_code,
             422,
         )
-        self.put(self.source, self.payload).raise_for_status()
+        self.put(self.data).raise_for_status()
         claim = self.claim()
         public = (
             self.client.get(f"{TASKS}/{claim.task.id}", headers=self.headers)
@@ -476,42 +459,42 @@ class ProcessingTest(UploadCase):
 
     def test_automatic_upload_duplicate_and_competing_workers(self) -> None:
         self.configure(True)
-        self.put(self.source, self.payload).raise_for_status()
+        self.put(self.data).raise_for_status()
         task = self.latest()
         self.assertEqual(task.status, "queued")
-        self.assertEqual(self.put(self.source, self.payload).status_code, 200)
+        self.assertEqual(self.put(self.data).status_code, 200)
         barrier = Barrier(2, timeout=10)
 
         def worker(_: int) -> bool:
             barrier.wait()
-            claim = claim_next(self.db, CONVERSATION.id)
-            return claim is not None and finish(self.db, claim, extract(self.payload))
+            claim = claim_next(self.db, PROCESSOR)
+            return claim is not None and finish(self.db, claim, peaks())
 
         with ThreadPoolExecutor(2) as pool:
             self.assertEqual(sorted(pool.map(worker, range(2))), [False, True])
         self.assertEqual(self.latest().id, task.id)
         self.assertEqual(self.latest().result_count, 2)
-        self.assertEqual(self.put(self.source, self.payload).status_code, 200)
-        self.assertIsNone(claim_next(self.db, CONVERSATION.id))
+        self.assertEqual(self.put(self.data).status_code, 200)
+        self.assertIsNone(claim_next(self.db, PROCESSOR))
 
     def test_policy_revocation_prevents_late_commit_even_after_reenable(self) -> None:
         revision = self.configure(True)
-        self.put(self.source, self.payload).raise_for_status()
+        self.put(self.data).raise_for_status()
         claim = self.claim()
         disabled = self.configure(False, revision)
         self.assertEqual(self.change(True, revision).status_code, 409)
         self.configure(True, disabled)
-        self.assertFalse(finish(self.db, claim, extract(self.payload)))
+        self.assertFalse(finish(self.db, claim, peaks()))
         self.assertEqual(self.latest().status, "cancelled")
         self.assertEqual(self.submit(revision, str(uuid7())).status_code, 409)
-        self.assertIsNone(claim_next(self.db, CONVERSATION.id))
+        self.assertIsNone(claim_next(self.db, PROCESSOR))
         self.assertEqual(
             len(self.client.get(RECORDS, headers=self.headers).json()["items"]), 1
         )
 
     def test_expired_attempt_and_explicit_retry_do_not_replay(self) -> None:
         revision = self.configure(True)
-        self.put(self.source, self.payload).raise_for_status()
+        self.put(self.data).raise_for_status()
         old = self.claim()
         with self.db.connect() as conn:
             conn.execute(
@@ -519,45 +502,46 @@ class ProcessingTest(UploadCase):
             )
         self.assertEqual(recover_expired(self.db), 1)
         self.assertEqual(recover_expired(self.db), 0)
-        self.assertIsNone(claim_next(self.db, CONVERSATION.id))
+        self.assertIsNone(claim_next(self.db, PROCESSOR))
         self.assertEqual(self.latest().failure, "interrupted")
         key = str(uuid7())
         task_id = str(old.task.id)
         self.submit(revision, key, task_id).raise_for_status()
         claim = self.claim()
-        self.assertFalse(finish(self.db, old, extract(self.payload)))
-        self.assertTrue(finish(self.db, claim, extract(self.payload)))
-        self.assertFalse(finish(self.db, claim, extract(self.payload)))
+        self.assertFalse(finish(self.db, old, peaks()))
+        self.assertTrue(finish(self.db, claim, peaks()))
+        self.assertFalse(finish(self.db, claim, peaks()))
         self.assertEqual(
             self.submit(revision, key, task_id).json()["status"], "succeeded"
         )
         self.assertEqual(self.latest().attempts, 2)
         self.assertEqual(self.latest().id, old.task.id)
-        self.assertIsNone(claim_next(self.db, CONVERSATION.id))
+        self.assertIsNone(claim_next(self.db, PROCESSOR))
 
     def test_failure_and_successful_empty_are_distinct(self) -> None:
-        self.migrate()
-        self.configure(True)
-        for content, expected in (
-            (b"\xff", ("failed", None, "invalid-input")),
-            (conversation("tool"), ("succeeded", 0, None)),
-        ):
-            source = self.source | {
-                k: v
-                for k, v in capture(content).items()
-                if k in ("id", "file_size_bytes", "sha256")
-            }
-            self.put(source, content).raise_for_status()
-            asyncio.run(self.dispatch(self.claim(), []))
-            url = f"{ROOT}/{source['id']}/processing/{CONVERSATION.id}"
-            latest = self.client.get(url, headers=self.headers).json()["latest"]
-            self.assertEqual(
-                (latest["status"], latest["result_count"], latest["failure"]), expected
-            )
+        revision = self.configure(True)
+        self.put(self.data).raise_for_status()
+        asyncio.run(self.dispatch(self.claim(), None))
+        failed = self.latest()
+        self.assertEqual(
+            (failed.status, failed.result_count, failed.failure),
+            ("failed", None, "invalid-input"),
+        )
+        self.submit(revision, str(uuid7())).raise_for_status()
+        asyncio.run(self.dispatch(self.claim(), []))
+        done = self.latest()
+        self.assertNotEqual(done.id, failed.id)
+        self.assertEqual(
+            (done.status, done.result_count, done.failure), ("succeeded", 0, None)
+        )
+        history = self.client.get(f"{TASKS}/{failed.id}", headers=self.headers)
+        self.assertEqual(
+            history.raise_for_status().json(), failed.model_dump(mode="json")
+        )
 
     def test_account_and_source_isolation(self) -> None:
         revision = self.configure(True)
-        self.put(self.source, self.payload).raise_for_status()
+        self.put(self.data).raise_for_status()
         task = self.latest()
         create_admin(self.db, "other", PASSWORD)
         other = bearer(
@@ -578,10 +562,10 @@ class ProcessingTest(UploadCase):
         self.assertEqual(
             self.submit(other_entry["policy_revision"], str(uuid7())).status_code, 409
         )
-        self.put(self.source, self.payload, headers=other).raise_for_status()
+        self.put(self.data, headers=other).raise_for_status()
         self.assertIsNone(self.client.get(self.url, headers=other).json()["latest"])
-        self.assertTrue(finish(self.db, self.claim(), extract(self.payload)))
-        self.assertIsNone(claim_next(self.db, CONVERSATION.id))
+        self.assertTrue(finish(self.db, self.claim(), peaks()))
+        self.assertIsNone(claim_next(self.db, PROCESSOR))
         self.assertEqual(
             len(self.client.get(RECORDS, headers=other).json()["items"]), 1
         )
@@ -590,39 +574,26 @@ class ProcessingTest(UploadCase):
         )
 
     def test_invalid_result_rolls_back_every_item(self) -> None:
-        self.migrate()
         self.configure(True)
-        self.put(self.source, self.payload).raise_for_status()
-        with self.db.connect() as conn:
-            register_format(
-                conn,
-                "demo.test.v1",
-                {
-                    "type": "object",
-                    "properties": {"n": {"type": "integer"}},
-                    "required": ["n"],
-                },
-                "共 {n} 项",
-            )
-
-        first, last = extract(self.payload)
-        del last["content"]
-        rows = [first, last | {"format": "demo.test.v1", "data": {"n": False}}]
-        asyncio.run(self.dispatch(self.claim(), rows))
+        self.put(self.data).raise_for_status()
+        first, last = peaks()
+        # 首条符合声明，第二条越过声明的证据类型，整个批次必须回滚。
+        asyncio.run(
+            self.dispatch(self.claim(), [first, last | {"evidence": "observed"}])
+        )
         self.assertEqual(self.latest().failure, "invalid-result")
         self.assertEqual(
             len(self.client.get(RECORDS, headers=self.headers).json()["items"]), 1
         )
 
     def test_forged_result_identity_and_unavailable_original(self) -> None:
-        self.migrate()
         revision = self.configure(True)
-        self.put(self.source, self.payload).raise_for_status()
+        self.put(self.data).raise_for_status()
 
-        forged = extract(self.payload)[0] | {"user_id": 2, "raw_data_id": str(uuid7())}
+        forged = peaks()[0] | {"user_id": 2, "raw_data_id": str(uuid7())}
         asyncio.run(self.dispatch(self.claim(), [forged]))
         self.assertEqual(self.latest().failure, "invalid-result")
         self.submit(revision, str(uuid7()), str(self.latest().id)).raise_for_status()
-        (self.db.directory / f"1-{self.source['id']}").write_bytes(b"broken")
+        (self.db.directory / f"1-{self.data['id']}").write_bytes(b"broken")
         asyncio.run(self.dispatch(self.claim(), []))
         self.assertEqual(self.latest().failure, "source-unavailable")
