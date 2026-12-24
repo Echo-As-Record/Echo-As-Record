@@ -25,4 +25,6 @@ extend-select = ["I"]
 
 [tool.pyright]
 typeCheckingMode = "strict"
+# 两个独立处理器的扁平交付包把 src/tenon_rpc.py 复制到入口旁。
+extraPaths = ["src"]
 exclude = ["**/.venv", "**/__pycache__"]

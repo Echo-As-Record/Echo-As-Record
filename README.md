@@ -6,32 +6,43 @@ Ear 用于采集、保存和查看录音等个人原始数据。本仓库提供�
 
 新贡献者请先读[本地检查和 CI](CONTRIBUTING.md#提交前验收)。[持续集成](.github/workflows/ci.yml)只使用临时数据库、独立宿主和合成材料，不登录现有实例，不调用推理服务，不负责部署。术语见[新版术语入口](docs/glossary.md)。
 
+## 仓库导航
+
+| 位置 | 职责 |
+|---|---|
+| [Core](src/ear_core/) · [Tenon 清单](package.toml) | HTTP、账号、原件、记录、任务、模块目录与网关；仍是一个运行模块。 |
+| [功能模块](modules/) | 过渡目录：[对话](modules/conversation/)、[转写](modules/speech/)、[日报](modules/daily_report/)。每个目录各有自己的清单。 |
+| [公共契约](contracts/ui/) · [HTTP 规范](API-Standard.md) | 页面与调用 Schema、跨端 API。 |
+| [部署](deploy/) · [装配工具](tools/tenon_packages.py) | Core 配置样例和开发包装配，不含实例凭据、模型或用户材料。 |
+| [测试](tests/) · [集成验收](tests/integration/) | 单元、临时数据库、真实模块及解码器验收。 |
+| [开发说明](CONTRIBUTING.md#目录和交付边界) · [决策](docs/DECISIONS.md) | 源码入口、交付边界和待处理依赖。 |
+
 ## 先跑一次完整验收
 
 在 Linux 仓库根目录准备 [uv](https://docs.astral.sh/uv/getting-started/installation/)、Python 3.14 和本机 Docker，引擎需能提供 `postgres:17-alpine` 镜像。执行：
 
 ```sh
-uv run --locked python integration.py
+uv run --locked python -m tests.integration.server
 ```
 
-[验收程序](integration.py)只使用新建的无网络 PostgreSQL 容器、临时目录、回环地址和合成数据。它先运行全套测试，再在独立的新容器中从空库初始化，启动真实 HTTP 进程，注册、登录、上传一秒合成 WAV 并编辑基础记录。停止 Ear 并重启 PostgreSQL 后，启动新的 Ear 进程，核对原实例、原令牌、列表、详情、逐字节下载、幂等重试、修改保留、旧修订拒绝、删除不复活和退出。**验收结束会销毁临时环境，不用于留存文件。**
+[验收程序](tests/integration/server.py)只使用新建的无网络 PostgreSQL 容器、临时目录、回环地址和合成数据。它先运行全套测试，再在独立的新容器中从空库初始化，启动真实 HTTP 进程，注册、登录、上传一秒合成 WAV 并编辑基础记录。停止 Ear 并重启 PostgreSQL 后，启动新的 Ear 进程，核对原实例、原令牌、列表、详情、逐字节下载、幂等重试、修改保留、旧修订拒绝、删除不复活和退出。**验收结束会销毁临时环境，不用于留存文件。**
 
 ### 可选：真实 Tenon 双模块验收
 
-在完成上面的基础验收后，按[阶段 D 接入指南](tenon/README.md)准备指定修订的本机 Tenon，执行：
+在完成上面的基础验收后，按[Tenon 接入指南](docs/development/tenon.md)准备指定修订的本机 Tenon，执行：
 
 ```sh
-uv run --locked python tenon_integration.py --tenon /path/to/tenon-host/target/debug/tenon
+uv run --locked python -m tests.integration.tenon --tenon /path/to/tenon-host/target/debug/tenon
 ```
 
 这次 HTTP 由 Tenon 启动的 Core 提供，对话处理器是独立进程。验收包括动态服务授权、用户停用、反向读取、进程崩溃、迟到结果丢弃和宿主重启。独立 HTTP 服务可入队，不会在进程内执行任务。
 
 ### 真实应用网关
 
-按[应用联调指南](tenon/apps.md)使用含部署补充依赖的 Tenon，在仓库根执行：
+按[应用联调指南](docs/development/apps.md)使用含部署补充依赖的 Tenon，在仓库根执行：
 
 ```sh
-uv run --locked python app_integration.py --tenon /path/to/tenon-host/target/debug/tenon
+uv run --locked python -m tests.integration.app --tenon /path/to/tenon-host/target/debug/tenon
 ```
 
 使用日报应用和临时变体验证页面映射及 HTTP 调用入口。验收还在不重新装配 Core 的情况下增加了随机服务名和同名提供者。只验证合成场景；正式客户端、外部模型与后台任务不在本阶段。独立 `main.py` 仍可管理目录和策略，但没有 Tenon 时不能转发应用业务。见[应用接口](API-Standard.md#功能模块与应用)。
@@ -41,22 +52,22 @@ uv run --locked python app_integration.py --tenon /path/to/tenon-host/target/deb
 使用与应用网关相同的宿主，在同一运行根启动三个独立模块，走实际上传、异步处理、授权、生成和重启回读。另建运行根验证手动修改、撤权与崩溃。可选导出离线 HTML；不是正式客户端截图。无需外部模型或已有实例。
 
 ```sh
-uv run --locked python report_integration.py --tenon /path/to/tenon-host/target/debug/tenon
+uv run --locked python -m tests.integration.report --tenon /path/to/tenon-host/target/debug/tenon
 ```
 
-[日报独立装配与展示](apps/daily_report/README.md) · [客户端调用](API-Standard.md#个人日报)。
+[日报独立装配与展示](modules/daily_report/README.md) · [客户端调用](API-Standard.md#个人日报)。
 
 ### 短录音转写与解码验证
 
-[转写模块](tenon/speech/README.md)需独立安装、服务授权和用户启用。它从原件受控读取并解码，限 1–60 秒、最多两窗，产生 `inferred` 记录。真实 AAC/WAV 解码和使用测试替身的识别协议分别验收；不加载模型。未使用转写时不要求安装 FFmpeg。
+[转写模块](modules/speech/README.md)需独立安装、服务授权和用户启用。它从原件受控读取并解码，限 1–60 秒、最多两窗，产生 `inferred` 记录。真实 AAC/WAV 解码和使用测试替身的识别协议分别验收；不加载模型。未使用转写时不要求安装 FFmpeg。
 
 ## 本地运行
 
-先复制[示例配置](config.example.toml)，只允许当前用户读取。默认监听 `127.0.0.1:8001`。
+先复制[示例配置](deploy/config.example.toml)，只允许当前用户读取。默认监听 `127.0.0.1:8001`。
 
 ```sh
 umask 077
-cp -n config.example.toml config.toml
+cp -n deploy/config.example.toml config.toml
 ```
 
 仅看接口文档时，不配置 `[storage]`，直接运行下方启动命令。此时 `/info` 返回 `mock`、共享占位 ID 和协议版本；保留完整 OpenAPI，业务请求在读取请求体前返回 `503 storage-not-configured`，不模拟成功。
@@ -81,7 +92,7 @@ uv run --locked --no-dev python main.py --init-admin
 
 ### 处理器使用与升级注意事项
 
-从 `GET /api/dev0-1/modules` 发现处理器，按[任务契约](API-Standard.md#处理任务)用安装 ID 设置开关、用模块名提交任务。启用只影响后续首次上传的匹配原件。对话和转写均需[真实宿主](tenon/README.md)及相应服务绑定；只启动 HTTP 时任务保持排队。
+从 `GET /api/dev0-1/modules` 发现处理器，按[任务契约](API-Standard.md#处理任务)用安装 ID 设置开关、用模块名提交任务。启用只影响后续首次上传的匹配原件。对话和转写均需[真实宿主](docs/development/tenon.md)及相应服务绑定；只启动 HTTP 时任务保持排队。
 
 旧的独立校验与分段安装不再出现在目录中，不再调度。切换前应核对并处理旧队列、停用旧模块，检查宿主依赖；本次代码变更不卸载已有实例中的包，不清理历史记录、格式、任务或授权，也不会把旧授权转给转写。历史批次仍可按 `processing_id` 查询。上传和下载的原件校验不变。
 
@@ -110,10 +121,10 @@ uv run --locked --no-dev python main.py
 ## 持久化和故障处理
 
 - PostgreSQL 保存实例身份、用户、会话摘要、采集字段、记录、记录格式、任务和应用目录授权。App 私有数据库另由模块持久化，备份还需包括对应 Tenon 状态和私有目录。原件目录下的 `.ear-instance` 将目录绑定到实例。不要在线切换挂载、重置用户编号、单独替换数据库或改动原件。迁移或恢复时应停写并成套备份、恢复两者，先在隔离环境核验，再恢复访问。
-- [上传实现](raw_storage.py)先独立计算大小和 SHA-256，同步临时文件，再在数据库事务中按账号和 ID 争取唯一记录。首次写入时在同一事务中创建基础记录。以硬链接发布原件且不覆盖，目录同步后才提交事务、返回回执。失败后可能留下未关联文件，但不会因为已有同名文件而直接承认成功。已有记录重试时重新校验原件。持久化不等于独立备份。
+- [上传实现](src/ear_core/raw_data/storage.py)先独立计算大小和 SHA-256，同步临时文件，再在数据库事务中按账号和 ID 争取唯一记录。首次写入时在同一事务中创建基础记录。以硬链接发布原件且不覆盖，目录同步后才提交事务、返回回执。失败后可能留下未关联文件，但不会因为已有同名文件而直接承认成功。已有记录重试时重新校验原件。持久化不等于独立备份。
 - 若首次初始化中断，目录标记可能先于数据库提交落盘。先保全现场、核对目录和数据库是否已绑定；不得仅因启动失败就删除标记、清空目录或强制初始化。
 - 文件默认上限 512 MiB；大文件会先暂存到系统临时目录，再复制到原件盘。为并发请求在两处预留空间。数据库不可用、磁盘满或校验失败时，客户端保留本地副本。若原件缺失、损坏或目录错配，应先停写、保全现场并核对备份，不自动覆盖或批量清理。异常中断可能留下 `.incoming-` 前缀临时文件或未提交的原件，当前无自动回收任务。
 
 ## 参与开发
 
-参阅[贡献指南](CONTRIBUTING.md)、[设计决策](DECISIONS.md)和[待办事项](TODO.md)。
+参阅[贡献指南](CONTRIBUTING.md)、[设计决策](docs/DECISIONS.md)和[待办事项](docs/TODO.md)。
