@@ -1,6 +1,6 @@
 # Ear 处理器接入 Tenon：本机验证
 
-合成处理器、[短录音转写](../../modules/speech/README.md)和应用共用 Core 0.7.0，HTTP 为 `dev0-1`，存储版本 4。使用 [Tenon #14 合并修订](https://github.com/Echo-As-Record/tenon-host/commit/2a120cbbf22b080ad6cc1746eb320067976c1a5d)。[依赖声明](../../pyproject.toml)中的 `tool.uv.sources.tenon-module-sdk.rev` 同时固定 SDK 和 CI 联调宿主，更新时同步刷新 [uv.lock](../../uv.lock)。应用验收另见[应用网关](apps.md)。
+合成处理器、[短录音转写](../../modules/speech/README.md)和应用共用 Core 0.8.0，HTTP 为 `dev0-1`，存储版本 4。使用 [Tenon #14 合并修订](https://github.com/Echo-As-Record/tenon-host/commit/2a120cbbf22b080ad6cc1746eb320067976c1a5d)。[依赖声明](../../pyproject.toml)中的 `tool.uv.sources.tenon-module-sdk.rev` 同时固定 SDK 和 CI 联调宿主，更新时同步刷新 [uv.lock](../../uv.lock)。应用验收另见[应用网关](apps.md)。
 
 ## 复现
 
@@ -36,7 +36,7 @@ Core 不依赖处理器 Ready 才能启动，反向读取不会造成必要依�
 
 [装配器](../../tools/tenon_packages.py)只复制白名单内的源文件并生成本机 Python 入口，既不复制虚拟环境，也不复制配置。用 `uv run --locked python tenon_packages.py /path/to/new-directory` 只装配 `core`，不附带功能模块或测试探针。生成路径必须不存在；入口依赖这台机器上的构建解释器，移动或删除虚拟环境后要重新装配。Core 的宿主配置只接收 `config_path`，指向该模块独享的绝对 Ear 配置路径；只打开已初始化的回环实例，不初始化、不升级。
 
-Core 和转写从已锁定的 `tenon-module-sdk` 提取实现和许可证；这是它们自己的技术选择，并非平台的准入要求。双模块验收中的处理器只含[清单](../../tests/fixtures/sample/package.toml)和[可执行脚本](../../tests/fixtures/sample/main.py)，不使用 Ear 私有源码或任一 SDK。验收先用宿主检查这两个文件，再由 `stage-processor` 签发本次交付证明，检查最终成品只有三项。证明不属于作者的源码包，也不能提交到 Git。
+Core 和转写分别从自己的锁定环境提取 `tenon-module-sdk` 实现及许可证；转写的[构建工具](../../modules/speech/build_package.py)可在没有 Core 源码时运行；这是它们自己的技术选择，并非平台的准入要求。双模块验收中的处理器只含[清单](../../tests/fixtures/sample/package.toml)和[可执行脚本](../../tests/fixtures/sample/main.py)，不使用 Ear 私有源码或任一 SDK。验收先用宿主检查这两个文件，再由 `stage-processor` 签发本次交付证明，检查最终成品只有三项。证明不属于作者的源码包，也不能提交到 Git。
 
 Tenon 以同一系统用户运行受信任程序，**这是传参和业务权限边界，不是抵御恶意模块的文件系统沙箱**。
 

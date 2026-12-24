@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -19,7 +20,11 @@ from modules.speech.audio_layout import instant
 from modules.speech.speech_contract import FIXTURE, MODEL, RESIDENT
 from src.ear_core.config import StorageConfig
 from src.ear_core.database import open_database
-from src.ear_core.modules.installation import register_speech, requirements
+from src.ear_core.modules.installation import (
+    register_processor,
+    requirements,
+    stage_processor,
+)
 from src.ear_core.processing.registry import executable_registrations
 from src.tenon_rpc import Frame
 from tests.integration.app import account
@@ -28,7 +33,7 @@ from tests.integration.server import module, postgres, processor_access
 from tests.integration.tenon import API, CORE, running, wait_task
 from tests.support import new_test_database
 from tests.test_raw_api import capture
-from tools.tenon_packages import build, build_speech
+from tools.tenon_packages import build
 
 MODULE = "demo.speech.main"
 ORIGIN = datetime(2026, 12, 23, 23, 59, 45, 123456, tzinfo=UTC)
@@ -134,7 +139,29 @@ def exercise(
     rt = folder / "runtime"
     packages = folder / "packages"
     build(packages)
-    build_speech(packages / "speech", bin_dir, peer, fixture=fixture, resident=resident)
+    # 只复制模块源码到独立目录。构建与私有配置检查均不从 Core 目录启动。
+    isolated = folder / "author"
+    shutil.copytree(
+        Path(__file__).resolve().parents[2] / "modules/speech",
+        isolated,
+        ignore=shutil.ignore_patterns(".venv", "__pycache__", ".ruff_cache"),
+    )
+    tool = [sys.executable, "-EBs", "build_package.py"]
+    source = folder / "source"
+    args = [*tool, "build", str(source), str(bin_dir), str(peer)]
+    if fixture:
+        args.append("--fixture")
+    if resident:
+        args.append("--resident")
+    digest = subprocess.check_output(args, cwd=isolated, text=True, timeout=30).strip()
+    stage_processor(source, packages / "speech")
+    approved = subprocess.check_output(
+        [*tool, "check", str(packages / "speech"), "--staged"],
+        cwd=isolated,
+        text=True,
+        timeout=30,
+    ).strip()
+    assert digest == approved and len(approved) == 64
     cli = [str(binary), "--root", str(rt)]
 
     def manage(*args: str) -> None:
@@ -158,7 +185,7 @@ def exercise(
         ]:
             manage("install", str(packages / name), "--approve")
             installed.append(pkg)
-        register_speech(db, packages / "speech")
+        register_processor(db, packages / "speech", expected_fingerprint=approved)
         (rt / "config" / f"{CORE}.toml").write_text(
             "config_path=" + json.dumps(str(cfg)) + "\n"
         )
@@ -172,7 +199,7 @@ def exercise(
             processor.service,
             processor.spec.version,
             processor.spec.task_protocol,
-        ) == ("0.2.0", "demo.speech", "2.0", "1.0")
+        ) == ("0.3.0", "demo.speech", "2.0", "1.0")
         supplement = folder / "requires.toml"
         supplement.write_text(requirements(db))
         manage("set-requires", CORE, str(supplement))

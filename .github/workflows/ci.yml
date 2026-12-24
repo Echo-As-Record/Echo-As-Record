@@ -75,6 +75,13 @@ jobs:
           test "$(git rev-parse HEAD)" = "$TENON_REV"
           cargo build --release --locked
           echo "TENON=$PWD/target/release/tenon" >> "$GITHUB_ENV"
+      - name: Sound package with only its locked dependencies
+        run: |
+          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/speech-env"
+          cp -R modules/speech "$RUNNER_TEMP/speech-only"
+          cd "$RUNNER_TEMP/speech-only"
+          uv sync --locked --no-dev
+          uv run --no-sync python -B -m unittest -v test_package
       - name: Core, SDK-free processor and application gateway
         run: |
           docker pull postgres:17-alpine

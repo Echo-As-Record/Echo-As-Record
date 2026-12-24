@@ -10,11 +10,11 @@
 
 ## 目录和交付边界
 
-项目仍以仓库根为 Python 运行根，沿用同一个 uv 锁定环境，不要求设置 `PYTHONPATH`。`python -m src.ear_core` 与 [原启动入口](main.py) 运行同一份 [服务代码](src/ear_core/server.py)，`uvicorn main:app` 仍只提供文档模式。配置默认从调用者的当前工作目录读取；原件相对路径按配置文件定位。根目录的 [装配](tenon_packages.py)、[离线登记](app_deploy.py) 和 [数据库验收](integration.py) 仅为命令兼容入口。专项联调使用 `python -m tests.integration.<名称>`，具体命令见[验收导航](README.md#先跑一次完整验收)。
+Core 与集成测试以仓库根为 Python 运行根，转写包可用[独立环境](modules/speech/pyproject.toml)构建和自测，不要求设置 `PYTHONPATH`。`python -m src.ear_core` 与 [原启动入口](main.py) 运行同一份 [服务代码](src/ear_core/server.py)，`uvicorn main:app` 仍只提供文档模式。配置默认从调用者的当前工作目录读取；原件相对路径按配置文件定位。根目录的 [装配](tenon_packages.py)、[离线登记](app_deploy.py) 和 [数据库验收](integration.py) 仅为命令兼容入口。专项联调使用 `python -m tests.integration.<名称>`，具体命令见[验收导航](README.md#先跑一次完整验收)。
 
 - [Core](src/ear_core/) 的 `raw_data`、`records`、`processing`、`modules`、`gateway`、`http` 是 Python 子包，不是新服务。内部 `modules` 管理目录、授权与安装；仓库顶层的 [modules](modules/) 只保留声音处理器，尚未拆仓。
 - [装配器](tools/tenon_packages.py)按白名单复制文件，**源码树不是交付清单**。Core 按相对布局携带 [SQL](src/ear_core/sql/) 和 [UI 契约](contracts/ui/)，不依赖启动目录。处理器保留原扁平交付文件名，源码以包导入时使用相对路径。模块交付入口依赖装配时的解释器，不依赖原仓库中的源文件。
-- [Core 清单](package.toml)不再静态依赖任何处理服务。按[登记快照](src/ear_core/processing/registry.py)加载执行器，交付包不带模块源码、清单、采样时钟或识别契约。兼容性仅保留在 v4 旧授权快照、旧开关 API 和[离线升级工具](src/ear_core/modules/installation.py)；升级工具可用仓库内受审的清单和[转写交付校验](modules/speech/delivery.py)，不导入待安装目录的程序。Core 使用 Tenon 的 `tenon-module-sdk` 和 [Ear 适配层](src/tenon_rpc.py)。第三方 Package 按协议接入，不要求 SDK、特定语言或项目布局。
+- [Core 清单](package.toml)不再静态依赖任何处理服务。按[登记快照](src/ear_core/processing/registry.py)加载执行器，交付包不带模块源码、清单、采样时钟或识别契约。兼容性仅保留在 v4 旧授权快照、旧开关 API 和[离线升级工具](src/ear_core/modules/installation.py)；登记工具不读功能模块源码或私有配置语义，不导入被检查的包。旧授权上限与格式摘要保留在离线兼容检查中；[转写自检](modules/speech/delivery.py)由模块作者维护。Core 使用 Tenon 的 `tenon-module-sdk` 和 [Ear 适配层](src/tenon_rpc.py)。转写直接使用 Tenon SDK，不引用 Core 适配层。第三方 Package 按协议接入，不要求 SDK、特定语言或项目布局。
 - 变更程序位置时同时检查打包白名单、运行时资源、故障注入路径、测试发现、CI 和文档。只移动程序和示例，现有实例不需移动原件或升级存储。不要直接替换已登记的交付包；仍须按原有安装与授权流程处理。
 
 ## 开发环境

@@ -108,6 +108,7 @@ class ProcessorSpec(_Strict):
     service: _Service
     version: _ServiceVersion
     task_protocol: Literal["1.0", "1.1"] | None = None
+    proof_binding: Literal["package-v1"] | None = None
     context_fields: list[Literal["scope", "device_capture"]] | None = Field(
         default=None, min_length=1, max_length=2
     )
@@ -116,6 +117,8 @@ class ProcessorSpec(_Strict):
 
     @model_validator(mode="after")
     def check(self) -> Self:
+        if self.proof_binding and self.task_protocol is None:
+            raise ValueError("proof binding requires an executable processor")
         if self.context_fields and (
             self.task_protocol is None
             or len(set(self.context_fields)) != len(self.context_fields)

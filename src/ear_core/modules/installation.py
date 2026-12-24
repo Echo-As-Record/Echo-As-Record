@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -206,10 +207,20 @@ def _inspect_processor(root: Path) -> DeclaredProcessor:
         raise ValueError("invalid package root")
     doc = tomllib.loads(resource(root, "package.toml").read_text(encoding="utf-8"))
     declared = parse_processor(doc)
+    if declared.spec.proof_binding:
+        # 入口由清单指定，不按实现语言或文件名匹配。先校验目录树再访问子路径。
+        program = root / doc["modules"][0]["command"][0]
+        if (
+            not program.resolve().is_relative_to(root.resolve())
+            or program.is_symlink()
+            or not program.is_file()
+            or not program.stat().st_mode & stat.S_IXUSR
+        ):
+            raise ValueError("missing package executable")
     if declared.id in RETIRED:
         raise ValueError("reserved processor identity")
     if declared.id in LEGACY:
-        _check_builtin(root, declared)
+        _check_builtin(declared)
     elif declared.spec.context_fields:
         raise ValueError("context fields require an approved migration profile")
     return declared
@@ -414,39 +425,51 @@ def _task_digests(
     )
 
 
+def package_proof(proof: str, fingerprint: str) -> str:
+    """公开的 package-v1 约定：将本次私有随机值和管理员批准的整包指纹绑定。"""
+    return hmac.digest(
+        bytes.fromhex(proof), b"ear.package.v1\0" + bytes.fromhex(fingerprint), "sha256"
+    ).hex()
+
+
 def register_processor(
-    db: Database, root: Path, previous: UUID | None = None
+    db: Database,
+    root: Path,
+    previous: UUID | None = None,
+    *,
+    expected_fingerprint: str | None = None,
 ) -> tuple[UUID, UUID]:
     """登记静态声明或审核后的任务包。不能借普通更新把旧安装切换到新协议。"""
-    return _register(db, root, previous, upgrade=False)
+    return _register(db, root, previous, upgrade=False, expected=expected_fingerprint)
 
 
-def upgrade_builtin(db: Database, root: Path, previous: UUID) -> tuple[UUID, UUID]:
+def upgrade_builtin(
+    db: Database, root: Path, previous: UUID, *, expected_fingerprint: str | None = None
+) -> tuple[UUID, UUID]:
     """管理员显式切换 v4 旧处理器；必须明确指定当前交付修订。"""
-    return _register(db, root, previous, upgrade=True)
+    return _register(db, root, previous, upgrade=True, expected=expected_fingerprint)
 
 
 def _register(
-    db: Database, root: Path, previous: UUID | None, *, upgrade: bool
+    db: Database,
+    root: Path,
+    previous: UUID | None,
+    *,
+    upgrade: bool,
+    expected: str | None,
 ) -> tuple[UUID, UUID]:
     declared = _inspect_processor(root)
     name = declared.id
-    staged = _verify_stage(root) if declared.spec.task_protocol is not None else None
+    spec = declared.spec
+    staged = _verify_stage(root) if spec.task_protocol is not None else None
     display = declared.name
     execution = None
-    spec = declared.spec
-    if name == SPEECH.id:
-        from modules.speech.delivery import inspect_speech
-        from modules.speech.speech_contract import execution_proof
-
-        if not staged:
-            raise ValueError("missing staged processor")
-        display = inspect_speech(root)
-        peer = read_json(resource(root, "peer.json"))
-        execution = execution_proof(staged[0], peer)
-        # 只给已核准的短驻留交付跨批次可比较的标记。单次模式不需要。
-        if "mode" not in peer:
-            spec = spec.model_copy(update={"context_fields": ["device_capture"]})
+    if expected is not None and (not staged or staged[1] != expected):
+        raise ValueError("approved fingerprint mismatch")
+    if spec.proof_binding == "package-v1":
+        if not staged or expected is None:
+            raise ValueError("package-v1 requires an explicitly approved fingerprint")
+        execution = package_proof(*staged)
     definition = Definition(
         id=name,
         role="processor",
@@ -488,7 +511,17 @@ def _register(
                 declared.spec.task_protocol is None
             ):
                 raise ValueError("task protocol changed; withdraw and reinstall first")
-            if name in LEGACY and old["definition"].get("name") != display:
+            prior = old["definition"]["processor"]
+            if (
+                prior.get("proof_binding")
+                and prior["proof_binding"] != spec.proof_binding
+            ):
+                raise ValueError("cannot downgrade package proof")
+            if name in LEGACY and (
+                old["definition"].get("name") != display
+                or set(prior.get("context_fields") or [])
+                != set(spec.context_fields or [])
+            ):
                 raise ValueError(
                     "refusing to inherit authorization across execution profiles"
                 )
@@ -582,31 +615,50 @@ def withdraw(db: Database, installation: UUID, revision: UUID) -> None:
         )
 
 
-def _check_builtin(root: Path, declared: DeclaredProcessor) -> None:
-    # 旧身份不可借通用入口换程序、扩大范围或改变旧输出含义。仅离线登记工具读受控源码。
+# 仅用于显式升级 v4 旧授权：原模式的最小字段集合、不可变格式及模板的规范化摘要。
+LEGACY_FIELDS = {
+    "语音转写（短录音）": {"device_capture"},
+    "测试替身（非识别）": {"device_capture"},
+    "语音转写（短录音） · 同账号短时复用": {"device_capture", "scope"},
+    "测试替身（非识别） · 同账号短时复用": {"device_capture", "scope"},
+}
+LEGACY_FORMATS = {
+    SPEECH.id: "3220a84cc44c890032382aed238a8d7fee06166145e5741efd7242727c9a756c"
+}
+
+
+def _check_builtin(declared: DeclaredProcessor) -> None:
+    # 只保留已有身份的授权和公开契约边界，不读取参考源码、运行配置或包内程序。
     legacy = LEGACY[declared.id]
     if (
         declared.spec.task_protocol != "1.0"
         or declared.spec.service != legacy.service
         or declared.spec.version != "2.0"
-        or declared.version != "0.2.0"
+        or tuple(map(int, declared.version.split(".")[:2])) < (0, 3)
+        or declared.spec.proof_binding != "package-v1"
         or grants.needs_confirmation(grants.atoms(legacy.spec), declared.spec)
         or declared.spec.outputs != legacy.spec.outputs
     ):
         raise ValueError("builtin contract changed or input range expanded")
-    reference = Path(__file__).resolve().parents[3] / "modules" / "speech"
-    if (
-        resource(root, "package.toml").read_bytes()
-        != (reference / "package.toml").read_bytes()
-    ):
-        raise ValueError("unexpected builtin manifest")
+    # v4 0.1.0 未单独记录上下文授权。仅按既有展示名解读原授权上限。
+    allowed = LEGACY_FIELDS.get(declared.name)
+    if allowed is None or set(declared.spec.context_fields or []) != allowed:
+        raise ValueError("unexpected migration profile")
+    formats = [item.model_dump() for item in declared.formats]
+    canonical = json.dumps(
+        formats, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode()
+    if hashlib.sha256(canonical).hexdigest() != LEGACY_FORMATS[declared.id]:
+        raise ValueError("legacy record format changed")
 
 
-def register_speech(db: Database, root: Path) -> tuple[UUID, UUID]:
-    """保留初次登记的命令名；不允许覆盖旧安装或隐式接管授权。"""
+def register_speech(
+    db: Database, root: Path, *, expected_fingerprint: str | None = None
+) -> tuple[UUID, UUID]:
+    """保留初次登记的命令名，不允许覆盖安装或绕开通用指纹核验。"""
     if _inspect_processor(root).id != SPEECH.id:
         raise ValueError("expected speech processor")
-    return register_processor(db, root)
+    return register_processor(db, root, expected_fingerprint=expected_fingerprint)
 
 
 def main() -> None:
@@ -630,6 +682,11 @@ def main() -> None:
     ):
         parser = sub.add_parser(cmd)
         parser.add_argument("--config", type=Path, required=True)
+        if cmd in ("register-speech", "register-processor", "upgrade-builtin"):
+            parser.add_argument(
+                "--expected-fingerprint",
+                help="经独立核验并批准的包指纹；package-v1 必填",
+            )
         if cmd == "register-speech":
             parser.add_argument("package", type=Path)
             parser.add_argument("--approve", action="store_true", required=True)
@@ -657,11 +714,29 @@ def main() -> None:
         raise ValueError("missing storage")
     db = open_database(config.storage, args.config.resolve().parent)
     if args.cmd == "register-speech":
-        print(*register_speech(db, args.package))
+        print(
+            *register_speech(
+                db, args.package, expected_fingerprint=args.expected_fingerprint
+            )
+        )
     elif args.cmd == "upgrade-builtin":
-        print(*upgrade_builtin(db, args.package, args.previous))
+        print(
+            *upgrade_builtin(
+                db,
+                args.package,
+                args.previous,
+                expected_fingerprint=args.expected_fingerprint,
+            )
+        )
     elif args.cmd == "register-processor":
-        print(*register_processor(db, args.package, args.previous))
+        print(
+            *register_processor(
+                db,
+                args.package,
+                args.previous,
+                expected_fingerprint=args.expected_fingerprint,
+            )
+        )
     elif args.cmd == "publish":
         print(*publish(db, args.package, args.previous))
     elif args.cmd == "withdraw":

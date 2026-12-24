@@ -1,7 +1,6 @@
 """G3 socket-independent protocol fences and isolated database registration."""
 
 import asyncio
-import hashlib
 import json
 import sys
 from collections.abc import Callable
@@ -10,6 +9,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import MagicMock, patch
+
+from tenon_sdk import Frame, ServiceError, Session
 
 from modules.speech import tenon_speech
 from modules.speech.audio_decoder import Segment, Tools
@@ -21,7 +22,6 @@ from modules.speech.speech_contract import (
     MAX_FRAMES,
     MODEL,
     candidate,
-    execution_proof,
     schema,
     validate,
 )
@@ -32,7 +32,6 @@ from src.ear_core.processing.tasks import SPEECH, Access, access
 from src.ear_core.processing.worker import claim_next, task_authorized
 from src.ear_core.records.formats import render_content
 from src.ear_core.records.storage import register_format
-from src.tenon_rpc import Frame, Link, Rejected
 from tests.integration.speech import test_peer as fixture_peer
 from tests.test_raw_api import UploadCase
 from tests.test_streams import metadata, speech_package, synthetic
@@ -59,8 +58,9 @@ class ContractTests(TestCase):
                     Path(tmp), "resident" if resident else "cold", resident=resident
                 )
                 title = "测试替身（非识别）" + (" · 同账号短时复用" if resident else "")
-                self.assertEqual(inspect_speech(pkg), title)
-                proof, peer, pins = tenon_speech.delivery(pkg)
+                checked = inspect_speech(pkg)
+                self.assertEqual(checked.name, title)
+                proof, peer, pins = checked.proof, checked.peer, checked.decoder
                 self.assertEqual(proof, json.loads((pkg / STAMP).read_bytes())["proof"])
                 self.assertEqual(peer["model"], FIXTURE)
                 self.assertEqual("mode" in peer, resident)
@@ -73,8 +73,6 @@ class ContractTests(TestCase):
                     config.write_text(json.dumps(value))
                     with self.assertRaises(ValueError):
                         inspect_speech(pkg)
-                    with self.assertRaises(ValueError):
-                        tenon_speech.delivery(pkg)
                     config.write_bytes(frozen)
 
     def test_window_local_speaker_and_absolute_clock(self) -> None:
@@ -149,8 +147,8 @@ class TaskTests(IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(TemporaryDirectory(dir="/var/tmp")))
         self.peer = pin(fixture_peer(self.root), FIXTURE)
-        self.link = MagicMock(spec=Link)
-        self.link.binding = "binding"
+        self.link = MagicMock(spec=Session)
+        self.link.select.return_value = "binding"
         self.link.resources = {"runtime": str(self.root)}
         self.link.call.side_effect = self.call
         self.calls: list[tuple[str, Frame]] = []
@@ -209,7 +207,7 @@ class TaskTests(IsolatedAsyncioTestCase):
                 self.deny
                 and sum(name == "check" for name, _ in self.calls) == self.deny
             ):
-                raise Rejected()
+                raise ServiceError("interrupted")
         return {}
 
     async def fails(self, reason: str) -> None:
@@ -232,7 +230,7 @@ class TaskTests(IsolatedAsyncioTestCase):
             {"version": "1.0"},
             {"arguments": {"ticket": "t", "model": MODEL}},
         ):
-            with self.assertRaises(Rejected):
+            with self.assertRaises(ServiceError):
                 await self.worker.start(7, params | extra)
         self.assertEqual(await self.worker.start(7, params), {"accepted": True})
         assert self.worker.job
@@ -250,10 +248,7 @@ class TaskTests(IsolatedAsyncioTestCase):
                 "complete",
             ],
         )
-        expected = hashlib.sha256(
-            ("f" * 64 + ":" + FIXTURE + ":" + self.peer["sha256"]).encode()
-        ).hexdigest()
-        self.assertEqual(self.calls[0][1], {"ticket": "t", "proof": expected})
+        self.assertEqual(self.calls[0][1], {"ticket": "t", "proof": "f" * 64})
         receipt = {"handle": "h", "size": 1, "sha256": synthetic(b"x").sha256}
         self.assertEqual(self.calls[2][1], receipt)
         result = self.calls[-1][1]
@@ -433,11 +428,12 @@ sys.exit({exit_code})
 class SpeechRegistrationTests(UploadCase):
     def test_sdk_files_are_paired_and_covered_by_delivery(self) -> None:
         pkg = speech_package(self.base)
+        approved = inspect_speech(pkg).fingerprint
         sdk = pkg / "tenon_sdk.py"
         original = sdk.read_bytes()
         sdk.write_bytes(original + b"\n# modified after assembly\n")
         with self.assertRaisesRegex(ValueError, "package changed after staging"):
-            register_speech(self.db, pkg)
+            register_speech(self.db, pkg, expected_fingerprint=approved)
         sdk.write_bytes(original)
         # 只拷贝正常交付的一部分；不能把缺许可证的新包当成旧包登记。
         partial = self.base / "partial"
@@ -445,19 +441,47 @@ class SpeechRegistrationTests(UploadCase):
         for file in pkg.iterdir():
             if file.name != "TENON-LICENSE":
                 (partial / file.name).write_bytes(file.read_bytes())
+        (partial / "run").chmod(0o700)
         stamp = json.loads((partial / STAMP).read_bytes())
         (partial / STAMP).write_text(
             json.dumps(stamp | {"fingerprint": fingerprint(partial)})
         )
         with self.assertRaisesRegex(ValueError, "unexpected audio package layout"):
-            register_speech(self.db, partial)
+            inspect_speech(partial)
+        with self.assertRaisesRegex(ValueError, "approved fingerprint mismatch"):
+            register_speech(self.db, partial, expected_fingerprint=approved)
+
+    def test_check_and_register_are_bound_even_after_recomputing_the_stamp(
+        self,
+    ) -> None:
+        from tests.test_processor_delivery import restamp
+
+        pkg = speech_package(self.base)
+        approved = inspect_speech(pkg)
+        assert approved.proof
+        register_speech(self.db, pkg, expected_fingerprint=approved.fingerprint)
+        access(self.db, 1, SPEECH, Access(enabled=True, policy_revision=None))
+        self.put(metadata(b"x"), b"x").raise_for_status()
+        claim = claim_next(self.db, SPEECH.id)
+        assert claim
+        entry = pkg / "run"
+        entry.write_bytes(entry.read_bytes() + b"# replaced\n")
+        restamp(pkg, approved.proof)
+        changed = inspect_speech(pkg)
+        self.assertNotEqual(changed.fingerprint, approved.fingerprint)
+        self.assertFalse(task_authorized(self.db, claim, changed.execution_proof()))
+        with self.assertRaisesRegex(ValueError, "approved fingerprint mismatch"):
+            register_speech(self.db, pkg, expected_fingerprint=approved.fingerprint)
+        self.assertTrue(task_authorized(self.db, claim, approved.execution_proof()))
 
     def test_format_conflict_rolls_back_installation(self) -> None:
         pkg = speech_package(self.base)
         with self.db.connect() as conn:
             register_format(conn, FORMAT, schema(), "other")
         with self.assertRaises(ValueError):
-            register_speech(self.db, pkg)
+            register_speech(
+                self.db, pkg, expected_fingerprint=inspect_speech(pkg).fingerprint
+            )
         with self.db.connect() as conn:
             self.assertIsNone(
                 conn.execute(
@@ -483,7 +507,14 @@ class SpeechRegistrationTests(UploadCase):
             ),
         )
         pkg = speech_package(self.base)
-        self.assertEqual(register_speech(self.db, pkg), register_speech(self.db, pkg))
+        self.assertEqual(
+            register_speech(
+                self.db, pkg, expected_fingerprint=inspect_speech(pkg).fingerprint
+            ),
+            register_speech(
+                self.db, pkg, expected_fingerprint=inspect_speech(pkg).fingerprint
+            ),
+        )
         (processor,) = (
             r.processor
             for r in executable_registrations(self.db)
@@ -491,7 +522,7 @@ class SpeechRegistrationTests(UploadCase):
         )
         self.assertEqual(
             (processor.version, processor.spec.version, processor.spec.task_protocol),
-            ("0.2.0", "2.0", "1.0"),
+            ("0.3.0", "2.0", "1.0"),
         )
         self.assertEqual(processor.spec.context_fields, ["device_capture"])
         self.assertFalse(access(self.db, 1, processor).enabled)
@@ -501,17 +532,12 @@ class SpeechRegistrationTests(UploadCase):
         self.put(metadata(b"b"), b"b").raise_for_status()
         claim = claim_next(self.db, processor.id)
         assert claim
-        proof, peer, _ = tenon_speech.delivery(pkg)
-        self.assertTrue(task_authorized(self.db, claim, execution_proof(proof, peer)))
-        self.assertFalse(
-            task_authorized(
-                self.db, claim, execution_proof(proof, peer | {"sha256": "0" * 64})
-            )
-        )
-        self.assertFalse(
-            task_authorized(
-                self.db, claim, execution_proof(proof, peer | {"model": MODEL})
-            )
-        )
-        self.assertFalse(task_authorized(self.db, claim, proof))
+        checked = inspect_speech(pkg)
+        assert checked.proof
+        self.assertTrue(task_authorized(self.db, claim, checked.execution_proof()))
+        self.assertFalse(task_authorized(self.db, claim, checked.proof))
+        for changes in ({"sha256": "0" * 64}, {"model": MODEL}):
+            (pkg / "peer.json").write_text(json.dumps(checked.peer | changes))
+            with self.assertRaises(ValueError):
+                inspect_speech(pkg)
         self.assertTrue(lookup(self.db, 1, other).enabled)

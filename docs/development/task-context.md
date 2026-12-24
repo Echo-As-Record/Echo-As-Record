@@ -19,20 +19,42 @@ uv run --locked python app_deploy.py requirements --config ./test.toml > ./candi
 4. 审阅完整的补充依赖再用 `set-requires` 配置 Core。导出同时包含已发布应用和通用执行器；两者相同服务主版本需一致，导出最小次版本，派发仍逐模块选择精确的提供者和兼容版本。不得覆盖未纳入导出的其他运维配置。分别授予 Core 提供 `ear.task_context`、处理器消费它、处理器提供业务服务、Core 消费业务服务的四项 Tenon 许可。启用模块并重启 Core 载入登记。用户开关独立，默认关闭，按[模块授权](../../API-Standard.md#处理器声明与输入确认)开启。
 5. 无 `task_protocol` 的普通 P1 包仍然只登记、排队，不因增加 Tenon 许可获得原件。普通第三方静态与可执行包不能原地互换：先处理旧队列、明确撤下、用新身份重装并重新授权。通用执行包的正常升级使用新暂存成品和 `--previous`；沿用原有范围交集、冲突和在途任务检查。重复登记完全相同的成品幂等；旧证明不能跨交付、卸载重装或跨 App 重用。
 
-## 内置处理器切换
+## 整包证明
 
-从 Core 0.5.0 起仅提供 `ear.task_context` 和 App 的 `ear.context`。原 `ear.processing`、`ear.speech_input` 路由已移除。升级 Core 不会替任何账号确认新程序；未切换的旧转写安装在目录中可查、不可执行。**先在旧环境停止新收件，等对应处理器全部账号的 `queued` / `running` 结束，再停写并成套备份数据库、原件、宿主运行根和交付包。** 如有无法完成的任务，需对应用户明确停用取消；停用状态不会在升级后自动恢复。先在隔离副本演练，不可混跑新旧写入者。
+从 Core 0.8.0 起，可执行处理器可在 `modules.extensions.ear.processor` 内声明 `proof_binding = "package-v1"`，与任务协议 1.0 / 1.1 无关。静态声明不能使用它。新转写交付必须使用此模式。其他执行器不声明时，保留原 `accept` 方式。已采用整包证明的安装不能通过原地升级降级为旧方式。
 
-1. 通过目录确认旧安装 ID、显示名、模块版本和交付 `app_revision`。它不是用户的 `policy_revision`。核对旧任务状态、转写模式、输入/输出及受信程序和私有依赖。使用[装配器](../../tools/tenon_packages.py)生成新目录；已有成品含私有证明，**无需再 stage**。
-2. 只在同身份、原 `0.1.0` 登记与受审 `0.2.0` 成品间执行以下切换，每个旧安装单独批准一次。此入口仅用于仍受支持的转写模块，使用其旧修订及同模式的转写包。**没有过转写安装**时才用 `register-speech`，不会复制其他安装的授权。
+1. 作者在独立目录构建**无凭据**的包，提供受信自检工具，验证内部布局、运行模式、依赖和外部程序。管理员先独立审阅程序来源、声明、敏感配置和指纹；不能只把待安装目录里自报的摘要当成审批依据。不要从未知交付中加载或执行检查脚本。
+2. 管理员在稳定目录运行 `stage-processor`；Core 复制成品并生成私有 `ear-delivery.json`，含 `proof` 和 `fingerprint`。再次用独立检查工具核对暂存副本与已批准值。对于此模式，上述 `register-processor` 命令还须传 `--expected-fingerprint "$APPROVED"`；`--approve`、升级修订、用户开关和宿主许可仍分别检查。Core 自行计算成品指纹，不解析模型参数或执行成品代码。
+3. 模块启动前重算整包指纹，匹配后再验证它依赖的外部入口。调用 `accept` 时 `proof` 只传下述派生值，不发送原始凭据、模型或文件路径。Core 的核验同时绑定安装和交付修订。不要记录凭据或派生值。
 
-```sh
-uv run --locked python app_deploy.py upgrade-builtin ./packages/speech --previous "$APP_REVISION" --config ./test.toml --approve
-uv run --locked python app_deploy.py requirements --config ./test.toml > ./candidate.toml
+Linux 指纹约定（[平台实现](../../src/ear_core/modules/installation.py)与[独立模块实现](../../modules/speech/delivery.py)）：拒绝链接、多硬链接及特殊文件。忽略目录自身和包根的 `ear-delivery.json`，对每个文件的相对路径按路径分量元组升序排序，分量按 Unicode 码点比较。对全部文件连续计算 SHA-256：每项依次为 UTF-8 相对路径（分隔符 `/`）、单字节零、所有者执行位（单字节 0 或 1）、文件 SHA-256 的 32 个原始字节。指纹与凭据均以 64 位小写十六进制表示。
+
+```text
+key = hex_decode(proof)
+message = ASCII("ear.package.v1") || 0x00 || hex_decode(fingerprint)
+accept.proof = lowercase_hex(HMAC-SHA256(key, message))
 ```
 
-3. 命令保留安装 ID，返回新交付修订。事务锁定安装并核对原身份、配置类别、受审清单、成品指纹、旧授权范围与声明。旧安装的输入范围没有保存为通用规则，只允许迁入不超过冻结上限的声明；不继承其他身份。逐账号保留开关，给已启用者写入新范围并轮换策略修订。旧请求、失败重试、领取和交付证明不能跨切换；旧批次及用户编辑保持不变。不扫历史。旧修订不匹配、存在在途任务、动态服务主版本冲突或格式冲突则整次回滚。结果未知先查目录与成品，不盲目重试。
-4. 通过 Tenon 的安装管理流程核对并切换为同一批受审成品。依照上节审阅 `set-requires` 与四项双向许可；处理服务均为 2.0，旧提供者不是兼容候选。重启后验证实例、用户开关、历史记录和合成新任务。各安装、Tenon 变更及数据库不是全局事务。失败时暂停收件并对账；须回退时仅在没有后续写入且已核对备份时成套恢复，不手改修订或把旧程序连到新登记库。
+这是本机受信交付的一致性检查，不是发布者签名、远程证明或针对恶意进程的隔离。包外解释器、解码器、识别入口和模型不会自动被遍历；所需外部摘要应写进受审成品并由模块在实际使用时核验。变更受审文件须重新装配和批准，不能只重写清单摘要。
+
+## 内置处理器切换
+
+从 Core 0.5.0 起仅提供 `ear.task_context` 和 App 的 `ear.context`。原 `ear.processing`、`ear.speech_input` 路由已移除。升级 Core 不会替任何账号确认新程序；未切换的 0.1.0 转写安装在目录中可查、不可执行。**先在旧环境停止新收件，等对应处理器全部账号的 `queued` / `running` 结束，再停写并成套备份数据库、原件、宿主运行根和交付包。** 如有无法完成的任务，需对应用户明确停用取消；停用状态不会在升级后自动恢复。先在隔离副本演练，不可混跑新旧写入者。
+
+1. 核对旧安装 ID、名称、处理器版本及交付 `app_revision`（不是 `policy_revision`），确认模式、输入输出和依赖。按[模块自检说明](../../modules/speech/README.md#独立装配与审批)获得受审 0.3.0 包、独立确认的 `APPROVED` 指纹和同一份暂存副本。
+2. 按安装状态**只选一条**。已登记的 0.2.0 仍凭原证明运行，不重新登记旧成品；新安装及新交付均使用整包证明。初次可用 `register-processor`，兼容别名 `register-speech` 也要求指纹，不能替代升级审批。
+
+```sh
+# 0.1.0 的历史开关首次切换：
+uv run --locked python app_deploy.py upgrade-builtin ./staged --previous "$APP_REVISION" --expected-fingerprint "$APPROVED" --config ./test.toml --approve
+# 0.2.0 或已切换后的连续升级：
+uv run --locked python app_deploy.py register-processor ./staged --previous "$APP_REVISION" --expected-fingerprint "$APPROVED" --config ./test.toml --approve
+# 全新安装：
+uv run --locked python app_deploy.py register-processor ./staged --expected-fingerprint "$APPROVED" --config ./test.toml --approve
+```
+
+3. 连续升级保留安装 ID，返回新交付修订。事务锁定安装并核对原身份、配置类别、受审清单、成品指纹、旧授权范围与声明。旧安装的输入范围没有保存为通用规则，只允许迁入不超过冻结上限的声明；不继承其他身份。逐账号保留开关，给已启用者写入新范围并轮换策略修订。旧请求、失败重试、领取和交付证明不能跨切换；旧批次及用户编辑保持不变。不扫历史。旧修订不匹配、存在在途任务、动态服务主版本冲突或格式冲突则整次回滚。结果未知先查目录与成品，不盲目重试。
+4. 用 `app_deploy.py requirements --config ./test.toml` 导出完整的候选依赖，再通过 Tenon 的安装管理流程核对并切换为同一批受审成品。依照上节审阅 `set-requires` 与四项双向许可；处理服务均为 2.0，旧提供者不是兼容候选。重启后验证实例、用户开关、历史记录和合成新任务。各安装、Tenon 变更及数据库不是全局事务。失败时暂停收件并对账；须回退时仅在没有后续写入且已核对备份时成套恢复，不手改修订或把旧程序连到新登记库。
 
 参见[切换事务测试](../../tests/test_builtin_upgrade.py)及[转写联调](../../tests/integration/speech.py)。
 
@@ -43,7 +65,7 @@ uv run --locked python app_deploy.py requirements --config ./test.toml > ./candi
 | 方向和方法 | 参数与结果 |
 |---|---|
 | Core → 已声明处理服务 `start` | 仅 `{ticket}`。一次票据只发给当前绑定。处理器在此调用中反向 `accept`，安排异步工作并尽快回复 `{accepted:true}`，不等待整份计算。 |
-| 处理器 → `ear.task_context.accept` | `{ticket,proof}`，用上游 `invoke` 的编号作为 `parent_id`。`proof` 是与暂存成品绑定的执行证明，转写按受审识别配置派生。一次成功后绑定实际调用实例，返回本次不透明 `handle` 和 `file_size_bytes`、`type`、`format`、`media_type`、`started_at`、`ended_at`、`timezone`。不返回期望摘要、来源 ID、用户身份、路径、文件名或采集备注。 |
+| 处理器 → `ear.task_context.accept` | `{ticket,proof}`，用上游 `invoke` 的编号作为 `parent_id`。`proof` 是与暂存成品绑定的执行证明，新模式按[整包证明](#整包证明)派生。一次成功后绑定实际调用实例，返回本次不透明 `handle` 和 `file_size_bytes`、`type`、`format`、`media_type`、`started_at`、`ended_at`、`timezone`。不返回期望摘要、来源 ID、用户身份、路径、文件名或采集备注。 |
 | `next` | `{handle,offset}`。从 0 依次申请当前偏移，每次最多 1 MiB；返回 `{endpoint,key,size}`。不能同时持有两个窗口、跳读、重复读或越过末尾。空原件不需申请窗口。 |
 | `check` / `heartbeat` | 仅 `{handle}`，成功返回 `{}`。前者不续租；后者在当前尝试仍有效时续租，不报告算法阶段。 |
 | `verify`（可选） | `{handle,size,sha256}`。所有字节读完后可在计算前核对一次，成功返回 `{verified:true}`；不代替最终核验。 |

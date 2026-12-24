@@ -1,6 +1,6 @@
 [project]
 name = "ear-server"
-version = "0.7.0"
+version = "0.8.0"
 requires-python = ">=3.14"
 dependencies = [
     "argon2-cffi>=25.1.0",
@@ -30,6 +30,4 @@ extend-select = ["I"]
 
 [tool.pyright]
 typeCheckingMode = "strict"
-# 转写模块的扁平交付包把 src/tenon_rpc.py 复制到入口旁。
-extraPaths = ["src"]
 exclude = ["**/.venv", "**/__pycache__"]

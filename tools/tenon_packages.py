@@ -2,16 +2,12 @@
 
 import argparse
 import importlib.metadata
-import json
 import shlex
 import shutil
 import sys
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULES = ROOT / "modules"
-RPC = ROOT / "src/tenon_rpc.py"
 # Core 只复制平台运行时，不交付任何功能模块的实现、清单或算法契约。
 CORE_FILES = (
     "contracts/ui/call.schema.json",
@@ -83,10 +79,10 @@ def _bundle_sdk(target: Path) -> None:
     shutil.copyfile(license_file.locate(), target / "TENON-LICENSE")
 
 
-def _runner(target: Path, entry: str, *, core: bool = False) -> None:
+def _runner(target: Path, entry: str) -> None:
     _bundle_sdk(target)
     # 不 resolve venv 解释器；只有 Core 需要 site-packages。
-    flags = "-B -E -s -u" if core else "-B -E -S -u"
+    flags = "-B -E -s -u"
     runner = target / "run"
     runner.write_text(
         f'#!/bin/sh\ncd -- "${{0%/*}}" || exit 1\nexec {shlex.quote(sys.executable)} {flags} {entry}\n',
@@ -102,67 +98,13 @@ def build(output: Path) -> None:
     core.mkdir(mode=0o700)
     _copy_files(ROOT, core, CORE_FILES)
     shutil.copyfile(ROOT / "package.toml", core / "package.toml")
-    _runner(core, "-m src.ear_core.tenon", core=True)
-
-
-def build_speech(
-    target: Path,
-    bin_dir: Path,
-    peer: Path,
-    *,
-    fixture: bool = False,
-    resident: bool = False,
-) -> None:
-    from modules.speech.audio_decoder import Tools
-    from modules.speech.delivery import SPEECH_FILES
-    from modules.speech.speech_contract import FIXTURE, MODEL
-    from modules.speech.speech_peer import pin
-    from src.ear_core.modules.installation import stage_processor
-
-    worker = pin(peer, FIXTURE if fixture else MODEL, resident=resident)
-    tools = Tools(bin_dir / "ffmpeg", bin_dir / "ffprobe")
-    pins = tools.pin()
-    tools.verify(pins)
-    with TemporaryDirectory() as tmp:
-        source_dir = Path(tmp)
-        (source_dir / "decoder.json").write_text(json.dumps(pins), encoding="utf-8")
-        (source_dir / "peer.json").write_text(json.dumps(worker), encoding="utf-8")
-        for file in SPEECH_FILES:
-            source = RPC if file == "tenon_rpc.py" else MODULES / "speech" / file
-            shutil.copyfile(source, source_dir / file)
-        shutil.copyfile(MODULES / "speech/package.toml", source_dir / "package.toml")
-        _runner(source_dir, "./tenon_speech.py")
-        stage_processor(source_dir, target)
+    _runner(core, "-m src.ear_core.tenon")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="装配 Core 及可选的声音处理器", allow_abbrev=False
-    )
+    parser = argparse.ArgumentParser(description="装配独立 Core", allow_abbrev=False)
     parser.add_argument("output", type=Path)
-    parser.add_argument(
-        "--speech",
-        nargs=2,
-        type=Path,
-        metavar=("BIN", "PEER"),
-        help="装配独立语音转写；使用可信受限解码目录和单次本机识别入口",
-    )
-    parser.add_argument(
-        "--speech-resident",
-        action="store_true",
-        help="仅与 --speech 同用；需要支持 resident-v1 的独立可信入口",
-    )
-    args = parser.parse_args()
-    if args.speech_resident and not args.speech:
-        parser.error("--speech-resident requires --speech BIN PEER")
-    build(args.output)
-    if args.speech:
-        build_speech(
-            args.output / "speech",
-            args.speech[0],
-            args.speech[1],
-            resident=args.speech_resident,
-        )
+    build(parser.parse_args().output)
 
 
 if __name__ == "__main__":
