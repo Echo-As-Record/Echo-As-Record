@@ -42,6 +42,7 @@ CORE_FILES = (
     "src/ear_core/modules/models.py",
     "src/ear_core/processing/__init__.py",
     "src/ear_core/processing/api.py",
+    "src/ear_core/processing/context.py",
     "src/ear_core/processing/declarations.py",
     "src/ear_core/processing/grants.py",
     "src/ear_core/processing/registry.py",

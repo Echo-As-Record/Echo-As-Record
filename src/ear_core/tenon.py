@@ -15,7 +15,16 @@ from .config import load_config
 from .database import Database, open_database
 from .gateway.calls import Gateway
 from .http.errors import ApiError
-from .processing.registry import ADAPTERS, CONVERSATION, SPEECH, Processor
+from .processing.context import TaskLane
+from .processing.registry import (
+    ADAPTERS,
+    CONVERSATION,
+    SPEECH,
+    TASK_SERVICE,
+    Processor,
+    Registration,
+    executable_registrations,
+)
 from .processing.stream import StreamLane
 from .processing.worker import (
     Claim,
@@ -61,6 +70,8 @@ class Core:
         self.link = link
         self.ticket: Ticket | None = None
         self.speech: StreamLane
+        self.lanes: dict[str, TaskLane] = {}
+        self.capacity = asyncio.Semaphore(8)
         self.db: Database
         self.server: uvicorn.Server
         self.http: asyncio.Task[None] | None = None
@@ -79,6 +90,11 @@ class Core:
         )
         self.gateway = Gateway(self.db, self.link)
         self.speech = StreamLane(self.db, self.link)
+        self.registrations = await asyncio.to_thread(executable_registrations, self.db)
+        self.lanes = {
+            entry.processor.id: TaskLane(self.db, self.link, entry.processor)
+            for entry in self.registrations
+        }
         self.server = uvicorn.Server(
             uvicorn.Config(
                 create_app(self.db, config.auth, self.gateway),
@@ -100,6 +116,12 @@ class Core:
     async def read(self, _i: int, params: Frame) -> Frame:
         if params.get("service") == "ear.context":
             return await self.gateway.resolve(params)
+        if params.get("service") == TASK_SERVICE:
+            # 路由来自 Tenon 的真实 caller，不接受业务参数指定目标或账号。
+            lane = self.lanes.get(params["caller"]["module"])
+            if lane is None:
+                raise Rejected("source-unavailable")
+            return await lane.invoke(params)
         if params.get("service") == SPEECH.stream_service:
             return await self.speech.invoke(params)
         ticket = self.ticket
@@ -163,6 +185,24 @@ class Core:
         finally:
             self.ticket = None
 
+    async def _task_lane(self, entry: Registration) -> None:
+        processor = entry.processor
+        lane = self.lanes[processor.id]
+        target = (processor.service, processor.id, processor.spec.version)
+        while not self.link.stopping.is_set():
+            if self.link.select(*target) is not None:
+                # 拿到并发名额以后才开始领取和计时；等待期间绑定可能已经更换。
+                async with self.capacity:
+                    binding = self.link.select(*target)
+                    if binding is not None:
+                        claim = await asyncio.to_thread(
+                            claim_next, self.db, processor.id, expected=entry
+                        )
+                        if claim is not None:
+                            await lane.dispatch(claim, binding)
+                            continue
+            await asyncio.sleep(0.5)
+
     async def _lane(self, processor: Processor) -> None:
         # 一个受信适配器一个槽；只在其准确目标有授权绑定时领取。
         while not self.link.stopping.is_set():
@@ -185,6 +225,9 @@ class Core:
     async def work(self) -> None:
         assert self.http is not None
         tasks = [asyncio.create_task(self._lane(item)) for item in ADAPTERS.values()]
+        tasks.extend(
+            asyncio.create_task(self._task_lane(entry)) for entry in self.registrations
+        )
         tasks.append(asyncio.create_task(self._recover()))
         try:
             done, _ = await asyncio.wait(

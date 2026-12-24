@@ -17,6 +17,9 @@ from ..records.formats import validate_format
 
 _LIMIT = 128
 _SEGMENT = TypeAdapter(DataType)
+# Core 已提供或静态依赖的服务不能再成为动态依赖。P1 不导出依赖，保留原校验。
+_CORE_SERVICES = {"ear.context", "ear.processing", "ear.speech_input"}
+STATIC_SERVICES = _CORE_SERVICES | {"ear.task_context", "demo.processor", "demo.speech"}
 
 
 def _service(value: str) -> str:
@@ -104,13 +107,15 @@ class OutputRule(_Strict):
 class ProcessorSpec(_Strict):
     service: _Service
     version: _ServiceVersion
+    task_protocol: Literal["1.0"] | None = None
     inputs: list[InputRule] = Field(min_length=1, max_length=_LIMIT)
     outputs: list[OutputRule] = Field(min_length=1, max_length=_LIMIT)
 
     @model_validator(mode="after")
     def check(self) -> Self:
-        if self.service in ("ear.context", "ear.processing", "ear.speech_input"):
-            raise ValueError("不能声明 Core 的服务")
+        reserved = _CORE_SERVICES if self.task_protocol is None else STATIC_SERVICES
+        if self.service in reserved:
+            raise ValueError("不能声明 Core 的保留服务")
         # 相交的规则可以同时命中；只拒绝完全相同的规则，候选顺序不影响身份。
         keys = {
             (
@@ -252,6 +257,13 @@ def parse_processor(doc: dict[str, Any]) -> DeclaredProcessor:
     spec = ProcessorSpec.model_validate(fields)
     if spec.version not in module.provides.get(spec.service, []):
         raise ValueError("处理服务和版本必须与 provides 完全一致")
+    if spec.task_protocol is not None and not any(
+        r.service == "ear.task_context"
+        and r.version == spec.task_protocol
+        and not r.optional
+        for r in module.requires
+    ):
+        raise ValueError("可执行处理器必须依赖 ear.task_context 1.0")
     return DeclaredProcessor(
         id=identity,
         name=module.name,

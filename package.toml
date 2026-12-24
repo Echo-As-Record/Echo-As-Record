@@ -15,6 +15,7 @@ allow_additional_requires = true
 [modules.provides]
 "ear.processing" = ["1.0"]
 "ear.context" = ["1.0"]
+"ear.task_context" = ["1.0"]
 "ear.speech_input" = ["1.0"]
 
 [[modules.requires]]

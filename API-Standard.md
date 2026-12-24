@@ -346,7 +346,7 @@ Content-Type: application/json
 
 `GET /modules`、单项查询和更新授权的返回中，处理器可包含以下字段。旧服务器不一定有这些字段，不能把缺失解释为已获全部输入授权。
 
-- `processor` 是静态能力声明，包含处理服务 `service`、服务版本 `version`、输入 `inputs` 和输出 `outputs`。当前[通用登记](docs/development/processor-registration.md)仅完成登记和匹配；对话、短录音转写以外的模块显示 `availability=unavailable`，可查询和排队，不能据此认定已有执行器。
+- `processor` 是静态能力声明，包含处理服务 `service`、服务版本 `version`、输入 `inputs` 和输出 `outputs`。可选 `task_protocol="1.0"` 表示该通用处理器声明了[异步执行协议](docs/development/task-context.md)。`availability` 只反映目标服务的兼容绑定，不证明反向调用、用户授权或处理已成功。省略协议的第三方处理器仍只[登记](docs/development/processor-registration.md)、匹配与排队，显示 `unavailable`。两个既有内置适配器不依赖此字段。
 - `inputs` 每组必有 `type`。`formats` 取列举的任一格式；`unformatted=true` 只接受 `format=null`，不能同时给 `formats`。二者均未指定时不限格式。可选 `media_types` 只匹配列出的 MIME，省略时不限（含无媒体类型）。同组条件同时满足，组间取并集，多组命中同一处理器不重复入队。
 - `outputs` 每项是完整的 `type`、`format`（缺省表示纯文本）与 `evidence` 组合。未声明组合不能拼接使用。输出定义不授予输入读取权限。
 - `granted_inputs` 是该账号确认范围与当前声明的有效交集，含义同 `inputs`，分组或顺序可能不同。`enabled=false` 时不生效。`input_confirmation_required=true` 表示有新增范围待确认；首次启用前为 `false`，并不表示已授权。

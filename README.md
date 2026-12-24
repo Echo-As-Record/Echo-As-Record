@@ -93,7 +93,7 @@ uv run --locked --no-dev python main.py --init-admin
 
 ### 处理器使用与升级注意事项
 
-[P1 登记指南](docs/development/processor-registration.md)给出包清单、离线登记和升级步骤。通用处理器当前只支持登记、授权、匹配和排队，尚未开放第三方任务执行。升级扩大输入范围时，[新增部分须用户明确确认](API-Standard.md#处理器声明与输入确认)。
+[P1 登记指南](docs/development/processor-registration.md)给出包清单、离线登记和升级步骤。未声明执行协议的处理器只登记和排队；[通用异步执行（P2a）](docs/development/task-context.md)需要单独装配、登记和授权，不能复用原静态包的启用许可。升级扩大输入范围时，[新增部分须用户明确确认](API-Standard.md#处理器声明与输入确认)。
 
 从 `GET /api/dev0-1/modules` 发现处理器，按[任务契约](API-Standard.md#处理任务)用安装 ID 设置开关、用模块名提交任务。启用只影响后续首次上传的匹配原件。对话和转写均需[真实宿主](docs/development/tenon.md)及相应服务绑定；只启动 HTTP 时任务保持排队。
 

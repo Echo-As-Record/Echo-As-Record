@@ -1,6 +1,7 @@
 """一次领取一件任务。解析在事务外完成；这里不启动进程、不向模块交付用户令牌。"""
 
 import json
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, Self
@@ -17,7 +18,15 @@ from ..raw_data.models import DataType, FormatName, RawData
 from ..records.formats import render_content
 from ..records.models import Content, Data
 from ..records.storage import read_format
-from .registry import ADAPTERS, RETIRED, SPEECH, Processor, registered
+from .registry import (
+    ADAPTERS,
+    RETIRED,
+    SPEECH,
+    Processor,
+    Registration,
+    registered,
+    task_delivery,
+)
 from .tasks import Task, audio_delivery, permitted, read_policy
 
 
@@ -74,10 +83,12 @@ def recover_expired(db: Database) -> int:
         ).rowcount
 
 
-def claim_next(db: Database, processor: str) -> Claim | None:
+def claim_next(
+    db: Database, processor: str, *, expected: Registration | None = None
+) -> Claim | None:
     with db.connect() as conn:
         entry = registered(conn, processor)
-        if entry is None:
+        if entry is None or (expected is not None and entry != expected):
             return None
         row = conn.execute(
             """UPDATE processing_tasks t SET status='running', claim_id=%s,
@@ -141,35 +152,61 @@ def _authorized(conn: Connection[DictRow], claim: Claim) -> Processor | None:
     return entry.processor if active else None
 
 
+def _proof_matches(conn: Connection[DictRow], digest: bytes) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM used_deliveries WHERE digest=%s", (digest,)
+        ).fetchone()
+        is not None
+    )
+
+
+def task_authorized(db: Database, claim: Claim, proof: str | None = None) -> bool:
+    with db.connect() as conn:
+        processor = _authorized(conn, claim)
+        if (
+            not processor
+            or processor.id in ADAPTERS
+            or processor.spec.task_protocol != "1.0"
+        ):
+            return False
+        return proof is None or _proof_matches(
+            conn, task_delivery(*claim.delivery, proof)
+        )
+
+
 def stream_authorized(db: Database, claim: Claim, proof: str | None = None) -> bool:
     with db.connect() as conn:
         if claim.task.processor != SPEECH.id or not _authorized(conn, claim):
             return False
-        if proof is None:
-            return True
-        return (
-            conn.execute(
-                "SELECT 1 FROM used_deliveries WHERE digest=%s",
-                (audio_delivery(*claim.delivery, proof),),
-            ).fetchone()
-            is not None
+        return proof is None or _proof_matches(
+            conn, audio_delivery(*claim.delivery, proof)
         )
 
 
-def renew(db: Database, claim: Claim, current: Callable[[], bool]) -> bool:
-    """不能续已过期/失效的尝试。进度和总时限由 Core 另外控制。"""
+def renew(
+    db: Database,
+    claim: Claim,
+    current: Callable[[], bool],
+    deadline: float | None = None,
+) -> bool:
+    """锁后重算剩余时间，不能让一次心跳把租约延到总截止时间之后。"""
     with db.connect() as conn:
         if not _authorized(conn, claim) or not current():
             return False
-        return (
-            conn.execute(
-                """UPDATE processing_tasks SET lease_until=clock_timestamp()+interval '60 seconds'
+        seconds = 60.0 if deadline is None else min(60.0, deadline - time.monotonic())
+        if seconds <= 0:
+            return False
+        updated = conn.execute(
+            """UPDATE processing_tasks SET lease_until=statement_timestamp()+%s * interval '1 second'
             WHERE user_id=%s AND id=%s AND claim_id=%s AND status='running'
             AND lease_until > clock_timestamp()""",
-                (claim.user_id, claim.task.id, claim.claim_id),
-            ).rowcount
-            == 1
+            (seconds, claim.user_id, claim.task.id, claim.claim_id),
         )
+        if updated.rowcount != 1 or not current():
+            conn.rollback()
+            return False
+        return True
 
 
 def authorized_source(db: Database, claim: Claim) -> RawData | None:
