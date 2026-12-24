@@ -15,22 +15,10 @@ allow_additional_requires = true
 [modules.provides]
 "ear.processing" = ["1.0"]
 "ear.context" = ["1.0"]
-"ear.streams" = ["1.0"]
-"ear.decode_input" = ["1.0"]
 "ear.speech_input" = ["1.0"]
 
 [[modules.requires]]
 service = "demo.processor"
-version = "1.0"
-optional = true
-
-[[modules.requires]]
-service = "demo.audio_probe"
-version = "1.0"
-optional = true
-
-[[modules.requires]]
-service = "demo.audio_segments"
 version = "1.0"
 optional = true
 

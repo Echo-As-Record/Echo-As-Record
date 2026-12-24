@@ -87,18 +87,13 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/ear-openapi-$(date +%Y%m%
 
 1. [收件](raw_storage.py)在同一数据库事务依次写原始数据、基础记录和匹配的任务。[策略与排队](processing.py)只枚举静态受信适配器，账号、来源和策略来自 Core。无权限或不匹配时只保存原始数据和基础记录。
 2. [执行器](processing_worker.py)分为领取、校验读取、事务外计算、整批落库。`FOR UPDATE SKIP LOCKED` 避免竞争领取；领取租期 60 秒，长任务以当前授权、领取身份与有限进度为条件续租。确认写入前检查策略修订、账号、来源、版本和此次领取标识。所有记录和成功状态同事务；若提交结果未知，先核对状态，不能直接重跑。
-3. [对话处理器](conversation_processor.py)的输入仅为一份经摘要核对的字节串。参考实现是受信任的进程内函数，不是沙箱。[Tenon 模式](tenon/README.md)改为通过实际服务绑定调用独立处理器；两种模式都不能把函数入口或领取凭据公开为 HTTP。
-4. [处理入口](processing_api.py)、[任务表](processing.sql)、[并发和失败测试](test_processing.py)与[联调契约](API-Standard.md#处理任务)一起审阅。`--process-once` 不需要联网或调用模型。开发者只用独立合成实例。
-
-5. [G1 长任务](tenon/streams.md)先读 [Core 分槽](tenon_core.py) 与 [会话和窗口](processing_stream.py)，再看 [独立处理器](tenon_audio.py)。用 [回归用例](test_streams.py) 核对拒绝条件，并运行完整 [真实宿主故障验收](stream_integration.py)，不能用 `--quick` 代替跨租期验证。
-
-6. [G2 解码与分段](tenon/segments.md) 将真实解码器放在 [独立处理模块](tenon_segments.py) 内，Core 只检查 [结构化布局与采样时钟](audio_layout.py)。必须同时运行 [边界测试](test_segments.py) 及 [含完整合成录音的实进程验收](segments_integration.py)；前者不能代替 FFmpeg/FFprobe 验证。
-
-7. [G3 识别链路](tenon/speech/README.md) 先读 [短录音适配](tenon_speech.py)、[标准流协议](speech_peer.py) 和 [候选核验](speech_contract.py)。[聚焦测试](test_speech.py) 与 [独立子进程联调](speech_integration.py) 不依赖模型，不能代替硬件推理报告。
+3. [对话处理器](conversation_processor.py)的输入仅为一份经摘要核对的字节串。只有 [Tenon 模式](tenon/README.md)会通过实际绑定调用独立处理器；不开放领取凭据或函数入口。
+4. [处理入口](processing_api.py)、[任务表](processing.sql)、[并发和失败测试](test_processing.py)与[联调契约](API-Standard.md#处理任务)一起审阅。处理器授权和手工任务统一使用模块目录返回的修订。
+5. [短录音转写](tenon/speech/README.md)先读 [Core 分槽](tenon_core.py) 和[受控交付](processing_stream.py)，再看[转写模块](tenon_speech.py)、[识别协议](speech_peer.py)和[候选校验](speech_contract.py)。分别执行[真实解码](audio_integration.py)和[宿主联调](speech_integration.py)，不能用单元测试代替，也不能将协议替身当作硬件推理报告。
 
 ## 应用目录与路由
 
-从 [App 声明校验](app_deploy.py)和[目录及授权投影](app_catalog.py)进入，随后看 [HTTP 路由](app_api.py)、[实际实例与短期上下文](app_gateway.py)及[独立示例](examples/dated_app.py)。[接口、升级和权限反例](test_apps.py)随完整数据库套件运行，另按[应用联调](tenon/apps.md)启动真实子进程，不用 Mock 账号头。
+从 [App 声明校验](app_deploy.py)和[目录及授权投影](app_catalog.py)进入，随后看 [HTTP 路由](app_api.py)、[实际实例与短期上下文](app_gateway.py)及[日报应用](apps/daily_report/service.py)。[接口、升级和权限反例](test_apps.py)随完整数据库套件运行，另按[应用联调](tenon/apps.md)启动真实子进程，不用 Mock 账号头。
 
 ## 日报应用
 
@@ -108,16 +103,7 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/ear-openapi-$(date +%Y%m%
 
 首次开发用 `uv sync --locked`，再在自己的克隆中执行 `uv run --locked pre-commit install`。多个工作树共用 Git 钩子，已有团队钩子时不要覆盖。可用 `uv run --locked pre-commit run --all-files` 独立验收。[钩子](.pre-commit-config.yaml)检查大文件、冲突标记、JSON/TOML/YAML、文件结尾、空白、锁定的 Ruff、[本地文档链接和 JSON 示例](tools/check_docs.py)及暂存区凭据。文档检查以 Git 已跟踪的文件为准，覆盖行内相对链接和 Markdown ATX 标题，不请求外网。首次初始化钩子需要网络及 Go 工具链。
 
-[CI](.github/workflows/ci.yml) 在面向 `dev`、`main`、重写审阅分支的 PR 及 `dev`、`main` 的推送上运行，不按路径跳过。`static` 跑钩子、整份检出的 Gitleaks、静态检查；`database` 跑全套隔离数据库测试和独立重启；`tenon` 构建固定修订的公开宿主、受限解码器，并执行完整 D–G3 回归（含跨租期和 30 分钟解码，转写使用明确标注的协议替身）。任何上游失败、取消或跳过都不能使 `check` 通过。不包含模型权重、真实音频、SSH 或发布步骤。分支规则和人工审核独立生效。
-
-独立的 Developer Preview 源码随 `dev` 合入，使用各自的 [Ruff](developer-preview/ruff.toml) 和 [Pyright](developer-preview/pyrightconfig.json) 配置，不能用 Server 的 Python 3.14 语法取代它的 Python 3.11 兼容要求。仅在重写审阅分支确实没有预览入口时暂不运行预览；对 `dev`、`main` 的合并候选必须同时具备两套源码。预览位于工作树时还要执行：
-
-```sh
-uv run --locked pyright --project developer-preview
-# TENON 为已构建的 Tenon M9 可执行文件的绝对路径
-(cd developer-preview && uv run --no-project --python 3.11 python preview.py check)
-(cd developer-preview && uv run --no-project --python 3.11 python tenon/check.py "$TENON")
-```
+[CI](.github/workflows/ci.yml) 在面向 `dev`、`main`的 PR 及 `dev`、`main` 的推送上运行，不按路径跳过。`static` 跑钩子、整份检出的 Gitleaks、静态检查；`database` 跑全套隔离数据库测试和独立重启；`tenon` 构建固定修订的公开宿主、受限解码器，并执行完整宿主与解码回归（含跨租期和 30 分钟解码，转写使用明确标注的协议替身）。任何上游失败、取消或跳过都不能使 `check` 通过。不包含模型权重、真实音频、SSH 或发布步骤。分支规则和人工审核独立生效。
 
 [CODEOWNERS](.github/CODEOWNERS) 是建议的交叉审阅范围，不等同于本人批准；PR 使用目标分支现有的责任人规则。不得用本地测试结论替代远端 `check` 或独立审核。分支合并和服务部署分开审批，合并不等于升级实例或迁移存储。
 

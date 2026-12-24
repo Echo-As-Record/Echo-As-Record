@@ -2,7 +2,7 @@ name: CI
 
 on:
   pull_request:
-    branches: [dev, main, refactor/server-rewrite]
+    branches: [dev, main]
   push:
     branches: [dev, main]
 
@@ -38,17 +38,6 @@ jobs:
           uv run --no-sync ruff check .
           uv run --no-sync ruff format --check .
           uv run --no-sync pyright
-      - name: Standalone Developer Preview (Python 3.11)
-        run: |
-          # The preview is contributed by dev, not by the pre-merge rewrite branch.
-          if [[ "$GITHUB_BASE_REF" == refactor/server-rewrite && ! -f developer-preview/preview.py ]]; then
-            echo 'Preview not yet on this review base. Required in the dev/main merge tree.'
-            exit 0
-          fi
-          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/.venv"
-          uv run --no-sync pyright --project developer-preview
-          cd developer-preview
-          uv run --no-project --python 3.11 python preview.py check
 
   database:
     runs-on: ubuntu-24.04
@@ -86,16 +75,13 @@ jobs:
           test "$(git rev-parse HEAD)" = "$TENON_REV"
           cargo build --release --locked
           echo "TENON=$PWD/target/release/tenon" >> "$GITHUB_ENV"
-      - name: Application, processor, report and lease recovery
+      - name: Application, processor and report
         run: |
           docker pull postgres:17-alpine
           uv sync --locked
-          for suite in tenon_integration app_integration report_integration stream_integration; do
+          for suite in tenon_integration app_integration report_integration; do
             uv run --no-sync python "$suite.py" --tenon "$TENON"
           done
-          if [[ "$GITHUB_BASE_REF" != refactor/server-rewrite || -f developer-preview/preview.py ]]; then
-            (cd developer-preview && uv run --no-project --python 3.11 python tenon/check.py "$TENON")
-          fi
       - name: Build static decoder from hash-checked sources
         run: |
           sudo apt-get update -qq
@@ -106,10 +92,10 @@ jobs:
           curl -fsSL --retry 2 --max-time 45 https://musl.libc.org/releases/musl-1.2.6.tar.gz -o "$src/musl-1.2.6.tar.gz" || \
             curl -fsSL --retry 2 --max-time 60 https://sources.buildroot.net/musl/musl-1.2.6.tar.gz -o "$src/musl-1.2.6.tar.gz"
           uv run --no-sync python -IB tools/build_decoder.py --sources "$src" --output "$RUNNER_TEMP/decoder"
-      - name: AAC / WAV including 30 minutes, speech protocol without inference
+      - name: AAC / WAV including 30 minutes, speech protocol and lease renewal without inference
         run: |
           tools=(--tenon "$TENON" --decoder-bin "$RUNNER_TEMP/decoder/bin")
-          uv run --no-sync python segments_integration.py "${tools[@]}" --encoder /usr/bin/ffmpeg
+          uv run --no-sync python audio_integration.py --decoder-bin "$RUNNER_TEMP/decoder/bin" --encoder /usr/bin/ffmpeg
           uv run --no-sync python speech_integration.py "${tools[@]}"
 
   # Required by the repository ruleset. A skipped or cancelled prerequisite is not success.

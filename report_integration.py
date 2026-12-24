@@ -14,11 +14,12 @@ import httpx2
 from pydantic import SecretStr
 
 from app_deploy import publish, requirements, stage
-from app_integration import MODULES, access, account, envelope, page_for, post
+from app_integration import access, account, envelope, page_for, post
 from app_models import Object
 from config import StorageConfig
 from database import open_database
-from integration import postgres
+from integration import module as entry
+from integration import postgres, processor_access
 from report_demo import render
 from tenon_integration import API, CORE, PROCESSOR, Console, running
 from tenon_packages import build, build_daily
@@ -46,8 +47,8 @@ SAMPLES = (
     ),
     (
         "09:30",
-        "今晚排练把第二首换到开场，保留原来的返场曲。",
-        "曲单顺序已经整理成开场、主体和返场三段。",
+        "把读书笔记中关于数据库事务的内容整理一下。",
+        "可以按原子性、隔离级别和故障恢复分类。",
     ),
     ("13:00", "明早出发前记得带充电器和纸质讲义。", "两件物品已列入出门检查清单。"),
 )
@@ -364,14 +365,7 @@ def scenario(tenon: Path, root: Path, dsn: str, fault: bool) -> Object | None:
                 account(http, "alpha")
                 account(beta, "beta")
 
-                def entry(c: httpx2.Client, module: str) -> Object:
-                    return next(
-                        m
-                        for m in c.get(MODULES).raise_for_status().json()["modules"]
-                        if m["id"] == module
-                    )
-
-                access(http, entry(http, PROCESSOR), True, [])
+                processor_access(http, PROCESSOR, True)
                 client = Client(http, access(http, entry(http, REPORT), True, []))
                 other = Client(beta, access(beta, entry(beta, REPORT), True, []))
                 samples = SAMPLES[:1] if fault else SAMPLES

@@ -30,16 +30,15 @@ from tenon_rpc import Link, Rejected
 from test_auth import CREDENTIALS, LOGIN, PASSWORD, bearer
 from test_raw_api import UploadCase
 
-EXAMPLES = Path(__file__).parent / "examples"
 REPORT = Path(__file__).parent / "apps/daily_report"
 MODULES = "/api/dev0-1/modules"
 CALL = "/api/dev0-1/app-calls"
 
 
-def prepare(folder: Path, name: str = "report", extra: str = "") -> Path:
+def prepare(folder: Path, *, extra: str = "") -> Path:
     src = folder / "src"
     shutil.copytree(
-        REPORT if name == "report" else EXAMPLES / name,
+        REPORT,
         src,
         ignore=shutil.ignore_patterns("*.py", "__pycache__"),
     )
@@ -414,6 +413,27 @@ class ModuleTest(UploadCase):
         with self.assertRaisesRegex(ValueError, "conflicting service majors"):
             publish(self.db, target)
         self.assertEqual(requirements(self.db).count("ear.reports"), 1)
+
+    def test_app_cannot_take_over_retired_processor_installation(self) -> None:
+        old_revision = uuid7()
+        with self.db.connect() as conn:
+            conn.execute(
+                """INSERT INTO module_installations(id,installation_id,app_revision,definition,pages)
+                VALUES('demo.segments.main',%s,%s,
+                '{"id":"demo.segments.main","role":"processor","name":"旧模块","version":"0.1.0"}','{}')""",
+                (uuid7(), old_revision),
+            )
+        source = self.base / "src"
+        manifest = source / "package.toml"
+        manifest.write_text(
+            manifest.read_text()
+            .replace('namespace = "ear"', 'namespace = "demo"')
+            .replace('id = "daily_report"', 'id = "segments"')
+        )
+        staged = self.base / "other"
+        stage(source, staged)
+        with self.assertRaisesRegex(ValueError, "non-app installation"):
+            publish(self.db, staged, old_revision)
 
     def test_existing_processor_has_only_one_policy(self) -> None:
         entries = self.client.get(MODULES, headers=self.headers).json()["modules"]

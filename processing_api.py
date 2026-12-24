@@ -38,25 +38,27 @@ _PROCESS = "/raw-data/{raw_data_id}/processing/{processor_id}"
 
 @router.get(
     _ACCESS,
-    summary="读取当前账号处理器开关",
+    deprecated=True,
+    summary="读取当前账号处理器开关（兼容）",
     response_description="启用状态及当前修订",
     responses=problem_responses(*_READ),
 )
 def policy(processor_id: str, db: ActiveDatabase, user: CurrentUser) -> Access:
-    """仅限已登记的处理器。demo.audio.main 仅校验原件，demo.segments.main 独立授权解码分段，两者均不转写。demo.speech.main 需另行登记和授权。首次使用默认停用，修订为 null。"""
+    """请改用 GET /modules 或 GET /modules/{installation_id}。兼容接口首次使用默认停用，修订为 null。"""
     return access(db, user.id, resolve(processor_id))
 
 
 @router.put(
     _ACCESS,
-    summary="设置当前账号处理器开关",
+    deprecated=True,
+    summary="设置当前账号处理器开关（兼容）",
     response_description="写入后的状态及修订",
     responses=problem_responses(*_WRITE),
 )
 def configure(
     processor_id: str, change: Access, db: ActiveDatabase, user: CurrentUser
 ) -> Access:
-    """启用后仅自动处理今后首次上传的匹配来源，停用作废排队和在途任务，不删除已生成记录。超时或修订冲突先重读。"""
+    """请改用 PUT /modules/{installation_id}/access。兼容接口沿用旧版 UUID 修订，与模块接口共用同一开关。超时或修订冲突先重读。"""
     return access(db, user.id, resolve(processor_id), change)
 
 
@@ -86,7 +88,7 @@ def submit(
     db: ActiveDatabase,
     user: CurrentUser,
 ) -> Task:
-    """仅限已启用的匹配处理器。新批次与旧记录共存；失败重试沿用原批次。超时只按原请求标识和参数重发。"""
+    """仅限已启用的匹配处理器。直接提交 /modules 中该处理器的 policy_revision；兼容旧版 UUID 修订。新批次与旧记录共存；失败重试沿用原批次。超时只按原请求标识和参数重发。"""
     return request_run(db, user.id, raw_data_id, resolve(processor_id), request)
 
 

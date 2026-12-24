@@ -1,4 +1,4 @@
-"""从 Preview 0.2 提取的 dated_list 受限校验。 Not a general schema engine, installer or authorization check."""
+"""校验 dated_list 页面及方法映射；不负责安装或运行时授权。"""
 
 import json
 import math

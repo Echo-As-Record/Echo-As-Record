@@ -9,21 +9,29 @@ from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import MagicMock, patch
 
-from app_deploy import STAMP, register_segments, register_speech
+from app_deploy import STAMP, register_speech
 from audio_decoder import Segment
 from audio_layout import RATE, STEP, duration, ranges
 from database import Database
-from processing import SEGMENTS, SPEECH, Access, access
+from processing import CONVERSATION, SPEECH, Access, access
 from processing_stream import Attempt
 from processing_worker import Claim, claim_next, stream_authorized
 from record_format import render_content
-from speech_contract import FIXTURE, MAX_FRAMES, MODEL, candidate, schema, validate
+from record_storage import register_format
+from speech_contract import (
+    FIXTURE,
+    FORMAT,
+    MAX_FRAMES,
+    MODEL,
+    candidate,
+    schema,
+    validate,
+)
 from speech_integration import test_peer as fixture_peer
 from speech_peer import pin, receive, transcribe
-from tenon_packages import build_segments, build_speech
 from tenon_rpc import Frame, Link, Rejected
 from test_raw_api import UploadCase
-from test_streams import metadata, synthetic
+from test_streams import metadata, speech_package, synthetic
 
 START = datetime(2026, 12, 23, 23, 59, 45, 123456, tzinfo=UTC)
 TURN: Frame = {
@@ -121,7 +129,7 @@ class PermissionTests(IsolatedAsyncioTestCase):
             update={"started_at": START, "ended_at": START + duration(SIZE)}
         )
         attempt = Attempt(
-            MagicMock(spec=Database), link, MagicMock(spec=Claim), "b", raw, SPEECH
+            MagicMock(spec=Database), link, MagicMock(spec=Claim), "b", raw
         )
         attempt.position = 1
         attempt.instance = "i"
@@ -210,19 +218,22 @@ sys.exit({exit_code})
 
 
 class SpeechRegistrationTests(UploadCase):
-    def test_distinct_processor_access_and_model_proof(self) -> None:
-        for name in ("ffmpeg", "ffprobe"):
-            tool = self.base / name
-            tool.write_text(
-                '#!/bin/sh\necho "Supported file protocols: Input: fd pipe Output: fd pipe"\n'
+    def test_format_conflict_rolls_back_installation(self) -> None:
+        pkg = speech_package(self.base)
+        with self.db.connect() as conn:
+            register_format(conn, FORMAT, schema(), "other")
+        with self.assertRaises(ValueError):
+            register_speech(self.db, pkg)
+        with self.db.connect() as conn:
+            self.assertIsNone(
+                conn.execute(
+                    "SELECT id FROM module_installations WHERE id=%s", (SPEECH.id,)
+                ).fetchone()
             )
-            tool.chmod(0o700)
-        seg = self.base / "segments"
-        build_segments(seg, self.base)
-        register_segments(self.db, seg)
-        access(self.db, 1, SEGMENTS, Access(enabled=True, policy_revision=None))
-        pkg = self.base / "asr"
-        build_speech(pkg, self.base, fixture_peer(self.base), fixture=True)
+
+    def test_distinct_processor_access_and_model_proof(self) -> None:
+        access(self.db, 1, CONVERSATION, Access(enabled=True, policy_revision=None))
+        pkg = speech_package(self.base)
         self.assertEqual(register_speech(self.db, pkg), register_speech(self.db, pkg))
         self.assertFalse(access(self.db, 1, SPEECH).enabled)
         self.put(metadata(b"a"), b"a").raise_for_status()
@@ -235,4 +246,4 @@ class SpeechRegistrationTests(UploadCase):
         self.assertTrue(stream_authorized(self.db, claim, proof + ":" + FIXTURE))
         self.assertFalse(stream_authorized(self.db, claim, proof + ":" + MODEL))
         self.assertFalse(stream_authorized(self.db, claim, proof))
-        self.assertTrue(access(self.db, 1, SEGMENTS).enabled)
+        self.assertTrue(access(self.db, 1, CONVERSATION).enabled)

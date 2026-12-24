@@ -141,14 +141,7 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="停服后将重写库从版本 1、2 或 3 升至 4，不启动服务",
     )
-    parser.add_argument(
-        "--process-once",
-        action="store_true",
-        help="回收超时任务并最多执行一个待处理任务，不启动 HTTP 服务",
-    )
     args = parser.parse_args(argv)
-    if args.process_once and (args.init or args.init_admin or args.upgrade_storage):
-        parser.error("--process-once 不与初始化或升级同时执行")
     if args.upgrade_storage and (args.init or args.init_admin):
         parser.error("--upgrade-storage 不能与初始化选项合用")
     try:
@@ -180,7 +173,6 @@ def main(argv: list[str] | None = None) -> None:
             args.init
             or args.init_admin
             or args.upgrade_storage
-            or args.process_once
             or config.auth.registration_enabled
         ):
             parser.error("启用业务需要配置 [storage]")
@@ -199,17 +191,6 @@ def main(argv: list[str] | None = None) -> None:
             parser.error(
                 f"存储操作失败（{type(exc).__name__}），请检查独立数据库、初始化状态和目录绑定"
             )
-        if args.process_once:
-            from processing_worker import run_once
-
-            try:
-                claimed = run_once(db)
-            except (psycopg.Error, OSError, InstanceChanged) as exc:
-                parser.error(
-                    f"未确认处理结果（{type(exc).__name__}），请核对实例和批次状态"
-                )
-            print("已领取一件任务，请查询批次状态" if claimed else "没有排队任务")
-            return
         if args.upgrade_storage:
             print(f"重写库存储版本已就绪：{db.instance_id}")
             return

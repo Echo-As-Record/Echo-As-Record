@@ -25,5 +25,4 @@ extend-select = ["I"]
 
 [tool.pyright]
 typeCheckingMode = "strict"
-# The standalone Python 3.11 preview has its own project and CI checks.
-exclude = ["**/.venv", "**/__pycache__", "developer-preview"]
+exclude = ["**/.venv", "**/__pycache__"]

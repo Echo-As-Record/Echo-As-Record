@@ -1,4 +1,4 @@
-"""G2：解码前校验受限容器。MOV 逻辑改编自同仓 26563fb 的
+"""解码前校验受限容器。MOV 逻辑改编自同仓 26563fb 的
 modules/preprocessing/recording/src/ear_adapter/recognition_decode.py。
 只支持普通单音轨 AAC-LC 和 PCM16 WAV，不接受播放列表或引用其他文件。
 """

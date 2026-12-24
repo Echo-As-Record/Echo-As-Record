@@ -1,9 +1,9 @@
 """处理任务：由 Core 选定来源、账号、生产者和批次。只允许受信的本地适配器。"""
 
 import hashlib
-from collections.abc import Callable
+import hmac
 from dataclasses import dataclass
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID, uuid7
 
 from psycopg import Connection
@@ -29,7 +29,6 @@ class Processor:
     version: str
     raw_type: str
     raw_format: str | None
-    run: Callable[[bytes], list[dict[str, object]]] | None
     service: str
     media_types: tuple[str, ...] = ()
     stream_service: str | None = None
@@ -42,52 +41,35 @@ class Processor:
         )
 
 
-def _local_extract(source: bytes) -> list[dict[str, object]]:
-    # 仅供阶段 C 单次命令。Tenon Core 包不携带处理器业务代码。
-    from conversation_processor import extract
-
-    return extract(source)
-
-
 CONVERSATION = Processor(
     "demo.conversation.main",
     "0.1.0",
     "agent_conversation",
     "demo.conversation.v1",
-    _local_extract,
     "demo.processor",
-)
-AUDIO = Processor(
-    "demo.audio.main",
-    "0.1.0",
-    "audio",
-    None,
-    None,
-    "demo.audio_probe",
-    ("audio/mp4", "audio/wav"),
-    "ear.streams",
-)
-SEGMENTS = Processor(
-    "demo.segments.main",
-    "0.1.0",
-    "audio",
-    None,
-    None,
-    "demo.audio_segments",
-    AUDIO.media_types,
-    "ear.decode_input",
 )
 SPEECH = Processor(
     "demo.speech.main",
     "0.1.0",
     "audio",
     None,
-    None,
     "demo.speech",
-    AUDIO.media_types,
+    ("audio/mp4", "audio/wav"),
     "ear.speech_input",
 )
-PROCESSORS = {item.id: item for item in (CONVERSATION, AUDIO, SEGMENTS, SPEECH)}
+PROCESSORS = {item.id: item for item in (CONVERSATION, SPEECH)}
+
+
+def module_policy_revision(
+    db: Database,
+    user: int,
+    installation_id: UUID,
+    app_revision: UUID,
+    policy_revision: UUID | None,
+) -> str:
+    # 绑定账号、实例、安装和交付，即使策略尚未设置也不能跨范围复用。
+    scope = f"module-access:{db.instance_id}:{user}:{installation_id}:{app_revision}:{policy_revision}".encode()
+    return hmac.digest(db.cursor_key, scope, "sha256").hex()
 
 
 def audio_delivery(installation: UUID, revision: UUID, proof: str) -> bytes:
@@ -107,9 +89,11 @@ def installation(
     return (row["installation_id"], row["app_revision"]) if row else None
 
 
-def _installed(conn: Connection[DictRow], processor: Processor) -> None:
-    if installation(conn, processor) is None:
+def _installed(conn: Connection[DictRow], processor: Processor) -> tuple[UUID, UUID]:
+    delivery = installation(conn, processor)
+    if delivery is None:
         raise ApiError(NOT_FOUND)
+    return delivery
 
 
 def resolve(name: str) -> Processor:
@@ -131,7 +115,11 @@ class Access(BaseModel):
 class RunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_id: Identifier = Field(description="此操作的 UUIDv7，超时重发必须保持不变")
-    policy_revision: Identifier = Field(description="当前已启用的策略修订")
+    policy_revision: Identifier | Annotated[str, Field(pattern="^[0-9a-f]{64}$")] = (
+        Field(
+            description="已启用模块返回的 policy_revision；兼容旧处理器接口的 UUIDv7。"
+        )
+    )
     retry_processing_id: Identifier | None = Field(
         description="null 表示新批次；非空只重试该失败批次"
     )
@@ -271,7 +259,7 @@ def request_run(
     db: Database, user_id: int, raw_id: UUID, processor: Processor, request: RunRequest
 ) -> Task:
     with db.connect() as conn:
-        _installed(conn, processor)
+        delivery = _installed(conn, processor)
         # 同账号、同模块的手工请求在策略行串行；先检查当前授权，再查去重回执。
         policy = conn.execute(
             "SELECT * FROM processor_access WHERE user_id=%s AND processor=%s FOR UPDATE",
@@ -279,7 +267,15 @@ def request_run(
         ).fetchone()
         if not policy or not policy["enabled"]:
             raise ApiError(DISABLED)
-        if policy["policy_revision"] != request.policy_revision:
+        # 兼容旧 UUID；两种表示均在同一锁内核验，并统一用内部修订去重和入队。
+        revision: UUID = policy["policy_revision"]
+        supplied = request.policy_revision
+        if isinstance(supplied, str):
+            if not hmac.compare_digest(
+                supplied, module_policy_revision(db, user_id, *delivery, revision)
+            ):
+                raise ApiError(STALE)
+        elif supplied != revision:
             raise ApiError(STALE)
         previous = conn.execute(
             """SELECT t.*, r.retry, r.policy_revision AS requested_revision FROM processing_requests r
@@ -292,7 +288,7 @@ def request_run(
             if (
                 previous["processor"] != processor.id
                 or previous["raw_data_id"] != raw_id
-                or previous["requested_revision"] != request.policy_revision
+                or previous["requested_revision"] != revision
                 or (previous["id"] if previous["retry"] else None) != retry
             ):
                 raise ApiError(CONFLICT)
@@ -306,7 +302,7 @@ def request_run(
         if not processor.matches(raw):
             raise ApiError(MISMATCH)
         if retry is None:
-            task = _enqueue(conn, raw, processor, request.policy_revision)
+            task = _enqueue(conn, raw, processor, revision)
         else:
             updated = conn.execute(
                 """UPDATE processing_tasks SET status='queued',failure=NULL,updated_at=clock_timestamp()
@@ -320,7 +316,7 @@ def request_run(
                     raw_id,
                     processor.id,
                     processor.version,
-                    request.policy_revision,
+                    revision,
                     user_id,
                     raw_id,
                     processor.id,
@@ -337,7 +333,7 @@ def request_run(
                 request.request_id,
                 task.id,
                 retry is not None,
-                request.policy_revision,
+                revision,
             ),
         ).fetchone()
         if not receipt:

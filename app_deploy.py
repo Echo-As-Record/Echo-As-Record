@@ -19,13 +19,12 @@ from psycopg import Connection
 from psycopg.rows import DictRow
 from psycopg.types.json import Json
 
-import audio_layout
 import speech_contract
 from app_models import Definition, Object
 from app_ui import read_json, validate_pages
 from config import load_config
 from database import Database, open_database
-from processing import AUDIO, PROCESSORS, SEGMENTS, SPEECH, Processor, audio_delivery
+from processing import CONVERSATION, PROCESSORS, SPEECH, audio_delivery
 from record_storage import register_format
 
 STAMP = "ear-delivery.json"
@@ -156,11 +155,7 @@ def inspect_package(root: Path) -> Delivery:
             in (
                 "ear.context",
                 "ear.processing",
-                "ear.streams",
-                "demo.processor",
-                AUDIO.service,
-                SEGMENTS.service,
-                SEGMENTS.stream_service,
+                CONVERSATION.service,
                 SPEECH.service,
                 SPEECH.stream_service,
             )
@@ -265,6 +260,9 @@ def publish(
             "SELECT * FROM module_installations WHERE id=%s FOR UPDATE",
             (definition.id,),
         ).fetchone()
+        # 退役处理器可能仍有安装和授权，不能作为同名应用的升级起点。
+        if old and old["definition"]["role"] != "app":
+            raise ValueError("cannot replace a non-app installation")
         if (old["app_revision"] if old else None) != previous:
             raise ValueError("expected delivery changed")
         if not conn.execute(
@@ -313,38 +311,28 @@ def withdraw(db: Database, installation: UUID, revision: UUID) -> None:
             raise ValueError("installation or revision changed")
 
 
-def register_audio(db: Database, root: Path) -> tuple[UUID, UUID]:
-    return _register(db, root, AUDIO)
-
-
-def register_segments(db: Database, root: Path) -> tuple[UUID, UUID]:
-    return _register(db, root, SEGMENTS)
+SPEECH_FILES = (
+    "tenon_rpc.py",
+    "tenon_speech.py",
+    "speech_peer.py",
+    "speech_contract.py",
+    "audio_layout.py",
+    "audio_container.py",
+    "audio_decoder.py",
+    "audio_child.py",
+)
 
 
 def register_speech(db: Database, root: Path) -> tuple[UUID, UUID]:
-    return _register(db, root, SPEECH)
-
-
-def _register(db: Database, root: Path, processor: Processor) -> tuple[UUID, UUID]:
-    """校验、解码和转写各自首次登记，不扩大已有授权。"""
-    segment = processor == SEGMENTS
-    name = processor.id.split(".")[1]
-    expected = {STAMP, "tenon_audio.py", "tenon_rpc.py", "package.toml", "run"}
-    if processor == SPEECH:
-        expected.update(
-            {"tenon_speech.py", "speech_peer.py", "speech_contract.py", "peer.json"}
-        )
-    if processor in (SEGMENTS, SPEECH):
-        expected.update(
-            {
-                "tenon_segments.py",
-                "audio_layout.py",
-                "audio_container.py",
-                "audio_decoder.py",
-                "audio_child.py",
-                "decoder.json",
-            }
-        )
+    """只登记通过清单和交付证明校验的转写包，不继承其他模块授权。"""
+    expected = {
+        STAMP,
+        *SPEECH_FILES,
+        "package.toml",
+        "run",
+        "peer.json",
+        "decoder.json",
+    }
     if (
         root.is_symlink()
         or not root.is_dir()
@@ -353,7 +341,7 @@ def _register(db: Database, root: Path, processor: Processor) -> tuple[UUID, UUI
         raise ValueError("unexpected audio package layout")
     stamp = read_json(resource(root, STAMP))
     proof = stamp["proof"]
-    manifest = Path(__file__).parent / "tenon" / name / "package.toml"
+    manifest = Path(__file__).parent / "tenon/speech/package.toml"
     if (
         not isinstance(proof, str)
         or not re.fullmatch("[0-9a-f]{64}", proof)
@@ -361,39 +349,31 @@ def _register(db: Database, root: Path, processor: Processor) -> tuple[UUID, UUI
         or stamp["fingerprint"] != fingerprint(root)
     ):
         raise ValueError("invalid audio delivery")
+    peer = read_json(resource(root, "peer.json"))
+    model = peer["model"]
+    mode = peer.get("mode")
+    proof += speech_contract.proof_suffix(
+        model, mode, peer["sha256"] if mode is not None else None
+    )
+    name = (
+        "语音转写（短录音）" if model == speech_contract.MODEL else "测试替身（非识别）"
+    )
+    if mode is not None:
+        name += " · 同账号短时复用"
     definition = {
-        "id": processor.id,
+        "id": SPEECH.id,
         "role": "processor",
-        "version": processor.version,
-        "name": "本机音频解码与分段（不转写）" if segment else "音频原件校验（不转写）",
+        "version": SPEECH.version,
+        "name": name,
     }
-    if processor == SPEECH:
-        peer = read_json(resource(root, "peer.json"))
-        model = peer["model"]
-        mode = peer.get("mode")
-        proof += speech_contract.proof_suffix(
-            model, mode, peer["sha256"] if mode is not None else None
-        )
-        definition["name"] = (
-            "语音转写（短录音）"
-            if model == speech_contract.MODEL
-            else "测试替身（非识别）"
-        )
-        if mode is not None:
-            definition["name"] += " · 同账号短时复用"
     with db.connect() as conn:
         conn.execute("LOCK TABLE module_installations IN SHARE ROW EXCLUSIVE MODE")
-        if processor == SPEECH:
-            register_format(
-                conn, speech_contract.FORMAT, speech_contract.schema(), "{text}"
-            )
-        if segment:
-            register_format(
-                conn, audio_layout.FORMAT, audio_layout.schema(), audio_layout.TEMPLATE
-            )
+        register_format(
+            conn, speech_contract.FORMAT, speech_contract.schema(), "{text}"
+        )
         existing = conn.execute(
             "SELECT installation_id,app_revision,definition FROM module_installations WHERE id=%s",
-            (processor.id,),
+            (SPEECH.id,),
         ).fetchone()
         if existing:
             pair_id = (existing["installation_id"], existing["app_revision"])
@@ -407,7 +387,7 @@ def _register(db: Database, root: Path, processor: Processor) -> tuple[UUID, UUI
                 return pair_id
             raise ValueError("audio delivery changed; manual review required")
         if conn.execute(
-            "SELECT 1 FROM processor_access WHERE processor=%s LIMIT 1", (processor.id,)
+            "SELECT 1 FROM processor_access WHERE processor=%s LIMIT 1", (SPEECH.id,)
         ).fetchone():
             raise ValueError("refusing to inherit processor access")
         identity, revision = uuid7(), uuid7()
@@ -418,7 +398,7 @@ def _register(db: Database, root: Path, processor: Processor) -> tuple[UUID, UUI
         conn.execute(
             """INSERT INTO module_installations(id,installation_id,app_revision,definition,pages)
                         VALUES (%s,%s,%s,%s,'{}')""",
-            (processor.id, identity, revision, Json(definition)),
+            (SPEECH.id, identity, revision, Json(definition)),
         )
         return identity, revision
 
@@ -436,13 +416,11 @@ def main() -> None:
         "publish",
         "requirements",
         "withdraw",
-        "register-audio",
-        "register-segments",
         "register-speech",
     ):
         parser = sub.add_parser(cmd)
         parser.add_argument("--config", type=Path, required=True)
-        if cmd in ("register-audio", "register-segments", "register-speech"):
+        if cmd == "register-speech":
             parser.add_argument("package", type=Path)
             parser.add_argument("--approve", action="store_true", required=True)
         elif cmd == "publish":
@@ -468,10 +446,6 @@ def main() -> None:
     db = open_database(config.storage, args.config.resolve().parent)
     if args.cmd == "register-speech":
         print(*register_speech(db, args.package))
-    elif args.cmd == "register-segments":
-        print(*register_segments(db, args.package))
-    elif args.cmd == "register-audio":
-        print(*register_audio(db, args.package))
     elif args.cmd == "publish":
         print(*publish(db, args.package, args.previous))
     elif args.cmd == "withdraw":

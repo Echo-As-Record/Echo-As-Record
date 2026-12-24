@@ -13,19 +13,14 @@ from pydantic import BaseModel, ConfigDict, model_validator
 
 from common import Timestamp
 from database import Database
-from errors import ApiError
 from processing import (
-    AUDIO,
-    CONVERSATION,
     PROCESSORS,
-    SEGMENTS,
     SPEECH,
     Task,
     audio_delivery,
     installation,
 )
 from raw_models import DataType, FormatName, RawData
-from raw_storage import verified_file
 from record_format import render_content
 from record_models import Content, Data
 from record_storage import read_format
@@ -71,19 +66,19 @@ class Result(BaseModel):
         return self
 
 
-def recover_expired(db: Database, processor: str | None = None) -> int:
-    """独立清扫，不领取、不重新排队。单次执行器只清理自己能处理的类型。"""
+def recover_expired(db: Database) -> int:
+    """只清理当前支持的处理器的过期租约，不领取、不重新排队。"""
     with db.connect() as conn:
         return conn.execute(
             """UPDATE processing_tasks SET status='failed', failure='interrupted',
             claim_id=NULL, lease_until=NULL, updated_at=clock_timestamp()
             WHERE status='running' AND lease_until <= clock_timestamp()
-            AND (%s::text IS NULL OR processor=%s)""",
-            (processor, processor),
+            AND processor=ANY(%s)""",
+            (list(PROCESSORS),),
         ).rowcount
 
 
-def claim_next(db: Database, processor: str = CONVERSATION.id) -> Claim | None:
+def claim_next(db: Database, processor: str) -> Claim | None:
     with db.connect() as conn:
         delivery = installation(conn, PROCESSORS[processor])
         if delivery is None:
@@ -140,11 +135,7 @@ def _authorized(conn: Connection[DictRow], claim: Claim) -> bool:
 
 def stream_authorized(db: Database, claim: Claim, proof: str | None = None) -> bool:
     with db.connect() as conn:
-        if claim.task.processor not in (
-            AUDIO.id,
-            SEGMENTS.id,
-            SPEECH.id,
-        ) or not _authorized(conn, claim):
+        if claim.task.processor != SPEECH.id or not _authorized(conn, claim):
             return False
         if proof is None:
             return True
@@ -260,45 +251,3 @@ def fail_claim(db: Database, claim: Claim, reason: str) -> None:
                 claim_id=NULL, lease_until=NULL,updated_at=clock_timestamp() WHERE user_id=%s AND id=%s""",
                 (reason, claim.user_id, claim.task.id),
             )
-
-
-def run_once(db: Database) -> bool:
-    """是否领到任务；单次业务成败由任务状态表述，不打印输入、输出或异常文本。"""
-    recover_expired(db, CONVERSATION.id)
-    claim = claim_next(db, CONVERSATION.id)
-    if claim is None:
-        return False
-    processor = PROCESSORS.get(claim.task.processor)
-    if (
-        processor is None
-        or processor.run is None
-        or processor.version != claim.task.processor_version
-    ):
-        fail_claim(db, claim, "processor-unavailable")
-        return True
-    try:
-        raw = authorized_source(db, claim)
-        if raw is None or not processor.matches(raw):
-            fail_claim(db, claim, "source-unavailable")
-            return True
-        if raw.file_size_bytes > 1024 * 1024:
-            fail_claim(db, claim, "input-too-large")
-            return True
-        with verified_file(db, raw) as stream:
-            source = stream.read(1024 * 1024 + 1)
-    except ApiError, OSError, ValueError:
-        fail_claim(db, claim, "source-unavailable")
-        return True
-    try:
-        rows = processor.run(source)
-    except ValueError:
-        fail_claim(db, claim, "invalid-input")
-        return True
-    except RuntimeError, TypeError, ArithmeticError, OSError:
-        fail_claim(db, claim, "processor-failed")
-        return True
-    try:
-        finish(db, claim, rows)
-    except ValueError, TypeError, RecursionError, LookupError:
-        fail_claim(db, claim, "invalid-result")
-    return True

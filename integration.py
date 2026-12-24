@@ -17,7 +17,32 @@ from uuid import uuid7
 
 import httpx2
 
+from app_models import Object
+from common import API_PREFIX
 from test_support import new_test_database
+
+
+def module(client: httpx2.Client, module_id: str) -> Object:
+    entries = client.get(f"{API_PREFIX}/modules").raise_for_status().json()["modules"]
+    return next(entry for entry in entries if entry["id"] == module_id)
+
+
+def processor_access(client: httpx2.Client, processor: str, enabled: bool) -> Object:
+    entry = module(client, processor)
+    assert entry["role"] == "processor"
+    return (
+        client.put(
+            f"{API_PREFIX}/modules/{entry['installation_id']}/access",
+            json={
+                "enabled": enabled,
+                "base_policy_revision": entry["policy_revision"],
+                "granted_permissions": [],
+                "granted_scope_ids": [],
+            },
+        )
+        .raise_for_status()
+        .json()
+    )
 
 
 def docker(*args: str) -> str:
@@ -203,16 +228,11 @@ def restart_check(root: Path, dsn: str, container: str) -> None:
         )
         print(f"已保存合成 WAV：{len(audio)} bytes，SHA-256 {sha}", flush=True)
 
-        # 用户明确选择本地参考处理器。上传进程只入队，在另一个进程、数据库重启后执行。
+        # 独立 HTTP 进程只能入队；数据库和服务重启后仍应等待 Tenon 绑定。
         processor = "demo.conversation.main"
-        policy = f"{prefix}/processors/{processor}/access"
-        assert client.get(policy).raise_for_status().json() == {
-            "enabled": False,
-            "policy_revision": None,
-        }
-        client.put(
-            policy, json={"enabled": True, "policy_revision": None}
-        ).raise_for_status()
+        assert not module(client, processor)["enabled"]
+        policy = processor_access(client, processor, True)
+        assert policy["enabled"] and policy["availability"] == "unavailable"
         fragment = json.dumps(
             {
                 "session_id": "synthetic-session",
@@ -255,12 +275,6 @@ def restart_check(root: Path, dsn: str, container: str) -> None:
 
     docker("restart", container)
     wait_postgres(container)
-    for _ in range(2):
-        subprocess.run(
-            [sys.executable, "main.py", "--config", str(config), "--process-once"],
-            check=True,
-            timeout=20,
-        )
     with service(config, port, instance) as client:
         client.headers["Authorization"] = "Bearer " + login["access_token"]
         assert (
@@ -281,25 +295,15 @@ def restart_check(root: Path, dsn: str, container: str) -> None:
         assert downloaded.content == audio
         retry = client.put(path, data=data, files=files)
         assert retry.status_code == 200 and retry.json() == receipt
-        completed = client.get(status).raise_for_status().json()["latest"]
-        assert completed["id"] == queued["id"] and completed["status"] == "succeeded"
-        assert completed["attempts"] == 1 and completed["result_count"] == 2
-        generated = (
+        assert module(client, processor) == policy
+        assert client.get(status).raise_for_status().json()["latest"] == queued
+        (original,) = (
             client.get(records, params={"raw_data_id": source["id"]})
             .raise_for_status()
             .json()["items"]
         )
-        assert (
-            len(generated) == 3
-            and sum(r["processing_id"] == queued["id"] for r in generated) == 2
-        )
-        assert {r["content"] for r in generated if r["processing_id"]} == {
-            "用户发言：合成文字",
-            "助手发言：合成文字",
-        }
-        print(
-            "重启后独立进程领取一次：合成对话 → 1 条基础记录 + 2 条发言，工具消息未写入。"
-        )
+        assert original["type"] == "base" and original["processing_id"] is None
+        print("独立 HTTP 重启后：合成对话仅有基础记录，处理批次保持排队、未领取。")
         assert client.get(record_path).raise_for_status().json() == edited
         assert client.get(
             records, params={"raw_data_id": recording_id}

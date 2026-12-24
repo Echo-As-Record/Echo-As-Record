@@ -19,10 +19,9 @@ import audio_layout
 import speech_contract as speech
 from database import Database
 from errors import ApiError
-from processing import AUDIO, SEGMENTS, SPEECH, Processor
+from processing import SPEECH
 from processing_worker import (
     Claim,
-    Result,
     authorized_source,
     fail_claim,
     finish,
@@ -77,15 +76,13 @@ class Attempt:
         claim: Claim,
         binding: str,
         raw: RawData,
-        processor: Processor = AUDIO,
     ):
         self.db = db
         self.link = link
         self.claim = claim
         self.binding = binding
         self.raw = raw
-        self.processor = processor
-        self.target = (processor.service, processor.id, "1.0")
+        self.target = (SPEECH.service, SPEECH.id, "1.0")
         self.decoding = False
         self.model: str | None = None
         self.resident = False
@@ -105,6 +102,7 @@ class Attempt:
         self.failure: str | None = None
         self.rows: list[dict[str, object]] | None = None
         # Linux 抽象地址随 socket 关闭自动释放；地址不是授权，也不是原件路径。
+        # 已安装的转写模块按此前缀校验地址；它不是服务名。
         self.endpoint = "ear-g1-" + secrets.token_hex(16)
 
     def current(self) -> bool:
@@ -139,9 +137,9 @@ class Attempt:
         args = params["arguments"]
         method = params["method"]
         if (
-            params["service"] != self.processor.stream_service
+            params["service"] != SPEECH.stream_service
             or params["version"] != "1.0"
-            or caller["module"] != self.processor.id
+            or caller["module"] != SPEECH.id
             or not isinstance(instance, str)
             or not instance
             or not isinstance(args, dict)
@@ -152,11 +150,9 @@ class Attempt:
         args = cast(Frame, args)
         if method == "accept":
             async with self.lock:
-                fields_required = {"ticket", "proof"}
-                if self.processor == SPEECH:
-                    fields_required.add("model")
-                    if "mode" in args:
-                        fields_required.update({"mode", "sha256"})
+                fields_required = {"ticket", "proof", "model"}
+                if "mode" in args:
+                    fields_required.update({"mode", "sha256"})
                 if (
                     self.instance is not None
                     or set(args) != fields_required
@@ -166,26 +162,23 @@ class Attempt:
                 ):
                     raise Rejected()
                 proof = args["proof"]
-                if self.processor == SPEECH:
-                    if "mode" in args and args["mode"] != speech.RESIDENT:
-                        raise Rejected()
-                    try:
-                        proof += speech.proof_suffix(
-                            args["model"], args.get("mode"), args.get("sha256")
-                        )
-                    except ValueError:
-                        raise Rejected() from None
+                if "mode" in args and args["mode"] != speech.RESIDENT:
+                    raise Rejected()
+                try:
+                    proof += speech.proof_suffix(
+                        args["model"], args.get("mode"), args.get("sha256")
+                    )
+                except ValueError:
+                    raise Rejected() from None
                 await self.check(proof)
-                if self.processor == SPEECH:
-                    self.model = args["model"]
-                    self.resident = "mode" in args
+                self.model = args["model"]
+                self.resident = "mode" in args
                 self.instance = instance
                 fields = self.raw.model_dump(
                     mode="json", include={"started_at", "ended_at", "file_size_bytes"}
                 )
-                if self.processor in (SEGMENTS, SPEECH):
-                    fields["media_type"] = self.raw.media_type
-                    fields["tolerance_us"] = self.tolerance_us()
+                fields["media_type"] = self.raw.media_type
+                fields["tolerance_us"] = self.tolerance_us()
                 return {"handle": self.handle, **fields}
         if instance != self.instance or args.get("handle") != self.handle:
             raise Rejected()
@@ -226,75 +219,69 @@ class Attempt:
                     "key": self.window.key.hex(),
                     "size": size,
                 }
-            if self.processor in (SEGMENTS, SPEECH):
+            if (
+                method == "decode"
+                and set(args) == {"handle", "size", "sha256"}
+                and not self.decoding
+            ):
+                if not self.received(args):
+                    self.abort("invalid-result")
+                    raise Rejected("invalid-result")
+                self.decoding = True
+                self.last_progress = time.monotonic()
+                return {"admitted": True}
+            if self.decoding:
                 if (
-                    method == "decode"
-                    and set(args) == {"handle", "size", "sha256"}
-                    and not self.decoding
+                    method == "recognize"
+                    and not self.frames
+                    and set(args) == {"handle", "frames"}
                 ):
-                    if not self.received(args):
-                        self.abort("invalid-result")
-                        raise Rejected("invalid-result")
-                    self.decoding = True
+                    n = args["frames"]
+                    if (
+                        type(n) is not int
+                        or not audio_layout.RATE <= n <= speech.MAX_FRAMES
+                        or self.raw.ended_at is None
+                        or abs(
+                            self.raw.ended_at
+                            - self.raw.started_at
+                            - audio_layout.duration(n)
+                        )
+                        > timedelta(microseconds=self.tolerance_us())
+                    ):
+                        raise Rejected("invalid-input")
+                    self.frames = n
+                    self.last_progress = time.monotonic()
+                    if self.resident:
+                        return {
+                            "admitted": True,
+                            "scope": reuse_scope(self.claim, self.binding, instance),
+                        }
+                    return {"admitted": True}
+                if (
+                    method == "window"
+                    and self.frames
+                    and set(args) == {"handle", "index", "voiced"}
+                ):
+                    index = args["index"]
+                    if (
+                        type(index) is not int
+                        or type(args["voiced"]) is not bool
+                        or index != len(self.voiced)
+                        or index >= len(audio_layout.ranges(self.frames))
+                    ):
+                        raise Rejected("invalid-input")
+                    self.voiced.append(args["voiced"])
                     self.last_progress = time.monotonic()
                     return {"admitted": True}
-                if self.processor == SPEECH and self.decoding:
-                    if (
-                        method == "recognize"
-                        and not self.frames
-                        and set(args) == {"handle", "frames"}
-                    ):
-                        n = args["frames"]
-                        if (
-                            type(n) is not int
-                            or not audio_layout.RATE <= n <= speech.MAX_FRAMES
-                            or self.raw.ended_at is None
-                            or abs(
-                                self.raw.ended_at
-                                - self.raw.started_at
-                                - audio_layout.duration(n)
-                            )
-                            > timedelta(microseconds=self.tolerance_us())
-                        ):
-                            raise Rejected("invalid-input")
-                        self.frames = n
-                        self.last_progress = time.monotonic()
-                        if self.resident:
-                            return {
-                                "admitted": True,
-                                "scope": reuse_scope(
-                                    self.claim, self.binding, instance
-                                ),
-                            }
-                        return {"admitted": True}
-                    if (
-                        method == "window"
-                        and self.frames
-                        and set(args) == {"handle", "index", "voiced"}
-                    ):
-                        index = args["index"]
-                        if (
-                            type(index) is not int
-                            or type(args["voiced"]) is not bool
-                            or index != len(self.voiced)
-                            or index >= len(audio_layout.ranges(self.frames))
-                        ):
-                            raise Rejected("invalid-input")
-                        self.voiced.append(args["voiced"])
-                        self.last_progress = time.monotonic()
-                        return {"admitted": True}
-                if method == "check" and self.decoding and set(args) == {"handle"}:
-                    return {}
-                if (
-                    method == "fail"
-                    and set(args) == {"handle", "reason"}
-                    and args["reason"]
-                    in ("invalid-input", "interrupted", "processor-failed")
-                ):
-                    self.abort(args["reason"])
-                    return {}
-            if method == "fail" and set(args) == {"handle"}:
-                self.abort("processor-failed")
+            if method == "check" and self.decoding and set(args) == {"handle"}:
+                return {}
+            if (
+                method == "fail"
+                and set(args) == {"handle", "reason"}
+                and args["reason"]
+                in ("invalid-input", "interrupted", "processor-failed")
+            ):
+                self.abort(args["reason"])
                 return {}
             if method == "complete":
                 try:
@@ -331,66 +318,21 @@ class Attempt:
             and args["sha256"] == self.raw.sha256
         )
 
-    def _validate_layout(self, rows: list[object]) -> None:
-        if not self.decoding or len(rows) != 1 or self.raw.ended_at is None:
-            raise ValueError
-        item = Result.model_validate(rows[0])
-        if (
-            item.type != "audio_layout"
-            or item.format != audio_layout.FORMAT
-            or item.evidence != "computed"
-            or not item.data
-        ):
-            raise ValueError
-        frames = item.data.get("frames")
-        if type(frames) is not int:
-            raise ValueError
-        expected = audio_layout.layout(self.raw.started_at, frames)
-        end = self.raw.started_at + audio_layout.duration(frames)
-        if (
-            item.started_at != self.raw.started_at
-            or item.ended_at != end
-            or abs(self.raw.ended_at - end)
-            > timedelta(microseconds=self.tolerance_us())
-            or json.dumps(item.data, sort_keys=True, allow_nan=False)
-            != json.dumps(expected, sort_keys=True)
-        ):
-            raise ValueError
-
     def validate(self, args: Frame) -> list[dict[str, object]]:
         if set(args) != {"handle", "size", "sha256", "records"} or not self.received(
             args
         ):
             raise ValueError
-        # 0 或 1 条小结果；只约束类型、时间范围与证据，不把处理器的显示文案写进 Core。
         rows = args["records"]
         if not isinstance(rows, list):
             raise TypeError
-        rows = cast(list[object], rows)
-        if self.processor == SPEECH:
-            if not self.model or not self.decoding or not self.frames:
-                raise ValueError
-            typed = cast(list[Frame], rows)
-            speech.validate(
-                typed, self.raw.started_at, self.model, self.frames, self.voiced
-            )
-            return typed
-        if self.processor == SEGMENTS:
-            self._validate_layout(rows)
-            return cast(list[dict[str, object]], args["records"])
-        if len(rows) > 1:
+        if not self.model or not self.decoding or not self.frames:
             raise ValueError
-        if rows:
-            candidate = Result.model_validate(rows[0])
-            if (
-                candidate.type != "audio_integrity"
-                or candidate.evidence != "computed"
-                or candidate.format is not None
-                or candidate.started_at != self.raw.started_at
-                or candidate.ended_at != self.raw.ended_at
-            ):
-                raise ValueError
-        return cast(list[dict[str, object]], args["records"])
+        typed = cast(list[Frame], rows)
+        speech.validate(
+            typed, self.raw.started_at, self.model, self.frames, self.voiced
+        )
+        return typed
 
     async def deliver(self, peer: socket.socket, stream: IO[bytes]) -> None:
         # 同 UID 只是一道本机检查，真正的窗口资格来自经 Tenon 交付的一次性密钥。
@@ -470,10 +412,9 @@ class Attempt:
 
 
 class StreamLane:
-    """恰好一个长任务槽。短任务有自己的独立派发循环。"""
+    """转写独占一个长任务槽。对话任务有自己的独立派发循环。"""
 
-    def __init__(self, db: Database, link: Link, processor: Processor = AUDIO):
-        self.processor = processor
+    def __init__(self, db: Database, link: Link):
         self.db = db
         self.link = link
         self.active: Attempt | None = None
@@ -487,31 +428,22 @@ class StreamLane:
         try:
             if (
                 self.active
-                or claim.task.processor != self.processor.id
-                or claim.task.processor_version != self.processor.version
+                or claim.task.processor != SPEECH.id
+                or claim.task.processor_version != SPEECH.version
             ):
                 raise Rejected("processor-unavailable")
             raw = await asyncio.to_thread(authorized_source, self.db, claim)
-            if not raw or not self.processor.matches(raw):
+            if not raw or not SPEECH.matches(raw):
                 raise Rejected("source-unavailable")
-            if raw.file_size_bytes == 0 or (
-                self.processor in (SEGMENTS, SPEECH) and raw.ended_at is None
-            ):
+            if raw.file_size_bytes == 0 or raw.ended_at is None:
                 raise Rejected("invalid-input")
-            if (
-                self.processor == SPEECH
-                and raw.ended_at
-                and (raw.ended_at - raw.started_at) > timedelta(seconds=60.2)
+            if raw.ended_at - raw.started_at > timedelta(
+                seconds=60.2
+            ) or raw.file_size_bytes > min(
+                self.db.max_upload_bytes, audio_layout.MAX_INPUT
             ):
                 raise Rejected("input-too-large")
-            cap = (
-                audio_layout.MAX_INPUT
-                if self.processor in (SEGMENTS, SPEECH)
-                else 512 * 1024 * 1024
-            )
-            if raw.file_size_bytes > min(self.db.max_upload_bytes, cap):
-                raise Rejected("input-too-large")
-            attempt = Attempt(self.db, self.link, claim, binding, raw, self.processor)
+            attempt = Attempt(self.db, self.link, claim, binding, raw)
             self.active = attempt
             try:
                 with ExitStack() as stack:
