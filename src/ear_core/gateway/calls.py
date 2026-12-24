@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import hmac
+import json
 import secrets
 import time
 from dataclasses import dataclass, field, replace
@@ -13,7 +14,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import TypeAdapter
 
-from src.tenon_rpc import Link, Rejected, encode
+from src.tenon_rpc import LIMIT, Link, Rejected
 
 from ..common import Identifier
 from ..database import Database
@@ -30,6 +31,23 @@ from ..modules.models import AppCall, Missing, Needs, Object, Permission
 from ..records.models import RecordQuery
 from ..records.storage import list_records
 from .ui import validate_output
+
+
+def _encoded_body(body: Object) -> bytes:
+    # 网关预检的是业务对象而非完整的 RPC 帧。沿用原有的大小预算和敏感句柄检查。
+    data = (
+        json.dumps(
+            {"jsonrpc": "2.0", **body},
+            ensure_ascii=False,
+            allow_nan=False,
+            separators=(",", ":"),
+        ).encode()
+        + b"\n"
+    )
+    if len(data) > LIMIT:
+        raise ValueError("oversized RPC body")
+    return data
+
 
 NOT_EXPORTED = ErrorDefinition("method-not-exported", "目标应用未导出该服务方法", 404)
 RUNNING = ErrorDefinition("generation-running", "该日期已有生成任务，请查询进度", 409)
@@ -204,7 +222,7 @@ class Gateway:
             body = cast(Object, reply["body"])
             try:
                 validate_output(body)
-                if handle.encode() in encode(body):
+                if handle.encode() in _encoded_body(body):
                     raise ApiError(BAD_RESULT)
             except ValueError, RecursionError:
                 raise ApiError(BAD_RESULT) from None
@@ -367,7 +385,7 @@ class Gateway:
             mode="json", exclude={"items": {"__all__": {"user_id"}}}
         )
         try:
-            size = len(encode(result))
+            size = len(_encoded_body(result))
         except ValueError:
             raise Rejected("input-too-large") from None
         if size > 768 * 1024:

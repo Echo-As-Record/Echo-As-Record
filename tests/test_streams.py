@@ -102,6 +102,8 @@ class AudioTypeTest(TestCase):
                 {
                     "run",
                     "tenon_rpc.py",
+                    "tenon_sdk.py",
+                    "TENON-LICENSE",
                     "tenon_speech.py",
                     STAMP,
                     "package.toml",

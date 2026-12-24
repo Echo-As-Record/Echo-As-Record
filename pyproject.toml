@@ -8,9 +8,14 @@ dependencies = [
     "psycopg[binary]>=3.2",
     "pydantic>=2.14.4",
     "python-multipart>=0.0.36",
+    "tenon-module-sdk==0.1.0.dev0",
     "tzdata>=2026.6",
     "uvicorn",
 ]
+
+[tool.uv.sources]
+# SDK 和 CI 联调宿主使用同一已合并修订，不跟随开发分支。
+tenon-module-sdk = { git = "https://github.com/Echo-As-Record/tenon-host.git", rev = "2a120cbbf22b080ad6cc1746eb320067976c1a5d", subdirectory = "sdk/python" }
 
 [dependency-groups]
 dev = [

@@ -337,7 +337,9 @@ def register_speech(db: Database, root: Path) -> tuple[UUID, UUID]:
     if (
         root.is_symlink()
         or not root.is_dir()
-        or {p.name for p in root.iterdir()} != expected
+        # 旧交付不含独立 SDK；新交付必须同时包含程序与许可证，两种布局都要验证完整指纹。
+        or {p.name for p in root.iterdir()}
+        not in (expected, expected | {"tenon_sdk.py", "TENON-LICENSE"})
     ):
         raise ValueError("unexpected audio package layout")
     stamp = read_json(resource(root, STAMP))

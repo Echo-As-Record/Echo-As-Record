@@ -4,7 +4,7 @@
 
 ## 从上传到展示
 
-使用 [CI 固定的 Tenon M9](../../docs/development/tenon.md#复现)、Linux、Rust 1.91.1、Python 3.14、系统 IANA 时区库、uv、本机 Docker 和 `postgres:17-alpine`。先在宿主仓库 `CARGO_BUILD_JOBS=1 cargo build --locked`。从 Ear 仓库根执行：
+使用 [CI 与 Python SDK 共用的 Tenon 修订](../../docs/development/tenon.md#复现)、Linux、Rust 1.91.1、Python 3.14、系统 IANA 时区库、uv、本机 Docker 和 `postgres:17-alpine`。先在宿主仓库 `CARGO_BUILD_JOBS=1 cargo build --locked`。从 Ear 仓库根执行：
 
 ```sh
 uv sync --locked

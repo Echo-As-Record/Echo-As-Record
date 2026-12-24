@@ -1,6 +1,6 @@
 # Ear 处理器接入 Tenon：本机验证
 
-对话、[短录音转写](../../modules/speech/README.md)和应用共用 Core 0.4.0，HTTP 为 `dev0-1`，存储版本 4。请用 [Tenon M9](https://github.com/Echo-As-Record/tenon-host/pull/13) 已合并修订 `73e655823b8fc178b4cf33254bab43d500bbdc90`，旧版 M8 不识别新增的模块字段。应用验收另见[应用网关](apps.md)。
+对话、[短录音转写](../../modules/speech/README.md)和应用共用 Core 0.4.0，HTTP 为 `dev0-1`，存储版本 4。使用 [Tenon #14 合并修订](https://github.com/Echo-As-Record/tenon-host/commit/2a120cbbf22b080ad6cc1746eb320067976c1a5d)。[依赖声明](../../pyproject.toml)中的 `tool.uv.sources.tenon-module-sdk.rev` 同时固定 SDK 和 CI 联调宿主，更新时同步刷新 [uv.lock](../../uv.lock)。应用验收另见[应用网关](apps.md)。
 
 ## 复现
 
@@ -34,7 +34,9 @@ uv run --locked python -m tests.integration.tenon --tenon /path/to/tenon-host/ta
 
 Core 不依赖处理器 Ready 才能启动，反向读取不会造成必要依赖环。处理器路径两端服务均为静态已知的开发契约，只有应用路径依赖 [补充依赖提案 #10](https://github.com/Echo-As-Record/tenon-host/issues/10)。模块选择绑定时按本次任务锁定的目标，而非取第一个提供者；服务目录中的同名提供者不代替原模块。
 
-[装配器](../../tools/tenon_packages.py)只复制白名单内的源文件并生成本机 Python 入口，既不复制虚拟环境，也不复制配置。用 `uv run --locked python tenon_packages.py /path/to/new-directory` 可生成两个待审查的开发包。生成路径必须不存在；入口依赖这台机器上的构建解释器，移动或删除虚拟环境后要重新装配。Core 的宿主配置只接收 `config_path`，指向该模块独享的绝对 Ear 配置路径；只打开已初始化的回环实例，不初始化、不升级。对话处理器包只依赖 Python 标准库，不含 Core 的数据库代码、配置或凭据。Tenon 以同一系统用户运行受信任程序，**这是传参和业务权限边界，不是抵御恶意模块的文件系统沙箱**。
+[装配器](../../tools/tenon_packages.py)只复制白名单内的源文件并生成本机 Python 入口，既不复制虚拟环境，也不复制配置。用 `uv run --locked python tenon_packages.py /path/to/new-directory` 可生成两个待审查的开发包。生成路径必须不存在；入口依赖这台机器上的构建解释器，移动或删除虚拟环境后要重新装配。Core 的宿主配置只接收 `config_path`，指向该模块独享的绝对 Ear 配置路径；只打开已初始化的回环实例，不初始化、不升级。
+
+装配时从安装好的 `tenon-module-sdk` 提取实现和 Apache-2.0 许可证，随四种成品一起交付，启动时不下载依赖。对话、转写和日报仍禁用 `site`，不含 Core 的数据库代码、配置或凭据。旧转写交付仍按原文件清单验指纹；新包的 SDK 与许可证必须成对交付，不能直接修改已登记成品。Tenon 以同一系统用户运行受信任程序，**这是传参和业务权限边界，不是抵御恶意模块的文件系统沙箱**。
 
 ## 一次对话处理的时序
 
@@ -47,7 +49,7 @@ Processor → Core         : {records}，只含候选业务字段
 Core → PostgreSQL        : 校验授权及领取资格，整批提交记录与任务终态
 ```
 
-- [协议适配器](../../src/tenon_rpc.py)在等应答时继续读反向调用、取消和整份快照。请求编号按方向独立递增，接收修订只前进，不重放旧绑定；主动调用预算 10 秒，下游还受宿主的父调用预算限制。发送队列与进程监管属于 Tenon，不在 Ear 再实现一遍。
+- Tenon Python SDK 在等待应答时继续读反向调用、取消和整份快照。[Ear 适配层](../../src/tenon_rpc.py)限定目标模块、对象结果及允许映射的业务错误；不把未知业务类型直接交给客户端。请求编号按方向独立递增，接收修订只前进，不重放旧绑定；主动调用预算 10 秒，下游还受宿主的父调用预算限制。发送队列与进程监管属于 Tenon，不在 Ear 再实现一遍。
 - [Core](../../src/ear_core/tenon.py)在有合格绑定时按模块领取，一次一件。每次生成新的内存票据，仅经目标调用交付。检查实际调用方模块、绑定有效性、方法、参数、一次性票据、账号策略、批次和租约。处理器不能选择用户、文件或其他输入。当前绑定快照不含对端实例字段，依赖 Tenon 对实例级路由的检查和票据只投递到原绑定，不把可自报参数当实例证明。
 - [处理模块](../../modules/conversation/tenon_conversation.py)只调用一次反向读取，再由[纯函数](../../modules/conversation/conversation_processor.py)解析。Core 不接受未读取输入就返回的结果，也不接受处理器指定记录 ID、用户、生产者或批次。数据写入继续使用[同一事务实现](../../src/ear_core/processing/worker.py)。
 - 宿主撤销能力影响之后的请求准入，不承诺撤回已发出的字节；Ear 用户停用另有落库复核。失联、超时和状态未知不会自动改投其他实例。处理器未上线时保留排队；Core 突然退出时，过期领取由重启后的 Core 独立定期回收，失败需用户显式重试。

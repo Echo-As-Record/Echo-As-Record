@@ -14,7 +14,7 @@
 
 - [Core](src/ear_core/) 的 `raw_data`、`records`、`processing`、`modules`、`gateway`、`http` 是 Python 子包，不是新服务。内部 `modules` 管理目录、授权与安装；仓库顶层的 [modules](modules/) 存放三个独立进程的实现，尚未拆仓。
 - [装配器](tools/tenon_packages.py)按白名单复制文件，**源码树不是交付清单**。Core 按相对布局携带 [SQL](src/ear_core/sql/) 和 [UI 契约](contracts/ui/)，不依赖启动目录。处理器保留原扁平交付文件名，源码以包导入时使用相对路径。日报的页面和清单仍在交付包根。模块交付入口依赖装配时的解释器，不依赖原仓库中的源文件。
-- 过渡依赖仍然存在：[任务匹配](src/ear_core/processing/tasks.py)及 [Core 清单](package.toml)静态列举处理器；[流式交付](src/ear_core/processing/stream.py)仍理解转写协议，Core 包暂时携带转写的采样时钟和记录契约；[离线登记](src/ear_core/modules/installation.py)还检查具体的转写包文件和格式。[RPC 适配器](src/tenon_rpc.py)暂由本仓库提供。后续再处理模块自行注册、计算边界和 Tenon SDK，不在目录迁移中切换这些协议。
+- 过渡依赖仍然存在：[任务匹配](src/ear_core/processing/tasks.py)及 [Core 清单](package.toml)静态列举处理器；[流式交付](src/ear_core/processing/stream.py)仍理解转写协议，Core 包暂时携带转写的采样时钟和记录契约；[离线登记](src/ear_core/modules/installation.py)还检查具体的转写包文件和格式。通用 RPC 由 Tenon 的 `tenon-module-sdk` 提供，[Ear 适配层](src/tenon_rpc.py)只处理业务目标、返回对象和错误分类。模块自行注册和计算边界仍待后续处理。
 - 变更程序位置时同时检查打包白名单、运行时资源、故障注入路径、测试发现、CI 和文档。只移动程序和示例，现有实例不需移动原件或升级存储。不要直接替换已登记的交付包；仍须按原有安装与授权流程处理。
 
 ## 开发环境
@@ -28,7 +28,7 @@ uv run --locked python main.py
 
 Ear 默认读取并校验当前工作目录下的 `config.toml`，也可用 `--config 路径` 指定其他文件。Ear 将监听地址和端口传给 Uvicorn。直接运行 `uvicorn main:app` 会绕过配置加载，业务路由只返回 503。真实模式须先按 [README](README.md#启用真实账号和存储) 初始化。修改源码或配置后，按 `Ctrl+C` 停止并重新启动。
 
-新增运行依赖用 `uv add 包名`，仅开发或测试需要的依赖用 `uv add --dev 包名`。依赖变更时一并提交 [pyproject.toml](pyproject.toml) 和 [uv.lock](uv.lock)。
+新增运行依赖用 `uv add 包名`，仅开发或测试需要的依赖用 `uv add --dev 包名`。依赖变更时一并提交 [pyproject.toml](pyproject.toml) 和 [uv.lock](uv.lock)。Tenon 的 Python SDK 从公开 Git 仓库的 `sdk/python` 子目录安装，不依赖 PyPI 同名包。首次同步需 Git 和仓库访问能力。更新时使用已合入的完整提交号，按[宿主与 SDK 联调说明](docs/development/tenon.md)一起复验。
 
 ## 查阅 API
 
