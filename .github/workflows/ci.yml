@@ -75,11 +75,11 @@ jobs:
           test "$(git rev-parse HEAD)" = "$TENON_REV"
           cargo build --release --locked
           echo "TENON=$PWD/target/release/tenon" >> "$GITHUB_ENV"
-      - name: Application, processor and report
+      - name: Core, SDK-free processor and application gateway
         run: |
           docker pull postgres:17-alpine
           uv sync --locked
-          for suite in tenon processor app report; do
+          for suite in tenon processor app; do
             uv run --no-sync python -m "tests.integration.$suite" --tenon "$TENON"
           done
       - name: Build static decoder from hash-checked sources

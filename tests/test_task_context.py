@@ -59,7 +59,7 @@ class TaskContextTest(UploadCase):
         )
 
     def context(self) -> TaskContext:
-        link = Link(asyncio.StreamReader(), "demo.processor", "demo.conversation.main")
+        link = Link(asyncio.StreamReader())
         p = self.processor
         link.refresh(
             {

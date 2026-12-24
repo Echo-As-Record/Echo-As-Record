@@ -165,6 +165,25 @@ def restart_check(root: Path, dsn: str, container: str) -> None:
         text=True,
     )
     instance = output.strip().split("：")[-1]
+    # 独立 HTTP 可以保存和排队；没有安装宿主，不能执行任何包。
+    from src.ear_core.modules.installation import stage_processor
+
+    processor = "lab.sample.main"
+    package = root / "sample"
+    stage_processor(ROOT_DIR / "tests/fixtures/sample", package)
+    subprocess.run(
+        [
+            sys.executable,
+            str(ROOT_DIR / "app_deploy.py"),
+            "register-processor",
+            str(package),
+            "--config",
+            str(config),
+            "--approve",
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
     prefix = "/api/dev0-1"
     raw = f"{prefix}/raw-data"
     device_id = str(uuid7())
@@ -234,33 +253,14 @@ def restart_check(root: Path, dsn: str, container: str) -> None:
         print(f"已保存合成 WAV：{len(audio)} bytes，SHA-256 {sha}", flush=True)
 
         # 独立 HTTP 进程只能入队；数据库和服务重启后仍应等待 Tenon 绑定。
-        processor = "demo.conversation.main"
         assert not module(client, processor)["enabled"]
         policy = processor_access(client, processor, True)
         assert policy["enabled"] and policy["availability"] == "unavailable"
-        fragment = json.dumps(
-            {
-                "session_id": "synthetic-session",
-                "agent": "demo",
-                "timezone": "UTC",
-                "started_at": "2026-12-18T01:00:00Z",
-                "ended_at": "2026-12-18T01:00:01Z",
-                "messages": [
-                    {
-                        "id": str(i),
-                        "role": role,
-                        "timestamp": "2026-12-18T01:00:00Z",
-                        "content": "合成文字",
-                    }
-                    for i, role in enumerate(("user", "tool", "assistant"))
-                ],
-            },
-            ensure_ascii=False,
-        ).encode()
+        fragment = b"[1,2]"
         source = metadata | {
             "id": str(uuid7()),
-            "type": "agent_conversation",
-            "format": "demo.conversation.v1",
+            "type": "sample",
+            "format": None,
             "file_size_bytes": len(fragment),
             "sha256": hashlib.sha256(fragment).hexdigest(),
             "timezone": "UTC",
@@ -268,13 +268,13 @@ def restart_check(root: Path, dsn: str, container: str) -> None:
             "capture_note": None,
             "media_type": "application/json",
         }
-        conversation_path = f"{raw}/{source['id']}"
+        sample_path = f"{raw}/{source['id']}"
         client.put(
-            conversation_path,
+            sample_path,
             data={"metadata": json.dumps(source)},
             files={"file": ("synthetic.json", fragment)},
         ).raise_for_status()
-        status = conversation_path + "/processing/" + processor
+        status = sample_path + "/processing/" + processor
         queued = client.get(status).raise_for_status().json()["latest"]
         assert queued["status"] == "queued" and queued["attempts"] == 0
 
@@ -308,7 +308,7 @@ def restart_check(root: Path, dsn: str, container: str) -> None:
             .json()["items"]
         )
         assert original["type"] == "base" and original["processing_id"] is None
-        print("独立 HTTP 重启后：合成对话仅有基础记录，处理批次保持排队、未领取。")
+        print("独立 HTTP 重启后：合成样本仅有基础记录，处理批次保持排队、未领取。")
         assert client.get(record_path).raise_for_status().json() == edited
         assert client.get(
             records, params={"raw_data_id": recording_id}

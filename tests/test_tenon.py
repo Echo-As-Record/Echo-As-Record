@@ -10,7 +10,6 @@ from unittest.mock import MagicMock, patch
 
 from src.ear_core.processing.context import TaskLane
 from src.ear_core.processing.registry import TASK_SERVICE
-from src.ear_core.processing.tasks import CONVERSATION
 from src.ear_core.tenon import Core
 from src.tenon_rpc import LIMIT, Frame, Link, Rejected, encode
 from tools.tenon_packages import build
@@ -22,18 +21,9 @@ class PackagingTest(unittest.TestCase):
             packages = Path(d) / "临时 目录"
             build(packages)
             core = {p.name for p in (packages / "core").rglob("*") if p.is_file()}
-            processor = {p.name for p in (packages / "conversation").iterdir()}
-            self.assertEqual(
-                processor,
-                {
-                    "run",
-                    "package.toml",
-                    "ear-delivery.json",
-                    "tenon_sdk.py",
-                    "TENON-LICENSE",
-                    "tenon_conversation.py",
-                    "conversation_processor.py",
-                },
+            self.assertEqual({p.name for p in packages.iterdir()}, {"core"})
+            self.assertTrue(
+                {"run", "package.toml", "tenon_sdk.py", "TENON-LICENSE"} <= core
             )
             self.assertFalse(
                 core
@@ -98,10 +88,14 @@ assert '/info' in server.app.openapi()['paths']
 class LinkTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.reader = asyncio.StreamReader(limit=LIMIT)
-        self.link = Link(self.reader, "demo.processor", CONVERSATION.id)
-        self.binding = {"provider": CONVERSATION.id, "id": "original", "version": "1.0"}
+        self.link = Link(self.reader, "lab.sample", "lab.sample.main")
+        self.binding = {
+            "provider": "lab.sample.main",
+            "id": "original",
+            "version": "1.0",
+        }
         self.snapshot: Frame = {
-            "service": "demo.processor",
+            "service": "lab.sample",
             "revision": 1,
             "bindings": [self.binding],
         }
@@ -201,12 +195,12 @@ class LinkTest(unittest.IsolatedAsyncioTestCase):
     async def test_old_input_methods_never_route_to_task_context(self) -> None:
         core = Core(self.link)
         lane = MagicMock(spec=TaskLane)
-        core.lanes[CONVERSATION.id] = lane
+        core.lanes["lab.sample.main"] = lane
         params: Frame = {
             "service": TASK_SERVICE,
             "version": "1.0",
             "method": "accept",
-            "caller": {"module": CONVERSATION.id, "instance": "one"},
+            "caller": {"module": "lab.sample.main", "instance": "one"},
             "arguments": {"ticket": "test"},
         }
         for bad in (
@@ -225,7 +219,7 @@ class LinkTest(unittest.IsolatedAsyncioTestCase):
         link.refresh(self.snapshot)
         self.assertIsNone(link.binding)
         self.assertEqual(
-            link.select("demo.processor", CONVERSATION.id, "1.0"), "original"
+            link.select("lab.sample", "lab.sample.main", "1.0"), "original"
         )
         with self.assertRaises(Rejected):
             await link.call("original", "start", {})

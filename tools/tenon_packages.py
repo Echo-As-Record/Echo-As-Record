@@ -95,25 +95,14 @@ def _runner(target: Path, entry: str, *, core: bool = False) -> None:
     runner.chmod(0o700)
 
 
-def build(output: Path, *, conversation_source: Path | None = None) -> None:
-    from src.ear_core.modules.installation import stage_processor
-
+def build(output: Path) -> None:
+    """只交付 Core；无需任何功能模块的源码、配置或证明。"""
     output.mkdir(mode=0o700)
     core = output / "core"
     core.mkdir(mode=0o700)
     _copy_files(ROOT, core, CORE_FILES)
     shutil.copyfile(ROOT / "package.toml", core / "package.toml")
     _runner(core, "-m src.ear_core.tenon", core=True)
-
-    with TemporaryDirectory() as tmp:
-        source = Path(tmp)
-        _copy_files(
-            conversation_source or MODULES / "conversation",
-            source,
-            ("package.toml", "conversation_processor.py", "tenon_conversation.py"),
-        )
-        _runner(source, "./tenon_conversation.py")
-        stage_processor(source, output / "conversation")
 
 
 def build_speech(
@@ -146,41 +135,11 @@ def build_speech(
         stage_processor(source_dir, target)
 
 
-def build_daily(target: Path) -> None:
-    """只装配日报应用；保留 E 版的模块身份、服务和私有文档目录。"""
-
-    from src.ear_core.modules.installation import stage
-
-    with TemporaryDirectory() as tmp:
-        src = Path(tmp)
-        _copy_files(MODULES / "daily_report", src, ("package.toml", "report.page.json"))
-        _copy_files(
-            ROOT,
-            src,
-            (
-                "src/__init__.py",
-                "src/tenon_rpc.py",
-                "modules/__init__.py",
-                "modules/daily_report/__init__.py",
-                "modules/daily_report/dated_documents.py",
-                "modules/daily_report/service.py",
-                "modules/daily_report/selection.py",
-                "modules/daily_report/store.py",
-            ),
-        )
-        _runner(src, "-m modules.daily_report.service")
-        stage(src, target)
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="装配 Core、对话处理器及可选模块", allow_abbrev=False
+        description="装配 Core 及可选的声音处理器", allow_abbrev=False
     )
     parser.add_argument("output", type=Path)
-    parser.add_argument("--daily", action="store_true", help="同时装配个人日报")
-    parser.add_argument(
-        "--daily-only", action="store_true", help="只输出一份日报交付包"
-    )
     parser.add_argument(
         "--speech",
         nargs=2,
@@ -196,14 +155,7 @@ def main() -> None:
     args = parser.parse_args()
     if args.speech_resident and not args.speech:
         parser.error("--speech-resident requires --speech BIN PEER")
-    if args.daily_only:
-        if args.daily or args.speech:
-            parser.error("--daily-only 与 --daily、--speech 互斥")
-        build_daily(args.output)
-    else:
-        build(args.output)
-    if args.daily:
-        build_daily(args.output / "report")
+    build(args.output)
     if args.speech:
         build_speech(
             args.output / "speech",

@@ -96,9 +96,9 @@ class Installation:
             raise ApiError(DISABLED)
 
 
-# 旧库可能保留已退役处理器的安装和授权；不展示、不可操作，也不清理历史数据。
-_VISIBLE = """(m.definition->>'role' <> 'processor' OR m.id=ANY(%(processors)s)
-    OR (m.id <> ALL(%(retired)s) AND json_typeof(m.definition->'processor')='object'))"""
+# 旧库可能保留已退役模块的安装和授权；不展示、不可操作，也不清理历史数据。
+_VISIBLE = """m.id <> ALL(%(retired)s) AND (m.definition->>'role' <> 'processor'
+    OR m.id=ANY(%(processors)s) OR json_typeof(m.definition->'processor')='object')"""
 
 
 def _params(user: int) -> Object:

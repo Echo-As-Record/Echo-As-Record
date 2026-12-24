@@ -12,9 +12,9 @@
 
 项目仍以仓库根为 Python 运行根，沿用同一个 uv 锁定环境，不要求设置 `PYTHONPATH`。`python -m src.ear_core` 与 [原启动入口](main.py) 运行同一份 [服务代码](src/ear_core/server.py)，`uvicorn main:app` 仍只提供文档模式。配置默认从调用者的当前工作目录读取；原件相对路径按配置文件定位。根目录的 [装配](tenon_packages.py)、[离线登记](app_deploy.py) 和 [数据库验收](integration.py) 仅为命令兼容入口。专项联调使用 `python -m tests.integration.<名称>`，具体命令见[验收导航](README.md#先跑一次完整验收)。
 
-- [Core](src/ear_core/) 的 `raw_data`、`records`、`processing`、`modules`、`gateway`、`http` 是 Python 子包，不是新服务。内部 `modules` 管理目录、授权与安装；仓库顶层的 [modules](modules/) 存放三个独立进程的实现，尚未拆仓。
-- [装配器](tools/tenon_packages.py)按白名单复制文件，**源码树不是交付清单**。Core 按相对布局携带 [SQL](src/ear_core/sql/) 和 [UI 契约](contracts/ui/)，不依赖启动目录。处理器保留原扁平交付文件名，源码以包导入时使用相对路径。日报的页面和清单仍在交付包根。模块交付入口依赖装配时的解释器，不依赖原仓库中的源文件。
-- [Core 清单](package.toml)不再静态依赖任何处理服务。按[登记快照](src/ear_core/processing/registry.py)加载执行器，交付包不带模块源码、清单、采样时钟或识别契约。兼容性仅保留在 v4 旧授权快照、旧开关 API 和[离线升级工具](src/ear_core/modules/installation.py)；升级工具可用仓库内受审的清单和[转写交付校验](modules/speech/delivery.py)，不导入待安装目录的程序。通用 RPC 来自 Tenon 的 `tenon-module-sdk`，模块可直接调用或使用 [Ear 适配层](src/tenon_rpc.py)。
+- [Core](src/ear_core/) 的 `raw_data`、`records`、`processing`、`modules`、`gateway`、`http` 是 Python 子包，不是新服务。内部 `modules` 管理目录、授权与安装；仓库顶层的 [modules](modules/) 只保留声音处理器，尚未拆仓。
+- [装配器](tools/tenon_packages.py)按白名单复制文件，**源码树不是交付清单**。Core 按相对布局携带 [SQL](src/ear_core/sql/) 和 [UI 契约](contracts/ui/)，不依赖启动目录。处理器保留原扁平交付文件名，源码以包导入时使用相对路径。模块交付入口依赖装配时的解释器，不依赖原仓库中的源文件。
+- [Core 清单](package.toml)不再静态依赖任何处理服务。按[登记快照](src/ear_core/processing/registry.py)加载执行器，交付包不带模块源码、清单、采样时钟或识别契约。兼容性仅保留在 v4 旧授权快照、旧开关 API 和[离线升级工具](src/ear_core/modules/installation.py)；升级工具可用仓库内受审的清单和[转写交付校验](modules/speech/delivery.py)，不导入待安装目录的程序。Core 使用 Tenon 的 `tenon-module-sdk` 和 [Ear 适配层](src/tenon_rpc.py)。第三方 Package 按协议接入，不要求 SDK、特定语言或项目布局。
 - 变更程序位置时同时检查打包白名单、运行时资源、故障注入路径、测试发现、CI 和文档。只移动程序和示例，现有实例不需移动原件或升级存储。不要直接替换已登记的交付包；仍须按原有安装与授权流程处理。
 
 ## 开发环境
@@ -96,17 +96,13 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/ear-openapi-$(date +%Y%m%
 
 1. [收件](src/ear_core/raw_data/storage.py)在同一数据库事务依次写原始数据、基础记录和匹配的任务。[策略与排队](src/ear_core/processing/tasks.py)按本账号启用的[登记快照](src/ear_core/processing/registry.py)和[已确认范围](src/ear_core/processing/grants.py)匹配。无权限或不匹配时只保存原始数据和基础记录。
 2. [执行器](src/ear_core/processing/worker.py)分为领取、校验读取、事务外计算、整批落库。`FOR UPDATE SKIP LOCKED` 避免竞争领取；领取租期 60 秒，通用任务按当前授权、领取身份、绑定和总时限续租；转写模块自己复核算法进度。确认写入前检查策略修订、账号、来源、版本和此次领取标识。按[静态声明](src/ear_core/processing/declarations.py)逐条核对完整输出组合；所有记录和成功状态同事务；若提交结果未知，先核对状态，不能直接重跑。1.1 的[候选暂存](src/ear_core/processing/staging.py)只保留到本次尝试结束；修改时同步检查[事务回滚与故障测试](tests/test_staging.py)。
-3. [对话处理器](modules/conversation/conversation_processor.py)的输入仅为一份经摘要核对的字节串。只有 [Tenon 模式](docs/development/tenon.md)会通过实际绑定调用独立处理器；不开放领取凭据或函数入口。
+3. [双文件合成包](tests/fixtures/sample/)只用清单和一个可执行脚本接入，管理员工具另行签发私有交付证明。只有 [Tenon 模式](docs/development/tenon.md)会通过实际绑定调用独立处理器；不开放领取凭据或函数入口。
 4. [处理入口](src/ear_core/processing/api.py)、[任务表](src/ear_core/sql/processing.sql)、[并发和失败测试](tests/test_processing.py)与[联调契约](API-Standard.md#处理任务)一起审阅。处理器授权和手工任务统一使用模块目录返回的修订。
 5. [短录音转写](modules/speech/README.md)先读 [Core 分槽](src/ear_core/tenon.py) 和[受控交付](src/ear_core/processing/context.py)，再看[转写模块](modules/speech/tenon_speech.py)、[识别协议](modules/speech/speech_peer.py)和[候选校验](modules/speech/speech_contract.py)。分别执行[真实解码](tests/integration/audio.py)和[宿主联调](tests/integration/speech.py)，不能用单元测试代替，也不能将协议替身当作硬件推理报告。
 
 ## 应用目录与路由
 
-从 [App 声明校验](src/ear_core/modules/installation.py)和[目录及授权投影](src/ear_core/modules/catalog.py)进入，随后看 [HTTP 路由](src/ear_core/modules/api.py)、[实际实例与短期上下文](src/ear_core/gateway/calls.py)及[日报应用](modules/daily_report/service.py)。[接口、升级和权限反例](tests/test_apps.py)随完整数据库套件运行，另按[应用联调](docs/development/apps.md)启动真实子进程，不用 Mock 账号头。
-
-## 日报应用
-
-[独立日报入口](modules/daily_report/service.py)负责接受请求和异步执行，[私有任务表](modules/daily_report/store.py)与[共用文档操作](modules/daily_report/dated_documents.py)共同保证修订保护；[选择策略](modules/daily_report/selection.py)不访问外部服务。先运行 [单元和权限回归](tests/test_daily_report.py)，然后按[完整演示](modules/daily_report/README.md)运行 [tests/integration/report.py](tests/integration/report.py)。HTML 是独立的[演示排版](modules/daily_report/report_demo.py)，不替代客户端验收。
+从 [App 声明校验](src/ear_core/modules/installation.py)和[目录及授权投影](src/ear_core/modules/catalog.py)进入，随后看 [HTTP 路由](src/ear_core/modules/api.py)、[实际实例与短期上下文](src/ear_core/gateway/calls.py)及[合成 App 探针](tests/fixtures/app/probe.py)。[接口、升级和权限反例](tests/test_apps.py)随完整数据库套件运行，另按[应用联调](docs/development/apps.md)启动真实子进程，不用 Mock 账号头。
 
 ## 提交前验收
 

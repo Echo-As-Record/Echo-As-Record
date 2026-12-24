@@ -19,7 +19,6 @@ from src.ear_core.modules.installation import STAMP, register_speech
 from src.ear_core.processing.context import WINDOW, TaskContext
 from src.ear_core.processing.registry import TASK_SERVICE
 from src.ear_core.processing.tasks import (
-    CONVERSATION,
     SPEECH,
     Access,
     RunRequest,
@@ -81,7 +80,7 @@ def speech_package(base: Path, name: str = "speech", *, resident: bool = False) 
 class AudioTypeTest(TestCase):
     def test_exact_format_and_media_instead_of_extension(self) -> None:
         raw = synthetic(b"fixture")
-        assert SPEECH.matches(raw) and not CONVERSATION.matches(raw)
+        assert SPEECH.matches(raw)
         assert SPEECH.matches(
             raw.model_copy(update={"media_type": "audio/wav", "file_name": None})
         )
@@ -123,7 +122,7 @@ class AudioTypeTest(TestCase):
 
 class StreamTest(IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        self.link = Link(asyncio.StreamReader(), "demo.processor", CONVERSATION.id)
+        self.link = Link(asyncio.StreamReader())
         self.snapshot = {
             "service": SPEECH.service,
             "revision": 1,
@@ -291,7 +290,7 @@ class StreamTest(IsolatedAsyncioTestCase):
         }
         for wrong in (
             {"service": "ear.processing"},
-            {"caller": {"module": CONVERSATION.id, "instance": "current"}},
+            {"caller": {"module": "lab.other.main", "instance": "current"}},
         ):
             with self.assertRaises(Rejected):
                 await self.attempt.invoke(request | wrong)
@@ -437,12 +436,12 @@ class AudioDatabaseTest(UploadCase):
             .raise_for_status()
             .json()["modules"]
         )
-        self.assertNotIn(SPEECH.id, {m["id"] for m in modules})
+        self.assertEqual(modules, [])
         self.put(self.meta, self.payload).raise_for_status()
         self.enable()
         self.assertEqual(self.put(self.meta, self.payload).status_code, 200)
         self.assertIsNone(claim_next(self.db, SPEECH.id))
-        self.assertFalse(access(self.db, 1, CONVERSATION).enabled)
+        self.assertTrue(access(self.db, 1, SPEECH).enabled)
 
     def test_registration_idempotent_but_no_replacement_or_tampering(self) -> None:
         self.assertEqual(

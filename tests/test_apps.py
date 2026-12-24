@@ -16,7 +16,6 @@ from uuid import uuid7
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from modules.daily_report.store import Reports, signature
 from src.ear_core.auth import create_admin
 from src.ear_core.config import AuthConfig
 from src.ear_core.gateway.calls import Context, Gateway
@@ -26,6 +25,7 @@ from src.ear_core.modules.catalog import lookup
 from src.ear_core.modules.installation import (
     inspect_package,
     publish,
+    register_processor,
     requirements,
     stage,
     withdraw,
@@ -36,7 +36,7 @@ from src.tenon_rpc import Link, Rejected
 from tests.test_auth import CREDENTIALS, LOGIN, PASSWORD, bearer
 from tests.test_raw_api import UploadCase
 
-REPORT = Path(__file__).resolve().parents[1] / "modules/daily_report"
+PROBE = Path(__file__).resolve().parent / "fixtures/app"
 MODULES = "/api/dev0-1/modules"
 CALL = "/api/dev0-1/app-calls"
 
@@ -44,7 +44,7 @@ CALL = "/api/dev0-1/app-calls"
 def prepare(folder: Path, *, extra: str = "") -> Path:
     src = folder / "src"
     shutil.copytree(
-        REPORT,
+        PROBE,
         src,
         ignore=shutil.ignore_patterns("*.py", "__pycache__"),
     )
@@ -61,10 +61,10 @@ def request(m: Object) -> Object:
         "app_id": m["id"],
         "installation_id": m["installation_id"],
         "app_revision": m["app_revision"],
-        "service": "ear.reports",
+        "service": "lab.probe",
         "version": "1.0",
         "method": "get",
-        "arguments": {"date": "2026-12-21"},
+        "arguments": {"stamp": "2026-12-17"},
     }
 
 
@@ -87,7 +87,7 @@ class AppContractTest(TestCase):
         self.assertNotIn("proof", str(schema["components"]["schemas"]["Module"]))
 
     def test_variant_and_hidden_identity(self) -> None:
-        delivery = inspect_package(REPORT)
+        delivery = inspect_package(PROBE)
         exports = [e.model_dump() for e in delivery.definition.exports or []]
         page = delivery.pages["default"]
         validate_pages({"default": page, "phone": page}, exports)
@@ -95,7 +95,7 @@ class AppContractTest(TestCase):
             validate_pages({"default": page, "phone": page | {"id": "other"}}, exports)
         body = request(
             {
-                "id": "ear.daily_report.main",
+                "id": "lab.probe.main",
                 "installation_id": str(uuid7()),
                 "app_revision": str(uuid7()),
             }
@@ -124,16 +124,16 @@ class AppContractTest(TestCase):
         with TemporaryDirectory() as d:
             src = Path(d) / "src"
             shutil.copytree(
-                REPORT, src, ignore=shutil.ignore_patterns("*.py", "__pycache__")
+                PROBE, src, ignore=shutil.ignore_patterns("*.py", "__pycache__")
             )
             path = src / "package.toml"
             manifest = path.read_text()
             for change in (
                 manifest.replace(
-                    'default = "report.page.json"', 'default = "../page.json"'
+                    'default = "probe.page.json"', 'default = "../page.json"'
                 ),
                 manifest.replace('"records.read"', '"unknown"'),
-                manifest.replace('"ear.reports" = ["1.0"]', '"ear.reports" = ["2.0"]'),
+                manifest.replace('"lab.probe" = ["1.0"]', '"lab.probe" = ["2.0"]'),
                 manifest.replace('get = "load"', 'get = "delete"'),
                 manifest.replace('role = "app"', 'role = "processor"'),
                 manifest.replace("optional = false", "optional = true"),
@@ -141,57 +141,47 @@ class AppContractTest(TestCase):
                 path.write_text(change)
                 with self.assertRaises(ValueError):
                     inspect_package(src)
-            path.write_text(manifest.replace("report.page.json", "linked.json"))
-            (src / "linked.json").symlink_to(src / "report.page.json")
+            path.write_text(manifest.replace("probe.page.json", "linked.json"))
+            (src / "linked.json").symlink_to(src / "probe.page.json")
             with self.assertRaises(ValueError):
                 stage(src, Path(d) / "out")
 
     def test_service_selection_does_not_fall_back(self) -> None:
         async def scenario() -> None:
-            link = Link(
-                asyncio.StreamReader(), "demo.processor", "demo.conversation.main"
-            )
+            link = Link(asyncio.StreamReader())
             link.refresh(
                 {
-                    "service": "ear.reports",
+                    "service": "lab.probe",
                     "revision": 1,
                     "bindings": [
                         {"id": "other", "provider": "ear.other.main", "version": "1.9"},
                         {
                             "id": "right",
-                            "provider": "ear.daily_report.main",
+                            "provider": "lab.probe.main",
                             "version": "1.1",
                         },
                     ],
                 }
             )
-            self.assertEqual(
-                link.select("ear.reports", "ear.daily_report.main", "1.0"), "right"
-            )
-            self.assertIsNone(
-                link.select("ear.reports", "ear.daily_report.main", "1.2")
-            )
-            self.assertIsNone(
-                link.select("ear.reports", "ear.daily_report.main", "2.0")
-            )
+            self.assertEqual(link.select("lab.probe", "lab.probe.main", "1.0"), "right")
+            self.assertIsNone(link.select("lab.probe", "lab.probe.main", "1.2"))
+            self.assertIsNone(link.select("lab.probe", "lab.probe.main", "2.0"))
             link.refresh(
                 {
-                    "service": "ear.reports",
+                    "service": "lab.probe",
                     "revision": 2,
                     "bindings": [
                         {"id": "other", "provider": "ear.other.main", "version": "1.9"}
                     ],
                 }
             )
-            self.assertIsNone(
-                link.select("ear.reports", "ear.daily_report.main", "1.0")
-            )
+            self.assertIsNone(link.select("lab.probe", "lab.probe.main", "1.0"))
             with self.assertRaises(Rejected):
                 await link.call(
                     "right",
                     "get",
                     {},
-                    target=("ear.reports", "ear.daily_report.main", "1.0"),
+                    target=("lab.probe", "lab.probe.main", "1.0"),
                 )
 
         asyncio.run(scenario())
@@ -240,7 +230,7 @@ class ModuleTest(UploadCase):
         active = self.change(entry, True, ["records.read"])
         self.change(entry, True, [], code=409)
         original = self.client.get(path, headers=self.headers).raise_for_status().json()
-        (self.package / "report.page.json").write_text("{}")
+        (self.package / "probe.page.json").write_text("{}")
         self.assertEqual(self.client.get(path, headers=self.headers).json(), original)
         self.assertEqual(
             self.client.get(path + "/extra", headers=self.headers).status_code, 404
@@ -272,7 +262,7 @@ class ModuleTest(UploadCase):
         )
         source = self.base / "icon-source"
         shutil.copytree(
-            REPORT, source, ignore=shutil.ignore_patterns("*.py", "__pycache__")
+            PROBE, source, ignore=shutil.ignore_patterns("*.py", "__pycache__")
         )
         path = source / "package.toml"
         path.write_text(
@@ -401,12 +391,12 @@ class ModuleTest(UploadCase):
             publish(self.db, folder, self.revision)
         src = self.base / "conflict"
         shutil.copytree(
-            REPORT, src, ignore=shutil.ignore_patterns("*.py", "__pycache__")
+            PROBE, src, ignore=shutil.ignore_patterns("*.py", "__pycache__")
         )
         for file in src.iterdir():
             file.write_text(
                 file.read_text()
-                .replace("daily_report", "other")
+                .replace('id = "probe"', 'id = "other"')
                 .replace('"1.0"', '"2.0"')
                 .replace('protocol = "2.0"', 'protocol = "1.0"')
                 .replace(
@@ -418,61 +408,82 @@ class ModuleTest(UploadCase):
         stage(src, target)
         with self.assertRaisesRegex(ValueError, "conflicting service majors"):
             publish(self.db, target)
-        self.assertEqual(requirements(self.db).count("ear.reports"), 1)
+        self.assertEqual(requirements(self.db).count("lab.probe"), 1)
 
-    def test_app_cannot_take_over_retired_processor_installation(self) -> None:
-        old_revision = uuid7()
-        with self.db.connect() as conn:
-            conn.execute(
-                """INSERT INTO module_installations(id,installation_id,app_revision,definition,pages)
-                VALUES('demo.segments.main',%s,%s,
-                '{"id":"demo.segments.main","role":"processor","name":"旧模块","version":"0.1.0"}','{}')""",
-                (uuid7(), old_revision),
-            )
+    def test_retired_ids_rejected_before_staging(self) -> None:
         source = self.base / "src"
-        manifest = source / "package.toml"
-        manifest.write_text(
-            manifest.read_text()
-            .replace('namespace = "ear"', 'namespace = "demo"')
-            .replace('id = "daily_report"', 'id = "segments"')
-        )
-        staged = self.base / "other"
-        stage(source, staged)
+        path = source / "package.toml"
+        manifest = path.read_text()
+        for namespace, name in (
+            ("demo", "audio"),
+            ("demo", "segments"),
+            ("demo", "conversation"),
+            ("ear", "daily_report"),
+        ):
+            path.write_text(
+                manifest.replace(
+                    'namespace = "lab"', f'namespace = "{namespace}"'
+                ).replace('id = "probe"', f'id = "{name}"')
+            )
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                stage(source, self.base / name)
+            self.assertFalse((self.base / name).exists())
+
+    def test_app_cannot_take_over_processor_installation(self) -> None:
+        from tests.test_processor_delivery import staged
+
+        _, revision = register_processor(self.db, staged(self.base))
+        source = self.base / "src"
+        path = source / "package.toml"
+        path.write_text(path.read_text().replace('id = "probe"', 'id = "measure"'))
+        target = self.base / "other"
+        stage(source, target)
         with self.assertRaisesRegex(ValueError, "non-app installation"):
-            publish(self.db, staged, old_revision)
+            publish(self.db, target, revision)
 
     def test_existing_processor_has_only_one_policy(self) -> None:
-        entries = self.client.get(MODULES, headers=self.headers).json()["modules"]
-        proc = next(m for m in entries if m["role"] == "processor")
-        self.url = MODULES + "/" + proc["installation_id"]
+        from tests.test_processor_delivery import staged
+
+        key, _ = register_processor(self.db, staged(self.base))
+        self.url = f"{MODULES}/{key}"
+        proc = self.entry()
+        self.put(self.data).raise_for_status()
         current = self.change(proc, True, [])
-        legacy = "/api/dev0-1/processors/demo.conversation.main/access"
-        old = self.client.get(legacy, headers=self.headers).json()
-        self.assertTrue(old["enabled"])
-        self.client.put(
-            legacy, headers=self.headers, json=old | {"enabled": False}
-        ).raise_for_status()
-        self.assertFalse(self.entry()["enabled"])
+        endpoint = f"{self.path}/processing/{proc['id']}"
+        payload = {
+            "policy_revision": current["policy_revision"],
+            "request_id": str(uuid7()),
+            "retry_processing_id": None,
+        }
+        queued = (
+            self.client.post(endpoint, headers=self.headers, json=payload)
+            .raise_for_status()
+            .json()
+        )
+        self.assertEqual(queued["status"], "queued")
+        self.change(current, False, [])
+        latest = (
+            self.client.get(endpoint, headers=self.headers)
+            .raise_for_status()
+            .json()["latest"]
+        )
+        self.assertEqual((latest["id"], latest["status"]), (queued["id"], "cancelled"))
+        self.assertEqual(
+            self.client.post(endpoint, headers=self.headers, json=payload).status_code,
+            403,
+        )
         self.change(current, True, [], code=409)
 
     def test_policy_conflict_after_committed_save_requires_readback(self) -> None:
-        # 只替换 Tenon 传输。让另一个客户端在日报落库之后、网关复核之前撤回读取记录权限。
+        # 只替换传输和远端标记写入。在写入之后、网关复核之前撤权。
         entry = self.change(self.entry(), True, ["records.read"])
-        read = request(entry)
-        args: Object = {
-            "date": read["arguments"]["date"],
-            "id": str(uuid7()),
-            "base_revision": None,
-            "request_id": str(uuid7()),
-            "items": [{"id": str(uuid7()), "title": "合成样例", "content": "已保存"}],
-        }
-        save = read | {"method": "save", "arguments": args}
+        marker = str(uuid7())
+        save = request(entry) | {"method": "mark", "arguments": {"request_id": marker}}
         proof = json.loads((self.package / "ear-delivery.json").read_bytes())["proof"]
-        page = json.loads((self.package / "report.page.json").read_bytes())
         link = MagicMock(spec=Link)
         link.select.return_value = "bound"
         gateway = Gateway(self.db, link)
-        committed: list[Object] = []
+        committed: dict[str, str] = {}
 
         async def invoke(
             binding: str, method: str, params: Object, *, target: tuple[str, str, str]
@@ -486,21 +497,14 @@ class ModuleTest(UploadCase):
                     "caller": {"module": entry["id"], "instance": "test-instance"},
                 }
             )
-            subject, data = resolved["subject"], resolved["input"]
-            store = Reports(self.base / "report.sqlite3", page)
-            try:
-                if method == "get":
-                    return {"status": 200, "body": store.get(subject, data["date"])}
-                self.assertEqual(method, "save")
-                body = store.save(
-                    subject, method, data, signature(method, data), data["items"]
-                )
-                if not committed:
-                    self.change(entry, True, [])
-                committed.append(body)
-                return {"status": 200, "body": body}
-            finally:
-                store.db.close()
+            subject = resolved["subject"]
+            if method == "mark":
+                self.assertNotIn(subject, committed)
+                committed[subject] = resolved["input"]["request_id"]
+                self.change(entry, True, [])
+            else:
+                self.assertEqual(method, "get")
+            return {"status": 200, "body": {"marker": committed[subject]}}
 
         link.call = AsyncMock(side_effect=invoke)
         with TestClient(create_app(self.db, AuthConfig(), gateway)) as client:
@@ -508,8 +512,8 @@ class ModuleTest(UploadCase):
             self.assertEqual(conflict.status_code, 409)
             self.assertTrue(conflict.json()["type"].endswith("/policy-conflict"))
             self.assertNotIn("permission_request", conflict.json())
-            self.assertNotIn("已保存", conflict.text)
-            self.assertEqual(len(committed), 1)
+            self.assertNotIn(marker, conflict.text)
+            self.assertEqual(link.call.await_count, 1)
             current = self.entry()
             self.assertTrue(current["enabled"])
             self.assertEqual(current["granted_permissions"], [])
@@ -518,16 +522,7 @@ class ModuleTest(UploadCase):
                 .raise_for_status()
                 .json()
             )
-            self.assertEqual(state["report"], committed[0])
-            self.assertEqual(state["report"]["items"], args["items"])
-            # 按日报自身的回执约定显式重放，不能创建新修订。
-            replay = (
-                client.post(CALL, headers=self.headers, json=save)
-                .raise_for_status()
-                .json()
-            )
-            self.assertEqual(replay, state["report"])
-            self.assertEqual(self.entry()["granted_permissions"], [])
+            self.assertEqual(state, {"marker": marker})
 
     def test_cannot_resolve_wrong_module_proof_or_expired_context(self) -> None:
         entry = self.change(self.entry(), True, [])
@@ -541,9 +536,7 @@ class ModuleTest(UploadCase):
             token = row["token_hash"]
 
         async def scenario() -> None:
-            link = Link(
-                asyncio.StreamReader(), "demo.processor", "demo.conversation.main"
-            )
+            link = Link(asyncio.StreamReader())
             link.refresh(
                 {
                     "service": call.service,
@@ -603,8 +596,7 @@ class ModuleTest(UploadCase):
     def test_protected_read_rechecks_session_lifetime_and_runtime(self) -> None:
         entry = self.change(self.entry(), True, ["records.read"])
         call = AppCall.model_validate(
-            request(entry)
-            | {"method": "generate", "arguments": {"request_id": str(uuid7())}}
+            request(entry) | {"method": "scan", "arguments": {}}
         )
         with self.db.connect() as conn:
             row = conn.execute(
@@ -614,9 +606,7 @@ class ModuleTest(UploadCase):
             digest = row["token_hash"]
 
         async def scenario() -> None:
-            link = Link(
-                asyncio.StreamReader(), "demo.processor", "demo.conversation.main"
-            )
+            link = Link(asyncio.StreamReader())
             link.refresh(
                 {
                     "service": call.service,
@@ -649,7 +639,10 @@ class ModuleTest(UploadCase):
                 "caller": {"module": call.app_id, "instance": "active"},
                 "arguments": {"user_context": "handle", "filter": {}},
             }
-            self.assertEqual((await gateway.resolve(params))["items"], [])
+            self.put(self.data).raise_for_status()
+            (row,) = (await gateway.resolve(params))["items"]
+            self.assertEqual(row["raw_data_id"], self.data["id"])
+            self.assertNotIn("user_id", row)
             with self.assertRaises(Rejected):
                 await gateway.resolve(
                     params
@@ -669,3 +662,102 @@ class ModuleTest(UploadCase):
                 await gateway.resolve(params)
 
         asyncio.run(scenario())
+
+    def test_single_registration_scope_runtime_and_final_admission(self) -> None:
+        entry = self.change(self.entry(), True, ["records.read"])
+        self.put(self.data).raise_for_status()
+        proof = json.loads((self.package / "ear-delivery.json").read_bytes())["proof"]
+        link = MagicMock(spec=Link)
+        link.select.return_value = "bound"
+        gateway = Gateway(self.db, link)
+        window = {"start": "2026-12-16T16:00:00Z", "end": "2026-12-17T16:00:00Z"}
+
+        def rpc(method: str, args: Object, instance: str = "runtime") -> Object:
+            return {
+                "caller": {"module": entry["id"], "instance": instance},
+                "service": "ear.context",
+                "version": "1.0",
+                "method": method,
+                "arguments": args,
+            }
+
+        async def invoke(
+            binding: str, method: str, params: Object, *, target: tuple[str, str, str]
+        ) -> Object:
+            resolved = await gateway.resolve(rpc("resolve", params | {"proof": proof}))
+            task = resolved["input"]["request_id"]
+            start = params | window | {"task_id": task}
+            with self.assertRaises(Rejected):
+                await gateway.resolve(
+                    rpc("begin_task", start | {"start": "2026-12-17T00:00:00Z"})
+                )
+            await gateway.resolve(rpc("begin_task", start))
+            with self.assertRaises(Rejected):
+                await gateway.resolve(rpc("begin_task", start))
+            return {"status": 202, "body": {"task_id": task}}
+
+        link.call = AsyncMock(side_effect=invoke)
+        with TestClient(create_app(self.db, AuthConfig(), gateway)) as client:
+
+            def begin() -> Object:
+                task = str(uuid7())
+                call = request(entry) | {
+                    "method": "defer",
+                    "arguments": {
+                        "stamp": "2026-12-17",
+                        "zone": "Asia/Shanghai",
+                        "id": None,
+                        "base_revision": None,
+                        "request_id": task,
+                    },
+                }
+                response = client.post(CALL, json=call, headers=self.headers)
+                self.assertEqual(
+                    (response.status_code, response.json()), (202, {"task_id": task})
+                )
+                self.assertFalse(gateway.contexts)
+                (permit,) = gateway.permits
+                return {"user_context": permit, "task_id": task}
+
+            async def finish(auth: Object) -> None:
+                for fields in (
+                    {"start": window["end"]},
+                    {"user_id": 2},
+                    {"time_match": "ends_in"},
+                ):
+                    with self.assertRaises(Rejected):
+                        await gateway.resolve(
+                            rpc("read_records", auth | {"filter": window | fields})
+                        )
+                with self.assertRaises(Rejected):
+                    await gateway.resolve(rpc("end_task", auth, "other"))
+                with self.assertRaises(Rejected):
+                    await gateway.resolve(
+                        rpc("end_task", auth | {"task_id": str(uuid7())})
+                    )
+                (row,) = (
+                    await gateway.resolve(
+                        rpc("read_records", auth | {"filter": window})
+                    )
+                )["items"]
+                self.assertEqual(row["raw_data_id"], self.data["id"])
+                self.assertNotIn("user_id", row)
+                self.assertEqual(
+                    await gateway.resolve(rpc("end_task", auth)), {"accepted": True}
+                )
+                with self.assertRaises(Rejected):
+                    await gateway.resolve(rpc("end_task", auth))
+
+            asyncio.run(finish(begin()))
+            auth = begin()
+            self.change(entry, True, [])
+            for method, args in (
+                ("read_records", auth | {"filter": window}),
+                ("end_task", auth),
+            ):
+                with self.assertRaises(Rejected):
+                    asyncio.run(gateway.resolve(rpc(method, args)))
+            self.assertEqual(
+                asyncio.run(gateway.resolve(rpc("release_task", auth))), {}
+            )
+            self.assertFalse(gateway.permits)
