@@ -81,12 +81,19 @@ def build_segments(target: Path, bin_dir: Path) -> None:
 
 
 def build_speech(
-    target: Path, bin_dir: Path, peer: Path, *, fixture: bool = False
+    target: Path,
+    bin_dir: Path,
+    peer: Path,
+    *,
+    fixture: bool = False,
+    resident: bool = False,
 ) -> None:
     from speech_contract import FIXTURE, MODEL
     from speech_peer import pin
 
-    _build_stream(target, bin_dir, pin(peer, FIXTURE if fixture else MODEL))
+    _build_stream(
+        target, bin_dir, pin(peer, FIXTURE if fixture else MODEL, resident=resident)
+    )
 
 
 def _build_stream(
@@ -198,7 +205,14 @@ if __name__ == "__main__":
         metavar=("BIN", "PEER"),
         help="装配独立语音转写；使用可信受限解码目录和单次本机识别入口",
     )
+    parser.add_argument(
+        "--speech-resident",
+        action="store_true",
+        help="仅与 --speech 同用；需要支持 resident-v1 的独立可信入口",
+    )
     args = parser.parse_args()
+    if args.speech_resident and not args.speech:
+        parser.error("--speech-resident requires --speech BIN PEER")
     if args.daily_only:
         if args.examples or args.audio or args.segments or args.speech:
             parser.error(
@@ -214,4 +228,9 @@ if __name__ == "__main__":
     if args.segments:
         build_segments(args.output / "segments", args.segments)
     if args.speech:
-        build_speech(args.output / "speech", args.speech[0], args.speech[1])
+        build_speech(
+            args.output / "speech",
+            args.speech[0],
+            args.speech[1],
+            resident=args.speech_resident,
+        )

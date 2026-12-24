@@ -13,6 +13,22 @@ FORMAT = "demo.speech.v1"
 MAX_FRAMES = 60 * RATE
 MAX_ROWS = 100
 MAX_BATCH = 256 * 1024
+RESIDENT = "resident-v1"
+
+
+def proof_suffix(model: str, mode: str | None, digest: str | None) -> str:
+    """Keep the original one-shot delivery proof byte-for-byte compatible."""
+    if model not in (MODEL, FIXTURE):
+        raise ValueError("unexpected model")
+    if mode is None and digest is None:
+        return ":" + model
+    if (
+        mode != RESIDENT
+        or not isinstance(digest, str)
+        or not re.fullmatch("[a-f0-9]{64}", digest)
+    ):
+        raise ValueError("invalid resident delivery")
+    return f":{model}:{RESIDENT}:{digest}"
 
 
 def schema() -> dict[str, Any]:
