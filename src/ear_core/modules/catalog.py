@@ -56,14 +56,16 @@ class Installation:
             for e in exports
             if link and link.select(e.service, self.definition.id, e.version)
         )
-        processor = ADAPTERS.get(self.definition.id)
+        spec = self.definition.processor
         if (
             self.definition.role == "processor"
-            and processor
+            and spec
             and link
-            and self.definition.version == processor.version
+            and (self.definition.id in ADAPTERS or spec.task_protocol == "1.0")
         ):
-            count = int(link.select(processor.service, processor.id, "1.0") is not None)
+            count = int(
+                link.select(spec.service, self.definition.id, spec.version) is not None
+            )
         status = (
             "unavailable"
             if not count

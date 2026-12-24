@@ -1,9 +1,10 @@
 """离线登记的处理器与两个过渡运行适配器。这里只读安装快照，不加载第三方代码。"""
 
+import hashlib
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from psycopg import Connection
@@ -12,6 +13,19 @@ from psycopg.rows import DictRow
 from ..raw_data.models import RawData
 from .declarations import DeclaredProcessor, ProcessorSpec, parse_processor
 from .grants import atoms
+
+if TYPE_CHECKING:
+    from ..database import Database
+
+
+TASK_SERVICE = "ear.task_context"
+
+
+def task_delivery(installation: UUID, revision: UUID, proof: str) -> bytes:
+    """只匹配本次交付，不接受 App、旧安装或旧转写处理器的证明。"""
+    return hashlib.sha256(
+        b"ear.task.v1\0" + installation.bytes + revision.bytes + proof.encode("ascii")
+    ).digest()
 
 
 @dataclass(frozen=True)
@@ -60,7 +74,7 @@ CONVERSATION = Processor(DIALOGUE.id, DIALOGUE.version, DIALOGUE.spec)
 SPEECH = Processor(
     TRANSCRIPTION.id, TRANSCRIPTION.version, TRANSCRIPTION.spec, "ear.speech_input"
 )
-# P1 仅这两个模块有实际执行适配器。这个表不决定第三方声明能否被登记或匹配。
+# 仅此处列出兼容执行器；通用执行器根据离线登记快照分配。
 ADAPTERS = {p.id: p for p in (CONVERSATION, SPEECH)}
 RETIRED = ("demo.audio.main", "demo.segments.main")
 
@@ -110,3 +124,18 @@ def registration(row: DictRow) -> Registration | None:
     if processor is None:
         return None
     return Registration(processor, row["installation_id"], row["app_revision"])
+
+
+def executable_registrations(db: Database) -> list[Registration]:
+    """只在启动时读取离线登记。领取和交付时仍须核对同一修订。"""
+    with db.connect() as conn:
+        rows = conn.execute("""SELECT id,installation_id,app_revision,definition FROM module_installations
+            WHERE definition->>'role'='processor' AND definition->'processor'->>'task_protocol'='1.0'
+            ORDER BY id""")
+        return [
+            entry
+            for row in rows
+            if (entry := registration(row)) is not None
+            and entry.processor.id not in ADAPTERS
+            and entry.processor.spec.task_protocol == "1.0"
+        ]

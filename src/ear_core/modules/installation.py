@@ -11,6 +11,7 @@ import stat
 import struct
 import tomllib
 import zlib
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID, uuid7
@@ -25,8 +26,18 @@ from ..config import load_config
 from ..database import Database, open_database
 from ..gateway.ui import read_json, validate_pages
 from ..processing import grants
-from ..processing.declarations import DeclaredProcessor, parse_processor
-from ..processing.registry import ADAPTERS, CONVERSATION, RETIRED, SPEECH, TRANSCRIPTION
+from ..processing.declarations import (
+    STATIC_SERVICES,
+    DeclaredProcessor,
+    parse_processor,
+)
+from ..processing.registry import (
+    ADAPTERS,
+    RETIRED,
+    SPEECH,
+    TRANSCRIPTION,
+    task_delivery,
+)
 from ..processing.tasks import audio_delivery
 from ..records.storage import read_format, register_format
 from .models import Definition, Object
@@ -155,14 +166,7 @@ def inspect_package(root: Path) -> Delivery:
         raise ValueError("invalid permissions or identity")
     for export in definition.exports or []:
         if (
-            export.service
-            in (
-                "ear.context",
-                "ear.processing",
-                CONVERSATION.service,
-                SPEECH.service,
-                SPEECH.stream_service,
-            )
+            export.service in STATIC_SERVICES
             or export.version not in module["provides"][export.service]
         ):
             raise ValueError("only explicitly provided versions may be exported")
@@ -200,7 +204,29 @@ def fingerprint(root: Path) -> str:
     return digest.hexdigest()
 
 
+def _inspect_processor(root: Path) -> DeclaredProcessor:
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError("invalid package root")
+    doc = tomllib.loads(resource(root, "package.toml").read_text(encoding="utf-8"))
+    declared = parse_processor(doc)
+    if declared.id in ADAPTERS or declared.id in RETIRED:
+        raise ValueError("reserved processor identity")
+    return declared
+
+
+def stage_processor(source: Path, output: Path) -> None:
+    def check(root: Path) -> None:
+        if _inspect_processor(root).spec.task_protocol is None:
+            raise ValueError("staging requires a processor task protocol")
+
+    _stage(source, output, check)
+
+
 def stage(source: Path, output: Path) -> None:
+    _stage(source, output, inspect_package)
+
+
+def _stage(source: Path, output: Path, inspect: Callable[[Path], object]) -> None:
     """生成与本次交付绑定的凭据，不将其放进客户端资源或源码仓库。"""
     if (
         output.resolve().is_relative_to(source.resolve())
@@ -209,11 +235,11 @@ def stage(source: Path, output: Path) -> None:
     ):
         raise ValueError("invalid staging path")
     expected = fingerprint(source)
-    inspect_package(source)
+    inspect(source)
     output.mkdir(mode=0o700)
     shutil.copytree(source, output, dirs_exist_ok=True, symlinks=True)
     output.chmod(0o700)
-    inspect_package(output)
+    inspect(output)
     if expected != fingerprint(output):
         raise ValueError("package changed during staging")
     with (output / STAMP).open("x", encoding="utf-8") as f:
@@ -223,16 +249,27 @@ def stage(source: Path, output: Path) -> None:
 
 def _requirements(conn: Connection[DictRow]) -> str:
     versions: dict[str, tuple[int, int]] = {}
+
+    def require(service: str, value: str) -> None:
+        if service in STATIC_SERVICES:
+            raise ValueError("conflicting static service")
+        version = pair(value)
+        old = versions.get(service, version)
+        if old[0] != version[0]:
+            raise ValueError("conflicting service majors")
+        # 查询取最宽的兼容集合，调用时仍须按各自的提供者和版本选绑定。
+        versions[service] = min(old, version)
+
     for row in conn.execute(
-        "SELECT definition FROM module_installations WHERE definition->>'role'='app'"
+        """SELECT definition FROM module_installations WHERE definition->>'role'='app'
+        OR (definition->>'role'='processor' AND definition->'processor'->>'task_protocol' IS NOT NULL)"""
     ):
-        for export in Definition.model_validate(row["definition"]).exports or []:
-            version = pair(export.version)
-            old = versions.get(export.service, version)
-            if old[0] != version[0]:
-                raise ValueError("conflicting service majors")
-            # 依赖查询取最宽的兼容集合，每次转发再核对该应用的具体版本。
-            versions[export.service] = min(old, version)
+        definition = Definition.model_validate(row["definition"])
+        if definition.role == "app":
+            for export in definition.exports or []:
+                require(export.service, export.version)
+        elif spec := definition.processor:
+            require(spec.service, spec.version)
     if not versions:
         return "additional_requires = []\n"
     return "".join(
@@ -246,17 +283,36 @@ def requirements(db: Database) -> str:
         return _requirements(conn)
 
 
+def _verify_stage(root: Path) -> tuple[str, str]:
+    try:
+        stamp: Object = read_json(resource(root, STAMP))
+    except FileNotFoundError:
+        raise ValueError("missing delivery stamp; stage a fresh copy") from None
+    if type(stamp) is not dict or set(stamp) != {"proof", "fingerprint"}:
+        raise ValueError("invalid delivery stamp")
+    proof = stamp["proof"]
+    if not isinstance(proof, str) or not re.fullmatch("[0-9a-f]{64}", proof):
+        raise ValueError("invalid proof")
+    current = fingerprint(root)
+    if stamp["fingerprint"] != current:
+        raise ValueError("package changed after staging")
+    return proof, current
+
+
+def _consume(conn: Connection[DictRow], digest: bytes) -> None:
+    if not conn.execute(
+        "INSERT INTO used_deliveries (digest) VALUES (%s) ON CONFLICT DO NOTHING RETURNING 1",
+        (digest,),
+    ).fetchone():
+        raise ValueError("delivery already used; stage a fresh copy")
+
+
 def publish(
     db: Database, root: Path, previous: UUID | None = None
 ) -> tuple[UUID, UUID]:
     delivery = inspect_package(root)
     definition = delivery.definition
-    stamp = read_json(resource(root, STAMP))
-    if stamp["fingerprint"] != fingerprint(root):
-        raise ValueError("package changed after staging")
-    proof = stamp["proof"]
-    if not re.fullmatch("[0-9a-f]{64}", proof):
-        raise ValueError("invalid proof")
+    proof, _ = _verify_stage(root)
     digest = hashlib.sha256(proof.encode()).digest()
     with db.connect() as conn:
         conn.execute("LOCK TABLE module_installations IN SHARE ROW EXCLUSIVE MODE")
@@ -269,11 +325,7 @@ def publish(
             raise ValueError("cannot replace a non-app installation")
         if (old["app_revision"] if old else None) != previous:
             raise ValueError("expected delivery changed")
-        if not conn.execute(
-            "INSERT INTO used_deliveries (digest) VALUES (%s) ON CONFLICT DO NOTHING RETURNING 1",
-            (digest,),
-        ).fetchone():
-            raise ValueError("delivery already used; stage a fresh copy")
+        _consume(conn, digest)
         installation = old["installation_id"] if old else uuid7()
         revision = uuid7()
         conn.execute(
@@ -342,17 +394,25 @@ def _invalidate_previous(
         )
 
 
+def _task_digests(
+    installation: UUID, revision: UUID, proof: str, fingerprint: str
+) -> tuple[bytes, bytes, bytes]:
+    # 分别用于和 App 全局去重、派发时核对当前身份、重复登记时核对完整成品。
+    bound = task_delivery(installation, revision, proof)
+    return (
+        hashlib.sha256(proof.encode()).digest(),
+        bound,
+        hashlib.sha256(bound + bytes.fromhex(fingerprint)).digest(),
+    )
+
+
 def register_processor(
     db: Database, root: Path, previous: UUID | None = None
 ) -> tuple[UUID, UUID]:
-    """登记审核过的静态清单。既不执行包，也不给它任何 Tenon 调用许可。"""
-    if root.is_symlink() or not root.is_dir():
-        raise ValueError("invalid package root")
-    doc = tomllib.loads(resource(root, "package.toml").read_text(encoding="utf-8"))
-    declared = parse_processor(doc)
+    """登记静态声明或审核后的任务包。既不执行包，也不给它任何 Tenon 调用许可。"""
+    declared = _inspect_processor(root)
     name = declared.id
-    if name in ADAPTERS or name in RETIRED:
-        raise ValueError("reserved processor identity")
+    staged = _verify_stage(root) if declared.spec.task_protocol is not None else None
     definition = Definition(
         id=name,
         role="processor",
@@ -372,9 +432,24 @@ def register_processor(
             raise ValueError("cannot replace another installation")
         if previous is not None and (not old or old["app_revision"] != previous):
             raise ValueError("expected delivery changed")
+        # P1 的启用不是同意实际交付。双向切换都要先撤下，避免降级再升级继承授权。
+        if (
+            old
+            and old["definition"]["processor"].get("task_protocol")
+            != declared.spec.task_protocol
+        ):
+            raise ValueError("task protocol changed; withdraw and reinstall first")
         _formats(conn, declared)
         if old and old["definition"] == definition:
-            return old["installation_id"], old["app_revision"]
+            current = old["installation_id"], old["app_revision"]
+            if (
+                staged is None
+                or conn.execute(
+                    "SELECT 1 FROM used_deliveries WHERE digest IN (%s,%s,%s) HAVING count(*)=3",
+                    _task_digests(*current, *staged),
+                ).fetchone()
+            ):
+                return current
         revision = uuid7()
         if old:
             if previous is None:
@@ -399,6 +474,10 @@ def register_processor(
                          VALUES (%s,%s,%s,%s,'{}')""",
                 (name, identity, revision, Json(definition)),
             )
+        if staged is not None:
+            for digest in _task_digests(identity, revision, *staged):
+                _consume(conn, digest)
+            _requirements(conn)
         return identity, revision
 
 
@@ -531,9 +610,11 @@ def main() -> None:
         allow_abbrev=False,
     )
     sub = cli.add_subparsers(dest="cmd", required=True)
-    prepare = sub.add_parser("stage")
-    prepare.add_argument("source", type=Path)
-    prepare.add_argument("output", type=Path)
+    for cmd, action in (("stage", stage), ("stage-processor", stage_processor)):
+        prepare = sub.add_parser(cmd)
+        prepare.add_argument("source", type=Path)
+        prepare.add_argument("output", type=Path)
+        prepare.set_defaults(prepare=action)
     for cmd in (
         "publish",
         "requirements",
@@ -560,8 +641,8 @@ def main() -> None:
                 help="撤下全体用户的交付与授权，不删除模块私有数据",
             )
     args = cli.parse_args()
-    if args.cmd == "stage":
-        stage(args.source, args.output)
+    if hasattr(args, "prepare"):
+        args.prepare(args.source, args.output)
         return
     config = load_config(args.config)
     if not config.storage:
