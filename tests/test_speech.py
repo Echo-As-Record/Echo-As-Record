@@ -1,31 +1,35 @@
 """G3 socket-independent protocol fences and isolated database registration."""
 
 import asyncio
+import hashlib
 import json
 import sys
-from datetime import UTC, datetime
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import MagicMock, patch
 
-from modules.speech.audio_decoder import Segment
-from modules.speech.audio_layout import RATE, STEP, duration, ranges
+from modules.speech import tenon_speech
+from modules.speech.audio_decoder import Segment, Tools
+from modules.speech.audio_layout import MAX_INPUT, RATE, STEP, duration, ranges
+from modules.speech.delivery import inspect_speech
 from modules.speech.speech_contract import (
     FIXTURE,
     FORMAT,
     MAX_FRAMES,
     MODEL,
     candidate,
+    execution_proof,
     schema,
     validate,
 )
-from modules.speech.speech_peer import pin, receive, transcribe
-from src.ear_core.database import Database
-from src.ear_core.modules.installation import STAMP, register_speech
-from src.ear_core.processing.stream import Attempt
+from modules.speech.speech_peer import Admit, SpeechSlot, pin, receive, transcribe
+from src.ear_core.modules.installation import STAMP, fingerprint, register_speech
+from src.ear_core.processing.registry import executable_registrations
 from src.ear_core.processing.tasks import CONVERSATION, SPEECH, Access, access
-from src.ear_core.processing.worker import Claim, claim_next, stream_authorized
+from src.ear_core.processing.worker import claim_next, task_authorized
 from src.ear_core.records.formats import render_content
 from src.ear_core.records.storage import register_format
 from src.tenon_rpc import Frame, Link, Rejected
@@ -48,6 +52,31 @@ def row(index: int = 0) -> Frame:
 
 
 class ContractTests(TestCase):
+    def test_frozen_peer_decoder_and_private_names(self) -> None:
+        with TemporaryDirectory() as tmp:
+            for resident in (False, True):
+                pkg = speech_package(
+                    Path(tmp), "resident" if resident else "cold", resident=resident
+                )
+                title = "测试替身（非识别）" + (" · 同账号短时复用" if resident else "")
+                self.assertEqual(inspect_speech(pkg), title)
+                proof, peer, pins = tenon_speech.delivery(pkg)
+                self.assertEqual(proof, json.loads((pkg / STAMP).read_bytes())["proof"])
+                self.assertEqual(peer["model"], FIXTURE)
+                self.assertEqual("mode" in peer, resident)
+                for filename, value in (
+                    ("peer.json", peer | {"model": "other"}),
+                    ("decoder.json", pins | {"ffmpeg": "bad"}),
+                ):
+                    config = pkg / filename
+                    frozen = config.read_bytes()
+                    config.write_text(json.dumps(value))
+                    with self.assertRaises(ValueError):
+                        inspect_speech(pkg)
+                    with self.assertRaises(ValueError):
+                        tenon_speech.delivery(pkg)
+                    config.write_bytes(frozen)
+
     def test_window_local_speaker_and_absolute_clock(self) -> None:
         first, second = row(), row(1)
         validate([first, second], START, MODEL, SIZE, [True, True])
@@ -116,59 +145,241 @@ class ContractTests(TestCase):
         validate([row(1)], START, MODEL, SIZE, [False, True])
 
 
-class PermissionTests(IsolatedAsyncioTestCase):
-    async def test_recognition_and_each_window_need_current_grant(self) -> None:
-        link = Link(asyncio.StreamReader(), "demo.processor", "demo.conversation.main")
-        snapshot = {
-            "service": SPEECH.service,
-            "revision": 1,
-            "bindings": [{"id": "b", "provider": SPEECH.id, "version": "1.0"}],
+class TaskTests(IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(TemporaryDirectory(dir="/var/tmp")))
+        self.peer = pin(fixture_peer(self.root), FIXTURE)
+        self.link = MagicMock(spec=Link)
+        self.link.binding = "binding"
+        self.link.resources = {"runtime": str(self.root)}
+        self.link.call.side_effect = self.call
+        self.calls: list[tuple[str, Frame]] = []
+        self.deny = 0
+        self.verified: Frame = {"verified": True}
+        self.worker = tenon_speech.SpeechWorker(
+            self.link, MagicMock(spec=Tools), "f" * 64, self.peer
+        )
+        self.addAsyncCleanup(self.worker.shutdown)
+        self.ctx: Frame = {
+            "handle": "h",
+            "type": "audio",
+            "format": None,
+            "media_type": "audio/mp4",
+            "device_capture": True,
+            "scope": "1" * 64,
+            "file_size_bytes": 1,
+            "started_at": START.isoformat(),
+            "ended_at": (START + duration(SIZE)).isoformat(),
         }
-        link.refresh(snapshot)
-        raw = synthetic(b"x").model_copy(
-            update={"started_at": START, "ended_at": START + duration(SIZE)}
+        self.frames = SIZE
+        self.parts = [Segment(lo, hi, b"xx" * (hi - lo)) for lo, hi in ranges(SIZE)]
+        self.enterContext(patch.object(tenon_speech, "read_window", return_value=b"x"))
+        self.decode = self.enterContext(
+            patch.object(tenon_speech, "decode_async", side_effect=self.decode_audio)
         )
-        attempt = Attempt(
-            MagicMock(spec=Database), link, MagicMock(spec=Claim), "b", raw
-        )
-        attempt.position = 1
-        attempt.instance = "i"
-        attempt.started.set()
-        attempt.model = MODEL
 
-        async def invoke(name: str, **extra: object) -> Frame:
-            return await attempt.invoke(
-                {
-                    "service": SPEECH.stream_service,
-                    "version": "1.0",
-                    "method": name,
-                    "caller": {"module": SPEECH.id, "instance": "i"},
-                    "arguments": {"handle": attempt.handle, **extra},
-                }
-            )
+    async def decode_audio(
+        self,
+        _tools: Tools,
+        _source: object,
+        _media: str,
+        _size: int,
+        _scratch: Path,
+        collect: Callable[[Segment], None],
+        _clock: object,
+    ) -> int:
+        for part in self.parts:
+            collect(part)
+        return self.frames
 
-        with patch(
-            "src.ear_core.processing.stream.stream_authorized", return_value=True
+    async def call(
+        self, binding: str, method: str, args: Frame, *, parent: int | None = None
+    ) -> Frame:
+        self.assertEqual(binding, "binding")
+        self.calls.append((method, args))
+        if method == "accept":
+            self.assertEqual(parent, 7)
+            return self.ctx
+        self.assertEqual(args["handle"], "h")
+        if method == "verify":
+            return self.verified
+        if method == "check":
+            self.assertEqual(args, {"handle": "h"})
+            if (
+                self.deny
+                and sum(name == "check" for name, _ in self.calls) == self.deny
+            ):
+                raise Rejected()
+        return {}
+
+    async def fails(self, reason: str) -> None:
+        self.calls.clear()
+        await self.worker.run("binding", self.ctx)
+        self.assertEqual(self.calls[-1], ("fail", {"handle": "h", "reason": reason}))
+        self.assertNotIn("complete", [name for name, _ in self.calls])
+
+    async def test_start_verify_and_checks_for_decode_recognition_and_each_window(
+        self,
+    ) -> None:
+        params: Frame = {
+            "service": "demo.speech",
+            "version": "2.0",
+            "method": "start",
+            "caller": {"module": "ear.core.main", "instance": "core"},
+            "arguments": {"ticket": "t"},
+        }
+        for extra in (
+            {"version": "1.0"},
+            {"arguments": {"ticket": "t", "model": MODEL}},
         ):
             with self.assertRaises(Rejected):
-                await invoke("recognize", frames=SIZE)
-            await invoke("decode", size=1, sha256=raw.sha256)
-            for n in (True, 0, SIZE - RATE, MAX_FRAMES + 1):
-                with self.assertRaises(Rejected):
-                    await invoke("recognize", frames=n)
-            await invoke("recognize", frames=SIZE)
-            with self.assertRaises(Rejected):
-                await invoke("recognize", frames=SIZE)
-            with self.assertRaises(Rejected):
-                await invoke("window", index=1, voiced=True)
-            await invoke("window", index=0, voiced=True)
-            with self.assertRaises(Rejected):
-                await invoke("window", index=0, voiced=True)
-            link.refresh(snapshot | {"revision": 2, "bindings": []})
-            with self.assertRaises(Rejected):
-                await invoke("window", index=1, voiced=True)
-            self.assertEqual(attempt.voiced, [True])
+                await self.worker.start(7, params | extra)
+        self.assertEqual(await self.worker.start(7, params), {"accepted": True})
+        assert self.worker.job
+        await self.worker.job
+        self.assertEqual(
+            [name for name, _ in self.calls],
+            [
+                "accept",
+                "next",
+                "verify",
+                "check",
+                "check",
+                "check",
+                "check",
+                "complete",
+            ],
+        )
+        expected = hashlib.sha256(
+            ("f" * 64 + ":" + FIXTURE + ":" + self.peer["sha256"]).encode()
+        ).hexdigest()
+        self.assertEqual(self.calls[0][1], {"ticket": "t", "proof": expected})
+        receipt = {"handle": "h", "size": 1, "sha256": synthetic(b"x").sha256}
+        self.assertEqual(self.calls[2][1], receipt)
+        result = self.calls[-1][1]
+        self.assertEqual(result, receipt | {"records": result["records"]})
+        validate(result["records"], START, FIXTURE, SIZE, [True, True])
 
+    async def test_recognition_and_each_window_need_current_grant(self) -> None:
+        for self.deny in range(1, 5):
+            await self.fails("interrupted")
+            if self.deny == 1:
+                self.decode.assert_not_awaited()
+            if self.deny <= 2:
+                self.assertFalse((self.root / "events").exists())
+            else:
+                self.assertEqual(
+                    (self.root / "events").read_text().count("window "), self.deny - 3
+                )
+
+    async def test_digest_and_input_limits_precede_decode(self) -> None:
+        for extra, reason in [
+            ({"file_size_bytes": MAX_INPUT + 1}, "input-too-large"),
+            (
+                {"ended_at": (START + timedelta(seconds=60.201)).isoformat()},
+                "input-too-large",
+            ),
+            ({"file_size_bytes": 0}, "invalid-input"),
+            ({"ended_at": None}, "invalid-input"),
+        ]:
+            with patch.dict(self.ctx, extra):
+                await self.fails(reason)
+                self.assertEqual(len(self.calls), 1)
+        for self.verified in (
+            {},
+            {"verified": 1},
+            {"verified": False},
+            {"verified": True, "extra": 1},
+        ):
+            await self.fails("invalid-result")
+        self.decode.assert_not_awaited()
+
+    async def test_decode_clock_and_frame_count_checked_again_before_recognition(
+        self,
+    ) -> None:
+        for media, device, tolerance in (
+            ("audio/wav", True, 1),
+            ("audio/mp4", False, 1),
+            ("audio/mp4", True, 200),
+        ):
+            self.ctx.update(media_type=media, device_capture=device)
+            start, span, limit = tenon_speech.capture_clock(self.ctx)
+            self.assertEqual(
+                (start, span, limit),
+                (START, duration(SIZE), timedelta(milliseconds=tolerance)),
+            )
+            with patch.dict(
+                self.ctx,
+                ended_at=(START + span + limit + timedelta(microseconds=1)).isoformat(),
+            ):
+                await self.fails("invalid-input")
+        for self.frames in (True, 0, SIZE - RATE, MAX_FRAMES + 1):
+            await self.fails("invalid-input")
+        self.frames = SIZE
+        self.parts.reverse()
+        await self.fails("invalid-input")
+        self.assertFalse((self.root / "events").exists())
+
+    async def test_invalid_first_window_stops_before_second_pcm_delivery(self) -> None:
+        async def duplicate_turn(reader: asyncio.StreamReader) -> Frame:
+            response = await receive(reader)
+            if "segments" in response:
+                response["segments"] *= 2
+            return response
+
+        with patch("modules.speech.speech_peer.receive", side_effect=duplicate_turn):
+            await self.fails("processor-failed")
+        self.assertEqual((self.root / "events").read_text().count("window "), 1)
+
+    async def test_missing_repeated_or_forged_window_cannot_complete(self) -> None:
+        for indices, admitted in (
+            ([1, 0], 0),
+            ([0, 0], 1),
+            ([0], 1),
+            ([0, 1], 2),
+            ([0, 1, 2], 2),
+        ):
+
+            async def forged(
+                _parts: list[Segment],
+                _start: datetime,
+                admit: Admit,
+                _scope: str | None,
+                windows: list[int] = indices,
+            ) -> list[Frame]:
+                for i in windows:
+                    await admit(i, True)
+                return []
+
+            with patch.object(SpeechSlot, "run", side_effect=forged):
+                await self.fails("invalid-result")
+            self.assertEqual(
+                sum(name == "check" for name, _ in self.calls), 2 + admitted
+            )
+
+    async def test_voiced_pcm_cannot_be_hidden_by_empty_results(self) -> None:
+        async def pretend_silent(
+            parts: list[Segment], _start: datetime, admit: Admit, _scope: str | None
+        ) -> list[Frame]:
+            for index in range(len(parts)):
+                await admit(index, False)
+            return []
+
+        with patch.object(SpeechSlot, "run", side_effect=pretend_silent):
+            await self.fails("invalid-result")
+
+    async def test_stalled_decoder_is_cancelled(self) -> None:
+        async def stall(*args: object) -> None:
+            await asyncio.Event().wait()
+
+        self.decode.side_effect = stall
+        with patch.object(tenon_speech, "STALLED", 0.05):
+            await self.fails("interrupted")
+        self.decode.assert_awaited_once()
+        self.assertFalse((self.root / "events").exists())
+
+
+class PermissionTests(IsolatedAsyncioTestCase):
     async def test_duplicate_keys_and_extra_output_denied(self) -> None:
         for line in (b'{"index":1,"index":2}\n', b"{}", b"{}\r\n", b'"text"\n'):
             reader = asyncio.StreamReader()
@@ -223,15 +434,21 @@ class SpeechRegistrationTests(UploadCase):
     def test_sdk_files_are_paired_and_covered_by_delivery(self) -> None:
         pkg = speech_package(self.base)
         sdk = pkg / "tenon_sdk.py"
-        sdk.write_bytes(sdk.read_bytes() + b"\n# modified after assembly\n")
-        with self.assertRaisesRegex(ValueError, "invalid audio delivery"):
+        original = sdk.read_bytes()
+        sdk.write_bytes(original + b"\n# modified after assembly\n")
+        with self.assertRaisesRegex(ValueError, "package changed after staging"):
             register_speech(self.db, pkg)
+        sdk.write_bytes(original)
         # 只拷贝正常交付的一部分；不能把缺许可证的新包当成旧包登记。
         partial = self.base / "partial"
         partial.mkdir()
         for file in pkg.iterdir():
             if file.name != "TENON-LICENSE":
                 (partial / file.name).write_bytes(file.read_bytes())
+        stamp = json.loads((partial / STAMP).read_bytes())
+        (partial / STAMP).write_text(
+            json.dumps(stamp | {"fingerprint": fingerprint(partial)})
+        )
         with self.assertRaisesRegex(ValueError, "unexpected audio package layout"):
             register_speech(self.db, partial)
 
@@ -252,15 +469,34 @@ class SpeechRegistrationTests(UploadCase):
         access(self.db, 1, CONVERSATION, Access(enabled=True, policy_revision=None))
         pkg = speech_package(self.base)
         self.assertEqual(register_speech(self.db, pkg), register_speech(self.db, pkg))
-        self.assertFalse(access(self.db, 1, SPEECH).enabled)
+        (processor,) = (
+            r.processor
+            for r in executable_registrations(self.db)
+            if r.processor.id == SPEECH.id
+        )
+        self.assertEqual(
+            (processor.version, processor.spec.version, processor.spec.task_protocol),
+            ("0.2.0", "2.0", "1.0"),
+        )
+        self.assertEqual(processor.spec.context_fields, ["device_capture"])
+        self.assertFalse(access(self.db, 1, processor).enabled)
         self.put(metadata(b"a"), b"a").raise_for_status()
-        self.assertIsNone(claim_next(self.db, SPEECH.id))
-        access(self.db, 1, SPEECH, Access(enabled=True, policy_revision=None))
+        self.assertIsNone(claim_next(self.db, processor.id))
+        access(self.db, 1, processor, Access(enabled=True, policy_revision=None))
         self.put(metadata(b"b"), b"b").raise_for_status()
-        claim = claim_next(self.db, SPEECH.id)
+        claim = claim_next(self.db, processor.id)
         assert claim
-        proof = json.loads((pkg / STAMP).read_bytes())["proof"]
-        self.assertTrue(stream_authorized(self.db, claim, proof + ":" + FIXTURE))
-        self.assertFalse(stream_authorized(self.db, claim, proof + ":" + MODEL))
-        self.assertFalse(stream_authorized(self.db, claim, proof))
+        proof, peer, _ = tenon_speech.delivery(pkg)
+        self.assertTrue(task_authorized(self.db, claim, execution_proof(proof, peer)))
+        self.assertFalse(
+            task_authorized(
+                self.db, claim, execution_proof(proof, peer | {"sha256": "0" * 64})
+            )
+        )
+        self.assertFalse(
+            task_authorized(
+                self.db, claim, execution_proof(proof, peer | {"model": MODEL})
+            )
+        )
+        self.assertFalse(task_authorized(self.db, claim, proof))
         self.assertTrue(access(self.db, 1, CONVERSATION).enabled)

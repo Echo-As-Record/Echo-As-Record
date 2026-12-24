@@ -20,8 +20,6 @@ from psycopg import Connection
 from psycopg.rows import DictRow
 from psycopg.types.json import Json
 
-from modules.speech import speech_contract
-
 from ..config import load_config
 from ..database import Database, open_database
 from ..gateway.ui import read_json, validate_pages
@@ -32,13 +30,12 @@ from ..processing.declarations import (
     parse_processor,
 )
 from ..processing.registry import (
-    ADAPTERS,
+    CONVERSATION,
+    LEGACY,
     RETIRED,
     SPEECH,
-    TRANSCRIPTION,
     task_delivery,
 )
-from ..processing.tasks import audio_delivery
 from ..records.storage import read_format, register_format
 from .models import Definition, Object
 
@@ -157,7 +154,7 @@ def inspect_package(root: Path) -> Delivery:
         not definition.name.strip()
         or any(len(x) > 64 for x in definition.id.split("."))
         or definition.id == "ear.core.main"
-        or definition.id in ADAPTERS
+        or definition.id in LEGACY
         or len(permissions) != len(definition.requested_permissions)
         or len(scopes) != len(definition.egress_scopes)
         or len(scopes) > 32
@@ -209,8 +206,12 @@ def _inspect_processor(root: Path) -> DeclaredProcessor:
         raise ValueError("invalid package root")
     doc = tomllib.loads(resource(root, "package.toml").read_text(encoding="utf-8"))
     declared = parse_processor(doc)
-    if declared.id in ADAPTERS or declared.id in RETIRED:
+    if declared.id in RETIRED:
         raise ValueError("reserved processor identity")
+    if declared.id in LEGACY:
+        _check_builtin(root, declared)
+    elif declared.spec.context_fields:
+        raise ValueError("context fields require an approved migration profile")
     return declared
 
 
@@ -395,10 +396,15 @@ def _invalidate_previous(
 
 
 def _task_digests(
-    installation: UUID, revision: UUID, proof: str, fingerprint: str
+    installation: UUID,
+    revision: UUID,
+    proof: str,
+    fingerprint: str,
+    *,
+    execution: str | None = None,
 ) -> tuple[bytes, bytes, bytes]:
     # 分别用于和 App 全局去重、派发时核对当前身份、重复登记时核对完整成品。
-    bound = task_delivery(installation, revision, proof)
+    bound = task_delivery(installation, revision, execution or proof)
     return (
         hashlib.sha256(proof.encode()).digest(),
         bound,
@@ -409,36 +415,96 @@ def _task_digests(
 def register_processor(
     db: Database, root: Path, previous: UUID | None = None
 ) -> tuple[UUID, UUID]:
-    """登记静态声明或审核后的任务包。既不执行包，也不给它任何 Tenon 调用许可。"""
+    """登记静态声明或审核后的任务包。不能借普通更新把旧安装切换到新协议。"""
+    return _register(db, root, previous, upgrade=False)
+
+
+def upgrade_builtin(db: Database, root: Path, previous: UUID) -> tuple[UUID, UUID]:
+    """管理员显式切换 v4 旧处理器；必须明确指定当前交付修订。"""
+    return _register(db, root, previous, upgrade=True)
+
+
+def _register(
+    db: Database, root: Path, previous: UUID | None, *, upgrade: bool
+) -> tuple[UUID, UUID]:
     declared = _inspect_processor(root)
     name = declared.id
     staged = _verify_stage(root) if declared.spec.task_protocol is not None else None
+    display = declared.name
+    execution = None
+    spec = declared.spec
+    if name == CONVERSATION.id:
+        expected = {
+            STAMP,
+            "run",
+            "tenon_sdk.py",
+            "TENON-LICENSE",
+            "package.toml",
+            "conversation_processor.py",
+            "tenon_conversation.py",
+        }
+        if {file.name for file in root.iterdir()} != expected or not os.access(
+            root / "run", os.X_OK
+        ):
+            raise ValueError("unexpected conversation package layout")
+    if name == SPEECH.id:
+        from modules.speech.delivery import inspect_speech
+        from modules.speech.speech_contract import execution_proof
+
+        if not staged:
+            raise ValueError("missing staged processor")
+        display = inspect_speech(root)
+        peer = read_json(resource(root, "peer.json"))
+        execution = execution_proof(staged[0], peer)
+        # 只给已核准的短驻留交付跨批次可比较的标记。单次模式不需要。
+        if "mode" not in peer:
+            spec = spec.model_copy(update={"context_fields": ["device_capture"]})
     definition = Definition(
         id=name,
         role="processor",
-        name=declared.name,
+        name=display,
         version=declared.version,
-        processor=declared.spec,
+        processor=spec,
     ).model_dump(exclude_none=True)
     with db.connect() as conn:
         conn.execute("LOCK TABLE module_installations IN SHARE ROW EXCLUSIVE MODE")
         old = conn.execute(
             "SELECT * FROM module_installations WHERE id=%s FOR UPDATE", (name,)
         ).fetchone()
-        if old and (
-            old["definition"].get("role") != "processor"
-            or not old["definition"].get("processor")
-        ):
-            raise ValueError("cannot replace another installation")
         if previous is not None and (not old or old["app_revision"] != previous):
             raise ValueError("expected delivery changed")
-        # P1 的启用不是同意实际交付。双向切换都要先撤下，避免降级再升级继承授权。
-        if (
-            old
-            and old["definition"]["processor"].get("task_protocol")
-            != declared.spec.task_protocol
-        ):
-            raise ValueError("task protocol changed; withdraw and reinstall first")
+        if upgrade:
+            if (
+                not old
+                or previous is None
+                or name not in LEGACY
+                or staged is None
+                or old["definition"].get("processor") is not None
+                or old["definition"].get("role") != "processor"
+                or old["definition"].get("id") != name
+                or old["definition"].get("version") != LEGACY[name].version
+            ):
+                raise ValueError("expected original builtin installation")
+            if old["definition"].get("name") != display:
+                raise ValueError(
+                    "refusing to switch execution profile during migration"
+                )
+        elif old:
+            if old["definition"].get("role") != "processor" or not old[
+                "definition"
+            ].get("processor"):
+                raise ValueError(
+                    "cannot replace another installation; legacy migration requires upgrade-builtin"
+                )
+            if (
+                old["definition"]["processor"].get("task_protocol")
+                != declared.spec.task_protocol
+            ):
+                raise ValueError("task protocol changed; withdraw and reinstall first")
+            if name in LEGACY and old["definition"].get("name") != display:
+                raise ValueError(
+                    "refusing to inherit authorization across execution profiles"
+                )
         _formats(conn, declared)
         if old and old["definition"] == definition:
             current = old["installation_id"], old["app_revision"]
@@ -446,7 +512,7 @@ def register_processor(
                 staged is None
                 or conn.execute(
                     "SELECT 1 FROM used_deliveries WHERE digest IN (%s,%s,%s) HAVING count(*)=3",
-                    _task_digests(*current, *staged),
+                    _task_digests(*current, *staged, execution=execution),
                 ).fetchone()
             ):
                 return current
@@ -456,7 +522,27 @@ def register_processor(
                 raise ValueError("existing processor requires --previous")
             _idle(conn, name)
             identity = old["installation_id"]
-            grants.preserve(conn, identity, declared.spec)
+            if upgrade:
+                # v4 旧开关的授权上限由冻结快照决定；不可从新版清单反推旧权限。
+                if conn.execute(
+                    "SELECT 1 FROM module_access WHERE installation_id=%s LIMIT 1",
+                    (identity,),
+                ).fetchone():
+                    raise ValueError("unexpected pre-existing grant state")
+                for row in conn.execute(
+                    "SELECT user_id FROM processor_access WHERE processor=%s AND enabled FOR UPDATE",
+                    (name,),
+                ):
+                    grants.save_grants(
+                        conn,
+                        row["user_id"],
+                        identity,
+                        declared.spec,
+                        enabled=True,
+                        confirm=False,
+                    )
+            else:
+                grants.preserve(conn, identity, declared.spec)
             _invalidate_previous(conn, name, deactivate=False)
             conn.execute(
                 "UPDATE module_installations SET app_revision=%s, definition=%s WHERE id=%s",
@@ -475,7 +561,9 @@ def register_processor(
                 (name, identity, revision, Json(definition)),
             )
         if staged is not None:
-            for digest in _task_digests(identity, revision, *staged):
+            for digest in _task_digests(
+                identity, revision, *staged, execution=execution
+            ):
                 _consume(conn, digest)
             _requirements(conn)
         return identity, revision
@@ -495,7 +583,7 @@ def withdraw(db: Database, installation: UUID, revision: UUID) -> None:
             if (
                 row["definition"]["role"] != "processor"
                 or not row["definition"].get("processor")
-                or name in ADAPTERS
+                or name in LEGACY
                 or name in RETIRED
             ):
                 raise ValueError("not a generic processor")
@@ -506,102 +594,32 @@ def withdraw(db: Database, installation: UUID, revision: UUID) -> None:
         )
 
 
-SPEECH_FILES = (
-    "tenon_rpc.py",
-    "tenon_speech.py",
-    "speech_peer.py",
-    "speech_contract.py",
-    "audio_layout.py",
-    "audio_container.py",
-    "audio_decoder.py",
-    "audio_child.py",
-)
+def _check_builtin(root: Path, declared: DeclaredProcessor) -> None:
+    # 旧身份不可借通用入口换程序、扩大范围或改变旧输出含义。仅离线登记工具读受控源码。
+    legacy = LEGACY[declared.id]
+    if (
+        declared.spec.task_protocol != "1.0"
+        or declared.spec.service != legacy.service
+        or declared.spec.version != "2.0"
+        or declared.version != "0.2.0"
+        or grants.needs_confirmation(grants.atoms(legacy.spec), declared.spec)
+        or declared.spec.outputs != legacy.spec.outputs
+    ):
+        raise ValueError("builtin contract changed or input range expanded")
+    folder = "conversation" if declared.id == CONVERSATION.id else "speech"
+    reference = Path(__file__).resolve().parents[3] / "modules" / folder
+    if (
+        resource(root, "package.toml").read_bytes()
+        != (reference / "package.toml").read_bytes()
+    ):
+        raise ValueError("unexpected builtin manifest")
 
 
 def register_speech(db: Database, root: Path) -> tuple[UUID, UUID]:
-    """只登记通过清单和交付证明校验的转写包，不继承其他模块授权。"""
-    expected = {
-        STAMP,
-        *SPEECH_FILES,
-        "package.toml",
-        "run",
-        "peer.json",
-        "decoder.json",
-    }
-    if (
-        root.is_symlink()
-        or not root.is_dir()
-        # 旧交付不含独立 SDK；新交付必须同时包含程序与许可证，两种布局都要验证完整指纹。
-        or {p.name for p in root.iterdir()}
-        not in (expected, expected | {"tenon_sdk.py", "TENON-LICENSE"})
-    ):
-        raise ValueError("unexpected audio package layout")
-    stamp = read_json(resource(root, STAMP))
-    proof = stamp["proof"]
-    manifest = Path(__file__).resolve().parents[3] / "modules/speech/package.toml"
-    supplied = resource(root, "package.toml").read_bytes()
-    # D025 既有转写交付没有内嵌声明；只认原版清单的确切字节摘要。
-    legacy_manifest = (
-        hashlib.sha256(supplied).hexdigest()
-        == "3ab3d25603d101bc4a16537baed80eef6c94546d5ab3555b70a8f2d1066e9b7a"
-    )
-    if (
-        not isinstance(proof, str)
-        or not re.fullmatch("[0-9a-f]{64}", proof)
-        or (not legacy_manifest and supplied != manifest.read_bytes())
-        or stamp["fingerprint"] != fingerprint(root)
-    ):
-        raise ValueError("invalid audio delivery")
-    peer = read_json(resource(root, "peer.json"))
-    model = peer["model"]
-    mode = peer.get("mode")
-    proof += speech_contract.proof_suffix(
-        model, mode, peer["sha256"] if mode is not None else None
-    )
-    name = (
-        "语音转写（短录音）" if model == speech_contract.MODEL else "测试替身（非识别）"
-    )
-    if mode is not None:
-        name += " · 同账号短时复用"
-    definition = {
-        "id": SPEECH.id,
-        "role": "processor",
-        "version": SPEECH.version,
-        "name": name,
-    }
-    with db.connect() as conn:
-        conn.execute("LOCK TABLE module_installations IN SHARE ROW EXCLUSIVE MODE")
-        _formats(conn, TRANSCRIPTION)
-        existing = conn.execute(
-            "SELECT installation_id,app_revision,definition FROM module_installations WHERE id=%s",
-            (SPEECH.id,),
-        ).fetchone()
-        if existing:
-            pair_id = (existing["installation_id"], existing["app_revision"])
-            if (
-                existing["definition"] == definition
-                and conn.execute(
-                    "SELECT 1 FROM used_deliveries WHERE digest=%s",
-                    (audio_delivery(*pair_id, proof),),
-                ).fetchone()
-            ):
-                return pair_id
-            raise ValueError("audio delivery changed; manual review required")
-        if conn.execute(
-            "SELECT 1 FROM processor_access WHERE processor=%s LIMIT 1", (SPEECH.id,)
-        ).fetchone():
-            raise ValueError("refusing to inherit processor access")
-        identity, revision = uuid7(), uuid7()
-        conn.execute(
-            "INSERT INTO used_deliveries VALUES (%s)",
-            (audio_delivery(identity, revision, proof),),
-        )
-        conn.execute(
-            """INSERT INTO module_installations(id,installation_id,app_revision,definition,pages)
-                        VALUES (%s,%s,%s,%s,'{}')""",
-            (SPEECH.id, identity, revision, Json(definition)),
-        )
-        return identity, revision
+    """保留初次登记的命令名；不允许覆盖旧安装或隐式接管授权。"""
+    if _inspect_processor(root).id != SPEECH.id:
+        raise ValueError("expected speech processor")
+    return register_processor(db, root)
 
 
 def main() -> None:
@@ -621,15 +639,18 @@ def main() -> None:
         "withdraw",
         "register-speech",
         "register-processor",
+        "upgrade-builtin",
     ):
         parser = sub.add_parser(cmd)
         parser.add_argument("--config", type=Path, required=True)
         if cmd == "register-speech":
             parser.add_argument("package", type=Path)
             parser.add_argument("--approve", action="store_true", required=True)
-        elif cmd in ("publish", "register-processor"):
+        elif cmd in ("publish", "register-processor", "upgrade-builtin"):
             parser.add_argument("package", type=Path)
-            parser.add_argument("--previous", type=UUID)
+            parser.add_argument(
+                "--previous", type=UUID, required=cmd == "upgrade-builtin"
+            )
             parser.add_argument("--approve", action="store_true", required=True)
         elif cmd == "withdraw":
             parser.add_argument("installation", type=UUID)
@@ -650,6 +671,8 @@ def main() -> None:
     db = open_database(config.storage, args.config.resolve().parent)
     if args.cmd == "register-speech":
         print(*register_speech(db, args.package))
+    elif args.cmd == "upgrade-builtin":
+        print(*upgrade_builtin(db, args.package, args.previous))
     elif args.cmd == "register-processor":
         print(*register_processor(db, args.package, args.previous))
     elif args.cmd == "publish":

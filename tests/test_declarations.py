@@ -93,7 +93,8 @@ class DeclarationTest(unittest.TestCase):
         self.assertEqual(conversation.id, "demo.conversation.main")
         self.assertEqual(conversation.name, "对话处理器")
         spec = conversation.spec
-        self.assertEqual((spec.service, spec.version), ("demo.processor", "1.0"))
+        self.assertEqual(spec.task_protocol, "1.0")
+        self.assertEqual((spec.service, spec.version), ("demo.processor", "2.0"))
         self.assertTrue(
             spec.matches(_raw("agent_conversation", "demo.conversation.v1"))
         )
@@ -112,7 +113,8 @@ class DeclarationTest(unittest.TestCase):
         self.assertEqual(doc, before)
         self.assertEqual(speech.id, "demo.speech.main")
         spec = speech.spec
-        self.assertEqual((spec.service, spec.version), ("demo.speech", "1.0"))
+        self.assertEqual(spec.task_protocol, "1.0")
+        self.assertEqual((spec.service, spec.version), ("demo.speech", "2.0"))
         for media in ("audio/wav", "audio/mp4"):
             self.assertTrue(spec.matches(_raw("audio", None, media)))
             self.assertFalse(spec.matches(_raw("audio", "x.audio.v1", media)))

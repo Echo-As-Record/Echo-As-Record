@@ -19,15 +19,14 @@ from ..records.formats import render_content
 from ..records.models import Content, Data
 from ..records.storage import read_format
 from .registry import (
-    ADAPTERS,
+    LEGACY,
     RETIRED,
-    SPEECH,
     Processor,
     Registration,
     registered,
     task_delivery,
 )
-from .tasks import Task, audio_delivery, permitted, read_policy
+from .tasks import Task, permitted, read_policy
 
 
 @dataclass(frozen=True)
@@ -79,7 +78,7 @@ def recover_expired(db: Database) -> int:
             WHERE status='running' AND lease_until <= clock_timestamp()
             AND processor IN (SELECT id FROM module_installations WHERE definition->>'role'='processor'
                 AND (id=ANY(%s) OR (id <> ALL(%s) AND json_typeof(definition->'processor')='object')))""",
-            (list(ADAPTERS), list(RETIRED)),
+            (list(LEGACY), list(RETIRED)),
         ).rowcount
 
 
@@ -125,7 +124,7 @@ def _authorized(conn: Connection[DictRow], claim: Claim) -> Processor | None:
         or policy["policy_revision"] != claim.policy_revision
     ):
         return None
-    if entry.processor.id not in ADAPTERS:
+    if not entry.processor.legacy:
         row = conn.execute(
             "SELECT * FROM raw_data WHERE user_id=%s AND id=%s",
             (claim.user_id, claim.task.raw_data_id),
@@ -164,23 +163,10 @@ def _proof_matches(conn: Connection[DictRow], digest: bytes) -> bool:
 def task_authorized(db: Database, claim: Claim, proof: str | None = None) -> bool:
     with db.connect() as conn:
         processor = _authorized(conn, claim)
-        if (
-            not processor
-            or processor.id in ADAPTERS
-            or processor.spec.task_protocol != "1.0"
-        ):
+        if not processor or processor.spec.task_protocol != "1.0":
             return False
         return proof is None or _proof_matches(
             conn, task_delivery(*claim.delivery, proof)
-        )
-
-
-def stream_authorized(db: Database, claim: Claim, proof: str | None = None) -> bool:
-    with db.connect() as conn:
-        if claim.task.processor != SPEECH.id or not _authorized(conn, claim):
-            return False
-        return proof is None or _proof_matches(
-            conn, audio_delivery(*claim.delivery, proof)
         )
 
 

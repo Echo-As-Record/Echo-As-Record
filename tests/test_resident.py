@@ -15,12 +15,17 @@ from uuid import uuid7
 from modules.speech import moss_worker
 from modules.speech.audio_decoder import Segment
 from modules.speech.audio_layout import RATE
-from modules.speech.speech_contract import FIXTURE, RESIDENT, proof_suffix
+from modules.speech.speech_contract import (
+    FIXTURE,
+    RESIDENT,
+    execution_proof,
+    proof_suffix,
+)
 from modules.speech.speech_peer import SpeechSlot, pin
 from src.ear_core.modules.installation import STAMP, register_speech
-from src.ear_core.processing.stream import reuse_scope
+from src.ear_core.processing.context import reuse_scope
 from src.ear_core.processing.tasks import SPEECH, Access, Task, access
-from src.ear_core.processing.worker import Claim, claim_next, stream_authorized
+from src.ear_core.processing.worker import Claim, claim_next, task_authorized
 from tests.integration.speech import boots
 from tests.integration.speech import test_peer as fixture_peer
 from tests.test_raw_api import UploadCase
@@ -36,6 +41,22 @@ async def allow(index: int, active: bool) -> None:
 
 
 class PartitionTests(TestCase):
+    def test_proof_suffix_binds_mode_model_and_resident_digest(self) -> None:
+        digest = "f" * 64
+        self.assertEqual(proof_suffix(FIXTURE, None, None), ":" + FIXTURE)
+        self.assertEqual(
+            proof_suffix(FIXTURE, RESIDENT, digest), f":{FIXTURE}:{RESIDENT}:{digest}"
+        )
+        for model, mode, sha in (
+            (FIXTURE, None, digest),
+            (FIXTURE, RESIDENT, None),
+            (FIXTURE, RESIDENT, "F" * 64),
+            (FIXTURE, "unknown", digest),
+            ("other", None, None),
+        ):
+            with self.assertRaises(ValueError):
+                proof_suffix(model, mode, sha)
+
     def test_scope_is_an_ephemeral_comparison_key_not_the_claim(self) -> None:
         claim = Claim(1, MagicMock(spec=Task), uuid7(), uuid7(), (uuid7(), uuid7()))
         scope = reuse_scope(claim, "a", "i")
@@ -223,15 +244,11 @@ class ResidentRegistration(UploadCase):
         claim = claim_next(self.db, SPEECH.id)
         assert claim
         proof = json.loads((pkg / STAMP).read_bytes())["proof"]
-        digest = json.loads((pkg / "peer.json").read_bytes())["sha256"]
-        self.assertTrue(
-            stream_authorized(
-                self.db, claim, proof + proof_suffix(FIXTURE, RESIDENT, digest)
+        peer = json.loads((pkg / "peer.json").read_bytes())
+        self.assertTrue(task_authorized(self.db, claim, execution_proof(proof, peer)))
+        cold = {k: v for k, v in peer.items() if k != "mode"}
+        for other in (cold, peer | {"sha256": "0" * 64}):
+            self.assertFalse(
+                task_authorized(self.db, claim, execution_proof(proof, other))
             )
-        )
-        self.assertFalse(stream_authorized(self.db, claim, proof + ":" + FIXTURE))
-        self.assertFalse(
-            stream_authorized(
-                self.db, claim, proof + proof_suffix(FIXTURE, RESIDENT, "0" * 64)
-            )
-        )
+        self.assertFalse(task_authorized(self.db, claim, proof))

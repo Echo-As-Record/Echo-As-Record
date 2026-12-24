@@ -1,6 +1,5 @@
-"""处理任务：由 Core 选定来源、账号、生产者和批次。只允许受信的本地适配器。"""
+"""处理任务：由 Core 选定来源、账号、生产者和批次。只允许已登记的处理器。"""
 
-import hashlib
 import hmac
 from typing import Annotated, Literal
 from uuid import UUID, uuid7
@@ -15,8 +14,8 @@ from ..http.errors import NOT_FOUND, ApiError, ErrorDefinition
 from ..raw_data.models import RawData
 from . import grants
 from .registry import (
-    ADAPTERS,
     CONVERSATION,
+    LEGACY,
     SPEECH,
     Processor,
     Registration,
@@ -52,12 +51,6 @@ def module_policy_revision(
     return hmac.digest(db.cursor_key, scope, "sha256").hex()
 
 
-def audio_delivery(installation: UUID, revision: UUID, proof: str) -> bytes:
-    return hashlib.sha256(
-        b"ear.audio.v1\0" + installation.bytes + revision.bytes + proof.encode()
-    ).digest()
-
-
 def _installed(conn: Connection[DictRow], processor: Processor | str) -> Registration:
     name = processor if isinstance(processor, str) else processor.id
     entry = registered(conn, name)
@@ -67,10 +60,10 @@ def _installed(conn: Connection[DictRow], processor: Processor | str) -> Registr
 
 
 def resolve(name: str) -> Processor:
-    # 已弃用的授权路由无法表达范围确认，只能服务原有两个固定适配器。
-    if name not in ADAPTERS:
+    # 已弃用的授权路由无法表达范围确认，只兼容两个保留身份。
+    if name not in LEGACY:
         raise ApiError(NOT_FOUND)
-    return ADAPTERS[name]
+    return LEGACY[name]
 
 
 class Access(BaseModel):
@@ -122,10 +115,11 @@ class Latest(BaseModel):
 def access(
     db: Database, user_id: int, processor: Processor, change: Access | None = None
 ) -> Access:
-    if processor.id not in ADAPTERS:
+    if processor.id not in LEGACY:
         raise ApiError(NOT_FOUND)
     with db.connect() as conn:
-        return access_in_transaction(conn, user_id, processor, change)
+        current = _installed(conn, processor.id)
+        return access_in_transaction(conn, user_id, current.processor, change)
 
 
 def access_in_transaction(
@@ -170,7 +164,7 @@ def access_in_transaction(
         ).fetchone()
     if row is None:
         raise ApiError(STALE)
-    if processor.id not in ADAPTERS:
+    if not processor.legacy:
         grants.save_grants(
             conn,
             user_id,
@@ -234,7 +228,7 @@ def read_policy(
 
 
 def permitted(entry: Registration, raw: RawData, policy: DictRow) -> bool:
-    return entry.processor.id in ADAPTERS or grants.permits(
+    return entry.processor.legacy or grants.permits(
         grants.decode(policy["scopes"] or []), raw
     )
 
@@ -275,7 +269,12 @@ def request_run(
     request: RunRequest,
 ) -> Task:
     with db.connect() as conn:
-        entry = _installed(conn, processor)
+        entry = _installed(
+            conn,
+            processor.id
+            if isinstance(processor, Processor) and processor.legacy
+            else processor,
+        )
         processor = entry.processor
         policy = read_policy(conn, user_id, entry, write=True)
         if not policy or not policy["enabled"]:
@@ -291,7 +290,7 @@ def request_run(
                 ),
             ):
                 raise ApiError(STALE)
-        elif processor.id not in ADAPTERS or supplied != revision:
+        elif processor.id not in LEGACY or supplied != revision:
             raise ApiError(STALE)
         previous = conn.execute(
             """SELECT t.*, r.retry, r.policy_revision AS requested_revision FROM processing_requests r

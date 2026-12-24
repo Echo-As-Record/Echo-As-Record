@@ -1,17 +1,17 @@
 """适配器边界；真实进程、HTTP 和 PostgreSQL 另由 tests/integration/tenon.py 验证。"""
 
 import asyncio
-import json
 import subprocess
 import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
+from src.ear_core.processing.context import TaskLane
+from src.ear_core.processing.registry import TASK_SERVICE
 from src.ear_core.processing.tasks import CONVERSATION
-from src.ear_core.processing.worker import Claim
-from src.ear_core.tenon import Core, Ticket
+from src.ear_core.tenon import Core
 from src.tenon_rpc import LIMIT, Frame, Link, Rejected, encode
 from tools.tenon_packages import build
 
@@ -28,7 +28,7 @@ class PackagingTest(unittest.TestCase):
                 {
                     "run",
                     "package.toml",
-                    "tenon_rpc.py",
+                    "ear-delivery.json",
                     "tenon_sdk.py",
                     "TENON-LICENSE",
                     "tenon_conversation.py",
@@ -45,6 +45,9 @@ class PackagingTest(unittest.TestCase):
                     "audio_decoder.py",
                     "speech_peer.py",
                     "moss_worker.py",
+                    "audio_layout.py",
+                    "speech_contract.py",
+                    "stream.py",
                     "service.py",
                     "report.page.json",
                     "installation.py",
@@ -77,10 +80,10 @@ class PackagingTest(unittest.TestCase):
             probe = """
 from pathlib import Path
 from src.ear_core import tenon, server, database
-from modules.speech import speech_contract
+assert not Path("modules").exists()
 from src import tenon_rpc
 import tenon_sdk
-for module in (tenon, server, database, speech_contract, tenon_rpc, tenon_sdk):
+for module in (tenon, server, database, tenon_rpc, tenon_sdk):
     assert Path(module.__file__).resolve().is_relative_to(Path.cwd())
 assert '/info' in server.app.openapi()['paths']
 """
@@ -195,57 +198,34 @@ class LinkTest(unittest.IsolatedAsyncioTestCase):
                 await self.link.call("original", "process", {})
             self.assertEqual(ctx.exception.kind, expected)
 
-    async def test_ticket_is_single_use_bound_and_not_an_account_selector(self) -> None:
-        claim = MagicMock(spec=Claim, task=MagicMock())
-        claim.task.processor = CONVERSATION.id
+    async def test_old_input_methods_never_route_to_task_context(self) -> None:
         core = Core(self.link)
-        core.db = MagicMock()
-        ticket = Ticket(claim, "original", "synthetic-ticket")
-        core.ticket = ticket
+        lane = MagicMock(spec=TaskLane)
+        core.lanes[CONVERSATION.id] = lane
         params: Frame = {
-            "service": "ear.processing",
+            "service": TASK_SERVICE,
             "version": "1.0",
-            "method": "read",
-            "arguments": {"ticket": ticket.nonce},
-            "caller": {"module": CONVERSATION.id, "instance": "test-instance"},
+            "method": "accept",
+            "caller": {"module": CONVERSATION.id, "instance": "one"},
+            "arguments": {"ticket": "test"},
         }
-        with patch("src.ear_core.tenon._read", return_value="synthetic") as read:
-            for change in (
-                {"arguments": {"ticket": "stale"}},
-                {"arguments": {"ticket": ticket.nonce, "user_id": 1}},
-                {"caller": {"module": "other.module.main", "instance": "x"}},
-                {"method": "list"},
-            ):
-                with self.assertRaises(Rejected):
-                    await core.read(1, params | change)
-            self.link.binding = "another-instance"
-            with self.assertRaises(Rejected):
-                await core.read(1, params)
-            read.assert_not_called()
-            self.link.binding = "original"
-            self.assertEqual(await core.read(1, params), {"text": "synthetic"})
-            with self.assertRaises(Rejected):
-                await core.read(1, params)
-            read.assert_called_once_with(core.db, claim)
-
-    async def test_no_result_without_read_and_no_identity_in_call(self) -> None:
-        core = Core(self.link)
-        core.db = MagicMock()
-        claim = MagicMock(spec=Claim, task=MagicMock())
-        claim.task.processor = CONVERSATION.id
-        claim.task.processor_version = CONVERSATION.version
-        with (
-            patch.object(
-                self.link, "call", new=AsyncMock(return_value={"records": []})
-            ) as call,
-            patch("src.ear_core.tenon.finish") as finish,
-            patch("src.ear_core.tenon.fail_claim") as fail,
+        for bad in (
+            params | {"service": "ear.processing"},
+            params | {"service": "ear.speech_input"},
+            params | {"caller": {"module": "wrong.module.main", "instance": "one"}},
         ):
-            await core.dispatch(claim, "original")
-            call.assert_awaited_once()
-            assert call.await_args is not None
-            args = call.await_args.args[2]
-            self.assertEqual(list(json.loads(json.dumps(args))), ["ticket"])
-            finish.assert_not_called()
-            fail.assert_called_once_with(core.db, claim, "invalid-result")
-            self.assertIsNone(core.ticket)
+            with self.assertRaises(Rejected):
+                await core.read(1, bad)
+        lane.invoke.assert_not_called()
+        await core.read(1, params)
+        lane.invoke.assert_awaited_once_with(params)
+
+    async def test_core_needs_no_default_processor_or_service(self) -> None:
+        link = Link(asyncio.StreamReader())
+        link.refresh(self.snapshot)
+        self.assertIsNone(link.binding)
+        self.assertEqual(
+            link.select("demo.processor", CONVERSATION.id, "1.0"), "original"
+        )
+        with self.assertRaises(Rejected):
+            await link.call("original", "start", {})

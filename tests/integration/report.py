@@ -21,7 +21,14 @@ from src.ear_core.modules.models import Object
 from tests.integration.app import access, account, envelope, page_for, post
 from tests.integration.server import module as entry
 from tests.integration.server import postgres, processor_access
-from tests.integration.tenon import API, CORE, PROCESSOR, Console, running
+from tests.integration.tenon import (
+    API,
+    CORE,
+    PROCESSOR,
+    Console,
+    running,
+    upgrade_conversation,
+)
 from tests.support import new_test_database
 from tests.test_raw_api import capture
 from tools.tenon_packages import build, build_daily
@@ -336,6 +343,7 @@ def scenario(tenon: Path, root: Path, dsn: str, fault: bool) -> Object | None:
         ):
             manage("install", str(packages / name), "--approve")
             installed.append(package)
+        upgrade_conversation(db, packages)
         publish(db, report)
         (runtime / "config" / f"{CORE}.toml").write_text(
             f"config_path = {json.dumps(str(config))}\n", encoding="utf-8"
@@ -344,7 +352,7 @@ def scenario(tenon: Path, root: Path, dsn: str, fault: bool) -> Object | None:
         path.write_text(requirements(db), encoding="utf-8")
         manage("set-requires", CORE, str(path))
         for provider, consumer, service in (
-            (CORE, PROCESSOR, "ear.processing"),
+            (CORE, PROCESSOR, "ear.task_context"),
             (PROCESSOR, CORE, "demo.processor"),
             (CORE, REPORT, "ear.context"),
             (REPORT, CORE, "ear.reports"),

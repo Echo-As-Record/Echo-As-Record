@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import queue
+import shutil
 import socket
 import subprocess
 import sys
@@ -17,6 +18,9 @@ from uuid import uuid7
 
 import httpx2
 
+from src.ear_core.config import load_config
+from src.ear_core.database import Database, open_database
+from src.ear_core.modules.installation import requirements, upgrade_builtin
 from tests.integration.server import module, postgres, processor_access
 from tests.support import new_test_database
 from tests.test_auth import ACCOUNT, CREDENTIALS, LOGIN, REGISTER, bearer
@@ -29,6 +33,16 @@ ROOT_DIR = Path(__file__).resolve().parents[2]
 CORE = "ear.core.main"
 PROCESSOR = "demo.conversation.main"
 API = "/api/dev0-1"
+
+
+def upgrade_conversation(db: Database, packages: Path) -> None:
+    # 新库仍有 v4 的固定安装行。只把这份安装显式切换到 Tenon 使用的同一成品。
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT app_revision FROM module_installations WHERE id = %s", (PROCESSOR,)
+        ).fetchone()
+    assert row is not None
+    upgrade_builtin(db, packages / "conversation", row["app_revision"])
 
 
 class Console:
@@ -196,18 +210,24 @@ def exercise(cli: list[str], port: int, instance: str) -> None:
             )
             zero = wait_task(client, upload(client, conversation("tool")), "succeeded")
             assert zero["result_count"] == 0
-            invalid = wait_task(client, upload(client, b"not-json"), "failed")
+            for bad in (b"not-json", payload.replace(b"synthetic", b"\xff")):
+                invalid = wait_task(client, upload(client, bad), "failed")
+                assert (
+                    invalid["failure"] == "invalid-input"
+                    and invalid["result_count"] is None
+                )
+            # 合法 UTF-8 恰好 128 KiB 可处理；多一个空格依然是合法 JSON，但字节超限。
+            boundary = payload.replace(b"synthetic", "合成".encode()).ljust(128 * 1024)
             assert (
-                invalid["failure"] == "invalid-input"
-                and invalid["result_count"] is None
+                wait_task(client, upload(client, boundary), "succeeded")["result_count"]
+                == 2
             )
-            too_large = wait_task(
-                client, upload(client, b"x" * (128 * 1024 + 1)), "failed"
-            )
-            assert (
-                too_large["failure"] == "input-too-large"
-                and too_large["result_count"] is None
-            )
+            for oversized in (boundary + b" ", b"x" * (128 * 1024 + 1)):
+                too_large = wait_task(client, upload(client, oversized), "failed")
+                assert (
+                    too_large["failure"] == "input-too-large"
+                    and too_large["result_count"] is None
+                )
             host.command(f"revoke {CORE} consume demo.processor")
             # 与停进程分开验证：提供者仍 Ready，给绑定变更和任务扫描留下一个完整窗口。
             host.wait(CORE, "Ready")
@@ -275,7 +295,9 @@ def exercise_failure(cli: list[str], port: int, instance: str, gate: Path) -> No
         payload = conversation("user", "assistant")
         url = upload(client, payload)
         failed = wait_task(client, url, "failed")
-        assert failed["failure"] == "processor-unavailable" and failed["attempts"] == 1
+        assert (gate / "crashed").is_file()
+        assert failed["failure"] == "processor-unavailable", failed["failure"]
+        assert failed["attempts"] == 1
         host.wait(PROCESSOR, "Ready")
         assert wait_task(client, url, "failed") == failed
         retry = {
@@ -294,7 +316,12 @@ def exercise_failure(cli: list[str], port: int, instance: str, gate: Path) -> No
         cancelled = wait_task(client, url, "cancelled")
         assert cancelled["id"] == failed["id"] and cancelled["attempts"] == 2
         processor_access(client, PROCESSOR, True)
-        # 后一个任务成功返回意味着串行的上一个结果已经完成处理，不能只在释放前断言。
+        # 在新任务启动前证明旧计算确实产生了迟到结果，不能只在释放前断言。
+        deadline = time.monotonic() + 8
+        while not (gate / "extracted").is_file():
+            if time.monotonic() > deadline:
+                raise RuntimeError("撤权后未产生预期的迟到结果")
+            time.sleep(0.03)
         fresh = wait_task(client, upload(client, payload), "succeeded")
         assert fresh["result_count"] == 2
         assert wait_task(client, url, "cancelled") == cancelled
@@ -312,7 +339,6 @@ def exercise_failure(cli: list[str], port: int, instance: str, gate: Path) -> No
 
 def scenario(binary: Path, root: Path, socket_dir: Path, *, faults: bool) -> None:
     packages = root / "packages"
-    build(packages)
     runtime = root / "runtime"
     cli = [str(binary), "--root", str(runtime)]
 
@@ -323,9 +349,19 @@ def scenario(binary: Path, root: Path, socket_dir: Path, *, faults: bool) -> Non
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     gate = root / "fault-gate"
+    source = None
     if faults:
         gate.mkdir()
-        with (packages / "conversation" / "conversation_processor.py").open(
+        # 故障版先在临时源码目录合成，再正常装配签发；不改已签发的成品。
+        source = root / "conversation-source"
+        source.mkdir(mode=0o700)
+        for file in (
+            "package.toml",
+            "conversation_processor.py",
+            "tenon_conversation.py",
+        ):
+            shutil.copyfile(ROOT_DIR / "modules/conversation" / file, source / file)
+        with (source / "conversation_processor.py").open(
             "a", encoding="utf-8"
         ) as stream:
             stream.write(f"""
@@ -342,8 +378,11 @@ def extract(source):
     while not (gate/'release').exists():
         if time.monotonic()>end: raise ValueError
         time.sleep(0.02)
-    return _real(source)
+    rows=_real(source)
+    (gate/'extracted').touch()
+    return rows
 """)
+    build(packages, conversation_source=source)
     config = root / "synthetic.toml"
     dsn = new_test_database(socket_dir)
     config.write_text(
@@ -354,6 +393,7 @@ def extract(source):
         subprocess.check_output(
             [
                 sys.executable,
+                "-B",
                 str(ROOT_DIR / "main.py"),
                 "--config",
                 str(config),
@@ -376,8 +416,16 @@ def extract(source):
         (runtime / "config" / f"{CORE}.toml").write_text(
             f"config_path = {json.dumps(str(config))}\n", encoding="utf-8"
         )
-        manage("grant", CORE, "provide", "ear.processing")
-        manage("grant", PROCESSOR, "consume", "ear.processing")
+        storage = load_config(config).storage
+        assert storage is not None
+        db = open_database(storage, root)
+        assert str(db.instance_id) == instance
+        upgrade_conversation(db, packages)
+        supplement = root / "requires.toml"
+        supplement.write_text(requirements(db), encoding="utf-8")
+        manage("set-requires", CORE, str(supplement))
+        manage("grant", CORE, "provide", "ear.task_context")
+        manage("grant", PROCESSOR, "consume", "ear.task_context")
         manage("grant", CORE, "consume", "demo.processor")
         manage("enable", CORE)
         manage("enable", PROCESSOR)

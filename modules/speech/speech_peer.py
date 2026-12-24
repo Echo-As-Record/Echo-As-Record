@@ -249,6 +249,9 @@ class SpeechSlot:
                         start, model, index, (part.first_frame, part.after_frame), turn
                     )
                 )
+            # 首窗自身的顺序、重复项和总量也要在向对端交付下一窗之前检查。
+            if index + 1 < len(parts):
+                validate(rows, start, model, part.after_frame, voiced)
             peer_index += 1
         validate(rows, start, model, parts[-1].after_frame, voiced)
         self._batches += 1

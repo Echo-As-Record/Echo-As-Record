@@ -3,20 +3,20 @@ manifest_version = 1
 [package]
 namespace = "demo"
 id = "speech"
-version = "0.1.0"
+version = "0.2.0"
 
 [[modules]]
 id = "main"
 name = "语音转写（短录音）"
-version = "0.1.0"
+version = "0.2.0"
 protocol = "1.0"
 command = ["./run"]
 
 [modules.provides]
-"demo.speech" = ["1.0"]
+"demo.speech" = ["2.0"]
 
 [[modules.requires]]
-service = "ear.speech_input"
+service = "ear.task_context"
 version = "1.0"
 optional = false
 
@@ -26,7 +26,9 @@ role = "processor"
 
 [modules.extensions.ear.processor]
 service = "demo.speech"
-version = "1.0"
+version = "2.0"
+task_protocol = "1.0"
+context_fields = ["scope", "device_capture"]
 inputs = [
     { type = "audio", unformatted = true, media_types = ["audio/mp4", "audio/wav"] },
 ]

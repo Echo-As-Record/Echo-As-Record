@@ -113,7 +113,9 @@ class ProcessorStageTest(TestCase):
     ) -> None:
         with (Path(__file__).resolve().parents[1] / "package.toml").open("rb") as file:
             (core,) = tomllib.load(file)["modules"]
-        reserved = set(core["provides"]) | {r["service"] for r in core["requires"]}
+        reserved = set(core["provides"]) | {
+            r["service"] for r in core.get("requires", [])
+        }
         self.assertIn("ear.task_context", reserved)
         app = prepare(self.base / "app")
         originals = {
