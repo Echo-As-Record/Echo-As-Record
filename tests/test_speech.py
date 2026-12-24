@@ -220,6 +220,21 @@ sys.exit({exit_code})
 
 
 class SpeechRegistrationTests(UploadCase):
+    def test_sdk_files_are_paired_and_covered_by_delivery(self) -> None:
+        pkg = speech_package(self.base)
+        sdk = pkg / "tenon_sdk.py"
+        sdk.write_bytes(sdk.read_bytes() + b"\n# modified after assembly\n")
+        with self.assertRaisesRegex(ValueError, "invalid audio delivery"):
+            register_speech(self.db, pkg)
+        # 只拷贝正常交付的一部分；不能把缺许可证的新包当成旧包登记。
+        partial = self.base / "partial"
+        partial.mkdir()
+        for file in pkg.iterdir():
+            if file.name != "TENON-LICENSE":
+                (partial / file.name).write_bytes(file.read_bytes())
+        with self.assertRaisesRegex(ValueError, "unexpected audio package layout"):
+            register_speech(self.db, partial)
+
     def test_format_conflict_rolls_back_installation(self) -> None:
         pkg = speech_package(self.base)
         with self.db.connect() as conn:

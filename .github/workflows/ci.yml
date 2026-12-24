@@ -64,10 +64,10 @@ jobs:
       - uses: astral-sh/setup-uv@v10.3.3
         with:
           version: '0.13.6'
-      - name: Build pinned public Tenon M9 (no deployment credentials)
-        env:
-          TENON_REV: 73e655823b8fc178b4cf33254bab43d500bbdc90
+      - name: Build the public Tenon host at the SDK revision
         run: |
+          TENON_REV=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["tool"]["uv"]["sources"]["tenon-module-sdk"]["rev"])')
+          [[ "$TENON_REV" =~ ^[0-9a-f]{40}$ ]]
           git init -q "$RUNNER_TEMP/host"
           cd "$RUNNER_TEMP/host"
           git fetch --depth=1 https://github.com/Echo-As-Record/tenon-host.git "$TENON_REV"

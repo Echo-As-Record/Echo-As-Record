@@ -29,6 +29,8 @@ class PackagingTest(unittest.TestCase):
                     "run",
                     "package.toml",
                     "tenon_rpc.py",
+                    "tenon_sdk.py",
+                    "TENON-LICENSE",
                     "tenon_conversation.py",
                     "conversation_processor.py",
                 },
@@ -77,7 +79,8 @@ from pathlib import Path
 from src.ear_core import tenon, server, database
 from modules.speech import speech_contract
 from src import tenon_rpc
-for module in (tenon, server, database, speech_contract, tenon_rpc):
+import tenon_sdk
+for module in (tenon, server, database, speech_contract, tenon_rpc, tenon_sdk):
     assert Path(module.__file__).resolve().is_relative_to(Path.cwd())
 assert '/info' in server.app.openapi()['paths']
 """
@@ -144,7 +147,7 @@ class LinkTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await self.link.read()
         with self.assertRaises(ValueError):
-            encode({"result": "x" * LIMIT})
+            encode({"id": 1, "result": "x" * LIMIT})
 
     async def test_nested_parent_and_timeout_cancel_only_original(self) -> None:
         sent: list[Frame] = []
@@ -161,6 +164,36 @@ class LinkTest(unittest.IsolatedAsyncioTestCase):
                 await self.link.request("test", {}, timeout=0.02)
         self.assertEqual(sent[-1], {"method": "tenon.cancel", "params": {"id": 2}})
         self.assertEqual(self.link.pending, {})
+
+    async def test_ear_limits_sdk_results_and_public_errors(self) -> None:
+        for reply, expected in (
+            ({"result": 42}, "invalid-result"),
+            (
+                {"error": {"code": -32020, "data": {"type": "revision-conflict"}}},
+                "revision-conflict",
+            ),
+            (
+                {"error": {"code": -32020, "data": {"type": "demo.private"}}},
+                "processor-unavailable",
+            ),
+            (
+                {"error": {"code": -32003, "data": {"type": "revision-conflict"}}},
+                "processor-unavailable",
+            ),
+            ({"error": {"code": -32004}}, "interrupted"),
+        ):
+
+            async def answer(frame: Frame, response: Frame = reply) -> None:
+                self.link.pending[frame["id"]].set_result(
+                    {"id": frame["id"], **response}
+                )
+
+            with (
+                patch.object(self.link, "send", side_effect=answer),
+                self.assertRaises(Rejected) as ctx,
+            ):
+                await self.link.call("original", "process", {})
+            self.assertEqual(ctx.exception.kind, expected)
 
     async def test_ticket_is_single_use_bound_and_not_an_account_selector(self) -> None:
         claim = MagicMock(spec=Claim, task=MagicMock())

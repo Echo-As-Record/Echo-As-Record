@@ -1,6 +1,7 @@
 """在新的输出目录装配本地源码包；不读取实例配置，也不安装或启动服务。"""
 
 import argparse
+import importlib.metadata
 import json
 import secrets
 import shlex
@@ -70,7 +71,20 @@ def _copy_files(source: Path, target: Path, files: tuple[str, ...]) -> None:
         shutil.copyfile(source / name, dest)
 
 
+def _bundle_sdk(target: Path) -> None:
+    # 从当前受锁定的安装包提取实现和许可证；不扫描 site-packages，也不依赖运行时联网。
+    dist = importlib.metadata.distribution("tenon-module-sdk")
+    files = dist.files or []
+    (source,) = [f for f in files if str(f) == "tenon_sdk/__init__.py"]
+    (license_file,) = [
+        f for f in files if str(f).endswith(".dist-info/licenses/LICENSE")
+    ]
+    shutil.copyfile(source.locate(), target / "tenon_sdk.py")
+    shutil.copyfile(license_file.locate(), target / "TENON-LICENSE")
+
+
 def _runner(target: Path, entry: str, *, core: bool = False) -> None:
+    _bundle_sdk(target)
     # 不 resolve venv 解释器；只有 Core 需要 site-packages。
     flags = "-B -E -s -u" if core else "-B -E -S -u"
     runner = target / "run"
