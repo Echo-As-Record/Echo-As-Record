@@ -60,6 +60,24 @@ class ApiContractTest(unittest.TestCase):
         ):
             self.assertEqual(field["maximum"], 2**63 - 1)
 
+    def test_only_legacy_processor_access_is_deprecated(self) -> None:
+        schema = app.openapi()
+        paths = schema["paths"]
+        legacy = paths["/api/dev0-1/processors/{processor_id}/access"]
+        for method in ("get", "put"):
+            self.assertTrue(legacy[method]["deprecated"])
+            self.assertIn("/modules", legacy[method]["description"])
+        for path, method in (
+            ("/modules", "get"),
+            ("/modules/{installation_id}/access", "put"),
+            ("/raw-data/{raw_data_id}/processing/{processor_id}", "post"),
+        ):
+            self.assertFalse(paths["/api/dev0-1" + path][method].get("deprecated"))
+        run = schema["components"]["schemas"]["RunRequest"]["properties"]
+        revisions = run["policy_revision"]["anyOf"]
+        self.assertTrue(any(r.get("format") == "uuid7" for r in revisions))
+        self.assertTrue(any(r.get("pattern") == "^[0-9a-f]{64}$" for r in revisions))
+
     def test_upload_and_download_contract(self) -> None:
         schema = app.openapi()
         item = "/api/dev0-1/raw-data/{raw_data_id}"

@@ -1,4 +1,4 @@
-"""G2 离线边界。真实受限 FFmpeg 的完整验证另见 segments_integration.py。"""
+"""离线解码和窗口边界。真实受限 FFmpeg 的完整验证另见 audio_integration.py。"""
 
 import asyncio
 import io
@@ -10,36 +10,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 from threading import Event
 from unittest import IsolatedAsyncioTestCase, TestCase
-from unittest.mock import MagicMock, patch
 
-from app_deploy import register_audio, register_segments
 from audio_container import aac_track, mp4_boxes, wav_track
 from audio_decoder import InvalidAudio, Tools, decode, decode_async
-from audio_layout import (
-    FORMAT,
-    MAX_INPUT,
-    MAX_SECONDS,
-    RATE,
-    STEP,
-    TEMPLATE,
-    duration,
-    instant,
-    layout,
-    ranges,
-    schema,
-)
-from database import Database
-from processing import AUDIO, SEGMENTS, Access, access
-from processing_stream import Attempt
-from processing_worker import Claim
-from raw_models import RawData
-from record_format import render_content
-from record_storage import register_format
-from segments_integration import ORIGIN, tone
-from tenon_packages import build_audio, build_segments
-from tenon_rpc import Frame, Link, Rejected
-from test_raw_api import UploadCase
-from test_streams import metadata, synthetic
+from audio_integration import tone
+from audio_layout import MAX_INPUT, MAX_SECONDS, RATE, STEP, duration, ranges
+from tenon_rpc import Frame
 
 
 class LayoutTests(TestCase):
@@ -66,18 +42,9 @@ class LayoutTests(TestCase):
             ranges(STEP + 1), [(0, STEP + 1 - RATE), (STEP + 1 - RATE, STEP + 1)]
         )
 
-    def test_one_absolute_clock_across_day_boundary(self) -> None:
+    def test_frame_duration_rounds_to_nearest_even_microsecond(self) -> None:
         self.assertEqual(duration(1), timedelta(microseconds=62))
         self.assertEqual(duration(3), timedelta(microseconds=188))
-        data = layout(ORIGIN, STEP * 2 + 4000)
-        windows = data["segments"]
-        self.assertEqual(windows[0]["ended_at"], "2026-12-24T00:00:15.123456Z")
-        self.assertEqual(windows[-1]["ended_at"], "2026-12-24T00:00:45.373456Z")
-        self.assertEqual(windows[1]["ended_at"], windows[2]["started_at"])
-        self.assertIn("3 段", render_content(schema(), TEMPLATE, data))
-        data["pcm"] = "not allowed"
-        with self.assertRaises(ValueError):
-            render_content(schema(), TEMPLATE, data)
 
     def test_wav_extent_and_forged_lengths(self) -> None:
         valid = tone(RATE)
@@ -263,136 +230,14 @@ sys.stdout.buffer.write(bytes(32000))""")
                 await task
         self.assertFalse((Path("/proc") / pid).exists())
 
-
-class ReceiptTests(IsolatedAsyncioTestCase):
-    def attempt(self, raw: RawData) -> Attempt:
-        link = Link(asyncio.StreamReader(), "demo.processor", "demo.conversation.main")
-        link.refresh(
-            {
-                "service": SEGMENTS.service,
-                "revision": 1,
-                "bindings": [{"provider": SEGMENTS.id, "id": "ok", "version": "1.0"}],
-            }
-        )
-        job = Attempt(
-            MagicMock(spec=Database), link, MagicMock(spec=Claim), "ok", raw, SEGMENTS
-        )
-        job.position = raw.file_size_bytes
-        job.instance = "worker"
-        job.started.set()
-        return job
-
-    def test_layout_recomputed_and_identity_rejected(self) -> None:
-        raw = synthetic(b"x")
-        job = self.attempt(raw)
-        job.decoding = True
-        row: Frame = {
-            "type": "audio_layout",
-            "format": FORMAT,
-            "evidence": "computed",
-            "started_at": instant(raw.started_at),
-            "ended_at": instant(raw.started_at + duration(RATE)),
-            "data": layout(raw.started_at, RATE),
-        }
-        args: Frame = {
-            "handle": job.handle,
-            "size": 1,
-            "sha256": raw.sha256,
-            "records": [row],
-        }
-        self.assertEqual(job.validate(args), [row])
-        for altered in (
-            {"evidence": "user_stated"},
-            {"producer": "other"},
-            {"type": "audio_integrity"},
-            {"ended_at": None},
-            {"data": row["data"] | {"segment_count": True}},
-            {"data": row["data"] | {"segments": []}},
-        ):
-            with self.assertRaises(ValueError):
-                job.validate(args | {"records": [row | altered]})
-        job.decoding = False
-        with self.assertRaises(ValueError):
-            job.validate(args)
-
-    async def test_authorize_decode_once_on_correct_route_after_digest(self) -> None:
-        raw = synthetic(b"x")
-        job = self.attempt(raw)
-        args: Frame = {"handle": job.handle, "size": 1, "sha256": raw.sha256}
-        request: Frame = {
-            "service": "ear.decode_input",
-            "version": "1.0",
-            "method": "decode",
-            "caller": {"module": SEGMENTS.id, "instance": "worker"},
-            "arguments": args,
-        }
-        with patch("processing_stream.stream_authorized", return_value=True):
-            for wrong in (
-                {"service": "ear.streams"},
-                {"caller": {"module": AUDIO.id, "instance": "worker"}},
-            ):
-                with self.assertRaises(Rejected):
-                    await job.invoke(request | wrong)
-            self.assertEqual(await job.invoke(request), {"admitted": True})
-            with self.assertRaises(Rejected):
-                await job.invoke(request)
-            other = self.attempt(raw)
-            with self.assertRaises(Rejected):
-                await other.invoke(
-                    request
-                    | {"arguments": args | {"handle": other.handle, "sha256": "0" * 64}}
-                )
-            self.assertTrue(other.closed)
-
-
-class RegistrationTests(UploadCase):
-    def setUp(self) -> None:
-        super().setUp()
-        self.bundle = self.base / "segments"
-        for name in ("ffmpeg", "ffprobe"):
-            p = self.base / name
-            p.write_text(
-                '#!/bin/sh\necho "Supported file protocols: Input: fd pipe Output: fd pipe"\n'
-            )
-            p.chmod(0o700)
-        build_segments(self.bundle, self.base)
-
-    def test_format_conflict_rolls_back_installation(self) -> None:
-        with self.db.connect() as conn:
-            register_format(conn, FORMAT, schema(), "other")
-        with self.assertRaises(ValueError):
-            register_segments(self.db, self.bundle)
-        with self.db.connect() as conn:
-            self.assertIsNone(
-                conn.execute(
-                    "SELECT id FROM module_installations WHERE id=%s", (SEGMENTS.id,)
-                ).fetchone()
-            )
-
-    def test_integrity_grant_does_not_enable_decoder(self) -> None:
-        probe = self.base / "probe"
-        build_audio(probe)
-        register_audio(self.db, probe)
-        access(self.db, 1, AUDIO, Access(enabled=True, policy_revision=None))
-        register_segments(self.db, self.bundle)
-        self.assertFalse(access(self.db, 1, SEGMENTS).enabled)
-        self.put(metadata(b"fixture"), b"fixture").raise_for_status()
-        with self.db.connect() as conn:
-            self.assertEqual(
-                [
-                    row["processor"]
-                    for row in conn.execute("SELECT processor FROM processing_tasks")
-                ],
-                [AUDIO.id],
-            )
-        with self.assertRaises(ValueError):
-            register_audio(self.db, self.bundle)
-
     def test_binary_pin_and_protocols_checked(self) -> None:
-        tools = Tools(self.base / "ffmpeg", self.base / "ffprobe")
-        pins = tools.pin()
-        tools.ffmpeg.write_text("#!/bin/sh\necho file\n")
+        self.stub('print("Supported file protocols: Input: fd pipe Output: fd pipe")')
+        self.tools.ffprobe.write_bytes(self.tools.ffmpeg.read_bytes())
+        self.tools.ffprobe.chmod(0o700)
+        pins = self.tools.pin()
+        self.tools.verify(pins)
+        self.stub('print("file")')
         with self.assertRaises(ValueError):
-            tools.verify(pins)
+            self.tools.verify(pins)
         with self.assertRaises(ValueError):
-            tools.verify(tools.pin())
+            self.tools.verify(self.tools.pin())

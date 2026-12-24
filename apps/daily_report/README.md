@@ -4,7 +4,7 @@
 
 ## 从上传到展示
 
-使用 [Tenon #11 的 `6443c1c`](https://github.com/Echo-As-Record/tenon-host/commit/6443c1c8ba81f34c342a54c38241267248acc1f8)、Linux、Rust 1.91.1、Python 3.14、系统 IANA 时区库、uv、本机 Docker 和 `postgres:17-alpine`。先在宿主仓库 `CARGO_BUILD_JOBS=1 cargo build --locked`。从 Ear 仓库根执行：
+使用 [CI 固定的 Tenon M9](../../tenon/README.md#复现)、Linux、Rust 1.91.1、Python 3.14、系统 IANA 时区库、uv、本机 Docker 和 `postgres:17-alpine`。先在宿主仓库 `CARGO_BUILD_JOBS=1 cargo build --locked`。从 Ear 仓库根执行：
 
 ```sh
 uv sync --locked
@@ -21,7 +21,7 @@ uv run --locked python report_integration.py --tenon /path/to/tenon-host/target/
 
 ## 应用交付与升级
 
-`uv run --locked python tenon_packages.py /path/to/new-report --daily-only` 只装配日报。也可用 `--examples` 与 Core、处理器及曲单一起装配。输出成品已包含随机交付证明，禁止上传到 Git 或重复 `stage`。具体安装和审批见[应用网关](../../tenon/apps.md)。包内只复制 [应用代码](service.py)、[事务与任务状态](store.py)、[本地摘录器](selection.py)、[静态页面](report.page.json)、[清单](package.toml)、通用文档操作和 RPC 适配器；不复制数据库配置、账号令牌、个人材料或其他 App。
+`uv run --locked python tenon_packages.py /path/to/new-report --daily-only` 只装配日报。也可用 `--daily` 与 Core、对话处理器一起装配。输出成品已包含随机交付证明，禁止上传到 Git 或重复 `stage`。具体安装和审批见[应用网关](../../tenon/apps.md)。包内只复制 [应用代码](service.py)、[事务与任务状态](store.py)、[本地摘录器](selection.py)、[静态页面](report.page.json)、[清单](package.toml)、通用文档操作和 RPC 适配器；不复制数据库配置、账号令牌、个人材料或其他 App。
 
 从 E 的同步示例升级时，先核对备份、停服并确认没有旧写者。须先使用支持任务资格的 Core，匹配本次交付的 App、依赖与授权。连续升级保留模块身份、用户分区、`documents.sqlite3` 中现有文档、ID 占用与未过期回执；App 首次打开时增加私有 `generations` 表。Core 仍是存储版本 4，不增加通用业务任务表。用新的 `app_revision` 重新加载页面；不要在旧版上直接打开未经验证的新私有库。若要恢复，请使用已核对的成套备份，单独保全升级后的新写入。
 

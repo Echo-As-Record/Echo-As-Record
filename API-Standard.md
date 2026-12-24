@@ -232,7 +232,7 @@
 
 - `id`：创建方生成的稳定 UUIDv7，不复用原始数据 ID。`user_id`：当前归属。`raw_data_id`：一份来源的 UUIDv7，仅供追溯，不保证原件仍存在或可读取，不触发重算或级联删除。
 - `started_at`、可空 `ended_at`：事件时刻或区间，同原始数据的时间规则。可空 `timezone` 为事件发生时的 IANA 时区名。`created_at`、`updated_at`：服务端创建、最后写入的绝对时间，不作为并发写入条件。
-- `producer`、`producer_version`：最初生产模块 ID 和版本字符串，用户编辑不改变。可空 `processing_id` 为处理批次 UUIDv7，不是任务状态；基础记录为 `null`。开发预览 0.1 的 `batch_id` 是模拟字段，不是这里的第二个字段。
+- `producer`、`producer_version`：最初生产模块 ID 和版本字符串，用户编辑不改变。可空 `processing_id` 为处理批次 UUIDv7，不是任务状态；基础记录为 `null`。
 - `type`：开放的 `snake_case` 类型，最多 64 字符，保留 `base`。`evidence` 描述当前内容：`observed` 直接观察、`computed` 确定性计算、`inferred` 推断、`user_stated` 用户陈述或修改。它不是置信度或真实性背书。
 - `content`：非空、非全空白的纯文本，禁 NUL，最多 64 KiB UTF-8。`format` 与 `data` 要么均为 `null`，要么为不可变格式名（`命名空间.名称.v主版本号`）和 JSON 对象。不了解格式时仍可显示正文，不能把正文当作代码或 HTML。
 - `revision`：服务端生成的 UUIDv7 写入修订，仅用于相等比较，不推断时间或先后。首次交付的冲突规则待两端联调复核。
@@ -270,31 +270,31 @@ Content-Type: application/json
 
 ### 处理任务
 
-以下路径均以 `/api/dev0-1` 为前缀，使用当前用户 Bearer。请从模块目录发现已登记的处理器；`demo.conversation.main` 处理合成对话，`demo.audio.main` 校验音频原件的字节一致性，`demo.segments.main` 解码分段，`demo.speech.main` 为独立的短录音转写适配。只提供账号级处理开关与任务管理，不允许客户端指定任务所属用户、领取任务、提交记录或选择任意可执行程序。第三方模块不得使用用户令牌。此开关不是应用授权或通用安装协议。
+以下路径均以 `/api/dev0-1` 为前缀，使用当前用户 Bearer。用户不能指定任务所属用户、领取任务、提交记录或选择任意可执行程序。第三方模块不得使用用户令牌。
+
+**通过[模块目录与授权](#目录与授权)管理处理器。** 从 `GET /modules` 选择 `role=processor` 的条目。用 `installation_id` 读写该项授权；下表任务路径的 `processor_id` 用条目的 `id`（完整模块名），不是安装 UUID。首次启用时 `PUT /modules/{installation_id}/access` 提交 `enabled=true`、`base_policy_revision`（来自该目录项的 `policy_revision`）和空数组 `granted_permissions`、`granted_scope_ids`。以后手工提交任务使用启用后返回的 `policy_revision`，不解析、不转换。
+
+兼容旧客户端：`GET`、`PUT /processors/{processor_id}/access` **已弃用**。旧接口仍使用 `enabled` 和 UUIDv7 `policy_revision`（未设置时为 `null`），与模块接口共用同一开关。两种授权写入各自使用本接口读到的修订；手工提交任务兼容旧修订。切换入口时先重读，不沿用旧授权表单。
 
 | 方法与相对路径 | `200` 响应和作用 |
 |---|---|
-| `GET /processors/{processor_id}/access` | 读取开关，初始 `{"enabled":false,"policy_revision":null}`。 |
-| `PUT /processors/{processor_id}/access` | 提交上述两字段，返回当前开关和策略修订。修订为服务端 UUIDv7，未设置时为 `null`。修改必须基于所见修订。 |
 | `GET /raw-data/{raw_data_id}/processing/{processor_id}` | `{"latest":null}` 表示尚无任务，否则 `latest` 是最近**创建**的批次，不是最后结束的批次。 |
 | `POST /raw-data/{raw_data_id}/processing/{processor_id}` | 用户要求新批次或显式重试，返回批次当前状态；不等待解析，不等于处理成功。 |
 | `GET /processing/{processing_id}` | 读取指定批次状态。可在停用后核对历史任务。 |
 
-首次启用的 JSON 为 `{"enabled":true,"policy_revision":null}`。每个处理器独立启用，只授权处理此后首次收到的匹配原件，不是全库读取授权。用户主动重新处理可选历史来源。停用取消排队及尚未提交的执行资格，不删除记录；重新启用不会续跑旧任务。升级或启用不会自动补扫。
+每个处理器独立启用，只授权处理此后首次收到的匹配原件，不是全库读取授权。用户主动重新处理可选历史来源。停用取消排队及尚未提交的执行资格，不删除记录；重新启用不会续跑旧任务。升级或启用不会自动补扫。
 
-- `demo.audio.main`：仅当 `type=audio`、`format=null`、`media_type` 为 `audio/mp4` 或 `audio/wav` 时匹配，`null` 不是通配符。处理上限为实例上传上限与 512 MiB 中的较小值。空原件处理失败，不改变上传回执。当前[校验模块](tenon/streams.md)核对长度和摘要，正常产生一条 `audio_integrity`、`evidence=computed` 的记录，沿用原始数据的起止时间和可空时区。**不表示音轨有效，不是转写文本**，不调用模型。未登记的处理器返回 404，无合格绑定时新任务排队。
-- `demo.segments.main`：与校验模块相同的类型、格式和媒体匹配，独立开关和批次。仅支持单音轨 AAC-LC M4A/MP4 或 PCM16 WAV、16–48 kHz、单/双声道，要求 `ended_at` 非空。上限取实例上传上限与 128 MiB 的较小值，时长 1 秒到 31 分钟。成功只产生一条 `audio_layout` / `computed` / `demo.audio_layout.v1` 结构化记录，**不是转写**。`data.segments` 的 `first_frame` 含、`after_frame` 不含，按 16 kHz 归一化帧计数，含绝对 `started_at`、`ended_at`。结束时间由实际呈现帧数决定，允许与原件采集时间有小幅偏差；[完整结构与容差](tenon/segments.md)。客户端不支持该格式时只显示正文，不用正文覆盖结构化数据。
-- `demo.speech.main`：独立安装和授权，匹配 G2 的输入类型，实际解码时长限 1–60 秒，超限不截断。读取 `GET /records?processing_id=…` 的全部页面。每条 `speech` 记录为 `demo.speech.v1` 结构化结果，`content` 来自 `data.text`，初始 `evidence=inferred`。`data.first_frame` 含、`data.after_frame` 不含，按原件归一化 16 kHz 帧计数，`data.model` 为模型标记；`data.speaker` 只在同批次的同一个 `data.window` 内有效，不能当成用户或声纹身份。全零窗允许零条，非全零窗的部分或空回复整批失败。支持编辑时请提交完整 `data` 和原修订，用户修改后为 `user_stated`。详见[授权与限制](tenon/speech/README.md)。
-- `demo.conversation.main`：仅当 `type=agent_conversation` 且 `format=demo.conversation.v1` 时匹配。对照片段是仅供开发的 UTF-8 JSON，最多 100 条消息。单次本地执行器支持最多 1 MiB；[Tenon 开发适配器](tenon/README.md)仅传递不超过 128 KiB 的小型文本片段。超出执行器上限的匹配任务返回 `input-too-large`，不改变上传回执。Tenon 服务暂无有效绑定时任务保持排队。严格匹配[预览合成格式](https://github.com/Echo-As-Record/Echo-As-Record/blob/810269f5550f90edd7644f9d2fc62fc3f8c40a08/developer-preview/schemas/example-conversation.schema.json)，拒绝重复键和消息 ID，消息时间在片段 `[started_at,ended_at)` 内。仅输出用户、助手发言，忽略工具消息；不读取本机聊天目录。请只上传合成数据。
+- `demo.speech.main`：独立安装和授权，仅匹配 `type=audio`、`format=null` 且 `media_type` 为 `audio/mp4` 或 `audio/wav` 的原件。支持单音轨 AAC-LC M4A/MP4 和 PCM16 WAV，16–48 kHz、单/双声道；要求 `ended_at` 非空，文件不超过 128 MiB 和实例上限。实际解码时长限 1–60 秒，超限不截断。读取 `GET /records?processing_id=…` 的全部页面。每条 `speech` 记录为 `demo.speech.v1` 结构化结果，`content` 来自 `data.text`，初始 `evidence=inferred`。`data.first_frame` 含、`data.after_frame` 不含，按原件归一化 16 kHz 帧计数，`data.model` 为模型标记；`data.speaker` 只在同批次的同一个 `data.window` 内有效，不能当成用户或声纹身份。全零窗允许零条，非全零窗的部分或空回复整批失败。支持编辑时请提交完整 `data` 和原修订，用户修改后为 `user_stated`。详见[授权与限制](tenon/speech/README.md)。
+- `demo.conversation.main`：仅当 `type=agent_conversation` 且 `format=demo.conversation.v1` 时匹配。对照片段是仅供开发的 UTF-8 JSON，最多 100 条消息。[Tenon 开发适配器](tenon/README.md)仅传递不超过 128 KiB 的小型文本片段。超出执行器上限的匹配任务返回 `input-too-large`，不改变上传回执。Tenon 服务暂无有效绑定时任务保持排队。严格匹配[对话格式](conversation_processor.py)和下例字段，拒绝重复键和消息 ID，消息时间在片段 `[started_at,ended_at)` 内。仅输出用户、助手发言，忽略工具消息；不读取本机聊天目录。请只上传合成数据。
 
 ```json
 {"session_id":"synthetic","agent":"demo","timezone":"UTC","started_at":"2026-12-21T01:00:00Z","ended_at":"2026-12-21T01:01:00Z","messages":[{"id":"m1","role":"user","timestamp":"2026-12-21T01:00:01Z","content":"合成示例"}]}
 ```
 
-手工 `POST` 的三个字段均必填，例：
+手工 `POST` 的三个字段均必填。下例的 `policy_revision` 须换成模块实际返回值：
 
 ```json
-{"request_id":"019b0000-0000-7000-8000-000000000011","policy_revision":"019b0000-0000-7000-8000-000000000012","retry_processing_id":null}
+{"request_id":"019b0000-0000-7000-8000-000000000011","policy_revision":"a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3","retry_processing_id":null}
 ```
 
 - `request_id`：客户端为一次操作生成的新 UUIDv7；超时仅按**同账号、同路径、相同字段**原样重发。在当前授权下返回同一批次的当前状态，不重放执行。`policy_revision` 使用已启用时实际返回的值。`retry_processing_id=null` 新建批次；非空 UUIDv7 仅重试该来源、该处理器版本及同一策略修订下失败的批次，不改变批次 ID。新的显式尝试要用新的请求 ID。每个账号、来源、处理器同时最多一项排队或执行中任务。
@@ -313,11 +313,11 @@ Content-Type: application/json
 
 `id` 对应记录的 `processing_id`，`raw_data_id` 是唯一来源；两个名称字段锁定最初模块与版本。`status` 为 `queued`、`running`、`succeeded`、`failed` 或 `cancelled`；`attempts` 为累计领取次数。`created_at` 是首次排队时间，`updated_at` 是最近状态变更时间。仅成功时 `result_count` 为提交时的非负记录数，**零条也是成功**，不含基础记录，不随后续手改和删除变化。用 `GET /records?processing_id=…` 查看当前剩余记录。
 
-只有失败时 `failure` 为安全分类：`source-unavailable`、`input-too-large`、`invalid-input`、`processor-unavailable`、`processor-failed`、`invalid-result`、`interrupted`。Tenon 模式的 Core 周期性回收过期运行任务，不要求新任务或处理器在线；单次命令只处理对话队列。状态并非实时进度。失败、取消或过期尝试不会残留部分记录；不自动重试，原件和之前成功批次不受影响。
+只有失败时 `failure` 为安全分类：`source-unavailable`、`input-too-large`、`invalid-input`、`processor-unavailable`、`processor-failed`、`invalid-result`、`interrupted`。Tenon 模式的 Core 周期性回收过期运行任务，不要求新任务或处理器在线；独立 HTTP 进程不执行任务。状态并非实时进度。失败、取消或过期尝试不会残留部分记录；不自动重试，原件和之前成功批次不受影响。
 
 ### 功能模块与应用
 
-以下路径均省略 `/api/dev0-1`，使用当前用户 Bearer，不接受 `X-Preview-Account` 代替认证。先核对 `/info` 身份和 `normal` 模式；旧实例也可能支持同一版本但没有这些操作。目录、权限、页面和私有业务缓存全部按实例及账号隔离。
+以下路径均省略 `/api/dev0-1`，使用当前用户 Bearer。先核对 `/info` 身份和 `normal` 模式；旧实例也可能支持同一版本但没有这些操作。目录、权限、页面和私有业务缓存全部按实例及账号隔离。
 
 | 方法与相对路径 | 成功和重试 |
 |---|---|
@@ -329,9 +329,9 @@ Content-Type: application/json
 
 #### 目录与授权
 
-- `id` 为完整模块名，`role` 为 `app`、`processor` 或保留的 `collector`；`name` 和 `version` 为显示名及模块版本。此版登记已有参考处理器和显式发布的单 App 包；未实现通用采集器安装。`installation_id` 是安装 UUIDv7，重启和连续升级保留、重装更换。`app_revision` 是交付 UUIDv7，重交付更换，不能与业务文档修订混用。预览中的 `delivery-r1` 等并非这里的真实 ID。
+- `id` 为完整模块名，`role` 为 `app`、`processor` 或保留的 `collector`；`name` 和 `version` 为显示名及模块版本。此版登记已有参考处理器和显式发布的单 App 包；未实现通用采集器安装。`installation_id` 是安装 UUIDv7，重启和连续升级保留、重装更换。`app_revision` 是交付 UUIDv7，重交付更换，不能与业务文档修订混用。
 - `enabled` 是该用户的开关。`availability` 取 `available`、`partial`、`unavailable`，表示导出服务在该目标模块的绑定覆盖；它不是业务健康检查或数据许可。未连接 Tenon 时目录仍可读，业务不可用。`icon` 是是否有图标。仅应用返回 `ui`（变体到 `schema_version`、`requires`）和 `exports`（服务、版本、方法、`slots` 和 `needs`）。先按平台选择对应变体，无该变体时用 `default`，不要为绕过能力或授权错误改选其他页面。
-- `requested_permissions` 为可申请权限，`granted_permissions` 为本人已批准集合。`egress_scopes` 逐项列出 ID、目标、用途和数据类别，`granted_scope_ids` 是实际批准的范围。未知能力不授权。`policy_revision` 是不透明字符串，绑定账号和交付，只比较相等；每个已登记的处理器与其处理器入口共用一个开关，两个入口的修订表示不可互换。
+- `requested_permissions` 为可申请权限，`granted_permissions` 为本人已批准集合。`egress_scopes` 逐项列出 ID、目标、用途和数据类别，`granted_scope_ids` 是实际批准的范围。未知能力不授权。`policy_revision` 是不透明字符串，绑定账号和交付，只比较相等；处理器的手工任务请求直接使用模块修订，见[处理任务](#处理任务)。
 - `records.read` 是本账号**全部记录，含未来新增类型**，不是原件下载、修改或外发许可。`raw_data.read_metadata`、`raw_data.read_content`、`model.invoke`、`data.egress`、`background.run` 分别代表元信息、已知 ID 文件、模型、指定外发范围和主动后台工作，不互相推导。本阶段仅实际提供 App 的受控记录读取；其余为策略声明和存储，不表示已开放对应服务。
 
 添加时可不授予任何能力；下例中修订须换成刚读取的实际值。`enabled`、`base_policy_revision` 和 `granted_permissions` 必填，`granted_scope_ids` 省略表示空集合。两个集合均不可重复、不可超出当前声明。只有授予 `data.egress` 时才必须且可以提交非空范围。
@@ -378,7 +378,7 @@ Content-Type: application/json
 | `422` / `413` / `415` | 检查参数、保留字段、内容长度和媒体类型。 |
 | `429 overloaded` / `502 invalid-app-result` / `503 service-unavailable` / `504 deadline-exceeded` / 断线 | 请求可能已执行，保留原快照核对；不得假设没有写入，不能换新 ID 自动重发。 |
 
-[页面与请求描述](tenon/apps.md)沿用 Preview 的受限 `dated_list` 子集。示例应用将相同用户分区同一写请求的回执保留 24 小时，重放前仍检查当前授权。[阶段 F 的独立日报](#个人日报)对新生成请求返回 `202`。读取 `app_revision` 对应的页面与契约，不应沿用 E 版同步示例的完成判据。幂等窗口和生成方式由实际业务契约确定，网关不替所有 App 提供统一的去重保证。
+[页面与请求描述](tenon/apps.md)使用受限的 `dated_list` 子集。读取 `app_revision` 对应的页面与契约。[个人日报](#个人日报)对新生成请求返回 `202`，客户端应重读任务状态。幂等窗口和生成方式由实际业务契约确定，网关不替所有 App 提供统一的去重保证。
 
 #### 个人日报
 

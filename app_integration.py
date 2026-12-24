@@ -1,4 +1,4 @@
-"""阶段 E：真实 Tenon、回环 HTTP 与两份不同服务契约。所有数据和运行目录均为临时合成。"""
+"""真实 Tenon、回环 HTTP、日报与临时服务变体。所有数据和运行目录均为临时合成。"""
 
 import argparse
 import json
@@ -19,7 +19,7 @@ from config import StorageConfig
 from database import open_database
 from integration import postgres
 from tenon_integration import API, CORE, Console, running, upload
-from tenon_packages import build, build_examples
+from tenon_packages import build, build_daily
 from test_auth import ACCOUNT, CREDENTIALS, LOGIN, REGISTER, bearer
 from test_processing import conversation
 from test_support import new_test_database
@@ -217,7 +217,7 @@ def exercise(
     return load, updated
 
 
-def wait_apps(client: httpx2.Client, count: int = 2) -> list[Object]:
+def wait_apps(client: httpx2.Client, count: int = 1) -> list[Object]:
     end = time.monotonic() + 8
     while True:
         modules = client.get(MODULES).raise_for_status().json()["modules"]
@@ -234,7 +234,7 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
     packages = root / "packages"
     runtime = root / "runtime"
     build(packages)
-    build_examples(packages)
+    build_daily(packages / "report")
     cli = [str(binary), "--root", str(runtime)]
 
     def manage(*args: str) -> None:
@@ -256,7 +256,6 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
         for folder, package in (
             ("core", "ear.core"),
             ("report", "ear.daily_report"),
-            ("rehearsal", "demo.rehearsal"),
         ):
             manage("install", str(packages / folder), "--approve")
             installed.append(package)
@@ -270,14 +269,10 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
         manage("set-requires", CORE, str(supplement))
         manage("grant", CORE, "provide", "ear.context")
         manage("enable", CORE)
-        for module, service in (
-            ("ear.daily_report.main", "ear.reports"),
-            ("demo.rehearsal.main", "demo.setlists"),
-        ):
-            manage("grant", module, "consume", "ear.context")
-            manage("grant", module, "provide", service)
-            manage("grant", CORE, "consume", service)
-            manage("enable", module)
+        manage("grant", "ear.daily_report.main", "consume", "ear.context")
+        manage("grant", "ear.daily_report.main", "provide", "ear.reports")
+        manage("grant", CORE, "consume", "ear.reports")
+        manage("enable", "ear.daily_report.main")
         url = f"http://127.0.0.1:{port}"
         with (
             httpx2.Client(base_url=url, trust_env=False, timeout=10) as client,
@@ -290,76 +285,77 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
                 account(client, "alpha")
                 account(other, "beta")
                 upload(client, conversation("user"))
-                results = [exercise(client, other, m, host) for m in wait_apps(client)]
+                (report,) = wait_apps(client)
+                load, expected = exercise(client, other, report, host)
             with running(cli) as host:
                 host.wait(CORE, "Ready")
-                apps = wait_apps(client)
-                for m, (load, expected) in zip(apps, results, strict=True):
-                    page = page_for(client, m)
-                    doc = page["document"]["source"].split(".")[-1]
-                    assert (
-                        post(client, load)[doc] == expected
-                        and post(other, load)[doc] is None
-                    )
-                    delete = envelope(
-                        m,
-                        page,
-                        "delete",
-                        {
-                            "view.date": DAY,
-                            "data.id": expected["id"],
-                            "data.revision": expected["revision"],
-                        },
-                    )
-                    assert (
-                        post(client, delete)
-                        == post(client, delete)
-                        == {"deleted": True}
-                    )
-                    assert post(client, load)[doc] is None
+                (m,) = wait_apps(client)
+                page = page_for(client, m)
+                doc = page["document"]["source"].split(".")[-1]
+                assert (
+                    post(client, load)[doc] == expected
+                    and post(other, load)[doc] is None
+                )
+                delete = envelope(
+                    m,
+                    page,
+                    "delete",
+                    {
+                        "view.date": DAY,
+                        "data.id": expected["id"],
+                        "data.revision": expected["revision"],
+                    },
+                )
+                assert post(client, delete) == post(client, delete) == {"deleted": True}
+                assert post(client, load)[doc] is None
                 assert len(client.get(API + "/records").json()["items"]) == 1
                 print(
-                    "宿主重启后两个应用私有文档均保留；删除不影响 Core 记录。",
+                    "宿主重启后日报私有文档保留；删除不影响 Core 记录。",
                     flush=True,
                 )
             # Core 已安装并重启过。再装一个发布时未知的服务和一个同名但不同身份的提供者。
             novel = "demo.new_" + uuid7().hex
-            for name, svc in (("late", novel), ("parallel", "demo.setlists")):
+            for name, svc in (("late", novel), ("parallel", "ear.reports")):
                 source = root / name
                 shutil.copytree(
-                    packages / "rehearsal",
+                    packages / "report",
                     source,
                     ignore=shutil.ignore_patterns("ear-delivery.json"),
                 )
                 manifest = source / "package.toml"
                 manifest.write_text(
                     manifest.read_text()
-                    .replace('id = "rehearsal"', f'id = "{name}"')
-                    .replace("demo.setlists", svc)
+                    .replace('id = "daily_report"', f'id = "{name}"')
+                    .replace("ear.reports", svc)
                 )
-                page_path = source / "rehearsal.page.json"
-                page_path.write_text(
-                    page_path.read_text().replace("demo.setlists", svc)
+                # 只改临时副本的模块名和服务名，不在生产入口加入测试参数。
+                service = source / "apps/daily_report/service.py"
+                service.write_text(
+                    service.read_text()
+                    .replace("ear.daily_report.main", f"ear.{name}.main")
+                    .replace("ear.reports", svc)
                 )
+                page_path = source / "report.page.json"
+                page_path.write_text(page_path.read_text().replace("ear.reports", svc))
                 stage(source, packages / name)
                 manage("install", str(packages / name), "--approve")
-                installed.append("demo." + name)
+                installed.append("ear." + name)
                 publish(db, packages / name)
-                module = f"demo.{name}.main"
+                module = f"ear.{name}.main"
                 manage("grant", module, "consume", "ear.context")
                 manage("grant", module, "provide", svc)
                 manage("enable", module)
             deps = requirements(db)
-            assert deps.count("demo.setlists") == 1 and novel in deps
+            assert deps.count("ear.reports") == 1 and novel in deps
             supplement.write_text(deps, encoding="utf-8")
             manage("set-requires", CORE, str(supplement))
             manage("grant", CORE, "consume", novel)
             with running(cli) as host:
                 host.wait(CORE, "Ready")
-                current = {m["id"]: m for m in wait_apps(client, 4)}
-                exercise(client, other, current["demo.late.main"], host)
-                exercise(client, other, current["demo.parallel.main"], host)
-                assert post(client, results[0][0])["plan"] is None
+                current = {m["id"]: m for m in wait_apps(client, 3)}
+                exercise(client, other, current["ear.late.main"], host)
+                exercise(client, other, current["ear.parallel.main"], host)
+                assert post(client, load)[doc] is None
                 print(
                     "未重装 Core：新增随机服务可调用；同服务的另一模块没有接管原安装或文档。",
                     flush=True,
@@ -372,7 +368,7 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("验收时必须启用断言")
-    cli = argparse.ArgumentParser(description="两应用合成联调，不接受外部实例地址")
+    cli = argparse.ArgumentParser(description="应用网关合成联调，不接受外部实例地址")
     cli.add_argument("--tenon", required=True, type=Path)
     binary = cli.parse_args().tenon.resolve(strict=True)
     with TemporaryDirectory(prefix="ear-app-", dir="/tmp") as tmp:

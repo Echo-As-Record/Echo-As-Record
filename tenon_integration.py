@@ -17,7 +17,7 @@ from uuid import uuid7
 
 import httpx2
 
-from integration import postgres
+from integration import module, postgres, processor_access
 from tenon_packages import build
 from test_auth import ACCOUNT, CREDENTIALS, LOGIN, REGISTER, bearer
 from test_processing import conversation
@@ -27,7 +27,6 @@ from test_support import new_test_database
 CORE = "ear.core.main"
 PROCESSOR = "demo.conversation.main"
 API = "/api/dev0-1"
-POLICY = f"{API}/processors/{PROCESSOR}/access"
 
 
 class Console:
@@ -142,18 +141,11 @@ def exercise(cli: list[str], port: int, instance: str) -> None:
             client.post(REGISTER, json=ACCOUNT).raise_for_status()
             session = client.post(LOGIN, json=CREDENTIALS).raise_for_status().json()
             client.headers.update(bearer(session["access_token"]))
-            assert client.get(POLICY).json() == {
-                "enabled": False,
-                "policy_revision": None,
-            }
+            assert not module(client, PROCESSOR)["enabled"]
             payload = conversation("user", "tool", "assistant")
             disabled = upload(client, payload)
             assert client.get(disabled).json() == {"latest": None}
-            access = (
-                client.put(POLICY, json={"enabled": True, "policy_revision": None})
-                .raise_for_status()
-                .json()
-            )
+            processor_access(client, PROCESSOR, True)
             queued = upload(client, payload)
             wait_task(client, queued, "queued")
             host.command(f"grant {PROCESSOR} provide demo.processor")
@@ -185,7 +177,7 @@ def exercise(cli: list[str], port: int, instance: str) -> None:
                     .json()["access_token"]
                 )
                 other.headers.update(bearer(token))
-                assert other.get(POLICY).raise_for_status().json()["enabled"] is False
+                assert not module(other, PROCESSOR)["enabled"]
                 assert other.get(queued).status_code == 404
                 assert (
                     other.get(f"{API}/records", params=query)
@@ -229,14 +221,13 @@ def exercise(cli: list[str], port: int, instance: str) -> None:
             assert client.get("/info").json() == info
             pending = upload(client, payload)
             wait_task(client, pending, "queued")
-            client.put(POLICY, json={**access, "enabled": False}).raise_for_status()
+            processor_access(client, PROCESSOR, False)
             assert wait_task(client, pending, "cancelled")["attempts"] == 0
             host.command(f"enable {PROCESSOR}")
             host.wait(PROCESSOR, "Ready")
             host.command(f"grant {CORE} consume demo.processor")
             assert client.get(disabled).json() == {"latest": None}
-            current = client.get(POLICY).json()
-            client.put(POLICY, json={**current, "enabled": True}).raise_for_status()
+            processor_access(client, PROCESSOR, True)
             after = wait_task(client, upload(client, payload), "succeeded")
             assert after["result_count"] == 2 and after["id"] != completed["id"]
             print(
@@ -278,16 +269,13 @@ def exercise_failure(cli: list[str], port: int, instance: str, gate: Path) -> No
                 .json()["access_token"]
             )
         )
-        client.put(
-            POLICY, json={"enabled": True, "policy_revision": None}
-        ).raise_for_status()
+        policy = processor_access(client, PROCESSOR, True)
         payload = conversation("user", "assistant")
         url = upload(client, payload)
         failed = wait_task(client, url, "failed")
         assert failed["failure"] == "processor-unavailable" and failed["attempts"] == 1
         host.wait(PROCESSOR, "Ready")
         assert wait_task(client, url, "failed") == failed
-        policy = client.get(POLICY).raise_for_status().json()
         retry = {
             "request_id": str(uuid7()),
             "policy_revision": policy["policy_revision"],
@@ -299,12 +287,11 @@ def exercise_failure(cli: list[str], port: int, instance: str, gate: Path) -> No
             if time.monotonic() > deadline:
                 raise RuntimeError("处理器没有进入受控等待")
             time.sleep(0.03)
-        client.put(POLICY, json={**policy, "enabled": False}).raise_for_status()
+        processor_access(client, PROCESSOR, False)
         (gate / "release").touch()
         cancelled = wait_task(client, url, "cancelled")
         assert cancelled["id"] == failed["id"] and cancelled["attempts"] == 2
-        current = client.get(POLICY).raise_for_status().json()
-        client.put(POLICY, json={**current, "enabled": True}).raise_for_status()
+        processor_access(client, PROCESSOR, True)
         # 后一个任务成功返回意味着串行的上一个结果已经完成处理，不能只在释放前断言。
         fresh = wait_task(client, upload(client, payload), "succeeded")
         assert fresh["result_count"] == 2

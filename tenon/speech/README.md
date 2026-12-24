@@ -1,23 +1,27 @@
 # G3 · 短录音转写实验
 
-**独立处理器，不是已有实例上的服务。** `demo.speech.main` 0.1.0 使用 `demo.speech` 和 `ear.speech_input` 1.0。校验、解码、识别分别登记，按账号默认关闭。转写从本次获准的原始数据重新解码，不复用其他处理器的授权、不读取可编辑的分段记录、没有声纹比对或环境音识别。Core 0.4.0 沿用 `dev0-1` 和存储 v4。
+**独立处理器，不是已有实例上的服务。** `demo.speech.main` 0.1.0 使用 `demo.speech` 和 `ear.speech_input` 1.0。按账号默认关闭，校验和解码是转写的内部步骤，不单独登记。转写从本次获准的原始数据重新解码，不复用其他处理器的授权、不读取可编辑的分段记录、没有声纹比对或环境音识别。Core 0.4.0 沿用 `dev0-1` 和存储 v4。
 
 ## 本地回归
 
-环境、宿主与受限解码器见 [G2](../segments.md)。用非 root 账号在 Ear Server 根目录执行；测试不接受真实录音、现有账号、数据库地址或模型入口。
+按[宿主说明](../README.md#复现)准备环境。使用 [构建脚本](../../tools/build_decoder.py) 在 Linux x86-64 或 ARM64 上构建仅开放 `fd`、`pipe` 协议的 FFmpeg/FFprobe。需要 GCC、Make、binutils 和可执行的 `/var/tmp`。另备支持 AAC-LC 编码的完整 FFmpeg，仅用于合成测试材料。用非 root 账号在 Ear Server 根目录执行；测试不接受真实录音、现有账号、数据库地址或模型入口。
 
 ```sh
 uv sync --locked
 uv run --locked python integration.py
+python3 -IB tools/build_decoder.py --output /absolute/path/to/decoder
+uv run --locked python audio_integration.py --decoder-bin /absolute/path/to/decoder/bin --encoder /absolute/path/to/test/ffmpeg
 uv run --locked python speech_integration.py --tenon /absolute/path/to/tenon --decoder-bin /absolute/path/to/decoder/bin
 ```
 
-[联调驱动](../../speech_integration.py)使用真实 Tenon、临时 PostgreSQL、受限 FFmpeg、合成 WAV 和标记为 `synthetic-protocol-only` 的独立子进程。检查 G2 授权不能启用 G3、无补扫、两窗一批、跨账号隔离、第二窗失败无部分记录、主动重试和同请求重放、用户修订和过期修订、全零 PCM、过长输入、撤权回收及重启回读。另见[协议断言](../../test_speech.py)。替身不说明推理质量，不能拿测试包上线。
+[联调驱动](../../speech_integration.py)使用真实 Tenon、临时 PostgreSQL、受限 FFmpeg、合成 WAV 和标记为 `synthetic-protocol-only` 的独立子进程。检查默认关闭、无补扫、两窗一批、跨账号隔离、第二窗失败无部分记录、主动重试和同请求重放、用户修订和过期修订、全零 PCM、过长输入、撤权回收及重启回读。另见[协议断言](../../test_speech.py)。替身不说明推理质量，不能拿测试包上线。
+
+[解码器回归](../../audio_integration.py)独立验证单音轨 AAC-LC M4A/MP4 和 PCM16 WAV 的解码、重采样、时间边界与错误输入，不接入宿主或写入分段记录。两条联调命令均可传 `--quick`，分别跳过 30 分钟 AAC 解码或跨 60 秒租期验证，不能代替完整验收。
 
 ## 数据与时间
 
-1. [Core](../../processing_stream.py) 复用 G1 的持久任务、一次性窗口和有界续租。只处理 `type=audio`、`format=null`、`audio/wav` 或 `audio/mp4`，要求有有效结束时间。完整输入最多 128 MiB 且不超过实例限额；首版只支持归一化 1–60 秒，超过就拒绝整个任务，绝不截取前缀。G2 可处理更长录音并不意味着 G3 也能处理。
-2. [转写模块](../../tenon_speech.py) 复用 [G2 解码流程](../../tenon_segments.py)，核对实际字节数和摘要，解码完整成功后单独取得 `recognize` 准入。每窗按顺序申请 `window`，最多两窗、每窗 30 秒，临时保留的 PCM 合计最多 1,920,000 字节。`voiced` 在内部只表示 PCM **不是全零**，不是语音活动检测。全零窗跳过模型；非全零窗必须有非空完整结果，返回空或 partial 时整批失败。模型可能漏词、漏句或误判边界，协议完整不保证内容正确。
+1. [Core](../../processing_stream.py) 使用持久任务、一次性窗口和有界续租。只处理 `type=audio`、`format=null`、`audio/wav` 或 `audio/mp4`，要求有有效结束时间。完整输入最多 128 MiB 且不超过实例限额；首版只支持归一化 1–60 秒，超过就拒绝整个任务，绝不截取前缀。解码器的长音频回归不代表转写支持长录音。
+2. [转写模块](../../tenon_speech.py) 从 1 MiB 顺序窗口接收原件，核对实际字节数和摘要后才能[解码](../../audio_decoder.py)为 16 kHz 单声道 PCM16，解码完整成功后单独取得 `recognize` 准入。每窗按顺序申请 `window`，最多两窗、每窗 30 秒，临时保留的 PCM 合计最多 1,920,000 字节。`voiced` 在内部只表示 PCM **不是全零**，不是语音活动检测。全零窗跳过模型；非全零窗必须有非空完整结果，返回空或 partial 时整批失败。模型可能漏词、漏句或误判边界，协议完整不保证内容正确。
 3. [识别对端](../../speech_peer.py) 由管理员提供可信的独立可执行入口。默认每次尝试独立启动进程，两窗共享当次加载，结束时必须退出。下文的显式短驻留模式另设批次结束确认，不能跨账号复用。启动和每窗各限 60 秒，正常退出 8 秒。模型阶段的停滞上限 75 秒，只有获准开始识别和有限个有序窗口才算新进展，心跳和检查不延长进展时限。执行中仍复核许可与租约，失效时终止本地子进程；已获准交付的字节不能撤回。
 4. [记录契约](../../speech_contract.py) 按原件 16 kHz 帧坐标换算开始和结束 UTC 时间。`data.window` 从零开始，`first_frame` 含、`after_frame` 不含，`speaker` 只在同一批次的**同一窗口内**有意义；不同窗口的 `S01` 不能用来认定同一个人。允许真实重叠发言，拒绝逆序、重复边界及同说话人重复条目。`model` 是模型实施标记，不是生产者模块版本。转写为 `type=speech`、`format=demo.speech.v1`、`evidence=inferred`，用户修改后按现行协议标为 `user_stated`。
 5. 最多 100 条、候选 JSON 合计 256 KiB，每条正文最多 16,384 字符且不超过 64 KiB。Core 重建时间和来源、检查模型和窗口覆盖，全部通过后用一个事务提交。缺窗、部分回复、超限、批次确认前对端异常退出都不能发布前面已成功的片段。不自动补扫、不自动重放、不静默切换模型。

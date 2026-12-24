@@ -2,7 +2,7 @@
 
 Ear 用于采集、保存和查看录音等个人原始数据。本仓库提供手机端和桌面端共用的服务端 API。
 
-重写分支已实现 `dev0-1` 的注册、登录、查询当前用户、退出、上传、列表、详情和原件下载，以及[记录的查询、修改和删除](API-Standard.md#记录)。Core 随首次上传创建一条基础记录，记录可独立编辑或删除。**这是开发版，不要连接旧版数据库、旧版原件目录或直接替换旧版服务。** Core 0.4.0 支持对话处理、音频校验、解码分段与短录音转写适配。各个处理器分别登记，所有处理器按账号默认停用。可通过独立的 Tenon Host 运行，不内置宿主。不含重写前的数据迁移、原始数据删除、模型权重或客户端界面。
+本仓库已实现 `dev0-1` 的注册、登录、查询当前用户、退出、上传、列表、详情和原件下载，以及[记录的查询、修改和删除](API-Standard.md#记录)。Core 随首次上传创建一条基础记录，记录可独立编辑或删除。**这是开发版，不要连接旧版数据库、旧版原件目录或直接替换旧版服务。** Core 0.4.0 支持对话处理和短录音转写。各个处理器分别登记，所有处理器按账号默认停用。处理任务仅由 Tenon Host 下的 Core 调度；本仓库不内置宿主。不含重写前的数据迁移、原始数据删除、模型权重或客户端界面。
 
 新贡献者请先读[本地检查和 CI](CONTRIBUTING.md#提交前验收)。[持续集成](.github/workflows/ci.yml)只使用临时数据库、独立宿主和合成材料，不登录现有实例，不调用推理服务，不负责部署。术语见[新版术语入口](docs/glossary.md)。
 
@@ -24,9 +24,9 @@ uv run --locked python integration.py
 uv run --locked python tenon_integration.py --tenon /path/to/tenon-host/target/debug/tenon
 ```
 
-这次 HTTP 由 Tenon 启动的 Core 提供，对话处理器是独立进程。验收包括动态服务授权、用户停用、反向读取、进程崩溃、迟到结果丢弃和宿主重启。与独立命令模式分开验证，不用同一个队列同时启动两种处理方式。
+这次 HTTP 由 Tenon 启动的 Core 提供，对话处理器是独立进程。验收包括动态服务授权、用户停用、反向读取、进程崩溃、迟到结果丢弃和宿主重启。独立 HTTP 服务可入队，不会在进程内执行任务。
 
-### 阶段 E：真实应用网关
+### 真实应用网关
 
 按[应用联调指南](tenon/apps.md)使用含部署补充依赖的 Tenon，在仓库根执行：
 
@@ -34,11 +34,11 @@ uv run --locked python tenon_integration.py --tenon /path/to/tenon-host/target/d
 uv run --locked python app_integration.py --tenon /path/to/tenon-host/target/debug/tenon
 ```
 
-两份应用在独立子进程中运行，使用同一套页面映射和 HTTP 调用入口。验收还在不重新装配 Core 的情况下增加了随机服务名和同名提供者。只验证合成场景；正式客户端、外部模型与后台任务不在本阶段。独立 `main.py` 仍可管理目录和策略，但没有 Tenon 时不能转发应用业务。见[应用接口](API-Standard.md#功能模块与应用)。
+使用日报应用和临时变体验证页面映射及 HTTP 调用入口。验收还在不重新装配 Core 的情况下增加了随机服务名和同名提供者。只验证合成场景；正式客户端、外部模型与后台任务不在本阶段。独立 `main.py` 仍可管理目录和策略，但没有 Tenon 时不能转发应用业务。见[应用接口](API-Standard.md#功能模块与应用)。
 
-### 阶段 F：合成对话到个人日报
+### 合成对话到个人日报
 
-使用与阶段 E 相同的宿主，在同一运行根启动三个独立模块，走实际上传、异步处理、授权、生成和重启回读。另建运行根验证手动修改、撤权与崩溃。可选导出离线 HTML；不是正式客户端截图。无需外部模型或已有实例。
+使用与应用网关相同的宿主，在同一运行根启动三个独立模块，走实际上传、异步处理、授权、生成和重启回读。另建运行根验证手动修改、撤权与崩溃。可选导出离线 HTML；不是正式客户端截图。无需外部模型或已有实例。
 
 ```sh
 uv run --locked python report_integration.py --tenon /path/to/tenon-host/target/debug/tenon
@@ -46,23 +46,9 @@ uv run --locked python report_integration.py --tenon /path/to/tenon-host/target/
 
 [日报独立装配与展示](apps/daily_report/README.md) · [客户端调用](API-Standard.md#个人日报)。
 
-### 阶段 G1：音频原件校验与独立长任务
+### 短录音转写与解码验证
 
-[完整说明](tenon/streams.md) · [端到端验收](stream_integration.py)。在 Linux 本机使用 Tenon M9、临时 PostgreSQL 和合成数据，验证真实分窗、续租、独立调度与故障。完整命令有一项实际运行超过 60 秒；加 `--quick` 会跳过该项。
-
-```sh
-uv run --locked python stream_integration.py --tenon /path/to/tenon-host/target/release/tenon
-```
-
-这是**字节一致性校验，不是音频转写**。HTTP 仍为 `dev0-1`，数据库仍为 v4。新服务、处理器登记与授权需人工操作；既有安装不会自动启用，不自动补扫旧录音。
-
-### 阶段 G2：真实 AAC 与 WAV 解码
-
-另按 [G2 工具及验收步骤](tenon/segments.md) 准备只允许 `fd`、`pipe` 的 FFmpeg/FFprobe，并用单独的完整编码器合成测试材料。运行 [真实联调](segments_integration.py) 验证受控读取、16 kHz 单声道 PCM16、分段时间、记录回读和撤权回收。只输出分段索引，不持久保存 PCM、不做转写，不继承 G1 开关。未启用时，其他模块不要求本机安装 FFmpeg。
-
-### 阶段 G3：短录音转写
-
-[独立转写模块](tenon/speech/README.md) 需要单独的安装、服务授权及用户开关。复用解码算法，不读取可编辑的 G2 记录。首版限 1–60 秒、最多两窗，输出带时间范围的 `inferred` 记录。`speech_integration.py` 只使用明确标记的测试替身，不加载模型。真实引擎需要另行核验运行环境和授权。
+[转写模块](tenon/speech/README.md)需独立安装、服务授权和用户启用。它从原件受控读取并解码，限 1–60 秒、最多两窗，产生 `inferred` 记录。真实 AAC/WAV 解码和使用测试替身的识别协议分别验收；不加载模型。未使用转写时不要求安装 FFmpeg。
 
 ## 本地运行
 
@@ -93,17 +79,11 @@ uv run --locked --no-dev python main.py --init-admin
 
 普通注册不会自动授予管理员权限。公开注册默认关闭。若要验证客户端注册，将现有 `[auth]` 下的 `registration_enabled` 设为 `true`，用完后改回 `false` 并重启。
 
-### 试运行一次处理任务
+### 处理器使用与升级注意事项
 
-完整验收命令已包含合成对话：在正常模式启用处理器、首次上传、停服重启数据库、用两个独立执行进程依次尝试领取、重启 HTTP 核对一条基础记录及两条发言。第二次领取应为空，不会重复写入。无需登录共享服务器或接触个人材料。
+从 `GET /api/dev0-1/modules` 发现处理器，按[任务契约](API-Standard.md#处理任务)用安装 ID 设置开关、用模块名提交任务。启用只影响后续首次上传的匹配原件。对话和转写均需[真实宿主](tenon/README.md)及相应服务绑定；只启动 HTTP 时任务保持排队。
 
-手动调试时，先在独立测试实例按[处理任务契约](API-Standard.md#处理任务)用测试账号启用并上传合成 JSON，随后在同一实例配置下执行：
-
-```sh
-uv run --locked --no-dev python main.py --config /绝对路径/config.toml --process-once
-```
-
-**该命令是实例级执行器**，只回收对话任务的过期租约，并领取整个实例的至多一个对话任务，不指定账号，不接管音频任务。命令完成不表示业务成功，需从对应账号查询批次状态。独立运行 `main.py` 时 HTTP 进程不常驻消费；[Tenon 模式](tenon/README.md)则由 Core 在服务可用时消费；本轮未安装守护进程或定时任务。不要对共享部署直接执行。
+旧的独立校验与分段安装不再出现在目录中，不再调度。切换前应核对并处理旧队列、停用旧模块，检查宿主依赖；本次代码变更不卸载已有实例中的包，不清理历史记录、格式、任务或授权，也不会把旧授权转给转写。历史批次仍可按 `processing_id` 查询。上传和下载的原件校验不变。
 
 ### 已有重写库的显式升级
 

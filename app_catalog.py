@@ -1,6 +1,5 @@
 """账号与安装的目录投影。客户端只见公开字段，不返回交付证明、运行路径或绑定。"""
 
-import hmac
 from dataclasses import dataclass
 from uuid import UUID, uuid7
 
@@ -9,7 +8,13 @@ from psycopg.rows import DictRow
 from app_models import AccessChange, Definition, Module, Object
 from database import Database
 from errors import NOT_FOUND, UNAUTHORIZED, VALIDATION_ERROR, ApiError, ErrorDefinition
-from processing import PROCESSORS, STALE, Access, access_in_transaction
+from processing import (
+    PROCESSORS,
+    STALE,
+    Access,
+    access_in_transaction,
+    module_policy_revision,
+)
 from tenon_rpc import Link
 
 DISABLED = ErrorDefinition("module-disabled", "此账号尚未启用该模块", 403)
@@ -76,18 +81,25 @@ class Installation:
             raise ApiError(DISABLED)
 
 
+# 旧库可能保留已退役处理器的安装和授权；不展示、不可操作，也不清理历史数据。
+_VISIBLE = "(m.definition->>'role' <> 'processor' OR m.id=ANY(%(processors)s))"
+
 # 不读页面或图标正文。处理器沿用原表，不能产生两份彼此矛盾的开关。
-_SELECT = """SELECT m.id,m.installation_id,m.app_revision,m.definition,m.proof_digest,m.icon IS NOT NULL AS has_icon,
+_SELECT = (
+    """SELECT m.id,m.installation_id,m.app_revision,m.definition,m.proof_digest,m.icon IS NOT NULL AS has_icon,
        a.subject,a.permissions,a.scopes,coalesce(a.enabled,p.enabled,false) AS enabled,
        coalesce(a.policy_revision,p.policy_revision) AS policy_revision,p.policy_revision AS processor_revision
        FROM module_installations m LEFT JOIN module_access a ON a.installation_id=m.installation_id AND a.user_id=%(user)s
-       LEFT JOIN processor_access p ON p.processor=m.id AND p.user_id=%(user)s AND m.definition->>'role'='processor' """
+       LEFT JOIN processor_access p ON p.processor=m.id AND p.user_id=%(user)s AND m.definition->>'role'='processor'
+       WHERE """
+    + _VISIBLE
+)
 
 
 def _decode(db: Database, user: int, row: DictRow) -> Installation:
-    # 即使尚无设置，也不能将其他账号或旧交付的初始修订提交给当前账号。
-    scope = f"module-access:{db.instance_id}:{user}:{row['installation_id']}:{row['app_revision']}:{row['policy_revision']}".encode()
-    rev = hmac.digest(db.cursor_key, scope, "sha256").hex()
+    rev = module_policy_revision(
+        db, user, row["installation_id"], row["app_revision"], row["policy_revision"]
+    )
     return Installation(
         Definition.model_validate(row["definition"]),
         row["installation_id"],
@@ -107,7 +119,10 @@ def catalog(db: Database, user: int) -> list[Installation]:
     with db.connect() as conn:
         return [
             _decode(db, user, r)
-            for r in conn.execute(_SELECT + 'ORDER BY m.id COLLATE "C"', {"user": user})
+            for r in conn.execute(
+                _SELECT + ' ORDER BY m.id COLLATE "C"',
+                {"user": user, "processors": list(PROCESSORS)},
+            )
         ]
 
 
@@ -116,8 +131,12 @@ def lookup(
 ) -> Installation:
     with db.connect() as conn:
         row = conn.execute(
-            _SELECT + " WHERE m.installation_id=%(installation)s",
-            {"user": user, "installation": installation},
+            _SELECT + " AND m.installation_id=%(installation)s",
+            {
+                "user": user,
+                "installation": installation,
+                "processors": list(PROCESSORS),
+            },
         ).fetchone()
         if not row:
             raise ApiError(NOT_FOUND)
@@ -142,10 +161,15 @@ def change_access(
             (installation,),
         ).fetchone():
             raise ApiError(NOT_FOUND)
-        params = {"user": user, "installation": installation}
-        query = _SELECT + " WHERE m.installation_id=%(installation)s"
+        params = {
+            "user": user,
+            "installation": installation,
+            "processors": list(PROCESSORS),
+        }
+        query = _SELECT + " AND m.installation_id=%(installation)s"
         current = conn.execute(query, params).fetchone()
-        assert current is not None
+        if not current:
+            raise ApiError(NOT_FOUND)
         old = _decode(db, user, current)
         if change.base_policy_revision != old.policy_revision:
             raise ApiError(STALE_POLICY)
@@ -160,8 +184,6 @@ def change_access(
         ):
             raise ApiError(DENIED)
         if old.definition.role == "processor":
-            if old.definition.id not in PROCESSORS:
-                raise ApiError(NOT_FOUND)
             try:
                 access_in_transaction(
                     conn,
@@ -202,10 +224,16 @@ def resource(
         raise ApiError(NOT_FOUND)
     with db.connect() as conn:
         row = conn.execute(
-            """SELECT m.app_revision,m.icon,m.pages->%s::text AS page, a.enabled
-            FROM module_installations m LEFT JOIN module_access a ON a.installation_id=m.installation_id AND a.user_id=%s
-            WHERE m.installation_id=%s""",
-            (key, user, installation),
+            """SELECT m.app_revision,m.icon,m.pages->%(key)s::text AS page, a.enabled
+            FROM module_installations m LEFT JOIN module_access a ON a.installation_id=m.installation_id AND a.user_id=%(user)s
+            WHERE m.installation_id=%(installation)s AND """
+            + _VISIBLE,
+            {
+                "key": key,
+                "user": user,
+                "installation": installation,
+                "processors": list(PROCESSORS),
+            },
         ).fetchone()
         if not row:
             raise ApiError(NOT_FOUND)

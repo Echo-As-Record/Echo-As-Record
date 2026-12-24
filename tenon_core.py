@@ -14,7 +14,7 @@ from config import load_config
 from database import Database, open_database
 from errors import ApiError
 from main import create_app
-from processing import CONVERSATION, PROCESSORS, Processor
+from processing import CONVERSATION, PROCESSORS, SPEECH, Processor
 from processing_stream import StreamLane
 from processing_worker import (
     Claim,
@@ -59,7 +59,7 @@ class Core:
     def __init__(self, link: Link) -> None:
         self.link = link
         self.ticket: Ticket | None = None
-        self.streams: dict[str, StreamLane] = {}
+        self.speech: StreamLane
         self.db: Database
         self.server: uvicorn.Server
         self.http: asyncio.Task[None] | None = None
@@ -77,11 +77,7 @@ class Core:
             open_database, config.storage, path.resolve().parent
         )
         self.gateway = Gateway(self.db, self.link)
-        self.streams = {
-            p.stream_service: StreamLane(self.db, self.link, p)
-            for p in PROCESSORS.values()
-            if p.stream_service
-        }
+        self.speech = StreamLane(self.db, self.link)
         self.server = uvicorn.Server(
             uvicorn.Config(
                 create_app(self.db, config.auth, self.gateway),
@@ -103,8 +99,8 @@ class Core:
     async def read(self, _i: int, params: Frame) -> Frame:
         if params.get("service") == "ear.context":
             return await self.gateway.resolve(params)
-        if params.get("service") in self.streams:
-            return await self.streams[params["service"]].invoke(params)
+        if params.get("service") == SPEECH.stream_service:
+            return await self.speech.invoke(params)
         ticket = self.ticket
         args = params["arguments"]
         if (
@@ -175,10 +171,8 @@ class Core:
                 if claim is not None:
                     if processor == CONVERSATION:
                         await self.dispatch(claim, binding)
-                    elif processor.stream_service:
-                        await self.streams[processor.stream_service].dispatch(
-                            claim, binding
-                        )
+                    elif processor == SPEECH:
+                        await self.speech.dispatch(claim, binding)
                     continue
             await asyncio.sleep(0.5)
 

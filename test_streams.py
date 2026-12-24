@@ -1,4 +1,4 @@
-"""G1 聚焦回归。套接字测试不依赖 Docker，数据库用例复用隔离上传夹具。"""
+"""转写受控原件流回归。套接字测试不依赖 Docker，数据库用例复用隔离上传夹具。"""
 
 import asyncio
 import io
@@ -12,11 +12,12 @@ from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import MagicMock, patch
 from uuid import uuid7
 
-from app_deploy import STAMP, register_audio
+from app_deploy import STAMP, register_speech
+from audio_layout import RATE
 from database import Database
 from processing import (
-    AUDIO,
     CONVERSATION,
+    SPEECH,
     Access,
     RunRequest,
     access,
@@ -30,15 +31,15 @@ from processing_worker import (
     finish,
     recover_expired,
     renew,
-    run_once,
     stream_authorized,
 )
 from raw_models import RawData
-from tenon_packages import build_audio
+from speech_contract import FIXTURE, candidate
+from speech_integration import test_peer as fixture_peer
+from tenon_packages import build_speech
 from tenon_rpc import Frame, Link, Rejected
 from test_raw_api import ROOT, UploadCase, capture
 
-POLICY = f"/api/dev0-1/processors/{AUDIO.id}/access"
 PROOF = "f" * 64
 
 
@@ -58,11 +59,29 @@ def synthetic(data: bytes) -> RawData:
     )
 
 
+def speech_package(base: Path, name: str = "speech", *, resident: bool = False) -> Path:
+    for filename in ("ffmpeg", "ffprobe"):
+        tool = base / filename
+        tool.write_text(
+            '#!/bin/sh\necho "Supported file protocols: Input: fd pipe Output: fd pipe"\n'
+        )
+        tool.chmod(0o700)
+    package = base / name
+    build_speech(
+        package,
+        base,
+        fixture_peer(base, resident=resident),
+        fixture=True,
+        resident=resident,
+    )
+    return package
+
+
 class AudioTypeTest(TestCase):
     def test_exact_format_and_media_instead_of_extension(self) -> None:
         raw = synthetic(b"fixture")
-        assert AUDIO.matches(raw) and not CONVERSATION.matches(raw)
-        assert AUDIO.matches(
+        assert SPEECH.matches(raw) and not CONVERSATION.matches(raw)
+        assert SPEECH.matches(
             raw.model_copy(update={"media_type": "audio/wav", "file_name": None})
         )
         for fields in (
@@ -71,17 +90,30 @@ class AudioTypeTest(TestCase):
             {"media_type": None},
             {"type": "imu"},
         ):
-            self.assertFalse(AUDIO.matches(raw.model_copy(update=fields)))
+            self.assertFalse(SPEECH.matches(raw.model_copy(update=fields)))
 
     def test_distinct_private_delivery_per_assembly(self) -> None:
         with TemporaryDirectory() as tmp:
-            a, b = (Path(tmp) / name for name in ("a", "b"))
-            build_audio(a)
-            build_audio(b)
+            a = speech_package(Path(tmp), "a")
+            b = speech_package(Path(tmp), "b")
             self.assertNotEqual((a / STAMP).read_bytes(), (b / STAMP).read_bytes())
             self.assertEqual(
                 {p.name for p in a.iterdir()},
-                {"run", "tenon_rpc.py", "tenon_audio.py", STAMP, "package.toml"},
+                {
+                    "run",
+                    "tenon_rpc.py",
+                    "tenon_speech.py",
+                    STAMP,
+                    "package.toml",
+                    "audio_container.py",
+                    "audio_decoder.py",
+                    "audio_child.py",
+                    "audio_layout.py",
+                    "speech_contract.py",
+                    "speech_peer.py",
+                    "decoder.json",
+                    "peer.json",
+                },
             )
             self.assertEqual((a / STAMP).stat().st_mode & 0o077, 0)
 
@@ -90,9 +122,9 @@ class StreamTest(IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.link = Link(asyncio.StreamReader(), "demo.processor", CONVERSATION.id)
         self.snapshot = {
-            "service": AUDIO.service,
+            "service": SPEECH.service,
             "revision": 1,
-            "bindings": [{"id": "binding", "provider": AUDIO.id, "version": "1.0"}],
+            "bindings": [{"id": "binding", "provider": SPEECH.id, "version": "1.0"}],
         }
         self.link.refresh(self.snapshot)
         self.data = b"x" * WINDOW + b"!!!"
@@ -107,7 +139,7 @@ class StreamTest(IsolatedAsyncioTestCase):
         self.allowed = True
 
         def authorize(_d: Database, _c: Claim, p: str | None) -> bool:
-            return self.allowed and p in (None, PROOF)
+            return self.allowed and p in (None, PROOF + ":" + FIXTURE)
 
         self.enterContext(
             patch(
@@ -115,7 +147,11 @@ class StreamTest(IsolatedAsyncioTestCase):
                 side_effect=authorize,
             )
         )
-        self.handshake = {"ticket": self.attempt.ticket, "proof": PROOF}
+        self.handshake = {
+            "ticket": self.attempt.ticket,
+            "proof": PROOF,
+            "model": FIXTURE,
+        }
         self.auth = {"handle": self.attempt.handle}
 
     async def invoke(
@@ -123,9 +159,9 @@ class StreamTest(IsolatedAsyncioTestCase):
     ) -> Frame:
         return await self.attempt.invoke(
             {
-                "service": "ear.streams",
+                "service": SPEECH.stream_service,
                 "version": "1.0",
-                "caller": {"module": AUDIO.id, "instance": instance},
+                "caller": {"module": SPEECH.id, "instance": instance},
                 "method": method,
                 "arguments": args,
             }
@@ -134,7 +170,15 @@ class StreamTest(IsolatedAsyncioTestCase):
     async def open(self) -> None:
         reply = await self.invoke("accept", self.handshake)
         self.assertEqual(
-            set(reply), {"handle", "file_size_bytes", "started_at", "ended_at"}
+            set(reply),
+            {
+                "handle",
+                "file_size_bytes",
+                "started_at",
+                "ended_at",
+                "media_type",
+                "tolerance_us",
+            },
         )
         self.attempt.started.set()
 
@@ -162,18 +206,22 @@ class StreamTest(IsolatedAsyncioTestCase):
                     chunks.append(data)
             return b"".join(chunks)
 
-    def result(self) -> Frame:
+    def receipt(self) -> Frame:
         return self.auth | {
             "size": len(self.data),
             "sha256": self.attempt.raw.sha256,
-            "records": [],
         }
+
+    def result(self) -> Frame:
+        return self.receipt() | {"records": []}
 
     async def test_reject_foreign_ticket_proof_instance_binding_and_selector(
         self,
     ) -> None:
         for extra in (
             {"ticket": "fake"},
+            {"model": "other"},
+            {"mode": "invalid"},
             {"proof": "0" * 64},
             {"user_id": 1},
             {"raw_data_id": str(uuid7())},
@@ -212,11 +260,54 @@ class StreamTest(IsolatedAsyncioTestCase):
         with self.assertRaises(Rejected):
             await self.issue()
         self.assertEqual(
+            await self.invoke("decode", self.receipt()), {"admitted": True}
+        )
+        with self.assertRaises(Rejected):
+            await self.invoke("decode", self.receipt())
+        await self.invoke("recognize", self.auth | {"frames": RATE})
+        await self.invoke("window", self.auth | {"index": 0, "voiced": False})
+        self.assertEqual(
             await self.invoke("complete", self.result()), {"received": True}
         )
         with self.assertRaises(Rejected):
             await self.invoke("complete", self.result())
         self.assertEqual(self.attempt.rows, [])
+
+    async def test_decode_needs_correct_route_and_matching_digest(self) -> None:
+        await self.open()
+        self.attempt.position = len(self.data)
+        request: Frame = {
+            "service": SPEECH.stream_service,
+            "version": "1.0",
+            "method": "decode",
+            "caller": {"module": SPEECH.id, "instance": "current"},
+            "arguments": self.receipt(),
+        }
+        for wrong in (
+            {"service": "ear.processing"},
+            {"caller": {"module": CONVERSATION.id, "instance": "current"}},
+        ):
+            with self.assertRaises(Rejected):
+                await self.attempt.invoke(request | wrong)
+        with self.assertRaises(Rejected):
+            await self.invoke("decode", self.receipt() | {"sha256": "0" * 64})
+        self.assertTrue(self.attempt.closed)
+        self.assertFalse(self.attempt.decoding)
+
+    async def test_heartbeat_does_not_fake_progress(self) -> None:
+        await self.open()
+        progress = self.attempt.last_progress
+        with patch("processing_stream.renew", return_value=True) as renew_lease:
+            self.assertEqual(await self.invoke("heartbeat", self.auth), {})
+            renew_lease.assert_called_once_with(
+                self.attempt.db, self.attempt.claim, self.attempt.current
+            )
+        self.assertEqual(self.attempt.last_progress, progress)
+        with (
+            patch("processing_stream.renew", return_value=False),
+            self.assertRaises(Rejected),
+        ):
+            await self.invoke("heartbeat", self.auth)
 
     async def test_revoke_between_issue_and_redemption(self) -> None:
         await self.open()
@@ -245,13 +336,17 @@ class StreamTest(IsolatedAsyncioTestCase):
             await self.invoke("complete", self.result())
         self.assertEqual(self.attempt.failure, "invalid-result")
         self.attempt.position = len(self.data)
+        self.attempt.decoding = True
+        self.attempt.frames = RATE
+        self.attempt.voiced = [False]
+        self.assertEqual(self.attempt.validate(self.result()), [])
         for extra in (
             {"size": 1},
             {"sha256": "0" * 64},
-            {"records": [{"type": "base"}]},
+            {"records": "invalid"},
             {"user_id": 1},
         ):
-            with self.assertRaises(ValueError):
+            with self.assertRaises((ValueError, TypeError)):
                 self.attempt.validate(self.result() | extra)
 
     async def test_expired_window_or_no_progress_cannot_extend_lease(self) -> None:
@@ -315,49 +410,44 @@ class StreamTest(IsolatedAsyncioTestCase):
 class AudioDatabaseTest(UploadCase):
     def setUp(self) -> None:
         super().setUp()
-        self.folder = self.base / "audio"
-        build_audio(self.folder)
+        self.folder = speech_package(self.base)
         self.payload = b"test"
         self.meta = metadata(self.payload)
 
     def enable(self) -> None:
-        register_audio(self.db, self.folder)
-        access(self.db, 1, AUDIO, Access(enabled=True, policy_revision=None))
+        register_speech(self.db, self.folder)
+        access(self.db, 1, SPEECH, Access(enabled=True, policy_revision=None))
 
     def claim(self) -> Claim:
         self.enable()
         self.put(self.meta, self.payload).raise_for_status()
-        claimed = claim_next(self.db, AUDIO.id)
+        claimed = claim_next(self.db, SPEECH.id)
         assert claimed
         return claimed
 
     def test_no_registration_no_access_and_no_automatic_backfill(self) -> None:
-        self.assertEqual(self.client.get(POLICY, headers=self.headers).status_code, 404)
-        self.assertEqual(
-            self.client.put(
-                POLICY,
-                headers=self.headers,
-                json={"enabled": True, "policy_revision": None},
-            ).status_code,
-            404,
+        modules = (
+            self.client.get("/api/dev0-1/modules", headers=self.headers)
+            .raise_for_status()
+            .json()["modules"]
         )
+        self.assertNotIn(SPEECH.id, {m["id"] for m in modules})
         self.put(self.meta, self.payload).raise_for_status()
         self.enable()
         self.assertEqual(self.put(self.meta, self.payload).status_code, 200)
-        self.assertIsNone(claim_next(self.db, AUDIO.id))
+        self.assertIsNone(claim_next(self.db, SPEECH.id))
         self.assertFalse(access(self.db, 1, CONVERSATION).enabled)
 
     def test_registration_idempotent_but_no_replacement_or_tampering(self) -> None:
         self.assertEqual(
-            register_audio(self.db, self.folder), register_audio(self.db, self.folder)
+            register_speech(self.db, self.folder), register_speech(self.db, self.folder)
         )
-        other = self.base / "second"
-        build_audio(other)
+        other = speech_package(self.base, "second")
         with self.assertRaises(ValueError):
-            register_audio(self.db, other)
+            register_speech(self.db, other)
         (self.folder / "run").write_text("changed")
         with self.assertRaises(ValueError):
-            register_audio(self.db, self.folder)
+            register_speech(self.db, self.folder)
 
     def test_wrong_type_format_and_media_are_not_claimed(self) -> None:
         self.enable()
@@ -369,7 +459,7 @@ class AudioDatabaseTest(UploadCase):
             data: dict[str, object] = metadata(self.payload)
             data.update(extra)
             self.put(data, self.payload).raise_for_status()
-            path = f"{ROOT}/{data['id']}/processing/{AUDIO.id}"
+            path = f"{ROOT}/{data['id']}/processing/{SPEECH.id}"
             self.assertIsNone(
                 self.client.get(path, headers=self.headers).json()["latest"]
             )
@@ -380,20 +470,19 @@ class AudioDatabaseTest(UploadCase):
                     json={
                         "request_id": str(uuid7()),
                         "policy_revision": str(
-                            access(self.db, 1, AUDIO).policy_revision
+                            access(self.db, 1, SPEECH).policy_revision
                         ),
                         "retry_processing_id": None,
                     },
                 ).status_code,
                 422,
             )
-        self.assertIsNone(claim_next(self.db, AUDIO.id))
+        self.assertIsNone(claim_next(self.db, SPEECH.id))
 
     def test_expired_attempt_no_replay_and_explicit_retry_fences_old_claim(
         self,
     ) -> None:
         old = self.claim()
-        self.assertFalse(run_once(self.db))
         with self.db.connect() as conn:
             conn.execute(
                 "UPDATE processing_tasks SET lease_until=clock_timestamp()-interval '1 second'"
@@ -401,19 +490,19 @@ class AudioDatabaseTest(UploadCase):
         self.assertFalse(renew(self.db, old, lambda: True))
         self.assertEqual(recover_expired(self.db), 1)
         self.assertEqual(recover_expired(self.db), 0)
-        self.assertIsNone(claim_next(self.db, AUDIO.id))
+        self.assertIsNone(claim_next(self.db, SPEECH.id))
         task = request_run(
             self.db,
             1,
             old.task.raw_data_id,
-            AUDIO,
+            SPEECH,
             RunRequest(
                 request_id=uuid7(),
                 policy_revision=old.policy_revision,
                 retry_processing_id=old.task.id,
             ),
         )
-        fresh = claim_next(self.db, AUDIO.id)
+        fresh = claim_next(self.db, SPEECH.id)
         assert fresh
         self.assertEqual(fresh.task.id, task.id)
         self.assertNotEqual(fresh.claim_id, old.claim_id)
@@ -428,19 +517,26 @@ class AudioDatabaseTest(UploadCase):
         claim = self.claim()
         stamp = json.loads((self.folder / STAMP).read_bytes())
         self.assertFalse(stream_authorized(self.db, claim, PROOF))
-        self.assertTrue(stream_authorized(self.db, claim, stamp["proof"]))
+        self.assertTrue(
+            stream_authorized(self.db, claim, stamp["proof"] + ":" + FIXTURE)
+        )
         self.assertFalse(stream_authorized(self.db, replace(claim, user_id=2)))
         self.assertFalse(
             stream_authorized(self.db, replace(claim, delivery=(uuid7(), uuid7())))
         )
-        candidate: dict[str, object] = {
-            "type": "audio_integrity",
-            "content": "fixture",
-            "evidence": "computed",
-            "started_at": self.meta["started_at"],
-            "ended_at": None,
-        }
-        self.assertFalse(finish(self.db, claim, [candidate], lambda: False))
+        row = candidate(
+            synthetic(self.payload).started_at,
+            FIXTURE,
+            0,
+            (0, RATE),
+            {
+                "first_frame": 0,
+                "after_frame": RATE,
+                "speaker": "S01",
+                "text": "fixture",
+            },
+        )
+        self.assertFalse(finish(self.db, claim, [row], lambda: False))
         self.assertEqual(task_by_id(self.db, 1, claim.task.id).status, "running")
         with self.db.connect() as conn:
             self.assertFalse(
@@ -451,7 +547,7 @@ class AudioDatabaseTest(UploadCase):
         access(
             self.db,
             1,
-            AUDIO,
+            SPEECH,
             Access(enabled=False, policy_revision=claim.policy_revision),
         )
         self.assertFalse(renew(self.db, claim, lambda: True))

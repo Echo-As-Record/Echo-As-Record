@@ -97,7 +97,9 @@ class Module(Definition):
         description="当前导出服务的绑定情况，不代表用户已授权"
     )
     icon: bool
-    policy_revision: str = Field(description="当前账号和交付下的策略修订，仅按相等比较")
+    policy_revision: str = Field(
+        description="当前账号和交付下的策略修订，仅按相等比较；处理器手动重处理或重试时原样提交"
+    )
     granted_permissions: list[Permission]
     granted_scope_ids: list[ScopeID]
 
@@ -110,7 +112,9 @@ class AccessChange(StrictModel):
     base_policy_revision: str = Field(
         min_length=1, max_length=128, description="上次读取的策略修订"
     )
-    enabled: bool = Field(description="添加可只启用，不自动授权")
+    enabled: bool = Field(
+        description="启用处理器仅自动处理此后首次上传的匹配原件；停用取消排队和在途任务，不删除记录。应用可只启用，不自动授权"
+    )
     granted_permissions: list[Permission] = Field(
         max_length=6, description="完整授予集合，不是增量"
     )

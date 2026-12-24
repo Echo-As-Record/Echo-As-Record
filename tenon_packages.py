@@ -71,15 +71,6 @@ def build(output: Path) -> None:
         runner.chmod(0o700)
 
 
-def build_audio(target: Path) -> None:
-    """装配一次交付；包含私有证明，不能公开。"""
-    _build_stream(target, None)
-
-
-def build_segments(target: Path, bin_dir: Path) -> None:
-    _build_stream(target, bin_dir)
-
-
 def build_speech(
     target: Path,
     bin_dir: Path,
@@ -88,48 +79,24 @@ def build_speech(
     fixture: bool = False,
     resident: bool = False,
 ) -> None:
+    from app_deploy import SPEECH_FILES, STAMP, fingerprint
+    from audio_decoder import Tools
     from speech_contract import FIXTURE, MODEL
     from speech_peer import pin
 
-    _build_stream(
-        target, bin_dir, pin(peer, FIXTURE if fixture else MODEL, resident=resident)
-    )
-
-
-def _build_stream(
-    target: Path, bin_dir: Path | None, peer: dict[str, str] | None = None
-) -> None:
-    from app_deploy import STAMP, fingerprint
-
-    name = "segments" if bin_dir is not None else "audio"
-    files = ["tenon_audio.py", "tenon_rpc.py"]
+    worker = pin(peer, FIXTURE if fixture else MODEL, resident=resident)
+    tools = Tools(bin_dir / "ffmpeg", bin_dir / "ffprobe")
+    pins = tools.pin()
+    tools.verify(pins)
     target.mkdir(mode=0o700)
-    if bin_dir is not None:
-        from audio_decoder import Tools
-
-        tools = Tools(bin_dir / "ffmpeg", bin_dir / "ffprobe")
-        pins = tools.pin()
-        tools.verify(pins)
-        (target / "decoder.json").write_text(json.dumps(pins), encoding="utf-8")
-        files.extend(
-            [
-                "audio_child.py",
-                "audio_decoder.py",
-                "audio_layout.py",
-                "audio_container.py",
-                "tenon_segments.py",
-            ]
-        )
-    if peer is not None:
-        name = "speech"
-        files.extend(["tenon_speech.py", "speech_peer.py", "speech_contract.py"])
-        (target / "peer.json").write_text(json.dumps(peer), encoding="utf-8")
-    for file in files:
+    (target / "decoder.json").write_text(json.dumps(pins), encoding="utf-8")
+    (target / "peer.json").write_text(json.dumps(worker), encoding="utf-8")
+    for file in SPEECH_FILES:
         shutil.copyfile(ROOT / file, target / file)
-    shutil.copyfile(ROOT / "tenon" / name / "package.toml", target / "package.toml")
+    shutil.copyfile(ROOT / "tenon/speech/package.toml", target / "package.toml")
     runner = target / "run"
     runner.write_text(
-        f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -B -E -S -u ./tenon_{name}.py\n",
+        f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -B -E -S -u ./tenon_speech.py\n",
         encoding="utf-8",
     )
     runner.chmod(0o700)
@@ -168,35 +135,14 @@ def _stage_app(src: Path, target: Path, entry: str) -> None:
     stage(src, target)
 
 
-def build_examples(output: Path) -> None:
-    from tempfile import TemporaryDirectory
-
-    build_daily(output / "report")
-    with TemporaryDirectory() as tmp:
-        src = Path(tmp)
-        for filename in ("package.toml", "rehearsal.page.json"):
-            shutil.copyfile(ROOT / "examples" / "rehearsal" / filename, src / filename)
-        shutil.copyfile(ROOT / "examples" / "dated_app.py", src / "dated_app.py")
-        _stage_app(src, output / "rehearsal", "./dated_app.py")
-
-
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="生成两个 Tenon 本机开发包")
-    parser.add_argument("output", type=Path)
-    parser.add_argument(
-        "--examples", action="store_true", help="同时装配两个演示应用，仅供合成数据联调"
+    parser = argparse.ArgumentParser(
+        description="装配 Core、对话处理器及可选模块", allow_abbrev=False
     )
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--daily", action="store_true", help="同时装配个人日报")
     parser.add_argument(
         "--daily-only", action="store_true", help="只输出一份日报交付包"
-    )
-    parser.add_argument(
-        "--audio", action="store_true", help="额外装配独立音频校验模块，不做语音识别"
-    )
-    parser.add_argument(
-        "--segments",
-        type=Path,
-        metavar="BIN",
-        help="使用受信的受限 FFmpeg 绝对目录装配独立分段模块",
     )
     parser.add_argument(
         "--speech",
@@ -214,19 +160,13 @@ if __name__ == "__main__":
     if args.speech_resident and not args.speech:
         parser.error("--speech-resident requires --speech BIN PEER")
     if args.daily_only:
-        if args.examples or args.audio or args.segments or args.speech:
-            parser.error(
-                "--daily-only 与 --examples、--audio、--segments、--speech 互斥"
-            )
+        if args.daily or args.speech:
+            parser.error("--daily-only 与 --daily、--speech 互斥")
         build_daily(args.output)
     else:
         build(args.output)
-    if args.examples:
-        build_examples(args.output)
-    if args.audio:
-        build_audio(args.output / "audio")
-    if args.segments:
-        build_segments(args.output / "segments", args.segments)
+    if args.daily:
+        build_daily(args.output / "report")
     if args.speech:
         build_speech(
             args.output / "speech",

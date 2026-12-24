@@ -7,6 +7,7 @@ import socket
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid7
@@ -14,19 +15,58 @@ from uuid import uuid7
 import httpx2
 from pydantic import SecretStr
 
-from app_deploy import register_segments, register_speech
-from app_integration import access, account
+from app_deploy import register_speech
+from app_integration import account
+from audio_integration import tone
+from audio_layout import instant
 from config import StorageConfig
 from database import open_database
-from integration import postgres
-from processing import SEGMENTS, SPEECH
-from segments_integration import module, send, tone
+from integration import module, postgres, processor_access
+from processing import SPEECH
 from speech_contract import FIXTURE, MODEL, RESIDENT
-from stream_integration import records
 from tenon_integration import API, CORE, running, wait_task
-from tenon_packages import build, build_segments, build_speech
+from tenon_packages import build, build_speech
 from tenon_rpc import Frame
+from test_raw_api import capture
 from test_support import new_test_database
+
+ORIGIN = datetime(2026, 12, 23, 23, 59, 45, 123456, tzinfo=UTC)
+
+
+def send(
+    c: httpx2.Client,
+    body: bytes,
+    media: str,
+    span_us: int | None,
+) -> str:
+    meta = capture(body) | {
+        "type": "audio",
+        "media_type": media,
+        "source_type": "phone",
+        "source_id": str(uuid7()),
+        "timezone": None,
+        "started_at": instant(ORIGIN),
+        "ended_at": None
+        if span_us is None
+        else instant(ORIGIN + timedelta(microseconds=span_us)),
+        "file_name": "sample.m4a" if media == "audio/mp4" else "sample.wav",
+        "capture_note": None,
+    }
+    path = f"{API}/raw-data/{meta['id']}"
+    for expected in (201, 200):
+        r = c.put(
+            path, data={"metadata": json.dumps(meta)}, files={"file": ("sample", body)}
+        )
+        assert r.status_code == expected and r.json()["sha256"] == meta["sha256"]
+    return path + "/processing/" + SPEECH.id
+
+
+def records(c: httpx2.Client, task: Frame) -> list[Frame]:
+    return (
+        c.get(API + "/records", params={"processing_id": task["id"]})
+        .raise_for_status()
+        .json()["items"]
+    )
 
 
 def test_peer(folder: Path, *, resident: bool = False) -> Path:
@@ -53,6 +93,7 @@ for line in sys.stdin.buffer:
     i=msg['index'];n=msg['frames']
     if len(sys.stdin.buffer.read(n*2))!=n*2:raise ValueError
     event('window')
+    if (base/'slow').exists():time.sleep(32)
     if (base/'pause').exists() and not (base/'resume').exists():
         (base/'pid').write_text(str(os.getpid()))
         time.sleep(90)
@@ -87,11 +128,11 @@ def exercise(
     *,
     fixture: bool,
     resident: bool = False,
+    cross_lease: bool = False,
 ) -> list[Frame]:
     rt = folder / "runtime"
     packages = folder / "packages"
     build(packages)
-    build_segments(packages / "segments", bin_dir)
     build_speech(packages / "speech", bin_dir, peer, fixture=fixture, resident=resident)
     cli = [str(binary), "--root", str(rt)]
 
@@ -112,26 +153,22 @@ def exercise(
     try:
         for name, pkg in [
             ("core", "ear.core"),
-            ("segments", "demo.segments"),
             ("speech", "demo.speech"),
         ]:
             manage("install", str(packages / name), "--approve")
             installed.append(pkg)
-        register_segments(db, packages / "segments")
         register_speech(db, packages / "speech")
         (rt / "config" / f"{CORE}.toml").write_text(
             "config_path=" + json.dumps(str(cfg)) + "\n"
         )
-        for processor in (SEGMENTS, SPEECH):
-            reverse = processor.stream_service
-            assert reverse
-            for provider, consumer, service in [
-                (processor.id, CORE, processor.service),
-                (CORE, processor.id, reverse),
-            ]:
-                manage("grant", provider, "provide", service)
-                manage("grant", consumer, "consume", service)
-        for mod in (CORE, SEGMENTS.id, SPEECH.id):
+        assert SPEECH.stream_service
+        for provider, consumer, service in [
+            (SPEECH.id, CORE, SPEECH.service),
+            (CORE, SPEECH.id, SPEECH.stream_service),
+        ]:
+            manage("grant", provider, "provide", service)
+            manage("grant", consumer, "consume", service)
+        for mod in (CORE, SPEECH.id):
             manage("enable", mod)
         url = f"http://127.0.0.1:{port}"
         with (
@@ -139,29 +176,32 @@ def exercise(
             httpx2.Client(base_url=url, trust_env=False, timeout=10) as beta,
         ):
             with running(cli) as host:
-                for mod in (CORE, SEGMENTS.id, SPEECH.id):
+                for mod in (CORE, SPEECH.id):
                     host.wait(mod, "Ready")
                 account(c, "alpha")
                 account(beta, "beta")
-                access(c, module(c, SEGMENTS.id), True, [])
                 before = send(c, tone(16000), "audio/wav", 1000000)
-                assert (
-                    wait_task(c, before + SEGMENTS.id, "succeeded")["result_count"] == 1
-                )
                 assert not module(c, SPEECH.id)["enabled"]
-                access(c, module(c, SPEECH.id), True, [])
-                assert c.get(before + SPEECH.id).json() == {"latest": None}
+                processor_access(c, SPEECH.id, True)
+                assert c.get(before).json() == {"latest": None}
                 assert not module(beta, SPEECH.id)["enabled"]
                 media = "audio/wav" if fixture else "audio/mp4"
-                source = send(c, payload, media, 38000000)
-                speech = source + SPEECH.id
-                assert (
-                    wait_task(c, source + SEGMENTS.id, "succeeded")["result_count"] == 1
-                )
+                if cross_lease:
+                    assert fixture and not resident
+                    (folder / "slow").touch()
+                started = time.monotonic()
+                speech = send(c, payload, media, 38000000)
                 result = terminal(c, speech, 200)
+                if cross_lease:
+                    assert time.monotonic() - started > 60
+                    remove_marker(folder, "slow")
                 assert result["status"] == "succeeded" and result["attempts"] == 1, (
                     result["failure"]
                 )
+                if cross_lease:
+                    print(
+                        "两窗识别跨过 60 秒初始租期，续租后单次领取成功。", flush=True
+                    )
                 rows = records(c, result)
                 assert len(rows) == result["result_count"] and {
                     x["data"]["window"] for x in rows
@@ -188,19 +228,25 @@ def exercise(
                     silent = tone(16000)[:44] + bytes(32000)
                     blank = wait_task(
                         c,
-                        send(c, silent, "audio/wav", 1000000) + SPEECH.id,
+                        send(c, silent, "audio/wav", 1000000),
                         "succeeded",
                     )
                     assert blank["result_count"] == 0 and records(c, blank) == []
                     long = send(c, tone(61 * 16000), "audio/wav", 61000000)
-                    refused = wait_task(c, long + SPEECH.id, "failed")
+                    refused = wait_task(c, long, "failed")
                     assert refused["failure"] == "input-too-large" and not records(
                         c, refused
                     )
-                    assert (
-                        wait_task(c, long + SEGMENTS.id, "succeeded")["result_count"]
-                        == 1
-                    )
+                    for body, span in (
+                        (silent[:-1], 1000000),
+                        (silent, 2000000),
+                        (silent, None),
+                    ):
+                        invalid = send(c, body, "audio/wav", span)
+                        failed = wait_task(c, invalid, "failed")
+                        assert failed["failure"] == "invalid-input" and not records(
+                            c, failed
+                        )
                     print(
                         "全零 PCM 不产生文字；超出短录音限额时拒绝整批，不截取前缀。",
                         flush=True,
@@ -208,7 +254,7 @@ def exercise(
                     warm_pid = None
                     if resident:
                         active = send(c, tone(32000), "audio/wav", 2000000)
-                        wait_task(c, active + SPEECH.id, "succeeded")
+                        wait_task(c, active, "succeeded")
                         warm_pid = boots(folder)[-1]
                     (folder / "pause").touch()
                     stalled = send(c, tone(32000), "audio/wav", 2000000)
@@ -222,26 +268,20 @@ def exercise(
                     assert child.exists()
                     if resident:
                         assert child.name == boots(folder)[-1] == warm_pid
-                    access(c, module(c, SPEECH.id), False, [])
-                    cancelled = wait_task(c, stalled + SPEECH.id, "cancelled")
+                    processor_access(c, SPEECH.id, False)
+                    cancelled = wait_task(c, stalled, "cancelled")
                     end = time.monotonic() + 8
                     while child.exists():
                         if time.monotonic() > end:
                             raise TimeoutError("unreaped peer")
                         time.sleep(0.05)
-                    assert (
-                        not records(c, cancelled)
-                        and wait_task(c, stalled + SEGMENTS.id, "succeeded")[
-                            "result_count"
-                        ]
-                        == 1
-                    )
-                    print("停用只取消识别，子进程回收，G2 正常完成。", flush=True)
+                    assert not records(c, cancelled)
+                    print("停用取消识别，子进程已回收，无部分记录。", flush=True)
                     if resident:
                         (folder / "resume").touch()
-                        access(c, module(c, SPEECH.id), True, [])
+                        processor_access(c, SPEECH.id, True)
                         final = send(c, tone(32000), "audio/wav", 2000000)
-                        wait_task(c, final + SPEECH.id, "succeeded")
+                        wait_task(c, final, "succeeded")
                         assert boots(folder)[-1] != warm_pid
                         assert (Path("/proc") / boots(folder)[-1]).exists()
             if resident and fixture:
@@ -269,7 +309,7 @@ def boots(folder: Path) -> list[str]:
 
 def reuse_fixture(folder: Path, c: httpx2.Client, beta: httpx2.Client) -> None:
     def submit(client: httpx2.Client) -> str:
-        path = send(client, tone(32000), "audio/wav", 2000000) + SPEECH.id
+        path = send(client, tone(32000), "audio/wav", 2000000)
         item = wait_task(client, path, "succeeded")
         assert item["result_count"] == 1 and item["attempts"] == 1
         assert not records(beta if client is c else c, item)
@@ -277,11 +317,11 @@ def reuse_fixture(folder: Path, c: httpx2.Client, beta: httpx2.Client) -> None:
 
     (first,) = boots(folder)
     assert submit(c) == first and len(boots(folder)) == 1
-    access(c, module(c, SPEECH.id), False, [])
-    access(c, module(c, SPEECH.id), True, [])
+    processor_access(c, SPEECH.id, False)
+    processor_access(c, SPEECH.id, True)
     second = submit(c)
     assert second != first and not (Path("/proc") / first).exists()
-    access(beta, module(beta, SPEECH.id), True, [])
+    processor_access(beta, SPEECH.id, True)
     third = submit(beta)
     assert third != second and not (Path("/proc") / second).exists()
     assert submit(beta) == third and len(boots(folder)) == 3
@@ -292,24 +332,28 @@ def reuse_fixture(folder: Path, c: httpx2.Client, beta: httpx2.Client) -> None:
     )
 
 
-def retry_fixture(folder: Path, c: httpx2.Client, payload: bytes) -> None:
-    marker = folder / "partial"
-    marker.touch()
-    path = send(c, payload, "audio/wav", 38000000) + SPEECH.id
-    failed = wait_task(c, path, "failed")
-    assert failed["result_count"] is None and not records(c, failed)
+def remove_marker(folder: Path, name: str) -> None:
+    marker = folder / name
     assert (
-        marker.resolve() == folder / "partial"
+        name in ("partial", "slow")
+        and marker.resolve() == folder / name
         and folder.parent == Path("/var/tmp")
         and folder.name.startswith("ear-g3-")
         and marker.stat().st_size == 0
     )
     marker.unlink()
+
+
+def retry_fixture(folder: Path, c: httpx2.Client, payload: bytes) -> None:
+    marker = folder / "partial"
+    marker.touch()
+    path = send(c, payload, "audio/wav", 38000000)
+    failed = wait_task(c, path, "failed")
+    assert failed["result_count"] is None and not records(c, failed)
+    remove_marker(folder, "partial")
     req = {
         "request_id": str(uuid7()),
-        "policy_revision": c.get(f"{API}/processors/{SPEECH.id}/access")
-        .raise_for_status()
-        .json()["policy_revision"],
+        "policy_revision": module(c, SPEECH.id)["policy_revision"],
         "retry_processing_id": failed["id"],
     }
     c.post(path, json=req).raise_for_status()
@@ -342,6 +386,7 @@ if __name__ == "__main__":
     )
     parser.add_argument("--tenon", required=True, type=Path)
     parser.add_argument("--decoder-bin", required=True, type=Path)
+    parser.add_argument("--quick", action="store_true", help="跳过 64 秒的跨租期实验")
     args = parser.parse_args()
     if not __debug__ or os.getuid() == 0:
         parser.error("需要非 root 账号，不能关闭断言")
@@ -360,4 +405,5 @@ if __name__ == "__main__":
                     tone(38 * 16000),
                     fixture=True,
                     resident=resident,
+                    cross_lease=not resident and not args.quick,
                 )

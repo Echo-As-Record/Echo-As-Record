@@ -23,9 +23,8 @@ from speech_integration import boots
 from speech_integration import test_peer as fixture_peer
 from speech_peer import SpeechSlot, pin
 from tenon.speech import moss_worker
-from tenon_packages import build_speech
 from test_raw_api import UploadCase
-from test_streams import metadata
+from test_streams import metadata, speech_package
 
 START = datetime(2026, 12, 24, tzinfo=UTC)
 WINDOW = Segment(0, RATE, b"\x10\x00" * RATE)
@@ -214,22 +213,14 @@ class SlotTests(IsolatedAsyncioTestCase):
 
 class ResidentRegistration(UploadCase):
     def test_resident_identity_not_interchangeable_with_one_shot(self) -> None:
-        for name in ("ffmpeg", "ffprobe"):
-            tool = self.base / name
-            tool.write_text(
-                '#!/bin/sh\necho "Supported file protocols: Input: fd pipe Output: fd pipe"\n'
-            )
-            tool.chmod(0o700)
-        pkg = self.base / "asr"
-        peer = fixture_peer(self.base, resident=True)
-        build_speech(pkg, self.base, peer, fixture=True, resident=True)
+        pkg = speech_package(self.base, resident=True)
         register_speech(self.db, pkg)
         access(self.db, 1, SPEECH, Access(enabled=True, policy_revision=None))
         self.put(metadata(b"q"), b"q").raise_for_status()
         claim = claim_next(self.db, SPEECH.id)
         assert claim
         proof = json.loads((pkg / STAMP).read_bytes())["proof"]
-        digest = pin(peer, FIXTURE)["sha256"]
+        digest = json.loads((pkg / "peer.json").read_bytes())["sha256"]
         self.assertTrue(
             stream_authorized(
                 self.db, claim, proof + proof_suffix(FIXTURE, RESIDENT, digest)
