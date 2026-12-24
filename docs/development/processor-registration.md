@@ -1,0 +1,78 @@
+# 处理器声明与登记（P1）
+
+这是[通用处理器设计](../design/processors.md)的第一阶段开发实现。**登记不是执行。** 对任意符合约定的单模块包，Core 可以校验、保存、展示、按账号授权、匹配首传及建立手工任务。现有对话和短录音转写仍走各自的适配器。第三方条目显示 `unavailable`，任务保持 `queued`；本阶段不调用其服务，也不向它交付原件。仅用于隔离开发验收，不要将未接入执行协议的包加入实际使用中的实例。
+
+## 最小声明
+
+在包根 `package.toml` 中声明处理器。以下例子处理未标格式的 CSV 及指定版本的传感器数据，输出结构化计数或普通文本。登记工具只读清单，不读取运行配置、不导入模块，也不执行 `./run`。若要由宿主安装，还需要实际程序并通过 Tenon 的检查和授权。
+
+```toml
+manifest_version = 1
+[package]
+namespace = "lab"
+id = "decode"
+version = "1.0.0"
+
+[[modules]]
+id = "main"
+name = "合成计数"
+version = "1.0.0"
+protocol = "1.0"
+command = ["./run"]
+
+[modules.provides]
+"lab.decode" = ["1.0"]
+
+[modules.extensions.ear]
+version = 1
+role = "processor"
+
+[modules.extensions.ear.processor]
+service = "lab.decode"
+version = "1.0"
+inputs = [
+    { type = "imu", unformatted = true, media_types = ["text/csv"] },
+    { type = "imu", formats = ["lab.imu.v1", "lab.imu.v2"] },
+]
+outputs = [
+    { type = "reading", format = "lab.reading.v1", evidence = "computed" },
+    { type = "note", evidence = "observed" },
+]
+
+[[modules.extensions.ear.processor.formats]]
+name = "lab.reading.v1"
+template = "计数 {count}"
+
+[modules.extensions.ear.processor.formats.definition]
+type = "object"
+required = ["count"]
+additionalProperties = false
+
+[modules.extensions.ear.processor.formats.definition.properties]
+count = { type = "integer", minimum = 0 }
+```
+
+- `service` 和两段式 `version` 必须在本模块 `provides` 中实际声明，不是包或模块的软件版本。`permissions` 只能省略或为空；此阶段不授予其他数据读取、外发、模型或后台能力。清单只接受包根普通文件，最大 128 KiB，不跟随文件链接。
+- 输入与输出的组合语义见[客户端契约](../../API-Standard.md#处理器声明与输入确认)。每类规则最多 128 组，输入按格式和媒体候选的笛卡尔积展开后合计最多 128 项。以此限制匹配和升级开销。相交规则合法，完全重复的规则或候选不合法。
+- `formats` 仅定义本模块输出会用到的格式，定义使用[受限 Schema 和模板](../../CONTRIBUTING.md#记录格式)。若所有结构化格式已经登记，可以省略 `formats`，只在输出组合中引用。格式与安装在同一事务中登记；引用不存在、同名异定义或任意校验失败，整次回滚。不允许引用包外文件或执行渲染代码。
+
+## 离线操作
+
+在完成备份、核对独立实例、停止竞争写入并审阅包之后执行。只接受受信、稳定的本地目录；管理员审批的是声明，不是对程序身份的动态认证。与 Tenon 的安装、启用和服务许可不是同一事务。
+
+```sh
+uv run --locked python app_deploy.py register-processor ./package --config ./test.toml --approve
+uv run --locked python app_deploy.py register-processor ./next --config ./test.toml --previous "$REVISION" --approve
+uv run --locked python app_deploy.py withdraw "$INSTALLATION" "$CURRENT_REVISION" --config ./test.toml --confirm-all-users
+```
+
+前两条返回安装 ID 和交付修订。未改变有效声明时重复登记返回同一对值；有变更须出示当前修订。这里只登记静态能力，不以声明相同证明可执行文件相同。交付修订不能用来代替宿主的软件版本升级检查。处理器和 App 不可相互接管同名安装。
+
+- 升级与撤下前，存在排队或执行中任务会拒绝变更。P1 没有通用执行器；如要放弃队列，由相应账号明确停用处理器取消任务，不自动取消。旧授权修订、旧失败尝试及请求回执不能用于新交付。
+- 连续升级在原安装内按账号保留旧授权与新声明的交集，不能只比较规则名或顺序。交集展开超过 512 项时拒绝本次升级，保留旧状态。新范围必须由用户明确确认，缩减后又恢复的范围也不自动授予。撤下影响所有账号；不删除已存记录、任务历史或格式，也不删除模块私有文件。重装换身份、默认停用。
+- 仍使用存储 v4，无启动写入或 DDL 迁移。新处理器的声明保存在 `module_installations.definition`。`processor_access` 决定开关和执行修订；新处理器用 `module_access.scopes` 保存按安装隔离的输入条件，单独的范围修订参与对外策略修订。此列对 App 仍是外发范围，处理器输入不作为外发权限暴露。旧版 Core 不认识通用处理器，回退前应先核对并停用新增处理器、确认无在途任务并备份，不在旧版中重新登记其身份。
+- 两个既有 v4 适配器依旧按原身份和固定授权范围运行，清单作为兼容资源随 Core 交付；不允许通过通用入口重定义、撤下它们或恢复已退役处理器。对话保留初始化登记；转写仍需[受限包与交付证明](../../modules/speech/README.md)，旧版清单只接受原有确切版本。不能用更新清单绕过旧账号授权。后续切换通用执行协议时再处理旧执行器的迁移。
+
+## 验收
+
+运行[数据库和 HTTP 验收](../../README.md#先跑一次完整验收)。[声明测试](../../tests/test_declarations.py)覆盖纯解析和内置清单，[范围测试](../../tests/test_input_grants.py)验证交集和通配语义，[第三方登记测试](../../tests/test_processor_registration.py)使用临时 PostgreSQL 和 HTTP 测试客户端。测试直接调用 Core 内部领取及提交方法模拟结果，只验证准入与批次一致性，不代表第三方已能通过 RPC 执行。

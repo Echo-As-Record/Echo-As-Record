@@ -17,13 +17,8 @@ from ..raw_data.models import DataType, FormatName, RawData
 from ..records.formats import render_content
 from ..records.models import Content, Data
 from ..records.storage import read_format
-from .tasks import (
-    PROCESSORS,
-    SPEECH,
-    Task,
-    audio_delivery,
-    installation,
-)
+from .registry import ADAPTERS, RETIRED, SPEECH, Processor, registered
+from .tasks import Task, audio_delivery, permitted, read_policy
 
 
 @dataclass(frozen=True)
@@ -73,23 +68,24 @@ def recover_expired(db: Database) -> int:
             """UPDATE processing_tasks SET status='failed', failure='interrupted',
             claim_id=NULL, lease_until=NULL, updated_at=clock_timestamp()
             WHERE status='running' AND lease_until <= clock_timestamp()
-            AND processor=ANY(%s)""",
-            (list(PROCESSORS),),
+            AND processor IN (SELECT id FROM module_installations WHERE definition->>'role'='processor'
+                AND (id=ANY(%s) OR (id <> ALL(%s) AND json_typeof(definition->'processor')='object')))""",
+            (list(ADAPTERS), list(RETIRED)),
         ).rowcount
 
 
 def claim_next(db: Database, processor: str) -> Claim | None:
     with db.connect() as conn:
-        delivery = installation(conn, PROCESSORS[processor])
-        if delivery is None:
+        entry = registered(conn, processor)
+        if entry is None:
             return None
         row = conn.execute(
             """UPDATE processing_tasks t SET status='running', claim_id=%s,
             lease_until=clock_timestamp()+interval '60 seconds',updated_at=clock_timestamp(),attempts=attempts+1
-            FROM (SELECT user_id,id FROM processing_tasks WHERE status='queued' AND processor=%s
+            FROM (SELECT user_id,id FROM processing_tasks WHERE status='queued' AND processor=%s AND processor_version=%s
                 ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED) q
             WHERE t.user_id=q.user_id AND t.id=q.id RETURNING t.*""",
-            (uuid7(), processor),
+            (uuid7(), processor, entry.processor.version),
         ).fetchone()
         if row is None:
             return None
@@ -98,39 +94,51 @@ def claim_next(db: Database, processor: str) -> Claim | None:
             Task.model_validate(row),
             row["claim_id"],
             row["policy_revision"],
-            delivery,
+            entry.delivery,
         )
 
 
-def _authorized(conn: Connection[DictRow], claim: Claim) -> bool:
+def _authorized(conn: Connection[DictRow], claim: Claim) -> Processor | None:
     # 与停用、手工请求统一锁序；旧租约在重试后也不能再提交。
-    processor = PROCESSORS.get(claim.task.processor)
-    if not processor or installation(conn, processor) != claim.delivery:
-        return False
-    policy = conn.execute(
-        """SELECT 1 FROM processor_access WHERE user_id=%s AND processor=%s
-        AND enabled AND policy_revision=%s FOR SHARE""",
-        (claim.user_id, claim.task.processor, claim.policy_revision),
-    ).fetchone()
-    if not policy:
-        return False
-    return (
-        conn.execute(
-            """SELECT 1 FROM processing_tasks WHERE user_id=%s AND id=%s AND claim_id=%s
+    entry = registered(conn, claim.task.processor)
+    if (
+        not entry
+        or entry.delivery != claim.delivery
+        or entry.processor.version != claim.task.processor_version
+    ):
+        return None
+    policy = read_policy(conn, claim.user_id, entry, write=False)
+    if (
+        not policy
+        or not policy["enabled"]
+        or policy["policy_revision"] != claim.policy_revision
+    ):
+        return None
+    if entry.processor.id not in ADAPTERS:
+        row = conn.execute(
+            "SELECT * FROM raw_data WHERE user_id=%s AND id=%s",
+            (claim.user_id, claim.task.raw_data_id),
+        ).fetchone()
+        if not row:
+            return None
+        raw = RawData.model_validate(row)
+        if not entry.processor.matches(raw) or not permitted(entry, raw, policy):
+            return None
+    active = conn.execute(
+        """SELECT 1 FROM processing_tasks WHERE user_id=%s AND id=%s AND claim_id=%s
         AND processor=%s AND processor_version=%s AND raw_data_id=%s AND policy_revision=%s
         AND status='running' AND lease_until > clock_timestamp() FOR UPDATE""",
-            (
-                claim.user_id,
-                claim.task.id,
-                claim.claim_id,
-                claim.task.processor,
-                claim.task.processor_version,
-                claim.task.raw_data_id,
-                claim.policy_revision,
-            ),
-        ).fetchone()
-        is not None
-    )
+        (
+            claim.user_id,
+            claim.task.id,
+            claim.claim_id,
+            claim.task.processor,
+            claim.task.processor_version,
+            claim.task.raw_data_id,
+            claim.policy_revision,
+        ),
+    ).fetchone()
+    return entry.processor if active else None
 
 
 def stream_authorized(db: Database, claim: Claim, proof: str | None = None) -> bool:
@@ -221,8 +229,14 @@ def finish(
         raise ValueError
     items = [Result.model_validate(row) for row in rows]
     with db.connect() as conn:
-        if not _authorized(conn, claim):
+        processor = _authorized(conn, claim)
+        if not processor:
             return False
+        if any(
+            not processor.spec.allows(item.type, item.format, item.evidence)
+            for item in items
+        ):
+            raise ValueError("result outside declared output combinations")
         raw = conn.execute(
             "SELECT timezone FROM raw_data WHERE user_id=%s AND id=%s",
             (claim.user_id, claim.task.raw_data_id),

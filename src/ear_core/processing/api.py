@@ -16,6 +16,7 @@ from ..http.errors import (
 from .tasks import (
     CONFLICT,
     DISABLED,
+    INPUT_DENIED,
     MISMATCH,
     STALE,
     Access,
@@ -44,7 +45,7 @@ _PROCESS = "/raw-data/{raw_data_id}/processing/{processor_id}"
     responses=problem_responses(*_READ),
 )
 def policy(processor_id: str, db: ActiveDatabase, user: CurrentUser) -> Access:
-    """请改用 GET /modules 或 GET /modules/{installation_id}。兼容接口首次使用默认停用，修订为 null。"""
+    """请改用 GET /modules 或 GET /modules/{installation_id}。仅兼容原有两个处理器，首次使用默认停用，修订为 null。"""
     return access(db, user.id, resolve(processor_id))
 
 
@@ -72,14 +73,14 @@ def latest(
     raw_data_id: Identifier, processor_id: str, db: ActiveDatabase, user: CurrentUser
 ) -> Latest:
     """仅查询本人原始数据。没有任务、成功零条和失败分别表示；只读可重试。"""
-    return latest_task(db, user.id, raw_data_id, resolve(processor_id))
+    return latest_task(db, user.id, raw_data_id, processor_id)
 
 
 @router.post(
     _PROCESS,
     summary="重新处理或重试失败批次",
     response_description="对应批次的当前状态，排队不代表成功",
-    responses=problem_responses(*_WRITE, DISABLED, CONFLICT, MISMATCH),
+    responses=problem_responses(*_WRITE, DISABLED, INPUT_DENIED, CONFLICT, MISMATCH),
 )
 def submit(
     raw_data_id: Identifier,
@@ -88,8 +89,8 @@ def submit(
     db: ActiveDatabase,
     user: CurrentUser,
 ) -> Task:
-    """仅限已启用的匹配处理器。直接提交 /modules 中该处理器的 policy_revision；兼容旧版 UUID 修订。新批次与旧记录共存；失败重试沿用原批次。超时只按原请求标识和参数重发。"""
-    return request_run(db, user.id, raw_data_id, resolve(processor_id), request)
+    """仅限已启用且输入范围已确认的匹配处理器。直接提交 /modules 中该处理器的 policy_revision；兼容旧版 UUID 修订。新批次与旧记录共存；失败重试沿用原批次。超时只按原请求标识和参数重发。"""
+    return request_run(db, user.id, raw_data_id, processor_id, request)
 
 
 @router.get(
