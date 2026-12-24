@@ -1,21 +1,6 @@
-# 代码负责人。分工会议后按模块负责人填写 GitHub 用户名。
-# 规则：后匹配的行优先；负责人必须对仓库有写权限。
-
-# 默认
-*                       @ay-tony
-
-# 面向人的设计与公共契约：按影响范围审核；contracts 需要 ① 与 I 共同审核（会后补上）
-/docs/                  @ay-tony
-/contracts/             @ay-tony
-/AGENTS.md              @ay-tony
-/README.md              @ay-tony
-
-# 各模块（会后填写负责人）
-/modules/core/storage/      @ay-tony
-# /modules/preprocessing/recording/     @<录音负责人>
-/modules/preprocessing/recording/src/ear_recording_attribution/  @yixiang-fan
-/modules/preprocessing/location/src/ear_location_attribution/  @yixiang-fan
-# /modules/applications/activity_notes/activity/   @<④负责人>
-# /modules/core/dependency/   @<⑤负责人>
-# /modules/core/api/          @<⑥负责人>
-# /modules/core/llm_gateway/  @<⑦负责人>
+# 规则按最后一次匹配生效。同一行任一 owner 可审核，不能自批。
+# 默认由 Server 及 Tenon 维护者交叉审核，接口和预览也可由两端负责人审核。
+*                              @ay-tony @Absolute-2ero
+/API-Standard.md               @ay-tony @YijieYing @yixiang-fan
+/EAR-Engineering-Standard.md   @ay-tony @YijieYing @yixiang-fan @Absolute-2ero
+/developer-preview/            @ay-tony @YijieYing @yixiang-fan @Absolute-2ero

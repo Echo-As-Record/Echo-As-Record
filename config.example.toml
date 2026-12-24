@@ -1,0 +1,13 @@
+[server]
+host = "127.0.0.1"
+port = 8001
+
+[auth]
+registration_enabled = false    # 是否开启注册
+session_days = 90               # 客户端的登录有效期，过期需要重新登录
+
+# 未配置 storage 时仅用于查阅契约。正常模式需独立 PostgreSQL 和原件目录。
+# [storage]
+# dsn = "dbname=ear user=ear host=127.0.0.1" # 数据库连接信息
+# directory = "ear-data"        # 存储目录，相对于配置文件的路径
+# max_upload_bytes = 536870912  # 文件上传大小上限

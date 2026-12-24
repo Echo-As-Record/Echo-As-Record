@@ -1,1 +1,0 @@
-"""GPS reverse geocoding adapter."""

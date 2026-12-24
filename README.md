@@ -1,64 +1,139 @@
----
-audience: human
-doc-type: guide
-reviewed-by: aytony
-reviewed-at: 2026-10-30
----
+# Ear Server
 
-# Ear（Echo As Record）
+Ear 用于采集、保存和查看录音等个人原始数据。本仓库提供手机端和桌面端共用的服务端 API。
 
-Ear 是面向个人部署的数据采集与应用平台。录音、位置和聊天等来源可以转成时序记录，供获得授权的应用使用。例如「活动与笔记」可从记录识别活动，按你的规则生成笔记和动作建议。
+重写分支已实现 `dev0-1` 的注册、登录、查询当前用户、退出、上传、列表、详情和原件下载，以及[记录的查询、修改和删除](API-Standard.md#记录)。Core 随首次上传创建一条基础记录，记录可独立编辑或删除。**这是开发版，不要连接旧版数据库、旧版原件目录或直接替换旧版服务。** Core 0.4.0 支持对话处理、音频校验、解码分段与短录音转写适配。各个处理器分别登记，所有处理器按账号默认停用。可通过独立的 Tenon Host 运行，不内置宿主。不含重写前的数据迁移、原始数据删除、模型权重或客户端界面。
 
-## Ear 的模型
+新贡献者请先读[本地检查和 CI](CONTRIBUTING.md#提交前验收)。[持续集成](.github/workflows/ci.yml)只使用临时数据库、独立宿主和合成材料，不登录现有实例，不调用推理服务，不负责部署。术语见[新版术语入口](docs/glossary.md)。
 
-### Ear 的数据流
+## 先跑一次完整验收
 
-![Ear 的数据流：采集渠道获得源材料，数据处理生成记录，应用按授权使用记录。](docs/assets/ear-data-flow.svg)
+在 Linux 仓库根目录准备 [uv](https://docs.astral.sh/uv/getting-started/installation/)、Python 3.14 和本机 Docker，引擎需能提供 `postgres:17-alpine` 镜像。执行：
 
-直角框表示功能环节，圆角框表示数据对象。底部的基础设施为整条流程提供公共能力。
-
-#### 例子：一场会议怎样变成笔记
-
-1. **采集得到源材料。** 手机录下一场项目讨论，得到音频文件。同一个采集渠道也可以交付一批 GPS 点，服务端分别确认收件。
-2. **数据处理生成记录。** 转写、声纹和环境音处理器可处理同一份音频。GPS 由位置处理器处理。记录保留事件时间、来源和各自的结构化内容。
-3. **应用使用记录。** 「活动与笔记」通过内部工具从记录中划分出「项目讨论」，按会议规则生成 Markdown 笔记，也可以根据「周五前发草稿」的约定生成待你审核的提醒建议。
-
-如果 Ear 认错了说话人，你可以直接纠正人物归属，原始录音继续保留。纠正不会自动重写已有的活动、笔记或提醒建议。
-
-**演示数据库边界。** 新演示库分别由录音模块写 `person_attribution`、位置模块写 `place_attribution`。请按[存储初始化说明](modules/core/storage/ai-docs/deployment.md#9-mvp-core-轮廓初始化opt-in仅新空库)使用独立新库。本版本不支持旧统一归属数据库，不迁移、接管或自动删除其中的数据。
-
-### 服务部署位置
-
-![服务部署位置：全流程位于服务端；或由客户端采集并上传源材料；或在客户端采集并处理后交接记录（设计方向，接入方式待定）。双色框代表两端各有一份。](docs/assets/ear-deployment-boundaries.svg)
-
-**试用个人空间（候选版，非生产发布）。** 选一种方式：[Docker Compose](deploy/portable/compose/README.md) 先准备授权设备镜像和外部 HTTPS 来源，再在仓库根执行 `docker compose up`（不装 EarLink 时用 `docker compose -f compose.yaml up`），要求 Linux x86-64、Landlock ABI ≥ 6；[原生 Linux 包](deploy/portable/native/README.md) 解压后进入发行目录，执行 `./ear start`（前台用 `./ear run`），要求 x86-64 或 ARM64（CPU）、glibc 和非特权用户命名空间，无需 Docker。按指南领取首次管理员凭据，打开 `http://127.0.0.1:18186/`。管理员在「设置 → 账号管理」创建普通账号；用户用自己的令牌登录，在「设置 → 账号」点「初始化个人数据环境」，等到显示「个人数据环境已就绪」。
-
-两种候选版已在 x86-64 本地验证双账号开通、私有写入与重启隔离，不代表目标主机或跨版本升级通过。个人空间就绪不包含录音派工、模型调用、推理或 GPU。详见[双发行提案与验收范围](docs/proposals/portable-distributions.md)。
-
-**多端同步默认安装、默认停用。** [原生包](deploy/portable/native/README.md#可选多端同步)、[Compose](deploy/portable/compose-devices.md) 和[受管宿主](deploy/fresh-host/README.md)新装都需要授权的 EarLink 制品，缺少来源不会自动降级。无需设备交换时，分别在制包时传 `--without-earlink`、显式选择单个基础文件或在新站点设置 `device_exchange=false`。使用时须配置合法的外部 HTTPS 来源。管理员从「设置 → 多端同步」启用；已初始化的用户从「我的设备」配对。支持录音和 Context 分别持久收件，不包含转写。基础包无需私有 SDK，不能只靠填域名开启此功能。
-
-**既有受管宿主部署。** [新服务器部署指南](deploy/fresh-host/README.md)使用独立的宿主准入流程，由受信进程调用 Docker，要求可用的守护进程、用户映射和网络隔离。业务 API 和账号工作进程不应获得宿主 Docker socket。此模式不开录音派工，便携版不接管它的安装或数据。账号边界见[多用户与共享推理](docs/design/multiuser.md#运行边界)。
-
-### 模块与数据的职责
-
-采集、数据处理和应用是三类功能模块。源材料与记录是它们交接的数据对象。基础设施提供收件与分派、存储、权限、事件、模型网关和 Web 宿主。[客户端辅助服务](docs/design/channel-extensions.md#客户端辅助服务)提供收件查询和设备管理等配套接口。
-
-采集模块可以在仓库之外交付，例如 [EarRecorder](https://github.com/Echo-As-Record/EarRecorder)。处理器接收相容的源材料，生成应用可按授权使用的记录。平台提供预装应用，第三方可用[统一清单与 SDK](docs/modules/third-party-module.md)开发自己的处理器或应用。设计与代码入口见[架构设计](docs/design/channel-extensions.md)和[文档导航](docs/README.md#按模块阅读)。手机接入格式见[手机客户端协议](docs/modules/phone-client-protocol.md)。
-
-## 本地开发与验证
-
-后端使用 Python 3.12 和 `uv` workspace。安装依赖与提交前钩子：
-
-```bash
-uv sync --locked
-uv run pre-commit install
+```sh
+uv run --locked python integration.py
 ```
 
-提交前运行：
+[验收程序](integration.py)只使用新建的无网络 PostgreSQL 容器、临时目录、回环地址和合成数据。它先运行全套测试，再在独立的新容器中从空库初始化，启动真实 HTTP 进程，注册、登录、上传一秒合成 WAV 并编辑基础记录。停止 Ear 并重启 PostgreSQL 后，启动新的 Ear 进程，核对原实例、原令牌、列表、详情、逐字节下载、幂等重试、修改保留、旧修订拒绝、删除不复活和退出。**验收结束会销毁临时环境，不用于留存文件。**
 
-```bash
-uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run pytest
-uv run python tools/check_docs.py --base origin/dev
+### 可选：真实 Tenon 双模块验收
+
+在完成上面的基础验收后，按[阶段 D 接入指南](tenon/README.md)准备指定修订的本机 Tenon，执行：
+
+```sh
+uv run --locked python tenon_integration.py --tenon /path/to/tenon-host/target/debug/tenon
 ```
 
-`contracts/` 保存公共 Schema、示例与类型登记。框架提供[模块接入 SDK](modules/core/framework/sdk/README.md)，存储提供[客户端](modules/core/storage/ai-docs/interface.md)。录音与位置契约分别随所属模块维护；已归档聊天记录的[载荷契约](modules/core/framework/contracts/src/ear_contracts/chat.py)保留在公共契约包，不提供采集器。`tests/` 放跨模块测试，模块自身的测试随模块维护。`deploy/` 放镜像与部署配置，`tools/` 放开发和运维工具。[隔离部署](modules/core/storage/ai-docs/deployment.md) · [验证与验收](ai-docs/verification.md)
+这次 HTTP 由 Tenon 启动的 Core 提供，对话处理器是独立进程。验收包括动态服务授权、用户停用、反向读取、进程崩溃、迟到结果丢弃和宿主重启。与独立命令模式分开验证，不用同一个队列同时启动两种处理方式。
+
+### 阶段 E：真实应用网关
+
+按[应用联调指南](tenon/apps.md)使用含部署补充依赖的 Tenon，在仓库根执行：
+
+```sh
+uv run --locked python app_integration.py --tenon /path/to/tenon-host/target/debug/tenon
+```
+
+两份应用在独立子进程中运行，使用同一套页面映射和 HTTP 调用入口。验收还在不重新装配 Core 的情况下增加了随机服务名和同名提供者。只验证合成场景；正式客户端、外部模型与后台任务不在本阶段。独立 `main.py` 仍可管理目录和策略，但没有 Tenon 时不能转发应用业务。见[应用接口](API-Standard.md#功能模块与应用)。
+
+### 阶段 F：合成对话到个人日报
+
+使用与阶段 E 相同的宿主，在同一运行根启动三个独立模块，走实际上传、异步处理、授权、生成和重启回读。另建运行根验证手动修改、撤权与崩溃。可选导出离线 HTML；不是正式客户端截图。无需外部模型或已有实例。
+
+```sh
+uv run --locked python report_integration.py --tenon /path/to/tenon-host/target/debug/tenon
+```
+
+[日报独立装配与展示](apps/daily_report/README.md) · [客户端调用](API-Standard.md#个人日报)。
+
+### 阶段 G1：音频原件校验与独立长任务
+
+[完整说明](tenon/streams.md) · [端到端验收](stream_integration.py)。在 Linux 本机使用 Tenon M9、临时 PostgreSQL 和合成数据，验证真实分窗、续租、独立调度与故障。完整命令有一项实际运行超过 60 秒；加 `--quick` 会跳过该项。
+
+```sh
+uv run --locked python stream_integration.py --tenon /path/to/tenon-host/target/release/tenon
+```
+
+这是**字节一致性校验，不是音频转写**。HTTP 仍为 `dev0-1`，数据库仍为 v4。新服务、处理器登记与授权需人工操作；既有安装不会自动启用，不自动补扫旧录音。
+
+### 阶段 G2：真实 AAC 与 WAV 解码
+
+另按 [G2 工具及验收步骤](tenon/segments.md) 准备只允许 `fd`、`pipe` 的 FFmpeg/FFprobe，并用单独的完整编码器合成测试材料。运行 [真实联调](segments_integration.py) 验证受控读取、16 kHz 单声道 PCM16、分段时间、记录回读和撤权回收。只输出分段索引，不持久保存 PCM、不做转写，不继承 G1 开关。未启用时，其他模块不要求本机安装 FFmpeg。
+
+### 阶段 G3：短录音转写
+
+[独立转写模块](tenon/speech/README.md) 需要单独的安装、服务授权及用户开关。复用解码算法，不读取可编辑的 G2 记录。首版限 1–60 秒、最多两窗，输出带时间范围的 `inferred` 记录。`speech_integration.py` 只使用明确标记的测试替身，不加载模型。真实引擎需要另行核验运行环境和授权。
+
+## 本地运行
+
+先复制[示例配置](config.example.toml)，只允许当前用户读取。默认监听 `127.0.0.1:8001`。
+
+```sh
+umask 077
+cp -n config.example.toml config.toml
+```
+
+仅看接口文档时，不配置 `[storage]`，直接运行下方启动命令。此时 `/info` 返回 `mock`、共享占位 ID 和协议版本；保留完整 OpenAPI，业务请求在读取请求体前返回 `503 storage-not-configured`，不模拟成功。
+
+### 启用真实账号和存储
+
+1. 准备**独立、空的 PostgreSQL 数据库**和只用于该库的非超级用户，须能在当前 schema 建表。已用 PostgreSQL 17 验证。使用 UTF-8，启用 `fsync` 和 `full_page_writes`，不要使用临时盘。举例：在新建的开发集群中由数据库管理员执行 `createuser --pwprompt ear`、`createdb --owner=ear ear`，再为运行 Ear 的系统用户配置权限为 `0600` 的 [libpq 密码文件](https://www.postgresql.org/docs/current/libpq-pgpass.html)。
+2. 编辑 `config.toml`，取消示例中 `[storage]` 及其字段的注释。`dsn` 必须明确指定数据库名，例如 `dbname=ear user=ear host=127.0.0.1`。`directory` 是独占的空目录或尚不存在的目录，相对**配置文件所在目录**解析。父目录须存在，磁盘须支持普通文件、硬链接和目录 `fsync`。长期运行请使用仓库外的持久化目录，限制为运行用户可访问。不要把配置、数据库密码或原件提交到 Git。
+3. 首次安装时，可在交互式终端用一条命令先初始化存储，再创建首位管理员。完成后程序退出，不启动 HTTP 服务。指定 `--init-admin` 时先检查交互终端，非交互运行不会先行初始化。
+
+```sh
+uv run --locked --no-dev python main.py --init --init-admin
+```
+
+也可以分步执行：只初始化存储用 `--init`，在已初始化的实例上创建首位管理员用 `--init-admin`。两步分别提交。若已显示“实例已初始化”但管理员创建失败，请使用同一份配置，仅重试第二步，不要再加 `--init`：
+
+```sh
+uv run --locked --no-dev python main.py --init-admin
+```
+
+普通注册不会自动授予管理员权限。公开注册默认关闭。若要验证客户端注册，将现有 `[auth]` 下的 `registration_enabled` 设为 `true`，用完后改回 `false` 并重启。
+
+### 试运行一次处理任务
+
+完整验收命令已包含合成对话：在正常模式启用处理器、首次上传、停服重启数据库、用两个独立执行进程依次尝试领取、重启 HTTP 核对一条基础记录及两条发言。第二次领取应为空，不会重复写入。无需登录共享服务器或接触个人材料。
+
+手动调试时，先在独立测试实例按[处理任务契约](API-Standard.md#处理任务)用测试账号启用并上传合成 JSON，随后在同一实例配置下执行：
+
+```sh
+uv run --locked --no-dev python main.py --config /绝对路径/config.toml --process-once
+```
+
+**该命令是实例级执行器**，只回收对话任务的过期租约，并领取整个实例的至多一个对话任务，不指定账号，不接管音频任务。命令完成不表示业务成功，需从对应账号查询批次状态。独立运行 `main.py` 时 HTTP 进程不常驻消费；[Tenon 模式](tenon/README.md)则由 Core 在服务可用时消费；本轮未安装守护进程或定时任务。不要对共享部署直接执行。
+
+### 已有重写库的显式升级
+
+**只适用于本重写分支的存储版本 1、2 或 3 → 4，不适用于重写前的旧系统。** HTTP 仍为 `dev0-1`。新库 `--init` 直接建成版本 4。普通启动拒绝版本不符的库，不自动写入或回填。
+
+1. 停止所有读写进程，确认目标实例和绑定目录。成套备份数据库与原件目录，先在隔离副本验证可恢复性、磁盘空间与升级用时。此命令需要建表、锁表权限；大库应为单次事务和 WAL 预留空间。
+2. 确认已获运维授权后，使用该实例的同一配置，单独运行 `uv run --locked --no-dev python main.py --config /绝对路径/config.toml --upgrade-storage`。不与初始化参数合用。命令核对目录标记，从既有元数据生成基础记录，不读取、修改或验证原件字节。只在首次从版本 1 升级时回填，此后重复执行不会复活已删除的记录。版本 2 升级补任务表；版本 1–3 均新增安装、账号策略和已用交付证明摘要表，登记原有参考处理器，不覆盖原处理设置或已有任务。所有升级均不自动启用处理器或扫描既有原件进行处理。
+3. 核对实例 ID、旧账号、原始数据、基础记录和下载后再恢复访问。锁冲突或操作报错时先停写并核对目标库、目录及实际版本，不要重新初始化。记录、任务和应用建表、必要的回填和版本更新在同一事务；若确认提交前失败可修正后重试，提交结果未知时也可停服后原样重跑。没有就地降级；回退需恢复升级前成套备份和匹配程序，若已有新写入须先保全并单独处理，不能直接覆盖。
+
+### 启动或重启
+
+```sh
+uv run --locked --no-dev python main.py
+```
+
+上述三个命令均可加 `--config /绝对路径/config.toml`。按 `Ctrl+C` 停止。重启只执行启动命令，不重新初始化。连接失败、实例版本错误、数据库与原件目录的标记不匹配时拒绝启动，不降级为 Mock。直接运行 `uvicorn main:app` 不读取实例配置，只会得到文档模式。
+
+## 验证服务
+
+- [健康检查](http://127.0.0.1:8001/health/live) 应返回 `200 {"status":"ok"}`。它只证明 HTTP 进程存活，不检查数据库、剩余空间或原件完整性。
+- [服务信息](http://127.0.0.1:8001/info) 应显示预期的 `instance_id` 和 `mode`。真实业务仅在 `normal` 模式可用。通过 [Swagger UI](http://127.0.0.1:8001/docs) 或 [OpenAPI](http://127.0.0.1:8001/openapi.json) 查看完整契约。跨端映射见 [API 规范](API-Standard.md#原始数据上传)。
+- 跨设备访问必须使用受信 HTTPS 入口；不要在公共明文 HTTP 上传凭据、令牌或个人文件。正式使用前还需评审访问控制、备份、容量和恢复。当前不信任代理转发头。注册和登录只限制密码处理并发，不按来源限制请求频率；公网部署前应另行评估防止持续尝试登录和滥用注册的措施。
+
+## 持久化和故障处理
+
+- PostgreSQL 保存实例身份、用户、会话摘要、采集字段、记录、记录格式、任务和应用目录授权。App 私有数据库另由模块持久化，备份还需包括对应 Tenon 状态和私有目录。原件目录下的 `.ear-instance` 将目录绑定到实例。不要在线切换挂载、重置用户编号、单独替换数据库或改动原件。迁移或恢复时应停写并成套备份、恢复两者，先在隔离环境核验，再恢复访问。
+- [上传实现](raw_storage.py)先独立计算大小和 SHA-256，同步临时文件，再在数据库事务中按账号和 ID 争取唯一记录。首次写入时在同一事务中创建基础记录。以硬链接发布原件且不覆盖，目录同步后才提交事务、返回回执。失败后可能留下未关联文件，但不会因为已有同名文件而直接承认成功。已有记录重试时重新校验原件。持久化不等于独立备份。
+- 若首次初始化中断，目录标记可能先于数据库提交落盘。先保全现场、核对目录和数据库是否已绑定；不得仅因启动失败就删除标记、清空目录或强制初始化。
+- 文件默认上限 512 MiB；大文件会先暂存到系统临时目录，再复制到原件盘。为并发请求在两处预留空间。数据库不可用、磁盘满或校验失败时，客户端保留本地副本。若原件缺失、损坏或目录错配，应先停写、保全现场并核对备份，不自动覆盖或批量清理。异常中断可能留下 `.incoming-` 前缀临时文件或未提交的原件，当前无自动回收任务。
+
+## 参与开发
+
+参阅[贡献指南](CONTRIBUTING.md)、[设计决策](DECISIONS.md)和[待办事项](TODO.md)。

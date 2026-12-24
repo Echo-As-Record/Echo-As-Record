@@ -1,0 +1,25 @@
+manifest_version = 1
+
+[package]
+namespace = "demo"
+id = "segments"
+version = "0.1.0"
+
+[[modules]]
+id = "main"
+name = "本机音频解码与分段（不转写）"
+version = "0.1.0"
+protocol = "1.0"
+command = ["./run"]
+
+[modules.provides]
+"demo.audio_segments" = ["1.0"]
+
+[[modules.requires]]
+service = "ear.decode_input"
+version = "1.0"
+optional = false
+
+[modules.extensions.ear]
+version = 1
+role = "processor"

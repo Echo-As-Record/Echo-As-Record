@@ -1,6 +1,0 @@
-{
-  "state": "~/ear-production",
-  "external_origin": "https://ear.example.org",
-  "reserved_ports": [22, 80, 443],
-  "model_base": ["https://models.example.org/v1"]
-}

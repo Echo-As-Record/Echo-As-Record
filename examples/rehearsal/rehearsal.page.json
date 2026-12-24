@@ -1,0 +1,152 @@
+{
+  "schema_version": 1,
+  "type": "Page",
+  "id": "practice",
+  "title": "排练曲单",
+  "requires": [
+    "dated_list",
+    "editable_list",
+    "protected_draft"
+  ],
+  "filters": [
+    {
+      "type": "DatePicker",
+      "label": "选择日期",
+      "bind": "view.date",
+      "marks": "data.index.days"
+    }
+  ],
+  "content": [
+    {
+      "type": "Section",
+      "title": "曲目顺序",
+      "content": [
+        {
+          "type": "List",
+          "bind": "draft.tracks",
+          "read": [
+            {
+              "type": "Text",
+              "bind": "item.work",
+              "format": "plain",
+              "role": "title"
+            },
+            {
+              "type": "Text",
+              "bind": "item.notes",
+              "format": "plain",
+              "role": "body"
+            }
+          ],
+          "edit": [
+            {
+              "type": "TextField",
+              "bind": "item.work",
+              "label": "曲名",
+              "multiline": false,
+              "required": true,
+              "max_chars": 120
+            },
+            {
+              "type": "TextField",
+              "bind": "item.notes",
+              "label": "排练提示",
+              "multiline": true,
+              "required": false,
+              "max_chars": 8192
+            }
+          ],
+          "operations": [
+            "add",
+            "remove",
+            "move"
+          ]
+        }
+      ]
+    }
+  ],
+  "actions": [
+    {
+      "type": "Action",
+      "id": "program_edit",
+      "label": "编排",
+      "intent": "edit",
+      "priority": "primary",
+      "destructive": false
+    },
+    {
+      "type": "Action",
+      "id": "program_discard",
+      "label": "取消编排",
+      "intent": "discard",
+      "priority": "secondary",
+      "destructive": false
+    },
+    {
+      "type": "Action",
+      "id": "program_save",
+      "label": "保存曲单",
+      "intent": "save",
+      "priority": "primary",
+      "destructive": false
+    },
+    {
+      "type": "Action",
+      "id": "program_delete",
+      "label": "删除曲单",
+      "intent": "delete",
+      "priority": "secondary",
+      "destructive": true,
+      "when": [
+        {
+          "flag": "exists",
+          "is": true
+        }
+      ]
+    }
+  ],
+  "document": {
+    "source": "data.load.plan",
+    "list_field": "tracks"
+  },
+  "calls": {
+    "index": {
+      "service": "demo.setlists",
+      "version": "1.0",
+      "method": "calendar",
+      "arguments": {
+        "since": "view.start_date",
+        "until": "view.end_date"
+      }
+    },
+    "load": {
+      "service": "demo.setlists",
+      "version": "1.0",
+      "method": "open",
+      "arguments": {
+        "day": "view.date"
+      }
+    },
+    "save": {
+      "service": "demo.setlists",
+      "version": "1.0",
+      "method": "replace",
+      "arguments": {
+        "day": "view.date",
+        "id": "draft.id",
+        "tracks": "draft.list",
+        "base_revision": "draft.base_revision"
+      }
+    },
+    "delete": {
+      "service": "demo.setlists",
+      "version": "1.0",
+      "method": "erase",
+      "arguments": {
+        "day": "view.date",
+        "id": "data.id",
+        "base_revision": "data.revision"
+      }
+    }
+  }
+}

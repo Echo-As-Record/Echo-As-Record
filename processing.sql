@@ -1,0 +1,47 @@
+-- 重写库 v3：只保存调度、来源和回执，不复制原件、令牌或处理器返回的正文。
+CREATE TABLE processor_access (
+    user_id bigint NOT NULL REFERENCES users,
+    processor text NOT NULL,
+    enabled boolean NOT NULL,
+    policy_revision uuid NOT NULL,
+    PRIMARY KEY (user_id, processor)
+);
+
+CREATE TABLE processing_tasks (
+    user_id bigint NOT NULL,
+    id uuid NOT NULL,
+    raw_data_id uuid NOT NULL,
+    processor text NOT NULL,
+    processor_version text NOT NULL,
+    policy_revision uuid NOT NULL,
+    status text NOT NULL DEFAULT 'queued'
+        CHECK (status IN ('queued','running','succeeded','failed','cancelled')),
+    attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    claim_id uuid,
+    lease_until timestamptz,
+    result_count integer CHECK (result_count >= 0),
+    failure text,
+    created_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+    updated_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+    PRIMARY KEY (user_id, id),
+    FOREIGN KEY (user_id, processor) REFERENCES processor_access,
+    CHECK ((status = 'running') = (claim_id IS NOT NULL)),
+    CHECK ((status = 'running') = (lease_until IS NOT NULL)),
+    CHECK ((status = 'succeeded') = (result_count IS NOT NULL)),
+    CHECK ((status = 'failed') = (failure IS NOT NULL))
+);
+CREATE UNIQUE INDEX one_active_processing ON processing_tasks (user_id, raw_data_id, processor)
+    WHERE status IN ('queued','running');
+CREATE INDEX processing_next ON processing_tasks (created_at, id) WHERE status IN ('queued','running');
+CREATE INDEX processing_source ON processing_tasks (user_id, raw_data_id, processor, created_at, id);
+
+-- 手工重新处理与失败重试都可重放同一请求，但不得重新产生副作用。
+CREATE TABLE processing_requests (
+    user_id bigint NOT NULL,
+    request_id uuid NOT NULL,
+    processing_id uuid NOT NULL,
+    retry boolean NOT NULL,
+    policy_revision uuid NOT NULL,
+    PRIMARY KEY (user_id, request_id),
+    FOREIGN KEY (user_id, processing_id) REFERENCES processing_tasks
+);
