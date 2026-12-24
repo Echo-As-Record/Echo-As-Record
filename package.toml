@@ -3,11 +3,11 @@ manifest_version = 1
 [package]
 namespace = "ear"
 id = "core"
-version = "0.7.0"
+version = "0.8.0"
 
 [[modules]]
 id = "main"
-version = "0.7.0"
+version = "0.8.0"
 protocol = "1.0"
 command = ["./run"]
 allow_additional_requires = true

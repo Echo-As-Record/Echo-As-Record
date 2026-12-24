@@ -1,6 +1,21 @@
 # G3 · 短录音转写实验
 
-**独立处理器，不是已有实例上的服务。** `demo.speech.main` 0.2.0 提供 `demo.speech` 2.0，反向调用 `ear.task_context` 1.0。首次登记按账号默认关闭，校验和解码是转写的内部步骤，不单独登记。转写从本次获准的原始数据重新解码，不复用其他处理器的授权、不读取可编辑的分段记录、没有声纹比对或环境音识别。模块身份、输入范围和 `demo.speech.v1` 记录格式不变。
+**独立处理器，不是已有实例上的服务。** `demo.speech.main` 0.3.0 提供 `demo.speech` 2.0，反向调用 `ear.task_context` 1.0。首次登记按账号默认关闭，校验和解码是转写的内部步骤，不单独登记。转写从本次获准的原始数据重新解码，不复用其他处理器的授权、不读取可编辑的分段记录、没有声纹比对或环境音识别。模块身份、输入范围和 `demo.speech.v1` 记录格式不变。
+
+## 独立装配与审批
+
+本目录是独立的 Python 3.14 工程。只需要 [Tenon SDK](pyproject.toml) 及[锁文件](uv.lock)，不导入 Ear、不依赖 Core 的 Python 环境。以下示例从**受信源码目录**执行，输出目录必须不存在。`BIN` 是已核准的受限 FFmpeg/FFprobe 目录，`PEER` 是可信本地识别入口，均为绝对路径。构建会检查入口摘要并运行解码器的协议自检，不会启动识别进程。`--fixture` 仅用于明确标记的合成测试替身，不得用于真实识别。
+
+```sh
+uv sync --locked --no-dev
+uv run --no-sync python -B -m unittest -v test_package
+uv run --no-sync python -B build_package.py build /private/source "$BIN" "$PEER"
+uv run --no-sync python -B build_package.py check /private/source
+```
+
+[构建工具](build_package.py)输出未签发私有证明的包，包含运行入口、SDK 与许可证、模块实现、清单和固定配置。它依赖装配时的本地解释器及包外受信入口。请保护路径和配置，禁止将输出提交到仓库。管理员须核对来源、程序及自检结果并独立记录批准的指纹。夹具或短驻留构建会同步设置真实显示名和最小上下文字段。
+
+在管理员独立的 Core 环境运行 `app_deploy.py stage-processor /private/source /private/staged`。随后回到**受信模块源码**运行 `uv run --no-sync python -B build_package.py check /private/staged --staged`，核对名称及输出的 64 位指纹与原审批一致。自检只读文件和外部程序摘要，不执行被检查包；切勿把待检查包本身当作检查程序。Core 与 Tenon 使用同一份暂存成品。新安装、旧版切换和回退见[登记说明](../../docs/development/task-context.md#内置处理器切换)。
 
 ## 本地回归
 
@@ -36,7 +51,7 @@ uv run --locked python -m tests.integration.speech --tenon /absolute/path/to/ten
 
 ## 可选的同授权短驻留（本地候选）
 
-`--speech BIN PEER` 默认仍是一批一进程。仅在已单独审查入口、模型、隔离和资源策略的测试环境，可在**装配时**追加 `--speech-resident`，不会因用户请求或环境变量开启。新模式需要新交付和人工登记；不覆盖原安装，不继承其他模块开关。[登记检查](delivery.py)和模块启动时核对成品；[执行证明](speech_contract.py)由原始交付证明、模型标记和入口文件 SHA-256 派生，短驻留另绑定 `resident-v1`。通用上下文只接收派生后的证明，不传识别参数。每批重验入口。错配时不降级到其他模式、模型或机器。
+默认一批一进程。仅在已单独审查入口、模型、隔离和资源策略的测试环境，可在**装配时**追加 `--resident`，不会因用户请求或环境变量开启。新模式需要新交付和人工登记；不覆盖原安装，不继承其他模块开关。[登记检查](delivery.py)和模块启动时核对成品；[执行证明](delivery.py)绑定管理员批准的整包指纹，其中包含入口文件摘要、模式、模型标记、代码和配置。通用上下文只接收派生后的证明，不传识别参数。每批重验入口。错配时不降级到其他模式、模型或机器。
 
 - [Core](../../src/ear_core/processing/context.py) 在 `accept` 核对当前任务和执行证明后，按[清单](package.toml)静态请求向处理器发放进程内可比较的 `scope`。只有短驻留模式会收到它；它由 Core 本次运行、领取账号、授权修订、安装、交付、Tenon 绑定和实例共同决定，不充当读取权限。每个任务仍重新核验来源、逐窗授权和原子提交。模型进程既收不到 `scope`，也不知道账号、原件名、绝对时间或 Bearer。
 - [SpeechSlot](speech_peer.py) 只保留一个受锁保护的进程，串行使用。新分区在交付 PCM 前必须先回收旧进程。成功后空闲最多 30 秒、每进程最多 16 批、每批至多两窗；没有批次间全局池或持久化队列。执行中撤权仍由 Core 复核、任务监控取消；空闲时没有任务可回调，不做授权轮询，权重可能保留至超时，但撤权再启用后新修订不会复用旧进程。
@@ -65,4 +80,4 @@ uv run --locked python -m tests.integration.speech --tenon /absolute/path/to/ten
 
 ## 开发装配边界
 
-只有单独批准并已核对可信本地识别入口时才可在独立实例使用。`tenon_packages.py` 的 `--speech BIN PEER` 参数分别为受限解码器绝对目录和管理员审核的单次识别入口绝对路径。`app_deploy.py register-speech` 要求同一私有成品、显式配置及 `--approve`。旧版 0.1.0 安装不能直接覆盖；管理员须在无在途任务、模型及运行模式不变且范围不扩大的前提下显式 `upgrade-builtin`，保留同一安装、账号开关和历史，旧执行证明失效。登记后将 `requirements` 输出交给宿主 `set-requires ear.core.main`；Core 提供兼容 1.0 的 `ear.task_context` 1.1 并消费 `demo.speech` 2.0，模块反向声明，四项 Tenon 许可须分别核对。新模型、换装和权限变化均需人工确认。安装、登记、用户开关并非一个全局事务。远程推理、长期队列、收费、跨用户池、自动失败重放及个人材料授权不在本次范围。
+只有单独批准并已核对可信本地识别入口时才可在独立实例使用。主仓库 `tenon_packages.py --speech BIN PEER`（可附加 `--speech-resident`）仅是过渡的联合构建入口，会调用受信源码中的模块构建工具并暂存；输出不能再次暂存，仍须核对 `--expected-fingerprint`。Core 不执行语音包的自检程序。切换时不跨账号、模式或模型继承权限，旧 `0.2.0` 安装沿用原证明；`0.1.0` 需显式 `upgrade-builtin`。重新导出并审阅 `requirements`，核对双向服务许可。安装、登记、用户开关不是全局事务。未授权外发、自动补扫与跨原件内容复用均不支持。

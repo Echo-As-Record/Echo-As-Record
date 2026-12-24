@@ -16,6 +16,7 @@ from src.ear_core.modules.installation import (
     fingerprint,
     inspect_package,
     main,
+    package_proof,
     publish,
     register_processor,
     requirements,
@@ -231,6 +232,46 @@ class ProcessorDeliveryTest(DatabaseTest):
             register_processor(self.db, fresh)
         third = register_processor(self.db, staged(self.base))
         self.assertNotEqual(third[0], first[0])
+
+    def test_package_binding_is_opt_in_and_cannot_be_downgraded(self) -> None:
+        manifest = MANIFEST.replace(
+            PROTOCOL, PROTOCOL + '\nproof_binding = "package-v1"'
+        )
+        other = source(self.base, manifest)
+        (other / "run").chmod(0o600)
+        with self.assertRaisesRegex(ValueError, "executable"):
+            stage_processor(other, self.base / "invalid")
+        target = staged(self.base, manifest)
+        approved = fingerprint(target)
+        token = proof(target)
+        with self.assertRaisesRegex(ValueError, "approved fingerprint"):
+            register_processor(self.db, target)
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            register_processor(self.db, target, expected_fingerprint="0" * 64)
+        self.assertEqual(executable_registrations(self.db), [])
+        key = register_processor(self.db, target, expected_fingerprint=approved)
+        self.assertEqual(
+            register_processor(self.db, target, expected_fingerprint=approved), key
+        )
+        with self.db.connect() as conn:
+            digests = {
+                r["digest"] for r in conn.execute("SELECT digest FROM used_deliveries")
+            }
+        self.assertIn(task_delivery(*key, package_proof(token, approved)), digests)
+        self.assertNotIn(task_delivery(*key, token), digests)
+        with self.assertRaisesRegex(ValueError, "downgrade"):
+            register_processor(self.db, staged(self.base), key[1])
+        (target / "run").write_text("#!/bin/sh\nexit 90\n")
+        restamp(target, token)
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            register_processor(self.db, target, key[1], expected_fingerprint=approved)
+        with self.assertRaisesRegex(ValueError, "already used"):
+            register_processor(
+                self.db, target, key[1], expected_fingerprint=fingerprint(target)
+            )
+        (entry,) = executable_registrations(self.db)
+        self.assertEqual(entry.delivery, key)
+        self.assertFalse((target / "executed").exists())
 
     def test_one_use_proof_is_shared_with_apps_in_both_directions(self) -> None:
         root = staged(self.base)

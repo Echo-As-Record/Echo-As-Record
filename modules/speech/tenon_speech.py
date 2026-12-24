@@ -2,64 +2,34 @@
 
 import asyncio
 import hashlib
-import json
 import re
-import stat
 from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryFile
+from typing import cast
+
+from tenon_sdk import Frame, RpcError, ServiceError, Session
 
 if __package__:
-    from src.tenon_rpc import Frame, Link, Rejected, connect
-
     from .audio_decoder import InvalidAudio, Segment, Tools, decode_async
     from .audio_layout import MAX_INPUT, RATE, duration, ranges
-    from .speech_contract import MAX_FRAMES, execution_proof, validate
+    from .delivery import inspect_speech
+    from .speech_contract import MAX_FRAMES, validate
     from .speech_peer import SpeechSlot, pin
 else:  # Tenon 独立交付包保留原有扁平布局。
     from audio_decoder import InvalidAudio, Segment, Tools, decode_async
     from audio_layout import MAX_INPUT, RATE, duration, ranges
-    from speech_contract import MAX_FRAMES, execution_proof, validate
+    from delivery import inspect_speech
+    from speech_contract import MAX_FRAMES, validate
     from speech_peer import SpeechSlot, pin
-
-    from tenon_rpc import Frame, Link, Rejected, connect
 
 
 STALLED = 45.0
 MODEL_STALLED = 75.0
 
 
-def delivery(root: Path) -> tuple[str, dict[str, str], dict[str, str]]:
-    # 与装配时的 fingerprint 一致。配置只读取一次，不能用旧证明和替换后的入口。
-    digest = hashlib.sha256()
-    config: dict[str, bytes] = {}
-    for path in sorted(root.iterdir()):
-        info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise ValueError("invalid speech package entry")
-        if path.name in ("ear-delivery.json", "peer.json", "decoder.json"):
-            if info.st_size > 128 * 1024:
-                raise ValueError("invalid speech configuration")
-            config[path.name] = path.read_bytes()
-            if path.name == "ear-delivery.json":
-                continue
-            content = hashlib.sha256(config[path.name]).digest()
-        else:
-            with path.open("rb") as file:
-                content = hashlib.file_digest(file, "sha256").digest()
-        digest.update(path.name.encode() + b"\0")
-        digest.update(bytes([bool(info.st_mode & 0o100)]))
-        digest.update(content)
-    stamp = json.loads(config["ear-delivery.json"])
-    if digest.hexdigest() != stamp["fingerprint"] or not re.fullmatch(
-        "[0-9a-f]{64}", stamp["proof"]
-    ):
-        raise ValueError("invalid speech delivery")
-    return (
-        stamp["proof"],
-        json.loads(config["peer.json"]),
-        json.loads(config["decoder.json"]),
-    )
+def context_binding(link: Session) -> str | None:
+    return link.select("ear.task_context", "ear.core.main", "1.0")
 
 
 class InputTooLarge(InvalidAudio):
@@ -116,14 +86,26 @@ async def read_window(window: Frame, expected: int) -> bytes:
 class SpeechWorker:
     service = "demo.speech"
 
-    def __init__(self, link: Link, tools: Tools, proof: str, peer: dict[str, str]):
+    def __init__(self, link: Session, tools: Tools, proof: str, peer: dict[str, str]):
         self.link = link
         self.tools = tools
-        self.proof = execution_proof(proof, peer)
+        self.proof = proof
         self.lock = asyncio.Lock()
         self.job: asyncio.Task[None] | None = None
         self.peer = peer
         self.slot: SpeechSlot | None = None
+
+    async def call(
+        self, target: str, method: str, args: Frame, *, parent: int | None = None
+    ) -> Frame:
+        if context_binding(self.link) != target:
+            raise ServiceError("interrupted")
+        result = await self.link.call(target, method, args, parent=parent)
+        if context_binding(self.link) != target:
+            raise ServiceError("interrupted")
+        if not isinstance(result, dict):
+            raise ServiceError("invalid-result")
+        return cast(Frame, result)
 
     async def shutdown(self) -> None:
         # 只有宿主退出才关闭常驻槽位；接收新任务时只取消上次尝试。
@@ -132,7 +114,7 @@ class SpeechWorker:
             await self.slot.close()
 
     async def start(self, i: int, params: Frame) -> Frame:
-        binding = self.link.binding
+        binding = context_binding(self.link)
         if (
             not binding
             or params["service"] != self.service
@@ -142,9 +124,9 @@ class SpeechWorker:
             or not params["caller"]["instance"]
             or set(params["arguments"]) != {"ticket"}
         ):
-            raise Rejected()
+            raise ServiceError("processor-unavailable")
         async with self.lock:
-            ctx = await self.link.call(
+            ctx = await self.call(
                 binding,
                 "accept",
                 {"ticket": params["arguments"]["ticket"], "proof": self.proof},
@@ -164,7 +146,7 @@ class SpeechWorker:
             while True:
                 await asyncio.sleep(1)
                 if loop.time() >= heartbeat:
-                    await self.link.call(binding, "heartbeat", auth)
+                    await self.call(binding, "heartbeat", auth)
                     heartbeat = loop.time() + 20
                 elif decoding.is_set():
                     # 检查不会续期或伪造读进度。撤权、失联或绑定变化使后台解码退出。
@@ -183,9 +165,7 @@ class SpeechWorker:
             with TemporaryFile(dir=scratch) as source:
                 offset = 0
                 while offset < total:
-                    window = await self.link.call(
-                        binding, "next", auth | {"offset": offset}
-                    )
+                    window = await self.call(binding, "next", auth | {"offset": offset})
                     data = await read_window(window, min(1024 * 1024, total - offset))
                     if source.write(data) != len(data):
                         raise OSError("partial write")
@@ -193,7 +173,7 @@ class SpeechWorker:
                     offset += len(data)
                     deadline.reschedule(asyncio.get_running_loop().time() + STALLED)
                 receipt = auth | {"size": offset, "sha256": digest.hexdigest()}
-                verified = await self.link.call(binding, "verify", receipt)
+                verified = await self.call(binding, "verify", receipt)
                 if set(verified) != {"verified"} or verified["verified"] is not True:
                     raise InvalidResult
                 deadline.reschedule(asyncio.get_running_loop().time() + STALLED)
@@ -237,7 +217,7 @@ class SpeechWorker:
             rows = await self.candidates(
                 binding, auth, start, frames, parts, scope, deadline
             )
-            await self.link.call(binding, "complete", receipt | {"records": rows})
+            await self.call(binding, "complete", receipt | {"records": rows})
 
         reason = None
         tasks = (asyncio.create_task(monitor()), asyncio.create_task(consume()))
@@ -251,7 +231,7 @@ class SpeechWorker:
             reason = "invalid-result"
         except InvalidAudio, OverflowError:
             reason = "invalid-input"
-        except TimeoutError, Rejected, EOFError:
+        except TimeoutError, ServiceError, RpcError, EOFError:
             reason = "interrupted"
         except OSError, ValueError, KeyError, TypeError, RuntimeError:
             reason = "processor-failed"
@@ -261,8 +241,8 @@ class SpeechWorker:
             await asyncio.gather(*tasks, return_exceptions=True)
         if reason:
             try:
-                await self.link.call(binding, "fail", auth | {"reason": reason})
-            except Rejected, OSError:
+                await self.call(binding, "fail", auth | {"reason": reason})
+            except ServiceError, RpcError, OSError:
                 pass
 
     async def cancel_job(self) -> None:
@@ -272,8 +252,8 @@ class SpeechWorker:
             self.job = None
 
     async def check(self, binding: str, auth: Frame) -> None:
-        if await self.link.call(binding, "check", auth) != {}:
-            raise Rejected()
+        if await self.call(binding, "check", auth) != {}:
+            raise ServiceError("processor-unavailable")
 
     async def candidates(
         self,
@@ -315,13 +295,14 @@ class SpeechWorker:
 
 
 async def main() -> None:
-    link = await connect("ear.task_context", "ear.core.main")
-    proof, peer, pins = delivery(Path.cwd())
+    link = await Session.stdio(busy_type="overloaded")
+    package = await asyncio.to_thread(inspect_speech, Path.cwd())
+    proof, peer, pins = package.execution_proof(), package.peer, package.decoder
     tools = Tools(Path(pins["ffmpeg_path"]), Path(pins["ffprobe_path"]))
     worker = SpeechWorker(link, tools, proof, peer)
 
     async def initialize(settings: Frame) -> None:
-        if settings or not link.binding:
+        if settings or not context_binding(link):
             raise ValueError("expected Core")
         await asyncio.to_thread(tools.verify, pins)
         if (
@@ -334,7 +315,7 @@ async def main() -> None:
 
     await link.run(
         "demo.speech.main",
-        "0.2.0",
+        "0.3.0",
         initialize,
         worker.start,
         link.stopping.wait,

@@ -1,14 +1,13 @@
 """v4 转写原地切换：管理员审核、无在途工作、保存历史、用户授权不扩大。"""
 
-import json
 from uuid import UUID, uuid7
 
 from modules.speech.audio_layout import RATE
+from modules.speech.delivery import inspect_speech
 from modules.speech.speech_contract import (
     FIXTURE,
     FORMAT,
     candidate,
-    execution_proof,
     schema,
 )
 from src.ear_core.auth import create_admin
@@ -44,6 +43,7 @@ class BuiltinUpgradeTest(UploadCase):
     def setUp(self) -> None:
         super().setUp()
         self.package = speech_package(self.base)
+        self.digest = inspect_speech(self.package).fingerprint
         self.installation, self.revision = install_v4_processor(self.db, SPEECH.id)
         # 旧转写安装已有格式定义，升级前即可按旧交付生成并回读历史记录。
         with self.db.connect() as conn:
@@ -71,18 +71,26 @@ class BuiltinUpgradeTest(UploadCase):
         self.assertEqual(executable_registrations(self.db), [])
         self.assertNotIn(SPEECH.service, requirements(self.db))
         with self.assertRaises(ValueError):
-            register_processor(self.db, self.package, self.revision)
+            register_processor(
+                self.db, self.package, self.revision, expected_fingerprint=self.digest
+            )
         with self.assertRaisesRegex(ValueError, "expected delivery changed"):
-            upgrade_builtin(self.db, self.package, uuid7())
+            upgrade_builtin(
+                self.db, self.package, uuid7(), expected_fingerprint=self.digest
+            )
         old = access(self.db, 1, SPEECH, Access(enabled=True, policy_revision=None))
         raw = self.upload()
         with self.assertRaisesRegex(ValueError, "pending processor tasks"):
-            upgrade_builtin(self.db, self.package, self.revision)
+            upgrade_builtin(
+                self.db, self.package, self.revision, expected_fingerprint=self.digest
+            )
         first = claim_next(self.db, SPEECH.id)
         assert first and old.policy_revision
         self.assertEqual(first.task.processor_version, "0.1.0")
         with self.assertRaisesRegex(ValueError, "pending processor tasks"):
-            upgrade_builtin(self.db, self.package, self.revision)
+            upgrade_builtin(
+                self.db, self.package, self.revision, expected_fingerprint=self.digest
+            )
         self.assertEqual(access(self.db, 1, SPEECH), old)
         self.assertTrue(finish(self.db, first, [self.row]))
         old_result = task_by_id(self.db, 1, first.task.id)
@@ -103,12 +111,19 @@ class BuiltinUpgradeTest(UploadCase):
         off = access(
             self.db, beta.id, SPEECH, Access(enabled=False, policy_revision=None)
         )
-        identity, new = upgrade_builtin(self.db, self.package, self.revision)
+        identity, new = upgrade_builtin(
+            self.db, self.package, self.revision, expected_fingerprint=self.digest
+        )
         self.assertEqual(identity, self.installation)
         self.assertNotEqual(new, self.revision)
-        self.assertEqual(register_processor(self.db, self.package), (identity, new))
+        self.assertEqual(
+            register_processor(self.db, self.package, expected_fingerprint=self.digest),
+            (identity, new),
+        )
         with self.assertRaises(ValueError):
-            upgrade_builtin(self.db, self.package, self.revision)
+            upgrade_builtin(
+                self.db, self.package, self.revision, expected_fingerprint=self.digest
+            )
         after = lookup(self.db, 1, self.installation)
         # 旧快照把两种媒体类型写在同一条规则，迁移后的授权按组合逐条展示。
         self.assertEqual(before.granted_inputs, SPEECH.spec.inputs)
@@ -155,13 +170,16 @@ class BuiltinUpgradeTest(UploadCase):
         fresh = claim_next(self.db, SPEECH.id, expected=entry)
         assert fresh
         self.assertEqual(
-            (fresh.task.processor_version, fresh.task.raw_data_id), ("0.2.0", new_raw)
+            (fresh.task.processor_version, fresh.task.raw_data_id), ("0.3.0", new_raw)
         )
         self.assertEqual(fresh.delivery, (identity, new))
         token = proof(self.package)
-        peer = json.loads((self.package / "peer.json").read_bytes())
         self.assertFalse(task_authorized(self.db, fresh, token))
-        self.assertTrue(task_authorized(self.db, fresh, execution_proof(token, peer)))
+        self.assertTrue(
+            task_authorized(
+                self.db, fresh, inspect_speech(self.package).execution_proof()
+            )
+        )
         self.assertTrue(finish(self.db, fresh, [self.row]))
 
     def test_expansion_blocked_even_with_recomputed_package_fingerprint(self) -> None:
@@ -173,7 +191,9 @@ class BuiltinUpgradeTest(UploadCase):
         manifest.write_text(broader)
         restamp(self.package, proof(self.package))
         with self.assertRaisesRegex(ValueError, "expanded"):
-            upgrade_builtin(self.db, self.package, self.revision)
+            upgrade_builtin(
+                self.db, self.package, self.revision, expected_fingerprint=self.digest
+            )
         self.assertEqual(lookup(self.db, 1, self.installation).revision, self.revision)
         self.assertEqual(access(self.db, 1, SPEECH), policy)
         self.assertEqual(executable_registrations(self.db), [])
@@ -182,15 +202,22 @@ class BuiltinUpgradeTest(UploadCase):
         old = access(self.db, 1, SPEECH, Access(enabled=True, policy_revision=None))
         resident = speech_package(self.base, "resident", resident=True)
         with self.assertRaisesRegex(ValueError, "profile"):
-            upgrade_builtin(self.db, resident, self.revision)
+            upgrade_builtin(
+                self.db,
+                resident,
+                self.revision,
+                expected_fingerprint=inspect_speech(resident).fingerprint,
+            )
         with self.assertRaises(ValueError):
-            register_speech(self.db, self.package)
+            register_speech(self.db, self.package, expected_fingerprint=self.digest)
         self.assertEqual(access(self.db, 1, SPEECH), old)
         self.assertEqual(lookup(self.db, 1, self.installation).revision, self.revision)
         self.assertEqual(executable_registrations(self.db), [])
 
     def test_upgrade_cannot_grant_access_or_backfill_after_reenable(self) -> None:
-        upgrade_builtin(self.db, self.package, self.revision)
+        upgrade_builtin(
+            self.db, self.package, self.revision, expected_fingerprint=self.digest
+        )
         entry = lookup(self.db, 1, self.installation)
         self.assertFalse(entry.enabled)
         self.assertEqual(entry.granted_inputs, [])

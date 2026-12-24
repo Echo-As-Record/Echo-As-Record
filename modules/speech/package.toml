@@ -3,12 +3,12 @@ manifest_version = 1
 [package]
 namespace = "demo"
 id = "speech"
-version = "0.2.0"
+version = "0.3.0"
 
 [[modules]]
 id = "main"
 name = "语音转写（短录音）"
-version = "0.2.0"
+version = "0.3.0"
 protocol = "1.0"
 command = ["./run"]
 
@@ -28,7 +28,8 @@ role = "processor"
 service = "demo.speech"
 version = "2.0"
 task_protocol = "1.0"
-context_fields = ["scope", "device_capture"]
+proof_binding = "package-v1"
+context_fields = ["device_capture"]
 inputs = [
     { type = "audio", unformatted = true, media_types = ["audio/mp4", "audio/wav"] },
 ]

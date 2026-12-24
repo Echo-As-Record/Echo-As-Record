@@ -1,0 +1,15 @@
+[project]
+name = "ear-speech"
+version = "0.3.0"
+requires-python = ">=3.14"
+dependencies = ["tenon-module-sdk==0.1.0.dev0"]
+
+[tool.uv.sources]
+tenon-module-sdk = { git = "https://github.com/Echo-As-Record/tenon-host.git", rev = "2a120cbbf22b080ad6cc1746eb320067976c1a5d", subdirectory = "sdk/python" }
+
+[tool.ruff.lint]
+extend-select = ["I"]
+
+[tool.pyright]
+typeCheckingMode = "strict"
+exclude = ["**/.venv", "**/__pycache__"]

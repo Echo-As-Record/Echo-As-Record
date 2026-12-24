@@ -15,14 +15,13 @@ from uuid import uuid7
 from modules.speech import moss_worker
 from modules.speech.audio_decoder import Segment
 from modules.speech.audio_layout import RATE
+from modules.speech.delivery import inspect_speech, profile
 from modules.speech.speech_contract import (
     FIXTURE,
     RESIDENT,
-    execution_proof,
-    proof_suffix,
 )
 from modules.speech.speech_peer import SpeechSlot, pin
-from src.ear_core.modules.installation import STAMP, register_speech
+from src.ear_core.modules.installation import register_speech
 from src.ear_core.processing.context import reuse_scope
 from src.ear_core.processing.tasks import SPEECH, Access, Task, access
 from src.ear_core.processing.worker import Claim, claim_next, task_authorized
@@ -41,21 +40,15 @@ async def allow(index: int, active: bool) -> None:
 
 
 class PartitionTests(TestCase):
-    def test_proof_suffix_binds_mode_model_and_resident_digest(self) -> None:
-        digest = "f" * 64
-        self.assertEqual(proof_suffix(FIXTURE, None, None), ":" + FIXTURE)
+    def test_only_explicit_resident_mode_gets_scope(self) -> None:
+        self.assertEqual(profile({"model": FIXTURE})[1], ["device_capture"])
         self.assertEqual(
-            proof_suffix(FIXTURE, RESIDENT, digest), f":{FIXTURE}:{RESIDENT}:{digest}"
+            profile({"model": FIXTURE, "mode": RESIDENT})[1],
+            ["scope", "device_capture"],
         )
-        for model, mode, sha in (
-            (FIXTURE, None, digest),
-            (FIXTURE, RESIDENT, None),
-            (FIXTURE, RESIDENT, "F" * 64),
-            (FIXTURE, "unknown", digest),
-            ("other", None, None),
-        ):
+        for invalid in ({"model": "other"}, {"model": FIXTURE, "mode": "unknown"}):
             with self.assertRaises(ValueError):
-                proof_suffix(model, mode, sha)
+                profile(invalid)
 
     def test_scope_is_an_ephemeral_comparison_key_not_the_claim(self) -> None:
         claim = Claim(1, MagicMock(spec=Task), uuid7(), uuid7(), (uuid7(), uuid7()))
@@ -238,17 +231,17 @@ class SlotTests(IsolatedAsyncioTestCase):
 class ResidentRegistration(UploadCase):
     def test_resident_identity_not_interchangeable_with_one_shot(self) -> None:
         pkg = speech_package(self.base, resident=True)
-        register_speech(self.db, pkg)
+        checked = inspect_speech(pkg)
+        register_speech(self.db, pkg, expected_fingerprint=checked.fingerprint)
         access(self.db, 1, SPEECH, Access(enabled=True, policy_revision=None))
         self.put(metadata(b"q"), b"q").raise_for_status()
         claim = claim_next(self.db, SPEECH.id)
         assert claim
-        proof = json.loads((pkg / STAMP).read_bytes())["proof"]
-        peer = json.loads((pkg / "peer.json").read_bytes())
-        self.assertTrue(task_authorized(self.db, claim, execution_proof(proof, peer)))
-        cold = {k: v for k, v in peer.items() if k != "mode"}
-        for other in (cold, peer | {"sha256": "0" * 64}):
-            self.assertFalse(
-                task_authorized(self.db, claim, execution_proof(proof, other))
-            )
-        self.assertFalse(task_authorized(self.db, claim, proof))
+        assert checked.proof
+        self.assertTrue(task_authorized(self.db, claim, checked.execution_proof()))
+        self.assertFalse(task_authorized(self.db, claim, checked.proof))
+        cold = {k: v for k, v in checked.peer.items() if k != "mode"}
+        for other in (cold, checked.peer | {"sha256": "0" * 64}):
+            (pkg / "peer.json").write_text(json.dumps(other))
+            with self.assertRaises(ValueError):
+                inspect_speech(pkg)

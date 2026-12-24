@@ -2,7 +2,6 @@
 
 import asyncio
 import io
-import json
 import socket
 import time
 from dataclasses import replace
@@ -13,9 +12,11 @@ from unittest.mock import MagicMock, patch
 from uuid import uuid7
 
 from modules.speech.audio_layout import RATE
-from modules.speech.speech_contract import FIXTURE, candidate, execution_proof
+from modules.speech.build_package import build as assemble
+from modules.speech.delivery import inspect_speech
+from modules.speech.speech_contract import FIXTURE, candidate
 from src.ear_core.database import Database
-from src.ear_core.modules.installation import STAMP, register_speech
+from src.ear_core.modules.installation import STAMP, register_speech, stage_processor
 from src.ear_core.processing.context import WINDOW, TaskContext
 from src.ear_core.processing.registry import TASK_SERVICE
 from src.ear_core.processing.tasks import (
@@ -38,7 +39,6 @@ from src.ear_core.raw_data.models import RawData
 from src.tenon_rpc import Frame, Link, Rejected
 from tests.integration.speech import test_peer as fixture_peer
 from tests.test_raw_api import ROOT, UploadCase, capture
-from tools.tenon_packages import build_speech
 
 PROOF = "f" * 64
 
@@ -67,13 +67,16 @@ def speech_package(base: Path, name: str = "speech", *, resident: bool = False) 
         )
         tool.chmod(0o700)
     package = base / name
-    build_speech(
-        package,
+    source = base / (name + "-source")
+    digest = assemble(
+        source,
         base,
         fixture_peer(base, resident=resident),
         fixture=True,
         resident=resident,
     )
+    stage_processor(source, package)
+    assert inspect_speech(package).fingerprint == digest
     return package
 
 
@@ -101,7 +104,7 @@ class AudioTypeTest(TestCase):
                 {p.name for p in a.iterdir()},
                 {
                     "run",
-                    "tenon_rpc.py",
+                    "delivery.py",
                     "tenon_sdk.py",
                     "TENON-LICENSE",
                     "tenon_speech.py",
@@ -416,11 +419,12 @@ class AudioDatabaseTest(UploadCase):
     def setUp(self) -> None:
         super().setUp()
         self.folder = speech_package(self.base)
+        self.approved = inspect_speech(self.folder).fingerprint
         self.payload = b"test"
         self.meta = metadata(self.payload)
 
     def enable(self) -> None:
-        register_speech(self.db, self.folder)
+        register_speech(self.db, self.folder, expected_fingerprint=self.approved)
         access(self.db, 1, SPEECH, Access(enabled=True, policy_revision=None))
 
     def claim(self) -> Claim:
@@ -445,14 +449,17 @@ class AudioDatabaseTest(UploadCase):
 
     def test_registration_idempotent_but_no_replacement_or_tampering(self) -> None:
         self.assertEqual(
-            register_speech(self.db, self.folder), register_speech(self.db, self.folder)
+            register_speech(self.db, self.folder, expected_fingerprint=self.approved),
+            register_speech(self.db, self.folder, expected_fingerprint=self.approved),
         )
         other = speech_package(self.base, "second")
         with self.assertRaises(ValueError):
-            register_speech(self.db, other)
+            register_speech(
+                self.db, other, expected_fingerprint=inspect_speech(other).fingerprint
+            )
         (self.folder / "run").write_text("changed")
         with self.assertRaises(ValueError):
-            register_speech(self.db, self.folder)
+            register_speech(self.db, self.folder, expected_fingerprint=self.approved)
 
     def test_wrong_type_format_and_media_are_not_claimed(self) -> None:
         self.enable()
@@ -520,15 +527,10 @@ class AudioDatabaseTest(UploadCase):
 
     def test_delivery_and_final_fence_rollback(self) -> None:
         claim = self.claim()
-        stamp = json.loads((self.folder / STAMP).read_bytes())
         self.assertFalse(task_authorized(self.db, claim, PROOF))
         self.assertTrue(
             task_authorized(
-                self.db,
-                claim,
-                execution_proof(
-                    stamp["proof"], json.loads((self.folder / "peer.json").read_bytes())
-                ),
+                self.db, claim, inspect_speech(self.folder).execution_proof()
             )
         )
         self.assertFalse(task_authorized(self.db, replace(claim, user_id=2)))

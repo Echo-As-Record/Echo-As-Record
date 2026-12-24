@@ -2,7 +2,7 @@
 
 Ear 用于采集、保存和查看录音等个人原始数据。本仓库提供手机端和桌面端共用的服务端 API。
 
-本仓库已实现 `dev0-1` 的注册、登录、查询当前用户、退出、上传、列表、详情和原件下载，以及[记录的查询、修改和删除](API-Standard.md#记录)。Core 随首次上传创建一条基础记录，记录可独立编辑或删除。**这是开发版，不要连接旧版数据库、旧版原件目录或直接替换旧版服务。** Core 0.7.0 可独立运行，新库不预装任何功能模块。各个处理器分别登记，所有处理器按账号默认停用。处理任务仅由 Tenon Host 下的 Core 调度；本仓库不内置宿主。不含重写前的数据迁移、原始数据删除、模型权重或客户端界面。
+本仓库已实现 `dev0-1` 的注册、登录、查询当前用户、退出、上传、列表、详情和原件下载，以及[记录的查询、修改和删除](API-Standard.md#记录)。Core 随首次上传创建一条基础记录，记录可独立编辑或删除。**这是开发版，不要连接旧版数据库、旧版原件目录或直接替换旧版服务。** Core 0.8.0 可独立运行，新库不预装任何功能模块。各个处理器分别登记，所有处理器按账号默认停用。处理任务仅由 Tenon Host 下的 Core 调度；本仓库不内置宿主。不含重写前的数据迁移、原始数据删除、模型权重或客户端界面。
 
 新贡献者请先读[本地检查和 CI](CONTRIBUTING.md#提交前验收)。[持续集成](.github/workflows/ci.yml)只使用临时数据库、独立宿主和合成材料，不登录现有实例，不调用推理服务，不负责部署。术语见[新版术语入口](docs/glossary.md)。
 
@@ -11,7 +11,7 @@ Ear 用于采集、保存和查看录音等个人原始数据。本仓库提供�
 | 位置 | 职责 |
 |---|---|
 | [Core](src/ear_core/) · [Tenon 清单](package.toml) | HTTP、账号、原件、记录、任务、模块目录与网关；仍是一个运行模块。 |
-| [功能模块](modules/) | 仅保留待独立交付的[声音处理器](modules/speech/)，默认不装配。 |
+| [功能模块](modules/) | [声音处理器](modules/speech/)拥有独立的构建入口和锁文件，默认不装配，尚未拆仓。 |
 | [公共契约](contracts/ui/) · [HTTP 规范](API-Standard.md) | 页面与调用 Schema、跨端 API。 |
 | [通用处理器设计](docs/design/processors.md) | 已确认的单原件边界、任务执行和结果发布原则，区分设计目标与现有实现。 |
 | [部署](deploy/) · [装配工具](tools/tenon_packages.py) | Core 配置样例和开发包装配，不含实例凭据、模型或用户材料。 |
@@ -87,7 +87,7 @@ uv run --locked --no-dev python main.py --init-admin
 
 处理器可选[1.1 分块暂存与发布](docs/development/task-context.md#分块暂存与发布)。候选只在当前尝试有效，全部成功后才可查询；重启不续算。存储仍为 v4，原 1.0 处理器不需要切换。
 
-默认 `uv run --locked python tenon_packages.py ./packages` 只生成 Core。短录音转写需要单独[装配、登记和授权](modules/speech/README.md)；旧 0.1.0 转写安装须先按[显式切换](docs/development/task-context.md#内置处理器切换)核对交付。没有处理器时，原始数据和基础记录仍可正常保存和查询。
+默认 `uv run --locked python tenon_packages.py ./packages` 只生成 Core。声音模块 0.3.0 先[独立装配与自检](modules/speech/README.md#独立装配与审批)，再由管理员按[整包指纹](docs/development/task-context.md#整包证明)登记、授权。0.2.0 的已登记成品不自动切换；0.1.0 和 0.2.0 的升级步骤不同，见[显式切换](docs/development/task-context.md#内置处理器切换)。没有处理器时，原始数据和基础记录仍可正常保存和查询。
 
 从 `GET /api/dev0-1/modules` 发现处理器，按[任务契约](API-Standard.md#处理任务)用安装 ID 设置开关、用模块名提交任务。启用只影响后续首次上传的匹配原件。处理任务需要[真实宿主](docs/development/tenon.md)及相应服务绑定；只启动 HTTP 时任务保持排队。
 
