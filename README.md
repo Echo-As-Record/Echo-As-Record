@@ -13,6 +13,7 @@ Ear 用于采集、保存和查看录音等个人原始数据。本仓库提供�
 | [Core](src/ear_core/) · [Tenon 清单](package.toml) | HTTP、账号、原件、记录、任务、模块目录与网关；仍是一个运行模块。 |
 | [功能模块](modules/) | 过渡目录：[对话](modules/conversation/)、[转写](modules/speech/)、[日报](modules/daily_report/)。每个目录各有自己的清单。 |
 | [公共契约](contracts/ui/) · [HTTP 规范](API-Standard.md) | 页面与调用 Schema、跨端 API。 |
+| [通用处理器设计](docs/design/processors.md) | 已确认的单原件边界、任务执行和结果发布原则，区分设计目标与现有实现。 |
 | [部署](deploy/) · [装配工具](tools/tenon_packages.py) | Core 配置样例和开发包装配，不含实例凭据、模型或用户材料。 |
 | [测试](tests/) · [集成验收](tests/integration/) | 单元、临时数据库、真实模块及解码器验收。 |
 | [开发说明](CONTRIBUTING.md#目录和交付边界) · [决策](docs/DECISIONS.md) | 源码入口、交付边界和待处理依赖。 |
@@ -91,6 +92,8 @@ uv run --locked --no-dev python main.py --init-admin
 普通注册不会自动授予管理员权限。公开注册默认关闭。若要验证客户端注册，将现有 `[auth]` 下的 `registration_enabled` 设为 `true`，用完后改回 `false` 并重启。
 
 ### 处理器使用与升级注意事项
+
+[P1 登记指南](docs/development/processor-registration.md)给出包清单、离线登记和升级步骤。通用处理器当前只支持登记、授权、匹配和排队，尚未开放第三方任务执行。升级扩大输入范围时，[新增部分须用户明确确认](API-Standard.md#处理器声明与输入确认)。
 
 从 `GET /api/dev0-1/modules` 发现处理器，按[任务契约](API-Standard.md#处理任务)用安装 ID 设置开关、用模块名提交任务。启用只影响后续首次上传的匹配原件。对话和转写均需[真实宿主](docs/development/tenon.md)及相应服务绑定；只启动 HTTP 时任务保持排队。
 

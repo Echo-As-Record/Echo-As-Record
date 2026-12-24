@@ -15,8 +15,10 @@ from ..http.errors import (
     ApiError,
     ErrorDefinition,
 )
+from ..processing import grants
+from ..processing.declarations import InputRule
+from ..processing.registry import ADAPTERS, RETIRED, from_definition
 from ..processing.tasks import (
-    PROCESSORS,
     STALE,
     Access,
     access_in_transaction,
@@ -44,6 +46,8 @@ class Installation:
     subject: UUID | None
     proof: bytes | None
     processor_revision: UUID | None
+    granted_inputs: list[InputRule] | None = None
+    input_confirmation_required: bool | None = None
 
     def project(self, link: Link | None) -> Module:
         exports = self.definition.exports or []
@@ -52,7 +56,7 @@ class Installation:
             for e in exports
             if link and link.select(e.service, self.definition.id, e.version)
         )
-        processor = PROCESSORS.get(self.definition.id)
+        processor = ADAPTERS.get(self.definition.id)
         if (
             self.definition.role == "processor"
             and processor
@@ -70,6 +74,8 @@ class Installation:
         return Module.model_validate(
             self.definition.model_dump()
             | {
+                "granted_inputs": self.granted_inputs,
+                "input_confirmation_required": self.input_confirmation_required,
                 "installation_id": self.installation_id,
                 "app_revision": self.revision,
                 "enabled": self.enabled,
@@ -89,13 +95,20 @@ class Installation:
 
 
 # 旧库可能保留已退役处理器的安装和授权；不展示、不可操作，也不清理历史数据。
-_VISIBLE = "(m.definition->>'role' <> 'processor' OR m.id=ANY(%(processors)s))"
+_VISIBLE = """(m.definition->>'role' <> 'processor' OR m.id=ANY(%(processors)s)
+    OR (m.id <> ALL(%(retired)s) AND json_typeof(m.definition->'processor')='object'))"""
+
+
+def _params(user: int) -> Object:
+    return {"user": user, "processors": list(ADAPTERS), "retired": list(RETIRED)}
+
 
 # 不读页面或图标正文。处理器沿用原表，不能产生两份彼此矛盾的开关。
 _SELECT = (
     """SELECT m.id,m.installation_id,m.app_revision,m.definition,m.proof_digest,m.icon IS NOT NULL AS has_icon,
-       a.subject,a.permissions,a.scopes,coalesce(a.enabled,p.enabled,false) AS enabled,
-       coalesce(a.policy_revision,p.policy_revision) AS policy_revision,p.policy_revision AS processor_revision
+       a.subject,a.permissions,a.scopes, coalesce(p.enabled,a.enabled,false) AS enabled,
+       coalesce(p.policy_revision,a.policy_revision) AS policy_revision,p.policy_revision AS processor_revision,
+       a.policy_revision AS scope_revision
        FROM module_installations m LEFT JOIN module_access a ON a.installation_id=m.installation_id AND a.user_id=%(user)s
        LEFT JOIN processor_access p ON p.processor=m.id AND p.user_id=%(user)s AND m.definition->>'role'='processor'
        WHERE """
@@ -104,21 +117,47 @@ _SELECT = (
 
 
 def _decode(db: Database, user: int, row: DictRow) -> Installation:
+    definition = Definition.model_validate(row["definition"])
+    approved = None
+    pending = None
+    scope_revision = None
+    if definition.role == "processor":
+        proc = from_definition(row["definition"])
+        if not proc:
+            raise ApiError(NOT_FOUND)
+        definition.processor = proc.spec
+        if proc.id in ADAPTERS:
+            approved = proc.spec.inputs if row["enabled"] else []
+            pending = False
+        else:
+            scope_revision = row["scope_revision"]
+            allowed = grants.decode(row["scopes"] or [])
+            approved = grants.describe(allowed)
+            pending = scope_revision is not None and grants.needs_confirmation(
+                allowed, proc.spec
+            )
     rev = module_policy_revision(
-        db, user, row["installation_id"], row["app_revision"], row["policy_revision"]
+        db,
+        user,
+        row["installation_id"],
+        row["app_revision"],
+        row["policy_revision"],
+        scope_revision,
     )
     return Installation(
-        Definition.model_validate(row["definition"]),
+        definition,
         row["installation_id"],
         row["app_revision"],
         row["enabled"],
         rev,
         row["permissions"] or [],
-        row["scopes"] or [],
+        [] if definition.role == "processor" else row["scopes"] or [],
         row["has_icon"],
         row["subject"],
         row["proof_digest"],
         row["processor_revision"],
+        approved,
+        pending,
     )
 
 
@@ -128,7 +167,7 @@ def catalog(db: Database, user: int) -> list[Installation]:
             _decode(db, user, r)
             for r in conn.execute(
                 _SELECT + ' ORDER BY m.id COLLATE "C"',
-                {"user": user, "processors": list(PROCESSORS)},
+                _params(user),
             )
         ]
 
@@ -139,11 +178,7 @@ def lookup(
     with db.connect() as conn:
         row = conn.execute(
             _SELECT + " AND m.installation_id=%(installation)s",
-            {
-                "user": user,
-                "installation": installation,
-                "processors": list(PROCESSORS),
-            },
+            _params(user) | {"installation": installation},
         ).fetchone()
         if not row:
             raise ApiError(NOT_FOUND)
@@ -168,11 +203,7 @@ def change_access(
             (installation,),
         ).fetchone():
             raise ApiError(NOT_FOUND)
-        params = {
-            "user": user,
-            "installation": installation,
-            "processors": list(PROCESSORS),
-        }
+        params = _params(user) | {"installation": installation}
         query = _SELECT + " AND m.installation_id=%(installation)s"
         current = conn.execute(query, params).fetchone()
         if not current:
@@ -190,15 +221,23 @@ def change_access(
             permissions - set(old.permissions) or scopes - set(old.scopes)
         ):
             raise ApiError(DENIED)
+        if change.confirm_processor_inputs and (
+            old.definition.role != "processor" or not change.enabled
+        ):
+            raise ApiError(VALIDATION_ERROR)
         if old.definition.role == "processor":
+            proc = from_definition(current["definition"])
+            if not proc:
+                raise ApiError(NOT_FOUND)
             try:
                 access_in_transaction(
                     conn,
                     user,
-                    PROCESSORS[old.definition.id],
+                    proc,
                     Access(
                         enabled=change.enabled, policy_revision=old.processor_revision
                     ),
+                    confirm_inputs=change.confirm_processor_inputs,
                 )
             except ApiError as exc:
                 if exc.definition == STALE:
@@ -235,12 +274,7 @@ def resource(
             FROM module_installations m LEFT JOIN module_access a ON a.installation_id=m.installation_id AND a.user_id=%(user)s
             WHERE m.installation_id=%(installation)s AND """
             + _VISIBLE,
-            {
-                "key": key,
-                "user": user,
-                "installation": installation,
-                "processors": list(PROCESSORS),
-            },
+            _params(user) | {"key": key, "installation": installation},
         ).fetchone()
         if not row:
             raise ApiError(NOT_FOUND)

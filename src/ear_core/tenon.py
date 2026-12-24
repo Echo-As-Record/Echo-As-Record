@@ -15,8 +15,8 @@ from .config import load_config
 from .database import Database, open_database
 from .gateway.calls import Gateway
 from .http.errors import ApiError
+from .processing.registry import ADAPTERS, CONVERSATION, SPEECH, Processor
 from .processing.stream import StreamLane
-from .processing.tasks import CONVERSATION, PROCESSORS, SPEECH, Processor
 from .processing.worker import (
     Claim,
     authorized_source,
@@ -184,7 +184,7 @@ class Core:
 
     async def work(self) -> None:
         assert self.http is not None
-        tasks = [asyncio.create_task(self._lane(item)) for item in PROCESSORS.values()]
+        tasks = [asyncio.create_task(self._lane(item)) for item in ADAPTERS.values()]
         tasks.append(asyncio.create_task(self._recover()))
         try:
             done, _ = await asyncio.wait(

@@ -117,7 +117,7 @@ def build_app_router(gateway: Gateway | None) -> APIRouter:
         db: ActiveDatabase,
         user: CurrentUser,
     ) -> Module:
-        """提交完整授予集合；仅停用时保留原集合，移除时清空，不删除数据。停用期间不可扩大授权。409 或超时后先重读。"""
+        """应用提交完整授权集合。处理器首次启用同意当前输入，升级新增范围须明确设置 confirm_processor_inputs=true；停用再启用不扩大授权。409 或超时后先重读。"""
         await _strict_body(request)
         return (
             await asyncio.to_thread(change_access, db, user.id, installation_id, change)

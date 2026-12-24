@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..common import Identifier
 from ..gateway.ui import validate_call
+from ..processing.declarations import InputRule, ProcessorSpec
 
 Object = dict[str, Any]
 Permission = Literal[
@@ -82,6 +83,9 @@ class Definition(StrictModel):
     id: ModuleName
     name: str = Field(min_length=1, max_length=128)
     role: Literal["app", "processor", "collector"]
+    processor: ProcessorSpec | None = Field(
+        default=None, description="处理器的输入输出声明及服务版本；不是使用许可"
+    )
     version: str = Field(min_length=1, max_length=128)
     ui: dict[str, Variant] | None = None
     exports: list[Export] | None = None
@@ -90,6 +94,12 @@ class Definition(StrictModel):
 
 
 class Module(Definition):
+    granted_inputs: list[InputRule] | None = Field(
+        default=None, description="处理器已确认的输入范围；停用期间不生效"
+    )
+    input_confirmation_required: bool | None = Field(
+        default=None, description="处理器的输入声明超出此前确认范围，需用户确认新增部分"
+    )
     installation_id: Identifier = Field(description="安装身份；重装换新")
     app_revision: Identifier = Field(description="本次交付修订，不是业务文档修订")
     enabled: bool = Field(description="当前账号是否已启用")
@@ -109,6 +119,10 @@ class Directory(BaseModel):
 
 
 class AccessChange(StrictModel):
+    confirm_processor_inputs: bool = Field(
+        default=False,
+        description="仅用于启用中的处理器；明确确认本次读取的完整输入声明，不自动处理历史原件",
+    )
     base_policy_revision: str = Field(
         min_length=1, max_length=128, description="上次读取的策略修订"
     )

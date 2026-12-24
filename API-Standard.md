@@ -274,7 +274,7 @@ Content-Type: application/json
 
 **通过[模块目录与授权](#目录与授权)管理处理器。** 从 `GET /modules` 选择 `role=processor` 的条目。用 `installation_id` 读写该项授权；下表任务路径的 `processor_id` 用条目的 `id`（完整模块名），不是安装 UUID。首次启用时 `PUT /modules/{installation_id}/access` 提交 `enabled=true`、`base_policy_revision`（来自该目录项的 `policy_revision`）和空数组 `granted_permissions`、`granted_scope_ids`。以后手工提交任务使用启用后返回的 `policy_revision`，不解析、不转换。
 
-兼容旧客户端：`GET`、`PUT /processors/{processor_id}/access` **已弃用**。旧接口仍使用 `enabled` 和 UUIDv7 `policy_revision`（未设置时为 `null`），与模块接口共用同一开关。两种授权写入各自使用本接口读到的修订；手工提交任务兼容旧修订。切换入口时先重读，不沿用旧授权表单。
+兼容旧客户端：`GET`、`PUT /processors/{processor_id}/access` **已弃用**。旧接口只兼容对话与短录音转写，其他处理器使用 `/modules`。旧接口仍使用 `enabled` 和 UUIDv7 `policy_revision`（未设置时为 `null`），与模块接口共用同一开关。两种授权写入各自使用本接口读到的修订；只有这两个处理器的手工任务兼容旧修订。切换入口时先重读，不沿用旧授权表单。
 
 | 方法与相对路径 | `200` 响应和作用 |
 |---|---|
@@ -298,7 +298,7 @@ Content-Type: application/json
 ```
 
 - `request_id`：客户端为一次操作生成的新 UUIDv7；超时仅按**同账号、同路径、相同字段**原样重发。在当前授权下返回同一批次的当前状态，不重放执行。`policy_revision` 使用已启用时实际返回的值。`retry_processing_id=null` 新建批次；非空 UUIDv7 仅重试该来源、该处理器版本及同一策略修订下失败的批次，不改变批次 ID。新的显式尝试要用新的请求 ID。每个账号、来源、处理器同时最多一项排队或执行中任务。
-- GET 可重试。设置开关超时先重读。`403 processor-disabled` 未启用；`404 not-found` 未知处理器、指定本人资源不存在或不属于当前账号；`409 processor-policy-conflict` 需重新确认策略；`409 processing-conflict` 在途冲突、重试条件不符或请求 ID 复用冲突；`422 processor-mismatch` 类型或格式不匹配。参数、认证与通用错误同其他接口。不得以换 ID 自动重发来规避冲突。
+- GET 可重试。设置开关超时先重读。`403 processor-disabled` 未启用；`403 processor-input-denied` 输入匹配但不在本人确认的范围内；`404 not-found` 未知处理器、指定本人资源不存在或不属于当前账号；`409 processor-policy-conflict` 需重新确认策略；`409 processing-conflict` 在途冲突、重试条件不符或请求 ID 复用冲突；`422 processor-mismatch` 类型或格式不匹配。参数、认证与通用错误同其他接口。不得以换 ID 自动重发来规避冲突。
 
 批次示例（所有字段均返回）：
 
@@ -329,7 +329,7 @@ Content-Type: application/json
 
 #### 目录与授权
 
-- `id` 为完整模块名，`role` 为 `app`、`processor` 或保留的 `collector`；`name` 和 `version` 为显示名及模块版本。此版登记已有参考处理器和显式发布的单 App 包；未实现通用采集器安装。`installation_id` 是安装 UUIDv7，重启和连续升级保留、重装更换。`app_revision` 是交付 UUIDv7，重交付更换，不能与业务文档修订混用。
+- `id` 为完整模块名，`role` 为 `app`、`processor` 或保留的 `collector`；`name` 和 `version` 为显示名及模块版本。此版支持已有参考处理器、静态登记的单处理器包和显式发布的单 App 包；未实现通用采集器安装。`installation_id` 是安装 UUIDv7，重启和连续升级保留、重装更换。`app_revision` 是交付 UUIDv7，重交付更换，不能与业务文档修订混用。
 - `enabled` 是该用户的开关。`availability` 取 `available`、`partial`、`unavailable`，表示导出服务在该目标模块的绑定覆盖；它不是业务健康检查或数据许可。未连接 Tenon 时目录仍可读，业务不可用。`icon` 是是否有图标。仅应用返回 `ui`（变体到 `schema_version`、`requires`）和 `exports`（服务、版本、方法、`slots` 和 `needs`）。先按平台选择对应变体，无该变体时用 `default`，不要为绕过能力或授权错误改选其他页面。
 - `requested_permissions` 为可申请权限，`granted_permissions` 为本人已批准集合。`egress_scopes` 逐项列出 ID、目标、用途和数据类别，`granted_scope_ids` 是实际批准的范围。未知能力不授权。`policy_revision` 是不透明字符串，绑定账号和交付，只比较相等；处理器的手工任务请求直接使用模块修订，见[处理任务](#处理任务)。
 - `records.read` 是本账号**全部记录，含未来新增类型**，不是原件下载、修改或外发许可。`raw_data.read_metadata`、`raw_data.read_content`、`model.invoke`、`data.egress`、`background.run` 分别代表元信息、已知 ID 文件、模型、指定外发范围和主动后台工作，不互相推导。本阶段仅实际提供 App 的受控记录读取；其余为策略声明和存储，不表示已开放对应服务。
@@ -341,6 +341,23 @@ Content-Type: application/json
 ```
 
 暂时停用应发送 `enabled=false` 和原授予；移除时应告知影响并同时清空两项集合。停用时只可减少权限，均不删除个人文档。系统级撤下是单独的管理操作。`409 policy-conflict` 后不能用最新修订静默重交旧授权。
+
+#### 处理器声明与输入确认
+
+`GET /modules`、单项查询和更新授权的返回中，处理器可包含以下字段。旧服务器不一定有这些字段，不能把缺失解释为已获全部输入授权。
+
+- `processor` 是静态能力声明，包含处理服务 `service`、服务版本 `version`、输入 `inputs` 和输出 `outputs`。当前[通用登记](docs/development/processor-registration.md)仅完成登记和匹配；对话、短录音转写以外的模块显示 `availability=unavailable`，可查询和排队，不能据此认定已有执行器。
+- `inputs` 每组必有 `type`。`formats` 取列举的任一格式；`unformatted=true` 只接受 `format=null`，不能同时给 `formats`。二者均未指定时不限格式。可选 `media_types` 只匹配列出的 MIME，省略时不限（含无媒体类型）。同组条件同时满足，组间取并集，多组命中同一处理器不重复入队。
+- `outputs` 每项是完整的 `type`、`format`（缺省表示纯文本）与 `evidence` 组合。未声明组合不能拼接使用。输出定义不授予输入读取权限。
+- `granted_inputs` 是该账号确认范围与当前声明的有效交集，含义同 `inputs`，分组或顺序可能不同。`enabled=false` 时不生效。`input_confirmation_required=true` 表示有新增范围待确认；首次启用前为 `false`，并不表示已授权。
+
+首次启用前向用户展示当前声明。升级后，已有范围继续按开关生效，新增部分不自动入队，手工指定也不能绕过。新增范围确认需用户明确操作，向 `PUT /modules/{installation_id}/access` 提交最新修订和以下请求（替换示例修订）。只批准整个当前输入声明，不支持从客户端自定义规则。
+
+```json
+{"enabled":true,"base_policy_revision":"example-policy-revision","granted_permissions":[],"granted_scope_ids":[],"confirm_processor_inputs":true}
+```
+
+`confirm_processor_inputs` 可选，缺省为 `false`；应用或停用请求传 `true` 返回 422。停用再启用不会代替扩权确认。确认后使用返回的新修订，超时或 `409 policy-conflict` 后重新读取并核对，不能自动重提。没有确认意图时不发送新字段，尤其不能向旧服务器发送。确认、升级和重装均不触发历史补扫。
 
 #### 应用调用及按需询问
 

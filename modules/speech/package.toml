@@ -23,3 +23,30 @@ optional = false
 [modules.extensions.ear]
 version = 1
 role = "processor"
+
+[modules.extensions.ear.processor]
+service = "demo.speech"
+version = "1.0"
+inputs = [
+    { type = "audio", unformatted = true, media_types = ["audio/mp4", "audio/wav"] },
+]
+outputs = [
+    { type = "speech", format = "demo.speech.v1", evidence = "inferred" },
+]
+
+[[modules.extensions.ear.processor.formats]]
+name = "demo.speech.v1"
+template = "{text}"
+
+[modules.extensions.ear.processor.formats.definition]
+type = "object"
+required = ["text", "speaker", "model", "window", "first_frame", "after_frame"]
+additionalProperties = false
+
+[modules.extensions.ear.processor.formats.definition.properties]
+text = { type = "string", minLength = 1, maxLength = 16384 }
+speaker = { type = "string", minLength = 2, maxLength = 5 }
+model = { type = "string", enum = ["moss-e8681d68-bf16-asr-v1", "synthetic-protocol-only"] }
+window = { type = "integer", minimum = 0, maximum = 1 }
+first_frame = { type = "integer", minimum = 0, maximum = 959999 }
+after_frame = { type = "integer", minimum = 1, maximum = 960000 }

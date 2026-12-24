@@ -12,9 +12,11 @@ from uuid import UUID, uuid7
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import DictRow, dict_row
+from psycopg.types.json import Json
 from pydantic import SecretStr
 
 from .config import StorageConfig
+from .processing.registry import DIALOGUE
 from .raw_data.models import RawData
 from .records.base import insert_base
 
@@ -86,12 +88,17 @@ def _install_processing(conn: psycopg.Connection[DictRow]) -> None:
 def _install_modules(conn: psycopg.Connection[DictRow]) -> None:
     sql = (SQL_DIR / "apps.sql").read_text(encoding="utf-8")
     conn.execute(cast(LiteralString, sql))
-    # 既有参考处理器只登记安装身份，用户开关继续由 processor_access 唯一维护。
+    # 保持 v4 固定处理器的安装行兼容；版本与授权范围由随包的兼容声明约束。
+    definition = {
+        "id": DIALOGUE.id,
+        "name": DIALOGUE.name,
+        "role": "processor",
+        "version": DIALOGUE.version,
+    }
     conn.execute(
         """INSERT INTO module_installations(id,installation_id,app_revision,definition,pages)
-        VALUES ('demo.conversation.main',%s,%s,
-        '{"id":"demo.conversation.main","name":"对话处理器","role":"processor","version":"0.1.0"}','{}')""",
-        (uuid7(), uuid7()),
+        VALUES (%s,%s,%s,%s,'{}')""",
+        (DIALOGUE.id, uuid7(), uuid7(), Json(definition)),
     )
 
 

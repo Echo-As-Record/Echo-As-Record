@@ -2,7 +2,6 @@
 
 import hashlib
 import hmac
-from dataclasses import dataclass
 from typing import Annotated, Literal
 from uuid import UUID, uuid7
 
@@ -14,7 +13,22 @@ from ..common import Identifier, Timestamp
 from ..database import Database
 from ..http.errors import NOT_FOUND, ApiError, ErrorDefinition
 from ..raw_data.models import RawData
+from . import grants
+from .registry import (
+    ADAPTERS,
+    CONVERSATION,
+    SPEECH,
+    Processor,
+    Registration,
+    registered,
+    registration,
+)
 
+__all__ = ["CONVERSATION", "SPEECH"]
+
+INPUT_DENIED = ErrorDefinition(
+    "processor-input-denied", "当前输入不在已确认范围内", 403
+)
 DISABLED = ErrorDefinition("processor-disabled", "处理器未启用", 403)
 STALE = ErrorDefinition("processor-policy-conflict", "启用状态已变化，请重新读取", 409)
 MISMATCH = ErrorDefinition("processor-mismatch", "处理器不适用于该原始数据", 422)
@@ -23,52 +37,18 @@ CONFLICT = ErrorDefinition(
 )
 
 
-@dataclass(frozen=True)
-class Processor:
-    id: str
-    version: str
-    raw_type: str
-    raw_format: str | None
-    service: str
-    media_types: tuple[str, ...] = ()
-    stream_service: str | None = None
-
-    def matches(self, raw: RawData) -> bool:
-        return (
-            raw.type == self.raw_type
-            and raw.format == self.raw_format
-            and (not self.media_types or raw.media_type in self.media_types)
-        )
-
-
-CONVERSATION = Processor(
-    "demo.conversation.main",
-    "0.1.0",
-    "agent_conversation",
-    "demo.conversation.v1",
-    "demo.processor",
-)
-SPEECH = Processor(
-    "demo.speech.main",
-    "0.1.0",
-    "audio",
-    None,
-    "demo.speech",
-    ("audio/mp4", "audio/wav"),
-    "ear.speech_input",
-)
-PROCESSORS = {item.id: item for item in (CONVERSATION, SPEECH)}
-
-
 def module_policy_revision(
     db: Database,
     user: int,
     installation_id: UUID,
     app_revision: UUID,
     policy_revision: UUID | None,
+    input_revision: UUID | None = None,
 ) -> str:
     # 绑定账号、实例、安装和交付，即使策略尚未设置也不能跨范围复用。
     scope = f"module-access:{db.instance_id}:{user}:{installation_id}:{app_revision}:{policy_revision}".encode()
+    if input_revision is not None:
+        scope += b":" + input_revision.bytes
     return hmac.digest(db.cursor_key, scope, "sha256").hex()
 
 
@@ -78,28 +58,19 @@ def audio_delivery(installation: UUID, revision: UUID, proof: str) -> bytes:
     ).digest()
 
 
-def installation(
-    conn: Connection[DictRow], processor: Processor
-) -> tuple[UUID, UUID] | None:
-    row = conn.execute(
-        """SELECT installation_id,app_revision FROM module_installations
-        WHERE id=%s AND definition->>'role'='processor' AND definition->>'version'=%s FOR SHARE""",
-        (processor.id, processor.version),
-    ).fetchone()
-    return (row["installation_id"], row["app_revision"]) if row else None
-
-
-def _installed(conn: Connection[DictRow], processor: Processor) -> tuple[UUID, UUID]:
-    delivery = installation(conn, processor)
-    if delivery is None:
+def _installed(conn: Connection[DictRow], processor: Processor | str) -> Registration:
+    name = processor if isinstance(processor, str) else processor.id
+    entry = registered(conn, name)
+    if not entry or (isinstance(processor, Processor) and entry.processor != processor):
         raise ApiError(NOT_FOUND)
-    return delivery
+    return entry
 
 
 def resolve(name: str) -> Processor:
-    if name not in PROCESSORS:
+    # 已弃用的授权路由无法表达范围确认，只能服务原有两个固定适配器。
+    if name not in ADAPTERS:
         raise ApiError(NOT_FOUND)
-    return PROCESSORS[name]
+    return ADAPTERS[name]
 
 
 class Access(BaseModel):
@@ -151,14 +122,21 @@ class Latest(BaseModel):
 def access(
     db: Database, user_id: int, processor: Processor, change: Access | None = None
 ) -> Access:
+    if processor.id not in ADAPTERS:
+        raise ApiError(NOT_FOUND)
     with db.connect() as conn:
         return access_in_transaction(conn, user_id, processor, change)
 
 
 def access_in_transaction(
-    conn: Connection[DictRow], user_id: int, processor: Processor, change: Access | None
+    conn: Connection[DictRow],
+    user_id: int,
+    processor: Processor,
+    change: Access | None,
+    *,
+    confirm_inputs: bool = False,
 ) -> Access:
-    _installed(conn, processor)
+    entry = _installed(conn, processor)
     key = (user_id, processor.id)
     if change is None:
         row = conn.execute(
@@ -192,6 +170,15 @@ def access_in_transaction(
         ).fetchone()
     if row is None:
         raise ApiError(STALE)
+    if processor.id not in ADAPTERS:
+        grants.save_grants(
+            conn,
+            user_id,
+            entry.installation_id,
+            processor.spec,
+            enabled=change.enabled,
+            confirm=confirm_inputs,
+        )
     if not change.enabled:
         conn.execute(
             """UPDATE processing_tasks SET status='cancelled', claim_id=NULL, lease_until=NULL, updated_at=clock_timestamp()
@@ -216,15 +203,40 @@ def _enqueue(
 
 def enqueue_upload(conn: Connection[DictRow], raw: RawData) -> None:
     # 仅首次收件；不在重传、启用或重启时扫描旧数据。
-    for processor in PROCESSORS.values():
-        if processor.matches(raw) and installation(conn, processor) is not None:
-            row = conn.execute(
-                """SELECT policy_revision FROM processor_access
-                WHERE user_id=%s AND processor=%s AND enabled FOR SHARE""",
-                (raw.user_id, processor.id),
-            ).fetchone()
-            if row:
-                _enqueue(conn, raw, processor, row["policy_revision"])
+    # 先按稳定顺序锁定此账号启用的安装，再读开关及范围，避免与升级、撤权交错。
+    rows = conn.execute(
+        """SELECT m.id,m.installation_id,m.app_revision,m.definition FROM module_installations m JOIN processor_access p ON p.processor=m.id
+           WHERE m.definition->>'role'='processor' AND p.user_id=%s AND p.enabled
+           ORDER BY m.id FOR SHARE OF m""",
+        (raw.user_id,),
+    )
+    for row in rows:
+        entry = registration(row)
+        if not entry or not entry.processor.matches(raw):
+            continue
+        policy = read_policy(conn, raw.user_id, entry, write=False)
+        if policy and policy["enabled"] and permitted(entry, raw, policy):
+            _enqueue(conn, raw, entry.processor, policy["policy_revision"])
+
+
+def read_policy(
+    conn: Connection[DictRow], user: int, entry: Registration, *, write: bool
+) -> DictRow | None:
+    # 范围变更与开关在同一事务中操作，且先锁定安装。只在当前安装内查找范围。
+    return conn.execute(
+        """SELECT p.enabled,p.policy_revision,a.scopes,a.policy_revision AS input_revision
+           FROM processor_access p LEFT JOIN module_access a
+           ON a.user_id=p.user_id AND a.installation_id=%s
+           WHERE p.user_id=%s AND p.processor=%s """
+        + ("FOR UPDATE OF p" if write else "FOR SHARE OF p"),
+        (entry.installation_id, user, entry.processor.id),
+    ).fetchone()
+
+
+def permitted(entry: Registration, raw: RawData, policy: DictRow) -> bool:
+    return entry.processor.id in ADAPTERS or grants.permits(
+        grants.decode(policy["scopes"] or []), raw
+    )
 
 
 def task_by_id(db: Database, user_id: int, processing_id: UUID) -> Task:
@@ -239,10 +251,10 @@ def task_by_id(db: Database, user_id: int, processing_id: UUID) -> Task:
 
 
 def latest_task(
-    db: Database, user_id: int, raw_id: UUID, processor: Processor
+    db: Database, user_id: int, raw_id: UUID, processor: Processor | str
 ) -> Latest:
     with db.connect() as conn:
-        _installed(conn, processor)
+        processor = _installed(conn, processor).processor
         if not conn.execute(
             "SELECT 1 FROM raw_data WHERE user_id=%s AND id=%s", (user_id, raw_id)
         ).fetchone():
@@ -256,15 +268,16 @@ def latest_task(
 
 
 def request_run(
-    db: Database, user_id: int, raw_id: UUID, processor: Processor, request: RunRequest
+    db: Database,
+    user_id: int,
+    raw_id: UUID,
+    processor: Processor | str,
+    request: RunRequest,
 ) -> Task:
     with db.connect() as conn:
-        delivery = _installed(conn, processor)
-        # 同账号、同模块的手工请求在策略行串行；先检查当前授权，再查去重回执。
-        policy = conn.execute(
-            "SELECT * FROM processor_access WHERE user_id=%s AND processor=%s FOR UPDATE",
-            (user_id, processor.id),
-        ).fetchone()
+        entry = _installed(conn, processor)
+        processor = entry.processor
+        policy = read_policy(conn, user_id, entry, write=True)
         if not policy or not policy["enabled"]:
             raise ApiError(DISABLED)
         # 兼容旧 UUID；两种表示均在同一锁内核验，并统一用内部修订去重和入队。
@@ -272,10 +285,13 @@ def request_run(
         supplied = request.policy_revision
         if isinstance(supplied, str):
             if not hmac.compare_digest(
-                supplied, module_policy_revision(db, user_id, *delivery, revision)
+                supplied,
+                module_policy_revision(
+                    db, user_id, *entry.delivery, revision, policy["input_revision"]
+                ),
             ):
                 raise ApiError(STALE)
-        elif supplied != revision:
+        elif processor.id not in ADAPTERS or supplied != revision:
             raise ApiError(STALE)
         previous = conn.execute(
             """SELECT t.*, r.retry, r.policy_revision AS requested_revision FROM processing_requests r
@@ -301,6 +317,8 @@ def request_run(
         raw = RawData.model_validate(source)
         if not processor.matches(raw):
             raise ApiError(MISMATCH)
+        if not permitted(entry, raw, policy):
+            raise ApiError(INPUT_DENIED)
         if retry is None:
             task = _enqueue(conn, raw, processor, revision)
         else:

@@ -7,6 +7,7 @@ version = "0.1.0"
 
 [[modules]]
 id = "main"
+name = "对话处理器"
 version = "0.1.0"
 protocol = "1.0"
 command = ["./run"]
@@ -18,3 +19,17 @@ command = ["./run"]
 service = "ear.processing"
 version = "1.0"
 optional = false
+
+[modules.extensions.ear]
+version = 1
+role = "processor"
+
+[modules.extensions.ear.processor]
+service = "demo.processor"
+version = "1.0"
+inputs = [
+    { type = "agent_conversation", formats = ["demo.conversation.v1"] },
+]
+outputs = [
+    { type = "conversation_message", evidence = "observed" },
+]

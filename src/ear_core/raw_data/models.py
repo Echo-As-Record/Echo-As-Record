@@ -12,6 +12,7 @@ _SNAKE = r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*"
 _MEDIA_NAME = r"[a-z0-9][a-z0-9!#$&^_.+-]{0,126}"
 _TIMEZONES = available_timezones() - {"localtime", "posixrules"}
 
+MediaType = Annotated[str, Field(pattern=rf"^{_MEDIA_NAME}/{_MEDIA_NAME}$")]
 DataType = Annotated[str, Field(max_length=64, pattern=rf"^{_SNAKE}$")]
 FormatName = Annotated[
     str, Field(max_length=255, pattern=rf"^{_SNAKE}\.{_SNAKE}\.v(0|[1-9][0-9]*)$")
@@ -53,8 +54,7 @@ class Capture(BaseModel):
         pattern=r"^[^/\\\x00-\x1f\x7f-\x9f]+$",
         description="原始文件名，不含目录、盘符或控制字符",
     )
-    media_type: str | None = Field(
-        pattern=rf"^{_MEDIA_NAME}/{_MEDIA_NAME}$",
+    media_type: MediaType | None = Field(
         description="采集端声明的小写 type/subtype，不含参数",
     )
     format: FormatName | None = Field(

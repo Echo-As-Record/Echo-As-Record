@@ -70,8 +70,8 @@ class ProcessingTest(UploadCase):
         super().setUp()
         self.payload = conversation("user", "tool", "assistant")
         self.source = capture(self.payload) | {
-            "type": CONVERSATION.raw_type,
-            "format": CONVERSATION.raw_format,
+            "type": CONVERSATION.spec.inputs[0].type,
+            "format": "demo.conversation.v1",
             "file_name": "test.json",
             "media_type": "application/json",
             "started_at": START,

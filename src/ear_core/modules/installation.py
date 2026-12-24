@@ -1,4 +1,4 @@
-"""离线、显式批准的 App 交付。Core 运行时不从包目录读取资源。"""
+"""离线、显式批准的应用与处理器交付。Core 运行时不从包目录读取资源。"""
 
 import argparse
 import hashlib
@@ -24,8 +24,11 @@ from modules.speech import speech_contract
 from ..config import load_config
 from ..database import Database, open_database
 from ..gateway.ui import read_json, validate_pages
-from ..processing.tasks import CONVERSATION, PROCESSORS, SPEECH, audio_delivery
-from ..records.storage import register_format
+from ..processing import grants
+from ..processing.declarations import DeclaredProcessor, parse_processor
+from ..processing.registry import ADAPTERS, CONVERSATION, RETIRED, SPEECH, TRANSCRIPTION
+from ..processing.tasks import audio_delivery
+from ..records.storage import read_format, register_format
 from .models import Definition, Object
 
 STAMP = "ear-delivery.json"
@@ -143,7 +146,7 @@ def inspect_package(root: Path) -> Delivery:
         not definition.name.strip()
         or any(len(x) > 64 for x in definition.id.split("."))
         or definition.id == "ear.core.main"
-        or definition.id in PROCESSORS
+        or definition.id in ADAPTERS
         or len(permissions) != len(definition.requested_permissions)
         or len(scopes) != len(definition.egress_scopes)
         or len(scopes) > 32
@@ -281,7 +284,7 @@ def publish(
                 definition.id,
                 installation,
                 revision,
-                Json(definition.model_dump()),
+                Json(definition.model_dump(exclude={"processor"})),
                 Json(delivery.pages),
                 delivery.icon,
                 digest,
@@ -302,14 +305,126 @@ def publish(
         return installation, revision
 
 
+def _idle(conn: Connection[DictRow], name: str) -> None:
+    # 持有安装排他锁，阻止新收件、领取和手工任务越过切换点。
+    if conn.execute(
+        """SELECT 1 FROM processing_tasks WHERE processor=%s
+        AND status IN ('queued','running') LIMIT 1""",
+        (name,),
+    ).fetchone():
+        raise ValueError("pending processor tasks; finish or explicitly disable first")
+
+
+def _formats(conn: Connection[DictRow], declared: DeclaredProcessor) -> None:
+    for fmt in declared.formats:
+        register_format(conn, fmt.name, fmt.definition, fmt.template)
+    references = {
+        output.format for output in declared.spec.outputs if output.format is not None
+    }
+    for name in references - {fmt.name for fmt in declared.formats}:
+        try:
+            read_format(conn, name)
+        except LookupError:
+            raise ValueError("unregistered output format") from None
+
+
+def _invalidate_previous(
+    conn: Connection[DictRow], name: str, *, deactivate: bool
+) -> None:
+    # 任务外键要求保留每个账号的开关行。换交付后旧尝试、回执及失败重试不能沿用旧资格。
+    for row in conn.execute(
+        "SELECT user_id FROM processor_access WHERE processor=%s FOR UPDATE", (name,)
+    ):
+        conn.execute(
+            """UPDATE processor_access SET enabled=enabled AND NOT %s,policy_revision=%s
+                        WHERE processor=%s AND user_id=%s""",
+            (deactivate, uuid7(), name, row["user_id"]),
+        )
+
+
+def register_processor(
+    db: Database, root: Path, previous: UUID | None = None
+) -> tuple[UUID, UUID]:
+    """登记审核过的静态清单。既不执行包，也不给它任何 Tenon 调用许可。"""
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError("invalid package root")
+    doc = tomllib.loads(resource(root, "package.toml").read_text(encoding="utf-8"))
+    declared = parse_processor(doc)
+    name = declared.id
+    if name in ADAPTERS or name in RETIRED:
+        raise ValueError("reserved processor identity")
+    definition = Definition(
+        id=name,
+        role="processor",
+        name=declared.name,
+        version=declared.version,
+        processor=declared.spec,
+    ).model_dump(exclude_none=True)
+    with db.connect() as conn:
+        conn.execute("LOCK TABLE module_installations IN SHARE ROW EXCLUSIVE MODE")
+        old = conn.execute(
+            "SELECT * FROM module_installations WHERE id=%s FOR UPDATE", (name,)
+        ).fetchone()
+        if old and (
+            old["definition"].get("role") != "processor"
+            or not old["definition"].get("processor")
+        ):
+            raise ValueError("cannot replace another installation")
+        if previous is not None and (not old or old["app_revision"] != previous):
+            raise ValueError("expected delivery changed")
+        _formats(conn, declared)
+        if old and old["definition"] == definition:
+            return old["installation_id"], old["app_revision"]
+        revision = uuid7()
+        if old:
+            if previous is None:
+                raise ValueError("existing processor requires --previous")
+            _idle(conn, name)
+            identity = old["installation_id"]
+            grants.preserve(conn, identity, declared.spec)
+            _invalidate_previous(conn, name, deactivate=False)
+            conn.execute(
+                "UPDATE module_installations SET app_revision=%s, definition=%s WHERE id=%s",
+                (revision, Json(definition), name),
+            )
+        else:
+            if conn.execute(
+                "SELECT 1 FROM processor_access WHERE processor=%s AND enabled LIMIT 1",
+                (name,),
+            ).fetchone():
+                raise ValueError("refusing to inherit processor access")
+            identity = uuid7()
+            conn.execute(
+                """INSERT INTO module_installations(id,installation_id,app_revision,definition,pages)
+                         VALUES (%s,%s,%s,%s,'{}')""",
+                (name, identity, revision, Json(definition)),
+            )
+        return identity, revision
+
+
 def withdraw(db: Database, installation: UUID, revision: UUID) -> None:
     with db.connect() as conn:
-        if not conn.execute(
-            """DELETE FROM module_installations WHERE installation_id=%s AND app_revision=%s
-            AND definition->>'role'='app' RETURNING id""",
+        row = conn.execute(
+            """SELECT id,definition FROM module_installations
+            WHERE installation_id=%s AND app_revision=%s FOR UPDATE""",
             (installation, revision),
-        ).fetchone():
+        ).fetchone()
+        if not row:
             raise ValueError("installation or revision changed")
+        name = row["id"]
+        if row["definition"]["role"] != "app":
+            if (
+                row["definition"]["role"] != "processor"
+                or not row["definition"].get("processor")
+                or name in ADAPTERS
+                or name in RETIRED
+            ):
+                raise ValueError("not a generic processor")
+            _idle(conn, name)
+            _invalidate_previous(conn, name, deactivate=True)
+        conn.execute(
+            "DELETE FROM module_installations WHERE installation_id=%s", (installation,)
+        )
 
 
 SPEECH_FILES = (
@@ -345,10 +460,16 @@ def register_speech(db: Database, root: Path) -> tuple[UUID, UUID]:
     stamp = read_json(resource(root, STAMP))
     proof = stamp["proof"]
     manifest = Path(__file__).resolve().parents[3] / "modules/speech/package.toml"
+    supplied = resource(root, "package.toml").read_bytes()
+    # D025 既有转写交付没有内嵌声明；只认原版清单的确切字节摘要。
+    legacy_manifest = (
+        hashlib.sha256(supplied).hexdigest()
+        == "3ab3d25603d101bc4a16537baed80eef6c94546d5ab3555b70a8f2d1066e9b7a"
+    )
     if (
         not isinstance(proof, str)
         or not re.fullmatch("[0-9a-f]{64}", proof)
-        or resource(root, "package.toml").read_bytes() != manifest.read_bytes()
+        or (not legacy_manifest and supplied != manifest.read_bytes())
         or stamp["fingerprint"] != fingerprint(root)
     ):
         raise ValueError("invalid audio delivery")
@@ -371,9 +492,7 @@ def register_speech(db: Database, root: Path) -> tuple[UUID, UUID]:
     }
     with db.connect() as conn:
         conn.execute("LOCK TABLE module_installations IN SHARE ROW EXCLUSIVE MODE")
-        register_format(
-            conn, speech_contract.FORMAT, speech_contract.schema(), "{text}"
-        )
+        _formats(conn, TRANSCRIPTION)
         existing = conn.execute(
             "SELECT installation_id,app_revision,definition FROM module_installations WHERE id=%s",
             (SPEECH.id,),
@@ -408,7 +527,7 @@ def register_speech(db: Database, root: Path) -> tuple[UUID, UUID]:
 
 def main() -> None:
     cli = argparse.ArgumentParser(
-        description="离线管理 Ear 应用交付；不修改 Tenon 或运行中的实例",
+        description="离线管理 Ear 应用与处理器交付；不修改 Tenon 或运行中的实例",
         allow_abbrev=False,
     )
     sub = cli.add_subparsers(dest="cmd", required=True)
@@ -420,13 +539,14 @@ def main() -> None:
         "requirements",
         "withdraw",
         "register-speech",
+        "register-processor",
     ):
         parser = sub.add_parser(cmd)
         parser.add_argument("--config", type=Path, required=True)
         if cmd == "register-speech":
             parser.add_argument("package", type=Path)
             parser.add_argument("--approve", action="store_true", required=True)
-        elif cmd == "publish":
+        elif cmd in ("publish", "register-processor"):
             parser.add_argument("package", type=Path)
             parser.add_argument("--previous", type=UUID)
             parser.add_argument("--approve", action="store_true", required=True)
@@ -449,6 +569,8 @@ def main() -> None:
     db = open_database(config.storage, args.config.resolve().parent)
     if args.cmd == "register-speech":
         print(*register_speech(db, args.package))
+    elif args.cmd == "register-processor":
+        print(*register_processor(db, args.package, args.previous))
     elif args.cmd == "publish":
         print(*publish(db, args.package, args.previous))
     elif args.cmd == "withdraw":
