@@ -65,4 +65,4 @@ uv run --locked python -m tests.integration.speech --tenon /absolute/path/to/ten
 
 ## 开发装配边界
 
-只有单独批准并已核对可信本地识别入口时才可在独立实例使用。`tenon_packages.py` 的 `--speech BIN PEER` 参数分别为受限解码器绝对目录和管理员审核的单次识别入口绝对路径。`app_deploy.py register-speech` 要求同一私有成品、显式配置及 `--approve`。旧版 0.1.0 安装不能直接覆盖；管理员须在无在途任务、模型及运行模式不变且范围不扩大的前提下显式 `upgrade-builtin`，保留同一安装、账号开关和历史，旧执行证明失效。登记后将 `requirements` 输出交给宿主 `set-requires ear.core.main`；Core 提供 `ear.task_context` 1.0 并消费 `demo.speech` 2.0，模块反向声明，四项 Tenon 许可须分别核对。新模型、换装和权限变化均需人工确认。安装、登记、用户开关并非一个全局事务。远程推理、长期队列、收费、跨用户池、自动失败重放及个人材料授权不在本次范围。
+只有单独批准并已核对可信本地识别入口时才可在独立实例使用。`tenon_packages.py` 的 `--speech BIN PEER` 参数分别为受限解码器绝对目录和管理员审核的单次识别入口绝对路径。`app_deploy.py register-speech` 要求同一私有成品、显式配置及 `--approve`。旧版 0.1.0 安装不能直接覆盖；管理员须在无在途任务、模型及运行模式不变且范围不扩大的前提下显式 `upgrade-builtin`，保留同一安装、账号开关和历史，旧执行证明失效。登记后将 `requirements` 输出交给宿主 `set-requires ear.core.main`；Core 提供兼容 1.0 的 `ear.task_context` 1.1 并消费 `demo.speech` 2.0，模块反向声明，四项 Tenon 许可须分别核对。新模型、换装和权限变化均需人工确认。安装、登记、用户开关并非一个全局事务。远程推理、长期队列、收费、跨用户池、自动失败重放及个人材料授权不在本次范围。

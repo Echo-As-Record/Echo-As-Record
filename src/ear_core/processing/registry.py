@@ -126,11 +126,11 @@ def executable_registrations(db: Database) -> list[Registration]:
     """只在启动时读取离线登记。领取和交付时仍须核对同一修订。"""
     with db.connect() as conn:
         rows = conn.execute("""SELECT id,installation_id,app_revision,definition FROM module_installations
-            WHERE definition->>'role'='processor' AND definition->'processor'->>'task_protocol'='1.0'
+            WHERE definition->>'role'='processor' AND definition->'processor'->>'task_protocol' IS NOT NULL
             ORDER BY id""")
         return [
             entry
             for row in rows
             if (entry := registration(row)) is not None
-            and entry.processor.spec.task_protocol == "1.0"
+            and entry.processor.spec.task_protocol is not None
         ]

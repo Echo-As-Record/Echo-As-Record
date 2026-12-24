@@ -496,9 +496,8 @@ def _register(
                 raise ValueError(
                     "cannot replace another installation; legacy migration requires upgrade-builtin"
                 )
-            if (
-                old["definition"]["processor"].get("task_protocol")
-                != declared.spec.task_protocol
+            if (old["definition"]["processor"].get("task_protocol") is None) != (
+                declared.spec.task_protocol is None
             ):
                 raise ValueError("task protocol changed; withdraw and reinstall first")
             if name in LEGACY and old["definition"].get("name") != display:
