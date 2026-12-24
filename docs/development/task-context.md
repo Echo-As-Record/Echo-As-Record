@@ -27,7 +27,7 @@ uv run --locked python app_deploy.py requirements --config ./test.toml > ./candi
 2. 管理员在稳定目录运行 `stage-processor`；Core 复制成品并生成私有 `ear-delivery.json`，含 `proof` 和 `fingerprint`。再次用独立检查工具核对暂存副本与已批准值。对于此模式，上述 `register-processor` 命令还须传 `--expected-fingerprint "$APPROVED"`；`--approve`、升级修订、用户开关和宿主许可仍分别检查。Core 自行计算成品指纹，不解析模型参数或执行成品代码。
 3. 模块启动前重算整包指纹，匹配后再验证它依赖的外部入口。调用 `accept` 时 `proof` 只传下述派生值，不发送原始凭据、模型或文件路径。Core 的核验同时绑定安装和交付修订。不要记录凭据或派生值。
 
-Linux 指纹约定（[平台实现](../../src/ear_core/modules/installation.py)与[独立模块实现](../../modules/speech/delivery.py)）：拒绝链接、多硬链接及特殊文件。忽略目录自身和包根的 `ear-delivery.json`，对每个文件的相对路径按路径分量元组升序排序，分量按 Unicode 码点比较。对全部文件连续计算 SHA-256：每项依次为 UTF-8 相对路径（分隔符 `/`）、单字节零、所有者执行位（单字节 0 或 1）、文件 SHA-256 的 32 个原始字节。指纹与凭据均以 64 位小写十六进制表示。
+Linux 指纹约定（[平台实现](../../src/ear_core/modules/installation.py)与[独立模块实现](https://github.com/Echo-As-Record/ear-speech/blob/9bace52aa32a17dc729ced6beaedc16cb8495cb2/delivery.py)）：拒绝链接、多硬链接及特殊文件。忽略目录自身和包根的 `ear-delivery.json`，对每个文件的相对路径按路径分量元组升序排序，分量按 Unicode 码点比较。对全部文件连续计算 SHA-256：每项依次为 UTF-8 相对路径（分隔符 `/`）、单字节零、所有者执行位（单字节 0 或 1）、文件 SHA-256 的 32 个原始字节。指纹与凭据均以 64 位小写十六进制表示。
 
 ```text
 key = hex_decode(proof)
@@ -41,7 +41,7 @@ accept.proof = lowercase_hex(HMAC-SHA256(key, message))
 
 从 Core 0.5.0 起仅提供 `ear.task_context` 和 App 的 `ear.context`。原 `ear.processing`、`ear.speech_input` 路由已移除。升级 Core 不会替任何账号确认新程序；未切换的 0.1.0 转写安装在目录中可查、不可执行。**先在旧环境停止新收件，等对应处理器全部账号的 `queued` / `running` 结束，再停写并成套备份数据库、原件、宿主运行根和交付包。** 如有无法完成的任务，需对应用户明确停用取消；停用状态不会在升级后自动恢复。先在隔离副本演练，不可混跑新旧写入者。
 
-1. 核对旧安装 ID、名称、处理器版本及交付 `app_revision`（不是 `policy_revision`），确认模式、输入输出和依赖。按[模块自检说明](../../modules/speech/README.md#独立装配与审批)获得受审 0.3.0 包、独立确认的 `APPROVED` 指纹和同一份暂存副本。
+1. 核对旧安装 ID、名称、处理器版本及交付 `app_revision`（不是 `policy_revision`），确认模式、输入输出和依赖。按[模块自检说明](https://github.com/Echo-As-Record/ear-speech/blob/9bace52aa32a17dc729ced6beaedc16cb8495cb2/README.md#独立装配与审批)获得受审 0.3.0 包、独立确认的 `APPROVED` 指纹和同一份暂存副本。
 2. 按安装状态**只选一条**。已登记的 0.2.0 仍凭原证明运行，不重新登记旧成品；新安装及新交付均使用整包证明。初次可用 `register-processor`，兼容别名 `register-speech` 也要求指纹，不能替代升级审批。
 
 ```sh
@@ -56,7 +56,7 @@ uv run --locked python app_deploy.py register-processor ./staged --expected-fing
 3. 连续升级保留安装 ID，返回新交付修订。事务锁定安装并核对原身份、配置类别、受审清单、成品指纹、旧授权范围与声明。旧安装的输入范围没有保存为通用规则，只允许迁入不超过冻结上限的声明；不继承其他身份。逐账号保留开关，给已启用者写入新范围并轮换策略修订。旧请求、失败重试、领取和交付证明不能跨切换；旧批次及用户编辑保持不变。不扫历史。旧修订不匹配、存在在途任务、动态服务主版本冲突或格式冲突则整次回滚。结果未知先查目录与成品，不盲目重试。
 4. 用 `app_deploy.py requirements --config ./test.toml` 导出完整的候选依赖，再通过 Tenon 的安装管理流程核对并切换为同一批受审成品。依照上节审阅 `set-requires` 与四项双向许可；处理服务均为 2.0，旧提供者不是兼容候选。重启后验证实例、用户开关、历史记录和合成新任务。各安装、Tenon 变更及数据库不是全局事务。失败时暂停收件并对账；须回退时仅在没有后续写入且已核对备份时成套恢复，不手改修订或把旧程序连到新登记库。
 
-参见[切换事务测试](../../tests/test_builtin_upgrade.py)及[转写联调](../../tests/integration/speech.py)。
+参见[切换事务测试](../../tests/test_builtin_upgrade.py)及[转写联调](https://github.com/Echo-As-Record/ear-speech/blob/9bace52aa32a17dc729ced6beaedc16cb8495cb2/tests/live.py)。
 
 ## 每次执行的顺序
 

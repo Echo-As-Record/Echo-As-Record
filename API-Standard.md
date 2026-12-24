@@ -284,7 +284,7 @@ Content-Type: application/json
 
 每个处理器独立启用，只授权处理此后首次收到的匹配原件，不是全库读取授权。用户主动重新处理可选历史来源。停用取消排队及尚未提交的执行资格，不删除记录；重新启用不会续跑旧任务。升级或启用不会自动补扫。
 
-- `demo.speech.main`：独立安装和授权，仅匹配 `type=audio`、`format=null` 且 `media_type` 为 `audio/mp4` 或 `audio/wav` 的原件。支持单音轨 AAC-LC M4A/MP4 和 PCM16 WAV，16–48 kHz、单/双声道；要求 `ended_at` 非空，文件不超过 128 MiB 和实例上限。实际解码时长限 1–60 秒，超限不截断。读取 `GET /records?processing_id=…` 的全部页面。每条 `speech` 记录为 `demo.speech.v1` 结构化结果，`content` 来自 `data.text`，初始 `evidence=inferred`。`data.first_frame` 含、`data.after_frame` 不含，按原件归一化 16 kHz 帧计数，`data.model` 为模型标记；`data.speaker` 只在同批次的同一个 `data.window` 内有效，不能当成用户或声纹身份。全零窗允许零条，非全零窗的部分或空回复整批失败。支持编辑时请提交完整 `data` 和原修订，用户修改后为 `user_stated`。详见[授权与限制](modules/speech/README.md)。
+- `demo.speech.main`：独立安装和授权，仅匹配 `type=audio`、`format=null` 且 `media_type` 为 `audio/mp4` 或 `audio/wav` 的原件。支持单音轨 AAC-LC M4A/MP4 和 PCM16 WAV，16–48 kHz、单/双声道；要求 `ended_at` 非空，文件不超过 128 MiB 和实例上限。实际解码时长限 1–60 秒，超限不截断。读取 `GET /records?processing_id=…` 的全部页面。每条 `speech` 记录为 `demo.speech.v1` 结构化结果，`content` 来自 `data.text`，初始 `evidence=inferred`。`data.first_frame` 含、`data.after_frame` 不含，按原件归一化 16 kHz 帧计数，`data.model` 为模型标记；`data.speaker` 只在同批次的同一个 `data.window` 内有效，不能当成用户或声纹身份。全零窗允许零条，非全零窗的部分或空回复整批失败。支持编辑时请提交完整 `data` 和原修订，用户修改后为 `user_stated`。详见[授权与限制](https://github.com/Echo-As-Record/ear-speech/blob/9bace52aa32a17dc729ced6beaedc16cb8495cb2/README.md)。
 
 新库的模块列表可以为空。退役模块不再提供目录、资源、开关或任务入口。已知历史批次仍可按 `GET /processing/{processing_id}` 查询，历史记录仍按原生产者和版本返回，客户端不应要求生产者当前仍安装。
 

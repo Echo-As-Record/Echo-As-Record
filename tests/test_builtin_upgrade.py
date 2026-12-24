@@ -2,18 +2,11 @@
 
 from uuid import UUID, uuid7
 
-from modules.speech.audio_layout import RATE
-from modules.speech.delivery import inspect_speech
-from modules.speech.speech_contract import (
-    FIXTURE,
-    FORMAT,
-    candidate,
-    schema,
-)
 from src.ear_core.auth import create_admin
 from src.ear_core.http.errors import ApiError
 from src.ear_core.modules.catalog import lookup
 from src.ear_core.modules.installation import (
+    fingerprint,
     register_processor,
     register_speech,
     requirements,
@@ -32,35 +25,31 @@ from src.ear_core.processing.tasks import (
 )
 from src.ear_core.processing.worker import claim_next, finish, task_authorized
 from src.ear_core.records.storage import register_format
+from tests.legacy_speech import (
+    FORMAT,
+    execution,
+    historical_row,
+    schema,
+    speech_package,
+)
 from tests.test_auth import PASSWORD
 from tests.test_processing import RECORDS, install_v4_processor
 from tests.test_processor_delivery import proof, restamp
 from tests.test_raw_api import UploadCase
-from tests.test_streams import metadata, speech_package, synthetic
+from tests.test_streams import metadata
 
 
 class BuiltinUpgradeTest(UploadCase):
     def setUp(self) -> None:
         super().setUp()
         self.package = speech_package(self.base)
-        self.digest = inspect_speech(self.package).fingerprint
+        self.digest = fingerprint(self.package)
         self.installation, self.revision = install_v4_processor(self.db, SPEECH.id)
         # 旧转写安装已有格式定义，升级前即可按旧交付生成并回读历史记录。
         with self.db.connect() as conn:
             register_format(conn, FORMAT, schema(), "{text}")
         self.payload = b"sample"
-        self.row = candidate(
-            synthetic(self.payload).started_at,
-            FIXTURE,
-            0,
-            (0, RATE),
-            {
-                "first_frame": 0,
-                "after_frame": RATE,
-                "speaker": "S01",
-                "text": "fixture",
-            },
-        )
+        self.row = historical_row()
 
     def upload(self) -> UUID:
         item = metadata(self.payload)
@@ -175,11 +164,7 @@ class BuiltinUpgradeTest(UploadCase):
         self.assertEqual(fresh.delivery, (identity, new))
         token = proof(self.package)
         self.assertFalse(task_authorized(self.db, fresh, token))
-        self.assertTrue(
-            task_authorized(
-                self.db, fresh, inspect_speech(self.package).execution_proof()
-            )
-        )
+        self.assertTrue(task_authorized(self.db, fresh, execution(self.package)))
         self.assertTrue(finish(self.db, fresh, [self.row]))
 
     def test_expansion_blocked_even_with_recomputed_package_fingerprint(self) -> None:
@@ -200,13 +185,13 @@ class BuiltinUpgradeTest(UploadCase):
 
     def test_legacy_speech_explicit_only_and_no_profile_switch(self) -> None:
         old = access(self.db, 1, SPEECH, Access(enabled=True, policy_revision=None))
-        resident = speech_package(self.base, "resident", resident=True)
+        resident = speech_package(self.base, resident=True)
         with self.assertRaisesRegex(ValueError, "profile"):
             upgrade_builtin(
                 self.db,
                 resident,
                 self.revision,
-                expected_fingerprint=inspect_speech(resident).fingerprint,
+                expected_fingerprint=fingerprint(resident),
             )
         with self.assertRaises(ValueError):
             register_speech(self.db, self.package, expected_fingerprint=self.digest)

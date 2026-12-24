@@ -11,11 +11,11 @@ Ear 用于采集、保存和查看录音等个人原始数据。本仓库提供�
 | 位置 | 职责 |
 |---|---|
 | [Core](src/ear_core/) · [Tenon 清单](package.toml) | HTTP、账号、原件、记录、任务、模块目录与网关；仍是一个运行模块。 |
-| [功能模块](modules/) | [声音处理器](modules/speech/)拥有独立的构建入口和锁文件，默认不装配，尚未拆仓。 |
+| [Package 开发模板](https://github.com/Echo-As-Record/ear-package-template) · [声音处理器](https://github.com/Echo-As-Record/ear-speech/blob/9bace52aa32a17dc729ced6beaedc16cb8495cb2/README.md) | 外部仓库；示范无 SDK 双文件包与独立交付的真实处理器。 |
 | [公共契约](contracts/ui/) · [HTTP 规范](API-Standard.md) | 页面与调用 Schema、跨端 API。 |
 | [通用处理器设计](docs/design/processors.md) | 已确认的单原件边界、任务执行和结果发布原则，区分设计目标与现有实现。 |
 | [部署](deploy/) · [装配工具](tools/tenon_packages.py) | Core 配置样例和开发包装配，不含实例凭据、模型或用户材料。 |
-| [测试](tests/) · [集成验收](tests/integration/) | 单元、临时数据库、真实模块及解码器验收。 |
+| [测试](tests/) · [集成验收](tests/integration/) | 单元、临时数据库、通用处理器与应用网关验收。 |
 | [开发说明](CONTRIBUTING.md#目录和交付边界) · [决策](docs/DECISIONS.md) | 源码入口、交付边界和待处理依赖。 |
 
 ## 先跑一次完整验收
@@ -50,7 +50,7 @@ uv run --locked python -m tests.integration.app --tenon /path/to/tenon-host/targ
 
 ### 短录音转写与解码验证
 
-[转写模块](modules/speech/README.md)需独立安装、服务授权和用户启用。它从原件受控读取并解码，限 1–60 秒、最多两窗，产生 `inferred` 记录。真实 AAC/WAV 解码和使用测试替身的识别协议分别验收；不加载模型。未使用转写时不要求安装 FFmpeg。
+[转写模块](https://github.com/Echo-As-Record/ear-speech/blob/9bace52aa32a17dc729ced6beaedc16cb8495cb2/README.md)需独立安装、服务授权和用户启用。它从原件受控读取并解码，限 1–60 秒、最多两窗，产生 `inferred` 记录。真实 AAC/WAV 解码和使用测试替身的[宿主联调](https://github.com/Echo-As-Record/ear-speech/blob/9bace52aa32a17dc729ced6beaedc16cb8495cb2/docs/testing.md)由声音仓库维护。Core 本身不安装 FFmpeg，也不下载模块源码。
 
 ## 本地运行
 
@@ -87,7 +87,7 @@ uv run --locked --no-dev python main.py --init-admin
 
 处理器可选[1.1 分块暂存与发布](docs/development/task-context.md#分块暂存与发布)。候选只在当前尝试有效，全部成功后才可查询；重启不续算。存储仍为 v4，原 1.0 处理器不需要切换。
 
-默认 `uv run --locked python tenon_packages.py ./packages` 只生成 Core。声音模块 0.3.0 先[独立装配与自检](modules/speech/README.md#独立装配与审批)，再由管理员按[整包指纹](docs/development/task-context.md#整包证明)登记、授权。0.2.0 的已登记成品不自动切换；0.1.0 和 0.2.0 的升级步骤不同，见[显式切换](docs/development/task-context.md#内置处理器切换)。没有处理器时，原始数据和基础记录仍可正常保存和查询。
+`uv run --locked python tenon_packages.py ./packages` 只生成 Core。原开发树联合装配参数 `--speech` 和 `--speech-resident` 已移除，请改用声音仓库的 `build_package.py build` 和可选 `--resident`；既有安装不因分仓重新登记。声音模块 0.3.0 先[独立装配与自检](https://github.com/Echo-As-Record/ear-speech/blob/9bace52aa32a17dc729ced6beaedc16cb8495cb2/README.md#独立装配与审批)，再由管理员按[整包指纹](docs/development/task-context.md#整包证明)登记、授权。0.2.0 的已登记成品不自动切换；0.1.0 和 0.2.0 的升级步骤不同，见[显式切换](docs/development/task-context.md#内置处理器切换)。没有处理器时，原始数据和基础记录仍可正常保存和查询。
 
 从 `GET /api/dev0-1/modules` 发现处理器，按[任务契约](API-Standard.md#处理任务)用安装 ID 设置开关、用模块名提交任务。启用只影响后续首次上传的匹配原件。处理任务需要[真实宿主](docs/development/tenon.md)及相应服务绑定；只启动 HTTP 时任务保持排队。
 

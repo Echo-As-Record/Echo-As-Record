@@ -11,12 +11,12 @@ from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import MagicMock, patch
 from uuid import uuid7
 
-from modules.speech.audio_layout import RATE
-from modules.speech.build_package import build as assemble
-from modules.speech.delivery import inspect_speech
-from modules.speech.speech_contract import FIXTURE, candidate
 from src.ear_core.database import Database
-from src.ear_core.modules.installation import STAMP, register_speech, stage_processor
+from src.ear_core.modules.installation import (
+    STAMP,
+    fingerprint,
+    register_speech,
+)
 from src.ear_core.processing.context import WINDOW, TaskContext
 from src.ear_core.processing.registry import TASK_SERVICE
 from src.ear_core.processing.tasks import (
@@ -37,7 +37,7 @@ from src.ear_core.processing.worker import (
 )
 from src.ear_core.raw_data.models import RawData
 from src.tenon_rpc import Frame, Link, Rejected
-from tests.integration.speech import test_peer as fixture_peer
+from tests.legacy_speech import execution, historical_row, speech_package
 from tests.test_raw_api import ROOT, UploadCase, capture
 
 PROOF = "f" * 64
@@ -59,27 +59,6 @@ def synthetic(data: bytes) -> RawData:
     )
 
 
-def speech_package(base: Path, name: str = "speech", *, resident: bool = False) -> Path:
-    for filename in ("ffmpeg", "ffprobe"):
-        tool = base / filename
-        tool.write_text(
-            '#!/bin/sh\necho "Supported file protocols: Input: fd pipe Output: fd pipe"\n'
-        )
-        tool.chmod(0o700)
-    package = base / name
-    source = base / (name + "-source")
-    digest = assemble(
-        source,
-        base,
-        fixture_peer(base, resident=resident),
-        fixture=True,
-        resident=resident,
-    )
-    stage_processor(source, package)
-    assert inspect_speech(package).fingerprint == digest
-    return package
-
-
 class AudioTypeTest(TestCase):
     def test_exact_format_and_media_instead_of_extension(self) -> None:
         raw = synthetic(b"fixture")
@@ -97,28 +76,12 @@ class AudioTypeTest(TestCase):
 
     def test_distinct_private_delivery_per_assembly(self) -> None:
         with TemporaryDirectory() as tmp:
-            a = speech_package(Path(tmp), "a")
-            b = speech_package(Path(tmp), "b")
+            a = speech_package(Path(tmp))
+            b = speech_package(Path(tmp))
             self.assertNotEqual((a / STAMP).read_bytes(), (b / STAMP).read_bytes())
             self.assertEqual(
                 {p.name for p in a.iterdir()},
-                {
-                    "run",
-                    "delivery.py",
-                    "tenon_sdk.py",
-                    "TENON-LICENSE",
-                    "tenon_speech.py",
-                    STAMP,
-                    "package.toml",
-                    "audio_container.py",
-                    "audio_decoder.py",
-                    "audio_child.py",
-                    "audio_layout.py",
-                    "speech_contract.py",
-                    "speech_peer.py",
-                    "decoder.json",
-                    "peer.json",
-                },
+                {"run", STAMP, "package.toml"},
             )
             self.assertEqual((a / STAMP).stat().st_mode & 0o077, 0)
 
@@ -419,7 +382,7 @@ class AudioDatabaseTest(UploadCase):
     def setUp(self) -> None:
         super().setUp()
         self.folder = speech_package(self.base)
-        self.approved = inspect_speech(self.folder).fingerprint
+        self.approved = fingerprint(self.folder)
         self.payload = b"test"
         self.meta = metadata(self.payload)
 
@@ -452,11 +415,9 @@ class AudioDatabaseTest(UploadCase):
             register_speech(self.db, self.folder, expected_fingerprint=self.approved),
             register_speech(self.db, self.folder, expected_fingerprint=self.approved),
         )
-        other = speech_package(self.base, "second")
+        other = speech_package(self.base)
         with self.assertRaises(ValueError):
-            register_speech(
-                self.db, other, expected_fingerprint=inspect_speech(other).fingerprint
-            )
+            register_speech(self.db, other, expected_fingerprint=fingerprint(other))
         (self.folder / "run").write_text("changed")
         with self.assertRaises(ValueError):
             register_speech(self.db, self.folder, expected_fingerprint=self.approved)
@@ -528,27 +489,12 @@ class AudioDatabaseTest(UploadCase):
     def test_delivery_and_final_fence_rollback(self) -> None:
         claim = self.claim()
         self.assertFalse(task_authorized(self.db, claim, PROOF))
-        self.assertTrue(
-            task_authorized(
-                self.db, claim, inspect_speech(self.folder).execution_proof()
-            )
-        )
+        self.assertTrue(task_authorized(self.db, claim, execution(self.folder)))
         self.assertFalse(task_authorized(self.db, replace(claim, user_id=2)))
         self.assertFalse(
             task_authorized(self.db, replace(claim, delivery=(uuid7(), uuid7())))
         )
-        row = candidate(
-            synthetic(self.payload).started_at,
-            FIXTURE,
-            0,
-            (0, RATE),
-            {
-                "first_frame": 0,
-                "after_frame": RATE,
-                "speaker": "S01",
-                "text": "fixture",
-            },
-        )
+        row = historical_row()
         self.assertFalse(finish(self.db, claim, [row], lambda: False))
         self.assertEqual(task_by_id(self.db, 1, claim.task.id).status, "running")
         with self.db.connect() as conn:

@@ -1,3 +1,5 @@
+# v4 旧身份兼容快照。无入口实现，不是产品包，不能用于安装。
+# 固定原 0.3.0 公开声明，用于检测旧格式和授权上限是否被意外改变。
 manifest_version = 1
 
 [package]
@@ -7,7 +9,7 @@ version = "0.3.0"
 
 [[modules]]
 id = "main"
-name = "语音转写（短录音）"
+name = "测试替身（非识别）"
 version = "0.3.0"
 protocol = "1.0"
 command = ["./run"]
