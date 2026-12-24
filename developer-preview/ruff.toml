@@ -1,0 +1,7 @@
+# 独立标准库示例仍支持 Python 3.11；沿用预览原有行宽和规则。
+target-version = "py311"
+line-length = 100
+
+[lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003"]

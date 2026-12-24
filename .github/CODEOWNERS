@@ -1,0 +1,6 @@
+# 规则按最后一次匹配生效。同一行任一 owner 可审核，不能自批。
+# 默认由 Server 及 Tenon 维护者交叉审核，接口和预览也可由两端负责人审核。
+*                              @ay-tony @Absolute-2ero
+/API-Standard.md               @ay-tony @YijieYing @yixiang-fan
+/EAR-Engineering-Standard.md   @ay-tony @YijieYing @yixiang-fan @Absolute-2ero
+/developer-preview/            @ay-tony @YijieYing @yixiang-fan @Absolute-2ero

@@ -1,0 +1,44 @@
+# uv sync --locked && uv run --locked pre-commit install
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-added-large-files
+        args: [--maxkb=1024, --enforce-all]
+      - id: check-merge-conflict
+        args: [--assume-in-merge]
+      - id: check-json
+      - id: check-toml
+      - id: check-yaml
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: Ruff (locked)
+        entry: uv run --locked ruff check
+        language: system
+        types_or: [python, pyi]
+      - id: ruff-format
+        name: Ruff format (locked)
+        entry: uv run --locked ruff format --check
+        language: system
+        types_or: [python, pyi]
+      - id: check-docs
+        name: 文档链接、标题和 JSON 示例
+        entry: uv run --locked python tools/check_docs.py
+        language: system
+        pass_filenames: false
+        always_run: true
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+        stages: [pre-commit]
+      # CI 的干净检出没有暂存差异；另做全目录扫描。
+      - id: gitleaks
+        alias: scan-checkout
+        name: Gitleaks (clean checkout)
+        entry: gitleaks dir --redact --no-banner .
+        stages: [manual]

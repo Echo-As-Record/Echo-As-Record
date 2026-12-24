@@ -1,0 +1,130 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [dev, main, refactor/server-rewrite]
+  push:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ear-ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_PYTHON: '3.14.8'
+  PYTHONDONTWRITEBYTECODE: '1'
+  RUFF_NO_CACHE: 'true'
+
+jobs:
+  static:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          version: '0.13.6'
+      - name: Locked environment, hooks and full checkout secret scan
+        run: |
+          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/.venv"
+          uv sync --locked
+          uv run --no-sync pre-commit run --all-files --show-diff-on-failure
+          uv run --no-sync pre-commit run scan-checkout --hook-stage manual --all-files
+          uv run --no-sync ruff check .
+          uv run --no-sync ruff format --check .
+          uv run --no-sync pyright
+      - name: Standalone Developer Preview (Python 3.11)
+        run: |
+          # The preview is contributed by dev, not by the pre-merge rewrite branch.
+          if [[ "$GITHUB_BASE_REF" == refactor/server-rewrite && ! -f developer-preview/preview.py ]]; then
+            echo 'Preview not yet on this review base. Required in the dev/main merge tree.'
+            exit 0
+          fi
+          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/.venv"
+          uv run --no-sync pyright --project developer-preview
+          cd developer-preview
+          uv run --no-project --python 3.11 python preview.py check
+
+  database:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          version: '0.13.6'
+      - name: Full suite and independent HTTP / PostgreSQL restart
+        run: |
+          docker pull postgres:17-alpine
+          uv run --locked python integration.py
+
+  tenon:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          version: '0.13.6'
+      - name: Build pinned public Tenon M9 (no deployment credentials)
+        env:
+          TENON_REV: 73e655823b8fc178b4cf33254bab43d500bbdc90
+        run: |
+          git init -q "$RUNNER_TEMP/host"
+          cd "$RUNNER_TEMP/host"
+          git fetch --depth=1 https://github.com/Echo-As-Record/tenon-host.git "$TENON_REV"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$TENON_REV"
+          cargo build --release --locked
+          echo "TENON=$PWD/target/release/tenon" >> "$GITHUB_ENV"
+      - name: Application, processor, report and lease recovery
+        run: |
+          docker pull postgres:17-alpine
+          uv sync --locked
+          for suite in tenon_integration app_integration report_integration stream_integration; do
+            uv run --no-sync python "$suite.py" --tenon "$TENON"
+          done
+          if [[ "$GITHUB_BASE_REF" != refactor/server-rewrite || -f developer-preview/preview.py ]]; then
+            (cd developer-preview && uv run --no-project --python 3.11 python tenon/check.py "$TENON")
+          fi
+      - name: Build static decoder from hash-checked sources
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          src="$RUNNER_TEMP/sources"
+          mkdir "$src"
+          curl -fsSL --retry 3 --max-time 120 https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz -o "$src/ffmpeg-7.1.6.tar.xz"
+          curl -fsSL --retry 2 --max-time 45 https://musl.libc.org/releases/musl-1.2.6.tar.gz -o "$src/musl-1.2.6.tar.gz" || \
+            curl -fsSL --retry 2 --max-time 60 https://sources.buildroot.net/musl/musl-1.2.6.tar.gz -o "$src/musl-1.2.6.tar.gz"
+          uv run --no-sync python -IB tools/build_decoder.py --sources "$src" --output "$RUNNER_TEMP/decoder"
+      - name: AAC / WAV including 30 minutes, speech protocol without inference
+        run: |
+          tools=(--tenon "$TENON" --decoder-bin "$RUNNER_TEMP/decoder/bin")
+          uv run --no-sync python segments_integration.py "${tools[@]}" --encoder /usr/bin/ffmpeg
+          uv run --no-sync python speech_integration.py "${tools[@]}"
+
+  # Required by the repository ruleset. A skipped or cancelled prerequisite is not success.
+  check:
+    needs: [static, database, tenon]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require every job to succeed
+        env:
+          STATIC: ${{ needs.static.result }}
+          DATABASE: ${{ needs.database.result }}
+          TENON_JOB: ${{ needs.tenon.result }}
+        run: |
+          test "$STATIC" = success
+          test "$DATABASE" = success
+          test "$TENON_JOB" = success
