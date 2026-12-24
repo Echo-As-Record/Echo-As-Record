@@ -37,6 +37,19 @@ WINDOW = 1024 * 1024
 WINDOW_TTL = 5.0
 STALLED = 45.0
 MAX_ATTEMPT = 30 * 60.0
+_SCOPE_KEY = secrets.token_bytes(32)
+
+
+def reuse_scope(claim: Claim, binding: str, instance: str) -> str:
+    # 只比较同一授权代，不是凭据，不跨 Core 重启或 Tenon 重新绑定。
+    identity = [
+        claim.user_id,
+        str(claim.policy_revision),
+        *map(str, claim.delivery),
+        binding,
+        instance,
+    ]
+    return hmac.digest(_SCOPE_KEY, json.dumps(identity).encode(), "sha256").hex()
 
 
 async def _blocking[T](fn: Callable[[], T]) -> T:
@@ -75,6 +88,7 @@ class Attempt:
         self.target = (processor.service, processor.id, "1.0")
         self.decoding = False
         self.model: str | None = None
+        self.resident = False
         self.frames = 0
         self.voiced: list[bool] = []
         self.ticket = secrets.token_urlsafe(32)
@@ -141,6 +155,8 @@ class Attempt:
                 fields_required = {"ticket", "proof"}
                 if self.processor == SPEECH:
                     fields_required.add("model")
+                    if "mode" in args:
+                        fields_required.update({"mode", "sha256"})
                 if (
                     self.instance is not None
                     or set(args) != fields_required
@@ -151,12 +167,18 @@ class Attempt:
                     raise Rejected()
                 proof = args["proof"]
                 if self.processor == SPEECH:
-                    if args["model"] not in (speech.MODEL, speech.FIXTURE):
+                    if "mode" in args and args["mode"] != speech.RESIDENT:
                         raise Rejected()
-                    proof += ":" + args["model"]
+                    try:
+                        proof += speech.proof_suffix(
+                            args["model"], args.get("mode"), args.get("sha256")
+                        )
+                    except ValueError:
+                        raise Rejected() from None
                 await self.check(proof)
                 if self.processor == SPEECH:
                     self.model = args["model"]
+                    self.resident = "mode" in args
                 self.instance = instance
                 fields = self.raw.model_dump(
                     mode="json", include={"started_at", "ended_at", "file_size_bytes"}
@@ -237,6 +259,13 @@ class Attempt:
                             raise Rejected("invalid-input")
                         self.frames = n
                         self.last_progress = time.monotonic()
+                        if self.resident:
+                            return {
+                                "admitted": True,
+                                "scope": reuse_scope(
+                                    self.claim, self.binding, instance
+                                ),
+                            }
                         return {"admitted": True}
                     if (
                         method == "window"

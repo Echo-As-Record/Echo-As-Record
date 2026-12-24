@@ -21,7 +21,7 @@ from database import open_database
 from integration import postgres
 from processing import SEGMENTS, SPEECH
 from segments_integration import module, send, tone
-from speech_contract import FIXTURE, MODEL
+from speech_contract import FIXTURE, MODEL, RESIDENT
 from stream_integration import records
 from tenon_integration import API, CORE, running, wait_task
 from tenon_packages import build, build_segments, build_speech
@@ -29,22 +29,36 @@ from tenon_rpc import Frame
 from test_support import new_test_database
 
 
-def test_peer(folder: Path) -> Path:
+def test_peer(folder: Path, *, resident: bool = False) -> Path:
     peer = folder / "synthetic-only"
     peer.write_text(
         f"""#!{sys.executable} -IS
 import json,os,sys,time
 from pathlib import Path
 base=Path({str(folder)!r})
-print(json.dumps(dict(ready=True,model={FIXTURE!r})),flush=True)
+def event(kind):
+    with (base/'events').open('a') as log:print(kind,os.getpid(),file=log)
+resident={resident!r}
+event('boot')
+if (base/'bad-start').exists():sys.exit(2)
+print(json.dumps(dict(ready=True,model={FIXTURE!r},protocol={RESIDENT!r} if resident else None)),flush=True)
 for line in sys.stdin.buffer:
-    msg=json.loads(line);i=msg['index'];n=msg['frames']
+    msg=json.loads(line)
+    if 'finish' in msg:
+        assert resident and set(msg)==set(('finish','count','seal'))
+        event('release')
+        print(json.dumps(dict(released=msg['finish'],seal='bad' if (base/'bad-ack').exists() else msg['seal'])),flush=True)
+        continue
+    assert set(msg)==(set(('batch','index','frames')) if resident else set(('index','frames')))
+    i=msg['index'];n=msg['frames']
     if len(sys.stdin.buffer.read(n*2))!=n*2:raise ValueError
-    if (base/'pause').exists():
+    event('window')
+    if (base/'pause').exists() and not (base/'resume').exists():
         (base/'pid').write_text(str(os.getpid()))
         time.sleep(90)
     partial=i==1 and (base/'partial').exists()
     result=dict(index=i,status='partial' if partial else 'complete',segments=[] if partial else [dict(first_frame=1600,after_frame=n-1600,speaker='S01',text='合成协议测试，不是语音识别结果。')])
+    if resident:result['batch']='old' if (base/'stale').exists() else msg['batch']
     print(json.dumps(result),flush=True)
 """,
         encoding="utf-8",
@@ -72,12 +86,13 @@ def exercise(
     payload: bytes,
     *,
     fixture: bool,
+    resident: bool = False,
 ) -> list[Frame]:
     rt = folder / "runtime"
     packages = folder / "packages"
     build(packages)
     build_segments(packages / "segments", bin_dir)
-    build_speech(packages / "speech", bin_dir, peer, fixture=fixture)
+    build_speech(packages / "speech", bin_dir, peer, fixture=fixture, resident=resident)
     cli = [str(binary), "--root", str(rt)]
 
     def manage(*args: str) -> None:
@@ -167,6 +182,8 @@ def exercise(
                     flush=True,
                 )
                 if fixture:
+                    if resident:
+                        reuse_fixture(folder, c, beta)
                     retry_fixture(folder, c, payload)
                     silent = tone(16000)[:44] + bytes(32000)
                     blank = wait_task(
@@ -188,6 +205,11 @@ def exercise(
                         "全零 PCM 不产生文字；超出短录音限额时拒绝整批，不截取前缀。",
                         flush=True,
                     )
+                    warm_pid = None
+                    if resident:
+                        active = send(c, tone(32000), "audio/wav", 2000000)
+                        wait_task(c, active + SPEECH.id, "succeeded")
+                        warm_pid = boots(folder)[-1]
                     (folder / "pause").touch()
                     stalled = send(c, tone(32000), "audio/wav", 2000000)
                     end = time.monotonic() + 10
@@ -198,6 +220,8 @@ def exercise(
                         time.sleep(0.05)
                     child = Path("/proc") / pid.read_text()
                     assert child.exists()
+                    if resident:
+                        assert child.name == boots(folder)[-1] == warm_pid
                     access(c, module(c, SPEECH.id), False, [])
                     cancelled = wait_task(c, stalled + SPEECH.id, "cancelled")
                     end = time.monotonic() + 8
@@ -213,6 +237,15 @@ def exercise(
                         == 1
                     )
                     print("停用只取消识别，子进程回收，G2 正常完成。", flush=True)
+                    if resident:
+                        (folder / "resume").touch()
+                        access(c, module(c, SPEECH.id), True, [])
+                        final = send(c, tone(32000), "audio/wav", 2000000)
+                        wait_task(c, final + SPEECH.id, "succeeded")
+                        assert boots(folder)[-1] != warm_pid
+                        assert (Path("/proc") / boots(folder)[-1]).exists()
+            if resident and fixture:
+                assert not (Path("/proc") / boots(folder)[-1]).exists()
             with running(cli) as host:
                 host.wait(SPEECH.id, "Ready")
                 assert (
@@ -224,6 +257,39 @@ def exercise(
     finally:
         for pkg in reversed(installed):
             manage("uninstall", pkg, "--cascade")
+
+
+def boots(folder: Path) -> list[str]:
+    return [
+        line.split()[1]
+        for line in (folder / "events").read_text().splitlines()
+        if line.startswith("boot ")
+    ]
+
+
+def reuse_fixture(folder: Path, c: httpx2.Client, beta: httpx2.Client) -> None:
+    def submit(client: httpx2.Client) -> str:
+        path = send(client, tone(32000), "audio/wav", 2000000) + SPEECH.id
+        item = wait_task(client, path, "succeeded")
+        assert item["result_count"] == 1 and item["attempts"] == 1
+        assert not records(beta if client is c else c, item)
+        return boots(folder)[-1]
+
+    (first,) = boots(folder)
+    assert submit(c) == first and len(boots(folder)) == 1
+    access(c, module(c, SPEECH.id), False, [])
+    access(c, module(c, SPEECH.id), True, [])
+    second = submit(c)
+    assert second != first and not (Path("/proc") / first).exists()
+    access(beta, module(beta, SPEECH.id), True, [])
+    third = submit(beta)
+    assert third != second and not (Path("/proc") / second).exists()
+    assert submit(beta) == third and len(boots(folder)) == 3
+    assert submit(c) != third and not (Path("/proc") / third).exists()
+    assert len(boots(folder)) == 4
+    print(
+        "常驻替身：6 批 4 次启动；同授权内复用，停启与换账号先回收旧进程。", flush=True
+    )
 
 
 def retry_fixture(folder: Path, c: httpx2.Client, payload: bytes) -> None:
@@ -279,16 +345,19 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not __debug__ or os.getuid() == 0:
         parser.error("需要非 root 账号，不能关闭断言")
-    with TemporaryDirectory(prefix="ear-g3-", dir="/var/tmp") as temp:
-        root = Path(temp)
-        socket_dir = root / "socket"
-        with postgres(socket_dir):
-            exercise(
-                args.tenon.resolve(strict=True),
-                args.decoder_bin.resolve(strict=True),
-                root,
-                new_test_database(socket_dir),
-                test_peer(root),
-                tone(38 * 16000),
-                fixture=True,
-            )
+    for resident in (False, True):
+        print("resident-v1" if resident else "one-shot", flush=True)
+        with TemporaryDirectory(prefix="ear-g3-", dir="/var/tmp") as temp:
+            root = Path(temp)
+            socket_dir = root / "socket"
+            with postgres(socket_dir):
+                exercise(
+                    args.tenon.resolve(strict=True),
+                    args.decoder_bin.resolve(strict=True),
+                    root,
+                    new_test_database(socket_dir),
+                    test_peer(root, resident=resident),
+                    tone(38 * 16000),
+                    fixture=True,
+                    resident=resident,
+                )

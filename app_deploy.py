@@ -368,15 +368,19 @@ def _register(db: Database, root: Path, processor: Processor) -> tuple[UUID, UUI
         "name": "本机音频解码与分段（不转写）" if segment else "音频原件校验（不转写）",
     }
     if processor == SPEECH:
-        model = read_json(resource(root, "peer.json"))["model"]
-        if model not in (speech_contract.MODEL, speech_contract.FIXTURE):
-            raise ValueError("unexpected model")
+        peer = read_json(resource(root, "peer.json"))
+        model = peer["model"]
+        mode = peer.get("mode")
+        proof += speech_contract.proof_suffix(
+            model, mode, peer["sha256"] if mode is not None else None
+        )
         definition["name"] = (
             "语音转写（短录音）"
             if model == speech_contract.MODEL
             else "测试替身（非识别）"
         )
-        proof += ":" + model
+        if mode is not None:
+            definition["name"] += " · 同账号短时复用"
     with db.connect() as conn:
         conn.execute("LOCK TABLE module_installations IN SHARE ROW EXCLUSIVE MODE")
         if processor == SPEECH:
