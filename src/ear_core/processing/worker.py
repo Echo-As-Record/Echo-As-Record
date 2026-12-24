@@ -2,7 +2,7 @@
 
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import Literal, Self
 from uuid import UUID, uuid7
@@ -26,6 +26,7 @@ from .registry import (
     registered,
     task_delivery,
 )
+from .staging import MAX_CONTENT, Candidates, Rows
 from .tasks import Task, permitted, read_policy
 
 
@@ -163,7 +164,7 @@ def _proof_matches(conn: Connection[DictRow], digest: bytes) -> bool:
 def task_authorized(db: Database, claim: Claim, proof: str | None = None) -> bool:
     with db.connect() as conn:
         processor = _authorized(conn, claim)
-        if not processor or processor.spec.task_protocol != "1.0":
+        if not processor or processor.spec.task_protocol is None:
             return False
         return proof is None or _proof_matches(
             conn, task_delivery(*claim.delivery, proof)
@@ -206,13 +207,42 @@ def authorized_source(db: Database, claim: Claim) -> RawData | None:
         return RawData.model_validate(row) if row else None
 
 
+def _validated(
+    conn: Connection[DictRow], processor: Processor, rows: Rows
+) -> Iterator[tuple[Result, str]]:
+    # 结构、声明和格式校验在接收和最终发布时走相同路径。只缓存本块用到的格式。
+    formats: dict[str, tuple[Data, str]] = {}
+    for row in rows:
+        item = Result.model_validate(row)
+        if not processor.spec.allows(item.type, item.format, item.evidence):
+            raise ValueError("result outside declared output combinations")
+        if item.format is not None and item.data is not None:
+            if item.format not in formats:
+                formats[item.format] = read_format(conn, item.format)
+            definition, template = formats[item.format]
+            yield item, render_content(definition, template, item.data)
+        elif item.content is not None:
+            yield item, item.content
+        else:
+            raise ValueError("missing content")
+
+
+def validate_block(db: Database, claim: Claim, rows: Rows) -> int:
+    """短事务检查候选，返回渲染后的字节数。此时不创建记录或修改任务。"""
+    with db.connect() as conn:
+        processor = _authorized(conn, claim)
+        if not processor or processor.spec.task_protocol != "1.1":
+            raise PermissionError("inactive staging claim")
+        return sum(len(text.encode()) for _, text in _validated(conn, processor, rows))
+
+
 def _insert(
-    conn: Connection[DictRow], claim: Claim, item: Result, timezone: str | None
+    conn: Connection[DictRow],
+    claim: Claim,
+    item: Result,
+    content: str,
+    timezone: str | None,
 ) -> None:
-    content = item.content
-    if item.format is not None and item.data is not None:
-        definition, template = read_format(conn, item.format)
-        content = render_content(definition, template, item.data)
     conn.execute(
         """INSERT INTO records (user_id,id,raw_data_id,producer,producer_version,processing_id,
         started_at,ended_at,timezone,revision,type,evidence,content,format,data)
@@ -240,39 +270,53 @@ def _insert(
 def finish(
     db: Database,
     claim: Claim,
-    rows: list[dict[str, object]],
+    rows: Rows | Candidates,
     current: Callable[[], bool] | None = None,
 ) -> bool:
-    """一次提交所有记录与结果计数，返回 False 表示执行资格已失效。"""
-    if (
-        len(rows) > 100
-        or len(json.dumps(rows, ensure_ascii=False, allow_nan=False).encode())
-        > 2 * 1024 * 1024
-    ):
-        raise ValueError
-    items = [Result.model_validate(row) for row in rows]
+    """不为计算或等分块持锁。只在最后的事务中逐块写入，失败时连同成功状态一起回滚。"""
+    batches: Iterable[Rows]
+    if isinstance(rows, Candidates):
+        batches = rows.batches(claim.claim_id)
+        expected = rows.count
+    else:
+        if (
+            len(rows) > 100
+            or len(json.dumps(rows, ensure_ascii=False, allow_nan=False).encode())
+            > 2 * 1024 * 1024
+        ):
+            raise ValueError
+        batches = (rows,)
+        expected = len(rows)
     with db.connect() as conn:
         processor = _authorized(conn, claim)
-        if not processor:
-            return False
-        if any(
-            not processor.spec.allows(item.type, item.format, item.evidence)
-            for item in items
+        if not processor or (
+            isinstance(rows, Candidates) and processor.spec.task_protocol != "1.1"
         ):
-            raise ValueError("result outside declared output combinations")
+            return False
         raw = conn.execute(
             "SELECT timezone FROM raw_data WHERE user_id=%s AND id=%s",
             (claim.user_id, claim.task.raw_data_id),
         ).fetchone()
         if raw is None:
             raise ValueError
-        for item in items:
-            _insert(conn, claim, item, raw["timezone"])
+        count = content_bytes = 0
+        for batch in batches:
+            if current is not None and not current():
+                conn.rollback()
+                return False
+            for item, text in _validated(conn, processor, batch):
+                count += 1
+                content_bytes += len(text.encode())
+                if content_bytes > MAX_CONTENT:
+                    raise ValueError("published content too large")
+                _insert(conn, claim, item, text, raw["timezone"])
+        if count != expected:
+            raise ValueError("incomplete candidate batch")
         changed = conn.execute(
             """UPDATE processing_tasks SET status='succeeded', result_count=%s,
             claim_id=NULL, lease_until=NULL,updated_at=clock_timestamp() WHERE user_id=%s AND id=%s
             AND claim_id=%s AND lease_until>clock_timestamp()""",
-            (len(items), claim.user_id, claim.task.id, claim.claim_id),
+            (count, claim.user_id, claim.task.id, claim.claim_id),
         )
         if changed.rowcount != 1 or (current is not None and not current()):
             conn.rollback()

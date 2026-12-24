@@ -13,12 +13,13 @@ async def main() -> None:
     peer = await Session.stdio()
     manifest = tomllib.loads(Path("package.toml").read_text())
     module = f"lab.{manifest['package']['id']}.main"
+    version = manifest["modules"][0]["extensions"]["ear"]["processor"]["task_protocol"]
     proof = json.loads(Path("ear-delivery.json").read_bytes())["proof"]
     job: asyncio.Task[None] | None = None
     previous: str | None = None
 
     def binding() -> str:
-        current = peer.select("ear.task_context", "ear.core.main", "1.0")
+        current = peer.select("ear.task_context", "ear.core.main", version)
         if not current:
             raise ServiceError("interrupted")
         return current
@@ -75,15 +76,6 @@ async def main() -> None:
                     writer.close()
                     await writer.wait_closed()
         data = bytes(pieces)
-        if data == b"hold":
-            # 主程序按文件标记决定何时撤权，不用时长猜测。
-            (Path(peer.resources["data"]) / "held").touch()
-            while True:
-                try:
-                    await peer.call(target, "check", auth)
-                except RpcError:
-                    return
-                await asyncio.sleep(0.05)
         if data == b"reject":
             await peer.call(target, "fail", auth | {"reason": "invalid-input"})
             return
@@ -95,6 +87,101 @@ async def main() -> None:
             "evidence": "computed",
             "content": f"{module}:{digest}",
         }
+        if data.startswith(b"stage-") or data == b"hold":
+            folder = Path(peer.resources["data"])
+
+            async def append(index: int, records: list[Frame]) -> Frame:
+                part = auth | {"index": index, "records": records}
+                reply = await peer.call(target, "stage", part)
+                assert set(reply) == {"index", "count", "receipt"}
+                assert reply["index"] == index and reply["count"] == len(records)
+                return reply
+
+            async def wait_at(marker: str) -> bool:
+                (folder / marker).touch()
+                while not (folder / (marker + "-go")).exists():
+                    try:
+                        await peer.call(target, "check", auth)
+                    except RpcError:
+                        return False
+                    await asyncio.sleep(0.05)
+                return True
+
+            if data == b"stage-large":
+                # 每帧在开发限额内，合计超过一个 Tenon 帧、100 条和单次提交上限。
+                block: Frame = {}
+                for index in range(6):
+                    group = [
+                        row | {"content": f"{index}:{i}:" + "x" * 9000}
+                        for i in range(40)
+                    ]
+                    block = await append(index, group)
+                    if index == 0:
+                        assert await append(0, group) == block
+                        if not await wait_at("staged"):
+                            return
+                sealed = auth | {
+                    "size": len(data),
+                    "sha256": digest,
+                    "chunks": 6,
+                    "count": 240,
+                    "receipt": block["receipt"],
+                }
+                assert await peer.call(target, "complete", sealed) == {"received": True}
+                return
+            first = await append(0, [row])
+            if data == b"hold":
+                await wait_at("held")
+                return
+            if data == b"stage-stop":
+                if not (folder / "paused").exists():
+                    await wait_at("paused")
+                    return
+                assert await peer.call(
+                    target,
+                    "complete",
+                    auth
+                    | {
+                        "size": len(data),
+                        "sha256": digest,
+                        "chunks": 1,
+                        "count": 1,
+                        "receipt": first["receipt"],
+                    },
+                ) == {"received": True}
+                return
+            if data == b"stage-fail":
+                await peer.call(target, "fail", auth | {"reason": "processor-failed"})
+                return
+            try:
+                if data == b"stage-invalid":
+                    await append(1, [row, row | {"evidence": "inferred"}])
+                elif data == b"stage-conflict":
+                    await append(0, [row | {"content": "changed"}])
+                elif data == b"stage-gap":
+                    await append(2, [row])
+                elif data == b"stage-mixed":
+                    await peer.call(
+                        target,
+                        "complete",
+                        auth | {"size": len(data), "sha256": digest, "records": [row]},
+                    )
+                else:
+                    await peer.call(
+                        target,
+                        "complete",
+                        auth
+                        | {
+                            "size": len(data),
+                            "sha256": digest,
+                            "chunks": 2,
+                            "count": 2,
+                            "receipt": first["receipt"],
+                        },
+                    )
+            except RpcError:
+                return
+            raise AssertionError("accepted a corrupt staged result")
         records = [row]
         if data == b"forged":
             records.append(row | {"raw_data_id": "other"})

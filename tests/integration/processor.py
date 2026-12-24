@@ -11,6 +11,7 @@ import sys
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import uuid7
 
 import httpx2
 from pydantic import SecretStr
@@ -50,6 +51,7 @@ def assemble(root: Path, name: str) -> Path:
         Path(__file__).resolve().parents[1] / "fixtures/task_module.py",
         source / "worker.py",
     )
+    version = "1.1" if name == "digest" else "1.0"
     (source / "package.toml").write_text(f'''manifest_version = 1
 [package]
 namespace = "lab"
@@ -65,13 +67,13 @@ command = ["./run"]
 "lab.analyze" = ["1.0"]
 [[modules.requires]]
 service = "ear.task_context"
-version = "1.0"
+version = "{version}"
 optional = false
 [modules.extensions.ear]
 version = 1
 role = "processor"
 [modules.extensions.ear.processor]
-task_protocol = "1.0"
+task_protocol = "{version}"
 service = "lab.analyze"
 version = "1.0"
 inputs = [{{type="imu"}}]
@@ -110,6 +112,66 @@ def verify(c: httpx2.Client, path: str, producer: str, data: bytes) -> Object:
     assert row["producer"] == producer and row["raw_data_id"] == task["raw_data_id"]
     assert row["content"] == f"{producer}:{hashlib.sha256(data).hexdigest()}"
     return task
+
+
+def wait_marker(path: Path) -> None:
+    deadline = time.monotonic() + 12
+    while not path.exists():
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"处理器未到达检查点 {path.name}")
+        time.sleep(0.05)
+
+
+def check_staged(c: httpx2.Client, other: httpx2.Client, folder: Path) -> str:
+    path = put(c, b"stage-large") + PRIMARY
+    wait_marker(folder / "staged")
+    pending = wait_task(c, path, "running")
+    assert (
+        pending["result_count"] is None
+        and not rows(c, pending)
+        and not rows(other, pending)
+    )
+    (folder / "staged-go").touch()
+    done = wait_task(c, path, "succeeded")
+    assert (
+        done["id"] == pending["id"]
+        and done["attempts"] == 1
+        and done["result_count"] == 240
+    )
+    seen: list[str] = []
+    filters = {"processing_id": str(done["id"]), "limit": "70"}
+    while True:
+        page = c.get(API + "/records", params=filters).raise_for_status().json()
+        for item in page["items"]:
+            assert (
+                item["raw_data_id"] == done["raw_data_id"]
+                and item["producer"] == PRIMARY
+            )
+            seen.append(item["content"])
+        if page["next_cursor"] is None:
+            break
+        filters["cursor"] = page["next_cursor"]
+    assert len(seen) == 240 and set(seen) == {
+        f"{i}:{j}:" + "x" * 9000 for i in range(6) for j in range(40)
+    }
+    assert not rows(other, done)
+    for value in (
+        b"stage-invalid",
+        b"stage-gap",
+        b"stage-conflict",
+        b"stage-mixed",
+        b"stage-incomplete",
+        b"stage-fail",
+    ):
+        failed = wait_task(c, put(c, value) + PRIMARY, "failed")
+        assert failed["failure"] == (
+            "processor-failed" if value == b"stage-fail" else "invalid-result"
+        ) and not rows(c, failed)
+    print(
+        "6 块 240 条分批提交，中途不可见；重复块去重，末块失败、冲突、缺块和混用整批拒绝。",
+        flush=True,
+    )
+    return path
 
 
 def scenario(binary: Path, root: Path, dsn: str) -> None:
@@ -207,20 +269,54 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
                     "双处理器独立提交；字节回执、伪造来源与未声明输出均整批拒绝。",
                     flush=True,
                 )
+                folder = runtime / "data" / PRIMARY
+                published = check_staged(c, other, folder)
                 held = put(c, b"hold")
-                marker = runtime / "data" / PRIMARY / "held"
-                deadline = time.monotonic() + 12
-                while not marker.exists():
-                    assert time.monotonic() < deadline, "处理器未到达撤权检查点"
-                    time.sleep(0.05)
+                wait_marker(folder / "held")
+                assert not rows(c, wait_task(c, held + PRIMARY, "running"))
                 processor_access(c, PRIMARY, False)
                 cancelled = wait_task(c, held + PRIMARY, "cancelled")
                 assert not rows(c, cancelled)
                 processor_access(c, PRIMARY, True)
                 verify(c, put(c, b"re-enabled"), PRIMARY, b"re-enabled")
+                interrupted = put(c, b"stage-stop") + PRIMARY
+                wait_marker(folder / "paused")
+                running_task = wait_task(c, interrupted, "running")
+                assert not rows(c, running_task)
+            # 本次真实停机丢弃候选。只在隔离库推进租约，避免靠墙钟等待 60 秒。
+            with db.connect() as conn:
+                conn.execute(
+                    "UPDATE processing_tasks SET lease_until=clock_timestamp()-interval '1 second' WHERE id=%s AND status='running'",
+                    (running_task["id"],),
+                )
             with running(cli) as host:
                 host.wait(CORE, "Ready")
                 host.wait(PRIMARY, "Ready")
+                assert wait_task(c, published, "succeeded")["result_count"] == 240
+                abandoned = wait_task(c, interrupted, "failed")
+                assert (
+                    abandoned["attempts"] == 1
+                    and abandoned["id"] == running_task["id"]
+                    and not rows(c, abandoned)
+                )
+                c.post(
+                    interrupted,
+                    json={
+                        "request_id": str(uuid7()),
+                        "policy_revision": module(c, PRIMARY)["policy_revision"],
+                        "retry_processing_id": abandoned["id"],
+                    },
+                ).raise_for_status()
+                retried = wait_task(c, interrupted, "succeeded")
+                assert (
+                    retried["attempts"] == 2
+                    and retried["id"] == abandoned["id"]
+                    and len(rows(c, retried)) == 1
+                )
+                print(
+                    "暂存中断不自动续算；同批次显式重试从第 0 块开始，只发布新尝试。",
+                    flush=True,
+                )
                 assert verify(c, path, PRIMARY, large) == first
                 assert wait_task(c, held + PRIMARY, "cancelled") == cancelled
                 verify(c, put(c, b"after restart"), PRIMARY, b"after restart")

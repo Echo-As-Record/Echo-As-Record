@@ -95,7 +95,7 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/ear-openapi-$(date +%Y%m%
 ## 处理器的调用边界
 
 1. [收件](src/ear_core/raw_data/storage.py)在同一数据库事务依次写原始数据、基础记录和匹配的任务。[策略与排队](src/ear_core/processing/tasks.py)按本账号启用的[登记快照](src/ear_core/processing/registry.py)和[已确认范围](src/ear_core/processing/grants.py)匹配。无权限或不匹配时只保存原始数据和基础记录。
-2. [执行器](src/ear_core/processing/worker.py)分为领取、校验读取、事务外计算、整批落库。`FOR UPDATE SKIP LOCKED` 避免竞争领取；领取租期 60 秒，通用任务按当前授权、领取身份、绑定和总时限续租；转写模块自己复核算法进度。确认写入前检查策略修订、账号、来源、版本和此次领取标识。按[静态声明](src/ear_core/processing/declarations.py)逐条核对完整输出组合；所有记录和成功状态同事务；若提交结果未知，先核对状态，不能直接重跑。
+2. [执行器](src/ear_core/processing/worker.py)分为领取、校验读取、事务外计算、整批落库。`FOR UPDATE SKIP LOCKED` 避免竞争领取；领取租期 60 秒，通用任务按当前授权、领取身份、绑定和总时限续租；转写模块自己复核算法进度。确认写入前检查策略修订、账号、来源、版本和此次领取标识。按[静态声明](src/ear_core/processing/declarations.py)逐条核对完整输出组合；所有记录和成功状态同事务；若提交结果未知，先核对状态，不能直接重跑。1.1 的[候选暂存](src/ear_core/processing/staging.py)只保留到本次尝试结束；修改时同步检查[事务回滚与故障测试](tests/test_staging.py)。
 3. [对话处理器](modules/conversation/conversation_processor.py)的输入仅为一份经摘要核对的字节串。只有 [Tenon 模式](docs/development/tenon.md)会通过实际绑定调用独立处理器；不开放领取凭据或函数入口。
 4. [处理入口](src/ear_core/processing/api.py)、[任务表](src/ear_core/sql/processing.sql)、[并发和失败测试](tests/test_processing.py)与[联调契约](API-Standard.md#处理任务)一起审阅。处理器授权和手工任务统一使用模块目录返回的修订。
 5. [短录音转写](modules/speech/README.md)先读 [Core 分槽](src/ear_core/tenon.py) 和[受控交付](src/ear_core/processing/context.py)，再看[转写模块](modules/speech/tenon_speech.py)、[识别协议](modules/speech/speech_peer.py)和[候选校验](modules/speech/speech_contract.py)。分别执行[真实解码](tests/integration/audio.py)和[宿主联调](tests/integration/speech.py)，不能用单元测试代替，也不能将协议替身当作硬件推理报告。

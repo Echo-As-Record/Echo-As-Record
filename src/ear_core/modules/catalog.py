@@ -61,7 +61,7 @@ class Installation:
             self.definition.role == "processor"
             and spec
             and link
-            and spec.task_protocol == "1.0"
+            and spec.task_protocol is not None
         ):
             count = int(
                 link.select(spec.service, self.definition.id, spec.version) is not None

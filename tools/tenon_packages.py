@@ -40,6 +40,7 @@ CORE_FILES = (
     "src/ear_core/processing/declarations.py",
     "src/ear_core/processing/grants.py",
     "src/ear_core/processing/registry.py",
+    "src/ear_core/processing/staging.py",
     "src/ear_core/processing/tasks.py",
     "src/ear_core/processing/worker.py",
     "src/ear_core/raw_data/__init__.py",

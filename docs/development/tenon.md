@@ -1,6 +1,6 @@
 # Ear 处理器接入 Tenon：本机验证
 
-对话、[短录音转写](../../modules/speech/README.md)和应用共用 Core 0.5.0，HTTP 为 `dev0-1`，存储版本 4。使用 [Tenon #14 合并修订](https://github.com/Echo-As-Record/tenon-host/commit/2a120cbbf22b080ad6cc1746eb320067976c1a5d)。[依赖声明](../../pyproject.toml)中的 `tool.uv.sources.tenon-module-sdk.rev` 同时固定 SDK 和 CI 联调宿主，更新时同步刷新 [uv.lock](../../uv.lock)。应用验收另见[应用网关](apps.md)。
+对话、[短录音转写](../../modules/speech/README.md)和应用共用 Core 0.6.0，HTTP 为 `dev0-1`，存储版本 4。使用 [Tenon #14 合并修订](https://github.com/Echo-As-Record/tenon-host/commit/2a120cbbf22b080ad6cc1746eb320067976c1a5d)。[依赖声明](../../pyproject.toml)中的 `tool.uv.sources.tenon-module-sdk.rev` 同时固定 SDK 和 CI 联调宿主，更新时同步刷新 [uv.lock](../../uv.lock)。应用验收另见[应用网关](apps.md)。
 
 ## 复现
 
@@ -28,7 +28,7 @@ uv run --locked python -m tests.integration.tenon --tenon /path/to/tenon-host/ta
 
 | 模块 | 提供服务 | 消费依赖 | 负责的数据 |
 |---|---|---|---|
-| [ear.core.main](../../package.toml) | `ear.context`、`ear.task_context` 1.0 | 登记后显式设置的补充依赖 | 账号、HTTP、原件、任务、记录、策略 |
+| [ear.core.main](../../package.toml) | `ear.context` 1.0、`ear.task_context` 1.1 | 登记后显式设置的补充依赖 | 账号、HTTP、原件、任务、记录、策略 |
 | [demo.conversation.main](../../modules/conversation/package.toml) | `demo.processor` 2.0 | `ear.task_context` 1.0，Required | 仅本次片段和计算中的候选结果 |
 | [demo.speech.main](../../modules/speech/package.toml)（可选） | `demo.speech` 2.0 | `ear.task_context` 1.0，Required | 重新授权读取、解码、识别，提交短录音候选 |
 
@@ -59,4 +59,4 @@ Core → PostgreSQL        : 校验授权及领取资格，整批提交记录与
 
 对话只支持 `demo.conversation.v1`，**128 KiB UTF-8** 是模块自己的限额，不是通用通道的限制。超过限制的匹配输入仍可完成上传，该任务会失败，不截断。不要传真实聊天、凭据或录音。转写自行限制时长并执行识别窗口校验；Core 只核对任务、字节和已登记的输出契约。
 
-本节验收仅覆盖本机受信进程。凭据托管、外发许可、生产运维和跨批候选暂存不在验证范围内。多提供者和不同账号见[通用执行联调](task-context.md#复现)。
+本节验收仅覆盖本机受信进程。凭据托管、外发许可和生产运维不在验证范围内。分块暂存、多提供者和不同账号见[通用执行联调](task-context.md#复现)。

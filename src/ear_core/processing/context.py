@@ -12,6 +12,7 @@ import time
 from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass
+from pathlib import Path
 from typing import IO, cast
 
 from src.tenon_rpc import Frame, Link, Rejected
@@ -21,7 +22,16 @@ from ..http.errors import ApiError
 from ..raw_data.models import RawData
 from ..raw_data.storage import verified_file
 from .registry import TASK_SERVICE, Processor
-from .worker import Claim, authorized_source, fail_claim, finish, renew, task_authorized
+from .staging import Candidates, Rows
+from .worker import (
+    Claim,
+    authorized_source,
+    fail_claim,
+    finish,
+    renew,
+    task_authorized,
+    validate_block,
+)
 
 WINDOW = 1024 * 1024
 WINDOW_TTL = 5.0
@@ -93,7 +103,9 @@ class TaskContext:
         self.deadline = self.last_progress + MAX_ATTEMPT
         self.closed = False
         self.failure: str | None = None
-        self.rows: list[dict[str, object]] | None = None
+        self.can_stage = processor.spec.task_protocol == "1.1"
+        self.staged: Candidates | None = None
+        self.rows: Rows | Candidates | None = None
         self.endpoint = self.prefix + secrets.token_hex(16)
 
     def current(self) -> bool:
@@ -152,7 +164,8 @@ class TaskContext:
         method = params["method"]
         if (
             params["service"] != self.service
-            or params["version"] != "1.0"
+            or params["version"] not in ("1.0", "1.1")
+            or (self.can_stage and params["version"] != "1.1")
             or caller["module"] != self.target[1]
             or not isinstance(instance, str)
             or not instance
@@ -243,9 +256,16 @@ class TaskContext:
             ):
                 self.abort(args["reason"])
                 return {}
-            if method == "complete":
+            if method == "stage" and not self.can_stage:
+                raise Rejected()
+            if method in ("stage", "complete"):
                 try:
+                    if method == "stage":
+                        return await self._stage(args)
                     self.rows = self.validate(args)
+                except OSError:
+                    self.abort("interrupted")
+                    raise Rejected("interrupted") from None
                 except (
                     TypeError,
                     ValueError,
@@ -270,15 +290,48 @@ class TaskContext:
             and args["sha256"] == self.raw.sha256
         )
 
-    def validate(self, args: Frame) -> list[dict[str, object]]:
-        if set(args) != {"handle", "size", "sha256", "records"} or not self.received(
-            args
+    async def _stage(self, args: Frame) -> Frame:
+        if set(args) != {"handle", "index", "records"} or not isinstance(
+            args["records"], list
         ):
+            raise ValueError("invalid stage request")
+        if self.staged is None:
+            self.staged = Candidates(
+                self.claim.claim_id, Path(self.link.resources["runtime"])
+            )
+        staged = self.staged
+        index = args["index"]
+        rows = cast(Rows, args["records"])
+        block = await _blocking(
+            lambda: staged.append(
+                index, rows, lambda part: validate_block(self.db, self.claim, part)
+            )
+        )
+        # 等待磁盘写入期间也可能撤权或换绑。回执不提供新的续租或读取资格。
+        await self.check()
+        return {"index": index, "count": block.count, "receipt": block.receipt}
+
+    def validate(self, args: Frame) -> Rows | Candidates:
+        if not self.received(args):
             raise ValueError
-        rows = args["records"]
-        if not isinstance(rows, list):
-            raise TypeError
-        return cast(list[Frame], rows)
+        if self.staged is not None:
+            if set(args) != {"handle", "size", "sha256", "chunks", "count", "receipt"}:
+                raise ValueError("cannot mix inline and staged results")
+            self.staged.seal(args["chunks"], args["count"], args["receipt"])
+            return self.staged
+        if set(args) != {"handle", "size", "sha256", "records"} or not isinstance(
+            args["records"], list
+        ):
+            raise ValueError("expected inline records")
+        return cast(Rows, args["records"])
+
+    async def close(self) -> None:
+        # 宿主取消、断连或 RPC 失败时，后台写入仍可能持有文件；等它离开再回收。
+        self.closed = True
+        self.started.set()
+        async with self.lock:
+            if self.staged is not None:
+                self.staged.close()
 
     async def deliver(self, peer: socket.socket, stream: IO[bytes]) -> None:
         # 同 UID 只是一道本机检查，真正的窗口资格来自经 Tenon 交付的一次性密钥。
@@ -369,7 +422,7 @@ class TaskLane:
         self.active: TaskContext | None = None
 
     def context(self, claim: Claim, binding: str, raw: RawData) -> TaskContext:
-        if self.processor.spec.task_protocol != "1.0":
+        if self.processor.spec.task_protocol is None:
             raise Rejected("processor-unavailable")
         return TaskContext(self.db, self.link, claim, binding, raw, self.processor)
 
@@ -407,14 +460,18 @@ class TaskLane:
                 if attempt.rows is None or not attempt.current():
                     raise Rejected("interrupted")
                 rows = attempt.rows
-                if not await _blocking(
-                    lambda: finish(self.db, claim, rows, attempt.current)
-                ):
+                try:
+                    published = await _blocking(
+                        lambda: finish(self.db, claim, rows, attempt.current)
+                    )
+                except OSError:
+                    # 原件已核对并关闭。此时是候选回读失败，不能误报原件损坏。
+                    raise Rejected("interrupted") from None
+                if not published:
                     raise Rejected("interrupted")
             finally:
-                attempt.closed = True
-                attempt.started.set()
                 self.active = None
+                await attempt.close()
         except Rejected as exc:
             reason = (
                 exc.kind

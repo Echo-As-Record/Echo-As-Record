@@ -20,7 +20,7 @@
 ```json
 {
   "instance_id": "019f24f4-3000-7c9d-8cfe-0c28ea8fbc24",
-  "server_version": "0.5.0",
+  "server_version": "0.6.0",
   "api_versions": ["dev0-1"],
   "mode": "mock"
 }
@@ -346,7 +346,7 @@ Content-Type: application/json
 
 `GET /modules`、单项查询和更新授权的返回中，处理器可包含以下字段。旧服务器不一定有这些字段，不能把缺失解释为已获全部输入授权。
 
-- `processor` 是静态能力声明，包含处理服务 `service`、服务版本 `version`、输入 `inputs` 和输出 `outputs`。可选 `task_protocol="1.0"` 表示该通用处理器声明了[异步执行协议](docs/development/task-context.md)。`availability` 只反映目标服务的兼容绑定，不证明反向调用、用户授权或处理已成功。省略协议的第三方处理器仍只[登记](docs/development/processor-registration.md)、匹配与排队，显示 `unavailable`。内置对话和转写切换后同样声明此字段；切换前的 0.1.0 只保留目录和任务历史，新 Core 不再派发旧协议。
+- `processor` 是静态能力声明，包含处理服务 `service`、服务版本 `version`、输入 `inputs` 和输出 `outputs`。可选 `task_protocol` 表示处理器声明的[异步执行协议](docs/development/task-context.md)。`1.0` 使用单次提交，`1.1` 还允许同一原件的候选分块提交。分块在发布前不可见，客户端仍按原批次查询终态及分页读取全部记录；不按分块计任务、不推断进度。`availability` 只反映目标服务的兼容绑定，不证明反向调用、用户授权或处理已成功。省略协议的第三方处理器仍只[登记](docs/development/processor-registration.md)、匹配与排队，显示 `unavailable`。内置对话和转写切换后同样声明此字段；切换前的 0.1.0 只保留目录和任务历史，新 Core 不再派发旧协议。
 - 可选 `context_fields` 展示受审处理器额外接收的上下文字段名。`device_capture` 仅区分是否来自手机或桌面；`scope` 为限定同账号同授权的临时复用标记。二者不作为匹配条件，不向客户端返回其任务值，不授予跨原件权限。
 - `inputs` 每组必有 `type`。`formats` 取列举的任一格式；`unformatted=true` 只接受 `format=null`，不能同时给 `formats`。二者均未指定时不限格式。可选 `media_types` 只匹配列出的 MIME，省略时不限（含无媒体类型）。同组条件同时满足，组间取并集，多组命中同一处理器不重复入队。
 - `outputs` 每项是完整的 `type`、`format`（缺省表示纯文本）与 `evidence` 组合。未声明组合不能拼接使用。输出定义不授予输入读取权限。

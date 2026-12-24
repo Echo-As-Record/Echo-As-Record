@@ -107,7 +107,7 @@ class OutputRule(_Strict):
 class ProcessorSpec(_Strict):
     service: _Service
     version: _ServiceVersion
-    task_protocol: Literal["1.0"] | None = None
+    task_protocol: Literal["1.0", "1.1"] | None = None
     context_fields: list[Literal["scope", "device_capture"]] | None = Field(
         default=None, min_length=1, max_length=2
     )
@@ -271,7 +271,9 @@ def parse_processor(doc: dict[str, Any]) -> DeclaredProcessor:
         and not r.optional
         for r in module.requires
     ):
-        raise ValueError("可执行处理器必须依赖 ear.task_context 1.0")
+        raise ValueError(
+            "可执行处理器必须按 task_protocol 声明同版本的 ear.task_context 依赖"
+        )
     return DeclaredProcessor(
         id=identity,
         name=module.name,

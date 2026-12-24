@@ -133,6 +133,13 @@ class TaskContextTest(UploadCase):
             ):
                 with self.assertRaises(Rejected):
                     await ctx.invoke(bad)
+            # 即使宿主选到了 1.1 提供者，1.0 处理器仍然只能使用原来的方法集合。
+            with self.assertRaises(Rejected):
+                await ctx.invoke(
+                    self.request("stage", auth | {"index": 0, "records": [{}]})
+                    | {"version": "1.1"}
+                )
+            self.assertIsNone(ctx.staged)
             self.assertEqual(await ctx.invoke(self.request("check", auth)), {})
             ctx.link.refresh(
                 {"service": self.processor.service, "revision": 2, "bindings": []}
