@@ -19,8 +19,8 @@ from modules.speech.audio_layout import instant
 from modules.speech.speech_contract import FIXTURE, MODEL, RESIDENT
 from src.ear_core.config import StorageConfig
 from src.ear_core.database import open_database
-from src.ear_core.modules.installation import register_speech
-from src.ear_core.processing.tasks import SPEECH
+from src.ear_core.modules.installation import register_speech, requirements
+from src.ear_core.processing.registry import executable_registrations
 from src.tenon_rpc import Frame
 from tests.integration.app import account
 from tests.integration.audio import tone
@@ -30,6 +30,7 @@ from tests.support import new_test_database
 from tests.test_raw_api import capture
 from tools.tenon_packages import build, build_speech
 
+MODULE = "demo.speech.main"
 ORIGIN = datetime(2026, 12, 23, 23, 59, 45, 123456, tzinfo=UTC)
 
 
@@ -58,7 +59,7 @@ def send(
             path, data={"metadata": json.dumps(meta)}, files={"file": ("sample", body)}
         )
         assert r.status_code == expected and r.json()["sha256"] == meta["sha256"]
-    return path + "/processing/" + SPEECH.id
+    return path + "/processing/" + MODULE
 
 
 def records(c: httpx2.Client, task: Frame) -> list[Frame]:
@@ -161,14 +162,27 @@ def exercise(
         (rt / "config" / f"{CORE}.toml").write_text(
             "config_path=" + json.dumps(str(cfg)) + "\n"
         )
-        assert SPEECH.stream_service
+        (processor,) = (
+            r.processor
+            for r in executable_registrations(db)
+            if r.processor.id == MODULE
+        )
+        assert (
+            processor.version,
+            processor.service,
+            processor.spec.version,
+            processor.spec.task_protocol,
+        ) == ("0.2.0", "demo.speech", "2.0", "1.0")
+        supplement = folder / "requires.toml"
+        supplement.write_text(requirements(db))
+        manage("set-requires", CORE, str(supplement))
         for provider, consumer, service in [
-            (SPEECH.id, CORE, SPEECH.service),
-            (CORE, SPEECH.id, SPEECH.stream_service),
+            (MODULE, CORE, processor.service),
+            (CORE, MODULE, "ear.task_context"),
         ]:
             manage("grant", provider, "provide", service)
             manage("grant", consumer, "consume", service)
-        for mod in (CORE, SPEECH.id):
+        for mod in (CORE, MODULE):
             manage("enable", mod)
         url = f"http://127.0.0.1:{port}"
         with (
@@ -176,15 +190,15 @@ def exercise(
             httpx2.Client(base_url=url, trust_env=False, timeout=10) as beta,
         ):
             with running(cli) as host:
-                for mod in (CORE, SPEECH.id):
+                for mod in (CORE, MODULE):
                     host.wait(mod, "Ready")
                 account(c, "alpha")
                 account(beta, "beta")
                 before = send(c, tone(16000), "audio/wav", 1000000)
-                assert not module(c, SPEECH.id)["enabled"]
-                processor_access(c, SPEECH.id, True)
+                assert not module(c, MODULE)["enabled"]
+                processor_access(c, MODULE, True)
                 assert c.get(before).json() == {"latest": None}
-                assert not module(beta, SPEECH.id)["enabled"]
+                assert not module(beta, MODULE)["enabled"]
                 media = "audio/wav" if fixture else "audio/mp4"
                 if cross_lease:
                     assert fixture and not resident
@@ -209,7 +223,7 @@ def exercise(
                 assert all(
                     x["evidence"] == "inferred"
                     and x["type"] == "speech"
-                    and x["producer"] == SPEECH.id
+                    and x["producer"] == MODULE
                     and x["data"]["model"] == (FIXTURE if fixture else MODEL)
                     and x["raw_data_id"] == result["raw_data_id"]
                     for x in rows
@@ -268,7 +282,7 @@ def exercise(
                     assert child.exists()
                     if resident:
                         assert child.name == boots(folder)[-1] == warm_pid
-                    processor_access(c, SPEECH.id, False)
+                    processor_access(c, MODULE, False)
                     cancelled = wait_task(c, stalled, "cancelled")
                     end = time.monotonic() + 8
                     while child.exists():
@@ -279,7 +293,7 @@ def exercise(
                     print("停用取消识别，子进程已回收，无部分记录。", flush=True)
                     if resident:
                         (folder / "resume").touch()
-                        processor_access(c, SPEECH.id, True)
+                        processor_access(c, MODULE, True)
                         final = send(c, tone(32000), "audio/wav", 2000000)
                         wait_task(c, final, "succeeded")
                         assert boots(folder)[-1] != warm_pid
@@ -287,7 +301,7 @@ def exercise(
             if resident and fixture:
                 assert not (Path("/proc") / boots(folder)[-1]).exists()
             with running(cli) as host:
-                host.wait(SPEECH.id, "Ready")
+                host.wait(MODULE, "Ready")
                 assert (
                     wait_task(c, speech, "succeeded") == result
                     and records(c, result) == rows
@@ -317,11 +331,11 @@ def reuse_fixture(folder: Path, c: httpx2.Client, beta: httpx2.Client) -> None:
 
     (first,) = boots(folder)
     assert submit(c) == first and len(boots(folder)) == 1
-    processor_access(c, SPEECH.id, False)
-    processor_access(c, SPEECH.id, True)
+    processor_access(c, MODULE, False)
+    processor_access(c, MODULE, True)
     second = submit(c)
     assert second != first and not (Path("/proc") / first).exists()
-    processor_access(beta, SPEECH.id, True)
+    processor_access(beta, MODULE, True)
     third = submit(beta)
     assert third != second and not (Path("/proc") / second).exists()
     assert submit(beta) == third and len(boots(folder)) == 3
@@ -353,7 +367,7 @@ def retry_fixture(folder: Path, c: httpx2.Client, payload: bytes) -> None:
     remove_marker(folder, "partial")
     req = {
         "request_id": str(uuid7()),
-        "policy_revision": module(c, SPEECH.id)["policy_revision"],
+        "policy_revision": module(c, MODULE)["policy_revision"],
         "retry_processing_id": failed["id"],
     }
     c.post(path, json=req).raise_for_status()
@@ -373,7 +387,7 @@ def retry_fixture(folder: Path, c: httpx2.Client, payload: bytes) -> None:
         updated["content"] == correction["data"]["text"]
         and updated["evidence"] == "user_stated"
     )
-    assert updated["producer"] == SPEECH.id and updated["processing_id"] == done["id"]
+    assert updated["producer"] == MODULE and updated["processing_id"] == done["id"]
     assert c.patch(url, params=revision, json=correction).status_code == 409
     print(
         "第二窗失败无部分记录；显式重试、去重、用户修订与旧修订冲突通过。", flush=True

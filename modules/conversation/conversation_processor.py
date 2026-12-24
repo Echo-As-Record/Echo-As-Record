@@ -5,6 +5,8 @@ import re
 from datetime import datetime
 from typing import Any
 
+MAX_INPUT = 128 * 1024
+
 type Value = str | int | float | None | list[Value] | dict[str, Value]
 
 
@@ -86,7 +88,7 @@ def _parse(fragment: dict[str, Value]) -> list[dict[str, object]]:
 
 def extract(source: bytes) -> list[dict[str, object]]:
     try:
-        if len(source) > 1024 * 1024:
+        if len(source) > MAX_INPUT:
             raise ValueError
         fragment: Value = json.loads(source.decode("utf-8"), object_pairs_hook=_unique)
         if isinstance(fragment, dict):

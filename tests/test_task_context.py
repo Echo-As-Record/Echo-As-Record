@@ -23,7 +23,7 @@ from src.ear_core.processing.worker import (
 )
 from src.tenon_rpc import Frame, Link, Rejected
 from tests.test_processor_delivery import proof, staged
-from tests.test_raw_api import SAMPLE, UploadCase
+from tests.test_raw_api import SAMPLE, UploadCase, capture
 
 
 class TaskContextTest(UploadCase):
@@ -221,5 +221,46 @@ class TaskContextTest(UploadCase):
                 self.assertEqual(
                     task, {"status": "failed", "failure": "invalid-result"}
                 )
+
+        asyncio.run(run())
+
+    def test_two_sources_same_account_cannot_swap_credentials(self) -> None:
+        payload = b"second source"
+        self.put(capture(payload), payload).raise_for_status()
+        second = claim_next(self.db, self.processor.id, expected=self.registration)
+        assert second is not None
+        raw = authorized_source(self.db, second)
+        assert raw is not None
+        self.assertEqual(second.user_id, self.claim.user_id)
+        self.assertNotEqual(raw.id, self.raw.id)
+        swapped = replace(
+            self.claim, task=self.claim.task.model_copy(update={"raw_data_id": raw.id})
+        )
+        self.assertFalse(task_authorized(self.db, swapped, self.proof))
+        self.assertIsNone(authorized_source(self.db, swapped))
+        self.assertFalse(finish(self.db, swapped, []))
+
+        async def run() -> None:
+            left = self.context()
+            right = TaskContext(
+                self.db, left.link, second, "binding", raw, self.processor
+            )
+            first_access, second_access = await asyncio.gather(
+                self.accept(left), self.accept(right)
+            )
+            for ctx, other in ((left, second_access), (right, first_access)):
+                with self.assertRaises(Rejected):
+                    await ctx.invoke(self.request("next", other | {"offset": 0}))
+                with self.assertRaises(Rejected):
+                    await ctx.invoke(
+                        self.request(
+                            "complete",
+                            other | {"size": 0, "sha256": "0" * 64, "records": []},
+                        )
+                    )
+                self.assertIsNone(ctx.window)
+                self.assertFalse(ctx.done.is_set())
+            self.assertNotEqual(left.endpoint, right.endpoint)
+            self.assertNotEqual(first_access, second_access)
 
         asyncio.run(run())

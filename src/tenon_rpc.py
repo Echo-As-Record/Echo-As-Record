@@ -30,7 +30,12 @@ class Rejected(ServiceError):
 
 
 class Link(Session):
-    def __init__(self, reader: asyncio.StreamReader, dependency: str, provider: str):
+    def __init__(
+        self,
+        reader: asyncio.StreamReader,
+        dependency: str | None = None,
+        provider: str | None = None,
+    ):
         super().__init__(reader, busy_type="overloaded")
         self.dependency = dependency
         self.provider = provider
@@ -38,7 +43,8 @@ class Link(Session):
 
     def refresh(self, update: Frame) -> None:
         super().refresh(update)
-        self.binding = self.select(self.dependency, self.provider, "1.0")
+        if self.dependency and self.provider:
+            self.binding = self.select(self.dependency, self.provider, "1.0")
 
     async def request(self, method: str, params: Frame, timeout: float = 5) -> Frame:
         try:
@@ -82,7 +88,7 @@ class Link(Session):
         close: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         async def initialize(config: Frame) -> None:
-            if self.snapshot(self.dependency) is None:
+            if self.dependency is not None and self.snapshot(self.dependency) is None:
                 raise ValueError("missing declared dependency")
             await start(config)
 
@@ -95,5 +101,5 @@ class Link(Session):
         await super().run(module, version, initialize, invoke, work, close)
 
 
-async def connect(dependency: str, provider: str) -> Link:
+async def connect(dependency: str | None = None, provider: str | None = None) -> Link:
     return await Link.stdio(dependency=dependency, provider=provider)

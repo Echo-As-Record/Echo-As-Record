@@ -19,7 +19,7 @@ _LIMIT = 128
 _SEGMENT = TypeAdapter(DataType)
 # Core 已提供或静态依赖的服务不能再成为动态依赖。P1 不导出依赖，保留原校验。
 _CORE_SERVICES = {"ear.context", "ear.processing", "ear.speech_input"}
-STATIC_SERVICES = _CORE_SERVICES | {"ear.task_context", "demo.processor", "demo.speech"}
+STATIC_SERVICES = _CORE_SERVICES | {"ear.task_context"}
 
 
 def _service(value: str) -> str:
@@ -108,11 +108,19 @@ class ProcessorSpec(_Strict):
     service: _Service
     version: _ServiceVersion
     task_protocol: Literal["1.0"] | None = None
+    context_fields: list[Literal["scope", "device_capture"]] | None = Field(
+        default=None, min_length=1, max_length=2
+    )
     inputs: list[InputRule] = Field(min_length=1, max_length=_LIMIT)
     outputs: list[OutputRule] = Field(min_length=1, max_length=_LIMIT)
 
     @model_validator(mode="after")
     def check(self) -> Self:
+        if self.context_fields and (
+            self.task_protocol is None
+            or len(set(self.context_fields)) != len(self.context_fields)
+        ):
+            raise ValueError("invalid task context fields")
         reserved = _CORE_SERVICES if self.task_protocol is None else STATIC_SERVICES
         if self.service in reserved:
             raise ValueError("不能声明 Core 的保留服务")

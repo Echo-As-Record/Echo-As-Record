@@ -1,5 +1,6 @@
 """G3 的识别窗口与记录协议。只传范围与文本；窗口间不推断声纹或固定说话人身份。"""
 
+import hashlib
 import json
 import re
 from datetime import datetime
@@ -32,6 +33,22 @@ def proof_suffix(model: str, mode: str | None, digest: str | None) -> str:
     ):
         raise ValueError("invalid resident delivery")
     return f":{model}:{RESIDENT}:{digest}"
+
+
+def execution_proof(proof: str, peer: dict[str, str]) -> str:
+    """登记和运行时使用同一交付身份；不把模型或驻留协议发给 Task Context。"""
+    if not re.fullmatch("[a-f0-9]{64}", proof):
+        raise ValueError("invalid speech proof")
+    mode = peer.get("mode")
+    suffix = proof_suffix(
+        peer["model"], mode, peer["sha256"] if mode is not None else None
+    )
+    digest = peer["sha256"]
+    if not re.fullmatch("[a-f0-9]{64}", digest):
+        raise ValueError("invalid peer digest")
+    if mode is None:
+        suffix += ":" + digest
+    return hashlib.sha256((proof + suffix).encode()).hexdigest()
 
 
 def schema() -> dict[str, Any]:

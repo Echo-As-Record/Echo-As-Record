@@ -3,25 +3,19 @@
 import argparse
 import importlib.metadata
 import json
-import secrets
 import shlex
 import shutil
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = ROOT / "modules"
 RPC = ROOT / "src/tenon_rpc.py"
-# 仅复制运行时白名单。Core 仍依赖转写契约和采样时钟，不交付解码器、模型或其他模块的入口。
+# Core 只复制平台运行时，不交付任何功能模块的实现、清单或算法契约。
 CORE_FILES = (
     "contracts/ui/call.schema.json",
     "contracts/ui/page.schema.json",
-    "modules/__init__.py",
-    "modules/speech/__init__.py",
-    "modules/conversation/package.toml",
-    "modules/speech/package.toml",
-    "modules/speech/audio_layout.py",
-    "modules/speech/speech_contract.py",
     "src/__init__.py",
     "src/ear_core/__init__.py",
     "src/ear_core/__main__.py",
@@ -46,7 +40,6 @@ CORE_FILES = (
     "src/ear_core/processing/declarations.py",
     "src/ear_core/processing/grants.py",
     "src/ear_core/processing/registry.py",
-    "src/ear_core/processing/stream.py",
     "src/ear_core/processing/tasks.py",
     "src/ear_core/processing/worker.py",
     "src/ear_core/raw_data/__init__.py",
@@ -101,7 +94,9 @@ def _runner(target: Path, entry: str, *, core: bool = False) -> None:
     runner.chmod(0o700)
 
 
-def build(output: Path) -> None:
+def build(output: Path, *, conversation_source: Path | None = None) -> None:
+    from src.ear_core.modules.installation import stage_processor
+
     output.mkdir(mode=0o700)
     core = output / "core"
     core.mkdir(mode=0o700)
@@ -109,15 +104,15 @@ def build(output: Path) -> None:
     shutil.copyfile(ROOT / "package.toml", core / "package.toml")
     _runner(core, "-m src.ear_core.tenon", core=True)
 
-    conversation = output / "conversation"
-    conversation.mkdir(mode=0o700)
-    _copy_files(
-        MODULES / "conversation",
-        conversation,
-        ("package.toml", "conversation_processor.py", "tenon_conversation.py"),
-    )
-    shutil.copyfile(RPC, conversation / "tenon_rpc.py")
-    _runner(conversation, "./tenon_conversation.py")
+    with TemporaryDirectory() as tmp:
+        source = Path(tmp)
+        _copy_files(
+            conversation_source or MODULES / "conversation",
+            source,
+            ("package.toml", "conversation_processor.py", "tenon_conversation.py"),
+        )
+        _runner(source, "./tenon_conversation.py")
+        stage_processor(source, output / "conversation")
 
 
 def build_speech(
@@ -129,30 +124,29 @@ def build_speech(
     resident: bool = False,
 ) -> None:
     from modules.speech.audio_decoder import Tools
+    from modules.speech.delivery import SPEECH_FILES
     from modules.speech.speech_contract import FIXTURE, MODEL
     from modules.speech.speech_peer import pin
-    from src.ear_core.modules.installation import SPEECH_FILES, STAMP, fingerprint
+    from src.ear_core.modules.installation import stage_processor
 
     worker = pin(peer, FIXTURE if fixture else MODEL, resident=resident)
     tools = Tools(bin_dir / "ffmpeg", bin_dir / "ffprobe")
     pins = tools.pin()
     tools.verify(pins)
-    target.mkdir(mode=0o700)
-    (target / "decoder.json").write_text(json.dumps(pins), encoding="utf-8")
-    (target / "peer.json").write_text(json.dumps(worker), encoding="utf-8")
-    for file in SPEECH_FILES:
-        source = RPC if file == "tenon_rpc.py" else MODULES / "speech" / file
-        shutil.copyfile(source, target / file)
-    shutil.copyfile(MODULES / "speech/package.toml", target / "package.toml")
-    _runner(target, "./tenon_speech.py")
-    stamp = {"proof": secrets.token_hex(32), "fingerprint": fingerprint(target)}
-    (target / STAMP).write_text(json.dumps(stamp), encoding="utf-8")
-    (target / STAMP).chmod(0o600)
+    with TemporaryDirectory() as tmp:
+        source_dir = Path(tmp)
+        (source_dir / "decoder.json").write_text(json.dumps(pins), encoding="utf-8")
+        (source_dir / "peer.json").write_text(json.dumps(worker), encoding="utf-8")
+        for file in SPEECH_FILES:
+            source = RPC if file == "tenon_rpc.py" else MODULES / "speech" / file
+            shutil.copyfile(source, source_dir / file)
+        shutil.copyfile(MODULES / "speech/package.toml", source_dir / "package.toml")
+        _runner(source_dir, "./tenon_speech.py")
+        stage_processor(source_dir, target)
 
 
 def build_daily(target: Path) -> None:
     """只装配日报应用；保留 E 版的模块身份、服务和私有文档目录。"""
-    from tempfile import TemporaryDirectory
 
     from src.ear_core.modules.installation import stage
 

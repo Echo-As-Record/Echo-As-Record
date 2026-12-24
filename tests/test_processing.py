@@ -1,6 +1,7 @@
 """真实收件 → 账号策略 → 持久任务 → 原子记录；所有对话与账号均为合成。"""
 
 import asyncio
+import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
@@ -12,14 +13,20 @@ from httpx2 import Response
 from psycopg.types.json import Json
 
 from modules.conversation.conversation_processor import extract
+from modules.conversation.tenon_conversation import read_window
 from src.ear_core.auth import create_admin
+from src.ear_core.modules.installation import upgrade_builtin
+from src.ear_core.processing.context import TaskLane
+from src.ear_core.processing.registry import TASK_SERVICE, executable_registrations
 from src.ear_core.processing.tasks import CONVERSATION, SPEECH, Task
 from src.ear_core.processing.worker import Claim, claim_next, finish, recover_expired
 from src.ear_core.records.storage import register_format
 from src.ear_core.tenon import Core
 from src.tenon_rpc import Frame, Link
 from tests.test_auth import CREDENTIALS, LOGIN, PASSWORD, bearer
+from tests.test_processor_delivery import proof
 from tests.test_raw_api import ROOT, UploadCase, capture
+from tools.tenon_packages import build
 
 MODULES = "/api/dev0-1/modules"
 LEGACY = f"/api/dev0-1/processors/{CONVERSATION.id}/access"
@@ -114,29 +121,78 @@ class ProcessingTest(UploadCase):
         assert claimed is not None
         return claimed
 
+    def migrate(self) -> None:
+        build(self.base / "packages")
+        self.package = self.base / "packages" / "conversation"
+        upgrade_builtin(self.db, self.package, UUID(self.entry["app_revision"]))
+        self.entry = self.module(CONVERSATION.id)
+
     async def dispatch(self, claim: Claim, rows: list[dict[str, object]]) -> None:
-        # 只替换 RPC 对端，走 Tenon 的反向读件、结果校验和失败落库。
-        link = Link(asyncio.StreamReader(), CONVERSATION.service, CONVERSATION.id)
-        link.binding = "fixture"
+        # 只替换 Tenon 路由，实际验收交付、读取、提交和事务边界。
+        (entry,) = executable_registrations(self.db)
+        p = entry.processor
+        link = Link(asyncio.StreamReader())
+        link.refresh(
+            {
+                "service": p.service,
+                "revision": 1,
+                "bindings": [
+                    {"provider": p.id, "version": p.spec.version, "id": "fixture"}
+                ],
+            }
+        )
         core = Core(link)
         core.db = self.db
+        lane = core.lanes[p.id] = TaskLane(self.db, link, p)
 
-        async def process(binding: str, method: str, args: Frame) -> Frame:
-            self.assertEqual((binding, method), ("fixture", "process"))
-            await core.read(
+        async def call(method: str, args: Frame) -> Frame:
+            return await core.read(
                 1,
                 {
-                    "service": "ear.processing",
+                    "service": TASK_SERVICE,
                     "version": "1.0",
-                    "method": "read",
+                    "method": method,
                     "arguments": args,
-                    "caller": {"module": CONVERSATION.id, "instance": "fixture"},
+                    "caller": {"module": p.id, "instance": "fixture"},
                 },
             )
-            return {"records": rows}
 
-        with patch.object(link, "call", side_effect=process):
-            await core.dispatch(claim, "fixture")
+        async def process(ctx: Frame) -> None:
+            auth = {"handle": ctx["handle"]}
+            chunk = await call("next", auth | {"offset": 0})
+            data = await read_window(chunk, ctx["file_size_bytes"])
+            try:
+                extract(data)
+            except ValueError:
+                await call("fail", auth | {"reason": "invalid-input"})
+                return
+            await call(
+                "complete",
+                auth
+                | {
+                    "size": len(data),
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "records": rows,
+                },
+            )
+
+        async with asyncio.TaskGroup() as group:
+
+            async def start(
+                binding: str, method: str, args: Frame, *, target: tuple[str, str, str]
+            ) -> Frame:
+                self.assertEqual(
+                    (binding, method, target),
+                    ("fixture", "start", (p.service, p.id, p.spec.version)),
+                )
+                self.assertEqual(set(args), {"ticket"})
+                ctx = await call("accept", args | {"proof": proof(self.package)})
+                group.create_task(process(ctx))
+                return {"accepted": True}
+
+            with patch.object(link, "call", side_effect=start):
+                async with asyncio.timeout(10):
+                    await lane.dispatch(claim, "fixture")
 
     def latest(self) -> Task:
         return Task.model_validate(
@@ -480,6 +536,7 @@ class ProcessingTest(UploadCase):
         self.assertIsNone(claim_next(self.db, CONVERSATION.id))
 
     def test_failure_and_successful_empty_are_distinct(self) -> None:
+        self.migrate()
         self.configure(True)
         for content, expected in (
             (b"\xff", ("failed", None, "invalid-input")),
@@ -533,6 +590,7 @@ class ProcessingTest(UploadCase):
         )
 
     def test_invalid_result_rolls_back_every_item(self) -> None:
+        self.migrate()
         self.configure(True)
         self.put(self.source, self.payload).raise_for_status()
         with self.db.connect() as conn:
@@ -557,6 +615,7 @@ class ProcessingTest(UploadCase):
         )
 
     def test_forged_result_identity_and_unavailable_original(self) -> None:
+        self.migrate()
         revision = self.configure(True)
         self.put(self.source, self.payload).raise_for_status()
 

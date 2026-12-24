@@ -17,7 +17,7 @@ from ..http.errors import (
 )
 from ..processing import grants
 from ..processing.declarations import InputRule
-from ..processing.registry import ADAPTERS, RETIRED, from_definition
+from ..processing.registry import LEGACY, RETIRED, from_definition
 from ..processing.tasks import (
     STALE,
     Access,
@@ -61,7 +61,7 @@ class Installation:
             self.definition.role == "processor"
             and spec
             and link
-            and (self.definition.id in ADAPTERS or spec.task_protocol == "1.0")
+            and spec.task_protocol == "1.0"
         ):
             count = int(
                 link.select(spec.service, self.definition.id, spec.version) is not None
@@ -102,7 +102,7 @@ _VISIBLE = """(m.definition->>'role' <> 'processor' OR m.id=ANY(%(processors)s)
 
 
 def _params(user: int) -> Object:
-    return {"user": user, "processors": list(ADAPTERS), "retired": list(RETIRED)}
+    return {"user": user, "processors": list(LEGACY), "retired": list(RETIRED)}
 
 
 # 不读页面或图标正文。处理器沿用原表，不能产生两份彼此矛盾的开关。
@@ -128,7 +128,7 @@ def _decode(db: Database, user: int, row: DictRow) -> Installation:
         if not proc:
             raise ApiError(NOT_FOUND)
         definition.processor = proc.spec
-        if proc.id in ADAPTERS:
+        if proc.legacy:
             approved = proc.spec.inputs if row["enabled"] else []
             pending = False
         else:

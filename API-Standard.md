@@ -20,7 +20,7 @@
 ```json
 {
   "instance_id": "019f24f4-3000-7c9d-8cfe-0c28ea8fbc24",
-  "server_version": "0.4.0",
+  "server_version": "0.5.0",
   "api_versions": ["dev0-1"],
   "mode": "mock"
 }
@@ -220,7 +220,7 @@
   "revision": "019b0000-0000-7000-8000-000000000002",
   "raw_data_id": "019b0000-0000-7000-8000-000000000003",
   "producer": "ear.core.main",
-  "producer_version": "0.1.0",
+  "producer_version": "0.2.0",
   "processing_id": null,
   "type": "base",
   "evidence": "observed",
@@ -274,7 +274,7 @@ Content-Type: application/json
 
 **通过[模块目录与授权](#目录与授权)管理处理器。** 从 `GET /modules` 选择 `role=processor` 的条目。用 `installation_id` 读写该项授权；下表任务路径的 `processor_id` 用条目的 `id`（完整模块名），不是安装 UUID。首次启用时 `PUT /modules/{installation_id}/access` 提交 `enabled=true`、`base_policy_revision`（来自该目录项的 `policy_revision`）和空数组 `granted_permissions`、`granted_scope_ids`。以后手工提交任务使用启用后返回的 `policy_revision`，不解析、不转换。
 
-兼容旧客户端：`GET`、`PUT /processors/{processor_id}/access` **已弃用**。旧接口只兼容对话与短录音转写，其他处理器使用 `/modules`。旧接口仍使用 `enabled` 和 UUIDv7 `policy_revision`（未设置时为 `null`），与模块接口共用同一开关。两种授权写入各自使用本接口读到的修订；只有这两个处理器的手工任务兼容旧修订。切换入口时先重读，不沿用旧授权表单。
+兼容旧客户端：`GET`、`PUT /processors/{processor_id}/access` **已弃用**。旧接口只兼容对话与短录音转写，其他处理器使用 `/modules`。旧接口仍使用 `enabled` 和 UUIDv7 `policy_revision`（未设置时为 `null`），与模块接口共用同一开关。两种授权写入各自使用本接口读到的修订；只有这两个处理器的手工任务兼容旧修订。[显式切换](docs/development/task-context.md#内置处理器切换)保留安装 ID、用户开关和既有批次，交付与策略修订失效；切换入口时先重读，不沿用旧授权表单。
 
 | 方法与相对路径 | `200` 响应和作用 |
 |---|---|
@@ -285,7 +285,7 @@ Content-Type: application/json
 每个处理器独立启用，只授权处理此后首次收到的匹配原件，不是全库读取授权。用户主动重新处理可选历史来源。停用取消排队及尚未提交的执行资格，不删除记录；重新启用不会续跑旧任务。升级或启用不会自动补扫。
 
 - `demo.speech.main`：独立安装和授权，仅匹配 `type=audio`、`format=null` 且 `media_type` 为 `audio/mp4` 或 `audio/wav` 的原件。支持单音轨 AAC-LC M4A/MP4 和 PCM16 WAV，16–48 kHz、单/双声道；要求 `ended_at` 非空，文件不超过 128 MiB 和实例上限。实际解码时长限 1–60 秒，超限不截断。读取 `GET /records?processing_id=…` 的全部页面。每条 `speech` 记录为 `demo.speech.v1` 结构化结果，`content` 来自 `data.text`，初始 `evidence=inferred`。`data.first_frame` 含、`data.after_frame` 不含，按原件归一化 16 kHz 帧计数，`data.model` 为模型标记；`data.speaker` 只在同批次的同一个 `data.window` 内有效，不能当成用户或声纹身份。全零窗允许零条，非全零窗的部分或空回复整批失败。支持编辑时请提交完整 `data` 和原修订，用户修改后为 `user_stated`。详见[授权与限制](modules/speech/README.md)。
-- `demo.conversation.main`：仅当 `type=agent_conversation` 且 `format=demo.conversation.v1` 时匹配。对照片段是仅供开发的 UTF-8 JSON，最多 100 条消息。[Tenon 开发适配器](docs/development/tenon.md)仅传递不超过 128 KiB 的小型文本片段。超出执行器上限的匹配任务返回 `input-too-large`，不改变上传回执。Tenon 服务暂无有效绑定时任务保持排队。严格匹配[对话格式](modules/conversation/conversation_processor.py)和下例字段，拒绝重复键和消息 ID，消息时间在片段 `[started_at,ended_at)` 内。仅输出用户、助手发言，忽略工具消息；不读取本机聊天目录。请只上传合成数据。
+- `demo.conversation.main`：仅当 `type=agent_conversation` 且 `format=demo.conversation.v1` 时匹配。对照片段是仅供开发的 UTF-8 JSON，最多 100 条消息。[对话处理器](docs/development/tenon.md)只接受不超过 128 KiB 的小型文本片段。超出执行器上限的匹配任务返回 `input-too-large`，不改变上传回执。Tenon 服务暂无有效绑定时任务保持排队。严格匹配[对话格式](modules/conversation/conversation_processor.py)和下例字段，拒绝重复键和消息 ID，消息时间在片段 `[started_at,ended_at)` 内。仅输出用户、助手发言，忽略工具消息；不读取本机聊天目录。请只上传合成数据。
 
 ```json
 {"session_id":"synthetic","agent":"demo","timezone":"UTC","started_at":"2026-12-21T01:00:00Z","ended_at":"2026-12-21T01:01:00Z","messages":[{"id":"m1","role":"user","timestamp":"2026-12-21T01:00:01Z","content":"合成示例"}]}
@@ -305,7 +305,7 @@ Content-Type: application/json
 ```json
 {
   "id":"019b0000-0000-7000-8000-000000000013", "raw_data_id":"019b0000-0000-7000-8000-000000000003",
-  "processor":"demo.conversation.main", "processor_version":"0.1.0", "status":"succeeded",
+  "processor":"demo.conversation.main", "processor_version":"0.2.0", "status":"succeeded",
   "attempts":1, "result_count":1, "failure":null,
   "created_at":"2026-12-21T01:02:00.000000Z", "updated_at":"2026-12-21T01:02:01.000000Z"
 }
@@ -346,7 +346,8 @@ Content-Type: application/json
 
 `GET /modules`、单项查询和更新授权的返回中，处理器可包含以下字段。旧服务器不一定有这些字段，不能把缺失解释为已获全部输入授权。
 
-- `processor` 是静态能力声明，包含处理服务 `service`、服务版本 `version`、输入 `inputs` 和输出 `outputs`。可选 `task_protocol="1.0"` 表示该通用处理器声明了[异步执行协议](docs/development/task-context.md)。`availability` 只反映目标服务的兼容绑定，不证明反向调用、用户授权或处理已成功。省略协议的第三方处理器仍只[登记](docs/development/processor-registration.md)、匹配与排队，显示 `unavailable`。两个既有内置适配器不依赖此字段。
+- `processor` 是静态能力声明，包含处理服务 `service`、服务版本 `version`、输入 `inputs` 和输出 `outputs`。可选 `task_protocol="1.0"` 表示该通用处理器声明了[异步执行协议](docs/development/task-context.md)。`availability` 只反映目标服务的兼容绑定，不证明反向调用、用户授权或处理已成功。省略协议的第三方处理器仍只[登记](docs/development/processor-registration.md)、匹配与排队，显示 `unavailable`。内置对话和转写切换后同样声明此字段；切换前的 0.1.0 只保留目录和任务历史，新 Core 不再派发旧协议。
+- 可选 `context_fields` 展示受审处理器额外接收的上下文字段名。`device_capture` 仅区分是否来自手机或桌面；`scope` 为限定同账号同授权的临时复用标记。二者不作为匹配条件，不向客户端返回其任务值，不授予跨原件权限。
 - `inputs` 每组必有 `type`。`formats` 取列举的任一格式；`unformatted=true` 只接受 `format=null`，不能同时给 `formats`。二者均未指定时不限格式。可选 `media_types` 只匹配列出的 MIME，省略时不限（含无媒体类型）。同组条件同时满足，组间取并集，多组命中同一处理器不重复入队。
 - `outputs` 每项是完整的 `type`、`format`（缺省表示纯文本）与 `evidence` 组合。未声明组合不能拼接使用。输出定义不授予输入读取权限。
 - `granted_inputs` 是该账号确认范围与当前声明的有效交集，含义同 `inputs`，分组或顺序可能不同。`enabled=false` 时不生效。`input_confirmation_required=true` 表示有新增范围待确认；首次启用前为 `false`，并不表示已授权。

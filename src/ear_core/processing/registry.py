@@ -1,9 +1,7 @@
-"""离线登记的处理器与两个过渡运行适配器。这里只读安装快照，不加载第三方代码。"""
+"""离线登记的处理器及 v4 旧授权兼容快照。这里只读安装快照，不加载第三方代码。"""
 
 import hashlib
-import tomllib
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -11,8 +9,7 @@ from psycopg import Connection
 from psycopg.rows import DictRow
 
 from ..raw_data.models import RawData
-from .declarations import DeclaredProcessor, ProcessorSpec, parse_processor
-from .grants import atoms
+from .declarations import InputRule, OutputRule, ProcessorSpec
 
 if TYPE_CHECKING:
     from ..database import Database
@@ -33,7 +30,10 @@ class Processor:
     id: str
     version: str
     spec: ProcessorSpec
-    stream_service: str | None = None
+
+    @property
+    def legacy(self) -> bool:
+        return self.id in LEGACY and self.spec.task_protocol is None
 
     @property
     def service(self) -> str:
@@ -43,39 +43,35 @@ class Processor:
         return self.spec.matches(raw)
 
 
-def _bundled(name: str) -> DeclaredProcessor:
-    # 仅随 Core 交付的两个兼容清单；不扫描外部模块目录，不执行包内代码。
-    path = Path(__file__).resolve().parents[3] / "modules" / name / "package.toml"
-    return parse_processor(tomllib.loads(path.read_text(encoding="utf-8")))
-
-
-DIALOGUE = _bundled("conversation")
-TRANSCRIPTION = _bundled("speech")
-# v4 的旧开关没有保存输入范围，不能让换过的清单静默扩大历史授权。
-# 只允许升级前的两个固定身份和原范围。变更这些适配器须先显式迁移旧授权。
-if (
-    (DIALOGUE.id, DIALOGUE.version, DIALOGUE.spec.service, DIALOGUE.spec.version)
-    != ("demo.conversation.main", "0.1.0", "demo.processor", "1.0")
-    or atoms(DIALOGUE.spec) != {("agent_conversation", "demo.conversation.v1", "*")}
-    or (
-        TRANSCRIPTION.id,
-        TRANSCRIPTION.version,
-        TRANSCRIPTION.spec.service,
-        TRANSCRIPTION.spec.version,
-    )
-    != ("demo.speech.main", "0.1.0", "demo.speech", "1.0")
-    or atoms(TRANSCRIPTION.spec)
-    != {("audio", "-", "audio/mp4"), ("audio", "-", "audio/wav")}
-):
-    raise ValueError(
-        "legacy processor coverage changed; explicit policy migration required"
-    )
-CONVERSATION = Processor(DIALOGUE.id, DIALOGUE.version, DIALOGUE.spec)
-SPEECH = Processor(
-    TRANSCRIPTION.id, TRANSCRIPTION.version, TRANSCRIPTION.spec, "ear.speech_input"
+# 这两份不可变的 v4 快照只用于解读旧安装和检查显式切换上限。
+# 不从新软件包推导历史授权；不包含算法、格式定义或可执行入口。
+CONVERSATION = Processor(
+    "demo.conversation.main",
+    "0.1.0",
+    ProcessorSpec(
+        service="demo.processor",
+        version="1.0",
+        inputs=[InputRule(type="agent_conversation", formats=["demo.conversation.v1"])],
+        outputs=[OutputRule(type="conversation_message", evidence="observed")],
+    ),
 )
-# 仅此处列出兼容执行器；通用执行器根据离线登记快照分配。
-ADAPTERS = {p.id: p for p in (CONVERSATION, SPEECH)}
+SPEECH = Processor(
+    "demo.speech.main",
+    "0.1.0",
+    ProcessorSpec(
+        service="demo.speech",
+        version="1.0",
+        inputs=[
+            InputRule(
+                type="audio", unformatted=True, media_types=["audio/mp4", "audio/wav"]
+            )
+        ],
+        outputs=[
+            OutputRule(type="speech", format="demo.speech.v1", evidence="inferred")
+        ],
+    ),
+)
+LEGACY = {p.id: p for p in (CONVERSATION, SPEECH)}
 RETIRED = ("demo.audio.main", "demo.segments.main")
 
 
@@ -85,8 +81,8 @@ def from_definition(definition: dict[str, Any]) -> Processor | None:
     name = definition["id"]
     if name in RETIRED:
         return None
-    if name in ADAPTERS:
-        fixed = ADAPTERS[name]
+    if name in LEGACY and not definition.get("processor"):
+        fixed = LEGACY[name]
         return fixed if fixed.version == definition["version"] else None
     if not definition.get("processor"):
         return None
@@ -136,6 +132,5 @@ def executable_registrations(db: Database) -> list[Registration]:
             entry
             for row in rows
             if (entry := registration(row)) is not None
-            and entry.processor.id not in ADAPTERS
             and entry.processor.spec.task_protocol == "1.0"
         ]

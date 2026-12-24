@@ -2,6 +2,7 @@
 
 import asyncio
 import hmac
+import json
 import os
 import re
 import secrets
@@ -25,6 +26,21 @@ from .worker import Claim, authorized_source, fail_claim, finish, renew, task_au
 WINDOW = 1024 * 1024
 WINDOW_TTL = 5.0
 MAX_ATTEMPT = 30 * 60.0
+
+
+_SCOPE_KEY = secrets.token_bytes(32)
+
+
+def reuse_scope(claim: Claim, binding: str, instance: str) -> str:
+    # 只比较同一授权代，不是凭据，不跨 Core 重启或 Tenon 重新绑定。
+    identity = [
+        claim.user_id,
+        str(claim.policy_revision),
+        *map(str, claim.delivery),
+        binding,
+        instance,
+    ]
+    return hmac.digest(_SCOPE_KEY, json.dumps(identity).encode(), "sha256").hex()
 
 
 async def _blocking[T](fn: Callable[[], T]) -> T:
@@ -63,6 +79,8 @@ class TaskContext:
         self.binding = binding
         self.raw = raw
         self.target = (processor.service, processor.id, processor.spec.version)
+        self.fields = processor.spec.context_fields or []
+        self.verified = False
         self.ticket = secrets.token_urlsafe(32)
         self.handle = secrets.token_urlsafe(32)
         self.instance: str | None = None
@@ -122,11 +140,6 @@ class TaskContext:
             },
         )
 
-    def extension(self, method: str, args: Frame) -> Frame:
-        if method == "check" and set(args) == {"handle"}:
-            return {}
-        raise Rejected()
-
     def abort(self, reason: str) -> None:
         self.failure = reason
         self.closed = True
@@ -162,6 +175,13 @@ class TaskContext:
                     raise Rejected()
                 fields = await self.accept(args)
                 self.instance = instance
+                if "scope" in self.fields:
+                    fields["scope"] = reuse_scope(self.claim, self.binding, instance)
+                if "device_capture" in self.fields:
+                    fields["device_capture"] = self.raw.source_type in (
+                        "phone",
+                        "desktop",
+                    )
                 return {"handle": self.handle, **fields}
         if instance != self.instance or args.get("handle") != self.handle:
             raise Rejected()
@@ -180,6 +200,18 @@ class TaskContext:
                     raise Rejected("interrupted")
                 return {}
             await self.check()
+            if method == "check" and set(args) == {"handle"}:
+                return {}
+            if (
+                method == "verify"
+                and set(args) == {"handle", "size", "sha256"}
+                and not self.verified
+            ):
+                if not self.received(args):
+                    self.abort("invalid-result")
+                    raise Rejected("invalid-result")
+                self.verified = True
+                return {"verified": True}
             if method == "next" and set(args) == {"handle", "offset"}:
                 if (
                     type(args["offset"]) is not int
@@ -201,7 +233,13 @@ class TaskContext:
                 method == "fail"
                 and set(args) == {"handle", "reason"}
                 and args["reason"]
-                in ("invalid-input", "interrupted", "processor-failed")
+                in (
+                    "invalid-input",
+                    "interrupted",
+                    "processor-failed",
+                    "input-too-large",
+                    "invalid-result",
+                )
             ):
                 self.abort(args["reason"])
                 return {}
@@ -221,7 +259,7 @@ class TaskContext:
                 self.done.set()
                 # 只表示候选已收到；持久结果由 Core 的任务事务决定。
                 return {"received": True}
-            return self.extension(method, args)
+            raise Rejected()
 
     def received(self, args: Frame) -> bool:
         return (
@@ -313,6 +351,8 @@ class TaskContext:
                     except TimeoutError:
                         if server.done():
                             raise Rejected("interrupted")
+                        if self.link.select(*self.target) != self.binding:
+                            raise Rejected("processor-unavailable")
                         await self.check()
             finally:
                 server.cancel()
@@ -350,6 +390,8 @@ class TaskLane:
             raw = await asyncio.to_thread(authorized_source, self.db, claim)
             if not raw or not self.processor.matches(raw):
                 raise Rejected("source-unavailable")
+            if raw.file_size_bytes > self.db.max_upload_bytes:
+                raise Rejected("input-too-large")
             attempt = self.context(claim, binding, raw)
             attempt.deadline = deadline
             self.active = attempt

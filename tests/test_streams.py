@@ -13,10 +13,11 @@ from unittest.mock import MagicMock, patch
 from uuid import uuid7
 
 from modules.speech.audio_layout import RATE
-from modules.speech.speech_contract import FIXTURE, candidate
+from modules.speech.speech_contract import FIXTURE, candidate, execution_proof
 from src.ear_core.database import Database
 from src.ear_core.modules.installation import STAMP, register_speech
-from src.ear_core.processing.stream import STALLED, WINDOW, Attempt
+from src.ear_core.processing.context import WINDOW, TaskContext
+from src.ear_core.processing.registry import TASK_SERVICE
 from src.ear_core.processing.tasks import (
     CONVERSATION,
     SPEECH,
@@ -32,7 +33,7 @@ from src.ear_core.processing.worker import (
     finish,
     recover_expired,
     renew,
-    stream_authorized,
+    task_authorized,
 )
 from src.ear_core.raw_data.models import RawData
 from src.tenon_rpc import Frame, Link, Rejected
@@ -131,28 +132,28 @@ class StreamTest(IsolatedAsyncioTestCase):
         self.link.refresh(self.snapshot)
         self.data = b"x" * WINDOW + b"!!!"
         self.stream = io.BytesIO(self.data)
-        self.attempt = Attempt(
+        self.attempt = TaskContext(
             MagicMock(spec=Database),
             self.link,
             MagicMock(spec=Claim),
             "binding",
             synthetic(self.data),
+            SPEECH,
         )
         self.allowed = True
 
         def authorize(_d: Database, _c: Claim, p: str | None) -> bool:
-            return self.allowed and p in (None, PROOF + ":" + FIXTURE)
+            return self.allowed and p in (None, PROOF)
 
         self.enterContext(
             patch(
-                "src.ear_core.processing.stream.stream_authorized",
+                "src.ear_core.processing.context.task_authorized",
                 side_effect=authorize,
             )
         )
         self.handshake = {
             "ticket": self.attempt.ticket,
             "proof": PROOF,
-            "model": FIXTURE,
         }
         self.auth = {"handle": self.attempt.handle}
 
@@ -161,7 +162,7 @@ class StreamTest(IsolatedAsyncioTestCase):
     ) -> Frame:
         return await self.attempt.invoke(
             {
-                "service": SPEECH.stream_service,
+                "service": TASK_SERVICE,
                 "version": "1.0",
                 "caller": {"module": SPEECH.id, "instance": instance},
                 "method": method,
@@ -179,7 +180,9 @@ class StreamTest(IsolatedAsyncioTestCase):
                 "started_at",
                 "ended_at",
                 "media_type",
-                "tolerance_us",
+                "type",
+                "format",
+                "timezone",
             },
         )
         self.attempt.started.set()
@@ -262,12 +265,13 @@ class StreamTest(IsolatedAsyncioTestCase):
         with self.assertRaises(Rejected):
             await self.issue()
         self.assertEqual(
-            await self.invoke("decode", self.receipt()), {"admitted": True}
+            await self.invoke("verify", self.receipt()), {"verified": True}
         )
         with self.assertRaises(Rejected):
-            await self.invoke("decode", self.receipt())
-        await self.invoke("recognize", self.auth | {"frames": RATE})
-        await self.invoke("window", self.auth | {"index": 0, "voiced": False})
+            await self.invoke("verify", self.receipt())
+        for obsolete in ("decode", "recognize", "window"):
+            with self.assertRaises(Rejected):
+                await self.invoke(obsolete, self.auth)
         self.assertEqual(
             await self.invoke("complete", self.result()), {"received": True}
         )
@@ -279,9 +283,9 @@ class StreamTest(IsolatedAsyncioTestCase):
         await self.open()
         self.attempt.position = len(self.data)
         request: Frame = {
-            "service": SPEECH.stream_service,
+            "service": TASK_SERVICE,
             "version": "1.0",
-            "method": "decode",
+            "method": "verify",
             "caller": {"module": SPEECH.id, "instance": "current"},
             "arguments": self.receipt(),
         }
@@ -292,23 +296,26 @@ class StreamTest(IsolatedAsyncioTestCase):
             with self.assertRaises(Rejected):
                 await self.attempt.invoke(request | wrong)
         with self.assertRaises(Rejected):
-            await self.invoke("decode", self.receipt() | {"sha256": "0" * 64})
+            await self.invoke("verify", self.receipt() | {"sha256": "0" * 64})
         self.assertTrue(self.attempt.closed)
-        self.assertFalse(self.attempt.decoding)
+        self.assertFalse(self.attempt.verified)
 
     async def test_heartbeat_does_not_fake_progress(self) -> None:
         await self.open()
         progress = self.attempt.last_progress
         with patch(
-            "src.ear_core.processing.stream.renew", return_value=True
+            "src.ear_core.processing.context.renew", return_value=True
         ) as renew_lease:
             self.assertEqual(await self.invoke("heartbeat", self.auth), {})
             renew_lease.assert_called_once_with(
-                self.attempt.db, self.attempt.claim, self.attempt.current
+                self.attempt.db,
+                self.attempt.claim,
+                self.attempt.current,
+                self.attempt.deadline,
             )
         self.assertEqual(self.attempt.last_progress, progress)
         with (
-            patch("src.ear_core.processing.stream.renew", return_value=False),
+            patch("src.ear_core.processing.context.renew", return_value=False),
             self.assertRaises(Rejected),
         ):
             await self.invoke("heartbeat", self.auth)
@@ -340,9 +347,6 @@ class StreamTest(IsolatedAsyncioTestCase):
             await self.invoke("complete", self.result())
         self.assertEqual(self.attempt.failure, "invalid-result")
         self.attempt.position = len(self.data)
-        self.attempt.decoding = True
-        self.attempt.frames = RATE
-        self.attempt.voiced = [False]
         self.assertEqual(self.attempt.validate(self.result()), [])
         for extra in (
             {"size": 1},
@@ -353,7 +357,7 @@ class StreamTest(IsolatedAsyncioTestCase):
             with self.assertRaises((ValueError, TypeError)):
                 self.attempt.validate(self.result() | extra)
 
-    async def test_expired_window_or_no_progress_cannot_extend_lease(self) -> None:
+    async def test_expired_window_or_deadline_cannot_extend_lease(self) -> None:
         await self.open()
         window = await self.issue()
         assert self.attempt.window is not None
@@ -364,12 +368,10 @@ class StreamTest(IsolatedAsyncioTestCase):
         self.assertFalse(self.attempt.current())
         self.attempt.closed = False
         self.attempt.done.clear()
-        self.attempt.last_progress -= STALLED + 1
-        with self.assertRaises(Rejected):
-            await self.invoke("heartbeat", self.auth)
-        self.attempt.last_progress = time.monotonic()
         self.attempt.deadline = time.monotonic() - 1
         self.assertFalse(self.attempt.current())
+        with self.assertRaises(Rejected):
+            await self.invoke("heartbeat", self.auth)
 
     async def test_short_source_fails_entire_attempt(self) -> None:
         await self.open()
@@ -520,13 +522,19 @@ class AudioDatabaseTest(UploadCase):
     def test_delivery_and_final_fence_rollback(self) -> None:
         claim = self.claim()
         stamp = json.loads((self.folder / STAMP).read_bytes())
-        self.assertFalse(stream_authorized(self.db, claim, PROOF))
+        self.assertFalse(task_authorized(self.db, claim, PROOF))
         self.assertTrue(
-            stream_authorized(self.db, claim, stamp["proof"] + ":" + FIXTURE)
+            task_authorized(
+                self.db,
+                claim,
+                execution_proof(
+                    stamp["proof"], json.loads((self.folder / "peer.json").read_bytes())
+                ),
+            )
         )
-        self.assertFalse(stream_authorized(self.db, replace(claim, user_id=2)))
+        self.assertFalse(task_authorized(self.db, replace(claim, user_id=2)))
         self.assertFalse(
-            stream_authorized(self.db, replace(claim, delivery=(uuid7(), uuid7())))
+            task_authorized(self.db, replace(claim, delivery=(uuid7(), uuid7())))
         )
         row = candidate(
             synthetic(self.payload).started_at,
