@@ -2,7 +2,7 @@
 
 适用于 Ear 服务端、EarRecorder 和 EAR Desktop。当前开发协议为 `dev0-1`，尚未发布正式版。
 
-**本分支实现范围：** `normal` 已提供注册、登录、当前用户、退出、原始数据上传、列表、详情和下载，以及[记录查询、修改和删除](#记录)。另有[处理任务](#处理任务)和[功能模块与应用](#功能模块与应用)开发入口，原始数据删除和个人数据迁移尚未开放。未配置存储的 `mock` 实例只提供健康检查、服务信息及同版契约，业务请求返回 `503 storage-not-configured`，不能用于实测业务。示例中的共享 `instance_id` 仅用于 `mock`。具体接口、字段和示例见[目标实例的 OpenAPI](CONTRIBUTING.md#查阅-api)。各端按[跨端接口契约](EAR-Engineering-Standard.md#跨端接口契约)引用本文和对应版本的接口定义；设计取舍见[决策记录](DECISIONS.md)。
+**本分支实现范围：** `normal` 已提供注册、登录、当前用户、退出、原始数据上传、列表、详情和下载，以及[记录查询、修改和删除](#记录)。另有[处理任务](#处理任务)和[功能模块与应用](#功能模块与应用)开发入口，原始数据删除和个人数据迁移尚未开放。未配置存储的 `mock` 实例只提供健康检查、服务信息及同版契约，业务请求返回 `503 storage-not-configured`，不能用于实测业务。示例中的共享 `instance_id` 仅用于 `mock`。具体接口、字段和示例见[目标实例的 OpenAPI](CONTRIBUTING.md#查阅-api)。各端按[跨端接口契约](EAR-Engineering-Standard.md#跨端接口契约)引用本文和对应版本的接口定义；设计取舍见[决策记录](docs/DECISIONS.md)。
 
 [路径](#1-路径与命名) · [请求与响应](#2-请求与响应) · [错误](#3-错误处理) · [数据类型](#4-通用数据类型) · [原始数据](#原始数据公共模型) · [列表查询](#5-列表查询) · [认证与权限](#6-身份认证与权限) · [可靠性](#7-可靠性与数据安全) · [兼容性](#8-接口演进与兼容性)
 
@@ -284,8 +284,8 @@ Content-Type: application/json
 
 每个处理器独立启用，只授权处理此后首次收到的匹配原件，不是全库读取授权。用户主动重新处理可选历史来源。停用取消排队及尚未提交的执行资格，不删除记录；重新启用不会续跑旧任务。升级或启用不会自动补扫。
 
-- `demo.speech.main`：独立安装和授权，仅匹配 `type=audio`、`format=null` 且 `media_type` 为 `audio/mp4` 或 `audio/wav` 的原件。支持单音轨 AAC-LC M4A/MP4 和 PCM16 WAV，16–48 kHz、单/双声道；要求 `ended_at` 非空，文件不超过 128 MiB 和实例上限。实际解码时长限 1–60 秒，超限不截断。读取 `GET /records?processing_id=…` 的全部页面。每条 `speech` 记录为 `demo.speech.v1` 结构化结果，`content` 来自 `data.text`，初始 `evidence=inferred`。`data.first_frame` 含、`data.after_frame` 不含，按原件归一化 16 kHz 帧计数，`data.model` 为模型标记；`data.speaker` 只在同批次的同一个 `data.window` 内有效，不能当成用户或声纹身份。全零窗允许零条，非全零窗的部分或空回复整批失败。支持编辑时请提交完整 `data` 和原修订，用户修改后为 `user_stated`。详见[授权与限制](tenon/speech/README.md)。
-- `demo.conversation.main`：仅当 `type=agent_conversation` 且 `format=demo.conversation.v1` 时匹配。对照片段是仅供开发的 UTF-8 JSON，最多 100 条消息。[Tenon 开发适配器](tenon/README.md)仅传递不超过 128 KiB 的小型文本片段。超出执行器上限的匹配任务返回 `input-too-large`，不改变上传回执。Tenon 服务暂无有效绑定时任务保持排队。严格匹配[对话格式](conversation_processor.py)和下例字段，拒绝重复键和消息 ID，消息时间在片段 `[started_at,ended_at)` 内。仅输出用户、助手发言，忽略工具消息；不读取本机聊天目录。请只上传合成数据。
+- `demo.speech.main`：独立安装和授权，仅匹配 `type=audio`、`format=null` 且 `media_type` 为 `audio/mp4` 或 `audio/wav` 的原件。支持单音轨 AAC-LC M4A/MP4 和 PCM16 WAV，16–48 kHz、单/双声道；要求 `ended_at` 非空，文件不超过 128 MiB 和实例上限。实际解码时长限 1–60 秒，超限不截断。读取 `GET /records?processing_id=…` 的全部页面。每条 `speech` 记录为 `demo.speech.v1` 结构化结果，`content` 来自 `data.text`，初始 `evidence=inferred`。`data.first_frame` 含、`data.after_frame` 不含，按原件归一化 16 kHz 帧计数，`data.model` 为模型标记；`data.speaker` 只在同批次的同一个 `data.window` 内有效，不能当成用户或声纹身份。全零窗允许零条，非全零窗的部分或空回复整批失败。支持编辑时请提交完整 `data` 和原修订，用户修改后为 `user_stated`。详见[授权与限制](modules/speech/README.md)。
+- `demo.conversation.main`：仅当 `type=agent_conversation` 且 `format=demo.conversation.v1` 时匹配。对照片段是仅供开发的 UTF-8 JSON，最多 100 条消息。[Tenon 开发适配器](docs/development/tenon.md)仅传递不超过 128 KiB 的小型文本片段。超出执行器上限的匹配任务返回 `input-too-large`，不改变上传回执。Tenon 服务暂无有效绑定时任务保持排队。严格匹配[对话格式](modules/conversation/conversation_processor.py)和下例字段，拒绝重复键和消息 ID，消息时间在片段 `[started_at,ended_at)` 内。仅输出用户、助手发言，忽略工具消息；不读取本机聊天目录。请只上传合成数据。
 
 ```json
 {"session_id":"synthetic","agent":"demo","timezone":"UTC","started_at":"2026-12-21T01:00:00Z","ended_at":"2026-12-21T01:01:00Z","messages":[{"id":"m1","role":"user","timestamp":"2026-12-21T01:00:01Z","content":"合成示例"}]}
@@ -378,11 +378,11 @@ Content-Type: application/json
 | `422` / `413` / `415` | 检查参数、保留字段、内容长度和媒体类型。 |
 | `429 overloaded` / `502 invalid-app-result` / `503 service-unavailable` / `504 deadline-exceeded` / 断线 | 请求可能已执行，保留原快照核对；不得假设没有写入，不能换新 ID 自动重发。 |
 
-[页面与请求描述](tenon/apps.md)使用受限的 `dated_list` 子集。读取 `app_revision` 对应的页面与契约。[个人日报](#个人日报)对新生成请求返回 `202`，客户端应重读任务状态。幂等窗口和生成方式由实际业务契约确定，网关不替所有 App 提供统一的去重保证。
+[页面与请求描述](docs/development/apps.md)使用受限的 `dated_list` 子集。读取 `app_revision` 对应的页面与契约。[个人日报](#个人日报)对新生成请求返回 `202`，客户端应重读任务状态。幂等窗口和生成方式由实际业务契约确定，网关不替所有 App 提供统一的去重保证。
 
 #### 个人日报
 
-本地候选版本 `ear.daily_report.main` 0.2.0，通过上面的 `POST /app-calls` 调用 `ear.reports` 1.0，无跨账号共享。业务字段从当前 [页面](apps/daily_report/report.page.json) / [导出表](apps/daily_report/package.toml) 获取。无需额外数据许可即可读取自己的日报并手工编辑；只有生成需要 `records.read`（**全部记录**），不包含模型、外发或长期后台授权。
+本地候选版本 `ear.daily_report.main` 0.2.0，通过上面的 `POST /app-calls` 调用 `ear.reports` 1.0，无跨账号共享。业务字段从当前 [页面](modules/daily_report/report.page.json) / [导出表](modules/daily_report/package.toml) 获取。无需额外数据许可即可读取自己的日报并手工编辑；只有生成需要 `records.read`（**全部记录**），不包含模型、外发或长期后台授权。
 
 | 方法 | `arguments` 必填字段 | 结果 |
 |---|---|---|
@@ -402,7 +402,7 @@ Content-Type: application/json
 
 - 同日同账号同一时刻只接受一个生成任务；另一新请求返回 `409 generation-running`。`409 revision-conflict` 应保留本地输入并重新读取，不能盲目换修订提交。`429` 表示当前并发名额不足。
 - `request_id` 由发起端生成。相同分区的同一写请求可在 24 小时内用原参数和原 ID 重发，异参复用返回 `409 request-conflict`。原回执先于新修订检查，但不绕过最新授权。重放 `202` 不会重跑任务，也不代表当前仍在运行；兼容升级前尚有效的旧 `200` 回执。无论回执为何，都应使用 `get` 确认当前内容。失败后确需重试由用户发起新意图。
-- 请求时区使用 IANA 名称，取所选日期当地零点至下一自然日零点；切换时区不改变日期键。关闭客户端不取消已受理任务；主动退出或撤权后不能继续取得新的受保护访问。此版本仅支持[本地规则摘录](apps/daily_report/README.md)，没有自动日终生成或外部模型调用。
+- 请求时区使用 IANA 名称，取所选日期当地零点至下一自然日零点；切换时区不改变日期键。关闭客户端不取消已受理任务；主动退出或撤权后不能继续取得新的受保护访问。此版本仅支持[本地规则摘录](modules/daily_report/README.md)，没有自动日终生成或外部模型调用。
 
 ## 5. 列表查询
 

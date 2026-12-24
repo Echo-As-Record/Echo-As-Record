@@ -52,7 +52,7 @@ jobs:
       - name: Full suite and independent HTTP / PostgreSQL restart
         run: |
           docker pull postgres:17-alpine
-          uv run --locked python integration.py
+          uv run --locked python -m tests.integration.server
 
   tenon:
     runs-on: ubuntu-24.04
@@ -79,8 +79,8 @@ jobs:
         run: |
           docker pull postgres:17-alpine
           uv sync --locked
-          for suite in tenon_integration app_integration report_integration; do
-            uv run --no-sync python "$suite.py" --tenon "$TENON"
+          for suite in tenon app report; do
+            uv run --no-sync python -m "tests.integration.$suite" --tenon "$TENON"
           done
       - name: Build static decoder from hash-checked sources
         run: |
@@ -91,12 +91,12 @@ jobs:
           curl -fsSL --retry 3 --max-time 120 https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz -o "$src/ffmpeg-7.1.6.tar.xz"
           curl -fsSL --retry 2 --max-time 45 https://musl.libc.org/releases/musl-1.2.6.tar.gz -o "$src/musl-1.2.6.tar.gz" || \
             curl -fsSL --retry 2 --max-time 60 https://sources.buildroot.net/musl/musl-1.2.6.tar.gz -o "$src/musl-1.2.6.tar.gz"
-          uv run --no-sync python -IB tools/build_decoder.py --sources "$src" --output "$RUNNER_TEMP/decoder"
+          uv run --no-sync python -IB modules/speech/tools/build_decoder.py --sources "$src" --output "$RUNNER_TEMP/decoder"
       - name: AAC / WAV including 30 minutes, speech protocol and lease renewal without inference
         run: |
           tools=(--tenon "$TENON" --decoder-bin "$RUNNER_TEMP/decoder/bin")
-          uv run --no-sync python audio_integration.py --decoder-bin "$RUNNER_TEMP/decoder/bin" --encoder /usr/bin/ffmpeg
-          uv run --no-sync python speech_integration.py "${tools[@]}"
+          uv run --no-sync python -m tests.integration.audio --decoder-bin "$RUNNER_TEMP/decoder/bin" --encoder /usr/bin/ffmpeg
+          uv run --no-sync python -m tests.integration.speech "${tools[@]}"
 
   # Required by the repository ruleset. A skipped or cancelled prerequisite is not success.
   check:

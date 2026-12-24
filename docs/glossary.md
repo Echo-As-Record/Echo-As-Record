@@ -1,6 +1,6 @@
 # Ear 术语入口
 
-重写后的跨端契约以 [API 设计规范](../API-Standard.md) 和[架构决策](../DECISIONS.md)为准。旧文档里提到的 MVP 七模块术语表可在[重写前的固定修订](https://github.com/Echo-As-Record/Echo-As-Record/blob/26563fb584af16a3d98e507a71804cced6a80e8c/docs/glossary.md)查阅。历史提案不是当前 API，也不代表功能已经上线。
+重写后的跨端契约以 [API 设计规范](../API-Standard.md) 和[架构决策](DECISIONS.md)为准。旧文档里提到的 MVP 七模块术语表可在[重写前的固定修订](https://github.com/Echo-As-Record/Echo-As-Record/blob/26563fb584af16a3d98e507a71804cced6a80e8c/docs/glossary.md)查阅。历史提案不是当前 API，也不代表功能已经上线。
 
 - **原始数据（Raw Data）**：不可变原件及其采集信息。原件仅指文件本身。
 - **记录（Record）**：Core 创建的基础记录，或处理器围绕单一来源产生的记录。用户可以独立修订记录，不改写原件。见[记录契约](../API-Standard.md#记录)。
