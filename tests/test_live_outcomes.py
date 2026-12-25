@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from io import BytesIO
 from threading import Barrier
+from time import monotonic, sleep
 from unittest import TestCase
 from uuid import uuid7
 
@@ -267,3 +268,29 @@ class OutcomeTest(support.DatabaseTest):
         self.assertFalse(reject(self.db, self.target, a, REFUSAL, current=current))
         self.assertEqual(self.state(a)["published"], 2)
         self.assertEqual(history(self.db, 1, a.task.id).result_count, 2)
+
+    def test_lease_expires_while_waiting_for_an_unchanged_row(self) -> None:
+        attempt = self.attempt()
+
+        def check() -> bool:
+            with self.db.connect() as conn:
+                return self.target.lock_attempt(conn, attempt) is not None
+
+        with self.db.connect() as conn:
+            conn.execute(
+                "UPDATE processing_tasks SET lease_until=clock_timestamp()+interval '1 second'"
+            )
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with self.db.connect() as locker:
+                locker.execute("SELECT id FROM processing_tasks FOR UPDATE")
+                blocked = pool.submit(check)
+                end = monotonic() + 4
+                while not locker.execute("""SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+                    AND wait_event_type='Lock' AND pg_backend_pid()=ANY(pg_blocking_pids(pid))""").fetchone():
+                    self.assertLess(monotonic(), end)
+                    locker.execute("SELECT pg_stat_clear_snapshot()")
+                    sleep(0.01)
+                locker.execute(
+                    "SELECT pg_sleep(greatest(0,extract(epoch FROM lease_until-clock_timestamp()))) FROM processing_tasks"
+                )
+            self.assertFalse(blocked.result())

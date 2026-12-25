@@ -211,7 +211,7 @@ def authorized_source(db: Database, claim: Claim) -> RawData | None:
         return RawData.model_validate(row) if row else None
 
 
-def _validated(
+def validated_rows(
     conn: Connection[DictRow], processor: Processor, rows: Rows
 ) -> Iterator[tuple[Result, str]]:
     # 结构、声明和格式校验在接收和最终发布时走相同路径。只缓存本块用到的格式。
@@ -237,7 +237,9 @@ def validate_block(db: Database, claim: Claim, rows: Rows) -> int:
         processor = _authorized(conn, claim)
         if not processor or processor.spec.task_protocol != "1.1":
             raise PermissionError("inactive staging claim")
-        return sum(len(text.encode()) for _, text in _validated(conn, processor, rows))
+        return sum(
+            len(text.encode()) for _, text in validated_rows(conn, processor, rows)
+        )
 
 
 def _insert(
@@ -328,7 +330,7 @@ def publish(
             if current is not None and not current():
                 conn.rollback()
                 return False
-            for item, text in _validated(conn, processor, batch):
+            for item, text in validated_rows(conn, processor, batch):
                 count += 1
                 content_bytes += len(text.encode())
                 if content_bytes > MAX_CONTENT:

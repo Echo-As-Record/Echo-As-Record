@@ -40,9 +40,17 @@ class Link(Session):
         self.dependency = dependency
         self.provider = provider
         self.binding: str | None = None
+        self._listeners: set[Callable[[], None]] = set()
+
+    def subscribe(self, callback: Callable[[], None]) -> Callable[[], None]:
+        """同步记录每一次失效，不能仅靠可合并的 changed 事件观察中间状态。"""
+        self._listeners.add(callback)
+        return lambda: self._listeners.discard(callback)
 
     def refresh(self, update: Frame) -> None:
         super().refresh(update)
+        for listener in tuple(self._listeners):
+            listener()
         if self.dependency and self.provider:
             self.binding = self.select(self.dependency, self.provider, "1.0")
 

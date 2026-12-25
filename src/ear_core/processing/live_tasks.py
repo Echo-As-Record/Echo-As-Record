@@ -112,7 +112,7 @@ class LiveRun:
             self._closed.set()
         return not self._closed.is_set()
 
-    def _enter(self, conn: Connection[DictRow]) -> bool:
+    def enter(self, conn: Connection[DictRow]) -> bool:
         if not self.active():
             return False
         # 与失联清理互斥，覆盖 INSERT 已执行但收件事务尚未提交的窗口。
@@ -148,7 +148,7 @@ class LiveRun:
         return policy["policy_revision"]
 
     def enqueue(self, conn: Connection[DictRow], raw: RawData) -> None:
-        if not self.processor.matches(raw) or not self._enter(conn):
+        if not self.processor.matches(raw) or not self.enter(conn):
             return
         revision = self._policy(conn, raw)
         if revision is None or not self.active():
@@ -175,7 +175,7 @@ class LiveRun:
             attempt.run_id != self.id
             or attempt.task.processor != self.processor.id
             or attempt.task.processor_version != self.processor.version
-            or not self._enter(conn)
+            or not self.enter(conn)
         ):
             return None
         source = conn.execute(
@@ -191,7 +191,7 @@ class LiveRun:
         live = conn.execute(
             """SELECT 1 FROM processing_tasks WHERE user_id=%s AND id=%s AND run_id=%s
             AND raw_data_id=%s AND processor=%s AND processor_version=%s AND policy_revision=%s
-            AND status='running' AND claim_id=%s AND lease_until>clock_timestamp() FOR UPDATE""",
+            AND status='running' AND claim_id=%s FOR UPDATE""",
             (
                 attempt.user_id,
                 attempt.task.id,
@@ -203,11 +203,19 @@ class LiveRun:
                 attempt.claim_id,
             ),
         ).fetchone()
-        return self.processor if live and self.active() else None
+        # FOR UPDATE 可能等待未改写行的事务，WHERE 在等待前已求值。
+        # 取得锁后再读取数据库时钟，不能让刚过期的租约继续读件。
+        if not live or not self.active():
+            return None
+        fresh = conn.execute(
+            "SELECT 1 FROM processing_tasks WHERE user_id=%s AND id=%s AND lease_until>clock_timestamp()",
+            (attempt.user_id, attempt.task.id),
+        ).fetchone()
+        return self.processor if fresh else None
 
     def claim(self, db: Database) -> Attempt | None:
         with db.connect() as conn:
-            if not self._enter(conn):
+            if not self.enter(conn):
                 return None
             # 与撤权一致：先锁策略，再尝试锁任务。并发领取失败由调度器下一轮重查。
             row = conn.execute(

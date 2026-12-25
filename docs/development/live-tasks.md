@@ -1,6 +1,6 @@
 # dev0-2 处理器任务：首次收件与绑定失效
 
-**E3a 是隔离的数据库与收件事务实现**。旧服务仍使用 `dev0-1` 登记快照和原任务通道。当前没有向生产入口挂载新的调度器，不改变数据库版本，也不向处理器交付原件。以下描述测试中的新路径和后续运行时须满足的条件。
+**E3c 已在独立验收入口串接真实服务和合成任务**。旧服务仍使用 `dev0-1` 登记快照和原任务通道。当前没有向生产入口挂载新的调度器，不改变正式数据库版本。以下描述测试中的新路径和后续运行时须满足的条件。
 
 ## 任务属于哪一次服务
 
@@ -31,8 +31,23 @@
 
 成功与打回竞争时只有一个事务可以结束任务。成功共享既有的完整输出组合、模板和限额校验，不能因为新路径而放宽旧证明。未验证输入时不得成功提交。历史仅限本人，无须模块仍在线；不得暴露内部运行标记、领取令牌和策略修订。见[终态测试](../../tests/test_live_outcomes.py)。
 
+## 处理器协议与回调（E3c）
+
+模块提供 `ear.processor` 1.0，必要依赖 `ear.task_context` 2.0；Core 反向声明为可选消费者。两向各自需要管理员批准提供和消费。只使用当前绑定，不指定其他账号、来源或设备。Tenon 管理程序交付，业务服务不再接收扩展表、离线登记证明、用户令牌或文件路径。
+
+1. Core 调用 `describe({})`，按[准入规则](role-services.md)验证能力。每个提供者至多一项正在分配或执行的任务，Core 合计最多 8 项。
+2. Core 调用 `start({ticket})`。目标以本次调用为父，反调 `accept({ticket})` 一次。Core 对照绑定、宿主生成的真实调用模块及运行实例、领取与有效授权，返回 `handle`、`type`、`format`、`media_type`、`started_at`、`ended_at`、`timezone`、`file_size_bytes`。不提供跨任务关联标记或是否由设备采集。处理器应答 `{"accepted":true}` 后异步执行；后续回调使用 `handle`，限定同一实例。不得转交票据、窗口或句柄。
+3. 按 `next({handle,offset})` 顺序获得单次 Linux 抽象套接字窗口 `{endpoint,key,size}`。连接地址为零字节前缀加 endpoint，发送 key 的 32 字节十六进制解码值，再精确接收 size 个字节并确认 EOF。每窗至多 1 MiB，5 秒内完成。`check({handle})` 只复核，`heartbeat({handle})` 续租至多 60 秒，不突破 30 分钟总期限。等待数据库锁之后重新检查有效期。
+4. 可以先 `verify({handle,size,sha256})`（返回 `{"verified":true}`），或直接在 `complete` 交付原件的实际长度及 SHA-256 小写摘要。内联结果为 `complete({handle,size,sha256,records})`，包括成功零条。分块用 `stage({handle,index,records})`，从零连续提交，每块取得 `{index,count,receipt}`；最终改用 `complete({handle,size,sha256,chunks,count,receipt})`，携带末块回执。两种提交方式不可混用。
+5. 不适用的输入用 `reject({handle,reason,message})`；计算或基础设施故障用 `fail({handle,reason})`，例如 `processor-failed`、`invalid-result`、`interrupted`。`complete` 和 `reject` 返回 `{"received":true}` 仅表示已收悉；结果未知时不得补发第二种终态，用户通过历史核对。
+
+处理器无权直接领取或指定数据。客户端仅以本人身份查询 `GET /api/dev0-2/processing/{processing_id}` 或 `GET /api/dev0-2/raw-data/{raw_data_id}/processing/{processor_id}`（返回 `latest`）。后者的 `POST` 使用 `request_id`、在线项 `policy_revision` 和 `retry_processing_id`。`null` 表示新批次，只有同一模块及软件版本、同一有效授权下的新通道失败批次可显式重试；打回不是失败。相同请求超时重发不产生第二次执行，换绑先重读，不自动重发旧意图。
+
 ## 切换和验证
 
 `migrate_live_tasks` 必须由完整升级事务在处理器授权回填之后调用。不允许向未迁移的旧库启用新队列，或仅提交局部步骤后运行旧服务。迁移不为历史任务猜测绑定，保留任务、记录和外键。真实部署还需要完整版本切换、任务尝试与回调校验，以及双方客户端验收。
 
 运行 `uv run --locked python -m tests.integration.server`，其中的[专项测试](../../tests/test_live_tasks.py)通过临时 PostgreSQL 和合成文件验证并发领取、换绑、失联时正在提交的收件、回滚、跨账号范围和崩溃恢复。绑定有效性由可控信号模拟，不等同于实际处理器运行、数据交付或硬件推理。
+
+
+`uv run --locked python -m tests.integration.live_processor --tenon /path/to/tenon` 使用真实宿主和[隔离验收包](../../tests/integration/standard_core.py)验证回调与任务。测试只使用临时集群和回环 HTTP，拒绝已有运行目录。验收包的初始化命令不是部署或迁移命令。

@@ -5,6 +5,7 @@ from collections.abc import Callable
 from typing import Literal
 from uuid import UUID
 
+from psycopg.rows import DictRow
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..common import Identifier, Timestamp
@@ -58,6 +59,10 @@ def history(db: Database, user_id: int, task_id: UUID) -> Task | RejectedTask:
         ).fetchone()
     if not row:
         raise ApiError(NOT_FOUND)
+    return project_task(row)
+
+
+def project_task(row: DictRow) -> Task | RejectedTask:
     if row["status"] == "rejected":
         return RejectedTask.model_validate(
             row
