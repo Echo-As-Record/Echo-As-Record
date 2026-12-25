@@ -1,13 +1,20 @@
 """当前连接的处理器描述缓存。不表示账号已授权，也不保存安装或任务。"""
 
 import asyncio
+import logging
 from dataclasses import dataclass
 
+from psycopg import Error as DatabaseError
 from tenon_sdk import Binding
 
 from src.tenon_rpc import Link, Rejected
 
+from ..database import Database
+from ..http.errors import ApiError
 from .capabilities import DescribedProcessor, describe, processor_bindings
+from .consents import admit_processor, check_on_loop
+
+_LOG = logging.getLogger(__name__)
 
 
 @dataclass
@@ -15,12 +22,14 @@ class _Probe:
     binding: Binding
     result: DescribedProcessor | None = None
     attempted: bool = False
+    admitting: bool = False
 
 
 class ProcessorDirectory:
     """一个 Tenon 连接只运行一个目录，由它消费 SDK 的 changed 事件。"""
 
-    def __init__(self, link: Link) -> None:
+    def __init__(self, link: Link, db: Database) -> None:
+        self._db = db
         self._link = link
         self._entries: dict[str, _Probe] = {}
         self.changed = asyncio.Event()
@@ -38,16 +47,38 @@ class ProcessorDirectory:
         }
 
     async def _probe(self, entry: _Probe) -> None:
+        name = entry.binding.provider
+
+        def current() -> bool:
+            return (
+                self._entries.get(name) is entry
+                and processor_bindings(self._link).get(name) == entry.binding
+            )
+
         try:
             result = await describe(self._link, entry.binding)
-        except Rejected, ValueError, TimeoutError, ConnectionError, RecursionError:
+            if not current():
+                return
+            # 线程中的事务在返回前复核本轮探测。换绑时先摘除旧项，不能丢下仍在写库的线程。
+            entry.admitting = True
+            await asyncio.to_thread(
+                admit_processor, self._db, result, check_on_loop(current)
+            )
+        except (
+            Rejected,
+            ValueError,
+            TimeoutError,
+            ConnectionError,
+            RecursionError,
+            ApiError,
+            DatabaseError,
+        ) as error:
+            # 不打印异常正文、SQL 或远端回复。业务授权没有在这里生效。
+            if current():
+                _LOG.warning("处理器 %s 接入未通过 (%s)", name, type(error).__name__)
             # 同一绑定不在其他提供者反复上下线时重试。失败不替换任何有效描述。
             return
-        name = entry.binding.provider
-        if (
-            self._entries.get(name) is entry
-            and processor_bindings(self._link).get(name) == entry.binding
-        ):
+        if current():
             entry.result = result
             self.changed.set()
 
@@ -75,7 +106,10 @@ class ProcessorDirectory:
                         del jobs[task]
                         if not task.cancelled():
                             task.result()
-                    elif self._entries.get(pending.binding.provider) is not pending:
+                    elif (
+                        not pending.admitting
+                        and self._entries.get(pending.binding.provider) is not pending
+                    ):
                         task.cancel()
                 # 只保留有限个在途调用；未探测的候选来自当前快照，不另建无界队列。
                 for entry in self._entries.values():
@@ -92,6 +126,9 @@ class ProcessorDirectory:
         finally:
             self._entries.clear()
             self.changed.set()
-            for task in (update, stopping, *jobs):
-                task.cancel()
+            update.cancel()
+            stopping.cancel()
+            for task, entry in jobs.items():
+                if not entry.admitting:
+                    task.cancel()
             await asyncio.gather(update, stopping, *jobs, return_exceptions=True)

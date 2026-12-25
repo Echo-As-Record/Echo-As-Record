@@ -71,6 +71,19 @@ class MyGrants(BaseModel):
     grants: list[Grant]
 
 
+def check_on_loop(check: Callable[[], bool]) -> Callable[[], bool]:
+    """由事件循环建立，在数据库线程调用。锁等待后不能使用之前缓存的绑定。"""
+    loop = asyncio.get_running_loop()
+
+    async def evaluate() -> bool:
+        return check()
+
+    def current() -> bool:
+        return asyncio.run_coroutine_threadsafe(evaluate(), loop).result(timeout=5)
+
+    return current
+
+
 def _revision(
     db: Database,
     user: int,
@@ -151,6 +164,15 @@ def admit_processor(
     ):
         raise ValueError("invalid processor identity")
     with db.connect() as conn:
+        # 不能让一个格式或历史授权上的锁无限占用探测名额。
+        conn.execute("SET LOCAL lock_timeout = '1500ms'")
+        conn.execute("SET LOCAL statement_timeout = '5s'")
+        # 首次批准时还没有可供 FOR UPDATE 的行。与该模块的所有批准事务互斥，
+        # 避免新版收窄范围时漏掉正在提交的第一份授权；锁键碰撞只会多等待。
+        conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtext('ear.processor'), hashtext(%s))",
+            (name,),
+        )
         # v4 历史应用不能由同名处理器接管。尚无部署记录的新服务不需要安装 UUID。
         prior = conn.execute(
             "SELECT definition->>'role' AS role FROM module_installations WHERE id=%s",
@@ -192,6 +214,12 @@ def _change(
     current: Callable[[], bool] | None = None,
 ) -> Available | None:
     with db.connect() as conn:
+        if candidate is not None:
+            # 共享锁允许不同账号同时操作，离线撤销不依赖新服务的准入。
+            conn.execute(
+                "SELECT pg_advisory_xact_lock_shared(hashtext('ear.processor'), hashtext(%s))",
+                (name,),
+            )
         # 首次授权没有可锁行，按当前账号串行化，保留撤销后的空行防止旧表单重新生效。
         if not conn.execute(
             "SELECT id FROM users WHERE id=%s FOR UPDATE", (user,)
@@ -243,6 +271,8 @@ def consent_router(admitted: Admitted) -> APIRouter:
 
     @router.get("/modules", response_model_exclude_none=True)
     async def modules(db: ActiveDatabase, user: CurrentUser) -> Directory:
+        # 读取授权期间可能换绑。不能把上一版范围与读取途中才完成准入的新描述组合。
+        before = admitted()
         rows = await asyncio.to_thread(_rows, db, user.id)
         items = admitted()
         return Directory(
@@ -254,6 +284,7 @@ def consent_router(admitted: Admitted) -> APIRouter:
                     *rows.get(name, (None, set[grants.Atom]())),
                 )
                 for name in sorted(items)
+                if before.get(name) == items[name]
             ]
         )
 
@@ -283,15 +314,7 @@ def consent_router(admitted: Admitted) -> APIRouter:
         candidate = admitted().get(module_id)
         if candidate is None:
             raise ApiError(UNAVAILABLE)
-        loop = asyncio.get_running_loop()
-
-        async def matches() -> bool:
-            return admitted().get(module_id) == candidate
-
-        def current() -> bool:
-            # 数据库锁等待期间可能换绑。只在连接所属的事件循环读取实时目录。
-            return asyncio.run_coroutine_threadsafe(matches(), loop).result(timeout=5)
-
+        current = check_on_loop(lambda: admitted().get(module_id) == candidate)
         result = await asyncio.to_thread(
             _change,
             db,

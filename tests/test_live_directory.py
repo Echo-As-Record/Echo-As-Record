@@ -2,9 +2,14 @@
 
 import asyncio
 from collections import Counter
+from collections.abc import Callable
+from threading import Event
 from unittest import IsolatedAsyncioTestCase, mock
 
-from src.ear_core.processing.capabilities import PROCESSOR_SERVICE
+from psycopg.errors import LockNotAvailable
+
+from src.ear_core.database import Database
+from src.ear_core.processing.capabilities import PROCESSOR_SERVICE, DescribedProcessor
 from src.ear_core.processing.discovery import ProcessorDirectory
 from src.tenon_rpc import Frame, Link, Rejected
 
@@ -29,7 +34,11 @@ def description() -> Frame:
 class LiveDirectoryTest(IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.link = Link(asyncio.StreamReader())
-        self.directory = ProcessorDirectory(self.link)
+        self.db = mock.Mock(spec=Database)
+        self.admit = self.enterContext(
+            mock.patch("src.ear_core.processing.discovery.admit_processor")
+        )
+        self.directory = ProcessorDirectory(self.link, self.db)
         self.calls: Counter[str] = Counter()
         self.blocked: dict[str, asyncio.Event] = {}
         self.entered = asyncio.Event()
@@ -143,3 +152,68 @@ class LiveDirectoryTest(IsolatedAsyncioTestCase):
         await asyncio.wait_for(self.task, 2)
         self.assertTrue(self.cancelled.is_set())
         self.assertEqual(self.directory.snapshot(), {})
+
+    async def test_waiting_admission_invisible_and_superseded_before_commit(
+        self,
+    ) -> None:
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        release = Event()
+        ended = asyncio.Event()
+        checks: list[bool] = []
+
+        def gate(
+            db: Database, result: DescribedProcessor, current: Callable[[], bool]
+        ) -> None:
+            if result.binding.id == "old1":
+                loop.call_soon_threadsafe(started.set)
+                if not release.wait(3):
+                    raise AssertionError("admission never released")
+                checks.append(current())
+                loop.call_soon_threadsafe(ended.set)
+            elif result.binding.id == "conflict1":
+                raise ValueError("conflicting format")
+            elif result.binding.id == "locked1":
+                raise LockNotAvailable()
+
+        self.admit.side_effect = gate
+        self.update(
+            provider("old"), provider("conflict"), provider("locked"), provider("ok")
+        )
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            await self.visible("ok")
+            self.update(provider("old", "2"), provider("ok"))
+            await self.visible("old", "ok")
+        finally:
+            release.set()
+        await asyncio.wait_for(ended.wait(), 2)
+        self.assertEqual(checks, [False])
+        self.assertEqual(self.directory.snapshot()["lab.old.main"].binding.id, "old2")
+
+    async def test_shutdown_drains_database_work_before_returning(self) -> None:
+        loop = asyncio.get_running_loop()
+        entered = asyncio.Event()
+        release = Event()
+        checks: list[bool] = []
+
+        def gate(
+            db: Database, result: DescribedProcessor, current: Callable[[], bool]
+        ) -> None:
+            loop.call_soon_threadsafe(entered.set)
+            if not release.wait(3):
+                raise AssertionError("shutdown did not release worker")
+            checks.append(current())
+
+        self.admit.side_effect = gate
+        self.update(provider("slowdb"))
+        await asyncio.wait_for(entered.wait(), 2)
+        self.link.stopping.set()
+        try:
+            await asyncio.wait_for(self.directory.changed.wait(), 2)
+            self.assertFalse(self.task.done())
+            self.assertEqual(self.directory.snapshot(), {})
+        finally:
+            release.set()
+        await asyncio.wait_for(self.task, 2)
+        self.assertEqual(checks, [False])
