@@ -73,6 +73,15 @@ uv run --locked python app_deploy.py withdraw "$INSTALLATION" "$CURRENT_REVISION
 - 仍使用存储 v4，无启动写入或 DDL 迁移。新处理器的声明保存在 `module_installations.definition`。`processor_access` 决定开关和执行修订；新处理器用 `module_access.scopes` 保存按安装隔离的输入条件，单独的范围修订参与对外策略修订。此列对 App 仍是外发范围，处理器输入不作为外发权限暴露。旧版 Core 不认识通用处理器，回退前应先核对并停用新增处理器、确认无在途任务并备份，不在旧版中重新登记其身份。
 - 只有转写 0.1.0 的旧开关需要[内置处理器切换](task-context.md#内置处理器切换)。从 0.2.0 切换到 0.3.0 使用 `register-processor --previous`，必须显式提供[已批准的整包指纹](task-context.md#整包证明)。新库不预装任何模块，转写首次安装仍须核验[受限成品](https://github.com/Echo-As-Record/ear-speech/blob/9bace52aa32a17dc729ced6beaedc16cb8495cb2/README.md)。不允许以任何角色借用[退役身份](../../src/ear_core/processing/registry.py)。
 
+## 从实例撤下处理器
+
+`withdraw` 是 **Ear 离线登记操作**，不是用户停用，也不是 Tenon 卸载。只想暂停使用时由该账号停用，不要执行全局撤下。仅从 Tenon 卸载不会通知 Core；只要登记和用户开关仍在，匹配的新收件仍可能排队。
+
+1. 明确告知所有受影响账号：撤下会移除该安装和全部账号的使用授权。确认安装 ID 和当前交付 `app_revision`，不是用户的 `policy_revision`。停止新收件和手工发起，待所有账号的任务结束；若要取消，需相应用户明确停用。停止宿主及其他写入者，备份数据库、原件、宿主状态、配置和包。
+2. 使用上节的 `withdraw` 命令并显式传入 `--confirm-all-users`。任何账号还有 `queued` 或 `running` 任务、安装或修订已变化，都拒绝撤下。失败时先停下核对，不继续卸载。转写 0.2.0 和 0.3.0 的完整任务登记均适用，不要求先升级到整包证明。未切换的 0.1.0 旧开关和退役身份仍不接受普通撤下。
+3. 成功后重新导出 `requirements`，审阅所有消费者和同名提供者，按实际需要更新 Tenon 的补充依赖和许可，最后再核对包名、依赖影响并卸载。两边没有跨系统事务；中途失败时保持停写并对账，不能为恢复服务而直接复用原证明或重放未确认的操作。该命令不会删除宿主程序、配置或模块私有数据。
+4. 核对目录与历史。原件、记录、格式和批次按原身份保存；历史任务按 `processing_id` 查询。重装须对受支持的新成品重新暂存和审批，安装身份更新、全部账号默认停用，不能沿用旧策略、旧交付证明或补扫历史。
+
 ## 验收
 
-运行[数据库和 HTTP 验收](../../README.md#先跑一次完整验收)。[声明测试](../../tests/test_declarations.py)覆盖纯解析和历史兼容快照，[范围测试](../../tests/test_input_grants.py)验证交集和通配语义，[第三方登记测试](../../tests/test_processor_registration.py)使用临时 PostgreSQL 和 HTTP 测试客户端。测试直接调用 Core 内部领取及提交方法模拟结果，只验证准入与批次一致性，实际 RPC 验收见[通用任务联调](task-context.md#复现)。
+运行[数据库和 HTTP 验收](../../README.md#先跑一次完整验收)。[声明测试](../../tests/test_declarations.py)覆盖纯解析和历史兼容快照，[范围测试](../../tests/test_input_grants.py)验证交集和通配语义，[第三方登记测试](../../tests/test_processor_registration.py)使用临时 PostgreSQL 和 HTTP 测试客户端。测试直接调用 Core 内部领取及提交方法模拟结果，只验证准入与批次一致性，另见[声音包撤下与重装测试](../../tests/test_speech_withdraw.py)。实际 RPC 验收见[通用任务联调](task-context.md#复现)。

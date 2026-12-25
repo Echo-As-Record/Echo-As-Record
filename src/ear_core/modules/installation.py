@@ -34,6 +34,7 @@ from ..processing.registry import (
     LEGACY,
     RETIRED,
     SPEECH,
+    from_definition,
     task_delivery,
 )
 from ..records.storage import read_format, register_format
@@ -602,11 +603,9 @@ def withdraw(db: Database, installation: UUID, revision: UUID) -> None:
         if name in RETIRED:
             raise ValueError("retired installation")
         if row["definition"]["role"] != "app":
-            if (
-                row["definition"]["role"] != "processor"
-                or not row["definition"].get("processor")
-                or name in LEGACY
-            ):
+            # 已切换的安装仍沿用旧模块 ID。按登记快照判别，不按名称一律拒绝。
+            processor = from_definition(row["definition"])
+            if not processor or processor.id != name or processor.legacy:
                 raise ValueError("not a generic processor")
             _idle(conn, name)
             _invalidate_previous(conn, name, deactivate=True)

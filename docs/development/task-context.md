@@ -41,6 +41,8 @@ accept.proof = lowercase_hex(HMAC-SHA256(key, message))
 
 从 Core 0.5.0 起仅提供 `ear.task_context` 和 App 的 `ear.context`。原 `ear.processing`、`ear.speech_input` 路由已移除。升级 Core 不会替任何账号确认新程序；未切换的 0.1.0 转写安装在目录中可查、不可执行。**先在旧环境停止新收件，等对应处理器全部账号的 `queued` / `running` 结束，再停写并成套备份数据库、原件、宿主运行根和交付包。** 如有无法完成的任务，需对应用户明确停用取消；停用状态不会在升级后自动恢复。先在隔离副本演练，不可混跑新旧写入者。
 
+如果不再使用已登记的 0.2.0 或 0.3.0，请按[全局撤下流程](processor-registration.md#从实例撤下处理器)操作，不能只在宿主侧卸载。未切换的 0.1.0 没有可用执行器，原开关仍启用时，匹配的首次收件仍会排队；请在切换前核对并处理这些任务。
+
 1. 核对旧安装 ID、名称、处理器版本及交付 `app_revision`（不是 `policy_revision`），确认模式、输入输出和依赖。按[模块自检说明](https://github.com/Echo-As-Record/ear-speech/blob/9bace52aa32a17dc729ced6beaedc16cb8495cb2/README.md#独立装配与审批)获得受审 0.3.0 包、独立确认的 `APPROVED` 指纹和同一份暂存副本。
 2. 按安装状态**只选一条**。已登记的 0.2.0 仍凭原证明运行，不重新登记旧成品；新安装及新交付均使用整包证明。初次可用 `register-processor`，兼容别名 `register-speech` 也要求指纹，不能替代升级审批。
 
