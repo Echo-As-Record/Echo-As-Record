@@ -32,7 +32,6 @@ from .access import (
     DENIED,
     DISABLED,
     STALE_APP,
-    STALE_POLICY,
     UNAVAILABLE,
 )
 from .models import AppCall, AppRevision, ModuleName
@@ -110,7 +109,6 @@ def build_app_router(gateway: Gateway | None) -> APIRouter:
                 DISABLED,
                 DENIED,
                 STALE_APP,
-                STALE_POLICY,
                 NOT_EXPORTED,
                 CONFLICT,
                 REUSE,

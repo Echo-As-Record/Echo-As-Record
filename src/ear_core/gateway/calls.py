@@ -8,18 +8,25 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as midnight
 from typing import cast
-from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import TypeAdapter
 
 from src.tenon_rpc import LIMIT, Link, Rejected
 
+from ..auth import current_user
 from ..common import Identifier
 from ..database import Database
-from ..http.errors import NOT_FOUND, VALIDATION_ERROR, ApiError, ErrorDefinition
-from ..modules.access import DENIED, STALE_POLICY, UNAVAILABLE
-from ..modules.catalog import AppDirectory, Entry
+from ..http.errors import (
+    NOT_FOUND,
+    UNAUTHORIZED,
+    VALIDATION_ERROR,
+    ApiError,
+    ErrorDefinition,
+)
+from ..modules.access import DENIED, UNAVAILABLE
+from ..modules.catalog import APP_VERSION, AppDirectory, Entry
+from ..modules.description import Application
 from ..modules.models import AppCall, Missing, Needs, Object, Permission
 from ..records.models import RecordQuery
 from ..records.storage import list_records
@@ -65,23 +72,19 @@ _REQUEST = TypeAdapter(Identifier)
 
 @dataclass
 class Context:
+    """仅需读取记录的方法创建。临时资格不等于账号身份。"""
+
     user: int
     session: bytes = field(repr=False)
-    call: AppCall = field(repr=False)
+    app: Application = field(repr=False)
     policy: str
-    binding: str
-    generation: UUID
-    need: Needs
     deadline: float
+    # 仅 generate 可再委派一次；普通读取无需保留业务参数。
+    window_args: Object | None = field(default=None, repr=False)
     instance: str | None = None
-    delegated: bool = False
-
-    @property
-    def target(self) -> tuple[str, str, str]:
-        return "ear.app", self.call.app_id, "1.0"
 
 
-def _admit(entry: Entry, call: AppCall) -> Needs:
+def _admit(entry: Entry, call: AppCall) -> tuple[str, Needs]:
     entry.require(call.app_revision)
     for export in entry.module.exports:
         if (export.service, export.version) != (
@@ -115,7 +118,7 @@ def _admit(entry: Entry, call: AppCall) -> Needs:
                 missing_scope_ids=scopes,
             )
             raise ApiError(DENIED, permission_request=hint)
-        return need
+        return slot, need
     raise ApiError(NOT_EXPORTED)
 
 
@@ -128,10 +131,10 @@ class Permit:
     end: str
 
 
-def _check_window(page: Object, ctx: Context, query: RecordQuery) -> None:
+def _check_window(page: Object, arguments: Object, query: RecordQuery) -> None:
     # 只解释该绑定已校验的 dated_list 语义，不假设日期参数名。
     mapping = page["calls"]["generate"]["arguments"]
-    values = {origin: ctx.call.arguments[key] for key, origin in mapping.items()}
+    values = {origin: arguments[key] for key, origin in mapping.items()}
     stamp = date.fromisoformat(values["view.date"])
     zone = ZoneInfo(values["view.timezone"])
     start = datetime.combine(stamp, midnight.min, zone).astimezone(UTC)
@@ -149,56 +152,70 @@ class Gateway:
         self.link = link
         self.contexts: dict[str, Context] = {}
         self.permits: dict[str, Permit] = {}
+        self.in_flight = 0
 
     def _live(self, handle: str, ctx: Context) -> bool:
+        permit = self.permits.get(handle)
         return (
             (
                 self.contexts.get(handle) is ctx
-                or (handle in self.permits and self.permits[handle].context is ctx)
+                or (permit is not None and permit.context is ctx)
             )
             and time.monotonic() < ctx.deadline
-            and self.link is not None
-            and self.directory.active(
-                ctx.call.app_id, ctx.call.app_revision, ctx.binding, ctx.generation
-            )
-            and self.link.select(*ctx.target) == ctx.binding
+            and self.directory.current(ctx.app)
         )
+
+    async def _recipient(self, user: int, session: bytes) -> None:
+        # 新的响应交付不能沿用已经退出、替换或过期的会话。这里不重查 App 策略。
+        if (await asyncio.to_thread(current_user, self.db, session)).id != user:
+            raise ApiError(UNAUTHORIZED)
 
     async def forward(
         self, user: int, session: bytes, call: AppCall
     ) -> tuple[int, Object]:
         entry = await self.directory.lookup(user, call.app_id, session)
-        need = _admit(entry, call)
-        if self.link is None:
+        slot, need = _admit(entry, call)
+        if self.link is None or entry.subject is None:
             raise ApiError(UNAVAILABLE)
-        binding = entry.app.binding.id
-        if len(self.contexts) >= 32:
+        if self.in_flight >= 32:
             raise ApiError(BUSY)
-        handle = secrets.token_urlsafe(32)
-        ctx = Context(
-            user,
-            session,
-            call,
-            entry.module.policy_revision,
-            binding,
-            entry.app.generation,
-            need,
-            time.monotonic() + 10,
-        )
-        self.contexts[handle] = ctx
-        try:
-            # 逻辑方法不是 Tenon 服务路由。只有反向核实调用者后才交付输入。
-            reply = await self.link.call(
-                binding, "call", {"user_context": handle}, target=ctx.target
+        # 宿主固定接收实例；身份与受控能力均由 Core 注入，不从业务 input 提取。
+        args: Object = {
+            "subject": str(entry.subject),
+            "service": call.service,
+            "version": call.version,
+            "method": call.method,
+            "input": call.arguments,
+        }
+        handle = None
+        if "records.read" in need.permissions:
+            handle = secrets.token_urlsafe(32)
+            args["user_context"] = handle
+            self.contexts[handle] = Context(
+                user,
+                session,
+                entry.app,
+                entry.module.policy_revision,
+                time.monotonic() + 10,
+                call.arguments if slot == "generate" else None,
             )
-            if not self._live(handle, ctx) or ctx.instance is None:
+        self.in_flight += 1
+        try:
+            try:
+                reply = await self.link.call(
+                    entry.app.binding.id,
+                    "call",
+                    args,
+                    target=("ear.app", call.app_id, APP_VERSION),
+                )
+            finally:
+                # RPC 已结束，不能在 HTTP 响应检查期间继续申请新能力。
+                if handle is not None:
+                    self.contexts.pop(handle, None)
+            # 只核对接收响应的会话和运行代，不以事后授权变更否定已准入操作。
+            await self._recipient(user, session)
+            if not self.directory.current(entry.app):
                 raise ApiError(UNAVAILABLE)
-            current = await self.directory.lookup(user, call.app_id, session)
-            current.require(call.app_revision)
-            if current.module.policy_revision != ctx.policy or not self._live(
-                handle, ctx
-            ):
-                raise ApiError(STALE_POLICY)
             if (
                 set(reply) != {"status", "body"}
                 or type(reply["status"]) is not int
@@ -210,9 +227,13 @@ class Gateway:
             try:
                 validate_output(body)
                 encoded = _encoded_body(body)
-                if any(
-                    k.encode() in encoded for k in (*self.contexts, *self.permits)
-                ) or (entry.subject and str(entry.subject).encode() in encoded):
+                if (
+                    str(entry.subject).encode() in encoded
+                    or (handle is not None and handle.encode() in encoded)
+                    or any(
+                        k.encode() in encoded for k in (*self.contexts, *self.permits)
+                    )
+                ):
                     raise ApiError(BAD_RESULT)
             except ValueError, RecursionError:
                 raise ApiError(BAD_RESULT) from None
@@ -220,87 +241,71 @@ class Gateway:
         except Rejected as exc:
             raise ApiError(_ERRORS.get(exc.kind, UNAVAILABLE)) from None
         finally:
-            self.contexts.pop(handle, None)
+            self.in_flight -= 1
 
-    async def _authorized(self, handle: str, ctx: Context) -> Entry:
+    async def _authorize(self, handle: str, ctx: Context, instance: str) -> None:
         try:
-            entry = await self.directory.lookup(ctx.user, ctx.call.app_id, ctx.session)
-            entry.require(ctx.call.app_revision)
+            entry = await self.directory.lookup(
+                ctx.user, ctx.app.binding.provider, ctx.session
+            )
         except ApiError:
             raise Rejected("permission-denied") from None
         if (
-            entry.module.policy_revision != ctx.policy
-            or entry.subject is None
+            entry.app is not ctx.app
+            or not entry.module.enabled
+            or entry.module.policy_revision != ctx.policy
+            or "records.read" not in entry.module.granted_permissions
             or not self._live(handle, ctx)
+            or ctx.instance not in (None, instance)
         ):
             raise Rejected("permission-denied")
-        return entry
+        # 首次受保护调用锁定 Tenon 注入的真实实例。检查与写入间不得让出事件循环。
+        ctx.instance = instance
 
-    async def resolve(self, params: Object) -> Object:
+    async def callback(self, params: Object) -> Object:
         if (
             params.get("service") != "ear.context"
-            or params.get("version") != "2.0"
+            or params.get("version") != "3.0"
             or not isinstance(params.get("arguments"), dict)
             or not isinstance(params.get("caller"), dict)
         ):
             raise Rejected("permission-denied")
-        args = params["arguments"]
-        handle = args.get("user_context")
-        permit = self.permits.get(handle) if isinstance(handle, str) else None
-        ctx = (
-            permit.context
-            if permit
-            else self.contexts.get(handle)
-            if isinstance(handle, str)
-            else None
+        args, caller, method = (
+            params["arguments"],
+            params["caller"],
+            params.get("method"),
         )
-        caller = params["caller"]
+        handle = args.get("user_context")
+        instance = caller.get("instance")
+        if not isinstance(handle, str) or not isinstance(instance, str) or not instance:
+            raise Rejected("permission-denied")
+        permit = self.permits.get(handle)
+        ctx = permit.context if permit else self.contexts.get(handle)
         if (
-            not ctx
-            or caller.get("module") != ctx.call.app_id
-            or not isinstance(caller.get("instance"), str)
-            or not caller["instance"]
+            ctx is None
+            or caller.get("module") != ctx.app.binding.provider
+            or ctx.instance not in (None, instance)
             or not self._live(handle, ctx)
         ):
             raise Rejected("permission-denied")
-        if (
-            permit
-            and params["method"] == "release_task"
-            and ctx.instance == caller["instance"]
-            and set(args) == {"user_context", "task_id"}
-            and args["task_id"] == permit.task_id
-        ):
-            self.permits.pop(handle)
-            return {}
-        entry = await self._authorized(handle, ctx)
         if permit:
-            if (
-                ctx.instance != caller["instance"]
-                or args.get("task_id") != permit.task_id
-            ):
+            if args.get("task_id") != permit.task_id:
                 raise Rejected("permission-denied")
-            if params["method"] == "end_task" and set(args) == {
+            if method in ("release_task", "end_task") and set(args) == {
                 "user_context",
                 "task_id",
             }:
-                # 一次性最终准入，业务结果及修订由 App 自己原子提交。
+                # 释放不读数据，允许撤权后主动清理；最终准入则是独立的受保护操作。
+                if method == "end_task":
+                    await self._authorize(handle, ctx, instance)
                 self.permits.pop(handle)
-                return {"accepted": True}
-            if params["method"] != "read_records":
-                raise Rejected("permission-denied")
-        if params["method"] == "begin_task":
+                return {"accepted": True} if method == "end_task" else {}
+        if method == "begin_task":
+            window_args = ctx.window_args
             if (
-                ctx.delegated
-                or ctx.instance != caller["instance"]
+                permit
+                or window_args is None
                 or set(args) != {"user_context", "task_id", "start", "end"}
-                or "records.read" not in ctx.need.permissions
-                or "records.read" not in entry.module.granted_permissions
-                or not any(
-                    e.service == ctx.call.service
-                    and e.version == ctx.call.version
-                    and e.slots.get(ctx.call.method) == "generate"
-                    for e in entry.module.exports
-                )
             ):
                 raise Rejected("permission-denied")
             window = RecordQuery.model_validate(
@@ -308,9 +313,11 @@ class Gateway:
             )
             try:
                 await asyncio.to_thread(
-                    _check_window, entry.app.description.pages["default"], ctx, window
+                    _check_window,
+                    ctx.app.description.pages["default"],
+                    window_args,
+                    window,
                 )
-                await self._authorized(handle, ctx)
             except (
                 ValueError,
                 TypeError,
@@ -320,44 +327,25 @@ class Gateway:
                 ApiError,
             ):
                 raise Rejected("invalid-input") from None
-            if ctx.delegated or not self._live(handle, ctx):
-                raise Rejected("permission-denied")
             task_id = str(_REQUEST.validate_python(args["task_id"]))
+            await self._authorize(handle, ctx, instance)
+            # 等待数据库或时区校验期间，另一请求可能已使用这次委派。
+            if ctx.window_args is not window_args:
+                raise Rejected("permission-denied")
             if len(self.permits) >= 64:
                 raise Rejected("overloaded")
-            ctx.delegated = True
+            ctx.window_args = None
             token = secrets.token_urlsafe(32)
-            lease = replace(
-                ctx,
-                deadline=time.monotonic() + 120,
-                call=ctx.call.model_copy(update={"arguments": {}}),
-            )
+            lease = replace(ctx, deadline=time.monotonic() + 120)
             self.permits[token] = Permit(lease, task_id, args["start"], args["end"])
             asyncio.get_running_loop().call_later(120, self.permits.pop, token, None)
             return {"task_context": token}
-        if params["method"] == "resolve":
-            if ctx.instance is not None or set(args) != {"user_context"}:
-                raise Rejected("permission-denied")
-            ctx.instance = caller["instance"]
-            return {
-                "subject": str(entry.subject),
-                "input": ctx.call.arguments,
-                "service": ctx.call.service,
-                "version": ctx.call.version,
-                "method": ctx.call.method,
-            }
-        if (
-            params["method"] != "read_records"
-            or ctx.instance != caller["instance"]
-            or set(args)
-            != (
-                {"user_context", "task_id", "filter"}
-                if permit
-                else {"user_context", "filter"}
-            )
-            or "records.read" not in ctx.need.permissions
-            or "records.read" not in entry.module.granted_permissions
-        ):
+        keys = (
+            {"user_context", "filter", "task_id"}
+            if permit
+            else {"user_context", "filter"}
+        )
+        if method != "read_records" or set(args) != keys:
             raise Rejected("permission-denied")
         if type(args["filter"]) is not dict:
             raise Rejected("invalid-input")
@@ -370,11 +358,17 @@ class Gateway:
         query = RecordQuery.model_validate(args["filter"])
         if query.limit > 20:
             raise Rejected("invalid-input")
+        await self._authorize(handle, ctx, instance)
         try:
             records = await asyncio.to_thread(list_records, self.db, ctx.user, query)
         except ApiError:
             raise Rejected("invalid-input") from None
-        await self._authorized(handle, ctx)
+        try:
+            await self._recipient(ctx.user, ctx.session)
+        except ApiError:
+            raise Rejected("permission-denied") from None
+        if not self._live(handle, ctx):
+            raise Rejected("permission-denied")
         result = records.model_dump(
             mode="json", exclude={"items": {"__all__": {"user_id"}}}
         )

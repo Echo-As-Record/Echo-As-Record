@@ -31,6 +31,7 @@ from .models import AccessChange, AppGrant, AppModule, Object
 __all__ = ["STALE_POLICY", "AppDirectory", "Entry"]
 
 _LOG = logging.getLogger(__name__)
+APP_VERSION = "2.0"
 
 
 def _visible(link: Link) -> dict[str, Binding]:
@@ -46,7 +47,7 @@ def _visible(link: Link) -> dict[str, Binding]:
         for b in apps.bindings
         if b.provider not in excluded
         and b.provider_version
-        and b.version.startswith("1.")
+        and b.version.startswith("2.")
     }
 
 
@@ -106,14 +107,9 @@ class AppDirectory:
     def contains(self, name: str) -> bool:
         return self._get(name) is not None
 
-    def active(self, name: str, revision: str, binding: str, generation: UUID) -> bool:
-        app = self._get(name)
-        return bool(
-            app
-            and app.generation == generation
-            and app.revision == revision
-            and app.binding.id == binding
-        )
+    def current(self, app: Application) -> bool:
+        # 每次准入构造新对象。即使同一绑定和指纹在短暂角色冲突后恢复，也不是原运行代。
+        return self._get(app.binding.provider) is app
 
     async def _probe(self, probe: _Probe) -> None:
         from ..processing.consents import check_on_loop
@@ -127,7 +123,7 @@ class AppDirectory:
                 binding.id,
                 "describe",
                 {},
-                target=("ear.app", binding.provider, "1.0"),
+                target=("ear.app", binding.provider, APP_VERSION),
                 timeout_ms=5000,
             )
             if not self._current(probe):
