@@ -1,6 +1,6 @@
 # dev0-2：在线功能和我的授权
 
-`dev` 的独立 HTTP 和 Tenon Core 统一使用 **0.9.0 / dev0-2 / v5**，不并行发布 `dev0-1`。本页说明操作顺序，字段、限制和错误以 [HTTP 规范](../../API-Standard.md#功能模块与应用)为准。此次开发分支切换不代表 `main`、现有部署或客户端已升级。
+`dev` 的独立 HTTP 和 Tenon Core 统一使用 **0.9.0 / dev0-2 / v5**，默认不挂载 `dev0-1`；[临时兼容开关](../../API-Standard.md#旧客户端临时数据通道)仅保留账号、原始数据和记录。本页说明操作顺序，字段、限制和错误以 [HTTP 规范](../../API-Standard.md#功能模块与应用)为准。此次开发分支切换不代表 `main`、现有部署或客户端已升级。
 
 ## 两个问题，两份列表
 
@@ -11,7 +11,7 @@
 | 现在能用哪些功能？ | `GET /modules` → `modules`，在线且已准入，包括未授权项 | 按角色提交授权；处理器还可显式派单 |
 | 我还允许过谁？ | `GET /users/me/module-grants` → `grants`，包括离线时保留的授权 | 仅撤销本人授权，不依赖服务在线 |
 
-独立 HTTP 没有宿主绑定，第一份列表为空，仍可查询历史和撤销权限。Tenon 模式也不能把进程 Ready 当作业务准入：Core 要先按[标准服务](role-services.md)检查角色、能力与历史上限。禁止用旧安装 UUID、宿主绑定或包指纹代替 Module ID。缓存按实例、账号和模块分开；App 页面还要区分 `app_revision`。
+独立 HTTP 没有宿主绑定，第一份列表为空，仍可查询历史和撤销权限。Tenon 模式也不能把进程 Ready 当作业务准入：Core 要先按[标准服务](role-services.md)检查角色、能力与历史上限。禁止用旧安装 UUID、宿主绑定或包指纹代替 Module ID。缓存按实例、账号和模块分开；App 页面按内容指纹 `app_revision` 校验，不能把指纹作为草稿的唯一归属键。
 
 - **处理器**：`inputs` 是当前声明，`granted_inputs` 是与本人授权的有效交集。`input_confirmation_required=true` 表示有未批准的部分，不会使既有交集失效。处理器没有 App 的启用开关。
 - **App**：`enabled` 与业务权限分开。停用后仍保留部分权限的应用也会出现在我的授权中。外发范围按完整定义比较，ID 不变但目标、用途或数据类别改变，不能继承原批准。
@@ -20,7 +20,7 @@
 
 ## 操作与并发
 
-**批准处理器。** 在[模板联调](tenon.md#装配和授权示例)中，登录后从在线列表核对 `example.text_count.main`、版本、输入和输出。用户明确批准当前全部输入后，向 `PUT /modules/example.text_count.main/access` 提交以下 UTF-8 JSON。将示例修订换为刚展示的在线项 `policy_revision`：
+**批准处理器。** 在[模板联调](tenon.md#装配和授权示例)中，登录后从在线列表核对 `example.text_count.main`、版本、输入和输出。用户明确批准当前全部输入后，向 `PUT /users/me/module-grants/example.text_count.main` 提交以下 UTF-8 JSON。将示例修订换为刚展示的在线项 `policy_revision`：
 
 ```json
 {"base_policy_revision":"1111111111111111111111111111111111111111111111111111111111111111","confirm_inputs":true}
@@ -38,7 +38,7 @@
 
 **离线撤销。** 从 `GET /users/me/module-grants` 重新读取本人授权，按该项修订提交 `DELETE /users/me/module-grants/{module_id}?base_policy_revision=…`。成功 `204`；无本人授权 `404`，修订冲突 `409`。处理器撤权取消本人的排队和运行任务；App 撤权停用并清空权限和外发范围。两者都不删除原件、已发布记录或 App 私有分区。已合法交付的字节无法追回。
 
-**冲突与结果未知。** 在线修订和撤销修订不能互换。即使软件版本相同，重新绑定也必须重读在线目录。离线批准返回 `503`；超时或 `409` 先重新读取，不能自动套用新修订提交旧批准。已知任务 ID 时优先 `GET /processing/{processing_id}` 核对本人历史；`latest=null`、成功零条和 `rejected` 分别展示。只有符合条件的 `failed` 批次可由用户显式重试；主动重处理是新批次。见[批次、重试和重发](../../API-Standard.md#处理任务)与[失联处理](live-tasks.md)。
+**冲突与结果未知。** 在线修订和撤销修订不能互换。即使软件版本相同，重新绑定也必须重读在线目录。离线批准返回 `503`；超时或 `409` 先重新读取，不能自动套用新修订提交旧批准。已知任务 ID 时优先 `GET /processing/{processing_id}` 核对本人历史；`GET /processing` 无匹配批次（`items=[]`）、成功零条和 `rejected` 分别展示。只有符合条件的 `failed` 批次可由用户显式重试；主动重处理是新批次。见[批次、重试和重发](../../API-Standard.md#处理任务)与[失联处理](live-tasks.md)。
 
 ## 旧状态迁入
 

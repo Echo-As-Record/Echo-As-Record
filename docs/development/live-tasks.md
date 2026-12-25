@@ -41,7 +41,7 @@ Core 0.9.0 在 Tenon 下运行真实处理器调度器。单独启动 HTTP 时�
 4. 可以先 `verify({handle,size,sha256})`（返回 `{"verified":true}`），或直接在 `complete` 交付原件的实际长度及 SHA-256 小写摘要。内联结果为 `complete({handle,size,sha256,records})`，包括成功零条。分块用 `stage({handle,index,records})`，从零连续提交，每块取得 `{index,count,receipt}`；最终改用 `complete({handle,size,sha256,chunks,count,receipt})`，携带末块回执。两种提交方式不可混用。
 5. 不适用的输入用 `reject({handle,reason,message})`；计算或基础设施故障用 `fail({handle,reason})`，例如 `processor-failed`、`invalid-result`、`interrupted`。`complete` 和 `reject` 返回 `{"received":true}` 仅表示已收悉；结果未知时不得补发第二种终态，用户通过历史核对。
 
-处理器无权直接领取或指定数据。客户端仅以本人身份查询 `GET /api/dev0-2/processing/{processing_id}` 或 `GET /api/dev0-2/raw-data/{raw_data_id}/processing/{processor_id}`（返回 `latest`）。后者的 `POST` 使用 `request_id`、在线项 `policy_revision` 和 `retry_processing_id`。`null` 表示新批次，只有同一模块及软件版本、同一有效授权下的新通道失败批次可显式重试；打回不是失败。相同请求超时重发不产生第二次执行，换绑先重读，不自动重发旧意图。
+处理器无权直接领取或指定数据。客户端仅以本人身份查询 `GET /api/dev0-2/processing/{processing_id}` 或 `GET /api/dev0-2/processing`（返回 `items`、`next_cursor`，按 `raw_data_id`、`processor` 筛选后取 `limit=1` 得最新创建批次）。`POST /api/dev0-2/processing` 使用 `raw_data_id`、`processor`、`request_id`、在线项 `policy_revision` 和 `retry_processing_id`。`null` 表示新批次，只有同一模块及软件版本、同一有效授权下的新通道失败批次可显式重试；打回不是失败。相同请求超时重发不产生第二次执行，换绑先重读，不自动重发旧意图。
 
 ## 分块暂存与发布
 

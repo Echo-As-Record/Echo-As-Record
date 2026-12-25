@@ -173,7 +173,8 @@ def running(cli: list[str]) -> Generator[Console]:
 def wait_task(client: httpx2.Client, url: str, state: str) -> Frame:
     deadline = time.monotonic() + 12
     while True:
-        task = client.get(url).raise_for_status().json()["latest"]
+        items = client.get(url).raise_for_status().json()["items"]
+        task = items[0] if items else None
         if task and task["status"] == state:
             return task
         if time.monotonic() >= deadline:
@@ -205,7 +206,7 @@ def upload(client: httpx2.Client, payload: bytes) -> str:
             response.status_code == code
             and response.json()["sha256"] == source["sha256"]
         )
-    return f"{path}/processing/{PROCESSOR}"
+    return f"{API}/processing?raw_data_id={source['id']}&limit=1&processor={PROCESSOR}"
 
 
 def exercise(cli: list[str], port: int, instance: str) -> None:
@@ -227,7 +228,10 @@ def exercise(cli: list[str], port: int, instance: str) -> None:
             policy = processor_access(client, PROCESSOR, True)
             assert policy["granted_inputs"]
             for path in (invisible, disabled):
-                assert client.get(path).raise_for_status().json() == {"latest": None}
+                assert client.get(path).raise_for_status().json() == {
+                    "items": [],
+                    "next_cursor": None,
+                }
             queued = upload(client, payload)
             completed = wait_task(client, queued, "succeeded")
             assert completed["result_count"] == 2 and completed["attempts"] == 1
@@ -304,7 +308,7 @@ def exercise(cli: list[str], port: int, instance: str) -> None:
                 "base_policy_revision": policy["policy_revision"],
                 "confirm_inputs": True,
             }
-            access_url = f"{API}/modules/{PROCESSOR}/access"
+            access_url = f"{API}/users/me/module-grants/{PROCESSOR}"
             assert client.put(access_url, json=stale).status_code == 503
             host.command(f"grant {CORE} consume {SERVICE}")
             restored = wait_module(
@@ -312,7 +316,10 @@ def exercise(cli: list[str], port: int, instance: str) -> None:
             )
             assert restored["granted_inputs"]
             assert client.put(access_url, json=stale).status_code == 409
-            assert client.get(revoked).raise_for_status().json() == {"latest": None}
+            assert client.get(revoked).raise_for_status().json() == {
+                "items": [],
+                "next_cursor": None,
+            }
             assert (
                 wait_task(client, upload(client, payload), "succeeded")["attempts"] == 1
             )
@@ -341,7 +348,10 @@ def exercise(cli: list[str], port: int, instance: str) -> None:
             assert wait_task(client, queued, "succeeded") == completed
             assert wait_module(client, PROCESSOR)["granted_inputs"]
             for path in (invisible, disabled, revoked, stopped):
-                assert client.get(path).raise_for_status().json() == {"latest": None}
+                assert client.get(path).raise_for_status().json() == {
+                    "items": [],
+                    "next_cursor": None,
+                }
             host.command(f"disable {PROCESSOR}")
             assert "Graceful" in host.wait(PROCESSOR, "Stopped")
             host.command(f"disable {CORE}")
@@ -378,8 +388,10 @@ def exercise_failure(cli: list[str], port: int, instance: str, gate: Path) -> No
             "request_id": str(uuid7()),
             "policy_revision": current["policy_revision"],
             "retry_processing_id": failed["id"],
+            "raw_data_id": failed["raw_data_id"],
+            "processor": PROCESSOR,
         }
-        client.post(url, json=retry).raise_for_status()
+        client.post(API + "/processing", json=retry).raise_for_status()
         deadline = time.monotonic() + 8
         while not (gate / "reading").is_file():
             if time.monotonic() > deadline:
@@ -427,9 +439,11 @@ def core_only(cli: list[str], port: int, instance: str) -> None:
         assert client.get("/info").raise_for_status().json()["instance_id"] == instance
         account(client, "empty")
         assert client.get(API + "/modules").raise_for_status().json() == {"modules": []}
-        path = upload(client, b"[1,2]").split("/processing/")[0]
-        assert client.get(path + "/file").raise_for_status().content == b"[1,2]"
+        feed = upload(client, b"[1,2]")
         (record,) = client.get(API + "/records").raise_for_status().json()["items"]
+        path = f"{API}/raw-data/{record['raw_data_id']}"
+        assert client.get(feed).raise_for_status().json()["items"] == []
+        assert client.get(path + "/file").raise_for_status().content == b"[1,2]"
         assert record["type"] == "base" and record["processing_id"] is None
         print("只安装 Core：空目录、注册登录、原件回读和唯一基础记录通过。", flush=True)
 

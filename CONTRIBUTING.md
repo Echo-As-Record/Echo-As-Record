@@ -101,7 +101,7 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/ear-openapi-$(date +%Y%m%
 
 ## 应用目录与路由
 
-从 [App 描述](src/ear_core/modules/description.py)、[在线目录](src/ear_core/modules/catalog.py)和[持久角色](src/ear_core/role_storage.py)进入，再看[账号授权与分区](src/ear_core/modules/access.py)、[资源及调用路由](src/ear_core/modules/api.py)和[网关上下文](src/ear_core/gateway/calls.py)。授权修订与应用绑定修订不可混用；外发范围要按完整定义匹配，撤权不得删除私有分区。按[应用联调](docs/development/apps.md)用[合成 App](tests/fixtures/app/probe.py)验证真实进程和账号隔离。
+从 [App 描述](src/ear_core/modules/description.py)、[在线目录](src/ear_core/modules/catalog.py)和[持久角色](src/ear_core/role_storage.py)进入，再看[账号授权与分区](src/ear_core/modules/access.py)、[资源及调用路由](src/ear_core/modules/api.py)和[网关上下文](src/ear_core/gateway/calls.py)。授权修订与应用契约指纹不可混用；外发范围要按完整定义匹配，撤权不得删除私有分区。按[应用联调](docs/development/apps.md)用[合成 App](tests/fixtures/app/probe.py)验证真实进程和账号隔离。
 
 ## 提交前验收
 

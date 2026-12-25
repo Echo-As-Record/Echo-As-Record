@@ -11,6 +11,7 @@ from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import MagicMock, patch
 from uuid import uuid7
 
+from src.ear_core.common import API_PREFIX
 from src.ear_core.database import Database
 from src.ear_core.processing.context import WINDOW
 from src.ear_core.processing.live_context import LiveContext
@@ -330,10 +331,10 @@ class AudioDatabaseTest(LiveCase):
         self.enable()
         self.upload(meta=source, status=200)
         self.assertIsNone(self.lane.run.claim(self.db))
-        self.assertIsNone(
+        self.assertFalse(
             self.client.get(path, headers=self.headers)
             .raise_for_status()
-            .json()["latest"]
+            .json()["items"]
         )
 
     def test_wrong_type_format_and_media_are_not_claimed(self) -> None:
@@ -343,18 +344,21 @@ class AudioDatabaseTest(LiveCase):
             {"media_type": "audio/ogg"},
             {"type": "imu"},
         ):
-            path = self.upload(meta=metadata(PAYLOAD) | extra)
-            self.assertIsNone(
+            source = metadata(PAYLOAD) | extra
+            path = self.upload(meta=source)
+            self.assertFalse(
                 self.client.get(path, headers=self.headers)
                 .raise_for_status()
-                .json()["latest"]
+                .json()["items"]
             )
             response = self.client.post(
-                path,
+                API_PREFIX + "/processing",
                 headers=self.headers,
                 json={
                     "request_id": str(uuid7()),
                     "policy_revision": self.revision(),
+                    "raw_data_id": source["id"],
+                    "processor": NAME,
                     "retry_processing_id": None,
                 },
             )

@@ -24,7 +24,7 @@ from .models import AccessChange, AppGrant, AppModule, Permission, Scope
 DISABLED = ErrorDefinition("module-disabled", "此账号尚未启用该模块", 403)
 DENIED = ErrorDefinition("permission-denied", "当前账号未授予所需权限", 403)
 STALE_POLICY = ErrorDefinition("policy-conflict", "授权设置已变化，请重新读取", 409)
-STALE_APP = ErrorDefinition("app-revision-mismatch", "应用绑定已变化，请重新加载", 409)
+STALE_APP = ErrorDefinition("app-revision-mismatch", "应用契约已变化，请重新加载", 409)
 UNAVAILABLE = ErrorDefinition("service-unavailable", "指定应用服务暂不可用", 503)
 
 
@@ -53,8 +53,8 @@ class Access:
     def grant(
         self, db: Database, user: int, name: str, app: Application | None = None
     ) -> AppGrant:
-        # 每次准入独立生成修订；离线撤销则使用不依赖绑定的另一种表单。
-        binding = app.revision if app else None
+        # 在线批准绑定本次准入代与能力；离线撤销不依赖当前运行实例。
+        binding = f"{app.generation}:{app.revision}" if app else None
         context = (
             f"app-access-v1:{db.instance_id}:{user}:{name}:{self.revision}:{binding}"
         )
@@ -66,7 +66,6 @@ class Access:
                 db.cursor_key, context.encode(), "sha256"
             ).hex(),
             granted_permissions=list(self.permissions),
-            granted_scope_ids=[s.id for s in self.scopes],
             granted_scopes=list(self.scopes),
         )
 
@@ -160,7 +159,7 @@ def admit(db: Database, app: Application, current: Callable[[], bool]) -> None:
                     ),
                 )
         if not current():
-            raise ApiError(STALE_APP)
+            raise ApiError(UNAVAILABLE)
 
 
 def change_policy(
@@ -240,5 +239,5 @@ def change_policy(
             ),
         )
         if not current():
-            raise ApiError(STALE_APP)
+            raise ApiError(STALE_POLICY)
         return Access(change.enabled, subject, updated, permissions, approved)

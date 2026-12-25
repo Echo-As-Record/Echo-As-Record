@@ -26,6 +26,7 @@ from .processing.runtime import ProcessorRuntime
 from .raw_data.api import router as raw_router
 from .records.api import router as record_router
 
+LEGACY_DATA_VERSION = "dev0-1"
 MOCK_INSTANCE_ID = UUID("019f24f4-3000-7c9d-8cfe-0c28ea8fbc24")
 core = APIRouter(tags=["核心"])
 
@@ -40,7 +41,7 @@ class InfoResponse(BaseModel):
         description="服务端软件版本，不用于协议协商。", examples=[SERVER_VERSION]
     )
     api_versions: list[str] = Field(
-        description="支持的协议版本，顺序无关。客户端按自身偏好精确匹配。",
+        description="优先精确匹配 dev0-2。可选过渡版本 dev0-1 仅含账号、原始数据和记录。",
         examples=[[API_VERSION]],
     )
     mode: Literal["mock", "normal"] = Field(
@@ -60,7 +61,9 @@ def info(request: Request, response: Response) -> InfoResponse:
     return InfoResponse(
         instance_id=db.instance_id if db else MOCK_INSTANCE_ID,
         server_version=request.app.version,
-        api_versions=[API_VERSION],
+        api_versions=[API_VERSION, LEGACY_DATA_VERSION]
+        if request.app.state.legacy_data_api
+        else [API_VERSION],
         mode="normal" if db else "mock",
     )
 
@@ -80,6 +83,8 @@ def create_app(
     auth: AuthConfig,
     gateway: Gateway | None = None,
     runtime: ProcessorRuntime | None = None,
+    *,
+    legacy_data_api: bool = False,
 ) -> EarAPI:
     service = EarAPI(
         responses=problem_responses(),
@@ -93,6 +98,7 @@ def create_app(
         version=SERVER_VERSION,
     )
     service.state.database = db
+    service.state.legacy_data_api = db is not None and legacy_data_api
     service.state.on_upload = runtime.on_upload if runtime else None
     service.add_middleware(
         RequestLimits, upload_limit=db.max_upload_bytes if db else None
@@ -103,9 +109,20 @@ def create_app(
         prefix=API_PREFIX,
         responses=problem_responses(STORAGE_NOT_CONFIGURED) if not db else {},
     )
-    business.include_router(build_auth_router(auth))
-    business.include_router(raw_router)
-    business.include_router(record_router)
+    # 两个前缀只复用同一套基础处理器和认证并发限制。旧前缀永远不挂载应用、授权与任务。
+    data = APIRouter()
+    data.include_router(build_auth_router(auth))
+    data.include_router(raw_router)
+    data.include_router(record_router)
+    business.include_router(data)
+    if service.state.legacy_data_api:
+        legacy_prefix = f"/api/{LEGACY_DATA_VERSION}"
+        service.add_middleware(
+            RequestLimits,
+            upload_limit=db.max_upload_bytes if db else None,
+            prefix=legacy_prefix,
+        )
+        service.include_router(data, prefix=legacy_prefix, deprecated=True)
     if db and not gateway:
         gateway = Gateway(db, None, AppDirectory(db, None))
     business.include_router(
@@ -231,7 +248,14 @@ def main(argv: list[str] | None = None) -> None:
             return
         try:
             with db.writer() as owned:
-                serve(create_app(owned, config.auth), config.server)
+                serve(
+                    create_app(
+                        owned,
+                        config.auth,
+                        legacy_data_api=config.server.legacy_data_api,
+                    ),
+                    config.server,
+                )
         except psycopg.Error, InstanceChanged:
             parser.error("无法取得或维持实例写入资格，请核对现有服务")
         return

@@ -22,6 +22,7 @@ from tests.test_raw_api import ROOT, SAMPLE, UploadCase
 MODULES = "/api/dev0-2/modules"
 MINE = "/api/dev0-2/users/me/module-grants"
 RECORDS = "/api/dev0-2/records"
+PROCESSING = "/api/dev0-2/processing"
 
 
 class ProcessingTest(UploadCase):
@@ -48,7 +49,9 @@ class ProcessingTest(UploadCase):
                 )
             )
         )
-        self.latest = f"{self.path}/processing/{NAME}"
+        self.history = (
+            f"{PROCESSING}?raw_data_id={self.data['id']}&processor={NAME}&limit=1"
+        )
 
     def approve(self) -> str:
         (entry,) = (
@@ -58,7 +61,7 @@ class ProcessingTest(UploadCase):
         )
         return (
             self.client.put(
-                f"{MODULES}/{NAME}/access",
+                f"{MINE}/{NAME}",
                 headers=self.headers,
                 json={
                     "base_policy_revision": entry["policy_revision"],
@@ -98,17 +101,20 @@ class ProcessingTest(UploadCase):
         self.put(self.data).raise_for_status()
         approved = self.approve()
         self.assertEqual(self.put(self.data).status_code, 200)
-        self.assertIsNone(
-            self.client.get(self.latest, headers=self.headers).json()["latest"]
+        self.assertEqual(
+            self.client.get(self.history, headers=self.headers).json(),
+            {"items": [], "next_cursor": None},
         )
         self.assertIsNone(self.run1.claim(self.db))
 
         def request(key: str) -> Frame:
             return (
                 self.client.post(
-                    self.latest,
+                    PROCESSING,
                     headers=self.headers,
                     json={
+                        "processor": NAME,
+                        "raw_data_id": self.data["id"],
                         "request_id": key,
                         "policy_revision": approved,
                         "retry_processing_id": None,
@@ -164,7 +170,9 @@ class ProcessingTest(UploadCase):
             ).json()["items"],
         )
         self.assertEqual(
-            self.client.get(self.latest, headers=self.headers).json()["latest"]["id"],
+            self.client.get(self.history, headers=self.headers).json()["items"][0][
+                "id"
+            ],
             new["id"],
         )
 
@@ -176,7 +184,7 @@ class ProcessingTest(UploadCase):
         self.approve()
         self.assertFalse(self.publish(pending, ROW))
         self.assertEqual(
-            self.client.get(self.latest, headers=self.headers).json()["latest"][
+            self.client.get(self.history, headers=self.headers).json()["items"][0][
                 "status"
             ],
             "cancelled",
@@ -197,7 +205,7 @@ class ProcessingTest(UploadCase):
         second = raw()
         save(self.db, 2, second, BytesIO(SAMPLE), on_create=schedule([self.run1]))
         self.assertIsNone(self.run1.claim(self.db))
-        self.assertEqual(self.client.get(self.latest, headers=auth).status_code, 404)
+        self.assertEqual(self.client.get(self.history, headers=auth).status_code, 404)
         self.assertEqual(
             self.client.get(f"{ROOT}/{second.id}", headers=self.headers).status_code,
             404,

@@ -8,6 +8,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as midnight
 from typing import cast
+from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import TypeAdapter
@@ -69,6 +70,7 @@ class Context:
     call: AppCall = field(repr=False)
     policy: str
     binding: str
+    generation: UUID
     need: Needs
     deadline: float
     instance: str | None = None
@@ -100,7 +102,8 @@ def _admit(entry: Entry, call: AppCall) -> Needs:
         permissions: list[Permission] = [
             p for p in need.permissions if p not in entry.module.granted_permissions
         ]
-        scopes = [s for s in need.scope_ids if s not in entry.module.granted_scope_ids]
+        granted = {scope.id for scope in entry.module.granted_scopes}
+        scopes = [s for s in need.scope_ids if s not in granted]
         if permissions or scopes:
             hint = Missing(
                 app_id=call.app_id,
@@ -156,7 +159,7 @@ class Gateway:
             and time.monotonic() < ctx.deadline
             and self.link is not None
             and self.directory.active(
-                ctx.call.app_id, ctx.call.app_revision, ctx.binding
+                ctx.call.app_id, ctx.call.app_revision, ctx.binding, ctx.generation
             )
             and self.link.select(*ctx.target) == ctx.binding
         )
@@ -178,6 +181,7 @@ class Gateway:
             call,
             entry.module.policy_revision,
             binding,
+            entry.app.generation,
             need,
             time.monotonic() + 10,
         )

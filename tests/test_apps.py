@@ -104,14 +104,28 @@ class AppContractTest(TestCase):
         schema = app.openapi()
         for path in (
             MODULES,
-            MODULES + "/{module_id}/access",
+            GRANTS + "/{module_id}",
             MODULES + "/{module_id}/resources/{app_revision}/{key}",
             GRANTS,
             CALL,
         ):
             for operation in schema["paths"][path].values():
                 self.assertTrue(operation["security"])
+        self.assertNotIn(MODULES + "/{module_id}/access", schema["paths"])
+        self.assertEqual(
+            set(schema["paths"][GRANTS + "/{module_id}"]), {"put", "delete"}
+        )
         models = schema["components"]["schemas"]
+        for name in ("AppModule", "AppGrant"):
+            fields = models[name]["properties"]
+            self.assertNotIn("availability", fields)
+            self.assertNotIn("granted_scope_ids", fields)
+            self.assertIn("granted_scopes", fields)
+        self.assertIn("granted_scope_ids", models["AccessChange"]["properties"])
+        for name in ("AppModule", "AppCall", "Missing"):
+            self.assertEqual(
+                models[name]["properties"]["app_revision"]["pattern"], "^[0-9a-f]{64}$"
+            )
         self.assertIn("permission_request", models["Problem"]["properties"])
         for name in ("AppModule", "AppGrant", "AppCall", "Missing"):
             self.assertFalse(
@@ -128,8 +142,11 @@ class AppContractTest(TestCase):
         data["pages"]["phone"]["id"] = "other"
         with self.assertRaises(ValueError):
             parse_app(BINDING, data)
-        body = request({"id": NAME, "app_revision": str(uuid7())})
+        body = request({"id": NAME, "app_revision": parsed.revision})
         AppCall.model_validate(body)
+        for invalid in (str(uuid7()), "a" * 63, "a" * 65, "A" * 64, "g" * 64, None):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                AppCall.model_validate(body | {"app_revision": invalid})
         with self.assertRaises(ValueError):
             AppCall.model_validate(body | {"installation_id": str(uuid7())})
         for key in (
@@ -152,6 +169,54 @@ class AppContractTest(TestCase):
                     )
                 with self.assertRaises(ValueError):
                     validate_output({"items": [{key: "hidden"}]})
+
+    def test_content_revision_depends_on_contract_not_admission_or_key_order(
+        self,
+    ) -> None:
+        data = sample()
+        first = parse_app(BINDING, data)
+        self.assertRegex(first.revision, r"^[0-9a-f]{64}$")
+        reordered = json.loads(json.dumps(data, sort_keys=True))
+        replacement = parse_app(Binding("replacement", NAME, "1.0", "1.0.0"), reordered)
+        self.assertEqual(first.revision, replacement.revision)
+        self.assertNotEqual(first.generation, replacement.generation)
+        for binding in (
+            Binding("b", "lab.other.main", "1.0", "1.0.0"),
+            Binding("b", NAME, "1.0", "1.0.1"),
+        ):
+            self.assertNotEqual(first.revision, parse_app(binding, data).revision)
+        page = data["pages"]["default"]
+        export = data["exports"][0]
+        changes: list[Object] = [
+            {"pages": {"default": page | {"title": "新标题"}}},
+            {"pages": {"default": page, "phone": page}},
+            {"exports": [export | {"needs": {}}]},
+            {"requested_permissions": ["records.read", "model.invoke"]},
+            {"icon_base64": base64.b64encode(icon()).decode()},
+        ]
+        for change in changes:
+            with self.subTest(change=change):
+                self.assertNotEqual(
+                    first.revision, parse_app(BINDING, data | change).revision
+                )
+        scope = {
+            "id": "one",
+            "target": "one.invalid",
+            "purpose": "test",
+            "categories": ["records"],
+        }
+        data["requested_permissions"].append("data.egress")
+        data["egress_scopes"] = [scope]
+        scoped = parse_app(BINDING, data)
+        for patch_scope in (
+            {"target": "two.invalid"},
+            {"purpose": "other"},
+            {"categories": ["metadata"]},
+        ):
+            changed = parse_app(
+                BINDING, data | {"egress_scopes": [scope | patch_scope]}
+            )
+            self.assertNotEqual(scoped.revision, changed.revision)
 
     def test_reject_identity_paths_invalid_icons_permissions_and_routes(self) -> None:
         data = sample()
@@ -207,7 +272,7 @@ class DiscoveryTest(IsolatedAsyncioTestCase):
     async def test_no_fallback_or_transient_role_revival(self) -> None:
         self.link.refresh(view(1, provider()))
         await self.visible()
-        old = self.admit.call_args.args[1].revision
+        old = self.admit.call_args.args[1]
         self.call.assert_awaited_once_with(
             "bound", "describe", {}, target=("ear.app", NAME, "1.0"), timeout_ms=5000
         )
@@ -217,7 +282,15 @@ class DiscoveryTest(IsolatedAsyncioTestCase):
         self.link.refresh(view(2, service="ear.collector"))
         self.assertFalse(self.directory.contains(NAME))
         await self.visible()
-        self.assertFalse(self.directory.active(NAME, old, "bound"))
+        new = self.admit.call_args.args[1]
+        self.assertEqual(new.revision, old.revision)
+        self.assertNotEqual(new.generation, old.generation)
+        self.assertFalse(
+            self.directory.active(NAME, old.revision, "bound", old.generation)
+        )
+        self.assertTrue(
+            self.directory.active(NAME, new.revision, "bound", new.generation)
+        )
         self.assertEqual(self.call.await_count, 2)
         self.link.refresh(view(2))
         self.assertFalse(self.directory.contains(NAME))
@@ -267,12 +340,78 @@ class DiscoveryTest(IsolatedAsyncioTestCase):
             self.assertTrue(second.exports[0].methods)
             self.assertEqual(first.policy_revision, second.policy_revision)
             (other,) = await self.directory.available(2)
+            self.assertEqual(other.app_revision, first.app_revision)
             self.assertNotEqual(other.policy_revision, first.policy_revision)
             self.link.refresh(view(2))
             self.assertEqual(await self.directory.available(1), [])
             (grant,) = await AppDirectory(self.db, None).grants(1)
             self.assertNotEqual(grant.policy_revision, first.policy_revision)
             self.assertEqual(grant.granted_permissions, ["records.read"])
+
+    async def test_readmission_invalidates_delegation_and_already_resolved_call(
+        self,
+    ) -> None:
+        self.db.instance_id = uuid7()
+        self.db.cursor_key = bytes(32)
+        saved = Access(True, uuid7(), uuid7(), ("records.read",))
+        self.enterContext(
+            patch("src.ear_core.modules.catalog.policy", return_value=saved)
+        )
+        self.link.refresh(view(1, provider()))
+        await self.visible()
+        entry = await self.directory.lookup(1, NAME)
+        gateway = Gateway(self.db, self.link, self.directory)
+        task = str(uuid7())
+        call = AppCall.model_validate(
+            request(entry.module.model_dump())
+            | {
+                "method": "defer",
+                "arguments": {
+                    "stamp": "2026-12-17",
+                    "zone": "UTC",
+                    "id": None,
+                    "base_revision": None,
+                    "request_id": task,
+                },
+            }
+        )
+
+        async def answer(
+            binding: str, method: str, args: Object, **_kwargs: object
+        ) -> Object:
+            if method == "describe":
+                return sample()
+            await gateway.resolve(rpc("resolve", args))
+            permit = await gateway.resolve(
+                rpc(
+                    "begin_task",
+                    args
+                    | {
+                        "task_id": task,
+                        "start": "2026-12-17T00:00:00Z",
+                        "end": "2026-12-18T00:00:00Z",
+                    },
+                )
+            )
+            self.link.refresh(
+                view(1, provider(binding="conflict"), service="ear.collector")
+            )
+            self.link.refresh(view(2, service="ear.collector"))
+            await self.visible()
+            new = await self.directory.lookup(1, NAME)
+            self.assertEqual(new.app.binding.id, binding)
+            self.assertEqual(new.app.revision, call.app_revision)
+            # release_task 无需授权仍有效，但必须属于当前运行代，不能只检查绑定和内容。
+            auth = {"user_context": permit["task_context"], "task_id": task}
+            with self.assertRaises(Rejected):
+                await gateway.resolve(rpc("release_task", auth))
+            return {"status": 202, "body": {"task_id": task}}
+
+        self.call.side_effect = answer
+        with self.assertRaises(ApiError) as exc:
+            await gateway.forward(1, b"test", call)
+        self.assertEqual(exc.exception.definition.status, 503)
+        self.assertFalse(gateway.contexts)
 
     async def test_bad_provider_does_not_hide_another_or_retry_on_unrelated_refresh(
         self,
@@ -377,7 +516,7 @@ class ModuleTest(UploadCase):
         code: int = 200,
     ) -> Object:
         response = self.client.put(
-            self.url + "/access",
+            f"{GRANTS}/{NAME}",
             headers=self.headers,
             json={
                 "enabled": on,
@@ -401,7 +540,9 @@ class ModuleTest(UploadCase):
         entry = self.entry()
         self.assertFalse(entry["enabled"])
         self.assertEqual(self.grants(), [])
-        self.assertEqual(entry["availability"], "available")
+        self.assertNotIn("availability", entry)
+        self.assertNotIn("granted_scope_ids", entry)
+        self.assertRegex(entry["app_revision"], r"^[a-f0-9]{64}$")
         path = self.url + f"/resources/{entry['app_revision']}/default"
         self.assertEqual(self.client.get(path, headers=self.headers).status_code, 403)
         self.change(entry, False, ["records.read"], code=403)
@@ -455,11 +596,23 @@ class ModuleTest(UploadCase):
         self.assertIsNotNone(subject)
         self.connect(sample())
         next_entry = self.entry()
-        self.assertNotEqual(first["app_revision"], next_entry["app_revision"])
+        self.assertEqual(first["app_revision"], next_entry["app_revision"])
+        self.assertNotEqual(first["policy_revision"], next_entry["policy_revision"])
         self.assertEqual(next_entry["granted_permissions"], ["records.read"])
         self.change(first, True, [], code=409)
         path = self.url + f"/resources/{first['app_revision']}/default"
+        self.assertEqual(self.client.get(path, headers=self.headers).status_code, 200)
+        changed = sample()
+        changed["pages"]["default"]["title"] = "更新后的页面"
+        self.connect(changed)
+        self.assertNotEqual(first["app_revision"], self.entry()["app_revision"])
         self.assertEqual(self.client.get(path, headers=self.headers).status_code, 409)
+        self.assertEqual(
+            self.client.post(
+                CALL, headers=self.headers, json=request(first)
+            ).status_code,
+            409,
+        )
         self.connect(None)
         self.assertEqual(
             self.client.get(MODULES, headers=self.headers).json()["modules"], []
@@ -506,7 +659,8 @@ class ModuleTest(UploadCase):
         self.assertEqual(self.grants()[0]["granted_scopes"], [scope])
         self.connect(data | {"egress_scopes": [scope | {"target": "two.invalid"}]})
         self.connect(data)
-        self.assertEqual(self.entry()["granted_scope_ids"], [])
+        self.assertEqual(self.entry()["granted_scopes"], [])
+        self.assertNotIn("granted_scope_ids", self.grants()[0])
         self.assertEqual(self.entry()["granted_permissions"], ["records.read"])
         self.connect(
             sample()
@@ -533,14 +687,14 @@ class ModuleTest(UploadCase):
         )
         self.assertEqual(
             self.client.put(
-                self.url + "/access", headers=other, json=payload
+                f"{GRANTS}/{NAME}", headers=other, json=payload
             ).status_code,
             409,
         )
 
         def change(_: int) -> int:
             return self.client.put(
-                self.url + "/access", headers=self.headers, json=payload
+                f"{GRANTS}/{NAME}", headers=self.headers, json=payload
             ).status_code
 
         with ThreadPoolExecutor(2) as pool:
@@ -601,7 +755,7 @@ class ModuleTest(UploadCase):
             )
             self.assertEqual([m["id"] for m in items], sorted([NAME, name]))
             before = next(m for m in items if m["id"] == name)
-            url = f"{MODULES}/{name}/access"
+            url = f"{GRANTS}/{name}"
             approve = {
                 "base_policy_revision": before["policy_revision"],
                 "confirm_inputs": True,
@@ -612,8 +766,10 @@ class ModuleTest(UploadCase):
                 .json()
             )
             self.assertEqual(granted["role"], "processor")
-            endpoint = f"{self.path}/processing/{name}"
+            endpoint = "/api/dev0-2/processing"
+            source = {"raw_data_id": str(self.data["id"]), "processor": name}
             body = {
+                **source,
                 "request_id": str(uuid7()),
                 "policy_revision": granted["policy_revision"],
                 "retry_processing_id": None,
@@ -636,9 +792,9 @@ class ModuleTest(UploadCase):
                 params={"base_policy_revision": mine["policy_revision"]},
             ).raise_for_status()
             latest = (
-                client.get(endpoint, headers=self.headers)
+                client.get(endpoint, headers=self.headers, params=source | {"limit": 1})
                 .raise_for_status()
-                .json()["latest"]
+                .json()["items"][0]
             )
             self.assertEqual((latest["id"], latest["status"]), (job["id"], "cancelled"))
             self.assertEqual(
@@ -743,6 +899,7 @@ class ModuleTest(UploadCase):
             call,
             entry["policy_revision"],
             "b1",
+            self.portal.call(self.directory.lookup, 1, NAME).app.generation,
             Needs(permissions=["records.read"]),
             time.monotonic() + 30,
             "runtime",
@@ -780,6 +937,15 @@ class ModuleTest(UploadCase):
                 view(1, provider(binding="processor"), service="ear.processor")
             )
             self.link.refresh(view(2, service="ear.processor"))
+            async with asyncio.timeout(3):
+                while not self.directory.contains(NAME):
+                    await asyncio.sleep(0.005)
+            current = await self.directory.lookup(1, NAME)
+            self.assertEqual(current.app.binding.id, _binding)
+            self.assertEqual(current.app.revision, entry["app_revision"])
+            self.assertNotEqual(
+                current.module.policy_revision, entry["policy_revision"]
+            )
             with self.assertRaises(Rejected):
                 await self.gateway.resolve(rpc("resolve", args))
             return {"status": 200, "body": {}}

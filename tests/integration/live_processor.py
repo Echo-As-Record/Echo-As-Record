@@ -17,7 +17,6 @@ import httpx2
 from src.tenon_rpc import Frame
 from tests.integration.capabilities import (
     MINE,
-    MODULES,
     PREFIX,
     SERVICE,
     account,
@@ -78,11 +77,12 @@ def put(client: httpx2.Client, content: bytes) -> str:
             files={"file": ("sample.csv", content, "text/csv")},
         )
         assert result.status_code == code, result.status_code
-    return f"{url}/processing/{ID}"
+    return f"{PREFIX}/processing?raw_data_id={metadata['id']}&processor={ID}&limit=1"
 
 
 def latest(client: httpx2.Client, url: str) -> Frame | None:
-    return client.get(url).raise_for_status().json()["latest"]
+    items = client.get(url).raise_for_status().json()["items"]
+    return items[0] if items else None
 
 
 def wait(client: httpx2.Client, url: str, state: str) -> Frame:
@@ -149,7 +149,7 @@ def exercise(root: Path, tenon: Path, dsn: str) -> None:
             assert latest(c, prior) is None
             approved = (
                 c.put(
-                    f"{MODULES}/{ID}/access",
+                    f"{MINE}/{ID}",
                     json={
                         "confirm_inputs": True,
                         "base_policy_revision": entry["policy_revision"],
@@ -174,10 +174,12 @@ def exercise(root: Path, tenon: Path, dsn: str) -> None:
                 assert denied["failure"] is None and denied["result_count"] is None
                 assert (
                     c.post(
-                        path,
+                        PREFIX + "/processing",
                         json={
                             "request_id": str(uuid7()),
                             "retry_processing_id": denied["id"],
+                            "raw_data_id": denied["raw_data_id"],
+                            "processor": ID,
                             "policy_revision": approved["policy_revision"],
                         },
                     ).status_code
@@ -211,13 +213,16 @@ def exercise(root: Path, tenon: Path, dsn: str) -> None:
             retry = {
                 "request_id": str(uuid7()),
                 "retry_processing_id": interrupted["id"],
+                "raw_data_id": interrupted["raw_data_id"],
+                "processor": ID,
                 "policy_revision": new["policy_revision"],
             }
-            c.post(first, json=retry).raise_for_status()
+            c.post(PREFIX + "/processing", json=retry).raise_for_status()
             retried = wait(c, first, "succeeded")
             assert retried["id"] == interrupted["id"] and retried["attempts"] == 2
             assert (
-                c.post(first, json=retry).raise_for_status().json() == retried
+                c.post(PREFIX + "/processing", json=retry).raise_for_status().json()
+                == retried
                 and len(rows(c, retried)) == 1
             )
             held = put(c, b"hold")

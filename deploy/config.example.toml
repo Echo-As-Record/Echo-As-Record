@@ -1,6 +1,8 @@
 [server]
 host = "127.0.0.1"
 port = 8001
+# 仅旧客户端过渡期间按需启用：dev0-1 账号、原始数据、记录；无模块、授权或任务。
+# legacy_data_api = false
 
 [auth]
 registration_enabled = false    # 是否开启注册

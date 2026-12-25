@@ -64,7 +64,7 @@ class Entry:
     module: AppModule
     subject: UUID | None
 
-    def require(self, revision: UUID) -> None:
+    def require(self, revision: str) -> None:
         if self.app.revision != revision:
             raise ApiError(STALE_APP)
         if not self.module.enabled:
@@ -106,9 +106,14 @@ class AppDirectory:
     def contains(self, name: str) -> bool:
         return self._get(name) is not None
 
-    def active(self, name: str, revision: UUID, binding: str) -> bool:
+    def active(self, name: str, revision: str, binding: str, generation: UUID) -> bool:
         app = self._get(name)
-        return bool(app and app.revision == revision and app.binding.id == binding)
+        return bool(
+            app
+            and app.generation == generation
+            and app.revision == revision
+            and app.binding.id == binding
+        )
 
     async def _probe(self, probe: _Probe) -> None:
         from ..processing.consents import check_on_loop
@@ -230,7 +235,7 @@ class AppDirectory:
             check_on_loop(lambda: self._get(name) is app),
         )
         if self._get(name) is not app:
-            raise ApiError(STALE_APP)
+            raise ApiError(STALE_POLICY)
         return saved.project(self._db, user, app)
 
     async def revoke(self, user: int, name: str, revision: str) -> None:
@@ -242,11 +247,11 @@ class AppDirectory:
             raise ApiError(UNAVAILABLE)
         row = await asyncio.to_thread(policy, self._db, user, name, session)
         if self._get(name) is not app:
-            raise ApiError(STALE_APP)
+            raise ApiError(UNAVAILABLE)
         return Entry(app, row.project(self._db, user, app), row.subject)
 
     async def resource(
-        self, user: int, name: str, revision: UUID, key: str
+        self, user: int, name: str, revision: str, key: str
     ) -> bytes | Object:
         entry = await self.lookup(user, name)
         if revision != entry.app.revision:

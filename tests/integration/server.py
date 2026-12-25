@@ -35,7 +35,7 @@ def processor_access(client: httpx2.Client, processor: str, enabled: bool) -> Ob
         assert entry["role"] == "processor"
         return (
             client.put(
-                f"{API_PREFIX}/modules/{processor}/access",
+                f"{API_PREFIX}/users/me/module-grants/{processor}",
                 json={
                     "base_policy_revision": entry["policy_revision"],
                     "confirm_inputs": True,
@@ -162,7 +162,7 @@ def restart_check(root: Path, dsn: str, container: str) -> None:
         port = sock.getsockname()[1]
     config = root / "config.toml"
     config.write_text(
-        f"[server]\nport = {port}\n[auth]\nregistration_enabled = true\n"
+        f"[server]\nport = {port}\nlegacy_data_api = true\n[auth]\nregistration_enabled = true\n"
         f'[storage]\ndsn = {json.dumps(dsn)}\ndirectory = "files"\n',
         encoding="utf-8",
     )
@@ -199,16 +199,18 @@ def restart_check(root: Path, dsn: str, container: str) -> None:
     files = {"file": ("sample.wav", audio, "audio/wav")}
     account = {"username": "demo", "password": "synthetic-only"}
     with service(config, port, instance) as client:
-        registered = client.post(f"{prefix}/auth/register", json=account)
+        old = "/api/dev0-1"
+        assert client.get("/info").json()["api_versions"] == ["dev0-2", "dev0-1"]
+        registered = client.post(f"{old}/auth/register", json=account)
         assert registered.status_code == 201
         login = (
-            client.post(f"{prefix}/auth/login", json=account | {"device_id": device_id})
+            client.post(f"{old}/auth/login", json=account | {"device_id": device_id})
             .raise_for_status()
             .json()
         )
         assert login["user"] == registered.json()
         client.headers["Authorization"] = "Bearer " + login["access_token"]
-        result = client.put(path, data=data, files=files)
+        result = client.put(f"{old}/raw-data/{recording_id}", data=data, files=files)
         assert result.status_code == 201
         receipt = result.json()
         assert receipt == {
@@ -263,14 +265,20 @@ def restart_check(root: Path, dsn: str, container: str) -> None:
             data={"metadata": json.dumps(source)},
             files={"file": ("synthetic.json", fragment)},
         ).raise_for_status()
-        status = sample_path + "/processing/" + processor
-        queued = client.get(status).raise_for_status().json()["latest"]
-        assert queued is None
+        status = f"{prefix}/processing?raw_data_id={source['id']}&processor={processor}&limit=1"
+        queued = client.get(status).raise_for_status().json()["items"]
+        assert queued == []
 
+    # 关闭临时入口后，老上传与会话仍属于同一实例，新客户端重试不重复建档。
+    config.write_text(
+        config.read_text().replace("legacy_data_api = true", "legacy_data_api = false")
+    )
     docker("restart", container)
     wait_postgres(container)
     with service(config, port, instance) as client:
         client.headers["Authorization"] = "Bearer " + login["access_token"]
+        assert client.get("/info").json()["api_versions"] == ["dev0-2"]
+        assert client.get(old + "/users/me").status_code == 404
         assert (
             client.get(f"{prefix}/users/me").raise_for_status().json()
             == registered.json()
@@ -290,7 +298,7 @@ def restart_check(root: Path, dsn: str, container: str) -> None:
         retry = client.put(path, data=data, files=files)
         assert retry.status_code == 200 and retry.json() == receipt
         assert not client.get(f"{prefix}/modules").raise_for_status().json()["modules"]
-        assert client.get(status).raise_for_status().json()["latest"] == queued
+        assert client.get(status).raise_for_status().json()["items"] == queued
         (original,) = (
             client.get(records, params={"raw_data_id": source["id"]})
             .raise_for_status()

@@ -44,7 +44,13 @@ class Core:
         self.runtime = ProcessorRuntime(self.db, self.link)
         self.server = uvicorn.Server(
             uvicorn.Config(
-                create_app(self.db, config.auth, self.gateway, self.runtime),
+                create_app(
+                    self.db,
+                    config.auth,
+                    self.gateway,
+                    self.runtime,
+                    legacy_data_api=config.server.legacy_data_api,
+                ),
                 host=config.server.host,
                 port=config.server.port,
                 access_log=False,

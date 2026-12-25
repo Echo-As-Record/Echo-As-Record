@@ -1,4 +1,4 @@
-"""原始数据与记录共用的事件区间、稳定排序与游标。"""
+"""原始数据与记录的事件区间，以及时间与 ID 同向排序列表共用的游标。"""
 
 import hmac
 import json
@@ -48,31 +48,34 @@ class EventQuery(BaseModel):
 Collection = Literal["raw-data", "records"]
 
 
-def _sign(
-    key: bytes, user_id: int, collection: Collection, query: EventQuery, position: bytes
-) -> str:
-    # 只把排序位置和签名放在游标中。翻页可以调整页长，类型并集与传参顺序无关。
+def _event_scope(user_id: int, collection: Collection, query: EventQuery) -> bytes:
+    # 保留原件与记录的既有签名输入。翻页可调整页长，类型并集与传参顺序无关。
     filters = query.model_dump(mode="json", exclude={"limit", "cursor"})
     filters["type"] = sorted(set(query.type))
-    scope = json.dumps([collection, user_id, filters], sort_keys=True).encode()
+    return json.dumps([collection, user_id, filters], sort_keys=True).encode()
+
+
+def _sign(key: bytes, scope: bytes, position: bytes) -> str:
     signature = hmac.digest(key, scope + b"\0" + position, "sha256")
     return urlsafe_b64encode(position + signature).decode()
 
 
-def _position(
-    key: bytes, user_id: int, collection: Collection, query: EventQuery, cursor: str
-) -> tuple[datetime, UUID]:
+def encode_cursor(key: bytes, scope: bytes, at: datetime, row_id: UUID) -> str:
+    """游标只携带排序位置和签名；调用方提供绑定资源、账号与查询条件的作用域。"""
+    position = f"{_TIME.validate_python(at).isoformat()},{row_id}".encode()
+    return _sign(key, scope, position)
+
+
+def decode_cursor(key: bytes, scope: bytes, cursor: str) -> tuple[datetime, UUID]:
     if len(cursor) > 256 or not cursor.isascii():
         raise ApiError(INVALID_CURSOR)
     try:
         position = urlsafe_b64decode(cursor)[:-32]
         # 比较完整编码，同时拒绝宽松 Base64 解码接受的别名、额外字符等。
-        if not hmac.compare_digest(
-            cursor, _sign(key, user_id, collection, query, position)
-        ):
+        if not hmac.compare_digest(cursor, _sign(key, scope, position)):
             raise ApiError(INVALID_CURSOR)
-        timestamp, raw_id = position.decode().split(",")
-        return datetime.fromisoformat(timestamp), UUID(raw_id)
+        timestamp, row_id = position.decode().split(",")
+        return datetime.fromisoformat(timestamp), UUID(row_id)
     except ValueError:
         raise ApiError(INVALID_CURSOR) from None
 
@@ -123,10 +126,9 @@ def event_page(
         where.append(upper)
 
     direction, op = ("ASC", ">") if query.order == "asc" else ("DESC", "<")
+    scope = _event_scope(user_id, collection, query)
     if query.cursor is not None:
-        params["at"], params["id"] = _position(
-            db.cursor_key, user_id, collection, query, query.cursor
-        )
+        params["at"], params["id"] = decode_cursor(db.cursor_key, scope, query.cursor)
         where.append(f"({column}, id) {op} (%(at)s, %(id)s)")
     statement = (
         f"SELECT * FROM {table} WHERE {' AND '.join(where)} "
@@ -138,7 +140,5 @@ def event_page(
     cursor = None
     if len(rows) > query.limit:
         last = rows[query.limit - 1]
-        at = _TIME.validate_python(last[column])
-        position = f"{at.isoformat()},{last['id']}".encode()
-        cursor = _sign(db.cursor_key, user_id, collection, query, position)
+        cursor = encode_cursor(db.cursor_key, scope, last[column], last["id"])
     return rows[: query.limit], cursor
