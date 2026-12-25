@@ -220,9 +220,10 @@ def _change(
                 "SELECT pg_advisory_xact_lock_shared(hashtext('ear.processor'), hashtext(%s))",
                 (name,),
             )
-        # 首次授权没有可锁行，按当前账号串行化，保留撤销后的空行防止旧表单重新生效。
+        # 首次授权没有可锁行。按账号串行化但不阻塞结果外键的 KEY SHARE，
+        # 否则持有策略锁的发布事务与等待策略锁的撤权事务会互相等待。
         if not conn.execute(
-            "SELECT id FROM users WHERE id=%s FOR UPDATE", (user,)
+            "SELECT id FROM users WHERE id=%s FOR NO KEY UPDATE", (user,)
         ).fetchone():
             raise ApiError(NOT_FOUND)
         key = (user, name)

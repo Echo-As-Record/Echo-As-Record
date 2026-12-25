@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
 from threading import Barrier, Event
 from time import monotonic, sleep
 from unittest.mock import Mock, patch
@@ -18,9 +19,14 @@ from src.ear_core.processing import consents
 from src.ear_core.processing.capabilities import DescribedProcessor, parse_description
 from src.ear_core.processing.consent_migration import migrate_processor_grants
 from src.ear_core.processing.consents import admit_processor, consent_router
+from src.ear_core.processing.live_tasks import LiveRun, migrate_live_tasks, schedule
+from src.ear_core.processing.outcomes import complete
+from src.ear_core.raw_data.storage import save
 from src.tenon_rpc import Frame
 from tests.support import DatabaseTest
 from tests.test_auth import ACCOUNT, CREDENTIALS, bearer
+from tests.test_live_tasks import raw
+from tests.test_raw_api import SAMPLE
 
 PREFIX = "/api/dev0-2"
 MODULES = PREFIX + "/modules"
@@ -289,3 +295,62 @@ class ProcessorConsentTest(DatabaseTest):
         self.assertEqual(
             [rule["type"] for rule in self.mine()[0]["granted_inputs"]], ["imu"]
         )
+
+    def test_publication_already_holding_policy_lock_can_finish_before_revoke(
+        self,
+    ) -> None:
+        with self.db.connect() as conn:
+            migrate_live_tasks(conn)
+        self.approve(self.directory()[0]).raise_for_status()
+        grant = self.mine()[0]
+        run = LiveRun.start(self.online[ID], lambda: True)
+        save(self.db, 1, raw(), BytesIO(SAMPLE), on_create=schedule([run]))
+        attempt = run.claim(self.db)
+        assert attempt is not None
+        row: Frame = {
+            "started_at": "2026-12-17T10:00:00Z",
+            "ended_at": None,
+            "type": "reading",
+            "evidence": "computed",
+            "content": "合成结果",
+        }
+        locked = Event()
+        release = Event()
+        checks = 0
+
+        def gate() -> bool:
+            nonlocal checks
+            checks += 1
+            if checks == 2:  # 已锁策略、尚未为结果行检查用户外键
+                locked.set()
+                if not release.wait(6):
+                    raise AssertionError("publication stalled")
+            return True
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            publication = pool.submit(
+                complete, self.db, run, attempt, [row], verified=True, current=gate
+            )
+            try:
+                self.assertTrue(locked.wait(3))
+                revoke = pool.submit(self.revoke, grant)
+                end = monotonic() + 3
+                with self.db.connect() as conn:
+                    while not conn.execute("""SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+                        AND wait_event_type='Lock' AND query LIKE 'SELECT enabled,policy_revision,approved_inputs FROM processor_access%'""").fetchone():
+                        self.assertLess(monotonic(), end)
+                        conn.execute("SELECT pg_stat_clear_snapshot()")
+                        sleep(0.01)
+            finally:
+                release.set()
+            self.assertTrue(publication.result())
+            self.assertEqual(revoke.result().status_code, 204)
+        self.assertEqual(self.mine(), [])
+        with self.db.connect() as conn:
+            self.assertEqual(
+                conn.execute(
+                    "SELECT count(*) AS n FROM records WHERE processing_id=%s",
+                    (attempt.task.id,),
+                ).fetchone(),
+                {"n": 1},
+            )

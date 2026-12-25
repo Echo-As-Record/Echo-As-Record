@@ -31,11 +31,15 @@ from .tasks import Task, permitted, read_policy
 
 
 @dataclass(frozen=True)
-class Claim:
+class ClaimedTask:
     user_id: int
     task: Task
     claim_id: UUID
     policy_revision: UUID
+
+
+@dataclass(frozen=True)
+class Claim(ClaimedTask):
     delivery: tuple[UUID, UUID]
 
 
@@ -238,7 +242,7 @@ def validate_block(db: Database, claim: Claim, rows: Rows) -> int:
 
 def _insert(
     conn: Connection[DictRow],
-    claim: Claim,
+    claim: ClaimedTask,
     item: Result,
     content: str,
     timezone: str | None,
@@ -274,6 +278,28 @@ def finish(
     current: Callable[[], bool] | None = None,
 ) -> bool:
     """不为计算或等分块持锁。只在最后的事务中逐块写入，失败时连同成功状态一起回滚。"""
+
+    def authorize(conn: Connection[DictRow]) -> Processor | None:
+        processor = _authorized(conn, claim)
+        if (
+            processor
+            and isinstance(rows, Candidates)
+            and processor.spec.task_protocol != "1.1"
+        ):
+            return None
+        return processor
+
+    return publish(db, claim, rows, authorize, current)
+
+
+def publish(
+    db: Database,
+    claim: ClaimedTask,
+    rows: Rows | Candidates,
+    authorize: Callable[[Connection[DictRow]], Processor | None],
+    current: Callable[[], bool] | None,
+) -> bool:
+    """调用方按通道锁定并核验本次尝试；两种通道共享下面的全部发布校验和事务。"""
     batches: Iterable[Rows]
     if isinstance(rows, Candidates):
         batches = rows.batches(claim.claim_id)
@@ -288,10 +314,8 @@ def finish(
         batches = (rows,)
         expected = len(rows)
     with db.connect() as conn:
-        processor = _authorized(conn, claim)
-        if not processor or (
-            isinstance(rows, Candidates) and processor.spec.task_protocol != "1.1"
-        ):
+        processor = authorize(conn)
+        if not processor:
             return False
         raw = conn.execute(
             "SELECT timezone FROM raw_data WHERE user_id=%s AND id=%s",
