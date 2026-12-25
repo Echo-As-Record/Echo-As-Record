@@ -1,4 +1,4 @@
-"""通用执行资格：真实数据库与受控 RPC / 文件句柄，不加载第三方代码。"""
+"""2.0 回调与领取资格。用真实本地窗口、模拟服务和隔离测试库，不运行第三方代码。"""
 
 import asyncio
 import hashlib
@@ -6,268 +6,293 @@ import io
 import socket
 import time
 from dataclasses import replace
-from unittest.mock import patch
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import MagicMock, patch
 from uuid import uuid7
 
-from src.ear_core.modules.catalog import change_access, lookup
-from src.ear_core.modules.installation import register_processor
-from src.ear_core.modules.models import AccessChange
-from src.ear_core.processing.context import TaskContext, TaskLane
-from src.ear_core.processing.registry import TASK_SERVICE, executable_registrations
-from src.ear_core.processing.worker import (
-    authorized_source,
-    claim_next,
-    finish,
-    renew,
-    task_authorized,
-)
-from src.tenon_rpc import Frame, Link, Rejected
-from tests.test_processor_delivery import proof, staged
-from tests.test_raw_api import SAMPLE, UploadCase, capture
+from src.ear_core.database import Database
+from src.ear_core.processing.live_context import LiveContext
+from src.ear_core.processing.live_tasks import Attempt
+from src.ear_core.processing.outcomes import complete, history
+from src.ear_core.raw_data.models import RawData
+from src.tenon_rpc import Frame, Rejected
+from tests.live_support import NAME, PAYLOAD, LiveCase, accept, make_lane, metadata, rpc
+
+ROW: Frame = {
+    "type": "peak",
+    "evidence": "computed",
+    "started_at": "2026-12-17T10:00:00Z",
+    "ended_at": None,
+    "content": "合成结果",
+}
 
 
-class TaskContextTest(UploadCase):
-    def setUp(self) -> None:
-        super().setUp()
-        package = staged(self.base)
-        self.proof = proof(package)
-        self.installation, _ = register_processor(self.db, package)
-        (self.registration,) = executable_registrations(self.db)
-        self.processor = self.registration.processor
-        self.enable(True)
-        self.put(self.data).raise_for_status()
-        stale = replace(self.registration, revision=uuid7())
-        self.assertIsNone(claim_next(self.db, self.processor.id, expected=stale))
-        claim = claim_next(self.db, self.processor.id, expected=self.registration)
-        assert claim is not None
-        self.claim = claim
-        raw = authorized_source(self.db, claim)
-        assert raw is not None
-        self.raw = raw
-
-    def enable(self, enabled: bool) -> None:
-        entry = lookup(self.db, 1, self.installation)
-        change_access(
-            self.db,
-            1,
-            self.installation,
-            AccessChange(
-                enabled=enabled,
-                base_policy_revision=entry.policy_revision,
-                granted_permissions=[],
-            ),
+class CallbackTest(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.lane = make_lane(MagicMock(spec=Database), self.root)
+        attempt = MagicMock(spec=Attempt)
+        attempt.claim_id = uuid7()
+        raw = RawData.model_validate(
+            metadata(b"") | {"user_id": 1, "uploaded_at": "2026-12-17T10:00:01Z"}
         )
-
-    def context(self) -> TaskContext:
-        link = Link(asyncio.StreamReader())
-        p = self.processor
-        link.refresh(
-            {
-                "service": p.service,
-                "revision": 1,
-                "bindings": [{"provider": p.id, "version": "1.2", "id": "binding"}],
-            }
+        self.ctx = LiveContext(self.lane, attempt, raw)
+        self.lane.active = self.ctx
+        self.addAsyncCleanup(self.ctx.close)
+        self.enterContext(patch.object(self.ctx, "authorized", return_value=True))
+        self.validate = self.enterContext(
+            patch.object(self.ctx, "validate_rows", return_value=16)
         )
-        lane = TaskLane(self.db, link, p)
-        return lane.context(self.claim, "binding", self.raw)
-
-    def request(self, method: str, args: Frame, instance: str = "one") -> Frame:
-        return {
-            "service": TASK_SERVICE,
-            "version": "1.0",
-            "caller": {"module": self.processor.id, "instance": instance},
-            "method": method,
-            "arguments": args,
+        self.auth = await accept(self.ctx)
+        self.receipt = self.auth | {
+            "size": 0,
+            "sha256": hashlib.sha256(b"").hexdigest(),
         }
 
-    async def accept(self, ctx: TaskContext) -> Frame:
-        reply = await ctx.invoke(
-            self.request("accept", {"ticket": ctx.ticket, "proof": self.proof})
-        )
+    async def test_verified_empty_input_still_needs_matching_seal(self) -> None:
         self.assertEqual(
-            set(reply),
-            {
-                "handle",
-                "file_size_bytes",
-                "started_at",
-                "ended_at",
-                "timezone",
-                "type",
-                "format",
-                "media_type",
-            },
+            await self.ctx.invoke(rpc("verify", self.receipt)), {"verified": True}
         )
-        ctx.started.set()
-        return {"handle": reply["handle"]}
+        part = rpc("stage", self.auth | {"index": 0, "records": [ROW]})
+        left, right = await asyncio.gather(self.ctx.invoke(part), self.ctx.invoke(part))
+        self.assertEqual(left, right)
+        self.validate.assert_called_once_with([ROW])
+        self.assertEqual(list(self.root.iterdir()), [])
+        body = self.receipt | {"chunks": 1, "count": 1, "receipt": left["receipt"]}
+        with self.assertRaises(Rejected):
+            await self.ctx.invoke(rpc("complete", body | {"records": []}))
+        self.assertTrue(self.ctx.done.is_set())
+        self.assertIsNone(self.ctx.rows)
+        with self.assertRaises(Rejected):
+            await self.ctx.invoke(rpc("complete", body))
 
-    def test_identity_delivery_and_one_shot(self) -> None:
-        self.assertTrue(task_authorized(self.db, self.claim, self.proof))
-        self.assertFalse(
-            task_authorized(
-                self.db,
-                replace(self.claim, delivery=(self.installation, uuid7())),
-                self.proof,
-            )
-        )
-
-        async def run() -> None:
-            ctx = self.context()
-            ticket = {"ticket": ctx.ticket, "proof": self.proof}
-            base = self.request("accept", ticket)
-            for bad in (
-                base | {"caller": {"module": "lab.wrong.main", "instance": "one"}},
-                base | {"service": "ear.processing"},
-                base | {"version": "2.0"},
-                self.request("accept", ticket | {"proof": "0" * 64}),
-                self.request("accept", ticket | {"source": "other"}),
-            ):
-                with self.assertRaises(Rejected):
-                    await ctx.invoke(bad)
-            auth = await self.accept(ctx)
-            for bad in (
-                base,
-                self.request("check", auth, "two"),
-                self.request("check", auth | {"user_id": 1}),
-                self.request("recognize", auth),
-                self.request("next", auth | {"offset": True}),
-            ):
-                with self.assertRaises(Rejected):
-                    await ctx.invoke(bad)
-            # 即使宿主选到了 1.1 提供者，1.0 处理器仍然只能使用原来的方法集合。
-            with self.assertRaises(Rejected):
-                await ctx.invoke(
-                    self.request("stage", auth | {"index": 0, "records": [{}]})
-                    | {"version": "1.1"}
+    async def test_conflicting_replay_invalidates_whole_attempt(self) -> None:
+        await self.ctx.invoke(rpc("stage", self.auth | {"index": 0, "records": [ROW]}))
+        with self.assertRaises(Rejected):
+            await self.ctx.invoke(
+                rpc(
+                    "stage",
+                    self.auth
+                    | {"index": 0, "records": [ROW | {"content": "其他结果"}]},
                 )
-            self.assertIsNone(ctx.staged)
-            self.assertEqual(await ctx.invoke(self.request("check", auth)), {})
-            ctx.link.refresh(
-                {"service": self.processor.service, "revision": 2, "bindings": []}
             )
-            self.assertFalse(ctx.current())
-            with self.assertRaises(Rejected):
-                await ctx.invoke(self.request("heartbeat", auth))
+        self.assertEqual(self.ctx.failure, "invalid-result")
+        with self.assertRaises(Rejected):
+            await self.ctx.invoke(
+                rpc(
+                    "reject",
+                    self.auth | {"reason": "invalid-input", "message": "无效输入"},
+                )
+            )
+        self.assertIsNone(self.ctx.refusal)
 
-        asyncio.run(run())
+    async def test_two_simultaneous_terminal_callbacks_only_one_wins(self) -> None:
+        replies = await asyncio.gather(
+            self.ctx.invoke(rpc("complete", self.receipt | {"records": []})),
+            self.ctx.invoke(
+                rpc("reject", self.auth | {"reason": "empty", "message": "空输入"})
+            ),
+            return_exceptions=True,
+        )
+        self.assertEqual(replies.count({"received": True}), 1)
+        self.assertEqual(sum(isinstance(reply, Rejected) for reply in replies), 1)
+        self.assertNotEqual(self.ctx.refusal is None, self.ctx.rows is None)
 
-    def test_revoke_after_window_issued(self) -> None:
-        async def run() -> None:
-            ctx = self.context()
-            auth = await self.accept(ctx)
-            window = await ctx.invoke(self.request("next", auth | {"offset": 0}))
-            self.enable(False)
-            self.enable(True)
-            local, remote = socket.socketpair()
-            with local, remote:
-                local.setblocking(False)
-                remote.sendall(bytes.fromhex(window["key"]))
-                source = io.BytesIO(SAMPLE)
-                await ctx.deliver(local, source)
-                self.assertEqual(source.tell(), 0)
-                self.assertTrue(ctx.closed)
-                self.assertEqual(ctx.position, 0)
-            self.assertFalse(finish(self.db, self.claim, []))
+    async def test_failed_start_does_not_release_waiting_callback(self) -> None:
+        self.ctx.started.clear()
+        pending = asyncio.create_task(
+            self.ctx.invoke(rpc("stage", self.auth | {"index": 0, "records": [ROW]}))
+        )
+        await asyncio.sleep(0)
+        self.assertFalse(pending.done())
+        await self.ctx.close()
+        with self.assertRaises(Rejected):
+            await pending
+        self.validate.assert_not_called()
+        self.assertIsNone(self.ctx.staged)
 
-        asyncio.run(run())
+
+class LiveCallbackTest(LiveCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.attempt = self.begin()
+
+    def test_revoke_and_reapprove_after_window_issued(self) -> None:
+        ctx = self.context(self.attempt)
+        auth = self.portal.call(accept, ctx)
+        window = self.portal.call(ctx.invoke, rpc("next", auth | {"offset": 0}))
+        self.revoke()
+        self.enable()
+        local, remote = socket.socketpair()
+        with local, remote:
+            local.setblocking(False)
+            remote.sendall(bytes.fromhex(window["key"]))
+            source = io.BytesIO(PAYLOAD)
+            self.portal.call(ctx.deliver, local, source)
+            self.assertEqual(source.tell(), 0)
+            self.assertTrue(ctx.closed)
+            self.assertEqual(ctx.position, 0)
+        self.assertFalse(
+            complete(
+                self.db,
+                self.lane.run,
+                self.attempt,
+                [],
+                verified=True,
+                current=lambda: True,
+            )
+        )
 
     def test_renewal_has_a_hard_deadline_and_no_algorithm_progress(self) -> None:
-        async def run() -> None:
-            ctx = self.context()
-            auth = await self.accept(ctx)
-            ctx.last_progress -= 600
-            ctx.deadline = time.monotonic() + 10
-            self.assertEqual(await ctx.invoke(self.request("heartbeat", auth)), {})
-            with self.db.connect() as conn:
-                row = conn.execute(
-                    "SELECT extract(epoch FROM lease_until-clock_timestamp()) AS ttl FROM processing_tasks WHERE id=%s",
-                    (self.claim.task.id,),
-                ).fetchone()
-                assert row
-                self.assertTrue(0 < row["ttl"] <= 10)
-            ctx.deadline = time.monotonic() - 1
-            self.assertFalse(renew(self.db, self.claim, lambda: True, ctx.deadline))
-            with self.assertRaises(Rejected):
-                await ctx.invoke(self.request("heartbeat", auth))
-            self.assertFalse(finish(self.db, self.claim, [], ctx.current))
-
-        asyncio.run(run())
-
-    def test_non_consumed_input_cannot_complete(self) -> None:
-        async def run() -> None:
-            ctx = self.context()
-            auth = await self.accept(ctx)
-            with self.assertRaises(Rejected):
-                await ctx.invoke(
-                    self.request(
-                        "complete",
-                        auth
-                        | {
-                            "size": len(SAMPLE),
-                            "sha256": hashlib.sha256(SAMPLE).hexdigest(),
-                            "records": [],
-                        },
-                    )
-                )
-            self.assertEqual(ctx.failure, "invalid-result")
-            self.assertIsNone(ctx.rows)
-
-        asyncio.run(run())
+        ctx = self.context(self.attempt)
+        auth = self.portal.call(accept, ctx)
+        ctx.last_progress -= 600
+        before = ctx.last_progress
+        ctx.deadline = time.monotonic() + 10
+        self.assertEqual(self.portal.call(ctx.invoke, rpc("heartbeat", auth)), {})
+        self.assertEqual(ctx.last_progress, before)
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT extract(epoch FROM lease_until-clock_timestamp()) AS ttl FROM processing_tasks WHERE id=%s",
+                (self.attempt.task.id,),
+            ).fetchone()
+            assert row
+            self.assertTrue(0 < row["ttl"] <= 10)
+        ctx.deadline = time.monotonic() - 1
+        self.assertFalse(self.portal.call(ctx.heartbeat))
+        with self.assertRaises(Rejected):
+            self.portal.call(ctx.invoke, rpc("heartbeat", auth))
 
     def test_invalid_start_does_not_publish(self) -> None:
-        async def run() -> None:
-            ctx = self.context()
-            lane = TaskLane(self.db, ctx.link, self.processor)
-            with patch.object(ctx.link, "call", return_value={"accepted": True}):
-                await lane.dispatch(self.claim, "binding")
-            self.assertIsNone(lane.active)
-            with self.db.connect() as conn:
-                task = conn.execute(
-                    "SELECT status,failure FROM processing_tasks WHERE id=%s",
-                    (self.claim.task.id,),
-                ).fetchone()
-                self.assertEqual(
-                    task, {"status": "failed", "failure": "invalid-result"}
-                )
-
-        asyncio.run(run())
+        with patch.object(self.lane.link, "call", return_value={"accepted": True}):
+            self.portal.call(self.lane.dispatch, self.attempt)
+        self.assertIsNone(self.lane.active)
+        task = history(self.db, 1, self.attempt.task.id)
+        self.assertEqual((task.status, task.failure), ("failed", "invalid-result"))
 
     def test_two_sources_same_account_cannot_swap_credentials(self) -> None:
-        payload = b"second source"
-        self.put(capture(payload), payload).raise_for_status()
-        second = claim_next(self.db, self.processor.id, expected=self.registration)
-        assert second is not None
-        raw = authorized_source(self.db, second)
-        assert raw is not None
-        self.assertEqual(second.user_id, self.claim.user_id)
-        self.assertNotEqual(raw.id, self.raw.id)
+        self.upload(b"second source")
+        second = self.take()
+        self.assertEqual(second.user_id, self.attempt.user_id)
+        self.assertNotEqual(second.task.raw_data_id, self.attempt.task.raw_data_id)
         swapped = replace(
-            self.claim, task=self.claim.task.model_copy(update={"raw_data_id": raw.id})
+            self.attempt,
+            task=self.attempt.task.model_copy(
+                update={"raw_data_id": second.task.raw_data_id}
+            ),
         )
-        self.assertFalse(task_authorized(self.db, swapped, self.proof))
-        self.assertIsNone(authorized_source(self.db, swapped))
-        self.assertFalse(finish(self.db, swapped, []))
+        for stale in (
+            swapped,
+            replace(self.attempt, user_id=2),
+            replace(self.attempt, run_id=uuid7()),
+        ):
+            with self.assertRaises(Rejected):
+                self.lane.source(stale)
+            self.assertFalse(
+                complete(
+                    self.db,
+                    self.lane.run,
+                    stale,
+                    [],
+                    verified=True,
+                    current=lambda: True,
+                )
+            )
+        left = self.context(self.attempt)
+        left_auth = self.portal.call(accept, left)
+        right = self.context(second)
+        right_auth = self.portal.call(accept, right)
+        self.assertNotEqual(left.endpoint, right.endpoint)
+        self.assertNotEqual(left.ticket, right.ticket)
+        self.assertNotEqual(left_auth, right_auth)
+        # 交还槽位后，先前尝试自己的句柄也失效；新尝试不能接受旧句柄。
+        for ctx, auth in (
+            (left, left_auth),
+            (right, left_auth),
+            (right, right_auth | {"handle": "other"}),
+        ):
+            for method, fields in (
+                ("next", {"offset": 0}),
+                ("complete", {"size": 0, "sha256": "0" * 64, "records": [ROW]}),
+            ):
+                with self.assertRaises(Rejected):
+                    self.portal.call(ctx.invoke, rpc(method, auth | fields))
+            self.assertIsNone(ctx.window)
+            self.assertFalse(ctx.done.is_set())
+        self.assertEqual(self.portal.call(right.invoke, rpc("check", right_auth)), {})
 
-        async def run() -> None:
-            left = self.context()
-            right = TaskContext(
-                self.db, left.link, second, "binding", raw, self.processor
-            )
-            first_access, second_access = await asyncio.gather(
-                self.accept(left), self.accept(right)
-            )
-            for ctx, other in ((left, second_access), (right, first_access)):
-                with self.assertRaises(Rejected):
-                    await ctx.invoke(self.request("next", other | {"offset": 0}))
-                with self.assertRaises(Rejected):
-                    await ctx.invoke(
-                        self.request(
+    def test_dispatch_streams_input_and_publishes_sealed_batch(self) -> None:
+        async def scenario() -> None:
+            async with asyncio.timeout(8), asyncio.TaskGroup() as group:
+
+                async def process(ctx: LiveContext, auth: Frame) -> None:
+                    await ctx.started.wait()
+                    window = await ctx.invoke(rpc("next", auth | {"offset": 0}))
+                    reader, writer = await asyncio.open_unix_connection(
+                        "\0" + window["endpoint"]
+                    )
+                    try:
+                        writer.write(bytes.fromhex(window["key"]))
+                        await writer.drain()
+                        data = await reader.read()
+                    finally:
+                        writer.close()
+                        await writer.wait_closed()
+                    self.assertEqual(data, PAYLOAD)
+                    part = await ctx.invoke(
+                        rpc("stage", auth | {"index": 0, "records": [ROW]})
+                    )
+                    reply = await ctx.invoke(
+                        rpc(
                             "complete",
-                            other | {"size": 0, "sha256": "0" * 64, "records": []},
+                            auth
+                            | {
+                                "size": len(data),
+                                "sha256": hashlib.sha256(data).hexdigest(),
+                                "chunks": 1,
+                                "count": 1,
+                                "receipt": part["receipt"],
+                            },
                         )
                     )
-                self.assertIsNone(ctx.window)
-                self.assertFalse(ctx.done.is_set())
-            self.assertNotEqual(left.endpoint, right.endpoint)
-            self.assertNotEqual(first_access, second_access)
+                    self.assertEqual(reply, {"received": True})
 
-        asyncio.run(run())
+                async def start(
+                    binding: str,
+                    method: str,
+                    args: Frame,
+                    *,
+                    target: tuple[str, str, str],
+                ) -> Frame:
+                    self.assertEqual(
+                        (binding, method, target),
+                        (
+                            self.lane.entry.binding.id,
+                            "start",
+                            ("ear.processor", NAME, "1.0"),
+                        ),
+                    )
+                    ctx = self.lane.active
+                    assert ctx
+                    self.assertEqual(args, {"ticket": ctx.ticket})
+                    fields = await ctx.invoke(rpc("accept", args))
+                    group.create_task(process(ctx, {"handle": fields["handle"]}))
+                    return {"accepted": True}
+
+                with patch.object(self.lane.link, "call", side_effect=start):
+                    await self.lane.dispatch(self.attempt)
+
+        self.portal.call(scenario)
+        self.assertIsNone(self.lane.active)
+        task = history(self.db, 1, self.attempt.task.id)
+        self.assertEqual((task.status, task.result_count), ("succeeded", 1))
+        with self.db.connect() as conn:
+            records = conn.execute(
+                "SELECT raw_data_id, content FROM records WHERE user_id=1 AND processing_id=%s",
+                (task.id,),
+            ).fetchall()
+        self.assertEqual(
+            records, [{"raw_data_id": task.raw_data_id, "content": ROW["content"]}]
+        )

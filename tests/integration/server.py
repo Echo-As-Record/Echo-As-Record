@@ -30,21 +30,27 @@ def module(client: httpx2.Client, module_id: str) -> Object:
 
 
 def processor_access(client: httpx2.Client, processor: str, enabled: bool) -> Object:
-    entry = module(client, processor)
-    assert entry["role"] == "processor"
-    return (
-        client.put(
-            f"{API_PREFIX}/modules/{entry['installation_id']}/access",
-            json={
-                "enabled": enabled,
-                "base_policy_revision": entry["policy_revision"],
-                "granted_permissions": [],
-                "granted_scope_ids": [],
-            },
+    if enabled:
+        entry = module(client, processor)
+        assert entry["role"] == "processor"
+        return (
+            client.put(
+                f"{API_PREFIX}/modules/{processor}/access",
+                json={
+                    "base_policy_revision": entry["policy_revision"],
+                    "confirm_inputs": True,
+                },
+            )
+            .raise_for_status()
+            .json()
         )
-        .raise_for_status()
-        .json()
-    )
+    url = f"{API_PREFIX}/users/me/module-grants"
+    grants = client.get(url).raise_for_status().json()["grants"]
+    grant = next(g for g in grants if g["id"] == processor and g["role"] == "processor")
+    client.delete(
+        f"{url}/{processor}", params={"base_policy_revision": grant["policy_revision"]}
+    ).raise_for_status()
+    return {}
 
 
 def docker(*args: str) -> str:
@@ -165,26 +171,8 @@ def restart_check(root: Path, dsn: str, container: str) -> None:
         text=True,
     )
     instance = output.strip().split("：")[-1]
-    # 独立 HTTP 可以保存和排队；没有安装宿主，不能执行任何包。
-    from src.ear_core.modules.installation import stage_processor
-
     processor = "lab.sample.main"
-    package = root / "sample"
-    stage_processor(ROOT_DIR / "tests/fixtures/sample", package)
-    subprocess.run(
-        [
-            sys.executable,
-            str(ROOT_DIR / "app_deploy.py"),
-            "register-processor",
-            str(package),
-            "--config",
-            str(config),
-            "--approve",
-        ],
-        check=True,
-        stdout=subprocess.DEVNULL,
-    )
-    prefix = "/api/dev0-1"
+    prefix = API_PREFIX
     raw = f"{prefix}/raw-data"
     device_id = str(uuid7())
     recording_id = str(uuid7())
@@ -252,10 +240,11 @@ def restart_check(root: Path, dsn: str, container: str) -> None:
         )
         print(f"已保存合成 WAV：{len(audio)} bytes，SHA-256 {sha}", flush=True)
 
-        # 独立 HTTP 进程只能入队；数据库和服务重启后仍应等待 Tenon 绑定。
-        assert not module(client, processor)["enabled"]
-        policy = processor_access(client, processor, True)
-        assert policy["enabled"] and policy["availability"] == "unavailable"
+        # 未通过 Tenon 发现合法处理器，独立启动不得离线调度。
+        assert client.get(f"{prefix}/modules").raise_for_status().json() == {
+            "modules": []
+        }
+        assert client.get("/api/dev0-1/modules").status_code == 404
         fragment = b"[1,2]"
         source = metadata | {
             "id": str(uuid7()),
@@ -276,7 +265,7 @@ def restart_check(root: Path, dsn: str, container: str) -> None:
         ).raise_for_status()
         status = sample_path + "/processing/" + processor
         queued = client.get(status).raise_for_status().json()["latest"]
-        assert queued["status"] == "queued" and queued["attempts"] == 0
+        assert queued is None
 
     docker("restart", container)
     wait_postgres(container)
@@ -300,7 +289,7 @@ def restart_check(root: Path, dsn: str, container: str) -> None:
         assert downloaded.content == audio
         retry = client.put(path, data=data, files=files)
         assert retry.status_code == 200 and retry.json() == receipt
-        assert module(client, processor) == policy
+        assert not client.get(f"{prefix}/modules").raise_for_status().json()["modules"]
         assert client.get(status).raise_for_status().json()["latest"] == queued
         (original,) = (
             client.get(records, params={"raw_data_id": source["id"]})
@@ -308,7 +297,7 @@ def restart_check(root: Path, dsn: str, container: str) -> None:
             .json()["items"]
         )
         assert original["type"] == "base" and original["processing_id"] is None
-        print("独立 HTTP 重启后：合成样本仅有基础记录，处理批次保持排队、未领取。")
+        print("独立 HTTP 重启后：合成样本仅有基础记录，未创建离线任务。")
         assert client.get(record_path).raise_for_status().json() == edited
         assert client.get(
             records, params={"raw_data_id": recording_id}

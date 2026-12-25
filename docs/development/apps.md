@@ -1,64 +1,61 @@
-# 应用安装与网关联调
+# App 服务、账号授权和网关
 
-用于验证授权链和声明式页面，不是生产安装器。使用[处理器接入说明](tenon.md#复现)中的 Linux、Python、PostgreSQL 和固定版本 Tenon，确保宿主支持补充依赖。
+本文是 Core `0.9.0` 开发分支的应用作者指南，不表示已切换现网。客户端请按 [dev0-2 HTTP 契约](../../API-Standard.md#功能模块与应用)接入。EarRecorder 和 EAR Desktop 均通过验收后才安排现网切换。
 
-## 一次完整验收
+Core 只消费 Tenon 当前获准的 `ear.app` 1.0 绑定，不读应用包、安装目录或交付证明。App 必须依赖 `ear.context` 2.0。应用的逻辑服务名即使相同，也不会让两个模块互相接管调用。这里的[合成探针](../../tests/fixtures/app/probe.py)只用于测试，并非预装应用。
 
-在 Tenon 源码根运行 `CARGO_BUILD_JOBS=1 cargo build --locked`。进入 Ear Server 根目录：
+## 从绑定到在线目录
+
+1. [清单](../../tests/fixtures/app/package.toml)声明标准服务与必要依赖。管理员独立核对成品、入口、权限和版本，用 Tenon `inspect` 的获批指纹执行 `install --approve --expected-fingerprint …`。授予 App 提供 `ear.app`、消费 `ear.context` 的许可，Core 则相反。不需要向 Core 登记，也不必按具体应用修改其依赖。
+2. [应用目录](../../src/ear_core/modules/catalog.py)仅向当前可见且无其他 Ear 角色冲突的候选调用 `describe({})`。模块 ID、名称、描述和软件版本来自宿主。Core 拒绝跨角色接管、退役身份和无效描述。单个应用不可用不会阻止其他应用接入。
+3. 结构校验通过后，在一个事务中核对持久角色、收窄各账号原有授权。绑定仍有效才发布到在线目录。重新准入生成新的 UUIDv7 `app_revision`；即使版本未变，旧页面引用、表单和调用句柄也不能转交新实例。短暂角色冲突同样使旧资格失效。
+
+### `describe` 返回值
+
+只接受下列字段。完整例子见[探针描述](../../tests/fixtures/app/probe.py)和[示例页面](../../tests/fixtures/app/probe.page.json)。
+
+| 字段 | 内容 |
+|---|---|
+| `pages` | 必填 `default`，可另给 `desktop`、`phone`。值是实际 JSON 页面，不是文件名或地址。每页最多 128 KiB，不同变体动作语义必须一致。 |
+| `exports` | 每项含逻辑 `service`、`version`、`methods`、`slots`，可给按方法的 `needs`。方法、槽位和页面路由必须一一对应。逻辑名称只解释业务，不参与宿主选路。 |
+| `requested_permissions` | 可能申请的能力上限，不代表实际授权。`needs.permissions` 必须是其子集。 |
+| `egress_scopes` | 每项含 `id`、`target`、`purpose`、`categories`；使用 `data.egress` 必须声明范围，方法通过 `needs.scope_ids` 指定所需子集。无范围时用空数组。 |
+| `icon_base64` | 可省略。标准 Base64 编码的静态 PNG，解码后最多 128 KiB。核对块类型、CRC 和最大 512×512 尺寸；客户端仍须安全解码。 |
+
+页面与请求遵循 [Page Schema](../../contracts/ui/page.schema.json)、[Call Schema](../../contracts/ui/call.schema.json)及[语义校验](../../src/ear_core/gateway/ui.py)。应用不得指定账号、会话、绑定、私有分区或其他宿主字段。
+
+## 在线功能与本人授权
+
+先在认证前[核对 `/info`](../../API-Standard.md#服务信息与版本选择)。以下路径均以 `/api/dev0-2` 为前缀，要求用户认证。在线目录和我的授权都按 `role` 区分 `app` 与 `processor`；下文只讲 `app`。
+
+- `GET /modules` 只列已通过准入的在线模块。App 默认未启用，`enabled` 与实际授予的权限是不同条件。`GET /modules/{module_id}/resources/{app_revision}/{key}` 返回 `icon` 或指定变体的页面；图标可在启用前查看，页面需要启用。
+- `PUT /modules/{module_id}/access` 将在线项的 `policy_revision` 原样填入请求体 `base_policy_revision`，同时提交 `enabled`、完整 `granted_permissions` 和 `granted_scope_ids`。省略范围表示清空。停用只能保留或缩减已有授权，不能借停用扩权。升级时不自动授予新能力；同名外发范围的目标、用途或类别变化即失去该范围。失去最后一个范围时同时移除外发权限。
+- `GET /users/me/module-grants` 列出本人已启用或仍保留授权的应用，包括离线项。`granted_scopes` 提供完整的已批准外发范围。`DELETE /users/me/module-grants/{module_id}?base_policy_revision=…` 使用**该列表**的 `policy_revision`，成功返回 `204`。撤销清空权限和范围并停用，不删除应用私有数据，也不改变该用户在该模块内的 `subject`。两种列表的修订不可互换；冲突时重新读取并由用户决定。
+
+## 一次业务调用
+
+```text
+客户端 → Core   POST /app-calls：app_id、app_revision、service、version、method、arguments
+Core  → App    当前 ear.app 绑定的 call({user_context})
+App   → Core   ear.context.resolve({user_context})，tenon.call 携带原 invoke 的 parent_id
+Core  → App    {subject, input, service, version, method}
+App   → Core   可选 read_records({user_context, filter})
+App   → Core   {status, body}，Core 复核后将业务对象返回客户端
+```
+
+[网关](../../src/ear_core/gateway/calls.py)先检查账号会话、版本、导出、用户授权及方法要求。缺少能力时，`403` 可带 `permission_request`，客户端须核对在线目录后再请求用户授权。写操作要有 UUIDv7 `request_id`，业务 `base_revision` 来自应用自己的文档，不能拿绑定的 `app_revision` 或授权的 `policy_revision` 代替。超时或策略冲突不代表远端未写入；先读回，不换标识盲目重试。见[请求与权限提示示例](../../API-Standard.md#应用调用及按需询问)。
+
+随机 `user_context` 最长 10 秒、最多 32 个在途。`resolve` 只能成功一次，核对真实调用模块和绑定并锁定运行实例。应用须按 `subject` 隔离私有状态，不能把句柄、分区或会话交给客户端。`read_records` 只查询本人记录，每页最多 20 条，要求方法声明且本人授予 `records.read`。会话、授权修订、运行实例或绑定失效后，后续受保护调用不再有效。
+
+用户触发的 `generate` 可用 `begin_task({user_context,task_id,start,end})` 申请一次短期委派。时间窗必须对应页面参数的当地日期与时区。使用返回的 `task_context` 作为后续 `user_context`，并附相同的 `task_id`；`read_records` 不得越过该窗口。`end_task` 一次性复核最终资格；放弃时 `release_task` 只释放资格，不授予数据访问。最多 64 个委派，每个最长 120 秒。它不是永久后台授权，也不使应用写入与 Core 跨库原子化。服务许可不是操作系统沙箱；本阶段没有提供模型或外发代理。
+
+## 隔离验收
+
+按 [Tenon 联调说明](tenon.md)准备固定修订的宿主、Python 和独立 PostgreSQL。以非 root 账号在服务端仓库根执行：
 
 ```sh
 uv sync --locked
-uv run --locked python -m tests.integration.app --tenon /path/to/tenon-host/target/debug/tenon
+uv run --locked python -m tests.integration.app --tenon /path/to/tenon
 ```
 
-[验收程序](../../tests/integration/app.py)使用新运行根、无网络 PostgreSQL 和回环 HTTP，创建两个合成账号。它通过 Tenon CLI 安装并运行 Core 和[测试探针](../../tests/fixtures/app/probe.py)，按[页面](../../tests/fixtures/app/probe.page.json)的 `calls` 构造请求。用合成标记和记录验证账号隔离、按需授权、委派资格撤销、错误映射、上下文泄漏拒绝和重启；再单独增加随机服务和同名服务提供者，验证旧安装不被接管。
-
-探针不是随服务交付的应用，也不是客户端渲染验收。它包含故障注入路径，只能在隔离测试实例中使用。处理器联调见[独立 Package 验收](tenon.md)。
-
-## 应用作者与部署者
-
-1. [测试清单](../../tests/fixtures/app/package.toml)声明一个普通 Tenon 模块。`modules.extensions.ear` 的 `version` 为整数 1，`role` 为 `app`，`permissions` 列出可能申请的能力而非默认授予。`ear.context` 1.0 是本阶段 App 必要的反向依赖。App 提供自己的业务服务，没有强制 `ear.app` 或通用业务 `invoke` 服务。
-2. `app.ui` 给出必选 `default` 和可选 `desktop`、`phone` 的 JSON 文件名；可选 `app.icon` 为静态 PNG。文件必须在包根、非链接，页面与图标各最多 128 KiB；图标只接受有限的 PNG 块、CRC 及不超过 512×512 的尺寸，客户端仍须安全解码。限制和能力见[页面 Schema](../../contracts/ui/page.schema.json)和[校验实现](../../src/ear_core/gateway/ui.py)。禁止外部 Schema、执行脚本和跨变体改变动作语义。
-3. `app.exports` 的 `service`、`version` 必须由本模块实际声明提供，`methods` 与 `slots` 的键相同，所用路由必须与页面一一对应。`needs.<方法>` 是本次操作的权限及外发范围子集，省略表示不要求额外授权。方法输入仍由业务所有者校验。外发范围由管理员审阅的 `egress_scopes` 提供，每项含 `id`、`target`、`purpose` 和 `categories`；本轮不执行任何模型或外发请求。
-4. [发布工具](../../src/ear_core/modules/installation.py)在稳定、受信任的专用目录工作。`stage` 复制完整包，拒绝链接和特殊文件，计算文件指纹并生成本次交付的随机证明。只交付经过检查的源目录，不能含开发机配置、凭据、个人资料或其他无关文件。输出目录必须不存在。**暂存成品含交付证明，不能公开或提交**。Tenon 和 Ear 必须使用同一份未改动的暂存成品；Core 运行时不扫描程序目录。
-
-### 离线装配顺序
-
-以下是便于复核的人工步骤，不是自动部署脚本。仅在自行建立的隔离环境执行；先停止宿主，使用已初始化的版本 4 存储和已装配好的 Core。不要让其他写者、旧实例和自动更新器同时操作。首次安装由管理员核对提供者身份、入口、权限、文件和版本。对可安装的独立应用包先执行 `uv run --locked python app_deploy.py stage ./source ./staged`。不要对已暂存的成品重复 `stage`。
-
-```sh
-# 假定 Core 已安装配置完成。APP_ID 与 SERVICE 取自受审包，不使用示例身份替代。
-tenon --root ./runtime inspect ./staged
-tenon --root ./runtime install ./staged --approve
-uv run --locked python app_deploy.py publish ./staged --config ./test.toml --approve
-uv run --locked python app_deploy.py requirements --config ./test.toml > ./requires-candidate.toml
-# 只在上述导出成功并核对完整文件后才整份替换；若另有部署依赖，先人工合并复核。
-tenon --root ./runtime set-requires ear.core.main ./requires-candidate.toml
-tenon --root ./runtime grant ear.core.main provide ear.context
-tenon --root ./runtime grant "${APP_ID:?}" consume ear.context
-tenon --root ./runtime grant "${APP_ID:?}" provide "${SERVICE:?}"
-tenon --root ./runtime grant ear.core.main consume "${SERVICE:?}"
-tenon --root ./runtime enable ear.core.main
-tenon --root ./runtime enable "${APP_ID:?}"
-tenon --root ./runtime status
-```
-
-- `publish` 输出安装 ID 与交付修订。首次发布不传 `--previous`，连续升级必须在确认新旧数据兼容后使用新暂存成品并给出 `--previous <上一交付修订>`，不能复用旧证明。先依据 Tenon 的升级约定完成程序切换，再发布对应快照；新旧身份不匹配时不能发放业务输入。保持安装身份、原账号分区和未扩大的授予，改变目标、用途或类别会去掉受影响的外发许可。新权限不能由升级自动授予。
-- 服务需求按服务 ID 归并，同主版本选择最低的需求以保留所有可能匹配者，转发前再按每个导出的精确要求过滤。不同主版本冲突会回滚本次目录事务。`requirements` 输出同时包含已发布 App 和已登记可执行处理器的依赖。`set-requires` 不会自动授权。
-- **三层事务不等于一个全局原子事务**。Tenon 安装、Ear 目录发布和 Tenon 补充依赖各自提交。任一步失败立即停下，保留暂存成品、旧状态和成套备份；离线核对各自身份及修订后修复，不把旧程序和新目录混用，不盲目重放未知结果。不能确认一致时不启用、不对外恢复。
-- 账号移除与全局撤下不同。管理员用 `app_deploy.py withdraw <安装ID> <交付修订> --config ./test.toml --confirm-all-users` 将清除**所有账号**对此安装的可见目录和策略，必须事先告知影响并确认。之后另行核对 Tenon 授权、补充列表和包卸载。此操作不清空 App 私有存储、Core 记录或原件。新安装换 ID、新分区和新授权；旧私有数据的导出、清除或迁移仍待单独设计。
-
-## 请求时序和安全边界
-
-```text
-客户端 ── Bearer + app_id/installation_id/app_revision + 导出方法 ──► Core
-Core ── 实例绑定 + 真实业务方法 + 临时 user_context ──► App
-App  ── ear.context.resolve(user_context, proof)，parent_id ──► Core
-Core ── 该账号在本次安装内的 subject、installation_id 与业务 input ──► App
-App  ── 可选 ear.context.read_records(user_context, filter) ──► Core
-App  ── {status, body} ──► Core ── 对应 HTTP 状态及直接业务对象 ──► 客户端
-```
-
-[网关](../../src/ear_core/gateway/calls.py)只通过 Tenon 当前绑定发送随机句柄，不先发送业务输入。每次请求只有一个短期句柄，限 10 秒、最多 32 个在途；解析核对当前安装证明、实际调用模块、未过期会话、启用和策略修订，再锁定实际运行实例。`resolve` 只成功一次，不授予跨 App 委托。内部受保护读取仅支持 `records.read`，同时检查方法确实申请此能力及用户已授予。记录读取按当前账号重新查询，每页最多 20 条，结果过大需减小查询范围。请求结束、会话失效或策略/绑定变化后拒绝继续使用句柄。已经准入的操作可能完成，网络失败不代表事务回滚。
-
-应用自行按 `subject` 隔离私有状态。用户触发的异步操作可在当前请求内调用 `begin_task` 申请限定时间窗的短期资格，经 `read_records` 读取并在提交前用 `end_task` 复核。撤权和失效时不得重用旧资格；结束检查不把应用写入和 Core 操作变成跨库事务。已安装包均须可信；同一 OS 用户进程并非文件系统沙箱，交付证明用于检查错配，不保证能隔离恶意程序。真实部署审签、外发代理、后台权限执行、账号私有数据清除和在线安装协调仍未实现。
+[联调驱动](../../tests/integration/app.py)创建临时实例并用回环 HTTP 验证双账号隔离、声明式页面、按需授权、撤权、故障与换绑、离线撤销、重启后私有标记和同名逻辑服务的独立路由。探针含故障注入，只能在隔离环境运行。它不代表客户端渲染或真实应用验收。

@@ -3,14 +3,14 @@ import unittest
 from copy import deepcopy
 from typing import Any
 
+from src.ear_core.processing.capabilities import parse_description
 from src.ear_core.processing.declarations import (
     InputRule,
     OutputRule,
     ProcessorSpec,
-    parse_processor,
 )
+from src.ear_core.processing.registry import SPEECH
 from src.ear_core.raw_data.models import RawData
-from tests.legacy_speech import FORMAT, declaration
 
 
 def _raw(kind: str, fmt: str | None = None, media: str | None = None) -> RawData:
@@ -20,26 +20,7 @@ def _raw(kind: str, fmt: str | None = None, media: str | None = None) -> RawData
 
 def _example() -> dict[str, Any]:
     return tomllib.loads("""
-        manifest_version = 1
-        [package]
-        namespace = "third_party"
-        id = "sensor"
-        version = "2.0.0"
-        [[modules]]
-        id = "reader"
-        name = "合成读数"
-        version = "1.2.3-rc.1+test"
-        protocol = "1.0"
-        command = ["./not-installed"]
-        [modules.provides]
-        "sample.reader" = ["1.2", "2.0"]
-        [modules.extensions.ear]
-        version = 1
-        role = "processor"
-        permissions = []
-        [modules.extensions.ear.processor]
-        service = "sample.reader"
-        version = "1.2"
+        formats = [{name="shared.peak.v1",definition={type="object",properties={count={type="integer"}},required=["count"]},template="{count}"}]
         inputs = [
             { type = "imu", formats = ["x.imu.v1", "x.imu.v2"], media_types = ["text/csv", "text/plain"] },
             { type = "imu", media_types = ["text/csv", "application/vnd.x+json"] },
@@ -53,17 +34,12 @@ def _example() -> dict[str, Any]:
 
 
 class DeclarationTest(unittest.TestCase):
-    def test_static_parse_without_installation_or_local_format_definition(self) -> None:
+    def test_description_without_installation(self) -> None:
         doc = _example()
         before = deepcopy(doc)
-        declared = parse_processor(doc)
+        spec = parse_description(doc).spec
         self.assertEqual(doc, before)
-        self.assertEqual(declared.id, "third_party.sensor.reader")
-        self.assertEqual(declared.name, "合成读数")
-        self.assertEqual(declared.version, "1.2.3-rc.1+test")
-        self.assertEqual(declared.formats, [])
-        spec = declared.spec
-        self.assertEqual((spec.service, spec.version), ("sample.reader", "1.2"))
+        self.assertEqual((spec.service, spec.version), ("ear.processor", "1.0"))
         self.assertEqual(ProcessorSpec.model_validate(spec.model_dump()), spec)
         self.assertTrue(spec.matches(_raw("motion")))
         self.assertTrue(spec.matches(_raw("motion", "x.motion.v3", "video/mp4")))
@@ -79,33 +55,15 @@ class DeclarationTest(unittest.TestCase):
         self.assertFalse(spec.allows("note", "shared.peak.v1", "observed"))
         self.assertFalse(spec.allows("peak", "shared.peak.v1", "observed"))
 
-    def test_builtin_speech_contract_is_exact(self) -> None:
-        doc = declaration()
-        before = deepcopy(doc)
-        speech = parse_processor(doc)
-        self.assertEqual(doc, before)
-        self.assertEqual(speech.id, "demo.speech.main")
-        spec = speech.spec
-        self.assertEqual(spec.task_protocol, "1.0")
-        self.assertEqual((spec.service, spec.version), ("demo.speech", "2.0"))
+    def test_frozen_v4_speech_input_ceiling(self) -> None:
+        spec = SPEECH.spec
         for media in ("audio/wav", "audio/mp4"):
             self.assertTrue(spec.matches(_raw("audio", None, media)))
             self.assertFalse(spec.matches(_raw("audio", "x.audio.v1", media)))
         self.assertFalse(spec.matches(_raw("audio")))
         self.assertFalse(spec.matches(_raw("audio", None, "audio/mpeg")))
         self.assertFalse(spec.matches(_raw("video", None, "audio/mp4")))
-        (fmt,) = speech.formats
-        self.assertEqual(fmt.name, FORMAT)
-        self.assertEqual(
-            set(fmt.definition["required"]),
-            {"text", "speaker", "model", "window", "first_frame", "after_frame"},
-        )
-        self.assertEqual(spec.proof_binding, "package-v1")
-        self.assertEqual(fmt.template, "{text}")
-        self.assertEqual(
-            spec.outputs,
-            [OutputRule(type="speech", format=fmt.name, evidence="inferred")],
-        )
+        self.assertTrue(spec.allows("speech", "demo.speech.v1", "inferred"))
 
     def test_strict_input_and_output_rules(self) -> None:
         invalid: list[dict[str, Any]] = [
@@ -152,7 +110,7 @@ class DeclarationTest(unittest.TestCase):
                 )
 
     def test_bounds_and_duplicate_rules(self) -> None:
-        data = parse_processor(_example()).spec.model_dump()
+        data = parse_description(_example()).spec.model_dump()
         rule = {
             "type": "imu",
             "formats": [f"x.imu.v{i}" for i in range(16)],
@@ -182,69 +140,3 @@ class DeclarationTest(unittest.TestCase):
         for patch in invalid:
             with self.subTest(patch=patch), self.assertRaises(ValueError):
                 ProcessorSpec.model_validate(data | patch)
-
-    def test_reject_malformed_tenon_or_ear_declaration(self) -> None:
-        invalid: list[tuple[str, Any]] = [
-            ("manifest_version", True),
-            ("manifest_version", 1.0),
-            ("modules", []),
-            ("modules", _example()["modules"] * 2),
-            ("package.namespace", "bad.name"),
-            ("package.id", 123),
-            ("package.version", "01.0.0"),
-            ("module.id", "x" * 65),
-            ("module.name", " "),
-            ("module.version", "1.0"),
-            ("module.version", "1.0.0-01"),
-            ("module.version", "18446744073709551616.0.0"),
-            ("module.protocol", "2.0"),
-            ("module.command", ["../run"]),
-            ("module.extensions", {}),
-            ("module.provides", {"sample.reader": "1.2"}),
-            ("module.provides", {"sample.reader": ["1.2", "1.3"]}),
-            ("module.provides", {"sample.reader": ["1.3"]}),
-            ("module.provides", {"other.reader": ["1.2"]}),
-            ("ear.version", True),
-            ("ear.role", "app"),
-            ("ear.egress_scopes", []),
-            ("ear.permissions", ["records.read"]),
-            ("ear.permissions", False),
-            ("ear.processor", {}),
-            ("processor.permissions", []),
-            ("processor.formats", []),
-        ]
-        for path, bad in invalid:
-            doc = _example()
-            module = doc["modules"][0]
-            ear = module["extensions"]["ear"]
-            targets = {
-                "": doc,
-                "package": doc["package"],
-                "module": module,
-                "ear": ear,
-                "processor": ear["processor"],
-            }
-            target, _, field = path.rpartition(".")
-            targets[target][field] = bad
-            with self.subTest(field=path, value=bad), self.assertRaises(ValueError):
-                parse_processor(doc)
-
-    def test_reject_external_invalid_or_duplicate_format_definitions(self) -> None:
-        for patch in (
-            {"definition": "schema.json"},
-            {"definition": {"$ref": "file:///schema"}},
-            {"definition": {"type": "string"}},
-            {"template": "{text.upper()}"},
-            {"name": "other.unused.v1"},
-            {"file": "schema.py"},
-        ):
-            doc = declaration()
-            formats = doc["modules"][0]["extensions"]["ear"]["processor"]["formats"]
-            formats[0].update(patch)
-            with self.subTest(patch=patch), self.assertRaises(ValueError):
-                parse_processor(doc)
-
-        doc = declaration()
-        doc["modules"][0]["extensions"]["ear"]["processor"]["formats"] *= 2
-        with self.assertRaises(ValueError):
-            parse_processor(doc)

@@ -17,7 +17,6 @@ import httpx2
 from src.ear_core.config import load_config
 from src.ear_core.database import open_database
 from src.ear_core.processing.capabilities import parse_description
-from src.ear_core.processing.consent_migration import migrate_processor_grants
 from src.ear_core.records.storage import read_format
 from src.tenon_rpc import Frame
 from tests.integration.server import postgres
@@ -43,7 +42,7 @@ version = "0.0.1"
 protocol = "1.0"
 command = ["./run"]
 [modules.provides]
-"ear.task_context" = ["1.1"]
+"ear.task_context" = ["2.0"]
 [[modules.requires]]
 service = "ear.processor"
 version = "1.0"
@@ -141,8 +140,6 @@ def exercise(root: Path, binary: Path, dsn: str) -> None:
     settings = load_config(config)
     assert settings.storage is not None
     db = open_database(settings.storage, root, initialize=True)
-    with db.connect() as conn:
-        migrate_processor_grants(conn)
     consumer = root / "consumer"
     observer(consumer)
     source = ROOT_DIR / "tests/fixtures/description"

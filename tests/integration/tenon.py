@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import queue
+import re
 import shutil
 import socket
 import subprocess
@@ -14,20 +15,14 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from uuid import uuid7
+from uuid import UUID, uuid7
 
 import httpx2
+from tenon_sdk import Frame
 
-from src.ear_core.config import load_config
-from src.ear_core.database import open_database
-from src.ear_core.modules.installation import (
-    register_processor,
-    requirements,
-    stage_processor,
-)
-from tests.integration.server import module, postgres, processor_access
+from tests.integration.server import postgres, processor_access
 from tests.support import new_test_database
-from tests.test_auth import ACCOUNT, CREDENTIALS, LOGIN, REGISTER, bearer
+from tests.test_auth import ACCOUNT, CREDENTIALS, bearer
 from tests.test_raw_api import capture
 from tools.tenon_packages import build
 
@@ -35,7 +30,81 @@ ROOT_DIR = Path(__file__).resolve().parents[2]
 
 CORE = "ear.core.main"
 PROCESSOR = "lab.sample.main"
-API = "/api/dev0-1"
+API = "/api/dev0-2"
+SERVICE = "ear.processor"
+
+
+def initialize(config: Path) -> str:
+    output = subprocess.check_output(
+        [
+            sys.executable,
+            "-B",
+            str(ROOT_DIR / "main.py"),
+            "--config",
+            str(config),
+            "--init",
+        ],
+        text=True,
+        timeout=15,
+    )
+    return str(UUID(output.strip().split("：")[-1]))
+
+
+def install(cli: list[str], package: Path) -> None:
+    # 只对当前隔离测试的临时成品自动批准，不适用于实际部署。
+    report = subprocess.check_output(
+        [*cli, "inspect", str(package)], text=True, timeout=15
+    )
+    (fingerprint,) = re.findall(
+        r"^fingerprint=(sha256-v1:[a-f0-9]{64})$", report, re.MULTILINE
+    )
+    subprocess.run(
+        [
+            *cli,
+            "install",
+            str(package),
+            "--approve",
+            "--expected-fingerprint",
+            fingerprint,
+        ],
+        check=True,
+        timeout=15,
+        stdout=subprocess.DEVNULL,
+    )
+
+
+def account(client: httpx2.Client, name: str) -> Frame:
+    client.post(
+        f"{API}/auth/register", json=ACCOUNT | {"username": name}
+    ).raise_for_status()
+    session = (
+        client.post(f"{API}/auth/login", json=CREDENTIALS | {"username": name})
+        .raise_for_status()
+        .json()
+    )
+    client.headers.update(bearer(session["access_token"]))
+    return session
+
+
+def wait_module(
+    client: httpx2.Client,
+    name: str,
+    *,
+    online: bool = True,
+    previous: str | None = None,
+) -> Frame:
+    # Ready 先于业务准入；重启后的首次查询还可能命中旧绑定。
+    deadline = time.monotonic() + 12
+    while time.monotonic() < deadline:
+        entries = client.get(f"{API}/modules").raise_for_status().json()["modules"]
+        entry = next((entry for entry in entries if entry["id"] == name), None)
+        if online and entry and entry["policy_revision"] != previous:
+            assert entry["role"] == "processor"
+            return entry
+        if not online and entry is None:
+            return {}
+        time.sleep(0.04)
+    raise TimeoutError(f"未等到处理器目录更新：{name}, online={online}")
 
 
 class Console:
@@ -101,7 +170,7 @@ def running(cli: list[str]) -> Generator[Console]:
                 raise RuntimeError("Tenon 未正常退出")
 
 
-def wait_task(client: httpx2.Client, url: str, state: str) -> dict[str, object]:
+def wait_task(client: httpx2.Client, url: str, state: str) -> Frame:
     deadline = time.monotonic() + 12
     while True:
         task = client.get(url).raise_for_status().json()["latest"]
@@ -147,17 +216,19 @@ def exercise(cli: list[str], port: int, instance: str) -> None:
             host.wait(PROCESSOR, "Ready")
             info = client.get("/info").raise_for_status().json()
             assert info["instance_id"] == instance and info["mode"] == "normal"
-            client.post(REGISTER, json=ACCOUNT).raise_for_status()
-            session = client.post(LOGIN, json=CREDENTIALS).raise_for_status().json()
-            client.headers.update(bearer(session["access_token"]))
-            assert not module(client, PROCESSOR)["enabled"]
+            assert info["api_versions"] == ["dev0-2"]
+            session = account(client, "alice")
+            wait_module(client, PROCESSOR, online=False)
             payload = b"[2,3,5]"
+            invisible = upload(client, payload)
+            host.command(f"grant {PROCESSOR} provide {SERVICE}")
+            assert wait_module(client, PROCESSOR)["granted_inputs"] == []
             disabled = upload(client, payload)
-            assert client.get(disabled).json() == {"latest": None}
-            processor_access(client, PROCESSOR, True)
+            policy = processor_access(client, PROCESSOR, True)
+            assert policy["granted_inputs"]
+            for path in (invisible, disabled):
+                assert client.get(path).raise_for_status().json() == {"latest": None}
             queued = upload(client, payload)
-            wait_task(client, queued, "queued")
-            host.command(f"grant {PROCESSOR} provide lab.measure")
             completed = wait_task(client, queued, "succeeded")
             assert completed["result_count"] == 2 and completed["attempts"] == 1
             query = {"processing_id": str(completed["id"])}
@@ -177,16 +248,8 @@ def exercise(cli: list[str], port: int, instance: str) -> None:
                 for r in rows
             )
             with httpx2.Client(base_url=url, trust_env=False, timeout=6) as other:
-                other.post(
-                    REGISTER, json=ACCOUNT | {"username": "second"}
-                ).raise_for_status()
-                token = (
-                    other.post(LOGIN, json=CREDENTIALS | {"username": "second"})
-                    .raise_for_status()
-                    .json()["access_token"]
-                )
-                other.headers.update(bearer(token))
-                assert not module(other, PROCESSOR)["enabled"]
+                account(other, "second")
+                assert wait_module(other, PROCESSOR)["granted_inputs"] == []
                 assert other.get(queued).status_code == 404
                 assert (
                     other.get(f"{API}/records", params=query)
@@ -198,15 +261,20 @@ def exercise(cli: list[str], port: int, instance: str) -> None:
                     other.get(f"{API}/processing/{completed['id']}").status_code == 404
                 )
             print(
-                "无 SDK 处理器与 Core Ready → 未授权时排队 → 动态授权 → 反向读取输入 → 两条记录入库。",
+                "无 SDK 处理器：未获准或未授权不排队；动态授权后反向读取新输入并提交两条记录。",
                 flush=True,
             )
             zero = wait_task(client, upload(client, b"[]"), "succeeded")
-            assert zero["result_count"] == 0
+            assert zero["result_count"] == 0 and "rejection" not in zero
             for bad in (b"not-json", b"[\xff]"):
-                invalid = wait_task(client, upload(client, bad), "failed")
+                invalid = wait_task(client, upload(client, bad), "rejected")
                 assert (
-                    invalid["failure"] == "invalid-input"
+                    invalid["failure"] is None
+                    and invalid["rejection"]
+                    == {
+                        "reason": "invalid-input",
+                        "message": "仅支持 UTF-8 JSON 整数数组。",
+                    }
                     and invalid["result_count"] is None
                 )
             # 合法 UTF-8 恰好 128 KiB 可处理；多一个空格依然是合法 JSON，但字节超限。
@@ -216,37 +284,53 @@ def exercise(cli: list[str], port: int, instance: str) -> None:
                 == 2
             )
             for oversized in (boundary + b" ", b"x" * (128 * 1024 + 1)):
-                too_large = wait_task(client, upload(client, oversized), "failed")
+                too_large = wait_task(client, upload(client, oversized), "rejected")
                 assert (
-                    too_large["failure"] == "input-too-large"
+                    too_large["failure"] is None
+                    and too_large["rejection"]
+                    == {
+                        "reason": "input-too-large",
+                        "message": "样本不能超过 128 KiB。",
+                    }
                     and too_large["result_count"] is None
                 )
-            host.command(f"revoke {CORE} consume lab.measure")
-            # 与停进程分开验证：提供者仍 Ready，给绑定变更和任务扫描留下一个完整窗口。
+            # 仅撤销宿主服务许可，模块仍为 Ready；旧授权不能让离线材料入队。
+            host.command(f"revoke {CORE} consume {SERVICE}")
+            wait_module(client, PROCESSOR, online=False)
             host.wait(CORE, "Ready")
             host.wait(PROCESSOR, "Ready")
             revoked = upload(client, payload)
-            time.sleep(0.75)
-            assert wait_task(client, revoked, "queued")["attempts"] == 0
-            host.command(f"grant {CORE} consume lab.measure")
-            assert wait_task(client, revoked, "succeeded")["attempts"] == 1
-            host.command(f"revoke {CORE} consume lab.measure")
+            stale = {
+                "base_policy_revision": policy["policy_revision"],
+                "confirm_inputs": True,
+            }
+            access_url = f"{API}/modules/{PROCESSOR}/access"
+            assert client.put(access_url, json=stale).status_code == 503
+            host.command(f"grant {CORE} consume {SERVICE}")
+            restored = wait_module(
+                client, PROCESSOR, previous=policy["policy_revision"]
+            )
+            assert restored["granted_inputs"]
+            assert client.put(access_url, json=stale).status_code == 409
+            assert client.get(revoked).raise_for_status().json() == {"latest": None}
+            assert (
+                wait_task(client, upload(client, payload), "succeeded")["attempts"] == 1
+            )
             host.command(f"disable {PROCESSOR}")
             assert "Graceful" in host.wait(PROCESSOR, "Stopped")
+            wait_module(client, PROCESSOR, online=False)
             assert client.get("/info").json() == info
-            pending = upload(client, payload)
-            wait_task(client, pending, "queued")
+            stopped = upload(client, payload)
+            # 离线时仅凭我的授权列表撤销；重启不能恢复已撤销的账号授权。
             processor_access(client, PROCESSOR, False)
-            assert wait_task(client, pending, "cancelled")["attempts"] == 0
             host.command(f"enable {PROCESSOR}")
             host.wait(PROCESSOR, "Ready")
-            host.command(f"grant {CORE} consume lab.measure")
-            assert client.get(disabled).json() == {"latest": None}
+            assert wait_module(client, PROCESSOR)["granted_inputs"] == []
             processor_access(client, PROCESSOR, True)
             after = wait_task(client, upload(client, payload), "succeeded")
             assert after["result_count"] == 2 and after["id"] != completed["id"]
             print(
-                "空结果与错误区分；停用处理器不影响 HTTP，撤权期间取消的任务没有复活。",
+                "空结果与打回区分；停用处理器不影响 HTTP，离线可撤权，复联不补算。",
                 flush=True,
             )
         with running(cli) as host:
@@ -255,7 +339,9 @@ def exercise(cli: list[str], port: int, instance: str) -> None:
             assert client.get("/info").json() == info
             assert client.get(f"{API}/records", params=query).json()["items"] == rows
             assert wait_task(client, queued, "succeeded") == completed
-            assert wait_task(client, pending, "cancelled")["attempts"] == 0
+            assert wait_module(client, PROCESSOR)["granted_inputs"]
+            for path in (invisible, disabled, revoked, stopped):
+                assert client.get(path).raise_for_status().json() == {"latest": None}
             host.command(f"disable {PROCESSOR}")
             assert "Graceful" in host.wait(PROCESSOR, "Stopped")
             host.command(f"disable {CORE}")
@@ -276,26 +362,21 @@ def exercise_failure(cli: list[str], port: int, instance: str, gate: Path) -> No
         host.wait(CORE, "Ready")
         host.wait(PROCESSOR, "Ready")
         assert client.get("/info").raise_for_status().json()["instance_id"] == instance
-        client.post(REGISTER, json=ACCOUNT).raise_for_status()
-        client.headers.update(
-            bearer(
-                client.post(LOGIN, json=CREDENTIALS)
-                .raise_for_status()
-                .json()["access_token"]
-            )
-        )
+        account(client, "alice")
+        wait_module(client, PROCESSOR)
         policy = processor_access(client, PROCESSOR, True)
         payload = b"[2,3,5]"
         url = upload(client, payload)
         failed = wait_task(client, url, "failed")
         assert (gate / "crashed").is_file()
-        assert failed["failure"] == "processor-unavailable", failed["failure"]
+        assert failed["failure"] == "interrupted", failed["failure"]
         assert failed["attempts"] == 1
         host.wait(PROCESSOR, "Ready")
-        assert wait_task(client, url, "failed") == failed
+        current = wait_module(client, PROCESSOR, previous=policy["policy_revision"])
+        assert current["granted_inputs"] and wait_task(client, url, "failed") == failed
         retry = {
             "request_id": str(uuid7()),
-            "policy_revision": policy["policy_revision"],
+            "policy_revision": current["policy_revision"],
             "retry_processing_id": failed["id"],
         }
         client.post(url, json=retry).raise_for_status()
@@ -304,8 +385,11 @@ def exercise_failure(cli: list[str], port: int, instance: str, gate: Path) -> No
             if time.monotonic() > deadline:
                 raise RuntimeError("处理器没有进入受控等待")
             time.sleep(0.03)
+        pending = upload(client, payload)
+        assert wait_task(client, pending, "queued")["attempts"] == 0
         processor_access(client, PROCESSOR, False)
         (gate / "release").touch()
+        assert wait_task(client, pending, "cancelled")["attempts"] == 0
         cancelled = wait_task(client, url, "cancelled")
         assert cancelled["id"] == failed["id"] and cancelled["attempts"] == 2
         processor_access(client, PROCESSOR, True)
@@ -318,6 +402,7 @@ def exercise_failure(cli: list[str], port: int, instance: str, gate: Path) -> No
         fresh = wait_task(client, upload(client, payload), "succeeded")
         assert fresh["result_count"] == 2
         assert wait_task(client, url, "cancelled") == cancelled
+        assert wait_task(client, pending, "cancelled")["attempts"] == 0
         assert (
             client.get(f"{API}/records", params={"processing_id": str(failed["id"])})
             .raise_for_status()
@@ -340,13 +425,7 @@ def core_only(cli: list[str], port: int, instance: str) -> None:
     ):
         host.wait(CORE, "Ready")
         assert client.get("/info").raise_for_status().json()["instance_id"] == instance
-        client.post(REGISTER, json=ACCOUNT | {"username": "empty"}).raise_for_status()
-        session = (
-            client.post(LOGIN, json=CREDENTIALS | {"username": "empty"})
-            .raise_for_status()
-            .json()
-        )
-        client.headers.update(bearer(session["access_token"]))
+        account(client, "empty")
         assert client.get(API + "/modules").raise_for_status().json() == {"modules": []}
         path = upload(client, b"[1,2]").split("/processing/")[0]
         assert client.get(path + "/file").raise_for_status().content == b"[1,2]"
@@ -369,13 +448,13 @@ def scenario(binary: Path, root: Path, socket_dir: Path, *, faults: bool) -> Non
     gate = root / "fault-gate"
     build(packages)
     assert {p.name for p in packages.iterdir()} == {"core"}
-    source = root / "sample-source"
+    source = packages / "sample"
     source.mkdir(mode=0o700)
     for file in ("package.toml", "main.py"):
         shutil.copy2(ROOT_DIR / "tests/fixtures/sample" / file, source / file)
     if faults:
         gate.mkdir()
-        # 先在临时源码注入，正常签发后绝不修改受审成品。
+        # 仅在临时测试包引入故障，审批指纹核对后不再修改。
         program = source / "main.py"
         code = program.read_text()
         assert code.count("    samples = json.loads(") == 1
@@ -383,6 +462,7 @@ def scenario(binary: Path, root: Path, socket_dir: Path, *, faults: bool) -> Non
             code.replace(
                 "    samples = json.loads(",
                 f"""    import os, time
+    from pathlib import Path
     gate=Path({str(gate)!r})
     if not (gate/'crashed').exists():
         (gate/'crashed').touch()
@@ -397,63 +477,33 @@ def scenario(binary: Path, root: Path, socket_dir: Path, *, faults: bool) -> Non
             )
         )
     assert {f.name for f in source.iterdir()} == {"package.toml", "main.py"}
-    manage("inspect", str(source))
-    stage_processor(source, packages / "sample")
-    assert {f.name for f in (packages / "sample").iterdir()} == {
-        "package.toml",
-        "main.py",
-        "ear-delivery.json",
-    }
     config = root / "synthetic.toml"
     dsn = new_test_database(socket_dir)
     config.write_text(
         f'[server]\nport={port}\n[auth]\nregistration_enabled=true\n[storage]\ndsn={json.dumps(dsn)}\ndirectory="files"\n',
         encoding="utf-8",
     )
-    instance = (
-        subprocess.check_output(
-            [
-                sys.executable,
-                "-B",
-                str(ROOT_DIR / "main.py"),
-                "--config",
-                str(config),
-                "--init",
-            ],
-            text=True,
-            timeout=10,
-        )
-        .strip()
-        .split("：")[-1]
-    )
+    instance = initialize(config)
     installed: list[str] = []
     try:
-        manage("install", str(packages / "core"), "--approve")
+        install(cli, packages / "core")
         installed.append("ear.core")
         (runtime / "config" / f"{CORE}.toml").write_text(
             f"config_path = {json.dumps(str(config))}\n", encoding="utf-8"
         )
-        storage = load_config(config).storage
-        assert storage is not None
-        db = open_database(storage, root)
-        assert str(db.instance_id) == instance
         if not faults:
             manage("enable", CORE)
             core_only(cli, port, instance)
             manage("disable", CORE)
-        manage("install", str(packages / "sample"), "--approve")
+        install(cli, source)
         installed.append("lab.sample")
-        register_processor(db, packages / "sample")
-        supplement = root / "requires.toml"
-        supplement.write_text(requirements(db), encoding="utf-8")
-        manage("set-requires", CORE, str(supplement))
         manage("grant", CORE, "provide", "ear.task_context")
         manage("grant", PROCESSOR, "consume", "ear.task_context")
-        manage("grant", CORE, "consume", "lab.measure")
+        manage("grant", CORE, "consume", SERVICE)
         manage("enable", CORE)
         manage("enable", PROCESSOR)
         if faults:
-            manage("grant", PROCESSOR, "provide", "lab.measure")
+            manage("grant", PROCESSOR, "provide", SERVICE)
             exercise_failure(cli, port, instance, gate)
         else:
             exercise(cli, port, instance)

@@ -18,7 +18,7 @@ from tests.test_auth import CREDENTIALS, LOGIN, PASSWORD, bearer
 from tests.test_raw_api import ROOT as RAW
 from tests.test_raw_api import SAMPLE, UploadCase
 
-ROOT = "/api/dev0-1/records"
+ROOT = "/api/dev0-2/records"
 
 
 class RecordContractTest(TestCase):

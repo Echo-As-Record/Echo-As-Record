@@ -7,7 +7,6 @@ import re
 import socket
 import sys
 from itertools import count
-from pathlib import Path
 from typing import Any, cast
 
 Frame = dict[str, Any]
@@ -50,7 +49,7 @@ def select(view: Frame) -> str | None:
     if view["service"] != SERVICE:
         raise ValueError
     for entry in view["bindings"]:
-        if entry["provider"] == CORE and entry["version"].startswith("1."):
+        if entry["provider"] == CORE and entry["version"].startswith("2."):
             return entry["id"]
     return None
 
@@ -90,17 +89,35 @@ class Peer:
                     raise Interrupted
                 return reply["result"]
 
-    def start(self, key: int, params: Frame, proof: str) -> None:
+    def invoke(self, key: int, params: Frame) -> None:
         binding = self.binding
+        args = params["arguments"]
         if (
             not binding
             or params["caller"]["module"] != CORE
             or not params["caller"]["instance"]
-            or params["service"] != "lab.measure"
-            or params["method"] != "start"
+            or params["service"] != "ear.processor"
             or params["version"] != "1.0"
-            or set(params["arguments"]) != {"ticket"}
         ):
+            send(id=key, error={"code": -32602, "message": "invalid request"})
+            return
+        if params["method"] == "describe" and args == {}:
+            send(
+                id=key,
+                result={
+                    "inputs": [
+                        {
+                            "type": "sample",
+                            "unformatted": True,
+                            "media_types": ["application/json"],
+                        }
+                    ],
+                    "outputs": [{"type": "measurement", "evidence": "computed"}],
+                    "formats": [],
+                },
+            )
+            return
+        if params["method"] != "start" or set(args) != {"ticket"}:
             send(id=key, error={"code": -32602, "message": "invalid request"})
             return
 
@@ -121,16 +138,31 @@ class Peer:
                 raise Interrupted
             return result
 
-        ctx = call(
-            "accept",
-            {"ticket": params["arguments"]["ticket"], "proof": proof},
-            parent_id=key,
+        ctx = call("accept", {"ticket": args["ticket"]}, parent_id=key)
+        assert set(ctx) == {
+            "handle",
+            "type",
+            "format",
+            "media_type",
+            "started_at",
+            "ended_at",
+            "timezone",
+            "file_size_bytes",
+        }
+        assert (
+            ctx["type"] == "sample"
+            and ctx["format"] is None
+            and ctx["media_type"] == "application/json"
         )
         send(id=key, result={"accepted": True})
         auth = {"handle": ctx["handle"]}
         size = ctx["file_size_bytes"]
         if size > 128 * 1024:
-            call("fail", auth | {"reason": "input-too-large"})
+            call(
+                "reject",
+                auth
+                | {"reason": "input-too-large", "message": "样本不能超过 128 KiB。"},
+            )
             return
         data = b""
         if size:
@@ -150,7 +182,14 @@ class Peer:
         try:
             values = measure(data)
         except INVALID_SAMPLE:
-            call("fail", auth | {"reason": "invalid-input"})
+            call(
+                "reject",
+                auth
+                | {
+                    "reason": "invalid-input",
+                    "message": "仅支持 UTF-8 JSON 整数数组。",
+                },
+            )
             return
         rows = [
             {
@@ -184,16 +223,13 @@ def main() -> None:
         raise ValueError
     (view,) = params["dependencies"]
     peer = Peer(view)
-    proof = json.loads(Path(__file__).with_name("ear-delivery.json").read_bytes())[
-        "proof"
-    ]
     send(id=init["id"], result={})
     peer.request("tenon.ready", {})
     while True:
         try:
             message = peer.read()
             if message.get("method") == "tenon.invoke":
-                peer.start(message["id"], message["params"], proof)
+                peer.invoke(message["id"], message["params"])
         except Interrupted:
             # 不将旧任务转交给重启后的实例，不重放已经发出的调用。
             continue

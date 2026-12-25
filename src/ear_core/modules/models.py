@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..common import Identifier
 from ..gateway.ui import validate_call
-from ..processing.declarations import InputRule, ProcessorSpec
+from ..processing.declarations import V4ProcessorSpec
 
 Object = dict[str, Any]
 Permission = Literal[
@@ -80,10 +80,12 @@ class Variant(StrictModel):
 
 
 class Definition(StrictModel):
+    """只读的 v4 安装快照；不再作为在线业务模型。"""
+
     id: ModuleName
     name: str = Field(min_length=1, max_length=128)
     role: Literal["app", "processor", "collector"]
-    processor: ProcessorSpec | None = Field(
+    processor: V4ProcessorSpec | None = Field(
         default=None, description="处理器的输入输出声明及服务版本；不是使用许可"
     )
     version: str = Field(min_length=1, max_length=128)
@@ -93,42 +95,40 @@ class Definition(StrictModel):
     egress_scopes: list[Scope] = Field(default_factory=list[Scope])
 
 
-class Module(Definition):
-    granted_inputs: list[InputRule] | None = Field(
-        default=None, description="处理器已确认的输入范围；停用期间不生效"
-    )
-    input_confirmation_required: bool | None = Field(
-        default=None, description="处理器的输入声明超出此前确认范围，需用户确认新增部分"
-    )
-    installation_id: Identifier = Field(description="安装身份；重装换新")
-    app_revision: Identifier = Field(description="本次交付修订，不是业务文档修订")
-    enabled: bool = Field(description="当前账号是否已启用")
-    availability: Literal["available", "partial", "unavailable"] = Field(
-        description="当前导出服务的绑定情况，不代表用户已授权"
-    )
-    icon: bool
-    policy_revision: str = Field(
-        description="当前账号和交付下的策略修订，仅按相等比较；处理器手动重处理或重试时原样提交"
-    )
+class AppGrant(StrictModel):
+    id: ModuleName
+    role: Literal["app"]
+    enabled: bool
     granted_permissions: list[Permission]
     granted_scope_ids: list[ScopeID]
+    granted_scopes: list[Scope] = Field(
+        description="本人批准的完整外发范围，包括离线时的目标与用途"
+    )
+    policy_revision: str = Field(
+        pattern="^[0-9a-f]{64}$", description="只用于对应列表和操作的账号修订"
+    )
 
 
-class Directory(BaseModel):
-    modules: list[Module] = Field(description="含未启用项，按模块 ID 升序")
+class AppModule(AppGrant):
+    name: str
+    version: str
+    description: str | None = None
+    app_revision: Identifier = Field(
+        description="当前服务绑定的准入修订，重新准入即失效"
+    )
+    availability: Literal["available"] = "available"
+    ui: dict[str, Variant]
+    exports: list[Export]
+    requested_permissions: list[Permission]
+    egress_scopes: list[Scope]
+    icon: bool
 
 
 class AccessChange(StrictModel):
-    confirm_processor_inputs: bool = Field(
-        default=False,
-        description="仅用于启用中的处理器；明确确认本次读取的完整输入声明，不自动处理历史原件",
-    )
     base_policy_revision: str = Field(
-        min_length=1, max_length=128, description="上次读取的策略修订"
+        pattern="^[0-9a-f]{64}$", description="上次读取的在线应用修订"
     )
-    enabled: bool = Field(
-        description="启用处理器仅自动处理此后首次上传的匹配原件；停用取消排队和在途任务，不删除记录。应用可只启用，不自动授权"
-    )
+    enabled: bool = Field(description="启用不自动授权。停用时仅可保留或缩减已有授权")
     granted_permissions: list[Permission] = Field(
         max_length=6, description="完整授予集合，不是增量"
     )
@@ -151,7 +151,6 @@ class AccessChange(StrictModel):
 class AppCall(BaseModel):
     model_config = ConfigDict(extra="forbid")
     app_id: ModuleName
-    installation_id: Identifier
     app_revision: Identifier
     service: Service
     version: Version
@@ -169,7 +168,6 @@ class AppCall(BaseModel):
 
 class Missing(BaseModel):
     app_id: ModuleName
-    installation_id: Identifier
     app_revision: Identifier
     policy_revision: str
     service: Service

@@ -179,6 +179,7 @@ def task_router(
     def detail(
         processing_id: Identifier, db: ActiveDatabase, user: CurrentUser
     ) -> Task | RejectedTask:
+        """只返回本人的历史批次，不要求模块在线。"""
         return history(db, user.id, processing_id)
 
     @router.get(
@@ -192,6 +193,7 @@ def task_router(
         db: ActiveDatabase,
         user: CurrentUser,
     ) -> Latest:
+        """本人原件尚未处理时 latest 为 null，打回与失败分别显示。"""
         with db.connect() as conn:
             if not conn.execute(
                 "SELECT 1 FROM raw_data WHERE user_id=%s AND id=%s",
@@ -228,6 +230,7 @@ def task_router(
         db: ActiveDatabase,
         user: CurrentUser,
     ) -> Task | RejectedTask:
+        """按当前在线修订申请明确的新批次或重试失败批次；同请求 ID 不重复执行。"""
         # 目录只在事件循环读取一次。工作线程复查冻结的运行资格，绝不改投后继者。
         entry = lookup(processor_id)
         if entry is None:

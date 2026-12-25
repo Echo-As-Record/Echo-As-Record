@@ -7,7 +7,6 @@ from unittest.mock import patch
 
 from src.ear_core.database import Database
 from src.ear_core.processing.capabilities import DescribedProcessor
-from src.ear_core.processing.consent_migration import migrate_processor_grants
 from src.ear_core.processing.consents import admit_processor
 from src.ear_core.processing.discovery import ProcessorDirectory
 from src.ear_core.records.storage import read_format
@@ -20,8 +19,6 @@ from tests.test_live_directory import provider
 class ProcessorAdmissionTest(support.DatabaseTest):
     def setUp(self) -> None:
         super().setUp()
-        with self.db.connect() as conn:
-            migrate_processor_grants(conn)
 
     def test_old_probe_cannot_publish_or_leave_formats_after_binding_loss(self) -> None:
         asyncio.run(self.exercise())

@@ -20,6 +20,7 @@ from src.ear_core.processing.live_tasks import (
 )
 from src.ear_core.raw_data.models import Capture, RawData
 from src.ear_core.raw_data.storage import save
+from tests import v4_fixture
 from tests.support import DatabaseTest
 from tests.test_raw_api import SAMPLE, capture
 
@@ -48,8 +49,6 @@ class LiveQueueTest(DatabaseTest):
     def setUp(self) -> None:
         super().setUp()
         with self.db.connect() as conn:
-            migrate_processor_grants(conn)
-            migrate_live_tasks(conn)
             conn.execute(
                 "INSERT INTO users(username,display_name,password_hash) VALUES ('alpha','a','fixture'),('beta','b','fixture')"
             )
@@ -222,7 +221,7 @@ class LiveQueueTest(DatabaseTest):
         self.assertEqual(len(self.tasks()), 1)
 
 
-class LiveTaskMigrationTest(DatabaseTest):
+class LiveTaskMigrationTest(v4_fixture.V4DatabaseTest):
     def test_migration_order_and_rollback(self) -> None:
         with self.db.connect() as conn:
             with self.assertRaises(errors.UndefinedColumn):

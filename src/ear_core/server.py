@@ -13,13 +13,16 @@ from pydantic import UUID7, BaseModel, Field, ValidationError
 
 from .auth import STORAGE_NOT_CONFIGURED, build_auth_router, create_admin
 from .common import API_PREFIX, API_VERSION, SERVER_VERSION
-from .config import AuthConfig, describe_config_errors, load_config
+from .config import AuthConfig, ServerConfig, describe_config_errors, load_config
 from .database import Database, InstanceChanged, open_database
 from .gateway.calls import Gateway
 from .http.errors import EarAPI, problem_responses, register_error_handlers
 from .http.limits import RequestLimits
 from .modules.api import build_app_router
-from .processing.api import router as processing_router
+from .modules.catalog import AppDirectory
+from .processing.consents import consent_router
+from .processing.live_api import task_router
+from .processing.runtime import ProcessorRuntime
 from .raw_data.api import router as raw_router
 from .records.api import router as record_router
 
@@ -73,7 +76,10 @@ def live() -> HealthResponse:
 
 
 def create_app(
-    db: Database | None, auth: AuthConfig, gateway: Gateway | None = None
+    db: Database | None,
+    auth: AuthConfig,
+    gateway: Gateway | None = None,
+    runtime: ProcessorRuntime | None = None,
 ) -> EarAPI:
     service = EarAPI(
         responses=problem_responses(),
@@ -87,6 +93,7 @@ def create_app(
         version=SERVER_VERSION,
     )
     service.state.database = db
+    service.state.on_upload = runtime.on_upload if runtime else None
     service.add_middleware(
         RequestLimits, upload_limit=db.max_upload_bytes if db else None
     )
@@ -99,10 +106,16 @@ def create_app(
     business.include_router(build_auth_router(auth))
     business.include_router(raw_router)
     business.include_router(record_router)
-    business.include_router(processing_router)
+    if db and not gateway:
+        gateway = Gateway(db, None, AppDirectory(db, None))
     business.include_router(
-        build_app_router(gateway or (Gateway(db, None) if db else None))
+        consent_router(
+            runtime.snapshot if runtime else dict,
+            gateway.directory if gateway else None,
+        )
     )
+    business.include_router(task_router(runtime.lookup if runtime else lambda _: None))
+    business.include_router(build_app_router(gateway))
     service.include_router(business)
     return service
 
@@ -139,7 +152,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--upgrade-storage",
         action="store_true",
-        help="停服后将重写库从版本 1、2 或 3 升至 4，不启动服务",
+        help="停服后将重写库从版本 1–4 升至 5，不启动服务",
     )
     args = parser.parse_args(argv)
     if args.upgrade_storage and (args.init or args.init_admin):
@@ -216,11 +229,20 @@ def main(argv: list[str] | None = None) -> None:
                 )
         if args.init or args.init_admin:
             return
-        service = create_app(db, config.auth)
+        try:
+            with db.writer() as owned:
+                serve(create_app(owned, config.auth), config.server)
+        except psycopg.Error, InstanceChanged:
+            parser.error("无法取得或维持实例写入资格，请核对现有服务")
+        return
+    serve(service, config.server)
+
+
+def serve(service: EarAPI, settings: ServerConfig) -> None:
     uvicorn.run(
         service,
-        host=config.server.host,
-        port=config.server.port,
+        host=settings.host,
+        port=settings.port,
         access_log=False,
         proxy_headers=False,
     )

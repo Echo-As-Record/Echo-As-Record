@@ -14,7 +14,7 @@ from .capabilities import DescribedProcessor
 from .context import blocking
 from .discovery import ProcessorDirectory
 from .live_context import LiveLane
-from .live_tasks import LiveRun, recover_interrupted, schedule
+from .live_tasks import LiveRun, schedule
 from .registry import TASK_SERVICE
 
 
@@ -109,6 +109,3 @@ class ProcessorRuntime:
                         for lane in remaining
                     )
                 )
-
-    async def recover(self) -> None:
-        await blocking(lambda: recover_interrupted(self.db))

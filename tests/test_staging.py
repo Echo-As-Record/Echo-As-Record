@@ -4,37 +4,20 @@ import asyncio
 import io
 import subprocess
 import sys
-import tomllib
-from collections.abc import Buffer
+from collections.abc import Buffer, Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 from uuid import uuid7
 
-from src.ear_core.modules.catalog import change_access, lookup
-from src.ear_core.modules.installation import register_processor
-from src.ear_core.modules.models import AccessChange
+from src.ear_core.common import API_PREFIX
 from src.ear_core.processing import staging
-from src.ear_core.processing.context import TaskContext
-from src.ear_core.processing.declarations import parse_processor
-from src.ear_core.processing.registry import TASK_SERVICE, executable_registrations
+from src.ear_core.processing.outcomes import complete, history
 from src.ear_core.processing.staging import Candidates, Rows
-from src.ear_core.processing.tasks import RunRequest, request_run, task_by_id
-from src.ear_core.processing.worker import (
-    authorized_source,
-    claim_next,
-    fail_claim,
-    finish,
-    validate_block,
-)
-from src.tenon_rpc import Frame, Link, Rejected
-from tests.test_processor_delivery import CONTEXT, MANIFEST, PROTOCOL, proof, staged
-from tests.test_raw_api import UploadCase
+from src.tenon_rpc import Frame, Rejected
+from tests.live_support import LiveCase, accept, rpc
 
-V11 = MANIFEST.replace(CONTEXT, CONTEXT.replace("1.0", "1.1")).replace(
-    PROTOCOL, 'task_protocol = "1.1"'
-)
 ITEM: Frame = {
     "type": "peak",
     "evidence": "computed",
@@ -160,49 +143,29 @@ os._exit(42)
                 with self.assertRaises(OSError):
                     list(group.batches(self.claim))
 
-    def test_only_explicit_compatible_protocols(self) -> None:
-        self.assertEqual(parse_processor(tomllib.loads(V11)).spec.task_protocol, "1.1")
-        with self.assertRaises(ValueError):
-            parse_processor(tomllib.loads(V11.replace('"1.1"', '"1.2"')))
 
-
-class PublicationTest(UploadCase):
+class PublicationTest(LiveCase):
     def setUp(self) -> None:
         super().setUp()
-        # 兼容的小版本升级保留同一安装，但须重新审核成品并废止旧证明。
-        old = staged(self.base)
-        identity, rev = register_processor(self.db, old)
-        self.package = staged(self.base, V11)
-        self.installation, current = register_processor(self.db, self.package, rev)
-        self.assertEqual(self.installation, identity)
-        self.assertNotEqual(current, rev)
-        (self.entry,) = executable_registrations(self.db)
-        self.assertEqual(self.entry.processor.spec.task_protocol, "1.1")
-        self.switch(True)
-        self.put(self.data).raise_for_status()
-        claim = claim_next(self.db, self.entry.processor.id, expected=self.entry)
-        assert claim
-        self.claim = claim
+        self.claim = self.begin()
+        self.ctx = self.context(self.claim)
         self.parts = Candidates(self.claim.claim_id, self.base)
         self.addCleanup(self.parts.close)
 
-    def switch(self, enabled: bool) -> None:
-        current = lookup(self.db, 1, self.installation)
-        change_access(
+    def publish(self, current: Callable[[], bool] = lambda: True) -> bool:
+        return complete(
             self.db,
-            1,
-            self.installation,
-            AccessChange(
-                enabled=enabled,
-                base_policy_revision=current.policy_revision,
-                granted_permissions=[],
-            ),
+            self.lane.run,
+            self.claim,
+            self.parts,
+            verified=True,
+            current=current,
         )
 
     def records(self) -> list[Frame]:
         return (
             self.client.get(
-                "/api/dev0-1/records",
+                API_PREFIX + "/records",
                 headers=self.headers,
                 params={"processing_id": str(self.claim.task.id)},
             )
@@ -215,7 +178,7 @@ class PublicationTest(UploadCase):
             block = self.parts.append(
                 i,
                 [ITEM | {"content": str(i)}],
-                lambda rows: validate_block(self.db, self.claim, rows),
+                self.ctx.validate_rows,
             )
             self.assertEqual(self.records(), [])
             if i == 1:
@@ -230,43 +193,41 @@ class PublicationTest(UploadCase):
             # 另一条 HTTP 连接在首块写入和终态已更新、事务未提交时都看不到候选。
             checks += 1
             self.assertEqual(self.records(), [])
-            self.assertEqual(
-                task_by_id(self.db, 1, self.claim.task.id).status, "running"
-            )
+            self.assertEqual(history(self.db, 1, self.claim.task.id).status, "running")
             return True
 
-        self.assertTrue(finish(self.db, self.claim, self.parts, still_active))
-        self.assertEqual(checks, 3)
+        self.assertTrue(self.publish(still_active))
+        self.assertEqual(checks, 4)
         self.assertEqual({r["content"] for r in self.records()}, {"0", "1"})
-        self.assertFalse(finish(self.db, self.claim, self.parts))
-        task = task_by_id(self.db, 1, self.claim.task.id)
+        self.assertFalse(self.publish())
+        task = history(self.db, 1, self.claim.task.id)
         self.assertEqual(
             (task.status, task.result_count, len(self.records())), ("succeeded", 2, 2)
         )
 
     def test_lost_binding_at_last_check_rolls_back_all_blocks(self) -> None:
         self.seal()
-        checks = iter((True, True, False))
-        self.assertFalse(finish(self.db, self.claim, self.parts, lambda: next(checks)))
+        checks = iter((True, True, True, False))
+        self.assertFalse(self.publish(lambda: next(checks)))
         self.assertEqual(self.records(), [])
-        self.assertEqual(task_by_id(self.db, 1, self.claim.task.id).status, "running")
-        self.switch(False)
-        self.switch(True)
-        self.assertFalse(finish(self.db, self.claim, self.parts))
-        self.assertEqual(task_by_id(self.db, 1, self.claim.task.id).status, "cancelled")
+        self.assertEqual(history(self.db, 1, self.claim.task.id).status, "running")
+        self.revoke()
+        self.enable()
+        self.assertFalse(self.publish())
+        self.assertEqual(history(self.db, 1, self.claim.task.id).status, "cancelled")
         self.assertEqual(self.records(), [])
 
     def test_final_transaction_rechecks_output_and_rolls_back_first_block(self) -> None:
         self.parts.append(0, [ITEM], size)
         bad = [ITEM | {"raw_data_id": str(uuid7())}]
         with self.assertRaises(ValueError):
-            validate_block(self.db, self.claim, bad)
+            self.ctx.validate_rows(bad)
         last = self.parts.append(1, bad, size)
         self.parts.seal(2, 2, last.receipt)
         with self.assertRaises(ValueError):
-            finish(self.db, self.claim, self.parts)
+            self.publish()
         self.assertEqual(self.records(), [])
-        self.assertEqual(task_by_id(self.db, 1, self.claim.task.id).status, "running")
+        self.assertEqual(history(self.db, 1, self.claim.task.id).status, "running")
 
     def test_last_file_block_truncated_after_first_insert(self) -> None:
         file = io.BytesIO()
@@ -274,93 +235,88 @@ class PublicationTest(UploadCase):
             self.seal()
         file.truncate(file.tell() - 1)
         with self.assertRaises(OSError):
-            finish(self.db, self.claim, self.parts)
+            self.publish()
         self.assertEqual(self.records(), [])
-        self.assertEqual(task_by_id(self.db, 1, self.claim.task.id).status, "running")
+        self.assertEqual(history(self.db, 1, self.claim.task.id).status, "running")
 
     def test_old_chunks_cannot_follow_a_retry_with_the_same_task_id(self) -> None:
         self.seal()
-        fail_claim(self.db, self.claim, "interrupted")
-        old = self.claim.task
-        request_run(
-            self.db,
-            1,
-            old.raw_data_id,
-            old.processor,
-            RunRequest(
-                request_id=uuid7(),
-                retry_processing_id=old.id,
-                policy_revision=lookup(self.db, 1, self.installation).policy_revision,
-            ),
-        )
-        fresh = claim_next(self.db, old.processor, expected=self.entry)
-        assert fresh
-        self.assertEqual(old.id, fresh.task.id)
-        self.assertNotEqual(self.claim.claim_id, fresh.claim_id)
-        self.assertFalse(finish(self.db, self.claim, self.parts))
+        self.lane.fail(self.claim, "interrupted")
+        fresh = self.retry(self.claim)
         with self.assertRaises(ValueError):
-            finish(self.db, fresh, self.parts)
+            complete(
+                self.db,
+                self.lane.run,
+                fresh,
+                self.parts,
+                verified=True,
+                current=lambda: True,
+            )
+        self.assertFalse(self.publish())
         self.assertEqual(self.records(), [])
-        self.assertTrue(finish(self.db, fresh, []))
-        self.assertEqual(task_by_id(self.db, 1, old.id).result_count, 0)
+        self.assertTrue(
+            complete(
+                self.db, self.lane.run, fresh, [], verified=True, current=lambda: True
+            )
+        )
+        self.assertEqual(history(self.db, 1, fresh.task.id).result_count, 0)
 
     def test_staging_before_eof_does_not_waive_source_receipt(self) -> None:
-        async def run() -> None:
-            raw = authorized_source(self.db, self.claim)
-            assert raw
-            link = Link(asyncio.StreamReader())
-            link.resources["runtime"] = str(self.base)
-            proc = self.entry.processor
-            link.refresh(
-                {
-                    "service": proc.service,
-                    "revision": 1,
-                    "bindings": [
-                        {"provider": proc.id, "version": proc.spec.version, "id": "one"}
-                    ],
-                }
-            )
-            ctx = TaskContext(self.db, link, self.claim, "one", raw, proc)
-
-            def rpc(method: str, args: Frame) -> Frame:
-                return {
-                    "caller": {"module": proc.id, "instance": "worker"},
-                    "service": TASK_SERVICE,
-                    "version": "1.1",
-                    "method": method,
-                    "arguments": args,
-                }
-
-            try:
-                auth = await ctx.invoke(
-                    rpc("accept", {"ticket": ctx.ticket, "proof": proof(self.package)})
-                )
-                ctx.started.set()
-                part = rpc(
-                    "stage", {"handle": auth["handle"], "index": 0, "records": [ITEM]}
-                )
+        async def scenario() -> None:
+            ctx = self.ctx
+            auth = await accept(ctx)
+            part = rpc("stage", auth | {"index": 0, "records": [ITEM]})
+            for obsolete in ("1.0", "1.1"):
                 with self.assertRaises(Rejected):
-                    await ctx.invoke(part | {"version": "1.0"})
-                left, right = await asyncio.gather(ctx.invoke(part), ctx.invoke(part))
-                self.assertEqual(left, right)
-                self.assertEqual(self.records(), [])
-                with self.assertRaises(Rejected):
-                    await ctx.invoke(
-                        rpc(
-                            "complete",
-                            {
-                                "handle": ctx.handle,
-                                "chunks": 1,
-                                "count": 1,
-                                "receipt": left["receipt"],
-                                "size": raw.file_size_bytes,
-                                "sha256": raw.sha256,
-                            },
-                        )
+                    await ctx.invoke(part | {"version": obsolete})
+            self.assertIsNone(ctx.staged)
+            left, right = await asyncio.gather(ctx.invoke(part), ctx.invoke(part))
+            self.assertEqual(left, right)
+            self.assertEqual((left["index"], left["count"]), (0, 1))
+            self.assertEqual(await asyncio.to_thread(self.records), [])
+            with self.assertRaises(Rejected):
+                await ctx.invoke(
+                    rpc(
+                        "complete",
+                        auth
+                        | {
+                            "chunks": 1,
+                            "count": 1,
+                            "receipt": left["receipt"],
+                            "size": ctx.raw.file_size_bytes,
+                            "sha256": ctx.raw.sha256,
+                        },
                     )
-                self.assertEqual(ctx.failure, "invalid-result")
-                self.assertIsNone(ctx.rows)
-            finally:
-                await ctx.close()
+                )
+            self.assertEqual(ctx.failure, "invalid-result")
+            self.assertIsNone(ctx.rows)
+            self.assertFalse(ctx.verified)
 
-        asyncio.run(run())
+        self.portal.call(scenario)
+
+    def test_revocation_after_staging_blocks_both_next_block_and_publication(
+        self,
+    ) -> None:
+        auth = self.portal.call(accept, self.ctx)
+        part = rpc("stage", auth | {"index": 0, "records": [ITEM]})
+        first = self.portal.call(self.ctx.invoke, part)
+        self.revoke()
+        self.enable()
+        with self.assertRaises(Rejected):
+            self.portal.call(
+                self.ctx.invoke, rpc("stage", auth | {"index": 1, "records": [ITEM]})
+            )
+        assert self.ctx.staged
+        self.ctx.staged.seal(1, 1, first["receipt"])
+        self.assertFalse(
+            complete(
+                self.db,
+                self.lane.run,
+                self.claim,
+                self.ctx.staged,
+                verified=True,
+                current=lambda: True,
+            )
+        )
+        self.assertEqual(self.records(), [])
+        self.assertEqual(history(self.db, 1, self.claim.task.id).status, "cancelled")

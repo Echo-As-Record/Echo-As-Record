@@ -16,10 +16,9 @@ from src.ear_core.auth import build_auth_router
 from src.ear_core.config import AuthConfig
 from src.ear_core.http.errors import EarAPI, register_error_handlers
 from src.ear_core.processing.capabilities import DescribedProcessor
-from src.ear_core.processing.consent_migration import migrate_processor_grants
 from src.ear_core.processing.consents import consent_router
 from src.ear_core.processing.live_api import task_router
-from src.ear_core.processing.live_tasks import LiveRun, migrate_live_tasks, schedule
+from src.ear_core.processing.live_tasks import LiveRun, schedule
 from src.ear_core.processing.outcomes import Rejection, reject
 from src.ear_core.raw_data.storage import save
 from src.tenon_rpc import Frame
@@ -41,9 +40,6 @@ def request(revision: str, retry: str | None = None) -> Frame:
 class LiveRequestTest(support.DatabaseTest):
     def setUp(self) -> None:
         super().setUp()
-        with self.db.connect() as conn:
-            migrate_processor_grants(conn)
-            migrate_live_tasks(conn)
         self.online: dict[str, tuple[DescribedProcessor, LiveRun]] = {}
         self.original = self.bind(item("first", "imu"))
         app = EarAPI()

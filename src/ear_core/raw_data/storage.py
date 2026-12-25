@@ -15,7 +15,6 @@ from psycopg.rows import DictRow
 
 from ..database import Database, sync_directory
 from ..http.errors import CONTENT_TOO_LARGE, NOT_FOUND, ApiError, ErrorDefinition
-from ..processing.tasks import enqueue_upload
 from ..records.base import insert_base
 from .models import Capture, RawData, Receipt
 
@@ -84,7 +83,7 @@ def save(
     data: Capture,
     source: IO[bytes],
     *,
-    on_create: Callable[[Connection[DictRow], RawData], None] = enqueue_upload,
+    on_create: Callable[[Connection[DictRow], RawData], None] | None = None,
 ) -> tuple[Receipt, bool]:
     # 不把客户端上传时间或临时文件复制时间放进数据库事务。
     db.check_directory()
@@ -110,7 +109,8 @@ def save(
                 record = RawData.model_validate(row)
                 # 仅创建者写入基础记录。重试不修改记录，也不复活已删除的记录。
                 insert_base(conn, record)
-                on_create(conn, record)
+                if on_create is not None:
+                    on_create(conn, record)
                 # 硬链接原子发布且不覆盖。异常退出若留下无记录的文件，只接受完整相同的内容。
                 try:
                     os.link(temp.name, _path(db, record))

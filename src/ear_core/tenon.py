@@ -1,27 +1,28 @@
-"""以普通 Tenon 模块运行 Ear HTTP 和持久任务消费，不给处理器数据库或文件路径。"""
+"""以普通 Tenon 模块运行 Ear HTTP 和获准的业务服务，不给处理器数据库或文件路径。"""
 
 import asyncio
+from contextlib import ExitStack
 from pathlib import Path
 
 import uvicorn
 
-from src.tenon_rpc import Frame, Link, Rejected, connect
+from src.tenon_rpc import Frame, Link, connect
 
 from .common import SERVER_VERSION
 from .config import load_config
 from .database import Database, open_database
 from .gateway.calls import Gateway
-from .processing.context import TaskLane
-from .processing.registry import TASK_SERVICE, Registration, executable_registrations
-from .processing.worker import claim_next, recover_expired
+from .modules.catalog import AppDirectory
+from .processing.context import blocking
+from .processing.runtime import ProcessorRuntime
 from .server import create_app
 
 
 class Core:
     def __init__(self, link: Link) -> None:
         self.link = link
-        self.lanes: dict[str, TaskLane] = {}
-        self.capacity = asyncio.Semaphore(8)
+        self.owner = ExitStack()
+        self.runtime: ProcessorRuntime
         self.db: Database
         self.server: uvicorn.Server
         self.http: asyncio.Task[None] | None = None
@@ -38,15 +39,12 @@ class Core:
         self.db = await asyncio.to_thread(
             open_database, config.storage, path.resolve().parent
         )
-        self.gateway = Gateway(self.db, self.link)
-        self.registrations = await asyncio.to_thread(executable_registrations, self.db)
-        self.lanes = {
-            entry.processor.id: TaskLane(self.db, self.link, entry.processor)
-            for entry in self.registrations
-        }
+        self.db = await blocking(lambda: self.owner.enter_context(self.db.writer()))
+        self.gateway = Gateway(self.db, self.link, AppDirectory(self.db, self.link))
+        self.runtime = ProcessorRuntime(self.db, self.link)
         self.server = uvicorn.Server(
             uvicorn.Config(
-                create_app(self.db, config.auth, self.gateway),
+                create_app(self.db, config.auth, self.gateway, self.runtime),
                 host=config.server.host,
                 port=config.server.port,
                 access_log=False,
@@ -65,43 +63,24 @@ class Core:
     async def read(self, _i: int, params: Frame) -> Frame:
         if params.get("service") == "ear.context":
             return await self.gateway.resolve(params)
-        if params.get("service") == TASK_SERVICE:
-            # 路由来自 Tenon 的真实 caller，不接受业务参数指定目标或账号。
-            lane = self.lanes.get(params["caller"]["module"])
-            if lane is None:
-                raise Rejected("source-unavailable")
-            return await lane.invoke(params)
-        raise Rejected("source-unavailable")
+        return await self.runtime.invoke(_i, params)
 
-    async def _task_lane(self, entry: Registration) -> None:
-        processor = entry.processor
-        lane = self.lanes[processor.id]
-        target = (processor.service, processor.id, processor.spec.version)
-        while not self.link.stopping.is_set():
-            if self.link.select(*target) is not None:
-                # 拿到并发名额以后才开始领取和计时；等待期间绑定可能已经更换。
-                async with self.capacity:
-                    binding = self.link.select(*target)
-                    if binding is not None:
-                        claim = await asyncio.to_thread(
-                            claim_next, self.db, processor.id, expected=entry
-                        )
-                        if claim is not None:
-                            await lane.dispatch(claim, binding)
-                            continue
-            await asyncio.sleep(0.5)
+    async def _watch_owner(self) -> None:
+        def check() -> None:
+            with self.db.connect():
+                pass
 
-    async def _recover(self) -> None:
         while not self.link.stopping.is_set():
-            await asyncio.to_thread(recover_expired, self.db)
             await asyncio.sleep(5)
+            await blocking(check)
 
     async def work(self) -> None:
         assert self.http is not None
         tasks = [
-            asyncio.create_task(self._task_lane(entry)) for entry in self.registrations
+            asyncio.create_task(self.runtime.run()),
+            asyncio.create_task(self._watch_owner()),
+            asyncio.create_task(self.gateway.directory.run()),
         ]
-        tasks.append(asyncio.create_task(self._recover()))
         try:
             done, _ = await asyncio.wait(
                 [*tasks, self.http], return_when=asyncio.FIRST_COMPLETED
@@ -114,17 +93,26 @@ class Core:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     async def close(self) -> None:
-        if self.http is not None:
-            self.server.should_exit = True
-            await self.http
+        try:
+            if self.http is not None:
+                self.server.should_exit = True
+                await self.http
+        finally:
+            self.owner.close()
 
 
 async def main() -> None:
     link = await connect()
     core = Core(link)
-    await link.run(
-        "ear.core.main", SERVER_VERSION, core.start, core.read, core.work, core.close
-    )
+    with core.owner:
+        await link.run(
+            "ear.core.main",
+            SERVER_VERSION,
+            core.start,
+            core.read,
+            core.work,
+            core.close,
+        )
 
 
 if __name__ == "__main__":

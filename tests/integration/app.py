@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 import shlex
 import shutil
 import socket
@@ -10,25 +11,21 @@ import sys
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from uuid import uuid7
+from uuid import UUID, uuid7
 
 import httpx2
-from pydantic import SecretStr
 
-from src.ear_core.config import StorageConfig
-from src.ear_core.database import open_database
-from src.ear_core.modules.installation import publish, requirements, stage
 from src.ear_core.modules.models import Object
 from tests.integration.server import postgres
 from tests.integration.tenon import API, CORE, Console, running
 from tests.support import new_test_database
 from tests.test_auth import ACCOUNT, CREDENTIALS, LOGIN, REGISTER, bearer
 from tests.test_raw_api import SAMPLE, capture
-from tools import tenon_packages
 
 PROBE = Path(__file__).resolve().parents[1] / "fixtures/app"
 MODULES = API + "/modules"
 CALLS = API + "/app-calls"
+GRANTS = API + "/users/me/module-grants"
 
 
 def account(client: httpx2.Client, name: str) -> None:
@@ -42,7 +39,7 @@ def account(client: httpx2.Client, name: str) -> None:
 
 
 def module_path(entry: Object) -> str:
-    return f"{MODULES}/{entry['installation_id']}"
+    return f"{MODULES}/{entry['id']}"
 
 
 def access(
@@ -78,7 +75,6 @@ def envelope(entry: Object, page: Object, slot: str, values: Object) -> Object:
         args["request_id"] = str(uuid7())
     return {
         "app_id": entry["id"],
-        "installation_id": entry["installation_id"],
         "app_revision": entry["app_revision"],
         **call,
         "arguments": args,
@@ -123,7 +119,7 @@ def exercise(
     empty = {"provider": entry["id"], "marker": None, "pending": False}
     assert post(client, load) == empty
     assert post(other, load, 403)["type"].endswith("/module-disabled")
-    second = other.get(path).raise_for_status().json()
+    second = online(other, entry["id"])
     access(other, second, True, ["records.read"])
     write = envelope(
         entry,
@@ -162,7 +158,8 @@ def exercise(
     denied = post(client, scan, 403)["permission_request"]
     assert denied["missing_permissions"] == ["records.read"]
     assert (
-        denied["installation_id"] == entry["installation_id"]
+        denied["app_id"] == entry["id"]
+        and "installation_id" not in denied
         and denied["method"] == scan["method"]
     )
     entry = access(client, entry, True, denied["missing_permissions"])
@@ -198,7 +195,9 @@ def exercise(
         result = client.post(CALLS, json=command("crash"))
         assert result.status_code in (503, 504), result.status_code
         host.wait(entry["id"], "Ready")
-        wait_apps(client)
+        entry = online(client, entry["id"], previous=entry["app_revision"])
+        post(client, load, 409)
+        load = envelope(entry, page_for(client, entry), "load", view)
         assert post(client, load) == expected
         begin()
         assert post(client, command("finish")) == {"ids": [row["id"]]}
@@ -208,10 +207,31 @@ def exercise(
     assert post(client, load) == expected
     host.command(f"disable {entry['id']}")
     assert "Graceful" in host.wait(entry["id"], "Stopped")
-    assert client.get(path).raise_for_status().json()["availability"] == "unavailable"
+    online(client, entry["id"], absent=True)
     post(client, load, 503)
+    grant = next(
+        g
+        for g in client.get(GRANTS).raise_for_status().json()["grants"]
+        if g["id"] == entry["id"]
+    )
+    assert (
+        client.delete(
+            f"{GRANTS}/{entry['id']}",
+            params={"base_policy_revision": grant["policy_revision"]},
+        ).status_code
+        == 204
+    )
+    assert all(
+        g["id"] != entry["id"]
+        for g in client.get(GRANTS).raise_for_status().json()["grants"]
+    )
     host.command(f"enable {entry['id']}")
     host.wait(entry["id"], "Ready")
+    entry = online(client, entry["id"], previous=entry["app_revision"])
+    assert not entry["enabled"]
+    post(client, load, 409)
+    entry = access(client, entry, True, [])
+    load = envelope(entry, page_for(client, entry), "load", view)
     assert post(client, load) == expected
     print(
         f"{entry['id']}：双账号隔离、临时授权、撤权、错误映射、停启重读通过。",
@@ -221,7 +241,7 @@ def exercise(
 
 
 def assemble(root: Path, name: str, service: str) -> None:
-    source = root / name
+    source = root / "packages" / name
     shutil.copytree(PROBE, source, ignore=shutil.ignore_patterns("__pycache__"))
     for file in (source / "package.toml", source / "probe.page.json"):
         file.write_text(
@@ -236,7 +256,25 @@ def assemble(root: Path, name: str, service: str) -> None:
         f'#!/bin/sh\ncd -- "${{0%/*}}" || exit 1\nexec {shlex.quote(sys.executable)} -B -E -S -u ./probe.py\n'
     )
     runner.chmod(0o700)
-    stage(source, root / "packages" / name)
+
+
+def online(
+    client: httpx2.Client,
+    name: str,
+    *,
+    previous: str | None = None,
+    absent: bool = False,
+) -> Object:
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        items = client.get(MODULES).raise_for_status().json()["modules"]
+        entry = next((m for m in items if m["id"] == name), None)
+        if absent and entry is None:
+            return {}
+        if not absent and entry and entry["app_revision"] != previous:
+            return entry
+        time.sleep(0.03)
+    raise RuntimeError("应用目录未完成切换")
 
 
 def wait_apps(client: httpx2.Client, count: int = 1) -> list[Object]:
@@ -255,7 +293,11 @@ def wait_apps(client: httpx2.Client, count: int = 1) -> list[Object]:
 def scenario(binary: Path, root: Path, dsn: str) -> None:
     packages = root / "packages"
     runtime = root / "runtime"
-    tenon_packages.build(packages)
+    subprocess.run(
+        [sys.executable, "-EBs", "-m", "tools.tenon_packages", packages],
+        check=True,
+        timeout=30,
+    )
     assemble(root, "probe", "lab.probe")
     cli = [str(binary), "--root", str(runtime)]
 
@@ -270,30 +312,40 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
         f'[server]\nport={port}\n[auth]\nregistration_enabled=true\n[storage]\ndsn={json.dumps(dsn)}\ndirectory="files"\n',
         encoding="utf-8",
     )
-    db = open_database(
-        StorageConfig(dsn=SecretStr(dsn), directory="files"), root, initialize=True
+    initialized = subprocess.check_output(
+        [sys.executable, "-EBs", "main.py", "--config", config, "--init"],
+        text=True,
+        timeout=30,
     )
+    instance = str(UUID(initialized.strip().split("：")[-1]))
+
+    def install(folder: Path) -> None:
+        report = subprocess.check_output(
+            [*cli, "inspect", folder], text=True, timeout=15
+        )
+        (fingerprint,) = re.findall(
+            r"^fingerprint=(sha256-v1:[a-f0-9]{64})$", report, re.MULTILINE
+        )
+        manage(
+            "install", str(folder), "--approve", "--expected-fingerprint", fingerprint
+        )
+
     installed: list[str] = []
     try:
         for folder, package in (
             ("core", "ear.core"),
             ("probe", "lab.probe"),
         ):
-            manage("install", str(packages / folder), "--approve")
+            install(packages / folder)
             installed.append(package)
-            if folder != "core":
-                publish(db, packages / folder)
         (runtime / "config" / f"{CORE}.toml").write_text(
             f"config_path = {json.dumps(str(config))}\n", encoding="utf-8"
         )
-        supplement = root / "requires.toml"
-        supplement.write_text(requirements(db), encoding="utf-8")
-        manage("set-requires", CORE, str(supplement))
         manage("grant", CORE, "provide", "ear.context")
         manage("enable", CORE)
         manage("grant", "lab.probe.main", "consume", "ear.context")
-        manage("grant", "lab.probe.main", "provide", "lab.probe")
-        manage("grant", CORE, "consume", "lab.probe")
+        manage("grant", "lab.probe.main", "provide", "ear.app")
+        manage("grant", CORE, "consume", "ear.app")
         manage("enable", "lab.probe.main")
         url = f"http://127.0.0.1:{port}"
         with (
@@ -302,7 +354,7 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
         ):
             with running(cli) as host:
                 host.wait(CORE, "Ready")
-                assert client.get("/info").json()["instance_id"] == str(db.instance_id)
+                assert client.get("/info").json()["instance_id"] == instance
                 assert client.get(MODULES).status_code == 401
                 account(client, "alpha")
                 account(other, "beta")
@@ -317,7 +369,12 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
             with running(cli) as host:
                 host.wait(CORE, "Ready")
                 (restarted,) = wait_apps(client)
-                assert restarted["installation_id"] == load["installation_id"]
+                assert (
+                    restarted["id"] == load["app_id"]
+                    and restarted["app_revision"] != load["app_revision"]
+                )
+                post(client, load, 409)
+                load["app_revision"] = restarted["app_revision"]
                 assert (
                     post(client, load) == expected
                     and post(other, load)["marker"] is None
@@ -328,26 +385,22 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
             novel = "lab.new_" + uuid7().hex
             for name, svc in (("late", novel), ("parallel", "lab.probe")):
                 assemble(root, name, svc)
-                manage("install", str(packages / name), "--approve")
+                install(packages / name)
                 installed.append("lab." + name)
-                publish(db, packages / name)
                 module = f"lab.{name}.main"
                 manage("grant", module, "consume", "ear.context")
-                manage("grant", module, "provide", svc)
+                manage("grant", module, "provide", "ear.app")
                 manage("enable", module)
-            deps = requirements(db)
-            assert deps.count("lab.probe") == 1 and novel in deps
-            supplement.write_text(deps, encoding="utf-8")
-            manage("set-requires", CORE, str(supplement))
-            manage("grant", CORE, "consume", novel)
             with running(cli) as host:
                 host.wait(CORE, "Ready")
                 current = {m["id"]: m for m in wait_apps(client, 3)}
                 exercise(client, other, current["lab.late.main"], host)
                 exercise(client, other, current["lab.parallel.main"], host)
+                post(client, load, 409)
+                load["app_revision"] = current[load["app_id"]]["app_revision"]
                 assert post(client, load) == expected
                 print(
-                    "未重装 Core：新增随机服务可调用；同服务的另一模块没有接管原安装或标记。",
+                    "未重装 Core：新增随机服务可调用；同逻辑服务的另一模块没有接管原账号分区。",
                     flush=True,
                 )
     finally:

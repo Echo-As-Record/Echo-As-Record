@@ -2,16 +2,45 @@ import os
 from dataclasses import replace
 from pathlib import Path
 from unittest import TestCase
+from uuid import uuid7
 
 from pydantic import SecretStr, TypeAdapter, ValidationError
 
 from src.ear_core.common import Timestamp
 from src.ear_core.config import AuthConfig, Config, StorageConfig
-from src.ear_core.database import open_database
+from src.ear_core.database import InstanceChanged, open_database
+from src.ear_core.processing.live_tasks import recover_interrupted
 from tests.support import DatabaseTest, new_test_database
 
 
 class DatabaseIdentityTest(DatabaseTest):
+    def test_fresh_database_has_only_online_v5_tables(self) -> None:
+        with self.db.connect() as conn:
+            self.assertEqual(
+                conn.execute("SELECT schema_version FROM ear_instance").fetchone(),
+                {"schema_version": 5},
+            )
+            for absent in (
+                "module_installations",
+                "module_access",
+                "used_deliveries",
+                "legacy_v4.module_access",
+            ):
+                self.assertEqual(
+                    conn.execute(
+                        "SELECT to_regclass(%s) AS relation", (absent,)
+                    ).fetchone(),
+                    {"relation": None},
+                )
+            conn.execute("SELECT module_id, role FROM module_roles LIMIT 0")
+            conn.execute(
+                "SELECT module_id,user_id,subject,policy_revision,enabled,permissions,approved_scopes FROM app_access LIMIT 0"
+            )
+            conn.execute("SELECT approved_inputs FROM processor_access LIMIT 0")
+            conn.execute(
+                "SELECT run_id,rejection_reason,rejection_message FROM processing_tasks LIMIT 0"
+            )
+
     def test_persistent_identity_and_directory_binding(self) -> None:
         self.assertEqual(self.db.instance_id.version, 7)
         self.assertEqual(open_database(self.storage, self.base), self.db)
@@ -31,6 +60,55 @@ class DatabaseIdentityTest(DatabaseTest):
         mismatched = StorageConfig(dsn=other.dsn, directory=self.storage.directory)
         with self.assertRaises(ValueError):
             open_database(mismatched, self.base)
+
+    def test_second_writer_must_not_interrupt_live_work(self) -> None:
+        with self.db.writer() as first:
+            with first.connect() as conn:
+                conn.execute(
+                    "INSERT INTO users(username,display_name,password_hash) VALUES ('alpha','a','fixture')"
+                )
+                revision = uuid7()
+                conn.execute(
+                    "INSERT INTO processor_access(user_id, processor,enabled,policy_revision) VALUES(1,'lab.count.main',true,%s)",
+                    (revision,),
+                )
+                for status in ("running", "queued"):
+                    conn.execute(
+                        """INSERT INTO processing_tasks(user_id,id,raw_data_id,processor,processor_version,policy_revision,run_id,status,claim_id,lease_until)
+                      VALUES(1,%s,%s,'lab.count.main','1.0.0',%s,%s,%s,%s,CASE WHEN %s THEN now()+interval '60 seconds' END)""",
+                        (
+                            uuid7(),
+                            uuid7(),
+                            revision,
+                            uuid7(),
+                            status,
+                            uuid7() if status == "running" else None,
+                            status == "running",
+                        ),
+                    )
+            other = open_database(self.storage, self.base)
+            with self.assertRaises(InstanceChanged), other.writer() as duplicate:
+                recover_interrupted(duplicate)
+            with self.assertRaises(ValueError):
+                open_database(self.storage, self.base, upgrade=True)
+            with first.connect() as conn:
+                self.assertEqual(
+                    conn.execute(
+                        "SELECT status FROM processing_tasks ORDER BY status"
+                    ).fetchall(),
+                    [{"status": "queued"}, {"status": "running"}],
+                )
+        with self.db.writer() as replacement:
+            with self.assertRaises(InstanceChanged):
+                recover_interrupted(first)
+            with replacement.connect() as conn:
+                self.assertEqual(
+                    conn.execute(
+                        "SELECT status FROM processing_tasks ORDER BY status"
+                    ).fetchall(),
+                    [{"status": "cancelled"}, {"status": "failed"}],
+                )
+            self.assertEqual(recover_interrupted(replacement), 0)
 
 
 class SettingsTest(TestCase):

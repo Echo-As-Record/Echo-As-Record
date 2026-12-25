@@ -12,34 +12,65 @@ from tenon_sdk import Frame, RpcError, ServiceError, Session
 WINDOW = {"start": "2026-12-17T00:00:00Z", "end": "2026-12-18T00:00:00Z"}
 
 
+def description(page: Frame) -> Frame:
+    return {
+        "pages": {"default": page},
+        "requested_permissions": ["records.read"],
+        "egress_scopes": [],
+        "exports": [
+            {
+                "service": page["calls"]["index"]["service"],
+                "version": "1.0",
+                "methods": ["scan", "get", "mark", "defer"],
+                "slots": {
+                    "scan": "index",
+                    "get": "load",
+                    "mark": "save",
+                    "defer": "generate",
+                },
+                "needs": {
+                    "scan": {"permissions": ["records.read"]},
+                    "defer": {"permissions": ["records.read"]},
+                },
+            }
+        ],
+    }
+
+
 async def main() -> None:
     peer = await Session.stdio()
     manifest = tomllib.loads(Path("package.toml").read_text())
     module = f"lab.{manifest['package']['id']}.main"
-    (service,) = manifest["modules"][0]["provides"]
-    proof = json.loads(Path("ear-delivery.json").read_bytes())["proof"]
+    app = description(json.loads(Path("probe.page.json").read_bytes()))
     pending: dict[str, Frame] = {}
 
     async def start(config: Frame) -> None:
         assert not config and peer.snapshot("ear.context") is not None
 
     async def invoke(i: int, params: Frame) -> Frame:
-        binding = peer.select("ear.context", "ear.core.main", "1.0")
+        binding = peer.select("ear.context", "ear.core.main", "2.0")
         context = params["arguments"]
         if (
             not binding
             or params["caller"]["module"] != "ear.core.main"
-            or params["service"] != service
+            or not params["caller"]["instance"]
+            or params["service"] != "ear.app"
             or params["version"] != "1.0"
-            or set(context) != {"user_context"}
         ):
             raise ServiceError("permission-denied")
-        resolved = await peer.call(
-            binding, "resolve", context | {"proof": proof}, parent=i
+        if params["method"] == "describe" and context == {}:
+            return app
+        if params["method"] != "call" or set(context) != {"user_context"}:
+            raise ServiceError("permission-denied")
+        resolved = await peer.call(binding, "resolve", context, parent=i)
+        assert set(resolved) == {"input", "subject", "service", "version", "method"}
+        assert (
+            resolved["service"] == app["exports"][0]["service"]
+            and resolved["version"] == "1.0"
         )
         args, subject = resolved["input"], resolved["subject"]
         marker = Path(peer.resources["data"]) / subject
-        method = params["method"]
+        method = resolved["method"]
         if method == "mark":
             marker.write_text(args["request_id"])
             return {"status": 200, "body": {"echo": args}}

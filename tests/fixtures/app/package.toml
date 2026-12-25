@@ -13,33 +13,8 @@ command = ["./run"]
 
 [[modules.requires]]
 service = "ear.context"
-version = "1.0"
+version = "2.0"
 optional = false
 
 [modules.provides]
-"lab.probe" = ["1.0"]
-
-[modules.extensions.ear]
-version = 1
-role = "app"
-permissions = ["records.read"]
-
-[modules.extensions.ear.app.ui]
-default = "probe.page.json"
-
-[[modules.extensions.ear.app.exports]]
-service = "lab.probe"
-version = "1.0"
-methods = ["scan", "get", "mark", "defer"]
-
-[modules.extensions.ear.app.exports.slots]
-scan = "index"
-get = "load"
-mark = "save"
-defer = "generate"
-
-[modules.extensions.ear.app.exports.needs.scan]
-permissions = ["records.read"]
-
-[modules.extensions.ear.app.exports.needs.defer]
-permissions = ["records.read"]
+"ear.app" = ["1.0"]

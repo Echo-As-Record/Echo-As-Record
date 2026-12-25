@@ -16,10 +16,10 @@ class InfoTest(unittest.TestCase):
             info = response.json()
             self.assertEqual(UUID(info["instance_id"]).version, 7)
             self.assertEqual(info["server_version"], app.version)
-            self.assertEqual(info["api_versions"], ["dev0-1"])
+            self.assertEqual(info["api_versions"], ["dev0-2"])
             self.assertEqual(info["mode"], "mock")
             self.assertEqual(client.get("/info").json(), info)
-            result = client.post("/api/dev0-1/auth/login", content=b"{")
+            result = client.post("/api/dev0-2/auth/login", content=b"{")
             self.assertEqual(result.status_code, 503)
             self.assertTrue(result.json()["type"].endswith("/storage-not-configured"))
 
@@ -33,7 +33,7 @@ class NormalInfoTest(DatabaseTest):
             self.assertNotIn("registration_enabled", info)
             for content in (b"x" * 20000, iter([b"x" * 10000] * 2)):
                 result = client.post(
-                    "/api/dev0-1/auth/login",
+                    "/api/dev0-2/auth/login",
                     content=content,
                     headers={"content-type": "application/json"},
                 )
