@@ -79,7 +79,7 @@ jobs:
         run: |
           docker pull postgres:17-alpine
           uv sync --locked
-          for suite in tenon processor app; do
+          for suite in tenon processor app capabilities; do
             uv run --no-sync python -m "tests.integration.$suite" --tenon "$TENON"
           done
 

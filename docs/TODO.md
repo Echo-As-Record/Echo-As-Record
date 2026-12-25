@@ -21,8 +21,12 @@
 
 ## 处理器和记录跨端联调前
 
-- [ ] Tenon 已接入合成测量包和 [短录音转写](https://github.com/Echo-As-Record/ear-speech/blob/9bace52aa32a17dc729ced6beaedc16cb8495cb2/README.md)。接入通用安装管理后验证卸载重装更换身份、重新授权和旧任务失效，补齐同类多提供者选取、跨版本与故障对账测试。验证格式定义在模块更新、卸载后仍可读取；未识别格式的客户端不得用正文替换结构化内容。
+- [ ] Tenon 已接入合成测量包和 [短录音转写](https://github.com/Echo-As-Record/ear-speech/blob/9bace52aa32a17dc729ced6beaedc16cb8495cb2/README.md)。切换到标准服务后验证同一模块重装不丢失未撤销的原范围授权、旧任务失效且新增范围需确认，补齐同类多提供者选取、跨版本与故障对账测试。验证格式定义在模块更新、卸载后仍可读取；未识别格式的客户端不得用正文替换结构化内容。
 - [ ] 两端核对 `processing_id`、`revision` / `base_revision`、`updated_after` 边界，实测跨日去重、修改时间后移出原范围、分页失败、旧修订冲突与删除后重传。核对 #116 的用户编辑和缓存刷新语义。
+
+## 跨模块共享记录格式
+
+- [ ] 初期由模块开发者自行约定记录格式。不同处理器共用同一格式标识时，结构定义和文本模板必须一致，冲突时拒绝新定义，不覆盖已有格式。后续由 Ear 整理并维护公共记录格式标准，明确命名、版本演进和兼容规则，供处理器和应用共同使用。
 
 ## 扩展短录音转写和正式使用前
 
@@ -39,5 +43,5 @@
 ## 应用网关公开联调前
 
 - [ ] 按 [#116](https://github.com/Echo-As-Record/Echo-As-Record/issues/116) 由 Desktop 和 Phone 验证真实目录、添加与移除、按需授权、停用锁定、升级后旧草稿、未知字段只读和多端冲突。App 交互不得自动同意新增范围。
-- [ ] 建立 Tenon、Ear 注册状态及应用私有存储的一致性核对与恢复步骤，实测备份恢复、撤下和重装。验证安装身份跨包版本连续性和多模块包处置；目前只登记单模块的 App 或处理器包。
+- [ ] 核对 Tenon 部署、Ear 业务授权与应用私有存储，演练备份恢复、重装及多模块包处置。按 Module ID 迁移前先检查角色、授权范围和历史身份冲突；旧的离线登记仍只接受单模块包。
 - [x] 建立[以 Package 为单位的开发模板](https://github.com/Echo-As-Record/ear-package-template)并独立验证，再按模板分离[声音处理器](https://github.com/Echo-As-Record/ear-speech/blob/9bace52aa32a17dc729ced6beaedc16cb8495cb2/README.md)。模板不强制任何 SDK 或语言；区分 Tenon 支持的多模块包与当前 Ear 的单模块登记限制。

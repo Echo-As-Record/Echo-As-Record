@@ -14,6 +14,7 @@ Ear 用于采集、保存和查看录音等个人原始数据。本仓库提供�
 | [Package 开发模板](https://github.com/Echo-As-Record/ear-package-template) · [声音处理器](https://github.com/Echo-As-Record/ear-speech/blob/9bace52aa32a17dc729ced6beaedc16cb8495cb2/README.md) | 外部仓库；示范无 SDK 双文件包与独立交付的真实处理器。 |
 | [公共契约](contracts/ui/) · [HTTP 规范](API-Standard.md) | 页面与调用 Schema、跨端 API。 |
 | [通用处理器设计](docs/design/processors.md) | 已确认的单原件边界、任务执行和结果发布原则，区分设计目标与现有实现。 |
+| [标准服务契约 E1](docs/development/role-services.md) | 不含扩展表的处理器描述及隔离验收；尚未切换线上登记或调度。 |
 | [部署](deploy/) · [装配工具](tools/tenon_packages.py) | Core 配置样例和开发包装配，不含实例凭据、模型或用户材料。 |
 | [测试](tests/) · [集成验收](tests/integration/) | 单元、临时数据库、通用处理器与应用网关验收。 |
 | [开发说明](CONTRIBUTING.md#目录和交付边界) · [决策](docs/DECISIONS.md) | 源码入口、交付边界和待处理依赖。 |
