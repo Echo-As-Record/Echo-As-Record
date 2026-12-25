@@ -35,7 +35,7 @@ class Rejection(BaseModel):
 
 
 class RejectedTask(BaseModel):
-    """单列打回分支，既不放宽 dev0-1 的状态枚举，也不返回内部运行资格。"""
+    """打回分支不带结果和失败原因，也不返回内部运行资格。"""
 
     id: Identifier
     raw_data_id: Identifier

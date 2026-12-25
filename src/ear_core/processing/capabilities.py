@@ -1,4 +1,4 @@
-"""E1：验证获准服务的能力描述，不授予访问权，不创建安装、任务或用户状态。"""
+"""验证获准服务的能力描述，不授予访问权，不创建安装、任务或用户状态。"""
 
 from dataclasses import dataclass, field
 from typing import Self

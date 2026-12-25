@@ -9,11 +9,9 @@ from unittest import TestCase
 from uuid import uuid7
 
 from src.ear_core.http.errors import NOT_FOUND, ApiError
-from src.ear_core.processing.consent_migration import migrate_processor_grants
 from src.ear_core.processing.live_tasks import (
     Attempt,
     LiveRun,
-    migrate_live_tasks,
     recover_interrupted,
     schedule,
 )
@@ -72,8 +70,6 @@ class OutcomeTest(support.DatabaseTest):
     def setUp(self) -> None:
         super().setUp()
         with self.db.connect() as conn:
-            migrate_processor_grants(conn)
-            migrate_live_tasks(conn)
             conn.execute(
                 "INSERT INTO users(username,display_name,password_hash) VALUES ('alpha','a','fixture')"
             )

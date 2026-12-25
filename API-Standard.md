@@ -1,14 +1,14 @@
 # Ear HTTP API 设计规范
 
-适用于 Ear 服务端、EarRecorder 和 EAR Desktop。当前开发协议为 `dev0-1`，尚未发布正式版。
+适用于 Ear 服务端、EarRecorder 和 EAR Desktop。本分支 Core `0.9.0` 只提供开发协议 `dev0-2`，不是现网部署声明。**EarRecorder 与 EAR Desktop 均完成兼容性验收后，才安排现网切换。**
 
-**本分支实现范围：** `normal` 已提供注册、登录、当前用户、退出、原始数据上传、列表、详情和下载，以及[记录查询、修改和删除](#记录)。另有[处理任务](#处理任务)和[功能模块与应用](#功能模块与应用)开发入口，原始数据删除和个人数据迁移尚未开放。未配置存储的 `mock` 实例只提供健康检查、服务信息及同版契约，业务请求返回 `503 storage-not-configured`，不能用于实测业务。示例中的共享 `instance_id` 仅用于 `mock`。具体接口、字段和示例见[目标实例的 OpenAPI](CONTRIBUTING.md#查阅-api)。各端按[跨端接口契约](EAR-Engineering-Standard.md#跨端接口契约)引用本文和对应版本的接口定义；设计取舍见[决策记录](docs/DECISIONS.md)。
+**本分支实现范围：** `normal` 已提供注册、登录、当前用户、退出、原始数据上传、列表、详情和下载，以及[记录查询、修改和删除](#记录)。[处理任务](#处理任务)和[功能模块与应用](#功能模块与应用)按在线模块与本人授权分别管理；原始数据删除和个人数据迁移尚未开放。未配置存储的 `mock` 实例只提供健康检查、服务信息及同版契约，业务请求返回 `503 storage-not-configured`，不能用于实测业务。示例中的共享 `instance_id` 仅用于 `mock`。具体接口、字段和示例见[目标实例的 OpenAPI](CONTRIBUTING.md#查阅-api)。各端按[跨端接口契约](EAR-Engineering-Standard.md#跨端接口契约)引用本文和对应版本的接口定义；设计取舍见[决策记录](docs/DECISIONS.md)。
 
-[路径](#1-路径与命名) · [请求与响应](#2-请求与响应) · [错误](#3-错误处理) · [数据类型](#4-通用数据类型) · [原始数据](#原始数据公共模型) · [列表查询](#5-列表查询) · [认证与权限](#6-身份认证与权限) · [可靠性](#7-可靠性与数据安全) · [兼容性](#8-接口演进与兼容性)
+[路径](#1-路径与命名) · [请求与响应](#2-请求与响应) · [错误](#3-错误处理) · [数据类型](#4-通用数据类型) · [原始数据](#原始数据公共模型) · [记录](#记录) · [处理任务](#处理任务) · [在线目录](#目录与授权) · [我的授权](#我的授权与离线撤销) · [应用调用](#应用调用及按需询问) · [列表查询](#5-列表查询) · [认证与权限](#6-身份认证与权限) · [可靠性](#7-可靠性与数据安全) · [兼容性](#8-接口演进与兼容性)
 
 ## 1. 路径与命名
 
-- 业务接口使用 `/api/{version}` 前缀，实例管理接口使用 `/api/{version}/admin`，当前分别为 `/api/dev0-1` 和 `/api/dev0-1/admin`。服务信息、健康检查和文档入口（`/info`、`/health/live`、`/docs`、`/redoc`、`/openapi.json`）不加版本前缀。
+- 当前业务接口统一使用 `/api/dev0-2` 前缀。实例管理预留 `/api/{version}/admin`，本版不开放该入口。服务信息、健康检查和文档入口（`/info`、`/health/live`、`/docs`、`/redoc`、`/openapi.json`）不加版本前缀。
 - 路径使用小写英文，多个单词以连字符分隔，末尾不加 `/`。集合用复数名词或集合名词，如 `users`、`raw-data`。各类原始数据共用 `raw-data` 资源。
 - 优先用 HTTP 方法表达操作：`GET` 读取，`POST` 创建或执行动作，`PUT` 向指定地址写入资源，`PATCH` 部分更新，`DELETE` 删除。原始数据的 `PUT` 受[不可变约束](#7-可靠性与数据安全)。
 - JSON 字段、路径参数和查询参数使用 `snake_case`。资源自身标识为 `id`，关联字段和路径参数明确资源名，如 `device_id`、`{raw_data_id}`。
@@ -20,16 +20,16 @@
 ```json
 {
   "instance_id": "019f24f4-3000-7c9d-8cfe-0c28ea8fbc24",
-  "server_version": "0.8.0",
-  "api_versions": ["dev0-1"],
+  "server_version": "0.9.0",
+  "api_versions": ["dev0-2"],
   "mode": "mock"
 }
 ```
 
 - `instance_id` 标识[框架实例](#实例与个人数据)。`server_version` 是软件版本字符串，不用于判断协议兼容性。
-- `api_versions` 是服务端实际支持的[版本标识](#8-接口演进与兼容性)字符串数组，顺序不代表优先级。客户端按自己的偏好从交集中选择完整标识，不按数字大小推断兼容性。无共同版本时提示不兼容，暂停业务请求，保留本地数据和待上传任务。
+- `api_versions` 是服务端实际支持的[版本标识](#8-接口演进与兼容性)字符串数组，顺序不代表优先级。客户端按自己的偏好从交集中选择完整标识，不按数字大小推断兼容性。无共同版本或与已绑定实例身份不符时，提示用户并暂停业务请求，保留本地原件、草稿和待上传任务。不要试探其他业务路径或自动降级。
 - `mode` 表示整个实例的运行模式，与版本号无关。只要业务接口仍可能模拟成功，实例就必须声明 `mock`；`normal` 表示遵守真实业务契约。只在 `/info` 声明，业务响应不重复标注。
-- 重新连接、切换实例或恢复待上传任务前，客户端重新核对实例、版本和模式。`mock` 仅使用合成数据，客户端须明确提示。无法确认模式时不得按 `normal` 处理。服务端从 `normal` 切换至 `mock` 时不得沿用原会话。
+- 重新连接、切换实例或恢复待上传任务前，客户端重新核对实例、版本和模式。遇到 `mock` 时仅可查阅文档和公共信息，不向它提交真实凭据、草稿或原件。无法确认模式时不得按 `normal` 处理。服务端从 `normal` 切换至 `mock` 时不得沿用原会话。
 
 ## 2. 请求与响应
 
@@ -59,7 +59,8 @@
 | `type` | 必填。完整 URI 是唯一的业务错误标识，末段用 `kebab-case`，不另设 `code`。 |
 | `title` | 必填。同一类错误使用稳定的中文短标题。 |
 | `status` | 必填。整数，与服务端发送的 HTTP 状态码一致。 |
-| `detail`、`instance` | 可选。分别说明本次错误的具体原因、标识本次错误的 URI。 |
+| `detail`、`instance` | 可选。分别说明本次错误的具体原因、标识本次错误的 URI。当前 `Problem` 模型不要求或生成 `instance`。 |
+| `permission_request` | 可选，仅用于[应用方法的按需授权](#应用调用及按需询问)。 |
 | `errors` | `validation-error` 使用的数组，一次列出能安全描述的参数错误。每项均有中文 `detail` 和下述定位信息。若所有错误都无法安全定位到具体字段（如整组查询条件冲突），返回 `[]`。 |
 
 - **整个请求体的 JSON 语法错误**：返回 `400`，`type` 为 `https://example.com/problems/invalid-json`，`title` 为「请求体不是有效的 JSON」，省略 `errors`。合法 JSON 中的某个字段不符合格式要求，仍按字段校验失败处理。
@@ -142,7 +143,7 @@
 
 - 来源按整台设备或独立逻辑实体（如邮箱账号）识别。两枚同型号戒指接入同一部手机时，`source_type` 和 `capture_device_id` 相同，`source_id` 不同。同一枚戒指的 IMU 与心率文件共享 `source_id`，各有自己的 `id` 和 `type`。
 - 采集端首次识别具体来源时生成 UUIDv7，在本地保存映射，无需向服务端注册。重连沿用原 ID；换端后有可靠映射或用户确认时沿用。能识别具体来源但无法确认是否为旧来源时分配新 ID，不按型号猜测，也不直接使用硬件序列号。
-- 只知道来源类别时，`source_id` 为 `null`；来源完全未知时两者均为 `null`。多个未知来源不能据此合并。例如 Desktop 首次导入旧录音时，即使不知道录音笔是哪一支，也要生成原始数据 ID，并用 Desktop 的安装 ID 填写 `capture_device_id`。
+- 只知道来源类别时，`source_id` 为 `null`；来源完全未知时两者均为 `null`。多个未知来源不能据此合并。例如 Desktop 首次导入旧录音时，即使不知道录音笔是哪一支，也要生成原始数据 ID，并用 Desktop 的 `device_id` 填写 `capture_device_id`。
 
 #### 采集设备与事件时间
 
@@ -185,22 +186,22 @@
 
 | 方法与路径 | `200` 响应 |
 |---|---|
-| `GET /api/dev0-1/raw-data` | 返回 `items` 和 `next_cursor`，每个元素与单条详情相同。 |
-| `GET /api/dev0-1/raw-data/{raw_data_id}` | 返回 14 个采集字段，另加 `user_id` 和 `uploaded_at`，无下载地址或服务器内部路径。 |
-| `GET /api/dev0-1/raw-data/{raw_data_id}/file` | 返回原件全部字节，不转码，不支持断点续传。文件名与媒体声明从详情读取。下载端须核对字节数与 SHA-256，网络中断不能按成功处理。 |
+| `GET /api/dev0-2/raw-data` | 返回 `items` 和 `next_cursor`，每个元素与单条详情相同。 |
+| `GET /api/dev0-2/raw-data/{raw_data_id}` | 返回 14 个采集字段，另加 `user_id` 和 `uploaded_at`，无下载地址或服务器内部路径。 |
+| `GET /api/dev0-2/raw-data/{raw_data_id}/file` | 返回原件全部字节，不转码，不支持断点续传。文件名与媒体声明从详情读取。下载端须核对字节数与 SHA-256，网络中断不能按成功处理。 |
 
-列表支持 `type`（可重复）、`source_type`、`source_id`、`capture_device_id` 及下表参数。`sort_by` 取 `started_at`（默认）或 `uploaded_at`，同一时刻按 ID 同向排序。游标绑定实例、账号、筛选条件和排序，可调整页长。游标无效返回 `422 invalid-cursor`，起点不早于终点返回 `422 invalid-time-range`。例如 `GET /api/dev0-1/raw-data?type=audio&type=imu&limit=20`。
+列表支持 `type`（可重复）、`source_type`、`source_id`、`capture_device_id` 及下表参数。`sort_by` 取 `started_at`（默认）或 `uploaded_at`，同一时刻按 ID 同向排序。游标绑定实例、账号、筛选条件和排序，可调整页长。游标无效返回 `422 invalid-cursor`，起点不早于终点返回 `422 invalid-time-range`。例如 `GET /api/dev0-2/raw-data?type=audio&type=imu&limit=20`。
 
 ### 记录
 
-记录描述某个时刻或时间段的个人信息，独立于来源原始数据。**仅面向已登录用户，按当前账号隔离，管理员也不能借此读取他人记录。** 这不是 App 的授权通道，不向模块转交 Bearer。仅本分支增加这些操作，不能从版本号推断旧实例也支持。`404` 不等于成功获取空列表。
+记录描述某个时刻或时间段的个人信息，独立于来源原始数据。**仅面向已登录用户，按当前账号隔离，管理员也不能借此读取他人记录。** 这不是 App 的授权通道，不向模块转交 Bearer。`404` 不等于成功获取空列表。
 
 | 方法与路径 | 正常结果 |
 |---|---|
-| `GET /api/dev0-1/records` | `200`，`items` 为完整记录，`next_cursor` 非空时继续翻页。 |
-| `GET /api/dev0-1/records/{record_id}` | `200`，返回一条完整记录。 |
-| `PATCH /api/dev0-1/records/{record_id}?base_revision=…` | `200`，返回修改后的完整记录及新修订。 |
-| `DELETE /api/dev0-1/records/{record_id}?base_revision=…` | `204`，只删除当前记录，无响应体，不可撤销。 |
+| `GET /api/dev0-2/records` | `200`，`items` 为完整记录，`next_cursor` 非空时继续翻页。 |
+| `GET /api/dev0-2/records/{record_id}` | `200`，返回一条完整记录。 |
+| `PATCH /api/dev0-2/records/{record_id}?base_revision=…` | `200`，返回修改后的完整记录及新修订。 |
+| `DELETE /api/dev0-2/records/{record_id}?base_revision=…` | `204`，只删除当前记录，无响应体，不可撤销。 |
 
 不开放直接创建。首次保存一份原始数据时，Core 在同一事务中创建一条 `base` 记录，沿用事件时间和时区，不解析文件、不复制文件名或采集说明。**重试原始数据上传只复核原件**，不覆盖已改记录，也不恢复用户删掉的记录。上传回执不是处理完成或记录仍存在的证明。后续处理器产生的零到多条记录属于独立批次，显式重处理不替换旧批次。
 
@@ -220,7 +221,7 @@
   "revision": "019b0000-0000-7000-8000-000000000002",
   "raw_data_id": "019b0000-0000-7000-8000-000000000003",
   "producer": "ear.core.main",
-  "producer_version": "0.2.0",
+  "producer_version": "0.9.0",
   "processing_id": null,
   "type": "base",
   "evidence": "observed",
@@ -235,11 +236,13 @@
 - `producer`、`producer_version`：最初生产模块 ID 和版本字符串，用户编辑不改变。可空 `processing_id` 为处理批次 UUIDv7，不是任务状态；基础记录为 `null`。
 - `type`：开放的 `snake_case` 类型，最多 64 字符，保留 `base`。`evidence` 描述当前内容：`observed` 直接观察、`computed` 确定性计算、`inferred` 推断、`user_stated` 用户陈述或修改。它不是置信度或真实性背书。
 - `content`：非空、非全空白的纯文本，禁 NUL，最多 64 KiB UTF-8。`format` 与 `data` 要么均为 `null`，要么为不可变格式名（`命名空间.名称.v主版本号`）和 JSON 对象。不了解格式时仍可显示正文，不能把正文当作代码或 HTML。
-- `revision`：服务端生成的 UUIDv7 写入修订，仅用于相等比较，不推断时间或先后。首次交付的冲突规则待两端联调复核。
+- `revision`：服务端生成的 UUIDv7 写入修订，仅用于相等比较，不推断时间或先后。冲突处理见[用户修改与删除](#用户修改与删除)。
+
+**既有转写记录。** 对 `type=speech`、`format=demo.speech.v1` 的历史记录，`content` 来自 `data.text`，最初的 `evidence` 为 `inferred`。`data.first_frame` 含、`data.after_frame` 不含，以原件归一化后的 16 kHz 帧为单位。`data.model` 是模型标记；`data.speaker` 只在同一批次的同一个 `data.window` 内有效，不是用户或声纹身份。记录可读不代表当前有对应处理器在线。客户端只在理解该格式时用完整 `data` 和原修订编辑。
 
 #### 查询与刷新
 
-除[通用列表参数](#5-列表查询)外，可用 `raw_data_id`、`processing_id`、`producer`、`producer_version`、`type`（可重复）、`evidence`、`format` 精确过滤，`created_after`、`updated_after` 严格晚于指定绝对时间。均可省略。`sort_by` 取 `started_at`（默认）、`created_at` 或 `updated_at`，同值按记录 ID 同向排序。例：`GET /api/dev0-1/records?start=2026-12-16T16:00:00Z&end=2026-12-17T16:00:00Z&type=base&limit=20`。
+除[通用列表参数](#5-列表查询)外，可用 `raw_data_id`、`processing_id`、`producer`、`producer_version`、`type`（可重复）、`evidence`、`format` 精确过滤，`created_after`、`updated_after` 严格晚于指定绝对时间。均可省略。`sort_by` 取 `started_at`（默认）、`created_at` 或 `updated_at`，同值按记录 ID 同向排序。例：`GET /api/dev0-2/records?start=2026-12-16T16:00:00Z&end=2026-12-17T16:00:00Z&type=base&limit=20`。
 
 `GET` 可重试。游标绑定资源、实例、账号、排序及过滤条件，`422 invalid-cursor` 时重新取第一页。**不是快照或可靠增量同步。** 更新时间查询看不到删除。按所需日期取重叠区间，所有页成功后才替换该范围缓存，跨日按 ID 去重；某页失败、权限失效、实例切换均不能当作空结果。并发变化或补传可能需要再次刷新。
 
@@ -248,7 +251,7 @@
 两种写入均在查询串中传一次所见的 `base_revision`。例如：
 
 ```http
-PATCH /api/dev0-1/records/019b0000-0000-7000-8000-000000000001?base_revision=019b0000-0000-7000-8000-000000000002
+PATCH /api/dev0-2/records/019b0000-0000-7000-8000-000000000001?base_revision=019b0000-0000-7000-8000-000000000002
 Authorization: Bearer <当前用户的令牌>
 Content-Type: application/json
 
@@ -270,131 +273,248 @@ Content-Type: application/json
 
 ### 处理任务
 
-以下路径均以 `/api/dev0-1` 为前缀，使用当前用户 Bearer。用户不能指定任务所属用户、领取任务、提交记录或选择任意可执行程序。第三方模块不得使用用户令牌。
+本节与[功能模块与应用](#功能模块与应用)的路径省略 `/api/dev0-2` 前缀，均使用当前用户 Bearer。`processor_id` 是[在线目录](#目录与授权)中 `role=processor` 项的完整 `id`，如 `example.text_count.main`；查历史时也可以用已知的生产者 ID。客户端不能领取任务、指定账号、提交处理结果或选择任意可执行程序。
 
-**通过[模块目录与授权](#目录与授权)管理处理器。** 从 `GET /modules` 选择 `role=processor` 的条目。用 `installation_id` 读写该项授权；下表任务路径的 `processor_id` 用条目的 `id`（完整模块名），不是安装 UUID。首次启用时 `PUT /modules/{installation_id}/access` 提交 `enabled=true`、`base_policy_revision`（来自该目录项的 `policy_revision`）和空数组 `granted_permissions`、`granted_scope_ids`。以后手工提交任务使用启用后返回的 `policy_revision`，不解析、不转换。
-
-兼容旧客户端：`GET`、`PUT /processors/{processor_id}/access` **已弃用**。旧接口只兼容短录音转写，其他处理器使用 `/modules`。旧接口仍使用 `enabled` 和 UUIDv7 `policy_revision`（未设置时为 `null`），与模块接口共用同一开关。两种授权写入各自使用本接口读到的修订；只有转写处理器的手工任务兼容旧修订。[显式切换](docs/development/task-context.md#内置处理器切换)保留安装 ID、用户开关和既有批次，交付与策略修订失效；切换入口时先重读，不沿用旧授权表单。
+**首次收件才自动派单。** 保存原件时，只为当时已在线、通过准入、匹配该原件且得到本人输入授权的处理器创建任务。不同处理器独立判断；同一处理器命中多条规则只建一个批次。离线、未授权或不匹配时不排队，不影响原件和基础记录的保存。重传、授权、升级、恢复在线或重启均不补扫。需要处理已上传的原件时，用户可显式请求新批次。
 
 | 方法与相对路径 | `200` 响应和作用 |
 |---|---|
-| `GET /raw-data/{raw_data_id}/processing/{processor_id}` | `{"latest":null}` 表示尚无任务，否则 `latest` 是最近**创建**的批次，不是最后结束的批次。 |
-| `POST /raw-data/{raw_data_id}/processing/{processor_id}` | 用户要求新批次或显式重试，返回批次当前状态；不等待解析，不等于处理成功。 |
-| `GET /processing/{processing_id}` | 读取指定批次状态。可在停用后核对历史任务。 |
+| `GET /raw-data/{raw_data_id}/processing/{processor_id}` | `{"latest":null}` 表示本人这份原件在该处理器下尚无批次；否则 `latest` 是最近**创建**的批次，同创建时间按批次 ID 倒序选取。不是最后结束、最后更新或最后成功的批次。 |
+| `GET /processing/{processing_id}` | 直接返回本人指定批次。两种查询都不要求处理器仍然在线或仍获授权，均可重试。 |
+| `POST /raw-data/{raw_data_id}/processing/{processor_id}` | 按当前在线能力和授权申请新批次或重试，直接返回批次当前状态，不等待处理完成。 |
 
-每个处理器独立启用，只授权处理此后首次收到的匹配原件，不是全库读取授权。用户主动重新处理可选历史来源。停用取消排队及尚未提交的执行资格，不删除记录；重新启用不会续跑旧任务。升级或启用不会自动补扫。
+#### 新批次、重试与重发
 
-- `demo.speech.main`：独立安装和授权，仅匹配 `type=audio`、`format=null` 且 `media_type` 为 `audio/mp4` 或 `audio/wav` 的原件。支持单音轨 AAC-LC M4A/MP4 和 PCM16 WAV，16–48 kHz、单/双声道；要求 `ended_at` 非空，文件不超过 128 MiB 和实例上限。实际解码时长限 1–60 秒，超限不截断。读取 `GET /records?processing_id=…` 的全部页面。每条 `speech` 记录为 `demo.speech.v1` 结构化结果，`content` 来自 `data.text`，初始 `evidence=inferred`。`data.first_frame` 含、`data.after_frame` 不含，按原件归一化 16 kHz 帧计数，`data.model` 为模型标记；`data.speaker` 只在同批次的同一个 `data.window` 内有效，不能当成用户或声纹身份。全零窗允许零条，非全零窗的部分或空回复整批失败。支持编辑时请提交完整 `data` 和原修订，用户修改后为 `user_stated`。详见[授权与限制](https://github.com/Echo-As-Record/ear-speech/blob/9bace52aa32a17dc729ced6beaedc16cb8495cb2/README.md)。
-
-新库的模块列表可以为空。退役模块不再提供目录、资源、开关或任务入口。已知历史批次仍可按 `GET /processing/{processing_id}` 查询，历史记录仍按原生产者和版本返回，客户端不应要求生产者当前仍安装。
-
-手工 `POST` 的三个字段均必填。下例的 `policy_revision` 须换成模块实际返回值：
-
-```json
-{"request_id":"019b0000-0000-7000-8000-000000000011","policy_revision":"a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3","retry_processing_id":null}
-```
-
-- `request_id`：客户端为一次操作生成的新 UUIDv7；超时仅按**同账号、同路径、相同字段**原样重发。在当前授权下返回同一批次的当前状态，不重放执行。`policy_revision` 使用已启用时实际返回的值。`retry_processing_id=null` 新建批次；非空 UUIDv7 仅重试该来源、该处理器版本及同一策略修订下失败的批次，不改变批次 ID。新的显式尝试要用新的请求 ID。每个账号、来源、处理器同时最多一项排队或执行中任务。
-- GET 可重试。设置开关超时先重读。`403 processor-disabled` 未启用；`403 processor-input-denied` 输入匹配但不在本人确认的范围内；`404 not-found` 未知处理器、指定本人资源不存在或不属于当前账号；`409 processor-policy-conflict` 需重新确认策略；`409 processing-conflict` 在途冲突、重试条件不符或请求 ID 复用冲突；`422 processor-mismatch` 类型或格式不匹配。参数、认证与通用错误同其他接口。不得以换 ID 自动重发来规避冲突。
-
-批次示例（所有字段均返回）：
+`POST` 请求体为 UTF-8 JSON，最多 16 KiB，三个字段均必填。客户端为每次独立操作生成新的 UUIDv7 `request_id`。使用在线项最新的 `policy_revision`，不要使用[我的授权](#我的授权与离线撤销)中的撤销修订。下列修订和 ID 均为合成示例：
 
 ```json
 {
-  "id":"019b0000-0000-7000-8000-000000000013", "raw_data_id":"019b0000-0000-7000-8000-000000000003",
-  "processor":"demo.speech.main", "processor_version":"0.3.0", "status":"succeeded",
-  "attempts":1, "result_count":1, "failure":null,
-  "created_at":"2026-12-21T01:02:00.000000Z", "updated_at":"2026-12-21T01:02:01.000000Z"
+  "request_id": "019b0000-0000-7000-8000-000000000011",
+  "policy_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "retry_processing_id": null
 }
 ```
 
-`id` 对应记录的 `processing_id`，`raw_data_id` 是唯一来源；两个名称字段锁定最初模块与版本。`status` 为 `queued`、`running`、`succeeded`、`failed` 或 `cancelled`；`attempts` 为累计领取次数。`created_at` 是首次排队时间，`updated_at` 是最近状态变更时间。仅成功时 `result_count` 为提交时的非负记录数，**零条也是成功**，不含基础记录，不随后续手改和删除变化。用 `GET /records?processing_id=…` 查看当前剩余记录。
+- **主动重处理**：`retry_processing_id=null`。创建独立批次，不覆盖旧记录或用户修订。同一账号、原件和处理器同时最多有一项排队或运行中的任务。
+- **显式重试**：用户确认后，生成新的 UUIDv7 `request_id`，将 `retry_processing_id` 设为原 `failed` 批次的 UUIDv7。要求同一账号、原件、处理器、模块软件版本及未变更的授权策略，且无其他在途任务。使用当前在线项的修订；保留批次 ID、首次创建时间和累计领取次数，重新排队，清空旧失败分类。升级前没有运行标记的历史批次不能按原 ID 重试。`rejected`、`cancelled` 和 `succeeded` 都不是可重试的失败。
+- **同一操作重发**：只有确认实例、账号、当前绑定和授权仍适用时，才按原路径和全部原字段重发，包括原 `request_id`。服务端返回同一批次的**当前状态**，不再执行一次。超时后先查历史；旧批次重试不改变创建顺序，已知批次 ID 时优先查指定批次。换绑或授权变化后不要改写修订、换 ID 自动重发。
 
-只有失败时 `failure` 为安全分类：`source-unavailable`、`input-too-large`、`invalid-input`、`processor-unavailable`、`processor-failed`、`invalid-result`、`interrupted`。Tenon 模式的 Core 周期性回收过期运行任务，不要求新任务或处理器在线；独立 HTTP 进程不执行任务。状态并非实时进度。失败、取消或过期尝试不会残留部分记录；不自动重试，原件和之前成功批次不受影响。
+| HTTP 与 `type` 末段 | 处理 |
+|---|---|
+| `403 processor-disabled` / `processor-input-denied` | 未授权，或原件匹配声明但超出本人已确认范围。请用户核对输入授权。 |
+| `404 not-found` | 原件或批次不存在或不属于当前账号，不表示成功零条。 |
+| `409 processor-policy-conflict` | 在线修订已失效，重新读取目录与授权。 |
+| `409 processing-conflict` | 已有在途任务、重试条件不符或请求 ID 复用冲突，先核对批次。 |
+| `422 processor-mismatch` | 原件不匹配处理器声明；与处理器接手后的业务打回不同。 |
+| `503 service-unavailable` | 提交时没有对应的在线处理器或绑定已失效。不自动转派。 |
+
+#### 批次状态与打回
+
+```json
+{
+  "id": "019b0000-0000-7000-8000-000000000013",
+  "raw_data_id": "019b0000-0000-7000-8000-000000000012",
+  "processor": "example.text_count.main",
+  "processor_version": "0.2.0",
+  "status": "rejected",
+  "attempts": 1,
+  "result_count": null,
+  "failure": null,
+  "rejection": {"reason":"input-too-large", "message":"文本超过 128 KiB 上限。"},
+  "created_at": "2026-12-21T01:02:00.000000Z",
+  "updated_at": "2026-12-21T01:02:01.000000Z"
+}
+```
+
+`id` 对应记录的 `processing_id`；`raw_data_id` 是唯一来源；`processor`、`processor_version` 锁定模块及其软件版本。`attempts` 是累计领取次数，不是进度。`created_at` 是首次排队时间，`updated_at` 是最近状态变化时间。**仅 `rejected` 有 `rejection` 字段**，其他状态省略该字段；其余示例字段各状态均返回。
+
+| `status` | `result_count` | `failure` | 含义 |
+|---|---|---|---|
+| `queued` / `running` | `null` | `null` | 等待领取或执行中，候选记录尚不可见。 |
+| `succeeded` | 非负整数 | `null` | 已原子提交。`0` 是正常完成但没有结果。 |
+| `rejected` | `null` | `null` | 处理器明确打回不适用的输入，不重试、不转派。 |
+| `failed` | `null` | 分类字符串 | 执行失败或中断。符合条件时可由用户显式重试。 |
+| `cancelled` | `null` | `null` | 已取消，例如排队期间失联或本人撤权。 |
+
+`rejection.reason` 是模块定义的稳定短码，1–64 个 ASCII 字符，小写字母开头，其余为小写字母或数字，可用单个连字符或下划线分段。`rejection.message` 是 1–256 字符的非空白、单行公开说明，按纯文本展示，不解析成指令。`failure` 是执行分类，如 `interrupted`、`source-unavailable`、`processor-failed`、`invalid-result`。**按状态判断**，不能以短码是否相同来区分打回与失败。未知值保留原批次供核对，不当作成功。
+
+服务失联时，未领取项取消，运行中未提交项按 `failed`、`failure=interrupted` 收尾。本人撤权取消尚未提交的排队和运行任务。已提交终态不会因断线、撤权或重启而重写。暂存分块不可直接查询；失败、取消和打回不发布部分记录。`result_count` 不含基础记录，不随后续修改或删除变化。用 `GET /records?processing_id=…` 分页查看该批次当前剩余的记录。
 
 ### 功能模块与应用
 
-以下路径均省略 `/api/dev0-1`，使用当前用户 Bearer。先核对 `/info` 身份和 `normal` 模式；旧实例也可能支持同一版本但没有这些操作。目录、权限、页面和私有业务缓存全部按实例及账号隔离。
-
-| 方法与相对路径 | 成功和重试 |
-|---|---|
-| `GET /modules` | `200 {"modules":[…]}`，完整列表按模块 ID 升序，含未启用项。正常入口筛选已启用的 App；不可用不等于已移除。 |
-| `GET /modules/{installation_id}` | `200` 当前账号的单个目录项。`GET` 可重试。 |
-| `PUT /modules/{installation_id}/access` | `200` 新目录项。完整替换当前账号的启用与授权设置；超时或冲突先重读。 |
-| `GET /modules/{installation_id}/resources/{app_revision}/{key}` | `200` 当前交付中的静态资源。仅支持 `icon`（PNG）及 `default`、`desktop`、`phone`（JSON），没有该变体返回 404。图标在未启用时也可见，页面须启用。 |
-| `POST /app-calls` | `200` 直接返回应用业务对象；`202` 仅表示应用接受任务。读取和写入都走此路由。结果未知时按具体应用的幂等保证处理。 |
+以下路径省略 `/api/dev0-2`。用户登录后才能读取或修改本人授权。客户端按实例和账号隔离在线目录、授权、页面、草稿和业务缓存；不要将用户令牌转交模块。
 
 #### 目录与授权
 
-- `id` 为完整模块名，`role` 为 `app`、`processor` 或保留的 `collector`；`name` 和 `version` 为显示名及模块版本。此版支持已有参考处理器、静态登记的单处理器包和显式发布的单 App 包；未实现通用采集器安装。`installation_id` 是安装 UUIDv7，重启和连续升级保留、重装更换。`app_revision` 是交付 UUIDv7，重交付更换，不能与业务文档修订混用。
-- `enabled` 是该用户的开关。`availability` 取 `available`、`partial`、`unavailable`，表示导出服务在该目标模块的绑定覆盖；它不是业务健康检查或数据许可。未连接 Tenon 时目录仍可读，业务不可用。`icon` 是是否有图标。仅应用返回 `ui`（变体到 `schema_version`、`requires`）和 `exports`（服务、版本、方法、`slots` 和 `needs`）。先按平台选择对应变体，无该变体时用 `default`，不要为绕过能力或授权错误改选其他页面。
-- `requested_permissions` 为可申请权限，`granted_permissions` 为本人已批准集合。`egress_scopes` 逐项列出 ID、目标、用途和数据类别，`granted_scope_ids` 是实际批准的范围。未知能力不授权。`policy_revision` 是不透明字符串，绑定账号和交付，只比较相等；处理器的手工任务请求直接使用模块修订，见[处理任务](#处理任务)。
-- `records.read` 是本账号**全部记录，含未来新增类型**，不是原件下载、修改或外发许可。`raw_data.read_metadata`、`raw_data.read_content`、`model.invoke`、`data.egress`、`background.run` 分别代表元信息、已知 ID 文件、模型、指定外发范围和主动后台工作，不互相推导。本阶段仅实际提供 App 的受控记录读取；其余为策略声明和存储，不表示已开放对应服务。
+**在线目录回答“现在能使用什么”，我的授权回答“我允许过谁”。** 两份列表均按完整模块 ID 升序，不分页。客户端按每项的 `role` 判别 `processor` 和 `app`，不要靠字段猜角色。没有对应项或遇到未知角色时，不自动开放能力。
 
-添加时可不授予任何能力；下例中修订须换成刚读取的实际值。`enabled`、`base_policy_revision` 和 `granted_permissions` 必填，`granted_scope_ids` 省略表示空集合。两个集合均不可重复、不可超出当前声明。只有授予 `data.egress` 时才必须且可以提交非空范围。
+| 方法与相对路径 | 成功响应 |
+|---|---|
+| `GET /modules` | `200`，`modules` 数组，仅包含当前在线且通过业务准入的模块，含尚未授权项。 |
+| `PUT /modules/{module_id}/access` | `200`，直接返回更新后的在线项。请求体按该项角色选择，不提交 `role`。 |
+| `GET /users/me/module-grants` | `200`，`grants` 数组，列出本人保留的授权，包括已离线模块。 |
+| `DELETE /users/me/module-grants/{module_id}?base_policy_revision=…` | `204`，无响应体。使用授权列表中的修订，模块离线也能撤销。 |
+| `GET /modules/{module_id}/resources/{app_revision}/{key}` | `200`，指定在线 App 的 JSON 页面或 PNG 图标。 |
+| `POST /app-calls` | `200` 直接返回业务对象；`202` 只代表应用接受任务。 |
 
-```json
-{"enabled":true,"base_policy_revision":"example-policy-revision","granted_permissions":[],"granted_scope_ids":[]}
-```
+`module_id` 是条目 `id` 的完整三段式名称，不是 UUID。在线项有 `name`、`version`（模块软件版本）和可选说明 `description`。列表可为空；未连接 Tenon 的独立 Core 没有在线功能，仍可查询本人历史和已有授权。离线不等于撤权，目录消失时应停止调用，不能从客户端缓存推定可用。
 
-暂时停用应发送 `enabled=false` 和原授予；移除时应告知影响并同时清空两项集合。停用时只可减少权限，均不删除个人文档。系统级撤下是单独的管理操作。`409 policy-conflict` 后不能用最新修订静默重交旧授权。
+`policy_revision` 是不透明的 64 位小写十六进制字符串，只按相等比较，不是时间戳或 UUID。**在线项的修订用于批准和手工派单，授权项的修订仅用于撤销**。同账号、同模块的两种值也不可混用。服务重新绑定后必须重新读取在线项，即使显示名和版本没变。`PUT` 使用 UTF-8 JSON，最多 16 KiB，提交在线项修订为 `base_policy_revision`。超时或 `409 policy-conflict` 时重新读取，不自动套用新修订覆盖；`503 service-unavailable` 时先刷新在线目录。
 
 #### 处理器声明与输入确认
 
-`GET /modules`、单项查询和更新授权的返回中，处理器可包含以下字段。旧服务器不一定有这些字段，不能把缺失解释为已获全部输入授权。
-
-- `processor` 是静态能力声明，包含处理服务 `service`、服务版本 `version`、输入 `inputs` 和输出 `outputs`。可选 `task_protocol` 表示处理器声明的[异步执行协议](docs/development/task-context.md)。`1.0` 使用单次提交，`1.1` 还允许同一原件的候选分块提交。分块在发布前不可见，客户端仍按原批次查询终态及分页读取全部记录；不按分块计任务、不推断进度。`availability` 只反映目标服务的兼容绑定，不证明反向调用、用户授权或处理已成功。省略协议的第三方处理器仍只[登记](docs/development/processor-registration.md)、匹配与排队，显示 `unavailable`。转写切换后同样声明此字段；切换前的 0.1.0 只保留目录和任务历史，新 Core 不再派发旧协议。
-- 可选 `proof_binding="package-v1"` 表示该执行器使用[整包证明](docs/development/task-context.md#整包证明)。客户端只会看到方案名，不能上传或获取凭据、批准指纹或推断执行资格。旧包可省略。
-- 可选 `context_fields` 展示受审处理器额外接收的上下文字段名。`device_capture` 仅区分是否来自手机或桌面；`scope` 为限定同账号同授权的临时复用标记。二者不作为匹配条件，不向客户端返回其任务值，不授予跨原件权限。
-- `inputs` 每组必有 `type`。`formats` 取列举的任一格式；`unformatted=true` 只接受 `format=null`，不能同时给 `formats`。二者均未指定时不限格式。可选 `media_types` 只匹配列出的 MIME，省略时不限（含无媒体类型）。同组条件同时满足，组间取并集，多组命中同一处理器不重复入队。
-- `outputs` 每项是完整的 `type`、`format`（缺省表示纯文本）与 `evidence` 组合。未声明组合不能拼接使用。输出定义不授予输入读取权限。
-- `granted_inputs` 是该账号确认范围与当前声明的有效交集，含义同 `inputs`，分组或顺序可能不同。`enabled=false` 时不生效。`input_confirmation_required=true` 表示有新增范围待确认；首次启用前为 `false`，并不表示已授权。
-
-首次启用前向用户展示当前声明。升级后，已有范围继续按开关生效，新增部分不自动入队，手工指定也不能绕过。新增范围确认需用户明确操作，向 `PUT /modules/{installation_id}/access` 提交最新修订和以下请求（替换示例修订）。只批准整个当前输入声明，不支持从客户端自定义规则。
-
-```json
-{"enabled":true,"base_policy_revision":"example-policy-revision","granted_permissions":[],"granted_scope_ids":[],"confirm_processor_inputs":true}
-```
-
-`confirm_processor_inputs` 可选，缺省为 `false`；应用或停用请求传 `true` 返回 422。停用再启用不会代替扩权确认。确认后使用返回的新修订，超时或 `409 policy-conflict` 后重新读取并核对，不能自动重提。没有确认意图时不发送新字段，尤其不能向旧服务器发送。确认、升级和重装均不触发历史补扫。
-
-#### 应用调用及按需询问
-
-请求体为 UTF-8 JSON，最多 256 KiB。下例来自[合成探针](tests/fixtures/app/package.toml)，并非预装应用。实际 UUID 和方法以当前目录与页面为准。`arguments` 只放业务字段，禁止账号、令牌、绑定、上下文或交付身份等保留字段，包括嵌套对象。写入槽 `save/delete/generate` 需 UUIDv7 `request_id`，读取槽 `index/load` 不接受该字段。仅向同一安装、当前交付和通过校验的导出组合转发，不因存在同名服务而替换目标。
+以下是一个尚未授权的在线处理器示例。`inputs`、`outputs`、`granted_inputs` 和 `input_confirmation_required` 都位于条目顶层；处理器没有 App 的 `enabled` 开关。
 
 ```json
 {
-  "app_id":"lab.probe.main",
-  "installation_id":"019b0000-0000-7000-8000-000000000031",
-  "app_revision":"019b0000-0000-7000-8000-000000000032",
-  "service":"lab.probe","version":"1.0","method":"defer",
-  "arguments":{"stamp":"2026-12-17","zone":"UTC","id":null,"base_revision":null,"request_id":"019b0000-0000-7000-8000-000000000033"}
+  "modules": [{
+    "id": "example.text_count.main", "role": "processor",
+    "name": "文本字符统计", "version": "0.2.0", "description": "统计短文本中的字符数",
+    "inputs": [{"type":"text_note", "unformatted":true, "media_types":["text/plain"]}],
+    "outputs": [{"type":"character_count", "evidence":"computed"}],
+    "granted_inputs": [], "input_confirmation_required": true,
+    "policy_revision": "1111111111111111111111111111111111111111111111111111111111111111"
+  }]
 }
 ```
 
-方法所需能力未授予时，Core 在转发前返回 `403 permission-denied`，可带以下 `permission_request` 扩展。**仅在用户明确操作时**，客户端重新核对当前账号、安装、交付和策略修订，按目录的 `exports[].needs[method]` 和范围详情显示申请原因。不能根据应用自报错误、显示文字或收到 403 就自动授权。用户确认后合并现有授予并提交完整策略，成功后由用户决定是否继续；取消则不改策略、不调用。未携带该扩展的 403 不作为自动弹窗依据。
+- `inputs` 每组必有 `type`，同组取交集，组间取并集。`formats` 匹配列举的任一格式；`unformatted=true` 只接受 `format=null`，与 `formats` 互斥。二者均未限制时接受任意格式。`media_types` 匹配列举的任一媒体类型，省略时不限，包括未知媒体类型。
+- `outputs` 按完整 `(type, format, evidence)` 组合匹配；省略 `format` 表示纯文本。输出声明不授予读取或写入权限。
+- 在线项的 `granted_inputs` 是已确认范围与当前声明的有效交集，分组和顺序可以不同。`[]` 表示没有可用输入授权。`input_confirmation_required=true` 表示至少有一部分当前输入尚未获批，**首次未授权时也是 `true`**。已有交集仍然生效。声明收窄后只保留交集，后来再扩大也不自动恢复。
+
+首次批准或扩大范围前，展示模块身份、版本和当前全部输入条件。只在用户明确同意后发送 `PUT /modules/example.text_count.main/access`，两个字段必填，`confirm_inputs` 必须是布尔值 `true`，不能传自选规则：
 
 ```json
 {
-  "type":"https://example.com/problems/permission-denied","title":"当前账号未授予所需权限","status":403,
-  "permission_request":{
-    "app_id":"lab.probe.main","installation_id":"019b0000-0000-7000-8000-000000000031",
-    "app_revision":"019b0000-0000-7000-8000-000000000032","policy_revision":"example-policy-revision",
-    "service":"lab.probe","method":"defer","missing_permissions":["records.read"],"missing_scope_ids":[]
+  "base_policy_revision": "1111111111111111111111111111111111111111111111111111111111111111",
+  "confirm_inputs": true
+}
+```
+
+批准后使用响应中的最新修订。只影响后续首次收件；手动处理历史原件须另行[提交任务](#新批次重试与重发)。停用处理器使用下述撤销操作，不发送 `confirm_inputs=false`。
+
+#### 我的授权与离线撤销
+
+下例中处理器已获准处理纯文本；App 已启用但尚未获得记录读取权限。授权项不提供在线状态、页面或可用于派单的修订。
+
+```json
+{
+  "grants": [
+    {
+      "id": "example.text_count.main", "role": "processor",
+      "granted_inputs": [{"type":"text_note", "unformatted":true, "media_types":["text/plain"]}],
+      "policy_revision": "2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    {
+      "id": "lab.probe.main", "role": "app", "enabled": true,
+      "granted_permissions": [], "granted_scope_ids": [], "granted_scopes": [],
+      "policy_revision": "3333333333333333333333333333333333333333333333333333333333333333"
+    }
+  ]
+}
+```
+
+- 处理器项只在本人仍有输入授权时出现，`granted_inputs` 表示保留的授权上限。App 启用或仍保留权限时出现，即使 `enabled=false`。`granted_scopes` 是已批准的完整外发范围，离线时仍可查看。不能从在线目录缺项推断用户曾撤销授权。
+- 撤销前向用户说明影响。把授权列表中该项的 `policy_revision` 原样放入 **查询参数** `base_policy_revision`，不传请求体。`404 not-found` 表示无可撤销的本人授权，`409 policy-conflict` 表示修订已变化；超时或冲突后重读授权列表，不用新修订自动重试。
+- 撤销会清空该模块本人权限：处理器失去输入授权，App 停用并清空权限及外发范围，旧调用资格不再可用。不会删除原件、记录、任务历史或应用私有分区，也不代表卸载模块。已合法交付的数据不能追回。
+
+#### 应用授权与资源
+
+`role=app` 的在线项除身份、软件版本和在线 `policy_revision` 外，还提供以下字段：
+
+| 字段 | 客户端含义 |
+|---|---|
+| `enabled`、`availability` | 本人是否启用；在线应用的可用性为 `available`，不代表用户同意任何额外能力。 |
+| `app_revision` | 本次应用绑定的准入修订，UUIDv7。重新准入即更换，用于选择资源和调用；不是用户授权修订，也不是应用文档的业务修订。 |
+| `ui`、`icon` | 页面变体到 `schema_version`、`requires` 的映射；`icon` 表示是否有图标。 |
+| `exports` | 逻辑 `service`、`version`、`methods`、方法到操作槽的 `slots`、按方法声明额外要求的 `needs`。与模块软件版本分开解释，不用于选择宿主服务。 |
+| `requested_permissions`、`egress_scopes` | 应用声明的权限和外发上限。每项外发范围有 `id`、`target`、`purpose`、`categories`，分别是标识、目标、用途和数据类别。 |
+| `granted_permissions`、`granted_scope_ids`、`granted_scopes` | 本人已批准的完整权限集合、外发范围 ID 和对应的完整范围。停用时即使保留也不生效。 |
+
+`records.read` 允许读取本人**全部记录，含未来新增类型**，不授予下载原件、修改记录或外发权限。`raw_data.read_metadata`、`raw_data.read_content`、`model.invoke`、`data.egress`、`background.run` 分别代表元信息、原件内容、模型、指定范围外发和主动后台工作，互不推导。本阶段只实际提供 App 受控记录读取，其余声明和授权不意味着已开放对应服务。未知能力不授权。
+
+启用时可以不授予任何额外能力。示例 `PUT /modules/lab.probe.main/access`：
+
+```json
+{
+  "base_policy_revision": "4444444444444444444444444444444444444444444444444444444444444444",
+  "enabled": true, "granted_permissions": [], "granted_scope_ids": []
+}
+```
+
+`enabled`、`base_policy_revision`、`granted_permissions` 必填；`granted_scope_ids` 省略表示清空。提交的是**完整替换**，不是增量。权限和范围不能重复或超出声明；仅在授予 `data.egress` 时必须且可以指定非空外发范围。停用时发送 `enabled=false`，只可保留或减少原授权，不能新增。新版本扩大权限须另获确认，同 ID 外发范围改变目标、用途或类别时不继承旧批准。取消全部授权使用[离线也可用的撤销接口](#我的授权与离线撤销)。
+
+更新成功直接返回该在线项。下例启用了合成探针；`get` 和 `mark` 不声明额外能力，`scan` 和 `defer` 仍缺 `records.read`：
+
+```json
+{
+  "id": "lab.probe.main", "role": "app", "name": "网关探针", "version": "1.0.0",
+  "enabled": true, "availability": "available", "icon": false,
+  "app_revision": "019b0000-0000-7000-8000-000000000032",
+  "policy_revision": "5555555555555555555555555555555555555555555555555555555555555555",
+  "requested_permissions": ["records.read"], "egress_scopes": [],
+  "granted_permissions": [], "granted_scope_ids": [], "granted_scopes": [],
+  "ui": {
+    "default": {"schema_version":1, "requires":["dated_list", "editable_list", "protected_draft", "async_generation"]}
+  },
+  "exports": [{
+    "service": "lab.probe", "version": "1.0",
+    "methods": ["scan", "get", "mark", "defer"],
+    "slots": {"scan":"index", "get":"load", "mark":"save", "defer":"generate"},
+    "needs": {
+      "scan": {"permissions":["records.read"], "scope_ids":[]},
+      "defer": {"permissions":["records.read"], "scope_ids":[]}
+    }
+  }]
+}
+```
+
+以在线项的 `id` 和 `app_revision` 请求资源。`key=icon` 在启用前也可读取；页面须启用。按平台优先选择已声明的 `desktop` 或 `phone`，未声明才用 `default`。未提供的资源返回 `404`。遇到修订变化、权限错误或不支持的页面能力时不要换变体绕过；重新核对目录，保留草稿。见[应用页面与服务](docs/development/apps.md)。
+
+#### 应用调用及按需询问
+
+`POST /app-calls` 使用 UTF-8 JSON，最多 256 KiB。以下六个字段均必填，示例来自[合成探针](tests/fixtures/app/probe.py)，并非预装应用。`app_id` 取模块 `id`，`app_revision` 取当前在线项。选择页面与 `exports` 中精确匹配的业务 `service`、`version`、`method`，不能改投同名服务的另一模块。
+
+```json
+{
+  "app_id": "lab.probe.main",
+  "app_revision": "019b0000-0000-7000-8000-000000000032",
+  "service": "lab.probe", "version": "1.0", "method": "defer",
+  "arguments": {
+    "stamp": "2026-12-17", "zone": "UTC", "id": null, "base_revision": null,
+    "request_id": "019b0000-0000-7000-8000-000000000033"
   }
 }
 ```
 
+`arguments` 只放业务字段，嵌套对象也不能夹带账号、令牌、绑定或临时上下文。写入槽 `save`、`delete`、`generate` 需要 UUIDv7 `request_id`；读取槽 `index`、`load` 不接受它。应用内容的 `id` 和 `base_revision` 取自该应用文档或草稿，遵守其业务契约，不以 `app_revision` 或 `policy_revision` 替代。`202` 只表示已接手，按应用契约查询完成情况，不使用 Core 的处理器批次接口。网关不为所有应用提供统一的写入去重保证。
+
+当前方法需要但尚未获准的能力，由 Core 在转发前以 `403 permission-denied` 和可选 `permission_request` 提示：
+
+```json
+{
+  "type": "https://example.com/problems/permission-denied",
+  "title": "当前账号未授予所需权限", "status": 403,
+  "permission_request": {
+    "app_id": "lab.probe.main",
+    "app_revision": "019b0000-0000-7000-8000-000000000032",
+    "policy_revision": "5555555555555555555555555555555555555555555555555555555555555555",
+    "service": "lab.probe", "method": "defer",
+    "missing_permissions": ["records.read"], "missing_scope_ids": []
+  }
+}
+```
+
+仅在用户明确操作时，重新核对实例、账号、应用 ID、绑定修订和在线授权修订。结合原请求的业务版本与 `exports[].needs[method]` 中的 `permissions`、`scope_ids` 和范围详情，展示具体理由。用户确认后合并现有授权，按完整策略提交；取消则不改设置。没有该扩展的 `403` 不作为授权弹窗依据，不按模块文案或错误自动授权、自动重发调用。
+
 | 情况 | 客户端处理 |
 |---|---|
-| `401` / `403 module-disabled` | 暂停受保护访问，锁定旧账号或停用安装的视图及草稿。 |
-| `404 not-found` / `method-not-exported` / `409 app-revision-mismatch` | 核对目录，不复用旧页面或改投另一个模块；重装不是原安装。 |
-| `409 policy-conflict` | 应用可能已完成写入，网关在返回前复核策略或调用上下文时发现变化。按**结果未知**处理：保留原请求（含原 `request_id` 和参数）及草稿，重新核对实例、账号、目录中的安装、交付与授权。仍可访问时重读业务状态，否则锁定受保护内容。不要自动重新授权、换 ID 重发或覆盖。 |
-| `409 revision-conflict` / `request-conflict` | 业务基准过期或同一请求标识被用于不同参数，保留草稿并重新读取；不要自动改写新基准。 |
-| `422` / `413` / `415` | 检查参数、保留字段、内容长度和媒体类型。 |
-| `429 overloaded` / `502 invalid-app-result` / `503 service-unavailable` / `504 deadline-exceeded` / 断线 | 请求可能已执行，保留原快照核对；不得假设没有写入，不能换新 ID 自动重发。 |
-
-[页面与请求描述](docs/development/apps.md)使用受限的 `dated_list` 子集。读取 `app_revision` 对应的页面与契约。`202` 仅表示应用已接受操作，按对应 App 的公开契约核对结果，不向 Core 处理器接口查询。幂等窗口和生成方式由实际业务契约确定，网关不替所有 App 提供统一的去重保证。
+| `401` / `403 module-disabled` | 暂停受保护访问，锁定旧账号或已停用应用的视图及草稿。 |
+| `404 not-found` / `method-not-exported` / `409 app-revision-mismatch` | 重新读取目录和页面，不复用旧调用。 |
+| `409 policy-conflict` | 可能在应用写入后、网关复核时发生。保留原请求与草稿，重新核对账号、绑定和授权；仍能访问时先读回业务状态。 |
+| `409 revision-conflict` / `request-conflict` / `generation-running` | 业务修订过期、请求标识与参数冲突或生成任务在途。保留草稿，重读内容或查询进度。 |
+| `422` / `413` / `415` | 核查参数、保留字段、内容长度和媒体类型。 |
+| `429 overloaded` / `502 invalid-app-result` / `503 service-unavailable` / `504 deadline-exceeded` / 断线 | 不能据此认定未写入。先核对原业务状态，不换 ID 自动重发。 |
 
 ## 5. 列表查询
 
@@ -437,14 +557,14 @@ Content-Type: application/json
 
 ### 账号与会话接口
 
-以下接口在 `dev0-1` 的 `normal` 模式可用。注册和登录使用 JSON 请求体；退出和查询当前用户只需 Bearer 令牌，不传用户 ID 或请求体。
+以下接口在 `dev0-2` 的 `normal` 模式可用。注册和登录使用 JSON 请求体；退出和查询当前用户只需 Bearer 令牌，不传用户 ID 或请求体。
 
 | 接口 | 认证 | 请求字段 | 成功响应 |
 |---|---|---|---|
-| `POST /api/dev0-1/auth/register` | 无 | `username`、`password`、可选的 `display_name` | `201`，返回新建的 `User`，不签发令牌。 |
-| `POST /api/dev0-1/auth/login` | 无 | `username`、`password`、`device_id` | `200`，返回 `access_token`、`expires_at` 和 `user`。 |
-| `GET /api/dev0-1/users/me` | Bearer | 无 | `200`，直接返回当前 `User`，不续期。 |
-| `POST /api/dev0-1/auth/logout` | Bearer | 无 | `204`，撤销当前会话，响应体为空。 |
+| `POST /api/dev0-2/auth/register` | 无 | `username`、`password`、可选的 `display_name` | `201`，返回新建的 `User`，不签发令牌。 |
+| `POST /api/dev0-2/auth/login` | 无 | `username`、`password`、`device_id` | `200`，返回 `access_token`、`expires_at` 和 `user`。 |
+| `GET /api/dev0-2/users/me` | Bearer | 无 | `200`，直接返回当前 `User`，不续期。 |
+| `POST /api/dev0-2/auth/logout` | Bearer | 无 | `204`，撤销当前会话，响应体为空。 |
 
 注册、登录请求体上限为 16 KiB，超限返回 `413 content-too-large`。除注册时可省略的 `display_name` 外，以上请求字段均必填。字段不接受 `null`，注册不接受客户端指定的 `id` 或 `is_admin`。
 
@@ -488,15 +608,15 @@ Content-Type: application/json
 - **注册**：公开注册只创建普通用户。超时后结果未知；之后遇到用户名冲突也不能认定上次注册成功，可提示用户尝试登录。
 - **登录**：凭据错误、字段校验失败或密码处理并发已满都不撤销旧会话。超时或断连时，新令牌可能已替换旧令牌；可用旧令牌请求 `/users/me` 核验，或由用户主动重新登录。注册和登录均不自动重试。
 - **退出**：收到 `204` 或当前令牌的 `401` 均可完成本地退出。离线或超时时，提示服务端会话可能仍有效，用户确认后允许仅在本地退出。清除当前登录状态和令牌，不另留令牌等待后台撤销，不影响其他设备。
-- **本地数据**：退出后暂停该账号的待上传任务，保留原账号绑定、原件、回执、安装 ID 和来源映射。恢复前按[服务信息与版本选择](#服务信息与版本选择)重新核对实例、协议和模式，确认 `(instance_id, user_id)` 与原任务一致。
+- **本地数据**：退出后暂停该账号的待上传任务，保留原账号绑定、原件、回执、设备 `device_id` 和来源映射。恢复前按[服务信息与版本选择](#服务信息与版本选择)重新核对实例、协议和模式，确认 `(instance_id, user_id)` 与原任务一致。
 
 ## 7. 可靠性与数据安全
 
 ### 原始数据上传
 
-`PUT /api/dev0-1/raw-data/{raw_data_id}` 在当前账号内按原始数据 ID 保证幂等。同一 ID 在不同账号下的副本独立管理。重试沿用原 ID、原文件和[全部公共采集字段](#原始数据公共模型)，无需另设幂等键。即使本地文件已改名，也要提交最初的 `file_name`。同一副本的 `capture_note` 等采集字段一经保存不可覆盖，后续修正独立保存。上传设备、传输路径、传输头和上传时间不参与一致性判断。
+`PUT /api/dev0-2/raw-data/{raw_data_id}` 在当前账号内按原始数据 ID 保证幂等。同一 ID 在不同账号下的副本独立管理。重试沿用原 ID、原文件和[全部公共采集字段](#原始数据公共模型)，无需另设幂等键。即使本地文件已改名，也要提交最初的 `file_name`。同一副本的 `capture_note` 等采集字段一经保存不可覆盖，后续修正独立保存。上传设备、传输路径、传输头和上传时间不参与一致性判断。
 
-**请求映射（`dev0-1`）**：使用 Bearer 令牌。`multipart/form-data` 必须恰好有以下两部分，名称区分大小写，顺序不限。客户端让 HTTP 库生成 boundary，不要手填一个缺少 boundary 的请求头。
+**请求映射（`dev0-2`）**：使用 Bearer 令牌。`multipart/form-data` 必须恰好有以下两部分，名称区分大小写，顺序不限。客户端让 HTTP 库生成 boundary，不要手填一个缺少 boundary 的请求头。
 
 | 部分 | 传输方式 |
 |---|---|
@@ -531,7 +651,7 @@ Content-Type: application/json
 
 ### 超时与重试
 
-超时表示结果未知。只有幂等或明确允许安全重试的操作才能自动重试，如 `GET` 和上述 `PUT`。注册、登录等 `POST` 以及 `PATCH` 默认不自动重试。`DELETE` 的重复请求可能返回不同状态，按具体接口处理。
+超时表示结果未知。只有幂等或明确允许安全重试的操作才能自动重试，如 `GET` 和上述原件上传 `PUT`。模块授权的 `PUT` 或 `DELETE` 超时后先重读相应列表，不自动换修订。注册、登录等 `POST` 以及 `PATCH` 默认不自动重试。`DELETE` 的重复请求可能返回不同状态，按具体接口处理。
 
 | 情况 | 客户端行为 |
 |---|---|
@@ -547,7 +667,7 @@ Content-Type: application/json
 - **自动上传不是副本同步。** 只处理尚未完成的上传任务。实例或账号不匹配时暂停，不能将旧任务转给新账号。已确认完成的任务不因服务器副本消失而重新激活，客户端不自动扫描补齐缺失副本。
 - **回执只证明对应的传输结果。** 手机通过 EarLink 将录音交给 Desktop，不代表服务器已保存。客户端先可靠保存本地原件；只有收到目标实例 `normal` 模式下原账号的真实上传成功回执，并核对 ID、文件大小和 SHA-256 一致，才可标记文件上传成功，按本地策略清理。模拟回执不得触发清理。
 - **副本独立管理。** 客户端须明确区分「删除本地副本」和「删除服务器副本」。历史回执不能证明服务器现在仍持有副本；无法确认时显示状态未知。未确认上传时，即使重试耗尽或空间不足，也不得静默删除唯一副本，应提示用户，必要时暂停采集。主动删除前提示不可恢复的风险。
-- **计划接口，当前未开放**：`DELETE /api/dev0-1/raw-data/{raw_data_id}` 仅删除当前账号在当前实例的副本，不联动删除本地或其他副本。发起删除的客户端应取消本机对应的待上传任务；其他设备可能仍有未完成的任务。
+- **计划接口，当前未开放**：`DELETE /api/dev0-2/raw-data/{raw_data_id}` 仅删除当前账号在当前实例的副本，不联动删除本地或其他副本。发起删除的客户端应取消本机对应的待上传任务；其他设备可能仍有未完成的任务。
 - **删除不禁止再次上传。** 不保留用于阻止重传的永久删除标记。用户可以沿用原 ID 主动上传；若回执丢失，其他设备的旧任务也可能在删除后自动重建副本。两种情况都按上述 `PUT` 处理。
 
 ## 8. 接口演进与兼容性

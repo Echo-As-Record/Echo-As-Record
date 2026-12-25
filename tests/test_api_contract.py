@@ -60,27 +60,36 @@ class ApiContractTest(unittest.TestCase):
         ):
             self.assertEqual(field["maximum"], 2**63 - 1)
 
-    def test_only_legacy_processor_access_is_deprecated(self) -> None:
+    def test_only_current_api_and_module_id_without_installation_route(self) -> None:
         schema = app.openapi()
         paths = schema["paths"]
-        legacy = paths["/api/dev0-1/processors/{processor_id}/access"]
-        for method in ("get", "put"):
-            self.assertTrue(legacy[method]["deprecated"])
-            self.assertIn("/modules", legacy[method]["description"])
-        for path, method in (
-            ("/modules", "get"),
-            ("/modules/{installation_id}/access", "put"),
-            ("/raw-data/{raw_data_id}/processing/{processor_id}", "post"),
-        ):
-            self.assertFalse(paths["/api/dev0-1" + path][method].get("deprecated"))
-        run = schema["components"]["schemas"]["RunRequest"]["properties"]
-        revisions = run["policy_revision"]["anyOf"]
-        self.assertTrue(any(r.get("format") == "uuid7" for r in revisions))
-        self.assertTrue(any(r.get("pattern") == "^[0-9a-f]{64}$" for r in revisions))
+        self.assertTrue(
+            all(
+                not name.startswith("/api/") or name.startswith("/api/dev0-2/")
+                for name in paths
+            )
+        )
+        self.assertFalse(
+            any("installation_id" in name or "/processors/" in name for name in paths)
+        )
+        self.assertIn("/api/dev0-2/modules/{module_id}/access", paths)
+        self.assertIn("/api/dev0-2/users/me/module-grants", paths)
+        self.assertIn("/api/dev0-2/users/me/module-grants/{module_id}", paths)
+        models = schema["components"]["schemas"]
+        self.assertEqual(
+            models["Revision"]["pattern"],
+            "^[0-9a-f]{64}$",
+        )
+        self.assertEqual(
+            models["RunRequest"]["properties"]["policy_revision"]["$ref"],
+            "#/components/schemas/Revision",
+        )
+        self.assertNotIn("installation_id", models["AppCall"]["properties"])
+        self.assertIn("rejection", models["RejectedTask"]["properties"])
 
     def test_upload_and_download_contract(self) -> None:
         schema = app.openapi()
-        item = "/api/dev0-1/raw-data/{raw_data_id}"
+        item = "/api/dev0-2/raw-data/{raw_data_id}"
         upload = schema["paths"][item]["put"]
         self.assertTrue(upload["security"])
         body = upload["requestBody"]["content"]["multipart/form-data"]["schema"]
@@ -97,7 +106,7 @@ class ApiContractTest(unittest.TestCase):
         self.assertEqual(fields["uploaded_at"]["format"], "date-time")
         self.assertNotIn(
             "content",
-            schema["paths"]["/api/dev0-1/auth/logout"]["post"]["responses"]["204"],
+            schema["paths"]["/api/dev0-2/auth/logout"]["post"]["responses"]["204"],
         )
 
     def test_public_routes(self) -> None:

@@ -20,10 +20,10 @@ from src.ear_core.http.errors import (
 )
 from tests.support import DatabaseTest
 
-REGISTER = "/api/dev0-1/auth/register"
-LOGIN = "/api/dev0-1/auth/login"
-ME = "/api/dev0-1/users/me"
-LOGOUT = "/api/dev0-1/auth/logout"
+REGISTER = "/api/dev0-2/auth/register"
+LOGIN = "/api/dev0-2/auth/login"
+ME = "/api/dev0-2/users/me"
+LOGOUT = "/api/dev0-2/auth/logout"
 PASSWORD = " 合成密码Abcd "
 ACCOUNT = {"username": "AlIce", "password": PASSWORD}
 DEVICE = "01941f29-7c00-7a31-8d92-34a6d38c1e73"
@@ -34,7 +34,7 @@ def client_for(db: Database, config: AuthConfig) -> TestClient:
     app = FastAPI()
     register_error_handlers(app)
     app.state.database = db
-    app.include_router(build_auth_router(config), prefix="/api/dev0-1")
+    app.include_router(build_auth_router(config), prefix="/api/dev0-2")
     return TestClient(app)
 
 

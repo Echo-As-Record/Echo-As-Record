@@ -8,8 +8,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch
 
-from src.ear_core.processing.context import TaskLane
+from src.ear_core.database import Database
+from src.ear_core.processing.live_context import LiveContext
 from src.ear_core.processing.registry import TASK_SERVICE
+from src.ear_core.processing.runtime import ProcessorRuntime
 from src.ear_core.tenon import Core
 from src.tenon_rpc import LIMIT, Frame, Link, Rejected, encode
 from tools.tenon_packages import build
@@ -194,25 +196,30 @@ class LinkTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_old_input_methods_never_route_to_task_context(self) -> None:
         core = Core(self.link)
-        lane = MagicMock(spec=TaskLane)
-        core.lanes["lab.sample.main"] = lane
+        core.runtime = ProcessorRuntime(MagicMock(spec=Database), self.link)
+        lane = MagicMock()
+        active = MagicMock(spec=LiveContext)
+        lane.active = active
+        core.runtime.lanes["lab.sample.main"] = lane
         params: Frame = {
             "service": TASK_SERVICE,
-            "version": "1.0",
+            "version": "2.0",
             "method": "accept",
             "caller": {"module": "lab.sample.main", "instance": "one"},
             "arguments": {"ticket": "test"},
         }
         for bad in (
+            params | {"version": "1.0"},
+            params | {"version": "1.1"},
             params | {"service": "ear.processing"},
             params | {"service": "ear.speech_input"},
             params | {"caller": {"module": "wrong.module.main", "instance": "one"}},
         ):
             with self.assertRaises(Rejected):
                 await core.read(1, bad)
-        lane.invoke.assert_not_called()
+        active.invoke.assert_not_called()
         await core.read(1, params)
-        lane.invoke.assert_awaited_once_with(params)
+        active.invoke.assert_awaited_once_with(params)
 
     async def test_core_needs_no_default_processor_or_service(self) -> None:
         link = Link(asyncio.StreamReader())

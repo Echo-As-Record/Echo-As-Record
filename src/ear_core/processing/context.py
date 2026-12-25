@@ -2,15 +2,12 @@
 
 import asyncio
 import hmac
-import json
 import os
-import re
 import secrets
 import socket
 import struct
 import time
 from collections.abc import Callable
-from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, cast
@@ -18,40 +15,14 @@ from typing import IO, cast
 from src.tenon_rpc import Frame, Link, Rejected
 
 from ..database import Database
-from ..http.errors import ApiError
 from ..raw_data.models import RawData
-from ..raw_data.storage import verified_file
 from .registry import TASK_SERVICE, Processor
 from .staging import Candidates, Rows
-from .worker import (
-    Claim,
-    ClaimedTask,
-    authorized_source,
-    fail_claim,
-    finish,
-    renew,
-    task_authorized,
-    validate_block,
-)
+from .worker import ClaimedTask
 
 WINDOW = 1024 * 1024
 WINDOW_TTL = 5.0
 MAX_ATTEMPT = 30 * 60.0
-
-
-_SCOPE_KEY = secrets.token_bytes(32)
-
-
-def reuse_scope(claim: Claim, binding: str, instance: str) -> str:
-    # 只比较同一授权代，不是凭据，不跨 Core 重启或 Tenon 重新绑定。
-    identity = [
-        claim.user_id,
-        str(claim.policy_revision),
-        *map(str, claim.delivery),
-        binding,
-        instance,
-    ]
-    return hmac.digest(_SCOPE_KEY, json.dumps(identity).encode(), "sha256").hex()
 
 
 async def blocking[T](fn: Callable[[], T]) -> T:
@@ -90,7 +61,6 @@ class Transfer[T: ClaimedTask]:
         self.binding = binding
         self.raw = raw
         self.target = (processor.service, processor.id, processor.spec.version)
-        self.fields = processor.spec.context_fields or []
         self.verified = False
         self.ticket = secrets.token_urlsafe(32)
         self.handle = secrets.token_urlsafe(32)
@@ -104,7 +74,6 @@ class Transfer[T: ClaimedTask]:
         self.deadline = self.last_progress + MAX_ATTEMPT
         self.closed = False
         self.failure: str | None = None
-        self.can_stage = processor.spec.task_protocol == "1.1"
         self.staged: Candidates | None = None
         self.rows: Rows | Candidates | None = None
         self.endpoint = self.prefix + secrets.token_hex(16)
@@ -119,7 +88,7 @@ class Transfer[T: ClaimedTask]:
             and (self.window is None or now < self.window.deadline)
         )
 
-    def authorized(self, proof: str | None) -> bool:
+    def authorized(self) -> bool:
         raise NotImplementedError
 
     def supports(self, version: str) -> bool:
@@ -131,10 +100,10 @@ class Transfer[T: ClaimedTask]:
     def rejection(self, args: Frame) -> Frame:
         raise Rejected()
 
-    async def check(self, proof: str | None = None) -> None:
+    async def check(self) -> None:
         if (
             not self.current()
-            or not await asyncio.to_thread(self.authorized, proof)
+            or not await asyncio.to_thread(self.authorized)
             or not self.current()
         ):
             raise Rejected("source-unavailable")
@@ -256,8 +225,6 @@ class Transfer[T: ClaimedTask]:
                 return {}
             if method == "reject":
                 return self.rejection(args)
-            if method == "stage" and not self.can_stage:
-                raise Rejected()
             if method in ("stage", "complete"):
                 try:
                     if method == "stage":
@@ -406,117 +373,3 @@ class Transfer[T: ClaimedTask]:
             finally:
                 server.cancel()
                 await asyncio.gather(server, return_exceptions=True)
-
-
-class TaskContext(Transfer[Claim]):
-    """仅用于旧版本登记通道。2.0 不从本类继承证明或任何额外字段。"""
-
-    def supports(self, version: str) -> bool:
-        return version == "1.1" or (not self.can_stage and version == "1.0")
-
-    def authorized(self, proof: str | None) -> bool:
-        return task_authorized(self.db, self.claim, proof)
-
-    async def heartbeat(self) -> bool:
-        return await asyncio.to_thread(
-            renew, self.db, self.claim, self.current, self.deadline
-        )
-
-    def validate_rows(self, rows: Rows) -> int:
-        return validate_block(self.db, self.claim, rows)
-
-    async def accept(self, args: Frame, instance: str) -> Frame:
-        if (
-            set(args) != {"ticket", "proof"}
-            or not isinstance(args.get("proof"), str)
-            or not re.fullmatch("[a-f0-9]{64}", args["proof"])
-        ):
-            raise Rejected()
-        await self.check(args["proof"])
-        fields = self.metadata()
-        if "scope" in self.fields:
-            fields["scope"] = reuse_scope(self.claim, self.binding, instance)
-        if "device_capture" in self.fields:
-            fields["device_capture"] = self.raw.source_type in ("phone", "desktop")
-        return fields
-
-
-class TaskLane:
-    """同一安装一次运行一件；每次分配都创建新句柄、新窗口和新执行资格。"""
-
-    def __init__(self, db: Database, link: Link, processor: Processor):
-        self.db = db
-        self.link = link
-        self.processor = processor
-        self.active: TaskContext | None = None
-
-    def context(self, claim: Claim, binding: str, raw: RawData) -> TaskContext:
-        if self.processor.spec.task_protocol is None:
-            raise Rejected("processor-unavailable")
-        return TaskContext(self.db, self.link, claim, binding, raw, self.processor)
-
-    async def invoke(self, params: Frame) -> Frame:
-        if self.active is None:
-            raise Rejected()
-        return await self.active.invoke(params)
-
-    async def dispatch(self, claim: Claim, binding: str) -> None:
-        deadline = time.monotonic() + MAX_ATTEMPT
-        try:
-            if (
-                self.active
-                or claim.task.processor != self.processor.id
-                or claim.task.processor_version != self.processor.version
-            ):
-                raise Rejected("processor-unavailable")
-            raw = await asyncio.to_thread(authorized_source, self.db, claim)
-            if not raw or not self.processor.matches(raw):
-                raise Rejected("source-unavailable")
-            if raw.file_size_bytes > self.db.max_upload_bytes:
-                raise Rejected("input-too-large")
-            attempt = self.context(claim, binding, raw)
-            attempt.deadline = deadline
-            self.active = attempt
-            try:
-                with ExitStack() as stack:
-                    stream = await blocking(
-                        lambda: stack.enter_context(verified_file(self.db, raw))
-                    )
-                    await attempt.check()
-                    await attempt.transfer(stream)
-                if attempt.failure:
-                    raise Rejected(attempt.failure)
-                if attempt.rows is None or not attempt.current():
-                    raise Rejected("interrupted")
-                rows = attempt.rows
-                try:
-                    published = await blocking(
-                        lambda: finish(self.db, claim, rows, attempt.current)
-                    )
-                except OSError:
-                    # 原件已核对并关闭。此时是候选回读失败，不能误报原件损坏。
-                    raise Rejected("interrupted") from None
-                if not published:
-                    raise Rejected("interrupted")
-            finally:
-                self.active = None
-                await attempt.close()
-        except Rejected as exc:
-            reason = (
-                exc.kind
-                if exc.kind
-                in {
-                    "invalid-input",
-                    "input-too-large",
-                    "invalid-result",
-                    "processor-failed",
-                    "processor-unavailable",
-                    "source-unavailable",
-                }
-                else "interrupted"
-            )
-            await asyncio.to_thread(fail_claim, self.db, claim, reason)
-        except ValueError, TypeError, RecursionError, LookupError:
-            await asyncio.to_thread(fail_claim, self.db, claim, "invalid-result")
-        except OSError, ApiError:
-            await asyncio.to_thread(fail_claim, self.db, claim, "source-unavailable")

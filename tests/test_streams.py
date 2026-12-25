@@ -12,45 +12,22 @@ from unittest.mock import MagicMock, patch
 from uuid import uuid7
 
 from src.ear_core.database import Database
-from src.ear_core.modules.installation import (
-    STAMP,
-    fingerprint,
-    register_speech,
-)
-from src.ear_core.processing.context import WINDOW, TaskContext
+from src.ear_core.processing.context import WINDOW
+from src.ear_core.processing.live_context import LiveContext
+from src.ear_core.processing.live_tasks import Attempt, LiveRun
+from src.ear_core.processing.outcomes import complete, history
 from src.ear_core.processing.registry import TASK_SERVICE
-from src.ear_core.processing.tasks import (
-    SPEECH,
-    Access,
-    RunRequest,
-    access,
-    request_run,
-    task_by_id,
-)
-from src.ear_core.processing.worker import (
-    Claim,
-    claim_next,
-    finish,
-    recover_expired,
-    renew,
-    task_authorized,
-)
 from src.ear_core.raw_data.models import RawData
-from src.tenon_rpc import Frame, Link, Rejected
-from tests.legacy_speech import execution, historical_row, speech_package
-from tests.test_raw_api import ROOT, UploadCase, capture
-
-PROOF = "f" * 64
-
-
-def metadata(data: bytes) -> Frame:
-    return capture(data) | {
-        "type": "audio",
-        "media_type": "audio/mp4",
-        "file_name": "sample.m4a",
-        "format": None,
-        "timezone": None,
-    }
+from src.tenon_rpc import Frame, Rejected
+from tests.live_support import (
+    NAME,
+    PAYLOAD,
+    LiveCase,
+    candidate,
+    make_lane,
+    metadata,
+    rpc,
+)
 
 
 def synthetic(data: bytes) -> RawData:
@@ -62,8 +39,9 @@ def synthetic(data: bytes) -> RawData:
 class AudioTypeTest(TestCase):
     def test_exact_format_and_media_instead_of_extension(self) -> None:
         raw = synthetic(b"fixture")
-        assert SPEECH.matches(raw)
-        assert SPEECH.matches(
+        processor = LiveRun.start(candidate(), lambda: True).processor
+        self.assertTrue(processor.matches(raw))
+        assert processor.matches(
             raw.model_copy(update={"media_type": "audio/wav", "file_name": None})
         )
         for fields in (
@@ -72,68 +50,34 @@ class AudioTypeTest(TestCase):
             {"media_type": None},
             {"type": "imu"},
         ):
-            self.assertFalse(SPEECH.matches(raw.model_copy(update=fields)))
-
-    def test_distinct_private_delivery_per_assembly(self) -> None:
-        with TemporaryDirectory() as tmp:
-            a = speech_package(Path(tmp))
-            b = speech_package(Path(tmp))
-            self.assertNotEqual((a / STAMP).read_bytes(), (b / STAMP).read_bytes())
-            self.assertEqual(
-                {p.name for p in a.iterdir()},
-                {"run", STAMP, "package.toml"},
-            )
-            self.assertEqual((a / STAMP).stat().st_mode & 0o077, 0)
+            self.assertFalse(processor.matches(raw.model_copy(update=fields)))
 
 
 class StreamTest(IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        self.link = Link(asyncio.StreamReader())
-        self.snapshot = {
-            "service": SPEECH.service,
-            "revision": 1,
-            "bindings": [{"id": "binding", "provider": SPEECH.id, "version": "1.0"}],
-        }
-        self.link.refresh(self.snapshot)
         self.data = b"x" * WINDOW + b"!!!"
         self.stream = io.BytesIO(self.data)
-        self.attempt = TaskContext(
-            MagicMock(spec=Database),
-            self.link,
-            MagicMock(spec=Claim),
-            "binding",
-            synthetic(self.data),
-            SPEECH,
-        )
+        root = Path(self.enterContext(TemporaryDirectory()))
+        lane = make_lane(MagicMock(spec=Database), root)
+        self.link = lane.link
+        self.attempt = LiveContext(lane, MagicMock(spec=Attempt), synthetic(self.data))
+        lane.active = self.attempt
+        self.addAsyncCleanup(self.attempt.close)
         self.allowed = True
 
-        def authorize(_d: Database, _c: Claim, p: str | None) -> bool:
-            return self.allowed and p in (None, PROOF)
+        def authorize(*_args: object) -> bool:
+            return self.allowed
 
         self.enterContext(
-            patch(
-                "src.ear_core.processing.context.task_authorized",
-                side_effect=authorize,
-            )
+            patch.object(self.attempt, "authorized", side_effect=authorize)
         )
-        self.handshake = {
-            "ticket": self.attempt.ticket,
-            "proof": PROOF,
-        }
+        self.handshake = {"ticket": self.attempt.ticket}
         self.auth = {"handle": self.attempt.handle}
 
     async def invoke(
         self, method: str, args: Frame, instance: str = "current"
     ) -> Frame:
-        return await self.attempt.invoke(
-            {
-                "service": TASK_SERVICE,
-                "version": "1.0",
-                "caller": {"module": SPEECH.id, "instance": instance},
-                "method": method,
-                "arguments": args,
-            }
-        )
+        return await self.attempt.invoke(rpc(method, args, instance))
 
     async def open(self) -> None:
         reply = await self.invoke("accept", self.handshake)
@@ -185,14 +129,13 @@ class StreamTest(IsolatedAsyncioTestCase):
     def result(self) -> Frame:
         return self.receipt() | {"records": []}
 
-    async def test_reject_foreign_ticket_proof_instance_binding_and_selector(
+    async def test_reject_foreign_ticket_instance_binding_and_selector(
         self,
     ) -> None:
         for extra in (
             {"ticket": "fake"},
             {"model": "other"},
             {"mode": "invalid"},
-            {"proof": "0" * 64},
             {"user_id": 1},
             {"raw_data_id": str(uuid7())},
         ):
@@ -212,7 +155,7 @@ class StreamTest(IsolatedAsyncioTestCase):
         ):
             with self.assertRaises(Rejected):
                 await self.invoke("next", self.auth | extra)
-        self.link.refresh(self.snapshot | {"revision": 2, "bindings": []})
+        self.link.refresh({"service": "ear.processor", "revision": 2, "bindings": []})
         with self.assertRaises(Rejected):
             await self.issue()
 
@@ -249,9 +192,9 @@ class StreamTest(IsolatedAsyncioTestCase):
         self.attempt.position = len(self.data)
         request: Frame = {
             "service": TASK_SERVICE,
-            "version": "1.0",
+            "version": "2.0",
             "method": "verify",
-            "caller": {"module": SPEECH.id, "instance": "current"},
+            "caller": {"module": NAME, "instance": "current"},
             "arguments": self.receipt(),
         }
         for wrong in (
@@ -268,19 +211,12 @@ class StreamTest(IsolatedAsyncioTestCase):
     async def test_heartbeat_does_not_fake_progress(self) -> None:
         await self.open()
         progress = self.attempt.last_progress
-        with patch(
-            "src.ear_core.processing.context.renew", return_value=True
-        ) as renew_lease:
+        with patch.object(self.attempt, "heartbeat", return_value=True) as renew_lease:
             self.assertEqual(await self.invoke("heartbeat", self.auth), {})
-            renew_lease.assert_called_once_with(
-                self.attempt.db,
-                self.attempt.claim,
-                self.attempt.current,
-                self.attempt.deadline,
-            )
+            renew_lease.assert_awaited_once_with()
         self.assertEqual(self.attempt.last_progress, progress)
         with (
-            patch("src.ear_core.processing.context.renew", return_value=False),
+            patch.object(self.attempt, "heartbeat", return_value=False),
             self.assertRaises(Rejected),
         ):
             await self.invoke("heartbeat", self.auth)
@@ -306,13 +242,19 @@ class StreamTest(IsolatedAsyncioTestCase):
             self.assertEqual(await self.redeem(window), b"")
         self.assertEqual(self.attempt.position, 0)
 
-    async def test_invalid_receipt_and_premature_completion(self) -> None:
+    async def test_premature_completion_closes_attempt(self) -> None:
         await self.open()
         with self.assertRaises(Rejected):
             await self.invoke("complete", self.result())
         self.assertEqual(self.attempt.failure, "invalid-result")
-        self.attempt.position = len(self.data)
-        self.assertEqual(self.attempt.validate(self.result()), [])
+        self.assertFalse(self.attempt.verified)
+        with self.assertRaises(Rejected):
+            await self.issue()
+
+    async def test_invalid_receipt_after_real_transfer(self) -> None:
+        await self.open()
+        while self.attempt.position < len(self.data):
+            self.assertTrue(await self.redeem(await self.issue()))
         for extra in (
             {"size": 1},
             {"sha256": "0" * 64},
@@ -331,8 +273,11 @@ class StreamTest(IsolatedAsyncioTestCase):
         )
         self.assertEqual(await self.redeem(window), b"")
         self.assertFalse(self.attempt.current())
-        self.attempt.closed = False
-        self.attempt.done.clear()
+        with self.assertRaises(Rejected):
+            await self.invoke("heartbeat", self.auth)
+
+    async def test_expired_deadline_cannot_extend_lease(self) -> None:
+        await self.open()
         self.attempt.deadline = time.monotonic() - 1
         self.assertFalse(self.attempt.current())
         with self.assertRaises(Rejected):
@@ -378,136 +323,74 @@ class StreamTest(IsolatedAsyncioTestCase):
         self.assertIsNone(self.attempt.window)
 
 
-class AudioDatabaseTest(UploadCase):
-    def setUp(self) -> None:
-        super().setUp()
-        self.folder = speech_package(self.base)
-        self.approved = fingerprint(self.folder)
-        self.payload = b"test"
-        self.meta = metadata(self.payload)
-
-    def enable(self) -> None:
-        register_speech(self.db, self.folder, expected_fingerprint=self.approved)
-        access(self.db, 1, SPEECH, Access(enabled=True, policy_revision=None))
-
-    def claim(self) -> Claim:
+class AudioDatabaseTest(LiveCase):
+    def test_first_upload_only_no_automatic_backfill(self) -> None:
+        source = metadata(PAYLOAD)
+        path = self.upload(meta=source)
         self.enable()
-        self.put(self.meta, self.payload).raise_for_status()
-        claimed = claim_next(self.db, SPEECH.id)
-        assert claimed
-        return claimed
-
-    def test_no_registration_no_access_and_no_automatic_backfill(self) -> None:
-        modules = (
-            self.client.get("/api/dev0-1/modules", headers=self.headers)
+        self.upload(meta=source, status=200)
+        self.assertIsNone(self.lane.run.claim(self.db))
+        self.assertIsNone(
+            self.client.get(path, headers=self.headers)
             .raise_for_status()
-            .json()["modules"]
+            .json()["latest"]
         )
-        self.assertEqual(modules, [])
-        self.put(self.meta, self.payload).raise_for_status()
-        self.enable()
-        self.assertEqual(self.put(self.meta, self.payload).status_code, 200)
-        self.assertIsNone(claim_next(self.db, SPEECH.id))
-        self.assertTrue(access(self.db, 1, SPEECH).enabled)
-
-    def test_registration_idempotent_but_no_replacement_or_tampering(self) -> None:
-        self.assertEqual(
-            register_speech(self.db, self.folder, expected_fingerprint=self.approved),
-            register_speech(self.db, self.folder, expected_fingerprint=self.approved),
-        )
-        other = speech_package(self.base)
-        with self.assertRaises(ValueError):
-            register_speech(self.db, other, expected_fingerprint=fingerprint(other))
-        (self.folder / "run").write_text("changed")
-        with self.assertRaises(ValueError):
-            register_speech(self.db, self.folder, expected_fingerprint=self.approved)
 
     def test_wrong_type_format_and_media_are_not_claimed(self) -> None:
         self.enable()
         for extra in (
-            {"format": "demo.sound.v1"},
+            {"format": "other.sound.v1"},
             {"media_type": "audio/ogg"},
             {"type": "imu"},
         ):
-            data: dict[str, object] = metadata(self.payload)
-            data.update(extra)
-            self.put(data, self.payload).raise_for_status()
-            path = f"{ROOT}/{data['id']}/processing/{SPEECH.id}"
+            path = self.upload(meta=metadata(PAYLOAD) | extra)
             self.assertIsNone(
-                self.client.get(path, headers=self.headers).json()["latest"]
+                self.client.get(path, headers=self.headers)
+                .raise_for_status()
+                .json()["latest"]
             )
-            self.assertEqual(
-                self.client.post(
-                    path,
-                    headers=self.headers,
-                    json={
-                        "request_id": str(uuid7()),
-                        "policy_revision": str(
-                            access(self.db, 1, SPEECH).policy_revision
-                        ),
-                        "retry_processing_id": None,
-                    },
-                ).status_code,
-                422,
+            response = self.client.post(
+                path,
+                headers=self.headers,
+                json={
+                    "request_id": str(uuid7()),
+                    "policy_revision": self.revision(),
+                    "retry_processing_id": None,
+                },
             )
-        self.assertIsNone(claim_next(self.db, SPEECH.id))
+            self.assertEqual(response.status_code, 422)
+        self.assertIsNone(self.lane.run.claim(self.db))
 
-    def test_expired_attempt_no_replay_and_explicit_retry_fences_old_claim(
+    def test_expired_attempt_no_replay_and_explicit_retry_fences_old_handle(
         self,
     ) -> None:
-        old = self.claim()
+        old = self.begin()
+        ctx = self.context(old)
         with self.db.connect() as conn:
             conn.execute(
-                "UPDATE processing_tasks SET lease_until=clock_timestamp()-interval '1 second'"
+                "UPDATE processing_tasks SET lease_until=clock_timestamp()-interval '1 second' WHERE id=%s",
+                (old.task.id,),
             )
-        self.assertFalse(renew(self.db, old, lambda: True))
-        self.assertEqual(recover_expired(self.db), 1)
-        self.assertEqual(recover_expired(self.db), 0)
-        self.assertIsNone(claim_next(self.db, SPEECH.id))
-        task = request_run(
-            self.db,
-            1,
-            old.task.raw_data_id,
-            SPEECH,
-            RunRequest(
-                request_id=uuid7(),
-                policy_revision=old.policy_revision,
-                retry_processing_id=old.task.id,
-            ),
-        )
-        fresh = claim_next(self.db, SPEECH.id)
-        assert fresh
-        self.assertEqual(fresh.task.id, task.id)
-        self.assertNotEqual(fresh.claim_id, old.claim_id)
-        self.assertFalse(renew(self.db, old, lambda: True))
-        self.assertFalse(finish(self.db, old, []))
-        self.assertFalse(renew(self.db, fresh, lambda: False))
-        self.assertTrue(renew(self.db, fresh, lambda: True))
-        self.assertTrue(finish(self.db, fresh, []))
-        self.assertEqual(task_by_id(self.db, 1, task.id).result_count, 0)
-
-    def test_delivery_and_final_fence_rollback(self) -> None:
-        claim = self.claim()
-        self.assertFalse(task_authorized(self.db, claim, PROOF))
-        self.assertTrue(task_authorized(self.db, claim, execution(self.folder)))
-        self.assertFalse(task_authorized(self.db, replace(claim, user_id=2)))
+        self.assertFalse(self.portal.call(ctx.heartbeat))
+        with self.assertRaises(Rejected):
+            self.lane.source(old)
+        self.lane.fail(old, "interrupted")
+        self.assertIsNone(self.lane.run.claim(self.db))
+        fresh = self.retry(old)
+        self.assertFalse(self.portal.call(ctx.heartbeat))
         self.assertFalse(
-            task_authorized(self.db, replace(claim, delivery=(uuid7(), uuid7())))
-        )
-        row = historical_row()
-        self.assertFalse(finish(self.db, claim, [row], lambda: False))
-        self.assertEqual(task_by_id(self.db, 1, claim.task.id).status, "running")
-        with self.db.connect() as conn:
-            self.assertFalse(
-                conn.execute(
-                    "SELECT 1 FROM records WHERE processing_id=%s", (claim.task.id,)
-                ).fetchone()
+            complete(
+                self.db, self.lane.run, old, [], verified=True, current=lambda: True
             )
-        access(
-            self.db,
-            1,
-            SPEECH,
-            Access(enabled=False, policy_revision=claim.policy_revision),
         )
-        self.assertFalse(renew(self.db, claim, lambda: True))
-        self.assertFalse(finish(self.db, claim, []))
+        self.lane.fail(old, "interrupted")
+        self.assertTrue(self.portal.call(self.context(fresh).heartbeat))
+        self.assertTrue(
+            complete(
+                self.db, self.lane.run, fresh, [], verified=True, current=lambda: True
+            )
+        )
+        task = history(self.db, 1, old.task.id)
+        self.assertEqual(
+            (task.status, task.result_count, task.attempts), ("succeeded", 0, 2)
+        )

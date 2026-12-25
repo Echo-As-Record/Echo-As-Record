@@ -1,4 +1,4 @@
-"""只解释静态处理器声明；不读取交付文件、不执行模块、不查询格式库。"""
+"""服务输入、输出与格式规则；旧版特有字段只供 v4 授权迁移验证。"""
 
 import re
 from typing import Annotated, Any, Literal, Self
@@ -17,7 +17,7 @@ from ..records.formats import validate_format
 
 _LIMIT = 128
 _SEGMENT = TypeAdapter(DataType)
-# Core 已提供或静态依赖的服务不能再成为动态依赖。P1 不导出依赖，保留原校验。
+# 旧快照中的保留服务仅用于历史数据校验。
 _CORE_SERVICES = {"ear.context", "ear.processing", "ear.speech_input"}
 STATIC_SERVICES = _CORE_SERVICES | {"ear.task_context"}
 
@@ -57,7 +57,6 @@ def _software(value: str) -> str:
 _Service = Annotated[str, AfterValidator(_service)]
 _ServiceVersion = Annotated[str, AfterValidator(_pair)]
 _SoftwareVersion = Annotated[str, Field(max_length=128), AfterValidator(_software)]
-_V1 = Annotated[int, Field(ge=1, le=1)]
 
 
 class _Strict(BaseModel):
@@ -107,26 +106,11 @@ class OutputRule(_Strict):
 class ProcessorSpec(_Strict):
     service: _Service
     version: _ServiceVersion
-    task_protocol: Literal["1.0", "1.1"] | None = None
-    proof_binding: Literal["package-v1"] | None = None
-    context_fields: list[Literal["scope", "device_capture"]] | None = Field(
-        default=None, min_length=1, max_length=2
-    )
     inputs: list[InputRule] = Field(min_length=1, max_length=_LIMIT)
     outputs: list[OutputRule] = Field(min_length=1, max_length=_LIMIT)
 
     @model_validator(mode="after")
     def check(self) -> Self:
-        if self.proof_binding and self.task_protocol is None:
-            raise ValueError("proof binding requires an executable processor")
-        if self.context_fields and (
-            self.task_protocol is None
-            or len(set(self.context_fields)) != len(self.context_fields)
-        ):
-            raise ValueError("invalid task context fields")
-        reserved = _CORE_SERVICES if self.task_protocol is None else STATIC_SERVICES
-        if self.service in reserved:
-            raise ValueError("不能声明 Core 的保留服务")
         # 相交的规则可以同时命中；只拒绝完全相同的规则，候选顺序不影响身份。
         keys = {
             (
@@ -162,6 +146,30 @@ class ProcessorSpec(_Strict):
         )
 
 
+class V4ProcessorSpec(ProcessorSpec):
+    """只验证旧库中的快照，不参与运行时 describe、服务选取和任务交付。"""
+
+    task_protocol: Literal["1.0", "1.1"] | None = None
+    proof_binding: Literal["package-v1"] | None = None
+    context_fields: list[Literal["scope", "device_capture"]] | None = Field(
+        default=None, min_length=1, max_length=2
+    )
+
+    @model_validator(mode="after")
+    def old_contract(self) -> Self:
+        if self.proof_binding and self.task_protocol is None:
+            raise ValueError("proof binding requires an executable processor")
+        if self.context_fields and (
+            self.task_protocol is None
+            or len(set(self.context_fields)) != len(self.context_fields)
+        ):
+            raise ValueError("invalid task context fields")
+        reserved = _CORE_SERVICES if self.task_protocol is None else STATIC_SERVICES
+        if self.service in reserved:
+            raise ValueError("不能声明 Core 的保留服务")
+        return self
+
+
 class FormatDefinition(_Strict):
     name: FormatName
     definition: dict[str, Any]
@@ -190,97 +198,3 @@ class DeclaredProcessor(_Strict):
         }:
             raise ValueError("格式定义重复或未用于输出")
         return self
-
-
-class _Package(_Strict):
-    namespace: DataType
-    id: DataType
-    version: _SoftwareVersion
-    name: str = ""
-    description: str = ""
-
-
-class _Requirement(_Strict):
-    service: _Service
-    version: _ServiceVersion
-    optional: bool = False
-
-
-class _Module(_Strict):
-    id: DataType
-    name: str = Field(min_length=1, max_length=128, pattern=r"^[^\x00]+$")
-    description: str = ""
-    version: _SoftwareVersion
-    protocol: Literal["1.0"]
-    command: list[str] = Field(min_length=1)
-    provides: dict[_Service, list[_ServiceVersion]]
-    requires: list[_Requirement] = Field(default_factory=list[_Requirement])
-    allow_additional_requires: bool = False
-    extensions: dict[DataType, dict[str, Any]]
-
-    @model_validator(mode="after")
-    def check(self) -> Self:
-        program = self.command[0]
-        if (
-            any("\0" in arg for arg in self.command)
-            or "/" not in program
-            or program.startswith("/")
-            or program.endswith(("/", "/."))
-            or ".." in program.split("/")
-        ):
-            raise ValueError("启动入口必须是包内相对路径")
-        if len({r.service for r in self.requires}) != len(self.requires):
-            raise ValueError("重复服务依赖")
-        for versions in self.provides.values():
-            if not versions or len({v.split(".")[0] for v in versions}) != len(
-                versions
-            ):
-                raise ValueError("提供的服务版本为空或主版本重复")
-        return self
-
-
-class _Manifest(_Strict):
-    manifest_version: _V1
-    package: _Package
-    modules: list[_Module] = Field(min_length=1, max_length=1)
-
-
-class _Ear(_Strict):
-    version: _V1
-    role: Literal["processor"]
-    permissions: list[str] = Field(default_factory=list, max_length=0)
-    processor: dict[str, Any]
-
-
-def parse_processor(doc: dict[str, Any]) -> DeclaredProcessor:
-    """校验单模块 Tenon 清单；仅引用的输出格式在登记事务内核实。"""
-    manifest = _Manifest.model_validate(doc)
-    package = manifest.package
-    (module,) = manifest.modules
-    identity = f"{package.namespace}.{package.id}.{module.id}"
-    if identity == "ear.core.main" or not module.name.strip():
-        raise ValueError("处理器身份或名称无效")
-    ear = _Ear.model_validate(module.extensions.get("ear"))
-    fields = ear.processor.copy()
-    if fields.get("formats") == []:
-        raise ValueError("提供格式定义时不能为空列表")
-    formats = fields.pop("formats", list[FormatDefinition]())
-    spec = ProcessorSpec.model_validate(fields)
-    if spec.version not in module.provides.get(spec.service, []):
-        raise ValueError("处理服务和版本必须与 provides 完全一致")
-    if spec.task_protocol is not None and not any(
-        r.service == "ear.task_context"
-        and r.version == spec.task_protocol
-        and not r.optional
-        for r in module.requires
-    ):
-        raise ValueError(
-            "可执行处理器必须按 task_protocol 声明同版本的 ear.task_context 依赖"
-        )
-    return DeclaredProcessor(
-        id=identity,
-        name=module.name,
-        version=module.version,
-        spec=spec,
-        formats=formats,
-    )

@@ -5,17 +5,39 @@ from uuid import UUID, uuid7
 import psycopg
 from psycopg import Connection, sql
 from psycopg.rows import DictRow
-from psycopg.types.json import Jsonb
+from psycopg.types.json import Json, Jsonb
 
-from src.ear_core.modules.installation import fingerprint, register_processor, withdraw
 from src.ear_core.processing.consent_migration import migrate_processor_grants
-from src.ear_core.processing.registry import SPEECH
-from tests import support
-from tests.legacy_speech import speech_package
-from tests.test_processing import PROCESSOR, install_v4_processor
-from tests.test_processor_delivery import STATIC, source
+from src.ear_core.processing.registry import LEGACY
+from tests import v4_fixture
 
 CSV = "imu|-|text/csv"
+PROCESSOR = "lab.measure.main"
+SPEECH = LEGACY["demo.speech.main"]
+
+
+def _install(
+    conn: Connection[DictRow], name: str, rule: dict[str, object] | None = None
+) -> None:
+    definition: dict[str, object] = {
+        "id": name,
+        "role": "processor",
+        "version": "0.1.0",
+        "name": "测试替身（非识别）",
+    }
+    if rule is not None:
+        definition["version"] = "1.0.0"
+        definition["processor"] = {
+            "service": "lab.measure",
+            "version": "1.0",
+            "inputs": [rule],
+            "outputs": [{"type": "peak", "evidence": "computed"}],
+        }
+    conn.execute(
+        """INSERT INTO module_installations(id,installation_id,app_revision,definition,pages)
+           VALUES(%s,%s,%s,%s,'{}')""",
+        (name, uuid7(), uuid7(), Json(definition)),
+    )
 
 
 def _policy(
@@ -42,7 +64,7 @@ def _policy(
     return revision
 
 
-class ConsentMigrationTest(support.DatabaseTest):
+class ConsentMigrationTest(v4_fixture.V4DatabaseTest):
     def setUp(self) -> None:
         super().setUp()
         with self.db.connect() as conn:
@@ -90,14 +112,18 @@ class ConsentMigrationTest(support.DatabaseTest):
         )
 
     def test_expanded_declaration_does_not_grant_new_inputs(self) -> None:
-        narrow = STATIC.replace(
-            '{type="imu"}', '{type="imu",unformatted=true,media_types=["text/csv"]}'
-        )
-        _, revision = register_processor(self.db, source(self.base, narrow))
         with self.db.connect() as conn:
+            _install(
+                conn,
+                PROCESSOR,
+                {"type": "imu", "unformatted": True, "media_types": ["text/csv"]},
+            )
             _policy(conn, PROCESSOR, scopes=[CSV])
-        register_processor(self.db, source(self.base, STATIC), revision)
-        with self.db.connect() as conn:
+            conn.execute(
+                """UPDATE module_installations SET app_revision=%s, definition=jsonb_set(
+                   definition::jsonb,'{processor,inputs}','[{"type":"imu"}]') WHERE id=%s""",
+                (uuid7(), PROCESSOR),
+            )
             _policy(conn, PROCESSOR, 2, scopes=["imu|*|*"], enabled=False)
             _policy(conn, PROCESSOR, 3, scopes=[CSV], confirmed=False)
             _policy(conn, PROCESSOR, 4)  # 不能借用另一账号的确认
@@ -106,19 +132,16 @@ class ConsentMigrationTest(support.DatabaseTest):
             self.check_migration(conn, {(1, PROCESSOR): [CSV]})
 
     def test_scope_intersection_combines_independent_constraints(self) -> None:
-        manifest = STATIC.replace(
-            '{type="imu"}', '{type="imu",media_types=["text/csv"]}'
-        )
-        register_processor(self.db, source(self.base, manifest))
         with self.db.connect() as conn:
+            _install(conn, PROCESSOR, {"type": "imu", "media_types": ["text/csv"]})
             _policy(conn, PROCESSOR, scopes=["imu|-|*", "imu|lab.imu.v1|*", "gps|*|*"])
             self.check_migration(
                 conn, {(1, PROCESSOR): [CSV, "imu|lab.imu.v1|text/csv"]}
             )
 
     def test_original_builtin_uses_frozen_switch_only(self) -> None:
-        install_v4_processor(self.db, SPEECH.id)
         with self.db.connect() as conn:
+            _install(conn, SPEECH.id)
             _policy(conn, SPEECH.id)
             _policy(conn, SPEECH.id, 2, enabled=False)
             _policy(conn, SPEECH.id, 3, scopes=["audio|*|*"])  # 原版不应有确认行
@@ -127,9 +150,16 @@ class ConsentMigrationTest(support.DatabaseTest):
             )
 
     def test_switched_builtin_cannot_fall_back_to_the_old_switch(self) -> None:
-        package = speech_package(self.base)
-        register_processor(self.db, package, expected_fingerprint=fingerprint(package))
         with self.db.connect() as conn:
+            _install(conn, SPEECH.id)
+            spec = SPEECH.spec.model_dump(exclude_none=True) | {
+                "version": "2.0",
+                "task_protocol": "1.0",
+            }
+            conn.execute(
+                """UPDATE module_installations SET definition=definition::jsonb || %s WHERE id=%s""",
+                (Jsonb({"processor": spec, "version": "0.3.0"}), SPEECH.id),
+            )
             _policy(conn, SPEECH.id, scopes=["audio|*|audio/wav"])
             _policy(conn, SPEECH.id, 2)
             _policy(conn, SPEECH.id, 3, scopes=["audio|*|*"], confirmed=False)
@@ -144,30 +174,26 @@ class ConsentMigrationTest(support.DatabaseTest):
     def test_retired_withdrawn_wrong_role_identity_and_version_stay_disabled(
         self,
     ) -> None:
-        delivery = register_processor(self.db, source(self.base, STATIC))
-        with self.db.connect() as conn:
-            _policy(conn, PROCESSOR, scopes=[CSV])
-            (original,) = conn.execute(
-                "SELECT definition->'processor' AS spec FROM module_installations"
-            ).fetchall()
-        withdraw(self.db, *delivery)
         retired = "demo.conversation.main"
         app = "lab.app.main"
         mismatch = "lab.other.main"
-        for name in (retired, app, mismatch, SPEECH.id):
-            install_v4_processor(self.db, name)
         with self.db.connect() as conn:
+            _install(conn, PROCESSOR, {"type": "imu"})
+            _policy(conn, PROCESSOR, scopes=[CSV])
+            conn.execute(
+                "UPDATE processor_access SET enabled=false,policy_revision=%s",
+                (uuid7(),),
+            )
+            conn.execute("DELETE FROM module_installations WHERE id=%s", (PROCESSOR,))
+            _install(conn, SPEECH.id)
+            # 冲突快照都给出可匹配 CSV 的声明，不能仅因缺少声明而碰巧通过。
+            for name in (retired, app, mismatch):
+                _install(conn, name, {"type": "imu"})
             _policy(conn, PROCESSOR, 2)  # 旧开关仍开，但安装已不在
             _policy(conn, retired, scopes=[CSV])
             _policy(conn, app, scopes=[CSV])
             _policy(conn, mismatch, scopes=[CSV])
             _policy(conn, SPEECH.id)
-            # 三份冲突快照都给出可匹配 CSV 的声明，不能仅因缺少声明而碰巧通过。
-            conn.execute(
-                """UPDATE module_installations SET definition=jsonb_set(definition::jsonb,'{processor}',%s)
-                   WHERE id=ANY(%s)""",
-                (Jsonb(original["spec"]), [retired, app, mismatch]),
-            )
             conn.execute(
                 """UPDATE module_installations SET definition=jsonb_set(definition::jsonb,'{role}','"app"'),
                    proof_digest='fixture' WHERE id=%s""",
@@ -218,8 +244,8 @@ class ConsentMigrationTest(support.DatabaseTest):
             )
 
     def test_invalid_scope_rolls_back_ddl_and_preserves_outer_work(self) -> None:
-        register_processor(self.db, source(self.base, STATIC))
         with self.db.connect() as conn:
+            _install(conn, PROCESSOR, {"type": "imu"})
             _policy(conn, PROCESSOR, scopes=[CSV, "gps|invalid|*"])
             before = conn.execute("SELECT * FROM processor_access").fetchall()
             with self.assertRaises(ValueError):
@@ -231,8 +257,8 @@ class ConsentMigrationTest(support.DatabaseTest):
             self.check_migration(conn, {(1, PROCESSOR): [CSV]})
 
     def test_outer_failure_rolls_back_success_and_repeat_cannot_replay(self) -> None:
-        install_v4_processor(self.db, SPEECH.id)
         with self.db.connect() as conn:
+            _install(conn, SPEECH.id)
             _policy(conn, SPEECH.id)
             before = conn.execute("SELECT * FROM processor_access").fetchall()
         with (

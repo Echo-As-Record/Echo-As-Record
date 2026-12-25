@@ -1,11 +1,10 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Ear D4 review · application request envelope (proposal)",
+  "title": "Ear dev0-2 · application request envelope",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "app_id",
-    "installation_id",
     "app_revision",
     "service",
     "version",
@@ -18,15 +17,10 @@
       "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*\\.[a-z][a-z0-9]*(?:_[a-z0-9]+)*\\.[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
       "maxLength": 194
     },
-    "installation_id": {
+    "app_revision": {
       "type": "string",
       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
       "maxLength": 36
-    },
-    "app_revision": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 128
     },
     "service": {
       "type": "string",

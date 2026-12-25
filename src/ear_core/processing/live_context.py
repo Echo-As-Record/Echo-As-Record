@@ -25,7 +25,6 @@ class LiveContext(Transfer[Attempt]):
             lane.db, lane.link, attempt, lane.entry.binding.id, raw, lane.run.processor
         )
         self.lane = lane
-        self.can_stage = True
         self.refusal: Rejection | None = None
         self.still_valid = check_on_loop(self.current)
 
@@ -35,12 +34,9 @@ class LiveContext(Transfer[Attempt]):
     def current(self) -> bool:
         return self.lane.active is self and self.lane.current() and super().current()
 
-    def authorized(self, proof: str | None) -> bool:
+    def authorized(self) -> bool:
         with self.db.connect() as conn:
-            return (
-                proof is None
-                and self.lane.run.lock_attempt(conn, self.claim) is not None
-            )
+            return self.lane.run.lock_attempt(conn, self.claim) is not None
 
     async def accept(self, args: Frame, instance: str) -> Frame:
         # Transfer 已校验实际 caller.module、未使用的本次票据和目标绑定。

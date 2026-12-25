@@ -1,6 +1,6 @@
 [project]
 name = "ear-server"
-version = "0.8.0"
+version = "0.9.0"
 requires-python = ">=3.14"
 dependencies = [
     "argon2-cffi>=25.1.0",
@@ -15,7 +15,7 @@ dependencies = [
 
 [tool.uv.sources]
 # SDK 和 CI 联调宿主使用同一已合并修订，不跟随开发分支。
-tenon-module-sdk = { git = "https://github.com/Echo-As-Record/tenon-host.git", rev = "29eb117c87b56f0746a44661550f149c354c01c2", subdirectory = "sdk/python" }
+tenon-module-sdk = { git = "https://github.com/Echo-As-Record/tenon-host.git", rev = "f219643ad5ac42f9b418a0eafac7bf1f1f4b4157", subdirectory = "sdk/python" }
 
 [dependency-groups]
 dev = [

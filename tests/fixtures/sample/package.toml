@@ -13,20 +13,9 @@ protocol = "1.0"
 command = ["./main.py"]
 
 [modules.provides]
-"lab.measure" = ["1.0"]
+"ear.processor" = ["1.0"]
 
 [[modules.requires]]
 service = "ear.task_context"
-version = "1.0"
+version = "2.0"
 optional = false
-
-[modules.extensions.ear]
-version = 1
-role = "processor"
-
-[modules.extensions.ear.processor]
-service = "lab.measure"
-version = "1.0"
-task_protocol = "1.0"
-inputs = [{ type = "sample", unformatted = true, media_types = ["application/json"] }]
-outputs = [{ type = "measurement", evidence = "computed" }]

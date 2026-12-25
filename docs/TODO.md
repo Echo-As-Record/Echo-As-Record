@@ -21,7 +21,7 @@
 
 ## 处理器和记录跨端联调前
 
-- [ ] Tenon 已接入合成测量包和 [短录音转写](https://github.com/Echo-As-Record/ear-speech/blob/9bace52aa32a17dc729ced6beaedc16cb8495cb2/README.md)。切换到标准服务后验证同一模块重装不丢失未撤销的原范围授权、旧任务失效且新增范围需确认，补齐同类多提供者选取、跨版本与故障对账测试。验证格式定义在模块更新、卸载后仍可读取；未识别格式的客户端不得用正文替换结构化内容。
+- [ ] Tenon 已接入合成测量包和 [短录音转写](https://github.com/Echo-As-Record/ear-speech/blob/4a765fff3da4c65c60f75840288cc847f0ddb7d8/README.md)。两端联调时复核重装后的原范围、失联历史、扩权确认、打回和故障对账。验证格式定义在模块更新、卸载后仍可读取；未识别格式的客户端不得用正文替换结构化内容。
 - [ ] 两端核对 `processing_id`、`revision` / `base_revision`、`updated_after` 边界，实测跨日去重、修改时间后移出原范围、分页失败、旧修订冲突与删除后重传。核对 #116 的用户编辑和缓存刷新语义。
 
 ## 跨模块共享记录格式
@@ -32,8 +32,8 @@
 
 - [x] [G3.3 隔离硬件对照](https://github.com/Echo-As-Record/ear-speech/blob/9bace52aa32a17dc729ced6beaedc16cb8495cb2/README.md#g33-中文合成语音硬件对照)：验证合成普通话、冷启动与短驻留、模拟授权域切换、中断和空闲回收；不代表真人质量或上线验收。
 
-- [ ] [受限解码器](https://github.com/Echo-As-Record/ear-speech/blob/9bace52aa32a17dc729ced6beaedc16cb8495cb2/tests/audio.py) 已在本机验证合成 M4A/AAC、WAV。后续用目标平台的无个人内容合成录音核对 iOS/Android 容器差异、编码延迟及 ARM64 性能；模块内部停滞超时不得延长平台总时限。
-- [ ] [G3](https://github.com/Echo-As-Record/ear-speech/blob/9bace52aa32a17dc729ced6beaedc16cb8495cb2/README.md) 目前限 60 秒和单批有界结果。需针对术语误判、重叠插话遗漏和跨窗断句验证改进，另验长音频、真实授权链路和共享负载，确定模型与算力、跨帧候选的原子提交、外发和费用授权、未知执行状态的人工对账。未经确认不补扫历史、不向外发送任何原件。
+- [ ] [受限解码器](https://github.com/Echo-As-Record/ear-speech/blob/4a765fff3da4c65c60f75840288cc847f0ddb7d8/tests/audio.py) 已在本机验证合成 M4A/AAC、WAV。后续用目标平台的无个人内容合成录音核对 iOS/Android 容器差异、编码延迟及 ARM64 性能；模块内部停滞超时不得延长平台总时限。
+- [ ] [G3](https://github.com/Echo-As-Record/ear-speech/blob/4a765fff3da4c65c60f75840288cc847f0ddb7d8/README.md) 目前限 60 秒和单批有界结果。需针对术语误判、重叠插话遗漏和跨窗断句验证改进，另验长音频、真实授权链路和共享负载，确定模型与算力、跨帧候选的原子提交、外发和费用授权、未知执行状态的人工对账。未经确认不补扫历史、不向外发送任何原件。
 
 ## 首次正式发布前
 
@@ -43,5 +43,5 @@
 ## 应用网关公开联调前
 
 - [ ] 按 [#116](https://github.com/Echo-As-Record/Echo-As-Record/issues/116) 由 Desktop 和 Phone 验证真实目录、添加与移除、按需授权、停用锁定、升级后旧草稿、未知字段只读和多端冲突。App 交互不得自动同意新增范围。
-- [ ] 核对 Tenon 部署、Ear 业务授权与应用私有存储，演练备份恢复、重装及多模块包处置。按 Module ID 迁移前先检查角色、授权范围和历史身份冲突；旧的离线登记仍只接受单模块包。
-- [x] 建立[以 Package 为单位的开发模板](https://github.com/Echo-As-Record/ear-package-template)并独立验证，再按模板分离[声音处理器](https://github.com/Echo-As-Record/ear-speech/blob/9bace52aa32a17dc729ced6beaedc16cb8495cb2/README.md)。模板不强制任何 SDK 或语言；区分 Tenon 支持的多模块包与当前 Ear 的单模块登记限制。
+- [ ] 核对 Tenon 部署、Ear 业务授权与应用私有存储，演练备份恢复、重装及多模块包处置。按 Module ID 迁移时先检查角色、授权范围和历史身份冲突；多模块包须按各自的角色、绑定和账号范围分别验收。
+- [x] 建立[以 Package 为单位的开发模板](https://github.com/Echo-As-Record/ear-package-template)并独立验证，再按模板分离[声音处理器](https://github.com/Echo-As-Record/ear-speech/blob/4a765fff3da4c65c60f75840288cc847f0ddb7d8/README.md)。模板不强制任何 SDK 或语言；按 Module ID 分别准入，同包不隐含互信。

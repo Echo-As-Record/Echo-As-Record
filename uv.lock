@@ -179,7 +179,7 @@ wheels = [
 
 [[package]]
 name = "ear-server"
-version = "0.8.0"
+version = "0.9.0"
 source = { virtual = "." }
 dependencies = [
     { name = "argon2-cffi" },
@@ -207,7 +207,7 @@ requires-dist = [
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
     { name = "pydantic", specifier = ">=2.14.4" },
     { name = "python-multipart", specifier = ">=0.0.36" },
-    { name = "tenon-module-sdk", git = "https://github.com/Echo-As-Record/tenon-host.git?subdirectory=sdk%2Fpython&rev=29eb117c87b56f0746a44661550f149c354c01c2" },
+    { name = "tenon-module-sdk", git = "https://github.com/Echo-As-Record/tenon-host.git?subdirectory=sdk%2Fpython&rev=f219643ad5ac42f9b418a0eafac7bf1f1f4b4157" },
     { name = "tzdata", specifier = ">=2026.6" },
     { name = "uvicorn" },
 ]
@@ -627,7 +627,7 @@ wheels = [
 [[package]]
 name = "tenon-module-sdk"
 version = "0.1.0.dev0"
-source = { git = "https://github.com/Echo-As-Record/tenon-host.git?subdirectory=sdk%2Fpython&rev=29eb117c87b56f0746a44661550f149c354c01c2#29eb117c87b56f0746a44661550f149c354c01c2" }
+source = { git = "https://github.com/Echo-As-Record/tenon-host.git?subdirectory=sdk%2Fpython&rev=f219643ad5ac42f9b418a0eafac7bf1f1f4b4157#f219643ad5ac42f9b418a0eafac7bf1f1f4b4157" }
 
 [[package]]
 name = "truststore"

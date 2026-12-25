@@ -3,55 +3,46 @@
 import argparse
 import hashlib
 import json
-import shlex
 import shutil
 import socket
 import subprocess
-import sys
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid7
 
 import httpx2
-from pydantic import SecretStr
+from tenon_sdk import Frame
 
-from src.ear_core.config import StorageConfig
-from src.ear_core.database import open_database
-from src.ear_core.modules.installation import (
-    register_processor,
-    requirements,
-    stage_processor,
+from tests.integration.server import postgres, processor_access
+from tests.integration.tenon import (
+    API,
+    CORE,
+    SERVICE,
+    account,
+    initialize,
+    install,
+    running,
+    wait_module,
+    wait_task,
 )
-from src.ear_core.modules.models import Object
-from tests.integration.app import account
-from tests.integration.server import module, postgres, processor_access
-from tests.integration.tenon import API, CORE, running, wait_task
 from tests.support import new_test_database
 from tests.test_raw_api import capture
-from tools.tenon_packages import build
+from tools.tenon_packages import build, runner
 
 PRIMARY = "lab.digest.main"
 SECOND = "lab.parallel.main"
 
 
 def assemble(root: Path, name: str) -> Path:
-    packages = root / "packages"
-    source = root / name
+    source = root / "packages" / name
     source.mkdir(mode=0o700)
-    for file in ("tenon_sdk.py", "TENON-LICENSE"):
-        shutil.copy2(packages / "core" / file, source / file)
-    # 自己的启动入口，不继承开发环境或复制任何 Ear 程序。
-    runner = source / "run"
-    runner.write_text(
-        f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -B -E -S -u ./worker.py\n"
-    )
-    runner.chmod(0o700)
+    # 只使用独立的 Python SDK 和标准库，不导入平台实现。
+    runner(source, "-S ./worker.py")
     shutil.copyfile(
         Path(__file__).resolve().parents[1] / "fixtures/task_module.py",
         source / "worker.py",
     )
-    version = "1.1" if name == "digest" else "1.0"
     (source / "package.toml").write_text(f'''manifest_version = 1
 [package]
 namespace = "lab"
@@ -64,24 +55,13 @@ version = "1.0.0"
 protocol = "1.0"
 command = ["./run"]
 [modules.provides]
-"lab.analyze" = ["1.0"]
+"ear.processor" = ["1.0"]
 [[modules.requires]]
 service = "ear.task_context"
-version = "{version}"
+version = "2.0"
 optional = false
-[modules.extensions.ear]
-version = 1
-role = "processor"
-[modules.extensions.ear.processor]
-task_protocol = "{version}"
-service = "lab.analyze"
-version = "1.0"
-inputs = [{{type="imu"}}]
-outputs = [{{type="digest",evidence="computed"}}]
 ''')
-    target = packages / name
-    stage_processor(source, target)
-    return target
+    return source
 
 
 def put(c: httpx2.Client, data: bytes) -> str:
@@ -97,7 +77,7 @@ def put(c: httpx2.Client, data: bytes) -> str:
     return path + "/processing/"
 
 
-def rows(c: httpx2.Client, task: Object) -> list[Object]:
+def rows(c: httpx2.Client, task: Frame) -> list[Frame]:
     return (
         c.get(API + "/records", params={"processing_id": task["id"]})
         .raise_for_status()
@@ -105,7 +85,7 @@ def rows(c: httpx2.Client, task: Object) -> list[Object]:
     )
 
 
-def verify(c: httpx2.Client, path: str, producer: str, data: bytes) -> Object:
+def verify(c: httpx2.Client, path: str, producer: str, data: bytes) -> Frame:
     task = wait_task(c, path + producer, "succeeded")
     assert task["attempts"] == 1 and task["result_count"] == 1
     (row,) = rows(c, task)
@@ -189,33 +169,25 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
     config.write_text(
         f'[server]\nport={port}\n[auth]\nregistration_enabled=true\n[storage]\ndsn={json.dumps(dsn)}\ndirectory="files"\n'
     )
-    db = open_database(
-        StorageConfig(dsn=SecretStr(dsn), directory="files"), root, initialize=True
-    )
+    instance = initialize(config)
     installed: list[str] = []
     try:
-        manage("install", str(packages / "core"), "--approve")
+        install(cli, packages / "core")
         installed.append("ear.core")
         (runtime / "config" / f"{CORE}.toml").write_text(
             f"config_path={json.dumps(str(config))}\n"
         )
         for name in ("digest", "parallel"):
             package = assemble(root, name)
-            register_processor(db, package)
-            manage("install", str(package), "--approve")
+            install(cli, package)
             installed.append(f"lab.{name}")
-        supplement = root / "requires.toml"
-        deps = requirements(db)
-        assert deps.count("lab.analyze") == 1
-        supplement.write_text(deps)
-        manage("set-requires", CORE, str(supplement))
         manage("grant", CORE, "provide", "ear.task_context")
-        manage("grant", CORE, "consume", "lab.analyze")
+        manage("grant", CORE, "consume", SERVICE)
         manage("enable", CORE)
         for key in (PRIMARY, SECOND):
             manage("grant", key, "consume", "ear.task_context")
             if key == SECOND:
-                manage("grant", key, "provide", "lab.analyze")
+                manage("grant", key, "provide", SERVICE)
             manage("enable", key)
         url = f"http://127.0.0.1:{port}"
         with (
@@ -225,19 +197,31 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
             with running(cli) as host:
                 for key in (CORE, PRIMARY, SECOND):
                     host.wait(key, "Ready")
+                info = c.get("/info").raise_for_status().json()
+                assert info["instance_id"] == instance and info["api_versions"] == [
+                    "dev0-2"
+                ]
                 account(c, "alpha")
                 account(other, "beta")
-                assert not module(c, PRIMARY)["enabled"]
+                # 同一标准服务只有 SECOND 获准；不能借它给 PRIMARY 授权或接管任务。
+                assert wait_module(c, SECOND)["granted_inputs"] == []
+                wait_module(c, PRIMARY, online=False)
                 before = put(c, b"before")
+                host.command(f"grant {PRIMARY} provide {SERVICE}")
+                assert wait_module(c, PRIMARY)["granted_inputs"] == []
+                unapproved = put(c, b"unapproved")
                 processor_access(c, PRIMARY, True)
-                assert c.get(before + PRIMARY).json() == {"latest": None}
+                for url in (before, unapproved):
+                    for key in (PRIMARY, SECOND):
+                        assert c.get(url + key).raise_for_status().json() == {
+                            "latest": None
+                        }
                 large = b"abc" * 400_000
                 path = put(c, large)
-                assert wait_task(c, path + PRIMARY, "queued")["attempts"] == 0
-                assert c.get(path + SECOND).json() == {"latest": None}
-                host.command(f"grant {PRIMARY} provide lab.analyze")
+                assert c.get(path + SECOND).raise_for_status().json() == {
+                    "latest": None
+                }
                 first = verify(c, path, PRIMARY, large)
-                assert module(c, PRIMARY)["availability"] == "available"
                 assert other.get(path + PRIMARY).status_code == 404 and not rows(
                     other, first
                 )
@@ -245,7 +229,7 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
                     "latest": None
                 }
                 print(
-                    "未授权时排队；同名提供者不接管。跨窗口读取与账号隔离通过。",
+                    "未获准、未授权不派单；同名提供者不接管。跨窗口读取与账号隔离通过。",
                     flush=True,
                 )
                 processor_access(c, SECOND, True)
@@ -258,13 +242,18 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
                     b"bad-digest",
                     b"forged",
                     b"mismatch",
-                    b"reject",
                 ):
                     failed = wait_task(c, put(c, data) + PRIMARY, "failed")
-                    assert failed["failure"] == (
-                        "invalid-input" if data == b"reject" else "invalid-result"
-                    ), failed["failure"]
-                    assert not rows(c, failed)
+                    assert failed["failure"] == "invalid-result" and not rows(c, failed)
+                for data, reason in (
+                    (b"reject", "invalid-input"),
+                    (b"stage-reject", "unsupported-layout"),
+                ):
+                    denied = wait_task(c, put(c, data) + PRIMARY, "rejected")
+                    assert denied["result_count"] is denied["failure"] is None
+                    assert denied["rejection"]["reason"] == reason and not rows(
+                        c, denied
+                    )
                 print(
                     "双处理器独立提交；字节回执、伪造来源与未声明输出均整批拒绝。",
                     flush=True,
@@ -274,40 +263,82 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
                 held = put(c, b"hold")
                 wait_marker(folder / "held")
                 assert not rows(c, wait_task(c, held + PRIMARY, "running"))
+                processor_access(other, PRIMARY, True)
+                waiting = put(other, b"other-queued")
+                assert wait_task(other, waiting + PRIMARY, "queued")["attempts"] == 0
                 processor_access(c, PRIMARY, False)
                 cancelled = wait_task(c, held + PRIMARY, "cancelled")
                 assert not rows(c, cancelled)
+                # 同一提供者下另一个账号已排队的任务不受本次撤权影响。
+                foreign = verify(other, waiting, PRIMARY, b"other-queued")
+                assert not rows(c, foreign)
                 processor_access(c, PRIMARY, True)
                 verify(c, put(c, b"re-enabled"), PRIMARY, b"re-enabled")
+
+                # 只失去一个提供者的绑定，另一个提供者仍可处理本人批准的新原件。
+                live = wait_module(c, PRIMARY)
+                dropped = put(c, b"stage-disconnect") + PRIMARY
+                wait_marker(folder / "detached")
+                wait_task(c, dropped, "running")
+                queued = put(c, b"queued") + PRIMARY
+                assert wait_task(c, queued, "queued")["attempts"] == 0
+                host.command(f"revoke {PRIMARY} provide {SERVICE}")
+                wait_module(c, PRIMARY, online=False)
+                lost = wait_task(c, dropped, "failed")
+                assert lost["failure"] == "interrupted" and not rows(c, lost)
+                retired = wait_task(c, queued, "cancelled")
+                assert retired["attempts"] == 0 and not rows(c, retired)
+                processor_access(c, SECOND, True)
+                offline = put(c, b"offline")
+                verify(c, offline, SECOND, b"offline")
+                processor_access(c, SECOND, False)
+                host.command(f"grant {PRIMARY} provide {SERVICE}")
+                assert wait_module(c, PRIMARY, previous=live["policy_revision"])[
+                    "granted_inputs"
+                ]
+                assert c.get(offline + PRIMARY).raise_for_status().json() == {
+                    "latest": None
+                }
+                assert wait_task(c, dropped, "failed") == lost
+                assert wait_task(c, queued, "cancelled") == retired
+                print(
+                    "撤权仅取消本人任务；单个提供者失联，运行中断、排队取消，其他提供者独立可用。",
+                    flush=True,
+                )
                 interrupted = put(c, b"stage-stop") + PRIMARY
                 wait_marker(folder / "paused")
                 running_task = wait_task(c, interrupted, "running")
                 assert not rows(c, running_task)
-            # 本次真实停机丢弃候选。只在隔离库推进租约，避免靠墙钟等待 60 秒。
-            with db.connect() as conn:
-                conn.execute(
-                    "UPDATE processing_tasks SET lease_until=clock_timestamp()-interval '1 second' WHERE id=%s AND status='running'",
-                    (running_task["id"],),
-                )
+            # 宿主完全重启应立即终止旧尝试，不推进数据库租约或伪造失效。
             with running(cli) as host:
                 host.wait(CORE, "Ready")
                 host.wait(PRIMARY, "Ready")
+                assert c.get("/info").raise_for_status().json() == info
+                current = wait_module(c, PRIMARY)
+                assert current["granted_inputs"]
+                assert c.get(offline + PRIMARY).raise_for_status().json() == {
+                    "latest": None
+                }
+                assert wait_task(c, dropped, "failed") == lost
+                assert wait_task(c, queued, "cancelled") == retired
                 assert wait_task(c, published, "succeeded")["result_count"] == 240
                 abandoned = wait_task(c, interrupted, "failed")
                 assert (
                     abandoned["attempts"] == 1
+                    and abandoned["failure"] == "interrupted"
                     and abandoned["id"] == running_task["id"]
                     and not rows(c, abandoned)
                 )
-                c.post(
-                    interrupted,
-                    json={
-                        "request_id": str(uuid7()),
-                        "policy_revision": module(c, PRIMARY)["policy_revision"],
-                        "retry_processing_id": abandoned["id"],
-                    },
-                ).raise_for_status()
+                retry = {
+                    "request_id": str(uuid7()),
+                    "policy_revision": current["policy_revision"],
+                    "retry_processing_id": abandoned["id"],
+                }
+                c.post(interrupted, json=retry).raise_for_status()
                 retried = wait_task(c, interrupted, "succeeded")
+                assert (
+                    c.post(interrupted, json=retry).raise_for_status().json() == retried
+                )
                 assert (
                     retried["attempts"] == 2
                     and retried["id"] == abandoned["id"]

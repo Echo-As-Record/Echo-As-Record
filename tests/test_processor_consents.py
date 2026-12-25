@@ -17,9 +17,8 @@ from src.ear_core.config import AuthConfig
 from src.ear_core.http.errors import ApiError, EarAPI, register_error_handlers
 from src.ear_core.processing import consents
 from src.ear_core.processing.capabilities import DescribedProcessor, parse_description
-from src.ear_core.processing.consent_migration import migrate_processor_grants
 from src.ear_core.processing.consents import admit_processor, consent_router
-from src.ear_core.processing.live_tasks import LiveRun, migrate_live_tasks, schedule
+from src.ear_core.processing.live_tasks import LiveRun, schedule
 from src.ear_core.processing.outcomes import complete
 from src.ear_core.raw_data.storage import save
 from src.tenon_rpc import Frame
@@ -50,8 +49,6 @@ def item(binding: str, *kinds: str) -> DescribedProcessor:
 class ProcessorConsentTest(DatabaseTest):
     def setUp(self) -> None:
         super().setUp()
-        with self.db.connect() as conn:
-            migrate_processor_grants(conn)
         self.online = {ID: item("original", "imu")}
         self.admitted = Mock(side_effect=lambda: self.online.copy())
         app = EarAPI()
@@ -217,9 +214,7 @@ class ProcessorConsentTest(DatabaseTest):
     def test_legacy_app_cannot_be_taken_over_by_same_id(self) -> None:
         with self.db.connect() as conn:
             conn.execute(
-                """INSERT INTO module_installations(id,installation_id,app_revision,definition,pages,proof_digest)
-                VALUES(%s,%s,%s,'{"role":"app"}','{}','fixture')""",
-                (ID, uuid7(), uuid7()),
+                "INSERT INTO module_roles(module_id,role) VALUES (%s,'app')", (ID,)
             )
         with self.assertRaisesRegex(ValueError, "conflicting module role"):
             admit_processor(self.db, self.online[ID], lambda: True)
@@ -299,8 +294,6 @@ class ProcessorConsentTest(DatabaseTest):
     def test_publication_already_holding_policy_lock_can_finish_before_revoke(
         self,
     ) -> None:
-        with self.db.connect() as conn:
-            migrate_live_tasks(conn)
         self.approve(self.directory()[0]).raise_for_status()
         grant = self.mine()[0]
         run = LiveRun.start(self.online[ID], lambda: True)
@@ -353,4 +346,31 @@ class ProcessorConsentTest(DatabaseTest):
                     (attempt.task.id,),
                 ).fetchone(),
                 {"n": 1},
+            )
+
+    def test_disconnect_and_revoke_do_not_leave_active_tasks(self) -> None:
+        self.approve(self.directory()[0]).raise_for_status()
+        grant = self.mine()[0]
+        run = LiveRun.start(self.online[ID], lambda: True)
+        for _ in range(12):
+            save(self.db, 1, raw(), BytesIO(SAMPLE), on_create=schedule([run]))
+        self.assertIsNotNone(run.claim(self.db))
+        start = Barrier(2, timeout=5)
+
+        def lose_service() -> int:
+            start.wait()
+            return run.retire(self.db)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(lose_service)
+            start.wait()
+            self.assertEqual(self.revoke(grant).status_code, 204)
+            self.assertIn(pending.result(timeout=5), (0, 12))
+        self.assertEqual(self.mine(), [])
+        with self.db.connect() as conn:
+            self.assertEqual(
+                conn.execute(
+                    "SELECT count(*) AS n FROM processing_tasks WHERE status IN ('cancelled','failed') AND claim_id IS NULL AND lease_until IS NULL"
+                ).fetchone(),
+                {"n": 12},
             )

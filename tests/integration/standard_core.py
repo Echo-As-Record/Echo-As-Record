@@ -10,48 +10,7 @@ from psycopg.conninfo import conninfo_to_dict
 
 from src.ear_core.config import load_config
 from src.ear_core.database import open_database
-from src.ear_core.processing.consent_migration import migrate_processor_grants
-from src.ear_core.processing.live_tasks import migrate_live_tasks
-from src.ear_core.standard import VERSION
-from tools.tenon_packages import CORE_FILES, ROOT, copy_files, runner
-
-FILES = tuple(name for name in CORE_FILES if name != "src/ear_core/tenon.py") + (
-    "src/ear_core/standard.py",
-    "src/ear_core/processing/capabilities.py",
-    "src/ear_core/processing/consents.py",
-    "src/ear_core/processing/discovery.py",
-    "src/ear_core/processing/live_api.py",
-    "src/ear_core/processing/live_context.py",
-    "src/ear_core/processing/live_tasks.py",
-    "src/ear_core/processing/outcomes.py",
-    "src/ear_core/processing/runtime.py",
-)
-
-MANIFEST = f'''manifest_version = 1
-[package]
-namespace = "ear"
-id = "core"
-version = "{VERSION}"
-[[modules]]
-id = "main"
-version = "{VERSION}"
-protocol = "1.0"
-command = ["./run"]
-[modules.provides]
-"ear.task_context" = ["2.0"]
-[[modules.requires]]
-service = "ear.processor"
-version = "1.0"
-optional = true
-[[modules.requires]]
-service = "ear.collector"
-version = "1.0"
-optional = true
-[[modules.requires]]
-service = "ear.app"
-version = "1.0"
-optional = true
-'''
+from tools.tenon_packages import build
 
 
 def prepare(config: Path, output: Path) -> UUID:
@@ -97,16 +56,8 @@ def prepare(config: Path, output: Path) -> UUID:
     with psycopg.connect(dsn, connect_timeout=5) as conn:
         if conn.execute("SHOW cluster_name").fetchone() != ("ear_integration",):
             raise ValueError("expected isolated PostgreSQL")
-    output.mkdir(mode=0o700)
-    target = output / "core"
-    target.mkdir(mode=0o700)
-    copy_files(ROOT, target, FILES)
-    (target / "package.toml").write_text(MANIFEST, encoding="utf-8")
-    runner(target, "-m src.ear_core.standard")
+    build(output)
     db = open_database(storage, config.parent, initialize=True)
-    with db.connect() as conn:
-        migrate_processor_grants(conn)
-        migrate_live_tasks(conn)
     return db.instance_id
 
 

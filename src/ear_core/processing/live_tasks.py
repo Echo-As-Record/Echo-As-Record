@@ -60,11 +60,15 @@ class Attempt(ClaimedTask):
 
 def _interrupt(conn: Connection[DictRow], run_id: UUID | None) -> int:
     return conn.execute(
-        """UPDATE processing_tasks SET
+        """WITH pending AS MATERIALIZED (
+            SELECT user_id,id FROM processing_tasks WHERE run_id IS NOT NULL
+            AND (%s::uuid IS NULL OR run_id=%s) AND status IN ('queued','running')
+            ORDER BY user_id,id FOR UPDATE)
+        UPDATE processing_tasks t SET
         status=CASE WHEN status='queued' THEN 'cancelled' ELSE 'failed' END,
         failure=CASE WHEN status='running' THEN 'interrupted' END,
         claim_id=NULL,lease_until=NULL,updated_at=clock_timestamp()
-        WHERE run_id IS NOT NULL AND (%s::uuid IS NULL OR run_id=%s) AND status IN ('queued','running')""",
+        FROM pending WHERE t.user_id=pending.user_id AND t.id=pending.id""",
         (run_id, run_id),
     ).rowcount
 

@@ -1,4 +1,4 @@
-"""dev0-2 处理器授权候选。只在完成授权迁移的独立测试实例装配。"""
+"""在线模块目录与本人授权分离。离线授权只允许撤销。"""
 
 import asyncio
 import hmac
@@ -7,27 +7,34 @@ from collections.abc import Callable
 from typing import Annotated, Literal
 from uuid import UUID, uuid7
 
-from fastapi import APIRouter, Query, Response
+from fastapi import APIRouter, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..auth import ActiveDatabase, CurrentUser
 from ..database import Database
 from ..http.errors import (
+    BAD_REQUEST,
+    CONTENT_TOO_LARGE,
+    INVALID_JSON,
     NOT_FOUND,
     UNAUTHORIZED,
+    UNSUPPORTED_MEDIA_TYPE,
     VALIDATION_ERROR,
     ApiError,
     ErrorDefinition,
     problem_responses,
 )
-from ..modules.catalog import STALE_POLICY
-from ..modules.models import ModuleName
+from ..modules.access import DENIED, STALE_POLICY
+from ..modules.api import strict_body
+from ..modules.catalog import AppDirectory
+from ..modules.models import AccessChange, AppGrant, AppModule, ModuleName
+from ..role_storage import ensure_role
 from . import grants
 from .capabilities import DescribedProcessor, register_formats
 from .declarations import InputRule, OutputRule
 from .registry import RETIRED
 
-UNAVAILABLE = ErrorDefinition("service-unavailable", "指定处理器暂不可用", 503)
+UNAVAILABLE = ErrorDefinition("service-unavailable", "指定模块暂不可用", 503)
 
 # 只接受已通过描述、角色和格式事务核对的在线集合；不是任意已声明服务。
 type Admitted = Callable[[], dict[str, DescribedProcessor]]
@@ -36,7 +43,7 @@ type Revision = Annotated[str, Field(pattern="^[0-9a-f]{64}$")]
 
 class Grant(BaseModel):
     id: ModuleName
-    role: Literal["processor"] = "processor"
+    role: Literal["processor"]
     granted_inputs: list[InputRule]
     policy_revision: Revision
 
@@ -44,7 +51,7 @@ class Grant(BaseModel):
 class Available(Grant):
     name: str
     version: str
-    description: str | None
+    description: str | None = None
     inputs: list[InputRule]
     outputs: list[OutputRule]
     input_confirmation_required: bool
@@ -64,11 +71,11 @@ class Approval(BaseModel):
 
 
 class Directory(BaseModel):
-    modules: list[Available]
+    modules: list[Available | AppModule]
 
 
 class MyGrants(BaseModel):
-    grants: list[Grant]
+    grants: list[Grant | AppGrant]
 
 
 def check_on_loop(check: Callable[[], bool]) -> Callable[[], bool]:
@@ -142,6 +149,7 @@ def _available(
         raise ApiError(UNAVAILABLE)
     return Available(
         id=binding.provider,
+        role="processor",
         name=binding.provider_name or binding.provider,
         version=binding.provider_version,
         description=binding.provider_description,
@@ -174,13 +182,7 @@ def admit_processor(
             "SELECT pg_advisory_xact_lock(hashtext('ear.processor'), hashtext(%s))",
             (name,),
         )
-        # v4 历史应用不能由同名处理器接管。尚无部署记录的新服务不需要安装 UUID。
-        prior = conn.execute(
-            "SELECT definition->>'role' AS role FROM module_installations WHERE id=%s",
-            (name,),
-        ).fetchone()
-        if prior and prior["role"] != "processor":
-            raise ValueError("conflicting module role")
+        ensure_role(conn, name, "processor")
         register_formats(conn, candidate.description)
         declared = grants.atoms(candidate.description.spec)
         for row in conn.execute(
@@ -245,9 +247,13 @@ def _change(
                 "UPDATE processor_access SET enabled=false,approved_inputs='{}',policy_revision=%s WHERE user_id=%s AND processor=%s",
                 (updated, *key),
             )
+            # 和失联清理按同一主键顺序取得任务锁，不能依赖不同索引的扫描顺序。
             conn.execute(
-                """UPDATE processing_tasks SET status='cancelled',claim_id=NULL,lease_until=NULL,updated_at=clock_timestamp()
-                            WHERE user_id=%s AND processor=%s AND status IN ('queued','running')""",
+                """WITH pending AS MATERIALIZED (
+                    SELECT user_id,id FROM processing_tasks WHERE user_id=%s AND processor=%s
+                    AND status IN ('queued','running') ORDER BY user_id,id FOR UPDATE)
+                    UPDATE processing_tasks t SET status='cancelled',claim_id=NULL,lease_until=NULL,updated_at=clock_timestamp()
+                    FROM pending WHERE t.user_id=pending.user_id AND t.id=pending.id""",
                 key,
             )
             return None
@@ -268,51 +274,96 @@ def _change(
         return result
 
 
-def consent_router(admitted: Admitted) -> APIRouter:
-    router = APIRouter(responses=problem_responses(UNAUTHORIZED, VALIDATION_ERROR))
+def _app_grant(db: Database, user: int, name: str) -> bool:
+    with db.connect() as conn:
+        return (
+            conn.execute(
+                "SELECT 1 FROM app_access WHERE user_id=%s AND module_id=%s",
+                (user, name),
+            ).fetchone()
+            is not None
+        )
 
-    @router.get("/modules", response_model_exclude_none=True)
+
+def consent_router(admitted: Admitted, apps: AppDirectory | None = None) -> APIRouter:
+    router = APIRouter(
+        tags=["模块与授权"], responses=problem_responses(UNAUTHORIZED, VALIDATION_ERROR)
+    )
+
+    @router.get(
+        "/modules",
+        summary="列出当前可用的处理器和应用",
+        response_model_exclude_none=True,
+    )
     async def modules(db: ActiveDatabase, user: CurrentUser) -> Directory:
+        """只显示已通过业务准入的在线模块；可用不代表用户已授权。"""
         # 读取授权期间可能换绑。不能把上一版范围与读取途中才完成准入的新描述组合。
         before = admitted()
         rows = await asyncio.to_thread(_rows, db, user.id)
+        available = await apps.available(user.id) if apps else []
         items = admitted()
-        return Directory(
-            modules=[
-                _available(
-                    db,
-                    user.id,
-                    items[name],
-                    *rows.get(name, (None, set[grants.Atom]())),
-                )
-                for name in sorted(items)
-                if before.get(name) == items[name]
-            ]
-        )
+        entries: list[Available | AppModule] = [
+            _available(
+                db,
+                user.id,
+                items[name],
+                *rows.get(name, (None, set[grants.Atom]())),
+            )
+            for name in sorted(items)
+            if before.get(name) == items[name]
+        ]
+        entries.extend(available)
+        return Directory(modules=sorted(entries, key=lambda item: item.id))
 
-    @router.get("/users/me/module-grants", response_model_exclude_none=True)
+    @router.get(
+        "/users/me/module-grants",
+        summary="列出本人的模块授权",
+        response_model_exclude_none=True,
+    )
     async def mine(db: ActiveDatabase, user: CurrentUser) -> MyGrants:
+        """列出当前仍保留的授权，含已离线模块；修订仅用于撤销。"""
         rows = await asyncio.to_thread(_rows, db, user.id)
-        return MyGrants(
-            grants=[
-                Grant(
-                    id=name,
-                    granted_inputs=grants.describe(scope),
-                    policy_revision=consent_revision(db, user.id, name, saved),
-                )
-                for name, (saved, scope) in sorted(rows.items())
-                if scope
-            ]
-        )
+        grants_list: list[Grant | AppGrant] = [
+            Grant(
+                id=name,
+                role="processor",
+                granted_inputs=grants.describe(scope),
+                policy_revision=consent_revision(db, user.id, name, saved),
+            )
+            for name, (saved, scope) in sorted(rows.items())
+            if scope and name not in RETIRED
+        ]
+        if apps:
+            grants_list.extend(await apps.grants(user.id))
+        return MyGrants(grants=sorted(grants_list, key=lambda item: item.id))
 
     @router.put(
         "/modules/{module_id}/access",
+        summary="批准当前模块的访问范围",
         response_model_exclude_none=True,
-        responses=problem_responses(UNAVAILABLE, STALE_POLICY),
+        responses=problem_responses(
+            UNAVAILABLE,
+            STALE_POLICY,
+            DENIED,
+            BAD_REQUEST,
+            INVALID_JSON,
+            CONTENT_TOO_LARGE,
+            UNSUPPORTED_MEDIA_TYPE,
+        ),
     )
     async def approve(
-        module_id: ModuleName, change: Approval, db: ActiveDatabase, user: CurrentUser
-    ) -> Available:
+        module_id: ModuleName,
+        change: Approval | AccessChange,
+        request: Request,
+        db: ActiveDatabase,
+        user: CurrentUser,
+    ) -> Available | AppModule:
+        """按在线项最新修订明确确认处理器输入或替换应用权限。"""
+        await strict_body(request)
+        if isinstance(change, AccessChange):
+            if not apps or not apps.contains(module_id):
+                raise ApiError(UNAVAILABLE)
+            return await apps.approve(user.id, module_id, change)
         candidate = admitted().get(module_id)
         if candidate is None:
             raise ApiError(UNAVAILABLE)
@@ -331,6 +382,7 @@ def consent_router(admitted: Admitted) -> APIRouter:
 
     @router.delete(
         "/users/me/module-grants/{module_id}",
+        summary="撤销本人的模块授权",
         status_code=204,
         responses=problem_responses(NOT_FOUND, STALE_POLICY),
     )
@@ -340,9 +392,14 @@ def consent_router(admitted: Admitted) -> APIRouter:
         user: CurrentUser,
         base_policy_revision: Annotated[Revision, Query()],
     ) -> Response:
-        await asyncio.to_thread(
-            _change, db, user.id, module_id, base_policy_revision, None
-        )
+        """使用我的授权中该项的修订，不要求模块在线，不删除历史或私有分区。"""
+        # 按持久角色而非在线绑定选路，不能要求离线提供者响应。
+        if apps and await asyncio.to_thread(_app_grant, db, user.id, module_id):
+            await apps.revoke(user.id, module_id, base_policy_revision)
+        else:
+            await asyncio.to_thread(
+                _change, db, user.id, module_id, base_policy_revision, None
+            )
         return Response(status_code=204)
 
     return router

@@ -4,7 +4,8 @@ import os
 import secrets
 from collections.abc import Generator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import datetime
 from pathlib import Path
 from typing import LiteralString, cast
 from uuid import UUID, uuid7
@@ -18,7 +19,7 @@ from .config import StorageConfig
 from .raw_data.models import RawData
 from .records.base import insert_base
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 SQL_DIR = Path(__file__).resolve().parent / "sql"
 
 
@@ -50,6 +51,30 @@ class Database:
     instance_id: UUID
     cursor_key: bytes = field(repr=False)
     max_upload_bytes: int
+    _owner: tuple[int, datetime] | None = field(default=None, repr=False)
+
+    @contextmanager
+    def writer(self) -> Generator[Database]:
+        """持有整个服务生命周期，不能仅依据一个 Tenon 运行根或监听端口判定唯一写者。"""
+        with _connect(self.dsn) as owner:
+            owner.autocommit = True
+            row = owner.execute("""SELECT pid,backend_start FROM pg_stat_activity WHERE pid=pg_backend_pid()
+                AND pg_try_advisory_lock(454152,4345)""").fetchone()
+            if not row:
+                raise InstanceChanged("此数据库已有运行中的 Core")
+            # 上一代锁连接意外断开时，先排空已获准的旧事务，再允许恢复队列。
+            with owner.transaction():
+                owner.execute(
+                    "SELECT 1 FROM ear_instance WHERE singleton FOR UPDATE NOWAIT"
+                )
+            db = replace(self, _owner=(row["pid"], row["backend_start"]))
+            with db.connect():
+                db.check_directory()
+            # 独立 HTTP 和 Tenon 两种启动方式都须收尾上一代任务，再开放入口。
+            from .processing.live_tasks import recover_interrupted
+
+            recover_interrupted(db)
+            yield db
 
     @contextmanager
     def connect(self) -> Generator[psycopg.Connection[DictRow]]:
@@ -57,7 +82,9 @@ class Database:
         with _connect(self.dsn) as conn:
             conn.isolation_level = psycopg.IsolationLevel.READ_COMMITTED
             row = conn.execute(
-                "SELECT instance_id, schema_version FROM ear_instance WHERE singleton"
+                "SELECT instance_id, schema_version FROM ear_instance WHERE singleton FOR SHARE"
+                if self._owner
+                else "SELECT instance_id, schema_version FROM ear_instance WHERE singleton"
             ).fetchone()
             if (
                 not row
@@ -65,6 +92,17 @@ class Database:
                 or row["schema_version"] != SCHEMA_VERSION
             ):
                 raise InstanceChanged("数据库实例或版本发生变化，请停服核对")
+            if (
+                self._owner
+                and not conn.execute(
+                    """SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid
+                WHERE l.locktype='advisory' AND l.classid=454152 AND l.objid=4345 AND l.objsubid=2
+                AND l.granted AND l.mode='ExclusiveLock' AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database())
+                AND l.pid=%s AND a.backend_start=%s""",
+                    self._owner,
+                ).fetchone()
+            ):
+                raise InstanceChanged("Core 已失去此实例的写入资格")
             yield conn
 
     def check_directory(self) -> None:
@@ -96,7 +134,96 @@ def _upgrade_v1(conn: psycopg.Connection[DictRow], db: Database) -> None:
         for raw in cursor:
             insert_base(conn, RawData.model_validate(raw))
     db.check_directory()
-    conn.execute("UPDATE ear_instance SET schema_version = 2 WHERE singleton")
+
+
+def _counts(conn: psycopg.Connection[DictRow]) -> DictRow:
+    row = conn.execute("""SELECT
+        (SELECT count(*) FROM users) AS users,
+        (SELECT count(*) FROM sessions) AS sessions,
+        (SELECT count(*) FROM raw_data) AS sources,
+        (SELECT count(*) FROM record_formats) AS formats,
+        (SELECT count(*) FROM records) AS records,
+        (SELECT count(*) FROM processor_access) AS policies,
+        (SELECT count(*) FROM processing_tasks) AS tasks,
+        (SELECT count(*) FROM processing_requests) AS receipts""").fetchone()
+    assert row is not None
+    return row
+
+
+def _verify_upgrade(
+    conn: psycopg.Connection[DictRow], db: Database, before: DictRow
+) -> None:
+    db.check_directory()
+    instance = conn.execute(
+        "SELECT schema_version,instance_id,cursor_key FROM ear_instance WHERE singleton"
+    ).fetchone()
+    if (
+        instance
+        != {
+            "schema_version": SCHEMA_VERSION,
+            "instance_id": db.instance_id,
+            "cursor_key": db.cursor_key,
+        }
+        or _counts(conn) != before
+    ):
+        raise ValueError("升级改变了实例或业务数据")
+    if conn.execute("""SELECT 1 WHERE to_regclass('module_installations') IS NOT NULL
+        OR to_regclass('module_access') IS NOT NULL OR to_regclass('used_deliveries') IS NOT NULL
+        OR EXISTS (SELECT 1 FROM processing_tasks WHERE run_id IS NOT NULL OR status IN ('queued','running'))
+        OR EXISTS (SELECT 1 FROM processor_access p LEFT JOIN module_roles m ON m.module_id=p.processor
+            WHERE m.role IS DISTINCT FROM 'processor' OR p.enabled<>(cardinality(p.approved_inputs)>0))
+        OR EXISTS (SELECT 1 FROM app_access a LEFT JOIN module_roles m USING (module_id)
+            WHERE m.role IS DISTINCT FROM 'app')""").fetchone():
+        raise ValueError("升级后的角色或任务状态不一致")
+    # 不接受缺失或尚未验证的历史外键；不能只凭表存在就发布新版本。
+    if conn.execute("""SELECT 1 FROM (VALUES
+        ('sessions','users'), ('raw_data','users'), ('records','users'), ('records','record_formats'),
+        ('processor_access','users'), ('processing_tasks','processor_access'),
+        ('processing_requests','processing_tasks'), ('app_access','users'), ('app_access','module_roles')
+        ) AS expected(child,parent) WHERE NOT EXISTS (
+           SELECT 1 FROM pg_catalog.pg_constraint WHERE contype='f' AND convalidated
+           AND conrelid=to_regclass(child) AND confrelid=to_regclass(parent)) LIMIT 1""").fetchone():
+        raise ValueError("升级后缺少业务外键")
+
+
+def _upgrade(conn: psycopg.Connection[DictRow], db: Database, version: int) -> None:
+    # 延迟导入：在线处理器、原件与记录代码也依赖 Database。
+    from .role_storage import migrate_roles
+
+    if version >= 2:
+        conn.execute(
+            "LOCK TABLE records,record_formats IN ACCESS EXCLUSIVE MODE NOWAIT"
+        )
+    if version >= 3:
+        conn.execute(
+            "LOCK TABLE processor_access,processing_tasks,processing_requests IN ACCESS EXCLUSIVE MODE NOWAIT"
+        )
+    if version == 4:
+        conn.execute(
+            "LOCK TABLE module_installations,module_access,used_deliveries IN ACCESS EXCLUSIVE MODE NOWAIT"
+        )
+    if version == 1:
+        _upgrade_v1(conn, db)
+    if version < 3:
+        _install_processing(conn)
+    if version == 3:
+        # 先形成等价的 v4 空安装状态。无安装凭据的旧开关只保留键和历史，不继承权限。
+        sql = (SQL_DIR / "v4_apps.sql").read_text(encoding="utf-8")
+        conn.execute(cast(LiteralString, sql))
+        conn.execute("UPDATE ear_instance SET schema_version=4 WHERE singleton")
+    before = _counts(conn)
+    if version >= 3:
+        from .processing.consent_migration import migrate_processor_grants
+        from .processing.live_tasks import migrate_live_tasks
+
+        migrate_processor_grants(conn)
+        migrate_live_tasks(conn)
+    _install_modules(conn)
+    migrate_roles(conn, from_v4=version >= 3)
+    conn.execute(
+        "UPDATE ear_instance SET schema_version=%s WHERE singleton", (SCHEMA_VERSION,)
+    )
+    _verify_upgrade(conn, db, before)
 
 
 def open_database(
@@ -113,6 +240,7 @@ def open_database(
     directory = (base / storage.directory).resolve()
     marker = directory / ".ear-instance"
     with _connect(storage.dsn) as conn:
+        conn.isolation_level = psycopg.IsolationLevel.READ_COMMITTED
         settings = conn.execute(
             "SELECT current_setting('fsync') AS fsync, current_setting('full_page_writes') AS full_page_writes"
         ).fetchone()
@@ -153,15 +281,21 @@ def open_database(
             sync_directory(directory.parent)
 
         if upgrade:
+            if conn.execute(
+                "SELECT pg_try_advisory_xact_lock(454152,4345) AS locked"
+            ).fetchone() != {"locked": True}:
+                raise ValueError("须先停止当前 Core")
             # 旧版业务事务也先读实例表。停服后再显式升级，若库仍在使用则直接拒绝。
             conn.execute(
-                "LOCK TABLE ear_instance, raw_data IN ACCESS EXCLUSIVE MODE NOWAIT"
+                "LOCK TABLE ear_instance, users, sessions, raw_data IN ACCESS EXCLUSIVE MODE NOWAIT"
             )
         row = conn.execute("SELECT * FROM ear_instance WHERE singleton").fetchone()
         if row is None or row["schema_version"] not in (
-            (1, 2, 3, SCHEMA_VERSION) if upgrade else (SCHEMA_VERSION,)
+            (1, 2, 3, 4, SCHEMA_VERSION) if upgrade else (SCHEMA_VERSION,)
         ):
             raise ValueError("实例未初始化或数据库版本不匹配")
+        if row["instance_id"].version != 7 or len(row["cursor_key"]) != 32:
+            raise ValueError("实例身份或游标密钥不合法")
         db = Database(
             storage.dsn,
             directory,
@@ -171,14 +305,5 @@ def open_database(
         )
         db.check_directory()
         if upgrade and row["schema_version"] < SCHEMA_VERSION:
-            if row["schema_version"] == 1:
-                _upgrade_v1(conn, db)
-            if row["schema_version"] < 3:
-                _install_processing(conn)
-            _install_modules(conn)
-            db.check_directory()
-            conn.execute(
-                "UPDATE ear_instance SET schema_version = %s WHERE singleton",
-                (SCHEMA_VERSION,),
-            )
+            _upgrade(conn, db, row["schema_version"])
         return db

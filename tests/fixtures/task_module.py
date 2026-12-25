@@ -2,7 +2,6 @@
 
 import asyncio
 import hashlib
-import json
 import tomllib
 from pathlib import Path
 
@@ -13,22 +12,11 @@ async def main() -> None:
     peer = await Session.stdio()
     manifest = tomllib.loads(Path("package.toml").read_text())
     module = f"lab.{manifest['package']['id']}.main"
-    standard = "ear.processor" in manifest["modules"][0]["provides"]
-    version = (
-        "2.0"
-        if standard
-        else manifest["modules"][0]["extensions"]["ear"]["processor"]["task_protocol"]
-    )
-    proof = (
-        None
-        if standard
-        else json.loads(Path("ear-delivery.json").read_bytes())["proof"]
-    )
     job: asyncio.Task[None] | None = None
     previous: str | None = None
 
     def binding() -> str:
-        current = peer.select("ear.task_context", "ear.core.main", version)
+        current = peer.select("ear.task_context", "ear.core.main", "2.0")
         if not current:
             raise ServiceError("interrupted")
         return current
@@ -86,14 +74,11 @@ async def main() -> None:
                     await writer.wait_closed()
         data = bytes(pieces)
         if data == b"reject":
-            if standard:
-                await peer.call(
-                    target,
-                    "reject",
-                    auth | {"reason": "invalid-input", "message": "无法识别测试数据。"},
-                )
-            else:
-                await peer.call(target, "fail", auth | {"reason": "invalid-input"})
+            await peer.call(
+                target,
+                "reject",
+                auth | {"reason": "invalid-input", "message": "无法识别测试数据。"},
+            )
             return
         digest = hashlib.sha256(data).hexdigest()
         row: Frame = {
@@ -146,7 +131,7 @@ async def main() -> None:
                 assert await peer.call(target, "complete", sealed) == {"received": True}
                 return
             first = await append(0, [row])
-            if standard and data == b"stage-reject":
+            if data == b"stage-reject":
                 await peer.call(
                     target,
                     "reject",
@@ -154,8 +139,8 @@ async def main() -> None:
                     | {"reason": "unsupported-layout", "message": "不支持这种格式。"},
                 )
                 return
-            if data == b"hold":
-                await wait_at("held")
+            if data in (b"hold", b"stage-disconnect"):
+                await wait_at("held" if data == b"hold" else "detached")
                 return
             if data == b"stage-stop":
                 if not (folder / "paused").exists():
@@ -230,12 +215,14 @@ async def main() -> None:
 
     async def invoke(key: int, params: Frame) -> Frame:
         nonlocal job
-        if standard and params["method"] == "describe":
-            assert (
-                params["caller"]["module"] == "ear.core.main"
-                and params["version"] == "1.0"
-                and params["arguments"] == {}
-            )
+        if (
+            params["caller"]["module"] != "ear.core.main"
+            or not params["caller"]["instance"]
+            or params["service"] != "ear.processor"
+            or params["version"] != "1.0"
+        ):
+            raise ServiceError("invalid-input")
+        if params["method"] == "describe" and params["arguments"] == {}:
             return {
                 "inputs": [
                     {"type": "imu", "unformatted": True, "media_types": ["text/csv"]}
@@ -243,25 +230,17 @@ async def main() -> None:
                 "outputs": [{"type": "digest", "evidence": "computed"}],
                 "formats": [],
             }
-        if (
-            params["caller"]["module"] != "ear.core.main"
-            or params["service"] != ("ear.processor" if standard else "lab.analyze")
-            or params["method"] != "start"
-        ):
+        if params["method"] != "start" or set(params["arguments"]) != {"ticket"}:
             raise ServiceError("invalid-input")
-        assert set(params["arguments"]) == {"ticket"}
         target = binding()
         args = {"ticket": params["arguments"]["ticket"]}
-        if proof is not None:
-            args["proof"] = proof
-        else:
-            for wrong in [args | {"proof": "0" * 64}, {"ticket": "foreign"}]:
-                try:
-                    await peer.call(target, "accept", wrong, parent=key)
-                except RpcError:
-                    pass
-                else:
-                    raise AssertionError("accepted extra fields or wrong ticket")
+        for wrong in [args | {"raw_data_id": "other"}, {"ticket": "foreign"}]:
+            try:
+                await peer.call(target, "accept", wrong, parent=key)
+            except RpcError:
+                pass
+            else:
+                raise AssertionError("accepted extra fields or wrong ticket")
         ctx = await peer.call(target, "accept", args, parent=key)
         try:
             await peer.call(target, "accept", args, parent=key)
