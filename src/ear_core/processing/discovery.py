@@ -1,0 +1,97 @@
+"""当前连接的处理器描述缓存。不表示账号已授权，也不保存安装或任务。"""
+
+import asyncio
+from dataclasses import dataclass
+
+from tenon_sdk import Binding
+
+from src.tenon_rpc import Link, Rejected
+
+from .capabilities import DescribedProcessor, describe, processor_bindings
+
+
+@dataclass
+class _Probe:
+    binding: Binding
+    result: DescribedProcessor | None = None
+    attempted: bool = False
+
+
+class ProcessorDirectory:
+    """一个 Tenon 连接只运行一个目录，由它消费 SDK 的 changed 事件。"""
+
+    def __init__(self, link: Link) -> None:
+        self._link = link
+        self._entries: dict[str, _Probe] = {}
+        self.changed = asyncio.Event()
+        self._started = False
+
+    def snapshot(self) -> dict[str, DescribedProcessor]:
+        # 先检查最新角色视图，即使通知已到而协调协程还没被调度也不能返回旧绑定。
+        visible = processor_bindings(self._link)
+        return {
+            name: DescribedProcessor(
+                probe.binding, probe.result.description.model_copy(deep=True)
+            )
+            for name, probe in self._entries.items()
+            if probe.result is not None and probe.binding == visible.get(name)
+        }
+
+    async def _probe(self, entry: _Probe) -> None:
+        try:
+            result = await describe(self._link, entry.binding)
+        except Rejected, ValueError, TimeoutError, ConnectionError, RecursionError:
+            # 同一绑定不在其他提供者反复上下线时重试。失败不替换任何有效描述。
+            return
+        name = entry.binding.provider
+        if (
+            self._entries.get(name) is entry
+            and processor_bindings(self._link).get(name) == entry.binding
+        ):
+            entry.result = result
+            self.changed.set()
+
+    async def run(self) -> None:
+        if self._started:
+            raise RuntimeError("discovery already started")
+        self._started = True
+        jobs: dict[asyncio.Task[None], _Probe] = {}
+        stopping = asyncio.create_task(self._link.stopping.wait())
+        update = asyncio.create_task(self._link.changed.wait())
+        try:
+            while not self._link.stopping.is_set():
+                self._link.changed.clear()
+                current = processor_bindings(self._link)
+                for name, old in list(self._entries.items()):
+                    if old.binding != current.get(name):
+                        del self._entries[name]
+                        if old.result is not None:
+                            self.changed.set()
+                for name, binding in current.items():
+                    if name not in self._entries:
+                        self._entries[name] = _Probe(binding)
+                for task, pending in list(jobs.items()):
+                    if task.done():
+                        del jobs[task]
+                        if not task.cancelled():
+                            task.result()
+                    elif self._entries.get(pending.binding.provider) is not pending:
+                        task.cancel()
+                # 只保留有限个在途调用；未探测的候选来自当前快照，不另建无界队列。
+                for entry in self._entries.values():
+                    if len(jobs) >= 8:
+                        break
+                    if not entry.attempted:
+                        entry.attempted = True
+                        jobs[asyncio.create_task(self._probe(entry))] = entry
+                if update.done():
+                    update = asyncio.create_task(self._link.changed.wait())
+                await asyncio.wait(
+                    [stopping, update, *jobs], return_when=asyncio.FIRST_COMPLETED
+                )
+        finally:
+            self._entries.clear()
+            self.changed.set()
+            for task in (update, stopping, *jobs):
+                task.cancel()
+            await asyncio.gather(update, stopping, *jobs, return_exceptions=True)
