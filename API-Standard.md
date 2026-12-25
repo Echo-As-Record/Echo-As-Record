@@ -1,6 +1,6 @@
 # Ear HTTP API 设计规范
 
-适用于 Ear 服务端、EarRecorder 和 EAR Desktop。本分支 Core `0.9.0` 只提供开发协议 `dev0-2`，不是现网部署声明。**EarRecorder 与 EAR Desktop 均完成兼容性验收后，才安排现网切换。**
+适用于 Ear 服务端、EarRecorder 和 EAR Desktop。本分支 Core `0.9.0` 默认只提供开发协议 `dev0-2`，不是现网部署声明。**EarRecorder 与 EAR Desktop 均完成兼容性验收后，才安排现网切换。**
 
 **本分支实现范围：** `normal` 已提供注册、登录、当前用户、退出、原始数据上传、列表、详情和下载，以及[记录查询、修改和删除](#记录)。[处理任务](#处理任务)和[功能模块与应用](#功能模块与应用)按在线模块与本人授权分别管理；原始数据删除和个人数据迁移尚未开放。未配置存储的 `mock` 实例只提供健康检查、服务信息及同版契约，业务请求返回 `503 storage-not-configured`，不能用于实测业务。示例中的共享 `instance_id` 仅用于 `mock`。具体接口、字段和示例见[目标实例的 OpenAPI](CONTRIBUTING.md#查阅-api)。各端按[跨端接口契约](EAR-Engineering-Standard.md#跨端接口契约)引用本文和对应版本的接口定义；设计取舍见[决策记录](docs/DECISIONS.md)。
 
@@ -30,6 +30,12 @@
 - `api_versions` 是服务端实际支持的[版本标识](#8-接口演进与兼容性)字符串数组，顺序不代表优先级。客户端按自己的偏好从交集中选择完整标识，不按数字大小推断兼容性。无共同版本或与已绑定实例身份不符时，提示用户并暂停业务请求，保留本地原件、草稿和待上传任务。不要试探其他业务路径或自动降级。
 - `mode` 表示整个实例的运行模式，与版本号无关。只要业务接口仍可能模拟成功，实例就必须声明 `mock`；`normal` 表示遵守真实业务契约。只在 `/info` 声明，业务响应不重复标注。
 - 重新连接、切换实例或恢复待上传任务前，客户端重新核对实例、版本和模式。遇到 `mock` 时仅可查阅文档和公共信息，不向它提交真实凭据、草稿或原件。无法确认模式时不得按 `normal` 处理。服务端从 `normal` 切换至 `mock` 时不得沿用原会话。
+
+#### 旧客户端临时数据通道
+
+仅当管理员在 `normal` 实例显式开启 `server.legacy_data_api` 时，`api_versions` 同时列出 `dev0-2` 和 `dev0-1`。此时旧前缀**仅支持**账号与会话、原始数据、记录三组各 4 个操作（见 OpenAPI 中标为 deprecated 的路径）。这不是对旧协议全部能力的承诺，两版共用同一实例、令牌、权限、限额、收件事务和 v5 数据，旧端首次收件也遵循当前用户已有的处理器授权。重复上传不会再次派单。关闭开关后不会迁移或删除资料。
+
+旧版模块、安装查询、授权、应用调用和处理任务均不提供，不重定向。旧客户端遇到目录 `404` 应停用应用入口，保留受保护的草稿和未决请求，不将其解释为用户已删除数据。新版客户端优先匹配 `dev0-2`，不要按请求自动降级。默认和 `mock` 不公布旧前缀。
 
 ## 2. 请求与响应
 
@@ -273,22 +279,29 @@ Content-Type: application/json
 
 ### 处理任务
 
-本节与[功能模块与应用](#功能模块与应用)的路径省略 `/api/dev0-2` 前缀，均使用当前用户 Bearer。`processor_id` 是[在线目录](#目录与授权)中 `role=processor` 项的完整 `id`，如 `example.text_count.main`；查历史时也可以用已知的生产者 ID。客户端不能领取任务、指定账号、提交处理结果或选择任意可执行程序。
+本节与[功能模块与应用](#功能模块与应用)的路径省略 `/api/dev0-2` 前缀，均使用当前用户 Bearer。请求和筛选条件中的 `processor` 是[在线目录](#目录与授权)中 `role=processor` 项的完整 `id`，如 `example.text_count.main`；查历史时也可以用已知的生产者 ID。客户端不能领取任务、指定账号、提交处理结果或选择任意可执行程序。
 
 **首次收件才自动派单。** 保存原件时，只为当时已在线、通过准入、匹配该原件且得到本人输入授权的处理器创建任务。不同处理器独立判断；同一处理器命中多条规则只建一个批次。离线、未授权或不匹配时不排队，不影响原件和基础记录的保存。重传、授权、升级、恢复在线或重启均不补扫。需要处理已上传的原件时，用户可显式请求新批次。
 
 | 方法与相对路径 | `200` 响应和作用 |
 |---|---|
-| `GET /raw-data/{raw_data_id}/processing/{processor_id}` | `{"latest":null}` 表示本人这份原件在该处理器下尚无批次；否则 `latest` 是最近**创建**的批次，同创建时间按批次 ID 倒序选取。不是最后结束、最后更新或最后成功的批次。 |
-| `GET /processing/{processing_id}` | 直接返回本人指定批次。两种查询都不要求处理器仍然在线或仍获授权，均可重试。 |
-| `POST /raw-data/{raw_data_id}/processing/{processor_id}` | 按当前在线能力和授权申请新批次或重试，直接返回批次当前状态，不等待处理完成。 |
+| `GET /processing` | 本人全部处理批次，返回 `items` 与 `next_cursor`，包含无输出、已撤权、离线或已退役处理器的历史。 |
+| `GET /processing/{processing_id}` | 直接返回本人指定批次。两种查询都不要求处理器仍然在线或仍获授权。 |
+| `POST /processing` | 按当前在线能力和授权申请新批次或重试，直接返回批次当前状态，不等待处理完成。 |
+
+列表支持 `raw_data_id`、`processor`（三段式 Module ID）、`processor_version` 精确筛选，`status` 可重复传入取并集，`created_after` 和 `updated_after` 严格晚于给定绝对时间。`sort_by` 支持 `created_at`（默认）和 `updated_at`，同一时间按批次 ID 同向排序。`order` 默认 `desc`，`limit` 默认 20、范围 1–100；按[通用规则](#5-列表查询)传回 `cursor`，不支持原件的事件时间筛选。分页不是快照，已知批次用详情接口核实。
+
+- 最新创建的批次：`GET /processing?raw_data_id={原件 ID}&processor=example.text_count.main&limit=1`。若本人有原件但没有匹配批次，返回 `{"items":[],"next_cursor":null}`。显式筛选不存在或不属于本人的原件返回 `404`，不等于空历史。
+- 查询在途任务：`GET /processing?status=queued&status=running`。重试不修改首次创建时间；查询最近变更用 `sort_by=updated_at`。旧嵌套查询、提交路径及 `latest` 包装均已删除。
 
 #### 新批次、重试与重发
 
-`POST` 请求体为 UTF-8 JSON，最多 16 KiB，三个字段均必填。客户端为每次独立操作生成新的 UUIDv7 `request_id`。使用在线项最新的 `policy_revision`，不要使用[我的授权](#我的授权与离线撤销)中的撤销修订。下列修订和 ID 均为合成示例：
+`POST /processing` 请求体为 UTF-8 JSON，最多 16 KiB，五个字段均必填。`raw_data_id` 指定本人原件，`processor` 指定处理器。客户端为每次独立操作生成新的 UUIDv7 `request_id`。使用在线项最新的 `policy_revision`，不要使用[我的授权](#我的授权与离线撤销)中的撤销修订。下列修订和 ID 均为合成示例：
 
 ```json
 {
+  "raw_data_id": "019b0000-0000-7000-8000-000000000012",
+  "processor": "example.text_count.main",
   "request_id": "019b0000-0000-7000-8000-000000000011",
   "policy_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "retry_processing_id": null
@@ -351,7 +364,7 @@ Content-Type: application/json
 | 方法与相对路径 | 成功响应 |
 |---|---|
 | `GET /modules` | `200`，`modules` 数组，仅包含当前在线且通过业务准入的模块，含尚未授权项。 |
-| `PUT /modules/{module_id}/access` | `200`，直接返回更新后的在线项。请求体按该项角色选择，不提交 `role`。 |
+| `PUT /users/me/module-grants/{module_id}` | `200`，直接返回更新后的在线项。请求体按该项角色选择，不提交 `role`。 |
 | `GET /users/me/module-grants` | `200`，`grants` 数组，列出本人保留的授权，包括已离线模块。 |
 | `DELETE /users/me/module-grants/{module_id}?base_policy_revision=…` | `204`，无响应体。使用授权列表中的修订，模块离线也能撤销。 |
 | `GET /modules/{module_id}/resources/{app_revision}/{key}` | `200`，指定在线 App 的 JSON 页面或 PNG 图标。 |
@@ -382,7 +395,7 @@ Content-Type: application/json
 - `outputs` 按完整 `(type, format, evidence)` 组合匹配；省略 `format` 表示纯文本。输出声明不授予读取或写入权限。
 - 在线项的 `granted_inputs` 是已确认范围与当前声明的有效交集，分组和顺序可以不同。`[]` 表示没有可用输入授权。`input_confirmation_required=true` 表示至少有一部分当前输入尚未获批，**首次未授权时也是 `true`**。已有交集仍然生效。声明收窄后只保留交集，后来再扩大也不自动恢复。
 
-首次批准或扩大范围前，展示模块身份、版本和当前全部输入条件。只在用户明确同意后发送 `PUT /modules/example.text_count.main/access`，两个字段必填，`confirm_inputs` 必须是布尔值 `true`，不能传自选规则：
+首次批准或扩大范围前，展示模块身份、版本和当前全部输入条件。只在用户明确同意后发送 `PUT /users/me/module-grants/example.text_count.main`，两个字段必填，`confirm_inputs` 必须是布尔值 `true`，不能传自选规则：
 
 ```json
 {
@@ -407,7 +420,7 @@ Content-Type: application/json
     },
     {
       "id": "lab.probe.main", "role": "app", "enabled": true,
-      "granted_permissions": [], "granted_scope_ids": [], "granted_scopes": [],
+      "granted_permissions": [], "granted_scopes": [],
       "policy_revision": "3333333333333333333333333333333333333333333333333333333333333333"
     }
   ]
@@ -424,16 +437,16 @@ Content-Type: application/json
 
 | 字段 | 客户端含义 |
 |---|---|
-| `enabled`、`availability` | 本人是否启用；在线应用的可用性为 `available`，不代表用户同意任何额外能力。 |
-| `app_revision` | 本次应用绑定的准入修订，UUIDv7。重新准入即更换，用于选择资源和调用；不是用户授权修订，也不是应用文档的业务修订。 |
+| `enabled` | 本人是否启用；目录仅含在线项，启用不代表批准任何额外能力。 |
+| `app_revision` | 稳定的契约指纹，64 个小写十六进制字符。模块 ID、软件版本、页面、图标、导出、权限或外发声明不同会改变指纹；同内容重启不变。仅作相等比较及资源、调用选择，不是运行资格、用户授权或文档修订。 |
 | `ui`、`icon` | 页面变体到 `schema_version`、`requires` 的映射；`icon` 表示是否有图标。 |
 | `exports` | 逻辑 `service`、`version`、`methods`、方法到操作槽的 `slots`、按方法声明额外要求的 `needs`。与模块软件版本分开解释，不用于选择宿主服务。 |
 | `requested_permissions`、`egress_scopes` | 应用声明的权限和外发上限。每项外发范围有 `id`、`target`、`purpose`、`categories`，分别是标识、目标、用途和数据类别。 |
-| `granted_permissions`、`granted_scope_ids`、`granted_scopes` | 本人已批准的完整权限集合、外发范围 ID 和对应的完整范围。停用时即使保留也不生效。 |
+| `granted_permissions`、`granted_scopes` | 本人已批准的完整权限集合和完整外发范围。范围 ID 从各项 `id` 取得，`granted_scope_ids` 只用于写入。停用时即使保留也不生效。 |
 
 `records.read` 允许读取本人**全部记录，含未来新增类型**，不授予下载原件、修改记录或外发权限。`raw_data.read_metadata`、`raw_data.read_content`、`model.invoke`、`data.egress`、`background.run` 分别代表元信息、原件内容、模型、指定范围外发和主动后台工作，互不推导。本阶段只实际提供 App 受控记录读取，其余声明和授权不意味着已开放对应服务。未知能力不授权。
 
-启用时可以不授予任何额外能力。示例 `PUT /modules/lab.probe.main/access`：
+启用时可以不授予任何额外能力。示例 `PUT /users/me/module-grants/lab.probe.main`：
 
 ```json
 {
@@ -449,11 +462,11 @@ Content-Type: application/json
 ```json
 {
   "id": "lab.probe.main", "role": "app", "name": "网关探针", "version": "1.0.0",
-  "enabled": true, "availability": "available", "icon": false,
-  "app_revision": "019b0000-0000-7000-8000-000000000032",
+  "enabled": true, "icon": false,
+  "app_revision": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
   "policy_revision": "5555555555555555555555555555555555555555555555555555555555555555",
   "requested_permissions": ["records.read"], "egress_scopes": [],
-  "granted_permissions": [], "granted_scope_ids": [], "granted_scopes": [],
+  "granted_permissions": [], "granted_scopes": [],
   "ui": {
     "default": {"schema_version":1, "requires":["dated_list", "editable_list", "protected_draft", "async_generation"]}
   },
@@ -471,6 +484,8 @@ Content-Type: application/json
 
 以在线项的 `id` 和 `app_revision` 请求资源。`key=icon` 在启用前也可读取；页面须启用。按平台优先选择已声明的 `desktop` 或 `phone`，未声明才用 `default`。未提供的资源返回 `404`。遇到修订变化、权限错误或不支持的页面能力时不要换变体绕过；重新核对目录，保留草稿。见[应用页面与服务](docs/development/apps.md)。
 
+草稿按实例、账号、模块 ID、页面和业务对象（如日期）查找，另存契约指纹与文档修订。重新连接后先核对当前授权、页面和业务修订。指纹不变也不允许复用旧授权表单、临时上下文或盲目重放写请求。身份关联不明或格式不兼容时保留并锁定原稿，不能按名称或日期自动归并。撤权和退出后禁止继续展示受保护内容。
+
 #### 应用调用及按需询问
 
 `POST /app-calls` 使用 UTF-8 JSON，最多 256 KiB。以下六个字段均必填，示例来自[合成探针](tests/fixtures/app/probe.py)，并非预装应用。`app_id` 取模块 `id`，`app_revision` 取当前在线项。选择页面与 `exports` 中精确匹配的业务 `service`、`version`、`method`，不能改投同名服务的另一模块。
@@ -478,7 +493,7 @@ Content-Type: application/json
 ```json
 {
   "app_id": "lab.probe.main",
-  "app_revision": "019b0000-0000-7000-8000-000000000032",
+  "app_revision": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
   "service": "lab.probe", "version": "1.0", "method": "defer",
   "arguments": {
     "stamp": "2026-12-17", "zone": "UTC", "id": null, "base_revision": null,
@@ -497,7 +512,7 @@ Content-Type: application/json
   "title": "当前账号未授予所需权限", "status": 403,
   "permission_request": {
     "app_id": "lab.probe.main",
-    "app_revision": "019b0000-0000-7000-8000-000000000032",
+    "app_revision": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
     "policy_revision": "5555555555555555555555555555555555555555555555555555555555555555",
     "service": "lab.probe", "method": "defer",
     "missing_permissions": ["records.read"], "missing_scope_ids": []
@@ -505,7 +520,7 @@ Content-Type: application/json
 }
 ```
 
-仅在用户明确操作时，重新核对实例、账号、应用 ID、绑定修订和在线授权修订。结合原请求的业务版本与 `exports[].needs[method]` 中的 `permissions`、`scope_ids` 和范围详情，展示具体理由。用户确认后合并现有授权，按完整策略提交；取消则不改设置。没有该扩展的 `403` 不作为授权弹窗依据，不按模块文案或错误自动授权、自动重发调用。
+仅在用户明确操作时，重新核对实例、账号、应用 ID、契约指纹和在线授权修订。结合原请求的业务版本与 `exports[].needs[method]` 中的 `permissions`、`scope_ids` 和范围详情，展示具体理由。用户确认后合并现有授权，按完整策略提交；取消则不改设置。没有该扩展的 `403` 不作为授权弹窗依据，不按模块文案或错误自动授权、自动重发调用。
 
 | 情况 | 客户端处理 |
 |---|---|

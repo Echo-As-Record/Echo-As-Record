@@ -47,7 +47,7 @@ def access(
 ) -> Object:
     return (
         client.put(
-            module_path(entry) + "/access",
+            f"{GRANTS}/{entry['id']}",
             json={
                 "enabled": enabled,
                 "base_policy_revision": entry["policy_revision"],
@@ -95,7 +95,9 @@ def exercise(
     client: httpx2.Client, other: httpx2.Client, entry: Object, host: Console
 ) -> tuple[Object, Object]:
     path = module_path(entry)
-    assert not entry["enabled"] and entry["availability"] == "available"
+    assert not entry["enabled"] and entry["granted_scopes"] == []
+    assert re.fullmatch("[0-9a-f]{64}", entry["app_revision"])
+    assert "availability" not in entry and "granted_scope_ids" not in entry
     assert (
         client.get(f"{path}/resources/{entry['app_revision']}/default").status_code
         == 403
@@ -104,7 +106,7 @@ def exercise(
     entry = access(client, entry, True, [])
     assert (
         client.put(
-            path + "/access",
+            f"{GRANTS}/{entry['id']}",
             json={
                 "enabled": False,
                 "base_policy_revision": initial["policy_revision"],
@@ -141,7 +143,8 @@ def exercise(
     assert post(client, load | {"method": "internal_only"}, 404)["type"].endswith(
         "/method-not-exported"
     )
-    post(client, load | {"app_revision": str(uuid7())}, 409)
+    post(client, load | {"app_revision": str(uuid7())}, 422)
+    post(client, load | {"app_revision": "0" * 64}, 409)
     post(client, load | {"arguments": {"user_id": 1}}, 422)
 
     def command(name: str) -> Object:
@@ -195,9 +198,21 @@ def exercise(
         result = client.post(CALLS, json=command("crash"))
         assert result.status_code in (503, 504), result.status_code
         host.wait(entry["id"], "Ready")
-        entry = online(client, entry["id"], previous=entry["app_revision"])
-        post(client, load, 409)
-        load = envelope(entry, page_for(client, entry), "load", view)
+        old = entry
+        entry = online(client, old["id"], previous_policy=old["policy_revision"])
+        assert entry["app_revision"] == old["app_revision"]
+        assert page_for(client, old) == page
+        assert (
+            client.put(
+                f"{GRANTS}/{old['id']}",
+                json={
+                    "base_policy_revision": old["policy_revision"],
+                    "enabled": False,
+                    "granted_permissions": [],
+                },
+            ).status_code
+            == 409
+        )
         assert post(client, load) == expected
         begin()
         assert post(client, command("finish")) == {"ids": [row["id"]]}
@@ -227,11 +242,11 @@ def exercise(
     )
     host.command(f"enable {entry['id']}")
     host.wait(entry["id"], "Ready")
-    entry = online(client, entry["id"], previous=entry["app_revision"])
-    assert not entry["enabled"]
-    post(client, load, 409)
+    entry = online(client, entry["id"])
+    assert not entry["enabled"] and entry["app_revision"] == load["app_revision"]
+    post(client, load, 403)
     entry = access(client, entry, True, [])
-    load = envelope(entry, page_for(client, entry), "load", view)
+    assert page_for(client, entry) == page
     assert post(client, load) == expected
     print(
         f"{entry['id']}：双账号隔离、临时授权、撤权、错误映射、停启重读通过。",
@@ -262,7 +277,7 @@ def online(
     client: httpx2.Client,
     name: str,
     *,
-    previous: str | None = None,
+    previous_policy: str | None = None,
     absent: bool = False,
 ) -> Object:
     deadline = time.monotonic() + 10
@@ -271,7 +286,7 @@ def online(
         entry = next((m for m in items if m["id"] == name), None)
         if absent and entry is None:
             return {}
-        if not absent and entry and entry["app_revision"] != previous:
+        if not absent and entry and entry["policy_revision"] != previous_policy:
             return entry
         time.sleep(0.03)
     raise RuntimeError("应用目录未完成切换")
@@ -283,7 +298,7 @@ def wait_apps(client: httpx2.Client, count: int = 1) -> list[Object]:
         modules = client.get(MODULES).raise_for_status().json()["modules"]
         assert [m["id"] for m in modules] == sorted(m["id"] for m in modules)
         apps = [m for m in modules if m["role"] == "app"]
-        if len(apps) == count and all(m["availability"] == "available" for m in apps):
+        if len(apps) == count:
             return apps
         if time.monotonic() >= end:
             raise RuntimeError("应用服务未就绪")
@@ -366,15 +381,27 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
                 ).raise_for_status()
                 (probe,) = wait_apps(client)
                 load, expected = exercise(client, other, probe, host)
+                before_restart = online(client, probe["id"])
             with running(cli) as host:
                 host.wait(CORE, "Ready")
                 (restarted,) = wait_apps(client)
                 assert (
                     restarted["id"] == load["app_id"]
-                    and restarted["app_revision"] != load["app_revision"]
+                    and restarted["app_revision"] == load["app_revision"]
+                    and restarted["policy_revision"]
+                    != before_restart["policy_revision"]
                 )
-                post(client, load, 409)
-                load["app_revision"] = restarted["app_revision"]
+                assert (
+                    client.put(
+                        f"{GRANTS}/{restarted['id']}",
+                        json={
+                            "base_policy_revision": before_restart["policy_revision"],
+                            "enabled": False,
+                            "granted_permissions": [],
+                        },
+                    ).status_code
+                    == 409
+                )
                 assert (
                     post(client, load) == expected
                     and post(other, load)["marker"] is None
@@ -396,8 +423,7 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
                 current = {m["id"]: m for m in wait_apps(client, 3)}
                 exercise(client, other, current["lab.late.main"], host)
                 exercise(client, other, current["lab.parallel.main"], host)
-                post(client, load, 409)
-                load["app_revision"] = current[load["app_id"]]["app_revision"]
+                assert load["app_revision"] == current[load["app_id"]]["app_revision"]
                 assert post(client, load) == expected
                 print(
                     "未重装 Core：新增随机服务可调用；同逻辑服务的另一模块没有接管原账号分区。",

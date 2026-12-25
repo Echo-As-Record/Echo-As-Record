@@ -72,7 +72,15 @@ class ApiContractTest(unittest.TestCase):
         self.assertFalse(
             any("installation_id" in name or "/processors/" in name for name in paths)
         )
-        self.assertIn("/api/dev0-2/modules/{module_id}/access", paths)
+        self.assertNotIn("/api/dev0-2/modules/{module_id}/access", paths)
+        self.assertNotIn(
+            "/api/dev0-2/raw-data/{raw_data_id}/processing/{processor_id}", paths
+        )
+        self.assertEqual(set(paths["/api/dev0-2/processing"]), {"get", "post"})
+        self.assertEqual(
+            set(paths["/api/dev0-2/users/me/module-grants/{module_id}"]),
+            {"put", "delete"},
+        )
         self.assertIn("/api/dev0-2/users/me/module-grants", paths)
         self.assertIn("/api/dev0-2/users/me/module-grants/{module_id}", paths)
         models = schema["components"]["schemas"]

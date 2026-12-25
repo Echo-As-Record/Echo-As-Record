@@ -338,7 +338,7 @@ def consent_router(admitted: Admitted, apps: AppDirectory | None = None) -> APIR
         return MyGrants(grants=sorted(grants_list, key=lambda item: item.id))
 
     @router.put(
-        "/modules/{module_id}/access",
+        "/users/me/module-grants/{module_id}",
         summary="批准当前模块的访问范围",
         response_model_exclude_none=True,
         responses=problem_responses(

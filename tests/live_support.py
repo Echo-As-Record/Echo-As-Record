@@ -137,7 +137,7 @@ class LiveCase(DatabaseTest):
 
     def enable(self) -> None:
         self.client.put(
-            f"{MODULES}/{NAME}/access",
+            f"{GRANTS}/{NAME}",
             headers=self.headers,
             json={
                 "confirm_inputs": True,
@@ -169,7 +169,7 @@ class LiveCase(DatabaseTest):
             files={"file": ("sample.m4a", data)},
         )
         self.assertEqual(reply.status_code, status)
-        return f"{path}/processing/{NAME}"
+        return f"{API_PREFIX}/processing?raw_data_id={source['id']}&processor={NAME}&limit=1"
 
     def take(self) -> Attempt:
         attempt = self.lane.run.claim(self.db)
@@ -182,12 +182,14 @@ class LiveCase(DatabaseTest):
         return self.take()
 
     def retry(self, old: Attempt) -> Attempt:
-        path = f"{API_PREFIX}/raw-data/{old.task.raw_data_id}/processing/{NAME}"
+        path = f"{API_PREFIX}/processing"
         self.client.post(
             path,
             headers=self.headers,
             json={
                 "request_id": str(uuid7()),
+                "raw_data_id": str(old.task.raw_data_id),
+                "processor": NAME,
                 "policy_revision": self.revision(),
                 "retry_processing_id": str(old.task.id),
             },

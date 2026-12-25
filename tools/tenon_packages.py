@@ -40,6 +40,7 @@ CORE_FILES = (
     "src/ear_core/processing/declarations.py",
     "src/ear_core/processing/discovery.py",
     "src/ear_core/processing/grants.py",
+    "src/ear_core/processing/history_query.py",
     "src/ear_core/processing/live_api.py",
     "src/ear_core/processing/live_context.py",
     "src/ear_core/processing/live_tasks.py",

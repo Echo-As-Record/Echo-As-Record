@@ -30,6 +30,7 @@ _RESERVED = {
     "policy_revision",
     "granted_permissions",
     "granted_scope_ids",
+    "granted_scopes",
 }
 _PROTECTED = _RESERVED | {
     "id",

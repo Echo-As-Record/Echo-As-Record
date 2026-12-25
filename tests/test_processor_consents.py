@@ -92,9 +92,7 @@ class ProcessorConsentTest(DatabaseTest):
             "confirm_inputs": True,
             "base_policy_revision": entry["policy_revision"],
         } | fields
-        return self.client.put(
-            f"{MODULES}/{ID}/access", headers=self.headers, json=body
-        )
+        return self.client.put(f"{MINE}/{ID}", headers=self.headers, json=body)
 
     def revoke(self, entry: Frame) -> Response:
         return self.client.delete(

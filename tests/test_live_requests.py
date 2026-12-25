@@ -1,6 +1,7 @@
 """dev0-2 的本人历史、手动重处理和失败重试；只装配隔离测试路由。"""
 
 import asyncio
+import json
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
@@ -27,6 +28,8 @@ from tests.test_auth import ACCOUNT, CREDENTIALS, bearer
 from tests.test_live_tasks import OTHER, process, raw
 from tests.test_processor_consents import ID, MINE, MODULES, PREFIX, item
 from tests.test_raw_api import SAMPLE
+
+PROCESSING = f"{PREFIX}/processing"
 
 
 def request(revision: str, retry: str | None = None) -> Frame:
@@ -57,7 +60,7 @@ class LiveRequestTest(support.DatabaseTest):
         self.headers = self.register("alice")
         self.revision = self.approve()
         self.raw_id = self.upload()
-        self.url = f"{PREFIX}/raw-data/{self.raw_id}/processing/{ID}"
+        self.url = f"{PROCESSING}?raw_data_id={self.raw_id}&processor={ID}&limit=1"
 
     def lookup(self, name: str) -> tuple[DescribedProcessor, LiveRun] | None:
         asyncio.get_running_loop()  # 不能在线程池中读目录
@@ -104,7 +107,7 @@ class LiveRequestTest(support.DatabaseTest):
     def approve(self, name: str = ID) -> str:
         return (
             self.client.put(
-                f"{MODULES}/{name}/access",
+                f"{MINE}/{name}",
                 headers=self.headers,
                 json={
                     "confirm_inputs": True,
@@ -115,8 +118,12 @@ class LiveRequestTest(support.DatabaseTest):
             .json()["policy_revision"]
         )
 
-    def post(self, body: Frame, url: str | None = None) -> Response:
-        return self.client.post(url or self.url, headers=self.headers, json=body)
+    def post(self, body: Frame) -> Response:
+        return self.client.post(
+            PROCESSING,
+            headers=self.headers,
+            json={"raw_data_id": str(self.raw_id), "processor": ID} | body,
+        )
 
     def counts(self) -> tuple[int, int]:
         with self.db.connect() as conn:
@@ -129,7 +136,8 @@ class LiveRequestTest(support.DatabaseTest):
     def test_account_scoped_history_and_requests(self) -> None:
         self.assertEqual(self.client.get(self.url).status_code, 401)
         self.assertEqual(
-            self.client.get(self.url, headers=self.headers).json(), {"latest": None}
+            self.client.get(self.url, headers=self.headers).json(),
+            {"items": [], "next_cursor": None},
         )
         body = request(self.revision)
         task = self.post(body).raise_for_status().json()
@@ -143,7 +151,8 @@ class LiveRequestTest(support.DatabaseTest):
         self.assertEqual(self.post(request(revision)).status_code, 404)
         self.upload(user=2, id=self.raw_id)
         self.assertEqual(
-            self.client.get(self.url, headers=self.headers).json(), {"latest": None}
+            self.client.get(self.url, headers=self.headers).json(),
+            {"items": [], "next_cursor": None},
         )
         self.assertEqual(self.post(body).status_code, 409)
         self.assertEqual(self.post(request(revision, task["id"])).status_code, 409)
@@ -153,9 +162,32 @@ class LiveRequestTest(support.DatabaseTest):
         self.assertNotEqual(second["id"], task["id"])
         self.assertEqual(self.counts(), (2, 2))
 
+    def test_only_collection_accepts_new_request_shape(self) -> None:
+        old = f"{PREFIX}/raw-data/{self.raw_id}/processing/{ID}"
+        body = request(self.revision)
+        self.assertEqual(self.client.get(old, headers=self.headers).status_code, 404)
+        self.assertEqual(
+            self.client.post(old, headers=self.headers, json=body).status_code, 404
+        )
+        for partial in (
+            body,
+            body | {"processor": ID},
+            body | {"raw_data_id": str(self.raw_id)},
+        ):
+            self.assertEqual(
+                self.client.post(
+                    PROCESSING, headers=self.headers, json=partial
+                ).status_code,
+                422,
+            )
+        self.assertEqual(self.counts(), (0, 0))
+
     def test_requires_online_revision_matching_scope_and_declaration(self) -> None:
         body = request(self.revision)
         for fields in (
+            {"raw_data_id": str(uuid4())},
+            {"processor": "lab.example"},
+            {"processor_id": ID},
             {"request_id": str(uuid4())},
             {"policy_revision": str(uuid7())},
             {"policy_revision": "A" * 64},
@@ -168,8 +200,8 @@ class LiveRequestTest(support.DatabaseTest):
         self.assertEqual(self.post(body).status_code, 409)
         current = self.online_revision()
         for kind, status in (("audio", 403), ("gps", 422)):
-            url = f"{PREFIX}/raw-data/{self.upload(type=kind)}/processing/{ID}"
-            self.assertEqual(self.post(request(current), url).status_code, status)
+            target = {"raw_data_id": str(self.upload(type=kind))}
+            self.assertEqual(self.post(request(current) | target).status_code, status)
         (mine,) = (
             self.client.get(MINE, headers=self.headers)
             .raise_for_status()
@@ -210,15 +242,16 @@ class LiveRequestTest(support.DatabaseTest):
         detail = f"{PREFIX}/processing/{task['id']}"
         self.assertEqual(self.client.get(detail, headers=self.headers).json(), rejected)
         self.assertEqual(
-            self.client.get(self.url, headers=self.headers).json(), {"latest": rejected}
+            self.client.get(self.url, headers=self.headers).json(),
+            {"items": [rejected], "next_cursor": None},
         )
         self.assertEqual(self.counts(), (1, 1))
         self.bind(item("next", "imu"))
         fresh = self.post(request(self.online_revision())).raise_for_status().json()
         self.assertNotEqual(fresh["id"], task["id"])
-        self.assertEqual(
-            self.client.get(self.url, headers=self.headers).json(), {"latest": fresh}
-        )
+        page = self.client.get(self.url, headers=self.headers).raise_for_status().json()
+        self.assertEqual(page["items"], [fresh])
+        self.assertIsNotNone(page["next_cursor"])
         self.assertEqual(self.client.get(detail, headers=self.headers).json(), rejected)
 
     def test_explicit_retry_moves_failure_to_new_run_only_once(self) -> None:
@@ -298,8 +331,9 @@ class LiveRequestTest(support.DatabaseTest):
             first, second = pool.map(submit, range(2))
         self.assertEqual(first, second)
         self.assertEqual(self.post(request(self.revision)).status_code, 409)
-        other = f"{PREFIX}/raw-data/{self.upload()}/processing/{ID}"
-        self.assertEqual(self.post(body, other).status_code, 409)
+        self.assertEqual(
+            self.post(body | {"raw_data_id": str(self.upload())}).status_code, 409
+        )
         self.assertEqual(self.counts(), (1, 1))
 
     def test_one_request_id_cannot_enqueue_two_processors(self) -> None:
@@ -310,9 +344,8 @@ class LiveRequestTest(support.DatabaseTest):
 
         def submit(name: str) -> int:
             gate.wait()
-            url = f"{PREFIX}/raw-data/{self.raw_id}/processing/{name}"
             return self.post(
-                body | {"policy_revision": revisions[name]}, url
+                body | {"processor": name, "policy_revision": revisions[name]}
             ).status_code
 
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -342,4 +375,20 @@ class LiveRequestTest(support.DatabaseTest):
         revision = self.online_revision(ID)
         self.assertNotEqual(revision, self.revision)
         self.assertEqual(self.post(request(revision)).status_code, 503)
+        self.assertEqual(self.counts(), (0, 0))
+
+    def test_reject_ambiguous_submission_before_any_work(self) -> None:
+        body = json.dumps(
+            {"raw_data_id": str(self.raw_id), "processor": ID} | request(self.revision)
+        )
+        for key in ("processor", "raw_data_id", "request_id", "retry_processing_id"):
+            with self.subTest(key=key):
+                wire = '{"' + key + '":null,' + body[1:]
+                reply = self.client.post(
+                    PROCESSING,
+                    content=wire,
+                    headers=self.headers | {"Content-Type": "application/json"},
+                )
+                self.assertEqual(reply.status_code, 400)
+                self.assertTrue(reply.json()["type"].endswith("/invalid-json"))
         self.assertEqual(self.counts(), (0, 0))

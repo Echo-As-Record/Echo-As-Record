@@ -3,9 +3,10 @@
 import asyncio
 import hmac
 from collections.abc import Callable
+from typing import Annotated
 from uuid import UUID, uuid7
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query, Request
 from psycopg import Connection
 from psycopg.rows import DictRow
 from pydantic import BaseModel, ConfigDict, Field
@@ -13,37 +14,36 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..auth import ActiveDatabase, CurrentUser
 from ..common import Identifier
 from ..database import Database
+from ..event_query import INVALID_CURSOR
 from ..http.errors import (
     BAD_REQUEST,
     CONTENT_TOO_LARGE,
     INVALID_JSON,
     NOT_FOUND,
     UNAUTHORIZED,
+    UNSUPPORTED_MEDIA_TYPE,
     VALIDATION_ERROR,
     ApiError,
     problem_responses,
 )
+from ..modules.api import strict_body
 from ..modules.models import ModuleName
 from ..raw_data.models import RawData
 from . import grants
 from .capabilities import DescribedProcessor
 from .consents import UNAVAILABLE, Revision, consent_revision
+from .history_query import TaskPage, TaskQuery, list_tasks
 from .live_tasks import LiveRun
 from .outcomes import RejectedTask, history, project_task
 from .tasks import CONFLICT, DISABLED, INPUT_DENIED, MISMATCH, STALE, Task
 
-_PROCESS = "/raw-data/{raw_data_id}/processing/{processor_id}"
 _READ = (UNAUTHORIZED, NOT_FOUND, VALIDATION_ERROR)
-
-
-class Latest(BaseModel):
-    latest: Task | RejectedTask | None = Field(
-        description="最近创建的批次；尚无批次为 null"
-    )
 
 
 class RunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    raw_data_id: Identifier = Field(description="本人原始数据的 UUIDv7")
+    processor: ModuleName = Field(description="在线处理器的完整三段式模块 ID")
     request_id: Identifier = Field(description="操作 UUIDv7，超时重发须保持不变")
     policy_revision: Revision = Field(description="在线处理器目录中本次绑定的授权修订")
     retry_processing_id: Identifier | None = Field(
@@ -128,7 +128,6 @@ def _record_request(
 def _submit(
     db: Database,
     user: int,
-    raw_id: UUID,
     candidate: DescribedProcessor,
     run: LiveRun,
     request: RunRequest,
@@ -138,7 +137,8 @@ def _submit(
         if not run.enter(conn):
             raise ApiError(UNAVAILABLE)
         source = conn.execute(
-            "SELECT * FROM raw_data WHERE user_id=%s AND id=%s", (user, raw_id)
+            "SELECT * FROM raw_data WHERE user_id=%s AND id=%s",
+            (user, request.raw_data_id),
         ).fetchone()
         if not source:
             raise ApiError(NOT_FOUND)
@@ -183,37 +183,27 @@ def task_router(
         return history(db, user.id, processing_id)
 
     @router.get(
-        _PROCESS,
-        summary="查询本人原件最近创建的处理批次",
-        responses=problem_responses(*_READ),
+        "/processing",
+        summary="查询本人的处理批次列表",
+        response_description="处理批次和下一页游标",
+        responses=problem_responses(*_READ, INVALID_CURSOR),
     )
-    def latest(
-        raw_data_id: Identifier,
-        processor_id: ModuleName,
-        db: ActiveDatabase,
-        user: CurrentUser,
-    ) -> Latest:
-        """本人原件尚未处理时 latest 为 null，打回与失败分别显示。"""
-        with db.connect() as conn:
-            if not conn.execute(
-                "SELECT 1 FROM raw_data WHERE user_id=%s AND id=%s",
-                (user.id, raw_data_id),
-            ).fetchone():
-                raise ApiError(NOT_FOUND)
-            row = conn.execute(
-                """SELECT * FROM processing_tasks WHERE user_id=%s AND raw_data_id=%s AND processor=%s
-                   ORDER BY created_at DESC,id DESC LIMIT 1""",
-                (user.id, raw_data_id, processor_id),
-            ).fetchone()
-            return Latest(latest=project_task(row) if row else None)
+    def browse(
+        query: Annotated[TaskQuery, Query()], db: ActiveDatabase, user: CurrentUser
+    ) -> TaskPage:
+        """包含离线和退役处理器的历史，默认按创建时间、批次 ID 倒序。
+        指定 raw_data_id 时须有本人原件，否则返回 404。分页不是快照，状态可能变化。
+        """
+        return list_tasks(db, user.id, query)
 
     @router.post(
-        _PROCESS,
+        "/processing",
         summary="显式重处理或重试失败批次",
         responses=problem_responses(
             *_READ,
             BAD_REQUEST,
             INVALID_JSON,
+            UNSUPPORTED_MEDIA_TYPE,
             CONTENT_TOO_LARGE,
             STALE,
             DISABLED,
@@ -224,14 +214,12 @@ def task_router(
         ),
     )
     async def submit(
-        raw_data_id: Identifier,
-        processor_id: ModuleName,
-        request: RunRequest,
-        db: ActiveDatabase,
-        user: CurrentUser,
+        request: RunRequest, http: Request, db: ActiveDatabase, user: CurrentUser
     ) -> Task | RejectedTask:
         """按当前在线修订申请明确的新批次或重试失败批次；同请求 ID 不重复执行。"""
+        await strict_body(http)
         # 目录只在事件循环读取一次。工作线程复查冻结的运行资格，绝不改投后继者。
+        processor_id = request.processor
         entry = lookup(processor_id)
         if entry is None:
             raise ApiError(UNAVAILABLE)
@@ -243,8 +231,6 @@ def task_router(
             or candidate.description.spec != run.processor.spec
         ):
             raise ApiError(UNAVAILABLE)
-        return await asyncio.to_thread(
-            _submit, db, user.id, raw_data_id, candidate, run, request
-        )
+        return await asyncio.to_thread(_submit, db, user.id, candidate, run, request)
 
     return router

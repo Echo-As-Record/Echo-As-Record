@@ -74,7 +74,7 @@ def put(c: httpx2.Client, data: bytes) -> str:
             files={"file": ("synthetic.csv", data)},
         )
         assert response.status_code == expected, response.status_code
-    return path + "/processing/"
+    return f"{API}/processing?raw_data_id={meta['id']}&limit=1&processor="
 
 
 def rows(c: httpx2.Client, task: Frame) -> list[Frame]:
@@ -214,19 +214,22 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
                 for url in (before, unapproved):
                     for key in (PRIMARY, SECOND):
                         assert c.get(url + key).raise_for_status().json() == {
-                            "latest": None
+                            "items": [],
+                            "next_cursor": None,
                         }
                 large = b"abc" * 400_000
                 path = put(c, large)
                 assert c.get(path + SECOND).raise_for_status().json() == {
-                    "latest": None
+                    "items": [],
+                    "next_cursor": None,
                 }
                 first = verify(c, path, PRIMARY, large)
                 assert other.get(path + PRIMARY).status_code == 404 and not rows(
                     other, first
                 )
                 assert other.get(put(other, b"other") + PRIMARY).json() == {
-                    "latest": None
+                    "items": [],
+                    "next_cursor": None,
                 }
                 print(
                     "未获准、未授权不派单；同名提供者不接管。跨窗口读取与账号隔离通过。",
@@ -297,7 +300,8 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
                     "granted_inputs"
                 ]
                 assert c.get(offline + PRIMARY).raise_for_status().json() == {
-                    "latest": None
+                    "items": [],
+                    "next_cursor": None,
                 }
                 assert wait_task(c, dropped, "failed") == lost
                 assert wait_task(c, queued, "cancelled") == retired
@@ -317,7 +321,8 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
                 current = wait_module(c, PRIMARY)
                 assert current["granted_inputs"]
                 assert c.get(offline + PRIMARY).raise_for_status().json() == {
-                    "latest": None
+                    "items": [],
+                    "next_cursor": None,
                 }
                 assert wait_task(c, dropped, "failed") == lost
                 assert wait_task(c, queued, "cancelled") == retired
@@ -333,11 +338,14 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
                     "request_id": str(uuid7()),
                     "policy_revision": current["policy_revision"],
                     "retry_processing_id": abandoned["id"],
+                    "raw_data_id": abandoned["raw_data_id"],
+                    "processor": PRIMARY,
                 }
-                c.post(interrupted, json=retry).raise_for_status()
+                c.post(API + "/processing", json=retry).raise_for_status()
                 retried = wait_task(c, interrupted, "succeeded")
                 assert (
-                    c.post(interrupted, json=retry).raise_for_status().json() == retried
+                    c.post(API + "/processing", json=retry).raise_for_status().json()
+                    == retried
                 )
                 assert (
                     retried["attempts"] == 2

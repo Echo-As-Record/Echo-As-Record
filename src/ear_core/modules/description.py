@@ -1,10 +1,12 @@
 """只校验 ear.app.describe 返回的业务对象，身份和运行版本取自获准绑定。"""
 
 import base64
+import hashlib
+import json
 import struct
 import zlib
 from dataclasses import dataclass, field
-from uuid import UUID, uuid7
+from uuid import UUID, uuid4
 
 from pydantic import Field
 from tenon_sdk import Binding
@@ -27,7 +29,24 @@ class Application:
     description: AppDescription
     ui: dict[str, Variant]
     icon: bytes | None
-    revision: UUID = field(default_factory=uuid7)
+    revision: str
+    generation: UUID = field(default_factory=uuid4, init=False)
+
+
+def _revision(binding: Binding, description: AppDescription, icon: bytes | None) -> str:
+    # 只指纹化已校验的契约。对象键排序，数组顺序保留，PNG 按解码后的内容统一编码。
+    content = description.model_dump(mode="json", exclude={"icon_base64"})
+    content["module_id"] = binding.provider
+    content["module_version"] = binding.provider_version
+    content["icon_base64"] = base64.b64encode(icon).decode("ascii") if icon else None
+    canonical = json.dumps(
+        content,
+        ensure_ascii=False,
+        allow_nan=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(b"ear.app.revision.v1\0" + canonical).hexdigest()
 
 
 def _png(encoded: str) -> bytes:
@@ -99,4 +118,10 @@ def parse_app(binding: Binding, value: object) -> Application:
     icon = None
     if "icon_base64" in description.model_fields_set:
         icon = _png(description.icon_base64 or "")
-    return Application(binding, description.model_copy(deep=True), ui, icon)
+    return Application(
+        binding,
+        description.model_copy(deep=True),
+        ui,
+        icon,
+        _revision(binding, description, icon),
+    )

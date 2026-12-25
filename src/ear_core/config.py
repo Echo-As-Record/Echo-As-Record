@@ -13,6 +13,7 @@ class ServerConfig(BaseModel):
 
     host: str = Field(default="127.0.0.1", min_length=1)
     port: int = Field(default=8001, ge=1, le=65535)
+    legacy_data_api: bool = False
 
 
 class AuthConfig(BaseModel):

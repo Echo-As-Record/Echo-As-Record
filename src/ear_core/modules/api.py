@@ -7,7 +7,6 @@ from fastapi import APIRouter, Request, Response
 from pydantic import JsonValue, RootModel
 
 from ..auth import CurrentUser, SessionDigest
-from ..common import Identifier
 from ..gateway.calls import (
     BAD_RESULT,
     BUSY,
@@ -36,7 +35,7 @@ from .access import (
     STALE_POLICY,
     UNAVAILABLE,
 )
-from .models import AppCall, ModuleName
+from .models import AppCall, AppRevision, ModuleName
 
 _READ = (UNAUTHORIZED, NOT_FOUND, VALIDATION_ERROR)
 _WRITE = (*_READ, BAD_REQUEST, CONTENT_TOO_LARGE, INVALID_JSON, UNSUPPORTED_MEDIA_TYPE)
@@ -85,7 +84,7 @@ def build_app_router(gateway: Gateway | None) -> APIRouter:
     )
     async def asset(
         module_id: ModuleName,
-        app_revision: Identifier,
+        app_revision: AppRevision,
         key: Literal["default", "desktop", "phone", "icon"],
         user: CurrentUser,
     ) -> BusinessObject | Response:
@@ -131,7 +130,7 @@ def build_app_router(gateway: Gateway | None) -> APIRouter:
         user: CurrentUser,
         session: SessionDigest,
     ) -> BusinessObject:
-        """按账号、绑定修订、导出、权限和实际提供者准入。403 可带 permission_request，先核对当前目录再向用户请求授权。结果未知不换 ID 重试。"""
+        """按账号、应用内容指纹、导出、权限和实际提供者准入。403 可带 permission_request，先核对当前目录再向用户请求授权。结果未知不换 ID 重试。"""
         await strict_body(request)
         if not gateway:
             raise ApiError(UNAVAILABLE)

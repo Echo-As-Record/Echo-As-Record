@@ -4,7 +4,6 @@ from typing import Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from ..common import Identifier
 from ..gateway.ui import validate_call
 from ..processing.declarations import V4ProcessorSpec
 
@@ -28,6 +27,14 @@ Version = Annotated[
     str, Field(pattern=r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$", max_length=21)
 ]
 ScopeID = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_.-]{1,96}$")]
+AppRevision = Annotated[
+    str,
+    Field(
+        strict=True,
+        pattern=r"^[0-9a-f]{64}$",
+        description="应用内容指纹；同一模块的软件版本和内容不变时保持稳定",
+    ),
+]
 
 
 class StrictModel(BaseModel):
@@ -100,7 +107,6 @@ class AppGrant(StrictModel):
     role: Literal["app"]
     enabled: bool
     granted_permissions: list[Permission]
-    granted_scope_ids: list[ScopeID]
     granted_scopes: list[Scope] = Field(
         description="本人批准的完整外发范围，包括离线时的目标与用途"
     )
@@ -113,10 +119,7 @@ class AppModule(AppGrant):
     name: str
     version: str
     description: str | None = None
-    app_revision: Identifier = Field(
-        description="当前服务绑定的准入修订，重新准入即失效"
-    )
-    availability: Literal["available"] = "available"
+    app_revision: AppRevision
     ui: dict[str, Variant]
     exports: list[Export]
     requested_permissions: list[Permission]
@@ -151,7 +154,7 @@ class AccessChange(StrictModel):
 class AppCall(BaseModel):
     model_config = ConfigDict(extra="forbid")
     app_id: ModuleName
-    app_revision: Identifier
+    app_revision: AppRevision
     service: Service
     version: Version
     method: Method
@@ -168,7 +171,7 @@ class AppCall(BaseModel):
 
 class Missing(BaseModel):
     app_id: ModuleName
-    app_revision: Identifier
+    app_revision: AppRevision
     policy_revision: str
     service: Service
     method: Method

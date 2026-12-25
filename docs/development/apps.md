@@ -8,7 +8,10 @@ Core 只消费 Tenon 当前获准的 `ear.app` 1.0 绑定，不读应用包、�
 
 1. [清单](../../tests/fixtures/app/package.toml)声明标准服务与必要依赖。管理员独立核对成品、入口、权限和版本，用 Tenon `inspect` 的获批指纹执行 `install --approve --expected-fingerprint …`。授予 App 提供 `ear.app`、消费 `ear.context` 的许可，Core 则相反。不需要向 Core 登记，也不必按具体应用修改其依赖。
 2. [应用目录](../../src/ear_core/modules/catalog.py)仅向当前可见且无其他 Ear 角色冲突的候选调用 `describe({})`。模块 ID、名称、描述和软件版本来自宿主。Core 拒绝跨角色接管、退役身份和无效描述。单个应用不可用不会阻止其他应用接入。
-3. 结构校验通过后，在一个事务中核对持久角色、收窄各账号原有授权。绑定仍有效才发布到在线目录。重新准入生成新的 UUIDv7 `app_revision`；即使版本未变，旧页面引用、表单和调用句柄也不能转交新实例。短暂角色冲突同样使旧资格失效。
+3. 结构校验通过后，在一个事务中核对持久角色、收窄各账号原有授权。绑定仍有效才发布到在线目录。**应用内容与本次运行资格分开判断**：
+
+   - `app_revision` 是 64 个小写十六进制字符的内容指纹。Core 对模块 ID、模块软件版本及校验后的完整描述（全部页面、导出与方法要求、申请权限、完整外发范围和图标）计算带域分隔的 SHA-256。JSON 使用紧凑 UTF-8、对象键排序、保留数组顺序，PNG 按实际字节统一编码。客户端只比较相等，不自行推算。进程、绑定和个人授权不参与计算。重启后内容未变，可用原指纹发起新请求；同版本改变页面或权限等内容也会改变指纹。
+   - 每次准入另有独立、随机的内部运行代。即使服务绑定 ID 和指纹都相同，重启或短暂角色冲突后，旧批准表单、临时句柄和在途调用都不能转交新一代。已保留的本人授权不因此自动撤销，重新批准前须读取当前在线项。
 
 ### `describe` 返回值
 
@@ -29,7 +32,7 @@ Core 只消费 Tenon 当前获准的 `ear.app` 1.0 绑定，不读应用包、�
 先在认证前[核对 `/info`](../../API-Standard.md#服务信息与版本选择)。以下路径均以 `/api/dev0-2` 为前缀，要求用户认证。在线目录和我的授权都按 `role` 区分 `app` 与 `processor`；下文只讲 `app`。
 
 - `GET /modules` 只列已通过准入的在线模块。App 默认未启用，`enabled` 与实际授予的权限是不同条件。`GET /modules/{module_id}/resources/{app_revision}/{key}` 返回 `icon` 或指定变体的页面；图标可在启用前查看，页面需要启用。
-- `PUT /modules/{module_id}/access` 将在线项的 `policy_revision` 原样填入请求体 `base_policy_revision`，同时提交 `enabled`、完整 `granted_permissions` 和 `granted_scope_ids`。省略范围表示清空。停用只能保留或缩减已有授权，不能借停用扩权。升级时不自动授予新能力；同名外发范围的目标、用途或类别变化即失去该范围。失去最后一个范围时同时移除外发权限。
+- `PUT /users/me/module-grants/{module_id}` 将在线项的 `policy_revision` 原样填入请求体 `base_policy_revision`，同时提交 `enabled`、完整 `granted_permissions` 和 `granted_scope_ids`。省略范围表示清空。响应如同在线目录项，完整外发范围从 `granted_scopes` 读取；写入时才提交对应的 ID 列表。停用只能保留或缩减已有授权，不能借停用扩权。升级时不自动授予新能力；同名外发范围的目标、用途或类别变化即失去该范围。失去最后一个范围时同时移除外发权限。
 - `GET /users/me/module-grants` 列出本人已启用或仍保留授权的应用，包括离线项。`granted_scopes` 提供完整的已批准外发范围。`DELETE /users/me/module-grants/{module_id}?base_policy_revision=…` 使用**该列表**的 `policy_revision`，成功返回 `204`。撤销清空权限和范围并停用，不删除应用私有数据，也不改变该用户在该模块内的 `subject`。两种列表的修订不可互换；冲突时重新读取并由用户决定。
 
 ## 一次业务调用
@@ -43,7 +46,7 @@ App   → Core   可选 read_records({user_context, filter})
 App   → Core   {status, body}，Core 复核后将业务对象返回客户端
 ```
 
-[网关](../../src/ear_core/gateway/calls.py)先检查账号会话、版本、导出、用户授权及方法要求。缺少能力时，`403` 可带 `permission_request`，客户端须核对在线目录后再请求用户授权。写操作要有 UUIDv7 `request_id`，业务 `base_revision` 来自应用自己的文档，不能拿绑定的 `app_revision` 或授权的 `policy_revision` 代替。超时或策略冲突不代表远端未写入；先读回，不换标识盲目重试。见[请求与权限提示示例](../../API-Standard.md#应用调用及按需询问)。
+[网关](../../src/ear_core/gateway/calls.py)先检查账号会话、版本、导出、用户授权及方法要求。缺少能力时，`403` 可带 `permission_request`，客户端须核对在线目录后再请求用户授权。写操作要有 UUIDv7 `request_id`，业务 `base_revision` 来自应用自己的文档，不能拿应用内容指纹 `app_revision` 或授权的 `policy_revision` 代替。超时或策略冲突不代表远端未写入；先读回，不换标识盲目重试。见[请求与权限提示示例](../../API-Standard.md#应用调用及按需询问)。
 
 随机 `user_context` 最长 10 秒、最多 32 个在途。`resolve` 只能成功一次，核对真实调用模块和绑定并锁定运行实例。应用须按 `subject` 隔离私有状态，不能把句柄、分区或会话交给客户端。`read_records` 只查询本人记录，每页最多 20 条，要求方法声明且本人授予 `records.read`。会话、授权修订、运行实例或绑定失效后，后续受保护调用不再有效。
 

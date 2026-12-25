@@ -193,10 +193,7 @@ def exercise(root: Path, binary: Path, dsn: str) -> None:
             account(beta, "beta")
             assert not modules(alice) and not mine(alice)
             assert (
-                alice.put(
-                    f"{MODULES}/{PROVIDER}/access", content=b"x" * 16385
-                ).status_code
-                == 413
+                alice.put(f"{MINE}/{PROVIDER}", content=b"x" * 16385).status_code == 413
             )
             host.command(f"grant {PROVIDER} provide {SERVICE}")
             offset, first = observation(log, offset, 1)
@@ -216,7 +213,7 @@ def exercise(root: Path, binary: Path, dsn: str) -> None:
                 not first_entry["granted_inputs"]
                 and first_entry["version"] == item["version"]
             )
-            target = f"{MODULES}/{PROVIDER}/access"
+            target = f"{MINE}/{PROVIDER}"
             body = {
                 "base_policy_revision": first_entry["policy_revision"],
                 "confirm_inputs": True,
