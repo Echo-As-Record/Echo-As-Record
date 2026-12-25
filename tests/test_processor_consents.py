@@ -1,0 +1,241 @@
+"""独立 dev0-2 路由演练。测试库不再装配旧版模块 API 或旧队列消费。"""
+
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from unittest.mock import Mock
+from uuid import uuid7
+
+from fastapi.testclient import TestClient
+from httpx2 import Response
+from tenon_sdk import Binding
+
+from src.ear_core.auth import build_auth_router
+from src.ear_core.config import AuthConfig
+from src.ear_core.http.errors import ApiError, EarAPI, register_error_handlers
+from src.ear_core.processing.capabilities import DescribedProcessor, parse_description
+from src.ear_core.processing.consent_migration import migrate_processor_grants
+from src.ear_core.processing.consents import admit_processor, consent_router
+from src.tenon_rpc import Frame
+from tests.support import DatabaseTest
+from tests.test_auth import ACCOUNT, CREDENTIALS, bearer
+
+PREFIX = "/api/dev0-2"
+MODULES = PREFIX + "/modules"
+MINE = PREFIX + "/users/me/module-grants"
+ID = "lab.example.main"
+
+
+def item(binding: str, *kinds: str) -> DescribedProcessor:
+    return DescribedProcessor(
+        Binding(binding, ID, "1.0", "2.0.1", "合成示例"),
+        parse_description(
+            {
+                "inputs": [{"type": kind} for kind in kinds],
+                "outputs": [{"type": "reading", "evidence": "computed"}],
+                "formats": [],
+            }
+        ),
+    )
+
+
+class ProcessorConsentTest(DatabaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        with self.db.connect() as conn:
+            migrate_processor_grants(conn)
+        self.online = {ID: item("original", "imu")}
+        self.admitted = Mock(side_effect=lambda: self.online.copy())
+        app = EarAPI()
+        register_error_handlers(app)
+        app.state.database = self.db
+        app.include_router(
+            build_auth_router(AuthConfig(registration_enabled=True)), prefix=PREFIX
+        )
+        app.include_router(consent_router(self.admitted), prefix=PREFIX)
+        self.client = self.enterContext(TestClient(app))
+        self.headers = self.register("alice")
+
+    def register(self, username: str) -> dict[str, str]:
+        self.client.post(
+            PREFIX + "/auth/register", json=ACCOUNT | {"username": username}
+        ).raise_for_status()
+        result = (
+            self.client.post(
+                PREFIX + "/auth/login", json=CREDENTIALS | {"username": username}
+            )
+            .raise_for_status()
+            .json()
+        )
+        return bearer(result["access_token"])
+
+    def directory(self) -> list[Frame]:
+        response = self.client.get(MODULES, headers=self.headers).raise_for_status()
+        self.assertNotIn("installation_id", response.text)
+        self.assertNotIn("original", response.text)
+        return response.json()["modules"]
+
+    def mine(self) -> list[Frame]:
+        return (
+            self.client.get(MINE, headers=self.headers)
+            .raise_for_status()
+            .json()["grants"]
+        )
+
+    def approve(self, entry: Frame, **fields: object) -> Response:
+        body = {
+            "confirm_inputs": True,
+            "base_policy_revision": entry["policy_revision"],
+        } | fields
+        return self.client.put(
+            f"{MODULES}/{ID}/access", headers=self.headers, json=body
+        )
+
+    def revoke(self, entry: Frame) -> Response:
+        return self.client.delete(
+            f"{MINE}/{ID}",
+            headers=self.headers,
+            params={"base_policy_revision": entry["policy_revision"]},
+        )
+
+    def test_offline_only_revocation_and_no_old_form_replay(self) -> None:
+        (first,) = self.directory()
+        self.assertTrue(first["input_confirmation_required"])
+        self.assertEqual(self.mine(), [])
+        approved = self.approve(first).raise_for_status().json()
+        (mine,) = self.mine()
+        self.assertNotEqual(approved["policy_revision"], mine["policy_revision"])
+        self.assertEqual(self.revoke(approved).status_code, 409)
+        self.online.clear()
+        self.assertEqual(self.directory(), [])
+        self.assertEqual(self.mine(), [mine])
+        self.assertEqual(self.approve(approved).status_code, 503)
+        self.admitted.side_effect = AssertionError("离线撤权不能依赖发现目录")
+        self.assertEqual(self.revoke(mine).status_code, 204)
+        self.assertEqual(self.revoke(mine).status_code, 404)
+        self.assertEqual(self.mine(), [])
+        self.admitted.side_effect = lambda: self.online.copy()
+        self.online[ID] = item("original", "imu")
+        self.assertEqual(self.approve(first).status_code, 409)
+        self.assertEqual(self.directory()[0]["granted_inputs"], [])
+
+    def test_reinstall_expansion_and_stale_revocation(self) -> None:
+        initial = self.approve(self.directory()[0]).raise_for_status().json()
+        old = self.mine()[0]
+        self.online[ID] = item("replacement", "imu", "audio")
+        current = self.directory()[0]
+        self.assertEqual([i["type"] for i in current["granted_inputs"]], ["imu"])
+        self.assertTrue(current["input_confirmation_required"])
+        self.assertEqual(self.approve(initial).status_code, 409)
+        self.assertEqual(self.approve(old).status_code, 409)
+        self.assertEqual(self.mine(), [old])
+        updated = self.approve(current).raise_for_status().json()
+        self.assertFalse(updated["input_confirmation_required"])
+        self.assertEqual(self.revoke(old).status_code, 409)
+        self.assertEqual(self.revoke(self.mine()[0]).status_code, 204)
+
+    def test_isolated_accounts_and_explicit_approval_only(self) -> None:
+        self.assertEqual(self.client.get(MINE).status_code, 401)
+        self.assertEqual(self.client.get(MODULES).status_code, 401)
+        first = self.directory()[0]
+        invalid: list[Frame] = [
+            {"confirm_inputs": 1},
+            {"confirm_inputs": False},
+            {"inputs": []},
+            {"role": "app"},
+            {"user_id": 1},
+        ]
+        for fields in invalid:
+            self.assertEqual(self.approve(first, **fields).status_code, 422)
+        self.assertEqual(self.mine(), [])
+        self.approve(first).raise_for_status()
+        mine = self.mine()[0]
+        self.headers = self.register("beta")
+        self.assertEqual(self.approve(first).status_code, 409)
+        self.assertEqual(self.mine(), [])
+        self.assertEqual(self.revoke(mine).status_code, 404)
+        self.approve(self.directory()[0]).raise_for_status()
+        self.assertEqual(self.revoke(mine).status_code, 409)
+
+    def test_reducing_then_restoring_declaration_requires_new_confirmation(
+        self,
+    ) -> None:
+        self.online[ID] = item("wide", "audio", "imu")
+        self.approve(self.directory()[0]).raise_for_status()
+        original = self.mine()[0]
+        narrow = item("narrow", "imu")
+        with self.assertRaises(ApiError):
+            admit_processor(self.db, narrow, lambda: False)
+        self.assertEqual(self.mine(), [original])
+        admit_processor(self.db, narrow, lambda: True)
+        self.online[ID] = item("back", "audio", "imu")
+        admit_processor(self.db, self.online[ID], lambda: True)
+        self.assertEqual([i["type"] for i in self.mine()[0]["granted_inputs"]], ["imu"])
+        self.assertTrue(self.directory()[0]["input_confirmation_required"])
+        self.assertEqual(self.revoke(original).status_code, 409)
+
+    def test_revocation_invalidates_active_claims_but_not_finished_results(
+        self,
+    ) -> None:
+        self.approve(self.directory()[0]).raise_for_status()
+        with self.db.connect() as conn:
+            for status in ["running", "queued", "succeeded"]:
+                conn.execute(
+                    """INSERT INTO processing_tasks(user_id,id,raw_data_id,processor,processor_version,policy_revision,status,claim_id,lease_until,result_count)
+                  SELECT user_id,%s,%s,processor,'2.0.1',policy_revision,%s,%s,CASE WHEN %s THEN now() END,%s
+                  FROM processor_access WHERE processor=%s""",
+                    (
+                        uuid7(),
+                        uuid7(),
+                        status,
+                        uuid7() if status == "running" else None,
+                        status == "running",
+                        2 if status == "succeeded" else None,
+                        ID,
+                    ),
+                )
+        self.online.clear()
+        self.assertEqual(self.revoke(self.mine()[0]).status_code, 204)
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                "SELECT status,claim_id,result_count FROM processing_tasks ORDER BY status"
+            ).fetchall()
+        self.assertEqual(
+            [r["status"] for r in rows], ["cancelled", "cancelled", "succeeded"]
+        )
+        self.assertTrue(all(r["claim_id"] is None for r in rows))
+        self.assertEqual(rows[-1]["result_count"], 2)
+
+    def test_legacy_app_cannot_be_taken_over_by_same_id(self) -> None:
+        with self.db.connect() as conn:
+            conn.execute(
+                """INSERT INTO module_installations(id,installation_id,app_revision,definition,pages,proof_digest)
+                VALUES(%s,%s,%s,'{"role":"app"}','{}','fixture')""",
+                (ID, uuid7(), uuid7()),
+            )
+        with self.assertRaisesRegex(ValueError, "conflicting module role"):
+            admit_processor(self.db, self.online[ID], lambda: True)
+        self.assertEqual(self.mine(), [])
+
+    def test_reconfirming_identical_inputs_does_not_change_policy(self) -> None:
+        original = self.approve(self.directory()[0]).raise_for_status().json()
+        old = self.mine()
+        self.assertEqual(self.approve(original).raise_for_status().json(), original)
+        self.assertEqual(self.mine(), old)
+
+    def test_two_first_writers_only_one_can_commit(self) -> None:
+        first = self.directory()[0]
+        start = Barrier(2, timeout=5)
+
+        def writer(_: int) -> int:
+            start.wait()
+            return self.approve(first).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sorted(pool.map(writer, [0, 1])), [200, 409])
+        self.assertEqual(len(self.mine()), 1)
+
+    def test_binding_lost_before_commit_rolls_back(self) -> None:
+        first = self.directory()[0]
+        self.admitted.side_effect = [self.online, self.online, {}]
+        self.assertEqual(self.approve(first).status_code, 409)
+        self.assertEqual(self.mine(), [])
