@@ -40,11 +40,31 @@ class ProcessorDirectory:
         visible = processor_bindings(self._link)
         return {
             name: DescribedProcessor(
-                probe.binding, probe.result.description.model_copy(deep=True)
+                probe.binding,
+                probe.result.description.model_copy(deep=True),
+                probe.result.generation,
             )
             for name, probe in self._entries.items()
             if probe.result is not None and probe.binding == visible.get(name)
         }
+
+    def _invalidate(self) -> None:
+        # 连续收到两个快照时，即使最终绑定相同也不能复活中间已失效的探测。
+        visible = processor_bindings(self._link)
+        for name, entry in list(self._entries.items()):
+            if visible.get(name) != entry.binding:
+                del self._entries[name]
+                if entry.result is not None:
+                    self.changed.set()
+
+    def current(self, entry: DescribedProcessor) -> bool:
+        probe = self._entries.get(entry.binding.provider)
+        return (
+            not self._link.stopping.is_set()
+            and probe is not None
+            and probe.result is not None
+            and probe.result.generation == entry.generation
+        )
 
     async def _probe(self, entry: _Probe) -> None:
         name = entry.binding.provider
@@ -86,6 +106,7 @@ class ProcessorDirectory:
         if self._started:
             raise RuntimeError("discovery already started")
         self._started = True
+        unsubscribe = self._link.subscribe(self._invalidate)
         jobs: dict[asyncio.Task[None], _Probe] = {}
         stopping = asyncio.create_task(self._link.stopping.wait())
         update = asyncio.create_task(self._link.changed.wait())
@@ -93,11 +114,6 @@ class ProcessorDirectory:
             while not self._link.stopping.is_set():
                 self._link.changed.clear()
                 current = processor_bindings(self._link)
-                for name, old in list(self._entries.items()):
-                    if old.binding != current.get(name):
-                        del self._entries[name]
-                        if old.result is not None:
-                            self.changed.set()
                 for name, binding in current.items():
                     if name not in self._entries:
                         self._entries[name] = _Probe(binding)
@@ -124,6 +140,7 @@ class ProcessorDirectory:
                     [stopping, update, *jobs], return_when=asyncio.FIRST_COMPLETED
                 )
         finally:
+            unsubscribe()
             self._entries.clear()
             self.changed.set()
             update.cancel()

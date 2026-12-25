@@ -188,7 +188,16 @@ async def upload(
         data = _capture(metadata)
         if data.id != raw_data_id:
             raise ApiError(ID_MISMATCH)
-        receipt, created = await run_in_threadpool(save, db, user.id, data, file.file)
+        # 由装配者选定且只选一个通道，绝不以新目录为空为由退回旧安装表。
+        live = getattr(request.app.state, "on_upload", None)
+        if live is None:
+            receipt, created = await run_in_threadpool(
+                save, db, user.id, data, file.file
+            )
+        else:
+            receipt, created = await run_in_threadpool(
+                save, db, user.id, data, file.file, on_create=live()
+            )
         response.status_code = 201 if created else 200
         return receipt
     finally:

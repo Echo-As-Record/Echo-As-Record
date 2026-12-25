@@ -84,7 +84,7 @@ def check_on_loop(check: Callable[[], bool]) -> Callable[[], bool]:
     return current
 
 
-def _revision(
+def consent_revision(
     db: Database,
     user: int,
     name: str,
@@ -103,6 +103,7 @@ def _revision(
         body.extend(
             [
                 candidate.binding.id,
+                str(candidate.generation),
                 candidate.binding.provider_version,
                 candidate.description.model_dump(mode="json"),
             ]
@@ -148,7 +149,7 @@ def _available(
         outputs=spec.outputs,
         granted_inputs=grants.describe(grants.intersect(scope, grants.atoms(spec))),
         input_confirmation_required=grants.needs_confirmation(scope, spec),
-        policy_revision=_revision(db, user, binding.provider, saved, candidate),
+        policy_revision=consent_revision(db, user, binding.provider, saved, candidate),
     )
 
 
@@ -233,7 +234,7 @@ def _change(
         ).fetchone()
         if candidate is None and (not row or not row["enabled"]):
             raise ApiError(NOT_FOUND)
-        expected = _revision(
+        expected = consent_revision(
             db, user, name, row["policy_revision"] if row else None, candidate
         )
         if not hmac.compare_digest(expected, revision):
@@ -297,7 +298,7 @@ def consent_router(admitted: Admitted) -> APIRouter:
                 Grant(
                     id=name,
                     granted_inputs=grants.describe(scope),
-                    policy_revision=_revision(db, user.id, name, saved),
+                    policy_revision=consent_revision(db, user.id, name, saved),
                 )
                 for name, (saved, scope) in sorted(rows.items())
                 if scope

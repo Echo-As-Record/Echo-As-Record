@@ -217,3 +217,21 @@ class LiveDirectoryTest(IsolatedAsyncioTestCase):
             release.set()
         await asyncio.wait_for(self.task, 2)
         self.assertEqual(checks, [False])
+
+    async def test_back_to_back_role_changes_invalidate_even_identical_binding(
+        self,
+    ) -> None:
+        self.update(provider("a"), provider("b"))
+        await self.visible("a", "b")
+        previous = self.directory.snapshot()
+        self.update(provider("a", "app"), service="ear.app")
+        self.update(service="ear.app")  # 故意不让出事件循环
+        self.assertFalse(self.directory.current(previous["lab.a.main"]))
+        self.assertTrue(self.directory.current(previous["lab.b.main"]))
+        await self.visible("a", "b")
+        self.assertNotEqual(
+            previous["lab.a.main"].generation,
+            self.directory.snapshot()["lab.a.main"].generation,
+        )
+        self.assertEqual(self.calls["a1"], 2)
+        self.assertEqual(self.calls["b1"], 1)

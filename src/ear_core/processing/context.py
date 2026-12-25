@@ -25,6 +25,7 @@ from .registry import TASK_SERVICE, Processor
 from .staging import Candidates, Rows
 from .worker import (
     Claim,
+    ClaimedTask,
     authorized_source,
     fail_claim,
     finish,
@@ -53,7 +54,7 @@ def reuse_scope(claim: Claim, binding: str, instance: str) -> str:
     return hmac.digest(_SCOPE_KEY, json.dumps(identity).encode(), "sha256").hex()
 
 
-async def _blocking[T](fn: Callable[[], T]) -> T:
+async def blocking[T](fn: Callable[[], T]) -> T:
     # 取消协程不等于线程已经停止。关闭原件或交还槽位前，必须等在途 I/O 离开。
     job = asyncio.create_task(asyncio.to_thread(fn))
     try:
@@ -70,7 +71,7 @@ class Window:
     deadline: float
 
 
-class TaskContext:
+class Transfer[T: ClaimedTask]:
     service = TASK_SERVICE
     prefix = "ear-task-"
 
@@ -78,7 +79,7 @@ class TaskContext:
         self,
         db: Database,
         link: Link,
-        claim: Claim,
+        claim: T,
         binding: str,
         raw: RawData,
         processor: Processor,
@@ -119,7 +120,16 @@ class TaskContext:
         )
 
     def authorized(self, proof: str | None) -> bool:
-        return task_authorized(self.db, self.claim, proof)
+        raise NotImplementedError
+
+    def supports(self, version: str) -> bool:
+        raise NotImplementedError
+
+    def validate_rows(self, rows: Rows) -> int:
+        raise NotImplementedError
+
+    def rejection(self, args: Frame) -> Frame:
+        raise Rejected()
 
     async def check(self, proof: str | None = None) -> None:
         if (
@@ -130,14 +140,12 @@ class TaskContext:
             raise Rejected("source-unavailable")
 
     async def heartbeat(self) -> bool:
-        return await asyncio.to_thread(
-            renew, self.db, self.claim, self.current, self.deadline
-        )
+        raise NotImplementedError
 
-    async def accept(self, args: Frame) -> Frame:
-        if set(args) != {"ticket", "proof"}:
-            raise Rejected()
-        await self.check(args["proof"])
+    async def accept(self, args: Frame, instance: str) -> Frame:
+        raise NotImplementedError
+
+    def metadata(self) -> Frame:
         # 只交付当前原件的解析必需字段；不交付账号、路径、文件名、备注或期望摘要。
         return self.raw.model_dump(
             mode="json",
@@ -164,8 +172,7 @@ class TaskContext:
         method = params["method"]
         if (
             params["service"] != self.service
-            or params["version"] not in ("1.0", "1.1")
-            or (self.can_stage and params["version"] != "1.1")
+            or not self.supports(params["version"])
             or caller["module"] != self.target[1]
             or not isinstance(instance, str)
             or not instance
@@ -182,19 +189,10 @@ class TaskContext:
                     or self.done.is_set()
                     or self.instance is not None
                     or args.get("ticket") != self.ticket
-                    or not isinstance(args.get("proof"), str)
-                    or not re.fullmatch("[a-f0-9]{64}", args["proof"])
                 ):
                     raise Rejected()
-                fields = await self.accept(args)
+                fields = await self.accept(args, instance)
                 self.instance = instance
-                if "scope" in self.fields:
-                    fields["scope"] = reuse_scope(self.claim, self.binding, instance)
-                if "device_capture" in self.fields:
-                    fields["device_capture"] = self.raw.source_type in (
-                        "phone",
-                        "desktop",
-                    )
                 return {"handle": self.handle, **fields}
         if instance != self.instance or args.get("handle") != self.handle:
             raise Rejected()
@@ -256,6 +254,8 @@ class TaskContext:
             ):
                 self.abort(args["reason"])
                 return {}
+            if method == "reject":
+                return self.rejection(args)
             if method == "stage" and not self.can_stage:
                 raise Rejected()
             if method in ("stage", "complete"):
@@ -302,11 +302,7 @@ class TaskContext:
         staged = self.staged
         index = args["index"]
         rows = cast(Rows, args["records"])
-        block = await _blocking(
-            lambda: staged.append(
-                index, rows, lambda part: validate_block(self.db, self.claim, part)
-            )
-        )
+        block = await blocking(lambda: staged.append(index, rows, self.validate_rows))
         # 等待磁盘写入期间也可能撤权或换绑。回执不提供新的续租或读取资格。
         await self.check()
         return {"index": index, "count": block.count, "receipt": block.receipt}
@@ -357,7 +353,7 @@ class TaskContext:
                     max(0.0, window.deadline - time.monotonic())
                 ):
                     await self.check()
-                    data = await _blocking(lambda: stream.read(window.size))
+                    data = await blocking(lambda: stream.read(window.size))
                     if len(data) != window.size:
                         raise OSError("short window")
                     await self.check()
@@ -412,6 +408,39 @@ class TaskContext:
                 await asyncio.gather(server, return_exceptions=True)
 
 
+class TaskContext(Transfer[Claim]):
+    """仅用于旧版本登记通道。2.0 不从本类继承证明或任何额外字段。"""
+
+    def supports(self, version: str) -> bool:
+        return version == "1.1" or (not self.can_stage and version == "1.0")
+
+    def authorized(self, proof: str | None) -> bool:
+        return task_authorized(self.db, self.claim, proof)
+
+    async def heartbeat(self) -> bool:
+        return await asyncio.to_thread(
+            renew, self.db, self.claim, self.current, self.deadline
+        )
+
+    def validate_rows(self, rows: Rows) -> int:
+        return validate_block(self.db, self.claim, rows)
+
+    async def accept(self, args: Frame, instance: str) -> Frame:
+        if (
+            set(args) != {"ticket", "proof"}
+            or not isinstance(args.get("proof"), str)
+            or not re.fullmatch("[a-f0-9]{64}", args["proof"])
+        ):
+            raise Rejected()
+        await self.check(args["proof"])
+        fields = self.metadata()
+        if "scope" in self.fields:
+            fields["scope"] = reuse_scope(self.claim, self.binding, instance)
+        if "device_capture" in self.fields:
+            fields["device_capture"] = self.raw.source_type in ("phone", "desktop")
+        return fields
+
+
 class TaskLane:
     """同一安装一次运行一件；每次分配都创建新句柄、新窗口和新执行资格。"""
 
@@ -450,7 +479,7 @@ class TaskLane:
             self.active = attempt
             try:
                 with ExitStack() as stack:
-                    stream = await _blocking(
+                    stream = await blocking(
                         lambda: stack.enter_context(verified_file(self.db, raw))
                     )
                     await attempt.check()
@@ -461,7 +490,7 @@ class TaskLane:
                     raise Rejected("interrupted")
                 rows = attempt.rows
                 try:
-                    published = await _blocking(
+                    published = await blocking(
                         lambda: finish(self.db, claim, rows, attempt.current)
                     )
                 except OSError:

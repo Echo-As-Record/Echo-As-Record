@@ -60,7 +60,7 @@ CORE_FILES = (
 )
 
 
-def _copy_files(source: Path, target: Path, files: tuple[str, ...]) -> None:
+def copy_files(source: Path, target: Path, files: tuple[str, ...]) -> None:
     for name in files:
         dest = target / name
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -79,7 +79,7 @@ def _bundle_sdk(target: Path) -> None:
     shutil.copyfile(license_file.locate(), target / "TENON-LICENSE")
 
 
-def _runner(target: Path, entry: str) -> None:
+def runner(target: Path, entry: str) -> None:
     _bundle_sdk(target)
     # 不 resolve venv 解释器；只有 Core 需要 site-packages。
     flags = "-B -E -s -u"
@@ -96,9 +96,9 @@ def build(output: Path) -> None:
     output.mkdir(mode=0o700)
     core = output / "core"
     core.mkdir(mode=0o700)
-    _copy_files(ROOT, core, CORE_FILES)
+    copy_files(ROOT, core, CORE_FILES)
     shutil.copyfile(ROOT / "package.toml", core / "package.toml")
-    _runner(core, "-m src.ear_core.tenon")
+    runner(core, "-m src.ear_core.tenon")
 
 
 def main() -> None:

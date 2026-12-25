@@ -1,7 +1,8 @@
 """E1：验证获准服务的能力描述，不授予访问权，不创建安装、任务或用户状态。"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Self
+from uuid import UUID, uuid7
 
 from psycopg import Connection
 from psycopg.rows import DictRow
@@ -74,6 +75,7 @@ def register_formats(
 class DescribedProcessor:
     binding: Binding
     description: ProcessorDescription
+    generation: UUID = field(default_factory=uuid7)
 
 
 def processor_bindings(link: Link) -> dict[str, Binding]:
