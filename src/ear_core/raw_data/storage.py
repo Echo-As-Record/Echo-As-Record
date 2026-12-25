@@ -3,12 +3,15 @@
 import hashlib
 import os
 import stat
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import IO
 from uuid import UUID
+
+from psycopg import Connection
+from psycopg.rows import DictRow
 
 from ..database import Database, sync_directory
 from ..http.errors import CONTENT_TOO_LARGE, NOT_FOUND, ApiError, ErrorDefinition
@@ -76,7 +79,12 @@ def _stage(source: IO[bytes], target: IO[bytes], data: Capture, limit: int) -> N
 
 
 def save(
-    db: Database, user_id: int, data: Capture, source: IO[bytes]
+    db: Database,
+    user_id: int,
+    data: Capture,
+    source: IO[bytes],
+    *,
+    on_create: Callable[[Connection[DictRow], RawData], None] = enqueue_upload,
 ) -> tuple[Receipt, bool]:
     # 不把客户端上传时间或临时文件复制时间放进数据库事务。
     db.check_directory()
@@ -102,7 +110,7 @@ def save(
                 record = RawData.model_validate(row)
                 # 仅创建者写入基础记录。重试不修改记录，也不复活已删除的记录。
                 insert_base(conn, record)
-                enqueue_upload(conn, record)
+                on_create(conn, record)
                 # 硬链接原子发布且不覆盖。异常退出若留下无记录的文件，只接受完整相同的内容。
                 try:
                     os.link(temp.name, _path(db, record))
