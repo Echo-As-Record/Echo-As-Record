@@ -19,7 +19,7 @@ from .config import StorageConfig
 from .raw_data.models import RawData
 from .records.base import insert_base
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 SQL_DIR = Path(__file__).resolve().parent / "sql"
 
 
@@ -126,6 +126,11 @@ def _install_modules(conn: psycopg.Connection[DictRow]) -> None:
     conn.execute(cast(LiteralString, sql))
 
 
+def _install_settings(conn: psycopg.Connection[DictRow]) -> None:
+    sql = (SQL_DIR / "settings.sql").read_text(encoding="utf-8")
+    conn.execute(cast(LiteralString, sql))
+
+
 def _upgrade_v1(conn: psycopg.Connection[DictRow], db: Database) -> None:
     # DDL、分批读取的回填和版本切换只提交一次。
     _install_records(conn)
@@ -151,7 +156,7 @@ def _counts(conn: psycopg.Connection[DictRow]) -> DictRow:
 
 
 def _verify_upgrade(
-    conn: psycopg.Connection[DictRow], db: Database, before: DictRow
+    conn: psycopg.Connection[DictRow], db: Database, before: DictRow, version: int
 ) -> None:
     db.check_directory()
     instance = conn.execute(
@@ -167,9 +172,18 @@ def _verify_upgrade(
         or _counts(conn) != before
     ):
         raise ValueError("升级改变了实例或业务数据")
+    # v5 终态任务已有真实 run_id，只有从更老版本升级的历史不得补造运行标记。
+    if (
+        version < 5
+        and conn.execute(
+            "SELECT 1 FROM processing_tasks WHERE run_id IS NOT NULL LIMIT 1"
+        ).fetchone()
+    ):
+        raise ValueError("旧历史出现运行标记")
     if conn.execute("""SELECT 1 WHERE to_regclass('module_installations') IS NOT NULL
         OR to_regclass('module_access') IS NOT NULL OR to_regclass('used_deliveries') IS NOT NULL
-        OR EXISTS (SELECT 1 FROM processing_tasks WHERE run_id IS NOT NULL OR status IN ('queued','running'))
+        OR EXISTS (SELECT 1 FROM processing_tasks WHERE status IN ('queued','running'))
+        OR EXISTS (SELECT 1 FROM module_settings)
         OR EXISTS (SELECT 1 FROM processor_access p LEFT JOIN module_roles m ON m.module_id=p.processor
             WHERE m.role IS DISTINCT FROM 'processor' OR p.enabled<>(cardinality(p.approved_inputs)>0))
         OR EXISTS (SELECT 1 FROM app_access a LEFT JOIN module_roles m USING (module_id)
@@ -179,7 +193,8 @@ def _verify_upgrade(
     if conn.execute("""SELECT 1 FROM (VALUES
         ('sessions','users'), ('raw_data','users'), ('records','users'), ('records','record_formats'),
         ('processor_access','users'), ('processing_tasks','processor_access'),
-        ('processing_requests','processing_tasks'), ('app_access','users'), ('app_access','module_roles')
+        ('processing_requests','processing_tasks'), ('app_access','users'), ('app_access','module_roles'),
+        ('module_settings','users'), ('module_settings','module_roles')
         ) AS expected(child,parent) WHERE NOT EXISTS (
            SELECT 1 FROM pg_catalog.pg_constraint WHERE contype='f' AND convalidated
            AND conrelid=to_regclass(child) AND confrelid=to_regclass(parent)) LIMIT 1""").fetchone():
@@ -202,6 +217,14 @@ def _upgrade(conn: psycopg.Connection[DictRow], db: Database, version: int) -> N
         conn.execute(
             "LOCK TABLE module_installations,module_access,used_deliveries IN ACCESS EXCLUSIVE MODE NOWAIT"
         )
+    if version == 5:
+        conn.execute(
+            "LOCK TABLE module_roles,app_access IN ACCESS EXCLUSIVE MODE NOWAIT"
+        )
+        if conn.execute(
+            "SELECT 1 FROM processing_tasks WHERE status IN ('queued','running') LIMIT 1"
+        ).fetchone():
+            raise ValueError("pending processor tasks")
     if version == 1:
         _upgrade_v1(conn, db)
     if version < 3:
@@ -212,18 +235,20 @@ def _upgrade(conn: psycopg.Connection[DictRow], db: Database, version: int) -> N
         conn.execute(cast(LiteralString, sql))
         conn.execute("UPDATE ear_instance SET schema_version=4 WHERE singleton")
     before = _counts(conn)
-    if version >= 3:
+    if version in (3, 4):
         from .processing.consent_migration import migrate_processor_grants
         from .processing.live_tasks import migrate_live_tasks
 
         migrate_processor_grants(conn)
         migrate_live_tasks(conn)
-    _install_modules(conn)
-    migrate_roles(conn, from_v4=version >= 3)
+    if version < 5:
+        _install_modules(conn)
+        migrate_roles(conn, from_v4=version >= 3)
+    _install_settings(conn)
     conn.execute(
         "UPDATE ear_instance SET schema_version=%s WHERE singleton", (SCHEMA_VERSION,)
     )
-    _verify_upgrade(conn, db, before)
+    _verify_upgrade(conn, db, before, version)
 
 
 def open_database(
@@ -265,6 +290,7 @@ def open_database(
             _install_records(conn)
             _install_processing(conn)
             _install_modules(conn)
+            _install_settings(conn)
             instance_id = uuid7()
             conn.execute(
                 "INSERT INTO ear_instance (schema_version, instance_id, cursor_key) VALUES (%s, %s, %s)",
@@ -291,7 +317,7 @@ def open_database(
             )
         row = conn.execute("SELECT * FROM ear_instance WHERE singleton").fetchone()
         if row is None or row["schema_version"] not in (
-            (1, 2, 3, 4, SCHEMA_VERSION) if upgrade else (SCHEMA_VERSION,)
+            (1, 2, 3, 4, 5, SCHEMA_VERSION) if upgrade else (SCHEMA_VERSION,)
         ):
             raise ValueError("实例未初始化或数据库版本不匹配")
         if row["instance_id"].version != 7 or len(row["cursor_key"]) != 32:

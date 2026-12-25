@@ -58,7 +58,7 @@ def main() -> None:
             and p["caller"]["module"] == "ear.core.main"
             and p["caller"]["instance"]
             and p["service"] == "ear.processor"
-            and p["version"] == "1.0"
+            and p["version"] == "2.0"
             and p["method"] == "describe"
             and p["arguments"] == {}
         ):

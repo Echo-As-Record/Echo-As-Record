@@ -12,10 +12,11 @@ from pydantic import Field
 from tenon_sdk import Binding
 
 from ..gateway.ui import validate_pages
-from .models import Export, Object, Permission, Scope, StrictModel, Variant
+from .models import Export, Object, Permission, Scope, Variant
+from .settings import WithSettings
 
 
-class AppDescription(StrictModel):
+class AppDescription(WithSettings):
     pages: dict[str, Object]
     exports: list[Export]
     requested_permissions: list[Permission] = Field(max_length=6)

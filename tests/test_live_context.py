@@ -1,4 +1,4 @@
-"""2.0 任务通道不接受旧版证明或外部提供的账号/原件选择器。"""
+"""3.0 任务通道不接受旧版证明或外部提供的账号/原件选择器。"""
 
 import asyncio
 from unittest import IsolatedAsyncioTestCase, mock
@@ -23,7 +23,7 @@ class ContextContractTest(IsolatedAsyncioTestCase):
                 "bindings": [
                     {
                         "id": candidate.binding.id,
-                        "version": "1.0",
+                        "version": "2.0",
                         "provider": NAME,
                         "provider_version": "2.0.0",
                     }
@@ -48,59 +48,43 @@ class ContextContractTest(IsolatedAsyncioTestCase):
     def frame(self, method: str, **args: object) -> Frame:
         return {
             "service": "ear.task_context",
-            "version": "2.0",
+            "version": "3.0",
             "method": method,
             "caller": self.caller,
             "arguments": args,
         }
 
-    async def test_accept_once_only_from_correct_binding_and_no_extra_fields(
-        self,
-    ) -> None:
-        accept = self.frame("accept", ticket=self.ctx.ticket)
-        for wrong in [
-            accept | {"version": "1.1"},
-            accept | {"caller": self.caller | {"module": "lab.other.main"}},
-            self.frame("accept", ticket=self.ctx.ticket, proof="0" * 64),
-            self.frame("accept", ticket=self.ctx.ticket, user_id=1),
-            self.frame("accept", ticket="changed"),
-        ]:
+    async def test_only_first_valid_callback_pins_instance(self) -> None:
+        ctx = self.ctx
+        ctx.started.set()
+        first = self.frame("open", handle=ctx.handle)
+        for wrong in (
+            first | {"version": "2.0"},
+            first | {"caller": self.caller | {"module": "lab.other.main"}},
+            self.frame("accept", ticket="old"),
+            self.frame("check", handle=ctx.handle),
+            self.frame("heartbeat", handle=ctx.handle),
+            self.frame("open", handle=ctx.handle, user_id=1),
+            self.frame("open", handle="wrong"),
+        ):
             with self.assertRaises(Rejected):
-                await self.ctx.invoke(wrong)
-        fields = await self.ctx.invoke(accept)
-        self.assertEqual(
-            set(fields),
-            {
-                "handle",
-                "file_size_bytes",
-                "type",
-                "format",
-                "media_type",
-                "started_at",
-                "ended_at",
-                "timezone",
-            },
-        )
+                await ctx.invoke(wrong)
+            self.assertIsNone(ctx.instance)
+        await ctx.invoke(first)
+        self.assertEqual(ctx.instance, self.caller["instance"])
+        failure = self.frame("fail", handle=ctx.handle, reason="interrupted")
         with self.assertRaises(Rejected):
-            await self.ctx.invoke(accept)
-        self.ctx.started.set()
-        check = self.frame("check", handle=fields["handle"])
-        self.assertEqual(await self.ctx.invoke(check), {})
-        with self.assertRaises(Rejected):
-            await self.ctx.invoke(
-                check | {"caller": self.caller | {"instance": "different"}}
-            )
+            await ctx.invoke(failure | {"caller": self.caller | {"instance": "other"}})
         self.valid = False
         with self.assertRaises(Rejected):
-            await self.ctx.invoke(check)
+            await ctx.invoke(failure)
 
-    async def test_reject_closes_outstanding_window_and_refuses_late_traffic(
+    async def test_reject_closes_outstanding_stream_and_refuses_late_traffic(
         self,
     ) -> None:
-        await self.ctx.invoke(self.frame("accept", ticket=self.ctx.ticket))
         self.ctx.started.set()
-        await self.ctx.invoke(self.frame("next", handle=self.ctx.handle, offset=0))
-        self.assertIsNotNone(self.ctx.window)
+        await self.ctx.invoke(self.frame("open", handle=self.ctx.handle))
+        self.assertIsNotNone(self.ctx.stream_key)
         self.assertEqual(
             await self.ctx.invoke(
                 self.frame(
@@ -112,12 +96,11 @@ class ContextContractTest(IsolatedAsyncioTestCase):
             ),
             {"received": True},
         )
-        self.assertIsNone(self.ctx.window)
+        self.assertIsNone(self.ctx.stream_key)
         with self.assertRaises(Rejected):
-            await self.ctx.invoke(self.frame("check", handle=self.ctx.handle))
+            await self.ctx.invoke(self.frame("open", handle=self.ctx.handle))
 
     async def test_rejection_cannot_smuggle_rows(self) -> None:
-        await self.ctx.invoke(self.frame("accept", ticket=self.ctx.ticket))
         self.ctx.started.set()
         with self.assertRaises(Rejected):
             await self.ctx.invoke(

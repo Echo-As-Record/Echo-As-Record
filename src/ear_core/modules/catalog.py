@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from uuid import UUID
 
 from psycopg import Error as DatabaseError
@@ -21,12 +21,14 @@ from .access import (
     UNAVAILABLE,
     Access,
     admit,
+    call_snapshot,
     change_policy,
     policies,
     policy,
 )
 from .description import Application, parse_app
 from .models import AccessChange, AppGrant, AppModule, Object
+from .settings import Target, Values
 
 __all__ = ["STALE_POLICY", "AppDirectory", "Entry"]
 
@@ -64,6 +66,7 @@ class Entry:
     app: Application
     module: AppModule
     subject: UUID | None
+    settings: Values | None = field(default=None, repr=False)
 
     def require(self, revision: str) -> None:
         if self.app.revision != revision:
@@ -106,6 +109,12 @@ class AppDirectory:
 
     def contains(self, name: str) -> bool:
         return self._get(name) is not None
+
+    def settings_target(self, name: str) -> Target | None:
+        app = self._get(name)
+        if not app or app.description.settings is None:
+            return None
+        return Target(name, "app", app.generation, app.description.settings)
 
     def current(self, app: Application) -> bool:
         # 每次准入构造新对象。即使同一绑定和指纹在短暂角色冲突后恢复，也不是原运行代。
@@ -237,14 +246,27 @@ class AppDirectory:
     async def revoke(self, user: int, name: str, revision: str) -> None:
         await asyncio.to_thread(change_policy, self._db, user, name, revision)
 
-    async def lookup(self, user: int, name: str, session: bytes | None = None) -> Entry:
+    async def lookup(
+        self,
+        user: int,
+        name: str,
+        session: bytes | None = None,
+        *,
+        with_settings: bool = False,
+    ) -> Entry:
         app = self._get(name)
         if app is None:
             raise ApiError(UNAVAILABLE)
-        row = await asyncio.to_thread(policy, self._db, user, name, session)
+        if with_settings and app.description.settings is not None:
+            row, settings = await asyncio.to_thread(
+                call_snapshot, self._db, user, name, session, app.description.settings
+            )
+        else:
+            row = await asyncio.to_thread(policy, self._db, user, name, session)
+            settings = None
         if self._get(name) is not app:
             raise ApiError(UNAVAILABLE)
-        return Entry(app, row.project(self._db, user, app), row.subject)
+        return Entry(app, row.project(self._db, user, app), row.subject, settings)
 
     async def resource(
         self, user: int, name: str, revision: str, key: str

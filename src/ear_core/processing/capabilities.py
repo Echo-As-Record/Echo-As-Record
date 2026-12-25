@@ -6,17 +6,18 @@ from uuid import UUID, uuid7
 
 from psycopg import Connection
 from psycopg.rows import DictRow
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
 from tenon_sdk import Binding
 
 from src.tenon_rpc import Link, Rejected
 
+from ..modules.settings import WithSettings
 from ..records.storage import register_format
 from .declarations import FormatDefinition, InputRule, OutputRule, ProcessorSpec
 from .registry import RETIRED
 
 PROCESSOR_SERVICE = "ear.processor"
-PROCESSOR_VERSION = "1.0"
+PROCESSOR_VERSION = "2.0"
 ROLE_SERVICES = {
     PROCESSOR_SERVICE: "processor",
     "ear.collector": "collector",
@@ -31,7 +32,7 @@ def role_for(services: set[str]) -> str | None:
     return next(iter(roles), None)
 
 
-class ProcessorDescription(BaseModel):
+class ProcessorDescription(WithSettings):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
     inputs: list[InputRule] = Field(min_length=1, max_length=128)
@@ -104,8 +105,8 @@ def processor_bindings(link: Link) -> dict[str, Binding]:
             role = role_for(services[provider])
         except ValueError:
             continue  # 拒绝冲突提供者，不能使同一服务的其他模块下线。
-        # SDK 已验证两段式版本；1.0 是此主版本最低要求。真正调用仍由 Link 精确选目标。
-        if role == "processor" and binding.version.startswith("1."):
+        # SDK 已验证两段式版本；2.0 是此主版本最低要求。真正调用仍由 Link 精确选目标。
+        if role == "processor" and binding.version.startswith("2."):
             result[provider] = binding
     return result
 

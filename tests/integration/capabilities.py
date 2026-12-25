@@ -42,10 +42,10 @@ version = "0.0.1"
 protocol = "1.0"
 command = ["./run"]
 [modules.provides]
-"ear.task_context" = ["2.0"]
+"ear.task_context" = ["3.0"]
 [[modules.requires]]
 service = "ear.processor"
-version = "1.0"
+version = "2.0"
 optional = true
 [[modules.requires]]
 service = "ear.app"
@@ -199,7 +199,7 @@ def exercise(root: Path, binary: Path, dsn: str) -> None:
             offset, first = observation(log, offset, 1)
             (item,) = first.values()
             assert item["module"] == PROVIDER and item["name"] == "合成计数"
-            assert (item["version"], item["service_version"]) == ("1.2.3+test", "1.0")
+            assert (item["version"], item["service_version"]) == ("1.2.3+test", "2.0")
             description = parse_description(item["description"])
             assert description.spec.allows("reading", "lab.reading.v1", "computed")
             with db.connect() as conn:

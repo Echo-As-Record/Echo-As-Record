@@ -6,6 +6,8 @@ from ..raw_data.models import RawData
 from .declarations import InputRule, OutputRule, ProcessorSpec
 
 TASK_SERVICE = "ear.task_context"
+TASK_VERSION = "3.0"
+MAX_ATTEMPT = 30 * 60
 
 
 @dataclass(frozen=True)

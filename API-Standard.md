@@ -1,10 +1,10 @@
 # Ear HTTP API 设计规范
 
-适用于 Ear 服务端、EarRecorder 和 EAR Desktop。本分支 Core `0.10.0` 默认只提供开发协议 `dev0-2`，不是现网部署声明。**EarRecorder 与 EAR Desktop 均完成兼容性验收后，才安排现网切换。**
+适用于 Ear 服务端、EarRecorder 和 EAR Desktop。本分支 Core `0.11.0` 默认只提供开发协议 `dev0-2`，不是现网部署声明。**EarRecorder 与 EAR Desktop 均完成兼容性验收后，才安排现网切换。**
 
 **本分支实现范围：** `normal` 已提供注册、登录、当前用户、退出、原始数据上传、列表、详情和下载，以及[记录查询、修改和删除](#记录)。[处理任务](#处理任务)和[功能模块与应用](#功能模块与应用)按在线模块与本人授权分别管理；原始数据删除和个人数据迁移尚未开放。未配置存储的 `mock` 实例只提供健康检查、服务信息及同版契约，业务请求返回 `503 storage-not-configured`，不能用于实测业务。示例中的共享 `instance_id` 仅用于 `mock`。具体接口、字段和示例见[目标实例的 OpenAPI](CONTRIBUTING.md#查阅-api)。各端按[跨端接口契约](EAR-Engineering-Standard.md#跨端接口契约)引用本文和对应版本的接口定义；设计取舍见[决策记录](docs/DECISIONS.md)。
 
-[路径](#1-路径与命名) · [请求与响应](#2-请求与响应) · [错误](#3-错误处理) · [数据类型](#4-通用数据类型) · [原始数据](#原始数据公共模型) · [记录](#记录) · [处理任务](#处理任务) · [在线目录](#目录与授权) · [我的授权](#我的授权与离线撤销) · [应用调用](#应用调用及按需询问) · [列表查询](#5-列表查询) · [认证与权限](#6-身份认证与权限) · [可靠性](#7-可靠性与数据安全) · [兼容性](#8-接口演进与兼容性)
+[路径](#1-路径与命名) · [请求与响应](#2-请求与响应) · [错误](#3-错误处理) · [数据类型](#4-通用数据类型) · [原始数据](#原始数据公共模型) · [记录](#记录) · [处理任务](#处理任务) · [在线目录](#目录与授权) · [我的授权](#我的授权与离线撤销) · [个人设置](#模块个人设置) · [应用调用](#应用调用及按需询问) · [列表查询](#5-列表查询) · [认证与权限](#6-身份认证与权限) · [可靠性](#7-可靠性与数据安全) · [兼容性](#8-接口演进与兼容性)
 
 ## 1. 路径与命名
 
@@ -20,7 +20,7 @@
 ```json
 {
   "instance_id": "019f24f4-3000-7c9d-8cfe-0c28ea8fbc24",
-  "server_version": "0.10.0",
+  "server_version": "0.11.0",
   "api_versions": ["dev0-2"],
   "mode": "mock"
 }
@@ -33,9 +33,9 @@
 
 #### 旧客户端临时数据通道
 
-仅当管理员在 `normal` 实例显式开启 `server.legacy_data_api` 时，`api_versions` 同时列出 `dev0-2` 和 `dev0-1`。此时旧前缀**仅支持**账号与会话、原始数据、记录三组各 4 个操作（见 OpenAPI 中标为 deprecated 的路径）。这不是对旧协议全部能力的承诺，两版共用同一实例、令牌、权限、限额、收件事务和 v5 数据，旧端首次收件也遵循当前用户已有的处理器授权。重复上传不会再次派单。关闭开关后不会迁移或删除资料。
+仅当管理员在 `normal` 实例显式开启 `server.legacy_data_api` 时，`api_versions` 同时列出 `dev0-2` 和 `dev0-1`。此时旧前缀**仅支持**账号与会话、原始数据、记录三组各 4 个操作（见 OpenAPI 中标为 deprecated 的路径）。这不是对旧协议全部能力的承诺，两版共用同一实例、令牌、权限、限额、收件事务和 v6 数据，旧端首次收件也遵循当前用户已有的处理器授权。重复上传不会再次派单。关闭开关后不会迁移或删除资料。
 
-旧版模块、安装查询、授权、应用调用和处理任务均不提供，不重定向。旧客户端遇到目录 `404` 应停用应用入口，保留受保护的草稿和未决请求，不将其解释为用户已删除数据。新版客户端优先匹配 `dev0-2`，不要按请求自动降级。默认和 `mock` 不公布旧前缀。
+旧前缀不提供模块、安装查询、授权、个人业务设置、应用调用和处理任务，不重定向。旧客户端遇到目录 `404` 应停用应用入口，保留受保护的草稿和未决请求，不将其解释为用户已删除数据。新版客户端优先匹配 `dev0-2`，不要按请求自动降级。默认和 `mock` 不公布旧前缀。
 
 ## 2. 请求与响应
 
@@ -227,7 +227,7 @@
   "revision": "019b0000-0000-7000-8000-000000000002",
   "raw_data_id": "019b0000-0000-7000-8000-000000000003",
   "producer": "ear.core.main",
-  "producer_version": "0.10.0",
+  "producer_version": "0.11.0",
   "processing_id": null,
   "type": "base",
   "evidence": "observed",
@@ -328,7 +328,7 @@ Content-Type: application/json
   "id": "019b0000-0000-7000-8000-000000000013",
   "raw_data_id": "019b0000-0000-7000-8000-000000000012",
   "processor": "example.text_count.main",
-  "processor_version": "0.2.0",
+  "processor_version": "0.3.0",
   "status": "rejected",
   "attempts": 1,
   "result_count": null,
@@ -351,7 +351,7 @@ Content-Type: application/json
 
 `rejection.reason` 是模块定义的稳定短码，1–64 个 ASCII 字符，小写字母开头，其余为小写字母或数字，可用单个连字符或下划线分段。`rejection.message` 是 1–256 字符的非空白、单行公开说明，按纯文本展示，不解析成指令。`failure` 是执行分类，如 `interrupted`、`source-unavailable`、`processor-failed`、`invalid-result`。**按状态判断**，不能以短码是否相同来区分打回与失败。未知值保留原批次供核对，不当作成功。
 
-服务失联时，未领取项取消，运行中未提交项按 `failed`、`failure=interrupted` 收尾。本人撤权取消尚未提交的排队和运行任务。已提交终态不会因断线、撤权或重启而重写。暂存分块不可直接查询；失败、取消和打回不发布部分记录。`result_count` 不含基础记录，不随后续修改或删除变化。用 `GET /records?processing_id=…` 分页查看该批次当前剩余的记录。
+服务失联时，未领取项取消，运行中未提交项按 `failed`、`failure=interrupted` 收尾。**本人撤权仅取消尚未领取的排队项。** `running` 从 Core 领取事务提交起算，包括等待处理器应答的时间；这些尝试可在原范围和期限内读完输入、完成计算并发布。重试和新处理都必须重新取得资格。已提交终态不会因断线、撤权或重启而重写。处理器逐条提交的候选不可直接查询；失败、取消和打回不发布部分记录。`result_count` 不含基础记录，不随后续修改或删除变化。用 `GET /records?processing_id=…` 分页查看该批次当前剩余的记录。
 
 ### 功能模块与应用
 
@@ -367,12 +367,52 @@ Content-Type: application/json
 | `PUT /users/me/module-grants/{module_id}` | `200`，直接返回更新后的在线项。请求体按该项角色选择，不提交 `role`。 |
 | `GET /users/me/module-grants` | `200`，`grants` 数组，列出本人保留的授权，包括已离线模块。 |
 | `DELETE /users/me/module-grants/{module_id}?base_policy_revision=…` | `204`，无响应体。使用授权列表中的修订，模块离线也能撤销。 |
+| `GET /users/me/module-settings/{module_id}` | `200`，本人对该在线模块的完整有效设置、设置声明和独立修订。 |
+| `PUT /users/me/module-settings/{module_id}` | `200`，全量替换后返回同一结构。不改变授权。 |
 | `GET /modules/{module_id}/resources/{app_revision}/{key}` | `200`，指定在线 App 的 JSON 页面或 PNG 图标。 |
 | `POST /app-calls` | `200` 直接返回业务对象；`202` 只代表应用接受任务。 |
 
 `module_id` 是条目 `id` 的完整三段式名称，不是 UUID。在线项有 `name`、`version`（模块软件版本）和可选说明 `description`。列表可为空；未连接 Tenon 的独立 Core 没有在线功能，仍可查询本人历史和已有授权。离线不等于撤权，目录消失时应停止调用，不能从客户端缓存推定可用。
 
-`policy_revision` 是不透明的 64 位小写十六进制字符串，只按相等比较，不是时间戳或 UUID。**在线项的修订用于批准和手工派单，授权项的修订仅用于撤销**。同账号、同模块的两种值也不可混用。服务重新绑定后必须重新读取在线项，即使显示名和版本没变。`PUT` 使用 UTF-8 JSON，最多 16 KiB，提交在线项修订为 `base_policy_revision`。超时或 `409 policy-conflict` 时重新读取，不自动套用新修订覆盖；`503 service-unavailable` 时先刷新在线目录。
+`policy_revision` 是不透明的 64 位小写十六进制字符串，只按相等比较，不是时间戳或 UUID。**在线项的修订用于批准和手工派单，授权项的修订仅用于撤销**。同账号、同模块的两种值也不可混用。服务重新绑定后必须重新读取在线项，即使显示名和版本没变。授权 `PUT` 使用 UTF-8 JSON，最多 16 KiB，提交在线项修订为 `base_policy_revision`。超时或 `409 policy-conflict` 时重新读取，不自动套用新修订覆盖；`503 service-unavailable` 时先刷新在线目录。
+
+#### 模块个人设置
+
+在线处理器和 App 声明支持设置时，`GET /modules` 的对应项及授权成功返回的在线项附 `has_settings: true`；不支持则省略。目录和我的授权列表不返回设置值或声明。仅在线时可以操作，**本人在启用或授权前即可配置**。设置按实例、账号和完整模块 ID 隔离，不能授予权限、改变处理器的输入授权或触发重算，也不能用来传递凭据。停用、撤权、离线和同声明重启均保留设置。
+
+`GET /users/me/module-settings/{module_id}` 示例（以下为合成值）：
+
+```json
+{
+  "id": "lab.sound.main",
+  "settings_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "threshold": {"type":"number","title":"阈值","minimum":0,"maximum":1,"default":0.5},
+      "minimum_duration_ms": {"type":"integer","title":"最短持续时间","description":"毫秒","minimum":0,"default":200},
+      "category_filter": {"type":"string","title":"类别","enum":["all","exclude_speech"],"default":"all"}
+    }
+  },
+  "settings": {"threshold":0.5,"minimum_duration_ms":200,"category_filter":"all"},
+  "settings_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+}
+```
+
+`settings_schema` 是[受限的平面 JSON Schema](docs/development/role-services.md#个人业务设置声明)。每项必须有类型、标题和默认值。客户端按 `boolean`、`integer`、`number`、`string`、枚举和边界展示控件，标题与说明均按纯文本处理。未保存时 `settings` 是全部默认值。新准入的声明发生变化（含改变默认值、标题或撤下声明）时旧设置整份失效；不按同名字段推测兼容性，恢复旧声明也不自动恢复旧值。
+
+`PUT /users/me/module-settings/{module_id}` 使用 UTF-8 `application/json`，请求不超过 16 KiB。以下两个字段必填，`settings` 为**完整替换**，紧凑 UTF-8 JSON 不超过 8 KiB；不允许缺项、额外项、重复键、嵌套、`null`、非有限数或类型转换。若要恢复默认值，提交依据当前声明构造的完整默认对象。
+
+```json
+{
+  "base_settings_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "settings": {"threshold":0.7,"minimum_duration_ms":300,"category_filter":"exclude_speech"}
+}
+```
+
+成功返回与 GET 相同的四个字段，含新 `settings_revision`。这是绑定当前账号、模块、声明和准入代的 64 位小写十六进制字符串，不能代替授权、应用契约或文档修订。提交时使用上次读取的原值；首次写入也检查修订。同修订并发提交至多一个成功。`409 settings-conflict` 或超时先重读再由用户决定，不自动覆盖。`404 not-found` 表示在线模块没有设置声明，`503 service-unavailable` 表示模块不可用；无效字段或值返回 `422 validation-error`，重复键返回 `400 invalid-json`。不要将设置值放进 URL、日志、其他用户的缓存或授权请求。
+
+设置在处理器**领取**时取快照（含显式重试），在 App **每次业务调用**时取快照。保存不会改动已领取任务、已交付调用或历史结果。设置与授权的生效时点彼此独立。
 
 #### 处理器声明与输入确认
 
@@ -382,7 +422,7 @@ Content-Type: application/json
 {
   "modules": [{
     "id": "example.text_count.main", "role": "processor",
-    "name": "文本字符统计", "version": "0.2.0", "description": "统计短文本中的字符数",
+    "name": "文本字符统计", "version": "0.3.0", "description": "统计短文本中的字符数",
     "inputs": [{"type":"text_note", "unformatted":true, "media_types":["text/plain"]}],
     "outputs": [{"type":"character_count", "evidence":"computed"}],
     "granted_inputs": [], "input_confirmation_required": true,
@@ -429,7 +469,7 @@ Content-Type: application/json
 
 - 处理器项只在本人仍有输入授权时出现，`granted_inputs` 表示保留的授权上限。App 启用或仍保留权限时出现，即使 `enabled=false`。`granted_scopes` 是已批准的完整外发范围，离线时仍可查看。不能从在线目录缺项推断用户曾撤销授权。
 - 撤销前向用户说明影响。把授权列表中该项的 `policy_revision` 原样放入 **查询参数** `base_policy_revision`，不传请求体。`404 not-found` 表示无可撤销的本人授权，`409 policy-conflict` 表示修订已变化；超时或冲突后重读授权列表，不用新修订自动重试。
-- 撤销会清空该模块本人权限：处理器失去输入授权，App 停用并清空权限及外发范围，旧资格不能再发起受保护操作。不会删除原件、记录、任务历史或应用私有分区，也不代表卸载模块。已合法交付的数据不能追回。
+- 撤销会清空该模块本人权限：处理器不能再开始新任务，已领取的尝试仍可产生记录（详见[处理任务](#处理任务)）；App 停用并清空权限及外发范围，旧资格不能再发起新的受保护操作。不会删除原件、记录、任务历史或应用私有分区，也不代表卸载模块。已合法交付的数据不能追回。
 
 #### 应用授权与资源
 
@@ -438,7 +478,7 @@ Content-Type: application/json
 | 字段 | 客户端含义 |
 |---|---|
 | `enabled` | 本人是否启用；目录仅含在线项，启用不代表批准任何额外能力。 |
-| `app_revision` | 稳定的契约指纹，64 个小写十六进制字符。模块 ID、软件版本、页面、图标、导出、权限或外发声明不同会改变指纹；同内容重启不变。仅作相等比较及资源、调用选择，不是运行资格、用户授权或文档修订。 |
+| `app_revision` | 稳定的契约指纹，64 个小写十六进制字符。模块 ID、软件版本、页面、图标、导出、权限、外发声明或设置声明不同会改变指纹；个人设置值不参与，同内容重启不变。仅作相等比较及资源、调用选择，不是运行资格、用户授权或文档修订。 |
 | `ui`、`icon` | 页面变体到 `schema_version`、`requires` 的映射；`icon` 表示是否有图标。 |
 | `exports` | 逻辑 `service`、`version`、`methods`、方法到操作槽的 `slots`、按方法声明额外要求的 `needs`。与模块软件版本分开解释，不用于选择宿主服务。 |
 | `requested_permissions`、`egress_scopes` | 应用声明的权限和外发上限。每项外发范围有 `id`、`target`、`purpose`、`categories`，分别是标识、目标、用途和数据类别。 |
@@ -484,7 +524,9 @@ Content-Type: application/json
 
 以在线项的 `id` 和 `app_revision` 请求资源。`key=icon` 在启用前也可读取；页面须启用。按平台优先选择已声明的 `desktop` 或 `phone`，未声明才用 `default`。未提供的资源返回 `404`。遇到修订变化、权限错误或不支持的页面能力时不要换变体绕过；重新核对目录，保留草稿。见[应用页面与服务](docs/development/apps.md)。
 
-草稿按实例、账号、模块 ID、页面和业务对象（如日期）查找，另存契约指纹与文档修订。重新连接后先核对当前授权、页面和业务修订。指纹不变也不允许复用旧授权表单、临时上下文或盲目重放写请求。身份关联不明或格式不兼容时保留并锁定原稿，不能按名称或日期自动归并。撤权和退出后禁止继续展示受保护内容。
+`requires` 包含 `readonly_list` 的日期列表只展示查询结果，不建立草稿，不提供编辑、生成、保存或删除操作。客户端不认识该能力时不加载页面，也不退回其他变体绕过限制。见[只读日期列表](docs/development/apps.md#只读日期列表)。
+
+可编辑页面的草稿按实例、账号、模块 ID、页面和业务对象（如日期）查找，另存契约指纹与文档修订。重新连接后先核对当前授权、页面和业务修订。指纹不变也不允许复用旧授权表单、临时上下文或盲目重放写请求。身份关联不明或格式不兼容时保留并锁定原稿，不能按名称或日期自动归并。撤权和退出后禁止继续展示受保护内容。
 
 #### 应用调用及按需询问
 
@@ -502,7 +544,7 @@ Content-Type: application/json
 }
 ```
 
-`arguments` 只放业务字段，嵌套对象也不能夹带账号、令牌、绑定或临时上下文。写入槽 `save`、`delete`、`generate` 需要 UUIDv7 `request_id`；读取槽 `index`、`load` 不接受它。应用内容的 `id` 和 `base_revision` 取自该应用文档或草稿，遵守其业务契约，不以 `app_revision` 或 `policy_revision` 替代。`202` 只表示已接手，按应用契约查询完成情况，不使用 Core 的处理器批次接口。网关不为所有应用提供统一的写入去重保证。
+`arguments` 只放业务字段，嵌套对象也不能夹带账号、令牌、绑定、模块设置或临时上下文。写入槽 `save`、`delete`、`generate` 需要 UUIDv7 `request_id`；读取槽 `index`、`load` 不接受它。应用内容的 `id` 和 `base_revision` 取自该应用文档或草稿，遵守其业务契约，不以 `app_revision` 或 `policy_revision` 替代。`202` 只表示已接手，按应用契约查询完成情况，不使用 Core 的处理器批次接口。网关不为所有应用提供统一的写入去重保证。
 
 **一次调用的授权边界**：Core 在交付前检查本人会话、目标应用和该方法所需权限。已准入的普通操作可完成，随后停用应用或收窄授权不会将这次操作改判为策略冲突；下一次业务调用和应用新发起的受保护请求须另行准入。原会话失效或运行代改变时不再交付响应；这不保证服务端未写入。客户端已切换账号、退出或得知撤权时丢弃迟到响应，锁定相应视图，不自动重发写入。
 
@@ -668,7 +710,7 @@ Content-Type: application/json
 
 ### 超时与重试
 
-超时表示结果未知。只有幂等或明确允许安全重试的操作才能自动重试，如 `GET` 和上述原件上传 `PUT`。模块授权的 `PUT` 或 `DELETE` 超时后先重读相应列表，不自动换修订。注册、登录等 `POST` 以及 `PATCH` 默认不自动重试。`DELETE` 的重复请求可能返回不同状态，按具体接口处理。
+超时表示结果未知。只有幂等或明确允许安全重试的操作才能自动重试，如 `GET` 和上述原件上传 `PUT`。模块授权和个人设置写入超时后先重读对应列表或设置，不自动换修订。注册、登录等 `POST` 以及 `PATCH` 默认不自动重试。`DELETE` 的重复请求可能返回不同状态，按具体接口处理。
 
 | 情况 | 客户端行为 |
 |---|---|

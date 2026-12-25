@@ -49,7 +49,7 @@ def select(view: Frame) -> str | None:
     if view["service"] != SERVICE:
         raise ValueError
     for entry in view["bindings"]:
-        if entry["provider"] == CORE and entry["version"].startswith("2."):
+        if entry["provider"] == CORE and entry["version"].startswith("3."):
             return entry["id"]
     return None
 
@@ -97,7 +97,7 @@ class Peer:
             or params["caller"]["module"] != CORE
             or not params["caller"]["instance"]
             or params["service"] != "ear.processor"
-            or params["version"] != "1.0"
+            or params["version"] != "2.0"
         ):
             send(id=key, error={"code": -32602, "message": "invalid request"})
             return
@@ -117,11 +117,11 @@ class Peer:
                 },
             )
             return
-        if params["method"] != "start" or set(args) != {"ticket"}:
+        if params["method"] != "start" or set(args) != {"handle", "input"}:
             send(id=key, error={"code": -32602, "message": "invalid request"})
             return
 
-        def call(method: str, args: Frame, **fields: int) -> Frame:
+        def call(method: str, args: Frame) -> Frame:
             if binding != self.binding:
                 raise Interrupted
             result = self.request(
@@ -131,16 +131,15 @@ class Peer:
                     "method": method,
                     "arguments": args,
                     "timeout_ms": 5000,
-                    **fields,
                 },
             )
             if binding != self.binding:
                 raise Interrupted
             return result
 
-        ctx = call("accept", {"ticket": args["ticket"]}, parent_id=key)
+        ctx = args["input"]
+        assert isinstance(args["handle"], str) and args["handle"]
         assert set(ctx) == {
-            "handle",
             "type",
             "format",
             "media_type",
@@ -155,7 +154,7 @@ class Peer:
             and ctx["media_type"] == "application/json"
         )
         send(id=key, result={"accepted": True})
-        auth = {"handle": ctx["handle"]}
+        auth = {"handle": args["handle"]}
         size = ctx["file_size_bytes"]
         if size > 128 * 1024:
             call(
@@ -166,15 +165,15 @@ class Peer:
             return
         data = b""
         if size:
-            window = call("next", auth | {"offset": 0})
-            if window["size"] != size or not re.fullmatch(
-                "ear-task-[a-f0-9]{32}", window["endpoint"]
+            channel = call("open", auth)
+            if channel["size"] != size or not re.fullmatch(
+                "ear-task-[a-f0-9]{32}", channel["endpoint"]
             ):
                 raise Interrupted
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
                 stream.settimeout(5)
-                stream.connect("\0" + window["endpoint"])
-                stream.sendall(bytes.fromhex(window["key"]))
+                stream.connect("\0" + channel["endpoint"])
+                stream.sendall(bytes.fromhex(channel["key"]))
                 with stream.makefile("rb") as reader:
                     data = reader.read(size + 1)
             if len(data) != size:
@@ -201,13 +200,15 @@ class Peer:
             }
             for text in values
         ]
+        for row in rows:
+            if call("emit", auth | {"record": row}) != {"received": True}:
+                raise Interrupted
         call(
             "complete",
             auth
             | {
                 "size": len(data),
                 "sha256": hashlib.sha256(data).hexdigest(),
-                "records": rows,
             },
         )
 

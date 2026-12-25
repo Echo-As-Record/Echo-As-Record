@@ -59,10 +59,10 @@ version="1.0.0"
 protocol="1.0"
 command=["./run"]
 [modules.provides]
-"ear.processor"=["1.0"]
+"ear.processor"=["2.0"]
 [[modules.requires]]
 service="ear.task_context"
-version="2.0"
+version="3.0"
 """)
     runner(root, "-S ./main.py")
 
@@ -189,7 +189,7 @@ def exercise(root: Path, tenon: Path, dsn: str) -> None:
                 failed = wait(c, put(c, invalid), "failed")
                 assert failed["failure"] == "invalid-result" and not rows(c, failed)
             print(
-                "真实 2.0 通道：跨窗口成功、账号隔离、错误回执、打回和部分结果回滚通过。",
+                "真实 3.0 通道：单流多块成功、账号隔离、错误回执、打回和部分结果回滚通过。",
                 flush=True,
             )
             data = rt / "data" / ID
@@ -235,7 +235,10 @@ def exercise(root: Path, tenon: Path, dsn: str) -> None:
                 ).status_code
                 == 204
             )
-            assert not rows(c, wait(c, held, "cancelled"))
+            assert not rows(c, wait(c, held, "running"))
+            (data / "held-go").touch()
+            assert len(rows(c, wait(c, held, "succeeded"))) == 1
+            assert latest(c, put(c, b"after revoke")) is None
         with running(cli) as host:
             host.wait(CORE, "Ready")
             assert c.get("/info").raise_for_status().json()["instance_id"] == str(

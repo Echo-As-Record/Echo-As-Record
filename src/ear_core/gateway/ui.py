@@ -28,6 +28,10 @@ _RESERVED = {
     "access_token",
     "instance_id",
     "policy_revision",
+    "settings",
+    "settings_schema",
+    "settings_revision",
+    "base_settings_revision",
     "granted_permissions",
     "granted_scope_ids",
     "granted_scopes",
@@ -253,12 +257,24 @@ def _exports(module: Object) -> dict[tuple[str, str, str], str]:
 def _semantics(page: Object, module: Object) -> None:
     calls, doc = page["calls"], page["document"]
     listing = page["content"][0]["content"][0]
-    fields = [f["bind"] for f in listing["edit"]]
-    _require(
-        len(fields) == len(set(fields))
-        and sorted(fields) == sorted(f["bind"] for f in listing["read"]),
-        "read and edit bindings must pair uniquely",
-    )
+    readonly = "readonly_list" in page["requires"]
+    fields = [f["bind"] for f in listing["read"]]
+    _require(len(set(fields)) == len(fields), "repeated binding")
+    if readonly:
+        _require(
+            set(calls) == {"load", "index"}
+            and not page["actions"]
+            and not listing["edit"]
+            and not listing["operations"],
+            "read-only page cannot mutate",
+        )
+    else:
+        _require(
+            "save" in calls
+            and bool(listing["operations"])
+            and sorted(fields) == sorted(f["bind"] for f in listing["edit"]),
+            "read and edit bindings must pair uniquely",
+        )
     key = listing.get("key", "id")
     protected = _PROTECTED | {key}
     _require(
@@ -269,7 +285,7 @@ def _semantics(page: Object, module: Object) -> None:
     column = doc["list_field"]
     date = next(iter(calls["load"]["arguments"]))
     _require(
-        listing["bind"] == "draft." + column
+        listing["bind"] == (doc["source"] + "." if readonly else "draft.") + column
         and column != date
         and not {column, date} & _PROTECTED,
         "invalid document fields",
@@ -279,7 +295,11 @@ def _semantics(page: Object, module: Object) -> None:
         generation == ("generation" in doc) and doc["source"] != doc.get("generation"),
         "generation binding mismatch",
     )
-    needs = {"dated_list", "editable_list", "protected_draft"}
+    needs = (
+        {"dated_list", "readonly_list"}
+        if readonly
+        else {"dated_list", "editable_list", "protected_draft"}
+    )
     if generation:
         needs.add("async_generation")
     if any(f["format"] == "markdown" for f in listing["read"]):
@@ -289,7 +309,12 @@ def _semantics(page: Object, module: Object) -> None:
     _strings([a["id"] for a in actions])
     intents = _strings([a["intent"] for a in actions])
     _require(
-        intents == {"edit", "discard"} | (calls.keys() - {"index", "load"}),
+        intents
+        == (
+            set()
+            if readonly
+            else {"edit", "discard"} | (calls.keys() - {"index", "load"})
+        ),
         "action/slot mismatch",
     )
     allowed = {"view.date", page["filters"][0]["marks"], doc["source"]}
@@ -327,7 +352,8 @@ def _semantics(page: Object, module: Object) -> None:
             )
             _require(args.get(date) == "view.date", "date source mismatch")
     _require(
-        calls["save"]["arguments"].get(column) == "draft.list", "list source mismatch"
+        readonly or calls["save"]["arguments"].get(column) == "draft.list",
+        "list source mismatch",
     )
 
 

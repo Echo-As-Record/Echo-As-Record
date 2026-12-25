@@ -14,11 +14,11 @@ from tests.support import DatabaseTest, new_test_database
 
 
 class DatabaseIdentityTest(DatabaseTest):
-    def test_fresh_database_has_only_online_v5_tables(self) -> None:
+    def test_fresh_database_has_only_online_v6_tables(self) -> None:
         with self.db.connect() as conn:
             self.assertEqual(
                 conn.execute("SELECT schema_version FROM ear_instance").fetchone(),
-                {"schema_version": 5},
+                {"schema_version": 6},
             )
             for absent in (
                 "module_installations",
@@ -33,6 +33,12 @@ class DatabaseIdentityTest(DatabaseTest):
                     {"relation": None},
                 )
             conn.execute("SELECT module_id, role FROM module_roles LIMIT 0")
+            self.assertEqual(
+                conn.execute(
+                    "SELECT module_id,user_id,revision,schema_hash,settings FROM module_settings"
+                ).fetchall(),
+                [],
+            )
             conn.execute(
                 "SELECT module_id,user_id,subject,policy_revision,enabled,permissions,approved_scopes FROM app_access LIMIT 0"
             )

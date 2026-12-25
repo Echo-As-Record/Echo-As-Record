@@ -55,10 +55,10 @@ version = "1.0.0"
 protocol = "1.0"
 command = ["./run"]
 [modules.provides]
-"ear.processor" = ["1.0"]
+"ear.processor" = ["2.0"]
 [[modules.requires]]
 service = "ear.task_context"
-version = "2.0"
+version = "3.0"
 optional = false
 ''')
     return source
@@ -148,7 +148,7 @@ def check_staged(c: httpx2.Client, other: httpx2.Client, folder: Path) -> str:
             "processor-failed" if value == b"stage-fail" else "invalid-result"
         ) and not rows(c, failed)
     print(
-        "6 块 240 条分批提交，中途不可见；重复块去重，末块失败、冲突、缺块和混用整批拒绝。",
+        "240 条逐条交付，中途不可见；错误字段、无效候选、缺回执、混用旧协议均整批拒绝。",
         flush=True,
     )
     return path
@@ -232,7 +232,7 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
                     "next_cursor": None,
                 }
                 print(
-                    "未获准、未授权不派单；同名提供者不接管。跨窗口读取与账号隔离通过。",
+                    "未获准、未授权不派单；同名提供者不接管。单流多块读取与账号隔离通过。",
                     flush=True,
                 )
                 processor_access(c, SECOND, True)
@@ -269,14 +269,47 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
                 processor_access(other, PRIMARY, True)
                 waiting = put(other, b"other-queued")
                 assert wait_task(other, waiting + PRIMARY, "queued")["attempts"] == 0
+                path_settings = f"{API}/users/me/module-settings/{PRIMARY}"
+                initial = c.get(path_settings).raise_for_status().json()
+                assert initial["settings"] == {"uppercase": False}
+                saved = (
+                    c.put(
+                        path_settings,
+                        json={
+                            "base_settings_revision": initial["settings_revision"],
+                            "settings": {"uppercase": True},
+                        },
+                    )
+                    .raise_for_status()
+                    .json()
+                )
+                assert other.get(path_settings).raise_for_status().json()[
+                    "settings"
+                ] == {"uppercase": False}
                 processor_access(c, PRIMARY, False)
-                cancelled = wait_task(c, held + PRIMARY, "cancelled")
-                assert not rows(c, cancelled)
+                assert not rows(c, wait_task(c, held + PRIMARY, "running"))
+                (folder / "held-go").touch()
+                finished = verify(c, held, PRIMARY, b"hold")
                 # 同一提供者下另一个账号已排队的任务不受本次撤权影响。
                 foreign = verify(other, waiting, PRIMARY, b"other-queued")
                 assert not rows(c, foreign)
                 processor_access(c, PRIMARY, True)
-                verify(c, put(c, b"re-enabled"), PRIMARY, b"re-enabled")
+                next_task = wait_task(c, put(c, b"re-enabled") + PRIMARY, "succeeded")
+                assert (
+                    rows(c, next_task)[0]["content"]
+                    == f"{PRIMARY}:{hashlib.sha256(b're-enabled').hexdigest().upper()}"
+                )
+                c.put(
+                    path_settings,
+                    json={
+                        "base_settings_revision": saved["settings_revision"],
+                        "settings": {"uppercase": False},
+                    },
+                ).raise_for_status()
+                print(
+                    "任务设置：原执行沿用旧值，撤权保留设置，重启用后下一任务取得新值，另一账号不受影响。",
+                    flush=True,
+                )
 
                 # 只失去一个提供者的绑定，另一个提供者仍可处理本人批准的新原件。
                 live = wait_module(c, PRIMARY)
@@ -306,7 +339,7 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
                 assert wait_task(c, dropped, "failed") == lost
                 assert wait_task(c, queued, "cancelled") == retired
                 print(
-                    "撤权仅取消本人任务；单个提供者失联，运行中断、排队取消，其他提供者独立可用。",
+                    "撤权不追溯执行中任务；单个提供者失联，运行中断、排队取消，其他提供者独立可用。",
                     flush=True,
                 )
                 interrupted = put(c, b"stage-stop") + PRIMARY
@@ -353,13 +386,16 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
                     and len(rows(c, retried)) == 1
                 )
                 print(
-                    "暂存中断不自动续算；同批次显式重试从第 0 块开始，只发布新尝试。",
+                    "暂存中断不自动续算；同批次显式重试从头读取并重新输出，只发布新尝试。",
                     flush=True,
                 )
                 assert verify(c, path, PRIMARY, large) == first
-                assert wait_task(c, held + PRIMARY, "cancelled") == cancelled
+                assert wait_task(c, held + PRIMARY, "succeeded") == finished
                 verify(c, put(c, b"after restart"), PRIMARY, b"after restart")
-                print("执行中停用取消，重新启用和宿主重启均不复活旧尝试。", flush=True)
+                print(
+                    "宿主停用中断在途任务，重新启用和宿主重启均不复活旧尝试。",
+                    flush=True,
+                )
     finally:
         for package in reversed(installed):
             manage("uninstall", package, "--cascade")

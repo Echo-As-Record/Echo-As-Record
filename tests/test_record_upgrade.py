@@ -130,7 +130,7 @@ class RecordUpgradeTest(TestCase):
                 [conn.execute(query).fetchall() for query in queries], before
             )
             self.assertEqual(
-                conn.execute("SELECT schema_version FROM ear_instance").fetchone(), (5,)
+                conn.execute("SELECT schema_version FROM ear_instance").fetchone(), (6,)
             )
             rows = conn.execute(
                 """SELECT user_id, raw_data_id, type, producer, evidence, processing_id,
@@ -260,7 +260,7 @@ class RecordUpgradeTest(TestCase):
                 self.assertNotEqual(policy["policy_revision"], rev)
             self.assertEqual(
                 conn.execute("SELECT schema_version FROM ear_instance").fetchone(),
-                {"schema_version": 5},
+                {"schema_version": 6},
             )
             self.assertEqual(
                 conn.execute(
@@ -281,6 +281,83 @@ class RecordUpgradeTest(TestCase):
                 conn.execute("SELECT * FROM processing_tasks").fetchall(),
                 [(*row, None, None, None) for row in before],
             )
+
+    def test_v5_explicit_upgrade_preserves_run_ids_receipts_and_grants(self) -> None:
+        task, revision = uuid7(), uuid7()
+        with psycopg.connect(self.dsn) as conn:
+            for name in ("records.sql", "processing.sql", "apps.sql"):
+                conn.execute(
+                    cast(LiteralString, (SQL_DIR / name).read_text(encoding="utf-8"))
+                )
+            conn.execute("UPDATE ear_instance SET schema_version=5")
+            conn.execute(
+                "INSERT INTO module_roles VALUES('lab.count.main','processor'),('lab.list.main','app')"
+            )
+            conn.execute(
+                "INSERT INTO app_access VALUES('lab.list.main',1,%s,%s,true,'{}','[]')",
+                (uuid7(), uuid7()),
+            )
+            conn.execute(
+                "INSERT INTO processor_access VALUES(1,'lab.count.main',true,%s,ARRAY['audio|*|*'])",
+                (revision,),
+            )
+            conn.execute(
+                """INSERT INTO processing_tasks(user_id,id,raw_data_id,processor,processor_version,policy_revision,run_id)
+                VALUES (1,%s,%s,'lab.count.main','1.0.0',%s,%s)""",
+                (task, self.raw_id, revision, uuid7()),
+            )
+            conn.execute(
+                "INSERT INTO processing_requests VALUES(1,%s,%s,false,%s)",
+                (uuid7(), task, revision),
+            )
+        with self.assertRaises(ValueError):
+            open_database(self.storage, self.base)
+        with self.assertRaisesRegex(ValueError, "pending"):
+            open_database(self.storage, self.base, upgrade=True)
+        queries: tuple[LiteralString, ...] = (
+            "SELECT * FROM app_access",
+            "SELECT * FROM processor_access",
+            "SELECT * FROM processing_tasks",
+            "SELECT * FROM processing_requests",
+        )
+        with psycopg.connect(self.dsn) as conn:
+            self.assertEqual(
+                conn.execute("SELECT status FROM processing_tasks").fetchone(),
+                ("queued",),
+            )
+            conn.execute(
+                "UPDATE processing_tasks SET status='succeeded',attempts=1,result_count=0"
+            )
+            conn.execute(
+                "ALTER TABLE ear_instance ADD CONSTRAINT stay_v5 CHECK (schema_version=5)"
+            )
+            before = [conn.execute(q).fetchall() for q in queries]
+        with self.assertRaises(psycopg.errors.CheckViolation):
+            open_database(self.storage, self.base, upgrade=True)
+        with psycopg.connect(self.dsn) as conn:
+            self.assertEqual(
+                conn.execute(
+                    "SELECT schema_version,to_regclass('module_settings') FROM ear_instance"
+                ).fetchone(),
+                (5, None),
+            )
+            self.assertEqual([conn.execute(q).fetchall() for q in queries], before)
+            conn.execute("ALTER TABLE ear_instance DROP CONSTRAINT stay_v5")
+        with psycopg.connect(self.dsn) as reader:
+            reader.execute("SELECT * FROM app_access")
+            with self.assertRaises(psycopg.errors.LockNotAvailable):
+                open_database(self.storage, self.base, upgrade=True)
+        db = open_database(self.storage, self.base, upgrade=True)
+        self.assertEqual(db.instance_id, self.instance)
+        self.assertEqual(open_database(self.storage, self.base, upgrade=True), db)
+        with psycopg.connect(self.dsn) as conn:
+            self.assertEqual(
+                conn.execute("SELECT schema_version FROM ear_instance").fetchone(), (6,)
+            )
+            self.assertEqual(
+                conn.execute("SELECT * FROM module_settings").fetchall(), []
+            )
+            self.assertEqual([conn.execute(q).fetchall() for q in queries], before)
 
     def test_live_reader_blocks_upgrade(self) -> None:
         with psycopg.connect(self.dsn) as reader:

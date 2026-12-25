@@ -16,7 +16,7 @@ async def main() -> None:
     previous: str | None = None
 
     def binding() -> str:
-        current = peer.select("ear.task_context", "ear.core.main", "2.0")
+        current = peer.select("ear.task_context", "ear.core.main", "3.0")
         if not current:
             raise ServiceError("interrupted")
         return current
@@ -24,7 +24,7 @@ async def main() -> None:
     async def start(config: Frame) -> None:
         assert not config and binding()
 
-    async def process(target: str, ctx: Frame) -> None:
+    async def process(target: str, ctx: Frame, uppercase: bool) -> None:
         nonlocal previous
         auth = {"handle": ctx["handle"]}
         assert set(ctx) == {
@@ -40,39 +40,46 @@ async def main() -> None:
         assert ctx["type"] == "imu"
         if previous:
             try:
-                await peer.call(target, "check", {"handle": previous})
+                await peer.call(target, "open", {"handle": previous})
             except RpcError:
                 pass
             else:
                 raise AssertionError("accepted stale context")
         previous = ctx["handle"]
-        assert await peer.call(target, "heartbeat", auth) == {}
         try:
-            await peer.call(
-                target, "next", auth | {"offset": 0, "raw_data_id": "other"}
-            )
+            await peer.call(target, "open", auth | {"raw_data_id": "other"})
         except RpcError:
             pass
         else:
             raise AssertionError("accepted a source selector")
-        pieces = bytearray()
-        while len(pieces) < ctx["file_size_bytes"]:
-            chunk = await peer.call(target, "next", auth | {"offset": len(pieces)})
-            assert set(chunk) == {"endpoint", "size", "key"}
-            assert 0 < chunk["size"] <= 1024 * 1024
-            async with asyncio.timeout(5):
+        # 只保存故障注入标记的短前缀，实际原件分块计算摘要。
+        size = ctx["file_size_bytes"]
+        digest = hashlib.sha256()
+        data = b""
+        if size:
+            channel = await peer.call(target, "open", auth)
+            assert (
+                set(channel) == {"endpoint", "size", "key"} and channel["size"] == size
+            )
+            async with asyncio.timeout(10):
                 reader, writer = await asyncio.open_unix_connection(
-                    "\0" + chunk["endpoint"]
+                    "\0" + channel["endpoint"]
                 )
                 try:
-                    writer.write(bytes.fromhex(chunk["key"]))
+                    writer.write(bytes.fromhex(channel["key"]))
                     await writer.drain()
-                    pieces.extend(await reader.readexactly(chunk["size"]))
+                    remaining = size
+                    while remaining:
+                        piece = await reader.read(min(remaining, 32767))
+                        assert piece
+                        digest.update(piece)
+                        if size <= 128:
+                            data += piece
+                        remaining -= len(piece)
                     assert not await reader.read(1)
                 finally:
                     writer.close()
                     await writer.wait_closed()
-        data = bytes(pieces)
         if data == b"reject":
             await peer.call(
                 target,
@@ -80,138 +87,83 @@ async def main() -> None:
                 auth | {"reason": "invalid-input", "message": "无法识别测试数据。"},
             )
             return
-        digest = hashlib.sha256(data).hexdigest()
+        checksum = digest.hexdigest()
         row: Frame = {
             "type": "digest",
             "started_at": ctx["started_at"],
             "ended_at": None,
             "evidence": "computed",
-            "content": f"{module}:{digest}",
+            "content": f"{module}:{checksum.upper() if uppercase else checksum}",
         }
-        if data.startswith(b"stage-") or data == b"hold":
-            folder = Path(peer.resources["data"])
 
-            async def append(index: int, records: list[Frame]) -> Frame:
-                part = auth | {"index": index, "records": records}
-                reply = await peer.call(target, "stage", part)
-                assert set(reply) == {"index", "count", "receipt"}
-                assert reply["index"] == index and reply["count"] == len(records)
-                return reply
+        async def emit(record: Frame) -> None:
+            assert await peer.call(target, "emit", auth | {"record": record}) == {
+                "received": True
+            }
 
-            async def wait_at(marker: str) -> bool:
-                (folder / marker).touch()
-                while not (folder / (marker + "-go")).exists():
-                    try:
-                        await peer.call(target, "check", auth)
-                    except RpcError:
-                        return False
-                    await asyncio.sleep(0.05)
-                return True
+        receipt = auth | {"size": size, "sha256": checksum}
+        folder = Path(peer.resources["data"])
 
+        async def wait_at(marker: str) -> None:
+            (folder / marker).touch()
+            while not (folder / (marker + "-go")).exists():
+                await asyncio.sleep(0.05)
+
+        try:
             if data == b"stage-large":
-                # 每帧在开发限额内，合计超过一个 Tenon 帧、100 条和单次提交上限。
-                block: Frame = {}
-                for index in range(6):
-                    group = [
-                        row | {"content": f"{index}:{i}:" + "x" * 9000}
-                        for i in range(40)
-                    ]
-                    block = await append(index, group)
-                    if index == 0:
-                        assert await append(0, group) == block
-                        if not await wait_at("staged"):
-                            return
-                sealed = auth | {
-                    "size": len(data),
-                    "sha256": digest,
-                    "chunks": 6,
-                    "count": 240,
-                    "receipt": block["receipt"],
-                }
-                assert await peer.call(target, "complete", sealed) == {"received": True}
-                return
-            first = await append(0, [row])
-            if data == b"stage-reject":
-                await peer.call(
-                    target,
-                    "reject",
-                    auth
-                    | {"reason": "unsupported-layout", "message": "不支持这种格式。"},
-                )
-                return
-            if data in (b"hold", b"stage-disconnect"):
-                await wait_at("held" if data == b"hold" else "detached")
-                return
-            if data == b"stage-stop":
-                if not (folder / "paused").exists():
-                    await wait_at("paused")
-                    return
-                assert await peer.call(
-                    target,
-                    "complete",
-                    auth
-                    | {
-                        "size": len(data),
-                        "sha256": digest,
-                        "chunks": 1,
-                        "count": 1,
-                        "receipt": first["receipt"],
-                    },
-                ) == {"received": True}
-                return
-            if data == b"stage-fail":
-                await peer.call(target, "fail", auth | {"reason": "processor-failed"})
-                return
-            try:
-                if data == b"stage-invalid":
-                    await append(1, [row, row | {"evidence": "inferred"}])
-                elif data == b"stage-conflict":
-                    await append(0, [row | {"content": "changed"}])
-                elif data == b"stage-gap":
-                    await append(2, [row])
-                elif data == b"stage-mixed":
+                for n in range(240):
+                    await emit(row | {"content": f"{n // 40}:{n % 40}:" + "x" * 9000})
+                    if n == 39:
+                        await wait_at("staged")
+            else:
+                await emit(row)
+                if data == b"stage-reject":
                     await peer.call(
                         target,
-                        "complete",
-                        auth | {"size": len(data), "sha256": digest, "records": [row]},
-                    )
-                else:
-                    await peer.call(
-                        target,
-                        "complete",
+                        "reject",
                         auth
                         | {
-                            "size": len(data),
-                            "sha256": digest,
-                            "chunks": 2,
-                            "count": 2,
-                            "receipt": first["receipt"],
+                            "reason": "unsupported-layout",
+                            "message": "不支持这种格式。",
                         },
                     )
-            except RpcError:
-                return
-            raise AssertionError("accepted a corrupt staged result")
-        records = [row]
-        if data == b"forged":
-            records.append(row | {"raw_data_id": "other"})
-        if data == b"mismatch":
-            records.append(row | {"evidence": "inferred"})
-        try:
-            receipt = await peer.call(
-                target,
-                "complete",
-                auth
-                | {
-                    "size": len(data) + int(data == b"bad-size"),
-                    "sha256": "0" * 64 if data == b"bad-digest" else digest,
-                    "records": records,
-                },
-            )
+                    return
+                if data == b"stage-disconnect":
+                    await wait_at("detached")
+                    return
+                if data == b"hold":
+                    await wait_at("held")
+                if data == b"stage-stop" and not (folder / "paused").exists():
+                    await wait_at("paused")
+                    return
+                if data == b"stage-fail":
+                    await peer.call(
+                        target, "fail", auth | {"reason": "processor-failed"}
+                    )
+                    return
+                if data in (b"stage-invalid", b"mismatch"):
+                    await emit(row | {"evidence": "inferred"})
+                if data == b"forged":
+                    await emit(row | {"raw_data_id": "other"})
+                if data == b"stage-gap":
+                    await peer.call(target, "emit", auth | {"index": 3, "record": row})
+                if data == b"stage-conflict":
+                    await peer.call(target, "emit", auth | {"records": [row]})
+                if data == b"stage-mixed":
+                    receipt["records"] = [row]
+                if data == b"stage-incomplete":
+                    receipt.pop("sha256")
+                if data == b"bad-size":
+                    receipt["size"] = size + 1
+                if data == b"bad-digest":
+                    receipt["sha256"] = "0" * 64
+            assert await peer.call(target, "complete", receipt) == {"received": True}
         except RpcError:
-            if data not in (b"bad-size", b"bad-digest"):
+            if not (
+                data.startswith(b"stage-")
+                or data in (b"bad-size", b"bad-digest", b"forged", b"mismatch")
+            ):
                 raise
-        else:
-            assert receipt == {"received": True}
 
     async def invoke(key: int, params: Frame) -> Frame:
         nonlocal job
@@ -219,38 +171,52 @@ async def main() -> None:
             params["caller"]["module"] != "ear.core.main"
             or not params["caller"]["instance"]
             or params["service"] != "ear.processor"
-            or params["version"] != "1.0"
+            or params["version"] != "2.0"
         ):
             raise ServiceError("invalid-input")
+        custom = module == "lab.digest.main"
         if params["method"] == "describe" and params["arguments"] == {}:
-            return {
+            desc: Frame = {
                 "inputs": [
                     {"type": "imu", "unformatted": True, "media_types": ["text/csv"]}
                 ],
                 "outputs": [{"type": "digest", "evidence": "computed"}],
                 "formats": [],
             }
-        if params["method"] != "start" or set(params["arguments"]) != {"ticket"}:
+            if custom:
+                desc["settings"] = {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "uppercase": {
+                            "type": "boolean",
+                            "title": "大写摘要",
+                            "default": False,
+                        }
+                    },
+                }
+            return desc
+        args = params["arguments"]
+        expected = {"handle", "input", "settings"} if custom else {"handle", "input"}
+        if params["method"] != "start" or set(args) != expected:
             raise ServiceError("invalid-input")
+        if custom:
+            assert (
+                set(args["settings"]) == {"uppercase"}
+                and type(args["settings"]["uppercase"]) is bool
+            )
         target = binding()
-        args = {"ticket": params["arguments"]["ticket"]}
-        for wrong in [args | {"raw_data_id": "other"}, {"ticket": "foreign"}]:
-            try:
-                await peer.call(target, "accept", wrong, parent=key)
-            except RpcError:
-                pass
-            else:
-                raise AssertionError("accepted extra fields or wrong ticket")
-        ctx = await peer.call(target, "accept", args, parent=key)
-        try:
-            await peer.call(target, "accept", args, parent=key)
-        except RpcError:
-            pass
-        else:
-            raise AssertionError("accepted a ticket twice")
         if job:
-            await asyncio.wait_for(job, 3)
-        job = asyncio.create_task(process(target, ctx))
+            if not job.done():
+                job.cancel()
+            await asyncio.gather(job, return_exceptions=True)
+        job = asyncio.create_task(
+            process(
+                target,
+                {"handle": args["handle"], **args["input"]},
+                custom and args["settings"]["uppercase"],
+            )
+        )
         return {"accepted": True}
 
     async def close() -> None:

@@ -42,7 +42,7 @@ def metadata(data: bytes) -> Frame:
 
 def candidate() -> DescribedProcessor:
     return DescribedProcessor(
-        Binding(str(uuid7()), NAME, "1.0", "1.0.0"),
+        Binding(str(uuid7()), NAME, "2.0", "1.0.0"),
         parse_description(
             {
                 "inputs": [
@@ -72,7 +72,7 @@ def make_lane(db: Database, runtime: Path) -> LiveLane:
                     "id": entry.binding.id,
                     "provider": NAME,
                     "provider_version": entry.binding.provider_version,
-                    "version": "1.0",
+                    "version": "2.0",
                 }
             ],
         }
@@ -81,24 +81,23 @@ def make_lane(db: Database, runtime: Path) -> LiveLane:
         db,
         link,
         entry,
-        lambda: link.select("ear.processor", NAME, "1.0") == entry.binding.id,
+        lambda: link.select("ear.processor", NAME, "2.0") == entry.binding.id,
     )
 
 
 def rpc(method: str, args: Frame, instance: str = "current") -> Frame:
     return {
         "service": TASK_SERVICE,
-        "version": "2.0",
+        "version": "3.0",
         "method": method,
         "caller": {"module": NAME, "instance": instance},
         "arguments": args,
     }
 
 
-async def accept(ctx: LiveContext) -> Frame:
-    reply = await ctx.invoke(rpc("accept", {"ticket": ctx.ticket}))
+def started(ctx: LiveContext) -> Frame:
     ctx.started.set()
-    return {"handle": reply["handle"]}
+    return {"handle": ctx.handle}
 
 
 class LiveCase(DatabaseTest):

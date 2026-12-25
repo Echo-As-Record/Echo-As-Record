@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Ear D3 review · dated-list profile 1 (proposal)",
+  "title": "Ear dated_list 1 · 可编辑与显式只读页面",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -64,7 +64,7 @@
       "items": {
         "$ref": "#/$defs/action"
       },
-      "minItems": 3,
+      "minItems": 0,
       "maxItems": 5
     },
     "document": {
@@ -97,8 +97,7 @@
       "additionalProperties": false,
       "required": [
         "index",
-        "load",
-        "save"
+        "load"
       ],
       "properties": {
         "index": {
@@ -206,8 +205,8 @@
         },
         "bind": {
           "type": "string",
-          "pattern": "^draft\\.[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
-          "maxLength": 70
+          "pattern": "^(?:draft|data\\.load\\.[a-z][a-z0-9]*(?:_[a-z0-9]+)*)\\.[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
+          "maxLength": 139
         },
         "key": {
           "type": "string",
@@ -227,7 +226,7 @@
           "items": {
             "$ref": "#/$defs/field"
           },
-          "minItems": 1,
+          "minItems": 0,
           "maxItems": 8
         },
         "operations": {
@@ -239,7 +238,7 @@
               "move"
             ]
           },
-          "minItems": 1,
+          "minItems": 0,
           "maxItems": 3,
           "uniqueItems": true
         }

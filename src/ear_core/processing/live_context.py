@@ -1,4 +1,4 @@
-"""ear.task_context 2.0：单次票据、绑定与授权共同决定输入和结果资格。"""
+"""ear.task_context 3.0：单次执行句柄、运行绑定与固定期限。"""
 
 import time
 from collections.abc import Callable
@@ -12,11 +12,12 @@ from ..raw_data.models import RawData
 from ..raw_data.storage import verified_file
 from .capabilities import DescribedProcessor
 from .consents import check_on_loop
-from .context import MAX_ATTEMPT, Transfer, blocking
+from .context import Transfer, blocking
 from .live_tasks import Attempt, LiveRun
 from .outcomes import Rejection, complete, reject
-from .staging import Candidates, Rows
-from .worker import validated_rows
+from .registry import MAX_ATTEMPT
+from .staging import Candidates
+from .worker import validate_record
 
 
 class LiveContext(Transfer[Attempt]):
@@ -28,22 +29,12 @@ class LiveContext(Transfer[Attempt]):
         self.refusal: Rejection | None = None
         self.still_valid = check_on_loop(self.current)
 
-    def supports(self, version: str) -> bool:
-        return version == "2.0"
-
     def current(self) -> bool:
         return self.lane.active is self and self.lane.current() and super().current()
 
     def authorized(self) -> bool:
         with self.db.connect() as conn:
             return self.lane.run.lock_attempt(conn, self.claim) is not None
-
-    async def accept(self, args: Frame, instance: str) -> Frame:
-        # Transfer 已校验实际 caller.module、未使用的本次票据和目标绑定。
-        if set(args) != {"ticket"}:
-            raise Rejected()
-        await self.check()
-        return self.metadata()
 
     def rejection(self, args: Frame) -> Frame:
         try:
@@ -53,41 +44,22 @@ class LiveContext(Transfer[Attempt]):
         except ValueError:
             self.abort("invalid-result")
             raise Rejected("invalid-result") from None
-        self.window = None
+        self._discard_key()
         self.done.set()
         return {"received": True}
 
-    def validate_rows(self, rows: Rows) -> int:
-        with self.db.connect() as conn:
-            processor = self.lane.run.lock_attempt(conn, self.claim)
-            if processor is None:
-                raise PermissionError("inactive attempt")
-            return sum(
-                len(text.encode()) for _, text in validated_rows(conn, processor, rows)
-            )
+    def start_arguments(self) -> Frame:
+        args = super().start_arguments()
+        if self.claim.settings is not None:
+            args["settings"] = self.claim.settings
+        return args
 
-    async def heartbeat(self) -> bool:
-        return await blocking(self._renew)
-
-    def _renew(self) -> bool:
-        with self.db.connect() as conn:
-            if (
-                not self.lane.run.lock_attempt(conn, self.claim)
-                or not self.still_valid()
-            ):
-                return False
-            seconds = min(60.0, self.deadline - time.monotonic())
-            if seconds <= 0:
-                return False
-            changed = conn.execute(
-                """UPDATE processing_tasks SET lease_until=statement_timestamp()+%s * interval '1 second'
-                WHERE user_id=%s AND id=%s AND claim_id=%s AND status='running' AND lease_until>clock_timestamp()""",
-                (seconds, self.claim.user_id, self.claim.task.id, self.claim.claim_id),
-            )
-            if changed.rowcount != 1 or not self.still_valid():
-                conn.rollback()
-                return False
-            return True
+    def measure(self, record: Frame) -> int:
+        # 不按每条候选重新查库。最终事务仍会重查原尝试和登记格式。
+        _, text = validate_record(
+            self.lane.run.processor, record, self.lane.formats.__getitem__
+        )
+        return len(text.encode())
 
     def commit(self) -> bool:
         if self.refusal is not None:
@@ -101,7 +73,7 @@ class LiveContext(Transfer[Attempt]):
             )
         if self.rows is None:
             return False
-        # Transfer.validate 已核对实际读完的字节数、摘要和最后一块回执。
+        # Transfer.validate 已核对实际读完的字节数、摘要，并封存完整序列。
         return complete(
             self.db,
             self.lane.run,
@@ -111,7 +83,7 @@ class LiveContext(Transfer[Attempt]):
             current=self.still_valid,
         )
 
-    def validate(self, args: Frame) -> Rows | Candidates:
+    def validate(self, args: Frame) -> Candidates:
         result = super().validate(args)
         self.verified = True
         return result
@@ -130,6 +102,9 @@ class LiveLane:
         self.db = db
         self.link = link
         self.entry = entry
+        self.formats = {
+            f.name: (f.definition, f.template) for f in entry.description.formats
+        }
         self.current = current
         self.run = LiveRun.start(entry, check_on_loop(current))
         self.active: LiveContext | None = None
@@ -147,7 +122,7 @@ class LiveLane:
             return RawData.model_validate(row)
 
     def fail(self, claim: Attempt, reason: str) -> None:
-        # 只可结束自己这次仍未结束的领取。撤权或其他终态已提交时不改写。
+        # 只可结束自己这次仍未结束的领取。已有终态时不改写。
         with self.db.connect() as conn:
             conn.execute(
                 """UPDATE processing_tasks SET status='failed',failure=%s,claim_id=NULL,
@@ -172,7 +147,7 @@ class LiveLane:
                     stream = await blocking(
                         lambda: stack.enter_context(verified_file(self.db, raw))
                     )
-                    await attempt.check()
+                    await attempt.ensure_active()
                     await attempt.transfer(stream)
                 if attempt.failure:
                     raise Rejected(attempt.failure)

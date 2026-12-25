@@ -95,6 +95,31 @@ class ApiContractTest(unittest.TestCase):
         self.assertNotIn("installation_id", models["AppCall"]["properties"])
         self.assertIn("rejection", models["RejectedTask"]["properties"])
 
+    def test_personal_settings_are_separate_from_grants(self) -> None:
+        schema = app.openapi()
+        settings = schema["paths"]["/api/dev0-2/users/me/module-settings/{module_id}"]
+        self.assertEqual(set(settings), {"get", "put"})
+        for operation in settings.values():
+            self.assertTrue(operation["security"])
+            self.assertIn("409", operation["responses"])
+        models = schema["components"]["schemas"]
+        self.assertEqual(
+            set(models["PersonalSettings"]["required"]),
+            {"id", "settings_schema", "settings", "settings_revision"},
+        )
+        self.assertEqual(
+            set(models["SettingsChange"]["required"]),
+            {"settings", "base_settings_revision"},
+        )
+        for name in ("Available", "AppModule"):
+            fields = models[name]["properties"]
+            self.assertIn("has_settings", fields)
+            self.assertFalse(
+                {"settings_schema", "settings", "settings_revision"} & fields.keys()
+            )
+        for name in ("Grant", "AppGrant"):
+            self.assertNotIn("has_settings", models[name]["properties"])
+
     def test_upload_and_download_contract(self) -> None:
         schema = app.openapi()
         item = "/api/dev0-2/raw-data/{raw_data_id}"
