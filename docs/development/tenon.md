@@ -1,6 +1,8 @@
 # Ear 处理器接入 Tenon：本机验证
 
-合成处理器、[短录音转写](https://github.com/Echo-As-Record/ear-speech/blob/9bace52aa32a17dc729ced6beaedc16cb8495cb2/README.md)和应用共用 Core 0.8.0，HTTP 为 `dev0-1`，存储版本 4。使用 [Tenon #14 合并修订](https://github.com/Echo-As-Record/tenon-host/commit/2a120cbbf22b080ad6cc1746eb320067976c1a5d)。[依赖声明](../../pyproject.toml)中的 `tool.uv.sources.tenon-module-sdk.rev` 同时固定 SDK 和 CI 联调宿主，更新时同步刷新 [uv.lock](../../uv.lock)。应用验收另见[应用网关](apps.md)。
+合成处理器、[短录音转写](https://github.com/Echo-As-Record/ear-speech/blob/9bace52aa32a17dc729ced6beaedc16cb8495cb2/README.md)和应用共用 Core 0.8.0，HTTP 为 `dev0-1`，存储版本 4。使用 [Tenon #16 合并修订](https://github.com/Echo-As-Record/tenon-host/commit/29eb117c87b56f0746a44661550f149c354c01c2)。[依赖声明](../../pyproject.toml)中的 `tool.uv.sources.tenon-module-sdk.rev` 同时固定 SDK 和 CI 联调宿主，更新时同步刷新 [uv.lock](../../uv.lock)。应用验收另见[应用网关](apps.md)。
+
+[新契约 E1](role-services.md)使用宿主提供的软件版本与展示信息，真实探针不依赖业务扩展表。现行 0.8.0 的正式装配和旧版测试仍依赖旧表，故这里固定最后支持新装旧包的已合并基线，不跟随宿主开发分支。不要把未经迁移的旧包交给已收紧新包清单的宿主安装。
 
 ## 复现
 

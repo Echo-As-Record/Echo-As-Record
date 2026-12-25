@@ -181,3 +181,9 @@ Package 是交付、版本及模板的单位，Module 是运行、配置及授�
 ## D031 按 Package 分仓，平台验证兼容性
 
 [声音处理器](https://github.com/Echo-As-Record/ear-speech/blob/9bace52aa32a17dc729ced6beaedc16cb8495cb2/README.md)以 [Package 模板](https://github.com/Echo-As-Record/ear-package-template)为起点独立维护源码、运行清单、依赖、解码器构建、模型接口和真实宿主联调。Core 不再联合装配它，也不在 CI 中拉取其源码。保留 v4 历史授权、输入上限、目录身份与格式校验；[测试快照](../tests/fixtures/speech-v4.toml)没有可运行入口，不是新的产品副本。分仓本身不更换安装或授予权限，不影响既有 0.3.0 成品。代价是修改平台契约时还要使用两份独立检出进行跨仓验收。
+
+## D032 按服务识别业务角色
+
+**目标设计，E1 仅验证契约。** 由 Tenon 统一管理 Package 和 Module。Ear 仅通过获准的 `ear.processor`、`ear.app`、`ear.collector` 服务识别功能，不增加模块自行声明的 `role` 或另一种发现通道。元信息来自宿主，业务能力在同一运行实例内固定。历史业务授权与可用性分开：同一实例内按用户及 Module ID 保存授权，不能因相同名称或相同版本自动扩权。业务记录和已登记格式不依赖处理器在线。见[标准服务契约](development/role-services.md)。
+
+本决定更新 D026、D030、D031 中涉及安装期业务声明与身份的目标方向，不代表现有 v4 存储、客户端路由、交付证明或队列已经迁移。宿主的可选包指纹不等于业务授权。取消旧证明前须另行验证回调实例、交付边界、撤权和失败恢复。

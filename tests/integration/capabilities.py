@@ -1,0 +1,132 @@
+"""E1: 真实 Tenon 上的无扩展表服务发现，不读取或发布任何实例数据。"""
+
+import argparse
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from src.ear_core.processing.capabilities import parse_description
+from src.tenon_rpc import Frame
+from tests.integration.tenon import CORE, ROOT_DIR, running
+from tools.tenon_packages import CORE_FILES
+
+PROVIDER = "lab.counter.main"
+SERVICE = "ear.processor"
+CONSUMER = """manifest_version = 1
+[package]
+namespace = "ear"
+id = "core"
+version = "0.0.1"
+[[modules]]
+id = "main"
+version = "0.0.1"
+protocol = "1.0"
+command = ["./run"]
+[modules.provides]
+"ear.task_context" = ["1.1"]
+[[modules.requires]]
+service = "ear.processor"
+version = "1.0"
+optional = true
+"""
+
+
+def observer(target: Path) -> None:
+    # 仅装配探测入口。使用与 Core 相同的适配层，不改写正常交付的清单或启动器。
+    target.mkdir(mode=0o700)
+    for name in {*CORE_FILES, "src/ear_core/processing/capabilities.py"}:
+        dest = target / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT_DIR / name, dest)
+    shutil.copyfile(
+        ROOT_DIR / "tests/fixtures/description_consumer.py", target / "observer.py"
+    )
+    (target / "package.toml").write_text(CONSUMER, encoding="utf-8")
+    runner = target / "run"
+    runner.write_text(
+        f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -EBs ./observer.py\n"
+    )
+    runner.chmod(0o700)
+
+
+def observation(path: Path, previous: int, count: int) -> tuple[int, Frame]:
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if path.exists():
+            data = path.read_bytes()
+            if len(data) > previous and data.endswith(b"\n"):
+                snapshot = json.loads(data.splitlines()[-1])
+                if len(snapshot) == count:
+                    return len(data), snapshot
+        time.sleep(0.03)
+    raise TimeoutError("未收到预期的服务快照")
+
+
+def exercise(root: Path, binary: Path) -> None:
+    rt = root / "rt"
+    cli = [str(binary), "--root", str(rt)]
+    consumer = root / "consumer"
+    observer(consumer)
+    source = ROOT_DIR / "tests/fixtures/description"
+    assert {p.name for p in source.iterdir()} == {"main.py", "package.toml"}
+    log = rt / "data" / CORE / "observations"
+
+    def manage(*args: str) -> None:
+        subprocess.run([*cli, *args], check=True, timeout=10, stdout=subprocess.DEVNULL)
+
+    installed: list[str] = []
+    try:
+        for pkg, path in (("ear.core", consumer), ("lab.counter", source)):
+            manage("inspect", str(path))
+            manage("install", str(path), "--approve")
+            installed.append(pkg)
+        manage("grant", CORE, "provide", "ear.task_context")
+        manage("grant", PROVIDER, "consume", "ear.task_context")
+        manage("grant", CORE, "consume", SERVICE)
+        manage("enable", CORE)
+        manage("enable", PROVIDER)
+        with running(cli) as host:
+            host.wait(CORE, "Ready")
+            host.wait(PROVIDER, "Ready")
+            offset, _ = observation(log, 0, 0)
+            host.command(f"grant {PROVIDER} provide {SERVICE}")
+            offset, first = observation(log, offset, 1)
+            (item,) = first.values()
+            assert item["module"] == PROVIDER and item["name"] == "合成计数"
+            assert (item["version"], item["service_version"]) == ("1.2.3+test", "1.0")
+            description = parse_description(item["description"])
+            assert description.spec.allows("reading", "lab.reading.v1", "computed")
+            host.command(f"revoke {PROVIDER} provide {SERVICE}")
+            offset, _ = observation(log, offset, 0)
+            host.command(f"grant {PROVIDER} provide {SERVICE}")
+            offset, second = observation(log, offset, 1)
+            assert first.keys().isdisjoint(second) and list(second.values()) == [item]
+            host.command(f"disable {PROVIDER}")
+            host.wait(PROVIDER, "Stopped")
+            offset, _ = observation(log, offset, 0)
+            host.command(f"enable {PROVIDER}")
+            host.wait(PROVIDER, "Ready")
+            _, third = observation(log, offset, 1)
+            assert second.keys().isdisjoint(third) and list(third.values()) == [item]
+            print(
+                "无扩展清单：获准后发现处理器；模块与服务版本分离，撤权、停用及重新绑定通过。"
+            )
+    finally:
+        for pkg in reversed(installed):
+            manage("uninstall", pkg, "--cascade")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--tenon", required=True, type=Path)
+    args = parser.parse_args()
+    if not __debug__ or os.getuid() == 0:
+        parser.error("使用非 root 账号，且不能关闭断言")
+    with TemporaryDirectory(prefix="ear-capabilities-") as tmp:
+        exercise(Path(tmp), args.tenon.resolve(strict=True))
