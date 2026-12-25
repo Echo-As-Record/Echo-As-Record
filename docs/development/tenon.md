@@ -1,6 +1,6 @@
-# Ear 处理器接入 Tenon：本机验证
+# Ear 模块接入 Tenon：装配与本机验证
 
-`dev` 使用 Core 0.9.0、HTTP `dev0-2` 和存储 v5。[Tenon #17](https://github.com/Echo-As-Record/tenon-host/commit/f219643ad5ac42f9b418a0eafac7bf1f1f4b4157) 与 [SDK 依赖](../../pyproject.toml)固定在同一提交，更新时同步刷新 [uv.lock](../../uv.lock)。**安装包、授予服务许可、批准账号权限是三个不同操作。** 无须在 Core 另做离线登记、签发交付证明或添加按模块命名的依赖。
+**安装包、授予服务许可、批准账号权限是三个不同操作。** 本页说明怎样复现联调和装配受审成品。服务契约见[标准服务](role-services.md)，数据库与运行方式见[运行手册](../../README.md#本地运行)。宿主和 SDK 使用 [pyproject.toml](../../pyproject.toml) 锁定的同一 Tenon 提交。
 
 ## 复现
 
@@ -9,7 +9,8 @@
 ```sh
 set -eu
 : "${HOST:?请先设置 Tenon 源码根目录}"
-test "$(git -C "$HOST" rev-parse HEAD)" = f219643ad5ac42f9b418a0eafac7bf1f1f4b4157
+TENON_REV=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["tool"]["uv"]["sources"]["tenon-module-sdk"]["rev"])')
+test "$(git -C "$HOST" rev-parse HEAD)" = "$TENON_REV"
 test -z "$(git -C "$HOST" status --porcelain)"
 cargo build --manifest-path "$HOST/Cargo.toml" --release --locked
 TENON="$HOST/target/release/tenon"
@@ -34,15 +35,18 @@ done
 
 | 模块 | 提供 | 消费 |
 |---|---|---|
-| [ear.core.main](../../package.toml) | `ear.task_context` 2.0、`ear.context` 2.0 | `ear.processor`、`ear.app`、`ear.collector` 各 1.0，可选 |
-| [example.text_count.main](https://github.com/Echo-As-Record/ear-package-template/tree/7b1865b51bfc4e3b7d42a57ce4740ebb4da62e46)、[demo.speech.main](https://github.com/Echo-As-Record/ear-speech/tree/4a765fff3da4c65c60f75840288cc847f0ddb7d8) | `ear.processor` 1.0 | `ear.task_context` 2.0，必要 |
-| [lab.probe.main](../../tests/fixtures/app/package.toml)（合成 App） | `ear.app` 1.0 | `ear.context` 2.0，必要 |
+| [ear.core.main](../../package.toml) | `ear.task_context` 2.0、`ear.context` 3.0 | `ear.processor` 1.0、`ear.app` 2.0、`ear.collector` 1.0，均可选 |
+| 短文本模板、[声音处理器](https://github.com/Echo-As-Record/ear-speech/tree/dev) | `ear.processor` 1.0 | `ear.task_context` 2.0，必要 |
+| 普通应用，仅操作自己的分区 | `ear.app` 2.0 | 不依赖 Core 反向服务 |
+| 需读取记录的应用，如[合成探针](../../tests/fixtures/app/package.toml) | `ear.app` 2.0 | `ear.context` 3.0，用于受保护调用 |
 
-Core 不等功能包 Ready 才启动。可见服务决定角色，不能用同名提供者代接任务；`ear.collector` 目前只参与角色识别，不提供采集写入通道。服务许可只决定宿主能否路由；通过 [Core 业务准入](role-services.md) 后才进在线目录。**同一系统用户下的受信任进程并非文件系统沙箱。**
+Core 不等功能包 Ready 才启动。服务许可只决定宿主能否路由；通过[业务准入](role-services.md)后才进入在线目录。**同一系统用户下的受信任进程并非文件系统沙箱。**
+
+**从旧 App 切换**：按[应用迁移说明](apps.md#先判断应用是否需要回调)更新接收逻辑和清单，不能只改版本号。按[维护步骤](../../README.md#处理器使用与升级注意事项)在隔离副本核验成套程序、最小许可和私有数据兼容性。若需回退，先停止新写者、保全新增写入，再恢复匹配的程序、许可、配置和私有数据。旧 HTTP 前缀不能回退 RPC。
 
 ## 装配和授权示例
 
-下面使用[模板 dev 修订](https://github.com/Echo-As-Record/ear-package-template/tree/7b1865b51bfc4e3b7d42a57ce4740ebb4da62e46)演练短文本处理。先按[本地运行](../../README.md#启用真实账号和存储)准备独立 v5 测试实例和合成账号，停止独立 HTTP 进程。沿用上节的 `TENON`；设置 `TEMPLATE` 为受审模板检出绝对路径，`EAR_CONFIG` 为该实例的绝对配置路径。宿主模式只接受已配置存储且监听 `127.0.0.1` 的实例，不初始化、不升级。
+用 [Package 模板](https://github.com/Echo-As-Record/ear-package-template/tree/dev)中的短文本处理器演练。选择符合上表、提供 `tools/pack.py` 且模块 ID 为 `example.text_count.main` 的修订。先按[本地运行](../../README.md#启用真实账号和存储)准备独立 v5 测试实例和合成账号，停止独立 HTTP 进程。沿用上节的 `TENON`；设置 `TEMPLATE` 为模板检出绝对路径，`TEMPLATE_REV` 为已审阅的完整提交号，`EAR_CONFIG` 为该实例的绝对配置路径。宿主模式只打开已初始化且监听 `127.0.0.1` 的实例，不初始化、不升级。
 
 在同一个终端分段执行。先生成两个独立成品，检查清单、程序、权限和指纹：
 
@@ -50,7 +54,7 @@ Core 不等功能包 Ready 才启动。可见服务决定角色，不能用同�
 set -eu
 umask 077
 : "${TENON:?请先构建宿主}" "${TEMPLATE:?请设置模板源码路径}" "${EAR_CONFIG:?请设置独立测试配置路径}"
-test "$(git -C "$TEMPLATE" rev-parse HEAD)" = 7b1865b51bfc4e3b7d42a57ce4740ebb4da62e46
+test "$(git -C "$TEMPLATE" rev-parse HEAD)" = "${TEMPLATE_REV:?请指定已审阅的模板提交号}"
 test -z "$(git -C "$TEMPLATE" status --porcelain)"
 test -f "$EAR_CONFIG"
 LAB=$(mktemp -d /tmp/ear-tenon.XXXXXXXX)
@@ -91,7 +95,24 @@ host run
 
 在 `host run` 的控制台输入 `revoke example.text_count.main provide ear.processor`，等在线目录移除该项；新上传不排队，本人旧授权和已发布记录仍在。输入 `grant example.text_count.main provide ear.processor` 后重新读取目录，复联不补算。输入 `stop` 正常停止，确认进程退出。手工示例的 `$LAB` 不会自动删除；清理前核对路径、私有数据和保留要求，不要清空已有运行根。
 
-App 同样需要双向许可：Core 提供、App 消费 `ear.context`，App 提供、Core 消费 `ear.app`。方法导出、页面及权限见[应用网关](apps.md)。声音模块按其[独立开发说明](https://github.com/Echo-As-Record/ear-speech/blob/4a765fff3da4c65c60f75840288cc847f0ddb7d8/README.md)构建、自检并配置；服务方向与模板相同，模块 ID 和受审成品不同。两个功能仓库本次仅更新 `dev`，不要假定 `main` 已采用该契约。
+### 应用的最小服务许可
+
+沿用上述测试根与 `host` 函数，先停止宿主。独立核验并安装符合 `ear.app` 2.0 的受信应用，`APP` 为清单中的完整 Module ID。只管理自身分区的应用需要以下两项许可：
+
+```sh
+: "${APP:?请设置已安装应用的完整模块 ID}"
+host grant "$APP" provide ear.app
+host grant "$CORE" consume ear.app
+```
+
+仅在该应用确实要通过 `ear.context` 3.0 读取记录时，再执行以下两项。宿主许可不会替代方法的 `records.read` 声明和本人批准。
+
+```sh
+host grant "$CORE" provide ear.context
+host grant "$APP" consume ear.context
+```
+
+按需执行 `host enable "$APP"`、`host run`，再按[应用指南](apps.md)核对目录、页面和调用。普通应用不需要为了取参而获取读取记录的权限。
 
 ## 一次合成测量的时序
 

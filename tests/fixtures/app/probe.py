@@ -48,29 +48,35 @@ async def main() -> None:
         assert not config and peer.snapshot("ear.context") is not None
 
     async def invoke(i: int, params: Frame) -> Frame:
-        binding = peer.select("ear.context", "ear.core.main", "2.0")
-        context = params["arguments"]
+        binding = peer.select("ear.context", "ear.core.main", "3.0")
+        envelope = params["arguments"]
         if (
             not binding
             or params["caller"]["module"] != "ear.core.main"
             or not params["caller"]["instance"]
             or params["service"] != "ear.app"
-            or params["version"] != "1.0"
+            or params["version"] != "2.0"
         ):
             raise ServiceError("permission-denied")
-        if params["method"] == "describe" and context == {}:
+        if params["method"] == "describe" and envelope == {}:
             return app
-        if params["method"] != "call" or set(context) != {"user_context"}:
+        export = app["exports"][0]
+        method = envelope.get("method")
+        if (
+            params["method"] != "call"
+            or envelope.get("service") != export["service"]
+            or envelope.get("version") != export["version"]
+            or method not in export["methods"]
+        ):
             raise ServiceError("permission-denied")
-        resolved = await peer.call(binding, "resolve", context, parent=i)
-        assert set(resolved) == {"input", "subject", "service", "version", "method"}
-        assert (
-            resolved["service"] == app["exports"][0]["service"]
-            and resolved["version"] == "1.0"
-        )
-        args, subject = resolved["input"], resolved["subject"]
+        fields = {"input", "subject", "service", "version", "method"}
+        context: Frame = {}
+        if method in ("scan", "defer"):
+            fields.add("user_context")
+            context["user_context"] = envelope["user_context"]
+        assert set(envelope) == fields
+        args, subject = envelope["input"], envelope["subject"]
         marker = Path(peer.resources["data"]) / subject
-        method = resolved["method"]
         if method == "mark":
             marker.write_text(args["request_id"])
             return {"status": 200, "body": {"echo": args}}
@@ -109,7 +115,7 @@ async def main() -> None:
         if command == "conflict":
             raise ServiceError("revision-conflict")
         if command == "leak":
-            return {"status": 200, "body": {"echo": context["user_context"]}}
+            return {"status": 200, "body": {"echo": subject}}
         return {
             "status": 200,
             "body": {

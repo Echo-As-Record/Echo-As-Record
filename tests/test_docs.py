@@ -33,3 +33,20 @@ class DocsTests(TestCase):
             self.assertEqual(len(problems), 5)
             for line in range(1, 5):
                 self.assertTrue(any(f"index.md:{line}:" in msg for msg in problems))
+
+    def test_guide_cycle_needs_a_path_from_home(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root / "docs").mkdir()
+            home = root / "README.md"
+            how = root / "docs/how.md"
+            why = root / "docs/why.md"
+            home.write_text("# Start\n```text\n[not a link](docs/how.md)\n```\n")
+            how.write_text("[why](why.md)")
+            why.write_text("[how](how.md)")
+            files = {home, how, why}
+            errors = check(root, files)
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(all("not reachable" in error for error in errors))
+            home.write_text("[guide](docs/how.md)")
+            self.assertEqual(check(root, files), [])

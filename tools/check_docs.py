@@ -67,6 +67,7 @@ def check(root: Path, files: set[Path]) -> list[str]:
             errors.append(f"{path.relative_to(root)}: unclosed code fence")
 
     directories = {p for file in files for p in file.parents if p.is_relative_to(root)}
+    navigation: dict[Path, set[Path]] = {p: set() for p in anchors}
     local = 0
     for source, number, url in links:
         parts = urlsplit(url)
@@ -89,6 +90,20 @@ def check(root: Path, files: set[Path]) -> list[str]:
             )
         ):
             errors.append(f"{source.relative_to(root)}:{number}: {url}")
+        elif target in anchors:
+            navigation[source].add(target)
+    # A closed cycle of otherwise valid guides is still invisible to users.
+    home = root / "README.md"
+    if home in anchors:
+        reachable = {home}
+        pending = [home]
+        while pending:
+            for page in navigation[pending.pop()] - reachable:
+                reachable.add(page)
+                pending.append(page)
+        for page in sorted(anchors.keys() - reachable):
+            if page.is_relative_to(root / "docs"):
+                errors.append(f"{page.relative_to(root)}: not reachable from README.md")
     print(f"Markdown: {len(anchors)}, local links: {local}, JSON examples: {examples}")
     return errors
 

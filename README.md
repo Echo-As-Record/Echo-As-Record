@@ -2,7 +2,9 @@
 
 Ear 用于采集、保存和查看录音等个人原始数据。本仓库提供 Desktop 和 Phone 共用的服务端 API。
 
-**`dev` 默认使用 Core 0.9.0、HTTP `dev0-2`、PostgreSQL 存储 v5。** 默认不提供旧接口。仅为过渡期旧客户端，可在 `[server]` 临时设置 `legacy_data_api = true` 并重启，限[账号、原始数据和记录](API-Standard.md#旧客户端临时数据通道)；旧应用、授权及任务端点仍不可用。两端完成适配后移除该开关并重启。本次变更不切换 `main` 或现有部署。先在独立环境验证；Desktop、Phone 均验收通过并另获切换授权后，才可安排维护。旧实例请先读[升级和回退手册](#已有重写库的显式升级)，不要直接替换程序。
+**当前源码：Core 0.10.0，HTTP `dev0-2`，PostgreSQL 存储 v5。** 本次只切换 [App 与 Core 的服务协议](docs/development/tenon.md#普通模块与可选依赖)，不改变客户端 HTTP 路径及字段、页面、处理器协议或存储结构。撤权对新操作生效，详见[请求交付边界](API-Standard.md#应用调用及按需询问)。已有 v5 库不需要升级；旧 App 需配套更新。源码版本不代表已部署版本，连接前先核对 `/info`。
+
+默认不提供旧接口。仅为过渡期旧客户端，可在 `[server]` 临时设置 `legacy_data_api = true` 并重启，限[账号、原始数据和记录](API-Standard.md#旧客户端临时数据通道)，不恢复旧应用、授权或任务接口。两端完成适配后移除开关并重启。旧库先读[升级和回退手册](#已有重写库的显式升级)。
 
 Core 提供注册、登录、会话、原始数据上传与下载、列表和详情，以及[记录查询、修改和删除](API-Standard.md#记录)。首次收件创建一条可独立编辑或删除的基础记录。新库不预装功能模块；没有在线处理器时仍可保存原件和基础记录。不含重写前的数据迁移、原始数据删除、模型权重或客户端界面。
 
@@ -13,7 +15,7 @@ Core 提供注册、登录、会话、原始数据上传与下载、列表和详
 | 启动服务或检查数据 | [本地运行](#本地运行) · [持久化和故障处理](#持久化和故障处理) · [示例配置](deploy/config.example.toml) |
 | 对接客户端 | [HTTP 规范](API-Standard.md) · [在线功能、我的授权与跨端验收](docs/development/dev0-2.md) · [UI 契约](contracts/ui/) |
 | 接入模块 | [Tenon 操作指南](docs/development/tenon.md) · [标准服务](docs/development/role-services.md) · [处理任务](docs/development/live-tasks.md) · [应用网关](docs/development/apps.md) |
-| 开发处理器 | [双文件模板](https://github.com/Echo-As-Record/ear-package-template/tree/7b1865b51bfc4e3b7d42a57ce4740ebb4da62e46) · [声音处理器](https://github.com/Echo-As-Record/ear-speech/tree/4a765fff3da4c65c60f75840288cc847f0ddb7d8) · [处理器设计](docs/design/processors.md) |
+| 开发功能包 | [Package 模板](https://github.com/Echo-As-Record/ear-package-template/tree/dev) · [处理器设计](docs/design/processors.md) · [应用作者指南](docs/development/apps.md) |
 | 贡献代码 | [Core](src/ear_core/) · [清单](package.toml) · [装配工具](tools/tenon_packages.py) · [本地检查和 CI](CONTRIBUTING.md#提交前验收) · [术语](docs/glossary.md) |
 
 ## 先跑一次完整验收
@@ -42,11 +44,11 @@ HTTP 由宿主中的 Core 提供。[无 SDK 合成处理器](tests/fixtures/samp
 uv run --locked python -m tests.integration.app --tenon "${TENON:?请指定宿主二进制绝对路径}"
 ```
 
-[合成 App](tests/fixtures/app/probe.py)验证在线描述、页面资源、访问策略与[网关调用](docs/development/apps.md)。这不代表客户端或外部模型已经验收。
+使用[合成 App](tests/fixtures/app/probe.py)验证在线描述、页面资源和[网关调用](docs/development/apps.md)。普通应用无需反向依赖；读取本人记录的受保护调用另行授权。这不代表客户端或外部模型已经验收。
 
 ### 短录音转写与解码验证
 
-[声音模块的 dev 修订](https://github.com/Echo-As-Record/ear-speech/tree/4a765fff3da4c65c60f75840288cc847f0ddb7d8)独立构建、自检、安装和测试。按该修订的说明准备解码环境和识别器，再授予[双向服务许可](docs/development/tenon.md#装配和授权示例)及账号输入权限。Core 不安装 FFmpeg、不下载模型，也不替模块选择驻留模式。合成输入和测试替身不验证真人识别质量。
+[声音处理器](https://github.com/Echo-As-Record/ear-speech/tree/dev)独立构建、自检、安装和测试。选择符合[现行处理器协议](docs/development/live-tasks.md#处理器协议与回调)的修订，按其说明准备解码环境和识别器，再授予[双向服务许可](docs/development/tenon.md#装配和授权示例)及账号输入权限。Core 不安装 FFmpeg 或下载模型。合成输入和测试替身不验证真人识别质量。
 
 ## 本地运行
 
@@ -81,7 +83,9 @@ uv run --locked --no-dev python main.py --init-admin
 
 [独立 HTTP](#启动或重启)与 [Tenon 下的 Core](docs/development/tenon.md)是同一实例的两种**互斥**运行方式。独立运行时在线目录为空，可读本人历史、查询并撤销保留授权；不执行应用调用，也不为离线处理器排队。需要功能模块时停止独立进程，改由 Tenon 启动 Core。
 
-Core 从获准的 `ear.processor`、`ear.app` 绑定读取声明并核验，不扫描安装目录。管理员安装与宿主服务许可不能代替用户授权。客户端从 `GET /api/dev0-2/modules` 读取完整 Module ID 和当前修订，按[角色确认授权](docs/development/dev0-2.md#操作与并发)。只为首次收件时在线、声明匹配且本人已确认范围内的处理器建任务；重传、授权、复联和升级不补算。旧原件需[显式重处理](API-Standard.md#处理任务)。
+Core 只使用获准的[标准服务](docs/development/role-services.md)，安装包和宿主服务许可不能代替[本人授权](docs/development/dev0-2.md#操作与并发)。只为首次收件时在线、声明匹配且本人已确认范围内的处理器建任务；重传、授权、复联和升级不补算。旧原件需[显式重处理](API-Standard.md#处理任务)。
+
+**从已有 v5 实例更新程序**：先在隔离副本验证与新 Core 配套的 App，检查私有数据兼容性及回退方案。停止收件、处置在途工作并完成成套备份后，再按授权更换程序和服务许可。不执行 `--init` 或 `--upgrade-storage`。临时数据通道不能让旧 App 接入新网关。
 
 **对话处理器和个人日报已退役。** 保留历史，禁止重新准入或跨角色接管，不向其他模块转移其数据。代码切换不会替管理员卸载包或清理私有文件。见[退役边界](docs/DECISIONS.md#d029-移除内置示例保留通用接入)。
 
@@ -102,8 +106,8 @@ WHERE status IN ('queued', 'running') GROUP BY status;
 uv run --locked --no-dev python main.py --config "${EAR_CONFIG:?请指定已核实的绝对配置路径}" --upgrade-storage
 ```
 
-4. **复核再开放。** [升级事务](src/ear_core/database.py)核对写者锁、目录标记和版本，相关表用 `ACCESS EXCLUSIVE NOWAIT`；冲突、在途任务或不一致会中止。仅 v1 从元数据补基础记录，不复活已删除的记录。v3 无安装凭据的旧开关禁用；v4 仅迁入可证明的权限上限。旧表移入 `legacy_v4` 离线归档，不用于发现或重新授权。详见[旧状态迁入](docs/development/dev0-2.md#旧状态迁入)。核对原实例、会话、原件下载和摘要、历史记录与格式、批次与回执、授权及 App 私有分区。升级命令**不校验原件字节**。用匹配的新包和独立运行根验证服务许可、目录与撤权后，再按批准的计划恢复访问。
-5. **失败与回退。** 保持停写，核对目标、实际版本和提交结果，禁止重新初始化。确认事务已回滚后可修正原因重试；已是 v5 时重复升级不重放迁移。没有原地降级。需要回退时先保全切换后的状态和新增写入，停止新写者，按同一备份点恢复数据库、原件、私有数据、配置、宿主和匹配程序，核对身份及数据后再开放。[E3c 最后一个 dev0-1 源码基线](https://github.com/Echo-As-Record/Echo-As-Record/tree/02e46ff4c708526bbb09ddd37877677ff6400f40)只供定位，不能只换代码、只切表或让旧程序连接 v5。
+4. **复核再开放。** [升级事务](src/ear_core/database.py)核对写者锁、目录标记和版本，相关表用 `ACCESS EXCLUSIVE NOWAIT`；冲突、在途任务或不一致会中止。按[旧状态迁入](docs/development/dev0-2.md#旧状态迁入)核对原实例、会话、原件下载和摘要、历史记录与格式、批次与回执、授权及 App 私有分区。升级命令**不校验原件字节**。用匹配的新包和隔离运行根验证服务许可、目录与撤权后，再按批准的计划恢复访问。
+5. **失败与回退。** 保持停写，核对目标、实际版本和提交结果，禁止重新初始化。确认事务已回滚后可修正原因重试；已是 v5 时重复升级不重放迁移。没有原地降级。需要回退时先保全切换后的状态和新增写入，停止新写者，按同一备份点恢复数据库、原件、私有数据、配置、宿主和匹配程序，核对身份及数据后再开放。[v4 源码基线](https://github.com/Echo-As-Record/Echo-As-Record/tree/02e46ff4c708526bbb09ddd37877677ff6400f40)和[旧 App 协议基线](https://github.com/Echo-As-Record/Echo-As-Record/tree/549363f1e9417bdc82574e81098bfef4cb159bf1)只供定位。不能只换代码、只切表或让 v4 程序连接 v5。
 
 ### 启动或重启
 
@@ -116,7 +120,7 @@ uv run --locked --no-dev python main.py
 ## 验证服务
 
 - [健康检查](http://127.0.0.1:8001/health/live) 应返回 `200 {"status":"ok"}`。它只证明 HTTP 进程存活，不检查数据库、剩余空间或原件完整性。
-- [服务信息](http://127.0.0.1:8001/info) 应显示预期的 `instance_id`、`mode` 和 默认的 `api_versions=["dev0-2"]`（临时基础通道开启时另列 `dev0-1`）。真实业务仅在 `normal` 模式可用。通过 [Swagger UI](http://127.0.0.1:8001/docs) 或 [OpenAPI](http://127.0.0.1:8001/openapi.json) 查看完整契约。跨端映射见 [API 规范](API-Standard.md#原始数据上传)。
+- [服务信息](http://127.0.0.1:8001/info) 应显示预期的 `instance_id`、`mode` 和 `api_versions`，默认仅列 `dev0-2`；临时基础通道开启时另列 `dev0-1`。真实业务仅在 `normal` 模式可用。通过 [Swagger UI](http://127.0.0.1:8001/docs) 或 [OpenAPI](http://127.0.0.1:8001/openapi.json) 查看完整契约。跨端映射见 [API 规范](API-Standard.md#原始数据上传)。
 - 跨设备访问必须使用受信 HTTPS 入口；不要在公共明文 HTTP 上传凭据、令牌或个人文件。正式使用前还需评审访问控制、备份、容量和恢复。当前不信任代理转发头。注册和登录只限制密码处理并发，不按来源限制请求频率；公网部署前应另行评估防止持续尝试登录和滥用注册的措施。
 
 ## 持久化和故障处理

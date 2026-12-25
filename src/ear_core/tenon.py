@@ -68,7 +68,7 @@ class Core:
 
     async def read(self, _i: int, params: Frame) -> Frame:
         if params.get("service") == "ear.context":
-            return await self.gateway.resolve(params)
+            return await self.gateway.callback(params)
         return await self.runtime.invoke(_i, params)
 
     async def _watch_owner(self) -> None:

@@ -1,21 +1,25 @@
 # Ear Server 贡献指南
 
-协作、分支、文档维护和 PR 审核遵循本仓库维护的[三端通用开发规范](EAR-Engineering-Standard.md)。
+协作、分支和 PR 审核遵循[三端通用开发规范](EAR-Engineering-Standard.md)。开始前先核对[架构简化原则](EAR-Engineering-Standard.md#架构简化原则)：能在现有职责边界内完成的操作，不另建一套身份、状态或调用链。以下命令从仓库根执行。
 
-服务端在[架构决策记录](docs/DECISIONS.md)中按永久编号集中记录重要取舍，暂不拆分独立 ADR。改变既有决策时，按[文档与架构决策](EAR-Engineering-Standard.md#文档与架构决策)追加新条目、关联旧条目，并同步更新现行规范。
+## 文档维护
 
-已明确但推迟处理的事项记入[服务端待办](docs/TODO.md)，写清处理时机和验收条件。
+按[文档与架构决策](EAR-Engineering-Standard.md#文档与架构决策)在同一 PR 更新原位置、移除失效内容并检查链接，不为每次变更新建说明。[文档检查](tools/check_docs.py)也会检查 `docs/` 下的 Markdown 能否从首页沿站内链接找到；仅有相互链接的孤立文档组不能通过。按读者的问题选择维护位置：
 
-运行环境要求和健康检查见 [README](README.md)。以下命令均在仓库根目录执行。
+| 问题 | 维护位置 |
+|---|---|
+| 怎样运行、备份和回退？ | [README](README.md)；包的装配和宿主检查见 [Tenon 指南](docs/development/tenon.md) |
+| 客户端可以依赖什么？ | [公开 HTTP 契约](API-Standard.md)和[页面 Schema](contracts/ui/)；[跨端验收](docs/development/dev0-2.md)只写操作顺序和检查点 |
+| 模块作者实现什么？ | [标准服务](docs/development/role-services.md)说明发现与准入；[应用](docs/development/apps.md)和[任务](docs/development/live-tasks.md)分别定义模块协议 |
+| 概念、职责和历史取舍是什么？ | [术语](docs/glossary.md)、[处理器设计](docs/design/processors.md)、[永久编号决策](docs/DECISIONS.md)。旧流程用固定提交链接，不与当前命令并列 |
+| 哪些事项明确推迟？ | [待办](docs/TODO.md)写明处理时机和验收条件；完成后移除。普通开发过程和验收结果留在 PR |
 
 ## 目录和交付边界
-
-`dev` 的默认入口为 Core 0.9.0 / `dev0-2` / 存储 v5。**此切换不更新 `main` 或现有部署。** 对接方先按[版本和授权说明](docs/development/dev0-2.md)验证两端。旧库只能走[显式停服升级](README.md#已有重写库的显式升级)，不得用新程序直接接管。
 
 - 从仓库根运行 `python -m src.ear_core` 或 [main.py](main.py)，均进入[独立 HTTP 服务](src/ear_core/server.py)。[Tenon 入口](src/ear_core/tenon.py)使用同一套 HTTP 路由并接入在线功能。两者使用同一个实例时互斥，无需设置 `PYTHONPATH`。
 - [Core](src/ear_core/) 的 `raw_data`、`records`、`processing`、`modules`、`gateway`、`http` 是 Python 子包，不是独立服务。Tenon 管理包和进程，Core 通过[标准服务](docs/development/role-services.md)发现处理器与 App、校验业务能力并管理账号授权。不要重新引入安装扫描、业务扩展表或交付证明 CLI。
 - [装配器](tools/tenon_packages.py)按白名单复制 [SQL](src/ear_core/sql/)、[UI 契约](contracts/ui/)和运行代码；**源码树不是交付清单**。`uv run --locked python tenon_packages.py /新目录` 只生成 Core，不带功能包、实例配置或虚拟环境。入口依赖装配时的本机解释器，不依赖原仓库源文件。移动程序时同步检查白名单、运行资源、故障注入、测试发现、CI 和文档。
-- [Core 清单](package.toml)只声明标准服务及依赖。Core 使用 `tenon-module-sdk` 和 [Ear 适配层](src/tenon_rpc.py)；第三方包按协议接入，不限定 SDK、语言和布局。两个外仓仅更新 `dev`：[模板](https://github.com/Echo-As-Record/ear-package-template/tree/7b1865b51bfc4e3b7d42a57ce4740ebb4da62e46)演示无 SDK 双文件包；[声音处理器](https://github.com/Echo-As-Record/ear-speech/tree/4a765fff3da4c65c60f75840288cc847f0ddb7d8)独立构建、自检和验收。不要将其实现或模型放回 Core。
+- [Core 清单](package.toml)只声明标准服务及依赖。Core 使用 `tenon-module-sdk` 和 [Ear 适配层](src/tenon_rpc.py)；第三方包按协议接入，不限定 SDK、语言和布局。[模板](https://github.com/Echo-As-Record/ear-package-template/tree/dev)和[声音处理器](https://github.com/Echo-As-Record/ear-speech/tree/dev)独立构建、自检与验收。对比服务主版本并记录实际受审修订，不用分支名推定兼容性，也不把外仓实现或模型放回 Core。
 
 ## 开发环境
 
@@ -94,14 +98,14 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/ear-openapi-$(date +%Y%m%
 
 ## 处理器的调用边界
 
-1. [运行时](src/ear_core/processing/runtime.py)从[实时目录](src/ear_core/processing/discovery.py)取得通过准入的绑定。首次[收件](src/ear_core/raw_data/storage.py)在同一事务写原件元数据、基础记录和[匹配任务](src/ear_core/processing/live_tasks.py)。只有在线、满足声明并位于[本人确认范围](src/ear_core/processing/grants.py)内的原件才派单。独立 HTTP 不排队，授权和复联不补扫。
-2. [任务上下文](src/ear_core/processing/live_context.py)按单次票据和实际绑定交接，领取租期 60 秒；读取、心跳与提交复核领取、策略和租约。[候选暂存](src/ear_core/processing/staging.py)只属于当次尝试。[终态](src/ear_core/processing/outcomes.py)区分业务打回、执行失败与成功零条；[发布事务](src/ear_core/processing/worker.py)逐条核验声明组合，整批写入并更新成功状态。
-3. 联读[授权路由](src/ear_core/processing/consents.py)、[手动派单和历史](src/ear_core/processing/live_api.py)、[请求测试](tests/test_live_requests.py)、[终态测试](tests/test_live_outcomes.py)和[任务契约](docs/development/live-tasks.md)。未知结果先按[处理任务 API](API-Standard.md#处理任务)核对，不换请求 ID 自动重跑。
-4. 新库和升级库分开测。[冻结夹具](tests/v4_fixture.py)只为隔离测试重建旧库；[授权迁移](tests/test_consent_migration.py)、[角色和分区](tests/test_role_storage.py)、[版本升级](tests/test_record_upgrade.py)须验证不扩权、不丢历史、失败回滚，不能对新库重放旧步骤。修改服务协议时同步复验模板与声音模块；协议替身不能证明实际识别质量。
+- **发现到收件**：从[实时目录](src/ear_core/processing/discovery.py)和[调度器](src/ear_core/processing/runtime.py)追到[首次收件](src/ear_core/raw_data/storage.py)与[任务事务](src/ear_core/processing/live_tasks.py)，核对[本人输入范围](src/ear_core/processing/grants.py)。
+- **领取到发布**：联读[任务上下文](src/ear_core/processing/live_context.py)、[候选暂存](src/ear_core/processing/staging.py)、[终态](src/ear_core/processing/outcomes.py)和[发布事务](src/ear_core/processing/worker.py)。按[任务契约](docs/development/live-tasks.md)验证迟到结果、撤权和整批回滚。
+- **客户端请求**：从[授权](src/ear_core/processing/consents.py)、[提交和详情](src/ear_core/processing/live_api.py)、[历史列表](src/ear_core/processing/history_query.py)对照[请求测试](tests/test_live_requests.py)及[分页测试](tests/test_processing_history.py)。
+- **升级**：新库与[冻结旧库](tests/v4_fixture.py)分开测。[授权迁移](tests/test_consent_migration.py)、[角色和分区](tests/test_role_storage.py)、[版本升级](tests/test_record_upgrade.py)须验证不扩权、不丢历史和失败回滚。
 
 ## 应用目录与路由
 
-从 [App 描述](src/ear_core/modules/description.py)、[在线目录](src/ear_core/modules/catalog.py)和[持久角色](src/ear_core/role_storage.py)进入，再看[账号授权与分区](src/ear_core/modules/access.py)、[资源及调用路由](src/ear_core/modules/api.py)和[网关上下文](src/ear_core/gateway/calls.py)。授权修订与应用契约指纹不可混用；外发范围要按完整定义匹配，撤权不得删除私有分区。按[应用联调](docs/development/apps.md)用[合成 App](tests/fixtures/app/probe.py)验证真实进程和账号隔离。
+从 [App 描述](src/ear_core/modules/description.py)、[在线目录](src/ear_core/modules/catalog.py)和[持久角色](src/ear_core/role_storage.py)进入，再看[账号授权与分区](src/ear_core/modules/access.py)、[资源及调用路由](src/ear_core/modules/api.py)和[网关](src/ear_core/gateway/calls.py)。按 [D035](docs/DECISIONS.md#d035-应用调用直接交付受保护操作单独准入) 分别验证普通交付和受保护回调：交付前会话失效必须拒绝；交付后撤权不能让已准入的普通返回变成失败，也不能允许新的受保护读取。另测换代、越权和非法输出。不要把这条规则套到处理器的结果发布事务。
 
 ## 提交前验收
 

@@ -49,7 +49,7 @@ version = "1.0"
 optional = true
 [[modules.requires]]
 service = "ear.app"
-version = "1.0"
+version = "2.0"
 optional = true
 [[modules.requires]]
 service = "ear.collector"
@@ -152,7 +152,7 @@ def exercise(root: Path, binary: Path, dsn: str) -> None:
         (source / "package.toml")
         .read_text(encoding="utf-8")
         .replace('id = "counter"', 'id = "another"')
-        .replace("[modules.provides]", '[modules.provides]\n"ear.app" = ["1.0"]'),
+        .replace("[modules.provides]", '[modules.provides]\n"ear.app" = ["2.0"]'),
         encoding="utf-8",
     )
     log = rt / "data" / CORE / "observations"

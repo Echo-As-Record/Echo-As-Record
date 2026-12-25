@@ -1,12 +1,12 @@
 # dev0-2 处理器任务：首次收件与绑定失效
 
-Core 0.9.0 在 Tenon 下运行真实处理器调度器。单独启动 HTTP 时没有服务绑定，只保存原件与基础记录，不创建离线队列。操作示例见[本机联调](tenon.md)。
+本文定义处理器与 Core 的交接、读取和发布规则。先看[单一来源边界](../design/processors.md)和[处理器描述](role-services.md#处理器描述)。只有 Tenon 下的 Core 才派单，独立 HTTP 不创建离线队列。
 
 ## 任务属于哪一次服务
 
 [处理器授权](dev0-2.md)可以跨重启保留；一次执行的资格不可以。Core 对完成业务准入的每个绑定创建一个 [LiveRun](../../src/ear_core/processing/live_tasks.py)。必须由同一 Core 管理运行根；每次重新准入都创建新对象，不能以相同的 Module ID 或版本重用旧对象。`run_id` 是 Core 为这一轮生成的内部标记，不是安装身份、宿主绑定、用户凭据或处理批次 ID，不进业务消息和客户端任务模型。
 
-1. 首次收件只考虑当时可用的处理器。每次请求冻结候选集合，事务内复查绑定、声明、本人开关和输入范围。没有合格处理器也保存原件和基础记录；同一处理器多条规则同时命中仍只创建一份任务。
+1. 首次收件只考虑当时可用的处理器。每次请求冻结候选集合，事务内复查绑定、声明和本人确认的输入范围。没有合格处理器也保存原件和基础记录；同一处理器多条规则同时命中仍只创建一份任务。
 2. [收件事务](../../src/ear_core/raw_data/storage.py)只有在新建原件行时才调用所选入队逻辑。原件元数据、基础记录与任务一起提交或回滚。同 ID 重传、授权、安装、重新绑定和重启均不创建补算任务。主动重处理另走明确的用户请求。
 3. 领取只选择本轮的排队任务，复核同一原件、账号、策略修订、软件版本和输入范围。过期策略不能用于新尝试；同一任务的并发领取至多一次成功。领取只代表取得临时尝试资格，并不代替后续的读取、续租或结果提交检查。
 4. 失去服务时停止接受这轮的新工作，并调用 `retire`。排队项转为 `cancelled`，运行项转为 `failed`、`failure=interrupted`，撤销领取标记和租约。清理与收件按本轮互斥，覆盖已插入、未提交的任务。只处理这一轮，不能清掉同一模块重新准入后的新工作。
@@ -41,7 +41,7 @@ Core 0.9.0 在 Tenon 下运行真实处理器调度器。单独启动 HTTP 时�
 4. 可以先 `verify({handle,size,sha256})`（返回 `{"verified":true}`），或直接在 `complete` 交付原件的实际长度及 SHA-256 小写摘要。内联结果为 `complete({handle,size,sha256,records})`，包括成功零条。分块用 `stage({handle,index,records})`，从零连续提交，每块取得 `{index,count,receipt}`；最终改用 `complete({handle,size,sha256,chunks,count,receipt})`，携带末块回执。两种提交方式不可混用。
 5. 不适用的输入用 `reject({handle,reason,message})`；计算或基础设施故障用 `fail({handle,reason})`，例如 `processor-failed`、`invalid-result`、`interrupted`。`complete` 和 `reject` 返回 `{"received":true}` 仅表示已收悉；结果未知时不得补发第二种终态，用户通过历史核对。
 
-处理器无权直接领取或指定数据。客户端仅以本人身份查询 `GET /api/dev0-2/processing/{processing_id}` 或 `GET /api/dev0-2/processing`（返回 `items`、`next_cursor`，按 `raw_data_id`、`processor` 筛选后取 `limit=1` 得最新创建批次）。`POST /api/dev0-2/processing` 使用 `raw_data_id`、`processor`、`request_id`、在线项 `policy_revision` 和 `retry_processing_id`。`null` 表示新批次，只有同一模块及软件版本、同一有效授权下的新通道失败批次可显式重试；打回不是失败。相同请求超时重发不产生第二次执行，换绑先重读，不自动重发旧意图。
+处理器无权直接领取或指定数据。客户端查询、重试和重发遵循[处理任务 API](../../API-Standard.md#处理任务)。处理器撤权会取消该账号未提交的任务；不得把普通 App 调用的准入规则用于继续读取原件或发布候选。
 
 ## 分块暂存与发布
 
@@ -49,9 +49,6 @@ Core 0.9.0 在 Tenon 下运行真实处理器调度器。单独启动 HTTP 时�
 
 ## 切换和验证
 
-`migrate_live_tasks` 必须由完整升级事务在处理器授权回填之后调用。不允许向未迁移的旧库启用新队列，或仅提交局部步骤后运行旧服务。迁移不为历史任务猜测绑定，保留任务、记录和外键。只有部署者完成备份恢复和双方客户端验收后才可切换，详见[客户端迁移](dev0-2.md)。
+旧任务只随[完整存储升级](dev0-2.md#旧状态迁入)迁入。任务迁移在处理器授权回填之后执行，不给旧批次猜测运行标记，也不重新排队。
 
-运行 `uv run --locked python -m tests.integration.server`，其中的[专项测试](../../tests/test_live_tasks.py)通过临时 PostgreSQL 和合成文件验证并发领取、换绑、失联时正在提交的收件、回滚、跨账号范围和崩溃恢复。绑定有效性由可控信号模拟，不等同于实际处理器运行、数据交付或硬件推理。
-
-
-`uv run --locked python -m tests.integration.live_processor --tenon /path/to/tenon` 使用真实宿主和[隔离验收包](../../tests/integration/standard_core.py)验证回调与任务。测试只使用临时集群和回环 HTTP，拒绝已有运行目录。验收包的初始化命令不是部署或迁移命令。
+[数据库套件](../../README.md#先跑一次完整验收)用合成文件和可控绑定验证[并发领取与中断](../../tests/test_live_tasks.py)。[宿主套件](tenon.md#复现)中的 `processor`、`live_processor` 验证真实反向调用、跨窗、暂存、失联与重试。仅使用[隔离验收包](../../tests/integration/standard_core.py)和临时实例；验收入口不是部署或迁移工具。

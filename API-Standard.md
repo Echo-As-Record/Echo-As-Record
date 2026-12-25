@@ -1,6 +1,6 @@
 # Ear HTTP API 设计规范
 
-适用于 Ear 服务端、EarRecorder 和 EAR Desktop。本分支 Core `0.9.0` 默认只提供开发协议 `dev0-2`，不是现网部署声明。**EarRecorder 与 EAR Desktop 均完成兼容性验收后，才安排现网切换。**
+适用于 Ear 服务端、EarRecorder 和 EAR Desktop。本分支 Core `0.10.0` 默认只提供开发协议 `dev0-2`，不是现网部署声明。**EarRecorder 与 EAR Desktop 均完成兼容性验收后，才安排现网切换。**
 
 **本分支实现范围：** `normal` 已提供注册、登录、当前用户、退出、原始数据上传、列表、详情和下载，以及[记录查询、修改和删除](#记录)。[处理任务](#处理任务)和[功能模块与应用](#功能模块与应用)按在线模块与本人授权分别管理；原始数据删除和个人数据迁移尚未开放。未配置存储的 `mock` 实例只提供健康检查、服务信息及同版契约，业务请求返回 `503 storage-not-configured`，不能用于实测业务。示例中的共享 `instance_id` 仅用于 `mock`。具体接口、字段和示例见[目标实例的 OpenAPI](CONTRIBUTING.md#查阅-api)。各端按[跨端接口契约](EAR-Engineering-Standard.md#跨端接口契约)引用本文和对应版本的接口定义；设计取舍见[决策记录](docs/DECISIONS.md)。
 
@@ -20,7 +20,7 @@
 ```json
 {
   "instance_id": "019f24f4-3000-7c9d-8cfe-0c28ea8fbc24",
-  "server_version": "0.9.0",
+  "server_version": "0.10.0",
   "api_versions": ["dev0-2"],
   "mode": "mock"
 }
@@ -227,7 +227,7 @@
   "revision": "019b0000-0000-7000-8000-000000000002",
   "raw_data_id": "019b0000-0000-7000-8000-000000000003",
   "producer": "ear.core.main",
-  "producer_version": "0.9.0",
+  "producer_version": "0.10.0",
   "processing_id": null,
   "type": "base",
   "evidence": "observed",
@@ -429,7 +429,7 @@ Content-Type: application/json
 
 - 处理器项只在本人仍有输入授权时出现，`granted_inputs` 表示保留的授权上限。App 启用或仍保留权限时出现，即使 `enabled=false`。`granted_scopes` 是已批准的完整外发范围，离线时仍可查看。不能从在线目录缺项推断用户曾撤销授权。
 - 撤销前向用户说明影响。把授权列表中该项的 `policy_revision` 原样放入 **查询参数** `base_policy_revision`，不传请求体。`404 not-found` 表示无可撤销的本人授权，`409 policy-conflict` 表示修订已变化；超时或冲突后重读授权列表，不用新修订自动重试。
-- 撤销会清空该模块本人权限：处理器失去输入授权，App 停用并清空权限及外发范围，旧调用资格不再可用。不会删除原件、记录、任务历史或应用私有分区，也不代表卸载模块。已合法交付的数据不能追回。
+- 撤销会清空该模块本人权限：处理器失去输入授权，App 停用并清空权限及外发范围，旧资格不能再发起受保护操作。不会删除原件、记录、任务历史或应用私有分区，也不代表卸载模块。已合法交付的数据不能追回。
 
 #### 应用授权与资源
 
@@ -504,6 +504,8 @@ Content-Type: application/json
 
 `arguments` 只放业务字段，嵌套对象也不能夹带账号、令牌、绑定或临时上下文。写入槽 `save`、`delete`、`generate` 需要 UUIDv7 `request_id`；读取槽 `index`、`load` 不接受它。应用内容的 `id` 和 `base_revision` 取自该应用文档或草稿，遵守其业务契约，不以 `app_revision` 或 `policy_revision` 替代。`202` 只表示已接手，按应用契约查询完成情况，不使用 Core 的处理器批次接口。网关不为所有应用提供统一的写入去重保证。
 
+**一次调用的授权边界**：Core 在交付前检查本人会话、目标应用和该方法所需权限。已准入的普通操作可完成，随后停用应用或收窄授权不会将这次操作改判为策略冲突；下一次业务调用和应用新发起的受保护请求须另行准入。原会话失效或运行代改变时不再交付响应；这不保证服务端未写入。客户端已切换账号、退出或得知撤权时丢弃迟到响应，锁定相应视图，不自动重发写入。
+
 当前方法需要但尚未获准的能力，由 Core 在转发前以 `403 permission-denied` 和可选 `permission_request` 提示：
 
 ```json
@@ -526,7 +528,7 @@ Content-Type: application/json
 |---|---|
 | `401` / `403 module-disabled` | 暂停受保护访问，锁定旧账号或已停用应用的视图及草稿。 |
 | `404 not-found` / `method-not-exported` / `409 app-revision-mismatch` | 重新读取目录和页面，不复用旧调用。 |
-| `409 policy-conflict` | 可能在应用写入后、网关复核时发生。保留原请求与草稿，重新核对账号、绑定和授权；仍能访问时先读回业务状态。 |
+| `409 policy-conflict` | 旧版网关可能在应用写入后返回此错误。兼容旧服务时保留原请求与草稿，重新核对账号、绑定和授权，仍能访问时先读回。新版授权设置接口的修订冲突规则不变。 |
 | `409 revision-conflict` / `request-conflict` / `generation-running` | 业务修订过期、请求标识与参数冲突或生成任务在途。保留草稿，重读内容或查询进度。 |
 | `422` / `413` / `415` | 核查参数、保留字段、内容长度和媒体类型。 |
 | `429 overloaded` / `502 invalid-app-result` / `503 service-unavailable` / `504 deadline-exceeded` / 断线 | 不能据此认定未写入。先核对原业务状态，不换 ID 自动重发。 |

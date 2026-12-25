@@ -1,64 +1,77 @@
-# App 服务、账号授权和网关
+# 开发 Ear 应用：从接收请求到访问公共记录
 
-本文是 Core `0.9.0` 开发分支的应用作者指南，不表示已切换现网。客户端请按 [dev0-2 HTTP 契约](../../API-Standard.md#功能模块与应用)接入。EarRecorder 和 EAR Desktop 均通过验收后才安排现网切换。
+这里定义 Core 与 App **进程之间**的协议。客户端使用 [HTTP 应用接口](../../API-Standard.md#功能模块与应用)，不直连 Tenon。安装和服务许可见 [Tenon 操作指南](tenon.md)，设计依据见 [D035](../DECISIONS.md#d035-应用调用直接交付受保护操作单独准入)。
 
-Core 只消费 Tenon 当前获准的 `ear.app` 1.0 绑定，不读应用包、安装目录或交付证明。App 必须依赖 `ear.context` 2.0。应用的逻辑服务名即使相同，也不会让两个模块互相接管调用。这里的[合成探针](../../tests/fixtures/app/probe.py)只用于测试，并非预装应用。
+## 先判断应用是否需要回调
+
+只管理自身文档的应用，提供 `ear.app` 2.0 即可。Core 消费该服务。应用不需要 `ear.context`、登录令牌、数据库凭据或额外 HTTP 端口。即使用户已经向这个应用授予读取公共记录的权限，一次普通保存也不因此获得读取资格。
+
+```toml
+[modules.provides]
+"ear.app" = ["2.0"]
+```
+
+只有需要向 Core 请求受保护能力的应用才增加相应依赖和服务许可。例如，[网关测试应用](../../tests/fixtures/app/package.toml)还消费 `ear.context` 3.0，演示读取和短期委派。Tenon 服务许可决定能否路由，用户授权和方法声明决定能否访问数据。它们都不能替代进程或文件系统隔离。
+
+**从旧包迁移**：Core 0.10.0 使用新的内部服务主版本。`ear.app` 1.x 的 `call({user_context})` 和 `ear.context` 2.x 的 `resolve` 不再提供；不能只改版本号。更新接收逻辑、清单和服务许可，保留原 Module ID 和私有数据。新旧 Core、App 需按配套版本验收；旧客户端基础数据兼容开关不提供 App 协议转换。存储仍为 v5，HTTP 调用字段及 `dated_list` 页面结构不变。
 
 ## 从绑定到在线目录
 
-1. [清单](../../tests/fixtures/app/package.toml)声明标准服务与必要依赖。管理员独立核对成品、入口、权限和版本，用 Tenon `inspect` 的获批指纹执行 `install --approve --expected-fingerprint …`。授予 App 提供 `ear.app`、消费 `ear.context` 的许可，Core 则相反。不需要向 Core 登记，也不必按具体应用修改其依赖。
-2. [应用目录](../../src/ear_core/modules/catalog.py)仅向当前可见且无其他 Ear 角色冲突的候选调用 `describe({})`。模块 ID、名称、描述和软件版本来自宿主。Core 拒绝跨角色接管、退役身份和无效描述。单个应用不可用不会阻止其他应用接入。
-3. 结构校验通过后，在一个事务中核对持久角色、收窄各账号原有授权。绑定仍有效才发布到在线目录。**应用内容与本次运行资格分开判断**：
+通过 [标准服务](role-services.md) 发现获准的 App 后，Core 向该绑定调用 `describe({})`。应用先检查 Tenon 提供的真实调用者是 `ear.core.main`，只返回下列字段。身份与软件版本来自宿主，不从描述中读取，也不由应用主动注册。
 
-   - `app_revision` 是 64 个小写十六进制字符的内容指纹。Core 对模块 ID、模块软件版本及校验后的完整描述（全部页面、导出与方法要求、申请权限、完整外发范围和图标）计算带域分隔的 SHA-256。JSON 使用紧凑 UTF-8、对象键排序、保留数组顺序，PNG 按实际字节统一编码。客户端只比较相等，不自行推算。进程、绑定和个人授权不参与计算。重启后内容未变，可用原指纹发起新请求；同版本改变页面或权限等内容也会改变指纹。
-   - 每次准入另有独立、随机的内部运行代。即使服务绑定 ID 和指纹都相同，重启或短暂角色冲突后，旧批准表单、临时句柄和在途调用都不能转交新一代。已保留的本人授权不因此自动撤销，重新批准前须读取当前在线项。
-
-### `describe` 返回值
-
-只接受下列字段。完整例子见[探针描述](../../tests/fixtures/app/probe.py)和[示例页面](../../tests/fixtures/app/probe.page.json)。
-
-| 字段 | 内容 |
+| 字段 | 约定 |
 |---|---|
-| `pages` | 必填 `default`，可另给 `desktop`、`phone`。值是实际 JSON 页面，不是文件名或地址。每页最多 128 KiB，不同变体动作语义必须一致。 |
-| `exports` | 每项含逻辑 `service`、`version`、`methods`、`slots`，可给按方法的 `needs`。方法、槽位和页面路由必须一一对应。逻辑名称只解释业务，不参与宿主选路。 |
-| `requested_permissions` | 可能申请的能力上限，不代表实际授权。`needs.permissions` 必须是其子集。 |
-| `egress_scopes` | 每项含 `id`、`target`、`purpose`、`categories`；使用 `data.egress` 必须声明范围，方法通过 `needs.scope_ids` 指定所需子集。无范围时用空数组。 |
-| `icon_base64` | 可省略。标准 Base64 编码的静态 PNG，解码后最多 128 KiB。核对块类型、CRC 和最大 512×512 尺寸；客户端仍须安全解码。 |
+| `pages` | 必填 `default`，可另给 `desktop`、`phone`。值是 JSON 页面，不是路径。每页最多 128 KiB，平台变体的操作语义一致。 |
+| `exports` | 逻辑 `service`、`version`、`methods`、方法到操作槽的 `slots` 和可选的 `needs`。页面调用与方法一一对应，不用业务服务名选择 Tenon 提供者。 |
+| `requested_permissions` | 可能申请的权限，不代表已经获准。每个方法的 `needs.permissions` 必须是其子集。 |
+| `egress_scopes` | 外发范围；`data.egress` 需要明确的范围，方法以 `needs.scope_ids` 引用。没有则传空数组。 |
+| `icon_base64` | 可省略。标准 Base64 编码的静态 PNG，解码后最多 128 KiB，宽高各不超过 512。客户端仍需安全解码。 |
 
-页面与请求遵循 [Page Schema](../../contracts/ui/page.schema.json)、[Call Schema](../../contracts/ui/call.schema.json)及[语义校验](../../src/ear_core/gateway/ui.py)。应用不得指定账号、会话、绑定、私有分区或其他宿主字段。
+参见 [页面 Schema](../../contracts/ui/page.schema.json)、[HTTP 调用 Schema](../../contracts/ui/call.schema.json)、[语义校验](../../src/ear_core/gateway/ui.py)和[探针页面](../../tests/fixtures/app/probe.page.json)。
 
-## 在线功能与本人授权
-
-先在认证前[核对 `/info`](../../API-Standard.md#服务信息与版本选择)。以下路径均以 `/api/dev0-2` 为前缀，要求用户认证。在线目录和我的授权都按 `role` 区分 `app` 与 `processor`；下文只讲 `app`。
-
-- `GET /modules` 只列已通过准入的在线模块。App 默认未启用，`enabled` 与实际授予的权限是不同条件。`GET /modules/{module_id}/resources/{app_revision}/{key}` 返回 `icon` 或指定变体的页面；图标可在启用前查看，页面需要启用。
-- `PUT /users/me/module-grants/{module_id}` 将在线项的 `policy_revision` 原样填入请求体 `base_policy_revision`，同时提交 `enabled`、完整 `granted_permissions` 和 `granted_scope_ids`。省略范围表示清空。响应如同在线目录项，完整外发范围从 `granted_scopes` 读取；写入时才提交对应的 ID 列表。停用只能保留或缩减已有授权，不能借停用扩权。升级时不自动授予新能力；同名外发范围的目标、用途或类别变化即失去该范围。失去最后一个范围时同时移除外发权限。
-- `GET /users/me/module-grants` 列出本人已启用或仍保留授权的应用，包括离线项。`granted_scopes` 提供完整的已批准外发范围。`DELETE /users/me/module-grants/{module_id}?base_policy_revision=…` 使用**该列表**的 `policy_revision`，成功返回 `204`。撤销清空权限和范围并停用，不删除应用私有数据，也不改变该用户在该模块内的 `subject`。两种列表的修订不可互换；冲突时重新读取并由用户决定。
+[目录](../../src/ear_core/modules/catalog.py)核验角色和历史授权上限，提交时确认绑定仍然有效。`app_revision` 是[契约指纹](../../src/ear_core/modules/description.py)，对象键排序，数组保留顺序，图标按解码字节统一编码；实例、绑定和个人授权不参与。每次准入另建独立运行代，换绑或短暂角色冲突后，旧句柄和在途响应不能归入新的运行代，即使契约指纹未变。
 
 ## 一次业务调用
 
-```text
-客户端 → Core   POST /app-calls：app_id、app_revision、service、version、method、arguments
-Core  → App    当前 ear.app 绑定的 call({user_context})
-App   → Core   ear.context.resolve({user_context})，tenon.call 携带原 invoke 的 parent_id
-Core  → App    {subject, input, service, version, method}
-App   → Core   可选 read_records({user_context, filter})
-App   → Core   {status, body}，Core 复核后将业务对象返回客户端
+用户点击保存时，Core 先检查会话、应用启用状态、契约指纹、导出方法和用户授权。通过后只向已选定的绑定发送一次 `ear.app.call`。下面是 App 收到的 `arguments` 示例，不是客户端请求体：
+
+```json
+{
+  "subject": "019b0000-0000-7000-8000-000000000001",
+  "service": "example.daylist",
+  "version": "1.0",
+  "method": "put",
+  "input": {
+    "date": "2026-12-25",
+    "id": "019b0000-0000-7000-8000-000000000002",
+    "base_revision": null,
+    "items": [],
+    "request_id": "019b0000-0000-7000-8000-000000000003"
+  }
+}
 ```
 
-[网关](../../src/ear_core/gateway/calls.py)先检查账号会话、版本、导出、用户授权及方法要求。缺少能力时，`403` 可带 `permission_request`，客户端须核对在线目录后再请求用户授权。写操作要有 UUIDv7 `request_id`，业务 `base_revision` 来自应用自己的文档，不能拿应用内容指纹 `app_revision` 或授权的 `policy_revision` 代替。超时或策略冲突不代表远端未写入；先读回，不换标识盲目重试。见[请求与权限提示示例](../../API-Standard.md#应用调用及按需询问)。
+- `subject` 是 Core 分给这个应用和账号的私有分区标识。按它隔离文档和幂等回执。它不是凭据，不能用它请求公共记录，也不能从 `input` 中另选身份。
+- `service`、`version`、`method` 描述应用自己的业务方法；这里的 `1.0` 不是 `ear.app` 的版本。`input` 对应客户端的业务参数。应用负责自身字段校验、文档修订、去重与提交，不把账号验证委托给页面。
+- 返回 `{"status":200,"body":{…}}` 或 `202` 和业务对象。禁止返回分区、令牌、句柄或内部诊断。Core 只把业务对象交给原会话，检查响应结构、运行代和会话是否仍有效。普通调用不创建回调句柄，也不要求对端回传已收到的参数。整个网关最多 32 个在途调用，含无回调的调用。
 
-随机 `user_context` 最长 10 秒、最多 32 个在途。`resolve` 只能成功一次，核对真实调用模块和绑定并锁定运行实例。应用须按 `subject` 隔离私有状态，不能把句柄、分区或会话交给客户端。`read_records` 只查询本人记录，每页最多 20 条，要求方法声明且本人授予 `records.read`。会话、授权修订、运行实例或绑定失效后，后续受保护调用不再有效。
+**撤权不回滚已经准入的操作。** 例如 A 保存时 B 在另一台设备停用应用，已经交付的保存仍可完成；下一次调用会被拒绝。若原会话已失效，或回复来自失效的运行代，Core 不交付结果。这不证明应用没有提交。超时或中断先核对状态，不自动换号重试。
 
-用户触发的 `generate` 可用 `begin_task({user_context,task_id,start,end})` 申请一次短期委派。时间窗必须对应页面参数的当地日期与时区。使用返回的 `task_context` 作为后续 `user_context`，并附相同的 `task_id`；`read_records` 不得越过该窗口。`end_task` 一次性复核最终资格；放弃时 `release_task` 只释放资格，不授予数据访问。最多 64 个委派，每个最长 120 秒。它不是永久后台授权，也不使应用写入与 Core 跨库原子化。服务许可不是操作系统沙箱；本阶段没有提供模型或外发代理。
+## 按需访问 Core
+
+仅当本次方法在 `needs` 声明 `records.read` 且用户已经同意，`call` 才额外附上 `user_context`。应用可以不使用它。使用时通过获准的 `ear.context` 3.0 绑定回调，派生调用的 `parent_id` 为原 `tenon.invoke` 编号。句柄最多 10 秒，原调用结束即释放，不落盘、不转交其他应用。
+
+[网关](../../src/ear_core/gateway/calls.py)逐次检查真实调用模块、运行代、期限、会话和当前授权。首次获准的回调锁定 Tenon 根据连接提供的运行实例，不接受业务参数自报实例。重新授权不会使旧句柄复活。一次记录读取准入后，策略收窄影响下一次读取；交付查询结果前仍检查原会话、运行代、句柄和期限，普通读取和委派读取均如此。
+
+| 方法 | 作用 |
+|---|---|
+| `read_records({user_context, filter})` | 只读本人记录，每页最多 20 条；不提供原件或外发能力。 |
+| `begin_task({user_context, task_id, start, end})` | 仅 `generate`，至多成功委派一次。日期及其时区必须与用户发起的自然日窗口一致，返回 `task_context`。 |
+| `end_task({user_context, task_id})` | 一次性检查委派的最终资格。业务写入仍由应用负责，没有跨库事务。 |
+| `release_task({user_context, task_id})` | 放弃委派。原实例可在撤权后释放仍有效的委派，不获得任何新数据。 |
+
+委派后以 `task_context` 的值作为后续 `user_context`，并附相同 `task_id`。读取须使用原起止时间，只可再给分页和方向参数；不能扩大窗口。最多 64 项、每项最长 120 秒，不能用来启动新的后台工作。普通读写无须实现这组方法。
 
 ## 隔离验收
 
-按 [Tenon 联调说明](tenon.md)准备固定修订的宿主、Python 和独立 PostgreSQL。以非 root 账号在服务端仓库根执行：
-
-```sh
-uv sync --locked
-uv run --locked python -m tests.integration.app --tenon /path/to/tenon
-```
-
-[联调驱动](../../tests/integration/app.py)创建临时实例并用回环 HTTP 验证双账号隔离、声明式页面、按需授权、撤权、故障与换绑、离线撤销、重启后私有标记和同名逻辑服务的独立路由。探针含故障注入，只能在隔离环境运行。它不代表客户端渲染或真实应用验收。
+按[联调说明](tenon.md#复现)运行 `tests.integration.app`。该[测试探针](../../tests/fixtures/app/probe.py)包含故障注入，只用于验证普通、受保护两类调用及委派，不是产品应用。无回调依赖的应用见 [Package 模板](https://github.com/Echo-As-Record/ear-package-template/tree/dev)，请核对清单确实提供 `ear.app` 2.0 后再联调。模拟客户端不等于 Desktop 或 Phone 真机验收。
