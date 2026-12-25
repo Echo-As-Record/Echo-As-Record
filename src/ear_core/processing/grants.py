@@ -36,7 +36,7 @@ def needs_confirmation(grants: set[Atom], spec: ProcessorSpec) -> bool:
     return any(not _covers(grants, atom) for atom in atoms(spec))
 
 
-def _encode(grants: set[Atom]) -> list[str]:
+def encode(grants: set[Atom]) -> list[str]:
     return ["|".join(atom) for atom in sorted(grants)]
 
 
@@ -89,7 +89,7 @@ def preserve(
         remaining = intersect(decode(row["scopes"]), scope)
         conn.execute(
             "UPDATE module_access SET scopes=%s,policy_revision=%s WHERE installation_id=%s AND user_id=%s",
-            (_encode(remaining), uuid7(), installation_id, row["user_id"]),
+            (encode(remaining), uuid7(), installation_id, row["user_id"]),
         )
 
 
@@ -112,13 +112,13 @@ def save_grants(
             conn.execute(
                 """INSERT INTO module_access(installation_id,user_id,subject,policy_revision,enabled,permissions,scopes)
                             VALUES(%s,%s,%s,%s,true,'{}',%s)""",
-                (installation_id, user, uuid7(), uuid7(), _encode(atoms(spec))),
+                (installation_id, user, uuid7(), uuid7(), encode(atoms(spec))),
             )
         return
     if enabled and confirm and needs_confirmation(decode(row["scopes"]), spec):
         conn.execute(
             "UPDATE module_access SET scopes=%s, policy_revision=%s WHERE installation_id=%s AND user_id=%s",
-            (_encode(atoms(spec)), uuid7(), installation_id, user),
+            (encode(atoms(spec)), uuid7(), installation_id, user),
         )
     conn.execute(
         "UPDATE module_access SET enabled=%s WHERE installation_id=%s AND user_id=%s",
