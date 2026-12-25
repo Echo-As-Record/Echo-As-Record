@@ -1,4 +1,4 @@
-"""E1: 真实 Tenon 上的无扩展表服务发现，不读取或发布任何实例数据。"""
+"""真实 Tenon 上的无扩展表服务发现，不读取或发布任何实例数据。"""
 
 import argparse
 import json
@@ -17,6 +17,7 @@ from tests.integration.tenon import CORE, ROOT_DIR, running
 from tools.tenon_packages import CORE_FILES
 
 PROVIDER = "lab.counter.main"
+OTHER = "lab.another.main"
 SERVICE = "ear.processor"
 CONSUMER = """manifest_version = 1
 [package]
@@ -34,13 +35,21 @@ command = ["./run"]
 service = "ear.processor"
 version = "1.0"
 optional = true
+[[modules.requires]]
+service = "ear.app"
+version = "1.0"
+optional = true
 """
 
 
 def observer(target: Path) -> None:
     # 仅装配探测入口。使用与 Core 相同的适配层，不改写正常交付的清单或启动器。
     target.mkdir(mode=0o700)
-    for name in {*CORE_FILES, "src/ear_core/processing/capabilities.py"}:
+    for name in {
+        *CORE_FILES,
+        "src/ear_core/processing/capabilities.py",
+        "src/ear_core/processing/discovery.py",
+    }:
         dest = target / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT_DIR / name, dest)
@@ -75,6 +84,17 @@ def exercise(root: Path, binary: Path) -> None:
     observer(consumer)
     source = ROOT_DIR / "tests/fixtures/description"
     assert {p.name for p in source.iterdir()} == {"main.py", "package.toml"}
+    # 第二个提供者使用相同模板，同时声明另一个角色。只有两种角色均可见时才冲突。
+    other = root / "another"
+    shutil.copytree(source, other)
+    manifest = other / "package.toml"
+    manifest.write_text(
+        (source / "package.toml")
+        .read_text(encoding="utf-8")
+        .replace('id = "counter"', 'id = "another"')
+        .replace("[modules.provides]", '[modules.provides]\n"ear.app" = ["1.0"]'),
+        encoding="utf-8",
+    )
     log = rt / "data" / CORE / "observations"
 
     def manage(*args: str) -> None:
@@ -82,13 +102,19 @@ def exercise(root: Path, binary: Path) -> None:
 
     installed: list[str] = []
     try:
-        for pkg, path in (("ear.core", consumer), ("lab.counter", source)):
+        for pkg, path in (
+            ("ear.core", consumer),
+            ("lab.counter", source),
+            ("lab.another", other),
+        ):
             manage("inspect", str(path))
             manage("install", str(path), "--approve")
             installed.append(pkg)
         manage("grant", CORE, "provide", "ear.task_context")
         manage("grant", PROVIDER, "consume", "ear.task_context")
         manage("grant", CORE, "consume", SERVICE)
+        manage("grant", CORE, "consume", "ear.app")
+        manage("grant", OTHER, "consume", "ear.task_context")
         manage("enable", CORE)
         manage("enable", PROVIDER)
         with running(cli) as host:
@@ -112,10 +138,25 @@ def exercise(root: Path, binary: Path) -> None:
             offset, _ = observation(log, offset, 0)
             host.command(f"enable {PROVIDER}")
             host.wait(PROVIDER, "Ready")
-            _, third = observation(log, offset, 1)
+            offset, third = observation(log, offset, 1)
             assert second.keys().isdisjoint(third) and list(third.values()) == [item]
+            host.command(f"enable {OTHER}")
+            host.wait(OTHER, "Ready")
+            host.command(f"grant {OTHER} provide {SERVICE}")
+            offset, both = observation(log, offset, 2)
+            assert {v["module"] for v in both.values()} == {PROVIDER, OTHER}
+            assert third.items() <= both.items()
+            host.command(f"grant {OTHER} provide ear.app")
+            offset, only_original = observation(log, offset, 1)
+            assert only_original == third
+            host.command(f"revoke {OTHER} provide ear.app")
+            offset, restored = observation(log, offset, 2)
+            assert restored == both
+            host.command(f"disable {OTHER}")
+            _, left = observation(log, offset, 1)
+            assert left == third
             print(
-                "无扩展清单：获准后发现处理器；模块与服务版本分离，撤权、停用及重新绑定通过。"
+                "无扩展表：授权与换绑通过；多角色冲突只移除冲突提供者，未影响另一合法绑定。"
             )
     finally:
         for pkg in reversed(installed):
