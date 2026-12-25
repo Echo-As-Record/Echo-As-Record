@@ -1,8 +1,10 @@
 """独立 dev0-2 路由演练。测试库不再装配旧版模块 API 或旧队列消费。"""
 
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
-from unittest.mock import Mock
+from threading import Barrier, Event
+from time import monotonic, sleep
+from unittest.mock import Mock, patch
 from uuid import uuid7
 
 from fastapi.testclient import TestClient
@@ -12,6 +14,7 @@ from tenon_sdk import Binding
 from src.ear_core.auth import build_auth_router
 from src.ear_core.config import AuthConfig
 from src.ear_core.http.errors import ApiError, EarAPI, register_error_handlers
+from src.ear_core.processing import consents
 from src.ear_core.processing.capabilities import DescribedProcessor, parse_description
 from src.ear_core.processing.consent_migration import migrate_processor_grants
 from src.ear_core.processing.consents import admit_processor, consent_router
@@ -239,3 +242,50 @@ class ProcessorConsentTest(DatabaseTest):
         self.admitted.side_effect = [self.online, self.online, {}]
         self.assertEqual(self.approve(first).status_code, 409)
         self.assertEqual(self.mine(), [])
+
+    def test_first_approval_and_narrower_admission_serialize_before_row_exists(
+        self,
+    ) -> None:
+        self.online[ID] = item("wide", "imu", "audio")
+        first = self.directory()[0]
+        submitted = Event()
+        release = Event()
+        original = consents.check_on_loop
+
+        def intercept(check: Callable[[], bool]) -> Callable[[], bool]:
+            current = original(check)
+
+            def before_commit() -> bool:
+                ok = current()
+                if submitted.is_set():
+                    return ok
+                submitted.set()
+                if not release.wait(4):
+                    raise AssertionError("first approval stalled")
+                return ok
+
+            return before_commit
+
+        with (
+            patch.object(consents, "check_on_loop", intercept),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            change = pool.submit(self.approve, first)
+            try:
+                self.assertTrue(submitted.wait(3))
+                narrowed = pool.submit(
+                    admit_processor, self.db, item("narrow", "imu"), lambda: True
+                )
+                end = monotonic() + 1
+                with self.db.connect() as conn:
+                    while not conn.execute("""SELECT 1 FROM pg_locks WHERE locktype='advisory'
+                        AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND NOT granted""").fetchone():
+                        self.assertLess(monotonic(), end)
+                        sleep(0.01)
+            finally:
+                release.set()
+            change.result().raise_for_status()
+            narrowed.result()
+        self.assertEqual(
+            [rule["type"] for rule in self.mine()[0]["granted_inputs"]], ["imu"]
+        )

@@ -10,12 +10,15 @@ from .errors import BAD_REQUEST, CONTENT_TOO_LARGE, problem_response
 
 
 class RequestLimits:
-    def __init__(self, app: ASGIApp, upload_limit: int | None) -> None:
+    def __init__(
+        self, app: ASGIApp, upload_limit: int | None, *, prefix: str = API_PREFIX
+    ) -> None:
+        self.prefix = prefix
         self.app = app
         self.upload_limit = upload_limit
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or not scope["path"].startswith(f"{API_PREFIX}/"):
+        if scope["type"] != "http" or not scope["path"].startswith(f"{self.prefix}/"):
             await self.app(scope, receive, send)
             return
         if self.upload_limit is None:
@@ -25,14 +28,14 @@ class RequestLimits:
         # multipart 除原始文件外还需要容纳采集字段和分隔符。
         limit = 16 * 1024
         if scope["method"] == "PUT" and scope["path"].startswith(
-            f"{API_PREFIX}/raw-data/"
+            f"{self.prefix}/raw-data/"
         ):
             limit = self.upload_limit + 128 * 1024
         elif scope["method"] == "PATCH" and scope["path"].startswith(
-            f"{API_PREFIX}/records/"
+            f"{self.prefix}/records/"
         ):
             limit = 512 * 1024
-        elif scope["method"] == "POST" and scope["path"] == f"{API_PREFIX}/app-calls":
+        elif scope["method"] == "POST" and scope["path"] == f"{self.prefix}/app-calls":
             limit = 256 * 1024
         length = Headers(scope=scope).get("content-length")
         if length is not None:

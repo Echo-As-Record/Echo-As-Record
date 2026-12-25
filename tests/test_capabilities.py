@@ -36,7 +36,7 @@ def _format(name: str) -> dict[str, Any]:
     }
 
 
-def _description(*names: str) -> dict[str, Any]:
+def example_description(*names: str) -> dict[str, Any]:
     return {
         "inputs": [{"type": "imu", "formats": ["lab.imu.v1", "lab.imu.v2"]}],
         "outputs": [NOTE]
@@ -67,7 +67,7 @@ class CapabilityTest(unittest.TestCase):
                 role_for(set(pair) | extra)
 
     def test_description_is_detached_and_reuses_exact_rule_matching(self) -> None:
-        value = _description(READING)
+        value = example_description(READING)
         value["outputs"].append(
             {"type": "estimate", "format": READING, "evidence": "inferred"}
         )
@@ -99,7 +99,7 @@ class CapabilityTest(unittest.TestCase):
         self.assertFalse(spec.allows("note", READING, "observed"))
 
     def test_three_required_fields_only_even_for_plain_text(self) -> None:
-        value = _description()
+        value = example_description()
         self.assertEqual(parse_description(value).formats, [])
         for key in value:
             with self.subTest(missing=key), self.assertRaises(ValueError):
@@ -123,7 +123,7 @@ class CapabilityTest(unittest.TestCase):
                 parse_description(bad)
 
     def test_strict_rules_and_combination_limits(self) -> None:
-        value = _description()
+        value = example_description()
         rule = value["inputs"][0]
         invalid: list[dict[str, Any]] = [
             {"inputs": []},
@@ -148,7 +148,7 @@ class CapabilityTest(unittest.TestCase):
                 parse_description(value | patch)
 
     def test_exactly_one_complete_definition_per_output_format(self) -> None:
-        value = _description(READING, "lab.other.v1")
+        value = example_description(READING, "lab.other.v1")
         first, second = value["formats"]
         self.assertEqual(len(parse_description(value).formats), 2)
         for formats in (
@@ -182,7 +182,9 @@ class BindingTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_host_metadata_only_and_no_extra_arguments(self) -> None:
         binding = processor_bindings(self.link)["lab.read.main"]
-        with mock.patch.object(self.link, "call", return_value=_description()) as call:
+        with mock.patch.object(
+            self.link, "call", return_value=example_description()
+        ) as call:
             result = await describe(self.link, binding)
             call.assert_awaited_once_with(
                 "b1",
@@ -196,7 +198,9 @@ class BindingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.binding.version, "1.1")
         with (
             mock.patch.object(
-                self.link, "call", return_value=_description() | {"name": "forged"}
+                self.link,
+                "call",
+                return_value=example_description() | {"name": "forged"},
             ),
             self.assertRaises(ValueError),
         ):
@@ -213,7 +217,7 @@ class BindingTest(unittest.IsolatedAsyncioTestCase):
                     "bindings": [self.entry | {"id": "replacement"}],
                 }
             )
-            return _description()
+            return example_description()
 
         with mock.patch.object(self.link, "call", side_effect=replace) as call:
             for _ in range(2):
@@ -265,8 +269,8 @@ class BindingTest(unittest.IsolatedAsyncioTestCase):
 
 class CapabilityFormatTest(DatabaseTest):
     def test_identical_format_is_shared_but_reference_alone_is_invalid(self) -> None:
-        first = parse_description(_description(READING))
-        second = _description(READING)
+        first = parse_description(example_description(READING))
+        second = example_description(READING)
         second["inputs"] = [{"type": "motion"}]
         with self.db.connect() as conn:
             register_formats(conn, first)
@@ -279,7 +283,7 @@ class CapabilityFormatTest(DatabaseTest):
                 parse_description(second)
 
     def test_conflict_rolls_back_whole_description_not_callers_work(self) -> None:
-        original = parse_description(_description(READING))
+        original = parse_description(example_description(READING))
         fmt = original.formats[0]
         new_names = ("lab.a.v1", "lab.b.v1")
         with self.db.connect() as conn:
@@ -289,7 +293,7 @@ class CapabilityFormatTest(DatabaseTest):
                 {"template": "次数 {count}"},
             ):
                 with self.subTest(patch=patch):
-                    value = _description(*new_names, READING)
+                    value = example_description(*new_names, READING)
                     value["formats"][-1].update(patch)
                     conflicting = parse_description(value)
                     with self.assertRaises(ValueError):
@@ -303,7 +307,7 @@ class CapabilityFormatTest(DatabaseTest):
 
     def test_success_does_not_commit_the_callers_transaction(self) -> None:
         with self.db.connect() as conn:
-            register_formats(conn, parse_description(_description(READING)))
+            register_formats(conn, parse_description(example_description(READING)))
             conn.rollback()
             with self.assertRaises(LookupError):
                 read_format(conn, READING)
