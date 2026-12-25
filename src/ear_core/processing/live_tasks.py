@@ -15,6 +15,7 @@ from . import grants
 from .capabilities import DescribedProcessor
 from .registry import RETIRED, Processor
 from .tasks import Task
+from .worker import ClaimedTask
 
 
 def migrate_live_tasks(conn: Connection[DictRow]) -> None:
@@ -36,16 +37,24 @@ def migrate_live_tasks(conn: Connection[DictRow]) -> None:
             raise ValueError("unfinished work before task migration")
         # 只标记新通道的任务；不为旧历史推断运行批次，也不向客户端交付此列。
         conn.execute("ALTER TABLE processing_tasks ADD COLUMN run_id uuid")
+        conn.execute("""ALTER TABLE processing_tasks
+            DROP CONSTRAINT processing_tasks_status_check,
+            ADD COLUMN rejection_reason text,
+            ADD COLUMN rejection_message text,
+            ADD CONSTRAINT processing_tasks_status_check CHECK
+                (status IN ('queued','running','succeeded','failed','cancelled','rejected')),
+            ADD CONSTRAINT processing_tasks_rejection_check CHECK (
+                (status='rejected') = (rejection_reason IS NOT NULL) AND
+                (status='rejected') = (rejection_message IS NOT NULL) AND
+                (status<>'rejected' OR (run_id IS NOT NULL AND attempts>0
+                    AND length(rejection_reason) BETWEEN 1 AND 64
+                    AND length(rejection_message) BETWEEN 1 AND 256)))""")
         conn.execute("""CREATE INDEX processing_live_queue ON processing_tasks(run_id,created_at,id)
             WHERE run_id IS NOT NULL AND status IN ('queued','running')""")
 
 
 @dataclass(frozen=True)
-class Attempt:
-    user_id: int
-    task: Task
-    claim_id: UUID
-    policy_revision: UUID
+class Attempt(ClaimedTask):
     run_id: UUID
 
 
@@ -157,6 +166,44 @@ class LiveRun:
                 self.id,
             ),
         )
+
+    def lock_attempt(
+        self, conn: Connection[DictRow], attempt: Attempt
+    ) -> Processor | None:
+        """在终态事务内按原件、本人、授权、绑定、租约和单次领取身份复核。"""
+        if (
+            attempt.run_id != self.id
+            or attempt.task.processor != self.processor.id
+            or attempt.task.processor_version != self.processor.version
+            or not self._enter(conn)
+        ):
+            return None
+        source = conn.execute(
+            "SELECT * FROM raw_data WHERE user_id=%s AND id=%s",
+            (attempt.user_id, attempt.task.raw_data_id),
+        ).fetchone()
+        if (
+            not source
+            or self._policy(conn, RawData.model_validate(source))
+            != attempt.policy_revision
+        ):
+            return None
+        live = conn.execute(
+            """SELECT 1 FROM processing_tasks WHERE user_id=%s AND id=%s AND run_id=%s
+            AND raw_data_id=%s AND processor=%s AND processor_version=%s AND policy_revision=%s
+            AND status='running' AND claim_id=%s AND lease_until>clock_timestamp() FOR UPDATE""",
+            (
+                attempt.user_id,
+                attempt.task.id,
+                self.id,
+                attempt.task.raw_data_id,
+                self.processor.id,
+                self.processor.version,
+                attempt.policy_revision,
+                attempt.claim_id,
+            ),
+        ).fetchone()
+        return self.processor if live and self.active() else None
 
     def claim(self, db: Database) -> Attempt | None:
         with db.connect() as conn:
