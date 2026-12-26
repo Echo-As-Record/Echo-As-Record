@@ -39,4 +39,4 @@
 - 处理输入、声明结构化结果：[处理器开发](processor.md) · [任务协议](../development/live-tasks.md)
 - 设计页面、读写应用数据：[应用开发](app.md) · [声明式页面](ui.md) · [调用协议](../development/apps.md)
 - 管理用户偏好和授权：[个人设置](settings.md) · [角色与准入](../development/role-services.md) · [账号授权](../development/dev0-2.md#操作与并发)
-- 发布前核验：[版本对照](versions.md) · [测试与打包](testing.md) · [手工装配和授权](../development/tenon.md#装配和授权示例)
+- 发布前核验：[版本对照](versions.md) · [源码包验收](testing.md) · [手工安装和授权](../development/tenon.md#装配和授权示例)

@@ -5,6 +5,8 @@ repos:
     hooks:
       - id: check-added-large-files
         args: [--maxkb=1024, --enforce-all]
+        # 仅两份官方发行物走下方强制的固定摘要检查，不放宽其他路径的大小限制。
+        exclude: '^vendor/uv-(aarch64|x86_64)-unknown-linux-musl\.tar\.gz$'
       - id: check-merge-conflict
         args: [--assume-in-merge]
       - id: check-json
@@ -15,6 +17,12 @@ repos:
         args: [--markdown-linebreak-ext=md]
   - repo: local
     hooks:
+      - id: uv-release
+        name: Verify bundled uv 0.13.6 releases and executable digests
+        language: system
+        entry: python3 tools/check_uv.py
+        pass_filenames: false
+        always_run: true
       - id: ruff-check
         name: Ruff (locked)
         entry: uv run --locked ruff check

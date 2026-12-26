@@ -1,4 +1,4 @@
-"""本地模块验收：package 只检查成品；动态模式必须显式批准受信指纹。"""
+"""本地模块验收：package 静态检查源码包或成品；动态模式必须显式批准受信指纹。"""
 
 import argparse
 import json
@@ -29,6 +29,7 @@ class Target:
     name: str
     role: str
     context: str | None
+    startup_timeout_ms: int = 30_000
 
 
 def targets(manifest: Frame) -> list[Target]:
@@ -57,7 +58,14 @@ def targets(manifest: Frame) -> list[Target]:
             raise ValueError(f"{name}: 缺少必要的 {reverse}")
         if dependency is not None and dependency["version"] != "3.0":
             raise ValueError(f"{name}: {reverse} 应要求 3.0")
-        result.append(Target(name, role, reverse if dependency else None))
+        result.append(
+            Target(
+                name,
+                role,
+                reverse if dependency else None,
+                module.get("startup_timeout_ms", Target.startup_timeout_ms),
+            )
+        )
     if not result:
         raise ValueError("没有可检查的 App 或 Processor")
     return result
@@ -207,7 +215,8 @@ def exercise(
         ) as c,
     ):
         host.wait(CORE, "Ready")
-        host.wait(target.name, "Ready")
+        # 源码入口可能要下载解释器；让宿主裁定启动是否超时，另留状态观测余量。
+        host.wait(target.name, "Ready", timeout=target.startup_timeout_ms / 1000 + 5)
         if c.get("/info").raise_for_status().json()["instance_id"] != str(instance):
             raise RuntimeError("临时实例身份不符")
         account(c, "earcheck")

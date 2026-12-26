@@ -134,8 +134,8 @@ class Console:
                 raise RuntimeError("宿主管理管道提前关闭")
             lines.append(line)
 
-    def wait(self, module: str, state: str) -> str:
-        deadline = time.monotonic() + 10
+    def wait(self, module: str, state: str, *, timeout: float = 10) -> str:
+        deadline = time.monotonic() + timeout
         while True:
             lines = self.command("status")
             for line in lines:

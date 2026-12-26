@@ -1,6 +1,6 @@
 # 声明式页面：从日期到保存
 
-应用交付 JSON，客户端渲染内置组件。页面声明可用操作和数据来源，不能运行应用下发的脚本。以[随手清单的完整页面](https://github.com/Echo-As-Record/ear-package-template/blob/1dc0d49703f33da09ede2912b5fcf32066ef48de/modules/daylist/page.json)为例，先沿着一次保存追踪数据，再看只读统计为什么不需要草稿。
+应用交付 JSON，客户端渲染内置组件。页面声明可用操作和数据来源，不能运行应用下发的脚本。以[随手清单的完整页面](https://github.com/Echo-As-Record/ear-package-template/blob/dev/modules/daylist/page.json)为例，先沿着一次保存追踪数据，再看只读统计为什么不需要草稿。
 
 ## 读懂一个页面
 
@@ -37,14 +37,13 @@
 
 ```bash
 python3 -ISB -m unittest discover -s tests -p test_daylist.py -v
-python3 -ISB tools/pack.py dist-ui
 ```
 
-这是一次展示改动，不需要改 SQLite。页面内容变化仍会改变 `app_revision`，需要重新读取目录和资源。用[检查工具](testing.md)把 `PKG` 指向 `dist-ui`，用新指纹验收清单。验证的是声明能被接纳和调用，不是实际终端排版。
+这是一次展示改动，不需要改 SQLite。页面内容变化仍会改变 `app_revision`，需要重新读取目录和资源。用[检查工具](testing.md)将 `PKG` 指向模板仓库根，重新审核整包指纹并验收清单。验证的是声明能被接纳和调用，不是实际终端排版。
 
 ## 只读不是把保存按钮藏起来
 
-对照[统计应用的完整页面](https://github.com/Echo-As-Record/ear-package-template/blob/1dc0d49703f33da09ede2912b5fcf32066ef48de/modules/record_count/page.json)：
+对照[统计应用的完整页面](https://github.com/Echo-As-Record/ear-package-template/blob/dev/modules/record_count/page.json)：
 
 | | 随手清单 | 每日记录统计 |
 | --- | --- | --- |
