@@ -1,6 +1,6 @@
 # 开发 Ear 应用：从接收请求到访问公共记录
 
-这里定义 Core 与 App **进程之间**的协议。客户端使用 [HTTP 应用接口](../../API-Standard.md#功能模块与应用)，不直连 Tenon。安装和服务许可见 [Tenon 操作指南](tenon.md)，设计依据见 [D035](../DECISIONS.md#d035-应用调用直接交付受保护操作单独准入)。
+要实际改一个页面，先看[清单业务](../developer/app.md)和[页面绑定](../developer/ui.md)。这里定义 Core 与 App **进程之间**的协议。客户端使用 [HTTP 应用接口](../../API-Standard.md#功能模块与应用)，不直连 Tenon。安装和服务许可见 [Tenon 操作指南](tenon.md)，设计依据见 [D035](../DECISIONS.md#d035-应用调用直接交付受保护操作单独准入)。
 
 ## 先判断应用是否需要回调
 
@@ -82,4 +82,4 @@
 
 ## 隔离验收
 
-按[联调说明](tenon.md#复现)运行 `tests.integration.app`。该[测试探针](../../tests/fixtures/app/probe.py)包含故障注入，只用于验证普通、受保护两类调用及委派，不是产品应用。无回调依赖的应用见 [Package 模板](https://github.com/Echo-As-Record/ear-package-template/tree/dev)，请核对清单确实提供 `ear.app` 2.0 后再联调。模拟客户端不等于 Desktop 或 Phone 真机验收。
+按[联调说明](tenon.md#复现)运行 `tests.integration.app`。该[测试探针](../../tests/fixtures/app/probe.py)包含故障注入，只用于验证普通、受保护两类调用及委派，不是产品应用。实测[三模块模板](../developer/testing.md)时分别选 `example.samples.daylist`（无回调）和 `example.samples.record_count`（受保护读取）。模拟客户端不等于 Desktop 或 Phone 真机验收。
