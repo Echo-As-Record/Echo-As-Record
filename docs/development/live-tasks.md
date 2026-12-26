@@ -1,6 +1,6 @@
 # dev0-2 处理器任务：首次收件与绑定失效
 
-本文定义处理器与 Core 的交接、读取和发布规则。先看[单一来源边界](../design/processors.md)和[处理器描述](role-services.md#处理器描述)。只有 Tenon 下的 Core 才派单，独立 HTTP 不创建离线队列。
+可从[文本计数练习](../developer/getting-started.md)入手。本文定义处理器与 Core 的交接、读取和发布规则。先看[单一来源边界](../design/processors.md)和[处理器描述](role-services.md#处理器描述)。只有 Tenon 下的 Core 才派单，独立 HTTP 不创建离线队列。
 
 ## 任务属于哪一次服务
 
@@ -62,7 +62,7 @@
 
 ## 切换和验证
 
-本次[直接交接](../DECISIONS.md#d036-处理器直接接收任务句柄和必要元数据)不兼容旧的 `ear.processor` 1.x 与 `ear.task_context` 2.x。旧的 `accept`、`next`、`check`、`heartbeat`、`verify`、`stage` 和内联提交 不再提供。Core 0.11.0 和处理器成套切换；停写并排空后核对程序、权限、历史和回退成品，不把旧协议模块当成可用提供者。回退也需停写、保存新数据并恢复匹配的程序和许可。处理任务 HTTP 形状不变。个人设置另需显式升级到 v6；`lease_until` 仅用作不可续期的截止时间。
+本次[直接交接](../DECISIONS.md#d036-处理器直接接收任务句柄和必要元数据)不兼容旧的 `ear.processor` 1.x 与 `ear.task_context` 2.x。旧的 `accept`、`next`、`check`、`heartbeat`、`verify`、`stage` 和内联提交不再提供。Core 0.11.0 和处理器成套切换；停写并排空后核对程序、权限、历史和回退成品，不把旧协议模块当成可用提供者。回退也需停写、保存新数据并恢复匹配的程序和许可。处理任务 HTTP 形状不变。个人设置另需显式升级到 v6；`lease_until` 仅用作不可续期的截止时间。
 
 旧任务只随[完整存储升级](dev0-2.md#旧状态迁入)迁入。任务迁移在处理器授权回填之后执行，不给旧批次猜测运行标记，也不重新排队。
 

@@ -10,7 +10,7 @@
 |---|---|
 | 怎样运行、备份和回退？ | [README](README.md)；包的装配和宿主检查见 [Tenon 指南](docs/development/tenon.md) |
 | 客户端可以依赖什么？ | [公开 HTTP 契约](API-Standard.md)和[页面 Schema](contracts/ui/)；[跨端验收](docs/development/dev0-2.md)只写操作顺序和检查点 |
-| 模块作者实现什么？ | [标准服务](docs/development/role-services.md)说明发现与准入；[应用](docs/development/apps.md)和[任务](docs/development/live-tasks.md)分别定义模块协议 |
+| 模块作者实现什么？ | [公开指南](docs/developer/README.md)维护可运行教程，用普通 GFM 和相对链接，不依赖站点指令；[标准服务](docs/development/role-services.md)说明发现与准入；[应用](docs/development/apps.md)和[任务](docs/development/live-tasks.md)分别定义模块协议 |
 | 概念、职责和历史取舍是什么？ | [术语](docs/glossary.md)、[处理器设计](docs/design/processors.md)、[永久编号决策](docs/DECISIONS.md)。旧流程用固定提交链接，不与当前命令并列 |
 | 哪些事项明确推迟？ | [待办](docs/TODO.md)写明处理时机和验收条件；完成后移除。普通开发过程和验收结果留在 PR |
 
@@ -73,27 +73,8 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/ear-openapi-$(date +%Y%m%
 
 [记录模型](src/ear_core/records/models.py)中的 `type` 是开放的业务分类，不运行时注册。`format` 是独立的、带版本的结构化记录格式，不根据原始数据同名字段推断。记录内容的编辑语义见[客户端契约](API-Standard.md#记录)。
 
-处理器的[准入事务](src/ear_core/processing/capabilities.py)核对 `describe` 中的完整格式定义，通过 `register_format` 登记。同名同定义可重试，不同定义须换新名称。格式由 Core 永久保存，模块卸载不得删除它。客户端不能直接登记格式或创建处理结果。以下是格式 `example.reading.v1` 的合成定义与数据（描述中的字段名为 `definition`）：
+结构限制、渲染规则与可提交的结果示例只在[处理器开发指南](docs/developer/processor.md#格式约束)维护。修改[格式校验和渲染](src/ear_core/records/formats.py)或[准入事务](src/ear_core/processing/capabilities.py)时，同步核对[格式注册与兼容性](docs/development/role-services.md#处理器描述)。
 
-```json
-{
-  "definition": {
-    "type": "object",
-    "properties": {"count": {"type": "integer", "minimum": 0}},
-    "required": ["count"],
-    "additionalProperties": false
-  },
-  "template": "共 {count} 次。",
-  "data": {"count": 2},
-  "content": "共 2 次。"
-}
-```
-
-[格式校验和渲染](src/ear_core/records/formats.py)使用 JSON Schema 2020-12 的受限子集，不执行代码或访问外部资源：
-
-- 根为 `object`，可声明对应的 `$schema`。每个节点必须有单个 `type`，允许 `title` 和 `description`；对象允许 `properties`、由已声明字段构成的 `required`、布尔 `additionalProperties`（默认 `true`）。数组必须声明 `items`，可用 `minItems` 和 `maxItems`。
-- 标量支持 `string`、`boolean`、`integer`、`number` 和同类型非空 `enum`；字符串可限制 `minLength`、`maxLength`，数字可限制 `minimum`、`maximum`。拒绝未知关键字、引用、组合、正则和递归定义。
-- 模板以 `{字段名}` 引用顶层必填标量，不能使用属性、下标、格式表达式或括号转义。替换文本不二次解析；输出必须有非空白字符。定义的紧凑 UTF-8 JSON 与模板文本合计最多 64 KiB。定义和数据最多 16 层容器。限额按非 ASCII 字符不转义的紧凑编码计算，不受请求中缩进影响。
 - [格式测试](tests/test_record_format.py)验证子集边界；[接口测试](tests/test_record_api.py)中的合成处理批次来自数据库夹具，不表示处理器运行时已接入。[升级测试](tests/test_record_upgrade.py)验证旧重写库的显式回填、冲突和回滚。
 
 ## 处理器的调用边界

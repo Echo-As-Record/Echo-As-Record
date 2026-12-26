@@ -12,7 +12,7 @@ set -eu
 TENON_REV=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["tool"]["uv"]["sources"]["tenon-module-sdk"]["rev"])')
 test "$(git -C "$HOST" rev-parse HEAD)" = "$TENON_REV"
 test -z "$(git -C "$HOST" status --porcelain)"
-cargo build --manifest-path "$HOST/Cargo.toml" --release --locked
+(cd "$HOST" && cargo build --release --locked)
 TENON="$HOST/target/release/tenon"
 test -x "$TENON"
 uv sync --locked --python 3.14
@@ -33,21 +33,7 @@ done
 
 ## 模块作者验收
 
-在 Server 检出根执行，使用上节受信的 `TENON` 和开发依赖。`PKG` 为装配好的独立包目录，不是仓库根。先运行[静态检查](../../tools/ear_check.py)，由 Tenon 检查清单、成品和指纹，再检查 Ear 角色及版本。不会启动模块，也不代表已经业务准入。
-
-```sh
-uv run --locked python -m tools.ear_check package "$PKG" --tenon "$TENON"
-```
-
-**动态模式会以当前系统账号执行受信代码，不提供沙箱。** 先独立审阅来源、依赖、成品和完整指纹，手动设置 `APPROVED`（含 `sha256-v1:` 前缀）。仅在非 root 测试机运行；不要自动从不可信包提取指纹后直接放行。使用与上节相同的临时 PostgreSQL、Core、回环 HTTP 及合成账号，不接受现有实例、令牌或部署配置。以下命令分别用于匹配的包：
-
-```sh
-uv run --locked python -m tools.ear_check processor "$PKG" --tenon "$TENON" --approve "$APPROVED" \
-  --input "$SYNTHETIC_TEXT" --type text_note --media-type text/plain
-uv run --locked python -m tools.ear_check app "$PKG" --tenon "$TENON" --approve "$APPROVED"
-```
-
-多模块包用 `--module` 指明完整 Module ID，仅启用目标和 Core。`processor` 不带 `--input` 只验准入；样本必须为非私人合成文件，最大 16 MiB，可附 `--format`、`--duration-ms`，等待终态默认 60 秒，可用 `--timeout` 调至 1800 秒。`app` 核验默认页面并调用 `index` 和 `load`，默认无额外用户权限，仅在统计应用确有声明时显式加 `--allow-records`。不授予其他业务权限，不模拟外部依赖，无法验证模型质量。完整开发示例见[模板仓库](https://github.com/Echo-As-Record/ear-package-template/tree/dev)。
+只想检查自己的软件包时，不必运行上面的五项 Core 套件。按[用 Core 检查成品](../developer/testing.md)执行 `tools.ear_check`。该指南统一维护静态检查、指纹审批、完整 `--module` 选择、合成样本和 App 只读检查命令。
 
 ## 普通模块与可选依赖
 
@@ -64,7 +50,7 @@ Core 不等功能包 Ready 才启动。服务许可只决定宿主能否路由�
 
 ## 装配和授权示例
 
-用 [Package 模板](https://github.com/Echo-As-Record/ear-package-template/tree/dev)中的短文本处理器演练。选择符合上表、提供 `tools/pack.py` 且模块 ID 为 `example.text_count.main` 的修订。先按[本地运行](../../README.md#启用真实账号和存储)准备独立 v6 测试实例和合成账号，停止独立 HTTP 进程。沿用上节的 `TENON`；设置 `TEMPLATE` 为模板检出绝对路径，`TEMPLATE_REV` 为已审阅的完整提交号，`EAR_CONFIG` 为该实例的绝对配置路径。宿主模式只打开已初始化且监听 `127.0.0.1` 的实例，不初始化、不升级。
+用[配套模板](../developer/versions.md)的未改动版本演练。一次安装 `example.samples`，先只启用处理器 `example.samples.text_count`，同包的两个应用不会自动运行或继承授权。先按[本地运行](../../README.md#启用真实账号和存储)准备独立 v6 测试实例和合成账号，停止独立 HTTP 进程。沿用上节的 `TENON`；设置 `TEMPLATE` 为模板检出绝对路径，核对下方固定提交并完成审阅，`EAR_CONFIG` 为该实例的绝对配置路径。宿主模式只打开已初始化且监听 `127.0.0.1` 的实例，不初始化、不升级。
 
 在同一个终端分段执行。先生成两个独立成品，检查清单、程序、权限和指纹：
 
@@ -72,28 +58,29 @@ Core 不等功能包 Ready 才启动。服务许可只决定宿主能否路由�
 set -eu
 umask 077
 : "${TENON:?请先构建宿主}" "${TEMPLATE:?请设置模板源码路径}" "${EAR_CONFIG:?请设置独立测试配置路径}"
-test "$(git -C "$TEMPLATE" rev-parse HEAD)" = "${TEMPLATE_REV:?请指定已审阅的模板提交号}"
+TEMPLATE_REV=1dc0d49703f33da09ede2912b5fcf32066ef48de
+test "$(git -C "$TEMPLATE" rev-parse HEAD)" = "$TEMPLATE_REV"
 test -z "$(git -C "$TEMPLATE" status --porcelain)"
 test -f "$EAR_CONFIG"
 LAB=$(mktemp -d /tmp/ear-tenon.XXXXXXXX)
 RT="$LAB/runtime"
 CORE=ear.core.main
-PROC=example.text_count.main
+PROC=example.samples.text_count
 host() { "$TENON" --root "$RT" "$@"; }
 uv run --locked --no-dev python tenon_packages.py "$LAB/platform"
-python3 -ISB "$TEMPLATE/tools/pack.py" "$LAB/processor"
+python3 -ISB "$TEMPLATE/tools/pack.py" "$LAB/samples"
 host inspect "$LAB/platform/core"
-host inspect "$LAB/processor"
+host inspect "$LAB/samples"
 ```
 
 [装配器](../../tools/tenon_packages.py)只生成 `core`，不带功能包、虚拟环境、实例配置或模型。输出目录必须不存在；生成的入口依赖本机装配解释器，移动环境后应重新装配、审阅。指纹校验防止受审成品和安装内容不一致，不证明发布者身份。**不要把未经审阅的检查结果自动当成批准。**
 
-分别把审核确认的完整 `sha256-v1:…` 值设为 `CORE_FP`、`PROC_FP`。安装后，将 Core 唯一的宿主配置项 `config_path` 指向独立配置文件，再授予双向许可：
+分别把 Core 和模板整包审核确认的完整 `sha256-v1:…` 值设为 `CORE_FP`、`SAMPLES_FP`。安装后，将 Core 唯一的宿主配置项 `config_path` 指向独立配置文件，再授予双向许可：
 
 ```sh
-: "${CORE_FP:?请设置已核准的 Core 指纹}" "${PROC_FP:?请设置已核准的处理器指纹}"
+: "${CORE_FP:?请设置已核准的 Core 指纹}" "${SAMPLES_FP:?请设置已核准的模板整包指纹}"
 host install "$LAB/platform/core" --approve --expected-fingerprint "$CORE_FP"
-host install "$LAB/processor" --approve --expected-fingerprint "$PROC_FP"
+host install "$LAB/samples" --approve --expected-fingerprint "$SAMPLES_FP"
 python3 -ISB - "$EAR_CONFIG" "$RT/config/$CORE.toml" <<'PY'
 import json, sys
 from pathlib import Path
@@ -109,21 +96,21 @@ host enable "$PROC"
 host run
 ```
 
-从另一终端核对 `/info` 的实例 ID、`normal` 和 `dev0-2`，登录合成账号，按[在线授权示例](dev0-2.md#操作与并发)核对 `example.text_count.main` 后确认输入。首次上传 `type=text_note`、`format=null`、`media_type=text/plain` 的 UTF-8 文本 `你好，Ear`，应得到 `字符数：6`。不要用已上传的同 ID 原件测试新授权。
+从另一终端核对 `/info` 的实例 ID、`normal` 和 `dev0-2`，登录合成账号，按[在线授权示例](dev0-2.md#操作与并发)核对 `example.samples.text_count` 后确认输入。首次上传 `type=text_note`、`format=null`、`media_type=text/plain` 的 UTF-8 文本 `你好，Ear`，应得到 `字符数：6`。不要用已上传的同 ID 原件测试新授权。
 
-在 `host run` 的控制台输入 `revoke example.text_count.main provide ear.processor`，等在线目录移除该项；新上传不排队，本人旧授权和已发布记录仍在。输入 `grant example.text_count.main provide ear.processor` 后重新读取目录，复联不补算。输入 `stop` 正常停止，确认进程退出。手工示例的 `$LAB` 不会自动删除；清理前核对路径、私有数据和保留要求，不要清空已有运行根。
+在 `host run` 的控制台输入 `revoke example.samples.text_count provide ear.processor`，等在线目录移除该项；新上传不排队，本人旧授权和已发布记录仍在。输入 `grant example.samples.text_count provide ear.processor` 后重新读取目录，复联不补算。输入 `stop` 正常停止，确认进程退出。手工示例的 `$LAB` 不会自动删除；清理前核对路径、私有数据和保留要求，不要清空已有运行根。
 
 ### 应用的最小服务许可
 
-沿用上述测试根与 `host` 函数，先停止宿主。独立核验并安装符合 `ear.app` 2.0 的受信应用，`APP` 为清单中的完整 Module ID。只管理自身分区的应用需要以下两项许可：
+沿用上述测试根与 `host` 函数，先停止宿主。上面已安装模板整包，无需再次安装。按需选择一个应用。两个应用均须提供 `ear.app`，Core 的同一消费许可只授一次：
 
 ```sh
-: "${APP:?请设置已安装应用的完整模块 ID}"
+APP=example.samples.daylist  # 若要验证统计，改为 example.samples.record_count
 host grant "$APP" provide ear.app
 host grant "$CORE" consume ear.app
 ```
 
-仅在该应用确实要通过 `ear.context` 3.0 读取记录时，再执行以下两项。宿主许可不会替代方法的 `records.read` 声明和本人批准。
+仅在选择 `example.samples.record_count` 时，再执行以下两项。宿主许可不会替代方法的 `records.read` 声明和本人批准。
 
 ```sh
 host grant "$CORE" provide ear.context

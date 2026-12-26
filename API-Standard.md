@@ -279,7 +279,7 @@ Content-Type: application/json
 
 ### 处理任务
 
-本节与[功能模块与应用](#功能模块与应用)的路径省略 `/api/dev0-2` 前缀，均使用当前用户 Bearer。请求和筛选条件中的 `processor` 是[在线目录](#目录与授权)中 `role=processor` 项的完整 `id`，如 `example.text_count.main`；查历史时也可以用已知的生产者 ID。客户端不能领取任务、指定账号、提交处理结果或选择任意可执行程序。
+本节与[功能模块与应用](#功能模块与应用)的路径省略 `/api/dev0-2` 前缀，均使用当前用户 Bearer。请求和筛选条件中的 `processor` 是[在线目录](#目录与授权)中 `role=processor` 项的完整 `id`，如 `example.samples.text_count`；查历史时也可以用已知的生产者 ID。客户端不能领取任务、指定账号、提交处理结果或选择任意可执行程序。
 
 **首次收件才自动派单。** 保存原件时，只为当时已在线、通过准入、匹配该原件且得到本人输入授权的处理器创建任务。不同处理器独立判断；同一处理器命中多条规则只建一个批次。离线、未授权或不匹配时不排队，不影响原件和基础记录的保存。重传、授权、升级、恢复在线或重启均不补扫。需要处理已上传的原件时，用户可显式请求新批次。
 
@@ -291,7 +291,7 @@ Content-Type: application/json
 
 列表支持 `raw_data_id`、`processor`（三段式 Module ID）、`processor_version` 精确筛选，`status` 可重复传入取并集，`created_after` 和 `updated_after` 严格晚于给定绝对时间。`sort_by` 支持 `created_at`（默认）和 `updated_at`，同一时间按批次 ID 同向排序。`order` 默认 `desc`，`limit` 默认 20、范围 1–100；按[通用规则](#5-列表查询)传回 `cursor`，不支持原件的事件时间筛选。分页不是快照，已知批次用详情接口核实。
 
-- 最新创建的批次：`GET /processing?raw_data_id={原件 ID}&processor=example.text_count.main&limit=1`。若本人有原件但没有匹配批次，返回 `{"items":[],"next_cursor":null}`。显式筛选不存在或不属于本人的原件返回 `404`，不等于空历史。
+- 最新创建的批次：`GET /processing?raw_data_id={原件 ID}&processor=example.samples.text_count&limit=1`。若本人有原件但没有匹配批次，返回 `{"items":[],"next_cursor":null}`。显式筛选不存在或不属于本人的原件返回 `404`，不等于空历史。
 - 查询在途任务：`GET /processing?status=queued&status=running`。重试不修改首次创建时间；查询最近变更用 `sort_by=updated_at`。旧嵌套查询、提交路径及 `latest` 包装均已删除。
 
 #### 新批次、重试与重发
@@ -301,7 +301,7 @@ Content-Type: application/json
 ```json
 {
   "raw_data_id": "019b0000-0000-7000-8000-000000000012",
-  "processor": "example.text_count.main",
+  "processor": "example.samples.text_count",
   "request_id": "019b0000-0000-7000-8000-000000000011",
   "policy_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "retry_processing_id": null
@@ -327,7 +327,7 @@ Content-Type: application/json
 {
   "id": "019b0000-0000-7000-8000-000000000013",
   "raw_data_id": "019b0000-0000-7000-8000-000000000012",
-  "processor": "example.text_count.main",
+  "processor": "example.samples.text_count",
   "processor_version": "0.3.0",
   "status": "rejected",
   "attempts": 1,
@@ -421,7 +421,7 @@ Content-Type: application/json
 ```json
 {
   "modules": [{
-    "id": "example.text_count.main", "role": "processor",
+    "id": "example.samples.text_count", "role": "processor",
     "name": "文本字符统计", "version": "0.3.0", "description": "统计短文本中的字符数",
     "inputs": [{"type":"text_note", "unformatted":true, "media_types":["text/plain"]}],
     "outputs": [{"type":"character_count", "evidence":"computed"}],
@@ -435,7 +435,7 @@ Content-Type: application/json
 - `outputs` 按完整 `(type, format, evidence)` 组合匹配；省略 `format` 表示纯文本。输出声明不授予读取或写入权限。
 - 在线项的 `granted_inputs` 是已确认范围与当前声明的有效交集，分组和顺序可以不同。`[]` 表示没有可用输入授权。`input_confirmation_required=true` 表示至少有一部分当前输入尚未获批，**首次未授权时也是 `true`**。已有交集仍然生效。声明收窄后只保留交集，后来再扩大也不自动恢复。
 
-首次批准或扩大范围前，展示模块身份、版本和当前全部输入条件。只在用户明确同意后发送 `PUT /users/me/module-grants/example.text_count.main`，两个字段必填，`confirm_inputs` 必须是布尔值 `true`，不能传自选规则：
+首次批准或扩大范围前，展示模块身份、版本和当前全部输入条件。只在用户明确同意后发送 `PUT /users/me/module-grants/example.samples.text_count`，两个字段必填，`confirm_inputs` 必须是布尔值 `true`，不能传自选规则：
 
 ```json
 {
@@ -454,7 +454,7 @@ Content-Type: application/json
 {
   "grants": [
     {
-      "id": "example.text_count.main", "role": "processor",
+      "id": "example.samples.text_count", "role": "processor",
       "granted_inputs": [{"type":"text_note", "unformatted":true, "media_types":["text/plain"]}],
       "policy_revision": "2222222222222222222222222222222222222222222222222222222222222222"
     },
