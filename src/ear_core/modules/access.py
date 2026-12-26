@@ -20,6 +20,7 @@ from ..processing.registry import RETIRED
 from ..role_storage import ensure_role
 from .description import Application
 from .models import AccessChange, AppGrant, AppModule, Permission, Scope
+from .settings import SettingsSchema, Values, invalidate_changed, snapshot
 
 DISABLED = ErrorDefinition("module-disabled", "此账号尚未启用该模块", 403)
 DENIED = ErrorDefinition("permission-denied", "当前账号未授予所需权限", 403)
@@ -77,6 +78,7 @@ class Access:
         return AppModule(
             **grant.model_dump(),
             app_revision=app.revision,
+            has_settings=True if desc.settings is not None else None,
             name=binding.provider_name or binding.provider,
             version=binding.provider_version,
             description=binding.provider_description,
@@ -113,7 +115,19 @@ def policies(db: Database, user: int) -> dict[str, Access]:
 
 
 def policy(db: Database, user: int, name: str, session: bytes | None) -> Access:
+    return call_snapshot(db, user, name, session, None)[0]
+
+
+def call_snapshot(
+    db: Database,
+    user: int,
+    name: str,
+    session: bytes | None,
+    schema: SettingsSchema | None,
+) -> tuple[Access, Values | None]:
     with db.connect() as conn:
+        # 快照不决定权限。在同一连接内随后检查会话及策略，交付前不再等待额外的设置查询。
+        settings = snapshot(conn, user, name, schema)
         if (
             session is not None
             and not conn.execute(
@@ -122,12 +136,13 @@ def policy(db: Database, user: int, name: str, session: bytes | None) -> Access:
             ).fetchone()
         ):
             raise ApiError(UNAUTHORIZED)
-        return _decode(
+        access = _decode(
             conn.execute(
                 "SELECT * FROM app_access WHERE user_id=%s AND module_id=%s",
                 (user, name),
             ).fetchone()
         )
+        return access, settings
 
 
 def admit(db: Database, app: Application, current: Callable[[], bool]) -> None:
@@ -140,6 +155,7 @@ def admit(db: Database, app: Application, current: Callable[[], bool]) -> None:
             "SELECT pg_advisory_xact_lock(hashtext('ear.app'),hashtext(%s))", (name,)
         )
         ensure_role(conn, name, "app")
+        invalidate_changed(conn, name, app.description.settings)
         for row in conn.execute(
             "SELECT * FROM app_access WHERE module_id=%s ORDER BY user_id FOR UPDATE",
             (name,),

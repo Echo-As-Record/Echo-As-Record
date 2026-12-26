@@ -402,27 +402,27 @@ def exercise_failure(cli: list[str], port: int, instance: str, gate: Path) -> No
         processor_access(client, PROCESSOR, False)
         (gate / "release").touch()
         assert wait_task(client, pending, "cancelled")["attempts"] == 0
-        cancelled = wait_task(client, url, "cancelled")
-        assert cancelled["id"] == failed["id"] and cancelled["attempts"] == 2
+        finished = wait_task(client, url, "succeeded")
+        assert finished["id"] == failed["id"] and finished["attempts"] == 2
+        assert (gate / "extracted").is_file()
+        assert (
+            len(
+                client.get(f"{API}/records", params={"processing_id": failed["id"]})
+                .raise_for_status()
+                .json()["items"]
+            )
+            == 2
+        )
+        assert (
+            not client.get(upload(client, payload)).raise_for_status().json()["items"]
+        )
         processor_access(client, PROCESSOR, True)
-        # 在新任务启动前证明旧计算确实产生了迟到结果，不能只在释放前断言。
-        deadline = time.monotonic() + 8
-        while not (gate / "extracted").is_file():
-            if time.monotonic() > deadline:
-                raise RuntimeError("撤权后未产生预期的迟到结果")
-            time.sleep(0.03)
         fresh = wait_task(client, upload(client, payload), "succeeded")
         assert fresh["result_count"] == 2
-        assert wait_task(client, url, "cancelled") == cancelled
+        assert wait_task(client, url, "succeeded") == finished
         assert wait_task(client, pending, "cancelled")["attempts"] == 0
-        assert (
-            client.get(f"{API}/records", params={"processing_id": str(failed["id"])})
-            .raise_for_status()
-            .json()["items"]
-            == []
-        )
         print(
-            "注入故障：处理器中途退出，恢复后未重放；显式重试时撤权，迟到结果未落库。",
+            "注入故障：处理器中途退出，恢复后未重放；已领取的重试在撤权后正常发布，排队任务取消。",
             flush=True,
         )
 

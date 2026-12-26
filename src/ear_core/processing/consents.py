@@ -24,6 +24,7 @@ from ..http.errors import (
     ErrorDefinition,
     problem_responses,
 )
+from ..modules import settings
 from ..modules.access import DENIED, STALE_POLICY
 from ..modules.api import strict_body
 from ..modules.catalog import AppDirectory
@@ -49,6 +50,9 @@ class Grant(BaseModel):
 
 
 class Available(Grant):
+    has_settings: Literal[True] | None = Field(
+        default=None, description="声明个人业务设置时为 true，否则省略"
+    )
     name: str
     version: str
     description: str | None = None
@@ -150,6 +154,7 @@ def _available(
     return Available(
         id=binding.provider,
         role="processor",
+        has_settings=True if candidate.description.settings is not None else None,
         name=binding.provider_name or binding.provider,
         version=binding.provider_version,
         description=binding.provider_description,
@@ -183,6 +188,7 @@ def admit_processor(
             (name,),
         )
         ensure_role(conn, name, "processor")
+        settings.invalidate_changed(conn, name, candidate.description.settings)
         register_formats(conn, candidate.description)
         declared = grants.atoms(candidate.description.spec)
         for row in conn.execute(
@@ -224,7 +230,7 @@ def _change(
                 (name,),
             )
         # 首次授权没有可锁行。按账号串行化但不阻塞结果外键的 KEY SHARE，
-        # 否则持有策略锁的发布事务与等待策略锁的撤权事务会互相等待。
+        # 避免与结果发布引用 users 的外键锁冲突。
         if not conn.execute(
             "SELECT id FROM users WHERE id=%s FOR NO KEY UPDATE", (user,)
         ).fetchone():
@@ -247,11 +253,11 @@ def _change(
                 "UPDATE processor_access SET enabled=false,approved_inputs='{}',policy_revision=%s WHERE user_id=%s AND processor=%s",
                 (updated, *key),
             )
-            # 和失联清理按同一主键顺序取得任务锁，不能依赖不同索引的扫描顺序。
+            # 与领取按同一账号策略行串行。已领取的尝试按原范围完成，按主键顺序只取消排队项。
             conn.execute(
                 """WITH pending AS MATERIALIZED (
                     SELECT user_id,id FROM processing_tasks WHERE user_id=%s AND processor=%s
-                    AND status IN ('queued','running') ORDER BY user_id,id FOR UPDATE)
+                    AND status='queued' ORDER BY user_id,id FOR UPDATE)
                     UPDATE processing_tasks t SET status='cancelled',claim_id=NULL,lease_until=NULL,updated_at=clock_timestamp()
                     FROM pending WHERE t.user_id=pending.user_id AND t.id=pending.id""",
                 key,
@@ -392,7 +398,7 @@ def consent_router(admitted: Admitted, apps: AppDirectory | None = None) -> APIR
         user: CurrentUser,
         base_policy_revision: Annotated[Revision, Query()],
     ) -> Response:
-        """使用我的授权中该项的修订，不要求模块在线，不删除历史或私有分区。"""
+        """使用我的授权中该项的修订，不要求模块在线，不删除历史或私有分区。处理器只取消排队项，已领取的尝试仍能完成并发布。"""
         # 按持久角色而非在线绑定选路，不能要求离线提供者响应。
         if apps and await asyncio.to_thread(_app_grant, db, user.id, module_id):
             await apps.revoke(user.id, module_id, base_policy_revision)
@@ -401,5 +407,74 @@ def consent_router(admitted: Admitted, apps: AppDirectory | None = None) -> APIR
                 _change, db, user.id, module_id, base_policy_revision, None
             )
         return Response(status_code=204)
+
+    def target(name: str) -> settings.Target:
+        # 只接受业务目录已核验的当前绑定，不查询或创建授权行。
+        candidate = admitted().get(name)
+        if apps and apps.contains(name):
+            if candidate is not None:
+                raise ApiError(UNAVAILABLE)
+            app = apps.settings_target(name)
+            if app is None:
+                raise ApiError(NOT_FOUND)
+            return app
+        if candidate is None or candidate.binding.provider != name:
+            raise ApiError(UNAVAILABLE)
+        schema = candidate.description.settings
+        if schema is None:
+            raise ApiError(NOT_FOUND)
+        return settings.Target(name, "processor", candidate.generation, schema)
+
+    async def configure(
+        db: Database, user: int, name: str, change: settings.SettingsChange | None
+    ) -> settings.PersonalSettings:
+        shown = target(name)
+
+        def current() -> bool:
+            try:
+                return target(name) == shown
+            except ApiError:
+                return False
+
+        return await asyncio.to_thread(
+            settings.personal_settings, db, user, shown, change, check_on_loop(current)
+        )
+
+    @router.get(
+        "/users/me/module-settings/{module_id}",
+        summary="读取本人对在线模块的业务设置",
+        response_model_exclude_none=True,
+        responses=problem_responses(UNAVAILABLE, NOT_FOUND, settings.CONFLICT),
+    )
+    async def get_settings(
+        module_id: ModuleName, db: ActiveDatabase, user: CurrentUser
+    ) -> settings.PersonalSettings:
+        """仅本人。支持在启用或授权前读取；未保存或声明失效时返回当前默认值。"""
+        return await configure(db, user.id, module_id, None)
+
+    @router.put(
+        "/users/me/module-settings/{module_id}",
+        summary="全量替换本人的模块业务设置",
+        response_model_exclude_none=True,
+        responses=problem_responses(
+            UNAVAILABLE,
+            NOT_FOUND,
+            settings.CONFLICT,
+            BAD_REQUEST,
+            INVALID_JSON,
+            CONTENT_TOO_LARGE,
+            UNSUPPORTED_MEDIA_TYPE,
+        ),
+    )
+    async def put_settings(
+        module_id: ModuleName,
+        change: settings.SettingsChange,
+        request: Request,
+        db: ActiveDatabase,
+        user: CurrentUser,
+    ) -> settings.PersonalSettings:
+        """使用设置专用修订，不改变用户授权。冲突或超时请重读，已领取的任务和已交付的调用不变。"""
+        await strict_body(request)
+        return await configure(db, user.id, module_id, change)
 
     return router

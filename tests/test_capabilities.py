@@ -82,7 +82,7 @@ class CapabilityTest(unittest.TestCase):
         self.assertEqual(description.formats[0].model_dump(), before["formats"][0])
         spec = description.spec
         self.assertEqual(
-            (PROCESSOR_SERVICE, PROCESSOR_VERSION), ("ear.processor", "1.0")
+            (PROCESSOR_SERVICE, PROCESSOR_VERSION), ("ear.processor", "2.0")
         )
         self.assertEqual(
             (spec.service, spec.version), (PROCESSOR_SERVICE, PROCESSOR_VERSION)
@@ -172,7 +172,7 @@ class BindingTest(unittest.IsolatedAsyncioTestCase):
         self.entry = {
             "provider": "lab.read.main",
             "id": "b1",
-            "version": "1.1",
+            "version": "2.1",
             "provider_version": "3.2.1+local",
             "provider_name": "示例",
         }
@@ -190,12 +190,12 @@ class BindingTest(unittest.IsolatedAsyncioTestCase):
                 "b1",
                 "describe",
                 {},
-                target=(PROCESSOR_SERVICE, "lab.read.main", "1.0"),
+                target=(PROCESSOR_SERVICE, "lab.read.main", "2.0"),
                 timeout_ms=5000,
             )
         self.assertEqual(result.binding.provider_version, "3.2.1+local")
         self.assertEqual(result.binding.provider_name, "示例")
-        self.assertEqual(result.binding.version, "1.1")
+        self.assertEqual(result.binding.version, "2.1")
         with (
             mock.patch.object(
                 self.link,
@@ -232,9 +232,9 @@ class BindingTest(unittest.IsolatedAsyncioTestCase):
         visible = [self.entry, self.entry | {"id": "b2", "provider": "lab.valid.main"}]
         for idx, (provider, version) in enumerate(
             [
-                ("demo.conversation.main", "1.0"),
-                ("ear.core.main", "1.0"),
-                ("lab.unknown.main", "2.0"),
+                ("demo.conversation.main", "2.0"),
+                ("ear.core.main", "2.0"),
+                ("lab.unknown.main", "1.0"),
             ],
             3,
         ):

@@ -39,7 +39,7 @@ class DeclarationTest(unittest.TestCase):
         before = deepcopy(doc)
         spec = parse_description(doc).spec
         self.assertEqual(doc, before)
-        self.assertEqual((spec.service, spec.version), ("ear.processor", "1.0"))
+        self.assertEqual((spec.service, spec.version), ("ear.processor", "2.0"))
         self.assertEqual(ProcessorSpec.model_validate(spec.model_dump()), spec)
         self.assertTrue(spec.matches(_raw("motion")))
         self.assertTrue(spec.matches(_raw("motion", "x.motion.v3", "video/mp4")))

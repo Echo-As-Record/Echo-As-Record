@@ -169,7 +169,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--upgrade-storage",
         action="store_true",
-        help="停服后将重写库从版本 1–4 升至 5，不启动服务",
+        help="停服后将重写库从版本 1–5 升至 6，不启动服务",
     )
     args = parser.parse_args(argv)
     if args.upgrade_storage and (args.init or args.init_admin):

@@ -1,7 +1,6 @@
 """核验候选、渲染记录并原子发布结果，不启动模块。"""
 
-import json
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, Self
 from uuid import UUID, uuid7
@@ -18,7 +17,7 @@ from ..records.formats import render_content
 from ..records.models import Content, Data
 from ..records.storage import read_format
 from .registry import Processor
-from .staging import MAX_CONTENT, Candidates, Rows
+from .staging import MAX_CONTENT, Candidates
 from .tasks import Task
 
 
@@ -61,24 +60,20 @@ class Result(BaseModel):
         return self
 
 
-def validated_rows(
-    conn: Connection[DictRow], processor: Processor, rows: Rows
-) -> Iterator[tuple[Result, str]]:
-    # 结构、声明和格式校验在接收和最终发布时走相同路径。只缓存本块用到的格式。
-    formats: dict[str, tuple[Data, str]] = {}
-    for row in rows:
-        item = Result.model_validate(row)
-        if not processor.spec.allows(item.type, item.format, item.evidence):
-            raise ValueError("result outside declared output combinations")
-        if item.format is not None and item.data is not None:
-            if item.format not in formats:
-                formats[item.format] = read_format(conn, item.format)
-            definition, template = formats[item.format]
-            yield item, render_content(definition, template, item.data)
-        elif item.content is not None:
-            yield item, item.content
-        else:
-            raise ValueError("missing content")
+def validate_record(
+    processor: Processor,
+    row: dict[str, object],
+    lookup: Callable[[str], tuple[Data, str]],
+) -> tuple[Result, str]:
+    item = Result.model_validate(row)
+    if not processor.spec.allows(item.type, item.format, item.evidence):
+        raise ValueError("result outside declared output combinations")
+    if item.format is not None and item.data is not None:
+        definition, template = lookup(item.format)
+        return item, render_content(definition, template, item.data)
+    if item.content is not None:
+        return item, item.content
+    raise ValueError("missing content")
 
 
 def _insert(
@@ -115,24 +110,11 @@ def _insert(
 def publish(
     db: Database,
     claim: ClaimedTask,
-    rows: Rows | Candidates,
+    rows: Candidates,
     authorize: Callable[[Connection[DictRow]], Processor | None],
     current: Callable[[], bool],
 ) -> bool:
     """调用方按通道锁定并核验本次尝试；在同一事务内校验全部候选并发布。"""
-    batches: Iterable[Rows]
-    if isinstance(rows, Candidates):
-        batches = rows.batches(claim.claim_id)
-        expected = rows.count
-    else:
-        if (
-            len(rows) > 100
-            or len(json.dumps(rows, ensure_ascii=False, allow_nan=False).encode())
-            > 2 * 1024 * 1024
-        ):
-            raise ValueError
-        batches = (rows,)
-        expected = len(rows)
     with db.connect() as conn:
         processor = authorize(conn)
         if not processor:
@@ -143,19 +125,26 @@ def publish(
         ).fetchone()
         if raw is None:
             raise ValueError
+        formats: dict[str, tuple[Data, str]] = {}
+
+        def lookup(name: str) -> tuple[Data, str]:
+            if name not in formats:
+                formats[name] = read_format(conn, name)
+            return formats[name]
+
         count = content_bytes = 0
-        for batch in batches:
+        for row in rows.records(claim.claim_id):
             if not current():
                 conn.rollback()
                 return False
-            for item, text in validated_rows(conn, processor, batch):
-                count += 1
-                content_bytes += len(text.encode())
-                if content_bytes > MAX_CONTENT:
-                    raise ValueError("published content too large")
-                _insert(conn, claim, item, text, raw["timezone"])
-        if count != expected:
-            raise ValueError("incomplete candidate batch")
+            item, text = validate_record(processor, row, lookup)
+            count += 1
+            content_bytes += len(text.encode())
+            if content_bytes > MAX_CONTENT:
+                raise ValueError("published content too large")
+            _insert(conn, claim, item, text, raw["timezone"])
+        if count != rows.count:
+            raise ValueError("incomplete candidate sequence")
         changed = conn.execute(
             """UPDATE processing_tasks SET status='succeeded', result_count=%s,
             claim_id=NULL, lease_until=NULL,updated_at=clock_timestamp() WHERE user_id=%s AND id=%s

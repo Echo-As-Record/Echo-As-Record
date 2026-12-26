@@ -538,6 +538,90 @@ class ModuleTest(UploadCase):
             assert row
             return row["token_hash"]
 
+    def test_settings_precede_activation_and_are_frozen_per_call(self) -> None:
+        path = f"/api/dev0-2/users/me/module-settings/{NAME}"
+        plain = self.entry()
+        self.assertNotIn("has_settings", plain)
+        self.assertEqual(self.client.get(path, headers=self.headers).status_code, 404)
+        schema = {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "compact": {"type": "boolean", "title": "紧凑显示", "default": False}
+            },
+        }
+        configured = sample() | {"settings": schema}
+        self.connect(configured)
+        shown = self.entry()
+        self.assertTrue(shown["has_settings"])
+        self.assertNotEqual(shown["app_revision"], plain["app_revision"])
+        self.assertNotIn("settings", shown)
+        self.assertNotIn("settings_schema", shown)
+
+        def read() -> Object:
+            return self.client.get(path, headers=self.headers).raise_for_status().json()
+
+        def save(revision: str, value: bool) -> Object:
+            return (
+                self.client.put(
+                    path,
+                    headers=self.headers,
+                    json={
+                        "base_settings_revision": revision,
+                        "settings": {"compact": value},
+                    },
+                )
+                .raise_for_status()
+                .json()
+            )
+
+        old = read()
+        self.assertEqual(old["settings_schema"], schema)
+        self.assertEqual(old["settings"], {"compact": False})
+        saved = save(old["settings_revision"], True)
+        self.assertEqual(self.grants(), [])
+        self.assertEqual(self.entry(), shown)
+        active = self.change(shown, True, [])
+        self.assertTrue(active["has_settings"])
+        self.assertNotIn("has_settings", self.grants()[0])
+        delivered: list[Object] = []
+
+        async def answer(
+            binding: str, method: str, args: Object, **kwargs: object
+        ) -> Object:
+            self.assertEqual(method, "call")
+            delivered.append(args)
+            if len(delivered) == 1:
+                await asyncio.to_thread(save, saved["settings_revision"], False)
+            return {"status": 200, "body": {"ok": True}}
+
+        self.transport.side_effect = answer
+        for _ in range(2):
+            self.client.post(
+                CALL, headers=self.headers, json=request(active)
+            ).raise_for_status()
+        self.assertEqual(
+            [m["settings"] for m in delivered], [{"compact": True}, {"compact": False}]
+        )
+        self.assertEqual(
+            set(delivered[0]),
+            {"input", "subject", "service", "version", "method", "settings"},
+        )
+        self.assertEqual(self.entry(), active)
+        self.transport.side_effect = None
+        latest = save(read()["settings_revision"], True)
+        self.change(active, False, [])
+        self.assertEqual(read(), latest)
+        self.connect(None)
+        self.assertEqual(self.client.get(path, headers=self.headers).status_code, 503)
+        self.connect(configured)
+        self.assertEqual(self.entry()["app_revision"], active["app_revision"])
+        self.assertEqual(read()["settings"], {"compact": True})
+        self.connect(sample())
+        self.assertEqual(self.entry()["app_revision"], plain["app_revision"])
+        self.connect(configured)
+        self.assertEqual(read()["settings"], {"compact": False})
+
     def test_policy_lifecycle_and_immutable_resource(self) -> None:
         entry = self.entry()
         self.assertFalse(entry["enabled"])

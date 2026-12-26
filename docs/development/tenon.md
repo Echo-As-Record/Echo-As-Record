@@ -26,17 +26,35 @@ done
 | 验收 | 重点 |
 |---|---|
 | [tenon](../../tests/integration/tenon.py) | 仅有 Core 的空目录、无 SDK 双文件处理器、动态许可、成功零条与打回、进程中断及迟到提交 |
-| [processor](../../tests/integration/processor.py) | 同服务多个提供者、跨窗读取、分块暂存、账号隔离、撤权及重启 |
+| [processor](../../tests/integration/processor.py) | 同服务多个提供者、单流多块读取、逐条暂存、账号隔离、撤权及重启 |
 | [app](../../tests/integration/app.py) | 在线 App、受限页面、网关调用、权限与服务变体 |
 | [capabilities](../../tests/integration/capabilities.py) | 获准绑定、描述准入、角色冲突与离线撤权 |
-| [live_processor](../../tests/integration/live_processor.py) | 2.0 上下文、坏回执、打回、失联清理与同批次显式重试 |
+| [live_processor](../../tests/integration/live_processor.py) | 3.0 上下文、坏回执、打回、失联清理与同批次显式重试 |
+
+## 模块作者验收
+
+在 Server 检出根执行，使用上节受信的 `TENON` 和开发依赖。`PKG` 为装配好的独立包目录，不是仓库根。先运行[静态检查](../../tools/ear_check.py)，由 Tenon 检查清单、成品和指纹，再检查 Ear 角色及版本。不会启动模块，也不代表已经业务准入。
+
+```sh
+uv run --locked python -m tools.ear_check package "$PKG" --tenon "$TENON"
+```
+
+**动态模式会以当前系统账号执行受信代码，不提供沙箱。** 先独立审阅来源、依赖、成品和完整指纹，手动设置 `APPROVED`（含 `sha256-v1:` 前缀）。仅在非 root 测试机运行；不要自动从不可信包提取指纹后直接放行。使用与上节相同的临时 PostgreSQL、Core、回环 HTTP 及合成账号，不接受现有实例、令牌或部署配置。以下命令分别用于匹配的包：
+
+```sh
+uv run --locked python -m tools.ear_check processor "$PKG" --tenon "$TENON" --approve "$APPROVED" \
+  --input "$SYNTHETIC_TEXT" --type text_note --media-type text/plain
+uv run --locked python -m tools.ear_check app "$PKG" --tenon "$TENON" --approve "$APPROVED"
+```
+
+多模块包用 `--module` 指明完整 Module ID，仅启用目标和 Core。`processor` 不带 `--input` 只验准入；样本必须为非私人合成文件，最大 16 MiB，可附 `--format`、`--duration-ms`，等待终态默认 60 秒，可用 `--timeout` 调至 1800 秒。`app` 核验默认页面并调用 `index` 和 `load`，默认无额外用户权限，仅在统计应用确有声明时显式加 `--allow-records`。不授予其他业务权限，不模拟外部依赖，无法验证模型质量。完整开发示例见[模板仓库](https://github.com/Echo-As-Record/ear-package-template/tree/dev)。
 
 ## 普通模块与可选依赖
 
 | 模块 | 提供 | 消费 |
 |---|---|---|
-| [ear.core.main](../../package.toml) | `ear.task_context` 2.0、`ear.context` 3.0 | `ear.processor` 1.0、`ear.app` 2.0、`ear.collector` 1.0，均可选 |
-| 短文本模板、[声音处理器](https://github.com/Echo-As-Record/ear-speech/tree/dev) | `ear.processor` 1.0 | `ear.task_context` 2.0，必要 |
+| [ear.core.main](../../package.toml) | `ear.task_context` 3.0、`ear.context` 3.0 | `ear.processor` 2.0、`ear.app` 2.0、`ear.collector` 1.0，均可选 |
+| 短文本模板、[声音处理器](https://github.com/Echo-As-Record/ear-speech/tree/dev) | `ear.processor` 2.0 | `ear.task_context` 3.0，必要 |
 | 普通应用，仅操作自己的分区 | `ear.app` 2.0 | 不依赖 Core 反向服务 |
 | 需读取记录的应用，如[合成探针](../../tests/fixtures/app/package.toml) | `ear.app` 2.0 | `ear.context` 3.0，用于受保护调用 |
 
@@ -46,7 +64,7 @@ Core 不等功能包 Ready 才启动。服务许可只决定宿主能否路由�
 
 ## 装配和授权示例
 
-用 [Package 模板](https://github.com/Echo-As-Record/ear-package-template/tree/dev)中的短文本处理器演练。选择符合上表、提供 `tools/pack.py` 且模块 ID 为 `example.text_count.main` 的修订。先按[本地运行](../../README.md#启用真实账号和存储)准备独立 v5 测试实例和合成账号，停止独立 HTTP 进程。沿用上节的 `TENON`；设置 `TEMPLATE` 为模板检出绝对路径，`TEMPLATE_REV` 为已审阅的完整提交号，`EAR_CONFIG` 为该实例的绝对配置路径。宿主模式只打开已初始化且监听 `127.0.0.1` 的实例，不初始化、不升级。
+用 [Package 模板](https://github.com/Echo-As-Record/ear-package-template/tree/dev)中的短文本处理器演练。选择符合上表、提供 `tools/pack.py` 且模块 ID 为 `example.text_count.main` 的修订。先按[本地运行](../../README.md#启用真实账号和存储)准备独立 v6 测试实例和合成账号，停止独立 HTTP 进程。沿用上节的 `TENON`；设置 `TEMPLATE` 为模板检出绝对路径，`TEMPLATE_REV` 为已审阅的完整提交号，`EAR_CONFIG` 为该实例的绝对配置路径。宿主模式只打开已初始化且监听 `127.0.0.1` 的实例，不初始化、不升级。
 
 在同一个终端分段执行。先生成两个独立成品，检查清单、程序、权限和指纹：
 
@@ -121,16 +139,15 @@ host grant "$APP" consume ear.context
 ```text
 Core → Processor : ear.processor.describe({})，准入后才进入在线目录
 HTTP 首次收件     : 原件元数据、基础记录和符合条件的任务同事务提交
-Core → Processor : start({ticket})，只交给本次绑定
-Processor → Core : ear.task_context.accept({ticket})，parent_id 指向 start 的 invoke
-Core → Processor : 本次 handle 与必要元数据
-Processor → Core : 回复 start {accepted:true}；后续调用不再使用 parent_id
-Processor → Core : next({handle,offset})，通过一次性窗口读件
-Processor → Core : complete({handle,size,sha256,records})、reject 或 fail
-Core → PostgreSQL: 复核尝试、绑定、租约和权限，提交终态；成功才整批发布记录
+Core → Processor : start({handle,input})，input 仅含本次原件的必要元数据
+Processor → Core : 回复 start {accepted:true}；后续回调独立执行，无需轮询和续租
+Processor → Core : 非空原件 open({handle})，单次连接顺序读完，核对长度与 EOF
+Processor → Core : 每条 emit({handle,record})，逐条等确认；允许零条
+Processor → Core : complete({handle,size,sha256})、reject 或 fail
+Core → PostgreSQL: 复核尝试、绑定、期限和授权快照，提交终态；成功才整批发布记录
 ```
 
-`accepted` 和 `received` 都不等于数据库已提交。按[本人批次历史](../../API-Standard.md#处理任务)核对最终状态。绑定丢失时排队项取消，运行中的未提交项中断；撤销账号授权则取消本人的未提交任务。复联、重启和重传不自动重试，不能追回已经合法交付的字节。
+`accepted` 和 `received` 都不等于数据库已提交。按[本人批次历史](../../API-Standard.md#处理任务)核对最终状态。绑定丢失时排队项取消，运行中的未提交项中断；撤销账号授权只取消本人排队项，已领取的尝试仍可完成。复联、重启和重传不自动重试，不能追回已经合法交付的字节。
 
 ## 不能据此推断的能力
 

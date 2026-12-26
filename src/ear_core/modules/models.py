@@ -116,6 +116,9 @@ class AppGrant(StrictModel):
 
 
 class AppModule(AppGrant):
+    has_settings: Literal[True] | None = Field(
+        default=None, description="声明个人业务设置时为 true，否则省略"
+    )
     name: str
     version: str
     description: str | None = None

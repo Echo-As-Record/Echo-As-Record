@@ -146,6 +146,13 @@ class RoleMigrationTest(v4_fixture.V4DatabaseTest):
         db = open_database(self.storage, self.base, upgrade=True)
         with db.connect() as conn:
             self.assertEqual(
+                conn.execute("SELECT schema_version FROM ear_instance").fetchone(),
+                {"schema_version": 6},
+            )
+            self.assertEqual(
+                conn.execute("SELECT * FROM module_settings").fetchall(), []
+            )
+            self.assertEqual(
                 conn.execute(
                     "SELECT instance_id,cursor_key FROM ear_instance"
                 ).fetchone(),

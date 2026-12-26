@@ -68,6 +68,7 @@ class LegacyDataTest(support.DatabaseTest):
         for suffix in (
             "/modules",
             "/users/me/module-grants",
+            "/users/me/module-settings/lab.meter.main",
             "/processing",
             "/processing/" + str(uuid7()),
             "/processors/demo.speech.main/access",

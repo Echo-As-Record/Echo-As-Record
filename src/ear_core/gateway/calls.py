@@ -173,7 +173,9 @@ class Gateway:
     async def forward(
         self, user: int, session: bytes, call: AppCall
     ) -> tuple[int, Object]:
-        entry = await self.directory.lookup(user, call.app_id, session)
+        entry = await self.directory.lookup(
+            user, call.app_id, session, with_settings=True
+        )
         slot, need = _admit(entry, call)
         if self.link is None or entry.subject is None:
             raise ApiError(UNAVAILABLE)
@@ -187,6 +189,8 @@ class Gateway:
             "method": call.method,
             "input": call.arguments,
         }
+        if entry.settings is not None:
+            args["settings"] = entry.settings
         handle = None
         if "records.read" in need.permissions:
             handle = secrets.token_urlsafe(32)

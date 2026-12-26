@@ -9,11 +9,11 @@ from fastapi.testclient import TestClient
 from src.ear_core.config import AuthConfig
 from src.ear_core.processing.consents import admit_processor
 from src.ear_core.processing.live_tasks import Attempt, LiveRun, schedule
-from src.ear_core.processing.outcomes import complete
 from src.ear_core.processing.runtime import ProcessorRuntime
 from src.ear_core.raw_data.storage import save
 from src.ear_core.server import create_app
 from src.tenon_rpc import Frame
+from tests.candidates import complete
 from tests.test_auth import ACCOUNT, CREDENTIALS, LOGIN, REGISTER, bearer
 from tests.test_live_outcomes import ROW, current
 from tests.test_live_tasks import NAME, process, raw
@@ -176,18 +176,18 @@ class ProcessingTest(UploadCase):
             new["id"],
         )
 
-    def test_revocation_cannot_reattach_old_attempt_after_grant(self) -> None:
+    def test_running_attempt_survives_revoke_and_reapproval(self) -> None:
         self.approve()
         self.put(self.data).raise_for_status()
         pending = self.claim()
         self.revoke()
         self.approve()
-        self.assertFalse(self.publish(pending, ROW))
+        self.assertTrue(self.publish(pending, ROW))
         self.assertEqual(
             self.client.get(self.history, headers=self.headers).json()["items"][0][
                 "status"
             ],
-            "cancelled",
+            "succeeded",
         )
         self.assertIsNone(self.run1.claim(self.db))
 

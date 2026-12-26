@@ -63,7 +63,7 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/ear-openapi-$(date +%Y%m%
 
 ## 按一次请求阅读代码
 
-1. [服务入口](src/ear_core/server.py)从 TOML 选择文档模式或真实实例。[数据库](src/ear_core/database.py)按[基础表](src/ear_core/sql/schema.sql)、[记录](src/ear_core/sql/records.sql)、[处理任务](src/ear_core/sql/processing.sql)和[模块授权](src/ear_core/sql/apps.sql)初始化 v5。真实服务通过 `db.writer()` 持有实例会话锁，各业务连接复核身份和写入资格。不得并行启动另一个写者来接管队列。
+1. [服务入口](src/ear_core/server.py)从 TOML 选择文档模式或真实实例。[数据库](src/ear_core/database.py)按[基础表](src/ear_core/sql/schema.sql)、[记录](src/ear_core/sql/records.sql)、[处理任务](src/ear_core/sql/processing.sql)、[模块授权](src/ear_core/sql/apps.sql)与[个人设置](src/ear_core/sql/settings.sql)初始化 v6。真实服务通过 `db.writer()` 持有实例会话锁，各业务连接复核身份和写入资格。不得并行启动另一个写者来接管队列。
 2. [认证](src/ear_core/auth.py)先看 `register` 和 `login`，再看 `_authenticate`、`_issue_session`、`current_user`。密码使用 Argon2id；服务端只保存随机令牌的 SHA-256 摘要。退出时按摘要删除，避免撤销同一设备后来签发的新令牌。
 3. [请求入口](src/ear_core/http/limits.py)限制流量，[原始数据路由](src/ear_core/raw_data/api.py)先鉴权，再解析 multipart 和[采集字段](src/ear_core/raw_data/models.py)。[持久化](src/ear_core/raw_data/storage.py)的 `save` 负责校验、同 ID 竞争、落盘和事务提交；[查询](src/ear_core/raw_data/query.py)限定账号、比较事件区间并校验游标。下载先校验原件，再用同一文件句柄发送。
 4. [基础记录](src/ear_core/records/base.py)只由新收件和显式升级创建。[记录路由](src/ear_core/records/api.py)接收当前账号，[读写层](src/ear_core/records/storage.py)锁定指定记录后比较修订、更新或删除。原始数据和记录复用[事件时间查询](src/ear_core/event_query.py)；游标作用域包含资源名，不能串用。
@@ -105,7 +105,7 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/ear-openapi-$(date +%Y%m%
 
 ## 应用目录与路由
 
-从 [App 描述](src/ear_core/modules/description.py)、[在线目录](src/ear_core/modules/catalog.py)和[持久角色](src/ear_core/role_storage.py)进入，再看[账号授权与分区](src/ear_core/modules/access.py)、[资源及调用路由](src/ear_core/modules/api.py)和[网关](src/ear_core/gateway/calls.py)。按 [D035](docs/DECISIONS.md#d035-应用调用直接交付受保护操作单独准入) 分别验证普通交付和受保护回调：交付前会话失效必须拒绝；交付后撤权不能让已准入的普通返回变成失败，也不能允许新的受保护读取。另测换代、越权和非法输出。不要把这条规则套到处理器的结果发布事务。
+从 [App 描述](src/ear_core/modules/description.py)、[在线目录](src/ear_core/modules/catalog.py)和[持久角色](src/ear_core/role_storage.py)进入，再看[账号授权与分区](src/ear_core/modules/access.py)、[资源及调用路由](src/ear_core/modules/api.py)和[网关](src/ear_core/gateway/calls.py)。按 [D035](docs/DECISIONS.md#d035-应用调用直接交付受保护操作单独准入) 分别验证普通交付和受保护回调：交付前会话失效必须拒绝；交付后撤权不能让已准入的普通返回变成失败，也不能允许新的受保护读取。另测换代、越权和非法输出。处理器的授权边界是领取而非逐条输出，详见[直接交接](docs/DECISIONS.md#d036-处理器直接接收任务句柄和必要元数据)。
 
 ## 提交前验收
 

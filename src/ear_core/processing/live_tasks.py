@@ -10,10 +10,11 @@ from psycopg.pq import TransactionStatus
 from psycopg.rows import DictRow
 
 from ..database import Database
+from ..modules.settings import SettingsSchema, Values, snapshot
 from ..raw_data.models import RawData
 from . import grants
 from .capabilities import DescribedProcessor
-from .registry import RETIRED, Processor
+from .registry import MAX_ATTEMPT, RETIRED, Processor
 from .tasks import Task
 from .worker import ClaimedTask
 
@@ -56,6 +57,7 @@ def migrate_live_tasks(conn: Connection[DictRow]) -> None:
 @dataclass(frozen=True)
 class Attempt(ClaimedTask):
     run_id: UUID
+    settings: Values | None = field(default=None, repr=False)
 
 
 def _interrupt(conn: Connection[DictRow], run_id: UUID | None) -> int:
@@ -85,6 +87,7 @@ class LiveRun:
 
     processor: Processor
     current: Callable[[], bool]
+    settings_schema: SettingsSchema | None = field(default=None, repr=False)
     id: UUID = field(default_factory=uuid7, init=False)
     _closed: Event = field(default_factory=Event, init=False)
 
@@ -106,6 +109,9 @@ class LiveRun:
                 admitted.description.spec.model_copy(deep=True),
             ),
             current,
+            admitted.description.settings.model_copy(deep=True)
+            if admitted.description.settings is not None
+            else None,
         )
 
     def active(self) -> bool:
@@ -174,7 +180,7 @@ class LiveRun:
     def lock_attempt(
         self, conn: Connection[DictRow], attempt: Attempt
     ) -> Processor | None:
-        """在终态事务内按原件、本人、授权、绑定、租约和单次领取身份复核。"""
+        """核验本次领取的原件、账号、绑定、授权快照和固定期限。"""
         if (
             attempt.run_id != self.id
             or attempt.task.processor != self.processor.id
@@ -182,20 +188,13 @@ class LiveRun:
             or not self.enter(conn)
         ):
             return None
-        source = conn.execute(
-            "SELECT * FROM raw_data WHERE user_id=%s AND id=%s",
-            (attempt.user_id, attempt.task.raw_data_id),
-        ).fetchone()
-        if (
-            not source
-            or self._policy(conn, RawData.model_validate(source))
-            != attempt.policy_revision
-        ):
-            return None
+        # 领取时冻结的授权只覆盖这次尝试和这一份原件。不能按可变的当前授权追溯撤销。
         live = conn.execute(
             """SELECT 1 FROM processing_tasks WHERE user_id=%s AND id=%s AND run_id=%s
             AND raw_data_id=%s AND processor=%s AND processor_version=%s AND policy_revision=%s
-            AND status='running' AND claim_id=%s FOR UPDATE""",
+            AND status='running' AND claim_id=%s AND EXISTS (
+                SELECT 1 FROM raw_data r WHERE r.user_id=processing_tasks.user_id AND r.id=processing_tasks.raw_data_id
+            ) FOR UPDATE""",
             (
                 attempt.user_id,
                 attempt.task.id,
@@ -208,7 +207,7 @@ class LiveRun:
             ),
         ).fetchone()
         # FOR UPDATE 可能等待未改写行的事务，WHERE 在等待前已求值。
-        # 取得锁后再读取数据库时钟，不能让刚过期的租约继续读件。
+        # 取得锁后再读取数据库时钟，不能让刚过期的尝试继续读件。
         if not live or not self.active():
             return None
         fresh = conn.execute(
@@ -242,18 +241,30 @@ class LiveRun:
                     (raw.user_id, task_id, self.id),
                 )
                 return None
+            # 固定截止时间；整个执行期内不再续写。
             claim_id = uuid7()
             claimed = conn.execute(
                 """UPDATE processing_tasks SET status='running', claim_id=%s,
-                lease_until=clock_timestamp()+interval '60 seconds', updated_at=clock_timestamp(),attempts=attempts+1
+                lease_until=clock_timestamp()+%s * interval '1 second', updated_at=clock_timestamp(),attempts=attempts+1
                 WHERE user_id=%s AND id=%s AND run_id=%s AND status='queued' AND policy_revision=%s RETURNING *""",
-                (claim_id, raw.user_id, task_id, self.id, revision),
+                (claim_id, MAX_ATTEMPT, raw.user_id, task_id, self.id, revision),
             ).fetchone()
-            if not claimed or not self.active():
+            if not claimed:
+                return None
+            # 领取（包括显式重试）时读一次已提交设置，不在入队时冻结，也不持有设置行锁。
+            settings = snapshot(
+                conn, raw.user_id, self.processor.id, self.settings_schema
+            )
+            if not self.active():
                 conn.rollback()
                 return None
             return Attempt(
-                raw.user_id, Task.model_validate(claimed), claim_id, revision, self.id
+                raw.user_id,
+                Task.model_validate(claimed),
+                claim_id,
+                revision,
+                self.id,
+                settings,
             )
 
 

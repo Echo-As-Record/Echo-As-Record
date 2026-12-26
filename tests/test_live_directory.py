@@ -19,7 +19,7 @@ def provider(name: str, instance: str = "1") -> Frame:
         "id": name + instance,
         "provider": f"lab.{name}.main",
         "provider_version": "0.1.0",
-        "version": "1.0",
+        "version": "2.0",
     }
 
 

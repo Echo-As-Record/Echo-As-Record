@@ -1,4 +1,4 @@
-"""分块候选只属于一个领取。匿名文件、额度、回执和事务发布分别验证。"""
+"""逐条候选只属于一个领取。匿名文件、额度、回执和事务发布分别验证。"""
 
 import asyncio
 import io
@@ -13,10 +13,11 @@ from uuid import uuid7
 
 from src.ear_core.common import API_PREFIX
 from src.ear_core.processing import staging
-from src.ear_core.processing.outcomes import complete, history
-from src.ear_core.processing.staging import Candidates, Rows
+from src.ear_core.processing.outcomes import history
+from src.ear_core.processing.staging import Candidates
 from src.tenon_rpc import Frame, Rejected
-from tests.live_support import LiveCase, accept, rpc
+from tests.candidates import complete
+from tests.live_support import LiveCase, rpc, started
 
 ITEM: Frame = {
     "type": "peak",
@@ -27,8 +28,8 @@ ITEM: Frame = {
 }
 
 
-def size(rows: Rows) -> int:
-    return len(rows)
+def size(row: Frame) -> int:
+    return len(row)
 
 
 class CandidateTest(TestCase):
@@ -38,36 +39,25 @@ class CandidateTest(TestCase):
         self.parts = Candidates(self.claim, self.root)
         self.addCleanup(self.parts.close)
 
-    def test_private_replay_and_seal(self) -> None:
-        one = self.parts.append(0, [{"n": 1, "str": "样本"}], size)
-        two = self.parts.append(1, [ITEM], size)
-        self.assertEqual(self.parts.append(0, [{"str": "样本", "n": 1}], size), one)
+    def test_private_sequence_and_seal(self) -> None:
+        one: Frame = {"n": 1, "str": "样本"}
+        self.parts.append(one, size)
+        self.parts.append(ITEM, size)
         self.assertEqual(self.parts.count, 2)
-        self.assertNotEqual(one.receipt, two.receipt)
         self.assertEqual(list(self.root.iterdir()), [])
         with self.assertRaises(ValueError):
-            list(self.parts.batches(self.claim))
-        for value in (1.0, True, 2):
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                self.parts.append(0, [{"n": value, "str": "样本"}], size)
-        for chunks, count, receipt in (
-            (1, 2, two.receipt),
-            (2, 1, two.receipt),
-            (2, 2, one.receipt),
-        ):
-            with self.assertRaises(ValueError):
-                self.parts.seal(chunks, count, receipt)
-        self.parts.seal(2, 2, two.receipt)
+            list(self.parts.records(self.claim))
+        self.parts.seal()
         with self.assertRaises(ValueError):
-            self.parts.append(2, [ITEM], size)
+            self.parts.seal()
         with self.assertRaises(ValueError):
-            list(self.parts.batches(uuid7()))
-        self.assertEqual(
-            list(self.parts.batches(self.claim)), [[{"n": 1, "str": "样本"}], [ITEM]]
-        )
+            self.parts.append(ITEM, size)
+        with self.assertRaises(ValueError):
+            list(self.parts.records(uuid7()))
+        self.assertEqual(list(self.parts.records(self.claim)), [one, ITEM])
         self.parts.close()
         with self.assertRaises(ValueError):
-            list(self.parts.batches(self.claim))
+            list(self.parts.records(self.claim))
 
     def test_no_named_copy_even_if_process_exits(self) -> None:
         # os._exit 不运行 finally，文件生命周期必须由进程持有的描述符决定。
@@ -78,7 +68,7 @@ from src.ear_core.processing.staging import Candidates
 import os, sys
 root=Path(sys.argv[1])
 s=Candidates(uuid7(),root)
-s.append(0,[{"content":"synthetic"}],len)
+s.append({"content":"synthetic"},len)
 assert not list(root.iterdir())
 os._exit(42)
 """
@@ -91,29 +81,18 @@ os._exit(42)
         self.assertEqual(result.returncode, 42)
         self.assertEqual(list(self.root.iterdir()), [])
 
-    def test_quotas_apply_per_attempt_not_per_replay(self) -> None:
-        for index in (-1, True, 1, 1.0):
-            with self.assertRaises(ValueError):
-                self.parts.append(index, [ITEM], size)
-        for rows in ([], [ITEM] * 101, [ITEM | {"content": "猫" * 180000}]):
-            with self.assertRaises(ValueError):
-                self.parts.append(0, rows, size)
-        first = self.parts.append(0, [ITEM], size)
-        for limit, value in (
-            ("MAX_BYTES", first.size),
-            ("MAX_ROWS", 1),
-            ("MAX_BLOCKS", 1),
-            ("MAX_CONTENT", 1),
-        ):
-            with self.subTest(limit=limit), patch.object(staging, limit, value):
-                self.assertEqual(self.parts.append(0, [ITEM], size), first)
-                with self.assertRaises(ValueError):
-                    self.parts.append(1, [ITEM], size)
+    def test_quotas_apply_to_every_emit(self) -> None:
+        with self.assertRaises(ValueError):
+            self.parts.append(ITEM | {"content": "猫" * 180000}, size)
+        self.parts.append(ITEM, size)
+        for limit in ("MAX_BYTES", "MAX_ROWS", "MAX_CONTENT"):
+            with (
+                self.subTest(limit=limit),
+                patch.object(staging, limit, 1),
+                self.assertRaises(ValueError),
+            ):
+                self.parts.append(ITEM, size)
         self.assertEqual(self.parts.count, 1)
-        with self.assertRaises(ValueError):
-            self.parts.seal(True, 1, first.receipt)
-        with self.assertRaises(ValueError):
-            self.parts.seal(1, True, first.receipt)
 
     def test_no_receipt_on_short_write_and_unreadable_after_damage(self) -> None:
         class Short(io.BytesIO):
@@ -125,7 +104,7 @@ os._exit(42)
             patch.object(staging, "TemporaryFile", return_value=short),
             self.assertRaises(OSError),
         ):
-            self.parts.append(0, [ITEM], size)
+            self.parts.append(ITEM, size)
         self.assertEqual(self.parts.count, 0)
         self.parts.close()
         self.assertTrue(short.closed)
@@ -135,13 +114,13 @@ os._exit(42)
                 group = Candidates(self.claim, self.root)
                 self.addCleanup(group.close)
                 with patch.object(staging, "TemporaryFile", return_value=file):
-                    token = group.append(0, [ITEM], size)
-                group.seal(1, 1, token.receipt)
+                    group.append(ITEM, size)
+                group.seal()
                 if offset == 0:
                     file.seek(0)
                 file.write(b"!")
                 with self.assertRaises(OSError):
-                    list(group.batches(self.claim))
+                    list(group.records(self.claim))
 
 
 class PublicationTest(LiveCase):
@@ -175,14 +154,13 @@ class PublicationTest(LiveCase):
 
     def seal(self) -> None:
         for i in range(2):
-            block = self.parts.append(
-                i,
-                [ITEM | {"content": str(i)}],
-                self.ctx.validate_rows,
+            self.parts.append(
+                ITEM | {"content": str(i)},
+                self.ctx.measure,
             )
             self.assertEqual(self.records(), [])
             if i == 1:
-                self.parts.seal(2, 2, block.receipt)
+                self.parts.seal()
 
     def test_atomic_visibility_and_lost_ack(self) -> None:
         self.seal()
@@ -211,19 +189,18 @@ class PublicationTest(LiveCase):
         self.assertFalse(self.publish(lambda: next(checks)))
         self.assertEqual(self.records(), [])
         self.assertEqual(history(self.db, 1, self.claim.task.id).status, "running")
-        self.revoke()
-        self.enable()
+        self.lane.run.retire(self.db)
         self.assertFalse(self.publish())
-        self.assertEqual(history(self.db, 1, self.claim.task.id).status, "cancelled")
+        self.assertEqual(history(self.db, 1, self.claim.task.id).status, "failed")
         self.assertEqual(self.records(), [])
 
     def test_final_transaction_rechecks_output_and_rolls_back_first_block(self) -> None:
-        self.parts.append(0, [ITEM], size)
+        self.parts.append(ITEM, size)
         bad = [ITEM | {"raw_data_id": str(uuid7())}]
         with self.assertRaises(ValueError):
-            self.ctx.validate_rows(bad)
-        last = self.parts.append(1, bad, size)
-        self.parts.seal(2, 2, last.receipt)
+            self.ctx.measure(bad[0])
+        self.parts.append(bad[0], size)
+        self.parts.seal()
         with self.assertRaises(ValueError):
             self.publish()
         self.assertEqual(self.records(), [])
@@ -264,28 +241,20 @@ class PublicationTest(LiveCase):
     def test_staging_before_eof_does_not_waive_source_receipt(self) -> None:
         async def scenario() -> None:
             ctx = self.ctx
-            auth = await accept(ctx)
-            part = rpc("stage", auth | {"index": 0, "records": [ITEM]})
-            for obsolete in ("1.0", "1.1"):
+            auth = started(ctx)
+            part = rpc("emit", auth | {"record": ITEM})
+            for obsolete in ("1.0", "1.1", "2.0"):
                 with self.assertRaises(Rejected):
                     await ctx.invoke(part | {"version": obsolete})
             self.assertIsNone(ctx.staged)
-            left, right = await asyncio.gather(ctx.invoke(part), ctx.invoke(part))
-            self.assertEqual(left, right)
-            self.assertEqual((left["index"], left["count"]), (0, 1))
+            self.assertEqual(await ctx.invoke(part), {"received": True})
             self.assertEqual(await asyncio.to_thread(self.records), [])
             with self.assertRaises(Rejected):
                 await ctx.invoke(
                     rpc(
                         "complete",
                         auth
-                        | {
-                            "chunks": 1,
-                            "count": 1,
-                            "receipt": left["receipt"],
-                            "size": ctx.raw.file_size_bytes,
-                            "sha256": ctx.raw.sha256,
-                        },
+                        | {"size": ctx.raw.file_size_bytes, "sha256": ctx.raw.sha256},
                     )
                 )
             self.assertEqual(ctx.failure, "invalid-result")
@@ -294,21 +263,14 @@ class PublicationTest(LiveCase):
 
         self.portal.call(scenario)
 
-    def test_revocation_after_staging_blocks_both_next_block_and_publication(
-        self,
-    ) -> None:
-        auth = self.portal.call(accept, self.ctx)
-        part = rpc("stage", auth | {"index": 0, "records": [ITEM]})
-        first = self.portal.call(self.ctx.invoke, part)
+    def test_revocation_after_emit_does_not_split_running_attempt(self) -> None:
+        auth = self.portal.call(started, self.ctx)
+        self.portal.call(self.ctx.invoke, rpc("emit", auth | {"record": ITEM}))
         self.revoke()
-        self.enable()
-        with self.assertRaises(Rejected):
-            self.portal.call(
-                self.ctx.invoke, rpc("stage", auth | {"index": 1, "records": [ITEM]})
-            )
+        self.portal.call(self.ctx.invoke, rpc("emit", auth | {"record": ITEM}))
         assert self.ctx.staged
-        self.ctx.staged.seal(1, 1, first["receipt"])
-        self.assertFalse(
+        self.ctx.staged.seal()
+        self.assertTrue(
             complete(
                 self.db,
                 self.lane.run,
@@ -318,5 +280,5 @@ class PublicationTest(LiveCase):
                 current=lambda: True,
             )
         )
-        self.assertEqual(self.records(), [])
-        self.assertEqual(history(self.db, 1, self.claim.task.id).status, "cancelled")
+        self.assertEqual(len(self.records()), 2)
+        self.assertEqual(history(self.db, 1, self.claim.task.id).status, "succeeded")

@@ -1,4 +1,4 @@
-"""单次、单原件的处理任务上下文。大块字节走一次性本地窗口，控制调用走 Tenon。"""
+"""单次、单原件的处理任务上下文。原件走单次本地字节流，控制调用走 Tenon。"""
 
 import asyncio
 import hmac
@@ -8,7 +8,6 @@ import socket
 import struct
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, cast
 
@@ -16,13 +15,13 @@ from src.tenon_rpc import Frame, Link, Rejected
 
 from ..database import Database
 from ..raw_data.models import RawData
-from .registry import TASK_SERVICE, Processor
-from .staging import Candidates, Rows
+from .registry import MAX_ATTEMPT, TASK_SERVICE, TASK_VERSION, Processor
+from .staging import Candidates
 from .worker import ClaimedTask
 
-WINDOW = 1024 * 1024
-WINDOW_TTL = 5.0
-MAX_ATTEMPT = 30 * 60.0
+BLOCK_SIZE = 64 * 1024  # 内部 I/O 粒度，不是协议字段。
+OPEN_TIMEOUT = 5.0
+BLOCK_TIMEOUT = 5.0
 
 
 async def blocking[T](fn: Callable[[], T]) -> T:
@@ -33,13 +32,6 @@ async def blocking[T](fn: Callable[[], T]) -> T:
     except asyncio.CancelledError:
         await job
         raise
-
-
-@dataclass(frozen=True)
-class Window:
-    key: bytes
-    size: int
-    deadline: float
 
 
 class Transfer[T: ClaimedTask]:
@@ -62,20 +54,20 @@ class Transfer[T: ClaimedTask]:
         self.raw = raw
         self.target = (processor.service, processor.id, processor.spec.version)
         self.verified = False
-        self.ticket = secrets.token_urlsafe(32)
         self.handle = secrets.token_urlsafe(32)
         self.instance: str | None = None
         self.started = asyncio.Event()
         self.done = asyncio.Event()
         self.lock = asyncio.Lock()
         self.position = 0
-        self.window: Window | None = None
-        self.last_progress = time.monotonic()
-        self.deadline = self.last_progress + MAX_ATTEMPT
+        self.opened = False
+        self.stream_key: bytes | None = None
+        self.open_timer: asyncio.TimerHandle | None = None
+        self.deadline = time.monotonic() + MAX_ATTEMPT
         self.closed = False
         self.failure: str | None = None
         self.staged: Candidates | None = None
-        self.rows: Rows | Candidates | None = None
+        self.rows: Candidates | None = None
         self.endpoint = self.prefix + secrets.token_hex(16)
 
     def current(self) -> bool:
@@ -85,34 +77,28 @@ class Transfer[T: ClaimedTask]:
             and not self.link.stopping.is_set()
             and self.link.select(*self.target) == self.binding
             and now < self.deadline
-            and (self.window is None or now < self.window.deadline)
+            and (
+                self.open_timer is None
+                or asyncio.get_running_loop().time() < self.open_timer.when()
+            )
         )
 
     def authorized(self) -> bool:
         raise NotImplementedError
 
-    def supports(self, version: str) -> bool:
-        raise NotImplementedError
-
-    def validate_rows(self, rows: Rows) -> int:
+    def measure(self, record: Frame) -> int:
         raise NotImplementedError
 
     def rejection(self, args: Frame) -> Frame:
         raise Rejected()
 
-    async def check(self) -> None:
+    async def ensure_active(self) -> None:
         if (
             not self.current()
             or not await asyncio.to_thread(self.authorized)
             or not self.current()
         ):
             raise Rejected("source-unavailable")
-
-    async def heartbeat(self) -> bool:
-        raise NotImplementedError
-
-    async def accept(self, args: Frame, instance: str) -> Frame:
-        raise NotImplementedError
 
     def metadata(self) -> Frame:
         # 只交付当前原件的解析必需字段；不交付账号、路径、文件名、备注或期望摘要。
@@ -134,6 +120,12 @@ class Transfer[T: ClaimedTask]:
         self.closed = True
         self.done.set()
 
+    def _discard_key(self) -> None:
+        if self.open_timer is not None:
+            self.open_timer.cancel()
+            self.open_timer = None
+        self.stream_key = None
+
     async def invoke(self, params: Frame) -> Frame:
         caller = params["caller"]
         instance = caller["instance"]
@@ -141,7 +133,7 @@ class Transfer[T: ClaimedTask]:
         method = params["method"]
         if (
             params["service"] != self.service
-            or not self.supports(params["version"])
+            or params["version"] != TASK_VERSION
             or caller["module"] != self.target[1]
             or not isinstance(instance, str)
             or not instance
@@ -151,19 +143,10 @@ class Transfer[T: ClaimedTask]:
         ):
             raise Rejected()
         args = cast(Frame, args)
-        if method == "accept":
-            async with self.lock:
-                if (
-                    not self.current()
-                    or self.done.is_set()
-                    or self.instance is not None
-                    or args.get("ticket") != self.ticket
-                ):
-                    raise Rejected()
-                fields = await self.accept(args, instance)
-                self.instance = instance
-                return {"handle": self.handle, **fields}
-        if instance != self.instance or args.get("handle") != self.handle:
+        if (
+            method not in ("open", "emit", "complete", "reject", "fail")
+            or args.get("handle") != self.handle
+        ):
             raise Rejected()
         # start 应答与模块工作协程可以竞争；没有成功交接绝不交付数据。
         if not self.started.is_set():
@@ -175,162 +158,156 @@ class Transfer[T: ClaimedTask]:
         async with self.lock:
             if self.done.is_set() or not self.current():
                 raise Rejected("interrupted")
-            if method == "heartbeat" and set(args) == {"handle"}:
-                if not await self.heartbeat() or not self.current():
-                    raise Rejected("interrupted")
-                return {}
-            await self.check()
-            if method == "check" and set(args) == {"handle"}:
-                return {}
-            if (
-                method == "verify"
-                and set(args) == {"handle", "size", "sha256"}
-                and not self.verified
+            if self.instance not in (None, instance):
+                raise Rejected()
+            if method != "emit":
+                await self.ensure_active()
+            # 同一把锁内完成首次实例绑定和操作；无效方法/参数不能抢占绑定。
+            result = await self._operate(method, args)
+            self.instance = instance
+            return result
+
+    async def _operate(self, method: str, args: Frame) -> Frame:
+        if method == "open" and set(args) == {"handle"}:
+            if self.opened or not self.raw.file_size_bytes:
+                raise Rejected("invalid-input")
+            self.opened = True
+            self.stream_key = secrets.token_bytes(32)
+            self.open_timer = asyncio.get_running_loop().call_later(
+                OPEN_TIMEOUT, self.abort, "interrupted"
+            )
+            return {
+                "endpoint": self.endpoint,
+                "key": self.stream_key.hex(),
+                "size": self.raw.file_size_bytes,
+            }
+        if (
+            method == "fail"
+            and set(args) == {"handle", "reason"}
+            and args["reason"]
+            in (
+                "invalid-input",
+                "interrupted",
+                "processor-failed",
+                "input-too-large",
+                "invalid-result",
+            )
+        ):
+            self.abort(args["reason"])
+            return {}
+        if method == "reject":
+            return self.rejection(args)
+        if method in ("emit", "complete"):
+            try:
+                if method == "emit":
+                    return await self._emit(args)
+                self.rows = self.validate(args)
+            except asyncio.CancelledError:
+                # 回执丢失时不允许在这次尝试里继续追加或提交。
+                self.abort("interrupted")
+                raise
+            except OSError:
+                self.abort("interrupted")
+                raise Rejected("interrupted") from None
+            except (
+                TypeError,
+                ValueError,
+                KeyError,
+                OverflowError,
+                AttributeError,
+                RecursionError,
             ):
-                if not self.received(args):
-                    self.abort("invalid-result")
-                    raise Rejected("invalid-result")
-                self.verified = True
-                return {"verified": True}
-            if method == "next" and set(args) == {"handle", "offset"}:
-                if (
-                    type(args["offset"]) is not int
-                    or args["offset"] != self.position
-                    or self.window is not None
-                    or self.position >= self.raw.file_size_bytes
-                ):
-                    raise Rejected("invalid-input")
-                size = min(WINDOW, self.raw.file_size_bytes - self.position)
-                self.window = Window(
-                    secrets.token_bytes(32), size, time.monotonic() + WINDOW_TTL
-                )
-                return {
-                    "endpoint": self.endpoint,
-                    "key": self.window.key.hex(),
-                    "size": size,
-                }
-            if (
-                method == "fail"
-                and set(args) == {"handle", "reason"}
-                and args["reason"]
-                in (
-                    "invalid-input",
-                    "interrupted",
-                    "processor-failed",
-                    "input-too-large",
-                    "invalid-result",
-                )
-            ):
-                self.abort(args["reason"])
-                return {}
-            if method == "reject":
-                return self.rejection(args)
-            if method in ("stage", "complete"):
-                try:
-                    if method == "stage":
-                        return await self._stage(args)
-                    self.rows = self.validate(args)
-                except OSError:
-                    self.abort("interrupted")
-                    raise Rejected("interrupted") from None
-                except (
-                    TypeError,
-                    ValueError,
-                    KeyError,
-                    OverflowError,
-                    AttributeError,
-                    RecursionError,
-                ):
-                    self.abort("invalid-result")
-                    raise Rejected("invalid-result") from None
-                self.done.set()
-                # 只表示候选已收到；持久结果由 Core 的任务事务决定。
-                return {"received": True}
-            raise Rejected()
+                self.abort("invalid-result")
+                raise Rejected("invalid-result") from None
+            self.done.set()
+            # 只表示候选已收到；持久结果由 Core 的任务事务决定。
+            return {"received": True}
+        raise Rejected()
 
     def received(self, args: Frame) -> bool:
         return (
             self.position == self.raw.file_size_bytes
-            and self.window is None
             and type(args["size"]) is int
             and args["size"] == self.position
             and args["sha256"] == self.raw.sha256
         )
 
-    async def _stage(self, args: Frame) -> Frame:
-        if set(args) != {"handle", "index", "records"} or not isinstance(
-            args["records"], list
-        ):
-            raise ValueError("invalid stage request")
+    def candidates(self) -> Candidates:
         if self.staged is None:
             self.staged = Candidates(
                 self.claim.claim_id, Path(self.link.resources["runtime"])
             )
-        staged = self.staged
-        index = args["index"]
-        rows = cast(Rows, args["records"])
-        block = await blocking(lambda: staged.append(index, rows, self.validate_rows))
-        # 等待磁盘写入期间也可能撤权或换绑。回执不提供新的续租或读取资格。
-        await self.check()
-        return {"index": index, "count": block.count, "receipt": block.receipt}
+        return self.staged
 
-    def validate(self, args: Frame) -> Rows | Candidates:
-        if not self.received(args):
-            raise ValueError
-        if self.staged is not None:
-            if set(args) != {"handle", "size", "sha256", "chunks", "count", "receipt"}:
-                raise ValueError("cannot mix inline and staged results")
-            self.staged.seal(args["chunks"], args["count"], args["receipt"])
-            return self.staged
-        if set(args) != {"handle", "size", "sha256", "records"} or not isinstance(
-            args["records"], list
-        ):
-            raise ValueError("expected inline records")
-        return cast(Rows, args["records"])
+    async def _emit(self, args: Frame) -> Frame:
+        if set(args) != {"handle", "record"} or not isinstance(args["record"], dict):
+            raise ValueError("expected a single record")
+        staged = self.candidates()
+        record = cast(Frame, args["record"])
+        await blocking(lambda: staged.append(record, self.measure))
+        if not self.current() or self.done.is_set():
+            raise OSError("attempt ended while emitting")
+        return {"received": True}
+
+    def validate(self, args: Frame) -> Candidates:
+        if set(args) != {"handle", "size", "sha256"} or not self.received(args):
+            raise ValueError("incomplete input or invalid completion")
+        rows = self.candidates()
+        rows.seal()
+        return rows
+
+    def start_arguments(self) -> Frame:
+        return {"handle": self.handle, "input": self.metadata()}
 
     async def close(self) -> None:
         # 宿主取消、断连或 RPC 失败时，后台写入仍可能持有文件；等它离开再回收。
         self.closed = True
         self.started.set()
         async with self.lock:
+            self._discard_key()
             if self.staged is not None:
                 self.staged.close()
 
-    async def deliver(self, peer: socket.socket, stream: IO[bytes]) -> None:
-        # 同 UID 只是一道本机检查，真正的窗口资格来自经 Tenon 交付的一次性密钥。
+    async def deliver(self, peer: socket.socket, stream: IO[bytes]) -> bool:
+        """未通过认证的连接不消费凭据。认证通过后不可重连，无论发送是否完成。"""
         creds = peer.getsockopt(
             socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")
         )
         if struct.unpack("3i", creds)[1] != os.getuid():
-            return
+            return False
         loop = asyncio.get_running_loop()
         key = b""
         async with asyncio.timeout(2):
             while len(key) < 32:
                 more = await loop.sock_recv(peer, 32 - len(key))
                 if not more:
-                    return
+                    return False
                 key += more
         async with self.lock:
-            window = self.window
-            if not window or not hmac.compare_digest(key, window.key):
-                return
-            try:
+            if self.stream_key is None or not hmac.compare_digest(key, self.stream_key):
+                return False
+            if self.done.is_set() or not self.current():
+                return False
+            self._discard_key()
+        # 不持有控制锁等待慢读端：允许及时打回、失败、取消和分块暂存。
+        try:
+            await self.ensure_active()
+            while self.position < self.raw.file_size_bytes:
+                if self.done.is_set() or not self.current():
+                    raise Rejected("interrupted")
+                size = min(BLOCK_SIZE, self.raw.file_size_bytes - self.position)
                 async with asyncio.timeout(
-                    max(0.0, window.deadline - time.monotonic())
+                    min(BLOCK_TIMEOUT, self.deadline - time.monotonic())
                 ):
-                    await self.check()
-                    data = await blocking(lambda: stream.read(window.size))
-                    if len(data) != window.size:
-                        raise OSError("short window")
-                    await self.check()
+                    data = await blocking(lambda count=size: stream.read(count))
+                    if len(data) != size or self.done.is_set() or not self.current():
+                        raise Rejected("interrupted")
                     await loop.sock_sendall(peer, data)
-                    self.position += window.size
-                    self.last_progress = time.monotonic()
-            except Rejected, OSError:
+                    self.position += size
+        except Rejected, OSError:
+            if not self.done.is_set():
                 self.abort("interrupted")
-            finally:
-                self.window = None
+        return True
 
     async def serve(self, listener: socket.socket, stream: IO[bytes]) -> None:
         loop = asyncio.get_running_loop()
@@ -339,10 +316,14 @@ class Transfer[T: ClaimedTask]:
             with peer:
                 peer.setblocking(False)
                 try:
-                    await self.deliver(peer, stream)
+                    if await self.deliver(peer, stream):
+                        # 先关闭连接交付 EOF，随后仅等待控制通道的终态。
+                        listener.close()
+                        break
                 except OSError:
-                    # 未证明持票的本地连接断开不能消费合法窗口。
+                    # 认证前对端超时、断开，仍由原来的开流期限兜底。
                     continue
+        await self.done.wait()
 
     async def transfer(self, stream: IO[bytes]) -> None:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
@@ -350,26 +331,26 @@ class Transfer[T: ClaimedTask]:
             listener.bind("\0" + self.endpoint)
             listener.listen(4)
             result = await self.link.call(
-                self.binding, "start", {"ticket": self.ticket}, target=self.target
+                self.binding,
+                "start",
+                self.start_arguments(),
+                target=self.target,
             )
-            if (
-                set(result) != {"accepted"}
-                or result["accepted"] is not True
-                or not self.instance
-            ):
+            if set(result) != {"accepted"} or result["accepted"] is not True:
                 raise Rejected("invalid-result")
             self.started.set()
             server = asyncio.create_task(self.serve(listener, stream))
+            finished = asyncio.create_task(self.done.wait())
             try:
-                while not self.done.is_set():
-                    try:
-                        await asyncio.wait_for(self.done.wait(), timeout=1)
-                    except TimeoutError:
-                        if server.done():
-                            raise Rejected("interrupted")
-                        if self.link.select(*self.target) != self.binding:
-                            raise Rejected("processor-unavailable")
-                        await self.check()
+                # 绑定失效由 ProcessorRuntime 取消通道。空闲时不轮询或访问数据库。
+                await asyncio.wait(
+                    (server, finished),
+                    return_when=asyncio.FIRST_COMPLETED,
+                    timeout=max(0, self.deadline - time.monotonic()),
+                )
+                if not self.done.is_set():
+                    raise Rejected("interrupted")
             finally:
                 server.cancel()
-                await asyncio.gather(server, return_exceptions=True)
+                finished.cancel()
+                await asyncio.gather(server, finished, return_exceptions=True)

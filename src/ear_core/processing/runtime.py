@@ -15,7 +15,7 @@ from .context import blocking
 from .discovery import ProcessorDirectory
 from .live_context import LiveLane
 from .live_tasks import LiveRun, schedule
-from .registry import TASK_SERVICE
+from .registry import TASK_SERVICE, TASK_VERSION
 
 
 class ProcessorRuntime:
@@ -49,7 +49,7 @@ class ProcessorRuntime:
         return enqueue
 
     async def invoke(self, _key: int, params: Frame) -> Frame:
-        if params["service"] != TASK_SERVICE or params["version"] != "2.0":
+        if params["service"] != TASK_SERVICE or params["version"] != TASK_VERSION:
             raise Rejected("source-unavailable")
         lane = self.lanes.get(params["caller"]["module"])
         if lane is None or not lane.current() or lane.active is None:

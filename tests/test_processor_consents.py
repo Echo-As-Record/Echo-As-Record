@@ -19,9 +19,9 @@ from src.ear_core.processing import consents
 from src.ear_core.processing.capabilities import DescribedProcessor, parse_description
 from src.ear_core.processing.consents import admit_processor, consent_router
 from src.ear_core.processing.live_tasks import LiveRun, schedule
-from src.ear_core.processing.outcomes import complete
 from src.ear_core.raw_data.storage import save
 from src.tenon_rpc import Frame
+from tests.candidates import complete
 from tests.support import DatabaseTest
 from tests.test_auth import ACCOUNT, CREDENTIALS, bearer
 from tests.test_live_tasks import raw
@@ -35,7 +35,7 @@ ID = "lab.example.main"
 
 def item(binding: str, *kinds: str) -> DescribedProcessor:
     return DescribedProcessor(
-        Binding(binding, ID, "1.0", "2.0.1", "合成示例"),
+        Binding(binding, ID, "2.0", "2.0.1", "合成示例"),
         parse_description(
             {
                 "inputs": [{"type": kind} for kind in kinds],
@@ -177,7 +177,7 @@ class ProcessorConsentTest(DatabaseTest):
         self.assertTrue(self.directory()[0]["input_confirmation_required"])
         self.assertEqual(self.revoke(original).status_code, 409)
 
-    def test_revocation_invalidates_active_claims_but_not_finished_results(
+    def test_revocation_cancels_only_unclaimed_attempts(
         self,
     ) -> None:
         self.approve(self.directory()[0]).raise_for_status()
@@ -204,9 +204,11 @@ class ProcessorConsentTest(DatabaseTest):
                 "SELECT status,claim_id,result_count FROM processing_tasks ORDER BY status"
             ).fetchall()
         self.assertEqual(
-            [r["status"] for r in rows], ["cancelled", "cancelled", "succeeded"]
+            [r["status"] for r in rows], ["cancelled", "running", "succeeded"]
         )
-        self.assertTrue(all(r["claim_id"] is None for r in rows))
+        self.assertEqual(
+            [r["claim_id"] is not None for r in rows], [False, True, False]
+        )
         self.assertEqual(rows[-1]["result_count"], 2)
 
     def test_legacy_app_cannot_be_taken_over_by_same_id(self) -> None:
@@ -289,7 +291,7 @@ class ProcessorConsentTest(DatabaseTest):
             [rule["type"] for rule in self.mine()[0]["granted_inputs"]], ["imu"]
         )
 
-    def test_publication_already_holding_policy_lock_can_finish_before_revoke(
+    def test_revoke_does_not_wait_on_running_publication(
         self,
     ) -> None:
         self.approve(self.directory()[0]).raise_for_status()
@@ -312,7 +314,7 @@ class ProcessorConsentTest(DatabaseTest):
         def gate() -> bool:
             nonlocal checks
             checks += 1
-            if checks == 2:  # 已锁策略、尚未为结果行检查用户外键
+            if checks == 2:  # 已锁本次执行、尚未为结果行检查用户外键
                 locked.set()
                 if not release.wait(6):
                     raise AssertionError("publication stalled")
@@ -325,13 +327,8 @@ class ProcessorConsentTest(DatabaseTest):
             try:
                 self.assertTrue(locked.wait(3))
                 revoke = pool.submit(self.revoke, grant)
-                end = monotonic() + 3
-                with self.db.connect() as conn:
-                    while not conn.execute("""SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
-                        AND wait_event_type='Lock' AND query LIKE 'SELECT enabled,policy_revision,approved_inputs FROM processor_access%'""").fetchone():
-                        self.assertLess(monotonic(), end)
-                        conn.execute("SELECT pg_stat_clear_snapshot()")
-                        sleep(0.01)
+                self.assertEqual(revoke.result(timeout=3).status_code, 204)
+                self.assertFalse(publication.done())
             finally:
                 release.set()
             self.assertTrue(publication.result())
@@ -345,6 +342,35 @@ class ProcessorConsentTest(DatabaseTest):
                 ).fetchone(),
                 {"n": 1},
             )
+
+    def test_claim_and_revoke_have_one_order(self) -> None:
+        self.approve(self.directory()[0]).raise_for_status()
+        grant = self.mine()[0]
+        run = LiveRun.start(self.online[ID], lambda: True)
+        save(self.db, 1, raw(), BytesIO(SAMPLE), on_create=schedule([run]))
+        gate = Barrier(2, timeout=5)
+
+        def claim():
+            gate.wait()
+            return run.claim(self.db)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            job = pool.submit(claim)
+            gate.wait()
+            self.assertEqual(self.revoke(grant).status_code, 204)
+            attempt = job.result(timeout=5)
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT status,attempts FROM processing_tasks"
+            ).fetchone()
+        if attempt is None:
+            self.assertEqual(row, {"status": "cancelled", "attempts": 0})
+        else:
+            self.assertEqual(row, {"status": "running", "attempts": 1})
+            self.assertTrue(
+                complete(self.db, run, attempt, [], verified=True, current=lambda: True)
+            )
+        self.assertIsNone(run.claim(self.db))
 
     def test_disconnect_and_revoke_do_not_leave_active_tasks(self) -> None:
         self.approve(self.directory()[0]).raise_for_status()
@@ -363,7 +389,7 @@ class ProcessorConsentTest(DatabaseTest):
             pending = pool.submit(lose_service)
             start.wait()
             self.assertEqual(self.revoke(grant).status_code, 204)
-            self.assertIn(pending.result(timeout=5), (0, 12))
+            self.assertIn(pending.result(timeout=5), (1, 12))
         self.assertEqual(self.mine(), [])
         with self.db.connect() as conn:
             self.assertEqual(

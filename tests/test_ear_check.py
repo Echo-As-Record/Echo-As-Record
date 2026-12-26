@@ -1,0 +1,70 @@
+"""静态检查不启动包；动态验收不能跳过审批或猜测目标。"""
+
+import argparse
+import sys
+from pathlib import Path
+from unittest import TestCase
+from unittest.mock import patch
+
+from tools import ear_check as check
+
+FINGERPRINT = "sha256-v1:" + "a" * 64
+SAMPLE = Path(__file__).parent / "fixtures/sample"
+
+
+class ModuleCheckerTests(TestCase):
+    def test_static_is_inspect_only_and_mismatch_fails_before_runtime(self) -> None:
+        for kind, args in (("package", []), ("processor", ["--approve", "wrong"])):
+            with (
+                self.subTest(kind=kind),
+                patch.object(
+                    sys,
+                    "argv",
+                    ["ear-check", kind, str(SAMPLE), "--tenon", sys.executable, *args],
+                ),
+                patch("tools.ear_check.os.getuid", return_value=1000),
+                patch(
+                    "tools.ear_check.subprocess.check_output",
+                    return_value=f"fingerprint={FINGERPRINT}\n",
+                ) as inspect,
+                patch.object(check, "postgres") as database,
+                patch.object(check, "exercise") as run,
+                patch("builtins.print"),
+            ):
+                if kind == "package":
+                    check.main()
+                else:
+                    with self.assertRaises(ValueError):
+                        check.main()
+                inspect.assert_called_once()
+                self.assertEqual(
+                    inspect.call_args.args[0][-2:], ["inspect", str(SAMPLE.resolve())]
+                )
+                database.assert_not_called()
+                run.assert_not_called()
+
+    def test_role_and_compatibility(self) -> None:
+        for provides in (
+            {"ear.processor": ["1.0"]},
+            {"ear.app": ["2.0"], "ear.processor": ["2.0"]},
+            {"ear.processor": ["2.0"]},
+            {"ear.collector": ["1.0"]},
+        ):
+            with self.subTest(provides=provides), self.assertRaises(ValueError):
+                check.targets(
+                    {
+                        "package": {"namespace": "lab", "id": "test"},
+                        "modules": [{"id": "main", "provides": provides}],
+                    }
+                )
+
+    def test_multi_module_requires_unique_target(self) -> None:
+        modules = [
+            check.Target("lab.test.one", "app", None),
+            check.Target("lab.test.two", "app", "ear.context"),
+        ]
+        opts = argparse.Namespace(approve=FINGERPRINT, mode="app", module=None)
+        with self.assertRaises(ValueError):
+            check.selected(opts, FINGERPRINT, modules)
+        opts.module = "lab.test.two"
+        self.assertEqual(check.selected(opts, FINGERPRINT, modules), modules[1])

@@ -30,7 +30,7 @@ OTHER = "lab.counter.main"
 
 def process(name: str = NAME) -> DescribedProcessor:
     return DescribedProcessor(
-        Binding(str(uuid7()), name, "1.0", "2.0.0"),
+        Binding(str(uuid7()), name, "2.0", "2.0.0"),
         parse_description(
             {
                 "inputs": [{"type": "imu"}, {"type": "imu", "unformatted": True}],

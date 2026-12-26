@@ -12,7 +12,7 @@ from ..common import Identifier, Timestamp
 from ..database import Database
 from ..http.errors import NOT_FOUND, ApiError
 from .live_tasks import Attempt, LiveRun
-from .staging import Candidates, Rows
+from .staging import Candidates
 from .tasks import Task
 from .worker import publish
 
@@ -85,7 +85,7 @@ def reject(
     current: Callable[[], bool],
     staged: Candidates | None = None,
 ) -> bool:
-    """调用方已确认回调实例和本次票据。打回不要求读完整件，也不接受候选记录。"""
+    """调用方已确认回调实例和本次执行句柄。打回不要求读完整件，也不接受候选记录。"""
     if staged is not None and staged.claim_id != attempt.claim_id:
         raise ValueError("wrong attempt for staged data")
     try:
@@ -117,13 +117,13 @@ def complete(
     db: Database,
     run: LiveRun,
     attempt: Attempt,
-    rows: Rows | Candidates,
+    rows: Candidates,
     *,
     verified: bool,
     current: Callable[[], bool],
 ) -> bool:
     """verified 来自 Core 的输入回执核验，不信任提供者自报。成功零条也必须验证。"""
-    if isinstance(rows, Candidates) and rows.claim_id != attempt.claim_id:
+    if rows.claim_id != attempt.claim_id:
         raise ValueError("wrong attempt for staged data")
     try:
         if verified is not True or not current():
@@ -136,5 +136,4 @@ def complete(
             lambda: run.active() and current(),
         )
     finally:
-        if isinstance(rows, Candidates):
-            rows.close()
+        rows.close()

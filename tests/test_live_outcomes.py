@@ -18,7 +18,6 @@ from src.ear_core.processing.live_tasks import (
 from src.ear_core.processing.outcomes import (
     RejectedTask,
     Rejection,
-    complete,
     history,
     reject,
 )
@@ -26,6 +25,7 @@ from src.ear_core.processing.staging import Candidates
 from src.ear_core.raw_data.storage import save
 from src.tenon_rpc import Frame
 from tests import support
+from tests.candidates import complete
 from tests.test_live_tasks import NAME, process, raw
 from tests.test_raw_api import SAMPLE
 
@@ -99,12 +99,12 @@ class OutcomeTest(support.DatabaseTest):
     def test_reject_discards_unsealed_stage_and_late_success(self) -> None:
         a = self.attempt()
         staged = Candidates(a.claim_id, self.base)
-        staged.append(0, [ROW], lambda rows: len(rows))
+        staged.append(ROW, len)
         self.assertTrue(
             reject(self.db, self.target, a, REFUSAL, current=current, staged=staged)
         )
         with self.assertRaises(ValueError):
-            staged.append(1, [ROW], lambda rows: len(rows))
+            staged.append(ROW, len)
         self.assertFalse(
             complete(self.db, self.target, a, [ROW], verified=True, current=current)
         )
@@ -179,11 +179,11 @@ class OutcomeTest(support.DatabaseTest):
         b = self.attempt()
         with self.db.connect() as conn:
             conn.execute("UPDATE processor_access SET enabled=false")
-        self.assertFalse(
+        self.assertTrue(
             complete(self.db, self.target, b, [ROW], verified=True, current=current)
         )
         self.assertFalse(reject(self.db, self.target, b, REFUSAL, current=current))
-        self.assertEqual(self.target.retire(self.db), 2)
+        self.assertEqual(self.target.retire(self.db), 1)
 
     def test_only_one_finalizer_can_win(self) -> None:
         a = self.attempt()
@@ -208,9 +208,9 @@ class OutcomeTest(support.DatabaseTest):
     def test_failed_last_block_cannot_leave_records(self) -> None:
         a = self.attempt()
         staged = Candidates(a.claim_id, self.base)
-        staged.append(0, [ROW], lambda rows: len(rows))
-        last = staged.append(1, [ROW | {"type": "undeclared"}], lambda rows: len(rows))
-        staged.seal(2, 2, last.receipt)
+        staged.append(ROW, len)
+        staged.append(ROW | {"type": "undeclared"}, len)
+        staged.seal()
         with self.assertRaises(ValueError):
             complete(self.db, self.target, a, staged, verified=True, current=current)
         self.assertEqual(self.state(a)["published"], 0)
@@ -255,9 +255,9 @@ class OutcomeTest(support.DatabaseTest):
     def test_staged_success_publishes_declared_combination_only_once(self) -> None:
         a = self.attempt()
         staged = Candidates(a.claim_id, self.base)
-        staged.append(0, [ROW], lambda rows: len(rows))
-        final = staged.append(1, [ROW], lambda rows: len(rows))
-        staged.seal(2, 2, final.receipt)
+        staged.append(ROW, len)
+        staged.append(ROW, len)
+        staged.seal()
         self.assertTrue(
             complete(self.db, self.target, a, staged, verified=True, current=current)
         )
