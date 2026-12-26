@@ -15,7 +15,7 @@ dependencies = [
 
 [tool.uv.sources]
 # SDK 和 CI 联调宿主使用同一已合并修订，不跟随开发分支。
-tenon-module-sdk = { git = "https://github.com/Echo-As-Record/tenon-host.git", rev = "f219643ad5ac42f9b418a0eafac7bf1f1f4b4157", subdirectory = "sdk/python" }
+tenon-module-sdk = { git = "https://github.com/Echo-As-Record/tenon-host.git", rev = "8fb1d2f17869e613205c12a8c707b6475344ebfb", subdirectory = "sdk/python" }
 
 [dependency-groups]
 dev = [

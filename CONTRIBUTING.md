@@ -8,7 +8,7 @@
 
 | 问题 | 维护位置 |
 |---|---|
-| 怎样运行、备份和回退？ | [README](README.md)；包的装配和宿主检查见 [Tenon 指南](docs/development/tenon.md) |
+| 怎样运行、备份和回退？ | [README](README.md)；包的安装和宿主检查见 [Tenon 指南](docs/development/tenon.md) |
 | 客户端可以依赖什么？ | [公开 HTTP 契约](API-Standard.md)和[页面 Schema](contracts/ui/)；[跨端验收](docs/development/dev0-2.md)只写操作顺序和检查点 |
 | 模块作者实现什么？ | [公开指南](docs/developer/README.md)维护可运行教程，用普通 GFM 和相对链接，不依赖站点指令；[标准服务](docs/development/role-services.md)说明发现与准入；[应用](docs/development/apps.md)和[任务](docs/development/live-tasks.md)分别定义模块协议 |
 | 概念、职责和历史取舍是什么？ | [术语](docs/glossary.md)、[处理器设计](docs/design/processors.md)、[永久编号决策](docs/DECISIONS.md)。旧流程用固定提交链接，不与当前命令并列 |
@@ -18,8 +18,8 @@
 
 - 从仓库根运行 `python -m src.ear_core` 或 [main.py](main.py)，均进入[独立 HTTP 服务](src/ear_core/server.py)。[Tenon 入口](src/ear_core/tenon.py)使用同一套 HTTP 路由并接入在线功能。两者使用同一个实例时互斥，无需设置 `PYTHONPATH`。
 - [Core](src/ear_core/) 的 `raw_data`、`records`、`processing`、`modules`、`gateway`、`http` 是 Python 子包，不是独立服务。Tenon 管理包和进程，Core 通过[标准服务](docs/development/role-services.md)发现处理器与 App、校验业务能力并管理账号授权。不要重新引入安装扫描、业务扩展表或交付证明 CLI。
-- [装配器](tools/tenon_packages.py)按白名单复制 [SQL](src/ear_core/sql/)、[UI 契约](contracts/ui/)和运行代码；**源码树不是交付清单**。`uv run --locked python tenon_packages.py /新目录` 只生成 Core，不带功能包、实例配置或虚拟环境。入口依赖装配时的本机解释器，不依赖原仓库源文件。移动程序时同步检查白名单、运行资源、故障注入、测试发现、CI 和文档。
-- [Core 清单](package.toml)只声明标准服务及依赖。Core 使用 `tenon-module-sdk` 和 [Ear 适配层](src/tenon_rpc.py)；第三方包按协议接入，不限定 SDK、语言和布局。[模板](https://github.com/Echo-As-Record/ear-package-template/tree/dev)和[声音处理器](https://github.com/Echo-As-Record/ear-speech/tree/dev)独立构建、自检与验收。对比服务主版本并记录实际受审修订，不用分支名推定兼容性，也不把外仓实现或模型放回 Core。
+- [根清单](package.toml)的 `[package].files` 是唯一交付白名单。除 `vendor` 递归选入外，逐项声明源码入口、依赖文件、运行代码、[SQL](src/ear_core/sql/)和 [UI 契约](contracts/ui/)，避免夹带开发缓存、实例配置和测试。移动文件时同步核对清单、入口可执行位、测试和 CI；[兼容装配器](tools/tenon_packages.py)从同一清单选取源码与资源，不能另列一份。两种方式的区别见[源码安装与更新](docs/development/tenon.md#源码安装与更新)。
+- Core 使用 `tenon-module-sdk` 和 [Ear 适配层](src/tenon_rpc.py)；第三方包按协议接入，不限定 SDK、语言和布局。[模板](https://github.com/Echo-As-Record/ear-package-template/tree/dev)和[声音处理器](https://github.com/Echo-As-Record/ear-speech/tree/dev)独立构建、自检与验收。对比服务主版本并记录实际受审修订，不用分支名推定兼容性，也不把外仓实现或模型放回 Core。
 
 ## 开发环境
 
@@ -92,7 +92,7 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/ear-openapi-$(date +%Y%m%
 
 首次开发用 `uv sync --locked`，再在自己的克隆中执行 `uv run --locked pre-commit install`。多个工作树共用 Git 钩子，已有团队钩子时不要覆盖。可用 `uv run --locked pre-commit run --all-files` 独立验收。[钩子](.pre-commit-config.yaml)检查大文件、冲突标记、JSON/TOML/YAML、文件结尾、空白、锁定的 Ruff、[本地文档链接和 JSON 示例](tools/check_docs.py)及暂存区凭据。文档检查以 Git 已跟踪的文件为准，覆盖行内相对链接和 Markdown ATX 标题，不请求外网。首次初始化钩子需要网络及 Go 工具链。
 
-[CI](.github/workflows/ci.yml) 在面向 `dev`、`main` 的 PR 及两个分支的推送上运行，不按路径跳过。`static` 跑钩子、整份检出的 Gitleaks 和静态检查；`database` 跑全套隔离数据库测试和独立重启；`tenon` 构建固定修订的宿主，依次运行 `tenon`、`processor`、`app`、`capabilities`、`live_processor` [五项联调](docs/development/tenon.md#复现)。声音解码和识别协议由声音仓库验证。任何上游失败、取消或跳过都不能使 `check` 通过。不包含模型权重、真实音频、SSH 或发布步骤。分支规则和人工审核独立生效。
+[CI](.github/workflows/ci.yml) 在面向 `dev`、`main` 的 PR 及两个分支的推送上运行，不按路径跳过。`static` 跑钩子、整份检出的 Gitleaks 和静态检查；`database` 跑全套隔离数据库测试和独立重启；`tenon` 构建固定修订的宿主，验证源码安装与预热，再依次运行 `tenon`、`processor`、`app`、`capabilities`、`live_processor` [五项联调](docs/development/tenon.md#复现)。声音解码和识别协议由声音仓库验证。任何上游失败、取消或跳过都不能使 `check` 通过。不包含模型权重、真实音频、SSH 或发布步骤。分支规则和人工审核独立生效。
 
 [CODEOWNERS](.github/CODEOWNERS) 是建议的交叉审阅范围，不等同于本人批准；PR 使用目标分支现有的责任人规则。不得用本地测试结论替代远端 `check` 或独立审核。分支合并和服务部署分开审批，合并不等于升级实例或迁移存储。
 
@@ -108,6 +108,6 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/ear-openapi-$(date +%Y%m%
    如需自动修复，依次执行 `uv run --locked ruff check --fix .` 和 `uv run --locked ruff format .`，复核改动后重新验收。
 
 2. 涉及存储、会话或上传时，在 Linux 本机运行 `uv run --locked python -m tests.integration.server`。前面的 `unittest` 在没有测试数据库时会跳过集成用例，不算数据库验收。不要把 `EAR_TEST_SOCKET` 指向现有实例。[完整验收](tests/integration/server.py)自行创建和清理无网络 PostgreSQL 容器和临时原件目录；[账号测试](tests/test_auth.py)、[原件测试](tests/test_raw_api.py)覆盖并发、冲突、故障和隔离。进程重启不等于断电或备份恢复演练。
-3. 若涉及 Tenon，另按[宿主验收说明](docs/development/tenon.md#复现)运行五项联调，复核独立进程、反向 RPC、停用及重启。基础 `tests.integration.server` 不运行这些验收。
+3. 若涉及 Tenon，另按[宿主验收说明](docs/development/tenon.md#复现)验证源码安装并运行五项联调，复核独立进程、反向 RPC、停用及重启。基础 `tests.integration.server` 不运行这些验收。
 4. 如果修改了接口，按[跨端接口契约](EAR-Engineering-Standard.md#跨端接口契约)核对自动生成的文档和实际行为。字段类型无法表达的规则（如超时后能否重试）写在接口说明中。
 5. 按[提交与审核](EAR-Engineering-Standard.md#提交与审核)整理 PR，附上本次验收结果。

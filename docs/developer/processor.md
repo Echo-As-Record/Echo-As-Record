@@ -4,7 +4,7 @@
 
 ## 先声明，再处理
 
-[模板业务文件](https://github.com/Echo-As-Record/ear-package-template/blob/1dc0d49703f33da09ede2912b5fcf32066ef48de/modules/text_count/processor.py)分成三部分：`DESCRIPTION` 声明输入输出，`check_input` 在开流前判断是否适用，`process` 把实收字节转成记录。`describe({})` 的返回值如下：
+[模板业务文件](https://github.com/Echo-As-Record/ear-package-template/blob/dev/modules/text_count/processor.py)分成三部分：`DESCRIPTION` 声明输入输出，`check_input` 在开流前判断是否适用，`process` 把实收字节转成记录。`describe({})` 的返回值如下：
 
 ```json
 {

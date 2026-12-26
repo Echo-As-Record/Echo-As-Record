@@ -4,17 +4,18 @@
 
 ## 取得模板
 
-在 Linux 上准备 Git、Python 3.11+（含 SQLite）和 GNU `env`。在新的练习目录用 Bash 执行，首次获取源码需要网络。只想开发应用也可以从这一步开始。
+在 Linux 上准备 Git、uv 和含 SQLite 的 Python 3.14.8，确认 `python3` 指向这个版本。按[版本对照](versions.md)设置 `TEMPLATE_REV`，在新的练习目录用 Bash 执行，首次获取源码需要网络。只想开发应用也可以从这一步开始。
 
 ```bash
 git clone https://github.com/Echo-As-Record/ear-package-template.git samples
-git -C samples checkout -b learn-modules 1dc0d49703f33da09ede2912b5fcf32066ef48de
+git -C samples checkout -b learn-modules "${TEMPLATE_REV:?请设置配套模板的完整提交}"
 cd samples
 TEMPLATE="$PWD"
+uv lock --check --offline
 python3 -ISB -m unittest discover -s tests -v
 ```
 
-这个修订应显示 `Ran 28 tests` 和 `OK`。测试会启动实际模块进程，模拟宿主并使用合成输入。无需直接运行模块的 `main.py`，它等待的是 Tenon 消息，不是键盘输入。
+预期测试通过并显示 `OK`。测试会启动实际模块进程，模拟宿主并使用合成输入。无需直接运行模块的 `main.py`，它等待的是 Tenon 消息，不是键盘输入。
 
 ## 找到业务入口
 
@@ -36,7 +37,7 @@ python3 -ISB -m unittest discover -s tests -v
 python3 -ISB -m unittest discover -s tests -p test_text_count.py
 ```
 
-这时应只有 Unicode 计数测试失败，差异是旧内容里没有字节数。再打开 [processor.py](https://github.com/Echo-As-Record/ear-package-template/blob/1dc0d49703f33da09ede2912b5fcf32066ef48de/modules/text_count/processor.py)，将 `process` 返回的记录中的 `content` 一行替换为：
+这时应只有 Unicode 计数测试失败，差异是旧内容里没有字节数。再打开 [processor.py](https://github.com/Echo-As-Record/ear-package-template/blob/dev/modules/text_count/processor.py)，将 `process` 返回的记录中的 `content` 一行替换为：
 
 ```python
 "content": f"字符数：{len(text)}，字节数：{len(data)}",
@@ -44,14 +45,13 @@ python3 -ISB -m unittest discover -s tests -p test_text_count.py
 
 `len(text)` 数的是 Unicode 码点。`len(data)` 数的是原始字节，其中“你”“好”和全角逗号各占 3 个 UTF-8 字节，`Ear` 共占 3 个。这里仍返回一条纯文本 `character_count` 记录，没有改变输出组合。输入回执也始终按原始字节计算。
 
-## 测试与打包
+## 测试与源码交付
 
 ```bash
 python3 -ISB -m unittest discover -s tests -v
-python3 -ISB tools/pack.py dist
-PKG="$PWD/dist"
+PKG="$PWD"
 ```
 
-现在 28 项应重新通过。`dist` 必须事先不存在；重新装配时选择新目录，不能默默覆盖已经审阅的成品。成品只包含原样复制的清单和 `modules/` 下的运行文件。不要把仓库根、测试数据或私有配置一起交付。
+现在测试应重新通过。把仓库根直接交给 Tenon，无需生成中间目录。根清单自动交付，`[package].files` 逐项选择文件或递归目录，不支持 glob。增减业务文件、页面或依赖时同步核对白名单和锁文件。不要把私有配置、测试数据或虚拟环境放进交付范围。
 
-下一步可以[核对处理器边界](processor.md)或[让 Core 验收成品](testing.md)。交付给别人之前先[替换自己的包身份](versions.md#修改身份之前)。
+下一步可以[核对处理器边界](processor.md)或[让 Core 验收源码包](testing.md)。交付给别人之前先[替换自己的包身份](versions.md#修改身份之前)。
