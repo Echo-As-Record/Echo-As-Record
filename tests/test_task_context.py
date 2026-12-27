@@ -235,6 +235,10 @@ class LiveCallbackTest(LiveCase):
         )
 
     def test_dispatch_streams_input_and_publishes_sealed_batch(self) -> None:
+        # 上传上限只管新收件，不得阻断已存原件的处理。
+        with self.db.connect() as conn:
+            conn.execute("UPDATE admin_settings SET max_upload_bytes = 1")
+
         async def scenario() -> None:
             async with asyncio.timeout(8), asyncio.TaskGroup() as group:
 

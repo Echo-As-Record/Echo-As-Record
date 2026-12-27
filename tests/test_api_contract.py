@@ -7,7 +7,7 @@ from fastapi.routing import APIRoute, iter_route_contexts
 from fastapi.utils import is_body_allowed_for_status_code
 from pydantic import BaseModel
 
-from src.eupho_core.server import app
+from tests.support import app
 
 
 def uses_model(annotation: object) -> bool:
@@ -94,6 +94,35 @@ class ApiContractTest(unittest.TestCase):
         )
         self.assertNotIn("installation_id", models["AppCall"]["properties"])
         self.assertIn("rejection", models["RejectedTask"]["properties"])
+
+    def test_admin_settings_are_complete_and_require_authentication(self) -> None:
+        schema = app.openapi()
+        settings = schema["paths"]["/api/dev0-2/admin/settings"]
+        self.assertEqual(set(settings), {"get", "put"})
+        ref = "#/components/schemas/AdminSettings"
+        for operation in settings.values():
+            self.assertTrue(operation["security"])
+            responses = operation["responses"]
+            self.assertTrue({"401", "403"} <= responses.keys())
+            success = responses["200"]["content"]["application/json"]
+            self.assertEqual(success["schema"]["$ref"], ref)
+        put = settings["put"]
+        self.assertTrue({"400", "413", "415", "422"} <= put["responses"].keys())
+        self.assertTrue(put["requestBody"]["required"])
+        body = put["requestBody"]["content"]["application/json"]
+        self.assertEqual(body["schema"]["$ref"], ref)
+        model = schema["components"]["schemas"]["AdminSettings"]
+        fields = model["properties"]
+        self.assertFalse(model["additionalProperties"])
+        self.assertEqual(set(fields), set(model["required"]))
+        self.assertEqual(
+            set(fields), {"registration_enabled", "session_days", "max_upload_bytes"}
+        )
+        self.assertEqual(fields["registration_enabled"]["type"], "boolean")
+        for name, upper in (("session_days", 3650), ("max_upload_bytes", 2**63 - 1)):
+            self.assertEqual(fields[name]["type"], "integer")
+            self.assertEqual(fields[name]["minimum"], 1)
+            self.assertEqual(fields[name]["maximum"], upper)
 
     def test_personal_settings_are_separate_from_grants(self) -> None:
         schema = app.openapi()

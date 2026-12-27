@@ -1,36 +1,48 @@
 """读请求体前关闭未配置的业务入口；读流时也计数，不依赖 Content-Length。"""
 
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from ..admin_settings import read_settings
 from ..auth import STORAGE_NOT_CONFIGURED
 from ..common import API_PREFIX
+from ..database import Database
 from .errors import BAD_REQUEST, CONTENT_TOO_LARGE, problem_response
 
 
 class RequestLimits:
     def __init__(
-        self, app: ASGIApp, upload_limit: int | None, *, prefix: str = API_PREFIX
+        self, app: ASGIApp, db: Database | None, *, prefix: str = API_PREFIX
     ) -> None:
         self.prefix = prefix
         self.app = app
-        self.upload_limit = upload_limit
+        self.db = db
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or not scope["path"].startswith(f"{self.prefix}/"):
             await self.app(scope, receive, send)
             return
-        if self.upload_limit is None:
+        if self.db is None:
             await problem_response(STORAGE_NOT_CONFIGURED)(scope, receive, send)
             return
 
-        # multipart 除原始文件外还需要容纳采集字段和分隔符。
         limit = 16 * 1024
-        if scope["method"] == "PUT" and scope["path"].startswith(
+        upload = scope["method"] == "PUT" and scope["path"].startswith(
             f"{self.prefix}/raw-data/"
+        )
+        if upload or (
+            scope["method"] == "POST"
+            and scope["path"]
+            in (f"{self.prefix}/auth/register", f"{self.prefix}/auth/login")
         ):
-            limit = self.upload_limit + 128 * 1024
+            # 只在受影响的入口读一次。读取请求体、密码校验和落盘期间均不持有数据库事务。
+            settings = await run_in_threadpool(read_settings, self.db)
+            scope.setdefault("state", {})["admin_settings"] = settings
+            if upload:
+                # multipart 除原始文件外还需要容纳采集字段和分隔符。
+                limit = settings.max_upload_bytes + 128 * 1024
         elif scope["method"] == "PATCH" and scope["path"].startswith(
             f"{self.prefix}/records/"
         ):

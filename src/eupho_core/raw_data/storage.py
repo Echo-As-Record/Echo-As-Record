@@ -13,6 +13,7 @@ from uuid import UUID
 from psycopg import Connection
 from psycopg.rows import DictRow
 
+from ..admin_settings import read_settings
 from ..database import Database, sync_directory
 from ..http.errors import CONTENT_TOO_LARGE, NOT_FOUND, ApiError, ErrorDefinition
 from ..records.base import insert_base
@@ -83,12 +84,16 @@ def save(
     data: Capture,
     source: IO[bytes],
     *,
+    max_upload_bytes: int | None = None,
     on_create: Callable[[Connection[DictRow], RawData], None] | None = None,
 ) -> tuple[Receipt, bool]:
+    # HTTP 入口传入读流前的快照；直接收件时在这里取一次。
+    if max_upload_bytes is None:
+        max_upload_bytes = read_settings(db).max_upload_bytes
     # 不把客户端上传时间或临时文件复制时间放进数据库事务。
     db.check_directory()
     with NamedTemporaryFile(dir=db.directory, prefix=".incoming-") as temp:
-        _stage(source, temp.file, data, db.max_upload_bytes)
+        _stage(source, temp.file, data, max_upload_bytes)
         values = data.model_dump()
         with db.connect() as conn:
             # 主键使同账号、同 ID 的并发上传在这里排队，不以先查后写判重。

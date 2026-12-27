@@ -16,21 +16,14 @@
 
 ## 目录和交付边界
 
-- 从仓库根运行 `python -m src.eupho_core` 或 [main.py](main.py)，均进入[独立 HTTP 服务](src/eupho_core/server.py)。[Tenon 入口](src/eupho_core/tenon.py)使用同一套 HTTP 路由并接入在线功能。两者使用同一个实例时互斥，无需设置 `PYTHONPATH`。
+- 正式运行只有 [Tenon 入口](src/eupho_core/tenon.py)。[HTTP 构造器](src/eupho_core/server.py)可在单元测试中独立导入；无库的 `app` 仅供契约测试，不是部署入口。
 - [Core](src/eupho_core/) 的 `raw_data`、`records`、`processing`、`modules`、`gateway`、`http` 是 Python 子包，不是独立服务。Tenon 管理包和进程，Core 通过[标准服务](docs/development/role-services.md)发现处理器与 App、校验业务能力并管理账号授权。不要重新引入安装扫描、业务扩展表或交付证明 CLI。
 - [根清单](package.toml)的 `[package].files` 是唯一交付白名单。`src/`（含 [SQL](src/eupho_core/sql/)）、[UI 契约](contracts/ui/) 和 `vendor/` 递归交付，目录内新增文件不用逐个登记。移动文件时核对[交付范围和指纹](docs/development/tenon.md#源码安装与更新)、入口可执行位、测试和 CI。
 - Core 使用 `tenon-module-sdk` 和 [Eupho 适配层](src/tenon_rpc.py)；第三方包按协议接入，不限定 SDK、语言和布局。[模板](https://github.com/eupho-project/eupho-package-template/tree/dev)和[声音处理器](https://github.com/eupho-project/eupho-audio/tree/dev)独立构建、自检与验收。对比服务主版本并记录实际受审修订，不用分支名推定兼容性，也不把外仓实现或模型放回 Core。
 
 ## 开发环境
 
-按 [README](README.md#本地运行) 准备实例配置，使用 uv 安装项目和开发依赖，再启动开发服务：
-
-```sh
-uv sync --locked
-uv run --locked python main.py
-```
-
-Eupho 默认读取并校验当前工作目录下的 `config.toml`，也可用 `--config 路径` 指定其他文件。Eupho 将监听地址和端口传给 Uvicorn。直接运行 `uvicorn main:app` 会绕过配置加载，业务路由只返回 503。真实模式须先按 [README](README.md#启用真实账号和存储) 初始化。修改源码或配置后，按 `Ctrl+C` 停止并重新启动。
+在开发检出执行 `uv sync --locked --python 3.14.8`。按 [README](README.md#本地运行)和[宿主验收](docs/development/tenon.md#复现)准备独立测试根。修改程序后重新检查与安装快照，不在只读程序目录直接改代码。
 
 新增运行依赖用 `uv add 包名`，仅开发或测试需要的依赖用 `uv add --dev 包名`。依赖变更时一并提交 [pyproject.toml](pyproject.toml) 和 [uv.lock](uv.lock)。Tenon 的 Python SDK 从公开 Git 仓库的 `sdk/python` 子目录安装，不依赖 PyPI 同名包。首次同步需 Git 和仓库访问能力。更新时使用已合入的完整提交号，按[宿主与 SDK 联调说明](docs/development/tenon.md)一起复验。
 
@@ -50,7 +43,7 @@ FastAPI 根据路由声明和数据模型生成 OpenAPI 定义。两个文档页
 curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/eupho-openapi-$(date +%Y%m%d-%H%M%S).json"
 ```
 
-在线定义随部署更新，不能用 API 版本号代替精确快照。对比前保留各次下载的副本并注明来源版本。开发联调只用合成数据。`mock` 展示接口的完整声明，但不接收业务数据。实际联调请使用已独立初始化的 `normal` 实例。
+在线定义随部署更新，不能用 API 版本号代替精确快照。对比前保留各次下载的副本并注明来源版本。开发联调只用合成数据。实际联调请使用已独立初始化的 `normal` 实例。
 
 ## 编写接口
 
@@ -63,7 +56,7 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/eupho-openapi-$(date +%Y%
 
 ## 按一次请求阅读代码
 
-1. [服务入口](src/eupho_core/server.py)从 TOML 选择文档模式或真实实例。[数据库](src/eupho_core/database.py)按[基础表](src/eupho_core/sql/schema.sql)、[记录](src/eupho_core/sql/records.sql)、[处理任务](src/eupho_core/sql/processing.sql)、[模块授权](src/eupho_core/sql/apps.sql)与[个人设置](src/eupho_core/sql/settings.sql)初始化独立的 Eupho v1 存储。`eupho_instance` 与原件目录的 `.eupho-instance` 绑定同一实例 ID，内部命名锁使用 `eupho.*`。真实服务通过 `db.writer()` 持有实例会话锁，各业务连接复核身份和写入资格。不得并行启动另一个写者来接管队列。
+1. [服务入口](src/eupho_core/tenon.py)接收宿主配置和路径，[私有集群](src/eupho_core/cluster.py)负责生命周期。[数据库](src/eupho_core/database.py)按[基础表](src/eupho_core/sql/schema.sql)、[记录](src/eupho_core/sql/records.sql)、[处理任务](src/eupho_core/sql/processing.sql)、[模块授权](src/eupho_core/sql/apps.sql)与[个人设置](src/eupho_core/sql/settings.sql)和[实例动态设置](src/eupho_core/sql/admin_settings.sql)初始化独立的 Eupho v2 存储。`eupho_instance` 与原件目录的 `.eupho-instance` 绑定同一实例 ID，内部命名锁使用 `eupho.*`。真实服务通过 `db.writer()` 持有实例会话锁，各业务连接复核身份和写入资格。不得并行启动另一个写者来接管队列。
 2. [认证](src/eupho_core/auth.py)先看 `register` 和 `login`，再看 `_authenticate`、`_issue_session`、`current_user`。密码使用 Argon2id；服务端只保存随机令牌的 SHA-256 摘要。退出时按摘要删除，避免撤销同一设备后来签发的新令牌。
 3. [请求入口](src/eupho_core/http/limits.py)限制流量，[原始数据路由](src/eupho_core/raw_data/api.py)先鉴权，再解析 multipart 和[采集字段](src/eupho_core/raw_data/models.py)。[持久化](src/eupho_core/raw_data/storage.py)的 `save` 负责校验、同 ID 竞争、落盘和事务提交；[查询](src/eupho_core/raw_data/query.py)限定账号、比较事件区间并校验游标。下载先校验原件，再用同一文件句柄发送。
 4. [基础记录](src/eupho_core/records/base.py)只在首次收件时创建。[记录路由](src/eupho_core/records/api.py)接收当前账号，[读写层](src/eupho_core/records/storage.py)锁定指定记录后比较修订、更新或删除。原始数据和记录复用[事件时间查询](src/eupho_core/event_query.py)；游标作用域包含资源名，不能串用。
@@ -92,7 +85,7 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/eupho-openapi-$(date +%Y%
 
 首次开发用 `uv sync --locked`，再在自己的克隆中执行 `uv run --locked pre-commit install`。多个工作树共用 Git 钩子，已有团队钩子时不要覆盖。可用 `uv run --locked pre-commit run --all-files` 独立验收。[钩子](.pre-commit-config.yaml)检查大文件、冲突标记、JSON/TOML/YAML、文件结尾、空白、锁定的 Ruff、[本地文档链接和 JSON 示例](tools/check_docs.py)及暂存区凭据。文档检查以 Git 已跟踪的文件为准，覆盖行内相对链接和 Markdown ATX 标题，不请求外网。首次初始化钩子需要网络及 Go 工具链。
 
-[CI](.github/workflows/ci.yml) 在面向 `dev`、`main` 的 PR 及两个分支的推送上运行，不按路径跳过。`static` 跑钩子、整份检出的 Gitleaks 和静态检查；`database` 跑全套隔离数据库测试和独立重启；`tenon` 构建固定修订的宿主，验证源码安装与预热，再依次运行 `tenon`、`processor`、`app`、`capabilities`、`live_processor` [五项联调](docs/development/tenon.md#复现)。声音解码和识别协议由声音仓库验证。任何上游失败、取消或跳过都不能使 `check` 通过。不包含模型权重、真实音频、SSH 或发布步骤。分支规则和人工审核独立生效。
+[CI](.github/workflows/ci.yml) 在面向 `dev`、`main` 的 PR 及两个分支的推送上运行，不按路径跳过。`static` 跑钩子、整份检出的 Gitleaks 和静态检查；`database` 跑全套隔离数据库测试；`tenon` 在 x86_64 和 ARM64 上构建固定修订的宿主，验证源码安装与预热，再依次运行 `native`、`tenon`、`processor`、`app`、`capabilities`、`live_processor` [六项联调](docs/development/tenon.md#复现)。声音解码和识别协议由声音仓库验证。任何上游失败、取消或跳过都不能使 `check` 通过。不包含模型权重、真实音频、SSH 或发布步骤。分支规则和人工审核独立生效。
 
 [CODEOWNERS](.github/CODEOWNERS) 是建议的交叉审阅范围，不等同于本人批准；PR 使用目标分支现有的责任人规则。不得用本地测试结论替代远端 `check` 或独立审核。分支合并和服务部署分开审批，合并不授权[重建或切换实例](README.md#备份重建与回退)。
 
@@ -108,6 +101,6 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/eupho-openapi-$(date +%Y%
    如需自动修复，依次执行 `uv run --locked ruff check --fix .` 和 `uv run --locked ruff format .`，复核改动后重新验收。
 
 2. 涉及存储、会话或上传时，在 Linux 本机运行 `uv run --locked python -m tests.integration.server`。前面的 `unittest` 在没有测试数据库时会跳过集成用例，不算数据库验收。不要把 `EUPHO_TEST_SOCKET` 指向现有实例。[完整验收](tests/integration/server.py)自行创建和清理无网络 PostgreSQL 容器和临时原件目录；[账号测试](tests/test_auth.py)、[原件测试](tests/test_raw_api.py)覆盖并发、冲突、故障和隔离。进程重启不等于断电或备份恢复演练。
-3. 若涉及 Tenon，另按[宿主验收说明](docs/development/tenon.md#复现)验证源码安装并运行五项联调，复核独立进程、反向 RPC、停用及重启。基础 `tests.integration.server` 不运行这些验收。
+3. 若涉及 Tenon，另按[宿主验收说明](docs/development/tenon.md#复现)验证源码安装并运行六项联调，复核独立进程、反向 RPC、停用及重启。基础 `tests.integration.server` 不运行这些验收。
 4. 如果修改了接口，按[跨端接口契约](Eupho-Engineering-Standard.md#跨端接口契约)核对自动生成的文档和实际行为。字段类型无法表达的规则（如超时后能否重试）写在接口说明中。
 5. 按[提交与审核](Eupho-Engineering-Standard.md#提交与审核)整理 PR，附上本次验收结果。

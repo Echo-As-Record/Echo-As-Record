@@ -13,8 +13,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import httpx2
+from pydantic import SecretStr
 
-from src.eupho_core.config import load_config
+from src.eupho_core.config import StorageConfig
 from src.eupho_core.database import open_database
 from src.eupho_core.processing.capabilities import parse_description
 from src.eupho_core.records.storage import read_format
@@ -126,13 +127,9 @@ def exercise(root: Path, binary: Path, dsn: str) -> None:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     url = f"http://127.0.0.1:{port}"
-    config = root / "test.toml"
-    config.write_text(
-        f'[server]\nport={port}\n[auth]\nregistration_enabled=true\n[storage]\ndsn={json.dumps(dsn)}\ndirectory="files"\n'
+    db = open_database(
+        StorageConfig(dsn=SecretStr(dsn), directory="files"), root, initialize=True
     )
-    settings = load_config(config)
-    assert settings.storage is not None
-    db = open_database(settings.storage, root, initialize=True)
     consumer = root / "consumer"
     observer(consumer)
     source = ROOT_DIR / "tests/fixtures/description"
@@ -164,7 +161,7 @@ def exercise(root: Path, binary: Path, dsn: str) -> None:
             manage("install", str(path), "--approve")
             installed.append(pkg)
         (rt / "config" / f"{CORE}.toml").write_text(
-            f"config_path={json.dumps(str(config))}\n"
+            f"port={port}\ndsn={json.dumps(dsn)}\nbase={json.dumps(str(root))}\n"
         )
         manage("grant", CORE, "provide", "eupho.task_context")
         manage("grant", PROVIDER, "consume", "eupho.task_context")

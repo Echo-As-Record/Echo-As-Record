@@ -1,6 +1,7 @@
 """旧客户端只借用基础资源，不复活曾经的模块或任务写入口。"""
 
 import json
+from datetime import UTC, datetime, timedelta
 from unittest import TestCase
 from unittest.mock import Mock
 from uuid import uuid7
@@ -15,7 +16,14 @@ from src.eupho_core.processing.live_tasks import LiveRun, schedule
 from src.eupho_core.processing.runtime import ProcessorRuntime
 from src.eupho_core.server import create_app
 from tests import support
-from tests.test_auth import ACCOUNT, CREDENTIALS, bearer
+from tests.test_auth import (
+    ACCOUNT,
+    ADMIN_SETTINGS,
+    CREDENTIALS,
+    DEFAULT_SETTINGS,
+    admin_headers,
+    bearer,
+)
 from tests.test_live_tasks import NAME, process
 from tests.test_raw_api import SAMPLE, capture
 
@@ -95,6 +103,50 @@ class LegacyDataTest(support.DatabaseTest):
                 ).status_code,
                 413,
             )
+
+    def test_legacy_uses_live_settings_but_cannot_manage_them(self) -> None:
+        with TestClient(create_app(self.db, legacy_data_api=True)) as c:
+            admin = admin_headers(self.db, c)
+            old_settings = OLD + "/admin/settings"
+            self.assertEqual(c.get(old_settings, headers=admin).status_code, 404)
+            self.assertEqual(
+                c.put(old_settings, headers=admin, json=DEFAULT_SETTINGS).status_code,
+                404,
+            )
+            self.assertEqual(
+                c.post(OLD + "/auth/register", json=ACCOUNT).status_code, 403
+            )
+            settings = {
+                "registration_enabled": True,
+                "session_days": 1,
+                "max_upload_bytes": len(SAMPLE) - 1,
+            }
+            c.put(ADMIN_SETTINGS, headers=admin, json=settings).raise_for_status()
+            c.post(OLD + "/auth/register", json=ACCOUNT).raise_for_status()
+            login = (
+                c.post(OLD + "/auth/login", json=CREDENTIALS).raise_for_status().json()
+            )
+            expires = datetime.fromisoformat(login["expires_at"])
+            self.assertAlmostEqual(
+                expires - datetime.now(UTC),
+                timedelta(days=1),
+                delta=timedelta(minutes=1),
+            )
+            c.headers.update(bearer(login["access_token"]))
+            data = capture(SAMPLE)
+            path = f"{OLD}/raw-data/{data['id']}"
+            for limit, status in ((len(SAMPLE) - 1, 413), (len(SAMPLE), 201)):
+                c.put(
+                    ADMIN_SETTINGS,
+                    headers=admin,
+                    json=settings | {"max_upload_bytes": limit},
+                ).raise_for_status()
+                result = c.put(
+                    path,
+                    data={"metadata": json.dumps(data)},
+                    files={"file": ("sample.csv", SAMPLE)},
+                )
+                self.assertEqual(result.status_code, status)
 
     def test_shared_identity_receipt_record_edits_and_logout(self) -> None:
         c = self.client

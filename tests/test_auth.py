@@ -1,7 +1,9 @@
 import hashlib
+import json
 import unittest
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from threading import Barrier, Event
 from unittest.mock import Mock, patch
 from uuid import uuid4, uuid7
@@ -12,14 +14,21 @@ from httpx2 import Response
 
 from src.eupho_core.auth import INVALID_CREDENTIALS, build_auth_router, create_admin
 from src.eupho_core.config import AuthConfig
-from src.eupho_core.database import Database
+from src.eupho_core.database import Database, open_database
 from src.eupho_core.http.errors import (
     PROBLEM_TYPE_PREFIX,
     ApiError,
     register_error_handlers,
 )
+from src.eupho_core.server import create_app
 from tests.support import DatabaseTest
 
+ADMIN_SETTINGS = "/api/dev0-2/admin/settings"
+DEFAULT_SETTINGS = {
+    "registration_enabled": False,
+    "session_days": 90,
+    "max_upload_bytes": 512 * 1024 * 1024,
+}
 REGISTER = "/api/dev0-2/auth/register"
 LOGIN = "/api/dev0-2/auth/login"
 ME = "/api/dev0-2/users/me"
@@ -40,6 +49,172 @@ def client_for(db: Database, config: AuthConfig) -> TestClient:
 
 def bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
+
+
+def admin_headers(db: Database, client: TestClient) -> dict[str, str]:
+    create_admin(db, "Admin", PASSWORD)
+    login = client.post(
+        LOGIN, json=CREDENTIALS | {"username": "admin"}
+    ).raise_for_status()
+    return bearer(login.json()["access_token"])
+
+
+class AdminSettingsTest(DatabaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.client = self.enterContext(TestClient(create_app(self.db)))
+        self.admin = admin_headers(self.db, self.client)
+
+    def test_live_settings_survive_reopen_and_only_affect_new_sessions(self) -> None:
+        c = self.client
+        initial = c.get(ADMIN_SETTINGS, headers=self.admin).raise_for_status()
+        self.assertIn("no-store", initial.headers["cache-control"])
+        self.assertEqual(initial.json(), DEFAULT_SETTINGS)
+        self.assertEqual(c.post(REGISTER, json=ACCOUNT).status_code, 403)
+        with self.db.connect() as conn:
+            old = conn.execute("SELECT expires_at FROM sessions").fetchone()
+        assert old
+        changed = {
+            "registration_enabled": True,
+            "session_days": 2,
+            "max_upload_bytes": 13,
+        }
+        for _ in range(2):
+            saved = c.put(ADMIN_SETTINGS, headers=self.admin, json=changed)
+            self.assertEqual(saved.status_code, 200)
+            self.assertEqual(saved.json(), changed)
+        self.assertEqual(c.post(REGISTER, json=ACCOUNT).status_code, 201)
+        login = c.post(LOGIN, json=CREDENTIALS).raise_for_status().json()
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT expires_at, now() FROM sessions JOIN users ON users.id = user_id WHERE is_admin"
+            ).fetchone()
+        assert row
+        self.assertEqual(row["expires_at"], old["expires_at"])
+        for expires, days in (
+            (row["expires_at"], 90),
+            (datetime.fromisoformat(login["expires_at"]), 2),
+        ):
+            self.assertAlmostEqual(
+                expires - row["now"], timedelta(days=days), delta=timedelta(minutes=1)
+            )
+        with TestClient(
+            create_app(open_database(self.storage, self.base))
+        ) as restarted:
+            self.assertEqual(
+                restarted.get(ADMIN_SETTINGS, headers=self.admin).json(), changed
+            )
+            restarted.put(
+                ADMIN_SETTINGS, headers=self.admin, json=DEFAULT_SETTINGS
+            ).raise_for_status()
+        self.assertEqual(c.post(REGISTER, json=ACCOUNT).status_code, 403)
+        self.assertEqual(
+            c.get(ME, headers=bearer(login["access_token"])).status_code, 200
+        )
+
+    def test_auth_settings_do_not_change_while_reading_the_body(self) -> None:
+        c = self.client
+        enabled = DEFAULT_SETTINGS | {"registration_enabled": True}
+        c.put(ADMIN_SETTINGS, headers=self.admin, json=enabled).raise_for_status()
+
+        def stream(body: dict[str, str], days: int) -> Iterator[bytes]:
+            yield b" "
+            with self.db.connect() as conn:
+                conn.execute(
+                    "UPDATE admin_settings SET registration_enabled=false, session_days=%s",
+                    (days,),
+                )
+            yield json.dumps(body).encode()
+
+        headers = {"Content-Type": "application/json"}
+        c.post(REGISTER, headers=headers, content=stream(ACCOUNT, 7)).raise_for_status()
+        self.assertEqual(c.post(REGISTER, json=ACCOUNT).status_code, 403)
+        login = c.post(
+            LOGIN, headers=headers, content=stream(CREDENTIALS, 1)
+        ).raise_for_status()
+        expires = datetime.fromisoformat(login.json()["expires_at"])
+        self.assertAlmostEqual(
+            expires - datetime.now(UTC), timedelta(days=7), delta=timedelta(minutes=1)
+        )
+
+    def test_permissions_are_checked_on_each_read_and_write(self) -> None:
+        c = self.client
+        enabled = DEFAULT_SETTINGS | {"registration_enabled": True}
+        c.put(ADMIN_SETTINGS, headers=self.admin, json=enabled).raise_for_status()
+        c.post(REGISTER, json=ACCOUNT).raise_for_status()
+        user = bearer(
+            c.post(LOGIN, json=CREDENTIALS).raise_for_status().json()["access_token"]
+        )
+        with self.db.connect() as conn:
+            conn.execute("UPDATE users SET is_admin=false WHERE is_admin")
+        for headers, status, error in (
+            ({}, 401, "unauthorized"),
+            (user, 403, "forbidden"),
+            (self.admin, 403, "forbidden"),
+        ):
+            for result in (
+                c.get(ADMIN_SETTINGS, headers=headers),
+                c.put(ADMIN_SETTINGS, headers=headers, json=DEFAULT_SETTINGS),
+            ):
+                self.assertEqual(result.status_code, status)
+                self.assertEqual(result.json()["type"], PROBLEM_TYPE_PREFIX + error)
+                self.assertNotIn("session_days", result.text)
+        with self.db.connect() as conn:
+            self.assertEqual(
+                conn.execute(
+                    "SELECT registration_enabled FROM admin_settings"
+                ).fetchone(),
+                {"registration_enabled": True},
+            )
+
+    def test_strict_full_replacement_and_safe_errors(self) -> None:
+        c = self.client
+        c.headers.update(self.admin)
+        invalid: dict[str, list[object]] = {
+            "registration_enabled": [1, "true", None],
+            "session_days": [0, 3651, True, 1.0, "7", None],
+            "max_upload_bytes": [0, 2**63, True, 1.0, "9", None],
+            "private-key": ["private-value"],
+        }
+        for field, values in invalid.items():
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    result = c.put(
+                        ADMIN_SETTINGS, json=DEFAULT_SETTINGS | {field: value}
+                    )
+                    self.assertEqual(result.status_code, 422)
+                    self.assertEqual(
+                        result.json()["errors"][0]["pointer"],
+                        "#/" + field if field in DEFAULT_SETTINGS else "#",
+                    )
+                    self.assertNotIn("private", result.text)
+        self.assertEqual(
+            c.put(ADMIN_SETTINGS, json={"registration_enabled": True}).status_code, 422
+        )
+        self.assertEqual(c.put(ADMIN_SETTINGS).status_code, 422)
+        self.assertEqual(
+            c.put(
+                ADMIN_SETTINGS, content=b"{}", headers={"Content-Type": "text/plain"}
+            ).status_code,
+            415,
+        )
+        for content, status in (
+            (b"{", 400),
+            (b'{"session_days":1,"session_days":2}', 400),
+            (b" " * 16385, 413),
+        ):
+            result = c.put(
+                ADMIN_SETTINGS,
+                content=content,
+                headers={"Content-Type": "application/json"},
+            )
+            self.assertEqual(result.status_code, status)
+        self.assertEqual(c.get(ADMIN_SETTINGS).json(), DEFAULT_SETTINGS)
+        for days, size in ((1, 1), (3650, 2**63 - 1)):
+            valid = DEFAULT_SETTINGS | {"session_days": days, "max_upload_bytes": size}
+            self.assertEqual(
+                c.put(ADMIN_SETTINGS, json=valid).raise_for_status().json(), valid
+            )
 
 
 class AuthRequestTest(unittest.TestCase):

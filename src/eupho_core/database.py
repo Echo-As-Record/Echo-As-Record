@@ -17,7 +17,7 @@ from pydantic import SecretStr
 
 from .config import StorageConfig
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 INSTANCE_MARKER = ".eupho-instance"
 _WRITER_LOCK = (0x455550, 0x484F)  # EUP / HO：会话锁和写入资格检查共用。
 SQL_DIR = Path(__file__).resolve().parent / "sql"
@@ -50,7 +50,6 @@ class Database:
     directory: Path
     instance_id: UUID
     cursor_key: bytes = field(repr=False)
-    max_upload_bytes: int
     _owner: tuple[int, datetime] | None = field(default=None, repr=False)
 
     @contextmanager
@@ -73,7 +72,7 @@ class Database:
             db = replace(self, _owner=(row["pid"], row["backend_start"]))
             with db.connect():
                 db.check_directory()
-            # 独立 HTTP 和 Tenon 两种启动方式都须收尾上一代任务，再开放入口。
+            # 收尾上一代任务，再开放入口。
             from .processing.live_tasks import recover_interrupted
 
             recover_interrupted(db)
@@ -119,6 +118,8 @@ def open_database(
     base: Path,
     *,
     initialize: bool = False,
+    admin: tuple[str, str] | None = None,
+    managed: bool = False,
 ) -> Database:
     if not conninfo_to_dict(storage.dsn.get_secret_value()).get("dbname"):
         raise ValueError("必须显式指定独立的数据库名")
@@ -151,6 +152,7 @@ def open_database(
                 "processing.sql",
                 "apps.sql",
                 "settings.sql",
+                "admin_settings.sql",
             ):
                 sql = (SQL_DIR / name).read_text(encoding="utf-8")
                 conn.execute(cast(LiteralString, sql))
@@ -159,6 +161,13 @@ def open_database(
                 "INSERT INTO eupho_instance (schema_version, instance_id, cursor_key) VALUES (%s, %s, %s)",
                 (SCHEMA_VERSION, instance_id, secrets.token_bytes(32)),
             )
+            if admin is not None:
+                from .auth import initialize_admin
+
+                initialize_admin(conn, *admin)
+                conn.execute(
+                    "UPDATE eupho_instance SET admin_initialized=true WHERE singleton"
+                )
             directory.mkdir(mode=0o700, exist_ok=True)
             if any(directory.iterdir()):
                 raise ValueError("初始化需要空的原件目录")
@@ -174,7 +183,7 @@ def open_database(
         ).fetchone() == {"relation": None}:
             raise ValueError("不是已初始化的 Eupho 数据库")
         row = conn.execute("SELECT * FROM eupho_instance WHERE singleton").fetchone()
-        if row is None or row["schema_version"] != SCHEMA_VERSION:
+        if row is None or row["schema_version"] not in (1, SCHEMA_VERSION):
             raise ValueError("实例未初始化或数据库版本不匹配")
         if row["instance_id"].version != 7 or len(row["cursor_key"]) != 32:
             raise ValueError("实例身份或游标密钥不合法")
@@ -183,7 +192,45 @@ def open_database(
             directory,
             row["instance_id"],
             row["cursor_key"],
-            storage.max_upload_bytes,
         )
         db.check_directory()
+        if row["schema_version"] == 1:
+            if not managed:
+                raise ValueError("需要由 Tenon 中的 Core 迁移")
+            _upgrade_v1(conn)
+        if managed:
+            _check_managed(conn)
         return db
+
+
+def _upgrade_v1(conn: psycopg.Connection[DictRow]) -> None:
+    """仅限已绑定的独立 Eupho v1；禁止把既有库当成无主新实例。"""
+    if not conn.execute(
+        "SELECT 1 WHERE pg_try_advisory_xact_lock(%s,%s)", _WRITER_LOCK
+    ).fetchone():
+        raise InstanceChanged("升级前必须先停止旧写者")
+    conn.execute("LOCK TABLE eupho_instance IN ACCESS EXCLUSIVE MODE NOWAIT")
+    if not conn.execute("SELECT 1 FROM users WHERE is_admin LIMIT 1").fetchone():
+        raise ValueError("原实例未完成管理员初始化")
+    conn.execute(
+        cast(
+            LiteralString, (SQL_DIR / "admin_settings.sql").read_text(encoding="utf-8")
+        )
+    )
+    conn.execute(
+        "UPDATE eupho_instance SET schema_version=2,admin_initialized=true WHERE singleton AND schema_version=1"
+    )
+
+
+def _check_managed(conn: psycopg.Connection[DictRow]) -> None:
+    # 与迁移共用事务。校验失败不提交半套库；重启绝不依据是否仍有管理员来重置账号。
+    if not conn.execute(
+        """SELECT 1 FROM eupho_instance i JOIN admin_settings a USING(singleton)
+        WHERE singleton AND i.admin_initialized AND i.schema_version=%s""",
+        (SCHEMA_VERSION,),
+    ).fetchone():
+        raise ValueError("实例初始化未完成")
+    if conn.execute("""SELECT 1 FROM unnest(ARRAY['users','sessions','raw_data','module_roles',
+        'app_access','processor_access','processing_tasks','processing_requests','module_settings',
+        'record_formats','records']) name WHERE to_regclass(name) IS NULL LIMIT 1""").fetchone():
+        raise ValueError("实例存储不完整")

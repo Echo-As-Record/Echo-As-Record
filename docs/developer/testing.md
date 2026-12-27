@@ -4,7 +4,7 @@
 
 ## 准备配套工具
 
-使用非 root 的 Linux 开发账号，准备 Git、rustup、C 链接器、uv 和 Python 3.14.8；动态验收另需本机 Docker。下面用 Bash，假定 Cargo 使用默认输出目录。先在[模板根目录](getting-started.md#测试与源码交付)执行。`EUPHO_REV` 是所读指南对应、经审阅的 Eupho Server 完整提交号。
+使用非 root 的 Linux 开发账号，准备 Git、rustup、C 链接器、uv 和 Python 3.14.8；动态验收另需[私有数据库的运行依赖](../development/tenon.md#首次启动与预热)。下面用 Bash，假定 Cargo 使用默认输出目录。先在[模板根目录](getting-started.md#测试与源码交付)执行。`EUPHO_REV` 是所读指南对应、经审阅的 Eupho Server 完整提交号。
 
 ```bash
 set -eu
@@ -37,12 +37,11 @@ uv run --locked python -m tools.eupho_check package "$PKG" --tenon "$TENON"
 
 ## 选一个模块动态验收
 
-动态检查以本机用户执行代码，**不提供沙箱**。工具准备临时 Tenon 运行根、无网络 PostgreSQL、回环 HTTP 和合成账号，从源码根直接安装 Core 和待验包，只启用 Core 和目标模块。启动前对已安装的 Core 执行 [`./run --prewarm`](../development/tenon.md#首次启动与预热)；Core 预热和目标模块首次启动都可能联网。
+动态检查以本机用户执行代码，**不提供沙箱**。工具准备临时 Tenon 运行根、仅本地套接字的私有 PostgreSQL、回环 HTTP 和合成账号，从源码根直接安装 Core 和待验包，只启用 Core 和目标模块。启动前对已安装的 Core 执行 [`./run --prewarm`](../development/tenon.md#首次启动与预热)；Core 预热和目标模块首次启动都可能联网。
 
 先检查来源、交付文件、服务声明、解释器与依赖，独立确认后手动粘贴待验包 `fingerprint=` 右侧完整的值。交付内容变动后必须重新核对，递归目录里的本地缓存和未跟踪文件也会影响指纹。
 
 ```bash
-docker pull postgres:17-alpine
 read -r -p '已审阅的完整指纹：' APPROVED
 check() {
   uv run --locked python -m tools.eupho_check "$1" "$PKG" \
@@ -71,11 +70,11 @@ check app example.samples.record_count --allow-records
 
 先核对[版本表](versions.md)指定的 `TEMPLATE_REV` 和本地改动，确认两个仓库的源码及工具可信。确认模板和 Core 都使用支持目录交付的版本。
 
-在同一终端用 Python 3.14.8 运行。脚本在新的隔离实例中从源码根安装 Core 和模板，逐模块预热缓存，再运行 Core 和三个示例模块。首次预热可能联网；不复用上一步的指纹审批或测试数据。
+在同一终端用 Python 3.14.8 运行。配套模板原来的独立 CLI 装配不再适用；[联调入口](../../tests/integration/template.py)负责初始化，调用模板原有的业务断言。这会执行源码包以外的测试代码，必须审核整个检出，不能只确认包指纹。脚本在新的隔离实例中从源码根安装 Core 和模板，逐模块预热缓存，再运行 Core 和三个示例模块。首次预热可能联网；不复用上一步的指纹审批或测试数据。
 
 ```bash
-cd "$TEMPLATE"
-python3.14 -ISB tests/live.py --eupho "$EUPHO" --tenon "$TENON"
+cd "$EUPHO"
+uv run --locked python -B -m tests.integration.template --trusted-template "$TEMPLATE" --tenon "$TENON"
 ```
 
 - **处理器**：确认授权、首次收件、空文件零条、非法编码打回和撤权。做过字节数练习时，还要检查 `字符数：8，字节数：14`。

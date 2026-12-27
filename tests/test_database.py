@@ -8,6 +8,7 @@ import psycopg
 from psycopg.rows import DictRow, dict_row
 from pydantic import SecretStr, TypeAdapter, ValidationError
 
+from src.eupho_core.auth import prepare_admin
 from src.eupho_core.common import Timestamp
 from src.eupho_core.config import AuthConfig, Config, StorageConfig
 from src.eupho_core.database import InstanceChanged, open_database
@@ -16,11 +17,11 @@ from tests.support import DatabaseTest, new_test_database
 
 
 class DatabaseIdentityTest(DatabaseTest):
-    def test_fresh_database_has_only_online_v1_tables(self) -> None:
+    def test_fresh_database_has_only_online_v2_tables(self) -> None:
         with self.db.connect() as conn:
             self.assertEqual(
                 conn.execute("SELECT schema_version FROM eupho_instance").fetchone(),
-                {"schema_version": 1},
+                {"schema_version": 2},
             )
             for absent in (
                 "module_installations",
@@ -178,6 +179,85 @@ class DatabaseIdentityTest(DatabaseTest):
             self.assertEqual(recover_interrupted(replacement), 0)
 
 
+class MigrationTest(DatabaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        with self.db.connect() as conn:
+            conn.execute("DROP TABLE admin_settings")
+            conn.execute("ALTER TABLE eupho_instance DROP COLUMN admin_initialized")
+            conn.execute("UPDATE eupho_instance SET schema_version=1")
+            conn.execute(
+                "INSERT INTO users(username,display_name,is_admin,password_hash) VALUES ('owner','Owner',true,'fixture')"
+            )
+
+    def test_v1_metadata_and_accounts_survive_restart(self) -> None:
+        upgraded = open_database(self.storage, self.base, managed=True)
+        self.assertEqual(upgraded, self.db)
+        with upgraded.connect() as conn:
+            self.assertEqual(
+                conn.execute("SELECT admin_initialized FROM eupho_instance").fetchone(),
+                {"admin_initialized": True},
+            )
+            self.assertEqual(
+                conn.execute("SELECT username FROM users").fetchall(),
+                [{"username": "owner"}],
+            )
+            conn.execute("UPDATE admin_settings SET session_days=7")
+        with open_database(self.storage, self.base, managed=True).connect() as conn:
+            self.assertEqual(
+                conn.execute("SELECT session_days FROM admin_settings").fetchone(),
+                {"session_days": 7},
+            )
+
+    def test_no_migration_on_mismatch_or_incomplete_database(self) -> None:
+        marker = self.db.directory / ".eupho-instance"
+        marker.write_text(str(uuid7()))
+        with self.assertRaises(ValueError):
+            open_database(self.storage, self.base, managed=True)
+        marker.write_text(str(self.db.instance_id))
+        with psycopg.connect(self.storage.dsn.get_secret_value()) as conn:
+            conn.execute("DROP TABLE module_settings")
+        with self.assertRaises(ValueError):
+            open_database(self.storage, self.base, managed=True)
+        with psycopg.connect(self.storage.dsn.get_secret_value()) as conn:
+            self.assertEqual(
+                conn.execute(
+                    "SELECT schema_version,to_regclass('admin_settings') FROM eupho_instance"
+                ).fetchone(),
+                (1, None),
+            )
+
+    def test_bootstrap_reopen_does_not_reseed(self) -> None:
+        storage = StorageConfig(
+            dsn=SecretStr(new_test_database(Path(os.environ["EUPHO_TEST_SOCKET"]))),
+            directory="new",
+        )
+        db = open_database(
+            storage,
+            self.base,
+            initialize=True,
+            admin=prepare_admin("Initial", "synthetic-only"),
+            managed=True,
+        )
+        with db.connect() as conn:
+            row = conn.execute(
+                "SELECT username,password_hash FROM users WHERE is_admin"
+            ).fetchone()
+            assert row is not None
+            self.assertEqual(row["username"], "initial")
+            self.assertTrue(row["password_hash"].startswith("$argon2id$"))
+            conn.execute("UPDATE users SET is_admin=false")
+        opened = open_database(storage, self.base, managed=True)
+        with opened.connect() as conn:
+            self.assertEqual(
+                conn.execute("SELECT is_admin FROM users").fetchall(),
+                [{"is_admin": False}],
+            )
+            conn.execute("UPDATE eupho_instance SET admin_initialized=false")
+        with self.assertRaises(ValueError):
+            open_database(storage, self.base, managed=True)
+
+
 class SettingsTest(TestCase):
     def test_safe_defaults(self) -> None:
         self.assertFalse(AuthConfig().registration_enabled)
@@ -191,12 +271,12 @@ class SettingsTest(TestCase):
 
     def test_config_and_nested_models_are_frozen(self) -> None:
         storage = StorageConfig(dsn=SecretStr("dbname=test"), directory="files")
-        config = Config(storage=storage)
+        config = Config()
         for model, field, value in (
-            (config, "storage", None),
+            (config, "server", None),
             (config.server, "port", 9000),
-            (config.auth, "registration_enabled", True),
-            (config.storage, "directory", "other"),
+            (AuthConfig(), "registration_enabled", True),
+            (storage, "directory", "other"),
         ):
             with self.subTest(field=field):
                 with self.assertRaises(ValidationError) as error:

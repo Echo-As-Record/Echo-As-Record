@@ -4,6 +4,7 @@ import argparse
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -71,6 +72,13 @@ def install_core(binary: Path, root: Path) -> None:
 def prewarm(program: Path, root: Path) -> None:
     cache = root / "cache" / CORE
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # 可选：重复联调只复用受信的下载材料，不复制解释器、虚拟环境或已展开的 PG。
+    if seed := os.environ.get("EUPHO_TEST_SEED"):
+        downloads = Path(seed).resolve(strict=True)
+        shutil.copytree(downloads / "uv-cache", cache / "uv-cache", symlinks=True)
+        (cache / "postgresql").mkdir(mode=0o700)
+        for archive in (downloads / "postgresql").glob("*.jar"):
+            shutil.copyfile(archive, cache / "postgresql" / archive.name)
     env = {"TENON_MODULE_CACHE": str(cache)}
     # 只有管理员预热本仓 Core 可以使用显式 HTTPS 代理，不能传给待验收模块。
     warm_env = env.copy()
@@ -84,6 +92,14 @@ def prewarm(program: Path, root: Path) -> None:
         timeout=300,
     )
     assert not output, "stdout 只用于模块协议"
+    # 第二次禁止 uv 联网，并让下载器使用不可达代理，复用完整缓存。
+    assert not subprocess.check_output(
+        ["./run", "--prewarm"],
+        cwd=program,
+        stdin=subprocess.DEVNULL,
+        timeout=30,
+        env=env | {"UV_OFFLINE": "1", "HTTPS_PROXY": "http://127.0.0.1:1"},
+    )
     probe = """
 import sys
 from pathlib import Path
@@ -92,7 +108,8 @@ from src import tenon_rpc
 from src.eupho_core import database, server, tenon
 for module in (database, server, tenon, tenon_rpc):
     assert Path(module.__file__).resolve().is_relative_to(Path.cwd())
-assert '/info' in server.app.openapi()['paths']
+assert not hasattr(server, 'app')
+assert '/info' in server.create_app(None).openapi()['paths']
 assert Path(tenon_sdk.__file__).resolve().is_relative_to(Path(sys.prefix))
 """
     subprocess.run(

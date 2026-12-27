@@ -11,6 +11,8 @@ from argon2 import PasswordHasher, Type
 from argon2.exceptions import VerifyMismatchError
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from psycopg import Connection
+from psycopg.rows import DictRow
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -111,33 +113,58 @@ class LoginResponse(BaseModel):
     user: User = Field(description="签发时的用户快照")
 
 
-def _create_user(db: Database, data: RegisterRequest, *, admin: bool) -> User | None:
+def _insert_user(
+    conn: Connection[DictRow],
+    username: str,
+    display_name: str,
+    password_hash: str,
+    *,
+    admin: bool,
+) -> User | None:
+    row = conn.execute(
+        """INSERT INTO users (username, display_name, is_admin, password_hash)
+           VALUES (%s, %s, %s, %s) ON CONFLICT (username) DO NOTHING
+           RETURNING id, username, display_name, is_admin""",
+        (username, display_name or username, admin, password_hash),
+    ).fetchone()
+    return User.model_validate(row) if row else None
+
+
+def _create_user(db: Database, data: RegisterRequest) -> User | None:
     password_hash = _passwords.hash(data.password)
     with db.connect() as conn:
-        if admin:
-            # 将多个 CLI 进程的首次检查和创建串行化，不依赖用户编号。
-            conn.execute("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE")
-            if conn.execute("SELECT 1 FROM users WHERE is_admin LIMIT 1").fetchone():
-                raise ValueError("已初始化管理员")
-        row = conn.execute(
-            """INSERT INTO users (username, display_name, is_admin, password_hash)
-               VALUES (%s, %s, %s, %s) ON CONFLICT (username) DO NOTHING
-               RETURNING id, username, display_name, is_admin""",
-            (data.username, data.display_name or data.username, admin, password_hash),
-        ).fetchone()
-        return User.model_validate(row) if row else None
+        return _insert_user(
+            conn, data.username, data.display_name, password_hash, admin=False
+        )
 
 
-def create_admin(db: Database, username: str, password: str) -> User:
-    """仅供 CLI。输入无效、管理员已存在或用户名被占用抛 ValueError；数据库错误上抛。"""
+def prepare_admin(username: str, password: str) -> tuple[str, str]:
+    """沿用账号输入规则，在初始化事务外规范化登录名并生成密码哈希。"""
     try:
-        data = RegisterRequest(username=username, password=password)
+        data = Credentials(username=username, password=password)
     except ValidationError:
         raise ValueError("用户名或密码不符合要求") from None
-    user = _create_user(db, data, admin=True)
+    return data.username, _passwords.hash(data.password)
+
+
+def initialize_admin(
+    conn: Connection[DictRow], username: str, password_hash: str
+) -> User:
+    """在调用方的初始化事务中写入 prepare_admin 的结果。"""
+    conn.execute("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE")
+    if conn.execute("SELECT 1 FROM users WHERE is_admin LIMIT 1").fetchone():
+        raise ValueError("已初始化管理员")
+    user = _insert_user(conn, username, username, password_hash, admin=True)
     if user is None:
         raise ValueError(USERNAME_TAKEN.title)
     return user
+
+
+def create_admin(db: Database, username: str, password: str) -> User:
+    """供测试在独立数据库中创建首位管理员。"""
+    prepared = prepare_admin(username, password)
+    with db.connect() as conn:
+        return initialize_admin(conn, *prepared)
 
 
 def _authenticate(db: Database, data: Credentials) -> User:
@@ -225,7 +252,8 @@ def current_user(
 CurrentUser = Annotated[User, Depends(current_user)]
 
 
-def build_auth_router(config: AuthConfig) -> APIRouter:
+def build_auth_router(config: AuthConfig | None = None) -> APIRouter:
+    """正式请求使用入口读取的实例快照；显式传入 config 仅用于隔离测试。"""
     router = APIRouter(tags=["账号与会话"])
     # 注册与登录共用两个名额，限制 Argon2 的并发内存开销。
     slots = BoundedSemaphore(2)
@@ -256,15 +284,16 @@ def build_auth_router(config: AuthConfig) -> APIRouter:
             *body_errors, REGISTRATION_DISABLED, USERNAME_TAKEN
         ),
     )
-    def register(data: RegisterRequest, db: ActiveDatabase) -> User:
-        """默认关闭。无需认证，不绑定设备。超时后不要自动重试，重名不代表上次注册成功。
+    def register(request: Request, data: RegisterRequest, db: ActiveDatabase) -> User:
+        """默认关闭，管理员可随时调整。无需认证，不绑定设备。超时后不要自动重试，重名不代表上次注册成功。
 
         注册与登录共享两个密码处理名额。并发已满时返回 429，遵守 Retry-After。
         """
-        if not config.registration_enabled:
+        settings = config if config is not None else request.state.admin_settings
+        if not settings.registration_enabled:
             raise ApiError(REGISTRATION_DISABLED)
         with password_slot():
-            user = _create_user(db, data, admin=False)
+            user = _create_user(db, data)
         if user is None:
             raise ApiError(USERNAME_TAKEN)
         return user
@@ -276,16 +305,17 @@ def build_auth_router(config: AuthConfig) -> APIRouter:
         responses=problem_responses(*body_errors, INVALID_CREDENTIALS),
     )
     def login(
-        response: Response, data: LoginRequest, db: ActiveDatabase
+        request: Request, response: Response, data: LoginRequest, db: ActiveDatabase
     ) -> LoginResponse:
         """无需已有令牌。成功后替换同账号同设备的旧会话，失败时保留。超时可能已替换，不自动重试。
 
-        注册与登录共享两个密码处理名额。并发已满时返回 429，遵守 Retry-After。
+        会话有效期取请求开始时的实例设置，之后固定。注册与登录共享两个密码处理名额。并发已满时返回 429，遵守 Retry-After。
         """
+        settings = config if config is not None else request.state.admin_settings
         with password_slot():
             user = _authenticate(db, data)
         response.headers["Cache-Control"] = "no-store"
-        return _issue_session(db, user, data.device_id, config.session_days)
+        return _issue_session(db, user, data.device_id, settings.session_days)
 
     @router.get(
         "/users/me",

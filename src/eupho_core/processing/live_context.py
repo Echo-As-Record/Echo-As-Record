@@ -137,8 +137,6 @@ class LiveLane:
             raise RuntimeError("wrong task lane")
         try:
             raw = await blocking(lambda: self.source(claim))
-            if raw.file_size_bytes > self.db.max_upload_bytes:
-                raise Rejected("input-too-large")
             attempt = LiveContext(self, claim, raw)
             attempt.deadline = deadline
             self.active = attempt

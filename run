@@ -28,7 +28,11 @@ uv="$cache/uv-0.13.6-$arch"
         mv -fT -- "$tmp" "$uv"
         trap - EXIT
     fi
-    "$uv" sync --locked --no-dev --no-install-project --python 3.14.8
+    # 冷缓存才联网，完整缓存重启不依赖注册表或 Git 可达性。
+    "$uv" sync --offline --locked --no-dev --no-install-project --python 3.14.8 2>/dev/null ||
+        "$uv" sync --locked --no-dev --no-install-project --python 3.14.8
 ) 9>"$cache/prepare.lock" </dev/null >&2
-[ "$#" = 0 ] || exit 0
+if [ "$#" = 1 ]; then
+    exec "$UV_PROJECT_ENVIRONMENT/bin/python" -EBs -m src.eupho_core.pg_tools >&2
+fi
 exec "$UV_PROJECT_ENVIRONMENT/bin/python" -EBs -u -m src.eupho_core.tenon

@@ -7,7 +7,7 @@ from uuid import UUID
 
 from pydantic import UUID7, BeforeValidator, Field, PlainSerializer, WithJsonSchema
 
-SERVER_VERSION = "0.13.0"
+SERVER_VERSION = "0.14.0"
 API_VERSION = "dev0-2"
 API_PREFIX = f"/api/{API_VERSION}"
 

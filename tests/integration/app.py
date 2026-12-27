@@ -6,19 +6,16 @@ import re
 import shutil
 import socket
 import subprocess
-import sys
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from uuid import UUID, uuid7
+from uuid import uuid7
 
 import httpx2
 
 from src.eupho_core.modules.models import Object
-from tests.integration.server import postgres
 from tests.integration.source import CORE, install, install_core, sdk_probe
-from tests.integration.tenon import API, Console, running
-from tests.support import new_test_database
+from tests.integration.tenon import API, Console, initialize, running
 from tests.test_auth import ACCOUNT, CREDENTIALS, LOGIN, REGISTER, bearer
 from tests.test_raw_api import SAMPLE, capture
 
@@ -299,7 +296,7 @@ def wait_apps(client: httpx2.Client, count: int = 1) -> list[Object]:
         time.sleep(0.03)
 
 
-def scenario(binary: Path, root: Path, dsn: str) -> None:
+def scenario(binary: Path, root: Path) -> None:
     runtime = root / "runtime"
     assemble(root, "probe", "lab.probe")
     cli = [str(binary), "--root", str(runtime)]
@@ -310,27 +307,14 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    config = root / "eupho.toml"
-    config.write_text(
-        f'[server]\nport={port}\n[auth]\nregistration_enabled=true\n[storage]\ndsn={json.dumps(dsn)}\ndirectory="files"\n',
-        encoding="utf-8",
-    )
-    initialized = subprocess.check_output(
-        [sys.executable, "-EBs", "main.py", "--config", config, "--init"],
-        text=True,
-        timeout=30,
-    )
-    instance = str(UUID(initialized.strip().split("：")[-1]))
-
     installed: list[str] = []
     try:
         install_core(binary, runtime)
         installed.append("eupho.core")
         install(cli, root / "probe")
         installed.append("lab.probe")
-        (runtime / "config" / f"{CORE}.toml").write_text(
-            f"config_path = {json.dumps(str(config))}\n", encoding="utf-8"
-        )
+        instance = initialize(cli, port)
+
         manage("grant", CORE, "provide", "eupho.context")
         manage("enable", CORE)
         manage("grant", "lab.probe.main", "consume", "eupho.context")
@@ -417,5 +401,4 @@ if __name__ == "__main__":
     binary = cli.parse_args().tenon.resolve(strict=True)
     with TemporaryDirectory(prefix="eupho-app-", dir="/tmp") as tmp:
         root = Path(tmp)
-        with postgres(root / "socket"):
-            scenario(binary, root, new_test_database(root / "socket"))
+        scenario(binary, root)

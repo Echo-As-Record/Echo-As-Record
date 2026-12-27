@@ -23,10 +23,8 @@ from tests.integration.capabilities import (
     mine,
     modules,
 )
-from tests.integration.server import postgres
 from tests.integration.source import CORE, ROOT_DIR, install, install_core, sdk_probe
-from tests.integration.tenon import running
-from tests.support import initialize_test_instance, new_test_database
+from tests.integration.tenon import initialize, running
 from tests.test_raw_api import capture
 
 ID = "lab.hash.main"
@@ -104,16 +102,11 @@ def rows(client: httpx2.Client, task: Frame) -> list[Frame]:
     )
 
 
-def exercise(root: Path, tenon: Path, dsn: str) -> None:
+def exercise(root: Path, tenon: Path) -> None:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    cfg = root / "eupho.toml"
-    cfg.write_text(
-        f'[server]\nport={port}\n[auth]\nregistration_enabled=true\n[storage]\ndsn={json.dumps(dsn)}\ndirectory="files"\n'
-    )
     rt = root / "rt"
-    instance = initialize_test_instance(cfg)
     provider(root / "processor")
     cli = [str(tenon), "--root", str(rt)]
 
@@ -122,7 +115,7 @@ def exercise(root: Path, tenon: Path, dsn: str) -> None:
 
     install_core(tenon, rt)
     install(cli, root / "processor")
-    (rt / "config" / f"{CORE}.toml").write_text(f"config_path={json.dumps(str(cfg))}\n")
+    instance = initialize(cli, port)
     for a, b, service in [(CORE, ID, "eupho.task_context"), (ID, CORE, SERVICE)]:
         manage("grant", a, "provide", service)
         manage("grant", b, "consume", service)
@@ -261,6 +254,4 @@ if __name__ == "__main__":
         parser.error("必须使用非 root 且开启断言")
     with TemporaryDirectory(prefix="eupho-live-processor-") as temp:
         root = Path(temp)
-        pg = root / "pg"
-        with postgres(pg):
-            exercise(root, args.tenon.resolve(strict=True), new_test_database(pg))
+        exercise(root, args.tenon.resolve(strict=True))

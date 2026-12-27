@@ -1,7 +1,7 @@
 import hashlib
 import json
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
 from threading import Barrier
 from unittest.mock import patch
 from uuid import uuid7
@@ -13,7 +13,17 @@ from src.eupho_core.auth import create_admin
 from src.eupho_core.config import AuthConfig
 from src.eupho_core.server import create_app
 from tests.support import DatabaseTest
-from tests.test_auth import ACCOUNT, CREDENTIALS, LOGIN, PASSWORD, REGISTER, bearer
+from tests.test_auth import (
+    ACCOUNT,
+    ADMIN_SETTINGS,
+    CREDENTIALS,
+    DEFAULT_SETTINGS,
+    LOGIN,
+    PASSWORD,
+    REGISTER,
+    admin_headers,
+    bearer,
+)
 
 ROOT = "/api/dev0-2/raw-data"
 SAMPLE = b"0,0,0,1\n500,0,1,0\n"
@@ -221,22 +231,64 @@ class RawApiTest(UploadCase):
     def test_limit_and_spooled_file(self) -> None:
         payload = b"x" * (1024 * 1024 + 1)
         data = capture(payload) | {"media_type": None}
-        with TestClient(
-            create_app(
-                replace(self.db, max_upload_bytes=len(payload) - 1), AuthConfig()
-            )
-        ) as limited:
-            result = limited.put(
-                f"{ROOT}/{data['id']}",
-                headers=self.headers,
-                data={"metadata": json.dumps(data)},
-                files={"file": ("x", payload)},
-            )
-            self.assertEqual(result.status_code, 413)
+        admin = admin_headers(self.db, self.client)
+
+        def set_limit(limit: int) -> None:
+            self.client.put(
+                ADMIN_SETTINGS,
+                headers=admin,
+                json=DEFAULT_SETTINGS | {"max_upload_bytes": limit},
+            ).raise_for_status()
+
+        set_limit(len(payload) - 1)
+        with patch("src.eupho_core.raw_data.api.save") as save:
+            self.assertEqual(self.put(data, payload).status_code, 413)
+            save.assert_not_called()
+        set_limit(len(payload))
         self.assertEqual(self.put(data, payload).status_code, 201)
+        set_limit(1)
+        self.assertEqual(self.put(data, payload).status_code, 413)
         response = self.client.get(f"{ROOT}/{data['id']}/file", headers=self.headers)
         self.assertEqual(response.content, payload)
         self.assertEqual(response.headers["content-type"], "application/octet-stream")
+
+    def test_multipart_uses_one_limit_from_headers_through_storage(self) -> None:
+        admin = admin_headers(self.db, self.client)
+        payload = b"x" * (128 * 1024 + 1)
+        data = capture(payload)
+        path = f"{ROOT}/{data['id']}"
+        form = self.client.build_request(
+            "PUT",
+            path,
+            data={"metadata": json.dumps(data)},
+            files={"file": ("sample", payload)},
+        )
+        body = form.read()
+        headers = self.headers | {"content-type": form.headers["content-type"]}
+
+        def stream() -> Iterator[bytes]:
+            # 读到第一块后收紧限额；整个表单和文件本身都超过新限额。
+            yield body[:1024]
+            with self.db.connect() as conn:
+                conn.execute("UPDATE admin_settings SET max_upload_bytes=1")
+            yield body[1024:]
+
+        self.client.put(
+            ADMIN_SETTINGS,
+            headers=admin,
+            json=DEFAULT_SETTINGS | {"max_upload_bytes": len(payload)},
+        ).raise_for_status()
+        result = self.client.put(path, headers=headers, content=stream())
+        self.assertEqual(result.status_code, 201)
+        # 超过总量时应先于鉴权（已知长度）或 multipart 解析（流式）拒绝。
+        self.assertEqual(self.client.put(path, content=body).status_code, 413)
+        result = self.client.put(
+            path, headers=headers, content=iter([b"x" * len(body)])
+        )
+        self.assertEqual(result.status_code, 413)
+        self.assertEqual(
+            self.client.get(path + "/file", headers=self.headers).content, payload
+        )
 
     def test_wrong_directory_never_acknowledges(self) -> None:
         marker = self.db.directory / ".eupho-instance"

@@ -4,8 +4,8 @@ from uuid import UUID
 from fastapi.testclient import TestClient
 
 from src.eupho_core.config import AuthConfig
-from src.eupho_core.server import app, create_app
-from tests.support import DatabaseTest
+from src.eupho_core.server import create_app
+from tests.support import DatabaseTest, app
 
 
 class InfoTest(unittest.TestCase):

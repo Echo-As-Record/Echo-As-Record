@@ -2,7 +2,7 @@ import unittest
 
 from fastapi.testclient import TestClient
 
-from src.eupho_core.server import app
+from tests.support import app
 
 
 class HealthTest(unittest.TestCase):

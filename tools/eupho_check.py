@@ -17,10 +17,9 @@ import httpx2
 from tenon_sdk import Frame
 
 from tests.integration.app import access, envelope, page_for, post
-from tests.integration.server import postgres, processor_access
+from tests.integration.server import processor_access
 from tests.integration.source import CORE, install_core
-from tests.integration.tenon import API, account, running
-from tests.support import initialize_test_instance, new_test_database
+from tests.integration.tenon import API, account, initialize, running
 from tests.test_raw_api import capture
 
 
@@ -181,19 +180,11 @@ def exercise(
     options: argparse.Namespace,
 ) -> None:
     runtime = root / "runtime"
-    config = root / "synthetic.toml"
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    dsn = new_test_database(root / "socket")
-    config.write_text(
-        f'[server]\nport={port}\n[auth]\nregistration_enabled=true\n[storage]\ndsn={json.dumps(dsn)}\ndirectory="files"\n'
-    )
-    instance = initialize_test_instance(config)
     install_core(options.tenon.resolve(strict=True), runtime)
-    (runtime / "config" / f"{CORE}.toml").write_text(
-        f"config_path = {json.dumps(str(config))}\n"
-    )
+    instance = initialize(cli, port)
 
     def manage(*args: str) -> None:
         subprocess.run([*cli, *args], timeout=30, check=True, stdout=subprocess.DEVNULL)
@@ -294,8 +285,7 @@ def main() -> None:
         print(f"fingerprint={fingerprint}", flush=True)
         if args.mode != "package":
             target = selected(args, fingerprint, modules)
-            with postgres(root / "socket"):
-                exercise(cli, root, source, target, args)
+            exercise(cli, root, source, target, args)
             print("临时宿主与数据库已退出。")
 
 
