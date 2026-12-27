@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Ear dev0-2 · application request envelope",
+  "title": "Eupho dev0-2 · application request envelope",
   "type": "object",
   "additionalProperties": false,
   "required": [

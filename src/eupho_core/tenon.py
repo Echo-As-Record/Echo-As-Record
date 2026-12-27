@@ -1,4 +1,4 @@
-"""以普通 Tenon 模块运行 Ear HTTP 和获准的业务服务，不给处理器数据库或文件路径。"""
+"""以普通 Tenon 模块运行 Eupho HTTP 和获准的业务服务，不给处理器数据库或文件路径。"""
 
 import asyncio
 from contextlib import ExitStack
@@ -67,7 +67,7 @@ class Core:
                 await asyncio.sleep(0.01)
 
     async def read(self, _i: int, params: Frame) -> Frame:
-        if params.get("service") == "ear.context":
+        if params.get("service") == "eupho.context":
             return await self.gateway.callback(params)
         return await self.runtime.invoke(_i, params)
 
@@ -112,7 +112,7 @@ async def main() -> None:
     core = Core(link)
     with core.owner:
         await link.run(
-            "ear.core.main",
+            "eupho.core.main",
             SERVER_VERSION,
             core.start,
             core.read,

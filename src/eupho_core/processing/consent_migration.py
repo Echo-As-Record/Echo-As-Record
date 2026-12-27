@@ -18,7 +18,7 @@ def _approved(row: DictRow) -> set[grants.Atom]:
     if (
         not row["enabled"]
         or name in RETIRED
-        or name == "ear.core.main"
+        or name == "eupho.core.main"
         or snapshot is None
         or snapshot.get("id") != name
         or snapshot.get("role") != "processor"

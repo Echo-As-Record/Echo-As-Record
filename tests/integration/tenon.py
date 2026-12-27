@@ -27,7 +27,7 @@ from tests.test_raw_api import capture
 
 PROCESSOR = "lab.sample.main"
 API = "/api/dev0-2"
-SERVICE = "ear.processor"
+SERVICE = "eupho.processor"
 
 
 def initialize(config: Path) -> str:
@@ -471,7 +471,7 @@ def scenario(binary: Path, root: Path, socket_dir: Path, *, faults: bool) -> Non
     installed: list[str] = []
     try:
         install_core(binary, runtime)
-        installed.append("ear.core")
+        installed.append("eupho.core")
         (runtime / "config" / f"{CORE}.toml").write_text(
             f"config_path = {json.dumps(str(config))}\n", encoding="utf-8"
         )
@@ -481,8 +481,8 @@ def scenario(binary: Path, root: Path, socket_dir: Path, *, faults: bool) -> Non
             manage("disable", CORE)
         install(cli, source)
         installed.append("lab.sample")
-        manage("grant", CORE, "provide", "ear.task_context")
-        manage("grant", PROCESSOR, "consume", "ear.task_context")
+        manage("grant", CORE, "provide", "eupho.task_context")
+        manage("grant", PROCESSOR, "consume", "eupho.task_context")
         manage("grant", CORE, "consume", SERVICE)
         manage("enable", CORE)
         manage("enable", PROCESSOR)
@@ -515,5 +515,5 @@ if __name__ == "__main__":
     binary = parser.parse_args().tenon.resolve(strict=True)
     if not binary.is_file() or not os.access(binary, os.X_OK):
         parser.error("需要可执行的 Tenon")
-    with TemporaryDirectory(prefix="ear-tenon-", dir="/tmp") as tmp:
+    with TemporaryDirectory(prefix="eupho-tenon-", dir="/tmp") as tmp:
         verify(binary, Path(tmp))

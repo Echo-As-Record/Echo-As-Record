@@ -6,12 +6,12 @@ from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 from psycopg.types.json import Json
 
-from src.ear_core.common import API_PREFIX
-from src.ear_core.config import AuthConfig
-from src.ear_core.database import open_database
-from src.ear_core.processing.registry import RETIRED
-from src.ear_core.role_storage import ensure_role
-from src.ear_core.server import create_app
+from src.eupho_core.common import API_PREFIX
+from src.eupho_core.config import AuthConfig
+from src.eupho_core.database import open_database
+from src.eupho_core.processing.registry import RETIRED
+from src.eupho_core.role_storage import ensure_role
+from src.eupho_core.server import create_app
 from tests import v4_fixture
 from tests.test_auth import CREDENTIALS, LOGIN, PASSWORD, bearer
 

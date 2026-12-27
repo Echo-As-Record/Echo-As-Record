@@ -53,9 +53,9 @@ version = "1.0.0"
 protocol = "1.0"
 command = ["./run"]
 [modules.provides]
-"ear.processor" = ["2.0"]
+"eupho.processor" = ["2.0"]
 [[modules.requires]]
-service = "ear.task_context"
+service = "eupho.task_context"
 version = "3.0"
 optional = false
 ''')
@@ -162,7 +162,7 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    config = root / "ear.toml"
+    config = root / "eupho.toml"
     config.write_text(
         f'[server]\nport={port}\n[auth]\nregistration_enabled=true\n[storage]\ndsn={json.dumps(dsn)}\ndirectory="files"\n'
     )
@@ -170,7 +170,7 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
     installed: list[str] = []
     try:
         install_core(binary, runtime)
-        installed.append("ear.core")
+        installed.append("eupho.core")
         (runtime / "config" / f"{CORE}.toml").write_text(
             f"config_path={json.dumps(str(config))}\n"
         )
@@ -178,11 +178,11 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
             package = assemble(root, name)
             install(cli, package)
             installed.append(f"lab.{name}")
-        manage("grant", CORE, "provide", "ear.task_context")
+        manage("grant", CORE, "provide", "eupho.task_context")
         manage("grant", CORE, "consume", SERVICE)
         manage("enable", CORE)
         for key in (PRIMARY, SECOND):
-            manage("grant", key, "consume", "ear.task_context")
+            manage("grant", key, "consume", "eupho.task_context")
             if key == SECOND:
                 manage("grant", key, "provide", SERVICE)
             manage("enable", key)
@@ -406,7 +406,7 @@ if __name__ == "__main__":
     if not __debug__:
         parser.error("验收需要启用断言")
     binary = parser.parse_args().tenon.resolve(strict=True)
-    with TemporaryDirectory(prefix="ear-processor-", dir="/tmp") as tmp:
+    with TemporaryDirectory(prefix="eupho-processor-", dir="/tmp") as tmp:
         folder = Path(tmp)
         with postgres(folder / "socket"):
             scenario(binary, folder, new_test_database(folder / "socket"))

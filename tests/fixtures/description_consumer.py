@@ -6,13 +6,13 @@ from pathlib import Path
 
 import uvicorn
 
-from src.ear_core.auth import build_auth_router
-from src.ear_core.config import load_config
-from src.ear_core.database import open_database
-from src.ear_core.http.errors import EarAPI, register_error_handlers
-from src.ear_core.http.limits import RequestLimits
-from src.ear_core.processing.consents import consent_router
-from src.ear_core.processing.discovery import ProcessorDirectory
+from src.eupho_core.auth import build_auth_router
+from src.eupho_core.config import load_config
+from src.eupho_core.database import open_database
+from src.eupho_core.http.errors import EuphoAPI, register_error_handlers
+from src.eupho_core.http.limits import RequestLimits
+from src.eupho_core.processing.consents import consent_router
+from src.eupho_core.processing.discovery import ProcessorDirectory
 from src.tenon_rpc import Frame, Rejected, connect
 
 
@@ -31,7 +31,7 @@ async def main() -> None:
             raise ValueError("expected local fixture")
         db = await asyncio.to_thread(open_database, settings.storage, path.parent)
         directory = ProcessorDirectory(link, db)
-        app = EarAPI()
+        app = EuphoAPI()
         app.state.database = db
         prefix = "/api/dev0-2"
         app.add_middleware(
@@ -85,7 +85,7 @@ async def main() -> None:
                     print(json.dumps(active), file=output)
                 await directory.changed.wait()
 
-    await link.run("ear.core.main", "0.0.1", start, refuse, work, close)
+    await link.run("eupho.core.main", "0.0.1", start, refuse, work, close)
 
 
 if __name__ == "__main__":

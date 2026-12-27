@@ -14,10 +14,10 @@ from tempfile import TemporaryDirectory
 
 import httpx2
 
-from src.ear_core.config import load_config
-from src.ear_core.database import open_database
-from src.ear_core.processing.capabilities import parse_description
-from src.ear_core.records.storage import read_format
+from src.eupho_core.config import load_config
+from src.eupho_core.database import open_database
+from src.eupho_core.processing.capabilities import parse_description
+from src.eupho_core.records.storage import read_format
 from src.tenon_rpc import Frame
 from tests.integration.server import postgres
 from tests.integration.source import CORE, ROOT_DIR
@@ -30,10 +30,10 @@ MODULES = PREFIX + "/modules"
 MINE = PREFIX + "/users/me/module-grants"
 PROVIDER = "lab.counter.main"
 OTHER = "lab.another.main"
-SERVICE = "ear.processor"
+SERVICE = "eupho.processor"
 CONSUMER = """manifest_version = 1
 [package]
-namespace = "ear"
+namespace = "eupho"
 id = "core"
 version = "0.0.1"
 [[modules]]
@@ -42,17 +42,17 @@ version = "0.0.1"
 protocol = "1.0"
 command = ["./run"]
 [modules.provides]
-"ear.task_context" = ["3.0"]
+"eupho.task_context" = ["3.0"]
 [[modules.requires]]
-service = "ear.processor"
+service = "eupho.processor"
 version = "2.0"
 optional = true
 [[modules.requires]]
-service = "ear.app"
+service = "eupho.app"
 version = "2.0"
 optional = true
 [[modules.requires]]
-service = "ear.collector"
+service = "eupho.collector"
 version = "1.0"
 optional = true
 """
@@ -145,7 +145,7 @@ def exercise(root: Path, binary: Path, dsn: str) -> None:
         (source / "package.toml")
         .read_text(encoding="utf-8")
         .replace('id = "counter"', 'id = "another"')
-        .replace("[modules.provides]", '[modules.provides]\n"ear.app" = ["2.0"]'),
+        .replace("[modules.provides]", '[modules.provides]\n"eupho.app" = ["2.0"]'),
         encoding="utf-8",
     )
     log = rt / "data" / CORE / "observations"
@@ -156,7 +156,7 @@ def exercise(root: Path, binary: Path, dsn: str) -> None:
     installed: list[str] = []
     try:
         for pkg, path in (
-            ("ear.core", consumer),
+            ("eupho.core", consumer),
             ("lab.counter", source),
             ("lab.another", other),
         ):
@@ -166,11 +166,11 @@ def exercise(root: Path, binary: Path, dsn: str) -> None:
         (rt / "config" / f"{CORE}.toml").write_text(
             f"config_path={json.dumps(str(config))}\n"
         )
-        manage("grant", CORE, "provide", "ear.task_context")
-        manage("grant", PROVIDER, "consume", "ear.task_context")
+        manage("grant", CORE, "provide", "eupho.task_context")
+        manage("grant", PROVIDER, "consume", "eupho.task_context")
         manage("grant", CORE, "consume", SERVICE)
-        manage("grant", CORE, "consume", "ear.app")
-        manage("grant", OTHER, "consume", "ear.task_context")
+        manage("grant", CORE, "consume", "eupho.app")
+        manage("grant", OTHER, "consume", "eupho.task_context")
         manage("enable", CORE)
         manage("enable", PROVIDER)
         with (
@@ -246,11 +246,11 @@ def exercise(root: Path, binary: Path, dsn: str) -> None:
             offset, both = observation(log, offset, 2)
             assert {v["module"] for v in both.values()} == {PROVIDER, OTHER}
             assert third.items() <= both.items()
-            host.command(f"grant {OTHER} provide ear.app")
+            host.command(f"grant {OTHER} provide eupho.app")
             offset, only_original = observation(log, offset, 1)
             assert only_original == third
             assert set(modules(alice)) == {PROVIDER}
-            host.command(f"revoke {OTHER} provide ear.app")
+            host.command(f"revoke {OTHER} provide eupho.app")
             offset, restored = observation(log, offset, 2)
             assert restored == both
             assert set(modules(alice)) == {PROVIDER, OTHER}
@@ -276,7 +276,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not __debug__ or os.getuid() == 0:
         parser.error("使用非 root 账号，且不能关闭断言")
-    with TemporaryDirectory(prefix="ear-capabilities-") as tmp:
+    with TemporaryDirectory(prefix="eupho-capabilities-") as tmp:
         root = Path(tmp)
         sock = root / "pg"
         with postgres(sock):

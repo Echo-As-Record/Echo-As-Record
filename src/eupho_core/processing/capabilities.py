@@ -16,19 +16,19 @@ from ..records.storage import register_format
 from .declarations import FormatDefinition, InputRule, OutputRule, ProcessorSpec
 from .registry import RETIRED
 
-PROCESSOR_SERVICE = "ear.processor"
+PROCESSOR_SERVICE = "eupho.processor"
 PROCESSOR_VERSION = "2.0"
 ROLE_SERVICES = {
     PROCESSOR_SERVICE: "processor",
-    "ear.collector": "collector",
-    "ear.app": "app",
+    "eupho.collector": "collector",
+    "eupho.app": "app",
 }
 
 
 def role_for(services: set[str]) -> str | None:
     roles = {ROLE_SERVICES[name] for name in services if name in ROLE_SERVICES}
     if len(roles) > 1:
-        raise ValueError("一个模块只能提供一种 Ear 角色入口")
+        raise ValueError("一个模块只能提供一种 Eupho 角色入口")
     return next(iter(roles), None)
 
 
@@ -97,7 +97,7 @@ def processor_bindings(link: Link) -> dict[str, Binding]:
         # 缺少宿主软件版本不能写入可靠的记录来源，也不能用服务版本代填。
         if (
             not binding.provider_version
-            or provider == "ear.core.main"
+            or provider == "eupho.core.main"
             or provider in RETIRED
         ):
             continue

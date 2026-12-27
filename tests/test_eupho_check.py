@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
-from tools import ear_check as check
+from tools import eupho_check as check
 
 FINGERPRINT = "sha256-v1:" + "a" * 64
 SAMPLE = Path(__file__).parent / "fixtures/sample"
@@ -20,11 +20,18 @@ class ModuleCheckerTests(TestCase):
                 patch.object(
                     sys,
                     "argv",
-                    ["ear-check", kind, str(SAMPLE), "--tenon", sys.executable, *args],
+                    [
+                        "eupho-check",
+                        kind,
+                        str(SAMPLE),
+                        "--tenon",
+                        sys.executable,
+                        *args,
+                    ],
                 ),
-                patch("tools.ear_check.os.getuid", return_value=1000),
+                patch("tools.eupho_check.os.getuid", return_value=1000),
                 patch(
-                    "tools.ear_check.subprocess.check_output",
+                    "tools.eupho_check.subprocess.check_output",
                     return_value=f"fingerprint={FINGERPRINT}\n",
                 ) as inspect,
                 patch.object(check, "postgres") as database,
@@ -45,10 +52,12 @@ class ModuleCheckerTests(TestCase):
 
     def test_role_and_compatibility(self) -> None:
         for provides in (
-            {"ear.processor": ["1.0"]},
-            {"ear.app": ["2.0"], "ear.processor": ["2.0"]},
+            {"ear.app": ["2.0"]},
             {"ear.processor": ["2.0"]},
-            {"ear.collector": ["1.0"]},
+            {"eupho.processor": ["1.0"]},
+            {"eupho.app": ["2.0"], "eupho.processor": ["2.0"]},
+            {"eupho.processor": ["2.0"]},
+            {"eupho.collector": ["1.0"]},
         ):
             with self.subTest(provides=provides), self.assertRaises(ValueError):
                 check.targets(
@@ -59,7 +68,7 @@ class ModuleCheckerTests(TestCase):
                 )
 
     def test_source_startup_budget_is_per_module(self) -> None:
-        app = {"provides": {"ear.app": ["2.0"]}}
+        app = {"provides": {"eupho.app": ["2.0"]}}
         first, second = check.targets(
             {
                 "package": {"namespace": "lab", "id": "test"},
@@ -75,7 +84,7 @@ class ModuleCheckerTests(TestCase):
     def test_multi_module_requires_unique_target(self) -> None:
         modules = [
             check.Target("lab.test.one", "app", None),
-            check.Target("lab.test.two", "app", "ear.context"),
+            check.Target("lab.test.two", "app", "eupho.context"),
         ]
         opts = argparse.Namespace(approve=FINGERPRINT, mode="app", module=None)
         with self.assertRaises(ValueError):

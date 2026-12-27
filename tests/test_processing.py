@@ -6,12 +6,12 @@ from uuid import UUID, uuid7
 
 from fastapi.testclient import TestClient
 
-from src.ear_core.config import AuthConfig
-from src.ear_core.processing.consents import admit_processor
-from src.ear_core.processing.live_tasks import Attempt, LiveRun, schedule
-from src.ear_core.processing.runtime import ProcessorRuntime
-from src.ear_core.raw_data.storage import save
-from src.ear_core.server import create_app
+from src.eupho_core.config import AuthConfig
+from src.eupho_core.processing.consents import admit_processor
+from src.eupho_core.processing.live_tasks import Attempt, LiveRun, schedule
+from src.eupho_core.processing.runtime import ProcessorRuntime
+from src.eupho_core.raw_data.storage import save
+from src.eupho_core.server import create_app
 from src.tenon_rpc import Frame
 from tests.candidates import complete
 from tests.test_auth import ACCOUNT, CREDENTIALS, LOGIN, REGISTER, bearer

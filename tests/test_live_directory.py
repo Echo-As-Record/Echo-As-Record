@@ -8,9 +8,9 @@ from unittest import IsolatedAsyncioTestCase, mock
 
 from psycopg.errors import LockNotAvailable
 
-from src.ear_core.database import Database
-from src.ear_core.processing.capabilities import PROCESSOR_SERVICE, DescribedProcessor
-from src.ear_core.processing.discovery import ProcessorDirectory
+from src.eupho_core.database import Database
+from src.eupho_core.processing.capabilities import PROCESSOR_SERVICE, DescribedProcessor
+from src.eupho_core.processing.discovery import ProcessorDirectory
 from src.tenon_rpc import Frame, Link, Rejected
 
 
@@ -36,7 +36,7 @@ class LiveDirectoryTest(IsolatedAsyncioTestCase):
         self.link = Link(asyncio.StreamReader())
         self.db = mock.Mock(spec=Database)
         self.admit = self.enterContext(
-            mock.patch("src.ear_core.processing.discovery.admit_processor")
+            mock.patch("src.eupho_core.processing.discovery.admit_processor")
         )
         self.directory = ProcessorDirectory(self.link, self.db)
         self.calls: Counter[str] = Counter()
@@ -122,10 +122,10 @@ class LiveDirectoryTest(IsolatedAsyncioTestCase):
     async def test_conflicting_role_suppresses_only_that_provider(self) -> None:
         self.update(provider("a"), provider("b"))
         await self.visible("a", "b")
-        self.update(provider("a", "app"), service="ear.app")
+        self.update(provider("a", "app"), service="eupho.app")
         self.assertEqual(set(self.directory.snapshot()), {"lab.b.main"})
         await asyncio.wait_for(self.directory.changed.wait(), 2)
-        self.update(service="ear.app")
+        self.update(service="eupho.app")
         await self.visible("a", "b")
         self.assertEqual(self.calls["b1"], 1)
         self.assertEqual(self.calls["a1"], 2)
@@ -224,8 +224,8 @@ class LiveDirectoryTest(IsolatedAsyncioTestCase):
         self.update(provider("a"), provider("b"))
         await self.visible("a", "b")
         previous = self.directory.snapshot()
-        self.update(provider("a", "app"), service="ear.app")
-        self.update(service="ear.app")  # 故意不让出事件循环
+        self.update(provider("a", "app"), service="eupho.app")
+        self.update(service="eupho.app")  # 故意不让出事件循环
         self.assertFalse(self.directory.current(previous["lab.a.main"]))
         self.assertTrue(self.directory.current(previous["lab.b.main"]))
         await self.visible("a", "b")

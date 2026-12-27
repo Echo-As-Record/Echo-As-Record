@@ -19,7 +19,7 @@ from .config import StorageConfig
 from .raw_data.models import RawData
 from .records.base import insert_base
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 SQL_DIR = Path(__file__).resolve().parent / "sql"
 
 
@@ -111,9 +111,25 @@ class Database:
             raise ValueError("原件目录与数据库不属于同一实例")
 
 
+def _allow_eupho_base(conn: psycopg.Connection[DictRow]) -> None:
+    # v2–v6 的最后一个表级 CHECK 没有显式命名。仅替换已知表达式，
+    # 避免在约束被重排或手工更改后误删其他业务约束。
+    old = conn.execute("""SELECT pg_get_expr(conbin, conrelid) AS expression
+        FROM pg_catalog.pg_constraint WHERE conrelid='records'::regclass
+        AND conname='records_check5' AND contype='c' AND convalidated""").fetchone()
+    if not old or old["expression"] != (
+        "((type <> 'base'::text) OR ((producer = 'ear.core.main'::text) AND (format IS NULL)))"
+    ):
+        raise ValueError("无法确认旧基础记录来源约束")
+    conn.execute("""ALTER TABLE records DROP CONSTRAINT records_check5,
+        ADD CONSTRAINT records_base_source CHECK (type <> 'base' OR
+        (producer IN ('ear.core.main','eupho.core.main') AND format IS NULL))""")
+
+
 def _install_records(conn: psycopg.Connection[DictRow]) -> None:
     sql = (SQL_DIR / "records.sql").read_text(encoding="utf-8")
     conn.execute(cast(LiteralString, sql))
+    _allow_eupho_base(conn)
 
 
 def _install_processing(conn: psycopg.Connection[DictRow]) -> None:
@@ -134,7 +150,7 @@ def _install_settings(conn: psycopg.Connection[DictRow]) -> None:
 def _upgrade_v1(conn: psycopg.Connection[DictRow], db: Database) -> None:
     # DDL、分批读取的回填和版本切换只提交一次。
     _install_records(conn)
-    with conn.cursor(name="ear_backfill") as cursor:
+    with conn.cursor(name="eupho_backfill") as cursor:
         cursor.execute("SELECT * FROM raw_data")
         for raw in cursor:
             insert_base(conn, RawData.model_validate(raw))
@@ -180,14 +196,19 @@ def _verify_upgrade(
         ).fetchone()
     ):
         raise ValueError("旧历史出现运行标记")
-    if conn.execute("""SELECT 1 WHERE to_regclass('module_installations') IS NOT NULL
+    from .processing.registry import RENAMED
+
+    if conn.execute(
+        """SELECT 1 WHERE to_regclass('module_installations') IS NOT NULL
         OR to_regclass('module_access') IS NOT NULL OR to_regclass('used_deliveries') IS NOT NULL
         OR EXISTS (SELECT 1 FROM processing_tasks WHERE status IN ('queued','running'))
-        OR EXISTS (SELECT 1 FROM module_settings)
+        OR (%s < 6 AND EXISTS (SELECT 1 FROM module_settings))
         OR EXISTS (SELECT 1 FROM processor_access p LEFT JOIN module_roles m ON m.module_id=p.processor
-            WHERE m.role IS DISTINCT FROM 'processor' OR p.enabled<>(cardinality(p.approved_inputs)>0))
+            WHERE m.role IS DISTINCT FROM 'processor' OR p.enabled<>(cardinality(p.approved_inputs)>0 AND NOT (p.processor=ANY(%s))))
         OR EXISTS (SELECT 1 FROM app_access a LEFT JOIN module_roles m USING (module_id)
-            WHERE m.role IS DISTINCT FROM 'app')""").fetchone():
+            WHERE m.role IS DISTINCT FROM 'app' OR (a.enabled AND a.module_id=ANY(%s)))""",
+        (version, list(RENAMED), list(RENAMED)),
+    ).fetchone():
         raise ValueError("升级后的角色或任务状态不一致")
     # 不接受缺失或尚未验证的历史外键；不能只凭表存在就发布新版本。
     if conn.execute("""SELECT 1 FROM (VALUES
@@ -209,6 +230,7 @@ def _upgrade(conn: psycopg.Connection[DictRow], db: Database, version: int) -> N
         conn.execute(
             "LOCK TABLE records,record_formats IN ACCESS EXCLUSIVE MODE NOWAIT"
         )
+        _allow_eupho_base(conn)
     if version >= 3:
         conn.execute(
             "LOCK TABLE processor_access,processing_tasks,processing_requests IN ACCESS EXCLUSIVE MODE NOWAIT"
@@ -217,7 +239,7 @@ def _upgrade(conn: psycopg.Connection[DictRow], db: Database, version: int) -> N
         conn.execute(
             "LOCK TABLE module_installations,module_access,used_deliveries IN ACCESS EXCLUSIVE MODE NOWAIT"
         )
-    if version == 5:
+    if version >= 5:
         conn.execute(
             "LOCK TABLE module_roles,app_access IN ACCESS EXCLUSIVE MODE NOWAIT"
         )
@@ -225,6 +247,8 @@ def _upgrade(conn: psycopg.Connection[DictRow], db: Database, version: int) -> N
             "SELECT 1 FROM processing_tasks WHERE status IN ('queued','running') LIMIT 1"
         ).fetchone():
             raise ValueError("pending processor tasks")
+    if version == 6:
+        conn.execute("LOCK TABLE module_settings IN ACCESS EXCLUSIVE MODE NOWAIT")
     if version == 1:
         _upgrade_v1(conn, db)
     if version < 3:
@@ -244,7 +268,25 @@ def _upgrade(conn: psycopg.Connection[DictRow], db: Database, version: int) -> N
     if version < 5:
         _install_modules(conn)
         migrate_roles(conn, from_v4=version >= 3)
-    _install_settings(conn)
+    if version < 6:
+        _install_settings(conn)
+    # 新命名空间不是旧包的别名。预先占用新 ID 时必须人工核查，不能继承其权限或分区。
+    if conn.execute("""SELECT 1 FROM module_roles WHERE module_id IN
+        ('eupho.core.main','eupho.audio.ambient','eupho.audio.asr') LIMIT 1""").fetchone():
+        raise ValueError("Eupho 模块身份已被占用")
+    from .processing.registry import RENAMED
+
+    # 保留旧行、原授权范围、终态任务及设置供追溯；不授予新身份任何权限。
+    conn.execute(
+        """UPDATE processor_access SET enabled=false,policy_revision=gen_random_uuid()
+        WHERE enabled AND processor=ANY(%s)""",
+        (list(RENAMED),),
+    )
+    conn.execute(
+        """UPDATE app_access SET enabled=false,policy_revision=gen_random_uuid()
+        WHERE enabled AND module_id=ANY(%s)""",
+        (list(RENAMED),),
+    )
     conn.execute(
         "UPDATE ear_instance SET schema_version=%s WHERE singleton", (SCHEMA_VERSION,)
     )
@@ -317,7 +359,7 @@ def open_database(
             )
         row = conn.execute("SELECT * FROM ear_instance WHERE singleton").fetchone()
         if row is None or row["schema_version"] not in (
-            (1, 2, 3, 4, 5, SCHEMA_VERSION) if upgrade else (SCHEMA_VERSION,)
+            (1, 2, 3, 4, 5, 6, SCHEMA_VERSION) if upgrade else (SCHEMA_VERSION,)
         ):
             raise ValueError("实例未初始化或数据库版本不匹配")
         if row["instance_id"].version != 7 or len(row["cursor_key"]) != 32:

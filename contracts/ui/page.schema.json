@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Ear dated_list 1 · 可编辑与显式只读页面",
+  "title": "Eupho dated_list 1 · 可编辑与显式只读页面",
   "type": "object",
   "additionalProperties": false,
   "required": [

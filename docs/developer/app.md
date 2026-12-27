@@ -1,6 +1,6 @@
 # 编辑清单与读取记录
 
-先问：数据是应用自己保存的，还是要从 Core 中读取？随手清单只编辑私有文档，不申请记录权限。每日记录统计虽然没有写按钮，却要申请读取记录的授权。两者都提供 `ear.app` 2.0。
+先问：数据是应用自己保存的，还是要从 Core 中读取？随手清单只编辑私有文档，不申请记录权限。每日记录统计虽然没有写按钮，却要申请读取记录的授权。两者都提供 `eupho.app` 2.0。
 
 ## 保存一张清单
 
@@ -45,7 +45,7 @@ PY
 
 ## 从页面追到业务函数
 
-[页面](https://github.com/Echo-As-Record/ear-package-template/blob/dev/modules/daylist/page.json)把操作槽映射到逻辑方法。[入口](https://github.com/Echo-As-Record/ear-package-template/blob/dev/modules/daylist/main.py)从这份映射构造 `exports`，核对调用者、方法与参数后，再把 `subject`、操作槽和 `input` 传给 [execute](https://github.com/Echo-As-Record/ear-package-template/blob/dev/modules/daylist/daylist.py)。下表是清单应用自己的约定，不是所有应用的通用数据结构。
+[页面](https://github.com/eupho-project/eupho-package-template/blob/dev/modules/daylist/page.json)把操作槽映射到逻辑方法。[入口](https://github.com/eupho-project/eupho-package-template/blob/dev/modules/daylist/main.py)从这份映射构造 `exports`，核对调用者、方法与参数后，再把 `subject`、操作槽和 `input` 传给 [execute](https://github.com/eupho-project/eupho-package-template/blob/dev/modules/daylist/daylist.py)。下表是清单应用自己的约定，不是所有应用的通用数据结构。
 
 | 页面槽 → 方法 | 输入 | 成功返回的业务对象 |
 | --- | --- | --- |
@@ -71,7 +71,7 @@ PY
 
 ## 按日统计本人记录
 
-[统计应用](https://github.com/Echo-As-Record/ear-package-template/tree/dev/modules/record_count)还消费 `ear.context` 3.0。应用在 `requested_permissions` 列出 `records.read`，两个读取方法 `days`、`read` 分别在 `needs.permissions` 声明它。用户可以先不授予记录访问权限。`records.read` 覆盖本人全部记录及未来类型，不能将查询筛选条件描述成授权边界。
+[统计应用](https://github.com/eupho-project/eupho-package-template/tree/dev/modules/record_count)还消费 `eupho.context` 3.0。应用在 `requested_permissions` 列出 `records.read`，两个读取方法 `days`、`read` 分别在 `needs.permissions` 声明它。用户可以先不授予记录访问权限。`records.read` 覆盖本人全部记录及未来类型，不能将查询筛选条件描述成授权边界。
 
 当方法已获准，Core 在本次 `call` 里附上 `user_context`。使用它调用 `read_records`，把当前 `tenon.invoke` 编号放在派生 `tenon.call` 的 `params.parent_id`，不要填业务 `request_id`。调用结束后不能复用句柄。与处理器接手后独立回调不同，普通应用要在父调用返回前完成查询。
 

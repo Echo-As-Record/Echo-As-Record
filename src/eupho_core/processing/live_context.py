@@ -1,4 +1,4 @@
-"""ear.task_context 3.0：单次执行句柄、运行绑定与固定期限。"""
+"""eupho.task_context 3.0：单次执行句柄、运行绑定与固定期限。"""
 
 import time
 from collections.abc import Callable

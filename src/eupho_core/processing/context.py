@@ -36,7 +36,7 @@ async def blocking[T](fn: Callable[[], T]) -> T:
 
 class Transfer[T: ClaimedTask]:
     service = TASK_SERVICE
-    prefix = "ear-task-"
+    prefix = "eupho-task-"
 
     def __init__(
         self,

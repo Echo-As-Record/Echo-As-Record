@@ -8,11 +8,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch
 
-from src.ear_core.database import Database
-from src.ear_core.processing.live_context import LiveContext
-from src.ear_core.processing.registry import TASK_SERVICE
-from src.ear_core.processing.runtime import ProcessorRuntime
-from src.ear_core.tenon import Core
+from src.eupho_core.database import Database
+from src.eupho_core.processing.live_context import LiveContext
+from src.eupho_core.processing.registry import TASK_SERVICE
+from src.eupho_core.processing.runtime import ProcessorRuntime
+from src.eupho_core.tenon import Core
 from src.tenon_rpc import LIMIT, Frame, Link, Rejected, encode
 
 
@@ -56,12 +56,12 @@ class PackagingTest(unittest.TestCase):
         for resource in (
             "contracts/ui/call.schema.json",
             "contracts/ui/page.schema.json",
-            "src/ear_core/sql/schema.sql",
-            "src/ear_core/sql/records.sql",
-            "src/ear_core/sql/processing.sql",
-            "src/ear_core/sql/apps.sql",
-            "src/ear_core/sql/settings.sql",
-            "src/ear_core/sql/v4_apps.sql",
+            "src/eupho_core/sql/schema.sql",
+            "src/eupho_core/sql/records.sql",
+            "src/eupho_core/sql/processing.sql",
+            "src/eupho_core/sql/apps.sql",
+            "src/eupho_core/sql/settings.sql",
+            "src/eupho_core/sql/v4_apps.sql",
         ):
             with self.subTest(resource=resource):
                 self.assertTrue((root / resource).is_file())
@@ -144,7 +144,7 @@ class LinkTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent[-1], {"method": "tenon.cancel", "params": {"id": 2}})
         self.assertEqual(self.link.pending, {})
 
-    async def test_ear_limits_sdk_results_and_public_errors(self) -> None:
+    async def test_eupho_limits_sdk_results_and_public_errors(self) -> None:
         for reply, expected in (
             ({"result": 42}, "invalid-result"),
             (

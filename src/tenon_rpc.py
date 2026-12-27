@@ -1,4 +1,4 @@
-"""Ear 的路由选择、结果形状和公开错误。传输、发现与进程生命周期由 Tenon SDK 负责。"""
+"""Eupho 的路由选择、结果形状和公开错误。传输、发现与进程生命周期由 Tenon SDK 负责。"""
 
 import asyncio
 from collections.abc import Awaitable, Callable, Coroutine

@@ -55,9 +55,9 @@ def main() -> None:
         p = msg["params"]
         if (
             msg["method"] == "tenon.invoke"
-            and p["caller"]["module"] == "ear.core.main"
+            and p["caller"]["module"] == "eupho.core.main"
             and p["caller"]["instance"]
-            and p["service"] == "ear.processor"
+            and p["service"] == "eupho.processor"
             and p["version"] == "2.0"
             and p["method"] == "describe"
             and p["arguments"] == {}

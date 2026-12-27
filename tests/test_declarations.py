@@ -3,14 +3,14 @@ import unittest
 from copy import deepcopy
 from typing import Any
 
-from src.ear_core.processing.capabilities import parse_description
-from src.ear_core.processing.declarations import (
+from src.eupho_core.processing.capabilities import parse_description
+from src.eupho_core.processing.declarations import (
     InputRule,
     OutputRule,
     ProcessorSpec,
 )
-from src.ear_core.processing.registry import SPEECH
-from src.ear_core.raw_data.models import RawData
+from src.eupho_core.processing.registry import SPEECH
+from src.eupho_core.raw_data.models import RawData
 
 
 def _raw(kind: str, fmt: str | None = None, media: str | None = None) -> RawData:
@@ -39,7 +39,7 @@ class DeclarationTest(unittest.TestCase):
         before = deepcopy(doc)
         spec = parse_description(doc).spec
         self.assertEqual(doc, before)
-        self.assertEqual((spec.service, spec.version), ("ear.processor", "2.0"))
+        self.assertEqual((spec.service, spec.version), ("eupho.processor", "2.0"))
         self.assertEqual(ProcessorSpec.model_validate(spec.model_dump()), spec)
         self.assertTrue(spec.matches(_raw("motion")))
         self.assertTrue(spec.matches(_raw("motion", "x.motion.v3", "video/mp4")))

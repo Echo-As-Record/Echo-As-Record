@@ -37,11 +37,11 @@ APP_VERSION = "2.0"
 
 
 def _visible(link: Link) -> dict[str, Binding]:
-    apps = link.snapshot("ear.app")
+    apps = link.snapshot("eupho.app")
     if link.stopping.is_set() or not apps:
         return {}
-    excluded = {"ear.core.main", *LEGACY, *RETIRED}
-    for role in ("ear.processor", "ear.collector"):
+    excluded = {"eupho.core.main", *LEGACY, *RETIRED}
+    for role in ("eupho.processor", "eupho.collector"):
         if view := link.snapshot(role):
             excluded.update(b.provider for b in view.bindings)
     return {
@@ -132,7 +132,7 @@ class AppDirectory:
                 binding.id,
                 "describe",
                 {},
-                target=("ear.app", binding.provider, APP_VERSION),
+                target=("eupho.app", binding.provider, APP_VERSION),
                 timeout_ms=5000,
             )
             if not self._current(probe):

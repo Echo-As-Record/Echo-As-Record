@@ -174,7 +174,7 @@ def admit_processor(
     if (
         not candidate.binding.provider_version
         or name in RETIRED
-        or name == "ear.core.main"
+        or name == "eupho.core.main"
     ):
         raise ValueError("invalid processor identity")
     with db.connect() as conn:

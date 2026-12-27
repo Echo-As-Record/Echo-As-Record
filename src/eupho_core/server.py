@@ -16,7 +16,7 @@ from .common import API_PREFIX, API_VERSION, SERVER_VERSION
 from .config import AuthConfig, ServerConfig, describe_config_errors, load_config
 from .database import Database, InstanceChanged, open_database
 from .gateway.calls import Gateway
-from .http.errors import EarAPI, problem_responses, register_error_handlers
+from .http.errors import EuphoAPI, problem_responses, register_error_handlers
 from .http.limits import RequestLimits
 from .modules.api import build_app_router
 from .modules.catalog import AppDirectory
@@ -85,10 +85,10 @@ def create_app(
     runtime: ProcessorRuntime | None = None,
     *,
     legacy_data_api: bool = False,
-) -> EarAPI:
-    service = EarAPI(
+) -> EuphoAPI:
+    service = EuphoAPI(
         responses=problem_responses(),
-        title="Ear 服务端 API",
+        title="Eupho 服务端 API",
         description="通过 /info 确认实例和模式。"
         + (
             ""
@@ -151,7 +151,9 @@ def _init_admin(db: Database) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="启动 Ear 服务端", allow_abbrev=False)
+    parser = argparse.ArgumentParser(
+        description="启动 Eupho 服务端", allow_abbrev=False
+    )
     parser.add_argument(
         "--config",
         type=Path,
@@ -262,7 +264,7 @@ def main(argv: list[str] | None = None) -> None:
     serve(service, config.server)
 
 
-def serve(service: EarAPI, settings: ServerConfig) -> None:
+def serve(service: EuphoAPI, settings: ServerConfig) -> None:
     uvicorn.run(
         service,
         host=settings.host,

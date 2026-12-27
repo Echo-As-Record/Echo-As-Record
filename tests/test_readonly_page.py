@@ -4,7 +4,7 @@ from copy import deepcopy
 from pathlib import Path
 from unittest import TestCase
 
-from src.ear_core.gateway.ui import (
+from src.eupho_core.gateway.ui import (
     Invalid,
     Object,
     read_json,

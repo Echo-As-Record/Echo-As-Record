@@ -8,21 +8,21 @@ from time import monotonic, sleep
 from unittest import TestCase
 from uuid import uuid7
 
-from src.ear_core.http.errors import NOT_FOUND, ApiError
-from src.ear_core.processing.live_tasks import (
+from src.eupho_core.http.errors import NOT_FOUND, ApiError
+from src.eupho_core.processing.live_tasks import (
     Attempt,
     LiveRun,
     recover_interrupted,
     schedule,
 )
-from src.ear_core.processing.outcomes import (
+from src.eupho_core.processing.outcomes import (
     RejectedTask,
     Rejection,
     history,
     reject,
 )
-from src.ear_core.processing.staging import Candidates
-from src.ear_core.raw_data.storage import save
+from src.eupho_core.processing.staging import Candidates
+from src.eupho_core.raw_data.storage import save
 from src.tenon_rpc import Frame
 from tests import support
 from tests.candidates import complete

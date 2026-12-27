@@ -11,10 +11,10 @@ from unittest import TestCase
 from unittest.mock import patch
 from uuid import uuid7
 
-from src.ear_core.common import API_PREFIX
-from src.ear_core.processing import staging
-from src.ear_core.processing.outcomes import history
-from src.ear_core.processing.staging import Candidates
+from src.eupho_core.common import API_PREFIX
+from src.eupho_core.processing import staging
+from src.eupho_core.processing.outcomes import history
+from src.eupho_core.processing.staging import Candidates
 from src.tenon_rpc import Frame, Rejected
 from tests.candidates import complete
 from tests.live_support import LiveCase, rpc, started
@@ -64,7 +64,7 @@ class CandidateTest(TestCase):
         code = """
 from pathlib import Path
 from uuid import uuid7
-from src.ear_core.processing.staging import Candidates
+from src.eupho_core.processing.staging import Candidates
 import os, sys
 root=Path(sys.argv[1])
 s=Candidates(uuid7(),root)

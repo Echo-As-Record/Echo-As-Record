@@ -4,7 +4,7 @@
 
 ## 先声明，再处理
 
-[模板业务文件](https://github.com/Echo-As-Record/ear-package-template/blob/dev/modules/text_count/processor.py)分成三部分：`DESCRIPTION` 声明输入输出，`check_input` 在开流前判断是否适用，`process` 把实收字节转成记录。`describe({})` 的返回值如下：
+[模板业务文件](https://github.com/eupho-project/eupho-package-template/blob/dev/modules/text_count/processor.py)分成三部分：`DESCRIPTION` 声明输入输出，`check_input` 在开流前判断是否适用，`process` 把实收字节转成记录。`describe({})` 的返回值如下：
 
 ```json
 {
@@ -18,15 +18,15 @@
 
 ## 从输入到候选
 
-`start` 交来句柄和输入元数据，不提供可以任意访问的路径。入口先确认接手，再从 `ear.task_context` 打开本次输入。非空原件只开流一次；大文件可以边读边计算摘要，不必照搬短文本模板的一次性内存读取。不要将同账号的另一份原件当成上下文。
+`start` 交来句柄和输入元数据，不提供可以任意访问的路径。入口先确认接手，再从 `eupho.task_context` 打开本次输入。非空原件只开流一次；大文件可以边读边计算摘要，不必照搬短文本模板的一次性内存读取。不要将同账号的另一份原件当成上下文。
 
-以下是 `process` 对 `你好，Ear` 返回的列表中的**一条记录**，不是整个 `emit` 请求。时间取自这份合成笔记，`ended_at: null` 表示时间点。
+以下是 `process` 对 `你好，Eupho` 返回的列表中的**一条记录**，不是整个 `emit` 请求。时间取自这份合成笔记，`ended_at: null` 表示时间点。
 
 ```json
 {
   "type": "character_count", "evidence": "computed",
   "started_at": "2026-12-25T02:00:00Z", "ended_at": null,
-  "content": "字符数：6，字节数：12"
+  "content": "字符数：8，字节数：14"
 }
 ```
 
@@ -51,19 +51,19 @@
 }
 ```
 
-对应的候选改为下面的形式。**不要同时提交 `content`**。Core 会校验 `data` 并渲染出 `字符数：6`。已登记的定义和模板不会随卸载删除；需要改变它们时使用新格式名，不能覆盖历史含义。
+对应的候选改为下面的形式。**不要同时提交 `content`**。Core 会校验 `data` 并渲染出 `字符数：8`。已登记的定义和模板不会随卸载删除；需要改变它们时使用新格式名，不能覆盖历史含义。
 
 ```json
 {
   "type":"character_count", "evidence":"computed",
   "started_at":"2026-12-25T02:00:00Z", "ended_at":null,
-  "format":"example.characters.v1", "data":{"count":6}
+  "format":"example.characters.v1", "data":{"count":8}
 }
 ```
 
 ## 格式约束
 
-[格式校验和渲染](../../src/ear_core/records/formats.py)支持 JSON Schema 2020-12 的受限子集，不执行代码或读取外部资源。
+[格式校验和渲染](../../src/eupho_core/records/formats.py)支持 JSON Schema 2020-12 的受限子集，不执行代码或读取外部资源。
 
 - 根为 `object`，可声明对应的 `$schema`。每个节点必须有单个 `type`，可写 `title` 和 `description`。对象支持 `properties`、由已声明字段组成的 `required`、布尔 `additionalProperties`（默认 `true`）。数组必须声明 `items`，可用 `minItems`、`maxItems`。
 - 标量支持 `string`、`boolean`、`integer`、`number` 和同类型非空 `enum`。字符串可限制 `minLength`、`maxLength`，数字可限制 `minimum`、`maximum`。不支持未知关键字、引用、组合、正则和递归定义。

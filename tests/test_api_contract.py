@@ -7,7 +7,7 @@ from fastapi.routing import APIRoute, iter_route_contexts
 from fastapi.utils import is_body_allowed_for_status_code
 from pydantic import BaseModel
 
-from src.ear_core.server import app
+from src.eupho_core.server import app
 
 
 def uses_model(annotation: object) -> bool:

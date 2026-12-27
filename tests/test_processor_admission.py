@@ -5,11 +5,11 @@ from collections.abc import Callable
 from threading import Event
 from unittest.mock import patch
 
-from src.ear_core.database import Database
-from src.ear_core.processing.capabilities import DescribedProcessor
-from src.ear_core.processing.consents import admit_processor
-from src.ear_core.processing.discovery import ProcessorDirectory
-from src.ear_core.records.storage import read_format
+from src.eupho_core.database import Database
+from src.eupho_core.processing.capabilities import DescribedProcessor
+from src.eupho_core.processing.consents import admit_processor
+from src.eupho_core.processing.discovery import ProcessorDirectory
+from src.eupho_core.records.storage import read_format
 from src.tenon_rpc import Link
 from tests import support
 from tests.test_capabilities import READING, example_description
@@ -62,7 +62,7 @@ class ProcessorAdmissionTest(support.DatabaseTest):
         with (
             patch.object(link, "call", side_effect=receive),
             patch(
-                "src.ear_core.processing.discovery.admit_processor", side_effect=apply
+                "src.eupho_core.processing.discovery.admit_processor", side_effect=apply
             ),
         ):
             job = asyncio.create_task(directory.run())
@@ -70,7 +70,7 @@ class ProcessorAdmissionTest(support.DatabaseTest):
                 async with asyncio.timeout(5):
                     link.refresh(
                         {
-                            "service": "ear.processor",
+                            "service": "eupho.processor",
                             "revision": 1,
                             "bindings": [provider("slow"), provider("good")],
                         }
@@ -84,7 +84,7 @@ class ProcessorAdmissionTest(support.DatabaseTest):
                         original = read_format(conn, READING)
                     link.refresh(
                         {
-                            "service": "ear.processor",
+                            "service": "eupho.processor",
                             "revision": 2,
                             "bindings": [provider("good"), provider("bad")],
                         }

@@ -4,7 +4,7 @@
 
 ## 准备配套工具
 
-使用非 root 的 Linux 开发账号，准备 Git、rustup、C 链接器、uv 和 Python 3.14.8；动态验收另需本机 Docker。下面用 Bash，假定 Cargo 使用默认输出目录。先在[模板根目录](getting-started.md#测试与源码交付)执行。`EAR_REV` 是所读指南对应、经审阅的 Ear Server 完整提交号。
+使用非 root 的 Linux 开发账号，准备 Git、rustup、C 链接器、uv 和 Python 3.14.8；动态验收另需本机 Docker。下面用 Bash，假定 Cargo 使用默认输出目录。先在[模板根目录](getting-started.md#测试与源码交付)执行。`EUPHO_REV` 是所读指南对应、经审阅的 Eupho Server 完整提交号。
 
 ```bash
 set -eu
@@ -12,25 +12,25 @@ TEMPLATE="$PWD"
 PKG="$TEMPLATE"
 test -f "$PKG/package.toml"
 cd ..
-git clone https://github.com/Echo-As-Record/Echo-As-Record.git core
-git -C core checkout --detach "${EAR_REV:?请设置配套的 Ear Server 完整提交}"
+git clone https://github.com/eupho-project/eupho-server.git core
+git -C core checkout --detach "${EUPHO_REV:?请设置配套的 Eupho Server 完整提交}"
 cd core
-EAR="$PWD"
+EUPHO="$PWD"
 TENON_REV=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["tool"]["uv"]["sources"]["tenon-module-sdk"]["rev"])')
-git clone https://github.com/Echo-As-Record/tenon-host.git ../host
+git clone https://github.com/eupho-project/tenon-host.git ../host
 git -C ../host checkout --detach "$TENON_REV"
 (cd ../host && cargo build --release --locked)
 TENON="$(cd ../host && pwd)/target/release/tenon"
 uv sync --locked --python 3.14.8
 ```
 
-已有受信检出时直接设置上述绝对路径，核对[版本](versions.md)并在 Core 根同步锁定依赖。`EAR` 和 `PKG` 只指向受信的 Core 和待验包源码根，均须含 `package.toml`；不用中间产物或运行中的部署目录。Git 来源先检出要验收的提交，`ear_check` 不代替宿主的[来源管理](../development/tenon.md#源码安装与更新)。`ear_check` 需要开发依赖，不要加 `--no-dev`，不要连接真实数据库。
+已有受信检出时直接设置上述绝对路径，核对[版本](versions.md)并在 Core 根同步锁定依赖。`EUPHO` 和 `PKG` 只指向受信的 Core 和待验包源码根，均须含 `package.toml`；不用中间产物或运行中的部署目录。Git 来源先检出要验收的提交，`eupho_check` 不代替宿主的[来源管理](../development/tenon.md#源码安装与更新)。`eupho_check` 需要开发依赖，不要加 `--no-dev`，不要连接真实数据库。
 
 ## 静态检查与人工核对
 
 ```bash
-cd "$EAR"
-uv run --locked python -m tools.ear_check package "$PKG" --tenon "$TENON"
+cd "$EUPHO"
+uv run --locked python -m tools.eupho_check package "$PKG" --tenon "$TENON"
 ```
 
 预期列出 `example.samples.text_count`（processor）、`example.samples.daylist` 和 `example.samples.record_count`（app），以及 `fingerprint=sha256-v1:…`。这一步不启动模块。指纹只用于锁定受审内容，不能证明程序值得信任。
@@ -45,7 +45,7 @@ uv run --locked python -m tools.ear_check package "$PKG" --tenon "$TENON"
 docker pull postgres:17-alpine
 read -r -p '已审阅的完整指纹：' APPROVED
 check() {
-  uv run --locked python -m tools.ear_check "$1" "$PKG" \
+  uv run --locked python -m tools.eupho_check "$1" "$PKG" \
     --tenon "$TENON" --approve "${APPROVED:?}" --module "$2" "${@:3}"
 }
 ```
@@ -55,7 +55,7 @@ check() {
 ```bash
 # 合成样本放在包外。确认结果为一条记录；工具不判断正文是否正确。
 SAMPLE=$(mktemp)
-printf '你好，Ear' > "$SAMPLE"
+printf '你好，Eupho' > "$SAMPLE"
 check processor example.samples.text_count --input "$SAMPLE" --type text_note --media-type text/plain
 
 # 清单不需要记录权限。只检查默认页面、index、load，不写业务文档。
@@ -75,10 +75,10 @@ check app example.samples.record_count --allow-records
 
 ```bash
 cd "$TEMPLATE"
-python3.14 -ISB tests/live.py --ear "$EAR" --tenon "$TENON"
+python3.14 -ISB tests/live.py --eupho "$EUPHO" --tenon "$TENON"
 ```
 
-- **处理器**：确认授权、首次收件、空文件零条、非法编码打回和撤权。做过字节数练习时，还要检查 `字符数：6，字节数：12`。
+- **处理器**：确认授权、首次收件、空文件零条、非法编码打回和撤权。做过字节数练习时，还要检查 `字符数：8，字节数：14`。
 - **统计应用**：检查无权读取时的拒绝、跨页与跨日统计、两台设备的设置快照，以及同一账号下基础记录与处理器结果都能被统计。
 - **清单应用**：确认无回调许可也能保存、并发旧修订被拒绝、账号分区和重启后的回执重放。两个合成 HTTP 会话不能代替真实客户端交互验收。
 

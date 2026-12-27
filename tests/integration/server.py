@@ -17,8 +17,8 @@ from uuid import uuid7
 
 import httpx2
 
-from src.ear_core.common import API_PREFIX
-from src.ear_core.modules.models import Object
+from src.eupho_core.common import API_PREFIX
+from src.eupho_core.modules.models import Object
 from tests.support import new_test_database
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
@@ -95,14 +95,14 @@ def postgres(directory: Path) -> Generator[str]:
         "--network",
         "none",
         "--label",
-        "ear.test=integration",
+        "eupho.test=integration",
         "--mount",
         f"type=bind,src={directory},dst=/socket",
         "-e",
         "POSTGRES_HOST_AUTH_METHOD=trust",
         "postgres:17-alpine",
         "-c",
-        "cluster_name=ear_integration",
+        "cluster_name=eupho_integration",
         "-c",
         "listen_addresses=",
         "-c",
@@ -336,21 +336,21 @@ def restart_check(root: Path, dsn: str, container: str) -> None:
         assert client.post(f"{prefix}/auth/logout").status_code == 204
         assert client.get(path + "/file").status_code == 401
         print(
-            "重启 PostgreSQL 和 Ear 后：实例、会话、元数据、原件逐字节、记录编辑和重试回执一致；拒绝旧修订，删除后不复活，退出后拒绝下载。"
+            "重启 PostgreSQL 和 Eupho 后：实例、会话、元数据、原件逐字节、记录编辑和重试回执一致；拒绝旧修订，删除后不复活，退出后拒绝下载。"
         )
 
 
 def main() -> None:
     if not __debug__:
         raise RuntimeError("运行验收时不可关闭断言")
-    with TemporaryDirectory(prefix="ear-it-", dir="/tmp") as tmp:
+    with TemporaryDirectory(prefix="eupho-it-", dir="/tmp") as tmp:
         root = Path(tmp)
         directory = root / "socket"
         with postgres(directory):
             subprocess.run(
                 [sys.executable, "-m", "unittest", "-v"],
                 cwd=ROOT_DIR,
-                env={**os.environ, "EAR_TEST_SOCKET": str(directory)},
+                env={**os.environ, "EUPHO_TEST_SOCKET": str(directory)},
                 check=True,
             )
         # 每条存储测试会创建独立库。重启验收只应受本用例的写入影响，

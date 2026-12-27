@@ -1,12 +1,12 @@
 # 配套版本与模块身份
 
-下面是本组教程使用的开发快照，不是稳定版声明或在线实例的版本。站点上 `dev` 属于正在阅读的软件项目。Tenon 的文档可以先于 Ear 更新；复现时以对应 Core 的实际依赖为准。
+下面是本组教程使用的开发快照，不是稳定版声明或在线实例的版本。站点上 `dev` 属于正在阅读的软件项目。Tenon 的文档可以先于 Eupho 更新；复现时以对应 Core 的实际依赖为准。
 
 | 项目 | 本组练习基线 | 用来做什么 |
 | --- | --- | --- |
-| [Ear Core](../../package.toml) | 0.11.0 · 与本文同一提交 | 模块准入、任务与应用调用，HTTP `dev0-2` |
-| [Tenon Host](https://github.com/Echo-As-Record/tenon-host) | 取下方 SDK 的锁定提交 | 清单格式 1，进程协议 1.0，支持源码白名单、模块启动时限和 Git 来源 |
-| [官方模板](https://github.com/Echo-As-Record/ear-package-template/tree/1fd7a930cc17b1905faa8ccaec031ddc4d112bd9) | `example.samples` 0.2.0 | 三个只用 Python 3.14.8 标准库的模块，递归交付 `modules/`，从两个源码根联调 |
+| [Eupho Core](../../package.toml) | 0.12.0 · 与本文同一提交 | 模块准入、任务与应用调用，HTTP `dev0-2` |
+| [Tenon Host](https://github.com/eupho-project/tenon-host) | 取下方 SDK 的锁定提交 | 清单格式 1，进程协议 1.0，支持源码白名单、模块启动时限和 Git 来源 |
+| [官方模板](https://github.com/eupho-project/eupho-package-template/tree/7ad5051d3cb6907852f00ed88845c3c06a49d31d) | `example.samples` 0.2.0 | 三个只用 Python 3.14.8 标准库的模块，递归交付 `modules/`，从两个源码根联调 |
 
 [Core 的依赖声明](../../pyproject.toml)中 `tool.uv.sources.tenon-module-sdk.rev` 是构建宿主时使用的完整修订。[验收步骤](testing.md#准备配套工具)直接读取这个值。复现时将 `TEMPLATE_REV` 设为表中官方模板链接末尾的完整提交号。下文指向 `dev` 的代码链接只用于导航，应在本地核对同一修订。模块作者可以直接实现协议，不必安装 SDK，也不必使用 Python。
 
@@ -19,10 +19,10 @@
 | 完整 Module ID | `example.samples.daylist` | 选择要启用、授权和调用的模块 |
 | 模块软件版本 | `0.2.0` | 标识实现；与包版本独立维护 |
 | 进程协议 | `1.0` | Tenon 怎样与进程收发消息 |
-| Ear 服务 | `ear.app` 2.0 | Core 怎样调用应用的 `describe` 和 `call` |
+| Eupho 服务 | `eupho.app` 2.0 | Core 怎样调用应用的 `describe` 和 `call` |
 | 页面业务路由 | `example.daylist` 1.0 | 将页面操作映射到应用的具体业务方法 |
 
-同一个 HTTP 前缀不代表进程协议和业务契约兼容。Core 0.9.0 的应用不能只改清单版本来接入 0.11.0。核对[应用调用的变化](../development/apps.md#先判断应用是否需要回调)和[处理器的切换要求](../development/live-tasks.md#切换和验证)。
+同一个 HTTP 前缀不代表进程协议和业务契约兼容。Core 0.9.0 的应用不能只改清单版本来接入 0.12.0。核对[应用调用的变化](../development/apps.md#先判断应用是否需要回调)和[处理器的切换要求](../development/live-tasks.md#切换和验证)。
 
 ## 修改身份之前
 

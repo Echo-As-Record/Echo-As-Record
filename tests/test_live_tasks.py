@@ -10,16 +10,16 @@ from psycopg import Connection, errors
 from psycopg.rows import DictRow
 from tenon_sdk import Binding
 
-from src.ear_core.processing.capabilities import DescribedProcessor, parse_description
-from src.ear_core.processing.consent_migration import migrate_processor_grants
-from src.ear_core.processing.live_tasks import (
+from src.eupho_core.processing.capabilities import DescribedProcessor, parse_description
+from src.eupho_core.processing.consent_migration import migrate_processor_grants
+from src.eupho_core.processing.live_tasks import (
     LiveRun,
     migrate_live_tasks,
     recover_interrupted,
     schedule,
 )
-from src.ear_core.raw_data.models import Capture, RawData
-from src.ear_core.raw_data.storage import save
+from src.eupho_core.raw_data.models import Capture, RawData
+from src.eupho_core.raw_data.storage import save
 from tests import v4_fixture
 from tests.support import DatabaseTest
 from tests.test_raw_api import SAMPLE, capture

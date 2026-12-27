@@ -4,7 +4,7 @@ from copy import deepcopy
 
 from pydantic import JsonValue
 
-from src.ear_core.records.formats import render_content, validate_format
+from src.eupho_core.records.formats import render_content, validate_format
 
 
 def _schema(**field: JsonValue) -> dict[str, JsonValue]:

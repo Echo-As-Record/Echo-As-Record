@@ -10,7 +10,7 @@ import tomllib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-CORE = "ear.core.main"
+CORE = "eupho.core.main"
 ROOT_DIR = Path(__file__).resolve().parents[2]
 
 
@@ -48,7 +48,7 @@ def install(cli: list[str], package: Path) -> None:
 
 def install_core(binary: Path, root: Path) -> None:
     install([str(binary), "--root", str(root)], ROOT_DIR)
-    (program,) = (root / "packages/ear.core").iterdir()
+    (program,) = (root / "packages/eupho.core").iterdir()
     manifest = tomllib.loads((ROOT_DIR / "package.toml").read_text())
     expected = {Path("package.toml")}
     for name in manifest["package"]["files"]:
@@ -89,7 +89,7 @@ import sys
 from pathlib import Path
 import tenon_sdk
 from src import tenon_rpc
-from src.ear_core import database, server, tenon
+from src.eupho_core import database, server, tenon
 for module in (database, server, tenon, tenon_rpc):
     assert Path(module.__file__).resolve().is_relative_to(Path.cwd())
 assert '/info' in server.app.openapi()['paths']

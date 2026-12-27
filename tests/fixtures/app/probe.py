@@ -45,16 +45,16 @@ async def main() -> None:
     pending: dict[str, Frame] = {}
 
     async def start(config: Frame) -> None:
-        assert not config and peer.snapshot("ear.context") is not None
+        assert not config and peer.snapshot("eupho.context") is not None
 
     async def invoke(i: int, params: Frame) -> Frame:
-        binding = peer.select("ear.context", "ear.core.main", "3.0")
+        binding = peer.select("eupho.context", "eupho.core.main", "3.0")
         envelope = params["arguments"]
         if (
             not binding
-            or params["caller"]["module"] != "ear.core.main"
+            or params["caller"]["module"] != "eupho.core.main"
             or not params["caller"]["instance"]
-            or params["service"] != "ear.app"
+            or params["service"] != "eupho.app"
             or params["version"] != "2.0"
         ):
             raise ServiceError("permission-denied")

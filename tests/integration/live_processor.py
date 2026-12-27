@@ -58,9 +58,9 @@ version="1.0.0"
 protocol="1.0"
 command=["./run"]
 [modules.provides]
-"ear.processor"=["2.0"]
+"eupho.processor"=["2.0"]
 [[modules.requires]]
-service="ear.task_context"
+service="eupho.task_context"
 version="3.0"
 """)
     sdk_probe(root, "./main.py")
@@ -108,7 +108,7 @@ def exercise(root: Path, tenon: Path, dsn: str) -> None:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    cfg = root / "ear.toml"
+    cfg = root / "eupho.toml"
     cfg.write_text(
         f'[server]\nport={port}\n[auth]\nregistration_enabled=true\n[storage]\ndsn={json.dumps(dsn)}\ndirectory="files"\n'
     )
@@ -123,7 +123,7 @@ def exercise(root: Path, tenon: Path, dsn: str) -> None:
     install_core(tenon, rt)
     install(cli, root / "processor")
     (rt / "config" / f"{CORE}.toml").write_text(f"config_path={json.dumps(str(cfg))}\n")
-    for a, b, service in [(CORE, ID, "ear.task_context"), (ID, CORE, SERVICE)]:
+    for a, b, service in [(CORE, ID, "eupho.task_context"), (ID, CORE, SERVICE)]:
         manage("grant", a, "provide", service)
         manage("grant", b, "consume", service)
     for name in [CORE, ID]:
@@ -250,7 +250,7 @@ def exercise(root: Path, tenon: Path, dsn: str) -> None:
                 flush=True,
             )
     manage("uninstall", "lab.hash")
-    manage("uninstall", "ear.core")
+    manage("uninstall", "eupho.core")
 
 
 if __name__ == "__main__":
@@ -259,7 +259,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not __debug__ or os.getuid() == 0:
         parser.error("必须使用非 root 且开启断言")
-    with TemporaryDirectory(prefix="ear-live-processor-") as temp:
+    with TemporaryDirectory(prefix="eupho-live-processor-") as temp:
         root = Path(temp)
         pg = root / "pg"
         with postgres(pg):

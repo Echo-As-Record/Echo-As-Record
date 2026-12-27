@@ -10,20 +10,20 @@ from unittest.mock import Mock
 from fastapi.testclient import TestClient
 from httpx2 import Response
 
-from src.ear_core.config import AuthConfig
-from src.ear_core.http.errors import ApiError
-from src.ear_core.modules.description import parse_app
-from src.ear_core.modules.settings import (
+from src.eupho_core.config import AuthConfig
+from src.eupho_core.http.errors import ApiError
+from src.eupho_core.modules.description import parse_app
+from src.eupho_core.modules.settings import (
     SettingsChange,
     SettingsSchema,
     Target,
     personal_settings,
 )
-from src.ear_core.processing.capabilities import DescribedProcessor, parse_description
-from src.ear_core.processing.consents import admit_processor
-from src.ear_core.processing.live_tasks import LiveRun, schedule
-from src.ear_core.processing.runtime import ProcessorRuntime
-from src.ear_core.server import create_app
+from src.eupho_core.processing.capabilities import DescribedProcessor, parse_description
+from src.eupho_core.processing.consents import admit_processor
+from src.eupho_core.processing.live_tasks import LiveRun, schedule
+from src.eupho_core.processing.runtime import ProcessorRuntime
+from src.eupho_core.server import create_app
 from src.tenon_rpc import Frame
 from tests import test_raw_api
 from tests.test_apps import BINDING, GRANTS, MODULES, sample
@@ -77,7 +77,7 @@ class DeclarationTest(TestCase):
         ).encode()
         self.assertEqual(
             app.revision,
-            hashlib.sha256(b"ear.app.revision.v1\0" + canonical).hexdigest(),
+            hashlib.sha256(b"eupho.app.revision.v1\0" + canonical).hexdigest(),
         )
         self.assertNotIn("settings", process().description.model_dump())
         desc = parse_description(

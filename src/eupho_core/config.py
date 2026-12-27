@@ -32,7 +32,7 @@ class StorageConfig(BaseModel):
 
 
 class Config(BaseModel):
-    """Ear 服务端配置。"""
+    """Eupho 服务端配置。"""
 
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 

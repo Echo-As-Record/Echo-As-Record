@@ -10,14 +10,14 @@ from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import MagicMock, patch
 from uuid import uuid7
 
-from src.ear_core.common import API_PREFIX
-from src.ear_core.database import Database
-from src.ear_core.processing.context import BLOCK_SIZE
-from src.ear_core.processing.live_context import LiveContext
-from src.ear_core.processing.live_tasks import Attempt, LiveRun
-from src.ear_core.processing.outcomes import history
-from src.ear_core.processing.registry import TASK_SERVICE
-from src.ear_core.raw_data.models import RawData
+from src.eupho_core.common import API_PREFIX
+from src.eupho_core.database import Database
+from src.eupho_core.processing.context import BLOCK_SIZE
+from src.eupho_core.processing.live_context import LiveContext
+from src.eupho_core.processing.live_tasks import Attempt, LiveRun
+from src.eupho_core.processing.outcomes import history
+from src.eupho_core.processing.registry import TASK_SERVICE
+from src.eupho_core.raw_data.models import RawData
 from src.tenon_rpc import Frame, Rejected
 from tests.candidates import complete
 from tests.live_support import (
@@ -147,7 +147,7 @@ class StreamTest(IsolatedAsyncioTestCase):
         await self.redeem(await self.issue())
         with self.assertRaises(Rejected):
             await self.invoke("complete", self.receipt(), "other")
-        self.link.refresh({"service": "ear.processor", "revision": 2, "bindings": []})
+        self.link.refresh({"service": "eupho.processor", "revision": 2, "bindings": []})
         with self.assertRaises(Rejected):
             await self.issue()
 
@@ -223,7 +223,7 @@ class StreamTest(IsolatedAsyncioTestCase):
         ctx = self.attempt
         with (
             patch.object(self.link, "call", return_value={"accepted": True}),
-            patch("src.ear_core.processing.context.OPEN_TIMEOUT", 0.1),
+            patch("src.eupho_core.processing.context.OPEN_TIMEOUT", 0.1),
         ):
             async with asyncio.timeout(2), asyncio.TaskGroup() as group:
                 group.create_task(ctx.transfer(self.stream))
@@ -259,7 +259,7 @@ class StreamTest(IsolatedAsyncioTestCase):
 
         def lose_binding(n: int) -> bytes:
             self.link.refresh(
-                {"service": "ear.processor", "revision": 2, "bindings": []}
+                {"service": "eupho.processor", "revision": 2, "bindings": []}
             )
             return read(n)
 
@@ -290,7 +290,7 @@ class StreamTest(IsolatedAsyncioTestCase):
 
     async def test_expired_key_does_not_start_stream(self) -> None:
         await self.open()
-        with patch("src.ear_core.processing.context.OPEN_TIMEOUT", 0.03):
+        with patch("src.eupho_core.processing.context.OPEN_TIMEOUT", 0.03):
             channel = await self.issue()
         await asyncio.wait_for(self.attempt.done.wait(), 1)
         self.assertEqual(await self.redeem(channel), b"")
@@ -329,7 +329,7 @@ class StreamTest(IsolatedAsyncioTestCase):
         await self.open()
         channel = await self.issue()
         peer, other = socket.socketpair()
-        with peer, other, patch("src.ear_core.processing.context.BLOCK_TIMEOUT", 0.2):
+        with peer, other, patch("src.eupho_core.processing.context.BLOCK_TIMEOUT", 0.2):
             peer.setblocking(False)
             peer.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
             other.sendall(bytes.fromhex(channel["key"]))
