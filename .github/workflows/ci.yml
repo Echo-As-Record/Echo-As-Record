@@ -75,10 +75,13 @@ jobs:
           test "$(git rev-parse HEAD)" = "$TENON_REV"
           cargo build --release --locked
           echo "TENON=$PWD/target/release/tenon" >> "$GITHUB_ENV"
+      - name: Install Core from source and prewarm a private cache
+        run: |
+          uv sync --locked
+          uv run --no-sync python -m tests.integration.source --tenon "$TENON"
       - name: Core, SDK-free processor and application gateway
         run: |
           docker pull postgres:17-alpine
-          uv sync --locked
           for suite in tenon processor app capabilities live_processor; do
             uv run --no-sync python -m "tests.integration.$suite" --tenon "$TENON"
           done

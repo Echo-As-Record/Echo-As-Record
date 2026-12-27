@@ -4,11 +4,11 @@
 
 | 项目 | 本组练习基线 | 用来做什么 |
 | --- | --- | --- |
-| [Ear Core](https://github.com/Echo-As-Record/Echo-As-Record/tree/2932cb316a3a4157d30d8066cd13e9b9d059af41) | 0.11.0 · `2932cb3` | 模块准入、任务与应用调用，HTTP `dev0-2` |
-| [Tenon Host](https://github.com/Echo-As-Record/tenon-host/tree/f219643ad5ac42f9b418a0eafac7bf1f1f4b4157) | 0.1.0 · `f219643` | 清单格式 1，进程协议 1.0，提供与 Core 配套的宿主和模块 SDK |
-| [官方模板](https://github.com/Echo-As-Record/ear-package-template/tree/1dc0d49703f33da09ede2912b5fcf32066ef48de) | `example.samples` 0.2.0 · `1dc0d49` | 三个仅使用 Python 标准库的模块 |
+| [Ear Core](../../package.toml) | 0.11.0 · 与本文同一提交 | 模块准入、任务与应用调用，HTTP `dev0-2` |
+| [Tenon Host](https://github.com/Echo-As-Record/tenon-host) | 取下方 SDK 的锁定提交 | 清单格式 1，进程协议 1.0，支持源码白名单、模块启动时限和 Git 来源 |
+| [官方模板](https://github.com/Echo-As-Record/ear-package-template/tree/d477477c0418c05d0a495decd06ddf75a17d9c8b) | `example.samples` 0.2.0 | 三个只用 Python 3.14.8 标准库的模块，直接从源码安装 |
 
-[Core 的依赖声明](../../pyproject.toml)中 `tool.uv.sources.tenon-module-sdk.rev` 是构建宿主时使用的完整修订。[验收步骤](testing.md#准备配套工具)直接读取这个值。模块作者可以直接实现协议，不必安装 SDK，也不必使用 Python。
+[Core 的依赖声明](../../pyproject.toml)中 `tool.uv.sources.tenon-module-sdk.rev` 是构建宿主时使用的完整修订。[验收步骤](testing.md#准备配套工具)直接读取这个值。复现时将 `TEMPLATE_REV` 设为表中官方模板链接末尾的完整提交号。下文指向 `dev` 的代码链接只用于导航，应在本地核对同一修订。模块作者可以直接实现协议，不必安装 SDK，也不必使用 Python。
 
 ## 不要混用版本号
 
@@ -26,4 +26,4 @@
 
 ## 修改身份之前
 
-`example.daylist.main` 与 `example.samples.daylist` 属于不同的包，不是同一个模块的两种拼法。即使两个模块使用相同的页面，私有文档、授权和旧草稿也不能自动继承。发布自己的功能时，在根清单中选择自己的命名空间、包名和局部模块 ID，并同步审查入口、测试和装配白名单。不要用教学身份覆盖现有安装。
+`example.daylist.main` 与 `example.samples.daylist` 属于不同的包，不是同一个模块的两种拼法。即使两个模块使用相同的页面，私有文档、授权和旧草稿也不能自动继承。发布自己的功能时，在根清单中选择自己的命名空间、包名和局部模块 ID，并同步审查入口、测试和 `files` 白名单。不要用教学身份覆盖现有安装。

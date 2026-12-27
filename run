@@ -1,0 +1,34 @@
+#!/bin/sh
+# 从 Tenon 提供的只读包根启动。初始化帧和整个 stdout 均留给模块。
+set -eu
+umask 077
+export PATH=/usr/local/bin:/usr/bin:/bin
+cache=${TENON_MODULE_CACHE:?TENON_MODULE_CACHE must point to a private module cache}
+case "$cache" in /*) ;; *) exit 2 ;; esac
+[ -d "$cache" ] && [ ! -L "$cache" ] || exit 2
+case "$#:${1-}" in 0:|1:--prewarm) ;; *) exit 2 ;; esac
+arch=$(uname -m)
+case "$arch" in x86_64|aarch64) ;; *) echo 'Unsupported Linux architecture' >&2; exit 1 ;; esac
+name=uv-$arch-unknown-linux-musl
+vendor=$PWD/vendor
+export HOME="$cache/home" UV_PROJECT_ENVIRONMENT="$cache/venv" UV_CACHE_DIR="$cache/uv-cache"
+export UV_PYTHON_INSTALL_DIR="$cache/python" UV_NO_PROGRESS=1 GIT_TERMINAL_PROMPT=0
+mkdir -p "$HOME"
+uv="$cache/uv-0.13.6-$arch"
+# 并发预热只允许一个写者；所有下载、构建输出走 stderr。
+(
+    flock -x 9
+    if ! (cd "$cache" && sha256sum --check --status "$vendor/$arch.binary.sha256") 2>/dev/null; then
+        (cd vendor && sha256sum --check --status "$arch.archive.sha256")
+        tmp=$(mktemp "$cache/.uv.XXXXXXXX")
+        trap 'rm -f -- "${tmp:?}"' EXIT
+        tar -xOzf "vendor/$name.tar.gz" "$name/uv" > "$tmp"
+        [ "$(sha256sum < "$tmp" | cut -d ' ' -f 1)" = "$(cut -d ' ' -f 1 "vendor/$arch.binary.sha256")" ] || exit 1
+        chmod 700 "$tmp"
+        mv -fT -- "$tmp" "$uv"
+        trap - EXIT
+    fi
+    "$uv" sync --locked --no-dev --no-install-project --python 3.14.8
+) 9>"$cache/prepare.lock" </dev/null >&2
+[ "$#" = 0 ] || exit 0
+exec "$UV_PROJECT_ENVIRONMENT/bin/python" -EBs -u -m src.ear_core.tenon

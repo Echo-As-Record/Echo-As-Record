@@ -207,7 +207,7 @@ requires-dist = [
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
     { name = "pydantic", specifier = ">=2.14.4" },
     { name = "python-multipart", specifier = ">=0.0.36" },
-    { name = "tenon-module-sdk", git = "https://github.com/Echo-As-Record/tenon-host.git?subdirectory=sdk%2Fpython&rev=f219643ad5ac42f9b418a0eafac7bf1f1f4b4157" },
+    { name = "tenon-module-sdk", git = "https://github.com/Echo-As-Record/tenon-host.git?subdirectory=sdk%2Fpython&rev=8fb1d2f17869e613205c12a8c707b6475344ebfb" },
     { name = "tzdata", specifier = ">=2026.6" },
     { name = "uvicorn" },
 ]
@@ -627,7 +627,7 @@ wheels = [
 [[package]]
 name = "tenon-module-sdk"
 version = "0.1.0.dev0"
-source = { git = "https://github.com/Echo-As-Record/tenon-host.git?subdirectory=sdk%2Fpython&rev=f219643ad5ac42f9b418a0eafac7bf1f1f4b4157#f219643ad5ac42f9b418a0eafac7bf1f1f4b4157" }
+source = { git = "https://github.com/Echo-As-Record/tenon-host.git?subdirectory=sdk%2Fpython&rev=8fb1d2f17869e613205c12a8c707b6475344ebfb#8fb1d2f17869e613205c12a8c707b6475344ebfb" }
 
 [[package]]
 name = "truststore"

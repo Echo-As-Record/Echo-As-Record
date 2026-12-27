@@ -50,7 +50,7 @@ PY
 ['记录总数：2', 'base：1', 'character_count：1']
 ```
 
-真实环境中，[入口](https://github.com/Echo-As-Record/ear-package-template/blob/1dc0d49703f33da09ede2912b5fcf32066ef48de/modules/record_count/main.py)将 `call` 顶层的 `settings` 交给 [Counts](https://github.com/Echo-As-Record/ear-package-template/blob/1dc0d49703f33da09ede2912b5fcf32066ef48de/modules/record_count/counts.py)。分页期间即使用户修改设置，这次查询也使用同一份快照。处理器则在任务领取时接收 `start.settings`，不是原件上传时。未声明的模块不接收这个字段。
+真实环境中，[入口](https://github.com/Echo-As-Record/ear-package-template/blob/dev/modules/record_count/main.py)将 `call` 顶层的 `settings` 交给 [Counts](https://github.com/Echo-As-Record/ear-package-template/blob/dev/modules/record_count/counts.py)。分页期间即使用户修改设置，这次查询也使用同一份快照。处理器则在任务领取时接收 `start.settings`，不是原件上传时。未声明的模块不接收这个字段。
 
 ## 设置与许可分开生效
 

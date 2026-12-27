@@ -8,6 +8,8 @@ Ear 用于采集、保存和查看录音等个人原始数据。本仓库提供 
 
 Core 提供注册、登录、会话、原始数据上传与下载、列表和详情，以及[记录查询、修改和删除](API-Standard.md#记录)。首次收件创建一条可独立编辑或删除的基础记录。新库不预装功能模块；没有在线处理器时仍可保存原件和基础记录。不含重写前的数据迁移、原始数据删除、模型权重或客户端界面。
 
+需要在线模块时，Tenon 可直接从本仓库根目录或 Git 安装 [Core 源码包](docs/development/tenon.md#源码安装与更新)。启动器自带两种 Linux 架构的 uv，首次启动可能需要联网。安装不会初始化数据库，也不自动更新、启用或授权。
+
 想为 Ear 增加功能？从[三模块模板](docs/developer/README.md)开始。处理器根据获准的原件生成记录，应用负责页面和自己的业务数据。入门练习不需要启动本服务。
 
 ## 仓库导航
@@ -17,8 +19,8 @@ Core 提供注册、登录、会话、原始数据上传与下载、列表和详
 | 启动服务或检查数据 | [本地运行](#本地运行) · [持久化和故障处理](#持久化和故障处理) · [示例配置](deploy/config.example.toml) |
 | 对接客户端 | [HTTP 规范](API-Standard.md) · [在线功能、我的授权与跨端验收](docs/development/dev0-2.md) · [UI 契约](contracts/ui/) |
 | 接入模块 | [Tenon 操作指南](docs/development/tenon.md) · [标准服务](docs/development/role-services.md) · [处理任务](docs/development/live-tasks.md) · [应用网关](docs/development/apps.md) |
-| 开发功能包 | [模块作者指南](docs/developer/README.md) · [修改第一个处理器](docs/developer/getting-started.md) · [开发应用](docs/developer/app.md) · [检查成品](docs/developer/testing.md) |
-| 贡献代码 | [Core](src/ear_core/) · [清单](package.toml) · [装配工具](tools/tenon_packages.py) · [本地检查和 CI](CONTRIBUTING.md#提交前验收) · [术语](docs/glossary.md) |
+| 开发功能包 | [模块作者指南](docs/developer/README.md) · [修改第一个处理器](docs/developer/getting-started.md) · [开发应用](docs/developer/app.md) · [检查源码包](docs/developer/testing.md) |
+| 贡献代码 | [Core](src/ear_core/) · [清单](package.toml) · [兼容装配工具](tools/tenon_packages.py) · [本地检查和 CI](CONTRIBUTING.md#提交前验收) · [术语](docs/glossary.md) |
 
 ## 先跑一次完整验收
 
@@ -38,7 +40,7 @@ uv run --locked python -m tests.integration.server
 uv run --locked python -m tests.integration.tenon --tenon "${TENON:?请指定宿主二进制绝对路径}"
 ```
 
-HTTP 由宿主中的 Core 提供。[无 SDK 合成处理器](tests/fixtures/sample/main.py)验证动态服务许可、用户确认、反向读取、成功零条、打回、进程中断、迟到提交和重启。完整的五项宿主验收见[Tenon 操作指南](docs/development/tenon.md)。
+HTTP 由宿主中的 Core 提供。[无 SDK 合成处理器](tests/fixtures/sample/main.py)验证动态服务许可、用户确认、反向读取、成功零条、打回、进程中断、迟到提交和重启。源码安装检查和五项宿主联调见[Tenon 操作指南](docs/development/tenon.md)。
 
 ### 真实应用网关
 

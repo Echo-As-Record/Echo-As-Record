@@ -1,6 +1,52 @@
-# Ear 模块接入 Tenon：装配与本机验证
+# Ear 模块接入 Tenon：源码安装与本机验证
 
-**安装包、授予服务许可、批准账号权限是三个不同操作。** 本页说明怎样复现联调和装配受审成品。服务契约见[标准服务](role-services.md)，数据库与运行方式见[运行手册](../../README.md#本地运行)。宿主和 SDK 使用 [pyproject.toml](../../pyproject.toml) 锁定的同一 Tenon 提交。
+**安装包、授予服务许可、批准账号权限是三个不同操作。** 服务契约见[标准服务](role-services.md)，数据库与运行方式见[运行手册](../../README.md#本地运行)。宿主和 SDK 使用 [pyproject.toml](../../pyproject.toml) 锁定的同一 Tenon 提交。
+
+## 源码安装与更新
+
+[根清单](../../package.toml)定义包 `ear.core` 和模块 `ear.core.main`。Tenon 从本地目录或 Git 提交选取同一份 `[package].files` 白名单；根清单自动包含，目录递归包含，不支持 glob。Core 只选运行代码、SQL、UI 契约、启动器、随包 uv、Python 版本和锁定依赖文件。安装不执行包代码，不复制工作树、开发虚拟环境、实例配置或其他功能包。
+
+下例使用独立的 `ROOT` 绝对路径及配套的 `tenon`，**两种来源任选其一**。先 `inspect`，人工核对来源、程序、依赖、服务和完整 `sha256-v1:…` 指纹，再设置 `FP` 执行对应的 `install`。指纹只核对交付内容，不证明发布者身份。指纹不符应停下重新审阅。
+
+```sh
+# 本地：在受信的 Ear Server 仓库根执行
+tenon --root "${ROOT:?}" inspect .
+tenon --root "$ROOT" install . --approve --expected-fingerprint "${FP:?}"
+```
+
+```sh
+# Git：核对解析出的提交；不要把凭据写入 URL
+URL=https://github.com/Echo-As-Record/Echo-As-Record.git
+tenon --root "${ROOT:?}" inspect --git "$URL" --ref dev
+tenon --root "$ROOT" install --git "$URL" --ref dev --approve --expected-fingerprint "${FP:?}"
+```
+
+安装后从只读快照运行，不再读取原检出；Git 来源不会自动跟随分支切换程序。对上面的 Git 安装，管理员可查询 `outdated`（省略包名查全部），按记录的来源重新检查候选，再决定是否更新。先停宿主、确认数据兼容性，按[停服与回退要求](../../README.md#已有重写库的显式升级)准备备份。`--compatible` 不能代替存储升级或授权审核。
+
+```sh
+tenon --root "$ROOT" outdated ear.core
+tenon --root "$ROOT" inspect --git "$URL" --ref dev
+# 审核新候选后另设 NEW_FP，包名不是模块 ID
+tenon --root "$ROOT" upgrade --tracked ear.core --approve --compatible --expected-fingerprint "${NEW_FP:?}"
+```
+
+### 首次启动与预热
+
+支持 Linux x86_64 和 aarch64。准备 POSIX sh、常用 GNU 工具（含 `sha256sum`、`mktemp`、`mv -T`）、`tar`、`gzip`、`flock` 和 Git。宿主从只读包根启动，清空继承环境，只传本模块独占的可写缓存绝对路径 `TENON_MODULE_CACHE`。`./run` 校验并解压随包 uv，按 Python 3.14.8 和 `uv.lock` 同步非开发依赖（含指定 Git 修订的 SDK），再运行 `src.ear_core.tenon`。无需预装 uv、SDK 或保留开发环境；冷启动可能需要联网获取 Python、依赖和 SDK。每次启动共用 300000 毫秒，包括准备、初始化和就绪。
+
+若启动时不能联网或下载太慢，可在安装后、启用前用运行账号从**已安装的受审版本目录**预热。`PROGRAM` 是该版本在 `$ROOT/packages/ear.core/` 下的绝对路径，不能指向开发检出。
+
+```sh
+umask 077
+CACHE="${ROOT:?}/cache/ear.core.main"
+mkdir -p -m 700 "$CACHE" && (cd "${PROGRAM:?}" && env -i TENON_MODULE_CACHE="$CACHE" ./run --prewarm)
+```
+
+预热不启动 HTTP、不读取实例配置；保留同机解释器和该缓存供宿主复用。缓存可重建，不存业务数据。清除缓存、切换依赖或解释器后重新预热。同包模块也不共享缓存；模板按[自己的说明](https://github.com/Echo-As-Record/ear-package-template/tree/dev)逐模块预热。
+
+### 兼容离线装配
+
+隔离联调和仍调用旧入口的外部仓库可在已同步锁定依赖的环境中执行 `uv run --no-sync python tenon_packages.py /新目录`。[装配器](../../tools/tenon_packages.py)只生成 `core/`，从根白名单复制代码和资源，附带本机 SDK 与许可证，改用装配解释器的绝对路径。成品清单去掉源码白名单和启动时限，不含 uv 或虚拟环境。保留该解释器及依赖；移动环境需重新装配。这一路径的指纹不能用于源码安装。
 
 ## 复现
 
@@ -15,13 +61,14 @@ test -z "$(git -C "$HOST" status --porcelain)"
 (cd "$HOST" && cargo build --release --locked)
 TENON="$HOST/target/release/tenon"
 test -x "$TENON"
-uv sync --locked --python 3.14
+uv sync --locked --python 3.14.8
+uv run --no-sync python -m tests.integration.source --tenon "$TENON"
 for suite in tenon processor app capabilities live_processor; do
     uv run --no-sync python -m "tests.integration.$suite" --tenon "$TENON"
 done
 ```
 
-[CI](../../.github/workflows/ci.yml) 使用相同五项联调。只传受信宿主二进制，驱动自行准备临时运行根、无网络 PostgreSQL、回环 HTTP 和合成账号。不要传入已有数据库或真实材料。
+[CI](../../.github/workflows/ci.yml) 先做[源码安装检查](../../tests/integration/source.py)：从仓库根检查并安装，验证空缓存预热、协议 stdout、交付边界和独立导入，不启动业务。随后五项隔离联调继续使用兼容装配，不依赖模块启动时联网。只传受信宿主二进制，驱动自行准备临时运行根、无网络 PostgreSQL、回环 HTTP 和合成账号。不要传入已有数据库或真实材料。
 
 | 验收 | 重点 |
 |---|---|
@@ -33,7 +80,7 @@ done
 
 ## 模块作者验收
 
-只想检查自己的软件包时，不必运行上面的五项 Core 套件。按[用 Core 检查成品](../developer/testing.md)执行 `tools.ear_check`。该指南统一维护静态检查、指纹审批、完整 `--module` 选择、合成样本和 App 只读检查命令。
+只想检查自己的软件包时，不必运行上面的五项 Core 套件。按[用 Core 检查源码包](../developer/testing.md)执行 `tools.ear_check`。该指南统一维护静态检查、指纹审批、完整 `--module` 选择、合成样本和 App 只读检查命令。
 
 ## 普通模块与可选依赖
 
@@ -50,15 +97,15 @@ Core 不等功能包 Ready 才启动。服务许可只决定宿主能否路由�
 
 ## 装配和授权示例
 
-用[配套模板](../developer/versions.md)的未改动版本演练。一次安装 `example.samples`，先只启用处理器 `example.samples.text_count`，同包的两个应用不会自动运行或继承授权。先按[本地运行](../../README.md#启用真实账号和存储)准备独立 v6 测试实例和合成账号，停止独立 HTTP 进程。沿用上节的 `TENON`；设置 `TEMPLATE` 为模板检出绝对路径，核对下方固定提交并完成审阅，`EAR_CONFIG` 为该实例的绝对配置路径。宿主模式只打开已初始化且监听 `127.0.0.1` 的实例，不初始化、不升级。
+用[配套模板](../developer/versions.md)的未改动版本演练。一次安装 `example.samples`，先只启用处理器 `example.samples.text_count`，同包的两个应用不会自动运行或继承授权。先按[本地运行](../../README.md#启用真实账号和存储)准备独立 v6 测试实例和合成账号，停止独立 HTTP 进程。沿用上节的 `TENON`；设置 `TEMPLATE` 为模板检出绝对路径，将 `TEMPLATE_REV` 设为[版本表](../developer/versions.md)中模板链接的完整提交并完成审阅，`EAR_CONFIG` 为该实例的绝对配置路径。宿主模式只打开已初始化且监听 `127.0.0.1` 的实例，不初始化、不升级。
 
-在同一个终端分段执行。先生成两个独立成品，检查清单、程序、权限和指纹：
+在同一个终端分段执行。分别检查两个仓库根的清单、程序、权限和指纹：
 
 ```sh
 set -eu
 umask 077
 : "${TENON:?请先构建宿主}" "${TEMPLATE:?请设置模板源码路径}" "${EAR_CONFIG:?请设置独立测试配置路径}"
-TEMPLATE_REV=1dc0d49703f33da09ede2912b5fcf32066ef48de
+: "${TEMPLATE_REV:?请设置配套模板完整提交}"
 test "$(git -C "$TEMPLATE" rev-parse HEAD)" = "$TEMPLATE_REV"
 test -z "$(git -C "$TEMPLATE" status --porcelain)"
 test -f "$EAR_CONFIG"
@@ -67,20 +114,17 @@ RT="$LAB/runtime"
 CORE=ear.core.main
 PROC=example.samples.text_count
 host() { "$TENON" --root "$RT" "$@"; }
-uv run --locked --no-dev python tenon_packages.py "$LAB/platform"
-python3 -ISB "$TEMPLATE/tools/pack.py" "$LAB/samples"
-host inspect "$LAB/platform/core"
-host inspect "$LAB/samples"
+host inspect "$PWD"
+host inspect "$TEMPLATE"
 ```
-
-[装配器](../../tools/tenon_packages.py)只生成 `core`，不带功能包、虚拟环境、实例配置或模型。输出目录必须不存在；生成的入口依赖本机装配解释器，移动环境后应重新装配、审阅。指纹校验防止受审成品和安装内容不一致，不证明发布者身份。**不要把未经审阅的检查结果自动当成批准。**
 
 分别把 Core 和模板整包审核确认的完整 `sha256-v1:…` 值设为 `CORE_FP`、`SAMPLES_FP`。安装后，将 Core 唯一的宿主配置项 `config_path` 指向独立配置文件，再授予双向许可：
 
 ```sh
 : "${CORE_FP:?请设置已核准的 Core 指纹}" "${SAMPLES_FP:?请设置已核准的模板整包指纹}"
-host install "$LAB/platform/core" --approve --expected-fingerprint "$CORE_FP"
-host install "$LAB/samples" --approve --expected-fingerprint "$SAMPLES_FP"
+host install "$PWD" --approve --expected-fingerprint "$CORE_FP"
+host install "$TEMPLATE" --approve --expected-fingerprint "$SAMPLES_FP"
+# 如需提前预热，此时令 ROOT="$RT"，按上文在各自安装目录操作。
 python3 -ISB - "$EAR_CONFIG" "$RT/config/$CORE.toml" <<'PY'
 import json, sys
 from pathlib import Path

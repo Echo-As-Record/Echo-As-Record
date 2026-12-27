@@ -58,6 +58,20 @@ class ModuleCheckerTests(TestCase):
                     }
                 )
 
+    def test_source_startup_budget_is_per_module(self) -> None:
+        app = {"provides": {"ear.app": ["2.0"]}}
+        first, second = check.targets(
+            {
+                "package": {"namespace": "lab", "id": "test"},
+                "modules": [
+                    app | {"id": "one", "startup_timeout_ms": 300_000},
+                    app | {"id": "two"},
+                ],
+            }
+        )
+        self.assertEqual(first.startup_timeout_ms, 300_000)
+        self.assertEqual(second.startup_timeout_ms, 30_000)
+
     def test_multi_module_requires_unique_target(self) -> None:
         modules = [
             check.Target("lab.test.one", "app", None),

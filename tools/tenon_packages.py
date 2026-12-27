@@ -1,82 +1,40 @@
-"""在新的输出目录装配本地源码包；不读取实例配置，也不安装或启动服务。"""
+"""兼容离线联调：使用装配时的解释器和 SDK；源码安装不经过此工具。"""
 
 import argparse
 import importlib.metadata
+import re
 import shlex
 import shutil
 import sys
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-# Core 只复制平台运行时，不交付任何功能模块的实现、清单或算法契约。
-CORE_FILES = (
-    "contracts/ui/call.schema.json",
-    "contracts/ui/page.schema.json",
-    "src/__init__.py",
-    "src/ear_core/__init__.py",
-    "src/ear_core/__main__.py",
-    "src/ear_core/auth.py",
-    "src/ear_core/common.py",
-    "src/ear_core/config.py",
-    "src/ear_core/database.py",
-    "src/ear_core/event_query.py",
-    "src/ear_core/gateway/__init__.py",
-    "src/ear_core/gateway/calls.py",
-    "src/ear_core/gateway/ui.py",
-    "src/ear_core/http/__init__.py",
-    "src/ear_core/http/errors.py",
-    "src/ear_core/http/limits.py",
-    "src/ear_core/modules/__init__.py",
-    "src/ear_core/modules/access.py",
-    "src/ear_core/modules/api.py",
-    "src/ear_core/modules/catalog.py",
-    "src/ear_core/modules/description.py",
-    "src/ear_core/modules/models.py",
-    "src/ear_core/modules/settings.py",
-    "src/ear_core/processing/__init__.py",
-    "src/ear_core/processing/capabilities.py",
-    "src/ear_core/processing/consent_migration.py",
-    "src/ear_core/processing/consents.py",
-    "src/ear_core/processing/context.py",
-    "src/ear_core/processing/declarations.py",
-    "src/ear_core/processing/discovery.py",
-    "src/ear_core/processing/grants.py",
-    "src/ear_core/processing/history_query.py",
-    "src/ear_core/processing/live_api.py",
-    "src/ear_core/processing/live_context.py",
-    "src/ear_core/processing/live_tasks.py",
-    "src/ear_core/processing/outcomes.py",
-    "src/ear_core/processing/registry.py",
-    "src/ear_core/processing/runtime.py",
-    "src/ear_core/processing/staging.py",
-    "src/ear_core/processing/tasks.py",
-    "src/ear_core/processing/worker.py",
-    "src/ear_core/raw_data/__init__.py",
-    "src/ear_core/raw_data/api.py",
-    "src/ear_core/raw_data/models.py",
-    "src/ear_core/raw_data/query.py",
-    "src/ear_core/raw_data/storage.py",
-    "src/ear_core/records/__init__.py",
-    "src/ear_core/records/api.py",
-    "src/ear_core/records/base.py",
-    "src/ear_core/records/formats.py",
-    "src/ear_core/records/models.py",
-    "src/ear_core/records/storage.py",
-    "src/ear_core/role_storage.py",
-    "src/ear_core/server.py",
-    "src/ear_core/sql/apps.sql",
-    "src/ear_core/sql/processing.sql",
-    "src/ear_core/sql/records.sql",
-    "src/ear_core/sql/schema.sql",
-    "src/ear_core/sql/settings.sql",
-    "src/ear_core/sql/v4_apps.sql",
-    "src/ear_core/tenon.py",
-    "src/tenon_rpc.py",
+# 只给离线入口和隔离探针复制运行时；源码入口、uv 和依赖清单由 Tenon 直接交付。
+_MANIFEST = (ROOT / "package.toml").read_text(encoding="utf-8")
+CORE_FILES = tuple(
+    name
+    for name in tomllib.loads(_MANIFEST)["package"]["files"]
+    if name.startswith(("src/", "contracts/"))
 )
+
+
+def _offline_manifest() -> str:
+    # 本仓库的 files 是多行数组。兼容旧宿主，不保留源码专用字段；格式变化时拒绝误删。
+    text = re.sub(r"(?ms)^files = \[.*?^\]\n", "", _MANIFEST)
+    text = re.sub(r"(?m)^startup_timeout_ms = [0-9]+\n", "", text)
+    expected = tomllib.loads(_MANIFEST)
+    del expected["package"]["files"]
+    del expected["modules"][0]["startup_timeout_ms"]
+    if tomllib.loads(text) != expected:
+        raise ValueError("无法从根清单生成离线清单")
+    return text
 
 
 def copy_files(source: Path, target: Path, files: tuple[str, ...]) -> None:
     for name in files:
+        if ".." in Path(name).parts or Path(name).is_absolute():
+            raise ValueError(f"非法交付路径：{name}")
         dest = target / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source / name, dest)
@@ -112,7 +70,7 @@ def build(output: Path) -> None:
     core = output / "core"
     core.mkdir(mode=0o700)
     copy_files(ROOT, core, CORE_FILES)
-    shutil.copyfile(ROOT / "package.toml", core / "package.toml")
+    (core / "package.toml").write_text(_offline_manifest(), encoding="utf-8")
     runner(core, "-m src.ear_core.tenon")
 
 
