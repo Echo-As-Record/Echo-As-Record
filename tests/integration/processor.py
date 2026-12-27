@@ -14,7 +14,7 @@ from uuid import uuid7
 import httpx2
 from tenon_sdk import Frame
 
-from tests.integration.server import postgres, processor_access
+from tests.integration.server import processor_access
 from tests.integration.source import CORE, install, install_core, sdk_probe
 from tests.integration.tenon import (
     API,
@@ -25,7 +25,6 @@ from tests.integration.tenon import (
     wait_module,
     wait_task,
 )
-from tests.support import new_test_database
 from tests.test_raw_api import capture
 
 PRIMARY = "lab.digest.main"
@@ -152,7 +151,7 @@ def check_staged(c: httpx2.Client, other: httpx2.Client, folder: Path) -> str:
     return path
 
 
-def scenario(binary: Path, root: Path, dsn: str) -> None:
+def scenario(binary: Path, root: Path) -> None:
     runtime = root / "runtime"
     cli = [str(binary), "--root", str(runtime)]
 
@@ -162,18 +161,12 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    config = root / "eupho.toml"
-    config.write_text(
-        f'[server]\nport={port}\n[auth]\nregistration_enabled=true\n[storage]\ndsn={json.dumps(dsn)}\ndirectory="files"\n'
-    )
-    instance = initialize(config)
     installed: list[str] = []
     try:
         install_core(binary, runtime)
         installed.append("eupho.core")
-        (runtime / "config" / f"{CORE}.toml").write_text(
-            f"config_path={json.dumps(str(config))}\n"
-        )
+        instance = initialize(cli, port)
+
         for name in ("digest", "parallel"):
             package = assemble(root, name)
             install(cli, package)
@@ -408,5 +401,4 @@ if __name__ == "__main__":
     binary = parser.parse_args().tenon.resolve(strict=True)
     with TemporaryDirectory(prefix="eupho-processor-", dir="/tmp") as tmp:
         folder = Path(tmp)
-        with postgres(folder / "socket"):
-            scenario(binary, folder, new_test_database(folder / "socket"))
+        scenario(binary, folder)

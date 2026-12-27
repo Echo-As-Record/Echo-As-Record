@@ -13,7 +13,7 @@ from psycopg.types.json import Json
 from src.eupho_core.auth import create_admin
 from src.eupho_core.records.models import Data
 from src.eupho_core.records.storage import register_format
-from src.eupho_core.server import app
+from tests.support import app
 from tests.test_auth import CREDENTIALS, LOGIN, PASSWORD, bearer
 from tests.test_raw_api import ROOT as RAW
 from tests.test_raw_api import SAMPLE, UploadCase

@@ -49,13 +49,17 @@ jobs:
       - uses: astral-sh/setup-uv@v10.3.3
         with:
           version: '0.13.6'
-      - name: Full suite and independent HTTP / PostgreSQL restart
+      - name: Full suite with isolated PostgreSQL
         run: |
           docker pull postgres:17-alpine
           uv run --locked python -m tests.integration.server
 
   tenon:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -82,7 +86,7 @@ jobs:
       - name: Core, SDK-free processor and application gateway
         run: |
           docker pull postgres:17-alpine
-          for suite in tenon processor app capabilities live_processor; do
+          for suite in native tenon processor app capabilities live_processor; do
             uv run --no-sync python -m "tests.integration.$suite" --tenon "$TENON"
           done
 

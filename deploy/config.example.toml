@@ -4,12 +4,8 @@ port = 8001
 # 仅旧客户端过渡期间按需启用：dev0-1 账号、原始数据、记录；无模块、授权或任务。
 # legacy_data_api = false
 
-[auth]
-registration_enabled = false    # 是否开启注册
-session_days = 90               # 客户端的登录有效期，过期需要重新登录
-
-# 未配置 storage 时仅用于查阅契约。正常模式需独立 PostgreSQL 和原件目录。
-# [storage]
-# dsn = "dbname=eupho user=eupho host=127.0.0.1" # 数据库连接信息
-# directory = "eupho-data"        # 存储目录，相对于配置文件的路径
-# max_upload_bytes = 536870912  # 文件上传大小上限
+# 首次启动前取消注释、设置用户名及唯一强密码。文件仅允许运行账号读写（0600）。
+# 首次就绪后删除整个 initial_admin 段。切勿将填写后的文件提交或附在日志中。
+# [initial_admin]
+# username = "admin"
+# password = ""

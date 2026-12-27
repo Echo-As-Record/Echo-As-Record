@@ -50,6 +50,7 @@ NOT_FOUND = ErrorDefinition("not-found", "资源不存在", 404)
 INTERNAL_SERVER_ERROR = ErrorDefinition("internal-server-error", "服务器内部错误", 500)
 
 UNAUTHORIZED = ErrorDefinition("unauthorized", "未提供有效的身份凭据", 401)
+FORBIDDEN = ErrorDefinition("forbidden", "无权执行此操作", 403)
 RATE_LIMIT_EXCEEDED = ErrorDefinition("rate-limit-exceeded", "请求过于频繁", 429)
 BAD_REQUEST = ErrorDefinition("bad-request", "请求格式错误", 400)
 CONTENT_TOO_LARGE = ErrorDefinition("content-too-large", "请求体过大", 413)
@@ -60,7 +61,7 @@ UNSUPPORTED_MEDIA_TYPE = ErrorDefinition(
 _HTTP_ERRORS = {
     400: BAD_REQUEST,
     401: UNAUTHORIZED,
-    403: ErrorDefinition("forbidden", "无权执行此操作", 403),
+    403: FORBIDDEN,
     404: NOT_FOUND,
     405: ErrorDefinition("method-not-allowed", "不支持此请求方法", 405),
     413: CONTENT_TOO_LARGE,

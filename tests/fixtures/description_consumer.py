@@ -5,9 +5,10 @@ import json
 from pathlib import Path
 
 import uvicorn
+from pydantic import SecretStr
 
 from src.eupho_core.auth import build_auth_router
-from src.eupho_core.config import load_config
+from src.eupho_core.config import AuthConfig, StorageConfig
 from src.eupho_core.database import open_database
 from src.eupho_core.http.errors import EuphoAPI, register_error_handlers
 from src.eupho_core.http.limits import RequestLimits
@@ -25,26 +26,23 @@ async def main() -> None:
 
     async def start(config: Frame) -> None:
         nonlocal server, http, directory
-        path = Path(config["config_path"])
-        settings = load_config(path)
-        if settings.storage is None or settings.server.host != "127.0.0.1":
-            raise ValueError("expected local fixture")
-        db = await asyncio.to_thread(open_database, settings.storage, path.parent)
+        storage = StorageConfig(dsn=SecretStr(config["dsn"]), directory="files")
+        db = await asyncio.to_thread(open_database, storage, Path(config["base"]))
         directory = ProcessorDirectory(link, db)
         app = EuphoAPI()
         app.state.database = db
         prefix = "/api/dev0-2"
-        app.add_middleware(
-            RequestLimits, upload_limit=db.max_upload_bytes, prefix=prefix
-        )
+        app.add_middleware(RequestLimits, db=db, prefix=prefix)
         register_error_handlers(app)
-        app.include_router(build_auth_router(settings.auth), prefix=prefix)
+        app.include_router(
+            build_auth_router(AuthConfig(registration_enabled=True)), prefix=prefix
+        )
         app.include_router(consent_router(directory.snapshot), prefix=prefix)
         server = uvicorn.Server(
             uvicorn.Config(
                 app,
                 host="127.0.0.1",
-                port=settings.server.port,
+                port=config["port"],
                 access_log=False,
                 proxy_headers=False,
                 timeout_graceful_shutdown=3,

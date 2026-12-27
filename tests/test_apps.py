@@ -31,9 +31,10 @@ from src.eupho_core.processing.runtime import ProcessorRuntime
 from src.eupho_core.records.models import RecordQuery
 from src.eupho_core.records.storage import list_records
 from src.eupho_core.role_storage import ensure_role
-from src.eupho_core.server import app, create_app
+from src.eupho_core.server import create_app
 from src.tenon_rpc import Link, Rejected
 from tests.fixtures.app.probe import description
+from tests.support import app
 from tests.test_auth import CREDENTIALS, LOGIN, LOGOUT, PASSWORD, bearer
 from tests.test_live_tasks import process
 from tests.test_raw_api import UploadCase

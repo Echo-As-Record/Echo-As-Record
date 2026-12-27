@@ -7,7 +7,6 @@ import queue
 import shutil
 import socket
 import subprocess
-import sys
 import threading
 import time
 from collections.abc import Generator
@@ -19,9 +18,8 @@ from uuid import UUID, uuid7
 import httpx2
 from tenon_sdk import Frame
 
-from tests.integration.server import postgres, processor_access
+from tests.integration.server import processor_access
 from tests.integration.source import CORE, ROOT_DIR, install, install_core
-from tests.support import new_test_database
 from tests.test_auth import ACCOUNT, CREDENTIALS, bearer
 from tests.test_raw_api import capture
 
@@ -30,20 +28,56 @@ API = "/api/dev0-2"
 SERVICE = "eupho.processor"
 
 
-def initialize(config: Path) -> str:
-    output = subprocess.check_output(
-        [
-            sys.executable,
-            "-B",
-            str(ROOT_DIR / "main.py"),
-            "--config",
-            str(config),
-            "--init",
-        ],
-        text=True,
-        timeout=15,
-    )
-    return str(UUID(output.strip().split("：")[-1]))
+def initialize(cli: list[str], port: int, *, legacy: bool = False) -> str:
+    """仅在临时根首次启动 Core，通过管理员 HTTP 接口开放合成测试注册。"""
+    root = Path(cli[-1])
+    data = root / "data" / CORE
+    assert not any(data.iterdir())
+    config = root / "config" / f"{CORE}.toml"
+    server = f"[server]\nport={port}\nlegacy_data_api = {str(legacy).lower()}\n"
+    owner = {"username": "fixture_owner", "password": uuid7().hex}
+    with config.open("x") as f:
+        config.chmod(0o600)
+        f.write(
+            server
+            + "[initial_admin]\n"
+            + "".join(f"{k}={json.dumps(v)}\n" for k, v in owner.items())
+        )
+    subprocess.run([*cli, "enable", CORE], check=True, timeout=15)
+    with (
+        running(cli) as host,
+        httpx2.Client(
+            base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=10
+        ) as c,
+    ):
+        host.wait(CORE, "Ready", timeout=30)
+        info = c.get("/info").raise_for_status().json()
+        instance = (data / "originals/.eupho-instance").read_text()
+        assert (
+            info["mode"] == "normal"
+            and info["instance_id"] == instance
+            and UUID(instance).version == 7
+        )
+        assert c.post(API + "/auth/register", json=ACCOUNT).status_code == 403
+        session = (
+            c.post(API + "/auth/login", json=owner | {"device_id": str(uuid7())})
+            .raise_for_status()
+            .json()
+        )
+        assert session["user"]["is_admin"] is True
+        c.headers.update(bearer(session["access_token"]))
+        url = API + "/admin/settings"
+        settings = c.get(url).raise_for_status().json()
+        assert settings == {
+            "registration_enabled": False,
+            "session_days": 90,
+            "max_upload_bytes": 536870912,
+        }
+        c.put(url, json=settings | {"registration_enabled": True}).raise_for_status()
+        c.post(API + "/auth/logout").raise_for_status()
+    config.write_text(server)
+    subprocess.run([*cli, "disable", CORE], check=True, timeout=15)
+    return instance
 
 
 def account(client: httpx2.Client, name: str) -> Frame:
@@ -421,7 +455,7 @@ def core_only(cli: list[str], port: int, instance: str) -> None:
         print("只安装 Core：空目录、注册登录、原件回读和唯一基础记录通过。", flush=True)
 
 
-def scenario(binary: Path, root: Path, socket_dir: Path, *, faults: bool) -> None:
+def scenario(binary: Path, root: Path, *, faults: bool) -> None:
     runtime = root / "runtime"
     cli = [str(binary), "--root", str(runtime)]
 
@@ -461,20 +495,11 @@ def scenario(binary: Path, root: Path, socket_dir: Path, *, faults: bool) -> Non
             )
         )
     assert {f.name for f in source.iterdir()} == {"package.toml", "main.py"}
-    config = root / "synthetic.toml"
-    dsn = new_test_database(socket_dir)
-    config.write_text(
-        f'[server]\nport={port}\n[auth]\nregistration_enabled=true\n[storage]\ndsn={json.dumps(dsn)}\ndirectory="files"\n',
-        encoding="utf-8",
-    )
-    instance = initialize(config)
     installed: list[str] = []
     try:
         install_core(binary, runtime)
         installed.append("eupho.core")
-        (runtime / "config" / f"{CORE}.toml").write_text(
-            f"config_path = {json.dumps(str(config))}\n", encoding="utf-8"
-        )
+        instance = initialize(cli, port)
         if not faults:
             manage("enable", CORE)
             core_only(cli, port, instance)
@@ -497,12 +522,10 @@ def scenario(binary: Path, root: Path, socket_dir: Path, *, faults: bool) -> Non
 
 
 def verify(binary: Path, root: Path) -> None:
-    socket_dir = root / "socket"
-    with postgres(socket_dir):
-        for faults in (False, True):
-            dest = root / ("fault" if faults else "normal")
-            dest.mkdir()
-            scenario(binary, dest, socket_dir, faults=faults)
+    for faults in (False, True):
+        dest = root / ("fault" if faults else "normal")
+        dest.mkdir()
+        scenario(binary, dest, faults=faults)
 
 
 if __name__ == "__main__":

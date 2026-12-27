@@ -11,7 +11,7 @@ from src.eupho_core.http.errors import (
     ErrorDefinition,
     register_error_handlers,
 )
-from src.eupho_core.server import app
+from tests.support import app
 
 TEST_CONFLICT = ErrorDefinition(name="test-conflict", title="测试资源冲突", status=409)
 

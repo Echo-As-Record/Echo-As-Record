@@ -1,16 +1,16 @@
 """以普通 Tenon 模块运行 Eupho HTTP 和获准的业务服务，不给处理器数据库或文件路径。"""
 
 import asyncio
+import sys
 from contextlib import ExitStack
-from pathlib import Path
 
 import uvicorn
 
 from src.tenon_rpc import Frame, Link, connect
 
+from .cluster import Cluster
 from .common import SERVER_VERSION
-from .config import load_config
-from .database import Database, open_database
+from .database import Database
 from .gateway.calls import Gateway
 from .modules.catalog import AppDirectory
 from .processing.context import blocking
@@ -28,27 +28,19 @@ class Core:
         self.http: asyncio.Task[None] | None = None
 
     async def start(self, settings: Frame) -> None:
-        if set(settings) != {"config_path"}:
-            raise ValueError("expected config_path only")
-        path = Path(settings["config_path"])
-        if not path.is_absolute():
-            raise ValueError("expected absolute path")
-        config = load_config(path)
-        if config.storage is None or config.server.host != "127.0.0.1":
-            raise ValueError("only loopback with initialized storage is supported")
-        self.db = await asyncio.to_thread(
-            open_database, config.storage, path.resolve().parent
+        self.cluster = Cluster(self.link.resources)
+        config, database = await blocking(
+            lambda: self.owner.enter_context(self.cluster.open(settings))
         )
-        self.db = await blocking(lambda: self.owner.enter_context(self.db.writer()))
+        self.db = await blocking(lambda: self.owner.enter_context(database.writer()))
         self.gateway = Gateway(self.db, self.link, AppDirectory(self.db, self.link))
         self.runtime = ProcessorRuntime(self.db, self.link)
         self.server = uvicorn.Server(
             uvicorn.Config(
                 create_app(
                     self.db,
-                    config.auth,
-                    self.gateway,
-                    self.runtime,
+                    gateway=self.gateway,
+                    runtime=self.runtime,
                     legacy_data_api=config.server.legacy_data_api,
                 ),
                 host=config.server.host,
@@ -65,6 +57,7 @@ class Core:
                 if self.http.done() or self.link.stopping.is_set():
                     raise ConnectionError("HTTP startup failed")
                 await asyncio.sleep(0.01)
+        self.cluster.check()
 
     async def read(self, _i: int, params: Frame) -> Frame:
         if params.get("service") == "eupho.context":
@@ -77,7 +70,9 @@ class Core:
                 pass
 
         while not self.link.stopping.is_set():
-            await asyncio.sleep(5)
+            for _ in range(10):
+                await asyncio.sleep(0.5)
+                self.cluster.check()
             await blocking(check)
 
     async def work(self) -> None:
@@ -104,7 +99,7 @@ class Core:
                 self.server.should_exit = True
                 await self.http
         finally:
-            self.owner.close()
+            await blocking(self.owner.close)
 
 
 async def main() -> None:
@@ -122,4 +117,9 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except Exception as exc:  # noqa: BLE001 - 进程边界只输出异常类别
+        # 初始化帧含一次性管理员密码。不要渲染 SDK、数据库或验证异常正文。
+        print(f"Eupho Core 停止：{type(exc).__name__}", file=sys.stderr)
+        raise SystemExit(1) from None

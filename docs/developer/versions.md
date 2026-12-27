@@ -4,7 +4,7 @@
 
 | 项目 | 本组练习基线 | 用来做什么 |
 | --- | --- | --- |
-| [Eupho Core](../../package.toml) | 0.13.0 · 与本文同一提交 | 模块准入、任务与应用调用，HTTP `dev0-2` |
+| [Eupho Core](../../package.toml) | 0.14.0 · 与本文同一提交 | 模块准入、任务与应用调用，HTTP `dev0-2` |
 | [Tenon Host](https://github.com/eupho-project/tenon-host) | 取下方 SDK 的锁定提交 | 清单格式 1，进程协议 1.0，支持源码白名单、模块启动时限和 Git 来源 |
 | [官方模板](https://github.com/eupho-project/eupho-package-template/tree/b1628dd094c984ca4e5ec3d804394a8e9393c6e0) | `example.samples` 0.2.0 | 三个只用 Python 3.14.8 标准库的模块，递归交付 `modules/`，从两个源码根联调 |
 

@@ -25,7 +25,7 @@ tenon --root "${ROOT:?}" inspect --git "$URL" --ref dev
 tenon --root "$ROOT" install --git "$URL" --ref dev --approve --expected-fingerprint "${FP:?}"
 ```
 
-安装后从只读快照运行，不再读取原检出；Git 来源不会自动跟随分支切换程序。对上面的 Git 安装，管理员可查询 `outdated`（省略包名查全部），按记录的来源重新检查候选，再决定是否更新。仅对存储兼容的包更新使用下方命令，先停宿主、按[备份与回退要求](../../README.md#备份重建与回退)核对恢复能力。`--compatible` 不是存储转换工具，也不替代授权审核。**旧库不能靠更新程序接入 Core 0.13.0。**
+安装后从只读快照运行，不再读取原检出；Git 来源不会自动跟随分支切换程序。对上面的 Git 安装，管理员可查询 `outdated`（省略包名查全部），按记录的来源重新检查候选，再决定是否更新。仅对存储兼容的包更新使用下方命令，先停宿主、按[备份与回退要求](../../README.md#备份重建与回退)核对恢复能力。`--compatible` 不是存储转换工具，也不替代授权审核。**旧 Ear 库和外部 PG 不能靠更新程序接入 Core。**
 
 ```sh
 tenon --root "$ROOT" outdated eupho.core
@@ -37,6 +37,8 @@ tenon --root "$ROOT" upgrade --tracked eupho.core --approve --compatible --expec
 ### 首次启动与预热
 
 支持 Linux x86_64 和 aarch64。准备 POSIX sh、常用 GNU 工具（含 `sha256sum`、`mktemp`、`mv -T`）、`tar`、`gzip`、`flock` 和 Git。宿主从只读包根启动，清空继承环境，只传本模块独占的可写缓存绝对路径 `TENON_MODULE_CACHE`。`./run` 校验并解压随包 uv，按 Python 3.14.8 和 `uv.lock` 同步非开发依赖（含指定 Git 修订的 SDK），再运行 `src.eupho_core.tenon`。无需预装 uv、SDK 或保留开发环境；冷启动可能需要联网获取 Python、依赖和 SDK。每次启动共用 300000 毫秒，包括准备、初始化和就绪。
+
+Core 在模块缓存内核验并准备 [PostgreSQL 17.12 程序](../../src/eupho_core/pg_tools.py)。首次下载使用 [Zonky Embedded PostgreSQL Binaries](https://github.com/zonkyio/embedded-postgres-binaries) 的 Maven Central Linux `amd64` / `arm64v8` 17.12.0 制品，锁定来源、长度和 SHA-256。需 glibc、libstdc++、libgcc 和受信 HTTPS 根证书，无需 JVM。制品由运行环境下载，不打入 Git 包；遵守上游封装的 Apache-2.0、[PostgreSQL License](https://www.postgresql.org/about/licence/) 和所带库的许可证。缓存不含数据库文件，不能拿缓存恢复实例。
 
 若启动时不能联网或下载太慢，可在安装后、启用前用运行账号从**已安装的受审版本目录**预热。`PROGRAM` 是该版本在 `$ROOT/packages/eupho.core/` 下的绝对路径，不能指向开发检出。
 
@@ -65,15 +67,16 @@ TENON="$HOST/target/release/tenon"
 test -x "$TENON"
 uv sync --locked --python 3.14.8
 uv run --no-sync python -m tests.integration.source --tenon "$TENON"
-for suite in tenon processor app capabilities live_processor; do
+for suite in native tenon processor app capabilities live_processor; do
     uv run --no-sync python -m "tests.integration.$suite" --tenon "$TENON"
 done
 ```
 
-[CI](../../.github/workflows/ci.yml) 先做[源码安装检查](../../tests/integration/source.py)，验证空缓存预热、协议 stdout、交付边界和独立导入，不启动业务。随后五项隔离联调中，凡运行 Core 的套件都从受信的 Server 仓库根直接安装 Core，并在已安装目录执行 `./run --prewarm`。每个新缓存首次[预热](#首次启动与预热)都可能联网。只传受信宿主二进制，驱动自行准备临时运行根、无网络 PostgreSQL、回环 HTTP 和合成账号。不要传入已有数据库或真实材料。
+[CI](../../.github/workflows/ci.yml) 先做[源码安装检查](../../tests/integration/source.py)，验证空缓存预热、协议 stdout、交付边界和独立导入，不启动业务。随后六项隔离联调中，凡运行 Core 的套件都从受信的 Server 仓库根直接安装 Core，并在已安装目录执行 `./run --prewarm`。每个新缓存首次[预热](#首次启动与预热)都可能联网。只传受信宿主二进制，驱动自行准备临时运行根、私有 PostgreSQL、回环 HTTP 和合成账号。不要传入已有数据库或真实材料。
 
 | 验收 | 重点 |
 |---|---|
+| [native](../../tests/integration/native.py) | 自动初始化、合成上传和记录、数据库与模块进程故障、卸载重装 |
 | [tenon](../../tests/integration/tenon.py) | 仅有 Core 的空目录、无 SDK 双文件处理器、动态许可、成功零条与打回、进程中断及迟到提交 |
 | [processor](../../tests/integration/processor.py) | 同服务多个提供者、单流多块读取、逐条暂存、账号隔离、撤权及重启 |
 | [app](../../tests/integration/app.py) | 在线 App、受限页面、网关调用、权限与服务变体 |
@@ -82,7 +85,7 @@ done
 
 ## 模块作者验收
 
-只想检查自己的软件包时，不必运行上面的五项 Core 套件。按[用 Core 检查源码包](../developer/testing.md)执行 `tools.eupho_check`。该指南统一维护静态检查、指纹审批、完整 `--module` 选择、合成样本和 App 只读检查命令。
+只想检查自己的软件包时，不必运行上面的六项 Core 套件。按[用 Core 检查源码包](../developer/testing.md)执行 `tools.eupho_check`。该指南统一维护静态检查、指纹审批、完整 `--module` 选择、合成样本和 App 只读检查命令。
 
 ## 普通模块与可选依赖
 
@@ -99,7 +102,7 @@ Core 不等功能包 Ready 才启动。服务许可只决定宿主能否路由�
 
 ## 装配和授权示例
 
-用[配套模板](../developer/versions.md)的未改动版本演练。一次安装 `example.samples`，先只启用处理器 `example.samples.text_count`，同包的两个应用不会自动运行或继承授权。先按[本地运行](../../README.md#启用真实账号和存储)准备独立的 Eupho v1 测试实例和合成账号，停止独立 HTTP 进程。沿用上节的 `TENON`；设置 `TEMPLATE` 为模板检出绝对路径，将 `TEMPLATE_REV` 设为[版本表](../developer/versions.md)中模板链接的完整提交并完成审阅，`EUPHO_CONFIG` 为该实例的绝对配置路径。宿主模式只打开已初始化且监听 `127.0.0.1` 的实例，不执行初始化或迁移。
+用[配套模板](../developer/versions.md)的未改动版本演练。一次安装 `example.samples`，先只启用处理器 `example.samples.text_count`，同包的两个应用不会自动运行或继承授权。在新根按[首次安装](../../README.md#启用真实账号和存储)准备合成管理员配置，`EUPHO_CONFIG` 指向权限为 0600 的临时配置文件，不能使用真实凭据。沿用上节的 `TENON`；设置 `TEMPLATE` 为模板检出绝对路径，将 `TEMPLATE_REV` 设为[版本表](../developer/versions.md)中模板链接的完整提交并完成审阅，`EUPHO_CONFIG` 不要放进交付目录。
 
 在同一个终端分段执行。分别检查两个仓库根的清单、程序、权限和指纹：
 
@@ -120,19 +123,14 @@ host inspect "$PWD"
 host inspect "$TEMPLATE"
 ```
 
-分别把 Core 和模板整包审核确认的完整 `sha256-v1:…` 值设为 `CORE_FP`、`SAMPLES_FP`。安装后，将 Core 唯一的宿主配置项 `config_path` 指向独立配置文件，再授予双向许可：
+分别把 Core 和模板整包审核确认的完整 `sha256-v1:…` 值设为 `CORE_FP`、`SAMPLES_FP`。安装后，将静态配置交给宿主，再授予双向许可：
 
 ```sh
 : "${CORE_FP:?请设置已核准的 Core 指纹}" "${SAMPLES_FP:?请设置已核准的模板整包指纹}"
 host install "$PWD" --approve --expected-fingerprint "$CORE_FP"
 host install "$TEMPLATE" --approve --expected-fingerprint "$SAMPLES_FP"
 # 如需提前预热，此时令 ROOT="$RT"，按上文在各自安装目录操作。
-python3 -ISB - "$EUPHO_CONFIG" "$RT/config/$CORE.toml" <<'PY'
-import json, sys
-from pathlib import Path
-config = Path(sys.argv[1]).resolve(strict=True)
-Path(sys.argv[2]).write_text('config_path=' + json.dumps(str(config), ensure_ascii=False) + '\n', encoding='utf-8')
-PY
+install -m 600 "$EUPHO_CONFIG" "$RT/config/$CORE.toml"
 host grant "$CORE" provide eupho.task_context
 host grant "$PROC" consume eupho.task_context
 host grant "$PROC" provide eupho.processor

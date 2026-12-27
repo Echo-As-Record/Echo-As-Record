@@ -1,20 +1,14 @@
-import argparse
-import sys
-import tomllib
-from getpass import getpass
-from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
-import psycopg
-import uvicorn
 from fastapi import APIRouter, Request, Response
-from pydantic import UUID7, BaseModel, Field, ValidationError
+from pydantic import UUID7, BaseModel, Field
 
-from .auth import STORAGE_NOT_CONFIGURED, build_auth_router, create_admin
+from . import admin_settings
+from .auth import STORAGE_NOT_CONFIGURED, build_auth_router
 from .common import API_PREFIX, API_VERSION, SERVER_VERSION
-from .config import AuthConfig, ServerConfig, describe_config_errors, load_config
-from .database import Database, InstanceChanged, open_database
+from .config import AuthConfig
+from .database import Database
 from .gateway.calls import Gateway
 from .http.errors import EuphoAPI, problem_responses, register_error_handlers
 from .http.limits import RequestLimits
@@ -80,7 +74,7 @@ def live() -> HealthResponse:
 
 def create_app(
     db: Database | None,
-    auth: AuthConfig,
+    auth: AuthConfig | None = None,
     gateway: Gateway | None = None,
     runtime: ProcessorRuntime | None = None,
     *,
@@ -100,9 +94,7 @@ def create_app(
     service.state.database = db
     service.state.legacy_data_api = db is not None and legacy_data_api
     service.state.on_upload = runtime.on_upload if runtime else None
-    service.add_middleware(
-        RequestLimits, upload_limit=db.max_upload_bytes if db else None
-    )
+    service.add_middleware(RequestLimits, db=db)
     register_error_handlers(service)
     service.include_router(core)
     business = APIRouter(
@@ -115,11 +107,12 @@ def create_app(
     data.include_router(raw_router)
     data.include_router(record_router)
     business.include_router(data)
+    business.include_router(admin_settings.router)
     if service.state.legacy_data_api:
         legacy_prefix = f"/api/{LEGACY_DATA_VERSION}"
         service.add_middleware(
             RequestLimits,
-            upload_limit=db.max_upload_bytes if db else None,
+            db=db,
             prefix=legacy_prefix,
         )
         service.include_router(data, prefix=legacy_prefix, deprecated=True)
@@ -135,128 +128,3 @@ def create_app(
     business.include_router(build_app_router(gateway))
     service.include_router(business)
     return service
-
-
-# 直接导入不会加载本机配置、访问数据库或启用业务写入。
-app = create_app(None, AuthConfig())
-
-
-def _init_admin(db: Database) -> None:
-    username = input("管理员用户名：")
-    password = getpass("密码：")
-    if password != getpass("确认密码："):
-        raise ValueError("两次密码不一致")
-    user = create_admin(db, username, password)
-    print(f"管理员已创建，用户编号：{user.id}")
-
-
-def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(
-        description="启动 Eupho 服务端", allow_abbrev=False
-    )
-    parser.add_argument(
-        "--config",
-        type=Path,
-        default=Path("config.toml"),
-        help="配置文件路径（默认：当前目录下的 config.toml）",
-    )
-    parser.add_argument(
-        "--init", action="store_true", help="一次性初始化独立空库和原件目录"
-    )
-    parser.add_argument(
-        "--init-admin",
-        action="store_true",
-        help="交互式创建首位管理员；与 --init 合用时先初始化存储",
-    )
-    args = parser.parse_args(argv)
-    try:
-        config = load_config(args.config)
-    except FileNotFoundError:
-        parser.error(
-            f"找不到配置文件 {args.config}，请复制 deploy/config.example.toml 或用 --config 指定路径"
-        )
-    except PermissionError:
-        parser.error(f"无法读取配置文件 {args.config}：权限不足")
-    except IsADirectoryError:
-        parser.error(f"配置文件路径 {args.config} 指向目录，请指定文件")
-    except UnicodeDecodeError:
-        parser.error(f"配置文件 {args.config} 不是有效的 UTF-8 文本")
-    except tomllib.TOMLDecodeError as exc:
-        parser.error(
-            f"配置文件 {args.config} 存在 TOML 语法错误：第 {exc.lineno} 行，第 {exc.colno} 列"
-        )
-    except ValidationError as exc:
-        parser.error(
-            f"配置文件 {args.config} 校验失败：\n{describe_config_errors(exc)}"
-        )
-    except OSError, ValueError:
-        parser.error(f"无法加载配置文件 {args.config}，请检查文件和配置内容")
-
-    service = app
-    if config.storage is None:
-        if args.init or args.init_admin or config.auth.registration_enabled:
-            parser.error("启用业务需要配置 [storage]")
-    else:
-        if args.init_admin and not sys.stdin.isatty():
-            parser.error("请在交互式终端中初始化管理员；未执行存储操作")
-        try:
-            db = open_database(
-                config.storage,
-                args.config.resolve().parent,
-                initialize=args.init,
-            )
-        except (psycopg.Error, OSError, ValueError) as exc:
-            # 连接错误可能包含凭据或内部路径，不打印原始异常。
-            parser.error(
-                f"存储操作失败（{type(exc).__name__}），请检查独立数据库、初始化状态和目录绑定"
-            )
-        if args.init:
-            print(f"实例已初始化：{db.instance_id}", flush=True)
-        if args.init_admin:
-            try:
-                _init_admin(db)
-            except InstanceChanged:
-                parser.error(
-                    "数据库实例或版本已变化；停止操作，核对数据库与原件目录绑定后再继续"
-                )
-            except (
-                psycopg.Error,
-                OSError,
-                ValueError,
-                EOFError,
-                KeyboardInterrupt,
-            ) as exc:
-                parser.error(
-                    f"未确认管理员创建成功（{type(exc).__name__}）。存储已初始化，"
-                    "请检查终端、账号输入及管理员是否已存在。如需重试，使用相同配置，仅执行 --init-admin。"
-                )
-        if args.init or args.init_admin:
-            return
-        try:
-            with db.writer() as owned:
-                serve(
-                    create_app(
-                        owned,
-                        config.auth,
-                        legacy_data_api=config.server.legacy_data_api,
-                    ),
-                    config.server,
-                )
-        except psycopg.Error, InstanceChanged:
-            parser.error("无法取得或维持实例写入资格，请核对现有服务")
-        return
-    serve(service, config.server)
-
-
-def serve(service: EuphoAPI, settings: ServerConfig) -> None:
-    uvicorn.run(
-        service,
-        host=settings.host,
-        port=settings.port,
-        access_log=False,
-        proxy_headers=False,
-    )
-
-
-if __name__ == "__main__":
-    main()

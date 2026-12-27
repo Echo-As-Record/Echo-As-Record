@@ -34,7 +34,7 @@ class ModuleCheckerTests(TestCase):
                     "tools.eupho_check.subprocess.check_output",
                     return_value=f"fingerprint={FINGERPRINT}\n",
                 ) as inspect,
-                patch.object(check, "postgres") as database,
+                patch.object(check, "initialize") as database,
                 patch.object(check, "exercise") as run,
                 patch("builtins.print"),
             ):

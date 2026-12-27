@@ -1,6 +1,6 @@
 # dev0-2 处理器任务：首次收件与绑定失效
 
-可从[文本计数练习](../developer/getting-started.md)入手。本文定义处理器与 Core 的交接、读取和发布规则。先看[单一来源边界](../design/processors.md)和[处理器描述](role-services.md#处理器描述)。只有 Tenon 下的 Core 才派单，独立 HTTP 不创建离线队列。
+可从[文本计数练习](../developer/getting-started.md)入手。本文定义处理器与 Core 的交接、读取和发布规则。先看[单一来源边界](../design/processors.md)和[处理器描述](role-services.md#处理器描述)。Core 只向满足条件的在线处理器派单，不创建离线队列。
 
 ## 任务属于哪一次服务
 
@@ -62,7 +62,7 @@
 
 ## 切换和验证
 
-Core 0.13.0 沿用[直接交接](../DECISIONS.md#d036-处理器直接接收任务句柄和必要元数据)和现行处理任务 HTTP 契约。按[服务主版本](role-services.md#如何识别一个功能模块)核对双向绑定、许可与回调，`lease_until` 仅表示不可续期的截止时间。
+Core 0.14.0 沿用[直接交接](../DECISIONS.md#d036-处理器直接接收任务句柄和必要元数据)和现行处理任务 HTTP 契约。按[服务主版本](role-services.md#如何识别一个功能模块)核对双向绑定、许可与回调，`lease_until` 仅表示不可续期的截止时间。
 
 同一实例重启会收尾未完成的尝试；[独立重建](../../README.md#备份重建与回退)则不导入旧批次、回执或授权。不要把旧任务改投新实例，也不要用重放旧请求来验证新处理器。
 

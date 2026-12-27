@@ -47,10 +47,25 @@ class _UploadParser(MultiPartParser):
     # Starlette 默认对非法 UTF-8 回退到 Latin-1，会悄悄改变采集说明。
     complete = False
     header_bytes = 0
+    file_bytes = 0
+
+    def __init__(self, request: Request, max_upload_bytes: int) -> None:
+        super().__init__(
+            request.headers,
+            request.stream(),
+            max_fields=1,
+            max_files=1,
+            max_part_size=65536,
+        )
+        self.max_upload_bytes = max_upload_bytes
 
     def on_part_data(self, data: bytes, start: int, end: int) -> None:
         part = self._current_part
-        if part.file is None and len(part.data) + end - start > self.max_part_size:
+        if part.file is not None:
+            self.file_bytes += end - start
+            if self.file_bytes > self.max_upload_bytes:
+                raise ApiError(CONTENT_TOO_LARGE)
+        elif len(part.data) + end - start > self.max_part_size:
             raise ApiError(CONTENT_TOO_LARGE)
         super().on_part_data(data, start, end)
 
@@ -87,7 +102,7 @@ class _UploadParser(MultiPartParser):
         return form
 
 
-async def _parse_form(request: Request) -> FormData:
+async def _parse_form(request: Request, max_upload_bytes: int) -> FormData:
     content_type, params = parse_options_header(request.headers.get("content-type"))
     if content_type.lower() != b"multipart/form-data":
         raise ApiError(UNSUPPORTED_MEDIA_TYPE)
@@ -96,13 +111,7 @@ async def _parse_form(request: Request) -> FormData:
         or params.get(b"charset", b"utf-8").lower() != b"utf-8"
     ):
         raise ApiError(BAD_REQUEST)
-    parser = _UploadParser(
-        request.headers,
-        request.stream(),
-        max_fields=1,
-        max_files=1,
-        max_part_size=65536,
-    )
+    parser = _UploadParser(request, max_upload_bytes)
     try:
         return await parser.parse()
     except MultiPartException, ValueError:
@@ -177,10 +186,11 @@ async def upload(
     user: CurrentUser,
 ) -> Receipt:
     """仅当前账号。metadata 为 JSON 字符串，file 为二进制，顺序不限。超时可原样重试。
-    metadata 最多 64 KiB。文件默认上限 512 MiB，可按实例配置；整个请求最多再加 128 KiB。
+    metadata 最多 64 KiB。文件默认上限 512 MiB，按请求开始时的实例设置执行；整个请求最多再加 128 KiB。
     仅 normal 模式下匹配的 201/200 回执证明服务器已保存。409 不覆盖，422 请核对原件和采集字段。
     """
-    form = await _parse_form(request)
+    max_upload_bytes: int = request.state.admin_settings.max_upload_bytes
+    form = await _parse_form(request, max_upload_bytes)
     try:
         metadata, file = form.get("metadata"), form.get("file")
         if not isinstance(metadata, str) or not isinstance(file, UploadFile):
@@ -188,10 +198,15 @@ async def upload(
         data = _capture(metadata)
         if data.id != raw_data_id:
             raise ApiError(ID_MISMATCH)
-        # 独立 HTTP 模式没有运行中的服务，只收件，不创建离线任务。
         live = request.app.state.on_upload
         receipt, created = await run_in_threadpool(
-            save, db, user.id, data, file.file, on_create=live() if live else None
+            save,
+            db,
+            user.id,
+            data,
+            file.file,
+            max_upload_bytes=max_upload_bytes,
+            on_create=live() if live else None,
         )
         response.status_code = 201 if created else 200
         return receipt

@@ -27,7 +27,16 @@ from src.eupho_core.server import create_app
 from src.tenon_rpc import Frame
 from tests import test_raw_api
 from tests.test_apps import BINDING, GRANTS, MODULES, sample
-from tests.test_auth import ACCOUNT, CREDENTIALS, LOGIN, REGISTER, bearer
+from tests.test_auth import (
+    ACCOUNT,
+    ADMIN_SETTINGS,
+    CREDENTIALS,
+    DEFAULT_SETTINGS,
+    LOGIN,
+    REGISTER,
+    admin_headers,
+    bearer,
+)
 from tests.test_live_tasks import NAME, OTHER, process
 
 SETTINGS = "/api/dev0-2/users/me/module-settings/"
@@ -214,6 +223,22 @@ class ModuleSettingsTest(test_raw_api.UploadCase):
             headers=self.headers,
             json={"base_policy_revision": revision, "confirm_inputs": True},
         )
+
+    def test_instance_settings_do_not_share_personal_values_or_revisions(self) -> None:
+        admin = admin_headers(self.db, self.client)
+        saved = (
+            self.write(self.read()["settings_revision"], CUSTOM)
+            .raise_for_status()
+            .json()
+        )
+        self.assertEqual(
+            self.client.get(ADMIN_SETTINGS, headers=admin).json(), DEFAULT_SETTINGS
+        )
+        updated = DEFAULT_SETTINGS | {"session_days": 7}
+        self.client.put(ADMIN_SETTINGS, headers=admin, json=updated).raise_for_status()
+        self.assertEqual(self.read(), saved)
+        self.write(saved["settings_revision"], DEFAULTS).raise_for_status()
+        self.assertEqual(self.client.get(ADMIN_SETTINGS, headers=admin).json(), updated)
 
     def test_independent_from_grants_scope_and_user(self) -> None:
         self.assertEqual(self.client.get(SETTINGS + NAME).status_code, 401)
