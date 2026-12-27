@@ -18,7 +18,7 @@
 
 - 从仓库根运行 `python -m src.ear_core` 或 [main.py](main.py)，均进入[独立 HTTP 服务](src/ear_core/server.py)。[Tenon 入口](src/ear_core/tenon.py)使用同一套 HTTP 路由并接入在线功能。两者使用同一个实例时互斥，无需设置 `PYTHONPATH`。
 - [Core](src/ear_core/) 的 `raw_data`、`records`、`processing`、`modules`、`gateway`、`http` 是 Python 子包，不是独立服务。Tenon 管理包和进程，Core 通过[标准服务](docs/development/role-services.md)发现处理器与 App、校验业务能力并管理账号授权。不要重新引入安装扫描、业务扩展表或交付证明 CLI。
-- [根清单](package.toml)的 `[package].files` 是唯一交付白名单。除 `vendor` 递归选入外，逐项声明源码入口、依赖文件、运行代码、[SQL](src/ear_core/sql/)和 [UI 契约](contracts/ui/)，避免夹带开发缓存、实例配置和测试。移动文件时同步核对清单、入口可执行位、测试和 CI；[兼容装配器](tools/tenon_packages.py)从同一清单选取源码与资源，不能另列一份。两种方式的区别见[源码安装与更新](docs/development/tenon.md#源码安装与更新)。
+- [根清单](package.toml)的 `[package].files` 是唯一交付白名单。`src/`（含 [SQL](src/ear_core/sql/)）、[UI 契约](contracts/ui/) 和 `vendor/` 递归交付，目录内新增文件不用逐个登记。移动文件时核对[交付范围和指纹](docs/development/tenon.md#源码安装与更新)、入口可执行位、测试和 CI。
 - Core 使用 `tenon-module-sdk` 和 [Ear 适配层](src/tenon_rpc.py)；第三方包按协议接入，不限定 SDK、语言和布局。[模板](https://github.com/Echo-As-Record/ear-package-template/tree/dev)和[声音处理器](https://github.com/Echo-As-Record/ear-speech/tree/dev)独立构建、自检与验收。对比服务主版本并记录实际受审修订，不用分支名推定兼容性，也不把外仓实现或模型放回 Core。
 
 ## 开发环境

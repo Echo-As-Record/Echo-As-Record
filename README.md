@@ -20,7 +20,7 @@ Core 提供注册、登录、会话、原始数据上传与下载、列表和详
 | 对接客户端 | [HTTP 规范](API-Standard.md) · [在线功能、我的授权与跨端验收](docs/development/dev0-2.md) · [UI 契约](contracts/ui/) |
 | 接入模块 | [Tenon 操作指南](docs/development/tenon.md) · [标准服务](docs/development/role-services.md) · [处理任务](docs/development/live-tasks.md) · [应用网关](docs/development/apps.md) |
 | 开发功能包 | [模块作者指南](docs/developer/README.md) · [修改第一个处理器](docs/developer/getting-started.md) · [开发应用](docs/developer/app.md) · [检查源码包](docs/developer/testing.md) |
-| 贡献代码 | [Core](src/ear_core/) · [清单](package.toml) · [兼容装配工具](tools/tenon_packages.py) · [本地检查和 CI](CONTRIBUTING.md#提交前验收) · [术语](docs/glossary.md) |
+| 贡献代码 | [Core](src/ear_core/) · [清单](package.toml) · [本地检查和 CI](CONTRIBUTING.md#提交前验收) · [术语](docs/glossary.md) |
 
 ## 先跑一次完整验收
 
@@ -34,7 +34,7 @@ uv run --locked python -m tests.integration.server
 
 ### 可选：真实 Tenon 双模块验收
 
-按[复现说明](docs/development/tenon.md#复现)准备固定修订的宿主并设置 `TENON`。在仓库根执行：
+按[复现说明](docs/development/tenon.md#复现)准备固定修订的宿主并设置 `TENON`。以下处理器和应用联调均从受信的仓库根直接安装 Core 并[预热](docs/development/tenon.md#首次启动与预热)，首次可能需要联网。在仓库根执行：
 
 ```sh
 uv run --locked python -m tests.integration.tenon --tenon "${TENON:?请指定宿主二进制绝对路径}"

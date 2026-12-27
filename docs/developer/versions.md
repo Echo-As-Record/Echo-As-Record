@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | [Ear Core](../../package.toml) | 0.11.0 · 与本文同一提交 | 模块准入、任务与应用调用，HTTP `dev0-2` |
 | [Tenon Host](https://github.com/Echo-As-Record/tenon-host) | 取下方 SDK 的锁定提交 | 清单格式 1，进程协议 1.0，支持源码白名单、模块启动时限和 Git 来源 |
-| [官方模板](https://github.com/Echo-As-Record/ear-package-template/tree/d477477c0418c05d0a495decd06ddf75a17d9c8b) | `example.samples` 0.2.0 | 三个只用 Python 3.14.8 标准库的模块，直接从源码安装 |
+| [官方模板](https://github.com/Echo-As-Record/ear-package-template/tree/1fd7a930cc17b1905faa8ccaec031ddc4d112bd9) | `example.samples` 0.2.0 | 三个只用 Python 3.14.8 标准库的模块，递归交付 `modules/`，从两个源码根联调 |
 
 [Core 的依赖声明](../../pyproject.toml)中 `tool.uv.sources.tenon-module-sdk.rev` 是构建宿主时使用的完整修订。[验收步骤](testing.md#准备配套工具)直接读取这个值。复现时将 `TEMPLATE_REV` 设为表中官方模板链接末尾的完整提交号。下文指向 `dev` 的代码链接只用于导航，应在本地核对同一修订。模块作者可以直接实现协议，不必安装 SDK，也不必使用 Python。
 

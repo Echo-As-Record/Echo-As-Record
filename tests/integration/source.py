@@ -1,15 +1,52 @@
-"""在独立 Tenon 根检查受信检出的源码交付与冷缓存预热；不启动 Core。"""
+"""联调只安装受信的源码根；预热模块缓存，不生成中间包。"""
 
 import argparse
+import os
+import re
+import shlex
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from tests.integration.tenon import CORE, ROOT_DIR, install
+CORE = "ear.core.main"
+ROOT_DIR = Path(__file__).resolve().parents[2]
 
 
-def install_source(binary: Path, root: Path) -> Path:
+def sdk_probe(folder: Path, script: str) -> None:
+    """合成探针使用测试环境锁定的 SDK，不复制或打包 Core。"""
+    entry = folder / "run"
+    entry.write_text(
+        f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -IBu {shlex.quote(script)}\n"
+    )
+    entry.chmod(0o700)
+
+
+def install(cli: list[str], package: Path) -> None:
+    # 仅用于本仓受信源码和合成夹具，不代替对外部软件包的审批。
+    report = subprocess.check_output(
+        [*cli, "inspect", str(package)], text=True, timeout=15
+    )
+    (fingerprint,) = re.findall(
+        r"^fingerprint=(sha256-v1:[a-f0-9]{64})$", report, re.MULTILINE
+    )
+    subprocess.run(
+        [
+            *cli,
+            "install",
+            str(package),
+            "--approve",
+            "--expected-fingerprint",
+            fingerprint,
+        ],
+        check=True,
+        timeout=15,
+        stdout=subprocess.DEVNULL,
+    )
+
+
+def install_core(binary: Path, root: Path) -> None:
     install([str(binary), "--root", str(root)], ROOT_DIR)
     (program,) = (root / "packages/ear.core").iterdir()
     manifest = tomllib.loads((ROOT_DIR / "package.toml").read_text())
@@ -28,23 +65,34 @@ def install_source(binary: Path, root: Path) -> Path:
     for name in expected:
         assert (program / name).read_bytes() == (ROOT_DIR / name).read_bytes(), name
 
-    return program
+    prewarm(program, root)
 
 
 def prewarm(program: Path, root: Path) -> None:
     cache = root / "cache" / CORE
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     env = {"TENON_MODULE_CACHE": str(cache)}
+    # 只有管理员预热本仓 Core 可以使用显式 HTTPS 代理，不能传给待验收模块。
+    warm_env = env.copy()
+    if proxy := os.environ.get("HTTPS_PROXY"):
+        warm_env["HTTPS_PROXY"] = proxy
     output = subprocess.check_output(
-        ["./run", "--prewarm"], cwd=program, env=env, timeout=300
+        ["./run", "--prewarm"],
+        cwd=program,
+        env=warm_env,
+        stdin=subprocess.DEVNULL,
+        timeout=300,
     )
     assert not output, "stdout 只用于模块协议"
     probe = """
 import sys
 from pathlib import Path
 import tenon_sdk
-from src.ear_core import tenon
-assert Path(tenon.__file__).resolve().is_relative_to(Path.cwd())
+from src import tenon_rpc
+from src.ear_core import database, server, tenon
+for module in (database, server, tenon, tenon_rpc):
+    assert Path(module.__file__).resolve().is_relative_to(Path.cwd())
+assert '/info' in server.app.openapi()['paths']
 assert Path(tenon_sdk.__file__).resolve().is_relative_to(Path(sys.prefix))
 """
     subprocess.run(
@@ -62,4 +110,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
-        prewarm(install_source(args.tenon, root), root)
+        install_core(args.tenon, root)

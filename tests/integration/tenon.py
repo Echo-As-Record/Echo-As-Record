@@ -4,7 +4,6 @@ import argparse
 import json
 import os
 import queue
-import re
 import shutil
 import socket
 import subprocess
@@ -21,14 +20,11 @@ import httpx2
 from tenon_sdk import Frame
 
 from tests.integration.server import postgres, processor_access
+from tests.integration.source import CORE, ROOT_DIR, install, install_core
 from tests.support import new_test_database
 from tests.test_auth import ACCOUNT, CREDENTIALS, bearer
 from tests.test_raw_api import capture
-from tools.tenon_packages import build
 
-ROOT_DIR = Path(__file__).resolve().parents[2]
-
-CORE = "ear.core.main"
 PROCESSOR = "lab.sample.main"
 API = "/api/dev0-2"
 SERVICE = "ear.processor"
@@ -48,29 +44,6 @@ def initialize(config: Path) -> str:
         timeout=15,
     )
     return str(UUID(output.strip().split("：")[-1]))
-
-
-def install(cli: list[str], package: Path) -> None:
-    # 只对当前隔离测试的临时成品自动批准，不适用于实际部署。
-    report = subprocess.check_output(
-        [*cli, "inspect", str(package)], text=True, timeout=15
-    )
-    (fingerprint,) = re.findall(
-        r"^fingerprint=(sha256-v1:[a-f0-9]{64})$", report, re.MULTILINE
-    )
-    subprocess.run(
-        [
-            *cli,
-            "install",
-            str(package),
-            "--approve",
-            "--expected-fingerprint",
-            fingerprint,
-        ],
-        check=True,
-        timeout=15,
-        stdout=subprocess.DEVNULL,
-    )
 
 
 def account(client: httpx2.Client, name: str) -> Frame:
@@ -449,7 +422,6 @@ def core_only(cli: list[str], port: int, instance: str) -> None:
 
 
 def scenario(binary: Path, root: Path, socket_dir: Path, *, faults: bool) -> None:
-    packages = root / "packages"
     runtime = root / "runtime"
     cli = [str(binary), "--root", str(runtime)]
 
@@ -460,9 +432,7 @@ def scenario(binary: Path, root: Path, socket_dir: Path, *, faults: bool) -> Non
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     gate = root / "fault-gate"
-    build(packages)
-    assert {p.name for p in packages.iterdir()} == {"core"}
-    source = packages / "sample"
+    source = root / "sample"
     source.mkdir(mode=0o700)
     for file in ("package.toml", "main.py"):
         shutil.copy2(ROOT_DIR / "tests/fixtures/sample" / file, source / file)
@@ -500,7 +470,7 @@ def scenario(binary: Path, root: Path, socket_dir: Path, *, faults: bool) -> Non
     instance = initialize(config)
     installed: list[str] = []
     try:
-        install(cli, packages / "core")
+        install_core(binary, runtime)
         installed.append("ear.core")
         (runtime / "config" / f"{CORE}.toml").write_text(
             f"config_path = {json.dumps(str(config))}\n", encoding="utf-8"

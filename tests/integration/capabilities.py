@@ -20,10 +20,10 @@ from src.ear_core.processing.capabilities import parse_description
 from src.ear_core.records.storage import read_format
 from src.tenon_rpc import Frame
 from tests.integration.server import postgres
-from tests.integration.tenon import CORE, ROOT_DIR, running
+from tests.integration.source import CORE, ROOT_DIR
+from tests.integration.tenon import running
 from tests.support import new_test_database
 from tests.test_auth import ACCOUNT, CREDENTIALS, bearer
-from tools.tenon_packages import CORE_FILES
 
 PREFIX = "/api/dev0-2"
 MODULES = PREFIX + "/modules"
@@ -61,15 +61,8 @@ optional = true
 def observer(target: Path) -> None:
     # 仅装配探测入口。使用与 Core 相同的适配层，不改写正常交付的清单或启动器。
     target.mkdir(mode=0o700)
-    for name in {
-        *CORE_FILES,
-        "src/ear_core/processing/capabilities.py",
-        "src/ear_core/processing/discovery.py",
-        "src/ear_core/processing/consents.py",
-    }:
-        dest = target / name
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ROOT_DIR / name, dest)
+    for folder in ("src", "contracts/ui"):
+        shutil.copytree(ROOT_DIR / folder, target / folder, symlinks=True)
     shutil.copyfile(
         ROOT_DIR / "tests/fixtures/description_consumer.py", target / "observer.py"
     )

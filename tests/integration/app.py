@@ -3,7 +3,6 @@
 import argparse
 import json
 import re
-import shlex
 import shutil
 import socket
 import subprocess
@@ -17,7 +16,8 @@ import httpx2
 
 from src.ear_core.modules.models import Object
 from tests.integration.server import postgres
-from tests.integration.tenon import API, CORE, Console, running
+from tests.integration.source import CORE, install, install_core, sdk_probe
+from tests.integration.tenon import API, Console, running
 from tests.support import new_test_database
 from tests.test_auth import ACCOUNT, CREDENTIALS, LOGIN, REGISTER, bearer
 from tests.test_raw_api import SAMPLE, capture
@@ -256,7 +256,7 @@ def exercise(
 
 
 def assemble(root: Path, name: str, service: str) -> None:
-    source = root / "packages" / name
+    source = root / name
     shutil.copytree(PROBE, source, ignore=shutil.ignore_patterns("__pycache__"))
     for file in (source / "package.toml", source / "probe.page.json"):
         file.write_text(
@@ -264,13 +264,7 @@ def assemble(root: Path, name: str, service: str) -> None:
             .replace('id = "probe"', f'id = "{name}"')
             .replace("lab.probe", service)
         )
-    for name_in_core in ("tenon_sdk.py", "TENON-LICENSE"):
-        shutil.copyfile(root / "packages/core" / name_in_core, source / name_in_core)
-    runner = source / "run"
-    runner.write_text(
-        f'#!/bin/sh\ncd -- "${{0%/*}}" || exit 1\nexec {shlex.quote(sys.executable)} -B -E -S -u ./probe.py\n'
-    )
-    runner.chmod(0o700)
+    sdk_probe(source, "./probe.py")
 
 
 def online(
@@ -306,13 +300,7 @@ def wait_apps(client: httpx2.Client, count: int = 1) -> list[Object]:
 
 
 def scenario(binary: Path, root: Path, dsn: str) -> None:
-    packages = root / "packages"
     runtime = root / "runtime"
-    subprocess.run(
-        [sys.executable, "-EBs", "-m", "tools.tenon_packages", packages],
-        check=True,
-        timeout=30,
-    )
     assemble(root, "probe", "lab.probe")
     cli = [str(binary), "--root", str(runtime)]
 
@@ -334,25 +322,12 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
     )
     instance = str(UUID(initialized.strip().split("：")[-1]))
 
-    def install(folder: Path) -> None:
-        report = subprocess.check_output(
-            [*cli, "inspect", folder], text=True, timeout=15
-        )
-        (fingerprint,) = re.findall(
-            r"^fingerprint=(sha256-v1:[a-f0-9]{64})$", report, re.MULTILINE
-        )
-        manage(
-            "install", str(folder), "--approve", "--expected-fingerprint", fingerprint
-        )
-
     installed: list[str] = []
     try:
-        for folder, package in (
-            ("core", "ear.core"),
-            ("probe", "lab.probe"),
-        ):
-            install(packages / folder)
-            installed.append(package)
+        install_core(binary, runtime)
+        installed.append("ear.core")
+        install(cli, root / "probe")
+        installed.append("lab.probe")
         (runtime / "config" / f"{CORE}.toml").write_text(
             f"config_path = {json.dumps(str(config))}\n", encoding="utf-8"
         )
@@ -412,7 +387,7 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
             novel = "lab.new_" + uuid7().hex
             for name, svc in (("late", novel), ("parallel", "lab.probe")):
                 assemble(root, name, svc)
-                install(packages / name)
+                install(cli, root / name)
                 installed.append("lab." + name)
                 module = f"lab.{name}.main"
                 manage("grant", module, "consume", "ear.context")
