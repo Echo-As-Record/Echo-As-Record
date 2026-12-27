@@ -2,12 +2,13 @@
 
 import asyncio
 import json
+import os
 from pathlib import Path
 from unittest.mock import MagicMock
 from uuid import uuid7
 
 from fastapi.testclient import TestClient
-from tenon_sdk import Binding
+from tenon_sdk import Binding, Pipe
 
 from src.eupho_core.common import API_PREFIX
 from src.eupho_core.config import AuthConfig
@@ -85,10 +86,15 @@ def make_lane(db: Database, runtime: Path) -> LiveLane:
     )
 
 
+def pipe_pair() -> tuple[Pipe, Pipe]:
+    read_fd, write_fd = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+    return Pipe("p1", read_fd, False), Pipe("p1", write_fd, True)
+
+
 def rpc(method: str, args: Frame, instance: str = "current") -> Frame:
     return {
         "service": TASK_SERVICE,
-        "version": "3.0",
+        "version": "4.0",
         "method": method,
         "caller": {"module": NAME, "instance": instance},
         "arguments": args,

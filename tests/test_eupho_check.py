@@ -67,6 +67,48 @@ class ModuleCheckerTests(TestCase):
                     }
                 )
 
+    def test_only_processors_require_pipe_and_task_context_four(self) -> None:
+        for pipe, version in ((False, "4.0"), (True, "3.0")):
+            with (
+                self.subTest(pipe=pipe, version=version),
+                self.assertRaises(ValueError),
+            ):
+                check.targets(
+                    {
+                        "package": {"namespace": "lab", "id": "test"},
+                        "modules": [
+                            {
+                                "id": "main",
+                                "provides": {"eupho.processor": ["2.0"]},
+                                "pipe": pipe,
+                                "requires": [
+                                    {
+                                        "service": "eupho.task_context",
+                                        "version": version,
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                )
+        self.assertEqual(
+            check.targets(
+                {
+                    "package": {"namespace": "lab", "id": "test"},
+                    "modules": [
+                        {
+                            "id": "main",
+                            "provides": {"eupho.app": ["2.0"]},
+                            "requires": [
+                                {"service": "eupho.context", "version": "3.0"}
+                            ],
+                        }
+                    ],
+                }
+            )[0].context,
+            "eupho.context",
+        )
+
     def test_source_startup_budget_is_per_module(self) -> None:
         app = {"provides": {"eupho.app": ["2.0"]}}
         first, second = check.targets(

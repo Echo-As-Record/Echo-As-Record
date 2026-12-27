@@ -1,8 +1,7 @@
-"""转写受控原件流回归。套接字测试不依赖 Docker，数据库用例复用隔离上传夹具。"""
+"""转写受控原件流回归。匿名管道测试不依赖 Docker，数据库用例复用隔离上传夹具。"""
 
 import asyncio
 import io
-import socket
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -27,6 +26,7 @@ from tests.live_support import (
     candidate,
     make_lane,
     metadata,
+    pipe_pair,
     rpc,
 )
 
@@ -69,6 +69,12 @@ class StreamTest(IsolatedAsyncioTestCase):
         lane.active = self.attempt
         self.addAsyncCleanup(self.attempt.close)
         self.allowed = True
+        self.reader, self.writer = pipe_pair()
+        self.addCleanup(self.reader.close)
+        self.addCleanup(self.writer.close)
+        self.accept = self.enterContext(
+            patch.object(self.link, "accept_pipe", return_value=self.writer)
+        )
 
         def authorize(*_args: object) -> bool:
             return self.allowed
@@ -100,28 +106,16 @@ class StreamTest(IsolatedAsyncioTestCase):
         self.attempt.started.set()
 
     async def issue(self) -> Frame:
-        return await self.invoke("open", self.auth)
+        return await self.invoke("open", self.auth | {"pipe_id": "p1"})
 
     async def redeem(self, channel: Frame) -> bytes:
-        peer, other = socket.socketpair()
-        loop = asyncio.get_running_loop()
-        with peer, other:
-            peer.setblocking(False)
-            other.setblocking(False)
-
-            async def server():
-                try:
-                    await self.attempt.deliver(peer, self.stream)
-                finally:
-                    peer.shutdown(socket.SHUT_WR)
-
-            async with asyncio.TaskGroup() as tasks:
-                tasks.create_task(server())
-                await loop.sock_sendall(other, bytes.fromhex(channel["key"]))
-                chunks: list[bytes] = []
-                while data := await loop.sock_recv(other, 65536):
-                    chunks.append(data)
-            return b"".join(chunks)
+        self.assertEqual(channel, {"size": len(self.data)})
+        chunks: list[bytes] = []
+        async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+            tasks.create_task(self.attempt.deliver(self.stream))
+            while data := await self.reader.read(11713):
+                chunks.append(data)
+        return b"".join(chunks)
 
     def receipt(self) -> Frame:
         return self.auth | {
@@ -135,6 +129,8 @@ class StreamTest(IsolatedAsyncioTestCase):
     async def test_reject_foreign_handle_instance_binding_and_selector(self) -> None:
         await self.open()
         for extra in (
+            {"pipe_id": ""},
+            {"pipe_id": 1},
             {"offset": 0},
             {"user_id": 1},
             {"raw_data_id": str(uuid7())},
@@ -142,7 +138,8 @@ class StreamTest(IsolatedAsyncioTestCase):
             {"handle": "fake"},
         ):
             with self.assertRaises(Rejected):
-                await self.invoke("open", self.auth | extra)
+                await self.invoke("open", self.auth | {"pipe_id": "p1"} | extra)
+        self.accept.assert_not_awaited()
         self.assertIsNone(self.attempt.instance)
         await self.redeem(await self.issue())
         with self.assertRaises(Rejected):
@@ -156,7 +153,13 @@ class StreamTest(IsolatedAsyncioTestCase):
         channel = await self.issue()
         with self.assertRaises(Rejected):
             await self.issue()
-        self.assertEqual(await self.redeem(channel | {"key": "00" * 32}), b"")
+        self.accept.assert_awaited_once_with(
+            "p1",
+            caller={"module": NAME, "instance": "current"},
+            service=TASK_SERVICE,
+            version="4.0",
+            direction="receive",
+        )
         self.assertEqual(channel["size"], len(self.data))
         with (
             patch.object(self.stream, "read", wraps=self.stream.read) as reads,
@@ -187,7 +190,7 @@ class StreamTest(IsolatedAsyncioTestCase):
         await self.redeem(await self.issue())
         request: Frame = {
             "service": TASK_SERVICE,
-            "version": "3.0",
+            "version": "4.0",
             "method": "complete",
             "caller": {"module": NAME, "instance": "current"},
             "arguments": self.receipt(),
@@ -219,19 +222,31 @@ class StreamTest(IsolatedAsyncioTestCase):
         self.assertTrue(ctx.started.is_set())
         self.assertIsNone(ctx.instance)
 
-    async def test_unredeemed_channel_expires_while_processor_is_silent(self) -> None:
-        ctx = self.attempt
-        with (
-            patch.object(self.link, "call", return_value={"accepted": True}),
-            patch("src.eupho_core.processing.context.OPEN_TIMEOUT", 0.1),
-        ):
-            async with asyncio.timeout(2), asyncio.TaskGroup() as group:
-                group.create_task(ctx.transfer(self.stream))
-                await ctx.started.wait()
-                await self.issue()
-        self.assertEqual(ctx.failure, "interrupted")
-        self.assertFalse(ctx.current())
-        self.assertEqual(ctx.position, 0)
+    async def test_failed_accept_aborts_and_cannot_reopen(self) -> None:
+        await self.open()
+        self.accept.side_effect = ValueError("wrong pipe identity or direction")
+        with self.assertRaises(Rejected):
+            await self.issue()
+        self.assertEqual(self.attempt.failure, "interrupted")
+        self.assertIsNone(self.attempt.instance)
+        with self.assertRaises(Rejected):
+            await self.issue()
+        self.accept.assert_awaited_once()
+
+    async def test_lost_binding_during_accept_closes_late_endpoint(self) -> None:
+        await self.open()
+
+        def invalidate(*args: object, **kwargs: object):
+            self.link.refresh(
+                {"service": "eupho.processor", "revision": 2, "bindings": []}
+            )
+            return self.writer
+
+        self.accept.side_effect = invalidate
+        with self.assertRaises(Rejected):
+            await self.issue()
+        self.assertEqual(await self.reader.read(1), b"")
+        self.assertEqual(self.stream.tell(), 0)
 
     async def test_retired_callbacks_never_pin_or_renew(self) -> None:
         await self.open()
@@ -288,14 +303,14 @@ class StreamTest(IsolatedAsyncioTestCase):
             with self.assertRaises((ValueError, TypeError)):
                 self.attempt.validate(self.result() | extra)
 
-    async def test_expired_key_does_not_start_stream(self) -> None:
+    async def test_cancelled_accept_cannot_retry(self) -> None:
         await self.open()
-        with patch("src.eupho_core.processing.context.OPEN_TIMEOUT", 0.03):
-            channel = await self.issue()
-        await asyncio.wait_for(self.attempt.done.wait(), 1)
-        self.assertEqual(await self.redeem(channel), b"")
-        self.assertFalse(self.attempt.current())
-        self.assertEqual(self.stream.tell(), 0)
+        self.accept.side_effect = asyncio.CancelledError
+        with self.assertRaises(asyncio.CancelledError):
+            await self.issue()
+        self.assertEqual(self.attempt.failure, "interrupted")
+        with self.assertRaises(Rejected):
+            await self.issue()
 
     async def test_expired_deadline_cannot_extend_lease(self) -> None:
         await self.open()
@@ -314,52 +329,39 @@ class StreamTest(IsolatedAsyncioTestCase):
 
     async def test_closed_peer_cannot_retry_channel(self) -> None:
         await self.open()
-        channel = await self.issue()
-        peer, other = socket.socketpair()
-        with peer, other:
-            peer.setblocking(False)
-            other.sendall(bytes.fromhex(channel["key"]))
-            other.close()
-            await self.attempt.deliver(peer, self.stream)
+        await self.issue()
+        self.reader.close()
+        await self.attempt.deliver(self.stream)
         self.assertEqual(self.attempt.position, 0)
-        self.assertEqual(await self.redeem(channel), b"")
+        with self.assertRaises(Rejected):
+            await self.issue()
         self.assertTrue(self.attempt.closed)
 
     async def test_slow_consumer_stalls_without_buffering_entire_file(self) -> None:
         await self.open()
-        channel = await self.issue()
-        peer, other = socket.socketpair()
-        with peer, other, patch("src.eupho_core.processing.context.BLOCK_TIMEOUT", 0.2):
-            peer.setblocking(False)
-            peer.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
-            other.sendall(bytes.fromhex(channel["key"]))
+        await self.issue()
+        with patch("src.eupho_core.processing.context.BLOCK_TIMEOUT", 0.2):
             async with asyncio.timeout(2):
-                await self.attempt.deliver(peer, self.stream)
-        self.assertLessEqual(self.stream.tell(), BLOCK_SIZE)
+                await self.attempt.deliver(self.stream)
+        self.assertLessEqual(self.stream.tell(), 2 * BLOCK_SIZE)
         self.assertEqual(self.attempt.failure, "interrupted")
-        self.assertIsNone(self.attempt.stream_key)
+        self.assertIsNone(self.attempt.pipe)
 
     async def test_midstream_disconnect_is_not_resumable(self) -> None:
         await self.open()
-        channel = await self.issue()
-        peer, other = socket.socketpair()
-        with peer, other:
-            peer.setblocking(False)
-            peer.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
-            other.setblocking(False)
-            other.sendall(bytes.fromhex(channel["key"]))
-            async with asyncio.timeout(2), asyncio.TaskGroup() as group:
-                group.create_task(self.attempt.deliver(peer, self.stream))
-                self.assertTrue(await asyncio.get_running_loop().sock_recv(other, 4096))
-                other.close()
+        await self.issue()
+        async with asyncio.timeout(2), asyncio.TaskGroup() as group:
+            group.create_task(self.attempt.deliver(self.stream))
+            self.assertTrue(await self.reader.read(4096))
+            self.reader.close()
         self.assertEqual(self.attempt.failure, "interrupted")
         self.assertLess(self.attempt.position, len(self.data))
-        self.assertEqual(await self.redeem(channel), b"")
-        for method, args in (("open", self.auth), ("complete", self.result())):
-            with self.assertRaises(Rejected):
-                await self.invoke(method, args)
+        with self.assertRaises(Rejected):
+            await self.issue()
+        with self.assertRaises(Rejected):
+            await self.invoke("complete", self.result())
 
-    async def test_only_one_concurrent_open_can_issue_a_key(self) -> None:
+    async def test_only_one_concurrent_open_can_accept(self) -> None:
         await self.open()
         results = await asyncio.gather(
             self.issue(), self.issue(), return_exceptions=True
@@ -368,7 +370,37 @@ class StreamTest(IsolatedAsyncioTestCase):
         (channel,) = (x for x in results if isinstance(x, dict))
         self.assertEqual(await self.redeem(channel), self.data)
 
-    async def test_single_connection_reads_whole_file_then_listener_closes(
+    async def test_transfer_cancellation_closes_blocked_writer(self) -> None:
+        ctx = self.attempt
+        with patch.object(self.link, "call", return_value={"accepted": True}):
+            async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+                transfer = tasks.create_task(ctx.transfer(self.stream))
+                await ctx.started.wait()
+                await self.issue()
+                self.assertTrue(await self.reader.read(1))
+                transfer.cancel()
+            self.assertTrue(transfer.cancelled())
+            self.assertIsNone(ctx.pipe)
+            self.assertEqual(ctx.failure, "interrupted")
+            self.assertLess(ctx.position, len(self.data))
+
+    async def test_delivery_check_failure_wakes_dispatch(self) -> None:
+        ctx = self.attempt
+        with (
+            patch.object(self.link, "call", return_value={"accepted": True}),
+            patch.object(
+                ctx, "authorized", side_effect=[True, RuntimeError("failed check")]
+            ),
+        ):
+            async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+                tasks.create_task(ctx.transfer(self.stream))
+                await ctx.started.wait()
+                await self.issue()
+                self.assertEqual(await self.reader.read(1), b"")
+        self.assertEqual(ctx.failure, "interrupted")
+        self.assertEqual(ctx.position, 0)
+
+    async def test_single_pipe_reads_whole_file_then_writer_closes(
         self,
     ) -> None:
         ctx = self.attempt
@@ -376,22 +408,13 @@ class StreamTest(IsolatedAsyncioTestCase):
             async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
                 tasks.create_task(ctx.transfer(self.stream))
                 await ctx.started.wait()
-                channel = await self.issue()
-                address = "\0" + channel["endpoint"]
-                reader, writer = await asyncio.open_unix_connection(address)
-                try:
-                    writer.write(bytes.fromhex(channel["key"]))
-                    await writer.drain()
-                    count = 0
-                    while part := await reader.read(11713):
-                        self.assertEqual(part, self.data[count : count + len(part)])
-                        count += len(part)
-                    self.assertEqual(count, len(self.data))
-                finally:
-                    writer.close()
-                    await writer.wait_closed()
-                with self.assertRaises(ConnectionRefusedError):
-                    await asyncio.open_unix_connection(address)
+                self.assertEqual(await self.issue(), {"size": len(self.data)})
+                count = 0
+                while part := await self.reader.read(11713):
+                    self.assertEqual(part, self.data[count : count + len(part)])
+                    count += len(part)
+                self.assertEqual(count, len(self.data))
+                self.assertIsNone(ctx.pipe)
                 with self.assertRaises(Rejected):
                     await self.issue()
                 self.assertEqual(
@@ -400,21 +423,13 @@ class StreamTest(IsolatedAsyncioTestCase):
 
     async def test_reject_is_not_blocked_by_backpressure(self) -> None:
         await self.open()
-        channel = await self.issue()
-        peer, other = socket.socketpair()
-        with peer, other:
-            peer.setblocking(False)
-            peer.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
-            other.setblocking(False)
-            other.sendall(bytes.fromhex(channel["key"]))
-            async with asyncio.timeout(2), asyncio.TaskGroup() as group:
-                group.create_task(self.attempt.deliver(peer, self.stream))
-                self.assertTrue(await asyncio.get_running_loop().sock_recv(other, 1024))
-                await self.invoke(
-                    "reject",
-                    self.auth | {"reason": "unsupported", "message": "无法解析"},
-                )
-                other.close()
+        await self.issue()
+        async with asyncio.timeout(2), asyncio.TaskGroup() as group:
+            group.create_task(self.attempt.deliver(self.stream))
+            self.assertTrue(await self.reader.read(1024))
+            await self.invoke(
+                "reject", self.auth | {"reason": "unsupported", "message": "无法解析"}
+            )
         self.assertIsNotNone(self.attempt.refusal)
         self.assertIsNone(self.attempt.failure)
         self.assertLess(self.attempt.position, len(self.data))

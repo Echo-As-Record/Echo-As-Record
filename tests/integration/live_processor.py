@@ -54,12 +54,13 @@ id="main"
 name="合成测量"
 version="1.0.0"
 protocol="1.0"
+pipe=true
 command=["./run"]
 [modules.provides]
 "eupho.processor"=["2.0"]
 [[modules.requires]]
 service="eupho.task_context"
-version="3.0"
+version="4.0"
 """)
     sdk_probe(root, "./main.py")
 
@@ -180,7 +181,7 @@ def exercise(root: Path, tenon: Path) -> None:
                 failed = wait(c, put(c, invalid), "failed")
                 assert failed["failure"] == "invalid-result" and not rows(c, failed)
             print(
-                "真实 3.0 通道：单流多块成功、账号隔离、错误回执、打回和部分结果回滚通过。",
+                "真实 4.0 通道：单流多块成功、账号隔离、错误回执、打回和部分结果回滚通过。",
                 flush=True,
             )
             data = rt / "data" / ID

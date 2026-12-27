@@ -1,4 +1,4 @@
-"""eupho.task_context 3.0：单次执行句柄、运行绑定与固定期限。"""
+"""eupho.task_context 4.0：单次执行句柄、运行绑定与固定期限。"""
 
 import time
 from collections.abc import Callable
@@ -44,7 +44,7 @@ class LiveContext(Transfer[Attempt]):
         except ValueError:
             self.abort("invalid-result")
             raise Rejected("invalid-result") from None
-        self._discard_key()
+        self._close_pipe()
         self.done.set()
         return {"received": True}
 

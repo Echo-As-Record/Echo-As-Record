@@ -36,7 +36,7 @@ tenon --root "$ROOT" upgrade --tracked eupho.core --approve --compatible --expec
 
 ### 首次启动与预热
 
-支持 Linux x86_64 和 aarch64。准备 POSIX sh、常用 GNU 工具（含 `sha256sum`、`mktemp`、`mv -T`）、`tar`、`gzip`、`flock` 和 Git。宿主从只读包根启动，清空继承环境，只传本模块独占的可写缓存绝对路径 `TENON_MODULE_CACHE`。`./run` 校验并解压随包 uv，按 Python 3.14.8 和 `uv.lock` 同步非开发依赖（含指定 Git 修订的 SDK），再运行 `src.eupho_core.tenon`。无需预装 uv、SDK 或保留开发环境；冷启动可能需要联网获取 Python、依赖和 SDK。每次启动共用 300000 毫秒，包括准备、初始化和就绪。
+支持 Linux x86_64 和 aarch64。准备 Bash、可访问的 `/proc/self/fd`、常用 GNU 工具（含 `sha256sum`、`mktemp`、`mv -T`）、`tar`、`gzip`、`flock` 和 Git。宿主从只读包根启动，清空继承环境，只传本模块独占的可写缓存绝对路径 `TENON_MODULE_CACHE`。`./run` 校验并解压随包 uv，按 Python 3.14.8 和 `uv.lock` 同步非开发依赖（含指定 Git 修订的 SDK），再运行 `src.eupho_core.tenon`。无需预装 uv、SDK 或保留开发环境；冷启动可能需要联网获取 Python、依赖和 SDK。每次启动共用 300000 毫秒，包括准备、初始化和就绪。
 
 Core 在模块缓存内核验并准备 [PostgreSQL 17.12 程序](../../src/eupho_core/pg_tools.py)。首次下载使用 [Zonky Embedded PostgreSQL Binaries](https://github.com/zonkyio/embedded-postgres-binaries) 的 Maven Central Linux `amd64` / `arm64v8` 17.12.0 制品，锁定来源、长度和 SHA-256。需 glibc、libstdc++、libgcc 和受信 HTTPS 根证书，无需 JVM。制品由运行环境下载，不打入 Git 包；遵守上游封装的 Apache-2.0、[PostgreSQL License](https://www.postgresql.org/about/licence/) 和所带库的许可证。缓存不含数据库文件，不能拿缓存恢复实例。
 
@@ -81,7 +81,7 @@ done
 | [processor](../../tests/integration/processor.py) | 同服务多个提供者、单流多块读取、逐条暂存、账号隔离、撤权及重启 |
 | [app](../../tests/integration/app.py) | 在线 App、受限页面、网关调用、权限与服务变体 |
 | [capabilities](../../tests/integration/capabilities.py) | 使用测试专用探针而非实际 Core，验证获准绑定、描述准入、角色冲突与离线撤权 |
-| [live_processor](../../tests/integration/live_processor.py) | 3.0 上下文、坏回执、打回、失联清理与同批次显式重试 |
+| [live_processor](../../tests/integration/live_processor.py) | 4.0 上下文和 Pipe、坏回执、打回、失联清理与同批次显式重试 |
 
 ## 模块作者验收
 
@@ -91,8 +91,8 @@ done
 
 | 模块 | 提供 | 消费 |
 |---|---|---|
-| [eupho.core.main](../../package.toml) | `eupho.task_context` 3.0、`eupho.context` 3.0 | `eupho.processor` 2.0、`eupho.app` 2.0、`eupho.collector` 1.0，均可选 |
-| 短文本模板、[声音处理器](https://github.com/eupho-project/eupho-audio/tree/dev) | `eupho.processor` 2.0 | `eupho.task_context` 3.0，必要 |
+| [eupho.core.main](../../package.toml) | `eupho.task_context` 4.0、`eupho.context` 3.0 | `eupho.processor` 2.0、`eupho.app` 2.0、`eupho.collector` 1.0，均可选 |
+| 短文本模板、[声音处理器](https://github.com/eupho-project/eupho-audio/tree/dev) | `eupho.processor` 2.0 | `eupho.task_context` 4.0，必要 |
 | 普通应用，仅操作自己的分区 | `eupho.app` 2.0 | 不依赖 Core 反向服务 |
 | 需读取记录的应用，如[合成探针](../../tests/fixtures/app/package.toml) | `eupho.app` 2.0 | `eupho.context` 3.0，用于受保护调用 |
 
@@ -102,7 +102,7 @@ Core 不等功能包 Ready 才启动。服务许可只决定宿主能否路由�
 
 ## 装配和授权示例
 
-用[配套模板](../developer/versions.md)的未改动版本演练。一次安装 `example.samples`，先只启用处理器 `example.samples.text_count`，同包的两个应用不会自动运行或继承授权。在新根按[首次安装](../../README.md#启用真实账号和存储)准备合成管理员配置，`EUPHO_CONFIG` 指向权限为 0600 的临时配置文件，不能使用真实凭据。沿用上节的 `TENON`；设置 `TEMPLATE` 为模板检出绝对路径，将 `TEMPLATE_REV` 设为[版本表](../developer/versions.md)中模板链接的完整提交并完成审阅，`EUPHO_CONFIG` 不要放进交付目录。
+用[配套模板](../developer/versions.md)的未改动版本演练。一次安装 `example.samples`，先只启用处理器 `example.samples.text_count`，同包的两个应用不会自动运行或继承授权。在新根按[首次安装](../../README.md#启用真实账号和存储)准备合成管理员配置，`EUPHO_CONFIG` 指向权限为 0600 的临时配置文件，不能使用真实凭据。沿用上节的 `TENON`；设置 `TEMPLATE` 为模板检出绝对路径，将 `TEMPLATE_REV` 设为符合[版本表](../developer/versions.md)的模板完整提交并完成审阅，`EUPHO_CONFIG` 不要放进交付目录。
 
 在同一个终端分段执行。分别检查两个仓库根的清单、程序、权限和指纹：
 
@@ -172,7 +172,9 @@ Core → Processor : eupho.processor.describe({})，准入后才进入在线目�
 HTTP 首次收件     : 原件元数据、基础记录和符合条件的任务同事务提交
 Core → Processor : start({handle,input})，input 仅含本次原件的必要元数据
 Processor → Core : 回复 start {accepted:true}；后续回调独立执行，无需轮询和续租
-Processor → Core : 非空原件 open({handle})，单次连接顺序读完，核对长度与 EOF
+Processor → Tenon: 非空原件用任务绑定创建 receive Pipe，保留读端
+Processor → Core : open({handle,pipe_id})，Core 核验并领取写端，回复 {size}
+Core → Processor : Pipe 顺序写入，处理器核对长度、摘要和 EOF
 Processor → Core : 每条 emit({handle,record})，逐条等确认；允许零条
 Processor → Core : complete({handle,size,sha256})、reject 或 fail
 Core → PostgreSQL: 复核尝试、绑定、期限和授权快照，提交终态；成功才整批发布记录

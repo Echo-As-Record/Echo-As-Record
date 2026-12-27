@@ -41,9 +41,10 @@ version = "0.0.1"
 id = "main"
 version = "0.0.1"
 protocol = "1.0"
+pipe = true
 command = ["./run"]
 [modules.provides]
-"eupho.task_context" = ["3.0"]
+"eupho.task_context" = ["4.0"]
 [[modules.requires]]
 service = "eupho.processor"
 version = "2.0"

@@ -182,15 +182,16 @@ class LinkTest(unittest.IsolatedAsyncioTestCase):
         core.runtime.lanes["lab.sample.main"] = lane
         params: Frame = {
             "service": TASK_SERVICE,
-            "version": "3.0",
+            "version": "4.0",
             "method": "open",
             "caller": {"module": "lab.sample.main", "instance": "one"},
-            "arguments": {"handle": "test"},
+            "arguments": {"handle": "test", "pipe_id": "p1"},
         }
         for bad in (
             params | {"version": "1.0"},
             params | {"version": "1.1"},
             params | {"version": "2.0"},
+            params | {"version": "3.0"},
             params | {"service": "lab.processing"},
             params | {"service": "lab.other_input"},
             params | {"caller": {"module": "wrong.module.main", "instance": "one"}},

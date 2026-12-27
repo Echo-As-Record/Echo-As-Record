@@ -50,12 +50,13 @@ id = "main"
 name = "合成摘要"
 version = "1.0.0"
 protocol = "1.0"
+pipe = true
 command = ["./run"]
 [modules.provides]
 "eupho.processor" = ["2.0"]
 [[modules.requires]]
 service = "eupho.task_context"
-version = "3.0"
+version = "4.0"
 optional = false
 ''')
     return source
