@@ -95,11 +95,11 @@ def _record_request(
             ),
         ).fetchone()
     else:
-        # v4 历史没有运行标记；不能给旧批次推断一次新资格。重试保留累计次数。
+        # 重试保留累计次数，并绑定本次运行。
         row = conn.execute(
             """UPDATE processing_tasks t SET status='queued',failure=NULL,run_id=%s,updated_at=clock_timestamp()
                WHERE user_id=%s AND id=%s AND raw_data_id=%s AND processor=%s AND processor_version=%s
-               AND policy_revision=%s AND run_id IS NOT NULL AND status='failed' AND NOT EXISTS (
+               AND policy_revision=%s AND status='failed' AND NOT EXISTS (
                    SELECT 1 FROM processing_tasks a WHERE a.user_id=t.user_id AND a.raw_data_id=t.raw_data_id
                    AND a.processor=t.processor AND a.status IN ('queued','running')) RETURNING *""",
             (

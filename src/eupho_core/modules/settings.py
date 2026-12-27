@@ -288,7 +288,7 @@ def personal_settings(
             # 与对应角色准入互斥；首写没有设置行，按账号串行。无需锁授权或任务。
             conn.execute(
                 "SELECT pg_advisory_xact_lock_shared(hashtext(%s),hashtext(%s))",
-                (f"ear.{target.role}", name),
+                (f"eupho.{target.role}", name),
             )
             if not conn.execute(
                 "SELECT 1 FROM users WHERE id=%s FOR NO KEY UPDATE", (user,)

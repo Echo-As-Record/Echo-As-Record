@@ -1,4 +1,4 @@
--- v5 只持久化业务身份、用户分区与授权上限，不保存在线服务或交付凭据。
+-- 只持久化业务身份、用户分区与授权上限，不保存在线服务或交付凭据。
 CREATE TABLE module_roles (
     module_id text PRIMARY KEY,
     role text NOT NULL CHECK (role IN ('app','processor'))

@@ -1,4 +1,4 @@
--- v5 新库：处理器授权、任务与回执。升级旧表时保留历史批次的空 run_id。
+-- 处理器授权、任务与回执。每个批次都属于一次运行。
 CREATE TABLE processor_access (
     user_id bigint NOT NULL REFERENCES users,
     processor text NOT NULL,
@@ -24,13 +24,13 @@ CREATE TABLE processing_tasks (
     failure text,
     created_at timestamptz NOT NULL DEFAULT statement_timestamp(),
     updated_at timestamptz NOT NULL DEFAULT statement_timestamp(),
-    run_id uuid,
+    run_id uuid NOT NULL,
     rejection_reason text,
     rejection_message text,
     CONSTRAINT processing_tasks_rejection_check CHECK (
         (status='rejected') = (rejection_reason IS NOT NULL) AND
         (status='rejected') = (rejection_message IS NOT NULL) AND
-        (status<>'rejected' OR (run_id IS NOT NULL AND attempts>0
+        (status<>'rejected' OR (attempts>0
             AND length(rejection_reason) BETWEEN 1 AND 64
             AND length(rejection_message) BETWEEN 1 AND 256))),
     PRIMARY KEY (user_id, id),
@@ -45,7 +45,7 @@ CREATE UNIQUE INDEX one_active_processing ON processing_tasks (user_id, raw_data
 CREATE INDEX processing_next ON processing_tasks (created_at, id) WHERE status IN ('queued','running');
 CREATE INDEX processing_source ON processing_tasks (user_id, raw_data_id, processor, created_at, id);
 CREATE INDEX processing_live_queue ON processing_tasks (run_id,created_at,id)
-    WHERE run_id IS NOT NULL AND status IN ('queued','running');
+    WHERE status IN ('queued','running');
 
 -- 手工重新处理与失败重试都可重放同一请求，但不得重新产生副作用。
 CREATE TABLE processing_requests (

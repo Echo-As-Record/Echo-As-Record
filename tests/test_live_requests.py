@@ -282,7 +282,7 @@ class LiveRequestTest(support.DatabaseTest):
         self.assertEqual(replacement.retire(self.db), 1)
         self.assertEqual(self.counts(), (1, 2))
 
-    def test_legacy_receipt_and_mismatched_failures_cannot_be_retried(self) -> None:
+    def test_stale_receipt_and_mismatched_failures_cannot_be_retried(self) -> None:
         old = request(self.revision)
         with self.db.connect() as conn:
             (policy,) = conn.execute(
@@ -292,7 +292,7 @@ class LiveRequestTest(support.DatabaseTest):
             version = self.original.processor.version
             legacy, changed, stale = uuid7(), uuid7(), uuid7()
             for task_id, run_id, software, revision in (
-                (legacy, None, version, saved),
+                (legacy, uuid7(), version, saved),
                 (changed, self.original.id, "0.1.0", saved),
                 (stale, self.original.id, version, uuid7()),
             ):
@@ -313,7 +313,7 @@ class LiveRequestTest(support.DatabaseTest):
             "failed",
         )
         self.assertEqual(self.post(old).status_code, 409)
-        for task_id in (legacy, changed, stale):
+        for task_id in (changed, stale):
             self.assertEqual(
                 self.post(request(self.revision, str(task_id))).status_code, 409
             )

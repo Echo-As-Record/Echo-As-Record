@@ -193,7 +193,7 @@ class StreamTest(IsolatedAsyncioTestCase):
             "arguments": self.receipt(),
         }
         for wrong in (
-            {"service": "ear.processing"},
+            {"service": "lab.processing"},
             {"caller": {"module": "lab.other.main", "instance": "current"}},
         ):
             with self.assertRaises(Rejected):

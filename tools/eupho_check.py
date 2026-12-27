@@ -16,7 +16,6 @@ from tempfile import TemporaryDirectory
 import httpx2
 from tenon_sdk import Frame
 
-from src.eupho_core.processing.registry import RETIRED
 from tests.integration.app import access, envelope, page_for, post
 from tests.integration.server import postgres, processor_access
 from tests.integration.source import CORE, install_core
@@ -45,7 +44,7 @@ def targets(manifest: Frame) -> list[Target]:
         )
         if not roles:
             continue
-        if len(roles) != 1 or name == CORE or name in RETIRED:
+        if len(roles) != 1 or name == CORE:
             raise ValueError(f"{name}: 角色冲突或身份保留")
         service = roles.pop()
         if service == "eupho.collector" or "2.0" not in provides[service]:

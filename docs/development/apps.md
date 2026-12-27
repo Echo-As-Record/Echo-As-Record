@@ -13,7 +13,7 @@
 
 只有需要向 Core 请求受保护能力的应用才增加相应依赖和服务许可。例如，[网关测试应用](../../tests/fixtures/app/package.toml)还消费 `eupho.context` 3.0，演示读取和短期委派。Tenon 服务许可决定能否路由，用户授权和方法声明决定能否访问数据。它们都不能替代进程或文件系统隔离。
 
-**从旧包迁移**：Core 自 0.10.0 起使用新的应用服务主版本。`ear.app` 1.x 的 `call({user_context})` 和 `ear.context` 2.x 的 `resolve` 不再提供；不能只改版本号。更新接收逻辑、清单和服务许可，保留原 Module ID 和私有数据。新旧 Core、App 需按配套版本验收；旧客户端基础数据兼容开关不提供 App 协议转换。Core 0.12.0 的服务改名另需[显式升级到 v7](../../README.md#已有重写库的显式升级)，不改变现有 HTTP 调用信封。
+**实例与分区。** 在同一实例内，重新准入时按原账号和 Module ID 核对角色、私有分区和授权上限。[独立重建](../../README.md#备份重建与回退)后即使 Module ID 相同，也不继承旧分区、启用状态、授权或设置。`legacy_data_api` 只控制客户端基础数据入口，不转换应用协议。
 
 ## 从绑定到在线目录
 
@@ -30,7 +30,7 @@
 
 参见 [页面 Schema](../../contracts/ui/page.schema.json)、[HTTP 调用 Schema](../../contracts/ui/call.schema.json)、[语义校验](../../src/eupho_core/gateway/ui.py)和[探针页面](../../tests/fixtures/app/probe.page.json)。
 
-[目录](../../src/eupho_core/modules/catalog.py)核验角色和历史授权上限，提交时确认绑定仍然有效。`app_revision` 是[契约指纹](../../src/eupho_core/modules/description.py)，对象键排序，数组保留顺序，图标按解码字节统一编码；实例、绑定和个人授权不参与。每次准入另建独立运行代，换绑或短暂角色冲突后，旧句柄和在途响应不能归入新的运行代，即使契约指纹未变。
+[目录](../../src/eupho_core/modules/catalog.py)核验角色和历史授权上限，提交时确认绑定仍然有效。`app_revision` 是[契约指纹](../../src/eupho_core/modules/description.py)，计算时使用 `eupho.app.revision.v1` 加一个零字节作为前缀，对象键排序，数组保留顺序，图标按解码字节统一编码；实例、绑定和个人授权不参与。每次准入另建独立运行代，换绑或短暂角色冲突后，旧句柄和在途响应不能归入新的运行代，即使契约指纹未变。
 
 设置声明参与 `app_revision`，用户修改自己的设置不会改变应用指纹或授权修订。未声明设置的应用维持原指纹计算与调用形式。
 

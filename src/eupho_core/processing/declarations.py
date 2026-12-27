@@ -1,4 +1,4 @@
-"""服务输入、输出与格式规则；旧版特有字段只供 v4 授权迁移验证。"""
+"""处理器输入、输出与格式规则。"""
 
 import re
 from typing import Annotated, Any, Literal, Self
@@ -17,9 +17,6 @@ from ..records.formats import validate_format
 
 _LIMIT = 128
 _SEGMENT = TypeAdapter(DataType)
-# 旧快照中的保留服务仅用于历史数据校验。
-_CORE_SERVICES = {"ear.context", "ear.processing", "ear.speech_input"}
-STATIC_SERVICES = _CORE_SERVICES | {"ear.task_context"}
 
 
 def _service(value: str) -> str:
@@ -39,24 +36,8 @@ def _pair(value: str) -> str:
     return value
 
 
-def _software(value: str) -> str:
-    # Tenon 的包和模块分别使用 SemVer，三个核心数字为 u64。
-    match = re.fullmatch(
-        r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
-        r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
-        r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?",
-        value,
-    )
-    if not match or any(int(match[i]) >= 2**64 for i in (1, 2, 3)):
-        raise ValueError("软件版本必须是有效的 SemVer")
-    if match[4] and any(re.fullmatch("0[0-9]+", part) for part in match[4].split(".")):
-        raise ValueError("数字预发布标识不能有前导零")
-    return value
-
-
 _Service = Annotated[str, AfterValidator(_service)]
 _ServiceVersion = Annotated[str, AfterValidator(_pair)]
-_SoftwareVersion = Annotated[str, Field(max_length=128), AfterValidator(_software)]
 
 
 class _Strict(BaseModel):
@@ -146,30 +127,6 @@ class ProcessorSpec(_Strict):
         )
 
 
-class V4ProcessorSpec(ProcessorSpec):
-    """只验证旧库中的快照，不参与运行时 describe、服务选取和任务交付。"""
-
-    task_protocol: Literal["1.0", "1.1"] | None = None
-    proof_binding: Literal["package-v1"] | None = None
-    context_fields: list[Literal["scope", "device_capture"]] | None = Field(
-        default=None, min_length=1, max_length=2
-    )
-
-    @model_validator(mode="after")
-    def old_contract(self) -> Self:
-        if self.proof_binding and self.task_protocol is None:
-            raise ValueError("proof binding requires an executable processor")
-        if self.context_fields and (
-            self.task_protocol is None
-            or len(set(self.context_fields)) != len(self.context_fields)
-        ):
-            raise ValueError("invalid task context fields")
-        reserved = _CORE_SERVICES if self.task_protocol is None else STATIC_SERVICES
-        if self.service in reserved:
-            raise ValueError("不能声明 Core 的保留服务")
-        return self
-
-
 class FormatDefinition(_Strict):
     name: FormatName
     definition: dict[str, Any]
@@ -178,23 +135,4 @@ class FormatDefinition(_Strict):
     @model_validator(mode="after")
     def check(self) -> Self:
         validate_format(self.definition, self.template)
-        return self
-
-
-class DeclaredProcessor(_Strict):
-    id: str
-    name: str
-    version: _SoftwareVersion
-    spec: ProcessorSpec
-    formats: list[FormatDefinition] = Field(
-        default_factory=list[FormatDefinition], max_length=_LIMIT
-    )
-
-    @model_validator(mode="after")
-    def check(self) -> Self:
-        names = {f.name for f in self.formats}
-        if len(names) != len(self.formats) or not names <= {
-            r.format for r in self.spec.outputs
-        }:
-            raise ValueError("格式定义重复或未用于输出")
         return self

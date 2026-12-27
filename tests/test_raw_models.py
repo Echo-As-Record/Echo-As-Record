@@ -20,7 +20,7 @@ _CAPTURE: dict[str, object] = {
     "timezone": "Asia/Shanghai",
     "file_name": "合成数据.csv",
     "media_type": "text/csv",
-    "format": "earrecorder.imu.v1",
+    "format": "example.imu.v1",
     "file_size_bytes": 18,
     "sha256": "e4f34a396d5d1ea38c5a98f739c6f0a8df94dfec17af5fe95f26fafdc81f5a3d",
     "capture_note": "合成\n样本",

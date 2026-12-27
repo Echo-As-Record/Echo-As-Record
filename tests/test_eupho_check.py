@@ -52,8 +52,8 @@ class ModuleCheckerTests(TestCase):
 
     def test_role_and_compatibility(self) -> None:
         for provides in (
-            {"ear.app": ["2.0"]},
-            {"ear.processor": ["2.0"]},
+            {"example.app": ["2.0"]},
+            {"example.processor": ["2.0"]},
             {"eupho.processor": ["1.0"]},
             {"eupho.app": ["2.0"], "eupho.processor": ["2.0"]},
             {"eupho.processor": ["2.0"]},

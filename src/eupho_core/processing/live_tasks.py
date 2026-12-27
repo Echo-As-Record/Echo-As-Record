@@ -6,7 +6,6 @@ from threading import Event
 from uuid import UUID, uuid7
 
 from psycopg import Connection
-from psycopg.pq import TransactionStatus
 from psycopg.rows import DictRow
 
 from ..database import Database
@@ -14,44 +13,9 @@ from ..modules.settings import SettingsSchema, Values, snapshot
 from ..raw_data.models import RawData
 from . import grants
 from .capabilities import DescribedProcessor
-from .registry import MAX_ATTEMPT, RETIRED, Processor
+from .registry import MAX_ATTEMPT, Processor
 from .tasks import Task
 from .worker import ClaimedTask
-
-
-def migrate_live_tasks(conn: Connection[DictRow]) -> None:
-    """只供停写后的完整升级事务调用，接在处理器授权步骤后。"""
-    if conn.info.transaction_status != TransactionStatus.INTRANS:
-        raise ValueError("task migration requires an outer transaction")
-    with conn.transaction():
-        conn.execute(
-            "LOCK TABLE ear_instance,processor_access,processing_tasks IN ACCESS EXCLUSIVE MODE NOWAIT"
-        )
-        if conn.execute(
-            "SELECT schema_version FROM ear_instance WHERE singleton AND current_setting('transaction_isolation')='read committed'"
-        ).fetchone() != {"schema_version": 4}:
-            raise ValueError("unexpected schema version")
-        conn.execute("SELECT approved_inputs FROM processor_access LIMIT 0")
-        if conn.execute(
-            "SELECT 1 FROM processing_tasks WHERE status IN ('queued','running') LIMIT 1"
-        ).fetchone():
-            raise ValueError("unfinished work before task migration")
-        # 只标记新通道的任务；不为旧历史推断运行批次，也不向客户端交付此列。
-        conn.execute("ALTER TABLE processing_tasks ADD COLUMN run_id uuid")
-        conn.execute("""ALTER TABLE processing_tasks
-            DROP CONSTRAINT processing_tasks_status_check,
-            ADD COLUMN rejection_reason text,
-            ADD COLUMN rejection_message text,
-            ADD CONSTRAINT processing_tasks_status_check CHECK
-                (status IN ('queued','running','succeeded','failed','cancelled','rejected')),
-            ADD CONSTRAINT processing_tasks_rejection_check CHECK (
-                (status='rejected') = (rejection_reason IS NOT NULL) AND
-                (status='rejected') = (rejection_message IS NOT NULL) AND
-                (status<>'rejected' OR (run_id IS NOT NULL AND attempts>0
-                    AND length(rejection_reason) BETWEEN 1 AND 64
-                    AND length(rejection_message) BETWEEN 1 AND 256)))""")
-        conn.execute("""CREATE INDEX processing_live_queue ON processing_tasks(run_id,created_at,id)
-            WHERE run_id IS NOT NULL AND status IN ('queued','running')""")
 
 
 @dataclass(frozen=True)
@@ -63,8 +27,7 @@ class Attempt(ClaimedTask):
 def _interrupt(conn: Connection[DictRow], run_id: UUID | None) -> int:
     return conn.execute(
         """WITH pending AS MATERIALIZED (
-            SELECT user_id,id FROM processing_tasks WHERE run_id IS NOT NULL
-            AND (%s::uuid IS NULL OR run_id=%s) AND status IN ('queued','running')
+            SELECT user_id,id FROM processing_tasks WHERE (%s::uuid IS NULL OR run_id=%s) AND status IN ('queued','running')
             ORDER BY user_id,id FOR UPDATE)
         UPDATE processing_tasks t SET
         status=CASE WHEN status='queued' THEN 'cancelled' ELSE 'failed' END,
@@ -96,11 +59,7 @@ class LiveRun:
         cls, admitted: DescribedProcessor, current: Callable[[], bool]
     ) -> LiveRun:
         binding = admitted.binding
-        if (
-            not binding.provider_version
-            or binding.provider in RETIRED
-            or binding.provider == "eupho.core.main"
-        ):
+        if not binding.provider_version or binding.provider == "eupho.core.main":
             raise ValueError("invalid provider")
         return cls(
             Processor(
@@ -127,7 +86,7 @@ class LiveRun:
             return False
         # 与失联清理互斥，覆盖 INSERT 已执行但收件事务尚未提交的窗口。
         conn.execute(
-            "SELECT pg_advisory_xact_lock_shared(hashtext('ear.run'),hashtext(%s))",
+            "SELECT pg_advisory_xact_lock_shared(hashtext('eupho.run'),hashtext(%s))",
             (str(self.id),),
         )
         return self.active()
@@ -136,7 +95,7 @@ class LiveRun:
         self._closed.set()
         with db.connect() as conn:
             conn.execute(
-                "SELECT pg_advisory_xact_lock(hashtext('ear.run'),hashtext(%s))",
+                "SELECT pg_advisory_xact_lock(hashtext('eupho.run'),hashtext(%s))",
                 (str(self.id),),
             )
             return _interrupt(conn, self.id)

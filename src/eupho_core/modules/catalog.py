@@ -13,7 +13,6 @@ from src.tenon_rpc import Link, Rejected
 
 from ..database import Database
 from ..http.errors import NOT_FOUND, ApiError
-from ..processing.registry import LEGACY, RETIRED
 from .access import (
     DISABLED,
     STALE_APP,
@@ -40,7 +39,7 @@ def _visible(link: Link) -> dict[str, Binding]:
     apps = link.snapshot("eupho.app")
     if link.stopping.is_set() or not apps:
         return {}
-    excluded = {"eupho.core.main", *LEGACY, *RETIRED}
+    excluded = {"eupho.core.main"}
     for role in ("eupho.processor", "eupho.collector"):
         if view := link.snapshot(role):
             excluded.update(b.provider for b in view.bindings)

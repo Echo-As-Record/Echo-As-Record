@@ -9,7 +9,6 @@ from src.eupho_core.processing.declarations import (
     OutputRule,
     ProcessorSpec,
 )
-from src.eupho_core.processing.registry import SPEECH
 from src.eupho_core.raw_data.models import RawData
 
 
@@ -55,15 +54,30 @@ class DeclarationTest(unittest.TestCase):
         self.assertFalse(spec.allows("note", "shared.peak.v1", "observed"))
         self.assertFalse(spec.allows("peak", "shared.peak.v1", "observed"))
 
-    def test_frozen_v4_speech_input_ceiling(self) -> None:
-        spec = SPEECH.spec
+    def test_unformatted_audio_input_ceiling(self) -> None:
+        spec = ProcessorSpec(
+            service="eupho.processor",
+            version="2.0",
+            inputs=[
+                InputRule(
+                    type="audio",
+                    unformatted=True,
+                    media_types=["audio/mp4", "audio/wav"],
+                )
+            ],
+            outputs=[
+                OutputRule(
+                    type="speech", format="example.speech.v1", evidence="inferred"
+                )
+            ],
+        )
         for media in ("audio/wav", "audio/mp4"):
             self.assertTrue(spec.matches(_raw("audio", None, media)))
             self.assertFalse(spec.matches(_raw("audio", "x.audio.v1", media)))
         self.assertFalse(spec.matches(_raw("audio")))
         self.assertFalse(spec.matches(_raw("audio", None, "audio/mpeg")))
         self.assertFalse(spec.matches(_raw("video", None, "audio/mp4")))
-        self.assertTrue(spec.allows("speech", "demo.speech.v1", "inferred"))
+        self.assertTrue(spec.allows("speech", "example.speech.v1", "inferred"))
 
     def test_strict_input_and_output_rules(self) -> None:
         invalid: list[dict[str, Any]] = [

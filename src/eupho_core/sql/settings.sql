@@ -1,4 +1,4 @@
--- v6。设置不引用授权行；停用和撤销不删除。声明改变时清空指纹，不复用旧值。
+-- 设置不引用授权行；停用和撤销不删除。声明改变时清空指纹，不复用旧值。
 CREATE TABLE module_settings (
     module_id text NOT NULL REFERENCES module_roles,
     user_id bigint NOT NULL REFERENCES users,

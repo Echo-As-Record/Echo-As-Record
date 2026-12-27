@@ -33,7 +33,6 @@ from ..role_storage import ensure_role
 from . import grants
 from .capabilities import DescribedProcessor, register_formats
 from .declarations import InputRule, OutputRule
-from .registry import RETIRED
 
 UNAVAILABLE = ErrorDefinition("service-unavailable", "指定模块暂不可用", 503)
 
@@ -171,11 +170,7 @@ def admit_processor(
 ) -> None:
     """将经过结构检查的新绑定送入业务目录之前，原子核对格式并收窄旧授权。"""
     name = candidate.binding.provider
-    if (
-        not candidate.binding.provider_version
-        or name in RETIRED
-        or name == "eupho.core.main"
-    ):
+    if not candidate.binding.provider_version or name == "eupho.core.main":
         raise ValueError("invalid processor identity")
     with db.connect() as conn:
         # 不能让一个格式或历史授权上的锁无限占用探测名额。
@@ -184,7 +179,7 @@ def admit_processor(
         # 首次批准时还没有可供 FOR UPDATE 的行。与该模块的所有批准事务互斥，
         # 避免新版收窄范围时漏掉正在提交的第一份授权；锁键碰撞只会多等待。
         conn.execute(
-            "SELECT pg_advisory_xact_lock(hashtext('ear.processor'), hashtext(%s))",
+            "SELECT pg_advisory_xact_lock(hashtext('eupho.processor'), hashtext(%s))",
             (name,),
         )
         ensure_role(conn, name, "processor")
@@ -226,7 +221,7 @@ def _change(
         if candidate is not None:
             # 共享锁允许不同账号同时操作，离线撤销不依赖新服务的准入。
             conn.execute(
-                "SELECT pg_advisory_xact_lock_shared(hashtext('ear.processor'), hashtext(%s))",
+                "SELECT pg_advisory_xact_lock_shared(hashtext('eupho.processor'), hashtext(%s))",
                 (name,),
             )
         # 首次授权没有可锁行。按账号串行化但不阻塞结果外键的 KEY SHARE，
@@ -337,7 +332,7 @@ def consent_router(admitted: Admitted, apps: AppDirectory | None = None) -> APIR
                 policy_revision=consent_revision(db, user.id, name, saved),
             )
             for name, (saved, scope) in sorted(rows.items())
-            if scope and name not in RETIRED
+            if scope
         ]
         if apps:
             grants_list.extend(await apps.grants(user.id))
