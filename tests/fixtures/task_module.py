@@ -1,4 +1,4 @@
-"""独立测试模块：只依赖标准库及 Tenon SDK，不导入 Ear。"""
+"""独立测试模块：只依赖标准库及 Tenon SDK，不导入 Eupho。"""
 
 import asyncio
 import hashlib
@@ -16,7 +16,7 @@ async def main() -> None:
     previous: str | None = None
 
     def binding() -> str:
-        current = peer.select("ear.task_context", "ear.core.main", "3.0")
+        current = peer.select("eupho.task_context", "eupho.core.main", "3.0")
         if not current:
             raise ServiceError("interrupted")
         return current
@@ -168,9 +168,9 @@ async def main() -> None:
     async def invoke(key: int, params: Frame) -> Frame:
         nonlocal job
         if (
-            params["caller"]["module"] != "ear.core.main"
+            params["caller"]["module"] != "eupho.core.main"
             or not params["caller"]["instance"]
-            or params["service"] != "ear.processor"
+            or params["service"] != "eupho.processor"
             or params["version"] != "2.0"
         ):
             raise ServiceError("invalid-input")

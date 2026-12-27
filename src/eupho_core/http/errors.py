@@ -128,7 +128,7 @@ def problem_responses(*definitions: ErrorDefinition) -> dict[int | str, dict[str
     return responses
 
 
-class EarAPI(FastAPI):
+class EuphoAPI(FastAPI):
     def openapi(self) -> dict[str, Any]:
         """FastAPI 默认将附加模型放入 application/json，错误响应只使用 problem+json。"""
         schema = super().openapi()

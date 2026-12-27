@@ -10,8 +10,8 @@ from itertools import count
 from typing import Any, cast
 
 Frame = dict[str, Any]
-CORE = "ear.core.main"
-SERVICE = "ear.task_context"
+CORE = "eupho.core.main"
+SERVICE = "eupho.task_context"
 INVALID_SAMPLE = (TypeError, ValueError, RecursionError)
 
 
@@ -96,7 +96,7 @@ class Peer:
             not binding
             or params["caller"]["module"] != CORE
             or not params["caller"]["instance"]
-            or params["service"] != "ear.processor"
+            or params["service"] != "eupho.processor"
             or params["version"] != "2.0"
         ):
             send(id=key, error={"code": -32602, "message": "invalid request"})
@@ -167,7 +167,7 @@ class Peer:
         if size:
             channel = call("open", auth)
             if channel["size"] != size or not re.fullmatch(
-                "ear-task-[a-f0-9]{32}", channel["endpoint"]
+                "eupho-task-[a-f0-9]{32}", channel["endpoint"]
             ):
                 raise Interrupted
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:

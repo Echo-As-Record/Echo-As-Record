@@ -4,10 +4,10 @@ import asyncio
 from unittest import IsolatedAsyncioTestCase, mock
 from uuid import uuid7
 
-from src.ear_core.database import Database
-from src.ear_core.processing.live_context import LiveContext, LiveLane
-from src.ear_core.processing.live_tasks import Attempt
-from src.ear_core.raw_data.models import RawData
+from src.eupho_core.database import Database
+from src.eupho_core.processing.live_context import LiveContext, LiveLane
+from src.eupho_core.processing.live_tasks import Attempt
+from src.eupho_core.raw_data.models import RawData
 from src.tenon_rpc import Frame, Link, Rejected
 from tests.test_live_tasks import NAME, process, raw
 
@@ -18,7 +18,7 @@ class ContextContractTest(IsolatedAsyncioTestCase):
         candidate = process()
         link.refresh(
             {
-                "service": "ear.processor",
+                "service": "eupho.processor",
                 "revision": 1,
                 "bindings": [
                     {
@@ -47,7 +47,7 @@ class ContextContractTest(IsolatedAsyncioTestCase):
 
     def frame(self, method: str, **args: object) -> Frame:
         return {
-            "service": "ear.task_context",
+            "service": "eupho.task_context",
             "version": "3.0",
             "method": method,
             "caller": self.caller,

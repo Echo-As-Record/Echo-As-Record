@@ -9,9 +9,9 @@ from uuid import uuid7
 from fastapi.testclient import TestClient
 from httpx2 import Response
 
-from src.ear_core.auth import create_admin
-from src.ear_core.config import AuthConfig
-from src.ear_core.server import create_app
+from src.eupho_core.auth import create_admin
+from src.eupho_core.config import AuthConfig
+from src.eupho_core.server import create_app
 from tests.support import DatabaseTest
 from tests.test_auth import ACCOUNT, CREDENTIALS, LOGIN, PASSWORD, REGISTER, bearer
 
@@ -296,7 +296,7 @@ class RawApiTest(UploadCase):
         with (
             TestClient(self.service, raise_server_exceptions=False) as client,
             patch(
-                "src.ear_core.raw_data.storage.sync_directory", side_effect=OSError()
+                "src.eupho_core.raw_data.storage.sync_directory", side_effect=OSError()
             ),
         ):
             result = client.put(

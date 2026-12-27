@@ -3,8 +3,8 @@ from uuid import UUID
 
 from fastapi.testclient import TestClient
 
-from src.ear_core.config import AuthConfig
-from src.ear_core.server import app, create_app
+from src.eupho_core.config import AuthConfig
+from src.eupho_core.server import app, create_app
 from tests.support import DatabaseTest
 
 

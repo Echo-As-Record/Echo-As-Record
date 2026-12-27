@@ -1,13 +1,13 @@
 # 修改第一个处理器
 
-目标是把 `你好，Ear` 的统计结果从 `字符数：6` 改为 `字符数：6，字节数：12`。只需要改一行业务代码，不改消息协议。这条入门路径不需要账号、数据库、Docker 或 SDK。
+目标是把 `你好，Eupho` 的统计结果从 `字符数：8` 改为 `字符数：8，字节数：14`。只需要改一行业务代码，不改消息协议。这条入门路径不需要账号、数据库、Docker 或 SDK。
 
 ## 取得模板
 
 在 Linux 上准备 Git、uv 和含 SQLite 的 Python 3.14.8，确认 `python3` 指向这个版本。按[版本对照](versions.md)设置 `TEMPLATE_REV`，在新的练习目录用 Bash 执行，首次获取源码需要网络。只想开发应用也可以从这一步开始。
 
 ```bash
-git clone https://github.com/Echo-As-Record/ear-package-template.git samples
+git clone https://github.com/eupho-project/eupho-package-template.git samples
 git -C samples fetch origin "${TEMPLATE_REV:?请设置配套模板的完整提交}"
 git -C samples checkout -b learn-modules "$TEMPLATE_REV"
 cd samples
@@ -32,19 +32,19 @@ python3 -ISB -m unittest discover -s tests -v
 
 ## 修改文本计数
 
-在 `tests/test_text_count.py` 的 `test_unicode_count_and_single_source` 和 `tests/live.py` 中，把期望的 `字符数：6` 分别改为 `字符数：6，字节数：12`。前者检查进程输出，后者检查真实 Core 发布的记录。先只运行前者：
+在 `tests/test_text_count.py` 的 `test_unicode_count_and_single_source` 和 `tests/live.py` 中，把期望的 `字符数：8` 分别改为 `字符数：8，字节数：14`。前者检查进程输出，后者检查真实 Core 发布的记录。先只运行前者：
 
 ```bash
 python3 -ISB -m unittest discover -s tests -p test_text_count.py
 ```
 
-这时应只有 Unicode 计数测试失败，差异是旧内容里没有字节数。再打开 [processor.py](https://github.com/Echo-As-Record/ear-package-template/blob/dev/modules/text_count/processor.py)，将 `process` 返回的记录中的 `content` 一行替换为：
+这时应只有 Unicode 计数测试失败，差异是旧内容里没有字节数。再打开 [processor.py](https://github.com/eupho-project/eupho-package-template/blob/dev/modules/text_count/processor.py)，将 `process` 返回的记录中的 `content` 一行替换为：
 
 ```python
 "content": f"字符数：{len(text)}，字节数：{len(data)}",
 ```
 
-`len(text)` 数的是 Unicode 码点。`len(data)` 数的是原始字节，其中“你”“好”和全角逗号各占 3 个 UTF-8 字节，`Ear` 共占 3 个。这里仍返回一条纯文本 `character_count` 记录，没有改变输出组合。输入回执也始终按原始字节计算。
+`len(text)` 数的是 Unicode 码点。`len(data)` 数的是原始字节，其中“你”“好”和全角逗号各占 3 个 UTF-8 字节，`Eupho` 共占 3 个。这里仍返回一条纯文本 `character_count` 记录，没有改变输出组合。输入回执也始终按原始字节计算。
 
 ## 测试与源码交付
 

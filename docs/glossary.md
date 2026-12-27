@@ -1,4 +1,4 @@
-# Ear 术语入口
+# Eupho 术语入口
 
 三端讨论、界面和文档按**对象如何产生、由谁管理**区分概念，不按内容猜测。字段、状态值和路径以[公开 HTTP 契约](../API-Standard.md)为准。
 
@@ -16,7 +16,7 @@
 
 ## 模块与授权
 
-- **采集端与采集器（Collector）**：手机设备采集由客户端负责。`ear.collector` 当前只用于识别角色，不是开放的采集写入口。
+- **采集端与采集器（Collector）**：手机设备采集由客户端负责。`eupho.collector` 当前只用于识别角色，不是开放的采集写入口。
 - **处理器（Processor）**：按任务处理[一份原始数据](design/processors.md)，提交候选记录。**应用（App）**：按用户授权使用业务能力，管理私有数据并提供声明式界面，不直接创建 Core 记录。
 - **Package 与 Module**：包是交付单位，模块是运行、配置和授权单位。宿主安装、服务可见、通过业务准入和本人授权是不同条件。离线不等于撤权，启用 App 不等于允许读记录。见[标准服务](development/role-services.md)与[两份列表](development/dev0-2.md#两个问题两份列表)。
 
@@ -24,4 +24,4 @@
 
 **按更新时间查询**可发现新增和修改，看不到删除，不称为可靠增量同步。**按时间范围刷新**取回目标区间的当前对象，所有分页成功后才替换该范围缓存。跨日对象按稳定 ID 去重；刷新其中一天不能删除另一天仍引用的对象。失败、离线或撤权不是成功空结果；失去权限时停止展示受限缓存。补传、合并或拆分可能改变旧日期的结果，最近刷新时间不表示数据已齐。见[记录查询](../API-Standard.md#记录)和[分页规则](../API-Standard.md#5-列表查询)。
 
-历史依据：[重写前的七模块术语](https://github.com/Echo-As-Record/Echo-As-Record/blob/26563fb584af16a3d98e507a71804cced6a80e8c/docs/glossary.md) · [原术语提案 #117](https://github.com/Echo-As-Record/Echo-As-Record/blob/4af554a234c4f085a4f02265b049a150c4b95c70/docs/proposals/glossary-record-activity.md) · [创建路径讨论 #114](https://github.com/Echo-As-Record/Echo-As-Record/issues/114) · [三端讨论 #116](https://github.com/Echo-As-Record/Echo-As-Record/issues/116)。历史提议不自动成为现行功能。
+历史依据：[重写前的七模块术语](https://github.com/eupho-project/eupho-server/blob/26563fb584af16a3d98e507a71804cced6a80e8c/docs/glossary.md) · [原术语提案 #117](https://github.com/eupho-project/eupho-server/blob/4af554a234c4f085a4f02265b049a150c4b95c70/docs/proposals/glossary-record-activity.md) · [创建路径讨论 #114](https://github.com/eupho-project/eupho-server/issues/114) · [三端讨论 #116](https://github.com/eupho-project/eupho-server/issues/116)。历史提议不自动成为现行功能。

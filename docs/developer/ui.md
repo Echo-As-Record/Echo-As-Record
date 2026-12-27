@@ -1,6 +1,6 @@
 # 声明式页面：从日期到保存
 
-应用交付 JSON，客户端渲染内置组件。页面声明可用操作和数据来源，不能运行应用下发的脚本。以[随手清单的完整页面](https://github.com/Echo-As-Record/ear-package-template/blob/dev/modules/daylist/page.json)为例，先沿着一次保存追踪数据，再看只读统计为什么不需要草稿。
+应用交付 JSON，客户端渲染内置组件。页面声明可用操作和数据来源，不能运行应用下发的脚本。以[随手清单的完整页面](https://github.com/eupho-project/eupho-package-template/blob/dev/modules/daylist/page.json)为例，先沿着一次保存追踪数据，再看只读统计为什么不需要草稿。
 
 ## 读懂一个页面
 
@@ -43,7 +43,7 @@ python3 -ISB -m unittest discover -s tests -p test_daylist.py -v
 
 ## 只读不是把保存按钮藏起来
 
-对照[统计应用的完整页面](https://github.com/Echo-As-Record/ear-package-template/blob/dev/modules/record_count/page.json)：
+对照[统计应用的完整页面](https://github.com/eupho-project/eupho-package-template/blob/dev/modules/record_count/page.json)：
 
 | | 随手清单 | 每日记录统计 |
 | --- | --- | --- |
@@ -57,4 +57,4 @@ python3 -ISB -m unittest discover -s tests -p test_daylist.py -v
 
 ## 交付前核对
 
-先提供 `default`，确有布局差异时再给 `desktop` 或 `phone`。平台版不得改变页面 ID、调用和文档绑定、编辑约束、动作条件或危险性等业务语义。以[页面 Schema](../../contracts/ui/page.schema.json)和[跨字段校验](../../src/ear_core/gateway/ui.py)为准；合法 JSON 不一定是可用页面。
+先提供 `default`，确有布局差异时再给 `desktop` 或 `phone`。平台版不得改变页面 ID、调用和文档绑定、编辑约束、动作条件或危险性等业务语义。以[页面 Schema](../../contracts/ui/page.schema.json)和[跨字段校验](../../src/eupho_core/gateway/ui.py)为准；合法 JSON 不一定是可用页面。

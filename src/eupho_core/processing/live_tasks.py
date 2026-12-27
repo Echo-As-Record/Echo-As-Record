@@ -99,7 +99,7 @@ class LiveRun:
         if (
             not binding.provider_version
             or binding.provider in RETIRED
-            or binding.provider == "ear.core.main"
+            or binding.provider == "eupho.core.main"
         ):
             raise ValueError("invalid provider")
         return cls(

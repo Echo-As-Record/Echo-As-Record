@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from ..raw_data.models import RawData
 from .declarations import InputRule, OutputRule, ProcessorSpec
 
-TASK_SERVICE = "ear.task_context"
+TASK_SERVICE = "eupho.task_context"
 TASK_VERSION = "3.0"
 MAX_ATTEMPT = 30 * 60
 
@@ -44,7 +44,9 @@ SPEECH = Processor(
 )
 LEGACY = {SPEECH.id: SPEECH}
 # 跨角色保留退役身份，避免重装或其他角色接管旧授权、历史和私有分区。
+RENAMED = ("ear.core.main", "ear.audio.ambient", "ear.audio.asr")
 RETIRED = (
+    *RENAMED,
     "demo.audio.main",
     "demo.segments.main",
     "demo.conversation.main",

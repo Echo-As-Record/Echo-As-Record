@@ -10,10 +10,10 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from httpx2 import Response
 
-from src.ear_core.auth import INVALID_CREDENTIALS, build_auth_router, create_admin
-from src.ear_core.config import AuthConfig
-from src.ear_core.database import Database
-from src.ear_core.http.errors import (
+from src.eupho_core.auth import INVALID_CREDENTIALS, build_auth_router, create_admin
+from src.eupho_core.config import AuthConfig
+from src.eupho_core.database import Database
+from src.eupho_core.http.errors import (
     PROBLEM_TYPE_PREFIX,
     ApiError,
     register_error_handlers,
@@ -115,10 +115,10 @@ class AuthRequestTest(unittest.TestCase):
     def test_sequential_attempts_have_no_source_quota(self) -> None:
         with (
             patch(
-                "src.ear_core.auth._authenticate",
+                "src.eupho_core.auth._authenticate",
                 side_effect=ApiError(INVALID_CREDENTIALS),
             ),
-            patch("src.ear_core.auth._create_user", return_value=None),
+            patch("src.eupho_core.auth._create_user", return_value=None),
             client_for(self.db, AuthConfig(registration_enabled=True)) as client,
         ):
             for _ in range(11):
@@ -135,8 +135,8 @@ class AuthRequestTest(unittest.TestCase):
             raise ApiError(INVALID_CREDENTIALS)
 
         with (
-            patch("src.ear_core.auth._authenticate", side_effect=verify),
-            patch("src.ear_core.auth._create_user", return_value=None) as create,
+            patch("src.eupho_core.auth._authenticate", side_effect=verify),
+            patch("src.eupho_core.auth._create_user", return_value=None) as create,
             client_for(self.db, AuthConfig(registration_enabled=True)) as client,
             ThreadPoolExecutor(2) as pool,
         ):

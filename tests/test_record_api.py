@@ -10,10 +10,10 @@ from fastapi.testclient import TestClient
 from httpx2 import Response
 from psycopg.types.json import Json
 
-from src.ear_core.auth import create_admin
-from src.ear_core.records.models import Data
-from src.ear_core.records.storage import register_format
-from src.ear_core.server import app
+from src.eupho_core.auth import create_admin
+from src.eupho_core.records.models import Data
+from src.eupho_core.records.storage import register_format
+from src.eupho_core.server import app
 from tests.test_auth import CREDENTIALS, LOGIN, PASSWORD, bearer
 from tests.test_raw_api import ROOT as RAW
 from tests.test_raw_api import SAMPLE, UploadCase
@@ -212,7 +212,7 @@ class RecordApiTest(UploadCase):
     def test_failure_to_insert_base_rolls_back_upload(self) -> None:
         with (
             patch(
-                "src.ear_core.raw_data.storage.insert_base",
+                "src.eupho_core.raw_data.storage.insert_base",
                 side_effect=RuntimeError("fixture"),
             ),
             self.assertRaises(RuntimeError),
@@ -261,7 +261,9 @@ class RecordApiTest(UploadCase):
         )
         for sort in ("updated_at", "created_at"):
             self.assertEqual(
-                len(self.page(sort_by=sort, producer="ear.core.main").json()["items"]),
+                len(
+                    self.page(sort_by=sort, producer="eupho.core.main").json()["items"]
+                ),
                 3,
             )
         for changed in (

@@ -7,8 +7,8 @@ from psycopg import Connection, sql
 from psycopg.rows import DictRow
 from psycopg.types.json import Json, Jsonb
 
-from src.ear_core.processing.consent_migration import migrate_processor_grants
-from src.ear_core.processing.registry import LEGACY
+from src.eupho_core.processing.consent_migration import migrate_processor_grants
+from src.eupho_core.processing.registry import LEGACY
 from tests import v4_fixture
 
 CSV = "imu|-|text/csv"

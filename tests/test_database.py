@@ -6,19 +6,19 @@ from uuid import uuid7
 
 from pydantic import SecretStr, TypeAdapter, ValidationError
 
-from src.ear_core.common import Timestamp
-from src.ear_core.config import AuthConfig, Config, StorageConfig
-from src.ear_core.database import InstanceChanged, open_database
-from src.ear_core.processing.live_tasks import recover_interrupted
+from src.eupho_core.common import Timestamp
+from src.eupho_core.config import AuthConfig, Config, StorageConfig
+from src.eupho_core.database import InstanceChanged, open_database
+from src.eupho_core.processing.live_tasks import recover_interrupted
 from tests.support import DatabaseTest, new_test_database
 
 
 class DatabaseIdentityTest(DatabaseTest):
-    def test_fresh_database_has_only_online_v6_tables(self) -> None:
+    def test_fresh_database_has_only_online_v7_tables(self) -> None:
         with self.db.connect() as conn:
             self.assertEqual(
                 conn.execute("SELECT schema_version FROM ear_instance").fetchone(),
-                {"schema_version": 6},
+                {"schema_version": 7},
             )
             for absent in (
                 "module_installations",
@@ -54,7 +54,7 @@ class DatabaseIdentityTest(DatabaseTest):
             open_database(self.storage, self.base, initialize=True)
         self.assertEqual(open_database(self.storage, self.base), self.db)
         other = StorageConfig(
-            dsn=SecretStr(new_test_database(Path(os.environ["EAR_TEST_SOCKET"]))),
+            dsn=SecretStr(new_test_database(Path(os.environ["EUPHO_TEST_SOCKET"]))),
             directory="other",
         )
         second = open_database(other, self.base, initialize=True)

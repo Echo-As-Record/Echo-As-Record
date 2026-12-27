@@ -4,3 +4,4 @@ __pycache__/
 .env
 config.toml
 ear-data/
+eupho-data/

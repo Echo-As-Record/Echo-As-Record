@@ -9,8 +9,8 @@ from psycopg import Connection
 from psycopg.rows import DictRow
 from psycopg.types.json import Json, Jsonb
 
-from src.ear_core.database import open_database
-from src.ear_core.role_storage import ensure_role
+from src.eupho_core.database import open_database
+from src.eupho_core.role_storage import ensure_role
 from tests import support, v4_fixture
 
 APP = "lab.example.main"
@@ -57,7 +57,7 @@ class RoleStorageTest(support.DatabaseTest):
                 (RETIRED, "app"),
                 ("demo.conversation.main", "processor"),
                 ("demo.speech.main", "app"),
-                ("ear.core.main", "processor"),
+                ("eupho.core.main", "processor"),
                 ("bad", "app"),
                 (APP, "collector"),
             ):
@@ -147,7 +147,7 @@ class RoleMigrationTest(v4_fixture.V4DatabaseTest):
         with db.connect() as conn:
             self.assertEqual(
                 conn.execute("SELECT schema_version FROM ear_instance").fetchone(),
-                {"schema_version": 6},
+                {"schema_version": 7},
             )
             self.assertEqual(
                 conn.execute("SELECT * FROM module_settings").fetchall(), []

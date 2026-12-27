@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory
 import httpx2
 from tenon_sdk import Frame
 
+from src.eupho_core.processing.registry import RETIRED
 from tests.integration.app import access, envelope, page_for, post
 from tests.integration.server import postgres, processor_access
 from tests.integration.source import CORE, install_core
@@ -33,22 +34,24 @@ class Target:
 
 
 def targets(manifest: Frame) -> list[Target]:
-    """这里只检查 Ear 服务关系；包结构、入口、版本合法性由 Tenon 检查。"""
+    """这里只检查 Eupho 服务关系；包结构、入口、版本合法性由 Tenon 检查。"""
     package = manifest["package"]
     result: list[Target] = []
     for module in manifest["modules"]:
         name = f"{package['namespace']}.{package['id']}.{module['id']}"
         provides = module.get("provides", {})
-        roles = {"ear.processor", "ear.app", "ear.collector"}.intersection(provides)
+        roles = {"eupho.processor", "eupho.app", "eupho.collector"}.intersection(
+            provides
+        )
         if not roles:
             continue
-        if len(roles) != 1 or name == CORE:
+        if len(roles) != 1 or name == CORE or name in RETIRED:
             raise ValueError(f"{name}: 角色冲突或身份保留")
         service = roles.pop()
-        if service == "ear.collector" or "2.0" not in provides[service]:
+        if service == "eupho.collector" or "2.0" not in provides[service]:
             raise ValueError(f"{name}: 不支持的角色或服务版本")
         role = service.split(".")[1]
-        reverse = "ear.task_context" if role == "processor" else "ear.context"
+        reverse = "eupho.task_context" if role == "processor" else "eupho.context"
         dependency = next(
             (r for r in module.get("requires", []) if r["service"] == reverse), None
         )
@@ -200,7 +203,7 @@ def exercise(
     manage(
         "install", str(source), "--approve", "--expected-fingerprint", options.approve
     )
-    service = f"ear.{target.role}"
+    service = f"eupho.{target.role}"
     manage("grant", CORE, "consume", service)
     manage("grant", target.name, "provide", service)
     if target.context:
@@ -219,7 +222,7 @@ def exercise(
         host.wait(target.name, "Ready", timeout=target.startup_timeout_ms / 1000 + 5)
         if c.get("/info").raise_for_status().json()["instance_id"] != str(instance):
             raise RuntimeError("临时实例身份不符")
-        account(c, "earcheck")
+        account(c, "euphocheck")
         deadline = time.monotonic() + 12
         while True:
             entries: list[Frame] = (
@@ -280,7 +283,7 @@ def main() -> None:
         or (args.duration_ms is not None and not 1 <= args.duration_ms <= 86400000)
     ):
         parser.error("超时需为 1–1800 秒，样本时长需为 1–86400000 毫秒")
-    with TemporaryDirectory(prefix="ear-check-") as tmp:
+    with TemporaryDirectory(prefix="eupho-check-") as tmp:
         root = Path(tmp).resolve()
         cli = [str(args.tenon.resolve(strict=True)), "--root", str(root / "runtime")]
         if args.source.is_symlink():

@@ -7,16 +7,16 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from src.ear_core.config import load_config
-from src.ear_core.database import InstanceChanged, open_database
-from src.ear_core.server import app, main
+from src.eupho_core.config import load_config
+from src.eupho_core.database import InstanceChanged, open_database
+from src.eupho_core.server import app, main
 from tests.support import new_test_database
 
 
 class ConfigTest(unittest.TestCase):
     def setUp(self) -> None:
         self.directory = Path(self.enterContext(TemporaryDirectory()))
-        self.run_server = self.enterContext(patch("src.ear_core.server.uvicorn.run"))
+        self.run_server = self.enterContext(patch("src.eupho_core.server.uvicorn.run"))
 
     def test_default_path_and_values(self) -> None:
         with chdir(self.directory):
@@ -39,7 +39,7 @@ class ConfigTest(unittest.TestCase):
             with (
                 self.subTest(argv=argv),
                 patch(
-                    "src.ear_core.server.load_config", side_effect=FileNotFoundError
+                    "src.eupho_core.server.load_config", side_effect=FileNotFoundError
                 ) as load,
                 redirect_stderr(io.StringIO()),
             ):
@@ -55,19 +55,19 @@ class ConfigTest(unittest.TestCase):
         )
         args = ["--config", str(path), "--init-admin"]
         with (
-            patch("src.ear_core.server.open_database") as connect,
+            patch("src.eupho_core.server.open_database") as connect,
             redirect_stderr(io.StringIO()) as errors,
         ):
             with (
-                patch("src.ear_core.server.sys.stdin.isatty", return_value=False),
+                patch("src.eupho_core.server.sys.stdin.isatty", return_value=False),
                 self.assertRaises(SystemExit),
             ):
                 main([*args, "--init"])
             connect.assert_not_called()
             with (
-                patch("src.ear_core.server.sys.stdin.isatty", return_value=True),
+                patch("src.eupho_core.server.sys.stdin.isatty", return_value=True),
                 patch(
-                    "src.ear_core.server._init_admin",
+                    "src.eupho_core.server._init_admin",
                     side_effect=InstanceChanged("private-value"),
                 ),
                 self.assertRaises(SystemExit),
@@ -78,7 +78,7 @@ class ConfigTest(unittest.TestCase):
             self.run_server.assert_not_called()
 
     def test_combined_init_and_admin_retry(self) -> None:
-        socket = os.environ.get("EAR_TEST_SOCKET")
+        socket = os.environ.get("EUPHO_TEST_SOCKET")
         if not socket:
             self.skipTest("用集成测试命令启用独立 PostgreSQL")
         path = self.directory / "instance.toml"
@@ -87,9 +87,9 @@ class ConfigTest(unittest.TestCase):
         for retry in (False, True):
             with (
                 self.subTest(retry=retry),
-                patch("src.ear_core.server.sys.stdin.isatty", return_value=True),
+                patch("src.eupho_core.server.sys.stdin.isatty", return_value=True),
                 patch("builtins.input", return_value="owner"),
-                patch("src.ear_core.server.getpass", return_value=password) as prompt,
+                patch("src.eupho_core.server.getpass", return_value=password) as prompt,
                 redirect_stdout(io.StringIO()) as output,
                 redirect_stderr(io.StringIO()) as errors,
             ):
@@ -118,7 +118,7 @@ class ConfigTest(unittest.TestCase):
                 self.run_server.assert_not_called()
 
     def test_storage_relative_to_explicit_config(self) -> None:
-        socket = os.environ.get("EAR_TEST_SOCKET")
+        socket = os.environ.get("EUPHO_TEST_SOCKET")
         if not socket:
             self.skipTest("用集成测试命令启用独立 PostgreSQL")
         settings = self.directory / "settings"
@@ -126,13 +126,13 @@ class ConfigTest(unittest.TestCase):
         path = settings / "instance.toml"
         dsn = new_test_database(Path(socket))
         path.write_text(
-            f'[storage]\ndsn = {json.dumps(dsn)}\ndirectory = "ear-data"\n',
+            f'[storage]\ndsn = {json.dumps(dsn)}\ndirectory = "eupho-data"\n',
             encoding="utf-8",
         )
         with chdir(self.directory), redirect_stdout(io.StringIO()):
             main(["--config", "settings/instance.toml", "--init"])
-            self.assertTrue((settings / "ear-data" / ".ear-instance").is_file())
-            self.assertFalse(Path("ear-data").exists())
+            self.assertTrue((settings / "eupho-data" / ".ear-instance").is_file())
+            self.assertFalse(Path("eupho-data").exists())
             Path("link.toml").symlink_to(path)
             main(["--config", "link.toml"])
         self.run_server.assert_called_once()
@@ -197,7 +197,7 @@ class ConfigTest(unittest.TestCase):
         ):
             with (
                 self.subTest(expected=expected),
-                patch("src.ear_core.server.load_config", side_effect=exc),
+                patch("src.eupho_core.server.load_config", side_effect=exc),
                 redirect_stderr(io.StringIO()) as stderr,
             ):
                 with self.assertRaises(SystemExit):

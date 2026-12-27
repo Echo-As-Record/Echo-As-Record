@@ -15,23 +15,23 @@ from uuid import uuid7
 from fastapi.testclient import TestClient
 from tenon_sdk import Binding
 
-from src.ear_core.auth import create_admin
-from src.ear_core.config import AuthConfig
-from src.ear_core.database import Database
-from src.ear_core.gateway.calls import Gateway
-from src.ear_core.gateway.ui import validate_output
-from src.ear_core.http.errors import ApiError
-from src.ear_core.modules.access import Access, admit, change_policy, policy
-from src.ear_core.modules.catalog import AppDirectory
-from src.ear_core.modules.description import parse_app
-from src.ear_core.modules.models import AccessChange, AppCall, Object
-from src.ear_core.processing.capabilities import DescribedProcessor
-from src.ear_core.processing.live_tasks import LiveRun
-from src.ear_core.processing.runtime import ProcessorRuntime
-from src.ear_core.records.models import RecordQuery
-from src.ear_core.records.storage import list_records
-from src.ear_core.role_storage import ensure_role
-from src.ear_core.server import app, create_app
+from src.eupho_core.auth import create_admin
+from src.eupho_core.config import AuthConfig
+from src.eupho_core.database import Database
+from src.eupho_core.gateway.calls import Gateway
+from src.eupho_core.gateway.ui import validate_output
+from src.eupho_core.http.errors import ApiError
+from src.eupho_core.modules.access import Access, admit, change_policy, policy
+from src.eupho_core.modules.catalog import AppDirectory
+from src.eupho_core.modules.description import parse_app
+from src.eupho_core.modules.models import AccessChange, AppCall, Object
+from src.eupho_core.processing.capabilities import DescribedProcessor
+from src.eupho_core.processing.live_tasks import LiveRun
+from src.eupho_core.processing.runtime import ProcessorRuntime
+from src.eupho_core.records.models import RecordQuery
+from src.eupho_core.records.storage import list_records
+from src.eupho_core.role_storage import ensure_role
+from src.eupho_core.server import app, create_app
 from src.tenon_rpc import Link, Rejected
 from tests.fixtures.app.probe import description
 from tests.test_auth import CREDENTIALS, LOGIN, LOGOUT, PASSWORD, bearer
@@ -59,7 +59,7 @@ def provider(name: str = NAME, binding: str = "bound") -> Object:
     }
 
 
-def view(revision: int, *entries: Object, service: str = "ear.app") -> Object:
+def view(revision: int, *entries: Object, service: str = "eupho.app") -> Object:
     return {"service": service, "revision": revision, "bindings": list(entries)}
 
 
@@ -77,7 +77,7 @@ def request(m: Object) -> Object:
 def rpc(method: str, args: Object, instance: str = "runtime") -> Object:
     return {
         "caller": {"module": NAME, "instance": instance},
-        "service": "ear.context",
+        "service": "eupho.context",
         "version": "3.0",
         "method": method,
         "arguments": args,
@@ -256,7 +256,7 @@ class DiscoveryTest(IsolatedAsyncioTestCase):
         self.link = Link(asyncio.StreamReader())
         self.db = MagicMock(spec=Database)
         self.directory = AppDirectory(self.db, self.link)
-        self.admit = self.enterContext(patch("src.ear_core.modules.catalog.admit"))
+        self.admit = self.enterContext(patch("src.eupho_core.modules.catalog.admit"))
         self.call = AsyncMock(return_value=sample())
         self.enterContext(patch.object(self.link, "call", self.call))
         self.job = asyncio.create_task(self.directory.run())
@@ -276,12 +276,12 @@ class DiscoveryTest(IsolatedAsyncioTestCase):
         await self.visible()
         old = self.admit.call_args.args[1]
         self.call.assert_awaited_once_with(
-            "bound", "describe", {}, target=("ear.app", NAME, "2.0"), timeout_ms=5000
+            "bound", "describe", {}, target=("eupho.app", NAME, "2.0"), timeout_ms=5000
         )
         self.link.refresh(
-            view(1, provider(binding="conflict"), service="ear.collector")
+            view(1, provider(binding="conflict"), service="eupho.collector")
         )
-        self.link.refresh(view(2, service="ear.collector"))
+        self.link.refresh(view(2, service="eupho.collector"))
         self.assertFalse(self.directory.contains(NAME))
         await self.visible()
         new = self.admit.call_args.args[1]
@@ -292,14 +292,14 @@ class DiscoveryTest(IsolatedAsyncioTestCase):
         self.assertEqual(self.call.await_count, 2)
         self.link.refresh(view(2))
         self.assertFalse(self.directory.contains(NAME))
-        self.assertIsNone(self.link.select("ear.app", NAME, "2.0"))
+        self.assertIsNone(self.link.select("eupho.app", NAME, "2.0"))
         self.assertTrue(self.link.changed.is_set())
 
     async def test_reserved_conflicting_and_incompatible_providers_are_not_probed(
         self,
     ) -> None:
         self.link.refresh(
-            view(1, provider("lab.dual.main", "dup"), service="ear.processor")
+            view(1, provider("lab.dual.main", "dup"), service="eupho.processor")
         )
         self.link.refresh(
             view(
@@ -310,7 +310,9 @@ class DiscoveryTest(IsolatedAsyncioTestCase):
                 *(
                     provider(n, n)
                     for n in (
+                        "eupho.core.main",
                         "ear.core.main",
+                        "ear.audio.ambient",
                         "demo.audio.main",
                         "demo.segments.main",
                         "demo.conversation.main",
@@ -331,7 +333,9 @@ class DiscoveryTest(IsolatedAsyncioTestCase):
         saved = Access(True, uuid7(), uuid7(), ("records.read",))
         self.link.refresh(view(1, provider()))
         await self.visible()
-        with patch("src.ear_core.modules.catalog.policies", return_value={NAME: saved}):
+        with patch(
+            "src.eupho_core.modules.catalog.policies", return_value={NAME: saved}
+        ):
             (first,) = await self.directory.available(1)
             first.exports[0].methods.clear()
             (second,) = await self.directory.available(1)
@@ -353,7 +357,7 @@ class DiscoveryTest(IsolatedAsyncioTestCase):
         self.db.cursor_key = bytes(32)
         saved = Access(True, uuid7(), uuid7(), ("records.read",))
         self.enterContext(
-            patch("src.ear_core.modules.catalog.policy", return_value=saved)
+            patch("src.eupho_core.modules.catalog.policy", return_value=saved)
         )
         self.link.refresh(view(1, provider()))
         await self.visible()
@@ -391,9 +395,9 @@ class DiscoveryTest(IsolatedAsyncioTestCase):
                 )
             )
             self.link.refresh(
-                view(1, provider(binding="conflict"), service="ear.collector")
+                view(1, provider(binding="conflict"), service="eupho.collector")
             )
-            self.link.refresh(view(2, service="ear.collector"))
+            self.link.refresh(view(2, service="eupho.collector"))
             await self.visible()
             new = await self.directory.lookup(1, NAME)
             self.assertEqual(new.app.binding.id, binding)
@@ -407,7 +411,8 @@ class DiscoveryTest(IsolatedAsyncioTestCase):
         self.call.side_effect = answer
         self.enterContext(
             patch(
-                "src.ear_core.gateway.calls.current_user", return_value=MagicMock(id=1)
+                "src.eupho_core.gateway.calls.current_user",
+                return_value=MagicMock(id=1),
             )
         )
         with self.assertRaises(ApiError) as exc:
@@ -425,7 +430,7 @@ class DiscoveryTest(IsolatedAsyncioTestCase):
         self.link.refresh(view(1, provider("lab.bad.main", "bad"), provider()))
         await self.visible()
         self.assertFalse(self.directory.contains("lab.bad.main"))
-        self.link.refresh(view(1, service="ear.collector"))
+        self.link.refresh(view(1, service="eupho.collector"))
         await asyncio.sleep(0)
         self.assertEqual(self.call.await_count, 2)
         self.admit.assert_called_once()
@@ -902,7 +907,7 @@ class ModuleTest(UploadCase):
             binding: str, method: str, params: Object, *, target: tuple[str, str, str]
         ) -> Object:
             self.assertEqual(
-                (binding, method, target), ("b1", "call", ("ear.app", NAME, "2.0"))
+                (binding, method, target), ("b1", "call", ("eupho.app", NAME, "2.0"))
             )
             self.assertEqual(
                 set(params), {"subject", "service", "version", "method", "input"}
@@ -1024,7 +1029,7 @@ class ModuleTest(UploadCase):
 
             # 已经准入的读取仍返回；下一次访问需要重新获准。
             with patch(
-                "src.ear_core.gateway.calls.list_records", side_effect=read_and_revoke
+                "src.eupho_core.gateway.calls.list_records", side_effect=read_and_revoke
             ):
                 self.assertEqual((await self.gateway.callback(seen))["items"], [row])
             with self.assertRaises(Rejected):
@@ -1062,7 +1067,7 @@ class ModuleTest(UploadCase):
 
         self.transport.side_effect = invoke
         with patch(
-            "src.ear_core.gateway.calls.list_records", side_effect=read_and_logout
+            "src.eupho_core.gateway.calls.list_records", side_effect=read_and_logout
         ) as read:
             reply = self.client.post(
                 CALL,
@@ -1115,9 +1120,9 @@ class ModuleTest(UploadCase):
             if _method == "describe":
                 return sample()
             self.link.refresh(
-                view(1, provider(binding="processor"), service="ear.processor")
+                view(1, provider(binding="processor"), service="eupho.processor")
             )
-            self.link.refresh(view(2, service="ear.processor"))
+            self.link.refresh(view(2, service="eupho.processor"))
             async with asyncio.timeout(3):
                 while not self.directory.contains(NAME):
                     await asyncio.sleep(0.005)
@@ -1245,7 +1250,7 @@ class ModuleTest(UploadCase):
             return rows
 
         with patch(
-            "src.ear_core.gateway.calls.list_records", side_effect=read_and_logout
+            "src.eupho_core.gateway.calls.list_records", side_effect=read_and_logout
         ) as read:
             with self.assertRaises(Rejected):
                 self.portal.call(

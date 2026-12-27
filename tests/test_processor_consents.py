@@ -12,14 +12,14 @@ from fastapi.testclient import TestClient
 from httpx2 import Response
 from tenon_sdk import Binding
 
-from src.ear_core.auth import build_auth_router
-from src.ear_core.config import AuthConfig
-from src.ear_core.http.errors import ApiError, EarAPI, register_error_handlers
-from src.ear_core.processing import consents
-from src.ear_core.processing.capabilities import DescribedProcessor, parse_description
-from src.ear_core.processing.consents import admit_processor, consent_router
-from src.ear_core.processing.live_tasks import LiveRun, schedule
-from src.ear_core.raw_data.storage import save
+from src.eupho_core.auth import build_auth_router
+from src.eupho_core.config import AuthConfig
+from src.eupho_core.http.errors import ApiError, EuphoAPI, register_error_handlers
+from src.eupho_core.processing import consents
+from src.eupho_core.processing.capabilities import DescribedProcessor, parse_description
+from src.eupho_core.processing.consents import admit_processor, consent_router
+from src.eupho_core.processing.live_tasks import LiveRun, schedule
+from src.eupho_core.raw_data.storage import save
 from src.tenon_rpc import Frame
 from tests.candidates import complete
 from tests.support import DatabaseTest
@@ -51,7 +51,7 @@ class ProcessorConsentTest(DatabaseTest):
         super().setUp()
         self.online = {ID: item("original", "imu")}
         self.admitted = Mock(side_effect=lambda: self.online.copy())
-        app = EarAPI()
+        app = EuphoAPI()
         register_error_handlers(app)
         app.state.database = self.db
         app.include_router(

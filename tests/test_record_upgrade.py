@@ -15,9 +15,9 @@ from uuid import uuid7
 import psycopg
 from pydantic import SecretStr
 
-from src.ear_core.config import StorageConfig
-from src.ear_core.database import SQL_DIR, InstanceChanged, open_database
-from src.ear_core.server import main
+from src.eupho_core.config import StorageConfig
+from src.eupho_core.database import SQL_DIR, InstanceChanged, open_database
+from src.eupho_core.server import main
 from tests.support import new_test_database
 from tests.v4_fixture import V3_PROCESSING
 
@@ -27,7 +27,7 @@ class UpgradeOptionsTest(TestCase):
         for option in ("--init", "--init-admin"):
             with (
                 self.subTest(option=option),
-                patch("src.ear_core.server.load_config") as load,
+                patch("src.eupho_core.server.load_config") as load,
                 redirect_stderr(io.StringIO()),
                 self.assertRaises(SystemExit) as error,
             ):
@@ -38,7 +38,7 @@ class UpgradeOptionsTest(TestCase):
 
 class RecordUpgradeTest(TestCase):
     def setUp(self) -> None:
-        socket = os.environ.get("EAR_TEST_SOCKET")
+        socket = os.environ.get("EUPHO_TEST_SOCKET")
         if not socket:
             self.skipTest("用集成测试命令启用独立 PostgreSQL")
         self.dsn = new_test_database(Path(socket))
@@ -117,7 +117,7 @@ class RecordUpgradeTest(TestCase):
             encoding="utf-8",
         )
         with (
-            patch("src.ear_core.server.uvicorn.run") as run,
+            patch("src.eupho_core.server.uvicorn.run") as run,
             redirect_stdout(io.StringIO()) as output,
         ):
             main(["--config", str(path), "--upgrade-storage"])
@@ -130,7 +130,7 @@ class RecordUpgradeTest(TestCase):
                 [conn.execute(query).fetchall() for query in queries], before
             )
             self.assertEqual(
-                conn.execute("SELECT schema_version FROM ear_instance").fetchone(), (6,)
+                conn.execute("SELECT schema_version FROM ear_instance").fetchone(), (7,)
             )
             rows = conn.execute(
                 """SELECT user_id, raw_data_id, type, producer, evidence, processing_id,
@@ -142,7 +142,7 @@ class RecordUpgradeTest(TestCase):
             self.assertEqual(
                 rows,
                 [
-                    (owner, rid, "base", "ear.core.main", "observed", None, *times)
+                    (owner, rid, "base", "eupho.core.main", "observed", None, *times)
                     for owner, rid, *times in sources
                 ],
             )
@@ -260,7 +260,7 @@ class RecordUpgradeTest(TestCase):
                 self.assertNotEqual(policy["policy_revision"], rev)
             self.assertEqual(
                 conn.execute("SELECT schema_version FROM ear_instance").fetchone(),
-                {"schema_version": 6},
+                {"schema_version": 7},
             )
             self.assertEqual(
                 conn.execute(
@@ -352,12 +352,135 @@ class RecordUpgradeTest(TestCase):
         self.assertEqual(open_database(self.storage, self.base, upgrade=True), db)
         with psycopg.connect(self.dsn) as conn:
             self.assertEqual(
-                conn.execute("SELECT schema_version FROM ear_instance").fetchone(), (6,)
+                conn.execute("SELECT schema_version FROM ear_instance").fetchone(), (7,)
             )
             self.assertEqual(
                 conn.execute("SELECT * FROM module_settings").fetchall(), []
             )
             self.assertEqual([conn.execute(q).fetchall() for q in queries], before)
+
+    def _v6(self) -> None:
+        with psycopg.connect(self.dsn) as conn:
+            for name in ("records.sql", "processing.sql", "apps.sql", "settings.sql"):
+                conn.execute(
+                    cast(LiteralString, (SQL_DIR / name).read_text(encoding="utf-8"))
+                )
+            conn.execute("UPDATE ear_instance SET schema_version=6")
+            conn.execute("""INSERT INTO module_roles VALUES
+                ('ear.audio.ambient','processor'),('example.samples.daylist','app')""")
+            conn.execute(
+                "INSERT INTO app_access VALUES ('example.samples.daylist',1,%s,%s,true,'{}','[]')",
+                (uuid7(), uuid7()),
+            )
+            for name in ("ear.audio.ambient", "example.samples.daylist"):
+                conn.execute(
+                    """INSERT INTO module_settings VALUES (%s,1,%s,%s,'{"x":1}')""",
+                    (name, uuid7(), bytes(32)),
+                )
+            policy, task = uuid7(), uuid7()
+            conn.execute(
+                "INSERT INTO processor_access VALUES(1,'ear.audio.ambient',true,%s,ARRAY['audio|*|*'])",
+                (policy,),
+            )
+            conn.execute(
+                """INSERT INTO processing_tasks(user_id,id,raw_data_id,processor,processor_version,policy_revision,status,run_id)
+                VALUES (1,%s,%s,'ear.audio.ambient','0.1.0',%s,'cancelled',%s)""",
+                (task, self.raw_id, policy, uuid7()),
+            )
+            conn.execute(
+                "INSERT INTO processing_requests VALUES(1,%s,%s,false,%s)",
+                (uuid7(), task, policy),
+            )
+            conn.execute(
+                """INSERT INTO records(user_id,id,raw_data_id,producer,producer_version,revision,started_at,type,evidence,content)
+                VALUES (1,%s,%s,'ear.core.main','0.11.0',%s,now(),'base','user_stated','已编辑')""",
+                (uuid7(), self.raw_id, uuid7()),
+            )
+            conn.execute(
+                """INSERT INTO record_formats VALUES ('ear_audio.ambient.v1','{}','{label}')"""
+            )
+
+    def test_v6_retains_history_and_settings_without_transferring_authority(
+        self,
+    ) -> None:
+        self._v6()
+        queries: tuple[LiteralString, ...] = (
+            "SELECT * FROM records",
+            "SELECT * FROM record_formats",
+            "SELECT * FROM processing_tasks",
+            "SELECT * FROM processing_requests",
+            "SELECT * FROM module_settings ORDER BY module_id",
+            "SELECT * FROM app_access",
+            "SELECT * FROM sessions",
+            "SELECT * FROM raw_data ORDER BY user_id",
+        )
+        with self.assertRaises(ValueError):
+            open_database(self.storage, self.base)
+        with psycopg.connect(self.dsn) as conn:
+            before = [conn.execute(q).fetchall() for q in queries]
+            old = conn.execute("SELECT * FROM processor_access").fetchall()
+            conn.execute(
+                "ALTER TABLE ear_instance ADD CONSTRAINT stay_v6 CHECK (schema_version=6)"
+            )
+        with self.assertRaises(psycopg.errors.CheckViolation):
+            open_database(self.storage, self.base, upgrade=True)
+        with psycopg.connect(self.dsn) as conn:
+            self.assertEqual(
+                conn.execute("SELECT * FROM processor_access").fetchall(), old
+            )
+            conn.execute("ALTER TABLE ear_instance DROP CONSTRAINT stay_v6")
+        db = open_database(self.storage, self.base, upgrade=True)
+        self.assertEqual(db.instance_id, self.instance)
+        self.assertEqual(open_database(self.storage, self.base, upgrade=True), db)
+        with psycopg.connect(self.dsn) as conn:
+            self.assertEqual([conn.execute(q).fetchall() for q in queries], before)
+            self.assertEqual(
+                conn.execute("SELECT schema_version FROM ear_instance").fetchone(), (7,)
+            )
+            self.assertEqual(
+                conn.execute(
+                    "SELECT processor,enabled,approved_inputs FROM processor_access"
+                ).fetchall(),
+                [("ear.audio.ambient", False, ["audio|*|*"])],
+            )
+            # 新旧来源共存且可编辑，仍拒绝第三方作为基础记录生产者。
+            conn.execute("UPDATE records SET content='保留来源'")
+            conn.execute(
+                """INSERT INTO records(user_id,id,raw_data_id,producer,producer_version,revision,started_at,type,evidence,content)
+                VALUES (2,%s,%s,'eupho.core.main','0.12.0',%s,now(),'base','observed','新记录')""",
+                (uuid7(), self.raw_id, uuid7()),
+            )
+            self.assertEqual(
+                conn.execute(
+                    "SELECT producer FROM records ORDER BY user_id"
+                ).fetchall(),
+                [("ear.core.main",), ("eupho.core.main",)],
+            )
+            with self.assertRaises(psycopg.errors.CheckViolation), conn.transaction():
+                conn.execute("UPDATE records SET producer='lab.fake.main'")
+
+    def test_v6_rejects_name_collision_and_pending_work(self) -> None:
+        self._v6()
+        with psycopg.connect(self.dsn) as conn:
+            conn.execute(
+                "INSERT INTO module_roles VALUES('eupho.audio.ambient','processor')"
+            )
+        with self.assertRaisesRegex(ValueError, "已被占用"):
+            open_database(self.storage, self.base, upgrade=True)
+        with psycopg.connect(self.dsn) as conn:
+            conn.execute(
+                "DELETE FROM module_roles WHERE module_id='eupho.audio.ambient'"
+            )
+            conn.execute("UPDATE processing_tasks SET status='queued'")
+        with self.assertRaisesRegex(ValueError, "pending"):
+            open_database(self.storage, self.base, upgrade=True)
+        with psycopg.connect(self.dsn) as conn:
+            self.assertEqual(
+                conn.execute(
+                    "SELECT schema_version,enabled FROM ear_instance,processor_access"
+                ).fetchone(),
+                (6, True),
+            )
 
     def test_live_reader_blocks_upgrade(self) -> None:
         with psycopg.connect(self.dsn) as reader:

@@ -5,7 +5,7 @@ from itertools import combinations
 from typing import Any
 from unittest import mock
 
-from src.ear_core.processing.capabilities import (
+from src.eupho_core.processing.capabilities import (
     PROCESSOR_SERVICE,
     PROCESSOR_VERSION,
     ROLE_SERVICES,
@@ -15,8 +15,8 @@ from src.ear_core.processing.capabilities import (
     register_formats,
     role_for,
 )
-from src.ear_core.raw_data.models import RawData
-from src.ear_core.records.storage import read_format
+from src.eupho_core.raw_data.models import RawData
+from src.eupho_core.records.storage import read_format
 from src.tenon_rpc import Link, Rejected
 from tests.support import DatabaseTest
 
@@ -51,12 +51,12 @@ def example_description(*names: str) -> dict[str, Any]:
 class CapabilityTest(unittest.TestCase):
     def test_only_standard_service_names_select_a_single_role(self) -> None:
         entries = {
-            "ear.processor": "processor",
-            "ear.collector": "collector",
-            "ear.app": "app",
+            "eupho.processor": "processor",
+            "eupho.collector": "collector",
+            "eupho.app": "app",
         }
         self.assertEqual(ROLE_SERVICES, entries)
-        extra = {"ear.processor.extra", "ear.context", "other.app"}
+        extra = {"eupho.processor.extra", "eupho.context", "other.app"}
         self.assertIsNone(role_for(set()))
         self.assertIsNone(role_for(extra))
         for name, role in entries.items():
@@ -82,7 +82,7 @@ class CapabilityTest(unittest.TestCase):
         self.assertEqual(description.formats[0].model_dump(), before["formats"][0])
         spec = description.spec
         self.assertEqual(
-            (PROCESSOR_SERVICE, PROCESSOR_VERSION), ("ear.processor", "2.0")
+            (PROCESSOR_SERVICE, PROCESSOR_VERSION), ("eupho.processor", "2.0")
         )
         self.assertEqual(
             (spec.service, spec.version), (PROCESSOR_SERVICE, PROCESSOR_VERSION)
@@ -233,6 +233,8 @@ class BindingTest(unittest.IsolatedAsyncioTestCase):
         for idx, (provider, version) in enumerate(
             [
                 ("demo.conversation.main", "2.0"),
+                ("eupho.core.main", "2.0"),
+                ("ear.audio.ambient", "2.0"),
                 ("ear.core.main", "2.0"),
                 ("lab.unknown.main", "1.0"),
             ],
@@ -253,13 +255,13 @@ class BindingTest(unittest.IsolatedAsyncioTestCase):
         )
         self.link.refresh(
             {
-                "service": "ear.app",
+                "service": "eupho.app",
                 "revision": 1,
                 "bindings": [self.entry | {"id": "app"}],
             }
         )
         self.assertEqual(set(processor_bindings(self.link)), {"lab.valid.main"})
-        self.link.refresh({"service": "ear.app", "revision": 2, "bindings": []})
+        self.link.refresh({"service": "eupho.app", "revision": 2, "bindings": []})
         self.assertEqual(
             set(processor_bindings(self.link)), {"lab.read.main", "lab.valid.main"}
         )

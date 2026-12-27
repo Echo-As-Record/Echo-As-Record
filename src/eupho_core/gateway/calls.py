@@ -1,4 +1,4 @@
-"""Core 应用网关：一次 HTTP 意图只交给当前获准的 ear.app 绑定。"""
+"""Core 应用网关：一次 HTTP 意图只交给当前获准的 eupho.app 绑定。"""
 
 import asyncio
 import json
@@ -210,7 +210,7 @@ class Gateway:
                     entry.app.binding.id,
                     "call",
                     args,
-                    target=("ear.app", call.app_id, APP_VERSION),
+                    target=("eupho.app", call.app_id, APP_VERSION),
                 )
             finally:
                 # RPC 已结束，不能在 HTTP 响应检查期间继续申请新能力。
@@ -268,7 +268,7 @@ class Gateway:
 
     async def callback(self, params: Object) -> Object:
         if (
-            params.get("service") != "ear.context"
+            params.get("service") != "eupho.context"
             or params.get("version") != "3.0"
             or not isinstance(params.get("arguments"), dict)
             or not isinstance(params.get("caller"), dict)

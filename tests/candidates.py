@@ -4,10 +4,10 @@ from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from src.ear_core.database import Database
-from src.ear_core.processing import outcomes
-from src.ear_core.processing.live_tasks import Attempt, LiveRun
-from src.ear_core.processing.staging import Candidates
+from src.eupho_core.database import Database
+from src.eupho_core.processing import outcomes
+from src.eupho_core.processing.live_tasks import Attempt, LiveRun
+from src.eupho_core.processing.staging import Candidates
 from src.tenon_rpc import Frame
 
 

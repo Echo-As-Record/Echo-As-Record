@@ -31,4 +31,4 @@ uv="$cache/uv-0.13.6-$arch"
     "$uv" sync --locked --no-dev --no-install-project --python 3.14.8
 ) 9>"$cache/prepare.lock" </dev/null >&2
 [ "$#" = 0 ] || exit 0
-exec "$UV_PROJECT_ENVIRONMENT/bin/python" -EBs -u -m src.ear_core.tenon
+exec "$UV_PROJECT_ENVIRONMENT/bin/python" -EBs -u -m src.eupho_core.tenon

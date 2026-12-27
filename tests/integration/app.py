@@ -14,7 +14,7 @@ from uuid import UUID, uuid7
 
 import httpx2
 
-from src.ear_core.modules.models import Object
+from src.eupho_core.modules.models import Object
 from tests.integration.server import postgres
 from tests.integration.source import CORE, install, install_core, sdk_probe
 from tests.integration.tenon import API, Console, running
@@ -310,7 +310,7 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    config = root / "ear.toml"
+    config = root / "eupho.toml"
     config.write_text(
         f'[server]\nport={port}\n[auth]\nregistration_enabled=true\n[storage]\ndsn={json.dumps(dsn)}\ndirectory="files"\n',
         encoding="utf-8",
@@ -325,17 +325,17 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
     installed: list[str] = []
     try:
         install_core(binary, runtime)
-        installed.append("ear.core")
+        installed.append("eupho.core")
         install(cli, root / "probe")
         installed.append("lab.probe")
         (runtime / "config" / f"{CORE}.toml").write_text(
             f"config_path = {json.dumps(str(config))}\n", encoding="utf-8"
         )
-        manage("grant", CORE, "provide", "ear.context")
+        manage("grant", CORE, "provide", "eupho.context")
         manage("enable", CORE)
-        manage("grant", "lab.probe.main", "consume", "ear.context")
-        manage("grant", "lab.probe.main", "provide", "ear.app")
-        manage("grant", CORE, "consume", "ear.app")
+        manage("grant", "lab.probe.main", "consume", "eupho.context")
+        manage("grant", "lab.probe.main", "provide", "eupho.app")
+        manage("grant", CORE, "consume", "eupho.app")
         manage("enable", "lab.probe.main")
         url = f"http://127.0.0.1:{port}"
         with (
@@ -390,8 +390,8 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
                 install(cli, root / name)
                 installed.append("lab." + name)
                 module = f"lab.{name}.main"
-                manage("grant", module, "consume", "ear.context")
-                manage("grant", module, "provide", "ear.app")
+                manage("grant", module, "consume", "eupho.context")
+                manage("grant", module, "provide", "eupho.app")
                 manage("enable", module)
             with running(cli) as host:
                 host.wait(CORE, "Ready")
@@ -415,7 +415,7 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description="应用网关合成联调，不接受外部实例地址")
     cli.add_argument("--tenon", required=True, type=Path)
     binary = cli.parse_args().tenon.resolve(strict=True)
-    with TemporaryDirectory(prefix="ear-app-", dir="/tmp") as tmp:
+    with TemporaryDirectory(prefix="eupho-app-", dir="/tmp") as tmp:
         root = Path(tmp)
         with postgres(root / "socket"):
             scenario(binary, root, new_test_database(root / "socket"))

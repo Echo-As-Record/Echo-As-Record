@@ -1,4 +1,4 @@
-"""只校验 ear.app.describe 返回的业务对象，身份和运行版本取自获准绑定。"""
+"""只校验 eupho.app.describe 返回的业务对象，身份和运行版本取自获准绑定。"""
 
 import base64
 import hashlib
@@ -47,7 +47,7 @@ def _revision(binding: Binding, description: AppDescription, icon: bytes | None)
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")
-    return hashlib.sha256(b"ear.app.revision.v1\0" + canonical).hexdigest()
+    return hashlib.sha256(b"eupho.app.revision.v1\0" + canonical).hexdigest()
 
 
 def _png(encoded: str) -> bytes:
@@ -93,6 +93,8 @@ def parse_app(binding: Binding, value: object) -> Application:
         raise ValueError("invalid permissions or scopes")
     for export in description.exports:
         if export.service in {
+            "eupho.context",
+            "eupho.task_context",
             "ear.context",
             "ear.task_context",
             "ear.processing",

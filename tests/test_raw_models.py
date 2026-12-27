@@ -3,11 +3,11 @@ from unittest.mock import MagicMock
 
 from pydantic import ValidationError
 
-from src.ear_core.auth import User
-from src.ear_core.event_query import INVALID_CURSOR, INVALID_TIME_RANGE
-from src.ear_core.http.errors import ApiError
-from src.ear_core.raw_data.models import Capture, RawData, Receipt
-from src.ear_core.raw_data.query import RawQuery, list_raw_data
+from src.eupho_core.auth import User
+from src.eupho_core.event_query import INVALID_CURSOR, INVALID_TIME_RANGE
+from src.eupho_core.http.errors import ApiError
+from src.eupho_core.raw_data.models import Capture, RawData, Receipt
+from src.eupho_core.raw_data.query import RawQuery, list_raw_data
 
 _CAPTURE: dict[str, object] = {
     "id": "01941f29-7c00-7a31-8d92-34a6d38c1e71",

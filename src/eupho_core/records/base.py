@@ -21,7 +21,7 @@ def insert_base(conn: Connection[DictRow], raw: RawData) -> None:
         """INSERT INTO records (
             user_id, id, raw_data_id, producer, producer_version, revision,
             started_at, ended_at, timezone, type, evidence, content
-        ) VALUES (%s, %s, %s, 'ear.core.main', %s, %s, %s, %s, %s, 'base', 'observed', %s)""",
+        ) VALUES (%s, %s, %s, 'eupho.core.main', %s, %s, %s, %s, %s, 'base', 'observed', %s)""",
         (
             raw.user_id,
             uuid7(),

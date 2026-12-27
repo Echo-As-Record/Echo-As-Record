@@ -6,8 +6,8 @@ from base64 import urlsafe_b64encode
 from datetime import UTC, datetime, timedelta
 from uuid import uuid7
 
-from src.ear_core.raw_data.query import RawQuery
-from src.ear_core.records.models import RecordQuery
+from src.eupho_core.raw_data.query import RawQuery
+from src.eupho_core.records.models import RecordQuery
 from src.tenon_rpc import Frame
 from tests import test_raw_api
 from tests.test_auth import ACCOUNT, CREDENTIALS, LOGIN, REGISTER, bearer

@@ -15,8 +15,8 @@ import psycopg
 from psycopg.rows import DictRow, dict_row
 from pydantic import SecretStr
 
-from src.ear_core.config import StorageConfig
-from src.ear_core.database import SQL_DIR
+from src.eupho_core.config import StorageConfig
+from src.eupho_core.database import SQL_DIR
 from tests.support import new_test_database
 
 V3_PROCESSING: LiteralString = """
@@ -67,7 +67,7 @@ CREATE TABLE processing_requests (
 
 
 def create_v4(base: Path) -> StorageConfig:
-    socket = os.environ.get("EAR_TEST_SOCKET")
+    socket = os.environ.get("EUPHO_TEST_SOCKET")
     if not socket:
         raise unittest.SkipTest("用集成测试命令启用独立 PostgreSQL")
     storage = StorageConfig(

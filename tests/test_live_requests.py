@@ -13,15 +13,15 @@ from uuid import UUID, uuid4, uuid7
 from fastapi.testclient import TestClient
 from httpx2 import Response
 
-from src.ear_core.auth import build_auth_router
-from src.ear_core.config import AuthConfig
-from src.ear_core.http.errors import EarAPI, register_error_handlers
-from src.ear_core.processing.capabilities import DescribedProcessor
-from src.ear_core.processing.consents import consent_router
-from src.ear_core.processing.live_api import task_router
-from src.ear_core.processing.live_tasks import LiveRun, schedule
-from src.ear_core.processing.outcomes import Rejection, reject
-from src.ear_core.raw_data.storage import save
+from src.eupho_core.auth import build_auth_router
+from src.eupho_core.config import AuthConfig
+from src.eupho_core.http.errors import EuphoAPI, register_error_handlers
+from src.eupho_core.processing.capabilities import DescribedProcessor
+from src.eupho_core.processing.consents import consent_router
+from src.eupho_core.processing.live_api import task_router
+from src.eupho_core.processing.live_tasks import LiveRun, schedule
+from src.eupho_core.processing.outcomes import Rejection, reject
+from src.eupho_core.raw_data.storage import save
 from src.tenon_rpc import Frame
 from tests import support
 from tests.test_auth import ACCOUNT, CREDENTIALS, bearer
@@ -45,7 +45,7 @@ class LiveRequestTest(support.DatabaseTest):
         super().setUp()
         self.online: dict[str, tuple[DescribedProcessor, LiveRun]] = {}
         self.original = self.bind(item("first", "imu"))
-        app = EarAPI()
+        app = EuphoAPI()
         register_error_handlers(app)
         app.state.database = self.db
         app.include_router(

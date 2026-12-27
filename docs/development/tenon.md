@@ -1,10 +1,10 @@
-# Ear 模块接入 Tenon：源码安装与本机验证
+# Eupho 模块接入 Tenon：源码安装与本机验证
 
 **安装包、授予服务许可、批准账号权限是三个不同操作。** 服务契约见[标准服务](role-services.md)，数据库与运行方式见[运行手册](../../README.md#本地运行)。宿主和 SDK 使用 [pyproject.toml](../../pyproject.toml) 锁定的同一 Tenon 提交。
 
 ## 源码安装与更新
 
-[根清单](../../package.toml)定义包 `ear.core` 和模块 `ear.core.main`。Tenon 自动包含根清单，按 `[package].files` 递归交付 `src/`、`contracts/ui/`、`vendor/` 的全部内容，另选根目录的 `run`、`.python-version`、`uv.lock` 和 `pyproject.toml`。不支持 glob 或排除规则。安装不执行包代码。
+[根清单](../../package.toml)定义包 `eupho.core` 和模块 `eupho.core.main`。Tenon 自动包含根清单，按 `[package].files` 递归交付 `src/`、`contracts/ui/`、`vendor/` 的全部内容，另选根目录的 `run`、`.python-version`、`uv.lock` 和 `pyproject.toml`。不支持 glob 或排除规则。安装不执行包代码。
 
 本地安装读取实际文件，不按 Git 跟踪状态筛选。选中目录里的 `__pycache__/` 和其他未跟踪文件即使被 Git 忽略，也会随包交付并影响指纹。实例配置、凭据、开发环境和测试数据应放在交付范围外。
 
@@ -13,14 +13,14 @@
 下例使用独立的 `ROOT` 绝对路径及配套的 `tenon`，**两种来源任选其一**。先 `inspect`，人工核对来源、程序、依赖、服务和完整 `sha256-v1:…` 指纹，再设置 `FP` 执行对应的 `install`。指纹只核对交付内容，不证明发布者身份。指纹不符应停下重新审阅。
 
 ```sh
-# 本地：在受信的 Ear Server 仓库根执行
+# 本地：在受信的 Eupho Server 仓库根执行
 tenon --root "${ROOT:?}" inspect .
 tenon --root "$ROOT" install . --approve --expected-fingerprint "${FP:?}"
 ```
 
 ```sh
 # Git：核对解析出的提交；不要把凭据写入 URL
-URL=https://github.com/Echo-As-Record/Echo-As-Record.git
+URL=https://github.com/eupho-project/eupho-server.git
 tenon --root "${ROOT:?}" inspect --git "$URL" --ref dev
 tenon --root "$ROOT" install --git "$URL" --ref dev --approve --expected-fingerprint "${FP:?}"
 ```
@@ -28,31 +28,31 @@ tenon --root "$ROOT" install --git "$URL" --ref dev --approve --expected-fingerp
 安装后从只读快照运行，不再读取原检出；Git 来源不会自动跟随分支切换程序。对上面的 Git 安装，管理员可查询 `outdated`（省略包名查全部），按记录的来源重新检查候选，再决定是否更新。先停宿主、确认数据兼容性，按[停服与回退要求](../../README.md#已有重写库的显式升级)准备备份。`--compatible` 不能代替存储升级或授权审核。
 
 ```sh
-tenon --root "$ROOT" outdated ear.core
+tenon --root "$ROOT" outdated eupho.core
 tenon --root "$ROOT" inspect --git "$URL" --ref dev
 # 审核新候选后另设 NEW_FP，包名不是模块 ID
-tenon --root "$ROOT" upgrade --tracked ear.core --approve --compatible --expected-fingerprint "${NEW_FP:?}"
+tenon --root "$ROOT" upgrade --tracked eupho.core --approve --compatible --expected-fingerprint "${NEW_FP:?}"
 ```
 
 ### 首次启动与预热
 
-支持 Linux x86_64 和 aarch64。准备 POSIX sh、常用 GNU 工具（含 `sha256sum`、`mktemp`、`mv -T`）、`tar`、`gzip`、`flock` 和 Git。宿主从只读包根启动，清空继承环境，只传本模块独占的可写缓存绝对路径 `TENON_MODULE_CACHE`。`./run` 校验并解压随包 uv，按 Python 3.14.8 和 `uv.lock` 同步非开发依赖（含指定 Git 修订的 SDK），再运行 `src.ear_core.tenon`。无需预装 uv、SDK 或保留开发环境；冷启动可能需要联网获取 Python、依赖和 SDK。每次启动共用 300000 毫秒，包括准备、初始化和就绪。
+支持 Linux x86_64 和 aarch64。准备 POSIX sh、常用 GNU 工具（含 `sha256sum`、`mktemp`、`mv -T`）、`tar`、`gzip`、`flock` 和 Git。宿主从只读包根启动，清空继承环境，只传本模块独占的可写缓存绝对路径 `TENON_MODULE_CACHE`。`./run` 校验并解压随包 uv，按 Python 3.14.8 和 `uv.lock` 同步非开发依赖（含指定 Git 修订的 SDK），再运行 `src.eupho_core.tenon`。无需预装 uv、SDK 或保留开发环境；冷启动可能需要联网获取 Python、依赖和 SDK。每次启动共用 300000 毫秒，包括准备、初始化和就绪。
 
-若启动时不能联网或下载太慢，可在安装后、启用前用运行账号从**已安装的受审版本目录**预热。`PROGRAM` 是该版本在 `$ROOT/packages/ear.core/` 下的绝对路径，不能指向开发检出。
+若启动时不能联网或下载太慢，可在安装后、启用前用运行账号从**已安装的受审版本目录**预热。`PROGRAM` 是该版本在 `$ROOT/packages/eupho.core/` 下的绝对路径，不能指向开发检出。
 
 ```sh
 umask 077
-CACHE="${ROOT:?}/cache/ear.core.main"
+CACHE="${ROOT:?}/cache/eupho.core.main"
 mkdir -p -m 700 "$CACHE" && (cd "${PROGRAM:?}" && env -i TENON_MODULE_CACHE="$CACHE" ./run --prewarm)
 ```
 
-需要代理时，管理员可在上面的 `env -i` 后显式加上 `HTTPS_PROXY="${HTTPS_PROXY:?}"`。Server 联调和 `ear_check` 动态验收也可从调用环境将 `HTTPS_PROXY` 传给受信 Core 的 `./run --prewarm`。这只用于启动前预热，不代表安装时或宿主启动模块时会透传代理。
+需要代理时，管理员可在上面的 `env -i` 后显式加上 `HTTPS_PROXY="${HTTPS_PROXY:?}"`。Server 联调和 `eupho_check` 动态验收也可从调用环境将 `HTTPS_PROXY` 传给受信 Core 的 `./run --prewarm`。这只用于启动前预热，不代表安装时或宿主启动模块时会透传代理。
 
 预热不启动 HTTP、不读取实例配置。保留同机解释器和缓存供宿主复用；缓存不存业务数据，清除缓存、切换依赖或解释器后重新预热。同包模块也不共享缓存；按[配套模板](../developer/versions.md)所指定修订的说明逐模块预热。
 
 ## 复现
 
-使用非 root 的 Linux 开发账号、Rust 工具链、Python 3.14、uv 和本机 Docker 的 `postgres:17-alpine` 镜像。以下命令从 Ear Server 仓库根目录执行。`HOST` 是独立、干净且已审阅的 Tenon 检出绝对路径；不要指向运行实例。
+使用非 root 的 Linux 开发账号、Rust 工具链、Python 3.14、uv 和本机 Docker 的 `postgres:17-alpine` 镜像。以下命令从 Eupho Server 仓库根目录执行。`HOST` 是独立、干净且已审阅的 Tenon 检出绝对路径；不要指向运行实例。
 
 ```sh
 set -eu
@@ -82,16 +82,16 @@ done
 
 ## 模块作者验收
 
-只想检查自己的软件包时，不必运行上面的五项 Core 套件。按[用 Core 检查源码包](../developer/testing.md)执行 `tools.ear_check`。该指南统一维护静态检查、指纹审批、完整 `--module` 选择、合成样本和 App 只读检查命令。
+只想检查自己的软件包时，不必运行上面的五项 Core 套件。按[用 Core 检查源码包](../developer/testing.md)执行 `tools.eupho_check`。该指南统一维护静态检查、指纹审批、完整 `--module` 选择、合成样本和 App 只读检查命令。
 
 ## 普通模块与可选依赖
 
 | 模块 | 提供 | 消费 |
 |---|---|---|
-| [ear.core.main](../../package.toml) | `ear.task_context` 3.0、`ear.context` 3.0 | `ear.processor` 2.0、`ear.app` 2.0、`ear.collector` 1.0，均可选 |
-| 短文本模板、[声音处理器](https://github.com/Echo-As-Record/ear-speech/tree/dev) | `ear.processor` 2.0 | `ear.task_context` 3.0，必要 |
-| 普通应用，仅操作自己的分区 | `ear.app` 2.0 | 不依赖 Core 反向服务 |
-| 需读取记录的应用，如[合成探针](../../tests/fixtures/app/package.toml) | `ear.app` 2.0 | `ear.context` 3.0，用于受保护调用 |
+| [eupho.core.main](../../package.toml) | `eupho.task_context` 3.0、`eupho.context` 3.0 | `eupho.processor` 2.0、`eupho.app` 2.0、`eupho.collector` 1.0，均可选 |
+| 短文本模板、[声音处理器](https://github.com/eupho-project/eupho-audio/tree/dev) | `eupho.processor` 2.0 | `eupho.task_context` 3.0，必要 |
+| 普通应用，仅操作自己的分区 | `eupho.app` 2.0 | 不依赖 Core 反向服务 |
+| 需读取记录的应用，如[合成探针](../../tests/fixtures/app/package.toml) | `eupho.app` 2.0 | `eupho.context` 3.0，用于受保护调用 |
 
 Core 不等功能包 Ready 才启动。服务许可只决定宿主能否路由；通过[业务准入](role-services.md)后才进入在线目录。**同一系统用户下的受信任进程并非文件系统沙箱。**
 
@@ -99,21 +99,21 @@ Core 不等功能包 Ready 才启动。服务许可只决定宿主能否路由�
 
 ## 装配和授权示例
 
-用[配套模板](../developer/versions.md)的未改动版本演练。一次安装 `example.samples`，先只启用处理器 `example.samples.text_count`，同包的两个应用不会自动运行或继承授权。先按[本地运行](../../README.md#启用真实账号和存储)准备独立 v6 测试实例和合成账号，停止独立 HTTP 进程。沿用上节的 `TENON`；设置 `TEMPLATE` 为模板检出绝对路径，将 `TEMPLATE_REV` 设为[版本表](../developer/versions.md)中模板链接的完整提交并完成审阅，`EAR_CONFIG` 为该实例的绝对配置路径。宿主模式只打开已初始化且监听 `127.0.0.1` 的实例，不初始化、不升级。
+用[配套模板](../developer/versions.md)的未改动版本演练。一次安装 `example.samples`，先只启用处理器 `example.samples.text_count`，同包的两个应用不会自动运行或继承授权。先按[本地运行](../../README.md#启用真实账号和存储)准备独立 v7 测试实例和合成账号，停止独立 HTTP 进程。沿用上节的 `TENON`；设置 `TEMPLATE` 为模板检出绝对路径，将 `TEMPLATE_REV` 设为[版本表](../developer/versions.md)中模板链接的完整提交并完成审阅，`EUPHO_CONFIG` 为该实例的绝对配置路径。宿主模式只打开已初始化且监听 `127.0.0.1` 的实例，不初始化、不升级。
 
 在同一个终端分段执行。分别检查两个仓库根的清单、程序、权限和指纹：
 
 ```sh
 set -eu
 umask 077
-: "${TENON:?请先构建宿主}" "${TEMPLATE:?请设置模板源码路径}" "${EAR_CONFIG:?请设置独立测试配置路径}"
+: "${TENON:?请先构建宿主}" "${TEMPLATE:?请设置模板源码路径}" "${EUPHO_CONFIG:?请设置独立测试配置路径}"
 : "${TEMPLATE_REV:?请设置配套模板完整提交}"
 test "$(git -C "$TEMPLATE" rev-parse HEAD)" = "$TEMPLATE_REV"
 test -z "$(git -C "$TEMPLATE" status --porcelain)"
-test -f "$EAR_CONFIG"
-LAB=$(mktemp -d /tmp/ear-tenon.XXXXXXXX)
+test -f "$EUPHO_CONFIG"
+LAB=$(mktemp -d /tmp/eupho-tenon.XXXXXXXX)
 RT="$LAB/runtime"
-CORE=ear.core.main
+CORE=eupho.core.main
 PROC=example.samples.text_count
 host() { "$TENON" --root "$RT" "$@"; }
 host inspect "$PWD"
@@ -127,40 +127,40 @@ host inspect "$TEMPLATE"
 host install "$PWD" --approve --expected-fingerprint "$CORE_FP"
 host install "$TEMPLATE" --approve --expected-fingerprint "$SAMPLES_FP"
 # 如需提前预热，此时令 ROOT="$RT"，按上文在各自安装目录操作。
-python3 -ISB - "$EAR_CONFIG" "$RT/config/$CORE.toml" <<'PY'
+python3 -ISB - "$EUPHO_CONFIG" "$RT/config/$CORE.toml" <<'PY'
 import json, sys
 from pathlib import Path
 config = Path(sys.argv[1]).resolve(strict=True)
 Path(sys.argv[2]).write_text('config_path=' + json.dumps(str(config), ensure_ascii=False) + '\n', encoding='utf-8')
 PY
-host grant "$CORE" provide ear.task_context
-host grant "$PROC" consume ear.task_context
-host grant "$PROC" provide ear.processor
-host grant "$CORE" consume ear.processor
+host grant "$CORE" provide eupho.task_context
+host grant "$PROC" consume eupho.task_context
+host grant "$PROC" provide eupho.processor
+host grant "$CORE" consume eupho.processor
 host enable "$CORE"
 host enable "$PROC"
 host run
 ```
 
-从另一终端核对 `/info` 的实例 ID、`normal` 和 `dev0-2`，登录合成账号，按[在线授权示例](dev0-2.md#操作与并发)核对 `example.samples.text_count` 后确认输入。首次上传 `type=text_note`、`format=null`、`media_type=text/plain` 的 UTF-8 文本 `你好，Ear`，应得到 `字符数：6`。不要用已上传的同 ID 原件测试新授权。
+从另一终端核对 `/info` 的实例 ID、`normal` 和 `dev0-2`，登录合成账号，按[在线授权示例](dev0-2.md#操作与并发)核对 `example.samples.text_count` 后确认输入。首次上传 `type=text_note`、`format=null`、`media_type=text/plain` 的 UTF-8 文本 `你好，Eupho`，应得到 `字符数：8`。不要用已上传的同 ID 原件测试新授权。
 
-在 `host run` 的控制台输入 `revoke example.samples.text_count provide ear.processor`，等在线目录移除该项；新上传不排队，本人旧授权和已发布记录仍在。输入 `grant example.samples.text_count provide ear.processor` 后重新读取目录，复联不补算。输入 `stop` 正常停止，确认进程退出。手工示例的 `$LAB` 不会自动删除；清理前核对路径、私有数据和保留要求，不要清空已有运行根。
+在 `host run` 的控制台输入 `revoke example.samples.text_count provide eupho.processor`，等在线目录移除该项；新上传不排队，本人旧授权和已发布记录仍在。输入 `grant example.samples.text_count provide eupho.processor` 后重新读取目录，复联不补算。输入 `stop` 正常停止，确认进程退出。手工示例的 `$LAB` 不会自动删除；清理前核对路径、私有数据和保留要求，不要清空已有运行根。
 
 ### 应用的最小服务许可
 
-沿用上述测试根与 `host` 函数，先停止宿主。上面已安装模板整包，无需再次安装。按需选择一个应用。两个应用均须提供 `ear.app`，Core 的同一消费许可只授一次：
+沿用上述测试根与 `host` 函数，先停止宿主。上面已安装模板整包，无需再次安装。按需选择一个应用。两个应用均须提供 `eupho.app`，Core 的同一消费许可只授一次：
 
 ```sh
 APP=example.samples.daylist  # 若要验证统计，改为 example.samples.record_count
-host grant "$APP" provide ear.app
-host grant "$CORE" consume ear.app
+host grant "$APP" provide eupho.app
+host grant "$CORE" consume eupho.app
 ```
 
 仅在选择 `example.samples.record_count` 时，再执行以下两项。宿主许可不会替代方法的 `records.read` 声明和本人批准。
 
 ```sh
-host grant "$CORE" provide ear.context
-host grant "$APP" consume ear.context
+host grant "$CORE" provide eupho.context
+host grant "$APP" consume eupho.context
 ```
 
 按需执行 `host enable "$APP"`、`host run`，再按[应用指南](apps.md)核对目录、页面和调用。普通应用不需要为了取参而获取读取记录的权限。
@@ -170,7 +170,7 @@ host grant "$APP" consume ear.context
 [整数数组探针](../../tests/fixtures/sample/main.py)与上面的短文本模板是不同处理器，使用相同的[任务契约](live-tasks.md)：
 
 ```text
-Core → Processor : ear.processor.describe({})，准入后才进入在线目录
+Core → Processor : eupho.processor.describe({})，准入后才进入在线目录
 HTTP 首次收件     : 原件元数据、基础记录和符合条件的任务同事务提交
 Core → Processor : start({handle,input})，input 仅含本次原件的必要元数据
 Processor → Core : 回复 start {accepted:true}；后续回调独立执行，无需轮询和续租

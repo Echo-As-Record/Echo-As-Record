@@ -12,11 +12,11 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import MagicMock, patch
 from uuid import uuid7
 
-from src.ear_core.database import Database
-from src.ear_core.processing.live_context import LiveContext
-from src.ear_core.processing.live_tasks import Attempt
-from src.ear_core.processing.outcomes import history
-from src.ear_core.raw_data.models import RawData
+from src.eupho_core.database import Database
+from src.eupho_core.processing.live_context import LiveContext
+from src.eupho_core.processing.live_tasks import Attempt
+from src.eupho_core.processing.outcomes import history
+from src.eupho_core.raw_data.models import RawData
 from src.tenon_rpc import Frame, Rejected
 from tests.candidates import complete
 from tests.live_support import (
@@ -277,7 +277,7 @@ class LiveCallbackTest(LiveCase):
                         (
                             self.lane.entry.binding.id,
                             "start",
-                            ("ear.processor", NAME, "2.0"),
+                            ("eupho.processor", NAME, "2.0"),
                         ),
                     )
                     ctx = self.lane.active

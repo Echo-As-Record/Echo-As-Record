@@ -12,9 +12,9 @@ protocol = "1.0"
 command = ["./run"]
 
 [[modules.requires]]
-service = "ear.context"
+service = "eupho.context"
 version = "3.0"
 optional = false
 
 [modules.provides]
-"ear.app" = ["2.0"]
+"eupho.app" = ["2.0"]

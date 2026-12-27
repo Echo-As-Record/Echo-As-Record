@@ -9,16 +9,16 @@ from uuid import uuid7
 from fastapi.testclient import TestClient
 from tenon_sdk import Binding
 
-from src.ear_core.common import API_PREFIX
-from src.ear_core.config import AuthConfig
-from src.ear_core.database import Database
-from src.ear_core.processing.capabilities import DescribedProcessor, parse_description
-from src.ear_core.processing.consents import admit_processor
-from src.ear_core.processing.live_context import LiveContext, LiveLane
-from src.ear_core.processing.live_tasks import Attempt
-from src.ear_core.processing.registry import TASK_SERVICE
-from src.ear_core.processing.runtime import ProcessorRuntime
-from src.ear_core.server import create_app
+from src.eupho_core.common import API_PREFIX
+from src.eupho_core.config import AuthConfig
+from src.eupho_core.database import Database
+from src.eupho_core.processing.capabilities import DescribedProcessor, parse_description
+from src.eupho_core.processing.consents import admit_processor
+from src.eupho_core.processing.live_context import LiveContext, LiveLane
+from src.eupho_core.processing.live_tasks import Attempt
+from src.eupho_core.processing.registry import TASK_SERVICE
+from src.eupho_core.processing.runtime import ProcessorRuntime
+from src.eupho_core.server import create_app
 from src.tenon_rpc import Frame, Link
 from tests.support import DatabaseTest
 from tests.test_auth import ACCOUNT, CREDENTIALS, bearer
@@ -65,7 +65,7 @@ def make_lane(db: Database, runtime: Path) -> LiveLane:
     link.resources["runtime"] = str(runtime)
     link.refresh(
         {
-            "service": "ear.processor",
+            "service": "eupho.processor",
             "revision": 1,
             "bindings": [
                 {
@@ -81,7 +81,7 @@ def make_lane(db: Database, runtime: Path) -> LiveLane:
         db,
         link,
         entry,
-        lambda: link.select("ear.processor", NAME, "2.0") == entry.binding.id,
+        lambda: link.select("eupho.processor", NAME, "2.0") == entry.binding.id,
     )
 
 

@@ -3,15 +3,15 @@
 import unittest
 from itertools import product
 
-from src.ear_core.processing.declarations import InputRule, OutputRule, ProcessorSpec
-from src.ear_core.processing.grants import (
+from src.eupho_core.processing.declarations import InputRule, OutputRule, ProcessorSpec
+from src.eupho_core.processing.grants import (
     atoms,
     describe,
     intersect,
     needs_confirmation,
     permits,
 )
-from src.ear_core.raw_data.models import RawData
+from src.eupho_core.raw_data.models import RawData
 
 
 def spec(*rules: InputRule) -> ProcessorSpec:

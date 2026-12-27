@@ -8,12 +8,12 @@ from uuid import uuid7
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from src.ear_core.common import API_PREFIX
-from src.ear_core.config import AuthConfig, ServerConfig
-from src.ear_core.processing.consents import admit_processor
-from src.ear_core.processing.live_tasks import LiveRun, schedule
-from src.ear_core.processing.runtime import ProcessorRuntime
-from src.ear_core.server import create_app
+from src.eupho_core.common import API_PREFIX
+from src.eupho_core.config import AuthConfig, ServerConfig
+from src.eupho_core.processing.consents import admit_processor
+from src.eupho_core.processing.live_tasks import LiveRun, schedule
+from src.eupho_core.processing.runtime import ProcessorRuntime
+from src.eupho_core.server import create_app
 from tests import support
 from tests.test_auth import ACCOUNT, CREDENTIALS, bearer
 from tests.test_live_tasks import NAME, process

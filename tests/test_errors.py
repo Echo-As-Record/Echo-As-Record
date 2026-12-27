@@ -6,8 +6,12 @@ from fastapi import Cookie, FastAPI, Header, HTTPException, Query
 from fastapi.testclient import TestClient
 from pydantic import UUID7, BaseModel, Field, Json, model_validator
 
-from src.ear_core.http.errors import ApiError, ErrorDefinition, register_error_handlers
-from src.ear_core.server import app
+from src.eupho_core.http.errors import (
+    ApiError,
+    ErrorDefinition,
+    register_error_handlers,
+)
+from src.eupho_core.server import app
 
 TEST_CONFLICT = ErrorDefinition(name="test-conflict", title="测试资源冲突", status=409)
 

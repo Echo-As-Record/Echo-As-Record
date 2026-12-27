@@ -11,17 +11,17 @@ from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from pydantic import SecretStr
 
-from src.ear_core.config import StorageConfig, load_config
-from src.ear_core.database import open_database
+from src.eupho_core.config import StorageConfig, load_config
+from src.eupho_core.database import open_database
 
 
 def new_test_database(socket: Path) -> str:
     if not socket.is_absolute() or not (socket / ".s.PGSQL.5432").is_socket():
         raise ValueError("需要临时 PostgreSQL 的绝对套接字目录")
     dsn = make_conninfo(host=str(socket), user="postgres", dbname="postgres", port=5432)
-    name = "ear_test_" + uuid4().hex
+    name = "eupho_test_" + uuid4().hex
     with psycopg.connect(dsn, autocommit=True) as conn:
-        if conn.execute("SHOW cluster_name").fetchone() != ("ear_integration",):
+        if conn.execute("SHOW cluster_name").fetchone() != ("eupho_integration",):
             raise ValueError("拒绝连接非测试集群")
         conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
     return make_conninfo(dsn, dbname=name)
@@ -56,11 +56,11 @@ def initialize_test_instance(config: Path) -> UUID:
         or socket.resolve().parent != config.parent
         or "," in str(socket)
         or not (socket / ".s.PGSQL.5432").is_socket()
-        or not params["dbname"].startswith("ear_test_")
+        or not params["dbname"].startswith("eupho_test_")
     ):
         raise ValueError("test database outside fixture")
     with psycopg.connect(dsn, connect_timeout=5) as conn:
-        if conn.execute("SHOW cluster_name").fetchone() != ("ear_integration",):
+        if conn.execute("SHOW cluster_name").fetchone() != ("eupho_integration",):
             raise ValueError("expected isolated PostgreSQL")
     db = open_database(storage, config.parent, initialize=True)
     return db.instance_id
@@ -68,7 +68,7 @@ def initialize_test_instance(config: Path) -> UUID:
 
 class DatabaseTest(unittest.TestCase):
     def setUp(self) -> None:
-        socket = os.environ.get("EAR_TEST_SOCKET")
+        socket = os.environ.get("EUPHO_TEST_SOCKET")
         if not socket:
             self.skipTest("用集成测试命令启用独立 PostgreSQL")
         self.base = Path(self.enterContext(TemporaryDirectory()))

@@ -19,7 +19,7 @@ def _remember(conn: Connection[DictRow], name: str, role: str) -> None:
     _NAME.validate_python(name, strict=True)
     if (
         any(len(part) > 64 for part in name.split("."))
-        or name == "ear.core.main"
+        or name == "eupho.core.main"
         or role not in ("app", "processor")
         or (name in LEGACY and role != "processor")
     ):
