@@ -1,4 +1,4 @@
--- 重写库 v2 增量；新库和停服升级执行同一份定义。没有级联写入或删除。
+-- Eupho v1 记录与格式。没有级联写入或删除。
 -- 仅按整份读取，不按 JSON 内部字段检索；保留整数/浮点表示，避免格式重读后渲染改变。
 CREATE TABLE record_formats (
     format text PRIMARY KEY,
@@ -31,7 +31,7 @@ CREATE TABLE records (
     CHECK ((format IS NULL) = (data IS NULL)),
     CHECK (format IS NULL OR (format <> '' AND json_typeof(data) = 'object')),
     CHECK ((type = 'base') = (processing_id IS NULL)),
-    CHECK (type <> 'base' OR (producer = 'ear.core.main' AND format IS NULL))
+    CONSTRAINT records_base_source CHECK (type <> 'base' OR (producer = 'eupho.core.main' AND format IS NULL))
 );
 
 CREATE UNIQUE INDEX one_base_per_source ON records (user_id, raw_data_id) WHERE type = 'base';

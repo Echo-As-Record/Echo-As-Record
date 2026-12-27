@@ -4,6 +4,8 @@ from pathlib import Path
 from unittest import TestCase
 from uuid import uuid7
 
+import psycopg
+from psycopg.rows import DictRow, dict_row
 from pydantic import SecretStr, TypeAdapter, ValidationError
 
 from src.eupho_core.common import Timestamp
@@ -14,17 +16,16 @@ from tests.support import DatabaseTest, new_test_database
 
 
 class DatabaseIdentityTest(DatabaseTest):
-    def test_fresh_database_has_only_online_v7_tables(self) -> None:
+    def test_fresh_database_has_only_online_v1_tables(self) -> None:
         with self.db.connect() as conn:
             self.assertEqual(
-                conn.execute("SELECT schema_version FROM ear_instance").fetchone(),
-                {"schema_version": 7},
+                conn.execute("SELECT schema_version FROM eupho_instance").fetchone(),
+                {"schema_version": 1},
             )
             for absent in (
                 "module_installations",
                 "module_access",
                 "used_deliveries",
-                "legacy_v4.module_access",
             ):
                 self.assertEqual(
                     conn.execute(
@@ -67,6 +68,68 @@ class DatabaseIdentityTest(DatabaseTest):
         with self.assertRaises(ValueError):
             open_database(mismatched, self.base)
 
+    def test_foreign_v1_is_neither_opened_nor_initialized(self) -> None:
+        # 相同的数字版本甚至匹配的文件标记也不能把别的库当作 Eupho。
+        with self.db.connect() as conn:
+            conn.execute("ALTER TABLE eupho_instance RENAME TO foreign_instance")
+            before = conn.execute("SELECT * FROM foreign_instance").fetchall()
+        marker = self.db.directory / ".eupho-instance"
+        for initialize in (False, True):
+            with self.subTest(initialize=initialize), self.assertRaises(ValueError):
+                open_database(self.storage, self.base, initialize=initialize)
+        with psycopg.Connection[DictRow].connect(
+            self.storage.dsn.get_secret_value(), row_factory=dict_row
+        ) as conn:
+            self.assertEqual(
+                conn.execute("SELECT * FROM foreign_instance").fetchall(), before
+            )
+            self.assertEqual(
+                conn.execute("SELECT to_regclass('eupho_instance') AS name").fetchone(),
+                {"name": None},
+            )
+        self.assertEqual(marker.read_text(), str(self.db.instance_id))
+
+    def test_wrong_version_rejected_on_open_and_during_use(self) -> None:
+        with self.db.connect() as conn:
+            conn.execute("UPDATE eupho_instance SET schema_version=99")
+        with self.assertRaises(InstanceChanged), self.db.connect():
+            self.fail("实例版本变化后不能继续访问")
+        with self.assertRaises(ValueError):
+            open_database(self.storage, self.base)
+
+    def test_nonempty_directory_does_not_initialize_or_overwrite(self) -> None:
+        other = StorageConfig(
+            dsn=SecretStr(new_test_database(Path(os.environ["EUPHO_TEST_SOCKET"]))),
+            directory="occupied",
+        )
+        target = self.base / other.directory
+        target.mkdir()
+        sentinel = target / ".foreign-instance"
+        sentinel.write_bytes(b"unchanged")
+        with self.assertRaisesRegex(ValueError, "空的原件目录"):
+            open_database(other, self.base, initialize=True)
+        self.assertEqual(list(target.iterdir()), [sentinel])
+        self.assertEqual(sentinel.read_bytes(), b"unchanged")
+        with psycopg.connect(other.dsn.get_secret_value()) as conn:
+            self.assertEqual(
+                conn.execute(
+                    "SELECT to_regclass('eupho_instance'),to_regclass('users')"
+                ).fetchone(),
+                (None, None),
+            )
+
+    def test_only_core_can_produce_base_records(self) -> None:
+        with self.db.connect() as conn:
+            conn.execute(
+                "INSERT INTO users(username,display_name,password_hash) VALUES ('demo','demo','fixture')"
+            )
+            with self.assertRaises(psycopg.errors.CheckViolation), conn.transaction():
+                conn.execute(
+                    """INSERT INTO records(user_id,id,raw_data_id,producer,producer_version,revision,started_at,type,evidence,content)
+                    VALUES (1,%s,%s,'lab.other.main','1.0.0',%s,now(),'base','observed','test')""",
+                    (uuid7(), uuid7(), uuid7()),
+                )
+
     def test_second_writer_must_not_interrupt_live_work(self) -> None:
         with self.db.writer() as first:
             with first.connect() as conn:
@@ -95,8 +158,6 @@ class DatabaseIdentityTest(DatabaseTest):
             other = open_database(self.storage, self.base)
             with self.assertRaises(InstanceChanged), other.writer() as duplicate:
                 recover_interrupted(duplicate)
-            with self.assertRaises(ValueError):
-                open_database(self.storage, self.base, upgrade=True)
             with first.connect() as conn:
                 self.assertEqual(
                     conn.execute(

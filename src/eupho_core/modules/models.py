@@ -5,7 +5,6 @@ from typing import Annotated, Any, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..gateway.ui import validate_call
-from ..processing.declarations import V4ProcessorSpec
 
 Object = dict[str, Any]
 Permission = Literal[
@@ -84,22 +83,6 @@ class Export(StrictModel):
 class Variant(StrictModel):
     schema_version: Literal[1]
     requires: list[str]
-
-
-class Definition(StrictModel):
-    """只读的 v4 安装快照；不再作为在线业务模型。"""
-
-    id: ModuleName
-    name: str = Field(min_length=1, max_length=128)
-    role: Literal["app", "processor", "collector"]
-    processor: V4ProcessorSpec | None = Field(
-        default=None, description="处理器的输入输出声明及服务版本；不是使用许可"
-    )
-    version: str = Field(min_length=1, max_length=128)
-    ui: dict[str, Variant] | None = None
-    exports: list[Export] | None = None
-    requested_permissions: list[Permission] = Field(default_factory=list[Permission])
-    egress_scopes: list[Scope] = Field(default_factory=list[Scope])
 
 
 class AppGrant(StrictModel):

@@ -168,14 +168,7 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="交互式创建首位管理员；与 --init 合用时先初始化存储",
     )
-    parser.add_argument(
-        "--upgrade-storage",
-        action="store_true",
-        help="停服后将重写库从版本 1–5 升至 6，不启动服务",
-    )
     args = parser.parse_args(argv)
-    if args.upgrade_storage and (args.init or args.init_admin):
-        parser.error("--upgrade-storage 不能与初始化选项合用")
     try:
         config = load_config(args.config)
     except FileNotFoundError:
@@ -201,12 +194,7 @@ def main(argv: list[str] | None = None) -> None:
 
     service = app
     if config.storage is None:
-        if (
-            args.init
-            or args.init_admin
-            or args.upgrade_storage
-            or config.auth.registration_enabled
-        ):
+        if args.init or args.init_admin or config.auth.registration_enabled:
             parser.error("启用业务需要配置 [storage]")
     else:
         if args.init_admin and not sys.stdin.isatty():
@@ -216,16 +204,12 @@ def main(argv: list[str] | None = None) -> None:
                 config.storage,
                 args.config.resolve().parent,
                 initialize=args.init,
-                upgrade=args.upgrade_storage,
             )
         except (psycopg.Error, OSError, ValueError) as exc:
             # 连接错误可能包含凭据或内部路径，不打印原始异常。
             parser.error(
                 f"存储操作失败（{type(exc).__name__}），请检查独立数据库、初始化状态和目录绑定"
             )
-        if args.upgrade_storage:
-            print(f"重写库存储版本已就绪：{db.instance_id}")
-            return
         if args.init:
             print(f"实例已初始化：{db.instance_id}", flush=True)
         if args.init_admin:

@@ -14,7 +14,7 @@ from tests.test_auth import ACCOUNT, CREDENTIALS, LOGIN, REGISTER, bearer
 
 PATH = "/api/dev0-2/processing"
 PROCESSOR = "lab.meter.main"
-RETIRED = "demo.conversation.main"
+OFFLINE = "lab.offline.main"
 STATES = ["queued", "running", "succeeded", "failed", "cancelled", "rejected"]
 CREATED = datetime(2026, 12, 1, tzinfo=UTC)
 
@@ -28,7 +28,7 @@ class ProcessingHistoryTest(test_raw_api.UploadCase):
         self.ids = sorted(str(uuid7()) for _ in STATES)
         revision, run = uuid7(), uuid7()
         with self.db.connect() as conn:
-            for name in (PROCESSOR, RETIRED, "lab.other.main"):
+            for name in (PROCESSOR, OFFLINE, "lab.other.main"):
                 conn.execute(
                     """INSERT INTO processor_access(user_id,processor,enabled,policy_revision)
                        VALUES(1,%s,false,%s)""",
@@ -36,7 +36,7 @@ class ProcessingHistoryTest(test_raw_api.UploadCase):
                 )
             for i, state in enumerate(STATES):
                 # 创建时间相同；最后两次状态变更也同一时刻。失败批次来自缺少副本的旧历史。
-                processor = {"failed": RETIRED, "running": "lab.other.main"}.get(
+                processor = {"failed": OFFLINE, "running": "lab.other.main"}.get(
                     state, PROCESSOR
                 )
                 conn.execute(
@@ -58,7 +58,7 @@ class ProcessingHistoryTest(test_raw_api.UploadCase):
                         "interrupted" if state == "failed" else None,
                         CREATED,
                         CREATED + timedelta(seconds=[0, 4, 2, 1, 5, 5][i]),
-                        None if state == "failed" else run,
+                        run,
                         "unsupported" if state == "rejected" else None,
                         "暂不支持" if state == "rejected" else None,
                     ),
@@ -93,7 +93,7 @@ class ProcessingHistoryTest(test_raw_api.UploadCase):
             {"reason": "unsupported", "message": "暂不支持"},
         )
         self.assertEqual(self.page(status="succeeded")["items"][0]["result_count"], 0)
-        (legacy,) = self.page(processor=RETIRED)["items"]
+        (legacy,) = self.page(processor=OFFLINE)["items"]
         self.assertEqual(legacy["raw_data_id"], self.missing)
         self.assertEqual(
             self.client.get(
@@ -102,7 +102,7 @@ class ProcessingHistoryTest(test_raw_api.UploadCase):
             404,
         )
         self.assertEqual(
-            self.page(raw_data_id=self.source, processor=RETIRED),
+            self.page(raw_data_id=self.source, processor=OFFLINE),
             {"items": [], "next_cursor": None},
         )
 
@@ -244,9 +244,9 @@ class ProcessingHistoryTest(test_raw_api.UploadCase):
         with self.db.connect() as conn:
             for _ in range(15):
                 conn.execute(
-                    """INSERT INTO processing_tasks(user_id,id,raw_data_id,processor,processor_version,policy_revision,status)
-                    VALUES(1,%s,%s,%s,'1.0.0',%s,'cancelled')""",
-                    (uuid7(), self.source, PROCESSOR, uuid7()),
+                    """INSERT INTO processing_tasks(user_id,id,raw_data_id,processor,processor_version,policy_revision,run_id,status)
+                    VALUES(1,%s,%s,%s,'1.0.0',%s,%s,'cancelled')""",
+                    (uuid7(), self.source, PROCESSOR, uuid7(), uuid7()),
                 )
         page = self.page()
         self.assertEqual(len(page["items"]), 20)

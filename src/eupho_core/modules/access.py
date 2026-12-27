@@ -16,7 +16,6 @@ from ..http.errors import (
     ApiError,
     ErrorDefinition,
 )
-from ..processing.registry import RETIRED
 from ..role_storage import ensure_role
 from .description import Application
 from .models import AccessChange, AppGrant, AppModule, Permission, Scope
@@ -110,7 +109,6 @@ def policies(db: Database, user: int) -> dict[str, Access]:
                 'SELECT * FROM app_access WHERE user_id=%s ORDER BY module_id COLLATE "C"',
                 (user,),
             )
-            if row["module_id"] not in RETIRED
         }
 
 
@@ -152,7 +150,7 @@ def admit(db: Database, app: Application, current: Callable[[], bool]) -> None:
         conn.execute("SET LOCAL statement_timeout = '5s'")
         # 独占锁还覆盖首次批准时尚不存在的账号行，防止旧绑定在收窄后插入授权。
         conn.execute(
-            "SELECT pg_advisory_xact_lock(hashtext('ear.app'),hashtext(%s))", (name,)
+            "SELECT pg_advisory_xact_lock(hashtext('eupho.app'),hashtext(%s))", (name,)
         )
         ensure_role(conn, name, "app")
         invalidate_changed(conn, name, app.description.settings)
@@ -190,7 +188,7 @@ def change_policy(
     with db.connect() as conn:
         if app is not None:
             conn.execute(
-                "SELECT pg_advisory_xact_lock_shared(hashtext('ear.app'),hashtext(%s))",
+                "SELECT pg_advisory_xact_lock_shared(hashtext('eupho.app'),hashtext(%s))",
                 (name,),
             )
         if not conn.execute(
@@ -203,7 +201,7 @@ def change_policy(
                 (user, name),
             ).fetchone()
         )
-        if app is None and (not old.retained() or name in RETIRED):
+        if app is None and not old.retained():
             raise ApiError(NOT_FOUND)
         if not hmac.compare_digest(
             old.grant(db, user, name, app).policy_revision, revision

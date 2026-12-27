@@ -307,19 +307,7 @@ class DiscoveryTest(IsolatedAsyncioTestCase):
                 provider(),
                 provider("lab.dual.main", "dup-app"),
                 provider("lab.old.main", "old") | {"version": "1.0"},
-                *(
-                    provider(n, n)
-                    for n in (
-                        "eupho.core.main",
-                        "ear.core.main",
-                        "ear.audio.ambient",
-                        "demo.audio.main",
-                        "demo.segments.main",
-                        "demo.conversation.main",
-                        "ear.daily_report.main",
-                        "demo.speech.main",
-                    )
-                ),
+                provider("eupho.core.main", "reserved"),
             )
         )
         await self.visible()

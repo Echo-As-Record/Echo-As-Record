@@ -58,7 +58,7 @@ class Capture(BaseModel):
         description="采集端声明的小写 type/subtype，不含参数",
     )
     format: FormatName | None = Field(
-        description="命名空间.格式名称.v主版本号，如 earrecorder.imu.v1",
+        description="命名空间.格式名称.v主版本号，如 example.imu.v1",
     )
     file_size_bytes: FileSize
     sha256: Sha256

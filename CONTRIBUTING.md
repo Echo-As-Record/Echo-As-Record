@@ -8,7 +8,7 @@
 
 | 问题 | 维护位置 |
 |---|---|
-| 怎样运行、备份和回退？ | [README](README.md)；包的安装和宿主检查见 [Tenon 指南](docs/development/tenon.md) |
+| 怎样运行、备份、重建和回退？ | [README](README.md)；包的安装和宿主检查见 [Tenon 指南](docs/development/tenon.md) |
 | 客户端可以依赖什么？ | [公开 HTTP 契约](API-Standard.md)和[页面 Schema](contracts/ui/)；[跨端验收](docs/development/dev0-2.md)只写操作顺序和检查点 |
 | 模块作者实现什么？ | [公开指南](docs/developer/README.md)维护可运行教程，用普通 GFM 和相对链接，不依赖站点指令；[标准服务](docs/development/role-services.md)说明发现与准入；[应用](docs/development/apps.md)和[任务](docs/development/live-tasks.md)分别定义模块协议 |
 | 概念、职责和历史取舍是什么？ | [术语](docs/glossary.md)、[处理器设计](docs/design/processors.md)、[永久编号决策](docs/DECISIONS.md)。旧流程用固定提交链接，不与当前命令并列 |
@@ -63,10 +63,10 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/eupho-openapi-$(date +%Y%
 
 ## 按一次请求阅读代码
 
-1. [服务入口](src/eupho_core/server.py)从 TOML 选择文档模式或真实实例。[数据库](src/eupho_core/database.py)按[基础表](src/eupho_core/sql/schema.sql)、[记录](src/eupho_core/sql/records.sql)、[处理任务](src/eupho_core/sql/processing.sql)、[模块授权](src/eupho_core/sql/apps.sql)与[个人设置](src/eupho_core/sql/settings.sql)初始化 v7。真实服务通过 `db.writer()` 持有实例会话锁，各业务连接复核身份和写入资格。不得并行启动另一个写者来接管队列。
+1. [服务入口](src/eupho_core/server.py)从 TOML 选择文档模式或真实实例。[数据库](src/eupho_core/database.py)按[基础表](src/eupho_core/sql/schema.sql)、[记录](src/eupho_core/sql/records.sql)、[处理任务](src/eupho_core/sql/processing.sql)、[模块授权](src/eupho_core/sql/apps.sql)与[个人设置](src/eupho_core/sql/settings.sql)初始化独立的 Eupho v1 存储。`eupho_instance` 与原件目录的 `.eupho-instance` 绑定同一实例 ID，内部命名锁使用 `eupho.*`。真实服务通过 `db.writer()` 持有实例会话锁，各业务连接复核身份和写入资格。不得并行启动另一个写者来接管队列。
 2. [认证](src/eupho_core/auth.py)先看 `register` 和 `login`，再看 `_authenticate`、`_issue_session`、`current_user`。密码使用 Argon2id；服务端只保存随机令牌的 SHA-256 摘要。退出时按摘要删除，避免撤销同一设备后来签发的新令牌。
 3. [请求入口](src/eupho_core/http/limits.py)限制流量，[原始数据路由](src/eupho_core/raw_data/api.py)先鉴权，再解析 multipart 和[采集字段](src/eupho_core/raw_data/models.py)。[持久化](src/eupho_core/raw_data/storage.py)的 `save` 负责校验、同 ID 竞争、落盘和事务提交；[查询](src/eupho_core/raw_data/query.py)限定账号、比较事件区间并校验游标。下载先校验原件，再用同一文件句柄发送。
-4. [基础记录](src/eupho_core/records/base.py)只由新收件和显式升级创建。[记录路由](src/eupho_core/records/api.py)接收当前账号，[读写层](src/eupho_core/records/storage.py)锁定指定记录后比较修订、更新或删除。原始数据和记录复用[事件时间查询](src/eupho_core/event_query.py)；游标作用域包含资源名，不能串用。
+4. [基础记录](src/eupho_core/records/base.py)只在首次收件时创建。[记录路由](src/eupho_core/records/api.py)接收当前账号，[读写层](src/eupho_core/records/storage.py)锁定指定记录后比较修订、更新或删除。原始数据和记录复用[事件时间查询](src/eupho_core/event_query.py)；游标作用域包含资源名，不能串用。
 5. 遇到异常，沿[统一处理器](src/eupho_core/http/errors.py)的 `register_error_handlers` 回看公开响应。`problem_responses` 从同一份定义生成 OpenAPI 示例，`EuphoAPI` 修正 FastAPI 附加模型默认的 JSON 媒体类型。修改框架依赖后须重新核查错误来源、multipart 临时文件释放以及流式下载依赖的关闭时机。
 
 ## 记录格式
@@ -75,14 +75,14 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/eupho-openapi-$(date +%Y%
 
 结构限制、渲染规则与可提交的结果示例只在[处理器开发指南](docs/developer/processor.md#格式约束)维护。修改[格式校验和渲染](src/eupho_core/records/formats.py)或[准入事务](src/eupho_core/processing/capabilities.py)时，同步核对[格式注册与兼容性](docs/development/role-services.md#处理器描述)。
 
-- [格式测试](tests/test_record_format.py)验证子集边界；[接口测试](tests/test_record_api.py)中的合成处理批次来自数据库夹具，不表示处理器运行时已接入。[升级测试](tests/test_record_upgrade.py)验证旧重写库的显式回填、冲突和回滚。
+- [格式测试](tests/test_record_format.py)验证子集边界；[接口测试](tests/test_record_api.py)中的合成处理批次来自数据库夹具，不表示处理器运行时已接入。
 
 ## 处理器的调用边界
 
 - **发现到收件**：从[实时目录](src/eupho_core/processing/discovery.py)和[调度器](src/eupho_core/processing/runtime.py)追到[首次收件](src/eupho_core/raw_data/storage.py)与[任务事务](src/eupho_core/processing/live_tasks.py)，核对[本人输入范围](src/eupho_core/processing/grants.py)。
 - **领取到发布**：联读[任务上下文](src/eupho_core/processing/live_context.py)、[候选暂存](src/eupho_core/processing/staging.py)、[终态](src/eupho_core/processing/outcomes.py)和[发布事务](src/eupho_core/processing/worker.py)。按[任务契约](docs/development/live-tasks.md)验证迟到结果、撤权和整批回滚。
 - **客户端请求**：从[授权](src/eupho_core/processing/consents.py)、[提交和详情](src/eupho_core/processing/live_api.py)、[历史列表](src/eupho_core/processing/history_query.py)对照[请求测试](tests/test_live_requests.py)及[分页测试](tests/test_processing_history.py)。
-- **升级**：新库与[冻结旧库](tests/v4_fixture.py)分开测。[授权迁移](tests/test_consent_migration.py)、[角色和分区](tests/test_role_storage.py)、[版本升级](tests/test_record_upgrade.py)须验证不扩权、不丢历史和失败回滚。
+- **存储与授权**：只用隔离的合成环境。按[存储测试](tests/test_database.py)核对空库和空目录初始化、重启后实例 ID 不变及写者互斥。初始化须拒绝非空目标；打开旧库或版本、标记不符的实例须失败，不改动原数据。另测[角色冲突与并发准入](tests/test_role_storage.py)、账号隔离、离线撤权和私有分区保留。
 
 ## 应用目录与路由
 
@@ -94,7 +94,7 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/eupho-openapi-$(date +%Y%
 
 [CI](.github/workflows/ci.yml) 在面向 `dev`、`main` 的 PR 及两个分支的推送上运行，不按路径跳过。`static` 跑钩子、整份检出的 Gitleaks 和静态检查；`database` 跑全套隔离数据库测试和独立重启；`tenon` 构建固定修订的宿主，验证源码安装与预热，再依次运行 `tenon`、`processor`、`app`、`capabilities`、`live_processor` [五项联调](docs/development/tenon.md#复现)。声音解码和识别协议由声音仓库验证。任何上游失败、取消或跳过都不能使 `check` 通过。不包含模型权重、真实音频、SSH 或发布步骤。分支规则和人工审核独立生效。
 
-[CODEOWNERS](.github/CODEOWNERS) 是建议的交叉审阅范围，不等同于本人批准；PR 使用目标分支现有的责任人规则。不得用本地测试结论替代远端 `check` 或独立审核。分支合并和服务部署分开审批，合并不等于升级实例或迁移存储。
+[CODEOWNERS](.github/CODEOWNERS) 是建议的交叉审阅范围，不等同于本人批准；PR 使用目标分支现有的责任人规则。不得用本地测试结论替代远端 `check` 或独立审核。分支合并和服务部署分开审批，合并不授权[重建或切换实例](README.md#备份重建与回退)。
 
 1. 运行以下命令，确认 Ruff 代码检查、格式检查、Pyright 严格类型检查和自动化测试全部通过：
 

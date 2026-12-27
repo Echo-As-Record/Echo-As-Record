@@ -1,5 +1,5 @@
 -- 只在独立空库中显式初始化一次；重复运行不得重置身份或覆盖旧数据。
-CREATE TABLE ear_instance (
+CREATE TABLE eupho_instance (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
     schema_version integer NOT NULL,
     instance_id uuid NOT NULL,

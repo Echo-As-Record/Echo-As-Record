@@ -61,7 +61,6 @@ class PackagingTest(unittest.TestCase):
             "src/eupho_core/sql/processing.sql",
             "src/eupho_core/sql/apps.sql",
             "src/eupho_core/sql/settings.sql",
-            "src/eupho_core/sql/v4_apps.sql",
         ):
             with self.subTest(resource=resource):
                 self.assertTrue((root / resource).is_file())
@@ -192,8 +191,8 @@ class LinkTest(unittest.IsolatedAsyncioTestCase):
             params | {"version": "1.0"},
             params | {"version": "1.1"},
             params | {"version": "2.0"},
-            params | {"service": "ear.processing"},
-            params | {"service": "ear.speech_input"},
+            params | {"service": "lab.processing"},
+            params | {"service": "lab.other_input"},
             params | {"caller": {"module": "wrong.module.main", "instance": "one"}},
         ):
             with self.assertRaises(Rejected):

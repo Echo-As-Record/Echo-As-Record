@@ -14,7 +14,6 @@ from src.tenon_rpc import Link, Rejected
 from ..modules.settings import WithSettings
 from ..records.storage import register_format
 from .declarations import FormatDefinition, InputRule, OutputRule, ProcessorSpec
-from .registry import RETIRED
 
 PROCESSOR_SERVICE = "eupho.processor"
 PROCESSOR_VERSION = "2.0"
@@ -95,11 +94,7 @@ def processor_bindings(link: Link) -> dict[str, Binding]:
     result: dict[str, Binding] = {}
     for provider, binding in candidates.items():
         # 缺少宿主软件版本不能写入可靠的记录来源，也不能用服务版本代填。
-        if (
-            not binding.provider_version
-            or provider == "eupho.core.main"
-            or provider in RETIRED
-        ):
+        if not binding.provider_version or provider == "eupho.core.main":
             continue
         try:
             role = role_for(services[provider])

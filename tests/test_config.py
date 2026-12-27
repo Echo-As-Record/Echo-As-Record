@@ -131,7 +131,7 @@ class ConfigTest(unittest.TestCase):
         )
         with chdir(self.directory), redirect_stdout(io.StringIO()):
             main(["--config", "settings/instance.toml", "--init"])
-            self.assertTrue((settings / "eupho-data" / ".ear-instance").is_file())
+            self.assertTrue((settings / "eupho-data" / ".eupho-instance").is_file())
             self.assertFalse(Path("eupho-data").exists())
             Path("link.toml").symlink_to(path)
             main(["--config", "link.toml"])

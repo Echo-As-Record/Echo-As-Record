@@ -184,10 +184,11 @@ class ProcessorConsentTest(DatabaseTest):
         with self.db.connect() as conn:
             for status in ["running", "queued", "succeeded"]:
                 conn.execute(
-                    """INSERT INTO processing_tasks(user_id,id,raw_data_id,processor,processor_version,policy_revision,status,claim_id,lease_until,result_count)
-                  SELECT user_id,%s,%s,processor,'2.0.1',policy_revision,%s,%s,CASE WHEN %s THEN now() END,%s
+                    """INSERT INTO processing_tasks(user_id,id,raw_data_id,processor,processor_version,policy_revision,run_id,status,claim_id,lease_until,result_count)
+                  SELECT user_id,%s,%s,processor,'2.0.1',policy_revision,%s,%s,%s,CASE WHEN %s THEN now() END,%s
                   FROM processor_access WHERE processor=%s""",
                     (
+                        uuid7(),
                         uuid7(),
                         uuid7(),
                         status,

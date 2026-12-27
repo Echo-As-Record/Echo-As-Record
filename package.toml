@@ -3,7 +3,7 @@ manifest_version = 1
 [package]
 namespace = "eupho"
 id = "core"
-version = "0.12.0"
+version = "0.13.0"
 files = [
     "run",
     "vendor/",
@@ -16,7 +16,7 @@ files = [
 
 [[modules]]
 id = "main"
-version = "0.12.0"
+version = "0.13.0"
 protocol = "1.0"
 command = ["./run"]
 startup_timeout_ms = 300000

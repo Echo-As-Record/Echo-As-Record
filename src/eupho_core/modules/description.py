@@ -95,10 +95,6 @@ def parse_app(binding: Binding, value: object) -> Application:
         if export.service in {
             "eupho.context",
             "eupho.task_context",
-            "ear.context",
-            "ear.task_context",
-            "ear.processing",
-            "ear.speech_input",
         }:
             raise ValueError("reserved Core service")
         if set(export.needs) - set(export.methods):

@@ -232,10 +232,7 @@ class BindingTest(unittest.IsolatedAsyncioTestCase):
         visible = [self.entry, self.entry | {"id": "b2", "provider": "lab.valid.main"}]
         for idx, (provider, version) in enumerate(
             [
-                ("demo.conversation.main", "2.0"),
                 ("eupho.core.main", "2.0"),
-                ("ear.audio.ambient", "2.0"),
-                ("ear.core.main", "2.0"),
                 ("lab.unknown.main", "1.0"),
             ],
             3,

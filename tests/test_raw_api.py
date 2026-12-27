@@ -239,7 +239,7 @@ class RawApiTest(UploadCase):
         self.assertEqual(response.headers["content-type"], "application/octet-stream")
 
     def test_wrong_directory_never_acknowledges(self) -> None:
-        marker = self.db.directory / ".ear-instance"
+        marker = self.db.directory / ".eupho-instance"
         marker.write_text(str(uuid7()), encoding="ascii")
         with TestClient(self.service, raise_server_exceptions=False) as client:
             result = client.put(

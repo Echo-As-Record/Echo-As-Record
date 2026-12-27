@@ -6,21 +6,18 @@ from threading import Barrier, Event
 from time import monotonic, sleep
 from uuid import uuid7
 
-from psycopg import Connection, errors
+from psycopg import Connection
 from psycopg.rows import DictRow
 from tenon_sdk import Binding
 
 from src.eupho_core.processing.capabilities import DescribedProcessor, parse_description
-from src.eupho_core.processing.consent_migration import migrate_processor_grants
 from src.eupho_core.processing.live_tasks import (
     LiveRun,
-    migrate_live_tasks,
     recover_interrupted,
     schedule,
 )
 from src.eupho_core.raw_data.models import Capture, RawData
 from src.eupho_core.raw_data.storage import save
-from tests import v4_fixture
 from tests.support import DatabaseTest
 from tests.test_raw_api import SAMPLE, capture
 
@@ -219,24 +216,3 @@ class LiveQueueTest(DatabaseTest):
         self.assertEqual(self.tasks(), [])
         self.assertTrue(self.put(source, self.run1))
         self.assertEqual(len(self.tasks()), 1)
-
-
-class LiveTaskMigrationTest(v4_fixture.V4DatabaseTest):
-    def test_migration_order_and_rollback(self) -> None:
-        with self.db.connect() as conn:
-            with self.assertRaises(errors.UndefinedColumn):
-                migrate_live_tasks(conn)
-            migrate_processor_grants(conn)
-            migrate_live_tasks(conn)
-            conn.rollback()
-            with self.assertRaisesRegex(ValueError, "outer transaction"):
-                migrate_live_tasks(conn)
-        with self.db.connect() as conn:
-            migrate_processor_grants(conn)
-            migrate_live_tasks(conn)
-            with self.assertRaises(errors.DuplicateColumn):
-                migrate_live_tasks(conn)
-            self.assertEqual(
-                conn.execute("SELECT schema_version FROM ear_instance").fetchone(),
-                {"schema_version": 4},
-            )
