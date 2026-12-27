@@ -32,7 +32,7 @@ uv sync --locked --group processor --python 3.14.8
 
 ## 修改文本计数
 
-在 `tests/test_text_count.py` 的 `test_unicode_count_and_single_source` 和 `tests/live.py` 中，把期望的 `字符数：8` 分别改为 `字符数：8，字节数：14`。前者检查进程输出，后者检查真实 Core 发布的记录。先只运行前者：
+在 `tests/live.py` 中把短文本预期 `字符数：8` 改为 `字符数：8，字节数：14`。此外，`tests/test_text_count.py` 的 `test_unicode_count_across_blocks_and_pipe_backpressure` 和 `tests/live.py` 都验证 128 KiB 跨块样本，把两处 `字符数：131070` 改为 `字符数：131070，字节数：131072`。先运行本地处理器测试：
 
 ```bash
 .venv/bin/python -IB -m unittest discover -s tests -p test_text_count.py
