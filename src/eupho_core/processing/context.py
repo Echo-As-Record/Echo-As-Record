@@ -1,15 +1,13 @@
-"""单次、单原件的处理任务上下文。原件走单次本地字节流，控制调用走 Tenon。"""
+"""单次、单原件的处理任务上下文。原件走 Tenon Pipe，控制调用走 RPC。"""
 
 import asyncio
-import hmac
-import os
 import secrets
-import socket
-import struct
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import IO, cast
+
+from tenon_sdk import Pipe, RpcError
 
 from src.tenon_rpc import Frame, Link, Rejected
 
@@ -20,7 +18,6 @@ from .staging import Candidates
 from .worker import ClaimedTask
 
 BLOCK_SIZE = 64 * 1024  # 内部 I/O 粒度，不是协议字段。
-OPEN_TIMEOUT = 5.0
 BLOCK_TIMEOUT = 5.0
 
 
@@ -36,7 +33,6 @@ async def blocking[T](fn: Callable[[], T]) -> T:
 
 class Transfer[T: ClaimedTask]:
     service = TASK_SERVICE
-    prefix = "eupho-task-"
 
     def __init__(
         self,
@@ -61,14 +57,13 @@ class Transfer[T: ClaimedTask]:
         self.lock = asyncio.Lock()
         self.position = 0
         self.opened = False
-        self.stream_key: bytes | None = None
-        self.open_timer: asyncio.TimerHandle | None = None
+        self.pipe: Pipe | None = None
+        self.pipe_ready = asyncio.Event()
         self.deadline = time.monotonic() + MAX_ATTEMPT
         self.closed = False
         self.failure: str | None = None
         self.staged: Candidates | None = None
         self.rows: Candidates | None = None
-        self.endpoint = self.prefix + secrets.token_hex(16)
 
     def current(self) -> bool:
         now = time.monotonic()
@@ -77,10 +72,6 @@ class Transfer[T: ClaimedTask]:
             and not self.link.stopping.is_set()
             and self.link.select(*self.target) == self.binding
             and now < self.deadline
-            and (
-                self.open_timer is None
-                or asyncio.get_running_loop().time() < self.open_timer.when()
-            )
         )
 
     def authorized(self) -> bool:
@@ -120,11 +111,43 @@ class Transfer[T: ClaimedTask]:
         self.closed = True
         self.done.set()
 
-    def _discard_key(self) -> None:
-        if self.open_timer is not None:
-            self.open_timer.cancel()
-            self.open_timer = None
-        self.stream_key = None
+    def _close_pipe(self) -> None:
+        if self.pipe is not None:
+            self.pipe.close()
+            self.pipe = None
+
+    async def _open(self, args: Frame, caller: Frame) -> Frame:
+        pipe_id = args.get("pipe_id")
+        if (
+            set(args) != {"handle", "pipe_id"}
+            or not isinstance(pipe_id, str)
+            or not pipe_id.strip()
+            or self.opened
+            or not self.raw.file_size_bytes
+        ):
+            raise Rejected("invalid-input")
+        # 领取结果未知也不能重开。SDK 同时核对真实调用实例、服务、版本和创建者方向。
+        self.opened = True
+        try:
+            self.pipe = await self.link.accept_pipe(
+                pipe_id,
+                caller=caller,
+                service=self.service,
+                version=TASK_VERSION,
+                direction="receive",
+            )
+        except asyncio.CancelledError:
+            self.abort("interrupted")
+            raise
+        except RpcError, OSError, ValueError:
+            self.abort("interrupted")
+            raise Rejected("interrupted") from None
+        if not self.current() or self.done.is_set():
+            self._close_pipe()
+            self.abort("interrupted")
+            raise Rejected("interrupted")
+        self.pipe_ready.set()
+        return {"size": self.raw.file_size_bytes}
 
     async def invoke(self, params: Frame) -> Frame:
         caller = params["caller"]
@@ -163,24 +186,14 @@ class Transfer[T: ClaimedTask]:
             if method != "emit":
                 await self.ensure_active()
             # 同一把锁内完成首次实例绑定和操作；无效方法/参数不能抢占绑定。
-            result = await self._operate(method, args)
+            if method == "open":
+                result = await self._open(args, caller)
+            else:
+                result = await self._operate(method, args)
             self.instance = instance
             return result
 
     async def _operate(self, method: str, args: Frame) -> Frame:
-        if method == "open" and set(args) == {"handle"}:
-            if self.opened or not self.raw.file_size_bytes:
-                raise Rejected("invalid-input")
-            self.opened = True
-            self.stream_key = secrets.token_bytes(32)
-            self.open_timer = asyncio.get_running_loop().call_later(
-                OPEN_TIMEOUT, self.abort, "interrupted"
-            )
-            return {
-                "endpoint": self.endpoint,
-                "key": self.stream_key.hex(),
-                "size": self.raw.file_size_bytes,
-            }
         if (
             method == "fail"
             and set(args) == {"handle", "reason"}
@@ -264,32 +277,16 @@ class Transfer[T: ClaimedTask]:
         self.closed = True
         self.started.set()
         async with self.lock:
-            self._discard_key()
+            self._close_pipe()
             if self.staged is not None:
                 self.staged.close()
 
-    async def deliver(self, peer: socket.socket, stream: IO[bytes]) -> bool:
-        """未通过认证的连接不消费凭据。认证通过后不可重连，无论发送是否完成。"""
-        creds = peer.getsockopt(
-            socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")
-        )
-        if struct.unpack("3i", creds)[1] != os.getuid():
-            return False
-        loop = asyncio.get_running_loop()
-        key = b""
-        async with asyncio.timeout(2):
-            while len(key) < 32:
-                more = await loop.sock_recv(peer, 32 - len(key))
-                if not more:
-                    return False
-                key += more
-        async with self.lock:
-            if self.stream_key is None or not hmac.compare_digest(key, self.stream_key):
-                return False
-            if self.done.is_set() or not self.current():
-                return False
-            self._discard_key()
-        # 不持有控制锁等待慢读端：允许及时打回、失败、取消和分块暂存。
+    async def deliver(self, stream: IO[bytes]) -> None:
+        # 不能持有控制锁等待读端，也不能让 open 等待整个文件写完才返回。
+        await self.pipe_ready.wait()
+        pipe = self.pipe
+        if pipe is None or self.done.is_set():
+            return
         try:
             await self.ensure_active()
             while self.position < self.raw.file_size_bytes:
@@ -302,55 +299,36 @@ class Transfer[T: ClaimedTask]:
                     data = await blocking(lambda count=size: stream.read(count))
                     if len(data) != size or self.done.is_set() or not self.current():
                         raise Rejected("interrupted")
-                    await loop.sock_sendall(peer, data)
+                    await pipe.write(data)
                     self.position += size
-        except Rejected, OSError:
-            if not self.done.is_set():
+        except Rejected, OSError, ValueError:
+            return  # 读写失败与取消都在下方按实际进度收尾。
+        finally:
+            # 资格检查等意外失败也要唤醒派单协程，不能一直等到总期限。
+            if not self.done.is_set() and self.position != self.raw.file_size_bytes:
                 self.abort("interrupted")
-        return True
-
-    async def serve(self, listener: socket.socket, stream: IO[bytes]) -> None:
-        loop = asyncio.get_running_loop()
-        while not self.done.is_set():
-            peer, _ = await loop.sock_accept(listener)
-            with peer:
-                peer.setblocking(False)
-                try:
-                    if await self.deliver(peer, stream):
-                        # 先关闭连接交付 EOF，随后仅等待控制通道的终态。
-                        listener.close()
-                        break
-                except OSError:
-                    # 认证前对端超时、断开，仍由原来的开流期限兜底。
-                    continue
-        await self.done.wait()
+            self._close_pipe()  # EOF 先于处理器的 complete 回执。
 
     async def transfer(self, stream: IO[bytes]) -> None:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
-            listener.setblocking(False)
-            listener.bind("\0" + self.endpoint)
-            listener.listen(4)
-            result = await self.link.call(
-                self.binding,
-                "start",
-                self.start_arguments(),
-                target=self.target,
-            )
-            if set(result) != {"accepted"} or result["accepted"] is not True:
-                raise Rejected("invalid-result")
-            self.started.set()
-            server = asyncio.create_task(self.serve(listener, stream))
-            finished = asyncio.create_task(self.done.wait())
-            try:
-                # 绑定失效由 ProcessorRuntime 取消通道。空闲时不轮询或访问数据库。
-                await asyncio.wait(
-                    (server, finished),
-                    return_when=asyncio.FIRST_COMPLETED,
-                    timeout=max(0, self.deadline - time.monotonic()),
-                )
-                if not self.done.is_set():
-                    raise Rejected("interrupted")
-            finally:
-                server.cancel()
-                finished.cancel()
-                await asyncio.gather(server, finished, return_exceptions=True)
+        result = await self.link.call(
+            self.binding,
+            "start",
+            self.start_arguments(),
+            target=self.target,
+        )
+        if set(result) != {"accepted"} or result["accepted"] is not True:
+            raise Rejected("invalid-result")
+        self.started.set()
+
+        server = asyncio.create_task(self.deliver(stream))
+        try:
+            # 绑定失效由 ProcessorRuntime 取消通道。空闲时不轮询或访问数据库。
+            async with asyncio.timeout(max(0, self.deadline - time.monotonic())):
+                await self.done.wait()
+        except TimeoutError:
+            self.abort("interrupted")
+            raise Rejected("interrupted") from None
+        finally:
+            server.cancel()
+            await asyncio.gather(server, return_exceptions=True)
+            self._close_pipe()

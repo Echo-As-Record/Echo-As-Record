@@ -4,7 +4,7 @@
 
 ## 服务与实例身份
 
-Core 只绑定下表的 `eupho.*` 服务。核对清单、实际调用方 `eupho.core.main`、回调绑定及宿主双向许可。任务端点以 `eupho-task-` 开头。按[源码安装说明](tenon.md#源码安装与更新)核对来源、指纹、配置和实际在线目录，不能只看进程是否启动。
+Core 只绑定下表的 `eupho.*` 服务。核对清单、实际调用方 `eupho.core.main`、回调绑定及宿主双向许可。处理器与 Core 必须在各自模块声明 `pipe = true`，不增加服务许可。按[源码安装说明](tenon.md#源码安装与更新)核对来源、指纹、配置和实际在线目录，不能只看进程是否启动。
 
 独立存储不改变服务版本、方法、参数或返回值。第三方模块使用自己的 Module ID；[重建实例](dev0-2.md#切换到新实例)后，即便程序和 Module ID 不变，也要重新确认服务许可、业务准入和本人授权。
 
@@ -14,7 +14,7 @@ Tenon 按包管理程序，按模块管理启停、配置和服务许可。Core 
 
 | 服务入口 | 角色 | 当前边界 |
 |---|---|---|
-| `eupho.processor` | 处理器 | 2.0，`describe` 与 `start`，反调 `eupho.task_context` 3.0 |
+| `eupho.processor` | 处理器 | 2.0，`describe` 与 `start`，反调 `eupho.task_context` 4.0 |
 | `eupho.app` | 应用 | 2.0，`describe` 与 `call`。普通方法直接接收本次输入；仅需要读取记录时反调 `eupho.context` 3.0 |
 | `eupho.collector` | 采集器 | 1.0，只识别角色，不开放写入通道 |
 

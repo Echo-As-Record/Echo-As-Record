@@ -1,4 +1,4 @@
-"""3.0 任务通道不接受旧版证明或外部提供的账号/原件选择器。"""
+"""4.0 任务通道不接受旧版证明或外部提供的账号/原件选择器。"""
 
 import asyncio
 from unittest import IsolatedAsyncioTestCase, mock
@@ -43,12 +43,16 @@ class ContextContractTest(IsolatedAsyncioTestCase):
         lane.active = self.ctx
         self.addAsyncCleanup(self.ctx.close)
         self.enterContext(mock.patch.object(self.ctx, "authorized", return_value=True))
+        self.pipe = mock.MagicMock()
+        self.accept = self.enterContext(
+            mock.patch.object(link, "accept_pipe", return_value=self.pipe)
+        )
         self.caller = {"module": NAME, "instance": str(uuid7())}
 
     def frame(self, method: str, **args: object) -> Frame:
         return {
             "service": "eupho.task_context",
-            "version": "3.0",
+            "version": "4.0",
             "method": method,
             "caller": self.caller,
             "arguments": args,
@@ -57,9 +61,10 @@ class ContextContractTest(IsolatedAsyncioTestCase):
     async def test_only_first_valid_callback_pins_instance(self) -> None:
         ctx = self.ctx
         ctx.started.set()
-        first = self.frame("open", handle=ctx.handle)
+        first = self.frame("open", handle=ctx.handle, pipe_id="p1")
         for wrong in (
-            first | {"version": "2.0"},
+            first | {"version": "3.0"},
+            self.frame("open", handle=ctx.handle),
             first | {"caller": self.caller | {"module": "lab.other.main"}},
             self.frame("accept", ticket="old"),
             self.frame("check", handle=ctx.handle),
@@ -83,8 +88,8 @@ class ContextContractTest(IsolatedAsyncioTestCase):
         self,
     ) -> None:
         self.ctx.started.set()
-        await self.ctx.invoke(self.frame("open", handle=self.ctx.handle))
-        self.assertIsNotNone(self.ctx.stream_key)
+        await self.ctx.invoke(self.frame("open", handle=self.ctx.handle, pipe_id="p1"))
+        self.pipe.close.assert_not_called()
         self.assertEqual(
             await self.ctx.invoke(
                 self.frame(
@@ -96,9 +101,11 @@ class ContextContractTest(IsolatedAsyncioTestCase):
             ),
             {"received": True},
         )
-        self.assertIsNone(self.ctx.stream_key)
+        self.pipe.close.assert_called_once_with()
         with self.assertRaises(Rejected):
-            await self.ctx.invoke(self.frame("open", handle=self.ctx.handle))
+            await self.ctx.invoke(
+                self.frame("open", handle=self.ctx.handle, pipe_id="p1")
+            )
 
     async def test_rejection_cannot_smuggle_rows(self) -> None:
         self.ctx.started.set()

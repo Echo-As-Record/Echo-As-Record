@@ -16,7 +16,7 @@ async def main() -> None:
     previous: str | None = None
 
     def binding() -> str:
-        current = peer.select("eupho.task_context", "eupho.core.main", "3.0")
+        current = peer.select("eupho.task_context", "eupho.core.main", "4.0")
         if not current:
             raise ServiceError("interrupted")
         return current
@@ -38,48 +38,35 @@ async def main() -> None:
             "timezone",
         }
         assert ctx["type"] == "imu"
-        if previous:
-            try:
-                await peer.call(target, "open", {"handle": previous})
-            except RpcError:
-                pass
-            else:
-                raise AssertionError("accepted stale context")
-        previous = ctx["handle"]
-        try:
-            await peer.call(target, "open", auth | {"raw_data_id": "other"})
-        except RpcError:
-            pass
-        else:
-            raise AssertionError("accepted a source selector")
         # 只保存故障注入标记的短前缀，实际原件分块计算摘要。
         size = ctx["file_size_bytes"]
         digest = hashlib.sha256()
         data = b""
         if size:
-            channel = await peer.call(target, "open", auth)
-            assert (
-                set(channel) == {"endpoint", "size", "key"} and channel["size"] == size
-            )
-            async with asyncio.timeout(10):
-                reader, writer = await asyncio.open_unix_connection(
-                    "\0" + channel["endpoint"]
-                )
-                try:
-                    writer.write(bytes.fromhex(channel["key"]))
-                    await writer.drain()
+            with await peer.create_pipe(target, "receive") as pipe:
+                request = auth | {"pipe_id": pipe.pipe_id}
+                invalid = [request | {"raw_data_id": "other"}, auth]
+                if previous:
+                    invalid.append(request | {"handle": previous})
+                for bad in invalid:
+                    try:
+                        await peer.call(target, "open", bad)
+                    except RpcError:
+                        pass
+                    else:
+                        raise AssertionError("accepted an invalid open")
+                previous = ctx["handle"]
+                assert await peer.call(target, "open", request) == {"size": size}
+                async with asyncio.timeout(10):
                     remaining = size
                     while remaining:
-                        piece = await reader.read(min(remaining, 32767))
+                        piece = await pipe.read(min(remaining, 32767))
                         assert piece
                         digest.update(piece)
                         if size <= 128:
                             data += piece
                         remaining -= len(piece)
-                    assert not await reader.read(1)
-                finally:
-                    writer.close()
-                    await writer.wait_closed()
+                    assert not await pipe.read(1)
         if data == b"reject":
             await peer.call(
                 target,

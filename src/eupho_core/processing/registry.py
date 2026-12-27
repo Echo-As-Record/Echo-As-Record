@@ -6,7 +6,7 @@ from ..raw_data.models import RawData
 from .declarations import ProcessorSpec
 
 TASK_SERVICE = "eupho.task_context"
-TASK_VERSION = "3.0"
+TASK_VERSION = "4.0"
 MAX_ATTEMPT = 30 * 60
 
 

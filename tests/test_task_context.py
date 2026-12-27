@@ -1,9 +1,8 @@
-"""3.0 回调与领取资格。用真实本地窗口、模拟服务和隔离测试库，不运行第三方代码。"""
+"""4.0 回调与领取资格。用真实匿名管道、模拟服务和隔离测试库，不运行第三方代码。"""
 
 import asyncio
 import hashlib
 import io
-import socket
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -25,6 +24,7 @@ from tests.live_support import (
     LiveCase,
     make_lane,
     metadata,
+    pipe_pair,
     rpc,
     started,
 )
@@ -63,6 +63,8 @@ class CallbackTest(IsolatedAsyncioTestCase):
     async def test_empty_input_and_duplicate_contents_are_distinct_emissions(
         self,
     ) -> None:
+        with self.assertRaises(Rejected):
+            await self.ctx.invoke(rpc("open", self.auth | {"pipe_id": "p1"}))
         part = rpc("emit", self.auth | {"record": ROW})
         for _ in range(2):
             self.assertEqual(await self.ctx.invoke(part), {"received": True})
@@ -124,19 +126,21 @@ class LiveCallbackTest(LiveCase):
     def setUp(self) -> None:
         super().setUp()
         self.attempt = self.begin()
+        self.reader, self.writer = self.portal.call(pipe_pair)
+        self.addCleanup(self.portal.call, self.reader.close)
+        self.addCleanup(self.portal.call, self.writer.close)
+        self.enterContext(
+            patch.object(self.lane.link, "accept_pipe", return_value=self.writer)
+        )
 
     def test_original_attempt_can_read_and_commit_after_revocation(self) -> None:
         ctx = self.context(self.attempt)
         auth = self.portal.call(started, ctx)
-        channel = self.portal.call(ctx.invoke, rpc("open", auth))
+        self.portal.call(ctx.invoke, rpc("open", auth | {"pipe_id": "p1"}))
         self.revoke()
-        local, remote = socket.socketpair()
-        with local, remote:
-            local.setblocking(False)
-            remote.settimeout(1)
-            remote.sendall(bytes.fromhex(channel["key"]))
-            self.portal.call(ctx.deliver, local, io.BytesIO(PAYLOAD))
-            self.assertEqual(remote.recv(len(PAYLOAD)), PAYLOAD)
+        self.portal.call(ctx.deliver, io.BytesIO(PAYLOAD))
+        self.assertEqual(self.portal.call(self.reader.read, len(PAYLOAD)), PAYLOAD)
+        self.assertEqual(self.portal.call(self.reader.read, 1), b"")
         self.portal.call(ctx.invoke, rpc("emit", auth | {"record": ROW}))
         self.portal.call(
             ctx.invoke,
@@ -167,7 +171,7 @@ class LiveCallbackTest(LiveCase):
 
             before = expiry()
             self.assertTrue(1750 < before["ttl"] <= 1800)
-            self.portal.call(ctx.invoke, rpc("open", auth))
+            self.portal.call(ctx.invoke, rpc("open", auth | {"pipe_id": "p1"}))
             self.assertEqual(expiry()["lease_until"], before["lease_until"])
         ctx.deadline = time.monotonic() - 1
         with self.assertRaises(Rejected):
@@ -212,7 +216,6 @@ class LiveCallbackTest(LiveCase):
         left_auth = self.portal.call(started, left)
         right = self.context(second)
         right_auth = self.portal.call(started, right)
-        self.assertNotEqual(left.endpoint, right.endpoint)
         self.assertNotEqual(left.handle, right.handle)
         self.assertNotEqual(left_auth, right_auth)
         # 交还槽位后，先前尝试自己的句柄也失效；新尝试不能接受旧句柄。
@@ -222,16 +225,16 @@ class LiveCallbackTest(LiveCase):
             (right, right_auth | {"handle": "other"}),
         ):
             for method, fields in (
-                ("open", {}),
+                ("open", {"pipe_id": "p1"}),
                 ("complete", {"size": 0, "sha256": "0" * 64}),
             ):
                 with self.assertRaises(Rejected):
                     self.portal.call(ctx.invoke, rpc(method, auth | fields))
-            self.assertIsNone(ctx.stream_key)
+            self.assertIsNone(ctx.pipe)
             self.assertFalse(ctx.done.is_set())
         self.assertIn(
-            "endpoint",
-            self.portal.call(right.invoke, rpc("open", right_auth)),
+            "size",
+            self.portal.call(right.invoke, rpc("open", right_auth | {"pipe_id": "p1"})),
         )
 
     def test_dispatch_streams_input_and_publishes_sealed_batch(self) -> None:
@@ -244,17 +247,9 @@ class LiveCallbackTest(LiveCase):
 
                 async def process(ctx: LiveContext, auth: Frame) -> None:
                     await ctx.started.wait()
-                    channel = await ctx.invoke(rpc("open", auth))
-                    reader, writer = await asyncio.open_unix_connection(
-                        "\0" + channel["endpoint"]
-                    )
-                    try:
-                        writer.write(bytes.fromhex(channel["key"]))
-                        await writer.drain()
-                        data = await reader.read()
-                    finally:
-                        writer.close()
-                        await writer.wait_closed()
+                    await ctx.invoke(rpc("open", auth | {"pipe_id": "p1"}))
+                    data = await self.reader.read(len(PAYLOAD))
+                    self.assertEqual(await self.reader.read(1), b"")
                     self.assertEqual(data, PAYLOAD)
                     await ctx.invoke(rpc("emit", auth | {"record": ROW}))
                     reply = await ctx.invoke(

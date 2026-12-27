@@ -2,6 +2,7 @@
 """E1 双文件夹具：只回答能力探测；不包含数据访问和任务执行。"""
 
 import json
+import os
 import sys
 from typing import Any
 
@@ -43,6 +44,7 @@ def main() -> None:
     init = receive()
     if init["method"] != "tenon.initialize" or init["params"]["protocol"] != "1.0":
         raise SystemExit(1)
+    os.set_inheritable(init["params"]["pipe"]["fd"], False)
     send(id=init["id"], result={})
     send(id=1, method="tenon.ready", params={})
     while True:

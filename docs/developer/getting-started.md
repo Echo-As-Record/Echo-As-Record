@@ -1,6 +1,6 @@
 # 修改第一个处理器
 
-目标是把 `你好，Eupho` 的统计结果从 `字符数：8` 改为 `字符数：8，字节数：14`。只需要改一行业务代码，不改消息协议。这条入门路径不需要账号、数据库、Docker 或 SDK。
+目标是把 `你好，Eupho` 的统计结果从 `字符数：8` 改为 `字符数：8，字节数：14`。只需要改一行业务代码，不改消息协议。这条入门路径不需要账号、数据库或 Docker。文本处理器使用模板锁定的 Tenon SDK，首次准备需要联网。
 
 ## 取得模板
 
@@ -12,8 +12,8 @@ git -C samples fetch origin "${TEMPLATE_REV:?请设置配套模板的完整提�
 git -C samples checkout -b learn-modules "$TEMPLATE_REV"
 cd samples
 TEMPLATE="$PWD"
-uv lock --check --offline
-python3 -ISB -m unittest discover -s tests -v
+uv sync --locked --group processor --python 3.14.8
+.venv/bin/python -IB -m unittest discover -s tests -v
 ```
 
 预期测试通过并显示 `OK`。测试会启动实际模块进程，模拟宿主并使用合成输入。无需直接运行模块的 `main.py`，它等待的是 Tenon 消息，不是键盘输入。
@@ -32,10 +32,10 @@ python3 -ISB -m unittest discover -s tests -v
 
 ## 修改文本计数
 
-在 `tests/test_text_count.py` 的 `test_unicode_count_and_single_source` 和 `tests/live.py` 中，把期望的 `字符数：8` 分别改为 `字符数：8，字节数：14`。前者检查进程输出，后者检查真实 Core 发布的记录。先只运行前者：
+在 `tests/live.py` 中把短文本预期 `字符数：8` 改为 `字符数：8，字节数：14`。此外，`tests/test_text_count.py` 的 `test_unicode_count_across_blocks_and_pipe_backpressure` 和 `tests/live.py` 都验证 128 KiB 跨块样本，把两处 `字符数：131070` 改为 `字符数：131070，字节数：131072`。先运行本地处理器测试：
 
 ```bash
-python3 -ISB -m unittest discover -s tests -p test_text_count.py
+.venv/bin/python -IB -m unittest discover -s tests -p test_text_count.py
 ```
 
 这时应只有 Unicode 计数测试失败，差异是旧内容里没有字节数。再打开 [processor.py](https://github.com/eupho-project/eupho-package-template/blob/dev/modules/text_count/processor.py)，将 `process` 返回的记录中的 `content` 一行替换为：
@@ -49,7 +49,7 @@ python3 -ISB -m unittest discover -s tests -p test_text_count.py
 ## 测试与源码交付
 
 ```bash
-python3 -ISB -m unittest discover -s tests -v
+.venv/bin/python -IB -m unittest discover -s tests -v
 PKG="$PWD"
 ```
 

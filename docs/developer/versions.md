@@ -4,11 +4,11 @@
 
 | 项目 | 本组练习基线 | 用来做什么 |
 | --- | --- | --- |
-| [Eupho Core](../../package.toml) | 0.14.0 · 与本文同一提交 | 模块准入、任务与应用调用，HTTP `dev0-2` |
-| [Tenon Host](https://github.com/eupho-project/tenon-host) | 取下方 SDK 的锁定提交 | 清单格式 1，进程协议 1.0，支持源码白名单、模块启动时限和 Git 来源 |
-| [官方模板](https://github.com/eupho-project/eupho-package-template/tree/b1628dd094c984ca4e5ec3d804394a8e9393c6e0) | `example.samples` 0.2.0 | 三个只用 Python 3.14.8 标准库的模块，递归交付 `modules/`，从两个源码根联调 |
+| [Eupho Core](../../package.toml) | 0.15.0 · 与本文同一提交 | 模块准入、任务与应用调用，HTTP `dev0-2` |
+| [Tenon Host](https://github.com/eupho-project/tenon-host) | 取下方 SDK 的锁定提交 | 清单格式 1，进程协议 1.0，支持 Pipe 1.0、源码白名单、模块启动时限和 Git 来源 |
+| [官方模板](https://github.com/eupho-project/eupho-package-template/tree/dev) | `example.samples` 0.3.0 | 文本处理器 0.4.0 使用 Tenon Python SDK 和任务回调 4.0；两个应用不依赖 Pipe，递归交付 `modules/`，从两个源码根联调 |
 
-[Core 的依赖声明](../../pyproject.toml)中 `tool.uv.sources.tenon-module-sdk.rev` 是构建宿主时使用的完整修订。[验收步骤](testing.md#准备配套工具)直接读取这个值。复现时将 `TEMPLATE_REV` 设为表中官方模板链接末尾的完整提交号。下文指向 `dev` 的代码链接只用于导航，应在本地核对同一修订。模块作者可以直接实现协议，不必安装 SDK，也不必使用 Python。
+[Core 的依赖声明](../../pyproject.toml)中 `tool.uv.sources.tenon-module-sdk.rev` 是构建宿主时使用的完整修订。[验收步骤](testing.md#准备配套工具)直接读取这个值。复现时核对模板清单中的包、模块和服务版本，将 `TEMPLATE_REV` 设为已审阅的完整提交号，不要直接使用分支名或旧的 0.2.0 包。下文指向 `dev` 的代码链接只用于导航，应在本地核对同一修订。模块作者可以直接实现协议，不必安装 SDK，也不必使用 Python。
 
 ## 不要混用版本号
 
@@ -22,7 +22,7 @@
 | Eupho 服务 | `eupho.app` 2.0 | Core 怎样调用应用的 `describe` 和 `call` |
 | 页面业务路由 | `example.daylist` 1.0 | 将页面操作映射到应用的具体业务方法 |
 
-同一个 HTTP 前缀不代表进程协议、业务契约或存储兼容。联调使用[独立的 Eupho v1 测试实例](../../README.md#启用真实账号和存储)，分别核对[应用的回调依赖](../development/apps.md#先判断应用是否需要回调)和[处理器的切换要求](../development/live-tasks.md#切换和验证)。
+同一个 HTTP 前缀不代表进程协议、业务契约或存储兼容。联调使用[独立的 Eupho v2 测试实例](../../README.md#启用真实账号和存储)，分别核对[应用的回调依赖](../development/apps.md#先判断应用是否需要回调)和[处理器的切换要求](../development/live-tasks.md#切换和验证)。
 
 ## 修改身份之前
 

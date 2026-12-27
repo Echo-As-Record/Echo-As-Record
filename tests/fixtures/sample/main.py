@@ -1,11 +1,15 @@
 #!/usr/bin/env -S python3 -ISB
 """直连 Tenon 的单槽测试进程。仅处理小型合成样本，不是通用 RPC 库。"""
 
+import fcntl
 import hashlib
 import json
-import re
+import os
+import select as io_select
 import socket
+import stat
 import sys
+import time
 from itertools import count
 from typing import Any, cast
 
@@ -49,7 +53,7 @@ def select(view: Frame) -> str | None:
     if view["service"] != SERVICE:
         raise ValueError
     for entry in view["bindings"]:
-        if entry["provider"] == CORE and entry["version"].startswith("3."):
+        if entry["provider"] == CORE and entry["version"].startswith("4."):
             return entry["id"]
     return None
 
@@ -59,7 +63,8 @@ class Interrupted(Exception):
 
 
 class Peer:
-    def __init__(self, view: Frame):
+    def __init__(self, view: Frame, channel: socket.socket):
+        self.channel = channel
         self.binding = select(view)
         self.revision = view["revision"]
         self.ids = count(1)
@@ -79,6 +84,7 @@ class Peer:
 
     def request(self, method: str, params: Frame) -> Frame:
         key = next(self.ids)
+        self.last_id = key
         send(id=key, method=method, params=params)
         while True:
             reply = self.read()
@@ -165,19 +171,42 @@ class Peer:
             return
         data = b""
         if size:
-            channel = call("open", auth)
-            if channel["size"] != size or not re.fullmatch(
-                "eupho-task-[a-f0-9]{32}", channel["endpoint"]
-            ):
-                raise Interrupted
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
-                stream.settimeout(5)
-                stream.connect("\0" + channel["endpoint"])
-                stream.sendall(bytes.fromhex(channel["key"]))
-                with stream.makefile("rb") as reader:
-                    data = reader.read(size + 1)
-            if len(data) != size:
-                raise Interrupted
+            ref = self.request(
+                "tenon.pipe.create", {"binding": binding, "direction": "receive"}
+            )
+            # 单槽夹具只允许一笔在途请求。先收控制回包，再核对 FD 的请求编号。
+            tag, fds, flags, _ = socket.recv_fds(
+                self.channel, 8, 1, socket.MSG_CMSG_CLOEXEC
+            )
+            try:
+                if (
+                    tag != self.last_id.to_bytes(8, "big")
+                    or len(fds) != 1
+                    or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC)
+                    or not stat.S_ISFIFO(os.fstat(fds[0]).st_mode)
+                    or fcntl.fcntl(fds[0], fcntl.F_GETFL) & os.O_ACCMODE != os.O_RDONLY
+                ):
+                    raise Interrupted
+                fd = fds[0]
+                os.set_inheritable(fd, False)
+                os.set_blocking(fd, False)
+                if call("open", auth | {"pipe_id": ref["pipe_id"]}) != {"size": size}:
+                    raise Interrupted
+                end = time.monotonic() + 5
+                while io_select.select([fd], [], [], max(0, end - time.monotonic()))[0]:
+                    chunk = os.read(fd, size + 1 - len(data))
+                    if not chunk:
+                        break
+                    data += chunk
+                    if len(data) > size:
+                        raise Interrupted
+                else:
+                    raise Interrupted
+                if len(data) != size:
+                    raise Interrupted
+            finally:
+                for fd in fds:
+                    os.close(fd)
         try:
             values = measure(data)
         except INVALID_SAMPLE:
@@ -223,7 +252,11 @@ def main() -> None:
     ):
         raise ValueError
     (view,) = params["dependencies"]
-    peer = Peer(view)
+    assert params["pipe"]["version"] == "1.0"
+    channel = socket.socket(fileno=params["pipe"]["fd"])
+    channel.set_inheritable(False)
+    channel.settimeout(5)
+    peer = Peer(view, channel)
     send(id=init["id"], result={})
     peer.request("tenon.ready", {})
     while True:

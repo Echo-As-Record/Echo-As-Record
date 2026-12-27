@@ -1,6 +1,6 @@
 # Eupho HTTP API 设计规范
 
-适用于 Eupho 服务端、手机端和 Eupho Desktop。Core `0.14.0` 沿用开发协议 `dev0-2`，默认只提供该版本。Eupho 存储从 v1 升级至 v2 不改变已有实例的身份。**重建后必须按[新实例](docs/development/dev0-2.md#切换到新实例)核对，不能因地址或协议相同而沿用原账号绑定。** 本文不代表现网部署版本；切换前须完成[两端验收](docs/development/dev0-2.md#desktop-与-phone-验收门槛)并另获批准。
+适用于 Eupho 服务端、手机端和 Eupho Desktop。Core `0.15.0` 沿用开发协议 `dev0-2`，默认只提供该版本。Eupho 存储从 v1 升级至 v2 不改变已有实例的身份。**重建后必须按[新实例](docs/development/dev0-2.md#切换到新实例)核对，不能因地址或协议相同而沿用原账号绑定。** 本文不代表现网部署版本；切换前须完成[两端验收](docs/development/dev0-2.md#desktop-与-phone-验收门槛)并另获批准。
 
 **本分支实现范围：** `normal` 已提供注册、登录、当前用户、退出、原始数据上传、列表、详情和下载，以及[记录查询、修改和删除](#记录)。[处理任务](#处理任务)和[功能模块与应用](#功能模块与应用)按在线模块与本人授权分别管理；原始数据删除和个人数据迁移尚未开放。Core 由 Tenon 运行，不提供独立启动模式。`mock` 仅供内部契约测试，使用共享占位 `instance_id`，业务请求返回 `503 storage-not-configured`。具体接口、字段和示例见[目标实例的 OpenAPI](CONTRIBUTING.md#查阅-api)。各端按[跨端接口契约](Eupho-Engineering-Standard.md#跨端接口契约)引用本文和对应版本的接口定义；设计取舍见[决策记录](docs/DECISIONS.md)。
 
@@ -20,7 +20,7 @@
 ```json
 {
   "instance_id": "019f24f4-3000-7c9d-8cfe-0c28ea8fbc25",
-  "server_version": "0.14.0",
+  "server_version": "0.15.0",
   "api_versions": ["dev0-2"],
   "mode": "normal"
 }
@@ -227,7 +227,7 @@
   "revision": "019b0000-0000-7000-8000-000000000002",
   "raw_data_id": "019b0000-0000-7000-8000-000000000003",
   "producer": "eupho.core.main",
-  "producer_version": "0.14.0",
+  "producer_version": "0.15.0",
   "processing_id": null,
   "type": "base",
   "evidence": "observed",
