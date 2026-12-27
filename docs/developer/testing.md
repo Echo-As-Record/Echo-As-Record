@@ -24,7 +24,7 @@ TENON="$(cd ../host && pwd)/target/release/tenon"
 uv sync --locked --python 3.14.8
 ```
 
-已有受信检出时直接设置上述绝对路径，核对[版本](versions.md)并在 Core 根同步锁定依赖。`PKG` 指向含清单的本地包根；也可指向旧工具生成的独立成品。Git 来源先检出要验收的提交，`ear_check` 不代替宿主的[来源管理](../development/tenon.md#源码安装与更新)。`ear_check` 需要开发依赖，不要加 `--no-dev`。不要把运行中的部署目录或真实数据库交给检查工具。
+已有受信检出时直接设置上述绝对路径，核对[版本](versions.md)并在 Core 根同步锁定依赖。`EAR` 和 `PKG` 只指向受信的 Core 和待验包源码根，均须含 `package.toml`；不用中间产物或运行中的部署目录。Git 来源先检出要验收的提交，`ear_check` 不代替宿主的[来源管理](../development/tenon.md#源码安装与更新)。`ear_check` 需要开发依赖，不要加 `--no-dev`，不要连接真实数据库。
 
 ## 静态检查与人工核对
 
@@ -37,7 +37,9 @@ uv run --locked python -m tools.ear_check package "$PKG" --tenon "$TENON"
 
 ## 选一个模块动态验收
 
-动态检查会以本机用户执行受信代码，不提供沙箱。工具为本次检查准备临时 Tenon、Core、无网络 PostgreSQL、回环 HTTP 和合成账号，只启用目标模块和 Core。Core 使用隔离装配器，模板按根清单安装，首次启动可能联网准备 Python。检查来源、交付文件、服务声明、解释器与依赖，独立确认后手动粘贴 `fingerprint=` 右侧完整的值；交付内容变动后必须重新核对。
+动态检查以本机用户执行代码，**不提供沙箱**。工具准备临时 Tenon 运行根、无网络 PostgreSQL、回环 HTTP 和合成账号，从源码根直接安装 Core 和待验包，只启用 Core 和目标模块。启动前对已安装的 Core 执行 [`./run --prewarm`](../development/tenon.md#首次启动与预热)；Core 预热和目标模块首次启动都可能联网。
+
+先检查来源、交付文件、服务声明、解释器与依赖，独立确认后手动粘贴待验包 `fingerprint=` 右侧完整的值。交付内容变动后必须重新核对，递归目录里的本地缓存和未跟踪文件也会影响指纹。
 
 ```bash
 docker pull postgres:17-alpine
@@ -67,12 +69,13 @@ check app example.samples.record_count --allow-records
 
 ## 验证三个模块协作
 
-在同一终端运行。此命令在新的隔离实例从模板根安装、分别预热缓存并执行全部模块，运行前要确认整份源码和工具可信。它不复用上一步只针对某个成品的审批或测试数据。
+先核对[版本表](versions.md)指定的 `TEMPLATE_REV` 和本地改动，确认两个仓库的源码及工具可信。确认模板和 Core 都使用支持目录交付的版本。
+
+在同一终端用 Python 3.14.8 运行。脚本在新的隔离实例中从源码根安装 Core 和模板，逐模块预热缓存，再运行 Core 和三个示例模块。首次预热可能联网；不复用上一步的指纹审批或测试数据。
 
 ```bash
 cd "$TEMPLATE"
-"$EAR/.venv/bin/python" -ISB tests/live.py --ear "$EAR" \
-  --ear-python "$EAR/.venv/bin/python" --tenon "$TENON"
+python3.14 -ISB tests/live.py --ear "$EAR" --tenon "$TENON"
 ```
 
 - **处理器**：确认授权、首次收件、空文件零条、非法编码打回和撤权。做过字节数练习时，还要检查 `字符数：6，字节数：12`。

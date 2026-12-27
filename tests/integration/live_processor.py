@@ -24,11 +24,10 @@ from tests.integration.capabilities import (
     modules,
 )
 from tests.integration.server import postgres
-from tests.integration.standard_core import prepare
-from tests.integration.tenon import CORE, ROOT_DIR, running
-from tests.support import new_test_database
+from tests.integration.source import CORE, ROOT_DIR, install, install_core, sdk_probe
+from tests.integration.tenon import running
+from tests.support import initialize_test_instance, new_test_database
 from tests.test_raw_api import capture
-from tools.tenon_packages import runner
 
 ID = "lab.hash.main"
 
@@ -64,7 +63,7 @@ command=["./run"]
 service="ear.task_context"
 version="3.0"
 """)
-    runner(root, "-S ./main.py")
+    sdk_probe(root, "./main.py")
 
 
 def put(client: httpx2.Client, content: bytes) -> str:
@@ -114,16 +113,15 @@ def exercise(root: Path, tenon: Path, dsn: str) -> None:
         f'[server]\nport={port}\n[auth]\nregistration_enabled=true\n[storage]\ndsn={json.dumps(dsn)}\ndirectory="files"\n'
     )
     rt = root / "rt"
-    instance = prepare(cfg, root / "platform")
+    instance = initialize_test_instance(cfg)
     provider(root / "processor")
     cli = [str(tenon), "--root", str(rt)]
 
     def manage(*args: str) -> str:
         return subprocess.check_output([*cli, *args], timeout=15, text=True)
 
-    for package in [root / "platform/core", root / "processor"]:
-        fp = manage("inspect", str(package)).split("fingerprint=")[-1].strip()
-        manage("install", str(package), "--approve", "--expected-fingerprint", fp)
+    install_core(tenon, rt)
+    install(cli, root / "processor")
     (rt / "config" / f"{CORE}.toml").write_text(f"config_path={json.dumps(str(cfg))}\n")
     for a, b, service in [(CORE, ID, "ear.task_context"), (ID, CORE, SERVICE)]:
         manage("grant", a, "provide", service)

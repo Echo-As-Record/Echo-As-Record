@@ -2,7 +2,6 @@
 
 import asyncio
 import subprocess
-import sys
 import tomllib
 import unittest
 from pathlib import Path
@@ -15,7 +14,6 @@ from src.ear_core.processing.registry import TASK_SERVICE
 from src.ear_core.processing.runtime import ProcessorRuntime
 from src.ear_core.tenon import Core
 from src.tenon_rpc import LIMIT, Frame, Link, Rejected, encode
-from tools.tenon_packages import build
 
 
 class PackagingTest(unittest.TestCase):
@@ -25,15 +23,12 @@ class PackagingTest(unittest.TestCase):
         (module,) = manifest["modules"]
         self.assertEqual(module["command"], ["./run"])
         self.assertEqual(module["startup_timeout_ms"], 300_000)
-        files: list[str] = manifest["package"]["files"]
-        self.assertEqual(len(files), len(set(files)))
-        self.assertEqual(
-            {name for name in files if not name.startswith(("src/", "contracts/"))},
-            {"run", "vendor", "pyproject.toml", "uv.lock", ".python-version"},
-        )
-        for name in files:
+        files = {"run", "pyproject.toml", "uv.lock", ".python-version"}
+        folders = {"src/", "contracts/ui/", "vendor/"}
+        self.assertCountEqual(manifest["package"]["files"], files | folders)
+        for name in files | folders:
             path = source / name
-            self.assertTrue(path.is_dir() if name == "vendor" else path.is_file(), name)
+            self.assertTrue(path.is_dir() if name in folders else path.is_file(), name)
             self.assertFalse(path.is_symlink(), name)
         for arch in ("x86_64", "aarch64"):
             self.assertTrue(
@@ -56,85 +51,20 @@ class PackagingTest(unittest.TestCase):
                 self.assertEqual(result.stdout, b"")
                 self.assertFalse(list(Path(tmp).iterdir()))
 
-    def test_allowlisted_packages_and_no_overwrite(self) -> None:
-        with TemporaryDirectory() as d:
-            packages = Path(d) / "临时 目录"
-            build(packages)
-            core = {p.name for p in (packages / "core").rglob("*") if p.is_file()}
-            self.assertEqual({p.name for p in packages.iterdir()}, {"core"})
-            self.assertTrue(
-                {"run", "package.toml", "tenon_sdk.py", "TENON-LICENSE"} <= core
-            )
-            self.assertFalse(
-                core
-                & {
-                    "config.toml",
-                    "conversation_processor.py",
-                    "tenon_conversation.py",
-                    "tenon_speech.py",
-                    "audio_decoder.py",
-                    "speech_peer.py",
-                    "moss_worker.py",
-                    "audio_layout.py",
-                    "speech_contract.py",
-                    "stream.py",
-                    "service.py",
-                    "report.page.json",
-                    "installation.py",
-                }
-            )
-            with self.assertRaises(FileExistsError):
-                build(packages)
-
-    def test_standalone_core_assets_and_imports(self) -> None:
-        # 在成品目录单独启动解释器；不能靠开发环境的 PYTHONPATH 或源码树补齐文件。
-        with TemporaryDirectory() as tmp:
-            packages = Path(tmp) / "独立 交付"
-            build(packages)
-            target = packages / "core"
-            source = Path(__file__).resolve().parents[1]
-            manifest = tomllib.loads((source / "package.toml").read_text())
-            files: list[str] = manifest["package"].pop("files")
-            del manifest["modules"][0]["startup_timeout_ms"]
-            self.assertEqual(
-                tomllib.loads((target / "package.toml").read_text()), manifest
-            )
-            self.assertEqual(
-                {str(p.relative_to(target)) for p in target.rglob("*") if p.is_file()},
-                {name for name in files if name.startswith(("src/", "contracts/"))}
-                | {"package.toml", "run", "tenon_sdk.py", "TENON-LICENSE"},
-            )
-            for resource in (
-                "contracts/ui/call.schema.json",
-                "contracts/ui/page.schema.json",
-                "src/ear_core/sql/schema.sql",
-                "src/ear_core/sql/records.sql",
-                "src/ear_core/sql/processing.sql",
-                "src/ear_core/sql/apps.sql",
-                "src/ear_core/sql/settings.sql",
-                "src/ear_core/sql/v4_apps.sql",
-            ):
-                with self.subTest(resource=resource):
-                    self.assertEqual(
-                        (target / resource).read_bytes(),
-                        (source / resource).read_bytes(),
-                    )
-            probe = """
-from pathlib import Path
-from src.ear_core import tenon, server, database
-assert not Path("modules").exists()
-from src import tenon_rpc
-import tenon_sdk
-for module in (tenon, server, database, tenon_rpc, tenon_sdk):
-    assert Path(module.__file__).resolve().is_relative_to(Path.cwd())
-assert '/info' in server.app.openapi()['paths']
-"""
-            subprocess.run(
-                [sys.executable, "-B", "-E", "-s", "-c", probe],
-                cwd=target,
-                check=True,
-                timeout=20,
-            )
+    def test_source_assets(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        for resource in (
+            "contracts/ui/call.schema.json",
+            "contracts/ui/page.schema.json",
+            "src/ear_core/sql/schema.sql",
+            "src/ear_core/sql/records.sql",
+            "src/ear_core/sql/processing.sql",
+            "src/ear_core/sql/apps.sql",
+            "src/ear_core/sql/settings.sql",
+            "src/ear_core/sql/v4_apps.sql",
+        ):
+            with self.subTest(resource=resource):
+                self.assertTrue((root / resource).is_file())
 
 
 class LinkTest(unittest.IsolatedAsyncioTestCase):

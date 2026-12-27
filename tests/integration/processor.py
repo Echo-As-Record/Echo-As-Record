@@ -15,30 +15,28 @@ import httpx2
 from tenon_sdk import Frame
 
 from tests.integration.server import postgres, processor_access
+from tests.integration.source import CORE, install, install_core, sdk_probe
 from tests.integration.tenon import (
     API,
-    CORE,
     SERVICE,
     account,
     initialize,
-    install,
     running,
     wait_module,
     wait_task,
 )
 from tests.support import new_test_database
 from tests.test_raw_api import capture
-from tools.tenon_packages import build, runner
 
 PRIMARY = "lab.digest.main"
 SECOND = "lab.parallel.main"
 
 
 def assemble(root: Path, name: str) -> Path:
-    source = root / "packages" / name
+    source = root / name
     source.mkdir(mode=0o700)
     # 只使用独立的 Python SDK 和标准库，不导入平台实现。
-    runner(source, "-S ./worker.py")
+    sdk_probe(source, "./worker.py")
     shutil.copyfile(
         Path(__file__).resolve().parents[1] / "fixtures/task_module.py",
         source / "worker.py",
@@ -155,8 +153,7 @@ def check_staged(c: httpx2.Client, other: httpx2.Client, folder: Path) -> str:
 
 
 def scenario(binary: Path, root: Path, dsn: str) -> None:
-    packages, runtime = root / "packages", root / "runtime"
-    build(packages)
+    runtime = root / "runtime"
     cli = [str(binary), "--root", str(runtime)]
 
     def manage(*args: str) -> None:
@@ -172,7 +169,7 @@ def scenario(binary: Path, root: Path, dsn: str) -> None:
     instance = initialize(config)
     installed: list[str] = []
     try:
-        install(cli, packages / "core")
+        install_core(binary, runtime)
         installed.append("ear.core")
         (runtime / "config" / f"{CORE}.toml").write_text(
             f"config_path={json.dumps(str(config))}\n"

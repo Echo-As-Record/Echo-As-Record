@@ -18,9 +18,9 @@ from tenon_sdk import Frame
 
 from tests.integration.app import access, envelope, page_for, post
 from tests.integration.server import postgres, processor_access
-from tests.integration.standard_core import prepare
-from tests.integration.tenon import API, CORE, account, install, running
-from tests.support import new_test_database
+from tests.integration.source import CORE, install_core
+from tests.integration.tenon import API, account, running
+from tests.support import initialize_test_instance, new_test_database
 from tests.test_raw_api import capture
 
 
@@ -187,8 +187,8 @@ def exercise(
     config.write_text(
         f'[server]\nport={port}\n[auth]\nregistration_enabled=true\n[storage]\ndsn={json.dumps(dsn)}\ndirectory="files"\n'
     )
-    instance = prepare(config, root / "packages")
-    install(cli, root / "packages/core")
+    instance = initialize_test_instance(config)
+    install_core(options.tenon.resolve(strict=True), runtime)
     (runtime / "config" / f"{CORE}.toml").write_text(
         f"config_path = {json.dumps(str(config))}\n"
     )

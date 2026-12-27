@@ -4,7 +4,11 @@
 
 ## 源码安装与更新
 
-[根清单](../../package.toml)定义包 `ear.core` 和模块 `ear.core.main`。Tenon 从本地目录或 Git 提交选取同一份 `[package].files` 白名单；根清单自动包含，目录递归包含，不支持 glob。Core 只选运行代码、SQL、UI 契约、启动器、随包 uv、Python 版本和锁定依赖文件。安装不执行包代码，不复制工作树、开发虚拟环境、实例配置或其他功能包。
+[根清单](../../package.toml)定义包 `ear.core` 和模块 `ear.core.main`。Tenon 自动包含根清单，按 `[package].files` 递归交付 `src/`、`contracts/ui/`、`vendor/` 的全部内容，另选根目录的 `run`、`.python-version`、`uv.lock` 和 `pyproject.toml`。不支持 glob 或排除规则。安装不执行包代码。
+
+本地安装读取实际文件，不按 Git 跟踪状态筛选。选中目录里的 `__pycache__/` 和其他未跟踪文件即使被 Git 忽略，也会随包交付并影响指纹。实例配置、凭据、开发环境和测试数据应放在交付范围外。
+
+旧的离线装配和验收包导出入口已移除。外部联调只传受信的源码根，不依赖 Server 的开发解释器或中间包。改用源码安装后，重新审阅交付内容和指纹。
 
 下例使用独立的 `ROOT` 绝对路径及配套的 `tenon`，**两种来源任选其一**。先 `inspect`，人工核对来源、程序、依赖、服务和完整 `sha256-v1:…` 指纹，再设置 `FP` 执行对应的 `install`。指纹只核对交付内容，不证明发布者身份。指纹不符应停下重新审阅。
 
@@ -42,11 +46,9 @@ CACHE="${ROOT:?}/cache/ear.core.main"
 mkdir -p -m 700 "$CACHE" && (cd "${PROGRAM:?}" && env -i TENON_MODULE_CACHE="$CACHE" ./run --prewarm)
 ```
 
-预热不启动 HTTP、不读取实例配置；保留同机解释器和该缓存供宿主复用。缓存可重建，不存业务数据。清除缓存、切换依赖或解释器后重新预热。同包模块也不共享缓存；模板按[自己的说明](https://github.com/Echo-As-Record/ear-package-template/tree/dev)逐模块预热。
+需要代理时，管理员可在上面的 `env -i` 后显式加上 `HTTPS_PROXY="${HTTPS_PROXY:?}"`。Server 联调和 `ear_check` 动态验收也可从调用环境将 `HTTPS_PROXY` 传给受信 Core 的 `./run --prewarm`。这只用于启动前预热，不代表安装时或宿主启动模块时会透传代理。
 
-### 兼容离线装配
-
-隔离联调和仍调用旧入口的外部仓库可在已同步锁定依赖的环境中执行 `uv run --no-sync python tenon_packages.py /新目录`。[装配器](../../tools/tenon_packages.py)只生成 `core/`，从根白名单复制代码和资源，附带本机 SDK 与许可证，改用装配解释器的绝对路径。成品清单去掉源码白名单和启动时限，不含 uv 或虚拟环境。保留该解释器及依赖；移动环境需重新装配。这一路径的指纹不能用于源码安装。
+预热不启动 HTTP、不读取实例配置。保留同机解释器和缓存供宿主复用；缓存不存业务数据，清除缓存、切换依赖或解释器后重新预热。同包模块也不共享缓存；按[配套模板](../developer/versions.md)所指定修订的说明逐模块预热。
 
 ## 复现
 
@@ -68,14 +70,14 @@ for suite in tenon processor app capabilities live_processor; do
 done
 ```
 
-[CI](../../.github/workflows/ci.yml) 先做[源码安装检查](../../tests/integration/source.py)：从仓库根检查并安装，验证空缓存预热、协议 stdout、交付边界和独立导入，不启动业务。随后五项隔离联调继续使用兼容装配，不依赖模块启动时联网。只传受信宿主二进制，驱动自行准备临时运行根、无网络 PostgreSQL、回环 HTTP 和合成账号。不要传入已有数据库或真实材料。
+[CI](../../.github/workflows/ci.yml) 先做[源码安装检查](../../tests/integration/source.py)，验证空缓存预热、协议 stdout、交付边界和独立导入，不启动业务。随后五项隔离联调中，凡运行 Core 的套件都从受信的 Server 仓库根直接安装 Core，并在已安装目录执行 `./run --prewarm`。每个新缓存首次[预热](#首次启动与预热)都可能联网。只传受信宿主二进制，驱动自行准备临时运行根、无网络 PostgreSQL、回环 HTTP 和合成账号。不要传入已有数据库或真实材料。
 
 | 验收 | 重点 |
 |---|---|
 | [tenon](../../tests/integration/tenon.py) | 仅有 Core 的空目录、无 SDK 双文件处理器、动态许可、成功零条与打回、进程中断及迟到提交 |
 | [processor](../../tests/integration/processor.py) | 同服务多个提供者、单流多块读取、逐条暂存、账号隔离、撤权及重启 |
 | [app](../../tests/integration/app.py) | 在线 App、受限页面、网关调用、权限与服务变体 |
-| [capabilities](../../tests/integration/capabilities.py) | 获准绑定、描述准入、角色冲突与离线撤权 |
+| [capabilities](../../tests/integration/capabilities.py) | 使用测试专用探针而非实际 Core，验证获准绑定、描述准入、角色冲突与离线撤权 |
 | [live_processor](../../tests/integration/live_processor.py) | 3.0 上下文、坏回执、打回、失联清理与同批次显式重试 |
 
 ## 模块作者验收

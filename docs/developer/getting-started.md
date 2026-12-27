@@ -8,7 +8,8 @@
 
 ```bash
 git clone https://github.com/Echo-As-Record/ear-package-template.git samples
-git -C samples checkout -b learn-modules "${TEMPLATE_REV:?请设置配套模板的完整提交}"
+git -C samples fetch origin "${TEMPLATE_REV:?请设置配套模板的完整提交}"
+git -C samples checkout -b learn-modules "$TEMPLATE_REV"
 cd samples
 TEMPLATE="$PWD"
 uv lock --check --offline
@@ -52,6 +53,6 @@ python3 -ISB -m unittest discover -s tests -v
 PKG="$PWD"
 ```
 
-现在测试应重新通过。把仓库根直接交给 Tenon，无需生成中间目录。根清单自动交付，`[package].files` 逐项选择文件或递归目录，不支持 glob。增减业务文件、页面或依赖时同步核对白名单和锁文件。不要把私有配置、测试数据或虚拟环境放进交付范围。
+现在测试应重新通过。把受信的模板源码根直接交给 Tenon，无需生成中间目录。根清单自动交付，`[package].files` 递归包含整个 `modules/`，新增业务文件或页面无需逐项登记。清单不支持 glob 或排除规则；本地目录里的缓存和未跟踪文件也会随包交付并影响指纹。检查交付目录，私有配置、测试数据和虚拟环境放在目录外，依赖变化时更新锁文件。
 
 下一步可以[核对处理器边界](processor.md)或[让 Core 验收源码包](testing.md)。交付给别人之前先[替换自己的包身份](versions.md#修改身份之前)。
