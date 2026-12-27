@@ -50,9 +50,7 @@ jobs:
         with:
           version: '0.13.6'
       - name: Full suite with isolated PostgreSQL
-        run: |
-          docker pull postgres:17-alpine
-          uv run --locked python -m tests.integration.server
+        run: uv run --locked python -m tests.integration.server
 
   tenon:
     strategy:
@@ -85,7 +83,6 @@ jobs:
           uv run --no-sync python -m tests.integration.source --tenon "$TENON"
       - name: Core, SDK-free processor and application gateway
         run: |
-          docker pull postgres:17-alpine
           for suite in native tenon processor app capabilities live_processor; do
             uv run --no-sync python -m "tests.integration.$suite" --tenon "$TENON"
           done

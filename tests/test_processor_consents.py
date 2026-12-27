@@ -12,9 +12,7 @@ from fastapi.testclient import TestClient
 from httpx2 import Response
 from tenon_sdk import Binding
 
-from src.eupho_core.auth import build_auth_router
-from src.eupho_core.config import AuthConfig
-from src.eupho_core.http.errors import ApiError, EuphoAPI, register_error_handlers
+from src.eupho_core.http.errors import ApiError
 from src.eupho_core.processing import consents
 from src.eupho_core.processing.capabilities import DescribedProcessor, parse_description
 from src.eupho_core.processing.consents import admit_processor, consent_router
@@ -22,7 +20,7 @@ from src.eupho_core.processing.live_tasks import LiveRun, schedule
 from src.eupho_core.raw_data.storage import save
 from src.tenon_rpc import Frame
 from tests.candidates import complete
-from tests.support import DatabaseTest
+from tests.support import DatabaseTest, auth_app, enable_registration
 from tests.test_auth import ACCOUNT, CREDENTIALS, bearer
 from tests.test_live_tasks import raw
 from tests.test_raw_api import SAMPLE
@@ -51,12 +49,8 @@ class ProcessorConsentTest(DatabaseTest):
         super().setUp()
         self.online = {ID: item("original", "imu")}
         self.admitted = Mock(side_effect=lambda: self.online.copy())
-        app = EuphoAPI()
-        register_error_handlers(app)
-        app.state.database = self.db
-        app.include_router(
-            build_auth_router(AuthConfig(registration_enabled=True)), prefix=PREFIX
-        )
+        enable_registration(self.db)
+        app = auth_app(self.db)
         app.include_router(consent_router(self.admitted), prefix=PREFIX)
         self.client = self.enterContext(TestClient(app))
         self.headers = self.register("alice")

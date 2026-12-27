@@ -1,6 +1,4 @@
-import os
 from dataclasses import replace
-from pathlib import Path
 from unittest import TestCase
 from uuid import uuid7
 
@@ -10,10 +8,10 @@ from pydantic import SecretStr, TypeAdapter, ValidationError
 
 from src.eupho_core.auth import prepare_admin
 from src.eupho_core.common import Timestamp
-from src.eupho_core.config import AuthConfig, Config, StorageConfig
+from src.eupho_core.config import Config, StorageConfig
 from src.eupho_core.database import InstanceChanged, open_database
 from src.eupho_core.processing.live_tasks import recover_interrupted
-from tests.support import DatabaseTest, new_test_database
+from tests.support import DatabaseTest
 
 
 class DatabaseIdentityTest(DatabaseTest):
@@ -55,10 +53,7 @@ class DatabaseIdentityTest(DatabaseTest):
         with self.assertRaisesRegex(ValueError, "空数据库"):
             open_database(self.storage, self.base, initialize=True)
         self.assertEqual(open_database(self.storage, self.base), self.db)
-        other = StorageConfig(
-            dsn=SecretStr(new_test_database(Path(os.environ["EUPHO_TEST_SOCKET"]))),
-            directory="other",
-        )
+        other = self.new_storage("other")
         second = open_database(other, self.base, initialize=True)
         self.assertNotEqual(second.instance_id, self.db.instance_id)
         self.assertNotEqual(second.cursor_key, self.db.cursor_key)
@@ -69,7 +64,7 @@ class DatabaseIdentityTest(DatabaseTest):
         with self.assertRaises(ValueError):
             open_database(mismatched, self.base)
 
-    def test_foreign_v1_is_neither_opened_nor_initialized(self) -> None:
+    def test_foreign_database_is_neither_opened_nor_initialized(self) -> None:
         # 相同的数字版本甚至匹配的文件标记也不能把别的库当作 Eupho。
         with self.db.connect() as conn:
             conn.execute("ALTER TABLE eupho_instance RENAME TO foreign_instance")
@@ -99,10 +94,7 @@ class DatabaseIdentityTest(DatabaseTest):
             open_database(self.storage, self.base)
 
     def test_nonempty_directory_does_not_initialize_or_overwrite(self) -> None:
-        other = StorageConfig(
-            dsn=SecretStr(new_test_database(Path(os.environ["EUPHO_TEST_SOCKET"]))),
-            directory="occupied",
-        )
+        other = self.new_storage("occupied")
         target = self.base / other.directory
         target.mkdir()
         sentinel = target / ".foreign-instance"
@@ -228,10 +220,7 @@ class MigrationTest(DatabaseTest):
             )
 
     def test_bootstrap_reopen_does_not_reseed(self) -> None:
-        storage = StorageConfig(
-            dsn=SecretStr(new_test_database(Path(os.environ["EUPHO_TEST_SOCKET"]))),
-            directory="new",
-        )
+        storage = self.new_storage("new")
         db = open_database(
             storage,
             self.base,
@@ -259,15 +248,11 @@ class MigrationTest(DatabaseTest):
 
 
 class SettingsTest(TestCase):
-    def test_safe_defaults(self) -> None:
-        self.assertFalse(AuthConfig().registration_enabled)
-        self.assertEqual(AuthConfig().session_days, 90)
+    def test_storage_repr_hides_dsn(self) -> None:
         self.assertNotIn(
             "private-value",
             repr(StorageConfig(dsn=SecretStr("private-value"), directory="data")),
         )
-        with self.assertRaises(ValidationError):
-            AuthConfig.model_validate({"registration_enabled": "false"})
 
     def test_config_and_nested_models_are_frozen(self) -> None:
         storage = StorageConfig(dsn=SecretStr("dbname=test"), directory="files")
@@ -275,7 +260,6 @@ class SettingsTest(TestCase):
         for model, field, value in (
             (config, "server", None),
             (config.server, "port", 9000),
-            (AuthConfig(), "registration_enabled", True),
             (storage, "directory", "other"),
         ):
             with self.subTest(field=field):

@@ -216,7 +216,7 @@ class PublicationTest(LiveCase):
         self.assertEqual(self.records(), [])
         self.assertEqual(history(self.db, 1, self.claim.task.id).status, "running")
 
-    def test_old_chunks_cannot_follow_a_retry_with_the_same_task_id(self) -> None:
+    def test_retry_cannot_publish_previous_attempt_candidates(self) -> None:
         self.seal()
         self.lane.fail(self.claim, "interrupted")
         fresh = self.retry(self.claim)

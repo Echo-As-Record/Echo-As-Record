@@ -69,6 +69,71 @@ def _stop(process: subprocess.Popen[bytes]) -> None:
         raise RuntimeError("PostgreSQL 异常退出")
 
 
+_PG_ENV = {"LC_ALL": "C", "PATH": "/usr/bin:/bin", "TZ": "UTC"}
+
+
+def initdb(binary: Path, pg: Path) -> None:
+    subprocess.run(
+        [
+            binary / "initdb",
+            "-D",
+            pg,
+            "-U",
+            "postgres",
+            "-E",
+            "UTF8",
+            "--no-locale",
+            "--auth-local=trust",
+            "--auth-host=reject",
+        ],
+        check=True,
+        timeout=90,
+        env=_PG_ENV,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+    )
+    sync_directory(pg.parent)
+
+
+@contextmanager
+def postgres_server(
+    binary: Path, pg: Path, hba: Path, ready_dsn: str
+) -> Generator[subprocess.Popen[bytes]]:
+    """只在访问规则文件所在的私有目录监听，启动失败或调用方退出时回收子进程。"""
+    process = subprocess.Popen(
+        [
+            binary / "postgres",
+            "-D",
+            pg,
+            "-h",
+            "",
+            "-k",
+            str(hba.parent),
+            "-p",
+            "5432",
+            "-c",
+            f"hba_file={hba}",
+            "-c",
+            "unix_socket_permissions=0700",
+            "-c",
+            "log_min_error_statement=panic",
+            "-c",
+            "log_parameter_max_length_on_error=0",
+            "-c",
+            "log_min_messages=panic",
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=_PG_ENV,
+    )
+    try:
+        _ready(process, ready_dsn)
+        yield process
+    finally:
+        _stop(process)
+
+
 class Cluster:
     def __init__(self, resources: dict[str, object]):
         self.data = _directory(resources["data"])
@@ -107,28 +172,8 @@ class Cluster:
             del initial
             binary = prepare_postgres(self.cache)
             pg = self.data / "postgres"
-            env = {"LC_ALL": "C", "PATH": "/usr/bin:/bin", "TZ": "UTC"}
             if fresh:
-                subprocess.run(
-                    [
-                        binary / "initdb",
-                        "-D",
-                        pg,
-                        "-U",
-                        "postgres",
-                        "-E",
-                        "UTF8",
-                        "--no-locale",
-                        "--auth-local=trust",
-                        "--auth-host=reject",
-                    ],
-                    check=True,
-                    timeout=90,
-                    env=env,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                )
-                sync_directory(self.data)
+                initdb(binary, pg)
             # 仅这个 0700 的运行目录提供套接字。创建业务库后撤去引导角色入口。
             hba = self.runtime / "pg_hba.conf"
             rule = "local eupho eupho trust\n"
@@ -137,37 +182,12 @@ class Cluster:
             dsn = make_conninfo(
                 host=str(self.runtime), port=5432, user="eupho", dbname="eupho"
             )
-            self.process = subprocess.Popen(
-                [
-                    binary / "postgres",
-                    "-D",
-                    pg,
-                    "-h",
-                    "",
-                    "-k",
-                    str(self.runtime),
-                    "-p",
-                    "5432",
-                    "-c",
-                    f"hba_file={hba}",
-                    "-c",
-                    "unix_socket_permissions=0700",
-                    "-c",
-                    "log_min_error_statement=panic",
-                    "-c",
-                    "log_parameter_max_length_on_error=0",
-                    "-c",
-                    "log_min_messages=panic",
-                ],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                env=env,
+            setup = (
+                make_conninfo(dsn, user="postgres", dbname="postgres") if fresh else dsn
             )
-            try:
+            with postgres_server(binary, pg, hba, setup) as process:
+                self.process = process
                 if fresh:
-                    setup = make_conninfo(dsn, user="postgres", dbname="postgres")
-                    _ready(self.process, setup)
                     with psycopg.connect(
                         setup, autocommit=True, connect_timeout=3
                     ) as conn:
@@ -177,14 +197,10 @@ class Cluster:
                         conn.execute("CREATE DATABASE eupho OWNER eupho")
                         hba.write_text(rule)
                         conn.execute("SELECT pg_reload_conf()")
-                else:
-                    _ready(self.process, dsn)
                 storage = StorageConfig(dsn=SecretStr(dsn), directory="originals")
                 db = open_database(
                     storage, self.data, initialize=fresh, admin=admin, managed=True
                 )
                 yield config, db
-            finally:
-                _stop(self.process)
         finally:
             os.close(fd)

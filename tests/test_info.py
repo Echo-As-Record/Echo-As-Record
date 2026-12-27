@@ -3,7 +3,6 @@ from uuid import UUID
 
 from fastapi.testclient import TestClient
 
-from src.eupho_core.config import AuthConfig
 from src.eupho_core.server import create_app
 from tests.support import DatabaseTest, app
 
@@ -26,7 +25,7 @@ class InfoTest(unittest.TestCase):
 
 class NormalInfoTest(DatabaseTest):
     def test_normal_instance_and_size_limits(self) -> None:
-        with TestClient(create_app(self.db, AuthConfig())) as client:
+        with TestClient(create_app(self.db)) as client:
             info = client.get("/info").json()
             self.assertEqual(info["mode"], "normal")
             self.assertEqual(info["instance_id"], str(self.db.instance_id))

@@ -4,9 +4,9 @@ import asyncio
 from collections.abc import Awaitable, Callable, Coroutine
 from typing import Any, cast
 
-from tenon_sdk import LIMIT, Frame, Handler, RpcError, ServiceError, Session, encode
+from tenon_sdk import LIMIT, Frame, Handler, RpcError, ServiceError, Session
 
-__all__ = ["LIMIT", "Frame", "Link", "Rejected", "connect", "encode"]
+__all__ = ["LIMIT", "Frame", "Link", "Rejected", "connect"]
 
 _KINDS = {
     "invalid-input",
@@ -30,16 +30,8 @@ class Rejected(ServiceError):
 
 
 class Link(Session):
-    def __init__(
-        self,
-        reader: asyncio.StreamReader,
-        dependency: str | None = None,
-        provider: str | None = None,
-    ):
+    def __init__(self, reader: asyncio.StreamReader):
         super().__init__(reader, busy_type="overloaded")
-        self.dependency = dependency
-        self.provider = provider
-        self.binding: str | None = None
         self._listeners: set[Callable[[], None]] = set()
 
     def subscribe(self, callback: Callable[[], None]) -> Callable[[], None]:
@@ -51,8 +43,6 @@ class Link(Session):
         super().refresh(update)
         for listener in tuple(self._listeners):
             listener()
-        if self.dependency and self.provider:
-            self.binding = self.select(self.dependency, self.provider, "1.0")
 
     async def request(self, method: str, params: Frame, timeout: float = 5) -> Frame:
         try:
@@ -77,7 +67,8 @@ class Link(Session):
         target: tuple[str, str, str] | None = None,
         timeout_ms: int = 10000,
     ) -> Frame:
-        if binding != (self.binding if target is None else self.select(*target)):
+        # 仅为兼容 SDK 的 Session.call 签名允许省略 target；Eupho 不做默认路由。
+        if target is None or binding != self.select(*target):
             raise Rejected()
         try:
             return await super().call(
@@ -95,19 +86,14 @@ class Link(Session):
         work: Callable[[], Coroutine[Any, Any, object]] | None = None,
         close: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
-        async def initialize(config: Frame) -> None:
-            if self.dependency is not None and self.snapshot(self.dependency) is None:
-                raise ValueError("missing declared dependency")
-            await start(config)
-
         async def invoke(i: int, params: Frame) -> Frame:
             try:
                 return await handler(i, params)
             except KeyError, ValueError, TypeError, RecursionError:
                 raise Rejected("invalid-result") from None
 
-        await super().run(module, version, initialize, invoke, work, close)
+        await super().run(module, version, start, invoke, work, close)
 
 
-async def connect(dependency: str | None = None, provider: str | None = None) -> Link:
-    return await Link.stdio(dependency=dependency, provider=provider)
+async def connect() -> Link:
+    return await Link.stdio()

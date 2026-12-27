@@ -69,6 +69,12 @@ def install_core(binary: Path, root: Path) -> None:
     prewarm(program, root)
 
 
+def seed_postgres(downloads: Path, cache: Path) -> None:
+    (cache / "postgresql").mkdir(mode=0o700)
+    for archive in (downloads / "postgresql").glob("*.jar"):
+        shutil.copyfile(archive, cache / "postgresql" / archive.name)
+
+
 def prewarm(program: Path, root: Path) -> None:
     cache = root / "cache" / CORE
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -76,9 +82,7 @@ def prewarm(program: Path, root: Path) -> None:
     if seed := os.environ.get("EUPHO_TEST_SEED"):
         downloads = Path(seed).resolve(strict=True)
         shutil.copytree(downloads / "uv-cache", cache / "uv-cache", symlinks=True)
-        (cache / "postgresql").mkdir(mode=0o700)
-        for archive in (downloads / "postgresql").glob("*.jar"):
-            shutil.copyfile(archive, cache / "postgresql" / archive.name)
+        seed_postgres(downloads, cache)
     env = {"TENON_MODULE_CACHE": str(cache)}
     # 只有管理员预热本仓 Core 可以使用显式 HTTPS 代理，不能传给待验收模块。
     warm_env = env.copy()

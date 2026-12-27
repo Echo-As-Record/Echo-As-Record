@@ -72,7 +72,8 @@ class DeclarationTest(unittest.TestCase):
             ],
         )
         for media in ("audio/wav", "audio/mp4"):
-            self.assertTrue(spec.matches(_raw("audio", None, media)))
+            raw = _raw("audio", None, media)
+            self.assertTrue(spec.matches(raw.model_copy(update={"file_name": None})))
             self.assertFalse(spec.matches(_raw("audio", "x.audio.v1", media)))
         self.assertFalse(spec.matches(_raw("audio")))
         self.assertFalse(spec.matches(_raw("audio", None, "audio/mpeg")))

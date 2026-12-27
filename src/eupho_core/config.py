@@ -15,13 +15,6 @@ class ServerConfig(BaseModel):
     legacy_data_api: bool = False
 
 
-class AuthConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-
-    registration_enabled: bool = False
-    session_days: int = Field(default=90, ge=1, le=3650)
-
-
 class StorageConfig(BaseModel):
     """仅在模块内部构造的存储连接参数，不接受管理员指定路径。"""
 

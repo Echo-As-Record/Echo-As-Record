@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from src.eupho_core.common import API_PREFIX
-from src.eupho_core.config import AuthConfig, ServerConfig
+from src.eupho_core.config import ServerConfig
 from src.eupho_core.processing.consents import admit_processor
 from src.eupho_core.processing.live_tasks import LiveRun, schedule
 from src.eupho_core.processing.runtime import ProcessorRuntime
@@ -35,7 +35,7 @@ class LegacyConfigTest(TestCase):
         self.assertFalse(ServerConfig().legacy_data_api)
         with self.assertRaises(ValidationError):
             ServerConfig.model_validate({"legacy_data_api": "yes"})
-        with TestClient(create_app(None, AuthConfig(), legacy_data_api=True)) as c:
+        with TestClient(create_app(None, legacy_data_api=True)) as c:
             self.assertEqual(c.get("/info").json()["api_versions"], ["dev0-2"])
             self.assertEqual(c.get(OLD + "/users/me").status_code, 404)
 
@@ -43,9 +43,7 @@ class LegacyConfigTest(TestCase):
 class LegacyDataTest(support.DatabaseTest):
     def setUp(self) -> None:
         super().setUp()
-        self.service = create_app(
-            self.db, AuthConfig(registration_enabled=True), legacy_data_api=True
-        )
+        self.service = create_app(self.db, legacy_data_api=True)
         self.client = self.enterContext(TestClient(self.service))
 
     def test_only_data_routes_with_limits_and_no_implicit_aliases(self) -> None:
@@ -105,50 +103,47 @@ class LegacyDataTest(support.DatabaseTest):
             )
 
     def test_legacy_uses_live_settings_but_cannot_manage_them(self) -> None:
-        with TestClient(create_app(self.db, legacy_data_api=True)) as c:
-            admin = admin_headers(self.db, c)
-            old_settings = OLD + "/admin/settings"
-            self.assertEqual(c.get(old_settings, headers=admin).status_code, 404)
-            self.assertEqual(
-                c.put(old_settings, headers=admin, json=DEFAULT_SETTINGS).status_code,
-                404,
+        c = self.client
+        admin = admin_headers(self.db, c)
+        old_settings = OLD + "/admin/settings"
+        self.assertEqual(c.get(old_settings, headers=admin).status_code, 404)
+        self.assertEqual(
+            c.put(old_settings, headers=admin, json=DEFAULT_SETTINGS).status_code,
+            404,
+        )
+        self.assertEqual(c.post(OLD + "/auth/register", json=ACCOUNT).status_code, 403)
+        settings = {
+            "registration_enabled": True,
+            "session_days": 1,
+            "max_upload_bytes": len(SAMPLE) - 1,
+        }
+        c.put(ADMIN_SETTINGS, headers=admin, json=settings).raise_for_status()
+        c.post(OLD + "/auth/register", json=ACCOUNT).raise_for_status()
+        login = c.post(OLD + "/auth/login", json=CREDENTIALS).raise_for_status().json()
+        expires = datetime.fromisoformat(login["expires_at"])
+        self.assertAlmostEqual(
+            expires - datetime.now(UTC),
+            timedelta(days=1),
+            delta=timedelta(minutes=1),
+        )
+        c.headers.update(bearer(login["access_token"]))
+        data = capture(SAMPLE)
+        path = f"{OLD}/raw-data/{data['id']}"
+        for limit, status in ((len(SAMPLE) - 1, 413), (len(SAMPLE), 201)):
+            c.put(
+                ADMIN_SETTINGS,
+                headers=admin,
+                json=settings | {"max_upload_bytes": limit},
+            ).raise_for_status()
+            result = c.put(
+                path,
+                data={"metadata": json.dumps(data)},
+                files={"file": ("sample.csv", SAMPLE)},
             )
-            self.assertEqual(
-                c.post(OLD + "/auth/register", json=ACCOUNT).status_code, 403
-            )
-            settings = {
-                "registration_enabled": True,
-                "session_days": 1,
-                "max_upload_bytes": len(SAMPLE) - 1,
-            }
-            c.put(ADMIN_SETTINGS, headers=admin, json=settings).raise_for_status()
-            c.post(OLD + "/auth/register", json=ACCOUNT).raise_for_status()
-            login = (
-                c.post(OLD + "/auth/login", json=CREDENTIALS).raise_for_status().json()
-            )
-            expires = datetime.fromisoformat(login["expires_at"])
-            self.assertAlmostEqual(
-                expires - datetime.now(UTC),
-                timedelta(days=1),
-                delta=timedelta(minutes=1),
-            )
-            c.headers.update(bearer(login["access_token"]))
-            data = capture(SAMPLE)
-            path = f"{OLD}/raw-data/{data['id']}"
-            for limit, status in ((len(SAMPLE) - 1, 413), (len(SAMPLE), 201)):
-                c.put(
-                    ADMIN_SETTINGS,
-                    headers=admin,
-                    json=settings | {"max_upload_bytes": limit},
-                ).raise_for_status()
-                result = c.put(
-                    path,
-                    data={"metadata": json.dumps(data)},
-                    files={"file": ("sample.csv", SAMPLE)},
-                )
-                self.assertEqual(result.status_code, status)
+            self.assertEqual(result.status_code, status)
 
     def test_shared_identity_receipt_record_edits_and_logout(self) -> None:
+        support.enable_registration(self.db)
         c = self.client
         owner = c.post(OLD + "/auth/register", json=ACCOUNT).raise_for_status().json()
         auth = bearer(
@@ -236,13 +231,9 @@ class LegacyDataTest(support.DatabaseTest):
         runtime = Mock(spec=ProcessorRuntime)
         runtime.snapshot.return_value = {NAME: item}
         runtime.on_upload.return_value = schedule([live])
+        support.enable_registration(self.db)
         with TestClient(
-            create_app(
-                self.db,
-                AuthConfig(registration_enabled=True),
-                runtime=runtime,
-                legacy_data_api=True,
-            )
+            create_app(self.db, runtime=runtime, legacy_data_api=True)
         ) as c:
             c.post(OLD + "/auth/register", json=ACCOUNT).raise_for_status()
             c.headers.update(
