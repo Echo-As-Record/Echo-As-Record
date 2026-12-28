@@ -86,19 +86,21 @@ async function refresh() {
 
 ## 让主题变化不打断阅读
 
-宿主提供语义变量时直接使用；未提供时保留独立的深浅色样式。例如：
+背景、正文和辅助文字使用同一套宿主变量。系统深色而宿主浅色时，单独用 `prefers-color-scheme` 选标签色容易出现浅底浅字。按 [W6 评审稿](../proposals/webview.md#w6-主题与样式)，自定义颜色跟随宿主设置的 `color-scheme`，旧内核回退到正文色。独立预览可在 HTML 中声明 `<meta name="color-scheme" content="light dark">`。
 
 ```css
 :root {
-  color: var(--eupho-color-text, #202e29);
-  background: var(--eupho-color-background, #fdfcf8);
+  color: var(--eupho-color-text, CanvasText);
+  background: var(--eupho-color-background, Canvas);
   font-size: var(--eupho-font-size-body, 16px);
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    color: var(--eupho-color-text, #e8efe9);
-    background: var(--eupho-color-background, #19211f);
-  }
+time, h2 small {
+  font-size: .8125rem;
+  color: var(--eupho-color-text-secondary, inherit);
+}
+.record-label {
+  color: var(--eupho-color-text, CanvasText);
+  color: light-dark(#99491f, #f8bc92);
 }
 ```
 
