@@ -1,6 +1,6 @@
 # Eupho HTTP API 设计规范
 
-适用于 Eupho 服务端、手机端和 Eupho Desktop。Core `0.16.0` 使用开发协议 `dev0-3`，默认只提供该版本。Eupho 存储从 v1 升级至 v2 不改变已有实例的身份。**重建后必须按[新实例](docs/development/dev0-2.md#切换到新实例)核对，不能因地址或协议相同而沿用原账号绑定。** 本文不代表现网部署版本；切换前须完成[两端验收](docs/development/dev0-2.md#desktop-与-phone-验收门槛)并另获批准。
+适用于 Eupho 服务端、手机端和 Eupho Desktop。Core `0.17.0` 使用开发协议 `dev0-3`，默认只提供该版本。Eupho 存储从 v1 或 v2 升级至 v3 不改变已有实例的身份。**重建后必须按[新实例](docs/development/dev0-2.md#切换到新实例)核对，不能因地址或协议相同而沿用原账号绑定。** 本文不代表现网部署版本；切换前须完成[两端验收](docs/development/dev0-2.md#desktop-与-phone-验收门槛)并另获批准。
 
 **本分支实现范围：** `normal` 已提供注册、登录、当前用户、退出、原始数据上传、列表、详情和下载，以及[记录查询、修改和删除](#记录)。[处理任务](#处理任务)和[功能模块与应用](#功能模块与应用)按在线模块与本人授权分别管理；原始数据删除和个人数据迁移尚未开放。Core 由 Tenon 运行，不提供独立启动模式。`mock` 仅供内部契约测试，使用共享占位 `instance_id`，业务请求返回 `503 storage-not-configured`。具体接口、字段和示例见[目标实例的 OpenAPI](CONTRIBUTING.md#查阅-api)。各端按[跨端接口契约](Eupho-Engineering-Standard.md#跨端接口契约)引用本文和对应版本的接口定义；设计取舍见[决策记录](docs/DECISIONS.md)。
 
@@ -20,7 +20,7 @@
 ```json
 {
   "instance_id": "019f24f4-3000-7c9d-8cfe-0c28ea8fbc25",
-  "server_version": "0.16.0",
+  "server_version": "0.17.0",
   "api_versions": ["dev0-3"],
   "mode": "normal"
 }
@@ -232,7 +232,7 @@
   "revision": "019b0000-0000-7000-8000-000000000002",
   "raw_data_id": "019b0000-0000-7000-8000-000000000003",
   "producer": "eupho.core.main",
-  "producer_version": "0.16.0",
+  "producer_version": "0.17.0",
   "processing_id": null,
   "type": "base",
   "evidence": "observed",
@@ -312,7 +312,7 @@ Content-Type: application/json
 ```
 
 - **主动重处理**：`retry_processing_id=null`。创建独立批次，不覆盖旧记录或用户修订。同一账号、原件和处理器同时最多有一项排队或运行中的任务。
-- **显式重试**：用户确认后，生成新的 UUIDv7 `request_id`，将 `retry_processing_id` 设为原 `failed` 批次的 UUIDv7。要求同一账号、原件、处理器、模块软件版本及未变更的授权策略，且无其他在途任务。使用当前在线项的修订；保留批次 ID、首次创建时间和累计领取次数，重新排队，清空旧失败分类。`rejected`、`cancelled` 和 `succeeded` 都不是可重试的失败。
+- **显式重试**：用户确认后，生成新的 UUIDv7 `request_id`，将 `retry_processing_id` 设为原 `failed` 批次的 UUIDv7。要求同一账号、原件、处理器、模块软件版本及未变更的授权策略，且无其他在途任务。使用当前在线项的修订；保留批次 ID、首次创建时间和累计领取次数，重新排队，清空旧失败分类。`rejected`、`cancelled`、`succeeded` 和 `partial` 都不能原批次重试。部分成功只能显式新建批次，不自动补算。
 - **同一操作重发**：只有确认实例、账号、当前绑定和授权仍适用时，才按原路径和全部原字段重发，包括原 `request_id`。服务端返回同一批次的**当前状态**，不再执行一次。超时后先查历史；旧批次重试不改变创建顺序，已知批次 ID 时优先查指定批次。换绑或授权变化后不要改写修订、换 ID 自动重发。
 
 | HTTP 与 `type` 末段 | 处理 |
@@ -342,15 +342,29 @@ Content-Type: application/json
 }
 ```
 
-`id` 对应记录的 `processing_id`；`raw_data_id` 是唯一来源；`processor`、`processor_version` 锁定模块及其软件版本。`attempts` 是累计领取次数，不是进度。`created_at` 是首次排队时间，`updated_at` 是最近状态变化时间。**仅 `rejected` 有 `rejection` 字段**，其他状态省略该字段；其余示例字段各状态均返回。
+`id` 对应记录的 `processing_id`；`raw_data_id` 是唯一来源；`processor`、`processor_version` 锁定模块及其软件版本。`attempts` 是累计领取次数，不是进度。`created_at` 是首次排队时间，`updated_at` 是最近状态变化时间。**只有 `rejected` 有 `rejection`，只有 `partial` 有 `partial`**；其余示例字段各状态均返回。
 
 | `status` | `result_count` | `failure` | 含义 |
 |---|---|---|---|
 | `queued` / `running` | `null` | `null` | 等待领取或执行中，候选记录尚不可见。 |
-| `succeeded` | 非负整数 | `null` | 已原子提交。`0` 是正常完成但没有结果。 |
+| `succeeded` | 非负整数 | `null` | 完整成功，历史成功批次也按此解释。`0` 是正常完成但没有结果。 |
+| `partial` | 非负整数 | `null` | 已发布有效记录，但有单元未处理成功。`0` 表示正常单元均无结果，仍存在缺口。 |
 | `rejected` | `null` | `null` | 处理器明确打回不适用的输入，不重试、不转派。 |
 | `failed` | `null` | 分类字符串 | 执行失败或中断。符合条件时可由用户显式重试。 |
 | `cancelled` | `null` | `null` | 已取消，例如排队期间失联或本人撤权。 |
+
+`partial` 状态下，列表中的 `partial` 对象包含 `succeeded_units`、`failed_units`（正常及失败单元总数，均为正整数）和 `gaps_truncated`（布尔值）。`GET /processing?status=partial` 可单独筛选。批次详情和 `POST` 同请求重发的响应另含 `partial.gaps`。例如以下是一个详情中的 `partial` 对象：
+
+```json
+{
+  "succeeded_units": 2,
+  "failed_units": 1,
+  "gaps_truncated": false,
+  "gaps": [{"start_ms": 300, "end_ms": 600, "reason": "window-timeout"}]
+}
+```
+
+单元由处理器定义，不是记录数。区间为相对原件起点的半开整数毫秒，按起点排序；`reason` 为公开短码。无法定位的失败可没有明细，`[]` 不表示无失败；`gaps_truncated=true` 表示只保留可定位区间的前 128 项，计数仍为完整总数。字段限制见[部分成功契约](docs/development/live-tasks.md#部分成功)。开启旧数据通道时 `dev0-2` 同样返回 `partial`，不会映射为完整成功。摘要只在本人处理任务接口返回，不进入记录或应用回调，也不随记录修订、删除而改变。
 
 `rejection.reason` 是模块定义的稳定短码，1–64 个 ASCII 字符，小写字母开头，其余为小写字母或数字，可用单个连字符或下划线分段。`rejection.message` 是 1–256 字符的非空白、单行公开说明，按纯文本展示，不解析成指令。`failure` 是执行分类，如 `interrupted`、`source-unavailable`、`processor-failed`、`invalid-result`。**按状态判断**，不能以短码是否相同来区分打回与失败。未知值保留原批次供核对，不当作成功。
 

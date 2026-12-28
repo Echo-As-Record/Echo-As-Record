@@ -25,7 +25,7 @@ tenon --root "${ROOT:?}" inspect --git "$URL" --ref dev
 tenon --root "$ROOT" install --git "$URL" --ref dev --approve --expected-fingerprint "${FP:?}"
 ```
 
-`dev` 只示范 Git 来源，不保证包含 0.16.0。联调时使用受审的配套修订。安装后从只读快照运行，不再读取原检出；Git 来源不会自动跟随分支切换程序。对上面的 Git 安装，管理员可查询 `outdated`（省略包名查全部），按记录的来源重新检查候选，再决定是否更新。仅对存储兼容的包更新使用下方命令，先停宿主、按[备份与回退要求](../../README.md#备份重建与回退)核对恢复能力。`--compatible` 不是存储转换工具，也不替代授权审核。**旧 Ear 库和外部 PG 不能靠更新程序接入 Core。**
+`dev` 只示范 Git 来源，不保证包含 0.17.0。联调时使用受审的配套修订。安装后从只读快照运行，不再读取原检出；Git 来源不会自动跟随分支切换程序。对上面的 Git 安装，管理员可查询 `outdated`（省略包名查全部），按记录的来源重新检查候选，再决定是否更新。仅对存储兼容的包更新使用下方命令，先停宿主、按[备份与回退要求](../../README.md#备份重建与回退)核对恢复能力。`--compatible` 不是存储转换工具，也不替代授权审核。**旧 Ear 库和外部 PG 不能靠更新程序接入 Core。**
 
 ```sh
 tenon --root "$ROOT" outdated eupho.core
@@ -78,10 +78,10 @@ done
 |---|---|
 | [native](../../tests/integration/native.py) | 自动初始化、合成上传和记录、数据库与模块进程故障、卸载重装 |
 | [tenon](../../tests/integration/tenon.py) | 仅有 Core 的空目录、无 SDK 双文件处理器、动态许可、成功零条与打回、进程中断及迟到提交 |
-| [processor](../../tests/integration/processor.py) | 同服务多个提供者、单流多块读取、逐条暂存、账号隔离、撤权及重启 |
+| [processor](../../tests/integration/processor.py) | 最低依赖 4.0 的处理器、同服务多个提供者、单流多块读取、逐条暂存、账号隔离、撤权及重启 |
 | [app](../../tests/integration/app.py) | App 3.0 准入、ZIP、JSON 与二进制、权限、换绑与服务变体 |
 | [capabilities](../../tests/integration/capabilities.py) | 使用测试专用探针而非实际 Core，验证获准绑定、描述准入、角色冲突与离线撤权 |
-| [live_processor](../../tests/integration/live_processor.py) | 4.0 上下文和 Pipe、坏回执、打回、失联清理与同批次显式重试 |
+| [live_processor](../../tests/integration/live_processor.py) | 4.1 上下文和 Pipe、部分成功、坏摘要与坏回执、打回、失联清理与同批次显式重试 |
 
 ## 模块作者验收
 
@@ -103,8 +103,8 @@ TENON_TEST_SOURCE="${HOST:?}" uv run --no-sync python -m tests.integration.templ
 
 | 模块 | 提供 | 消费 |
 |---|---|---|
-| [eupho.core.main](../../package.toml) | `eupho.task_context` 4.0、`eupho.context` 3.0 | `eupho.processor` 2.0、`eupho.app` 3.0、`eupho.collector` 1.0，均可选 |
-| [历史短文本处理器](#装配和授权示例)、[声音处理器](https://github.com/eupho-project/eupho-audio/tree/dev) | `eupho.processor` 2.0 | `eupho.task_context` 4.0，必要 |
+| [eupho.core.main](../../package.toml) | `eupho.task_context` 4.1、`eupho.context` 3.0 | `eupho.processor` 2.0、`eupho.app` 3.0、`eupho.collector` 1.0，均可选 |
+| [历史短文本处理器](#装配和授权示例)、[声音处理器](https://github.com/eupho-project/eupho-audio/tree/dev) | `eupho.processor` 2.0 | `eupho.task_context` 必要，最低 4.0；报告部分成功须要求 4.1 |
 | 空模板 `example.blank.main` | `eupho.app` 3.0 | 不依赖 Core 反向服务 |
 | [Eupho Records](https://github.com/eupho-project/eupho-records/tree/4337995c2a36fc5beda624fff8da92ab522969a9) `eupho.records.main` | `eupho.app` 3.0 | `eupho.context` 3.0，用于受保护调用 |
 

@@ -18,11 +18,16 @@ CONFLICT = ErrorDefinition(
 )
 
 
-class Task(BaseModel):
+class TaskFields(BaseModel):
     id: Identifier = Field(description="处理批次 ID，对应记录的 processing_id")
     raw_data_id: Identifier = Field(description="唯一来源原始数据 ID")
     processor: str = Field(description="执行模块 ID")
     processor_version: str = Field(description="任务锁定的模块版本")
+    created_at: Timestamp = Field(description="首次排队时间")
+    updated_at: Timestamp = Field(description="最近状态变更时间")
+
+
+class Task(TaskFields):
     status: Literal["queued", "running", "succeeded", "failed", "cancelled"] = Field(
         description="等待、执行中、成功、失败或已取消"
     )
@@ -31,5 +36,3 @@ class Task(BaseModel):
         description="成功提交时的记录数，成功可以为零；否则为 null"
     )
     failure: str | None = Field(description="失败分类，非失败时为 null，不含原文")
-    created_at: Timestamp = Field(description="首次排队时间")
-    updated_at: Timestamp = Field(description="最近状态变更时间")

@@ -60,9 +60,9 @@ def targets(manifest: Frame) -> list[Target]:
             dependency is None or dependency.get("optional", False)
         ):
             raise ValueError(f"{name}: 缺少必要的 {reverse}")
-        version = "4.0" if role == "processor" else "3.0"
-        if dependency is not None and dependency["version"] != version:
-            raise ValueError(f"{name}: {reverse} 应要求 {version}")
+        versions = ("4.0", "4.1") if role == "processor" else ("3.0",)
+        if dependency is not None and dependency["version"] not in versions:
+            raise ValueError(f"{name}: {reverse} 应要求 {' 或 '.join(versions)}")
         if module.get("pipe") is not True:
             raise ValueError(f"{name}: 模块须声明 pipe = true")
         result.append(

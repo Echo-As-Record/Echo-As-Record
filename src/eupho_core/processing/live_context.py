@@ -1,4 +1,4 @@
-"""eupho.task_context 4.0：单次执行句柄、运行绑定与固定期限。"""
+"""eupho.task_context 4.1：单次执行句柄、运行绑定与固定期限。"""
 
 import time
 from collections.abc import Callable
@@ -13,6 +13,7 @@ from ..raw_data.storage import verified_file
 from .capabilities import DescribedProcessor
 from .consents import check_on_loop
 from .context import Transfer, blocking
+from .coverage import Coverage
 from .live_tasks import Attempt, LiveRun
 from .outcomes import Rejection, complete, reject
 from .registry import MAX_ATTEMPT
@@ -27,6 +28,7 @@ class LiveContext(Transfer[Attempt]):
         )
         self.lane = lane
         self.refusal: Rejection | None = None
+        self.coverage: Coverage | None = None
         self.still_valid = check_on_loop(self.current)
 
     def current(self) -> bool:
@@ -80,10 +82,15 @@ class LiveContext(Transfer[Attempt]):
             self.claim,
             self.rows,
             verified=self.verified,
+            coverage=self.coverage,
             current=self.still_valid,
         )
 
     def validate(self, args: Frame) -> Candidates:
+        if "coverage" in args:
+            self.coverage = Coverage.model_validate(args["coverage"])
+            self.coverage.check_source(self.raw)
+            args = {k: v for k, v in args.items() if k != "coverage"}
         result = super().validate(args)
         self.verified = True
         return result

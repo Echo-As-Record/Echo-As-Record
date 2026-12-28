@@ -1,4 +1,4 @@
-"""4.0 回调与领取资格。用真实匿名管道、模拟服务和隔离测试库，不运行第三方代码。"""
+"""4.1 回调与领取资格。用真实匿名管道、模拟服务和隔离测试库，不运行第三方代码。"""
 
 import asyncio
 import hashlib
@@ -83,6 +83,56 @@ class CallbackTest(IsolatedAsyncioTestCase):
         self.assertEqual(self.ctx.failure, "invalid-result")
         with self.assertRaises(Rejected):
             await self.ctx.invoke(rpc("complete", self.receipt))
+        self.assertIsNone(self.ctx.rows)
+
+    async def test_partial_without_locations_or_records_still_seals_input(self) -> None:
+        coverage: Frame = {
+            "succeeded_units": 1,
+            "failed_units": 3,
+            "gaps": [],
+            "gaps_truncated": False,
+        }
+        await self.ctx.invoke(rpc("complete", self.receipt | {"coverage": coverage}))
+        assert self.ctx.coverage and self.ctx.rows
+        self.assertEqual(self.ctx.coverage.model_dump(), coverage)
+        self.assertTrue(self.ctx.verified)
+        self.assertEqual(self.ctx.rows.count, 0)
+        with self.assertRaises(Rejected):
+            await self.ctx.invoke(rpc("complete", self.receipt))
+
+    async def test_bad_coverage_cannot_publish_a_staged_prefix(self) -> None:
+        await self.ctx.invoke(rpc("emit", self.auth | {"record": ROW}))
+        coverage: Frame = {
+            "succeeded_units": 1,
+            "failed_units": 1,
+            "gaps_truncated": False,
+            "gaps": [{"start_ms": 0, "end_ms": 1001, "reason": "timeout"}],
+        }
+        with self.assertRaises(Rejected):
+            await self.ctx.invoke(
+                rpc("complete", self.receipt | {"coverage": coverage})
+            )
+        self.assertEqual(self.ctx.failure, "invalid-result")
+        self.assertIsNone(self.ctx.rows)
+        self.assertFalse(self.ctx.verified)
+        with self.assertRaises(Rejected):
+            await self.ctx.invoke(rpc("complete", self.receipt))
+
+    async def test_partial_cannot_bypass_bad_digest(self) -> None:
+        coverage: Frame = {
+            "succeeded_units": 1,
+            "failed_units": 1,
+            "gaps": [],
+            "gaps_truncated": False,
+        }
+        with self.assertRaises(Rejected):
+            await self.ctx.invoke(
+                rpc(
+                    "complete",
+                    self.receipt | {"coverage": coverage, "sha256": "0" * 64},
+                )
+            )
+        self.assertFalse(self.ctx.verified)
         self.assertIsNone(self.ctx.rows)
 
     async def test_two_simultaneous_terminal_callbacks_only_one_wins(self) -> None:

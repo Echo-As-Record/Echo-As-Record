@@ -16,7 +16,8 @@ async def main() -> None:
     previous: str | None = None
 
     def binding() -> str:
-        current = peer.select("eupho.task_context", "eupho.core.main", "4.0")
+        minimum = manifest["modules"][0]["requires"][0]["version"]
+        current = peer.select("eupho.task_context", "eupho.core.main", minimum)
         if not current:
             raise ServiceError("interrupted")
         return current
@@ -97,7 +98,18 @@ async def main() -> None:
                 await asyncio.sleep(0.05)
 
         try:
-            if data == b"stage-large":
+            if data in (b"partial", b"partial-empty", b"stage-bad-coverage"):
+                if data != b"partial-empty":
+                    await emit(row)
+                receipt["coverage"] = {
+                    "succeeded_units": 0 if data == b"stage-bad-coverage" else 2,
+                    "failed_units": 1,
+                    "gaps": [
+                        {"start_ms": 300, "end_ms": 600, "reason": "window-timeout"}
+                    ],
+                    "gaps_truncated": False,
+                }
+            elif data == b"stage-large":
                 for n in range(240):
                     await emit(row | {"content": f"{n // 40}:{n % 40}:" + "x" * 9000})
                     if n == 39:

@@ -2,7 +2,7 @@
 
 想给用户做一个可交互的页面，写一个 **App**。想在收到一份原件后生成记录，写一个**处理器**。两者都由 Tenon 启动，不需要改 Core、连接它的数据库或另开 HTTP 服务。
 
-本教程配套 **Core 0.16.0 开发分支**，使用 HTTP `dev0-3` 和 `eupho.app` 3.0。WebView 的客户端运行环境与 JavaScript Bridge 仍是候选契约，不能据此认定已上线或已通过 Desktop、Phone 真机验证。先核对[配套版本](versions.md)，只在隔离环境使用合成数据。
+本教程配套 **Core 0.17.0 开发分支**，使用 HTTP `dev0-3` 和 `eupho.app` 3.0。WebView 的客户端运行环境与 JavaScript Bridge 仍是候选契约，不能据此认定已上线或已通过 Desktop、Phone 真机验证。先核对[配套版本](versions.md)，只在隔离环境使用合成数据。
 
 ## 先选一种任务
 

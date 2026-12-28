@@ -1,25 +1,50 @@
 from dataclasses import replace
+from typing import Literal, LiteralString, cast
 from unittest import TestCase
 from uuid import uuid7
 
 import psycopg
 from psycopg.rows import DictRow, dict_row
+from psycopg.types.json import Jsonb
 from pydantic import SecretStr, TypeAdapter, ValidationError
 
 from src.eupho_core.auth import prepare_admin
 from src.eupho_core.common import Timestamp
 from src.eupho_core.config import Config, StorageConfig
-from src.eupho_core.database import InstanceChanged, open_database
+from src.eupho_core.database import SQL_DIR, InstanceChanged, open_database
 from src.eupho_core.processing.live_tasks import recover_interrupted
 from tests.support import DatabaseTest
 
 
+def _seed_history(conn: psycopg.Connection[DictRow]) -> None:
+    revision, task_id = uuid7(), uuid7()
+    conn.execute(
+        "INSERT INTO users(username,display_name,is_admin,password_hash) VALUES ('owner','Owner',true,'fixture')"
+    )
+    conn.execute("INSERT INTO module_roles VALUES ('lab.count.main','processor')")
+    conn.execute(
+        """INSERT INTO processor_access(user_id,processor,enabled,policy_revision,approved_inputs)
+        VALUES (1,'lab.count.main',true,%s,ARRAY['audio|*|audio/wav'])""",
+        (revision,),
+    )
+    conn.execute(
+        """INSERT INTO processing_tasks(user_id,id,raw_data_id,processor,processor_version,
+        policy_revision,run_id,status,attempts,result_count)
+        VALUES (1,%s,%s,'lab.count.main','1.0.0',%s,%s,'succeeded',1,2)""",
+        (task_id, uuid7(), revision, uuid7()),
+    )
+    conn.execute(
+        "INSERT INTO processing_requests VALUES (1,%s,%s,false,%s)",
+        (uuid7(), task_id, revision),
+    )
+
+
 class DatabaseIdentityTest(DatabaseTest):
-    def test_fresh_database_has_only_online_v2_tables(self) -> None:
+    def test_fresh_database_has_only_online_v3_tables(self) -> None:
         with self.db.connect() as conn:
             self.assertEqual(
                 conn.execute("SELECT schema_version FROM eupho_instance").fetchone(),
-                {"schema_version": 2},
+                {"schema_version": 3},
             )
             for absent in (
                 "module_installations",
@@ -44,7 +69,70 @@ class DatabaseIdentityTest(DatabaseTest):
             )
             conn.execute("SELECT approved_inputs FROM processor_access LIMIT 0")
             conn.execute(
-                "SELECT run_id,rejection_reason,rejection_message FROM processing_tasks LIMIT 0"
+                "SELECT run_id,rejection_reason,rejection_message,coverage FROM processing_tasks LIMIT 0"
+            )
+
+    def test_partial_result_constraints(self) -> None:
+        coverage: dict[str, object] = {
+            "succeeded_units": 1,
+            "failed_units": 2,
+            "gaps": [],
+            "gaps_truncated": False,
+        }
+        partial = Jsonb(coverage)
+        with self.db.connect() as conn:
+            _seed_history(conn)
+            conn.execute(
+                "UPDATE processing_tasks SET status='partial',result_count=0,coverage=%s",
+                (partial,),
+            )
+            for status, count, failure, value in (
+                ("partial", None, None, partial),
+                ("partial", -1, None, partial),
+                ("partial", 0, "error", partial),
+                ("partial", 1, None, None),
+                ("succeeded", 1, None, partial),
+                ("succeeded", None, None, None),
+                ("failed", None, "error", partial),
+                ("failed", 0, "error", None),
+                ("failed", None, None, None),
+                ("queued", None, None, partial),
+                ("unknown", None, None, None),
+            ):
+                with (
+                    self.subTest(status=status, count=count, failure=failure),
+                    self.assertRaises(psycopg.errors.CheckViolation),
+                    conn.transaction(),
+                ):
+                    conn.execute(
+                        "UPDATE processing_tasks SET status=%s,result_count=%s,failure=%s,coverage=%s",
+                        (status, count, failure, value),
+                    )
+            invalid_values: tuple[object, ...] = (
+                None,
+                {},
+                {"succeeded_units": 1, "failed_units": 1, "gaps": []},
+                coverage | {"succeeded_units": 0},
+                coverage | {"failed_units": 1.5},
+                coverage | {"failed_units": "2"},
+                coverage | {"gaps": "missing"},
+                coverage | {"gaps_truncated": 1},
+                coverage | {"extra": True},
+            )
+            for invalid in invalid_values:
+                with (
+                    self.subTest(coverage=invalid),
+                    self.assertRaises(psycopg.errors.CheckViolation),
+                    conn.transaction(),
+                ):
+                    conn.execute(
+                        "UPDATE processing_tasks SET coverage=%s", (Jsonb(invalid),)
+                    )
+            self.assertEqual(
+                conn.execute(
+                    "SELECT status,result_count,coverage FROM processing_tasks"
+                ).fetchone(),
+                {"status": "partial", "result_count": 0, "coverage": coverage},
             )
 
     def test_persistent_identity_and_directory_binding(self) -> None:
@@ -172,17 +260,24 @@ class DatabaseIdentityTest(DatabaseTest):
 
 
 class MigrationTest(DatabaseTest):
-    def setUp(self) -> None:
-        super().setUp()
+    def _legacy(self, version: Literal[1, 2]) -> None:
         with self.db.connect() as conn:
-            conn.execute("DROP TABLE admin_settings")
-            conn.execute("ALTER TABLE eupho_instance DROP COLUMN admin_initialized")
-            conn.execute("UPDATE eupho_instance SET schema_version=1")
+            # 用两版共用的原始 DDL 重建旧任务约束，不能只把新库版本号改小。
             conn.execute(
-                "INSERT INTO users(username,display_name,is_admin,password_hash) VALUES ('owner','Owner',true,'fixture')"
+                "DROP TABLE processing_requests,processing_tasks,processor_access"
             )
+            conn.execute(cast(LiteralString, (SQL_DIR / "processing.sql").read_text()))
+            _seed_history(conn)
+            if version == 1:
+                conn.execute("DROP TABLE admin_settings")
+                conn.execute("ALTER TABLE eupho_instance DROP COLUMN admin_initialized")
+            else:
+                conn.execute("UPDATE eupho_instance SET admin_initialized=true")
+                conn.execute("UPDATE admin_settings SET session_days=7")
+            conn.execute("UPDATE eupho_instance SET schema_version=%s", (version,))
 
     def test_v1_metadata_and_accounts_survive_restart(self) -> None:
+        self._legacy(1)
         upgraded = open_database(self.storage, self.base, managed=True)
         self.assertEqual(upgraded, self.db)
         with upgraded.connect() as conn:
@@ -201,7 +296,94 @@ class MigrationTest(DatabaseTest):
                 {"session_days": 7},
             )
 
+    def test_v1_still_requires_an_existing_admin(self) -> None:
+        self._legacy(1)
+        with psycopg.connect(self.storage.dsn.get_secret_value()) as conn:
+            conn.execute("UPDATE users SET is_admin=false")
+        with self.assertRaisesRegex(ValueError, "管理员初始化"):
+            open_database(self.storage, self.base, managed=True)
+
+    def test_v2_preserves_grants_history_receipts_and_settings(self) -> None:
+        self._legacy(2)
+        history = """SELECT to_jsonb(t)-'coverage' AS task, to_jsonb(p) AS grant_row,
+            to_jsonb(r) AS receipt FROM processing_tasks t
+            JOIN processor_access p USING (user_id,processor)
+            JOIN processing_requests r ON r.user_id=t.user_id AND r.processing_id=t.id"""
+        with psycopg.Connection[DictRow].connect(
+            self.storage.dsn.get_secret_value(), row_factory=dict_row
+        ) as conn:
+            # v2 的完成标志已有权威性，不能因为账号角色变动而重新引导管理员。
+            conn.execute("UPDATE users SET is_admin=false")
+            before = conn.execute(history).fetchone()
+            self.assertIsNotNone(before)
+        upgraded = open_database(self.storage, self.base, managed=True)
+        self.assertEqual(upgraded, self.db)
+        with upgraded.connect() as conn:
+            self.assertEqual(conn.execute(history).fetchone(), before)
+            self.assertEqual(
+                conn.execute(
+                    "SELECT status,result_count,coverage FROM processing_tasks"
+                ).fetchone(),
+                {"status": "succeeded", "result_count": 2, "coverage": None},
+            )
+            self.assertEqual(
+                conn.execute(
+                    "SELECT is_admin,session_days FROM users CROSS JOIN admin_settings"
+                ).fetchone(),
+                {"is_admin": False, "session_days": 7},
+            )
+            conn.execute("""UPDATE processing_tasks SET status='partial',
+                coverage='{"succeeded_units":1,"failed_units":1,"gaps":[],"gaps_truncated":false}'""")
+        with (
+            open_database(self.storage, self.base, managed=True).writer() as writer,
+            writer.connect() as conn,
+        ):
+            self.assertEqual(
+                conn.execute("SELECT status FROM processing_tasks").fetchone(),
+                {"status": "partial"},
+            )
+
+    def test_v2_requires_managed_start_without_another_writer(self) -> None:
+        with self.db.writer():
+            self._legacy(2)
+            with self.assertRaisesRegex(ValueError, "Tenon"):
+                open_database(self.storage, self.base)
+            with self.assertRaises(InstanceChanged):
+                open_database(self.storage, self.base, managed=True)
+        with psycopg.connect(self.storage.dsn.get_secret_value()) as conn:
+            conn.execute("SELECT 1 FROM processing_tasks")
+            with self.assertRaises(psycopg.errors.LockNotAvailable):
+                open_database(self.storage, self.base, managed=True)
+        self.assertEqual(open_database(self.storage, self.base, managed=True), self.db)
+
+    def test_v2_incomplete_bootstrap_rolls_back_v3(self) -> None:
+        self._legacy(2)
+        with psycopg.connect(self.storage.dsn.get_secret_value()) as conn:
+            conn.execute("UPDATE eupho_instance SET admin_initialized=false")
+        with self.assertRaisesRegex(ValueError, "初始化未完成"):
+            open_database(self.storage, self.base, managed=True)
+        with psycopg.connect(self.storage.dsn.get_secret_value()) as conn:
+            self.assertEqual(
+                conn.execute("""SELECT schema_version,admin_initialized,session_days
+                    FROM eupho_instance CROSS JOIN admin_settings""").fetchone(),
+                (2, False, 7),
+            )
+            self._assert_legacy_tasks(conn)
+
+    def _assert_legacy_tasks(
+        self, conn: psycopg.Connection[tuple[object, ...]]
+    ) -> None:
+        self.assertEqual(
+            conn.execute(
+                "SELECT status,result_count,to_jsonb(t) ? 'coverage' FROM processing_tasks t"
+            ).fetchone(),
+            ("succeeded", 2, False),
+        )
+        with self.assertRaises(psycopg.errors.CheckViolation), conn.transaction():
+            conn.execute("UPDATE processing_tasks SET status='partial'")
+
     def test_no_migration_on_mismatch_or_incomplete_database(self) -> None:
+        self._legacy(1)
         marker = self.db.directory / ".eupho-instance"
         marker.write_text(str(uuid7()))
         with self.assertRaises(ValueError):
@@ -214,10 +396,19 @@ class MigrationTest(DatabaseTest):
         with psycopg.connect(self.storage.dsn.get_secret_value()) as conn:
             self.assertEqual(
                 conn.execute(
-                    "SELECT schema_version,to_regclass('admin_settings') FROM eupho_instance"
+                    """SELECT schema_version,to_regclass('admin_settings'),
+                    to_jsonb(i) ? 'admin_initialized' FROM eupho_instance i"""
                 ).fetchone(),
-                (1, None),
+                (1, None, False),
             )
+            self._assert_legacy_tasks(conn)
+
+    def test_v3_marker_alone_cannot_upgrade_task_storage(self) -> None:
+        self._legacy(2)
+        with psycopg.connect(self.storage.dsn.get_secret_value()) as conn:
+            conn.execute("UPDATE eupho_instance SET schema_version=3")
+        with self.assertRaisesRegex(ValueError, "处理任务存储不完整"):
+            open_database(self.storage, self.base, managed=True)
 
     def test_bootstrap_reopen_does_not_reseed(self) -> None:
         storage = self.new_storage("new")

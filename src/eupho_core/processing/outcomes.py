@@ -8,12 +8,12 @@ from uuid import UUID
 from psycopg.rows import DictRow
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from ..common import Identifier, Timestamp
 from ..database import Database
 from ..http.errors import NOT_FOUND, ApiError
+from .coverage import Coverage, PartialSummary
 from .live_tasks import Attempt, LiveRun
 from .staging import Candidates
-from .tasks import Task
+from .tasks import Task, TaskFields
 from .worker import publish
 
 
@@ -34,23 +34,28 @@ class Rejection(BaseModel):
         return value
 
 
-class RejectedTask(BaseModel):
+class RejectedTask(TaskFields):
     """打回分支不带结果和失败原因，也不返回内部运行资格。"""
 
-    id: Identifier
-    raw_data_id: Identifier
-    processor: str
-    processor_version: str
     status: Literal["rejected"]
     attempts: int = Field(ge=1)
     result_count: None
     failure: None
     rejection: Rejection
-    created_at: Timestamp
-    updated_at: Timestamp
 
 
-def history(db: Database, user_id: int, task_id: UUID) -> Task | RejectedTask:
+class PartialTask[T: PartialSummary](TaskFields):
+    status: Literal["partial"]
+    attempts: int = Field(ge=1)
+    result_count: int = Field(ge=0, description="原子发布的记录数，可以为零")
+    failure: None
+    partial: T
+
+
+TaskDetail = Task | RejectedTask | PartialTask[Coverage]
+
+
+def history(db: Database, user_id: int, task_id: UUID) -> TaskDetail:
     # 历史不要求模块在线，不能用安装记录或当前提供者决定可读性。
     with db.connect() as conn:
         row = conn.execute(
@@ -62,7 +67,13 @@ def history(db: Database, user_id: int, task_id: UUID) -> Task | RejectedTask:
     return project_task(row)
 
 
-def project_task(row: DictRow) -> Task | RejectedTask:
+def project_task(row: DictRow) -> TaskDetail:
+    if row["status"] == "partial":
+        return PartialTask[Coverage].model_validate(row | {"partial": row["coverage"]})
+    return project_standard(row)
+
+
+def project_standard(row: DictRow) -> Task | RejectedTask:
     if row["status"] == "rejected":
         return RejectedTask.model_validate(
             row
@@ -120,6 +131,7 @@ def complete(
     rows: Candidates,
     *,
     verified: bool,
+    coverage: Coverage | None = None,
     current: Callable[[], bool],
 ) -> bool:
     """verified 来自 Core 的输入回执核验，不信任提供者自报。成功零条也必须验证。"""
@@ -134,6 +146,7 @@ def complete(
             rows,
             lambda conn: run.lock_attempt(conn, attempt),
             lambda: run.active() and current(),
+            coverage=coverage,
         )
     finally:
         rows.close()

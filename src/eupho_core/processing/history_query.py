@@ -10,11 +10,12 @@ from ..database import Database
 from ..event_query import decode_cursor, encode_cursor
 from ..http.errors import NOT_FOUND, ApiError
 from ..modules.models import ModuleName
-from .outcomes import RejectedTask, project_task
+from .coverage import PartialSummary
+from .outcomes import PartialTask, RejectedTask, project_standard
 from .tasks import Task
 
 TaskStatus = Literal[
-    "queued", "running", "succeeded", "failed", "cancelled", "rejected"
+    "queued", "running", "succeeded", "partial", "failed", "cancelled", "rejected"
 ]
 
 
@@ -56,7 +57,9 @@ class TaskQuery(BaseModel):
 
 
 class TaskPage(BaseModel):
-    items: list[Task | RejectedTask] = Field(description="符合条件的本人处理批次")
+    items: list[Task | RejectedTask | PartialTask[PartialSummary]] = Field(
+        description="符合条件的本人处理批次"
+    )
     next_cursor: str | None = Field(description="下一页游标；没有更多批次时为 null")
 
 
@@ -100,11 +103,19 @@ def list_tasks(db: Database, user_id: int, query: TaskQuery) -> TaskPage:
             )
             where.append(f"({column}, id) {op} (%(at)s, %(id)s)")
         rows = conn.execute(
-            f"SELECT * FROM processing_tasks WHERE {' AND '.join(where)} "
+            "SELECT id, raw_data_id, processor, processor_version, status, attempts, "
+            "result_count, failure, rejection_reason, rejection_message, created_at, updated_at, "
+            "coverage - 'gaps' AS partial "
+            f"FROM processing_tasks WHERE {' AND '.join(where)} "
             f"ORDER BY {column} {direction}, id {direction} LIMIT %(take)s",
             params,
         ).fetchall()
-    items = [project_task(row) for row in rows[: query.limit]]
+    items = [
+        PartialTask[PartialSummary].model_validate(row)
+        if row["status"] == "partial"
+        else project_standard(row)
+        for row in rows[: query.limit]
+    ]
     cursor = None
     if len(rows) > query.limit:
         last = rows[query.limit - 1]

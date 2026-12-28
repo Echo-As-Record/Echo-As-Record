@@ -70,7 +70,24 @@ class ModuleCheckerTests(TestCase):
                 )
 
     def test_app_and_processor_require_pipe_and_distinct_contexts(self) -> None:
-        for pipe, version in ((False, "4.0"), (True, "3.0")):
+        for minimum in ("4.0", "4.1"):
+            (target,) = check.targets(
+                {
+                    "package": {"namespace": "lab", "id": "test"},
+                    "modules": [
+                        {
+                            "id": "main",
+                            "pipe": True,
+                            "provides": {"eupho.processor": ["2.0"]},
+                            "requires": [
+                                {"service": "eupho.task_context", "version": minimum}
+                            ],
+                        }
+                    ],
+                }
+            )
+            self.assertEqual(target.context, "eupho.task_context")
+        for pipe, version in ((False, "4.0"), (True, "3.0"), (True, "4.2")):
             with (
                 self.subTest(pipe=pipe, version=version),
                 self.assertRaises(ValueError),

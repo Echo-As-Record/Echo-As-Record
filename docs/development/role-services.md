@@ -14,7 +14,7 @@ Tenon 按包管理程序，按模块管理启停、配置和服务许可。Core 
 
 | 服务入口 | 角色 | 当前边界 |
 |---|---|---|
-| `eupho.processor` | 处理器 | 2.0，`describe` 与 `start`，反调 `eupho.task_context` 4.0 |
+| `eupho.processor` | 处理器 | 2.0，`describe` 与 `start`，反调 `eupho.task_context` 4.1（兼容最低 4.0） |
 | `eupho.app` | 应用 | 3.0，`describe`、`get_frontend` 与 `call`。普通方法直接接收本次输入；仅需要读取记录时反调 `eupho.context` 3.0 |
 | `eupho.collector` | 采集器 | 1.0，只识别角色，不开放写入通道 |
 
@@ -76,7 +76,7 @@ Tenon 的 `Ready` 不代表已通过业务准入，进入目录也不是用户�
 
 ## 任务终态
 
-没有在线绑定时不为该处理器派单。领取时固定本次设置和授权，成功路径按顺序逐条调用 `emit({handle,record})`，收到 `{"received":true}` 后才交下一条，不能并发或重放。`complete({handle,size,sha256})` 只提交原件回执，不带结果数组；零条成功也要核验。打回、失败或中断不发布部分候选。详见[任务协议](live-tasks.md#处理器协议与回调)。历史不依赖服务继续在线。
+没有在线绑定时不为该处理器派单。领取时固定本次设置和授权，成功路径按顺序逐条调用 `emit({handle,record})`，收到 `{"received":true}` 后才交下一条，不能并发或重放。`complete` 必交完整原件回执，只有[部分成功](live-tasks.md#部分成功)另带 `coverage`，不带结果数组；零条成功也要核验。打回、失败或中断不发布部分候选。详见[任务协议](live-tasks.md#处理器协议与回调)。历史不依赖服务继续在线。
 
 ## 复现
 
