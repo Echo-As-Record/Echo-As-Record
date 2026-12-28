@@ -18,6 +18,7 @@ Tenon 可直接从本仓库根目录或 Git 安装 [Core 源码包](docs/develop
 |---|---|
 | 启动服务或检查数据 | [本地运行](#本地运行) · [持久化和故障处理](#持久化和故障处理) · [示例配置](deploy/config.example.toml) |
 | 对接客户端 | [HTTP 规范](API-Standard.md) · [在线功能、我的授权与跨端验收](docs/development/dev0-2.md) · [UI 契约](contracts/ui/) |
+| 评审下一版应用契约 | [WebView 公共契约提案](docs/proposals/webview.md)（未实施）：Eupho Records 用于业务联调，模板只验证空应用启动 |
 | 接入模块 | [Tenon 操作指南](docs/development/tenon.md) · [标准服务](docs/development/role-services.md) · [处理任务](docs/development/live-tasks.md) · [应用网关](docs/development/apps.md) |
 | 开发功能包 | [模块作者指南](docs/developer/README.md) · [修改第一个处理器](docs/developer/getting-started.md) · [开发应用](docs/developer/app.md) · [检查源码包](docs/developer/testing.md) |
 | 贡献代码 | [Core](src/eupho_core/) · [清单](package.toml) · [本地检查和 CI](CONTRIBUTING.md#提交前验收) · [术语](docs/glossary.md) |
