@@ -17,7 +17,7 @@ from pydantic import SecretStr
 
 from .config import StorageConfig
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 INSTANCE_MARKER = ".eupho-instance"
 _WRITER_LOCK = (0x455550, 0x484F)  # EUP / HO：会话锁和写入资格检查共用。
 SQL_DIR = Path(__file__).resolve().parent / "sql"
@@ -113,6 +113,12 @@ class Database:
             raise ValueError("原件目录与数据库不属于同一实例")
 
 
+def _apply_sql(conn: psycopg.Connection[DictRow], name: LiteralString) -> None:
+    # 只执行随包交付的静态 SQL，初始化和逐版升级使用同一份定义。
+    sql = (SQL_DIR / name).read_text(encoding="utf-8")
+    conn.execute(cast(LiteralString, sql))
+
+
 def open_database(
     storage: StorageConfig,
     base: Path,
@@ -145,7 +151,6 @@ def open_database(
             ).fetchone()
             if occupied:
                 raise ValueError("初始化需要独立的空数据库")
-            # 静态项目 SQL，不拼接配置或请求中的字符串。
             for name in (
                 "schema.sql",
                 "records.sql",
@@ -153,9 +158,9 @@ def open_database(
                 "apps.sql",
                 "settings.sql",
                 "admin_settings.sql",
+                "partial_results.sql",
             ):
-                sql = (SQL_DIR / name).read_text(encoding="utf-8")
-                conn.execute(cast(LiteralString, sql))
+                _apply_sql(conn, name)
             instance_id = uuid7()
             conn.execute(
                 "INSERT INTO eupho_instance (schema_version, instance_id, cursor_key) VALUES (%s, %s, %s)",
@@ -183,7 +188,7 @@ def open_database(
         ).fetchone() == {"relation": None}:
             raise ValueError("不是已初始化的 Eupho 数据库")
         row = conn.execute("SELECT * FROM eupho_instance WHERE singleton").fetchone()
-        if row is None or row["schema_version"] not in (1, SCHEMA_VERSION):
+        if row is None or row["schema_version"] not in (1, 2, SCHEMA_VERSION):
             raise ValueError("实例未初始化或数据库版本不匹配")
         if row["instance_id"].version != 7 or len(row["cursor_key"]) != 32:
             raise ValueError("实例身份或游标密钥不合法")
@@ -194,31 +199,40 @@ def open_database(
             row["cursor_key"],
         )
         db.check_directory()
-        if row["schema_version"] == 1:
+        if row["schema_version"] != SCHEMA_VERSION:
             if not managed:
                 raise ValueError("需要由 Tenon 中的 Core 迁移")
-            _upgrade_v1(conn)
+            _upgrade(conn, row)
+            db.check_directory()
         if managed:
             _check_managed(conn)
         return db
 
 
-def _upgrade_v1(conn: psycopg.Connection[DictRow]) -> None:
-    """仅限已绑定的独立 Eupho v1；禁止把既有库当成无主新实例。"""
+def _upgrade(conn: psycopg.Connection[DictRow], original: DictRow) -> None:
+    """只升级已绑定的独立 Eupho 实例。整个升级链与启动校验共用一个事务。"""
     if not conn.execute(
         "SELECT 1 WHERE pg_try_advisory_xact_lock(%s,%s)", _WRITER_LOCK
     ).fetchone():
         raise InstanceChanged("升级前必须先停止旧写者")
-    conn.execute("LOCK TABLE eupho_instance IN ACCESS EXCLUSIVE MODE NOWAIT")
-    if not conn.execute("SELECT 1 FROM users WHERE is_admin LIMIT 1").fetchone():
-        raise ValueError("原实例未完成管理员初始化")
     conn.execute(
-        cast(
-            LiteralString, (SQL_DIR / "admin_settings.sql").read_text(encoding="utf-8")
-        )
+        "LOCK TABLE eupho_instance, processing_tasks IN ACCESS EXCLUSIVE MODE NOWAIT"
     )
+    if (
+        conn.execute("SELECT * FROM eupho_instance WHERE singleton").fetchone()
+        != original
+    ):
+        raise InstanceChanged("升级前实例身份或版本发生变化")
+    if original["schema_version"] == 1:
+        if not conn.execute("SELECT 1 FROM users WHERE is_admin LIMIT 1").fetchone():
+            raise ValueError("原实例未完成管理员初始化")
+        _apply_sql(conn, "admin_settings.sql")
+        conn.execute(
+            "UPDATE eupho_instance SET schema_version=2,admin_initialized=true WHERE singleton"
+        )
+    _apply_sql(conn, "partial_results.sql")
     conn.execute(
-        "UPDATE eupho_instance SET schema_version=2,admin_initialized=true WHERE singleton AND schema_version=1"
+        "UPDATE eupho_instance SET schema_version=3 WHERE singleton AND schema_version=2"
     )
 
 
@@ -234,3 +248,7 @@ def _check_managed(conn: psycopg.Connection[DictRow]) -> None:
         'app_access','processor_access','processing_tasks','processing_requests','module_settings',
         'record_formats','records']) name WHERE to_regclass(name) IS NULL LIMIT 1""").fetchone():
         raise ValueError("实例存储不完整")
+    if not conn.execute("""SELECT 1 FROM pg_attribute
+        WHERE attrelid='processing_tasks'::regclass AND attname='coverage'
+        AND atttypid='jsonb'::regtype AND NOT attnotnull AND NOT attisdropped""").fetchone():
+        raise ValueError("处理任务存储不完整")

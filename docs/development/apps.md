@@ -1,6 +1,6 @@
 # Eupho App 3.0：提供前端与业务方法
 
-本页定义 Core 0.16.0 与应用进程之间的契约。客户端只调用 [HTTP dev0-3](../../API-Standard.md#应用授权与资源)，页面只使用 [JavaScript Bridge 候选接口](../proposals/webview.md#w5-javascript-bridge)。先跑[空应用](../developer/getting-started.md)，再看 [Records 的业务实现](../developer/app.md)。旧版 [2.0 协议](https://github.com/eupho-project/eupho-server/blob/9fad7392b5b5bb466d658329bd74583079ad1466/docs/development/apps.md)不适用于本分支。
+本页定义 Core 0.17.0 与应用进程之间的契约。客户端只调用 [HTTP dev0-3](../../API-Standard.md#应用授权与资源)，页面只使用 [JavaScript Bridge 候选接口](../proposals/webview.md#w5-javascript-bridge)。先跑[空应用](../developer/getting-started.md)，再看 [Records 的业务实现](../developer/app.md)。旧版 [2.0 协议](https://github.com/eupho-project/eupho-server/blob/9fad7392b5b5bb466d658329bd74583079ad1466/docs/development/apps.md)不适用于本分支。
 
 ## 先判断应用是否需要回调
 

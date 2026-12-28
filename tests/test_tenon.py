@@ -62,6 +62,7 @@ class PackagingTest(unittest.TestCase):
             "src/eupho_core/sql/apps.sql",
             "src/eupho_core/sql/settings.sql",
             "src/eupho_core/sql/admin_settings.sql",
+            "src/eupho_core/sql/partial_results.sql",
         ):
             with self.subTest(resource=resource):
                 self.assertTrue((root / resource).is_file())
@@ -161,7 +162,7 @@ class LinkTest(unittest.IsolatedAsyncioTestCase):
         core.runtime.lanes["lab.sample.main"] = lane
         params: Frame = {
             "service": TASK_SERVICE,
-            "version": "4.0",
+            "version": "4.1",
             "method": "open",
             "caller": {"module": "lab.sample.main", "instance": "one"},
             "arguments": {"handle": "test", "pipe_id": "p1"},
@@ -171,6 +172,7 @@ class LinkTest(unittest.IsolatedAsyncioTestCase):
             params | {"version": "1.1"},
             params | {"version": "2.0"},
             params | {"version": "3.0"},
+            params | {"version": "4.0"},  # 旧客户端也由宿主按提供方实际版本 4.1 路由。
             params | {"service": "lab.processing"},
             params | {"service": "lab.other_input"},
             params | {"caller": {"module": "wrong.module.main", "instance": "one"}},

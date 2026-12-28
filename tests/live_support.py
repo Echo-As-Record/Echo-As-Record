@@ -93,7 +93,7 @@ def pipe_pair() -> tuple[Pipe, Pipe]:
 def rpc(method: str, args: Frame, instance: str = "current") -> Frame:
     return {
         "service": TASK_SERVICE,
-        "version": "4.0",
+        "version": "4.1",
         "method": method,
         "caller": {"module": NAME, "instance": instance},
         "arguments": args,

@@ -16,6 +16,7 @@ from ..raw_data.models import DataType, FormatName
 from ..records.formats import render_content
 from ..records.models import Content, Data
 from ..records.storage import read_format
+from .coverage import Coverage
 from .registry import Processor
 from .staging import MAX_CONTENT, Candidates
 from .tasks import Task
@@ -113,6 +114,8 @@ def publish(
     rows: Candidates,
     authorize: Callable[[Connection[DictRow]], Processor | None],
     current: Callable[[], bool],
+    *,
+    coverage: Coverage | None = None,
 ) -> bool:
     """调用方按通道锁定并核验本次尝试；在同一事务内校验全部候选并发布。"""
     with db.connect() as conn:
@@ -146,10 +149,17 @@ def publish(
         if count != rows.count:
             raise ValueError("incomplete candidate sequence")
         changed = conn.execute(
-            """UPDATE processing_tasks SET status='succeeded', result_count=%s,
+            """UPDATE processing_tasks SET status=%s, result_count=%s, coverage=%s,
             claim_id=NULL, lease_until=NULL,updated_at=clock_timestamp() WHERE user_id=%s AND id=%s
             AND claim_id=%s AND lease_until>clock_timestamp()""",
-            (count, claim.user_id, claim.task.id, claim.claim_id),
+            (
+                "partial" if coverage is not None else "succeeded",
+                count,
+                Json(coverage.model_dump()) if coverage is not None else None,
+                claim.user_id,
+                claim.task.id,
+                claim.claim_id,
+            ),
         )
         if changed.rowcount != 1 or (not current()):
             conn.rollback()

@@ -136,7 +136,7 @@ class StreamTest(IsolatedAsyncioTestCase):
             "p1",
             caller={"module": NAME, "instance": "current"},
             service=TASK_SERVICE,
-            version="4.0",
+            version="4.1",
             direction="receive",
         )
         self.assertEqual(channel["size"], len(self.data))
@@ -169,7 +169,7 @@ class StreamTest(IsolatedAsyncioTestCase):
         await self.redeem(await self.issue())
         request: Frame = {
             "service": TASK_SERVICE,
-            "version": "4.0",
+            "version": "4.1",
             "method": "complete",
             "caller": {"module": NAME, "instance": "current"},
             "arguments": self.receipt(),

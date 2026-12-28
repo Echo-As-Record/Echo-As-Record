@@ -1,4 +1,4 @@
-"""4.0 任务通道不接受旧版证明或外部提供的账号/原件选择器。"""
+"""4.1 任务通道不接受旧版证明或外部提供的账号/原件选择器。"""
 
 import asyncio
 from unittest import IsolatedAsyncioTestCase, mock
@@ -52,7 +52,7 @@ class ContextContractTest(IsolatedAsyncioTestCase):
     def frame(self, method: str, **args: object) -> Frame:
         return {
             "service": "eupho.task_context",
-            "version": "4.0",
+            "version": "4.1",
             "method": method,
             "caller": self.caller,
             "arguments": args,

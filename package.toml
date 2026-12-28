@@ -3,7 +3,7 @@ manifest_version = 1
 [package]
 namespace = "eupho"
 id = "core"
-version = "0.16.0"
+version = "0.17.0"
 files = [
     "run",
     "vendor/",
@@ -15,7 +15,7 @@ files = [
 
 [[modules]]
 id = "main"
-version = "0.16.0"
+version = "0.17.0"
 protocol = "1.0"
 pipe = true
 command = ["./run"]
@@ -23,7 +23,7 @@ startup_timeout_ms = 300000
 
 [modules.provides]
 "eupho.context" = ["3.0"]
-"eupho.task_context" = ["4.0"]
+"eupho.task_context" = ["4.1"]
 
 [[modules.requires]]
 service = "eupho.processor"

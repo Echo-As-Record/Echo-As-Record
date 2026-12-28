@@ -60,7 +60,7 @@ command=["./run"]
 "eupho.processor"=["2.0"]
 [[modules.requires]]
 service="eupho.task_context"
-version="4.0"
+version="4.1"
 """)
     sdk_probe(root, "./main.py")
 
@@ -159,6 +159,21 @@ def exercise(root: Path, tenon: Path) -> None:
                 and not rows(beta, done)
             )
             assert beta.get(ok).status_code == 404
+            for sample, expected in ((b"partial", 1), (b"partial-empty", 0)):
+                partial = wait(c, put(c, sample), "partial")
+                assert partial["partial"] == {
+                    "succeeded_units": 2,
+                    "failed_units": 1,
+                    "gaps_truncated": False,
+                }
+                assert partial["result_count"] == len(rows(c, partial)) == expected
+                assert partial["failure"] is None
+                detail_url = f"{PREFIX}/processing/{partial['id']}"
+                detail = c.get(detail_url).raise_for_status().json()
+                assert detail["partial"]["gaps"] == [
+                    {"start_ms": 300, "end_ms": 600, "reason": "window-timeout"}
+                ]
+                assert beta.get(detail_url).status_code == 404
             for sample in (b"reject", b"stage-reject"):
                 path = put(c, sample)
                 denied = wait(c, path, "rejected")
@@ -177,11 +192,17 @@ def exercise(root: Path, tenon: Path) -> None:
                     ).status_code
                     == 409
                 )
-            for invalid in (b"bad-digest", b"forged", b"stage-invalid", b"stage-mixed"):
+            for invalid in (
+                b"bad-digest",
+                b"forged",
+                b"stage-invalid",
+                b"stage-mixed",
+                b"stage-bad-coverage",
+            ):
                 failed = wait(c, put(c, invalid), "failed")
                 assert failed["failure"] == "invalid-result" and not rows(c, failed)
             print(
-                "真实 4.0 通道：单流多块成功、账号隔离、错误回执、打回和部分结果回滚通过。",
+                "真实 4.1 通道：单流多块成功、部分成功含零条、账号隔离、错误回执、打回和部分结果回滚通过。",
                 flush=True,
             )
             data = rt / "data" / ID
@@ -238,6 +259,7 @@ def exercise(root: Path, tenon: Path) -> None:
             )
             assert not until(lambda: modules(c).get(ID))["granted_inputs"]
             assert latest(c, first) == retried and latest(c, offline) is None
+            assert c.get(detail_url).raise_for_status().json() == detail
             assert latest(c, prior) is None and not mine(c)
             print(
                 "失联终止排队与在途、显式重试去重、离线不补算、撤权和重启历史校验通过。",

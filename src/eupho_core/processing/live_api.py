@@ -34,8 +34,8 @@ from .capabilities import DescribedProcessor
 from .consents import UNAVAILABLE, Revision, consent_revision
 from .history_query import TaskPage, TaskQuery, list_tasks
 from .live_tasks import LiveRun
-from .outcomes import RejectedTask, history, project_task
-from .tasks import CONFLICT, DISABLED, INPUT_DENIED, MISMATCH, STALE, Task
+from .outcomes import TaskDetail, history, project_task
+from .tasks import CONFLICT, DISABLED, INPUT_DENIED, MISMATCH, STALE
 
 _READ = (UNAUTHORIZED, NOT_FOUND, VALIDATION_ERROR)
 
@@ -57,7 +57,7 @@ def _record_request(
     raw: RawData,
     revision: UUID,
     request: RunRequest,
-) -> Task | RejectedTask:
+) -> TaskDetail:
     """已锁定本人策略。回执与任务同事务写入，重发只查询当前状态。"""
     processor = run.processor
     retry = request.retry_processing_id
@@ -131,7 +131,7 @@ def _submit(
     candidate: DescribedProcessor,
     run: LiveRun,
     request: RunRequest,
-) -> Task | RejectedTask:
+) -> TaskDetail:
     processor = run.processor
     with db.connect() as conn:
         if not run.enter(conn):
@@ -178,8 +178,8 @@ def task_router(
     )
     def detail(
         processing_id: Identifier, db: ActiveDatabase, user: CurrentUser
-    ) -> Task | RejectedTask:
-        """只返回本人的历史批次，不要求模块在线。"""
+    ) -> TaskDetail:
+        """只返回本人的历史批次，不要求模块在线。部分成功时包含可定位的缺口明细。"""
         return history(db, user.id, processing_id)
 
     @router.get(
@@ -192,7 +192,7 @@ def task_router(
         query: Annotated[TaskQuery, Query()], db: ActiveDatabase, user: CurrentUser
     ) -> TaskPage:
         """包含离线和退役处理器的历史，默认按创建时间、批次 ID 倒序。
-        指定 raw_data_id 时须有本人原件，否则返回 404。分页不是快照，状态可能变化。
+        部分成功只返回统计，缺口明细见批次详情。指定 raw_data_id 时须有本人原件，否则返回 404。分页不是快照，状态可能变化。
         """
         return list_tasks(db, user.id, query)
 
@@ -215,8 +215,8 @@ def task_router(
     )
     async def submit(
         request: RunRequest, http: Request, db: ActiveDatabase, user: CurrentUser
-    ) -> Task | RejectedTask:
-        """按当前在线修订申请明确的新批次或重试失败批次；同请求 ID 不重复执行。"""
+    ) -> TaskDetail:
+        """按当前在线修订申请明确的新批次或重试失败批次；部分成功只能新建批次。同请求 ID 不重复执行。"""
         await strict_body(http)
         # 目录只在事件循环读取一次。工作线程复查冻结的运行资格，绝不改投后继者。
         processor_id = request.processor

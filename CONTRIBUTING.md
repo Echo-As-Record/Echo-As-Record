@@ -56,7 +56,7 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/eupho-openapi-$(date +%Y%
 
 ## 按一次请求阅读代码
 
-1. [服务入口](src/eupho_core/tenon.py)接收宿主配置和路径，[私有集群](src/eupho_core/cluster.py)负责生命周期。[数据库](src/eupho_core/database.py)按[基础表](src/eupho_core/sql/schema.sql)、[记录](src/eupho_core/sql/records.sql)、[处理任务](src/eupho_core/sql/processing.sql)、[模块授权](src/eupho_core/sql/apps.sql)与[个人设置](src/eupho_core/sql/settings.sql)和[实例动态设置](src/eupho_core/sql/admin_settings.sql)初始化独立的 Eupho v2 存储。`eupho_instance` 与原件目录的 `.eupho-instance` 绑定同一实例 ID，内部命名锁使用 `eupho.*`。真实服务通过 `db.writer()` 持有实例会话锁，各业务连接复核身份和写入资格。不得并行启动另一个写者来接管队列。
+1. [服务入口](src/eupho_core/tenon.py)接收宿主配置和路径，[私有集群](src/eupho_core/cluster.py)负责生命周期。[数据库](src/eupho_core/database.py)按[基础表](src/eupho_core/sql/schema.sql)、[记录](src/eupho_core/sql/records.sql)、[处理任务](src/eupho_core/sql/processing.sql)、[模块授权](src/eupho_core/sql/apps.sql)、[个人设置](src/eupho_core/sql/settings.sql)、[实例动态设置](src/eupho_core/sql/admin_settings.sql)和[部分成功迁移](src/eupho_core/sql/partial_results.sql)初始化独立的 Eupho v3 存储。`eupho_instance` 与原件目录的 `.eupho-instance` 绑定同一实例 ID，内部命名锁使用 `eupho.*`。真实服务通过 `db.writer()` 持有实例会话锁，各业务连接复核身份和写入资格。不得并行启动另一个写者来接管队列。
 2. [认证](src/eupho_core/auth.py)先看 `register` 和 `login`，再看 `_authenticate`、`_issue_session`、`current_user`。密码使用 Argon2id；服务端只保存随机令牌的 SHA-256 摘要。退出时按摘要删除，避免撤销同一设备后来签发的新令牌。
 3. [请求入口](src/eupho_core/http/limits.py)限制流量，[原始数据路由](src/eupho_core/raw_data/api.py)先鉴权，再解析 multipart 和[采集字段](src/eupho_core/raw_data/models.py)。[持久化](src/eupho_core/raw_data/storage.py)的 `save` 负责校验、同 ID 竞争、落盘和事务提交；[查询](src/eupho_core/raw_data/query.py)限定账号、比较事件区间并校验游标。下载先校验原件，再用同一文件句柄发送。
 4. [基础记录](src/eupho_core/records/base.py)只在首次收件时创建。[记录路由](src/eupho_core/records/api.py)接收当前账号，[读写层](src/eupho_core/records/storage.py)锁定指定记录后比较修订、更新或删除。原始数据和记录复用[事件时间查询](src/eupho_core/event_query.py)；游标作用域包含资源名，不能串用。
@@ -75,7 +75,7 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/eupho-openapi-$(date +%Y%
 - **发现到收件**：从[实时目录](src/eupho_core/processing/discovery.py)和[调度器](src/eupho_core/processing/runtime.py)追到[首次收件](src/eupho_core/raw_data/storage.py)与[任务事务](src/eupho_core/processing/live_tasks.py)，核对[本人输入范围](src/eupho_core/processing/grants.py)。
 - **领取到发布**：联读[任务上下文](src/eupho_core/processing/live_context.py)、[候选暂存](src/eupho_core/processing/staging.py)、[终态](src/eupho_core/processing/outcomes.py)和[发布事务](src/eupho_core/processing/worker.py)。按[任务契约](docs/development/live-tasks.md)验证迟到结果、撤权和整批回滚。
 - **客户端请求**：从[授权](src/eupho_core/processing/consents.py)、[提交和详情](src/eupho_core/processing/live_api.py)、[历史列表](src/eupho_core/processing/history_query.py)对照[请求测试](tests/test_live_requests.py)及[分页测试](tests/test_processing_history.py)。
-- **存储与授权**：只用隔离的合成环境。按[存储测试](tests/test_database.py)核对空库和空目录初始化、重启后实例 ID 不变及写者互斥。初始化须拒绝非空目标；打开旧库或版本、标记不符的实例须失败，不改动原数据。另测[角色冲突与并发准入](tests/test_role_storage.py)、账号隔离、离线撤权和私有分区保留。
+- **存储与授权**：只用隔离的合成环境。按[存储测试](tests/test_database.py)核对空库和空目录初始化、重启后实例 ID 不变及写者互斥。初始化须拒绝非空目标；仅受管启动可事务升级已绑定的 v1/v2；打开不受支持的旧库或标记不符的实例须失败，不改动原数据。另测[角色冲突与并发准入](tests/test_role_storage.py)、账号隔离、离线撤权和私有分区保留。
 
 ## 应用目录与路由
 

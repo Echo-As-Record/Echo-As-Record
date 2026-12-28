@@ -121,4 +121,4 @@ check processor example.samples.text_count --input "$SAMPLE" --type text_note --
 | 进程 Ready 但不在目录 | Core 是否通过 Tenon 运行？服务许可、`describe` 和归档是否通过[准入](../development/role-services.md)？ |
 | 归档通过但看不到页面 | 空模板本来就没有业务内容。其他页面检查相对路径、宿主注入、运行时版本和 `ready()` |
 | Records 读取被拒绝 | 核对方法权限、用户授权、`eupho.context` 绑定、父编号及本次上下文，不能自动补授 |
-| 处理器没有预期结果 | 区分仅验准入、未匹配、成功零条、打回和失败；已有 ID 重传不会自动补算 |
+| 处理器没有预期结果 | 区分仅验准入、未匹配、成功零条、部分成功、打回和失败；合成任务检查要求完整成功；已有 ID 重传不会自动补算 |
