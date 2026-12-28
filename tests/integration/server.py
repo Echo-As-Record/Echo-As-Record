@@ -1,20 +1,22 @@
-"""在无网络临时 PostgreSQL 上运行全套测试，每个存储测试用独立数据库。"""
+"""在仅监听私有 Unix Socket 的临时集群上运行全套测试。"""
 
 import os
 import subprocess
 import sys
-import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import httpx2
+import psycopg
+from psycopg.conninfo import make_conninfo
 
+from src.eupho_core.cluster import initdb, postgres_server
 from src.eupho_core.common import API_PREFIX
 from src.eupho_core.modules.models import Object
-
-ROOT_DIR = Path(__file__).resolve().parents[2]
+from src.eupho_core.pg_tools import prepare_postgres
+from tests.integration.source import ROOT_DIR, seed_postgres
 
 
 def module(client: httpx2.Client, module_id: str) -> Object:
@@ -46,81 +48,46 @@ def processor_access(client: httpx2.Client, processor: str, enabled: bool) -> Ob
     return {}
 
 
-def docker(*args: str) -> str:
-    return subprocess.check_output(["docker", *args], text=True, timeout=90).strip()
-
-
-def wait_postgres(container: str) -> None:
-    # 镜像初始化期间也会短暂启动一个临时 postgres。要等入口进程本身切到正式服务。
-    probe = [
-        "docker",
-        "exec",
-        container,
-        "pg_isready",
-        "-q",
-        "-h",
-        "/socket",
-        "-U",
-        "postgres",
-    ]
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        processes = docker("top", container, "-eo", "pid,comm").splitlines()
-        if (
-            len(processes) > 1
-            and processes[1].split()[-1] == "postgres"
-            and subprocess.run(probe, check=False, timeout=5).returncode == 0
-        ):
-            return
-        time.sleep(0.25)
-    raise TimeoutError("临时 PostgreSQL 未就绪")
-
-
 @contextmanager
-def postgres(directory: Path) -> Generator[str]:
-    # 父目录由 TemporaryDirectory 以 0700 创建；只共享下面的套接字目录，容器不发布端口。
-    directory.mkdir()
-    directory.chmod(0o777)
-    container = docker(
-        "run",
-        "--rm",
-        "-d",
-        "--network",
-        "none",
-        "--label",
-        "eupho.test=integration",
-        "--mount",
-        f"type=bind,src={directory},dst=/socket",
-        "-e",
-        "POSTGRES_HOST_AUTH_METHOD=trust",
-        "postgres:17-alpine",
-        "-c",
-        "cluster_name=eupho_integration",
-        "-c",
-        "listen_addresses=",
-        "-c",
-        "unix_socket_directories=/var/run/postgresql,/socket",
-    )
-    try:
-        wait_postgres(container)
-        yield container
-    finally:
-        docker("stop", container)
+def postgres() -> Generator[Path]:
+    """只在本次新建的目录内建库，退出前等待数据库进程停止。"""
+    if os.geteuid() == 0:
+        raise RuntimeError("请使用非 root 账号运行 PostgreSQL 验收")
+    # 每个用例都独立建库，不把整个集群放进容量有限的 /tmp 内存盘。
+    with TemporaryDirectory(prefix="eupho-pg-", dir="/var/tmp") as tmp:
+        root = Path(tmp)
+        cache, pg, socket = root / "cache", root / "postgres", root / "socket"
+        cache.mkdir(mode=0o700)
+        socket.mkdir(mode=0o700)
+        if seed := os.environ.get("EUPHO_TEST_SEED"):
+            seed_postgres(Path(seed).resolve(strict=True), cache)
+        binary = prepare_postgres(cache)
+        initdb(binary, pg)
+        with (pg / "postgresql.conf").open("a") as config:
+            config.write("\ncluster_name = 'eupho_integration'\n")
+        hba = socket / "pg_hba.conf"
+        hba.write_text("local postgres postgres trust\nlocal all eupho trust\n")
+        admin = make_conninfo(
+            host=str(socket), port=5432, dbname="postgres", user="postgres"
+        )
+        with postgres_server(binary, pg, hba, admin):
+            with psycopg.connect(admin) as conn:
+                conn.execute(
+                    "CREATE ROLE eupho LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE"
+                )
+            yield socket
 
 
 def main() -> None:
     if not __debug__:
         raise RuntimeError("运行验收时不可关闭断言")
-    with TemporaryDirectory(prefix="eupho-it-", dir="/tmp") as tmp:
-        root = Path(tmp)
-        directory = root / "socket"
-        with postgres(directory):
-            subprocess.run(
-                [sys.executable, "-m", "unittest", "-v"],
-                cwd=ROOT_DIR,
-                env={**os.environ, "EUPHO_TEST_SOCKET": str(directory)},
-                check=True,
-            )
+    with postgres() as socket:
+        subprocess.run(
+            [sys.executable, "-m", "unittest", "-v"],
+            cwd=ROOT_DIR,
+            env={**os.environ, "EUPHO_TEST_SOCKET": str(socket)},
+            check=True,
+        )
 
 
 if __name__ == "__main__":

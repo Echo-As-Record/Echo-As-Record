@@ -8,7 +8,7 @@ import uvicorn
 from pydantic import SecretStr
 
 from src.eupho_core.auth import build_auth_router
-from src.eupho_core.config import AuthConfig, StorageConfig
+from src.eupho_core.config import StorageConfig
 from src.eupho_core.database import open_database
 from src.eupho_core.http.errors import EuphoAPI, register_error_handlers
 from src.eupho_core.http.limits import RequestLimits
@@ -34,9 +34,7 @@ async def main() -> None:
         prefix = "/api/dev0-2"
         app.add_middleware(RequestLimits, db=db, prefix=prefix)
         register_error_handlers(app)
-        app.include_router(
-            build_auth_router(AuthConfig(registration_enabled=True)), prefix=prefix
-        )
+        app.include_router(build_auth_router(), prefix=prefix)
         app.include_router(consent_router(directory.snapshot), prefix=prefix)
         server = uvicorn.Server(
             uvicorn.Config(

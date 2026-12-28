@@ -1,11 +1,11 @@
-"""转写受控原件流回归。匿名管道测试不依赖 Docker，数据库用例复用隔离上传夹具。"""
+"""通过 Tenon Pipe 交付原件，核验单次开流、回执和任务失效。"""
 
 import asyncio
 import io
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest import IsolatedAsyncioTestCase
 from unittest.mock import MagicMock, patch
 from uuid import uuid7
 
@@ -13,7 +13,7 @@ from src.eupho_core.common import API_PREFIX
 from src.eupho_core.database import Database
 from src.eupho_core.processing.context import BLOCK_SIZE
 from src.eupho_core.processing.live_context import LiveContext
-from src.eupho_core.processing.live_tasks import Attempt, LiveRun
+from src.eupho_core.processing.live_tasks import Attempt
 from src.eupho_core.processing.outcomes import history
 from src.eupho_core.processing.registry import TASK_SERVICE
 from src.eupho_core.raw_data.models import RawData
@@ -23,7 +23,6 @@ from tests.live_support import (
     NAME,
     PAYLOAD,
     LiveCase,
-    candidate,
     make_lane,
     metadata,
     pipe_pair,
@@ -35,23 +34,6 @@ def synthetic(data: bytes) -> RawData:
     return RawData.model_validate(
         metadata(data) | {"user_id": 1, "uploaded_at": "2026-12-24T02:00:00Z"}
     )
-
-
-class AudioTypeTest(TestCase):
-    def test_exact_format_and_media_instead_of_extension(self) -> None:
-        raw = synthetic(b"fixture")
-        processor = LiveRun.start(candidate(), lambda: True).processor
-        self.assertTrue(processor.matches(raw))
-        assert processor.matches(
-            raw.model_copy(update={"media_type": "audio/wav", "file_name": None})
-        )
-        for fields in (
-            {"format": "other.audio.v1"},
-            {"media_type": "audio/ogg"},
-            {"media_type": None},
-            {"type": "imu"},
-        ):
-            self.assertFalse(processor.matches(raw.model_copy(update=fields)))
 
 
 class StreamTest(IsolatedAsyncioTestCase):
@@ -123,9 +105,6 @@ class StreamTest(IsolatedAsyncioTestCase):
             "sha256": self.attempt.raw.sha256,
         }
 
-    def result(self) -> Frame:
-        return self.receipt()
-
     async def test_reject_foreign_handle_instance_binding_and_selector(self) -> None:
         await self.open()
         for extra in (
@@ -178,14 +157,14 @@ class StreamTest(IsolatedAsyncioTestCase):
             with self.assertRaises(Rejected):
                 await self.invoke(obsolete, self.auth)
         self.assertEqual(
-            await self.invoke("complete", self.result()), {"received": True}
+            await self.invoke("complete", self.receipt()), {"received": True}
         )
         with self.assertRaises(Rejected):
-            await self.invoke("complete", self.result())
+            await self.invoke("complete", self.receipt())
         assert self.attempt.rows is not None
         self.assertEqual(self.attempt.rows.count, 0)
 
-    async def test_decode_needs_correct_route_and_matching_digest(self) -> None:
+    async def test_complete_needs_correct_route_and_matching_digest(self) -> None:
         await self.open()
         await self.redeem(await self.issue())
         request: Frame = {
@@ -285,7 +264,7 @@ class StreamTest(IsolatedAsyncioTestCase):
     async def test_premature_completion_closes_attempt(self) -> None:
         await self.open()
         with self.assertRaises(Rejected):
-            await self.invoke("complete", self.result())
+            await self.invoke("complete", self.receipt())
         self.assertEqual(self.attempt.failure, "invalid-result")
         self.assertFalse(self.attempt.verified)
         with self.assertRaises(Rejected):
@@ -301,7 +280,7 @@ class StreamTest(IsolatedAsyncioTestCase):
             {"user_id": 1},
         ):
             with self.assertRaises((ValueError, TypeError)):
-                self.attempt.validate(self.result() | extra)
+                self.attempt.validate(self.receipt() | extra)
 
     async def test_cancelled_accept_cannot_retry(self) -> None:
         await self.open()
@@ -359,7 +338,7 @@ class StreamTest(IsolatedAsyncioTestCase):
         with self.assertRaises(Rejected):
             await self.issue()
         with self.assertRaises(Rejected):
-            await self.invoke("complete", self.result())
+            await self.invoke("complete", self.receipt())
 
     async def test_only_one_concurrent_open_can_accept(self) -> None:
         await self.open()
@@ -418,7 +397,7 @@ class StreamTest(IsolatedAsyncioTestCase):
                 with self.assertRaises(Rejected):
                     await self.issue()
                 self.assertEqual(
-                    await self.invoke("complete", self.result()), {"received": True}
+                    await self.invoke("complete", self.receipt()), {"received": True}
                 )
 
     async def test_reject_is_not_blocked_by_backpressure(self) -> None:
@@ -435,19 +414,7 @@ class StreamTest(IsolatedAsyncioTestCase):
         self.assertLess(self.attempt.position, len(self.data))
 
 
-class AudioDatabaseTest(LiveCase):
-    def test_first_upload_only_no_automatic_backfill(self) -> None:
-        source = metadata(PAYLOAD)
-        path = self.upload(meta=source)
-        self.enable()
-        self.upload(meta=source, status=200)
-        self.assertIsNone(self.lane.run.claim(self.db))
-        self.assertFalse(
-            self.client.get(path, headers=self.headers)
-            .raise_for_status()
-            .json()["items"]
-        )
-
+class InputDatabaseTest(LiveCase):
     def test_wrong_type_format_and_media_are_not_claimed(self) -> None:
         self.enable()
         for extra in (

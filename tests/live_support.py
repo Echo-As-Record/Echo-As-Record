@@ -11,7 +11,6 @@ from fastapi.testclient import TestClient
 from tenon_sdk import Binding, Pipe
 
 from src.eupho_core.common import API_PREFIX
-from src.eupho_core.config import AuthConfig
 from src.eupho_core.database import Database
 from src.eupho_core.processing.capabilities import DescribedProcessor, parse_description
 from src.eupho_core.processing.consents import admit_processor
@@ -21,7 +20,7 @@ from src.eupho_core.processing.registry import TASK_SERVICE
 from src.eupho_core.processing.runtime import ProcessorRuntime
 from src.eupho_core.server import create_app
 from src.tenon_rpc import Frame, Link
-from tests.support import DatabaseTest
+from tests.support import DatabaseTest, enable_registration
 from tests.test_auth import ACCOUNT, CREDENTIALS, bearer
 from tests.test_raw_api import capture
 
@@ -110,9 +109,8 @@ class LiveCase(DatabaseTest):
     def setUp(self) -> None:
         super().setUp()
         runtime = MagicMock(spec=ProcessorRuntime)
-        app = create_app(
-            self.db, AuthConfig(registration_enabled=True), runtime=runtime
-        )
+        enable_registration(self.db)
+        app = create_app(self.db, runtime=runtime)
         self.client = self.enterContext(TestClient(app))
         portal = self.client.portal
         assert portal is not None
@@ -162,9 +160,7 @@ class LiveCase(DatabaseTest):
             params={"base_policy_revision": grant["policy_revision"]},
         ).raise_for_status()
 
-    def upload(
-        self, data: bytes = PAYLOAD, *, meta: Frame | None = None, status: int = 201
-    ) -> str:
+    def upload(self, data: bytes = PAYLOAD, *, meta: Frame | None = None) -> str:
         source = metadata(data) if meta is None else meta
         path = f"{API_PREFIX}/raw-data/{source['id']}"
         reply = self.client.put(
@@ -173,7 +169,7 @@ class LiveCase(DatabaseTest):
             data={"metadata": json.dumps(source)},
             files={"file": ("sample.m4a", data)},
         )
-        self.assertEqual(reply.status_code, status)
+        self.assertEqual(reply.status_code, 201)
         return f"{API_PREFIX}/processing?raw_data_id={source['id']}&processor={NAME}&limit=1"
 
     def take(self) -> Attempt:

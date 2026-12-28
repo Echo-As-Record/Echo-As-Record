@@ -10,11 +10,10 @@ from fastapi.testclient import TestClient
 from httpx2 import Response
 from psycopg.types.json import Json
 
-from src.eupho_core.auth import create_admin
 from src.eupho_core.records.models import Data
 from src.eupho_core.records.storage import register_format
 from tests.support import app
-from tests.test_auth import CREDENTIALS, LOGIN, PASSWORD, bearer
+from tests.test_auth import admin_headers
 from tests.test_raw_api import ROOT as RAW
 from tests.test_raw_api import SAMPLE, UploadCase
 
@@ -118,12 +117,7 @@ class RecordApiTest(UploadCase):
         )
         self.put(self.data).raise_for_status()
         (base,) = self.page().json()["items"]
-        create_admin(self.db, "owner", PASSWORD)
-        other = bearer(
-            self.client.post(LOGIN, json=CREDENTIALS | {"username": "owner"}).json()[
-                "access_token"
-            ]
-        )
+        other = admin_headers(self.db, self.client)
         self.assertEqual(self.client.get(ROOT, headers=other).json()["items"], [])
         path = f"{ROOT}/{base['id']}"
         url = f"{path}?base_revision={base['revision']}"
@@ -279,12 +273,7 @@ class RecordApiTest(UploadCase):
             ).status_code,
             422,
         )
-        create_admin(self.db, "owner", PASSWORD)
-        other = bearer(
-            self.client.post(LOGIN, json=CREDENTIALS | {"username": "owner"}).json()[
-                "access_token"
-            ]
-        )
+        other = admin_headers(self.db, self.client)
         self.assertEqual(
             self.client.get(ROOT, headers=other, params={"cursor": cursor}).status_code,
             422,

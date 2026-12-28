@@ -8,20 +8,15 @@ from threading import Barrier, Event
 from unittest.mock import Mock, patch
 from uuid import uuid4, uuid7
 
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from httpx2 import Response
 
-from src.eupho_core.auth import INVALID_CREDENTIALS, build_auth_router, create_admin
-from src.eupho_core.config import AuthConfig
+from src.eupho_core.admin_settings import AdminSettings
+from src.eupho_core.auth import INVALID_CREDENTIALS, prepare_admin
 from src.eupho_core.database import Database, open_database
-from src.eupho_core.http.errors import (
-    PROBLEM_TYPE_PREFIX,
-    ApiError,
-    register_error_handlers,
-)
+from src.eupho_core.http.errors import PROBLEM_TYPE_PREFIX, ApiError
 from src.eupho_core.server import create_app
-from tests.support import DatabaseTest
+from tests.support import DatabaseTest, create_admin, enable_registration
 
 ADMIN_SETTINGS = "/api/dev0-2/admin/settings"
 DEFAULT_SETTINGS = {
@@ -37,14 +32,6 @@ PASSWORD = " 合成密码Abcd "
 ACCOUNT = {"username": "AlIce", "password": PASSWORD}
 DEVICE = "01941f29-7c00-7a31-8d92-34a6d38c1e73"
 CREDENTIALS = ACCOUNT | {"device_id": DEVICE}
-
-
-def client_for(db: Database, config: AuthConfig) -> TestClient:
-    app = FastAPI()
-    register_error_handlers(app)
-    app.state.database = db
-    app.include_router(build_auth_router(config), prefix="/api/dev0-2")
-    return TestClient(app)
 
 
 def bearer(token: str) -> dict[str, str]:
@@ -219,11 +206,18 @@ class AdminSettingsTest(DatabaseTest):
 
 class AuthRequestTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.db = Mock(spec=Database)
-        self.client = self.enterContext(client_for(self.db, AuthConfig()))
-        self.addCleanup(self.db.connect.assert_not_called)
+        db = Mock(spec=Database)
+        self.addCleanup(db.connect.assert_not_called)
+        self.read_settings = self.enterContext(
+            patch("src.eupho_core.http.limits.read_settings")
+        )
+        self.read_settings.return_value = AdminSettings.model_validate(
+            DEFAULT_SETTINGS | {"registration_enabled": True}
+        )
+        self.client = self.enterContext(TestClient(create_app(db)))
 
-    def test_registration_closed_by_default(self) -> None:
+    def test_registration_disabled(self) -> None:
+        self.read_settings.return_value = AdminSettings.model_validate(DEFAULT_SETTINGS)
         response = self.client.post(REGISTER, json=ACCOUNT)
         self.assertEqual(response.status_code, 403)
         self.assertEqual(
@@ -250,7 +244,7 @@ class AuthRequestTest(unittest.TestCase):
         )
         self.assertNotIn("secret", response.text)
         with self.assertRaises(ValueError) as caught:
-            create_admin(self.db, "alice", "secret")
+            prepare_admin("alice", "secret")
         self.assertNotIn("secret", str(caught.exception))
 
     def test_field_constraints(self) -> None:
@@ -294,11 +288,14 @@ class AuthRequestTest(unittest.TestCase):
                 side_effect=ApiError(INVALID_CREDENTIALS),
             ),
             patch("src.eupho_core.auth._create_user", return_value=None),
-            client_for(self.db, AuthConfig(registration_enabled=True)) as client,
         ):
             for _ in range(11):
-                self.assertEqual(client.post(LOGIN, json=CREDENTIALS).status_code, 401)
-                self.assertEqual(client.post(REGISTER, json=ACCOUNT).status_code, 409)
+                self.assertEqual(
+                    self.client.post(LOGIN, json=CREDENTIALS).status_code, 401
+                )
+                self.assertEqual(
+                    self.client.post(REGISTER, json=ACCOUNT).status_code, 409
+                )
 
     def test_password_slots_are_shared_and_released_on_error(self) -> None:
         busy = Barrier(3, timeout=10)
@@ -312,15 +309,14 @@ class AuthRequestTest(unittest.TestCase):
         with (
             patch("src.eupho_core.auth._authenticate", side_effect=verify),
             patch("src.eupho_core.auth._create_user", return_value=None) as create,
-            client_for(self.db, AuthConfig(registration_enabled=True)) as client,
             ThreadPoolExecutor(2) as pool,
         ):
             logins = [
-                pool.submit(client.post, LOGIN, json=CREDENTIALS) for _ in range(2)
+                pool.submit(self.client.post, LOGIN, json=CREDENTIALS) for _ in range(2)
             ]
             try:
                 busy.wait()  # 两个登录都进入密码校验后，再尝试注册。
-                response = client.post(REGISTER, json=ACCOUNT)
+                response = self.client.post(REGISTER, json=ACCOUNT)
                 self.assertEqual(response.status_code, 429)
                 self.assertEqual(response.headers["Retry-After"], "1")
                 self.assertEqual(
@@ -331,15 +327,14 @@ class AuthRequestTest(unittest.TestCase):
                 release.set()
             for login in logins:
                 self.assertEqual(login.result().status_code, 401)
-            self.assertEqual(client.post(REGISTER, json=ACCOUNT).status_code, 409)
+            self.assertEqual(self.client.post(REGISTER, json=ACCOUNT).status_code, 409)
 
 
 class AuthTest(DatabaseTest):
     def setUp(self) -> None:
         super().setUp()
-        self.client = self.enterContext(
-            client_for(self.db, AuthConfig(registration_enabled=True))
-        )
+        enable_registration(self.db)
+        self.client = self.enterContext(TestClient(create_app(self.db)))
 
     def login(self, **overrides: str) -> str:
         response = self.client.post(LOGIN, json=CREDENTIALS | overrides)
@@ -363,13 +358,17 @@ class AuthTest(DatabaseTest):
             self.assertTrue(row["password_hash"].startswith("$argon2id$"))
         response = self.client.post(LOGIN, json=CREDENTIALS | {"username": "ALICE"})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(response.headers["Cache-Control"], "private, no-store")
         body = response.json()
         self.assertEqual(set(body), {"user", "access_token", "expires_at"})
         self.assertEqual(body["user"], user)
         self.assertRegex(body["expires_at"], r"\.\d{6}Z$")
         token = body["access_token"]
-        with client_for(self.db, AuthConfig(session_days=2)) as restarted:
+        with self.db.connect() as conn:
+            conn.execute("UPDATE admin_settings SET session_days=2 WHERE singleton")
+        with TestClient(
+            create_app(open_database(self.storage, self.base))
+        ) as restarted:
             self.assertEqual(restarted.get(ME, headers=bearer(token)).json(), user)
             new = restarted.post(LOGIN, json=CREDENTIALS | {"device_id": str(uuid7())})
             self.assertEqual(new.status_code, 200)
@@ -420,7 +419,7 @@ class AuthTest(DatabaseTest):
             self.assertEqual(result.json(), invalid.json())
             self.assertNotIn(token, result.text)
 
-    def test_concurrent_registration_and_admin_initialization(self) -> None:
+    def test_concurrent_registration_with_case_insensitive_names(self) -> None:
         start = Barrier(2, timeout=10)
 
         def register(name: str) -> Response:
@@ -429,32 +428,27 @@ class AuthTest(DatabaseTest):
                 REGISTER, json=ACCOUNT | {"username": name, "display_name": "  合成  "}
             )
 
-        def initialize(name: str) -> bool:
-            start.wait()
-            try:
-                return create_admin(self.db, name, PASSWORD).is_admin
-            except ValueError:
-                return False
-
         with ThreadPoolExecutor(2) as pool:
             created, conflict = sorted(
                 pool.map(register, ["alice", "ALICE"]), key=lambda r: r.status_code
             )
-            self.assertEqual(created.status_code, 201)
-            self.assertEqual(created.json()["display_name"], "合成")
-            self.assertEqual(conflict.status_code, 409)
-            self.assertEqual(
-                conflict.json()["type"], PROBLEM_TYPE_PREFIX + "username-taken"
-            )
-            with self.assertRaises(ValueError):
-                create_admin(self.db, "ALICE", PASSWORD)
-            self.assertEqual(sum(pool.map(initialize, ["admin1", "admin2"])), 1)
-        with self.assertRaises(ValueError):
-            create_admin(self.db, "admin3", PASSWORD)
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(created.json()["display_name"], "合成")
+        self.assertEqual(conflict.status_code, 409)
+        self.assertEqual(
+            conflict.json()["type"], PROBLEM_TYPE_PREFIX + "username-taken"
+        )
+
+    def test_second_admin_initialization_is_rejected(self) -> None:
+        create_admin(self.db, "admin", PASSWORD)
+        with self.assertRaisesRegex(ValueError, "已初始化管理员"):
+            create_admin(self.db, "another", PASSWORD)
 
     def test_concurrent_replacement_and_logout_are_scoped(self) -> None:
         self.assertEqual(self.client.post(REGISTER, json=ACCOUNT).status_code, 201)
-        create_admin(self.db, "bob", PASSWORD)
+        self.client.post(
+            REGISTER, json=ACCOUNT | {"username": "bob"}
+        ).raise_for_status()
         old = self.login()
         other_device = self.login(device_id=str(uuid7()))
         other_user = self.login(username="bob")

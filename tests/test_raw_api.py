@@ -9,17 +9,14 @@ from uuid import uuid7
 from fastapi.testclient import TestClient
 from httpx2 import Response
 
-from src.eupho_core.auth import create_admin
-from src.eupho_core.config import AuthConfig
 from src.eupho_core.server import create_app
-from tests.support import DatabaseTest
+from tests.support import DatabaseTest, enable_registration
 from tests.test_auth import (
     ACCOUNT,
     ADMIN_SETTINGS,
     CREDENTIALS,
     DEFAULT_SETTINGS,
     LOGIN,
-    PASSWORD,
     REGISTER,
     admin_headers,
     bearer,
@@ -51,7 +48,8 @@ def capture(content: bytes) -> dict[str, object]:
 class UploadCase(DatabaseTest):
     def setUp(self) -> None:
         super().setUp()
-        self.service = create_app(self.db, AuthConfig(registration_enabled=True))
+        enable_registration(self.db)
+        self.service = create_app(self.db)
         self.client = self.enterContext(TestClient(self.service))
         self.assertEqual(self.client.post(REGISTER, json=ACCOUNT).status_code, 201)
         self.headers = bearer(
@@ -155,12 +153,7 @@ class RawApiTest(UploadCase):
         for path in (ROOT, self.path, self.path + "/file"):
             self.assertEqual(self.client.get(path).status_code, 401)
         self.assertEqual(self.put(self.data).status_code, 201)
-        create_admin(self.db, "admin", PASSWORD)
-        other = bearer(
-            self.client.post(LOGIN, json=CREDENTIALS | {"username": "admin"}).json()[
-                "access_token"
-            ]
-        )
+        other = admin_headers(self.db, self.client)
         missing = self.client.get(f"{ROOT}/{uuid7()}", headers=other)
         for path in (self.path, self.path + "/file"):
             result = self.client.get(path, headers=other)

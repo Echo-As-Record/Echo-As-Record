@@ -10,7 +10,6 @@ from unittest.mock import Mock
 from fastapi.testclient import TestClient
 from httpx2 import Response
 
-from src.eupho_core.config import AuthConfig
 from src.eupho_core.http.errors import ApiError
 from src.eupho_core.modules.description import parse_app
 from src.eupho_core.modules.settings import (
@@ -177,11 +176,7 @@ class ModuleSettingsTest(test_raw_api.UploadCase):
         runtime.snapshot.side_effect = lambda: self.online.copy()
         runtime.on_upload.side_effect = lambda: schedule([self.run1])
         self.client = self.enterContext(
-            TestClient(
-                create_app(
-                    self.db, AuthConfig(registration_enabled=True), runtime=runtime
-                )
-            )
+            TestClient(create_app(self.db, runtime=runtime))
         )
 
     def bind(self, schema: Frame | None = SCHEMA, name: str = NAME) -> LiveRun:
@@ -231,10 +226,9 @@ class ModuleSettingsTest(test_raw_api.UploadCase):
             .raise_for_status()
             .json()
         )
-        self.assertEqual(
-            self.client.get(ADMIN_SETTINGS, headers=admin).json(), DEFAULT_SETTINGS
-        )
-        updated = DEFAULT_SETTINGS | {"session_days": 7}
+        initial = DEFAULT_SETTINGS | {"registration_enabled": True}
+        self.assertEqual(self.client.get(ADMIN_SETTINGS, headers=admin).json(), initial)
+        updated = initial | {"session_days": 7}
         self.client.put(ADMIN_SETTINGS, headers=admin, json=updated).raise_for_status()
         self.assertEqual(self.read(), saved)
         self.write(saved["settings_revision"], DEFAULTS).raise_for_status()

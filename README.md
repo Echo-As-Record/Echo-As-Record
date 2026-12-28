@@ -24,13 +24,13 @@ Tenon 可直接从本仓库根目录或 Git 安装 [Core 源码包](docs/develop
 
 ## 先跑一次完整验收
 
-在 Linux 仓库根目录准备 [uv](https://docs.astral.sh/uv/getting-started/installation/)、Python 3.14 和本机 Docker，引擎需能提供 `postgres:17-alpine`。只使用合成材料，不连接现有实例。
+使用非 root 的 Linux 账号，在仓库根目录准备 [uv](https://docs.astral.sh/uv/getting-started/installation/) 和 Python 3.14.8。测试复用 Core 的 PostgreSQL 17 下载和校验流程，不需要 Docker 或系统数据库。请确保 `/var/tmp` 可执行程序且有足够空间；没有预备的下载材料时需要联网。
 
 ```sh
 uv run --locked python -m tests.integration.server
 ```
 
-[数据库验收](tests/integration/server.py)在无网络 PostgreSQL 容器中运行全套测试。Docker 只用于测试隔离，不是部署依赖。另需运行[原生安装验收](tests/integration/native.py)，使用真实宿主和模块自己的 PostgreSQL，验证首次启动、管理员设置、合成 WAV 上传、记录编辑、异常退出、卸载重装后身份与数据恢复。临时环境会销毁，不用于留存文件。
+[数据库验收](tests/integration/server.py)用合成材料运行全套 `unittest`。它创建临时集群，只监听私有 Unix Socket，不连接已有实例。每个用例独立建库、用完即回收，验收结束后停止集群并清理临时目录。另需运行[原生安装验收](tests/integration/native.py)，使用真实宿主和模块自己的 PostgreSQL，验证首次启动、管理员设置、合成 WAV 上传、记录编辑、异常退出、卸载重装后身份与数据恢复。临时环境会销毁，不用于留存文件。
 
 ### 真实 Tenon 验收
 

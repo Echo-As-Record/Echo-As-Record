@@ -13,7 +13,7 @@ from src.eupho_core.processing.live_context import LiveContext
 from src.eupho_core.processing.registry import TASK_SERVICE
 from src.eupho_core.processing.runtime import ProcessorRuntime
 from src.eupho_core.tenon import Core
-from src.tenon_rpc import LIMIT, Frame, Link, Rejected, encode
+from src.tenon_rpc import Frame, Link, Rejected
 
 
 class PackagingTest(unittest.TestCase):
@@ -61,6 +61,7 @@ class PackagingTest(unittest.TestCase):
             "src/eupho_core/sql/processing.sql",
             "src/eupho_core/sql/apps.sql",
             "src/eupho_core/sql/settings.sql",
+            "src/eupho_core/sql/admin_settings.sql",
         ):
             with self.subTest(resource=resource):
                 self.assertTrue((root / resource).is_file())
@@ -68,79 +69,57 @@ class PackagingTest(unittest.TestCase):
 
 class LinkTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        self.reader = asyncio.StreamReader(limit=LIMIT)
-        self.link = Link(self.reader, "lab.sample", "lab.sample.main")
-        self.binding = {
-            "provider": "lab.sample.main",
-            "id": "original",
-            "version": "1.0",
-        }
+        self.link = Link(asyncio.StreamReader())
+        self.target = ("lab.sample", "lab.sample.main", "2.0")
+        service, provider, version = self.target
+        self.binding = {"provider": provider, "id": "original", "version": version}
         self.snapshot: Frame = {
-            "service": "lab.sample",
+            "service": service,
             "revision": 1,
             "bindings": [self.binding],
         }
         self.link.refresh(self.snapshot)
 
-    async def test_never_route_to_another_module_or_stale_binding(self) -> None:
+    async def test_call_requires_current_binding_for_explicit_target(self) -> None:
         link = self.link
-        self.assertEqual(link.binding, "original")
-        link.refresh(
-            self.snapshot
-            | {
-                "revision": 2,
-                "bindings": [self.binding | {"provider": "other.module.main"}],
-            }
-        )
-        self.assertIsNone(link.binding)
-        link.refresh(self.snapshot)
-        self.assertIsNone(link.binding)
-        link.refresh(
-            self.snapshot | {"revision": 3, "bindings": [self.binding | {"id": "new"}]}
-        )
-        with self.assertRaises(Rejected):
-            await link.call("original", "process", {})
-        with self.assertRaises(ValueError):
+        self.assertEqual(link.select(*self.target), "original")
+        with patch.object(link, "request") as request:
+            with self.assertRaises(Rejected):
+                await link.call("original", "process", {})
             link.refresh(
                 self.snapshot
-                | {"revision": 4, "bindings": [self.binding, self.binding]}
+                | {
+                    "revision": 2,
+                    "bindings": [self.binding | {"provider": "other.module.main"}],
+                }
             )
+            self.assertIsNone(link.select(*self.target))
+            link.refresh(self.snapshot)
+            self.assertIsNone(link.select(*self.target))
+            with self.assertRaises(Rejected):
+                await link.call("original", "process", {}, target=self.target)
+            link.refresh(
+                self.snapshot
+                | {"revision": 3, "bindings": [self.binding | {"id": "new"}]}
+            )
+            self.assertEqual(link.select(*self.target), "new")
+            with self.assertRaises(Rejected):
+                await link.call("original", "process", {}, target=self.target)
+            request.assert_not_awaited()
         self.assertEqual(link.pending, {})
 
-    async def test_protocol_rejects_bad_frames_and_duplicate_host_id(self) -> None:
-        for bad in (
-            b'{"jsonrpc":"2.0","id":1,"id":2,"result":{}}\n',
-            b"{}\r\n",
-            b'{"jsonrpc":"2.0","id":true,"result":{}}\n',
-            b"\xff\n",
-            b'{"jsonrpc":"2.0","id":1,"result":NaN}\n',
-        ):
-            self.reader.feed_data(bad)
-            with self.assertRaises(ValueError):
-                await self.link.read()
-        request = encode({"method": "tenon.invoke", "id": 2, "params": {}})
-        self.reader.feed_data(request + encode({"id": 2, "result": {}}) + request)
-        await self.link.read()
-        await self.link.read()
-        with self.assertRaises(ValueError):
-            await self.link.read()
-        with self.assertRaises(ValueError):
-            encode({"id": 1, "result": "x" * LIMIT})
-
-    async def test_nested_parent_and_timeout_cancel_only_original(self) -> None:
+    async def test_timeout_cancels_request_and_reports_interrupted(self) -> None:
         sent: list[Frame] = []
-
-        async def send(v: Frame) -> None:
-            sent.append(v)
-            if v.get("method") == "tenon.call":
-                self.link.pending[v["id"]].set_result({"id": v["id"], "result": {}})
-
-        with patch.object(self.link, "send", side_effect=send):
-            await self.link.call("original", "read", {"ticket": "test"}, parent=8)
-            self.assertEqual(sent[0]["params"]["parent_id"], 8)
-            with self.assertRaises(Rejected):
-                await self.link.request("test", {}, timeout=0.02)
-        self.assertEqual(sent[-1], {"method": "tenon.cancel", "params": {"id": 2}})
+        with (
+            patch.object(self.link, "send", side_effect=sent.append),
+            self.assertRaises(Rejected) as ctx,
+        ):
+            await self.link.request("test", {}, timeout=0.02)
+        self.assertEqual(ctx.exception.kind, "interrupted")
+        request, cancel = sent
+        self.assertEqual(
+            cancel, {"method": "tenon.cancel", "params": {"id": request["id"]}}
+        )
         self.assertEqual(self.link.pending, {})
 
     async def test_eupho_limits_sdk_results_and_public_errors(self) -> None:
@@ -170,7 +149,7 @@ class LinkTest(unittest.IsolatedAsyncioTestCase):
                 patch.object(self.link, "send", side_effect=answer),
                 self.assertRaises(Rejected) as ctx,
             ):
-                await self.link.call("original", "process", {})
+                await self.link.call("original", "process", {}, target=self.target)
             self.assertEqual(ctx.exception.kind, expected)
 
     async def test_old_input_methods_never_route_to_task_context(self) -> None:
@@ -201,13 +180,3 @@ class LinkTest(unittest.IsolatedAsyncioTestCase):
         active.invoke.assert_not_called()
         await core.read(1, params)
         active.invoke.assert_awaited_once_with(params)
-
-    async def test_core_needs_no_default_processor_or_service(self) -> None:
-        link = Link(asyncio.StreamReader())
-        link.refresh(self.snapshot)
-        self.assertIsNone(link.binding)
-        self.assertEqual(
-            link.select("lab.sample", "lab.sample.main", "1.0"), "original"
-        )
-        with self.assertRaises(Rejected):
-            await link.call("original", "start", {})

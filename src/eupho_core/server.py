@@ -7,7 +7,6 @@ from pydantic import UUID7, BaseModel, Field
 from . import admin_settings
 from .auth import STORAGE_NOT_CONFIGURED, build_auth_router
 from .common import API_PREFIX, API_VERSION, SERVER_VERSION
-from .config import AuthConfig
 from .database import Database
 from .gateway.calls import Gateway
 from .http.errors import EuphoAPI, problem_responses, register_error_handlers
@@ -74,7 +73,6 @@ def live() -> HealthResponse:
 
 def create_app(
     db: Database | None,
-    auth: AuthConfig | None = None,
     gateway: Gateway | None = None,
     runtime: ProcessorRuntime | None = None,
     *,
@@ -103,7 +101,7 @@ def create_app(
     )
     # 两个前缀只复用同一套基础处理器和认证并发限制。旧前缀永远不挂载应用、授权与任务。
     data = APIRouter()
-    data.include_router(build_auth_router(auth))
+    data.include_router(build_auth_router())
     data.include_router(raw_router)
     data.include_router(record_router)
     business.include_router(data)

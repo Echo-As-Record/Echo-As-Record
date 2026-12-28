@@ -17,9 +17,6 @@ from tests.test_live_directory import provider
 
 
 class ProcessorAdmissionTest(support.DatabaseTest):
-    def setUp(self) -> None:
-        super().setUp()
-
     def test_old_probe_cannot_publish_or_leave_formats_after_binding_loss(self) -> None:
         asyncio.run(self.exercise())
 

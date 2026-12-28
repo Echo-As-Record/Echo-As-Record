@@ -6,7 +6,6 @@ from uuid import UUID, uuid7
 
 from fastapi.testclient import TestClient
 
-from src.eupho_core.config import AuthConfig
 from src.eupho_core.processing.consents import admit_processor
 from src.eupho_core.processing.live_tasks import Attempt, LiveRun, schedule
 from src.eupho_core.processing.runtime import ProcessorRuntime
@@ -43,11 +42,7 @@ class ProcessingTest(UploadCase):
             [self.run1] if self.live else []
         )
         self.client = self.enterContext(
-            TestClient(
-                create_app(
-                    self.db, AuthConfig(registration_enabled=True), runtime=runtime
-                )
-            )
+            TestClient(create_app(self.db, runtime=runtime))
         )
         self.history = (
             f"{PROCESSING}?raw_data_id={self.data['id']}&processor={NAME}&limit=1"

@@ -23,7 +23,7 @@ from src.tenon_rpc import Frame
 from tests.integration.server import postgres
 from tests.integration.source import CORE, ROOT_DIR
 from tests.integration.tenon import running
-from tests.support import new_test_database
+from tests.support import enable_registration, temporary_database
 from tests.test_auth import ACCOUNT, CREDENTIALS, bearer
 
 PREFIX = "/api/dev0-2"
@@ -131,6 +131,7 @@ def exercise(root: Path, binary: Path, dsn: str) -> None:
     db = open_database(
         StorageConfig(dsn=SecretStr(dsn), directory="files"), root, initialize=True
     )
+    enable_registration(db)
     consumer = root / "consumer"
     observer(consumer)
     source = ROOT_DIR / "tests/fixtures/description"
@@ -274,8 +275,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not __debug__ or os.getuid() == 0:
         parser.error("使用非 root 账号，且不能关闭断言")
-    with TemporaryDirectory(prefix="eupho-capabilities-") as tmp:
-        root = Path(tmp)
-        sock = root / "pg"
-        with postgres(sock):
-            exercise(root, args.tenon.resolve(strict=True), new_test_database(sock))
+    with (
+        TemporaryDirectory(prefix="eupho-capabilities-") as tmp,
+        postgres() as sock,
+        temporary_database(sock) as dsn,
+    ):
+        exercise(Path(tmp), args.tenon.resolve(strict=True), dsn)

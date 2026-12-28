@@ -54,7 +54,7 @@ mkdir -p -m 700 "$CACHE" && (cd "${PROGRAM:?}" && env -i TENON_MODULE_CACHE="$CA
 
 ## 复现
 
-使用非 root 的 Linux 开发账号、Rust 工具链、Python 3.14、uv 和本机 Docker 的 `postgres:17-alpine` 镜像。以下命令从 Eupho Server 仓库根目录执行。`HOST` 是独立、干净且已审阅的 Tenon 检出绝对路径；不要指向运行实例。
+按[数据库验收](../../README.md#先跑一次完整验收)准备非 root 的 Linux 开发环境，另需 Rust 工具链。以下命令从 Eupho Server 仓库根目录执行。`HOST` 是独立、干净且已审阅的 Tenon 检出绝对路径；不要指向运行实例。
 
 ```sh
 set -eu

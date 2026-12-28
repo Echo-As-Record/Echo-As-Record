@@ -13,9 +13,6 @@ from uuid import UUID, uuid4, uuid7
 from fastapi.testclient import TestClient
 from httpx2 import Response
 
-from src.eupho_core.auth import build_auth_router
-from src.eupho_core.config import AuthConfig
-from src.eupho_core.http.errors import EuphoAPI, register_error_handlers
 from src.eupho_core.processing.capabilities import DescribedProcessor
 from src.eupho_core.processing.consents import consent_router
 from src.eupho_core.processing.live_api import task_router
@@ -45,12 +42,8 @@ class LiveRequestTest(support.DatabaseTest):
         super().setUp()
         self.online: dict[str, tuple[DescribedProcessor, LiveRun]] = {}
         self.original = self.bind(item("first", "imu"))
-        app = EuphoAPI()
-        register_error_handlers(app)
-        app.state.database = self.db
-        app.include_router(
-            build_auth_router(AuthConfig(registration_enabled=True)), prefix=PREFIX
-        )
+        support.enable_registration(self.db)
+        app = support.auth_app(self.db)
         app.include_router(
             consent_router(lambda: {k: v[0] for k, v in self.online.items()}),
             prefix=PREFIX,

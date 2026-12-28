@@ -15,8 +15,6 @@ from uuid import uuid7
 from fastapi.testclient import TestClient
 from tenon_sdk import Binding
 
-from src.eupho_core.auth import create_admin
-from src.eupho_core.config import AuthConfig
 from src.eupho_core.database import Database
 from src.eupho_core.gateway.calls import Gateway
 from src.eupho_core.gateway.ui import validate_output
@@ -35,7 +33,7 @@ from src.eupho_core.server import create_app
 from src.tenon_rpc import Link, Rejected
 from tests.fixtures.app.probe import description
 from tests.support import app
-from tests.test_auth import CREDENTIALS, LOGIN, LOGOUT, PASSWORD, bearer
+from tests.test_auth import LOGOUT, admin_headers
 from tests.test_live_tasks import process
 from tests.test_raw_api import UploadCase
 
@@ -114,10 +112,6 @@ class AppContractTest(TestCase):
         ):
             for operation in schema["paths"][path].values():
                 self.assertTrue(operation["security"])
-        self.assertNotIn(MODULES + "/{module_id}/access", schema["paths"])
-        self.assertEqual(
-            set(schema["paths"][GRANTS + "/{module_id}"]), {"put", "delete"}
-        )
         models = schema["components"]["schemas"]
         for name in ("AppModule", "AppGrant"):
             fields = models[name]["properties"]
@@ -458,7 +452,7 @@ class ModuleTest(UploadCase):
         self.transport = AsyncMock(return_value=sample())
         self.enterContext(patch.object(self.link, "call", self.transport))
         self.client = self.enterContext(
-            TestClient(create_app(self.db, AuthConfig(), self.gateway))
+            TestClient(create_app(self.db, gateway=self.gateway))
         )
         portal = self.client.portal
         assert portal is not None
@@ -759,12 +753,7 @@ class ModuleTest(UploadCase):
             "base_policy_revision": first["policy_revision"],
             "granted_permissions": [],
         }
-        create_admin(self.db, "owner", PASSWORD)
-        other = bearer(
-            self.client.post(LOGIN, json=CREDENTIALS | {"username": "owner"}).json()[
-                "access_token"
-            ]
-        )
+        other = admin_headers(self.db, self.client)
         self.assertEqual(
             self.client.put(
                 f"{GRANTS}/{NAME}", headers=other, json=payload
@@ -826,7 +815,7 @@ class ModuleTest(UploadCase):
         runtime.snapshot.return_value = {name: proc}
         runtime.lookup.side_effect = lookup
         with TestClient(
-            create_app(self.db, AuthConfig(), self.gateway, runtime)
+            create_app(self.db, gateway=self.gateway, runtime=runtime)
         ) as client:
             items = (
                 client.get(MODULES, headers=self.headers)

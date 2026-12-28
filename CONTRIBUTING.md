@@ -100,7 +100,7 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/eupho-openapi-$(date +%Y%
 
    如需自动修复，依次执行 `uv run --locked ruff check --fix .` 和 `uv run --locked ruff format .`，复核改动后重新验收。
 
-2. 涉及存储、会话或上传时，在 Linux 本机运行 `uv run --locked python -m tests.integration.server`。前面的 `unittest` 在没有测试数据库时会跳过集成用例，不算数据库验收。不要把 `EUPHO_TEST_SOCKET` 指向现有实例。[完整验收](tests/integration/server.py)自行创建和清理无网络 PostgreSQL 容器和临时原件目录；[账号测试](tests/test_auth.py)、[原件测试](tests/test_raw_api.py)覆盖并发、冲突、故障和隔离。进程重启不等于断电或备份恢复演练。
+2. 涉及存储、会话或上传时，在 Linux 本机运行 `uv run --locked python -m tests.integration.server`。前面的 `unittest` 在没有测试数据库时会跳过集成用例，不算数据库验收。不要把 `EUPHO_TEST_SOCKET` 指向现有实例。[数据库验收](README.md#先跑一次完整验收)和 `capabilities` 复用 [Core 的 PostgreSQL 进程管理](src/eupho_core/cluster.py)，分别创建和清理临时集群。只用 `postgres` 引导和建库，业务连接使用无建库权限的 `eupho` 角色。可选的 `EUPHO_TEST_SEED` 仅指向受信下载缓存根（`postgresql/` 下的发行归档，宿主联调还需 `uv-cache/`），不复用集群或已展开的程序。[账号测试](tests/test_auth.py)、[原件测试](tests/test_raw_api.py)覆盖并发、冲突、故障和隔离。进程重启不等于断电或备份恢复演练。
 3. 若涉及 Tenon，另按[宿主验收说明](docs/development/tenon.md#复现)验证源码安装并运行六项联调，复核独立进程、反向 RPC、停用及重启。基础 `tests.integration.server` 不运行这些验收。
 4. 如果修改了接口，按[跨端接口契约](Eupho-Engineering-Standard.md#跨端接口契约)核对自动生成的文档和实际行为。字段类型无法表达的规则（如超时后能否重试）写在接口说明中。
 5. 按[提交与审核](Eupho-Engineering-Standard.md#提交与审核)整理 PR，附上本次验收结果。

@@ -23,7 +23,6 @@ from pydantic import (
 )
 
 from .common import Identifier, Timestamp, UserID
-from .config import AuthConfig
 from .database import Database
 from .http.errors import (
     BAD_REQUEST,
@@ -160,13 +159,6 @@ def initialize_admin(
     return user
 
 
-def create_admin(db: Database, username: str, password: str) -> User:
-    """供测试在独立数据库中创建首位管理员。"""
-    prepared = prepare_admin(username, password)
-    with db.connect() as conn:
-        return initialize_admin(conn, *prepared)
-
-
 def _authenticate(db: Database, data: Credentials) -> User:
     with db.connect() as conn:
         row = conn.execute(
@@ -252,8 +244,7 @@ def current_user(
 CurrentUser = Annotated[User, Depends(current_user)]
 
 
-def build_auth_router(config: AuthConfig | None = None) -> APIRouter:
-    """正式请求使用入口读取的实例快照；显式传入 config 仅用于隔离测试。"""
+def build_auth_router() -> APIRouter:
     router = APIRouter(tags=["账号与会话"])
     # 注册与登录共用两个名额，限制 Argon2 的并发内存开销。
     slots = BoundedSemaphore(2)
@@ -289,7 +280,7 @@ def build_auth_router(config: AuthConfig | None = None) -> APIRouter:
 
         注册与登录共享两个密码处理名额。并发已满时返回 429，遵守 Retry-After。
         """
-        settings = config if config is not None else request.state.admin_settings
+        settings = request.state.admin_settings
         if not settings.registration_enabled:
             raise ApiError(REGISTRATION_DISABLED)
         with password_slot():
@@ -311,7 +302,7 @@ def build_auth_router(config: AuthConfig | None = None) -> APIRouter:
 
         会话有效期取请求开始时的实例设置，之后固定。注册与登录共享两个密码处理名额。并发已满时返回 429，遵守 Retry-After。
         """
-        settings = config if config is not None else request.state.admin_settings
+        settings = request.state.admin_settings
         with password_slot():
             user = _authenticate(db, data)
         response.headers["Cache-Control"] = "no-store"
