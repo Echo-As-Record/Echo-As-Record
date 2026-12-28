@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 import httpx2
 from tenon_sdk import Frame
 
-from tests.integration.app import access, envelope, page_for, post
+from tests.integration.app import access, page_for
 from tests.integration.server import processor_access
 from tests.integration.source import CORE, install_core
 from tests.integration.tenon import API, account, initialize, running
@@ -46,7 +46,10 @@ def targets(manifest: Frame) -> list[Target]:
         if len(roles) != 1 or name == CORE:
             raise ValueError(f"{name}: 角色冲突或身份保留")
         service = roles.pop()
-        if service == "eupho.collector" or "2.0" not in provides[service]:
+        if service == "eupho.collector" or not any(
+            v.startswith("3." if service == "eupho.app" else "2.")
+            for v in provides[service]
+        ):
             raise ValueError(f"{name}: 不支持的角色或服务版本")
         role = service.split(".")[1]
         reverse = "eupho.task_context" if role == "processor" else "eupho.context"
@@ -60,8 +63,8 @@ def targets(manifest: Frame) -> list[Target]:
         version = "4.0" if role == "processor" else "3.0"
         if dependency is not None and dependency["version"] != version:
             raise ValueError(f"{name}: {reverse} 应要求 {version}")
-        if role == "processor" and module.get("pipe") is not True:
-            raise ValueError(f"{name}: 处理器须声明 pipe = true")
+        if module.get("pipe") is not True:
+            raise ValueError(f"{name}: 模块须声明 pipe = true")
         result.append(
             Target(
                 name,
@@ -164,15 +167,9 @@ def check_app(c: httpx2.Client, entry: Frame, allow_records: bool) -> None:
     if not set(grants) <= set(entry["requested_permissions"]):
         raise ValueError("不能授予未声明的记录读取权限")
     entry = access(c, entry, True, grants)
-    page = page_for(c, entry)
-    values = {
-        "view.date": "2026-01-01",
-        "view.start_date": "2026-01-01",
-        "view.end_date": "2026-01-02",
-    }
-    for slot in ("index", "load"):
-        post(c, envelope(entry, page, slot, values))
-    print("App 已准入，默认页面、index、load 通过；未调用写操作。")
+    for key in entry["frontend"]:
+        page_for(c, entry, key)
+    print("App 已准入，前端归档长度及摘要一致；未执行页面或业务方法。")
 
 
 def exercise(

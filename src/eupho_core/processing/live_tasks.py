@@ -1,4 +1,4 @@
-"""dev0-2 的收件与领取。只在单一 Core 写者下使用，不保存宿主绑定或安装身份。"""
+"""dev0-3 的收件与领取。只在单一 Core 写者下使用，不保存宿主绑定或安装身份。"""
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field

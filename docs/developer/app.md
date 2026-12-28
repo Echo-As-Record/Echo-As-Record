@@ -1,80 +1,66 @@
-# 编辑清单与读取记录
+# 从空应用到只读本人记录
 
-先问：数据是应用自己保存的，还是要从 Core 中读取？随手清单只编辑私有文档，不申请记录权限。每日记录统计虽然没有写按钮，却要申请读取记录的授权。两者都提供 `eupho.app` 2.0。
+先用[空模板](getting-started.md)验证启动和交付。要让用户真正读到数据，对照单独的 **Eupho Records**。它是本教程唯一的 WebView 业务示例，不需要把处理器或旧应用装进模板。
 
-## 保存一张清单
+## 取得 Records
 
-[取得模板](getting-started.md#取得模板)后，在模板根目录运行下面的代码。它直接调用随手清单的业务层，在内存中模拟两名编辑者，既不启动宿主，也不打开已有数据库。
+在空模板之外的新目录，用[版本表](versions.md)中的 `RECORDS_REV` 取得已审阅的完整提交。先在 Linux 上用合成用户测试，不需要任何登录凭据：
 
 ```bash
-python3 -ISB - <<'PY'
-import sys
-from contextlib import closing
-from pathlib import Path
-
-sys.path.insert(0, str(Path('modules/daylist').resolve()))
-from daylist import Problem, execute, open_store
-
-
-def uid(n):
-    return f'019b0000-0000-7000-8000-{n:012d}'
-
-
-with closing(open_store(':memory:')) as db:
-    day = {'date': '2026-12-25'}
-    first = dict(day, id=uid(1), base_revision=None, request_id=uid(2),
-                 items=[{'id': uid(3), 'text': '纸笔'}])
-    a = execute(db, 'alpha', 'save', first)
-    update = dict(first, base_revision=a['revision'], request_id=uid(4),
-                  items=[{'id': uid(3), 'text': '纸笔和地图'}])
-    b = execute(db, 'alpha', 'save', update)
-    assert execute(db, 'alpha', 'save', update) == b
-    try:
-        execute(db, 'alpha', 'save', dict(update, request_id=uid(5), items=[]))
-    except Problem as exc:
-        assert str(exc) == 'revision-conflict'
-        print(exc)
-    else:
-        raise AssertionError('旧修订不应覆盖新文档')
-    assert execute(db, 'beta', 'load', day) == {'sheet': None}
-    print(execute(db, 'alpha', 'load', day)['sheet']['items'][0]['text'])
-PY
+git clone https://github.com/eupho-project/eupho-records.git records
+git -C records fetch origin "${RECORDS_REV:?请设置 Records 的完整提交}"
+git -C records checkout --detach "$RECORDS_REV"
+cd records
+RECORDS="$PWD"
+uv sync --locked --no-dev --no-install-project
+.venv/bin/python -B -W error -m unittest discover -s tests -v
 ```
 
-应依次打印 `revision-conflict` 和 `纸笔和地图`。这里的 `alpha`、`beta` 和固定 UUID 只是本地测试向量。真实调用中由 Core 提供不透明的 `subject`，客户端为新文档、条目和独立写请求生成不同的 UUIDv7。不要让业务输入指定账号或分区。
+`tests/test_records.py` 验证筛选与返回字段，`tests/test_module.py` 用真实 SDK、合成 Tenon 帧和本地管道验证交付与并发。只想体验阅读界面，可直接[构建离线预览](ui.md#先看真实界面)。
+
+## 在两个包中找出差异
+
+| 检查位置 | 空模板 `example.blank.main` | Records `eupho.records.main` |
+| --- | --- | --- |
+| `package.toml` | 提供 `eupho.app` 3.0，启用 Pipe | 在左侧基础上，必需 `eupho.context` 3.0 |
+| `main.py` 的 `describe` 结果 | 一个 `default` 入口，`exports: {}` | 一个 `default` 入口，只导出 `browse` |
+| `call` | 拒绝业务调用 | 核对方法、分区和本次上下文，调用 `records.py` |
+| 个人设置与存储 | 无 | 无；不在本地保存用户记录 |
+
+两个包都有服务端入口。`get_frontend` 交付的是静态文件，不是某个用户的首页数据。Core 创建 `receive` 管道，应用核对调用者、服务、版本、入口及方向后领取**写端**。先回复 `{"accepted":true}`，再异步写入已声明的 ZIP 并关闭。如果等到写完才回复，读端也在等回执时就会卡住。
+
+## 声明读取需要的权限
+
+Records 的 `describe` 除了 `frontend`，还包含下面两个字段：
+
+```json
+{
+  "exports": {"browse": {"permissions": ["records.read"]}},
+  "requested_permissions": ["records.read"]
+}
+```
+
+顶层列出应用可能申请的权限，方法声明这次操作需要什么。管理员允许 Records 消费 `eupho.context`，并不等于某个用户已授权。用户可先启用应用而不允许读取，此时仍可加载静态页面，`browse` 请求会在交付前被拒绝。`records.read` 覆盖本人记录，包括未来类型；日期是筛选条件，**不是授权边界**，也不授予原件访问、编辑或外发能力。
 
 ## 从页面追到业务函数
 
-[页面](https://github.com/eupho-project/eupho-package-template/blob/dev/modules/daylist/page.json)把操作槽映射到逻辑方法。[入口](https://github.com/eupho-project/eupho-package-template/blob/dev/modules/daylist/main.py)从这份映射构造 `exports`，核对调用者、方法与参数后，再把 `subject`、操作槽和 `input` 传给 [execute](https://github.com/eupho-project/eupho-package-template/blob/dev/modules/daylist/daylist.py)。下表是清单应用自己的约定，不是所有应用的通用数据结构。
+1. `web/reader.js` 调用 `window.eupho.call('browse', params)`。宿主补全目标应用和契约修订。页面不接触 Bearer、Core 地址或 Tenon 绑定。
+2. Core 检查启用状态、方法和授权，以 `call({subject, method, input, user_context})` 交付。`subject` 只标识这个账号在本 App 的分区。业务参数原样放入 `input`，绝不合并到外层；Records 拒绝额外的身份、权限、页大小和文件参数。
+3. `main.py` 核对 `tenon.invoke` 的来者是 `eupho.core.main` 且实例有效。它从当前 `eupho.context` 绑定中选择 Core，把本次请求编号和短期 `user_context` 传给 `records.py` 的 `browse`。SDK 的 `peer.call(..., parent=parent_id)` 在线上写入 `params.parent_id`；值是原 `tenon.invoke` 编号，不是新回调编号、账号或页面请求号。
+4. 每次 `read_records` 都由 Core 重新核验。必须在父调用返回前完成，不能在下一页复用上下文，也不能在换绑时改投其他实例。只投影 `id`、`type`、`content`、`started_at`、`ended_at`，不透传结构化内容、句柄或内部错误。
 
-| 页面槽 → 方法 | 输入 | 成功返回的业务对象 |
-| --- | --- | --- |
-| `index` → `days` | `start_date`、`end_date`，左闭右开，1–31 天 | `days` 为有文档的日期，升序且不重复 |
-| `load` → `read` | `date` | `{"sheet":null}` 或 `sheet` 中的整张清单 |
-| `save` → `put` | `date`、`id`、`base_revision`、`items`、`request_id` | 保存后的整张清单，不再包一层 `sheet` |
-| `delete` → `remove` | 同上但不含 `items`，必须有已有修订 | `{"deleted":true}` |
+空页的成功回执为 `{"status":200,"body":{"items":[],"next_cursor":null}}`。前端 Promise 直接得到 `body`。业务拒绝走独立分支，例如 `{"error":{"code":"invalid-input","message":"查询范围或游标无效"}}`；不要把拒绝或坏页解释为成功零条。
 
-清单以用户选定的日历日期为准。每次保存完整有序列表，最多 100 项，条目由唯一 `id` 和 1–512 个字符的非空白 `text` 组成。调整顺序不换条目 ID。空列表仍是一份文档，删除文档和停用应用也不是同一个操作。
+## 验证两个人不会串页
 
-## 旧修订、重放与未知结果
+在 Records 根目录单独运行下面的测试：
 
-同一个分区内，清单把写入和回执放在同一 SQLite 事务中。先查请求回执，再比较文档修订。相同请求重放可还原当时的响应，不会把最新文档改回旧版。这是应用实现的保证，不是网关为所有模块提供的保证。
+```bash
+.venv/bin/python -B -m unittest discover -s tests -p test_module.py -v
+```
 
-| 情况 | 下一步 |
-| --- | --- |
-| `409 revision-conflict` | 另一端可能已保存，保留草稿，读回最新内容后由用户决定 |
-| `409 request-conflict` | 同一请求 ID 被用在不同参数上；核对原请求，不换号盲发 |
-| 超时、断线、会话失效或换绑 | 未收到成功响应不等于未写入。核对身份、目录和授权，仍可访问时先读回 |
-| 授权表单 `409 policy-conflict` | 重读对应策略，重新确认，不能当作清单修订冲突 |
+找到 `test_two_users_reversed_replies`：两个合成用户先后发起请求，模拟 Core 先回答第二个。分别检查回调中的父编号、短期上下文及对应结果。再看取消、撤权和换绑用例。不要把当前用户、上一页或当前授权保存在全局变量中。
 
-Core 不会因为交付后撤权而把已准入的普通保存改判为策略冲突。授权变更不能证明应用写入成功或失败。详见[应用调用及按需询问](../../API-Standard.md#应用调用及按需询问)。
+如果自己的 App 还要写数据，分区键应来自可信 `subject`。业务对象 ID、冲突检测、幂等、草稿和写入确认由应用设计；超时不能证明没有写入，不要盲目重放。它们不是 Records 的导出，也不是所有页面必须携带的字段。
 
-## 按日统计本人记录
-
-[统计应用](https://github.com/eupho-project/eupho-package-template/tree/dev/modules/record_count)还消费 `eupho.context` 3.0。应用在 `requested_permissions` 列出 `records.read`，两个读取方法 `days`、`read` 分别在 `needs.permissions` 声明它。用户可以先不授予记录访问权限。`records.read` 覆盖本人全部记录及未来类型，不能将查询筛选条件描述成授权边界。
-
-当方法已获准，Core 在本次 `call` 里附上 `user_context`。使用它调用 `read_records`，把当前 `tenon.invoke` 编号放在派生 `tenon.call` 的 `params.parent_id`，不要填业务 `request_id`。调用结束后不能复用句柄。与处理器接手后独立回调不同，普通应用要在父调用返回前完成查询。
-
-模板按 UTC 日、`time_match=starts_in` 查询。一条 23:50 开始、次日 00:20 结束的记录只计入开始日。每页最多 20 条，保留原筛选条件并回传游标，直到 `next_cursor` 为 `null`。发生拒绝、坏页、游标循环或超时，不返回部分统计或伪造零条。每次受保护读取都重新核验资格。
-
-[用个人设置切换明细](settings.md) · [声明式页面](ui.md) · [应用服务和回调契约](../development/apps.md)
+[WebView 页面和 Bridge](ui.md) · [标准服务与回调契约](../development/apps.md) · [安装与分层验收](testing.md)

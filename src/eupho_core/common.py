@@ -7,8 +7,8 @@ from uuid import UUID
 
 from pydantic import UUID7, BeforeValidator, Field, PlainSerializer, WithJsonSchema
 
-SERVER_VERSION = "0.15.0"
-API_VERSION = "dev0-2"
+SERVER_VERSION = "0.16.0"
+API_VERSION = "dev0-3"
 API_PREFIX = f"/api/{API_VERSION}"
 
 UserID = Annotated[int, Field(strict=True, ge=1, le=2**63 - 1)]

@@ -53,6 +53,8 @@ class ModuleCheckerTests(TestCase):
     def test_role_and_compatibility(self) -> None:
         for provides in (
             {"example.app": ["2.0"]},
+            {"eupho.app": ["2.0"]},
+            {"eupho.app": ["3.0"]},
             {"example.processor": ["2.0"]},
             {"eupho.processor": ["1.0"]},
             {"eupho.app": ["2.0"], "eupho.processor": ["2.0"]},
@@ -67,7 +69,7 @@ class ModuleCheckerTests(TestCase):
                     }
                 )
 
-    def test_only_processors_require_pipe_and_task_context_four(self) -> None:
+    def test_app_and_processor_require_pipe_and_distinct_contexts(self) -> None:
         for pipe, version in ((False, "4.0"), (True, "3.0")):
             with (
                 self.subTest(pipe=pipe, version=version),
@@ -98,7 +100,8 @@ class ModuleCheckerTests(TestCase):
                     "modules": [
                         {
                             "id": "main",
-                            "provides": {"eupho.app": ["2.0"]},
+                            "pipe": True,
+                            "provides": {"eupho.app": ["3.0"]},
                             "requires": [
                                 {"service": "eupho.context", "version": "3.0"}
                             ],
@@ -110,7 +113,7 @@ class ModuleCheckerTests(TestCase):
         )
 
     def test_source_startup_budget_is_per_module(self) -> None:
-        app = {"provides": {"eupho.app": ["2.0"]}}
+        app = {"pipe": True, "provides": {"eupho.app": ["3.0"]}}
         first, second = check.targets(
             {
                 "package": {"namespace": "lab", "id": "test"},

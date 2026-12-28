@@ -1,39 +1,42 @@
-"""仅供临时宿主验收：按主体保存一个测试标记，跨两次调用探测临时资格。"""
+"""仅供隔离验收：受控读取、私有标记、合成 Blob 与故障注入。"""
 
 import asyncio
-import json
+import base64
+import hashlib
+import io
 import os
 import tomllib
+import zipfile
 from pathlib import Path
 
-from tenon_sdk import Frame, RpcError, ServiceError, Session
-
-# 与合成 IMU 样本配对的固定窗口，不在探针中实现日期或文档逻辑。
-WINDOW = {"start": "2026-12-17T00:00:00Z", "end": "2026-12-18T00:00:00Z"}
+from tenon_sdk import Frame, Pipe, ServiceError, Session
 
 
-def description(page: Frame) -> Frame:
+def bundle() -> bytes:
+    raw = io.BytesIO()
+    with zipfile.ZipFile(raw, "w") as z:
+        z.writestr(
+            zipfile.ZipInfo("index.html"), b"<!doctype html><title>Probe</title>"
+        )
+    return raw.getvalue()
+
+
+def metadata(data: bytes) -> Frame:
+    return {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def description() -> Frame:
     return {
-        "pages": {"default": page},
+        "frontend": {"default": {"runtime": "1.0", **metadata(bundle())}},
         "requested_permissions": ["records.read"],
         "egress_scopes": [],
-        "exports": [
-            {
-                "service": page["calls"]["index"]["service"],
-                "version": "1.0",
-                "methods": ["scan", "get", "mark", "defer"],
-                "slots": {
-                    "scan": "index",
-                    "get": "load",
-                    "mark": "save",
-                    "defer": "generate",
-                },
-                "needs": {
-                    "scan": {"permissions": ["records.read"]},
-                    "defer": {"permissions": ["records.read"]},
-                },
-            }
-        ],
+        "exports": {
+            "scan": {"permissions": ["records.read"]},
+            "get": {},
+            "mark": {},
+            "blob": {},
+            "defer": {"permissions": ["records.read"]},
+        },
     }
 
 
@@ -41,11 +44,18 @@ async def main() -> None:
     peer = await Session.stdio()
     manifest = tomllib.loads(Path("package.toml").read_text())
     module = f"lab.{manifest['package']['id']}.main"
-    app = description(json.loads(Path("probe.page.json").read_bytes()))
-    pending: dict[str, Frame] = {}
+    app = description()
+    writers: set[asyncio.Task[None]] = set()
 
     async def start(config: Frame) -> None:
         assert not config and peer.snapshot("eupho.context") is not None
+
+    async def write(pipe: Pipe, data: bytes) -> None:
+        with pipe:
+            try:
+                await pipe.write(data)
+            except BrokenPipeError:
+                pass
 
     async def invoke(i: int, params: Frame) -> Frame:
         binding = peer.select("eupho.context", "eupho.core.main", "3.0")
@@ -55,73 +65,93 @@ async def main() -> None:
             or params["caller"]["module"] != "eupho.core.main"
             or not params["caller"]["instance"]
             or params["service"] != "eupho.app"
-            or params["version"] != "2.0"
+            or params["version"] != "3.0"
         ):
             raise ServiceError("permission-denied")
+
+        async def endpoint(pipe_id: str, direction: str) -> Pipe:
+            return await peer.accept_pipe(
+                pipe_id,
+                caller=params["caller"],
+                service=params["service"],
+                version=params["version"],
+                direction=direction,
+            )
+
+        def deliver(pipe: Pipe, data: bytes) -> None:
+            job = asyncio.create_task(write(pipe, data))
+            writers.add(job)
+            job.add_done_callback(writers.discard)
+
         if params["method"] == "describe" and envelope == {}:
             return app
-        export = app["exports"][0]
+        if params["method"] == "get_frontend" and envelope["entry"] == "default":
+            deliver(await endpoint(envelope["pipe_id"], "receive"), bundle())
+            return {"accepted": True}
         method = envelope.get("method")
-        if (
-            params["method"] != "call"
-            or envelope.get("service") != export["service"]
-            or envelope.get("version") != export["version"]
-            or method not in export["methods"]
-        ):
+        if params["method"] != "call" or method not in app["exports"]:
             raise ServiceError("permission-denied")
-        fields = {"input", "subject", "service", "version", "method"}
-        context: Frame = {}
-        if method in ("scan", "defer"):
-            fields.add("user_context")
-            context["user_context"] = envelope["user_context"]
-        assert set(envelope) == fields
         args, subject = envelope["input"], envelope["subject"]
         marker = Path(peer.resources["data"]) / subject
+        if method == "blob":
+            content = b"probe"
+            mime = "application/octet-stream"
+            if args.get("png"):
+                content = base64.b64decode(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQTPEGAAFiAMkwh4g2AAAAAElFTkSuQmCC"
+                )
+                mime = "image/png"
+            if source := envelope.get("input_file"):
+                body = bytearray()
+                with await endpoint(source["pipe_id"], "send") as reader:
+                    while chunk := await reader.read(65536):
+                        body.extend(chunk)
+                content = bytes(body)
+                assert (
+                    source["size"] == len(content)
+                    and source["sha256"] == hashlib.sha256(content).hexdigest()
+                )
+            if "output_file" not in envelope:
+                return {"status": 200, "body": metadata(content)}
+            writer = await endpoint(envelope["output_file"]["pipe_id"], "receive")
+            deliver(writer, content[:-1] if args.get("truncate") else content)
+            return {
+                "status": 200,
+                "file": {"media_type": mime, **metadata(content)},
+            }
+        fields = {"input", "subject", "method"}
+        if method in ("scan", "defer"):
+            fields.add("user_context")
+        assert set(envelope) == fields
         if method == "mark":
             marker.write_text(args["request_id"])
             return {"status": 200, "body": {"echo": args}}
         if method == "defer":
-            task = {"task_id": args["request_id"]}
-            grant = await peer.call(
-                binding, "begin_task", context | task | WINDOW, parent=i
+            return {"status": 202, "body": {"pending": True}}
+        if method == "scan":
+            records = await peer.call(
+                binding,
+                "read_records",
+                {"user_context": envelope["user_context"], "filter": {}},
+                parent=i,
             )
-            pending[subject] = task | {"user_context": grant["task_context"]}
-            return {"status": 202, "body": task}
-        command = args.get("command")
-        if method == "scan" or command == "finish":
-            auth = pending.pop(subject) if command == "finish" else context
-            try:
-                records = await peer.call(
-                    binding, "read_records", auth | {"filter": WINDOW}, parent=i
-                )
-                if command == "finish":
-                    assert await peer.call(binding, "end_task", auth, parent=i) == {
-                        "accepted": True
-                    }
-            except RpcError as exc:
-                if exc.kind != "permission-denied":
-                    raise
-                if command == "finish":
-                    await peer.call(binding, "release_task", auth, parent=i)
-                raise ServiceError("permission-denied") from None
             assert all("user_id" not in row for row in records["items"])
             return {
                 "status": 200,
                 "body": {"ids": [row["id"] for row in records["items"]]},
             }
         assert method == "get"
-        if command == "crash":
+        if args.get("command") == "crash":
             os._exit(3)
-        if command == "conflict":
-            raise ServiceError("revision-conflict")
-        if command == "leak":
+        if args.get("command") == "conflict":
+            return {"error": {"code": "stale-marker", "message": "内容已变化"}}
+        if args.get("command") == "leak":
             return {"status": 200, "body": {"echo": subject}}
         return {
             "status": 200,
             "body": {
                 "provider": module,
                 "marker": marker.read_text() if marker.exists() else None,
-                "pending": subject in pending,
             },
         }
 

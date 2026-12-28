@@ -24,7 +24,7 @@ from tests.test_auth import ACCOUNT, CREDENTIALS, bearer
 from tests.test_raw_api import capture
 
 PROCESSOR = "lab.sample.main"
-API = "/api/dev0-2"
+API = "/api/dev0-3"
 SERVICE = "eupho.processor"
 
 
@@ -224,7 +224,7 @@ def exercise(cli: list[str], port: int, instance: str) -> None:
             host.wait(PROCESSOR, "Ready")
             info = client.get("/info").raise_for_status().json()
             assert info["instance_id"] == instance and info["mode"] == "normal"
-            assert info["api_versions"] == ["dev0-2"]
+            assert info["api_versions"] == ["dev0-3"]
             session = account(client, "alice")
             wait_module(client, PROCESSOR, online=False)
             payload = b"[2,3,5]"

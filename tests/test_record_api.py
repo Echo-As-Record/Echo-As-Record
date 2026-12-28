@@ -17,7 +17,7 @@ from tests.test_auth import admin_headers
 from tests.test_raw_api import ROOT as RAW
 from tests.test_raw_api import SAMPLE, UploadCase
 
-ROOT = "/api/dev0-2/records"
+ROOT = "/api/dev0-3/records"
 
 
 class RecordContractTest(TestCase):

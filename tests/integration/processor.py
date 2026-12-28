@@ -190,7 +190,7 @@ def scenario(binary: Path, root: Path) -> None:
                     host.wait(key, "Ready")
                 info = c.get("/info").raise_for_status().json()
                 assert info["instance_id"] == instance and info["api_versions"] == [
-                    "dev0-2"
+                    "dev0-3"
                 ]
                 account(c, "alpha")
                 account(other, "beta")

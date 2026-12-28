@@ -8,6 +8,7 @@ version = "1.0.0"
 id = "main"
 name = "网关探针"
 version = "1.0.0"
+pipe = true
 protocol = "1.0"
 command = ["./run"]
 
@@ -17,4 +18,4 @@ version = "3.0"
 optional = false
 
 [modules.provides]
-"eupho.app" = ["2.0"]
+"eupho.app" = ["3.0"]

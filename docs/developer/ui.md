@@ -1,60 +1,107 @@
-# 声明式页面：从日期到保存
+# WebView 页面与 JavaScript Bridge
 
-应用交付 JSON，客户端渲染内置组件。页面声明可用操作和数据来源，不能运行应用下发的脚本。以[随手清单的完整页面](https://github.com/eupho-project/eupho-package-template/blob/dev/modules/daylist/page.json)为例，先沿着一次保存追踪数据，再看只读统计为什么不需要草稿。
+这篇教程从页面作者的角度解释如何使用 `window.eupho`。**客户端契约仍是候选**：以下代码对应配套开发分支和离线模拟环境，不表示已在 Desktop、Phone 上线或完成真机验证。服务端准入成功也不等于页面已渲染。
 
-## 读懂一个页面
+## 先看真实界面
 
-`describe` 返回的 `pages.default` 是完整页面对象，不是文件名。当前模板使用 `schema_version: 1` 和 `type: "Page"`。入口把页面中的 `calls` 汇总为 `exports`，Core 同时校验页面结构和方法映射。
+在[Records 源码根](app.md#取得-records)执行：
 
-| 部分 | 清单中的例子 | 容易混淆的地方 |
-| --- | --- | --- |
-| `filters` | `DatePicker` 绑定 `view.date` | `data.index.days` 是有内容的日期标记，不是当前选择 |
-| `document` | `source = data.load.sheet`、`list_field = items` | `load` 的业务对象必须能按这一层级取值 |
-| `content` | `Section` 放一个 `List`，每项以 `id` 为键 | 列表顺序会变化，不能把下标当成条目身份 |
-| `read` / `edit` | `Text` 和 `TextField` 都绑定 `item.text` | 读写字段要配对；条目 ID 不能当成可编辑字段 |
-| `actions` | `edit`、`discard`、`save`、`delete` | 编辑和放弃是本地动作，不需要同名 RPC |
-| `calls` | `index`、`load`、`save`、`delete` | 槽位名由页面协议约定，业务方法名由应用定义 |
+```bash
+python3 -B preview/build.py
+```
 
-## 为什么有 `draft.items` 和 `draft.list` 两种写法
+用浏览器打开 `dist/Eupho-Records.html`，试试「今天」、选择日期、展开全文、加载更早的记录和刷新。它把真实页面和 12 条合成记录打成单文件，**只用于预览**。对照打开 `web/index.html`，在没有宿主的浏览器里应提示从 Eupho 打开，不应显示示例记录或尝试联网。
 
-客户端读取 `sheet`，进入编辑时建立草稿。列表绑定 `draft.items`，其中 `items` 对应 `document.list_field`。下面是清单的 `calls.save` 片段：
+## 交付一个入口
 
-```json
-{
-  "service": "example.daylist", "version": "1.0", "method": "put",
-  "arguments": {
-    "date": "view.date", "id": "draft.id",
-    "base_revision": "draft.base_revision", "items": "draft.list"
+[空模板](getting-started.md)的 `web/index.html` 用相对路径引入 `./boot.js`，脚本只有一行：
+
+```javascript
+window.eupho.ready();
+```
+
+宿主应在应用脚本之前注入 Bridge。页面完成必要初始化后通知可交互；不要等待第一批业务数据才通知。Tenon 的 `tenon.ready` 只表示服务端模块就绪。空应用没有业务方法，不能为了检查可用性试调 `hello`、`index` 或 `load`。
+
+Records 使用同一个 `default` 入口，通过 CSS 适配宽窄屏。前端 ZIP 根目录是 `index.html`，旁边是 `reader.css`、`reader.js` 和 `shore.svg`，**没有 `web/` 前缀**。不要打包 `preview/`、测试、凭据、后端或用户数据，也不要从 CDN 加载脚本和字体。若新增脚本，要同时确认它在安装白名单和 ZIP 中，且入口使用包内相对路径。
+
+## 请求某一天的两页记录
+
+在页面脚本中只调用当前应用导出的方法。以下函数展示参数和结果，实际按钮、加载状态及错误处理见 Records 的 `web/reader.js`：
+
+```javascript
+async function firstTwoPages(day) {
+  const start = new Date(day + 'T00:00:00');
+  const end = new Date(day + 'T12:00:00');
+  end.setDate(end.getDate() + 1);
+  end.setHours(0, 0, 0, 0);
+  const range = {start: start.toISOString(), end: end.toISOString()};
+  const first = await window.eupho.call('browse', range);
+  if (first.next_cursor === null) return first.items;
+  const next = await window.eupho.call('browse', {...range, cursor: first.next_cursor});
+  return [...first.items, ...next.items];
+}
+```
+
+`day` 是设备日历中选中的日期，如 `2026-03-08`。按当地连续两个零点构造左闭右开区间，不给起点直接加 24 小时。记录按开始时间倒序，跨午夜只在开始日出现。全部记录传 `{}`；翻页保留筛选条件，只加 `cursor`，不传 `limit`。这些是 **Records 的业务约定**，不是所有 App 的通用分页协议。实际界面按用户操作逐页加载，校验响应、检测重复游标并按记录 ID 去重。
+
+## 撤权后不让旧请求恢复内容
+
+页面可以同时存在上一次筛选和当前筛选的请求。下面用一个递增编号演示思路；`feed` 是列表容器，`status` 是状态元素。将事件订阅放在首次调用之前：
+
+```javascript
+const feed = document.getElementById('feed');
+const status = document.getElementById('status');
+let generation = 0;
+function clearRecords() {
+  generation++;
+  feed.replaceChildren();
+  status.textContent = '请刷新记录';
+}
+window.eupho.addEventListener('permissionchange', clearRecords);
+window.eupho.addEventListener('beforeclose', clearRecords);
+window.addEventListener('pagehide', clearRecords);
+
+async function refresh() {
+  clearRecords();
+  const current = generation;
+  status.textContent = '正在读取…';
+  try {
+    const page = await window.eupho.call('browse', {});
+    if (current !== generation) return;
+    for (const row of page.items) {
+      const p = document.createElement('p');
+      p.textContent = row.content;
+      feed.append(p);
+    }
+    status.textContent = page.items.length ? '' : '还没有记录';
+  } catch (error) {
+    if (current !== generation) return;
+    clearRecords();
+    status.textContent = error?.code === 'permission-denied' ? '请检查读取权限' : '暂时无法读取';
   }
 }
 ```
 
-`draft.list` 是保存参数时使用的固定来源名，左侧的 `items` 才是业务字段名。删除使用已加载数据的 `data.id` 和 `data.revision`。`request_id` 由客户端为独立写请求生成，不写进页面的参数映射。`subject`、`settings`、`user_context` 也不是页面可指定的参数。
+生产页面还要清理游标、去重集合和观察器。权限事件是失效提示，不是授权凭据；不要自动申请权限或重发请求。换号和销毁时宿主也必须废止原 Bridge。记录正文用 `textContent` 展示，不让用户内容变成可执行 HTML。页面不持有登录令牌，不自行访问 Core 或其他应用。
 
-## 做一次小改动
+## 让主题变化不打断阅读
 
-在模板根打开 `modules/daylist/page.json`，把 `Section.title` 从“这一天的事”改为“今天的练习”，把 `TextField.label` 从“事项”改为“练习内容”。保留 `id`、绑定、路由和动作意图。运行：
+宿主提供语义变量时直接使用；未提供时保留独立的深浅色样式。例如：
 
-```bash
-python3 -ISB -m unittest discover -s tests -p test_daylist.py -v
+```css
+:root {
+  color: var(--eupho-color-text, #202e29);
+  background: var(--eupho-color-background, #fdfcf8);
+  font-size: var(--eupho-font-size-body, 16px);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color: var(--eupho-color-text, #e8efe9);
+    background: var(--eupho-color-background, #19211f);
+  }
+}
 ```
 
-这是一次展示改动，不需要改 SQLite。页面内容变化仍会改变 `app_revision`，需要重新读取目录和资源。用[检查工具](testing.md)将 `PKG` 指向模板仓库根，重新审核整包指纹并验收清单。验证的是声明能被接纳和调用，不是实际终端排版。
+普通 DOM 会随变量变化重新排版。若有自己绘制的内容，可在 `themechange` 后重新读取变量，不必重载页面或重新查询业务。分别检查窄屏、大字、键盘焦点和深浅主题下的对比度。
 
-## 只读不是把保存按钮藏起来
-
-对照[统计应用的完整页面](https://github.com/eupho-project/eupho-package-template/blob/dev/modules/record_count/page.json)：
-
-| | 随手清单 | 每日记录统计 |
-| --- | --- | --- |
-| `requires` | `dated_list`、`editable_list`、`protected_draft` | `dated_list`、`readonly_list` |
-| `List.bind` | `draft.items` | `data.load.sheet.items` |
-| `List.operations` | `add`、`remove`、`move` | 空数组 |
-| `List.edit` 和页面 `actions` | 有编辑字段和操作 | 两者均为空数组 |
-| `calls` 与导出 | 读取、保存、删除 | 只有 `index` 和 `load` |
-
-这些能力集合对应两个纯文本模板。若读取字段使用 Markdown 或应用声明异步生成，还要满足对应的能力和语义约束。客户端不支持 `readonly_list` 时不能把统计页降级成编辑页。只读描述也不会授予读取记录的权限。
-
-## 交付前核对
-
-先提供 `default`，确有布局差异时再给 `desktop` 或 `phone`。平台版不得改变页面 ID、调用和文档绑定、编辑约束、动作条件或危险性等业务语义。以[页面 Schema](../../contracts/ui/page.schema.json)和[跨字段校验](../../src/eupho_core/gateway/ui.py)为准；合法 JSON 不一定是可用页面。
+[离线与真机验收](testing.md#验证页面与授权) · [App 服务与归档要求](../development/apps.md) · [客户端 HTTP 接口](../../API-Standard.md#功能模块与应用)

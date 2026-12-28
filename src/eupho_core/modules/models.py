@@ -4,7 +4,7 @@ from typing import Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from ..gateway.ui import validate_call
+from ..gateway.payload import validate_json
 
 Object = dict[str, Any]
 Permission = Literal[
@@ -15,12 +15,11 @@ Permission = Literal[
     "data.egress",
     "background.run",
 ]
-Slot = Literal["index", "load", "save", "delete", "generate"]
+Variant = Literal["default", "desktop", "phone"]
 Segment = r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*"
 ModuleName = Annotated[
     str, Field(pattern=rf"^{Segment}\.{Segment}\.{Segment}$", max_length=194)
 ]
-Service = Annotated[str, Field(pattern=rf"^{Segment}\.{Segment}$", max_length=129)]
 Method = Annotated[str, Field(pattern=rf"^{Segment}$", max_length=64)]
 Version = Annotated[
     str, Field(pattern=r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$", max_length=21)
@@ -70,19 +69,16 @@ class Needs(StrictModel):
     )
 
 
-class Export(StrictModel):
-    service: Service
-    version: Version
-    methods: list[Method] = Field(min_length=1, max_length=32)
-    slots: dict[Method, Slot]
-    needs: dict[Method, Needs] = Field(
-        default_factory=dict, description="按方法声明的额外能力；未声明即不需要"
-    )
+class Frontend(StrictModel):
+    runtime: Version
+    size: int = Field(gt=0, le=32 * 1024 * 1024, description="完整 ZIP 的字节数")
+    sha256: str = Field(pattern="^[0-9a-f]{64}$")
 
 
-class Variant(StrictModel):
-    schema_version: Literal[1]
-    requires: list[str]
+class AppFailure(StrictModel):
+    code: str = Field(min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9_.-]+$")
+    message: str = Field(min_length=1, max_length=1024)
+    details: object | None = None
 
 
 class AppGrant(StrictModel):
@@ -106,8 +102,8 @@ class AppModule(AppGrant):
     version: str
     description: str | None = None
     app_revision: AppRevision
-    ui: dict[str, Variant]
-    exports: list[Export]
+    frontend: dict[Variant, Frontend]
+    exports: dict[Method, Needs]
     requested_permissions: list[Permission]
     egress_scopes: list[Scope]
     icon: bool
@@ -137,29 +133,25 @@ class AccessChange(StrictModel):
         return self
 
 
-class AppCall(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class AppCall(StrictModel):
     app_id: ModuleName
     app_revision: AppRevision
-    service: Service
-    version: Version
     method: Method
-    arguments: Object = Field(
-        description="业务参数；写操作须含客户端 UUIDv7 request_id"
-    )
+    arguments: Object = Field(description="不与可信上下文合并的应用业务参数")
+    response_type: Literal["json", "binary"] = "json"
 
-    @model_validator(mode="before")
-    @classmethod
-    def safe(cls, value: Object) -> Object:
-        validate_call(value)
-        return value
+    @model_validator(mode="after")
+    def safe(self) -> Self:
+        if any(len(x) > 64 for x in self.app_id.split(".")):
+            raise ValueError("invalid module")
+        validate_json(self.arguments)
+        return self
 
 
 class Missing(BaseModel):
     app_id: ModuleName
     app_revision: AppRevision
     policy_revision: str
-    service: Service
     method: Method
     missing_permissions: list[Permission]
     missing_scope_ids: list[ScopeID]

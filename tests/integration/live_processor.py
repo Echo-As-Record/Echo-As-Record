@@ -1,4 +1,4 @@
-"""真实 Tenon + PostgreSQL + dev0-2，验证从获准发现到单次提交的链路。"""
+"""真实 Tenon + PostgreSQL + dev0-3，验证从获准发现到单次提交的链路。"""
 
 import argparse
 import json
@@ -132,7 +132,7 @@ def exercise(root: Path, tenon: Path) -> None:
             host.wait(ID, "Ready")
             info = c.get("/info").raise_for_status().json()
             assert info["instance_id"] == str(instance) and info["api_versions"] == [
-                "dev0-2"
+                "dev0-3"
             ]
             account(c, "alpha")
             account(beta, "beta")

@@ -81,11 +81,11 @@ class Access:
             name=binding.provider_name or binding.provider,
             version=binding.provider_version,
             description=binding.provider_description,
-            ui=app.ui,
+            frontend=desc.frontend,
             exports=desc.exports,
             requested_permissions=desc.requested_permissions,
             egress_scopes=desc.egress_scopes,
-            icon=app.icon is not None,
+            icon=False,  # Tenon 绑定尚不提供通用图标。
         ).model_copy(deep=True)
 
 

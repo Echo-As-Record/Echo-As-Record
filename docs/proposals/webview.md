@@ -7,7 +7,7 @@ based-on: Eupho Server 9fad739、三端讨论 #161、负责人关于 W1–W6 及
 
 # Eupho WebView 应用公共契约提案
 
-**三端评审稿 · 2026-12-28。** 本文规定目标行为，不是接入现有实例的操作指南。当前 Core 0.15.0 仍使用 [HTTP dev0-2](../../API-Standard.md#功能模块与应用) 和 [eupho.app 2.0](../development/apps.md) 的声明式页面。新版本尚未开放；下文的字段拼写、报文、路径、错误映射和限额为待联调的候选，不改写旧版本语义。
+**三端评审稿 · 2026-12-28。** [初稿](https://github.com/eupho-project/eupho-server/blob/668d6e98fe9ac860019c8ffa754cc8d497d7833d/docs/proposals/webview.md)基于 Core 0.15.0。本分支已实现的服务端行为以 [HTTP dev0-3](../../API-Standard.md#功能模块与应用) 和 [App 3.0](../development/apps.md) 为准。客户端运行环境、候选限额与跨端验收仍在评审，不代表旧实例已切换。历史示例按固定提交复算，实际联调请看[配套版本](../developer/versions.md)。
 
 ## 评审入口
 
@@ -22,7 +22,7 @@ App 安装在 Server，带自己的后端和静态 Web 前端。Core 在应用�
 **样例分工修订**：调整 [#161 中把业务样例和模板放在一起的计划](https://github.com/eupho-project/eupho-server/issues/161#issuecomment-8141776700)。下文 W1–W6 是契约分工，不重编号 Issue 的 W1–W10。
 
 - **Template 只解决“能否启动”。** [eupho-package-template](https://github.com/eupho-project/eupho-package-template/tree/db409b1af1ca0f43c61317741db582f3a5c0a7dc) 的目标是一个包、一个可启动的空 App、一个 `default` 入口。保留启动、描述、归档交付、就绪与退出；没有功能按钮、演示数据、业务方法、业务库、额外权限、处理器或设置项。它有服务端入口，不是纯前端 App。
-- **Eupho Records 是唯一的 WebView 业务示例。** 使用[原型的 Web 源码](https://github.com/eupho-project/eupho-records/tree/84e6709668a2a5bb821736bf8a17be3a6f8240cf/web)与[查询函数](https://github.com/eupho-project/eupho-records/blob/84e6709668a2a5bb821736bf8a17be3a6f8240cf/records.py)，不在模板复制。首版只读本人记录，按日期浏览、分页、刷新和展开长文，不为验收增加编辑、附件或原件访问。当前原型还不是 3.0 安装包。
+- **Eupho Records 是唯一的 WebView 业务示例。** 使用[原型的 Web 源码](https://github.com/eupho-project/eupho-records/tree/84e6709668a2a5bb821736bf8a17be3a6f8240cf/web)与[查询函数](https://github.com/eupho-project/eupho-records/blob/84e6709668a2a5bb821736bf8a17be3a6f8240cf/records.py)，不在模板复制。首版只读本人记录，按日期浏览、分页、刷新和展开长文，不为验收增加编辑、附件或原件访问。所链接的历史原型还不是 3.0 安装包。
 - **协议测试不做成产品功能。** 模拟 Bridge、损坏归档、合成 PNG、故障与写入探针属于测试资料，不列入应用目录、模板交付物或 Records 业务导出。规范由 Server 维护；模板和原型不是规范来源。
 
 ## W1 应用标准服务
@@ -112,7 +112,7 @@ App 只传 `method` 和 `arguments`；宿主补 `app_id`、`app_revision`，不�
 
 ```json
 {
-  "app_id": "example.records.main",
+  "app_id": "eupho.records.main",
   "app_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   "method": "browse",
   "arguments": {"start": "2026-12-27T16:00:00Z", "end": "2026-12-28T16:00:00Z"}
@@ -138,13 +138,15 @@ Core 交付 `call` 时只在外层补入可信字段。Records 收到后执行�
 2. Core 在有效的 App 绑定上建管道。在 `input` 外层，候选 `input_file` 包含 `pipe_id`、`media_type`、`size` 和 `sha256`，`output_file` 只给 `pipe_id`。到 App 的业务 RPC 与输入写入并发，接收方必须能在交付回复前读到 EOF。App 按业务契约核验方向和输入，拒绝不支持的类型组合。两个端点不原子建立，失败撤回待领项、关闭已持端点。
 3. 对二进制输出，候选成功回执为 `{"status":200,"file":{"media_type":"image/png","size":69,"sha256":"d69816b759d930c3649c23f4afb813a57049f05cdc0687f06263b937539ad4ff"}}`。先在授权有效时固定内容，回执之后再异步写入并关闭；不得等待写完才返回元数据。管道可独立于 RPC 存活，但不能据此继续读 Core。失败仍按结构化错误处理。
 4. 建议 Core 在限额内暂存并检查实际长度、EOF、摘要，核对原会话及运行代后才返回 HTTP 200。返回原始字节、`Content-Type`、`Content-Length`、`nosniff`、`Cache-Control: no-store`，候选校验头 `Eupho-Content-SHA256`。宿主按期望类型、状态和完整性核验，成功才向当前页面兑现 Promise。不把错误 JSON 当 Blob，也不从文件扩展名推断业务成功。超时、中断、失效时清理临时副本，不自动重试。
-5. 首版无渐进播放、范围读取、直接联网或任意文件访问。禁止让业务内容、Blob URL 或子页面取得主页面 Bridge。传输能力不授予任何额外数据权限。双向大小、并发总预算、停滞及总时限待测；不要套用 ZIP 限额。
+5. 首版无渐进播放、范围读取、直接联网或任意文件访问。不得向子框架注入 Bridge 或接收它直接发来的消息；同源子框架可能访问 `parent.eupho`，应视为应用自身代码。不允许业务内容、Blob URL 取代受信入口。传输能力不授予任何额外数据权限。双向大小、并发总预算、停滞及总时限待测；不要套用 ZIP 限额。
+
+**[Phone 评审补充](https://github.com/eupho-project/eupho-server/pull/167#issuecomment-8146792854)**：宿主可拦截仅供当前页面的一次性本地请求交付字节，不能转发到任意外网。凭据留在宿主，地址短时有效、不可重用，切号或销毁立即失效。宿主提供总长度，注入脚本核对 `Blob.size` 相同才兑现 Promise；`fetch` 成功不证明未被截断。按媒体策略允许精确的本地来源和必要的 `blob:` 图片，不放开任意连接。
 
 ## W4 运行环境
 
 - 首版面向已审核的可信来源，应用前端不自行联网。宿主限制外连、外部导航、新窗口和设备访问，保留可信应用身份、登录、系统授权和强退入口。不能把 CSP 或脚本限制描述成能阻止任意恶意代码外连；[Phone 原型](https://github.com/eupho-project/eupho-server/issues/161#issuecomment-8131949682)已报告平台差异。隔离不足时收窄或拒绝，不共享凭据、特权接口或用户状态。
 - 每客户端进程，同一 `(instance_id, user_id, module_id)` 最多一个可用业务 WebView。宿主可暂停、保留或销毁，无后台运行或关闭事件保证。应用内部路由自管，首版不支持跨 App 跳转。宿主负责核实主页面、实例、账号、模块、契约和页面运行代；切号、退出、换绑或销毁后废止旧 Bridge，丢弃迟到响应。已交付操作不保证回滚。
-- 优先使用隔离的 `localStorage` / IndexedDB，分区按上述三元组；正常升级保持连续，重装须核对来源与身份。不能保证隔离时收窄或禁用持久化，不额外提供存储 Bridge。缓存、草稿格式和冲突恢复由 App 自管。退出、停用、移除或卸载后默认保留但不再开放原身份访问。本机应用数据和程序缓存可分别清理。收窄单项权限阻止后续受保护操作，锁定相关视图，不承诺追回已合法交付的数据。
+- 优先使用隔离的 `localStorage` / IndexedDB，分区按上述三元组；正常升级保持连续，重装须核对来源与身份。Android 使用独立 Profile 时应先检查实际系统 WebView 是否支持；同一 Profile 的页面可能一起终止。不能保证隔离时收窄或禁用持久化，不额外提供存储 Bridge。缓存、草稿格式和冲突恢复由 App 自管。退出、停用、移除或卸载后默认保留但不再开放原身份访问。本机应用数据和程序缓存可分别清理。收窄单项权限阻止后续受保护操作，锁定相关视图，不承诺追回已合法交付的数据。
 
 ## W5 JavaScript Bridge
 
@@ -218,7 +220,7 @@ Desktop 和 Phone 共同定义 `--eupho-` 语义变量，各自决定实际值�
 
 1. Server、Desktop、Phone 先以同一份固定归档和错误向量验证，不改变现行 `dev0-2`。再准备支持 Pipe 的 Host、新 Core、3.0 模块和两端候选构建，在独立测试实例验收。不可按软件版本猜测协议，不假定同一 Core 同时消费两个 `eupho.app` 主版本。
 2. `dev0-1` 候选沿用[现有基础子集](../../API-Standard.md#旧客户端临时数据通道)；`dev0-2` 优先复用语义相同的账号、原始数据、记录和处理任务接口。目录、授权、设置及管理接口逐项核对，不能向旧端返回新结构或伪造空目录。共用存储及权限检查，不双写，不长期维护旧声明式栈。版本列表不足以说明子集：旧构建必须实测登录、待传队列、上传和回读，确认目录失败不阻塞基础功能后再公布旧前缀；未通过时保留旧测试目标。
-3. **模板收敛前先迁移依赖。** 当前模板含 `text_count`、`daylist`、`record_count`，还没有空应用。建议用独立身份的空 App 取代旧业务内容，最终清单只有一个模块，不把旧授权和数据移交给它。先固定[三模块旧快照](https://github.com/eupho-project/eupho-package-template/tree/db409b1af1ca0f43c61317741db582f3a5c0a7dc)，迁移[开发教程](../developer/README.md)、[版本表](../developer/versions.md)、[装配与验收](../development/tenon.md)及[模板联调](../../tests/integration/template.py)。[现有检查器](../../tools/eupho_check.py)不能再假设所有应用都有 `index/load`；模板启动器、依赖组、打包和 CI 需配套调整。防止旧脚本未命中任何旧模块而空跑通过。原有授权、处理器和编辑冲突覆盖由独立合成夹具承担，不塞回空应用。
+3. **模板收敛前先迁移依赖。** 旧模板含 `text_count`、`daylist`、`record_count`。用独立身份的空 App 取代旧业务内容，最终清单只有一个模块，不把旧授权和数据移交给它。先固定[三模块旧快照](https://github.com/eupho-project/eupho-package-template/tree/db409b1af1ca0f43c61317741db582f3a5c0a7dc)，迁移[开发教程](../developer/README.md)、[版本表](../developer/versions.md)、[装配与验收](../development/tenon.md)及[模板联调](../../tests/integration/template.py)。[现有检查器](../../tools/eupho_check.py)不能再假设所有应用都有 `index/load`；模板启动器、依赖组、打包和 CI 需配套调整。防止旧脚本未命中任何旧模块而空跑通过。原有授权、处理器和编辑冲突覆盖由独立合成夹具承担，不塞回空应用。
 4. 负责人确认后再切换。迁移时同步 [HTTP 规范](../../API-Standard.md)、OpenAPI、模块指南、客户端映射、决策索引及独立文档站收录；此提案不作为已上线的开发教程发布。回退恢复相互兼容的宿主、Core、模块与客户端，保护原件、草稿和未决请求，不跨实例自动迁移、复用授权或补传。具体时间、兼容子集和退场条件由三端另定。
 
 ## 验收清单与待决项

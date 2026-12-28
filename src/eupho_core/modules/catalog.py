@@ -2,12 +2,11 @@
 
 import asyncio
 import logging
-from copy import deepcopy
 from dataclasses import dataclass, field
 from uuid import UUID
 
 from psycopg import Error as DatabaseError
-from tenon_sdk import Binding
+from tenon_sdk import Binding, RpcError
 
 from src.tenon_rpc import Link, Rejected
 
@@ -25,14 +24,15 @@ from .access import (
     policies,
     policy,
 )
+from .bundles import APP_VERSION, load_bundles
 from .description import Application, parse_app
-from .models import AccessChange, AppGrant, AppModule, Object
+from .models import AccessChange, AppGrant, AppModule, Variant
 from .settings import Target, Values
 
 __all__ = ["STALE_POLICY", "AppDirectory", "Entry"]
 
 _LOG = logging.getLogger(__name__)
-APP_VERSION = "2.0"
+CACHE_LIMIT = 128 * 1024 * 1024
 
 
 def _visible(link: Link) -> dict[str, Binding]:
@@ -48,7 +48,7 @@ def _visible(link: Link) -> dict[str, Binding]:
         for b in apps.bindings
         if b.provider not in excluded
         and b.provider_version
-        and b.version.startswith("2.")
+        and b.version.startswith("3.")
     }
 
 
@@ -58,6 +58,8 @@ class _Probe:
     app: Application | None = None
     attempted: bool = False
     admitting: bool = False
+    reserved: int = 0
+    waiting: int = 0
 
 
 @dataclass(frozen=True)
@@ -137,21 +139,31 @@ class AppDirectory:
             if not self._current(probe):
                 return
             app = parse_app(binding, data)
+            size = sum(item.size for item in app.description.frontend.values())
+            if size + sum(p.reserved for p in self._entries.values()) > CACHE_LIMIT:
+                # 容量被其他在线应用或尚未完成的探测暂占，释放时重新检查。
+                probe.waiting = size
+                return
+            probe.reserved = size
+            await load_bundles(link, app)
+            if not self._current(probe):
+                return
             probe.admitting = True
             await asyncio.to_thread(
                 admit, self._db, app, check_on_loop(lambda: self._current(probe))
             )
         except (
             Rejected,
+            RpcError,
+            OSError,
             ValueError,
             TypeError,
             KeyError,
-            TimeoutError,
-            ConnectionError,
             RecursionError,
             ApiError,
             DatabaseError,
         ) as exc:
+            probe.reserved = 0
             if self._current(probe):
                 _LOG.warning(
                     "应用 %s 未通过准入 (%s)", binding.provider, type(exc).__name__
@@ -182,10 +194,13 @@ class AppDirectory:
                             job.result()
                     elif not probe.admitting and not self._current(probe):
                         job.cancel()
+                free = CACHE_LIMIT - sum(p.reserved for p in self._entries.values())
                 for probe in self._entries.values():
                     if len(jobs) >= 8:
                         break
-                    if not probe.attempted:
+                    if not probe.attempted or (probe.waiting and probe.waiting <= free):
+                        free -= probe.waiting
+                        probe.waiting = 0
                         probe.attempted = True
                         jobs[asyncio.create_task(self._probe(probe))] = probe
                 if update.done():
@@ -268,17 +283,16 @@ class AppDirectory:
         return Entry(app, row.project(self._db, user, app), row.subject, settings)
 
     async def resource(
-        self, user: int, name: str, revision: str, key: str
-    ) -> bytes | Object:
-        entry = await self.lookup(user, name)
-        if revision != entry.app.revision:
-            raise ApiError(STALE_APP)
-        if key == "icon":
-            if entry.app.icon is None:
-                raise ApiError(NOT_FOUND)
-            return entry.app.icon
+        self,
+        user: int,
+        name: str,
+        revision: str,
+        key: Variant,
+        session: bytes | None = None,
+    ) -> bytes:
+        entry = await self.lookup(user, name, session)
         entry.require(revision)
-        page = entry.app.description.pages.get(key)
-        if page is None:
+        data = entry.app.bundles.get(key)
+        if data is None:
             raise ApiError(NOT_FOUND)
-        return deepcopy(page)
+        return data

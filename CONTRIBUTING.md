@@ -9,7 +9,7 @@
 | 问题 | 维护位置 |
 |---|---|
 | 怎样运行、备份、重建和回退？ | [README](README.md)；包的安装和宿主检查见 [Tenon 指南](docs/development/tenon.md) |
-| 客户端可以依赖什么？ | [公开 HTTP 契约](API-Standard.md)和[页面 Schema](contracts/ui/)；[跨端验收](docs/development/dev0-2.md)只写操作顺序和检查点 |
+| 客户端可以依赖什么？ | [公开 HTTP 契约](API-Standard.md)；[WebView 评审稿](docs/proposals/webview.md)区分协议目标与端上待验行为，[跨端验收](docs/development/dev0-2.md)说明版本过渡和检查点 |
 | 模块作者实现什么？ | [公开指南](docs/developer/README.md)维护可运行教程，用普通 GFM 和相对链接，不依赖站点指令；[标准服务](docs/development/role-services.md)说明发现与准入；[应用](docs/development/apps.md)和[任务](docs/development/live-tasks.md)分别定义模块协议 |
 | 概念、职责和历史取舍是什么？ | [术语](docs/glossary.md)、[处理器设计](docs/design/processors.md)、[永久编号决策](docs/DECISIONS.md)。旧流程用固定提交链接，不与当前命令并列 |
 | 哪些事项明确推迟？ | [待办](docs/TODO.md)写明处理时机和验收条件；完成后移除。普通开发过程和验收结果留在 PR |
@@ -18,8 +18,8 @@
 
 - 正式运行只有 [Tenon 入口](src/eupho_core/tenon.py)。[HTTP 构造器](src/eupho_core/server.py)可在单元测试中独立导入；无库的 `app` 仅供契约测试，不是部署入口。
 - [Core](src/eupho_core/) 的 `raw_data`、`records`、`processing`、`modules`、`gateway`、`http` 是 Python 子包，不是独立服务。Tenon 管理包和进程，Core 通过[标准服务](docs/development/role-services.md)发现处理器与 App、校验业务能力并管理账号授权。不要重新引入安装扫描、业务扩展表或交付证明 CLI。
-- [根清单](package.toml)的 `[package].files` 是唯一交付白名单。`src/`（含 [SQL](src/eupho_core/sql/)）、[UI 契约](contracts/ui/) 和 `vendor/` 递归交付，目录内新增文件不用逐个登记。移动文件时核对[交付范围和指纹](docs/development/tenon.md#源码安装与更新)、入口可执行位、测试和 CI。
-- Core 使用 `tenon-module-sdk` 和 [Eupho 适配层](src/tenon_rpc.py)；第三方包按协议接入，不限定 SDK、语言和布局。[模板](https://github.com/eupho-project/eupho-package-template/tree/dev)和[声音处理器](https://github.com/eupho-project/eupho-audio/tree/dev)独立构建、自检与验收。对比服务主版本并记录实际受审修订，不用分支名推定兼容性，也不把外仓实现或模型放回 Core。
+- [根清单](package.toml)的 `[package].files` 是唯一交付白名单。`src/`（含 [SQL](src/eupho_core/sql/)）和 `vendor/` 递归交付，目录内新增文件不用逐个登记。移动文件时核对[交付范围和指纹](docs/development/tenon.md#源码安装与更新)、入口可执行位、测试和 CI。
+- Core 使用 `tenon-module-sdk` 和 [Eupho 适配层](src/tenon_rpc.py)；第三方包按协议接入，不限定 SDK、语言和布局。[空模板](https://github.com/eupho-project/eupho-package-template/tree/f8b65c38f4e530fb156626bc14a00a37c8c62521)、[Eupho Records](https://github.com/eupho-project/eupho-records/tree/4337995c2a36fc5beda624fff8da92ab522969a9) 和[声音处理器](https://github.com/eupho-project/eupho-audio/tree/dev)独立构建、自检与验收。对比服务主版本并记录实际受审修订，不用分支名推定兼容性，也不把外仓实现或模型放回 Core。
 
 ## 开发环境
 
@@ -79,7 +79,9 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/eupho-openapi-$(date +%Y%
 
 ## 应用目录与路由
 
-从 [App 描述](src/eupho_core/modules/description.py)、[在线目录](src/eupho_core/modules/catalog.py)和[持久角色](src/eupho_core/role_storage.py)进入，再看[账号授权与分区](src/eupho_core/modules/access.py)、[资源及调用路由](src/eupho_core/modules/api.py)和[网关](src/eupho_core/gateway/calls.py)。按 [D035](docs/DECISIONS.md#d035-应用调用直接交付受保护操作单独准入) 分别验证普通交付和受保护回调：交付前会话失效必须拒绝；交付后撤权不能让已准入的普通返回变成失败，也不能允许新的受保护读取。另测换代、越权和非法输出。处理器的授权边界是领取而非逐条输出，详见[直接交接](docs/DECISIONS.md#d036-处理器直接接收任务句柄和必要元数据)。
+沿 `eupho.app` 3.0 的 [App 描述](src/eupho_core/modules/description.py)、[前端归档](src/eupho_core/modules/bundles.py)、[在线目录](src/eupho_core/modules/catalog.py)和[持久角色](src/eupho_core/role_storage.py)核对准入。再看[账号授权与分区](src/eupho_core/modules/access.py)、[下载及调用路由](src/eupho_core/modules/api.py)、[网关](src/eupho_core/gateway/calls.py)和[二进制交付](src/eupho_core/gateway/transfer.py)。验证无效归档不发布、空导出可启动但拒绝调用、错误或截断的二进制不按成功返回。
+
+按 [D035](docs/DECISIONS.md#d035-应用调用直接交付受保护操作单独准入) 分别验证普通交付和受保护回调：交付前会话失效必须拒绝；交付后撤权不能让已准入的普通返回变成失败，也不能允许新的受保护读取。另测退出、换代、越权和非法输出。对照[路由装配](src/eupho_core/server.py)确认 `dev0-3` 和旧前缀的边界，不在旧前缀挂载模块或管理路由。处理器的授权边界是领取而非逐条输出，详见[直接交接](docs/DECISIONS.md#d036-处理器直接接收任务句柄和必要元数据)。
 
 ## 提交前验收
 
@@ -101,6 +103,6 @@ curl -fsS http://127.0.0.1:8001/openapi.json -o "$HOME/eupho-openapi-$(date +%Y%
    如需自动修复，依次执行 `uv run --locked ruff check --fix .` 和 `uv run --locked ruff format .`，复核改动后重新验收。
 
 2. 涉及存储、会话或上传时，在 Linux 本机运行 `uv run --locked python -m tests.integration.server`。前面的 `unittest` 在没有测试数据库时会跳过集成用例，不算数据库验收。不要把 `EUPHO_TEST_SOCKET` 指向现有实例。[数据库验收](README.md#先跑一次完整验收)和 `capabilities` 复用 [Core 的 PostgreSQL 进程管理](src/eupho_core/cluster.py)，分别创建和清理临时集群。只用 `postgres` 引导和建库，业务连接使用无建库权限的 `eupho` 角色。可选的 `EUPHO_TEST_SEED` 仅指向受信下载缓存根（`postgresql/` 下的发行归档，宿主联调还需 `uv-cache/`），不复用集群或已展开的程序。[账号测试](tests/test_auth.py)、[原件测试](tests/test_raw_api.py)覆盖并发、冲突、故障和隔离。进程重启不等于断电或备份恢复演练。
-3. 若涉及 Tenon，另按[宿主验收说明](docs/development/tenon.md#复现)验证源码安装并运行六项联调，复核独立进程、反向 RPC、停用及重启。基础 `tests.integration.server` 不运行这些验收。
+3. 若涉及 Tenon，另按[宿主验收说明](docs/development/tenon.md#复现)验证源码安装并运行六项联调，复核独立进程、反向 RPC、停用及重启。基础 `tests.integration.server` 不运行这些验收。涉及应用时，区分合成探针、[受审模板联调与归档检查](docs/development/tenon.md#模块作者验收)和[客户端真机验收](docs/development/dev0-2.md#desktop-与-phone-验收门槛)，分别报告覆盖范围。
 4. 如果修改了接口，按[跨端接口契约](Eupho-Engineering-Standard.md#跨端接口契约)核对自动生成的文档和实际行为。字段类型无法表达的规则（如超时后能否重试）写在接口说明中。
 5. 按[提交与审核](Eupho-Engineering-Standard.md#提交与审核)整理 PR，附上本次验收结果。

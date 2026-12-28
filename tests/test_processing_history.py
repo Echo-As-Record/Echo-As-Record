@@ -12,7 +12,7 @@ from src.tenon_rpc import Frame
 from tests import test_raw_api
 from tests.test_auth import ACCOUNT, CREDENTIALS, LOGIN, REGISTER, bearer
 
-PATH = "/api/dev0-2/processing"
+PATH = "/api/dev0-3/processing"
 PROCESSOR = "lab.meter.main"
 OFFLINE = "lab.offline.main"
 STATES = ["queued", "running", "succeeded", "failed", "cancelled", "rejected"]
@@ -205,7 +205,7 @@ class ProcessingHistoryTest(test_raw_api.UploadCase):
         self.put(test_raw_api.capture(test_raw_api.SAMPLE)).raise_for_status()
         task_cursor = self.page(limit=1)["next_cursor"]
         for collection, query in (("records", RecordQuery()), ("raw-data", RawQuery())):
-            url = f"/api/dev0-2/{collection}"
+            url = f"/api/dev0-3/{collection}"
             first = (
                 self.client.get(url, headers=self.headers, params={"limit": 1})
                 .raise_for_status()

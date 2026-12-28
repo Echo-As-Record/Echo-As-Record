@@ -137,7 +137,11 @@ def restart_check(root: Path, binary: Path) -> None:
     account = {"username": "demo", "password": "synthetic-only"}
     with service(cli, port, instance) as client:
         old = "/api/dev0-1"
-        assert client.get("/info").json()["api_versions"] == ["dev0-2", "dev0-1"]
+        assert client.get("/info").json()["api_versions"] == [
+            "dev0-3",
+            "dev0-2",
+            "dev0-1",
+        ]
         registered = client.post(f"{old}/auth/register", json=account)
         assert registered.status_code == 201
         login = (
@@ -244,7 +248,7 @@ def restart_check(root: Path, binary: Path) -> None:
     subprocess.run([*cli, "enable", CORE], check=True, timeout=15)
     with service(cli, port, instance) as client:
         client.headers["Authorization"] = "Bearer " + login["access_token"]
-        assert client.get("/info").json()["api_versions"] == ["dev0-2"]
+        assert client.get("/info").json()["api_versions"] == ["dev0-3"]
         assert client.get(old + "/users/me").status_code == 404
         assert (
             client.get(f"{prefix}/users/me").raise_for_status().json()

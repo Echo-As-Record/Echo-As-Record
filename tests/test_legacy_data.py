@@ -36,7 +36,7 @@ class LegacyConfigTest(TestCase):
         with self.assertRaises(ValidationError):
             ServerConfig.model_validate({"legacy_data_api": "yes"})
         with TestClient(create_app(None, legacy_data_api=True)) as c:
-            self.assertEqual(c.get("/info").json()["api_versions"], ["dev0-2"])
+            self.assertEqual(c.get("/info").json()["api_versions"], ["dev0-3"])
             self.assertEqual(c.get(OLD + "/users/me").status_code, 404)
 
 
@@ -70,7 +70,9 @@ class LegacyDataTest(support.DatabaseTest):
             for operation in self.service.openapi()["paths"][OLD + path].values():
                 self.assertTrue(operation["deprecated"])
         c = self.client
-        self.assertEqual(c.get("/info").json()["api_versions"], ["dev0-2", "dev0-1"])
+        self.assertEqual(
+            c.get("/info").json()["api_versions"], ["dev0-3", "dev0-2", "dev0-1"]
+        )
         for suffix in (
             "/modules",
             "/users/me/module-grants",
@@ -81,7 +83,19 @@ class LegacyDataTest(support.DatabaseTest):
         ):
             self.assertEqual(c.get(OLD + suffix).status_code, 404)
         self.assertEqual(c.post(OLD + "/app-calls", json={}).status_code, 404)
-        for prefix in (API_PREFIX, OLD):
+        previous = "/api/dev0-2"
+        self.assertEqual(
+            {
+                path.removeprefix(previous): set(routes)
+                for path, routes in self.service.openapi()["paths"].items()
+                if path.startswith(previous)
+            },
+            actual
+            | {"/processing": {"get", "post"}, "/processing/{processing_id}": {"get"}},
+        )
+        self.assertEqual(c.get(previous + "/modules").status_code, 404)
+        self.assertEqual(c.post(previous + "/app-calls", json={}).status_code, 404)
+        for prefix in (API_PREFIX, OLD, previous):
             self.assertEqual(
                 c.put(prefix + "/modules/demo.speech.main/access", json={}).status_code,
                 404,

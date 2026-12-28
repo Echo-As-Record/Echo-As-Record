@@ -1,6 +1,7 @@
 """真实 Tenon、回环 HTTP、受控合成应用与临时服务变体。所有数据和运行目录均为临时合成。"""
 
 import argparse
+import hashlib
 import json
 import re
 import shutil
@@ -57,24 +58,25 @@ def access(
     )
 
 
-def page_for(client: httpx2.Client, entry: Object) -> Object:
-    return (
-        client.get(f"{module_path(entry)}/resources/{entry['app_revision']}/default")
-        .raise_for_status()
-        .json()
+def page_for(client: httpx2.Client, entry: Object, key: str = "default") -> bytes:
+    response = client.get(
+        f"{module_path(entry)}/frontends/{entry['app_revision']}/{key}"
+    ).raise_for_status()
+    assert response.headers["content-type"] == "application/zip"
+    data = response.content
+    meta = entry["frontend"][key]
+    assert (
+        len(data) == meta["size"] and hashlib.sha256(data).hexdigest() == meta["sha256"]
     )
+    return data
 
 
-def envelope(entry: Object, page: Object, slot: str, values: Object) -> Object:
-    call = page["calls"][slot]
-    args = {key: values[path] for key, path in call["arguments"].items()}
-    if slot not in ("load", "index"):
-        args["request_id"] = str(uuid7())
+def envelope(entry: Object, method: str, arguments: Object) -> Object:
     return {
         "app_id": entry["id"],
         "app_revision": entry["app_revision"],
-        **call,
-        "arguments": args,
+        "method": method,
+        "arguments": arguments,
     }
 
 
@@ -96,7 +98,7 @@ def exercise(
     assert re.fullmatch("[0-9a-f]{64}", entry["app_revision"])
     assert "availability" not in entry and "granted_scope_ids" not in entry
     assert (
-        client.get(f"{path}/resources/{entry['app_revision']}/default").status_code
+        client.get(f"{path}/frontends/{entry['app_revision']}/default").status_code
         == 403
     )
     initial = entry
@@ -113,27 +115,17 @@ def exercise(
         == 409
     )
     page = page_for(client, entry)
-    view = {"view.date": "2026-12-17", "view.timezone": "UTC"}
-    load = envelope(entry, page, "load", view)
-    empty = {"provider": entry["id"], "marker": None, "pending": False}
+    load = envelope(entry, "get", {})
+    empty = {"provider": entry["id"], "marker": None}
     assert post(client, load) == empty
     assert post(other, load, 403)["type"].endswith("/module-disabled")
     second = online(other, entry["id"])
     access(other, second, True, ["records.read"])
     write = envelope(
         entry,
-        page,
-        "save",
-        view
-        | {
-            "draft.id": str(uuid7()),
-            "draft.base_revision": None,
-            "draft.list": [{"id": str(uuid7()), "value": "合成"}],
-        },
+        "mark",
+        {"request_id": str(uuid7()), "subject": "private input", "user_id": 88},
     )
-    post(client, write | {"arguments": {}}, 422)
-    post(client, write | {"arguments": {"request_id": "bad"}}, 422)
-    post(client, load | {"arguments": {"request_id": str(uuid7())}}, 422)
     assert post(client, write) == {"echo": write["arguments"]}
     expected = empty | {"marker": write["arguments"]["request_id"]}
     assert post(client, load) == expected and post(other, load) == empty
@@ -142,19 +134,45 @@ def exercise(
     )
     post(client, load | {"app_revision": str(uuid7())}, 422)
     post(client, load | {"app_revision": "0" * 64}, 409)
-    post(client, load | {"arguments": {"user_id": 1}}, 422)
+    post(client, load | {"service": "lab.probe"}, 422)
 
     def command(name: str) -> Object:
         return load | {"arguments": {"command": name}}
 
-    assert post(client, command("conflict"), 409)["type"].endswith("/revision-conflict")
+    assert post(client, command("conflict"), 422)["app_error"]["code"] == "stale-marker"
     assert post(client, command("leak"), 502)["type"].endswith("/invalid-app-result")
-    scan = envelope(
-        entry,
-        page,
-        "index",
-        {"view.start_date": view["view.date"], "view.end_date": "2026-12-18"},
+    blob = envelope(entry, "blob", {})
+    binary = blob | {"response_type": "binary"}
+    assert client.post(CALLS, json=binary).raise_for_status().content == b"probe"
+    png = client.post(
+        CALLS, json=binary | {"arguments": {"png": True}}
+    ).raise_for_status()
+    assert (
+        png.headers["content-type"] == "image/png"
+        and png.headers["content-length"] == "69"
     )
+    assert (
+        hashlib.sha256(png.content).hexdigest()
+        == png.headers["Eupho-Content-SHA256"]
+        == "d69816b759d930c3649c23f4afb813a57049f05cdc0687f06263b937539ad4ff"
+    )
+    post(client, binary | {"arguments": {"truncate": True}}, 502)
+    for data in (b"", b"abc" * 400000):
+        for mode in (blob, binary):
+            result = client.post(
+                CALLS,
+                data={"metadata": json.dumps(mode)},
+                files={"file": ("probe.bin", data, "application/octet-stream")},
+            ).raise_for_status()
+            sha = hashlib.sha256(data).hexdigest()
+            if mode == binary:
+                assert (
+                    result.content == data
+                    and result.headers["Eupho-Content-SHA256"] == sha
+                )
+            else:
+                assert result.json() == {"size": len(data), "sha256": sha}
+    scan = envelope(entry, "scan", {})
     denied = post(client, scan, 403)["permission_request"]
     assert denied["missing_permissions"] == ["records.read"]
     assert (
@@ -167,31 +185,12 @@ def exercise(
     assert post(client, scan) == {"ids": [row["id"]]}
     assert post(other, scan) == {"ids": []}
 
-    def begin() -> None:
-        request = envelope(
-            entry, page, "generate", view | {"data.id": None, "data.revision": None}
-        )
-        assert post(client, request, 202) == {
-            "task_id": request["arguments"]["request_id"]
-        }
-        assert post(client, load) == expected | {"pending": True}
-        assert post(other, load) == empty
-
-    # 第二次 HTTP 调用只触发探针继续，读取必须使用首次调用委派的临时资格。
-    begin()
-    assert post(client, command("finish")) == {"ids": [row["id"]]}
-    begin()
+    assert post(client, envelope(entry, "defer", {}), 202) == {"pending": True}
     entry = access(client, entry, True, [])
-    revoked = post(client, command("finish"), 403)
-    assert (
-        revoked["type"].endswith("/permission-denied")
-        and "permission_request" not in revoked
-    )
     post(client, scan, 403)
     assert post(client, load) == expected
     if entry["id"] == "lab.probe.main":
         entry = access(client, entry, True, ["records.read"])
-        begin()
         result = client.post(CALLS, json=command("crash"))
         assert result.status_code in (503, 504), result.status_code
         host.wait(entry["id"], "Ready")
@@ -211,8 +210,7 @@ def exercise(
             == 409
         )
         assert post(client, load) == expected
-        begin()
-        assert post(client, command("finish")) == {"ids": [row["id"]]}
+        assert post(client, scan) == {"ids": [row["id"]]}
     off = access(client, entry, False, [])
     post(client, load, 403)
     access(client, off, True, [])
@@ -252,15 +250,11 @@ def exercise(
     return load, expected
 
 
-def assemble(root: Path, name: str, service: str) -> None:
+def assemble(root: Path, name: str) -> None:
     source = root / name
     shutil.copytree(PROBE, source, ignore=shutil.ignore_patterns("__pycache__"))
-    for file in (source / "package.toml", source / "probe.page.json"):
-        file.write_text(
-            file.read_text()
-            .replace('id = "probe"', f'id = "{name}"')
-            .replace("lab.probe", service)
-        )
+    file = source / "package.toml"
+    file.write_text(file.read_text().replace('id = "probe"', f'id = "{name}"'))
     sdk_probe(source, "./probe.py")
 
 
@@ -298,7 +292,7 @@ def wait_apps(client: httpx2.Client, count: int = 1) -> list[Object]:
 
 def scenario(binary: Path, root: Path) -> None:
     runtime = root / "runtime"
-    assemble(root, "probe", "lab.probe")
+    assemble(root, "probe")
     cli = [str(binary), "--root", str(runtime)]
 
     def manage(*args: str) -> None:
@@ -367,10 +361,9 @@ def scenario(binary: Path, root: Path) -> None:
                 )
                 assert len(client.get(API + "/records").json()["items"]) == 1
                 print("宿主重启后主体标记保持隔离，Core 记录可读。", flush=True)
-            # Core 已安装并重启过。再装一个发布时未知的服务和一个同名但不同身份的提供者。
-            novel = "lab.new_" + uuid7().hex
-            for name, svc in (("late", novel), ("parallel", "lab.probe")):
-                assemble(root, name, svc)
+            # 同名方法由不同模块提供，不能串用其他账号或绑定。
+            for name in ("late", "parallel"):
+                assemble(root, name)
                 install(cli, root / name)
                 installed.append("lab." + name)
                 module = f"lab.{name}.main"
@@ -385,7 +378,7 @@ def scenario(binary: Path, root: Path) -> None:
                 assert load["app_revision"] == current[load["app_id"]]["app_revision"]
                 assert post(client, load) == expected
                 print(
-                    "未重装 Core：新增随机服务可调用；同逻辑服务的另一模块没有接管原账号分区。",
+                    "未重装 Core：新增应用可调用；同名方法的另一模块没有接管原账号分区。",
                     flush=True,
                 )
     finally:

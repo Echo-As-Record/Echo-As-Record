@@ -1,4 +1,4 @@
-"""独立 dev0-2 路由演练。测试库不再装配旧版模块 API 或旧队列消费。"""
+"""独立 dev0-3 路由演练。测试库不再装配旧版模块 API 或旧队列消费。"""
 
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -25,7 +25,7 @@ from tests.test_auth import ACCOUNT, CREDENTIALS, bearer
 from tests.test_live_tasks import raw
 from tests.test_raw_api import SAMPLE
 
-PREFIX = "/api/dev0-2"
+PREFIX = "/api/dev0-3"
 MODULES = PREFIX + "/modules"
 MINE = PREFIX + "/users/me/module-grants"
 ID = "lab.example.main"

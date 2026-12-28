@@ -1,4 +1,4 @@
-"""公开 dev0-2 路由 + 真实收件及任务表，在线绑定由测试显式控制。"""
+"""公开 dev0-3 路由 + 真实收件及任务表，在线绑定由测试显式控制。"""
 
 from io import BytesIO
 from unittest.mock import Mock
@@ -18,10 +18,10 @@ from tests.test_live_outcomes import ROW, current
 from tests.test_live_tasks import NAME, process, raw
 from tests.test_raw_api import ROOT, SAMPLE, UploadCase
 
-MODULES = "/api/dev0-2/modules"
-MINE = "/api/dev0-2/users/me/module-grants"
-RECORDS = "/api/dev0-2/records"
-PROCESSING = "/api/dev0-2/processing"
+MODULES = "/api/dev0-3/modules"
+MINE = "/api/dev0-3/users/me/module-grants"
+RECORDS = "/api/dev0-3/records"
+PROCESSING = "/api/dev0-3/processing"
 
 
 class ProcessingTest(UploadCase):
