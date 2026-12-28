@@ -65,24 +65,24 @@ class ApiContractTest(unittest.TestCase):
         paths = schema["paths"]
         self.assertTrue(
             all(
-                not name.startswith("/api/") or name.startswith("/api/dev0-2/")
+                not name.startswith("/api/") or name.startswith("/api/dev0-3/")
                 for name in paths
             )
         )
         self.assertFalse(
             any("installation_id" in name or "/processors/" in name for name in paths)
         )
-        self.assertNotIn("/api/dev0-2/modules/{module_id}/access", paths)
+        self.assertNotIn("/api/dev0-3/modules/{module_id}/access", paths)
         self.assertNotIn(
-            "/api/dev0-2/raw-data/{raw_data_id}/processing/{processor_id}", paths
+            "/api/dev0-3/raw-data/{raw_data_id}/processing/{processor_id}", paths
         )
-        self.assertEqual(set(paths["/api/dev0-2/processing"]), {"get", "post"})
+        self.assertEqual(set(paths["/api/dev0-3/processing"]), {"get", "post"})
         self.assertEqual(
-            set(paths["/api/dev0-2/users/me/module-grants/{module_id}"]),
+            set(paths["/api/dev0-3/users/me/module-grants/{module_id}"]),
             {"put", "delete"},
         )
-        self.assertIn("/api/dev0-2/users/me/module-grants", paths)
-        self.assertIn("/api/dev0-2/users/me/module-grants/{module_id}", paths)
+        self.assertIn("/api/dev0-3/users/me/module-grants", paths)
+        self.assertIn("/api/dev0-3/users/me/module-grants/{module_id}", paths)
         models = schema["components"]["schemas"]
         self.assertEqual(
             models["Revision"]["pattern"],
@@ -97,7 +97,7 @@ class ApiContractTest(unittest.TestCase):
 
     def test_admin_settings_are_complete_and_require_authentication(self) -> None:
         schema = app.openapi()
-        settings = schema["paths"]["/api/dev0-2/admin/settings"]
+        settings = schema["paths"]["/api/dev0-3/admin/settings"]
         self.assertEqual(set(settings), {"get", "put"})
         ref = "#/components/schemas/AdminSettings"
         for operation in settings.values():
@@ -126,7 +126,7 @@ class ApiContractTest(unittest.TestCase):
 
     def test_personal_settings_are_separate_from_grants(self) -> None:
         schema = app.openapi()
-        settings = schema["paths"]["/api/dev0-2/users/me/module-settings/{module_id}"]
+        settings = schema["paths"]["/api/dev0-3/users/me/module-settings/{module_id}"]
         self.assertEqual(set(settings), {"get", "put"})
         for operation in settings.values():
             self.assertTrue(operation["security"])
@@ -151,7 +151,7 @@ class ApiContractTest(unittest.TestCase):
 
     def test_upload_and_download_contract(self) -> None:
         schema = app.openapi()
-        item = "/api/dev0-2/raw-data/{raw_data_id}"
+        item = "/api/dev0-3/raw-data/{raw_data_id}"
         upload = schema["paths"][item]["put"]
         self.assertTrue(upload["security"])
         body = upload["requestBody"]["content"]["multipart/form-data"]["schema"]
@@ -168,7 +168,7 @@ class ApiContractTest(unittest.TestCase):
         self.assertEqual(fields["uploaded_at"]["format"], "date-time")
         self.assertNotIn(
             "content",
-            schema["paths"]["/api/dev0-2/auth/logout"]["post"]["responses"]["204"],
+            schema["paths"]["/api/dev0-3/auth/logout"]["post"]["responses"]["204"],
         )
 
     def test_public_routes(self) -> None:

@@ -7,10 +7,8 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
-from python_multipart.multipart import parse_options_header
 from starlette.concurrency import run_in_threadpool
-from starlette.datastructures import FormData, UploadFile
-from starlette.formparsers import MultiPartException, MultiPartParser
+from starlette.datastructures import UploadFile
 
 from ..auth import ActiveDatabase, CurrentUser
 from ..common import Identifier
@@ -26,6 +24,7 @@ from ..http.errors import (
     ErrorDefinition,
     problem_responses,
 )
+from ..http.multipart import parse_form
 from .models import Capture, RawData, RawPage, Receipt
 from .query import RawQuery, list_raw_data
 from .storage import (
@@ -41,81 +40,6 @@ from .storage import (
 ID_MISMATCH = ErrorDefinition("raw-data-id-mismatch", "路径与采集字段的 ID 不一致", 422)
 router = APIRouter(prefix="/raw-data", tags=["原始数据"])
 _COMMON = (UNAUTHORIZED, VALIDATION_ERROR)
-
-
-class _UploadParser(MultiPartParser):
-    # Starlette 默认对非法 UTF-8 回退到 Latin-1，会悄悄改变采集说明。
-    complete = False
-    header_bytes = 0
-    file_bytes = 0
-
-    def __init__(self, request: Request, max_upload_bytes: int) -> None:
-        super().__init__(
-            request.headers,
-            request.stream(),
-            max_fields=1,
-            max_files=1,
-            max_part_size=65536,
-        )
-        self.max_upload_bytes = max_upload_bytes
-
-    def on_part_data(self, data: bytes, start: int, end: int) -> None:
-        part = self._current_part
-        if part.file is not None:
-            self.file_bytes += end - start
-            if self.file_bytes > self.max_upload_bytes:
-                raise ApiError(CONTENT_TOO_LARGE)
-        elif len(part.data) + end - start > self.max_part_size:
-            raise ApiError(CONTENT_TOO_LARGE)
-        super().on_part_data(data, start, end)
-
-    def on_part_end(self) -> None:
-        part = self._current_part
-        if part.file is None:
-            self.items.append((part.field_name, part.data.decode("utf-8")))
-        else:
-            super().on_part_end()
-
-    def on_header_field(self, data: bytes, start: int, end: int) -> None:
-        self._count_headers(end - start)
-        super().on_header_field(data, start, end)
-
-    def on_header_value(self, data: bytes, start: int, end: int) -> None:
-        self._count_headers(end - start)
-        super().on_header_value(data, start, end)
-
-    def _count_headers(self, size: int) -> None:
-        self.header_bytes += size
-        if self.header_bytes > 16384:
-            raise ApiError(CONTENT_TOO_LARGE)
-
-    def on_end(self) -> None:
-        self.complete = True
-
-    async def parse(self) -> FormData:
-        form = await super().parse()
-        if not self.complete:
-            # 流被截断时，最后一个文件还没加入 form，单独关闭 form 会遗漏它。
-            for stream in self._files_to_close_on_error:
-                stream.close()
-            raise ApiError(BAD_REQUEST)
-        return form
-
-
-async def _parse_form(request: Request, max_upload_bytes: int) -> FormData:
-    content_type, params = parse_options_header(request.headers.get("content-type"))
-    if content_type.lower() != b"multipart/form-data":
-        raise ApiError(UNSUPPORTED_MEDIA_TYPE)
-    if (
-        not 1 <= len(params.get(b"boundary", b"")) <= 70
-        or params.get(b"charset", b"utf-8").lower() != b"utf-8"
-    ):
-        raise ApiError(BAD_REQUEST)
-    parser = _UploadParser(request, max_upload_bytes)
-    try:
-        return await parser.parse()
-    except MultiPartException, ValueError:
-        raise ApiError(BAD_REQUEST) from None
 
 
 def _capture(metadata: str) -> Capture:
@@ -190,7 +114,7 @@ async def upload(
     仅 normal 模式下匹配的 201/200 回执证明服务器已保存。409 不覆盖，422 请核对原件和采集字段。
     """
     max_upload_bytes: int = request.state.admin_settings.max_upload_bytes
-    form = await _parse_form(request, max_upload_bytes)
+    form = await parse_form(request, max_upload_bytes)
     try:
         metadata, file = form.get("metadata"), form.get("file")
         if not isinstance(metadata, str) or not isinstance(file, UploadFile):

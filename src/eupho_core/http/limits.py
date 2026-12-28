@@ -9,6 +9,7 @@ from ..admin_settings import read_settings
 from ..auth import STORAGE_NOT_CONFIGURED
 from ..common import API_PREFIX
 from ..database import Database
+from ..gateway.transfer import MAX_BLOB, MAX_METADATA
 from .errors import BAD_REQUEST, CONTENT_TOO_LARGE, problem_response
 
 
@@ -48,7 +49,16 @@ class RequestLimits:
         ):
             limit = 512 * 1024
         elif scope["method"] == "POST" and scope["path"] == f"{self.prefix}/app-calls":
-            limit = 256 * 1024
+            limit = MAX_METADATA
+            if (
+                Headers(scope=scope)
+                .get("content-type", "")
+                .partition(";")[0]
+                .strip()
+                .lower()
+                == "multipart/form-data"
+            ):
+                limit += MAX_BLOB + 16 * 1024
         length = Headers(scope=scope).get("content-length")
         if length is not None:
             if not length.isdecimal() or len(length) > 20:

@@ -1,13 +1,9 @@
 """应用发现、授权与网关。使用宿主快照、模拟调用和隔离测试库。"""
 
 import asyncio
-import base64
 import json
-import struct
 import time
-import zlib
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid7
@@ -17,11 +13,11 @@ from tenon_sdk import Binding
 
 from src.eupho_core.database import Database
 from src.eupho_core.gateway.calls import Gateway
-from src.eupho_core.gateway.ui import validate_output
+from src.eupho_core.gateway.payload import validate_json
 from src.eupho_core.http.errors import ApiError
 from src.eupho_core.modules.access import Access, admit, change_policy, policy
 from src.eupho_core.modules.catalog import AppDirectory
-from src.eupho_core.modules.description import parse_app
+from src.eupho_core.modules.description import Application, parse_app
 from src.eupho_core.modules.models import AccessChange, AppCall, Object
 from src.eupho_core.processing.capabilities import DescribedProcessor
 from src.eupho_core.processing.live_tasks import LiveRun
@@ -31,29 +27,32 @@ from src.eupho_core.records.storage import list_records
 from src.eupho_core.role_storage import ensure_role
 from src.eupho_core.server import create_app
 from src.tenon_rpc import Link, Rejected
-from tests.fixtures.app.probe import description
+from tests.fixtures.app.probe import bundle, description
 from tests.support import app
 from tests.test_auth import LOGOUT, admin_headers
 from tests.test_live_tasks import process
 from tests.test_raw_api import UploadCase
 
-PROBE = Path(__file__).resolve().parent / "fixtures/app/probe.page.json"
 NAME = "lab.probe.main"
-MODULES = "/api/dev0-2/modules"
-GRANTS = "/api/dev0-2/users/me/module-grants"
-CALL = "/api/dev0-2/app-calls"
-BINDING = Binding("bound", NAME, "2.0", "1.0.0")
+MODULES = "/api/dev0-3/modules"
+GRANTS = "/api/dev0-3/users/me/module-grants"
+CALL = "/api/dev0-3/app-calls"
+BINDING = Binding("bound", NAME, "3.0", "1.0.0")
 
 
 def sample() -> Object:
-    return description(json.loads(PROBE.read_bytes()))
+    return description()
+
+
+async def static_zip(_link: Link, app: Application) -> None:
+    app.bundles["default"] = bundle()
 
 
 def provider(name: str = NAME, binding: str = "bound") -> Object:
     return {
         "id": binding,
         "provider": name,
-        "version": "2.0",
+        "version": "3.0",
         "provider_version": "1.0.0",
     }
 
@@ -66,8 +65,6 @@ def request(m: Object) -> Object:
     return {
         "app_id": m["id"],
         "app_revision": m["app_revision"],
-        "service": "lab.probe",
-        "version": "1.0",
         "method": "get",
         "arguments": {"stamp": "2026-12-17"},
     }
@@ -83,30 +80,13 @@ def rpc(method: str, args: Object, instance: str = "runtime") -> Object:
     }
 
 
-def icon() -> bytes:
-    def chunk(key: bytes, payload: bytes) -> bytes:
-        return (
-            struct.pack(">I", len(payload))
-            + key
-            + payload
-            + struct.pack(">I", zlib.crc32(key + payload))
-        )
-
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
-        + chunk(b"IDAT", zlib.compress(bytes(4)))
-        + chunk(b"IEND", b"")
-    )
-
-
 class AppContractTest(TestCase):
     def test_public_contract(self) -> None:
         schema = app.openapi()
         for path in (
             MODULES,
             GRANTS + "/{module_id}",
-            MODULES + "/{module_id}/resources/{app_revision}/{key}",
+            MODULES + "/{module_id}/frontends/{app_revision}/{entry}",
             GRANTS,
             CALL,
         ):
@@ -132,11 +112,11 @@ class AppContractTest(TestCase):
 
     def test_variants_and_nested_control_fields(self) -> None:
         data = sample()
-        page = data["pages"]["default"]
-        data["pages"]["phone"] = page.copy()
+        page = data["frontend"]["default"]
+        data["frontend"]["phone"] = page.copy()
         parsed = parse_app(BINDING, data)
-        self.assertEqual(set(parsed.ui), {"default", "phone"})
-        data["pages"]["phone"]["id"] = "other"
+        self.assertEqual(set(parsed.description.frontend), {"default", "phone"})
+        data["frontend"]["phone"]["id"] = "other"
         with self.assertRaises(ValueError):
             parse_app(BINDING, data)
         body = request({"id": NAME, "app_revision": parsed.revision})
@@ -149,23 +129,20 @@ class AppContractTest(TestCase):
         for key in (
             "user_id",
             "caller",
-            "authorization",
-            "binding",
+            "settings",
             "subject",
+            "binding",
             "user_context",
-            "proof",
-            "__proto__",
             "access_token",
-            "task_context",
-            "installation_id",
         ):
-            with self.subTest(key=key):
-                with self.assertRaises(ValueError):
-                    AppCall.model_validate(
-                        body | {"arguments": {"items": [{key: "forged"}]}}
-                    )
-                with self.assertRaises(ValueError):
-                    validate_output({"items": [{key: "hidden"}]})
+            item = {"items": [{key: "business"}]}
+            self.assertEqual(
+                AppCall.model_validate(body | {"arguments": item}).arguments, item
+            )
+            validate_json(item)
+        for key in ("__proto__", "constructor", "prototype"):
+            with self.assertRaises(ValueError):
+                AppCall.model_validate(body | {"arguments": {key: 1}})
 
     def test_content_revision_depends_on_contract_not_admission_or_key_order(
         self,
@@ -174,22 +151,21 @@ class AppContractTest(TestCase):
         first = parse_app(BINDING, data)
         self.assertRegex(first.revision, r"^[0-9a-f]{64}$")
         reordered = json.loads(json.dumps(data, sort_keys=True))
-        replacement = parse_app(Binding("replacement", NAME, "2.0", "1.0.0"), reordered)
+        replacement = parse_app(Binding("replacement", NAME, "3.0", "1.0.0"), reordered)
         self.assertEqual(first.revision, replacement.revision)
         self.assertNotEqual(first.generation, replacement.generation)
         for binding in (
-            Binding("b", "lab.other.main", "2.0", "1.0.0"),
-            Binding("b", NAME, "2.0", "1.0.1"),
+            Binding("b", "lab.other.main", "3.0", "1.0.0"),
+            Binding("b", NAME, "3.0", "1.0.1"),
         ):
             self.assertNotEqual(first.revision, parse_app(binding, data).revision)
-        page = data["pages"]["default"]
-        export = data["exports"][0]
+        page = data["frontend"]["default"]
         changes: list[Object] = [
-            {"pages": {"default": page | {"title": "新标题"}}},
-            {"pages": {"default": page, "phone": page}},
-            {"exports": [export | {"needs": {}}]},
+            {"frontend": {"default": page | {"runtime": "1.2"}}},
+            {"frontend": {"default": page | {"sha256": "1" * 64}}},
+            {"frontend": {"phone": page}},
+            {"exports": {}},
             {"requested_permissions": ["records.read", "model.invoke"]},
-            {"icon_base64": base64.b64encode(icon()).decode()},
         ]
         for change in changes:
             with self.subTest(change=change):
@@ -217,25 +193,23 @@ class AppContractTest(TestCase):
 
     def test_reject_identity_paths_invalid_icons_permissions_and_routes(self) -> None:
         data = sample()
-        export = data["exports"][0]
-        for field in data:
-            with self.subTest(missing=field), self.assertRaises(ValueError):
+        for field in ("exports", "frontend"):
+            with self.assertRaises(ValueError):
                 parse_app(BINDING, {k: v for k, v in data.items() if k != field})
         invalid: list[Object] = [
-            {"pages": {"default": "../page.json"}},
-            {"pages": {}},
+            {"frontend": {}},
+            {"frontend": {"default": "../path"}},
+            {"frontend": {"tablet": data["frontend"]["default"]}},
             {"requested_permissions": ["unknown"]},
             {"requested_permissions": ["records.read"] * 2},
             {"requested_permissions": []},
             {"requested_permissions": ["records.read", "data.egress"]},
-            {"exports": [export | {"version": "2.0"}]},
-            {"exports": [export | {"slots": export["slots"] | {"get": "delete"}}]},
-            {"exports": [export | {"needs": {"other": {}}}]},
-            {"exports": [export | {"needs": {"get": {"scope_ids": ["unknown"]}}}]},
-            {"exports": [export, export]},
+            {"exports": {"scan": {"slots": {}}}},
+            {"exports": {"get": {"scope_ids": ["unknown"]}}},
+            {"exports": {"bad.method": {}}},
+            {"exports": {"constructor": {}}},
             {"icon_base64": "!"},
-            {"icon_base64": None},
-            {"icon_base64": base64.b64encode(icon() + b"extra").decode()},
+            {"pages": {}},
         ]
         invalid.extend(
             {k: "forged"}
@@ -250,6 +224,9 @@ class DiscoveryTest(IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.link = Link(asyncio.StreamReader())
         self.db = MagicMock(spec=Database)
+        self.enterContext(
+            patch("src.eupho_core.modules.catalog.load_bundles", static_zip)
+        )
         self.directory = AppDirectory(self.db, self.link)
         self.admit = self.enterContext(patch("src.eupho_core.modules.catalog.admit"))
         self.call = AsyncMock(return_value=sample())
@@ -266,12 +243,27 @@ class DiscoveryTest(IsolatedAsyncioTestCase):
             while not self.directory.contains(NAME):
                 await asyncio.sleep(0.001)
 
+    async def test_capacity_release_wakes_only_eligible_pending_probe(self) -> None:
+        other = "lab.second.main"
+        self.enterContext(
+            patch("src.eupho_core.modules.catalog.CACHE_LIMIT", len(bundle()))
+        )
+        self.link.refresh(view(1, provider(), provider(other, "second")))
+        await self.visible()
+        self.assertFalse(self.directory.contains(other))
+        self.link.refresh(view(2, provider(other, "second")))
+        async with asyncio.timeout(2):
+            while not self.directory.contains(other):
+                await asyncio.sleep(0.001)
+        self.assertFalse(self.directory.contains(NAME))
+        self.assertEqual(self.call.await_count, 3)
+
     async def test_no_fallback_or_transient_role_revival(self) -> None:
         self.link.refresh(view(1, provider()))
         await self.visible()
         old = self.admit.call_args.args[1]
         self.call.assert_awaited_once_with(
-            "bound", "describe", {}, target=("eupho.app", NAME, "2.0"), timeout_ms=5000
+            "bound", "describe", {}, target=("eupho.app", NAME, "3.0"), timeout_ms=5000
         )
         self.link.refresh(
             view(1, provider(binding="conflict"), service="eupho.collector")
@@ -287,7 +279,7 @@ class DiscoveryTest(IsolatedAsyncioTestCase):
         self.assertEqual(self.call.await_count, 2)
         self.link.refresh(view(2))
         self.assertFalse(self.directory.contains(NAME))
-        self.assertIsNone(self.link.select("eupho.app", NAME, "2.0"))
+        self.assertIsNone(self.link.select("eupho.app", NAME, "3.0"))
         self.assertTrue(self.link.changed.is_set())
 
     async def test_reserved_conflicting_and_incompatible_providers_are_not_probed(
@@ -320,9 +312,9 @@ class DiscoveryTest(IsolatedAsyncioTestCase):
             "src.eupho_core.modules.catalog.policies", return_value={NAME: saved}
         ):
             (first,) = await self.directory.available(1)
-            first.exports[0].methods.clear()
+            first.exports.clear()
             (second,) = await self.directory.available(1)
-            self.assertTrue(second.exports[0].methods)
+            self.assertTrue(second.exports)
             self.assertEqual(first.policy_revision, second.policy_revision)
             (other,) = await self.directory.available(2)
             self.assertEqual(other.app_revision, first.app_revision)
@@ -366,17 +358,13 @@ class DiscoveryTest(IsolatedAsyncioTestCase):
         ) -> Object:
             if method == "describe":
                 return sample()
-            permit = await gateway.callback(
-                rpc(
-                    "begin_task",
-                    {
-                        "user_context": args["user_context"],
-                        "task_id": task,
-                        "start": "2026-12-17T00:00:00Z",
-                        "end": "2026-12-18T00:00:00Z",
-                    },
+            with self.assertRaises(Rejected):
+                await gateway.callback(
+                    rpc(
+                        "begin_task",
+                        {"user_context": args["user_context"], "task_id": task},
+                    )
                 )
-            )
             self.link.refresh(
                 view(1, provider(binding="conflict"), service="eupho.collector")
             )
@@ -385,10 +373,13 @@ class DiscoveryTest(IsolatedAsyncioTestCase):
             new = await self.directory.lookup(1, NAME)
             self.assertEqual(new.app.binding.id, binding)
             self.assertEqual(new.app.revision, call.app_revision)
-            # release_task 无需授权仍有效，但必须属于当前运行代，不能只检查绑定和内容。
-            auth = {"user_context": permit["task_context"], "task_id": task}
             with self.assertRaises(Rejected):
-                await gateway.callback(rpc("release_task", auth))
+                await gateway.callback(
+                    rpc(
+                        "read_records",
+                        {"user_context": args["user_context"], "filter": {}},
+                    )
+                )
             return {"status": 202, "body": {"task_id": task}}
 
         self.call.side_effect = answer
@@ -447,6 +438,9 @@ class ModuleTest(UploadCase):
             return Link(asyncio.StreamReader())
 
         self.link = asyncio.run(make_link())
+        self.enterContext(
+            patch("src.eupho_core.modules.catalog.load_bundles", static_zip)
+        )
         self.directory = AppDirectory(self.db, self.link)
         self.gateway = Gateway(self.db, self.link, self.directory)
         self.transport = AsyncMock(return_value=sample())
@@ -527,7 +521,7 @@ class ModuleTest(UploadCase):
             return row["token_hash"]
 
     def test_settings_precede_activation_and_are_frozen_per_call(self) -> None:
-        path = f"/api/dev0-2/users/me/module-settings/{NAME}"
+        path = f"/api/dev0-3/users/me/module-settings/{NAME}"
         plain = self.entry()
         self.assertNotIn("has_settings", plain)
         self.assertEqual(self.client.get(path, headers=self.headers).status_code, 404)
@@ -593,7 +587,7 @@ class ModuleTest(UploadCase):
         )
         self.assertEqual(
             set(delivered[0]),
-            {"input", "subject", "service", "version", "method", "settings"},
+            {"input", "subject", "method", "settings"},
         )
         self.assertEqual(self.entry(), active)
         self.transport.side_effect = None
@@ -617,16 +611,19 @@ class ModuleTest(UploadCase):
         self.assertNotIn("availability", entry)
         self.assertNotIn("granted_scope_ids", entry)
         self.assertRegex(entry["app_revision"], r"^[a-f0-9]{64}$")
-        path = self.url + f"/resources/{entry['app_revision']}/default"
+        path = self.url + f"/frontends/{entry['app_revision']}/default"
         self.assertEqual(self.client.get(path, headers=self.headers).status_code, 403)
         self.change(entry, False, ["records.read"], code=403)
         self.change(entry, True, ["records.read", "records.read"], code=422)
         self.change(entry, True, ["model.invoke"], code=422)
         active = self.change(entry, True, ["records.read"])
         self.change(entry, True, [], code=409)
-        original = self.client.get(path, headers=self.headers).raise_for_status().json()
-        self.transport.return_value["pages"]["default"]["calls"].clear()
-        self.assertEqual(self.client.get(path, headers=self.headers).json(), original)
+        original = (
+            self.client.get(path, headers=self.headers).raise_for_status().content
+        )
+        self.assertEqual(original, bundle())
+        self.transport.return_value["frontend"].clear()
+        self.assertEqual(self.client.get(path, headers=self.headers).content, original)
         self.assertEqual(
             self.client.get(path + "/extra", headers=self.headers).status_code, 404
         )
@@ -636,13 +633,13 @@ class ModuleTest(UploadCase):
         self.assertEqual(self.change(off, False, [])["granted_permissions"], [])
         self.assertEqual(self.grants(), [])
 
-    def test_icon_and_explicit_json_boundary(self) -> None:
-        self.connect(sample() | {"icon_base64": base64.b64encode(icon()).decode()})
-        path = self.url + f"/resources/{self.entry()['app_revision']}/icon"
+    def test_zip_and_explicit_json_boundary(self) -> None:
+        entry = self.change(self.entry(), True, [])
+        path = self.url + f"/frontends/{entry['app_revision']}/default"
         res = self.client.get(path, headers=self.headers)
         self.assertEqual(
             (res.status_code, res.headers["content-type"], res.content),
-            (200, "image/png", icon()),
+            (200, "application/zip", bundle()),
         )
         self.assertIn("no-store", res.headers["cache-control"])
         self.assertNotIn("proof", self.client.get(MODULES, headers=self.headers).text)
@@ -674,10 +671,10 @@ class ModuleTest(UploadCase):
         self.assertNotEqual(first["policy_revision"], next_entry["policy_revision"])
         self.assertEqual(next_entry["granted_permissions"], ["records.read"])
         self.change(first, True, [], code=409)
-        path = self.url + f"/resources/{first['app_revision']}/default"
+        path = self.url + f"/frontends/{first['app_revision']}/default"
         self.assertEqual(self.client.get(path, headers=self.headers).status_code, 200)
         changed = sample()
-        changed["pages"]["default"]["title"] = "更新后的页面"
+        changed["frontend"]["default"]["runtime"] = "1.1"
         self.connect(changed)
         self.assertNotEqual(first["app_revision"], self.entry()["app_revision"])
         self.assertEqual(self.client.get(path, headers=self.headers).status_code, 409)
@@ -740,7 +737,7 @@ class ModuleTest(UploadCase):
             sample()
             | {
                 "requested_permissions": [],
-                "exports": [sample()["exports"][0] | {"needs": {}}],
+                "exports": {},
             }
         )
         self.connect(data)
@@ -776,7 +773,7 @@ class ModuleTest(UploadCase):
         with self.assertRaises(ValueError):
             admit(
                 self.db,
-                parse_app(Binding("b", "lab.measure.main", "2.0", "1.0.0"), sample()),
+                parse_app(Binding("b", "lab.measure.main", "3.0", "1.0.0"), sample()),
                 lambda: True,
             )
         entry = self.portal.call(self.directory.lookup, 1, NAME)
@@ -835,7 +832,7 @@ class ModuleTest(UploadCase):
                 .json()
             )
             self.assertEqual(granted["role"], "processor")
-            endpoint = "/api/dev0-2/processing"
+            endpoint = "/api/dev0-3/processing"
             source = {"raw_data_id": str(self.data["id"]), "processor": name}
             body = {
                 **source,
@@ -885,11 +882,9 @@ class ModuleTest(UploadCase):
             binding: str, method: str, params: Object, *, target: tuple[str, str, str]
         ) -> Object:
             self.assertEqual(
-                (binding, method, target), ("b1", "call", ("eupho.app", NAME, "2.0"))
+                (binding, method, target), ("b1", "call", ("eupho.app", NAME, "3.0"))
             )
-            self.assertEqual(
-                set(params), {"subject", "service", "version", "method", "input"}
-            )
+            self.assertEqual(set(params), {"subject", "method", "input"})
             self.assertFalse(self.gateway.contexts)
             self.assertEqual(self.gateway.in_flight, 1)
             subject = params["subject"]
@@ -952,11 +947,11 @@ class ModuleTest(UploadCase):
         ) -> Object:
             self.assertEqual(
                 set(args),
-                {"subject", "service", "version", "method", "input", "user_context"},
+                {"subject", "method", "input", "user_context"},
             )
             self.assertEqual(
-                (args["service"], args["version"], args["method"]),
-                ("lab.probe", "1.0", "scan"),
+                args["method"],
+                "scan",
             )
             handle = args["user_context"]
             auth = {"user_context": handle}
@@ -1129,113 +1124,86 @@ class ModuleTest(UploadCase):
             503,
         )
 
-    def test_single_registration_scope_runtime_and_final_admission(self) -> None:
+    def test_multipart_rejects_non_utf8_truncation_and_extra_fields(self) -> None:
+        entry = self.change(self.entry(), True, [])
+        self.transport.reset_mock()
+        data = json.dumps(request(entry)).encode()
+        for raw in [
+            data.replace(b"get", b"g\xfft"),
+            data[:-1],
+            data.replace(b'"method":', b'"method":"scan","method":'),
+        ]:
+            response = self.client.post(
+                CALL,
+                headers=self.headers,
+                files={"metadata": (None, raw), "file": ("x", b"abc")},
+            )
+            self.assertEqual(response.status_code, 400)
+        for fields in (
+            {"file": ("x", b"abc")},
+            {"metadata": (None, data), "other": ("x", b"abc")},
+            {"metadata": (None, data), "file": ("x", b"abc"), "extra": (None, b"x")},
+        ):
+            self.assertEqual(
+                self.client.post(CALL, headers=self.headers, files=fields).status_code,
+                400,
+            )
+        self.transport.assert_not_called()
+
+    def test_empty_exports_grant_no_business_access(self) -> None:
+        self.connect({"frontend": sample()["frontend"], "exports": {}})
+        entry = self.change(self.entry(), True, [])
+        self.assertEqual(entry["exports"], {})
+        self.transport.reset_mock()
+        response = self.client.post(CALL, headers=self.headers, json=request(entry))
+        self.assertEqual(response.status_code, 404)
+        self.transport.assert_not_called()
+
+    def test_business_error_does_not_request_permission(self) -> None:
+        entry = self.change(self.entry(), True, [])
+        self.transport.return_value = {
+            "error": {
+                "code": "permission-denied",
+                "message": "test",
+                "details": {"source": "platform"},
+            }
+        }
+        response = self.client.post(CALL, headers=self.headers, json=request(entry))
+        self.assertEqual(response.status_code, 422)
+        self.assertTrue(response.json()["type"].endswith("/app-error"))
+        self.assertNotIn("permission_request", response.json())
+        self.transport.return_value["error"]["permission_request"] = {}
+        self.assertEqual(
+            self.client.post(
+                CALL, headers=self.headers, json=request(entry)
+            ).status_code,
+            502,
+        )
+
+    def test_no_implicit_delegation_from_method_or_window(self) -> None:
         entry = self.change(self.entry(), True, ["records.read"])
-        self.put(self.data).raise_for_status()
-        window = {"start": "2026-12-16T16:00:00Z", "end": "2026-12-17T16:00:00Z"}
-        gateway = self.gateway
 
         async def invoke(
-            binding: str, method: str, params: Object, *, target: tuple[str, str, str]
+            _binding: str, _method: str, args: Object, **_kwargs: object
         ) -> Object:
-            task = params["input"]["request_id"]
-            start = (
-                {"user_context": params["user_context"]} | window | {"task_id": task}
-            )
-            with self.assertRaises(Rejected):
-                await gateway.callback(
-                    rpc("begin_task", start | {"start": "2026-12-17T00:00:00Z"})
-                )
-            results = await asyncio.gather(
-                *(gateway.callback(rpc("begin_task", start)) for _ in range(2)),
-                return_exceptions=True,
-            )
-            self.assertEqual(sum(isinstance(r, dict) for r in results), 1)
-            self.assertEqual(sum(isinstance(r, Rejected) for r in results), 1)
-            with self.assertRaises(Rejected):
-                await gateway.callback(rpc("begin_task", start))
-            return {"status": 202, "body": {"task_id": task}}
+            for method in ["begin_task", "release_task", "end_task"]:
+                with self.assertRaises(Rejected):
+                    await self.gateway.callback(
+                        rpc(
+                            method,
+                            {
+                                "user_context": args["user_context"],
+                                "task_id": str(uuid7()),
+                                "start": "2026-12-16T16:00:00Z",
+                                "end": "2026-12-17T16:00:00Z",
+                            },
+                        )
+                    )
+            return {"status": 202, "body": {"accepted": True}}
 
         self.transport.side_effect = invoke
-
-        def begin() -> Object:
-            task = str(uuid7())
-            call = request(entry) | {
-                "method": "defer",
-                "arguments": {
-                    "stamp": "2026-12-17",
-                    "zone": "Asia/Shanghai",
-                    "id": None,
-                    "base_revision": None,
-                    "request_id": task,
-                },
-            }
-            response = self.client.post(CALL, json=call, headers=self.headers)
-            self.assertEqual(
-                (response.status_code, response.json()), (202, {"task_id": task})
-            )
-            self.assertFalse(gateway.contexts)
-            (permit,) = gateway.permits
-            return {"user_context": permit, "task_id": task}
-
-        async def finish(auth: Object) -> None:
-            for fields in (
-                {"start": window["end"]},
-                {"user_id": 2},
-                {"time_match": "ends_in"},
-            ):
-                with self.assertRaises(Rejected):
-                    await gateway.callback(
-                        rpc("read_records", auth | {"filter": window | fields})
-                    )
-            with self.assertRaises(Rejected):
-                await gateway.callback(rpc("end_task", auth, "other"))
-            with self.assertRaises(Rejected):
-                await gateway.callback(
-                    rpc("end_task", auth | {"task_id": str(uuid7())})
-                )
-            (row,) = (
-                await gateway.callback(rpc("read_records", auth | {"filter": window}))
-            )["items"]
-            self.assertEqual(row["raw_data_id"], self.data["id"])
-            self.assertNotIn("user_id", row)
-            self.assertEqual(
-                await gateway.callback(rpc("end_task", auth)), {"accepted": True}
-            )
-            with self.assertRaises(Rejected):
-                await gateway.callback(rpc("end_task", auth))
-
-        self.portal.call(finish, begin())
-        auth = begin()
-        self.change(entry, True, [])
-        for method, args in (
-            ("read_records", auth | {"filter": window}),
-            ("end_task", auth),
-        ):
-            with self.assertRaises(Rejected):
-                self.portal.call(gateway.callback, rpc(method, args))
-        self.assertEqual(
-            self.portal.call(gateway.callback, rpc("release_task", auth)), {}
+        res = self.client.post(
+            CALL, json=request(entry) | {"method": "defer"}, headers=self.headers
         )
-        self.assertFalse(gateway.permits)
-
-        self.change(self.entry(), True, ["records.read"])
-        delegated = begin()
-
-        def read_and_logout(db: Database, user: int, query: RecordQuery):
-            rows = list_records(db, user, query)
-            self.client.post(LOGOUT, headers=self.headers).raise_for_status()
-            return rows
-
-        with patch(
-            "src.eupho_core.gateway.calls.list_records", side_effect=read_and_logout
-        ) as read:
-            with self.assertRaises(Rejected):
-                self.portal.call(
-                    gateway.callback,
-                    rpc("read_records", delegated | {"filter": window}),
-                )
-            read.assert_called_once()
-        self.assertEqual(
-            self.portal.call(gateway.callback, rpc("release_task", delegated)), {}
-        )
+        self.assertEqual(res.status_code, 202)
+        self.assertFalse(self.gateway.contexts)

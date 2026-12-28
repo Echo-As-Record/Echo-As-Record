@@ -18,16 +18,16 @@ from src.eupho_core.http.errors import PROBLEM_TYPE_PREFIX, ApiError
 from src.eupho_core.server import create_app
 from tests.support import DatabaseTest, create_admin, enable_registration
 
-ADMIN_SETTINGS = "/api/dev0-2/admin/settings"
+ADMIN_SETTINGS = "/api/dev0-3/admin/settings"
 DEFAULT_SETTINGS = {
     "registration_enabled": False,
     "session_days": 90,
     "max_upload_bytes": 512 * 1024 * 1024,
 }
-REGISTER = "/api/dev0-2/auth/register"
-LOGIN = "/api/dev0-2/auth/login"
-ME = "/api/dev0-2/users/me"
-LOGOUT = "/api/dev0-2/auth/logout"
+REGISTER = "/api/dev0-3/auth/register"
+LOGIN = "/api/dev0-3/auth/login"
+ME = "/api/dev0-3/users/me"
+LOGOUT = "/api/dev0-3/auth/logout"
 PASSWORD = " 合成密码Abcd "
 ACCOUNT = {"username": "AlIce", "password": PASSWORD}
 DEVICE = "01941f29-7c00-7a31-8d92-34a6d38c1e73"

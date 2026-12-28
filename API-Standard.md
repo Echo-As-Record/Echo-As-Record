@@ -1,6 +1,6 @@
 # Eupho HTTP API 设计规范
 
-适用于 Eupho 服务端、手机端和 Eupho Desktop。Core `0.15.0` 沿用开发协议 `dev0-2`，默认只提供该版本。Eupho 存储从 v1 升级至 v2 不改变已有实例的身份。**重建后必须按[新实例](docs/development/dev0-2.md#切换到新实例)核对，不能因地址或协议相同而沿用原账号绑定。** 本文不代表现网部署版本；切换前须完成[两端验收](docs/development/dev0-2.md#desktop-与-phone-验收门槛)并另获批准。
+适用于 Eupho 服务端、手机端和 Eupho Desktop。Core `0.16.0` 使用开发协议 `dev0-3`，默认只提供该版本。Eupho 存储从 v1 升级至 v2 不改变已有实例的身份。**重建后必须按[新实例](docs/development/dev0-2.md#切换到新实例)核对，不能因地址或协议相同而沿用原账号绑定。** 本文不代表现网部署版本；切换前须完成[两端验收](docs/development/dev0-2.md#desktop-与-phone-验收门槛)并另获批准。
 
 **本分支实现范围：** `normal` 已提供注册、登录、当前用户、退出、原始数据上传、列表、详情和下载，以及[记录查询、修改和删除](#记录)。[处理任务](#处理任务)和[功能模块与应用](#功能模块与应用)按在线模块与本人授权分别管理；原始数据删除和个人数据迁移尚未开放。Core 由 Tenon 运行，不提供独立启动模式。`mock` 仅供内部契约测试，使用共享占位 `instance_id`，业务请求返回 `503 storage-not-configured`。具体接口、字段和示例见[目标实例的 OpenAPI](CONTRIBUTING.md#查阅-api)。各端按[跨端接口契约](Eupho-Engineering-Standard.md#跨端接口契约)引用本文和对应版本的接口定义；设计取舍见[决策记录](docs/DECISIONS.md)。
 
@@ -8,7 +8,7 @@
 
 ## 1. 路径与命名
 
-- 当前业务接口统一使用 `/api/dev0-2` 前缀。实例管理只开放[实例设置](#实例设置)的读写。服务信息、健康检查和文档入口（`/info`、`/health/live`、`/docs`、`/redoc`、`/openapi.json`）不加版本前缀。
+- 当前业务接口统一使用 `/api/dev0-3` 前缀。实例管理只开放[实例设置](#实例设置)的读写。服务信息、健康检查和文档入口（`/info`、`/health/live`、`/docs`、`/redoc`、`/openapi.json`）不加版本前缀。
 - 路径使用小写英文，多个单词以连字符分隔，末尾不加 `/`。集合用复数名词或集合名词，如 `users`、`raw-data`。各类原始数据共用 `raw-data` 资源。
 - 优先用 HTTP 方法表达操作：`GET` 读取，`POST` 创建或执行动作，`PUT` 向指定地址写入资源，`PATCH` 部分更新，`DELETE` 删除。原始数据的 `PUT` 受[不可变约束](#7-可靠性与数据安全)。
 - JSON 字段、路径参数和查询参数使用 `snake_case`。资源自身标识为 `id`，关联字段和路径参数明确资源名，如 `device_id`、`{raw_data_id}`。
@@ -20,8 +20,8 @@
 ```json
 {
   "instance_id": "019f24f4-3000-7c9d-8cfe-0c28ea8fbc25",
-  "server_version": "0.15.0",
-  "api_versions": ["dev0-2"],
+  "server_version": "0.16.0",
+  "api_versions": ["dev0-3"],
   "mode": "normal"
 }
 ```
@@ -33,9 +33,14 @@
 
 #### 旧客户端临时数据通道
 
-仅当管理员在 `normal` 实例显式开启 `server.legacy_data_api` 时，`api_versions` 同时列出 `dev0-2` 和 `dev0-1`。此时旧前缀**仅支持**账号与会话、原始数据、记录三组各 4 个操作（见 OpenAPI 中标为 deprecated 的路径）。这不是对旧协议全部能力的承诺，两版共用同一实例、令牌、权限、[实例设置](#实例设置)、收件事务和数据，旧端首次收件也遵循当前用户已有的处理器授权。重复上传不会再次派单。该开关只控制 HTTP 入口，不选择存储版本；关闭后不会迁移或删除资料。
+默认及 `mock` 只公布 `dev0-3`。管理员在 `normal` 实例显式开启 `server.legacy_data_api` 并重启后，`api_versions` 另列两个**部分兼容**的旧版本。只挂载下列操作（OpenAPI 标为 deprecated），不重定向，不把新结构伪装成旧页面：
 
-旧前缀不提供实例管理、模块、安装查询、授权、个人业务设置、应用调用和处理任务，不重定向。旧客户端遇到目录 `404` 应停用应用入口，保留受保护的草稿和未决请求，不将其解释为用户已删除数据。新版客户端优先匹配 `dev0-2`，不要按请求自动降级。默认和 `mock` 不公布旧前缀。
+| 前缀 | 兼容操作 |
+|---|---|
+| `dev0-1` | 注册、登录、退出、本人信息；原件上传、列表、详情、下载；记录列表、详情、修改、删除，共 12 项 |
+| `dev0-2` | 上述 12 项，加 `GET /processing`、`GET /processing/{processing_id}` 和 `POST /processing`，共 15 项 |
+
+共用同一实例、身份、已批准范围、[实例设置](#实例设置)、限额、收件事务和数据。旧端首次收件仍遵循处理器授权，重复上传不再次派单。旧通道不提供管理员设置、模块、授权、个人业务设置、前端或应用调用，目录 `404` 不表示数据已删除。旧端应保留原件、待传队列和受保护草稿。上线前须用旧版客户端实测基础流程，确认应用目录失败不阻断上传。新端优先精确匹配 `dev0-3`，不按单个请求降级。两端迁移后关闭开关并重启，不迁移或删除数据。
 
 ## 2. 请求与响应
 
@@ -192,11 +197,11 @@
 
 | 方法与路径 | `200` 响应 |
 |---|---|
-| `GET /api/dev0-2/raw-data` | 返回 `items` 和 `next_cursor`，每个元素与单条详情相同。 |
-| `GET /api/dev0-2/raw-data/{raw_data_id}` | 返回 14 个采集字段，另加 `user_id` 和 `uploaded_at`，无下载地址或服务器内部路径。 |
-| `GET /api/dev0-2/raw-data/{raw_data_id}/file` | 返回原件全部字节，不转码，不支持断点续传。文件名与媒体声明从详情读取。下载端须核对字节数与 SHA-256，网络中断不能按成功处理。 |
+| `GET /api/dev0-3/raw-data` | 返回 `items` 和 `next_cursor`，每个元素与单条详情相同。 |
+| `GET /api/dev0-3/raw-data/{raw_data_id}` | 返回 14 个采集字段，另加 `user_id` 和 `uploaded_at`，无下载地址或服务器内部路径。 |
+| `GET /api/dev0-3/raw-data/{raw_data_id}/file` | 返回原件全部字节，不转码，不支持断点续传。文件名与媒体声明从详情读取。下载端须核对字节数与 SHA-256，网络中断不能按成功处理。 |
 
-列表支持 `type`（可重复）、`source_type`、`source_id`、`capture_device_id` 及下表参数。`sort_by` 取 `started_at`（默认）或 `uploaded_at`，同一时刻按 ID 同向排序。游标绑定实例、账号、筛选条件和排序，可调整页长。游标无效返回 `422 invalid-cursor`，起点不早于终点返回 `422 invalid-time-range`。例如 `GET /api/dev0-2/raw-data?type=audio&type=imu&limit=20`。
+列表支持 `type`（可重复）、`source_type`、`source_id`、`capture_device_id` 及下表参数。`sort_by` 取 `started_at`（默认）或 `uploaded_at`，同一时刻按 ID 同向排序。游标绑定实例、账号、筛选条件和排序，可调整页长。游标无效返回 `422 invalid-cursor`，起点不早于终点返回 `422 invalid-time-range`。例如 `GET /api/dev0-3/raw-data?type=audio&type=imu&limit=20`。
 
 ### 记录
 
@@ -204,10 +209,10 @@
 
 | 方法与路径 | 正常结果 |
 |---|---|
-| `GET /api/dev0-2/records` | `200`，`items` 为完整记录，`next_cursor` 非空时继续翻页。 |
-| `GET /api/dev0-2/records/{record_id}` | `200`，返回一条完整记录。 |
-| `PATCH /api/dev0-2/records/{record_id}?base_revision=…` | `200`，返回修改后的完整记录及新修订。 |
-| `DELETE /api/dev0-2/records/{record_id}?base_revision=…` | `204`，只删除当前记录，无响应体，不可撤销。 |
+| `GET /api/dev0-3/records` | `200`，`items` 为完整记录，`next_cursor` 非空时继续翻页。 |
+| `GET /api/dev0-3/records/{record_id}` | `200`，返回一条完整记录。 |
+| `PATCH /api/dev0-3/records/{record_id}?base_revision=…` | `200`，返回修改后的完整记录及新修订。 |
+| `DELETE /api/dev0-3/records/{record_id}?base_revision=…` | `204`，只删除当前记录，无响应体，不可撤销。 |
 
 不开放直接创建。首次保存一份原始数据时，Core 在同一事务中创建一条 `base` 记录，沿用事件时间和时区，不解析文件、不复制文件名或采集说明。**重试原始数据上传只复核原件**，不覆盖已改记录，也不恢复用户删掉的记录。上传回执不是处理完成或记录仍存在的证明。后续处理器产生的零到多条记录属于独立批次，显式重处理不替换旧批次。
 
@@ -227,7 +232,7 @@
   "revision": "019b0000-0000-7000-8000-000000000002",
   "raw_data_id": "019b0000-0000-7000-8000-000000000003",
   "producer": "eupho.core.main",
-  "producer_version": "0.15.0",
+  "producer_version": "0.16.0",
   "processing_id": null,
   "type": "base",
   "evidence": "observed",
@@ -246,7 +251,7 @@
 
 #### 查询与刷新
 
-除[通用列表参数](#5-列表查询)外，可用 `raw_data_id`、`processing_id`、`producer`、`producer_version`、`type`（可重复）、`evidence`、`format` 精确过滤，`created_after`、`updated_after` 严格晚于指定绝对时间。均可省略。`sort_by` 取 `started_at`（默认）、`created_at` 或 `updated_at`，同值按记录 ID 同向排序。例：`GET /api/dev0-2/records?start=2026-12-16T16:00:00Z&end=2026-12-17T16:00:00Z&type=base&limit=20`。
+除[通用列表参数](#5-列表查询)外，可用 `raw_data_id`、`processing_id`、`producer`、`producer_version`、`type`（可重复）、`evidence`、`format` 精确过滤，`created_after`、`updated_after` 严格晚于指定绝对时间。均可省略。`sort_by` 取 `started_at`（默认）、`created_at` 或 `updated_at`，同值按记录 ID 同向排序。例：`GET /api/dev0-3/records?start=2026-12-16T16:00:00Z&end=2026-12-17T16:00:00Z&type=base&limit=20`。
 
 `GET` 可重试。游标绑定资源、实例、账号、排序及过滤条件，`422 invalid-cursor` 时重新取第一页。**不是快照或可靠增量同步。** 更新时间查询看不到删除。按所需日期取重叠区间，所有页成功后才替换该范围缓存，跨日按 ID 去重；某页失败、权限失效、实例切换均不能当作空结果。并发变化或补传可能需要再次刷新。
 
@@ -255,7 +260,7 @@
 两种写入均在查询串中传一次所见的 `base_revision`。例如：
 
 ```http
-PATCH /api/dev0-2/records/019b0000-0000-7000-8000-000000000001?base_revision=019b0000-0000-7000-8000-000000000002
+PATCH /api/dev0-3/records/019b0000-0000-7000-8000-000000000001?base_revision=019b0000-0000-7000-8000-000000000002
 Authorization: Bearer <当前用户的令牌>
 Content-Type: application/json
 
@@ -277,7 +282,7 @@ Content-Type: application/json
 
 ### 处理任务
 
-本节与[功能模块与应用](#功能模块与应用)的路径省略 `/api/dev0-2` 前缀，均使用当前用户 Bearer。请求和筛选条件中的 `processor` 是[在线目录](#目录与授权)中 `role=processor` 项的完整 `id`，如 `example.samples.text_count`；查历史时也可以用已知的生产者 ID。客户端不能领取任务、指定账号、提交处理结果或选择任意可执行程序。
+本节与[功能模块与应用](#功能模块与应用)的路径省略 `/api/dev0-3` 前缀，均使用当前用户 Bearer。请求和筛选条件中的 `processor` 是[在线目录](#目录与授权)中 `role=processor` 项的完整 `id`，如 `example.samples.text_count`；查历史时也可以用已知的生产者 ID。客户端不能领取任务、指定账号、提交处理结果或选择任意可执行程序。
 
 **首次收件才自动派单。** 保存原件时，只为当时已在线、通过准入、匹配该原件且得到本人输入授权的处理器创建任务。不同处理器独立判断；同一处理器命中多条规则只建一个批次。离线、未授权或不匹配时不排队，不影响原件和基础记录的保存。重传、授权、升级、恢复在线或重启均不补扫。需要处理已上传的原件时，用户可显式请求新批次。
 
@@ -353,7 +358,7 @@ Content-Type: application/json
 
 ### 功能模块与应用
 
-以下路径省略 `/api/dev0-2`。用户登录后才能读取或修改本人授权。客户端按实例和账号隔离在线目录、授权、页面、草稿和业务缓存；不要将用户令牌转交模块。
+以下路径省略 `/api/dev0-3`。用户登录后才能读取或修改本人授权。客户端按实例和账号隔离在线目录、授权、页面、草稿和业务缓存；不要将用户令牌转交模块。
 
 #### 目录与授权
 
@@ -367,8 +372,8 @@ Content-Type: application/json
 | `DELETE /users/me/module-grants/{module_id}?base_policy_revision=…` | `204`，无响应体。使用授权列表中的修订，模块离线也能撤销。 |
 | `GET /users/me/module-settings/{module_id}` | `200`，本人对该在线模块的完整有效设置、设置声明和独立修订。 |
 | `PUT /users/me/module-settings/{module_id}` | `200`，全量替换后返回同一结构。不改变授权。 |
-| `GET /modules/{module_id}/resources/{app_revision}/{key}` | `200`，指定在线 App 的 JSON 页面或 PNG 图标。 |
-| `POST /app-calls` | `200` 直接返回业务对象；`202` 只代表应用接受任务。 |
+| `GET /modules/{module_id}/frontends/{app_revision}/{entry}` | `200`，已启用应用的静态 ZIP，非业务数据。 |
+| `POST /app-calls` | `200` 直接返回业务对象或二进制；`202` 只代表应用接受任务。 |
 
 `module_id` 是条目 `id` 的完整三段式名称，不是 UUID。在线项有 `name`、`version`（模块软件版本）和可选说明 `description`。列表可为空；没有在线模块时仍可查询本人历史和已有授权。离线不等于撤权，目录消失时应停止调用，不能从客户端缓存推定可用。
 
@@ -476,15 +481,15 @@ Content-Type: application/json
 | 字段 | 客户端含义 |
 |---|---|
 | `enabled` | 本人是否启用；目录仅含在线项，启用不代表批准任何额外能力。 |
-| `app_revision` | 稳定的契约指纹，64 个小写十六进制字符。模块 ID、软件版本、页面、图标、导出、权限、外发声明或设置声明不同会改变指纹；个人设置值不参与，同内容重启不变。仅作相等比较及资源、调用选择，不是运行资格、用户授权或文档修订。 |
-| `ui`、`icon` | 页面变体到 `schema_version`、`requires` 的映射；`icon` 表示是否有图标。 |
-| `exports` | 逻辑 `service`、`version`、`methods`、方法到操作槽的 `slots`、按方法声明额外要求的 `needs`。与模块软件版本分开解释，不用于选择宿主服务。 |
+| `app_revision` | 稳定的契约指纹，64 个小写十六进制字符。模块 ID、软件版本、前端声明（含摘要）、导出、权限、外发声明或设置声明不同会改变指纹；个人设置值不参与，同内容重启不变。仅作相等比较及资源、调用选择，不是运行资格、用户授权或文档修订。 |
+| `frontend`、`icon` | `default`、`desktop`、`phone` 中至少一项，每项含最低运行版本 `runtime`、ZIP 字节数 `size` 和小写 `sha256`。通用图标待 Tenon 支持；本版 `icon=false`，不开放旧图标路径。 |
+| `exports` | 方法名 → `{permissions, scope_ids}`。空映射表示无业务方法；不存在隐式导出、页面槽位或第二层逻辑服务版本。 |
 | `requested_permissions`、`egress_scopes` | 应用声明的权限和外发上限。每项外发范围有 `id`、`target`、`purpose`、`categories`，分别是标识、目标、用途和数据类别。 |
 | `granted_permissions`、`granted_scopes` | 本人已批准的完整权限集合和完整外发范围。范围 ID 从各项 `id` 取得，`granted_scope_ids` 只用于写入。停用时即使保留也不生效。 |
 
 `records.read` 允许读取本人**全部记录，含未来新增类型**，不授予下载原件、修改记录或外发权限。`raw_data.read_metadata`、`raw_data.read_content`、`model.invoke`、`data.egress`、`background.run` 分别代表元信息、原件内容、模型、指定范围外发和主动后台工作，互不推导。本阶段只实际提供 App 受控记录读取，其余声明和授权不意味着已开放对应服务。未知能力不授权。
 
-启用时可以不授予任何额外能力。示例 `PUT /users/me/module-grants/lab.probe.main`：
+启用时可以不授予任何额外能力。示例 `PUT /users/me/module-grants/eupho.records.main`：
 
 ```json
 {
@@ -495,54 +500,47 @@ Content-Type: application/json
 
 `enabled`、`base_policy_revision`、`granted_permissions` 必填；`granted_scope_ids` 省略表示清空。提交的是**完整替换**，不是增量。权限和范围不能重复或超出声明；仅在授予 `data.egress` 时必须且可以指定非空外发范围。停用时发送 `enabled=false`，只可保留或减少原授权，不能新增。新版本扩大权限须另获确认，同 ID 外发范围改变目标、用途或类别时不继承旧批准。取消全部授权使用[离线也可用的撤销接口](#我的授权与离线撤销)。
 
-更新成功直接返回该在线项。下例启用了合成探针；`get` 和 `mark` 不声明额外能力，`scan` 和 `defer` 仍缺 `records.read`：
+更新成功直接返回该在线项。下例启用了 Records，`browse` 仍缺 `records.read`，修订号和归档元信息仅作结构示意：
 
 ```json
 {
-  "id": "lab.probe.main", "role": "app", "name": "网关探针", "version": "1.0.0",
+  "id": "eupho.records.main", "role": "app", "name": "Eupho 记录", "version": "0.1.0",
+  "description": "按时间浏览自己的记录。",
   "enabled": true, "icon": false,
   "app_revision": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
   "policy_revision": "5555555555555555555555555555555555555555555555555555555555555555",
   "requested_permissions": ["records.read"], "egress_scopes": [],
   "granted_permissions": [], "granted_scopes": [],
-  "ui": {
-    "default": {"schema_version":1, "requires":["dated_list", "editable_list", "protected_draft", "async_generation"]}
+  "frontend": {
+    "default": {"runtime":"1.0", "size":21989, "sha256":"05a554a26b066abdb8e5cb6be0b3899bd57596b65b428d1c8f91804657766c23"}
   },
-  "exports": [{
-    "service": "lab.probe", "version": "1.0",
-    "methods": ["scan", "get", "mark", "defer"],
-    "slots": {"scan":"index", "get":"load", "mark":"save", "defer":"generate"},
-    "needs": {
-      "scan": {"permissions":["records.read"], "scope_ids":[]},
-      "defer": {"permissions":["records.read"], "scope_ids":[]}
-    }
-  }]
+  "exports": {"browse":{"permissions":["records.read"], "scope_ids":[]}}
 }
 ```
 
-以在线项的 `id` 和 `app_revision` 请求资源。`key=icon` 在启用前也可读取；页面须启用。按平台优先选择已声明的 `desktop` 或 `phone`，未声明才用 `default`。未提供的资源返回 `404`。遇到修订变化、权限错误或不支持的页面能力时不要换变体绕过；重新核对目录，保留草稿。见[应用页面与服务](docs/development/apps.md)。
+`GET /modules/{module_id}/frontends/{app_revision}/{entry}` 返回附件 `application/zip`、准确的 `Content-Length`、`X-Content-Type-Options: nosniff` 及 `Cache-Control: private, no-store`。按平台优先选专用入口，未声明才选 `default`，未提供的合法入口 `404`；不兼容、被拒或校验失败不能换入口绕过。宿主完整核对长度、SHA-256、[ZIP 安全约束](docs/development/apps.md#前端归档)再原子切换。内容相同可复用已验证的静态副本，但仍要重新取得当前应用资格。不能直接加载任意用户选择的 ZIP，也不提供任意文件路径或 Range。
 
-`requires` 包含 `readonly_list` 的日期列表只展示查询结果，不建立草稿，不提供编辑、生成、保存或删除操作。客户端不认识该能力时不加载页面，也不退回其他变体绕过限制。见[只读日期列表](docs/development/apps.md#只读日期列表)。
-
-可编辑页面的草稿按实例、账号、模块 ID、页面和业务对象（如日期）查找，另存契约指纹与文档修订。重新连接后先核对当前授权、页面和业务修订。指纹不变也不允许复用旧授权表单、临时上下文或盲目重放写请求。身份关联不明或格式不兼容时保留并锁定原稿，不能按名称或日期自动归并。撤权和退出后禁止继续展示受保护内容。
+保留本地草稿，重新连接后核对实例、账号、模块、授权和业务修订。指纹不变也不能复用旧上下文、授权表单或在途响应。身份不明、切号、退出或撤权时锁定相关视图，不能按名称或日期归并。
 
 #### 应用调用及按需询问
 
-`POST /app-calls` 使用 UTF-8 JSON，最多 256 KiB。以下六个字段均必填，示例来自[合成探针](tests/fixtures/app/probe.py)，并非预装应用。`app_id` 取模块 `id`，`app_revision` 取当前在线项。选择页面与 `exports` 中精确匹配的业务 `service`、`version`、`method`，不能改投同名服务的另一模块。
+`POST /app-calls` 使用 UTF-8 JSON。基本信封只有以下四个必填字段；宿主固定当前页面对应的 `app_id` 和 `app_revision`，不得相信页面自报身份。可选 `response_type` 为 `json`（缺省）或 `binary`。不接受旧 `service`、`version` 或未知顶层字段。
 
 ```json
 {
-  "app_id": "lab.probe.main",
+  "app_id": "eupho.records.main",
   "app_revision": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
-  "service": "lab.probe", "version": "1.0", "method": "defer",
-  "arguments": {
-    "stamp": "2026-12-17", "zone": "UTC", "id": null, "base_revision": null,
-    "request_id": "019b0000-0000-7000-8000-000000000033"
-  }
+  "method": "browse",
+  "arguments": {}
 }
 ```
 
-`arguments` 只放业务字段，嵌套对象也不能夹带账号、令牌、绑定、模块设置或临时上下文。写入槽 `save`、`delete`、`generate` 需要 UUIDv7 `request_id`；读取槽 `index`、`load` 不接受它。应用内容的 `id` 和 `base_revision` 取自该应用文档或草稿，遵守其业务契约，不以 `app_revision` 或 `policy_revision` 替代。`202` 只表示已接手，按应用契约查询完成情况，不使用 Core 的处理器批次接口。网关不为所有应用提供统一的写入去重保证。
+`method` 精确匹配 `exports`。`arguments` 是应用对象，内部同名字段不能覆盖可信上下文。拒绝重复键、原型污染键、过深嵌套、非有限数、超出 JS 安全整数范围的整数和非法字符串。平台不规定写入请求 ID、文档修订或业务去重。普通成功直接返回 JSON 对象；`202` 仅表示已接手，后续状态由应用表达，不使用处理器批次接口。
+
+- **附件输入**：请求改用 `multipart/form-data`，只包含一个 UTF-8 JSON 文本字段 `metadata`（上述信封）和一个带文件名的 `file`，可为空文件。文件名不参与路由；媒体类型为不带参数的 `type/subtype`，省略按 `application/octet-stream`。不支持上传的宿主在发送前拒绝，不得静默丢弃附件。
+- **二进制结果**：`response_type=binary` 时成功仅 `200`，返回原始附件、`Content-Type`、`Content-Length`、`Eupho-Content-SHA256`（小写十六进制）、`nosniff` 和 `private, no-store`；媒体类型不是可信证明。宿主核对摘要和实收字节，向注入脚本传总长度；脚本再与 `Blob.size` 比较，一致才交付。中断、截断、错摘要不得交付部分 Blob。失败仍是 `application/problem+json`，先看 HTTP 状态与预期类型，不猜文件扩展名。
+- **限制**：信封最多 256 KiB，二进制输入、输出各最多 10,000,000 字节，multipart 总长度上限为文件及信封上限之和另加 16 KiB。读取请求体最多 30 秒；Core 网关另设 30 秒总期限，最多 32 次并发调用，其中最多 4 个二进制处理名额（含 multipart 读取）。满时返回 `429 overloaded`。不提供自动重放、渐进播放和断点续传。
+- **业务失败**：`422 app-error` 的 `app_error` 含稳定 `code`、公开 `message` 和可选 `details`。只有这种受控分支映射为 `source=app`；其他问题为平台错误。业务文案与 `details` 不能触发宿主授权、登录或自动重试。
 
 **一次调用的授权边界**：Core 在交付前检查本人会话、目标应用和该方法所需权限。已准入的普通操作可完成，随后停用应用或收窄授权不会将这次操作改判为策略冲突；下一次业务调用和应用新发起的受保护请求须另行准入。原会话失效或运行代改变时不再交付响应；这不保证服务端未写入。客户端已切换账号、退出或得知撤权时丢弃迟到响应，锁定相应视图，不自动重发写入。
 
@@ -553,16 +551,16 @@ Content-Type: application/json
   "type": "https://example.com/problems/permission-denied",
   "title": "当前账号未授予所需权限", "status": 403,
   "permission_request": {
-    "app_id": "lab.probe.main",
+    "app_id": "eupho.records.main",
     "app_revision": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
     "policy_revision": "5555555555555555555555555555555555555555555555555555555555555555",
-    "service": "lab.probe", "method": "defer",
+    "method": "browse",
     "missing_permissions": ["records.read"], "missing_scope_ids": []
   }
 }
 ```
 
-仅在用户明确操作时，重新核对实例、账号、应用 ID、契约指纹和在线授权修订。结合原请求的业务版本与 `exports[].needs[method]` 中的 `permissions`、`scope_ids` 和范围详情，展示具体理由。用户确认后合并现有授权，按完整策略提交；取消则不改设置。没有该扩展的 `403` 不作为授权弹窗依据，不按模块文案或错误自动授权、自动重发调用。
+仅在用户明确操作时，重新核对实例、账号、应用 ID、契约指纹和在线授权修订。结合原请求和 `exports[method]` 中的 `permissions`、`scope_ids` 和范围详情，展示具体理由。用户确认后合并现有授权，按完整策略提交；取消则不改设置。没有该扩展的 `403` 不作为授权弹窗依据，不按模块文案或错误自动授权、自动重发调用。
 
 | 情况 | 客户端处理 |
 |---|---|
@@ -570,7 +568,7 @@ Content-Type: application/json
 | `404 not-found` / `method-not-exported` / `409 app-revision-mismatch` | 重新读取目录和页面，不复用旧调用。 |
 | 授权表单 `409 policy-conflict` | 重新读取授权并由用户确认。该冲突不是应用写入结果；保留未决请求与草稿，仍能访问时先读回。 |
 | `409 revision-conflict` / `request-conflict` / `generation-running` | 业务修订过期、请求标识与参数冲突或生成任务在途。保留草稿，重读内容或查询进度。 |
-| `422` / `413` / `415` | 核查参数、保留字段、内容长度和媒体类型。 |
+| `422` / `413` / `415` | 先区分业务拒绝和平台错误，再核查参数、长度和媒体类型。 |
 | `429 overloaded` / `502 invalid-app-result` / `503 service-unavailable` / `504 deadline-exceeded` / 断线 | 不能据此认定未写入。先核对原业务状态，不换 ID 自动重发。 |
 
 ## 5. 列表查询
@@ -614,14 +612,14 @@ Content-Type: application/json
 
 ### 账号与会话接口
 
-以下接口在 `dev0-2` 的 `normal` 模式可用。注册和登录使用 JSON 请求体；退出和查询当前用户只需 Bearer 令牌，不传用户 ID 或请求体。
+以下接口在 `dev0-3` 的 `normal` 模式可用。注册和登录使用 JSON 请求体；退出和查询当前用户只需 Bearer 令牌，不传用户 ID 或请求体。
 
 | 接口 | 认证 | 请求字段 | 成功响应 |
 |---|---|---|---|
-| `POST /api/dev0-2/auth/register` | 无 | `username`、`password`、可选的 `display_name` | `201`，返回新建的 `User`，不签发令牌。 |
-| `POST /api/dev0-2/auth/login` | 无 | `username`、`password`、`device_id` | `200`，返回 `access_token`、`expires_at` 和 `user`。 |
-| `GET /api/dev0-2/users/me` | Bearer | 无 | `200`，直接返回当前 `User`，不续期。 |
-| `POST /api/dev0-2/auth/logout` | Bearer | 无 | `204`，撤销当前会话，响应体为空。 |
+| `POST /api/dev0-3/auth/register` | 无 | `username`、`password`、可选的 `display_name` | `201`，返回新建的 `User`，不签发令牌。 |
+| `POST /api/dev0-3/auth/login` | 无 | `username`、`password`、`device_id` | `200`，返回 `access_token`、`expires_at` 和 `user`。 |
+| `GET /api/dev0-3/users/me` | Bearer | 无 | `200`，直接返回当前 `User`，不续期。 |
+| `POST /api/dev0-3/auth/logout` | Bearer | 无 | `204`，撤销当前会话，响应体为空。 |
 
 注册、登录请求体上限为 16 KiB，超限返回 `413 content-too-large`。除注册时可省略的 `display_name` 外，以上请求字段均必填。字段不接受 `null`，注册不接受客户端指定的 `id` 或 `is_admin`。
 
@@ -669,10 +667,10 @@ Content-Type: application/json
 
 ### 实例设置
 
-仅 `dev0-2` 提供。两项操作都要求实例管理员的有效 Bearer 令牌，缺失或无效返回 `401 unauthorized`，普通用户返回 `403 forbidden`。这里不读写[模块个人设置](#模块个人设置)、账号凭据或部署配置。
+仅 `dev0-3` 提供。两项操作都要求实例管理员的有效 Bearer 令牌，缺失或无效返回 `401 unauthorized`，普通用户返回 `403 forbidden`。这里不读写[模块个人设置](#模块个人设置)、账号凭据或部署配置。
 
-- `GET /api/dev0-2/admin/settings`：`200` 直接返回完整设置，可安全重试。
-- `PUT /api/dev0-2/admin/settings`：用完整 JSON 对象一次替换三项设置，`200` 直接返回本次保存的对象。重复写入同一组值效果相同；并发时最后提交的整组生效。超时或断线后先重读核对，不自动覆盖其他管理员的更新。
+- `GET /api/dev0-3/admin/settings`：`200` 直接返回完整设置，可安全重试。
+- `PUT /api/dev0-3/admin/settings`：用完整 JSON 对象一次替换三项设置，`200` 直接返回本次保存的对象。重复写入同一组值效果相同；并发时最后提交的整组生效。超时或断线后先重读核对，不自动覆盖其他管理员的更新。
 
 以下是初始值，也是一份有效的 `PUT` 请求体。三项均必填且不可为 `null`，不接受额外字段、字符串代替数值或布尔值，也不接受浮点数代替整数。
 
@@ -698,9 +696,9 @@ Content-Type: application/json
 
 ### 原始数据上传
 
-`PUT /api/dev0-2/raw-data/{raw_data_id}` 在当前账号内按原始数据 ID 保证幂等。同一 ID 在不同账号下的副本独立管理。重试沿用原 ID、原文件和[全部公共采集字段](#原始数据公共模型)，无需另设幂等键。即使本地文件已改名，也要提交最初的 `file_name`。同一副本的 `capture_note` 等采集字段一经保存不可覆盖，后续修正独立保存。上传设备、传输路径、传输头和上传时间不参与一致性判断。
+`PUT /api/dev0-3/raw-data/{raw_data_id}` 在当前账号内按原始数据 ID 保证幂等。同一 ID 在不同账号下的副本独立管理。重试沿用原 ID、原文件和[全部公共采集字段](#原始数据公共模型)，无需另设幂等键。即使本地文件已改名，也要提交最初的 `file_name`。同一副本的 `capture_note` 等采集字段一经保存不可覆盖，后续修正独立保存。上传设备、传输路径、传输头和上传时间不参与一致性判断。
 
-**请求映射（`dev0-2`）**：使用 Bearer 令牌。`multipart/form-data` 必须恰好有以下两部分，名称区分大小写，顺序不限。客户端让 HTTP 库生成 boundary，不要手填一个缺少 boundary 的请求头。
+**请求映射（`dev0-3`）**：使用 Bearer 令牌。`multipart/form-data` 必须恰好有以下两部分，名称区分大小写，顺序不限。客户端让 HTTP 库生成 boundary，不要手填一个缺少 boundary 的请求头。
 
 | 部分 | 传输方式 |
 |---|---|
@@ -751,7 +749,7 @@ Content-Type: application/json
 - **自动上传不是副本同步。** 只处理尚未完成的上传任务。实例或账号不匹配时暂停，不能将旧任务转给新账号。已确认完成的任务不因服务器副本消失而重新激活，客户端不自动扫描补齐缺失副本。
 - **回执只证明对应的传输结果。** 手机通过传输通道将录音交给 Desktop，不代表服务器已保存。客户端先可靠保存本地原件；只有收到目标实例 `normal` 模式下原账号的真实上传成功回执，并核对 ID、文件大小和 SHA-256 一致，才可标记文件上传成功，按本地策略清理。模拟回执不得触发清理。
 - **副本独立管理。** 客户端须明确区分「删除本地副本」和「删除服务器副本」。历史回执不能证明服务器现在仍持有副本；无法确认时显示状态未知。未确认上传时，即使重试耗尽或空间不足，也不得静默删除唯一副本，应提示用户，必要时暂停采集。主动删除前提示不可恢复的风险。
-- **计划接口，当前未开放**：`DELETE /api/dev0-2/raw-data/{raw_data_id}` 仅删除当前账号在当前实例的副本，不联动删除本地或其他副本。发起删除的客户端应取消本机对应的待上传任务；其他设备可能仍有未完成的任务。
+- **计划接口，当前未开放**：`DELETE /api/dev0-3/raw-data/{raw_data_id}` 仅删除当前账号在当前实例的副本，不联动删除本地或其他副本。发起删除的客户端应取消本机对应的待上传任务；其他设备可能仍有未完成的任务。
 - **删除不禁止再次上传。** 不保留用于阻止重传的永久删除标记。用户可以沿用原 ID 主动上传；若回执丢失，其他设备的旧任务也可能在删除后自动重建副本。两种情况都按上述 `PUT` 处理。
 
 ## 8. 接口演进与兼容性

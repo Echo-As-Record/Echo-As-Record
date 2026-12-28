@@ -19,7 +19,7 @@ from .processing.runtime import ProcessorRuntime
 from .raw_data.api import router as raw_router
 from .records.api import router as record_router
 
-LEGACY_DATA_VERSION = "dev0-1"
+LEGACY_VERSIONS = ("dev0-2", "dev0-1")
 MOCK_INSTANCE_ID = UUID("019f24f4-3000-7c9d-8cfe-0c28ea8fbc24")
 core = APIRouter(tags=["核心"])
 
@@ -34,7 +34,7 @@ class InfoResponse(BaseModel):
         description="服务端软件版本，不用于协议协商。", examples=[SERVER_VERSION]
     )
     api_versions: list[str] = Field(
-        description="优先精确匹配 dev0-2。可选过渡版本 dev0-1 仅含账号、原始数据和记录。",
+        description="默认 dev0-3。可选旧通道只含账号、原始数据、记录；dev0-2 另含处理任务。",
         examples=[[API_VERSION]],
     )
     mode: Literal["mock", "normal"] = Field(
@@ -54,7 +54,7 @@ def info(request: Request, response: Response) -> InfoResponse:
     return InfoResponse(
         instance_id=db.instance_id if db else MOCK_INSTANCE_ID,
         server_version=request.app.version,
-        api_versions=[API_VERSION, LEGACY_DATA_VERSION]
+        api_versions=[API_VERSION, *LEGACY_VERSIONS]
         if request.app.state.legacy_data_api
         else [API_VERSION],
         mode="normal" if db else "mock",
@@ -99,21 +99,21 @@ def create_app(
         prefix=API_PREFIX,
         responses=problem_responses(STORAGE_NOT_CONFIGURED) if not db else {},
     )
-    # 两个前缀只复用同一套基础处理器和认证并发限制。旧前缀永远不挂载应用、授权与任务。
+    # 旧版共享认证、限流和存储，不向旧端返回新版模块目录或应用契约。
     data = APIRouter()
     data.include_router(build_auth_router())
     data.include_router(raw_router)
     data.include_router(record_router)
     business.include_router(data)
     business.include_router(admin_settings.router)
+    tasks = task_router(runtime.lookup if runtime else lambda _: None)
     if service.state.legacy_data_api:
-        legacy_prefix = f"/api/{LEGACY_DATA_VERSION}"
-        service.add_middleware(
-            RequestLimits,
-            db=db,
-            prefix=legacy_prefix,
-        )
-        service.include_router(data, prefix=legacy_prefix, deprecated=True)
+        for version in LEGACY_VERSIONS:
+            prefix = f"/api/{version}"
+            service.add_middleware(RequestLimits, db=db, prefix=prefix)
+            service.include_router(data, prefix=prefix, deprecated=True)
+            if version == "dev0-2":
+                service.include_router(tasks, prefix=prefix, deprecated=True)
     if db and not gateway:
         gateway = Gateway(db, None, AppDirectory(db, None))
     business.include_router(
@@ -122,7 +122,7 @@ def create_app(
             gateway.directory if gateway else None,
         )
     )
-    business.include_router(task_router(runtime.lookup if runtime else lambda _: None))
+    business.include_router(tasks)
     business.include_router(build_app_router(gateway))
     service.include_router(business)
     return service

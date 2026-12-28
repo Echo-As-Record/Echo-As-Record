@@ -1,58 +1,73 @@
-# 修改第一个处理器
+# 从空应用开始
 
-目标是把 `你好，Eupho` 的统计结果从 `字符数：8` 改为 `字符数：8，字节数：14`。只需要改一行业务代码，不改消息协议。这条入门路径不需要账号或数据库。文本处理器使用模板锁定的 Tenon SDK，首次准备需要联网。
+第一步只确认一件事：一个没有业务方法的 App 能否启动并交付前端。无需账号、数据库或真机。要处理原件可直接跳到[修改文本计数](#修改文本计数)，那是独立的处理器练习。
 
 ## 取得模板
 
-在 Linux 上准备 Git、uv 和含 SQLite 的 Python 3.14.8，确认 `python3` 指向这个版本。按[版本对照](versions.md)设置 `TEMPLATE_REV`，在新的练习目录用 Bash 执行，首次获取源码需要网络。只想开发应用也可以从这一步开始。
+在 Linux 上准备 Bash、Git、uv 和 Python 3.14.8。按[版本对照](versions.md)审阅源码并设置 `TEMPLATE_REV`。在新的练习目录运行；首次获取源码和 SDK 需要网络。
 
 ```bash
-git clone https://github.com/eupho-project/eupho-package-template.git samples
-git -C samples fetch origin "${TEMPLATE_REV:?请设置配套模板的完整提交}"
-git -C samples checkout -b learn-modules "$TEMPLATE_REV"
-cd samples
+git clone https://github.com/eupho-project/eupho-package-template.git blank
+git -C blank fetch origin "${TEMPLATE_REV:?请设置空模板的完整提交}"
+git -C blank checkout -b learn-app "$TEMPLATE_REV"
+cd blank
 TEMPLATE="$PWD"
-uv sync --locked --group processor --python 3.14.8
-.venv/bin/python -IB -m unittest discover -s tests -v
+uv sync --locked --no-dev --no-install-project
+bash -n launch
+.venv/bin/python -IB -W error -m unittest discover -s tests -v
 ```
 
-预期测试通过并显示 `OK`。测试会启动实际模块进程，模拟宿主并使用合成输入。无需直接运行模块的 `main.py`，它等待的是 Tenon 消息，不是键盘输入。
+预期测试显示 `OK`。它们用合成宿主消息和真实管道检查模块，不打开客户端。不要把 `main.py` 当网页服务器运行：它等待 Tenon 初始化帧，标准输出只供协议使用。
 
-## 找到业务入口
+## 找到入口
 
-根清单 `package.toml` 定义整个包。每个模块的 `main.py` 负责协议适配，业务文件就在旁边。
+| 文件 | 先检查什么 |
+| --- | --- |
+| `package.toml` | 只有 `example.blank.main`，启用 Pipe，提供 `eupho.app` 3.0，不要求反向服务 |
+| `launch` | 从安装后的只读包根启动，依赖装在模块缓存，保留可执行位和 Pipe 通道 |
+| `main.py` | 从清单所列的前端文件生成 ZIP，描述 `default`，接受取包请求，拒绝所有业务调用 |
+| `web/index.html`、`web/boot.js` | 根入口相对引用脚本；脚本只通知 `window.eupho.ready()` |
 
-| 目录 | 先看哪个文件 | 作用 |
-| --- | --- | --- |
-| `modules/text_count/` | `processor.py` | 声明能处理的输入、检查适用性、计算结果 |
-| `modules/daylist/` | `daylist.py` 和 `page.json` | 按用户分区保存清单，声明编辑页面 |
-| `modules/record_count/` | `counts.py` 和 `page.json` | 逐页聚合本人记录，按偏好显示明细 |
+## 测试与源码交付
 
-如果要做带页面的功能，可以直接转到[开发应用](app.md)或[修改页面](ui.md)。不需要先完成下面的处理器练习。
+在未修改的模板根运行下面的检查，直接观察交付给 Core 的字节，不用建服务器或写出 ZIP：
+
+```bash
+.venv/bin/python -B - <<'PY'
+import hashlib, io, tomllib, zipfile
+from pathlib import Path
+from main import frontend
+
+files = tomllib.loads(Path('package.toml').read_text())['package']['files']
+data = frontend(files)
+with zipfile.ZipFile(io.BytesIO(data)) as archive:
+    print(archive.namelist())
+print(len(data), hashlib.sha256(data).hexdigest())
+PY
+```
+
+应看到 `['boot.js', 'index.html']` 和 **300** 字节。空白就是模板的预期内容。测试中的长度、摘要和文件内容对应这一固定版本；派生项目修改页面后应重新审阅归档并更新自己的断言，不要跳过校验。
+
+Tenon 安装的是源码包，不是上面的 ZIP。根清单自动交付；新增运行文件也要列入 `[package].files`。不要把本地缓存、账号信息、测试夹具或预览产物交给客户端。准备好后按[源码包检查](testing.md)验收。要看真正的页面、业务方法和授权，请转到[独立的 Records 示例](app.md)。
 
 ## 修改文本计数
 
-在 `tests/live.py` 中把短文本预期 `字符数：8` 改为 `字符数：8，字节数：14`。此外，`tests/test_text_count.py` 的 `test_unicode_count_across_blocks_and_pipe_backpressure` 和 `tests/live.py` 都验证 128 KiB 跨块样本，把两处 `字符数：131070` 改为 `字符数：131070，字节数：131072`。先运行本地处理器测试：
+这条路径**不使用空模板**。另开一个练习目录，用[固定历史快照](https://github.com/eupho-project/eupho-package-template/tree/db409b1af1ca0f43c61317741db582f3a5c0a7dc)的处理器做离线练习。不要安装该快照的旧 App，也不要运行其中面向旧 Core 的整包联调。
 
 ```bash
-.venv/bin/python -IB -m unittest discover -s tests -p test_text_count.py
+PROCESSOR_REV=db409b1af1ca0f43c61317741db582f3a5c0a7dc
+git clone https://github.com/eupho-project/eupho-package-template.git processor-lab
+git -C processor-lab fetch origin "$PROCESSOR_REV"
+git -C processor-lab checkout -b learn-processor "$PROCESSOR_REV"
+cd processor-lab
+uv sync --locked --group processor --no-install-project
+.venv/bin/python -IB -m unittest discover -s tests -p test_text_count.py -v
 ```
 
-这时应只有 Unicode 计数测试失败，差异是旧内容里没有字节数。再打开 [processor.py](https://github.com/eupho-project/eupho-package-template/blob/dev/modules/text_count/processor.py)，将 `process` 返回的记录中的 `content` 一行替换为：
+先在 `tests/test_text_count.py` 的跨块测试中把 `字符数：131070` 改成 `字符数：131070，字节数：131072`。重跑最后一条命令，预期该断言失败。再把 [processor.py](https://github.com/eupho-project/eupho-package-template/blob/db409b1af1ca0f43c61317741db582f3a5c0a7dc/modules/text_count/processor.py) 的 `process` 返回记录中的 `content` 一行改成：
 
 ```python
 "content": f"字符数：{len(text)}，字节数：{len(data)}",
 ```
 
-`len(text)` 数的是 Unicode 码点。`len(data)` 数的是原始字节，其中“你”“好”和全角逗号各占 3 个 UTF-8 字节，`Eupho` 共占 3 个。这里仍返回一条纯文本 `character_count` 记录，没有改变输出组合。输入回执也始终按原始字节计算。
-
-## 测试与源码交付
-
-```bash
-.venv/bin/python -IB -m unittest discover -s tests -v
-PKG="$PWD"
-```
-
-现在测试应重新通过。把受信的模板源码根直接交给 Tenon，无需生成中间目录。根清单自动交付，`[package].files` 递归包含整个 `modules/`，新增业务文件或页面无需逐项登记。清单不支持 glob 或排除规则；本地目录里的缓存和未跟踪文件也会随包交付并影响指纹。检查交付目录，私有配置、测试数据和虚拟环境放在目录外，依赖变化时更新锁文件。
-
-下一步可以[核对处理器边界](processor.md)或[让 Core 验收源码包](testing.md)。交付给别人之前先[替换自己的包身份](versions.md#修改身份之前)。
+再次运行处理器测试，应恢复通过。对 `你好，Eupho`，`len(text)` 得到 8 个 Unicode 码点，`len(data)` 得到 14 个 UTF-8 字节。输入回执始终按原始字节计算。接下来阅读[处理器开发](processor.md)；需要动态验收时，先将处理器整理成[独立的待验包](testing.md#检查处理器)。

@@ -26,7 +26,7 @@ from tests.integration.tenon import running
 from tests.support import enable_registration, temporary_database
 from tests.test_auth import ACCOUNT, CREDENTIALS, bearer
 
-PREFIX = "/api/dev0-2"
+PREFIX = "/api/dev0-3"
 MODULES = PREFIX + "/modules"
 MINE = PREFIX + "/users/me/module-grants"
 PROVIDER = "lab.counter.main"
@@ -51,7 +51,7 @@ version = "2.0"
 optional = true
 [[modules.requires]]
 service = "eupho.app"
-version = "2.0"
+version = "3.0"
 optional = true
 [[modules.requires]]
 service = "eupho.collector"
@@ -63,8 +63,7 @@ optional = true
 def observer(target: Path) -> None:
     # 仅装配探测入口。使用与 Core 相同的适配层，不改写正常交付的清单或启动器。
     target.mkdir(mode=0o700)
-    for folder in ("src", "contracts/ui"):
-        shutil.copytree(ROOT_DIR / folder, target / folder, symlinks=True)
+    shutil.copytree(ROOT_DIR / "src", target / "src", symlinks=True)
     shutil.copyfile(
         ROOT_DIR / "tests/fixtures/description_consumer.py", target / "observer.py"
     )
@@ -144,7 +143,7 @@ def exercise(root: Path, binary: Path, dsn: str) -> None:
         (source / "package.toml")
         .read_text(encoding="utf-8")
         .replace('id = "counter"', 'id = "another"')
-        .replace("[modules.provides]", '[modules.provides]\n"eupho.app" = ["2.0"]'),
+        .replace("[modules.provides]", '[modules.provides]\n"eupho.app" = ["3.0"]'),
         encoding="utf-8",
     )
     log = rt / "data" / CORE / "observations"

@@ -1,4 +1,4 @@
-"""dev0-2 的首次收件、绑定换代和故障恢复，只在独立 PostgreSQL 中运行。"""
+"""dev0-3 的首次收件、绑定换代和故障恢复，只在独立 PostgreSQL 中运行。"""
 
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO

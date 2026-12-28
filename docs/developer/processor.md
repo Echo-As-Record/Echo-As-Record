@@ -1,10 +1,12 @@
 # 从一份原件生成记录
 
-处理器的工作单位是一次尝试中的**一份原件**。以[文本计数](getting-started.md)为例，模块作者决定哪些输入有意义、如何计算、何时没有结果；Core 决定数据归属、是否派单以及何时发布。
+处理器的工作单位是一次尝试中的**一份原件**。以[文本计数练习](getting-started.md#修改文本计数)为例，模块作者决定哪些输入有意义、如何计算、何时没有结果；Core 决定数据归属、是否派单以及何时发布。
+
+当前空应用模板不含处理器。下面只使用固定历史快照的 `text_count`，它提供 `eupho.processor` 2.0，启用 Pipe，必需 `eupho.task_context` 4.0。不要安装同一快照里的旧 App；要在当前 Core 中运行处理器，先[单独准备处理器包](testing.md#检查处理器)。
 
 ## 先声明，再处理
 
-[模板业务文件](https://github.com/eupho-project/eupho-package-template/blob/dev/modules/text_count/processor.py)分成三部分：`DESCRIPTION` 声明输入输出，`check_input` 在开流前判断是否适用，`process` 把实收字节转成记录。`describe({})` 的返回值如下：
+[历史处理器的业务文件](https://github.com/eupho-project/eupho-package-template/blob/db409b1af1ca0f43c61317741db582f3a5c0a7dc/modules/text_count/processor.py)分成三部分：`DESCRIPTION` 声明输入输出，`check_input` 在开流前判断是否适用，`process` 把实收字节转成记录。`describe({})` 的返回值如下：
 
 ```json
 {
@@ -14,11 +16,11 @@
 }
 ```
 
-这里的 `unformatted` 是没有声明原件格式，不是没有 MIME 类型。如果一份 UTF-8 笔记声明了某个 `format`，即使同为 `text/plain`，也不会命中本组。模板的 128 KiB 上限和 UTF-8 解码要求是业务检查项，不是匹配字段。多组规则见[处理器描述](../development/role-services.md#处理器描述)。
+这里的 `unformatted` 是没有声明原件格式，不是没有 MIME 类型。如果一份 UTF-8 笔记声明了某个 `format`，即使同为 `text/plain`，也不会命中本组。文本计数的 128 KiB 上限和 UTF-8 解码要求是业务检查项，不是匹配字段。多组规则见[处理器描述](../development/role-services.md#处理器描述)。
 
 ## 从输入到候选
 
-`start` 交来句柄和输入元数据，不提供可以任意访问的路径。入口先确认接手，再用 `eupho.task_context` 4.0 的绑定创建接收方向的 [Tenon Pipe](../development/live-tasks.md#单次原件流)，将引用与任务句柄一起交给 `open`。非空原件只开流一次；大文件可以边读边计算摘要，不必照搬短文本模板的一次性内存读取。不要将同账号的另一份原件当成上下文。
+`start` 交来句柄和输入元数据，不提供可以任意访问的路径。入口先确认接手，再用 `eupho.task_context` 4.0 的绑定创建接收方向的 [Tenon Pipe](../development/live-tasks.md#单次原件流)，将引用与任务句柄一起交给 `open`。非空原件只开流一次；大文件可以边读边计算摘要，不必照搬文本计数的一次性内存读取。不要将同账号的另一份原件当成上下文。
 
 以下是 `process` 对 `你好，Eupho` 返回的列表中的**一条记录**，不是整个 `emit` 请求。时间取自这份合成笔记，`ended_at: null` 表示时间点。
 

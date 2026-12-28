@@ -24,7 +24,7 @@ class PackagingTest(unittest.TestCase):
         self.assertEqual(module["command"], ["./run"])
         self.assertEqual(module["startup_timeout_ms"], 300_000)
         files = {"run", "pyproject.toml", "uv.lock", ".python-version"}
-        folders = {"src/", "contracts/ui/", "vendor/"}
+        folders = {"src/", "vendor/"}
         self.assertCountEqual(manifest["package"]["files"], files | folders)
         for name in files | folders:
             path = source / name
@@ -54,8 +54,8 @@ class PackagingTest(unittest.TestCase):
     def test_source_assets(self) -> None:
         root = Path(__file__).resolve().parents[1]
         for resource in (
-            "contracts/ui/call.schema.json",
-            "contracts/ui/page.schema.json",
+            "src/eupho_core/modules/bundles.py",
+            "src/eupho_core/gateway/transfer.py",
             "src/eupho_core/sql/schema.sql",
             "src/eupho_core/sql/records.sql",
             "src/eupho_core/sql/processing.sql",

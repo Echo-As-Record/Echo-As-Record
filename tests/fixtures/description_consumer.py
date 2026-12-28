@@ -31,7 +31,7 @@ async def main() -> None:
         directory = ProcessorDirectory(link, db)
         app = EuphoAPI()
         app.state.database = db
-        prefix = "/api/dev0-2"
+        prefix = "/api/dev0-3"
         app.add_middleware(RequestLimits, db=db, prefix=prefix)
         register_error_handlers(app)
         app.include_router(build_auth_router(), prefix=prefix)

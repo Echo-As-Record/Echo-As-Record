@@ -1,10 +1,10 @@
 # Eupho 模块接入 Tenon：源码安装与本机验证
 
-**安装包、授予服务许可、批准账号权限是三个不同操作。** 服务契约见[标准服务](role-services.md)，数据库与运行方式见[运行手册](../../README.md#本地运行)。宿主和 SDK 使用 [pyproject.toml](../../pyproject.toml) 锁定的同一 Tenon 提交。
+**安装包、授予服务许可、批准账号权限是三个不同操作。** 服务契约见[标准服务](role-services.md)，数据库与运行方式见[运行手册](../../README.md#本地运行)。宿主和 SDK 使用 [pyproject.toml](../../pyproject.toml) 锁定的同一 Tenon 提交 [`96370915c357f82a95ceff36e7044dec2296bc99`](https://github.com/eupho-project/tenon-host/tree/96370915c357f82a95ceff36e7044dec2296bc99)。
 
 ## 源码安装与更新
 
-[根清单](../../package.toml)定义包 `eupho.core` 和模块 `eupho.core.main`。Tenon 自动包含根清单，按 `[package].files` 递归交付 `src/`、`contracts/ui/`、`vendor/` 的全部内容，另选根目录的 `run`、`.python-version`、`uv.lock` 和 `pyproject.toml`。不支持 glob 或排除规则。安装不执行包代码。
+[根清单](../../package.toml)定义包 `eupho.core` 和模块 `eupho.core.main`。Tenon 自动包含根清单，按 `[package].files` 递归交付 `src/`、`vendor/` 的全部内容，另选根目录的 `run`、`.python-version`、`uv.lock` 和 `pyproject.toml`。不支持 glob 或排除规则。安装不执行包代码。
 
 本地安装读取实际文件，不按 Git 跟踪状态筛选。选中目录里的 `__pycache__/` 和其他未跟踪文件即使被 Git 忽略，也会随包交付并影响指纹。实例配置、凭据、开发环境和测试数据应放在交付范围外。
 
@@ -25,7 +25,7 @@ tenon --root "${ROOT:?}" inspect --git "$URL" --ref dev
 tenon --root "$ROOT" install --git "$URL" --ref dev --approve --expected-fingerprint "${FP:?}"
 ```
 
-安装后从只读快照运行，不再读取原检出；Git 来源不会自动跟随分支切换程序。对上面的 Git 安装，管理员可查询 `outdated`（省略包名查全部），按记录的来源重新检查候选，再决定是否更新。仅对存储兼容的包更新使用下方命令，先停宿主、按[备份与回退要求](../../README.md#备份重建与回退)核对恢复能力。`--compatible` 不是存储转换工具，也不替代授权审核。**旧 Ear 库和外部 PG 不能靠更新程序接入 Core。**
+`dev` 只示范 Git 来源，不保证包含 0.16.0。联调时使用受审的配套修订。安装后从只读快照运行，不再读取原检出；Git 来源不会自动跟随分支切换程序。对上面的 Git 安装，管理员可查询 `outdated`（省略包名查全部），按记录的来源重新检查候选，再决定是否更新。仅对存储兼容的包更新使用下方命令，先停宿主、按[备份与回退要求](../../README.md#备份重建与回退)核对恢复能力。`--compatible` 不是存储转换工具，也不替代授权审核。**旧 Ear 库和外部 PG 不能靠更新程序接入 Core。**
 
 ```sh
 tenon --root "$ROOT" outdated eupho.core
@@ -79,93 +79,109 @@ done
 | [native](../../tests/integration/native.py) | 自动初始化、合成上传和记录、数据库与模块进程故障、卸载重装 |
 | [tenon](../../tests/integration/tenon.py) | 仅有 Core 的空目录、无 SDK 双文件处理器、动态许可、成功零条与打回、进程中断及迟到提交 |
 | [processor](../../tests/integration/processor.py) | 同服务多个提供者、单流多块读取、逐条暂存、账号隔离、撤权及重启 |
-| [app](../../tests/integration/app.py) | 在线 App、受限页面、网关调用、权限与服务变体 |
+| [app](../../tests/integration/app.py) | App 3.0 准入、ZIP、JSON 与二进制、权限、换绑与服务变体 |
 | [capabilities](../../tests/integration/capabilities.py) | 使用测试专用探针而非实际 Core，验证获准绑定、描述准入、角色冲突与离线撤权 |
 | [live_processor](../../tests/integration/live_processor.py) | 4.0 上下文和 Pipe、坏回执、打回、失联清理与同批次显式重试 |
 
 ## 模块作者验收
 
-只想检查自己的软件包时，不必运行上面的六项 Core 套件。按[用 Core 检查源码包](../developer/testing.md)执行 `tools.eupho_check`。该指南统一维护静态检查、指纹审批、完整 `--module` 选择、合成样本和 App 只读检查命令。
+只想检查自己的软件包时，不必运行上面的六项 Core 套件。按[用 Core 检查源码包](../developer/testing.md)执行 `tools.eupho_check`。该指南统一维护静态检查、指纹审批、完整 `--module` 选择、合成样本和 App 检查命令。对 App，[检查器](../../tools/eupho_check.py)只在隔离环境启用后逐入口下载归档并核对长度与摘要，不执行页面，也不试调业务方法。
+
+另验[空模板](https://github.com/eupho-project/eupho-package-template/tree/f8b65c38f4e530fb156626bc14a00a37c8c62521)时，先独立审阅模板提交及其测试脚本。`TEMPLATE` 是该版本的干净源码根，不能指向旧三模块快照。沿用上节的 `HOST`、`TENON`，在 Server 根执行：
+
+```sh
+: "${TEMPLATE:?请设置已审阅的空模板源码根}" "${TEMPLATE_REV:?请设置完整提交号}"
+test "$(git -C "$TEMPLATE" rev-parse HEAD)" = "$TEMPLATE_REV" || exit 1
+test -z "$(git -C "$TEMPLATE" status --porcelain)" || exit 1
+TENON_TEST_SOURCE="${HOST:?}" uv run --no-sync python -m tests.integration.template \
+    --tenon "${TENON:?}" --trusted-template "$TEMPLATE"
+```
+
+[联调入口](../../tests/integration/template.py)执行模板自己的 `tests/live.py`，传入本仓源码根与宿主二进制。它在临时根安装两包、预热并使用合成账号核对唯一应用、启用前后下载、300 字节 ZIP、未导出调用拒绝和撤销。不要向它传未审阅的 PR。这不是上述六项 CI 套件之一，也不验证真机 `ready()`。
 
 ## 普通模块与可选依赖
 
 | 模块 | 提供 | 消费 |
 |---|---|---|
-| [eupho.core.main](../../package.toml) | `eupho.task_context` 4.0、`eupho.context` 3.0 | `eupho.processor` 2.0、`eupho.app` 2.0、`eupho.collector` 1.0，均可选 |
-| 短文本模板、[声音处理器](https://github.com/eupho-project/eupho-audio/tree/dev) | `eupho.processor` 2.0 | `eupho.task_context` 4.0，必要 |
-| 普通应用，仅操作自己的分区 | `eupho.app` 2.0 | 不依赖 Core 反向服务 |
-| 需读取记录的应用，如[合成探针](../../tests/fixtures/app/package.toml) | `eupho.app` 2.0 | `eupho.context` 3.0，用于受保护调用 |
+| [eupho.core.main](../../package.toml) | `eupho.task_context` 4.0、`eupho.context` 3.0 | `eupho.processor` 2.0、`eupho.app` 3.0、`eupho.collector` 1.0，均可选 |
+| [历史短文本处理器](#装配和授权示例)、[声音处理器](https://github.com/eupho-project/eupho-audio/tree/dev) | `eupho.processor` 2.0 | `eupho.task_context` 4.0，必要 |
+| 空模板 `example.blank.main` | `eupho.app` 3.0 | 不依赖 Core 反向服务 |
+| [Eupho Records](https://github.com/eupho-project/eupho-records/tree/4337995c2a36fc5beda624fff8da92ab522969a9) `eupho.records.main` | `eupho.app` 3.0 | `eupho.context` 3.0，用于受保护调用 |
 
-Core 不等功能包 Ready 才启动。服务许可只决定宿主能否路由；通过[业务准入](role-services.md)后才进入在线目录。**同一系统用户下的受信任进程并非文件系统沙箱。**
+Core、App 和处理器均须在各自模块声明 `pipe = true`，不另授 Pipe 许可。Core 不等功能包 Ready 才启动。服务许可只决定宿主能否路由；通过[业务准入](role-services.md)后才进入在线目录。**同一系统用户下的受信任进程并非文件系统沙箱。**
 
-更换应用版本前先核对[回调依赖](apps.md#先判断应用是否需要回调)、服务许可和应用私有数据兼容性。更新软件包不会为新实例建立账号授权，也不会把旧环境的私有分区带到新实例。客户端的临时 HTTP 通道不影响 RPC。
+更换应用版本前先核对[回调依赖](apps.md)、服务许可和应用私有数据兼容性。更新软件包不会为新实例建立账号授权，也不会把旧环境的私有分区带到新实例。客户端的临时 HTTP 通道不影响 RPC，不能恢复 2.0 App。回退时配套恢复宿主、Core、模块、许可、私有数据和客户端。
 
 ## 装配和授权示例
 
-用[配套模板](../developer/versions.md)的未改动版本演练。一次安装 `example.samples`，先只启用处理器 `example.samples.text_count`，同包的两个应用不会自动运行或继承授权。在新根按[首次安装](../../README.md#启用真实账号和存储)准备合成管理员配置，`EUPHO_CONFIG` 指向权限为 0600 的临时配置文件，不能使用真实凭据。沿用上节的 `TENON`；设置 `TEMPLATE` 为模板检出绝对路径，将 `TEMPLATE_REV` 设为符合[版本表](../developer/versions.md)的模板完整提交并完成审阅，`EUPHO_CONFIG` 不要放进交付目录。
+下面只用于独立合成环境，不是已有实例的升级步骤。优先使用上面的自动验收。需要手工核对许可时，从 Server 仓库根、同一 Bash 终端分段执行。沿用已审阅的 `TENON`。`EUPHO_CONFIG` 指向交付目录外、权限为 `0600` 的[首次启动配置](../../README.md#启用真实账号和存储)，使用独立回环端口和合成管理员凭据。
 
-在同一个终端分段执行。分别检查两个仓库根的清单、程序、权限和指纹：
+选一个受信、干净的功能包源码根作为 `PKG`，将 `PKG_REV` 设为审核过的完整提交。可选[空模板或 Records](#普通模块与可选依赖)；仅演练处理器时，使用[历史模板固定快照](https://github.com/eupho-project/eupho-package-template/tree/db409b1af1ca0f43c61317741db582f3a5c0a7dc)。不要在同一轮混装。先核对两个包的全部交付物及服务声明，再手动填写本次确认的完整 `sha256-v1:…` 指纹 `CORE_FP`、`PKG_FP`。
 
 ```sh
 set -eu
 umask 077
-: "${TENON:?请先构建宿主}" "${TEMPLATE:?请设置模板源码路径}" "${EUPHO_CONFIG:?请设置独立测试配置路径}"
-: "${TEMPLATE_REV:?请设置配套模板完整提交}"
-test "$(git -C "$TEMPLATE" rev-parse HEAD)" = "$TEMPLATE_REV"
-test -z "$(git -C "$TEMPLATE" status --porcelain)"
+: "${TENON:?}" "${EUPHO_CONFIG:?}" "${PKG:?}" "${PKG_REV:?}"
 test -f "$EUPHO_CONFIG"
+test "$(git -C "$PKG" rev-parse HEAD)" = "$PKG_REV"
+test -z "$(git -C "$PKG" status --porcelain)"
 LAB=$(mktemp -d /tmp/eupho-tenon.XXXXXXXX)
 RT="$LAB/runtime"
 CORE=eupho.core.main
-PROC=example.samples.text_count
 host() { "$TENON" --root "$RT" "$@"; }
 host inspect "$PWD"
-host inspect "$TEMPLATE"
+host inspect "$PKG"
 ```
 
-分别把 Core 和模板整包审核确认的完整 `sha256-v1:…` 值设为 `CORE_FP`、`SAMPLES_FP`。安装后，将静态配置交给宿主，再授予双向许可：
+```sh
+host install "$PWD" --approve --expected-fingerprint "${CORE_FP:?}"
+host install "$PKG" --approve --expected-fingerprint "${PKG_FP:?}"
+install -m 600 "$EUPHO_CONFIG" "$RT/config/$CORE.toml"
+host enable "$CORE"
+```
+
+如需[预热](#首次启动与预热)，令 `ROOT="$RT"`，按各包说明在已安装目录操作。以下两节按所选包**只执行一节**。首次启动就绪后从临时配置移除 `[initial_admin]`；从另一终端先核对 `/info` 的实例 ID、`normal` 和 `dev0-3`，再登录合成账号。演练后在宿主管理终端输入 `stop`，确认进程退出。手工创建的 `$LAB` 不会自动清理；核实实际路径与保留要求，勿清理已有运行根。
+
+### 应用的最小服务许可
+
+两种应用都需要 Core 消费 `eupho.app`、App 提供该服务。空模板到此即可，Records 另需反向读取记录的许可。按实际包设置 `APP`：
 
 ```sh
-: "${CORE_FP:?请设置已核准的 Core 指纹}" "${SAMPLES_FP:?请设置已核准的模板整包指纹}"
-host install "$PWD" --approve --expected-fingerprint "$CORE_FP"
-host install "$TEMPLATE" --approve --expected-fingerprint "$SAMPLES_FP"
-# 如需提前预热，此时令 ROOT="$RT"，按上文在各自安装目录操作。
-install -m 600 "$EUPHO_CONFIG" "$RT/config/$CORE.toml"
+APP=example.blank.main  # 如果安装的是 Records，改为 eupho.records.main
+host grant "$APP" provide eupho.app
+host grant "$CORE" consume eupho.app
+if [ "$APP" = eupho.records.main ]; then
+    host grant "$CORE" provide eupho.context
+    host grant "$APP" consume eupho.context
+fi
+host enable "$APP"
+host run
+```
+
+按[在线授权](dev0-2.md#操作与并发)启用，核对 `frontend` 和 `exports`。空模板无需数据权限，不能试探 `index`、`load` 等业务方法。Records 只读本人记录，启用不等于批准 `records.read`。通过[客户端验收](dev0-2.md#desktop-与-phone-验收门槛)另测主页面就绪、拒绝与批准后的实际行为。
+
+### 历史处理器演练
+
+只在 `PKG` 为上述固定快照时运行。安装的是 `example.samples` 整包，**只启用 `example.samples.text_count`**，旧 App 不授予许可、不启用，也不运行旧模板的联调脚本。当前空模板没有处理器。
+
+```sh
+test "$PKG_REV" = db409b1af1ca0f43c61317741db582f3a5c0a7dc
+PROC=example.samples.text_count
 host grant "$CORE" provide eupho.task_context
 host grant "$PROC" consume eupho.task_context
 host grant "$PROC" provide eupho.processor
 host grant "$CORE" consume eupho.processor
-host enable "$CORE"
 host enable "$PROC"
 host run
 ```
 
-从另一终端核对 `/info` 的实例 ID、`normal` 和 `dev0-2`，登录合成账号，按[在线授权示例](dev0-2.md#操作与并发)核对 `example.samples.text_count` 后确认输入。首次上传 `type=text_note`、`format=null`、`media_type=text/plain` 的 UTF-8 文本 `你好，Eupho`，应得到 `字符数：8`。不要用已上传的同 ID 原件测试新授权。
+按[在线授权](dev0-2.md#操作与并发)核对处理器身份并确认输入。首次上传 `type=text_note`、`format=null`、`media_type=text/plain` 的 UTF-8 文本 `你好，Eupho`，应得到 `字符数：8`。不要用已上传的同 ID 原件测试新授权。
 
-在 `host run` 的控制台输入 `revoke example.samples.text_count provide eupho.processor`，等在线目录移除该项；新上传不排队，本人旧授权和已发布记录仍在。输入 `grant example.samples.text_count provide eupho.processor` 后重新读取目录，复联不补算。输入 `stop` 正常停止，确认进程退出。手工示例的 `$LAB` 不会自动删除；清理前核对路径、私有数据和保留要求，不要清空已有运行根。
-
-### 应用的最小服务许可
-
-沿用上述测试根与 `host` 函数，先停止宿主。上面已安装模板整包，无需再次安装。按需选择一个应用。两个应用均须提供 `eupho.app`，Core 的同一消费许可只授一次：
-
-```sh
-APP=example.samples.daylist  # 若要验证统计，改为 example.samples.record_count
-host grant "$APP" provide eupho.app
-host grant "$CORE" consume eupho.app
-```
-
-仅在选择 `example.samples.record_count` 时，再执行以下两项。宿主许可不会替代方法的 `records.read` 声明和本人批准。
-
-```sh
-host grant "$CORE" provide eupho.context
-host grant "$APP" consume eupho.context
-```
-
-按需执行 `host enable "$APP"`、`host run`，再按[应用指南](apps.md)核对目录、页面和调用。普通应用不需要为了取参而获取读取记录的权限。
+在控制台输入 `revoke example.samples.text_count provide eupho.processor`，等在线目录移除该项；新上传不排队，本人旧授权和已发布记录仍在。输入 `grant example.samples.text_count provide eupho.processor` 后重新读取目录，复联不补算。
 
 ## 一次合成测量的时序
 
-[整数数组探针](../../tests/fixtures/sample/main.py)与上面的短文本模板是不同处理器，使用相同的[任务契约](live-tasks.md)：
+[整数数组探针](../../tests/fixtures/sample/main.py)与上面的历史短文本处理器是不同处理器，使用相同的[任务契约](live-tasks.md)：
 
 ```text
 Core → Processor : eupho.processor.describe({})，准入后才进入在线目录
@@ -184,4 +200,4 @@ Core → PostgreSQL: 复核尝试、绑定、期限和授权快照，提交终�
 
 ## 不能据此推断的能力
 
-示例只验证本机受信进程和合成输入。探针或模板的 128 KiB 限额不是平台上传上限；业务打回不表示原件上传失败。联调不验证真实模型、生产运维、完整备份恢复或 Desktop、Phone 的可用性。涉及已有环境时先读[备份、重建与回退](../../README.md#备份重建与回退)。
+示例只验证本机受信进程和合成输入。历史短文本处理器的 128 KiB 限额不是平台上传上限；业务打回不表示原件上传失败。联调不验证真实模型、生产运维、完整备份恢复或 Desktop、Phone 的可用性。涉及已有环境时先读[备份、重建与回退](../../README.md#备份重建与回退)。

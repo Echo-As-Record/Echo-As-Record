@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException
 
-from ..modules.models import Missing
+from ..modules.models import AppCall, AppFailure, Missing
 
 PROBLEM_TYPE_PREFIX = "https://example.com/problems/"
 
@@ -36,10 +36,12 @@ class ApiError(Exception):
         definition: ErrorDefinition,
         detail: str | None = None,
         *,
+        app_error: AppFailure | None = None,
         permission_request: Missing | None = None,
     ) -> None:
         super().__init__(definition.title)
         self.permission_request = permission_request
+        self.app_error = app_error
         self.definition = definition
         self.detail = detail
 
@@ -91,6 +93,9 @@ class Problem(BaseModel):
     title: str = Field(description="错误类型的中文短标题")
     status: int = Field(description="HTTP 状态码")
     detail: str | None = Field(default=None, description="本次错误的具体说明")
+    app_error: AppFailure | None = Field(
+        default=None, description="仅 app-error，不能作为平台权限提示"
+    )
     permission_request: Missing | None = Field(
         default=None,
         description="仅用于应用方法缺少权限；应从当前目录核对说明和外发范围",
@@ -133,6 +138,8 @@ class EuphoAPI(FastAPI):
     def openapi(self) -> dict[str, Any]:
         """FastAPI 默认将附加模型放入 application/json，错误响应只使用 problem+json。"""
         schema = super().openapi()
+        # 组合请求需手工区分 JSON 与 multipart，信封共用同一个模型。
+        schema["components"]["schemas"]["AppCall"] = AppCall.model_json_schema()
         # FastAPI 生成组件时把 maximum 转为 float，bigint 上界会被舍入为 2**63。
         for model in schema.get("components", {}).get("schemas", {}).values():
             for field in model.get("properties", {}).values():
@@ -158,6 +165,7 @@ def problem_response(
     definition: ErrorDefinition,
     *,
     detail: str | None = None,
+    app_error: AppFailure | None = None,
     permission_request: Missing | None = None,
     errors: list[BodyError | ParameterError] | None = None,
 ) -> JSONResponse:
@@ -167,6 +175,7 @@ def problem_response(
         status=definition.status,
         detail=detail,
         permission_request=permission_request,
+        app_error=app_error,
         errors=errors,
     )
     return JSONResponse(
@@ -251,7 +260,10 @@ def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(ApiError)
     async def handle_api_error(_request: Request, exc: ApiError) -> JSONResponse:
         response = problem_response(
-            exc.definition, detail=exc.detail, permission_request=exc.permission_request
+            exc.definition,
+            detail=exc.detail,
+            permission_request=exc.permission_request,
+            app_error=exc.app_error,
         )
         if exc.definition.status == 401:
             response.headers["WWW-Authenticate"] = "Bearer"

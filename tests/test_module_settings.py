@@ -38,7 +38,7 @@ from tests.test_auth import (
 )
 from tests.test_live_tasks import NAME, OTHER, process
 
-SETTINGS = "/api/dev0-2/users/me/module-settings/"
+SETTINGS = "/api/dev0-3/users/me/module-settings/"
 RULE: Frame = {
     "type": "number",
     "title": "阈值",
@@ -73,19 +73,18 @@ class DeclarationTest(TestCase):
     ) -> None:
         data = sample()
         app = parse_app(BINDING, data)
-        content = app.description.model_dump(mode="json", exclude={"icon_base64"})
+        content = app.description.model_dump(mode="json")
         self.assertNotIn("settings", content)
         content.update(
             module_id=BINDING.provider,
             module_version=BINDING.provider_version,
-            icon_base64=None,
         )
         canonical = json.dumps(
             content, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         ).encode()
         self.assertEqual(
             app.revision,
-            hashlib.sha256(b"eupho.app.revision.v1\0" + canonical).hexdigest(),
+            hashlib.sha256(b"eupho.app.revision.v2\0" + canonical).hexdigest(),
         )
         self.assertNotIn("settings", process().description.model_dump())
         desc = parse_description(
@@ -314,7 +313,7 @@ class ModuleSettingsTest(test_raw_api.UploadCase):
         self.assertEqual(attempt.settings, CUSTOM)
         self.assertNotIn(
             "settings",
-            self.client.get("/api/dev0-2/processing", headers=self.headers).text,
+            self.client.get("/api/dev0-3/processing", headers=self.headers).text,
         )
 
     def test_binding_change_schema_invalidation_and_no_revival(self) -> None:

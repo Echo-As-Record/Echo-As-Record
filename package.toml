@@ -3,20 +3,19 @@ manifest_version = 1
 [package]
 namespace = "eupho"
 id = "core"
-version = "0.15.0"
+version = "0.16.0"
 files = [
     "run",
     "vendor/",
     "pyproject.toml",
     "uv.lock",
     ".python-version",
-    "contracts/ui/",
     "src/",
 ]
 
 [[modules]]
 id = "main"
-version = "0.15.0"
+version = "0.16.0"
 protocol = "1.0"
 pipe = true
 command = ["./run"]
@@ -33,7 +32,7 @@ optional = true
 
 [[modules.requires]]
 service = "eupho.app"
-version = "2.0"
+version = "3.0"
 optional = true
 
 [[modules.requires]]

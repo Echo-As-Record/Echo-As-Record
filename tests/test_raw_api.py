@@ -22,7 +22,7 @@ from tests.test_auth import (
     bearer,
 )
 
-ROOT = "/api/dev0-2/raw-data"
+ROOT = "/api/dev0-3/raw-data"
 SAMPLE = b"0,0,0,1\n500,0,1,0\n"
 
 
@@ -332,7 +332,7 @@ class RawApiTest(UploadCase):
             len(self.client.get(ROOT, headers=self.headers).json()["items"]), 1
         )
 
-        records = self.client.get("/api/dev0-2/records", headers=self.headers).json()[
+        records = self.client.get("/api/dev0-3/records", headers=self.headers).json()[
             "items"
         ]
         self.assertEqual([r["raw_data_id"] for r in records], [self.data["id"]])
@@ -355,7 +355,7 @@ class RawApiTest(UploadCase):
             self.client.get(self.path, headers=self.headers).status_code, 404
         )
         self.assertEqual(
-            self.client.get("/api/dev0-2/records", headers=self.headers).json()[
+            self.client.get("/api/dev0-3/records", headers=self.headers).json()[
                 "items"
             ],
             [],

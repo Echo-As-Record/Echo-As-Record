@@ -1,4 +1,4 @@
-"""dev0-2 在线任务的终态。只在通过核验的尝试上发布或打回，不派发、不重试。"""
+"""dev0-3 在线任务的终态。只在通过核验的尝试上发布或打回，不派发、不重试。"""
 
 import unicodedata
 from collections.abc import Callable

@@ -1,85 +1,76 @@
-# 开发 Eupho 应用：从接收请求到访问公共记录
+# Eupho App 3.0：提供前端与业务方法
 
-要实际改一个页面，先看[清单业务](../developer/app.md)和[页面绑定](../developer/ui.md)。这里定义 Core 与 App **进程之间**的协议。客户端使用 [HTTP 应用接口](../../API-Standard.md#功能模块与应用)，不直连 Tenon。安装和服务许可见 [Tenon 操作指南](tenon.md)，设计依据见 [D035](../DECISIONS.md#d035-应用调用直接交付受保护操作单独准入)。
+本页定义 Core 0.16.0 与应用进程之间的契约。客户端只调用 [HTTP dev0-3](../../API-Standard.md#应用授权与资源)，页面只使用 [JavaScript Bridge 候选接口](../proposals/webview.md#w5-javascript-bridge)。先跑[空应用](../developer/getting-started.md)，再看 [Records 的业务实现](../developer/app.md)。旧版 [2.0 协议](https://github.com/eupho-project/eupho-server/blob/9fad7392b5b5bb466d658329bd74583079ad1466/docs/development/apps.md)不适用于本分支。
 
 ## 先判断应用是否需要回调
 
-只管理自身文档的应用，提供 `eupho.app` 2.0 即可。Core 消费该服务。应用不需要 `eupho.context`、登录令牌、数据库凭据或额外 HTTP 端口。即使用户已经向这个应用授予读取公共记录的权限，一次普通保存也不因此获得读取资格。
+应用模块声明 `pipe = true`，提供 `eupho.app` 3.0，由 Core 消费。不需要单独注册、HTTP 端口或用户凭据。只有要受控读取本人记录时才反向依赖 `eupho.context` 3.0。Tenon 许可只决定能否路由，不代替账号启用和授权。核对[模块身份和角色](role-services.md#如何识别一个功能模块)，不能相信业务输入自报的调用者。
 
 ```toml
 [modules.provides]
-"eupho.app" = ["2.0"]
+"eupho.app" = ["3.0"]
 ```
 
-只有需要向 Core 请求受保护能力的应用才增加相应依赖和服务许可。例如，[网关测试应用](../../tests/fixtures/app/package.toml)还消费 `eupho.context` 3.0，演示读取和短期委派。Tenon 服务许可决定能否路由，用户授权和方法声明决定能否访问数据。它们都不能替代进程或文件系统隔离。
-
-**实例与分区。** 在同一实例内，重新准入时按原账号和 Module ID 核对角色、私有分区和授权上限。[独立重建](../../README.md#备份重建与回退)后即使 Module ID 相同，也不继承旧分区、启用状态、授权或设置。`legacy_data_api` 只控制客户端基础数据入口，不转换应用协议。
+每次 `tenon.invoke` 都要核对 `caller.module` 为 `eupho.core.main`、实例、服务与版本。普通应用也有程序入口，不能把一份静态 ZIP 当作可安装的模块。
 
 ## 从绑定到在线目录
 
-通过 [标准服务](role-services.md) 发现获准的 App 后，Core 向该绑定调用 `describe({})`。应用先检查 Tenon 提供的真实调用者是 `eupho.core.main`，只返回下列字段。身份与软件版本来自宿主，不从描述中读取，也不由应用主动注册。
+Core 按获准的当前绑定调用 `describe({})`，同一运行实例返回稳定、与用户无关的对象。身份、软件版本、名称和描述来自绑定，不在对象中重复。以下为一个没有任何业务方法的合法空应用。
+
+```json
+{
+  "frontend": {"default": {
+    "runtime": "1.0", "size": 300,
+    "sha256": "f023263ce643a3669c8f9fb2c3c85a433715618ca2690be1cf566617d03701d0"
+  }},
+  "exports": {}
+}
+```
 
 | 字段 | 约定 |
 |---|---|
-| `pages` | 必填 `default`，可另给 `desktop`、`phone`。值是 JSON 页面，不是路径。每页最多 128 KiB，平台变体的操作语义一致。 |
-| `exports` | 逻辑 `service`、`version`、`methods`、方法到操作槽的 `slots` 和可选的 `needs`。页面调用与方法一一对应，不用业务服务名选择 Tenon 提供者。 |
-| `requested_permissions` | 可能申请的权限，不代表已经获准。每个方法的 `needs.permissions` 必须是其子集。 |
-| `egress_scopes` | 外发范围；`data.egress` 需要明确的范围，方法以 `needs.scope_ids` 引用。没有则传空数组。 |
-| `settings` | 可省略。[个人业务设置声明](role-services.md#个人业务设置声明)，仅声明规则和默认值，不含用户值。 |
-| `icon_base64` | 可省略。标准 Base64 编码的静态 PNG，解码后最多 128 KiB，宽高各不超过 512。客户端仍需安全解码。 |
+| `frontend` | 必填对象，键仅 `default`、`desktop`、`phone`，至少一个。值为最低 `runtime`（主.次，同主且宿主次版本不低于要求）、`size`（ZIP 正整数总字节数）、`sha256`（原始 ZIP 的小写十六进制摘要）。没有通用 Web 能力表。 |
+| `exports` | 必填对象，0–32 个方法。键为最长 64 字符的小写蛇形方法名，值为 `{permissions, scope_ids}`，两项都可省略，缺省空数组。空导出不是通配符。无需 `index`、`load` 或任何预设操作。 |
+| `requested_permissions`、`egress_scopes` | 各自缺省空数组，权限最多 6 个，范围最多 32 个。每个方法要求的权限、范围均为声明的子集；权限和范围 ID 不重复；`data.egress` 与非空范围须同时存在。声明不表示对应受保护服务已经开放。 |
+| `settings` | 可省略的[个人设置声明](role-services.md#个人业务设置声明)，不含用户值。 |
 
-参见 [页面 Schema](../../contracts/ui/page.schema.json)、[HTTP 调用 Schema](../../contracts/ui/call.schema.json)、[语义校验](../../src/eupho_core/gateway/ui.py)和[探针页面](../../tests/fixtures/app/probe.page.json)。
+不接收未定义的字段、显式空值、旧页面、逻辑服务、图标或操作槽。Core 对归一化声明加入 `module_id`、`module_version`，按对象键排序、保留数组顺序、UTF-8 紧凑 JSON 编码，前置 `eupho.app.revision.v2` 和一个零字节后计算 SHA-256，得到 `app_revision`。它包括归档摘要，不含账号授权、个人配置值和绑定。客户端只比较相等性，不自行拼装指纹。换绑或短暂角色冲突后，旧资格不能因指纹相同而复活。
 
-[目录](../../src/eupho_core/modules/catalog.py)核验角色和历史授权上限，提交时确认绑定仍然有效。`app_revision` 是[契约指纹](../../src/eupho_core/modules/description.py)，计算时使用 `eupho.app.revision.v1` 加一个零字节作为前缀，对象键排序，数组保留顺序，图标按解码字节统一编码；实例、绑定和个人授权不参与。每次准入另建独立运行代，换绑或短暂角色冲突后，旧句柄和在途响应不能归入新的运行代，即使契约指纹未变。
+## 前端归档
 
-设置声明参与 `app_revision`，用户修改自己的设置不会改变应用指纹或授权修订。未声明设置的应用维持原指纹计算与调用形式。
-
-## 只读日期列表
-
-统计等只读页面使用 `requires: ["dated_list", "readonly_list"]`。仅实现和导出 `index`、`load` 两个操作槽；页面 `actions`、`List.edit` 和 `List.operations` 都为 `[]`，不声明生成操作。`List.bind` 直接指向 `document.source` 与 `document.list_field` 拼成的数据路径，例如 `data.load.sheet.items`。客户端不生成草稿，不展示写操作；不认识 `readonly_list` 时不要加载该页面，也不能更换变体绕过。只读页面不授予读取 Core 记录的权限。
+1. Core 为每个入口分别在原绑定创建 `receive` Pipe，调用 `get_frontend({entry, pipe_id})`。App 按实际调用者和创建者方向领取写端，先回 `{"accepted":true}`，再异步写 ZIP 并关闭。不要等写完才发回执。Pipe 不接收路径，不替代业务许可。参见 [Tenon Pipe](https://github.com/eupho-project/tenon-host/blob/96370915c357f82a95ceff36e7044dec2296bc99/docs/protocol/pipe.md)。
+2. 一份普通 ZIP，根目录非空 `index.html`，资源使用包内相对路径。只允许 Store 和 Deflate，ZIP 和单文件分别最多 32 MiB，总解压量最多 128 MiB，最多 4096 个条目；中央目录最多 4 MiB。路径最多 512 个 UTF-8 字节，非 ASCII 用 UTF-8 标志。拒绝加密、链接、特殊文件、越界路径、跨平台冲突、文件与目录重名、损坏及大小不符。建议固定文件顺序、权限和时间，避免无意义的版本变化。
+3. Core 等待 `describe` 及每次取包的控制回执各最多 5 秒，单入口传输总计 30 秒，读取停滞最多 5 秒；核对实际长度、EOF、SHA-256、归档与绑定。所有入口通过后才发布，任一失败整项不准入。内容不合格时修正后重启该模块重新准入；只有缓存容量暂时不足时才在释放后重试。当前为在线运行代内存缓存，按声明总计最多 128 MiB；换绑时撤下，不在用户间共享访问资格。宿主下载后须独立校验，摘要不能证明来源可信。
 
 ## 一次业务调用
 
-用户点击保存时，Core 先检查会话、应用启用状态、契约指纹、导出方法和用户授权。通过后只向已选定的绑定发送一次 `eupho.app.call`。下面是 App 收到的 `arguments` 示例，不是客户端请求体：
+Core 只向当前绑定交付 `call`。下例是已启用并授权的 Records 收到的参数形状，示意句柄不可用于真实请求：
 
 ```json
 {
   "subject": "019b0000-0000-7000-8000-000000000001",
-  "service": "example.daylist",
-  "version": "1.0",
-  "method": "put",
-  "input": {
-    "date": "2026-12-25",
-    "id": "019b0000-0000-7000-8000-000000000002",
-    "base_revision": null,
-    "items": [],
-    "request_id": "019b0000-0000-7000-8000-000000000003"
-  }
+  "method": "browse", "input": {}, "user_context": "synthetic-only"
 }
 ```
 
-- `subject` 是 Core 分给这个应用和账号的私有分区标识。按它隔离文档和幂等回执。它不是凭据，不能用它请求公共记录，也不能从 `input` 中另选身份。
-- `service`、`version`、`method` 描述应用自己的业务方法；这里的 `1.0` 不是 `eupho.app` 的版本。`input` 对应客户端的业务参数。应用负责自身字段校验、文档修订、去重与提交，不把账号验证委托给页面。
-- 若应用声明了 `settings`，Core 在每次调用开始时另在顶层提供 `settings` 完整值快照。它不属于 `input`，不含设置修订；执行期间的设置变更只影响后续调用。设置不是凭据，也不能代替权限声明或用户授权。
-- 返回 `{"status":200,"body":{…}}` 或 `202` 和业务对象。禁止返回分区、令牌、句柄或内部诊断。Core 只把业务对象交给原会话，检查响应结构、运行代和会话是否仍有效。普通调用不创建回调句柄，也不要求对端回传已收到的参数。整个网关最多 32 个在途调用，含无回调的调用。
+- `subject` 是 Core 分配给本实例、账号与模块的私有分区标识，不是凭据。按它隔离业务数据，不从 `input` 取身份。`input` 只来自客户端的业务参数，不能覆盖任何外层字段。应用自行校验语义、冲突与去重。声明了设置时另有顶层 `settings` 快照；设置变化只影响下一次调用。
+- 普通成功返回 `{"status":200,"body":{"items":[],"next_cursor":null}}`。`body` 必须是对象；`202` 只表示接手，业务结果须能区分完成状态。业务拒绝返回独立的 `{"error":{"code":"invalid-input","message":"无效查询"}}`，可带 JSON `details`；`code` 为 1–128 个字母、数字、点、下划线或连字符，`message` 为 1–1024 字符。禁止回传令牌、分区、临时资格或内部诊断。App 错误不产生系统授权请求。
+- 准入前检查当前会话、运行代、内容指纹、方法、本人启用与权限。撤权不回滚已合法交付的操作。返回时核对原会话、运行代及输出；超时、失联或结果无效不表示没有写入，不重放。详见 [D035](../DECISIONS.md#d035-应用调用直接交付受保护操作单独准入)。
 
-**撤权不回滚已经准入的操作。** 例如 A 保存时 B 在另一台设备停用应用，已经交付的保存仍可完成；下一次调用会被拒绝。若原会话已失效，或回复来自失效的运行代，Core 不交付结果。这不证明应用没有提交。超时或中断先核对状态，不自动换号重试。
+### 业务附件
+
+输入和输出相互独立。均采用 Core 创建的单向 Pipe，最多各一个，引用在 `input` **外层**；没有附件的字段省略。App 不支持时拒绝请求，不可丢弃附件继续写入。
+
+- `input_file` 有 `pipe_id`、`size`、`sha256`、`media_type`。App 以创建者 `send` 方向领取读端，Core 在 RPC 期间并发写入。App 在业务成功前读至 EOF，核对字节数及摘要，包括空文件。
+- `output_file` 只有 `pipe_id`。App 以 `receive` 方向领取写端。先准备好内容并返回 `{"status":200,"file":{"size":0,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","media_type":"application/octet-stream"}}` 这样的元数据，再异步写入并关闭。失败只回错误，不能用普通 JSON 成功结果代替文件。双向时先完整接收输入再发送输出。
+- Core 在内存限额内核验实际长度、EOF 和摘要后才交付 [HTTP 结果](../../API-Standard.md#应用调用及按需询问)。每向最多 10,000,000 字节，RPC 默认 10 秒，读停滞 5 秒，网关总计 30 秒。失败关闭端点，未领取项尽力撤回，不另开管道重试。业务端不得把已获准的一次读取扩展成在 RPC 结束后继续申请数据的资格。
 
 ## 按需访问 Core
 
-仅当本次方法在 `needs` 声明 `records.read` 且用户已经同意，`call` 才额外附上 `user_context`。应用可以不使用它。使用时通过获准的 `eupho.context` 3.0 绑定回调，派生调用的 `parent_id` 为原 `tenon.invoke` 编号。句柄最多 10 秒，原调用结束即释放，不落盘、不转交其他应用。
+只有方法声明并获得 `records.read` 才附加本次 `user_context`。通过反向服务调用 `read_records({user_context, filter})`，`parent_id` 来自原始 `tenon.invoke`。上下文最多 10 秒，原 RPC 结束立即失效，不落盘、不跨应用。回调核对真实调用模块、运行实例、期限、原会话、运行代和当前授权。一次读取获准后撤权阻止下一次读取，不使旧资格复活。结果只读本人记录，每页最多 20 条，编码结果最多 768 KiB，不返回用户 ID、原件或其他账号数据。
 
-[网关](../../src/eupho_core/gateway/calls.py)逐次检查真实调用模块、运行代、期限、会话和当前授权。首次获准的回调锁定 Tenon 根据连接提供的运行实例，不接受业务参数自报实例。重新授权不会使旧句柄复活。一次记录读取准入后，策略收窄影响下一次读取；交付查询结果前仍检查原会话、运行代、句柄和期限，普通读取和委派读取均如此。
-
-| 方法 | 作用 |
-|---|---|
-| `read_records({user_context, filter})` | 只读本人记录，每页最多 20 条；不提供原件或外发能力。 |
-| `begin_task({user_context, task_id, start, end})` | 仅 `generate`，至多成功委派一次。日期及其时区必须与用户发起的自然日窗口一致，返回 `task_context`。 |
-| `end_task({user_context, task_id})` | 一次性检查委派的最终资格。业务写入仍由应用负责，没有跨库事务。 |
-| `release_task({user_context, task_id})` | 放弃委派。原实例可在撤权后释放仍有效的委派，不获得任何新数据。 |
-
-委派后以 `task_context` 的值作为后续 `user_context`，并附相同 `task_id`。读取须使用原起止时间，只可再给分页和方向参数；不能扩大窗口。最多 64 项、每项最长 120 秒，不能用来启动新的后台工作。普通读写无须实现这组方法。
+3.0 没有页面日期映射，不能凭 `generate` 名称推断受保护任务窗口，因此不开放 `begin_task`、`end_task`、`release_task`。本次上下文不能续期。业务自己的后台计算不因此获得额外数据许可。
 
 ## 隔离验收
 
-按[联调说明](tenon.md#复现)运行 `tests.integration.app`。该[测试探针](../../tests/fixtures/app/probe.py)包含故障注入，只用于验证普通、受保护两类调用及委派，不是产品应用。实测[三模块模板](../developer/testing.md)时分别选 `example.samples.daylist`（无回调）和 `example.samples.record_count`（受保护读取）。模拟客户端不等于 Desktop 或 Phone 真机验收。
+[真实网关联调](../../tests/integration/app.py)使用独立的[合成探针](../../tests/fixtures/app/probe.py)，覆盖多账号、受保护回调、停启和正反向附件，不把测试能力加入产品。空模板验证安装和资源，Records 验证业务读取。按[配套版本](../developer/versions.md)和[检查步骤](../developer/testing.md)复验。服务器、模拟 Bridge 和真实客户端分别验收。

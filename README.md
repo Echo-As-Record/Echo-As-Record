@@ -2,25 +2,27 @@
 
 Eupho（Euphonium）用于采集、保存和查看录音等个人原始数据。本仓库提供 Desktop 和 Phone 共用的服务端 API。
 
-**Core 0.15.0 只通过 Tenon 运行。** HTTP `dev0-2`，独立 Eupho 存储 v2。即使不安装其他功能包也需要 Tenon；不需另装 PostgreSQL、Python 或 uv。先看[本地运行](#本地运行)，已有实例先看[备份、重建与回退](#备份重建与回退)。连接前核对 `/info`，源码版本不代表已部署版本。
+**Core 0.16.0 只通过 Tenon 运行。** 默认 HTTP `dev0-3`，独立 Eupho 存储 v2。即使不安装其他功能包也需要 Tenon；不需另装 PostgreSQL、Python 或 uv。先看[本地运行](#本地运行)，已有实例先看[备份、重建与回退](#备份重建与回退)。连接前核对 `/info`，源码版本不代表已部署版本。
 
-**处理器须配套更新**：[任务回调只提供 4.0](docs/development/live-tasks.md#切换和验证)，原件通过 Tenon Pipe 交付。先升级宿主，再切换 Core 和处理器；应用、账号授权规则和 HTTP 契约不变。默认只提供 `dev0-2`。过渡期可在 `[server]` 临时设置 `legacy_data_api = true` 并重启，为旧客户端开放 `dev0-1` 的[账号、原始数据和记录](API-Standard.md#旧客户端临时数据通道)。它不兼容旧存储，也不恢复旧应用、授权或任务接口。两端完成适配后移除开关并重启。
+**应用切换至 `eupho.app` 3.0。** Core 通过 Tenon Pipe 接收并校验 Web 前端归档，不再接入 2.0 声明式页面。处理器仍用 [2.0 和任务回调 4.0](docs/development/live-tasks.md#切换和验证)。先在隔离环境验证配套宿主、Core、应用及客户端；Desktop 和 Phone 的 WebView 尚未完成真机验收。此次协议变化本身不要求重建或切换实例。
+
+`[server]` 的 `legacy_data_api` 默认关闭。经批准临时设置为 `true` 并重启后，`dev0-1` 只提供账号与会话、原始数据和记录；`dev0-2` 在此基础上再提供三个处理任务操作。两个旧前缀均无模块目录、授权、个人设置、应用接口或实例管理。见[兼容范围](API-Standard.md#旧客户端临时数据通道)和[过渡与退出条件](docs/development/dev0-2.md#旧客户端过渡)。
 
 Core 提供注册、登录、会话、原始数据上传与下载、列表和详情，以及[记录查询、修改和删除](API-Standard.md#记录)。首次收件创建一条可独立编辑或删除的基础记录。新库不预装功能模块；没有在线处理器时仍可保存原件和基础记录。不含旧 Ear 库迁移、原始数据删除、模型权重或客户端界面。
 
 Tenon 可直接从本仓库根目录或 Git 安装 [Core 源码包](docs/development/tenon.md#源码安装与更新)。启动器自带两种 Linux 架构的 uv，首次启动可能需要联网。安装不会初始化数据库，也不自动更新、启用或授权。
 
-想为 Eupho 增加功能？从[三模块模板](docs/developer/README.md)开始。处理器根据获准的原件生成记录，应用负责页面和自己的业务数据。入门练习不需要启动本服务。
+想为 Eupho 增加功能？从[模块作者指南](docs/developer/README.md)开始。用[空白应用](https://github.com/eupho-project/eupho-package-template/tree/f8b65c38f4e530fb156626bc14a00a37c8c62521)验证启动，用 [Eupho Records](https://github.com/eupho-project/eupho-records/tree/4337995c2a36fc5beda624fff8da92ab522969a9)了解如何获准后只读本人记录。入门练习不需要启动本服务。
 
 ## 仓库导航
 
 | 需要做什么 | 从这里开始 |
 |---|---|
 | 启动服务或检查数据 | [本地运行](#本地运行) · [持久化和故障处理](#持久化和故障处理) · [示例配置](deploy/config.example.toml) |
-| 对接客户端 | [HTTP 规范](API-Standard.md) · [在线功能、我的授权与跨端验收](docs/development/dev0-2.md) · [UI 契约](contracts/ui/) |
-| 评审下一版应用契约 | [WebView 公共契约提案](docs/proposals/webview.md)（未实施）：Eupho Records 用于业务联调，模板只验证空应用启动 |
+| 对接客户端 | [HTTP 规范](API-Standard.md) · [版本迁移、在线功能与两端验收](docs/development/dev0-2.md) |
+| 核对 WebView 接入范围 | [应用协议](docs/development/apps.md) · [跨端评审与待验项目](docs/proposals/webview.md) |
 | 接入模块 | [Tenon 操作指南](docs/development/tenon.md) · [标准服务](docs/development/role-services.md) · [处理任务](docs/development/live-tasks.md) · [应用网关](docs/development/apps.md) |
-| 开发功能包 | [模块作者指南](docs/developer/README.md) · [修改第一个处理器](docs/developer/getting-started.md) · [开发应用](docs/developer/app.md) · [检查源码包](docs/developer/testing.md) |
+| 开发功能包 | [模块作者指南](docs/developer/README.md) · [入门练习](docs/developer/getting-started.md) · [处理器](docs/developer/processor.md) · [开发应用](docs/developer/app.md) · [检查源码包](docs/developer/testing.md) |
 | 贡献代码 | [Core](src/eupho_core/) · [清单](package.toml) · [本地检查和 CI](CONTRIBUTING.md#提交前验收) · [术语](docs/glossary.md) |
 
 ## 先跑一次完整验收
@@ -50,7 +52,7 @@ HTTP 由宿主中的 Core 提供。[无 SDK 合成处理器](tests/fixtures/samp
 uv run --locked python -m tests.integration.app --tenon "${TENON:?请指定宿主二进制绝对路径}"
 ```
 
-使用[合成 App](tests/fixtures/app/probe.py)验证在线描述、页面资源和[网关调用](docs/development/apps.md)。普通应用无需反向依赖；读取本人记录的受保护调用另行授权。这不代表客户端或外部模型已经验收。
+使用[合成 App](tests/fixtures/app/probe.py)验证在线准入、ZIP 下载、JSON 与二进制[网关调用](docs/development/apps.md)、账号隔离和换绑。普通应用无需反向依赖；读取本人记录的受保护调用另行授权。另可运行[空模板联调](docs/development/tenon.md#模块作者验收)。这些检查不执行客户端 WebView，不能证明页面已就绪。
 
 ### 短录音转写与解码验证
 
@@ -65,11 +67,11 @@ uv run --locked python -m tests.integration.app --tenon "${TENON:?请指定宿�
 1. 确认首次使用的 `$ROOT/data/eupho.core.main` 为空且挂载正确，复用已有数据时不要初始化。宿主提供绝对路径，不接受 `config_path`、外部 DSN 或原件路径。PostgreSQL 仅在私有的运行目录下提供 Unix Socket，不监听 TCP。运行根应足够短，使套接字完整路径少于 108 字节，不含逗号或双引号。
 2. 以运行账号创建权限 `0600` 的 `$ROOT/config/eupho.core.main.toml`，见[示例配置](deploy/config.example.toml)。`[server]` 只绑定 `127.0.0.1`，默认端口 `8001`。首次启动必须在 `[initial_admin]` 填写 `username` 与唯一强密码 `password`，遵守注册字段约束；缺失或非法不会创建集群。不要在命令行传密码，不把配置提交、粘贴到工单或输出到日志。Tenon 同 UID 的模块不是安全沙箱，只安装受信包。
 3. 首次启用 `tenon --root "$ROOT" enable eupho.core.main`，再按下文[启动](#启动或重启)。Core 仅对完全空的数据根执行初始化，在同一事务中写入首位管理员的 Argon2id 哈希和完成标志。首次就绪后从静态配置移除整个 `[initial_admin]` 段。已有实例忽略此段，不能借它恢复账号或重置密码。
-4. 注册默认关闭。管理员登录后使用 `GET` / `PUT /api/dev0-2/admin/settings` 查看或替换注册开关、会话天数和上传字节上限；修改无需重启，不追溯已签发的会话或在途上传。参阅 [HTTP 契约](API-Standard.md)。监听和旧版通道属于静态配置，修改后重启模块。
+4. 注册默认关闭。管理员登录后使用 `GET` / `PUT /api/dev0-3/admin/settings` 查看或替换注册开关、会话天数和上传字节上限；修改无需重启，不追溯已签发的会话或在途上传。参阅 [HTTP 契约](API-Standard.md)。监听和旧版通道属于静态配置，修改后重启模块。
 
 ### 在线模块与本人授权
 
-Core 只使用获准的[标准服务](docs/development/role-services.md)，安装包和宿主服务许可不能代替[本人授权](docs/development/dev0-2.md#操作与并发)。只为首次收件时在线、声明匹配且本人已确认范围内的处理器建任务；重传、授权、复联和升级不补算。处理本实例已保存的原件需[显式重处理](API-Standard.md#处理任务)。撤权会取消排队项，已领取的任务仍可完成并发布记录。应用则在[交付前和每次受保护调用时](docs/development/apps.md#一次业务调用)分别核验权限。
+Core 只使用获准的[标准服务](docs/development/role-services.md)，安装包和宿主服务许可不能代替[本人授权](docs/development/dev0-2.md#操作与并发)。只为首次收件时在线、声明匹配且本人已确认范围内的处理器建任务；重传、授权、复联和升级不补算。处理本实例已保存的原件需[显式重处理](API-Standard.md#处理任务)。撤权会取消排队项，已领取的任务仍可完成并发布记录。应用则在[交付前和每次受保护调用时](docs/development/apps.md)分别核验权限。
 
 **个人设置独立于授权。** 对在线目录中标记 `has_settings` 的模块，用户可在启用或授权前调整自己的业务偏好。保存不自动启用模块，不修改权限，也不触发重算。处理器在领取、App 在每次业务调用时取得设置快照。个人设置不能保存凭据或代替部署配置。
 
@@ -94,7 +96,7 @@ tenon --root "${ROOT:?}" run
 ## 验证服务
 
 - [健康检查](http://127.0.0.1:8001/health/live) 应返回 `200 {"status":"ok"}`。它只证明 HTTP 进程存活，不检查数据库、剩余空间或原件完整性。
-- [服务信息](http://127.0.0.1:8001/info) 应显示预期的 `instance_id`、`mode` 和 `api_versions`，默认仅列 `dev0-2`；临时基础通道开启时另列 `dev0-1`。真实业务仅在 `normal` 模式可用。通过 [Swagger UI](http://127.0.0.1:8001/docs) 或 [OpenAPI](http://127.0.0.1:8001/openapi.json) 查看完整契约。跨端映射见 [API 规范](API-Standard.md#原始数据上传)。
+- [服务信息](http://127.0.0.1:8001/info) 应显示预期的 `instance_id`、`mode` 和 `api_versions`，默认仅列 `dev0-3`；临时兼容通道开启时另列 `dev0-2` 和 `dev0-1`。真实业务仅在 `normal` 模式可用。通过 [Swagger UI](http://127.0.0.1:8001/docs) 或 [OpenAPI](http://127.0.0.1:8001/openapi.json) 查看完整契约。跨端映射见 [API 规范](API-Standard.md#原始数据上传)。
 - 跨设备访问必须使用受信 HTTPS 入口；不要在公共明文 HTTP 上传凭据、令牌或个人文件。正式使用前还需评审访问控制、备份、容量和恢复。当前不信任代理转发头。注册和登录只限制密码处理并发，不按来源限制请求频率；公网部署前应另行评估防止持续尝试登录和滥用注册的措施。
 
 ## 持久化和故障处理
