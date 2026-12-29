@@ -27,7 +27,7 @@ WRITE = "processing.submit"
 ALL = [RAW, READ, WRITE, "records.read"]
 
 
-class AppProcessingTest(AppCase):
+class AppProcessingCase(AppCase):
     def setUp(self) -> None:
         super().setUp()
         desc = sample()
@@ -108,6 +108,8 @@ class AppProcessingTest(AppCase):
         self.assertIsInstance(revision, str)
         return str(revision)
 
+
+class AppProcessingTest(AppProcessingCase):
     def test_only_current_export_permissions_and_version_allow_access(self) -> None:
         # 账号已给应用全部权限，但每个业务方法只能使用自己声明的权限。
         for export, op in (

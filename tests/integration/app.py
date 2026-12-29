@@ -370,6 +370,190 @@ def exercise_context(
     exercise_submission(client, entry, original)
 
 
+def exercise_raw_files(client: httpx2.Client, other: httpx2.Client) -> None:
+    entry = online(client, "lab.parallel.main")
+    content = bytes(range(256)) * 5000  # 超过普通 RPC 帧上限和 Pipe 缓冲。
+    metadata = capture(content)
+    for field in ("source_type", "source_id", "capture_device_id"):
+        del metadata[field]
+    raw_id = metadata["id"]
+    path = f"{API}/raw-data/{raw_id}"
+    put = envelope(entry, "put_raw_data", {"metadata": metadata})
+    read = envelope(entry, "open_raw_data", {"raw_data_id": raw_id})
+    for request, permission in (
+        (put, "raw_data.create"),
+        (read, "raw_data.read_content"),
+    ):
+        denied = post(client, request, 403)["permission_request"]
+        assert denied["missing_permissions"] == [permission]
+    entry = access(client, entry, True, ["raw_data.create"])
+    post(client, read, 403)
+
+    def upload() -> Object:
+        return (
+            client.post(
+                CALLS,
+                data={"metadata": json.dumps(put)},
+                files={"file": ("sample.csv", content, "text/csv")},
+            )
+            .raise_for_status()
+            .json()
+        )
+
+    receipt = upload()
+    assert upload() == receipt
+    row = client.get(path).raise_for_status().json()
+    assert row["source_type"] == "app" and row["source_id"] == row["capture_device_id"]
+    assert receipt == {
+        k: row[k] for k in ("id", "file_size_bytes", "sha256", "uploaded_at")
+    }
+    assert row["sha256"] == metadata["sha256"]
+    assert client.get(path + "/file").raise_for_status().content == content
+    history = f"{API}/processing?raw_data_id={raw_id}"
+    live_processor.wait(client, history, "succeeded")
+    assert len(client.get(history).raise_for_status().json()["items"]) == 1
+    rows = (
+        client.get(f"{API}/records?raw_data_id={raw_id}")
+        .raise_for_status()
+        .json()["items"]
+    )
+    assert [r["type"] for r in rows].count("base") == 1
+
+    entry = access(client, entry, True, ["raw_data.read_content"])
+    post(client, put, 403)
+    post(client, envelope(entry, "get_raw_data", {"raw_data_id": raw_id}), 403)
+    assert post(client, read) == {
+        "raw_data_id": raw_id,
+        "file_size_bytes": len(content),
+        "offset": 0,
+        "size": len(content),
+        "sha256": metadata["sha256"],
+    }
+    part = "bytes=17-150000"
+    http = client.get(path + "/file", headers={"Range": part})
+    assert http.status_code == 206 and http.content == content[17:150001]
+    assert post(client, read | {"arguments": read["arguments"] | {"range": part}}) == {
+        "raw_data_id": raw_id,
+        "file_size_bytes": len(content),
+        "offset": 17,
+        "size": len(http.content),
+        "sha256": hashlib.sha256(http.content).hexdigest(),
+    }
+    access(other, online(other, entry["id"]), True, ["raw_data.read_content"])
+    assert post(other, read, 422)["app_error"]["code"] == "not-found"
+    access(client, entry, True, [])
+    post(client, read, 403)
+    print(
+        "context 3.2：原件 Pipe 上传、重试与派发、整件与范围读取、撤权及账号隔离通过。",
+        flush=True,
+    )
+
+
+def exercise_parity(client: httpx2.Client, original: str) -> None:
+    entry = online(client, "lab.parallel.main")
+    directory = client.get(MODULES).raise_for_status().json()
+    definitions = directory["permission_definitions"]
+    assert all(p in definitions for p in entry["requested_permissions"])
+    assert definitions["records.delete"]["risk"] == "destructive"
+    entry = access(
+        client,
+        entry,
+        True,
+        [
+            "records.read",
+            "records.update",
+            "raw_data.read_metadata",
+            "processing.read",
+            "processing.submit",
+        ],
+    )
+
+    def call(method: str, **arguments: object) -> Object:
+        return post(client, envelope(entry, method, arguments))
+
+    for collection, method in (
+        ("records", "record_stats"),
+        ("raw-data", "raw_data_stats"),
+        ("processing", "processing_stats"),
+    ):
+        expected = client.get(f"{API}/{collection}/stats").raise_for_status().json()
+        assert expected["total"] and call(method, filter={}) == expected
+    for catalog in ("types", "formats"):
+        names = client.get(f"{API}/records/{catalog}").raise_for_status().json()
+        assert call("read_record_" + catalog) == names
+    (base,) = (
+        client.get(f"{API}/records?type=base&raw_data_id={original}")
+        .raise_for_status()
+        .json()["items"]
+    )
+    key = base["id"]
+    del base["user_id"]
+    assert call("get_record", record_id=key) == base
+    changed = call(
+        "update_record",
+        record_id=key,
+        base_revision=base["revision"],
+        confirmed=True,
+        changes={"content": "已核对的合成内容"},
+    )
+    assert (
+        changed["evidence"] == "user_stated" and changed["revision"] != base["revision"]
+    )
+    remove = {"record_id": key, "base_revision": changed["revision"], "confirmed": True}
+    denied = post(client, envelope(entry, "delete_record", remove), 403)
+    assert denied["permission_request"]["missing_permissions"] == ["records.delete"]
+    entry = access(
+        client, entry, True, [*entry["granted_permissions"], "records.delete"]
+    )
+    assert call("delete_record", **remove) == {}
+    assert client.get(f"{API}/records/{key}").status_code == 404
+    assert client.get(f"{API}/raw-data/{original}").status_code == 200
+
+    failed_url = live_processor.put(client, b"bad-digest")
+    failed = live_processor.wait(client, failed_url, "failed")
+    for mode, ids in (
+        ("retry", {"processing_ids": [failed["id"]]}),
+        ("reprocess", {"raw_data_ids": [original]}),
+    ):
+        plan = call(
+            "preview_processing_batch",
+            request={"mode": mode, "processor": live_processor.ID, **ids},
+        )
+        assert plan["count"] == 1 and not plan["skipped_ids"]
+        body = {
+            "mode": mode,
+            "items": plan["items"],
+            "preview_token": plan["preview_token"],
+            "confirmed": True,
+            "confirmed_count": 1,
+        }
+        result = call("submit_processing_batch", request=body)
+        assert (
+            client.post(f"{API}/processing/batch", json=body).raise_for_status().json()
+            == result
+        )
+        task_id = result["items"][0]["processing_id"]
+        assert task_id and (task_id == plan["items"][0]["processing_id"]) == (
+            mode == "retry"
+        )
+        if mode == "retry":
+            assert (
+                live_processor.wait(client, failed_url, "failed")["attempts"]
+                == failed["attempts"] + 1
+            )
+        else:
+            assert (
+                live_processor.wait(
+                    client, f"{API}/processing?raw_data_id={original}", "succeeded"
+                )["id"]
+                == task_id
+            )
+    print(
+        "Context 3.2：动态授权目录、记录读写、统计、批量重试/重处理及跨入口重发通过。",
+        flush=True,
+    )
+
+
 def assemble(root: Path, name: str, minimum: str = "3.0") -> None:
     source = root / name
     shutil.copytree(PROBE, source, ignore=shutil.ignore_patterns("__pycache__"))
@@ -484,7 +668,7 @@ def scenario(binary: Path, root: Path) -> None:
                 assert len(client.get(API + "/records").json()["items"]) == 1
                 print("宿主重启后主体标记保持隔离，Core 记录可读。", flush=True)
             # 同名方法由不同模块提供，不能串用其他账号或绑定。
-            for name, minimum in (("late", "3.0"), ("parallel", "3.1")):
+            for name, minimum in (("late", "3.1"), ("parallel", "3.2")):
                 assemble(root, name, minimum)
                 install(cli, root / name)
                 installed.append("lab." + name)
@@ -511,7 +695,19 @@ def scenario(binary: Path, root: Path) -> None:
                     "未重装 Core：新增应用可调用；同名方法的另一模块没有接管原账号分区。",
                     flush=True,
                 )
+                legacy = access(
+                    client,
+                    online(client, "lab.late.main"),
+                    True,
+                    ["raw_data.read_metadata"],
+                )
+                legacy_call = envelope(
+                    legacy, "get_raw_data", {"raw_data_id": meta["id"]}
+                )
+                assert post(client, legacy_call)["sha256"] == meta["sha256"]
                 exercise_context(client, other, str(meta["id"]))
+                exercise_raw_files(client, other)
+                exercise_parity(client, str(meta["id"]))
     finally:
         for package in reversed(installed):
             manage("uninstall", package, "--cascade")

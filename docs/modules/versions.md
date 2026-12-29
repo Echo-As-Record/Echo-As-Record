@@ -4,7 +4,7 @@
 
 | 项目 | 练习基线 | 用途 |
 | --- | --- | --- |
-| [Eupho Core](../../package.toml) | 0.18.0，与本文同一提交 | HTTP `dev0-3`，消费 `eupho.app` 3.0 和 `eupho.processor` 2.0 |
+| [Eupho Core](../../package.toml) | 0.19.0，与本文同一提交 | HTTP `dev0-3`，消费 `eupho.app` 3.0 和 `eupho.processor` 2.0 |
 | [Tenon Host 与 Python SDK](https://github.com/eupho-project/tenon-host/tree/b2a6767ccabf648ef1b9d20d6e86dabde135858a) | [Core 锁定的修订](../../pyproject.toml) | 清单格式 1、进程协议 1.0、Pipe 1.0、源码白名单、模块缓存和启动时限 |
 | [官方空模板](https://github.com/eupho-project/eupho-package-template/tree/f8b65c38f4e530fb156626bc14a00a37c8c62521) | `example.blank.main` | 一个 `default` 入口，`exports` 为空，无反向依赖和数据权限 |
 | [Eupho Records](https://github.com/eupho-project/eupho-records/tree/4337995c2a36fc5beda624fff8da92ab522969a9) | `eupho.records.main` | 唯一 WebView 业务示例；`browse` 依赖 `eupho.context` 3.0 和 `records.read` |

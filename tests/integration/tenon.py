@@ -445,7 +445,9 @@ def core_only(cli: list[str], port: int, instance: str) -> None:
         host.wait(CORE, "Ready")
         assert client.get("/info").raise_for_status().json()["instance_id"] == instance
         account(client, "empty")
-        assert client.get(API + "/modules").raise_for_status().json() == {"modules": []}
+        directory = client.get(API + "/modules").raise_for_status().json()
+        assert directory["modules"] == []
+        assert directory["permission_definitions"]["data.egress"]["requires_scopes"]
         feed = upload(client, b"[1,2]")
         (record,) = client.get(API + "/records").raise_for_status().json()["items"]
         path = f"{API}/raw-data/{record['raw_data_id']}"

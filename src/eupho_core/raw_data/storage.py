@@ -18,6 +18,7 @@ from ..database import Database, sync_directory
 from ..http.errors import CONTENT_TOO_LARGE, NOT_FOUND, ApiError, ErrorDefinition
 from ..records.base import insert_base
 from .models import Capture, RawData, Receipt
+from .ranges import Span
 
 SIZE_MISMATCH = ErrorDefinition("file-size-mismatch", "文件大小与声明不符", 422)
 HASH_MISMATCH = ErrorDefinition("sha256-mismatch", "文件摘要与声明不符", 422)
@@ -61,21 +62,18 @@ def verified_file(db: Database, record: RawData) -> Generator[IO[bytes]]:
         raise ApiError(UNAVAILABLE) from None
 
 
-def _stage(source: IO[bytes], target: IO[bytes], data: Capture, limit: int) -> None:
-    size = 0
-    digest = hashlib.sha256()
-    while chunk := source.read(1024 * 1024):
-        size += len(chunk)
-        if size > limit:
-            raise ApiError(CONTENT_TOO_LARGE)
-        digest.update(chunk)
-        target.write(chunk)
-    if size != data.file_size_bytes:
-        raise ApiError(SIZE_MISMATCH)
-    if digest.hexdigest() != data.sha256:
-        raise ApiError(HASH_MISMATCH)
-    target.flush()
-    os.fsync(target.fileno())
+def chunks(stream: IO[bytes], span: Span) -> Generator[bytes]:
+    stream.seek(span.start)
+    remaining = span.size
+    while remaining:
+        chunk = stream.read(min(remaining, 1024 * 1024))
+        if not chunk:
+            raise ApiError(UNAVAILABLE)
+        remaining -= len(chunk)
+        yield chunk
+
+
+type OnCreate = Callable[[Connection[DictRow], RawData], None]
 
 
 def save(
@@ -85,15 +83,53 @@ def save(
     source: IO[bytes],
     *,
     max_upload_bytes: int | None = None,
-    on_create: Callable[[Connection[DictRow], RawData], None] | None = None,
+    on_create: OnCreate | None = None,
 ) -> tuple[Receipt, bool]:
     # HTTP 入口传入读流前的快照；直接收件时在这里取一次。
     if max_upload_bytes is None:
         max_upload_bytes = read_settings(db).max_upload_bytes
-    # 不把客户端上传时间或临时文件复制时间放进数据库事务。
+    with incoming(db, data, max_upload_bytes) as staged:
+        while chunk := source.read(1024 * 1024):
+            staged.write(chunk)
+        return staged.save(user_id, on_create)
+
+
+@contextmanager
+def incoming(db: Database, data: Capture, limit: int) -> Generator[Incoming]:
+    # HTTP 与 Pipe 共用一次落盘、校验和原子发布；传输期间不持有数据库事务。
+    if data.file_size_bytes > limit:
+        raise ApiError(CONTENT_TOO_LARGE)
     db.check_directory()
     with NamedTemporaryFile(dir=db.directory, prefix=".incoming-") as temp:
-        _stage(source, temp.file, data, max_upload_bytes)
+        yield Incoming(db, data, limit, temp.file)
+
+
+class Incoming:
+    def __init__(self, db: Database, data: Capture, limit: int, temp: IO[bytes]):
+        self.db = db
+        self.data = data
+        self.limit = limit
+        self.temp = temp
+        self.size = 0
+        self.digest = hashlib.sha256()
+
+    def write(self, chunk: bytes) -> None:
+        self.size += len(chunk)
+        if self.size > self.limit:
+            raise ApiError(CONTENT_TOO_LARGE)
+        if self.size > self.data.file_size_bytes:
+            raise ApiError(SIZE_MISMATCH)
+        self.digest.update(chunk)
+        self.temp.write(chunk)
+
+    def save(self, user_id: int, on_create: OnCreate | None) -> tuple[Receipt, bool]:
+        db, data, temp = self.db, self.data, self.temp
+        if self.size != data.file_size_bytes:
+            raise ApiError(SIZE_MISMATCH)
+        if self.digest.hexdigest() != data.sha256:
+            raise ApiError(HASH_MISMATCH)
+        temp.flush()
+        os.fsync(temp.fileno())
         values = data.model_dump()
         with db.connect() as conn:
             # 主键使同账号、同 ID 的并发上传在这里排队，不以先查后写判重。

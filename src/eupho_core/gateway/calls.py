@@ -6,6 +6,7 @@ import time
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from typing import cast
+from uuid import UUID
 
 from tenon_sdk import Pipe, RpcError
 
@@ -28,6 +29,7 @@ from ..modules.models import AppCall, AppFailure, Missing, Needs, Object, Permis
 from ..processing.runtime import ProcessorRuntime
 from .context import OPERATIONS, dispatch, encoded_body
 from .payload import validate_json
+from .raw_files import OpenRawData, PutRawData, transfer
 from .transfer import Attachment, FileInfo, offer, receive
 
 NOT_EXPORTED = ErrorDefinition("method-not-exported", "目标应用未导出该服务方法", 404)
@@ -61,6 +63,8 @@ class Context:
     policy: str
     deadline: float
     permissions: frozenset[Permission]
+    subject: UUID = field(repr=False)
+    transfer: asyncio.Task[Object] | None = field(default=None, repr=False)
     instance: str | None = None
 
 
@@ -185,6 +189,7 @@ class Gateway:
                         entry.module.policy_revision,
                         time.monotonic() + 10,
                         permissions,
+                        entry.subject,
                     )
                 try:
                     try:
@@ -196,7 +201,12 @@ class Gateway:
                         )
                     finally:
                         if handle is not None:
-                            self.contexts.pop(handle, None)
+                            expired = self.contexts.pop(handle, None)
+                            if expired and expired.transfer:
+                                expired.transfer.cancel()
+                                await asyncio.gather(
+                                    expired.transfer, return_exceptions=True
+                                )
                     if writer and "error" not in reply:
                         await writer
                 finally:
@@ -272,7 +282,7 @@ class Gateway:
     async def callback(self, params: Object) -> Object:
         if (
             params.get("service") != "eupho.context"
-            or params.get("version") not in ("3.0", "3.1")
+            or params.get("version") not in ("3.0", "3.1", "3.2")
             or not isinstance(params.get("method"), str)
             or not isinstance(params.get("arguments"), dict)
             or not isinstance(params.get("caller"), dict)
@@ -296,19 +306,41 @@ class Gateway:
             or not self._live(handle, ctx)
             or operation is None
             or not operation.required <= ctx.permissions
-            or (params["version"] == "3.0" and method != "read_records")
         ):
             raise Rejected("permission-denied")
 
         async def recheck() -> None:
             await self._authorize(handle, ctx, instance)
 
-        request = operation.validate(args)
+        request = operation.validate(args, int(params["version"][2:]))
         await recheck()
         try:
-            result = await dispatch(
-                self.db, ctx.user, self.runtime, method, request, recheck
-            )
+            if isinstance(request, OpenRawData | PutRawData):
+                if ctx.transfer:
+                    raise Rejected("overloaded")
+                job = asyncio.create_task(
+                    transfer(
+                        self.db,
+                        ctx.user,
+                        self.runtime,
+                        request,
+                        recheck,
+                        link=self.link,
+                        caller=caller,
+                        version=params["version"],
+                        subject=ctx.subject,
+                        deadline=ctx.deadline,
+                    )
+                )
+                ctx.transfer = job
+                try:
+                    result = await job
+                finally:
+                    ctx.transfer = None
+            else:
+                result = await dispatch(
+                    self.db, ctx.user, self.runtime, method, request, recheck
+                )
         except ApiError as exc:
             # 旧版记录回调只用 invalid-input；新方法保留 HTTP 业务错误短码。
             kind = "invalid-input" if method == "read_records" else exc.definition.name

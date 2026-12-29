@@ -7,9 +7,10 @@ import io
 import os
 import tomllib
 import zipfile
+from contextlib import suppress
 from pathlib import Path
 
-from tenon_sdk import Frame, Pipe, ServiceError, Session
+from tenon_sdk import Frame, Pipe, RpcError, ServiceError, Session
 
 CONTEXT_31 = {
     "read_processors": ["processing.read"],
@@ -25,6 +26,73 @@ CONTEXT_31 = {
         "processing.submit",
     ],
 }
+CONTEXT_32 = {
+    "get_record": ["records.read"],
+    "update_record": ["records.read", "records.update"],
+    "delete_record": ["records.delete"],
+    "read_record_types": ["records.read"],
+    "read_record_formats": ["records.read"],
+    "get_record_format": ["records.read"],
+    "record_stats": ["records.read"],
+    "raw_data_stats": ["raw_data.read_metadata"],
+    "processing_stats": ["processing.read"],
+    "open_raw_data": ["raw_data.read_content"],
+    "put_raw_data": ["raw_data.create"],
+}
+
+
+async def raw_file(
+    peer: Session, binding: str, parent: int, envelope: Frame, source: Pipe | None
+) -> Frame:
+    """下载只保留计数和摘要；上传把业务附件转给另一条独立 Pipe。"""
+    direction = "send" if source else "receive"
+    with await peer.create_pipe(binding, direction) as pipe:
+        request = envelope["input"] | {"pipe_id": pipe.pipe_id}
+
+        async def stream() -> Frame:
+            size = 0
+            digest = hashlib.sha256()
+            with pipe:
+                while chunk := await (source or pipe).read(32767):
+                    digest.update(chunk)
+                    size += len(chunk)
+                    if source:
+                        await pipe.write(chunk)
+            return {"size": size, "sha256": digest.hexdigest()}
+
+        job = asyncio.create_task(stream())
+        confirmed = False
+        try:
+            async with asyncio.timeout(8):
+                result = await peer.call(
+                    binding,
+                    envelope["method"],
+                    {"user_context": envelope["user_context"], "request": request},
+                    parent=parent,
+                )
+                confirmed = True
+                measured = await job
+            if source:
+                info = envelope["input_file"]
+                assert measured == {"size": info["size"], "sha256": info["sha256"]}
+                assert measured["size"] == result["file_size_bytes"]
+            else:
+                assert measured["size"] == result["size"]
+            assert measured["sha256"] == result["sha256"]
+            return {"status": 200, "body": result}
+        except RpcError as exc:
+            if exc.kind:
+                return {"error": {"code": exc.kind, "message": "原件请求失败"}}
+            raise
+        finally:
+            if not job.done():
+                job.cancel()
+            pipe.close()
+            await asyncio.gather(job, return_exceptions=True)
+            if not confirmed:
+                with suppress(RpcError, TimeoutError):
+                    async with asyncio.timeout(0.5):
+                        await peer.cancel_pipe(pipe.pipe_id)
 
 
 def bundle() -> bytes:
@@ -61,10 +129,11 @@ async def main() -> None:
     module = f"lab.{manifest['package']['id']}.main"
     minimum = manifest["modules"][0]["requires"][0]["version"]
     app = description()
-    if minimum == "3.1":
-        requested = {p for permissions in CONTEXT_31.values() for p in permissions}
-        app["requested_permissions"].extend(sorted(requested))
-        for method, permissions in CONTEXT_31.items():
+    if minimum in ("3.1", "3.2"):
+        methods = CONTEXT_31 | CONTEXT_32 if minimum == "3.2" else CONTEXT_31
+        requested = {p for permissions in methods.values() for p in permissions}
+        app["requested_permissions"] = sorted(requested | {"records.read"})
+        for method, permissions in methods.items():
             app["exports"][method] = {"permissions": permissions}
     writers: set[asyncio.Task[None]] = set()
 
@@ -143,8 +212,16 @@ async def main() -> None:
         fields = {"input", "subject", "method"}
         if app["exports"][method].get("permissions"):
             fields.add("user_context")
+        if method == "put_raw_data":
+            assert set(envelope) == fields | {"input_file"}
+            with await endpoint(
+                envelope["input_file"]["pipe_id"], "send"
+            ) as source_pipe:
+                return await raw_file(peer, binding, i, envelope, source_pipe)
         assert set(envelope) == fields
-        if method in CONTEXT_31:
+        if method == "open_raw_data":
+            return await raw_file(peer, binding, i, envelope, None)
+        if method in CONTEXT_31 or method in CONTEXT_32:
             result = await peer.call(
                 binding,
                 method,

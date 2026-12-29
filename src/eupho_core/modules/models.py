@@ -9,10 +9,13 @@ from ..gateway.payload import validate_json
 Object = dict[str, Any]
 Permission = Literal[
     "records.read",
+    "records.update",
+    "records.delete",
     "processing.read",
     "processing.submit",
     "raw_data.read_metadata",
     "raw_data.read_content",
+    "raw_data.create",
     "model.invoke",
     "data.egress",
     "background.run",

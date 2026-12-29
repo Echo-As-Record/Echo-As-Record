@@ -12,7 +12,7 @@
 
 | 方法与相对路径 | 成功响应 |
 |---|---|
-| `GET /modules` | `200`，`modules` 数组，仅包含当前在线且通过业务准入的模块，含尚未授权项。 |
+| `GET /modules` | `200`，`modules` 数组包含在线且通过业务准入的模块（含未授权项）；顶层 `permission_definitions` 提供[动态应用权限说明](#动态应用权限说明)。 |
 | `PUT /users/me/module-grants/{module_id}` | `200`，直接返回更新后的在线项。请求体按该项角色选择，不提交 `role`。 |
 | `GET /users/me/module-grants` | `200`，`grants` 数组，列出本人保留的授权，包括已离线模块。 |
 | `DELETE /users/me/module-grants/{module_id}?base_policy_revision=…` | `204`，无响应体。使用授权列表中的修订，模块离线也能撤销。 |
@@ -24,6 +24,30 @@
 `module_id` 是条目 `id` 的完整三段式名称，不是 UUID。在线项有 `name`、`version`（模块软件版本）和可选说明 `description`。列表可为空；没有在线模块时仍可查询本人历史和已有授权。离线不等于撤权，目录消失时应停止调用，不能从客户端缓存推定可用。
 
 `policy_revision` 是不透明的 64 位小写十六进制字符串，只按相等比较，不是时间戳或 UUID。**在线项的修订用于批准和手工派单，授权项的修订仅用于撤销**。同账号、同模块的两种值也不可混用。服务重新绑定后必须重新读取在线项，即使显示名和版本没变。授权 `PUT` 使用 UTF-8 JSON，最多 16 KiB，提交在线项修订为 `base_policy_revision`。超时或 `409 policy-conflict` 时重新读取，不自动套用新修订覆盖；`503 service-unavailable` 时先刷新在线目录。
+
+## 动态应用权限说明
+
+`GET /modules` 在原 `modules` 同级返回 `permission_definitions`，即使没有在线模块也返回完整字典。键为权限 ID，值来自 [Core 维护的定义](../../src/eupho_core/modules/permissions.py)，不接受应用提供或覆盖。下例节选一项：
+
+```json
+{
+  "modules": [],
+  "permission_definitions": {
+    "records.delete": {
+      "id": "records.delete",
+      "name": "删除记录",
+      "description": "永久删除你选定的记录，无法撤销；来源原件仍会保留。",
+      "category": "records",
+      "risk": "destructive",
+      "requires_scopes": false
+    }
+  }
+}
+```
+
+1. 宿主按当前应用的 `requested_permissions`，或按本次 `exports[method].permissions` 和 Core 提示的缺项查字典。字典只是说明，不代表当前应用申请了这些权限，更不代表用户已批准。使用稳定字符串 ID 保存选择，不要把 ID 解析成只接受已知值的封闭枚举。
+2. 在可信区域逐项展示 `name`、`description` 纯文本。`category` 只供分组，`risk` 用于提示：`sensitive` 敏感读取、`write` 写入或计算、`destructive` 不可恢复、`egress` 外发、`background` 后台。`requires_scopes=true` 还须核对并展示具体目标、用途和类别。应用自己的理由只能另外展示。用户明确同意后才按[完整策略](apps.md#应用授权与资源)提交，不按风险等级自动授予。
+3. 标准交互已支持、定义完整且键与 `id` 一致的新增权限可动态展示。旧 Core 缺少字典时仅使用宿主已知的可信说明。定义缺失、键不符、风险或交互方式不支持时，停止批准该项，保留撤销入口；不能用丢失未知权限的表单覆盖已有授权。切换实例或账号时丢弃旧目录。
 
 ## 模块个人设置
 

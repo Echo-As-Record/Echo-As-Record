@@ -14,7 +14,7 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 
 from ..common import Identifier, Timestamp, UserID
-from ..event_query import EventQuery
+from ..event_query import EventFilter, EventQuery
 from ..raw_data.models import DataType, FormatName, valid_timezone
 
 Evidence = Literal["observed", "computed", "inferred", "user_stated"]
@@ -95,7 +95,7 @@ class RecordEdit(BaseModel):
         return self
 
 
-class RecordQuery(EventQuery):
+class RecordFilter(EventFilter):
     exclude_type: list[DataType] = Field(
         default_factory=list,
         description="排除这些记录类型；可重复，优先于 type，例如 base",
@@ -118,7 +118,11 @@ class RecordQuery(EventQuery):
         pattern=r"^[^\x00]+$",
         description="最初生产模块版本",
     )
-    format: FormatName | None = Field(default=None, description="按完整记录格式名查询")
+    format: list[FormatName] = Field(
+        default_factory=list,
+        max_length=100,
+        description="完整记录格式名；可重复，取并集",
+    )
     evidence: Evidence | None = Field(default=None, description="按当前信息性质查询")
     created_after: Timestamp | None = Field(
         default=None, description="创建时间严格晚于此时刻"
@@ -126,6 +130,23 @@ class RecordQuery(EventQuery):
     updated_after: Timestamp | None = Field(
         default=None, description="更新时间严格晚于此时刻；不包含已删除记录"
     )
+
+    @field_validator("format", mode="before")
+    @classmethod
+    def accept_single_format(cls, value: object) -> object:
+        # 3.0/3.1 的应用可以继续传单个格式名或 null。
+        if value is None:
+            return []
+        return [value] if isinstance(value, str) else value
+
+
+class RecordStatsQuery(RecordFilter):
+    group_by: Literal["type", "format", "producer", "evidence"] | None = Field(
+        default=None, description="按指定字段分组计数；省略只计总数"
+    )
+
+
+class RecordQuery(RecordFilter, EventQuery):
     sort_by: Literal["started_at", "updated_at", "created_at"] = Field(
         default="started_at",
         description="按事件起点、更新时间或创建时间排序；不改变事件时间筛选",

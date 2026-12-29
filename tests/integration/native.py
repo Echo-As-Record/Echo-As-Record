@@ -184,9 +184,12 @@ def restart_check(root: Path, binary: Path) -> None:
         print(f"已保存合成 WAV：{len(audio)} bytes，SHA-256 {sha}", flush=True)
 
         # 未通过 Tenon 发现合法处理器，不得离线调度。
-        assert client.get(f"{prefix}/modules").raise_for_status().json() == {
-            "modules": []
-        }
+        directory = client.get(f"{prefix}/modules").raise_for_status().json()
+        assert directory["modules"] == []
+        assert (
+            directory["permission_definitions"]["records.delete"]["risk"]
+            == "destructive"
+        )
         assert client.get("/api/dev0-1/modules").status_code == 404
         fragment = b"[1,2]"
         source = metadata | {

@@ -3,7 +3,7 @@
 from collections.abc import Iterator
 from typing import IO, Annotated
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
@@ -22,16 +22,19 @@ from ..http.errors import (
     VALIDATION_ERROR,
     ApiError,
     ErrorDefinition,
+    problem_response,
     problem_responses,
 )
 from ..http.multipart import parse_form
 from .models import Capture, RawData, RawPage, Receipt
 from .query import RawQuery, list_raw_data
+from .ranges import UNSATISFIABLE, select_range
 from .storage import (
     CONFLICT,
     HASH_MISMATCH,
     SIZE_MISMATCH,
     UNAVAILABLE,
+    chunks,
     get_record,
     save,
     verified_file,
@@ -171,9 +174,9 @@ def _download_file(
         yield record, stream
 
 
-def _chunks(stream: IO[bytes]) -> Iterator[bytes]:
-    while chunk := stream.read(1024 * 1024):
-        yield chunk
+_BINARY = {"*/*": {"schema": {"type": "string", "format": "binary"}}}
+_ACCEPT = {"Accept-Ranges": {"schema": {"type": "string", "const": "bytes"}}}
+_PARTIAL = {**_ACCEPT, "Content-Range": {"schema": {"type": "string"}}}
 
 
 @router.get(
@@ -184,25 +187,55 @@ def _chunks(stream: IO[bytes]) -> Iterator[bytes]:
         **problem_responses(*_COMMON, NOT_FOUND, UNAVAILABLE),
         200: {
             "description": "原始文件，按采集声明的媒体类型下载，未知时 application/octet-stream",
-            "content": {"*/*": {"schema": {"type": "string", "format": "binary"}}},
+            "content": _BINARY,
+            "headers": _ACCEPT,
         },
+        206: {"description": "单个字节范围", "content": _BINARY, "headers": _PARTIAL},
+        416: {**problem_responses(UNSATISFIABLE)[416], "headers": _PARTIAL},
     },
 )
 def download(
+    request: Request,
     file: Annotated[
         tuple[RawData, IO[bytes]], Depends(_download_file, scope="request")
     ],
-) -> StreamingResponse:
-    """仅当前账号。返回完整附件，可从头重试；客户端仍需按详情核对文件大小和 SHA-256。"""
+    byte_range: Annotated[
+        str | None,
+        Header(
+            alias="Range",
+            description="单个字节范围，如 bytes=0-99、bytes=100- 或 bytes=-50",
+        ),
+    ] = None,
+) -> Response:
+    """仅当前账号。完整下载返回 200，单范围返回 206，重复、无效或不可满足的范围返回 416。
+    不提供 If-Range 校验器；带 If-Range 时返回完整附件。重组后须按详情核对文件大小和 SHA-256。
+    """
     record, stream = file
+    size = record.file_size_bytes
+    if "if-range" in request.headers:
+        byte_range = None
+    try:
+        if byte_range is not None and len(request.headers.getlist("range")) != 1:
+            raise ApiError(UNSATISFIABLE)
+        span = select_range(byte_range, size)
+    except ApiError as exc:
+        response = problem_response(exc.definition)
+        response.headers["Accept-Ranges"] = "bytes"
+        response.headers["Content-Range"] = f"bytes */{size}"
+        return response
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Content-Type": record.media_type or "application/octet-stream",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "Content-Disposition": f'attachment; filename="{record.id}"',
+        "Content-Length": str(span.size),
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+    }
+    if byte_range is not None:
+        headers["Content-Range"] = f"bytes {span.start}-{span.stop - 1}/{size}"
     return StreamingResponse(
-        _chunks(stream),
-        headers={
-            "Content-Type": record.media_type or "application/octet-stream",
-            "Content-Security-Policy": "default-src 'none'; sandbox",
-            "Content-Disposition": f'attachment; filename="{record.id}"',
-            "Content-Length": str(record.file_size_bytes),
-            "Cache-Control": "private, no-store",
-            "X-Content-Type-Options": "nosniff",
-        },
+        chunks(stream, span),
+        status_code=206 if byte_range is not None else 200,
+        headers=headers,
     )

@@ -28,7 +28,8 @@ from ..http.json_body import strict_body
 from ..modules import settings
 from ..modules.access import DENIED, STALE_POLICY
 from ..modules.catalog import AppDirectory
-from ..modules.models import AccessChange, AppGrant, AppModule, ModuleName
+from ..modules.models import AccessChange, AppGrant, AppModule, ModuleName, Permission
+from ..modules.permissions import PermissionDefinition, permission_definitions
 from ..role_storage import ensure_role
 from . import grants
 from .capabilities import DescribedProcessor, register_formats
@@ -75,6 +76,9 @@ class Approval(BaseModel):
 
 class Directory(BaseModel):
     modules: list[Available | AppModule]
+    permission_definitions: dict[Permission, PermissionDefinition] = Field(
+        description="Core 提供的完整应用权限字典，按权限标识查找；不代表已授权"
+    )
 
 
 class MyGrants(BaseModel):
@@ -317,7 +321,10 @@ def consent_router(admitted: Admitted, apps: AppDirectory | None = None) -> APIR
         )
         if apps:
             entries.extend(await apps.available(user.id))
-        return Directory(modules=sorted(entries, key=lambda item: item.id))
+        return Directory(
+            modules=sorted(entries, key=lambda item: item.id),
+            permission_definitions=permission_definitions(),
+        )
 
     @router.get(
         "/users/me/module-grants",

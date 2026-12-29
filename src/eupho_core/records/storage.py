@@ -11,11 +11,20 @@ from psycopg.types.json import Json
 from pydantic import MISSING, TypeAdapter
 
 from ..database import Database
-from ..event_query import INVALID_TIME_RANGE, event_page
+from ..event_query import INVALID_TIME_RANGE, event_conditions, event_page
 from ..http.errors import NOT_FOUND, ApiError, ErrorDefinition
 from ..raw_data.models import FormatName
+from ..stats import Stats, count_groups
 from .formats import render_content, validate_format
-from .models import Data, Record, RecordEdit, RecordPage, RecordQuery
+from .models import (
+    Data,
+    Record,
+    RecordEdit,
+    RecordFilter,
+    RecordPage,
+    RecordQuery,
+    RecordStatsQuery,
+)
 
 STALE_RECORD = ErrorDefinition("record-conflict", "记录已被修改，请重新读取", 409)
 INVALID_DATA = ErrorDefinition("invalid-record-data", "内容与记录格式不匹配", 422)
@@ -49,13 +58,7 @@ def read_format(conn: Connection[DictRow], name: str) -> tuple[Data, str]:
     return row["definition"], row["template"]
 
 
-def list_records(
-    db: Database,
-    user_id: int,
-    query: RecordQuery,
-    *,
-    fits: Callable[[Record, str | None], bool] | None = None,
-) -> RecordPage:
+def _conditions(query: RecordFilter) -> list[LiteralString]:
     where: list[LiteralString] = []
     if query.exclude_type:
         where.append("type <> ALL(%(exclude_type)s)")
@@ -69,19 +72,41 @@ def list_records(
         where.append("producer_version = %(producer_version)s")
     if query.evidence is not None:
         where.append("evidence = %(evidence)s")
-    if query.format is not None:
-        where.append("format = %(format)s")
+    if query.format:
+        where.append("format = ANY(%(format)s)")
     if query.created_after is not None:
         where.append("created_at > %(created_after)s")
     if query.updated_after is not None:
         where.append("updated_at > %(updated_after)s")
+    return where
+
+
+def record_stats(db: Database, user_id: int, query: RecordStatsQuery) -> Stats:
+    where = event_conditions(query, _conditions(query))
+    with db.connect() as conn:
+        return count_groups(
+            conn,
+            "records",
+            where,
+            query.model_dump() | {"user_id": user_id},
+            query.group_by,
+        )
+
+
+def list_records(
+    db: Database,
+    user_id: int,
+    query: RecordQuery,
+    *,
+    fits: Callable[[Record, str | None], bool] | None = None,
+) -> RecordPage:
     items, cursor = event_page(
         db,
         user_id,
         query,
         collection="records",
         column=query.sort_by,
-        conditions=where,
+        conditions=_conditions(query),
         parse=Record.model_validate,
         fits=fits,
     )
