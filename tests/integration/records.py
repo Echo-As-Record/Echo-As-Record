@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 import httpx2
 
 from tests.integration.app import access, envelope, online, page_for, post
-from tests.integration.source import CORE, install, install_core
+from tests.integration.source import CORE, init_runtime, install, install_core
 from tests.integration.tenon import API, account, initialize, running
 from tests.test_raw_api import SAMPLE, capture
 
@@ -76,7 +76,7 @@ def exercise(a: httpx2.Client, b: httpx2.Client, source: Path) -> None:
 
 
 def scenario(binary: Path, source: Path, root: Path) -> None:
-    cli = [str(binary), "--root", str(root)]
+    cli = init_runtime(binary, root)
 
     def manage(*args: str) -> None:
         subprocess.run([*cli, *args], timeout=30, check=True, stdout=subprocess.DEVNULL)
@@ -84,7 +84,7 @@ def scenario(binary: Path, source: Path, root: Path) -> None:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    install_core(binary, root)
+    install_core(cli, root)
     try:
         install(cli, source)
         try:

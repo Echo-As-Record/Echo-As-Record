@@ -15,7 +15,13 @@ import httpx2
 from tenon_sdk import Frame
 
 from tests.integration.server import processor_access
-from tests.integration.source import CORE, install, install_core, sdk_probe
+from tests.integration.source import (
+    CORE,
+    init_runtime,
+    install,
+    install_core,
+    sdk_probe,
+)
 from tests.integration.tenon import (
     API,
     SERVICE,
@@ -154,7 +160,7 @@ def check_staged(c: httpx2.Client, other: httpx2.Client, folder: Path) -> str:
 
 def scenario(binary: Path, root: Path) -> None:
     runtime = root / "runtime"
-    cli = [str(binary), "--root", str(runtime)]
+    cli = init_runtime(binary, runtime)
 
     def manage(*args: str) -> None:
         subprocess.run([*cli, *args], check=True, timeout=15, stdout=subprocess.DEVNULL)
@@ -164,7 +170,7 @@ def scenario(binary: Path, root: Path) -> None:
         port = sock.getsockname()[1]
     installed: list[str] = []
     try:
-        install_core(binary, runtime)
+        install_core(cli, runtime)
         installed.append("eupho.core")
         instance = initialize(cli, port)
 

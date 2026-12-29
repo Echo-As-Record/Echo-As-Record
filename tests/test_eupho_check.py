@@ -30,6 +30,7 @@ class ModuleCheckerTests(TestCase):
                     ],
                 ),
                 patch("tools.eupho_check.os.getuid", return_value=1000),
+                patch("subprocess.run") as init,
                 patch(
                     "tools.eupho_check.subprocess.check_output",
                     return_value=f"fingerprint={FINGERPRINT}\n",
@@ -43,6 +44,10 @@ class ModuleCheckerTests(TestCase):
                 else:
                     with self.assertRaises(ValueError):
                         check.main()
+                init.assert_called_once()
+                self.assertEqual(
+                    init.call_args.args[0], [*inspect.call_args.args[0][:-2], "init"]
+                )
                 inspect.assert_called_once()
                 self.assertEqual(
                     inspect.call_args.args[0][-2:], ["inspect", str(SAMPLE.resolve())]

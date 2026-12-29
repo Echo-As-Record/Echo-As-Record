@@ -1,5 +1,5 @@
 # 规则按最后一次匹配生效。同一行任一 owner 可审核，不能自批。
 # 默认由 Server 及 Tenon 维护者交叉审核，接口也可由两端负责人审核。
 *                              @ay-tony @Absolute-2ero
-/API-Standard.md               @ay-tony @YijieYing @yixiang-fan
-/Eupho-Engineering-Standard.md   @ay-tony @YijieYing @yixiang-fan @Absolute-2ero
+/docs/api/                     @ay-tony @YijieYing @yixiang-fan
+/docs/engineering.md           @ay-tony @YijieYing @yixiang-fan @Absolute-2ero

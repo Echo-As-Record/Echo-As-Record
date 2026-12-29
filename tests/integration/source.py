@@ -24,6 +24,13 @@ def sdk_probe(folder: Path, script: str) -> None:
     entry.chmod(0o700)
 
 
+def init_runtime(binary: Path, root: Path) -> list[str]:
+    """每个临时运行根只初始化一次；卸载重装沿用原来的根。"""
+    cli = [str(binary), "--root", str(root)]
+    subprocess.run([*cli, "init"], check=True, timeout=15, stdout=subprocess.DEVNULL)
+    return cli
+
+
 def install(cli: list[str], package: Path) -> None:
     # 仅用于本仓受信源码和合成夹具，不代替对外部软件包的审批。
     report = subprocess.check_output(
@@ -37,7 +44,7 @@ def install(cli: list[str], package: Path) -> None:
             *cli,
             "install",
             str(package),
-            "--approve",
+            "--yes",
             "--expected-fingerprint",
             fingerprint,
         ],
@@ -47,8 +54,8 @@ def install(cli: list[str], package: Path) -> None:
     )
 
 
-def install_core(binary: Path, root: Path) -> None:
-    install([str(binary), "--root", str(root)], ROOT_DIR)
+def install_core(cli: list[str], root: Path) -> None:
+    install(cli, ROOT_DIR)
     (program,) = (root / "packages/eupho.core").iterdir()
     manifest = tomllib.loads((ROOT_DIR / "package.toml").read_text())
     expected = {Path("package.toml")}
@@ -131,4 +138,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
-        install_core(args.tenon, root)
+        install_core(init_runtime(args.tenon, root), root)
