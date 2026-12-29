@@ -38,6 +38,7 @@ jobs:
           uv run --no-sync ruff check .
           uv run --no-sync ruff format --check .
           uv run --no-sync pyright
+          uv run --no-sync python -m tools.api_inventory --check
 
   database:
     runs-on: ubuntu-24.04
