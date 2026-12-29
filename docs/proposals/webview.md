@@ -1,13 +1,6 @@
----
-audience: human
-doc-type: proposal
-status: proposed
-based-on: Eupho Server 9fad739、三端讨论 #161、负责人关于 W1–W6 及模板分工的确认
----
-
 # Eupho WebView 应用公共契约提案
 
-**三端评审稿 · 2026-12-28。** [初稿](https://github.com/eupho-project/eupho-server/blob/668d6e98fe9ac860019c8ffa754cc8d497d7833d/docs/proposals/webview.md)基于 Core 0.15.0。本分支已实现的服务端行为以 [HTTP dev0-3](../../API-Standard.md#功能模块与应用) 和 [App 3.0](../development/apps.md) 为准。客户端运行环境、候选限额与跨端验收仍在评审，不代表旧实例已切换。历史示例按固定提交复算，实际联调请看[配套版本](../developer/versions.md)。
+**三端评审稿 · 2026-12-28，尚未定稿。** 评审依据：Server `9fad739`、三端讨论 [#161](https://github.com/eupho-project/eupho-server/issues/161) 和 W1–W6 分工。 [初稿](https://github.com/eupho-project/eupho-server/blob/668d6e98fe9ac860019c8ffa754cc8d497d7833d/docs/proposals/webview.md)基于 Core 0.15.0。本分支已实现的服务端行为以 [HTTP dev0-3](../api/modules.md#功能模块与应用) 和 [App 3.0](../protocol/app.md) 为准。客户端运行环境、候选限额与跨端验收仍在评审，不代表旧实例已切换。历史示例按固定提交复算，实际联调请看[配套版本](../modules/versions.md)。
 
 ## 评审入口
 
@@ -27,7 +20,7 @@ App 安装在 Server，带自己的后端和静态 Web 前端。Core 在应用�
 
 ## W1 应用标准服务
 
-Tenon 模块显式提供 `eupho.app` **3.0** 并启用 [Pipe 1.0](https://github.com/eupho-project/tenon-host/blob/96370915c357f82a95ceff36e7044dec2296bc99/docs/protocol/pipe.md)。Core 作为消费者选择已获准的真实绑定；App 核对 `tenon.invoke` 提供的 Core 身份、服务与版本。普通应用不必反向依赖 Core；Records 另需 `eupho.context` 3.0 绑定和相应许可。模块自己不监听 HTTP，Core 不扫描其他模块目录。
+Tenon 模块显式提供 `eupho.app` **3.0** 并启用 [Pipe 1.0](https://github.com/eupho-project/tenon-host/blob/b2a6767ccabf648ef1b9d20d6e86dabde135858a/docs/protocol/pipe.md)。Core 作为消费者选择已获准的真实绑定；App 核对 `tenon.invoke` 提供的 Core 身份、服务与版本。普通应用不必反向依赖 Core；Records 另需 `eupho.context` 3.0 绑定和相应许可。模块自己不监听 HTTP，Core 不扫描其他模块目录。
 
 | 标准方法 | 参数与结果 | 边界 |
 |---|---|---|
@@ -52,7 +45,27 @@ Tenon 模块显式提供 `eupho.app` **3.0** 并启用 [Pipe 1.0](https://github
 
 `frontend` 非空，`exports` 必填但允许空对象。空导出只允许启动和呈现，不是通配符。客户端不探测 `hello`、`index`、`load` 等方法；Core 在转发前拒绝所有业务调用。Tenon 的 `ready` 表示模块就绪，页面的 `eupho.ready()` 表示前端可交互，两者不能互相代替。
 
-上例的归档可复算：按文件名升序写入两个无 BOM 的 UTF-8 文件。`boot.js` 是 `window.eupho.ready();` 加一个 LF；`index.html` 是 `<!doctype html><meta charset="utf-8"><script src="./boot.js"></script>`，无末尾换行。使用 Python `zipfile.ZipInfo(path)` 默认时间、`create_system = 3`、`external_attr = 0o100644 << 16`、Store、无额外字段，向可寻址缓冲区 `writestr`。这是测试向量，不限定开发者的打包工具或压缩方式。
+可用以下 Python 代码复算上例的归档。按文件名升序写入两个无 BOM 的 UTF-8 文件，只有 `boot.js` 末尾有一个 LF。字节串里的 `\x3c` 表示小于号。这是固定测试向量，不限定开发者的打包工具或压缩方式。
+
+```python
+from hashlib import sha256
+from io import BytesIO
+from zipfile import ZIP_STORED, ZipFile, ZipInfo
+
+files = {
+    "boot.js": b"window.eupho.ready();\n",
+    "index.html": b'<!doctype html><meta charset="utf-8">\x3cscript src="./boot.js"></script>',
+}
+buffer = BytesIO()
+with ZipFile(buffer, "w") as archive:
+    for path in sorted(files):
+        entry = ZipInfo(path)
+        entry.create_system = 3
+        entry.external_attr = 0o100644 << 16
+        archive.writestr(entry, files[path], compress_type=ZIP_STORED)
+content = buffer.getvalue()
+print(len(content), sha256(content).hexdigest())
+```
 
 ### Records 的方法声明
 
@@ -74,16 +87,16 @@ Tenon 模块显式提供 `eupho.app` **3.0** 并启用 [Pipe 1.0](https://github
 
 - `exports` 按方法名索引。沿用单段小写蛇形标识符，最长 64 字符。每个方法可列 `permissions` 及 `scope_ids`，分别限于顶层 `requested_permissions` 和 `egress_scopes` 的已声明范围。列表缺省为 `[]`，不接受 `null`、重复键、重复项、未知权限或悬空范围。需要外发时同时声明 `data.egress` 和具体范围；声明本身不开放尚未提供的能力。
 - 不再要求页面结构、操作槽、额外的逻辑服务名或版本、读写分类、业务 Schema、`request_id`、`base_revision`。业务确认、对象身份、去重、并发和草稿由 App 负责。其他模块若要消费独立业务服务，仍走 Tenon 的服务版本和许可，不经前端。
-- 应用可另声明所需记录类型和格式，供客户端引导，不依赖某个处理器 ID；字段待定。需求声明不产生授权，也不要求历史记录的生产者仍在线。可选 `settings` 沿用[个人设置声明](../development/role-services.md#个人业务设置声明)，不传用户值。
+- 应用可另声明所需记录类型和格式，供客户端引导，不依赖某个处理器 ID；字段待定。需求声明不产生授权，也不要求历史记录的生产者仍在线。可选 `settings` 沿用[个人设置声明](../protocol/services.md#个人业务设置声明)，不传用户值。
 - 名称、说明、模块 ID 和软件版本取自 Tenon 绑定；通用图标与开发者信息待 Tenon 支持，不在 App 重复登记，缺失不阻塞原型。
 
 ### 调用身份与受保护数据
 
-沿用 [D035](../DECISIONS.md#d035-应用调用直接交付受保护操作单独准入)。Core 在交付前核对会话、启用状态、在线绑定、运行代、契约、方法和用户授权。把业务 `arguments` 原样嵌入 `input`，不将其与外层合并。`subject` 只标识该账号在此 App 的私有分区；外层 `settings` 取本次设置快照。业务字段即使也叫 `subject` 或 `user_context`，也不能决定身份或获得能力。
+沿用 [D035](../decisions/README.md#d035-应用调用直接交付受保护操作单独准入)。Core 在交付前核对会话、启用状态、在线绑定、运行代、契约、方法和用户授权。把业务 `arguments` 原样嵌入 `input`，不将其与外层合并。`subject` 只标识该账号在此 App 的私有分区；外层 `settings` 取本次设置快照。业务字段即使也叫 `subject` 或 `user_context`，也不能决定身份或获得能力。
 
 Records 的 `browse` 获准后，Core 才在外层附上短期 `user_context`。App 按原 `invoke` 编号传 `parent_id` 回调 `read_records`，Core 逐次核验。`records.read` 覆盖本人记录，不授予原件访问、编辑或外发。原调用结束即释放普通上下文；后台计算和仍打开的 Pipe 都不能延长权限。旧句柄不能被新实例或重新授权复活。
 
-**待评审**：现行[受保护任务委派](../development/apps.md#按需访问-core)依赖 `generate` 槽和页面自然日。移除槽位后不能凭同名方法开放任意时间范围。建议首批 3.0 不开放这类跨调用委派，直到明确独立的范围、用户意图、期限和撤权校验。App 自有后台任务不受页面是否存活限制。
+**与旧版的差异**：旧版受保护任务委派依赖 `generate` 槽和页面自然日。移除槽位后不能凭同名方法开放任意时间范围。[App 3.0](../protocol/context.md) 不开放这类跨调用委派。若要引入，仍须明确独立的范围、用户意图、期限和撤权校验。App 自有后台任务不受页面是否存活限制。
 
 ## W2 前端资源包
 
@@ -95,7 +108,7 @@ Records 的 `browse` 获准后，Core 才在外层附上短期 `user_context`。
 
 ## W3 客户端 HTTP
 
-按[接口演进规则](../../API-Standard.md#8-接口演进与兼容性)切换至 `dev0-3`，不在 `dev0-2` 下改变响应类型。宿主先通过 `GET /info` 校验实例、模式和共同版本；下表路径省略 `/api/dev0-3`，均由宿主持本人 Bearer 调用。WebView 不接触令牌、服务器地址或通用 HTTP 接口。
+按[接口演进规则](../api/compatibility.md#接口演进与兼容性)切换至 `dev0-3`，不在 `dev0-2` 下改变响应类型。宿主先通过 `GET /info` 校验实例、模式和共同版本；下表路径省略 `/api/dev0-3`，均由宿主持本人 Bearer 调用。WebView 不接触令牌、服务器地址或通用 HTTP 接口。
 
 | 候选请求 | 正常结果与限制 |
 |---|---|
@@ -103,8 +116,8 @@ Records 的 `browse` 获准后，Core 才在外层附上短期 `user_context`。
 | `GET /modules/{module_id}/icon` | 依模块发现资格获取图标，与业务包分开；图标不可用时显示占位 |
 | `GET /modules/{module_id}/frontends/{app_revision}/{entry}` | 仅已启用、在线、修订和入口匹配的应用。`200 application/zip`，准确长度、`nosniff`，完整下载，不做 Range。资源与业务私有缓存分离 |
 | `POST /app-calls` | JSON 基本信封见下；可附二进制。请求成功返回业务结果，不是任意服务代理 |
-| `GET /users/me/module-grants`、`PUT` / `DELETE /users/me/module-grants/{module_id}` | 沿用[授权与撤销](../../API-Standard.md#我的授权与离线撤销)的身份和修订规则；不允许页面直接管理 |
-| `GET` / `PUT /users/me/module-settings/{module_id}` | 沿用[个人设置](../../API-Standard.md#模块个人设置)，由宿主原生渲染。配置不触发授权或重算，没有设置专用 Web 入口 |
+| `GET /users/me/module-grants`、`PUT` / `DELETE /users/me/module-grants/{module_id}` | 沿用[授权与撤销](../api/modules.md#我的授权与离线撤销)的身份和修订规则；不允许页面直接管理 |
+| `GET` / `PUT /users/me/module-settings/{module_id}` | 沿用[个人设置](../api/modules.md#模块个人设置)，由宿主原生渲染。配置不触发授权或重算，没有设置专用 Web 入口 |
 
 ### 对照一次 Records 查询
 
@@ -221,10 +234,12 @@ Desktop 和 Phone 共同定义 `--eupho-` 语义变量，各自决定实际值�
 
 ## 版本切换与回退
 
-1. Server、Desktop、Phone 先以同一份固定归档和错误向量验证，不改变现行 `dev0-2`。再准备支持 Pipe 的 Host、新 Core、3.0 模块和两端候选构建，在独立测试实例验收。不可按软件版本猜测协议，不假定同一 Core 同时消费两个 `eupho.app` 主版本。
-2. `dev0-1` 候选沿用[现有基础子集](../../API-Standard.md#旧客户端临时数据通道)；`dev0-2` 优先复用语义相同的账号、原始数据、记录和处理任务接口。目录、授权、设置及管理接口逐项核对，不能向旧端返回新结构或伪造空目录。共用存储及权限检查，不双写，不长期维护旧声明式栈。版本列表不足以说明子集：旧构建必须实测登录、待传队列、上传和回读，确认目录失败不阻塞基础功能后再公布旧前缀；未通过时保留旧测试目标。
-3. **模板收敛前先迁移依赖。** 旧模板含 `text_count`、`daylist`、`record_count`。用独立身份的空 App 取代旧业务内容，最终清单只有一个模块，不把旧授权和数据移交给它。先固定[三模块旧快照](https://github.com/eupho-project/eupho-package-template/tree/db409b1af1ca0f43c61317741db582f3a5c0a7dc)，迁移[开发教程](../developer/README.md)、[版本表](../developer/versions.md)、[装配与验收](../development/tenon.md)及[模板联调](../../tests/integration/template.py)。[现有检查器](../../tools/eupho_check.py)不能再假设所有应用都有 `index/load`；模板启动器、依赖组、打包和 CI 需配套调整。防止旧脚本未命中任何旧模块而空跑通过。原有授权、处理器和编辑冲突覆盖由独立合成夹具承担，不塞回空应用。
-4. 负责人确认后再切换。迁移时同步 [HTTP 规范](../../API-Standard.md)、OpenAPI、模块指南、客户端映射、决策索引及独立文档站收录；此提案不作为已上线的开发教程发布。回退恢复相互兼容的宿主、Core、模块与客户端，保护原件、草稿和未决请求，不跨实例自动迁移、复用授权或补传。具体时间、兼容子集和退场条件由三端另定。
+以下是从旧版切换的原始评审方案，不是当前安装步骤。本分支已经改用 `dev0-3` 和单应用模板。实际支持范围见[版本兼容与迁移](../api/compatibility.md)。
+
+1. Server、Desktop、Phone 先以同一份固定归档和错误向量验证，暂不改变旧环境的 `dev0-2`。再准备支持 Pipe 的 Host、新 Core、3.0 模块和两端候选构建，在独立测试实例验收。不可按软件版本猜测协议，不假定同一 Core 同时消费两个 `eupho.app` 主版本。
+2. `dev0-1` 候选沿用[现有基础子集](../api/compatibility.md#旧客户端临时数据通道)；`dev0-2` 优先复用语义相同的账号、原始数据、记录和处理任务接口。目录、授权、设置及管理接口逐项核对，不能向旧端返回新结构或伪造空目录。共用存储及权限检查，不双写，不长期维护旧声明式栈。版本列表不足以说明子集：旧构建必须实测登录、待传队列、上传和回读，确认目录失败不阻塞基础功能后再公布旧前缀；未通过时保留旧测试目标。
+3. **模板收敛前先迁移依赖。** 旧模板含 `text_count`、`daylist`、`record_count`。用独立身份的空 App 取代旧业务内容，最终清单只有一个模块，不把旧授权和数据移交给它。先固定[三模块旧快照](https://github.com/eupho-project/eupho-package-template/tree/db409b1af1ca0f43c61317741db582f3a5c0a7dc)，迁移[开发教程](../modules/README.md)、[版本表](../modules/versions.md)、[装配与验收](../guide/install.md)及[模板联调](../../tests/integration/template.py)。[现有检查器](../../tools/eupho_check.py)不能再假设所有应用都有 `index/load`；模板启动器、依赖组、打包和 CI 需配套调整。防止旧脚本未命中任何旧模块而空跑通过。原有授权、处理器和编辑冲突覆盖由独立合成夹具承担，不塞回空应用。
+4. 负责人确认后再切换。迁移时同步 [HTTP 规范](../api/README.md)、OpenAPI、模块指南、客户端映射、决策索引及独立文档站收录；此提案不作为已上线的开发教程发布。回退恢复相互兼容的宿主、Core、模块与客户端，保护原件、草稿和未决请求，不跨实例自动迁移、复用授权或补传。具体时间、兼容子集和退场条件由三端另定。
 
 ## 验收清单与待决项
 

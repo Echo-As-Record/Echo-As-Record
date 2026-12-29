@@ -20,7 +20,7 @@ from uuid import uuid7
 import httpx2
 
 from src.eupho_core.common import API_PREFIX, SERVER_VERSION
-from tests.integration.source import CORE, install_core
+from tests.integration.source import CORE, init_runtime, install_core
 from tests.integration.tenon import Console, initialize, running
 
 
@@ -103,8 +103,8 @@ def restart_check(root: Path, binary: Path) -> None:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    cli = [str(binary), "--root", str(root)]
-    install_core(binary, root)
+    cli = init_runtime(binary, root)
+    install_core(cli, root)
     instance = initialize(cli, port, legacy=True)
     config = root / "config" / f"{CORE}.toml"
     subprocess.run([*cli, "enable", CORE], check=True, timeout=10)
@@ -244,7 +244,7 @@ def restart_check(root: Path, binary: Path) -> None:
     assert cache.resolve() == cache and not retired.exists(follow_symlinks=False)
     if cache.is_dir():
         cache.rename(retired)
-    install_core(binary, root)
+    install_core(cli, root)
     subprocess.run([*cli, "enable", CORE], check=True, timeout=15)
     with service(cli, port, instance) as client:
         client.headers["Authorization"] = "Bearer " + login["access_token"]

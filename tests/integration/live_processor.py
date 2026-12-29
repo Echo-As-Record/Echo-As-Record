@@ -23,7 +23,14 @@ from tests.integration.capabilities import (
     mine,
     modules,
 )
-from tests.integration.source import CORE, ROOT_DIR, install, install_core, sdk_probe
+from tests.integration.source import (
+    CORE,
+    ROOT_DIR,
+    init_runtime,
+    install,
+    install_core,
+    sdk_probe,
+)
 from tests.integration.tenon import initialize, running
 from tests.test_raw_api import capture
 
@@ -109,12 +116,12 @@ def exercise(root: Path, tenon: Path) -> None:
         port = sock.getsockname()[1]
     rt = root / "rt"
     provider(root / "processor")
-    cli = [str(tenon), "--root", str(rt)]
+    cli = init_runtime(tenon, rt)
 
     def manage(*args: str) -> str:
         return subprocess.check_output([*cli, *args], timeout=15, text=True)
 
-    install_core(tenon, rt)
+    install_core(cli, rt)
     install(cli, root / "processor")
     instance = initialize(cli, port)
     for a, b, service in [(CORE, ID, "eupho.task_context"), (ID, CORE, SERVICE)]:

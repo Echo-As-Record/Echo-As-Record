@@ -19,7 +19,7 @@ import httpx2
 from tenon_sdk import Frame
 
 from tests.integration.server import processor_access
-from tests.integration.source import CORE, ROOT_DIR, install, install_core
+from tests.integration.source import CORE, ROOT_DIR, init_runtime, install, install_core
 from tests.test_auth import ACCOUNT, CREDENTIALS, bearer
 from tests.test_raw_api import capture
 
@@ -457,7 +457,7 @@ def core_only(cli: list[str], port: int, instance: str) -> None:
 
 def scenario(binary: Path, root: Path, *, faults: bool) -> None:
     runtime = root / "runtime"
-    cli = [str(binary), "--root", str(runtime)]
+    cli = init_runtime(binary, runtime)
 
     def manage(*args: str) -> None:
         subprocess.run([*cli, *args], check=True, timeout=10, stdout=subprocess.DEVNULL)
@@ -497,7 +497,7 @@ def scenario(binary: Path, root: Path, *, faults: bool) -> None:
     assert {f.name for f in source.iterdir()} == {"package.toml", "main.py"}
     installed: list[str] = []
     try:
-        install_core(binary, runtime)
+        install_core(cli, runtime)
         installed.append("eupho.core")
         instance = initialize(cli, port)
         if not faults:

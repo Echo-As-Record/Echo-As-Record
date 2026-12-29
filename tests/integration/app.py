@@ -15,7 +15,13 @@ from uuid import uuid7
 import httpx2
 
 from src.eupho_core.modules.models import Object
-from tests.integration.source import CORE, install, install_core, sdk_probe
+from tests.integration.source import (
+    CORE,
+    init_runtime,
+    install,
+    install_core,
+    sdk_probe,
+)
 from tests.integration.tenon import API, Console, initialize, running
 from tests.test_auth import ACCOUNT, CREDENTIALS, LOGIN, REGISTER, bearer
 from tests.test_raw_api import SAMPLE, capture
@@ -293,7 +299,7 @@ def wait_apps(client: httpx2.Client, count: int = 1) -> list[Object]:
 def scenario(binary: Path, root: Path) -> None:
     runtime = root / "runtime"
     assemble(root, "probe")
-    cli = [str(binary), "--root", str(runtime)]
+    cli = init_runtime(binary, runtime)
 
     def manage(*args: str) -> None:
         subprocess.run([*cli, *args], check=True, timeout=15, stdout=subprocess.DEVNULL)
@@ -303,7 +309,7 @@ def scenario(binary: Path, root: Path) -> None:
         port = sock.getsockname()[1]
     installed: list[str] = []
     try:
-        install_core(binary, runtime)
+        install_core(cli, runtime)
         installed.append("eupho.core")
         install(cli, root / "probe")
         installed.append("lab.probe")

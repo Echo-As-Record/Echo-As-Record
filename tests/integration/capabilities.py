@@ -21,7 +21,7 @@ from src.eupho_core.processing.capabilities import parse_description
 from src.eupho_core.records.storage import read_format
 from src.tenon_rpc import Frame
 from tests.integration.server import postgres
-from tests.integration.source import CORE, ROOT_DIR
+from tests.integration.source import CORE, ROOT_DIR, init_runtime, install
 from tests.integration.tenon import running
 from tests.support import enable_registration, temporary_database
 from tests.test_auth import ACCOUNT, CREDENTIALS, bearer
@@ -122,7 +122,7 @@ def account(client: httpx2.Client, name: str) -> None:
 
 def exercise(root: Path, binary: Path, dsn: str) -> None:
     rt = root / "rt"
-    cli = [str(binary), "--root", str(rt)]
+    cli = init_runtime(binary, rt)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -158,8 +158,7 @@ def exercise(root: Path, binary: Path, dsn: str) -> None:
             ("lab.counter", source),
             ("lab.another", other),
         ):
-            manage("inspect", str(path))
-            manage("install", str(path), "--approve")
+            install(cli, path)
             installed.append(pkg)
         (rt / "config" / f"{CORE}.toml").write_text(
             f"port={port}\ndsn={json.dumps(dsn)}\nbase={json.dumps(str(root))}\n"

@@ -18,7 +18,7 @@ from tenon_sdk import Frame
 
 from tests.integration.app import access, page_for
 from tests.integration.server import processor_access
-from tests.integration.source import CORE, install_core
+from tests.integration.source import CORE, init_runtime, install_core
 from tests.integration.tenon import API, account, initialize, running
 from tests.test_raw_api import capture
 
@@ -183,16 +183,14 @@ def exercise(
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    install_core(options.tenon.resolve(strict=True), runtime)
+    install_core(cli, runtime)
     instance = initialize(cli, port)
 
     def manage(*args: str) -> None:
         subprocess.run([*cli, *args], timeout=30, check=True, stdout=subprocess.DEVNULL)
 
     # 只安装静态检查的那个指纹。绝不根据第二次 inspect 结果自动批准外部包。
-    manage(
-        "install", str(source), "--approve", "--expected-fingerprint", options.approve
-    )
+    manage("install", str(source), "--yes", "--expected-fingerprint", options.approve)
     service = f"eupho.{target.role}"
     manage("grant", CORE, "consume", service)
     manage("grant", target.name, "provide", service)
@@ -275,10 +273,10 @@ def main() -> None:
         parser.error("超时需为 1–1800 秒，样本时长需为 1–86400000 毫秒")
     with TemporaryDirectory(prefix="eupho-check-") as tmp:
         root = Path(tmp).resolve()
-        cli = [str(args.tenon.resolve(strict=True)), "--root", str(root / "runtime")]
         if args.source.is_symlink():
             parser.error("源目录不能是符号链接")
         source = args.source.resolve(strict=True)
+        cli = init_runtime(args.tenon.resolve(strict=True), root / "runtime")
         fingerprint, modules = inspect(cli, source)
         for item in modules:
             print(item.name, item.role)
