@@ -1,6 +1,7 @@
 """按账号分页读取批次，不依赖当前绑定、用户授权或输出记录。"""
 
 import json
+from collections.abc import Callable
 from typing import Literal, LiteralString
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -56,14 +57,21 @@ class TaskQuery(BaseModel):
     )
 
 
+type TaskSummary = Task | RejectedTask | PartialTask[PartialSummary]
+
+
 class TaskPage(BaseModel):
-    items: list[Task | RejectedTask | PartialTask[PartialSummary]] = Field(
-        description="符合条件的本人处理批次"
-    )
+    items: list[TaskSummary] = Field(description="符合条件的本人处理批次")
     next_cursor: str | None = Field(description="下一页游标；没有更多批次时为 null")
 
 
-def list_tasks(db: Database, user_id: int, query: TaskQuery) -> TaskPage:
+def list_tasks(
+    db: Database,
+    user_id: int,
+    query: TaskQuery,
+    *,
+    fits: Callable[[TaskSummary, str | None], bool] | None = None,
+) -> TaskPage:
     filters = query.model_dump(mode="json", exclude={"limit", "cursor"})
     filters["status"] = sorted(set(query.status))
     scope = json.dumps(
@@ -110,14 +118,19 @@ def list_tasks(db: Database, user_id: int, query: TaskQuery) -> TaskPage:
             f"ORDER BY {column} {direction}, id {direction} LIMIT %(take)s",
             params,
         ).fetchall()
-    items = [
-        PartialTask[PartialSummary].model_validate(row)
-        if row["status"] == "partial"
-        else project_standard(row)
-        for row in rows[: query.limit]
-    ]
+    items: list[TaskSummary] = []
     cursor = None
-    if len(rows) > query.limit:
-        last = rows[query.limit - 1]
-        cursor = encode_cursor(db.cursor_key, scope, last[column], last["id"])
+    for index, row in enumerate(rows[: query.limit], start=1):
+        item = (
+            PartialTask[PartialSummary].model_validate(row)
+            if row["status"] == "partial"
+            else project_standard(row)
+        )
+        after = None
+        if index < len(rows) and (fits is not None or index == query.limit):
+            after = encode_cursor(db.cursor_key, scope, row[column], row["id"])
+        if fits is not None and not fits(item, after):
+            break
+        items.append(item)
+        cursor = after
     return TaskPage(items=items, next_cursor=cursor)

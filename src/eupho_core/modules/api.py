@@ -2,7 +2,6 @@
 
 import asyncio
 import hashlib
-import json
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Annotated
 
@@ -34,9 +33,10 @@ from ..http.errors import (
     ApiError,
     problem_responses,
 )
+from ..http.json_body import parse_json
 from ..http.multipart import parse_form
 from .access import DENIED, DISABLED, STALE_APP, UNAVAILABLE
-from .models import AppCall, AppRevision, ModuleName, Object, Variant
+from .models import AppCall, AppRevision, ModuleName, Variant
 
 _READ = (UNAUTHORIZED, NOT_FOUND, VALIDATION_ERROR)
 _WRITE = (*_READ, BAD_REQUEST, CONTENT_TOO_LARGE, INVALID_JSON, UNSUPPORTED_MEDIA_TYPE)
@@ -73,33 +73,9 @@ class BusinessObject(RootModel[dict[str, JsonValue]]):
     """已部署应用的 JSON 对象，字段由其服务契约定义。"""
 
 
-def _parse(raw: bytes) -> object:
-    def unique(pairs: list[tuple[str, object]]) -> Object:
-        value = dict(pairs)
-        if len(pairs) != len(value):
-            raise ValueError("duplicate key")
-        return value
-
-    if len(raw) > MAX_METADATA:
-        raise ApiError(CONTENT_TOO_LARGE)
-    try:
-        return json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
-    except ValueError, RecursionError:
-        raise ApiError(INVALID_JSON) from None
-
-
-async def strict_body(request: Request) -> None:
-    if (
-        request.headers.get("content-type", "").partition(";")[0].strip().lower()
-        != "application/json"
-    ):
-        raise ApiError(UNSUPPORTED_MEDIA_TYPE)
-    _parse(await request.body())
-
-
 def _decode(raw: bytes) -> AppCall:
     try:
-        return AppCall.model_validate(_parse(raw))
+        return AppCall.model_validate(parse_json(raw))
     except ValueError, RecursionError:
         raise ApiError(VALIDATION_ERROR) from None
 

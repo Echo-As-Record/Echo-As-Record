@@ -13,8 +13,9 @@ from .http.errors import EuphoAPI, problem_responses, register_error_handlers
 from .http.limits import RequestLimits
 from .modules.api import build_app_router
 from .modules.catalog import AppDirectory
-from .processing.consents import consent_router
-from .processing.live_api import task_router
+from .processing.batch import batch_router
+from .processing.consents import Admitted, consent_router
+from .processing.live_api import Lookup, task_router
 from .processing.runtime import ProcessorRuntime
 from .raw_data.api import router as raw_router
 from .records.api import router as record_router
@@ -106,7 +107,9 @@ def create_app(
     data.include_router(record_router)
     business.include_router(data)
     business.include_router(admin_settings.router)
-    tasks = task_router(runtime.lookup if runtime else lambda _: None)
+    lookup: Lookup = runtime.lookup if runtime else lambda _: None
+    snapshot: Admitted = runtime.snapshot if runtime else dict
+    tasks = task_router(lookup)
     if service.state.legacy_data_api:
         for version in LEGACY_VERSIONS:
             prefix = f"/api/{version}"
@@ -116,12 +119,12 @@ def create_app(
                 service.include_router(tasks, prefix=prefix, deprecated=True)
     if db and not gateway:
         gateway = Gateway(db, None, AppDirectory(db, None))
+    if gateway is not None and runtime is not None:
+        gateway.runtime = runtime
     business.include_router(
-        consent_router(
-            runtime.snapshot if runtime else dict,
-            gateway.directory if gateway else None,
-        )
+        consent_router(snapshot, gateway.directory if gateway else None)
     )
+    business.include_router(batch_router(snapshot, lookup))
     business.include_router(tasks)
     business.include_router(build_app_router(gateway))
     service.include_router(business)

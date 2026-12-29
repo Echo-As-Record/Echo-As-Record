@@ -15,6 +15,8 @@ from uuid import uuid7
 import httpx2
 
 from src.eupho_core.modules.models import Object
+from tests.integration import live_processor
+from tests.integration.server import processor_access
 from tests.integration.source import (
     CORE,
     init_runtime,
@@ -22,7 +24,14 @@ from tests.integration.source import (
     install_core,
     sdk_probe,
 )
-from tests.integration.tenon import API, Console, initialize, running
+from tests.integration.tenon import (
+    API,
+    SERVICE,
+    Console,
+    initialize,
+    running,
+    wait_module,
+)
 from tests.test_auth import ACCOUNT, CREDENTIALS, LOGIN, REGISTER, bearer
 from tests.test_raw_api import SAMPLE, capture
 
@@ -256,11 +265,118 @@ def exercise(
     return load, expected
 
 
-def assemble(root: Path, name: str) -> None:
+def exercise_submission(client: httpx2.Client, entry: Object, original: str) -> None:
+    readers = ["processing.read", "raw_data.read_metadata"]
+    entry = access(client, entry, True, readers)
+    preview = envelope(entry, "preview_processing_batch", {"request": {}})
+    plan = post(client, preview)
+    (item,) = plan["items"]
+    # 首次上传时处理器还未安装；已有 partial 历史的另一份原件不应入选。
+    assert not plan["has_more"] and item["raw_data_id"] == original
+    assert item["processor"] == live_processor.ID
+    batch = envelope(
+        entry,
+        "submit_processing_batch",
+        {"request": {"items": [item], "preview_token": plan["preview_token"]}},
+    )
+    denied = post(client, batch, 403)["permission_request"]
+    assert denied["missing_permissions"] == ["processing.submit"]
+    history = f"{API}/processing?raw_data_id={original}"
+    assert not client.get(history).raise_for_status().json()["items"]
+
+    entry = access(client, entry, True, [*readers, "processing.submit"])
+    receipt = post(client, batch)
+    assert post(client, batch) == receipt
+    done = live_processor.wait(client, history, "succeeded")
+    assert receipt == {
+        "items": [
+            {
+                "request_id": item["request_id"],
+                "processing_id": done["id"],
+                "error": None,
+            }
+        ]
+    }
+    assert not post(client, preview)["items"]
+
+    # 显式单项重处理创建新批次，不复用补处理的 request_id。
+    request = item | {"request_id": str(uuid7()), "retry_processing_id": None}
+    again = post(client, envelope(entry, "submit_processing", {"request": request}))
+    assert again["id"] != done["id"] and again["raw_data_id"] == original
+    assert live_processor.wait(client, history, "succeeded")["id"] == again["id"]
+    rows = client.get(history).raise_for_status().json()["items"]
+    assert [row["id"] for row in rows] == [again["id"], done["id"]]
+    print("context 3.1：预览、确认补处理、同请求重发和单项重处理通过。", flush=True)
+
+
+def exercise_context(
+    client: httpx2.Client, other: httpx2.Client, original: str
+) -> None:
+    wait_module(client, live_processor.ID)
+    processor_access(client, live_processor.ID, True)
+    task = live_processor.wait(
+        client, live_processor.put(client, b"partial"), "partial"
+    )
+    entry = online(client, "lab.parallel.main")
+    tasks = envelope(entry, "read_processing", {"filter": {}})
+    originals = envelope(entry, "read_raw_data", {"filter": {}})
+    for request, permission in (
+        (tasks, "processing.read"),
+        (originals, "raw_data.read_metadata"),
+    ):
+        denied = post(client, request, 403)["permission_request"]
+        assert denied["missing_permissions"] == [permission]
+
+    entry = access(client, entry, True, ["processing.read"])
+    assert post(client, envelope(entry, "read_processors", {})) == {
+        "items": [wait_module(client, live_processor.ID)],
+        "next_cursor": None,
+    }
+    assert post(client, tasks) == {"items": [task], "next_cursor": None}
+    detail = client.get(f"{API}/processing/{task['id']}").raise_for_status().json()
+    assert detail["partial"]["gaps"] and "gaps" not in task["partial"]
+    assert (
+        post(client, envelope(entry, "get_processing", {"processing_id": task["id"]}))
+        == detail
+    )
+    post(client, originals, 403)
+
+    entry = access(client, entry, True, ["raw_data.read_metadata"])
+    post(client, tasks, 403)
+    page = client.get(f"{API}/raw-data").raise_for_status().json()
+    for row in page["items"]:
+        del row["user_id"]
+    assert post(client, originals) == page
+    raw_id = task["raw_data_id"]
+    raw = client.get(f"{API}/raw-data/{raw_id}").raise_for_status().json()
+    del raw["user_id"]
+    assert post(client, envelope(entry, "get_raw_data", {"raw_data_id": raw_id})) == raw
+
+    access(
+        other,
+        online(other, entry["id"]),
+        True,
+        ["processing.read", "raw_data.read_metadata"],
+    )
+    assert (
+        post(other, tasks)
+        == post(other, originals)
+        == {"items": [], "next_cursor": None}
+    )
+    print(
+        "context 3.1：处理器、部分成功批次、原件元数据、独立授权和账号隔离通过。",
+        flush=True,
+    )
+    exercise_submission(client, entry, original)
+
+
+def assemble(root: Path, name: str, minimum: str = "3.0") -> None:
     source = root / name
     shutil.copytree(PROBE, source, ignore=shutil.ignore_patterns("__pycache__"))
     file = source / "package.toml"
-    file.write_text(file.read_text().replace('id = "probe"', f'id = "{name}"'))
+    manifest = file.read_text().replace('id = "probe"', f'id = "{name}"')
+    assert 'version = "3.0"' in manifest
+    file.write_text(manifest.replace('version = "3.0"', f'version = "{minimum}"'))
     sdk_probe(source, "./probe.py")
 
 
@@ -368,14 +484,22 @@ def scenario(binary: Path, root: Path) -> None:
                 assert len(client.get(API + "/records").json()["items"]) == 1
                 print("宿主重启后主体标记保持隔离，Core 记录可读。", flush=True)
             # 同名方法由不同模块提供，不能串用其他账号或绑定。
-            for name in ("late", "parallel"):
-                assemble(root, name)
+            for name, minimum in (("late", "3.0"), ("parallel", "3.1")):
+                assemble(root, name, minimum)
                 install(cli, root / name)
                 installed.append("lab." + name)
                 module = f"lab.{name}.main"
                 manage("grant", module, "consume", "eupho.context")
                 manage("grant", module, "provide", "eupho.app")
                 manage("enable", module)
+            live_processor.provider(root / "processor")
+            install(cli, root / "processor")
+            installed.append("lab.hash")
+            manage("grant", CORE, "provide", "eupho.task_context")
+            manage("grant", live_processor.ID, "consume", "eupho.task_context")
+            manage("grant", CORE, "consume", SERVICE)
+            manage("grant", live_processor.ID, "provide", SERVICE)
+            manage("enable", live_processor.ID)
             with running(cli) as host:
                 host.wait(CORE, "Ready")
                 current = {m["id"]: m for m in wait_apps(client, 3)}
@@ -387,6 +511,7 @@ def scenario(binary: Path, root: Path) -> None:
                     "未重装 Core：新增应用可调用；同名方法的另一模块没有接管原账号分区。",
                     flush=True,
                 )
+                exercise_context(client, other, str(meta["id"]))
     finally:
         for package in reversed(installed):
             manage("uninstall", package, "--cascade")

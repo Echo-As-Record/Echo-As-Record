@@ -1,7 +1,6 @@
 """Core 应用网关：一次 HTTP 意图只交给当前获准的 eupho.app 绑定。"""
 
 import asyncio
-import json
 import secrets
 import time
 from contextlib import AsyncExitStack
@@ -10,7 +9,7 @@ from typing import cast
 
 from tenon_sdk import Pipe, RpcError
 
-from src.tenon_rpc import LIMIT, Link, Rejected
+from src.tenon_rpc import Link, Rejected
 
 from ..auth import current_user
 from ..database import Database
@@ -26,51 +25,10 @@ from ..modules.bundles import APP_VERSION
 from ..modules.catalog import AppDirectory, Entry
 from ..modules.description import Application
 from ..modules.models import AppCall, AppFailure, Missing, Needs, Object, Permission
-from ..records.models import Record, RecordQuery
-from ..records.storage import list_records
+from ..processing.runtime import ProcessorRuntime
+from .context import OPERATIONS, dispatch, encoded_body
 from .payload import validate_json
 from .transfer import Attachment, FileInfo, offer, receive
-
-_RECORD_PAGE_BYTES = 768 * 1024
-
-
-def _compact(body: Object) -> bytes:
-    return json.dumps(
-        body, ensure_ascii=False, allow_nan=False, separators=(",", ":")
-    ).encode()
-
-
-def _encoded_body(body: Object) -> bytes:
-    # 网关预检的是业务对象而非完整的 RPC 帧。沿用原有的大小预算和敏感句柄检查。
-    data = _compact({"jsonrpc": "2.0", **body}) + b"\n"
-    if len(data) > LIMIT:
-        raise ValueError("oversized RPC body")
-    return data
-
-
-def read_record_page(db: Database, user: int, query: RecordQuery) -> Object:
-    """在工作线程按应用可见字段计算整页大小，避免反复编码整个前缀。"""
-    used = 0
-
-    def fits(record: Record, cursor: str | None) -> bool:
-        nonlocal used
-        item = record.model_dump(mode="json", exclude={"user_id"})
-        # 只编码一次每条记录；另计数组中的逗号和本次实际游标（末页为 null）。
-        try:
-            size = len(_compact(item)) + (1 if used else 0)
-        except ValueError:
-            raise Rejected("input-too-large") from None
-        envelope = _encoded_body({"items": [], "next_cursor": cursor})
-        if used + size + len(envelope) > _RECORD_PAGE_BYTES:
-            if not used:
-                raise Rejected("input-too-large")
-            return False
-        used += size
-        return True
-
-    page = list_records(db, user, query, fits=fits)
-    return page.model_dump(mode="json", exclude={"items": {"__all__": {"user_id"}}})
-
 
 NOT_EXPORTED = ErrorDefinition("method-not-exported", "目标应用未导出该服务方法", 404)
 RUNNING = ErrorDefinition("generation-running", "该日期已有生成任务，请查询进度", 409)
@@ -95,13 +53,14 @@ APP_ERROR = ErrorDefinition("app-error", "应用拒绝了此次业务请求", 42
 
 @dataclass
 class Context:
-    """仅需读取记录的方法创建。临时资格不等于账号身份。"""
+    """只绑定本次导出方法已获准的操作，不继承应用其他方法的权限。"""
 
     user: int
     session: bytes = field(repr=False)
     app: Application = field(repr=False)
     policy: str
     deadline: float
+    permissions: frozenset[Permission]
     instance: str | None = None
 
 
@@ -137,6 +96,7 @@ async def _send(pipe: Pipe, data: bytes) -> None:
 
 class Gateway:
     def __init__(self, db: Database, link: Link | None, directory: AppDirectory):
+        self.runtime: ProcessorRuntime | None = None
         self.directory = directory
         self.db = db
         self.link = link
@@ -214,7 +174,8 @@ class Gateway:
                     }
                     writer = asyncio.create_task(_send(source, attachment.data))
                 handle = None
-                if "records.read" in need.permissions:
+                permissions = frozenset(need.permissions)
+                if any(op.required <= permissions for op in OPERATIONS.values()):
                     handle = secrets.token_urlsafe(32)
                     args["user_context"] = handle
                     self.contexts[handle] = Context(
@@ -223,6 +184,7 @@ class Gateway:
                         entry.app,
                         entry.module.policy_revision,
                         time.monotonic() + 10,
+                        permissions,
                     )
                 try:
                     try:
@@ -243,7 +205,7 @@ class Gateway:
                         await asyncio.gather(writer, return_exceptions=True)
                 try:
                     validate_json(reply)
-                    encoded = _encoded_body(reply)
+                    encoded = encoded_body(reply)
                     private = [str(entry.subject), *self.contexts]
                     if handle:
                         private.append(handle)
@@ -299,7 +261,7 @@ class Gateway:
             entry.app is not ctx.app
             or not entry.module.enabled
             or entry.module.policy_revision != ctx.policy
-            or "records.read" not in entry.module.granted_permissions
+            or not ctx.permissions.issubset(entry.module.granted_permissions)
             or not self._live(handle, ctx)
             or ctx.instance not in (None, instance)
         ):
@@ -310,7 +272,8 @@ class Gateway:
     async def callback(self, params: Object) -> Object:
         if (
             params.get("service") != "eupho.context"
-            or params.get("version") != "3.0"
+            or params.get("version") not in ("3.0", "3.1")
+            or not isinstance(params.get("method"), str)
             or not isinstance(params.get("arguments"), dict)
             or not isinstance(params.get("caller"), dict)
         ):
@@ -318,34 +281,38 @@ class Gateway:
         args, caller, method = (
             params["arguments"],
             params["caller"],
-            params.get("method"),
+            params["method"],
         )
         handle = args.get("user_context")
         instance = caller.get("instance")
         if not isinstance(handle, str) or not isinstance(instance, str) or not instance:
             raise Rejected("permission-denied")
         ctx = self.contexts.get(handle)
+        operation = OPERATIONS.get(method)
         if (
             ctx is None
             or caller.get("module") != ctx.app.binding.provider
             or ctx.instance not in (None, instance)
             or not self._live(handle, ctx)
-            or method != "read_records"
-            or set(args) != {"user_context", "filter"}
+            or operation is None
+            or not operation.required <= ctx.permissions
+            or (params["version"] == "3.0" and method != "read_records")
         ):
-            # 3.0 无 UI 槽位，不能从方法名推断受保护任务的范围。
             raise Rejected("permission-denied")
-        if type(args["filter"]) is not dict:
-            raise Rejected("invalid-input")
+
+        async def recheck() -> None:
+            await self._authorize(handle, ctx, instance)
+
+        request = operation.validate(args)
+        await recheck()
         try:
-            query = RecordQuery.model_validate(args["filter"])
-        except ValueError, ApiError:
-            raise Rejected("invalid-input") from None
-        await self._authorize(handle, ctx, instance)
-        try:
-            result = await asyncio.to_thread(read_record_page, self.db, ctx.user, query)
-        except ApiError:
-            raise Rejected("invalid-input") from None
+            result = await dispatch(
+                self.db, ctx.user, self.runtime, method, request, recheck
+            )
+        except ApiError as exc:
+            # 旧版记录回调只用 invalid-input；新方法保留 HTTP 业务错误短码。
+            kind = "invalid-input" if method == "read_records" else exc.definition.name
+            raise Rejected(kind) from None
         try:
             await self._recipient(ctx.user, ctx.session)
         except ApiError:

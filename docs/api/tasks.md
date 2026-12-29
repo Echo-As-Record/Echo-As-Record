@@ -17,6 +17,8 @@
 - 最新创建的批次：`GET /processing?raw_data_id={原件 ID}&processor=example.samples.text_count&limit=1`。若本人有原件但没有匹配批次，返回 `{"items":[],"next_cursor":null}`。显式筛选不存在或不属于本人的原件返回 `404`，不等于空历史。
 - 查询在途任务：`GET /processing?status=queued&status=running`。重试不修改首次创建时间；查询最近变更用 `sort_by=updated_at`。旧嵌套查询、提交路径及 `latest` 包装均已删除。
 
+同时处理多个从未处理的原件时，使用[批量补处理](#批量补处理)，不必在客户端分页求差集。
+
 ## 新批次、重试与重发
 
 `POST /processing` 请求体为 UTF-8 JSON，最多 16 KiB，五个字段均必填。`raw_data_id` 指定本人原件，`processor` 指定处理器。客户端为每次独立操作生成新的 UUIDv7 `request_id`。使用在线项最新的 `policy_revision`，不要使用[我的授权](modules.md#我的授权与离线撤销)中的撤销修订。下列修订和 ID 均为合成示例：
@@ -84,8 +86,39 @@
 }
 ```
 
-单元由处理器定义，不是记录数。区间为相对原件起点的半开整数毫秒，按起点排序；`reason` 为公开短码。无法定位的失败可没有明细，`[]` 不表示无失败；`gaps_truncated=true` 表示只保留可定位区间的前 128 项，计数仍为完整总数。字段限制见[部分成功契约](../protocol/task-context.md#部分成功)。开启旧数据通道时 `dev0-2` 同样返回 `partial`，不会映射为完整成功。摘要只在本人处理任务接口返回，不进入记录或应用回调，也不随记录修订、删除而改变。
+单元由处理器定义，不是记录数。区间为相对原件起点的半开整数毫秒，按起点排序；`reason` 为公开短码。无法定位的失败可没有明细，`[]` 不表示无失败；`gaps_truncated=true` 表示只保留可定位区间的前 128 项，计数仍为完整总数。字段限制见[部分成功契约](../protocol/task-context.md#部分成功)。开启旧数据通道时 `dev0-2` 同样返回 `partial`，不会映射为完整成功。摘要只在本人处理任务接口（包括[获准的 App 任务回调](../protocol/context.md#方法与权限)）返回，不进入记录，也不随记录修订、删除而改变。
 
 `rejection.reason` 是模块定义的稳定短码，1–64 个 ASCII 字符，小写字母开头，其余为小写字母或数字，可用单个连字符或下划线分段。`rejection.message` 是 1–256 字符的非空白、单行公开说明，按纯文本展示，不解析成指令。`failure` 是执行分类，如 `interrupted`、`source-unavailable`、`processor-failed`、`invalid-result`。**按状态判断**，不能以短码是否相同来区分打回与失败。未知值保留原批次供核对，不当作成功。
 
 服务失联时，未领取项取消，运行中未提交项按 `failed`、`failure=interrupted` 收尾。**本人撤权仅取消尚未领取的排队项。** `running` 从 Core 领取事务提交起算，包括等待处理器应答的时间；这些尝试可在原范围和期限内读完输入、完成计算并发布。重试和新处理都必须重新取得资格。已提交终态不会因断线、撤权或重启而重写。处理器逐条提交的候选不可直接查询；失败、取消和打回不发布部分记录。`result_count` 不含基础记录，不随后续修改或删除变化。用[记录查询](records.md#查询与刷新) `GET /records?processing_id=…` 分页查看该批次当前剩余的记录。
+
+## 批量补处理
+
+仅 `dev0-3`。先预览，向用户展示本批原件和处理器，**本人确认后才提交**。补处理不修改授权，也不重试或重处理。候选按「本人原件 × 在线处理器」计数：须同时匹配当前声明和本人已批准的输入范围，且该组合从未有过任何批次。旧版本、零结果、部分成功、失败、打回、取消和在途都算已有历史。
+
+1. `POST /processing/batch/preview`（JSON，最多 16 KiB）只读预览。可传 `{}` 或如 `{"processor":"example.samples.text_count","start":"2026-12-01T00:00:00Z","end":"2027-01-01T00:00:00Z","limit":20}`。`processor` 省略或为 `null` 时匹配所有在线处理器；指定离线或未获授权的处理器得到空清单。`start`、`end` 是原件事件时间的绝对时间边界，省略或为 `null` 表示该侧不限；时间段与 `[start,end)` 重叠，瞬时事件落在该区间内。起点不早于终点返回 `422 invalid-time-range`。`limit` 为 1–100 的整数，默认 100。
+2. `200` 返回如下清单，按原件起点、原件 ID 倒序，再按处理器 ID 升序。每项有独立的 UUIDv7 `request_id` 和绑定预览时在线处理器及本人授权的 `policy_revision`。`has_more` 仅表示预览时还有其他候选，不会自动续批。`items` 为空时不提交。
+
+```json
+{
+  "items": [{
+    "raw_data_id": "019b0000-0000-7000-8000-000000000012",
+    "processor": "example.samples.text_count",
+    "request_id": "019b0000-0000-7000-8000-000000000011",
+    "policy_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }],
+  "has_more": false,
+  "preview_token": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+}
+```
+
+3. `POST /processing/batch`（JSON，最多 64 KiB）只回传上述 `items`（1–100 项，原顺序）和 `preview_token`，不传 `has_more`、筛选条件或 `retry_processing_id`。校验值绑定实例、账号和完整清单，不是授权凭据。格式错误返回 `422`；清单校验失败返回 `409 processing-conflict`，均不受理任何项。提交时不重新搜索候选，逐项复核当前绑定、授权和历史，独立提交。
+4. `200` 按原顺序返回各项受理结果，例如：
+
+```json
+{"items":[{"request_id":"019b0000-0000-7000-8000-000000000011","processing_id":"019b0000-0000-7000-8000-000000000013","error":null}]}
+```
+
+`processing_id` 非空表示已受理或命中原回执，不表示处理成功；据此查询批次。未受理项的 `processing_id` 为 `null`，`error` 为[单项提交错误](#新批次重试与重发)的 `type` 末段，如 `processing-conflict`（已有历史或请求冲突）、`processor-policy-conflict`（修订失效）或 `service-unavailable`（已离线）。一项冲突不回滚其他项。
+
+超时或中断时可能已有部分受理，先查历史。确认实例、账号、授权和意愿未变后，才可原样重发整份提交；已受理项不会重复排队。不要自动重试、换 ID 或循环补扫。继续下一批须重新预览并由用户再次确认。

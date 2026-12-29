@@ -1,10 +1,10 @@
 # Eupho App 3.0：提供前端与业务方法
 
-本页定义 Core 0.17.0 与应用进程之间的契约。客户端只调用 [HTTP dev0-3](../api/apps.md)，页面只使用 [JavaScript Bridge 候选接口](../proposals/webview.md#w5-javascript-bridge)。先跑[空应用](../modules/getting-started.md)，再看 [Records 的业务实现](../modules/app.md)。旧版 [2.0 协议](https://github.com/eupho-project/eupho-server/blob/9fad7392b5b5bb466d658329bd74583079ad1466/docs/development/apps.md)不适用于本分支。
+本页定义 Core 0.18.0 与应用进程之间的契约。客户端只调用 [HTTP dev0-3](../api/apps.md)，页面只使用 [JavaScript Bridge 候选接口](../proposals/webview.md#w5-javascript-bridge)。先跑[空应用](../modules/getting-started.md)，再看 [Records 的业务实现](../modules/app.md)。旧版 [2.0 协议](https://github.com/eupho-project/eupho-server/blob/9fad7392b5b5bb466d658329bd74583079ad1466/docs/development/apps.md)不适用于本分支。
 
 ## 先判断应用是否需要回调
 
-应用模块声明 `pipe = true`，提供 `eupho.app` 3.0，由 Core 消费。不需要单独注册、HTTP 端口或用户凭据。只有要受控读取本人记录时才反向依赖 `eupho.context` 3.0。Tenon 许可只决定能否路由，不代替账号启用和授权。核对[模块身份和角色](services.md#如何识别一个功能模块)，不能相信业务输入自报的调用者。
+应用模块声明 `pipe = true`，提供 `eupho.app` 3.0，由 Core 消费。不需要单独注册、HTTP 端口或用户凭据。需要读取记录、原件元数据或管理处理任务时，反向依赖 [Eupho Context](context.md)；原有只读记录应用可继续声明最低 3.0，其余操作要求 3.1。Tenon 许可只决定能否路由，不代替账号启用和授权。核对[模块身份和角色](services.md#如何识别一个功能模块)，不能相信业务输入自报的调用者。
 
 ```toml
 [modules.provides]
@@ -67,7 +67,7 @@ Core 只向当前绑定交付 `call`，网关最多同时处理 32 次调用。�
 
 ## 按需访问 Core
 
-普通方法不接收 `user_context`。只有声明并获准 `records.read` 的方法才可在本次 `call` 返回前[回调读取本人记录](context.md#按需访问-core)。业务附件传输不会延长这项资格。
+普通方法不接收 `user_context`。方法声明并获准相应权限后才可在本次 `call` 返回前[回调 Core](context.md#按需访问-core)。同一应用的不同方法不能共用资格。业务附件传输不会延长这项资格。
 
 ## 隔离验收
 

@@ -24,6 +24,8 @@ operations = [
   { method = "DELETE", path = "/users/me/module-grants/{module_id}", group = "模块与授权", summary = "撤销本人的模块授权", doc = "docs/api/modules.md", deprecated = false },
   { method = "GET", path = "/users/me/module-settings/{module_id}", group = "模块与授权", summary = "读取本人对在线模块的业务设置", doc = "docs/api/modules.md", deprecated = false },
   { method = "PUT", path = "/users/me/module-settings/{module_id}", group = "模块与授权", summary = "全量替换本人的模块业务设置", doc = "docs/api/modules.md", deprecated = false },
+  { method = "POST", path = "/processing/batch/preview", group = "处理任务", summary = "预览本人未处理原件的补处理清单", doc = "docs/api/tasks.md", deprecated = false },
+  { method = "POST", path = "/processing/batch", group = "处理任务", summary = "提交本人确认的补处理清单", doc = "docs/api/tasks.md", deprecated = false },
   { method = "GET", path = "/processing/{processing_id}", group = "处理任务", summary = "按批次查询本人处理历史", doc = "docs/api/tasks.md", deprecated = false },
   { method = "GET", path = "/processing", group = "处理任务", summary = "查询本人的处理批次列表", doc = "docs/api/tasks.md", deprecated = false },
   { method = "POST", path = "/processing", group = "处理任务", summary = "显式重处理或重试失败批次", doc = "docs/api/tasks.md", deprecated = false },

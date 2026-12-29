@@ -16,7 +16,7 @@ from .http.errors import (
     ApiError,
     problem_responses,
 )
-from .modules.api import strict_body
+from .http.json_body import strict_body
 
 
 class AdminSettings(BaseModel):

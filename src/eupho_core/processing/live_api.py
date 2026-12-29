@@ -26,7 +26,7 @@ from ..http.errors import (
     ApiError,
     problem_responses,
 )
-from ..modules.api import strict_body
+from ..http.json_body import strict_body
 from ..modules.models import ModuleName
 from ..raw_data.models import RawData
 from . import grants
@@ -40,12 +40,18 @@ from .tasks import CONFLICT, DISABLED, INPUT_DENIED, MISMATCH, STALE
 _READ = (UNAUTHORIZED, NOT_FOUND, VALIDATION_ERROR)
 
 
-class RunRequest(BaseModel):
+type Lookup = Callable[[str], tuple[DescribedProcessor, LiveRun] | None]
+
+
+class ProcessingItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
     raw_data_id: Identifier = Field(description="本人原始数据的 UUIDv7")
     processor: ModuleName = Field(description="在线处理器的完整三段式模块 ID")
     request_id: Identifier = Field(description="操作 UUIDv7，超时重发须保持不变")
     policy_revision: Revision = Field(description="在线处理器目录中本次绑定的授权修订")
+
+
+class RunRequest(ProcessingItem):
     retry_processing_id: Identifier | None = Field(
         description="null 创建新批次；否则只重试指定失败批次"
     )
@@ -57,6 +63,7 @@ def _record_request(
     raw: RawData,
     revision: UUID,
     request: RunRequest,
+    only_unprocessed: bool,
 ) -> TaskDetail:
     """已锁定本人策略。回执与任务同事务写入，重发只查询当前状态。"""
     processor = run.processor
@@ -79,6 +86,16 @@ def _record_request(
         ):
             raise ApiError(CONFLICT)
         return project_task(previous)
+
+    # 同一账号和处理器的提交已由策略行锁串行化。先认领原回执，再排除所有版本和状态的历史。
+    if (
+        only_unprocessed
+        and conn.execute(
+            "SELECT 1 FROM processing_tasks WHERE user_id=%s AND raw_data_id=%s AND processor=%s LIMIT 1",
+            (raw.user_id, raw.id, processor.id),
+        ).fetchone()
+    ):
+        raise ApiError(CONFLICT)
 
     if retry is None:
         row = conn.execute(
@@ -131,6 +148,7 @@ def _submit(
     candidate: DescribedProcessor,
     run: LiveRun,
     request: RunRequest,
+    only_unprocessed: bool,
 ) -> TaskDetail:
     processor = run.processor
     with db.connect() as conn:
@@ -160,15 +178,39 @@ def _submit(
             raise ApiError(MISMATCH)
         if not grants.permits(grants.decode(policy["approved_inputs"]), raw):
             raise ApiError(INPUT_DENIED)
-        task = _record_request(conn, run, raw, revision, request)
+        task = _record_request(conn, run, raw, revision, request, only_unprocessed)
         if not run.active():
             raise ApiError(UNAVAILABLE)
         return task
 
 
-def task_router(
-    lookup: Callable[[str], tuple[DescribedProcessor, LiveRun] | None],
-) -> APIRouter:
+async def submit_processing(
+    db: Database,
+    user: int,
+    lookup: Lookup,
+    request: RunRequest,
+    *,
+    only_unprocessed: bool = False,
+) -> TaskDetail:
+    # 目录只在事件循环读取一次。工作线程复查冻结的运行资格，绝不改投后继者。
+    processor_id = request.processor
+    entry = lookup(processor_id)
+    if entry is None:
+        raise ApiError(UNAVAILABLE)
+    candidate, run = entry
+    if (
+        candidate.binding.provider != processor_id
+        or run.processor.id != processor_id
+        or candidate.binding.provider_version != run.processor.version
+        or candidate.description.spec != run.processor.spec
+    ):
+        raise ApiError(UNAVAILABLE)
+    return await asyncio.to_thread(
+        _submit, db, user, candidate, run, request, only_unprocessed
+    )
+
+
+def task_router(lookup: Lookup) -> APIRouter:
     router = APIRouter(tags=["处理任务"])
 
     @router.get(
@@ -218,19 +260,6 @@ def task_router(
     ) -> TaskDetail:
         """按当前在线修订申请明确的新批次或重试失败批次；部分成功只能新建批次。同请求 ID 不重复执行。"""
         await strict_body(http)
-        # 目录只在事件循环读取一次。工作线程复查冻结的运行资格，绝不改投后继者。
-        processor_id = request.processor
-        entry = lookup(processor_id)
-        if entry is None:
-            raise ApiError(UNAVAILABLE)
-        candidate, run = entry
-        if (
-            candidate.binding.provider != processor_id
-            or run.processor.id != processor_id
-            or candidate.binding.provider_version != run.processor.version
-            or candidate.description.spec != run.processor.spec
-        ):
-            raise ApiError(UNAVAILABLE)
-        return await asyncio.to_thread(_submit, db, user.id, candidate, run, request)
+        return await submit_processing(db, user.id, lookup, request)
 
     return router

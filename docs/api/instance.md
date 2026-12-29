@@ -9,7 +9,7 @@
 ```json
 {
   "instance_id": "019f24f4-3000-7c9d-8cfe-0c28ea8fbc25",
-  "server_version": "0.17.0",
+  "server_version": "0.18.0",
   "api_versions": ["dev0-3"],
   "mode": "normal"
 }

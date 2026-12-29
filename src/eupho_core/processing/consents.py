@@ -24,9 +24,9 @@ from ..http.errors import (
     ErrorDefinition,
     problem_responses,
 )
+from ..http.json_body import strict_body
 from ..modules import settings
 from ..modules.access import DENIED, STALE_POLICY
-from ..modules.api import strict_body
 from ..modules.catalog import AppDirectory
 from ..modules.models import AccessChange, AppGrant, AppModule, ModuleName
 from ..role_storage import ensure_role
@@ -286,6 +286,20 @@ def _app_grant(db: Database, user: int, name: str) -> bool:
         )
 
 
+async def list_processors(
+    db: Database, user: int, admitted: Admitted
+) -> list[Available]:
+    # 读取授权期间可能换绑。不能把上一版范围与读取途中才完成准入的新描述组合。
+    before = admitted()
+    rows = await asyncio.to_thread(_rows, db, user)
+    items = admitted()
+    return [
+        _available(db, user, items[name], *rows.get(name, (None, set[grants.Atom]())))
+        for name in sorted(items)
+        if before.get(name) == items[name]
+    ]
+
+
 def consent_router(admitted: Admitted, apps: AppDirectory | None = None) -> APIRouter:
     router = APIRouter(
         tags=["模块与授权"], responses=problem_responses(UNAUTHORIZED, VALIDATION_ERROR)
@@ -298,22 +312,11 @@ def consent_router(admitted: Admitted, apps: AppDirectory | None = None) -> APIR
     )
     async def modules(db: ActiveDatabase, user: CurrentUser) -> Directory:
         """只显示已通过业务准入的在线模块；可用不代表用户已授权。"""
-        # 读取授权期间可能换绑。不能把上一版范围与读取途中才完成准入的新描述组合。
-        before = admitted()
-        rows = await asyncio.to_thread(_rows, db, user.id)
-        available = await apps.available(user.id) if apps else []
-        items = admitted()
-        entries: list[Available | AppModule] = [
-            _available(
-                db,
-                user.id,
-                items[name],
-                *rows.get(name, (None, set[grants.Atom]())),
-            )
-            for name in sorted(items)
-            if before.get(name) == items[name]
-        ]
-        entries.extend(available)
+        entries: list[Available | AppModule] = list(
+            await list_processors(db, user.id, admitted)
+        )
+        if apps:
+            entries.extend(await apps.available(user.id))
         return Directory(modules=sorted(entries, key=lambda item: item.id))
 
     @router.get(

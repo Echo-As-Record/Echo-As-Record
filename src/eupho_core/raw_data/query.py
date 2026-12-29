@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from typing import Literal, LiteralString
 
 from pydantic import Field
@@ -19,7 +20,13 @@ class RawQuery(EventQuery):
     )
 
 
-def list_raw_data(db: Database, user_id: int, query: RawQuery) -> RawPage:
+def list_raw_data(
+    db: Database,
+    user_id: int,
+    query: RawQuery,
+    *,
+    fits: Callable[[RawData, str | None], bool] | None = None,
+) -> RawPage:
     where: list[LiteralString] = []
     if query.source_type is not None:
         where.append("source_type = %(source_type)s")
@@ -35,5 +42,6 @@ def list_raw_data(db: Database, user_id: int, query: RawQuery) -> RawPage:
         column=query.sort_by,
         conditions=where,
         parse=RawData.model_validate,
+        fits=fits,
     )
     return RawPage(items=items, next_cursor=cursor)

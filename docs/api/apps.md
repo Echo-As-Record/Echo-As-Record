@@ -17,7 +17,16 @@
 | `requested_permissions`、`egress_scopes` | 应用声明的权限和外发上限。每项外发范围有 `id`、`target`、`purpose`、`categories`，分别是标识、目标、用途和数据类别。 |
 | `granted_permissions`、`granted_scopes` | 本人已批准的完整权限集合和完整外发范围。范围 ID 从各项 `id` 取得，`granted_scope_ids` 只用于写入。停用时即使保留也不生效。 |
 
-`records.read` 允许读取本人**全部记录，含未来新增类型**，不授予下载原件、修改记录或外发权限。`raw_data.read_metadata`、`raw_data.read_content`、`model.invoke`、`data.egress`、`background.run` 分别代表元信息、原件内容、模型、指定范围外发和主动后台工作，互不推导。本阶段只实际提供 App 受控记录读取，其余声明和授权不意味着已开放对应服务。未知能力不授权。
+启用和授权相互独立；应用权限按方法核对，互不推导。具体组合与参数见 [App 回调](../protocol/context.md#方法与权限)。客户端须向用户分别说明：
+
+| 权限 | 允许的范围 |
+|---|---|
+| `records.read` | 本人的全部记录，含未来新增类型。不含原件和处理完整性。 |
+| `raw_data.read_metadata` | 本人原件元数据，含文件名、采集说明、设备标识和摘要；不能下载或上传文件。 |
+| `processing.read` | 本人处理历史、失败原因与部分成功缺口、在线处理器能力及本人的有效输入范围。 |
+| `processing.submit` | 主动派单、重处理和失败重试，可能消耗计算资源、产生新记录；不能授予处理器权限或修改设置。 |
+
+`raw_data.read_content`、`model.invoke`、`data.egress`、`background.run` 分别表示原件内容、模型、指定范围外发和主动后台工作；声明这些权限并不会开放相应的 Core 回调。旧客户端遇到不认识的权限不得自动授予，也不要以丢失未知项的列表覆盖授权。
 
 启用时可以不授予任何额外能力。示例 `PUT /users/me/module-grants/eupho.records.main`：
 
