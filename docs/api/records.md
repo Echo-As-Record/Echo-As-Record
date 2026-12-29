@@ -48,11 +48,25 @@
 
 ## 查询与刷新
 
-除[通用列表参数](README.md#列表查询)外，可用 `raw_data_id`、`processing_id`、`producer`、`producer_version`、`type`（可重复）、`evidence`、`format` 精确过滤，`created_after`、`updated_after` 严格晚于指定绝对时间。均可省略。`sort_by` 取 `started_at`（默认）、`created_at` 或 `updated_at`，同值按记录 ID 同向排序。例：`GET /api/dev0-3/records?start=2026-12-16T16:00:00Z&end=2026-12-17T16:00:00Z&type=base&limit=20`。
+除[通用列表参数](README.md#列表查询)外，可用 `raw_data_id`、`processing_id`、`producer`、`producer_version`、`type`（可重复）、`evidence`、`format`（可重复传入至多 100 个格式，取并集）精确过滤，`created_after`、`updated_after` 严格晚于指定绝对时间。均可省略。`sort_by` 取 `started_at`（默认）、`created_at` 或 `updated_at`，同值按记录 ID 同向排序。例：`GET /api/dev0-3/records?start=2026-12-16T16:00:00Z&end=2026-12-17T16:00:00Z&type=base&limit=20`。
 
 只看基础记录以外的所有记录，用 `GET /api/dev0-3/records?exclude_type=base&limit=100`。`exclude_type` 可省略，默认不排除；可重复传入多个类型，排除它们的并集。若同时指定 `type`，则从指定范围内排除，重叠的类型不会返回。筛选在分页前完成，不影响原始数据查询。改变排除集合须从第一页重新查询，重复值和排列顺序不影响游标。
 
 `GET` 可重试。游标绑定资源、实例、账号、排序及过滤条件，`422 invalid-cursor` 时重新取第一页。**不是快照或可靠增量同步。** 更新时间查询看不到删除。按所需日期取重叠区间，所有页成功后才替换该范围缓存，跨日按 ID 去重；某页失败、权限失效、实例切换均不能当作空结果。并发变化或补传可能需要再次刷新。
+
+可按[多个 ID](README.md#列表查询)筛选，或用[统计](README.md#统计)直接计数。例：`GET /api/dev0-3/records?format=example.reading.v1&format=example.reading.v2`。单个格式的旧请求不变。
+
+## 类型和格式目录
+
+以下读取均以本人记录为准，路径省略 `/api/dev0-3`。格式名含版本；同名不同版本分别返回。在线处理器声明的可能输出另见[在线目录](modules.md#处理器声明与输入确认)。
+
+| 方法 | 响应 |
+|---|---|
+| `GET /records/types` | 本人当前存在的记录类型，包括仍有记录的 `base`。 |
+| `GET /records/formats` | 本人当前存在的非空格式，不包括无格式的纯文本。 |
+| `GET /record-formats/{format}` | `{format, schema, template}`，包含 [Core 支持的 Schema 子集和正文模板](../architecture/overview.md#记录格式)。仅本人有使用该格式的记录时可查，否则 `404`。 |
+
+两个目录均返回 `{items, next_cursor}`，`items` 是去重后按名称升序排列的字符串数组；仅接受 `limit`（默认 20，1–100）和同账号同目录 `cursor`。目录游标不可用于记录列表。模板供理解格式和编辑校验，按数据对待，不执行代码；写入时以 Core 校验和生成的正文为准。
 
 ## 用户修改与删除
 

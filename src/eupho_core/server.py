@@ -7,6 +7,7 @@ from pydantic import UUID7, BaseModel, Field
 from . import admin_settings
 from .auth import STORAGE_NOT_CONFIGURED, build_auth_router
 from .common import API_PREFIX, API_VERSION, SERVER_VERSION
+from .data_api import router as data_tools
 from .database import Database
 from .gateway.calls import Gateway
 from .http.errors import EuphoAPI, problem_responses, register_error_handlers
@@ -15,6 +16,7 @@ from .modules.api import build_app_router
 from .modules.catalog import AppDirectory
 from .processing.batch import batch_router
 from .processing.consents import Admitted, consent_router
+from .processing.history_query import stats_router
 from .processing.live_api import Lookup, task_router
 from .processing.runtime import ProcessorRuntime
 from .raw_data.api import router as raw_router
@@ -105,6 +107,7 @@ def create_app(
     data.include_router(build_auth_router())
     data.include_router(raw_router)
     data.include_router(record_router)
+    business.include_router(data_tools)
     business.include_router(data)
     business.include_router(admin_settings.router)
     lookup: Lookup = runtime.lookup if runtime else lambda _: None
@@ -125,6 +128,7 @@ def create_app(
         consent_router(snapshot, gateway.directory if gateway else None)
     )
     business.include_router(batch_router(snapshot, lookup))
+    business.include_router(stats_router)
     business.include_router(tasks)
     business.include_router(build_app_router(gateway))
     service.include_router(business)

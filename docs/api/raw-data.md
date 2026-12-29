@@ -18,7 +18,7 @@
 | `type` | string | 否 | 数据的业务类型，如 `audio`、`imu`。 |
 | `source_type` | string | 是 | 产生数据的设备或逻辑实体类别，如 `smart_ring`。 |
 | `source_id` | UUIDv7 | 是 | 具体来源实例的标识，有值时必须提供非空的 `source_type`。 |
-| `capture_device_id` | UUIDv7 | 否 | 首次将数据纳入 Eupho 的客户端安装实例的 `device_id`。 |
+| `capture_device_id` | UUIDv7 | 否 | 首次将数据纳入 Eupho 的客户端安装实例的 `device_id`；由 [App 首次导入](#app-上传来源)时为 Core 分配的逻辑导入端 ID。 |
 | `started_at` | RFC 3339 | 否 | 事件发生时刻或时间段起点。 |
 | `ended_at` | RFC 3339 | 是 | 时间段终点（不含），必须晚于起点；`null` 仅表示瞬时事件。 |
 | `timezone` | string | 是 | 事件发生时的 IANA 时区名。 |
@@ -113,6 +113,12 @@
 
 首次收件同时生成[基础记录](records.md#记录)，并按当时的处理器授权决定是否创建[处理任务](tasks.md#处理任务)。重传不补算。
 
+### App 上传来源
+
+App 通过 [Context 3.2 原件传输](../protocol/raw-files.md)首次导入时，必须让用户明确选择并确认上传，不能将授权、启动、刷新或恢复连接视为上传指令。`raw_data.create` 只允许创建当前账号的原件，不提供覆盖、删除或读取权。与 HTTP `PUT` 共用限额、内容校验、幂等、基础记录和处理器授权规则；业务附件本身不等于已存原件。
+
+App 不得提供 `source_type`、`source_id` 或 `capture_device_id`，即使传 `null` 也不接受。Core 将 `source_type` 固定为 `app`，后两项写入同一 UUIDv7，表示本实例内该账号与应用的逻辑导入端。同一分区重试或重启时稳定，不使用真实设备 ID、应用的私有 `subject` 或运行实例 ID。它不是设备证明或调用资格。客户端转发已有副本仍按 HTTP 约定保留全部采集字段。
+
 ## 原始数据读取
 
 均需 Bearer 令牌，按当前账号隔离。以下 `GET` 可从头重试。单条资源不存在或不属于当前账号均返回 `404 not-found`。
@@ -121,9 +127,29 @@
 |---|---|
 | `GET /api/dev0-3/raw-data` | 返回 `items` 和 `next_cursor`，每个元素与单条详情相同。 |
 | `GET /api/dev0-3/raw-data/{raw_data_id}` | 返回 14 个采集字段，另加 `user_id` 和 `uploaded_at`，无下载地址或服务器内部路径。 |
-| `GET /api/dev0-3/raw-data/{raw_data_id}/file` | 返回原件全部字节，不转码，不支持断点续传。文件名与媒体声明从详情读取。下载端须核对字节数与 SHA-256，网络中断不能按成功处理。 |
+| `GET /api/dev0-3/raw-data/{raw_data_id}/file` | 返回完整原件附件，不转码；另支持[单范围下载](#单范围下载)。文件名与媒体声明从详情读取。 |
 
-列表支持 `type`（可重复）、`source_type`、`source_id`、`capture_device_id` 及[通用列表参数](README.md#列表查询)。`sort_by` 取 `started_at`（默认）或 `uploaded_at`，同一时刻按 ID 同向排序。游标绑定实例、账号、筛选条件和排序，可调整页长。游标无效返回 `422 invalid-cursor`，起点不早于终点返回 `422 invalid-time-range`。例如 `GET /api/dev0-3/raw-data?type=audio&type=imu&limit=20`。
+列表支持 `ids`（最多 100 个原件 ID）、`type`（可重复）、`source_type`、`source_id`、`capture_device_id` 及[通用列表参数](README.md#列表查询)。用 `GET /api/dev0-3/raw-data/stats` 按相同筛选[统计](README.md#统计)原件总数，`group_by` 可选 `type`、`format`、`source_type` 或 `media_type`。`sort_by` 取 `started_at`（默认）或 `uploaded_at`，同一时刻按 ID 同向排序。游标绑定实例、账号、筛选条件和排序，可调整页长。游标无效返回 `422 invalid-cursor`，起点不早于终点返回 `422 invalid-time-range`。例如 `GET /api/dev0-3/raw-data?type=audio&type=imu&limit=20`。
+
+### 单范围下载
+
+下载请求不带 `Range` 时返回 `200` 和完整内容（含空文件）。带**一个**可满足的 `Range` 字节范围时返回 `206`，即使范围覆盖全件。两者都有 `Accept-Ranges: bytes`、实际返回的 `Content-Length` 和采集声明的 `Content-Type`（未知时为 `application/octet-stream`）。Core 先复核整份副本，再从同一打开的文件传输。范围只改变发送的字节数，不跳过完整性校验。
+
+以 18 字节的[示例原件](#原始数据公共模型)为例，位置从 0 起算，首尾均包含：
+
+| 请求头 | 响应头 | 内容 |
+|---|---|---|
+| `Range: bytes=0-7` | `Content-Range: bytes 0-7/18` | 前 8 字节 |
+| `Range: bytes=8-` | `Content-Range: bytes 8-17/18` | 从第 9 字节到末尾 |
+| `Range: bytes=-4` | `Content-Range: bytes 14-17/18` | 最后 4 字节 |
+
+- 只接受十进制非负整数；末尾超出文件时截到最后一个字节，后缀长度超过文件时返回全部字节。单元 `bytes` 不区分大小写。
+- 不支持重复头、多段、其他单位或格式错误的范围。起点不小于文件长度、终点小于起点、零长度后缀、对空文件指定范围等也返回 `416 range-not-satisfiable`，带 `Content-Range: bytes */总长度` 和 `Accept-Ranges: bytes`。其他账号和不存在的原件仍返回 `404`，不披露总长度。
+- 不提供 `If-Range` 校验器；带 `If-Range` 时忽略范围，返回完整的 `200`。恢复下载先核对实例、账号、原件 ID 及详情。只有 `206` 且 `Content-Range` 符合预期才可拼接；收到 `200` 应从头替换。中断或收到部分内容不等于成功，重组后按详情核对总字节数与全件 SHA-256。
+
+### App 文件权限
+
+`raw_data.read_metadata` 只允许查询元数据，`raw_data.read_content` 允许按已知 ID 读取本人完整原件或单范围，不授予列表或详情查询权。处理任务、记录中的原件 ID 和上传回执都不是读取许可。具体参数和传输确认见 [Context 原件传输](../protocol/raw-files.md)。
 
 ## 副本与删除
 

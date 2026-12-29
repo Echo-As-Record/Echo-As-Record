@@ -2,15 +2,27 @@
 
 import json
 from collections.abc import Callable
-from typing import Literal, LiteralString
+from typing import Annotated, Literal, LiteralString
+from uuid import UUID
 
+from fastapi import APIRouter, Query
+from psycopg import Connection
+from psycopg.rows import DictRow
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..auth import ActiveDatabase, CurrentUser
 from ..common import Identifier, Timestamp
 from ..database import Database
 from ..event_query import decode_cursor, encode_cursor
-from ..http.errors import NOT_FOUND, ApiError
-from ..modules.models import ModuleName
+from ..http.errors import (
+    NOT_FOUND,
+    UNAUTHORIZED,
+    VALIDATION_ERROR,
+    ApiError,
+    problem_responses,
+)
+from ..modules.models import ModuleName, Object
+from ..stats import Stats, count_groups
 from .coverage import PartialSummary
 from .outcomes import PartialTask, RejectedTask, project_standard
 from .tasks import Task
@@ -20,9 +32,14 @@ TaskStatus = Literal[
 ]
 
 
-class TaskQuery(BaseModel):
+class _TaskFilter(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    ids: list[Identifier] = Field(
+        default_factory=list[UUID],
+        max_length=100,
+        description="批次 ID；重复传参取并集，空数组不限",
+    )
     raw_data_id: Identifier | None = Field(
         default=None, description="按本人原始数据 ID 精确匹配"
     )
@@ -45,6 +62,15 @@ class TaskQuery(BaseModel):
     updated_after: Timestamp | None = Field(
         default=None, description="最近状态变更时间严格晚于此时刻"
     )
+
+
+class TaskStatsQuery(_TaskFilter):
+    group_by: Literal["processor", "status"] | None = Field(
+        default=None, description="按处理器或状态分组；省略仅返回总数"
+    )
+
+
+class TaskQuery(_TaskFilter):
     sort_by: Literal["created_at", "updated_at"] = Field(
         default="created_at", description="按首次排队时间或最近状态变更时间排序"
     )
@@ -65,22 +91,21 @@ class TaskPage(BaseModel):
     next_cursor: str | None = Field(description="下一页游标；没有更多批次时为 null")
 
 
-def list_tasks(
-    db: Database,
-    user_id: int,
-    query: TaskQuery,
-    *,
-    fits: Callable[[TaskSummary, str | None], bool] | None = None,
-) -> TaskPage:
-    filters = query.model_dump(mode="json", exclude={"limit", "cursor"})
-    filters["status"] = sorted(set(query.status))
-    scope = json.dumps(
-        ["processing", str(db.instance_id), user_id, filters], sort_keys=True
-    ).encode()
-    params = query.model_dump(exclude={"cursor"})
-    params.update(user_id=user_id, take=query.limit + 1)
+def _filters(
+    conn: Connection[DictRow], user_id: int, query: _TaskFilter
+) -> tuple[list[LiteralString], Object]:
+    params = query.model_dump()
+    params["user_id"] = user_id
     where: list[LiteralString] = ["user_id = %(user_id)s"]
+    if query.ids:
+        where.append("id = ANY(%(ids)s)")
     if query.raw_data_id is not None:
+        # 仅显式按原件筛选时要求原件存在；全量历史不能因原件缺失而消失。
+        if not conn.execute(
+            "SELECT 1 FROM raw_data WHERE user_id=%s AND id=%s",
+            (user_id, query.raw_data_id),
+        ).fetchone():
+            raise ApiError(NOT_FOUND)
         where.append("raw_data_id = %(raw_data_id)s")
     if query.processor is not None:
         where.append("processor = %(processor)s")
@@ -93,18 +118,50 @@ def list_tasks(
     if query.updated_after is not None:
         where.append("updated_at > %(updated_after)s")
 
+    return where, params
+
+
+def task_stats(db: Database, user_id: int, query: TaskStatsQuery) -> Stats:
+    with db.connect() as conn:
+        where, params = _filters(conn, user_id, query)
+        return count_groups(conn, "processing_tasks", where, params, query.group_by)
+
+
+stats_router = APIRouter(tags=["处理任务"])
+
+
+@stats_router.get(
+    "/processing/stats",
+    summary="统计本人的处理批次",
+    responses=problem_responses(UNAUTHORIZED, NOT_FOUND, VALIDATION_ERROR),
+)
+def stats(
+    query: Annotated[TaskStatsQuery, Query()], db: ActiveDatabase, user: CurrentUser
+) -> Stats:
+    """与列表共用筛选，不接受分页或排序。可按处理器或状态计数，最多返回 100 组。"""
+    return task_stats(db, user.id, query)
+
+
+def list_tasks(
+    db: Database,
+    user_id: int,
+    query: TaskQuery,
+    *,
+    fits: Callable[[TaskSummary, str | None], bool] | None = None,
+) -> TaskPage:
+    filters = query.model_dump(mode="json", exclude={"limit", "cursor", "ids"})
+    filters["status"] = sorted(set(query.status))
+    # 保持未传 ids 时的历史游标作用域不变。
+    if query.ids:
+        filters["ids"] = sorted(set(map(str, query.ids)))
+    scope = json.dumps(
+        ["processing", str(db.instance_id), user_id, filters], sort_keys=True
+    ).encode()
     column = query.sort_by
     direction, op = ("ASC", ">") if query.order == "asc" else ("DESC", "<")
     with db.connect() as conn:
-        # 仅显式按原件筛选时要求原件存在；全量历史不能因原件缺失而消失。
-        if (
-            query.raw_data_id is not None
-            and not conn.execute(
-                "SELECT 1 FROM raw_data WHERE user_id=%s AND id=%s",
-                (user_id, query.raw_data_id),
-            ).fetchone()
-        ):
-            raise ApiError(NOT_FOUND)
+        where, params = _filters(conn, user_id, query)
+        params["take"] = query.limit + 1
         if query.cursor is not None:
             params["at"], params["id"] = decode_cursor(
                 db.cursor_key, scope, query.cursor

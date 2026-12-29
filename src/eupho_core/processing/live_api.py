@@ -1,7 +1,9 @@
 """dev0-3：本人处理历史与显式重处理。只在提交时依赖当前在线绑定。"""
 
 import asyncio
+import hashlib
 import hmac
+import json
 from collections.abc import Callable
 from typing import Annotated
 from uuid import UUID, uuid7
@@ -51,6 +53,33 @@ class ProcessingItem(BaseModel):
     policy_revision: Revision = Field(description="在线处理器目录中本次绑定的授权修订")
 
 
+class ReviewedItem(ProcessingItem):
+    processing_id: Identifier = Field(description="本组合预览时最新的历史批次")
+    history_revision: Revision = Field(description="预览时的处理历史校验值")
+
+
+def reviewed_history(
+    conn: Connection[DictRow], user: int, processor: str, raw_ids: list[UUID]
+) -> dict[UUID, DictRow]:
+    """仅保留有历史且无在途的组合；批次和领取次数只增不减，防止重试后再次失败仍命中旧预览。"""
+    rows = conn.execute(
+        """SELECT DISTINCT ON (raw_data_id) raw_data_id,id,status,processor_version,policy_revision,
+                  updated_at, count(*) OVER w AS batches, sum(attempts) OVER w AS attempts,
+                  max(updated_at) OVER w AS changed, bool_or(status IN ('queued','running')) OVER w AS busy
+           FROM processing_tasks WHERE user_id=%s AND processor=%s AND raw_data_id=ANY(%s)
+           WINDOW w AS (PARTITION BY raw_data_id)
+           ORDER BY raw_data_id,created_at DESC,id DESC""",
+        (user, processor, raw_ids),
+    )
+    return {row["raw_data_id"]: row for row in rows if not row["busy"]}
+
+
+def history_revision(row: DictRow) -> str:
+    return hashlib.sha256(
+        json.dumps(row, sort_keys=True, default=str).encode()
+    ).hexdigest()
+
+
 class RunRequest(ProcessingItem):
     retry_processing_id: Identifier | None = Field(
         description="null 创建新批次；否则只重试指定失败批次"
@@ -63,7 +92,7 @@ def _record_request(
     raw: RawData,
     revision: UUID,
     request: RunRequest,
-    only_unprocessed: bool,
+    batch_item: ProcessingItem | None,
 ) -> TaskDetail:
     """已锁定本人策略。回执与任务同事务写入，重发只查询当前状态。"""
     processor = run.processor
@@ -87,9 +116,17 @@ def _record_request(
             raise ApiError(CONFLICT)
         return project_task(previous)
 
-    # 同一账号和处理器的提交已由策略行锁串行化。先认领原回执，再排除所有版本和状态的历史。
-    if (
-        only_unprocessed
+    # 策略行锁串行化全部入口。原回执优先，否则只接受预览时确认的历史状态。
+    if isinstance(batch_item, ReviewedItem):
+        latest = reviewed_history(conn, raw.user_id, processor.id, [raw.id]).get(raw.id)
+        if (
+            latest is None
+            or latest["id"] != batch_item.processing_id
+            or history_revision(latest) != batch_item.history_revision
+        ):
+            raise ApiError(CONFLICT)
+    elif (
+        batch_item is not None
         and conn.execute(
             "SELECT 1 FROM processing_tasks WHERE user_id=%s AND raw_data_id=%s AND processor=%s LIMIT 1",
             (raw.user_id, raw.id, processor.id),
@@ -148,7 +185,7 @@ def _submit(
     candidate: DescribedProcessor,
     run: LiveRun,
     request: RunRequest,
-    only_unprocessed: bool,
+    batch_item: ProcessingItem | None,
 ) -> TaskDetail:
     processor = run.processor
     with db.connect() as conn:
@@ -178,7 +215,7 @@ def _submit(
             raise ApiError(MISMATCH)
         if not grants.permits(grants.decode(policy["approved_inputs"]), raw):
             raise ApiError(INPUT_DENIED)
-        task = _record_request(conn, run, raw, revision, request, only_unprocessed)
+        task = _record_request(conn, run, raw, revision, request, batch_item)
         if not run.active():
             raise ApiError(UNAVAILABLE)
         return task
@@ -190,7 +227,7 @@ async def submit_processing(
     lookup: Lookup,
     request: RunRequest,
     *,
-    only_unprocessed: bool = False,
+    batch_item: ProcessingItem | None = None,
 ) -> TaskDetail:
     # 目录只在事件循环读取一次。工作线程复查冻结的运行资格，绝不改投后继者。
     processor_id = request.processor
@@ -206,7 +243,7 @@ async def submit_processing(
     ):
         raise ApiError(UNAVAILABLE)
     return await asyncio.to_thread(
-        _submit, db, user, candidate, run, request, only_unprocessed
+        _submit, db, user, candidate, run, request, batch_item
     )
 
 

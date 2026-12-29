@@ -11,7 +11,7 @@ from uuid import UUID
 from psycopg.rows import DictRow
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-from .common import Timestamp
+from .common import Identifier, Timestamp
 from .database import Database
 from .http.errors import ApiError, ErrorDefinition
 from .raw_data.models import DataType
@@ -22,9 +22,14 @@ INVALID_CURSOR = ErrorDefinition("invalid-cursor", "分页游标无效", 422)
 INVALID_TIME_RANGE = ErrorDefinition("invalid-time-range", "查询起点必须早于终点", 422)
 
 
-class EventQuery(BaseModel):
+class EventFilter(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    ids: list[Identifier] = Field(
+        default_factory=list[Identifier],
+        max_length=100,
+        description="对象 ID；可重复传参，取并集，至多 100 项",
+    )
     type: list[DataType] = Field(
         default_factory=list, description="业务类型；重复传参取并集"
     )
@@ -37,6 +42,9 @@ class EventQuery(BaseModel):
     time_match: Literal["overlaps", "starts_in", "ends_in", "contained_in"] = Field(
         default="overlaps", description="时间段匹配方式；瞬时事件始终按发生时刻匹配"
     )
+
+
+class EventQuery(EventFilter):
     limit: int = Field(default=20, ge=1, le=100, description="每页最多返回的条数")
     cursor: str | None = Field(
         default=None, description="上一页返回的游标；首次查询省略"
@@ -53,13 +61,19 @@ def _event_scope(user_id: int, collection: Collection, query: EventQuery) -> byt
     # 保留原件与记录的既有签名输入。翻页可调整页长，类型并集与传参顺序无关。
     filters = query.model_dump(mode="json", exclude={"limit", "cursor"})
     filters["type"] = sorted(set(query.type))
-    # 未指定排除条件时，继续接受引入 exclude_type 之前签发的记录游标。
-    if excluded := filters.pop("exclude_type", None):
-        filters["exclude_type"] = sorted(set(excluded))
+    for key in ("exclude_type", "ids"):
+        if values := filters.pop(key, None):
+            filters[key] = sorted(set(values))
+    # 旧记录查询只接受标量 format 或 null，保持原游标有效。
+    if "format" in filters:
+        formats = sorted(set(filters["format"]))
+        filters["format"] = (
+            formats if len(formats) > 1 else (formats[0] if formats else None)
+        )
     return json.dumps([collection, user_id, filters], sort_keys=True).encode()
 
 
-def _sign(key: bytes, scope: bytes, position: bytes) -> str:
+def encode_position(key: bytes, scope: bytes, position: bytes) -> str:
     signature = hmac.digest(key, scope + b"\0" + position, "sha256")
     return urlsafe_b64encode(position + signature).decode()
 
@@ -67,17 +81,27 @@ def _sign(key: bytes, scope: bytes, position: bytes) -> str:
 def encode_cursor(key: bytes, scope: bytes, at: datetime, row_id: UUID) -> str:
     """游标只携带排序位置和签名；调用方提供绑定资源、账号与查询条件的作用域。"""
     position = f"{_TIME.validate_python(at).isoformat()},{row_id}".encode()
-    return _sign(key, scope, position)
+    return encode_position(key, scope, position)
 
 
-def decode_cursor(key: bytes, scope: bytes, cursor: str) -> tuple[datetime, UUID]:
-    if len(cursor) > 256 or not cursor.isascii():
+def decode_position(key: bytes, scope: bytes, cursor: str) -> bytes:
+    if len(cursor) > 384 or not cursor.isascii():
         raise ApiError(INVALID_CURSOR)
     try:
         position = urlsafe_b64decode(cursor)[:-32]
         # 比较完整编码，同时拒绝宽松 Base64 解码接受的别名、额外字符等。
-        if not hmac.compare_digest(cursor, _sign(key, scope, position)):
+        if not hmac.compare_digest(cursor, encode_position(key, scope, position)):
             raise ApiError(INVALID_CURSOR)
+        return position
+    except ValueError:
+        raise ApiError(INVALID_CURSOR) from None
+
+
+def decode_cursor(key: bytes, scope: bytes, cursor: str) -> tuple[datetime, UUID]:
+    if len(cursor) > 256:
+        raise ApiError(INVALID_CURSOR)
+    position = decode_position(key, scope, cursor)
+    try:
         timestamp, row_id = position.decode().split(",")
         return datetime.fromisoformat(timestamp), UUID(row_id)
     except ValueError:
@@ -103,6 +127,26 @@ _BOUNDS: dict[str, tuple[LiteralString, LiteralString]] = {
 }
 
 
+def event_conditions(
+    query: EventFilter, conditions: list[LiteralString]
+) -> list[LiteralString]:
+    if query.start is not None and query.end is not None and query.start >= query.end:
+        raise ApiError(INVALID_TIME_RANGE)
+
+    where: list[LiteralString] = ["user_id = %(user_id)s"]
+    if query.ids:
+        where.append("id = ANY(%(ids)s)")
+    if query.type:
+        where.append("type = ANY(%(type)s)")
+    where.extend(conditions)
+    lower, upper = _BOUNDS[query.time_match]
+    if query.start is not None:
+        where.append(lower)
+    if query.end is not None:
+        where.append(upper)
+    return where
+
+
 def event_page[Item](
     db: Database,
     user_id: int,
@@ -116,21 +160,9 @@ def event_page[Item](
 ) -> tuple[list[Item], str | None]:
     # 只有调用方提供的固定 SQL 片段参与拼接，所有参数值和账号均绑定执行。
     table = "raw_data" if collection == "raw-data" else "records"
-    if query.start is not None and query.end is not None and query.start >= query.end:
-        raise ApiError(INVALID_TIME_RANGE)
-
+    where = event_conditions(query, conditions)
     params = query.model_dump(exclude={"cursor"})
     params.update(user_id=user_id, take=query.limit + 1)
-    where: list[LiteralString] = ["user_id = %(user_id)s"]
-    if query.type:
-        where.append("type = ANY(%(type)s)")
-    where.extend(conditions)
-    lower, upper = _BOUNDS[query.time_match]
-    if query.start is not None:
-        where.append(lower)
-    if query.end is not None:
-        where.append(upper)
-
     direction, op = ("ASC", ">") if query.order == "asc" else ("DESC", "<")
     scope = _event_scope(user_id, collection, query)
     if query.cursor is not None:

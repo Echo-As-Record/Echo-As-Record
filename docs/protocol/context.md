@@ -1,4 +1,4 @@
-# Eupho Context 3.1：在业务调用中访问本人数据和处理任务
+# Eupho Context 3.2：在业务调用中访问本人数据和处理任务
 
 ## 按需访问 Core
 
@@ -7,7 +7,7 @@
 ```toml
 [[modules.requires]]
 service = "eupho.context"
-version = "3.1"
+version = "3.2"
 ```
 
 按[装配和授权示例](../guide/modules.md)核对双向服务许可和本人授权。Core 在交付 [call](app.md#一次业务调用) 前检查本次方法；缺少所需权限时不交付。只在应用顶层声明权限，不会让其他方法也收到 `user_context`。不要用 `subject` 或客户端参数替代这个临时句柄。
@@ -19,16 +19,44 @@ version = "3.1"
 | 方法 | 还需传入 | 本方法所需权限 | 返回 |
 |---|---|---|---|
 | `read_records` | `filter` | `records.read` | [记录列表](#调用-read_records)，去除 `user_id` |
+| `get_record` | `record_id` | `records.read` | 本人当前记录，去除 `user_id` |
+| `update_record` | `record_id`、`base_revision`、`changes`、`confirmed` | `records.read`、`records.update` | 修改后的完整记录，去除 `user_id` |
+| `delete_record` | `record_id`、`base_revision`、`confirmed` | `records.delete` | 成功返回 `{}` |
+| `read_record_types`、`read_record_formats` | 可选 `filter` | `records.read` | 本人[类型或格式目录](../api/records.md#类型和格式目录) |
+| `get_record_format` | `format` | `records.read` | `{format, schema, template}`，限本人记录使用中的格式 |
+| `record_stats` | `filter` | `records.read` | 本人记录统计 |
 | `read_raw_data` | `filter` | `raw_data.read_metadata` | [原件元数据](../api/raw-data.md)列表，去除 `user_id` |
 | `get_raw_data` | `raw_data_id` | `raw_data.read_metadata` | 单份本人原件的同一元数据，不含文件内容 |
+| `open_raw_data` | `request` | `raw_data.read_content` | 通过 [Pipe 读取原件](raw-files.md)或指定的字节范围，返回该段回执 |
+| `put_raw_data` | `request` | `raw_data.create` | 通过 [Pipe 上传原件](raw-files.md#用户确认后上传)，返回保存回执 |
+| `raw_data_stats` | `filter` | `raw_data.read_metadata` | 本人原件统计 |
 | `read_processors` | 可选 `filter` | `processing.read` | 当前[在线目录](../api/modules.md#处理器声明与输入确认)中的处理器，含 `policy_revision` 和 `granted_inputs`，不含 App 或设置值 |
 | `read_processing` | `filter` | `processing.read` | [本人处理历史](../api/tasks.md)，含 `partial` 摘要，处理器离线仍可查 |
 | `get_processing` | `processing_id` | `processing.read` | 批次详情；部分成功含 `partial.gaps` |
+| `processing_stats` | `filter` | `processing.read` | 本人批次统计 |
 | `submit_processing` | `request` | `processing.submit` | 单项新建或重试，返回该请求的批次详情，不授予查询其他历史的权限 |
-| `preview_processing_batch` | `request` | `processing.read`、`raw_data.read_metadata` | 本人尚无处理历史的候选清单，可能发现从未产生记录或任务的原件 |
+| `preview_processing_batch` | `request` | `processing.read`、`raw_data.read_metadata` | 补处理、重试或重处理的候选清单，可能发现从未产生记录或任务的原件 |
 | `submit_processing_batch` | `request` | `processing.read`、`raw_data.read_metadata`、`processing.submit` | 按清单顺序返回逐项受理结果 |
 
 列表使用 `filter: {}` 表示不筛选，返回 `{items, next_cursor}`。原件和处理历史的筛选、排序与各自 HTTP 列表相同，重复参数改为数组（如 `"status":["queued","running"]`）。处理器目录仅支持 `limit` 和 `cursor`，按模块 ID 升序，游标表示上次读到的 ID，不是授权或快照。所有列表 `limit` 默认 20、范围 1–100，共用下述 768 KiB 分页规则。
+
+记录、原件、任务的列表及[统计](../api/README.md#统计)都可以传 `filter.ids` 数组（最多 100 个 UUIDv7）；记录的 `filter.format` 可传单个格式或格式数组。空数组表示不限，其他条件仍生效。统计只接受筛选字段和可选的 `group_by`，返回 `{total, group_by, groups, truncated}`。例如 `processing_stats` 的 `filter` 可为 `{"status":["queued","running"],"group_by":"status"}`。类型和格式目录仅接受 `limit` 和 `cursor`。
+
+## 用户修改与删除记录
+
+先读取单条当前记录，向用户展示所选对象。仅在用户主动修改并确认后调用 `update_record`，或明确确认不可恢复的删除后调用 `delete_record`。`confirmed` 必须是布尔值 `true`；这是应用对本次操作意图的声明，不能代替交互确认。禁止将模型输出、同步或后台计算自动标为用户陈述。与 [HTTP 修改](../api/records.md#用户修改与删除)共用修订检查、字段校验和结构化正文生成。修改会返回完整记录，所以还需读取许可；删除不返回原内容。示例：
+
+```json
+{
+  "user_context": "synthetic-only",
+  "record_id": "019b0000-0000-7000-8000-000000000001",
+  "base_revision": "019b0000-0000-7000-8000-000000000002",
+  "confirmed": true,
+  "changes": {"content": "用户核对后的合成文本。"}
+}
+```
+
+删除不传 `changes`。不存在、已删除或不属于本人时为 `not-found`。`record-conflict` 表示所见修订已变化；保留草稿、重读并重新确认，不能自动换修订重试。写入超时先读回；修改、删除都不改来源原件。
 
 ## 确认后发起处理
 
@@ -41,7 +69,7 @@ version = "3.1"
 }
 ```
 
-先展示本批原件、处理器和实际组合数。用户明确确认后，**用新的 `call` 和新句柄**调用 `submit_processing_batch`，`request` 只带原 `items` 与 `preview_token`。清单校验值防止内容被替换，不是用户点击的证明；应用负责交互确认，Core 对每项重新检查应用资格和处理器授权。不要在打开页面、授权、断线重连或刷新时自动提交。已经入队的任务由处理器独立执行，不等待完成，也不因关闭页面自动取消。
+先展示本批原件、处理器和实际组合数。用户明确确认后，**用新的 `call` 和新句柄**调用 `submit_processing_batch`，默认补处理的 `request` 只带原 `items` 与 `preview_token`。对于[批量重试与重处理](../api/tasks.md#批量重试与重处理)，按 HTTP 契约在预览请求明确指定 `mode` 与所选 ID，在提交请求同时提供 `mode`、完整 `items`、`preview_token`、`confirmed: true` 和 `confirmed_count`。清单校验值防止内容被替换，不是用户点击的证明；应用负责交互确认，Core 对每项重新检查应用资格和处理器授权。不要在打开页面、授权、断线重连或刷新时自动提交。已经入队的任务由处理器独立执行，不等待完成，也不因关闭页面自动取消。
 
 无效参数为 `invalid-input`，旧 `read_records` 保持原有错误语义。其他方法的业务拒绝采用 HTTP 问题类型末段，如 `not-found`、`invalid-cursor`、`invalid-time-range`、`processor-policy-conflict`、`processing-conflict`、`processor-disabled`、`processor-input-denied`、`processor-mismatch`、`service-unavailable`；批量项的 `error` 不等于整次 RPC 失败。会话或资格失效时停止，不交付迟到结果。超时、撤权或中途失败后可能已有提交，先查询历史；仅在确认仍可重发时复用完整原请求和原请求 ID，不能以新 ID 自动重发。
 
@@ -79,6 +107,10 @@ version = "3.1"
 
 ## 版本和回退
 
-Core 0.18.0 提供 `eupho.context` 3.1。Tenon 以同主版本、足够的次版本匹配，[原有 Records](../modules/app.md) 可继续声明最低 3.0，绑定实际版本为 3.1；不要硬编码只接受完全相等的版本号。新方法必须声明最低 3.1。升级不向应用自动添加权限；原来已明确授予 `raw_data.read_metadata` 的方法可实际访问元数据，升级前应复核已有授权。
+Core 0.19.0 提供 `eupho.context` 3.2。Tenon 按相同主版本和足够的次版本匹配，最低 3.0、3.1 的应用可以继续使用原有能力，绑定实际版本为 3.2。按所用能力声明最低版本，不硬编码完全相等的版本号：
 
-先升级 Core 和客户端权限展示，再启用需要新能力的应用。回退旧 Core 前应在新版本停用并撤销使用新增权限的应用授权，核对未决任务，换回兼容的应用包；旧版不能解释新增的权限值，不能直接带这些授权降级。Core 的存储仍为 v3，无需手工迁移。使用临时账号分别验证旧 `read_records`、新回调、缺权拒绝与撤权，见[宿主验收](../verification.md#复现)。
+- 3.0：`read_records`。早期实现的页长和排除筛选限制见上文。
+- 3.1：原件元数据、处理器目录、任务查询与提交、默认批量补处理。
+- 3.2：单条记录读取与编辑删除、记录目录与格式定义、原件内容读取与上传、统计、`ids` 和多格式筛选、批量 `retry` 和 `reprocess`。
+
+先升级 Core 和宿主的[动态权限展示](../api/modules.md#动态应用权限说明)，再启用需要新能力的应用。新增权限不自动授予；`raw_data.read_content` 曾为预留声明，原先已明确授予该项的应用可实际读取原件，升级前须复核已有授权。回退旧 Core 前在新版本撤销使用新增权限的应用授权，核对未决任务，换回兼容的应用包。存储仍为 v3，无需手工迁移。用临时账号验证旧应用读取、新回调、缺权与撤权，见[宿主验收](../verification.md#复现)。

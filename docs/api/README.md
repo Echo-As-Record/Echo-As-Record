@@ -1,6 +1,6 @@
 # HTTP API 接入与通用约定
 
-适用于 Eupho 服务端、手机端和 Eupho Desktop。Core `0.18.0` 使用开发协议 `dev0-3`，默认只提供该版本。Eupho 存储从 v1 或 v2 升级至 v3 不改变已有实例的身份。**重建后必须按[新实例](compatibility.md#切换到新实例)核对，不能因地址或协议相同而沿用原账号绑定。** 本文不代表现网部署版本；切换前须完成[两端验收](compatibility.md#desktop-与-phone-验收门槛)并另获批准。
+适用于 Eupho 服务端、手机端和 Eupho Desktop。Core `0.19.0` 使用开发协议 `dev0-3`，默认只提供该版本。Eupho 存储从 v1 或 v2 升级至 v3 不改变已有实例的身份。**重建后必须按[新实例](compatibility.md#切换到新实例)核对，不能因地址或协议相同而沿用原账号绑定。** 本文不代表现网部署版本；切换前须完成[两端验收](compatibility.md#desktop-与-phone-验收门槛)并另获批准。
 
 **查接口时**，先用 `GET /info` 核对实例、模式和版本，再查看目标实例的 `/openapi.json`（交互文档 `/docs`，只读视图 `/redoc`）。实际挂载的方法、路径、字段、必填项和响应模型以该实例的 [OpenAPI](../CONTRIBUTING.md#查阅-api) 为准。**实现客户端时**，还须遵守下列页面中的账号隔离、回执核对、重试、授权和草稿保留规则；这些行为不能仅从字段类型推断。示例使用合成数据，不表示目标实例已有相应模块、账号或授权。
 
@@ -118,6 +118,26 @@
 - **过滤**：不同字段取交集；支持多值的字段用重复参数取并集，如 `type=audio&type=image`。实际可选值以对应接口为准。
 - **翻页**：响应只含 `items` 和 `next_cursor`，默认不返回总数。空结果为 `{"items": [], "next_cursor": null}`。以 `next_cursor` 为 `null` 判断结束，不能根据本页条数判断。
 - **重新查询**：改变排序或过滤条件后从头查询。服务端校验游标适用范围和权限，拒绝无效游标，不静默回到首页。分页可能遗漏翻页期间补传的记录，不能用来保证增量同步。
+
+记录、原件和处理任务列表都接受 `ids`（各自的对象 ID）。HTTP 用重复参数 `ids=…&ids=…`，应用用 UUIDv7 字符串数组，最多 100 项。省略或空数组表示不限；按集合过滤，同一对象只返回一次，按列表规则排序，不按输入顺序。不存在或不属于本人的 ID 不返回占位项。与其他筛选条件取交集；换页时调整顺序或重复值不会改变集合。
+
+### 统计
+
+以下 `GET` 接口需要当前账号，路径省略 `/api/dev0-3`。使用与对应列表相同的筛选条件，不传 `cursor`、`limit`、`sort_by`、`order`。`group_by` 一次选一列，省略时只计总数。
+
+| 路径 | 可选 `group_by` |
+|---|---|
+| `/records/stats` | `type`、`format`、`producer`、`evidence` |
+| `/raw-data/stats` | `type`、`format`、`source_type`、`media_type` |
+| `/processing/stats` | `processor`、`status` |
+
+例如 `GET /api/dev0-3/records/stats?exclude_type=base&group_by=type`：
+
+```json
+{"total":12,"group_by":"type","groups":[{"key":"reading","count":12}],"truncated":false}
+```
+
+`total` 是本次查询的完整计数，空结果为 0；没有分组时 `group_by` 为 `null`、`groups` 为空。分组按数量倒序，同数按键升序（无值的 `null` 排最后），超过 100 组仅列前 100 组并标记 `truncated=true`。统计原件、记录、批次各按相应对象计数，不能互相替代。统计与随后发起的列表读取不共享快照。
 
 ### 时间范围匹配
 

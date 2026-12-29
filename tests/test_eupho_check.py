@@ -129,11 +129,11 @@ class ModuleCheckerTests(TestCase):
                 }
             ],
         }
-        for minimum in ("3.0", "3.1"):
+        for minimum in ("3.0", "3.1", "3.2"):
             dependency["version"] = minimum
             (target,) = check.targets(manifest)
             self.assertEqual(target.context, "eupho.context")
-        for minimum in ("2.0", "3.2"):
+        for minimum in ("2.0", "3.3"):
             dependency["version"] = minimum
             with self.subTest(minimum=minimum), self.assertRaises(ValueError):
                 check.targets(manifest)
