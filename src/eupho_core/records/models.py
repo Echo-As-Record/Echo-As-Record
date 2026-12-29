@@ -96,6 +96,10 @@ class RecordEdit(BaseModel):
 
 
 class RecordQuery(EventQuery):
+    exclude_type: list[DataType] = Field(
+        default_factory=list,
+        description="排除这些记录类型；可重复，优先于 type，例如 base",
+    )
     raw_data_id: Identifier | None = Field(
         default=None, description="按来源原始数据 ID 查询"
     )

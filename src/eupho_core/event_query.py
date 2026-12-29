@@ -3,6 +3,7 @@
 import hmac
 import json
 from base64 import urlsafe_b64decode, urlsafe_b64encode
+from collections.abc import Callable
 from datetime import datetime
 from typing import Literal, LiteralString
 from uuid import UUID
@@ -52,6 +53,9 @@ def _event_scope(user_id: int, collection: Collection, query: EventQuery) -> byt
     # 保留原件与记录的既有签名输入。翻页可调整页长，类型并集与传参顺序无关。
     filters = query.model_dump(mode="json", exclude={"limit", "cursor"})
     filters["type"] = sorted(set(query.type))
+    # 未指定排除条件时，继续接受引入 exclude_type 之前签发的记录游标。
+    if excluded := filters.pop("exclude_type", None):
+        filters["exclude_type"] = sorted(set(excluded))
     return json.dumps([collection, user_id, filters], sort_keys=True).encode()
 
 
@@ -99,7 +103,7 @@ _BOUNDS: dict[str, tuple[LiteralString, LiteralString]] = {
 }
 
 
-def event_page(
+def event_page[Item](
     db: Database,
     user_id: int,
     query: EventQuery,
@@ -107,7 +111,9 @@ def event_page(
     collection: Collection,
     column: Literal["started_at", "uploaded_at", "updated_at", "created_at"],
     conditions: list[LiteralString],
-) -> tuple[list[DictRow], str | None]:
+    parse: Callable[[DictRow], Item],
+    fits: Callable[[Item, str | None], bool] | None = None,
+) -> tuple[list[Item], str | None]:
     # 只有调用方提供的固定 SQL 片段参与拼接，所有参数值和账号均绑定执行。
     table = "raw_data" if collection == "raw-data" else "records"
     if query.start is not None and query.end is not None and query.start >= query.end:
@@ -134,11 +140,20 @@ def event_page(
         f"SELECT * FROM {table} WHERE {' AND '.join(where)} "
         f"ORDER BY {column} {direction}, id {direction} LIMIT %(take)s"
     )
-    with db.connect() as conn:
-        rows = conn.execute(statement, params).fetchall()
-
+    items: list[Item] = []
     cursor = None
-    if len(rows) > query.limit:
-        last = rows[query.limit - 1]
-        cursor = encode_cursor(db.cursor_key, scope, last[column], last["id"])
-    return rows[: query.limit], cursor
+    with db.connect() as conn:
+        # 普通 SELECT 的 rowcount 包含多取的一条。按需解码，避免为短页展开全部 JSON。
+        rows = conn.execute(statement, params)
+        for index, row in enumerate(rows, start=1):
+            item = parse(row)
+            after = None
+            if index < rows.rowcount and (fits is not None or index == query.limit):
+                after = encode_cursor(db.cursor_key, scope, row[column], row["id"])
+            if fits is not None and not fits(item, after):
+                break
+            items.append(item)
+            cursor = after
+            if index == query.limit:
+                break
+    return items, cursor

@@ -157,16 +157,16 @@ class RawQueryTest(unittest.TestCase):
 
     def test_cursor_scope_and_tampering(self) -> None:
         db = MagicMock(cursor_key=b"synthetic")
-        rows = (
-            db.connect.return_value.__enter__.return_value.execute.return_value.fetchall
-        )
-        rows.return_value = [_ROW, _ROW]
+        rows = db.connect.return_value.__enter__.return_value.execute.return_value
+        rows.__iter__.return_value = [_ROW, _ROW]
+        rows.rowcount = 2
         page = list_raw_data(db, 1, RawQuery(type=["imu", "audio"], limit=1))
         self.assertEqual(len(page.items), 1)
         cursor = page.next_cursor
         assert cursor is not None
         query = RawQuery(type=["audio", "imu", "imu"], cursor=cursor)
-        rows.return_value = []
+        rows.__iter__.return_value = []
+        rows.rowcount = 0
         self.assertIsNone(list_raw_data(db, 1, query).next_cursor)
         db.connect.reset_mock()
         for user_id, change in (

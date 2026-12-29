@@ -27,14 +27,13 @@ def list_raw_data(db: Database, user_id: int, query: RawQuery) -> RawPage:
         where.append("source_id = %(source_id)s")
     if query.capture_device_id is not None:
         where.append("capture_device_id = %(capture_device_id)s")
-    rows, cursor = event_page(
+    items, cursor = event_page(
         db,
         user_id,
         query,
         collection="raw-data",
         column=query.sort_by,
         conditions=where,
+        parse=RawData.model_validate,
     )
-    return RawPage(
-        items=[RawData.model_validate(row) for row in rows], next_cursor=cursor
-    )
+    return RawPage(items=items, next_cursor=cursor)

@@ -26,26 +26,50 @@ from ..modules.bundles import APP_VERSION
 from ..modules.catalog import AppDirectory, Entry
 from ..modules.description import Application
 from ..modules.models import AppCall, AppFailure, Missing, Needs, Object, Permission
-from ..records.models import RecordQuery
+from ..records.models import Record, RecordQuery
 from ..records.storage import list_records
 from .payload import validate_json
 from .transfer import Attachment, FileInfo, offer, receive
 
+_RECORD_PAGE_BYTES = 768 * 1024
+
+
+def _compact(body: Object) -> bytes:
+    return json.dumps(
+        body, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+    ).encode()
+
 
 def _encoded_body(body: Object) -> bytes:
     # 网关预检的是业务对象而非完整的 RPC 帧。沿用原有的大小预算和敏感句柄检查。
-    data = (
-        json.dumps(
-            {"jsonrpc": "2.0", **body},
-            ensure_ascii=False,
-            allow_nan=False,
-            separators=(",", ":"),
-        ).encode()
-        + b"\n"
-    )
+    data = _compact({"jsonrpc": "2.0", **body}) + b"\n"
     if len(data) > LIMIT:
         raise ValueError("oversized RPC body")
     return data
+
+
+def read_record_page(db: Database, user: int, query: RecordQuery) -> Object:
+    """在工作线程按应用可见字段计算整页大小，避免反复编码整个前缀。"""
+    used = 0
+
+    def fits(record: Record, cursor: str | None) -> bool:
+        nonlocal used
+        item = record.model_dump(mode="json", exclude={"user_id"})
+        # 只编码一次每条记录；另计数组中的逗号和本次实际游标（末页为 null）。
+        try:
+            size = len(_compact(item)) + (1 if used else 0)
+        except ValueError:
+            raise Rejected("input-too-large") from None
+        envelope = _encoded_body({"items": [], "next_cursor": cursor})
+        if used + size + len(envelope) > _RECORD_PAGE_BYTES:
+            if not used:
+                raise Rejected("input-too-large")
+            return False
+        used += size
+        return True
+
+    page = list_records(db, user, query, fits=fits)
+    return page.model_dump(mode="json", exclude={"items": {"__all__": {"user_id"}}})
 
 
 NOT_EXPORTED = ErrorDefinition("method-not-exported", "目标应用未导出该服务方法", 404)
@@ -317,11 +341,9 @@ class Gateway:
             query = RecordQuery.model_validate(args["filter"])
         except ValueError, ApiError:
             raise Rejected("invalid-input") from None
-        if query.limit > 20:
-            raise Rejected("invalid-input")
         await self._authorize(handle, ctx, instance)
         try:
-            records = await asyncio.to_thread(list_records, self.db, ctx.user, query)
+            result = await asyncio.to_thread(read_record_page, self.db, ctx.user, query)
         except ApiError:
             raise Rejected("invalid-input") from None
         try:
@@ -330,13 +352,4 @@ class Gateway:
             raise Rejected("permission-denied") from None
         if not self._live(handle, ctx):
             raise Rejected("permission-denied")
-        result = records.model_dump(
-            mode="json", exclude={"items": {"__all__": {"user_id"}}}
-        )
-        try:
-            size = len(_encoded_body(result))
-        except ValueError:
-            raise Rejected("input-too-large") from None
-        if size > 768 * 1024:
-            raise Rejected("input-too-large")
         return result

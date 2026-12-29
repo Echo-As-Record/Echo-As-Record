@@ -27,6 +27,16 @@ class RecordContractTest(TestCase):
         self.assertEqual(record["properties"]["user_id"]["maximum"], 2**63 - 1)
         self.assertEqual(set(record["required"]), set(record["properties"]))
         self.assertEqual(set(schema["paths"][ROOT]), {"get"})
+
+        def parameters(path: str) -> dict[str, str]:
+            return {
+                p["name"]: p["schema"]["type"]
+                for p in schema["paths"][path]["get"]["parameters"]
+                if p["name"] == "exclude_type"
+            }
+
+        self.assertEqual(parameters(ROOT), {"exclude_type": "array"})
+        self.assertNotIn("exclude_type", parameters(RAW))
         paths = schema["paths"][ROOT + "/{record_id}"]
         self.assertEqual(set(paths), {"get", "patch", "delete"})
         for name, operation in paths.items():
@@ -239,6 +249,7 @@ class RecordApiTest(UploadCase):
             {"end": start, "start": start},
             {"user_id": "1"},
             {"limit": "101"},
+            {"exclude_type": "INVALID"},
             {"sort_by": "uploaded_at"},
         ):
             self.assertEqual(self.page(**invalid).status_code, 422)
@@ -263,6 +274,7 @@ class RecordApiTest(UploadCase):
         for changed in (
             {"order": "asc"},
             {"type": "base"},
+            {"exclude_type": "base"},
             {"updated_after": start},
             {"producer": "other"},
         ):
@@ -278,6 +290,49 @@ class RecordApiTest(UploadCase):
             self.client.get(ROOT, headers=other, params={"cursor": cursor}).status_code,
             422,
         )
+
+    def test_exclude_types_before_paging_and_bind_set_to_cursor(self) -> None:
+        self.put(self.data).raise_for_status()
+        # 基础记录排在最前面；若先分页后过滤，第一页将为空。
+        with self.db.connect() as conn:
+            for kind in ("reading", "note", "reading"):
+                conn.execute(
+                    """INSERT INTO records(user_id,id,raw_data_id,producer,producer_version,
+                       processing_id,started_at,revision,type,evidence,content)
+                       VALUES (1,%s,%s,'demo.source.main','1',%s,'2026-01-01Z',%s,%s,'computed','x')""",
+                    (uuid7(), self.data["id"], uuid7(), uuid7(), kind),
+                )
+        visible = self.page(exclude_type="base").raise_for_status().json()["items"]
+        self.assertEqual([r["type"] for r in visible], ["reading", "note", "reading"])
+        self.assertEqual(
+            self.page(type="base", exclude_type="base").json(),
+            {"items": [], "next_cursor": None},
+        )
+        first = (
+            self.client.get(
+                ROOT + "?exclude_type=base&exclude_type=note&limit=1",
+                headers=self.headers,
+            )
+            .raise_for_status()
+            .json()
+        )
+        self.assertEqual(first["items"], visible[:1])
+        cursor = first["next_cursor"]
+        self.assertIsNotNone(cursor)
+        self.assertEqual(self.page(cursor=cursor, exclude_type="base").status_code, 422)
+        last = (
+            self.client.get(
+                ROOT,
+                headers=self.headers,
+                params={
+                    "exclude_type": ["note", "base", "note"],
+                    "cursor": cursor,
+                },
+            )
+            .raise_for_status()
+            .json()
+        )
+        self.assertEqual(last, {"items": visible[2:], "next_cursor": None})
 
     def test_registered_format_edit_preserves_source_and_other_batches(self) -> None:
         self.put(self.data).raise_for_status()
