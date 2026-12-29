@@ -1,6 +1,6 @@
 """应用公开目录和调用信封。客户端不能指定用户、模块运行实例或绑定。"""
 
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, Literal, Self, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -9,12 +9,15 @@ from ..gateway.payload import validate_json
 Object = dict[str, Any]
 Permission = Literal[
     "records.read",
+    "processing.read",
+    "processing.submit",
     "raw_data.read_metadata",
     "raw_data.read_content",
     "model.invoke",
     "data.egress",
     "background.run",
 ]
+PERMISSION_COUNT = len(get_args(Permission))
 Variant = Literal["default", "desktop", "phone"]
 Segment = r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*"
 ModuleName = Annotated[
@@ -115,7 +118,7 @@ class AccessChange(StrictModel):
     )
     enabled: bool = Field(description="启用不自动授权。停用时仅可保留或缩减已有授权")
     granted_permissions: list[Permission] = Field(
-        max_length=6, description="完整授予集合，不是增量"
+        max_length=PERMISSION_COUNT, description="完整授予集合，不是增量"
     )
     granted_scope_ids: list[ScopeID] = Field(
         default_factory=list, max_length=32, description="完整外发范围；省略等于清空"

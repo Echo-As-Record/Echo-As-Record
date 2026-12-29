@@ -11,6 +11,21 @@ from pathlib import Path
 
 from tenon_sdk import Frame, Pipe, ServiceError, Session
 
+CONTEXT_31 = {
+    "read_processors": ["processing.read"],
+    "read_processing": ["processing.read"],
+    "get_processing": ["processing.read"],
+    "read_raw_data": ["raw_data.read_metadata"],
+    "get_raw_data": ["raw_data.read_metadata"],
+    "submit_processing": ["processing.submit"],
+    "preview_processing_batch": ["processing.read", "raw_data.read_metadata"],
+    "submit_processing_batch": [
+        "processing.read",
+        "raw_data.read_metadata",
+        "processing.submit",
+    ],
+}
+
 
 def bundle() -> bytes:
     raw = io.BytesIO()
@@ -44,7 +59,13 @@ async def main() -> None:
     peer = await Session.stdio()
     manifest = tomllib.loads(Path("package.toml").read_text())
     module = f"lab.{manifest['package']['id']}.main"
+    minimum = manifest["modules"][0]["requires"][0]["version"]
     app = description()
+    if minimum == "3.1":
+        requested = {p for permissions in CONTEXT_31.values() for p in permissions}
+        app["requested_permissions"].extend(sorted(requested))
+        for method, permissions in CONTEXT_31.items():
+            app["exports"][method] = {"permissions": permissions}
     writers: set[asyncio.Task[None]] = set()
 
     async def start(config: Frame) -> None:
@@ -58,7 +79,7 @@ async def main() -> None:
                 pass
 
     async def invoke(i: int, params: Frame) -> Frame:
-        binding = peer.select("eupho.context", "eupho.core.main", "3.0")
+        binding = peer.select("eupho.context", "eupho.core.main", minimum)
         envelope = params["arguments"]
         if (
             not binding
@@ -120,9 +141,17 @@ async def main() -> None:
                 "file": {"media_type": mime, **metadata(content)},
             }
         fields = {"input", "subject", "method"}
-        if method in ("scan", "defer"):
+        if app["exports"][method].get("permissions"):
             fields.add("user_context")
         assert set(envelope) == fields
+        if method in CONTEXT_31:
+            result = await peer.call(
+                binding,
+                method,
+                args | {"user_context": envelope["user_context"]},
+                parent=i,
+            )
+            return {"status": 200, "body": result}
         if method == "mark":
             marker.write_text(args["request_id"])
             return {"status": 200, "body": {"echo": args}}

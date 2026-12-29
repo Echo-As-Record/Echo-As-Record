@@ -48,6 +48,12 @@ class RequestLimits:
             f"{self.prefix}/records/"
         ):
             limit = 512 * 1024
+        elif (
+            scope["method"] == "POST"
+            and scope["path"] == f"{API_PREFIX}/processing/batch"
+        ):
+            # 一份确认清单最多含 100 个独立请求。
+            limit = 64 * 1024
         elif scope["method"] == "POST" and scope["path"] == f"{self.prefix}/app-calls":
             limit = MAX_METADATA
             if (

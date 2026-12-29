@@ -74,7 +74,7 @@ class ModuleCheckerTests(TestCase):
                     }
                 )
 
-    def test_app_and_processor_require_pipe_and_distinct_contexts(self) -> None:
+    def test_processor_requires_pipe_and_supported_task_context(self) -> None:
         for minimum in ("4.0", "4.1"):
             (target,) = check.targets(
                 {
@@ -115,24 +115,28 @@ class ModuleCheckerTests(TestCase):
                         ],
                     }
                 )
-        self.assertEqual(
-            check.targets(
+
+    def test_app_context_minimum(self) -> None:
+        dependency = {"service": "eupho.context", "version": "3.0"}
+        manifest = {
+            "package": {"namespace": "lab", "id": "test"},
+            "modules": [
                 {
-                    "package": {"namespace": "lab", "id": "test"},
-                    "modules": [
-                        {
-                            "id": "main",
-                            "pipe": True,
-                            "provides": {"eupho.app": ["3.0"]},
-                            "requires": [
-                                {"service": "eupho.context", "version": "3.0"}
-                            ],
-                        }
-                    ],
+                    "id": "main",
+                    "pipe": True,
+                    "provides": {"eupho.app": ["3.0"]},
+                    "requires": [dependency],
                 }
-            )[0].context,
-            "eupho.context",
-        )
+            ],
+        }
+        for minimum in ("3.0", "3.1"):
+            dependency["version"] = minimum
+            (target,) = check.targets(manifest)
+            self.assertEqual(target.context, "eupho.context")
+        for minimum in ("2.0", "3.2"):
+            dependency["version"] = minimum
+            with self.subTest(minimum=minimum), self.assertRaises(ValueError):
+                check.targets(manifest)
 
     def test_source_startup_budget_is_per_module(self) -> None:
         app = {"pipe": True, "provides": {"eupho.app": ["3.0"]}}

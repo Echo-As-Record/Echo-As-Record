@@ -12,7 +12,8 @@ from fastapi.testclient import TestClient
 from tenon_sdk import Binding
 
 from src.eupho_core.database import Database
-from src.eupho_core.gateway.calls import Gateway, read_record_page
+from src.eupho_core.gateway.calls import Gateway
+from src.eupho_core.gateway.context import read_record_page
 from src.eupho_core.gateway.payload import validate_json
 from src.eupho_core.http.errors import ApiError
 from src.eupho_core.modules.access import Access, admit, change_policy, policy
@@ -429,7 +430,7 @@ class DiscoveryTest(IsolatedAsyncioTestCase):
         self.assertEqual(self.admit.call_args.args[1].binding.id, "bound")
 
 
-class ModuleTest(UploadCase):
+class AppCase(UploadCase):
     def setUp(self) -> None:
         super().setUp()
 
@@ -519,6 +520,8 @@ class ModuleTest(UploadCase):
             assert row
             return row["token_hash"]
 
+
+class ModuleTest(AppCase):
     def test_settings_precede_activation_and_are_frozen_per_call(self) -> None:
         path = f"/api/dev0-3/users/me/module-settings/{NAME}"
         plain = self.entry()
@@ -992,11 +995,9 @@ class ModuleTest(UploadCase):
             )
             # 恰好一条连同游标能放下；少一字节不能返回空页或跳过它。
             single = await read(limit=1)
-            with patch("src.eupho_core.gateway.calls._RECORD_PAGE_BYTES", size(single)):
+            with patch("src.eupho_core.gateway.context.PAGE_BYTES", size(single)):
                 self.assertEqual(await read(limit=100), single)
-            with patch(
-                "src.eupho_core.gateway.calls._RECORD_PAGE_BYTES", size(single) - 1
-            ):
+            with patch("src.eupho_core.gateway.context.PAGE_BYTES", size(single) - 1):
                 with self.assertRaises(Rejected) as exc:
                     await read(limit=100)
                 self.assertEqual(exc.exception.kind, "input-too-large")
@@ -1099,7 +1100,7 @@ class ModuleTest(UploadCase):
 
             # 已经准入的读取仍返回；下一次访问需要重新获准。
             with patch(
-                "src.eupho_core.gateway.calls.read_record_page",
+                "src.eupho_core.gateway.context.read_record_page",
                 side_effect=read_and_revoke,
             ):
                 self.assertEqual((await self.gateway.callback(seen))["items"], [row])
@@ -1138,7 +1139,8 @@ class ModuleTest(UploadCase):
 
         self.transport.side_effect = invoke
         with patch(
-            "src.eupho_core.gateway.calls.read_record_page", side_effect=read_and_logout
+            "src.eupho_core.gateway.context.read_record_page",
+            side_effect=read_and_logout,
         ) as read:
             reply = self.client.post(
                 CALL,

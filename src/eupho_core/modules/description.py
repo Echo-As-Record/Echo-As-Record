@@ -9,7 +9,15 @@ from pydantic import Field
 from tenon_sdk import Binding
 
 from ..gateway.payload import validate_json
-from .models import Frontend, Method, Needs, Permission, Scope, Variant
+from .models import (
+    PERMISSION_COUNT,
+    Frontend,
+    Method,
+    Needs,
+    Permission,
+    Scope,
+    Variant,
+)
 from .settings import WithSettings
 
 
@@ -17,7 +25,7 @@ class AppDescription(WithSettings):
     frontend: dict[Variant, Frontend] = Field(min_length=1, max_length=3)
     exports: dict[Method, Needs] = Field(max_length=32)
     requested_permissions: list[Permission] = Field(
-        default_factory=list[Permission], max_length=6
+        default_factory=list[Permission], max_length=PERMISSION_COUNT
     )
     egress_scopes: list[Scope] = Field(default_factory=list[Scope], max_length=32)
 
