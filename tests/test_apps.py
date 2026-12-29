@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from tenon_sdk import Binding
 
 from src.eupho_core.database import Database
-from src.eupho_core.gateway.calls import Gateway
+from src.eupho_core.gateway.calls import Gateway, read_record_page
 from src.eupho_core.gateway.payload import validate_json
 from src.eupho_core.http.errors import ApiError
 from src.eupho_core.modules.access import Access, admit, change_policy, policy
@@ -23,7 +23,6 @@ from src.eupho_core.processing.capabilities import DescribedProcessor
 from src.eupho_core.processing.live_tasks import LiveRun
 from src.eupho_core.processing.runtime import ProcessorRuntime
 from src.eupho_core.records.models import RecordQuery
-from src.eupho_core.records.storage import list_records
 from src.eupho_core.role_storage import ensure_role
 from src.eupho_core.server import create_app
 from src.tenon_rpc import Link, Rejected
@@ -932,6 +931,104 @@ class ModuleTest(UploadCase):
         self.assertFalse(self.gateway.contexts)
         self.assertEqual(self.gateway.in_flight, 0)
 
+    def test_record_callback_count_and_byte_pages(self) -> None:
+        entry = self.change(self.entry(), True, ["records.read"])
+        self.put(self.data).raise_for_status()
+        ids = [uuid7() for _ in range(101)]
+        long_ids = [uuid7() for _ in range(25)]
+        with self.db.connect() as conn:
+            for keys, kind, text in (
+                (ids, "note", "短文"),
+                (long_ids, "long_note", '汉字"' * 9000),
+            ):
+                conn.cursor().executemany(
+                    """INSERT INTO records(user_id,id,raw_data_id,producer,producer_version,
+                       processing_id,started_at,revision,type,evidence,content,updated_at)
+                       VALUES (1,%s,%s,'demo.source.main','1',%s,'2026-01-01Z',%s,%s,'computed',%s,now()+interval '1 day')""",
+                    [
+                        (key, self.data["id"], uuid7(), uuid7(), kind, text)
+                        for key in keys
+                    ],
+                )
+
+        async def invoke(
+            _binding: str, _method: str, args: Object, **_kwargs: object
+        ) -> Object:
+            async def read(**options: object) -> Object:
+                return await self.gateway.callback(
+                    rpc(
+                        "read_records",
+                        {
+                            "user_context": args["user_context"],
+                            "filter": {
+                                "exclude_type": ["base", "long_note"],
+                                **options,
+                            },
+                        },
+                    )
+                )
+
+            def size(page: Object) -> int:
+                encoded = json.dumps(
+                    {"jsonrpc": "2.0", **page},
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+                return len(encoded.encode()) + 1
+
+            self.assertEqual(len((await read())["items"]), 20)
+            for bad in ({"limit": 101}, {"exclude_type": "base"}):
+                with self.assertRaises(Rejected) as exc:
+                    await read(**bad)
+                self.assertEqual(exc.exception.kind, "invalid-input")
+            first = await read(limit=100)
+            self.assertEqual(len(first["items"]), 100)
+            self.assertNotIn("user_id", first["items"][0])
+            last = await read(cursor=first["next_cursor"])
+            self.assertIsNone(last["next_cursor"])
+            self.assertEqual(
+                [r["id"] for r in first["items"] + last["items"]],
+                [str(key) for key in reversed(ids)],
+            )
+            # 恰好一条连同游标能放下；少一字节不能返回空页或跳过它。
+            single = await read(limit=1)
+            with patch("src.eupho_core.gateway.calls._RECORD_PAGE_BYTES", size(single)):
+                self.assertEqual(await read(limit=100), single)
+            with patch(
+                "src.eupho_core.gateway.calls._RECORD_PAGE_BYTES", size(single) - 1
+            ):
+                with self.assertRaises(Rejected) as exc:
+                    await read(limit=100)
+                self.assertEqual(exc.exception.kind, "input-too-large")
+
+            # 同一时间以 ID 决胜；每条含多字节字符和 JSON 转义，实际可装 10 条。
+            for column, order in (("started_at", "asc"), ("updated_at", "desc")):
+                found: list[str] = []
+                options: Object = {
+                    "limit": 100,
+                    "sort_by": column,
+                    "order": order,
+                    "exclude_type": ["base", "note"],
+                }
+                for count in (10, 10, 5):
+                    page = await read(**options)
+                    self.assertLessEqual(size(page), 768 * 1024)
+                    self.assertEqual(len(page["items"]), count)
+                    found.extend(r["id"] for r in page["items"])
+                    options["cursor"] = page["next_cursor"]
+                self.assertIsNone(options["cursor"])
+                expected = long_ids if order == "asc" else long_ids[::-1]
+                self.assertEqual(found, [str(key) for key in expected])
+            return {"status": 200, "body": {}}
+
+        self.transport.side_effect = invoke
+        call = AppCall.model_validate(
+            request(entry) | {"method": "scan", "arguments": {}}
+        )
+        self.assertEqual(
+            self.portal.call(self.gateway.forward, 1, self.token(), call), (200, {})
+        )
+
     def test_first_protected_read_pins_instance_and_each_new_read_checks_policy(
         self,
     ) -> None:
@@ -996,13 +1093,14 @@ class ModuleTest(UploadCase):
             ctx.deadline = time.monotonic() + 5
 
             def read_and_revoke(db: Database, user: int, query: RecordQuery):
-                rows = list_records(db, user, query)
+                rows = read_record_page(db, user, query)
                 self.change(entry, True, [])
                 return rows
 
             # 已经准入的读取仍返回；下一次访问需要重新获准。
             with patch(
-                "src.eupho_core.gateway.calls.list_records", side_effect=read_and_revoke
+                "src.eupho_core.gateway.calls.read_record_page",
+                side_effect=read_and_revoke,
             ):
                 self.assertEqual((await self.gateway.callback(seen))["items"], [row])
             with self.assertRaises(Rejected):
@@ -1023,8 +1121,8 @@ class ModuleTest(UploadCase):
         self.put(self.data).raise_for_status()
 
         def read_and_logout(db: Database, user: int, query: RecordQuery):
-            records = list_records(db, user, query)
-            self.assertEqual(len(records.items), 1)
+            records = read_record_page(db, user, query)
+            self.assertEqual(len(records["items"]), 1)
             self.client.post(LOGOUT, headers=self.headers).raise_for_status()
             return records
 
@@ -1040,7 +1138,7 @@ class ModuleTest(UploadCase):
 
         self.transport.side_effect = invoke
         with patch(
-            "src.eupho_core.gateway.calls.list_records", side_effect=read_and_logout
+            "src.eupho_core.gateway.calls.read_record_page", side_effect=read_and_logout
         ) as read:
             reply = self.client.post(
                 CALL,

@@ -50,6 +50,8 @@
 
 除[通用列表参数](README.md#列表查询)外，可用 `raw_data_id`、`processing_id`、`producer`、`producer_version`、`type`（可重复）、`evidence`、`format` 精确过滤，`created_after`、`updated_after` 严格晚于指定绝对时间。均可省略。`sort_by` 取 `started_at`（默认）、`created_at` 或 `updated_at`，同值按记录 ID 同向排序。例：`GET /api/dev0-3/records?start=2026-12-16T16:00:00Z&end=2026-12-17T16:00:00Z&type=base&limit=20`。
 
+只看基础记录以外的所有记录，用 `GET /api/dev0-3/records?exclude_type=base&limit=100`。`exclude_type` 可省略，默认不排除；可重复传入多个类型，排除它们的并集。若同时指定 `type`，则从指定范围内排除，重叠的类型不会返回。筛选在分页前完成，不影响原始数据查询。改变排除集合须从第一页重新查询，重复值和排列顺序不影响游标。
+
 `GET` 可重试。游标绑定资源、实例、账号、排序及过滤条件，`422 invalid-cursor` 时重新取第一页。**不是快照或可靠增量同步。** 更新时间查询看不到删除。按所需日期取重叠区间，所有页成功后才替换该范围缓存，跨日按 ID 去重；某页失败、权限失效、实例切换均不能当作空结果。并发变化或补传可能需要再次刷新。
 
 ## 用户修改与删除

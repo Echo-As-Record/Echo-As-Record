@@ -213,7 +213,10 @@ class ProcessingHistoryTest(test_raw_api.UploadCase):
             )
             (row,) = first["items"]
             # 以旧签名的原始字节构造已签发游标，不调用新的编解码函数。
-            filters = query.model_dump(mode="json", exclude={"limit", "cursor"})
+            # 旧版查询模型没有 exclude_type，空数组也不能加入旧签名。
+            filters = query.model_dump(
+                mode="json", exclude={"limit", "cursor", "exclude_type"}
+            )
             scope = json.dumps([collection, 1, filters], sort_keys=True).encode()
             position = f"{datetime.fromisoformat(row['started_at']).isoformat()},{row['id']}".encode()
             signature = hmac.digest(

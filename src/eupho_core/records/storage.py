@@ -1,6 +1,7 @@
 """记录只按当前账号读写。写入时锁定一行并检查客户端看到的修订。"""
 
 import json
+from collections.abc import Callable
 from typing import LiteralString
 from uuid import UUID, uuid7
 
@@ -48,8 +49,16 @@ def read_format(conn: Connection[DictRow], name: str) -> tuple[Data, str]:
     return row["definition"], row["template"]
 
 
-def list_records(db: Database, user_id: int, query: RecordQuery) -> RecordPage:
+def list_records(
+    db: Database,
+    user_id: int,
+    query: RecordQuery,
+    *,
+    fits: Callable[[Record, str | None], bool] | None = None,
+) -> RecordPage:
     where: list[LiteralString] = []
+    if query.exclude_type:
+        where.append("type <> ALL(%(exclude_type)s)")
     if query.raw_data_id is not None:
         where.append("raw_data_id = %(raw_data_id)s")
     if query.processing_id is not None:
@@ -66,12 +75,17 @@ def list_records(db: Database, user_id: int, query: RecordQuery) -> RecordPage:
         where.append("created_at > %(created_after)s")
     if query.updated_after is not None:
         where.append("updated_at > %(updated_after)s")
-    rows, cursor = event_page(
-        db, user_id, query, collection="records", column=query.sort_by, conditions=where
+    items, cursor = event_page(
+        db,
+        user_id,
+        query,
+        collection="records",
+        column=query.sort_by,
+        conditions=where,
+        parse=Record.model_validate,
+        fits=fits,
     )
-    return RecordPage(
-        items=[Record.model_validate(row) for row in rows], next_cursor=cursor
-    )
+    return RecordPage(items=items, next_cursor=cursor)
 
 
 def get_record(db: Database, user_id: int, record_id: UUID) -> Record:

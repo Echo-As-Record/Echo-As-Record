@@ -23,13 +23,17 @@ version = "3.0"
     "start": "2026-12-25T00:00:00Z",
     "end": "2026-12-26T00:00:00Z",
     "time_match": "starts_in",
-    "limit": 10
+    "exclude_type": ["base"],
+    "limit": 100
   }
 }
 ```
 
-- 两个字段都必填，不接受额外字段。`filter` 使用[记录查询模型](../../src/eupho_core/records/models.py)，不筛选时传 `{}`。日期只筛选结果，不限制授权范围。每页 1–20 条，默认 20 条；非法筛选、游标或超出页长返回 `invalid-input`。
-- 返回对象含 `items` 和 `next_cursor`，例如 `{"items":[],"next_cursor":null}`。仅返回本人记录，去除 `user_id`；`raw_data_id` 只是来源标识，不授予原件访问权。编码结果最多 768 KiB，超限返回 `input-too-large`，可缩小页长。翻页保持筛选和排序，使用上一页返回的非空游标；新的 `call` 必须用新的上下文。
+- 两个字段都必填，不接受额外字段。`filter` 使用[记录查询模型](../../src/eupho_core/records/models.py)，不筛选时传 `{}`。日期只筛选结果，不限制授权范围。`limit` 为 1–100，默认 20；非法筛选、游标或超出页长返回 `invalid-input`。
+- 返回对象含 `items` 和 `next_cursor`，例如 `{"items":[],"next_cursor":null}`。仅返回本人记录，去除 `user_id`；`raw_data_id` 只是来源标识，不授予原件访问权。
+- [筛选规则](../api/records.md#查询与刷新)与客户端相同。`type` 和 `exclude_type` 在这里传字符串数组，例如上例在分页前排除基础记录；只查某种结构化格式可传 `"format": "example.characters.v1"`。
+- 页长是上限。编码结果最多 768 KiB，包含游标等开销；放不下下一条时只返回本页能容纳的完整记录，游标指向最后一条已返回记录之后。仅当首条也放不下时返回 `input-too-large`，此时缩小页长无效。**不要根据条数判断末页**：保持筛选和排序，传回非空 `next_cursor` 作为 `cursor`，直到 `next_cursor` 为 `null`。新的 `call` 必须用新的上下文。
+- 早期 `eupho.context` 3.0 实现不支持 `exclude_type` 或超过 20 的页长，且整页超限会报错。依赖新行为的应用须先核对 Core 实现版本，不能仅凭服务版本判断。
 - 只把业务需要的字段交给页面。不要回传、持久化、记日志或跨应用转交句柄。处理并发调用时分别保存父编号、句柄和结果，不能用全局的“当前账号”。
 
 ## 判断回调是否仍然有效
