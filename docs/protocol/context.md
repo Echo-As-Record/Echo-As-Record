@@ -1,4 +1,4 @@
-# Eupho Context 3.2：在业务调用中访问本人数据和处理任务
+# Eupho Context 3.3：在业务调用中访问本人数据和处理任务
 
 ## 按需访问 Core
 
@@ -7,7 +7,7 @@
 ```toml
 [[modules.requires]]
 service = "eupho.context"
-version = "3.2"
+version = "3.3"
 ```
 
 按[装配和授权示例](../guide/modules.md)核对双向服务许可和本人授权。Core 在交付 [call](app.md#一次业务调用) 前检查本次方法；缺少所需权限时不交付。只在应用顶层声明权限，不会让其他方法也收到 `user_context`。不要用 `subject` 或客户端参数替代这个临时句柄。
@@ -24,7 +24,8 @@ version = "3.2"
 | `delete_record` | `record_id`、`base_revision`、`confirmed` | `records.delete` | 成功返回 `{}` |
 | `read_record_types`、`read_record_formats` | 可选 `filter` | `records.read` | 本人[类型或格式目录](../api/records.md#类型和格式目录) |
 | `get_record_format` | `format` | `records.read` | `{format, schema, template}`，限本人记录使用中的格式 |
-| `record_stats` | `filter` | `records.read` | 本人记录统计 |
+| `record_stats` | `filter` | `records.read` | 本人记录总数及分类统计 |
+| `record_histogram` | `filter` | `records.read` | 本人记录的[开始时间分布](#调用-record_histogram)（3.3 起） |
 | `read_raw_data` | `filter` | `raw_data.read_metadata` | [原件元数据](../api/raw-data.md)列表，去除 `user_id` |
 | `get_raw_data` | `raw_data_id` | `raw_data.read_metadata` | 单份本人原件的同一元数据，不含文件内容 |
 | `open_raw_data` | `request` | `raw_data.read_content` | 通过 [Pipe 读取原件](raw-files.md)或指定的字节范围，返回该段回执 |
@@ -40,7 +41,7 @@ version = "3.2"
 
 列表使用 `filter: {}` 表示不筛选，返回 `{items, next_cursor}`。原件和处理历史的筛选、排序与各自 HTTP 列表相同，重复参数改为数组（如 `"status":["queued","running"]`）。处理器目录仅支持 `limit` 和 `cursor`，按模块 ID 升序，游标表示上次读到的 ID，不是授权或快照。所有列表 `limit` 默认 20、范围 1–100，共用下述 768 KiB 分页规则。
 
-记录、原件、任务的列表及[统计](../api/README.md#统计)都可以传 `filter.ids` 数组（最多 100 个 UUIDv7）；记录的 `filter.format` 可传单个格式或格式数组。空数组表示不限，其他条件仍生效。统计只接受筛选字段和可选的 `group_by`，返回 `{total, group_by, groups, truncated}`。例如 `processing_stats` 的 `filter` 可为 `{"status":["queued","running"],"group_by":"status"}`。类型和格式目录仅接受 `limit` 和 `cursor`。
+记录、原件、任务的列表及[统计](../api/README.md#统计)都可以传 `filter.ids` 数组（最多 100 个 UUIDv7）；记录的 `filter.format` 可传单个格式或格式数组。空数组表示不限，其他条件仍生效。`*_stats` 只接受筛选字段和可选的 `group_by`，返回 `{total, group_by, groups, truncated}`。例如 `processing_stats` 的 `filter` 可为 `{"status":["queued","running"],"group_by":"status"}`。类型和格式目录仅接受 `limit` 和 `cursor`。
 
 ## 用户修改与删除记录
 
@@ -97,6 +98,37 @@ version = "3.2"
 - 早期 `eupho.context` 3.0 实现不支持 `exclude_type` 或超过 20 的页长，且整页超限会报错。依赖新行为的应用须先核对 Core 实现版本，不能仅凭服务版本判断。
 - 只把业务需要的字段交给页面。不要回传、持久化、记日志或跨应用转交句柄。处理并发调用时分别保存父编号、句柄和结果，不能用全局的“当前账号”。
 
+## 调用 record_histogram
+
+从 3.3 起，应用可在一次[业务调用](app.md#一次业务调用)内用 `records.read` 查询本人的记录开始时间分布。沿用 `read_records` 的父调用和句柄规则。该方法只通过 Context 提供，不新增 HTTP 路由。以下示例查询五分钟，排除基础记录：
+
+```json
+{
+  "user_context": "synthetic-only",
+  "filter": {
+    "start": "2026-12-30T08:00:00+08:00",
+    "end": "2026-12-30T08:05:00+08:00",
+    "interval_seconds": 60,
+    "exclude_type": ["base"]
+  }
+}
+```
+
+```json
+{
+  "start": "2026-12-30T00:00:00.000000Z",
+  "end": "2026-12-30T00:05:00.000000Z",
+  "interval_seconds": 60,
+  "total": 12,
+  "counts": [0, 3, 0, 8, 1]
+}
+```
+
+- `filter.start` 和 `filter.end` 必填，均为带时区的 RFC 3339 时间，结果统一为 UTC。`filter.interval_seconds` 必填，为 1–86400 的整数秒。应用按当地日历计算相邻两个零点，不要固定加 24 小时。按分钟统计时，23、24、25 小时分别返回 1380、1440、1500 个桶。
+- 仅按 `started_at` 落在 `[start, end)` 内的记录计数。`time_match` 可省略或传 `starts_in`，不同于列表默认的 `overlaps`。跨日记录只在开始日计一次。其余[记录筛选条件](../api/records.md#查询与刷新)与 `read_records` 一致；不接受 `limit`、`cursor`、`order`、`sort_by` 或 `group_by`。
+- `counts` 从早到晚完整返回，长度是区间时长除以间隔向上取整。下标从 0 开始，第 `i` 桶从 `start + i × interval_seconds` 开始（含），到下一桶起点或 `end` 为止（不含）。保留不足一个间隔的尾桶，空桶为 `0`。`total` 等于所有桶之和，不返回记录 ID 或正文。与另一次列表查询不共享快照。
+- 起点不早于终点返回 `invalid-time-range`；超过 4096 桶、缺字段或其他非法参数返回 `invalid-input`，不分页、不截断。可缩小范围或增大间隔后重查。聚合语句限时 5 秒，数据库取消查询时返回 `service-unavailable`，父调用可能更早超时。失败不表示零条记录；重试时遵守下述调用期限。
+
 ## 判断回调是否仍然有效
 
 1. [网关](../../src/eupho_core/gateway/calls.py)为本次调用创建上下文，最多有效 10 秒，原 RPC 结束立即失效，不可续期。首次获准操作锁定 Tenon 注入的真实运行实例。
@@ -107,10 +139,11 @@ version = "3.2"
 
 ## 版本和回退
 
-Core 0.19.0 提供 `eupho.context` 3.2。Tenon 按相同主版本和足够的次版本匹配，最低 3.0、3.1 的应用可以继续使用原有能力，绑定实际版本为 3.2。按所用能力声明最低版本，不硬编码完全相等的版本号：
+Core 0.20.0 提供 `eupho.context` 3.3。Tenon 按相同主版本和足够的次版本匹配，最低 3.0、3.1、3.2 的应用可以继续使用原有能力，绑定实际版本为 3.3。按所用能力声明最低版本，不硬编码完全相等的版本号：
 
 - 3.0：`read_records`。早期实现的页长和排除筛选限制见上文。
 - 3.1：原件元数据、处理器目录、任务查询与提交、默认批量补处理。
-- 3.2：单条记录读取与编辑删除、记录目录与格式定义、原件内容读取与上传、统计、`ids` 和多格式筛选、批量 `retry` 和 `reprocess`。
+- 3.2：单条记录读取与编辑删除、记录目录与格式定义、原件内容读取与上传、分类统计、`ids` 和多格式筛选、批量 `retry` 和 `reprocess`。
+- 3.3：[记录开始时间分布](#调用-record_histogram)。沿用 `records.read`，无新增权限或存储迁移。先更新 Core，再安装要求 3.3 的应用；回退至 3.2 时先换回兼容应用。
 
 先升级 Core 和宿主的[动态权限展示](../api/modules.md#动态应用权限说明)，再启用需要新能力的应用。新增权限不自动授予；`raw_data.read_content` 曾为预留声明，原先已明确授予该项的应用可实际读取原件，升级前须复核已有授权。回退旧 Core 前在新版本撤销使用新增权限的应用授权，核对未决任务，换回兼容的应用包。存储仍为 v3，无需手工迁移。用临时账号验证旧应用读取、新回调、缺权与撤权，见[宿主验收](../verification.md#复现)。

@@ -449,6 +449,31 @@ def exercise_raw_files(client: httpx2.Client, other: httpx2.Client) -> None:
     )
 
 
+def exercise_histogram(
+    client: httpx2.Client, other: httpx2.Client, original: str
+) -> None:
+    query = {
+        "raw_data_id": original,
+        "type": ["base"],
+        "start": "2026-12-17T17:59:00+08:00",
+        "end": "2026-12-17T18:02:00+08:00",
+        "interval_seconds": 60,
+    }
+    for account, count in ((client, 1), (other, 0)):
+        entry = access(
+            account, online(account, "lab.bins.main"), True, ["records.read"]
+        )
+        request = envelope(entry, "record_histogram", {"filter": query})
+        assert post(account, request) == {
+            "start": "2026-12-17T09:59:00.000000Z",
+            "end": "2026-12-17T10:02:00.000000Z",
+            "interval_seconds": 60,
+            "counts": [0, count, 0],
+            "total": count,
+        }
+    print("Context 3.3：记录时间分布、空桶和账号隔离通过。", flush=True)
+
+
 def exercise_parity(client: httpx2.Client, original: str) -> None:
     entry = online(client, "lab.parallel.main")
     directory = client.get(MODULES).raise_for_status().json()
@@ -668,7 +693,11 @@ def scenario(binary: Path, root: Path) -> None:
                 assert len(client.get(API + "/records").json()["items"]) == 1
                 print("宿主重启后主体标记保持隔离，Core 记录可读。", flush=True)
             # 同名方法由不同模块提供，不能串用其他账号或绑定。
-            for name, minimum in (("late", "3.1"), ("parallel", "3.2")):
+            for name, minimum in (
+                ("late", "3.1"),
+                ("parallel", "3.2"),
+                ("bins", "3.3"),
+            ):
                 assemble(root, name, minimum)
                 install(cli, root / name)
                 installed.append("lab." + name)
@@ -686,7 +715,7 @@ def scenario(binary: Path, root: Path) -> None:
             manage("enable", live_processor.ID)
             with running(cli) as host:
                 host.wait(CORE, "Ready")
-                current = {m["id"]: m for m in wait_apps(client, 3)}
+                current = {m["id"]: m for m in wait_apps(client, 4)}
                 exercise(client, other, current["lab.late.main"], host)
                 exercise(client, other, current["lab.parallel.main"], host)
                 assert load["app_revision"] == current[load["app_id"]]["app_revision"]
@@ -705,6 +734,7 @@ def scenario(binary: Path, root: Path) -> None:
                     legacy, "get_raw_data", {"raw_data_id": meta["id"]}
                 )
                 assert post(client, legacy_call)["sha256"] == meta["sha256"]
+                exercise_histogram(client, other, str(meta["id"]))
                 exercise_context(client, other, str(meta["id"]))
                 exercise_raw_files(client, other)
                 exercise_parity(client, str(meta["id"]))

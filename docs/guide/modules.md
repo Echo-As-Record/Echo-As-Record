@@ -19,7 +19,7 @@
 
 | 模块 | 提供 | 消费 |
 |---|---|---|
-| [eupho.core.main](../../package.toml) | `eupho.task_context` 4.1、`eupho.context` 3.2（兼容最低 3.0、3.1） | `eupho.processor` 2.0、`eupho.app` 3.0、`eupho.collector` 1.0，均可选 |
+| [eupho.core.main](../../package.toml) | `eupho.task_context` 4.1、`eupho.context` 3.3（兼容最低 3.0、3.1、3.2） | `eupho.processor` 2.0、`eupho.app` 3.0、`eupho.collector` 1.0，均可选 |
 | [历史短文本处理器](#装配和授权示例)、[声音处理器](https://github.com/eupho-project/eupho-audio/tree/dev) | `eupho.processor` 2.0 | `eupho.task_context` 必要，最低 4.0；报告部分成功须要求 4.1 |
 | 空模板 `example.blank.main` | `eupho.app` 3.0 | 不依赖 Core 反向服务 |
 | [Eupho Records](https://github.com/eupho-project/eupho-records/tree/4337995c2a36fc5beda624fff8da92ab522969a9) `eupho.records.main` | `eupho.app` 3.0 | `eupho.context` 3.0，用于受保护调用 |

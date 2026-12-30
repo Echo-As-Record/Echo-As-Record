@@ -282,7 +282,7 @@ class Gateway:
     async def callback(self, params: Object) -> Object:
         if (
             params.get("service") != "eupho.context"
-            or params.get("version") not in ("3.0", "3.1", "3.2")
+            or params.get("version") not in ("3.0", "3.1", "3.2", "3.3")
             or not isinstance(params.get("method"), str)
             or not isinstance(params.get("arguments"), dict)
             or not isinstance(params.get("caller"), dict)
