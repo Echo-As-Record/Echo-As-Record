@@ -129,8 +129,12 @@ async def main() -> None:
     module = f"lab.{manifest['package']['id']}.main"
     minimum = manifest["modules"][0]["requires"][0]["version"]
     app = description()
-    if minimum in ("3.1", "3.2"):
+    methods: dict[str, list[str]] = {}
+    if minimum == "3.3":
+        methods = {"record_histogram": ["records.read"]}
+    elif minimum in ("3.1", "3.2"):
         methods = CONTEXT_31 | CONTEXT_32 if minimum == "3.2" else CONTEXT_31
+    if methods:
         requested = {p for permissions in methods.values() for p in permissions}
         app["requested_permissions"] = sorted(requested | {"records.read"})
         for method, permissions in methods.items():
@@ -221,7 +225,7 @@ async def main() -> None:
         assert set(envelope) == fields
         if method == "open_raw_data":
             return await raw_file(peer, binding, i, envelope, None)
-        if method in CONTEXT_31 or method in CONTEXT_32:
+        if method in methods:
             result = await peer.call(
                 binding,
                 method,

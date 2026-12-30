@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 from typing import NamedTuple, cast
 from uuid import UUID
 
+from psycopg.errors import QueryCanceled
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -35,11 +36,17 @@ from ..raw_data.models import FormatName
 from ..raw_data.query import RawQuery, RawStatsQuery, list_raw_data, raw_stats
 from ..raw_data.storage import get_record as raw_metadata
 from ..records.catalog import CatalogQuery, catalog, record_format
-from ..records.models import RecordEdit, RecordQuery, RecordStatsQuery
+from ..records.models import (
+    RecordEdit,
+    RecordHistogramQuery,
+    RecordQuery,
+    RecordStatsQuery,
+)
 from ..records.storage import (
     delete_record,
     get_record,
     list_records,
+    record_histogram,
     record_stats,
     update_record,
 )
@@ -218,6 +225,9 @@ OPERATIONS = {
     ),
     "get_record_format": Operation(_RECORDS, None, _FormatRef.model_validate),
     "record_stats": Operation(_RECORDS, "filter", RecordStatsQuery.model_validate),
+    "record_histogram": Operation(
+        _RECORDS, "filter", RecordHistogramQuery.model_validate, since=3
+    ),
     "raw_data_stats": Operation(_RAW, "filter", RawStatsQuery.model_validate),
     "processing_stats": Operation(_TASKS, "filter", TaskStatsQuery.model_validate),
     "open_raw_data": Operation(
@@ -252,6 +262,12 @@ async def dispatch(
         return (await asyncio.to_thread(record_stats, db, user, request)).model_dump(
             mode="json"
         )
+    if isinstance(request, RecordHistogramQuery):
+        try:
+            histogram = await asyncio.to_thread(record_histogram, db, user, request)
+        except QueryCanceled:
+            raise Rejected("service-unavailable") from None
+        return histogram.model_dump(mode="json")
     if isinstance(request, RawStatsQuery):
         return (await asyncio.to_thread(raw_stats, db, user, request)).model_dump(
             mode="json"

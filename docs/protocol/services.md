@@ -15,7 +15,7 @@ Tenon 按包管理程序，按模块管理启停、配置和服务许可。Core 
 | 服务入口 | 角色 | 当前边界 |
 |---|---|---|
 | [`eupho.processor`](processor.md) | 处理器 | 2.0，`describe` 与 `start`，反调 [`eupho.task_context`](task-context.md) 4.1（兼容最低 4.0） |
-| [`eupho.app`](app.md) | 应用 | 3.0，`describe`、`get_frontend` 与 `call`。普通方法直接接收本次输入；访问记录、原件或处理任务时反调 [`eupho.context`](context.md) 3.2（兼容最低 3.0、3.1） |
+| [`eupho.app`](app.md) | 应用 | 3.0，`describe`、`get_frontend` 与 `call`。普通方法直接接收本次输入；访问记录、原件或处理任务时反调 [`eupho.context`](context.md) 3.3（兼容最低 3.0、3.1、3.2） |
 | `eupho.collector` | 采集器 | 1.0，只识别角色，不开放写入通道 |
 
 同一个 Module ID 只能有一种角色。实现同一服务的多个版本不增加角色；其他非角色服务不受影响。若当前可见的多种角色指向同一模块，拒绝该模块的业务接入，不能根据出现顺序任选一个。宿主不会向消费者透露未获准的服务，因此这不是对提供者全部声明的审计。Core 自身的 `eupho.core.main` 不能作为处理器或应用接入。一个包内需要多个角色时分别交付多个模块。

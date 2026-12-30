@@ -1,5 +1,6 @@
 """记录的读模型、用户编辑与时间线筛选。没有面向外部的记录创建请求。"""
 
+from datetime import timedelta
 from typing import Annotated, Literal, Self
 
 from pydantic import (
@@ -14,7 +15,7 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 
 from ..common import Identifier, Timestamp, UserID
-from ..event_query import EventFilter, EventQuery
+from ..event_query import EventFilter, EventQuery, TimeMatch
 from ..raw_data.models import DataType, FormatName, valid_timezone
 
 Evidence = Literal["observed", "computed", "inferred", "user_stated"]
@@ -143,6 +144,35 @@ class RecordFilter(EventFilter):
 class RecordStatsQuery(RecordFilter):
     group_by: Literal["type", "format", "producer", "evidence"] | None = Field(
         default=None, description="按指定字段分组计数；省略只计总数"
+    )
+
+
+MAX_BUCKETS = 4096
+IntervalSeconds = Annotated[int, Field(strict=True, ge=1, le=86400)]
+
+
+class RecordHistogramQuery(RecordFilter):
+    time_match: TimeMatch = "starts_in"
+    interval_seconds: IntervalSeconds
+
+    @model_validator(mode="after")
+    def check_span(self) -> Self:
+        if self.start is None or self.end is None or self.time_match != "starts_in":
+            raise ValueError("时间分布必须指定起止时间，且只按事件起点计数")
+        if self.end - self.start > timedelta(
+            seconds=self.interval_seconds * MAX_BUCKETS
+        ):
+            raise ValueError(f"时间分布最多返回 {MAX_BUCKETS} 个桶")
+        return self
+
+
+class RecordHistogram(BaseModel):
+    start: Timestamp
+    end: Timestamp
+    interval_seconds: IntervalSeconds
+    total: int = Field(ge=0)
+    counts: list[Annotated[int, Field(ge=0)]] = Field(
+        min_length=1, max_length=MAX_BUCKETS
     )
 
 

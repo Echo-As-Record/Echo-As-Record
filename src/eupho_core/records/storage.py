@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Callable
+from datetime import timedelta
 from typing import LiteralString
 from uuid import UUID, uuid7
 
@@ -21,6 +22,8 @@ from .models import (
     Record,
     RecordEdit,
     RecordFilter,
+    RecordHistogram,
+    RecordHistogramQuery,
     RecordPage,
     RecordQuery,
     RecordStatsQuery,
@@ -91,6 +94,33 @@ def record_stats(db: Database, user_id: int, query: RecordStatsQuery) -> Stats:
             query.model_dump() | {"user_id": user_id},
             query.group_by,
         )
+
+
+def record_histogram(
+    db: Database, user_id: int, query: RecordHistogramQuery
+) -> RecordHistogram:
+    where = event_conditions(query, _conditions(query))
+    assert query.start is not None and query.end is not None
+    step = timedelta(seconds=query.interval_seconds)
+    full, tail = divmod(query.end - query.start, step)
+    counts = [0] * (full + bool(tail))
+    with db.connect() as conn:
+        # 桶数只约束输出，长区间的扫描也要有时限。
+        conn.execute("SET LOCAL statement_timeout = '5s'")
+        rows = conn.execute(
+            "SELECT date_bin(%(step)s, started_at, %(start)s) AS bucket, count(*) AS count "
+            f"FROM records WHERE {' AND '.join(where)} GROUP BY 1",
+            query.model_dump() | {"user_id": user_id, "step": step},
+        )
+        for row in rows:
+            counts[(row["bucket"] - query.start) // step] = row["count"]
+    return RecordHistogram(
+        start=query.start,
+        end=query.end,
+        interval_seconds=query.interval_seconds,
+        total=sum(counts),
+        counts=counts,
+    )
 
 
 def list_records(

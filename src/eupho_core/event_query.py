@@ -22,6 +22,9 @@ INVALID_CURSOR = ErrorDefinition("invalid-cursor", "分页游标无效", 422)
 INVALID_TIME_RANGE = ErrorDefinition("invalid-time-range", "查询起点必须早于终点", 422)
 
 
+TimeMatch = Literal["overlaps", "starts_in", "ends_in", "contained_in"]
+
+
 class EventFilter(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -39,7 +42,7 @@ class EventFilter(BaseModel):
     end: Timestamp | None = Field(
         default=None, description="事件时间查询终点（不含），省略表示无上界"
     )
-    time_match: Literal["overlaps", "starts_in", "ends_in", "contained_in"] = Field(
+    time_match: TimeMatch = Field(
         default="overlaps", description="时间段匹配方式；瞬时事件始终按发生时刻匹配"
     )
 
